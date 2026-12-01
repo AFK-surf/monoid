@@ -6,8 +6,9 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
+import "hostapi"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -124,7 +125,7 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
     }, loc="src/sfpages/resources_node.mbt:98:5-110:7@stillfail")
     |> ignore
     bar.box(fn(slot) {
-      sf::segmented_node(slot, fn() { [sf::t("web-main.resources.grouped"), sf::t("web-main.resources.flat")] }, fn() { if shown().flat { 1 } else { 0 } }, fn(i) { rs_shown.put(address, { let __mbt_su_b_7299 : RsShown = rs_shown_of(address); RsShown::{ kind: __mbt_su_b_7299.kind, flat: i == 1, by: __mbt_su_b_7299.by, open: __mbt_su_b_7299.open, opened: __mbt_su_b_7299.opened } }) }, loc="src/sfpages/resources_node.mbt:113:7-118:8@stillfail")
+      sf::segmented_node(slot, fn() { [sf::t("web-main.resources.grouped"), sf::t("web-main.resources.flat")] }, fn() { if shown().flat { 1 } else { 0 } }, fn(i) { rs_shown.put(address, { let __mbt_su_b_7531 : RsShown = rs_shown_of(address); RsShown::{ kind: __mbt_su_b_7531.kind, flat: i == 1, by: __mbt_su_b_7531.by, open: __mbt_su_b_7531.open, opened: __mbt_su_b_7531.opened } }) }, loc="src/sfpages/resources_node.mbt:113:7-118:8@stillfail")
     }, loc="src/sfpages/resources_node.mbt:112:5-119:7@stillfail")
     |> ignore
   }, loc="src/sfpages/resources_node.mbt:94:3-121:5@stillfail")
@@ -312,16 +313,16 @@ fn rs_read(address : String, groups : () -> Array[mbt_compat::MbtJson], flat : (
 /// How a table of `groups` with `columns` is laid out (rs_layout_of's) by the room it is given and the sizes of its heads'
 /// and figures' words, as `by` and `flat` say: worked out once for all that ask it of the same (each row of its page's
 /// blocks laid out by its own room, of one width), again as any of it changes.
-fn rs_lay_memo(groups : () -> Array[mbt_compat::MbtJson], columns : () -> Array[(String, String)], by : () -> String, flat : () -> Bool) -> (Double, Double, Double) -> RsLayout {
-  let kept : mbt_compat::Ref[Option[(Double, Double, Double, Array[mbt_compat::MbtJson], Array[(String, String)], String, Bool, RsLayout)]] = mbt_compat::ref_new(Option::None)
-  fn(w, head, figure) {
+fn rs_lay_memo(groups : () -> Array[mbt_compat::MbtJson], columns : () -> Array[(String, String)], by : () -> String, flat : () -> Bool) -> (Double, Double, Double, Int) -> RsLayout {
+  let kept : mbt_compat::Ref[Option[(Double, Double, Double, Int, Array[mbt_compat::MbtJson], Array[(String, String)], String, Bool, RsLayout)]] = mbt_compat::ref_new(Option::None)
+  fn(w, head, figure, redone) {
     let gs = groups()
     let cols = columns()
     let b = by()
     let f = flat()
     match kept.v {
-      Some(k) if k.0 == w && k.1 == head && k.2 == figure && physical_equal(k.3, gs) && physical_equal(k.4, cols) && k.5 == b && k.6 == f =>
-      k.7
+      Some(k) if k.0 == w && k.1 == head && k.2 == figure && k.3 == redone && physical_equal(k.4, gs) && physical_equal(k.5, cols) && k.6 == b && k.7 == f =>
+      k.8
       _ => {
         // (every figure it says, a group's processes' too, open or not: none moves as a group opens)
         let figures : Array[(Option[mbt_compat::MbtJson], Bool)] = []
@@ -334,7 +335,7 @@ fn rs_lay_memo(groups : () -> Array[mbt_compat::MbtJson], columns : () -> Array[
           }
         }
         let lay = rs_layout_of(w, head, figure, figures, cols, b, if f { 2 } else { 1 })
-        kept.v = Some((w, head, figure, gs, cols, b, f, lay))
+        kept.v = Some((w, head, figure, redone, gs, cols, b, f, lay))
         lay
       }
     }
@@ -343,11 +344,13 @@ fn rs_lay_memo(groups : () -> Array[mbt_compat::MbtJson], columns : () -> Array[
 
 ///|
 /// The layout a table's part laid out in node `t` by `room` reads (rs_lay_memo's `lay_at`), its words as `t` draws them.
-fn rs_lay_in(t : view::View, room : view::Room, lay_at : (Double, Double, Double) -> RsLayout) -> () -> RsLayout {
+fn rs_lay_in(t : view::View, room : view::Room, lay_at : (Double, Double, Double, Int) -> RsLayout) -> () -> RsLayout {
   let lay = signals::computed(fn(_) {
+    let redone = t.words_redone()
     let th = ui::tree_theme()
-    lay_at(room.width(), sf::node_sp(t, th.text_size(.Xs).0), sf::node_sp(t, th.text_size(.Sm).0))
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:322:13-325:31@stillfail")
+    let meta = sf::node_sp(t, th.text_size(.Meta).0)
+    lay_at(room.width(), meta, meta, redone)
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:322:13-327:31@stillfail")
   fn() { lay.get() }
 }
 
@@ -361,15 +364,15 @@ fn rs_table_node(t : view::View, core : settings::Core, address : String, groups
   t.by_room(fn(table, room) {
     // (read out as a table (@sf.grid_table_node): its heads' row and its rows, the node each is drawn by)
     sf::grid_table_node(table, in_node=true, fn(table, tb) {
-      sf::style_node(table, fn() { rs_table }, loc="src/sfpages/resources_node.mbt:346:7-346:47@stillfail")
+      sf::style_node(table, fn() { rs_table }, loc="src/sfpages/resources_node.mbt:348:7-348:47@stillfail")
       let lay = rs_lay_in(table, room, lay_at)
       rs_heads_node(table, address, flat, columns, lay, tb=tb)
       table.each(read.rows, fn(r) { r }, fn(row, r) {
         rs_row_of(row, core, address, read, groups, columns, lay, r.untracked(), tb=tb)
-      }, loc="src/sfpages/resources_node.mbt:349:7-351:9@stillfail")
-    }, loc="src/sfpages/resources_node.mbt:345:5-352:7@stillfail")
+      }, loc="src/sfpages/resources_node.mbt:351:7-353:9@stillfail")
+    }, loc="src/sfpages/resources_node.mbt:347:5-354:7@stillfail")
     |> ignore
-  }, loc="src/sfpages/resources_node.mbt:343:3-354:5@stillfail")
+  }, loc="src/sfpages/resources_node.mbt:345:3-356:5@stillfail")
   |> ignore
 }
 
@@ -380,7 +383,7 @@ fn rs_table_node(t : view::View, core : settings::Core, address : String, groups
 fn rs_row_of(row : view::View, core : settings::Core, address : String, read : RsRead, groups : () -> Array[mbt_compat::MbtJson], columns : () -> Array[(String, String)], lay : () -> RsLayout, r : RsRow, tb? : sf::GridTable) -> Unit {
   match (tb, r) {
     (Some(_), RsGroup(_)) | (None, _) => ()
-    (Some(tb), _) => tb.row(row, in_node=true, fn(_, _) { }, loc="src/sfpages/resources_node.mbt:375:22-375:62@stillfail") |> ignore
+    (Some(tb), _) => tb.row(row, in_node=true, fn(_, _) { }, loc="src/sfpages/resources_node.mbt:377:22-377:62@stillfail") |> ignore
   }
   let by = read.by
   let most = read.most
@@ -390,57 +393,57 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
     .RsGroup(key) => {
       // (its group as the groups say it now, told only as it changes: a sample that leaves it as it was tells this
       // row nothing)
-      let g_now = signals::computed(fn(_) { group_of(key) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:385:19-385:87@stillfail")
+      let g_now = signals::computed(fn(_) { group_of(key) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:387:19-387:87@stillfail")
       let g = fn() { g_now.get() }
       let on = fn() { rs_open(rs_shown_of(address), groups(), key) }
       rs_row_node(row, lay, opens=(fn() { settings::text(g(), "title") }, on, fn() { rs_open_or_shut(address, groups(), key) }), fn(n) {
         n.box(fn(cell) {
-          sf::style_node(cell, fn() { rs_name_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:394:13-394:69@stillfail")
+          sf::style_node(cell, fn() { rs_name_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:396:13-396:69@stillfail")
           cell.box(fn(name) {
-            sf::style_node(name, fn() { rs_name }, loc="src/sfpages/resources_node.mbt:396:15-396:53@stillfail")
-            sf::icon_node(name, if signals::untracked(on) { "chevron-down" } else { "chevron-right" }, rs_toggle, .By(fn() { sf::theme().p.subtle }), name_now=fn() { if on() { "chevron-down" } else { "chevron-right" } }, loc="src/sfpages/resources_node.mbt:397:15-403:16@stillfail")
+            sf::style_node(name, fn() { rs_name }, loc="src/sfpages/resources_node.mbt:398:15-398:53@stillfail")
+            sf::icon_node(name, if signals::untracked(on) { "chevron-down" } else { "chevron-right" }, rs_toggle, .By(fn() { sf::theme().p.subtle }), name_now=fn() { if on() { "chevron-down" } else { "chevron-right" } }, loc="src/sfpages/resources_node.mbt:399:15-405:16@stillfail")
             |> ignore
             rs_title_node(name, core, g, rs_name_text)
-            sf::words_node(name, fn() { settings::join([settings::text(g(), "kindText"), settings::items(g(), "processes").length().to_string()], " · ") }, fn() { rs_meta }, loc="src/sfpages/resources_node.mbt:406:15-410:16@stillfail")
+            sf::words_node(name, fn() { settings::join([settings::text(g(), "kindText"), settings::items(g(), "processes").length().to_string()], " · ") }, fn() { rs_meta }, loc="src/sfpages/resources_node.mbt:408:15-412:16@stillfail")
             |> ignore
-          }, loc="src/sfpages/resources_node.mbt:395:13-412:15@stillfail")
+          }, loc="src/sfpages/resources_node.mbt:397:13-414:15@stillfail")
           |> ignore
-        }, loc="src/sfpages/resources_node.mbt:393:11-414:13@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:395:11-416:13@stillfail")
         |> ignore
       }, fn(f) { rs_figures_node_of(f, fn() { settings::field(g(), "use") }, columns, by, most, lay, false) }, fn(_) { })
     }
     .RsUnder(gkey, key) => {
-      let p_now = signals::computed(fn(_) { process_of(gkey, key) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:422:19-422:95@stillfail")
+      let p_now = signals::computed(fn(_) { process_of(gkey, key) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:424:19-424:95@stillfail")
       let p = fn() { p_now.get() }
       rs_row_node(row, lay, fn(n) {
         n.box(fn(cell) {
-          sf::style_node(cell, fn() { rs_process_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:429:13-429:72@stillfail")
-          sf::words_node(cell, fn() { settings::text(p(), "name") }, fn() { rs_process_name }, loc="src/sfpages/resources_node.mbt:430:13-430:87@stillfail") |> ignore
-          sf::words_node(cell, fn() { settings::number(p(), "pid").to_int().to_string() }, fn() { rs_meta }, loc="src/sfpages/resources_node.mbt:431:13-431:101@stillfail") |> ignore
-        }, loc="src/sfpages/resources_node.mbt:428:11-432:13@stillfail")
+          sf::style_node(cell, fn() { rs_process_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:431:13-431:72@stillfail")
+          sf::words_node(cell, fn() { settings::text(p(), "name") }, fn() { rs_process_name }, loc="src/sfpages/resources_node.mbt:432:13-432:87@stillfail") |> ignore
+          sf::words_node(cell, fn() { settings::number(p(), "pid").to_int().to_string() }, fn() { rs_meta }, loc="src/sfpages/resources_node.mbt:433:13-433:101@stillfail") |> ignore
+        }, loc="src/sfpages/resources_node.mbt:430:11-434:13@stillfail")
         |> ignore
       }, fn(f) { rs_figures_node_of(f, fn() { settings::field(p(), "use") }, columns, by, most, lay, true) }, fn(e) { rs_end_node(e, core, p, fn() { group_of(gkey) }, row) })
     }
     .RsFlat(gkey, key) => {
-      let p_now = signals::computed(fn(_) { process_of(gkey, key) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:440:19-440:95@stillfail")
+      let p_now = signals::computed(fn(_) { process_of(gkey, key) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:442:19-442:95@stillfail")
       let p = fn() { p_now.get() }
-      let g_now = signals::computed(fn(_) { group_of(gkey) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:442:19-442:88@stillfail")
+      let g_now = signals::computed(fn(_) { group_of(gkey) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:444:19-444:88@stillfail")
       let g = fn() { g_now.get() }
       rs_row_node(row, lay, fn(n) {
         n.box(fn(cell) {
-          sf::style_node(cell, fn() { rs_name_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:449:13-449:69@stillfail")
+          sf::style_node(cell, fn() { rs_name_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:451:13-451:69@stillfail")
           cell.box(fn(name) {
-            sf::style_node(name, fn() { rs_name }, loc="src/sfpages/resources_node.mbt:451:15-451:53@stillfail")
-            sf::words_node(name, fn() { settings::text(p(), "name") }, fn() { rs_cell_words }, loc="src/sfpages/resources_node.mbt:452:15-452:87@stillfail") |> ignore
-            sf::words_node(name, fn() { settings::number(p(), "pid").to_int().to_string() }, fn() { rs_meta }, loc="src/sfpages/resources_node.mbt:453:15-453:103@stillfail") |> ignore
-          }, loc="src/sfpages/resources_node.mbt:450:13-454:15@stillfail")
+            sf::style_node(name, fn() { rs_name }, loc="src/sfpages/resources_node.mbt:453:15-453:53@stillfail")
+            sf::words_node(name, fn() { settings::text(p(), "name") }, fn() { rs_cell_words }, loc="src/sfpages/resources_node.mbt:454:15-454:87@stillfail") |> ignore
+            sf::words_node(name, fn() { settings::number(p(), "pid").to_int().to_string() }, fn() { rs_meta }, loc="src/sfpages/resources_node.mbt:455:15-455:103@stillfail") |> ignore
+          }, loc="src/sfpages/resources_node.mbt:452:13-456:15@stillfail")
           |> ignore
-        }, loc="src/sfpages/resources_node.mbt:448:11-456:13@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:450:11-458:13@stillfail")
         |> ignore
         n.box(fn(cell) {
-          sf::style_node(cell, fn() { rs_whose_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:459:13-459:70@stillfail")
+          sf::style_node(cell, fn() { rs_whose_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:461:13-461:70@stillfail")
           rs_title_node(cell, core, g, rs_whose)
-        }, loc="src/sfpages/resources_node.mbt:458:11-461:13@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:460:11-463:13@stillfail")
         |> ignore
       }, fn(f) { rs_figures_node_of(f, fn() { settings::field(p(), "use") }, columns, by, most, lay, false) }, fn(e) { rs_end_node(e, core, p, g, row) })
     }
@@ -457,7 +460,7 @@ struct RsTable {
   groups : () -> Array[mbt_compat::MbtJson]
   columns : () -> Array[(String, String)]
   read : RsRead
-  lay_at : (Double, Double, Double) -> RsLayout
+  lay_at : (Double, Double, Double, Int) -> RsLayout
 }
 
 ///|
@@ -465,7 +468,7 @@ struct RsTable {
 fn rs_table_of(core : settings::Core, here : () -> settings::Here, address : String) -> RsTable {
   let v = fn() { station_part_read(core, address, resources_ask(here(), address)).value }
   let groups = rs_groups_of(address, v)
-  let columns_now = signals::computed(fn(_) { rs_columns_of(v()) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:489:21-489:94@stillfail")
+  let columns_now = signals::computed(fn(_) { rs_columns_of(v()) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:491:21-491:94@stillfail")
   let columns = fn() { columns_now.get() }
   let flat = fn() { rs_shown_of(address).flat }
   let read = rs_read(address, groups, flat)
@@ -516,9 +519,9 @@ fn rs_row_key(r : RsRow) -> String {
 fn rs_row_of_key(key : String) -> Option[RsRow] {
   let parts : Array[String] = mbt_compat::arr_to_array(mbt_compat::arr_map(key.split("\u{0}"), fn(p) { mbt_compat::str_to_owned(p) }))
   match parts {
-    __mbt_ap_7300 if __mbt_ap_7300.length() == 2 && (match (__mbt_ap_7300[0], __mbt_ap_7300[1]) { ("processes/g", k) => true, _ => false }) => match (__mbt_ap_7300[0], __mbt_ap_7300[1]) { ("processes/g", k) => Some(.RsGroup(k)), _ => panic("unreachable") }
-    __mbt_ap_7301 if __mbt_ap_7301.length() == 3 && (match (__mbt_ap_7301[0], __mbt_ap_7301[1], __mbt_ap_7301[2]) { ("processes/u", g, k) => true, _ => false }) => match (__mbt_ap_7301[0], __mbt_ap_7301[1], __mbt_ap_7301[2]) { ("processes/u", g, k) => Some(.RsUnder(g, k)), _ => panic("unreachable") }
-    __mbt_ap_7302 if __mbt_ap_7302.length() == 3 && (match (__mbt_ap_7302[0], __mbt_ap_7302[1], __mbt_ap_7302[2]) { ("processes/f", g, k) => true, _ => false }) => match (__mbt_ap_7302[0], __mbt_ap_7302[1], __mbt_ap_7302[2]) { ("processes/f", g, k) => Some(.RsFlat(g, k)), _ => panic("unreachable") }
+    __mbt_ap_7532 if __mbt_ap_7532.length() == 2 && (match (__mbt_ap_7532[0], __mbt_ap_7532[1]) { ("processes/g", k) => true, _ => false }) => match (__mbt_ap_7532[0], __mbt_ap_7532[1]) { ("processes/g", k) => Some(.RsGroup(k)), _ => panic("unreachable") }
+    __mbt_ap_7533 if __mbt_ap_7533.length() == 3 && (match (__mbt_ap_7533[0], __mbt_ap_7533[1], __mbt_ap_7533[2]) { ("processes/u", g, k) => true, _ => false }) => match (__mbt_ap_7533[0], __mbt_ap_7533[1], __mbt_ap_7533[2]) { ("processes/u", g, k) => Some(.RsUnder(g, k)), _ => panic("unreachable") }
+    __mbt_ap_7534 if __mbt_ap_7534.length() == 3 && (match (__mbt_ap_7534[0], __mbt_ap_7534[1], __mbt_ap_7534[2]) { ("processes/f", g, k) => true, _ => false }) => match (__mbt_ap_7534[0], __mbt_ap_7534[1], __mbt_ap_7534[2]) { ("processes/f", g, k) => Some(.RsFlat(g, k)), _ => panic("unreachable") }
     _ => Option::None
   }
 }
@@ -531,20 +534,20 @@ fn rs_block_node(b : view::View, core : settings::Core, address : String, table 
     b.pick(table.state, fn(f, k) {
       if k >= 0 {
         f.box(fn(x) {
-          x.padding(.Is((0.0, rs_page_gap, 0.0, 0.0)), loc="src/sfpages/resources_node.mbt:555:11-555:54@stillfail") |> ignore
+          x.padding(.Is((0.0, rs_page_gap, 0.0, 0.0)), loc="src/sfpages/resources_node.mbt:557:11-557:54@stillfail") |> ignore
           rs_foot_node(x, table.v, k == 0)
-        }, loc="src/sfpages/resources_node.mbt:554:9-557:11@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:556:9-559:11@stillfail")
         |> ignore
       }
-    }, loc="src/sfpages/resources_node.mbt:552:5-560:7@stillfail")
+    }, loc="src/sfpages/resources_node.mbt:554:5-562:7@stillfail")
     return
   }
   guard rs_row_of_key(key) is Some(r) else { return }
   b.by_room(fn(t, room) {
-    sf::style_node(t, fn() { rs_table }, loc="src/sfpages/resources_node.mbt:565:5-565:41@stillfail")
+    sf::style_node(t, fn() { rs_table }, loc="src/sfpages/resources_node.mbt:567:5-567:41@stillfail")
     let lay = rs_lay_in(t, room, table.lay_at)
-    t.box(fn(row) { rs_row_of(row, core, address, table.read, table.groups, table.columns, lay, r) }, loc="src/sfpages/resources_node.mbt:567:5-567:102@stillfail") |> ignore
-  }, loc="src/sfpages/resources_node.mbt:564:3-568:5@stillfail")
+    t.box(fn(row) { rs_row_of(row, core, address, table.read, table.groups, table.columns, lay, r) }, loc="src/sfpages/resources_node.mbt:569:5-569:102@stillfail") |> ignore
+  }, loc="src/sfpages/resources_node.mbt:566:3-570:5@stillfail")
   |> ignore
 }
 
@@ -556,9 +559,9 @@ fn rs_block_node(b : view::View, core : settings::Core, address : String, table 
 /// A row's end (rs_end_node's, or nothing for a group's) in its cell, in `parent`.
 fn rs_end_cell_node(parent : view::View, end : (view::View) -> Unit) -> Unit {
   parent.box(fn(e) {
-    sf::style_node(e, fn() { rs_end_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:581:5-581:57@stillfail")
+    sf::style_node(e, fn() { rs_end_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:583:5-583:57@stillfail")
     end(e)
-  }, loc="src/sfpages/resources_node.mbt:580:3-583:5@stillfail")
+  }, loc="src/sfpages/resources_node.mbt:582:3-585:5@stillfail")
   |> ignore
 }
 
@@ -570,13 +573,13 @@ fn rs_end_cell_node(parent : view::View, end : (view::View) -> Unit) -> Unit {
 fn rs_row_node(row : view::View, lay : () -> RsLayout, opens? : (() -> String, () -> Bool, () -> Unit), names : (view::View) -> Unit, figures : (view::View) -> Unit, end : (view::View) -> Unit) -> Unit {
   match opens {
     Some((label, open, press)) => {
-      sf::style_node(row, fn() { rs_table }, loc="src/sfpages/resources_node.mbt:602:7-602:45@stillfail")
+      sf::style_node(row, fn() { rs_table }, loc="src/sfpages/resources_node.mbt:604:7-604:45@stillfail")
       sf::action_box_node(row, label, expanded=open, fn(_) { press() }, fn(b) {
         rs_row_body(b, lay, names, figures, end)
         // (round, a list's row's: never a square patch standing in from the pane's sides, the corner rule's lit square)
-        b.radius(.Is(sf::row_corner), loc="src/sfpages/resources_node.mbt:606:9-606:37@stillfail") |> ignore
+        b.radius(.Is(sf::row_corner), loc="src/sfpages/resources_node.mbt:608:9-608:37@stillfail") |> ignore
         sf::hover_ground_node(b)
-      }, loc="src/sfpages/resources_node.mbt:603:7-608:9@stillfail")
+      }, loc="src/sfpages/resources_node.mbt:605:7-610:9@stillfail")
       |> ignore
     }
     Option::None => rs_row_body(row, lay, names, figures, end)
@@ -586,33 +589,33 @@ fn rs_row_node(row : view::View, lay : () -> RsLayout, opens? : (() -> String, (
 ///|
 /// What a row of the table (rs_row_node's) is in `row`: its names, figures and end as the layout has them.
 fn rs_row_body(row : view::View, lay : () -> RsLayout, names : (view::View) -> Unit, figures : (view::View) -> Unit, end : (view::View) -> Unit) -> Unit {
-  sf::style_node(row, fn() { rs_row.then(sf::row_least_h()) }, loc="src/sfpages/resources_node.mbt:624:3-624:63@stillfail")
+  sf::style_node(row, fn() { rs_row.then(sf::row_least_h()) }, loc="src/sfpages/resources_node.mbt:626:3-626:63@stillfail")
   row.pick(fn() { lay().stacked }, fn(r, stacked) {
-    r.row(.Is(true), loc="src/sfpages/resources_node.mbt:626:5-626:20@stillfail").grow(.Is(1.0), loc="src/sfpages/resources_node.mbt:626:5-626:34@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:626:5-626:55@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/resources_node.mbt:626:5-626:82@stillfail") |> ignore
+    r.row(.Is(true), loc="src/sfpages/resources_node.mbt:628:5-628:20@stillfail").grow(.Is(1.0), loc="src/sfpages/resources_node.mbt:628:5-628:34@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:628:5-628:55@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/resources_node.mbt:628:5-628:82@stillfail") |> ignore
     if stacked {
       r.box(fn(s) {
-        sf::style_node(s, fn() { rs_stack }, in_row=true, loc="src/sfpages/resources_node.mbt:629:9-629:58@stillfail")
+        sf::style_node(s, fn() { rs_stack }, in_row=true, loc="src/sfpages/resources_node.mbt:631:9-631:58@stillfail")
         // (its end on its names' line, centred on that line and not on both: what stands beside a block of lines
         // sits on its first, apps/mbui/AGENTS.md)
         s.box(fn(n) {
-          sf::style_node(n, fn() { rs_row }, loc="src/sfpages/resources_node.mbt:633:11-633:45@stillfail")
+          sf::style_node(n, fn() { rs_row }, loc="src/sfpages/resources_node.mbt:635:11-635:45@stillfail")
           names(n)
           rs_end_cell_node(n, end)
-        }, loc="src/sfpages/resources_node.mbt:632:9-636:11@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:634:9-638:11@stillfail")
         |> ignore
         s.box(fn(f) {
-          sf::style_node(f, fn() { rs_figures_line }, loc="src/sfpages/resources_node.mbt:639:11-639:54@stillfail")
+          sf::style_node(f, fn() { rs_figures_line }, loc="src/sfpages/resources_node.mbt:641:11-641:54@stillfail")
           figures(f)
-        }, loc="src/sfpages/resources_node.mbt:638:9-641:11@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:640:9-643:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/resources_node.mbt:628:7-643:9@stillfail")
+      }, loc="src/sfpages/resources_node.mbt:630:7-645:9@stillfail")
       |> ignore
     } else {
       names(r)
       figures(r)
       rs_end_cell_node(r, end)
     }
-  }, loc="src/sfpages/resources_node.mbt:625:3-650:5@stillfail")
+  }, loc="src/sfpages/resources_node.mbt:627:3-652:5@stillfail")
 }
 
 ///|
@@ -622,22 +625,22 @@ fn rs_row_body(row : view::View, lay : () -> RsLayout, names : (view::View) -> U
 fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : () -> Array[(String, String)], lay : () -> RsLayout, tb? : sf::GridTable) -> Unit {
   let row = fn(make : (view::View, Option[sf::GridRow]) -> Unit) {
     match tb {
-      Some(tb) => tb.row(table, fn(h, tr) { make(h, Some(tr)) }, loc="src/sfpages/resources_node.mbt:667:19-667:65@stillfail")
-      Option::None => table.box(fn(h) { make(h, Option::None) }, loc="src/sfpages/resources_node.mbt:668:15-668:49@stillfail")
+      Some(tb) => tb.row(table, fn(h, tr) { make(h, Some(tr)) }, loc="src/sfpages/resources_node.mbt:669:19-669:65@stillfail")
+      Option::None => table.box(fn(h) { make(h, Option::None) }, loc="src/sfpages/resources_node.mbt:670:15-670:49@stillfail")
     }
   }
   row(fn(h, tr) {
-    sf::style_node(h, fn() { (if lay().stacked { rs_head_row_stacked } else { rs_head_row }).then(sf::row_least_h()) }, loc="src/sfpages/resources_node.mbt:672:5-672:120@stillfail")
+    sf::style_node(h, fn() { (if lay().stacked { rs_head_row_stacked } else { rs_head_row }).then(sf::row_least_h()) }, loc="src/sfpages/resources_node.mbt:674:5-674:120@stillfail")
     h.show(fn() { !lay().stacked }, fn(first) {
-      first.row(.Is(true), loc="src/sfpages/resources_node.mbt:674:7-674:26@stillfail").grow(.Is(1.0), loc="src/sfpages/resources_node.mbt:674:7-674:40@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:674:7-674:61@stillfail") |> ignore
+      first.row(.Is(true), loc="src/sfpages/resources_node.mbt:676:7-676:26@stillfail").grow(.Is(1.0), loc="src/sfpages/resources_node.mbt:676:7-676:40@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:676:7-676:61@stillfail") |> ignore
       let head_cell = fn(key : String, style : ui::Style) {
         let look = fn(cell : view::View) {
-          sf::style_node(cell, fn() { style }, in_row=true, loc="src/sfpages/resources_node.mbt:677:11-677:60@stillfail")
-          sf::words_node(cell, fn() { sf::t(key) }, fn() { rs_head }, loc="src/sfpages/resources_node.mbt:678:11-678:70@stillfail") |> ignore
+          sf::style_node(cell, fn() { style }, in_row=true, loc="src/sfpages/resources_node.mbt:679:11-679:60@stillfail")
+          sf::words_node(cell, fn() { sf::t(key) }, fn() { rs_head }, loc="src/sfpages/resources_node.mbt:680:11-680:70@stillfail") |> ignore
         }
         match tr {
-          Some(tr) => tr.head(first, look, loc="src/sfpages/resources_node.mbt:681:23-681:43@stillfail") |> ignore
-          Option::None => first.box(look, loc="src/sfpages/resources_node.mbt:682:19-682:34@stillfail") |> ignore
+          Some(tr) => tr.head(first, look, loc="src/sfpages/resources_node.mbt:683:23-683:43@stillfail") |> ignore
+          Option::None => first.box(look, loc="src/sfpages/resources_node.mbt:684:19-684:34@stillfail") |> ignore
         }
       }
       if flat {
@@ -646,28 +649,28 @@ fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : ()
       } else {
         head_cell("web-main.resources.column.name", rs_name_cell)
       }
-    }, loc="src/sfpages/resources_node.mbt:673:5-691:7@stillfail")
+    }, loc="src/sfpages/resources_node.mbt:675:5-693:7@stillfail")
     h.each(fn() { mbt_compat::arr_mapi(columns(), fn(k, col) { (k, col.0) }) }, fn(c) { c.1 }, fn(cell, c) {
       let col = c.untracked().1
       let k = fn() { c.get().0 }
       let on = fn() { rs_shown_of(address).by == col }
       let name = fn() { sf::t("web-main.resources.column." + col) }
       // (its cell as wide as its column, the head pressed in it as wide)
-      sf::style_node(cell, fn() { rs_column_room(lay(), k()) }, in_row=true, loc="src/sfpages/resources_node.mbt:698:7-698:77@stillfail")
+      sf::style_node(cell, fn() { rs_column_room(lay(), k()) }, in_row=true, loc="src/sfpages/resources_node.mbt:700:7-700:77@stillfail")
       sf::action_box_node(cell, fn() { sf::t("web-main.resources.by", args=[("column", name())]) }, fn(_) { rs_shown.put(address, RsShown::{ ..rs_shown_of(address), by: col }) }, fn(b) {
-        sf::style_node(b, fn() { rs_column(lay(), k()).then(rs_head_pressed) }, loc="src/sfpages/resources_node.mbt:704:11-704:82@stillfail")
+        sf::style_node(b, fn() { rs_column(lay(), k()).then(rs_head_pressed) }, loc="src/sfpages/resources_node.mbt:706:11-706:82@stillfail")
         sf::words_node(b, fn() { if on() { name() + " ↓" } else { name() } }, fn() {
           if on() || sf::lit_node(b) {
             rs_head_on
           } else {
             rs_head
           }
-        }, loc="src/sfpages/resources_node.mbt:705:11-711:13@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:707:11-713:13@stillfail")
         |> ignore
-      }, loc="src/sfpages/resources_node.mbt:699:7-714:8@stillfail")
+      }, loc="src/sfpages/resources_node.mbt:701:7-716:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/resources_node.mbt:692:5-716:7@stillfail")
-    h.box(fn(e) { sf::style_node(e, fn() { rs_end_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:717:19-717:71@stillfail") }, loc="src/sfpages/resources_node.mbt:717:5-717:74@stillfail") |> ignore
+    }, loc="src/sfpages/resources_node.mbt:694:5-718:7@stillfail")
+    h.box(fn(e) { sf::style_node(e, fn() { rs_end_cell }, in_row=true, loc="src/sfpages/resources_node.mbt:719:19-719:71@stillfail") }, loc="src/sfpages/resources_node.mbt:719:5-719:74@stillfail") |> ignore
   })
   |> ignore
 }
@@ -680,29 +683,29 @@ fn rs_figures_node_of(f : view::View, u : () -> Option[mbt_compat::MbtJson], col
     let key = c.untracked().1 .0
     let strong = fn() { !plain && key == by() }
     let shared = fn() { strong() && lay().share }
-    sf::style_node(cell, fn() { rs_column(lay(), c.get().0, under=lay().stacked, shared=shared()) }, in_row=true, loc="src/sfpages/resources_node.mbt:738:5-738:114@stillfail")
+    sf::style_node(cell, fn() { rs_column(lay(), c.get().0, under=lay().stacked, shared=shared()) }, in_row=true, loc="src/sfpages/resources_node.mbt:740:5-740:114@stillfail")
     cell.show(shared, fn(s) {
       // (the room the figure leaves, the share at its start: rs_number_shared's JBetween, the share at the cell's start
       // and the figure at its end)
-      s.grow(.Is(1.0), loc="src/sfpages/resources_node.mbt:742:7-742:22@stillfail") |> ignore
+      s.grow(.Is(1.0), loc="src/sfpages/resources_node.mbt:744:7-744:22@stillfail") |> ignore
       let part = fn() {
         let m = most()
         if m > 0.0 { mbt_compat::cmp_minimum(1.0, rs_use(u(), by()) / m) } else { 0.0 }
       }
       s.box(fn(bar) {
-        sf::style_node(bar, fn() { rs_share }, in_row=true, loc="src/sfpages/resources_node.mbt:748:9-748:60@stillfail")
+        sf::style_node(bar, fn() { rs_share }, in_row=true, loc="src/sfpages/resources_node.mbt:750:9-750:60@stillfail")
         bar.box(fn(x) {
-          sf::style_node(x, fn() { rs_share_fill }, in_row=true, loc="src/sfpages/resources_node.mbt:750:11-750:65@stillfail")
-          x.grow(.By(part), loc="src/sfpages/resources_node.mbt:751:11-751:27@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:751:11-751:48@stillfail") |> ignore
-        }, loc="src/sfpages/resources_node.mbt:749:9-752:11@stillfail")
+          sf::style_node(x, fn() { rs_share_fill }, in_row=true, loc="src/sfpages/resources_node.mbt:752:11-752:65@stillfail")
+          x.grow(.By(part), loc="src/sfpages/resources_node.mbt:753:11-753:27@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:753:11-753:48@stillfail") |> ignore
+        }, loc="src/sfpages/resources_node.mbt:751:9-754:11@stillfail")
         |> ignore
-        bar.box(fn(x) { x.grow(.By(fn() { 1.0 - part() }), loc="src/sfpages/resources_node.mbt:754:25-754:58@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:754:25-754:79@stillfail") |> ignore }, loc="src/sfpages/resources_node.mbt:754:9-754:92@stillfail") |> ignore
-      }, loc="src/sfpages/resources_node.mbt:747:7-755:9@stillfail")
+        bar.box(fn(x) { x.grow(.By(fn() { 1.0 - part() }), loc="src/sfpages/resources_node.mbt:756:25-756:58@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:756:25-756:79@stillfail") |> ignore }, loc="src/sfpages/resources_node.mbt:756:9-756:92@stillfail") |> ignore
+      }, loc="src/sfpages/resources_node.mbt:749:7-757:9@stillfail")
       |> ignore
-    }, loc="src/sfpages/resources_node.mbt:739:5-757:7@stillfail")
-    sf::words_node(cell, fn() { settings::text(u(), c.get().1 .1) }, fn() { if strong() { rs_figure_strong } else { rs_figure } }, loc="src/sfpages/resources_node.mbt:758:5-758:120@stillfail")
+    }, loc="src/sfpages/resources_node.mbt:741:5-759:7@stillfail")
+    sf::words_node(cell, fn() { settings::text(u(), c.get().1 .1) }, fn() { if strong() { rs_figure_strong } else { rs_figure } }, loc="src/sfpages/resources_node.mbt:760:5-760:120@stillfail")
     |> ignore
-  }, loc="src/sfpages/resources_node.mbt:734:3-760:5@stillfail")
+  }, loc="src/sfpages/resources_node.mbt:736:3-762:5@stillfail")
 }
 
 ///|
@@ -712,31 +715,31 @@ fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[mbt_com
   let chat = fn() { settings::field(g(), "chat") }
   let session = fn() { settings::text(chat(), "session") }
   p.box(fn(title) {
-    title.row(.Is(true), loc="src/sfpages/resources_node.mbt:770:5-770:24@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/resources_node.mbt:770:5-770:52@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/resources_node.mbt:770:5-770:79@stillfail").cuts(.Is(true), loc="src/sfpages/resources_node.mbt:770:5-770:94@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:770:5-770:119@stillfail") |> ignore
+    title.row(.Is(true), loc="src/sfpages/resources_node.mbt:772:5-772:24@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/resources_node.mbt:772:5-772:52@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/resources_node.mbt:772:5-772:79@stillfail").cuts(.Is(true), loc="src/sfpages/resources_node.mbt:772:5-772:94@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:772:5-772:119@stillfail") |> ignore
     title.pick(fn() { chat() is Some(mbt_compat::MbtJson::Object(_)) && session() != "" }, fn(x, link) {
-      x.cuts(.Is(true), loc="src/sfpages/resources_node.mbt:772:7-772:23@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:772:7-772:48@stillfail") |> ignore
+      x.cuts(.Is(true), loc="src/sfpages/resources_node.mbt:774:7-774:23@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:774:7-774:48@stillfail") |> ignore
       if link {
         sf::presses_node(x, fn() { (core.open_chat)(settings::text(chat(), "station"), session(), settings::text(g(), "title")) })
-        x.says(.By(fn() { Some(view::said(view::Role::Link, label=settings::text(g(), "title"))) }), loc="src/sfpages/resources_node.mbt:775:9-775:78@stillfail") |> ignore
+        x.says(.By(fn() { Some(view::said(view::Role::Link, label=settings::text(g(), "title"))) }), loc="src/sfpages/resources_node.mbt:777:9-777:78@stillfail") |> ignore
         x.box(fn(w) {
           w
-          .words_runs(.By(fn() { [text::span(settings::text(g(), "title"), underline=sf::lit_node(x))] }), loc="src/sfpages/resources_node.mbt:777:11-778:96@stillfail")
-          .words_look(.Is(ui::style_words(style)), loc="src/sfpages/resources_node.mbt:777:11-779:50@stillfail")
-          .ink(.By(fn() { ui::style_ink(style) }), loc="src/sfpages/resources_node.mbt:777:11-780:50@stillfail")
-          .cuts(.Is(true), loc="src/sfpages/resources_node.mbt:777:11-781:26@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:777:11-782:36@stillfail")
-          .allow_ellipsis(.Is(true), loc="src/sfpages/resources_node.mbt:777:11-783:36@stillfail")
+          .words_runs(.By(fn() { [text::span(settings::text(g(), "title"), underline=sf::lit_node(x))] }), loc="src/sfpages/resources_node.mbt:779:11-780:96@stillfail")
+          .words_look(.Is(ui::style_words(style)), loc="src/sfpages/resources_node.mbt:779:11-781:50@stillfail")
+          .ink(.By(fn() { ui::style_ink(style) }), loc="src/sfpages/resources_node.mbt:779:11-782:50@stillfail")
+          .cuts(.Is(true), loc="src/sfpages/resources_node.mbt:779:11-783:26@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.mbt:779:11-784:36@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfpages/resources_node.mbt:779:11-785:36@stillfail")
           |> ignore
-        }, loc="src/sfpages/resources_node.mbt:776:9-785:11@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:778:9-787:11@stillfail")
         |> ignore
       } else {
-        sf::words_node(x, fn() { settings::text(g(), "title") }, fn() { style }, loc="src/sfpages/resources_node.mbt:788:9-788:71@stillfail") |> ignore
+        sf::words_node(x, fn() { settings::text(g(), "title") }, fn() { style }, loc="src/sfpages/resources_node.mbt:790:9-790:71@stillfail") |> ignore
       }
-    }, loc="src/sfpages/resources_node.mbt:771:5-790:7@stillfail")
+    }, loc="src/sfpages/resources_node.mbt:773:5-792:7@stillfail")
     title.show(fn() { settings::text(g(), "kind") == "station" }, fn(mark) {
-      sf::icon_node(mark, "server", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/resources_node.mbt:792:7-792:76@stillfail") |> ignore
-    }, loc="src/sfpages/resources_node.mbt:791:5-793:7@stillfail")
-  }, loc="src/sfpages/resources_node.mbt:769:3-794:5@stillfail")
+      sf::icon_node(mark, "server", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/resources_node.mbt:794:7-794:76@stillfail") |> ignore
+    }, loc="src/sfpages/resources_node.mbt:793:5-795:7@stillfail")
+  }, loc="src/sfpages/resources_node.mbt:771:3-796:5@stillfail")
   |> ignore
 }
 
@@ -752,20 +755,20 @@ fn rs_end_node(e : view::View, core : settings::Core, p : () -> Option[mbt_compa
       let pid = settings::number(p(), "pid")
       let gv = g()
       sf::confirm(sf::t("web-main.resources.endTitle"), sf::t("web-main.resources.endBody"), sf::t("web-main.resources.end"), danger=true, facts=[(sf::t("common.confirmFact.process"), name), (sf::t("common.confirmFact.pid"), pid.to_int().to_string()), (sf::t("common.confirmFact.chat"), settings::text(gv, "title"))], fn() { rs_end_now(core, gv, pid, name) })
-    }, size=rs_end_size, loc="src/sfpages/resources_node.mbt:805:13-821:25@stillfail")
-    x.alpha(.By(fn() { if sf::more_held() || sf::lit_in_node(row) || sf::lit_node(b) { 1.0 } else { 0.0 } }), loc="src/sfpages/resources_node.mbt:822:5-822:109@stillfail") |> ignore
-  }, loc="src/sfpages/resources_node.mbt:803:3-823:5@stillfail")
+    }, size=rs_end_size, loc="src/sfpages/resources_node.mbt:807:13-823:25@stillfail")
+    x.alpha(.By(fn() { if sf::more_held() || sf::lit_in_node(row) || sf::lit_node(b) { 1.0 } else { 0.0 } }), loc="src/sfpages/resources_node.mbt:824:5-824:109@stillfail") |> ignore
+  }, loc="src/sfpages/resources_node.mbt:805:3-825:5@stillfail")
 }
 
 ///|
 /// How it is read, what is missing, how it is counted (rs_foot's).
 fn rs_foot_node(r : view::View, v : () -> Option[mbt_compat::MbtJson], basis : Bool) -> Unit {
   r.box(fn(f) {
-    sf::style_node(f, fn() { rs_foot_box }, loc="src/sfpages/resources_node.mbt:830:5-830:44@stillfail")
+    sf::style_node(f, fn() { rs_foot_box }, loc="src/sfpages/resources_node.mbt:832:5-832:44@stillfail")
     f.show(fn() { settings::number(v(), "everyMs") > 0.0 }, fn(x) {
-      sf::words_node(x, fn() { sf::t("web-main.resources.every", args=[("n", (settings::number(v(), "everyMs") / 1000.0).round().to_int().to_string())]) }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.mbt:832:7-836:8@stillfail")
+      sf::words_node(x, fn() { sf::t("web-main.resources.every", args=[("n", (settings::number(v(), "everyMs") / 1000.0).round().to_int().to_string())]) }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.mbt:834:7-838:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/resources_node.mbt:831:5-838:7@stillfail")
+    }, loc="src/sfpages/resources_node.mbt:833:5-840:7@stillfail")
     let notes = fn() {
       mbt_compat::arr_filter_map(settings::items(v(), "notes"), fn(n) {
         match n {
@@ -776,13 +779,41 @@ fn rs_foot_node(r : view::View, v : () -> Option[mbt_compat::MbtJson], basis : B
     }
     f.each(fn() { mbt_compat::arr_mapi(notes(), fn(i, _) { i }) }, fn(i) { i }, fn(x, i) {
       let i = i.untracked()
-      sf::words_node(x, fn() { mbt_compat::arr_get(notes(), i).unwrap_or("") }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.mbt:849:7-849:87@stillfail") |> ignore
-    }, loc="src/sfpages/resources_node.mbt:847:5-850:7@stillfail")
+      sf::words_node(x, fn() { mbt_compat::arr_get(notes(), i).unwrap_or("") }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.mbt:851:7-851:87@stillfail") |> ignore
+    }, loc="src/sfpages/resources_node.mbt:849:5-852:7@stillfail")
     if basis {
-      sf::words_node(f, fn() { settings::text(v(), "basis") }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.mbt:852:7-852:77@stillfail") |> ignore
+      sf::words_node(f, fn() { settings::text(v(), "basis") }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.mbt:854:7-854:77@stillfail") |> ignore
     }
-  }, loc="src/sfpages/resources_node.mbt:829:3-854:5@stillfail")
+  }, loc="src/sfpages/resources_node.mbt:831:3-856:5@stillfail")
   |> ignore
+}
+
+///|
+/// Reserved widths for each active metric (`<label> <value>`) in `station_uses_node` given the available `room` width.
+/// Reserves each column's worst-case figure width from `rs_col_floors` when all metrics plus their gaps fit `room`;
+/// otherwise scales floor slack above the row-independent zero baseline (`rs_col_min`) down to fit `room` (matching
+/// `rs_layout_of`) so narrow phones keep idle values on one figure line instead of wrapping onto a third line.
+fn rs_uses_floors(room : Double, size : Double, metrics : Array[(String, String)]) -> Array[Double] {
+  let min_ws : Array[Double] = []
+  let floor_ws : Array[Double] = []
+  for m in metrics {
+    let label_w = ui::text_advance(m.0 + " ", size=size, weight=400)
+    let min_w = (label_w + ui::text_advance(rs_col_min(m.1), size=size, weight=500, style=hostapi::style_tabular)).ceil()
+    let mut most = 0.0
+    for sample in rs_col_floors(m.1) {
+      most = sf::dmax(most, ui::text_advance(sample, size=size, weight=500, style=hostapi::style_tabular))
+    }
+    let floor_w = sf::dmax(min_w, (label_w + most).ceil())
+    min_ws.push(min_w)
+    floor_ws.push(floor_w)
+  }
+  let gaps = rs_uses_gap * sf::dmax(0.0, (metrics.length() - 1).to_double())
+  let min_sum = mbt_compat::arr_fold(min_ws, 0.0, fn(s, w) { s + w })
+  let floor_sum = mbt_compat::arr_fold(floor_ws, 0.0, fn(s, w) { s + w })
+  let want = floor_sum - min_sum
+  let budget = sf::dmax(0.0, room - gaps - min_sum)
+  let ratio = if room > 0.0 && want > 0.0 && floor_sum + gaps > room { sf::dmin(1.0, budget / want) } else { 1.0 }
+  mbt_compat::arr_makei(metrics.length(), fn(k) { min_ws[k] + ((floor_ws[k] - min_ws[k]) * ratio).floor() })
 }
 
 ///|
@@ -791,71 +822,100 @@ fn rs_foot_node(r : view::View, v : () -> Option[mbt_compat::MbtJson], basis : B
 /// reads it. Pressed, `processes` (its page's choice's press of 进程).
 fn station_uses_node(p : view::View, uv : () -> Option[mbt_compat::MbtJson], processes : () -> Unit) -> Unit {
   let name = fn() { sf::t("web-pages.stations.uses", args=[("name", sf::product())]) }
-  p.box(fn(b) {
-    sf::style_node(b, fn() { rs_uses }, loc="src/sfpages/resources_node.mbt:865:5-865:40@stillfail")
+  // Measure card inner width in column `p` (never inside a flex row) so live resource ticks never probe `room.width()`
+  // twice or re-evaluate `floors` / `min_width` bindings.
+  p.by_room(fn(b, room) {
+    sf::style_node(b, fn() { rs_uses }, loc="src/sfpages/resources_node.mbt:897:5-897:40@stillfail")
     sf::presses_node(b, processes)
-    b.says(.By(fn() { Some(view::said(view::Role::Link, label=name())) }), loc="src/sfpages/resources_node.mbt:867:5-867:62@stillfail") |> ignore
+    b.says(.By(fn() { Some(view::said(view::Role::Link, label=name())) }), loc="src/sfpages/resources_node.mbt:899:5-899:62@stillfail") |> ignore
     let lit = fn() { sf::lit_node(b) }
     // (its figures worked out once a sample, both ways of the line reading them: as they were where the sample
-    // changed none of them)
+    // changed none of them; `has_net` separated so figure-only ticks never invalidate `floors` or `min_width`)
     let shown = signals::computed(fn(_) {
       let u = settings::field(uv(), "use")
-      (settings::text(u, "cpuText"), settings::text(u, "memoryText"), settings::text(u, "netText"), settings::flag(uv(), "net"))
-    }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:871:17-874:33@stillfail")
+      (settings::text(u, "cpuText"), settings::text(u, "memoryText"), settings::text(u, "netText"))
+    }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:903:17-906:33@stillfail")
+    let has_net = signals::computed(fn(_) { settings::flag(uv(), "net") }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:907:19-907:91@stillfail")
+    let floors = signals::computed(fn(_) {
+      b.words_redone() |> ignore
+      let size = sf::node_sp(b, ui::tree_theme().text_size(.Meta).0)
+      let metrics = if has_net.get() {
+        [
+          ("CPU", "cpu"),
+          (sf::t("web-main.resources.column.memory"), "memory"),
+          (sf::t("web-main.resources.column.net"), "net"),
+        ]
+      } else {
+        [("CPU", "cpu"), (sf::t("web-main.resources.column.memory"), "memory")]
+      }
+      let avail = if room.width() > 0.0 { sf::dmax(0.0, room.width() - rs_uses_gap - rs_uses_chevron) } else { 0.0 }
+      rs_uses_floors(avail, size, metrics)
+    }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.mbt:908:18-922:33@stillfail")
+    let look = signals::untracked(fn() { ui::style_words(rs_uses_words) })
+    let tab = ui::style_tabular(rs_uses_words)
     let figures = fn(f : view::View) {
-      let figure = fn(label : () -> String, value : () -> String) {
+      let figure = fn(idx : Int, label : () -> String, value : () -> String) {
         f.box(fn(w) {
           w
-          .words_runs(.By(fn() { [text::span(label() + " "), text::span(value(), weight=500, color=sf::theme().p.text)] }), loc="src/sfpages/resources_node.mbt:878:11-879:123@stillfail")
-          .words_look(.Is(ui::style_words(rs_uses_words)), loc="src/sfpages/resources_node.mbt:878:11-880:58@stillfail")
-          .ink(.By(fn() { ui::style_ink(rs_uses_words) }), loc="src/sfpages/resources_node.mbt:878:11-881:58@stillfail")
+          .min_width(.By(fn() { mbt_compat::arr_get(floors.get(), idx) }), loc="src/sfpages/resources_node.mbt:928:11-929:57@stillfail")
+          .words_runs(.By(fn() {
+            let p = sf::theme().p
+            [text::span(label() + " ", color=p.muted), text::span(value(), weight=500, color=p.text)]
+          }), loc="src/sfpages/resources_node.mbt:928:11-933:14@stillfail")
+          .words_look(.Is(look), loc="src/sfpages/resources_node.mbt:928:11-934:32@stillfail")
+          .words_tabular(.Is(tab), loc="src/sfpages/resources_node.mbt:928:11-935:34@stillfail")
           |> ignore
-        }, loc="src/sfpages/resources_node.mbt:877:9-883:11@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:927:9-937:11@stillfail")
         |> ignore
       }
-      figure(fn() { "CPU" }, fn() { shown.get().0 })
-      figure(fn() { sf::t("web-main.resources.column.memory") }, fn() { shown.get().1 })
-      f.show(fn() { shown.get().3 }, fn(w) {
+      figure(0, fn() { "CPU" }, fn() { shown.get().0 })
+      figure(1, fn() { sf::t("web-main.resources.column.memory") }, fn() { shown.get().1 })
+      let net_label = fn() { sf::t("web-main.resources.column.net") }
+      f.show(fn() { has_net.get() }, fn(w) {
         w
-        .words_runs(.By(fn() { [text::span(sf::t("web-main.resources.column.net") + " "), text::span(shown.get().2, weight=500, color=sf::theme().p.text)] }), loc="src/sfpages/resources_node.mbt:889:9-890:158@stillfail")
-        .words_look(.Is(ui::style_words(rs_uses_words)), loc="src/sfpages/resources_node.mbt:889:9-891:56@stillfail")
-        .ink(.By(fn() { ui::style_ink(rs_uses_words) }), loc="src/sfpages/resources_node.mbt:889:9-892:56@stillfail")
+        .min_width(.By(fn() { mbt_compat::arr_get(floors.get(), 2) }), loc="src/sfpages/resources_node.mbt:944:9-945:53@stillfail")
+        .words_runs(.By(fn() {
+          let p = sf::theme().p
+          [text::span(net_label() + " ", color=p.muted), text::span(shown.get().2, weight=500, color=p.text)]
+        }), loc="src/sfpages/resources_node.mbt:944:9-949:12@stillfail")
+        .words_look(.Is(look), loc="src/sfpages/resources_node.mbt:944:9-950:30@stillfail")
+        .words_tabular(.Is(tab), loc="src/sfpages/resources_node.mbt:944:9-951:32@stillfail")
         |> ignore
-      }, loc="src/sfpages/resources_node.mbt:888:7-894:9@stillfail")
+      }, loc="src/sfpages/resources_node.mbt:943:7-953:9@stillfail")
     }
     // (the line beside its name left out of its row where it has not the room, the one under it there only then:
     // View::drops)
     b.box(fn(ways) {
-      sf::style_node(ways, fn() { rs_uses_ways }, in_row=true, loc="src/sfpages/resources_node.mbt:899:7-899:63@stillfail")
-      ways.fits(.Is(true), loc="src/sfpages/resources_node.mbt:900:7-900:26@stillfail") |> ignore
+      sf::style_node(ways, fn() { rs_uses_ways }, in_row=true, loc="src/sfpages/resources_node.mbt:958:7-958:63@stillfail")
+      ways.fits(.Is(true), loc="src/sfpages/resources_node.mbt:959:7-959:26@stillfail") |> ignore
       ways.box(fn(beside) {
-        sf::style_node(beside, fn() { rs_uses_beside }, in_row=true, loc="src/sfpages/resources_node.mbt:902:9-902:69@stillfail")
-        beside.drops(.Is(1), loc="src/sfpages/resources_node.mbt:903:9-903:28@stillfail") |> ignore
-        sf::words_node(beside, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }, loc="src/sfpages/resources_node.mbt:904:9-904:95@stillfail") |> ignore
+        sf::style_node(beside, fn() { rs_uses_beside }, in_row=true, loc="src/sfpages/resources_node.mbt:961:9-961:69@stillfail")
+        beside.drops(.Is(1), loc="src/sfpages/resources_node.mbt:962:9-962:28@stillfail") |> ignore
+        sf::words_node(beside, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }, loc="src/sfpages/resources_node.mbt:963:9-963:95@stillfail") |> ignore
         beside.box(fn(f) {
-          sf::style_node(f, fn() { rs_uses_one_line }, in_row=true, loc="src/sfpages/resources_node.mbt:906:11-906:68@stillfail")
+          sf::style_node(f, fn() { rs_uses_one_line }, in_row=true, loc="src/sfpages/resources_node.mbt:965:11-965:68@stillfail")
           figures(f)
-        }, loc="src/sfpages/resources_node.mbt:905:9-908:11@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:964:9-967:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/resources_node.mbt:901:7-910:9@stillfail")
+      }, loc="src/sfpages/resources_node.mbt:960:7-969:9@stillfail")
       |> ignore
       ways.box(fn(over) {
-        sf::style_node(over, fn() { rs_uses_over }, in_row=true, loc="src/sfpages/resources_node.mbt:913:9-913:65@stillfail")
-        over.drops(.Is(-1), loc="src/sfpages/resources_node.mbt:914:9-914:27@stillfail") |> ignore
-        sf::words_node(over, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }, loc="src/sfpages/resources_node.mbt:915:9-915:93@stillfail") |> ignore
+        sf::style_node(over, fn() { rs_uses_over }, in_row=true, loc="src/sfpages/resources_node.mbt:972:9-972:65@stillfail")
+        over.drops(.Is(-1), loc="src/sfpages/resources_node.mbt:973:9-973:27@stillfail") |> ignore
+        sf::words_node(over, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }, loc="src/sfpages/resources_node.mbt:974:9-974:93@stillfail") |> ignore
         over.box(fn(f) {
-          sf::style_node(f, fn() { rs_uses_figures }, loc="src/sfpages/resources_node.mbt:917:11-917:54@stillfail")
-          f.wraps(.Is(Some(rs_uses_gap)), loc="src/sfpages/resources_node.mbt:918:11-918:41@stillfail") |> ignore
+          sf::style_node(f, fn() { rs_uses_figures }, loc="src/sfpages/resources_node.mbt:976:11-976:54@stillfail")
+          f.wraps(.Is(Some(rs_uses_gap)), loc="src/sfpages/resources_node.mbt:977:11-977:41@stillfail") |> ignore
           figures(f)
-        }, loc="src/sfpages/resources_node.mbt:916:9-920:11@stillfail")
+        }, loc="src/sfpages/resources_node.mbt:975:9-979:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/resources_node.mbt:912:7-922:9@stillfail")
+      }, loc="src/sfpages/resources_node.mbt:971:7-981:9@stillfail")
       |> ignore
-    }, loc="src/sfpages/resources_node.mbt:898:5-924:7@stillfail")
+    }, loc="src/sfpages/resources_node.mbt:957:5-983:7@stillfail")
     |> ignore
-    sf::icon_node(b, "chevron-right", rs_uses_chevron, .By(fn() { if lit() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/resources_node.mbt:926:5-926:130@stillfail")
+    sf::icon_node(b, "chevron-right", rs_uses_chevron, .By(fn() { if lit() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/resources_node.mbt:985:5-985:130@stillfail")
     |> ignore
-  }, loc="src/sfpages/resources_node.mbt:864:3-928:5@stillfail")
+  }, loc="src/sfpages/resources_node.mbt:896:3-987:5@stillfail")
   |> ignore
 }
 

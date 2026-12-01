@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -16,18 +16,18 @@ import "ui"
 test "presented_rest: a sheet's end said as it opens, the same whichever frames are drawn on its way and once it is over" {
   let t = panel_with_confirm(phone)
   t.tap_text("打开")
-  { let __mbt_aa_6070 = presented_how; if !(__mbt_aa_6070 == [.AsSheet]) { panic("assert_eq failed at presented_rest_wbtest.mbt:5") } }
+  { let __mbt_aa_6081 = presented_how; if !(__mbt_aa_6081 == [.AsSheet]) { panic("assert_eq failed at presented_rest_wbtest.mbt:5") } }
   let end = presented_rest()
-  { let __mbt_aa_6071 = end > t.time() && end < 1.0e300; let __mbt_aa_6072 : String = "\{mbt_compat::double_to_string(end)} at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_6071) { panic("assertion failed at presented_rest_wbtest.mbt:7: " + __mbt_aa_6072) } }
+  { let __mbt_aa_6082 = end > t.time() && end < 1.0e300; let __mbt_aa_6083 : String = "\{mbt_compat::double_to_string(end)} at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_6082) { panic("assertion failed at presented_rest_wbtest.mbt:7: " + __mbt_aa_6083) } }
   // (a frame more, half way, at its end, past it: its end as it was said, not as tall as the frame last drawn had it)
   t.frame()
-  { let __mbt_aa_6073 = presented_rest(); let __mbt_aa_6074 = end; if !(__mbt_aa_6073 == __mbt_aa_6074) { panic("assert_eq failed at presented_rest_wbtest.mbt:10") } }
+  { let __mbt_aa_6084 = presented_rest(); let __mbt_aa_6085 = end; if !(__mbt_aa_6084 == __mbt_aa_6085) { panic("assert_eq failed at presented_rest_wbtest.mbt:10") } }
   t.run_for((end - t.time()) / 2.0)
-  { let __mbt_aa_6075 = presented_rest(); let __mbt_aa_6076 = end; if !(__mbt_aa_6075 == __mbt_aa_6076) { panic("assert_eq failed at presented_rest_wbtest.mbt:12") } }
+  { let __mbt_aa_6086 = presented_rest(); let __mbt_aa_6087 = end; if !(__mbt_aa_6086 == __mbt_aa_6087) { panic("assert_eq failed at presented_rest_wbtest.mbt:12") } }
   t.run_for(end - t.time())
-  { let __mbt_aa_6077 = presented_rest(); let __mbt_aa_6078 = end; if !(__mbt_aa_6077 == __mbt_aa_6078) { panic("assert_eq failed at presented_rest_wbtest.mbt:14") } }
+  { let __mbt_aa_6088 = presented_rest(); let __mbt_aa_6089 = end; if !(__mbt_aa_6088 == __mbt_aa_6089) { panic("assert_eq failed at presented_rest_wbtest.mbt:14") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6079 = presented_rest(); let __mbt_aa_6080 = end; if !(__mbt_aa_6079 == __mbt_aa_6080) { panic("assert_eq failed at presented_rest_wbtest.mbt:16") } }
+  { let __mbt_aa_6090 = presented_rest(); let __mbt_aa_6091 = end; if !(__mbt_aa_6090 == __mbt_aa_6091) { panic("assert_eq failed at presented_rest_wbtest.mbt:16") } }
 }
 
 ///|
@@ -36,10 +36,10 @@ test "presented_rest: on a display's 7 frames a second, the end it said as it op
   t.set_frame_period(seven_a_second)
   t.tap_text("打开")
   let end = presented_rest()
-  { let __mbt_aa_6081 = end > t.time() && end < 1.0e300; let __mbt_aa_6082 : String = "\{mbt_compat::double_to_string(end)} at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_6081) { panic("assertion failed at presented_rest_wbtest.mbt:25: " + __mbt_aa_6082) } }
+  { let __mbt_aa_6092 = end > t.time() && end < 1.0e300; let __mbt_aa_6093 : String = "\{mbt_compat::double_to_string(end)} at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_6092) { panic("assertion failed at presented_rest_wbtest.mbt:25: " + __mbt_aa_6093) } }
   t.run_for(end - t.time() + seven_a_second)
-  { let __mbt_aa_6083 = t.time() > end; mbt_compat::assert_true(__mbt_aa_6083, "presented_rest_wbtest.mbt:27") }
-  { let __mbt_aa_6084 = presented_rest(); let __mbt_aa_6085 = end; if !(__mbt_aa_6084 == __mbt_aa_6085) { panic("assert_eq failed at presented_rest_wbtest.mbt:28") } }
+  { let __mbt_aa_6094 = t.time() > end; mbt_compat::assert_true(__mbt_aa_6094, "presented_rest_wbtest.mbt:27") }
+  { let __mbt_aa_6095 = presented_rest(); let __mbt_aa_6096 = end; if !(__mbt_aa_6095 == __mbt_aa_6096) { panic("assert_eq failed at presented_rest_wbtest.mbt:28") } }
 }
 
 ///|
@@ -71,11 +71,11 @@ test "presented_rest: a step further in whose page grows, asked before a frame d
   t.run_for(ui::move_most_ms)
   more.set(true)
   let end = presented_rest()
-  { let __mbt_aa_6086 = end > t.time() && end < 1.0e300; let __mbt_aa_6087 : String = "\{mbt_compat::double_to_string(end)} at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_6086) { panic("assertion failed at presented_rest_wbtest.mbt:60: " + __mbt_aa_6087) } }
+  { let __mbt_aa_6097 = end > t.time() && end < 1.0e300; let __mbt_aa_6098 : String = "\{mbt_compat::double_to_string(end)} at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_6097) { panic("assertion failed at presented_rest_wbtest.mbt:60: " + __mbt_aa_6098) } }
   t.run_for(end - t.time())
   let (top, h) = one_sheet(t)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6088 = one_sheet(t); let __mbt_aa_6089 = (top, h); let __mbt_aa_6090 : String = "at rest by \{mbt_compat::double_to_string(end)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (top, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, then \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_6088 == __mbt_aa_6089) { panic("assert_eq failed at presented_rest_wbtest.mbt:64" + ": " + __mbt_aa_6090) } }
+  { let __mbt_aa_6099 = one_sheet(t); let __mbt_aa_6100 = (top, h); let __mbt_aa_6101 : String = "at rest by \{mbt_compat::double_to_string(end)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (top, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, then \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one_sheet(t); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_6099 == __mbt_aa_6100) { panic("assert_eq failed at presented_rest_wbtest.mbt:64" + ": " + __mbt_aa_6101) } }
 }
 
 ///|

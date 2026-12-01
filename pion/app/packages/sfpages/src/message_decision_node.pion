@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "paint"
@@ -45,14 +45,14 @@ enum Asks {
 /// What post `m` asks under it (message_decision's cases).
 fn decision_asks(m : sfbase::Message) -> Asks {
   match m.card {
-    Option::Some(__mbt_sp_4050) if (__mbt_sp_4050.kind == "login") && (match __mbt_sp_4050.login { login => (login != ""), _ => false }) => match __mbt_sp_4050.login { login => .Login, _ => panic("unreachable") }
+    Option::Some(__mbt_sp_4270) if (__mbt_sp_4270.kind == "login") && (match __mbt_sp_4270.login { login => (login != ""), _ => false }) => match __mbt_sp_4270.login { login => .Login, _ => panic("unreachable") }
     Option::None if m.options is Option::None => if m.asked { .Alone } else { Asks::Nothing }
-    Option::Some(__mbt_sp_4051) if (match __mbt_sp_4051.ask { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4052) if (match __mbt_sp_4052.phone { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4053) if (match __mbt_sp_4053.signin { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4054) if (match __mbt_sp_4054.rig { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4055) if (match __mbt_sp_4055.password { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4056) if __mbt_sp_4056.kind == "text" && __mbt_sp_4056.vault == "" => Asks::Text
+    Option::Some(__mbt_sp_4271) if (match __mbt_sp_4271.ask { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4272) if (match __mbt_sp_4272.phone { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4273) if (match __mbt_sp_4273.signin { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4274) if (match __mbt_sp_4274.rig { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4275) if (match __mbt_sp_4275.password { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4276) if __mbt_sp_4276.kind == "text" && __mbt_sp_4276.vault == "" => Asks::Text
     _ => .Options
   }
 }
@@ -172,7 +172,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
   // (how it went, once settled)
   let outcome = fn() {
     match m().decision {
-      Option::Some(__mbt_sp_4057) if (match __mbt_sp_4057.text { Some(words) => true, _ => false }) => match __mbt_sp_4057.text { Some(words) => if settled() { Some(words) } else { None }, _ => panic("unreachable") }
+      Option::Some(__mbt_sp_4277) if (match __mbt_sp_4277.text { Some(words) => true, _ => false }) => match __mbt_sp_4277.text { Some(words) => if settled() { Some(words) } else { None }, _ => panic("unreachable") }
       _ => None
     }
   }
@@ -206,10 +206,10 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           s.box(fn(b) {
             sf::style_node(b, fn() { decision_box }, loc="src/sfpages/message_decision_node.mbt:210:13-210:53@stillfail")
             // (who decides)
-            b.show(fn() { (match open_m().card { Option::Some(__mbt_sp_4058) if ((match __mbt_sp_4058.assignee_text { Some(_) => true, _ => false })) => true, _ => false }) }, fn(w) {
+            b.show(fn() { (match open_m().card { Option::Some(__mbt_sp_4278) if ((match __mbt_sp_4278.assignee_text { Some(_) => true, _ => false })) => true, _ => false }) }, fn(w) {
               sf::words_node(w, fn() {
                 match open_m().card {
-                  Option::Some(__mbt_sp_4059) if (match __mbt_sp_4059.assignee_text { Some(a) => true, _ => false }) => match __mbt_sp_4059.assignee_text { Some(a) => a, _ => panic("unreachable") }
+                  Option::Some(__mbt_sp_4279) if (match __mbt_sp_4279.assignee_text { Some(a) => true, _ => false }) => match __mbt_sp_4279.assignee_text { Some(a) => a, _ => panic("unreachable") }
                   _ => ""
                 }
               }, fn() { settled_line }, loc="src/sfpages/message_decision_node.mbt:213:15-222:16@stillfail")
@@ -356,7 +356,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
   let chosen = fn() -> Option[Int] {
     guard settled() else { return Option::None }
     match m().decision {
-      Option::Some(__mbt_sp_4060) if (match __mbt_sp_4060.chosen { Some(label) => true, _ => false }) => match __mbt_sp_4060.chosen { Some(label) => {
+      Option::Some(__mbt_sp_4280) if (match __mbt_sp_4280.chosen { Some(label) => true, _ => false }) => match __mbt_sp_4280.chosen { Some(label) => {
         let opts = list()
         let mut found : Option[Int] = Option::None
         for let mut i = 0; i < opts.length(); i = i + 1 {
@@ -450,7 +450,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       sf::style_node(b, fn() { signin_typed.then(sf::top_reach(sf::button_height())) }, loc="src/sfpages/message_decision_node.mbt:492:7-492:88@stillfail")
       sf::textarea_node(b, field, rows=2, most=8, corner=sf::top_reach_corner(sf::button_height()), placeholder_by=fn() {
         match m().card {
-          Option::Some(__mbt_sp_4061) => match __mbt_sp_4061.placeholder { placeholder => if mbt_compat::str_trim(placeholder, chars=" \n\t") != "" {
+          Option::Some(__mbt_sp_4281) => match __mbt_sp_4281.placeholder { placeholder => if mbt_compat::str_trim(placeholder, chars=" \n\t") != "" {
             placeholder
           } else {
             sf::t("web-main.decisions.replyPlaceholder")

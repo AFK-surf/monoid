@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -22,7 +22,7 @@ import "ui"
 fn news_home(calls : Array[String]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_13987 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_14018 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "changelog" {
       sfbase::Topic::{
         value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("build", mbt_compat::MbtJson::Number(Double::from_bits(0x4094780000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", mbt_compat::MbtJson::Array([])), ("news", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("build", mbt_compat::MbtJson::String("0.1.1310")), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("设置里可以注销账号"), mbt_compat::MbtJson::String("聊天顶栏会提示 station 更新")]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("执行历史里可以认领 Slack 用户"), mbt_compat::MbtJson::String("后台任务的面板可以拖高")]))]))]))])))]))),
@@ -32,10 +32,10 @@ fn news_home(calls : Array[String]) -> ui::Tester {
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_13987.topic_key, topic_keyed: __mbt_su_b_13987.topic_keyed, topic_scope: __mbt_su_b_13987.topic_scope, topic_alive: __mbt_su_b_13987.topic_alive, topic_lease_own: __mbt_su_b_13987.topic_lease_own, waits: __mbt_su_b_13987.waits, generation: __mbt_su_b_13987.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_14018.topic_key, topic_keyed: __mbt_su_b_14018.topic_keyed, topic_scope: __mbt_su_b_14018.topic_scope, topic_alive: __mbt_su_b_14018.topic_alive, topic_lease_own: __mbt_su_b_14018.topic_lease_own, waits: __mbt_su_b_14018.waits, generation: __mbt_su_b_14018.generation, call: fn(name, params, done) {
     calls.push(name)
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_13987.call_bytes, read_bytes: __mbt_su_b_13987.read_bytes, read_going: __mbt_su_b_13987.read_going, stream: __mbt_su_b_13987.stream, cancel: __mbt_su_b_13987.cancel, sign_in: __mbt_su_b_13987.sign_in, signing_in: __mbt_su_b_13987.signing_in, sign_in_step: __mbt_su_b_13987.sign_in_step, picture: __mbt_su_b_13987.picture, picture_waits: __mbt_su_b_13987.picture_waits, fatal: __mbt_su_b_13987.fatal, file: __mbt_su_b_13987.file, poster: __mbt_su_b_13987.poster, draft_picture: __mbt_su_b_13987.draft_picture, images: __mbt_su_b_13987.images, now: __mbt_su_b_13987.now, leave: __mbt_su_b_13987.leave, release: __mbt_su_b_13987.release, refresh: __mbt_su_b_13987.refresh, read_only: __mbt_su_b_13987.read_only, reads_ahead: __mbt_su_b_13987.reads_ahead, asks_devices: __mbt_su_b_13987.asks_devices, asks_outline: __mbt_su_b_13987.asks_outline, switches_ahead: __mbt_su_b_13987.switches_ahead, asks_station_updates: __mbt_su_b_13987.asks_station_updates, asks_station_move: __mbt_su_b_13987.asks_station_move, asks_station_workspaces: __mbt_su_b_13987.asks_station_workspaces, asks_terminals: __mbt_su_b_13987.asks_terminals, asks_agent_rates: __mbt_su_b_13987.asks_agent_rates, swr_views: __mbt_su_b_13987.swr_views, gates_opens: __mbt_su_b_13987.gates_opens } }
+  }, call_bytes: __mbt_su_b_14018.call_bytes, read_bytes: __mbt_su_b_14018.read_bytes, read_going: __mbt_su_b_14018.read_going, stream: __mbt_su_b_14018.stream, cancel: __mbt_su_b_14018.cancel, sign_in: __mbt_su_b_14018.sign_in, signing_in: __mbt_su_b_14018.signing_in, sign_in_step: __mbt_su_b_14018.sign_in_step, picture: __mbt_su_b_14018.picture, picture_waits: __mbt_su_b_14018.picture_waits, fatal: __mbt_su_b_14018.fatal, file: __mbt_su_b_14018.file, poster: __mbt_su_b_14018.poster, draft_picture: __mbt_su_b_14018.draft_picture, images: __mbt_su_b_14018.images, now: __mbt_su_b_14018.now, leave: __mbt_su_b_14018.leave, release: __mbt_su_b_14018.release, refresh: __mbt_su_b_14018.refresh, read_only: __mbt_su_b_14018.read_only, reads_ahead: __mbt_su_b_14018.reads_ahead, asks_devices: __mbt_su_b_14018.asks_devices, asks_outline: __mbt_su_b_14018.asks_outline, switches_ahead: __mbt_su_b_14018.switches_ahead, asks_station_updates: __mbt_su_b_14018.asks_station_updates, asks_station_move: __mbt_su_b_14018.asks_station_move, asks_station_workspaces: __mbt_su_b_14018.asks_station_workspaces, asks_terminals: __mbt_su_b_14018.asks_terminals, asks_agent_rates: __mbt_su_b_14018.asks_agent_rates, swr_views: __mbt_su_b_14018.swr_views, gates_opens: __mbt_su_b_14018.gates_opens } }
   ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_news_wbtest.mbt:37:3-37:92@stillfail")
 }
 
@@ -43,14 +43,14 @@ fn news_home(calls : Array[String]) -> ui::Tester {
 test "Home after an update: the build it is now, its first three changes, how many more" {
   let calls : Array[String] = []
   let t = news_home(calls)
-  { let __mbt_aa_13988 = t.find("已更新到 0.1.1310") is Some(_); mbt_compat::assert_true(__mbt_aa_13988, "home_news_wbtest.mbt:44") }
-  { let __mbt_aa_13989 = t.find("设置里可以注销账号") is Some(_); mbt_compat::assert_true(__mbt_aa_13989, "home_news_wbtest.mbt:45") }
-  { let __mbt_aa_13990 = t.find("后台任务的面板可以拖高") is Option::None; let __mbt_aa_13991 : String = "the fourth is not said"; if !(__mbt_aa_13990) { panic("assertion failed at home_news_wbtest.mbt:46: " + __mbt_aa_13991) } }
-  { let __mbt_aa_13992 = t.find("还有 1 项") is Some(_); mbt_compat::assert_true(__mbt_aa_13992, "home_news_wbtest.mbt:47") }
+  { let __mbt_aa_14019 = t.find("已更新到 0.1.1310") is Some(_); mbt_compat::assert_true(__mbt_aa_14019, "home_news_wbtest.mbt:44") }
+  { let __mbt_aa_14020 = t.find("设置里可以注销账号") is Some(_); mbt_compat::assert_true(__mbt_aa_14020, "home_news_wbtest.mbt:45") }
+  { let __mbt_aa_14021 = t.find("后台任务的面板可以拖高") is Option::None; let __mbt_aa_14022 : String = "the fourth is not said"; if !(__mbt_aa_14021) { panic("assertion failed at home_news_wbtest.mbt:46: " + __mbt_aa_14022) } }
+  { let __mbt_aa_14023 = t.find("还有 1 项") is Some(_); mbt_compat::assert_true(__mbt_aa_14023, "home_news_wbtest.mbt:47") }
   // above the first day's rows
   let (_, news) = mbt_compat::opt_unwrap(t.find("已更新到 0.1.1310"))
   let (_, day) = mbt_compat::opt_unwrap(t.find("今天"))
-  { let __mbt_aa_13993 = news < day; mbt_compat::assert_true(__mbt_aa_13993, "home_news_wbtest.mbt:51") }
+  { let __mbt_aa_14024 = news < day; mbt_compat::assert_true(__mbt_aa_14024, "home_news_wbtest.mbt:51") }
 }
 
 ///|
@@ -58,7 +58,7 @@ test "Home's news: tapped, the changelog; its × lets it go at once and tells th
   let calls : Array[String] = []
   let t = news_home(calls)
   t.tap_text("设置里可以注销账号")
-  { let __mbt_aa_13994 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Changelog); mbt_compat::assert_true(__mbt_aa_13994, "home_news_wbtest.mbt:59") }
+  { let __mbt_aa_14025 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Changelog); mbt_compat::assert_true(__mbt_aa_14025, "home_news_wbtest.mbt:59") }
   let calls : Array[String] = []
   let t = news_home(calls)
   let (x, y, w, _) = mbt_compat::opt_unwrap(t.rect_of("已更新到 0.1.1310"))
@@ -66,6 +66,6 @@ test "Home's news: tapped, the changelog; its × lets it go at once and tells th
   ignore(w)
   // the × at the card's right, on the head's line
   t.tap(390.0 - 12.0 - 6.0 - 16.0, y + 4.0)
-  { let __mbt_aa_13995 = calls.contains("changelog.seen"); mbt_compat::assert_true(__mbt_aa_13995, "home_news_wbtest.mbt:67") }
-  { let __mbt_aa_13996 = t.find("已更新到 0.1.1310") is Option::None; mbt_compat::assert_true(__mbt_aa_13996, "home_news_wbtest.mbt:68") }
+  { let __mbt_aa_14026 = calls.contains("changelog.seen"); mbt_compat::assert_true(__mbt_aa_14026, "home_news_wbtest.mbt:67") }
+  { let __mbt_aa_14027 = t.find("已更新到 0.1.1310") is Option::None; mbt_compat::assert_true(__mbt_aa_14027, "home_news_wbtest.mbt:68") }
 }

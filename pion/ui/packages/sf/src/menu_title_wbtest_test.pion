@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -40,8 +40,8 @@ fn titled_menu_tester(items : Array[Option[MenuItem]]) -> ui::Tester {
 test "a menu's title: over a heading of its own first, not drawn; over a row, drawn; its name either way" {
   let row = Some(menu_item_of("Willow 的桌面", fn() { }, icon="monitor"))
   let headed = titled_menu_tester([Some(menu_item_of("屏幕", fn() { }, heading=true)), row])
-  { let __mbt_aa_3660 = (headed.find("远程") is Option::None, headed.find("屏幕") is Some(_)); let __mbt_aa_3661 = (true, true); if !(__mbt_aa_3660 == __mbt_aa_3661) { panic("assert_eq failed at menu_title_wbtest.mbt:29") } }
-  { let __mbt_aa_3662 = headed.query(view::Role::Menu, label="远程") is Some(_); mbt_compat::assert_true(__mbt_aa_3662, "menu_title_wbtest.mbt:30") }
+  { let __mbt_aa_3671 = (headed.find("远程") is Option::None, headed.find("屏幕") is Some(_)); let __mbt_aa_3672 = (true, true); if !(__mbt_aa_3671 == __mbt_aa_3672) { panic("assert_eq failed at menu_title_wbtest.mbt:29") } }
+  { let __mbt_aa_3673 = headed.query(view::Role::Menu, label="远程") is Some(_); mbt_compat::assert_true(__mbt_aa_3673, "menu_title_wbtest.mbt:30") }
   let plain = titled_menu_tester([row])
-  { let __mbt_aa_3663 = plain.find("远程") is Some(_); mbt_compat::assert_true(__mbt_aa_3663, "menu_title_wbtest.mbt:32") }
+  { let __mbt_aa_3674 = plain.find("远程") is Some(_); mbt_compat::assert_true(__mbt_aa_3674, "menu_title_wbtest.mbt:32") }
 }

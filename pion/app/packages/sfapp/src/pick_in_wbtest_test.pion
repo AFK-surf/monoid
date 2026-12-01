@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "hostapi"
 import "mbt_compat"
@@ -27,7 +27,7 @@ fn pick_test_source(calls : Array[Made], mode? : String) -> sfbase::Source {
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "chat" }
 
   let base = sffixture::fixture(mode)
-  { let __mbt_su_b_20051 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20051.topic_read, topic_key: __mbt_su_b_20051.topic_key, topic_keyed: __mbt_su_b_20051.topic_keyed, topic_scope: __mbt_su_b_20051.topic_scope, topic_alive: __mbt_su_b_20051.topic_alive, topic_lease_own: __mbt_su_b_20051.topic_lease_own, waits: __mbt_su_b_20051.waits, generation: __mbt_su_b_20051.generation, call: fn(name, params, done) {
+  { let __mbt_su_b_20163 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20163.topic_read, topic_key: __mbt_su_b_20163.topic_key, topic_keyed: __mbt_su_b_20163.topic_keyed, topic_scope: __mbt_su_b_20163.topic_scope, topic_alive: __mbt_su_b_20163.topic_alive, topic_lease_own: __mbt_su_b_20163.topic_lease_own, waits: __mbt_su_b_20163.waits, generation: __mbt_su_b_20163.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if mbt_compat::str_has_prefix(name, "composer.") {
       (base.call)(name, params, done)
@@ -37,13 +37,13 @@ fn pick_test_source(calls : Array[Made], mode? : String) -> sfbase::Source {
   }, call_bytes: fn(name, params, bytes, done) {
     calls.push(Made::{ name: name, params: params, bytes: Some(bytes), done: done })
     (base.call_bytes)(name, params, bytes, done)
-  }, read_bytes: __mbt_su_b_20051.read_bytes, read_going: __mbt_su_b_20051.read_going, stream: fn(name, params, bytes, on_value, done) {
+  }, read_bytes: __mbt_su_b_20163.read_bytes, read_going: __mbt_su_b_20163.read_going, stream: fn(name, params, bytes, on_value, done) {
     if name != "station.upload.part" {
       return (base.stream)(name, params, bytes, on_value, done)
     }
     calls.push(Made::{ name: name, params: params, bytes: bytes, done: done })
     0
-  }, cancel: __mbt_su_b_20051.cancel, sign_in: __mbt_su_b_20051.sign_in, signing_in: __mbt_su_b_20051.signing_in, sign_in_step: __mbt_su_b_20051.sign_in_step, picture: __mbt_su_b_20051.picture, picture_waits: __mbt_su_b_20051.picture_waits, fatal: __mbt_su_b_20051.fatal, file: __mbt_su_b_20051.file, poster: __mbt_su_b_20051.poster, draft_picture: __mbt_su_b_20051.draft_picture, images: __mbt_su_b_20051.images, now: __mbt_su_b_20051.now, leave: __mbt_su_b_20051.leave, release: __mbt_su_b_20051.release, refresh: __mbt_su_b_20051.refresh, read_only: __mbt_su_b_20051.read_only, reads_ahead: __mbt_su_b_20051.reads_ahead, asks_devices: __mbt_su_b_20051.asks_devices, asks_outline: __mbt_su_b_20051.asks_outline, switches_ahead: __mbt_su_b_20051.switches_ahead, asks_station_updates: __mbt_su_b_20051.asks_station_updates, asks_station_move: __mbt_su_b_20051.asks_station_move, asks_station_workspaces: __mbt_su_b_20051.asks_station_workspaces, asks_terminals: __mbt_su_b_20051.asks_terminals, asks_agent_rates: __mbt_su_b_20051.asks_agent_rates, swr_views: __mbt_su_b_20051.swr_views, gates_opens: __mbt_su_b_20051.gates_opens } }
+  }, cancel: __mbt_su_b_20163.cancel, sign_in: __mbt_su_b_20163.sign_in, signing_in: __mbt_su_b_20163.signing_in, sign_in_step: __mbt_su_b_20163.sign_in_step, picture: __mbt_su_b_20163.picture, picture_waits: __mbt_su_b_20163.picture_waits, fatal: __mbt_su_b_20163.fatal, file: __mbt_su_b_20163.file, poster: __mbt_su_b_20163.poster, draft_picture: __mbt_su_b_20163.draft_picture, images: __mbt_su_b_20163.images, now: __mbt_su_b_20163.now, leave: __mbt_su_b_20163.leave, release: __mbt_su_b_20163.release, refresh: __mbt_su_b_20163.refresh, read_only: __mbt_su_b_20163.read_only, reads_ahead: __mbt_su_b_20163.reads_ahead, asks_devices: __mbt_su_b_20163.asks_devices, asks_outline: __mbt_su_b_20163.asks_outline, switches_ahead: __mbt_su_b_20163.switches_ahead, asks_station_updates: __mbt_su_b_20163.asks_station_updates, asks_station_move: __mbt_su_b_20163.asks_station_move, asks_station_workspaces: __mbt_su_b_20163.asks_station_workspaces, asks_terminals: __mbt_su_b_20163.asks_terminals, asks_agent_rates: __mbt_su_b_20163.asks_agent_rates, swr_views: __mbt_su_b_20163.swr_views, gates_opens: __mbt_su_b_20163.gates_opens } }
 }
 
 ///|
@@ -78,16 +78,16 @@ test "small touch ＋ → recent photo in the strip: what Picks.photo reads goes
   let (_, py) = t.locate("=照片和视频")[0]
   t.tap(150.0, py - 80.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20052 = t.pick_asks() == [.Photos]; mbt_compat::assert_true(__mbt_aa_20052, "pick_in_wbtest.mbt:64") }
-  { let __mbt_aa_20053 = named(calls, "composer.add").length(); let __mbt_aa_20054 = 0; if !(__mbt_aa_20053 == __mbt_aa_20054) { panic("assert_eq failed at pick_in_wbtest.mbt:65") } }
+  { let __mbt_aa_20164 = t.pick_asks() == [.Photos]; mbt_compat::assert_true(__mbt_aa_20164, "pick_in_wbtest.mbt:64") }
+  { let __mbt_aa_20165 = named(calls, "composer.add").length(); let __mbt_aa_20166 = 0; if !(__mbt_aa_20165 == __mbt_aa_20166) { panic("assert_eq failed at pick_in_wbtest.mbt:65") } }
   t.picks([("recent.png", pick_test_png())])
   t.pick_answer(1)
   t.run_for(ui::move_most_ms)
   let added = named(calls, "composer.add")
-  { let __mbt_aa_20055 = added.length(); let __mbt_aa_20056 = 1; if !(__mbt_aa_20055 == __mbt_aa_20056) { panic("assert_eq failed at pick_in_wbtest.mbt:70") } }
-  { let __mbt_aa_20057 = settings::text(handed(added[0]), "name"); let __mbt_aa_20058 = "recent.png"; if !(__mbt_aa_20057 == __mbt_aa_20058) { panic("assert_eq failed at pick_in_wbtest.mbt:71") } }
+  { let __mbt_aa_20167 = added.length(); let __mbt_aa_20168 = 1; if !(__mbt_aa_20167 == __mbt_aa_20168) { panic("assert_eq failed at pick_in_wbtest.mbt:70") } }
+  { let __mbt_aa_20169 = settings::text(handed(added[0]), "name"); let __mbt_aa_20170 = "recent.png"; if !(__mbt_aa_20169 == __mbt_aa_20170) { panic("assert_eq failed at pick_in_wbtest.mbt:71") } }
   let remove = sf::t("web-main.file.remove", args=[("name", "recent.png")])
-  { let __mbt_aa_20059 = t.query(.Button, label=remove) is Some(_); let __mbt_aa_20060 : String = "sems=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.semantics(), fn(s) { (s.role, s.label, s.hidden) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_1.0).__mbt_debug_repr()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.2).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20059) { panic("assertion failed at pick_in_wbtest.mbt:73: " + __mbt_aa_20060) } }
+  { let __mbt_aa_20171 = t.query(.Button, label=remove) is Some(_); let __mbt_aa_20172 : String = "sems=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.semantics(), fn(s) { (s.role, s.label, s.hidden) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_1.0).__mbt_debug_repr()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.2).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20171) { panic("assertion failed at pick_in_wbtest.mbt:73: " + __mbt_aa_20172) } }
 }
 
 ///|
@@ -123,17 +123,17 @@ test "large touch ＋ → 照片 (an unfolded phone or tablet's panel beside ＋
   let (x, y) = t.locate("=照片和视频")[0]
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20061 = t.pick_asks() == [.Photos]; mbt_compat::assert_true(__mbt_aa_20061, "pick_in_wbtest.mbt:112") }
-  { let __mbt_aa_20062 = named(calls, "composer.add").length(); let __mbt_aa_20063 = 0; if !(__mbt_aa_20062 == __mbt_aa_20063) { panic("assert_eq failed at pick_in_wbtest.mbt:113") } }
+  { let __mbt_aa_20173 = t.pick_asks() == [.Photos]; mbt_compat::assert_true(__mbt_aa_20173, "pick_in_wbtest.mbt:112") }
+  { let __mbt_aa_20174 = named(calls, "composer.add").length(); let __mbt_aa_20175 = 0; if !(__mbt_aa_20174 == __mbt_aa_20175) { panic("assert_eq failed at pick_in_wbtest.mbt:113") } }
   t.picks([("IMG_0001.HEIC", heic)])
   t.pick_answer(1)
   t.run_for(ui::move_most_ms)
   let added = named(calls, "composer.add")
-  { let __mbt_aa_20064 = added.length(); let __mbt_aa_20065 = 1; if !(__mbt_aa_20064 == __mbt_aa_20065) { panic("assert_eq failed at pick_in_wbtest.mbt:118") } }
+  { let __mbt_aa_20176 = added.length(); let __mbt_aa_20177 = 1; if !(__mbt_aa_20176 == __mbt_aa_20177) { panic("assert_eq failed at pick_in_wbtest.mbt:118") } }
   let one = handed(added[0])
-  { let __mbt_aa_20066 = settings::text(one, "name"); let __mbt_aa_20067 = "IMG_0001.HEIC"; if !(__mbt_aa_20066 == __mbt_aa_20067) { panic("assert_eq failed at pick_in_wbtest.mbt:120") } }
+  { let __mbt_aa_20178 = settings::text(one, "name"); let __mbt_aa_20179 = "IMG_0001.HEIC"; if !(__mbt_aa_20178 == __mbt_aa_20179) { panic("assert_eq failed at pick_in_wbtest.mbt:120") } }
   let pic = mbt_compat::ordered_map_get_mapkey(sfbase::writing_pictures, settings::text(one, "id")).unwrap_or("")
-  { let __mbt_aa_20068 = mbt_compat::str_has_prefix(pic, "mem:writing/"); let __mbt_aa_20069 : String = "pic=\{pic}"; if !(__mbt_aa_20068) { panic("assertion failed at pick_in_wbtest.mbt:122: " + __mbt_aa_20069) } }
+  { let __mbt_aa_20180 = mbt_compat::str_has_prefix(pic, "mem:writing/"); let __mbt_aa_20181 : String = "pic=\{pic}"; if !(__mbt_aa_20180) { panic("assertion failed at pick_in_wbtest.mbt:122: " + __mbt_aa_20181) } }
 }
 
 ///|
@@ -158,14 +158,14 @@ test "pointer ＋ (with the field let go) and ⌘U: the file picked goes into th
       t.tap(rx + rw / 2.0, ry + rh / 2.0)
     }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20070 = t.pick_asks() == [.Files]; let __mbt_aa_20071 : String = "by_key=\{by_key}"; if !(__mbt_aa_20070) { panic("assertion failed at pick_in_wbtest.mbt:147: " + __mbt_aa_20071) } }
-    { let __mbt_aa_20072 = named(calls, "composer.add").length(); let __mbt_aa_20073 = 0; let __mbt_aa_20074 : String = "by_key=\{by_key}"; if !(__mbt_aa_20072 == __mbt_aa_20073) { panic("assert_eq failed at pick_in_wbtest.mbt:148" + ": " + __mbt_aa_20074) } }
+    { let __mbt_aa_20182 = t.pick_asks() == [.Files]; let __mbt_aa_20183 : String = "by_key=\{by_key}"; if !(__mbt_aa_20182) { panic("assertion failed at pick_in_wbtest.mbt:147: " + __mbt_aa_20183) } }
+    { let __mbt_aa_20184 = named(calls, "composer.add").length(); let __mbt_aa_20185 = 0; let __mbt_aa_20186 : String = "by_key=\{by_key}"; if !(__mbt_aa_20184 == __mbt_aa_20185) { panic("assert_eq failed at pick_in_wbtest.mbt:148" + ": " + __mbt_aa_20186) } }
     t.picks([("photo.png", pick_test_png())])
     t.pick_answer(1)
     t.run_for(ui::move_most_ms)
     let added = named(calls, "composer.add")
-    { let __mbt_aa_20075 = added.length(); let __mbt_aa_20076 = 1; let __mbt_aa_20077 : String = "by_key=\{by_key}"; if !(__mbt_aa_20075 == __mbt_aa_20076) { panic("assert_eq failed at pick_in_wbtest.mbt:153" + ": " + __mbt_aa_20077) } }
-    { let __mbt_aa_20078 = settings::text(handed(added[0]), "name"); let __mbt_aa_20079 = "photo.png"; let __mbt_aa_20080 : String = "by_key=\{by_key}"; if !(__mbt_aa_20078 == __mbt_aa_20079) { panic("assert_eq failed at pick_in_wbtest.mbt:154" + ": " + __mbt_aa_20080) } }
+    { let __mbt_aa_20187 = added.length(); let __mbt_aa_20188 = 1; let __mbt_aa_20189 : String = "by_key=\{by_key}"; if !(__mbt_aa_20187 == __mbt_aa_20188) { panic("assert_eq failed at pick_in_wbtest.mbt:153" + ": " + __mbt_aa_20189) } }
+    { let __mbt_aa_20190 = settings::text(handed(added[0]), "name"); let __mbt_aa_20191 = "photo.png"; let __mbt_aa_20192 : String = "by_key=\{by_key}"; if !(__mbt_aa_20190 == __mbt_aa_20191) { panic("assert_eq failed at pick_in_wbtest.mbt:154" + ": " + __mbt_aa_20192) } }
   }
 }
 
@@ -189,13 +189,13 @@ test "上传图片 in the mark sheet: answered through settings_core's pick_pict
   let (x, y, bw, bh) = mark_word(t, "上传图片")
   t.tap(x + bw / 2.0, y + bh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20081 = t.pick_asks() == [.Photos]; mbt_compat::assert_true(__mbt_aa_20081, "pick_in_wbtest.mbt:178") }
-  { let __mbt_aa_20082 = set; if !(__mbt_aa_20082 == []) { panic("assert_eq failed at pick_in_wbtest.mbt:179") } }
+  { let __mbt_aa_20193 = t.pick_asks() == [.Photos]; mbt_compat::assert_true(__mbt_aa_20193, "pick_in_wbtest.mbt:178") }
+  { let __mbt_aa_20194 = set; if !(__mbt_aa_20194 == []) { panic("assert_eq failed at pick_in_wbtest.mbt:179") } }
   t.picks([("mark.png", "\x89PNG\r\n\x1a\nxyz".to_bytes())])
   t.pick_answer(1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20083 = set; let __mbt_aa_20084 = [("", "data:image/png;base64,iVBORw0KGgp4eXo=")]; if !(__mbt_aa_20083 == __mbt_aa_20084) { panic("assert_eq failed at pick_in_wbtest.mbt:183") } }
-  { let __mbt_aa_20085 = sf::presenter_visible(); mbt_compat::assert_false(__mbt_aa_20085, "pick_in_wbtest.mbt:184") }
+  { let __mbt_aa_20195 = set; let __mbt_aa_20196 = [("", "data:image/png;base64,iVBORw0KGgp4eXo=")]; if !(__mbt_aa_20195 == __mbt_aa_20196) { panic("assert_eq failed at pick_in_wbtest.mbt:183") } }
+  { let __mbt_aa_20197 = sf::presenter_visible(); mbt_compat::assert_false(__mbt_aa_20197, "pick_in_wbtest.mbt:184") }
   t.assert_idle()
 }
 
@@ -217,11 +217,11 @@ test "vault editor 选择文件 on touch: the file picked shows in the dialog as
   let (rx, ry, rw, rh) = t.get(.Button, label=sf::t("web-pages.vault.editor.pickFile")).rect
   t.tap(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20086 = t.pick_asks() == [.Files]; mbt_compat::assert_true(__mbt_aa_20086, "pick_in_wbtest.mbt:206") }
+  { let __mbt_aa_20198 = t.pick_asks() == [.Files]; mbt_compat::assert_true(__mbt_aa_20198, "pick_in_wbtest.mbt:206") }
   t.picks([("secret.pem", "abcdef".to_bytes())])
   t.pick_answer(1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20087 = t.find("secret.pem · 6 B") is Some(_); mbt_compat::assert_true(__mbt_aa_20087, "pick_in_wbtest.mbt:210") }
+  { let __mbt_aa_20199 = t.find("secret.pem · 6 B") is Some(_); mbt_compat::assert_true(__mbt_aa_20199, "pick_in_wbtest.mbt:210") }
 }
 
 ///|
@@ -229,12 +229,12 @@ test "drive folder 上传: the file picked goes up into the folder as the host's
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_20088 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20088.topic_read, topic_key: __mbt_su_b_20088.topic_key, topic_keyed: __mbt_su_b_20088.topic_keyed, topic_scope: __mbt_su_b_20088.topic_scope, topic_alive: __mbt_su_b_20088.topic_alive, topic_lease_own: __mbt_su_b_20088.topic_lease_own, waits: __mbt_su_b_20088.waits, generation: __mbt_su_b_20088.generation, call: __mbt_su_b_20088.call, call_bytes: fn(name, params, bytes, done) {
+  let src : sfbase::Source = { let __mbt_su_b_20200 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20200.topic_read, topic_key: __mbt_su_b_20200.topic_key, topic_keyed: __mbt_su_b_20200.topic_keyed, topic_scope: __mbt_su_b_20200.topic_scope, topic_alive: __mbt_su_b_20200.topic_alive, topic_lease_own: __mbt_su_b_20200.topic_lease_own, waits: __mbt_su_b_20200.waits, generation: __mbt_su_b_20200.generation, call: __mbt_su_b_20200.call, call_bytes: fn(name, params, bytes, done) {
     calls.push(Made::{ name: name, params: params, bytes: Some(bytes), done: done })
     if name != "drive.upload.part" {
       (base.call_bytes)(name, params, bytes, done)
     }
-  }, read_bytes: __mbt_su_b_20088.read_bytes, read_going: __mbt_su_b_20088.read_going, stream: __mbt_su_b_20088.stream, cancel: __mbt_su_b_20088.cancel, sign_in: __mbt_su_b_20088.sign_in, signing_in: __mbt_su_b_20088.signing_in, sign_in_step: __mbt_su_b_20088.sign_in_step, picture: __mbt_su_b_20088.picture, picture_waits: __mbt_su_b_20088.picture_waits, fatal: __mbt_su_b_20088.fatal, file: __mbt_su_b_20088.file, poster: __mbt_su_b_20088.poster, draft_picture: __mbt_su_b_20088.draft_picture, images: __mbt_su_b_20088.images, now: __mbt_su_b_20088.now, leave: __mbt_su_b_20088.leave, release: __mbt_su_b_20088.release, refresh: __mbt_su_b_20088.refresh, read_only: __mbt_su_b_20088.read_only, reads_ahead: __mbt_su_b_20088.reads_ahead, asks_devices: __mbt_su_b_20088.asks_devices, asks_outline: __mbt_su_b_20088.asks_outline, switches_ahead: __mbt_su_b_20088.switches_ahead, asks_station_updates: __mbt_su_b_20088.asks_station_updates, asks_station_move: __mbt_su_b_20088.asks_station_move, asks_station_workspaces: __mbt_su_b_20088.asks_station_workspaces, asks_terminals: __mbt_su_b_20088.asks_terminals, asks_agent_rates: __mbt_su_b_20088.asks_agent_rates, swr_views: __mbt_su_b_20088.swr_views, gates_opens: __mbt_su_b_20088.gates_opens } }
+  }, read_bytes: __mbt_su_b_20200.read_bytes, read_going: __mbt_su_b_20200.read_going, stream: __mbt_su_b_20200.stream, cancel: __mbt_su_b_20200.cancel, sign_in: __mbt_su_b_20200.sign_in, signing_in: __mbt_su_b_20200.signing_in, sign_in_step: __mbt_su_b_20200.sign_in_step, picture: __mbt_su_b_20200.picture, picture_waits: __mbt_su_b_20200.picture_waits, fatal: __mbt_su_b_20200.fatal, file: __mbt_su_b_20200.file, poster: __mbt_su_b_20200.poster, draft_picture: __mbt_su_b_20200.draft_picture, images: __mbt_su_b_20200.images, now: __mbt_su_b_20200.now, leave: __mbt_su_b_20200.leave, release: __mbt_su_b_20200.release, refresh: __mbt_su_b_20200.refresh, read_only: __mbt_su_b_20200.read_only, reads_ahead: __mbt_su_b_20200.reads_ahead, asks_devices: __mbt_su_b_20200.asks_devices, asks_outline: __mbt_su_b_20200.asks_outline, switches_ahead: __mbt_su_b_20200.switches_ahead, asks_station_updates: __mbt_su_b_20200.asks_station_updates, asks_station_move: __mbt_su_b_20200.asks_station_move, asks_station_workspaces: __mbt_su_b_20200.asks_station_workspaces, asks_terminals: __mbt_su_b_20200.asks_terminals, asks_agent_rates: __mbt_su_b_20200.asks_agent_rates, swr_views: __mbt_su_b_20200.swr_views, gates_opens: __mbt_su_b_20200.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=2, loc="src/sfapp/pick_in_wbtest.mbt:227:11-227:101@stillfail")
   t.check_looks(false)
   sfbase::app.nav.replace(.Files)
@@ -244,15 +244,15 @@ test "drive folder 上传: the file picked goes up into the folder as the host's
   let (rx, ry, rw, rh) = t.get(.Button, label=sf::t("web-pages.drive.upload")).rect
   t.tap(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20089 = t.pick_asks() == [.Files]; mbt_compat::assert_true(__mbt_aa_20089, "pick_in_wbtest.mbt:236") }
-  { let __mbt_aa_20090 = named(calls, "drive.upload.part").length(); let __mbt_aa_20091 = 0; if !(__mbt_aa_20090 == __mbt_aa_20091) { panic("assert_eq failed at pick_in_wbtest.mbt:237") } }
+  { let __mbt_aa_20201 = t.pick_asks() == [.Files]; mbt_compat::assert_true(__mbt_aa_20201, "pick_in_wbtest.mbt:236") }
+  { let __mbt_aa_20202 = named(calls, "drive.upload.part").length(); let __mbt_aa_20203 = 0; if !(__mbt_aa_20202 == __mbt_aa_20203) { panic("assert_eq failed at pick_in_wbtest.mbt:237") } }
   t.picks([("新建记录.txt", mbt_compat::utf8_encode("另一行\n"))])
   t.pick_answer(1)
   t.frame()
   let parts = named(calls, "drive.upload.part")
-  { let __mbt_aa_20092 = parts.length(); let __mbt_aa_20093 = 1; if !(__mbt_aa_20092 == __mbt_aa_20093) { panic("assert_eq failed at pick_in_wbtest.mbt:242") } }
-  { let __mbt_aa_20094 = settings::text(Some(parts[0].params), "path"); let __mbt_aa_20095 = "新建记录.txt"; if !(__mbt_aa_20094 == __mbt_aa_20095) { panic("assert_eq failed at pick_in_wbtest.mbt:243") } }
-  { let __mbt_aa_20096 = t.find("新建记录.txt") is Some(_); mbt_compat::assert_true(__mbt_aa_20096, "pick_in_wbtest.mbt:244") }
+  { let __mbt_aa_20204 = parts.length(); let __mbt_aa_20205 = 1; if !(__mbt_aa_20204 == __mbt_aa_20205) { panic("assert_eq failed at pick_in_wbtest.mbt:242") } }
+  { let __mbt_aa_20206 = settings::text(Some(parts[0].params), "path"); let __mbt_aa_20207 = "新建记录.txt"; if !(__mbt_aa_20206 == __mbt_aa_20207) { panic("assert_eq failed at pick_in_wbtest.mbt:243") } }
+  { let __mbt_aa_20208 = t.find("新建记录.txt") is Some(_); mbt_compat::assert_true(__mbt_aa_20208, "pick_in_wbtest.mbt:244") }
   (parts[0].done)(Err(mbt_compat::MbtJson::object(({ let __mbt_pairs_245_36 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::string("offline"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_245_36) }))))
   t.run_for(ui::move_most_ms)
 }

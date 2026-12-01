@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 59123f7281fbe01430bbdac630f3c8170fc4970ae4fb129753988492f6f4d11e
+// abi-sha256: 0a0d6776a3eeac2f07454c5da436a2fd80ac741d51cded5e1340d1f6d95d3bb8
 
 import "codec"
 import "mbt_compat"
@@ -380,7 +380,7 @@ pub fn open_item(instance_id : Int, core : Core, scope_now : () -> VaultScope, a
   } else {
     inst.reveal_field.set(Option::None)
   }
-  let params : Array[(String, mbt_compat::MbtJson)] = ({ let __mbt_sp_166 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_166.push(("workspace", str(captured.workspace))); __mbt_sp_166.push(("item", str(captured.item))); let __mbt_sps_168 : Array[(String, mbt_compat::MbtJson)] = if captured.vault != "" { [("vault", str(captured.vault))] } else { [] }; for __mbt_spe_167 in __mbt_sps_168 { __mbt_sp_166.push(__mbt_spe_167) }; __mbt_sp_166 })
+  let params : Array[(String, mbt_compat::MbtJson)] = ({ let __mbt_sp_177 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_177.push(("workspace", str(captured.workspace))); __mbt_sp_177.push(("item", str(captured.item))); let __mbt_sps_179 : Array[(String, mbt_compat::MbtJson)] = if captured.vault != "" { [("vault", str(captured.vault))] } else { [] }; for __mbt_spe_178 in __mbt_sps_179 { __mbt_sp_177.push(__mbt_spe_178) }; __mbt_sp_177 })
   (core.call)("vault.open", obj(params), fn(r) {
     guard mbt_compat::ordered_map_get_mapkey(vault_instances.instances, instance_id) is Some(cur) else { return }
     guard cur.alive && signals::untracked(active) else { return }

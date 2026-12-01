@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "sf"
@@ -396,25 +396,19 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
     }
   }
   let go_to = fn(abs : String) {
-    let prefix = if mbt_compat::str_has_suffix(root, "/") { root } else { root + "/" }
-    if abs == root {
-      go_in(at.station, root, "")
-    } else if mbt_compat::str_has_prefix(abs, prefix) {
-      go_in(at.station, root, mbt_compat::str_to_owned(mbt_compat::str_exact_view(abs, start=mbt_compat::utf16_len(prefix))))
-    } else {
-      go_in(at.station, abs, "")
-    }
+    let (r, path) = ftab_place_in(root, abs)
+    go_in(at.station, r, path)
   }
   let kept = fn() { sfpages::favorite_has(sfpages::favorites_in(src, ws, [st()]), at.station, root, at.path) }
   let previewing = fn() { sfpages::preview_shown(src, "tab") }
   let lit = fn(on : Bool) { if on { sf::theme().p.accent } else { sf::theme().p.muted } }
   // its trail and what is done to it
   v.box(fn(h) {
-    sf::style_node(h, fn() { ftab_head }, loc="src/sfdesk/drive_tab_node.mbt:431:5-431:42@stillfail")
+    sf::style_node(h, fn() { ftab_head }, loc="src/sfdesk/drive_tab_node.mbt:425:5-425:42@stillfail")
     h.box(fn(t) {
       // (what is left of the head by what is done to the folder, as narrow as it must be)
-      sf::style_node(t, fn() { ftab_trail_box }, in_row=true, loc="src/sfdesk/drive_tab_node.mbt:434:7-434:62@stillfail")
-      t.min_width(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:435:7-435:33@stillfail") |> ignore
+      sf::style_node(t, fn() { ftab_trail_box }, in_row=true, loc="src/sfdesk/drive_tab_node.mbt:428:7-428:62@stillfail")
+      t.min_width(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:429:7-429:33@stillfail") |> ignore
       sf::way_line_node(t, fn() { mbt_compat::arr_concat([st().name], mbt_compat::arr_map(way(), fn(w) { w.0 })) }, ftab_way, fn(i) {
         if i == 0 {
           go(Option::None)
@@ -424,13 +418,13 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
             go_to(w[i - 1].1)
           }
         }
-      }, loc="src/sfdesk/drive_tab_node.mbt:436:7-445:9@stillfail")
+      }, loc="src/sfdesk/drive_tab_node.mbt:430:7-439:9@stillfail")
 
       |> ignore
-    }, loc="src/sfdesk/drive_tab_node.mbt:432:5-447:7@stillfail")
+    }, loc="src/sfdesk/drive_tab_node.mbt:426:5-441:7@stillfail")
     |> ignore
     h.box(fn(a) {
-      sf::style_node(a, fn() { ftab_actions }, in_row=true, loc="src/sfdesk/drive_tab_node.mbt:450:7-450:60@stillfail")
+      sf::style_node(a, fn() { ftab_actions }, in_row=true, loc="src/sfdesk/drive_tab_node.mbt:444:7-444:60@stillfail")
       sf::icon_button_node(a, "star", fn() {
         sf::t(if kept() { "web-pages.files.unfavorite" } else { "web-pages.files.favorite" }, args=[("name", sfpages::folder_name(st(), at))])
       }, fn() {
@@ -439,21 +433,21 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
         } else {
           sfpages::favorite_add(src, ws, sfpages::Favorite::{ station: at.station, root: root, path: at.path, name: sfpages::folder_name(signals::untracked(st), at) })
         }
-      }, tips=tips, ink=fn() { lit(kept()) }, on=kept, loc="src/sfdesk/drive_tab_node.mbt:451:7-467:8@stillfail")
+      }, tips=tips, ink=fn() { lit(kept()) }, on=kept, loc="src/sfdesk/drive_tab_node.mbt:445:7-461:8@stillfail")
       |> ignore
-      sf::icon_button_node(a, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { sfpages::set_preview_shown(src, "tab", !signals::untracked(previewing)) }, tips=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, ink=fn() { lit(previewing()) }, on=previewing, loc="src/sfdesk/drive_tab_node.mbt:469:7-478:8@stillfail")
+      sf::icon_button_node(a, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { sfpages::set_preview_shown(src, "tab", !signals::untracked(previewing)) }, tips=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, ink=fn() { lit(previewing()) }, on=previewing, loc="src/sfdesk/drive_tab_node.mbt:463:7-472:8@stillfail")
       |> ignore
-      sf::icon_button_node(a, "copy", fn() { sf::t("web-pages.drive.copyPath") }, fn() { sfpages::copy_path(here) }, tips=tips, loc="src/sfdesk/drive_tab_node.mbt:480:7-480:124@stillfail") |> ignore
+      sf::icon_button_node(a, "copy", fn() { sf::t("web-pages.drive.copyPath") }, fn() { sfpages::copy_path(here) }, tips=tips, loc="src/sfdesk/drive_tab_node.mbt:474:7-474:124@stillfail") |> ignore
       // (a terminal opened in this folder, where this device opens a station's terminals and the station has them)
       a.show(at_once=true, fn() { sfpages::terminals_here() && (src.asks_terminals)() && here != "" }, fn(t) {
-        t.shrink(.Is(0.0), loc="src/sfdesk/drive_tab_node.mbt:483:9-483:26@stillfail") |> ignore
-        sf::icon_button_node(t, "terminal", fn() { sf::t("web-pages.remote.openHereTerminal") }, fn() { sfbase::open_terminal(at.station, "new", here, "") }, tips=tips, loc="src/sfdesk/drive_tab_node.mbt:484:9-490:10@stillfail")
+        t.shrink(.Is(0.0), loc="src/sfdesk/drive_tab_node.mbt:477:9-477:26@stillfail") |> ignore
+        sf::icon_button_node(t, "terminal", fn() { sf::t("web-pages.remote.openHereTerminal") }, fn() { sfbase::open_terminal(at.station, "new", here, "") }, tips=tips, loc="src/sfdesk/drive_tab_node.mbt:478:9-484:10@stillfail")
         |> ignore
-      }, loc="src/sfdesk/drive_tab_node.mbt:482:7-492:9@stillfail")
-      sf::icon_button_node(a, "refresh", fn() { sf::t("web-pages.drive.refresh") }, fn() { sfpages::refresh_folder(src, at) }, tips=tips, loc="src/sfdesk/drive_tab_node.mbt:493:7-493:134@stillfail") |> ignore
-    }, loc="src/sfdesk/drive_tab_node.mbt:449:5-494:7@stillfail")
+      }, loc="src/sfdesk/drive_tab_node.mbt:476:7-486:9@stillfail")
+      sf::icon_button_node(a, "refresh", fn() { sf::t("web-pages.drive.refresh") }, fn() { sfpages::refresh_folder(src, at) }, tips=tips, loc="src/sfdesk/drive_tab_node.mbt:487:7-487:134@stillfail") |> ignore
+    }, loc="src/sfdesk/drive_tab_node.mbt:443:5-488:7@stillfail")
     |> ignore
-  }, loc="src/sfdesk/drive_tab_node.mbt:430:3-496:5@stillfail")
+  }, loc="src/sfdesk/drive_tab_node.mbt:424:3-490:5@stillfail")
   |> ignore
   let dragged_of = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) -> sfbase::Dragged {
     let path = sfbase::dv_join(in_.path, e.name)
@@ -548,7 +542,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
     }
   }
   v.box(fn(list) {
-    list.fills_across(.Is(true), loc="src/sfdesk/drive_tab_node.mbt:591:5-591:32@stillfail").grow(.Is(1.0), loc="src/sfdesk/drive_tab_node.mbt:591:5-591:46@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:591:5-591:67@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:591:5-591:93@stillfail").clips(.Is(true), loc="src/sfdesk/drive_tab_node.mbt:591:5-591:109@stillfail") |> ignore
+    list.fills_across(.Is(true), loc="src/sfdesk/drive_tab_node.mbt:585:5-585:32@stillfail").grow(.Is(1.0), loc="src/sfdesk/drive_tab_node.mbt:585:5-585:46@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:585:5-585:67@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:585:5-585:93@stillfail").clips(.Is(true), loc="src/sfdesk/drive_tab_node.mbt:585:5-585:109@stillfail") |> ignore
     // (a ground round its rows: a press there chooses none)
     list.presses(.Is(true)).on_press(s.clear) |> ignore
     list.pick(fn() {
@@ -559,15 +553,15 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
         (Some(_), _) => if b.arranged(src, at.path) is Option::None { TabReading } else { TabRead }
       }
     }, fn(l, shows) {
-      l.grow(.Is(1.0), loc="src/sfdesk/drive_tab_node.mbt:602:7-602:22@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:602:7-602:43@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:602:7-602:69@stillfail") |> ignore
+      l.grow(.Is(1.0), loc="src/sfdesk/drive_tab_node.mbt:596:7-596:22@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:596:7-596:43@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.mbt:596:7-596:69@stillfail") |> ignore
       let s2 = ui::Space::px(.S2)
       match shows {
         TabFailed => {
-          l.padding(.Is((s2, 0.0, s2, s2)), loc="src/sfdesk/drive_tab_node.mbt:606:11-606:43@stillfail") |> ignore
+          l.padding(.Is((s2, 0.0, s2, s2)), loc="src/sfdesk/drive_tab_node.mbt:600:11-600:43@stillfail") |> ignore
           sfpages::drive_panel_error_node(l, fn() { b.folder(src, at).1.unwrap_or("") }, fn() { sfpages::refresh_folder(src, at) }, busy=fn() { sfpages::refreshing(at) }, compact=true)
         }
         TabReading => {
-          l.padding(.Is((s2, 0.0, s2, s2)), loc="src/sfdesk/drive_tab_node.mbt:616:11-616:43@stillfail") |> ignore
+          l.padding(.Is((s2, 0.0, s2, s2)), loc="src/sfdesk/drive_tab_node.mbt:610:11-610:43@stillfail") |> ignore
           sfpages::rows_sample_node(l, s, at, 5, compact=true, card=false)
         }
         TabRead =>
@@ -576,15 +570,15 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
           sf::choice_row_node(hv, fn() { sf::t("web-mobile.files.wholeFolder") }, fn() { ntab_is_picked(chat, whole()) }, press=fn() { ntab_pick(chat, signals::untracked(whole)) }, note=fn() { here }, compact=true, lead=fn(m) {
             sf::icon_node(m, "folder", signals::untracked(fn() { sf::theme().items.mark - ftab_mark_less }), .By(fn() {
               sf::theme().p.muted
-            }), loc="src/sfdesk/drive_tab_node.mbt:639:19-641:22@stillfail")
+            }), loc="src/sfdesk/drive_tab_node.mbt:633:19-635:22@stillfail")
             |> ignore
           }, grounded=fn(g) {
-            g.radius(.Is(sf::row_corner), loc="src/sfdesk/drive_tab_node.mbt:647:19-647:47@stillfail").padding(.Is((ftab_row_in, ftab_row_in, ftab_row_in, ftab_row_in)), loc="src/sfdesk/drive_tab_node.mbt:647:19-647:113@stillfail") |> ignore
-          }, loc="src/sfdesk/drive_tab_node.mbt:630:15-649:16@stillfail")
-        }, empty=fn(e) { sf::words_node(e, fn() { sf::t("web-pages.drive.emptyFolder") }, fn() { ftab_note }, loc="src/sfdesk/drive_tab_node.mbt:651:27-651:111@stillfail") |> ignore })
+            g.radius(.Is(sf::row_corner), loc="src/sfdesk/drive_tab_node.mbt:641:19-641:47@stillfail").padding(.Is((ftab_row_in, ftab_row_in, ftab_row_in, ftab_row_in)), loc="src/sfdesk/drive_tab_node.mbt:641:19-641:113@stillfail") |> ignore
+          }, loc="src/sfdesk/drive_tab_node.mbt:624:15-643:16@stillfail")
+        }, empty=fn(e) { sf::words_node(e, fn() { sf::t("web-pages.drive.emptyFolder") }, fn() { ftab_note }, loc="src/sfdesk/drive_tab_node.mbt:645:27-645:111@stillfail") |> ignore })
       }
-    }, loc="src/sfdesk/drive_tab_node.mbt:594:5-654:7@stillfail")
-  }, loc="src/sfdesk/drive_tab_node.mbt:590:3-655:5@stillfail")
+    }, loc="src/sfdesk/drive_tab_node.mbt:588:5-648:7@stillfail")
+  }, loc="src/sfdesk/drive_tab_node.mbt:584:3-649:5@stillfail")
   |> ignore
   // the preview under the list: what was picked last in the folder shown, what a pick is, seen before it goes into the
   // message
@@ -621,7 +615,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
         _ => ()
       }
     }, below=true)
-  }, loc="src/sfdesk/drive_tab_node.mbt:659:3-700:5@stillfail")
+  }, loc="src/sfdesk/drive_tab_node.mbt:653:3-694:5@stillfail")
 }
 
 ///|

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -42,7 +42,7 @@ test "用量 as a place on a phone: its days and its share in the place's top ba
   let listed = signals::signal(true)
   let shared : Array[String] = []
   let share_card_before = sfbase::share_card_of.v
-  let __mbt_defer_fn_20455 = fn() -> Unit {
+  let __mbt_defer_fn_20567 = fn() -> Unit {
     { sfbase::share_card_of.v = share_card_before }
     ()
   }
@@ -52,56 +52,56 @@ test "用量 as a place on a phone: its days and its share in the place's top ba
   let days : Array[String] = []
   let t = place_bar_tester("usage", wrap=fn(base) {
     let base = topic_asked(base, "usage", "days", days)
-    let s : sfbase::Source = { let __mbt_su_b_20456 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    let s : sfbase::Source = { let __mbt_su_b_20568 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let got = base.topic(name, params).get().snapshot()
       if name == "workspaces" && !listed.get() {
-        return { let __mbt_su_b_20457 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::array([])), error: __mbt_su_b_20457.error, version: __mbt_su_b_20457.version } }
+        return { let __mbt_su_b_20569 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::array([])), error: __mbt_su_b_20569.error, version: __mbt_su_b_20569.version } }
       }
       got
-    }, topic_key: __mbt_su_b_20456.topic_key, topic_keyed: __mbt_su_b_20456.topic_keyed, topic_scope: __mbt_su_b_20456.topic_scope, topic_alive: __mbt_su_b_20456.topic_alive, topic_lease_own: __mbt_su_b_20456.topic_lease_own, waits: __mbt_su_b_20456.waits, generation: __mbt_su_b_20456.generation, call: __mbt_su_b_20456.call, call_bytes: __mbt_su_b_20456.call_bytes, read_bytes: __mbt_su_b_20456.read_bytes, read_going: __mbt_su_b_20456.read_going, stream: __mbt_su_b_20456.stream, cancel: __mbt_su_b_20456.cancel, sign_in: __mbt_su_b_20456.sign_in, signing_in: __mbt_su_b_20456.signing_in, sign_in_step: __mbt_su_b_20456.sign_in_step, picture: __mbt_su_b_20456.picture, picture_waits: __mbt_su_b_20456.picture_waits, fatal: __mbt_su_b_20456.fatal, file: __mbt_su_b_20456.file, poster: __mbt_su_b_20456.poster, draft_picture: __mbt_su_b_20456.draft_picture, images: __mbt_su_b_20456.images, now: __mbt_su_b_20456.now, leave: __mbt_su_b_20456.leave, release: __mbt_su_b_20456.release, refresh: __mbt_su_b_20456.refresh, read_only: __mbt_su_b_20456.read_only, reads_ahead: __mbt_su_b_20456.reads_ahead, asks_devices: __mbt_su_b_20456.asks_devices, asks_outline: __mbt_su_b_20456.asks_outline, switches_ahead: __mbt_su_b_20456.switches_ahead, asks_station_updates: __mbt_su_b_20456.asks_station_updates, asks_station_move: __mbt_su_b_20456.asks_station_move, asks_station_workspaces: __mbt_su_b_20456.asks_station_workspaces, asks_terminals: __mbt_su_b_20456.asks_terminals, asks_agent_rates: __mbt_su_b_20456.asks_agent_rates, swr_views: __mbt_su_b_20456.swr_views, gates_opens: __mbt_su_b_20456.gates_opens } }
+    }, topic_key: __mbt_su_b_20568.topic_key, topic_keyed: __mbt_su_b_20568.topic_keyed, topic_scope: __mbt_su_b_20568.topic_scope, topic_alive: __mbt_su_b_20568.topic_alive, topic_lease_own: __mbt_su_b_20568.topic_lease_own, waits: __mbt_su_b_20568.waits, generation: __mbt_su_b_20568.generation, call: __mbt_su_b_20568.call, call_bytes: __mbt_su_b_20568.call_bytes, read_bytes: __mbt_su_b_20568.read_bytes, read_going: __mbt_su_b_20568.read_going, stream: __mbt_su_b_20568.stream, cancel: __mbt_su_b_20568.cancel, sign_in: __mbt_su_b_20568.sign_in, signing_in: __mbt_su_b_20568.signing_in, sign_in_step: __mbt_su_b_20568.sign_in_step, picture: __mbt_su_b_20568.picture, picture_waits: __mbt_su_b_20568.picture_waits, fatal: __mbt_su_b_20568.fatal, file: __mbt_su_b_20568.file, poster: __mbt_su_b_20568.poster, draft_picture: __mbt_su_b_20568.draft_picture, images: __mbt_su_b_20568.images, now: __mbt_su_b_20568.now, leave: __mbt_su_b_20568.leave, release: __mbt_su_b_20568.release, refresh: __mbt_su_b_20568.refresh, read_only: __mbt_su_b_20568.read_only, reads_ahead: __mbt_su_b_20568.reads_ahead, asks_devices: __mbt_su_b_20568.asks_devices, asks_outline: __mbt_su_b_20568.asks_outline, switches_ahead: __mbt_su_b_20568.switches_ahead, asks_station_updates: __mbt_su_b_20568.asks_station_updates, asks_station_move: __mbt_su_b_20568.asks_station_move, asks_station_workspaces: __mbt_su_b_20568.asks_station_workspaces, asks_terminals: __mbt_su_b_20568.asks_terminals, asks_agent_rates: __mbt_su_b_20568.asks_agent_rates, swr_views: __mbt_su_b_20568.swr_views, gates_opens: __mbt_su_b_20568.gates_opens } }
     src.v = Some(s)
     s
   })
   // (the bar's: over what the page holds, under the status bar)
-  let __mbt_defer_res_20477 = // (the bar's: over what the page holds, under the status bar)
+  let __mbt_defer_res_20589 = // (the bar's: over what the page holds, under the status bar)
   match t.rect_of("30 天") {
     Some((dx, dy, dw, dh)) => {
 
       match mbt_compat::arr_search_by(t.words(), fn(w) { w.0 == place_label("usage") && w.5 > 0.5 }) {
         Some(i) => {
 
-          { let __mbt_aa_20460 = (t.words()[i].2 - dy).abs() < 20.0; let __mbt_aa_20461 : String = "its days on the name's line"; if !(__mbt_aa_20460) { panic("assertion failed at place_bar_made_wbtest.mbt:50: " + __mbt_aa_20461) } }
+          { let __mbt_aa_20572 = (t.words()[i].2 - dy).abs() < 20.0; let __mbt_aa_20573 : String = "its days on the name's line"; if !(__mbt_aa_20572) { panic("assertion failed at place_bar_made_wbtest.mbt:50: " + __mbt_aa_20573) } }
           t.tap(dx + dw / 2.0, dy + dh / 2.0)
           t.run_for(ui::move_most_ms)
-          { let __mbt_aa_20462 = mbt_compat::arr_last(days); let __mbt_aa_20463 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = days; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20462 == Some("30")) { panic("assert_eq failed at place_bar_made_wbtest.mbt:53" + ": " + __mbt_aa_20463) } }
+          { let __mbt_aa_20574 = mbt_compat::arr_last(days); let __mbt_aa_20575 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = days; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20574 == Some("30")) { panic("assert_eq failed at place_bar_made_wbtest.mbt:53" + ": " + __mbt_aa_20575) } }
           let share = fn() {
             mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == sf::t("web-main.stations.shareCard") && !s.hidden })
           }
-          match ({ let __mbt_ap_20465 = share(); if __mbt_ap_20465.length() == 1 { let b = __mbt_ap_20465[0]; Option::Some({
+          match ({ let __mbt_ap_20577 = share(); if __mbt_ap_20577.length() == 1 { let b = __mbt_ap_20577[0]; Option::Some({
 
             t.tap(b.rect.0 + b.rect.2 / 2.0, b.rect.1 + b.rect.3 / 2.0)
             t.run_for(ui::move_most_ms)
             sfbase::pick_workspace(mbt_compat::opt_unwrap(src.v), "ws2")
             t.run_for(ui::move_most_ms)
-            match ({ let __mbt_ap_20467 = share(); if __mbt_ap_20467.length() == 1 { let b2 = __mbt_ap_20467[0]; Option::Some({
+            match ({ let __mbt_ap_20579 = share(); if __mbt_ap_20579.length() == 1 { let b2 = __mbt_ap_20579[0]; Option::Some({
 
               t.tap(b2.rect.0 + b2.rect.2 / 2.0, b2.rect.1 + b2.rect.3 / 2.0)
               t.run_for(ui::move_most_ms)
-              { let __mbt_aa_20468 = shared; let __mbt_aa_20469 = ["ws1", "ws2"]; if !(__mbt_aa_20468 == __mbt_aa_20469) { panic("assert_eq failed at place_bar_made_wbtest.mbt:65") } }
+              { let __mbt_aa_20580 = shared; let __mbt_aa_20581 = ["ws1", "ws2"]; if !(__mbt_aa_20580 == __mbt_aa_20581) { panic("assert_eq failed at place_bar_made_wbtest.mbt:65") } }
               listed.set(false)
               t.run_for(ui::move_most_ms)
-              { let __mbt_aa_20470 = share().length(); let __mbt_aa_20471 = 0; let __mbt_aa_20472 : String = "its share left over"; if !(__mbt_aa_20470 == __mbt_aa_20471) { panic("assert_eq failed at place_bar_made_wbtest.mbt:68" + ": " + __mbt_aa_20472) } }
-              { let __mbt_aa_20473 = t.rect_of("30 天") is Option::None; let __mbt_aa_20474 : String = "its days left over"; if !(__mbt_aa_20473) { panic("assertion failed at place_bar_made_wbtest.mbt:69: " + __mbt_aa_20474) } }
-            }) } else { Option::None } }) { Option::Some(__mbt_gv_20475) => __mbt_gv_20475, Option::None => { { let __mbt_aa_20466 = "its share read out \{share().length()} times in ws2"; mbt_compat::fail(__mbt_aa_20466, "place_bar_made_wbtest.mbt:62") } } }
-          }) } else { Option::None } }) { Option::Some(__mbt_gv_20476) => __mbt_gv_20476, Option::None => { { let __mbt_aa_20464 = "its share read out \{share().length()} times"; mbt_compat::fail(__mbt_aa_20464, "place_bar_made_wbtest.mbt:57") } } }
+              { let __mbt_aa_20582 = share().length(); let __mbt_aa_20583 = 0; let __mbt_aa_20584 : String = "its share left over"; if !(__mbt_aa_20582 == __mbt_aa_20583) { panic("assert_eq failed at place_bar_made_wbtest.mbt:68" + ": " + __mbt_aa_20584) } }
+              { let __mbt_aa_20585 = t.rect_of("30 天") is Option::None; let __mbt_aa_20586 : String = "its days left over"; if !(__mbt_aa_20585) { panic("assertion failed at place_bar_made_wbtest.mbt:69: " + __mbt_aa_20586) } }
+            }) } else { Option::None } }) { Option::Some(__mbt_gv_20587) => __mbt_gv_20587, Option::None => { { let __mbt_aa_20578 = "its share read out \{share().length()} times in ws2"; mbt_compat::fail(__mbt_aa_20578, "place_bar_made_wbtest.mbt:62") } } }
+          }) } else { Option::None } }) { Option::Some(__mbt_gv_20588) => __mbt_gv_20588, Option::None => { { let __mbt_aa_20576 = "its share read out \{share().length()} times"; mbt_compat::fail(__mbt_aa_20576, "place_bar_made_wbtest.mbt:57") } } }
         }
-        _ => { { let __mbt_aa_20459 = "no name"; mbt_compat::fail(__mbt_aa_20459, "place_bar_made_wbtest.mbt:49") } }
+        _ => { { let __mbt_aa_20571 = "no name"; mbt_compat::fail(__mbt_aa_20571, "place_bar_made_wbtest.mbt:49") } }
       }
     }
-    _ => { { let __mbt_aa_20458 = "no days: \{t.drawn_text()}"; mbt_compat::fail(__mbt_aa_20458, "place_bar_made_wbtest.mbt:48") } }
+    _ => { { let __mbt_aa_20570 = "no days: \{t.drawn_text()}"; mbt_compat::fail(__mbt_aa_20570, "place_bar_made_wbtest.mbt:48") } }
   }
-  __mbt_defer_fn_20455()
-  __mbt_defer_res_20477
+  __mbt_defer_fn_20567()
+  __mbt_defer_res_20589
 }
 
 ///|
@@ -111,11 +111,11 @@ test "价目表 as a place on a phone: the place's name over it, settings in its
     Some(i) => {
 
       let settings = t.get(.Button, label=sfbase::tr("android-chat.home.settings"))
-      { let __mbt_aa_20479 = settings.rect.1 < 120.0 && (settings.rect.1 - t.words()[i].2).abs() < 30.0; let __mbt_aa_20480 : String = "settings in the bar"; if !(__mbt_aa_20479) { panic("assertion failed at place_bar_made_wbtest.mbt:77: " + __mbt_aa_20480) } }
+      { let __mbt_aa_20591 = settings.rect.1 < 120.0 && (settings.rect.1 - t.words()[i].2).abs() < 30.0; let __mbt_aa_20592 : String = "settings in the bar"; if !(__mbt_aa_20591) { panic("assertion failed at place_bar_made_wbtest.mbt:77: " + __mbt_aa_20592) } }
       t.tap(settings.rect.0 + settings.rect.2 / 2.0, settings.rect.1 + settings.rect.3 / 2.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_20481 = sfbase::app.nav.top() == sfbase::Page::Settings; let __mbt_aa_20482 : String = "settings opened"; if !(__mbt_aa_20481) { panic("assertion failed at place_bar_made_wbtest.mbt:80: " + __mbt_aa_20482) } }
+      { let __mbt_aa_20593 = sfbase::app.nav.top() == sfbase::Page::Settings; let __mbt_aa_20594 : String = "settings opened"; if !(__mbt_aa_20593) { panic("assertion failed at place_bar_made_wbtest.mbt:80: " + __mbt_aa_20594) } }
     }
-    _ => { { let __mbt_aa_20478 = "no name"; mbt_compat::fail(__mbt_aa_20478, "place_bar_made_wbtest.mbt:75") } }
+    _ => { { let __mbt_aa_20590 = "no name"; mbt_compat::fail(__mbt_aa_20590, "place_bar_made_wbtest.mbt:75") } }
   }
 }

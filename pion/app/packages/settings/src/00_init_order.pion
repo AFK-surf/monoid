@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 59123f7281fbe01430bbdac630f3c8170fc4970ae4fb129753988492f6f4d11e
+// abi-sha256: 0a0d6776a3eeac2f07454c5da436a2fd80ac741d51cded5e1340d1f6d95d3bb8
 
 import "mbt_compat"
 import "paint"
@@ -20,40 +20,40 @@ import "ui"
 // origin: adb_lock.mbt:8:1:45:45
 let personal_note_centred : ui::TextStyle = sf::ask_note.then(ui::text_style(center=true))
 
-// origin: adb_node.mbt:497:1:33:33
+// origin: adb_node.mbt:503:1:33:33
 let adb_step_head : ui::Style = ui::css("row w=Full gap=S2 align=AStart")
 
-// origin: adb_node.mbt:502:1:38:38
+// origin: adb_node.mbt:508:1:38:38
 let personal_approvers : ui::Style = ui::css("w=Full align=ACenter")
 
-// origin: adb_node.mbt:510:1:40:40
+// origin: adb_node.mbt:516:1:40:40
 let personal_approvers_most : Double = 412.0
 
-// origin: adb_node.mbt:507:1:43:43
+// origin: adb_node.mbt:513:1:43:43
 let personal_approvers_card : ui::Style = ui::css("px=S4 py=S3 gap=S3 radius=Xl bg=Tint").then(ui::style(max_w=.Fixed(personal_approvers_most)))
 
-// origin: adb_node.mbt:514:1:34:34
+// origin: adb_node.mbt:520:1:34:34
 let personal_join_gap : Double = 12.0
 
-// origin: adb_node.mbt:520:1:37:37
+// origin: adb_node.mbt:526:1:37:37
 let personal_checking : ui::Style = ui::css("w=Full align=ACenter")
 
-// origin: adb_node.mbt:524:1:41:41
+// origin: adb_node.mbt:530:1:41:41
 let personal_checking_row : ui::Style = ui::css("row gap=S2 align=AStart")
 
-// origin: adb_node.mbt:528:1:47:47
+// origin: adb_node.mbt:534:1:47:47
 let personal_checking_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
-// origin: adb_node.mbt:531:1:30:30
+// origin: adb_node.mbt:537:1:30:30
 let personal_spin : Double = 12.0
 
-// origin: adb_node.mbt:536:1:38:38
+// origin: adb_node.mbt:542:1:38:38
 let adb_step_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.Fg, w=.Full)
 
-// origin: adb_node.mbt:540:1:37:37
+// origin: adb_node.mbt:546:1:37:37
 let adb_step_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, w=.Full)
 
-// origin: adb_node.mbt:544:1:35:35
+// origin: adb_node.mbt:550:1:35:35
 let adb_step_lines_gap : Double = 2.0
 
 // origin: connects.mbt:6:5:37:49
@@ -113,10 +113,10 @@ let fx_devices : DevicesFixture = DevicesFixture::{
 // origin: features.mbt:9:1:55:55
 let experimental_chosen : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
-// origin: fixture.mbt:519:1:30:30
+// origin: fixture.mbt:539:1:30:30
 let fx_drive_kept : Double = 40370176.0
 
-// origin: fixture.mbt:234:1:28:28
+// origin: fixture.mbt:248:1:28:28
 let fx : SettingsFixture = SettingsFixture::{
   names: mbt_compat::ordered_map_new(),
   restored: mbt_compat::ordered_map_new(),
@@ -141,6 +141,7 @@ let fx : SettingsFixture = SettingsFixture::{
   login_station: false,
   new_login: false,
   claude_token: false,
+  profile_disabled_models: true,
   claude_token_seen: false,
   claude_token_unread: false,
   new_key: false,
@@ -150,6 +151,10 @@ let fx : SettingsFixture = SettingsFixture::{
   plain_left: 0,
   vault_waits: false,
   vault_own: "",
+  vault_told: false,
+  vault_told_again: false,
+  vault_told_setup: false,
+  vault_undo: false,
   vault_tofu: "",
   vault_workspace: "",
   vault_workspace_members: ["u1", "u2", "u3"],
@@ -162,6 +167,7 @@ let fx : SettingsFixture = SettingsFixture::{
   reset_kinds: false,
   fable_used: false,
   models_added: [],
+  models_disabled: mbt_compat::ordered_map_new(),
   key_enabled: true,
   cc_enabled: true,
   cc_max_sessions: mbt_compat::MbtJson::number(8.0),
@@ -220,103 +226,106 @@ let fx : SettingsFixture = SettingsFixture::{
   many_profiles: false,
 }
 
-// origin: fixture.mbt:530:1:34:34
+// origin: fixture.mbt:550:1:34:34
 let fixture_open : FixtureOpen = FixtureOpen::{ sheet: "", desk: "" }
 
-// origin: fixture.mbt:534:1:37:49
+// origin: fixture.mbt:554:1:37:49
 let fx_connect_step : mbt_compat::Ref[String] = mbt_compat::ref_new("team")
 
-// origin: fixture.mbt:538:1:43:55
+// origin: fixture.mbt:558:1:43:55
 let fx_progress : mbt_compat::Ref[(Double, String)] = mbt_compat::ref_new((10.0, "require"))
 
-// origin: fixture.mbt:544:1:44:63
+// origin: fixture.mbt:564:1:44:63
 let fx_group_typed : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:548:1:33:45
+// origin: fixture.mbt:568:1:33:45
 let fx_group_made : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:554:1:31:43
+// origin: fixture.mbt:574:1:31:43
 let fx_google : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
-// origin: fixture.mbt:559:1:37:49
+// origin: fixture.mbt:579:1:37:49
 let fx_google_login : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
-// origin: fixture.mbt:565:1:37:49
+// origin: fixture.mbt:585:1:37:49
 let fx_new_login_done : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:570:1:38:50
+// origin: fixture.mbt:590:1:38:50
 let fx_google_profiles : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:573:1:44:56
+// origin: fixture.mbt:593:1:44:56
 let fx_key_priority_profiles : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:576:1:41:53
+// origin: fixture.mbt:596:1:41:53
 let fx_key_order : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new(["ds", "vertex", "or"])
 
-// origin: fixture.mbt:582:1:36:48
+// origin: fixture.mbt:602:1:36:48
 let fx_google_direct : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:587:1:37:49
+// origin: fixture.mbt:607:1:37:49
 let fx_colab_profiles : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:592:1:34:46
+// origin: fixture.mbt:612:1:34:46
 let fx_colab_login : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:598:1:32:44
+// origin: fixture.mbt:618:1:32:44
 let fx_long_name : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:603:1:39:51
+// origin: fixture.mbt:623:1:39:51
 let fx_connects_waiting : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:607:1:44:56
+// origin: fixture.mbt:627:1:44:56
 let fx_station_many_profiles : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:611:1:44:56
+// origin: fixture.mbt:631:1:44:56
 let fx_station_update_failed : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:616:1:38:50
+// origin: fixture.mbt:636:1:38:50
 let fx_station_updated : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:622:1:37:49
+// origin: fixture.mbt:642:1:37:49
 let fx_station_back : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
-// origin: fixture.mbt:626:1:39:51
+// origin: fixture.mbt:646:1:39:51
 let fx_station_override : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:631:1:34:46
+// origin: fixture.mbt:651:1:34:46
 let fx_unprotected : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:635:1:42:54
+// origin: fixture.mbt:655:1:42:54
 let fx_unprotected_blocked : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:638:1:56:75
+// origin: fixture.mbt:658:1:56:75
 let fx_connect_stations : mbt_compat::OrderedMap[String, Array[String]] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:641:1:43:62
+// origin: fixture.mbt:661:1:43:62
 let fx_connect_auto : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:850:1:46:46
+// origin: fixture.mbt:876:1:46:46
 let fixture_changes : signals::Signal[Int] = signals::signal(0)
 
-// origin: fixture.mbt:869:1:52:52
+// origin: fixture.mbt:895:1:52:52
 let fixture_draft_changes : signals::Signal[Int] = signals::signal(0)
 
-// origin: fixture.mbt:996:1:35:35
+// origin: fixture.mbt:1022:1:35:35
 let fixture_pair_retry : String = "显示安全码的设备上 still.fail 不在前台，没能验证身份：在那台设备上打开 still.fail，再在这里输入一次同一个安全码"
 
-// origin: fixture.mbt:1029:1:51:70
+// origin: fixture.mbt:1055:1:51:70
 let fx_remote_made : mbt_compat::OrderedMap[String, Array[String]] = mbt_compat::ordered_map_new()
 
-// origin: fixture.mbt:2453:1:33:33
+// origin: fixture.mbt:2517:1:33:33
 let fx_verify_detail : String = "Google 要求先验证这个账号才能用 Antigravity。用登录了这个 Google 账号的浏览器打开下面的链接完成验证，然后重新查询额度\nhttps://accounts.google.com/v3/signin/continue?plt=AKgnsbvgpMGWUxHL-LdY6TaKwyqigcx13EZGzlKmZcGrDxrNDt57SPhlkbXKa1uIKydtd8wIqmUCw2x25ooo2v5G_JN2S8spn6C0rCAJWTFB47we5La_Ckx-UMLZpie3MBHPZkmLQIIq&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser"
 
-// origin: fixture.mbt:6757:1:32:44
+// origin: fixture.mbt:6883:1:32:44
 let fx_many_kept : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: fixture.mbt:7021:1:28:40
+// origin: fixture.mbt:7147:1:28:40
 let fx_adb : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
-// origin: fixture.mbt:7704:5:56:71
+// origin: fixture.mbt:7151:1:30:30
+let fx_told_words : String = "你的 station 上有另一组设备自称是你的受信任设备：如果是你的，在这台设备上发送批准请求，输入其中一台显示的安全码，之后改用它们；如果不是，选「这不是我的」"
+
+// origin: fixture.mbt:7839:5:56:71
 pub let fixture_retire_asked : Array[(String, mbt_compat::MbtJson)] = []
 
 // origin: fixture_connects.mbt:11:1:42:42
@@ -907,97 +916,97 @@ let mark_picture_icon : Double = 32.0
 // origin: station_net_node.mbt:47:5:37:52
 pub let station_net_sample : mbt_compat::MbtJson = mbt_compat::MbtJson::object(({ let __mbt_pairs_47_50 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::String("直连")), ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("0 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))), ("down", mbt_compat::MbtJson::String("0.0 KB/s")), ("up", mbt_compat::MbtJson::String("0.0 KB/s"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_47_50) }))
 
-// origin: station_net_node.mbt:295:1:27:27
+// origin: station_net_node.mbt:238:1:32:32
+let net_rate_widest : String = "1000 MB/s"
+
+// origin: station_net_node.mbt:341:1:27:27
 let net_path_kept : Int = 6
 
-// origin: station_net_node.mbt:390:5:38:38
+// origin: station_net_node.mbt:436:5:38:38
 pub let summary_mark_side : Double = 28.0
 
-// origin: station_net_node.mbt:393:1:32:32
+// origin: station_net_node.mbt:439:1:32:32
 let summary_chevron : Double = 14.0
 
-// origin: station_net_node.mbt:398:1:27:27
+// origin: station_net_node.mbt:444:1:27:27
 let net_row : ui::Style = ui::css("row w=Full gap=S2_5 align=ACenter justify=JBetween")
 
-// origin: station_net_node.mbt:401:1:26:26
+// origin: station_net_node.mbt:447:1:26:26
 let net_lines : Double = 2.0
 
-// origin: station_net_node.mbt:406:1:28:28
+// origin: station_net_node.mbt:452:1:28:28
 let net_left : ui::Style = ui::css("row w=Cut gap=S1_5 align=ACenter")
 
-// origin: station_net_node.mbt:411:1:28:28
+// origin: station_net_node.mbt:457:1:28:28
 let net_path : ui::Style = ui::css("row gap=S1_5 align=ACenter")
 
-// origin: station_net_node.mbt:416:1:32:32
+// origin: station_net_node.mbt:462:1:32:32
 let net_path_cut : ui::Style = ui::css("row w=Cut gap=S1_5 align=ACenter")
 
-// origin: station_net_node.mbt:421:1:27:27
+// origin: station_net_node.mbt:467:1:27:27
 let net_rtt : ui::Style = ui::css("row w=Cut gap=S1 align=ACenter")
 
-// origin: station_net_node.mbt:426:1:29:29
+// origin: station_net_node.mbt:472:1:29:29
 let net_right : ui::Style = ui::css("row gap=S2_5 align=ACenter")
 
-// origin: station_net_node.mbt:431:1:27:27
+// origin: station_net_node.mbt:477:1:27:27
 let net_way : ui::Style = ui::css("row gap=S1 align=ACenter")
 
-// origin: station_net_node.mbt:436:1:30:30
+// origin: station_net_node.mbt:482:1:30:30
 let net_egress : ui::Style = ui::css("row w=Cut gap=S1 align=ACenter")
 
-// origin: station_net_node.mbt:440:1:30:30
+// origin: station_net_node.mbt:486:1:30:30
 let net_peek_line : Double = 18.0
 
-// origin: station_net_node.mbt:444:1:38:38
+// origin: station_net_node.mbt:490:1:38:38
 let net_card_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
 
-// origin: station_net_node.mbt:449:1:39:39
-let net_card_figure : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Fg, wrap=false)
+// origin: station_net_node.mbt:495:1:39:39
+let net_card_figure : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Fg, wrap=false, tabular=true)
 
-// origin: station_net_node.mbt:454:1:32:32
+// origin: station_net_node.mbt:500:1:32:32
 let net_page_row : ui::Style = ui::css("row w=Full gap=S2 align=ACenter justify=JBetween")
 
-// origin: station_net_node.mbt:457:1:31:31
+// origin: station_net_node.mbt:503:1:31:31
 let net_page_lines : Double = 8.0
 
-// origin: station_net_node.mbt:462:1:37:37
+// origin: station_net_node.mbt:508:1:37:37
 let net_page_line_box : ui::Style = ui::css("row gap=S1 align=ACenter")
 
-// origin: station_net_node.mbt:467:1:36:36
+// origin: station_net_node.mbt:513:1:36:36
 let net_page_cut_box : ui::Style = ui::css("row w=Cut gap=S1 align=ACenter")
 
-// origin: station_net_node.mbt:472:1:33:33
-let net_page_rate : ui::Style = ui::css("row min_w=S16 gap=S1 align=ACenter")
-
-// origin: station_net_node.mbt:476:1:38:38
+// origin: station_net_node.mbt:517:1:38:38
 let net_page_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false)
 
-// origin: station_net_node.mbt:482:1:39:39
-let net_page_figure : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, wrap=false)
+// origin: station_net_node.mbt:523:1:39:39
+let net_page_figure : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, wrap=false, tabular=true)
 
-// origin: station_net_node.mbt:488:1:32:32
+// origin: station_net_node.mbt:529:1:32:32
 let summary_head : ui::Style = ui::css("row w=Full gap=S3 align=ACenter min_h=S7")
 
-// origin: station_net_node.mbt:493:1:31:31
+// origin: station_net_node.mbt:534:1:31:31
 let summary_top : ui::Style = ui::css("w=Full gap=S0_5")
 
-// origin: station_net_node.mbt:498:1:36:36
+// origin: station_net_node.mbt:539:1:36:36
 let summary_name_row : ui::Style = ui::css("row gap=S2 align=ACenter")
 
-// origin: station_net_node.mbt:504:1:37:37
+// origin: station_net_node.mbt:545:1:37:37
 let summary_said_line : ui::Style = ui::css("row w=Full gap=S3")
 
-// origin: station_net_node.mbt:509:1:37:37
+// origin: station_net_node.mbt:550:1:37:37
 let summary_mark_room : ui::Style = ui::css("w=S7")
 
-// origin: station_net_node.mbt:514:1:36:36
+// origin: station_net_node.mbt:555:1:36:36
 let summary_mark_box : ui::Style = ui::css("w=S7 h=S7 align=ACenter justify=JCenter")
 
-// origin: station_net_node.mbt:518:1:36:36
+// origin: station_net_node.mbt:559:1:36:36
 let summary_name : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold, color=.Fg, wrap=false, w=.Cut)
 
-// origin: station_net_node.mbt:522:1:36:36
+// origin: station_net_node.mbt:563:1:36:36
 let summary_said : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=.Full)
 
-// origin: station_net_node.mbt:527:1:31:31
+// origin: station_net_node.mbt:568:1:31:31
 let summary_col : ui::Style = ui::css("w=Full gap=S2_5")
 
 // origin: station_parts.mbt:8:1:27:39
@@ -1124,7 +1133,7 @@ let zh_tw_packed : String = "android-chat.new.machine.all\u{1f}全部\u{1e}andro
 pub let vault_kinds : Array[String] = ["token", "ssh_key", "login", "file"]
 
 // origin: vault.mbt:14:5:44:44
-pub let vault_item_kinds : Array[String] = ({ let __mbt_sp_163 : Array[String] = []; let __mbt_sps_165 : Array[String] = vault_kinds; for __mbt_spe_164 in __mbt_sps_165 { __mbt_sp_163.push(__mbt_spe_164) }; __mbt_sp_163.push("browser"); __mbt_sp_163 })
+pub let vault_item_kinds : Array[String] = ({ let __mbt_sp_174 : Array[String] = []; let __mbt_sps_176 : Array[String] = vault_kinds; for __mbt_spe_175 in __mbt_sps_176 { __mbt_sp_174.push(__mbt_spe_175) }; __mbt_sp_174.push("browser"); __mbt_sp_174 })
 
 // origin: vault.mbt:73:5:40:40
 pub let vault_scopes : Array[String] = ["once", "hour", "chat"]

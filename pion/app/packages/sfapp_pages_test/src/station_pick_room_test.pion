@@ -40,5 +40,5 @@ test "the station files picker: 所有位置 has a finger's room, and it and the
     let places = t.find("整个文件夹") is Option::None && t.find("Willow · 文档") is Option::None && t.find("所有位置") is Some(_)
     said.push("\{win.0}: \{ui::list_text(faults)} \{one} \{two} \{places}")
   }
-  { let __mbt_aa_4860 = said; if !(__mbt_aa_4860 == ["touch: [] true true true", "tablet: [] true true true"]) { panic("assert_eq failed at station_pick_room_test.mbt:29") } }
+  { let __mbt_aa_4916 = said; if !(__mbt_aa_4916 == ["touch: [] true true true", "tablet: [] true true true"]) { panic("assert_eq failed at station_pick_room_test.mbt:29") } }
 }

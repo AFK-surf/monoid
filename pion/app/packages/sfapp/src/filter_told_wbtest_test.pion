@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -61,14 +61,14 @@ fn filter_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
       seen
     }
     _ => {
-      { let __mbt_aa_13008 = "no filter: \{mbt_compat::arr_filter(mbt_compat::arr_map(t.semantics(), fn(s) { s.label }), fn(l) { l != "" }).join("|")}"; mbt_compat::fail(__mbt_aa_13008, "filter_told_wbtest.mbt:27") }
+      { let __mbt_aa_13039 = "no filter: \{mbt_compat::arr_filter(mbt_compat::arr_map(t.semantics(), fn(s) { s.label }), fn(l) { l != "" }).join("|")}"; mbt_compat::fail(__mbt_aa_13039, "filter_told_wbtest.mbt:27") }
     }
   }
 }
 
 ///|
 test "大屏: 连接's filter dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_13009 = filter_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_13010 = [true, false, false, true, true]; if !(__mbt_aa_13009 == __mbt_aa_13010) { panic("assert_eq failed at filter_told_wbtest.mbt:48") } }
+  { let __mbt_aa_13040 = filter_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_13041 = [true, false, false, true, true]; if !(__mbt_aa_13040 == __mbt_aa_13041) { panic("assert_eq failed at filter_told_wbtest.mbt:48") } }
 }
 
 ///|
@@ -79,7 +79,7 @@ test "大屏: 连接's filter dismissed by a press on the page: closed as it goe
     down.push(sfpages::mine_filter_shown("connects-filter"))
     t.touch_at(2, 1200.0, 760.0, t.time())
   })
-  { let __mbt_aa_13011 = (down, seen); let __mbt_aa_13012 = ([false], [true, false, false, true, true]); if !(__mbt_aa_13011 == __mbt_aa_13012) { panic("assert_eq failed at filter_told_wbtest.mbt:59") } }
+  { let __mbt_aa_13042 = (down, seen); let __mbt_aa_13043 = ([false], [true, false, false, true, true]); if !(__mbt_aa_13042 == __mbt_aa_13043) { panic("assert_eq failed at filter_told_wbtest.mbt:59") } }
 }
 
 ///|
@@ -87,7 +87,7 @@ test "大屏: 连接's filter pressed again with its menu open, then Escape at o
   let run = fn(frames : Bool) {
     button_then_escape(connects_tester(), connects_filter_label(), fn() { sfpages::mine_filter_shown("connects-filter") }, frames)
   }
-  { let __mbt_aa_13013 = (run(false), run(true)); let __mbt_aa_13014 = ([false, false, false], [false, false, false]); if !(__mbt_aa_13013 == __mbt_aa_13014) { panic("assert_eq failed at filter_told_wbtest.mbt:67") } }
+  { let __mbt_aa_13044 = (run(false), run(true)); let __mbt_aa_13045 = ([false, false, false], [false, false, false]); if !(__mbt_aa_13044 == __mbt_aa_13045) { panic("assert_eq failed at filter_told_wbtest.mbt:67") } }
 }
 
 ///|
@@ -195,18 +195,18 @@ test "连接's filter pressed: the list as it was till the connects for it come,
                 mbt_compat::mbt_println(("CONNECTS_FAULT \{at} \{f}").to_string())
               }, None => break } } }
               mbt_compat::mbt_println(("CONNECTS_PRESS \{at}: come at +\{mbt_compat::double_to_string(came.round())} ms, ways after the press \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ways; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}").to_string())
-              { let __mbt_aa_13017 = faults; let __mbt_aa_13018 : String = "\{at}: every frame from the press"; if !(__mbt_aa_13017 == []) { panic("assert_eq failed at filter_told_wbtest.mbt:178" + ": " + __mbt_aa_13018) } }
-              { let __mbt_aa_13019 = ways; let __mbt_aa_13020 : String = "\{at}: ways set out after the press"; if !(__mbt_aa_13019 == []) { panic("assert_eq failed at filter_told_wbtest.mbt:179" + ": " + __mbt_aa_13020) } }
-              { let __mbt_aa_13021 = settings::connects_mine.v; let __mbt_aa_13022 = mine; let __mbt_aa_13023 : String = "\{at}: the page reads it at rest"; if !(__mbt_aa_13021 == __mbt_aa_13022) { panic("assert_eq failed at filter_told_wbtest.mbt:180" + ": " + __mbt_aa_13023) } }
-              { let __mbt_aa_13024 = t.find("星火助手") is Some(_); let __mbt_aa_13025 : String = "\{at}: its connects at rest"; if !(__mbt_aa_13024) { panic("assertion failed at filter_told_wbtest.mbt:181: " + __mbt_aa_13025) } }
+              { let __mbt_aa_13048 = faults; let __mbt_aa_13049 : String = "\{at}: every frame from the press"; if !(__mbt_aa_13048 == []) { panic("assert_eq failed at filter_told_wbtest.mbt:178" + ": " + __mbt_aa_13049) } }
+              { let __mbt_aa_13050 = ways; let __mbt_aa_13051 : String = "\{at}: ways set out after the press"; if !(__mbt_aa_13050 == []) { panic("assert_eq failed at filter_told_wbtest.mbt:179" + ": " + __mbt_aa_13051) } }
+              { let __mbt_aa_13052 = settings::connects_mine.v; let __mbt_aa_13053 = mine; let __mbt_aa_13054 : String = "\{at}: the page reads it at rest"; if !(__mbt_aa_13052 == __mbt_aa_13053) { panic("assert_eq failed at filter_told_wbtest.mbt:180" + ": " + __mbt_aa_13054) } }
+              { let __mbt_aa_13055 = t.find("星火助手") is Some(_); let __mbt_aa_13056 : String = "\{at}: its connects at rest"; if !(__mbt_aa_13055) { panic("assertion failed at filter_told_wbtest.mbt:181: " + __mbt_aa_13056) } }
               // (all of them: asked again where the client let them go as 我的 came, else held still)
-              let (asked, let_go) = asked_held(({ let __mbt_sl_13026 = heard; mbt_compat::array_slice_clamp(__mbt_sl_13026, asked_from, __mbt_sl_13026.length()) }), "connects", ({ let __mbt_pairs_183_85 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::string("ws1")), ("mine", mbt_compat::MbtJson::boolean(mine))]; mbt_compat::ordered_map_from_array(__mbt_pairs_183_85) }))
-              { let __mbt_aa_13027 = let_go == 0 && (asked == 1 || (!mine && asked == 0)); let __mbt_aa_13028 : String = "\{at}: the connects for it asked \{asked}, let go \{let_go}"; if !(__mbt_aa_13027) { panic("assertion failed at filter_told_wbtest.mbt:184: " + __mbt_aa_13028) } }
+              let (asked, let_go) = asked_held(({ let __mbt_sl_13057 = heard; mbt_compat::array_slice_clamp(__mbt_sl_13057, asked_from, __mbt_sl_13057.length()) }), "connects", ({ let __mbt_pairs_183_85 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::string("ws1")), ("mine", mbt_compat::MbtJson::boolean(mine))]; mbt_compat::ordered_map_from_array(__mbt_pairs_183_85) }))
+              { let __mbt_aa_13058 = let_go == 0 && (asked == 1 || (!mine && asked == 0)); let __mbt_aa_13059 : String = "\{at}: the connects for it asked \{asked}, let go \{let_go}"; if !(__mbt_aa_13058) { panic("assertion failed at filter_told_wbtest.mbt:184: " + __mbt_aa_13059) } }
               pace.v = 0.0
-            } else { { let __mbt_aa_13016 = "\{at}: no \{item} in the menu"; mbt_compat::fail(__mbt_aa_13016, "filter_told_wbtest.mbt:127") } }
+            } else { { let __mbt_aa_13047 = "\{at}: no \{item} in the menu"; mbt_compat::fail(__mbt_aa_13047, "filter_told_wbtest.mbt:127") } }
           }
           _ => {
-            { let __mbt_aa_13015 = "\{at}: no filter \{shown_label}: \{mbt_compat::arr_filter(mbt_compat::arr_map(t.semantics(), fn(s) { s.label }), fn(l) { l != "" }).join("|")}"; mbt_compat::fail(__mbt_aa_13015, "filter_told_wbtest.mbt:122") }
+            { let __mbt_aa_13046 = "\{at}: no filter \{shown_label}: \{mbt_compat::arr_filter(mbt_compat::arr_map(t.semantics(), fn(s) { s.label }), fn(l) { l != "" }).join("|")}"; mbt_compat::fail(__mbt_aa_13046, "filter_told_wbtest.mbt:122") }
           }
         }
       }

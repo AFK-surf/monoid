@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "codec"
 import "mbt_compat"
@@ -198,8 +198,8 @@ fn device_case_now(v : view::View, s : ScreenSess, size : Option[(Int, Int)]) ->
   let turned = turn % 2 == 1
   let frame_w = if turned { fh } else { fw }
   let frame_h = if turned { fw } else { fh }
-  let body = { let __mbt_scrut_7431 = (settings::field(p, "body")); match __mbt_scrut_7431 {
-    Option::Some(_) => { let b = __mbt_scrut_7431; rect_of(b) }
+  let body = { let __mbt_scrut_7713 = (settings::field(p, "body")); match __mbt_scrut_7713 {
+    Option::Some(_) => { let b = __mbt_scrut_7713; rect_of(b) }
     Option::None => SRect::{ x: 0.0, y: 0.0, w: frame_w, h: frame_h }
   } }
   Some(DeviceCase::{
@@ -380,7 +380,7 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
           // (pressed, in by half the way: it stays to be seen)
           if down() {
             let scale = r.w / b.at.w
-            { let __mbt_su_b_7432 : SRect = r; SRect::{ x: r.x + b.dx * scale / 2.0, y: r.y + b.dy * scale / 2.0, w: __mbt_su_b_7432.w, h: __mbt_su_b_7432.h } }
+            { let __mbt_su_b_7714 : SRect = r; SRect::{ x: r.x + b.dx * scale / 2.0, y: r.y + b.dy * scale / 2.0, w: __mbt_su_b_7714.w, h: __mbt_su_b_7714.h } }
           } else {
             r
           }

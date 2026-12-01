@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -53,10 +53,10 @@ fn debug_logs_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 fn debug_lines_node(t : view::View, s : ScreenSess, d : DebugLogs, copy? : Bool) -> Unit {
   let copy = match copy { Some(__mbt_v) => __mbt_v, None => true }
 
-  let __mbt_cap_25_d = d; let __mbt_cap_25_s = s; let __mbt_cap_25_t = t; let ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_25(__mbt_cap_25_d, __mbt_cap_25_s, __mbt_cap_25_t) }
+  let __mbt_cap_27_d = d; let __mbt_cap_27_s = s; let __mbt_cap_27_t = t; let ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_27(__mbt_cap_27_d, __mbt_cap_27_s, __mbt_cap_27_t) }
 
   if d.asks == 0 {
-    __mbt_local_debug_lines_node_ask_25(__mbt_cap_25_d, __mbt_cap_25_s, __mbt_cap_25_t)
+    __mbt_local_debug_lines_node_ask_27(__mbt_cap_27_d, __mbt_cap_27_s, __mbt_cap_27_t)
   } else {
     t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:48:5-48:90@stillfail") |> ignore
   }
@@ -274,12 +274,12 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) 
     sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.uninstall") }, fn(from) { debug_apps_open(s, u, from, uninstall=true) }, icon=fn() { "trash" }, loc="src/sfpages/screen_debug_node.mbt:276:5-276:165@stillfail")
   }, loc="src/sfpages/screen_debug_node.mbt:275:3-277:5@stillfail")
 }
-fn __mbt_local_debug_lines_node_ask_25(__mbt_cap_25_d : DebugLogs, __mbt_cap_25_s : ScreenSess, __mbt_cap_25_t : view::View) -> Unit {
-  let __mbt_self_25_ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_25(__mbt_cap_25_d, __mbt_cap_25_s, __mbt_cap_25_t) };
+fn __mbt_local_debug_lines_node_ask_27(__mbt_cap_27_d : DebugLogs, __mbt_cap_27_s : ScreenSess, __mbt_cap_27_t : view::View) -> Unit {
+  let __mbt_self_27_ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_27(__mbt_cap_27_d, __mbt_cap_27_s, __mbt_cap_27_t) };
   // (asked already, by the pane beside the device: looked at again then)
-  if __mbt_cap_25_d.asking {
-    __mbt_cap_25_t.at_moment_active(__mbt_cap_25_t.logic_at() + debug_logs_ms, __mbt_self_25_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:39:7-39:92@stillfail") |> ignore
+  if __mbt_cap_27_d.asking {
+    __mbt_cap_27_t.at_moment_active(__mbt_cap_27_t.logic_at() + debug_logs_ms, __mbt_self_27_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:39:7-39:92@stillfail") |> ignore
     return
   }
-  debug_logs_ask(__mbt_cap_25_s, __mbt_cap_25_d, fn() { __mbt_cap_25_t.at_moment_active(__mbt_cap_25_t.logic_at() + debug_logs_ms, __mbt_self_25_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:42:33-42:118@stillfail") |> ignore })
+  debug_logs_ask(__mbt_cap_27_s, __mbt_cap_27_d, fn() { __mbt_cap_27_t.at_moment_active(__mbt_cap_27_t.logic_at() + debug_logs_ms, __mbt_self_27_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:42:33-42:118@stillfail") |> ignore })
 }

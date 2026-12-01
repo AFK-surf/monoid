@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "halt"
 import "mbt_compat"
@@ -80,19 +80,19 @@ test "way_line_node: room for all, every step and no …; narrower, those betwee
     let t = ways_tester(w, [])
     let shown = ways_shown(t, 400.0)
     if w == 360.0 {
-      { let __mbt_aa_9869 = shown; let __mbt_aa_9870 = steps; let __mbt_aa_9871 : String = "room for all"; if !(__mbt_aa_9869 == __mbt_aa_9870) { panic("assert_eq failed at way_node_wbtest.mbt:65" + ": " + __mbt_aa_9871) } }
+      { let __mbt_aa_9890 = shown; let __mbt_aa_9891 = steps; let __mbt_aa_9892 : String = "room for all"; if !(__mbt_aa_9890 == __mbt_aa_9891) { panic("assert_eq failed at way_node_wbtest.mbt:65" + ": " + __mbt_aa_9892) } }
     } else {
-      { let __mbt_aa_9872 = shown.contains(way_more); let __mbt_aa_9873 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9872) { panic("assertion failed at way_node_wbtest.mbt:67: " + __mbt_aa_9873) } }
+      { let __mbt_aa_9893 = shown.contains(way_more); let __mbt_aa_9894 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9893) { panic("assertion failed at way_node_wbtest.mbt:67: " + __mbt_aa_9894) } }
     }
-    { let __mbt_aa_9874 = shown.contains(steps[steps.length() - 1]); let __mbt_aa_9875 : String = "\{mbt_compat::double_to_string(w)} wide: the last \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9874) { panic("assertion failed at way_node_wbtest.mbt:69: " + __mbt_aa_9875) } }
-    { let __mbt_aa_9876 = !shown.contains(steps[1]) || w == 360.0; let __mbt_aa_9877 : String = "\{mbt_compat::double_to_string(w)} wide: the one after the first leaves first \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9876) { panic("assertion failed at way_node_wbtest.mbt:70: " + __mbt_aa_9877) } }
+    { let __mbt_aa_9895 = shown.contains(steps[steps.length() - 1]); let __mbt_aa_9896 : String = "\{mbt_compat::double_to_string(w)} wide: the last \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9895) { panic("assertion failed at way_node_wbtest.mbt:69: " + __mbt_aa_9896) } }
+    { let __mbt_aa_9897 = !shown.contains(steps[1]) || w == 360.0; let __mbt_aa_9898 : String = "\{mbt_compat::double_to_string(w)} wide: the one after the first leaves first \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9897) { panic("assertion failed at way_node_wbtest.mbt:70: " + __mbt_aa_9898) } }
     // (in their order)
     let kept = mbt_compat::arr_map(mbt_compat::arr_filter(shown, fn(x) { x != way_more }), fn(x) { mbt_compat::opt_unwrap(mbt_compat::arr_search(steps, x)) })
     for k in 1..<kept.length() {
-      { let __mbt_aa_9878 = kept[k - 1] < kept[k]; let __mbt_aa_9879 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9878) { panic("assertion failed at way_node_wbtest.mbt:74: " + __mbt_aa_9879) } }
+      { let __mbt_aa_9899 = kept[k - 1] < kept[k]; let __mbt_aa_9900 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9899) { panic("assertion failed at way_node_wbtest.mbt:74: " + __mbt_aa_9900) } }
     }
     // (narrower, no more drawn)
-    { let __mbt_aa_9880 = shown.length() <= was; let __mbt_aa_9881 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9880) { panic("assertion failed at way_node_wbtest.mbt:77: " + __mbt_aa_9881) } }
+    { let __mbt_aa_9901 = shown.length() <= was; let __mbt_aa_9902 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9901) { panic("assertion failed at way_node_wbtest.mbt:77: " + __mbt_aa_9902) } }
     was = shown.length()
   }
 }
@@ -103,7 +103,7 @@ test "way_line_node: a step pressed goes to it" {
   let t = ways_tester(360.0, went)
   let w = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "项目" && w.1 >= 399.5 })[0]
   t.tap(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
-  { let __mbt_aa_9882 = went; let __mbt_aa_9883 = [2]; if !(__mbt_aa_9882 == __mbt_aa_9883) { panic("assert_eq failed at way_node_wbtest.mbt:88") } }
+  { let __mbt_aa_9903 = went; let __mbt_aa_9904 = [2]; if !(__mbt_aa_9903 == __mbt_aa_9904) { panic("assert_eq failed at way_node_wbtest.mbt:88") } }
 }
 
 ///|
@@ -123,11 +123,11 @@ test "way_line_node: at each width, its chevrons and all else drawn within its c
   for w in [360.0, 240.0, 170.0, 110.0] {
     let t = ways_tester(w, [])
     let drawn = ways_drawn(t, 400.0)
-    { let __mbt_aa_9884 = drawn.length() > 0; let __mbt_aa_9885 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_9884) { panic("assertion failed at way_node_wbtest.mbt:109: " + __mbt_aa_9885) } }
+    { let __mbt_aa_9905 = drawn.length() > 0; let __mbt_aa_9906 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_9905) { panic("assertion failed at way_node_wbtest.mbt:109: " + __mbt_aa_9906) } }
     let out = mbt_compat::arr_filter(t
       .drawn_instances(), fn(a) { a[5] != 12.0 && a[0] >= 399.5 && a[2] > 0.0 && a[3] > 0.0 && a[0] + a[2] > 400.0 + w + 0.5 })
 
-    { let __mbt_aa_9886 = out.length(); let __mbt_aa_9887 = 0; let __mbt_aa_9888 : String = "\{mbt_compat::double_to_string(w)} wide: past its column \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = out; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9886 == __mbt_aa_9887) { panic("assert_eq failed at way_node_wbtest.mbt:113" + ": " + __mbt_aa_9888) } }
+    { let __mbt_aa_9907 = out.length(); let __mbt_aa_9908 = 0; let __mbt_aa_9909 : String = "\{mbt_compat::double_to_string(w)} wide: past its column \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = out; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9907 == __mbt_aa_9908) { panic("assert_eq failed at way_node_wbtest.mbt:113" + ": " + __mbt_aa_9909) } }
   }
 }
 
@@ -151,7 +151,7 @@ test "way_line_node: its … offers the steps left out, in their order, under it
         // (under the …, in the order they stand)
         let under = items.copy()
         mbt_compat::arr_sort_by(under, fn(a, b) { a.2.compare(b.2) })
-        { let __mbt_aa_9889 = mbt_compat::arr_iter(under).all(fn(w) { w.2 > my }); let __mbt_aa_9890 : String = "\{mbt_compat::double_to_string(w)} wide: under the …: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = under; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9889) { panic("assertion failed at way_node_wbtest.mbt:136: " + __mbt_aa_9890) } }
+        { let __mbt_aa_9910 = mbt_compat::arr_iter(under).all(fn(w) { w.2 > my }); let __mbt_aa_9911 : String = "\{mbt_compat::double_to_string(w)} wide: under the …: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = under; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9910) { panic("assertion failed at way_node_wbtest.mbt:136: " + __mbt_aa_9911) } }
         let said = mbt_compat::arr_map(under, fn(w) { w.0 })
         if items.length() > 0 {
 
@@ -167,11 +167,11 @@ test "way_line_node: its … offers the steps left out, in their order, under it
     let steps = ways_steps()
     let at = mbt_compat::arr_map(new, fn(x) { mbt_compat::arr_search(steps, x).unwrap_or(-1) })
     for k in 0..<at.length() {
-      { let __mbt_aa_9891 = at[k] >= 0 && at[k] < steps.length() - 1 && (k == 0 || at[k - 1] < at[k]); let __mbt_aa_9892 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = new; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9891) { panic("assertion failed at way_node_wbtest.mbt:149: " + __mbt_aa_9892) } }
+      { let __mbt_aa_9912 = at[k] >= 0 && at[k] < steps.length() - 1 && (k == 0 || at[k - 1] < at[k]); let __mbt_aa_9913 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = new; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9912) { panic("assertion failed at way_node_wbtest.mbt:149: " + __mbt_aa_9913) } }
     }
-    { let __mbt_aa_9893 = went.length(); let __mbt_aa_9894 = 1; let __mbt_aa_9895 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = went; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9893 == __mbt_aa_9894) { panic("assert_eq failed at way_node_wbtest.mbt:151" + ": " + __mbt_aa_9895) } }
+    { let __mbt_aa_9914 = went.length(); let __mbt_aa_9915 = 1; let __mbt_aa_9916 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = went; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9914 == __mbt_aa_9915) { panic("assert_eq failed at way_node_wbtest.mbt:151" + ": " + __mbt_aa_9916) } }
     // (the last offered is the last left out: the step before the last but one's, left out at either width)
-    { let __mbt_aa_9896 = went[0] >= 1 && went[0] <= 3; let __mbt_aa_9897 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = went; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9896) { panic("assertion failed at way_node_wbtest.mbt:153: " + __mbt_aa_9897) } }
+    { let __mbt_aa_9917 = went[0] >= 1 && went[0] <= 3; let __mbt_aa_9918 : String = "\{mbt_compat::double_to_string(w)} wide: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = went; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9917) { panic("assertion failed at way_node_wbtest.mbt:153: " + __mbt_aa_9918) } }
   }
 }
 
@@ -212,7 +212,7 @@ test "way_line_node: its …'s menu opened by the keyboard and shut by Escape gi
   t.key(ui::key_escape)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9898 = (before, opened, inside != Some(more), presenting(), mbt_compat::opt_map(t.focused(), fn(s) { s.label })); let __mbt_aa_9899 = (Some(more), true, true, false, Some(more)); if !(__mbt_aa_9898 == __mbt_aa_9899) { panic("assert_eq failed at way_node_wbtest.mbt:194") } }
+  { let __mbt_aa_9919 = (before, opened, inside != Some(more), presenting(), mbt_compat::opt_map(t.focused(), fn(s) { s.label })); let __mbt_aa_9920 = (Some(more), true, true, false, Some(more)); if !(__mbt_aa_9919 == __mbt_aa_9920) { panic("assert_eq failed at way_node_wbtest.mbt:194") } }
 }
 
 ///|
@@ -247,9 +247,9 @@ test "way_line_node: its …'s menu, open while the window narrows, stays beside
     t.key(ui::key_escape)
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_9900 = open && !presenting(); let __mbt_aa_9901 : String = "open while it narrowed, shut after"; if !(__mbt_aa_9900) { panic("assertion failed at way_node_wbtest.mbt:229: " + __mbt_aa_9901) } }
-    { let __mbt_aa_9902 = nx; let __mbt_aa_9903 = mx - 100.0; let __mbt_aa_9904 : String = "the … 100 further left"; if !(__mbt_aa_9902 == __mbt_aa_9903) { panic("assert_eq failed at way_node_wbtest.mbt:230" + ": " + __mbt_aa_9904) } }
-    { let __mbt_aa_9905 = narrow; let __mbt_aa_9906 = wide; if !(__mbt_aa_9905 == __mbt_aa_9906) { panic("assert_eq failed at way_node_wbtest.mbt:231") } }
+    { let __mbt_aa_9921 = open && !presenting(); let __mbt_aa_9922 : String = "open while it narrowed, shut after"; if !(__mbt_aa_9921) { panic("assertion failed at way_node_wbtest.mbt:229: " + __mbt_aa_9922) } }
+    { let __mbt_aa_9923 = nx; let __mbt_aa_9924 = mx - 100.0; let __mbt_aa_9925 : String = "the … 100 further left"; if !(__mbt_aa_9923 == __mbt_aa_9924) { panic("assert_eq failed at way_node_wbtest.mbt:230" + ": " + __mbt_aa_9925) } }
+    { let __mbt_aa_9926 = narrow; let __mbt_aa_9927 = wide; if !(__mbt_aa_9926 == __mbt_aa_9927) { panic("assert_eq failed at way_node_wbtest.mbt:231") } }
   } else { halt::saying("nothing offered", loc="src/controls/way_node_wbtest.mbt:213:35-213:66@ui") }
 }
 
@@ -278,25 +278,25 @@ test "way_line_node: dynamic step updates reuse kept steps, update link/last sta
   t.draw()
   t.run_for(ui::move_most_ms)
   let shown_long = ways_shown(t, 500.0)
-  { let __mbt_aa_9907 = shown_long.contains(way_more); let __mbt_aa_9908 : String = "overflow … shown after growing steps: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown_long; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9907) { panic("assertion failed at way_node_wbtest.mbt:259: " + __mbt_aa_9908) } }
-  { let __mbt_aa_9909 = shown_long.contains("二〇二六年终"); let __mbt_aa_9910 : String = "new last step shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown_long; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9909) { panic("assertion failed at way_node_wbtest.mbt:260: " + __mbt_aa_9910) } }
+  { let __mbt_aa_9928 = shown_long.contains(way_more); let __mbt_aa_9929 : String = "overflow … shown after growing steps: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown_long; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9928) { panic("assertion failed at way_node_wbtest.mbt:259: " + __mbt_aa_9929) } }
+  { let __mbt_aa_9930 = shown_long.contains("二〇二六年终"); let __mbt_aa_9931 : String = "new last step shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown_long; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9930) { panic("assertion failed at way_node_wbtest.mbt:260: " + __mbt_aa_9931) } }
   // Open overflow menu and tap last dropped item.
   let more = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == way_more && w.1 >= 499.5 && w.5 > 0.0 })
-  { let __mbt_aa_9911 = more.length(); let __mbt_aa_9912 = 1; let __mbt_aa_9913 : String = "one … button"; if !(__mbt_aa_9911 == __mbt_aa_9912) { panic("assert_eq failed at way_node_wbtest.mbt:263" + ": " + __mbt_aa_9913) } }
+  { let __mbt_aa_9932 = more.length(); let __mbt_aa_9933 = 1; let __mbt_aa_9934 : String = "one … button"; if !(__mbt_aa_9932 == __mbt_aa_9933) { panic("assert_eq failed at way_node_wbtest.mbt:263" + ": " + __mbt_aa_9934) } }
   let before = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(w) { w.5 > 0.0 }), fn(w) { "\{w.0}@\{mbt_compat::double_to_string(w.1)},\{mbt_compat::double_to_string(w.2)}" })
   t.tap(more[0].1 + more[0].3 / 2.0, more[0].2 + more[0].4 / 2.0)
   t.run_for(ui::move_most_ms)
   let items = mbt_compat::arr_filter(t.words(), fn(w) { w.5 > 0.0 && !before.contains("\{w.0}@\{mbt_compat::double_to_string(w.1)},\{mbt_compat::double_to_string(w.2)}") })
-  { let __mbt_aa_9914 = items.length() > 0; let __mbt_aa_9915 : String = "overflow menu lists dropped steps"; if !(__mbt_aa_9914) { panic("assertion failed at way_node_wbtest.mbt:268: " + __mbt_aa_9915) } }
+  { let __mbt_aa_9935 = items.length() > 0; let __mbt_aa_9936 : String = "overflow menu lists dropped steps"; if !(__mbt_aa_9935) { panic("assertion failed at way_node_wbtest.mbt:268: " + __mbt_aa_9936) } }
   let last_item = mbt_compat::arr_iter(items).fold(init=items[0], fn(a, b) { if b.2 > a.2 { b } else { a } })
   t.tap(last_item.1 + last_item.3 / 2.0, last_item.2 + last_item.4 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9916 = went.length(); let __mbt_aa_9917 = 1; let __mbt_aa_9918 : String = "tapped dropped step: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = went; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9916 == __mbt_aa_9917) { panic("assert_eq failed at way_node_wbtest.mbt:272" + ": " + __mbt_aa_9918) } }
+  { let __mbt_aa_9937 = went.length(); let __mbt_aa_9938 = 1; let __mbt_aa_9939 : String = "tapped dropped step: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = went; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9937 == __mbt_aa_9938) { panic("assert_eq failed at way_node_wbtest.mbt:272" + ": " + __mbt_aa_9939) } }
   // Shrink back to single root step: no …, root is last and not a link.
   steps.set(["所有位置"])
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9919 = ways_shown(t, 500.0); let __mbt_aa_9920 = ["所有位置"]; let __mbt_aa_9921 : String = "single root step shown without …"; if !(__mbt_aa_9919 == __mbt_aa_9920) { panic("assert_eq failed at way_node_wbtest.mbt:277" + ": " + __mbt_aa_9921) } }
+  { let __mbt_aa_9940 = ways_shown(t, 500.0); let __mbt_aa_9941 = ["所有位置"]; let __mbt_aa_9942 : String = "single root step shown without …"; if !(__mbt_aa_9940 == __mbt_aa_9941) { panic("assert_eq failed at way_node_wbtest.mbt:277" + ": " + __mbt_aa_9942) } }
   let links = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Link && !s.hidden })
-  { let __mbt_aa_9922 = links.length(); let __mbt_aa_9923 = 0; let __mbt_aa_9924 : String = "single last step is not a link when last_link=false"; if !(__mbt_aa_9922 == __mbt_aa_9923) { panic("assert_eq failed at way_node_wbtest.mbt:279" + ": " + __mbt_aa_9924) } }
+  { let __mbt_aa_9943 = links.length(); let __mbt_aa_9944 = 0; let __mbt_aa_9945 : String = "single last step is not a link when last_link=false"; if !(__mbt_aa_9943 == __mbt_aa_9944) { panic("assert_eq failed at way_node_wbtest.mbt:279" + ": " + __mbt_aa_9945) } }
 }

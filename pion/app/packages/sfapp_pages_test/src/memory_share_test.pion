@@ -21,6 +21,6 @@ test "a skill's card: what kind it is and when it is read, its words the card's 
   let (wx, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("发布新版本时"))
   // (the card 12 from the page's side, its words card_pad (24) in: both at 36)
   let at = 12.0 + sf::card_pad
-  { let __mbt_aa_2652 = (hx - at).abs() < 0.5; let __mbt_aa_2653 : String = "head at \{mbt_compat::double_to_string(hx)}"; if !(__mbt_aa_2652) { panic("assertion failed at memory_share_test.mbt:10: " + __mbt_aa_2653) } }
-  { let __mbt_aa_2654 = (wx - at).abs() < 0.5; let __mbt_aa_2655 : String = "when at \{mbt_compat::double_to_string(wx)}"; if !(__mbt_aa_2654) { panic("assertion failed at memory_share_test.mbt:11: " + __mbt_aa_2655) } }
+  { let __mbt_aa_2708 = (hx - at).abs() < 0.5; let __mbt_aa_2709 : String = "head at \{mbt_compat::double_to_string(hx)}"; if !(__mbt_aa_2708) { panic("assertion failed at memory_share_test.mbt:10: " + __mbt_aa_2709) } }
+  { let __mbt_aa_2710 = (wx - at).abs() < 0.5; let __mbt_aa_2711 : String = "when at \{mbt_compat::double_to_string(wx)}"; if !(__mbt_aa_2710) { panic("assertion failed at memory_share_test.mbt:11: " + __mbt_aa_2711) } }
 }

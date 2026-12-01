@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 314feb28f7e8731aa8ea434ba63d4df8b9189ca6eeba88f70a64cd6d947e6b5b
+// abi-sha256: 0b93a319732fa53272b1eac39c6e5283e541e5b5bd088d2cd3435db55b9311ee
 
 import "mbt_compat"
 import "settings"
@@ -1795,9 +1795,10 @@ pub fn reset() -> Unit {
   windows_open.clear()
   windows_here_show.clear()
   windows_here_owner.clear()
+  windows_here_version.set(0)
   startup_window_owner.v = Option::None
   windows_here_opening_owner.v = Option::None
-  tab_windows.clear(loc="src/sfbase/pages.mbt:1827:3-1827:22@stillfail")
+  tab_windows.clear(loc="src/sfbase/pages.mbt:1828:3-1828:22@stillfail")
 }
 
 ///|
@@ -1962,12 +1963,12 @@ pub fn kept_left_invalidate_workspace(ws : String) -> Unit {
   kept_left_ws_gen.set(ws, kept_left_ws_gen_of(ws) + 1)
   workspace_owner_invalidate(ws)
   let ws_serials : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
-  { let __mbt_mit_1981 = mbt_compat::ordered_map_iter_lazy(entry_identities); while true { match (__mbt_mit_1981.next)() { Some((serial, id)) => {
+  { let __mbt_mit_1982 = mbt_compat::ordered_map_iter_lazy(entry_identities); while true { match (__mbt_mit_1982.next)() { Some((serial, id)) => {
     if id.ws == ws {
       ws_serials.set(serial, true)
     }
   }, None => break } } }
-  { let __mbt_mit_1986 = mbt_compat::ordered_map_iter_lazy(ws_serials); while true { match (__mbt_mit_1986.next)() { Some((serial, _)) => {
+  { let __mbt_mit_1987 = mbt_compat::ordered_map_iter_lazy(ws_serials); while true { match (__mbt_mit_1987.next)() { Some((serial, _)) => {
     entry_identities.remove(serial)
   }, None => break } } }
   app.nav.evict_kept_left(fn(key, _kind) { kept_left_key_matches_ws(key, ws) })

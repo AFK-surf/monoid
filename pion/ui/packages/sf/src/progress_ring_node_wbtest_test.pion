@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -42,12 +42,12 @@ test "the ring as a node: none come, a part, all of it and past it; told another
     part.set(p)
     t.frame()
     let shapes = t.drawn_shapes()
-    { let __mbt_aa_6849 = shapes.length() > 0; let __mbt_aa_6850 : String = "at \{mbt_compat::double_to_string(p)}"; if !(__mbt_aa_6849) { panic("assertion failed at progress_ring_node_wbtest.mbt:30: " + __mbt_aa_6850) } }
+    { let __mbt_aa_6860 = shapes.length() > 0; let __mbt_aa_6861 : String = "at \{mbt_compat::double_to_string(p)}"; if !(__mbt_aa_6860) { panic("assertion failed at progress_ring_node_wbtest.mbt:30: " + __mbt_aa_6861) } }
     seen.push(shapes.length())
   }
   // (more of it drawn as more is come: the track alone, then the track and its part)
-  { let __mbt_aa_6851 = seen[1] > seen[0]; let __mbt_aa_6852 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6851) { panic("assertion failed at progress_ring_node_wbtest.mbt:34: " + __mbt_aa_6852) } }
+  { let __mbt_aa_6862 = seen[1] > seen[0]; let __mbt_aa_6863 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6862) { panic("assertion failed at progress_ring_node_wbtest.mbt:34: " + __mbt_aa_6863) } }
   // (its nodes the same: told another part, only what it draws worked out again)
-  { let __mbt_aa_6853 = mbt_compat::opt_unwrap(ui::view_tree()).alive(); let __mbt_aa_6854 = alive; if !(__mbt_aa_6853 == __mbt_aa_6854) { panic("assert_eq failed at progress_ring_node_wbtest.mbt:36") } }
-  { let __mbt_aa_6855 = t.audit(); if !(__mbt_aa_6855 == []) { panic("assert_eq failed at progress_ring_node_wbtest.mbt:37") } }
+  { let __mbt_aa_6864 = mbt_compat::opt_unwrap(ui::view_tree()).alive(); let __mbt_aa_6865 = alive; if !(__mbt_aa_6864 == __mbt_aa_6865) { panic("assert_eq failed at progress_ring_node_wbtest.mbt:36") } }
+  { let __mbt_aa_6866 = t.audit(); if !(__mbt_aa_6866 == []) { panic("assert_eq failed at progress_ring_node_wbtest.mbt:37") } }
 }

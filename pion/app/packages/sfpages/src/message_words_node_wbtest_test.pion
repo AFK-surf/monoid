@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "glass"
 import "halt"
@@ -192,7 +192,7 @@ test "what a person wrote, made once as nodes: the viewer's and another's, short
       let t = said_new_row(w, fn() { c.1 })
       t.run_for(ui::move_most_ms)
       let faults = said_audit(t, if c.0.contains("long") { 1 } else { 0 })
-      { let __mbt_aa_5199 = faults.is_empty(); let __mbt_aa_5200 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_5199) { panic("assertion failed at message_words_node_wbtest.mbt:228: " + __mbt_aa_5200) } }
+      { let __mbt_aa_5431 = faults.is_empty(); let __mbt_aa_5432 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_5431) { panic("assertion failed at message_words_node_wbtest.mbt:228: " + __mbt_aa_5432) } }
     }
   }
   // its time pressed: when it was
@@ -202,7 +202,7 @@ test "what a person wrote, made once as nodes: the viewer's and another's, short
     t.run_for(ui::move_most_ms)
     t.tap_text("2 分钟前")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_5201 = t.find("2026-11-11 21:06") is Some(_); let __mbt_aa_5202 : String = "mine \{mine}"; if !(__mbt_aa_5201) { panic("assertion failed at message_words_node_wbtest.mbt:238: " + __mbt_aa_5202) } }
+    { let __mbt_aa_5433 = t.find("2026-11-11 21:06") is Some(_); let __mbt_aa_5434 : String = "mine \{mine}"; if !(__mbt_aa_5433) { panic("assertion failed at message_words_node_wbtest.mbt:238: " + __mbt_aa_5434) } }
     sfbase::absolute_times.set(false)
   }
   // the words at 1.3, narrow
@@ -211,7 +211,7 @@ test "what a person wrote, made once as nodes: the viewer's and another's, short
     t.set_font_scale(1.3)
     t.run_for(ui::move_most_ms)
     let faults = said_audit(t, 1)
-    { let __mbt_aa_5203 = faults.is_empty(); let __mbt_aa_5204 : String = faults.join(" | "); if !(__mbt_aa_5203) { panic("assertion failed at message_words_node_wbtest.mbt:247: " + __mbt_aa_5204) } }
+    { let __mbt_aa_5435 = faults.is_empty(); let __mbt_aa_5436 : String = faults.join(" | "); if !(__mbt_aa_5435) { panic("assertion failed at message_words_node_wbtest.mbt:247: " + __mbt_aa_5436) } }
   }
 }
 
@@ -221,8 +221,8 @@ test "the words found are drawn by person_words_node" {
   let found = ["签名", "顺序"]
   let t = said_new(760.0, fn(f, _, _) { person_words_node(f, fn() { m }, found=fn() { found }) |> ignore })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5205 = t.find("签名") is Some(_); mbt_compat::assert_true(__mbt_aa_5205, "message_words_node_wbtest.mbt:257") }
-  { let __mbt_aa_5206 = t.find("顺序") is Some(_); mbt_compat::assert_true(__mbt_aa_5206, "message_words_node_wbtest.mbt:258") }
+  { let __mbt_aa_5437 = t.find("签名") is Some(_); mbt_compat::assert_true(__mbt_aa_5437, "message_words_node_wbtest.mbt:257") }
+  { let __mbt_aa_5438 = t.find("顺序") is Some(_); mbt_compat::assert_true(__mbt_aa_5438, "message_words_node_wbtest.mbt:258") }
 }
 
 ///|
@@ -258,20 +258,20 @@ test "the viewer's words in their bubble at the column's end, as wide as the com
     }
   }
   let b = bubble_of(t)
-  { let __mbt_aa_5207 = b.2 <= mine_most_of(760.0) + 0.5; let __mbt_aa_5208 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_5207) { panic("assertion failed at message_words_node_wbtest.mbt:302: " + __mbt_aa_5208) } }
-  { let __mbt_aa_5209 = (b.0 + b.2 - (760.0 - row_side(760.0))).abs() < 0.5; let __mbt_aa_5210 : String = "at the column's end: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_5209) { panic("assertion failed at message_words_node_wbtest.mbt:303: " + __mbt_aa_5210) } }
+  { let __mbt_aa_5439 = b.2 <= mine_most_of(760.0) + 0.5; let __mbt_aa_5440 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_5439) { panic("assertion failed at message_words_node_wbtest.mbt:302: " + __mbt_aa_5440) } }
+  { let __mbt_aa_5441 = (b.0 + b.2 - (760.0 - row_side(760.0))).abs() < 0.5; let __mbt_aa_5442 : String = "at the column's end: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_5441) { panic("assertion failed at message_words_node_wbtest.mbt:303: " + __mbt_aa_5442) } }
   // (its time under it, at its end too)
   let (tx, ty, tw, _) = mbt_compat::opt_unwrap(t.rect_of("2 分钟前"))
-  { let __mbt_aa_5211 = ty > b.1 + b.3 && (tx + tw - (b.0 + b.2)).abs() < 1.0; let __mbt_aa_5212 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (tx, ty, tw); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_5211) { panic("assertion failed at message_words_node_wbtest.mbt:306: " + __mbt_aa_5212) } }
+  { let __mbt_aa_5443 = ty > b.1 + b.3 && (tx + tw - (b.0 + b.2)).abs() < 1.0; let __mbt_aa_5444 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (tx, ty, tw); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_5443) { panic("assertion failed at message_words_node_wbtest.mbt:306: " + __mbt_aa_5444) } }
   // narrowed: drawn so in the frame it is, as one made so
   now.set(390.0)
   t.resize(390.0, 320.0)
   let turned = head_drawn(t)
   let made = said_new_row(390.0, fn() { said_msg(mine=true, long=true) })
   made.run_for(ui::move_most_ms)
-  { let __mbt_aa_5213 = turned; let __mbt_aa_5214 = head_drawn(made); if !(__mbt_aa_5213 == __mbt_aa_5214) { panic("assert_eq failed at message_words_node_wbtest.mbt:313") } }
+  { let __mbt_aa_5445 = turned; let __mbt_aa_5446 = head_drawn(made); if !(__mbt_aa_5445 == __mbt_aa_5446) { panic("assert_eq failed at message_words_node_wbtest.mbt:313") } }
   let faults = said_audit(made, 1)
-  { let __mbt_aa_5215 = faults.is_empty(); let __mbt_aa_5216 : String = faults.join(" | "); if !(__mbt_aa_5215) { panic("assertion failed at message_words_node_wbtest.mbt:315: " + __mbt_aa_5216) } }
+  { let __mbt_aa_5447 = faults.is_empty(); let __mbt_aa_5448 : String = faults.join(" | "); if !(__mbt_aa_5447) { panic("assertion failed at message_words_node_wbtest.mbt:315: " + __mbt_aa_5448) } }
 }
 
 ///|
@@ -279,22 +279,22 @@ test "the viewer's time goes once their next message follows it, making its way;
   let followed = signals::signal(false)
   let t = said_new_row(760.0, fn() { said_msg(mine=true, followed=followed.get()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5217 = t.find("2 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_5217, "message_words_node_wbtest.mbt:323") }
+  { let __mbt_aa_5449 = t.find("2 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_5449, "message_words_node_wbtest.mbt:323") }
   followed.set(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5218 = t.find("2 分钟前") is Option::None; mbt_compat::assert_true(__mbt_aa_5218, "message_words_node_wbtest.mbt:326") }
+  { let __mbt_aa_5450 = t.find("2 分钟前") is Option::None; mbt_compat::assert_true(__mbt_aa_5450, "message_words_node_wbtest.mbt:326") }
   let gone = said_new_row(760.0, fn() { said_msg(mine=true, followed=true) })
   gone.run_for(ui::move_most_ms)
   let was = head_drawn(gone)
   followed.set(false)
   let t2 = said_new_row(760.0, fn() { said_msg(mine=true, followed=followed.get()) })
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_5219 = t2.find("2 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_5219, "message_words_node_wbtest.mbt:333") }
+  { let __mbt_aa_5451 = t2.find("2 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_5451, "message_words_node_wbtest.mbt:333") }
   followed.set(true)
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_5220 = head_drawn(t2); let __mbt_aa_5221 = was; if !(__mbt_aa_5220 == __mbt_aa_5221) { panic("assert_eq failed at message_words_node_wbtest.mbt:336") } }
+  { let __mbt_aa_5452 = head_drawn(t2); let __mbt_aa_5453 = was; if !(__mbt_aa_5452 == __mbt_aa_5453) { panic("assert_eq failed at message_words_node_wbtest.mbt:336") } }
   let faults = said_audit(t2, 0)
-  { let __mbt_aa_5222 = faults.is_empty(); let __mbt_aa_5223 : String = faults.join(" | "); if !(__mbt_aa_5222) { panic("assertion failed at message_words_node_wbtest.mbt:338: " + __mbt_aa_5223) } }
+  { let __mbt_aa_5454 = faults.is_empty(); let __mbt_aa_5455 : String = faults.join(" | "); if !(__mbt_aa_5454) { panic("assertion failed at message_words_node_wbtest.mbt:338: " + __mbt_aa_5455) } }
 }
 
 ///|
@@ -306,19 +306,19 @@ test "a link in what a person wrote opens where it leads tapped; right clicked, 
     let (x, y) = said_piece(t, "https://example.com")
     t.tap(x, y)
     t.draw()
-    { let __mbt_aa_5224 = t.opened(); let __mbt_aa_5225 = [said_link]; let __mbt_aa_5226 : String = "mine \{mine}"; if !(__mbt_aa_5224 == __mbt_aa_5225) { panic("assert_eq failed at message_words_node_wbtest.mbt:350" + ": " + __mbt_aa_5226) } }
+    { let __mbt_aa_5456 = t.opened(); let __mbt_aa_5457 = [said_link]; let __mbt_aa_5458 : String = "mine \{mine}"; if !(__mbt_aa_5456 == __mbt_aa_5457) { panic("assert_eq failed at message_words_node_wbtest.mbt:350" + ": " + __mbt_aa_5458) } }
     t.right_click(x, y)
     t.draw()
-    { let __mbt_aa_5227 = sf::presenting(); let __mbt_aa_5228 : String = "mine \{mine}: its menu"; if !(__mbt_aa_5227) { panic("assertion failed at message_words_node_wbtest.mbt:353: " + __mbt_aa_5228) } }
+    { let __mbt_aa_5459 = sf::presenting(); let __mbt_aa_5460 : String = "mine \{mine}: its menu"; if !(__mbt_aa_5459) { panic("assertion failed at message_words_node_wbtest.mbt:353: " + __mbt_aa_5460) } }
     sf::close_all_presented()
     t.draw()
-    { let __mbt_aa_5229 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_5229, "message_words_node_wbtest.mbt:356") }
+    { let __mbt_aa_5461 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_5461, "message_words_node_wbtest.mbt:356") }
     let (x, y) = said_piece(t, "安装包签名")
     t.right_click(x, y)
     t.draw()
-    { let __mbt_aa_5230 = sf::presenting(); let __mbt_aa_5231 : String = "mine \{mine}: the words beside it"; if __mbt_aa_5230 { panic("assertion failed at message_words_node_wbtest.mbt:360: " + __mbt_aa_5231) } }
+    { let __mbt_aa_5462 = sf::presenting(); let __mbt_aa_5463 : String = "mine \{mine}: the words beside it"; if __mbt_aa_5462 { panic("assertion failed at message_words_node_wbtest.mbt:360: " + __mbt_aa_5463) } }
     let faults = said_audit(t, 1)
-    { let __mbt_aa_5232 = faults.is_empty(); let __mbt_aa_5233 : String = "mine \{mine}: " + faults.join(" | "); if !(__mbt_aa_5232) { panic("assertion failed at message_words_node_wbtest.mbt:362: " + __mbt_aa_5233) } }
+    { let __mbt_aa_5464 = faults.is_empty(); let __mbt_aa_5465 : String = "mine \{mine}: " + faults.join(" | "); if !(__mbt_aa_5464) { panic("assertion failed at message_words_node_wbtest.mbt:362: " + __mbt_aa_5465) } }
   }
   sf::presenters_reset()
 }
@@ -331,18 +331,18 @@ test "someone else's: their picture out in the margin before the name, the time 
   let (nx, ny, _, _) = mbt_compat::opt_unwrap(t.rect_of("Ana"))
   let (tx, ty, _, _) = mbt_compat::opt_unwrap(t.rect_of("2 分钟前"))
   let (wx, wy, _, _) = mbt_compat::opt_unwrap(t.rect_of("安装包签名已经核对完了，发布说明在"))
-  { let __mbt_aa_5234 = nx < tx && (ty - ny).abs() < 4.0 && wy > ny && wx < tx; let __mbt_aa_5235 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, ny, tx, ty, wx, wy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_5234) { panic("assertion failed at message_words_node_wbtest.mbt:375: " + __mbt_aa_5235) } }
+  { let __mbt_aa_5466 = nx < tx && (ty - ny).abs() < 4.0 && wy > ny && wx < tx; let __mbt_aa_5467 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, ny, tx, ty, wx, wy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_5466) { panic("assertion failed at message_words_node_wbtest.mbt:375: " + __mbt_aa_5467) } }
   let picture = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.2 == 18.0 && r.3 == 18.0 })
-  { let __mbt_aa_5236 = picture.length() == 1 && picture[0].0 + picture[0].2 <= nx; let __mbt_aa_5237 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = picture; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5236) { panic("assertion failed at message_words_node_wbtest.mbt:377: " + __mbt_aa_5237) } }
+  { let __mbt_aa_5468 = picture.length() == 1 && picture[0].0 + picture[0].2 <= nx; let __mbt_aa_5469 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = picture; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5468) { panic("assertion failed at message_words_node_wbtest.mbt:377: " + __mbt_aa_5469) } }
   match made.v {
     Some(row) => {
 
-      { let __mbt_aa_5239 = (row.key)(); let __mbt_aa_5240 = "m:ts5"; if !(__mbt_aa_5239 == __mbt_aa_5240) { panic("assert_eq failed at message_words_node_wbtest.mbt:379") } }
-      { let __mbt_aa_5241 = row.node.alive(); mbt_compat::assert_true(__mbt_aa_5241, "message_words_node_wbtest.mbt:380") }
+      { let __mbt_aa_5471 = (row.key)(); let __mbt_aa_5472 = "m:ts5"; if !(__mbt_aa_5471 == __mbt_aa_5472) { panic("assert_eq failed at message_words_node_wbtest.mbt:379") } }
+      { let __mbt_aa_5473 = row.node.alive(); mbt_compat::assert_true(__mbt_aa_5473, "message_words_node_wbtest.mbt:380") }
       let faults = said_audit(t, 1)
-      { let __mbt_aa_5242 = faults.is_empty(); let __mbt_aa_5243 : String = faults.join(" | "); if !(__mbt_aa_5242) { panic("assertion failed at message_words_node_wbtest.mbt:382: " + __mbt_aa_5243) } }
+      { let __mbt_aa_5474 = faults.is_empty(); let __mbt_aa_5475 : String = faults.join(" | "); if !(__mbt_aa_5474) { panic("assertion failed at message_words_node_wbtest.mbt:382: " + __mbt_aa_5475) } }
     }
-    _ => { { let __mbt_aa_5238 = "no row"; mbt_compat::fail(__mbt_aa_5238, "message_words_node_wbtest.mbt:378") } }
+    _ => { { let __mbt_aa_5470 = "no row"; mbt_compat::fail(__mbt_aa_5470, "message_words_node_wbtest.mbt:378") } }
   }
 }
 
@@ -367,13 +367,13 @@ test "someone else's offering itself: its ⋯ at the head's end shown under the 
       let at = "\{mbt_compat::double_to_string(w)} long \{long}"
       let t = said_new_row(w, fn() { m }, share=Some(said_share(m, mbt_compat::ref_new(0))))
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_5244 = said_more(t) is Option::None; let __mbt_aa_5245 : String = at + ": its ⋯ not under the pointer"; if !(__mbt_aa_5244) { panic("assertion failed at message_words_node_wbtest.mbt:407: " + __mbt_aa_5245) } }
+      { let __mbt_aa_5476 = said_more(t) is Option::None; let __mbt_aa_5477 : String = at + ": its ⋯ not under the pointer"; if !(__mbt_aa_5476) { panic("assertion failed at message_words_node_wbtest.mbt:407: " + __mbt_aa_5477) } }
       let (wx, wy) = said_piece(t, if long { "安装包签名" } else { "好，就这么办" })
       t.move_to(wx, wy)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_5246 = said_more(t) is Some(_); let __mbt_aa_5247 : String = at + ": its ⋯ under the pointer"; if !(__mbt_aa_5246) { panic("assertion failed at message_words_node_wbtest.mbt:411: " + __mbt_aa_5247) } }
+      { let __mbt_aa_5478 = said_more(t) is Some(_); let __mbt_aa_5479 : String = at + ": its ⋯ under the pointer"; if !(__mbt_aa_5478) { panic("assertion failed at message_words_node_wbtest.mbt:411: " + __mbt_aa_5479) } }
       let faults = said_audit(t, if long { 1 } else { 0 })
-      { let __mbt_aa_5248 = faults.is_empty(); let __mbt_aa_5249 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_5248) { panic("assertion failed at message_words_node_wbtest.mbt:413: " + __mbt_aa_5249) } }
+      { let __mbt_aa_5480 = faults.is_empty(); let __mbt_aa_5481 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_5480) { panic("assertion failed at message_words_node_wbtest.mbt:413: " + __mbt_aa_5481) } }
     }
   }
   sf::presenters_reset()
@@ -390,30 +390,30 @@ test "its ⋯ opens the message's menu beside it, the row saying so; closed with
   match made.v {
     Some(row) => {
 
-      { let __mbt_aa_5251 = (row.menu_on)(); mbt_compat::assert_false(__mbt_aa_5251, "message_words_node_wbtest.mbt:428") }
+      { let __mbt_aa_5483 = (row.menu_on)(); mbt_compat::assert_false(__mbt_aa_5483, "message_words_node_wbtest.mbt:428") }
       let (wx, wy) = said_piece(t, "好，就这么办")
       t.move_to(wx, wy)
       t.run_for(ui::move_most_ms)
       t.click(.Button, label=sf::t("web-main.menu.more"))
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_5252 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_5252, "message_words_node_wbtest.mbt:434") }
-      { let __mbt_aa_5253 = (row.menu_on)(); mbt_compat::assert_true(__mbt_aa_5253, "message_words_node_wbtest.mbt:435") }
+      { let __mbt_aa_5484 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_5484, "message_words_node_wbtest.mbt:434") }
+      { let __mbt_aa_5485 = (row.menu_on)(); mbt_compat::assert_true(__mbt_aa_5485, "message_words_node_wbtest.mbt:435") }
       // (its items: its words, its link, its turn)
-      { let __mbt_aa_5254 = t.find(sf::t("web-main.chat.copyMessage")) is Some(_); mbt_compat::assert_true(__mbt_aa_5254, "message_words_node_wbtest.mbt:437") }
-      { let __mbt_aa_5255 = t.find(sf::t("web-main.chat.copyMessageLink")) is Some(_); mbt_compat::assert_true(__mbt_aa_5255, "message_words_node_wbtest.mbt:438") }
-      { let __mbt_aa_5256 = t.find(sf::t("web-main.chat.selectMessages")) is Some(_); mbt_compat::assert_true(__mbt_aa_5256, "message_words_node_wbtest.mbt:439") }
+      { let __mbt_aa_5486 = t.find(sf::t("web-main.chat.copyMessage")) is Some(_); mbt_compat::assert_true(__mbt_aa_5486, "message_words_node_wbtest.mbt:437") }
+      { let __mbt_aa_5487 = t.find(sf::t("web-main.chat.copyMessageLink")) is Some(_); mbt_compat::assert_true(__mbt_aa_5487, "message_words_node_wbtest.mbt:438") }
+      { let __mbt_aa_5488 = t.find(sf::t("web-main.chat.selectMessages")) is Some(_); mbt_compat::assert_true(__mbt_aa_5488, "message_words_node_wbtest.mbt:439") }
       // (the pointer off the row, the menu open: its ⋯ still there)
       t.move_to(5.0, 300.0)
       t.run_for(ui::move_most_ms)
       // (what is under a modal menu is hidden from a screen reader: its ⋯ is there as the row says its menu open)
-      { let __mbt_aa_5257 = (row.menu_on)(); mbt_compat::assert_true(__mbt_aa_5257, "message_words_node_wbtest.mbt:444") }
+      { let __mbt_aa_5489 = (row.menu_on)(); mbt_compat::assert_true(__mbt_aa_5489, "message_words_node_wbtest.mbt:444") }
       t.key(ui::key_escape)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_5258 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_5258, "message_words_node_wbtest.mbt:447") }
-      { let __mbt_aa_5259 = (row.menu_on)(); mbt_compat::assert_false(__mbt_aa_5259, "message_words_node_wbtest.mbt:448") }
-      { let __mbt_aa_5260 = said_more(t) is Option::None; mbt_compat::assert_true(__mbt_aa_5260, "message_words_node_wbtest.mbt:449") }
+      { let __mbt_aa_5490 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_5490, "message_words_node_wbtest.mbt:447") }
+      { let __mbt_aa_5491 = (row.menu_on)(); mbt_compat::assert_false(__mbt_aa_5491, "message_words_node_wbtest.mbt:448") }
+      { let __mbt_aa_5492 = said_more(t) is Option::None; mbt_compat::assert_true(__mbt_aa_5492, "message_words_node_wbtest.mbt:449") }
       // (its menu opened by the pointer, nothing had the focus: none has it as it closes, none left on a ⋯ gone)
-      { let __mbt_aa_5261 = t.focused() is Option::None; let __mbt_aa_5262 : String = "\{mbt_compat::mbt_debug_render(match (mbt_compat::opt_map(t.focused(), fn(s) { s.label })) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_5261) { panic("assertion failed at message_words_node_wbtest.mbt:451: " + __mbt_aa_5262) } }
+      { let __mbt_aa_5493 = t.focused() is Option::None; let __mbt_aa_5494 : String = "\{mbt_compat::mbt_debug_render(match (mbt_compat::opt_map(t.focused(), fn(s) { s.label })) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_5493) { panic("assertion failed at message_words_node_wbtest.mbt:451: " + __mbt_aa_5494) } }
       // chosen: its turn shared
       t.move_to(wx, wy)
       t.run_for(ui::move_most_ms)
@@ -421,12 +421,12 @@ test "its ⋯ opens the message's menu beside it, the row saying so; closed with
       t.run_for(ui::move_most_ms)
       t.tap_text(sf::t("web-main.chat.selectMessages"))
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_5263 = went.v; let __mbt_aa_5264 = 1; if !(__mbt_aa_5263 == __mbt_aa_5264) { panic("assert_eq failed at message_words_node_wbtest.mbt:459") } }
-      { let __mbt_aa_5265 = (row.menu_on)(); mbt_compat::assert_false(__mbt_aa_5265, "message_words_node_wbtest.mbt:460") }
+      { let __mbt_aa_5495 = went.v; let __mbt_aa_5496 = 1; if !(__mbt_aa_5495 == __mbt_aa_5496) { panic("assert_eq failed at message_words_node_wbtest.mbt:459") } }
+      { let __mbt_aa_5497 = (row.menu_on)(); mbt_compat::assert_false(__mbt_aa_5497, "message_words_node_wbtest.mbt:460") }
       sf::presenters_reset()
       sfbase::pick_reset()
     }
-    _ => { { let __mbt_aa_5250 = "no row"; mbt_compat::fail(__mbt_aa_5250, "message_words_node_wbtest.mbt:427") } }
+    _ => { { let __mbt_aa_5482 = "no row"; mbt_compat::fail(__mbt_aa_5482, "message_words_node_wbtest.mbt:427") } }
   }
 }
 
@@ -441,10 +441,10 @@ test "right clicked, someone else's offers itself to the window's menu, at the c
   t.draw()
   match sfbase::share_offered.get() {
     Option::Some((ox, oy, _, link, words, key)) => {
-      { let __mbt_aa_5266 = (ox, oy); let __mbt_aa_5267 = (x, y); if !(__mbt_aa_5266 == __mbt_aa_5267) { panic("assert_eq failed at message_words_node_wbtest.mbt:476") } }
-      { let __mbt_aa_5268 = (link, words, key); let __mbt_aa_5269 = ("https://app.still.fail/m/5", m.text, "m:ts5"); if !(__mbt_aa_5268 == __mbt_aa_5269) { panic("assert_eq failed at message_words_node_wbtest.mbt:477") } }
+      { let __mbt_aa_5498 = (ox, oy); let __mbt_aa_5499 = (x, y); if !(__mbt_aa_5498 == __mbt_aa_5499) { panic("assert_eq failed at message_words_node_wbtest.mbt:476") } }
+      { let __mbt_aa_5500 = (link, words, key); let __mbt_aa_5501 = ("https://app.still.fail/m/5", m.text, "m:ts5"); if !(__mbt_aa_5500 == __mbt_aa_5501) { panic("assert_eq failed at message_words_node_wbtest.mbt:477") } }
     }
-    Option::None => { let __mbt_aa_5270 = "nothing offered"; mbt_compat::fail(__mbt_aa_5270, "message_words_node_wbtest.mbt:479") }
+    Option::None => { let __mbt_aa_5502 = "nothing offered"; mbt_compat::fail(__mbt_aa_5502, "message_words_node_wbtest.mbt:479") }
   }
   sfbase::pick_reset()
 }
@@ -461,7 +461,7 @@ test "right clicked on its name or its time, the row's offer: the window's tree 
     let (x, y) = mbt_compat::opt_unwrap(t.find(words))
     t.right_click(x, y)
     t.draw()
-    { let __mbt_aa_5271 = sfbase::share_offered.get() is Option::Some(_); let __mbt_aa_5272 : String = words; if !(__mbt_aa_5271) { panic("assertion failed at message_words_node_wbtest.mbt:496: " + __mbt_aa_5272) } }
+    { let __mbt_aa_5503 = sfbase::share_offered.get() is Option::Some(_); let __mbt_aa_5504 : String = words; if !(__mbt_aa_5503) { panic("assertion failed at message_words_node_wbtest.mbt:496: " + __mbt_aa_5504) } }
   }
   sfbase::pick_reset()
 }
@@ -474,7 +474,7 @@ test "under the viewer's message, its time gives way to the runtime it waits for
     said_msg(mine=true, blocked=blocked, waiting=waiting)
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5273 = t.find("2 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_5273, "message_words_node_wbtest.mbt:509") }
+  { let __mbt_aa_5505 = t.find("2 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_5505, "message_words_node_wbtest.mbt:509") }
   // (each step's: what the row drew once the way was over, read before another Tester is made)
   let steps = [("missing", false), ("installed", true), ("", false)]
   let turned : Array[String] = []
@@ -483,13 +483,13 @@ test "under the viewer's message, its time gives way to the runtime it waits for
     t.run_for(ui::move_most_ms)
     turned.push(head_drawn(t))
     let faults = said_audit(t, 0)
-    { let __mbt_aa_5274 = faults.is_empty(); let __mbt_aa_5275 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = step; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}: " + faults.join(" | "); if !(__mbt_aa_5274) { panic("assertion failed at message_words_node_wbtest.mbt:518: " + __mbt_aa_5275) } }
+    { let __mbt_aa_5506 = faults.is_empty(); let __mbt_aa_5507 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = step; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}: " + faults.join(" | "); if !(__mbt_aa_5506) { panic("assertion failed at message_words_node_wbtest.mbt:518: " + __mbt_aa_5507) } }
   }
   for i, step in steps {
     let (blocked, waiting) = step
     let made = said_new_row(760.0, fn() { said_msg(mine=true, blocked=blocked, waiting=waiting) })
     made.run_for(ui::move_most_ms)
-    { let __mbt_aa_5276 = turned[i]; let __mbt_aa_5277 = head_drawn(made); let __mbt_aa_5278 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = step; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_5276 == __mbt_aa_5277) { panic("assert_eq failed at message_words_node_wbtest.mbt:524" + ": " + __mbt_aa_5278) } }
+    { let __mbt_aa_5508 = turned[i]; let __mbt_aa_5509 = head_drawn(made); let __mbt_aa_5510 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = step; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_5508 == __mbt_aa_5509) { panic("assert_eq failed at message_words_node_wbtest.mbt:524" + ": " + __mbt_aa_5510) } }
   }
 }
 
@@ -501,24 +501,24 @@ test "a name pressed shorter than a press's room stands compactly with its time 
     t.run_for(ui::move_most_ms)
     let (nx, _, nw, _) = mbt_compat::opt_unwrap(t.rect_of("Ana"))
     let (tx, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("2 分钟前"))
-    { let __mbt_aa_5279 = (tx - (nx + nw + msg_head_gap)).abs() < 0.5; let __mbt_aa_5280 : String = "platform \{platform}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, nw, tx); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_5279) { panic("assertion failed at message_words_node_wbtest.mbt:536: " + __mbt_aa_5280) } }
+    { let __mbt_aa_5511 = (tx - (nx + nw + msg_head_gap)).abs() < 0.5; let __mbt_aa_5512 : String = "platform \{platform}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, nw, tx); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_5511) { panic("assertion failed at message_words_node_wbtest.mbt:536: " + __mbt_aa_5512) } }
     let faults = said_audit(t, 0)
-    { let __mbt_aa_5281 = faults.is_empty(); let __mbt_aa_5282 : String = "platform \{platform}: " + faults.join(" | "); if !(__mbt_aa_5281) { panic("assertion failed at message_words_node_wbtest.mbt:538: " + __mbt_aa_5282) } }
+    { let __mbt_aa_5513 = faults.is_empty(); let __mbt_aa_5514 : String = "platform \{platform}: " + faults.join(" | "); if !(__mbt_aa_5513) { panic("assertion failed at message_words_node_wbtest.mbt:538: " + __mbt_aa_5514) } }
   }
   // (not pressed: as it was, the time its gap after it)
   let t = said_new_row(760.0, fn() { said_msg() })
   t.run_for(ui::move_most_ms)
   let (nx, _, nw, _) = mbt_compat::opt_unwrap(t.rect_of("Ana"))
   let (tx, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("2 分钟前"))
-  { let __mbt_aa_5283 = (tx - (nx + nw + msg_head_gap)).abs() < 0.5; let __mbt_aa_5284 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, nw, tx); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_5283) { panic("assertion failed at message_words_node_wbtest.mbt:545: " + __mbt_aa_5284) } }
+  { let __mbt_aa_5515 = (tx - (nx + nw + msg_head_gap)).abs() < 0.5; let __mbt_aa_5516 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, nw, tx); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_5515) { panic("assertion failed at message_words_node_wbtest.mbt:545: " + __mbt_aa_5516) } }
 }
 
 ///|
 /// One of the fixture's messages (said_msg's: the viewer's where `mine`) with files `names` (none a picture: their cards).
 fn said_with_files(mine : Bool, names : Array[String]) -> sfbase::Message {
-  { let __mbt_su_b_5285 : sfbase::Message = said_msg(mine=mine); sfbase::Message::{ seq: __mbt_su_b_5285.seq, thread: __mbt_su_b_5285.thread, ts: __mbt_su_b_5285.ts, author_kind: __mbt_su_b_5285.author_kind, author: __mbt_su_b_5285.author, text: __mbt_su_b_5285.text, md: __mbt_su_b_5285.md, words: __mbt_su_b_5285.words, attachments: mbt_compat::arr_map(names, fn(n) {
+  { let __mbt_su_b_5517 : sfbase::Message = said_msg(mine=mine); sfbase::Message::{ seq: __mbt_su_b_5517.seq, thread: __mbt_su_b_5517.thread, ts: __mbt_su_b_5517.ts, author_kind: __mbt_su_b_5517.author_kind, author: __mbt_su_b_5517.author, text: __mbt_su_b_5517.text, md: __mbt_su_b_5517.md, words: __mbt_su_b_5517.words, attachments: mbt_compat::arr_map(names, fn(n) {
     sfbase::attachment_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::string(n)), ("path", mbt_compat::MbtJson::string("/w/uploads/" + n)), ("size", mbt_compat::MbtJson::number(12345.0))])))
-  }), quotes: __mbt_su_b_5285.quotes, created_at: __mbt_su_b_5285.created_at, mine: __mbt_su_b_5285.mine, system: __mbt_su_b_5285.system, profile: __mbt_su_b_5285.profile, install: __mbt_su_b_5285.install, blocked: __mbt_su_b_5285.blocked, by: __mbt_su_b_5285.by, waiting: __mbt_su_b_5285.waiting, followed: __mbt_su_b_5285.followed, joined: __mbt_su_b_5285.joined, time: __mbt_su_b_5285.time, options: __mbt_su_b_5285.options, card: __mbt_su_b_5285.card, decision: __mbt_su_b_5285.decision, asked: __mbt_su_b_5285.asked, ending: __mbt_su_b_5285.ending, elsewhere: __mbt_su_b_5285.elsewhere, placed: __mbt_su_b_5285.placed, said: __mbt_su_b_5285.said, outgoing: __mbt_su_b_5285.outgoing, reportable: __mbt_su_b_5285.reportable, notice_failed: __mbt_su_b_5285.notice_failed, notice_words: __mbt_su_b_5285.notice_words, notice_link: __mbt_su_b_5285.notice_link, notice_profile_action: __mbt_su_b_5285.notice_profile_action, notice_software: __mbt_su_b_5285.notice_software, notice_md: __mbt_su_b_5285.notice_md, notice_retry_session: __mbt_su_b_5285.notice_retry_session, notice_again_session: __mbt_su_b_5285.notice_again_session, notice_continue_session: __mbt_su_b_5285.notice_continue_session, notice_reassign_session: __mbt_su_b_5285.notice_reassign_session, notice_detail: __mbt_su_b_5285.notice_detail, notice_count: __mbt_su_b_5285.notice_count, notice_last_seq: __mbt_su_b_5285.notice_last_seq, notice_short: __mbt_su_b_5285.notice_short, notice_lines: __mbt_su_b_5285.notice_lines, notice_sides: __mbt_su_b_5285.notice_sides, chats: __mbt_su_b_5285.chats, proposal: __mbt_su_b_5285.proposal } }
+  }), quotes: __mbt_su_b_5517.quotes, created_at: __mbt_su_b_5517.created_at, mine: __mbt_su_b_5517.mine, system: __mbt_su_b_5517.system, profile: __mbt_su_b_5517.profile, install: __mbt_su_b_5517.install, blocked: __mbt_su_b_5517.blocked, by: __mbt_su_b_5517.by, waiting: __mbt_su_b_5517.waiting, followed: __mbt_su_b_5517.followed, joined: __mbt_su_b_5517.joined, time: __mbt_su_b_5517.time, options: __mbt_su_b_5517.options, card: __mbt_su_b_5517.card, decision: __mbt_su_b_5517.decision, asked: __mbt_su_b_5517.asked, ending: __mbt_su_b_5517.ending, elsewhere: __mbt_su_b_5517.elsewhere, placed: __mbt_su_b_5517.placed, said: __mbt_su_b_5517.said, outgoing: __mbt_su_b_5517.outgoing, reportable: __mbt_su_b_5517.reportable, notice_failed: __mbt_su_b_5517.notice_failed, notice_words: __mbt_su_b_5517.notice_words, notice_link: __mbt_su_b_5517.notice_link, notice_profile_action: __mbt_su_b_5517.notice_profile_action, notice_software: __mbt_su_b_5517.notice_software, notice_md: __mbt_su_b_5517.notice_md, notice_retry_session: __mbt_su_b_5517.notice_retry_session, notice_again_session: __mbt_su_b_5517.notice_again_session, notice_continue_session: __mbt_su_b_5517.notice_continue_session, notice_reassign_session: __mbt_su_b_5517.notice_reassign_session, notice_detail: __mbt_su_b_5517.notice_detail, notice_count: __mbt_su_b_5517.notice_count, notice_last_seq: __mbt_su_b_5517.notice_last_seq, notice_short: __mbt_su_b_5517.notice_short, notice_lines: __mbt_su_b_5517.notice_lines, notice_sides: __mbt_su_b_5517.notice_sides, chats: __mbt_su_b_5517.chats, proposal: __mbt_su_b_5517.proposal } }
 }
 
 ///|
@@ -531,9 +531,9 @@ test "what a person wrote with files, made once as nodes: the viewer's between w
       t.run_for(ui::move_most_ms)
       let now = head_drawn(t)
       // (a file's card says its name's stem and its kind apart: message_file_card_node's)
-      { let __mbt_aa_5286 = now.contains("notes@") && now.contains(".pdf@"); let __mbt_aa_5287 : String = at + ": draws its file"; if !(__mbt_aa_5286) { panic("assertion failed at message_words_node_wbtest.mbt:573: " + __mbt_aa_5287) } }
+      { let __mbt_aa_5518 = now.contains("notes@") && now.contains(".pdf@"); let __mbt_aa_5519 : String = at + ": draws its file"; if !(__mbt_aa_5518) { panic("assertion failed at message_words_node_wbtest.mbt:573: " + __mbt_aa_5519) } }
       let faults = said_audit(t, 0)
-      { let __mbt_aa_5288 = faults.is_empty(); let __mbt_aa_5289 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_5288) { panic("assertion failed at message_words_node_wbtest.mbt:575: " + __mbt_aa_5289) } }
+      { let __mbt_aa_5520 = faults.is_empty(); let __mbt_aa_5521 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_5520) { panic("assertion failed at message_words_node_wbtest.mbt:575: " + __mbt_aa_5521) } }
     }
   }
 }
@@ -542,16 +542,16 @@ test "what a person wrote with files, made once as nodes: the viewer's between w
 test "what is sent from here flies as long as it is far up to flight_desk_ms, after its delay where it has one" {
   for far in [40.0, 120.0, 200.0, 420.0, 900.0] {
     let (ms, along) = (sent_part_flight.way)(far)
-    { let __mbt_aa_5290 = ms; let __mbt_aa_5291 = sf::dmin(sfbase::flight_way_ms(true, far), sfbase::flight_desk_ms); let __mbt_aa_5292 : String = "\{mbt_compat::double_to_string(far)} points"; if !(__mbt_aa_5290 == __mbt_aa_5291) { panic("assert_eq failed at message_words_node_wbtest.mbt:584" + ": " + __mbt_aa_5292) } }
-    { let __mbt_aa_5293 = along(ms); let __mbt_aa_5294 = 1.0; let __mbt_aa_5295 : String = "\{mbt_compat::double_to_string(far)} points: at its end"; if !(__mbt_aa_5293 == __mbt_aa_5294) { panic("assert_eq failed at message_words_node_wbtest.mbt:585" + ": " + __mbt_aa_5295) } }
+    { let __mbt_aa_5522 = ms; let __mbt_aa_5523 = sf::dmin(sfbase::flight_way_ms(true, far), sfbase::flight_desk_ms); let __mbt_aa_5524 : String = "\{mbt_compat::double_to_string(far)} points"; if !(__mbt_aa_5522 == __mbt_aa_5523) { panic("assert_eq failed at message_words_node_wbtest.mbt:584" + ": " + __mbt_aa_5524) } }
+    { let __mbt_aa_5525 = along(ms); let __mbt_aa_5526 = 1.0; let __mbt_aa_5527 : String = "\{mbt_compat::double_to_string(far)} points: at its end"; if !(__mbt_aa_5525 == __mbt_aa_5526) { panic("assert_eq failed at message_words_node_wbtest.mbt:585" + ": " + __mbt_aa_5527) } }
     // (a new chat's first words on 窄排法: as long again as their delay, still till it is out)
     let (late, along_late) = ((sent_flight(sfbase::flight_carry_after_ms)).way)(far)
-    { let __mbt_aa_5296 = late; let __mbt_aa_5297 = ms + sfbase::flight_carry_after_ms; let __mbt_aa_5298 : String = "\{mbt_compat::double_to_string(far)} points, set out late"; if !(__mbt_aa_5296 == __mbt_aa_5297) { panic("assert_eq failed at message_words_node_wbtest.mbt:588" + ": " + __mbt_aa_5298) } }
-    { let __mbt_aa_5299 = along_late(sfbase::flight_carry_after_ms); let __mbt_aa_5300 = 0.0; let __mbt_aa_5301 : String = "\{mbt_compat::double_to_string(far)} points: still till it sets out"; if !(__mbt_aa_5299 == __mbt_aa_5300) { panic("assert_eq failed at message_words_node_wbtest.mbt:589" + ": " + __mbt_aa_5301) } }
+    { let __mbt_aa_5528 = late; let __mbt_aa_5529 = ms + sfbase::flight_carry_after_ms; let __mbt_aa_5530 : String = "\{mbt_compat::double_to_string(far)} points, set out late"; if !(__mbt_aa_5528 == __mbt_aa_5529) { panic("assert_eq failed at message_words_node_wbtest.mbt:588" + ": " + __mbt_aa_5530) } }
+    { let __mbt_aa_5531 = along_late(sfbase::flight_carry_after_ms); let __mbt_aa_5532 = 0.0; let __mbt_aa_5533 : String = "\{mbt_compat::double_to_string(far)} points: still till it sets out"; if !(__mbt_aa_5531 == __mbt_aa_5532) { panic("assert_eq failed at message_words_node_wbtest.mbt:589" + ": " + __mbt_aa_5533) } }
   }
-  { let __mbt_aa_5302 = (sent_part_flight.way)(40.0).0 < sfbase::flight_desk_ms; mbt_compat::assert_true(__mbt_aa_5302, "message_words_node_wbtest.mbt:591") }
+  { let __mbt_aa_5534 = (sent_part_flight.way)(40.0).0 < sfbase::flight_desk_ms; mbt_compat::assert_true(__mbt_aa_5534, "message_words_node_wbtest.mbt:591") }
   // (going nowhere: none)
-  { let __mbt_aa_5303 = (sent_part_flight.way)(0.2).0; let __mbt_aa_5304 = 0.0; if !(__mbt_aa_5303 == __mbt_aa_5304) { panic("assert_eq failed at message_words_node_wbtest.mbt:593") } }
+  { let __mbt_aa_5535 = (sent_part_flight.way)(0.2).0; let __mbt_aa_5536 = 0.0; if !(__mbt_aa_5535 == __mbt_aa_5536) { panic("assert_eq failed at message_words_node_wbtest.mbt:593") } }
 }
 
 ///|
@@ -559,29 +559,29 @@ test "mine_said_node pure text emits an opaque neutral bubble with tail when unf
   for followed in [false, true] {
     let t = said_new_row(760.0, fn() { said_msg(mine=true, followed=followed) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_5305 = t.drawn_glass().length(); let __mbt_aa_5306 = 0; let __mbt_aa_5307 : String = "followed=\{followed}: no glass"; if !(__mbt_aa_5305 == __mbt_aa_5306) { panic("assert_eq failed at message_words_node_wbtest.mbt:601" + ": " + __mbt_aa_5307) } }
+    { let __mbt_aa_5537 = t.drawn_glass().length(); let __mbt_aa_5538 = 0; let __mbt_aa_5539 : String = "followed=\{followed}: no glass"; if !(__mbt_aa_5537 == __mbt_aa_5538) { panic("assert_eq failed at message_words_node_wbtest.mbt:601" + ": " + __mbt_aa_5539) } }
     let liq = mine_grounds(t)
-    { let __mbt_aa_5308 = liq.length(); let __mbt_aa_5309 = 1; let __mbt_aa_5310 : String = "followed=\{followed}: expected 1 opaque bubble"; if !(__mbt_aa_5308 == __mbt_aa_5309) { panic("assert_eq failed at message_words_node_wbtest.mbt:603" + ": " + __mbt_aa_5310) } }
-    { let __mbt_aa_5311 = liq[0].4; let __mbt_aa_5312 = if followed { 0.0 } else { -1.0 }; let __mbt_aa_5313 : String = "followed=\{followed}: tail slot 23"; if !(__mbt_aa_5311 == __mbt_aa_5312) { panic("assert_eq failed at message_words_node_wbtest.mbt:604" + ": " + __mbt_aa_5313) } }
+    { let __mbt_aa_5540 = liq.length(); let __mbt_aa_5541 = 1; let __mbt_aa_5542 : String = "followed=\{followed}: expected 1 opaque bubble"; if !(__mbt_aa_5540 == __mbt_aa_5541) { panic("assert_eq failed at message_words_node_wbtest.mbt:603" + ": " + __mbt_aa_5542) } }
+    { let __mbt_aa_5543 = liq[0].4; let __mbt_aa_5544 = if followed { 0.0 } else { -1.0 }; let __mbt_aa_5545 : String = "followed=\{followed}: tail slot 23"; if !(__mbt_aa_5543 == __mbt_aa_5544) { panic("assert_eq failed at message_words_node_wbtest.mbt:604" + ": " + __mbt_aa_5545) } }
     let faults = said_audit(t, 0)
-    { let __mbt_aa_5314 = faults.is_empty(); let __mbt_aa_5315 : String = "followed=\{followed}: " + faults.join(" | "); if !(__mbt_aa_5314) { panic("assertion failed at message_words_node_wbtest.mbt:606: " + __mbt_aa_5315) } }
+    { let __mbt_aa_5546 = faults.is_empty(); let __mbt_aa_5547 : String = "followed=\{followed}: " + faults.join(" | "); if !(__mbt_aa_5546) { panic("assertion failed at message_words_node_wbtest.mbt:606: " + __mbt_aa_5547) } }
   }
 }
 
 ///|
 test "mine_said_node embeds single plain-text non-pin quote inside unified bubble with inline quote style" {
-  let m : sfbase::Message = { let __mbt_su_b_5316 : sfbase::Message = said_msg(mine=true); sfbase::Message::{ seq: __mbt_su_b_5316.seq, thread: __mbt_su_b_5316.thread, ts: __mbt_su_b_5316.ts, author_kind: __mbt_su_b_5316.author_kind, author: __mbt_su_b_5316.author, text: __mbt_su_b_5316.text, md: __mbt_su_b_5316.md, words: __mbt_su_b_5316.words, attachments: __mbt_su_b_5316.attachments, quotes: [sfbase::Quote::{ author: "Ana", text: "先把签名核对一遍", comment: "", ts: "ts2", role: "person", file: "" }], created_at: __mbt_su_b_5316.created_at, mine: __mbt_su_b_5316.mine, system: __mbt_su_b_5316.system, profile: __mbt_su_b_5316.profile, install: __mbt_su_b_5316.install, blocked: __mbt_su_b_5316.blocked, by: __mbt_su_b_5316.by, waiting: __mbt_su_b_5316.waiting, followed: __mbt_su_b_5316.followed, joined: __mbt_su_b_5316.joined, time: __mbt_su_b_5316.time, options: __mbt_su_b_5316.options, card: __mbt_su_b_5316.card, decision: __mbt_su_b_5316.decision, asked: __mbt_su_b_5316.asked, ending: __mbt_su_b_5316.ending, elsewhere: __mbt_su_b_5316.elsewhere, placed: __mbt_su_b_5316.placed, said: __mbt_su_b_5316.said, outgoing: __mbt_su_b_5316.outgoing, reportable: __mbt_su_b_5316.reportable, notice_failed: __mbt_su_b_5316.notice_failed, notice_words: __mbt_su_b_5316.notice_words, notice_link: __mbt_su_b_5316.notice_link, notice_profile_action: __mbt_su_b_5316.notice_profile_action, notice_software: __mbt_su_b_5316.notice_software, notice_md: __mbt_su_b_5316.notice_md, notice_retry_session: __mbt_su_b_5316.notice_retry_session, notice_again_session: __mbt_su_b_5316.notice_again_session, notice_continue_session: __mbt_su_b_5316.notice_continue_session, notice_reassign_session: __mbt_su_b_5316.notice_reassign_session, notice_detail: __mbt_su_b_5316.notice_detail, notice_count: __mbt_su_b_5316.notice_count, notice_last_seq: __mbt_su_b_5316.notice_last_seq, notice_short: __mbt_su_b_5316.notice_short, notice_lines: __mbt_su_b_5316.notice_lines, notice_sides: __mbt_su_b_5316.notice_sides, chats: __mbt_su_b_5316.chats, proposal: __mbt_su_b_5316.proposal } }
+  let m : sfbase::Message = { let __mbt_su_b_5548 : sfbase::Message = said_msg(mine=true); sfbase::Message::{ seq: __mbt_su_b_5548.seq, thread: __mbt_su_b_5548.thread, ts: __mbt_su_b_5548.ts, author_kind: __mbt_su_b_5548.author_kind, author: __mbt_su_b_5548.author, text: __mbt_su_b_5548.text, md: __mbt_su_b_5548.md, words: __mbt_su_b_5548.words, attachments: __mbt_su_b_5548.attachments, quotes: [sfbase::Quote::{ author: "Ana", text: "先把签名核对一遍", comment: "", ts: "ts2", role: "person", file: "" }], created_at: __mbt_su_b_5548.created_at, mine: __mbt_su_b_5548.mine, system: __mbt_su_b_5548.system, profile: __mbt_su_b_5548.profile, install: __mbt_su_b_5548.install, blocked: __mbt_su_b_5548.blocked, by: __mbt_su_b_5548.by, waiting: __mbt_su_b_5548.waiting, followed: __mbt_su_b_5548.followed, joined: __mbt_su_b_5548.joined, time: __mbt_su_b_5548.time, options: __mbt_su_b_5548.options, card: __mbt_su_b_5548.card, decision: __mbt_su_b_5548.decision, asked: __mbt_su_b_5548.asked, ending: __mbt_su_b_5548.ending, elsewhere: __mbt_su_b_5548.elsewhere, placed: __mbt_su_b_5548.placed, said: __mbt_su_b_5548.said, outgoing: __mbt_su_b_5548.outgoing, reportable: __mbt_su_b_5548.reportable, notice_failed: __mbt_su_b_5548.notice_failed, notice_words: __mbt_su_b_5548.notice_words, notice_link: __mbt_su_b_5548.notice_link, notice_profile_action: __mbt_su_b_5548.notice_profile_action, notice_software: __mbt_su_b_5548.notice_software, notice_md: __mbt_su_b_5548.notice_md, notice_retry_session: __mbt_su_b_5548.notice_retry_session, notice_again_session: __mbt_su_b_5548.notice_again_session, notice_continue_session: __mbt_su_b_5548.notice_continue_session, notice_reassign_session: __mbt_su_b_5548.notice_reassign_session, notice_detail: __mbt_su_b_5548.notice_detail, notice_count: __mbt_su_b_5548.notice_count, notice_last_seq: __mbt_su_b_5548.notice_last_seq, notice_short: __mbt_su_b_5548.notice_short, notice_lines: __mbt_su_b_5548.notice_lines, notice_sides: __mbt_su_b_5548.notice_sides, chats: __mbt_su_b_5548.chats, proposal: __mbt_su_b_5548.proposal } }
   let t = said_new_row(760.0, fn() { m })
   t.run_for(ui::move_most_ms)
   let liq = mine_grounds(t)
-  { let __mbt_aa_5317 = liq.length(); let __mbt_aa_5318 = 1; let __mbt_aa_5319 : String = "must emit single opaque bubble"; if !(__mbt_aa_5317 == __mbt_aa_5318) { panic("assert_eq failed at message_words_node_wbtest.mbt:619" + ": " + __mbt_aa_5319) } }
+  { let __mbt_aa_5549 = liq.length(); let __mbt_aa_5550 = 1; let __mbt_aa_5551 : String = "must emit single opaque bubble"; if !(__mbt_aa_5549 == __mbt_aa_5550) { panic("assert_eq failed at message_words_node_wbtest.mbt:619" + ": " + __mbt_aa_5551) } }
   let b = liq[0]
   let (qx, qy, _, qh) = mbt_compat::opt_unwrap(t.rect_of("Ana：先把签名核对一遍"))
   let (wx, wy, _, _) = mbt_compat::opt_unwrap(t.rect_of("好，就这么办"))
   // inline quote text ("Ana：...") and reply text both live inside the same bubble
-  { let __mbt_aa_5320 = qx > b.0 && qy > b.1 && qx < b.0 + b.2 && qy + qh < wy && wy < b.1 + b.3; let __mbt_aa_5321 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (b, (qx, qy, qh), (wx, wy)); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2))]) }, { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_5320) { panic("assertion failed at message_words_node_wbtest.mbt:624: " + __mbt_aa_5321) } }
+  { let __mbt_aa_5552 = qx > b.0 && qy > b.1 && qx < b.0 + b.2 && qy + qh < wy && wy < b.1 + b.3; let __mbt_aa_5553 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (b, (qx, qy, qh), (wx, wy)); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2))]) }, { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_5552) { panic("assertion failed at message_words_node_wbtest.mbt:624: " + __mbt_aa_5553) } }
   let faults = said_audit(t, 0)
-  { let __mbt_aa_5322 = faults.is_empty(); let __mbt_aa_5323 : String = faults.join(" | "); if !(__mbt_aa_5322) { panic("assertion failed at message_words_node_wbtest.mbt:626: " + __mbt_aa_5323) } }
+  { let __mbt_aa_5554 = faults.is_empty(); let __mbt_aa_5555 : String = faults.join(" | "); if !(__mbt_aa_5554) { panic("assertion failed at message_words_node_wbtest.mbt:626: " + __mbt_aa_5555) } }
 }
 
 ///|
@@ -590,13 +590,13 @@ test "mine_said_node embeds single non-media file inside unified bubble" {
   let t = said_new_row(760.0, fn() { m })
   t.run_for(ui::move_most_ms)
   let liq = mine_grounds(t)
-  { let __mbt_aa_5324 = liq.length(); let __mbt_aa_5325 = 1; let __mbt_aa_5326 : String = "must emit single opaque bubble"; if !(__mbt_aa_5324 == __mbt_aa_5325) { panic("assert_eq failed at message_words_node_wbtest.mbt:635" + ": " + __mbt_aa_5326) } }
+  { let __mbt_aa_5556 = liq.length(); let __mbt_aa_5557 = 1; let __mbt_aa_5558 : String = "must emit single opaque bubble"; if !(__mbt_aa_5556 == __mbt_aa_5557) { panic("assert_eq failed at message_words_node_wbtest.mbt:635" + ": " + __mbt_aa_5558) } }
   let b = liq[0]
   let (fx, fy, _, _) = mbt_compat::opt_unwrap(t.rect_of("report"))
   let (wx, wy, _, _) = mbt_compat::opt_unwrap(t.rect_of("好，就这么办"))
-  { let __mbt_aa_5327 = fx > b.0 && fy > b.1 && fx < b.0 + b.2 && fy < wy && wy < b.1 + b.3; let __mbt_aa_5328 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (b, (fx, fy), (wx, wy)); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1))]) }, { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_5327) { panic("assertion failed at message_words_node_wbtest.mbt:639: " + __mbt_aa_5328) } }
+  { let __mbt_aa_5559 = fx > b.0 && fy > b.1 && fx < b.0 + b.2 && fy < wy && wy < b.1 + b.3; let __mbt_aa_5560 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (b, (fx, fy), (wx, wy)); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1))]) }, { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_5559) { panic("assertion failed at message_words_node_wbtest.mbt:639: " + __mbt_aa_5560) } }
   let faults = said_audit(t, 0)
-  { let __mbt_aa_5329 = faults.is_empty(); let __mbt_aa_5330 : String = faults.join(" | "); if !(__mbt_aa_5329) { panic("assertion failed at message_words_node_wbtest.mbt:641: " + __mbt_aa_5330) } }
+  { let __mbt_aa_5561 = faults.is_empty(); let __mbt_aa_5562 : String = faults.join(" | "); if !(__mbt_aa_5561) { panic("assertion failed at message_words_node_wbtest.mbt:641: " + __mbt_aa_5562) } }
 }
 
 ///|
@@ -607,45 +607,45 @@ test "mine_said_node keeps non-eligible attachments and quotes outside the bubbl
   t1.run_for(ui::move_most_ms)
   let b1 = mine_grounds(t1)[0]
   let (_, fy1, _, fh1) = mbt_compat::opt_unwrap(t1.rect_of("notes"))
-  { let __mbt_aa_5331 = fy1 + fh1 <= b1.1 + 1.0; let __mbt_aa_5332 : String = "two files must stay above bubble: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fy1, fh1, b1); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.4))]) }]) })}"; if !(__mbt_aa_5331) { panic("assertion failed at message_words_node_wbtest.mbt:652: " + __mbt_aa_5332) } }
-  { let __mbt_aa_5333 = said_audit(t1, 0).is_empty(); mbt_compat::assert_true(__mbt_aa_5333, "message_words_node_wbtest.mbt:653") }
+  { let __mbt_aa_5563 = fy1 + fh1 <= b1.1 + 1.0; let __mbt_aa_5564 : String = "two files must stay above bubble: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fy1, fh1, b1); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.4))]) }]) })}"; if !(__mbt_aa_5563) { panic("assertion failed at message_words_node_wbtest.mbt:652: " + __mbt_aa_5564) } }
+  { let __mbt_aa_5565 = said_audit(t1, 0).is_empty(); mbt_compat::assert_true(__mbt_aa_5565, "message_words_node_wbtest.mbt:653") }
 
   // 2. two quotes -> stay outside bubble
-  let two_quotes : sfbase::Message = { let __mbt_su_b_5334 : sfbase::Message = said_msg(mine=true); sfbase::Message::{ seq: __mbt_su_b_5334.seq, thread: __mbt_su_b_5334.thread, ts: __mbt_su_b_5334.ts, author_kind: __mbt_su_b_5334.author_kind, author: __mbt_su_b_5334.author, text: __mbt_su_b_5334.text, md: __mbt_su_b_5334.md, words: __mbt_su_b_5334.words, attachments: __mbt_su_b_5334.attachments, quotes: [sfbase::Quote::{ author: "Ana", text: "第一条引用", comment: "", ts: "ts1", role: "person", file: "" }, sfbase::Quote::{ author: "Bo", text: "第二条引用", comment: "", ts: "ts2", role: "person", file: "" }], created_at: __mbt_su_b_5334.created_at, mine: __mbt_su_b_5334.mine, system: __mbt_su_b_5334.system, profile: __mbt_su_b_5334.profile, install: __mbt_su_b_5334.install, blocked: __mbt_su_b_5334.blocked, by: __mbt_su_b_5334.by, waiting: __mbt_su_b_5334.waiting, followed: __mbt_su_b_5334.followed, joined: __mbt_su_b_5334.joined, time: __mbt_su_b_5334.time, options: __mbt_su_b_5334.options, card: __mbt_su_b_5334.card, decision: __mbt_su_b_5334.decision, asked: __mbt_su_b_5334.asked, ending: __mbt_su_b_5334.ending, elsewhere: __mbt_su_b_5334.elsewhere, placed: __mbt_su_b_5334.placed, said: __mbt_su_b_5334.said, outgoing: __mbt_su_b_5334.outgoing, reportable: __mbt_su_b_5334.reportable, notice_failed: __mbt_su_b_5334.notice_failed, notice_words: __mbt_su_b_5334.notice_words, notice_link: __mbt_su_b_5334.notice_link, notice_profile_action: __mbt_su_b_5334.notice_profile_action, notice_software: __mbt_su_b_5334.notice_software, notice_md: __mbt_su_b_5334.notice_md, notice_retry_session: __mbt_su_b_5334.notice_retry_session, notice_again_session: __mbt_su_b_5334.notice_again_session, notice_continue_session: __mbt_su_b_5334.notice_continue_session, notice_reassign_session: __mbt_su_b_5334.notice_reassign_session, notice_detail: __mbt_su_b_5334.notice_detail, notice_count: __mbt_su_b_5334.notice_count, notice_last_seq: __mbt_su_b_5334.notice_last_seq, notice_short: __mbt_su_b_5334.notice_short, notice_lines: __mbt_su_b_5334.notice_lines, notice_sides: __mbt_su_b_5334.notice_sides, chats: __mbt_su_b_5334.chats, proposal: __mbt_su_b_5334.proposal } }
+  let two_quotes : sfbase::Message = { let __mbt_su_b_5566 : sfbase::Message = said_msg(mine=true); sfbase::Message::{ seq: __mbt_su_b_5566.seq, thread: __mbt_su_b_5566.thread, ts: __mbt_su_b_5566.ts, author_kind: __mbt_su_b_5566.author_kind, author: __mbt_su_b_5566.author, text: __mbt_su_b_5566.text, md: __mbt_su_b_5566.md, words: __mbt_su_b_5566.words, attachments: __mbt_su_b_5566.attachments, quotes: [sfbase::Quote::{ author: "Ana", text: "第一条引用", comment: "", ts: "ts1", role: "person", file: "" }, sfbase::Quote::{ author: "Bo", text: "第二条引用", comment: "", ts: "ts2", role: "person", file: "" }], created_at: __mbt_su_b_5566.created_at, mine: __mbt_su_b_5566.mine, system: __mbt_su_b_5566.system, profile: __mbt_su_b_5566.profile, install: __mbt_su_b_5566.install, blocked: __mbt_su_b_5566.blocked, by: __mbt_su_b_5566.by, waiting: __mbt_su_b_5566.waiting, followed: __mbt_su_b_5566.followed, joined: __mbt_su_b_5566.joined, time: __mbt_su_b_5566.time, options: __mbt_su_b_5566.options, card: __mbt_su_b_5566.card, decision: __mbt_su_b_5566.decision, asked: __mbt_su_b_5566.asked, ending: __mbt_su_b_5566.ending, elsewhere: __mbt_su_b_5566.elsewhere, placed: __mbt_su_b_5566.placed, said: __mbt_su_b_5566.said, outgoing: __mbt_su_b_5566.outgoing, reportable: __mbt_su_b_5566.reportable, notice_failed: __mbt_su_b_5566.notice_failed, notice_words: __mbt_su_b_5566.notice_words, notice_link: __mbt_su_b_5566.notice_link, notice_profile_action: __mbt_su_b_5566.notice_profile_action, notice_software: __mbt_su_b_5566.notice_software, notice_md: __mbt_su_b_5566.notice_md, notice_retry_session: __mbt_su_b_5566.notice_retry_session, notice_again_session: __mbt_su_b_5566.notice_again_session, notice_continue_session: __mbt_su_b_5566.notice_continue_session, notice_reassign_session: __mbt_su_b_5566.notice_reassign_session, notice_detail: __mbt_su_b_5566.notice_detail, notice_count: __mbt_su_b_5566.notice_count, notice_last_seq: __mbt_su_b_5566.notice_last_seq, notice_short: __mbt_su_b_5566.notice_short, notice_lines: __mbt_su_b_5566.notice_lines, notice_sides: __mbt_su_b_5566.notice_sides, chats: __mbt_su_b_5566.chats, proposal: __mbt_su_b_5566.proposal } }
   let t2 = said_new_row(760.0, fn() { two_quotes })
   t2.run_for(ui::move_most_ms)
   let b2 = mine_grounds(t2)[0]
   let (_, qy2, _, qh2) = mbt_compat::opt_unwrap(t2.rect_of("第一条引用"))
-  { let __mbt_aa_5335 = qy2 + qh2 <= b2.1 + 1.0; let __mbt_aa_5336 : String = "two quotes must stay above bubble"; if !(__mbt_aa_5335) { panic("assertion failed at message_words_node_wbtest.mbt:667: " + __mbt_aa_5336) } }
-  { let __mbt_aa_5337 = said_audit(t2, 0).is_empty(); mbt_compat::assert_true(__mbt_aa_5337, "message_words_node_wbtest.mbt:668") }
+  { let __mbt_aa_5567 = qy2 + qh2 <= b2.1 + 1.0; let __mbt_aa_5568 : String = "two quotes must stay above bubble"; if !(__mbt_aa_5567) { panic("assertion failed at message_words_node_wbtest.mbt:667: " + __mbt_aa_5568) } }
+  { let __mbt_aa_5569 = said_audit(t2, 0).is_empty(); mbt_compat::assert_true(__mbt_aa_5569, "message_words_node_wbtest.mbt:668") }
 
   // 3. pin quote -> stays outside bubble
-  let pin_quote : sfbase::Message = { let __mbt_su_b_5338 : sfbase::Message = said_msg(mine=true); sfbase::Message::{ seq: __mbt_su_b_5338.seq, thread: __mbt_su_b_5338.thread, ts: __mbt_su_b_5338.ts, author_kind: __mbt_su_b_5338.author_kind, author: __mbt_su_b_5338.author, text: __mbt_su_b_5338.text, md: __mbt_su_b_5338.md, words: __mbt_su_b_5338.words, attachments: __mbt_su_b_5338.attachments, quotes: [sfbase::Quote::{ author: "发布说明 · 标记 2", text: "第一行", comment: "", ts: "", role: "page", file: "" }], created_at: __mbt_su_b_5338.created_at, mine: __mbt_su_b_5338.mine, system: __mbt_su_b_5338.system, profile: __mbt_su_b_5338.profile, install: __mbt_su_b_5338.install, blocked: __mbt_su_b_5338.blocked, by: __mbt_su_b_5338.by, waiting: __mbt_su_b_5338.waiting, followed: __mbt_su_b_5338.followed, joined: __mbt_su_b_5338.joined, time: __mbt_su_b_5338.time, options: __mbt_su_b_5338.options, card: __mbt_su_b_5338.card, decision: __mbt_su_b_5338.decision, asked: __mbt_su_b_5338.asked, ending: __mbt_su_b_5338.ending, elsewhere: __mbt_su_b_5338.elsewhere, placed: __mbt_su_b_5338.placed, said: __mbt_su_b_5338.said, outgoing: __mbt_su_b_5338.outgoing, reportable: __mbt_su_b_5338.reportable, notice_failed: __mbt_su_b_5338.notice_failed, notice_words: __mbt_su_b_5338.notice_words, notice_link: __mbt_su_b_5338.notice_link, notice_profile_action: __mbt_su_b_5338.notice_profile_action, notice_software: __mbt_su_b_5338.notice_software, notice_md: __mbt_su_b_5338.notice_md, notice_retry_session: __mbt_su_b_5338.notice_retry_session, notice_again_session: __mbt_su_b_5338.notice_again_session, notice_continue_session: __mbt_su_b_5338.notice_continue_session, notice_reassign_session: __mbt_su_b_5338.notice_reassign_session, notice_detail: __mbt_su_b_5338.notice_detail, notice_count: __mbt_su_b_5338.notice_count, notice_last_seq: __mbt_su_b_5338.notice_last_seq, notice_short: __mbt_su_b_5338.notice_short, notice_lines: __mbt_su_b_5338.notice_lines, notice_sides: __mbt_su_b_5338.notice_sides, chats: __mbt_su_b_5338.chats, proposal: __mbt_su_b_5338.proposal } }
+  let pin_quote : sfbase::Message = { let __mbt_su_b_5570 : sfbase::Message = said_msg(mine=true); sfbase::Message::{ seq: __mbt_su_b_5570.seq, thread: __mbt_su_b_5570.thread, ts: __mbt_su_b_5570.ts, author_kind: __mbt_su_b_5570.author_kind, author: __mbt_su_b_5570.author, text: __mbt_su_b_5570.text, md: __mbt_su_b_5570.md, words: __mbt_su_b_5570.words, attachments: __mbt_su_b_5570.attachments, quotes: [sfbase::Quote::{ author: "发布说明 · 标记 2", text: "第一行", comment: "", ts: "", role: "page", file: "" }], created_at: __mbt_su_b_5570.created_at, mine: __mbt_su_b_5570.mine, system: __mbt_su_b_5570.system, profile: __mbt_su_b_5570.profile, install: __mbt_su_b_5570.install, blocked: __mbt_su_b_5570.blocked, by: __mbt_su_b_5570.by, waiting: __mbt_su_b_5570.waiting, followed: __mbt_su_b_5570.followed, joined: __mbt_su_b_5570.joined, time: __mbt_su_b_5570.time, options: __mbt_su_b_5570.options, card: __mbt_su_b_5570.card, decision: __mbt_su_b_5570.decision, asked: __mbt_su_b_5570.asked, ending: __mbt_su_b_5570.ending, elsewhere: __mbt_su_b_5570.elsewhere, placed: __mbt_su_b_5570.placed, said: __mbt_su_b_5570.said, outgoing: __mbt_su_b_5570.outgoing, reportable: __mbt_su_b_5570.reportable, notice_failed: __mbt_su_b_5570.notice_failed, notice_words: __mbt_su_b_5570.notice_words, notice_link: __mbt_su_b_5570.notice_link, notice_profile_action: __mbt_su_b_5570.notice_profile_action, notice_software: __mbt_su_b_5570.notice_software, notice_md: __mbt_su_b_5570.notice_md, notice_retry_session: __mbt_su_b_5570.notice_retry_session, notice_again_session: __mbt_su_b_5570.notice_again_session, notice_continue_session: __mbt_su_b_5570.notice_continue_session, notice_reassign_session: __mbt_su_b_5570.notice_reassign_session, notice_detail: __mbt_su_b_5570.notice_detail, notice_count: __mbt_su_b_5570.notice_count, notice_last_seq: __mbt_su_b_5570.notice_last_seq, notice_short: __mbt_su_b_5570.notice_short, notice_lines: __mbt_su_b_5570.notice_lines, notice_sides: __mbt_su_b_5570.notice_sides, chats: __mbt_su_b_5570.chats, proposal: __mbt_su_b_5570.proposal } }
   let t3 = said_new_row(760.0, fn() { pin_quote })
   t3.run_for(ui::move_most_ms)
   let b3 = mine_grounds(t3)[0]
   let (_, qy3, _, qh3) = mbt_compat::opt_unwrap(t3.rect_of("第一行"))
-  { let __mbt_aa_5339 = qy3 + qh3 <= b3.1 + 1.0; let __mbt_aa_5340 : String = "pin quote must stay above bubble"; if !(__mbt_aa_5339) { panic("assertion failed at message_words_node_wbtest.mbt:679: " + __mbt_aa_5340) } }
+  { let __mbt_aa_5571 = qy3 + qh3 <= b3.1 + 1.0; let __mbt_aa_5572 : String = "pin quote must stay above bubble"; if !(__mbt_aa_5571) { panic("assertion failed at message_words_node_wbtest.mbt:679: " + __mbt_aa_5572) } }
 
   // 4. textless single file -> no bubble emitted
   let textless : sfbase::Message = sfbase::Message::{ ..said_with_files(true, ["report.pdf"]), text: "", words: Option::None }
   let t4 = said_new_row(760.0, fn() { textless })
   t4.run_for(ui::move_most_ms)
-  { let __mbt_aa_5341 = mine_grounds(t4).length(); let __mbt_aa_5342 = 0; if !(__mbt_aa_5341 == __mbt_aa_5342) { panic("assert_eq failed at message_words_node_wbtest.mbt:685") } }
-  { let __mbt_aa_5343 = said_audit(t4, 0).is_empty(); mbt_compat::assert_true(__mbt_aa_5343, "message_words_node_wbtest.mbt:686") }
+  { let __mbt_aa_5573 = mine_grounds(t4).length(); let __mbt_aa_5574 = 0; if !(__mbt_aa_5573 == __mbt_aa_5574) { panic("assert_eq failed at message_words_node_wbtest.mbt:685") } }
+  { let __mbt_aa_5575 = said_audit(t4, 0).is_empty(); mbt_compat::assert_true(__mbt_aa_5575, "message_words_node_wbtest.mbt:686") }
 
   // 5. single file + pin quote (non-empty quotes) -> file stays outside bubble (P2-11)
-  let file_and_pin : sfbase::Message = { let __mbt_su_b_5344 : sfbase::Message = said_with_files(true, ["report.pdf"]); sfbase::Message::{ seq: __mbt_su_b_5344.seq, thread: __mbt_su_b_5344.thread, ts: __mbt_su_b_5344.ts, author_kind: __mbt_su_b_5344.author_kind, author: __mbt_su_b_5344.author, text: __mbt_su_b_5344.text, md: __mbt_su_b_5344.md, words: __mbt_su_b_5344.words, attachments: __mbt_su_b_5344.attachments, quotes: [sfbase::Quote::{ author: "发布说明 · 标记 2", text: "第一行", comment: "", ts: "", role: "page", file: "" }], created_at: __mbt_su_b_5344.created_at, mine: __mbt_su_b_5344.mine, system: __mbt_su_b_5344.system, profile: __mbt_su_b_5344.profile, install: __mbt_su_b_5344.install, blocked: __mbt_su_b_5344.blocked, by: __mbt_su_b_5344.by, waiting: __mbt_su_b_5344.waiting, followed: __mbt_su_b_5344.followed, joined: __mbt_su_b_5344.joined, time: __mbt_su_b_5344.time, options: __mbt_su_b_5344.options, card: __mbt_su_b_5344.card, decision: __mbt_su_b_5344.decision, asked: __mbt_su_b_5344.asked, ending: __mbt_su_b_5344.ending, elsewhere: __mbt_su_b_5344.elsewhere, placed: __mbt_su_b_5344.placed, said: __mbt_su_b_5344.said, outgoing: __mbt_su_b_5344.outgoing, reportable: __mbt_su_b_5344.reportable, notice_failed: __mbt_su_b_5344.notice_failed, notice_words: __mbt_su_b_5344.notice_words, notice_link: __mbt_su_b_5344.notice_link, notice_profile_action: __mbt_su_b_5344.notice_profile_action, notice_software: __mbt_su_b_5344.notice_software, notice_md: __mbt_su_b_5344.notice_md, notice_retry_session: __mbt_su_b_5344.notice_retry_session, notice_again_session: __mbt_su_b_5344.notice_again_session, notice_continue_session: __mbt_su_b_5344.notice_continue_session, notice_reassign_session: __mbt_su_b_5344.notice_reassign_session, notice_detail: __mbt_su_b_5344.notice_detail, notice_count: __mbt_su_b_5344.notice_count, notice_last_seq: __mbt_su_b_5344.notice_last_seq, notice_short: __mbt_su_b_5344.notice_short, notice_lines: __mbt_su_b_5344.notice_lines, notice_sides: __mbt_su_b_5344.notice_sides, chats: __mbt_su_b_5344.chats, proposal: __mbt_su_b_5344.proposal } }
+  let file_and_pin : sfbase::Message = { let __mbt_su_b_5576 : sfbase::Message = said_with_files(true, ["report.pdf"]); sfbase::Message::{ seq: __mbt_su_b_5576.seq, thread: __mbt_su_b_5576.thread, ts: __mbt_su_b_5576.ts, author_kind: __mbt_su_b_5576.author_kind, author: __mbt_su_b_5576.author, text: __mbt_su_b_5576.text, md: __mbt_su_b_5576.md, words: __mbt_su_b_5576.words, attachments: __mbt_su_b_5576.attachments, quotes: [sfbase::Quote::{ author: "发布说明 · 标记 2", text: "第一行", comment: "", ts: "", role: "page", file: "" }], created_at: __mbt_su_b_5576.created_at, mine: __mbt_su_b_5576.mine, system: __mbt_su_b_5576.system, profile: __mbt_su_b_5576.profile, install: __mbt_su_b_5576.install, blocked: __mbt_su_b_5576.blocked, by: __mbt_su_b_5576.by, waiting: __mbt_su_b_5576.waiting, followed: __mbt_su_b_5576.followed, joined: __mbt_su_b_5576.joined, time: __mbt_su_b_5576.time, options: __mbt_su_b_5576.options, card: __mbt_su_b_5576.card, decision: __mbt_su_b_5576.decision, asked: __mbt_su_b_5576.asked, ending: __mbt_su_b_5576.ending, elsewhere: __mbt_su_b_5576.elsewhere, placed: __mbt_su_b_5576.placed, said: __mbt_su_b_5576.said, outgoing: __mbt_su_b_5576.outgoing, reportable: __mbt_su_b_5576.reportable, notice_failed: __mbt_su_b_5576.notice_failed, notice_words: __mbt_su_b_5576.notice_words, notice_link: __mbt_su_b_5576.notice_link, notice_profile_action: __mbt_su_b_5576.notice_profile_action, notice_software: __mbt_su_b_5576.notice_software, notice_md: __mbt_su_b_5576.notice_md, notice_retry_session: __mbt_su_b_5576.notice_retry_session, notice_again_session: __mbt_su_b_5576.notice_again_session, notice_continue_session: __mbt_su_b_5576.notice_continue_session, notice_reassign_session: __mbt_su_b_5576.notice_reassign_session, notice_detail: __mbt_su_b_5576.notice_detail, notice_count: __mbt_su_b_5576.notice_count, notice_last_seq: __mbt_su_b_5576.notice_last_seq, notice_short: __mbt_su_b_5576.notice_short, notice_lines: __mbt_su_b_5576.notice_lines, notice_sides: __mbt_su_b_5576.notice_sides, chats: __mbt_su_b_5576.chats, proposal: __mbt_su_b_5576.proposal } }
   let t5 = said_new_row(760.0, fn() { file_and_pin })
   t5.run_for(ui::move_most_ms)
   let b5 = mine_grounds(t5)[0]
   let (_, fy5, _, fh5) = mbt_compat::opt_unwrap(t5.rect_of("report"))
-  { let __mbt_aa_5345 = fy5 + fh5 <= b5.1 + 1.0; let __mbt_aa_5346 : String = "file with external quote must stay outside bubble"; if !(__mbt_aa_5345) { panic("assertion failed at message_words_node_wbtest.mbt:697: " + __mbt_aa_5346) } }
+  { let __mbt_aa_5577 = fy5 + fh5 <= b5.1 + 1.0; let __mbt_aa_5578 : String = "file with external quote must stay outside bubble"; if !(__mbt_aa_5577) { panic("assertion failed at message_words_node_wbtest.mbt:697: " + __mbt_aa_5578) } }
 }
 
 ///|
 test "mine_said_node embedded quote and file resize cleanly from 760 to 390" {
-  let cases : Array[(String, sfbase::Message)] = [("quote", { let __mbt_su_b_5347 : sfbase::Message = said_msg(mine=true); sfbase::Message::{ seq: __mbt_su_b_5347.seq, thread: __mbt_su_b_5347.thread, ts: __mbt_su_b_5347.ts, author_kind: __mbt_su_b_5347.author_kind, author: __mbt_su_b_5347.author, text: __mbt_su_b_5347.text, md: __mbt_su_b_5347.md, words: __mbt_su_b_5347.words, attachments: __mbt_su_b_5347.attachments, quotes: [sfbase::Quote::{ author: "Ana", text: "先把签名核对一遍", comment: "", ts: "ts2", role: "person", file: "" }], created_at: __mbt_su_b_5347.created_at, mine: __mbt_su_b_5347.mine, system: __mbt_su_b_5347.system, profile: __mbt_su_b_5347.profile, install: __mbt_su_b_5347.install, blocked: __mbt_su_b_5347.blocked, by: __mbt_su_b_5347.by, waiting: __mbt_su_b_5347.waiting, followed: __mbt_su_b_5347.followed, joined: __mbt_su_b_5347.joined, time: __mbt_su_b_5347.time, options: __mbt_su_b_5347.options, card: __mbt_su_b_5347.card, decision: __mbt_su_b_5347.decision, asked: __mbt_su_b_5347.asked, ending: __mbt_su_b_5347.ending, elsewhere: __mbt_su_b_5347.elsewhere, placed: __mbt_su_b_5347.placed, said: __mbt_su_b_5347.said, outgoing: __mbt_su_b_5347.outgoing, reportable: __mbt_su_b_5347.reportable, notice_failed: __mbt_su_b_5347.notice_failed, notice_words: __mbt_su_b_5347.notice_words, notice_link: __mbt_su_b_5347.notice_link, notice_profile_action: __mbt_su_b_5347.notice_profile_action, notice_software: __mbt_su_b_5347.notice_software, notice_md: __mbt_su_b_5347.notice_md, notice_retry_session: __mbt_su_b_5347.notice_retry_session, notice_again_session: __mbt_su_b_5347.notice_again_session, notice_continue_session: __mbt_su_b_5347.notice_continue_session, notice_reassign_session: __mbt_su_b_5347.notice_reassign_session, notice_detail: __mbt_su_b_5347.notice_detail, notice_count: __mbt_su_b_5347.notice_count, notice_last_seq: __mbt_su_b_5347.notice_last_seq, notice_short: __mbt_su_b_5347.notice_short, notice_lines: __mbt_su_b_5347.notice_lines, notice_sides: __mbt_su_b_5347.notice_sides, chats: __mbt_su_b_5347.chats, proposal: __mbt_su_b_5347.proposal } }), ("file", said_with_files(true, ["report.pdf"]))]
+  let cases : Array[(String, sfbase::Message)] = [("quote", { let __mbt_su_b_5579 : sfbase::Message = said_msg(mine=true); sfbase::Message::{ seq: __mbt_su_b_5579.seq, thread: __mbt_su_b_5579.thread, ts: __mbt_su_b_5579.ts, author_kind: __mbt_su_b_5579.author_kind, author: __mbt_su_b_5579.author, text: __mbt_su_b_5579.text, md: __mbt_su_b_5579.md, words: __mbt_su_b_5579.words, attachments: __mbt_su_b_5579.attachments, quotes: [sfbase::Quote::{ author: "Ana", text: "先把签名核对一遍", comment: "", ts: "ts2", role: "person", file: "" }], created_at: __mbt_su_b_5579.created_at, mine: __mbt_su_b_5579.mine, system: __mbt_su_b_5579.system, profile: __mbt_su_b_5579.profile, install: __mbt_su_b_5579.install, blocked: __mbt_su_b_5579.blocked, by: __mbt_su_b_5579.by, waiting: __mbt_su_b_5579.waiting, followed: __mbt_su_b_5579.followed, joined: __mbt_su_b_5579.joined, time: __mbt_su_b_5579.time, options: __mbt_su_b_5579.options, card: __mbt_su_b_5579.card, decision: __mbt_su_b_5579.decision, asked: __mbt_su_b_5579.asked, ending: __mbt_su_b_5579.ending, elsewhere: __mbt_su_b_5579.elsewhere, placed: __mbt_su_b_5579.placed, said: __mbt_su_b_5579.said, outgoing: __mbt_su_b_5579.outgoing, reportable: __mbt_su_b_5579.reportable, notice_failed: __mbt_su_b_5579.notice_failed, notice_words: __mbt_su_b_5579.notice_words, notice_link: __mbt_su_b_5579.notice_link, notice_profile_action: __mbt_su_b_5579.notice_profile_action, notice_software: __mbt_su_b_5579.notice_software, notice_md: __mbt_su_b_5579.notice_md, notice_retry_session: __mbt_su_b_5579.notice_retry_session, notice_again_session: __mbt_su_b_5579.notice_again_session, notice_continue_session: __mbt_su_b_5579.notice_continue_session, notice_reassign_session: __mbt_su_b_5579.notice_reassign_session, notice_detail: __mbt_su_b_5579.notice_detail, notice_count: __mbt_su_b_5579.notice_count, notice_last_seq: __mbt_su_b_5579.notice_last_seq, notice_short: __mbt_su_b_5579.notice_short, notice_lines: __mbt_su_b_5579.notice_lines, notice_sides: __mbt_su_b_5579.notice_sides, chats: __mbt_su_b_5579.chats, proposal: __mbt_su_b_5579.proposal } }), ("file", said_with_files(true, ["report.pdf"]))]
   for c in cases {
     let now = signals::signal(760.0)
     let t = said_new_row(760.0, fn() { c.1 }, width_now=now)
@@ -655,9 +655,9 @@ test "mine_said_node embedded quote and file resize cleanly from 760 to 390" {
     let turned = head_drawn(t)
     let made = said_new_row(390.0, fn() { c.1 })
     made.run_for(ui::move_most_ms)
-    { let __mbt_aa_5348 = turned; let __mbt_aa_5349 = head_drawn(made); let __mbt_aa_5350 : String = c.0; if !(__mbt_aa_5348 == __mbt_aa_5349) { panic("assert_eq failed at message_words_node_wbtest.mbt:715" + ": " + __mbt_aa_5350) } }
+    { let __mbt_aa_5580 = turned; let __mbt_aa_5581 = head_drawn(made); let __mbt_aa_5582 : String = c.0; if !(__mbt_aa_5580 == __mbt_aa_5581) { panic("assert_eq failed at message_words_node_wbtest.mbt:715" + ": " + __mbt_aa_5582) } }
     let faults = said_audit(made, 0)
-    { let __mbt_aa_5351 = faults.is_empty(); let __mbt_aa_5352 : String = "\{c.0}: " + faults.join(" | "); if !(__mbt_aa_5351) { panic("assertion failed at message_words_node_wbtest.mbt:717: " + __mbt_aa_5352) } }
+    { let __mbt_aa_5583 = faults.is_empty(); let __mbt_aa_5584 : String = "\{c.0}: " + faults.join(" | "); if !(__mbt_aa_5583) { panic("assertion failed at message_words_node_wbtest.mbt:717: " + __mbt_aa_5584) } }
   }
 }
 
@@ -669,24 +669,24 @@ test "mine_said_node bubble stays one tailed opaque rect on every glass material
   for named in [("frosted", ui::GlassMaterial::Frosted), ("solid", .Solid)] {
     ui::set_glass_material(named.1)
     t.draw()
-    { let __mbt_aa_5353 = t.drawn_glass().length(); let __mbt_aa_5354 = 0; let __mbt_aa_5355 : String = "\{named.0}: no glass"; if !(__mbt_aa_5353 == __mbt_aa_5354) { panic("assert_eq failed at message_words_node_wbtest.mbt:729" + ": " + __mbt_aa_5355) } }
-    { let __mbt_aa_5356 = mine_grounds(t); let __mbt_aa_5357 = at_rest; let __mbt_aa_5358 : String = "\{named.0}: the same bubble as on liquid glass"; if !(__mbt_aa_5356 == __mbt_aa_5357) { panic("assert_eq failed at message_words_node_wbtest.mbt:730" + ": " + __mbt_aa_5358) } }
+    { let __mbt_aa_5585 = t.drawn_glass().length(); let __mbt_aa_5586 = 0; let __mbt_aa_5587 : String = "\{named.0}: no glass"; if !(__mbt_aa_5585 == __mbt_aa_5586) { panic("assert_eq failed at message_words_node_wbtest.mbt:729" + ": " + __mbt_aa_5587) } }
+    { let __mbt_aa_5588 = mine_grounds(t); let __mbt_aa_5589 = at_rest; let __mbt_aa_5590 : String = "\{named.0}: the same bubble as on liquid glass"; if !(__mbt_aa_5588 == __mbt_aa_5589) { panic("assert_eq failed at message_words_node_wbtest.mbt:730" + ": " + __mbt_aa_5590) } }
   }
   ui::set_glass_material(.Liquid)
   ui::set_glass_solid(Some(true))
   t.draw()
-  { let __mbt_aa_5359 = mine_grounds(t); let __mbt_aa_5360 = at_rest; let __mbt_aa_5361 : String = "MBUI_GLASS=solid: the same bubble"; if !(__mbt_aa_5359 == __mbt_aa_5360) { panic("assert_eq failed at message_words_node_wbtest.mbt:735" + ": " + __mbt_aa_5361) } }
-  { let __mbt_aa_5362 = at_rest.length(); let __mbt_aa_5363 = 1; if !(__mbt_aa_5362 == __mbt_aa_5363) { panic("assert_eq failed at message_words_node_wbtest.mbt:736") } }
-  { let __mbt_aa_5364 = at_rest[0].4; let __mbt_aa_5365 = -1.0; let __mbt_aa_5366 : String = "outgoing tail slot 23 == -1.0"; if !(__mbt_aa_5364 == __mbt_aa_5365) { panic("assert_eq failed at message_words_node_wbtest.mbt:737" + ": " + __mbt_aa_5366) } }
+  { let __mbt_aa_5591 = mine_grounds(t); let __mbt_aa_5592 = at_rest; let __mbt_aa_5593 : String = "MBUI_GLASS=solid: the same bubble"; if !(__mbt_aa_5591 == __mbt_aa_5592) { panic("assert_eq failed at message_words_node_wbtest.mbt:735" + ": " + __mbt_aa_5593) } }
+  { let __mbt_aa_5594 = at_rest.length(); let __mbt_aa_5595 = 1; if !(__mbt_aa_5594 == __mbt_aa_5595) { panic("assert_eq failed at message_words_node_wbtest.mbt:736") } }
+  { let __mbt_aa_5596 = at_rest[0].4; let __mbt_aa_5597 = -1.0; let __mbt_aa_5598 : String = "outgoing tail slot 23 == -1.0"; if !(__mbt_aa_5596 == __mbt_aa_5597) { panic("assert_eq failed at message_words_node_wbtest.mbt:737" + ": " + __mbt_aa_5598) } }
   let faults = said_audit(t, 0)
   ui::set_glass_solid(Option::None)
-  { let __mbt_aa_5367 = faults.is_empty(); let __mbt_aa_5368 : String = faults.join(" | "); if !(__mbt_aa_5367) { panic("assertion failed at message_words_node_wbtest.mbt:740: " + __mbt_aa_5368) } }
+  { let __mbt_aa_5599 = faults.is_empty(); let __mbt_aa_5600 : String = faults.join(" | "); if !(__mbt_aa_5599) { panic("assertion failed at message_words_node_wbtest.mbt:740: " + __mbt_aa_5600) } }
 }
 
 ///|
 test "mine_said_node single outbox upload transitions to attachment without bubble geometry jump or duplicate card" {
   let uploading = signals::signal(true)
-  let up_entry : sfbase::Outgoing = { let __mbt_su_b_5369 : sfbase::Outgoing = out_entry("sending"); sfbase::Outgoing::{ id: __mbt_su_b_5369.id, text: "好，就这么办", words: said_msg(mine=true).words, attachments: __mbt_su_b_5369.attachments, quotes: __mbt_su_b_5369.quotes, state: __mbt_su_b_5369.state, error: __mbt_su_b_5369.error, joined: __mbt_su_b_5369.joined, followed: __mbt_su_b_5369.followed, seq: __mbt_su_b_5369.seq, time: __mbt_su_b_5369.time, waits: __mbt_su_b_5369.waits, progress: __mbt_su_b_5369.progress, uploads: [("report.pdf", 2048, 1024)], created_at: __mbt_su_b_5369.created_at, refused: __mbt_su_b_5369.refused, held: __mbt_su_b_5369.held, unsure: __mbt_su_b_5369.unsure } }
+  let up_entry : sfbase::Outgoing = { let __mbt_su_b_5601 : sfbase::Outgoing = out_entry("sending"); sfbase::Outgoing::{ id: __mbt_su_b_5601.id, text: "好，就这么办", words: said_msg(mine=true).words, attachments: __mbt_su_b_5601.attachments, quotes: __mbt_su_b_5601.quotes, state: __mbt_su_b_5601.state, error: __mbt_su_b_5601.error, joined: __mbt_su_b_5601.joined, followed: __mbt_su_b_5601.followed, seq: __mbt_su_b_5601.seq, time: __mbt_su_b_5601.time, waits: __mbt_su_b_5601.waits, progress: __mbt_su_b_5601.progress, uploads: [("report.pdf", 2048, 1024)], created_at: __mbt_su_b_5601.created_at, refused: __mbt_su_b_5601.refused, held: __mbt_su_b_5601.held, unsure: __mbt_su_b_5601.unsure } }
   let sent_msg = said_with_files(true, ["report.pdf"])
   let t = said_new(760.0, fn(v, src, here) {
     mine_said_node(v, src, here, fn() { "o:o-1" }, fn() { 0.0 }, fn() { 0.0 }, fn() { if uploading.get() { outgoing_row(up_entry) } else { sent_msg } }, out=fn() { if uploading.get() { Some(up_entry) } else { Option::None } })
@@ -694,27 +694,27 @@ test "mine_said_node single outbox upload transitions to attachment without bubb
   })
   t.run_for(ui::move_most_ms)
   let b_before = mine_grounds(t)
-  { let __mbt_aa_5370 = b_before.length(); let __mbt_aa_5371 = 1; let __mbt_aa_5372 : String = "uploading outbox must emit 1 bubble"; if !(__mbt_aa_5370 == __mbt_aa_5371) { panic("assert_eq failed at message_words_node_wbtest.mbt:768" + ": " + __mbt_aa_5372) } }
+  { let __mbt_aa_5602 = b_before.length(); let __mbt_aa_5603 = 1; let __mbt_aa_5604 : String = "uploading outbox must emit 1 bubble"; if !(__mbt_aa_5602 == __mbt_aa_5603) { panic("assert_eq failed at message_words_node_wbtest.mbt:768" + ": " + __mbt_aa_5604) } }
   let locs_before = t.locate("report")
-  { let __mbt_aa_5373 = locs_before.length(); let __mbt_aa_5374 = 1; let __mbt_aa_5375 : String = "uploading file must appear once (embedded inside bubble)"; if !(__mbt_aa_5373 == __mbt_aa_5374) { panic("assert_eq failed at message_words_node_wbtest.mbt:770" + ": " + __mbt_aa_5375) } }
+  { let __mbt_aa_5605 = locs_before.length(); let __mbt_aa_5606 = 1; let __mbt_aa_5607 : String = "uploading file must appear once (embedded inside bubble)"; if !(__mbt_aa_5605 == __mbt_aa_5606) { panic("assert_eq failed at message_words_node_wbtest.mbt:770" + ": " + __mbt_aa_5607) } }
   let (_, ry0, _, rh0) = mbt_compat::opt_unwrap(t.rect_of("report"))
-  { let __mbt_aa_5376 = ry0 >= b_before[0].1 && ry0 + rh0 <= b_before[0].1 + b_before[0].3; let __mbt_aa_5377 : String = "uploading card must sit inside bubble"; if !(__mbt_aa_5376) { panic("assertion failed at message_words_node_wbtest.mbt:772: " + __mbt_aa_5377) } }
+  { let __mbt_aa_5608 = ry0 >= b_before[0].1 && ry0 + rh0 <= b_before[0].1 + b_before[0].3; let __mbt_aa_5609 : String = "uploading card must sit inside bubble"; if !(__mbt_aa_5608) { panic("assertion failed at message_words_node_wbtest.mbt:772: " + __mbt_aa_5609) } }
   uploading.set(false)
   t.run_for(ui::move_most_ms)
   let b_after = mine_grounds(t)
-  { let __mbt_aa_5378 = b_after.length(); let __mbt_aa_5379 = 1; let __mbt_aa_5380 : String = "settled message must emit 1 bubble"; if !(__mbt_aa_5378 == __mbt_aa_5379) { panic("assert_eq failed at message_words_node_wbtest.mbt:776" + ": " + __mbt_aa_5380) } }
+  { let __mbt_aa_5610 = b_after.length(); let __mbt_aa_5611 = 1; let __mbt_aa_5612 : String = "settled message must emit 1 bubble"; if !(__mbt_aa_5610 == __mbt_aa_5611) { panic("assert_eq failed at message_words_node_wbtest.mbt:776" + ": " + __mbt_aa_5612) } }
   let locs_after = t.locate("report")
-  { let __mbt_aa_5381 = locs_after.length(); let __mbt_aa_5382 = 1; let __mbt_aa_5383 : String = "settled file must appear once (no duplicate card)"; if !(__mbt_aa_5381 == __mbt_aa_5382) { panic("assert_eq failed at message_words_node_wbtest.mbt:778" + ": " + __mbt_aa_5383) } }
-  { let __mbt_aa_5384 = (b_after[0].3 - b_before[0].3).abs() <= 2.0; let __mbt_aa_5385 : String = "bubble height must stay steady across upload->attachment transition: \{mbt_compat::double_to_string(b_before[0].3)} -> \{mbt_compat::double_to_string(b_after[0].3)}"; if !(__mbt_aa_5384) { panic("assertion failed at message_words_node_wbtest.mbt:779: " + __mbt_aa_5385) } }
+  { let __mbt_aa_5613 = locs_after.length(); let __mbt_aa_5614 = 1; let __mbt_aa_5615 : String = "settled file must appear once (no duplicate card)"; if !(__mbt_aa_5613 == __mbt_aa_5614) { panic("assert_eq failed at message_words_node_wbtest.mbt:778" + ": " + __mbt_aa_5615) } }
+  { let __mbt_aa_5616 = (b_after[0].3 - b_before[0].3).abs() <= 2.0; let __mbt_aa_5617 : String = "bubble height must stay steady across upload->attachment transition: \{mbt_compat::double_to_string(b_before[0].3)} -> \{mbt_compat::double_to_string(b_after[0].3)}"; if !(__mbt_aa_5616) { panic("assertion failed at message_words_node_wbtest.mbt:779: " + __mbt_aa_5617) } }
   let (_, ry1, _, rh1) = mbt_compat::opt_unwrap(t.rect_of("report"))
-  { let __mbt_aa_5386 = ry1 >= b_after[0].1 && ry1 + rh1 <= b_after[0].1 + b_after[0].3; let __mbt_aa_5387 : String = "settled file card must stay embedded inside bubble"; if !(__mbt_aa_5386) { panic("assertion failed at message_words_node_wbtest.mbt:781: " + __mbt_aa_5387) } }
+  { let __mbt_aa_5618 = ry1 >= b_after[0].1 && ry1 + rh1 <= b_after[0].1 + b_after[0].3; let __mbt_aa_5619 : String = "settled file card must stay embedded inside bubble"; if !(__mbt_aa_5618) { panic("assertion failed at message_words_node_wbtest.mbt:781: " + __mbt_aa_5619) } }
 }
 
 ///|
 test "mine_said_node keeps single file external via pic.file in share/publish picture mode" {
   let pic_file_called = mbt_compat::ref_new(false)
   let t = said_new(760.0, fn(v, src, here) {
-    let pic_here : MessageNodeHere = { let __mbt_su_b_5388 : MessageNodeHere = here; MessageNodeHere::{ station: __mbt_su_b_5388.station, session: __mbt_su_b_5388.session, view: __mbt_su_b_5388.view, width: __mbt_su_b_5388.width, tips: __mbt_su_b_5388.tips, stint: __mbt_su_b_5388.stint, jump: __mbt_su_b_5388.jump, picture: Some(MessagePicture::{
+    let pic_here : MessageNodeHere = { let __mbt_su_b_5620 : MessageNodeHere = here; MessageNodeHere::{ station: __mbt_su_b_5620.station, session: __mbt_su_b_5620.session, view: __mbt_su_b_5620.view, width: __mbt_su_b_5620.width, tips: __mbt_su_b_5620.tips, stint: __mbt_su_b_5620.stint, jump: __mbt_su_b_5620.jump, picture: Some(MessagePicture::{
       taking: true,
       file: fn(parent, _key, _a, draw) {
         pic_file_called.v = true
@@ -726,10 +726,10 @@ test "mine_said_node keeps single file external via pic.file in share/publish pi
     |> ignore
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5389 = pic_file_called.v; let __mbt_aa_5390 : String = "publish/share mode must route single file through pic.file callback"; if !(__mbt_aa_5389) { panic("assertion failed at message_words_node_wbtest.mbt:811: " + __mbt_aa_5390) } }
+  { let __mbt_aa_5621 = pic_file_called.v; let __mbt_aa_5622 : String = "publish/share mode must route single file through pic.file callback"; if !(__mbt_aa_5621) { panic("assertion failed at message_words_node_wbtest.mbt:811: " + __mbt_aa_5622) } }
   let b = mine_grounds(t)[0]
   let (_, fy, _, fh) = mbt_compat::opt_unwrap(t.rect_of("report"))
-  { let __mbt_aa_5391 = fy + fh <= b.1 + 1.0; let __mbt_aa_5392 : String = "publish/share mode single file must stay external above bubble"; if !(__mbt_aa_5391) { panic("assertion failed at message_words_node_wbtest.mbt:814: " + __mbt_aa_5392) } }
+  { let __mbt_aa_5623 = fy + fh <= b.1 + 1.0; let __mbt_aa_5624 : String = "publish/share mode single file must stay external above bubble"; if !(__mbt_aa_5623) { panic("assertion failed at message_words_node_wbtest.mbt:814: " + __mbt_aa_5624) } }
 }
 
 ///|

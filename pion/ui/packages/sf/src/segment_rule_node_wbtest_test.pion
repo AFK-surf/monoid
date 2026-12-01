@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -49,24 +49,24 @@ test "a capsule's segments: the lines between them gone while the mouse is on on
   })
   t.draw()
   let rest = segment_rules_seen(t)
-  { let __mbt_aa_8005 = rest.length(); let __mbt_aa_8006 = 2; let __mbt_aa_8007 : String = "at rest: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8005 == __mbt_aa_8006) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:38" + ": " + __mbt_aa_8007) } }
+  { let __mbt_aa_8016 = rest.length(); let __mbt_aa_8017 = 2; let __mbt_aa_8018 : String = "at rest: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8016 == __mbt_aa_8017) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:38" + ": " + __mbt_aa_8018) } }
   for r in mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.2 == rule_w }) {
-    { let __mbt_aa_8008 = r.4; let __mbt_aa_8009 = rule_color(); let __mbt_aa_8010 : String = "at rest: its colour"; if !(__mbt_aa_8008 == __mbt_aa_8009) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:40" + ": " + __mbt_aa_8010) } }
+    { let __mbt_aa_8019 = r.4; let __mbt_aa_8020 = rule_color(); let __mbt_aa_8021 : String = "at rest: its colour"; if !(__mbt_aa_8019 == __mbt_aa_8020) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:40" + ": " + __mbt_aa_8021) } }
   }
   // (on the last: the line before it gone, the first kept)
   let (x3, y3, w3, h3) = mbt_compat::opt_unwrap(t.rect_of("三号"))
   t.move_to(x3 + w3 / 2.0, y3 + h3 / 2.0)
   t.run_for(dur_ms + 30.0)
-  { let __mbt_aa_8011 = segment_rules_seen(t); let __mbt_aa_8012 = [rest[0]]; let __mbt_aa_8013 : String = "on 三号"; if !(__mbt_aa_8011 == __mbt_aa_8012) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:46" + ": " + __mbt_aa_8013) } }
+  { let __mbt_aa_8022 = segment_rules_seen(t); let __mbt_aa_8023 = [rest[0]]; let __mbt_aa_8024 : String = "on 三号"; if !(__mbt_aa_8022 == __mbt_aa_8023) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:46" + ": " + __mbt_aa_8024) } }
   // (on the middle one: both gone)
   let (x2, y2, w2, h2) = mbt_compat::opt_unwrap(t.rect_of("二号"))
   t.move_to(x2 + w2 / 2.0, y2 + h2 / 2.0)
   t.run_for(dur_ms + 30.0)
-  { let __mbt_aa_8014 = segment_rules_seen(t).length(); let __mbt_aa_8015 = 0; let __mbt_aa_8016 : String = "on 二号"; if !(__mbt_aa_8014 == __mbt_aa_8015) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:51" + ": " + __mbt_aa_8016) } }
+  { let __mbt_aa_8025 = segment_rules_seen(t).length(); let __mbt_aa_8026 = 0; let __mbt_aa_8027 : String = "on 二号"; if !(__mbt_aa_8025 == __mbt_aa_8026) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:51" + ": " + __mbt_aa_8027) } }
   // (off the capsule: both back)
   t.move_to(340.0, 110.0)
   t.run_for(dur_ms + 30.0)
-  { let __mbt_aa_8017 = segment_rules_seen(t); let __mbt_aa_8018 = rest; let __mbt_aa_8019 : String = "left"; if !(__mbt_aa_8017 == __mbt_aa_8018) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:55" + ": " + __mbt_aa_8019) } }
+  { let __mbt_aa_8028 = segment_rules_seen(t); let __mbt_aa_8029 = rest; let __mbt_aa_8030 : String = "left"; if !(__mbt_aa_8028 == __mbt_aa_8029) { panic("assert_eq failed at segment_rule_node_wbtest.mbt:55" + ": " + __mbt_aa_8030) } }
 }
 
 ///|

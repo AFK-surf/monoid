@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "halt"
 import "mbt_compat"
@@ -86,26 +86,26 @@ test "the station's pointer said alone is taken quietly on a picture's layer: th
   let st = r.layered()
   r.t.frame_at(r.t.next_frame_time())
   let moved = cursor_word(0.25, 0.75)
-  { let __mbt_aa_7673 = screen_value_quiet(moved); mbt_compat::assert_true(__mbt_aa_7673, "screen_interaction_wbtest.mbt:71") }
+  { let __mbt_aa_7955 = screen_value_quiet(moved); mbt_compat::assert_true(__mbt_aa_7955, "screen_interaction_wbtest.mbt:71") }
   let (on_value, _) = r.views[r.views.length() - 1]
   on_value(moved, Option::None)
-  { let __mbt_aa_7674 = mbt_compat::arr_last(pointer_told(r, st)); if !(__mbt_aa_7674 == Some("pointer at 0.25 0.75")) { panic("assert_eq failed at screen_interaction_wbtest.mbt:74") } }
+  { let __mbt_aa_7956 = mbt_compat::arr_last(pointer_told(r, st)); if !(__mbt_aa_7956 == Some("pointer at 0.25 0.75")) { panic("assert_eq failed at screen_interaction_wbtest.mbt:74") } }
   r.t.frame_at(r.t.next_frame_time())
-  { let __mbt_aa_7675 = r.t.built_why(); let __mbt_aa_7676 = ""; if !(__mbt_aa_7675 == __mbt_aa_7676) { panic("assert_eq failed at screen_interaction_wbtest.mbt:76") } }
-  { let __mbt_aa_7677 = r.sess().cursor(); if !(__mbt_aa_7677 == Some((0.25, 0.75))) { panic("assert_eq failed at screen_interaction_wbtest.mbt:77") } }
+  { let __mbt_aa_7957 = r.t.built_why(); let __mbt_aa_7958 = ""; if !(__mbt_aa_7957 == __mbt_aa_7958) { panic("assert_eq failed at screen_interaction_wbtest.mbt:76") } }
+  { let __mbt_aa_7959 = r.sess().cursor(); if !(__mbt_aa_7959 == Some((0.25, 0.75))) { panic("assert_eq failed at screen_interaction_wbtest.mbt:77") } }
   // a state saying nothing of the pointer after it: where it was said alone kept
   r.state("live", control=false, others=[], more=({ let __mbt_pairs_79_50 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::string("desktop"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_79_50) }))
-  { let __mbt_aa_7678 = r.sess().cursor(); if !(__mbt_aa_7678 == Some((0.25, 0.75))) { panic("assert_eq failed at screen_interaction_wbtest.mbt:80") } }
+  { let __mbt_aa_7960 = r.sess().cursor(); if !(__mbt_aa_7960 == Some((0.25, 0.75))) { panic("assert_eq failed at screen_interaction_wbtest.mbt:80") } }
   // another shape: not quiet, the layer told its picture
   let text_word = cursor_word(0.3, 0.3, shape="text")
-  { let __mbt_aa_7679 = screen_value_quiet(text_word); mbt_compat::assert_false(__mbt_aa_7679, "screen_interaction_wbtest.mbt:83") }
+  { let __mbt_aa_7961 = screen_value_quiet(text_word); mbt_compat::assert_false(__mbt_aa_7961, "screen_interaction_wbtest.mbt:83") }
   r.say(text_word)
   let (ibeam, _) = sf::pointer_png_at(r.t.ctx().scale, shape="text")
-  { let __mbt_aa_7680 = pointer_told(r, st).contains("pointer \{ibeam} 20x20 hot=10,10"); mbt_compat::assert_true(__mbt_aa_7680, "screen_interaction_wbtest.mbt:86") }
-  { let __mbt_aa_7681 = mbt_compat::arr_last(pointer_told(r, st)); if !(__mbt_aa_7681 == Some("pointer at 0.3 0.3")) { panic("assert_eq failed at screen_interaction_wbtest.mbt:87") } }
+  { let __mbt_aa_7962 = pointer_told(r, st).contains("pointer \{ibeam} 20x20 hot=10,10"); mbt_compat::assert_true(__mbt_aa_7962, "screen_interaction_wbtest.mbt:86") }
+  { let __mbt_aa_7963 = mbt_compat::arr_last(pointer_told(r, st)); if !(__mbt_aa_7963 == Some("pointer at 0.3 0.3")) { panic("assert_eq failed at screen_interaction_wbtest.mbt:87") } }
   // no pointer said: none
   r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("cursor", mbt_compat::MbtJson::null())])))
-  { let __mbt_aa_7682 = r.sess().cursor(); if !(__mbt_aa_7682 == Option::None) { panic("assert_eq failed at screen_interaction_wbtest.mbt:90") } }
+  { let __mbt_aa_7964 = r.sess().cursor(); if !(__mbt_aa_7964 == Option::None) { panic("assert_eq failed at screen_interaction_wbtest.mbt:90") } }
   screen_done(r.t)
 }
 
@@ -118,20 +118,20 @@ test "the station's pointer said alone where the app draws it: drawn where it sa
   let was = mbt_compat::opt_unwrap(drawn_pointer(r))
   // drawn here: told what draws it (not quiet), moved there
   let moved = cursor_word(0.25, 0.5)
-  { let __mbt_aa_7683 = screen_value_quiet(moved); mbt_compat::assert_false(__mbt_aa_7683, "screen_interaction_wbtest.mbt:106") }
+  { let __mbt_aa_7965 = screen_value_quiet(moved); mbt_compat::assert_false(__mbt_aa_7965, "screen_interaction_wbtest.mbt:106") }
   r.say(moved)
   let now = mbt_compat::opt_unwrap(drawn_pointer(r))
-  { let __mbt_aa_7684 = now.1 < was.1; let __mbt_aa_7685 : String = "\{mbt_compat::double_to_string(was.1)} → \{mbt_compat::double_to_string(now.1)}"; if !(__mbt_aa_7684) { panic("assertion failed at screen_interaction_wbtest.mbt:109: " + __mbt_aa_7685) } }
-  { let __mbt_aa_7686 = now.2; let __mbt_aa_7687 = was.2; if !(__mbt_aa_7686 == __mbt_aa_7687) { panic("assert_eq failed at screen_interaction_wbtest.mbt:110") } }
+  { let __mbt_aa_7966 = now.1 < was.1; let __mbt_aa_7967 : String = "\{mbt_compat::double_to_string(was.1)} → \{mbt_compat::double_to_string(now.1)}"; if !(__mbt_aa_7966) { panic("assertion failed at screen_interaction_wbtest.mbt:109: " + __mbt_aa_7967) } }
+  { let __mbt_aa_7968 = now.2; let __mbt_aa_7969 = was.2; if !(__mbt_aa_7968 == __mbt_aa_7969) { panic("assert_eq failed at screen_interaction_wbtest.mbt:110") } }
   // driving it as a trackpad, its pointer moved: the station's word of its own pointer changes nothing drawn
   r.state("live", others=[], more=({ let __mbt_pairs_112_35 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::string("desktop"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_112_35) }))
   let (ax, ay) = r.at(0.2, 0.5)
   let (bx, by) = r.at(0.4, 0.5)
   r.t.drag(ax, ay, bx, by)
-  { let __mbt_aa_7688 = r.ui().pad.placed; mbt_compat::assert_true(__mbt_aa_7688, "screen_interaction_wbtest.mbt:116") }
-  { let __mbt_aa_7689 = screen_value_quiet(cursor_word(0.7, 0.2)); mbt_compat::assert_true(__mbt_aa_7689, "screen_interaction_wbtest.mbt:117") }
+  { let __mbt_aa_7970 = r.ui().pad.placed; mbt_compat::assert_true(__mbt_aa_7970, "screen_interaction_wbtest.mbt:116") }
+  { let __mbt_aa_7971 = screen_value_quiet(cursor_word(0.7, 0.2)); mbt_compat::assert_true(__mbt_aa_7971, "screen_interaction_wbtest.mbt:117") }
   // its shape changed: not quiet
-  { let __mbt_aa_7690 = screen_value_quiet(cursor_word(0.7, 0.2, shape="text")); mbt_compat::assert_false(__mbt_aa_7690, "screen_interaction_wbtest.mbt:119") }
+  { let __mbt_aa_7972 = screen_value_quiet(cursor_word(0.7, 0.2, shape="text")); mbt_compat::assert_false(__mbt_aa_7972, "screen_interaction_wbtest.mbt:119") }
   r.t.run_for(screen_double_tap_ms)
   screen_done(r.t)
 }
@@ -145,34 +145,34 @@ test "two fingers let go still moving: the scroll goes on by itself, dying away,
   let before = r.inputs().length()
   two_up(r, mx, my, 8, 20.0, finger_step_ms, 0.0)
   let let_go = r.inputs().length()
-  { let __mbt_aa_7692 = wheels_of(mbt_compat::arr_view(({ let __mbt_sl_7691 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7691, before, let_go) }))).length() > 0; mbt_compat::assert_true(__mbt_aa_7692, "screen_interaction_wbtest.mbt:133") }
+  { let __mbt_aa_7974 = wheels_of(mbt_compat::arr_view(({ let __mbt_sl_7973 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7973, before, let_go) }))).length() > 0; mbt_compat::assert_true(__mbt_aa_7974, "screen_interaction_wbtest.mbt:133") }
   let from = u.fling.from
   let until = u.fling.until
-  { let __mbt_aa_7693 = until > from + 500.0; let __mbt_aa_7694 : String = "\{mbt_compat::double_to_string(from)} → \{mbt_compat::double_to_string(until)}"; if !(__mbt_aa_7693) { panic("assertion failed at screen_interaction_wbtest.mbt:136: " + __mbt_aa_7694) } }
+  { let __mbt_aa_7975 = until > from + 500.0; let __mbt_aa_7976 : String = "\{mbt_compat::double_to_string(from)} → \{mbt_compat::double_to_string(until)}"; if !(__mbt_aa_7975) { panic("assertion failed at screen_interaction_wbtest.mbt:136: " + __mbt_aa_7976) } }
   // it goes on, each wheel up the page (the fingers went up: the page under them with them)
   r.t.run_for(until - r.t.time() + quick_again_ms)
-  let after = wheels_of(mbt_compat::arr_view(({ let __mbt_sl_7695 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7695, let_go, __mbt_sl_7695.length()) })))
-  { let __mbt_aa_7696 = after.length() >= 2; let __mbt_aa_7697 : String = "\{after.length()}"; if !(__mbt_aa_7696) { panic("assertion failed at screen_interaction_wbtest.mbt:140: " + __mbt_aa_7697) } }
-  { let __mbt_aa_7698 = mbt_compat::arr_iter(after).all(fn(j) { settings::number(Some(j), "dy") > 0.0 && settings::number(Some(j), "dx") == 0.0 }); mbt_compat::assert_true(__mbt_aa_7698, "screen_interaction_wbtest.mbt:141") }
+  let after = wheels_of(mbt_compat::arr_view(({ let __mbt_sl_7977 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7977, let_go, __mbt_sl_7977.length()) })))
+  { let __mbt_aa_7978 = after.length() >= 2; let __mbt_aa_7979 : String = "\{after.length()}"; if !(__mbt_aa_7978) { panic("assertion failed at screen_interaction_wbtest.mbt:140: " + __mbt_aa_7979) } }
+  { let __mbt_aa_7980 = mbt_compat::arr_iter(after).all(fn(j) { settings::number(Some(j), "dy") > 0.0 && settings::number(Some(j), "dx") == 0.0 }); mbt_compat::assert_true(__mbt_aa_7980, "screen_interaction_wbtest.mbt:141") }
   // as far as its pace said: v·τ·(1 - e^(-(until - from)/τ)) in the frame's pixels, however many frames sent it
   let (_, gy) = u.fling.gone_at(until)
   let k = rig_w / u.shown(r.t.ctx()).w
   let sum = mbt_compat::arr_fold(after, 0.0, fn(acc, j) { acc + settings::number(Some(j), "dy") })
-  { let __mbt_aa_7699 = (sum - -gy * k).abs() < 1.0e-6; let __mbt_aa_7700 : String = "\{mbt_compat::double_to_string(sum)} vs \{mbt_compat::double_to_string(-gy * k)}"; if !(__mbt_aa_7699) { panic("assertion failed at screen_interaction_wbtest.mbt:146: " + __mbt_aa_7700) } }
+  { let __mbt_aa_7981 = (sum - -gy * k).abs() < 1.0e-6; let __mbt_aa_7982 : String = "\{mbt_compat::double_to_string(sum)} vs \{mbt_compat::double_to_string(-gy * k)}"; if !(__mbt_aa_7981) { panic("assertion failed at screen_interaction_wbtest.mbt:146: " + __mbt_aa_7982) } }
   // dying away: its last less than its most
   let last = settings::number(Some(after[after.length() - 1]), "dy")
   let most = mbt_compat::arr_fold(after, 0.0, fn(acc, j) { sf::dmax(acc, settings::number(Some(j), "dy")) })
-  { let __mbt_aa_7701 = last < most; mbt_compat::assert_true(__mbt_aa_7701, "screen_interaction_wbtest.mbt:150") }
+  { let __mbt_aa_7983 = last < most; mbt_compat::assert_true(__mbt_aa_7983, "screen_interaction_wbtest.mbt:150") }
   // over: nothing more
   let done = r.inputs().length()
   r.t.run_for(watch_after_ms)
-  { let __mbt_aa_7702 = r.inputs().length(); let __mbt_aa_7703 = done; if !(__mbt_aa_7702 == __mbt_aa_7703) { panic("assert_eq failed at screen_interaction_wbtest.mbt:154") } }
+  { let __mbt_aa_7984 = r.inputs().length(); let __mbt_aa_7985 = done; if !(__mbt_aa_7984 == __mbt_aa_7985) { panic("assert_eq failed at screen_interaction_wbtest.mbt:154") } }
   // stopped before they let go: no scroll goes on
   r.t.run_for(screen_double_tap_ms)
   two_up(r, mx, my, 8, 20.0, finger_step_ms, still_before_ms)
   let still = r.inputs().length()
   r.t.run_for(watch_after_ms)
-  { let __mbt_aa_7705 = wheels_of(mbt_compat::arr_view(({ let __mbt_sl_7704 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7704, still, __mbt_sl_7704.length()) }))).length(); let __mbt_aa_7706 = 0; if !(__mbt_aa_7705 == __mbt_aa_7706) { panic("assert_eq failed at screen_interaction_wbtest.mbt:160") } }
+  { let __mbt_aa_7987 = wheels_of(mbt_compat::arr_view(({ let __mbt_sl_7986 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7986, still, __mbt_sl_7986.length()) }))).length(); let __mbt_aa_7988 = 0; if !(__mbt_aa_7987 == __mbt_aa_7988) { panic("assert_eq failed at screen_interaction_wbtest.mbt:160") } }
   screen_done(r.t)
 }
 
@@ -187,7 +187,7 @@ test "a scroll going on by itself stops where it is as a finger goes down" {
   r.t.press_at(px, py)
   let pressed = r.inputs().length()
   r.t.run_for(watch_after_ms)
-  { let __mbt_aa_7708 = wheels_of(mbt_compat::arr_view(({ let __mbt_sl_7707 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7707, pressed, __mbt_sl_7707.length()) }))).length(); let __mbt_aa_7709 = 0; if !(__mbt_aa_7708 == __mbt_aa_7709) { panic("assert_eq failed at screen_interaction_wbtest.mbt:175") } }
+  { let __mbt_aa_7990 = wheels_of(mbt_compat::arr_view(({ let __mbt_sl_7989 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7989, pressed, __mbt_sl_7989.length()) }))).length(); let __mbt_aa_7991 = 0; if !(__mbt_aa_7990 == __mbt_aa_7991) { panic("assert_eq failed at screen_interaction_wbtest.mbt:175") } }
   r.t.release(px, py)
   r.t.run_for(screen_double_tap_ms)
   screen_done(r.t)
@@ -211,46 +211,46 @@ test "左键 held holds it down: a finger on the trackpad drags with it, a tap l
   let left = tr("android-misc.screen.key.mouseLeft")
   let from = r.inputs().length()
   r.hold_label(left)
-  let held = ({ let __mbt_sl_7710 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7710, from, __mbt_sl_7710.length()) })
+  let held = ({ let __mbt_sl_7992 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7992, from, __mbt_sl_7992.length()) })
   // down, held, nothing clicked as it is let go
-  { let __mbt_aa_7711 = mbt_compat::arr_map(held, kind_of_input); let __mbt_aa_7712 = ["down"]; if !(__mbt_aa_7711 == __mbt_aa_7712) { panic("assert_eq failed at screen_interaction_wbtest.mbt:201") } }
-  { let __mbt_aa_7713 = settings::number(Some(held[0]), "buttons"); let __mbt_aa_7714 = 1.0; if !(__mbt_aa_7713 == __mbt_aa_7714) { panic("assert_eq failed at screen_interaction_wbtest.mbt:202") } }
-  { let __mbt_aa_7715 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_7715, "screen_interaction_wbtest.mbt:203") }
-  { let __mbt_aa_7716 = r.t.haptics().contains(ui::LongPress); mbt_compat::assert_true(__mbt_aa_7716, "screen_interaction_wbtest.mbt:204") }
+  { let __mbt_aa_7993 = mbt_compat::arr_map(held, kind_of_input); let __mbt_aa_7994 = ["down"]; if !(__mbt_aa_7993 == __mbt_aa_7994) { panic("assert_eq failed at screen_interaction_wbtest.mbt:201") } }
+  { let __mbt_aa_7995 = settings::number(Some(held[0]), "buttons"); let __mbt_aa_7996 = 1.0; if !(__mbt_aa_7995 == __mbt_aa_7996) { panic("assert_eq failed at screen_interaction_wbtest.mbt:202") } }
+  { let __mbt_aa_7997 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_7997, "screen_interaction_wbtest.mbt:203") }
+  { let __mbt_aa_7998 = r.t.haptics().contains(ui::LongPress); mbt_compat::assert_true(__mbt_aa_7998, "screen_interaction_wbtest.mbt:204") }
   // (the foot's 左键 shown lit while held)
-  { let __mbt_aa_7717 = pressed_of(r, left); if !(__mbt_aa_7717 == Some(true)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:206") } }
+  { let __mbt_aa_7999 = pressed_of(r, left); if !(__mbt_aa_7999 == Some(true)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:206") } }
   // a finger moved: the pointer goes with the button held
   r.t.run_for(screen_double_tap_ms)
   let (ax, ay) = r.at(0.2, 0.5)
   let (bx, by) = r.at(0.4, 0.5)
   let moved_from = r.inputs().length()
   r.t.drag(ax, ay, bx, by)
-  let moves = ({ let __mbt_sl_7718 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7718, moved_from, __mbt_sl_7718.length()) })
-  { let __mbt_aa_7719 = moves.length() > 0; mbt_compat::assert_true(__mbt_aa_7719, "screen_interaction_wbtest.mbt:214") }
-  { let __mbt_aa_7720 = mbt_compat::arr_iter(moves).all(fn(j) { kind_of_input(j) == "move" && settings::number(Some(j), "buttons") == 1.0 }); mbt_compat::assert_true(__mbt_aa_7720, "screen_interaction_wbtest.mbt:215") }
+  let moves = ({ let __mbt_sl_8000 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8000, moved_from, __mbt_sl_8000.length()) })
+  { let __mbt_aa_8001 = moves.length() > 0; mbt_compat::assert_true(__mbt_aa_8001, "screen_interaction_wbtest.mbt:214") }
+  { let __mbt_aa_8002 = mbt_compat::arr_iter(moves).all(fn(j) { kind_of_input(j) == "move" && settings::number(Some(j), "buttons") == 1.0 }); mbt_compat::assert_true(__mbt_aa_8002, "screen_interaction_wbtest.mbt:215") }
   // a tap: let go where it points, nothing clicked
   r.t.run_for(screen_double_tap_ms)
   let tapped_from = r.inputs().length()
   r.tap_at(0.5, 0.5)
-  let tapped = ({ let __mbt_sl_7721 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7721, tapped_from, __mbt_sl_7721.length()) })
-  { let __mbt_aa_7722 = mbt_compat::arr_map(tapped, kind_of_input); let __mbt_aa_7723 = ["up"]; if !(__mbt_aa_7722 == __mbt_aa_7723) { panic("assert_eq failed at screen_interaction_wbtest.mbt:221") } }
-  { let __mbt_aa_7724 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_7724, "screen_interaction_wbtest.mbt:222") }
-  { let __mbt_aa_7725 = pressed_of(r, left); if !(__mbt_aa_7725 == Some(false)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:223") } }
+  let tapped = ({ let __mbt_sl_8003 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8003, tapped_from, __mbt_sl_8003.length()) })
+  { let __mbt_aa_8004 = mbt_compat::arr_map(tapped, kind_of_input); let __mbt_aa_8005 = ["up"]; if !(__mbt_aa_8004 == __mbt_aa_8005) { panic("assert_eq failed at screen_interaction_wbtest.mbt:221") } }
+  { let __mbt_aa_8006 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_8006, "screen_interaction_wbtest.mbt:222") }
+  { let __mbt_aa_8007 = pressed_of(r, left); if !(__mbt_aa_8007 == Some(false)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:223") } }
   // pressed twice quickly: two clicks there (a double click), nothing held
   r.t.run_for(screen_double_tap_ms)
   let again = r.inputs().length()
   r.tap_label(left)
   r.t.run_for(quick_again_ms)
   r.tap_label(left)
-  { let __mbt_aa_7727 = mbt_compat::arr_map(({ let __mbt_sl_7726 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7726, again, __mbt_sl_7726.length()) }), kind_of_input); let __mbt_aa_7728 = ["down", "up", "down", "up"]; if !(__mbt_aa_7727 == __mbt_aa_7728) { panic("assert_eq failed at screen_interaction_wbtest.mbt:230") } }
-  { let __mbt_aa_7729 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_7729, "screen_interaction_wbtest.mbt:231") }
+  { let __mbt_aa_8009 = mbt_compat::arr_map(({ let __mbt_sl_8008 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8008, again, __mbt_sl_8008.length()) }), kind_of_input); let __mbt_aa_8010 = ["down", "up", "down", "up"]; if !(__mbt_aa_8009 == __mbt_aa_8010) { panic("assert_eq failed at screen_interaction_wbtest.mbt:230") } }
+  { let __mbt_aa_8011 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_8011, "screen_interaction_wbtest.mbt:231") }
   // held, then pressed: let go of, nothing clicked
   r.hold_label(left)
-  { let __mbt_aa_7730 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_7730, "screen_interaction_wbtest.mbt:234") }
+  { let __mbt_aa_8012 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_8012, "screen_interaction_wbtest.mbt:234") }
   let pressed = r.inputs().length()
   r.tap_label(left)
-  { let __mbt_aa_7732 = mbt_compat::arr_map(({ let __mbt_sl_7731 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7731, pressed, __mbt_sl_7731.length()) }), kind_of_input); let __mbt_aa_7733 = ["up"]; if !(__mbt_aa_7732 == __mbt_aa_7733) { panic("assert_eq failed at screen_interaction_wbtest.mbt:237") } }
-  { let __mbt_aa_7734 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_7734, "screen_interaction_wbtest.mbt:238") }
+  { let __mbt_aa_8014 = mbt_compat::arr_map(({ let __mbt_sl_8013 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8013, pressed, __mbt_sl_8013.length()) }), kind_of_input); let __mbt_aa_8015 = ["up"]; if !(__mbt_aa_8014 == __mbt_aa_8015) { panic("assert_eq failed at screen_interaction_wbtest.mbt:237") } }
+  { let __mbt_aa_8016 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_8016, "screen_interaction_wbtest.mbt:238") }
   r.t.run_for(screen_double_tap_ms)
   screen_done(r.t)
 }
@@ -266,34 +266,34 @@ test "左键 held down driving it directly: a drag moves with it and leaves it h
   let from = r.inputs().length()
   left_hold(s, u)
   r.t.draw()
-  { let __mbt_aa_7735 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_7735, "screen_interaction_wbtest.mbt:254") }
-  let down = ({ let __mbt_sl_7736 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7736, from, __mbt_sl_7736.length()) })
-  { let __mbt_aa_7737 = mbt_compat::arr_map(down, kind_of_input); let __mbt_aa_7738 = ["down"]; if !(__mbt_aa_7737 == __mbt_aa_7738) { panic("assert_eq failed at screen_interaction_wbtest.mbt:256") } }
-  { let __mbt_aa_7739 = close_to(settings::number(Some(down[0]), "x"), 0.25); mbt_compat::assert_true(__mbt_aa_7739, "screen_interaction_wbtest.mbt:257") }
+  { let __mbt_aa_8017 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_8017, "screen_interaction_wbtest.mbt:254") }
+  let down = ({ let __mbt_sl_8018 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8018, from, __mbt_sl_8018.length()) })
+  { let __mbt_aa_8019 = mbt_compat::arr_map(down, kind_of_input); let __mbt_aa_8020 = ["down"]; if !(__mbt_aa_8019 == __mbt_aa_8020) { panic("assert_eq failed at screen_interaction_wbtest.mbt:256") } }
+  { let __mbt_aa_8021 = close_to(settings::number(Some(down[0]), "x"), 0.25); mbt_compat::assert_true(__mbt_aa_8021, "screen_interaction_wbtest.mbt:257") }
   // a drag: moves with the button held, no other down nor up
   let (ax, ay) = r.at(0.2, 0.5)
   let (bx, by) = r.at(0.6, 0.5)
   let drag_from = r.inputs().length()
   r.t.drag(ax, ay, bx, by)
-  let drag = ({ let __mbt_sl_7740 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7740, drag_from, __mbt_sl_7740.length()) })
-  { let __mbt_aa_7741 = drag.length() > 0; mbt_compat::assert_true(__mbt_aa_7741, "screen_interaction_wbtest.mbt:264") }
-  { let __mbt_aa_7742 = mbt_compat::arr_iter(drag).all(fn(j) { kind_of_input(j) == "move" && settings::number(Some(j), "buttons") == 1.0 }); mbt_compat::assert_true(__mbt_aa_7742, "screen_interaction_wbtest.mbt:265") }
-  { let __mbt_aa_7743 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_7743, "screen_interaction_wbtest.mbt:266") }
+  let drag = ({ let __mbt_sl_8022 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8022, drag_from, __mbt_sl_8022.length()) })
+  { let __mbt_aa_8023 = drag.length() > 0; mbt_compat::assert_true(__mbt_aa_8023, "screen_interaction_wbtest.mbt:264") }
+  { let __mbt_aa_8024 = mbt_compat::arr_iter(drag).all(fn(j) { kind_of_input(j) == "move" && settings::number(Some(j), "buttons") == 1.0 }); mbt_compat::assert_true(__mbt_aa_8024, "screen_interaction_wbtest.mbt:265") }
+  { let __mbt_aa_8025 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_8025, "screen_interaction_wbtest.mbt:266") }
   // a tap: up there
   r.t.run_for(screen_double_tap_ms)
   let tap_from = r.inputs().length()
   r.tap_at(0.7, 0.4)
-  let up = ({ let __mbt_sl_7744 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7744, tap_from, __mbt_sl_7744.length()) })
-  { let __mbt_aa_7745 = mbt_compat::arr_map(up, kind_of_input); let __mbt_aa_7746 = ["up"]; if !(__mbt_aa_7745 == __mbt_aa_7746) { panic("assert_eq failed at screen_interaction_wbtest.mbt:272") } }
-  { let __mbt_aa_7747 = close_to(settings::number(Some(up[0]), "x"), 0.7); mbt_compat::assert_true(__mbt_aa_7747, "screen_interaction_wbtest.mbt:273") }
-  { let __mbt_aa_7748 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_7748, "screen_interaction_wbtest.mbt:274") }
+  let up = ({ let __mbt_sl_8026 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8026, tap_from, __mbt_sl_8026.length()) })
+  { let __mbt_aa_8027 = mbt_compat::arr_map(up, kind_of_input); let __mbt_aa_8028 = ["up"]; if !(__mbt_aa_8027 == __mbt_aa_8028) { panic("assert_eq failed at screen_interaction_wbtest.mbt:272") } }
+  { let __mbt_aa_8029 = close_to(settings::number(Some(up[0]), "x"), 0.7); mbt_compat::assert_true(__mbt_aa_8029, "screen_interaction_wbtest.mbt:273") }
+  { let __mbt_aa_8030 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_8030, "screen_interaction_wbtest.mbt:274") }
   // held again, then the view only looks: let go of (its up sent as it stopped driving, nothing held after)
   r.t.run_for(ripple_ms + screen_double_tap_ms)
   left_hold(s, u)
   r.t.draw()
-  { let __mbt_aa_7749 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_7749, "screen_interaction_wbtest.mbt:279") }
+  { let __mbt_aa_8031 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_8031, "screen_interaction_wbtest.mbt:279") }
   r.state("live", control=false, others=[])
-  { let __mbt_aa_7750 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_7750, "screen_interaction_wbtest.mbt:281") }
+  { let __mbt_aa_8032 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_8032, "screen_interaction_wbtest.mbt:281") }
   screen_done(r.t)
 }
 
@@ -306,16 +306,16 @@ test "driving it directly a finger slides a little before it drags: 10 dp is sti
   r.t.press_at(ax, ay)
   r.t.move_to(ax + 10.0, ay)
   r.t.release(ax + 10.0, ay)
-  let tap = ({ let __mbt_sl_7751 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7751, from, __mbt_sl_7751.length()) })
-  { let __mbt_aa_7752 = mbt_compat::arr_map(tap, kind_of_input); let __mbt_aa_7753 = ["down", "up"]; if !(__mbt_aa_7752 == __mbt_aa_7753) { panic("assert_eq failed at screen_interaction_wbtest.mbt:295") } }
-  { let __mbt_aa_7754 = close_to(settings::number(Some(tap[0]), "x"), 0.3); mbt_compat::assert_true(__mbt_aa_7754, "screen_interaction_wbtest.mbt:296") }
+  let tap = ({ let __mbt_sl_8033 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8033, from, __mbt_sl_8033.length()) })
+  { let __mbt_aa_8034 = mbt_compat::arr_map(tap, kind_of_input); let __mbt_aa_8035 = ["down", "up"]; if !(__mbt_aa_8034 == __mbt_aa_8035) { panic("assert_eq failed at screen_interaction_wbtest.mbt:295") } }
+  { let __mbt_aa_8036 = close_to(settings::number(Some(tap[0]), "x"), 0.3); mbt_compat::assert_true(__mbt_aa_8036, "screen_interaction_wbtest.mbt:296") }
   r.t.run_for(screen_double_tap_ms)
   let drag_from = r.inputs().length()
   r.t.press_at(ax, ay)
   r.t.move_to(ax + 20.0, ay)
   r.t.release(ax + 20.0, ay)
-  let drag = ({ let __mbt_sl_7755 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7755, drag_from, __mbt_sl_7755.length()) })
-  { let __mbt_aa_7756 = mbt_compat::arr_map(drag, kind_of_input); let __mbt_aa_7757 = ["down", "move", "up"]; if !(__mbt_aa_7756 == __mbt_aa_7757) { panic("assert_eq failed at screen_interaction_wbtest.mbt:303") } }
+  let drag = ({ let __mbt_sl_8037 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8037, drag_from, __mbt_sl_8037.length()) })
+  { let __mbt_aa_8038 = mbt_compat::arr_map(drag, kind_of_input); let __mbt_aa_8039 = ["down", "move", "up"]; if !(__mbt_aa_8038 == __mbt_aa_8039) { panic("assert_eq failed at screen_interaction_wbtest.mbt:303") } }
   screen_done(r.t)
 }
 
@@ -324,13 +324,13 @@ test "where a tap driving it directly clicked is shown under the finger a moment
   let r = screen_rig(touch="direct")
   r.live(others=[])
   let u = r.ui()
-  { let __mbt_aa_7758 = u.ripple.untracked() is Option::None; mbt_compat::assert_true(__mbt_aa_7758, "screen_interaction_wbtest.mbt:312") }
+  { let __mbt_aa_8040 = u.ripple.untracked() is Option::None; mbt_compat::assert_true(__mbt_aa_8040, "screen_interaction_wbtest.mbt:312") }
   let (ax, ay) = r.at(0.25, 0.75)
   r.t.tap(ax, ay)
   match u.ripple.untracked() {
     Some((x, y, _)) => {
       let (sx, sy) = u.stage_xy()
-      { let __mbt_aa_7759 = (x + sx - ax).abs() < 0.01 && (y + sy - ay).abs() < 0.01; mbt_compat::assert_true(__mbt_aa_7759, "screen_interaction_wbtest.mbt:318") }
+      { let __mbt_aa_8041 = (x + sx - ax).abs() < 0.01 && (y + sy - ay).abs() < 0.01; mbt_compat::assert_true(__mbt_aa_8041, "screen_interaction_wbtest.mbt:318") }
     }
     Option::None => halt::saying("no ripple", loc="src/sfpages/screen_interaction_wbtest.mbt:320:13-320:38@stillfail")
   }
@@ -342,31 +342,31 @@ test "where a tap driving it directly clicked is shown under the finger a moment
   let was = u.ripple.untracked()
   let (bx, by) = r.at(0.5, 0.5)
   r.t.tap(bx, by)
-  { let __mbt_aa_7760 = u.ripple.untracked(); let __mbt_aa_7761 = was; if !(__mbt_aa_7760 == __mbt_aa_7761) { panic("assert_eq failed at screen_interaction_wbtest.mbt:330") } }
+  { let __mbt_aa_8042 = u.ripple.untracked(); let __mbt_aa_8043 = was; if !(__mbt_aa_8042 == __mbt_aa_8043) { panic("assert_eq failed at screen_interaction_wbtest.mbt:330") } }
   r.t.run_for(screen_double_tap_ms)
   screen_done(r.t)
 }
 
 ///|
 test "the trackpad's gain: steady while slow, rising smoothly, at most 2.75" {
-  { let __mbt_aa_7762 = pad_gain(0.0); let __mbt_aa_7763 = 0.42; if !(__mbt_aa_7762 == __mbt_aa_7763) { panic("assert_eq failed at screen_interaction_wbtest.mbt:337") } }
-  { let __mbt_aa_7764 = pad_gain(0.08); let __mbt_aa_7765 = 0.42; if !(__mbt_aa_7764 == __mbt_aa_7765) { panic("assert_eq failed at screen_interaction_wbtest.mbt:338") } }
-  { let __mbt_aa_7766 = close_to(pad_gain(0.9), 1.75); mbt_compat::assert_true(__mbt_aa_7766, "screen_interaction_wbtest.mbt:339") }
-  { let __mbt_aa_7767 = close_to(pad_gain(2.1), 2.75); mbt_compat::assert_true(__mbt_aa_7767, "screen_interaction_wbtest.mbt:340") }
-  { let __mbt_aa_7768 = pad_gain(10.0); let __mbt_aa_7769 = 2.75; if !(__mbt_aa_7768 == __mbt_aa_7769) { panic("assert_eq failed at screen_interaction_wbtest.mbt:341") } }
+  { let __mbt_aa_8044 = pad_gain(0.0); let __mbt_aa_8045 = 0.42; if !(__mbt_aa_8044 == __mbt_aa_8045) { panic("assert_eq failed at screen_interaction_wbtest.mbt:337") } }
+  { let __mbt_aa_8046 = pad_gain(0.08); let __mbt_aa_8047 = 0.42; if !(__mbt_aa_8046 == __mbt_aa_8047) { panic("assert_eq failed at screen_interaction_wbtest.mbt:338") } }
+  { let __mbt_aa_8048 = close_to(pad_gain(0.9), 1.75); mbt_compat::assert_true(__mbt_aa_8048, "screen_interaction_wbtest.mbt:339") }
+  { let __mbt_aa_8049 = close_to(pad_gain(2.1), 2.75); mbt_compat::assert_true(__mbt_aa_8049, "screen_interaction_wbtest.mbt:340") }
+  { let __mbt_aa_8050 = pad_gain(10.0); let __mbt_aa_8051 = 2.75; if !(__mbt_aa_8050 == __mbt_aa_8051) { panic("assert_eq failed at screen_interaction_wbtest.mbt:341") } }
   let mut was = pad_gain(0.0)
   for i in 1..=300 {
     let g = pad_gain(i.to_double() * 0.01)
-    { let __mbt_aa_7770 = g >= was; mbt_compat::assert_true(__mbt_aa_7770, "screen_interaction_wbtest.mbt:345") }
+    { let __mbt_aa_8052 = g >= was; mbt_compat::assert_true(__mbt_aa_8052, "screen_interaction_wbtest.mbt:345") }
     // (no step anywhere: each 0.01 dp/ms raises it by little)
-    { let __mbt_aa_7771 = g - was < 0.05; let __mbt_aa_7772 : String = "\{i}: \{mbt_compat::double_to_string(was)} → \{mbt_compat::double_to_string(g)}"; if !(__mbt_aa_7771) { panic("assertion failed at screen_interaction_wbtest.mbt:347: " + __mbt_aa_7772) } }
+    { let __mbt_aa_8053 = g - was < 0.05; let __mbt_aa_8054 : String = "\{i}: \{mbt_compat::double_to_string(was)} → \{mbt_compat::double_to_string(g)}"; if !(__mbt_aa_8053) { panic("assertion failed at screen_interaction_wbtest.mbt:347: " + __mbt_aa_8054) } }
     was = g
   }
   // smoothed: a sample's own pace counts by how long it took
-  { let __mbt_aa_7773 = pad_speed(Option::None, 2.0, 4.0); let __mbt_aa_7774 = 0.5; if !(__mbt_aa_7773 == __mbt_aa_7774) { panic("assert_eq failed at screen_interaction_wbtest.mbt:351") } }
+  { let __mbt_aa_8055 = pad_speed(Option::None, 2.0, 4.0); let __mbt_aa_8056 = 0.5; if !(__mbt_aa_8055 == __mbt_aa_8056) { panic("assert_eq failed at screen_interaction_wbtest.mbt:351") } }
   let one = pad_speed(Some(0.0), 4.0, 8.0)
   let two = pad_speed(pad_speed(Some(0.0), 2.0, 4.0) |> Option::Some, 2.0, 4.0)
-  { let __mbt_aa_7775 = (one - two).abs() < 1.0e-12; let __mbt_aa_7776 : String = "\{mbt_compat::double_to_string(one)} vs \{mbt_compat::double_to_string(two)}"; if !(__mbt_aa_7775) { panic("assertion failed at screen_interaction_wbtest.mbt:354: " + __mbt_aa_7776) } }
+  { let __mbt_aa_8057 = (one - two).abs() < 1.0e-12; let __mbt_aa_8058 : String = "\{mbt_compat::double_to_string(one)} vs \{mbt_compat::double_to_string(two)}"; if !(__mbt_aa_8057) { panic("assertion failed at screen_interaction_wbtest.mbt:354: " + __mbt_aa_8058) } }
 }
 
 ///|
@@ -376,26 +376,26 @@ test "左键 held, dragged with a finger on the trackpad, then pressed: let go w
   let u = r.ui()
   let left = tr("android-misc.screen.key.mouseLeft")
   r.hold_label(left)
-  { let __mbt_aa_7777 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_7777, "screen_interaction_wbtest.mbt:364") }
+  { let __mbt_aa_8059 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_8059, "screen_interaction_wbtest.mbt:364") }
   let held = pointers_of(r)
   let down = held[held.length() - 1]
-  { let __mbt_aa_7778 = kind_of_input(down); let __mbt_aa_7779 = "down"; if !(__mbt_aa_7778 == __mbt_aa_7779) { panic("assert_eq failed at screen_interaction_wbtest.mbt:367") } }
+  { let __mbt_aa_8060 = kind_of_input(down); let __mbt_aa_8061 = "down"; if !(__mbt_aa_8060 == __mbt_aa_8061) { panic("assert_eq failed at screen_interaction_wbtest.mbt:367") } }
   r.t.run_for(screen_double_tap_ms)
   let (ax, ay) = r.at(0.2, 0.5)
   let (bx, by) = r.at(0.4, 0.6)
   r.t.drag(ax, ay, bx, by)
   let (px, py) = u.pad.at()
-  { let __mbt_aa_7780 = px > settings::number(Some(down), "x") && py > settings::number(Some(down), "y"); let __mbt_aa_7781 : String = "\{mbt_compat::double_to_string(px)}, \{mbt_compat::double_to_string(py)}"; if !(__mbt_aa_7780) { panic("assertion failed at screen_interaction_wbtest.mbt:373: " + __mbt_aa_7781) } }
+  { let __mbt_aa_8062 = px > settings::number(Some(down), "x") && py > settings::number(Some(down), "y"); let __mbt_aa_8063 : String = "\{mbt_compat::double_to_string(px)}, \{mbt_compat::double_to_string(py)}"; if !(__mbt_aa_8062) { panic("assertion failed at screen_interaction_wbtest.mbt:373: " + __mbt_aa_8063) } }
   // 左键 pressed: up there, buttons none
   r.t.run_for(screen_double_tap_ms)
   let from = r.inputs().length()
   r.tap_label(left)
-  let up = ({ let __mbt_sl_7782 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7782, from, __mbt_sl_7782.length()) })
-  { let __mbt_aa_7783 = mbt_compat::arr_map(up, kind_of_input); let __mbt_aa_7784 = ["up"]; if !(__mbt_aa_7783 == __mbt_aa_7784) { panic("assert_eq failed at screen_interaction_wbtest.mbt:379") } }
-  { let __mbt_aa_7785 = settings::number(Some(up[0]), "x"); let __mbt_aa_7786 = px; if !(__mbt_aa_7785 == __mbt_aa_7786) { panic("assert_eq failed at screen_interaction_wbtest.mbt:380") } }
-  { let __mbt_aa_7787 = settings::number(Some(up[0]), "y"); let __mbt_aa_7788 = py; if !(__mbt_aa_7787 == __mbt_aa_7788) { panic("assert_eq failed at screen_interaction_wbtest.mbt:381") } }
-  { let __mbt_aa_7789 = settings::number(Some(up[0]), "buttons"); let __mbt_aa_7790 = 0.0; if !(__mbt_aa_7789 == __mbt_aa_7790) { panic("assert_eq failed at screen_interaction_wbtest.mbt:382") } }
-  { let __mbt_aa_7791 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_7791, "screen_interaction_wbtest.mbt:383") }
+  let up = ({ let __mbt_sl_8064 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8064, from, __mbt_sl_8064.length()) })
+  { let __mbt_aa_8065 = mbt_compat::arr_map(up, kind_of_input); let __mbt_aa_8066 = ["up"]; if !(__mbt_aa_8065 == __mbt_aa_8066) { panic("assert_eq failed at screen_interaction_wbtest.mbt:379") } }
+  { let __mbt_aa_8067 = settings::number(Some(up[0]), "x"); let __mbt_aa_8068 = px; if !(__mbt_aa_8067 == __mbt_aa_8068) { panic("assert_eq failed at screen_interaction_wbtest.mbt:380") } }
+  { let __mbt_aa_8069 = settings::number(Some(up[0]), "y"); let __mbt_aa_8070 = py; if !(__mbt_aa_8069 == __mbt_aa_8070) { panic("assert_eq failed at screen_interaction_wbtest.mbt:381") } }
+  { let __mbt_aa_8071 = settings::number(Some(up[0]), "buttons"); let __mbt_aa_8072 = 0.0; if !(__mbt_aa_8071 == __mbt_aa_8072) { panic("assert_eq failed at screen_interaction_wbtest.mbt:382") } }
+  { let __mbt_aa_8073 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_8073, "screen_interaction_wbtest.mbt:383") }
   r.t.run_for(screen_double_tap_ms)
   screen_done(r.t)
 }
@@ -415,17 +415,17 @@ test "左键 held, dragged with a finger driving it directly, then pressed: let 
   r.t.drag(ax, ay, bx, by)
   let moves = mbt_compat::arr_filter(pointers_of(r), fn(j) { kind_of_input(j) == "move" })
   let last = moves[moves.length() - 1]
-  { let __mbt_aa_7792 = close_to(settings::number(Some(last), "x"), 0.7) && close_to(settings::number(Some(last), "y"), 0.6); mbt_compat::assert_true(__mbt_aa_7792, "screen_interaction_wbtest.mbt:403") }
+  { let __mbt_aa_8074 = close_to(settings::number(Some(last), "x"), 0.7) && close_to(settings::number(Some(last), "y"), 0.6); mbt_compat::assert_true(__mbt_aa_8074, "screen_interaction_wbtest.mbt:403") }
   r.t.run_for(screen_double_tap_ms)
   let from = r.inputs().length()
   button_clicked(s, u, btn_primary)
   r.t.draw()
-  let up = ({ let __mbt_sl_7793 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7793, from, __mbt_sl_7793.length()) })
-  { let __mbt_aa_7794 = mbt_compat::arr_map(up, kind_of_input); let __mbt_aa_7795 = ["up"]; if !(__mbt_aa_7794 == __mbt_aa_7795) { panic("assert_eq failed at screen_interaction_wbtest.mbt:409") } }
-  { let __mbt_aa_7796 = settings::number(Some(up[0]), "x"); let __mbt_aa_7797 = settings::number(Some(last), "x"); if !(__mbt_aa_7796 == __mbt_aa_7797) { panic("assert_eq failed at screen_interaction_wbtest.mbt:410") } }
-  { let __mbt_aa_7798 = settings::number(Some(up[0]), "y"); let __mbt_aa_7799 = settings::number(Some(last), "y"); if !(__mbt_aa_7798 == __mbt_aa_7799) { panic("assert_eq failed at screen_interaction_wbtest.mbt:411") } }
-  { let __mbt_aa_7800 = settings::number(Some(up[0]), "buttons"); let __mbt_aa_7801 = 0.0; if !(__mbt_aa_7800 == __mbt_aa_7801) { panic("assert_eq failed at screen_interaction_wbtest.mbt:412") } }
-  { let __mbt_aa_7802 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_7802, "screen_interaction_wbtest.mbt:413") }
+  let up = ({ let __mbt_sl_8075 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8075, from, __mbt_sl_8075.length()) })
+  { let __mbt_aa_8076 = mbt_compat::arr_map(up, kind_of_input); let __mbt_aa_8077 = ["up"]; if !(__mbt_aa_8076 == __mbt_aa_8077) { panic("assert_eq failed at screen_interaction_wbtest.mbt:409") } }
+  { let __mbt_aa_8078 = settings::number(Some(up[0]), "x"); let __mbt_aa_8079 = settings::number(Some(last), "x"); if !(__mbt_aa_8078 == __mbt_aa_8079) { panic("assert_eq failed at screen_interaction_wbtest.mbt:410") } }
+  { let __mbt_aa_8080 = settings::number(Some(up[0]), "y"); let __mbt_aa_8081 = settings::number(Some(last), "y"); if !(__mbt_aa_8080 == __mbt_aa_8081) { panic("assert_eq failed at screen_interaction_wbtest.mbt:411") } }
+  { let __mbt_aa_8082 = settings::number(Some(up[0]), "buttons"); let __mbt_aa_8083 = 0.0; if !(__mbt_aa_8082 == __mbt_aa_8083) { panic("assert_eq failed at screen_interaction_wbtest.mbt:412") } }
+  { let __mbt_aa_8084 = u.left_locked.untracked(); mbt_compat::assert_false(__mbt_aa_8084, "screen_interaction_wbtest.mbt:413") }
   screen_done(r.t)
 }
 
@@ -437,13 +437,13 @@ test "全屏 sideways, 左键 floating held: read out pressed while held, let go
   r.t.resize(844.0, 390.0)
   r.t.draw()
   let left = tr("android-misc.screen.key.mouseLeft")
-  { let __mbt_aa_7803 = pressed_of(r, left); if !(__mbt_aa_7803 == Some(false)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:425") } }
+  { let __mbt_aa_8085 = pressed_of(r, left); if !(__mbt_aa_8085 == Some(false)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:425") } }
   r.hold_label(left)
-  { let __mbt_aa_7804 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_7804, "screen_interaction_wbtest.mbt:427") }
-  { let __mbt_aa_7805 = pressed_of(r, left); if !(__mbt_aa_7805 == Some(true)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:428") } }
+  { let __mbt_aa_8086 = u.left_locked.untracked(); mbt_compat::assert_true(__mbt_aa_8086, "screen_interaction_wbtest.mbt:427") }
+  { let __mbt_aa_8087 = pressed_of(r, left); if !(__mbt_aa_8087 == Some(true)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:428") } }
   let from = r.inputs().length()
   r.tap_label(left)
-  { let __mbt_aa_7807 = mbt_compat::arr_map(({ let __mbt_sl_7806 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_7806, from, __mbt_sl_7806.length()) }), kind_of_input); let __mbt_aa_7808 = ["up"]; if !(__mbt_aa_7807 == __mbt_aa_7808) { panic("assert_eq failed at screen_interaction_wbtest.mbt:431") } }
-  { let __mbt_aa_7809 = pressed_of(r, left); if !(__mbt_aa_7809 == Some(false)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:432") } }
+  { let __mbt_aa_8089 = mbt_compat::arr_map(({ let __mbt_sl_8088 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8088, from, __mbt_sl_8088.length()) }), kind_of_input); let __mbt_aa_8090 = ["up"]; if !(__mbt_aa_8089 == __mbt_aa_8090) { panic("assert_eq failed at screen_interaction_wbtest.mbt:431") } }
+  { let __mbt_aa_8091 = pressed_of(r, left); if !(__mbt_aa_8091 == Some(false)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:432") } }
   screen_done(r.t)
 }

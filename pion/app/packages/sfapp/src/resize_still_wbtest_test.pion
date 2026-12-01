@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -45,7 +45,7 @@ test "the window resized: nothing moves for it, in a chat or on Home" {
       let t = daily_open(mode, scr, 1.0)
       // (the page's opening over first: its slide in, the pictures of its messages brushed in as they are decoded)
       t.run_for(ui::move_most_ms + sf::reveal_ms)
-      { let __mbt_aa_24352 = ui::some_text(t.idle_said()); let __mbt_aa_24353 : String = "\{scr.name} \{mode}: still moving as it opened"; if !(__mbt_aa_24352 == "None") { panic("assert_eq failed at resize_still_wbtest.mbt:34" + ": " + __mbt_aa_24353) } }
+      { let __mbt_aa_24495 = ui::some_text(t.idle_said()); let __mbt_aa_24496 : String = "\{scr.name} \{mode}: still moving as it opened"; if !(__mbt_aa_24495 == "None") { panic("assert_eq failed at resize_still_wbtest.mbt:34" + ": " + __mbt_aa_24496) } }
       let mut was = scr.w
       for w in [1100.0, 900.0, 700.0, 500.0, 1280.0] {
         t.resize(w, scr.h)
@@ -74,5 +74,5 @@ test "the window resized: nothing moves for it, in a chat or on Home" {
       }
     }
   }
-  { let __mbt_aa_24354 = faults.join("\n"); let __mbt_aa_24355 = ""; if !(__mbt_aa_24354 == __mbt_aa_24355) { panic("assert_eq failed at resize_still_wbtest.mbt:65") } }
+  { let __mbt_aa_24497 = faults.join("\n"); let __mbt_aa_24498 = ""; if !(__mbt_aa_24497 == __mbt_aa_24498) { panic("assert_eq failed at resize_still_wbtest.mbt:65") } }
 }

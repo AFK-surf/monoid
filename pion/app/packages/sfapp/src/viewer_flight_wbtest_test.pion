@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -45,7 +45,7 @@ test "a picture of the chat opened on a phone: drawn in each frame from the tap 
     tries += 1
   }
   let at = t.locate("img:compare.png")
-  { let __mbt_aa_30251 = at.length() > 0; mbt_compat::assert_true(__mbt_aa_30251, "viewer_flight_wbtest.mbt:31") }
+  { let __mbt_aa_30394 = at.length() > 0; mbt_compat::assert_true(__mbt_aa_30394, "viewer_flight_wbtest.mbt:31") }
   let (x, y) = at[0]
   // (the picture over a point, wider than an icon: its middle)
   let big_at = fn(px : Double, py : Double) -> Option[(Double, Double)] {
@@ -56,7 +56,7 @@ test "a picture of the chat opened on a phone: drawn in each frame from the tap 
     }
     Option::None
   }
-  { let __mbt_aa_30252 = big_at(x, y) is Some(_); mbt_compat::assert_true(__mbt_aa_30252, "viewer_flight_wbtest.mbt:42") }
+  { let __mbt_aa_30395 = big_at(x, y) is Some(_); mbt_compat::assert_true(__mbt_aa_30395, "viewer_flight_wbtest.mbt:42") }
   // a finger's tap, then the display's frames one by one: in each, the picture over where it was the frame before (its
   // thumbnail, then flying out of it to the viewer's middle, View::shared), never a frame of nothing nor a jump
   t.touch(0, x, y)
@@ -75,32 +75,32 @@ test "a picture of the chat opened on a phone: drawn in each frame from the tap 
         frames += 1
       }
       _ => {
-        { let __mbt_aa_30253 = "frame \{frames}: no picture over (\{mbt_compat::double_to_string(cx)}, \{mbt_compat::double_to_string(cy)}), where it was the frame before"; mbt_compat::fail(__mbt_aa_30253, "viewer_flight_wbtest.mbt:54") }
+        { let __mbt_aa_30396 = "frame \{frames}: no picture over (\{mbt_compat::double_to_string(cx)}, \{mbt_compat::double_to_string(cy)}), where it was the frame before"; mbt_compat::fail(__mbt_aa_30396, "viewer_flight_wbtest.mbt:54") }
       }
     }
   }
-  { let __mbt_aa_30254 = sfbase::viewer.get() is Some(_); mbt_compat::assert_true(__mbt_aa_30254, "viewer_flight_wbtest.mbt:60") }
+  { let __mbt_aa_30397 = sfbase::viewer.get() is Some(_); mbt_compat::assert_true(__mbt_aa_30397, "viewer_flight_wbtest.mbt:60") }
 }
 
 ///|
 test "a film flying in: its capsule goes with the still as it leaves its thumbnail; the player's bars come as it grows" {
   let t = video_in_chat(duration=72500.0)
   // its capsule's words (how long it is) over the thumbnail
-  { let __mbt_aa_30255 = words_show(t, "1:13"); mbt_compat::assert_true(__mbt_aa_30255, "viewer_flight_wbtest.mbt:67") }
+  { let __mbt_aa_30398 = words_show(t, "1:13"); mbt_compat::assert_true(__mbt_aa_30398, "viewer_flight_wbtest.mbt:67") }
   let (bx, by) = mbt_compat::opt_unwrap(t.find("1:13"))
   tap_video(t, "演示录屏.mp4")
   // set out: the capsule still there, going with the still
-  { let __mbt_aa_30256 = mbt_compat::arr_iter(t.glyphs_shown()).any(fn(g) { g.1 <= by + 2.0 && by - 2.0 <= g.3 && g.0 < bx + 150.0 && g.2 > bx - 150.0 }); mbt_compat::assert_true(__mbt_aa_30256, "viewer_flight_wbtest.mbt:71") }
+  { let __mbt_aa_30399 = mbt_compat::arr_iter(t.glyphs_shown()).any(fn(g) { g.1 <= by + 2.0 && by - 2.0 <= g.3 && g.0 < bx + 150.0 && g.2 > bx - 150.0 }); mbt_compat::assert_true(__mbt_aa_30399, "viewer_flight_wbtest.mbt:71") }
   // the chat still seen under its ground: the player's controls not yet over it (no words over words)
-  { let __mbt_aa_30257 = words_show(t, "0:00"); mbt_compat::assert_false(__mbt_aa_30257, "viewer_flight_wbtest.mbt:75") }
+  { let __mbt_aa_30400 = words_show(t, "0:00"); mbt_compat::assert_false(__mbt_aa_30400, "viewer_flight_wbtest.mbt:75") }
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   // nearly in, its ground whole: the player's controls coming with it (their clock showing), not after it lands
   let nearly = v.tree_way_end.get() - ui::move_most_ms / 8.0
   t.run_for(nearly - t.time())
-  { let __mbt_aa_30258 = v.tree_way.get() && v.fade.value_at(t.time()) > sfbase::bars_from; mbt_compat::assert_true(__mbt_aa_30258, "viewer_flight_wbtest.mbt:80") }
-  { let __mbt_aa_30259 = words_show(t, "0:00"); mbt_compat::assert_true(__mbt_aa_30259, "viewer_flight_wbtest.mbt:81") }
+  { let __mbt_aa_30401 = v.tree_way.get() && v.fade.value_at(t.time()) > sfbase::bars_from; mbt_compat::assert_true(__mbt_aa_30401, "viewer_flight_wbtest.mbt:80") }
+  { let __mbt_aa_30402 = words_show(t, "0:00"); mbt_compat::assert_true(__mbt_aa_30402, "viewer_flight_wbtest.mbt:81") }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_30260 = words_show(t, "0:00"); mbt_compat::assert_true(__mbt_aa_30260, "viewer_flight_wbtest.mbt:83") }
+  { let __mbt_aa_30403 = words_show(t, "0:00"); mbt_compat::assert_true(__mbt_aa_30403, "viewer_flight_wbtest.mbt:83") }
 }
 
 ///|
@@ -111,18 +111,18 @@ test "a film closed back into its thumbnail: the player's bars go with it as it 
   t.set_player(1, position=4000.0)
   t.draw()
   t.back()
-  { let __mbt_aa_30261 = t.view_said("{\"still\":{\"view\":1},\"b\":\"\{hex_bytes(sffixture::fixture_file_png("演示录屏.mp4"))}\"}"); mbt_compat::assert_true(__mbt_aa_30261, "viewer_flight_wbtest.mbt:94") }
+  { let __mbt_aa_30404 = t.view_said("{\"still\":{\"view\":1},\"b\":\"\{hex_bytes(sffixture::fixture_file_png("演示录屏.mp4"))}\"}"); mbt_compat::assert_true(__mbt_aa_30404, "viewer_flight_wbtest.mbt:94") }
   t.draw()
   let v = mbt_compat::opt_unwrap(sfbase::pv_leaving.get())
-  { let __mbt_aa_30262 = v.tree_back.get() && v.tree_way.get(); mbt_compat::assert_true(__mbt_aa_30262, "viewer_flight_wbtest.mbt:97") }
+  { let __mbt_aa_30405 = v.tree_back.get() && v.tree_way.get(); mbt_compat::assert_true(__mbt_aa_30405, "viewer_flight_wbtest.mbt:97") }
   // flying back: the controls still there, going as it shrinks
   t.frame()
-  { let __mbt_aa_30263 = words_show(t, "0:04"); mbt_compat::assert_true(__mbt_aa_30263, "viewer_flight_wbtest.mbt:100") }
+  { let __mbt_aa_30406 = words_show(t, "0:04"); mbt_compat::assert_true(__mbt_aa_30406, "viewer_flight_wbtest.mbt:100") }
   // landed: gone, the thumbnail's capsule shown again
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_30264 = sfbase::pv_leaving.get() is Option::None; mbt_compat::assert_true(__mbt_aa_30264, "viewer_flight_wbtest.mbt:103") }
-  { let __mbt_aa_30265 = words_show(t, "0:04"); mbt_compat::assert_false(__mbt_aa_30265, "viewer_flight_wbtest.mbt:104") }
-  { let __mbt_aa_30266 = words_show(t, "1:13"); mbt_compat::assert_true(__mbt_aa_30266, "viewer_flight_wbtest.mbt:105") }
+  { let __mbt_aa_30407 = sfbase::pv_leaving.get() is Option::None; mbt_compat::assert_true(__mbt_aa_30407, "viewer_flight_wbtest.mbt:103") }
+  { let __mbt_aa_30408 = words_show(t, "0:04"); mbt_compat::assert_false(__mbt_aa_30408, "viewer_flight_wbtest.mbt:104") }
+  { let __mbt_aa_30409 = words_show(t, "1:13"); mbt_compat::assert_true(__mbt_aa_30409, "viewer_flight_wbtest.mbt:105") }
 }
 
 ///|
@@ -135,14 +135,14 @@ test "a film not come yet, no still of it either, closed: it flies back from whe
   t.back()
   t.draw()
   let v = mbt_compat::opt_unwrap(sfbase::pv_leaving.get())
-  { let __mbt_aa_30267 = v.tree_back.get() && v.tree_way.get(); mbt_compat::assert_true(__mbt_aa_30267, "viewer_flight_wbtest.mbt:118") }
+  { let __mbt_aa_30410 = v.tree_back.get() && v.tree_way.get(); mbt_compat::assert_true(__mbt_aa_30410, "viewer_flight_wbtest.mbt:118") }
   // from the 16:9 box across the screen it landed as (its size as its message says it)
   match t.flight_of(v.thumb_id()) {
     Some(((_, _, w, h), _)) => {
 
-      { let __mbt_aa_30269 = (w - 390.0).abs() < 1.0 && (h - 219.375).abs() < 1.0; mbt_compat::assert_true(__mbt_aa_30269, "viewer_flight_wbtest.mbt:121") }
+      { let __mbt_aa_30412 = (w - 390.0).abs() < 1.0 && (h - 219.375).abs() < 1.0; mbt_compat::assert_true(__mbt_aa_30412, "viewer_flight_wbtest.mbt:121") }
     }
-    _ => { { let __mbt_aa_30268 = "no flight back"; mbt_compat::fail(__mbt_aa_30268, "viewer_flight_wbtest.mbt:120") } }
+    _ => { { let __mbt_aa_30411 = "no flight back"; mbt_compat::fail(__mbt_aa_30411, "viewer_flight_wbtest.mbt:120") } }
   }
 }
 
@@ -154,29 +154,29 @@ test "a chat's picture whose own has not come, opened and read whole in the view
     // (each ask of a picture's own: its name; never answered)
     let asked : Array[String] = []
     let base = sffixture::fixture("chat")
-    let src : sfbase::Source = { let __mbt_su_b_30270 = base; let __mbt_su_f_30271 : (String, String, String) -> String = fn(station, key, name) {
+    let src : sfbase::Source = { let __mbt_su_b_30413 = base; let __mbt_su_f_30414 : (String, String, String) -> String = fn(station, key, name) {
       images.get(station, sfbase::file_image_id(station, key, name), "mem:test/" + name, fn(_, _) { asked.push(name) })
-    }; let __mbt_su_f_30272 : (String, mbt_compat::MbtJson, (mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(call, params, heard, done) {
+    }; let __mbt_su_f_30415 : (String, mbt_compat::MbtJson, (mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(call, params, heard, done) {
       if call == "station.file" {
         done(Ok((mbt_compat::MbtJson::object(mbt_compat::ordered_map_new()), sffixture::fixture_file_png(settings::text(Some(params), "name")))))
       } else {
         (base.read_going)(call, params, heard, done)
       }
-    }; let __mbt_su_f_30273 : sfbase::ChatImages = images; sfbase::Source::{ ..__mbt_su_b_30270, file: __mbt_su_f_30271, read_going: __mbt_su_f_30272, images: __mbt_su_f_30273 } }
+    }; let __mbt_su_f_30416 : sfbase::ChatImages = images; sfbase::Source::{ ..__mbt_su_b_30413, file: __mbt_su_f_30414, read_going: __mbt_su_f_30415, images: __mbt_su_f_30416 } }
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=if platform == 0 { 1280.0 } else { 390.0 }, h=6000.0, platform=platform, loc="src/sfapp/viewer_flight_wbtest.mbt:148:13-155:6@stillfail")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_30274 = asked.length() > 0; let __mbt_aa_30275 : String = "\{platform}: its pictures asked"; if !(__mbt_aa_30274) { panic("assertion failed at viewer_flight_wbtest.mbt:157: " + __mbt_aa_30275) } }
+    { let __mbt_aa_30417 = asked.length() > 0; let __mbt_aa_30418 : String = "\{platform}: its pictures asked"; if !(__mbt_aa_30417) { panic("assertion failed at viewer_flight_wbtest.mbt:157: " + __mbt_aa_30418) } }
     let name = asked[0]
     let whole = fn() { mbt_compat::arr_filter(t.drawlist_images(), fn(i) { mbt_compat::str_has_prefix(i.1, "mem:preview/") }).length() }
     // opened: read whole by the viewer (the fixture's at once)
     t.click(.Button, label=sf::t("web-main.file.view", args=[("name", name)]))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_30276 = whole() > 0; let __mbt_aa_30277 : String = "\{platform}: the viewer shows \{name} whole"; if !(__mbt_aa_30276) { panic("assertion failed at viewer_flight_wbtest.mbt:163: " + __mbt_aa_30277) } }
+    { let __mbt_aa_30419 = whole() > 0; let __mbt_aa_30420 : String = "\{platform}: the viewer shows \{name} whole"; if !(__mbt_aa_30419) { panic("assertion failed at viewer_flight_wbtest.mbt:163: " + __mbt_aa_30420) } }
     t.back()
     t.run_for(ui::move_most_ms + sf::dur_ms)
     // back in the chat: its message shows it, its own still not here
-    { let __mbt_aa_30278 = t.all(.Button, label=sf::t("web-main.file.view", args=[("name", name)])).length() > 0; let __mbt_aa_30279 : String = "\{platform}: back in the chat"; if !(__mbt_aa_30278) { panic("assertion failed at viewer_flight_wbtest.mbt:167: " + __mbt_aa_30279) } }
-    { let __mbt_aa_30280 = whole() > 0; let __mbt_aa_30281 : String = "\{platform}: \{name} shown in its message: \{""}"; if !(__mbt_aa_30280) { panic("assertion failed at viewer_flight_wbtest.mbt:171: " + __mbt_aa_30281) } }
+    { let __mbt_aa_30421 = t.all(.Button, label=sf::t("web-main.file.view", args=[("name", name)])).length() > 0; let __mbt_aa_30422 : String = "\{platform}: back in the chat"; if !(__mbt_aa_30421) { panic("assertion failed at viewer_flight_wbtest.mbt:167: " + __mbt_aa_30422) } }
+    { let __mbt_aa_30423 = whole() > 0; let __mbt_aa_30424 : String = "\{platform}: \{name} shown in its message: \{""}"; if !(__mbt_aa_30423) { panic("assertion failed at viewer_flight_wbtest.mbt:171: " + __mbt_aa_30424) } }
   }
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "sf"
@@ -25,7 +25,7 @@ fn hover_tabular_run(t : ui::Tester, prefix : String) -> ui::TextRun {
       return r
     }
   }
-  { let __mbt_aa_2660 = "no text run starting with \{prefix} in \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.text_runs(), fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_2660, "chat_row_hover_tabular_wbtest.mbt:12") }
+  { let __mbt_aa_2867 = "no text run starting with \{prefix} in \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.text_runs(), fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_2867, "chat_row_hover_tabular_wbtest.mbt:12") }
 }
 
 ///|
@@ -55,23 +55,23 @@ test "chat_row_node disables tabular on title and last preview across hover whil
   t.draw()
 
   // Theme has tabular: true, but title and last nodes opt out via words_tabular = Some(false).
-  { let __mbt_aa_2661 = sf::ui_theme_now().tabular; mbt_compat::assert_true(__mbt_aa_2661, "chat_row_hover_tabular_wbtest.mbt:42") }
+  { let __mbt_aa_2868 = sf::ui_theme_now().tabular; mbt_compat::assert_true(__mbt_aa_2868, "chat_row_hover_tabular_wbtest.mbt:42") }
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let drawn_rest = tree.drawn()
   let title_node = mbt_compat::arr_iter(drawn_rest).find_first(fn(d) { d.words == item.title })
   let last_node = mbt_compat::arr_iter(drawn_rest).find_first(fn(d) { d.words == "fix-win-hover PR #123" })
-  { let __mbt_aa_2662 = mbt_compat::opt_map(title_node, fn(d) { d.words_tabular }); if !(__mbt_aa_2662 == Some(Some(false))) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:47") } }
-  { let __mbt_aa_2663 = mbt_compat::opt_map(last_node, fn(d) { d.words_tabular }); if !(__mbt_aa_2663 == Some(Some(false))) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:48") } }
+  { let __mbt_aa_2869 = mbt_compat::opt_map(title_node, fn(d) { d.words_tabular }); if !(__mbt_aa_2869 == Some(Some(false))) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:47") } }
+  { let __mbt_aa_2870 = mbt_compat::opt_map(last_node, fn(d) { d.words_tabular }); if !(__mbt_aa_2870 == Some(Some(false))) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:48") } }
 
   // Non-tabular widths at rest: FakeHost gives 0.5 * size per ASCII char when tabular is off,
   // and adds +0.5 * size per digit when tabular is on.
   // Desktop Ui size = 13pt, Meta size = 12pt.
   let title_rest = hover_tabular_run(t, "claude-opus-4-5")
   let last_rest = hover_tabular_run(t, "fix-win-hover")
-  { let __mbt_aa_2664 = last_rest.text; let __mbt_aa_2665 = "fix-win-hover PR #123"; if !(__mbt_aa_2664 == __mbt_aa_2665) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:55") } }
-  { let __mbt_aa_2666 = (title_rest.x1 - title_rest.x0 - mbt_compat::utf16_len(title_rest.text).to_double() * 0.5 * 13.0).abs() < 0.5; let __mbt_aa_2667 : String = "title at rest should be non-tabular: \{title_rest.text} width=\{mbt_compat::double_to_string(title_rest.x1 - title_rest.x0)}"; if !(__mbt_aa_2666) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:56: " + __mbt_aa_2667) } }
-  { let __mbt_aa_2668 = (last_rest.x1 - last_rest.x0 - mbt_compat::utf16_len(last_rest.text).to_double() * 0.5 * 12.0).abs() < 0.5; let __mbt_aa_2669 : String = "last at rest should be non-tabular: \{last_rest.text} width=\{mbt_compat::double_to_string(last_rest.x1 - last_rest.x0)}"; if !(__mbt_aa_2668) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:60: " + __mbt_aa_2669) } }
-  { let __mbt_aa_2670 = t.find(item.ago) is Option::None; mbt_compat::assert_true(__mbt_aa_2670, "chat_row_hover_tabular_wbtest.mbt:64") }
+  { let __mbt_aa_2871 = last_rest.text; let __mbt_aa_2872 = "fix-win-hover PR #123"; if !(__mbt_aa_2871 == __mbt_aa_2872) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:55") } }
+  { let __mbt_aa_2873 = (title_rest.x1 - title_rest.x0 - mbt_compat::utf16_len(title_rest.text).to_double() * 0.5 * 13.0).abs() < 0.5; let __mbt_aa_2874 : String = "title at rest should be non-tabular: \{title_rest.text} width=\{mbt_compat::double_to_string(title_rest.x1 - title_rest.x0)}"; if !(__mbt_aa_2873) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:56: " + __mbt_aa_2874) } }
+  { let __mbt_aa_2875 = (last_rest.x1 - last_rest.x0 - mbt_compat::utf16_len(last_rest.text).to_double() * 0.5 * 12.0).abs() < 0.5; let __mbt_aa_2876 : String = "last at rest should be non-tabular: \{last_rest.text} width=\{mbt_compat::double_to_string(last_rest.x1 - last_rest.x0)}"; if !(__mbt_aa_2875) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:60: " + __mbt_aa_2876) } }
+  { let __mbt_aa_2877 = t.find(item.ago) is Option::None; mbt_compat::assert_true(__mbt_aa_2877, "chat_row_hover_tabular_wbtest.mbt:64") }
 
   // Hover the row to reveal row_time and archive button.
   let (x, y, w, h) = t.get(view::Role::Link, label=item.title).rect
@@ -79,26 +79,26 @@ test "chat_row_node disables tabular on title and last preview across hover whil
   t.run_for(sf::dur_ms)
 
   // row_time is visible and still uses tabular figures (digit '5' gets +0.5 * 12 = +6pt).
-  { let __mbt_aa_2671 = t.find(item.ago) is Some(_); let __mbt_aa_2672 : String = "row_time should appear on hover"; if !(__mbt_aa_2671) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:72: " + __mbt_aa_2672) } }
+  { let __mbt_aa_2878 = t.find(item.ago) is Some(_); let __mbt_aa_2879 : String = "row_time should appear on hover"; if !(__mbt_aa_2878) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:72: " + __mbt_aa_2879) } }
   let drawn_hover = tree.drawn()
   let time_node = mbt_compat::arr_iter(drawn_hover).find_first(fn(d) { d.words == item.ago })
-  { let __mbt_aa_2673 = mbt_compat::opt_map(time_node, fn(d) { d.words_tabular }); if !(__mbt_aa_2673 == Some(None)) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:75") } }
+  { let __mbt_aa_2880 = mbt_compat::opt_map(time_node, fn(d) { d.words_tabular }); if !(__mbt_aa_2880 == Some(None)) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:75") } }
   let time_size = mbt_compat::opt_unwrap(time_node).words_look.size
   let time_run = hover_tabular_run(t, item.ago)
   let expected_time_w = mbt_compat::utf16_len(item.ago).to_double() * 0.5 * time_size + 0.5 * time_size
-  { let __mbt_aa_2674 = (time_run.x1 - time_run.x0 - expected_time_w).abs() < 0.5; let __mbt_aa_2675 : String = "row_time should remain tabular: width=\{mbt_compat::double_to_string(time_run.x1 - time_run.x0)}, expected=\{mbt_compat::double_to_string(expected_time_w)}"; if !(__mbt_aa_2674) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:79: " + __mbt_aa_2675) } }
+  { let __mbt_aa_2881 = (time_run.x1 - time_run.x0 - expected_time_w).abs() < 0.5; let __mbt_aa_2882 : String = "row_time should remain tabular: width=\{mbt_compat::double_to_string(time_run.x1 - time_run.x0)}, expected=\{mbt_compat::double_to_string(expected_time_w)}"; if !(__mbt_aa_2881) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:79: " + __mbt_aa_2882) } }
 
   // Under hover, title and last remain non-tabular, and row_time squeezes last narrower than its full text
   // so single-line ellipsizing drops the trailing digits "123".
   let title_hover = hover_tabular_run(t, "claude-opus-")
-  { let __mbt_aa_2676 = (title_hover.x1 - title_hover.x0 - mbt_compat::utf16_len(title_hover.text).to_double() * 0.5 * 13.0).abs() < 0.5; let __mbt_aa_2677 : String = "title on hover should stay non-tabular: \{title_hover.text} width=\{mbt_compat::double_to_string(title_hover.x1 - title_hover.x0)}"; if !(__mbt_aa_2676) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:87: " + __mbt_aa_2677) } }
+  { let __mbt_aa_2883 = (title_hover.x1 - title_hover.x0 - mbt_compat::utf16_len(title_hover.text).to_double() * 0.5 * 13.0).abs() < 0.5; let __mbt_aa_2884 : String = "title on hover should stay non-tabular: \{title_hover.text} width=\{mbt_compat::double_to_string(title_hover.x1 - title_hover.x0)}"; if !(__mbt_aa_2883) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:87: " + __mbt_aa_2884) } }
   let last_hover_node = mbt_compat::arr_iter(drawn_hover).find_first(fn(d) { d.words == "fix-win-hover PR #123" })
-  { let __mbt_aa_2678 = mbt_compat::opt_map(last_hover_node, fn(d) { d.words_tabular }); if !(__mbt_aa_2678 == Some(Some(false))) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:92") } }
+  { let __mbt_aa_2885 = mbt_compat::opt_map(last_hover_node, fn(d) { d.words_tabular }); if !(__mbt_aa_2885 == Some(Some(false))) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:92") } }
   let last_rest_w = mbt_compat::opt_unwrap(last_node).w
   let last_hover_w = mbt_compat::opt_unwrap(last_hover_node).w
   // "fix-win-hover PR #" is 18 chars * 6pt = 108pt; squeezed below 108pt drops all trailing digits "123".
-  { let __mbt_aa_2679 = last_rest_w >= 126.0 && last_hover_w < 108.0; let __mbt_aa_2680 : String = "expected row_time to squeeze last below 108pt: rest=\{mbt_compat::double_to_string(last_rest_w)}, hover=\{mbt_compat::double_to_string(last_hover_w)}"; if !(__mbt_aa_2679) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:96: " + __mbt_aa_2680) } }
+  { let __mbt_aa_2886 = last_rest_w >= 126.0 && last_hover_w < 108.0; let __mbt_aa_2887 : String = "expected row_time to squeeze last below 108pt: rest=\{mbt_compat::double_to_string(last_rest_w)}, hover=\{mbt_compat::double_to_string(last_hover_w)}"; if !(__mbt_aa_2886) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:96: " + __mbt_aa_2887) } }
   let last_hover = hover_tabular_run(t, "fix-win-hover")
-  { let __mbt_aa_2681 = (last_hover.x1 - last_hover.x0 - mbt_compat::utf16_len(last_hover.text).to_double() * 0.5 * 12.0).abs() < 0.5; let __mbt_aa_2682 : String = "last on hover should stay non-tabular: \{last_hover.text} width=\{mbt_compat::double_to_string(last_hover.x1 - last_hover.x0)}"; if !(__mbt_aa_2681) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:101: " + __mbt_aa_2682) } }
-  { let __mbt_aa_2683 = t.audit(); if !(__mbt_aa_2683 == []) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:105") } }
+  { let __mbt_aa_2888 = (last_hover.x1 - last_hover.x0 - mbt_compat::utf16_len(last_hover.text).to_double() * 0.5 * 12.0).abs() < 0.5; let __mbt_aa_2889 : String = "last on hover should stay non-tabular: \{last_hover.text} width=\{mbt_compat::double_to_string(last_hover.x1 - last_hover.x0)}"; if !(__mbt_aa_2888) { panic("assertion failed at chat_row_hover_tabular_wbtest.mbt:101: " + __mbt_aa_2889) } }
+  { let __mbt_aa_2890 = t.audit(); if !(__mbt_aa_2890 == []) { panic("assert_eq failed at chat_row_hover_tabular_wbtest.mbt:105") } }
 }

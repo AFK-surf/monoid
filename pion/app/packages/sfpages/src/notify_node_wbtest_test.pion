@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -26,19 +26,19 @@ import "view"
 fn notify_over(base : sfbase::Source, notify : signals::Signal[Option[mbt_compat::MbtJson]], marks : signals::Signal[Option[mbt_compat::MbtJson]], calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)], held? : Array[String]) -> sfbase::Source {
   let held = match held { Some(__mbt_v) => __mbt_v, None => ["notify.set", "prefs.set"] }
 
-  { let __mbt_su_b_5533 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_5765 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
       "notify" => sfbase::Topic::{ value: notify.get(), error: Option::None, version: 1 }
       "workspaceMarks" if marks.get() is Some(_) => sfbase::Topic::{ value: marks.get(), error: Option::None, version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_5533.topic_key, topic_keyed: __mbt_su_b_5533.topic_keyed, topic_scope: __mbt_su_b_5533.topic_scope, topic_alive: __mbt_su_b_5533.topic_alive, topic_lease_own: __mbt_su_b_5533.topic_lease_own, waits: __mbt_su_b_5533.waits, generation: __mbt_su_b_5533.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_5765.topic_key, topic_keyed: __mbt_su_b_5765.topic_keyed, topic_scope: __mbt_su_b_5765.topic_scope, topic_alive: __mbt_su_b_5765.topic_alive, topic_lease_own: __mbt_su_b_5765.topic_lease_own, waits: __mbt_su_b_5765.waits, generation: __mbt_su_b_5765.generation, call: fn(name, params, done) {
     if held.contains(name) {
       calls.push((name, params, done))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_5533.call_bytes, read_bytes: __mbt_su_b_5533.read_bytes, read_going: __mbt_su_b_5533.read_going, stream: __mbt_su_b_5533.stream, cancel: __mbt_su_b_5533.cancel, sign_in: __mbt_su_b_5533.sign_in, signing_in: __mbt_su_b_5533.signing_in, sign_in_step: __mbt_su_b_5533.sign_in_step, picture: __mbt_su_b_5533.picture, picture_waits: __mbt_su_b_5533.picture_waits, fatal: __mbt_su_b_5533.fatal, file: __mbt_su_b_5533.file, poster: __mbt_su_b_5533.poster, draft_picture: __mbt_su_b_5533.draft_picture, images: __mbt_su_b_5533.images, now: __mbt_su_b_5533.now, leave: __mbt_su_b_5533.leave, release: __mbt_su_b_5533.release, refresh: __mbt_su_b_5533.refresh, read_only: __mbt_su_b_5533.read_only, reads_ahead: __mbt_su_b_5533.reads_ahead, asks_devices: __mbt_su_b_5533.asks_devices, asks_outline: __mbt_su_b_5533.asks_outline, switches_ahead: __mbt_su_b_5533.switches_ahead, asks_station_updates: __mbt_su_b_5533.asks_station_updates, asks_station_move: __mbt_su_b_5533.asks_station_move, asks_station_workspaces: __mbt_su_b_5533.asks_station_workspaces, asks_terminals: __mbt_su_b_5533.asks_terminals, asks_agent_rates: __mbt_su_b_5533.asks_agent_rates, swr_views: __mbt_su_b_5533.swr_views, gates_opens: __mbt_su_b_5533.gates_opens } }
+  }, call_bytes: __mbt_su_b_5765.call_bytes, read_bytes: __mbt_su_b_5765.read_bytes, read_going: __mbt_su_b_5765.read_going, stream: __mbt_su_b_5765.stream, cancel: __mbt_su_b_5765.cancel, sign_in: __mbt_su_b_5765.sign_in, signing_in: __mbt_su_b_5765.signing_in, sign_in_step: __mbt_su_b_5765.sign_in_step, picture: __mbt_su_b_5765.picture, picture_waits: __mbt_su_b_5765.picture_waits, fatal: __mbt_su_b_5765.fatal, file: __mbt_su_b_5765.file, poster: __mbt_su_b_5765.poster, draft_picture: __mbt_su_b_5765.draft_picture, images: __mbt_su_b_5765.images, now: __mbt_su_b_5765.now, leave: __mbt_su_b_5765.leave, release: __mbt_su_b_5765.release, refresh: __mbt_su_b_5765.refresh, read_only: __mbt_su_b_5765.read_only, reads_ahead: __mbt_su_b_5765.reads_ahead, asks_devices: __mbt_su_b_5765.asks_devices, asks_outline: __mbt_su_b_5765.asks_outline, switches_ahead: __mbt_su_b_5765.switches_ahead, asks_station_updates: __mbt_su_b_5765.asks_station_updates, asks_station_move: __mbt_su_b_5765.asks_station_move, asks_station_workspaces: __mbt_su_b_5765.asks_station_workspaces, asks_terminals: __mbt_su_b_5765.asks_terminals, asks_agent_rates: __mbt_su_b_5765.asks_agent_rates, swr_views: __mbt_su_b_5765.swr_views, gates_opens: __mbt_su_b_5765.gates_opens } }
 }
 
 ///|
@@ -70,8 +70,8 @@ fn notify_kind_set(notify : signals::Signal[Option[mbt_compat::MbtJson]], kind :
 /// The switch named `label` read out: on, off, or none.
 fn switch_said(t : ui::Tester, label : String) -> Option[view::Check] {
   match t.all(.Switch, label=label) {
-    __mbt_ap_5534 if __mbt_ap_5534.length() >= 1 && (match __mbt_ap_5534[0] { s => true, _ => false }) => match __mbt_ap_5534[0] { s => s.check, _ => panic("unreachable") }
-    __mbt_ap_5535 if __mbt_ap_5535.length() == 0 => Option::None
+    __mbt_ap_5766 if __mbt_ap_5766.length() >= 1 && (match __mbt_ap_5766[0] { s => true, _ => false }) => match __mbt_ap_5766[0] { s => s.check, _ => panic("unreachable") }
+    __mbt_ap_5767 if __mbt_ap_5767.length() == 0 => Option::None
     _ => panic("unreachable")
   }
 }
@@ -92,32 +92,32 @@ test "通知 made once: a kind's banner turned shows at once, kept till the core
     t.click(.Button, label=sf::t("web-pages.notifications.kinds.wait"))
     // (its ways make their way in under it: pressed once there)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_5536 = switch_said(t, banner); let __mbt_aa_5537 : String = at; if !(__mbt_aa_5536 == Some(view::Check::On)) { panic("assert_eq failed at notify_node_wbtest.mbt:84" + ": " + __mbt_aa_5537) } }
+    { let __mbt_aa_5768 = switch_said(t, banner); let __mbt_aa_5769 : String = at; if !(__mbt_aa_5768 == Some(view::Check::On)) { panic("assert_eq failed at notify_node_wbtest.mbt:84" + ": " + __mbt_aa_5769) } }
     t.click(.Switch, label=banner)
     t.draw()
     // shown at once, asked of the core once
-    { let __mbt_aa_5538 = switch_said(t, banner); let __mbt_aa_5539 : String = at; if !(__mbt_aa_5538 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:88" + ": " + __mbt_aa_5539) } }
-    { let __mbt_aa_5540 = calls.length(); let __mbt_aa_5541 = 1; let __mbt_aa_5542 : String = at; if !(__mbt_aa_5540 == __mbt_aa_5541) { panic("assert_eq failed at notify_node_wbtest.mbt:89" + ": " + __mbt_aa_5542) } }
-    { let __mbt_aa_5543 = settings::field(settings::field(Some(calls[0].1), "kinds"), "wait"); let __mbt_aa_5544 = Some(mbt_compat::MbtJson::boolean(false)); let __mbt_aa_5545 : String = at; if !(__mbt_aa_5543 == __mbt_aa_5544) { panic("assert_eq failed at notify_node_wbtest.mbt:90" + ": " + __mbt_aa_5545) } }
+    { let __mbt_aa_5770 = switch_said(t, banner); let __mbt_aa_5771 : String = at; if !(__mbt_aa_5770 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:88" + ": " + __mbt_aa_5771) } }
+    { let __mbt_aa_5772 = calls.length(); let __mbt_aa_5773 = 1; let __mbt_aa_5774 : String = at; if !(__mbt_aa_5772 == __mbt_aa_5773) { panic("assert_eq failed at notify_node_wbtest.mbt:89" + ": " + __mbt_aa_5774) } }
+    { let __mbt_aa_5775 = settings::field(settings::field(Some(calls[0].1), "kinds"), "wait"); let __mbt_aa_5776 = Some(mbt_compat::MbtJson::boolean(false)); let __mbt_aa_5777 : String = at; if !(__mbt_aa_5775 == __mbt_aa_5776) { panic("assert_eq failed at notify_node_wbtest.mbt:90" + ": " + __mbt_aa_5777) } }
     // answered, the core not yet saying it: still as chosen
     (calls[0].2)(Ok(mbt_compat::MbtJson::object(mbt_compat::ordered_map_new())))
     t.draw()
-    { let __mbt_aa_5546 = switch_said(t, banner); let __mbt_aa_5547 : String = at; if !(__mbt_aa_5546 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:94" + ": " + __mbt_aa_5547) } }
+    { let __mbt_aa_5778 = switch_said(t, banner); let __mbt_aa_5779 : String = at; if !(__mbt_aa_5778 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:94" + ": " + __mbt_aa_5779) } }
     // the core says the same: its word from then on (another device turning it back on, shown)
     notify_kind_set(notify, "wait", mbt_compat::MbtJson::boolean(false))
     t.draw()
-    { let __mbt_aa_5548 = kinds_chosen.get("wait"); let __mbt_aa_5549 : String = at; if !(__mbt_aa_5548 == Option::None) { panic("assert_eq failed at notify_node_wbtest.mbt:98" + ": " + __mbt_aa_5549) } }
+    { let __mbt_aa_5780 = kinds_chosen.get("wait"); let __mbt_aa_5781 : String = at; if !(__mbt_aa_5780 == Option::None) { panic("assert_eq failed at notify_node_wbtest.mbt:98" + ": " + __mbt_aa_5781) } }
     notify_kind_set(notify, "wait", mbt_compat::MbtJson::boolean(true))
     t.draw()
-    { let __mbt_aa_5550 = switch_said(t, banner); let __mbt_aa_5551 : String = at; if !(__mbt_aa_5550 == Some(view::Check::On)) { panic("assert_eq failed at notify_node_wbtest.mbt:101" + ": " + __mbt_aa_5551) } }
+    { let __mbt_aa_5782 = switch_said(t, banner); let __mbt_aa_5783 : String = at; if !(__mbt_aa_5782 == Some(view::Check::On)) { panic("assert_eq failed at notify_node_wbtest.mbt:101" + ": " + __mbt_aa_5783) } }
     // failing: as the core has it again, and said
     t.click(.Switch, label=banner)
     t.draw()
-    { let __mbt_aa_5552 = switch_said(t, banner); let __mbt_aa_5553 : String = at; if !(__mbt_aa_5552 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:105" + ": " + __mbt_aa_5553) } }
+    { let __mbt_aa_5784 = switch_said(t, banner); let __mbt_aa_5785 : String = at; if !(__mbt_aa_5784 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:105" + ": " + __mbt_aa_5785) } }
     (calls[1].2)(Err(mbt_compat::MbtJson::object(({ let __mbt_pairs_106_35 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::string("boom"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_106_35) }))))
     t.draw()
-    { let __mbt_aa_5554 = switch_said(t, banner); let __mbt_aa_5555 : String = at; if !(__mbt_aa_5554 == Some(view::Check::On)) { panic("assert_eq failed at notify_node_wbtest.mbt:108" + ": " + __mbt_aa_5555) } }
-    { let __mbt_aa_5556 = sfbase::app.toast.get().words.contains("boom"); let __mbt_aa_5557 : String = "\{at}: \{sfbase::app.toast.get().words}"; if !(__mbt_aa_5556) { panic("assertion failed at notify_node_wbtest.mbt:109: " + __mbt_aa_5557) } }
+    { let __mbt_aa_5786 = switch_said(t, banner); let __mbt_aa_5787 : String = at; if !(__mbt_aa_5786 == Some(view::Check::On)) { panic("assert_eq failed at notify_node_wbtest.mbt:108" + ": " + __mbt_aa_5787) } }
+    { let __mbt_aa_5788 = sfbase::app.toast.get().words.contains("boom"); let __mbt_aa_5789 : String = "\{at}: \{sfbase::app.toast.get().words}"; if !(__mbt_aa_5788) { panic("assertion failed at notify_node_wbtest.mbt:109: " + __mbt_aa_5789) } }
   }
 }
 
@@ -141,13 +141,13 @@ test "通知 made once: the badge's tile turned shows at once and its kinds' swi
     let tile_on = fn() { t.get(.Button, label=badge).pressed }
     let first = tile_on()
     let counted = t.get(.Switch, label=in_badge)
-    { let __mbt_aa_5558 = counted.disabled; let __mbt_aa_5559 = first != Some(true); let __mbt_aa_5560 : String = at; if !(__mbt_aa_5558 == __mbt_aa_5559) { panic("assert_eq failed at notify_node_wbtest.mbt:133" + ": " + __mbt_aa_5560) } }
+    { let __mbt_aa_5790 = counted.disabled; let __mbt_aa_5791 = first != Some(true); let __mbt_aa_5792 : String = at; if !(__mbt_aa_5790 == __mbt_aa_5791) { panic("assert_eq failed at notify_node_wbtest.mbt:133" + ": " + __mbt_aa_5792) } }
     t.click(.Button, label=badge)
     t.draw()
-    { let __mbt_aa_5561 = tile_on(); let __mbt_aa_5562 = Some(first != Some(true)); let __mbt_aa_5563 : String = at; if !(__mbt_aa_5561 == __mbt_aa_5562) { panic("assert_eq failed at notify_node_wbtest.mbt:136" + ": " + __mbt_aa_5563) } }
-    { let __mbt_aa_5564 = t.get(.Switch, label=in_badge).disabled; let __mbt_aa_5565 = first == Some(true); let __mbt_aa_5566 : String = at; if !(__mbt_aa_5564 == __mbt_aa_5565) { panic("assert_eq failed at notify_node_wbtest.mbt:137" + ": " + __mbt_aa_5566) } }
-    { let __mbt_aa_5567 = calls.length(); let __mbt_aa_5568 = 1; let __mbt_aa_5569 : String = at; if !(__mbt_aa_5567 == __mbt_aa_5568) { panic("assert_eq failed at notify_node_wbtest.mbt:138" + ": " + __mbt_aa_5569) } }
-    { let __mbt_aa_5570 = calls[0].0; let __mbt_aa_5571 = "prefs.set"; let __mbt_aa_5572 : String = at; if !(__mbt_aa_5570 == __mbt_aa_5571) { panic("assert_eq failed at notify_node_wbtest.mbt:139" + ": " + __mbt_aa_5572) } }
+    { let __mbt_aa_5793 = tile_on(); let __mbt_aa_5794 = Some(first != Some(true)); let __mbt_aa_5795 : String = at; if !(__mbt_aa_5793 == __mbt_aa_5794) { panic("assert_eq failed at notify_node_wbtest.mbt:136" + ": " + __mbt_aa_5795) } }
+    { let __mbt_aa_5796 = t.get(.Switch, label=in_badge).disabled; let __mbt_aa_5797 = first == Some(true); let __mbt_aa_5798 : String = at; if !(__mbt_aa_5796 == __mbt_aa_5797) { panic("assert_eq failed at notify_node_wbtest.mbt:137" + ": " + __mbt_aa_5798) } }
+    { let __mbt_aa_5799 = calls.length(); let __mbt_aa_5800 = 1; let __mbt_aa_5801 : String = at; if !(__mbt_aa_5799 == __mbt_aa_5800) { panic("assert_eq failed at notify_node_wbtest.mbt:138" + ": " + __mbt_aa_5801) } }
+    { let __mbt_aa_5802 = calls[0].0; let __mbt_aa_5803 = "prefs.set"; let __mbt_aa_5804 : String = at; if !(__mbt_aa_5802 == __mbt_aa_5803) { panic("assert_eq failed at notify_node_wbtest.mbt:139" + ": " + __mbt_aa_5804) } }
     // the core's marks say the same: its word from then on
     let kinds = match settings::field(marks.get(), "badgeKinds") {
       Some(mbt_compat::MbtJson::Object(m)) => m.copy()
@@ -156,8 +156,8 @@ test "通知 made once: the badge's tile turned shows at once and its kinds' swi
     kinds.set("on", mbt_compat::MbtJson::boolean(first != Some(true)))
     marks.set(notify_with(marks.get(), [("badgeKinds", mbt_compat::MbtJson::object(kinds))]))
     t.draw()
-    { let __mbt_aa_5573 = badge_chosen.get("on"); let __mbt_aa_5574 : String = at; if !(__mbt_aa_5573 == Option::None) { panic("assert_eq failed at notify_node_wbtest.mbt:148" + ": " + __mbt_aa_5574) } }
-    { let __mbt_aa_5575 = tile_on(); let __mbt_aa_5576 = Some(first != Some(true)); let __mbt_aa_5577 : String = at; if !(__mbt_aa_5575 == __mbt_aa_5576) { panic("assert_eq failed at notify_node_wbtest.mbt:149" + ": " + __mbt_aa_5577) } }
+    { let __mbt_aa_5805 = badge_chosen.get("on"); let __mbt_aa_5806 : String = at; if !(__mbt_aa_5805 == Option::None) { panic("assert_eq failed at notify_node_wbtest.mbt:148" + ": " + __mbt_aa_5806) } }
+    { let __mbt_aa_5807 = tile_on(); let __mbt_aa_5808 = Some(first != Some(true)); let __mbt_aa_5809 : String = at; if !(__mbt_aa_5807 == __mbt_aa_5808) { panic("assert_eq failed at notify_node_wbtest.mbt:149" + ": " + __mbt_aa_5809) } }
   }
 }
 
@@ -174,25 +174,25 @@ test "通知 made once: the banner's tile turned while that is on its way: a spi
       notify_over(base, notify, marks, calls)
     })
     let banner = sf::t("web-pages.notifications.ways.banner")
-    { let __mbt_aa_5578 = t.get(.Button, label=banner).pressed; let __mbt_aa_5579 : String = at; if !(__mbt_aa_5578 == Some(true)) { panic("assert_eq failed at notify_node_wbtest.mbt:166" + ": " + __mbt_aa_5579) } }
+    { let __mbt_aa_5810 = t.get(.Button, label=banner).pressed; let __mbt_aa_5811 : String = at; if !(__mbt_aa_5810 == Some(true)) { panic("assert_eq failed at notify_node_wbtest.mbt:166" + ": " + __mbt_aa_5811) } }
     t.click(.Button, label=banner)
     t.draw()
-    { let __mbt_aa_5580 = calls.length(); let __mbt_aa_5581 = 1; let __mbt_aa_5582 : String = at; if !(__mbt_aa_5580 == __mbt_aa_5581) { panic("assert_eq failed at notify_node_wbtest.mbt:169" + ": " + __mbt_aa_5582) } }
-    { let __mbt_aa_5583 = settings::field(Some(calls[0].1), "on"); let __mbt_aa_5584 = Some(mbt_compat::MbtJson::boolean(false)); let __mbt_aa_5585 : String = at; if !(__mbt_aa_5583 == __mbt_aa_5584) { panic("assert_eq failed at notify_node_wbtest.mbt:170" + ": " + __mbt_aa_5585) } }
+    { let __mbt_aa_5812 = calls.length(); let __mbt_aa_5813 = 1; let __mbt_aa_5814 : String = at; if !(__mbt_aa_5812 == __mbt_aa_5813) { panic("assert_eq failed at notify_node_wbtest.mbt:169" + ": " + __mbt_aa_5814) } }
+    { let __mbt_aa_5815 = settings::field(Some(calls[0].1), "on"); let __mbt_aa_5816 = Some(mbt_compat::MbtJson::boolean(false)); let __mbt_aa_5817 : String = at; if !(__mbt_aa_5815 == __mbt_aa_5816) { panic("assert_eq failed at notify_node_wbtest.mbt:170" + ": " + __mbt_aa_5817) } }
     // (its state's words gone for the spinner)
     let tile = t.get(.Button, label=banner).rect
     let in_tile = fn(s : String) {
       mbt_compat::arr_iter(t.words()).any(fn(x) { x.0 == s && x.1 >= tile.0 && x.1 < tile.0 + tile.2 && x.2 >= tile.1 && x.2 < tile.1 + tile.3 })
     }
-    { let __mbt_aa_5586 = !in_tile(sf::t("web-pages.notifications.on")) && !in_tile(sf::t("web-pages.notifications.off")); let __mbt_aa_5587 : String = at; if !(__mbt_aa_5586) { panic("assertion failed at notify_node_wbtest.mbt:176: " + __mbt_aa_5587) } }
+    { let __mbt_aa_5818 = !in_tile(sf::t("web-pages.notifications.on")) && !in_tile(sf::t("web-pages.notifications.off")); let __mbt_aa_5819 : String = at; if !(__mbt_aa_5818) { panic("assertion failed at notify_node_wbtest.mbt:176: " + __mbt_aa_5819) } }
     t.click(.Button, label=banner)
     t.draw()
-    { let __mbt_aa_5588 = calls.length(); let __mbt_aa_5589 = 1; let __mbt_aa_5590 : String = "\{at}: turned again while on its way"; if !(__mbt_aa_5588 == __mbt_aa_5589) { panic("assert_eq failed at notify_node_wbtest.mbt:179" + ": " + __mbt_aa_5590) } }
+    { let __mbt_aa_5820 = calls.length(); let __mbt_aa_5821 = 1; let __mbt_aa_5822 : String = "\{at}: turned again while on its way"; if !(__mbt_aa_5820 == __mbt_aa_5821) { panic("assert_eq failed at notify_node_wbtest.mbt:179" + ": " + __mbt_aa_5822) } }
     notify.set(notify_with(notify.get(), [("on", mbt_compat::MbtJson::boolean(false))]))
     (calls[0].2)(Ok(mbt_compat::MbtJson::object(mbt_compat::ordered_map_new())))
     t.draw()
-    { let __mbt_aa_5591 = t.get(.Button, label=banner).pressed; let __mbt_aa_5592 : String = at; if !(__mbt_aa_5591 == Some(false)) { panic("assert_eq failed at notify_node_wbtest.mbt:183" + ": " + __mbt_aa_5592) } }
-    { let __mbt_aa_5593 = in_tile(sf::t("web-pages.notifications.off")); let __mbt_aa_5594 : String = at; if !(__mbt_aa_5593) { panic("assertion failed at notify_node_wbtest.mbt:184: " + __mbt_aa_5594) } }
+    { let __mbt_aa_5823 = t.get(.Button, label=banner).pressed; let __mbt_aa_5824 : String = at; if !(__mbt_aa_5823 == Some(false)) { panic("assert_eq failed at notify_node_wbtest.mbt:183" + ": " + __mbt_aa_5824) } }
+    { let __mbt_aa_5825 = in_tile(sf::t("web-pages.notifications.off")); let __mbt_aa_5826 : String = at; if !(__mbt_aa_5825) { panic("assertion failed at notify_node_wbtest.mbt:184: " + __mbt_aa_5826) } }
   }
 }
 
@@ -214,13 +214,13 @@ test "通知 made once, as the system has notifications: not asked yet, asked of
       let t = setting_tester(.Notifications, w, platform=platform, h=2400.0, over=over, host=host)
       let banner = sf::t("web-pages.notifications.ways.banner")
       // (on as the core keeps it, the system's word wanting: not said on)
-      { let __mbt_aa_5595 = t.get(.Button, label=banner).pressed; let __mbt_aa_5596 = Some(state == "granted"); let __mbt_aa_5597 : String = at; if !(__mbt_aa_5595 == __mbt_aa_5596) { panic("assert_eq failed at notify_node_wbtest.mbt:206" + ": " + __mbt_aa_5597) } }
+      { let __mbt_aa_5827 = t.get(.Button, label=banner).pressed; let __mbt_aa_5828 = Some(state == "granted"); let __mbt_aa_5829 : String = at; if !(__mbt_aa_5827 == __mbt_aa_5828) { panic("assert_eq failed at notify_node_wbtest.mbt:206" + ": " + __mbt_aa_5829) } }
       let asks = t.notice_asks()
       t.click(.Button, label=banner)
       t.draw()
-      { let __mbt_aa_5598 = t.notice_asks() - asks; let __mbt_aa_5599 = if state == "default" { 1 } else { 0 }; let __mbt_aa_5600 : String = at; if !(__mbt_aa_5598 == __mbt_aa_5599) { panic("assert_eq failed at notify_node_wbtest.mbt:210" + ": " + __mbt_aa_5600) } }
-      { let __mbt_aa_5601 = t.notice_settings_opened(); let __mbt_aa_5602 = if state == "denied" { 1 } else { 0 }; let __mbt_aa_5603 : String = at; if !(__mbt_aa_5601 == __mbt_aa_5602) { panic("assert_eq failed at notify_node_wbtest.mbt:211" + ": " + __mbt_aa_5603) } }
-      { let __mbt_aa_5604 = calls.length(); let __mbt_aa_5605 = if state == "granted" { 1 } else { 0 }; let __mbt_aa_5606 : String = at; if !(__mbt_aa_5604 == __mbt_aa_5605) { panic("assert_eq failed at notify_node_wbtest.mbt:212" + ": " + __mbt_aa_5606) } }
+      { let __mbt_aa_5830 = t.notice_asks() - asks; let __mbt_aa_5831 = if state == "default" { 1 } else { 0 }; let __mbt_aa_5832 : String = at; if !(__mbt_aa_5830 == __mbt_aa_5831) { panic("assert_eq failed at notify_node_wbtest.mbt:210" + ": " + __mbt_aa_5832) } }
+      { let __mbt_aa_5833 = t.notice_settings_opened(); let __mbt_aa_5834 = if state == "denied" { 1 } else { 0 }; let __mbt_aa_5835 : String = at; if !(__mbt_aa_5833 == __mbt_aa_5834) { panic("assert_eq failed at notify_node_wbtest.mbt:211" + ": " + __mbt_aa_5835) } }
+      { let __mbt_aa_5836 = calls.length(); let __mbt_aa_5837 = if state == "granted" { 1 } else { 0 }; let __mbt_aa_5838 : String = at; if !(__mbt_aa_5836 == __mbt_aa_5837) { panic("assert_eq failed at notify_node_wbtest.mbt:212" + ": " + __mbt_aa_5838) } }
     }
   }
 }
@@ -242,17 +242,17 @@ test "通知 on the web: never answered, 开启 asks the browser again; refused,
       let t = setting_tester(.Notifications, w, platform=4, h=2400.0, over=over, host=host)
       let banner = sf::t("web-pages.notifications.ways.banner")
       let shown = fn(s : String) { mbt_compat::arr_iter(t.words()).any(fn(x) { x.0 == s }) }
-      { let __mbt_aa_5607 = shown("开启"); let __mbt_aa_5608 = state == "default"; let __mbt_aa_5609 : String = at; if !(__mbt_aa_5607 == __mbt_aa_5608) { panic("assert_eq failed at notify_node_wbtest.mbt:234" + ": " + __mbt_aa_5609) } }
-      { let __mbt_aa_5610 = shown("在浏览器中允许"); let __mbt_aa_5611 = state == "denied"; let __mbt_aa_5612 : String = at; if !(__mbt_aa_5610 == __mbt_aa_5611) { panic("assert_eq failed at notify_node_wbtest.mbt:235" + ": " + __mbt_aa_5612) } }
-      { let __mbt_aa_5613 = !shown("在系统设置中开启"); let __mbt_aa_5614 : String = at; if !(__mbt_aa_5613) { panic("assertion failed at notify_node_wbtest.mbt:236: " + __mbt_aa_5614) } }
+      { let __mbt_aa_5839 = shown("开启"); let __mbt_aa_5840 = state == "default"; let __mbt_aa_5841 : String = at; if !(__mbt_aa_5839 == __mbt_aa_5840) { panic("assert_eq failed at notify_node_wbtest.mbt:234" + ": " + __mbt_aa_5841) } }
+      { let __mbt_aa_5842 = shown("在浏览器中允许"); let __mbt_aa_5843 = state == "denied"; let __mbt_aa_5844 : String = at; if !(__mbt_aa_5842 == __mbt_aa_5843) { panic("assert_eq failed at notify_node_wbtest.mbt:235" + ": " + __mbt_aa_5844) } }
+      { let __mbt_aa_5845 = !shown("在系统设置中开启"); let __mbt_aa_5846 : String = at; if !(__mbt_aa_5845) { panic("assertion failed at notify_node_wbtest.mbt:236: " + __mbt_aa_5846) } }
       let asks = t.notice_asks()
       let toast = sfbase::toast_words()
       t.click(.Button, label=banner)
       t.draw()
-      { let __mbt_aa_5615 = t.notice_asks() - asks; let __mbt_aa_5616 = if state == "default" { 1 } else { 0 }; let __mbt_aa_5617 : String = at; if !(__mbt_aa_5615 == __mbt_aa_5616) { panic("assert_eq failed at notify_node_wbtest.mbt:241" + ": " + __mbt_aa_5617) } }
-      { let __mbt_aa_5618 = t.notice_settings_opened(); let __mbt_aa_5619 = 0; let __mbt_aa_5620 : String = at; if !(__mbt_aa_5618 == __mbt_aa_5619) { panic("assert_eq failed at notify_node_wbtest.mbt:242" + ": " + __mbt_aa_5620) } }
-      { let __mbt_aa_5621 = sfbase::toast_words(); let __mbt_aa_5622 = if state == "denied" { "点地址栏左侧的网站信息图标 → 通知 → 允许，然后刷新页面" } else { toast }; let __mbt_aa_5623 : String = at; if !(__mbt_aa_5621 == __mbt_aa_5622) { panic("assert_eq failed at notify_node_wbtest.mbt:243" + ": " + __mbt_aa_5623) } }
-      { let __mbt_aa_5624 = calls.length(); let __mbt_aa_5625 = 0; let __mbt_aa_5626 : String = at; if !(__mbt_aa_5624 == __mbt_aa_5625) { panic("assert_eq failed at notify_node_wbtest.mbt:248" + ": " + __mbt_aa_5626) } }
+      { let __mbt_aa_5847 = t.notice_asks() - asks; let __mbt_aa_5848 = if state == "default" { 1 } else { 0 }; let __mbt_aa_5849 : String = at; if !(__mbt_aa_5847 == __mbt_aa_5848) { panic("assert_eq failed at notify_node_wbtest.mbt:241" + ": " + __mbt_aa_5849) } }
+      { let __mbt_aa_5850 = t.notice_settings_opened(); let __mbt_aa_5851 = 0; let __mbt_aa_5852 : String = at; if !(__mbt_aa_5850 == __mbt_aa_5851) { panic("assert_eq failed at notify_node_wbtest.mbt:242" + ": " + __mbt_aa_5852) } }
+      { let __mbt_aa_5853 = sfbase::toast_words(); let __mbt_aa_5854 = if state == "denied" { "点地址栏左侧的网站信息图标 → 通知 → 允许，然后刷新页面" } else { toast }; let __mbt_aa_5855 : String = at; if !(__mbt_aa_5853 == __mbt_aa_5854) { panic("assert_eq failed at notify_node_wbtest.mbt:243" + ": " + __mbt_aa_5855) } }
+      { let __mbt_aa_5856 = calls.length(); let __mbt_aa_5857 = 0; let __mbt_aa_5858 : String = at; if !(__mbt_aa_5856 == __mbt_aa_5857) { panic("assert_eq failed at notify_node_wbtest.mbt:248" + ": " + __mbt_aa_5858) } }
     }
   }
 }
@@ -270,11 +270,11 @@ test "权限 on the web: refused, where to allow it in the browser said, and sai
     let host = fn(t : ui::Tester) { t.set_notice_permission("denied") }
     let t = setting_tester(.Permissions, w, platform=4, h=2400.0, over=over, host=host)
     let where_ = "点地址栏左侧的网站信息图标 → 通知 → 允许，然后刷新页面"
-    { let __mbt_aa_5627 = t.find(where_) is Some(_); let __mbt_aa_5628 : String = at; if !(__mbt_aa_5627) { panic("assertion failed at notify_node_wbtest.mbt:266: " + __mbt_aa_5628) } }
+    { let __mbt_aa_5859 = t.find(where_) is Some(_); let __mbt_aa_5860 : String = at; if !(__mbt_aa_5859) { panic("assertion failed at notify_node_wbtest.mbt:266: " + __mbt_aa_5860) } }
     t.click(.Button, label=sf::t("web-pages.permissions.open"))
     t.draw()
-    { let __mbt_aa_5629 = t.notice_settings_opened(); let __mbt_aa_5630 = 0; let __mbt_aa_5631 : String = at; if !(__mbt_aa_5629 == __mbt_aa_5630) { panic("assert_eq failed at notify_node_wbtest.mbt:269" + ": " + __mbt_aa_5631) } }
-    { let __mbt_aa_5632 = sfbase::toast_words(); let __mbt_aa_5633 = where_; let __mbt_aa_5634 : String = at; if !(__mbt_aa_5632 == __mbt_aa_5633) { panic("assert_eq failed at notify_node_wbtest.mbt:270" + ": " + __mbt_aa_5634) } }
+    { let __mbt_aa_5861 = t.notice_settings_opened(); let __mbt_aa_5862 = 0; let __mbt_aa_5863 : String = at; if !(__mbt_aa_5861 == __mbt_aa_5862) { panic("assert_eq failed at notify_node_wbtest.mbt:269" + ": " + __mbt_aa_5863) } }
+    { let __mbt_aa_5864 = sfbase::toast_words(); let __mbt_aa_5865 = where_; let __mbt_aa_5866 : String = at; if !(__mbt_aa_5864 == __mbt_aa_5865) { panic("assert_eq failed at notify_node_wbtest.mbt:270" + ": " + __mbt_aa_5866) } }
   }
 }
 
@@ -290,12 +290,12 @@ test "通知 made once, its settings read the first time: their cards in their b
       kept.v = base.topic("notify", mbt_compat::ordered_map_new()).get().value
       notify_over(base, notify, marks, [])
     })
-    { let __mbt_aa_5635 = t.find(sf::t("web-pages.notifications.ways.title")) is Option::None; let __mbt_aa_5636 : String = at; if !(__mbt_aa_5635) { panic("assertion failed at notify_node_wbtest.mbt:286: " + __mbt_aa_5636) } }
-    { let __mbt_aa_5637 = t.find(sf::t("web-pages.notifications.kinds.wait")) is Option::None; let __mbt_aa_5638 : String = at; if !(__mbt_aa_5637) { panic("assertion failed at notify_node_wbtest.mbt:287: " + __mbt_aa_5638) } }
+    { let __mbt_aa_5867 = t.find(sf::t("web-pages.notifications.ways.title")) is Option::None; let __mbt_aa_5868 : String = at; if !(__mbt_aa_5867) { panic("assertion failed at notify_node_wbtest.mbt:286: " + __mbt_aa_5868) } }
+    { let __mbt_aa_5869 = t.find(sf::t("web-pages.notifications.kinds.wait")) is Option::None; let __mbt_aa_5870 : String = at; if !(__mbt_aa_5869) { panic("assertion failed at notify_node_wbtest.mbt:287: " + __mbt_aa_5870) } }
     notify.set(kept.v)
     t.draw()
-    { let __mbt_aa_5639 = t.find(sf::t("web-pages.notifications.ways.title")) is Some(_); let __mbt_aa_5640 : String = at; if !(__mbt_aa_5639) { panic("assertion failed at notify_node_wbtest.mbt:290: " + __mbt_aa_5640) } }
-    { let __mbt_aa_5641 = t.find(sf::t("web-pages.notifications.kinds.wait")) is Some(_); let __mbt_aa_5642 : String = at; if !(__mbt_aa_5641) { panic("assertion failed at notify_node_wbtest.mbt:291: " + __mbt_aa_5642) } }
+    { let __mbt_aa_5871 = t.find(sf::t("web-pages.notifications.ways.title")) is Some(_); let __mbt_aa_5872 : String = at; if !(__mbt_aa_5871) { panic("assertion failed at notify_node_wbtest.mbt:290: " + __mbt_aa_5872) } }
+    { let __mbt_aa_5873 = t.find(sf::t("web-pages.notifications.kinds.wait")) is Some(_); let __mbt_aa_5874 : String = at; if !(__mbt_aa_5873) { panic("assertion failed at notify_node_wbtest.mbt:291: " + __mbt_aa_5874) } }
   }
 }
 
@@ -311,20 +311,20 @@ test "通知 made once: each workspace's switch turns it; notifications off, the
       notify.set(base.topic("notify", mbt_compat::ordered_map_new()).get().value)
       notify_over(base, notify, marks, calls)
     })
-    { let __mbt_aa_5643 = switch_said(t, "个人"); let __mbt_aa_5644 : String = at; if !(__mbt_aa_5643 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:307" + ": " + __mbt_aa_5644) } }
+    { let __mbt_aa_5875 = switch_said(t, "个人"); let __mbt_aa_5876 : String = at; if !(__mbt_aa_5875 == Some(.Off)) { panic("assert_eq failed at notify_node_wbtest.mbt:307" + ": " + __mbt_aa_5876) } }
     t.click(.Switch, label="个人")
     t.draw()
-    { let __mbt_aa_5645 = calls.length(); let __mbt_aa_5646 = 1; let __mbt_aa_5647 : String = at; if !(__mbt_aa_5645 == __mbt_aa_5646) { panic("assert_eq failed at notify_node_wbtest.mbt:310" + ": " + __mbt_aa_5647) } }
-    { let __mbt_aa_5648 = settings::field(settings::field(Some(calls[0].1), "workspaces"), "ws2"); let __mbt_aa_5649 = Some(mbt_compat::MbtJson::boolean(true)); let __mbt_aa_5650 : String = at; if !(__mbt_aa_5648 == __mbt_aa_5649) { panic("assert_eq failed at notify_node_wbtest.mbt:311" + ": " + __mbt_aa_5650) } }
+    { let __mbt_aa_5877 = calls.length(); let __mbt_aa_5878 = 1; let __mbt_aa_5879 : String = at; if !(__mbt_aa_5877 == __mbt_aa_5878) { panic("assert_eq failed at notify_node_wbtest.mbt:310" + ": " + __mbt_aa_5879) } }
+    { let __mbt_aa_5880 = settings::field(settings::field(Some(calls[0].1), "workspaces"), "ws2"); let __mbt_aa_5881 = Some(mbt_compat::MbtJson::boolean(true)); let __mbt_aa_5882 : String = at; if !(__mbt_aa_5880 == __mbt_aa_5881) { panic("assert_eq failed at notify_node_wbtest.mbt:311" + ": " + __mbt_aa_5882) } }
     notify.set(notify_with(notify.get(), [("on", mbt_compat::MbtJson::boolean(false))]))
     t.click(.Button, label=sf::t("web-pages.notifications.kinds.wait"))
     t.draw()
     for s in ["个人", "星火工作室", sf::t("web-pages.notifications.preview"), sf::t("web-pages.notifications.ways.banner")] {
-      { let __mbt_aa_5651 = t.get(.Switch, label=s).disabled; let __mbt_aa_5652 : String = "\{at}: \{s}"; if !(__mbt_aa_5651) { panic("assertion failed at notify_node_wbtest.mbt:316: " + __mbt_aa_5652) } }
+      { let __mbt_aa_5883 = t.get(.Switch, label=s).disabled; let __mbt_aa_5884 : String = "\{at}: \{s}"; if !(__mbt_aa_5883) { panic("assertion failed at notify_node_wbtest.mbt:316: " + __mbt_aa_5884) } }
     }
     t.click(.Switch, label="星火工作室")
     t.draw()
-    { let __mbt_aa_5653 = calls.length(); let __mbt_aa_5654 = 1; let __mbt_aa_5655 : String = "\{at}: a switch that is off turned"; if !(__mbt_aa_5653 == __mbt_aa_5654) { panic("assert_eq failed at notify_node_wbtest.mbt:320" + ": " + __mbt_aa_5655) } }
+    { let __mbt_aa_5885 = calls.length(); let __mbt_aa_5886 = 1; let __mbt_aa_5887 : String = "\{at}: a switch that is off turned"; if !(__mbt_aa_5885 == __mbt_aa_5886) { panic("assert_eq failed at notify_node_wbtest.mbt:320" + ": " + __mbt_aa_5887) } }
   }
 }
 
@@ -337,12 +337,12 @@ test "通知 made once: a kind opened shows its ways and the preview its banner;
     let failed = sf::t("web-pages.notifications.kinds.failed")
     t.click(.Button, label=failed)
     t.draw()
-    { let __mbt_aa_5656 = t.get(.Button, label=failed).expanded; let __mbt_aa_5657 : String = at; if !(__mbt_aa_5656 == Some(true)) { panic("assert_eq failed at notify_node_wbtest.mbt:333" + ": " + __mbt_aa_5657) } }
-    { let __mbt_aa_5658 = t.find(sf::t("web-pages.notifications.sample.failed")) is Some(_); let __mbt_aa_5659 : String = at; if !(__mbt_aa_5658) { panic("assertion failed at notify_node_wbtest.mbt:334: " + __mbt_aa_5659) } }
+    { let __mbt_aa_5888 = t.get(.Button, label=failed).expanded; let __mbt_aa_5889 : String = at; if !(__mbt_aa_5888 == Some(true)) { panic("assert_eq failed at notify_node_wbtest.mbt:333" + ": " + __mbt_aa_5889) } }
+    { let __mbt_aa_5890 = t.find(sf::t("web-pages.notifications.sample.failed")) is Some(_); let __mbt_aa_5891 : String = at; if !(__mbt_aa_5890) { panic("assertion failed at notify_node_wbtest.mbt:334: " + __mbt_aa_5891) } }
     t.click(.Button, label=failed)
     t.draw()
-    { let __mbt_aa_5660 = t.get(.Button, label=failed).expanded; let __mbt_aa_5661 : String = at; if !(__mbt_aa_5660 == Some(false)) { panic("assert_eq failed at notify_node_wbtest.mbt:337" + ": " + __mbt_aa_5661) } }
-    { let __mbt_aa_5662 = t.all(.Switch, label=sf::t("web-pages.notifications.ways.banner")).is_empty(); let __mbt_aa_5663 : String = at; if !(__mbt_aa_5662) { panic("assertion failed at notify_node_wbtest.mbt:338: " + __mbt_aa_5663) } }
+    { let __mbt_aa_5892 = t.get(.Button, label=failed).expanded; let __mbt_aa_5893 : String = at; if !(__mbt_aa_5892 == Some(false)) { panic("assert_eq failed at notify_node_wbtest.mbt:337" + ": " + __mbt_aa_5893) } }
+    { let __mbt_aa_5894 = t.all(.Switch, label=sf::t("web-pages.notifications.ways.banner")).is_empty(); let __mbt_aa_5895 : String = at; if !(__mbt_aa_5894) { panic("assertion failed at notify_node_wbtest.mbt:338: " + __mbt_aa_5895) } }
   }
 }
 
@@ -353,20 +353,20 @@ test "通知 made once: the preview's banner says the last notice's words on two
     let (w, platform) = case
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     let t = setting_tester(.Notifications, w, platform=platform, h=2400.0, over=fn(base) {
-      { let __mbt_su_b_5664 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+      { let __mbt_su_b_5896 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         if name == "notices" {
           let said : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("failed")), ("title", mbt_compat::MbtJson::String("构建")), ("body", mbt_compat::MbtJson::String(long))]))]))]))
           sfbase::Topic::{ value: Some(said), error: Option::None, version: 1 }
         } else {
           base.topic(name, params).get().snapshot()
         }
-      }, topic_key: __mbt_su_b_5664.topic_key, topic_keyed: __mbt_su_b_5664.topic_keyed, topic_scope: __mbt_su_b_5664.topic_scope, topic_alive: __mbt_su_b_5664.topic_alive, topic_lease_own: __mbt_su_b_5664.topic_lease_own, waits: __mbt_su_b_5664.waits, generation: __mbt_su_b_5664.generation, call: __mbt_su_b_5664.call, call_bytes: __mbt_su_b_5664.call_bytes, read_bytes: __mbt_su_b_5664.read_bytes, read_going: __mbt_su_b_5664.read_going, stream: __mbt_su_b_5664.stream, cancel: __mbt_su_b_5664.cancel, sign_in: __mbt_su_b_5664.sign_in, signing_in: __mbt_su_b_5664.signing_in, sign_in_step: __mbt_su_b_5664.sign_in_step, picture: __mbt_su_b_5664.picture, picture_waits: __mbt_su_b_5664.picture_waits, fatal: __mbt_su_b_5664.fatal, file: __mbt_su_b_5664.file, poster: __mbt_su_b_5664.poster, draft_picture: __mbt_su_b_5664.draft_picture, images: __mbt_su_b_5664.images, now: __mbt_su_b_5664.now, leave: __mbt_su_b_5664.leave, release: __mbt_su_b_5664.release, refresh: __mbt_su_b_5664.refresh, read_only: __mbt_su_b_5664.read_only, reads_ahead: __mbt_su_b_5664.reads_ahead, asks_devices: __mbt_su_b_5664.asks_devices, asks_outline: __mbt_su_b_5664.asks_outline, switches_ahead: __mbt_su_b_5664.switches_ahead, asks_station_updates: __mbt_su_b_5664.asks_station_updates, asks_station_move: __mbt_su_b_5664.asks_station_move, asks_station_workspaces: __mbt_su_b_5664.asks_station_workspaces, asks_terminals: __mbt_su_b_5664.asks_terminals, asks_agent_rates: __mbt_su_b_5664.asks_agent_rates, swr_views: __mbt_su_b_5664.swr_views, gates_opens: __mbt_su_b_5664.gates_opens } }
+      }, topic_key: __mbt_su_b_5896.topic_key, topic_keyed: __mbt_su_b_5896.topic_keyed, topic_scope: __mbt_su_b_5896.topic_scope, topic_alive: __mbt_su_b_5896.topic_alive, topic_lease_own: __mbt_su_b_5896.topic_lease_own, waits: __mbt_su_b_5896.waits, generation: __mbt_su_b_5896.generation, call: __mbt_su_b_5896.call, call_bytes: __mbt_su_b_5896.call_bytes, read_bytes: __mbt_su_b_5896.read_bytes, read_going: __mbt_su_b_5896.read_going, stream: __mbt_su_b_5896.stream, cancel: __mbt_su_b_5896.cancel, sign_in: __mbt_su_b_5896.sign_in, signing_in: __mbt_su_b_5896.signing_in, sign_in_step: __mbt_su_b_5896.sign_in_step, picture: __mbt_su_b_5896.picture, picture_waits: __mbt_su_b_5896.picture_waits, fatal: __mbt_su_b_5896.fatal, file: __mbt_su_b_5896.file, poster: __mbt_su_b_5896.poster, draft_picture: __mbt_su_b_5896.draft_picture, images: __mbt_su_b_5896.images, now: __mbt_su_b_5896.now, leave: __mbt_su_b_5896.leave, release: __mbt_su_b_5896.release, refresh: __mbt_su_b_5896.refresh, read_only: __mbt_su_b_5896.read_only, reads_ahead: __mbt_su_b_5896.reads_ahead, asks_devices: __mbt_su_b_5896.asks_devices, asks_outline: __mbt_su_b_5896.asks_outline, switches_ahead: __mbt_su_b_5896.switches_ahead, asks_station_updates: __mbt_su_b_5896.asks_station_updates, asks_station_move: __mbt_su_b_5896.asks_station_move, asks_station_workspaces: __mbt_su_b_5896.asks_station_workspaces, asks_terminals: __mbt_su_b_5896.asks_terminals, asks_agent_rates: __mbt_su_b_5896.asks_agent_rates, swr_views: __mbt_su_b_5896.swr_views, gates_opens: __mbt_su_b_5896.gates_opens } }
     })
     let failed = sf::t("web-pages.notifications.kinds.failed")
     t.click(.Button, label=failed)
     t.draw()
     let lines = t.lines_of("智能体已经")
-    { let __mbt_aa_5665 = lines.length(); let __mbt_aa_5666 = 2; let __mbt_aa_5667 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5665 == __mbt_aa_5666) { panic("assert_eq failed at notify_node_wbtest.mbt:365" + ": " + __mbt_aa_5667) } }
-    { let __mbt_aa_5668 = mbt_compat::str_has_suffix(lines[1], "…"); let __mbt_aa_5669 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5668) { panic("assertion failed at notify_node_wbtest.mbt:366: " + __mbt_aa_5669) } }
+    { let __mbt_aa_5897 = lines.length(); let __mbt_aa_5898 = 2; let __mbt_aa_5899 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5897 == __mbt_aa_5898) { panic("assert_eq failed at notify_node_wbtest.mbt:365" + ": " + __mbt_aa_5899) } }
+    { let __mbt_aa_5900 = mbt_compat::str_has_suffix(lines[1], "…"); let __mbt_aa_5901 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5900) { panic("assertion failed at notify_node_wbtest.mbt:366: " + __mbt_aa_5901) } }
   }
 }

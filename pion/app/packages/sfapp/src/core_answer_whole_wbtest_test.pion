@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "core"
 import "mbt_compat"
@@ -56,5 +56,5 @@ test "a call's answer whose callback pushes a page and writes something else: wh
   t.post("core", "{\"id\":\{id},\"ok\":{}}")
   t.frame(ms=0.0)
   core::serve_end()
-  { let __mbt_aa_9668 = seen; let __mbt_aa_9669 = [(1, ""), (2, "cc")]; if !(__mbt_aa_9668 == __mbt_aa_9669) { panic("assert_eq failed at core_answer_whole_wbtest.mbt:44") } }
+  { let __mbt_aa_9683 = seen; let __mbt_aa_9684 = [(1, ""), (2, "cc")]; if !(__mbt_aa_9683 == __mbt_aa_9684) { panic("assert_eq failed at core_answer_whole_wbtest.mbt:44") } }
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "player"
@@ -70,39 +70,39 @@ test "player_node video controls use adaptive ViewerDark glass in both light and
       // Phone has left back glass button + centered title glass pill + right action glass button/pill + bottom card (4);
       // desktop has viewer_bar pills + bottom control bar (>= 3).
       let expected_min = if narrow { 4 } else { 3 }
-      { let __mbt_aa_4804 = liquid.length() >= expected_min; let __mbt_aa_4805 : String = "narrow=\{narrow} dark=\{dark} liquid=\{liquid.length()}"; if !(__mbt_aa_4804) { panic("assertion failed at player_node_wbtest.mbt:81: " + __mbt_aa_4805) } }
+      { let __mbt_aa_4815 = liquid.length() >= expected_min; let __mbt_aa_4816 : String = "narrow=\{narrow} dark=\{dark} liquid=\{liquid.length()}"; if !(__mbt_aa_4815) { panic("assertion failed at player_node_wbtest.mbt:81: " + __mbt_aa_4816) } }
       assert_no_nested_glass(t, "player_node narrow=\{narrow} dark=\{dark}")
-      { let __mbt_aa_4806 = has_outside_shadow(t); let __mbt_aa_4807 : String = "narrow=\{narrow} dark=\{dark} outside shadow"; if !(__mbt_aa_4806) { panic("assertion failed at player_node_wbtest.mbt:83: " + __mbt_aa_4807) } }
+      { let __mbt_aa_4817 = has_outside_shadow(t); let __mbt_aa_4818 : String = "narrow=\{narrow} dark=\{dark} outside shadow"; if !(__mbt_aa_4817) { panic("assertion failed at player_node_wbtest.mbt:83: " + __mbt_aa_4818) } }
       if narrow {
         // Title sits inside a floating liquid glass capsule (zero bare adaptive ink, zero top scroll-edge scrim).
         let bare = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 23 && a[5] == 7.0 && a[23] < 0.0 && a[1] < 100.0 })
-        { let __mbt_aa_4808 = bare.length(); let __mbt_aa_4809 = 0; let __mbt_aa_4810 : String = "narrow dark=\{dark}: title uses floating glass pill, not bare adaptive ink"; if !(__mbt_aa_4808 == __mbt_aa_4809) { panic("assert_eq failed at player_node_wbtest.mbt:87" + ": " + __mbt_aa_4810) } }
+        { let __mbt_aa_4819 = bare.length(); let __mbt_aa_4820 = 0; let __mbt_aa_4821 : String = "narrow dark=\{dark}: title uses floating glass pill, not bare adaptive ink"; if !(__mbt_aa_4819 == __mbt_aa_4820) { panic("assert_eq failed at player_node_wbtest.mbt:87" + ": " + __mbt_aa_4821) } }
         let scroll_edges = mbt_compat::arr_filter(glass, fn(g) { g.4 == 5 })
-        { let __mbt_aa_4811 = scroll_edges.length(); let __mbt_aa_4812 = 0; let __mbt_aa_4813 : String = "narrow dark=\{dark}: media player emits zero full-width scroll-edge scrims"; if !(__mbt_aa_4811 == __mbt_aa_4812) { panic("assert_eq failed at player_node_wbtest.mbt:89" + ": " + __mbt_aa_4813) } }
+        { let __mbt_aa_4822 = scroll_edges.length(); let __mbt_aa_4823 = 0; let __mbt_aa_4824 : String = "narrow dark=\{dark}: media player emits zero full-width scroll-edge scrims"; if !(__mbt_aa_4822 == __mbt_aa_4823) { panic("assert_eq failed at player_node_wbtest.mbt:89" + ": " + __mbt_aa_4824) } }
       }
       // Video always uses adaptive ViewerDark (blur = 4.0, dark tint luma < 0.35, non-inverting sat > 0) with media_dark_text
       // in both Light and Dark themes so native video holes (kind == 9) never split glass polarity against the black stage.
       let blurs = liquid_blurs(t)
-      { let __mbt_aa_4814 = mbt_compat::arr_iter(blurs).all(fn(b) { (b - 4.0).abs() < 0.01 }); let __mbt_aa_4815 : String = "narrow=\{narrow} dark=\{dark} blurs=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = blurs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4814) { panic("assertion failed at player_node_wbtest.mbt:94: " + __mbt_aa_4815) } }
+      { let __mbt_aa_4825 = mbt_compat::arr_iter(blurs).all(fn(b) { (b - 4.0).abs() < 0.01 }); let __mbt_aa_4826 : String = "narrow=\{narrow} dark=\{dark} blurs=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = blurs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4825) { panic("assertion failed at player_node_wbtest.mbt:94: " + __mbt_aa_4826) } }
       let liquid_insts = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 14 && a[5] == 6.0 })
-      { let __mbt_aa_4816 = liquid_insts.length(); let __mbt_aa_4817 = liquid.length(); let __mbt_aa_4818 : String = "narrow=\{narrow} dark=\{dark} liquid instance count"; if !(__mbt_aa_4816 == __mbt_aa_4817) { panic("assert_eq failed at player_node_wbtest.mbt:99" + ": " + __mbt_aa_4818) } }
+      { let __mbt_aa_4827 = liquid_insts.length(); let __mbt_aa_4828 = liquid.length(); let __mbt_aa_4829 : String = "narrow=\{narrow} dark=\{dark} liquid instance count"; if !(__mbt_aa_4827 == __mbt_aa_4828) { panic("assert_eq failed at player_node_wbtest.mbt:99" + ": " + __mbt_aa_4829) } }
       for a in liquid_insts {
         let lum = 0.2126 * a[8] + 0.7152 * a[9] + 0.0722 * a[10]
-        { let __mbt_aa_4819 = lum < 0.35; let __mbt_aa_4820 : String = "narrow=\{narrow} dark=\{dark} video glass must stay dark, luma=\{mbt_compat::double_to_string(lum)}"; if !(__mbt_aa_4819) { panic("assertion failed at player_node_wbtest.mbt:102: " + __mbt_aa_4820) } }
-        { let __mbt_aa_4821 = a[6] > 0.0; let __mbt_aa_4822 : String = "narrow=\{narrow} dark=\{dark} dark video glass must not use clear-invert sat<0"; if !(__mbt_aa_4821) { panic("assertion failed at player_node_wbtest.mbt:103: " + __mbt_aa_4822) } }
-        { let __mbt_aa_4823 = a[14] < -0.5; let __mbt_aa_4824 : String = "narrow=\{narrow} dark=\{dark} video glass must stay adaptive"; if !(__mbt_aa_4823) { panic("assertion failed at player_node_wbtest.mbt:104: " + __mbt_aa_4824) } }
+        { let __mbt_aa_4830 = lum < 0.35; let __mbt_aa_4831 : String = "narrow=\{narrow} dark=\{dark} video glass must stay dark, luma=\{mbt_compat::double_to_string(lum)}"; if !(__mbt_aa_4830) { panic("assertion failed at player_node_wbtest.mbt:102: " + __mbt_aa_4831) } }
+        { let __mbt_aa_4832 = a[6] > 0.0; let __mbt_aa_4833 : String = "narrow=\{narrow} dark=\{dark} dark video glass must not use clear-invert sat<0"; if !(__mbt_aa_4832) { panic("assertion failed at player_node_wbtest.mbt:103: " + __mbt_aa_4833) } }
+        { let __mbt_aa_4834 = a[14] < -0.5; let __mbt_aa_4835 : String = "narrow=\{narrow} dark=\{dark} video glass must stay adaptive"; if !(__mbt_aa_4834) { panic("assertion failed at player_node_wbtest.mbt:104: " + __mbt_aa_4835) } }
       }
-      { let __mbt_aa_4825 = media_ink(true).text; let __mbt_aa_4826 = media_dark_text; let __mbt_aa_4827 : String = "dark=\{dark} video uses media_dark_text"; if !(__mbt_aa_4825 == __mbt_aa_4826) { panic("assert_eq failed at player_node_wbtest.mbt:106" + ": " + __mbt_aa_4827) } }
+      { let __mbt_aa_4836 = media_ink(true).text; let __mbt_aa_4837 = media_dark_text; let __mbt_aa_4838 : String = "dark=\{dark} video uses media_dark_text"; if !(__mbt_aa_4836 == __mbt_aa_4837) { panic("assert_eq failed at player_node_wbtest.mbt:106" + ": " + __mbt_aa_4838) } }
       // Solid fallback: 0 liquid glass instances, 0 bare adaptive ink glyphs, solid dark ground + light hairline drawn.
       let ts = player_glass_tester(narrow, "video", dark, true)
-      { let __mbt_aa_4828 = ts.drawn_glass().length(); let __mbt_aa_4829 = 0; let __mbt_aa_4830 : String = "narrow=\{narrow} dark=\{dark} solid glass count"; if !(__mbt_aa_4828 == __mbt_aa_4829) { panic("assert_eq failed at player_node_wbtest.mbt:109" + ": " + __mbt_aa_4830) } }
+      { let __mbt_aa_4839 = ts.drawn_glass().length(); let __mbt_aa_4840 = 0; let __mbt_aa_4841 : String = "narrow=\{narrow} dark=\{dark} solid glass count"; if !(__mbt_aa_4839 == __mbt_aa_4840) { panic("assert_eq failed at player_node_wbtest.mbt:109" + ": " + __mbt_aa_4841) } }
       if narrow {
         let bare_solid = mbt_compat::arr_filter(ts.drawn_instances(), fn(a) { a.length() > 23 && a[5] == 7.0 && a[23] < 0.0 && a[1] < 100.0 })
-        { let __mbt_aa_4831 = bare_solid.length(); let __mbt_aa_4832 = 0; let __mbt_aa_4833 : String = "narrow dark=\{dark}: solid mode disables bare adaptive ink"; if !(__mbt_aa_4831 == __mbt_aa_4832) { panic("assert_eq failed at player_node_wbtest.mbt:112" + ": " + __mbt_aa_4833) } }
+        { let __mbt_aa_4842 = bare_solid.length(); let __mbt_aa_4843 = 0; let __mbt_aa_4844 : String = "narrow dark=\{dark}: solid mode disables bare adaptive ink"; if !(__mbt_aa_4842 == __mbt_aa_4843) { panic("assert_eq failed at player_node_wbtest.mbt:112" + ": " + __mbt_aa_4844) } }
       }
       let expected_ground = media_ink(true).ground
-      { let __mbt_aa_4834 = mbt_compat::arr_iter(ts.drawn_rects()).any(fn(r) { r.4 == expected_ground }); let __mbt_aa_4835 : String = "narrow=\{narrow} dark=\{dark} solid ground fallback"; if !(__mbt_aa_4834) { panic("assertion failed at player_node_wbtest.mbt:115: " + __mbt_aa_4835) } }
-      { let __mbt_aa_4836 = has_pill_solid_edge(ts, 0xFFFFFF26L); let __mbt_aa_4837 : String = "narrow=\{narrow} dark=\{dark} solid video pills must use light hairline border"; if !(__mbt_aa_4836) { panic("assertion failed at player_node_wbtest.mbt:119: " + __mbt_aa_4837) } }
+      { let __mbt_aa_4845 = mbt_compat::arr_iter(ts.drawn_rects()).any(fn(r) { r.4 == expected_ground }); let __mbt_aa_4846 : String = "narrow=\{narrow} dark=\{dark} solid ground fallback"; if !(__mbt_aa_4845) { panic("assertion failed at player_node_wbtest.mbt:115: " + __mbt_aa_4846) } }
+      { let __mbt_aa_4847 = has_pill_solid_edge(ts, 0xFFFFFF26L); let __mbt_aa_4848 : String = "narrow=\{narrow} dark=\{dark} solid video pills must use light hairline border"; if !(__mbt_aa_4847) { panic("assertion failed at player_node_wbtest.mbt:119: " + __mbt_aa_4848) } }
     }
   }
   ui::set_glass_solid(Option::None)
@@ -116,8 +116,8 @@ test "player_node audio controls use theme-adaptive Floating liquid glass" {
       let t = player_glass_tester(narrow, "audio", dark, false)
       let blurs = liquid_blurs(t)
       // Floating liquid glass uses blur = 1.2 (distinct from ViewerDark's 4.0).
-      { let __mbt_aa_4838 = mbt_compat::arr_iter(blurs).any(fn(b) { (b - 1.2).abs() < 0.01 }); let __mbt_aa_4839 : String = "narrow=\{narrow} dark=\{dark} audio blurs=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = blurs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4838) { panic("assertion failed at player_node_wbtest.mbt:136: " + __mbt_aa_4839) } }
-      { let __mbt_aa_4840 = has_outside_shadow(t); let __mbt_aa_4841 : String = "narrow=\{narrow} dark=\{dark} audio outside shadow"; if !(__mbt_aa_4840) { panic("assertion failed at player_node_wbtest.mbt:137: " + __mbt_aa_4841) } }
+      { let __mbt_aa_4849 = mbt_compat::arr_iter(blurs).any(fn(b) { (b - 1.2).abs() < 0.01 }); let __mbt_aa_4850 : String = "narrow=\{narrow} dark=\{dark} audio blurs=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = blurs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4849) { panic("assertion failed at player_node_wbtest.mbt:136: " + __mbt_aa_4850) } }
+      { let __mbt_aa_4851 = has_outside_shadow(t); let __mbt_aa_4852 : String = "narrow=\{narrow} dark=\{dark} audio outside shadow"; if !(__mbt_aa_4851) { panic("assertion failed at player_node_wbtest.mbt:137: " + __mbt_aa_4852) } }
     }
   }
   ui::set_glass_solid(Option::None)
@@ -129,7 +129,7 @@ test "player_node embedded mode emits zero liquid glass instances" {
   for narrow in [false, true] {
     for kind in ["video", "audio"] {
       let t = player_glass_tester(narrow, kind, false, false, embedded=true)
-      { let __mbt_aa_4842 = t.drawn_glass().length(); let __mbt_aa_4843 = 0; let __mbt_aa_4844 : String = "narrow=\{narrow} kind=\{kind} embedded glass count"; if !(__mbt_aa_4842 == __mbt_aa_4843) { panic("assert_eq failed at player_node_wbtest.mbt:149" + ": " + __mbt_aa_4844) } }
+      { let __mbt_aa_4853 = t.drawn_glass().length(); let __mbt_aa_4854 = 0; let __mbt_aa_4855 : String = "narrow=\{narrow} kind=\{kind} embedded glass count"; if !(__mbt_aa_4853 == __mbt_aa_4854) { panic("assert_eq failed at player_node_wbtest.mbt:149" + ": " + __mbt_aa_4855) } }
     }
   }
   ui::set_glass_solid(Option::None)
@@ -141,36 +141,36 @@ test "player_node hidden controls emit zero hidden glass instances" {
   // Phone playing: tap stage once to hide controls, wait past fade-out.
   let t = player_glass_tester(true, "video", true, false, pin=pinned(2000.0))
   // Left back glass button + centered title glass pill + right action glass pill + bottom card = 4 (no scroll-edge scrim).
-  { let __mbt_aa_4845 = t.drawn_glass().length(); let __mbt_aa_4846 = 4; let __mbt_aa_4847 : String = "phone visible controls glass count"; if !(__mbt_aa_4845 == __mbt_aa_4846) { panic("assert_eq failed at player_node_wbtest.mbt:161" + ": " + __mbt_aa_4847) } }
-  { let __mbt_aa_4848 = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 }).length(); let __mbt_aa_4849 = 4; let __mbt_aa_4850 : String = "phone visible controls liquid glass count"; if !(__mbt_aa_4848 == __mbt_aa_4849) { panic("assert_eq failed at player_node_wbtest.mbt:162" + ": " + __mbt_aa_4850) } }
+  { let __mbt_aa_4856 = t.drawn_glass().length(); let __mbt_aa_4857 = 4; let __mbt_aa_4858 : String = "phone visible controls glass count"; if !(__mbt_aa_4856 == __mbt_aa_4857) { panic("assert_eq failed at player_node_wbtest.mbt:161" + ": " + __mbt_aa_4858) } }
+  { let __mbt_aa_4859 = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 }).length(); let __mbt_aa_4860 = 4; let __mbt_aa_4861 : String = "phone visible controls liquid glass count"; if !(__mbt_aa_4859 == __mbt_aa_4860) { panic("assert_eq failed at player_node_wbtest.mbt:162" + ": " + __mbt_aa_4861) } }
   t.tap(195.0, 422.0)
   t.run_for(playing_for("k").media.times().1 + 600.0)
-  { let __mbt_aa_4851 = t.drawn_glass().length(); let __mbt_aa_4852 = 0; let __mbt_aa_4853 : String = "phone hidden controls must emit zero glass"; if !(__mbt_aa_4851 == __mbt_aa_4852) { panic("assert_eq failed at player_node_wbtest.mbt:165" + ": " + __mbt_aa_4853) } }
-  { let __mbt_aa_4854 = outside_shadows(t).length(); let __mbt_aa_4855 = 0; let __mbt_aa_4856 : String = "phone hidden controls must emit zero shadows"; if !(__mbt_aa_4854 == __mbt_aa_4855) { panic("assert_eq failed at player_node_wbtest.mbt:166" + ": " + __mbt_aa_4856) } }
+  { let __mbt_aa_4862 = t.drawn_glass().length(); let __mbt_aa_4863 = 0; let __mbt_aa_4864 : String = "phone hidden controls must emit zero glass"; if !(__mbt_aa_4862 == __mbt_aa_4863) { panic("assert_eq failed at player_node_wbtest.mbt:165" + ": " + __mbt_aa_4864) } }
+  { let __mbt_aa_4865 = outside_shadows(t).length(); let __mbt_aa_4866 = 0; let __mbt_aa_4867 : String = "phone hidden controls must emit zero shadows"; if !(__mbt_aa_4865 == __mbt_aa_4866) { panic("assert_eq failed at player_node_wbtest.mbt:166" + ": " + __mbt_aa_4867) } }
   // Desktop playing: a click alone hides the bottom bar after a double click's time + sleep_ms.
   let td = player_glass_tester(false, "video", true, false, pin=pinned(2000.0))
   td.host_says_finger(Some(false))
   td.draw()
   let before_glass = td.drawn_glass().length()
-  { let __mbt_aa_4857 = before_glass >= 2; let __mbt_aa_4858 : String = "desktop visible controls glass count"; if !(__mbt_aa_4857) { panic("assertion failed at player_node_wbtest.mbt:172: " + __mbt_aa_4858) } }
+  { let __mbt_aa_4868 = before_glass >= 2; let __mbt_aa_4869 : String = "desktop visible controls glass count"; if !(__mbt_aa_4868) { panic("assertion failed at player_node_wbtest.mbt:172: " + __mbt_aa_4869) } }
   td.tap(640.0, 400.0)
   td.run_for(ui::double_tap_ms + player::media_sleep_ms + 50.0)
   // Bottom control bar is hidden; remaining glass count drops strictly.
-  { let __mbt_aa_4859 = td.drawn_glass().length() < before_glass; let __mbt_aa_4860 : String = "desktop hidden bottom bar drops glass count"; if !(__mbt_aa_4859) { panic("assertion failed at player_node_wbtest.mbt:176: " + __mbt_aa_4860) } }
+  { let __mbt_aa_4870 = td.drawn_glass().length() < before_glass; let __mbt_aa_4871 : String = "desktop hidden bottom bar drops glass count"; if !(__mbt_aa_4870) { panic("assertion failed at player_node_wbtest.mbt:176: " + __mbt_aa_4871) } }
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
 }
 
 ///|
 test "player_node failed and ended cards use liquid glass with overlay shadow" {
-  let failed_pin : player::MediaStatus = { let __mbt_su_b_4861 : player::MediaStatus = pinned(1000.0); player::MediaStatus::{ state: -1, duration: __mbt_su_b_4861.duration, position: __mbt_su_b_4861.position, buffered: __mbt_su_b_4861.buffered, playing: false, buffering: __mbt_su_b_4861.buffering, ended: __mbt_su_b_4861.ended, width: __mbt_su_b_4861.width, height: __mbt_su_b_4861.height } }
+  let failed_pin : player::MediaStatus = { let __mbt_su_b_4872 : player::MediaStatus = pinned(1000.0); player::MediaStatus::{ state: -1, duration: __mbt_su_b_4872.duration, position: __mbt_su_b_4872.position, buffered: __mbt_su_b_4872.buffered, playing: false, buffering: __mbt_su_b_4872.buffering, ended: __mbt_su_b_4872.ended, width: __mbt_su_b_4872.width, height: __mbt_su_b_4872.height } }
   let tf = player_glass_tester(true, "video", true, false, pin=failed_pin)
-  { let __mbt_aa_4862 = tf.drawn_glass().length() >= 3; let __mbt_aa_4863 : String = "phone failed card adds glass surface: \{tf.drawn_glass().length()}"; if !(__mbt_aa_4862) { panic("assertion failed at player_node_wbtest.mbt:185: " + __mbt_aa_4863) } }
-  { let __mbt_aa_4864 = mbt_compat::arr_iter(outside_shadows(tf)).any(fn(s) { s == glass_overlay_shadow() }); let __mbt_aa_4865 : String = "failed card uses glass_overlay_shadow"; if !(__mbt_aa_4864) { panic("assertion failed at player_node_wbtest.mbt:186: " + __mbt_aa_4865) } }
+  { let __mbt_aa_4873 = tf.drawn_glass().length() >= 3; let __mbt_aa_4874 : String = "phone failed card adds glass surface: \{tf.drawn_glass().length()}"; if !(__mbt_aa_4873) { panic("assertion failed at player_node_wbtest.mbt:185: " + __mbt_aa_4874) } }
+  { let __mbt_aa_4875 = mbt_compat::arr_iter(outside_shadows(tf)).any(fn(s) { s == glass_overlay_shadow() }); let __mbt_aa_4876 : String = "failed card uses glass_overlay_shadow"; if !(__mbt_aa_4875) { panic("assertion failed at player_node_wbtest.mbt:186: " + __mbt_aa_4876) } }
 
   let te = player_glass_tester(true, "video", true, false, pin=pinned(10000.0, ended=true))
-  { let __mbt_aa_4866 = te.drawn_glass().length() >= 3; let __mbt_aa_4867 : String = "phone ended card adds glass surface: \{te.drawn_glass().length()}"; if !(__mbt_aa_4866) { panic("assertion failed at player_node_wbtest.mbt:189: " + __mbt_aa_4867) } }
-  { let __mbt_aa_4868 = mbt_compat::arr_iter(outside_shadows(te)).any(fn(s) { s == glass_overlay_shadow() }); let __mbt_aa_4869 : String = "ended card uses glass_overlay_shadow"; if !(__mbt_aa_4868) { panic("assertion failed at player_node_wbtest.mbt:190: " + __mbt_aa_4869) } }
+  { let __mbt_aa_4877 = te.drawn_glass().length() >= 3; let __mbt_aa_4878 : String = "phone ended card adds glass surface: \{te.drawn_glass().length()}"; if !(__mbt_aa_4877) { panic("assertion failed at player_node_wbtest.mbt:189: " + __mbt_aa_4878) } }
+  { let __mbt_aa_4879 = mbt_compat::arr_iter(outside_shadows(te)).any(fn(s) { s == glass_overlay_shadow() }); let __mbt_aa_4880 : String = "ended card uses glass_overlay_shadow"; if !(__mbt_aa_4879) { panic("assertion failed at player_node_wbtest.mbt:190: " + __mbt_aa_4880) } }
 
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
@@ -222,10 +222,10 @@ test "player_node fluid scrubber timeline and volume: 5pt rest, 7.5pt hover, 10p
       // Rest: 5pt track & fill, zero circular dots (12x12/10x10), zero 38x24 white capsules
       let tracks_rest = scrubber_bars(t, sl, track_col)
       let fills_rest = scrubber_bars(t, sl, fill_col)
-      { let __mbt_aa_4870 = tracks_rest.length(); let __mbt_aa_4871 = 1; let __mbt_aa_4872 : String = "narrow=\{narrow} \{label} rest track count"; if !(__mbt_aa_4870 == __mbt_aa_4871) { panic("assert_eq failed at player_node_wbtest.mbt:246" + ": " + __mbt_aa_4872) } }
-      { let __mbt_aa_4873 = fills_rest.length(); let __mbt_aa_4874 = 1; let __mbt_aa_4875 : String = "narrow=\{narrow} \{label} rest fill count"; if !(__mbt_aa_4873 == __mbt_aa_4874) { panic("assert_eq failed at player_node_wbtest.mbt:247" + ": " + __mbt_aa_4875) } }
-      { let __mbt_aa_4876 = (tracks_rest[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4877 : String = "narrow=\{narrow} \{label} rest track h=\{mbt_compat::double_to_string(tracks_rest[0].3)}"; if !(__mbt_aa_4876) { panic("assertion failed at player_node_wbtest.mbt:248: " + __mbt_aa_4877) } }
-      { let __mbt_aa_4878 = (fills_rest[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4879 : String = "narrow=\{narrow} \{label} rest fill h=\{mbt_compat::double_to_string(fills_rest[0].3)}"; if !(__mbt_aa_4878) { panic("assertion failed at player_node_wbtest.mbt:249: " + __mbt_aa_4879) } }
+      { let __mbt_aa_4881 = tracks_rest.length(); let __mbt_aa_4882 = 1; let __mbt_aa_4883 : String = "narrow=\{narrow} \{label} rest track count"; if !(__mbt_aa_4881 == __mbt_aa_4882) { panic("assert_eq failed at player_node_wbtest.mbt:246" + ": " + __mbt_aa_4883) } }
+      { let __mbt_aa_4884 = fills_rest.length(); let __mbt_aa_4885 = 1; let __mbt_aa_4886 : String = "narrow=\{narrow} \{label} rest fill count"; if !(__mbt_aa_4884 == __mbt_aa_4885) { panic("assert_eq failed at player_node_wbtest.mbt:247" + ": " + __mbt_aa_4886) } }
+      { let __mbt_aa_4887 = (tracks_rest[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4888 : String = "narrow=\{narrow} \{label} rest track h=\{mbt_compat::double_to_string(tracks_rest[0].3)}"; if !(__mbt_aa_4887) { panic("assertion failed at player_node_wbtest.mbt:248: " + __mbt_aa_4888) } }
+      { let __mbt_aa_4889 = (fills_rest[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4890 : String = "narrow=\{narrow} \{label} rest fill h=\{mbt_compat::double_to_string(fills_rest[0].3)}"; if !(__mbt_aa_4889) { panic("assertion failed at player_node_wbtest.mbt:249: " + __mbt_aa_4890) } }
       let old_knobs = mbt_compat::arr_filter(t
         .drawn_rects(), fn(r) {
           r.0 >= sl.0 - 20.0 &&
@@ -237,50 +237,50 @@ test "player_node fluid scrubber timeline and volume: 5pt rest, 7.5pt hover, 10p
             (r.4 == 0xFFFFFFFFL && (r.2 - 38.0).abs() < 0.5 && (r.3 - 24.0).abs() < 0.5))
       })
 
-      { let __mbt_aa_4880 = old_knobs.length(); let __mbt_aa_4881 = 0; let __mbt_aa_4882 : String = "narrow=\{narrow} \{label} must have 0 circular dots or 38x24 capsules"; if !(__mbt_aa_4880 == __mbt_aa_4881) { panic("assert_eq failed at player_node_wbtest.mbt:261" + ": " + __mbt_aa_4882) } }
+      { let __mbt_aa_4891 = old_knobs.length(); let __mbt_aa_4892 = 0; let __mbt_aa_4893 : String = "narrow=\{narrow} \{label} must have 0 circular dots or 38x24 capsules"; if !(__mbt_aa_4891 == __mbt_aa_4892) { panic("assert_eq failed at player_node_wbtest.mbt:261" + ": " + __mbt_aa_4893) } }
       // Desktop hover -> swells to ~7.5pt with laid == 0 and 0 extra glass
       if !narrow {
         t.move_to(sl.0 + sl.2 * 0.4, cy)
         t.tree_frames_from_now()
         t.run_for(player_slider_settle_ms)
         for f in t.tree_frames() {
-          { let __mbt_aa_4883 = f.laid; let __mbt_aa_4884 = 0; let __mbt_aa_4885 : String = "\{label} hover swell must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_4883 == __mbt_aa_4884) { panic("assert_eq failed at player_node_wbtest.mbt:268" + ": " + __mbt_aa_4885) } }
+          { let __mbt_aa_4894 = f.laid; let __mbt_aa_4895 = 0; let __mbt_aa_4896 : String = "\{label} hover swell must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_4894 == __mbt_aa_4895) { panic("assert_eq failed at player_node_wbtest.mbt:268" + ": " + __mbt_aa_4896) } }
         }
-        { let __mbt_aa_4886 = t.drawn_glass().length(); let __mbt_aa_4887 = rest_glass; let __mbt_aa_4888 : String = "\{label} hover must add 0 glass"; if !(__mbt_aa_4886 == __mbt_aa_4887) { panic("assert_eq failed at player_node_wbtest.mbt:270" + ": " + __mbt_aa_4888) } }
+        { let __mbt_aa_4897 = t.drawn_glass().length(); let __mbt_aa_4898 = rest_glass; let __mbt_aa_4899 : String = "\{label} hover must add 0 glass"; if !(__mbt_aa_4897 == __mbt_aa_4898) { panic("assert_eq failed at player_node_wbtest.mbt:270" + ": " + __mbt_aa_4899) } }
         let tracks_hov = scrubber_bars(t, sl, track_col)
-        { let __mbt_aa_4889 = tracks_hov.length(); let __mbt_aa_4890 = 1; if !(__mbt_aa_4889 == __mbt_aa_4890) { panic("assert_eq failed at player_node_wbtest.mbt:272") } }
-        { let __mbt_aa_4891 = tracks_hov[0].3 >= 7.0 && tracks_hov[0].3 <= 8.0; let __mbt_aa_4892 : String = "\{label} hover track must swell to ~7.5pt, got \{mbt_compat::double_to_string(tracks_hov[0].3)}"; if !(__mbt_aa_4891) { panic("assertion failed at player_node_wbtest.mbt:273: " + __mbt_aa_4892) } }
+        { let __mbt_aa_4900 = tracks_hov.length(); let __mbt_aa_4901 = 1; if !(__mbt_aa_4900 == __mbt_aa_4901) { panic("assert_eq failed at player_node_wbtest.mbt:272") } }
+        { let __mbt_aa_4902 = tracks_hov[0].3 >= 7.0 && tracks_hov[0].3 <= 8.0; let __mbt_aa_4903 : String = "\{label} hover track must swell to ~7.5pt, got \{mbt_compat::double_to_string(tracks_hov[0].3)}"; if !(__mbt_aa_4902) { panic("assertion failed at player_node_wbtest.mbt:273: " + __mbt_aa_4903) } }
       }
       // Press & hold -> swells to ~10pt with 0 extra glass
       let x0 = sl.0 + sl.2 * 0.35
       let x1 = sl.0 + sl.2 * 0.70
       t.press_at(x0, cy)
       t.run_for(player_slider_hold_ms)
-      { let __mbt_aa_4893 = t.drawn_glass().length(); let __mbt_aa_4894 = rest_glass; let __mbt_aa_4895 : String = "narrow=\{narrow} \{label} held must add 0 glass"; if !(__mbt_aa_4893 == __mbt_aa_4894) { panic("assert_eq failed at player_node_wbtest.mbt:283" + ": " + __mbt_aa_4895) } }
+      { let __mbt_aa_4904 = t.drawn_glass().length(); let __mbt_aa_4905 = rest_glass; let __mbt_aa_4906 : String = "narrow=\{narrow} \{label} held must add 0 glass"; if !(__mbt_aa_4904 == __mbt_aa_4905) { panic("assert_eq failed at player_node_wbtest.mbt:283" + ": " + __mbt_aa_4906) } }
       let tracks_held = scrubber_bars(t, sl, track_col)
-      { let __mbt_aa_4896 = tracks_held.length(); let __mbt_aa_4897 = 1; if !(__mbt_aa_4896 == __mbt_aa_4897) { panic("assert_eq failed at player_node_wbtest.mbt:285") } }
-      { let __mbt_aa_4898 = tracks_held[0].3 >= 9.5 && tracks_held[0].3 <= 10.5; let __mbt_aa_4899 : String = "narrow=\{narrow} \{label} held track must swell to ~10pt, got \{mbt_compat::double_to_string(tracks_held[0].3)}"; if !(__mbt_aa_4898) { panic("assertion failed at player_node_wbtest.mbt:286: " + __mbt_aa_4899) } }
+      { let __mbt_aa_4907 = tracks_held.length(); let __mbt_aa_4908 = 1; if !(__mbt_aa_4907 == __mbt_aa_4908) { panic("assert_eq failed at player_node_wbtest.mbt:285") } }
+      { let __mbt_aa_4909 = tracks_held[0].3 >= 9.5 && tracks_held[0].3 <= 10.5; let __mbt_aa_4910 : String = "narrow=\{narrow} \{label} held track must swell to ~10pt, got \{mbt_compat::double_to_string(tracks_held[0].3)}"; if !(__mbt_aa_4909) { panic("assertion failed at player_node_wbtest.mbt:286: " + __mbt_aa_4910) } }
       // Drag -> laid == 0 on animation frames (volume laid == 0 throughout), 0 extra glass
       if label == "web-pages.drive.player.volume" {
         t.tree_frames_from_now()
         t.move_to(x1, cy)
       } else {
         t.move_to(x1, cy)
-        { let __mbt_aa_4900 = t.get(.Slider, label=label).rect; let __mbt_aa_4901 = sl; let __mbt_aa_4902 : String = "narrow=\{narrow} \{label} rect must not shift on drag"; if !(__mbt_aa_4900 == __mbt_aa_4901) { panic("assert_eq failed at player_node_wbtest.mbt:296" + ": " + __mbt_aa_4902) } }
+        { let __mbt_aa_4911 = t.get(.Slider, label=label).rect; let __mbt_aa_4912 = sl; let __mbt_aa_4913 : String = "narrow=\{narrow} \{label} rect must not shift on drag"; if !(__mbt_aa_4911 == __mbt_aa_4912) { panic("assert_eq failed at player_node_wbtest.mbt:296" + ": " + __mbt_aa_4913) } }
         t.tree_frames_from_now()
       }
       t.run_for(player_slider_drag_ms)
       for f in t.tree_frames() {
-        { let __mbt_aa_4903 = f.laid; let __mbt_aa_4904 = 0; let __mbt_aa_4905 : String = "narrow=\{narrow} \{label} drag must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_4903 == __mbt_aa_4904) { panic("assert_eq failed at player_node_wbtest.mbt:301" + ": " + __mbt_aa_4905) } }
+        { let __mbt_aa_4914 = f.laid; let __mbt_aa_4915 = 0; let __mbt_aa_4916 : String = "narrow=\{narrow} \{label} drag must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_4914 == __mbt_aa_4915) { panic("assert_eq failed at player_node_wbtest.mbt:301" + ": " + __mbt_aa_4916) } }
       }
-      { let __mbt_aa_4906 = t.drawn_glass().length(); let __mbt_aa_4907 = rest_glass; let __mbt_aa_4908 : String = "narrow=\{narrow} \{label} drag must add 0 glass"; if !(__mbt_aa_4906 == __mbt_aa_4907) { panic("assert_eq failed at player_node_wbtest.mbt:303" + ": " + __mbt_aa_4908) } }
+      { let __mbt_aa_4917 = t.drawn_glass().length(); let __mbt_aa_4918 = rest_glass; let __mbt_aa_4919 : String = "narrow=\{narrow} \{label} drag must add 0 glass"; if !(__mbt_aa_4917 == __mbt_aa_4918) { panic("assert_eq failed at player_node_wbtest.mbt:303" + ": " + __mbt_aa_4919) } }
       // Release & move pointer off -> returns to 5pt with laid == 0 and 0 extra glass
       if label == "web-pages.drive.player.volume" {
         t.tree_frames_from_now()
         t.release(x1, cy)
       } else {
         t.release(x1, cy)
-        { let __mbt_aa_4909 = t.get(.Slider, label=label).rect; let __mbt_aa_4910 = sl; let __mbt_aa_4911 : String = "narrow=\{narrow} \{label} rect must not shift on release"; if !(__mbt_aa_4909 == __mbt_aa_4910) { panic("assert_eq failed at player_node_wbtest.mbt:310" + ": " + __mbt_aa_4911) } }
+        { let __mbt_aa_4920 = t.get(.Slider, label=label).rect; let __mbt_aa_4921 = sl; let __mbt_aa_4922 : String = "narrow=\{narrow} \{label} rect must not shift on release"; if !(__mbt_aa_4920 == __mbt_aa_4921) { panic("assert_eq failed at player_node_wbtest.mbt:310" + ": " + __mbt_aa_4922) } }
         t.tree_frames_from_now()
       }
       if !narrow {
@@ -289,12 +289,12 @@ test "player_node fluid scrubber timeline and volume: 5pt rest, 7.5pt hover, 10p
       }
       t.run_for(player_slider_settle_ms)
       for f in t.tree_frames() {
-        { let __mbt_aa_4912 = f.laid; let __mbt_aa_4913 = 0; let __mbt_aa_4914 : String = "narrow=\{narrow} \{label} release must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_4912 == __mbt_aa_4913) { panic("assert_eq failed at player_node_wbtest.mbt:319" + ": " + __mbt_aa_4914) } }
+        { let __mbt_aa_4923 = f.laid; let __mbt_aa_4924 = 0; let __mbt_aa_4925 : String = "narrow=\{narrow} \{label} release must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_4923 == __mbt_aa_4924) { panic("assert_eq failed at player_node_wbtest.mbt:319" + ": " + __mbt_aa_4925) } }
       }
-      { let __mbt_aa_4915 = t.drawn_glass().length(); let __mbt_aa_4916 = rest_glass; let __mbt_aa_4917 : String = "narrow=\{narrow} \{label} settled must add 0 glass"; if !(__mbt_aa_4915 == __mbt_aa_4916) { panic("assert_eq failed at player_node_wbtest.mbt:321" + ": " + __mbt_aa_4917) } }
+      { let __mbt_aa_4926 = t.drawn_glass().length(); let __mbt_aa_4927 = rest_glass; let __mbt_aa_4928 : String = "narrow=\{narrow} \{label} settled must add 0 glass"; if !(__mbt_aa_4926 == __mbt_aa_4927) { panic("assert_eq failed at player_node_wbtest.mbt:321" + ": " + __mbt_aa_4928) } }
       let tracks_done = scrubber_bars(t, sl, track_col)
-      { let __mbt_aa_4918 = tracks_done.length(); let __mbt_aa_4919 = 1; if !(__mbt_aa_4918 == __mbt_aa_4919) { panic("assert_eq failed at player_node_wbtest.mbt:323") } }
-      { let __mbt_aa_4920 = (tracks_done[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4921 : String = "narrow=\{narrow} \{label} settled track must return to 5pt, got \{mbt_compat::double_to_string(tracks_done[0].3)}"; if !(__mbt_aa_4920) { panic("assertion failed at player_node_wbtest.mbt:324: " + __mbt_aa_4921) } }
+      { let __mbt_aa_4929 = tracks_done.length(); let __mbt_aa_4930 = 1; if !(__mbt_aa_4929 == __mbt_aa_4930) { panic("assert_eq failed at player_node_wbtest.mbt:323") } }
+      { let __mbt_aa_4931 = (tracks_done[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4932 : String = "narrow=\{narrow} \{label} settled track must return to 5pt, got \{mbt_compat::double_to_string(tracks_done[0].3)}"; if !(__mbt_aa_4931) { panic("assertion failed at player_node_wbtest.mbt:324: " + __mbt_aa_4932) } }
     }
   }
   // reduced_motion(): held as without it (10pt, 0 extra glass), only its swell at once
@@ -306,10 +306,10 @@ test "player_node fluid scrubber timeline and volume: 5pt rest, 7.5pt hover, 10p
     let x0 = sl.0 + sl.2 * 0.5
     tr.press_at(x0, cy)
     tr.run_for(player_slider_hold_ms)
-    { let __mbt_aa_4922 = tr.drawn_glass().length(); let __mbt_aa_4923 = rest_glass_r; let __mbt_aa_4924 : String = "reduced_motion \{label} held glass"; if !(__mbt_aa_4922 == __mbt_aa_4923) { panic("assert_eq failed at player_node_wbtest.mbt:339" + ": " + __mbt_aa_4924) } }
+    { let __mbt_aa_4933 = tr.drawn_glass().length(); let __mbt_aa_4934 = rest_glass_r; let __mbt_aa_4935 : String = "reduced_motion \{label} held glass"; if !(__mbt_aa_4933 == __mbt_aa_4934) { panic("assert_eq failed at player_node_wbtest.mbt:339" + ": " + __mbt_aa_4935) } }
     let tracks = scrubber_bars(tr, sl, track_col)
-    { let __mbt_aa_4925 = tracks.length(); let __mbt_aa_4926 = 1; if !(__mbt_aa_4925 == __mbt_aa_4926) { panic("assert_eq failed at player_node_wbtest.mbt:341") } }
-    { let __mbt_aa_4927 = (tracks[0].3 - 10.0).abs() < 0.2; let __mbt_aa_4928 : String = "reduced_motion \{label} held must be 10pt at once, got \{mbt_compat::double_to_string(tracks[0].3)}"; if !(__mbt_aa_4927) { panic("assertion failed at player_node_wbtest.mbt:342: " + __mbt_aa_4928) } }
+    { let __mbt_aa_4936 = tracks.length(); let __mbt_aa_4937 = 1; if !(__mbt_aa_4936 == __mbt_aa_4937) { panic("assert_eq failed at player_node_wbtest.mbt:341") } }
+    { let __mbt_aa_4938 = (tracks[0].3 - 10.0).abs() < 0.2; let __mbt_aa_4939 : String = "reduced_motion \{label} held must be 10pt at once, got \{mbt_compat::double_to_string(tracks[0].3)}"; if !(__mbt_aa_4938) { panic("assertion failed at player_node_wbtest.mbt:342: " + __mbt_aa_4939) } }
     tr.release(x0, cy)
     tr.run_for(player_slider_settle_ms)
   }
@@ -330,17 +330,17 @@ test "player_node fluid scrubber: tapping 25% and 75% maps 1:1 on inset timeline
   t.set_player(1, position=4000.0, duration=10000.0, playing=true)
   t.draw()
   let fills_40 = scrubber_bars(t, tl, media_dark_text)
-  { let __mbt_aa_4929 = fills_40.length(); let __mbt_aa_4930 = 1; if !(__mbt_aa_4929 == __mbt_aa_4930) { panic("assert_eq failed at player_node_wbtest.mbt:366") } }
-  { let __mbt_aa_4931 = (fills_40[0].0 - tl_left).abs() < 0.5; let __mbt_aa_4932 : String = "timeline fill left \{mbt_compat::double_to_string(fills_40[0].0)} vs inset \{mbt_compat::double_to_string(tl_left)}"; if !(__mbt_aa_4931) { panic("assertion failed at player_node_wbtest.mbt:367: " + __mbt_aa_4932) } }
+  { let __mbt_aa_4940 = fills_40.length(); let __mbt_aa_4941 = 1; if !(__mbt_aa_4940 == __mbt_aa_4941) { panic("assert_eq failed at player_node_wbtest.mbt:366") } }
+  { let __mbt_aa_4942 = (fills_40[0].0 - tl_left).abs() < 0.5; let __mbt_aa_4943 : String = "timeline fill left \{mbt_compat::double_to_string(fills_40[0].0)} vs inset \{mbt_compat::double_to_string(tl_left)}"; if !(__mbt_aa_4942) { panic("assertion failed at player_node_wbtest.mbt:367: " + __mbt_aa_4943) } }
   let expected_40 = tl_left + tl_span * 0.4
   let actual_40 = fills_40[0].0 + fills_40[0].2
-  { let __mbt_aa_4933 = (actual_40 - expected_40).abs() < 1.0; let __mbt_aa_4934 : String = "direct shown() fill right at 40%: \{mbt_compat::double_to_string(actual_40)} vs \{mbt_compat::double_to_string(expected_40)}"; if !(__mbt_aa_4933) { panic("assertion failed at player_node_wbtest.mbt:370: " + __mbt_aa_4934) } }
+  { let __mbt_aa_4944 = (actual_40 - expected_40).abs() < 1.0; let __mbt_aa_4945 : String = "direct shown() fill right at 40%: \{mbt_compat::double_to_string(actual_40)} vs \{mbt_compat::double_to_string(expected_40)}"; if !(__mbt_aa_4944) { panic("assertion failed at player_node_wbtest.mbt:370: " + __mbt_aa_4945) } }
   // Tap timeline at 25% and 75% (inset track [inset, w - inset])
   for pair in [(0.25, "2500"), (0.75, "7500")] {
     let (frac, ms_str) = pair
     let tap_x = tl_left + tl_span * frac
     t.tap(tap_x, tl_cy)
-    { let __mbt_aa_4935 = told(t, 11, value=ms_str); let __mbt_aa_4936 : String = "timeline tap at \{mbt_compat::double_to_string(frac)} must seek_near \{ms_str}"; if !(__mbt_aa_4935) { panic("assertion failed at player_node_wbtest.mbt:379: " + __mbt_aa_4936) } }
+    { let __mbt_aa_4946 = told(t, 11, value=ms_str); let __mbt_aa_4947 : String = "timeline tap at \{mbt_compat::double_to_string(frac)} must seek_near \{ms_str}"; if !(__mbt_aa_4946) { panic("assertion failed at player_node_wbtest.mbt:379: " + __mbt_aa_4947) } }
   }
   // Tap volume at 25% and 75% (full track 0..w, 0pt inset)
   let vol = t.get(.Slider, label="web-pages.drive.player.volume").rect
@@ -350,11 +350,11 @@ test "player_node fluid scrubber: tapping 25% and 75% maps 1:1 on inset timeline
     t.tap(tap_x, vol_cy)
     t.draw()
     let (v_now, _) = playing_for("k").media.volume()
-    { let __mbt_aa_4937 = (v_now - frac).abs() < 0.01; let __mbt_aa_4938 : String = "volume tap at \{mbt_compat::double_to_string(frac)} gave \{mbt_compat::double_to_string(v_now)}"; if !(__mbt_aa_4937) { panic("assertion failed at player_node_wbtest.mbt:389: " + __mbt_aa_4938) } }
+    { let __mbt_aa_4948 = (v_now - frac).abs() < 0.01; let __mbt_aa_4949 : String = "volume tap at \{mbt_compat::double_to_string(frac)} gave \{mbt_compat::double_to_string(v_now)}"; if !(__mbt_aa_4948) { panic("assertion failed at player_node_wbtest.mbt:389: " + __mbt_aa_4949) } }
     let vfills = scrubber_bars(t, vol, media_dark_text)
-    { let __mbt_aa_4939 = vfills.length(); let __mbt_aa_4940 = 1; if !(__mbt_aa_4939 == __mbt_aa_4940) { panic("assert_eq failed at player_node_wbtest.mbt:391") } }
+    { let __mbt_aa_4950 = vfills.length(); let __mbt_aa_4951 = 1; if !(__mbt_aa_4950 == __mbt_aa_4951) { panic("assert_eq failed at player_node_wbtest.mbt:391") } }
     let right = vfills[0].0 + vfills[0].2
-    { let __mbt_aa_4941 = (right - tap_x).abs() < 1.0; let __mbt_aa_4942 : String = "volume fill right \{mbt_compat::double_to_string(right)} vs tap \{mbt_compat::double_to_string(tap_x)}"; if !(__mbt_aa_4941) { panic("assertion failed at player_node_wbtest.mbt:393: " + __mbt_aa_4942) } }
+    { let __mbt_aa_4952 = (right - tap_x).abs() < 1.0; let __mbt_aa_4953 : String = "volume fill right \{mbt_compat::double_to_string(right)} vs tap \{mbt_compat::double_to_string(tap_x)}"; if !(__mbt_aa_4952) { panic("assertion failed at player_node_wbtest.mbt:393: " + __mbt_aa_4953) } }
   }
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
@@ -366,37 +366,37 @@ test "player_node fluid scrubber volume: Up commits release x, out-of-bounds cla
   let t = player_glass_tester(false, "video", true, false, pin=pinned(3000.0))
   let vol = t.get(.Slider, label="web-pages.drive.player.volume").rect
   let cy = vol.1 + vol.3 / 2.0
-  { let __mbt_aa_4943 = (vol.2 - 72.0).abs() < 0.5; let __mbt_aa_4944 : String = "desktop volume width must be 72pt, got \{mbt_compat::double_to_string(vol.2)}"; if !(__mbt_aa_4943) { panic("assertion failed at player_node_wbtest.mbt:405: " + __mbt_aa_4944) } }
+  { let __mbt_aa_4954 = (vol.2 - 72.0).abs() < 0.5; let __mbt_aa_4955 : String = "desktop volume width must be 72pt, got \{mbt_compat::double_to_string(vol.2)}"; if !(__mbt_aa_4954) { panic("assertion failed at player_node_wbtest.mbt:405: " + __mbt_aa_4955) } }
   // Down + Moved to x=18 (25%), then Up directly at x=54 (75%) -> commits 0.75
   t.press_at(vol.0 + 18.0, cy)
   t.move_to(vol.0 + 18.0, cy)
   t.draw()
   let (v_mid, _) = playing_for("k").media.volume()
-  { let __mbt_aa_4945 = (v_mid - 0.25).abs() < 0.01; let __mbt_aa_4946 : String = "volume at x=18 expected 0.25, got \{mbt_compat::double_to_string(v_mid)}"; if !(__mbt_aa_4945) { panic("assertion failed at player_node_wbtest.mbt:411: " + __mbt_aa_4946) } }
+  { let __mbt_aa_4956 = (v_mid - 0.25).abs() < 0.01; let __mbt_aa_4957 : String = "volume at x=18 expected 0.25, got \{mbt_compat::double_to_string(v_mid)}"; if !(__mbt_aa_4956) { panic("assertion failed at player_node_wbtest.mbt:411: " + __mbt_aa_4957) } }
   t.release(vol.0 + 54.0, cy)
   t.draw()
   let (v_up, _) = playing_for("k").media.volume()
-  { let __mbt_aa_4947 = (v_up - 0.75).abs() < 0.01; let __mbt_aa_4948 : String = "volume Up at x=54 must commit 0.75, got \{mbt_compat::double_to_string(v_up)}"; if !(__mbt_aa_4947) { panic("assertion failed at player_node_wbtest.mbt:415: " + __mbt_aa_4948) } }
+  { let __mbt_aa_4958 = (v_up - 0.75).abs() < 0.01; let __mbt_aa_4959 : String = "volume Up at x=54 must commit 0.75, got \{mbt_compat::double_to_string(v_up)}"; if !(__mbt_aa_4958) { panic("assertion failed at player_node_wbtest.mbt:415: " + __mbt_aa_4959) } }
   // Out-of-bounds clamp: x < 0 -> 0.0, x > w -> 1.0
   t.press_at(vol.0 + 36.0, cy)
   t.move_to(vol.0 - 20.0, cy)
   t.draw()
   let (v_lo, _) = playing_for("k").media.volume()
-  { let __mbt_aa_4949 = v_lo.abs() < 0.001; let __mbt_aa_4950 : String = "volume x<0 must clamp to 0.0, got \{mbt_compat::double_to_string(v_lo)}"; if !(__mbt_aa_4949) { panic("assertion failed at player_node_wbtest.mbt:421: " + __mbt_aa_4950) } }
+  { let __mbt_aa_4960 = v_lo.abs() < 0.001; let __mbt_aa_4961 : String = "volume x<0 must clamp to 0.0, got \{mbt_compat::double_to_string(v_lo)}"; if !(__mbt_aa_4960) { panic("assertion failed at player_node_wbtest.mbt:421: " + __mbt_aa_4961) } }
   t.release(vol.0 + vol.2 + 20.0, cy)
   t.draw()
   let (v_hi, _) = playing_for("k").media.volume()
-  { let __mbt_aa_4951 = (v_hi - 1.0).abs() < 0.001; let __mbt_aa_4952 : String = "volume x>w must clamp to 1.0, got \{mbt_compat::double_to_string(v_hi)}"; if !(__mbt_aa_4951) { panic("assertion failed at player_node_wbtest.mbt:425: " + __mbt_aa_4952) } }
+  { let __mbt_aa_4962 = (v_hi - 1.0).abs() < 0.001; let __mbt_aa_4963 : String = "volume x>w must clamp to 1.0, got \{mbt_compat::double_to_string(v_hi)}"; if !(__mbt_aa_4962) { panic("assertion failed at player_node_wbtest.mbt:425: " + __mbt_aa_4963) } }
   // Off (cancel): preserves last written value (0.40) and shrinks back to 5pt
   t.press_at(vol.0 + vol.2 * 0.4, cy)
   t.run_for(player_slider_hold_ms)
-  { let __mbt_aa_4953 = scrubber_bars(t, vol, track_col)[0].3 >= 9.5; let __mbt_aa_4954 : String = "held volume swelled to ~10pt"; if !(__mbt_aa_4953) { panic("assertion failed at player_node_wbtest.mbt:429: " + __mbt_aa_4954) } }
+  { let __mbt_aa_4964 = scrubber_bars(t, vol, track_col)[0].3 >= 9.5; let __mbt_aa_4965 : String = "held volume swelled to ~10pt"; if !(__mbt_aa_4964) { panic("assertion failed at player_node_wbtest.mbt:429: " + __mbt_aa_4965) } }
   t.touch(3, vol.0 + vol.2 * 0.9, cy)
   t.move_to(10.0, 10.0)
   t.run_for(player_slider_settle_ms)
   let (v_off, _) = playing_for("k").media.volume()
-  { let __mbt_aa_4955 = (v_off - 0.4).abs() < 0.01; let __mbt_aa_4956 : String = "Off must preserve last written volume 0.40, got \{mbt_compat::double_to_string(v_off)}"; if !(__mbt_aa_4955) { panic("assertion failed at player_node_wbtest.mbt:434: " + __mbt_aa_4956) } }
-  { let __mbt_aa_4957 = (scrubber_bars(t, vol, track_col)[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4958 : String = "Off must shrink volume back to 5pt"; if !(__mbt_aa_4957) { panic("assertion failed at player_node_wbtest.mbt:435: " + __mbt_aa_4958) } }
+  { let __mbt_aa_4966 = (v_off - 0.4).abs() < 0.01; let __mbt_aa_4967 : String = "Off must preserve last written volume 0.40, got \{mbt_compat::double_to_string(v_off)}"; if !(__mbt_aa_4966) { panic("assertion failed at player_node_wbtest.mbt:434: " + __mbt_aa_4967) } }
+  { let __mbt_aa_4968 = (scrubber_bars(t, vol, track_col)[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4969 : String = "Off must shrink volume back to 5pt"; if !(__mbt_aa_4968) { panic("assertion failed at player_node_wbtest.mbt:435: " + __mbt_aa_4969) } }
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
 }
@@ -408,27 +408,27 @@ test "player_node fluid scrubber buffered bar renders 0%, 60%, 100%, and 150% cl
   // 0% buffered: 0 drawn buffered rects
   let t0 = player_glass_tester(false, "video", true, false, pin=player::MediaStatus::{ ..pinned(2000.0), buffered: 0.0 })
   let tl0 = t0.get(.Slider, label="web-pages.drive.player.position").rect
-  { let __mbt_aa_4959 = scrubber_bars(t0, tl0, buf_color).length(); let __mbt_aa_4960 = 0; let __mbt_aa_4961 : String = "0% buffered must draw 0 buffered segments"; if !(__mbt_aa_4959 == __mbt_aa_4960) { panic("assert_eq failed at player_node_wbtest.mbt:450" + ": " + __mbt_aa_4961) } }
+  { let __mbt_aa_4970 = scrubber_bars(t0, tl0, buf_color).length(); let __mbt_aa_4971 = 0; let __mbt_aa_4972 : String = "0% buffered must draw 0 buffered segments"; if !(__mbt_aa_4970 == __mbt_aa_4971) { panic("assert_eq failed at player_node_wbtest.mbt:450" + ": " + __mbt_aa_4972) } }
   // 60% buffered: aligned left with inset track & fill, wider than 20% fill, inside inset track right
   let t60 = player_glass_tester(false, "video", true, false, pin=player::MediaStatus::{ ..pinned(2000.0), buffered: 6000.0 })
   let tl60 = t60.get(.Slider, label="web-pages.drive.player.position").rect
   let bufs60 = scrubber_bars(t60, tl60, buf_color)
   let fills60 = scrubber_bars(t60, tl60, fill_color)
-  { let __mbt_aa_4962 = bufs60.length(); let __mbt_aa_4963 = 1; let __mbt_aa_4964 : String = "expected 1 buffered segment at 60%"; if !(__mbt_aa_4962 == __mbt_aa_4963) { panic("assert_eq failed at player_node_wbtest.mbt:456" + ": " + __mbt_aa_4964) } }
-  { let __mbt_aa_4965 = fills60.length(); let __mbt_aa_4966 = 1; let __mbt_aa_4967 : String = "expected 1 active fill segment at 60%"; if !(__mbt_aa_4965 == __mbt_aa_4966) { panic("assert_eq failed at player_node_wbtest.mbt:457" + ": " + __mbt_aa_4967) } }
-  { let __mbt_aa_4968 = (bufs60[0].0 - (tl60.0 + player_track_inset)).abs() < 0.5; let __mbt_aa_4969 : String = "buffered left aligns with inset track left"; if !(__mbt_aa_4968) { panic("assertion failed at player_node_wbtest.mbt:458: " + __mbt_aa_4969) } }
-  { let __mbt_aa_4970 = (fills60[0].0 - bufs60[0].0).abs() < 0.5; let __mbt_aa_4971 : String = "fill left aligns with buffered left"; if !(__mbt_aa_4970) { panic("assertion failed at player_node_wbtest.mbt:462: " + __mbt_aa_4971) } }
-  { let __mbt_aa_4972 = bufs60[0].2 > fills60[0].2 + 10.0; let __mbt_aa_4973 : String = "60% buffered must be wider than 20% fill"; if !(__mbt_aa_4972) { panic("assertion failed at player_node_wbtest.mbt:463: " + __mbt_aa_4973) } }
-  { let __mbt_aa_4974 = bufs60[0].0 + bufs60[0].2 <= tl60.0 + tl60.2 - player_track_inset + 0.5; let __mbt_aa_4975 : String = "60% buffered inside inset track right"; if !(__mbt_aa_4974) { panic("assertion failed at player_node_wbtest.mbt:464: " + __mbt_aa_4975) } }
+  { let __mbt_aa_4973 = bufs60.length(); let __mbt_aa_4974 = 1; let __mbt_aa_4975 : String = "expected 1 buffered segment at 60%"; if !(__mbt_aa_4973 == __mbt_aa_4974) { panic("assert_eq failed at player_node_wbtest.mbt:456" + ": " + __mbt_aa_4975) } }
+  { let __mbt_aa_4976 = fills60.length(); let __mbt_aa_4977 = 1; let __mbt_aa_4978 : String = "expected 1 active fill segment at 60%"; if !(__mbt_aa_4976 == __mbt_aa_4977) { panic("assert_eq failed at player_node_wbtest.mbt:457" + ": " + __mbt_aa_4978) } }
+  { let __mbt_aa_4979 = (bufs60[0].0 - (tl60.0 + player_track_inset)).abs() < 0.5; let __mbt_aa_4980 : String = "buffered left aligns with inset track left"; if !(__mbt_aa_4979) { panic("assertion failed at player_node_wbtest.mbt:458: " + __mbt_aa_4980) } }
+  { let __mbt_aa_4981 = (fills60[0].0 - bufs60[0].0).abs() < 0.5; let __mbt_aa_4982 : String = "fill left aligns with buffered left"; if !(__mbt_aa_4981) { panic("assertion failed at player_node_wbtest.mbt:462: " + __mbt_aa_4982) } }
+  { let __mbt_aa_4983 = bufs60[0].2 > fills60[0].2 + 10.0; let __mbt_aa_4984 : String = "60% buffered must be wider than 20% fill"; if !(__mbt_aa_4983) { panic("assertion failed at player_node_wbtest.mbt:463: " + __mbt_aa_4984) } }
+  { let __mbt_aa_4985 = bufs60[0].0 + bufs60[0].2 <= tl60.0 + tl60.2 - player_track_inset + 0.5; let __mbt_aa_4986 : String = "60% buffered inside inset track right"; if !(__mbt_aa_4985) { panic("assertion failed at player_node_wbtest.mbt:464: " + __mbt_aa_4986) } }
   // 100% and 150% buffered: right edge reaches inset track right (tl.0 + tl.2 - inset) within 0.5pt
   for buf_ms in [10000.0, 15000.0] {
     let tf = player_glass_tester(false, "video", true, false, pin=player::MediaStatus::{ ..pinned(2000.0), buffered: buf_ms })
     let tlf = tf.get(.Slider, label="web-pages.drive.player.position").rect
     let bufs = scrubber_bars(tf, tlf, buf_color)
-    { let __mbt_aa_4976 = bufs.length(); let __mbt_aa_4977 = 1; let __mbt_aa_4978 : String = "expected 1 buffered segment at \{mbt_compat::double_to_string(buf_ms)}ms"; if !(__mbt_aa_4976 == __mbt_aa_4977) { panic("assert_eq failed at player_node_wbtest.mbt:473" + ": " + __mbt_aa_4978) } }
+    { let __mbt_aa_4987 = bufs.length(); let __mbt_aa_4988 = 1; let __mbt_aa_4989 : String = "expected 1 buffered segment at \{mbt_compat::double_to_string(buf_ms)}ms"; if !(__mbt_aa_4987 == __mbt_aa_4988) { panic("assert_eq failed at player_node_wbtest.mbt:473" + ": " + __mbt_aa_4989) } }
     let track_right = tlf.0 + tlf.2 - player_track_inset
     let buf_right = bufs[0].0 + bufs[0].2
-    { let __mbt_aa_4979 = (buf_right - track_right).abs() <= 0.5; let __mbt_aa_4980 : String = "buf_ms=\{mbt_compat::double_to_string(buf_ms)}: buffered right \{mbt_compat::double_to_string(buf_right)} must reach inset track right \{mbt_compat::double_to_string(track_right)}"; if !(__mbt_aa_4979) { panic("assertion failed at player_node_wbtest.mbt:476: " + __mbt_aa_4980) } }
+    { let __mbt_aa_4990 = (buf_right - track_right).abs() <= 0.5; let __mbt_aa_4991 : String = "buf_ms=\{mbt_compat::double_to_string(buf_ms)}: buffered right \{mbt_compat::double_to_string(buf_right)} must reach inset track right \{mbt_compat::double_to_string(track_right)}"; if !(__mbt_aa_4990) { panic("assertion failed at player_node_wbtest.mbt:476: " + __mbt_aa_4991) } }
   }
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
@@ -445,11 +445,11 @@ test "player_node fluid scrubber: cancel (Off) shrinks back to 5pt and Tab focus
   let tl_cy = tl_rect.1 + tl_rect.3 / 2.0
   t.press_at(tl_rect.0 + tl_rect.2 * 0.4, tl_cy)
   t.run_for(player_slider_hold_ms)
-  { let __mbt_aa_4981 = scrubber_bars(t, tl_rect, track_col)[0].3 >= 9.5; let __mbt_aa_4982 : String = "held timeline swelled to ~10pt"; if !(__mbt_aa_4981) { panic("assertion failed at player_node_wbtest.mbt:496: " + __mbt_aa_4982) } }
+  { let __mbt_aa_4992 = scrubber_bars(t, tl_rect, track_col)[0].3 >= 9.5; let __mbt_aa_4993 : String = "held timeline swelled to ~10pt"; if !(__mbt_aa_4992) { panic("assertion failed at player_node_wbtest.mbt:496: " + __mbt_aa_4993) } }
   t.touch(3, tl_rect.0 + tl_rect.2 * 0.4, tl_cy)
   t.move_to(10.0, 10.0)
   t.run_for(player_slider_settle_ms)
-  { let __mbt_aa_4983 = (scrubber_bars(t, tl_rect, track_col)[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4984 : String = "Off/cancel must shrink timeline back to 5pt"; if !(__mbt_aa_4983) { panic("assertion failed at player_node_wbtest.mbt:500: " + __mbt_aa_4984) } }
+  { let __mbt_aa_4994 = (scrubber_bars(t, tl_rect, track_col)[0].3 - 5.0).abs() < 0.2; let __mbt_aa_4995 : String = "Off/cancel must shrink timeline back to 5pt"; if !(__mbt_aa_4994) { panic("assertion failed at player_node_wbtest.mbt:500: " + __mbt_aa_4995) } }
   // Helper: 2pt outset focus pill around track rect (w - 2*inset + 4, h ~ 9pt at rest)
   let has_focus_ring = fn(sl : (Double, Double, Double, Double), inset : Double) -> Bool {
 
@@ -475,12 +475,12 @@ test "player_node fluid scrubber: cancel (Off) shrinks back to 5pt and Tab focus
       break
     }
   }
-  { let __mbt_aa_4985 = reached_tl; let __mbt_aa_4986 : String = "Tab must reach timeline slider"; if !(__mbt_aa_4985) { panic("assertion failed at player_node_wbtest.mbt:529: " + __mbt_aa_4986) } }
-  { let __mbt_aa_4987 = has_focus_ring(tl_rect, player_track_inset); let __mbt_aa_4988 : String = "focused timeline slider must draw outset pill focus ring"; if !(__mbt_aa_4987) { panic("assertion failed at player_node_wbtest.mbt:530: " + __mbt_aa_4988) } }
+  { let __mbt_aa_4996 = reached_tl; let __mbt_aa_4997 : String = "Tab must reach timeline slider"; if !(__mbt_aa_4996) { panic("assertion failed at player_node_wbtest.mbt:529: " + __mbt_aa_4997) } }
+  { let __mbt_aa_4998 = has_focus_ring(tl_rect, player_track_inset); let __mbt_aa_4999 : String = "focused timeline slider must draw outset pill focus ring"; if !(__mbt_aa_4998) { panic("assertion failed at player_node_wbtest.mbt:530: " + __mbt_aa_4999) } }
   let before_views = t.views().length()
   t.key(ui::key_code_right)
   t.draw()
-  { let __mbt_aa_4990 = ({ let __mbt_sl_4989 = t.views(); mbt_compat::arr_iter(mbt_compat::array_slice_clamp(__mbt_sl_4989, before_views, __mbt_sl_4989.length())) }).any(fn(l) { mbt_compat::str_has_prefix(l, "control 1 11 ") }); let __mbt_aa_4991 : String = "Right arrow on focused timeline must seek_near"; if !(__mbt_aa_4990) { panic("assertion failed at player_node_wbtest.mbt:534: " + __mbt_aa_4991) } }
+  { let __mbt_aa_5001 = ({ let __mbt_sl_5000 = t.views(); mbt_compat::arr_iter(mbt_compat::array_slice_clamp(__mbt_sl_5000, before_views, __mbt_sl_5000.length())) }).any(fn(l) { mbt_compat::str_has_prefix(l, "control 1 11 ") }); let __mbt_aa_5002 : String = "Right arrow on focused timeline must seek_near"; if !(__mbt_aa_5001) { panic("assertion failed at player_node_wbtest.mbt:534: " + __mbt_aa_5002) } }
   // Tab to volume slider
   let vol_label = "web-pages.drive.player.volume"
   let mut reached_vol = false
@@ -491,14 +491,14 @@ test "player_node fluid scrubber: cancel (Off) shrinks back to 5pt and Tab focus
       break
     }
   }
-  { let __mbt_aa_4992 = reached_vol; let __mbt_aa_4993 : String = "Tab must reach volume slider"; if !(__mbt_aa_4992) { panic("assertion failed at player_node_wbtest.mbt:548: " + __mbt_aa_4993) } }
+  { let __mbt_aa_5003 = reached_vol; let __mbt_aa_5004 : String = "Tab must reach volume slider"; if !(__mbt_aa_5003) { panic("assertion failed at player_node_wbtest.mbt:548: " + __mbt_aa_5004) } }
   let vol_rect = t.get(.Slider, label=vol_label).rect
-  { let __mbt_aa_4994 = has_focus_ring(vol_rect, 0.0); let __mbt_aa_4995 : String = "focused volume slider must draw outset pill focus ring"; if !(__mbt_aa_4994) { panic("assertion failed at player_node_wbtest.mbt:550: " + __mbt_aa_4995) } }
+  { let __mbt_aa_5005 = has_focus_ring(vol_rect, 0.0); let __mbt_aa_5006 : String = "focused volume slider must draw outset pill focus ring"; if !(__mbt_aa_5005) { panic("assertion failed at player_node_wbtest.mbt:550: " + __mbt_aa_5006) } }
   t.key(ui::key_code_left)
   t.key(ui::key_code_left)
   t.draw()
   let (v_after, _) = playing_for("k").media.volume()
-  { let __mbt_aa_4996 = v_after < 0.55; let __mbt_aa_4997 : String = "Left arrows on focused volume must decrease volume: \{mbt_compat::double_to_string(v_after)}"; if !(__mbt_aa_4996) { panic("assertion failed at player_node_wbtest.mbt:555: " + __mbt_aa_4997) } }
+  { let __mbt_aa_5007 = v_after < 0.55; let __mbt_aa_5008 : String = "Left arrows on focused volume must decrease volume: \{mbt_compat::double_to_string(v_after)}"; if !(__mbt_aa_5007) { panic("assertion failed at player_node_wbtest.mbt:555: " + __mbt_aa_5008) } }
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
 }
@@ -512,23 +512,23 @@ test "player_node fluid scrubber 72pt volume at 1%: right edge stays 0.72pt acro
   t.draw()
   let vol = t.get(.Slider, label="web-pages.drive.player.volume").rect
   let cy = vol.1 + vol.3 / 2.0
-  { let __mbt_aa_4998 = (vol.2 - 72.0).abs() < 0.5; let __mbt_aa_4999 : String = "desktop volume width must be 72pt, got \{mbt_compat::double_to_string(vol.2)}"; if !(__mbt_aa_4998) { panic("assertion failed at player_node_wbtest.mbt:569: " + __mbt_aa_4999) } }
+  { let __mbt_aa_5009 = (vol.2 - 72.0).abs() < 0.5; let __mbt_aa_5010 : String = "desktop volume width must be 72pt, got \{mbt_compat::double_to_string(vol.2)}"; if !(__mbt_aa_5009) { panic("assertion failed at player_node_wbtest.mbt:569: " + __mbt_aa_5010) } }
   // Tap at 1% (x = 0.72pt) and move pointer away to settle at idle 5pt
   t.tap(vol.0 + 0.72, cy)
   t.move_to(10.0, 10.0)
   t.run_for(player_slider_settle_ms)
   let (v1, _) = playing_for("k").media.volume()
-  { let __mbt_aa_5000 = (v1 - 0.01).abs() < 0.001; let __mbt_aa_5001 : String = "expected volume 0.01, got \{mbt_compat::double_to_string(v1)}"; if !(__mbt_aa_5000) { panic("assertion failed at player_node_wbtest.mbt:575: " + __mbt_aa_5001) } }
+  { let __mbt_aa_5011 = (v1 - 0.01).abs() < 0.001; let __mbt_aa_5012 : String = "expected volume 0.01, got \{mbt_compat::double_to_string(v1)}"; if !(__mbt_aa_5011) { panic("assertion failed at player_node_wbtest.mbt:575: " + __mbt_aa_5012) } }
   let verify_bar = fn(expected_h : Double, label : String) {
     let tracks = scrubber_bars(t, vol, track_col)
     let fills = scrubber_bars(t, vol, fill_col)
-    { let __mbt_aa_5002 = tracks.length(); let __mbt_aa_5003 = 1; let __mbt_aa_5004 : String = "\{label}: expected 1 track"; if !(__mbt_aa_5002 == __mbt_aa_5003) { panic("assert_eq failed at player_node_wbtest.mbt:579" + ": " + __mbt_aa_5004) } }
-    { let __mbt_aa_5005 = fills.length(); let __mbt_aa_5006 = 1; let __mbt_aa_5007 : String = "\{label}: expected 1 fill at 1%"; if !(__mbt_aa_5005 == __mbt_aa_5006) { panic("assert_eq failed at player_node_wbtest.mbt:580" + ": " + __mbt_aa_5007) } }
+    { let __mbt_aa_5013 = tracks.length(); let __mbt_aa_5014 = 1; let __mbt_aa_5015 : String = "\{label}: expected 1 track"; if !(__mbt_aa_5013 == __mbt_aa_5014) { panic("assert_eq failed at player_node_wbtest.mbt:579" + ": " + __mbt_aa_5015) } }
+    { let __mbt_aa_5016 = fills.length(); let __mbt_aa_5017 = 1; let __mbt_aa_5018 : String = "\{label}: expected 1 fill at 1%"; if !(__mbt_aa_5016 == __mbt_aa_5017) { panic("assert_eq failed at player_node_wbtest.mbt:580" + ": " + __mbt_aa_5018) } }
     let tr = tracks[0]
     let fl = fills[0]
-    { let __mbt_aa_5008 = (tr.3 - expected_h).abs() < 0.3; let __mbt_aa_5009 : String = "\{label}: track h=\{mbt_compat::double_to_string(tr.3)} vs \{mbt_compat::double_to_string(expected_h)}"; if !(__mbt_aa_5008) { panic("assertion failed at player_node_wbtest.mbt:583: " + __mbt_aa_5009) } }
+    { let __mbt_aa_5019 = (tr.3 - expected_h).abs() < 0.3; let __mbt_aa_5020 : String = "\{label}: track h=\{mbt_compat::double_to_string(tr.3)} vs \{mbt_compat::double_to_string(expected_h)}"; if !(__mbt_aa_5019) { panic("assertion failed at player_node_wbtest.mbt:583: " + __mbt_aa_5020) } }
     let right_dx = fl.0 + fl.2 - tr.0
-    { let __mbt_aa_5010 = (right_dx - 0.72).abs() < 0.05; let __mbt_aa_5011 : String = "\{label}: 1% fill right_dx=\{mbt_compat::double_to_string(right_dx)} must stay 0.72pt"; if !(__mbt_aa_5010) { panic("assertion failed at player_node_wbtest.mbt:585: " + __mbt_aa_5011) } }
+    { let __mbt_aa_5021 = (right_dx - 0.72).abs() < 0.05; let __mbt_aa_5022 : String = "\{label}: 1% fill right_dx=\{mbt_compat::double_to_string(right_dx)} must stay 0.72pt"; if !(__mbt_aa_5021) { panic("assertion failed at player_node_wbtest.mbt:585: " + __mbt_aa_5022) } }
     let fill_insts = mbt_compat::arr_filter(t
       .drawn_instances(), fn(inst) {
         inst[5] == 0.0 &&
@@ -537,15 +537,15 @@ test "player_node fluid scrubber 72pt volume at 1%: right edge stays 0.72pt acro
         (inst[3] - tr.3).abs() < 0.2
     })
 
-    { let __mbt_aa_5012 = fill_insts.length(); let __mbt_aa_5013 = 1; let __mbt_aa_5014 : String = "\{label}: expected 1 fill instance"; if !(__mbt_aa_5012 == __mbt_aa_5013) { panic("assert_eq failed at player_node_wbtest.mbt:594" + ": " + __mbt_aa_5014) } }
+    { let __mbt_aa_5023 = fill_insts.length(); let __mbt_aa_5024 = 1; let __mbt_aa_5025 : String = "\{label}: expected 1 fill instance"; if !(__mbt_aa_5023 == __mbt_aa_5024) { panic("assert_eq failed at player_node_wbtest.mbt:594" + ": " + __mbt_aa_5025) } }
     let inst = fill_insts[0]
     let r_exp = tr.3 / 2.0
-    { let __mbt_aa_5015 = (inst[16] - tr.0).abs() < 0.1; let __mbt_aa_5016 : String = "\{label}: clip x0=\{mbt_compat::double_to_string(inst[16])} vs \{mbt_compat::double_to_string(tr.0)}"; if !(__mbt_aa_5015) { panic("assertion failed at player_node_wbtest.mbt:597: " + __mbt_aa_5016) } }
-    { let __mbt_aa_5017 = (inst[17] - tr.1).abs() < 0.1; let __mbt_aa_5018 : String = "\{label}: clip y0=\{mbt_compat::double_to_string(inst[17])} vs \{mbt_compat::double_to_string(tr.1)}"; if !(__mbt_aa_5017) { panic("assertion failed at player_node_wbtest.mbt:598: " + __mbt_aa_5018) } }
-    { let __mbt_aa_5019 = (inst[18] - (tr.0 + tr.2)).abs() < 0.1; let __mbt_aa_5020 : String = "\{label}: clip x1=\{mbt_compat::double_to_string(inst[18])} vs \{mbt_compat::double_to_string(tr.0 + tr.2)}"; if !(__mbt_aa_5019) { panic("assertion failed at player_node_wbtest.mbt:599: " + __mbt_aa_5020) } }
-    { let __mbt_aa_5021 = (inst[19] - (tr.1 + tr.3)).abs() < 0.1; let __mbt_aa_5022 : String = "\{label}: clip y1=\{mbt_compat::double_to_string(inst[19])} vs \{mbt_compat::double_to_string(tr.1 + tr.3)}"; if !(__mbt_aa_5021) { panic("assertion failed at player_node_wbtest.mbt:600: " + __mbt_aa_5022) } }
+    { let __mbt_aa_5026 = (inst[16] - tr.0).abs() < 0.1; let __mbt_aa_5027 : String = "\{label}: clip x0=\{mbt_compat::double_to_string(inst[16])} vs \{mbt_compat::double_to_string(tr.0)}"; if !(__mbt_aa_5026) { panic("assertion failed at player_node_wbtest.mbt:597: " + __mbt_aa_5027) } }
+    { let __mbt_aa_5028 = (inst[17] - tr.1).abs() < 0.1; let __mbt_aa_5029 : String = "\{label}: clip y0=\{mbt_compat::double_to_string(inst[17])} vs \{mbt_compat::double_to_string(tr.1)}"; if !(__mbt_aa_5028) { panic("assertion failed at player_node_wbtest.mbt:598: " + __mbt_aa_5029) } }
+    { let __mbt_aa_5030 = (inst[18] - (tr.0 + tr.2)).abs() < 0.1; let __mbt_aa_5031 : String = "\{label}: clip x1=\{mbt_compat::double_to_string(inst[18])} vs \{mbt_compat::double_to_string(tr.0 + tr.2)}"; if !(__mbt_aa_5030) { panic("assertion failed at player_node_wbtest.mbt:599: " + __mbt_aa_5031) } }
+    { let __mbt_aa_5032 = (inst[19] - (tr.1 + tr.3)).abs() < 0.1; let __mbt_aa_5033 : String = "\{label}: clip y1=\{mbt_compat::double_to_string(inst[19])} vs \{mbt_compat::double_to_string(tr.1 + tr.3)}"; if !(__mbt_aa_5032) { panic("assertion failed at player_node_wbtest.mbt:600: " + __mbt_aa_5033) } }
     for ci in 24..=27 {
-      { let __mbt_aa_5023 = (inst[ci] - r_exp).abs() < 0.1; let __mbt_aa_5024 : String = "\{label}: clip corner[\{ci}]=\{mbt_compat::double_to_string(inst[ci])} vs \{mbt_compat::double_to_string(r_exp)}"; if !(__mbt_aa_5023) { panic("assertion failed at player_node_wbtest.mbt:602: " + __mbt_aa_5024) } }
+      { let __mbt_aa_5034 = (inst[ci] - r_exp).abs() < 0.1; let __mbt_aa_5035 : String = "\{label}: clip corner[\{ci}]=\{mbt_compat::double_to_string(inst[ci])} vs \{mbt_compat::double_to_string(r_exp)}"; if !(__mbt_aa_5034) { panic("assertion failed at player_node_wbtest.mbt:602: " + __mbt_aa_5035) } }
     }
   }
   // 1. Idle (5.0pt)
@@ -567,7 +567,7 @@ test "player_node fluid scrubber 72pt volume at 1%: right edge stays 0.72pt acro
 
 ///|
 test "light mode video AlongTime bare 3pt progress line keeps white fill and dark track over raw video stage" {
-  let __mbt_defer_fn_5025 = fn() -> Unit {
+  let __mbt_defer_fn_5036 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -579,18 +579,18 @@ test "light mode video AlongTime bare 3pt progress line keeps white fill and dar
   // Hide floating controls so AlongTime renders the bare 3pt bottom progress line directly on the video stage.
   t.tap(195.0, 400.0)
   t.run_for(playing_for("k").media.times().1 + player::media_sleep_ms + 500.0)
-  { let __mbt_aa_5026 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5027 : String = "controls hidden before AlongTime"; if !(__mbt_aa_5026) { panic("assertion failed at player_node_wbtest.mbt:632: " + __mbt_aa_5027) } }
+  { let __mbt_aa_5037 = t.query(.Slider, label="web-pages.drive.player.position") is Option::None; let __mbt_aa_5038 : String = "controls hidden before AlongTime"; if !(__mbt_aa_5037) { panic("assertion failed at player_node_wbtest.mbt:632: " + __mbt_aa_5038) } }
   t.press_at(100.0, 300.0)
   t.move_to(130.0, 300.0)
   t.draw()
-  { let __mbt_aa_5028 = t.rect_of("1×") is Some(_); let __mbt_aa_5029 : String = "AlongTime HUD must be visible"; if !(__mbt_aa_5028) { panic("assertion failed at player_node_wbtest.mbt:636: " + __mbt_aa_5029) } }
+  { let __mbt_aa_5039 = t.rect_of("1×") is Some(_); let __mbt_aa_5040 : String = "AlongTime HUD must be visible"; if !(__mbt_aa_5039) { panic("assertion failed at player_node_wbtest.mbt:636: " + __mbt_aa_5040) } }
   let bar_rects = mbt_compat::arr_filter(t
     .drawn_rects(), fn(r) { (r.3 - player_scrub_bar_h).abs() < 0.5 && r.1 > 700.0 })
 
-  { let __mbt_aa_5030 = mbt_compat::arr_iter(bar_rects).any(fn(r) { r.4 == media_dark_text }); let __mbt_aa_5031 : String = "bare 3pt video progress line fill must stay media_dark_text in light mode"; if !(__mbt_aa_5030) { panic("assertion failed at player_node_wbtest.mbt:640: " + __mbt_aa_5031) } }
-  { let __mbt_aa_5032 = mbt_compat::arr_iter(bar_rects).any(fn(r) { r.4 == 0x00000040L }); let __mbt_aa_5033 : String = "bare 3pt video progress line track must use translucent dark scrim 0x00000040L"; if !(__mbt_aa_5032) { panic("assertion failed at player_node_wbtest.mbt:644: " + __mbt_aa_5033) } }
-  { let __mbt_aa_5034 = !mbt_compat::arr_iter(bar_rects).any(fn(r) { r.4 == theme().p.text }); let __mbt_aa_5035 : String = "bare 3pt video progress line must not draw dark light-mode theme().p.text directly over video"; if !(__mbt_aa_5034) { panic("assertion failed at player_node_wbtest.mbt:648: " + __mbt_aa_5035) } }
-  let __mbt_defer_res_5036 = t.release(130.0, 300.0)
-  __mbt_defer_fn_5025()
-  __mbt_defer_res_5036
+  { let __mbt_aa_5041 = mbt_compat::arr_iter(bar_rects).any(fn(r) { r.4 == media_dark_text }); let __mbt_aa_5042 : String = "bare 3pt video progress line fill must stay media_dark_text in light mode"; if !(__mbt_aa_5041) { panic("assertion failed at player_node_wbtest.mbt:640: " + __mbt_aa_5042) } }
+  { let __mbt_aa_5043 = mbt_compat::arr_iter(bar_rects).any(fn(r) { r.4 == 0x00000040L }); let __mbt_aa_5044 : String = "bare 3pt video progress line track must use translucent dark scrim 0x00000040L"; if !(__mbt_aa_5043) { panic("assertion failed at player_node_wbtest.mbt:644: " + __mbt_aa_5044) } }
+  { let __mbt_aa_5045 = !mbt_compat::arr_iter(bar_rects).any(fn(r) { r.4 == theme().p.text }); let __mbt_aa_5046 : String = "bare 3pt video progress line must not draw dark light-mode theme().p.text directly over video"; if !(__mbt_aa_5045) { panic("assertion failed at player_node_wbtest.mbt:648: " + __mbt_aa_5046) } }
+  let __mbt_defer_res_5047 = t.release(130.0, 300.0)
+  __mbt_defer_fn_5036()
+  __mbt_defer_res_5047
 }

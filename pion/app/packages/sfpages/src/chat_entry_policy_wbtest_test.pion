@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "motion"
@@ -36,69 +36,69 @@ test "chat_entry_policy covers all 14 Entry variants accurately" {
   // Structural non-list items
   for e in [sfbase::Entry::Top, sfbase::Entry::Foot] {
     let p = chat_entry_policy(e)
-    { let __mbt_aa_2106 = p.stage.lane; let __mbt_aa_2107 = motion::StageLane::Structural; if !(__mbt_aa_2106 == __mbt_aa_2107) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:37") } }
-    { let __mbt_aa_2108 = p.stage.during_barrier; let __mbt_aa_2109 = motion::StageDuringBarrier::Keep; if !(__mbt_aa_2108 == __mbt_aa_2109) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:38") } }
-    { let __mbt_aa_2110 = p.in_list; mbt_compat::assert_false(__mbt_aa_2110, "chat_entry_policy_wbtest.mbt:39") }
-    { let __mbt_aa_2111 = p.stage.live_removable; mbt_compat::assert_false(__mbt_aa_2111, "chat_entry_policy_wbtest.mbt:40") }
-    { let __mbt_aa_2112 = p.stage.rekey_on_prev_change; mbt_compat::assert_false(__mbt_aa_2112, "chat_entry_policy_wbtest.mbt:41") }
-    { let __mbt_aa_2113 = p.follow_role is ChatFollowRole::Ignore; mbt_compat::assert_true(__mbt_aa_2113, "chat_entry_policy_wbtest.mbt:42") }
-    { let __mbt_aa_2114 = p.live_role is ChatLiveRole::LiveNever; mbt_compat::assert_true(__mbt_aa_2114, "chat_entry_policy_wbtest.mbt:43") }
+    { let __mbt_aa_2313 = p.stage.lane; let __mbt_aa_2314 = motion::StageLane::Structural; if !(__mbt_aa_2313 == __mbt_aa_2314) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:37") } }
+    { let __mbt_aa_2315 = p.stage.during_barrier; let __mbt_aa_2316 = motion::StageDuringBarrier::Keep; if !(__mbt_aa_2315 == __mbt_aa_2316) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:38") } }
+    { let __mbt_aa_2317 = p.in_list; mbt_compat::assert_false(__mbt_aa_2317, "chat_entry_policy_wbtest.mbt:39") }
+    { let __mbt_aa_2318 = p.stage.live_removable; mbt_compat::assert_false(__mbt_aa_2318, "chat_entry_policy_wbtest.mbt:40") }
+    { let __mbt_aa_2319 = p.stage.rekey_on_prev_change; mbt_compat::assert_false(__mbt_aa_2319, "chat_entry_policy_wbtest.mbt:41") }
+    { let __mbt_aa_2320 = p.follow_role is ChatFollowRole::Ignore; mbt_compat::assert_true(__mbt_aa_2320, "chat_entry_policy_wbtest.mbt:42") }
+    { let __mbt_aa_2321 = p.live_role is ChatLiveRole::LiveNever; mbt_compat::assert_true(__mbt_aa_2321, "chat_entry_policy_wbtest.mbt:43") }
   }
 
   // Older
   let p_older = chat_entry_policy(sfbase::Entry::Older(""))
-  { let __mbt_aa_2115 = p_older.stage.lane; let __mbt_aa_2116 = motion::StageLane::Structural; if !(__mbt_aa_2115 == __mbt_aa_2116) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:48") } }
-  { let __mbt_aa_2117 = p_older.in_list; mbt_compat::assert_true(__mbt_aa_2117, "chat_entry_policy_wbtest.mbt:49") }
-  { let __mbt_aa_2118 = p_older.stage.hold_as_anchor; mbt_compat::assert_false(__mbt_aa_2118, "chat_entry_policy_wbtest.mbt:50") }
-  { let __mbt_aa_2119 = p_older.stage.live_removable; mbt_compat::assert_false(__mbt_aa_2119, "chat_entry_policy_wbtest.mbt:51") }
-  { let __mbt_aa_2120 = p_older.follow_role is ChatFollowRole::CapAtTop; mbt_compat::assert_true(__mbt_aa_2120, "chat_entry_policy_wbtest.mbt:52") }
+  { let __mbt_aa_2322 = p_older.stage.lane; let __mbt_aa_2323 = motion::StageLane::Structural; if !(__mbt_aa_2322 == __mbt_aa_2323) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:48") } }
+  { let __mbt_aa_2324 = p_older.in_list; mbt_compat::assert_true(__mbt_aa_2324, "chat_entry_policy_wbtest.mbt:49") }
+  { let __mbt_aa_2325 = p_older.stage.hold_as_anchor; mbt_compat::assert_false(__mbt_aa_2325, "chat_entry_policy_wbtest.mbt:50") }
+  { let __mbt_aa_2326 = p_older.stage.live_removable; mbt_compat::assert_false(__mbt_aa_2326, "chat_entry_policy_wbtest.mbt:51") }
+  { let __mbt_aa_2327 = p_older.follow_role is ChatFollowRole::CapAtTop; mbt_compat::assert_true(__mbt_aa_2327, "chat_entry_policy_wbtest.mbt:52") }
 
   // Empty, Line, Newer
   for e in [sfbase::Entry::Empty, sfbase::Entry::Line, sfbase::Entry::Newer] {
     let p = chat_entry_policy(e)
-    { let __mbt_aa_2121 = p.stage.lane; let __mbt_aa_2122 = motion::StageLane::Structural; if !(__mbt_aa_2121 == __mbt_aa_2122) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:57") } }
-    { let __mbt_aa_2123 = p.in_list; mbt_compat::assert_true(__mbt_aa_2123, "chat_entry_policy_wbtest.mbt:58") }
-    { let __mbt_aa_2124 = p.stage.hold_as_anchor; mbt_compat::assert_true(__mbt_aa_2124, "chat_entry_policy_wbtest.mbt:59") }
-    { let __mbt_aa_2125 = p.stage.live_removable; mbt_compat::assert_false(__mbt_aa_2125, "chat_entry_policy_wbtest.mbt:60") }
-    { let __mbt_aa_2126 = p.live_role is ChatLiveRole::LiveNever; mbt_compat::assert_true(__mbt_aa_2126, "chat_entry_policy_wbtest.mbt:61") }
+    { let __mbt_aa_2328 = p.stage.lane; let __mbt_aa_2329 = motion::StageLane::Structural; if !(__mbt_aa_2328 == __mbt_aa_2329) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:57") } }
+    { let __mbt_aa_2330 = p.in_list; mbt_compat::assert_true(__mbt_aa_2330, "chat_entry_policy_wbtest.mbt:58") }
+    { let __mbt_aa_2331 = p.stage.hold_as_anchor; mbt_compat::assert_true(__mbt_aa_2331, "chat_entry_policy_wbtest.mbt:59") }
+    { let __mbt_aa_2332 = p.stage.live_removable; mbt_compat::assert_false(__mbt_aa_2332, "chat_entry_policy_wbtest.mbt:60") }
+    { let __mbt_aa_2333 = p.live_role is ChatLiveRole::LiveNever; mbt_compat::assert_true(__mbt_aa_2333, "chat_entry_policy_wbtest.mbt:61") }
   }
-  { let __mbt_aa_2127 = chat_entry_policy(sfbase::Entry::Newer).follow_role is ChatFollowRole::Ignore; mbt_compat::assert_true(__mbt_aa_2127, "chat_entry_policy_wbtest.mbt:63") }
-  { let __mbt_aa_2128 = chat_entry_policy(sfbase::Entry::Line).follow_role is ChatFollowRole::CapAtTop; mbt_compat::assert_true(__mbt_aa_2128, "chat_entry_policy_wbtest.mbt:64") }
+  { let __mbt_aa_2334 = chat_entry_policy(sfbase::Entry::Newer).follow_role is ChatFollowRole::Ignore; mbt_compat::assert_true(__mbt_aa_2334, "chat_entry_policy_wbtest.mbt:63") }
+  { let __mbt_aa_2335 = chat_entry_policy(sfbase::Entry::Line).follow_role is ChatFollowRole::CapAtTop; mbt_compat::assert_true(__mbt_aa_2335, "chat_entry_policy_wbtest.mbt:64") }
 
   // Content: Said, Sent, Out
   let p_mine = chat_entry_policy(sfbase::Entry::Said(msg_mine))
-  { let __mbt_aa_2129 = p_mine.stage.lane; let __mbt_aa_2130 = motion::StageLane::Content; if !(__mbt_aa_2129 == __mbt_aa_2130) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:68") } }
-  { let __mbt_aa_2131 = p_mine.comes; mbt_compat::assert_true(__mbt_aa_2131, "chat_entry_policy_wbtest.mbt:69") }
-  { let __mbt_aa_2132 = p_mine.follow_role is ChatFollowRole::ToFoot; mbt_compat::assert_true(__mbt_aa_2132, "chat_entry_policy_wbtest.mbt:70") }
-  { let __mbt_aa_2133 = p_mine.live_role is ChatLiveRole::LiveWhenSaid; mbt_compat::assert_true(__mbt_aa_2133, "chat_entry_policy_wbtest.mbt:71") }
-  { let __mbt_aa_2134 = p_mine.stage.live_removable; mbt_compat::assert_true(__mbt_aa_2134, "chat_entry_policy_wbtest.mbt:72") }
+  { let __mbt_aa_2336 = p_mine.stage.lane; let __mbt_aa_2337 = motion::StageLane::Content; if !(__mbt_aa_2336 == __mbt_aa_2337) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:68") } }
+  { let __mbt_aa_2338 = p_mine.comes; mbt_compat::assert_true(__mbt_aa_2338, "chat_entry_policy_wbtest.mbt:69") }
+  { let __mbt_aa_2339 = p_mine.follow_role is ChatFollowRole::ToFoot; mbt_compat::assert_true(__mbt_aa_2339, "chat_entry_policy_wbtest.mbt:70") }
+  { let __mbt_aa_2340 = p_mine.live_role is ChatLiveRole::LiveWhenSaid; mbt_compat::assert_true(__mbt_aa_2340, "chat_entry_policy_wbtest.mbt:71") }
+  { let __mbt_aa_2341 = p_mine.stage.live_removable; mbt_compat::assert_true(__mbt_aa_2341, "chat_entry_policy_wbtest.mbt:72") }
 
   let p_other = chat_entry_policy(sfbase::Entry::Said(msg_other))
-  { let __mbt_aa_2135 = p_other.comes; mbt_compat::assert_false(__mbt_aa_2135, "chat_entry_policy_wbtest.mbt:75") }
-  { let __mbt_aa_2136 = p_other.follow_role is ChatFollowRole::CapAtTop; mbt_compat::assert_true(__mbt_aa_2136, "chat_entry_policy_wbtest.mbt:76") }
+  { let __mbt_aa_2342 = p_other.comes; mbt_compat::assert_false(__mbt_aa_2342, "chat_entry_policy_wbtest.mbt:75") }
+  { let __mbt_aa_2343 = p_other.follow_role is ChatFollowRole::CapAtTop; mbt_compat::assert_true(__mbt_aa_2343, "chat_entry_policy_wbtest.mbt:76") }
 
   let p_sent = chat_entry_policy(sfbase::Entry::Sent(sent_else))
-  { let __mbt_aa_2137 = p_sent.stage.lane; let __mbt_aa_2138 = motion::StageLane::Content; if !(__mbt_aa_2137 == __mbt_aa_2138) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:79") } }
-  { let __mbt_aa_2139 = p_sent.comes; mbt_compat::assert_false(__mbt_aa_2139, "chat_entry_policy_wbtest.mbt:80") }
-  { let __mbt_aa_2140 = p_sent.live_role is ChatLiveRole::LiveNever; mbt_compat::assert_true(__mbt_aa_2140, "chat_entry_policy_wbtest.mbt:81") }
+  { let __mbt_aa_2344 = p_sent.stage.lane; let __mbt_aa_2345 = motion::StageLane::Content; if !(__mbt_aa_2344 == __mbt_aa_2345) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:79") } }
+  { let __mbt_aa_2346 = p_sent.comes; mbt_compat::assert_false(__mbt_aa_2346, "chat_entry_policy_wbtest.mbt:80") }
+  { let __mbt_aa_2347 = p_sent.live_role is ChatLiveRole::LiveNever; mbt_compat::assert_true(__mbt_aa_2347, "chat_entry_policy_wbtest.mbt:81") }
 
   let p_out = chat_entry_policy(sfbase::Entry::Out(chat_body_no_out))
-  { let __mbt_aa_2141 = p_out.stage.lane; let __mbt_aa_2142 = motion::StageLane::Content; if !(__mbt_aa_2141 == __mbt_aa_2142) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:84") } }
-  { let __mbt_aa_2143 = p_out.comes; mbt_compat::assert_true(__mbt_aa_2143, "chat_entry_policy_wbtest.mbt:85") }
-  { let __mbt_aa_2144 = p_out.follow_role is ChatFollowRole::ToFoot; mbt_compat::assert_true(__mbt_aa_2144, "chat_entry_policy_wbtest.mbt:86") }
-  { let __mbt_aa_2145 = p_out.live_role is ChatLiveRole::LiveAlways; mbt_compat::assert_true(__mbt_aa_2145, "chat_entry_policy_wbtest.mbt:87") }
+  { let __mbt_aa_2348 = p_out.stage.lane; let __mbt_aa_2349 = motion::StageLane::Content; if !(__mbt_aa_2348 == __mbt_aa_2349) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:84") } }
+  { let __mbt_aa_2350 = p_out.comes; mbt_compat::assert_true(__mbt_aa_2350, "chat_entry_policy_wbtest.mbt:85") }
+  { let __mbt_aa_2351 = p_out.follow_role is ChatFollowRole::ToFoot; mbt_compat::assert_true(__mbt_aa_2351, "chat_entry_policy_wbtest.mbt:86") }
+  { let __mbt_aa_2352 = p_out.live_role is ChatLiveRole::LiveAlways; mbt_compat::assert_true(__mbt_aa_2352, "chat_entry_policy_wbtest.mbt:87") }
 
   // Activity: Working
   let p_w1 = chat_entry_policy(sfbase::Entry::Working(ag_started))
-  { let __mbt_aa_2146 = p_w1.stage.lane; let __mbt_aa_2147 = motion::StageLane::Activity; if !(__mbt_aa_2146 == __mbt_aa_2147) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:91") } }
-  { let __mbt_aa_2148 = p_w1.stage.during_barrier; let __mbt_aa_2149 = motion::StageDuringBarrier::CoMoveWithBarrier; if !(__mbt_aa_2148 == __mbt_aa_2149) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:92") } }
-  { let __mbt_aa_2150 = p_w1.stage.rekey_on_prev_change; mbt_compat::assert_false(__mbt_aa_2150, "chat_entry_policy_wbtest.mbt:93") }
-  { let __mbt_aa_2151 = p_w1.is_tail_slot; mbt_compat::assert_true(__mbt_aa_2151, "chat_entry_policy_wbtest.mbt:94") }
-  { let __mbt_aa_2152 = p_w1.comes; mbt_compat::assert_true(__mbt_aa_2152, "chat_entry_policy_wbtest.mbt:95") }
-  { let __mbt_aa_2153 = p_w1.leaves_room; mbt_compat::assert_true(__mbt_aa_2153, "chat_entry_policy_wbtest.mbt:96") }
-  { let __mbt_aa_2154 = p_w1.follow_role is ChatFollowRole::Ignore; mbt_compat::assert_true(__mbt_aa_2154, "chat_entry_policy_wbtest.mbt:97") }
-  { let __mbt_aa_2155 = p_w1.live_role is ChatLiveRole::LiveWhenStarted; mbt_compat::assert_true(__mbt_aa_2155, "chat_entry_policy_wbtest.mbt:98") }
-  { let __mbt_aa_2156 = chat_entry_policy(sfbase::Entry::Working(ag_idle)).comes; mbt_compat::assert_false(__mbt_aa_2156, "chat_entry_policy_wbtest.mbt:99") }
+  { let __mbt_aa_2353 = p_w1.stage.lane; let __mbt_aa_2354 = motion::StageLane::Activity; if !(__mbt_aa_2353 == __mbt_aa_2354) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:91") } }
+  { let __mbt_aa_2355 = p_w1.stage.during_barrier; let __mbt_aa_2356 = motion::StageDuringBarrier::CoMoveWithBarrier; if !(__mbt_aa_2355 == __mbt_aa_2356) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:92") } }
+  { let __mbt_aa_2357 = p_w1.stage.rekey_on_prev_change; mbt_compat::assert_false(__mbt_aa_2357, "chat_entry_policy_wbtest.mbt:93") }
+  { let __mbt_aa_2358 = p_w1.is_tail_slot; mbt_compat::assert_true(__mbt_aa_2358, "chat_entry_policy_wbtest.mbt:94") }
+  { let __mbt_aa_2359 = p_w1.comes; mbt_compat::assert_true(__mbt_aa_2359, "chat_entry_policy_wbtest.mbt:95") }
+  { let __mbt_aa_2360 = p_w1.leaves_room; mbt_compat::assert_true(__mbt_aa_2360, "chat_entry_policy_wbtest.mbt:96") }
+  { let __mbt_aa_2361 = p_w1.follow_role is ChatFollowRole::Ignore; mbt_compat::assert_true(__mbt_aa_2361, "chat_entry_policy_wbtest.mbt:97") }
+  { let __mbt_aa_2362 = p_w1.live_role is ChatLiveRole::LiveWhenStarted; mbt_compat::assert_true(__mbt_aa_2362, "chat_entry_policy_wbtest.mbt:98") }
+  { let __mbt_aa_2363 = chat_entry_policy(sfbase::Entry::Working(ag_idle)).comes; mbt_compat::assert_false(__mbt_aa_2363, "chat_entry_policy_wbtest.mbt:99") }
 
   // Trailers: State, CacheCold, MoveFailed, Archived, Feedback
   for
@@ -110,33 +110,33 @@ test "chat_entry_policy covers all 14 Entry variants accurately" {
     sfbase::Entry::Feedback,
   ] {
     let p = chat_entry_policy(e)
-    { let __mbt_aa_2157 = p.stage.lane; let __mbt_aa_2158 = motion::StageLane::Trailer; if !(__mbt_aa_2157 == __mbt_aa_2158) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:111") } }
-    { let __mbt_aa_2159 = p.stage.during_barrier; let __mbt_aa_2160 = motion::StageDuringBarrier::DeferUntilBarriers; if !(__mbt_aa_2159 == __mbt_aa_2160) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:112") } }
-    { let __mbt_aa_2161 = p.stage.rekey_on_prev_change; mbt_compat::assert_true(__mbt_aa_2161, "chat_entry_policy_wbtest.mbt:113") }
-    { let __mbt_aa_2162 = p.stage.hold_as_anchor; mbt_compat::assert_true(__mbt_aa_2162, "chat_entry_policy_wbtest.mbt:114") }
-    { let __mbt_aa_2163 = p.stage.live_removable; mbt_compat::assert_true(__mbt_aa_2163, "chat_entry_policy_wbtest.mbt:115") }
-    { let __mbt_aa_2164 = p.is_tail_slot; mbt_compat::assert_true(__mbt_aa_2164, "chat_entry_policy_wbtest.mbt:116") }
-    { let __mbt_aa_2165 = p.comes; mbt_compat::assert_true(__mbt_aa_2165, "chat_entry_policy_wbtest.mbt:117") }
-    { let __mbt_aa_2166 = p.follow_role is ChatFollowRole::Ignore; mbt_compat::assert_true(__mbt_aa_2166, "chat_entry_policy_wbtest.mbt:118") }
-    { let __mbt_aa_2167 = p.live_role is ChatLiveRole::LiveAlways; mbt_compat::assert_true(__mbt_aa_2167, "chat_entry_policy_wbtest.mbt:119") }
-    { let __mbt_aa_2168 = p.leaves_room; mbt_compat::assert_false(__mbt_aa_2168, "chat_entry_policy_wbtest.mbt:120") }
+    { let __mbt_aa_2364 = p.stage.lane; let __mbt_aa_2365 = motion::StageLane::Trailer; if !(__mbt_aa_2364 == __mbt_aa_2365) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:111") } }
+    { let __mbt_aa_2366 = p.stage.during_barrier; let __mbt_aa_2367 = motion::StageDuringBarrier::DeferUntilBarriers; if !(__mbt_aa_2366 == __mbt_aa_2367) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:112") } }
+    { let __mbt_aa_2368 = p.stage.rekey_on_prev_change; mbt_compat::assert_true(__mbt_aa_2368, "chat_entry_policy_wbtest.mbt:113") }
+    { let __mbt_aa_2369 = p.stage.hold_as_anchor; mbt_compat::assert_true(__mbt_aa_2369, "chat_entry_policy_wbtest.mbt:114") }
+    { let __mbt_aa_2370 = p.stage.live_removable; mbt_compat::assert_true(__mbt_aa_2370, "chat_entry_policy_wbtest.mbt:115") }
+    { let __mbt_aa_2371 = p.is_tail_slot; mbt_compat::assert_true(__mbt_aa_2371, "chat_entry_policy_wbtest.mbt:116") }
+    { let __mbt_aa_2372 = p.comes; mbt_compat::assert_true(__mbt_aa_2372, "chat_entry_policy_wbtest.mbt:117") }
+    { let __mbt_aa_2373 = p.follow_role is ChatFollowRole::Ignore; mbt_compat::assert_true(__mbt_aa_2373, "chat_entry_policy_wbtest.mbt:118") }
+    { let __mbt_aa_2374 = p.live_role is ChatLiveRole::LiveAlways; mbt_compat::assert_true(__mbt_aa_2374, "chat_entry_policy_wbtest.mbt:119") }
+    { let __mbt_aa_2375 = p.leaves_room; mbt_compat::assert_false(__mbt_aa_2375, "chat_entry_policy_wbtest.mbt:120") }
   }
-  { let __mbt_aa_2169 = chat_entry_policy(sfbase::Entry::State("", "", "")).hide_on_online_send; mbt_compat::assert_true(__mbt_aa_2169, "chat_entry_policy_wbtest.mbt:122") }
-  { let __mbt_aa_2170 = chat_entry_policy(sfbase::Entry::CacheCold("", "", "", false)).hide_on_online_send; mbt_compat::assert_true(__mbt_aa_2170, "chat_entry_policy_wbtest.mbt:123") }
-  { let __mbt_aa_2171 = chat_entry_policy(sfbase::Entry::MoveFailed("", "", "", 0.0)).hide_on_online_send; mbt_compat::assert_false(__mbt_aa_2171, "chat_entry_policy_wbtest.mbt:124") }
-  { let __mbt_aa_2172 = chat_entry_policy(sfbase::Entry::Archived).hide_on_online_send; mbt_compat::assert_true(__mbt_aa_2172, "chat_entry_policy_wbtest.mbt:125") }
-  { let __mbt_aa_2173 = chat_entry_policy(sfbase::Entry::Feedback).hide_on_online_send; mbt_compat::assert_false(__mbt_aa_2173, "chat_entry_policy_wbtest.mbt:126") }
+  { let __mbt_aa_2376 = chat_entry_policy(sfbase::Entry::State("", "", "")).hide_on_online_send; mbt_compat::assert_true(__mbt_aa_2376, "chat_entry_policy_wbtest.mbt:122") }
+  { let __mbt_aa_2377 = chat_entry_policy(sfbase::Entry::CacheCold("", "", "", false)).hide_on_online_send; mbt_compat::assert_true(__mbt_aa_2377, "chat_entry_policy_wbtest.mbt:123") }
+  { let __mbt_aa_2378 = chat_entry_policy(sfbase::Entry::MoveFailed("", "", "", 0.0)).hide_on_online_send; mbt_compat::assert_false(__mbt_aa_2378, "chat_entry_policy_wbtest.mbt:124") }
+  { let __mbt_aa_2379 = chat_entry_policy(sfbase::Entry::Archived).hide_on_online_send; mbt_compat::assert_true(__mbt_aa_2379, "chat_entry_policy_wbtest.mbt:125") }
+  { let __mbt_aa_2380 = chat_entry_policy(sfbase::Entry::Feedback).hide_on_online_send; mbt_compat::assert_false(__mbt_aa_2380, "chat_entry_policy_wbtest.mbt:126") }
 
   // Key-based helpers align bidirectionally with policy table across all 15 Entry variants
   let all_entries : Array[sfbase::Entry] = [sfbase::Entry::Top, sfbase::Entry::Older(""), sfbase::Entry::Empty, sfbase::Entry::Line, sfbase::Entry::Said(msg_mine), sfbase::Entry::Sent(sent_else), sfbase::Entry::Newer, sfbase::Entry::Out(chat_body_no_out), sfbase::Entry::State("ok", "", ""), sfbase::Entry::Working(ag_started), sfbase::Entry::CacheCold("s1", "cold", "", false), sfbase::Entry::MoveFailed("st-2", "Cedar", "disk full", 100.0), sfbase::Entry::Archived, sfbase::Entry::Feedback, sfbase::Entry::Foot]
   for e in all_entries {
     let p = chat_entry_policy(e)
     let id = e.id()
-    { let __mbt_aa_2174 = p.stage.rekey_on_prev_change; let __mbt_aa_2175 = chat_key_rekeys_on_prev_change(id); if !(__mbt_aa_2174 == __mbt_aa_2175) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:149") } }
-    { let __mbt_aa_2176 = p.stage.live_removable; let __mbt_aa_2177 = chat_key_live_removable(id); if !(__mbt_aa_2176 == __mbt_aa_2177) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:150") } }
-    { let __mbt_aa_2178 = p.stage.hold_as_anchor; let __mbt_aa_2179 = chat_key_hold_as_anchor(id); if !(__mbt_aa_2178 == __mbt_aa_2179) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:151") } }
+    { let __mbt_aa_2381 = p.stage.rekey_on_prev_change; let __mbt_aa_2382 = chat_key_rekeys_on_prev_change(id); if !(__mbt_aa_2381 == __mbt_aa_2382) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:149") } }
+    { let __mbt_aa_2383 = p.stage.live_removable; let __mbt_aa_2384 = chat_key_live_removable(id); if !(__mbt_aa_2383 == __mbt_aa_2384) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:150") } }
+    { let __mbt_aa_2385 = p.stage.hold_as_anchor; let __mbt_aa_2386 = chat_key_hold_as_anchor(id); if !(__mbt_aa_2385 == __mbt_aa_2386) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:151") } }
   }
-  { let __mbt_aa_2180 = chat_key_live_removable("wait"); mbt_compat::assert_false(__mbt_aa_2180, "chat_entry_policy_wbtest.mbt:153") }
+  { let __mbt_aa_2387 = chat_key_live_removable("wait"); mbt_compat::assert_false(__mbt_aa_2387, "chat_entry_policy_wbtest.mbt:153") }
 }
 
 ///|
@@ -197,16 +197,16 @@ test "Bug A regression: Feedback arriving mid-flight is held until send lands" {
       let mid_has_feedback = mbt_compat::arr_iter(views.keys()).any(fn(k) {
         (k == "feedback" || mbt_compat::str_has_prefix(k, "feedback:")) && mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(views, k)).alive() && !mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(views, k)).shown_nowhere()
       })
-      { let __mbt_aa_2182 = mid_has_feedback; mbt_compat::assert_false(__mbt_aa_2182, "chat_entry_policy_wbtest.mbt:236") }
+      { let __mbt_aa_2389 = mid_has_feedback; mbt_compat::assert_false(__mbt_aa_2389, "chat_entry_policy_wbtest.mbt:236") }
 
       // After flight lands, feedback is released automatically
       t.run_for(sfbase::flight_desk_ms + ui::move_most_ms)
       let end_has_feedback = mbt_compat::arr_iter(views.keys()).any(fn(k) {
         (k == "feedback" || mbt_compat::str_has_prefix(k, "feedback:")) && mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(views, k)).alive() && !mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(views, k)).shown_nowhere()
       })
-      { let __mbt_aa_2183 = end_has_feedback; mbt_compat::assert_true(__mbt_aa_2183, "chat_entry_policy_wbtest.mbt:243") }
+      { let __mbt_aa_2390 = end_has_feedback; mbt_compat::assert_true(__mbt_aa_2390, "chat_entry_policy_wbtest.mbt:243") }
     }
-    _ => { { let __mbt_aa_2181 = "no view"; mbt_compat::fail(__mbt_aa_2181, "chat_entry_policy_wbtest.mbt:161") } }
+    _ => { { let __mbt_aa_2388 = "no view"; mbt_compat::fail(__mbt_aa_2388, "chat_entry_policy_wbtest.mbt:161") } }
   }
 }
 
@@ -278,20 +278,20 @@ test "Bug B regression: State, CacheCold, Archived, and Feedback rekey on predec
         Some(bl) => {
 
           let ks = signals::untracked(bl.keys)
-          { let __mbt_aa_2186 = ks.contains("state:1"); mbt_compat::assert_true(__mbt_aa_2186, "chat_entry_policy_wbtest.mbt:329") }
-          { let __mbt_aa_2187 = ks.contains("cache_cold:1"); mbt_compat::assert_true(__mbt_aa_2187, "chat_entry_policy_wbtest.mbt:330") }
-          { let __mbt_aa_2188 = ks.contains("move_failed:1"); mbt_compat::assert_true(__mbt_aa_2188, "chat_entry_policy_wbtest.mbt:331") }
-          { let __mbt_aa_2189 = ks.contains("archived:1"); mbt_compat::assert_true(__mbt_aa_2189, "chat_entry_policy_wbtest.mbt:332") }
-          { let __mbt_aa_2190 = ks.contains("feedback:1"); mbt_compat::assert_true(__mbt_aa_2190, "chat_entry_policy_wbtest.mbt:333") }
+          { let __mbt_aa_2393 = ks.contains("state:1"); mbt_compat::assert_true(__mbt_aa_2393, "chat_entry_policy_wbtest.mbt:329") }
+          { let __mbt_aa_2394 = ks.contains("cache_cold:1"); mbt_compat::assert_true(__mbt_aa_2394, "chat_entry_policy_wbtest.mbt:330") }
+          { let __mbt_aa_2395 = ks.contains("move_failed:1"); mbt_compat::assert_true(__mbt_aa_2395, "chat_entry_policy_wbtest.mbt:331") }
+          { let __mbt_aa_2396 = ks.contains("archived:1"); mbt_compat::assert_true(__mbt_aa_2396, "chat_entry_policy_wbtest.mbt:332") }
+          { let __mbt_aa_2397 = ks.contains("feedback:1"); mbt_compat::assert_true(__mbt_aa_2397, "chat_entry_policy_wbtest.mbt:333") }
           // Aliased keys resolve both row and slices properly
           for ak in ["state:1", "cache_cold:1", "move_failed:1", "archived:1", "feedback:1"] {
-            { let __mbt_aa_2191 = signals::untracked(fn() { (bl.row)(ak) }) is Some(_); mbt_compat::assert_true(__mbt_aa_2191, "chat_entry_policy_wbtest.mbt:336") }
-            { let __mbt_aa_2192 = signals::untracked(fn() { (bl.slices)(ak) }); let __mbt_aa_2193 = 1; if !(__mbt_aa_2192 == __mbt_aa_2193) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:337") } }
+            { let __mbt_aa_2398 = signals::untracked(fn() { (bl.row)(ak) }) is Some(_); mbt_compat::assert_true(__mbt_aa_2398, "chat_entry_policy_wbtest.mbt:336") }
+            { let __mbt_aa_2399 = signals::untracked(fn() { (bl.slices)(ak) }); let __mbt_aa_2400 = 1; if !(__mbt_aa_2399 == __mbt_aa_2400) { panic("assert_eq failed at chat_entry_policy_wbtest.mbt:337") } }
           }
         }
-        _ => { { let __mbt_aa_2185 = "no ChatBodyList"; mbt_compat::fail(__mbt_aa_2185, "chat_entry_policy_wbtest.mbt:327") } }
+        _ => { { let __mbt_aa_2392 = "no ChatBodyList"; mbt_compat::fail(__mbt_aa_2392, "chat_entry_policy_wbtest.mbt:327") } }
       }
     }
-    _ => { { let __mbt_aa_2184 = "no view"; mbt_compat::fail(__mbt_aa_2184, "chat_entry_policy_wbtest.mbt:251") } }
+    _ => { { let __mbt_aa_2391 = "no view"; mbt_compat::fail(__mbt_aa_2391, "chat_entry_policy_wbtest.mbt:251") } }
   }
 }

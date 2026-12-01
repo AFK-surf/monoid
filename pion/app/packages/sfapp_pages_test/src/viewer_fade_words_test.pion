@@ -24,5 +24,5 @@ test "a table read in the viewer over its chat on a wide window, closed by Esc: 
   t.key(ui::key_escape)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5640 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; let __mbt_aa_5641 : String = "gone"; if !(__mbt_aa_5640) { panic("assertion failed at viewer_fade_words_test.mbt:13: " + __mbt_aa_5641) } }
+  { let __mbt_aa_5696 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; let __mbt_aa_5697 : String = "gone"; if !(__mbt_aa_5696) { panic("assertion failed at viewer_fade_words_test.mbt:13: " + __mbt_aa_5697) } }
 }

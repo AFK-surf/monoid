@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "glass"
 import "headless"
@@ -1287,22 +1287,22 @@ let parts_made : mbt_compat::OrderedMap[IconPartsKey, Array[paint::Shape]] = mbt
 // origin: icons.mbt:86:1:32:32
 let play_mark_share : Double = 0.64
 
-// origin: icons.mbt:238:1:47:66
+// origin: icons.mbt:245:1:47:66
 let video_capsule_kept : mbt_compat::Ref[Option[WordsBoxKept]] = mbt_compat::ref_new(Option::None)
 
-// origin: icons.mbt:250:1:39:39
+// origin: icons.mbt:257:1:39:39
 let video_capsule_alone_in : Double = 8.0
 
-// origin: icons.mbt:275:1:37:37
+// origin: icons.mbt:282:1:37:37
 let video_capsule_row : ui::Style = ui::css("row align=ACenter")
 
-// origin: icons.mbt:419:1:46:65
+// origin: icons.mbt:426:1:46:65
 let icon_read : mbt_compat::OrderedMap[String, Array[Double]] = mbt_compat::ordered_map_new()
 
-// origin: icons.mbt:511:5:34:34
+// origin: icons.mbt:518:5:34:34
 pub let spoke_step_ms : Double = ui::cycle_step_ms
 
-// origin: icons.mbt:516:1:35:35
+// origin: icons.mbt:523:1:35:35
 let spoke_alpha : Array[Double] = [1.0, 0.75, 0.55, 0.42, 0.32, 0.25, 0.2, 0.2]
 
 // origin: image_reveal_node.mbt:300:5:30:30
@@ -1789,13 +1789,13 @@ let media_rate_h : Double = 28.0
 // origin: media_badge_node.mbt:8:5:34:34
 pub let media_badge_h : Double = 24.0
 
-// origin: icons.mbt:242:5:36:36
+// origin: icons.mbt:249:5:36:36
 pub let video_capsule_h : Double = media_badge_h
 
 // origin: media_badge_node.mbt:13:5:37:37
 pub let media_badge_ring : Double = 12.0
 
-// origin: icons.mbt:245:1:35:35
+// origin: icons.mbt:252:1:35:35
 let video_capsule_mark : Double = media_badge_ring
 
 // origin: media_badge_node.mbt:17:5:39:39
@@ -1813,7 +1813,7 @@ pub let media_badge_pr : ui::Space = room(7.0)
 // origin: media_badge_node.mbt:34:5:46:46
 pub let media_badge_optical_pr : ui::Space = room(1.0)
 
-// origin: icons.mbt:279:1:44:44
+// origin: icons.mbt:286:1:44:44
 let video_capsule_words_slot : ui::Style = ui::style(pl=.S1, pr=media_badge_optical_pr)
 
 // origin: menu_node.mbt:122:1:31:31
@@ -2730,82 +2730,82 @@ let lead_from_title : Double = 6.0
 // origin: page_node.mbt:2072:1:30:30
 let link_row_spin : Double = 14.0
 
-// origin: page_node.mbt:2272:1:30:30
+// origin: page_node.mbt:2271:1:30:30
 let led_title_gap : Double = 6.0
 
-// origin: page_node.mbt:2299:1:26:26
+// origin: page_node.mbt:2298:1:26:26
 let block_gap : Double = 12.0
 
-// origin: page_node.mbt:2363:1:26:26
+// origin: page_node.mbt:2362:1:26:26
 let pg_note_x : Double = 12.0
 
-// origin: page_node.mbt:2366:1:28:28
+// origin: page_node.mbt:2365:1:28:28
 let pg_note_top : Double = 8.0
 
-// origin: page_node.mbt:2369:1:29:29
+// origin: page_node.mbt:2368:1:29:29
 let pg_note_foot : Double = 4.0
 
-// origin: page_node.mbt:2418:1:31:31
+// origin: page_node.mbt:2417:1:31:31
 let pg_choice_foot : Double = 10.0
 
-// origin: page_node.mbt:2453:1:24:24
+// origin: page_node.mbt:2452:1:24:24
 let tap_out : Double = 6.0
 
-// origin: page_node.mbt:2456:1:27:27
+// origin: page_node.mbt:2455:1:27:27
 let tap_corner : Double = 8.0
 
-// origin: page_node.mbt:2460:5:29:29
+// origin: page_node.mbt:2459:5:29:29
 pub let row_mark : Double = desk_mark
 
-// origin: page_node.mbt:2537:1:31:31
+// origin: page_node.mbt:2536:1:31:31
 let card_lines_gap : Double = 2.0
 
-// origin: page_node.mbt:2569:1:30:30
+// origin: page_node.mbt:2568:1:30:30
 let card_foot_gap : Double = 8.0
 
-// origin: page_node.mbt:2574:1:30:30
+// origin: page_node.mbt:2573:1:30:30
 let page_card_gap : Double = 14.0
 
-// origin: page_node.mbt:2577:1:31:31
+// origin: page_node.mbt:2576:1:31:31
 let page_card_foot : Double = 10.0
 
-// origin: page_node.mbt:2981:1:39:39
+// origin: page_node.mbt:2980:1:39:39
 let pg_filter_room_wide : ui::Style = ui::css("w=Full pt=S2 pb=S3 align=AStart")
 
-// origin: page_node.mbt:2985:1:41:41
+// origin: page_node.mbt:2984:1:41:41
 let pg_filter_room_narrow : ui::Style = ui::css("w=Full pb=S2_5 align=AStart")
 
-// origin: page_node.mbt:2989:1:38:38
+// origin: page_node.mbt:2988:1:38:38
 let pg_empty_room_wide : ui::Style = ui::css("w=Full")
 
-// origin: page_node.mbt:2993:1:38:38
+// origin: page_node.mbt:2992:1:38:38
 let pg_quiet_room_wide : ui::Style = ui::css("w=Full pb=S1_5")
 
-// origin: page_node.mbt:2997:1:45:45
+// origin: page_node.mbt:2996:1:45:45
 let pg_quiet_heading_text : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=ui::Weight::Medium, color=.Muted, wrap=false)
 
-// origin: page_node.mbt:3082:1:36:36
+// origin: page_node.mbt:3081:1:36:36
 let pg_foot_bar_wide : ui::Style = ui::css("row w=Full pt=S5 gap=S3 align=ACenter")
 
-// origin: page_node.mbt:3086:1:38:38
+// origin: page_node.mbt:3085:1:38:38
 let pg_foot_bar_narrow : ui::Style = ui::css("row w=Full px=S1 pt=S4 gap=S3 align=ACenter")
 
-// origin: page_node.mbt:3107:1:32:32
+// origin: page_node.mbt:3106:1:32:32
 let said_line_glyph : Double = 16.0
 
-// origin: page_node.mbt:3110:1:32:32
+// origin: page_node.mbt:3109:1:32:32
 let said_line_least : Double = 30.0
 
-// origin: page_node.mbt:3114:1:38:38
+// origin: page_node.mbt:3113:1:38:38
 let said_line_row_wide : ui::Style = ui::style(row=true, w=.Full, min_h=.Fixed(said_line_least), gap=.S3, align=.AStart)
 
-// origin: page_node.mbt:3126:1:36:36
+// origin: page_node.mbt:3125:1:36:36
 let said_line_ui : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=.Full)
 
-// origin: page_node.mbt:3134:1:37:37
+// origin: page_node.mbt:3133:1:37:37
 let said_line_why : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=.Full)
 
-// origin: page_node.mbt:3138:1:34:34
+// origin: page_node.mbt:3137:1:34:34
 let said_line_acts : ui::Style = ui::css("row gap=S5 pt=S1_5")
 
 // origin: page_skeleton_node.mbt:77:1:49:49
@@ -5056,7 +5056,7 @@ pub let pg_link_note : ui::TextStyle = secondary.then(full_words)
 // origin: page.mbt:728:1:40:40
 let head_line_narrow : ui::TextStyle = pg_lead
 
-// origin: page_node.mbt:3130:1:38:38
+// origin: page_node.mbt:3129:1:38:38
 let said_line_body : ui::TextStyle = body.then(full_words)
 
 // origin: styles.mbt:117:5:30:30
@@ -5416,10 +5416,10 @@ pub let medium_from : Double = 600.0
 pub let large_from : Double = 840.0
 
 // origin: tokens.mbt:915:1:31:31
-let light_palette : Palette = { let __mbt_su_b_9323 = web_light; let __mbt_su_f_9324 : Int64 = 0xF5F3EFFFL; let __mbt_su_f_9325 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9326 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9327 : Int64 = 0x24272BFFL; let __mbt_su_f_9328 : Int64 = 0x535559FFL; let __mbt_su_f_9329 : Int64 = 0x535559FFL; let __mbt_su_f_9330 : Int64 = 0x322D2424L; let __mbt_su_f_9331 : Int64 = 0xCC5A34FFL; let __mbt_su_f_9332 : Int64 = 0x8F2B01FFL; let __mbt_su_f_9333 : Int64 = alpha(0x8F2B01FFL, tone_light); let __mbt_su_f_9334 : Int64 = 0x2F8F5BFFL; let __mbt_su_f_9335 : Int64 = 0x045B33FFL; let __mbt_su_f_9336 : Int64 = 0x991302FFL; let __mbt_su_f_9337 : Int64 = alpha(0x991302FFL, tone_light); let __mbt_su_f_9338 : Int64 = alpha(0x045B33FFL, tone_light); let __mbt_su_f_9339 : Int64 = 0x322D2413L; let __mbt_su_f_9340 : Int64 = 0x2B28221AL; let __mbt_su_f_9341 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9342 : Int64 = 0xE8E4DCFFL; let __mbt_su_f_9343 : Int64 = 0x24272B0FL; let __mbt_su_f_9344 : Int64 = 0xECE9E1FFL; let __mbt_su_f_9345 : Int64 = 0xE1DBD1FFL; Palette::{ ..__mbt_su_b_9323, bg: __mbt_su_f_9324, canvas: __mbt_su_f_9325, raised: __mbt_su_f_9326, text: __mbt_su_f_9327, muted: __mbt_su_f_9328, subtle: __mbt_su_f_9329, line: __mbt_su_f_9330, accent: __mbt_su_f_9331, accent_text: __mbt_su_f_9332, accent_bg: __mbt_su_f_9333, green: __mbt_su_f_9334, green_ink: __mbt_su_f_9335, red: __mbt_su_f_9336, red_bg: __mbt_su_f_9337, green_bg: __mbt_su_f_9338, neutral_bg: __mbt_su_f_9339, secondary_bg: __mbt_su_f_9340, card: __mbt_su_f_9341, chip: __mbt_su_f_9342, hover: __mbt_su_f_9343, sidebar: __mbt_su_f_9344, selected: __mbt_su_f_9345 } }
+let light_palette : Palette = { let __mbt_su_b_9344 = web_light; let __mbt_su_f_9345 : Int64 = 0xF5F3EFFFL; let __mbt_su_f_9346 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9347 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9348 : Int64 = 0x24272BFFL; let __mbt_su_f_9349 : Int64 = 0x535559FFL; let __mbt_su_f_9350 : Int64 = 0x535559FFL; let __mbt_su_f_9351 : Int64 = 0x322D2424L; let __mbt_su_f_9352 : Int64 = 0xCC5A34FFL; let __mbt_su_f_9353 : Int64 = 0x8F2B01FFL; let __mbt_su_f_9354 : Int64 = alpha(0x8F2B01FFL, tone_light); let __mbt_su_f_9355 : Int64 = 0x2F8F5BFFL; let __mbt_su_f_9356 : Int64 = 0x045B33FFL; let __mbt_su_f_9357 : Int64 = 0x991302FFL; let __mbt_su_f_9358 : Int64 = alpha(0x991302FFL, tone_light); let __mbt_su_f_9359 : Int64 = alpha(0x045B33FFL, tone_light); let __mbt_su_f_9360 : Int64 = 0x322D2413L; let __mbt_su_f_9361 : Int64 = 0x2B28221AL; let __mbt_su_f_9362 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9363 : Int64 = 0xE8E4DCFFL; let __mbt_su_f_9364 : Int64 = 0x24272B0FL; let __mbt_su_f_9365 : Int64 = 0xECE9E1FFL; let __mbt_su_f_9366 : Int64 = 0xE1DBD1FFL; Palette::{ ..__mbt_su_b_9344, bg: __mbt_su_f_9345, canvas: __mbt_su_f_9346, raised: __mbt_su_f_9347, text: __mbt_su_f_9348, muted: __mbt_su_f_9349, subtle: __mbt_su_f_9350, line: __mbt_su_f_9351, accent: __mbt_su_f_9352, accent_text: __mbt_su_f_9353, accent_bg: __mbt_su_f_9354, green: __mbt_su_f_9355, green_ink: __mbt_su_f_9356, red: __mbt_su_f_9357, red_bg: __mbt_su_f_9358, green_bg: __mbt_su_f_9359, neutral_bg: __mbt_su_f_9360, secondary_bg: __mbt_su_f_9361, card: __mbt_su_f_9362, chip: __mbt_su_f_9363, hover: __mbt_su_f_9364, sidebar: __mbt_su_f_9365, selected: __mbt_su_f_9366 } }
 
 // origin: tokens.mbt:949:1:30:30
-let dark_palette : Palette = { let __mbt_su_b_9346 = web_dark; let __mbt_su_f_9347 : Int64 = 0x1B1C1FFFL; let __mbt_su_f_9348 : Int64 = 0x26272BFFL; let __mbt_su_f_9349 : Int64 = 0x2A2C31FFL; let __mbt_su_f_9350 : Int64 = 0xECECEDFFL; let __mbt_su_f_9351 : Int64 = 0xB8BBC1FFL; let __mbt_su_f_9352 : Int64 = 0xB8BBC1FFL; let __mbt_su_f_9353 : Int64 = 0xECECED1FL; let __mbt_su_f_9354 : Int64 = 0xE8734FFFL; let __mbt_su_f_9355 : Int64 = 0xF6A383FFL; let __mbt_su_f_9356 : Int64 = alpha(0xF6A383FFL, tone_dark); let __mbt_su_f_9357 : Int64 = 0x5CC08AFFL; let __mbt_su_f_9358 : Int64 = 0x66CA93FFL; let __mbt_su_f_9359 : Int64 = 0xEEAA44FFL; let __mbt_su_f_9360 : Int64 = 0xFE9D8CFFL; let __mbt_su_f_9361 : Int64 = alpha(0xFE9D8CFFL, tone_dark); let __mbt_su_f_9362 : Int64 = alpha(0x66CA93FFL, tone_dark); let __mbt_su_f_9363 : Int64 = alpha(0x8EB8FEFFL, tone_dark); let __mbt_su_f_9364 : Int64 = alpha(0xEEAA44FFL, tone_dark); let __mbt_su_f_9365 : Int64 = 0xECECED1BL; let __mbt_su_f_9366 : Int64 = 0xF2F3F51BL; let __mbt_su_f_9367 : Int64 = 0x44464BFFL; let __mbt_su_f_9368 : Int64 = 0x26272BFFL; let __mbt_su_f_9369 : Int64 = 0x313237FFL; let __mbt_su_f_9370 : Int64 = 0x151517FFL; let __mbt_su_f_9371 : Int64 = 0xECECED14L; Palette::{ ..__mbt_su_b_9346, bg: __mbt_su_f_9347, canvas: __mbt_su_f_9348, raised: __mbt_su_f_9349, text: __mbt_su_f_9350, muted: __mbt_su_f_9351, subtle: __mbt_su_f_9352, line: __mbt_su_f_9353, accent: __mbt_su_f_9354, accent_text: __mbt_su_f_9355, accent_bg: __mbt_su_f_9356, green: __mbt_su_f_9357, green_ink: __mbt_su_f_9358, warn_ink: __mbt_su_f_9359, red: __mbt_su_f_9360, red_bg: __mbt_su_f_9361, green_bg: __mbt_su_f_9362, blue_bg: __mbt_su_f_9363, amber_bg: __mbt_su_f_9364, neutral_bg: __mbt_su_f_9365, secondary_bg: __mbt_su_f_9366, line_strong: __mbt_su_f_9367, card: __mbt_su_f_9368, chip: __mbt_su_f_9369, sidebar: __mbt_su_f_9370, hover: __mbt_su_f_9371 } }
+let dark_palette : Palette = { let __mbt_su_b_9367 = web_dark; let __mbt_su_f_9368 : Int64 = 0x1B1C1FFFL; let __mbt_su_f_9369 : Int64 = 0x26272BFFL; let __mbt_su_f_9370 : Int64 = 0x2A2C31FFL; let __mbt_su_f_9371 : Int64 = 0xECECEDFFL; let __mbt_su_f_9372 : Int64 = 0xB8BBC1FFL; let __mbt_su_f_9373 : Int64 = 0xB8BBC1FFL; let __mbt_su_f_9374 : Int64 = 0xECECED1FL; let __mbt_su_f_9375 : Int64 = 0xE8734FFFL; let __mbt_su_f_9376 : Int64 = 0xF6A383FFL; let __mbt_su_f_9377 : Int64 = alpha(0xF6A383FFL, tone_dark); let __mbt_su_f_9378 : Int64 = 0x5CC08AFFL; let __mbt_su_f_9379 : Int64 = 0x66CA93FFL; let __mbt_su_f_9380 : Int64 = 0xEEAA44FFL; let __mbt_su_f_9381 : Int64 = 0xFE9D8CFFL; let __mbt_su_f_9382 : Int64 = alpha(0xFE9D8CFFL, tone_dark); let __mbt_su_f_9383 : Int64 = alpha(0x66CA93FFL, tone_dark); let __mbt_su_f_9384 : Int64 = alpha(0x8EB8FEFFL, tone_dark); let __mbt_su_f_9385 : Int64 = alpha(0xEEAA44FFL, tone_dark); let __mbt_su_f_9386 : Int64 = 0xECECED1BL; let __mbt_su_f_9387 : Int64 = 0xF2F3F51BL; let __mbt_su_f_9388 : Int64 = 0x44464BFFL; let __mbt_su_f_9389 : Int64 = 0x26272BFFL; let __mbt_su_f_9390 : Int64 = 0x313237FFL; let __mbt_su_f_9391 : Int64 = 0x151517FFL; let __mbt_su_f_9392 : Int64 = 0xECECED14L; Palette::{ ..__mbt_su_b_9367, bg: __mbt_su_f_9368, canvas: __mbt_su_f_9369, raised: __mbt_su_f_9370, text: __mbt_su_f_9371, muted: __mbt_su_f_9372, subtle: __mbt_su_f_9373, line: __mbt_su_f_9374, accent: __mbt_su_f_9375, accent_text: __mbt_su_f_9376, accent_bg: __mbt_su_f_9377, green: __mbt_su_f_9378, green_ink: __mbt_su_f_9379, warn_ink: __mbt_su_f_9380, red: __mbt_su_f_9381, red_bg: __mbt_su_f_9382, green_bg: __mbt_su_f_9383, blue_bg: __mbt_su_f_9384, amber_bg: __mbt_su_f_9385, neutral_bg: __mbt_su_f_9386, secondary_bg: __mbt_su_f_9387, line_strong: __mbt_su_f_9388, card: __mbt_su_f_9389, chip: __mbt_su_f_9390, sidebar: __mbt_su_f_9391, hover: __mbt_su_f_9392 } }
 
 // origin: tokens.mbt:1008:1:33:33
 let narrow_control_h : Double = 44.0
@@ -5870,7 +5870,7 @@ pub let desk_list_text : ui::Style = ui::style(w=grow, gap=.S0_5)
 // origin: page.mbt:690:1:34:34
 let head_name_grow : ui::Style = ui::style(w=grow)
 
-// origin: page_node.mbt:3122:1:35:35
+// origin: page_node.mbt:3121:1:35:35
 let said_line_words : ui::Style = ui::style(w=grow, gap=.S1)
 
 // origin: parts.mbt:430:1:29:29
@@ -6533,7 +6533,7 @@ pub let video_ground : ui::Color = .Data(0x000000FFL)
 // origin: tokens.mbt:3141:5:35:35
 pub let video_shade : ui::Color = .Data(0x000000A6L)
 
-// origin: icons.mbt:264:1:37:37
+// origin: icons.mbt:271:1:37:37
 let video_capsule_box : ui::Style = ui::style(row=true, h=.Fixed(video_capsule_h), px=media_badge_pl, radius=.Full, bg=video_shade, align=.ACenter)
 
 // origin: tokens.mbt:3144:5:33:33
@@ -6542,7 +6542,7 @@ pub let white_ink : ui::Color = .Data(0xFFFFFFFFL)
 // origin: media_badge_node.mbt:48:5:45:45
 pub let media_badge_words : ui::TextStyle = ui::text_style(size=.Caption, weight=ui::Weight::Medium, color=white_ink, wrap=false, tabular=true)
 
-// origin: icons.mbt:283:1:43:43
+// origin: icons.mbt:290:1:43:43
 let video_capsule_words : ui::TextStyle = media_badge_words
 
 // origin: tokens.mbt:3147:5:25:25
@@ -6776,7 +6776,7 @@ pub let message_file_corner : Double = card_corner
 // origin: files.mbt:140:5:44:44
 pub let message_file_radius : ui::Radius = rounded(message_file_corner)
 
-// origin: icons.mbt:254:1:38:38
+// origin: icons.mbt:261:1:38:38
 let video_capsule_foot : ui::Style = ui::style(w=.Full, h=.Full, justify=.JEnd, align=.AStart, p=room_of(paint::capsule_in(message_file_corner, video_capsule_h)))
 
 // origin: media.mbt:16:5:34:34
@@ -7003,7 +7003,7 @@ pub let group_corner : Double = list_card_corner
 // origin: tokens.mbt:1834:5:45:45
 pub let group_row_end_radius : ui::Radius = rounded(paint::concentric(group_corner, list_pad))
 
-// origin: page_node.mbt:3118:1:40:40
+// origin: page_node.mbt:3117:1:40:40
 let said_line_row_narrow : ui::Style = pg_said_row.then(ui::style(radius=group_row_end_radius)).then(ui::css("align=AStart"))
 
 // origin: tokens.mbt:2116:5:39:39

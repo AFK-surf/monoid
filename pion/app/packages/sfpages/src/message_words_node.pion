@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "glass"
 import "mbt_compat"
@@ -83,7 +83,7 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
       let look = if ps == 1.0 && ls == 1.0 {
         base
       } else {
-        { let __mbt_su_b_5198 : view::WordsLook = base; view::WordsLook::{ size: base.size * ps, weight: __mbt_su_b_5198.weight, line: base.line * ps * ls, wrap: __mbt_su_b_5198.wrap, tracking: __mbt_su_b_5198.tracking, balance: __mbt_su_b_5198.balance, max_lines: __mbt_su_b_5198.max_lines, tabular: __mbt_su_b_5198.tabular, diagonal_fractions: __mbt_su_b_5198.diagonal_fractions } }
+        { let __mbt_su_b_5430 : view::WordsLook = base; view::WordsLook::{ size: base.size * ps, weight: __mbt_su_b_5430.weight, line: base.line * ps * ls, wrap: __mbt_su_b_5430.wrap, tracking: __mbt_su_b_5430.tracking, balance: __mbt_su_b_5430.balance, max_lines: __mbt_su_b_5430.max_lines, tabular: __mbt_su_b_5430.tabular, diagonal_fractions: __mbt_su_b_5430.diagonal_fractions } }
       }
       (look, view::RunsLook::{ ..view::runs_plain, link: t.p.blue, words: true }, ui::style_ink(t.t.words))
     }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.mbt:75:15-75:36@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.mbt:75:15-75:55@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.mbt:75:15-75:68@stillfail") |> ignore })

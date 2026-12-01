@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "motion"
@@ -173,50 +173,50 @@ let bar_track : Double = bar_track_at(390.0)
 // origin: bar.mbt:111:1:35:35
 let chat_family : Array[String] = ["chats", "archive"]
 
-// origin: bar.mbt:178:1:25:25
+// origin: bar.mbt:185:1:25:25
 let bar_drop : Double = 120.0
 
-// origin: bar.mbt:182:1:28:28
+// origin: bar.mbt:189:1:28:28
 let bar_hide_ms : Double = 250.0
 
-// origin: bar.mbt:186:1:29:29
+// origin: bar.mbt:193:1:29:29
 let ball_fade_ms : Double = 200.0
 
-// origin: bar.mbt:189:1:29:29
+// origin: bar.mbt:196:1:29:29
 let ball_grow_ms : Double = 250.0
 
-// origin: bar.mbt:193:5:33:33
+// origin: bar.mbt:200:5:33:33
 pub let icon_swap_ms : Double = 300.0
 
-// origin: bar.mbt:458:1:26:26
+// origin: bar.mbt:465:1:26:26
 let ball_zeta : Double = 0.85
 
-// origin: bar.mbt:461:1:27:27
+// origin: bar.mbt:468:1:27:27
 let ball_tap_k : Double = 340.0
 
-// origin: bar.mbt:464:1:28:28
+// origin: bar.mbt:471:1:28:28
 let ball_drag_k : Double = 631.654682
 
-// origin: bar.mbt:467:1:34:34
+// origin: bar.mbt:474:1:34:34
 let ball_drag_damping : Double = 50.265482
 
-// origin: bar.mbt:471:1:33:33
+// origin: bar.mbt:478:1:33:33
 let bar_lens_hang_ms : Double = 220.0
 
-// origin: bar.mbt:489:1:35:35
+// origin: bar.mbt:496:1:35:35
 let bar_flex_unit_peak : Double = 0.04274538748148292
 
-// origin: bar.mbt:494:1:35:35
-// origin-probes: mbt_div_probe=494:42,494:51
+// origin: bar.mbt:501:1:35:35
+// origin-probes: mbt_div_probe=501:42,501:51
 let bar_drag_flex_gain : Double = (0.072 / 339.0) / bar_flex_unit_peak
 
-// origin: bar.mbt:507:1:34:34
+// origin: bar.mbt:514:1:34:34
 let bar_flex_onset_ms : Double = 60.0
 
-// origin: bar.mbt:678:1:33:33
+// origin: bar.mbt:685:1:33:33
 let ball_rest_within : Double = 0.01
 
-// origin: bar.mbt:681:1:22:22
+// origin: bar.mbt:688:1:22:22
 let bar : BarModel = BarModel::{
   k: spr(1.0, 300.0, 30.0, "bar/k"),
   ball_held_up: motion::Way::new(0.0),
@@ -264,61 +264,61 @@ let bar : BarModel = BarModel::{
   icon_swap: glide(1.0),
 }
 
-// origin: bar.mbt:739:1:48:48
+// origin: bar.mbt:746:1:48:48
 let bar_mirror_armed : signals::Signal[Bool] = signals::signal(false)
 
-// origin: bar.mbt:877:1:35:35
+// origin: bar.mbt:884:1:35:35
 let bar_bond_merge_max : Double = 30.0
 
-// origin: bar.mbt:880:1:35:35
+// origin: bar.mbt:887:1:35:35
 let bar_bond_break_gap : Double = 8.0
 
-// origin: bar.mbt:884:1:37:37
+// origin: bar.mbt:891:1:37:37
 let bar_bond_contact_gap : Double = 1.5
 
-// origin: bar.mbt:888:1:34:34
+// origin: bar.mbt:895:1:34:34
 let bar_bond_merge_ms : Double = 40.0
 
-// origin: bar.mbt:968:1:33:33
+// origin: bar.mbt:975:1:33:33
 let bar_disc_k_start : Double = 0.05
 
-// origin: bar.mbt:971:1:32:32
+// origin: bar.mbt:978:1:32:32
 let bar_disc_k_full : Double = 0.80
 
-// origin: bar.mbt:997:1:38:38
+// origin: bar.mbt:1004:1:38:38
 let bar_collapse_down_acc : Double = 36.0
 
-// origin: bar.mbt:1000:1:40:40
+// origin: bar.mbt:1007:1:40:40
 let bar_collapse_down_min_y : Double = 48.0
 
-// origin: bar.mbt:1003:1:36:36
+// origin: bar.mbt:1010:1:36:36
 let bar_collapse_up_acc : Double = 24.0
 
-// origin: bar.mbt:1006:1:35:35
+// origin: bar.mbt:1013:1:35:35
 let bar_collapse_top_y : Double = 24.0
 
-// origin: bar.mbt:1111:1:28:40
+// origin: bar.mbt:1118:1:28:40
 let m_face : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
-// origin: bar.mbt:1145:1:24:24
+// origin: bar.mbt:1152:1:24:24
 let tint_ms : Double = 300.0
 
-// origin: bar.mbt:1181:1:44:63
+// origin: bar.mbt:1188:1:44:63
 let bar_action_anchor : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
-// origin: bar.mbt:1212:1:48:55
+// origin: bar.mbt:1219:1:48:55
 let bar_told_now : signals::Signal[Option[BarTold]] = signals::signal(Option::None, same=fn(a, b) { a == b })
 
-// origin: bar.mbt:1331:1:31:43
+// origin: bar.mbt:1338:1:31:43
 let bar_lens_on : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
 
-// origin: bar.mbt:1924:1:35:47
+// origin: bar.mbt:1931:1:35:47
 let bar_open_wanted : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: bar.mbt:1942:1:41:60
+// origin: bar.mbt:1949:1:41:60
 let bar_timer_node : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
-// origin: bar.mbt:2394:1:29:29
+// origin: bar.mbt:2401:1:29:29
 let bar_fling_ms : Double = 100.0
 
 // origin: bar_menu.mbt:14:1:27:27

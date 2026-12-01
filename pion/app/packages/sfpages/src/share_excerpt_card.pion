@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "paint"
@@ -745,8 +745,8 @@ pub fn open_excerpt_share_payload(payload : ExcerptPayload) -> Unit {
     }
     saving.set(true)
     let render_failed : mbt_compat::MbtCell[Bool] = mbt_compat::MbtCell::{ v: false }
-    let __mbt_cap_28_p = p; let __mbt_cap_28_payload = payload; let __mbt_cap_28_render_failed = render_failed; let __mbt_cap_28_saving = saving; let __mbt_cap_28_take_one = take_one; let __mbt_cap_28_total = total; ()
-    __mbt_local_open_excerpt_share_payload_save_next_28(__mbt_cap_28_p, __mbt_cap_28_payload, __mbt_cap_28_render_failed, __mbt_cap_28_saving, __mbt_cap_28_take_one, __mbt_cap_28_total, 0)
+    let __mbt_cap_30_p = p; let __mbt_cap_30_payload = payload; let __mbt_cap_30_render_failed = render_failed; let __mbt_cap_30_saving = saving; let __mbt_cap_30_take_one = take_one; let __mbt_cap_30_total = total; ()
+    __mbt_local_open_excerpt_share_payload_save_next_30(__mbt_cap_30_p, __mbt_cap_30_payload, __mbt_cap_30_render_failed, __mbt_cap_30_saving, __mbt_cap_30_take_one, __mbt_cap_30_total, 0)
   }
 
   let above : Option[(view::View) -> Unit] = if plan_excerpt.exceeds_single_limit {
@@ -895,19 +895,19 @@ fn chat_excerpt_share_of(src : sfbase::Source, here : MessageNodeHere, p : ui::W
   ui::picked_let_go()
   open_excerpt_share_payload(payload)
 }
-fn __mbt_local_open_excerpt_share_payload_save_next_28(__mbt_cap_28_p : ExcerptPlan, __mbt_cap_28_payload : ExcerptPayload, __mbt_cap_28_render_failed : mbt_compat::MbtCell[Bool], __mbt_cap_28_saving : signals::Signal[Bool], __mbt_cap_28_take_one : (String, Int, ExcerptPlan, (Option[Bytes]) -> Unit) -> Unit, __mbt_cap_28_total : Int, i : Int) -> Unit {
-  if i >= __mbt_cap_28_total {
-    __mbt_cap_28_saving.set(false)
-    if __mbt_cap_28_render_failed.v {
+fn __mbt_local_open_excerpt_share_payload_save_next_30(__mbt_cap_30_p : ExcerptPlan, __mbt_cap_30_payload : ExcerptPayload, __mbt_cap_30_render_failed : mbt_compat::MbtCell[Bool], __mbt_cap_30_saving : signals::Signal[Bool], __mbt_cap_30_take_one : (String, Int, ExcerptPlan, (Option[Bytes]) -> Unit) -> Unit, __mbt_cap_30_total : Int, i : Int) -> Unit {
+  if i >= __mbt_cap_30_total {
+    __mbt_cap_30_saving.set(false)
+    if __mbt_cap_30_render_failed.v {
       sfbase::toast_later(sf::t(if sf::picture_to_album() { "web-main.stations.saveToPhotosFailed" } else { "android-chat.file.saveFailed" }))
     }
     return
   }
-  __mbt_cap_28_take_one("save-all", i, __mbt_cap_28_p, fn(png) {
+  __mbt_cap_30_take_one("save-all", i, __mbt_cap_30_p, fn(png) {
     match png {
-      Some(bytes) => sfbase::keep_bytes_now(ex_file_name(__mbt_cap_28_payload.date_label, i, __mbt_cap_28_total), "image/png", bytes)
-      Option::None => __mbt_cap_28_render_failed.v = true
+      Some(bytes) => sfbase::keep_bytes_now(ex_file_name(__mbt_cap_30_payload.date_label, i, __mbt_cap_30_total), "image/png", bytes)
+      Option::None => __mbt_cap_30_render_failed.v = true
     }
-    __mbt_local_open_excerpt_share_payload_save_next_28(__mbt_cap_28_p, __mbt_cap_28_payload, __mbt_cap_28_render_failed, __mbt_cap_28_saving, __mbt_cap_28_take_one, __mbt_cap_28_total, i + 1)
+    __mbt_local_open_excerpt_share_payload_save_next_30(__mbt_cap_30_p, __mbt_cap_30_payload, __mbt_cap_30_render_failed, __mbt_cap_30_saving, __mbt_cap_30_take_one, __mbt_cap_30_total, i + 1)
   })
 }

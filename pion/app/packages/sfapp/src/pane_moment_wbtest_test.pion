@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -75,11 +75,11 @@ test "大屏: the sidebar folded and opened again while the block goes: from whe
   let one = pane_turned([], reopen)
   let many = pane_turned([12.0, 20.0, 40.0, 70.0, 100.0, 150.0, 210.0, 300.0], reopen)
   let late = pane_turned([115.0, 390.0], reopen)
-  { let __mbt_aa_19435 = (many, late); let __mbt_aa_19436 = (one, one); if !(__mbt_aa_19435 == __mbt_aa_19436) { panic("assert_eq failed at pane_moment_wbtest.mbt:60") } }
+  { let __mbt_aa_19547 = (many, late); let __mbt_aa_19548 = (one, one); if !(__mbt_aa_19547 == __mbt_aa_19548) { panic("assert_eq failed at pane_moment_wbtest.mbt:60") } }
   let (col, was, from) = one
   // (set out back from where the fold had the block at that moment, its column on its way between)
-  { let __mbt_aa_19437 = from; let __mbt_aa_19438 = was; if !(__mbt_aa_19437 == __mbt_aa_19438) { panic("assert_eq failed at pane_moment_wbtest.mbt:63") } }
-  { let __mbt_aa_19439 = was.1 > sfdesk::rail_w && was.1 < col; let __mbt_aa_19440 : String = "at the turn \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = was; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, open \{mbt_compat::double_to_string(col)}"; if !(__mbt_aa_19439) { panic("assertion failed at pane_moment_wbtest.mbt:64: " + __mbt_aa_19440) } }
+  { let __mbt_aa_19549 = from; let __mbt_aa_19550 = was; if !(__mbt_aa_19549 == __mbt_aa_19550) { panic("assert_eq failed at pane_moment_wbtest.mbt:63") } }
+  { let __mbt_aa_19551 = was.1 > sfdesk::rail_w && was.1 < col; let __mbt_aa_19552 : String = "at the turn \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = was; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, open \{mbt_compat::double_to_string(col)}"; if !(__mbt_aa_19551) { panic("assertion failed at pane_moment_wbtest.mbt:64: " + __mbt_aa_19552) } }
 }
 
 ///|
@@ -131,12 +131,12 @@ test "大屏: folded, shown a while and let go again while it comes: the block d
   let shown = folded + sfdesk::wide.side_w.get()
   let one = pane_peek_let_go([])
   let many = pane_peek_let_go([12.0, 30.0, 60.0, 90.0, 110.0])
-  { let __mbt_aa_19441 = many; let __mbt_aa_19442 = one; if !(__mbt_aa_19441 == __mbt_aa_19442) { panic("assert_eq failed at pane_moment_wbtest.mbt:116") } }
+  { let __mbt_aa_19553 = many; let __mbt_aa_19554 = one; if !(__mbt_aa_19553 == __mbt_aa_19554) { panic("assert_eq failed at pane_moment_wbtest.mbt:116") } }
   let (mid, was, from, end) = one
   // (on its way out at the turn: drawn between folded and shown; the move back set out from where it was then)
-  { let __mbt_aa_19443 = mid > folded + 0.5 && mid < shown - 0.5; let __mbt_aa_19444 : String = "at the turn \{mbt_compat::double_to_string(mid)}, folded \{mbt_compat::double_to_string(folded)}, shown \{mbt_compat::double_to_string(shown)}"; if !(__mbt_aa_19443) { panic("assertion failed at pane_moment_wbtest.mbt:119: " + __mbt_aa_19444) } }
-  { let __mbt_aa_19445 = from; let __mbt_aa_19446 = was; if !(__mbt_aa_19445 == __mbt_aa_19446) { panic("assert_eq failed at pane_moment_wbtest.mbt:120") } }
-  { let __mbt_aa_19447 = end; let __mbt_aa_19448 = folded; if !(__mbt_aa_19447 == __mbt_aa_19448) { panic("assert_eq failed at pane_moment_wbtest.mbt:121") } }
+  { let __mbt_aa_19555 = mid > folded + 0.5 && mid < shown - 0.5; let __mbt_aa_19556 : String = "at the turn \{mbt_compat::double_to_string(mid)}, folded \{mbt_compat::double_to_string(folded)}, shown \{mbt_compat::double_to_string(shown)}"; if !(__mbt_aa_19555) { panic("assertion failed at pane_moment_wbtest.mbt:119: " + __mbt_aa_19556) } }
+  { let __mbt_aa_19557 = from; let __mbt_aa_19558 = was; if !(__mbt_aa_19557 == __mbt_aa_19558) { panic("assert_eq failed at pane_moment_wbtest.mbt:120") } }
+  { let __mbt_aa_19559 = end; let __mbt_aa_19560 = folded; if !(__mbt_aa_19559 == __mbt_aa_19560) { panic("assert_eq failed at pane_moment_wbtest.mbt:121") } }
 }
 
 ///|
@@ -175,7 +175,7 @@ fn pane_dues(stepping : Bool) -> (Option[(Double, Double)], Option[(Double, Doub
 test "大屏: what is due on the timeline done as of its own moment, the host's clock on past it or not: the fold back from the same place, the same at a moment" {
   let stepped = pane_dues(true)
   let jumped = pane_dues(false)
-  { let __mbt_aa_19449 = jumped; let __mbt_aa_19450 = stepped; if !(__mbt_aa_19449 == __mbt_aa_19450) { panic("assert_eq failed at pane_moment_wbtest.mbt:160") } }
+  { let __mbt_aa_19561 = jumped; let __mbt_aa_19562 = stepped; if !(__mbt_aa_19561 == __mbt_aa_19562) { panic("assert_eq failed at pane_moment_wbtest.mbt:160") } }
 }
 
 ///|
@@ -185,14 +185,14 @@ test "大屏: its shell, row, column and page made once: the same nodes as the s
   let ids = mbt_compat::opt_unwrap(sfdesk::pane_seen()).0
   sfdesk::wide.folded.set(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_19451 = mbt_compat::opt_unwrap(sfdesk::pane_seen()).0; let __mbt_aa_19452 = ids; if !(__mbt_aa_19451 == __mbt_aa_19452) { panic("assert_eq failed at pane_moment_wbtest.mbt:170") } }
+  { let __mbt_aa_19563 = mbt_compat::opt_unwrap(sfdesk::pane_seen()).0; let __mbt_aa_19564 = ids; if !(__mbt_aa_19563 == __mbt_aa_19564) { panic("assert_eq failed at pane_moment_wbtest.mbt:170") } }
   sfdesk::wide.peeking.set(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_19453 = mbt_compat::opt_unwrap(sfdesk::pane_seen()).0; let __mbt_aa_19454 = ids; if !(__mbt_aa_19453 == __mbt_aa_19454) { panic("assert_eq failed at pane_moment_wbtest.mbt:173") } }
+  { let __mbt_aa_19565 = mbt_compat::opt_unwrap(sfdesk::pane_seen()).0; let __mbt_aa_19566 = ids; if !(__mbt_aa_19565 == __mbt_aa_19566) { panic("assert_eq failed at pane_moment_wbtest.mbt:173") } }
   sfdesk::wide.peeking.set(false)
   sfdesk::wide.folded.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_19455 = mbt_compat::opt_unwrap(sfdesk::pane_seen()).0; let __mbt_aa_19456 = ids; if !(__mbt_aa_19455 == __mbt_aa_19456) { panic("assert_eq failed at pane_moment_wbtest.mbt:177") } }
+  { let __mbt_aa_19567 = mbt_compat::opt_unwrap(sfdesk::pane_seen()).0; let __mbt_aa_19568 = ids; if !(__mbt_aa_19567 == __mbt_aa_19568) { panic("assert_eq failed at pane_moment_wbtest.mbt:177") } }
 }
 
 ///|
@@ -220,18 +220,18 @@ fn tape_left_for_usage(t : ui::Tester) -> ((Double, Double), (Double, Double)) {
 test "中屏 to 用量 while the tape goes: the block closes from where the tape had it then; and again after the tape again" {
   let t = tape_chat(0, 720.0, 840.0)
   let (tape, from) = tape_left_for_usage(t)
-  { let __mbt_aa_19457 = sfdesk::wide.tape.get(); mbt_compat::assert_false(__mbt_aa_19457, "pane_moment_wbtest.mbt:205") }
-  { let __mbt_aa_19458 = from; let __mbt_aa_19459 = tape; if !(__mbt_aa_19458 == __mbt_aa_19459) { panic("assert_eq failed at pane_moment_wbtest.mbt:206") } }
+  { let __mbt_aa_19569 = sfdesk::wide.tape.get(); mbt_compat::assert_false(__mbt_aa_19569, "pane_moment_wbtest.mbt:205") }
+  { let __mbt_aa_19570 = from; let __mbt_aa_19571 = tape; if !(__mbt_aa_19570 == __mbt_aa_19571) { panic("assert_eq failed at pane_moment_wbtest.mbt:206") } }
   // back to the chats (the tape again), the page brought over again, and 用量 once more mid-way: the same from there
   t.run_for(ui::move_most_ms)
   sfbase::go_place("chats") |> ignore
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_19460 = sfdesk::wide.tape.get(); mbt_compat::assert_true(__mbt_aa_19460, "pane_moment_wbtest.mbt:211") }
+  { let __mbt_aa_19572 = sfdesk::wide.tape.get(); mbt_compat::assert_true(__mbt_aa_19572, "pane_moment_wbtest.mbt:211") }
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
   t.run_for(ui::move_most_ms)
   let (tape, from) = tape_left_for_usage(t)
-  { let __mbt_aa_19461 = sfdesk::wide.tape.get(); mbt_compat::assert_false(__mbt_aa_19461, "pane_moment_wbtest.mbt:215") }
-  { let __mbt_aa_19462 = from; let __mbt_aa_19463 = tape; if !(__mbt_aa_19462 == __mbt_aa_19463) { panic("assert_eq failed at pane_moment_wbtest.mbt:216") } }
+  { let __mbt_aa_19573 = sfdesk::wide.tape.get(); mbt_compat::assert_false(__mbt_aa_19573, "pane_moment_wbtest.mbt:215") }
+  { let __mbt_aa_19574 = from; let __mbt_aa_19575 = tape; if !(__mbt_aa_19574 == __mbt_aa_19575) { panic("assert_eq failed at pane_moment_wbtest.mbt:216") } }
 }
 
 ///|
@@ -245,22 +245,22 @@ test "大屏: 侧栏折叠途中快速折返打开，前 2 帧平滑减速转向
       t.frame()
     }
     let col_mid = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-    { let __mbt_aa_19464 = col_mid < open_col - 10.0; let __mbt_aa_19465 : String = "folding mid-way: open=\{mbt_compat::double_to_string(open_col)}, mid=\{mbt_compat::double_to_string(col_mid)}"; if !(__mbt_aa_19464) { panic("assertion failed at pane_moment_wbtest.mbt:230: " + __mbt_aa_19465) } }
+    { let __mbt_aa_19576 = col_mid < open_col - 10.0; let __mbt_aa_19577 : String = "folding mid-way: open=\{mbt_compat::double_to_string(open_col)}, mid=\{mbt_compat::double_to_string(col_mid)}"; if !(__mbt_aa_19576) { panic("assertion failed at pane_moment_wbtest.mbt:230: " + __mbt_aa_19577) } }
     sfdesk::wide.folded.set(false)
     t.frame()
     let col_f1 = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
     t.frame()
     let col_f2 = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
     // (velocity continuity: no snap-jump at reversal, smoothly turns back toward open_col)
-    { let __mbt_aa_19466 = (col_f1 - col_mid).abs() < 45.0; let __mbt_aa_19467 : String = "no jump on frame 1: mid=\{mbt_compat::double_to_string(col_mid)}, f1=\{mbt_compat::double_to_string(col_f1)}"; if !(__mbt_aa_19466) { panic("assertion failed at pane_moment_wbtest.mbt:237: " + __mbt_aa_19467) } }
-    { let __mbt_aa_19468 = col_f2 > col_f1 - 15.0; let __mbt_aa_19469 : String = "turning smoothly toward open: f1=\{mbt_compat::double_to_string(col_f1)}, f2=\{mbt_compat::double_to_string(col_f2)}"; if !(__mbt_aa_19468) { panic("assertion failed at pane_moment_wbtest.mbt:238: " + __mbt_aa_19469) } }
+    { let __mbt_aa_19578 = (col_f1 - col_mid).abs() < 45.0; let __mbt_aa_19579 : String = "no jump on frame 1: mid=\{mbt_compat::double_to_string(col_mid)}, f1=\{mbt_compat::double_to_string(col_f1)}"; if !(__mbt_aa_19578) { panic("assertion failed at pane_moment_wbtest.mbt:237: " + __mbt_aa_19579) } }
+    { let __mbt_aa_19580 = col_f2 > col_f1 - 15.0; let __mbt_aa_19581 : String = "turning smoothly toward open: f1=\{mbt_compat::double_to_string(col_f1)}, f2=\{mbt_compat::double_to_string(col_f2)}"; if !(__mbt_aa_19580) { panic("assertion failed at pane_moment_wbtest.mbt:238: " + __mbt_aa_19581) } }
   } else {
     t.run_for(ui::input_step_ms * 3.0)
     sfdesk::wide.folded.set(false)
   }
   t.run_for(ui::move_most_ms)
   let end_col = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-  { let __mbt_aa_19470 = (end_col - open_col).abs() < 0.5; let __mbt_aa_19471 : String = "fully reopened: open=\{mbt_compat::double_to_string(open_col)}, end=\{mbt_compat::double_to_string(end_col)}"; if !(__mbt_aa_19470) { panic("assertion failed at pane_moment_wbtest.mbt:245: " + __mbt_aa_19471) } }
+  { let __mbt_aa_19582 = (end_col - open_col).abs() < 0.5; let __mbt_aa_19583 : String = "fully reopened: open=\{mbt_compat::double_to_string(open_col)}, end=\{mbt_compat::double_to_string(end_col)}"; if !(__mbt_aa_19582) { panic("assertion failed at pane_moment_wbtest.mbt:245: " + __mbt_aa_19583) } }
 }
 
 ///|
@@ -276,13 +276,13 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
     let col = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
     match sfdesk::pane_made_rect() {
       Some(((_, _, _, pane_h), (mx, _, mw, mh))) => {
-        { let __mbt_aa_19472 = pane_h > 400.0; let __mbt_aa_19473 : String = "\{tag}: pane_h=\{mbt_compat::double_to_string(pane_h)}"; if !(__mbt_aa_19472) { panic("assertion failed at pane_moment_wbtest.mbt:261: " + __mbt_aa_19473) } }
-        { let __mbt_aa_19474 = (mh - pane_h).abs() < 1.0; let __mbt_aa_19475 : String = "\{tag}: made height \{mbt_compat::double_to_string(mh)} != pane_h \{mbt_compat::double_to_string(pane_h)}"; if !(__mbt_aa_19474) { panic("assertion failed at pane_moment_wbtest.mbt:262: " + __mbt_aa_19475) } }
-        { let __mbt_aa_19476 = (mx - col).abs() < 1.0; let __mbt_aa_19477 : String = "\{tag}: left edge \{mbt_compat::double_to_string(mx)} != col \{mbt_compat::double_to_string(col)}"; if !(__mbt_aa_19476) { panic("assertion failed at pane_moment_wbtest.mbt:263: " + __mbt_aa_19477) } }
-        { let __mbt_aa_19478 = (mw - target_w).abs() < 1.0; let __mbt_aa_19479 : String = "\{tag}: width \{mbt_compat::double_to_string(mw)} != target_w \{mbt_compat::double_to_string(target_w)}"; if !(__mbt_aa_19478) { panic("assertion failed at pane_moment_wbtest.mbt:264: " + __mbt_aa_19479) } }
+        { let __mbt_aa_19584 = pane_h > 400.0; let __mbt_aa_19585 : String = "\{tag}: pane_h=\{mbt_compat::double_to_string(pane_h)}"; if !(__mbt_aa_19584) { panic("assertion failed at pane_moment_wbtest.mbt:261: " + __mbt_aa_19585) } }
+        { let __mbt_aa_19586 = (mh - pane_h).abs() < 1.0; let __mbt_aa_19587 : String = "\{tag}: made height \{mbt_compat::double_to_string(mh)} != pane_h \{mbt_compat::double_to_string(pane_h)}"; if !(__mbt_aa_19586) { panic("assertion failed at pane_moment_wbtest.mbt:262: " + __mbt_aa_19587) } }
+        { let __mbt_aa_19588 = (mx - col).abs() < 1.0; let __mbt_aa_19589 : String = "\{tag}: left edge \{mbt_compat::double_to_string(mx)} != col \{mbt_compat::double_to_string(col)}"; if !(__mbt_aa_19588) { panic("assertion failed at pane_moment_wbtest.mbt:263: " + __mbt_aa_19589) } }
+        { let __mbt_aa_19590 = (mw - target_w).abs() < 1.0; let __mbt_aa_19591 : String = "\{tag}: width \{mbt_compat::double_to_string(mw)} != target_w \{mbt_compat::double_to_string(target_w)}"; if !(__mbt_aa_19590) { panic("assertion failed at pane_moment_wbtest.mbt:264: " + __mbt_aa_19591) } }
         (col, mx)
       }
-      Option::None => { let __mbt_aa_19480 = "\{tag}: expected active made-once page"; mbt_compat::fail(__mbt_aa_19480, "pane_moment_wbtest.mbt:267") }
+      Option::None => { let __mbt_aa_19592 = "\{tag}: expected active made-once page"; mbt_compat::fail(__mbt_aa_19592, "pane_moment_wbtest.mbt:267") }
     }
   }
   // 1. Expand direction: chats (col=296) -> stations (col=336, target_w=1104)
@@ -294,10 +294,10 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
     for pct in [0.0, 0.25, 0.5, 0.75, 1.0] {
       t2.frame_at(t0 + ui::move_most_ms * pct)
       let (col, mx) = check_slide("expand pct=\{mbt_compat::double_to_string(pct)}", 1104.0)
-      { let __mbt_aa_19481 = col >= 295.0 && col <= 337.0; let __mbt_aa_19482 : String = "expand pct=\{mbt_compat::double_to_string(pct)} col=\{mbt_compat::double_to_string(col)}"; if !(__mbt_aa_19481) { panic("assertion failed at pane_moment_wbtest.mbt:279: " + __mbt_aa_19482) } }
+      { let __mbt_aa_19593 = col >= 295.0 && col <= 337.0; let __mbt_aa_19594 : String = "expand pct=\{mbt_compat::double_to_string(pct)} col=\{mbt_compat::double_to_string(col)}"; if !(__mbt_aa_19593) { panic("assertion failed at pane_moment_wbtest.mbt:279: " + __mbt_aa_19594) } }
       match prev {
         Some((pc, pm)) =>
-        { let __mbt_aa_19483 = ((mx - pm) - (col - pc)).abs() < 1.0; let __mbt_aa_19484 : String = "expand step delta matches col: dmx=\{mbt_compat::double_to_string(mx - pm)} dcol=\{mbt_compat::double_to_string(col - pc)}"; if !(__mbt_aa_19483) { panic("assertion failed at pane_moment_wbtest.mbt:282: " + __mbt_aa_19484) } }
+        { let __mbt_aa_19595 = ((mx - pm) - (col - pc)).abs() < 1.0; let __mbt_aa_19596 : String = "expand step delta matches col: dmx=\{mbt_compat::double_to_string(mx - pm)} dcol=\{mbt_compat::double_to_string(col - pc)}"; if !(__mbt_aa_19595) { panic("assertion failed at pane_moment_wbtest.mbt:282: " + __mbt_aa_19596) } }
         Option::None => ()
       }
       prev = Some((col, mx))
@@ -308,13 +308,13 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
     t2.run_for(ui::move_most_ms)
   }
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_19485 = (mbt_compat::opt_unwrap(sfdesk::pane_seen()).1 - 336.0).abs() < 1.0; let __mbt_aa_19486 : String = "settled at stations 280"; if !(__mbt_aa_19485) { panic("assertion failed at pane_moment_wbtest.mbt:293: " + __mbt_aa_19486) } }
+  { let __mbt_aa_19597 = (mbt_compat::opt_unwrap(sfdesk::pane_seen()).1 - 336.0).abs() < 1.0; let __mbt_aa_19598 : String = "settled at stations 280"; if !(__mbt_aa_19597) { panic("assertion failed at pane_moment_wbtest.mbt:293: " + __mbt_aa_19598) } }
   check_slide("expand settled", 1104.0) |> ignore
   // 2. Shrink direction: stations (col=336) -> connects (bare, col=56, target_w=1384)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t2.time(), fn() { sfdesk::rail_go(t2.ctx(), base, w2, "connects") })
   t2.run_for(ui::move_most_ms / 4.0)
   let mid_col = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-  { let __mbt_aa_19487 = mid_col < 335.0; let __mbt_aa_19488 : String = "started folding toward bare: mid_col=\{mbt_compat::double_to_string(mid_col)}"; if !(__mbt_aa_19487) { panic("assertion failed at pane_moment_wbtest.mbt:299: " + __mbt_aa_19488) } }
+  { let __mbt_aa_19599 = mid_col < 335.0; let __mbt_aa_19600 : String = "started folding toward bare: mid_col=\{mbt_compat::double_to_string(mid_col)}"; if !(__mbt_aa_19599) { panic("assertion failed at pane_moment_wbtest.mbt:299: " + __mbt_aa_19600) } }
   check_slide("shrink mid", 1384.0) |> ignore
   t2.run_for(ui::move_most_ms)
   check_slide("shrink settled", 1384.0) |> ignore
@@ -337,18 +337,18 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
   mbt_compat::opt_unwrap(ui::view_tree()).event(t2.time(), fn() { sfdesk::rail_go(t2.ctx(), base, w2, "stations") })
   t2.run_for(ui::input_step_ms * 2.0)
   let col_before_down = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-  { let __mbt_aa_19489 = col_before_down > 298.0 && col_before_down < 334.0; let __mbt_aa_19490 : String = "strictly mid-fold: col=\{mbt_compat::double_to_string(col_before_down)}"; if !(__mbt_aa_19489) { panic("assertion failed at pane_moment_wbtest.mbt:322: " + __mbt_aa_19490) } }
+  { let __mbt_aa_19601 = col_before_down > 298.0 && col_before_down < 334.0; let __mbt_aa_19602 : String = "strictly mid-fold: col=\{mbt_compat::double_to_string(col_before_down)}"; if !(__mbt_aa_19601) { panic("assertion failed at pane_moment_wbtest.mbt:322: " + __mbt_aa_19602) } }
   let (ex, ey, ew, eh) = mbt_compat::opt_unwrap(t2.query(.Button, label=edge_close_label)).rect
   let (x, y) = (ex + ew / 2.0, ey + eh / 2.0)
   t2.touch_at(0, x, y, t2.time())
-  { let __mbt_aa_19491 = sfdesk::wide.edge_held.get(); let __mbt_aa_19492 : String = "edge held on mid-fold down"; if !(__mbt_aa_19491) { panic("assertion failed at pane_moment_wbtest.mbt:326: " + __mbt_aa_19492) } }
+  { let __mbt_aa_19603 = sfdesk::wide.edge_held.get(); let __mbt_aa_19604 : String = "edge held on mid-fold down"; if !(__mbt_aa_19603) { panic("assertion failed at pane_moment_wbtest.mbt:326: " + __mbt_aa_19604) } }
   t2.frame()
   let col_at_down = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-  { let __mbt_aa_19493 = (col_at_down - col_before_down).abs() < 1.0; let __mbt_aa_19494 : String = "no jump on mid-fold press down: before=\{mbt_compat::double_to_string(col_before_down)} at=\{mbt_compat::double_to_string(col_at_down)}"; if !(__mbt_aa_19493) { panic("assertion failed at pane_moment_wbtest.mbt:329: " + __mbt_aa_19494) } }
+  { let __mbt_aa_19605 = (col_at_down - col_before_down).abs() < 1.0; let __mbt_aa_19606 : String = "no jump on mid-fold press down: before=\{mbt_compat::double_to_string(col_before_down)} at=\{mbt_compat::double_to_string(col_at_down)}"; if !(__mbt_aa_19605) { panic("assertion failed at pane_moment_wbtest.mbt:329: " + __mbt_aa_19606) } }
   // Holding still for another frame must not drift toward target 336
   t2.frame()
   let col_held_still = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-  { let __mbt_aa_19495 = (col_held_still - col_at_down).abs() < 0.5; let __mbt_aa_19496 : String = "no drift while held still: at=\{mbt_compat::double_to_string(col_at_down)} still=\{mbt_compat::double_to_string(col_held_still)}"; if !(__mbt_aa_19495) { panic("assertion failed at pane_moment_wbtest.mbt:333: " + __mbt_aa_19496) } }
+  { let __mbt_aa_19607 = (col_held_still - col_at_down).abs() < 0.5; let __mbt_aa_19608 : String = "no drift while held still: at=\{mbt_compat::double_to_string(col_at_down)} still=\{mbt_compat::double_to_string(col_held_still)}"; if !(__mbt_aa_19607) { panic("assertion failed at pane_moment_wbtest.mbt:333: " + __mbt_aa_19608) } }
   // Drag past slop then +1px: visible column tracks exact 1px
   t2.advance(slow_drag_ms)
   t2.touch_at(1, x + 10.0, y, t2.time())
@@ -358,10 +358,10 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
   t2.touch_at(1, x + 11.0, y, t2.time())
   t2.frame()
   let col_after_11 = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-  { let __mbt_aa_19497 = (col_after_11 - col_after_10 - 1.0).abs() < 0.5; let __mbt_aa_19498 : String = "1px drag tracks 1px: after10=\{mbt_compat::double_to_string(col_after_10)} after11=\{mbt_compat::double_to_string(col_after_11)}"; if !(__mbt_aa_19497) { panic("assertion failed at pane_moment_wbtest.mbt:343: " + __mbt_aa_19498) } }
+  { let __mbt_aa_19609 = (col_after_11 - col_after_10 - 1.0).abs() < 0.5; let __mbt_aa_19610 : String = "1px drag tracks 1px: after10=\{mbt_compat::double_to_string(col_after_10)} after11=\{mbt_compat::double_to_string(col_after_11)}"; if !(__mbt_aa_19609) { panic("assertion failed at pane_moment_wbtest.mbt:343: " + __mbt_aa_19610) } }
   t2.advance(slow_drag_ms)
   t2.touch_at(2, x + 11.0, y, t2.time())
-  { let __mbt_aa_19499 = sfdesk::wide.edge_held.get(); let __mbt_aa_19500 : String = "edge released"; if __mbt_aa_19499 { panic("assertion failed at pane_moment_wbtest.mbt:346: " + __mbt_aa_19500) } }
+  { let __mbt_aa_19611 = sfdesk::wide.edge_held.get(); let __mbt_aa_19612 : String = "edge released"; if __mbt_aa_19611 { panic("assertion failed at pane_moment_wbtest.mbt:346: " + __mbt_aa_19612) } }
   // 5. Mid-fold cancel gesture (240->280): pressing down, dragging past slop, then cancelling restores wide.side_w
   mbt_compat::opt_unwrap(ui::view_tree()).event(t2.time(), fn() { sfdesk::rail_go(t2.ctx(), base, w2, "chats") })
   t2.run_for(ui::move_most_ms)
@@ -371,13 +371,13 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
   let (cx, cy, cw, ch) = mbt_compat::opt_unwrap(t2.query(.Button, label=edge_close_label)).rect
   let (canc_x, canc_y) = (cx + cw / 2.0, cy + ch / 2.0)
   t2.touch_at(0, canc_x, canc_y, t2.time())
-  { let __mbt_aa_19501 = sfdesk::wide.edge_held.get(); let __mbt_aa_19502 : String = "held before cancel"; if !(__mbt_aa_19501) { panic("assertion failed at pane_moment_wbtest.mbt:356: " + __mbt_aa_19502) } }
+  { let __mbt_aa_19613 = sfdesk::wide.edge_held.get(); let __mbt_aa_19614 : String = "held before cancel"; if !(__mbt_aa_19613) { panic("assertion failed at pane_moment_wbtest.mbt:356: " + __mbt_aa_19614) } }
   t2.advance(slow_drag_ms)
   t2.touch_at(1, canc_x + 12.0, canc_y, t2.time())
   t2.frame()
   t2.touch_at(3, canc_x + 12.0, canc_y, t2.time())
-  { let __mbt_aa_19503 = sfdesk::wide.edge_held.get(); let __mbt_aa_19504 : String = "released on cancel"; if __mbt_aa_19503 { panic("assertion failed at pane_moment_wbtest.mbt:361: " + __mbt_aa_19504) } }
-  { let __mbt_aa_19505 = (sfdesk::wide.side_w.get() - target_w_before_cancel).abs() < 0.5; let __mbt_aa_19506 : String = "cancel after drag restores saved side_w: got=\{mbt_compat::double_to_string(sfdesk::wide.side_w.get())} want=\{mbt_compat::double_to_string(target_w_before_cancel)}"; if !(__mbt_aa_19505) { panic("assertion failed at pane_moment_wbtest.mbt:362: " + __mbt_aa_19506) } }
+  { let __mbt_aa_19615 = sfdesk::wide.edge_held.get(); let __mbt_aa_19616 : String = "released on cancel"; if __mbt_aa_19615 { panic("assertion failed at pane_moment_wbtest.mbt:361: " + __mbt_aa_19616) } }
+  { let __mbt_aa_19617 = (sfdesk::wide.side_w.get() - target_w_before_cancel).abs() < 0.5; let __mbt_aa_19618 : String = "cancel after drag restores saved side_w: got=\{mbt_compat::double_to_string(sfdesk::wide.side_w.get())} want=\{mbt_compat::double_to_string(target_w_before_cancel)}"; if !(__mbt_aa_19617) { panic("assertion failed at pane_moment_wbtest.mbt:362: " + __mbt_aa_19618) } }
   t2.run_for(ui::move_most_ms)
   // 6. Mid-fold light tap without dragging toggles fold without jumping back
   mbt_compat::opt_unwrap(ui::view_tree()).event(t2.time(), fn() { sfdesk::rail_go(t2.ctx(), base, w2, "chats") })
@@ -390,7 +390,7 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
   t2.advance(ttap - t2.time())
   t2.touch_at(0, tap_x, tap_y, ttap)
   t2.touch_at(2, tap_x, tap_y, ttap)
-  { let __mbt_aa_19507 = sfdesk::wide.folded.get(); let __mbt_aa_19508 : String = "mid-fold light tap toggles folded"; if !(__mbt_aa_19507) { panic("assertion failed at pane_moment_wbtest.mbt:378: " + __mbt_aa_19508) } }
+  { let __mbt_aa_19619 = sfdesk::wide.folded.get(); let __mbt_aa_19620 : String = "mid-fold light tap toggles folded"; if !(__mbt_aa_19619) { panic("assertion failed at pane_moment_wbtest.mbt:378: " + __mbt_aa_19620) } }
   // 7. Pressing edge mid-fold (showing crossing 0: folding & unfolding) must not snap col or made-page width
   t2.run_for(ui::input_step_ms * 2.0)
   let fold_col_before = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
@@ -401,8 +401,8 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
   t2.frame()
   let fold_col_after = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
   let fold_rect_after = mbt_compat::opt_unwrap(sfdesk::pane_made_rect()).1
-  { let __mbt_aa_19509 = fold_col_after <= fold_col_before + 1.0; let __mbt_aa_19510 : String = "mid-collapse press does not snap open: before=\{mbt_compat::double_to_string(fold_col_before)} after=\{mbt_compat::double_to_string(fold_col_after)}"; if !(__mbt_aa_19509) { panic("assertion failed at pane_moment_wbtest.mbt:389: " + __mbt_aa_19510) } }
-  { let __mbt_aa_19511 = (fold_rect_after.2 - fold_rect_before.2).abs() < 1.0; let __mbt_aa_19512 : String = "mid-collapse press keeps locked page width"; if !(__mbt_aa_19511) { panic("assertion failed at pane_moment_wbtest.mbt:390: " + __mbt_aa_19512) } }
+  { let __mbt_aa_19621 = fold_col_after <= fold_col_before + 1.0; let __mbt_aa_19622 : String = "mid-collapse press does not snap open: before=\{mbt_compat::double_to_string(fold_col_before)} after=\{mbt_compat::double_to_string(fold_col_after)}"; if !(__mbt_aa_19621) { panic("assertion failed at pane_moment_wbtest.mbt:389: " + __mbt_aa_19622) } }
+  { let __mbt_aa_19623 = (fold_rect_after.2 - fold_rect_before.2).abs() < 1.0; let __mbt_aa_19624 : String = "mid-collapse press keeps locked page width"; if !(__mbt_aa_19623) { panic("assertion failed at pane_moment_wbtest.mbt:390: " + __mbt_aa_19624) } }
   t2.touch_at(3, fx + fw / 2.0, fy + fh / 2.0, t2.time())
   t2.run_for(ui::move_most_ms)
   // Unfold mid-way (folded: true -> false): pressing & dragging edge past slop must NOT snap to full open, and cancel restores side_w
@@ -415,14 +415,14 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
   t2.touch_at(0, unfold_x, unfold_y, t2.time())
   t2.frame()
   let unfold_col_after = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-  { let __mbt_aa_19513 = unfold_col_after < 325.0 && unfold_col_after >= unfold_col_before - 1.0; let __mbt_aa_19514 : String = "mid-unfold press does not snap to full open: before=\{mbt_compat::double_to_string(unfold_col_before)} after=\{mbt_compat::double_to_string(unfold_col_after)}"; if !(__mbt_aa_19513) { panic("assertion failed at pane_moment_wbtest.mbt:403: " + __mbt_aa_19514) } }
+  { let __mbt_aa_19625 = unfold_col_after < 325.0 && unfold_col_after >= unfold_col_before - 1.0; let __mbt_aa_19626 : String = "mid-unfold press does not snap to full open: before=\{mbt_compat::double_to_string(unfold_col_before)} after=\{mbt_compat::double_to_string(unfold_col_after)}"; if !(__mbt_aa_19625) { panic("assertion failed at pane_moment_wbtest.mbt:403: " + __mbt_aa_19626) } }
   t2.advance(slow_drag_ms)
   t2.touch_at(1, unfold_x + 12.0, unfold_y, t2.time())
   t2.frame()
   let unfold_col_drag = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-  { let __mbt_aa_19515 = unfold_col_drag < 325.0 && unfold_col_drag >= unfold_col_after - 1.0; let __mbt_aa_19516 : String = "mid-unfold drag past slop stays continuous and does not snap to full open: after=\{mbt_compat::double_to_string(unfold_col_after)} drag=\{mbt_compat::double_to_string(unfold_col_drag)}"; if !(__mbt_aa_19515) { panic("assertion failed at pane_moment_wbtest.mbt:411: " + __mbt_aa_19516) } }
+  { let __mbt_aa_19627 = unfold_col_drag < 325.0 && unfold_col_drag >= unfold_col_after - 1.0; let __mbt_aa_19628 : String = "mid-unfold drag past slop stays continuous and does not snap to full open: after=\{mbt_compat::double_to_string(unfold_col_after)} drag=\{mbt_compat::double_to_string(unfold_col_drag)}"; if !(__mbt_aa_19627) { panic("assertion failed at pane_moment_wbtest.mbt:411: " + __mbt_aa_19628) } }
   t2.touch_at(3, unfold_x + 12.0, unfold_y, t2.time())
-  { let __mbt_aa_19517 = (sfdesk::wide.side_w.get() - unfold_w_before).abs() < 0.5; let __mbt_aa_19518 : String = "mid-unfold cancel after drag restores saved side_w: got=\{mbt_compat::double_to_string(sfdesk::wide.side_w.get())} want=\{mbt_compat::double_to_string(unfold_w_before)}"; if !(__mbt_aa_19517) { panic("assertion failed at pane_moment_wbtest.mbt:416: " + __mbt_aa_19518) } }
+  { let __mbt_aa_19629 = (sfdesk::wide.side_w.get() - unfold_w_before).abs() < 0.5; let __mbt_aa_19630 : String = "mid-unfold cancel after drag restores saved side_w: got=\{mbt_compat::double_to_string(sfdesk::wide.side_w.get())} want=\{mbt_compat::double_to_string(unfold_w_before)}"; if !(__mbt_aa_19629) { panic("assertion failed at pane_moment_wbtest.mbt:416: " + __mbt_aa_19630) } }
   t2.run_for(ui::move_most_ms)
   // 8. Mid-collapse reversal (showing ~0.5 -> 1.0): pressing & dragging edge past slop must NOT snap to full open
   let rev_w_before = sfdesk::wide.side_w.get()
@@ -440,9 +440,9 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
   t2.touch_at(1, rev_x + 12.0, rev_y, t2.time())
   t2.frame()
   let rev_col_drag = mbt_compat::opt_unwrap(sfdesk::pane_seen()).1
-  { let __mbt_aa_19519 = rev_col_drag < 325.0 && rev_col_drag >= rev_col_after - 1.0; let __mbt_aa_19520 : String = "mid-collapse reversal drag past slop does not snap to full open: before=\{mbt_compat::double_to_string(rev_col_before)} after=\{mbt_compat::double_to_string(rev_col_after)} drag=\{mbt_compat::double_to_string(rev_col_drag)}"; if !(__mbt_aa_19519) { panic("assertion failed at pane_moment_wbtest.mbt:437: " + __mbt_aa_19520) } }
+  { let __mbt_aa_19631 = rev_col_drag < 325.0 && rev_col_drag >= rev_col_after - 1.0; let __mbt_aa_19632 : String = "mid-collapse reversal drag past slop does not snap to full open: before=\{mbt_compat::double_to_string(rev_col_before)} after=\{mbt_compat::double_to_string(rev_col_after)} drag=\{mbt_compat::double_to_string(rev_col_drag)}"; if !(__mbt_aa_19631) { panic("assertion failed at pane_moment_wbtest.mbt:437: " + __mbt_aa_19632) } }
   t2.touch_at(3, rev_x + 12.0, rev_y, t2.time())
-  { let __mbt_aa_19521 = (sfdesk::wide.side_w.get() - rev_w_before).abs() < 0.5; let __mbt_aa_19522 : String = "mid-collapse reversal cancel restores saved side_w: got=\{mbt_compat::double_to_string(sfdesk::wide.side_w.get())} want=\{mbt_compat::double_to_string(rev_w_before)}"; if !(__mbt_aa_19521) { panic("assertion failed at pane_moment_wbtest.mbt:442: " + __mbt_aa_19522) } }
+  { let __mbt_aa_19633 = (sfdesk::wide.side_w.get() - rev_w_before).abs() < 0.5; let __mbt_aa_19634 : String = "mid-collapse reversal cancel restores saved side_w: got=\{mbt_compat::double_to_string(sfdesk::wide.side_w.get())} want=\{mbt_compat::double_to_string(rev_w_before)}"; if !(__mbt_aa_19633) { panic("assertion failed at pane_moment_wbtest.mbt:442: " + __mbt_aa_19634) } }
   t2.run_for(ui::move_most_ms)
 }
 
@@ -450,7 +450,7 @@ test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、
 test "大屏 W2: Place(profiles) 切回 chats 通过外层事务原子落到 Chat，不把 Home 单独冲刷到栈顶" {
   new_run()
   let base0 = sffixture::fixture("chat")
-  let base : sfbase::Source = { let __mbt_su_b_19523 : sfbase::Source = base0; sfbase::Source::{ topic_read: fn(name, params) {
+  let base : sfbase::Source = { let __mbt_su_b_19635 : sfbase::Source = base0; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaceMarks" {
       sfbase::Topic::{
         value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("chat", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s-c1"))])))])))])))]))),
@@ -460,22 +460,22 @@ test "大屏 W2: Place(profiles) 切回 chats 通过外层事务原子落到 Cha
     } else {
       base0.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_19523.topic_key, topic_keyed: __mbt_su_b_19523.topic_keyed, topic_scope: __mbt_su_b_19523.topic_scope, topic_alive: __mbt_su_b_19523.topic_alive, topic_lease_own: __mbt_su_b_19523.topic_lease_own, waits: __mbt_su_b_19523.waits, generation: __mbt_su_b_19523.generation, call: __mbt_su_b_19523.call, call_bytes: __mbt_su_b_19523.call_bytes, read_bytes: __mbt_su_b_19523.read_bytes, read_going: __mbt_su_b_19523.read_going, stream: __mbt_su_b_19523.stream, cancel: __mbt_su_b_19523.cancel, sign_in: __mbt_su_b_19523.sign_in, signing_in: __mbt_su_b_19523.signing_in, sign_in_step: __mbt_su_b_19523.sign_in_step, picture: __mbt_su_b_19523.picture, picture_waits: __mbt_su_b_19523.picture_waits, fatal: __mbt_su_b_19523.fatal, file: __mbt_su_b_19523.file, poster: __mbt_su_b_19523.poster, draft_picture: __mbt_su_b_19523.draft_picture, images: __mbt_su_b_19523.images, now: __mbt_su_b_19523.now, leave: __mbt_su_b_19523.leave, release: __mbt_su_b_19523.release, refresh: __mbt_su_b_19523.refresh, read_only: __mbt_su_b_19523.read_only, reads_ahead: __mbt_su_b_19523.reads_ahead, asks_devices: __mbt_su_b_19523.asks_devices, asks_outline: __mbt_su_b_19523.asks_outline, switches_ahead: __mbt_su_b_19523.switches_ahead, asks_station_updates: __mbt_su_b_19523.asks_station_updates, asks_station_move: __mbt_su_b_19523.asks_station_move, asks_station_workspaces: __mbt_su_b_19523.asks_station_workspaces, asks_terminals: __mbt_su_b_19523.asks_terminals, asks_agent_rates: __mbt_su_b_19523.asks_agent_rates, swr_views: __mbt_su_b_19523.swr_views, gates_opens: __mbt_su_b_19523.gates_opens } }
+  }, topic_key: __mbt_su_b_19635.topic_key, topic_keyed: __mbt_su_b_19635.topic_keyed, topic_scope: __mbt_su_b_19635.topic_scope, topic_alive: __mbt_su_b_19635.topic_alive, topic_lease_own: __mbt_su_b_19635.topic_lease_own, waits: __mbt_su_b_19635.waits, generation: __mbt_su_b_19635.generation, call: __mbt_su_b_19635.call, call_bytes: __mbt_su_b_19635.call_bytes, read_bytes: __mbt_su_b_19635.read_bytes, read_going: __mbt_su_b_19635.read_going, stream: __mbt_su_b_19635.stream, cancel: __mbt_su_b_19635.cancel, sign_in: __mbt_su_b_19635.sign_in, signing_in: __mbt_su_b_19635.signing_in, sign_in_step: __mbt_su_b_19635.sign_in_step, picture: __mbt_su_b_19635.picture, picture_waits: __mbt_su_b_19635.picture_waits, fatal: __mbt_su_b_19635.fatal, file: __mbt_su_b_19635.file, poster: __mbt_su_b_19635.poster, draft_picture: __mbt_su_b_19635.draft_picture, images: __mbt_su_b_19635.images, now: __mbt_su_b_19635.now, leave: __mbt_su_b_19635.leave, release: __mbt_su_b_19635.release, refresh: __mbt_su_b_19635.refresh, read_only: __mbt_su_b_19635.read_only, reads_ahead: __mbt_su_b_19635.reads_ahead, asks_devices: __mbt_su_b_19635.asks_devices, asks_outline: __mbt_su_b_19635.asks_outline, switches_ahead: __mbt_su_b_19635.switches_ahead, asks_station_updates: __mbt_su_b_19635.asks_station_updates, asks_station_move: __mbt_su_b_19635.asks_station_move, asks_station_workspaces: __mbt_su_b_19635.asks_station_workspaces, asks_terminals: __mbt_su_b_19635.asks_terminals, asks_agent_rates: __mbt_su_b_19635.asks_agent_rates, swr_views: __mbt_su_b_19635.swr_views, gates_opens: __mbt_su_b_19635.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=1440.0, h=900.0, platform=0, loc="src/sfapp/pane_moment_wbtest.mbt:470:11-470:103@stillfail")
   t.run_for(ui::move_most_ms)
   let w = mbt_compat::opt_unwrap(sfbase::workspace_in_view(base).0)
   sfdesk::rail_go(t.ctx(), base, w, "profiles")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_19524 = sfbase::app.nav.top() == .Place("profiles"); mbt_compat::assert_true(__mbt_aa_19524, "pane_moment_wbtest.mbt:475") }
+  { let __mbt_aa_19636 = sfbase::app.nav.top() == .Place("profiles"); mbt_compat::assert_true(__mbt_aa_19636, "pane_moment_wbtest.mbt:475") }
   let tops : Array[sfbase::Page] = []
   let stop = signals::effect(fn() { tops.push(sfbase::app.nav.top()) }, loc="src/sfapp/pane_moment_wbtest.mbt:477:14-477:64@stillfail")
   tops.clear()
   // Call rail_go directly without outer Tree::event batch to verify history_act itself is atomic
   sfdesk::rail_go(t.ctx(), base, w, "chats")
   stop()
-  { let __mbt_aa_19525 = tops.contains(.Home); let __mbt_aa_19526 : String = "Home must not flush to stack top before Chat"; if __mbt_aa_19525 { panic("assertion failed at pane_moment_wbtest.mbt:482: " + __mbt_aa_19526) } }
-  { let __mbt_aa_19527 = mbt_compat::arr_iter(tops).any(fn(p) { p is .Chat(_) }); let __mbt_aa_19528 : String = "observer must see target Chat directly"; if !(__mbt_aa_19527) { panic("assertion failed at pane_moment_wbtest.mbt:483: " + __mbt_aa_19528) } }
-  { let __mbt_aa_19529 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_19530 : String = "landed on Chat"; if !(__mbt_aa_19529) { panic("assertion failed at pane_moment_wbtest.mbt:484: " + __mbt_aa_19530) } }
+  { let __mbt_aa_19637 = tops.contains(.Home); let __mbt_aa_19638 : String = "Home must not flush to stack top before Chat"; if __mbt_aa_19637 { panic("assertion failed at pane_moment_wbtest.mbt:482: " + __mbt_aa_19638) } }
+  { let __mbt_aa_19639 = mbt_compat::arr_iter(tops).any(fn(p) { p is .Chat(_) }); let __mbt_aa_19640 : String = "observer must see target Chat directly"; if !(__mbt_aa_19639) { panic("assertion failed at pane_moment_wbtest.mbt:483: " + __mbt_aa_19640) } }
+  { let __mbt_aa_19641 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_19642 : String = "landed on Chat"; if !(__mbt_aa_19641) { panic("assertion failed at pane_moment_wbtest.mbt:484: " + __mbt_aa_19642) } }
   t.run_for(ui::move_most_ms)
 }

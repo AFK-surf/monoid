@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "hostapi"
 import "mbt_compat"
@@ -527,7 +527,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     bump_drawn()
     let actual_term = if sfbase::terminal_is_new(term_id) { "new" } else { term_id }
     let open_chat = sfbase::terminal_open_chat(term_id)
-    let params : Array[(String, mbt_compat::MbtJson)] = ({ let __mbt_sp_12605 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_12605.push(("station", settings::str(at.station))); __mbt_sp_12605.push(("terminal", settings::str(actual_term))); __mbt_sp_12605.push(("view", settings::str(sess.view))); __mbt_sp_12605.push(("cols", mbt_compat::MbtJson::number(c0.to_double()))); __mbt_sp_12605.push(("rows", mbt_compat::MbtJson::number(r0.to_double()))); __mbt_sp_12605.push(("control", mbt_compat::MbtJson::boolean(!watch_mode))); let __mbt_sps_12607 : Array[(String, mbt_compat::MbtJson)] = if init_cwd != "" && actual_term == "new" { [("cwd", settings::str(init_cwd))] } else { [] }; for __mbt_spe_12606 in __mbt_sps_12607 { __mbt_sp_12605.push(__mbt_spe_12606) }; let __mbt_sps_12609 : Array[(String, mbt_compat::MbtJson)] = if open_chat != "" { [("chat", settings::str(open_chat))] } else { [] }; for __mbt_spe_12608 in __mbt_sps_12609 { __mbt_sp_12605.push(__mbt_spe_12608) }; __mbt_sp_12605 })
+    let params : Array[(String, mbt_compat::MbtJson)] = ({ let __mbt_sp_13002 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_13002.push(("station", settings::str(at.station))); __mbt_sp_13002.push(("terminal", settings::str(actual_term))); __mbt_sp_13002.push(("view", settings::str(sess.view))); __mbt_sp_13002.push(("cols", mbt_compat::MbtJson::number(c0.to_double()))); __mbt_sp_13002.push(("rows", mbt_compat::MbtJson::number(r0.to_double()))); __mbt_sp_13002.push(("control", mbt_compat::MbtJson::boolean(!watch_mode))); let __mbt_sps_13004 : Array[(String, mbt_compat::MbtJson)] = if init_cwd != "" && actual_term == "new" { [("cwd", settings::str(init_cwd))] } else { [] }; for __mbt_spe_13003 in __mbt_sps_13004 { __mbt_sp_13002.push(__mbt_spe_13003) }; let __mbt_sps_13006 : Array[(String, mbt_compat::MbtJson)] = if open_chat != "" { [("chat", settings::str(open_chat))] } else { [] }; for __mbt_spe_13005 in __mbt_sps_13006 { __mbt_sp_13002.push(__mbt_spe_13005) }; __mbt_sp_13002 })
     call_ref.v = Some((src.stream)("terminal.view", settings::obj(params), Option::None, fn(value, bytes) {
       match value {
         mbt_compat::MbtJson::Object(o) if mbt_compat::ordered_map_contains_mapkey(o, "state") => {
@@ -850,10 +850,10 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
   }
   let combos : Array[(String, String)] = [(sf::t("web-pages.terminal.combo.interrupt"), "\u{03}"), (sf::t("web-pages.terminal.combo.eof"), "\u{04}"), (sf::t("web-pages.terminal.combo.suspend"), "\u{1a}"), (sf::t("web-pages.terminal.combo.clear"), "\u{0c}"), (sf::t("web-pages.terminal.combo.history"), "\u{12}"), (sf::t("web-pages.terminal.combo.killWord"), "\u{17}"), (sf::t("web-pages.terminal.combo.lineStart"), "\u{01}"), (sf::t("web-pages.terminal.combo.lineEnd"), "\u{05}"), (sf::t("web-pages.terminal.combo.killLine"), "\u{15}")]
-  let nav_and_fn : Array[(String, () -> Unit)] = ({ let __mbt_sp_12610 : Array[(String, () -> Unit)] = []; __mbt_sp_12610.push(("Home", fn() { tap("Home", "Home") })); __mbt_sp_12610.push(("End", fn() { tap("End", "End") })); __mbt_sp_12610.push(("PgUp", fn() { tap("PageUp", "PageUp") })); __mbt_sp_12610.push(("PgDn", fn() { tap("PageDown", "PageDown") })); __mbt_sp_12610.push(("Del", fn() { tap("Delete", "Delete") })); __mbt_sp_12610.push(("⇧Tab", fn() { raw_send("\u{1b}[Z") })); let __mbt_sps_12612 : Array[(String, () -> Unit)] = mbt_compat::arr_map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], fn(n) {
+  let nav_and_fn : Array[(String, () -> Unit)] = ({ let __mbt_sp_13007 : Array[(String, () -> Unit)] = []; __mbt_sp_13007.push(("Home", fn() { tap("Home", "Home") })); __mbt_sp_13007.push(("End", fn() { tap("End", "End") })); __mbt_sp_13007.push(("PgUp", fn() { tap("PageUp", "PageUp") })); __mbt_sp_13007.push(("PgDn", fn() { tap("PageDown", "PageDown") })); __mbt_sp_13007.push(("Del", fn() { tap("Delete", "Delete") })); __mbt_sp_13007.push(("⇧Tab", fn() { raw_send("\u{1b}[Z") })); let __mbt_sps_13009 : Array[(String, () -> Unit)] = mbt_compat::arr_map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], fn(n) {
     let fn_name = "F" + n.to_string()
     (fn_name, fn() { tap(fn_name, fn_name) })
-  }); for __mbt_spe_12611 in __mbt_sps_12612 { __mbt_sp_12610.push(__mbt_spe_12611) }; __mbt_sp_12610 })
+  }); for __mbt_spe_13008 in __mbt_sps_13009 { __mbt_sp_13007.push(__mbt_spe_13008) }; __mbt_sp_13007 })
   // 控制中心 panel (session-level management: station's remote sessions switcher + 新建终端, 字号, 在文件中打开, 复制链接, 新窗口, 全屏, 只看, 结束会话)
   let open_center_now = fn(from : sf::Anchor) {
     sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(p, done) {
@@ -1208,7 +1208,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   v.reacts(fn() {
     (dims_now(), types(), v.keyboard_inset())
   }, fn(said) {
-    let (__mbt_tup_12613, is_typing, kb_now) = said; let (c, r, px_cw, px_ch) = __mbt_tup_12613
+    let (__mbt_tup_13010, is_typing, kb_now) = said; let (c, r, px_cw, px_ch) = __mbt_tup_13010
     let kb_moving = kb_now != last_kb.v
     last_kb.v = kb_now
     guard is_typing else { return }
@@ -1477,8 +1477,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       stop_fling()
       pan_rem_y.v = 0.0
     }, fn(first_at, vy0) {
-      let __mbt_cap_31_fling_cancel = fling_cancel; let __mbt_cap_31_pan_rem_y = pan_rem_y; let __mbt_cap_31_scroll_by_px = scroll_by_px; let __mbt_cap_31_sync_modes = sync_modes; let __mbt_cap_31_v = v; ()
-      __mbt_local_terminal_pane_node_glide_31(__mbt_cap_31_fling_cancel, __mbt_cap_31_pan_rem_y, __mbt_cap_31_scroll_by_px, __mbt_cap_31_sync_modes, __mbt_cap_31_v, first_at, vy0)
+      let __mbt_cap_33_fling_cancel = fling_cancel; let __mbt_cap_33_pan_rem_y = pan_rem_y; let __mbt_cap_33_scroll_by_px = scroll_by_px; let __mbt_cap_33_sync_modes = sync_modes; let __mbt_cap_33_v = v; ()
+      __mbt_local_terminal_pane_node_glide_33(__mbt_cap_33_fling_cancel, __mbt_cap_33_pan_rem_y, __mbt_cap_33_scroll_by_px, __mbt_cap_33_sync_modes, __mbt_cap_33_v, first_at, vy0)
     }, bump_drawn, clear_selection, fn() { ui::key_catcher_focus_set(k, true) }, fn() {
       if sf::soft_keyboard() && signals::untracked(fn() { typing_here.get() }) {
         keys_open.set(false)
@@ -1829,14 +1829,14 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     open_center_now(.At(pane_w() - 28.0, top() + 24.0, 32.0, 32.0))
   }
 }
-fn __mbt_local_terminal_pane_node_glide_31(__mbt_cap_31_fling_cancel : mbt_compat::Ref[() -> Unit], __mbt_cap_31_pan_rem_y : mbt_compat::Ref[Double], __mbt_cap_31_scroll_by_px : (Double, Int) -> Bool, __mbt_cap_31_sync_modes : () -> Int, __mbt_cap_31_v : view::View, at_t : Double, vel : Double) -> Unit {
-  __mbt_cap_31_fling_cancel.v = __mbt_cap_31_v.at_moment(at_t, fn() {
-    let m_now = __mbt_cap_31_sync_modes()
-    let moved = __mbt_cap_31_scroll_by_px(vel * 16.0, m_now)
+fn __mbt_local_terminal_pane_node_glide_33(__mbt_cap_33_fling_cancel : mbt_compat::Ref[() -> Unit], __mbt_cap_33_pan_rem_y : mbt_compat::Ref[Double], __mbt_cap_33_scroll_by_px : (Double, Int) -> Bool, __mbt_cap_33_sync_modes : () -> Int, __mbt_cap_33_v : view::View, at_t : Double, vel : Double) -> Unit {
+  __mbt_cap_33_fling_cancel.v = __mbt_cap_33_v.at_moment(at_t, fn() {
+    let m_now = __mbt_cap_33_sync_modes()
+    let moved = __mbt_cap_33_scroll_by_px(vel * 16.0, m_now)
     let next_v = vel * 0.92
-    let hit_bottom = vel > 0.0 && (__mbt_cap_31_sync_modes() & hostapi::term_mode_viewport_active) != 0
-    if next_v.abs() >= 0.04 && !hit_bottom && (moved || __mbt_cap_31_pan_rem_y.v.abs() > 0.5) {
-      __mbt_local_terminal_pane_node_glide_31(__mbt_cap_31_fling_cancel, __mbt_cap_31_pan_rem_y, __mbt_cap_31_scroll_by_px, __mbt_cap_31_sync_modes, __mbt_cap_31_v, at_t + 16.0, next_v)
+    let hit_bottom = vel > 0.0 && (__mbt_cap_33_sync_modes() & hostapi::term_mode_viewport_active) != 0
+    if next_v.abs() >= 0.04 && !hit_bottom && (moved || __mbt_cap_33_pan_rem_y.v.abs() > 0.5) {
+      __mbt_local_terminal_pane_node_glide_33(__mbt_cap_33_fling_cancel, __mbt_cap_33_pan_rem_y, __mbt_cap_33_scroll_by_px, __mbt_cap_33_sync_modes, __mbt_cap_33_v, at_t + 16.0, next_v)
     }
   }, later=true, loc="src/sfpages/terminal_view_node.mbt:1708:32-1720:14@stillfail")
 }

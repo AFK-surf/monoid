@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -752,14 +752,14 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
   }
   b.show(fn() {
     match cur_said() {
-      Option::Some(__mbt_sp_6667) if (match __mbt_sp_6667.error { Some(_) => true, _ => false }) => true
+      Option::Some(__mbt_sp_6899) if (match __mbt_sp_6899.error { Some(_) => true, _ => false }) => true
       _ => false
     }
   }, fn(eb) {
     sf::style_node(eb, fn() { preset_empty_box }, loc="src/sfpages/presets.mbt:879:5-879:50@stillfail")
     sf::words_node(eb, fn() {
       match cur_said() {
-        Option::Some(__mbt_sp_6668) if (match __mbt_sp_6668.error { Some(e) => true, _ => false }) => match __mbt_sp_6668.error { Some(e) => sfbase::error_words(e), _ => panic("unreachable") }
+        Option::Some(__mbt_sp_6900) if (match __mbt_sp_6900.error { Some(e) => true, _ => false }) => match __mbt_sp_6900.error { Some(e) => sfbase::error_words(e), _ => panic("unreachable") }
         _ => ""
       }
     }, fn() { preset_empty_hint }, loc="src/sfpages/presets.mbt:880:5-885:35@stillfail")
@@ -767,7 +767,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
   }, loc="src/sfpages/presets.mbt:873:3-887:5@stillfail")
   b.show(fn() {
     match cur_said() {
-      Option::Some(__mbt_sp_6669) if (match __mbt_sp_6669.error { Option::None => true, _ => false }) => cur_others().is_empty()
+      Option::Some(__mbt_sp_6901) if (match __mbt_sp_6901.error { Option::None => true, _ => false }) => cur_others().is_empty()
       _ => false
     }
   }, fn(eb) {
@@ -776,7 +776,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
   }, loc="src/sfpages/presets.mbt:888:3-896:5@stillfail")
   b.show(fn() {
     match cur_said() {
-      Option::Some(__mbt_sp_6670) if (match __mbt_sp_6670.error { Option::None => true, _ => false }) => !cur_others().is_empty()
+      Option::Some(__mbt_sp_6902) if (match __mbt_sp_6902.error { Option::None => true, _ => false }) => !cur_others().is_empty()
       _ => false
     }
   }, fn(host) {
@@ -1976,7 +1976,7 @@ fn preset_add_node(v : view::View, src : sfbase::Source, address : String, stati
       guard signals::untracked(find) is Some(was) else { return }
       let one = fn() { Some(find().unwrap_or(was)) }
       preset_dir_row(r, fn() { settings::text(one(), "name") }, fn() { settings::text(one(), "repo") }, fn() { settings::text(one(), "icon") }, fn() { dir_note(one(), true) }, press=fn() {
-        e.dirs.set(({ let __mbt_sp_6671 : Array[mbt_compat::MbtJson] = []; let __mbt_sps_6673 : Array[mbt_compat::MbtJson] = e.dirs.untracked(); for __mbt_spe_6672 in __mbt_sps_6673 { __mbt_sp_6671.push(__mbt_spe_6672) }; __mbt_sp_6671.push(was); __mbt_sp_6671 }))
+        e.dirs.set(({ let __mbt_sp_6903 : Array[mbt_compat::MbtJson] = []; let __mbt_sps_6905 : Array[mbt_compat::MbtJson] = e.dirs.untracked(); for __mbt_spe_6904 in __mbt_sps_6905 { __mbt_sp_6903.push(__mbt_spe_6904) }; __mbt_sp_6903.push(was); __mbt_sp_6903 }))
         sf::panel_back() |> ignore
       })
     }
@@ -2021,7 +2021,7 @@ fn preset_browse(src : sfbase::Source, address : String, stations : Array[mbt_co
         mbt_compat::MbtJson::object(({ let __mbt_pairs_2386_22 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::string(here)), ("repo", repo), ("station", mbt_compat::MbtJson::string(station)), ("stationName", mbt_compat::MbtJson::string(preset_station_name(station, "", stations)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2386_22) }))
       }
       if !dirs_hold(e.dirs.untracked(), dir_key(Some(d))) {
-        e.dirs.set(({ let __mbt_sp_6674 : Array[mbt_compat::MbtJson] = []; let __mbt_sps_6676 : Array[mbt_compat::MbtJson] = e.dirs.untracked(); for __mbt_spe_6675 in __mbt_sps_6676 { __mbt_sp_6674.push(__mbt_spe_6675) }; __mbt_sp_6674.push(d); __mbt_sp_6674 }))
+        e.dirs.set(({ let __mbt_sp_6906 : Array[mbt_compat::MbtJson] = []; let __mbt_sps_6908 : Array[mbt_compat::MbtJson] = e.dirs.untracked(); for __mbt_spe_6907 in __mbt_sps_6908 { __mbt_sp_6906.push(__mbt_spe_6907) }; __mbt_sp_6906.push(d); __mbt_sp_6906 }))
       }
       sf::panel_back(to=e.depth) |> ignore
     },
@@ -2052,10 +2052,10 @@ fn preset_clone_open(src : sfbase::Source, address : String, stations : Array[mb
           if settings::text(one, "state") == "there" {
             let d = dir_of_station(mbt_compat::MbtJson::object(({ let __mbt_pairs_2424_28 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::string(settings::text(one, "path"))), ("repo", mbt_compat::MbtJson::string(settings::text(one, "repo"))), ("name", mbt_compat::MbtJson::string(settings::text(one, "name")))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2424_28) })), station, address, stations)
             if !dirs_hold(e.dirs.untracked(), dir_key(Some(d))) {
-              e.dirs.set(({ let __mbt_sp_6677 : Array[mbt_compat::MbtJson] = []; let __mbt_sps_6679 : Array[mbt_compat::MbtJson] = e.dirs.untracked(); for __mbt_spe_6678 in __mbt_sps_6679 { __mbt_sp_6677.push(__mbt_spe_6678) }; __mbt_sp_6677.push(d); __mbt_sp_6677 }))
+              e.dirs.set(({ let __mbt_sp_6909 : Array[mbt_compat::MbtJson] = []; let __mbt_sps_6911 : Array[mbt_compat::MbtJson] = e.dirs.untracked(); for __mbt_spe_6910 in __mbt_sps_6911 { __mbt_sp_6909.push(__mbt_spe_6910) }; __mbt_sp_6909.push(d); __mbt_sp_6909 }))
             }
           } else {
-            e.clones.set(({ let __mbt_sp_6680 : Array[PresetClone] = []; let __mbt_sps_6682 : Array[PresetClone] = e.clones.untracked(); for __mbt_spe_6681 in __mbt_sps_6682 { __mbt_sp_6680.push(__mbt_spe_6681) }; __mbt_sp_6680.push(PresetClone::{ station: station, id: settings::text(one, "id"), repo: settings::text(one, "repo"), name: settings::text(one, "name") }); __mbt_sp_6680 }))
+            e.clones.set(({ let __mbt_sp_6912 : Array[PresetClone] = []; let __mbt_sps_6914 : Array[PresetClone] = e.clones.untracked(); for __mbt_spe_6913 in __mbt_sps_6914 { __mbt_sp_6912.push(__mbt_spe_6913) }; __mbt_sp_6912.push(PresetClone::{ station: station, id: settings::text(one, "id"), repo: settings::text(one, "repo"), name: settings::text(one, "name") }); __mbt_sp_6912 }))
           }
           e.browse_station.set(station)
           sf::panel_back(to=e.depth) |> ignore
@@ -2541,7 +2541,7 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
     if cur.contains(sid) {
       apply_selected(mbt_compat::arr_filter(cur, fn(x) { x != sid }))
     } else {
-      apply_selected(({ let __mbt_sp_6683 : Array[String] = []; let __mbt_sps_6685 : Array[String] = cur; for __mbt_spe_6684 in __mbt_sps_6685 { __mbt_sp_6683.push(__mbt_spe_6684) }; __mbt_sp_6683.push(sid); __mbt_sp_6683 }))
+      apply_selected(({ let __mbt_sp_6915 : Array[String] = []; let __mbt_sps_6917 : Array[String] = cur; for __mbt_spe_6916 in __mbt_sps_6917 { __mbt_sp_6915.push(__mbt_spe_6916) }; __mbt_sp_6915.push(sid); __mbt_sp_6915 }))
     }
   }
   let checked = fn(sid : String) {

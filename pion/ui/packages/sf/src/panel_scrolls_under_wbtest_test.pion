@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -43,35 +43,35 @@ fn scrolls_under_rig(scrolls_under : Bool) -> (ui::Tester, () -> Double) {
 ///|
 test "a panel that leaves the page to scroll: the wheel over the page moves it, the panel staying open" {
   let (t, list) = scrolls_under_rig(true)
-  { let __mbt_aa_4687 = presented_drawn(); let __mbt_aa_4688 : String = "open"; if !(__mbt_aa_4687) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:38: " + __mbt_aa_4688) } }
+  { let __mbt_aa_4698 = presented_drawn(); let __mbt_aa_4699 : String = "open"; if !(__mbt_aa_4698) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:38: " + __mbt_aa_4699) } }
   t.wheel(600.0, 400.0, 120.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4689 = list(); let __mbt_aa_4690 = 120.0; let __mbt_aa_4691 : String = "the page under it moved"; if !(__mbt_aa_4689 == __mbt_aa_4690) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:41" + ": " + __mbt_aa_4691) } }
-  { let __mbt_aa_4692 = presented_drawn(); let __mbt_aa_4693 : String = "the panel stays open"; if !(__mbt_aa_4692) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:42: " + __mbt_aa_4693) } }
+  { let __mbt_aa_4700 = list(); let __mbt_aa_4701 = 120.0; let __mbt_aa_4702 : String = "the page under it moved"; if !(__mbt_aa_4700 == __mbt_aa_4701) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:41" + ": " + __mbt_aa_4702) } }
+  { let __mbt_aa_4703 = presented_drawn(); let __mbt_aa_4704 : String = "the panel stays open"; if !(__mbt_aa_4703) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:42: " + __mbt_aa_4704) } }
   // (a wheel on the panel, nothing in it moving by it: on to the page under it too)
   match mbt_compat::arr_last(mbt_compat::arr_filter(t.words(), fn(x) { x.0 == "面板里的话" })) {
     Some(w) => {
 
       t.wheel(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0, 120.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_4695 = list(); let __mbt_aa_4696 = 240.0; let __mbt_aa_4697 : String = "on the panel: the page under it moved"; if !(__mbt_aa_4695 == __mbt_aa_4696) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:47" + ": " + __mbt_aa_4697) } }
+      { let __mbt_aa_4706 = list(); let __mbt_aa_4707 = 240.0; let __mbt_aa_4708 : String = "on the panel: the page under it moved"; if !(__mbt_aa_4706 == __mbt_aa_4707) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:47" + ": " + __mbt_aa_4708) } }
       // (a press outside it closes it, as ever)
       t.tap(600.0, 400.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_4698 = presented_drawn(); let __mbt_aa_4699 : String = "closed by a press outside"; if __mbt_aa_4698 { panic("assertion failed at panel_scrolls_under_wbtest.mbt:51: " + __mbt_aa_4699) } }
+      { let __mbt_aa_4709 = presented_drawn(); let __mbt_aa_4710 : String = "closed by a press outside"; if __mbt_aa_4709 { panic("assertion failed at panel_scrolls_under_wbtest.mbt:51: " + __mbt_aa_4710) } }
       presenters_reset()
     }
-    _ => { { let __mbt_aa_4694 = "no words"; mbt_compat::fail(__mbt_aa_4694, "panel_scrolls_under_wbtest.mbt:44") } }
+    _ => { { let __mbt_aa_4705 = "no words"; mbt_compat::fail(__mbt_aa_4705, "panel_scrolls_under_wbtest.mbt:44") } }
   }
 }
 
 ///|
 test "a panel as ever keeps the wheel from the page under its modal layer" {
   let (t, list) = scrolls_under_rig(false)
-  { let __mbt_aa_4700 = presented_drawn(); let __mbt_aa_4701 : String = "open"; if !(__mbt_aa_4700) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:58: " + __mbt_aa_4701) } }
+  { let __mbt_aa_4711 = presented_drawn(); let __mbt_aa_4712 : String = "open"; if !(__mbt_aa_4711) { panic("assertion failed at panel_scrolls_under_wbtest.mbt:58: " + __mbt_aa_4712) } }
   t.wheel(600.0, 400.0, 120.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4702 = list(); let __mbt_aa_4703 = 0.0; let __mbt_aa_4704 : String = "kept from input"; if !(__mbt_aa_4702 == __mbt_aa_4703) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:61" + ": " + __mbt_aa_4704) } }
+  { let __mbt_aa_4713 = list(); let __mbt_aa_4714 = 0.0; let __mbt_aa_4715 : String = "kept from input"; if !(__mbt_aa_4713 == __mbt_aa_4714) { panic("assert_eq failed at panel_scrolls_under_wbtest.mbt:61" + ": " + __mbt_aa_4715) } }
   close_all_presented()
   t.run_for(ui::move_most_ms)
   presenters_reset()

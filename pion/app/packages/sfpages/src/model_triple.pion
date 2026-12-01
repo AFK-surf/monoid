@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "motion"
@@ -75,8 +75,8 @@ fn TriplePanel::pick_now(self : TriplePanel, src : sfbase::Source, station : Str
   // (open, or not yet told its serial as what it holds is first made)
   if self.serial == 0 || sf::presented_open_of(self.serial) {
     // (its last as it leaves: what it shows stays while it goes)
-    { let __mbt_scrut_5471 = (src.topic("pick", pick_params(station, of)).get().value); match __mbt_scrut_5471 {
-      Option::Some(_) => { let v = __mbt_scrut_5471; self.pick = v }
+    { let __mbt_scrut_5703 = (src.topic("pick", pick_params(station, of)).get().value); match __mbt_scrut_5703 {
+      Option::Some(_) => { let v = __mbt_scrut_5703; self.pick = v }
       Option::None => ()
     } }
   }
@@ -309,7 +309,7 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
   sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=mbt_compat::double_inf(), fits=true, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, gone=fn() {
     triple.open = ""
     let cur = signals::untracked(fn() { src.topic("pick", pick_params(station, of)).get().value })
-    match triple_selected_accounts(settings::field(cur, "draft")) { Some(__mbt_arr_5472) => { let __mbt_ap_5473 = __mbt_arr_5472; if (__mbt_ap_5473).length() == 0 { {
+    match triple_selected_accounts(settings::field(cur, "draft")) { Some(__mbt_arr_5704) => { let __mbt_ap_5705 = __mbt_arr_5704; if (__mbt_ap_5705).length() == 0 { {
       pick_draft(src, station, of, ({ let __mbt_pairs_337_38 : Array[(String, mbt_compat::MbtJson)] = [("open", mbt_compat::MbtJson::boolean(false))]; mbt_compat::ordered_map_from_array(__mbt_pairs_337_38) }))
     } } else { () } }, _ => () }
     gone()
@@ -898,7 +898,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     } else {
       triple.open = ""
       close()
-      if settings::text(vv, "option") != id || settings::text(settings::field(vv, "value"), "model") != settings::text(settings::field(vv, "draft"), "model") {
+      if settings::text(vv, "option") != id || settings::text(settings::field(vv, "value"), "model") != settings::text(settings::field(vv, "draft"), "model") || settings::text(settings::field(vv, "value"), "runtime") != settings::text(settings::field(vv, "draft"), "runtime") {
         let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::string(id))])
         match settings::field(oo, "usual") {
           Some(mbt_compat::MbtJson::Object(u)) =>
@@ -989,6 +989,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       (if triple_other_stations(vv) { sf::theme().items.least } else { 0.0 }) +
       (if all_efforts().length() > 0 { 50.0 } else { 0.0 }) +
       (if settings::field(vv, "borrow") is Some(mbt_compat::MbtJson::Object(_)) { 64.0 } else { 0.0 }) +
+      (if of != "new" && settings::field(vv, "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_)) { 72.0 } else { 0.0 }) +
       59.0 +
       paint::capsule_in(sf::dialog_r, sf::button_height()) +
       (if foot_two_lines { 52.0 } else { 0.0 })
@@ -1044,11 +1045,11 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // a scroller of the models: `most` tall at most, giving way where the panel has less room for it
   let scroll = fn(parent : view::View, most : () -> Double, body : (view::View) -> Unit) {
     sf::capped_node(parent, most, bleed=false, fn(col) {
-      sf::style_node(col, fn() { triple_rows }, loc="src/sfpages/model_triple.mbt:1138:7-1138:48@stillfail")
+      sf::style_node(col, fn() { triple_rows }, loc="src/sfpages/model_triple.mbt:1139:7-1139:48@stillfail")
       body(col)
-    }, loc="src/sfpages/model_triple.mbt:1137:5-1140:7@stillfail")
-    .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1137:5-1141:21@stillfail")
-    .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1137:5-1142:31@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:1138:5-1141:7@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1138:5-1142:21@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1138:5-1143:31@stillfail")
     |> ignore
   }
   let model_row = fn(r : view::View, id : String, show_picked : () -> Bool, active : () -> Bool) {
@@ -1098,12 +1099,12 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           model_row(r, id, fn() { true }, fn() { active_is(id) })
         } else {
           r.box(fn(e) {
-            sf::style_node(e, fn() { triple_empty }, loc="src/sfpages/model_triple.mbt:1212:13-1212:53@stillfail")
-            sf::words_node(e, fn() { sf::t("web-main.model.noMatch") }, fn() { triple_muted }, loc="src/sfpages/model_triple.mbt:1213:13-1213:95@stillfail") |> ignore
-          }, loc="src/sfpages/model_triple.mbt:1211:11-1214:13@stillfail")
+            sf::style_node(e, fn() { triple_empty }, loc="src/sfpages/model_triple.mbt:1213:13-1213:53@stillfail")
+            sf::words_node(e, fn() { sf::t("web-main.model.noMatch") }, fn() { triple_muted }, loc="src/sfpages/model_triple.mbt:1214:13-1214:95@stillfail") |> ignore
+          }, loc="src/sfpages/model_triple.mbt:1212:11-1215:13@stillfail")
           |> ignore
         }
-      }, loc="src/sfpages/model_triple.mbt:1203:7-1217:9@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:1204:7-1218:9@stillfail")
     })
   }
   // the makers, a row each: its mark, its name, how many of the models it makes; the one browsed lit
@@ -1115,18 +1116,18 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         let on = fn() { kind_open() && id == kind() }
         triple_option_node(r, title, on, fn(row) {
           row.box(fn(m) {
-            sf::style_node(m, fn() { triple_kind_mark }, in_row=true, loc="src/sfpages/model_triple.mbt:1233:15-1233:72@stillfail")
-            sf::maker_mark_node(m, id, "", 14.0, loc="src/sfpages/model_triple.mbt:1234:15-1234:51@stillfail") |> ignore
-          }, loc="src/sfpages/model_triple.mbt:1232:13-1235:15@stillfail")
+            sf::style_node(m, fn() { triple_kind_mark }, in_row=true, loc="src/sfpages/model_triple.mbt:1234:15-1234:72@stillfail")
+            sf::maker_mark_node(m, id, "", 14.0, loc="src/sfpages/model_triple.mbt:1235:15-1235:51@stillfail") |> ignore
+          }, loc="src/sfpages/model_triple.mbt:1233:13-1236:15@stillfail")
           |> ignore
-          sf::words_node(row, title, fn() { if on() { triple_picked } else { triple_words } }, loc="src/sfpages/model_triple.mbt:1237:13-1237:97@stillfail") |> ignore
+          sf::words_node(row, title, fn() { if on() { triple_picked } else { triple_words } }, loc="src/sfpages/model_triple.mbt:1238:13-1238:97@stillfail") |> ignore
         }, trail=fn(e) {
           sf::words_node(e, fn() {
             match settings::field(Some(k.get()), "count") {
               Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int().to_string()
               _ => ""
             }
-          }, fn() { triple_usual }, loc="src/sfpages/model_triple.mbt:1240:13-1245:38@stillfail")
+          }, fn() { triple_usual }, loc="src/sfpages/model_triple.mbt:1241:13-1246:38@stillfail")
           |> ignore
         }, checks=false, press=fn() {
           if sheet {
@@ -1136,7 +1137,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           }
         })
         |> ignore
-      }, loc="src/sfpages/model_triple.mbt:1223:7-1259:9@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:1224:7-1260:9@stillfail")
     })
   }
   // the way to all of them, at the foot of the first level's models (2026-11-02 用户「全部模型的位置需要讲究一下」: as
@@ -1144,8 +1145,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let to_all = fn(parent : view::View) {
     triple_option_node(parent, fn() { sf::t("web-main.model.allModels") }, fn() { false }, // (its chevron right after its words: 「全部模型的箭头跟在文字后面」)
       fn(row) {
-        sf::words_node(row, fn() { sf::t("web-main.model.allModels") }, fn() { triple_words }, loc="src/sfpages/model_triple.mbt:1271:9-1271:95@stillfail") |> ignore
-        sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:1272:9-1272:84@stillfail") |> ignore
+        sf::words_node(row, fn() { sf::t("web-main.model.allModels") }, fn() { triple_words }, loc="src/sfpages/model_triple.mbt:1272:9-1272:95@stillfail") |> ignore
+        sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:1273:9-1273:84@stillfail") |> ignore
       }, checks=false, press=fn() {
         if sheet {
           step(sf::t("web-main.model.allModels"), "all")
@@ -1180,7 +1181,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     let groups : Array[(String, Array[String])] = []
     let ks = combos_shown()
     if !ks.is_empty() {
-      groups.push(("combos", ({ let __mbt_sp_5474 : Array[String] = []; __mbt_sp_5474.push("head/combos"); let __mbt_sps_5476 : Array[String] = (if up { mbt_compat::arr_rev(ks) } else { ks }); for __mbt_spe_5475 in __mbt_sps_5476 { __mbt_sp_5474.push(__mbt_spe_5475) }; __mbt_sp_5474 })))
+      groups.push(("combos", ({ let __mbt_sp_5706 : Array[String] = []; __mbt_sp_5706.push("head/combos"); let __mbt_sps_5708 : Array[String] = (if up { mbt_compat::arr_rev(ks) } else { ks }); for __mbt_spe_5707 in __mbt_sps_5708 { __mbt_sp_5706.push(__mbt_spe_5707) }; __mbt_sp_5706 })))
     }
     let st = starred()
     if !st.is_empty() {
@@ -1211,7 +1212,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }
   let first_level = fn(parent : view::View) {
     parent.box(fn(room) {
-      sf::style_node(room, fn() { triple_room }, loc="src/sfpages/model_triple.mbt:1340:7-1340:49@stillfail")
+      sf::style_node(room, fn() { triple_room }, loc="src/sfpages/model_triple.mbt:1341:7-1341:49@stillfail")
       // (one taken out: leaving where it was till leave_ms past the change that took it out, the next come at that
       // change held back as long)
       let keyed = fn() -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
@@ -1226,14 +1227,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         let was = seen.v
         seen.v = now
         let gone : Array[(String, mbt_compat::MbtJson)] = []
-        { let __mbt_mit_1213 = mbt_compat::ordered_map_iter_lazy(was); while true { match (__mbt_mit_1213.next)() { Some((k, x)) => {
+        { let __mbt_mit_1214 = mbt_compat::ordered_map_iter_lazy(was); while true { match (__mbt_mit_1214.next)() { Some((k, x)) => {
           if !mbt_compat::ordered_map_contains_mapkey(now, k) {
             gone.push((k, x))
           }
         }, None => break } } }
         guard !gone.is_empty() else { return }
         let came : Array[String] = []
-        { let __mbt_mit_1220 = mbt_compat::ordered_map_iter_lazy(now); while true { match (__mbt_mit_1220.next)() { Some((k, _)) => {
+        { let __mbt_mit_1221 = mbt_compat::ordered_map_iter_lazy(now); while true { match (__mbt_mit_1221.next)() { Some((k, _)) => {
           if !mbt_compat::ordered_map_contains_mapkey(was, k) {
             came.push(k)
           }
@@ -1253,18 +1254,18 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             leaving.set(lv)
             held_back.set(mbt_compat::arr_filter(held_back.untracked(), fn(k) { !came.contains(k) }))
           })
-        }, loc="src/sfpages/model_triple.mbt:1373:9-1382:11@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:1374:9-1383:11@stillfail")
         |> ignore
       })
-      room.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1385:7-1385:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1385:7-1385:53@stillfail") |> ignore
+      room.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1386:7-1386:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1386:7-1386:53@stillfail") |> ignore
       // (beside what opened it as tall as the column beside it where that is taller, the way to all of them at its
       // foot: its line over it level with the panel foot's, as far over it as under it, never left over the rows)
       if !sheet {
-        room.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1389:9-1389:27@stillfail") |> ignore
+        room.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1390:9-1390:27@stillfail") |> ignore
       }
       room
-      .height(.By(fn() { if level_h() { Some(triple_list_h) } else { Option::None } }), loc="src/sfpages/model_triple.mbt:1391:7-1392:79@stillfail")
-      .lies_along(.By(fn() { if level_h() || (!sheet && !flat()) { .Between } else { .Start } }), loc="src/sfpages/model_triple.mbt:1391:7-1393:95@stillfail")
+      .height(.By(fn() { if level_h() { Some(triple_list_h) } else { Option::None } }), loc="src/sfpages/model_triple.mbt:1392:7-1393:79@stillfail")
+      .lies_along(.By(fn() { if level_h() || (!sheet && !flat()) { .Between } else { .Start } }), loc="src/sfpages/model_triple.mbt:1392:7-1394:95@stillfail")
       |> ignore
       // (the way to all of them under them in a sheet as tall as it is laid out: its row and the line over it, as far
       // over that as under it; one row's room alone left the sheet's body taller than the sheet holds, scrolling it
@@ -1283,17 +1284,17 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         scrolled.pick(at_once=true, fn() { !sheet && settings::flag(v(), "otherStations") }, fn(scrolled, _) {
           let back = 1.0
           let col = scrolled.box(fn(c) {
-            sf::style_node(c, fn() { triple_first_rows }, loc="src/sfpages/model_triple.mbt:1412:13-1412:58@stillfail")
-            c.margin(.Is(if up { (0.0, -back, 0.0, 0.0) } else { (0.0, 0.0, 0.0, -back) }), loc="src/sfpages/model_triple.mbt:1413:13-1413:91@stillfail") |> ignore
-          }, loc="src/sfpages/model_triple.mbt:1411:21-1414:13@stillfail")
+            sf::style_node(c, fn() { triple_first_rows }, loc="src/sfpages/model_triple.mbt:1413:13-1413:58@stillfail")
+            c.margin(.Is(if up { (0.0, -back, 0.0, 0.0) } else { (0.0, 0.0, 0.0, -back) }), loc="src/sfpages/model_triple.mbt:1414:13-1414:91@stillfail") |> ignore
+          }, loc="src/sfpages/model_triple.mbt:1412:21-1415:13@stillfail")
           // (its combos by key once: each row reads its own, told only as that one changes)
           let combos_by = col.keyed_by(combos, fn(x) { triple_combo_key(Some(x)) })
           col.each(first_keys, fn(k) { k }, fn(r, k) {
             let k = k.untracked()
             // (each with the room between it and the next in its own, on its side towards the panel's far end from what
             // opened it, a part of what it holds, so that room opens and closes with it)
-            sf::style_node(r, fn() { triple_first_rows }, loc="src/sfpages/model_triple.mbt:1421:13-1421:58@stillfail")
-            let apart = fn() { r.box(fn(g) { sf::style_node(g, fn() { triple_first_gap }, loc="src/sfpages/model_triple.mbt:1422:46-1422:90@stillfail") }, loc="src/sfpages/model_triple.mbt:1422:32-1422:93@stillfail") |> ignore }
+            sf::style_node(r, fn() { triple_first_rows }, loc="src/sfpages/model_triple.mbt:1422:13-1422:58@stillfail")
+            let apart = fn() { r.box(fn(g) { sf::style_node(g, fn() { triple_first_gap }, loc="src/sfpages/model_triple.mbt:1423:46-1423:90@stillfail") }, loc="src/sfpages/model_triple.mbt:1423:32-1423:93@stillfail") |> ignore }
             if up {
               apart()
             }
@@ -1301,12 +1302,12 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               triple_column_head_node(r, sf::t("web-main.combos.label"))
             } else if mbt_compat::str_has_prefix(k, "none/") {
               r.box(fn(e) {
-                sf::style_node(e, fn() { triple_empty }, loc="src/sfpages/model_triple.mbt:1430:17-1430:57@stillfail")
-                sf::words_node(e, fn() { sf::t("web-main.model.noneHere") }, fn() { triple_muted_lines }, loc="src/sfpages/model_triple.mbt:1431:17-1431:106@stillfail") |> ignore
-              }, loc="src/sfpages/model_triple.mbt:1429:15-1432:17@stillfail")
+                sf::style_node(e, fn() { triple_empty }, loc="src/sfpages/model_triple.mbt:1431:17-1431:57@stillfail")
+                sf::words_node(e, fn() { sf::t("web-main.model.noneHere") }, fn() { triple_muted_lines }, loc="src/sfpages/model_triple.mbt:1432:17-1432:106@stillfail") |> ignore
+              }, loc="src/sfpages/model_triple.mbt:1430:15-1433:17@stillfail")
               |> ignore
             } else if mbt_compat::str_has_prefix(k, "apart/") {
-              r.box(fn(a) { sf::style_node(a, fn() { triple_apart }, loc="src/sfpages/model_triple.mbt:1435:29-1435:69@stillfail") }, loc="src/sfpages/model_triple.mbt:1435:15-1435:72@stillfail") |> ignore
+              r.box(fn(a) { sf::style_node(a, fn() { triple_apart }, loc="src/sfpages/model_triple.mbt:1436:29-1436:69@stillfail") }, loc="src/sfpages/model_triple.mbt:1436:15-1436:72@stillfail") |> ignore
             } else if mbt_compat::str_has_prefix(k, "model/") {
               model_row(r, mbt_compat::str_to_owned(mbt_compat::str_exact_view(k, start=6)), fn() { !combo_selected() }, fn() { false })
             } else {
@@ -1331,26 +1332,26 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               // (taken out: fading where it is, from the change that took it out, nothing to press there)
               let gone = fn() { mbt_compat::ordered_map_contains_mapkey(leaving.get(), k) }
               let fade = motion::Way::new(1.0)
-              r.reacts(at_start=false, gone, fn(g) { if g { fade.go(0.0, motion::tween(sf::leave_ms, ease=.Out), at=r.cause_at(), loc="src/sfpages/model_triple.mbt:1459:61-1459:129@stillfail") } })
-              r.alpha(.By(fn() { fade.shown_on(r) }), loc="src/sfpages/model_triple.mbt:1460:15-1460:53@stillfail") |> ignore
+              r.reacts(at_start=false, gone, fn(g) { if g { fade.go(0.0, motion::tween(sf::leave_ms, ease=.Out), at=r.cause_at(), loc="src/sfpages/model_triple.mbt:1460:61-1460:129@stillfail") } })
+              r.alpha(.By(fn() { fade.shown_on(r) }), loc="src/sfpages/model_triple.mbt:1461:15-1461:53@stillfail") |> ignore
               triple_combo_row_node(r, src, station, of, v, x, fn() { model_of(settings::text(x(), "model")) }, names_w, saved, close, able=fn() { !gone() })
               brought(r, k)
             }
             if !up {
               apart()
             }
-          }, loc="src/sfpages/model_triple.mbt:1417:11-1467:13@stillfail")
-        }, loc="src/sfpages/model_triple.mbt:1409:9-1468:11@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:1418:11-1468:13@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:1410:9-1469:11@stillfail")
       })
       room.show(fn() { !flat() }, fn(ta) {
         ta.show(at_once=true, fn() { !first_keys().is_empty() }, fn(d) {
-          sf::style_node(d, fn() { triple_to_all_rule }, loc="src/sfpages/model_triple.mbt:1472:11-1472:57@stillfail")
+          sf::style_node(d, fn() { triple_to_all_rule }, loc="src/sfpages/model_triple.mbt:1473:11-1473:57@stillfail")
           triple_across(d, sheet, has_params)
-          d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h }, loc="src/sfpages/model_triple.mbt:1474:25-1474:72@stillfail") }, loc="src/sfpages/model_triple.mbt:1474:11-1474:75@stillfail") |> ignore
-        }, loc="src/sfpages/model_triple.mbt:1471:9-1475:11@stillfail")
+          d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h }, loc="src/sfpages/model_triple.mbt:1475:25-1475:72@stillfail") }, loc="src/sfpages/model_triple.mbt:1475:11-1475:75@stillfail") |> ignore
+        }, loc="src/sfpages/model_triple.mbt:1472:9-1476:11@stillfail")
         to_all(ta)
-      }, loc="src/sfpages/model_triple.mbt:1470:7-1477:9@stillfail")
-    }, loc="src/sfpages/model_triple.mbt:1339:5-1478:7@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:1471:7-1478:9@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:1340:5-1479:7@stillfail")
     |> ignore
   }
   // all of them: typed, those that match; else beside what opened it the makers and a maker's models side by side, a
@@ -1368,30 +1369,30 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }
   let all_level = fn(parent : view::View) {
     parent.box(fn(room) {
-      sf::style_node(room, fn() { triple_room }, loc="src/sfpages/model_triple.mbt:1496:7-1496:49@stillfail")
-      room.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1497:7-1497:27@stillfail").min_height(.By(fn() { param_min_h().unwrap_or(0.0) |> Option::Some }), loc="src/sfpages/model_triple.mbt:1497:7-1497:89@stillfail") |> ignore
+      sf::style_node(room, fn() { triple_room }, loc="src/sfpages/model_triple.mbt:1497:7-1497:49@stillfail")
+      room.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1498:7-1498:27@stillfail").min_height(.By(fn() { param_min_h().unwrap_or(0.0) |> Option::Some }), loc="src/sfpages/model_triple.mbt:1498:7-1498:89@stillfail") |> ignore
       if !sheet {
-        room.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1499:9-1499:27@stillfail") |> ignore
+        room.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1500:9-1500:27@stillfail") |> ignore
       }
-      room.height(.By(fn() { if level_h() { Some(triple_list_h) } else { Option::None } }), loc="src/sfpages/model_triple.mbt:1501:7-1501:83@stillfail") |> ignore
+      room.height(.By(fn() { if level_h() { Some(triple_list_h) } else { Option::None } }), loc="src/sfpages/model_triple.mbt:1502:7-1502:83@stillfail") |> ignore
       // (the way back: beside what opened it a row over them; a step's head has its back key)
       let back_to = fn() { !searching() && !sheet && has_first() }
       room.show(at_once=true, back_to, fn(bk) {
         triple_option_node(bk, fn() { sf::t("web-main.model.allModels") }, fn() { false }, fn(row) {
-          sf::icon_node(row, "chevron-left", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:1510:13-1510:87@stillfail") |> ignore
-          sf::words_node(row, fn() { sf::t("web-main.model.allModels") }, fn() { triple_picked }, loc="src/sfpages/model_triple.mbt:1511:13-1511:100@stillfail") |> ignore
+          sf::icon_node(row, "chevron-left", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:1511:13-1511:87@stillfail") |> ignore
+          sf::words_node(row, fn() { sf::t("web-main.model.allModels") }, fn() { triple_picked }, loc="src/sfpages/model_triple.mbt:1512:13-1512:100@stillfail") |> ignore
         }, checks=false, press=fn() { contents.all.set(false) })
         |> ignore
-      }, loc="src/sfpages/model_triple.mbt:1504:7-1517:9@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:1505:7-1518:9@stillfail")
       // (beside what opened it, browsing makers, the line under the way back over them as well: its room taken from theirs)
       let most = fn() {
         (if back_to() { list_most() - row_h() } else { list_most() }) -
         (if !sheet && !searching() { 2.0 * sf::panel_pad + triple_rule_thick } else { 0.0 })
       }
       room.pick(at_once=true, fn() { (searching(), sheet && kind_asked() == triple_no_kind) }, fn(x, k) {
-        x.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1524:9-1524:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1524:9-1524:52@stillfail") |> ignore
+        x.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1525:9-1525:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1525:9-1525:52@stillfail") |> ignore
         if !sheet {
-          x.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1526:11-1526:26@stillfail") |> ignore
+          x.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1527:11-1527:26@stillfail") |> ignore
         }
         match k {
           (true, _) => model_rows(x, most)
@@ -1402,49 +1403,49 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             // columns, as the one over 全部模型 › is; the one between the makers and their models down from it to the
             // panel foot's, meeting both)
             x.box(fn(d) {
-              sf::style_node(d, fn() { triple_browse_rule_h }, loc="src/sfpages/model_triple.mbt:1537:15-1537:63@stillfail")
+              sf::style_node(d, fn() { triple_browse_rule_h }, loc="src/sfpages/model_triple.mbt:1538:15-1538:63@stillfail")
               triple_across(d, sheet, has_params)
-              d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h }, loc="src/sfpages/model_triple.mbt:1539:29-1539:76@stillfail") }, loc="src/sfpages/model_triple.mbt:1539:15-1539:79@stillfail") |> ignore
-            }, loc="src/sfpages/model_triple.mbt:1536:13-1540:15@stillfail")
+              d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h }, loc="src/sfpages/model_triple.mbt:1540:29-1540:76@stillfail") }, loc="src/sfpages/model_triple.mbt:1540:15-1540:79@stillfail") |> ignore
+            }, loc="src/sfpages/model_triple.mbt:1537:13-1541:15@stillfail")
             |> ignore
             x.box(fn(br) {
-              sf::style_node(br, fn() { triple_browse }, loc="src/sfpages/model_triple.mbt:1543:15-1543:57@stillfail")
-              br.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1544:15-1544:31@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1544:15-1544:47@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1544:15-1544:73@stillfail") |> ignore
+              sf::style_node(br, fn() { triple_browse }, loc="src/sfpages/model_triple.mbt:1544:15-1544:57@stillfail")
+              br.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1545:15-1545:31@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1545:15-1545:47@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1545:15-1545:73@stillfail") |> ignore
               br.box(fn(kc) {
-                sf::style_node(kc, fn() { triple_kinds_column }, in_row=true, loc="src/sfpages/model_triple.mbt:1546:17-1546:78@stillfail")
+                sf::style_node(kc, fn() { triple_kinds_column }, in_row=true, loc="src/sfpages/model_triple.mbt:1547:17-1547:78@stillfail")
                 kind_rows(kc, most)
-              }, loc="src/sfpages/model_triple.mbt:1545:15-1548:17@stillfail")
+              }, loc="src/sfpages/model_triple.mbt:1546:15-1549:17@stillfail")
               |> ignore
               br.box(fn(r) {
-                sf::style_node(r, fn() { triple_rule_v }, in_row=true, loc="src/sfpages/model_triple.mbt:1551:17-1551:71@stillfail")
-                r.margin(.Is((0.0, -sf::panel_pad, 0.0, -sf::panel_pad)), loc="src/sfpages/model_triple.mbt:1552:17-1552:73@stillfail") |> ignore
-              }, loc="src/sfpages/model_triple.mbt:1550:15-1553:17@stillfail")
+                sf::style_node(r, fn() { triple_rule_v }, in_row=true, loc="src/sfpages/model_triple.mbt:1552:17-1552:71@stillfail")
+                r.margin(.Is((0.0, -sf::panel_pad, 0.0, -sf::panel_pad)), loc="src/sfpages/model_triple.mbt:1553:17-1553:73@stillfail") |> ignore
+              }, loc="src/sfpages/model_triple.mbt:1551:15-1554:17@stillfail")
               |> ignore
               br.box(fn(mc) {
-                sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:1556:17-1556:79@stillfail")
+                sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:1557:17-1557:79@stillfail")
                 model_rows(mc, most)
-              }, loc="src/sfpages/model_triple.mbt:1555:15-1558:17@stillfail")
+              }, loc="src/sfpages/model_triple.mbt:1556:15-1559:17@stillfail")
               |> ignore
-            }, loc="src/sfpages/model_triple.mbt:1542:13-1560:15@stillfail")
+            }, loc="src/sfpages/model_triple.mbt:1543:13-1561:15@stillfail")
             |> ignore
           }
         }
-      }, loc="src/sfpages/model_triple.mbt:1523:7-1564:9@stillfail")
-    }, loc="src/sfpages/model_triple.mbt:1495:5-1565:7@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:1524:7-1565:9@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:1496:5-1566:7@stillfail")
     |> ignore
   }
   let models = fn(parent : view::View) {
     parent.pick(at_once=sheet, all, fn(x, a) {
-      x.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1570:7-1570:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1570:7-1570:50@stillfail") |> ignore
+      x.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1571:7-1571:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1571:7-1571:50@stillfail") |> ignore
       if !sheet {
-        x.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1572:9-1572:24@stillfail") |> ignore
+        x.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1573:9-1573:24@stillfail") |> ignore
       }
       if a {
         all_level(x)
       } else {
         first_level(x)
       }
-    }, loc="src/sfpages/model_triple.mbt:1569:5-1579:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:1570:5-1580:7@stillfail")
   }
   let plain_head = fn(parent : view::View) {
     parent.pick(fn() { options().length() > 8 }, fn(x, finds) {
@@ -1453,14 +1454,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           sf::panel_search_input_node(e, contents.field, fn() { sf::t("web-main.model.search") }, edited=fn(_) { contents.search_at.set(0) }, submitted=fn(_) { search_enter() }, step=fn(d) {
             search_step(d)
             true
-          }, step_can=fn() { contents.field.text() != "" }, loc="src/sfpages/model_triple.mbt:1585:11-1596:12@stillfail")
+          }, step_can=fn() { contents.field.text() != "" }, loc="src/sfpages/model_triple.mbt:1586:11-1597:12@stillfail")
           |> ignore
-        }, loc="src/sfpages/model_triple.mbt:1584:9-1598:11@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:1585:9-1599:11@stillfail")
         |> ignore
       } else {
-        sf::panel_head_node(x, fn() { sf::t("android-chat.new.model") }, loc="src/sfpages/model_triple.mbt:1601:9-1601:73@stillfail") |> ignore
+        sf::panel_head_node(x, fn() { sf::t("android-chat.new.model") }, loc="src/sfpages/model_triple.mbt:1602:9-1602:73@stillfail") |> ignore
       }
-    }, loc="src/sfpages/model_triple.mbt:1582:5-1603:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:1583:5-1604:7@stillfail")
   }
   // whose models it lists, where another station could lend some: this station's, or every station's (the core's
   // `otherStations`), in the title's place, a choice of two
@@ -1479,7 +1480,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       req_seq.v += 1
       let seq = req_seq.v
       pending.set(Some(i))
-      pick_draft(src, station, of, ({ let __mbt_pairs_1630_11 : Array[(String, mbt_compat::MbtJson)] = [("otherStations", mbt_compat::MbtJson::boolean(i == 1))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1630_11) }), on_ok=fn() {
+      pick_draft(src, station, of, ({ let __mbt_pairs_1631_11 : Array[(String, mbt_compat::MbtJson)] = [("otherStations", mbt_compat::MbtJson::boolean(i == 1))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1631_11) }), on_ok=fn() {
         if req_seq.v == seq {
           settled_seq.v = seq
           if signals::untracked(server_idx) == i {
@@ -1492,7 +1493,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           pending.set(Option::None)
         }
       })
-    }, each_own=true, loc="src/sfpages/model_triple.mbt:1618:5-1648:6@stillfail")
+    }, each_own=true, loc="src/sfpages/model_triple.mbt:1619:5-1649:6@stillfail")
     |> ignore
   }
   // beside what opened it, its title (and its search) over the models (heads_itself); the choice of whose models in
@@ -1503,28 +1504,28 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         // (the choice and the search on one wrapping row: search sits immediately to the right of the scope choice
         // and fills remaining width when there is room, wrapping cleanly below only on narrow widths / large English text)
         y.box(fn(h) {
-          sf::style_node(h, fn() { triple_scope_head }, loc="src/sfpages/model_triple.mbt:1659:11-1659:56@stillfail")
-          h.wraps(.Is(Some(ui::Space::px(.S1_5))), loc="src/sfpages/model_triple.mbt:1660:11-1660:49@stillfail") |> ignore
+          sf::style_node(h, fn() { triple_scope_head }, loc="src/sfpages/model_triple.mbt:1660:11-1660:56@stillfail")
+          h.wraps(.Is(Some(ui::Space::px(.S1_5))), loc="src/sfpages/model_triple.mbt:1661:11-1661:49@stillfail") |> ignore
           h.box(fn(c) {
-            sf::style_node(c, fn() { triple_scope_choice }, in_row=true, loc="src/sfpages/model_triple.mbt:1662:13-1662:73@stillfail")
-            c.shrink(.Is(0.0), loc="src/sfpages/model_triple.mbt:1663:13-1663:30@stillfail") |> ignore
+            sf::style_node(c, fn() { triple_scope_choice }, in_row=true, loc="src/sfpages/model_triple.mbt:1663:13-1663:73@stillfail")
+            c.shrink(.Is(0.0), loc="src/sfpages/model_triple.mbt:1664:13-1664:30@stillfail") |> ignore
             scope_node(c)
-          }, loc="src/sfpages/model_triple.mbt:1661:11-1665:13@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:1662:11-1666:13@stillfail")
           |> ignore
           h.show(fn() { options().length() > 8 }, fn(f) {
-            f.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1668:13-1668:28@stillfail").basis(.Is(Some(140.0)), loc="src/sfpages/model_triple.mbt:1668:13-1668:51@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1668:13-1668:67@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1668:13-1668:92@stillfail") |> ignore
+            f.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1669:13-1669:28@stillfail").basis(.Is(Some(140.0)), loc="src/sfpages/model_triple.mbt:1669:13-1669:51@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1669:13-1669:67@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1669:13-1669:92@stillfail") |> ignore
             sf::panel_search_input_node(f, contents.field, fn() { sf::t("web-main.model.search") }, edited=fn(_) { contents.search_at.set(0) }, submitted=fn(_) { search_enter() }, step=fn(d) {
               search_step(d)
               true
-            }, step_can=fn() { contents.field.text() != "" }, loc="src/sfpages/model_triple.mbt:1669:13-1680:14@stillfail")
+            }, step_can=fn() { contents.field.text() != "" }, loc="src/sfpages/model_triple.mbt:1670:13-1681:14@stillfail")
             |> ignore
-          }, loc="src/sfpages/model_triple.mbt:1667:11-1682:13@stillfail")
-        }, loc="src/sfpages/model_triple.mbt:1658:9-1683:11@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:1668:11-1683:13@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:1659:9-1684:11@stillfail")
         |> ignore
         return
       }
       plain_head(y)
-    }, loc="src/sfpages/model_triple.mbt:1654:5-1688:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:1655:5-1689:7@stillfail")
   }
   // (beside what opened it no wider than its first level needs, 2026-10-26 用户「没啥内容也这么宽感觉会很奇怪」; wider
   // only at the level of all of many, their makers a column before a maker's models, and as wide from then on)
@@ -1575,22 +1576,22 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     }
   }
   b.box(fn(all_of) {
-    all_of.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1739:5-1739:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1739:5-1739:53@stillfail") |> ignore
+    all_of.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1740:5-1740:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1740:5-1740:53@stillfail") |> ignore
     // (beside what opened it never narrower while it is open, as the old small panel's `fits` was: as wide as it is
     // laid out at each change of what sets how wide it is (its level, the maker browsed, what is typed, its words);
     // back from all of them as wide as it was there, its models no wider than their level's most, how hard it thinks
     // taking the rest)
     if sheet {
-      all_of.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1745:7-1745:38@stillfail") |> ignore
+      all_of.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1746:7-1746:38@stillfail") |> ignore
     } else {
       all_of.keeps_width(fn() {
         let th = ui::tree_theme()
         ((all(), kind(), words(), side_mode(), names_w(), param_w()), (all_of.words_redone(), th.text_size(.Body)))
-      }, most=room_w, loc="src/sfpages/model_triple.mbt:1747:7-1753:8@stillfail")
+      }, most=room_w, loc="src/sfpages/model_triple.mbt:1748:7-1754:8@stillfail")
       |> ignore
     }
     all_of.pick(at_once=true, side_mode, fn(body, sidekick) {
-      body.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1757:7-1757:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1757:7-1757:53@stillfail") |> ignore
+      body.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1758:7-1758:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1758:7-1758:53@stillfail") |> ignore
       if sidekick {
         triple_sidekick_node(body, src, station, of, contents, v, sheet, beside_w, level_h)
         return
@@ -1599,25 +1600,25 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         // (the search, where the panel's head has none: a sheet's, its head its own)
         if at == "" {
           body.show(fn() { options().length() > 8 }, fn(sb) {
-            sf::style_node(sb, fn() { triple_search }, loc="src/sfpages/model_triple.mbt:1766:13-1766:55@stillfail")
+            sf::style_node(sb, fn() { triple_search }, loc="src/sfpages/model_triple.mbt:1767:13-1767:55@stillfail")
             sf::panel_search_input_node(sb, contents.field, fn() { sf::t("web-main.model.search") }, edited=fn(_) { contents.search_at.set(0) }, submitted=fn(_) { search_enter() }, step=fn(d) {
               search_step(d)
               true
-            }, step_can=fn() { contents.field.text() != "" }, loc="src/sfpages/model_triple.mbt:1767:13-1778:14@stillfail")
+            }, step_can=fn() { contents.field.text() != "" }, loc="src/sfpages/model_triple.mbt:1768:13-1779:14@stillfail")
             |> ignore
-          }, loc="src/sfpages/model_triple.mbt:1765:11-1780:13@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:1766:11-1781:13@stillfail")
         }
         // (whose models it lists, over them, where another station could lend some: models_head's choice)
         body.show(fn() { triple_other_stations(v()) }, fn(h) {
-          sf::style_node(h, fn() { triple_scope_head }, loc="src/sfpages/model_triple.mbt:1784:11-1784:56@stillfail")
+          sf::style_node(h, fn() { triple_scope_head }, loc="src/sfpages/model_triple.mbt:1785:11-1785:56@stillfail")
           scope_node(h)
-        }, loc="src/sfpages/model_triple.mbt:1783:9-1786:11@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:1784:9-1787:11@stillfail")
         models(body)
         // its name and a stop for each level on one row across the sheet, the one it is at said in the thumb (stops):
         // as many levels as a model has on one line in any language, nothing opened over the sheet to pick one
         body.show(fn() { all_efforts().length() > 0 }, fn(row) {
-          sf::style_node(row, fn() { triple_effort_block }, loc="src/sfpages/model_triple.mbt:1791:11-1791:60@stillfail")
-          sf::words_node(row, fn() { h_effort }, fn() { triple_head }, loc="src/sfpages/model_triple.mbt:1792:11-1792:71@stillfail") |> ignore
+          sf::style_node(row, fn() { triple_effort_block }, loc="src/sfpages/model_triple.mbt:1792:11-1792:60@stillfail")
+          sf::words_node(row, fn() { h_effort }, fn() { triple_head }, loc="src/sfpages/model_triple.mbt:1793:11-1793:71@stillfail") |> ignore
           let stops = match mbt_compat::ordered_map_get_mapkey(contents.effort_stops, at) {
             Some(st) => st
             Option::None => {
@@ -1640,18 +1641,18 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               Some(e) => pick_effort(e.0)
               Option::None => ()
             }
-          }, loc="src/sfpages/model_triple.mbt:1801:11-1822:12@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:1802:11-1823:12@stillfail")
           |> ignore
-        }, loc="src/sfpages/model_triple.mbt:1790:9-1824:11@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:1791:9-1825:11@stillfail")
       } else {
         // (the models and model parameters side by side, each titled alike over it, the line between them up to the
         // panel's top: 「上面的分割线试试到顶」)
         body.box(fn(side) {
-          sf::style_node(side, fn() { triple_side_by_side }, loc="src/sfpages/model_triple.mbt:1829:11-1829:61@stillfail")
+          sf::style_node(side, fn() { triple_side_by_side }, loc="src/sfpages/model_triple.mbt:1830:11-1830:61@stillfail")
           side
-          .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1830:11-1831:27@stillfail")
-          .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1830:11-1832:37@stillfail")
-          .max_width(.By(fn() { Some(if browsing_makers() { room_w() } else { beside_w() }) }), loc="src/sfpages/model_triple.mbt:1830:11-1833:95@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1831:11-1832:27@stillfail")
+          .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1831:11-1833:37@stillfail")
+          .max_width(.By(fn() { Some(if browsing_makers() { room_w() } else { beside_w() }) }), loc="src/sfpages/model_triple.mbt:1831:11-1834:95@stillfail")
           // Size all three columns together before any of their contents have to wrap.
           .width(.By(fn() {
             if !browsing_makers() {
@@ -1662,52 +1663,52 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               let beside = if params > 0.0 { params + ui::Space::px(.S2) } else { 0.0 }
               Some(sf::dmin(makers + row_least() + beside, room_w()))
             }
-          }), loc="src/sfpages/model_triple.mbt:1830:11-1844:14@stillfail")
+          }), loc="src/sfpages/model_triple.mbt:1831:11-1845:14@stillfail")
           |> ignore
           side.box(fn(mc) {
-            sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:1847:13-1847:75@stillfail")
-            mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1848:13-1848:31@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1848:13-1848:57@stillfail") |> ignore
+            sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:1848:13-1848:75@stillfail")
+            mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1849:13-1849:31@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1849:13-1849:57@stillfail") |> ignore
             models_head(mc)
             models(mc)
-          }, loc="src/sfpages/model_triple.mbt:1846:11-1851:13@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:1847:11-1852:13@stillfail")
           |> ignore
           side.show(has_params, fn(col) {
-            sf::style_node(col, fn() { triple_effort_column }, in_row=true, loc="src/sfpages/model_triple.mbt:1854:13-1854:76@stillfail")
+            sf::style_node(col, fn() { triple_effort_column }, in_row=true, loc="src/sfpages/model_triple.mbt:1855:13-1855:76@stillfail")
             let pw : view::Live[Option[Double]] = .By(fn() { Some(param_w()) })
-            col.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1856:13-1856:30@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1856:13-1856:46@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1856:13-1856:71@stillfail").width(pw, loc="src/sfpages/model_triple.mbt:1856:13-1856:81@stillfail").max_width(pw, loc="src/sfpages/model_triple.mbt:1856:13-1856:95@stillfail") |> ignore
+            col.grow(.Is(1.0), loc="src/sfpages/model_triple.mbt:1857:13-1857:30@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1857:13-1857:46@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1857:13-1857:71@stillfail").width(pw, loc="src/sfpages/model_triple.mbt:1857:13-1857:81@stillfail").max_width(pw, loc="src/sfpages/model_triple.mbt:1857:13-1857:95@stillfail") |> ignore
             // (the line between them out of their flow, in the middle of the room between them, from the panel's top
             // down to the line over its foot, meeting it: 「竖的那根怎么没跟横的接起来呢」)
             col.box(fn(rule) {
-              sf::style_node(rule, fn() { triple_rule_v }, loc="src/sfpages/model_triple.mbt:1860:15-1860:59@stillfail")
+              sf::style_node(rule, fn() { triple_rule_v }, loc="src/sfpages/model_triple.mbt:1861:15-1861:59@stillfail")
               rule
-              .over(.Is(true), loc="src/sfpages/model_triple.mbt:1861:15-1862:30@stillfail")
-              .width(.Is(Some(triple_rule_thick)), loc="src/sfpages/model_triple.mbt:1861:15-1863:50@stillfail")
-              .margin(.Is((-triple_between_rule, -sf::panel_pad, 0.0, -sf::panel_pad)), loc="src/sfpages/model_triple.mbt:1861:15-1864:87@stillfail")
+              .over(.Is(true), loc="src/sfpages/model_triple.mbt:1862:15-1863:30@stillfail")
+              .width(.Is(Some(triple_rule_thick)), loc="src/sfpages/model_triple.mbt:1862:15-1864:50@stillfail")
+              .margin(.Is((-triple_between_rule, -sf::panel_pad, 0.0, -sf::panel_pad)), loc="src/sfpages/model_triple.mbt:1862:15-1865:87@stillfail")
               |> ignore
-            }, loc="src/sfpages/model_triple.mbt:1859:13-1866:15@stillfail")
+            }, loc="src/sfpages/model_triple.mbt:1860:13-1867:15@stillfail")
             |> ignore
             // (a section: its line over it where one is over it, from the line between the columns to the panel's right
             // edge, meeting both; its title and choices where the column's are, in by as much as the line is out)
             let param_section = fn(parent : view::View, title : String, first : () -> Bool, choices : (view::View) -> Unit) {
               parent.show(at_once=true, fn() { !first() }, fn(d) {
-                sf::style_node(d, fn() { triple_param_rule }, loc="src/sfpages/model_triple.mbt:1877:17-1877:62@stillfail")
-                d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h }, loc="src/sfpages/model_triple.mbt:1878:31-1878:78@stillfail") }, loc="src/sfpages/model_triple.mbt:1878:17-1878:81@stillfail") |> ignore
-              }, loc="src/sfpages/model_triple.mbt:1876:15-1879:17@stillfail")
+                sf::style_node(d, fn() { triple_param_rule }, loc="src/sfpages/model_triple.mbt:1878:17-1878:62@stillfail")
+                d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h }, loc="src/sfpages/model_triple.mbt:1879:31-1879:78@stillfail") }, loc="src/sfpages/model_triple.mbt:1879:17-1879:81@stillfail") |> ignore
+              }, loc="src/sfpages/model_triple.mbt:1877:15-1880:17@stillfail")
               parent.box(fn(sec) {
-                sec.padding(.Is((triple_rule_side, 0.0, sf::panel_pad, 0.0)), loc="src/sfpages/model_triple.mbt:1881:17-1881:77@stillfail") |> ignore
+                sec.padding(.Is((triple_rule_side, 0.0, sf::panel_pad, 0.0)), loc="src/sfpages/model_triple.mbt:1882:17-1882:77@stillfail") |> ignore
                 sec.pick(at_once=true, first, fn(h, is_first) {
                   if is_first {
-                    sf::panel_head_node(h, fn() { title }, loc="src/sfpages/model_triple.mbt:1884:21-1884:59@stillfail") |> ignore
+                    sf::panel_head_node(h, fn() { title }, loc="src/sfpages/model_triple.mbt:1885:21-1885:59@stillfail") |> ignore
                   } else {
                     h.box(fn(b) {
-                      sf::style_node(b, fn() { triple_param_head_box }, loc="src/sfpages/model_triple.mbt:1887:23-1887:72@stillfail")
-                      sf::words_node(b, fn() { title }, fn() { triple_param_title }, loc="src/sfpages/model_triple.mbt:1888:23-1888:85@stillfail") |> ignore
-                    }, loc="src/sfpages/model_triple.mbt:1886:21-1889:23@stillfail")
+                      sf::style_node(b, fn() { triple_param_head_box }, loc="src/sfpages/model_triple.mbt:1888:23-1888:72@stillfail")
+                      sf::words_node(b, fn() { title }, fn() { triple_param_title }, loc="src/sfpages/model_triple.mbt:1889:23-1889:85@stillfail") |> ignore
+                    }, loc="src/sfpages/model_triple.mbt:1887:21-1890:23@stillfail")
                     |> ignore
                   }
-                }, loc="src/sfpages/model_triple.mbt:1882:17-1892:19@stillfail")
+                }, loc="src/sfpages/model_triple.mbt:1883:17-1893:19@stillfail")
                 choices(sec)
-              }, loc="src/sfpages/model_triple.mbt:1880:15-1894:17@stillfail")
+              }, loc="src/sfpages/model_triple.mbt:1881:15-1895:17@stillfail")
               |> ignore
             }
             // (as wide as the column and as far past it as the lines across it reach: to the line between the columns
@@ -1718,7 +1719,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
                 param_section(sec, h_effort, fn() { true }, fn(sec) {
                   triple_choices_node(sec, h_effort, all_efforts, effort_now, pick_effort)
                 })
-              }, loc="src/sfpages/model_triple.mbt:1901:15-1905:17@stillfail")
+              }, loc="src/sfpages/model_triple.mbt:1902:15-1906:17@stillfail")
               sc.show(at_once=true, has_speed, fn(sec) {
                 param_section(sec, h_speed, fn() { all_efforts().is_empty() }, fn(sec) {
                   triple_choices_node(sec, h_speed, all_speeds, speed_now, pick_speed, icon_of=fn(w) { if w == "Fast" || w == "Ultrafast" { "zap" } else { "" } }, tip_of=fn(w) {
@@ -1729,25 +1730,25 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
                     }
                   }, tips?=tips)
                 })
-              }, loc="src/sfpages/model_triple.mbt:1906:15-1925:17@stillfail")
+              }, loc="src/sfpages/model_triple.mbt:1907:15-1926:17@stillfail")
               sc.show(at_once=true, fn() { !all_contexts().is_empty() }, fn(sec) {
                 param_section(sec, h_context, fn() { all_efforts().is_empty() && !has_speed() }, fn(sec) {
                   triple_choices_node(sec, h_context, all_contexts, context_now, pick_context)
                 })
-              }, loc="src/sfpages/model_triple.mbt:1926:15-1930:17@stillfail")
-            }, loc="src/sfpages/model_triple.mbt:1900:13-1931:15@stillfail")
-            .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1900:13-1932:29@stillfail")
-            .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1900:13-1933:39@stillfail")
-            .margin(.Is((-triple_rule_side, 0.0, -sf::panel_pad, 0.0)), loc="src/sfpages/model_triple.mbt:1900:13-1934:71@stillfail")
+              }, loc="src/sfpages/model_triple.mbt:1927:15-1931:17@stillfail")
+            }, loc="src/sfpages/model_triple.mbt:1901:13-1932:15@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:1901:13-1933:29@stillfail")
+            .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:1901:13-1934:39@stillfail")
+            .margin(.Is((-triple_rule_side, 0.0, -sf::panel_pad, 0.0)), loc="src/sfpages/model_triple.mbt:1901:13-1935:71@stillfail")
             |> ignore
-          }, loc="src/sfpages/model_triple.mbt:1853:11-1936:13@stillfail")
-        }, loc="src/sfpages/model_triple.mbt:1828:9-1937:11@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:1854:11-1937:13@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:1829:9-1938:11@stillfail")
         |> ignore
       }
-    }, loc="src/sfpages/model_triple.mbt:1756:5-1940:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:1757:5-1941:7@stillfail")
     // the model picked is another station's: said over the foot, which borrows it rather than confirming
     all_of.show(fn() { settings::field(v(), "borrow") is Some(mbt_compat::MbtJson::Object(_)) }, fn(n) {
-      sf::style_node(n, fn() { triple_borrow }, loc="src/sfpages/model_triple.mbt:1943:7-1943:48@stillfail")
+      sf::style_node(n, fn() { triple_borrow }, loc="src/sfpages/model_triple.mbt:1944:7-1944:48@stillfail")
       sf::words_node(n, fn() {
         let borrow = settings::field(v(), "borrow")
         if settings::flag(borrow, "allowed") {
@@ -1755,10 +1756,34 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         } else {
           settings::text(borrow, "why")
         }
-      }, fn() { triple_borrow_note }, loc="src/sfpages/model_triple.mbt:1944:7-1951:38@stillfail")
+      }, fn() { triple_borrow_note }, loc="src/sfpages/model_triple.mbt:1945:7-1952:38@stillfail")
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:1942:5-1953:7@stillfail")
-  }, loc="src/sfpages/model_triple.mbt:1738:3-1954:5@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:1943:5-1954:7@stillfail")
+    // this station is not protected by the workspace's safe mode: explain why shared accounts/models are absent
+    // (omitted on New Chat where the composer already shows the safe-mode strip)
+    if of != "new" {
+      all_of.show(fn() { settings::field(v(), "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_)) }, fn(n) {
+        sf::style_node(n, fn() { triple_safe_mode_wrap }, loc="src/sfpages/model_triple.mbt:1959:9-1959:58@stillfail")
+        if !sheet {
+          n.max_width(.By(fn() {
+            if browsing_makers() {
+              Some(room_w())
+            } else {
+              let params = param_w()
+              let beside = if params > 0.0 { params + ui::Space::px(.S2) } else { 0.0 }
+              Some(sf::dmin(beside_w(), sf::dmax(row_least() + beside, 280.0)))
+            }
+          }), loc="src/sfpages/model_triple.mbt:1961:11-1969:14@stillfail")
+          |> ignore
+        }
+        safe_mode_inline_hint_node(n, src, fn() { station }, fn() { "" }, fn() { settings::field(v(), "safeModeBlock") }, fn(route) {
+          triple.open = ""
+          close()
+          sfbase::open_page(.Setting(route))
+        }, compact=true)
+      }, loc="src/sfpages/model_triple.mbt:1958:7-1985:9@stillfail")
+    }
+  }, loc="src/sfpages/model_triple.mbt:1739:3-1987:5@stillfail")
   |> ignore
 }
 
@@ -1841,26 +1866,26 @@ fn triple_chip_node(parent : view::View, head : String, words : () -> String, pr
   let look = match look { Some(__mbt_v) => __mbt_v, None => fn() { triple_who_name } }
 
   sf::action_box_node(parent, words, press, fn(b) {
-    sf::style_node(b, fn() { triple_who(hot=sf::lit_node(b)) }, in_row=true, loc="src/sfpages/model_triple.mbt:2048:5-2048:77@stillfail")
-    b.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2049:5-2049:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2049:5-2049:47@stillfail") |> ignore
-    sf::words_node(b, fn() { head }, fn() { triple_who_lead }, loc="src/sfpages/model_triple.mbt:2050:5-2050:63@stillfail") |> ignore
+    sf::style_node(b, fn() { triple_who(hot=sf::lit_node(b)) }, in_row=true, loc="src/sfpages/model_triple.mbt:2081:5-2081:77@stillfail")
+    b.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2082:5-2082:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2082:5-2082:47@stillfail") |> ignore
+    sf::words_node(b, fn() { head }, fn() { triple_who_lead }, loc="src/sfpages/model_triple.mbt:2083:5-2083:63@stillfail") |> ignore
     // (its mark where it has one; none, nor the room after it: the capsule as wide as its words make it)
     b.box(fn(mb) {
-      mb.margin(.By(fn() { if maker() == "" && mark() == "" { (0.0, 0.0, -ui::Space::px(.S1), 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfpages/model_triple.mbt:2053:7-2053:133@stillfail") |> ignore
+      mb.margin(.By(fn() { if maker() == "" && mark() == "" { (0.0, 0.0, -ui::Space::px(.S1), 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfpages/model_triple.mbt:2086:7-2086:133@stillfail") |> ignore
       mb.pick(fn() { (maker(), mark()) }, fn(m, k) {
         if k.0 != "" || k.1 != "" {
-          sf::maker_mark_node(m, k.0, k.1, triple_pick_mark, loc="src/sfpages/model_triple.mbt:2056:11-2056:61@stillfail") |> ignore
+          sf::maker_mark_node(m, k.0, k.1, triple_pick_mark, loc="src/sfpages/model_triple.mbt:2089:11-2089:61@stillfail") |> ignore
         }
-      }, loc="src/sfpages/model_triple.mbt:2054:7-2058:9@stillfail")
-    }, loc="src/sfpages/model_triple.mbt:2052:5-2059:7@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:2087:7-2091:9@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2085:5-2092:7@stillfail")
     |> ignore
-    let w_node = sf::words_node(b, words, look, loc="src/sfpages/model_triple.mbt:2061:18-2061:48@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:2061:18-2061:63@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:2061:18-2061:88@stillfail")
+    let w_node = sf::words_node(b, words, look, loc="src/sfpages/model_triple.mbt:2094:18-2094:48@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:2094:18-2094:63@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:2094:18-2094:88@stillfail")
     match words_min_w {
-      Some(mw) => w_node.min_width(.By(fn() { Some(mw(b)) }), loc="src/sfpages/model_triple.mbt:2063:19-2063:61@stillfail") |> ignore
-      Option::None => w_node.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2064:15-2064:46@stillfail") |> ignore
+      Some(mw) => w_node.min_width(.By(fn() { Some(mw(b)) }), loc="src/sfpages/model_triple.mbt:2096:19-2096:61@stillfail") |> ignore
+      Option::None => w_node.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2097:15-2097:46@stillfail") |> ignore
     }
-    sf::icon_node(b, "chevron-down", triple_pick_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:2066:5-2066:92@stillfail") |> ignore
-  }, loc="src/sfpages/model_triple.mbt:2047:3-2067:5@stillfail")
+    sf::icon_node(b, "chevron-down", triple_pick_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:2099:5-2099:92@stillfail") |> ignore
+  }, loc="src/sfpages/model_triple.mbt:2080:3-2100:5@stillfail")
 }
 
 ///|
@@ -1879,13 +1904,13 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
   // (what the pick says as it is now)
   let o = f
   o.box(fn(row) {
-    sf::style_node(row, fn() { if sheet || settings::flag(v(), "claudeModeAvailable") { triple_mode_room } else { triple_who_room } }, in_row=true, loc="src/sfpages/model_triple.mbt:2092:7-2092:140@stillfail")
-    row.wraps(.Is(Some(ui::Space::px(.S2))), loc="src/sfpages/model_triple.mbt:2093:7-2093:45@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2093:7-2093:61@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2093:7-2093:86@stillfail") |> ignore
+    sf::style_node(row, fn() { if sheet || settings::flag(v(), "claudeModeAvailable") { triple_mode_room } else { triple_who_room } }, in_row=true, loc="src/sfpages/model_triple.mbt:2125:7-2125:140@stillfail")
+    row.wraps(.Is(Some(ui::Space::px(.S2))), loc="src/sfpages/model_triple.mbt:2126:7-2126:45@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2126:7-2126:61@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2126:7-2126:86@stillfail") |> ignore
     // who runs it, at the foot's start (the web's panel's foot, the phone's sheet's)
     let revert_none = fn() {
       let cur = signals::untracked(fn() { src.topic("pick", pick_params(station, of)).get().value })
-      match triple_selected_accounts(settings::field(cur, "draft")) { Some(__mbt_arr_5477) => { let __mbt_ap_5478 = __mbt_arr_5477; if (__mbt_ap_5478).length() == 0 { {
-        pick_draft(src, station, of, ({ let __mbt_pairs_2098_40 : Array[(String, mbt_compat::MbtJson)] = [("open", mbt_compat::MbtJson::boolean(false))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2098_40) }))
+      match triple_selected_accounts(settings::field(cur, "draft")) { Some(__mbt_arr_5709) => { let __mbt_ap_5710 = __mbt_arr_5709; if (__mbt_ap_5710).length() == 0 { {
+        pick_draft(src, station, of, ({ let __mbt_pairs_2131_40 : Array[(String, mbt_compat::MbtJson)] = [("open", mbt_compat::MbtJson::boolean(false))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2131_40) }))
       } } else { () } }, _ => () }
     }
     let accounts = fn(from : sf::Anchor) {
@@ -1907,7 +1932,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
     })
     // (asked from elsewhere: opened as it is seen)
     if triple.accounts_asked {
-      who.at_moment(who.cause_at(), fn() { accounts(.Node(who)) }, loc="src/sfpages/model_triple.mbt:2134:9-2134:68@stillfail") |> ignore
+      who.at_moment(who.cause_at(), fn() { accounts(.Node(who)) }, loc="src/sfpages/model_triple.mbt:2167:9-2167:68@stillfail") |> ignore
     }
     // what it runs on where its model runs on more than one, beside who runs it (2026-11-02 用户「运行时不应该放那个
     // 位置吧」): its name and the one picked; pressed, the runtimes in a pick
@@ -1932,10 +1957,10 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         let choices = mbt_compat::arr_filter_map(settings::items(signals::untracked(v), "runtimes"), fn(r) {
           if r is mbt_compat::MbtJson::String(r) { Some(sf::choice(r, settings::runtime_label(r), icon="runtime:" + r)) } else { None }
         })
-        sf::pick(head, choices, signals::untracked(now), fn(r) { pick_save(src, station, of, ({ let __mbt_pairs_2165_98 : Array[(String, mbt_compat::MbtJson)] = [("runtime", mbt_compat::MbtJson::string(r))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2165_98) })) }, from=.Node(c), search=false)
+        sf::pick(head, choices, signals::untracked(now), fn(r) { pick_save(src, station, of, ({ let __mbt_pairs_2198_98 : Array[(String, mbt_compat::MbtJson)] = [("runtime", mbt_compat::MbtJson::string(r))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2198_98) })) }, from=.Node(c), search=false)
       })
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:2138:7-2169:9@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2171:7-2202:9@stillfail")
     // which sidekick runs with the model on Devin Fusion: its name and the one picked; pressed, a level of
     // `副模型 × 思考深度` (triple_sidekick_node)
     row.show(fn() { !settings::items(v(), "sidekicks").is_empty() }, fn(x) {
@@ -1973,7 +1998,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         }
       })
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:2172:7-2218:9@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2205:7-2251:9@stillfail")
     // how fast it runs: on 小屏 a footer capsule; on 中屏/大屏 shown directly in the right parameter column
     row.show(fn() { sheet && settings::flag(v(), "fastAvailable") }, fn(x) {
       let head = sf::t("web-main.model.speed")
@@ -2012,14 +2037,14 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       }, fn(c) {
         sf::pick(head, signals::untracked(choices), signals::untracked(now), fn(k) {
           if k == "ultrafast" {
-            pick_save(src, station, of, ({ let __mbt_pairs_2257_43 : Array[(String, mbt_compat::MbtJson)] = [("speed", mbt_compat::MbtJson::string(k))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2257_43) }))
+            pick_save(src, station, of, ({ let __mbt_pairs_2290_43 : Array[(String, mbt_compat::MbtJson)] = [("speed", mbt_compat::MbtJson::string(k))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2290_43) }))
           } else {
-            pick_save(src, station, of, ({ let __mbt_pairs_2259_43 : Array[(String, mbt_compat::MbtJson)] = [("fast", mbt_compat::MbtJson::boolean(k == "fast"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2259_43) }))
+            pick_save(src, station, of, ({ let __mbt_pairs_2292_43 : Array[(String, mbt_compat::MbtJson)] = [("fast", mbt_compat::MbtJson::boolean(k == "fast"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2292_43) }))
           }
         }, from=.Node(c), search=false)
       })
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:2220:7-2264:9@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2253:7-2297:9@stillfail")
     row.show(fn() { settings::flag(v(), "claudeModeAvailable") }, fn(x) {
       let head = sf::t("web-main.model.claudeMode")
       let now = fn() { if settings::flag(settings::field(v(), "draft"), "tui") { "TUI" } else { "Print" } }
@@ -2034,14 +2059,14 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       }, fn(c) {
         let active = signals::untracked(now)
         let default_tui = settings::flag(signals::untracked(v), "defaultTui")
-        sf::menu([Some(sf::menu_item_of("Print", fn() { pick_save(src, station, of, ({ let __mbt_pairs_2285_81 : Array[(String, mbt_compat::MbtJson)] = [("tui", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_2285_81) })) }, chosen=active == "Print")), Some(sf::menu_item_of("TUI", fn() { pick_save(src, station, of, ({ let __mbt_pairs_2286_79 : Array[(String, mbt_compat::MbtJson)] = [("tui", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_2286_79) })) }, chosen=active == "TUI")), Option::None, Some(sf::menu_item_of(sf::t("web-main.model.defaultTui"), fn() {
+        sf::menu([Some(sf::menu_item_of("Print", fn() { pick_save(src, station, of, ({ let __mbt_pairs_2318_81 : Array[(String, mbt_compat::MbtJson)] = [("tui", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_2318_81) })) }, chosen=active == "Print")), Some(sf::menu_item_of("TUI", fn() { pick_save(src, station, of, ({ let __mbt_pairs_2319_79 : Array[(String, mbt_compat::MbtJson)] = [("tui", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_2319_79) })) }, chosen=active == "TUI")), Option::None, Some(sf::menu_item_of(sf::t("web-main.model.defaultTui"), fn() {
           (src.call)("pick.defaultTui", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("tui", mbt_compat::MbtJson::boolean(!default_tui))])), fn(res) {
             if res is Err(e) { sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))])) }
           })
         }, checked=default_tui))], from=.Node(c), title=head)
       })
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:2265:7-2297:9@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2298:7-2330:9@stillfail")
     // how much context it is kept to: on 小屏 a footer capsule; on 中屏/大屏 shown directly in the right parameter column
     row.show(fn() { sheet && !settings::items(v(), "contexts").is_empty() }, fn(x) {
       let head = sf::t("web-main.model.context")
@@ -2058,12 +2083,12 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         ""
       }, fn(c) {
         sf::pick(head, signals::untracked(choices), signals::untracked(now), fn(k) {
-          pick_save(src, station, of, ({ let __mbt_pairs_2314_41 : Array[(String, mbt_compat::MbtJson)] = [("context", if k == "" { mbt_compat::MbtJson::null() } else { mbt_compat::MbtJson::string(k) })]; mbt_compat::ordered_map_from_array(__mbt_pairs_2314_41) }))
+          pick_save(src, station, of, ({ let __mbt_pairs_2347_41 : Array[(String, mbt_compat::MbtJson)] = [("context", if k == "" { mbt_compat::MbtJson::null() } else { mbt_compat::MbtJson::string(k) })]; mbt_compat::ordered_map_from_array(__mbt_pairs_2347_41) }))
         }, from=.Node(c), search=false)
       })
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:2299:7-2318:9@stillfail")
-  }, loc="src/sfpages/model_triple.mbt:2091:5-2319:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2332:7-2351:9@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:2124:5-2352:7@stillfail")
   |> ignore
   // where the model picked is another station's, borrowing it, asked first
   o.show(fn() { settings::field(v(), "borrow") is Some(mbt_compat::MbtJson::Object(_)) }, fn(x) {
@@ -2088,9 +2113,9 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
           }
         })
       }
-    }, tone=.Primary, disabled=fn() { !settings::flag(settings::field(v(), "borrow"), "allowed") }, loc="src/sfpages/model_triple.mbt:2323:7-2350:8@stillfail")
+    }, tone=.Primary, disabled=fn() { !settings::flag(settings::field(v(), "borrow"), "allowed") }, loc="src/sfpages/model_triple.mbt:2356:7-2383:8@stillfail")
     |> ignore
-  }, loc="src/sfpages/model_triple.mbt:2322:5-2352:7@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:2355:5-2385:7@stillfail")
 
 }
 
@@ -2157,7 +2182,7 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
       Some(i) => {
         let chosen = g.efforts[i]
         if chosen.0 != n && chosen.2 != "" {
-          pick_save(src, station, of, ({ let __mbt_pairs_2429_39 : Array[(String, mbt_compat::MbtJson)] = [("model", mbt_compat::MbtJson::string(chosen.2)), ("runtime", mbt_compat::MbtJson::string("devin"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2429_39) }))
+          pick_save(src, station, of, ({ let __mbt_pairs_2462_39 : Array[(String, mbt_compat::MbtJson)] = [("model", mbt_compat::MbtJson::string(chosen.2)), ("runtime", mbt_compat::MbtJson::string("devin"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2462_39) }))
         }
       }
       None => ()
@@ -2177,35 +2202,35 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
       } else {
         triple_side_by_side.then(ui::style(max_w=.Fixed(beside_w())))
       }
-    }, loc="src/sfpages/model_triple.mbt:2443:5-2449:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2476:5-2482:7@stillfail")
     side.box(fn(mc) {
-      sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:2451:7-2451:69@stillfail")
+      sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:2484:7-2484:69@stillfail")
       if sheet {
         triple_column_head_node(mc, sf::t("android-chat.new.model"))
       } else {
         triple_option_node(mc, fn() { h_sidekick }, fn() { false }, fn(row) {
-          sf::icon_node(row, "chevron-left", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:2460:13-2460:87@stillfail") |> ignore
-          sf::words_node(row, fn() { h_sidekick }, fn() { triple_picked }, loc="src/sfpages/model_triple.mbt:2461:13-2461:77@stillfail") |> ignore
+          sf::icon_node(row, "chevron-left", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:2493:13-2493:87@stillfail") |> ignore
+          sf::words_node(row, fn() { h_sidekick }, fn() { triple_picked }, loc="src/sfpages/model_triple.mbt:2494:13-2494:77@stillfail") |> ignore
         }, checks=false, press=fn() { contents.sidekick.set(false) })
         |> ignore
       }
       mc.box(fn(room) {
-        sf::style_node(room, fn() { triple_room }, loc="src/sfpages/model_triple.mbt:2469:9-2469:51@stillfail")
-        room.height(.By(fn() { if level_h() { Some(triple_list_h) } else { Option::None } }), loc="src/sfpages/model_triple.mbt:2470:9-2470:85@stillfail") |> ignore
+        sf::style_node(room, fn() { triple_room }, loc="src/sfpages/model_triple.mbt:2502:9-2502:51@stillfail")
+        room.height(.By(fn() { if level_h() { Some(triple_list_h) } else { Option::None } }), loc="src/sfpages/model_triple.mbt:2503:9-2503:85@stillfail") |> ignore
         room.box(fn(rows) {
-          sf::style_node(rows, fn() { triple_rows }, loc="src/sfpages/model_triple.mbt:2472:11-2472:53@stillfail")
+          sf::style_node(rows, fn() { triple_rows }, loc="src/sfpages/model_triple.mbt:2505:11-2505:53@stillfail")
           rows.each(groups, fn(g) { g.name }, fn(r, g) {
             let g0 = g.untracked()
             let on = fn() { active_group().id == g.get().id }
             triple_option_node(r, fn() { g.get().name }, on, fn(row) {
               if g0.maker != "" {
-                sf::maker_mark_node(row, g0.maker, "devin", 14.0, loc="src/sfpages/model_triple.mbt:2482:19-2482:68@stillfail") |> ignore
+                sf::maker_mark_node(row, g0.maker, "devin", 14.0, loc="src/sfpages/model_triple.mbt:2515:19-2515:68@stillfail") |> ignore
               } else {
-                row.box(fn(m) { sf::style_node(m, fn() { triple_kind_mark }, in_row=true, loc="src/sfpages/model_triple.mbt:2484:35-2484:92@stillfail") }, loc="src/sfpages/model_triple.mbt:2484:19-2484:95@stillfail") |> ignore
+                row.box(fn(m) { sf::style_node(m, fn() { triple_kind_mark }, in_row=true, loc="src/sfpages/model_triple.mbt:2517:35-2517:92@stillfail") }, loc="src/sfpages/model_triple.mbt:2517:19-2517:95@stillfail") |> ignore
               }
-              sf::words_node(row, fn() { g.get().name }, fn() { if on() { triple_row_picked } else { triple_row_name } }, loc="src/sfpages/model_triple.mbt:2486:17-2486:124@stillfail")
-              .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2486:17-2487:33@stillfail")
-              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2486:17-2488:42@stillfail")
+              sf::words_node(row, fn() { g.get().name }, fn() { if on() { triple_row_picked } else { triple_row_name } }, loc="src/sfpages/model_triple.mbt:2519:17-2519:124@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2519:17-2520:33@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2519:17-2521:42@stillfail")
               |> ignore
             }, keep_check=true, press=fn() {
               let g = g.untracked()
@@ -2213,7 +2238,7 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
               if g.id == "" {
                 let target = mbt_compat::opt_map(mbt_compat::arr_get(g.efforts, 0), fn(w) { w.2 }).unwrap_or("")
                 if n != "" && target != "" {
-                  pick_save(src, station, of, ({ let __mbt_pairs_2498_49 : Array[(String, mbt_compat::MbtJson)] = [("model", mbt_compat::MbtJson::string(target)), ("runtime", mbt_compat::MbtJson::string("devin"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2498_49) }))
+                  pick_save(src, station, of, ({ let __mbt_pairs_2531_49 : Array[(String, mbt_compat::MbtJson)] = [("model", mbt_compat::MbtJson::string(target)), ("runtime", mbt_compat::MbtJson::string("devin"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2531_49) }))
                 }
                 back()
               } else {
@@ -2228,38 +2253,38 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
                   }
                 }
                 if chosen.0 != n && chosen.2 != "" {
-                  pick_save(src, station, of, ({ let __mbt_pairs_2513_49 : Array[(String, mbt_compat::MbtJson)] = [("model", mbt_compat::MbtJson::string(chosen.2)), ("runtime", mbt_compat::MbtJson::string("devin"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2513_49) }))
+                  pick_save(src, station, of, ({ let __mbt_pairs_2546_49 : Array[(String, mbt_compat::MbtJson)] = [("model", mbt_compat::MbtJson::string(chosen.2)), ("runtime", mbt_compat::MbtJson::string("devin"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2546_49) }))
                 }
               }
             })
             |> ignore
-          }, loc="src/sfpages/model_triple.mbt:2473:11-2519:13@stillfail")
-        }, loc="src/sfpages/model_triple.mbt:2471:9-2520:11@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:2506:11-2552:13@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:2504:9-2553:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/model_triple.mbt:2468:7-2522:9@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:2501:7-2555:9@stillfail")
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:2450:5-2524:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2483:5-2557:7@stillfail")
     |> ignore
     side.box(fn(col) {
-      sf::style_node(col, fn() { triple_effort_column }, in_row=true, loc="src/sfpages/model_triple.mbt:2527:7-2527:70@stillfail")
+      sf::style_node(col, fn() { triple_effort_column }, in_row=true, loc="src/sfpages/model_triple.mbt:2560:7-2560:70@stillfail")
       col.box(fn(rule) {
-        sf::style_node(rule, fn() { triple_rule_v }, loc="src/sfpages/model_triple.mbt:2529:9-2529:53@stillfail")
+        sf::style_node(rule, fn() { triple_rule_v }, loc="src/sfpages/model_triple.mbt:2562:9-2562:53@stillfail")
         rule
-        .over(.Is(true), loc="src/sfpages/model_triple.mbt:2530:9-2531:24@stillfail")
-        .width(.Is(Some(triple_rule_thick)), loc="src/sfpages/model_triple.mbt:2530:9-2532:44@stillfail")
-        .margin(.Is((-triple_between_rule, if sheet { 0.0 } else { -sf::panel_pad }, 0.0, -sf::panel_pad)), loc="src/sfpages/model_triple.mbt:2530:9-2533:107@stillfail")
+        .over(.Is(true), loc="src/sfpages/model_triple.mbt:2563:9-2564:24@stillfail")
+        .width(.Is(Some(triple_rule_thick)), loc="src/sfpages/model_triple.mbt:2563:9-2565:44@stillfail")
+        .margin(.Is((-triple_between_rule, if sheet { 0.0 } else { -sf::panel_pad }, 0.0, -sf::panel_pad)), loc="src/sfpages/model_triple.mbt:2563:9-2566:107@stillfail")
         |> ignore
-      }, loc="src/sfpages/model_triple.mbt:2528:7-2535:9@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:2561:7-2568:9@stillfail")
       |> ignore
       if sheet {
         triple_column_head_node(col, h_effort)
       } else {
-        sf::panel_head_node(col, fn() { h_effort }, loc="src/sfpages/model_triple.mbt:2540:9-2540:52@stillfail") |> ignore
+        sf::panel_head_node(col, fn() { h_effort }, loc="src/sfpages/model_triple.mbt:2573:9-2573:52@stillfail") |> ignore
       }
       triple_choices_node(col, h_effort, efforts, fn() { if active_group().id == "" { "" } else { now() } }, pick_eff)
-    }, loc="src/sfpages/model_triple.mbt:2526:5-2543:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2559:5-2576:7@stillfail")
     |> ignore
-  }, loc="src/sfpages/model_triple.mbt:2442:3-2545:5@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:2475:3-2578:5@stillfail")
   |> ignore
 }
 
@@ -2339,12 +2364,12 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     let oo = signals::untracked(o)
     if settings::text(oo, "availability") == "borrowable" {
       // (another station's: borrowed first, from the foot)
-      pick_draft(src, station, of, ({ let __mbt_pairs_2637_36 : Array[(String, mbt_compat::MbtJson)] = [("model", mbt_compat::MbtJson::string(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2637_36) }))
+      pick_draft(src, station, of, ({ let __mbt_pairs_2670_36 : Array[(String, mbt_compat::MbtJson)] = [("model", mbt_compat::MbtJson::string(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2670_36) }))
     } else {
       // made what it runs on at once, as it last ran here, and the panel closed: nothing of it left to confirm
       triple.open = ""
       close()
-      if settings::text(vv, "option") != id || settings::text(settings::field(vv, "value"), "model") != settings::text(settings::field(vv, "draft"), "model") {
+      if settings::text(vv, "option") != id || settings::text(settings::field(vv, "value"), "model") != settings::text(settings::field(vv, "draft"), "model") || settings::text(settings::field(vv, "value"), "runtime") != settings::text(settings::field(vv, "draft"), "runtime") {
         let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::string(id))])
         match settings::field(oo, "usual") {
           Some(mbt_compat::MbtJson::Object(u)) =>
@@ -2358,10 +2383,10 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     }
   }
   r.box(fn(line) {
-    sf::style_node(line, fn() { triple_liking }, loc="src/sfpages/model_triple.mbt:2656:5-2656:49@stillfail")
+    sf::style_node(line, fn() { triple_liking }, loc="src/sfpages/model_triple.mbt:2689:5-2689:49@stillfail")
     line.box(fn(mc) {
-      sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:2658:7-2658:69@stillfail")
-      mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2659:7-2659:25@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2659:7-2659:50@stillfail") |> ignore
+      sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:2691:7-2691:69@stillfail")
+      mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2692:7-2692:25@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2692:7-2692:50@stillfail") |> ignore
       triple_option_node(mc, name, picked, fn(row) {
         // (all of its name in the room its column leaves it, on a second line where one is not enough: what goes with
         // the model picked beside the models takes the room its words need first)
@@ -2373,57 +2398,57 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
             } else {
               triple_name_column.then(ui::style(w=.Fixed(nw + triple_mark_room)))
             }
-          }, in_row=true, loc="src/sfpages/model_triple.mbt:2668:13-2675:28@stillfail")
-          nc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2676:13-2676:31@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2676:13-2676:56@stillfail") |> ignore
+          }, in_row=true, loc="src/sfpages/model_triple.mbt:2701:13-2708:28@stillfail")
+          nc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2709:13-2709:31@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2709:13-2709:56@stillfail") |> ignore
           nc.box(fn(nl) {
-            sf::style_node(nl, fn() { triple_model_name_line }, loc="src/sfpages/model_triple.mbt:2678:15-2678:66@stillfail")
+            sf::style_node(nl, fn() { triple_model_name_line }, loc="src/sfpages/model_triple.mbt:2711:15-2711:66@stillfail")
             // (on its name's baseline beside it; on a line of its own, from the maker's mark, where it does not fit)
-            nl.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2680:15-2680:42@stillfail").wraps(.Is(Some(triple_wrap_gap)), loc="src/sfpages/model_triple.mbt:2680:15-2680:75@stillfail") |> ignore
+            nl.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2713:15-2713:42@stillfail").wraps(.Is(Some(triple_wrap_gap)), loc="src/sfpages/model_triple.mbt:2713:15-2713:75@stillfail") |> ignore
             // (its maker's mark in the middle of its name's line, the two the line's baseline's)
             nl.box(fn(hd) {
-              sf::style_node(hd, fn() { triple_name_line }, in_row=true, loc="src/sfpages/model_triple.mbt:2683:17-2683:75@stillfail")
+              sf::style_node(hd, fn() { triple_name_line }, in_row=true, loc="src/sfpages/model_triple.mbt:2716:17-2716:75@stillfail")
               // (a name too long for its line wraps in it: what goes with it has gone to the line under it by then)
-              hd.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2685:17-2685:35@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2685:17-2685:60@stillfail") |> ignore
-              hd.pick(fn() { (settings::text(settings::field(o(), "maker"), "id"), runs()) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, loc="src/sfpages/model_triple.mbt:2686:88-2686:126@stillfail") |> ignore }, loc="src/sfpages/model_triple.mbt:2686:17-2686:139@stillfail")
-              sf::words_node(hd, name, fn() { if picked() { triple_row_picked } else { triple_row_name } }, loc="src/sfpages/model_triple.mbt:2687:17-2687:110@stillfail")
-              .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2687:17-2688:33@stillfail")
-              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2687:17-2689:42@stillfail")
+              hd.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2718:17-2718:35@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2718:17-2718:60@stillfail") |> ignore
+              hd.pick(fn() { (settings::text(settings::field(o(), "maker"), "id"), runs()) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, loc="src/sfpages/model_triple.mbt:2719:88-2719:126@stillfail") |> ignore }, loc="src/sfpages/model_triple.mbt:2719:17-2719:139@stillfail")
+              sf::words_node(hd, name, fn() { if picked() { triple_row_picked } else { triple_row_name } }, loc="src/sfpages/model_triple.mbt:2720:17-2720:110@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2720:17-2721:33@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2720:17-2722:42@stillfail")
               |> ignore
-            }, loc="src/sfpages/model_triple.mbt:2682:15-2691:17@stillfail")
+            }, loc="src/sfpages/model_triple.mbt:2715:15-2724:17@stillfail")
             |> ignore
             // (giving way to the name where the row is short: what the name leaves of it, cut short, all of it where
             // the name leaves no room)
             nl.show(fn() { usual() != "" }, fn(ur) {
-              sf::style_node(ur, fn() { triple_usual_room }, in_row=true, loc="src/sfpages/model_triple.mbt:2696:17-2696:76@stillfail")
-              sf::on_baseline(ur, .Ui, .Xs2, loc="src/sfpages/model_triple.mbt:2697:17-2697:45@stillfail")
-              .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2697:17-2698:33@stillfail")
-              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2697:17-2699:42@stillfail")
-              .clips(.Is(true), loc="src/sfpages/model_triple.mbt:2697:17-2700:33@stillfail")
+              sf::style_node(ur, fn() { triple_usual_room }, in_row=true, loc="src/sfpages/model_triple.mbt:2729:17-2729:76@stillfail")
+              sf::on_baseline(ur, .Ui, .Xs2, loc="src/sfpages/model_triple.mbt:2730:17-2730:45@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2730:17-2731:33@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2730:17-2732:42@stillfail")
+              .clips(.Is(true), loc="src/sfpages/model_triple.mbt:2730:17-2733:33@stillfail")
               |> ignore
-              sf::words_node(ur, usual, fn() { triple_usual }, loc="src/sfpages/model_triple.mbt:2702:17-2702:65@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:2702:17-2702:80@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2702:17-2702:105@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:2702:17-2702:130@stillfail") |> ignore
-            }, along_row=true, loc="src/sfpages/model_triple.mbt:2695:15-2703:33@stillfail")
-          }, loc="src/sfpages/model_triple.mbt:2677:13-2704:15@stillfail")
+              sf::words_node(ur, usual, fn() { triple_usual }, loc="src/sfpages/model_triple.mbt:2735:17-2735:65@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:2735:17-2735:80@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2735:17-2735:105@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:2735:17-2735:130@stillfail") |> ignore
+            }, along_row=true, loc="src/sfpages/model_triple.mbt:2728:15-2736:33@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:2710:13-2737:15@stillfail")
           |> ignore
           nc.show(fn() { settings::text(settings::field(o(), "spent"), "text") != "" }, fn(sp) {
-            sf::words_node(sp, fn() { settings::text(settings::field(o(), "spent"), "text") }, fn() { triple_note }, loc="src/sfpages/model_triple.mbt:2707:15-2707:99@stillfail") |> ignore
-          }, loc="src/sfpages/model_triple.mbt:2706:13-2708:15@stillfail")
-        }, loc="src/sfpages/model_triple.mbt:2667:11-2709:13@stillfail")
+            sf::words_node(sp, fn() { settings::text(settings::field(o(), "spent"), "text") }, fn() { triple_note }, loc="src/sfpages/model_triple.mbt:2740:15-2740:99@stillfail") |> ignore
+          }, loc="src/sfpages/model_triple.mbt:2739:13-2741:15@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:2700:11-2742:13@stillfail")
         |> ignore
       }, trail=fn(e) {
         e.show(fn() { settings::field(o(), "fromStation") is Some(mbt_compat::MbtJson::Object(_)) }, fn(fs) {
           let st = fn() { settings::field(o(), "fromStation") }
           fs.box(fn(m) {
-            sfbase::station_mark_at_node(m, fn() { settings::text(st(), "station") }, fn() { settings::text(st(), "emoji") }, fn() { settings::text(st(), "icon") }, .Chip, loc="src/sfpages/model_triple.mbt:2718:15-2718:143@stillfail")
+            sfbase::station_mark_at_node(m, fn() { settings::text(st(), "station") }, fn() { settings::text(st(), "emoji") }, fn() { settings::text(st(), "icon") }, .Chip, loc="src/sfpages/model_triple.mbt:2751:15-2751:143@stillfail")
             match tips {
               Some(layer) => sf::tip_node(layer, m, fn() { settings::text(o(), "fromText") }) |> ignore
               Option::None => ()
             }
-          }, loc="src/sfpages/model_triple.mbt:2717:13-2723:15@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:2750:13-2756:15@stillfail")
           |> ignore
-        }, loc="src/sfpages/model_triple.mbt:2715:11-2725:13@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:2748:11-2758:13@stillfail")
       }, has_trail=fn() { settings::field(o(), "fromStation") is Some(mbt_compat::MbtJson::Object(_)) }, active=active, press=go)
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:2657:5-2732:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2690:5-2765:7@stillfail")
     |> ignore
     // (its star beside the row, not in it: a press of its own, as wide as an icon button is and as tall as the row,
     // in a slot of the row's height: icon_button's, what is pressed side by side one height)
@@ -2440,10 +2465,10 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
             }
           },
         )
-      }, ink=fn() { if liked() { sf::theme().p.text } else { sf::theme().p.muted } }, icon_now=fn() { if liked() { "star-fill" } else { "star" } }, loc="src/sfpages/model_triple.mbt:2737:5-2757:6@stillfail")
+      }, ink=fn() { if liked() { sf::theme().p.text } else { sf::theme().p.muted } }, icon_now=fn() { if liked() { "star-fill" } else { "star" } }, loc="src/sfpages/model_triple.mbt:2770:5-2790:6@stillfail")
       |> ignore
     })
-  }, loc="src/sfpages/model_triple.mbt:2655:3-2760:5@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:2688:3-2793:5@stillfail")
   |> ignore
 }
 
@@ -2455,14 +2480,14 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
 fn triple_beside_slot(line : view::View, body : (view::View) -> Unit) -> Unit {
   line.box(fn(slot) {
     slot
-    .margin(.Is((1.0, 0.0, -1.0, 0.0)), loc="src/sfpages/model_triple.mbt:2771:5-2772:39@stillfail")
-    .height(.By(fn() { Some(sf::theme().rows.pick) }), loc="src/sfpages/model_triple.mbt:2771:5-2773:54@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_triple.mbt:2771:5-2774:32@stillfail")
-    .lies_along(.Is(.Middle), loc="src/sfpages/model_triple.mbt:2771:5-2775:28@stillfail")
-    .row(.Is(true), loc="src/sfpages/model_triple.mbt:2771:5-2776:19@stillfail")
+    .margin(.Is((1.0, 0.0, -1.0, 0.0)), loc="src/sfpages/model_triple.mbt:2804:5-2805:39@stillfail")
+    .height(.By(fn() { Some(sf::theme().rows.pick) }), loc="src/sfpages/model_triple.mbt:2804:5-2806:54@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_triple.mbt:2804:5-2807:32@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/model_triple.mbt:2804:5-2808:28@stillfail")
+    .row(.Is(true), loc="src/sfpages/model_triple.mbt:2804:5-2809:19@stillfail")
     |> ignore
     body(slot)
-  }, loc="src/sfpages/model_triple.mbt:2770:3-2779:5@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:2803:3-2812:5@stillfail")
   |> ignore
 }
 
@@ -2497,10 +2522,10 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
     }
   }
   r.box(fn(line) {
-    sf::style_node(line, fn() { triple_liking }, loc="src/sfpages/model_triple.mbt:2824:5-2824:49@stillfail")
+    sf::style_node(line, fn() { triple_liking }, loc="src/sfpages/model_triple.mbt:2857:5-2857:49@stillfail")
     line.box(fn(mc) {
-      sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:2826:7-2826:69@stillfail")
-      mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2827:7-2827:25@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2827:7-2827:50@stillfail") |> ignore
+      sf::style_node(mc, fn() { triple_models_column }, in_row=true, loc="src/sfpages/model_triple.mbt:2859:7-2859:69@stillfail")
+      mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2860:7-2860:25@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2860:7-2860:50@stillfail") |> ignore
       triple_option_node(mc, label, on, fn(row) {
         row.box(fn(nc) {
           sf::style_node(nc, fn() {
@@ -2510,44 +2535,44 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
             } else {
               triple_name_column.then(ui::style(w=.Fixed(nw + triple_mark_room)))
             }
-          }, in_row=true, loc="src/sfpages/model_triple.mbt:2834:13-2841:28@stillfail")
-          nc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2842:13-2842:31@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2842:13-2842:56@stillfail") |> ignore
+          }, in_row=true, loc="src/sfpages/model_triple.mbt:2867:13-2874:28@stillfail")
+          nc.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2875:13-2875:31@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2875:13-2875:56@stillfail") |> ignore
           nc.box(fn(nl) {
-            sf::style_node(nl, fn() { triple_model_name_line }, loc="src/sfpages/model_triple.mbt:2844:15-2844:66@stillfail")
+            sf::style_node(nl, fn() { triple_model_name_line }, loc="src/sfpages/model_triple.mbt:2877:15-2877:66@stillfail")
             // (on its name's baseline beside it; on a line of its own, from the maker's mark, where it does not fit)
-            nl.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2846:15-2846:42@stillfail").wraps(.Is(Some(triple_wrap_gap)), loc="src/sfpages/model_triple.mbt:2846:15-2846:75@stillfail") |> ignore
+            nl.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2879:15-2879:42@stillfail").wraps(.Is(Some(triple_wrap_gap)), loc="src/sfpages/model_triple.mbt:2879:15-2879:75@stillfail") |> ignore
             // (its maker's mark in the middle of its name's line, the two the line's baseline's)
             nl.box(fn(hd) {
-              sf::style_node(hd, fn() { triple_name_line }, in_row=true, loc="src/sfpages/model_triple.mbt:2849:17-2849:75@stillfail")
+              sf::style_node(hd, fn() { triple_name_line }, in_row=true, loc="src/sfpages/model_triple.mbt:2882:17-2882:75@stillfail")
               // (a name too long for its line wraps in it: what goes with it has gone to the line under it by then)
-              hd.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2851:17-2851:35@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2851:17-2851:60@stillfail") |> ignore
-              hd.pick(fn() { (settings::text(settings::field(o(), "maker"), "id"), settings::text(x(), "runtime")) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, loc="src/sfpages/model_triple.mbt:2852:102-2852:140@stillfail") |> ignore }, loc="src/sfpages/model_triple.mbt:2852:17-2852:153@stillfail")
-              sf::words_node(hd, name, fn() { if on() { triple_row_picked } else { triple_row_name } }, loc="src/sfpages/model_triple.mbt:2853:17-2853:106@stillfail")
-              .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2853:17-2854:33@stillfail")
-              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2853:17-2855:42@stillfail")
+              hd.shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2884:17-2884:35@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2884:17-2884:60@stillfail") |> ignore
+              hd.pick(fn() { (settings::text(settings::field(o(), "maker"), "id"), settings::text(x(), "runtime")) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, loc="src/sfpages/model_triple.mbt:2885:102-2885:140@stillfail") |> ignore }, loc="src/sfpages/model_triple.mbt:2885:17-2885:153@stillfail")
+              sf::words_node(hd, name, fn() { if on() { triple_row_picked } else { triple_row_name } }, loc="src/sfpages/model_triple.mbt:2886:17-2886:106@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2886:17-2887:33@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2886:17-2888:42@stillfail")
               |> ignore
-            }, loc="src/sfpages/model_triple.mbt:2848:15-2857:17@stillfail")
+            }, loc="src/sfpages/model_triple.mbt:2881:15-2890:17@stillfail")
             |> ignore
             // (how it runs, as a model's usual configuration is said: muted words, cut short only where a line of its
             // own does not hold it)
             nl.show(fn() { how() != "" }, fn(cr) {
-              sf::style_node(cr, fn() { triple_usual_room }, in_row=true, loc="src/sfpages/model_triple.mbt:2862:17-2862:76@stillfail")
-              sf::on_baseline(cr, .Ui, .Xs2, loc="src/sfpages/model_triple.mbt:2863:17-2863:45@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2863:17-2863:61@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2863:17-2863:86@stillfail").clips(.Is(true), loc="src/sfpages/model_triple.mbt:2863:17-2863:102@stillfail") |> ignore
-              sf::words_node(cr, how, fn() { triple_usual }, loc="src/sfpages/model_triple.mbt:2864:17-2864:63@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:2864:17-2864:78@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2864:17-2864:103@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:2864:17-2864:128@stillfail") |> ignore
-            }, along_row=true, loc="src/sfpages/model_triple.mbt:2861:15-2865:33@stillfail")
-          }, loc="src/sfpages/model_triple.mbt:2843:13-2866:15@stillfail")
+              sf::style_node(cr, fn() { triple_usual_room }, in_row=true, loc="src/sfpages/model_triple.mbt:2895:17-2895:76@stillfail")
+              sf::on_baseline(cr, .Ui, .Xs2, loc="src/sfpages/model_triple.mbt:2896:17-2896:45@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.mbt:2896:17-2896:61@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2896:17-2896:86@stillfail").clips(.Is(true), loc="src/sfpages/model_triple.mbt:2896:17-2896:102@stillfail") |> ignore
+              sf::words_node(cr, how, fn() { triple_usual }, loc="src/sfpages/model_triple.mbt:2897:17-2897:63@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:2897:17-2897:78@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2897:17-2897:103@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:2897:17-2897:128@stillfail") |> ignore
+            }, along_row=true, loc="src/sfpages/model_triple.mbt:2894:15-2898:33@stillfail")
+          }, loc="src/sfpages/model_triple.mbt:2876:13-2899:15@stillfail")
           |> ignore
-        }, loc="src/sfpages/model_triple.mbt:2833:11-2868:13@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:2866:11-2901:13@stillfail")
         |> ignore
       }, keep_check=true, press=go, able=able)
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:2825:5-2876:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2858:5-2909:7@stillfail")
     |> ignore
     // (beside it, where a model's star is: taken out of those used most)
     triple_beside_slot(line, fn(slot) {
       sf::icon_button_node(slot, "close", fn() { sf::t("web-main.model.forgetCombo", args=[("name", label())]) }, fn() {
         let p = pick_params(station, of)
-        { let __mbt_mit_2536 = mbt_compat::ordered_map_iter_lazy(params()); while true { match (__mbt_mit_2536.next)() { Some((k, val_)) => {
+        { let __mbt_mit_2561 = mbt_compat::ordered_map_iter_lazy(params()); while true { match (__mbt_mit_2561.next)() { Some((k, val_)) => {
           p.set(k, val_)
         }, None => break } } }
         (src.call)("pick.forget", mbt_compat::MbtJson::object(p), fn(res) {
@@ -2556,10 +2581,10 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
             Err(e) => sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))]))
           }
         })
-      }, ink=fn() { sf::theme().p.muted }, disabled=fn() { !able() }, loc="src/sfpages/model_triple.mbt:2880:5-2898:6@stillfail")
+      }, ink=fn() { sf::theme().p.muted }, disabled=fn() { !able() }, loc="src/sfpages/model_triple.mbt:2913:5-2931:6@stillfail")
       |> ignore
     })
-  }, loc="src/sfpages/model_triple.mbt:2823:3-2901:5@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:2856:3-2934:5@stillfail")
   |> ignore
 }
 
@@ -2602,25 +2627,25 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
   // (@sf.radio_rows_node's: one radio group named by its column's head, one stop of Tab's, ↑ ↓ picking along it; its
   // rows the column's hair apart, triple_effort_column's)
   sf::radio_rows_node(parent, fn() { label }, choices, now, pick, gap=ui::Space::SPx.px(), fn(b, words, row) {
-    sf::style_node(b, fn() { triple_option_look(row.picked() || row.lit()) }, loc="src/sfpages/model_triple.mbt:2950:5-2950:78@stillfail")
-    b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2951:5-2951:31@stillfail") |> ignore
+    sf::style_node(b, fn() { triple_option_look(row.picked() || row.lit()) }, loc="src/sfpages/model_triple.mbt:2983:5-2983:78@stillfail")
+    b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2984:5-2984:31@stillfail") |> ignore
     let w0 = signals::untracked(words)
     let ic = icon_of(w0)
     if ic != "" {
-      sf::icon_node(b, ic, 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:2955:7-2955:67@stillfail") |> ignore
+      sf::icon_node(b, ic, 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.mbt:2988:7-2988:67@stillfail") |> ignore
     }
-    sf::words_node(b, words, fn() { if row.picked() { triple_picked } else { triple_words } }, loc="src/sfpages/model_triple.mbt:2957:5-2957:95@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:2957:5-2957:110@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2957:5-2957:135@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:2957:5-2957:160@stillfail") |> ignore
+    sf::words_node(b, words, fn() { if row.picked() { triple_picked } else { triple_words } }, loc="src/sfpages/model_triple.mbt:2990:5-2990:95@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:2990:5-2990:110@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2990:5-2990:135@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:2990:5-2990:160@stillfail") |> ignore
     b.box(fn(e) {
-      sf::style_node(e, fn() { triple_end }, in_row=true, loc="src/sfpages/model_triple.mbt:2959:7-2959:58@stillfail")
-      e.basis(.Is(Option::None), loc="src/sfpages/model_triple.mbt:2960:7-2960:24@stillfail").shrink(.Is(0.0), loc="src/sfpages/model_triple.mbt:2960:7-2960:40@stillfail") |> ignore
+      sf::style_node(e, fn() { triple_end }, in_row=true, loc="src/sfpages/model_triple.mbt:2992:7-2992:58@stillfail")
+      e.basis(.Is(Option::None), loc="src/sfpages/model_triple.mbt:2993:7-2993:24@stillfail").shrink(.Is(0.0), loc="src/sfpages/model_triple.mbt:2993:7-2993:40@stillfail") |> ignore
       e.pick(fn() { row.picked() }, fn(x, checked) {
         if checked {
-          sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:2963:11-2963:82@stillfail") |> ignore
+          sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:2996:11-2996:82@stillfail") |> ignore
         } else {
-          x.box(fn(k) { sf::style_node(k, fn() { triple_check_room }, in_row=true, loc="src/sfpages/model_triple.mbt:2965:25-2965:83@stillfail") }, loc="src/sfpages/model_triple.mbt:2965:11-2965:86@stillfail") |> ignore
+          x.box(fn(k) { sf::style_node(k, fn() { triple_check_room }, in_row=true, loc="src/sfpages/model_triple.mbt:2998:25-2998:83@stillfail") }, loc="src/sfpages/model_triple.mbt:2998:11-2998:86@stillfail") |> ignore
         }
-      }, loc="src/sfpages/model_triple.mbt:2961:7-2967:9@stillfail")
-    }, loc="src/sfpages/model_triple.mbt:2958:5-2968:7@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:2994:7-3000:9@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:2991:5-3001:7@stillfail")
     |> ignore
     let tip_text = tip_of(w0)
     if tip_text != "" {
@@ -2629,7 +2654,7 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
         Option::None => ()
       }
     }
-  }, loc="src/sfpages/model_triple.mbt:2949:3-2977:5@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:2982:3-3010:5@stillfail")
   |> ignore
 }
 
@@ -2637,9 +2662,9 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
 /// A column's head (runPicker h4) in node `parent`: 4 over it, 6 under, as far in as the rows' words.
 fn triple_column_head_node(parent : view::View, words : String) -> Unit {
   parent.box(fn(h) {
-    sf::style_node(h, fn() { triple_head_box }, loc="src/sfpages/model_triple.mbt:2985:5-2985:48@stillfail")
-    sf::words_node(h, fn() { words }, fn() { triple_head }, loc="src/sfpages/model_triple.mbt:2986:5-2986:60@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:2986:5-2986:75@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2986:5-2986:100@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:2986:5-2986:125@stillfail") |> ignore
-  }, loc="src/sfpages/model_triple.mbt:2984:3-2987:5@stillfail")
+    sf::style_node(h, fn() { triple_head_box }, loc="src/sfpages/model_triple.mbt:3018:5-3018:48@stillfail")
+    sf::words_node(h, fn() { words }, fn() { triple_head }, loc="src/sfpages/model_triple.mbt:3019:5-3019:60@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.mbt:3019:5-3019:75@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:3019:5-3019:100@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.mbt:3019:5-3019:125@stillfail") |> ignore
+  }, loc="src/sfpages/model_triple.mbt:3017:3-3020:5@stillfail")
   |> ignore
 }
 
@@ -2662,17 +2687,17 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
   }
   sf::action_box_node(parent, label, fn(_) { press() }, disabled=fn() { !able() }, fn(b) {
     // (across its column, as wide as its words need at least: what the column needs, the panel's columns laid out by it)
-    sf::style_node(b, fn() { triple_option_look(on() || active() || sf::lit_node(b)) }, loc="src/sfpages/model_triple.mbt:3019:5-3019:88@stillfail")
-    b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:3020:5-3020:31@stillfail") |> ignore
+    sf::style_node(b, fn() { triple_option_look(on() || active() || sf::lit_node(b)) }, loc="src/sfpages/model_triple.mbt:3052:5-3052:88@stillfail")
+    b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:3053:5-3053:31@stillfail") |> ignore
     body(b)
     // what is at its end, at the end: the room left, never less than it needs
     b.box(fn(e) {
-      sf::style_node(e, fn() { triple_end }, in_row=true, loc="src/sfpages/model_triple.mbt:3024:7-3024:58@stillfail")
+      sf::style_node(e, fn() { triple_end }, in_row=true, loc="src/sfpages/model_triple.mbt:3057:7-3057:58@stillfail")
       // (never less than what it holds: the words before it give way first)
       e
-      .basis(.Is(Option::None), loc="src/sfpages/model_triple.mbt:3026:7-3027:23@stillfail")
-      .shrink(.Is(0.0), loc="src/sfpages/model_triple.mbt:3026:7-3028:23@stillfail")
-      .laid_nowhere(.By(fn() { !(trail_shown() || (checks && (on() || keep_check))) }), loc="src/sfpages/model_triple.mbt:3026:7-3029:87@stillfail")
+      .basis(.Is(Option::None), loc="src/sfpages/model_triple.mbt:3059:7-3060:23@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/model_triple.mbt:3059:7-3061:23@stillfail")
+      .laid_nowhere(.By(fn() { !(trail_shown() || (checks && (on() || keep_check))) }), loc="src/sfpages/model_triple.mbt:3059:7-3062:87@stillfail")
       |> ignore
       match trail {
         Some(f) => f(e)
@@ -2681,19 +2706,19 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
       if checks {
         e.pick(on, fn(x, checked) {
           if checked {
-            sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:3038:13-3038:84@stillfail") |> ignore
+            sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:3071:13-3071:84@stillfail") |> ignore
           } else if keep_check {
-            x.box(fn(k) { sf::style_node(k, fn() { triple_check_room }, in_row=true, loc="src/sfpages/model_triple.mbt:3040:27-3040:85@stillfail") }, loc="src/sfpages/model_triple.mbt:3040:13-3040:88@stillfail") |> ignore
+            x.box(fn(k) { sf::style_node(k, fn() { triple_check_room }, in_row=true, loc="src/sfpages/model_triple.mbt:3073:27-3073:85@stillfail") }, loc="src/sfpages/model_triple.mbt:3073:13-3073:88@stillfail") |> ignore
           }
-        }, loc="src/sfpages/model_triple.mbt:3036:9-3042:11@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:3069:9-3075:11@stillfail")
       }
-    }, loc="src/sfpages/model_triple.mbt:3023:5-3044:7@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:3056:5-3077:7@stillfail")
     |> ignore
     match (tips, tip) {
       (Some(layer), Some(t)) => sf::tip_node(layer, b, t) |> ignore
       _ => ()
     }
-  }, loc="src/sfpages/model_triple.mbt:3017:3-3050:5@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:3050:3-3083:5@stillfail")
 }
 
 ///|
@@ -2735,19 +2760,19 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
   let accounts = fn() { settings::items(v(), "accounts") }
   let single_only = fn() { accounts().length() <= 1 }
   let all_on = fn() { triple_selected_accounts(draft()) is Option::None }
-  let none_on = fn() { (match triple_selected_accounts(draft()) { Some(__mbt_isa_5479) => (__mbt_isa_5479.length() == 0), _ => false }) }
+  let none_on = fn() { (match triple_selected_accounts(draft()) { Some(__mbt_isa_5711) => (__mbt_isa_5711.length() == 0), _ => false }) }
   let repicking = "pick.repick/" + station + "/" + of
   n.show(fn() { settings::text(v(), "dropped") != "" }, fn(w) {
-    sf::style_node(w, fn() { sf::panel_words_in_node(w).then(triple_dropped_box) }, loc="src/sfpages/model_triple.mbt:3095:5-3095:84@stillfail")
-    sf::words_node(w, fn() { settings::text(v(), "dropped") }, fn() { triple_amber_sm }, loc="src/sfpages/model_triple.mbt:3096:5-3096:79@stillfail") |> ignore
-  }, loc="src/sfpages/model_triple.mbt:3094:3-3097:5@stillfail")
+    sf::style_node(w, fn() { sf::panel_words_in_node(w).then(triple_dropped_box) }, loc="src/sfpages/model_triple.mbt:3128:5-3128:84@stillfail")
+    sf::words_node(w, fn() { settings::text(v(), "dropped") }, fn() { triple_amber_sm }, loc="src/sfpages/model_triple.mbt:3129:5-3129:79@stillfail") |> ignore
+  }, loc="src/sfpages/model_triple.mbt:3127:3-3130:5@stillfail")
   sf::choice_row_node(n, fn() { sf::t("web-main.model.selectAll") }, fn() { false }, compact=true, disabled=single_only, lead=fn(l) {
-    sf::check_mark_node(l, all_on, mixed=fn() { !all_on() && !none_on() }, dimmed=single_only, loc="src/sfpages/model_triple.mbt:3105:7-3105:97@stillfail")
+    sf::check_mark_node(l, all_on, mixed=fn() { !all_on() && !none_on() }, dimmed=single_only, loc="src/sfpages/model_triple.mbt:3138:7-3138:97@stillfail")
   }, note=fn() { settings::text(v(), "autoNote") }, note_ink=fn() { if none_on() { sf::theme().p.warn_ink } else { sf::theme().p.muted } }, trail?=if mbt_compat::str_has_prefix(of, "session:") {
     Some(fn(e) {
       e.show(fn() { settings::text(v(), "repick") != "" }, fn(r) {
-        r.row(.Is(true), loc="src/sfpages/model_triple.mbt:3112:11-3112:26@stillfail").gap(.Is(6.0), loc="src/sfpages/model_triple.mbt:3112:11-3112:39@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_triple.mbt:3112:11-3112:66@stillfail") |> ignore
-        r.show(fn() { sfbase::doing(repicking) }, fn(s) { sf::spinner_node(s, size=14.0, loc="src/sfpages/model_triple.mbt:3113:53-3113:83@stillfail") |> ignore }, loc="src/sfpages/model_triple.mbt:3113:11-3113:96@stillfail")
+        r.row(.Is(true), loc="src/sfpages/model_triple.mbt:3145:11-3145:26@stillfail").gap(.Is(6.0), loc="src/sfpages/model_triple.mbt:3145:11-3145:39@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_triple.mbt:3145:11-3145:66@stillfail") |> ignore
+        r.show(fn() { sfbase::doing(repicking) }, fn(s) { sf::spinner_node(s, size=14.0, loc="src/sfpages/model_triple.mbt:3146:53-3146:83@stillfail") |> ignore }, loc="src/sfpages/model_triple.mbt:3146:11-3146:96@stillfail")
         sf::panel_button_node(r, fn() { settings::text(v(), "repick") }, fn() {
           if !sfbase::doing(repicking) {
             let label = settings::text(signals::untracked(v), "repick")
@@ -2758,25 +2783,25 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
               }
             })
           }
-        }, loc="src/sfpages/model_triple.mbt:3114:11-3124:13@stillfail")
+        }, loc="src/sfpages/model_triple.mbt:3147:11-3157:13@stillfail")
         |> ignore
-      }, loc="src/sfpages/model_triple.mbt:3111:9-3126:11@stillfail")
+      }, loc="src/sfpages/model_triple.mbt:3144:9-3159:11@stillfail")
     })
   } else {
     Option::None
   }, press=fn() {
     if !signals::untracked(single_only) {
       if signals::untracked(all_on) {
-        pick_draft(src, station, of, ({ let __mbt_pairs_3134_40 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::array([]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3134_40) }))
+        pick_draft(src, station, of, ({ let __mbt_pairs_3167_40 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::array([]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3167_40) }))
       } else {
-        pick_save(src, station, of, ({ let __mbt_pairs_3136_39 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::null()), ("profile", mbt_compat::MbtJson::null())]; mbt_compat::ordered_map_from_array(__mbt_pairs_3136_39) }))
+        pick_save(src, station, of, ({ let __mbt_pairs_3169_39 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::null()), ("profile", mbt_compat::MbtJson::null())]; mbt_compat::ordered_map_from_array(__mbt_pairs_3169_39) }))
       }
     }
-  }, loc="src/sfpages/model_triple.mbt:3098:3-3140:4@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:3131:3-3173:4@stillfail")
   n.show(fn() { !accounts().is_empty() }, fn(d) {
-    sf::style_node(d, fn() { triple_accounts_rule }, loc="src/sfpages/model_triple.mbt:3142:5-3142:53@stillfail")
-    d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h }, loc="src/sfpages/model_triple.mbt:3143:19-3143:66@stillfail") }, loc="src/sfpages/model_triple.mbt:3143:5-3143:69@stillfail") |> ignore
-  }, loc="src/sfpages/model_triple.mbt:3141:3-3144:5@stillfail")
+    sf::style_node(d, fn() { triple_accounts_rule }, loc="src/sfpages/model_triple.mbt:3175:5-3175:53@stillfail")
+    d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h }, loc="src/sfpages/model_triple.mbt:3176:19-3176:66@stillfail") }, loc="src/sfpages/model_triple.mbt:3176:5-3176:69@stillfail") |> ignore
+  }, loc="src/sfpages/model_triple.mbt:3174:3-3177:5@stillfail")
   n.each(accounts, fn(a) { settings::text(Some(a), "id") }, fn(row, a) {
     let id = settings::text(Some(a.untracked()), "id")
     let av = fn() { Some(a.get()) }
@@ -2786,8 +2811,8 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
         Some(sel) => sel.contains(id)
       }
     }
-    sf::choice_row_node(row, fn() { settings::text(av(), "name") }, fn() { false }, compact=true, disabled=single_only, lead=fn(l) { sf::check_mark_node(l, checked, dimmed=single_only, loc="src/sfpages/model_triple.mbt:3160:20-3160:71@stillfail") }, tag=fn(t) {
-      t.show(fn() { settings::text(av(), "planText") != "" }, fn(a) { sf::row_tag_node(a, fn() { settings::text(av(), "planText") }, loc="src/sfpages/model_triple.mbt:3162:63-3162:115@stillfail") }, loc="src/sfpages/model_triple.mbt:3162:9-3162:118@stillfail")
+    sf::choice_row_node(row, fn() { settings::text(av(), "name") }, fn() { false }, compact=true, disabled=single_only, lead=fn(l) { sf::check_mark_node(l, checked, dimmed=single_only, loc="src/sfpages/model_triple.mbt:3193:20-3193:71@stillfail") }, tag=fn(t) {
+      t.show(fn() { settings::text(av(), "planText") != "" }, fn(a) { sf::row_tag_node(a, fn() { settings::text(av(), "planText") }, loc="src/sfpages/model_triple.mbt:3195:63-3195:115@stillfail") }, loc="src/sfpages/model_triple.mbt:3195:9-3195:118@stillfail")
     }, note=fn() { settings::text(settings::field(av(), "quotaLine"), "text") }, note_ink=fn() {
       match settings::text(settings::field(av(), "quotaLine"), "level") {
         "amber" => sf::theme().p.warn_ink
@@ -2796,8 +2821,8 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
       }
     }, trail=fn(e) {
       e.show(fn() { settings::flag(av(), "current") && accounts().length() > 1 }, fn(t) {
-        sf::words_node(t, fn() { sf::t("web-main.model.current") }, fn() { triple_muted }, loc="src/sfpages/model_triple.mbt:3174:11-3174:93@stillfail") |> ignore
-      }, loc="src/sfpages/model_triple.mbt:3173:9-3175:11@stillfail")
+        sf::words_node(t, fn() { sf::t("web-main.model.current") }, fn() { triple_muted }, loc="src/sfpages/model_triple.mbt:3207:11-3207:93@stillfail") |> ignore
+      }, loc="src/sfpages/model_triple.mbt:3206:9-3208:11@stillfail")
     }, press=fn() {
       if signals::untracked(single_only) {
         return
@@ -2810,20 +2835,20 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
       if cur_ids.contains(id) {
         let next = mbt_compat::arr_filter(cur_ids, fn(x) { x != id })
         if next.is_empty() {
-          pick_draft(src, station, of, ({ let __mbt_pairs_3189_42 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::array([]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3189_42) }))
+          pick_draft(src, station, of, ({ let __mbt_pairs_3222_42 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::array([]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3222_42) }))
         } else {
-          pick_save(src, station, of, ({ let __mbt_pairs_3191_41 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::array(mbt_compat::arr_map(next, fn(s) { mbt_compat::MbtJson::string(s) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3191_41) }))
+          pick_save(src, station, of, ({ let __mbt_pairs_3224_41 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::array(mbt_compat::arr_map(next, fn(s) { mbt_compat::MbtJson::string(s) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3224_41) }))
         }
       } else {
         let next = mbt_compat::arr_filter(all_ids, fn(x) { x == id || cur_ids.contains(x) })
         if next.length() >= all_ids.length() {
-          pick_save(src, station, of, ({ let __mbt_pairs_3196_41 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::null()), ("profile", mbt_compat::MbtJson::null())]; mbt_compat::ordered_map_from_array(__mbt_pairs_3196_41) }))
+          pick_save(src, station, of, ({ let __mbt_pairs_3229_41 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::null()), ("profile", mbt_compat::MbtJson::null())]; mbt_compat::ordered_map_from_array(__mbt_pairs_3229_41) }))
         } else {
-          pick_save(src, station, of, ({ let __mbt_pairs_3198_41 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::array(mbt_compat::arr_map(next, fn(s) { mbt_compat::MbtJson::string(s) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3198_41) }))
+          pick_save(src, station, of, ({ let __mbt_pairs_3231_41 : Array[(String, mbt_compat::MbtJson)] = [("profiles", mbt_compat::MbtJson::array(mbt_compat::arr_map(next, fn(s) { mbt_compat::MbtJson::string(s) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3231_41) }))
         }
       }
-    }, loc="src/sfpages/model_triple.mbt:3154:5-3202:6@stillfail")
-  }, loc="src/sfpages/model_triple.mbt:3145:3-3203:5@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:3187:5-3235:6@stillfail")
+  }, loc="src/sfpages/model_triple.mbt:3178:3-3236:5@stillfail")
 }
 
 ///|
@@ -2852,21 +2877,21 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
   }
   sf::panel_nodes(settings::text(borrow, "title"), from=.Unanchored, w=confirm_w, gone=finish, fn(b, _) {
     for l in lines {
-      sf::words_node(b, fn() { l }, fn() { confirm_line }, loc="src/sfpages/model_triple.mbt:3235:9-3235:61@stillfail") |> ignore
+      sf::words_node(b, fn() { l }, fn() { confirm_line }, loc="src/sfpages/model_triple.mbt:3268:9-3268:61@stillfail") |> ignore
     }
   }, foot=fn(f, shut) {
     f.box(fn(r) {
-      sf::style_node(r, fn() { confirm_foot }, loc="src/sfpages/model_triple.mbt:3240:9-3240:49@stillfail")
-      sf::button_node(r, fn() { sf::t("common.cancel") }, fn() { shut(); finish() }, tone=.Ghost, loc="src/sfpages/model_triple.mbt:3241:9-3241:99@stillfail") |> ignore
-      r.show(fn() { sfbase::doing(dkey) }, fn(s) { sf::spinner_node(s, size=14.0, loc="src/sfpages/model_triple.mbt:3242:46-3242:76@stillfail") |> ignore }, loc="src/sfpages/model_triple.mbt:3242:9-3242:89@stillfail")
+      sf::style_node(r, fn() { confirm_foot }, loc="src/sfpages/model_triple.mbt:3273:9-3273:49@stillfail")
+      sf::button_node(r, fn() { sf::t("common.cancel") }, fn() { shut(); finish() }, tone=.Ghost, loc="src/sfpages/model_triple.mbt:3274:9-3274:99@stillfail") |> ignore
+      r.show(fn() { sfbase::doing(dkey) }, fn(s) { sf::spinner_node(s, size=14.0, loc="src/sfpages/model_triple.mbt:3275:46-3275:76@stillfail") |> ignore }, loc="src/sfpages/model_triple.mbt:3275:9-3275:89@stillfail")
       sf::button_node(r, fn() { action }, fn() {
         sfbase::act(src, action, dkey, "pick.borrow", mbt_compat::MbtJson::object(pick_params(station, of)), done=sf::t("web-main.model.borrowed"), ok=fn(_) {
           shut()
           finish()
         })
-      }, tone=.Primary, busy=fn() { sfbase::doing(dkey) }, disabled=fn() { !allowed }, loc="src/sfpages/model_triple.mbt:3243:9-3255:10@stillfail")
+      }, tone=.Primary, busy=fn() { sfbase::doing(dkey) }, disabled=fn() { !allowed }, loc="src/sfpages/model_triple.mbt:3276:9-3288:10@stillfail")
       |> ignore
-    }, loc="src/sfpages/model_triple.mbt:3239:7-3257:9@stillfail")
+    }, loc="src/sfpages/model_triple.mbt:3272:7-3290:9@stillfail")
     |> ignore
   })
 }
@@ -3117,6 +3142,10 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
 
 ///|
 // kept across runs: a value (no field of it changes)
+// moved to 00_init_order.pion: triple_safe_mode_wrap
+
+///|
+// kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: triple_who_room
 
 ///|
@@ -3148,9 +3177,9 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
 fn triple_across(d : view::View, sheet : Bool, has_params : () -> Bool) -> Unit {
   if sheet {
     // (a sheet opened by a press holds its rows this far in from its sides: sf's sheet_row_sides)
-    d.margin(.Is((-sf::panel_card_in, 0.0, -sf::panel_card_in, 0.0)), loc="src/sfpages/model_triple.mbt:3546:5-3546:69@stillfail") |> ignore
+    d.margin(.Is((-sf::panel_card_in, 0.0, -sf::panel_card_in, 0.0)), loc="src/sfpages/model_triple.mbt:3583:5-3583:69@stillfail") |> ignore
   } else {
-    d.margin(.By(fn() { (-sf::panel_pad, 0.0, if has_params() { -triple_rule_side } else { -sf::panel_pad }, 0.0) }), loc="src/sfpages/model_triple.mbt:3548:5-3548:117@stillfail")
+    d.margin(.By(fn() { (-sf::panel_pad, 0.0, if has_params() { -triple_rule_side } else { -sf::panel_pad }, 0.0) }), loc="src/sfpages/model_triple.mbt:3585:5-3585:117@stillfail")
     |> ignore
   }
 }

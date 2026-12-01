@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "paint"
@@ -1141,8 +1141,8 @@ fn parfait_short(name : String) -> String {
 fn parfait_glass(bands : Array[(Double, Double)]) -> Array[paint::Shape] {
   let k = parfait_k
   let inner = match sb_path(parfait_inner, 1.0, 0.0, 0.0) {
-    __mbt_ap_10936 if __mbt_ap_10936.length() >= 1 && (match __mbt_ap_10936[0] { o => true, _ => false }) => match __mbt_ap_10936[0] { o => o.0, _ => panic("unreachable") }
-    __mbt_ap_10937 if __mbt_ap_10937.length() == 0 => []
+    __mbt_ap_11276 if __mbt_ap_11276.length() >= 1 && (match __mbt_ap_11276[0] { o => true, _ => false }) => match __mbt_ap_11276[0] { o => o.0, _ => panic("unreachable") }
+    __mbt_ap_11277 if __mbt_ap_11277.length() == 0 => []
     _ => panic("unreachable")
   }
   let out : Array[paint::Shape] = []
@@ -1228,8 +1228,8 @@ fn parfait_wave(pts : Array[Double], y : Double) -> Unit {
 /// The dotted leads from the glass's edge (by its rim) to each kind's label: across a little, then to the label's middle.
 fn parfait_leads(spots : Array[(Double, Double, Double)]) -> Array[paint::Shape] {
   let rim = match sb_path(parfait_rim, 1.0, 0.0, 0.0) {
-    __mbt_ap_10938 if __mbt_ap_10938.length() >= 1 && (match __mbt_ap_10938[0] { o => true, _ => false }) => match __mbt_ap_10938[0] { o => o.0, _ => panic("unreachable") }
-    __mbt_ap_10939 if __mbt_ap_10939.length() == 0 => []
+    __mbt_ap_11278 if __mbt_ap_11278.length() >= 1 && (match __mbt_ap_11278[0] { o => true, _ => false }) => match __mbt_ap_11278[0] { o => o.0, _ => panic("unreachable") }
+    __mbt_ap_11279 if __mbt_ap_11279.length() == 0 => []
     _ => panic("unreachable")
   }
   let out : Array[paint::Shape] = []

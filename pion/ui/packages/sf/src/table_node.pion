@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "headless"
 import "mbt_compat"
@@ -443,9 +443,9 @@ fn table_words_look_line(head : Bool, scale : Double, line_share : Double, line_
 
   let look = table_words_look(head, scale)
   if line_share > 0.0 {
-    { let __mbt_su_b_8768 : view::WordsLook = look; view::WordsLook::{ size: __mbt_su_b_8768.size, weight: __mbt_su_b_8768.weight, line: -(line_share * line_scale), wrap: __mbt_su_b_8768.wrap, tracking: __mbt_su_b_8768.tracking, balance: __mbt_su_b_8768.balance, max_lines: __mbt_su_b_8768.max_lines, tabular: __mbt_su_b_8768.tabular, diagonal_fractions: __mbt_su_b_8768.diagonal_fractions } }
+    { let __mbt_su_b_8789 : view::WordsLook = look; view::WordsLook::{ size: __mbt_su_b_8789.size, weight: __mbt_su_b_8789.weight, line: -(line_share * line_scale), wrap: __mbt_su_b_8789.wrap, tracking: __mbt_su_b_8789.tracking, balance: __mbt_su_b_8789.balance, max_lines: __mbt_su_b_8789.max_lines, tabular: __mbt_su_b_8789.tabular, diagonal_fractions: __mbt_su_b_8789.diagonal_fractions } }
   } else if line_scale != 1.0 {
-    { let __mbt_su_b_8769 : view::WordsLook = look; view::WordsLook::{ size: __mbt_su_b_8769.size, weight: __mbt_su_b_8769.weight, line: look.line * line_scale, wrap: __mbt_su_b_8769.wrap, tracking: __mbt_su_b_8769.tracking, balance: __mbt_su_b_8769.balance, max_lines: __mbt_su_b_8769.max_lines, tabular: __mbt_su_b_8769.tabular, diagonal_fractions: __mbt_su_b_8769.diagonal_fractions } }
+    { let __mbt_su_b_8790 : view::WordsLook = look; view::WordsLook::{ size: __mbt_su_b_8790.size, weight: __mbt_su_b_8790.weight, line: look.line * line_scale, wrap: __mbt_su_b_8790.wrap, tracking: __mbt_su_b_8790.tracking, balance: __mbt_su_b_8790.balance, max_lines: __mbt_su_b_8790.max_lines, tabular: __mbt_su_b_8790.tabular, diagonal_fractions: __mbt_su_b_8790.diagonal_fractions } }
   } else {
     look
   }
@@ -541,7 +541,7 @@ fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths :
               let ws = widths().0
               (mbt_compat::arr_get(ws, k), table_cell_pad(k, ws.length()), scale())
             }, fn(s) {
-              let (w, __mbt_tup_8770, k) = s; let (pl, pr) = __mbt_tup_8770
+              let (w, __mbt_tup_8791, k) = s; let (pl, pr) = __mbt_tup_8791
               cell.width(.Is(w), loc="src/controls/table_node.mbt:612:15-612:32@ui").padding(.Is((pl * k, table_cell_y * k, pr * k, table_cell_y * k)), loc="src/controls/table_node.mbt:612:15-612:98@ui") |> ignore
             })
             .lies_along(.Is(.Middle), loc="src/controls/table_node.mbt:606:13-614:36@ui")
@@ -761,10 +761,10 @@ fn table_copy_button_node(slot : view::View, keeps : view::View, key : String, t
           // past what scrolls)
           // (the table now, or as the menu opened on it where it is not read now: its widths worked out for
           // that one, never another's)
-          let (now, __mbt_tup_8771) = signals::untracked(fn() {
+          let (now, __mbt_tup_8792) = signals::untracked(fn() {
             let now = table().unwrap_or(tb)
             (now, widths_for(now))
-          }); let (ws, total) = __mbt_tup_8771
+          }); let (ws, total) = __mbt_tup_8792
           ui::take_picture(key + "/picture", total + 2.0 * table_shot_in, fn(paper) {
             paper
             .padding(view::Live::Is((table_shot_in, table_shot_in, table_shot_in, table_shot_in)), loc="src/controls/table_node.mbt:867:19-868:93@ui")

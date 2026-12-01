@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 59123f7281fbe01430bbdac630f3c8170fc4970ae4fb129753988492f6f4d11e
+// abi-sha256: 0a0d6776a3eeac2f07454c5da436a2fd80ac741d51cded5e1340d1f6d95d3bb8
 
 import "mbt_compat"
 import "sf"
@@ -42,6 +42,7 @@ struct SettingsFixture {
   mut login_station : Bool
   mut new_login : Bool
   mut claude_token : Bool
+  mut profile_disabled_models : Bool
   mut claude_token_seen : Bool
   mut claude_token_unread : Bool
   mut new_key : Bool
@@ -51,6 +52,10 @@ struct SettingsFixture {
   mut plain_left : Int
   mut vault_waits : Bool
   mut vault_own : String
+  mut vault_told : Bool
+  mut vault_told_again : Bool
+  mut vault_told_setup : Bool
+  mut vault_undo : Bool
   mut vault_tofu : String
   mut vault_workspace : String
   vault_workspace_members : Array[String]
@@ -63,6 +68,7 @@ struct SettingsFixture {
   mut reset_kinds : Bool
   mut fable_used : Bool
   models_added : Array[String]
+  models_disabled : mbt_compat::OrderedMap[String, Array[String]]
   mut key_enabled : Bool
   mut cc_enabled : Bool
   mut cc_max_sessions : mbt_compat::MbtJson
@@ -347,6 +353,7 @@ fn fixture_reset() -> Unit {
   fx.reset_kinds = false
   fx.fable_used = false
   fx.models_added.clear()
+  fx.models_disabled.clear()
   fx.key_enabled = true
   fx.cc_enabled = true
   fx.cc_max_sessions = mbt_compat::MbtJson::number(8.0)
@@ -377,6 +384,7 @@ fn fixture_reset() -> Unit {
   fx.login_station = false
   fx.new_login = false
   fx.claude_token = false
+  fx.profile_disabled_models = true
   fx.claude_token_seen = false
   fx.claude_token_unread = false
   fx.new_key = false
@@ -386,6 +394,10 @@ fn fixture_reset() -> Unit {
   fx.plain_left = 0
   fx.vault_waits = false
   fx.vault_own = ""
+  fx.vault_told = false
+  fx.vault_told_again = false
+  fx.vault_told_setup = false
+  fx.vault_undo = false
   fx.vault_tofu = ""
   fx.vault_workspace = ""
   fx.vault_workspace_members.clear()
@@ -994,6 +1006,10 @@ pub fn fixture_page(mode : String) -> String {
       fx.copy_shown = true
       up("", "settings/profile/ws1/st1/bx", 0)
     }
+    "settings-profile-old-models" => {
+      fx.profile_disabled_models = false
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
     "settings-profile-login-station" => {
       fx.login = "needs_code"
       fx.login_station = true
@@ -1147,6 +1163,38 @@ pub fn fixture_page(mode : String) -> String {
     "settings-vault-own-replaced" => {
       fx.vault_own = "outside"
       fx_adb.v = "lock-replaced"
+    }
+    // this device on lin's own lock and its vault not turned on, their stations keeping another set of trusted devices
+    // of theirs (the one their vault goes by): told so, 发送批准请求 asking those; then the code one of them shows typed
+    // this device on lin's own lock and its vault not turned on, their stations keeping another set of trusted devices
+    // of theirs (the one their vault goes by): told so, 发送批准请求 asking those; then the code one of them shows typed
+    "settings-vault-own-told" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_told = true
+      fx_adb.v = "lock-member"
+    }
+    "settings-vault-own-told-code" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_told = true
+      fx_adb.v = "lock-member-code"
+    }
+    // (this device dismissed the devices its stations keep by mistake, and the stations went by those: `replaced`, 撤销
+    // offered there too)
+    // (this device dismissed the devices its stations keep by mistake, and the stations went by those: `replaced`, 撤销
+    // offered there too)
+    "settings-vault-own-replaced-undo" => {
+      fx.vault_own = "outside"
+      fx.vault_undo = true
+      fx_adb.v = "lock-replaced"
+    }
+    "settings-vault-own-told-again" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_told = true
+      fx.vault_told_again = true
+      fx_adb.v = "lock-member"
     }
     "settings-lock-prompt" => fx.pairing = true
     "settings-pair-prompt" => {
@@ -1323,7 +1371,7 @@ pub fn fixture_page(mode : String) -> String {
     // the page of a connect of another kind, none of its sessions yet
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
-    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
+    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-item" | "settings-vault-item-cross" => "vault-item:v1#it1"
     "settings-decisions" => "decisions-settings"
@@ -1357,7 +1405,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
-    "settings-profile" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-old-models" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-colab" => "profile:ws1/st1#colab"
@@ -1431,7 +1479,12 @@ fn fx_quota_windows() -> Array[mbt_compat::MbtJson] {
 fn fx_profile(id : String, name : String, kind : String, tone : String, check : String, group : String, title : String, more : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
   let rt = if group == "chatgpt" { "codex" } else if group == "agy" { "agy" } else { "claude" }
   let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", str(id)), ("name", str(name)), ("runtime", str(rt)), ("runtimes", mbt_compat::MbtJson::Array([str(rt)])), ("access", obj([("kind", str(kind)), ("key", str(if kind == "subscription" { "" } else { "sk-…a41f" }))])), ("home", mbt_compat::MbtJson::String("")), ("homeExists", mbt_compat::MbtJson::True), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5"), mbt_compat::MbtJson::String("claude-sonnet-5"), mbt_compat::MbtJson::String("claude-haiku-5")])), ("named", mbt_compat::MbtJson::Array([])), ("env", mbt_compat::MbtJson::Array([])), ("usedBy", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("k1")])), ("loginCommand", mbt_compat::MbtJson::String("")), ("checkText", str(check)), ("checkTone", str(tone)), ("planText", str(if id == "cc" { "Ultra" } else if id == "cx" { "Pro 200" } else { "" })), (// (the core's words of it: present.ts profile)
-    "signInProvider", str(if group == "chatgpt" { "ChatGPT" } else { "Claude" })), ("group", str(group)), ("groupTitle", str(title)), ("makers", obj([])), ("names", obj([("claude-opus-5-5", str("Opus 5.5")), ("claude-sonnet-5", str("Sonnet 5")), ("claude-haiku-5", str("Haiku 5"))])), ("series", mbt_compat::MbtJson::Array([obj([("name", str("Opus")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5")]))]), obj([("name", str("Sonnet")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-sonnet-5")]))]), obj([("name", str("Haiku")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-haiku-5")]))])])), ("modelsText", mbt_compat::MbtJson::String("3 个模型")), ("available", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5"), mbt_compat::MbtJson::String("claude-sonnet-5"), mbt_compat::MbtJson::String("claude-haiku-5")])), ("usesText", mbt_compat::MbtJson::String("Claude Code")), ("check", obj([("state", str("ok")), ("detail", str("可用，订阅有效")), ("checkedAt", mbt_compat::MbtJson::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])), (// (as the station says it: station.quota.claudeTokenUnsupported)
+    "signInProvider", str(if group == "chatgpt" { "ChatGPT" } else { "Claude" })), ("group", str(group)), ("groupTitle", str(title)), ("makers", obj([])), ("names", obj([("claude-opus-5-5", str("Opus 5.5")), ("claude-sonnet-5", str("Sonnet 5")), ("claude-haiku-5", str("Haiku 5"))])), ("series", mbt_compat::MbtJson::Array([obj([("name", str("Opus")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5")]))]), obj([("name", str("Sonnet")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-sonnet-5")]))]), obj([("name", str("Haiku")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-haiku-5")]))])])), ("modelsText", str({
+    let dis = fx.models_disabled.get(id).unwrap_or([])
+    let all = ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"]
+    let en = mbt_compat::arr_filter(all, fn(m) { !dis.contains(m) }).length()
+    if en == all.length() { "\{all.length()} 个模型" } else { "\{en} / \{all.length()} 个模型" }
+  })), ("disabledModels", mbt_compat::MbtJson::array(mbt_compat::arr_map(fx.models_disabled.get(id).unwrap_or([]), str))), ("available", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5"), mbt_compat::MbtJson::String("claude-sonnet-5"), mbt_compat::MbtJson::String("claude-haiku-5")])), ("usesText", mbt_compat::MbtJson::String("Claude Code")), ("check", obj([("state", str("ok")), ("detail", str("可用，订阅有效")), ("checkedAt", mbt_compat::MbtJson::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])), (// (as the station says it: station.quota.claudeTokenUnsupported)
     "quota", if id == "cc" && fx.claude_token_unread {
       obj([("state", str("unsupported")), ("windows", mbt_compat::MbtJson::Array([])), ("detail", str("还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录")), ("checkedAt", mbt_compat::MbtJson::number(0.0))])
     } else {
@@ -1859,7 +1912,10 @@ fn fx_cx_more() -> Array[(String, mbt_compat::MbtJson)] {
     names.set(m, str(mbt_compat::str_to_upper(m)))
   }
   let left = 2 - fx.resets_used
-  { let __mbt_cas_21 = [("shareable", mbt_compat::MbtJson::boolean(!fx.profile_unshareable)), ("maxConcurrentSessions", mbt_compat::MbtJson::null()), ("modelsText", str("\{ids.length()} 个模型")), ("models", mbt_compat::MbtJson::array(mbt_compat::arr_map(ids, str))), ("named", mbt_compat::MbtJson::array(mbt_compat::arr_map(fx.models_added, str))), ("added", mbt_compat::MbtJson::array(mbt_compat::arr_map(fx.models_added, str))), ("available", mbt_compat::MbtJson::array(mbt_compat::arr_map(ids, str))), ("names", mbt_compat::MbtJson::object(names)), ("series", fx_cx_series(ids)), ("canAddModel", mbt_compat::MbtJson::boolean(true)), ("quota", obj([("state", str("ok")), ("windows", mbt_compat::MbtJson::Array([obj([("label", str("5 小时")), ("usedPercent", mbt_compat::MbtJson::number(38.0)), ("mark", str("5H")), ("left", mbt_compat::MbtJson::number(62.0)), ("level", str("ok")), ("refills", str("2 小时后恢复"))]), obj([("label", str("本周")), ("usedPercent", mbt_compat::MbtJson::number(81.0)), ("mark", str("W")), ("left", mbt_compat::MbtJson::number(19.0)), ("level", str("amber")), ("refills", str("星期一恢复"))])])), ("resetCount", mbt_compat::MbtJson::number(left.to_double())), ("resetText", str(fx_cx_reset_text(left))), // (one kind, which says nothing of what it gives back: as the core offers it, with no kind to ask for)
+  let dis = fx.models_disabled.get("cx").unwrap_or([])
+  let en = mbt_compat::arr_filter(ids, fn(m) { !dis.contains(m) })
+  let models_text = if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" }
+  { let __mbt_cas_21 = [("shareable", mbt_compat::MbtJson::boolean(!fx.profile_unshareable)), ("maxConcurrentSessions", mbt_compat::MbtJson::null()), ("modelsText", str(models_text)), ("models", mbt_compat::MbtJson::array(mbt_compat::arr_map(en, str))), ("disabledModels", mbt_compat::MbtJson::array(mbt_compat::arr_map(dis, str))), ("named", mbt_compat::MbtJson::array(mbt_compat::arr_map(fx.models_added, str))), ("added", mbt_compat::MbtJson::array(mbt_compat::arr_map(fx.models_added, str))), ("available", mbt_compat::MbtJson::array(mbt_compat::arr_map(ids, str))), ("names", mbt_compat::MbtJson::object(names)), ("series", fx_cx_series(ids)), ("canAddModel", mbt_compat::MbtJson::boolean(true)), ("quota", obj([("state", str("ok")), ("windows", mbt_compat::MbtJson::Array([obj([("label", str("5 小时")), ("usedPercent", mbt_compat::MbtJson::number(38.0)), ("mark", str("5H")), ("left", mbt_compat::MbtJson::number(62.0)), ("level", str("ok")), ("refills", str("2 小时后恢复"))]), obj([("label", str("本周")), ("usedPercent", mbt_compat::MbtJson::number(81.0)), ("mark", str("W")), ("left", mbt_compat::MbtJson::number(19.0)), ("level", str("amber")), ("refills", str("星期一恢复"))])])), ("resetCount", mbt_compat::MbtJson::number(left.to_double())), ("resetText", str(fx_cx_reset_text(left))), // (one kind, which says nothing of what it gives back: as the core offers it, with no kind to ask for)
     ("resets", if left > 0 {
       mbt_compat::MbtJson::Array([obj([("kind", str("credit")), ("left", mbt_compat::MbtJson::number(left.to_double())), ("usable", mbt_compat::MbtJson::boolean(true)), ("title", str("额度重置")), ("leftText", str("剩 \{left} 次")), ("text", str(if fx.reset_expiry { if left == 2 { "6 小时 35 分钟后、3 天 19 小时后到期" } else { "3 天 19 小时后到期" } } else { "" }))])])
     } else {
@@ -2140,23 +2196,23 @@ fn fx_station(address : String) -> mbt_compat::MbtJson {
     } else {
       mbt_compat::arr_concat([("earlier", mbt_compat::MbtJson::array([str("0.1.1280"), str("0.1.1276"), str("0.1.1262")]))], (if fx_station_back.v == "settings-station-back-held" { [("autoAfter", str("0.1.1300"))] } else { [] }))
 
-    }))), obj([("id", str("claude")), ("name", str("Claude Code")), ("installed", mbt_compat::MbtJson::boolean(true)), ("version", str("2.1.4")), ("latest", str("2.1.4")), ("newer", mbt_compat::MbtJson::boolean(false)), ("updatable", mbt_compat::MbtJson::boolean(true)), ("uninstallable", mbt_compat::MbtJson::boolean(true)), ("state", str("idle")), ("checkedAt", mbt_compat::MbtJson::number(if fx.willow_away { 1795189320000.0 } else { 1.0 })), ("shownText", str("2.1.4")), ("tipText", str("已是最新"))]), obj([("id", str("codex")), ("name", str("Codex")), ("installed", mbt_compat::MbtJson::boolean(false)), ("newer", mbt_compat::MbtJson::boolean(false)), ("updatable", mbt_compat::MbtJson::boolean(true)), ("state", str("idle")), ("checkedAt", mbt_compat::MbtJson::number(if fx.willow_away { 1795189320000.0 } else { 1.0 })), ("shownText", str("未安装")), ("tipText", str(""))])]))); __mbt_sp_35.push(("permissions", obj([("grants", mbt_compat::MbtJson::Array([obj([("id", str("capture")), ("name", str("屏幕录制")), ("line", str("查看这台 Mac 的屏幕")), ("granted", mbt_compat::MbtJson::boolean(true)), ("asking", mbt_compat::MbtJson::boolean(false))]), obj([("id", str("control")), ("name", str("辅助功能")), ("line", str("操作这台 Mac 的鼠标和键盘")), ("granted", mbt_compat::MbtJson::boolean(false)), ("asking", mbt_compat::MbtJson::boolean(false))]), obj([("id", str("documents")), ("name", str("文稿")), ("line", str("读写「文稿」中的文件")), ("granted", mbt_compat::MbtJson::boolean(false)), ("asking", mbt_compat::MbtJson::boolean(true))])])), ("note", str("未允许辅助功能：agent 只能查看屏幕，不能操作")), ("canRequest", mbt_compat::MbtJson::boolean(true))]))); __mbt_sp_35.push(("agentEnv", mbt_compat::MbtJson::Array([obj([("key", str("HTTPS_PROXY")), ("secret", mbt_compat::MbtJson::boolean(false)), ("value", str("http://127.0.0.1:7890"))]), obj([("key", str("NO_PROXY")), ("secret", mbt_compat::MbtJson::boolean(false)), ("value", str("localhost,.internal"))])]))); __mbt_sp_35.push(("mcpServers", mbt_compat::MbtJson::Array([obj([("name", str("github")), ("transport", str("stdio")), ("enabled", mbt_compat::MbtJson::boolean(true)), ("shared", mbt_compat::MbtJson::boolean(true)), ("command", str("npx")), ("args", mbt_compat::MbtJson::array([str("-y"), str("@modelcontextprotocol/server-github")])), ("env", obj([("GITHUB_TOKEN", str("ghp_1…9xyz"))])), ("status", str("ready")), ("toolCount", mbt_compat::MbtJson::number(12.0)), ("tools", mbt_compat::MbtJson::array([str("create_issue"), str("search_code")])), ("error", mbt_compat::MbtJson::null())]), obj([("name", str("docs")), ("transport", str("http")), ("enabled", mbt_compat::MbtJson::boolean(true)), ("shared", mbt_compat::MbtJson::boolean(false)), ("url", str("https://docs.example.com/mcp")), ("headers", obj([("Authorization", str("Beare…9xyz"))])), ("status", str("failed")), ("toolCount", mbt_compat::MbtJson::number(0.0)), ("tools", mbt_compat::MbtJson::array([])), ("error", str("HTTP 502"))]), obj([("name", str("legacy")), ("transport", str("sse")), ("enabled", mbt_compat::MbtJson::boolean(false)), ("shared", mbt_compat::MbtJson::boolean(false)), ("url", str("https://legacy.example.com/sse")), ("status", str("disabled")), ("toolCount", mbt_compat::MbtJson::number(0.0)), ("tools", mbt_compat::MbtJson::array([])), ("error", mbt_compat::MbtJson::null())])]))); __mbt_sp_35.push(("search", obj([("files", str("spotlight")), ("personal", mbt_compat::MbtJson::boolean(false))]))); __mbt_sp_35.push(("context", obj([("afreshWhenCold", mbt_compat::MbtJson::boolean(fx.afresh)), ("afreshAbove", mbt_compat::MbtJson::number(fx.afresh_above))]))); __mbt_sp_35.push(("diagnostics", obj([("logs", mbt_compat::MbtJson::boolean(fx.logs))]))); __mbt_sp_35.push(("autoChats", obj([("enabled", mbt_compat::MbtJson::boolean(fx.accept_auto_chats)), ("canEdit", mbt_compat::MbtJson::boolean(true))]))); __mbt_sp_35.push(("network", obj([("congestion", str(fx.congestion))]))); __mbt_sp_35.push(("elevation", fx.elevation.unwrap_or(mbt_compat::MbtJson::null()))); __mbt_sp_35.push(("screenService", fx.screen_service.unwrap_or(mbt_compat::MbtJson::null()))); __mbt_sp_35.push(("copies", fx.copies.unwrap_or(mbt_compat::MbtJson::null()))); __mbt_sp_35.push(("move", fx_move_offer())); __mbt_sp_35.push(("features", fx_station_features())); __mbt_sp_35.push(("sharing", mbt_compat::MbtJson::boolean(true))); __mbt_sp_35.push(("shareAllowAuto", mbt_compat::MbtJson::boolean(true))); let __mbt_sps_37 : Array[(String, mbt_compat::MbtJson)] = if fx.claude_token { [("claudeTokenSignIn", mbt_compat::MbtJson::boolean(true))] } else { [] }; for __mbt_spe_36 in __mbt_sps_37 { __mbt_sp_35.push(__mbt_spe_36) }; __mbt_sp_35.push(("machineLogins", mbt_compat::MbtJson::Array([obj([("runtime", str("codex")), ("installed", mbt_compat::MbtJson::boolean(true)), ("loggedIn", mbt_compat::MbtJson::boolean(true)), ("email", str("lin@example.com")), ("plan", str("plus")), ("planText", str("Plus")), ("usable", mbt_compat::MbtJson::boolean(true)), ("text", str("")), ("offered", mbt_compat::MbtJson::boolean(true)), // (null where the fixture says none: a field left as it is, as field_made has it)
+    }))), obj([("id", str("claude")), ("name", str("Claude Code")), ("installed", mbt_compat::MbtJson::boolean(true)), ("version", str("2.1.4")), ("latest", str("2.1.4")), ("newer", mbt_compat::MbtJson::boolean(false)), ("updatable", mbt_compat::MbtJson::boolean(true)), ("uninstallable", mbt_compat::MbtJson::boolean(true)), ("state", str("idle")), ("checkedAt", mbt_compat::MbtJson::number(if fx.willow_away { 1795189320000.0 } else { 1.0 })), ("shownText", str("2.1.4")), ("tipText", str("已是最新"))]), obj([("id", str("codex")), ("name", str("Codex")), ("installed", mbt_compat::MbtJson::boolean(false)), ("newer", mbt_compat::MbtJson::boolean(false)), ("updatable", mbt_compat::MbtJson::boolean(true)), ("state", str("idle")), ("checkedAt", mbt_compat::MbtJson::number(if fx.willow_away { 1795189320000.0 } else { 1.0 })), ("shownText", str("未安装")), ("tipText", str(""))])]))); __mbt_sp_35.push(("permissions", obj([("grants", mbt_compat::MbtJson::Array([obj([("id", str("capture")), ("name", str("屏幕录制")), ("line", str("查看这台 Mac 的屏幕")), ("granted", mbt_compat::MbtJson::boolean(true)), ("asking", mbt_compat::MbtJson::boolean(false))]), obj([("id", str("control")), ("name", str("辅助功能")), ("line", str("操作这台 Mac 的鼠标和键盘")), ("granted", mbt_compat::MbtJson::boolean(false)), ("asking", mbt_compat::MbtJson::boolean(false))]), obj([("id", str("documents")), ("name", str("文稿")), ("line", str("读写「文稿」中的文件")), ("granted", mbt_compat::MbtJson::boolean(false)), ("asking", mbt_compat::MbtJson::boolean(true))])])), ("note", str("未允许辅助功能：agent 只能查看屏幕，不能操作")), ("canRequest", mbt_compat::MbtJson::boolean(true))]))); __mbt_sp_35.push(("agentEnv", mbt_compat::MbtJson::Array([obj([("key", str("HTTPS_PROXY")), ("secret", mbt_compat::MbtJson::boolean(false)), ("value", str("http://127.0.0.1:7890"))]), obj([("key", str("NO_PROXY")), ("secret", mbt_compat::MbtJson::boolean(false)), ("value", str("localhost,.internal"))])]))); __mbt_sp_35.push(("mcpServers", mbt_compat::MbtJson::Array([obj([("name", str("github")), ("transport", str("stdio")), ("enabled", mbt_compat::MbtJson::boolean(true)), ("shared", mbt_compat::MbtJson::boolean(true)), ("command", str("npx")), ("args", mbt_compat::MbtJson::array([str("-y"), str("@modelcontextprotocol/server-github")])), ("env", obj([("GITHUB_TOKEN", str("ghp_1…9xyz"))])), ("status", str("ready")), ("toolCount", mbt_compat::MbtJson::number(12.0)), ("tools", mbt_compat::MbtJson::array([str("create_issue"), str("search_code")])), ("error", mbt_compat::MbtJson::null())]), obj([("name", str("docs")), ("transport", str("http")), ("enabled", mbt_compat::MbtJson::boolean(true)), ("shared", mbt_compat::MbtJson::boolean(false)), ("url", str("https://docs.example.com/mcp")), ("headers", obj([("Authorization", str("Beare…9xyz"))])), ("status", str("failed")), ("toolCount", mbt_compat::MbtJson::number(0.0)), ("tools", mbt_compat::MbtJson::array([])), ("error", str("HTTP 502"))]), obj([("name", str("legacy")), ("transport", str("sse")), ("enabled", mbt_compat::MbtJson::boolean(false)), ("shared", mbt_compat::MbtJson::boolean(false)), ("url", str("https://legacy.example.com/sse")), ("status", str("disabled")), ("toolCount", mbt_compat::MbtJson::number(0.0)), ("tools", mbt_compat::MbtJson::array([])), ("error", mbt_compat::MbtJson::null())])]))); __mbt_sp_35.push(("search", obj([("files", str("spotlight")), ("personal", mbt_compat::MbtJson::boolean(false))]))); __mbt_sp_35.push(("context", obj([("afreshWhenCold", mbt_compat::MbtJson::boolean(fx.afresh)), ("afreshAbove", mbt_compat::MbtJson::number(fx.afresh_above))]))); __mbt_sp_35.push(("diagnostics", obj([("logs", mbt_compat::MbtJson::boolean(fx.logs))]))); __mbt_sp_35.push(("autoChats", obj([("enabled", mbt_compat::MbtJson::boolean(fx.accept_auto_chats)), ("canEdit", mbt_compat::MbtJson::boolean(true))]))); __mbt_sp_35.push(("network", obj([("congestion", str(fx.congestion))]))); __mbt_sp_35.push(("elevation", fx.elevation.unwrap_or(mbt_compat::MbtJson::null()))); __mbt_sp_35.push(("screenService", fx.screen_service.unwrap_or(mbt_compat::MbtJson::null()))); __mbt_sp_35.push(("copies", fx.copies.unwrap_or(mbt_compat::MbtJson::null()))); __mbt_sp_35.push(("move", fx_move_offer())); __mbt_sp_35.push(("features", fx_station_features())); __mbt_sp_35.push(("sharing", mbt_compat::MbtJson::boolean(true))); __mbt_sp_35.push(("shareAllowAuto", mbt_compat::MbtJson::boolean(true))); let __mbt_sps_37 : Array[(String, mbt_compat::MbtJson)] = if fx.profile_disabled_models { [("profileDisabledModels", mbt_compat::MbtJson::boolean(true))] } else { [] }; for __mbt_spe_36 in __mbt_sps_37 { __mbt_sp_35.push(__mbt_spe_36) }; let __mbt_sps_39 : Array[(String, mbt_compat::MbtJson)] = if fx.claude_token { [("claudeTokenSignIn", mbt_compat::MbtJson::boolean(true))] } else { [] }; for __mbt_spe_38 in __mbt_sps_39 { __mbt_sp_35.push(__mbt_spe_38) }; __mbt_sp_35.push(("machineLogins", mbt_compat::MbtJson::Array([obj([("runtime", str("codex")), ("installed", mbt_compat::MbtJson::boolean(true)), ("loggedIn", mbt_compat::MbtJson::boolean(true)), ("email", str("lin@example.com")), ("plan", str("plus")), ("planText", str("Plus")), ("usable", mbt_compat::MbtJson::boolean(true)), ("text", str("")), ("offered", mbt_compat::MbtJson::boolean(true)), // (null where the fixture says none: a field left as it is, as field_made has it)
       ("quota", if fx.offer_quota { fx_offer_quota() } else { mbt_compat::MbtJson::null() })])]))); __mbt_sp_35.push(("archiving", // (the core's words and choices)
-      obj([("days", mbt_compat::MbtJson::number(1.0)), ("slackDays", mbt_compat::MbtJson::number(3.0)), ("reviewed", mbt_compat::MbtJson::boolean(false)), ("canEdit", mbt_compat::MbtJson::boolean(true)), ("mode", str("idle")), ("summaryText", str("空闲就归档 · 1 天 · Slack：3 天")), ("daysOffered", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::number(1.0), mbt_compat::MbtJson::number(3.0), mbt_compat::MbtJson::number(7.0), mbt_compat::MbtJson::number(30.0)])), ("slackDaysOffered", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::number(0.0), mbt_compat::MbtJson::number(3.0), mbt_compat::MbtJson::number(7.0), mbt_compat::MbtJson::number(30.0)])), ("daysOfferedText", mbt_compat::MbtJson::Array([str("1 天"), str("3 天"), str("7 天"), str("30 天")])), ("slackDaysOfferedText", mbt_compat::MbtJson::Array([str("不归档"), str("3 天"), str("7 天"), str("30 天")])), ("reviewOn", mbt_compat::MbtJson::boolean(true)), ("reviewText", str("已开启 · GPT-6 mini")), ("stalled", mbt_compat::MbtJson::boolean(false)), ("lineText", str("空闲就归档 · 1 天 · Slack：3 天")), ("modes", mbt_compat::MbtJson::Array([obj([("mode", str("off")), ("label", str("不自动归档")), ("days", mbt_compat::MbtJson::number(0.0)), ("reviewed", mbt_compat::MbtJson::boolean(false)), ("allowed", mbt_compat::MbtJson::boolean(true))]), obj([("mode", str("idle")), ("label", str("空闲就归档")), ("days", mbt_compat::MbtJson::number(1.0)), ("reviewed", mbt_compat::MbtJson::boolean(false)), ("allowed", mbt_compat::MbtJson::boolean(true))]), obj([("mode", str("reviewed")), ("label", str("按模型判断")), ("days", mbt_compat::MbtJson::number(1.0)), ("reviewed", mbt_compat::MbtJson::boolean(true)), ("allowed", mbt_compat::MbtJson::boolean(true))])])), ("modeNote", str("空闲超过下面的天数就归档。只看状态，不读内容：chat 里提到但没做完的事，它看不出来。"))]))); __mbt_sp_35.push(("automaticDecisions", obj([("canEdit", mbt_compat::MbtJson::boolean(true)), ("canReview", mbt_compat::MbtJson::boolean(true)), ("settings", obj([("completion", obj([("enabled", mbt_compat::MbtJson::boolean(true))]))])), ("models", mbt_compat::MbtJson::Array([obj([("id", str("gpt-6-mini")), ("name", str("GPT-6 mini")), ("profiles", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("cx")]))])])), ("recent", mbt_compat::MbtJson::Array([])), ("policy", obj([("text", str("做完、没有待办的对话归档；还在等人回复或有后续计划的留下。")), ("options", mbt_compat::MbtJson::Array([obj([("id", str("o1")), ("name", str("已完成")), ("rubric", str("任务做完，没有后续")), ("archive", mbt_compat::MbtJson::boolean(true)), ("count", mbt_compat::MbtJson::number(12.0)), ("chats", mbt_compat::MbtJson::Array([obj([("session", str("s-c3")), ("title", str("夜里的构建又失败了"))])]))]), obj([("id", str("o2")), ("name", str("被放弃")), ("rubric", str("明确不再继续")), ("archive", mbt_compat::MbtJson::boolean(true)), ("count", mbt_compat::MbtJson::number(3.0)), ("chats", mbt_compat::MbtJson::Array([]))]), obj([("id", str("o3")), ("name", str("等回复")), ("rubric", str("在等某人的答复")), ("archive", mbt_compat::MbtJson::boolean(false)), ("count", mbt_compat::MbtJson::number(5.0)), ("chats", mbt_compat::MbtJson::Array([]))])])), ("days", mbt_compat::MbtJson::number(7.0)), ("checked", mbt_compat::MbtJson::number(20.0)), ("failed", mbt_compat::MbtJson::number(0.0)), ("edited", mbt_compat::MbtJson::boolean(false)), ("summaryText", str("近 7 天检查了 20 个对话")), ("changeText", str("上次修改 3 天前"))]))]))); __mbt_sp_35 })))); __mbt_sp_29.push(("betaOffered", mbt_compat::MbtJson::boolean(true))); let __mbt_sps_39 : Array[(String, mbt_compat::MbtJson)] = if fx.station_legacy { [("legacyOrigin", str("https://app.still.fail"))] } else { [] }; for __mbt_spe_38 in __mbt_sps_39 { __mbt_sp_29.push(__mbt_spe_38) }; __mbt_sp_29 }))
+      obj([("days", mbt_compat::MbtJson::number(1.0)), ("slackDays", mbt_compat::MbtJson::number(3.0)), ("reviewed", mbt_compat::MbtJson::boolean(false)), ("canEdit", mbt_compat::MbtJson::boolean(true)), ("mode", str("idle")), ("summaryText", str("空闲就归档 · 1 天 · Slack：3 天")), ("daysOffered", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::number(1.0), mbt_compat::MbtJson::number(3.0), mbt_compat::MbtJson::number(7.0), mbt_compat::MbtJson::number(30.0)])), ("slackDaysOffered", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::number(0.0), mbt_compat::MbtJson::number(3.0), mbt_compat::MbtJson::number(7.0), mbt_compat::MbtJson::number(30.0)])), ("daysOfferedText", mbt_compat::MbtJson::Array([str("1 天"), str("3 天"), str("7 天"), str("30 天")])), ("slackDaysOfferedText", mbt_compat::MbtJson::Array([str("不归档"), str("3 天"), str("7 天"), str("30 天")])), ("reviewOn", mbt_compat::MbtJson::boolean(true)), ("reviewText", str("已开启 · GPT-6 mini")), ("stalled", mbt_compat::MbtJson::boolean(false)), ("lineText", str("空闲就归档 · 1 天 · Slack：3 天")), ("modes", mbt_compat::MbtJson::Array([obj([("mode", str("off")), ("label", str("不自动归档")), ("days", mbt_compat::MbtJson::number(0.0)), ("reviewed", mbt_compat::MbtJson::boolean(false)), ("allowed", mbt_compat::MbtJson::boolean(true))]), obj([("mode", str("idle")), ("label", str("空闲就归档")), ("days", mbt_compat::MbtJson::number(1.0)), ("reviewed", mbt_compat::MbtJson::boolean(false)), ("allowed", mbt_compat::MbtJson::boolean(true))]), obj([("mode", str("reviewed")), ("label", str("按模型判断")), ("days", mbt_compat::MbtJson::number(1.0)), ("reviewed", mbt_compat::MbtJson::boolean(true)), ("allowed", mbt_compat::MbtJson::boolean(true))])])), ("modeNote", str("空闲超过下面的天数就归档。只看状态，不读内容：chat 里提到但没做完的事，它看不出来。"))]))); __mbt_sp_35.push(("automaticDecisions", obj([("canEdit", mbt_compat::MbtJson::boolean(true)), ("canReview", mbt_compat::MbtJson::boolean(true)), ("settings", obj([("completion", obj([("enabled", mbt_compat::MbtJson::boolean(true))]))])), ("models", mbt_compat::MbtJson::Array([obj([("id", str("gpt-6-mini")), ("name", str("GPT-6 mini")), ("profiles", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("cx")]))])])), ("recent", mbt_compat::MbtJson::Array([])), ("policy", obj([("text", str("做完、没有待办的对话归档；还在等人回复或有后续计划的留下。")), ("options", mbt_compat::MbtJson::Array([obj([("id", str("o1")), ("name", str("已完成")), ("rubric", str("任务做完，没有后续")), ("archive", mbt_compat::MbtJson::boolean(true)), ("count", mbt_compat::MbtJson::number(12.0)), ("chats", mbt_compat::MbtJson::Array([obj([("session", str("s-c3")), ("title", str("夜里的构建又失败了"))])]))]), obj([("id", str("o2")), ("name", str("被放弃")), ("rubric", str("明确不再继续")), ("archive", mbt_compat::MbtJson::boolean(true)), ("count", mbt_compat::MbtJson::number(3.0)), ("chats", mbt_compat::MbtJson::Array([]))]), obj([("id", str("o3")), ("name", str("等回复")), ("rubric", str("在等某人的答复")), ("archive", mbt_compat::MbtJson::boolean(false)), ("count", mbt_compat::MbtJson::number(5.0)), ("chats", mbt_compat::MbtJson::Array([]))])])), ("days", mbt_compat::MbtJson::number(7.0)), ("checked", mbt_compat::MbtJson::number(20.0)), ("failed", mbt_compat::MbtJson::number(0.0)), ("edited", mbt_compat::MbtJson::boolean(false)), ("summaryText", str("近 7 天检查了 20 个对话")), ("changeText", str("上次修改 3 天前"))]))]))); __mbt_sp_35 })))); __mbt_sp_29.push(("betaOffered", mbt_compat::MbtJson::boolean(true))); let __mbt_sps_41 : Array[(String, mbt_compat::MbtJson)] = if fx.station_legacy { [("legacyOrigin", str("https://app.still.fail"))] } else { [] }; for __mbt_spe_40 in __mbt_sps_41 { __mbt_sp_29.push(__mbt_spe_40) }; __mbt_sp_29 }))
 
   } else {
     // (Maple online for Profile's ＋; it, and Cedar besides, to take Willow's chats as it is retired)
     let up = fx.mba_online || fx.retire_others >= 2 || (fx.retire_others == 1 && id == "st2")
-    obj(({ let __mbt_sp_40 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_40.push(("station", str(address))); __mbt_sp_40.push(("id", str(id))); __mbt_sp_40.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); __mbt_sp_40.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); __mbt_sp_40.push(("osIcon", mbt_compat::MbtJson::boolean(fx_os_icon(id)))); __mbt_sp_40.push(("summary", str(if up { "Apple M3 · 空闲" } else { "离线 · 2 天前" }))); __mbt_sp_40.push(("face", str(if up { "idle" } else { "offline" }))); __mbt_sp_40.push(("online", mbt_compat::MbtJson::boolean(up))); __mbt_sp_40.push(("acceptAutoChats", mbt_compat::MbtJson::boolean(true))); __mbt_sp_40.push(("link", obj([("state", str(if up { "online" } else { "offline" }))]))); __mbt_sp_40.push(// (away, as Willow away says it)
-      ("stateText", str(if up { "空闲" } else { "2 天前在线" }))); __mbt_sp_40.push(("problems", if up { mbt_compat::MbtJson::Array([]) } else { mbt_compat::MbtJson::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let __mbt_sps_42 : Array[(String, mbt_compat::MbtJson)] = if up {
+    obj(({ let __mbt_sp_42 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_42.push(("station", str(address))); __mbt_sp_42.push(("id", str(id))); __mbt_sp_42.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); __mbt_sp_42.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); __mbt_sp_42.push(("osIcon", mbt_compat::MbtJson::boolean(fx_os_icon(id)))); __mbt_sp_42.push(("summary", str(if up { "Apple M3 · 空闲" } else { "离线 · 2 天前" }))); __mbt_sp_42.push(("face", str(if up { "idle" } else { "offline" }))); __mbt_sp_42.push(("online", mbt_compat::MbtJson::boolean(up))); __mbt_sp_42.push(("acceptAutoChats", mbt_compat::MbtJson::boolean(true))); __mbt_sp_42.push(("link", obj([("state", str(if up { "online" } else { "offline" }))]))); __mbt_sp_42.push(// (away, as Willow away says it)
+      ("stateText", str(if up { "空闲" } else { "2 天前在线" }))); __mbt_sp_42.push(("problems", if up { mbt_compat::MbtJson::Array([]) } else { mbt_compat::MbtJson::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let __mbt_sps_44 : Array[(String, mbt_compat::MbtJson)] = if up {
       [("host", obj([("identity", str(if id == "st3" { "Intel i7 · 32 GB · Windows 11" } else { "Apple M3 · 24 GB · macOS 26" })), ("meters", mbt_compat::MbtJson::Array([meter("CPU", 88, "ok", "空闲 88%", "88", "%", "CPU 空闲率", "负载 0.4", title_short="CPU 空闲"), meter("内存", 67, "ok", "剩 16 G", "16", "GB", "可用内存", "总内存 24 GB", total_short="总 24 GB"), meter("磁盘", 64, "ok", "剩 640 G", "640", "GB", "可用磁盘", "总磁盘 1 TB", total_short="总 1 TB")]))])), ("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("18 ms")), ("level", str("ok"))]))]))]
     } else {
       []
-    }; for __mbt_spe_41 in __mbt_sps_42 { __mbt_sp_40.push(__mbt_spe_41) }; __mbt_sp_40.push(("runtimes", mbt_compat::MbtJson::Array([]))); __mbt_sp_40.push(("models", mbt_compat::MbtJson::Array([]))); __mbt_sp_40.push(("overview", if up && fx.copies is Some(_) {
+    }; for __mbt_spe_43 in __mbt_sps_44 { __mbt_sp_42.push(__mbt_spe_43) }; __mbt_sp_42.push(("runtimes", mbt_compat::MbtJson::Array([]))); __mbt_sp_42.push(("models", mbt_compat::MbtJson::Array([]))); __mbt_sp_42.push(("overview", if up && fx.copies is Some(_) {
       obj([("copies", fixture_copies_maple())])
     } else {
       mbt_compat::MbtJson::null()
-    })); __mbt_sp_40 }))
+    })); __mbt_sp_42 }))
   }
 }
 
@@ -2870,26 +2926,35 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
       ("locked", mbt_compat::MbtJson::boolean(fx.vault_own == "" && fx.lock_case != "root-off" && fx.lock_case != "again")), ("notice", mbt_compat::MbtJson::boolean(false)), ("role", str("owner")), ("manages", mbt_compat::MbtJson::boolean(true)), ("owner", mbt_compat::MbtJson::boolean(true)), ("canSign", mbt_compat::MbtJson::boolean(true)), ("signs", mbt_compat::MbtJson::boolean(fx.lock_case != "confirm")), ("signers", mbt_compat::MbtJson::number(if fx.lock_case == "confirm" { 4.0 } else { 5.0 })), ("protected", mbt_compat::MbtJson::number(1.0)), ("attention", mbt_compat::MbtJson::number(0.0)), ("members", mbt_compat::MbtJson::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner")), ("you", mbt_compat::MbtJson::boolean(true)), ("nameText", str("林")), ("roleText", str("Owner")), ("devicesText", str(if fx.lock_case == "confirm" { "3 台受信任设备 · 1 台设备 · 1 个网页版" } else { "4 台受信任设备 · 1 个网页版" })), ("groups", mbt_compat::MbtJson::Array([obj([("appText", str("still.fail Android")), ("devices", mbt_compat::MbtJson::Array([obj([("id", str("d1")), ("kind", str("app")), ("label", str("still.fail Android · Pixel 9")), ("signs", mbt_compat::MbtJson::boolean(fx.lock_case != "confirm")), ("older", mbt_compat::MbtJson::boolean(false)), ("mine", mbt_compat::MbtJson::boolean(true)), ("renewSoon", mbt_compat::MbtJson::boolean(false)), ("recent", mbt_compat::MbtJson::boolean(false)), ("lastSeen", mbt_compat::MbtJson::number(1760000000.0)), ("removable", mbt_compat::MbtJson::boolean(false)), ("nameText", str("Pixel 9")), ("fullText", str("Pixel 9 · still.fail Android")), ("metaText", str(if fx.lock_case == "confirm" { "此设备" } else { "此设备 · 受信任" })), ("machine", str("phone")), ("appText", str("still.fail Android")), ("noteText", str(if fx.lock_case == "confirm" { "still.fail Android" } else { "still.fail Android · 受信任" }))])]))]), obj([("appText", str("still.fail 桌面版")), ("devices", mbt_compat::MbtJson::Array([obj([("id", str("d4")), ("kind", str("app")), ("label", str("still.fail 桌面版 · 林的 MacBook Pro")), ("signs", mbt_compat::MbtJson::boolean(true)), ("older", mbt_compat::MbtJson::boolean(false)), ("mine", mbt_compat::MbtJson::boolean(false)), ("renewSoon", mbt_compat::MbtJson::boolean(false)), ("recent", mbt_compat::MbtJson::boolean(false)), ("lastSeen", mbt_compat::MbtJson::number(1759990000.0)), ("removable", mbt_compat::MbtJson::boolean(fx.lock_case != "confirm")), ("nameText", str("林的 MacBook Pro")), ("fullText", str("林的 MacBook Pro · still.fail 桌面版")), ("metaText", str("一天内使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 一天内使用过 · 受信任"))]), obj([("id", str("d6")), ("kind", str("app")), ("label", str("still.fail 桌面版 · 示例工作站")), ("signs", mbt_compat::MbtJson::boolean(true)), ("older", mbt_compat::MbtJson::boolean(false)), ("mine", mbt_compat::MbtJson::boolean(false)), ("renewSoon", mbt_compat::MbtJson::boolean(false)), ("recent", mbt_compat::MbtJson::boolean(false)), ("lastSeen", mbt_compat::MbtJson::number(1759700000.0)), ("removable", mbt_compat::MbtJson::boolean(fx.lock_case != "confirm")), ("nameText", str("示例工作站")), ("fullText", str("示例工作站 · still.fail 桌面版")), ("metaText", str("3 天前使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 3 天前使用过 · 受信任"))])]))]), obj([("appText", str("still.fail 网页版")), ("devices", mbt_compat::MbtJson::Array([obj([("id", str("d2")), ("kind", str("web")), ("label", str("still.fail 网页版 · Chrome · macOS")), ("signs", mbt_compat::MbtJson::boolean(false)), ("older", mbt_compat::MbtJson::boolean(false)), ("mine", mbt_compat::MbtJson::boolean(false)), ("daysLeft", mbt_compat::MbtJson::number(4.0)), ("renewSoon", mbt_compat::MbtJson::boolean(true)), ("recent", mbt_compat::MbtJson::boolean(false)), ("lastSeen", mbt_compat::MbtJson::number(1759800000.0)), ("removable", mbt_compat::MbtJson::boolean(fx.lock_case != "confirm")), ("nameText", str("Chrome · macOS")), ("fullText", str("Chrome · macOS · still.fail 网页版")), ("metaText", str("2 天前使用过 · 剩余 4 天")), ("appText", str("still.fail 网页版")), ("noteText", str("still.fail 网页版 · 2 天前使用过")), ("leftText", str("剩余 4 天"))])]))]), obj([("appText", str("其他")), ("devices", mbt_compat::MbtJson::Array([obj([("id", str("d5")), ("kind", str("app")), ("label", str("")), ("signs", mbt_compat::MbtJson::boolean(true)), ("older", mbt_compat::MbtJson::boolean(false)), ("mine", mbt_compat::MbtJson::boolean(false)), ("renewSoon", mbt_compat::MbtJson::boolean(false)), ("recent", mbt_compat::MbtJson::boolean(false)), ("removable", mbt_compat::MbtJson::boolean(fx.lock_case != "confirm")), ("nameText", str("客户端")), ("fullText", str("客户端")), ("metaText", str("超过一个月未使用 · 受信任")), ("machine", str("computer")), ("noteText", str("超过一个月未使用 · 受信任"))])]))])]))]), obj([("sub", str("u2")), ("email", str("ana@example.com")), ("name", str("Ana")), ("role", str("admin")), ("you", mbt_compat::MbtJson::boolean(false)), ("nameText", str("Ana")), ("roleText", str("管理员")), ("devicesText", str("1 台受信任设备")), ("groups", mbt_compat::MbtJson::Array([obj([("appText", str("still.fail 桌面版")), ("devices", mbt_compat::MbtJson::Array([obj([("id", str("d3")), ("kind", str("app")), ("label", str("still.fail 桌面版 · Ana 的 MacBook Air")), ("signs", mbt_compat::MbtJson::boolean(true)), ("older", mbt_compat::MbtJson::boolean(false)), ("mine", mbt_compat::MbtJson::boolean(false)), ("renewSoon", mbt_compat::MbtJson::boolean(false)), ("recent", mbt_compat::MbtJson::boolean(false)), ("lastSeen", mbt_compat::MbtJson::number(1759570000.0)), ("removable", mbt_compat::MbtJson::boolean(false)), ("nameText", str("Ana 的 MacBook Air")), ("fullText", str("Ana 的 MacBook Air · still.fail 桌面版")), ("metaText", str("5 天前使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 5 天前使用过 · 受信任"))])]))])]))])])), ("stations", mbt_compat::MbtJson::Array([obj([("id", str("st1")), ("name", str("Willow")), ("online", mbt_compat::MbtJson::boolean(true)), ("protected", mbt_compat::MbtJson::boolean(true)), ("icon", str("glyph:desktop"))]), obj([("id", str("st2")), ("name", str("Maple")), ("online", mbt_compat::MbtJson::boolean(false)), ("protected", mbt_compat::MbtJson::boolean(false))])])), ("renew", mbt_compat::MbtJson::Array([]))], fx_pending_fields()), fx_upgrade_fields()), fx_lock_case_fields())),)
 
     "vaults" =>
-    Some(obj(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat([("available", mbt_compat::MbtJson::boolean(true)), // (no safe mode: the vault its person's own all the same, `locked` saying only safe mode's off)
-      ("locked", mbt_compat::MbtJson::boolean(fx.vault_own == "")), ("canSign", mbt_compat::MbtJson::boolean(fx.vault_own != "outside" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case))), ("setUp", mbt_compat::MbtJson::boolean(!fx.vault_off)), ("canCreateWorkspace", mbt_compat::MbtJson::boolean(fx.vault_workspace == "create")), ("plainLeft", mbt_compat::MbtJson::number(fx.plain_left.to_double())), ("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
-        if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" || (fx.vault_off && !fx.vault_elsewhere) {
-          mbt_compat::MbtJson::Array([])
-        } else if fx.vault_workspace == "has" {
-          mbt_compat::MbtJson::Array([fx_vault_row(), fx_workspace_vault_row()])
-        } else {
-          mbt_compat::MbtJson::Array([fx_vault_row()])
-      }), ("requests", if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" {
+    Some(obj(mbt_compat::arr_concat(({ let __mbt_sp_45 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_45.push(("available", mbt_compat::MbtJson::boolean(true))); __mbt_sp_45.push(// (no safe mode: the vault its person's own all the same, `locked` saying only safe mode's off)
+      ("locked", mbt_compat::MbtJson::boolean(fx.vault_own == ""))); __mbt_sp_45.push(("canSign", mbt_compat::MbtJson::boolean(fx.vault_own != "outside" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)))); __mbt_sp_45.push(("setUp", mbt_compat::MbtJson::boolean(!fx.vault_off))); let __mbt_sps_47 : Array[(String, mbt_compat::MbtJson)] = (if fx.vault_told {
+      mbt_compat::arr_concat([("elsewhereText", str(fx_told_words)), ("elsewhereNoteText", str("选错了也没关系：之后可以在这一页选「撤销」，这些设备会重新出现在这里")), ("elsewhereRoots", mbt_compat::MbtJson::array([str(mbt_compat::str_repeat("ab", 32))]))], (if fx.vault_told_setup { [("elsewhereSetup", mbt_compat::MbtJson::boolean(true))] } else { [] }))
+
+    } else {
+      []
+    }); for __mbt_spe_46 in __mbt_sps_47 { __mbt_sp_45.push(__mbt_spe_46) }; let __mbt_sps_49 : Array[(String, mbt_compat::MbtJson)] = (if fx.vault_undo {
+      [("elsewhereUndoText", str("你已将另一组设备标为不是你的。选「撤销」可以取消这个标记")), ("elsewhereUndoBatch", mbt_compat::MbtJson::number(1.0))]
+    } else {
+      []
+    }); for __mbt_spe_48 in __mbt_sps_49 { __mbt_sp_45.push(__mbt_spe_48) }; __mbt_sp_45.push(("canCreateWorkspace", mbt_compat::MbtJson::boolean(fx.vault_workspace == "create"))); __mbt_sp_45.push(("plainLeft", mbt_compat::MbtJson::number(fx.plain_left.to_double()))); __mbt_sp_45.push(("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
+      if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" || (fx.vault_off && !fx.vault_elsewhere) {
         mbt_compat::MbtJson::Array([])
+      } else if fx.vault_workspace == "has" {
+        mbt_compat::MbtJson::Array([fx_vault_row(), fx_workspace_vault_row()])
       } else {
-        let reqs = [
-          obj([("id", str("r1")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("it1")), ("itemName", str("GitHub token")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("proxy")), ("reason", str("要把发布清单推到仓库")), ("command", str("git push origin main")), ("hosts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("api.github.com")])), ("howText", str("代理 · 限 api.github.com")), ("at", mbt_compat::MbtJson::number(0.0))]),
-        ]
-        if fx.vault_workspace == "has" {
-          reqs.push(obj([("id", str("r-ws-save")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("")), ("itemName", str("Sentry DSN")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("env")), ("reason", str("存入错误上报配置")), ("howText", str("环境变量 · SENTRY_DSN")), ("save", obj([("kind", str("token"))])), ("at", mbt_compat::MbtJson::number(0.0))]))
-        }
-        mbt_compat::MbtJson::array(reqs)
-      }), ("refused", mbt_compat::MbtJson::Array([])), // (the core's words of it: its requests wait; none where no vault of theirs is kept)
-      ("statusText", str(if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" { "" } else if fx.vault_workspace == "has" { fill("android-settings.vault.waiting", [("n", "2")]) } else { fill("android-settings.vault.waiting", [("n", "1")]) })), ("statusBad", mbt_compat::MbtJson::boolean(!(fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != ""))), ("thisDeviceText", str("林的 MacBook Pro"))], (if fx.vault_discover != "" {
+        mbt_compat::MbtJson::Array([fx_vault_row()])
+    })); __mbt_sp_45.push(("requests", if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" {
+      mbt_compat::MbtJson::Array([])
+    } else {
+      let reqs = [
+        obj([("id", str("r1")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("it1")), ("itemName", str("GitHub token")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("proxy")), ("reason", str("要把发布清单推到仓库")), ("command", str("git push origin main")), ("hosts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("api.github.com")])), ("howText", str("代理 · 限 api.github.com")), ("at", mbt_compat::MbtJson::number(0.0))]),
+      ]
+      if fx.vault_workspace == "has" {
+        reqs.push(obj([("id", str("r-ws-save")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("")), ("itemName", str("Sentry DSN")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("env")), ("reason", str("存入错误上报配置")), ("howText", str("环境变量 · SENTRY_DSN")), ("save", obj([("kind", str("token"))])), ("at", mbt_compat::MbtJson::number(0.0))]))
+      }
+      mbt_compat::MbtJson::array(reqs)
+    })); __mbt_sp_45.push(("refused", mbt_compat::MbtJson::Array([]))); __mbt_sp_45.push(// (the core's words of it: its requests wait; none where no vault of theirs is kept)
+      ("statusText", str(if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" { "" } else if fx.vault_workspace == "has" { fill("android-settings.vault.waiting", [("n", "2")]) } else { fill("android-settings.vault.waiting", [("n", "1")]) }))); __mbt_sp_45.push(("statusBad", mbt_compat::MbtJson::boolean(!(fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "")))); __mbt_sp_45.push(("thisDeviceText", str("林的 MacBook Pro"))); __mbt_sp_45 }), mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat((if fx.vault_discover != "" {
       let disc_fields : Array[(String, mbt_compat::MbtJson)] = [("id", str("v-ws")), ("name", str("Workspace 密钥库")), ("ownerName", str("林")), ("memberCount", mbt_compat::MbtJson::number(3.0)), ("requested", mbt_compat::MbtJson::boolean(fx.vault_discover == "requested"))]
       if fx.vault_discover == "requested" {
         disc_fields.push(("requestedAt", mbt_compat::MbtJson::number(1700000100.0)))
@@ -2898,7 +2963,7 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
       [("availableWorkspaceVaults", mbt_compat::MbtJson::array([obj(disc_fields)])), ("hasRecovery", mbt_compat::MbtJson::boolean(false))]
     } else {
       [("hasRecovery", mbt_compat::MbtJson::boolean(!fx.vault_off))]
-    })), (if fx.this_device_code != "" { [("thisDeviceCode", str(fx.this_device_code))] } else { [] })), (if fx.vault_tofu == "setup" { [("thisDeviceTofuCode", str("K7M4-PX2N-9QRT-8VW3"))] } else { [] })), (if fx.vault_tofu == "done" { [("thisLockCode", str("7J3K-M9PQ-2WXR-4TV8"))] } else { [] })), (if fx.vault_tofu == "confirm" || fx.vault_tofu == "confirm-multi" {
+    }), (if fx.this_device_code != "" { [("thisDeviceCode", str(fx.this_device_code))] } else { [] })), (if fx.vault_tofu == "setup" { [("thisDeviceTofuCode", str("K7M4-PX2N-9QRT-8VW3"))] } else { [] })), (if fx.vault_tofu == "done" { [("thisLockCode", str("7J3K-M9PQ-2WXR-4TV8"))] } else { [] })), (if fx.vault_tofu == "confirm" || fx.vault_tofu == "confirm-multi" {
       [
         (
           "tofuCandidate",
@@ -2913,7 +2978,7 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
       "confirm" | "replaced-was" => [("stateText", str("此设备需完成一次验证后才能使用密钥库")), ("confirmText", str("验证"))]
       "syncing" | "waiting-was" => [("stateText", str("正在同步安全模式的成员名单，同步完成后即可使用"))]
       _ => []
-    }))),)
+    })))),)
 
     "vaultItems" =>
     Some(fx_moved(obj([("vault", str("v1")), ("name", str("林的库")), ("open", mbt_compat::MbtJson::boolean(false)), ("items", mbt_compat::MbtJson::Array([obj([("id", str("it1")), ("version", mbt_compat::MbtJson::number(1.0)), ("at", mbt_compat::MbtJson::number(0.0)), ("name", str("GitHub token")), ("kind", str("token")), ("listed", mbt_compat::MbtJson::boolean(true)), ("modes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("proxy")])), ("hosts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("api.github.com")])), ("lastUse", obj([("at", stamp_of("昨天")), ("session", str("s-c1")), ("chatTitle", str("修 CI")), ("mode", str("proxy")), ("hosts", mbt_compat::MbtJson::Array([]))])), ("kindText", str("Token")), ("shut", mbt_compat::MbtJson::Array([obj([("key", str("value")), ("label", str("值")), ("value", str("••••••••••••••••••••")), ("secret", mbt_compat::MbtJson::boolean(true)), ("mono", mbt_compat::MbtJson::boolean(true))])])), ("agentText", str("允许 agent 申请 · 代理 · api.github.com")), ("lineText", str("代理 · api.github.com · 昨天在「修 CI」用过")), ("howText", str("代理 · 限 api.github.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it2")), ("version", mbt_compat::MbtJson::number(1.0)), ("at", mbt_compat::MbtJson::number(0.0)), ("name", str("部署机")), ("kind", str("ssh_key")), ("listed", mbt_compat::MbtJson::boolean(true)), ("modes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ssh")])), ("hosts", mbt_compat::MbtJson::Array([])), ("kindText", str("SSH 密钥")), ("shut", mbt_compat::MbtJson::Array([obj([("key", str("private_key")), ("label", str("私钥")), ("value", str("••••••••••••••••••••")), ("secret", mbt_compat::MbtJson::boolean(true)), ("mono", mbt_compat::MbtJson::boolean(true))])])), ("agentText", str("允许 agent 申请 · ssh-agent")), ("lineText", str("ssh-agent")), ("howText", str("ssh-agent")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it3")), ("version", mbt_compat::MbtJson::number(1.0)), ("at", mbt_compat::MbtJson::number(0.0)), ("kind", str("login")), ("listed", mbt_compat::MbtJson::boolean(false)), ("modes", mbt_compat::MbtJson::Array([])), ("hosts", mbt_compat::MbtJson::Array([])), ("kindText", str("登录")), ("shut", mbt_compat::MbtJson::Array([obj([("key", str("username")), ("label", str("用户名")), ("value", str("••••••••••")), ("secret", mbt_compat::MbtJson::boolean(false)), ("mono", mbt_compat::MbtJson::boolean(false))]), obj([("key", str("password")), ("label", str("密码")), ("value", str("••••••••••••")), ("secret", mbt_compat::MbtJson::boolean(true)), ("mono", mbt_compat::MbtJson::boolean(true))])])), ("agentText", str("仅自己可见")), ("lineText", str("仅自己可见")), ("howText", str("")), ("lastsText", str("跟随默认 · 直到对话归档"))])]))]), obj([("id", str("it4")), ("version", mbt_compat::MbtJson::number(1.0)), ("at", mbt_compat::MbtJson::number(0.0)), ("name", str("OpenAI key")), ("kind", str("token")), ("listed", mbt_compat::MbtJson::boolean(true)), ("modes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("proxy")])), ("hosts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("api.openai.com")])), ("kindText", str("Token")), ("shut", mbt_compat::MbtJson::Array([])), ("agentText", str("允许 agent 申请 · 代理 · api.openai.com")), ("lineText", str("代理 · api.openai.com")), ("howText", str("代理 · 限 api.openai.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), fn(x) { text(Some(x), "id") == "it1" }),)
@@ -2931,19 +2996,19 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
         } else {
           obj([("text", str(text(pv, "checkText"))), ("tone", str(text(pv, "checkTone")))])
         }
-        obj(({ let __mbt_sp_43 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_43.push(("key", str("ws1/st1/" + text(Some(p), "id")))); __mbt_sp_43.push(("group", str(text(Some(p), "group")))); __mbt_sp_43.push(("groupTitle", str(text(Some(p), "groupTitle")))); __mbt_sp_43.push(("station", str("ws1/st1"))); __mbt_sp_43.push(// (as the list is sent it: client/core-ts schema.ts WorkspaceProfile, ListedProfile)
-          ("profile", listed_profile_said(p))); __mbt_sp_43.push(("title", str(if text(Some(p), "email") == "" { text(Some(p), "name") } else { text(Some(p), "email") }))); __mbt_sp_43.push(("usable", mbt_compat::MbtJson::boolean(if has(pv, "usable") { flag(pv, "usable") } else { true }))); __mbt_sp_43.push(("state", state)); __mbt_sp_43.push(("look", mbt_compat::MbtJson::boolean(look))); __mbt_sp_43.push(("where", str(if fx.trouble == "quota-login" && text(pv, "id") == "cx" { "Willow" } else { "Willow 可用" }))); __mbt_sp_43.push(// (what the list's 多选 reads of it, as views/profiles.ts says it: Willow's own, up, sharing)
-          ("shared", mbt_compat::MbtJson::boolean(field(pv, "share") is Some(mbt_compat::MbtJson::Object(_))))); __mbt_sp_43.push(("shareAuto", mbt_compat::MbtJson::boolean(flag(field(pv, "share"), "allowAuto")))); __mbt_sp_43.push(("canBatchShare", mbt_compat::MbtJson::boolean(fx_batch_why(pv) == ""))); __mbt_sp_43.push(("batchShareAllowAuto", mbt_compat::MbtJson::boolean(true))); let __mbt_sps_45 : Array[(String, mbt_compat::MbtJson)] = if fx_batch_why(pv) == "" { [] } else { [("batchShareWhy", str(fx_batch_why(pv)))] }; for __mbt_spe_44 in __mbt_sps_45 { __mbt_sp_43.push(__mbt_spe_44) }; __mbt_sp_43.push(("stations", mbt_compat::MbtJson::Array([obj([("id", str("st1")), ("name", str("Willow")), ("online", mbt_compat::MbtJson::boolean(true)), ("acceptAutoChats", mbt_compat::MbtJson::boolean(fx.accept_auto_chats))]), obj([("id", str("st2")), ("name", str("Maple")), ("online", mbt_compat::MbtJson::boolean(fx.mba_online)), ("acceptAutoChats", mbt_compat::MbtJson::boolean(true))])]))); __mbt_sp_43.push(("members", if fx.profile_hosts && text(pv, "id") == "cc" {
+        obj(({ let __mbt_sp_50 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_50.push(("key", str("ws1/st1/" + text(Some(p), "id")))); __mbt_sp_50.push(("group", str(text(Some(p), "group")))); __mbt_sp_50.push(("groupTitle", str(text(Some(p), "groupTitle")))); __mbt_sp_50.push(("station", str("ws1/st1"))); __mbt_sp_50.push(// (as the list is sent it: client/core-ts schema.ts WorkspaceProfile, ListedProfile)
+          ("profile", listed_profile_said(p))); __mbt_sp_50.push(("title", str(if text(Some(p), "email") == "" { text(Some(p), "name") } else { text(Some(p), "email") }))); __mbt_sp_50.push(("usable", mbt_compat::MbtJson::boolean(if has(pv, "usable") { flag(pv, "usable") } else { true }))); __mbt_sp_50.push(("state", state)); __mbt_sp_50.push(("look", mbt_compat::MbtJson::boolean(look))); __mbt_sp_50.push(("where", str(if fx.trouble == "quota-login" && text(pv, "id") == "cx" { "Willow" } else { "Willow 可用" }))); __mbt_sp_50.push(// (what the list's 多选 reads of it, as views/profiles.ts says it: Willow's own, up, sharing)
+          ("shared", mbt_compat::MbtJson::boolean(field(pv, "share") is Some(mbt_compat::MbtJson::Object(_))))); __mbt_sp_50.push(("shareAuto", mbt_compat::MbtJson::boolean(flag(field(pv, "share"), "allowAuto")))); __mbt_sp_50.push(("canBatchShare", mbt_compat::MbtJson::boolean(fx_batch_why(pv) == ""))); __mbt_sp_50.push(("batchShareAllowAuto", mbt_compat::MbtJson::boolean(true))); let __mbt_sps_52 : Array[(String, mbt_compat::MbtJson)] = if fx_batch_why(pv) == "" { [] } else { [("batchShareWhy", str(fx_batch_why(pv)))] }; for __mbt_spe_51 in __mbt_sps_52 { __mbt_sp_50.push(__mbt_spe_51) }; __mbt_sp_50.push(("stations", mbt_compat::MbtJson::Array([obj([("id", str("st1")), ("name", str("Willow")), ("online", mbt_compat::MbtJson::boolean(true)), ("acceptAutoChats", mbt_compat::MbtJson::boolean(fx.accept_auto_chats))]), obj([("id", str("st2")), ("name", str("Maple")), ("online", mbt_compat::MbtJson::boolean(fx.mba_online)), ("acceptAutoChats", mbt_compat::MbtJson::boolean(true))])]))); __mbt_sp_50.push(("members", if fx.profile_hosts && text(pv, "id") == "cc" {
           mbt_compat::MbtJson::array(
 
             mbt_compat::arr_map(mbt_compat::arr_filter(fx_profile_hosts(), fn(m) { !fx.profile_pending || text(Some(m), "stationId") != "st2" }), fn(m) { fields_dropped(m, ["stationName", "profileName", "checkText", "usedBy"]) }),
 
           )
-        } else { mbt_compat::MbtJson::Array([obj([("station", str("ws1/st1")), ("stationId", str("st1")), ("online", mbt_compat::MbtJson::boolean(true)), ("profileId", str(text(Some(p), "id"))), ("role", str("host")), ("about", str("")), ("usable", mbt_compat::MbtJson::boolean(true)), ("checkTone", str("green"))])]) })); __mbt_sp_43.push(("places", if fx.profile_hosts && text(pv, "id") == "cc" {
+        } else { mbt_compat::MbtJson::Array([obj([("station", str("ws1/st1")), ("stationId", str("st1")), ("online", mbt_compat::MbtJson::boolean(true)), ("profileId", str(text(Some(p), "id"))), ("role", str("host")), ("about", str("")), ("usable", mbt_compat::MbtJson::boolean(true)), ("checkTone", str("green"))])]) })); __mbt_sp_50.push(("places", if fx.profile_hosts && text(pv, "id") == "cc" {
           mbt_compat::MbtJson::array(mbt_compat::arr_map(fx_profile_places(), fn(pl) { fields_dropped(pl, ["stationId"]) }))
         } else {
           mbt_compat::MbtJson::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("profileId", str(text(pv, "id"))), ("online", mbt_compat::MbtJson::boolean(true)), ("usable", mbt_compat::MbtJson::boolean(true)), ("sourceName", str("")), ("state", mbt_compat::MbtJson::null())])])
-        })); __mbt_sp_43 }))
+        })); __mbt_sp_50 }))
       })
       let attention = mbt_compat::arr_filter(list, fn(e) { flag(Some(e), "look") }).length()
       Some(obj([("items", mbt_compat::MbtJson::array(list)), ("attention", mbt_compat::MbtJson::number(attention.to_double())), ("wait", obj([("reading", mbt_compat::MbtJson::boolean(false)), ("failing", mbt_compat::MbtJson::Array([])), ("empty", mbt_compat::MbtJson::boolean(false))])), // (the workspace's owner's: its `workspace` says so)
@@ -3044,7 +3109,7 @@ pub fn fixture_call(name : String, params : mbt_compat::MbtJson) -> Option[Resul
   if name == "progress.set" {
     let (minutes, strength) = fx_progress.v
     { let __mbt_r = fx_progress; __mbt_r.v = ((match number(p, "minutes") {
-      __mbt_fp_46 if (__mbt_fp_46 == 0.0) => minutes
+      __mbt_fp_53 if (__mbt_fp_53 == 0.0) => minutes
       n => n
     }, match text(p, "strength") {
       "" => strength
@@ -3135,8 +3200,46 @@ pub fn fixture_call(name : String, params : mbt_compat::MbtJson) -> Option[Resul
     }
     // this device asking to be approved by another trusted device of lin's (settings-vault-own-outside): the code it
     // shows typed in here next; typed, approved, on lin's own lock (the vault 开启 here next)
+    // (told of the trusted devices their stations keep: asked, the code one of them shows typed in here next; typed,
+    // this device on those, told of none any more)
     // this device asking to be approved by another trusted device of lin's (settings-vault-own-outside): the code it
     // shows typed in here next; typed, approved, on lin's own lock (the vault 开启 here next)
+    // (told of the trusted devices their stations keep: asked, the code one of them shows typed in here next; typed,
+    // this device on those, told of none any more)
+    "adb.personalJoin" if fx.vault_told => {
+      fx_adb.v = "lock-member-code"
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    // (not theirs, they say: told of none any more, 开启 back)
+    // (only with the geneses the card showed, as the core turns down no others)
+    // (a station saying a new one each time: told again, and some said not to be theirs, 开启 beside the card)
+    // (not theirs, they say: told of none any more, 开启 back)
+    // (only with the geneses the card showed, as the core turns down no others)
+    // (a station saying a new one each time: told again, and some said not to be theirs, 开启 beside the card)
+    "adb.personalNotMine" if fx.vault_told && mbt_compat::arr_map(items(Some(params), "roots"), fn(r) { if r is mbt_compat::MbtJson::String(s) { Some(s) } else { None } }).contains(Some(mbt_compat::str_repeat("ab", 32))) => {
+      fx.vault_told = fx.vault_told_again
+      fx.vault_told_setup = true
+      fx.vault_undo = true
+      fx_changed()
+      Some(Ok(mbt_compat::MbtJson::null()))
+    }
+    // (撤销: those devices told of again)
+    // (撤销: those devices told of again)
+    "adb.personalNotMineUndo" if fx.vault_undo && field(Some(params), "batch") == Some(mbt_compat::MbtJson::number(1.0)) => {
+      fx.vault_told = fx.vault_own != "outside"
+      fx.vault_undo = false
+      // (the only press undone: none dismissed any more, 开启 not offered beside the notice)
+      fx.vault_told_setup = false
+      fx_changed()
+      Some(Ok(mbt_compat::MbtJson::null()))
+    }
+    "adb.personalCode" if fx.vault_told => {
+      fx_adb.v = "lock-member"
+      fx.vault_told = false
+      fx_changed()
+      Some(Ok(mbt_compat::MbtJson::null()))
+    }
     "adb.personalJoin" if fx.vault_own == "outside" => {
       fx_adb.v = "gate-code"
       fx_changed()
@@ -3363,10 +3466,18 @@ pub fn fixture_call(name : String, params : mbt_compat::MbtJson) -> Option[Resul
     "agentEnv.form.open" | "agentEnv.form.edit" | "agentEnv.form.drop" | "agentEnv.form.save" => Some(Ok(obj([])))
     // ChatGPT 团队's models named by hand, one taken off
     // ChatGPT 团队's models named by hand, one taken off
-    "profile.put" if text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(mbt_compat::MbtJson::Array(_)) => {
-      let named = mbt_compat::arr_filter_map(items(field(p, "input"), "models"), fn(m) { if m is mbt_compat::MbtJson::String(m) { Some(m) } else { None } })
-      mbt_compat::arr_retain(fx.models_added, fn(m) { named.contains(m) })
+    "profile.put" if field(field(p, "input"), "disabledModels") is Some(mbt_compat::MbtJson::Array(_)) || (text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(mbt_compat::MbtJson::Array(_))) => {
+      let pid = text(p, "id")
+      let input = field(p, "input")
+      if pid == "cx" && field(input, "models") is Some(mbt_compat::MbtJson::Array(_)) {
+        let named = mbt_compat::arr_filter_map(items(input, "models"), fn(m) { if m is mbt_compat::MbtJson::String(m) { Some(m) } else { None } })
+        mbt_compat::arr_retain(fx.models_added, fn(m) { named.contains(m) })
 
+      }
+      if field(input, "disabledModels") is Some(mbt_compat::MbtJson::Array(_)) {
+        let dis = mbt_compat::arr_filter_map(items(input, "disabledModels"), fn(m) { if m is mbt_compat::MbtJson::String(m) { Some(m) } else { None } })
+        fx.models_disabled.set(pid, dis)
+      }
       fx_changed()
       Some(Ok(obj([])))
     }
@@ -3869,7 +3980,7 @@ fn fx_profile_flow_google(at : String) -> mbt_compat::MbtJson {
           match o.get("providers") {
             Some(.Array(ps)) => {
               let o2 = o.copy()
-              o2.set("providers", mbt_compat::MbtJson::array(({ let __mbt_sp_47 : Array[mbt_compat::MbtJson] = []; let __mbt_sps_49 : Array[mbt_compat::MbtJson] = ps; for __mbt_spe_48 in __mbt_sps_49 { __mbt_sp_47.push(__mbt_spe_48) }; __mbt_sp_47.push(google); __mbt_sp_47 })))
+              o2.set("providers", mbt_compat::MbtJson::array(({ let __mbt_sp_54 : Array[mbt_compat::MbtJson] = []; let __mbt_sps_56 : Array[mbt_compat::MbtJson] = ps; for __mbt_spe_55 in __mbt_sps_56 { __mbt_sp_54.push(__mbt_spe_55) }; __mbt_sp_54.push(google); __mbt_sp_54 })))
               mbt_compat::MbtJson::object(o2)
             }
             _ => g
@@ -4071,16 +4182,20 @@ fn fx_resources() -> mbt_compat::MbtJson {
 // moved to 00_init_order.pion: fx_adb
 
 ///|
+/// The core's words for devices their stations keep beside this device's (core-misc.personal.elsewhere).
+// moved to 00_init_order.pion: fx_told_words
+
+///|
 /// The core's `adbShare` for fx_adb: lent to Willow (ws1/st1) and how its adb holds the phone, the ports the app found.
 fn fx_adb_share() -> mbt_compat::MbtJson {
   let lent = fn(adb : String, fields : Array[(String, mbt_compat::MbtJson)]) {
-    obj({ let __mbt_cas_50 = [("sharing", mbt_compat::MbtJson::boolean(true)), ("station", str("ws1/st1")), ("phase", str("offered")), ("serial", str("127.0.0.1:37762")), ("adb", str(adb)), ("tunnels", mbt_compat::MbtJson::number(0.0)), ("connectPort", mbt_compat::MbtJson::number(41239.0))]; mbt_compat::arr_append(__mbt_cas_50, fields); __mbt_cas_50 })
+    obj({ let __mbt_cas_57 = [("sharing", mbt_compat::MbtJson::boolean(true)), ("station", str("ws1/st1")), ("phase", str("offered")), ("serial", str("127.0.0.1:37762")), ("adb", str(adb)), ("tunnels", mbt_compat::MbtJson::number(0.0)), ("connectPort", mbt_compat::MbtJson::number(41239.0))]; mbt_compat::arr_append(__mbt_cas_57, fields); __mbt_cas_57 })
 
   }
   // lent for a chat's grant (the station's adb as `adb` holds the phone), as a core of grants says it: the first lending
   // at its top, each in `lends`
   let granted = fn(adb : String, fields : Array[(String, mbt_compat::MbtJson)]) {
-    lent(adb, ({ let __mbt_sp_51 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_51.push(("on", mbt_compat::MbtJson::boolean(true))); __mbt_sp_51.push(("lends", mbt_compat::MbtJson::array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str(adb)), ("serial", str("127.0.0.1:37762")), ("tunnels", mbt_compat::MbtJson::number(0.0))])]))); __mbt_sp_51.push(("grants", mbt_compat::MbtJson::array([obj([("station", str("ws1/st1")), ("id", str("p-1")), ("session", str("s-c1")), ("chatTitle", str("通知权限检查")), ("reason", str("装上刚编好的测试包，看首屏在折叠屏展开时排得对不对")), ("status", str("granted")), ("scope", str("chat"))])]))); let __mbt_sps_53 : Array[(String, mbt_compat::MbtJson)] = fields; for __mbt_spe_52 in __mbt_sps_53 { __mbt_sp_51.push(__mbt_spe_52) }; __mbt_sp_51 }))
+    lent(adb, ({ let __mbt_sp_58 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_58.push(("on", mbt_compat::MbtJson::boolean(true))); __mbt_sp_58.push(("lends", mbt_compat::MbtJson::array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str(adb)), ("serial", str("127.0.0.1:37762")), ("tunnels", mbt_compat::MbtJson::number(0.0))])]))); __mbt_sp_58.push(("grants", mbt_compat::MbtJson::array([obj([("station", str("ws1/st1")), ("id", str("p-1")), ("session", str("s-c1")), ("chatTitle", str("通知权限检查")), ("reason", str("装上刚编好的测试包，看首屏在折叠屏展开时排得对不对")), ("status", str("granted")), ("scope", str("chat"))])]))); let __mbt_sps_60 : Array[(String, mbt_compat::MbtJson)] = fields; for __mbt_spe_59 in __mbt_sps_60 { __mbt_sp_58.push(__mbt_spe_59) }; __mbt_sp_58 }))
   }
   // a device on the person's own lock
   let device = fn(key : String, label : String, me : Bool) { obj([("key", str(key)), ("label", str(label)), ("me", mbt_compat::MbtJson::boolean(me))]) }
@@ -4108,6 +4223,10 @@ fn fx_adb_share() -> mbt_compat::MbtJson {
     lent("connected", [("personal", mbt_compat::MbtJson::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", mbt_compat::MbtJson::array([])), ("approvers", personal_lock_approvers(false))])]))])
     "lock-finding" =>
     lent("connected", [("personal", mbt_compat::MbtJson::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", mbt_compat::MbtJson::array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("finding")), ("devices", mbt_compat::MbtJson::number(0.0))]))])]))])
+    // on the person's own lock, joining the one their stations keep beside it: the code one of those devices shows
+    // on the person's own lock, joining the one their stations keep beside it: the code one of those devices shows
+    "lock-member-code" =>
+    lent("connected", [("personal", mbt_compat::MbtJson::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("member")), ("devices", mbt_compat::MbtJson::array([device("ed25519:aa", "iPhone 16", true)])), ("pair", obj([("state", str("code")), ("devices", mbt_compat::MbtJson::number(1.0)), ("untilText", str("14:05 前有效")), ("showing", mbt_compat::MbtJson::array([str("林的 MacBook Pro · still.fail 桌面版")])), ("unverifiedText", str("这些设备名称来自 station，尚未核实：只输入你面前那台设备上显示的安全码"))]))])]))])
     "lock-replaced" => lent("connected", [("personal", mbt_compat::MbtJson::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("replaced")), ("devices", mbt_compat::MbtJson::array([]))])]))])
     // two accounts signed in here: another's lock has this device on it, the workspace's account (u1) is to be approved
     // on its own (`multi`), or set it up again elsewhere (`multi-replaced`); or the other way round (`multi-member`)

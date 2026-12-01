@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "motion"
@@ -50,7 +50,7 @@ test "panel centred, 大屏 keyboard and mouse: plain, with what it says, a foot
     // (said a dialog titled as it is: an untitled one says no label of its own, read out by what it holds)
     drawn.push(mbt_compat::opt_map(t.query(.Dialog), fn(_) { tree_said(.Dialog, if kind == "untitled" { "" } else { "面板" }) is Some(_) }))
   }
-  { let __mbt_aa_19534 = out; let __mbt_aa_19535 : String = (
+  { let __mbt_aa_19646 = out; let __mbt_aa_19647 : String = (
     #|[
     #|  "plain: dialog Some((面板, (380, 313, 520, 174))) title [(404, 340, 34, 22)] says [] words [(404, 391, 472, 22)] ok Some((406, 429, 468, 32)) close Some((844, 333, 36, 36)) focus None row0 []",
     #|  "says: dialog Some((面板, (380, 300, 520, 200))) title [(404, 327, 34, 22)] says [(404, 366, 472, 20)] words [(404, 404, 472, 22)] ok Some((406, 442, 468, 32)) close Some((844, 320, 36, 36)) focus None row0 []",
@@ -61,8 +61,8 @@ test "panel centred, 大屏 keyboard and mouse: plain, with what it says, a foot
     #|  "tall 500: dialog Some((面板, (380, 95, 520, 310))) title [(404, 122, 34, 22)] says [] words [] ok Some((824, 351, 54, 32)) close Some((844, 115, 36, 36)) focus None row0 [(404, 173, 472, 22)]",
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19534; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19535, "panel_centred_wbtest.mbt:36") }
-  { let __mbt_aa_19536 = drawn; let __mbt_aa_19537 = [Some(true), Some(true), Some(true), Some(true), Some(true), Some(true), Some(true)]; if !(__mbt_aa_19536 == __mbt_aa_19537) { panic("assert_eq failed at panel_centred_wbtest.mbt:50") } }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19646; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19647, "panel_centred_wbtest.mbt:36") }
+  { let __mbt_aa_19648 = drawn; let __mbt_aa_19649 = [Some(true), Some(true), Some(true), Some(true), Some(true), Some(true), Some(true)]; if !(__mbt_aa_19648 == __mbt_aa_19649) { panic("assert_eq failed at panel_centred_wbtest.mbt:50") } }
 }
 
 ///|
@@ -93,7 +93,7 @@ test "panel centred, 大屏 keyboard and mouse: closed by its close button, by E
     t.run_for(ui::move_most_ms)
     out.push("\{how}: focus closed \{ui::some_text(at_close)} midway \{ui::some_text(midway)} then presenting \{sf::presenting()} gone \{gone.v} said \{ui::list_text(said)} focus \{ui::some_text(mbt_compat::opt_map(t.focused(), fn(s) { "\{(s.role).to_string()} \{s.label}" }))}")
   }
-  { let __mbt_aa_19538 = out; let __mbt_aa_19539 : String = (
+  { let __mbt_aa_19650 = out; let __mbt_aa_19651 : String = (
     #|[
     #|  "close: focus closed Some(TextField 发消息) midway Some(TextField 发消息) then presenting false gone 1 said [] focus Some(TextField 发消息)",
     #|  "escape: focus closed Some(TextField 发消息) midway Some(TextField 发消息) then presenting false gone 1 said [] focus Some(TextField 发消息)",
@@ -102,7 +102,7 @@ test "panel centred, 大屏 keyboard and mouse: closed by its close button, by E
     #|  "untitled close pressed: focus closed Some(TextField 发消息) midway Some(TextField 发消息) then presenting false gone 1 said [] focus Some(TextField 发消息)",
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19538; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19539, "panel_centred_wbtest.mbt:80") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19650; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19651, "panel_centred_wbtest.mbt:80") }
 }
 
 ///|
@@ -135,14 +135,14 @@ test "panel centred, 大屏 keyboard and mouse: untitled saying something; what 
   holds.set(false)
   t.run_for(ui::move_most_ms)
   out.push("holds nothing: dialog \{ui::some_text(mbt_compat::opt_map(dialog(t), fn(d) { "(\{d.0}, \{ui::rect_text(d.1)})" }))} foot words \{ui::list_text(mbt_compat::arr_map(w(t, "脚注"), ui::rect_text))} ok \{ui::some_text(mbt_compat::opt_map(mbt_compat::opt_map(t.query(.Button, label="好的"), fn(s) { tenth4(s.rect) }), ui::rect_text))}")
-  { let __mbt_aa_19540 = out; let __mbt_aa_19541 : String = (
+  { let __mbt_aa_19652 = out; let __mbt_aa_19653 : String = (
     #|[
     #|  "untitled says: dialog Some((关闭 说明的话 面板里的话，长一些，好看它怎么折行 好的, (380, 311, 520, 178))) title [] says [(404, 341, 472, 20)] words [(404, 393, 472, 22)] ok Some((406, 431, 468, 32)) close Some((844, 331, 36, 36)) focus None",
     #|  "holds: dialog Some((面板, (380, 311, 520, 178))) words [(404, 389, 472, 22)] foot words [(788, 440, 28, 22)] ok Some((824, 435, 54, 32))",
     #|  "holds nothing: dialog Some((面板, (380, 331, 520, 138))) foot words [(788, 420, 28, 22)] ok Some((824, 415, 54, 32))",
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19540; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19541, "panel_centred_wbtest.mbt:127") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19652; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19653, "panel_centred_wbtest.mbt:127") }
 }
 
 ///|
@@ -185,7 +185,7 @@ test "panel centred, 大屏 keyboard and mouse: untitled, what it holds reaching
   }
   // (drawn before it, under it, as on main (646 and 647); the press there closing it, on main closing nothing: Some(false),
   // true, 0, 0)
-  { let __mbt_aa_19542 = (after, sf::presenting(), gone.v, under.v); let __mbt_aa_19543 = (Some(false), false, 1, 0); if !(__mbt_aa_19542 == __mbt_aa_19543) { panic("assert_eq failed at panel_centred_wbtest.mbt:183") } }
+  { let __mbt_aa_19654 = (after, sf::presenting(), gone.v, under.v); let __mbt_aa_19655 = (Some(false), false, 1, 0); if !(__mbt_aa_19654 == __mbt_aa_19655) { panic("assert_eq failed at panel_centred_wbtest.mbt:183") } }
 }
 
 ///|
@@ -200,5 +200,5 @@ test "panel centred, 大屏 keyboard and mouse: untitled, Tab pressed twice: rea
     out.push(mbt_compat::opt_map(t.focused(), fn(s) { "\{(s.role).to_string()} \{s.label}" }))
   }
   // (on its button, its one stop (its close button none: tab_stop), and there it stays)
-  { let __mbt_aa_19544 = out; let __mbt_aa_19545 = [Some("Button 好的"), Some("Button 好的")]; if !(__mbt_aa_19544 == __mbt_aa_19545) { panic("assert_eq failed at panel_centred_wbtest.mbt:198") } }
+  { let __mbt_aa_19656 = out; let __mbt_aa_19657 = [Some("Button 好的"), Some("Button 好的")]; if !(__mbt_aa_19656 == __mbt_aa_19657) { panic("assert_eq failed at panel_centred_wbtest.mbt:198") } }
 }

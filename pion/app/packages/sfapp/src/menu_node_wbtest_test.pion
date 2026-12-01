@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -53,7 +53,7 @@ test "大屏, keyboard and mouse: a menu presented at a point: drawn by the wind
   let (x, y, w, h) = mbt_compat::opt_unwrap(t.query(.MenuItem, label="重命名")).rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16312 = (tree_menu, py >= 300.0, chosen, sf::presenting(), t.query(view::Role::Menu) is Option::None); let __mbt_aa_16313 = (true, true, [1], false, true); if !(__mbt_aa_16312 == __mbt_aa_16313) { panic("assert_eq failed at menu_node_wbtest.mbt:37") } }
+  { let __mbt_aa_16343 = (tree_menu, py >= 300.0, chosen, sf::presenting(), t.query(view::Role::Menu) is Option::None); let __mbt_aa_16344 = (true, true, [1], false, true); if !(__mbt_aa_16343 == __mbt_aa_16344) { panic("assert_eq failed at menu_node_wbtest.mbt:37") } }
 }
 
 ///|
@@ -66,7 +66,7 @@ test "大屏, keyboard and mouse: a menu presented, nothing lit: Down to its fir
   t.key(ui::key_code_down)
   t.key(ui::key_code_enter)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16314 = (chosen, sf::presenting()); let __mbt_aa_16315 = ([2], false); if !(__mbt_aa_16314 == __mbt_aa_16315) { panic("assert_eq failed at menu_node_wbtest.mbt:50") } }
+  { let __mbt_aa_16345 = (chosen, sf::presenting()); let __mbt_aa_16346 = ([2], false); if !(__mbt_aa_16345 == __mbt_aa_16346) { panic("assert_eq failed at menu_node_wbtest.mbt:50") } }
 }
 
 ///|
@@ -79,7 +79,7 @@ test "大屏, keyboard and mouse: a menu presented, letters typed: b to the firs
   t.key(ui::key_of_char('b'))
   t.key(ui::key_code_enter)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16316 = chosen; let __mbt_aa_16317 = [2]; if !(__mbt_aa_16316 == __mbt_aa_16317) { panic("assert_eq failed at menu_node_wbtest.mbt:63") } }
+  { let __mbt_aa_16347 = chosen; let __mbt_aa_16348 = [2]; if !(__mbt_aa_16347 == __mbt_aa_16348) { panic("assert_eq failed at menu_node_wbtest.mbt:63") } }
 }
 
 ///|
@@ -88,7 +88,7 @@ test "大屏, keyboard and mouse: a menu presented at a point near the window's 
   sf::menu(menu_items_counting(["复制", "重命名", "删除"], []), from=sf::at_point(600.0, 780.0))
   t.run_for(ui::move_most_ms)
   let (_, py, _, ph) = mbt_compat::opt_unwrap(t.query(view::Role::Menu)).rect
-  { let __mbt_aa_16318 = (py + ph <= 780.0 + 0.5, py >= 0.0); let __mbt_aa_16319 = (true, true); let __mbt_aa_16320 : String = "panel \{mbt_compat::double_to_string(py)} \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_16318 == __mbt_aa_16319) { panic("assert_eq failed at menu_node_wbtest.mbt:72" + ": " + __mbt_aa_16320) } }
+  { let __mbt_aa_16349 = (py + ph <= 780.0 + 0.5, py >= 0.0); let __mbt_aa_16350 = (true, true); let __mbt_aa_16351 : String = "panel \{mbt_compat::double_to_string(py)} \{mbt_compat::double_to_string(ph)}"; if !(__mbt_aa_16349 == __mbt_aa_16350) { panic("assert_eq failed at menu_node_wbtest.mbt:72" + ": " + __mbt_aa_16351) } }
 }
 
 ///|
@@ -108,7 +108,7 @@ test "大屏, keyboard and mouse, a short window: a menu taller than it: its pan
     Some((_, y, _, h)) => y >= py - 0.5 && y + h <= py + ph + 0.5
     Option::None => false
   }
-  { let __mbt_aa_16321 = (within, seen); let __mbt_aa_16322 = (true, true); let __mbt_aa_16323 : String = "panel \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py, pw, ph); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} last \{mbt_compat::mbt_debug_render(match (last) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_16321 == __mbt_aa_16322) { panic("assert_eq failed at menu_node_wbtest.mbt:92" + ": " + __mbt_aa_16323) } }
+  { let __mbt_aa_16352 = (within, seen); let __mbt_aa_16353 = (true, true); let __mbt_aa_16354 : String = "panel \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py, pw, ph); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} last \{mbt_compat::mbt_debug_render(match (last) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_16352 == __mbt_aa_16353) { panic("assert_eq failed at menu_node_wbtest.mbt:92" + ": " + __mbt_aa_16354) } }
 }
 
 ///|
@@ -116,7 +116,7 @@ test "小屏: a menu presented: a sheet still, the old frame's, nothing of it th
   let t = menu_tester(390.0, 844.0, 2)
   sf::menu(menu_items_counting(["复制", "重命名", "删除"], []), from=sf::at_point(200.0, 700.0))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16324 = (tree_said(view::Role::Menu, "") is Option::None, t.find("重命名") is Some(_)); let __mbt_aa_16325 = (true, true); if !(__mbt_aa_16324 == __mbt_aa_16325) { panic("assert_eq failed at menu_node_wbtest.mbt:100") } }
+  { let __mbt_aa_16355 = (tree_said(view::Role::Menu, "") is Option::None, t.find("重命名") is Some(_)); let __mbt_aa_16356 = (true, true); if !(__mbt_aa_16355 == __mbt_aa_16356) { panic("assert_eq failed at menu_node_wbtest.mbt:100") } }
 }
 
 ///|
@@ -142,7 +142,7 @@ test "大屏, keyboard and mouse, a short window: a menu taller than it, the poi
   t.key(ui::key_code_enter)
   t.key(ui::key_code_enter)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16326 = (focused, seen, chosen); let __mbt_aa_16327 = (Some("第29项"), true, [29]); let __mbt_aa_16328 : String = "panel \{mbt_compat::double_to_string(py)} \{mbt_compat::double_to_string(ph)} last \{mbt_compat::mbt_debug_render(match (last) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_16326 == __mbt_aa_16327) { panic("assert_eq failed at menu_node_wbtest.mbt:126" + ": " + __mbt_aa_16328) } }
+  { let __mbt_aa_16357 = (focused, seen, chosen); let __mbt_aa_16358 = (Some("第29项"), true, [29]); let __mbt_aa_16359 : String = "panel \{mbt_compat::double_to_string(py)} \{mbt_compat::double_to_string(ph)} last \{mbt_compat::mbt_debug_render(match (last) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_16357 == __mbt_aa_16358) { panic("assert_eq failed at menu_node_wbtest.mbt:126" + ": " + __mbt_aa_16359) } }
 }
 
 ///|
@@ -167,7 +167,7 @@ test "大屏, keyboard and mouse: a menu with a heading, a line and an item not 
   let closed_down = !sf::presenting()
   t.touch_at(2, 1100.0, 150.0, t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16329 = (chosen, open_still, closed_down); if !(__mbt_aa_16329 == ([], true, true)) { panic("assert_eq failed at menu_node_wbtest.mbt:156") } }
+  { let __mbt_aa_16360 = (chosen, open_still, closed_down); if !(__mbt_aa_16360 == ([], true, true)) { panic("assert_eq failed at menu_node_wbtest.mbt:156") } }
 }
 
 ///|
@@ -190,7 +190,7 @@ test "大屏, touch: the chat's message field typed in, a menu presented over it
   let (keyboard, words, _, _) = t.ime()
   let closed = (said(), keyboard, words, sf::presenting())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16330 = (open, closed, sf::presenting()); let __mbt_aa_16331 = (("TextField 发消息", true, "改", true), ("TextField 发消息", true, "改好", false), false); if !(__mbt_aa_16330 == __mbt_aa_16331) { panic("assert_eq failed at menu_node_wbtest.mbt:179") } }
+  { let __mbt_aa_16361 = (open, closed, sf::presenting()); let __mbt_aa_16362 = (("TextField 发消息", true, "改", true), ("TextField 发消息", true, "改好", false), false); if !(__mbt_aa_16361 == __mbt_aa_16362) { panic("assert_eq failed at menu_node_wbtest.mbt:179") } }
 }
 
 ///|
@@ -223,7 +223,7 @@ test "大屏, keyboard and mouse, a short window: a menu taller than it, the poi
   t.key(ui::key_code_enter)
   t.run_for(ui::move_most_ms)
   let want = mbt_compat::arr_search(labels, under.unwrap_or("")).unwrap_or(-1)
-  { let __mbt_aa_16332 = (after_end, under != Some("第29项") && under is Some(_), moved == under, chosen); let __mbt_aa_16333 = (Some("第29项"), true, true, [want]); let __mbt_aa_16334 : String = "under \{mbt_compat::mbt_debug_render(match (under) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} moved \{mbt_compat::mbt_debug_render(match (moved) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_16332 == __mbt_aa_16333) { panic("assert_eq failed at menu_node_wbtest.mbt:215" + ": " + __mbt_aa_16334) } }
+  { let __mbt_aa_16363 = (after_end, under != Some("第29项") && under is Some(_), moved == under, chosen); let __mbt_aa_16364 = (Some("第29项"), true, true, [want]); let __mbt_aa_16365 : String = "under \{mbt_compat::mbt_debug_render(match (under) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} moved \{mbt_compat::mbt_debug_render(match (moved) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_16363 == __mbt_aa_16364) { panic("assert_eq failed at menu_node_wbtest.mbt:215" + ": " + __mbt_aa_16365) } }
 }
 
 ///|
@@ -249,7 +249,7 @@ test "大屏, touch: the chat's message field typed in, a menu presented over it
   t.run_for(ui::move_most_ms)
   let (keyboard, words, _, _) = t.ime()
   let escaped = (said(), keyboard, words, sf::presenting())
-  { let __mbt_aa_16335 = (entered, wheeled, escaped); let __mbt_aa_16336 = (("TextField 发消息", "改好", true), (true, true), ("TextField 发消息", true, "改好", false)); if !(__mbt_aa_16335 == __mbt_aa_16336) { panic("assert_eq failed at menu_node_wbtest.mbt:245") } }
+  { let __mbt_aa_16366 = (entered, wheeled, escaped); let __mbt_aa_16367 = (("TextField 发消息", "改好", true), (true, true), ("TextField 发消息", true, "改好", false)); if !(__mbt_aa_16366 == __mbt_aa_16367) { panic("assert_eq failed at menu_node_wbtest.mbt:245") } }
 }
 
 ///|
@@ -299,7 +299,7 @@ test "大屏, touch: a menu presented over the message field typed in, a finger 
   t.run_for(ui::move_most_ms)
   let c_letter = menu_field_said(t)
   let kept = "TextField 发消息 ime=true words=改好"
-  { let __mbt_aa_16337 = [a_on, a_esc, b_enter, c_down, c_letter]; let __mbt_aa_16338 = [kept + " open=true", kept + " open=false", kept + " open=true", kept + " open=true", kept + " open=true"]; if !(__mbt_aa_16337 == __mbt_aa_16338) { panic("assert_eq failed at menu_node_wbtest.mbt:298") } }
+  { let __mbt_aa_16368 = [a_on, a_esc, b_enter, c_down, c_letter]; let __mbt_aa_16369 = [kept + " open=true", kept + " open=false", kept + " open=true", kept + " open=true", kept + " open=true"]; if !(__mbt_aa_16368 == __mbt_aa_16369) { panic("assert_eq failed at menu_node_wbtest.mbt:298") } }
 }
 
 ///|
@@ -339,7 +339,7 @@ test "大屏, touch: a menu presented over the message field typed in, then a mo
   t.run_for(ui::move_most_ms)
   let d_tap = menu_field_said(t)
   let field = "TextField 发消息 ime=true words=改好 open=false"
-  { let __mbt_aa_16339 = ([a_on, a_esc, b_enter, d_tap], chosen); let __mbt_aa_16340 = (["MenuItem 二项 ime=false words= open=true", field, field, field], [1, 0]); if !(__mbt_aa_16339 == __mbt_aa_16340) { panic("assert_eq failed at menu_node_wbtest.mbt:341") } }
+  { let __mbt_aa_16370 = ([a_on, a_esc, b_enter, d_tap], chosen); let __mbt_aa_16371 = (["MenuItem 二项 ime=false words= open=true", field, field, field], [1, 0]); if !(__mbt_aa_16370 == __mbt_aa_16371) { panic("assert_eq failed at menu_node_wbtest.mbt:341") } }
 }
 
 ///|
@@ -378,7 +378,7 @@ test "大屏, keyboard and mouse: a menu presented, Down to its first item, then
     out.push((down, enter, menu_keys_said(t, chosen)))
   }
   let held = ("MenuItem 一项 open=true chosen=[]", "MenuItem 一项 open=true chosen=[]", "TextField 发消息 open=false chosen=[]")
-  { let __mbt_aa_16341 = out; let __mbt_aa_16342 = [held, held, held, held]; if !(__mbt_aa_16341 == __mbt_aa_16342) { panic("assert_eq failed at menu_node_wbtest.mbt:383") } }
+  { let __mbt_aa_16372 = out; let __mbt_aa_16373 = [held, held, held, held]; if !(__mbt_aa_16372 == __mbt_aa_16373) { panic("assert_eq failed at menu_node_wbtest.mbt:383") } }
 }
 
 ///|
@@ -400,7 +400,7 @@ test "大屏, keyboard and mouse: a menu presented, Tab or Shift+Tab from its pa
   }
   let panel = "Menu open=true chosen=[]"
   let row = "MenuItem 一项 open=true chosen=[]"
-  { let __mbt_aa_16343 = out; let __mbt_aa_16344 = [(panel, row), (panel, row), (row, panel), (row, panel)]; if !(__mbt_aa_16343 == __mbt_aa_16344) { panic("assert_eq failed at menu_node_wbtest.mbt:405") } }
+  { let __mbt_aa_16374 = out; let __mbt_aa_16375 = [(panel, row), (panel, row), (row, panel), (row, panel)]; if !(__mbt_aa_16374 == __mbt_aa_16375) { panic("assert_eq failed at menu_node_wbtest.mbt:405") } }
 }
 
 ///|
@@ -428,7 +428,7 @@ test "大屏, keyboard and mouse: a menu's items given anew as it is open (one, 
   let lit = mbt_compat::opt_map(t.focused(), fn(s) { s.label })
   t.key(ui::key_code_enter)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16345 = (before, rows, shown, after, lit, done, sf::presenting()); let __mbt_aa_16346 = (Some(true), ["下载 2 个文件", "复制路径", "删除 2 项"], [1.0], Some(true), Some("删除 2 项"), ["删除 2 项"], false); if !(__mbt_aa_16345 == __mbt_aa_16346) { panic("assert_eq failed at menu_node_wbtest.mbt:432") } }
+  { let __mbt_aa_16376 = (before, rows, shown, after, lit, done, sf::presenting()); let __mbt_aa_16377 = (Some(true), ["下载 2 个文件", "复制路径", "删除 2 项"], [1.0], Some(true), Some("删除 2 项"), ["删除 2 项"], false); if !(__mbt_aa_16376 == __mbt_aa_16377) { panic("assert_eq failed at menu_node_wbtest.mbt:432") } }
 }
 
 ///|
@@ -446,14 +446,14 @@ test "大屏, keyboard and mouse: a menu's row made one not to be chosen as it i
   t.frame()
   let off_pressed = (done.copy(), sf::presenting())
   // (not to be chosen: pressed, nothing done, still open)
-  { let __mbt_aa_16347 = off_pressed; if !(__mbt_aa_16347 == ([], true)) { panic("assert_eq failed at menu_node_wbtest.mbt:453") } }
+  { let __mbt_aa_16378 = off_pressed; if !(__mbt_aa_16378 == ([], true)) { panic("assert_eq failed at menu_node_wbtest.mbt:453") } }
   held[1] = menu_item_doing("移到废纸篓", done)
   sf::presented_changed()
   t.frame()
   let (x, y, w, h) = t.get(.MenuItem, label="移到废纸篓").rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16348 = (off_pressed, done, sf::presenting()); if !(__mbt_aa_16348 == (([], true), ["移到废纸篓"], false)) { panic("assert_eq failed at menu_node_wbtest.mbt:460") } }
+  { let __mbt_aa_16379 = (off_pressed, done, sf::presenting()); if !(__mbt_aa_16379 == (([], true), ["移到废纸篓"], false)) { panic("assert_eq failed at menu_node_wbtest.mbt:460") } }
 }
 
 ///|
@@ -486,11 +486,11 @@ test "大屏, keyboard and mouse: a menu's row lit, Tab to its panel, then that 
     t.run_for(ui::move_most_ms)
     out.push((change, lit, panel, tabbed, done))
   }
-  { let __mbt_aa_16349 = out; let __mbt_aa_16350 = [
+  { let __mbt_aa_16380 = out; let __mbt_aa_16381 = [
     ("off", Some("二项"), Some(true), Some("一项"), ["一项"]),
     ("gone", Some("二项"), Some(true), Some("一项"), ["一项"]),
     ("heading", Some("二项"), Some(true), Some("一项"), ["一项"]),
-  ]; if !(__mbt_aa_16349 == __mbt_aa_16350) { panic("assert_eq failed at menu_node_wbtest.mbt:492") } }
+  ]; if !(__mbt_aa_16380 == __mbt_aa_16381) { panic("assert_eq failed at menu_node_wbtest.mbt:492") } }
 }
 
 ///|
@@ -499,7 +499,7 @@ test "大屏, keyboard and mouse: a menu presented beside the window's corner st
   sf::menu(menu_items_counting(["复制", "重命名", "删除"], []), from=sf::at_point(0.0, 0.0))
   t.run_for(ui::move_most_ms)
   let (x, y, _, _) = t.get(view::Role::Menu).rect
-  { let __mbt_aa_16351 = (x, y); let __mbt_aa_16352 = (8.0, 8.0); if !(__mbt_aa_16351 == __mbt_aa_16352) { panic("assert_eq failed at menu_node_wbtest.mbt:505") } }
+  { let __mbt_aa_16382 = (x, y); let __mbt_aa_16383 = (8.0, 8.0); if !(__mbt_aa_16382 == __mbt_aa_16383) { panic("assert_eq failed at menu_node_wbtest.mbt:505") } }
 }
 
 ///|
@@ -523,7 +523,7 @@ test "大屏, keyboard and mouse: a menu's rows go round as a Mac's: Up from the
   let down = mbt_compat::opt_map(t.focused(), fn(s) { s.label })
   t.key(ui::key_code_enter)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16353 = (up, down, chosen); let __mbt_aa_16354 = (Some("三项"), Some("一项"), [0]); if !(__mbt_aa_16353 == __mbt_aa_16354) { panic("assert_eq failed at menu_node_wbtest.mbt:526") } }
+  { let __mbt_aa_16384 = (up, down, chosen); let __mbt_aa_16385 = (Some("三项"), Some("一项"), [0]); if !(__mbt_aa_16384 == __mbt_aa_16385) { panic("assert_eq failed at menu_node_wbtest.mbt:526") } }
 }
 
 ///|
@@ -539,9 +539,9 @@ test "大屏, keyboard and mouse: an item that asks more first (further): its ch
   let end_of_share = t.sources_at(sx + sw - 24.0, sy + sh / 2.0)
   let end_of_long = t.sources_at(lx + lw - 24.0, ly + lh / 2.0)
   let (wx, _, ww, _) = mbt_compat::opt_unwrap(t.rect_of("分享"))
-  { let __mbt_aa_16355 = sw == lw; let __mbt_aa_16356 : String = "\{mbt_compat::double_to_string(sw)} \{mbt_compat::double_to_string(lw)}"; if !(__mbt_aa_16355) { panic("assertion failed at menu_node_wbtest.mbt:545: " + __mbt_aa_16356) } }
-  { let __mbt_aa_16357 = end_of_share.contains("tool_node.mbt"); let __mbt_aa_16358 : String = end_of_share; if !(__mbt_aa_16357) { panic("assertion failed at menu_node_wbtest.mbt:546: " + __mbt_aa_16358) } }
-  { let __mbt_aa_16359 = !end_of_long.contains("tool_node.mbt"); let __mbt_aa_16360 : String = end_of_long; if !(__mbt_aa_16359) { panic("assertion failed at menu_node_wbtest.mbt:547: " + __mbt_aa_16360) } }
+  { let __mbt_aa_16386 = sw == lw; let __mbt_aa_16387 : String = "\{mbt_compat::double_to_string(sw)} \{mbt_compat::double_to_string(lw)}"; if !(__mbt_aa_16386) { panic("assertion failed at menu_node_wbtest.mbt:545: " + __mbt_aa_16387) } }
+  { let __mbt_aa_16388 = end_of_share.contains("tool_node.mbt"); let __mbt_aa_16389 : String = end_of_share; if !(__mbt_aa_16388) { panic("assertion failed at menu_node_wbtest.mbt:546: " + __mbt_aa_16389) } }
+  { let __mbt_aa_16390 = !end_of_long.contains("tool_node.mbt"); let __mbt_aa_16391 : String = end_of_long; if !(__mbt_aa_16390) { panic("assertion failed at menu_node_wbtest.mbt:547: " + __mbt_aa_16391) } }
   // (its words where they were: the chevron is not right after them)
-  { let __mbt_aa_16361 = sx + sw - 24.0 > wx + ww + 40.0; let __mbt_aa_16362 : String = "\{mbt_compat::double_to_string(wx)} \{mbt_compat::double_to_string(ww)} \{mbt_compat::double_to_string(sx)} \{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_16361) { panic("assertion failed at menu_node_wbtest.mbt:549: " + __mbt_aa_16362) } }
+  { let __mbt_aa_16392 = sx + sw - 24.0 > wx + ww + 40.0; let __mbt_aa_16393 : String = "\{mbt_compat::double_to_string(wx)} \{mbt_compat::double_to_string(ww)} \{mbt_compat::double_to_string(sx)} \{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_16392) { panic("assertion failed at menu_node_wbtest.mbt:549: " + __mbt_aa_16393) } }
 }

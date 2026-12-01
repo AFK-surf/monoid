@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 
@@ -71,12 +71,12 @@ test "the spacing sweep counts row and heading alignment faults" {
       faults.push("example: \{rule}: known")
     }
   }
-  { let __mbt_aa_13755 = gaps_wrong("zh 1/2", faults) is Option::None; mbt_compat::assert_true(__mbt_aa_13755, "gaps_known_wbtest.mbt:108") }
+  { let __mbt_aa_13786 = gaps_wrong("zh 1/2", faults) is Option::None; mbt_compat::assert_true(__mbt_aa_13786, "gaps_known_wbtest.mbt:108") }
   faults.push("example: rule 8: a heading is not aligned with its rows")
-  { let __mbt_aa_13756 = gaps_wrong("zh 1/2", faults) is Some(_); mbt_compat::assert_true(__mbt_aa_13756, "gaps_known_wbtest.mbt:110") }
+  { let __mbt_aa_13787 = gaps_wrong("zh 1/2", faults) is Some(_); mbt_compat::assert_true(__mbt_aa_13787, "gaps_known_wbtest.mbt:110") }
   faults.pop() |> ignore
   faults.push("example: rule 10: a new kind of spacing fault")
-  { let __mbt_aa_13757 = gaps_wrong("zh 1/2", faults) is Some(_); mbt_compat::assert_true(__mbt_aa_13757, "gaps_known_wbtest.mbt:113") }
+  { let __mbt_aa_13788 = gaps_wrong("zh 1/2", faults) is Some(_); mbt_compat::assert_true(__mbt_aa_13788, "gaps_known_wbtest.mbt:113") }
 }
 
 ///|

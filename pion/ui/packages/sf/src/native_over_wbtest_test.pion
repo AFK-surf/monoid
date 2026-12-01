@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 
@@ -43,7 +43,7 @@ test "what is up over the window says its actions as one set: built again, what 
   up.v = false
   native_over_gone()
   let gone = (native_over.up, over_ids())
-  { let __mbt_aa_4028 = (again, other, kept, gone); if !(__mbt_aa_4028 == (["over/close", "over/full"], ["over/download"], (true, ["over/download"]), (false, []))) { panic("assert_eq failed at native_over_wbtest.mbt:34") } }
+  { let __mbt_aa_4039 = (again, other, kept, gone); if !(__mbt_aa_4039 == (["over/close", "over/full"], ["over/download"], (true, ["over/download"]), (false, []))) { panic("assert_eq failed at native_over_wbtest.mbt:34") } }
 }
 
 // What is up over the window said by more than one (native_bars.mbt's claims): the highest of those still up handed,
@@ -71,27 +71,27 @@ test "what is up over the window said by a page and by what is over it: the one 
   native_over_act("a", "A", "a", fn() { })
   native_over_up("viewer", alive=fn() { over_up.v }, owner="viewer", over=2) |> ignore
   native_over_act("close", "Close", "close", fn() { }, lead=true)
-  { let __mbt_aa_4029 = handed(); let __mbt_aa_4030 = ("viewer", ["lead/over/close"]); let __mbt_aa_4031 : String = "the one over it"; if !(__mbt_aa_4029 == __mbt_aa_4030) { panic("assert_eq failed at native_over_wbtest.mbt:67" + ": " + __mbt_aa_4031) } }
+  { let __mbt_aa_4040 = handed(); let __mbt_aa_4041 = ("viewer", ["lead/over/close"]); let __mbt_aa_4042 : String = "the one over it"; if !(__mbt_aa_4040 == __mbt_aa_4041) { panic("assert_eq failed at native_over_wbtest.mbt:67" + ": " + __mbt_aa_4042) } }
   // (the page built again under it, said again: another action)
   native_over_up("page", alive=fn() { page_up.v }) |> ignore
   native_over_act("b", "B", "b", fn() { })
   native_over_gone()
-  { let __mbt_aa_4032 = handed(); let __mbt_aa_4033 = ("viewer", ["lead/over/close"]); let __mbt_aa_4034 : String = "still the one over it"; if !(__mbt_aa_4032 == __mbt_aa_4033) { panic("assert_eq failed at native_over_wbtest.mbt:72" + ": " + __mbt_aa_4034) } }
+  { let __mbt_aa_4043 = handed(); let __mbt_aa_4044 = ("viewer", ["lead/over/close"]); let __mbt_aa_4045 : String = "still the one over it"; if !(__mbt_aa_4043 == __mbt_aa_4044) { panic("assert_eq failed at native_over_wbtest.mbt:72" + ": " + __mbt_aa_4045) } }
   over_up.v = false
   native_over_gone()
-  { let __mbt_aa_4035 = handed(); let __mbt_aa_4036 = ("page", ["over/b"]); let __mbt_aa_4037 : String = "gone: the page's, as it said it last"; if !(__mbt_aa_4035 == __mbt_aa_4036) { panic("assert_eq failed at native_over_wbtest.mbt:75" + ": " + __mbt_aa_4037) } }
+  { let __mbt_aa_4046 = handed(); let __mbt_aa_4047 = ("page", ["over/b"]); let __mbt_aa_4048 : String = "gone: the page's, as it said it last"; if !(__mbt_aa_4046 == __mbt_aa_4047) { panic("assert_eq failed at native_over_wbtest.mbt:75" + ": " + __mbt_aa_4048) } }
   page_up.v = false
   native_over_gone()
-  { let __mbt_aa_4038 = !native_over.up; let __mbt_aa_4039 : String = "none up"; if !(__mbt_aa_4038) { panic("assertion failed at native_over_wbtest.mbt:78: " + __mbt_aa_4039) } }
+  { let __mbt_aa_4049 = !native_over.up; let __mbt_aa_4050 : String = "none up"; if !(__mbt_aa_4049) { panic("assertion failed at native_over_wbtest.mbt:78: " + __mbt_aa_4050) } }
 }
 
 ///|
 test "what is up over the window said by two as high, A then B then A: the one said last handed each time" {
   over_begun()
   native_over_up("A", alive=fn() { true }, owner="a") |> ignore
-  { let __mbt_aa_4040 = handed().0; let __mbt_aa_4041 = "A"; if !(__mbt_aa_4040 == __mbt_aa_4041) { panic("assert_eq failed at native_over_wbtest.mbt:85") } }
+  { let __mbt_aa_4051 = handed().0; let __mbt_aa_4052 = "A"; if !(__mbt_aa_4051 == __mbt_aa_4052) { panic("assert_eq failed at native_over_wbtest.mbt:85") } }
   native_over_up("B", alive=fn() { true }, owner="b") |> ignore
-  { let __mbt_aa_4042 = handed().0; let __mbt_aa_4043 = "B"; let __mbt_aa_4044 : String = "B said last"; if !(__mbt_aa_4042 == __mbt_aa_4043) { panic("assert_eq failed at native_over_wbtest.mbt:87" + ": " + __mbt_aa_4044) } }
+  { let __mbt_aa_4053 = handed().0; let __mbt_aa_4054 = "B"; let __mbt_aa_4055 : String = "B said last"; if !(__mbt_aa_4053 == __mbt_aa_4054) { panic("assert_eq failed at native_over_wbtest.mbt:87" + ": " + __mbt_aa_4055) } }
   native_over_up("A", alive=fn() { true }, owner="a") |> ignore
-  { let __mbt_aa_4045 = handed().0; let __mbt_aa_4046 = "A"; let __mbt_aa_4047 : String = "A said last again"; if !(__mbt_aa_4045 == __mbt_aa_4046) { panic("assert_eq failed at native_over_wbtest.mbt:89" + ": " + __mbt_aa_4047) } }
+  { let __mbt_aa_4056 = handed().0; let __mbt_aa_4057 = "A"; let __mbt_aa_4058 : String = "A said last again"; if !(__mbt_aa_4056 == __mbt_aa_4057) { panic("assert_eq failed at native_over_wbtest.mbt:89" + ": " + __mbt_aa_4058) } }
 }

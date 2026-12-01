@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -72,7 +72,7 @@ test "what the first screen opens on, declared as its workspace comes in view: o
       faults.push("\{name}: let go of and asked again as it opened: " + again.join(", "))
     }
   }
-  { let __mbt_aa_10913 = faults; if !(__mbt_aa_10913 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:56") } }
+  { let __mbt_aa_10928 = faults; if !(__mbt_aa_10928 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:56") } }
 }
 
 ///|
@@ -80,18 +80,18 @@ test "what a run declared and no reader took is let go of as the next run begins
   fresh_app()
   let base = sffixture::fixture("home")
   let let_go : Array[String] = []
-  let src : sfbase::Source = { let __mbt_su_b_10914 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_10914.topic_read, topic_key: __mbt_su_b_10914.topic_key, topic_keyed: __mbt_su_b_10914.topic_keyed, topic_scope: __mbt_su_b_10914.topic_scope, topic_alive: __mbt_su_b_10914.topic_alive, topic_lease_own: __mbt_su_b_10914.topic_lease_own, waits: __mbt_su_b_10914.waits, generation: __mbt_su_b_10914.generation, call: __mbt_su_b_10914.call, call_bytes: __mbt_su_b_10914.call_bytes, read_bytes: __mbt_su_b_10914.read_bytes, read_going: __mbt_su_b_10914.read_going, stream: __mbt_su_b_10914.stream, cancel: __mbt_su_b_10914.cancel, sign_in: __mbt_su_b_10914.sign_in, signing_in: __mbt_su_b_10914.signing_in, sign_in_step: __mbt_su_b_10914.sign_in_step, picture: __mbt_su_b_10914.picture, picture_waits: __mbt_su_b_10914.picture_waits, fatal: __mbt_su_b_10914.fatal, file: __mbt_su_b_10914.file, poster: __mbt_su_b_10914.poster, draft_picture: __mbt_su_b_10914.draft_picture, images: __mbt_su_b_10914.images, now: __mbt_su_b_10914.now, leave: __mbt_su_b_10914.leave, release: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_10929 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_10929.topic_read, topic_key: __mbt_su_b_10929.topic_key, topic_keyed: __mbt_su_b_10929.topic_keyed, topic_scope: __mbt_su_b_10929.topic_scope, topic_alive: __mbt_su_b_10929.topic_alive, topic_lease_own: __mbt_su_b_10929.topic_lease_own, waits: __mbt_su_b_10929.waits, generation: __mbt_su_b_10929.generation, call: __mbt_su_b_10929.call, call_bytes: __mbt_su_b_10929.call_bytes, read_bytes: __mbt_su_b_10929.read_bytes, read_going: __mbt_su_b_10929.read_going, stream: __mbt_su_b_10929.stream, cancel: __mbt_su_b_10929.cancel, sign_in: __mbt_su_b_10929.sign_in, signing_in: __mbt_su_b_10929.signing_in, sign_in_step: __mbt_su_b_10929.sign_in_step, picture: __mbt_su_b_10929.picture, picture_waits: __mbt_su_b_10929.picture_waits, fatal: __mbt_su_b_10929.fatal, file: __mbt_su_b_10929.file, poster: __mbt_su_b_10929.poster, draft_picture: __mbt_su_b_10929.draft_picture, images: __mbt_su_b_10929.images, now: __mbt_su_b_10929.now, leave: __mbt_su_b_10929.leave, release: fn(name, params) {
     let_go.push(name + " " + mbt_compat::MbtJson::object(params).stringify())
     (base.release)(name, params)
-  }, refresh: __mbt_su_b_10914.refresh, read_only: __mbt_su_b_10914.read_only, reads_ahead: __mbt_su_b_10914.reads_ahead, asks_devices: __mbt_su_b_10914.asks_devices, asks_outline: __mbt_su_b_10914.asks_outline, switches_ahead: __mbt_su_b_10914.switches_ahead, asks_station_updates: __mbt_su_b_10914.asks_station_updates, asks_station_move: __mbt_su_b_10914.asks_station_move, asks_station_workspaces: __mbt_su_b_10914.asks_station_workspaces, asks_terminals: __mbt_su_b_10914.asks_terminals, asks_agent_rates: __mbt_su_b_10914.asks_agent_rates, swr_views: __mbt_su_b_10914.swr_views, gates_opens: __mbt_su_b_10914.gates_opens } }
+  }, refresh: __mbt_su_b_10929.refresh, read_only: __mbt_su_b_10929.read_only, reads_ahead: __mbt_su_b_10929.reads_ahead, asks_devices: __mbt_su_b_10929.asks_devices, asks_outline: __mbt_su_b_10929.asks_outline, switches_ahead: __mbt_su_b_10929.switches_ahead, asks_station_updates: __mbt_su_b_10929.asks_station_updates, asks_station_move: __mbt_su_b_10929.asks_station_move, asks_station_workspaces: __mbt_su_b_10929.asks_station_workspaces, asks_terminals: __mbt_su_b_10929.asks_terminals, asks_agent_rates: __mbt_su_b_10929.asks_agent_rates, swr_views: __mbt_su_b_10929.swr_views, gates_opens: __mbt_su_b_10929.gates_opens } }
   let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::string("ws1"))])
   sfbase::declare_topic(src, "longJobs", params) |> ignore
-  { let __mbt_aa_10915 = sfbase::declared_unread().length(); let __mbt_aa_10916 = 1; if !(__mbt_aa_10915 == __mbt_aa_10916) { panic("assert_eq failed at declared_read_wbtest.mbt:73") } }
-  { let __mbt_aa_10917 = let_go; if !(__mbt_aa_10917 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:74") } }
+  { let __mbt_aa_10930 = sfbase::declared_unread().length(); let __mbt_aa_10931 = 1; if !(__mbt_aa_10930 == __mbt_aa_10931) { panic("assert_eq failed at declared_read_wbtest.mbt:73") } }
+  { let __mbt_aa_10932 = let_go; if !(__mbt_aa_10932 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:74") } }
   // the next run begins
   fresh_app()
-  { let __mbt_aa_10918 = let_go; let __mbt_aa_10919 = ["longJobs " + mbt_compat::MbtJson::object(params).stringify()]; if !(__mbt_aa_10918 == __mbt_aa_10919) { panic("assert_eq failed at declared_read_wbtest.mbt:77") } }
-  { let __mbt_aa_10920 = sfbase::declared_unread(); if !(__mbt_aa_10920 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:78") } }
+  { let __mbt_aa_10933 = let_go; let __mbt_aa_10934 = ["longJobs " + mbt_compat::MbtJson::object(params).stringify()]; if !(__mbt_aa_10933 == __mbt_aa_10934) { panic("assert_eq failed at declared_read_wbtest.mbt:77") } }
+  { let __mbt_aa_10935 = sfbase::declared_unread(); if !(__mbt_aa_10935 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:78") } }
 }
 
 ///|
@@ -107,7 +107,7 @@ test "a chat's page's reads declared as it comes on top: asked at that moment, t
     let after : Array[String] = []
     let opened = mbt_compat::ref_new(false)
     let answered = signals::signal(true)
-    let src : sfbase::Source = { let __mbt_su_b_10921 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    let src : sfbase::Source = { let __mbt_su_b_10936 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let key = name + " " + mbt_compat::MbtJson::object(params).stringify()
       if !mbt_compat::ordered_map_contains_mapkey(seen, key) {
         seen.set(key, true)
@@ -119,7 +119,7 @@ test "a chat's page's reads declared as it comes on top: asked at that moment, t
         return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
       }
       base.topic(name, params).get().snapshot()
-    }, topic_key: __mbt_su_b_10921.topic_key, topic_keyed: __mbt_su_b_10921.topic_keyed, topic_scope: __mbt_su_b_10921.topic_scope, topic_alive: __mbt_su_b_10921.topic_alive, topic_lease_own: __mbt_su_b_10921.topic_lease_own, waits: __mbt_su_b_10921.waits, generation: __mbt_su_b_10921.generation, call: __mbt_su_b_10921.call, call_bytes: __mbt_su_b_10921.call_bytes, read_bytes: __mbt_su_b_10921.read_bytes, read_going: __mbt_su_b_10921.read_going, stream: __mbt_su_b_10921.stream, cancel: __mbt_su_b_10921.cancel, sign_in: __mbt_su_b_10921.sign_in, signing_in: __mbt_su_b_10921.signing_in, sign_in_step: __mbt_su_b_10921.sign_in_step, picture: __mbt_su_b_10921.picture, picture_waits: __mbt_su_b_10921.picture_waits, fatal: __mbt_su_b_10921.fatal, file: __mbt_su_b_10921.file, poster: __mbt_su_b_10921.poster, draft_picture: __mbt_su_b_10921.draft_picture, images: __mbt_su_b_10921.images, now: __mbt_su_b_10921.now, leave: __mbt_su_b_10921.leave, release: __mbt_su_b_10921.release, refresh: __mbt_su_b_10921.refresh, read_only: __mbt_su_b_10921.read_only, reads_ahead: __mbt_su_b_10921.reads_ahead, asks_devices: __mbt_su_b_10921.asks_devices, asks_outline: __mbt_su_b_10921.asks_outline, switches_ahead: __mbt_su_b_10921.switches_ahead, asks_station_updates: __mbt_su_b_10921.asks_station_updates, asks_station_move: __mbt_su_b_10921.asks_station_move, asks_station_workspaces: __mbt_su_b_10921.asks_station_workspaces, asks_terminals: __mbt_su_b_10921.asks_terminals, asks_agent_rates: __mbt_su_b_10921.asks_agent_rates, swr_views: __mbt_su_b_10921.swr_views, gates_opens: __mbt_su_b_10921.gates_opens } }
+    }, topic_key: __mbt_su_b_10936.topic_key, topic_keyed: __mbt_su_b_10936.topic_keyed, topic_scope: __mbt_su_b_10936.topic_scope, topic_alive: __mbt_su_b_10936.topic_alive, topic_lease_own: __mbt_su_b_10936.topic_lease_own, waits: __mbt_su_b_10936.waits, generation: __mbt_su_b_10936.generation, call: __mbt_su_b_10936.call, call_bytes: __mbt_su_b_10936.call_bytes, read_bytes: __mbt_su_b_10936.read_bytes, read_going: __mbt_su_b_10936.read_going, stream: __mbt_su_b_10936.stream, cancel: __mbt_su_b_10936.cancel, sign_in: __mbt_su_b_10936.sign_in, signing_in: __mbt_su_b_10936.signing_in, sign_in_step: __mbt_su_b_10936.sign_in_step, picture: __mbt_su_b_10936.picture, picture_waits: __mbt_su_b_10936.picture_waits, fatal: __mbt_su_b_10936.fatal, file: __mbt_su_b_10936.file, poster: __mbt_su_b_10936.poster, draft_picture: __mbt_su_b_10936.draft_picture, images: __mbt_su_b_10936.images, now: __mbt_su_b_10936.now, leave: __mbt_su_b_10936.leave, release: __mbt_su_b_10936.release, refresh: __mbt_su_b_10936.refresh, read_only: __mbt_su_b_10936.read_only, reads_ahead: __mbt_su_b_10936.reads_ahead, asks_devices: __mbt_su_b_10936.asks_devices, asks_outline: __mbt_su_b_10936.asks_outline, switches_ahead: __mbt_su_b_10936.switches_ahead, asks_station_updates: __mbt_su_b_10936.asks_station_updates, asks_station_move: __mbt_su_b_10936.asks_station_move, asks_station_workspaces: __mbt_su_b_10936.asks_station_workspaces, asks_terminals: __mbt_su_b_10936.asks_terminals, asks_agent_rates: __mbt_su_b_10936.asks_agent_rates, swr_views: __mbt_su_b_10936.swr_views, gates_opens: __mbt_su_b_10936.gates_opens } }
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0, platform=0, loc="src/sfapp/declared_read_wbtest.mbt:110:13-110:97@stillfail")
     t.run_for(sf::local_ms)
     answered.set(false)
@@ -136,7 +136,7 @@ test "a chat's page's reads declared as it comes on top: asked at that moment, t
       faults.push("\{mbt_compat::double_to_string(w)}: declared and read by none at rest: " + unread.join(", "))
     }
   }
-  { let __mbt_aa_10922 = faults; if !(__mbt_aa_10922 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:126") } }
+  { let __mbt_aa_10937 = faults; if !(__mbt_aa_10937 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:126") } }
 }
 
 ///|
@@ -144,7 +144,7 @@ test "a chat's page's reads declared as it comes on top: asked at that moment, t
 fn gated_pages() -> Array[sfbase::Page] {
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   let routes : Array[settings::Route] = [.Home, .Me, .Appearance, .Experimental, .Fonts, .Workspace, .Security, .SecurityOpen, .Vault, .Stations, .Station("ws1/st1"), .Profiles(""), .Profiles("ws1/st1"), .ProfilesOverview, .ProfilesManage(""), .ProfilesManage("ws1/st1"), .Profile("ws1/st1", "p1"), .Connects(""), .Connects("ws1/st1"), .Connect("ws1/st1", "c1"), .Memories, .Memory("ws1/st1"), .MemoryDoc("ws1/st1", "", 0), .Usage, .Archive, .AdbShare("ws1/st1"), .NewProfile("ws1/st1"), .ProfileAccount("k1"), .VaultItems, .VaultItem("v1", "i1"), .Plugins, .Plugin("bitwarden"), .AutoDecisions, .AutoCompletion, .AutoPolicy("ws1/st1"), .BarSettings, .KeptFiles, .KeptChat("ws1/st1", 1), .Changelog, .About, .Shortcuts, .LocalStation, .Notifications, .Permissions, .Archiving, .StationArchiving("ws1/st1"), .Backup, .StationBackup("ws1/st1"), .StationMove("ws1/st1"), .UsagePrices(7)]
-  ({ let __mbt_sp_10923 : Array[sfbase::Page] = []; __mbt_sp_10923.push(.Chat(r)); __mbt_sp_10923.push(.NewChat); __mbt_sp_10923.push(.Settings); __mbt_sp_10923.push(.Archived); __mbt_sp_10923.push(.Files); __mbt_sp_10923.push(.Drive(sfbase::DriveAt::{ station: "ws1/st1", root: Option::None, path: "" })); __mbt_sp_10923.push(.Drive(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" })); __mbt_sp_10923.push(.DriveRead(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "a.md" })); __mbt_sp_10923.push(.Service("ws1/st1", "j-web")); __mbt_sp_10923.push(.PreviewFile("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html")); __mbt_sp_10923.push(.Place("stations")); __mbt_sp_10923.push(.Place("profiles")); __mbt_sp_10923.push(.Place("connects")); __mbt_sp_10923.push(.Place("usage")); __mbt_sp_10923.push(.Place("archive")); for __mbt_spe_10924 in mbt_compat::arr_map(routes, fn(r) { sfbase::Page::Setting(r) }) { __mbt_sp_10923.push(__mbt_spe_10924) }; __mbt_sp_10923 })
+  ({ let __mbt_sp_10938 : Array[sfbase::Page] = []; __mbt_sp_10938.push(.Chat(r)); __mbt_sp_10938.push(.NewChat); __mbt_sp_10938.push(.Settings); __mbt_sp_10938.push(.Archived); __mbt_sp_10938.push(.Files); __mbt_sp_10938.push(.Drive(sfbase::DriveAt::{ station: "ws1/st1", root: Option::None, path: "" })); __mbt_sp_10938.push(.Drive(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" })); __mbt_sp_10938.push(.DriveRead(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "a.md" })); __mbt_sp_10938.push(.Service("ws1/st1", "j-web")); __mbt_sp_10938.push(.PreviewFile("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html")); __mbt_sp_10938.push(.Place("stations")); __mbt_sp_10938.push(.Place("profiles")); __mbt_sp_10938.push(.Place("connects")); __mbt_sp_10938.push(.Place("usage")); __mbt_sp_10938.push(.Place("archive")); for __mbt_spe_10939 in mbt_compat::arr_map(routes, fn(r) { sfbase::Page::Setting(r) }) { __mbt_sp_10938.push(__mbt_spe_10939) }; __mbt_sp_10938 })
 }
 
 ///|
@@ -162,14 +162,14 @@ test "every page opened where what opens waits for what it shows: all its gate a
       new_run()
       let base = sffixture::fixture("home")
       // (what the made-up core has no value for answered as the core does before it holds any: null)
-      let src : sfbase::Source = { let __mbt_su_b_10925 = base; let __mbt_su_f_10926 : () -> Bool = fn() { true }; let __mbt_su_f_10927 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(n, ps) {
+      let src : sfbase::Source = { let __mbt_su_b_10940 = base; let __mbt_su_f_10941 : () -> Bool = fn() { true }; let __mbt_su_f_10942 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(n, ps) {
         let s = base.topic(n, ps).get().snapshot()
         if s.value is Option::None && s.error is Option::None {
-          { let __mbt_su_b_10928 : sfbase::Topic = s; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::null()), error: __mbt_su_b_10928.error, version: __mbt_su_b_10928.version } }
+          { let __mbt_su_b_10943 : sfbase::Topic = s; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::null()), error: __mbt_su_b_10943.error, version: __mbt_su_b_10943.version } }
         } else {
           s
         }
-      }; sfbase::Source::{ ..__mbt_su_b_10925, gates_opens: __mbt_su_f_10926, topic_read: __mbt_su_f_10927 } }
+      }; sfbase::Source::{ ..__mbt_su_b_10940, gates_opens: __mbt_su_f_10941, topic_read: __mbt_su_f_10942 } }
       let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/declared_read_wbtest.mbt:188:15-188:93@stillfail")
       t.run_for(sf::local_ms)
       sfbase::open_page(page)
@@ -205,5 +205,5 @@ test "every page opened where what opens waits for what it shows: all its gate a
       }
     }
   }
-  { let __mbt_aa_10929 = faults; if !(__mbt_aa_10929 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:223") } }
+  { let __mbt_aa_10944 = faults; if !(__mbt_aa_10944 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:223") } }
 }

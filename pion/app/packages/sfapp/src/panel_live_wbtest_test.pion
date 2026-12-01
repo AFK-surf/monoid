@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -63,7 +63,7 @@ test "panel live, 大屏 keyboard and mouse: in the middle, a share of the windo
       drawn.push(tree_said(.Dialog, if kind == "beside" { "" } else { s.0 }) is Some(_))
     }
   }
-  { let __mbt_aa_19580 = out; let __mbt_aa_19581 : String = (
+  { let __mbt_aa_19692 = out; let __mbt_aa_19693 : String = (
     #|[
     #|  "middle (, , ): dialog Some((面板里的话，长一些，好看它怎么折行 好的 关闭, (380, 324, 520, 152))) title [] step [] says [] close [(844, 344, 36, 36)] words [(404, 380, 472, 22)]",
     #|  "middle (任务, , ): dialog Some((任务, (380, 313, 520, 174))) title [(404, 340, 34, 22)] step [] says [] close [(844, 333, 36, 36)] words [(404, 391, 472, 22)]",
@@ -81,10 +81,10 @@ test "panel live, 大屏 keyboard and mouse: in the middle, a share of the windo
     #|  "beside (, , ): dialog Some((面板里的话，长一些，好看它怎么折行 好的, (600, 106, 296, 68))) title [] step [] says [] close [] words [(606, 112, 284, 22)]",
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19580; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19581, "panel_live_wbtest.mbt:48") }
-  { let __mbt_aa_19582 = drawn; let __mbt_aa_19583 = [
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19692; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19693, "panel_live_wbtest.mbt:48") }
+  { let __mbt_aa_19694 = drawn; let __mbt_aa_19695 = [
     true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-  ]; if !(__mbt_aa_19582 == __mbt_aa_19583) { panic("assert_eq failed at panel_live_wbtest.mbt:68") } }
+  ]; if !(__mbt_aa_19694 == __mbt_aa_19695) { panic("assert_eq failed at panel_live_wbtest.mbt:68") } }
 }
 
 ///|
@@ -152,9 +152,9 @@ test "panel live in the middle, 大屏 keyboard and mouse, in a short window: it
   // (the same dialog and field, 甲 kept; untitled, what it holds starts under its close button, where a titled one's
   // starts under its head (#3806): row 2 the first seen, as titled; its body the shorter while its head is there, back
   // as it goes)
-  { let __mbt_aa_19584 = (before.3, titled.3, again.3); let __mbt_aa_19585 = ("甲", "甲", "甲"); if !(__mbt_aa_19584 == __mbt_aa_19585) { panic("assert_eq failed at panel_live_wbtest.mbt:143") } }
-  { let __mbt_aa_19586 = before.0 && before.1 && titled.0 && titled.1 && again.0 && again.1; let __mbt_aa_19587 : String = "the same dialog and field"; if !(__mbt_aa_19586) { panic("assertion failed at panel_live_wbtest.mbt:144: " + __mbt_aa_19587) } }
-  { let __mbt_aa_19588 = [before, titled, again]; let __mbt_aa_19589 : String = (
+  { let __mbt_aa_19696 = (before.3, titled.3, again.3); let __mbt_aa_19697 = ("甲", "甲", "甲"); if !(__mbt_aa_19696 == __mbt_aa_19697) { panic("assert_eq failed at panel_live_wbtest.mbt:143") } }
+  { let __mbt_aa_19698 = before.0 && before.1 && titled.0 && titled.1 && again.0 && again.1; let __mbt_aa_19699 : String = "the same dialog and field"; if !(__mbt_aa_19698) { panic("assertion failed at panel_live_wbtest.mbt:144: " + __mbt_aa_19699) } }
+  { let __mbt_aa_19700 = [before, titled, again]; let __mbt_aa_19701 : String = (
     #|[
     #|  (
     #|    true,
@@ -173,7 +173,7 @@ test "panel live in the middle, 大屏 keyboard and mouse, in a short window: it
     #|  ),
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19588; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string()), match (__mbt_dbg_t_1.2) { Some(__mbt_dbg_o_13) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_13))), None => mbt_compat::mbt_debug_none() }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.3)), { let __mbt_dbg_t_15 = __mbt_dbg_t_1.4; mbt_compat::mbt_debug_tuple([match (__mbt_dbg_t_15.0) { Some(__mbt_dbg_o_151) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_151))), None => mbt_compat::mbt_debug_none() }, match (__mbt_dbg_t_15.1) { Some(__mbt_dbg_o_152) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_152))), None => mbt_compat::mbt_debug_none() }]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19589, "panel_live_wbtest.mbt:145") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19700; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string()), match (__mbt_dbg_t_1.2) { Some(__mbt_dbg_o_13) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_13))), None => mbt_compat::mbt_debug_none() }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.3)), { let __mbt_dbg_t_15 = __mbt_dbg_t_1.4; mbt_compat::mbt_debug_tuple([match (__mbt_dbg_t_15.0) { Some(__mbt_dbg_o_151) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_151))), None => mbt_compat::mbt_debug_none() }, match (__mbt_dbg_t_15.1) { Some(__mbt_dbg_o_152) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_152))), None => mbt_compat::mbt_debug_none() }]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19701, "panel_live_wbtest.mbt:145") }
 }
 
 ///|
@@ -215,11 +215,11 @@ test "names already where files go, two asked in turn, 大屏 keyboard and mouse
   // (as main has it: the second asked about in the frame after the first is answered, its own size said; the last
   // answered, what goes goes once and the dialog closes in the frame after)
   let facts = fn(s : String, title : String, size : String) { mbt_compat::str_has_prefix(s, title + " |") && s.contains(size + " · Maple") }
-  { let __mbt_aa_19590 = (
+  { let __mbt_aa_19702 = (
     facts(first, "「会议记录」里已有「甲.txt」", "2 KB"),
     facts(next, "「会议记录」里已有「乙.txt」", "1 KB"),
     next.contains("2 KB"),
     answered,
     after,
-  ); let __mbt_aa_19591 = (true, true, false, (1, false), (1, false, "none")); if !(__mbt_aa_19590 == __mbt_aa_19591) { panic("assert_eq failed at panel_live_wbtest.mbt:210") } }
+  ); let __mbt_aa_19703 = (true, true, false, (1, false), (1, false, "none")); if !(__mbt_aa_19702 == __mbt_aa_19703) { panic("assert_eq failed at panel_live_wbtest.mbt:210") } }
 }

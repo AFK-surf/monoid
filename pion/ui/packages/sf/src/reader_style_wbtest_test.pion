@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -44,10 +44,10 @@ test "the reader's line spacing stays proportional when system text is larger" {
   t.set_font_scale(1.5)
   t.draw()
   let lines = mbt_compat::arr_filter(t.text_runs(), fn(line) { line.text.contains("小说正文") })
-  { let __mbt_aa_6963 = lines.length(); let __mbt_aa_6964 = 2; if !(__mbt_aa_6963 == __mbt_aa_6964) { panic("assert_eq failed at reader_style_wbtest.mbt:33") } }
+  { let __mbt_aa_6974 = lines.length(); let __mbt_aa_6975 = 2; if !(__mbt_aa_6974 == __mbt_aa_6975) { panic("assert_eq failed at reader_style_wbtest.mbt:33") } }
   let spacing = lines[1].top - lines[0].top
   let expected = ui::sp_at(1.5, style.size.to_double()) * style.line
-  { let __mbt_aa_6965 = (spacing - expected).abs() < 0.01; let __mbt_aa_6966 : String = "spacing \{mbt_compat::double_to_string(spacing)}, expected \{mbt_compat::double_to_string(expected)}"; if !(__mbt_aa_6965) { panic("assertion failed at reader_style_wbtest.mbt:36: " + __mbt_aa_6966) } }
+  { let __mbt_aa_6976 = (spacing - expected).abs() < 0.01; let __mbt_aa_6977 : String = "spacing \{mbt_compat::double_to_string(spacing)}, expected \{mbt_compat::double_to_string(expected)}"; if !(__mbt_aa_6976) { panic("assertion failed at reader_style_wbtest.mbt:36: " + __mbt_aa_6977) } }
   reader_let_go("reader-system-text")
   (viewer_host().set_reader_style)(.Indent(true))
 }
@@ -65,10 +65,10 @@ test "a Markdown document's line spacing follows the larger system text too" {
   t.set_font_scale(1.5)
   t.draw()
   let lines = mbt_compat::arr_filter(t.text_runs(), fn(line) { line.text.contains("小说正文") })
-  { let __mbt_aa_6967 = lines.length(); let __mbt_aa_6968 = 2; if !(__mbt_aa_6967 == __mbt_aa_6968) { panic("assert_eq failed at reader_style_wbtest.mbt:54") } }
+  { let __mbt_aa_6978 = lines.length(); let __mbt_aa_6979 = 2; if !(__mbt_aa_6978 == __mbt_aa_6979) { panic("assert_eq failed at reader_style_wbtest.mbt:54") } }
   let spacing = lines[1].top - lines[0].top
   let expected = ui::sp_at(1.5, style.size.to_double()) * style.line
-  { let __mbt_aa_6969 = (spacing - expected).abs() < 0.01; let __mbt_aa_6970 : String = "spacing \{mbt_compat::double_to_string(spacing)}, expected \{mbt_compat::double_to_string(expected)}"; if !(__mbt_aa_6969) { panic("assertion failed at reader_style_wbtest.mbt:57: " + __mbt_aa_6970) } }
+  { let __mbt_aa_6980 = (spacing - expected).abs() < 0.01; let __mbt_aa_6981 : String = "spacing \{mbt_compat::double_to_string(spacing)}, expected \{mbt_compat::double_to_string(expected)}"; if !(__mbt_aa_6980) { panic("assertion failed at reader_style_wbtest.mbt:57: " + __mbt_aa_6981) } }
 }
 
 ///|
@@ -109,15 +109,15 @@ test "a Markdown document read follows the layout's line as it is changed, its b
     at[1] - at[0]
   }
   let was = spacing()
-  { let __mbt_aa_6971 = (was - size * 1.7).abs() < 0.01; let __mbt_aa_6972 : String = "at 1.7: \{mbt_compat::double_to_string(was)}"; if !(__mbt_aa_6971) { panic("assertion failed at reader_style_wbtest.mbt:98: " + __mbt_aa_6972) } }
+  { let __mbt_aa_6982 = (was - size * 1.7).abs() < 0.01; let __mbt_aa_6983 : String = "at 1.7: \{mbt_compat::double_to_string(was)}"; if !(__mbt_aa_6982) { panic("assertion failed at reader_style_wbtest.mbt:98: " + __mbt_aa_6983) } }
   // the second block's first line under the first's last: a line, and a paragraph's margin
   let at = tops()
-  { let __mbt_aa_6973 = at.length(); let __mbt_aa_6974 = 4; if !(__mbt_aa_6973 == __mbt_aa_6974) { panic("assert_eq failed at reader_style_wbtest.mbt:101") } }
-  { let __mbt_aa_6975 = at[2] - at[1] >= was + paragraph_after - 0.01; let __mbt_aa_6976 : String = "apart: \{mbt_compat::double_to_string(at[2] - at[1])}, a line \{mbt_compat::double_to_string(was)}"; if !(__mbt_aa_6975) { panic("assertion failed at reader_style_wbtest.mbt:102: " + __mbt_aa_6976) } }
+  { let __mbt_aa_6984 = at.length(); let __mbt_aa_6985 = 4; if !(__mbt_aa_6984 == __mbt_aa_6985) { panic("assert_eq failed at reader_style_wbtest.mbt:101") } }
+  { let __mbt_aa_6986 = at[2] - at[1] >= was + paragraph_after - 0.01; let __mbt_aa_6987 : String = "apart: \{mbt_compat::double_to_string(at[2] - at[1])}, a line \{mbt_compat::double_to_string(was)}"; if !(__mbt_aa_6986) { panic("assertion failed at reader_style_wbtest.mbt:102: " + __mbt_aa_6987) } }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { (viewer_host().set_reader_style)(ReaderStyleChange::Line(2.2)) })
   t.draw()
   let now = spacing()
-  { let __mbt_aa_6977 = (now - size * 2.2).abs() < 0.01; let __mbt_aa_6978 : String = "at 2.2: \{mbt_compat::double_to_string(now)}"; if !(__mbt_aa_6977) { panic("assertion failed at reader_style_wbtest.mbt:106: " + __mbt_aa_6978) } }
+  { let __mbt_aa_6988 = (now - size * 2.2).abs() < 0.01; let __mbt_aa_6989 : String = "at 2.2: \{mbt_compat::double_to_string(now)}"; if !(__mbt_aa_6988) { panic("assertion failed at reader_style_wbtest.mbt:106: " + __mbt_aa_6989) } }
   reader_let_go("reader-md-line")
   (viewer_host().set_reader_style)(ReaderStyleChange::Line(reader_style_default.line))
 }
@@ -135,14 +135,14 @@ test "reader desk controls: 1.0x keeps exact heights; 2.0x grows with zero fixed
   let size_word = t("web-pages.drive.reader.size")
   let smaller_label = t("web-pages.drive.reader.less", args=[("what", size_word)])
   let bigger_label = t("web-pages.drive.reader.more", args=[("what", size_word)])
-  { let __mbt_aa_6979 = tr.get(.Button, label=smaller_label).rect.3; let __mbt_aa_6980 = ui::Space::S8.px(); let __mbt_aa_6981 : String = "1.0x size key height"; if !(__mbt_aa_6979 == __mbt_aa_6980) { panic("assert_eq failed at reader_style_wbtest.mbt:127" + ": " + __mbt_aa_6981) } }
-  { let __mbt_aa_6982 = tr.get(.Button, label=bigger_label).rect.3; let __mbt_aa_6983 = ui::Space::S8.px(); let __mbt_aa_6984 : String = "1.0x bigger key height"; if !(__mbt_aa_6982 == __mbt_aa_6983) { panic("assert_eq failed at reader_style_wbtest.mbt:128" + ": " + __mbt_aa_6984) } }
-  { let __mbt_aa_6985 = tr.fixed_outgrown(); let __mbt_aa_6986 : String = "1.0x layout fixed_outgrown"; if !(__mbt_aa_6985 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:129" + ": " + __mbt_aa_6986) } }
+  { let __mbt_aa_6990 = tr.get(.Button, label=smaller_label).rect.3; let __mbt_aa_6991 = ui::Space::S8.px(); let __mbt_aa_6992 : String = "1.0x size key height"; if !(__mbt_aa_6990 == __mbt_aa_6991) { panic("assert_eq failed at reader_style_wbtest.mbt:127" + ": " + __mbt_aa_6992) } }
+  { let __mbt_aa_6993 = tr.get(.Button, label=bigger_label).rect.3; let __mbt_aa_6994 = ui::Space::S8.px(); let __mbt_aa_6995 : String = "1.0x bigger key height"; if !(__mbt_aa_6993 == __mbt_aa_6994) { panic("assert_eq failed at reader_style_wbtest.mbt:128" + ": " + __mbt_aa_6995) } }
+  { let __mbt_aa_6996 = tr.fixed_outgrown(); let __mbt_aa_6997 : String = "1.0x layout fixed_outgrown"; if !(__mbt_aa_6996 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:129" + ": " + __mbt_aa_6997) } }
   tr.set_font_scale(2.0)
   tr.draw()
   let hk2 = tr.get(.Button, label=smaller_label).rect.3
-  { let __mbt_aa_6987 = hk2 > ui::Space::S8.px(); let __mbt_aa_6988 : String = "2.0x size key height grew: \{mbt_compat::double_to_string(hk2)}"; if !(__mbt_aa_6987) { panic("assertion failed at reader_style_wbtest.mbt:133: " + __mbt_aa_6988) } }
-  { let __mbt_aa_6989 = tr.fixed_outgrown(); let __mbt_aa_6990 : String = "2.0x layout fixed_outgrown"; if !(__mbt_aa_6989 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:134" + ": " + __mbt_aa_6990) } }
+  { let __mbt_aa_6998 = hk2 > ui::Space::S8.px(); let __mbt_aa_6999 : String = "2.0x size key height grew: \{mbt_compat::double_to_string(hk2)}"; if !(__mbt_aa_6998) { panic("assertion failed at reader_style_wbtest.mbt:133: " + __mbt_aa_6999) } }
+  { let __mbt_aa_7000 = tr.fixed_outgrown(); let __mbt_aa_7001 : String = "2.0x layout fixed_outgrown"; if !(__mbt_aa_7000 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:134" + ": " + __mbt_aa_7001) } }
   // 2. desk_found_box, desk_find_field, desk_swatch_off, desk_size_row
   let t2 = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=400.0, h=400.0, platform=0, loc="src/controls/reader_style_wbtest.mbt:136:12-136:87@ui")
   t2.check_looks(false)
@@ -189,24 +189,24 @@ test "reader desk controls: 1.0x keeps exact heights; 2.0x grows with zero fixed
     }
   }
   t2.draw()
-  { let __mbt_aa_6991 = h_of(found_v); let __mbt_aa_6992 = ui::Space::S10.px(); let __mbt_aa_6993 : String = "1.0x desk_found_box"; if !(__mbt_aa_6991 == __mbt_aa_6992) { panic("assert_eq failed at reader_style_wbtest.mbt:184" + ": " + __mbt_aa_6993) } }
-  { let __mbt_aa_6994 = h_of(field_v); let __mbt_aa_6995 = desk_field_h; let __mbt_aa_6996 : String = "1.0x desk_find_field"; if !(__mbt_aa_6994 == __mbt_aa_6995) { panic("assert_eq failed at reader_style_wbtest.mbt:185" + ": " + __mbt_aa_6996) } }
-  { let __mbt_aa_6997 = h_of(swatch_v); let __mbt_aa_6998 = ui::Space::S11.px(); let __mbt_aa_6999 : String = "1.0x desk_swatch_off"; if !(__mbt_aa_6997 == __mbt_aa_6998) { panic("assert_eq failed at reader_style_wbtest.mbt:186" + ": " + __mbt_aa_6999) } }
-  { let __mbt_aa_7000 = h_of(size_row_v); let __mbt_aa_7001 = desk_size_row_h; let __mbt_aa_7002 : String = "1.0x desk_size_row"; if !(__mbt_aa_7000 == __mbt_aa_7001) { panic("assert_eq failed at reader_style_wbtest.mbt:187" + ": " + __mbt_aa_7002) } }
-  { let __mbt_aa_7003 = t2.fixed_outgrown(); let __mbt_aa_7004 : String = "1.0x styles fixed_outgrown"; if !(__mbt_aa_7003 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:188" + ": " + __mbt_aa_7004) } }
-  { let __mbt_aa_7005 = t2.squeeze_faults(); let __mbt_aa_7006 : String = "1.0x styles squeeze_faults"; if !(__mbt_aa_7005 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:189" + ": " + __mbt_aa_7006) } }
+  { let __mbt_aa_7002 = h_of(found_v); let __mbt_aa_7003 = ui::Space::S10.px(); let __mbt_aa_7004 : String = "1.0x desk_found_box"; if !(__mbt_aa_7002 == __mbt_aa_7003) { panic("assert_eq failed at reader_style_wbtest.mbt:184" + ": " + __mbt_aa_7004) } }
+  { let __mbt_aa_7005 = h_of(field_v); let __mbt_aa_7006 = desk_field_h; let __mbt_aa_7007 : String = "1.0x desk_find_field"; if !(__mbt_aa_7005 == __mbt_aa_7006) { panic("assert_eq failed at reader_style_wbtest.mbt:185" + ": " + __mbt_aa_7007) } }
+  { let __mbt_aa_7008 = h_of(swatch_v); let __mbt_aa_7009 = ui::Space::S11.px(); let __mbt_aa_7010 : String = "1.0x desk_swatch_off"; if !(__mbt_aa_7008 == __mbt_aa_7009) { panic("assert_eq failed at reader_style_wbtest.mbt:186" + ": " + __mbt_aa_7010) } }
+  { let __mbt_aa_7011 = h_of(size_row_v); let __mbt_aa_7012 = desk_size_row_h; let __mbt_aa_7013 : String = "1.0x desk_size_row"; if !(__mbt_aa_7011 == __mbt_aa_7012) { panic("assert_eq failed at reader_style_wbtest.mbt:187" + ": " + __mbt_aa_7013) } }
+  { let __mbt_aa_7014 = t2.fixed_outgrown(); let __mbt_aa_7015 : String = "1.0x styles fixed_outgrown"; if !(__mbt_aa_7014 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:188" + ": " + __mbt_aa_7015) } }
+  { let __mbt_aa_7016 = t2.squeeze_faults(); let __mbt_aa_7017 : String = "1.0x styles squeeze_faults"; if !(__mbt_aa_7016 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:189" + ": " + __mbt_aa_7017) } }
   t2.set_font_scale(2.0)
   t2.draw()
-  { let __mbt_aa_7007 = h_of(found_v) >= ui::Space::S10.px(); let __mbt_aa_7008 : String = "2.0x desk_found_box: \{mbt_compat::double_to_string(h_of(found_v))}"; if !(__mbt_aa_7007) { panic("assertion failed at reader_style_wbtest.mbt:192: " + __mbt_aa_7008) } }
-  { let __mbt_aa_7009 = h_of(field_v) > desk_field_h; let __mbt_aa_7010 : String = "2.0x desk_find_field grew: \{mbt_compat::double_to_string(h_of(field_v))}"; if !(__mbt_aa_7009) { panic("assertion failed at reader_style_wbtest.mbt:193: " + __mbt_aa_7010) } }
-  { let __mbt_aa_7011 = h_of(swatch_v) >= ui::Space::S11.px(); let __mbt_aa_7012 : String = "2.0x desk_swatch_off: \{mbt_compat::double_to_string(h_of(swatch_v))}"; if !(__mbt_aa_7011) { panic("assertion failed at reader_style_wbtest.mbt:194: " + __mbt_aa_7012) } }
-  { let __mbt_aa_7013 = h_of(size_row_v) > desk_size_row_h; let __mbt_aa_7014 : String = "2.0x desk_size_row grew: \{mbt_compat::double_to_string(h_of(size_row_v))}"; if !(__mbt_aa_7013) { panic("assertion failed at reader_style_wbtest.mbt:195: " + __mbt_aa_7014) } }
-  { let __mbt_aa_7015 = t2.fixed_outgrown(); let __mbt_aa_7016 : String = "2.0x styles fixed_outgrown"; if !(__mbt_aa_7015 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:196" + ": " + __mbt_aa_7016) } }
-  { let __mbt_aa_7017 = t2.squeeze_faults(); let __mbt_aa_7018 : String = "2.0x styles squeeze_faults"; if !(__mbt_aa_7017 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:197" + ": " + __mbt_aa_7018) } }
+  { let __mbt_aa_7018 = h_of(found_v) >= ui::Space::S10.px(); let __mbt_aa_7019 : String = "2.0x desk_found_box: \{mbt_compat::double_to_string(h_of(found_v))}"; if !(__mbt_aa_7018) { panic("assertion failed at reader_style_wbtest.mbt:192: " + __mbt_aa_7019) } }
+  { let __mbt_aa_7020 = h_of(field_v) > desk_field_h; let __mbt_aa_7021 : String = "2.0x desk_find_field grew: \{mbt_compat::double_to_string(h_of(field_v))}"; if !(__mbt_aa_7020) { panic("assertion failed at reader_style_wbtest.mbt:193: " + __mbt_aa_7021) } }
+  { let __mbt_aa_7022 = h_of(swatch_v) >= ui::Space::S11.px(); let __mbt_aa_7023 : String = "2.0x desk_swatch_off: \{mbt_compat::double_to_string(h_of(swatch_v))}"; if !(__mbt_aa_7022) { panic("assertion failed at reader_style_wbtest.mbt:194: " + __mbt_aa_7023) } }
+  { let __mbt_aa_7024 = h_of(size_row_v) > desk_size_row_h; let __mbt_aa_7025 : String = "2.0x desk_size_row grew: \{mbt_compat::double_to_string(h_of(size_row_v))}"; if !(__mbt_aa_7024) { panic("assertion failed at reader_style_wbtest.mbt:195: " + __mbt_aa_7025) } }
+  { let __mbt_aa_7026 = t2.fixed_outgrown(); let __mbt_aa_7027 : String = "2.0x styles fixed_outgrown"; if !(__mbt_aa_7026 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:196" + ": " + __mbt_aa_7027) } }
+  { let __mbt_aa_7028 = t2.squeeze_faults(); let __mbt_aa_7029 : String = "2.0x styles squeeze_faults"; if !(__mbt_aa_7028 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:197" + ": " + __mbt_aa_7029) } }
   t2.set_font_scale(3.0)
   t2.draw()
-  { let __mbt_aa_7019 = h_of(found_v) > ui::Space::S10.px(); let __mbt_aa_7020 : String = "3.0x desk_found_box grew: \{mbt_compat::double_to_string(h_of(found_v))}"; if !(__mbt_aa_7019) { panic("assertion failed at reader_style_wbtest.mbt:200: " + __mbt_aa_7020) } }
-  { let __mbt_aa_7021 = h_of(swatch_v) > ui::Space::S11.px(); let __mbt_aa_7022 : String = "3.0x desk_swatch_off grew: \{mbt_compat::double_to_string(h_of(swatch_v))}"; if !(__mbt_aa_7021) { panic("assertion failed at reader_style_wbtest.mbt:201: " + __mbt_aa_7022) } }
-  { let __mbt_aa_7023 = t2.fixed_outgrown(); let __mbt_aa_7024 : String = "3.0x styles fixed_outgrown"; if !(__mbt_aa_7023 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:202" + ": " + __mbt_aa_7024) } }
-  { let __mbt_aa_7025 = t2.squeeze_faults(); let __mbt_aa_7026 : String = "3.0x styles squeeze_faults"; if !(__mbt_aa_7025 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:203" + ": " + __mbt_aa_7026) } }
+  { let __mbt_aa_7030 = h_of(found_v) > ui::Space::S10.px(); let __mbt_aa_7031 : String = "3.0x desk_found_box grew: \{mbt_compat::double_to_string(h_of(found_v))}"; if !(__mbt_aa_7030) { panic("assertion failed at reader_style_wbtest.mbt:200: " + __mbt_aa_7031) } }
+  { let __mbt_aa_7032 = h_of(swatch_v) > ui::Space::S11.px(); let __mbt_aa_7033 : String = "3.0x desk_swatch_off grew: \{mbt_compat::double_to_string(h_of(swatch_v))}"; if !(__mbt_aa_7032) { panic("assertion failed at reader_style_wbtest.mbt:201: " + __mbt_aa_7033) } }
+  { let __mbt_aa_7034 = t2.fixed_outgrown(); let __mbt_aa_7035 : String = "3.0x styles fixed_outgrown"; if !(__mbt_aa_7034 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:202" + ": " + __mbt_aa_7035) } }
+  { let __mbt_aa_7036 = t2.squeeze_faults(); let __mbt_aa_7037 : String = "3.0x styles squeeze_faults"; if !(__mbt_aa_7036 == []) { panic("assert_eq failed at reader_style_wbtest.mbt:203" + ": " + __mbt_aa_7037) } }
 }

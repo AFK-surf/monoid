@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "core"
 import "mbt_compat"
@@ -88,13 +88,13 @@ fn scale_run(n : Int) -> ((Int, Int, Int, Int, Int), (Int, Int, Int, Int, Int)) 
   sf::set_words(sfbase::fill)
   sfbase::absolute_times.set(false)
   let chat = signals::signal(scale_chat(n))
-  let src : sfbase::Source = { let __mbt_su_b_2073 : sfbase::Source = sfbase::made_source(call=fn(_, _, done) { done(Ok(mbt_compat::MbtJson::null())) }); sfbase::Source::{ topic_read: fn(name, _) {
+  let src : sfbase::Source = { let __mbt_su_b_2280 : sfbase::Source = sfbase::made_source(call=fn(_, _, done) { done(Ok(mbt_compat::MbtJson::null())) }); sfbase::Source::{ topic_read: fn(name, _) {
     if name == "chat" {
       sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
     } else {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
-  }, topic_key: __mbt_su_b_2073.topic_key, topic_keyed: __mbt_su_b_2073.topic_keyed, topic_scope: __mbt_su_b_2073.topic_scope, topic_alive: __mbt_su_b_2073.topic_alive, topic_lease_own: __mbt_su_b_2073.topic_lease_own, waits: __mbt_su_b_2073.waits, generation: __mbt_su_b_2073.generation, call: __mbt_su_b_2073.call, call_bytes: __mbt_su_b_2073.call_bytes, read_bytes: __mbt_su_b_2073.read_bytes, read_going: __mbt_su_b_2073.read_going, stream: __mbt_su_b_2073.stream, cancel: __mbt_su_b_2073.cancel, sign_in: __mbt_su_b_2073.sign_in, signing_in: __mbt_su_b_2073.signing_in, sign_in_step: __mbt_su_b_2073.sign_in_step, picture: __mbt_su_b_2073.picture, picture_waits: __mbt_su_b_2073.picture_waits, fatal: __mbt_su_b_2073.fatal, file: __mbt_su_b_2073.file, poster: __mbt_su_b_2073.poster, draft_picture: __mbt_su_b_2073.draft_picture, images: __mbt_su_b_2073.images, now: __mbt_su_b_2073.now, leave: __mbt_su_b_2073.leave, release: __mbt_su_b_2073.release, refresh: __mbt_su_b_2073.refresh, read_only: __mbt_su_b_2073.read_only, reads_ahead: __mbt_su_b_2073.reads_ahead, asks_devices: __mbt_su_b_2073.asks_devices, asks_outline: __mbt_su_b_2073.asks_outline, switches_ahead: __mbt_su_b_2073.switches_ahead, asks_station_updates: __mbt_su_b_2073.asks_station_updates, asks_station_move: __mbt_su_b_2073.asks_station_move, asks_station_workspaces: __mbt_su_b_2073.asks_station_workspaces, asks_terminals: __mbt_su_b_2073.asks_terminals, asks_agent_rates: __mbt_su_b_2073.asks_agent_rates, swr_views: __mbt_su_b_2073.swr_views, gates_opens: __mbt_su_b_2073.gates_opens } }
+  }, topic_key: __mbt_su_b_2280.topic_key, topic_keyed: __mbt_su_b_2280.topic_keyed, topic_scope: __mbt_su_b_2280.topic_scope, topic_alive: __mbt_su_b_2280.topic_alive, topic_lease_own: __mbt_su_b_2280.topic_lease_own, waits: __mbt_su_b_2280.waits, generation: __mbt_su_b_2280.generation, call: __mbt_su_b_2280.call, call_bytes: __mbt_su_b_2280.call_bytes, read_bytes: __mbt_su_b_2280.read_bytes, read_going: __mbt_su_b_2280.read_going, stream: __mbt_su_b_2280.stream, cancel: __mbt_su_b_2280.cancel, sign_in: __mbt_su_b_2280.sign_in, signing_in: __mbt_su_b_2280.signing_in, sign_in_step: __mbt_su_b_2280.sign_in_step, picture: __mbt_su_b_2280.picture, picture_waits: __mbt_su_b_2280.picture_waits, fatal: __mbt_su_b_2280.fatal, file: __mbt_su_b_2280.file, poster: __mbt_su_b_2280.poster, draft_picture: __mbt_su_b_2280.draft_picture, images: __mbt_su_b_2280.images, now: __mbt_su_b_2280.now, leave: __mbt_su_b_2280.leave, release: __mbt_su_b_2280.release, refresh: __mbt_su_b_2280.refresh, read_only: __mbt_su_b_2280.read_only, reads_ahead: __mbt_su_b_2280.reads_ahead, asks_devices: __mbt_su_b_2280.asks_devices, asks_outline: __mbt_su_b_2280.asks_outline, switches_ahead: __mbt_su_b_2280.switches_ahead, asks_station_updates: __mbt_su_b_2280.asks_station_updates, asks_station_move: __mbt_su_b_2280.asks_station_move, asks_station_workspaces: __mbt_su_b_2280.asks_station_workspaces, asks_terminals: __mbt_su_b_2280.asks_terminals, asks_agent_rates: __mbt_su_b_2280.asks_agent_rates, swr_views: __mbt_su_b_2280.swr_views, gates_opens: __mbt_su_b_2280.gates_opens } }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
@@ -109,19 +109,19 @@ fn scale_run(n : Int) -> ((Int, Int, Int, Int, Int), (Int, Int, Int, Int, Int)) 
     sf::presented_nodes(root, loc="src/sfpages/chat_body_scale_wbtest.mbt:112:7-112:32@stillfail")
   }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_scale_wbtest.mbt:99:11-117:4@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2074 = t.find(scale_words(0)) is Some(_); let __mbt_aa_2075 : String = "\{n}: its last message shown"; if !(__mbt_aa_2074) { panic("assertion failed at chat_body_scale_wbtest.mbt:119: " + __mbt_aa_2075) } }
+  { let __mbt_aa_2281 = t.find(scale_words(0)) is Some(_); let __mbt_aa_2282 : String = "\{n}: its last message shown"; if !(__mbt_aa_2281) { panic("assertion failed at chat_body_scale_wbtest.mbt:119: " + __mbt_aa_2282) } }
   // an in-place edit to the last message: its words patched, its lines as many
   let w0 = scale_work()
   chat.set(core::apply_delta(chat.get(), [mbt_compat::MbtJson::object(({ let __mbt_pairs_124_20 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("messages")])), ("key", mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("seq"), mbt_compat::MbtJson::string("outgoing")])), ("patch", scale_key(n)), ("ops", mbt_compat::MbtJson::array([mbt_compat::MbtJson::object(({ let __mbt_pairs_129_24 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("text")])), ("set", mbt_compat::MbtJson::string(scale_patched))]; mbt_compat::ordered_map_from_array(__mbt_pairs_129_24) })), mbt_compat::MbtJson::object(({ let __mbt_pairs_130_24 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("md")])), ("set", body_md(scale_patched))]; mbt_compat::ordered_map_from_array(__mbt_pairs_130_24) }))]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_124_20) }))]))
   t.run_for(ui::move_most_ms)
   let patched = scale_did(w0, scale_work())
-  { let __mbt_aa_2076 = t.find(scale_patched) is Some(_); let __mbt_aa_2077 : String = "\{n}: the patched text shown"; if !(__mbt_aa_2076) { panic("assertion failed at chat_body_scale_wbtest.mbt:137: " + __mbt_aa_2077) } }
+  { let __mbt_aa_2283 = t.find(scale_patched) is Some(_); let __mbt_aa_2284 : String = "\{n}: the patched text shown"; if !(__mbt_aa_2283) { panic("assertion failed at chat_body_scale_wbtest.mbt:137: " + __mbt_aa_2284) } }
   // a message put at its end
   let w1 = scale_work()
   chat.set(core::apply_delta(chat.get(), [mbt_compat::MbtJson::object(({ let __mbt_pairs_142_20 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("messages")])), ("key", mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("seq"), mbt_compat::MbtJson::string("outgoing")])), ("put", scale_message(n + 1, scale_put))]; mbt_compat::ordered_map_from_array(__mbt_pairs_142_20) }))]))
   t.run_for(ui::move_most_ms)
   let put = scale_did(w1, scale_work())
-  { let __mbt_aa_2078 = t.find(scale_put) is Some(_); let __mbt_aa_2079 : String = "\{n}: the message put shown"; if !(__mbt_aa_2078) { panic("assertion failed at chat_body_scale_wbtest.mbt:151: " + __mbt_aa_2079) } }
+  { let __mbt_aa_2285 = t.find(scale_put) is Some(_); let __mbt_aa_2286 : String = "\{n}: the message put shown"; if !(__mbt_aa_2285) { panic("assertion failed at chat_body_scale_wbtest.mbt:151: " + __mbt_aa_2286) } }
   (patched, put)
 }
 
@@ -130,13 +130,13 @@ test "an in-place edit to a chat's last message and a message put at its end do 
   let (patched50, put50) = scale_run(50)
   let (patched500, put500) = scale_run(500)
   // (bound, made, let go, laid, measured)
-  { let __mbt_aa_2080 = patched500 == patched50; let __mbt_aa_2081 : String = "an in-place edit: 500 messages \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = patched500; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}, 50 \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = patched50; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_2080) { panic("assertion failed at chat_body_scale_wbtest.mbt:160: " + __mbt_aa_2081) } }
+  { let __mbt_aa_2287 = patched500 == patched50; let __mbt_aa_2288 : String = "an in-place edit: 500 messages \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = patched500; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}, 50 \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = patched50; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_2287) { panic("assertion failed at chat_body_scale_wbtest.mbt:160: " + __mbt_aa_2288) } }
   // (a message put: the same but for the list's scroll bar, whose thumb grows shorter with the chat while it is longer
   // than its least (50 messages: its three nodes laid out again), at its least in a chat of 500)
-  { let __mbt_aa_2082 = put500.0 == put50.0 && put500.1 == put50.1 && put500.2 == put50.2 && put500.4 == put50.4 && put500.3 <= put50.3; let __mbt_aa_2083 : String = "a message put: 500 messages \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = put500; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}, 50 \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = put50; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_2082) { panic("assertion failed at chat_body_scale_wbtest.mbt:163: " + __mbt_aa_2083) } }
+  { let __mbt_aa_2289 = put500.0 == put50.0 && put500.1 == put50.1 && put500.2 == put50.2 && put500.4 == put50.4 && put500.3 <= put50.3; let __mbt_aa_2290 : String = "a message put: 500 messages \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = put500; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}, 50 \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = put50; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string())]) })}"; if !(__mbt_aa_2289) { panic("assertion failed at chat_body_scale_wbtest.mbt:163: " + __mbt_aa_2290) } }
   // (only what showed the patched message looked at again: none made, none let go)
-  { let __mbt_aa_2084 = patched50.1; let __mbt_aa_2085 = 0; let __mbt_aa_2086 : String = "an in-place edit made \{patched50.1} nodes"; if !(__mbt_aa_2084 == __mbt_aa_2085) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:168" + ": " + __mbt_aa_2086) } }
-  { let __mbt_aa_2087 = patched50.2; let __mbt_aa_2088 = 0; let __mbt_aa_2089 : String = "an in-place edit let go \{patched50.2} nodes"; if !(__mbt_aa_2087 == __mbt_aa_2088) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:169" + ": " + __mbt_aa_2089) } }
+  { let __mbt_aa_2291 = patched50.1; let __mbt_aa_2292 = 0; let __mbt_aa_2293 : String = "an in-place edit made \{patched50.1} nodes"; if !(__mbt_aa_2291 == __mbt_aa_2292) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:168" + ": " + __mbt_aa_2293) } }
+  { let __mbt_aa_2294 = patched50.2; let __mbt_aa_2295 = 0; let __mbt_aa_2296 : String = "an in-place edit let go \{patched50.2} nodes"; if !(__mbt_aa_2294 == __mbt_aa_2295) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:169" + ": " + __mbt_aa_2296) } }
 }
 
 ///|
@@ -144,13 +144,13 @@ test "an in-place edit to a chat's last message reads that message alone again: 
   sfbase::reset()
   reset()
   let chat = signals::signal(scale_chat(50))
-  let src : sfbase::Source = { let __mbt_su_b_2090 : sfbase::Source = sfbase::made_source(); sfbase::Source::{ topic_read: fn(name, _) {
+  let src : sfbase::Source = { let __mbt_su_b_2297 : sfbase::Source = sfbase::made_source(); sfbase::Source::{ topic_read: fn(name, _) {
     if name == "chat" {
       sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
     } else {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
-  }, topic_key: __mbt_su_b_2090.topic_key, topic_keyed: __mbt_su_b_2090.topic_keyed, topic_scope: __mbt_su_b_2090.topic_scope, topic_alive: __mbt_su_b_2090.topic_alive, topic_lease_own: __mbt_su_b_2090.topic_lease_own, waits: __mbt_su_b_2090.waits, generation: __mbt_su_b_2090.generation, call: __mbt_su_b_2090.call, call_bytes: __mbt_su_b_2090.call_bytes, read_bytes: __mbt_su_b_2090.read_bytes, read_going: __mbt_su_b_2090.read_going, stream: __mbt_su_b_2090.stream, cancel: __mbt_su_b_2090.cancel, sign_in: __mbt_su_b_2090.sign_in, signing_in: __mbt_su_b_2090.signing_in, sign_in_step: __mbt_su_b_2090.sign_in_step, picture: __mbt_su_b_2090.picture, picture_waits: __mbt_su_b_2090.picture_waits, fatal: __mbt_su_b_2090.fatal, file: __mbt_su_b_2090.file, poster: __mbt_su_b_2090.poster, draft_picture: __mbt_su_b_2090.draft_picture, images: __mbt_su_b_2090.images, now: __mbt_su_b_2090.now, leave: __mbt_su_b_2090.leave, release: __mbt_su_b_2090.release, refresh: __mbt_su_b_2090.refresh, read_only: __mbt_su_b_2090.read_only, reads_ahead: __mbt_su_b_2090.reads_ahead, asks_devices: __mbt_su_b_2090.asks_devices, asks_outline: __mbt_su_b_2090.asks_outline, switches_ahead: __mbt_su_b_2090.switches_ahead, asks_station_updates: __mbt_su_b_2090.asks_station_updates, asks_station_move: __mbt_su_b_2090.asks_station_move, asks_station_workspaces: __mbt_su_b_2090.asks_station_workspaces, asks_terminals: __mbt_su_b_2090.asks_terminals, asks_agent_rates: __mbt_su_b_2090.asks_agent_rates, swr_views: __mbt_su_b_2090.swr_views, gates_opens: __mbt_su_b_2090.gates_opens } }
+  }, topic_key: __mbt_su_b_2297.topic_key, topic_keyed: __mbt_su_b_2297.topic_keyed, topic_scope: __mbt_su_b_2297.topic_scope, topic_alive: __mbt_su_b_2297.topic_alive, topic_lease_own: __mbt_su_b_2297.topic_lease_own, waits: __mbt_su_b_2297.waits, generation: __mbt_su_b_2297.generation, call: __mbt_su_b_2297.call, call_bytes: __mbt_su_b_2297.call_bytes, read_bytes: __mbt_su_b_2297.read_bytes, read_going: __mbt_su_b_2297.read_going, stream: __mbt_su_b_2297.stream, cancel: __mbt_su_b_2297.cancel, sign_in: __mbt_su_b_2297.sign_in, signing_in: __mbt_su_b_2297.signing_in, sign_in_step: __mbt_su_b_2297.sign_in_step, picture: __mbt_su_b_2297.picture, picture_waits: __mbt_su_b_2297.picture_waits, fatal: __mbt_su_b_2297.fatal, file: __mbt_su_b_2297.file, poster: __mbt_su_b_2297.poster, draft_picture: __mbt_su_b_2297.draft_picture, images: __mbt_su_b_2297.images, now: __mbt_su_b_2297.now, leave: __mbt_su_b_2297.leave, release: __mbt_su_b_2297.release, refresh: __mbt_su_b_2297.refresh, read_only: __mbt_su_b_2297.read_only, reads_ahead: __mbt_su_b_2297.reads_ahead, asks_devices: __mbt_su_b_2297.asks_devices, asks_outline: __mbt_su_b_2297.asks_outline, switches_ahead: __mbt_su_b_2297.switches_ahead, asks_station_updates: __mbt_su_b_2297.asks_station_updates, asks_station_move: __mbt_su_b_2297.asks_station_move, asks_station_workspaces: __mbt_su_b_2297.asks_station_workspaces, asks_terminals: __mbt_su_b_2297.asks_terminals, asks_agent_rates: __mbt_su_b_2297.asks_agent_rates, swr_views: __mbt_su_b_2297.swr_views, gates_opens: __mbt_su_b_2297.gates_opens } }
   let read = signals::computed(fn(_) { sfbase::view_of_chat(src, scale_ref) }, loc="src/sfpages/chat_body_scale_wbtest.mbt:187:14-187:79@stillfail")
   let watch = signals::watch(fn() { })
   let (v0, list0, _) = watch.read(fn() { read.get() })
@@ -163,24 +163,24 @@ test "an in-place edit to a chat's last message reads that message alone again: 
       match v1 {
         Some(v1) => {
 
-          { let __mbt_aa_2093 = v1.messages.length(); let __mbt_aa_2094 = 50; if !(__mbt_aa_2093 == __mbt_aa_2094) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:207") } }
-          { let __mbt_aa_2095 = v1.messages[49].text; let __mbt_aa_2096 = scale_patched; if !(__mbt_aa_2095 == __mbt_aa_2096) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:208") } }
+          { let __mbt_aa_2300 = v1.messages.length(); let __mbt_aa_2301 = 50; if !(__mbt_aa_2300 == __mbt_aa_2301) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:207") } }
+          { let __mbt_aa_2302 = v1.messages[49].text; let __mbt_aa_2303 = scale_patched; if !(__mbt_aa_2302 == __mbt_aa_2303) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:208") } }
           for i in 0..<49 {
-            { let __mbt_aa_2097 = physical_equal(v1.messages[i], v0.messages[i]); let __mbt_aa_2098 : String = "message \{i} read again"; if !(__mbt_aa_2097) { panic("assertion failed at chat_body_scale_wbtest.mbt:210: " + __mbt_aa_2098) } }
+            { let __mbt_aa_2304 = physical_equal(v1.messages[i], v0.messages[i]); let __mbt_aa_2305 : String = "message \{i} read again"; if !(__mbt_aa_2304) { panic("assertion failed at chat_body_scale_wbtest.mbt:210: " + __mbt_aa_2305) } }
           }
-          { let __mbt_aa_2099 = physical_equal(v1.people, v0.people) && physical_equal(v1.agents, v0.agents); let __mbt_aa_2100 : String = "people, agents read again"; if !(__mbt_aa_2099) { panic("assertion failed at chat_body_scale_wbtest.mbt:212: " + __mbt_aa_2100) } }
-          { let __mbt_aa_2101 = list1.length(); let __mbt_aa_2102 = list0.length(); if !(__mbt_aa_2101 == __mbt_aa_2102) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:213") } }
+          { let __mbt_aa_2306 = physical_equal(v1.people, v0.people) && physical_equal(v1.agents, v0.agents); let __mbt_aa_2307 : String = "people, agents read again"; if !(__mbt_aa_2306) { panic("assertion failed at chat_body_scale_wbtest.mbt:212: " + __mbt_aa_2307) } }
+          { let __mbt_aa_2308 = list1.length(); let __mbt_aa_2309 = list0.length(); if !(__mbt_aa_2308 == __mbt_aa_2309) { panic("assert_eq failed at chat_body_scale_wbtest.mbt:213") } }
           for i, e in list1 {
             match (e, list0[i]) {
-              (.Said(a), .Said(b)) if a.seq == 50.0 => { let __mbt_aa_2103 = !physical_equal(a, b) && a.text == scale_patched; mbt_compat::assert_true(__mbt_aa_2103, "chat_body_scale_wbtest.mbt:216") }
-              (.Said(a), .Said(b)) => { let __mbt_aa_2104 = physical_equal(a, b); let __mbt_aa_2105 : String = "entry \{i} made again"; if !(__mbt_aa_2104) { panic("assertion failed at chat_body_scale_wbtest.mbt:217: " + __mbt_aa_2105) } }
+              (.Said(a), .Said(b)) if a.seq == 50.0 => { let __mbt_aa_2310 = !physical_equal(a, b) && a.text == scale_patched; mbt_compat::assert_true(__mbt_aa_2310, "chat_body_scale_wbtest.mbt:216") }
+              (.Said(a), .Said(b)) => { let __mbt_aa_2311 = physical_equal(a, b); let __mbt_aa_2312 : String = "entry \{i} made again"; if !(__mbt_aa_2311) { panic("assertion failed at chat_body_scale_wbtest.mbt:217: " + __mbt_aa_2312) } }
               _ => ()
             }
           }
         }
-        _ => { { let __mbt_aa_2092 = "no view after"; mbt_compat::fail(__mbt_aa_2092, "chat_body_scale_wbtest.mbt:206") } }
+        _ => { { let __mbt_aa_2299 = "no view after"; mbt_compat::fail(__mbt_aa_2299, "chat_body_scale_wbtest.mbt:206") } }
       }
     }
-    _ => { { let __mbt_aa_2091 = "no view"; mbt_compat::fail(__mbt_aa_2091, "chat_body_scale_wbtest.mbt:190") } }
+    _ => { { let __mbt_aa_2298 = "no view"; mbt_compat::fail(__mbt_aa_2298, "chat_body_scale_wbtest.mbt:190") } }
   }
 }

@@ -33,10 +33,10 @@ test "a message's image as the web's: what it waits on until decoded; then brush
   let began = t.time()
   // half way: frosted over (its blur going), part of it still waiting under the edge
   t.run_for(reveal_ms / 2.0 - (t.time() - began))
-  { let __mbt_aa_2325 = t.drawn_glass().length() > 0; let __mbt_aa_2326 : String = "blurred on its way"; if !(__mbt_aa_2325) { panic("assertion failed at image_reveal_test.mbt:27: " + __mbt_aa_2326) } }
+  { let __mbt_aa_2381 = t.drawn_glass().length() > 0; let __mbt_aa_2382 : String = "blurred on its way"; if !(__mbt_aa_2381) { panic("assertion failed at image_reveal_test.mbt:27: " + __mbt_aa_2382) } }
   // in: as it is, nothing over it
   t.run_for(began + reveal_ms + 1.0 - t.time())
-  { let __mbt_aa_2327 = t.drawn_glass().length(); let __mbt_aa_2328 = 0; if !(__mbt_aa_2327 == __mbt_aa_2328) { panic("assert_eq failed at image_reveal_test.mbt:30") } }
+  { let __mbt_aa_2383 = t.drawn_glass().length(); let __mbt_aa_2384 = 0; if !(__mbt_aa_2383 == __mbt_aa_2384) { panic("assert_eq failed at image_reveal_test.mbt:30") } }
 }
 
 ///|
@@ -57,9 +57,9 @@ test "a message's image already decoded as it is first shown comes as it is" {
   t.frame()
   shown.set(true)
   t.frame()
-  { let __mbt_aa_2329 = t.drawn_glass().length(); let __mbt_aa_2330 = 0; if !(__mbt_aa_2329 == __mbt_aa_2330) { panic("assert_eq failed at image_reveal_test.mbt:58") } }
+  { let __mbt_aa_2385 = t.drawn_glass().length(); let __mbt_aa_2386 = 0; if !(__mbt_aa_2385 == __mbt_aa_2386) { panic("assert_eq failed at image_reveal_test.mbt:58") } }
   t.run_for(reveal_ms / 2.0)
-  { let __mbt_aa_2331 = t.drawn_glass().length(); let __mbt_aa_2332 = 0; if !(__mbt_aa_2331 == __mbt_aa_2332) { panic("assert_eq failed at image_reveal_test.mbt:60") } }
+  { let __mbt_aa_2387 = t.drawn_glass().length(); let __mbt_aa_2388 = 0; if !(__mbt_aa_2387 == __mbt_aa_2388) { panic("assert_eq failed at image_reveal_test.mbt:60") } }
 }
 
 ///|
@@ -72,9 +72,9 @@ test "a message's image the device had comes as it is once decoded, not brushed 
   t.frame()
   // decoded by the next frame: as it is from then
   t.frame()
-  { let __mbt_aa_2333 = t.drawn_glass().length(); let __mbt_aa_2334 = 0; if !(__mbt_aa_2333 == __mbt_aa_2334) { panic("assert_eq failed at image_reveal_test.mbt:80") } }
+  { let __mbt_aa_2389 = t.drawn_glass().length(); let __mbt_aa_2390 = 0; if !(__mbt_aa_2389 == __mbt_aa_2390) { panic("assert_eq failed at image_reveal_test.mbt:80") } }
   t.run_for(reveal_ms / 2.0)
-  { let __mbt_aa_2335 = t.drawn_glass().length(); let __mbt_aa_2336 = 0; if !(__mbt_aa_2335 == __mbt_aa_2336) { panic("assert_eq failed at image_reveal_test.mbt:82") } }
+  { let __mbt_aa_2391 = t.drawn_glass().length(); let __mbt_aa_2392 = 0; if !(__mbt_aa_2391 == __mbt_aa_2392) { panic("assert_eq failed at image_reveal_test.mbt:82") } }
 }
 
 ///|
@@ -88,10 +88,10 @@ test "a message's image of a message not new while the chat shows: what it waits
   // decoded by the next frame: whole from then, its size its own, nothing laid over it
   t.frame()
   let pics = mbt_compat::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.0 })
-  { let __mbt_aa_2337 = pics.length(); let __mbt_aa_2338 = 1; if !(__mbt_aa_2337 == __mbt_aa_2338) { panic("assert_eq failed at image_reveal_test.mbt:103") } }
-  { let __mbt_aa_2339 = (pics[0][2], pics[0][3]); let __mbt_aa_2340 = (300.0, 200.0); if !(__mbt_aa_2339 == __mbt_aa_2340) { panic("assert_eq failed at image_reveal_test.mbt:104") } }
-  { let __mbt_aa_2341 = t.drawn_glass().length(); let __mbt_aa_2342 = 0; if !(__mbt_aa_2341 == __mbt_aa_2342) { panic("assert_eq failed at image_reveal_test.mbt:105") } }
+  { let __mbt_aa_2393 = pics.length(); let __mbt_aa_2394 = 1; if !(__mbt_aa_2393 == __mbt_aa_2394) { panic("assert_eq failed at image_reveal_test.mbt:103") } }
+  { let __mbt_aa_2395 = (pics[0][2], pics[0][3]); let __mbt_aa_2396 = (300.0, 200.0); if !(__mbt_aa_2395 == __mbt_aa_2396) { panic("assert_eq failed at image_reveal_test.mbt:104") } }
+  { let __mbt_aa_2397 = t.drawn_glass().length(); let __mbt_aa_2398 = 0; if !(__mbt_aa_2397 == __mbt_aa_2398) { panic("assert_eq failed at image_reveal_test.mbt:105") } }
   t.run_for(reveal_ms / 2.0)
-  { let __mbt_aa_2343 = t.drawn_glass().length(); let __mbt_aa_2344 = 0; if !(__mbt_aa_2343 == __mbt_aa_2344) { panic("assert_eq failed at image_reveal_test.mbt:107") } }
-  { let __mbt_aa_2345 = mbt_compat::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.0 }).length(); let __mbt_aa_2346 = 1; if !(__mbt_aa_2345 == __mbt_aa_2346) { panic("assert_eq failed at image_reveal_test.mbt:108") } }
+  { let __mbt_aa_2399 = t.drawn_glass().length(); let __mbt_aa_2400 = 0; if !(__mbt_aa_2399 == __mbt_aa_2400) { panic("assert_eq failed at image_reveal_test.mbt:107") } }
+  { let __mbt_aa_2401 = mbt_compat::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.0 }).length(); let __mbt_aa_2402 = 1; if !(__mbt_aa_2401 == __mbt_aa_2402) { panic("assert_eq failed at image_reveal_test.mbt:108") } }
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -457,7 +457,7 @@ fn present(shows : Shows, from : Anchor, line? : String, gone? : () -> Unit) -> 
     old.shows is Shows::Menu(_, _, _, _) &&
     mbt_compat::ordered_set_contains_mapkey(tree_presented, old.serial) &&
     mbt_compat::ordered_map_get_mapkey(tree_as_sheet, old.serial).unwrap_or(false) &&
-    !((match mbt_compat::arr_last(old.more.untracked()) { Option::Some(__mbt_sp_6091) if (__mbt_sp_6091.is_confirm == true) => true, _ => false })) &&
+    !((match mbt_compat::arr_last(old.more.untracked()) { Option::Some(__mbt_sp_6102) if (__mbt_sp_6102.is_confirm == true) => true, _ => false })) &&
     no_lower_closed(old)
   }
   let menu_can_push_popover = fn(old : Presented) -> Bool {
@@ -467,7 +467,7 @@ fn present(shows : Shows, from : Anchor, line? : String, gone? : () -> Unit) -> 
     old.shows is Shows::Menu(_, _, _, _) &&
     mbt_compat::ordered_set_contains_mapkey(tree_presented, old.serial) &&
     !mbt_compat::ordered_map_get_mapkey(tree_as_sheet, old.serial).unwrap_or(false) &&
-    !((match mbt_compat::arr_last(old.menu_more.untracked()) { Option::Some(__mbt_sp_6092) if ((match __mbt_sp_6092.kind { .MenuConfirmLevel(_) => true, _ => false })) => true, _ => false })) &&
+    !((match mbt_compat::arr_last(old.menu_more.untracked()) { Option::Some(__mbt_sp_6103) if ((match __mbt_sp_6103.kind { .MenuConfirmLevel(_) => true, _ => false })) => true, _ => false })) &&
     no_lower_closed(old)
   }
   // (presented as a sheet closed, none drawn of that going yet (what was chosen or pressed in it presents this): in
@@ -785,7 +785,7 @@ pub fn panel_go_nodes(title : String, body : (view::View, () -> Unit) -> Unit, d
       }
     } else {
       match q.shows {
-        Shows::Panel(x) if (match x.nodes { __mbt_sp_6093 => __mbt_sp_6093.steps == true, _ => false }) => match x.nodes { __mbt_sp_6093 => Some((x, q.from)), _ => panic("unreachable") }
+        Shows::Panel(x) if (match x.nodes { __mbt_sp_6104 => __mbt_sp_6104.steps == true, _ => false }) => match x.nodes { __mbt_sp_6104 => Some((x, q.from)), _ => panic("unreachable") }
         _ => Option::None
       }
     }
@@ -795,7 +795,7 @@ pub fn panel_go_nodes(title : String, body : (view::View, () -> Unit) -> Unit, d
     match steps_base(p) {
       Some((x, from)) => {
         let n = x.nodes
-        let step : PanelOf = { let __mbt_su_b_6094 : PanelOf = x; PanelOf::{ title: title, description: description, w: __mbt_su_b_6094.w, fits: __mbt_su_b_6094.fits, wide: __mbt_su_b_6094.wide, live: live, tall: __mbt_su_b_6094.tall, grows: __mbt_su_b_6094.grows, dock_first: __mbt_su_b_6094.dock_first, focus: __mbt_su_b_6094.focus, ruled: __mbt_su_b_6094.ruled, fade_out_together: __mbt_su_b_6094.fade_out_together, form: __mbt_su_b_6094.form, popover: __mbt_su_b_6094.popover, stage: __mbt_su_b_6094.stage, stage_scroll: __mbt_su_b_6094.stage_scroll, stage_bg: __mbt_su_b_6094.stage_bg, above: __mbt_su_b_6094.above, heads_itself: __mbt_su_b_6094.heads_itself, side: __mbt_su_b_6094.side, along: __mbt_su_b_6094.along, offset: __mbt_su_b_6094.offset, match_panel: __mbt_su_b_6094.match_panel, scrolls_under: __mbt_su_b_6094.scrolls_under, on_back: back, nodes: PanelNodes::{
+        let step : PanelOf = { let __mbt_su_b_6105 : PanelOf = x; PanelOf::{ title: title, description: description, w: __mbt_su_b_6105.w, fits: __mbt_su_b_6105.fits, wide: __mbt_su_b_6105.wide, live: live, tall: __mbt_su_b_6105.tall, grows: __mbt_su_b_6105.grows, dock_first: __mbt_su_b_6105.dock_first, focus: __mbt_su_b_6105.focus, ruled: __mbt_su_b_6105.ruled, fade_out_together: __mbt_su_b_6105.fade_out_together, form: __mbt_su_b_6105.form, popover: __mbt_su_b_6105.popover, stage: __mbt_su_b_6105.stage, stage_scroll: __mbt_su_b_6105.stage_scroll, stage_bg: __mbt_su_b_6105.stage_bg, above: __mbt_su_b_6105.above, heads_itself: __mbt_su_b_6105.heads_itself, side: __mbt_su_b_6105.side, along: __mbt_su_b_6105.along, offset: __mbt_su_b_6105.offset, match_panel: __mbt_su_b_6105.match_panel, scrolls_under: __mbt_su_b_6105.scrolls_under, on_back: back, nodes: PanelNodes::{
           body: body,
           foot: foot,
           hugs: n.hugs,
@@ -913,7 +913,7 @@ pub fn close_presented_of(serial : Int) -> Unit {
 ///|
 /// Immediately removes `presented_now[i..]` without an exit animation, running each entry's `gone` hook once.
 fn drop_presented_from(i : Int) -> Unit {
-  let dropped = ({ let __mbt_sl_6095 = presented_now.v; mbt_compat::array_slice_clamp(__mbt_sl_6095, i, __mbt_sl_6095.length()) })
+  let dropped = ({ let __mbt_sl_6106 = presented_now.v; mbt_compat::array_slice_clamp(__mbt_sl_6106, i, __mbt_sl_6106.length()) })
   for p in mbt_compat::arr_rev(dropped) {
     p.open = false
     p.closed_now = false
@@ -1221,7 +1221,7 @@ fn dismissed_now(serial : Int, back? : Bool) -> Unit {
     Some(i) if back && presented_now.v[i].open && (menu_pop(presented_now.v[i]) || panel_pop(presented_now.v[i]) || back_under(presented_now.v[i])) => ()
     Some(i) if presented_now.v[i].open => {
       // (it and what is over it, each closed unsaid let go of once, from the top)
-      let closing = mbt_compat::arr_rev(mbt_compat::arr_filter(({ let __mbt_sl_6096 = presented_now.v; mbt_compat::array_slice_clamp(__mbt_sl_6096, i, __mbt_sl_6096.length()) }), fn(q) { q.open && !q.ended }))
+      let closing = mbt_compat::arr_rev(mbt_compat::arr_filter(({ let __mbt_sl_6107 = presented_now.v; mbt_compat::array_slice_clamp(__mbt_sl_6107, i, __mbt_sl_6107.length()) }), fn(q) { q.open && !q.ended }))
       for q in closing {
         q.ended = true
       }
@@ -1259,7 +1259,7 @@ fn panel_page(p : Presented, x : PanelOf, from : Anchor, gone : () -> Unit, is_c
       Some(f) => f()
       Option::None => ()
     }
-    p.more.set(({ let __mbt_sp_6097 : Array[PanelPage] = []; let __mbt_sps_6099 : Array[PanelPage] = p.more.untracked(); for __mbt_spe_6098 in __mbt_sps_6099 { __mbt_sp_6097.push(__mbt_spe_6098) }; __mbt_sp_6097.push(PanelPage::{ n: p.steps_made, x: x, from: from, gone: gone, is_confirm: is_confirm, a11y_description: a11y_description }); __mbt_sp_6097 }))
+    p.more.set(({ let __mbt_sp_6108 : Array[PanelPage] = []; let __mbt_sps_6110 : Array[PanelPage] = p.more.untracked(); for __mbt_spe_6109 in __mbt_sps_6110 { __mbt_sp_6108.push(__mbt_spe_6109) }; __mbt_sp_6108.push(PanelPage::{ n: p.steps_made, x: x, from: from, gone: gone, is_confirm: is_confirm, a11y_description: a11y_description }); __mbt_sp_6108 }))
     presented_told()
   })
 }
@@ -1354,7 +1354,7 @@ fn menu_push(p : Presented, items : Array[Option[MenuItem]], title : String, gon
       Some(f) => f()
       Option::None => ()
     }
-    p.menu_more.set(({ let __mbt_sp_6100 : Array[MenuLevel] = []; let __mbt_sps_6102 : Array[MenuLevel] = p.menu_more.untracked(); for __mbt_spe_6101 in __mbt_sps_6102 { __mbt_sp_6100.push(__mbt_spe_6101) }; __mbt_sp_6100.push(MenuLevel::{ n: p.steps_made, title: title, kind: .MenuItems(kept, kept_extras), gone: gone }); __mbt_sp_6100 }))
+    p.menu_more.set(({ let __mbt_sp_6111 : Array[MenuLevel] = []; let __mbt_sps_6113 : Array[MenuLevel] = p.menu_more.untracked(); for __mbt_spe_6112 in __mbt_sps_6113 { __mbt_sp_6111.push(__mbt_spe_6112) }; __mbt_sp_6111.push(MenuLevel::{ n: p.steps_made, title: title, kind: .MenuItems(kept, kept_extras), gone: gone }); __mbt_sp_6111 }))
     presented_told()
   })
 }
@@ -1386,7 +1386,7 @@ fn menu_push_confirm(p : Presented, title : String, words : String, warning : St
       Some(f) => f()
       Option::None => ()
     }
-    p.menu_more.set(({ let __mbt_sp_6103 : Array[MenuLevel] = []; let __mbt_sps_6105 : Array[MenuLevel] = p.menu_more.untracked(); for __mbt_spe_6104 in __mbt_sps_6105 { __mbt_sp_6103.push(__mbt_spe_6104) }; __mbt_sp_6103.push(MenuLevel::{ n: level_n, title: title, kind: .MenuConfirmLevel(confirm), gone: gone }); __mbt_sp_6103 }))
+    p.menu_more.set(({ let __mbt_sp_6114 : Array[MenuLevel] = []; let __mbt_sps_6116 : Array[MenuLevel] = p.menu_more.untracked(); for __mbt_spe_6115 in __mbt_sps_6116 { __mbt_sp_6114.push(__mbt_spe_6115) }; __mbt_sp_6114.push(MenuLevel::{ n: level_n, title: title, kind: .MenuConfirmLevel(confirm), gone: gone }); __mbt_sp_6114 }))
     presented_told()
   })
 }
@@ -1456,7 +1456,7 @@ fn gone_all(p : Presented) -> Unit {
 fn back_under(p : Presented) -> Bool {
   guard p.under is Some(u) && p.open else { return false }
   guard mbt_compat::arr_search_by(presented_now.v, fn(q) { q.serial == p.serial }) is Some(i) else { return false }
-  let closing = mbt_compat::arr_rev(mbt_compat::arr_filter(({ let __mbt_sl_6106 = presented_now.v; mbt_compat::array_slice_clamp(__mbt_sl_6106, i, __mbt_sl_6106.length()) }), fn(q) { q.open && !q.ended }))
+  let closing = mbt_compat::arr_rev(mbt_compat::arr_filter(({ let __mbt_sl_6117 = presented_now.v; mbt_compat::array_slice_clamp(__mbt_sl_6117, i, __mbt_sl_6117.length()) }), fn(q) { q.open && !q.ended }))
   // (closed and the one before presented as one change: what draws `p` going finds that one in its place already)
   signals::start_batch()
   for q in closing {
@@ -1851,7 +1851,7 @@ pub fn choice_held() -> Option[ChoiceHeld] {
     }
   }
   match found {
-    Some(i) if presented_now.v[i].shows is Shows::Menu(_, _, _, _) && presented_now.v[i].closed_now && !presented_now.v[i].confirm_said && !((match mbt_compat::arr_last(presented_now.v[i].menu_more.untracked()) { Option::Some(__mbt_sp_6107) if ((match __mbt_sp_6107.kind { .MenuConfirmLevel(_) => true, _ => false })) => true, _ => false })) && !((match mbt_compat::arr_last(presented_now.v[i].more.untracked()) { Option::Some(__mbt_sp_6108) if (__mbt_sp_6108.is_confirm == true) => true, _ => false })) => {
+    Some(i) if presented_now.v[i].shows is Shows::Menu(_, _, _, _) && presented_now.v[i].closed_now && !presented_now.v[i].confirm_said && !((match mbt_compat::arr_last(presented_now.v[i].menu_more.untracked()) { Option::Some(__mbt_sp_6118) if ((match __mbt_sp_6118.kind { .MenuConfirmLevel(_) => true, _ => false })) => true, _ => false })) && !((match mbt_compat::arr_last(presented_now.v[i].more.untracked()) { Option::Some(__mbt_sp_6119) if (__mbt_sp_6119.is_confirm == true) => true, _ => false })) => {
       let p = presented_now.v[i]
       // (open again as it was: closed for the choice in this same handler, no frame drawn of its going; as a level's
       // page put on reopens it, panel_page, menu_level)

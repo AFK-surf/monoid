@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "sf"
@@ -54,15 +54,15 @@ test "the side panel at rest cuts nothing past its left edge: its edge's handle,
   }, w=1400.0, h=800.0, platform=2, loc="src/sfdesk/panel_wbtest.mbt:10:11-42:4@stillfail")
   t.draw()
   let (x, _, w, _) = mbt_compat::opt_unwrap(t.shown_of("past its edge"))
-  { let __mbt_aa_55 = x; let __mbt_aa_56 = 1000.0 - 20.0; if !(__mbt_aa_55 == __mbt_aa_56) { panic("assert_eq failed at panel_wbtest.mbt:45") } }
-  { let __mbt_aa_57 = w > 20.0; let __mbt_aa_58 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_57) { panic("assertion failed at panel_wbtest.mbt:46: " + __mbt_aa_58) } }
+  { let __mbt_aa_85 = x; let __mbt_aa_86 = 1000.0 - 20.0; if !(__mbt_aa_85 == __mbt_aa_86) { panic("assert_eq failed at panel_wbtest.mbt:45") } }
+  { let __mbt_aa_87 = w > 20.0; let __mbt_aa_88 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_87) { panic("assertion failed at panel_wbtest.mbt:46: " + __mbt_aa_88) } }
   // closing: cut to the column as it narrows
   side_changing("test", ["a"], "a", false)
   open.set(false)
   t.draw()
   t.run_for(ui::move_most_ms / 2.0)
   match t.shown_of("past its edge") {
-    Some((x, _, _, _)) => { let __mbt_aa_59 = x > 1000.0; let __mbt_aa_60 : String = "\{mbt_compat::double_to_string(x)}"; if !(__mbt_aa_59) { panic("assertion failed at panel_wbtest.mbt:53: " + __mbt_aa_60) } }
+    Some((x, _, _, _)) => { let __mbt_aa_89 = x > 1000.0; let __mbt_aa_90 : String = "\{mbt_compat::double_to_string(x)}"; if !(__mbt_aa_89) { panic("assertion failed at panel_wbtest.mbt:53: " + __mbt_aa_90) } }
     Option::None => ()
   }
   side_slide_reset()

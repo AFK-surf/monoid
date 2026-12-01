@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "hostapi"
 import "mbt_compat"
@@ -41,12 +41,12 @@ test "a sheet from the foot, the old frame's (a confirm) and the window's tree's
       tt.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":\{mbt_compat::double_to_string(left)},\"right\":\{mbt_compat::double_to_string(right)}}}")
       tt.run_for(ui::move_most_ms)
       open_it(tt)
-      { let __mbt_aa_8049 = presented_how; if !(__mbt_aa_8049 == [.AsSheet]) { panic("assert_eq failed at sheet_clear_wbtest.mbt:30") } }
+      { let __mbt_aa_8060 = presented_how; if !(__mbt_aa_8060 == [.AsSheet]) { panic("assert_eq failed at sheet_clear_wbtest.mbt:30") } }
       let msg = "bars \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = bars; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, of nodes \{nodes}"
       let seen = if nodes { [long] } else { [long, "确认归档", t("common.cancel")] }
       for words in seen {
         let (l, r) = sides_of(tt, words)
-        { let __mbt_aa_8050 = l >= left - 0.5 && r <= w - right + 0.5; let __mbt_aa_8051 : String = "\{msg}: \{words} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (l, r); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_8050) { panic("assertion failed at sheet_clear_wbtest.mbt:35: " + __mbt_aa_8051) } }
+        { let __mbt_aa_8061 = l >= left - 0.5 && r <= w - right + 0.5; let __mbt_aa_8062 : String = "\{msg}: \{words} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (l, r); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_8061) { panic("assertion failed at sheet_clear_wbtest.mbt:35: " + __mbt_aa_8062) } }
       }
     }
   }

@@ -24,16 +24,16 @@ test "wide: 待处理's panel lists the jobs left up long under their heading, h
   let (bx, by, bw, bh) = mbt_compat::opt_unwrap(t.query(.Button, label="待处理")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.frame()
-  { let __mbt_aa_5970 = t.find("开了很久的网页服务 · 1") is Some(_); let __mbt_aa_5971 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_5970) { panic("assertion failed at wide_jobs_test.mbt:12: " + __mbt_aa_5971) } }
-  { let __mbt_aa_5972 = t.find("Willow · 整理发布清单") is Some(_); mbt_compat::assert_true(__mbt_aa_5972, "wide_jobs_test.mbt:13") }
-  { let __mbt_aa_5973 = t.find("3 小时") is Some(_); mbt_compat::assert_true(__mbt_aa_5973, "wide_jobs_test.mbt:14") }
+  { let __mbt_aa_6026 = t.find("开了很久的网页服务 · 1") is Some(_); let __mbt_aa_6027 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_6026) { panic("assertion failed at wide_jobs_test.mbt:12: " + __mbt_aa_6027) } }
+  { let __mbt_aa_6028 = t.find("Willow · 整理发布清单") is Some(_); mbt_compat::assert_true(__mbt_aa_6028, "wide_jobs_test.mbt:13") }
+  { let __mbt_aa_6029 = t.find("3 小时") is Some(_); mbt_compat::assert_true(__mbt_aa_6029, "wide_jobs_test.mbt:14") }
   t.tap_text("Willow · 整理发布清单")
   t.frame()
   let at = match sfbase::app.nav.top() {
     .Chat(r) => r.session
     _ => ""
   }
-  { let __mbt_aa_5974 = at; let __mbt_aa_5975 = "s-c1"; if !(__mbt_aa_5974 == __mbt_aa_5975) { panic("assert_eq failed at wide_jobs_test.mbt:21") } }
+  { let __mbt_aa_6030 = at; let __mbt_aa_6031 = "s-c1"; if !(__mbt_aa_6030 == __mbt_aa_6031) { panic("assert_eq failed at wide_jobs_test.mbt:21") } }
 }
 
 ///|
@@ -45,7 +45,7 @@ test "wide: the jobs left up long light the bell until its panel has shown them:
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.frame()
   let seen = mbt_compat::arr_filter(sfapptest::named(calls, "prefs.set"), fn(m) { settings::field(Some(m.params), "jobsSeen") is Some(_) })
-  { let __mbt_aa_5976 = seen.length(); let __mbt_aa_5977 = 1; if !(__mbt_aa_5976 == __mbt_aa_5977) { panic("assert_eq failed at wide_jobs_test.mbt:33") } }
-  { let __mbt_aa_5978 = settings::field(settings::field(Some(seen[0].params), "jobsSeen"), "ws1"); let __mbt_aa_5979 = Some(mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("ws1/st1/j-web")])); if !(__mbt_aa_5978 == __mbt_aa_5979) { panic("assert_eq failed at wide_jobs_test.mbt:34") } }
-  { let __mbt_aa_5980 = t.find("开了很久的网页服务 · 1") is Some(_); mbt_compat::assert_true(__mbt_aa_5980, "wide_jobs_test.mbt:35") }
+  { let __mbt_aa_6032 = seen.length(); let __mbt_aa_6033 = 1; if !(__mbt_aa_6032 == __mbt_aa_6033) { panic("assert_eq failed at wide_jobs_test.mbt:33") } }
+  { let __mbt_aa_6034 = settings::field(settings::field(Some(seen[0].params), "jobsSeen"), "ws1"); let __mbt_aa_6035 = Some(mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("ws1/st1/j-web")])); if !(__mbt_aa_6034 == __mbt_aa_6035) { panic("assert_eq failed at wide_jobs_test.mbt:34") } }
+  { let __mbt_aa_6036 = t.find("开了很久的网页服务 · 1") is Some(_); mbt_compat::assert_true(__mbt_aa_6036, "wide_jobs_test.mbt:35") }
 }

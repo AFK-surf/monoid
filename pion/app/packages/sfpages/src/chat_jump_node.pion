@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "motion"
@@ -1302,7 +1302,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // keep theirs (the map's stand each for a share of the chat, which moves as it grows: by what they stand for,
         // all of them would be made again); one a day comes to start or stops starting at is another, going as it
         // comes on the column's one way, never a gap's height switched in a frame)
-        fn(t) { ({ let __mbt_asc_2194 : RailTickKey = RailTickKey::{ i: t.i, day: t.day }; __mbt_asc_2194 }) }, fn(row, t) {
+        fn(t) { ({ let __mbt_asc_2401 : RailTickKey = RailTickKey::{ i: t.i, day: t.day }; __mbt_asc_2401 }) }, fn(row, t) {
           let idx = t.untracked().i
           // (a day's gap over the first of a day after another, a dot in its middle saying a day starts there)
           if t.untracked().day {

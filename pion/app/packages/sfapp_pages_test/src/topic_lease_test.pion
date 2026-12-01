@@ -21,12 +21,12 @@ import "view"
 ///|
 fn lease_test_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
-  { let __mbt_su_b_5079 = base; let __mbt_su_f_5080 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = sfbase::wire_topic_key; let __mbt_su_f_5081 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_5082 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_5135 = base; let __mbt_su_f_5136 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = sfbase::wire_topic_key; let __mbt_su_f_5137 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_5138 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let sub = client.follow_topic(name, params=params)
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_5083 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) { client.follow_topic(name, params=params).waiting }; let __mbt_su_f_5084 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
+  }; let __mbt_su_f_5139 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) { client.follow_topic(name, params=params).waiting }; let __mbt_su_f_5140 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
-    client.leave_topic(name, params=params) }; let __mbt_su_f_5085 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { client.release_topic(name, params=params) }; sfbase::Source::{ ..__mbt_su_b_5079, topic_key: __mbt_su_f_5080, topic_keyed: __mbt_su_f_5081, topic_read: __mbt_su_f_5082, waits: __mbt_su_f_5083, leave: __mbt_su_f_5084, release: __mbt_su_f_5085 } }
+    client.leave_topic(name, params=params) }; let __mbt_su_f_5141 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { client.release_topic(name, params=params) }; sfbase::Source::{ ..__mbt_su_b_5135, topic_key: __mbt_su_f_5136, topic_keyed: __mbt_su_f_5137, topic_read: __mbt_su_f_5138, waits: __mbt_su_f_5139, leave: __mbt_su_f_5140, release: __mbt_su_f_5141 } }
 }
 
 ///|
@@ -52,17 +52,17 @@ test "moving a lease keeps the same watch and makes the old handle harmless" {
   let moved = mbt_compat::opt_unwrap(early.detach_to(mbt_compat::opt_unwrap(target.v)))
   early.cancel()
   early.release()
-  { let __mbt_aa_5086 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5086, "topic_lease_test.mbt:45") }
+  { let __mbt_aa_5142 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5142, "topic_lease_test.mbt:45") }
   row.dispose()
-  { let __mbt_aa_5087 = client.peek_topic("chat") is Some(sub) && physical_equal(sub, original); mbt_compat::assert_true(__mbt_aa_5087, "topic_lease_test.mbt:47") }
-  { let __mbt_aa_5088 = lease_ended(sent, original.id); let __mbt_aa_5089 = 0; if !(__mbt_aa_5088 == __mbt_aa_5089) { panic("assert_eq failed at topic_lease_test.mbt:48") } }
+  { let __mbt_aa_5143 = client.peek_topic("chat") is Some(sub) && physical_equal(sub, original); mbt_compat::assert_true(__mbt_aa_5143, "topic_lease_test.mbt:47") }
+  { let __mbt_aa_5144 = lease_ended(sent, original.id); let __mbt_aa_5145 = 0; if !(__mbt_aa_5144 == __mbt_aa_5145) { panic("assert_eq failed at topic_lease_test.mbt:48") } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(original.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("after row"))])))])))
-  { let __mbt_aa_5090 = settings::text(mbt_compat::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_5091 = "after row"; if !(__mbt_aa_5090 == __mbt_aa_5091) { panic("assert_eq failed at topic_lease_test.mbt:50") } }
+  { let __mbt_aa_5146 = settings::text(mbt_compat::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_5147 = "after row"; if !(__mbt_aa_5146 == __mbt_aa_5147) { panic("assert_eq failed at topic_lease_test.mbt:50") } }
   root.dispose()
-  { let __mbt_aa_5092 = moved.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5092, "topic_lease_test.mbt:52") }
-  { let __mbt_aa_5093 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5093, "topic_lease_test.mbt:53") }
-  { let __mbt_aa_5094 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5095 = 1; if !(__mbt_aa_5094 == __mbt_aa_5095) { panic("assert_eq failed at topic_lease_test.mbt:54") } }
-  { let __mbt_aa_5096 = lease_ended(sent, original.id); let __mbt_aa_5097 = 1; if !(__mbt_aa_5096 == __mbt_aa_5097) { panic("assert_eq failed at topic_lease_test.mbt:55") } }
+  { let __mbt_aa_5148 = moved.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5148, "topic_lease_test.mbt:52") }
+  { let __mbt_aa_5149 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5149, "topic_lease_test.mbt:53") }
+  { let __mbt_aa_5150 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5151 = 1; if !(__mbt_aa_5150 == __mbt_aa_5151) { panic("assert_eq failed at topic_lease_test.mbt:54") } }
+  { let __mbt_aa_5152 = lease_ended(sent, original.id); let __mbt_aa_5153 = 1; if !(__mbt_aa_5152 == __mbt_aa_5153) { panic("assert_eq failed at topic_lease_test.mbt:55") } }
 }
 
 ///|
@@ -74,10 +74,10 @@ test "an independent lease follows a wrapper outside its view source through han
   let inner_leaves : Array[(String, String)] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let underlying = lease_test_source(client)
-  let base : sfbase::Source = { let __mbt_su_b_5098 : sfbase::Source = underlying; sfbase::Source::{ topic_read: __mbt_su_b_5098.topic_read, topic_key: __mbt_su_b_5098.topic_key, topic_keyed: __mbt_su_b_5098.topic_keyed, topic_scope: __mbt_su_b_5098.topic_scope, topic_alive: __mbt_su_b_5098.topic_alive, topic_lease_own: __mbt_su_b_5098.topic_lease_own, waits: __mbt_su_b_5098.waits, generation: __mbt_su_b_5098.generation, call: __mbt_su_b_5098.call, call_bytes: __mbt_su_b_5098.call_bytes, read_bytes: __mbt_su_b_5098.read_bytes, read_going: __mbt_su_b_5098.read_going, stream: __mbt_su_b_5098.stream, cancel: __mbt_su_b_5098.cancel, sign_in: __mbt_su_b_5098.sign_in, signing_in: __mbt_su_b_5098.signing_in, sign_in_step: __mbt_su_b_5098.sign_in_step, picture: __mbt_su_b_5098.picture, picture_waits: __mbt_su_b_5098.picture_waits, fatal: __mbt_su_b_5098.fatal, file: __mbt_su_b_5098.file, poster: __mbt_su_b_5098.poster, draft_picture: __mbt_su_b_5098.draft_picture, images: __mbt_su_b_5098.images, now: __mbt_su_b_5098.now, leave: fn(name, params, why) {
+  let base : sfbase::Source = { let __mbt_su_b_5154 : sfbase::Source = underlying; sfbase::Source::{ topic_read: __mbt_su_b_5154.topic_read, topic_key: __mbt_su_b_5154.topic_key, topic_keyed: __mbt_su_b_5154.topic_keyed, topic_scope: __mbt_su_b_5154.topic_scope, topic_alive: __mbt_su_b_5154.topic_alive, topic_lease_own: __mbt_su_b_5154.topic_lease_own, waits: __mbt_su_b_5154.waits, generation: __mbt_su_b_5154.generation, call: __mbt_su_b_5154.call, call_bytes: __mbt_su_b_5154.call_bytes, read_bytes: __mbt_su_b_5154.read_bytes, read_going: __mbt_su_b_5154.read_going, stream: __mbt_su_b_5154.stream, cancel: __mbt_su_b_5154.cancel, sign_in: __mbt_su_b_5154.sign_in, signing_in: __mbt_su_b_5154.signing_in, sign_in_step: __mbt_su_b_5154.sign_in_step, picture: __mbt_su_b_5154.picture, picture_waits: __mbt_su_b_5154.picture_waits, fatal: __mbt_su_b_5154.fatal, file: __mbt_su_b_5154.file, poster: __mbt_su_b_5154.poster, draft_picture: __mbt_su_b_5154.draft_picture, images: __mbt_su_b_5154.images, now: __mbt_su_b_5154.now, leave: fn(name, params, why) {
     inner_leaves.push((name, mbt_compat::MbtJson::object(params).stringify()))
     (underlying.leave)(name, params, why)
-  }, release: __mbt_su_b_5098.release, refresh: __mbt_su_b_5098.refresh, read_only: __mbt_su_b_5098.read_only, reads_ahead: __mbt_su_b_5098.reads_ahead, asks_devices: __mbt_su_b_5098.asks_devices, asks_outline: __mbt_su_b_5098.asks_outline, switches_ahead: __mbt_su_b_5098.switches_ahead, asks_station_updates: __mbt_su_b_5098.asks_station_updates, asks_station_move: __mbt_su_b_5098.asks_station_move, asks_station_workspaces: __mbt_su_b_5098.asks_station_workspaces, asks_terminals: __mbt_su_b_5098.asks_terminals, asks_agent_rates: __mbt_su_b_5098.asks_agent_rates, swr_views: __mbt_su_b_5098.swr_views, gates_opens: __mbt_su_b_5098.gates_opens } }
+  }, release: __mbt_su_b_5154.release, refresh: __mbt_su_b_5154.refresh, read_only: __mbt_su_b_5154.read_only, reads_ahead: __mbt_su_b_5154.reads_ahead, asks_devices: __mbt_su_b_5154.asks_devices, asks_outline: __mbt_su_b_5154.asks_outline, switches_ahead: __mbt_su_b_5154.switches_ahead, asks_station_updates: __mbt_su_b_5154.asks_station_updates, asks_station_move: __mbt_su_b_5154.asks_station_move, asks_station_workspaces: __mbt_su_b_5154.asks_station_workspaces, asks_terminals: __mbt_su_b_5154.asks_terminals, asks_agent_rates: __mbt_su_b_5154.asks_agent_rates, swr_views: __mbt_su_b_5154.swr_views, gates_opens: __mbt_su_b_5154.gates_opens } }
   let owner : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let target : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let row = view::Tree::new(fn(v) { owner.v = Some(base.owned_by(v)) })
@@ -90,14 +90,14 @@ test "an independent lease follows a wrapper outside its view source through han
     params
   }
   let wire = rewrite(raw)
-  let wrapped : sfbase::Source = { let __mbt_su_b_5099 = inner; let __mbt_su_f_5100 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (inner.topic_key)("wire-chat", rewrite(p)) }; let __mbt_su_f_5101 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_5102 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
+  let wrapped : sfbase::Source = { let __mbt_su_b_5155 = inner; let __mbt_su_f_5156 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (inner.topic_key)("wire-chat", rewrite(p)) }; let __mbt_su_f_5157 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_5158 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
     let value = (inner.topic_read)("wire-chat", rewrite(p))
-    { let __mbt_su_b_5103 : sfbase::Topic = value; sfbase::Topic::{ value: mbt_compat::opt_map(value.value, fn(v) { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::string("mapped:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_5103.error, version: __mbt_su_b_5103.version } }
-  }; let __mbt_su_f_5104 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (inner.waits)("wire-chat", rewrite(p)) }; let __mbt_su_f_5105 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, why) {
+    { let __mbt_su_b_5159 : sfbase::Topic = value; sfbase::Topic::{ value: mbt_compat::opt_map(value.value, fn(v) { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::string("mapped:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_5159.error, version: __mbt_su_b_5159.version } }
+  }; let __mbt_su_f_5160 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (inner.waits)("wire-chat", rewrite(p)) }; let __mbt_su_f_5161 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, why) {
     calls.push("leave")
     outer_leaves.push((name, mbt_compat::MbtJson::object(p).stringify()))
     (inner.leave)("wire-chat", rewrite(p), why)
-  }; let __mbt_su_f_5106 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { calls.push("release"); (inner.release)("wire-chat", rewrite(p)) }; sfbase::Source::{ ..__mbt_su_b_5099, topic_key: __mbt_su_f_5100, topic_keyed: __mbt_su_f_5101, topic_read: __mbt_su_f_5102, waits: __mbt_su_f_5104, leave: __mbt_su_f_5105, release: __mbt_su_f_5106 } }
+  }; let __mbt_su_f_5162 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { calls.push("release"); (inner.release)("wire-chat", rewrite(p)) }; sfbase::Source::{ ..__mbt_su_b_5155, topic_key: __mbt_su_f_5156, topic_keyed: __mbt_su_f_5157, topic_read: __mbt_su_f_5158, waits: __mbt_su_f_5160, leave: __mbt_su_f_5161, release: __mbt_su_f_5162 } }
   let legacy = signals::untracked(fn() { client.follow_topic("wire-chat", params=wire) })
   let topic = wrapped.topic("chat", raw)
   let graph = signals::watch(fn() { })
@@ -106,26 +106,26 @@ test "an independent lease follows a wrapper outside its view source through han
   let moved = mbt_compat::opt_unwrap(old.detach_to(mbt_compat::opt_unwrap(target.v)))
   old.cancel()
   row.dispose()
-  { let __mbt_aa_5107 = graph.read(fn() { topic.get() }).value is None; let __mbt_aa_5108 : String = "the ordinary graph still follows the old view's lifetime"; if !(__mbt_aa_5107) { panic("assertion failed at topic_lease_test.mbt:110: " + __mbt_aa_5108) } }
+  { let __mbt_aa_5163 = graph.read(fn() { topic.get() }).value is None; let __mbt_aa_5164 : String = "the ordinary graph still follows the old view's lifetime"; if !(__mbt_aa_5163) { panic("assertion failed at topic_lease_test.mbt:110: " + __mbt_aa_5164) } }
   graph.stop()
-  { let __mbt_aa_5109 = client.peek_topic("wire-chat", params=wire) is Some(sub) && physical_equal(sub, legacy); mbt_compat::assert_true(__mbt_aa_5109, "topic_lease_test.mbt:112") }
+  { let __mbt_aa_5165 = client.peek_topic("wire-chat", params=wire) is Some(sub) && physical_equal(sub, legacy); mbt_compat::assert_true(__mbt_aa_5165, "topic_lease_test.mbt:112") }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(legacy.id.to_double())), ("waiting", mbt_compat::MbtJson::True)])))
-  { let __mbt_aa_5110 = mbt_compat::opt_unwrap(moved.read()).waiting; let __mbt_aa_5111 : String = "the lease forwards the wrapped waiting state"; if !(__mbt_aa_5110) { panic("assertion failed at topic_lease_test.mbt:114: " + __mbt_aa_5111) } }
+  { let __mbt_aa_5166 = mbt_compat::opt_unwrap(moved.read()).waiting; let __mbt_aa_5167 : String = "the lease forwards the wrapped waiting state"; if !(__mbt_aa_5166) { panic("assertion failed at topic_lease_test.mbt:114: " + __mbt_aa_5167) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(legacy.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("next"))])))])))
-  { let __mbt_aa_5112 = settings::text(mbt_compat::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_5113 = "mapped:next"; if !(__mbt_aa_5112 == __mbt_aa_5113) { panic("assert_eq failed at topic_lease_test.mbt:116") } }
+  { let __mbt_aa_5168 = settings::text(mbt_compat::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_5169 = "mapped:next"; if !(__mbt_aa_5168 == __mbt_aa_5169) { panic("assert_eq failed at topic_lease_test.mbt:116") } }
   moved.cancel()
-  { let __mbt_aa_5114 = mbt_compat::arr_filter(calls, fn(s) { s == "leave" }).length(); let __mbt_aa_5115 = 1; if !(__mbt_aa_5114 == __mbt_aa_5115) { panic("assert_eq failed at topic_lease_test.mbt:118") } }
-  { let __mbt_aa_5116 = outer_leaves; let __mbt_aa_5117 = [("chat", mbt_compat::MbtJson::object(raw).stringify())]; if !(__mbt_aa_5116 == __mbt_aa_5117) { panic("assert_eq failed at topic_lease_test.mbt:119") } }
-  { let __mbt_aa_5118 = inner_leaves; let __mbt_aa_5119 = [("wire-chat", mbt_compat::MbtJson::object(wire).stringify())]; if !(__mbt_aa_5118 == __mbt_aa_5119) { panic("assert_eq failed at topic_lease_test.mbt:120") } }
-  { let __mbt_aa_5120 = mbt_compat::arr_filter(calls, fn(s) { s == "release" }).length(); let __mbt_aa_5121 = 2; let __mbt_aa_5122 : String = "the graph and lease each release through the wrapper once"; if !(__mbt_aa_5120 == __mbt_aa_5121) { panic("assert_eq failed at topic_lease_test.mbt:121" + ": " + __mbt_aa_5122) } }
-  { let __mbt_aa_5123 = client.peek_topic("wire-chat", params=wire) is Some(sub) && physical_equal(sub, legacy); let __mbt_aa_5124 : String = "the legacy reader outlives the moved lease's cancel"; if !(__mbt_aa_5123) { panic("assertion failed at topic_lease_test.mbt:122: " + __mbt_aa_5124) } }
-  { let __mbt_aa_5125 = lease_ended(sent, legacy.id); let __mbt_aa_5126 = 0; if !(__mbt_aa_5125 == __mbt_aa_5126) { panic("assert_eq failed at topic_lease_test.mbt:123") } }
+  { let __mbt_aa_5170 = mbt_compat::arr_filter(calls, fn(s) { s == "leave" }).length(); let __mbt_aa_5171 = 1; if !(__mbt_aa_5170 == __mbt_aa_5171) { panic("assert_eq failed at topic_lease_test.mbt:118") } }
+  { let __mbt_aa_5172 = outer_leaves; let __mbt_aa_5173 = [("chat", mbt_compat::MbtJson::object(raw).stringify())]; if !(__mbt_aa_5172 == __mbt_aa_5173) { panic("assert_eq failed at topic_lease_test.mbt:119") } }
+  { let __mbt_aa_5174 = inner_leaves; let __mbt_aa_5175 = [("wire-chat", mbt_compat::MbtJson::object(wire).stringify())]; if !(__mbt_aa_5174 == __mbt_aa_5175) { panic("assert_eq failed at topic_lease_test.mbt:120") } }
+  { let __mbt_aa_5176 = mbt_compat::arr_filter(calls, fn(s) { s == "release" }).length(); let __mbt_aa_5177 = 2; let __mbt_aa_5178 : String = "the graph and lease each release through the wrapper once"; if !(__mbt_aa_5176 == __mbt_aa_5177) { panic("assert_eq failed at topic_lease_test.mbt:121" + ": " + __mbt_aa_5178) } }
+  { let __mbt_aa_5179 = client.peek_topic("wire-chat", params=wire) is Some(sub) && physical_equal(sub, legacy); let __mbt_aa_5180 : String = "the legacy reader outlives the moved lease's cancel"; if !(__mbt_aa_5179) { panic("assertion failed at topic_lease_test.mbt:122: " + __mbt_aa_5180) } }
+  { let __mbt_aa_5181 = lease_ended(sent, legacy.id); let __mbt_aa_5182 = 0; if !(__mbt_aa_5181 == __mbt_aa_5182) { panic("assert_eq failed at topic_lease_test.mbt:123") } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(legacy.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("legacy update"))])))])))
-  { let __mbt_aa_5127 = settings::text(legacy.value, "text"); let __mbt_aa_5128 = "legacy update"; if !(__mbt_aa_5127 == __mbt_aa_5128) { panic("assert_eq failed at topic_lease_test.mbt:125") } }
+  { let __mbt_aa_5183 = settings::text(legacy.value, "text"); let __mbt_aa_5184 = "legacy update"; if !(__mbt_aa_5183 == __mbt_aa_5184) { panic("assert_eq failed at topic_lease_test.mbt:125") } }
   client.leave_topic("wire-chat", params=wire)
-  { let __mbt_aa_5129 = client.peek_topic("wire-chat", params=wire) is Option::None; mbt_compat::assert_true(__mbt_aa_5129, "topic_lease_test.mbt:127") }
-  { let __mbt_aa_5130 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5131 = 1; if !(__mbt_aa_5130 == __mbt_aa_5131) { panic("assert_eq failed at topic_lease_test.mbt:128") } }
-  { let __mbt_aa_5132 = lease_ended(sent, legacy.id); let __mbt_aa_5133 = 1; if !(__mbt_aa_5132 == __mbt_aa_5133) { panic("assert_eq failed at topic_lease_test.mbt:129") } }
+  { let __mbt_aa_5185 = client.peek_topic("wire-chat", params=wire) is Option::None; mbt_compat::assert_true(__mbt_aa_5185, "topic_lease_test.mbt:127") }
+  { let __mbt_aa_5186 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5187 = 1; if !(__mbt_aa_5186 == __mbt_aa_5187) { panic("assert_eq failed at topic_lease_test.mbt:128") } }
+  { let __mbt_aa_5188 = lease_ended(sent, legacy.id); let __mbt_aa_5189 = 1; if !(__mbt_aa_5188 == __mbt_aa_5189) { panic("assert_eq failed at topic_lease_test.mbt:129") } }
   root.dispose()
 }
 
@@ -135,10 +135,10 @@ test "a lease keeps the projection and remapping of a wrapper inside its view so
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = lease_test_source(client)
-  let wrapped : sfbase::Source = { let __mbt_su_b_5134 = base; let __mbt_su_f_5135 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (base.topic_key)("renamed", p) }; let __mbt_su_f_5136 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_5137 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
+  let wrapped : sfbase::Source = { let __mbt_su_b_5190 = base; let __mbt_su_f_5191 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (base.topic_key)("renamed", p) }; let __mbt_su_f_5192 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_5193 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
     let value = (base.topic_read)("renamed", p)
-    { let __mbt_su_b_5138 : sfbase::Topic = value; sfbase::Topic::{ value: mbt_compat::opt_map(value.value, fn(v) { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::string("inner:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_5138.error, version: __mbt_su_b_5138.version } }
-  }; let __mbt_su_f_5139 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (base.waits)("renamed", p) }; let __mbt_su_f_5140 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(_, p, why) { (base.leave)("renamed", p, why) }; let __mbt_su_f_5141 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { (base.release)("renamed", p) }; sfbase::Source::{ ..__mbt_su_b_5134, topic_key: __mbt_su_f_5135, topic_keyed: __mbt_su_f_5136, topic_read: __mbt_su_f_5137, waits: __mbt_su_f_5139, leave: __mbt_su_f_5140, release: __mbt_su_f_5141 } }
+    { let __mbt_su_b_5194 : sfbase::Topic = value; sfbase::Topic::{ value: mbt_compat::opt_map(value.value, fn(v) { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::string("inner:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_5194.error, version: __mbt_su_b_5194.version } }
+  }; let __mbt_su_f_5195 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (base.waits)("renamed", p) }; let __mbt_su_f_5196 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(_, p, why) { (base.leave)("renamed", p, why) }; let __mbt_su_f_5197 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { (base.release)("renamed", p) }; sfbase::Source::{ ..__mbt_su_b_5190, topic_key: __mbt_su_f_5191, topic_keyed: __mbt_su_f_5192, topic_read: __mbt_su_f_5193, waits: __mbt_su_f_5195, leave: __mbt_su_f_5196, release: __mbt_su_f_5197 } }
   let source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let target : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let row = view::Tree::new(fn(v) { source.v = Some(wrapped.owned_by(v)) })
@@ -148,11 +148,11 @@ test "a lease keeps the projection and remapping of a wrapper inside its view so
   let moved = mbt_compat::opt_unwrap(early.detach_to(mbt_compat::opt_unwrap(target.v)))
   row.dispose()
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(sub.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("next"))])))])))
-  { let __mbt_aa_5142 = settings::text(mbt_compat::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_5143 = "inner:next"; if !(__mbt_aa_5142 == __mbt_aa_5143) { panic("assert_eq failed at topic_lease_test.mbt:160") } }
-  { let __mbt_aa_5144 = client.peek_topic("renamed") is Some(current) && physical_equal(current, sub); mbt_compat::assert_true(__mbt_aa_5144, "topic_lease_test.mbt:161") }
+  { let __mbt_aa_5198 = settings::text(mbt_compat::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_5199 = "inner:next"; if !(__mbt_aa_5198 == __mbt_aa_5199) { panic("assert_eq failed at topic_lease_test.mbt:160") } }
+  { let __mbt_aa_5200 = client.peek_topic("renamed") is Some(current) && physical_equal(current, sub); mbt_compat::assert_true(__mbt_aa_5200, "topic_lease_test.mbt:161") }
   root.dispose()
-  { let __mbt_aa_5145 = client.peek_topic("renamed") is Option::None; mbt_compat::assert_true(__mbt_aa_5145, "topic_lease_test.mbt:163") }
-  { let __mbt_aa_5146 = lease_ended(sent, sub.id); let __mbt_aa_5147 = 1; if !(__mbt_aa_5146 == __mbt_aa_5147) { panic("assert_eq failed at topic_lease_test.mbt:164") } }
+  { let __mbt_aa_5201 = client.peek_topic("renamed") is Option::None; mbt_compat::assert_true(__mbt_aa_5201, "topic_lease_test.mbt:163") }
+  { let __mbt_aa_5202 = lease_ended(sent, sub.id); let __mbt_aa_5203 = 1; if !(__mbt_aa_5202 == __mbt_aa_5203) { panic("assert_eq failed at topic_lease_test.mbt:164") } }
 }
 
 ///|
@@ -166,16 +166,16 @@ test "destroying the destination during source cleanup cannot orphan the moved w
   let row = view::Tree::new(fn(v) { source.v = Some(base.owned_by(v)) })
   let root = view::Tree::new(fn(v) { target.v = Some(v) })
   let inner = mbt_compat::opt_unwrap(source.v)
-  let reentrant : sfbase::Source = { let __mbt_su_b_5148 : sfbase::Source = inner; sfbase::Source::{ topic_read: __mbt_su_b_5148.topic_read, topic_key: __mbt_su_b_5148.topic_key, topic_keyed: __mbt_su_b_5148.topic_keyed, topic_scope: __mbt_su_b_5148.topic_scope, topic_alive: __mbt_su_b_5148.topic_alive, topic_lease_own: Some(fn(stop) {
+  let reentrant : sfbase::Source = { let __mbt_su_b_5204 : sfbase::Source = inner; sfbase::Source::{ topic_read: __mbt_su_b_5204.topic_read, topic_key: __mbt_su_b_5204.topic_key, topic_keyed: __mbt_su_b_5204.topic_keyed, topic_scope: __mbt_su_b_5204.topic_scope, topic_alive: __mbt_su_b_5204.topic_alive, topic_lease_own: Some(fn(stop) {
     let unkeep = mbt_compat::opt_unwrap(inner.topic_lease_own)(stop)
     fn() { unkeep(); root.dispose() }
-  }), waits: __mbt_su_b_5148.waits, generation: __mbt_su_b_5148.generation, call: __mbt_su_b_5148.call, call_bytes: __mbt_su_b_5148.call_bytes, read_bytes: __mbt_su_b_5148.read_bytes, read_going: __mbt_su_b_5148.read_going, stream: __mbt_su_b_5148.stream, cancel: __mbt_su_b_5148.cancel, sign_in: __mbt_su_b_5148.sign_in, signing_in: __mbt_su_b_5148.signing_in, sign_in_step: __mbt_su_b_5148.sign_in_step, picture: __mbt_su_b_5148.picture, picture_waits: __mbt_su_b_5148.picture_waits, fatal: __mbt_su_b_5148.fatal, file: __mbt_su_b_5148.file, poster: __mbt_su_b_5148.poster, draft_picture: __mbt_su_b_5148.draft_picture, images: __mbt_su_b_5148.images, now: __mbt_su_b_5148.now, leave: __mbt_su_b_5148.leave, release: __mbt_su_b_5148.release, refresh: __mbt_su_b_5148.refresh, read_only: __mbt_su_b_5148.read_only, reads_ahead: __mbt_su_b_5148.reads_ahead, asks_devices: __mbt_su_b_5148.asks_devices, asks_outline: __mbt_su_b_5148.asks_outline, switches_ahead: __mbt_su_b_5148.switches_ahead, asks_station_updates: __mbt_su_b_5148.asks_station_updates, asks_station_move: __mbt_su_b_5148.asks_station_move, asks_station_workspaces: __mbt_su_b_5148.asks_station_workspaces, asks_terminals: __mbt_su_b_5148.asks_terminals, asks_agent_rates: __mbt_su_b_5148.asks_agent_rates, swr_views: __mbt_su_b_5148.swr_views, gates_opens: __mbt_su_b_5148.gates_opens } }
+  }), waits: __mbt_su_b_5204.waits, generation: __mbt_su_b_5204.generation, call: __mbt_su_b_5204.call, call_bytes: __mbt_su_b_5204.call_bytes, read_bytes: __mbt_su_b_5204.read_bytes, read_going: __mbt_su_b_5204.read_going, stream: __mbt_su_b_5204.stream, cancel: __mbt_su_b_5204.cancel, sign_in: __mbt_su_b_5204.sign_in, signing_in: __mbt_su_b_5204.signing_in, sign_in_step: __mbt_su_b_5204.sign_in_step, picture: __mbt_su_b_5204.picture, picture_waits: __mbt_su_b_5204.picture_waits, fatal: __mbt_su_b_5204.fatal, file: __mbt_su_b_5204.file, poster: __mbt_su_b_5204.poster, draft_picture: __mbt_su_b_5204.draft_picture, images: __mbt_su_b_5204.images, now: __mbt_su_b_5204.now, leave: __mbt_su_b_5204.leave, release: __mbt_su_b_5204.release, refresh: __mbt_su_b_5204.refresh, read_only: __mbt_su_b_5204.read_only, reads_ahead: __mbt_su_b_5204.reads_ahead, asks_devices: __mbt_su_b_5204.asks_devices, asks_outline: __mbt_su_b_5204.asks_outline, switches_ahead: __mbt_su_b_5204.switches_ahead, asks_station_updates: __mbt_su_b_5204.asks_station_updates, asks_station_move: __mbt_su_b_5204.asks_station_move, asks_station_workspaces: __mbt_su_b_5204.asks_station_workspaces, asks_terminals: __mbt_su_b_5204.asks_terminals, asks_agent_rates: __mbt_su_b_5204.asks_agent_rates, swr_views: __mbt_su_b_5204.swr_views, gates_opens: __mbt_su_b_5204.gates_opens } }
   let early = reentrant.lease_topic("chat", mbt_compat::ordered_map_new())
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat"))
-  { let __mbt_aa_5149 = early.detach_to(mbt_compat::opt_unwrap(target.v)) is Option::None; mbt_compat::assert_true(__mbt_aa_5149, "topic_lease_test.mbt:187") }
-  { let __mbt_aa_5150 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5150, "topic_lease_test.mbt:188") }
-  { let __mbt_aa_5151 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5151, "topic_lease_test.mbt:189") }
-  { let __mbt_aa_5152 = lease_ended(sent, sub.id); let __mbt_aa_5153 = 1; if !(__mbt_aa_5152 == __mbt_aa_5153) { panic("assert_eq failed at topic_lease_test.mbt:190") } }
+  { let __mbt_aa_5205 = early.detach_to(mbt_compat::opt_unwrap(target.v)) is Option::None; mbt_compat::assert_true(__mbt_aa_5205, "topic_lease_test.mbt:187") }
+  { let __mbt_aa_5206 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5206, "topic_lease_test.mbt:188") }
+  { let __mbt_aa_5207 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5207, "topic_lease_test.mbt:189") }
+  { let __mbt_aa_5208 = lease_ended(sent, sub.id); let __mbt_aa_5209 = 1; if !(__mbt_aa_5208 == __mbt_aa_5209) { panic("assert_eq failed at topic_lease_test.mbt:190") } }
   row.dispose()
 }
 
@@ -189,10 +189,10 @@ test "nested source owners end a lease until it is explicitly moved" {
   let first = view::Tree::new(fn(v) { outer.v = Some(base.owned_by(v)) })
   let second = view::Tree::new(fn(v) { inner.v = Some(mbt_compat::opt_unwrap(outer.v).owned_by(v)) })
   let early = mbt_compat::opt_unwrap(inner.v).lease_topic("chat", mbt_compat::ordered_map_new())
-  { let __mbt_aa_5154 = client.peek_topic("chat") is Some(_); mbt_compat::assert_true(__mbt_aa_5154, "topic_lease_test.mbt:204") }
+  { let __mbt_aa_5210 = client.peek_topic("chat") is Some(_); mbt_compat::assert_true(__mbt_aa_5210, "topic_lease_test.mbt:204") }
   first.dispose()
-  { let __mbt_aa_5155 = early.read() is Option::None; let __mbt_aa_5156 : String = "the parent source ended its lease"; if !(__mbt_aa_5155) { panic("assertion failed at topic_lease_test.mbt:206: " + __mbt_aa_5156) } }
-  { let __mbt_aa_5157 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5157, "topic_lease_test.mbt:207") }
+  { let __mbt_aa_5211 = early.read() is Option::None; let __mbt_aa_5212 : String = "the parent source ended its lease"; if !(__mbt_aa_5211) { panic("assertion failed at topic_lease_test.mbt:206: " + __mbt_aa_5212) } }
+  { let __mbt_aa_5213 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5213, "topic_lease_test.mbt:207") }
   second.dispose()
 }
 
@@ -214,13 +214,13 @@ test "a moved lease survives both nested source views and ends with its new view
   first.dispose()
   second.dispose()
   old.cancel()
-  { let __mbt_aa_5158 = client.peek_topic("chat") is Some(current) && physical_equal(current, sub); mbt_compat::assert_true(__mbt_aa_5158, "topic_lease_test.mbt:229") }
+  { let __mbt_aa_5214 = client.peek_topic("chat") is Some(current) && physical_equal(current, sub); mbt_compat::assert_true(__mbt_aa_5214, "topic_lease_test.mbt:229") }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(sub.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("nested"))])))])))
-  { let __mbt_aa_5159 = settings::text(mbt_compat::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_5160 = "nested"; if !(__mbt_aa_5159 == __mbt_aa_5160) { panic("assert_eq failed at topic_lease_test.mbt:231") } }
+  { let __mbt_aa_5215 = settings::text(mbt_compat::opt_unwrap(moved.read()).value, "text"); let __mbt_aa_5216 = "nested"; if !(__mbt_aa_5215 == __mbt_aa_5216) { panic("assert_eq failed at topic_lease_test.mbt:231") } }
   root.dispose()
-  { let __mbt_aa_5161 = moved.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5161, "topic_lease_test.mbt:233") }
-  { let __mbt_aa_5162 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5162, "topic_lease_test.mbt:234") }
-  { let __mbt_aa_5163 = lease_ended(sent, sub.id); let __mbt_aa_5164 = 1; if !(__mbt_aa_5163 == __mbt_aa_5164) { panic("assert_eq failed at topic_lease_test.mbt:235") } }
+  { let __mbt_aa_5217 = moved.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5217, "topic_lease_test.mbt:233") }
+  { let __mbt_aa_5218 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5218, "topic_lease_test.mbt:234") }
+  { let __mbt_aa_5219 = lease_ended(sent, sub.id); let __mbt_aa_5220 = 1; if !(__mbt_aa_5219 == __mbt_aa_5220) { panic("assert_eq failed at topic_lease_test.mbt:235") } }
 }
 
 ///|
@@ -233,11 +233,11 @@ test "a lease cannot move to a view that already ended" {
   tree.dispose()
   let early = source.lease_topic("chat", mbt_compat::ordered_map_new())
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat"))
-  { let __mbt_aa_5165 = early.detach_to(mbt_compat::opt_unwrap(target.v)) is Option::None; mbt_compat::assert_true(__mbt_aa_5165, "topic_lease_test.mbt:248") }
-  { let __mbt_aa_5166 = early.alive(); mbt_compat::assert_true(__mbt_aa_5166, "topic_lease_test.mbt:249") }
-  { let __mbt_aa_5167 = client.peek_topic("chat") is Some(current) && physical_equal(current, sub); mbt_compat::assert_true(__mbt_aa_5167, "topic_lease_test.mbt:250") }
+  { let __mbt_aa_5221 = early.detach_to(mbt_compat::opt_unwrap(target.v)) is Option::None; mbt_compat::assert_true(__mbt_aa_5221, "topic_lease_test.mbt:248") }
+  { let __mbt_aa_5222 = early.alive(); mbt_compat::assert_true(__mbt_aa_5222, "topic_lease_test.mbt:249") }
+  { let __mbt_aa_5223 = client.peek_topic("chat") is Some(current) && physical_equal(current, sub); mbt_compat::assert_true(__mbt_aa_5223, "topic_lease_test.mbt:250") }
   early.release()
-  { let __mbt_aa_5168 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5168, "topic_lease_test.mbt:252") }
+  { let __mbt_aa_5224 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5224, "topic_lease_test.mbt:252") }
 }
 
 ///|
@@ -250,11 +250,11 @@ test "two temporary readers keep one subscription until both finish" {
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   let second = source.lease_topic("chat", mbt_compat::ordered_map_new())
   first.release()
-  { let __mbt_aa_5169 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5169, "topic_lease_test.mbt:265") }
+  { let __mbt_aa_5225 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5225, "topic_lease_test.mbt:265") }
   second.release()
-  { let __mbt_aa_5170 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5170, "topic_lease_test.mbt:267") }
-  { let __mbt_aa_5171 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5172 = 1; if !(__mbt_aa_5171 == __mbt_aa_5172) { panic("assert_eq failed at topic_lease_test.mbt:268") } }
-  { let __mbt_aa_5173 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5174 = 1; if !(__mbt_aa_5173 == __mbt_aa_5174) { panic("assert_eq failed at topic_lease_test.mbt:269") } }
+  { let __mbt_aa_5226 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5226, "topic_lease_test.mbt:267") }
+  { let __mbt_aa_5227 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5228 = 1; if !(__mbt_aa_5227 == __mbt_aa_5228) { panic("assert_eq failed at topic_lease_test.mbt:268") } }
+  { let __mbt_aa_5229 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5230 = 1; if !(__mbt_aa_5229 == __mbt_aa_5230) { panic("assert_eq failed at topic_lease_test.mbt:269") } }
 }
 
 ///|
@@ -266,19 +266,19 @@ test "two temporary topic readers release independently of a legacy hold" {
   let old = signals::untracked(fn() { client.follow_topic("chat") })
   let first = source.lease_topic("chat", mbt_compat::ordered_map_new())
   let second = source.lease_topic("chat", mbt_compat::ordered_map_new())
-  { let __mbt_aa_5175 = physical_equal(old, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5175, "topic_lease_test.mbt:281") }
+  { let __mbt_aa_5231 = physical_equal(old, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5231, "topic_lease_test.mbt:281") }
   first.release()
   first.release()
-  { let __mbt_aa_5176 = first.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5176, "topic_lease_test.mbt:284") }
-  { let __mbt_aa_5177 = physical_equal(old, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5177, "topic_lease_test.mbt:285") }
+  { let __mbt_aa_5232 = first.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5232, "topic_lease_test.mbt:284") }
+  { let __mbt_aa_5233 = physical_equal(old, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5233, "topic_lease_test.mbt:285") }
   client.leave_topic("chat")
-  { let __mbt_aa_5178 = physical_equal(old, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5179 : String = "the second temporary reader outlives the legacy reader"; if !(__mbt_aa_5178) { panic("assertion failed at topic_lease_test.mbt:287: " + __mbt_aa_5179) } }
+  { let __mbt_aa_5234 = physical_equal(old, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5235 : String = "the second temporary reader outlives the legacy reader"; if !(__mbt_aa_5234) { panic("assertion failed at topic_lease_test.mbt:287: " + __mbt_aa_5235) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(old.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("still followed"))])))])))
-  { let __mbt_aa_5180 = settings::text(mbt_compat::opt_unwrap(second.read()).value, "text"); let __mbt_aa_5181 = "still followed"; if !(__mbt_aa_5180 == __mbt_aa_5181) { panic("assert_eq failed at topic_lease_test.mbt:289") } }
+  { let __mbt_aa_5236 = settings::text(mbt_compat::opt_unwrap(second.read()).value, "text"); let __mbt_aa_5237 = "still followed"; if !(__mbt_aa_5236 == __mbt_aa_5237) { panic("assert_eq failed at topic_lease_test.mbt:289") } }
   second.release()
-  { let __mbt_aa_5182 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5182, "topic_lease_test.mbt:291") }
-  { let __mbt_aa_5183 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5184 = 1; if !(__mbt_aa_5183 == __mbt_aa_5184) { panic("assert_eq failed at topic_lease_test.mbt:292") } }
-  { let __mbt_aa_5185 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5186 = 1; if !(__mbt_aa_5185 == __mbt_aa_5186) { panic("assert_eq failed at topic_lease_test.mbt:293") } }
+  { let __mbt_aa_5238 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5238, "topic_lease_test.mbt:291") }
+  { let __mbt_aa_5239 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5240 = 1; if !(__mbt_aa_5239 == __mbt_aa_5240) { panic("assert_eq failed at topic_lease_test.mbt:292") } }
+  { let __mbt_aa_5241 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5242 = 1; if !(__mbt_aa_5241 == __mbt_aa_5242) { panic("assert_eq failed at topic_lease_test.mbt:293") } }
 }
 
 ///|
@@ -293,15 +293,15 @@ test "a temporary reader leaves the separate page reader and its updates intact"
   mbt_compat::opt_unwrap(page.v).topic("chat", mbt_compat::ordered_map_new()).get() |> ignore
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   let early = source.lease_topic("chat", mbt_compat::ordered_map_new())
-  { let __mbt_aa_5187 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5187, "topic_lease_test.mbt:308") }
+  { let __mbt_aa_5243 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5243, "topic_lease_test.mbt:308") }
   early.release()
-  { let __mbt_aa_5188 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5188, "topic_lease_test.mbt:310") }
+  { let __mbt_aa_5244 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5244, "topic_lease_test.mbt:310") }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(sub.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("next"))])))])))
-  { let __mbt_aa_5189 = settings::text(mbt_compat::opt_unwrap(page.v).topic("chat", mbt_compat::ordered_map_new()).get().value, "text"); let __mbt_aa_5190 = "next"; if !(__mbt_aa_5189 == __mbt_aa_5190) { panic("assert_eq failed at topic_lease_test.mbt:312") } }
+  { let __mbt_aa_5245 = settings::text(mbt_compat::opt_unwrap(page.v).topic("chat", mbt_compat::ordered_map_new()).get().value, "text"); let __mbt_aa_5246 = "next"; if !(__mbt_aa_5245 == __mbt_aa_5246) { panic("assert_eq failed at topic_lease_test.mbt:312") } }
   tree.dispose()
-  { let __mbt_aa_5191 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5191, "topic_lease_test.mbt:314") }
-  { let __mbt_aa_5192 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5193 = 1; if !(__mbt_aa_5192 == __mbt_aa_5193) { panic("assert_eq failed at topic_lease_test.mbt:315") } }
-  { let __mbt_aa_5194 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5195 = 1; if !(__mbt_aa_5194 == __mbt_aa_5195) { panic("assert_eq failed at topic_lease_test.mbt:316") } }
+  { let __mbt_aa_5247 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5247, "topic_lease_test.mbt:314") }
+  { let __mbt_aa_5248 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5249 = 1; if !(__mbt_aa_5248 == __mbt_aa_5249) { panic("assert_eq failed at topic_lease_test.mbt:315") } }
+  { let __mbt_aa_5250 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5251 = 1; if !(__mbt_aa_5250 == __mbt_aa_5251) { panic("assert_eq failed at topic_lease_test.mbt:316") } }
 }
 
 ///|
@@ -317,11 +317,11 @@ test "a temporary reader of the same view leaves that view's existing reader int
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   let early = mbt_compat::opt_unwrap(page.v).lease_topic("chat", mbt_compat::ordered_map_new())
   early.release()
-  { let __mbt_aa_5196 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5196, "topic_lease_test.mbt:332") }
+  { let __mbt_aa_5252 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5252, "topic_lease_test.mbt:332") }
   tree.dispose()
-  { let __mbt_aa_5197 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5197, "topic_lease_test.mbt:334") }
-  { let __mbt_aa_5198 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5199 = 1; if !(__mbt_aa_5198 == __mbt_aa_5199) { panic("assert_eq failed at topic_lease_test.mbt:335") } }
-  { let __mbt_aa_5200 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5201 = 1; if !(__mbt_aa_5200 == __mbt_aa_5201) { panic("assert_eq failed at topic_lease_test.mbt:336") } }
+  { let __mbt_aa_5253 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5253, "topic_lease_test.mbt:334") }
+  { let __mbt_aa_5254 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5255 = 1; if !(__mbt_aa_5254 == __mbt_aa_5255) { panic("assert_eq failed at topic_lease_test.mbt:335") } }
+  { let __mbt_aa_5256 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5257 = 1; if !(__mbt_aa_5256 == __mbt_aa_5257) { panic("assert_eq failed at topic_lease_test.mbt:336") } }
 }
 
 ///|
@@ -335,13 +335,13 @@ test "an early reader made by a view ends when that view ends" {
   tree.frame(300.0, 300.0) |> ignore
   let early = mbt_compat::opt_unwrap(page.v).lease_topic("chat", mbt_compat::ordered_map_new())
   early.bind_to(mbt_compat::opt_unwrap(owner.v))
-  { let __mbt_aa_5202 = client.peek_topic("chat") is Some(_); mbt_compat::assert_true(__mbt_aa_5202, "topic_lease_test.mbt:350") }
+  { let __mbt_aa_5258 = client.peek_topic("chat") is Some(_); mbt_compat::assert_true(__mbt_aa_5258, "topic_lease_test.mbt:350") }
   tree.dispose()
-  { let __mbt_aa_5203 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5203, "topic_lease_test.mbt:352") }
-  { let __mbt_aa_5204 = early.read() is Option::None; let __mbt_aa_5205 : String = "disposing the bound view ended the temporary reader"; if !(__mbt_aa_5204) { panic("assertion failed at topic_lease_test.mbt:353: " + __mbt_aa_5205) } }
-  { let __mbt_aa_5206 = client.peek_topic("chat") is Option::None; let __mbt_aa_5207 : String = "a late read cannot resubscribe through the disposed view"; if !(__mbt_aa_5206) { panic("assertion failed at topic_lease_test.mbt:354: " + __mbt_aa_5207) } }
+  { let __mbt_aa_5259 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5259, "topic_lease_test.mbt:352") }
+  { let __mbt_aa_5260 = early.read() is Option::None; let __mbt_aa_5261 : String = "disposing the bound view ended the temporary reader"; if !(__mbt_aa_5260) { panic("assertion failed at topic_lease_test.mbt:353: " + __mbt_aa_5261) } }
+  { let __mbt_aa_5262 = client.peek_topic("chat") is Option::None; let __mbt_aa_5263 : String = "a late read cannot resubscribe through the disposed view"; if !(__mbt_aa_5262) { panic("assertion failed at topic_lease_test.mbt:354: " + __mbt_aa_5263) } }
   early.release()
-  { let __mbt_aa_5208 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5208, "topic_lease_test.mbt:356") }
+  { let __mbt_aa_5264 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5264, "topic_lease_test.mbt:356") }
 }
 
 ///|
@@ -362,25 +362,25 @@ test "releasing or transferring a temporary reader removes the old view cleanup"
   for _ in 0..<30 {
     let early = source.lease_topic("chat", mbt_compat::ordered_map_new())
     early.bind_to(a)
-    { let __mbt_aa_5209 = a.owned_count(); let __mbt_aa_5210 = before_a + 1; if !(__mbt_aa_5209 == __mbt_aa_5210) { panic("assert_eq failed at topic_lease_test.mbt:377") } }
+    { let __mbt_aa_5265 = a.owned_count(); let __mbt_aa_5266 = before_a + 1; if !(__mbt_aa_5265 == __mbt_aa_5266) { panic("assert_eq failed at topic_lease_test.mbt:377") } }
     early.release()
-    { let __mbt_aa_5211 = a.owned_count(); let __mbt_aa_5212 = before_a; let __mbt_aa_5213 : String = "finished presses do not accumulate cleanup callbacks"; if !(__mbt_aa_5211 == __mbt_aa_5212) { panic("assert_eq failed at topic_lease_test.mbt:379" + ": " + __mbt_aa_5213) } }
+    { let __mbt_aa_5267 = a.owned_count(); let __mbt_aa_5268 = before_a; let __mbt_aa_5269 : String = "finished presses do not accumulate cleanup callbacks"; if !(__mbt_aa_5267 == __mbt_aa_5268) { panic("assert_eq failed at topic_lease_test.mbt:379" + ": " + __mbt_aa_5269) } }
   }
   let early = source.lease_topic("chat", mbt_compat::ordered_map_new())
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   early.bind_to(a)
   early.bind_to(b)
-  { let __mbt_aa_5214 = a.owned_count(); let __mbt_aa_5215 = before_a; if !(__mbt_aa_5214 == __mbt_aa_5215) { panic("assert_eq failed at topic_lease_test.mbt:385") } }
-  { let __mbt_aa_5216 = b.owned_count(); let __mbt_aa_5217 = before_b + 1; if !(__mbt_aa_5216 == __mbt_aa_5217) { panic("assert_eq failed at topic_lease_test.mbt:386") } }
+  { let __mbt_aa_5270 = a.owned_count(); let __mbt_aa_5271 = before_a; if !(__mbt_aa_5270 == __mbt_aa_5271) { panic("assert_eq failed at topic_lease_test.mbt:385") } }
+  { let __mbt_aa_5272 = b.owned_count(); let __mbt_aa_5273 = before_b + 1; if !(__mbt_aa_5272 == __mbt_aa_5273) { panic("assert_eq failed at topic_lease_test.mbt:386") } }
   tree_a.dispose()
-  { let __mbt_aa_5218 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5219 : String = "transferring made the second view responsible"; if !(__mbt_aa_5218) { panic("assertion failed at topic_lease_test.mbt:388: " + __mbt_aa_5219) } }
+  { let __mbt_aa_5274 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5275 : String = "transferring made the second view responsible"; if !(__mbt_aa_5274) { panic("assertion failed at topic_lease_test.mbt:388: " + __mbt_aa_5275) } }
   let late = source.lease_topic("chat", mbt_compat::ordered_map_new())
   late.bind_to(a)
-  { let __mbt_aa_5220 = late.read() is Option::None; let __mbt_aa_5221 : String = "binding to a disposed view releases immediately"; if !(__mbt_aa_5220) { panic("assertion failed at topic_lease_test.mbt:391: " + __mbt_aa_5221) } }
-  { let __mbt_aa_5222 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5223 : String = "the second view still owns its reader"; if !(__mbt_aa_5222) { panic("assertion failed at topic_lease_test.mbt:392: " + __mbt_aa_5223) } }
+  { let __mbt_aa_5276 = late.read() is Option::None; let __mbt_aa_5277 : String = "binding to a disposed view releases immediately"; if !(__mbt_aa_5276) { panic("assertion failed at topic_lease_test.mbt:391: " + __mbt_aa_5277) } }
+  { let __mbt_aa_5278 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5279 : String = "the second view still owns its reader"; if !(__mbt_aa_5278) { panic("assertion failed at topic_lease_test.mbt:392: " + __mbt_aa_5279) } }
   tree_b.dispose()
-  { let __mbt_aa_5224 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5224, "topic_lease_test.mbt:394") }
-  { let __mbt_aa_5225 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5225, "topic_lease_test.mbt:395") }
+  { let __mbt_aa_5280 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5280, "topic_lease_test.mbt:394") }
+  { let __mbt_aa_5281 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5281, "topic_lease_test.mbt:395") }
 }
 
 ///|
@@ -389,13 +389,13 @@ test "a temporary reader currently reports graph release rather than legacy leav
   let releases = mbt_compat::ref_new(0)
   let leaves = mbt_compat::ref_new(0)
   let base = sfbase::made_source(topic=fn(_, _) { Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("value", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))) })
-  let source : sfbase::Source = { let __mbt_su_b_5226 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5226.topic_read, topic_key: __mbt_su_b_5226.topic_key, topic_keyed: __mbt_su_b_5226.topic_keyed, topic_scope: __mbt_su_b_5226.topic_scope, topic_alive: __mbt_su_b_5226.topic_alive, topic_lease_own: __mbt_su_b_5226.topic_lease_own, waits: __mbt_su_b_5226.waits, generation: __mbt_su_b_5226.generation, call: __mbt_su_b_5226.call, call_bytes: __mbt_su_b_5226.call_bytes, read_bytes: __mbt_su_b_5226.read_bytes, read_going: __mbt_su_b_5226.read_going, stream: __mbt_su_b_5226.stream, cancel: __mbt_su_b_5226.cancel, sign_in: __mbt_su_b_5226.sign_in, signing_in: __mbt_su_b_5226.signing_in, sign_in_step: __mbt_su_b_5226.sign_in_step, picture: __mbt_su_b_5226.picture, picture_waits: __mbt_su_b_5226.picture_waits, fatal: __mbt_su_b_5226.fatal, file: __mbt_su_b_5226.file, poster: __mbt_su_b_5226.poster, draft_picture: __mbt_su_b_5226.draft_picture, images: __mbt_su_b_5226.images, now: __mbt_su_b_5226.now, leave: fn(_, _, __reason) {
+  let source : sfbase::Source = { let __mbt_su_b_5282 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5282.topic_read, topic_key: __mbt_su_b_5282.topic_key, topic_keyed: __mbt_su_b_5282.topic_keyed, topic_scope: __mbt_su_b_5282.topic_scope, topic_alive: __mbt_su_b_5282.topic_alive, topic_lease_own: __mbt_su_b_5282.topic_lease_own, waits: __mbt_su_b_5282.waits, generation: __mbt_su_b_5282.generation, call: __mbt_su_b_5282.call, call_bytes: __mbt_su_b_5282.call_bytes, read_bytes: __mbt_su_b_5282.read_bytes, read_going: __mbt_su_b_5282.read_going, stream: __mbt_su_b_5282.stream, cancel: __mbt_su_b_5282.cancel, sign_in: __mbt_su_b_5282.sign_in, signing_in: __mbt_su_b_5282.signing_in, sign_in_step: __mbt_su_b_5282.sign_in_step, picture: __mbt_su_b_5282.picture, picture_waits: __mbt_su_b_5282.picture_waits, fatal: __mbt_su_b_5282.fatal, file: __mbt_su_b_5282.file, poster: __mbt_su_b_5282.poster, draft_picture: __mbt_su_b_5282.draft_picture, images: __mbt_su_b_5282.images, now: __mbt_su_b_5282.now, leave: fn(_, _, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
-    leaves.v += 1 }, release: fn(_, _) { releases.v += 1 }, refresh: __mbt_su_b_5226.refresh, read_only: __mbt_su_b_5226.read_only, reads_ahead: __mbt_su_b_5226.reads_ahead, asks_devices: __mbt_su_b_5226.asks_devices, asks_outline: __mbt_su_b_5226.asks_outline, switches_ahead: __mbt_su_b_5226.switches_ahead, asks_station_updates: __mbt_su_b_5226.asks_station_updates, asks_station_move: __mbt_su_b_5226.asks_station_move, asks_station_workspaces: __mbt_su_b_5226.asks_station_workspaces, asks_terminals: __mbt_su_b_5226.asks_terminals, asks_agent_rates: __mbt_su_b_5226.asks_agent_rates, swr_views: __mbt_su_b_5226.swr_views, gates_opens: __mbt_su_b_5226.gates_opens } }
+    leaves.v += 1 }, release: fn(_, _) { releases.v += 1 }, refresh: __mbt_su_b_5282.refresh, read_only: __mbt_su_b_5282.read_only, reads_ahead: __mbt_su_b_5282.reads_ahead, asks_devices: __mbt_su_b_5282.asks_devices, asks_outline: __mbt_su_b_5282.asks_outline, switches_ahead: __mbt_su_b_5282.switches_ahead, asks_station_updates: __mbt_su_b_5282.asks_station_updates, asks_station_move: __mbt_su_b_5282.asks_station_move, asks_station_workspaces: __mbt_su_b_5282.asks_station_workspaces, asks_terminals: __mbt_su_b_5282.asks_terminals, asks_agent_rates: __mbt_su_b_5282.asks_agent_rates, swr_views: __mbt_su_b_5282.swr_views, gates_opens: __mbt_su_b_5282.gates_opens } }
   let early = source.lease_topic("chat", mbt_compat::ordered_map_new())
   early.release()
-  { let __mbt_aa_5227 = releases.v; let __mbt_aa_5228 = 1; if !(__mbt_aa_5227 == __mbt_aa_5228) { panic("assert_eq failed at topic_lease_test.mbt:413") } }
-  { let __mbt_aa_5229 = leaves.v; let __mbt_aa_5230 = 0; let __mbt_aa_5231 : String = "this experimental API has not preserved the old row's leave callback"; if !(__mbt_aa_5229 == __mbt_aa_5230) { panic("assert_eq failed at topic_lease_test.mbt:414" + ": " + __mbt_aa_5231) } }
+  { let __mbt_aa_5283 = releases.v; let __mbt_aa_5284 = 1; if !(__mbt_aa_5283 == __mbt_aa_5284) { panic("assert_eq failed at topic_lease_test.mbt:413") } }
+  { let __mbt_aa_5285 = leaves.v; let __mbt_aa_5286 = 0; let __mbt_aa_5287 : String = "this experimental API has not preserved the old row's leave callback"; if !(__mbt_aa_5285 == __mbt_aa_5286) { panic("assert_eq failed at topic_lease_test.mbt:414" + ": " + __mbt_aa_5287) } }
 }
 
 ///|
@@ -418,16 +418,16 @@ test "an early reader can hand its subscription to a different view before the o
   let page_reader = mbt_compat::opt_unwrap(early.transfer_to(mbt_compat::opt_unwrap(page_source.v), mbt_compat::opt_unwrap(page.v)))
   // The row can receive a late cancellation after its read has moved to the page.
   early.cancel()
-  { let __mbt_aa_5232 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5232, "topic_lease_test.mbt:437") }
+  { let __mbt_aa_5288 = early.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5288, "topic_lease_test.mbt:437") }
   row_tree.dispose()
-  { let __mbt_aa_5233 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5234 : String = "the replacement was acquired before the row ended"; if !(__mbt_aa_5233) { panic("assertion failed at topic_lease_test.mbt:439: " + __mbt_aa_5234) } }
+  { let __mbt_aa_5289 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5290 : String = "the replacement was acquired before the row ended"; if !(__mbt_aa_5289) { panic("assertion failed at topic_lease_test.mbt:439: " + __mbt_aa_5290) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(sub.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("page value"))])))])))
-  { let __mbt_aa_5235 = settings::text(mbt_compat::opt_unwrap(page_reader.read()).value, "text"); let __mbt_aa_5236 = "page value"; if !(__mbt_aa_5235 == __mbt_aa_5236) { panic("assert_eq failed at topic_lease_test.mbt:441") } }
+  { let __mbt_aa_5291 = settings::text(mbt_compat::opt_unwrap(page_reader.read()).value, "text"); let __mbt_aa_5292 = "page value"; if !(__mbt_aa_5291 == __mbt_aa_5292) { panic("assert_eq failed at topic_lease_test.mbt:441") } }
   page_tree.dispose()
-  { let __mbt_aa_5237 = page_reader.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5237, "topic_lease_test.mbt:443") }
-  { let __mbt_aa_5238 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5238, "topic_lease_test.mbt:444") }
-  { let __mbt_aa_5239 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5240 = 1; if !(__mbt_aa_5239 == __mbt_aa_5240) { panic("assert_eq failed at topic_lease_test.mbt:445") } }
-  { let __mbt_aa_5241 = lease_ended(sent, sub.id); let __mbt_aa_5242 = 1; let __mbt_aa_5243 : String = "the original subscription was ended once"; if !(__mbt_aa_5241 == __mbt_aa_5242) { panic("assert_eq failed at topic_lease_test.mbt:446" + ": " + __mbt_aa_5243) } }
+  { let __mbt_aa_5293 = page_reader.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5293, "topic_lease_test.mbt:443") }
+  { let __mbt_aa_5294 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5294, "topic_lease_test.mbt:444") }
+  { let __mbt_aa_5295 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5296 = 1; if !(__mbt_aa_5295 == __mbt_aa_5296) { panic("assert_eq failed at topic_lease_test.mbt:445") } }
+  { let __mbt_aa_5297 = lease_ended(sent, sub.id); let __mbt_aa_5298 = 1; let __mbt_aa_5299 : String = "the original subscription was ended once"; if !(__mbt_aa_5297 == __mbt_aa_5298) { panic("assert_eq failed at topic_lease_test.mbt:446" + ": " + __mbt_aa_5299) } }
 }
 
 ///|
@@ -446,13 +446,13 @@ test "a handover to a disposed source does not drop the current reader" {
   early.bind_to(mbt_compat::opt_unwrap(old_view.v))
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   dead_tree.dispose()
-  { let __mbt_aa_5244 = early.transfer_to(mbt_compat::opt_unwrap(dead_source.v), mbt_compat::opt_unwrap(destination.v)) is Option::None; mbt_compat::assert_true(__mbt_aa_5244, "topic_lease_test.mbt:465") }
-  { let __mbt_aa_5245 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5246 : String = "the old reader stays if the handover cannot follow"; if !(__mbt_aa_5245) { panic("assertion failed at topic_lease_test.mbt:466: " + __mbt_aa_5246) } }
+  { let __mbt_aa_5300 = early.transfer_to(mbt_compat::opt_unwrap(dead_source.v), mbt_compat::opt_unwrap(destination.v)) is Option::None; mbt_compat::assert_true(__mbt_aa_5300, "topic_lease_test.mbt:465") }
+  { let __mbt_aa_5301 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); let __mbt_aa_5302 : String = "the old reader stays if the handover cannot follow"; if !(__mbt_aa_5301) { panic("assertion failed at topic_lease_test.mbt:466: " + __mbt_aa_5302) } }
   old_tree.dispose()
-  { let __mbt_aa_5247 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5247, "topic_lease_test.mbt:468") }
+  { let __mbt_aa_5303 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5303, "topic_lease_test.mbt:468") }
   next_tree.dispose()
-  { let __mbt_aa_5248 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5249 = 1; if !(__mbt_aa_5248 == __mbt_aa_5249) { panic("assert_eq failed at topic_lease_test.mbt:470") } }
-  { let __mbt_aa_5250 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5251 = 1; if !(__mbt_aa_5250 == __mbt_aa_5251) { panic("assert_eq failed at topic_lease_test.mbt:471") } }
+  { let __mbt_aa_5304 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5305 = 1; if !(__mbt_aa_5304 == __mbt_aa_5305) { panic("assert_eq failed at topic_lease_test.mbt:470") } }
+  { let __mbt_aa_5306 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5307 = 1; if !(__mbt_aa_5306 == __mbt_aa_5307) { panic("assert_eq failed at topic_lease_test.mbt:471") } }
 }
 
 ///|
@@ -461,10 +461,10 @@ test "a transferred reader uses the destination source projection" {
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let source = lease_test_source(client)
-  let projected : sfbase::Source = { let __mbt_su_b_5252 : sfbase::Source = source; sfbase::Source::{ topic_read: fn(name, params) {
+  let projected : sfbase::Source = { let __mbt_su_b_5308 : sfbase::Source = source; sfbase::Source::{ topic_read: fn(name, params) {
     let value = (source.topic_read)(name, params)
-    if value.value is Some(_) { { let __mbt_su_b_5253 : sfbase::Topic = value; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("page projection"))]))), error: __mbt_su_b_5253.error, version: __mbt_su_b_5253.version } } } else { value }
-  }, topic_key: __mbt_su_b_5252.topic_key, topic_keyed: __mbt_su_b_5252.topic_keyed, topic_scope: __mbt_su_b_5252.topic_scope, topic_alive: __mbt_su_b_5252.topic_alive, topic_lease_own: __mbt_su_b_5252.topic_lease_own, waits: __mbt_su_b_5252.waits, generation: __mbt_su_b_5252.generation, call: __mbt_su_b_5252.call, call_bytes: __mbt_su_b_5252.call_bytes, read_bytes: __mbt_su_b_5252.read_bytes, read_going: __mbt_su_b_5252.read_going, stream: __mbt_su_b_5252.stream, cancel: __mbt_su_b_5252.cancel, sign_in: __mbt_su_b_5252.sign_in, signing_in: __mbt_su_b_5252.signing_in, sign_in_step: __mbt_su_b_5252.sign_in_step, picture: __mbt_su_b_5252.picture, picture_waits: __mbt_su_b_5252.picture_waits, fatal: __mbt_su_b_5252.fatal, file: __mbt_su_b_5252.file, poster: __mbt_su_b_5252.poster, draft_picture: __mbt_su_b_5252.draft_picture, images: __mbt_su_b_5252.images, now: __mbt_su_b_5252.now, leave: __mbt_su_b_5252.leave, release: __mbt_su_b_5252.release, refresh: __mbt_su_b_5252.refresh, read_only: __mbt_su_b_5252.read_only, reads_ahead: __mbt_su_b_5252.reads_ahead, asks_devices: __mbt_su_b_5252.asks_devices, asks_outline: __mbt_su_b_5252.asks_outline, switches_ahead: __mbt_su_b_5252.switches_ahead, asks_station_updates: __mbt_su_b_5252.asks_station_updates, asks_station_move: __mbt_su_b_5252.asks_station_move, asks_station_workspaces: __mbt_su_b_5252.asks_station_workspaces, asks_terminals: __mbt_su_b_5252.asks_terminals, asks_agent_rates: __mbt_su_b_5252.asks_agent_rates, swr_views: __mbt_su_b_5252.swr_views, gates_opens: __mbt_su_b_5252.gates_opens } }
+    if value.value is Some(_) { { let __mbt_su_b_5309 : sfbase::Topic = value; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("page projection"))]))), error: __mbt_su_b_5309.error, version: __mbt_su_b_5309.version } } } else { value }
+  }, topic_key: __mbt_su_b_5308.topic_key, topic_keyed: __mbt_su_b_5308.topic_keyed, topic_scope: __mbt_su_b_5308.topic_scope, topic_alive: __mbt_su_b_5308.topic_alive, topic_lease_own: __mbt_su_b_5308.topic_lease_own, waits: __mbt_su_b_5308.waits, generation: __mbt_su_b_5308.generation, call: __mbt_su_b_5308.call, call_bytes: __mbt_su_b_5308.call_bytes, read_bytes: __mbt_su_b_5308.read_bytes, read_going: __mbt_su_b_5308.read_going, stream: __mbt_su_b_5308.stream, cancel: __mbt_su_b_5308.cancel, sign_in: __mbt_su_b_5308.sign_in, signing_in: __mbt_su_b_5308.signing_in, sign_in_step: __mbt_su_b_5308.sign_in_step, picture: __mbt_su_b_5308.picture, picture_waits: __mbt_su_b_5308.picture_waits, fatal: __mbt_su_b_5308.fatal, file: __mbt_su_b_5308.file, poster: __mbt_su_b_5308.poster, draft_picture: __mbt_su_b_5308.draft_picture, images: __mbt_su_b_5308.images, now: __mbt_su_b_5308.now, leave: __mbt_su_b_5308.leave, release: __mbt_su_b_5308.release, refresh: __mbt_su_b_5308.refresh, read_only: __mbt_su_b_5308.read_only, reads_ahead: __mbt_su_b_5308.reads_ahead, asks_devices: __mbt_su_b_5308.asks_devices, asks_outline: __mbt_su_b_5308.asks_outline, switches_ahead: __mbt_su_b_5308.switches_ahead, asks_station_updates: __mbt_su_b_5308.asks_station_updates, asks_station_move: __mbt_su_b_5308.asks_station_move, asks_station_workspaces: __mbt_su_b_5308.asks_station_workspaces, asks_terminals: __mbt_su_b_5308.asks_terminals, asks_agent_rates: __mbt_su_b_5308.asks_agent_rates, swr_views: __mbt_su_b_5308.swr_views, gates_opens: __mbt_su_b_5308.gates_opens } }
   let row : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let page : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let row_tree = view::Tree::new(fn(v) { row.v = Some(v) })
@@ -473,15 +473,15 @@ test "a transferred reader uses the destination source projection" {
   early.bind_to(mbt_compat::opt_unwrap(row.v))
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(sub.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("wire value"))])))])))
-  { let __mbt_aa_5254 = settings::text(mbt_compat::opt_unwrap(early.read()).value, "text"); let __mbt_aa_5255 = "wire value"; if !(__mbt_aa_5254 == __mbt_aa_5255) { panic("assert_eq failed at topic_lease_test.mbt:495") } }
+  { let __mbt_aa_5310 = settings::text(mbt_compat::opt_unwrap(early.read()).value, "text"); let __mbt_aa_5311 = "wire value"; if !(__mbt_aa_5310 == __mbt_aa_5311) { panic("assert_eq failed at topic_lease_test.mbt:495") } }
   let page_reader = mbt_compat::opt_unwrap(early.transfer_to(projected, mbt_compat::opt_unwrap(page.v)))
-  { let __mbt_aa_5256 = settings::text(mbt_compat::opt_unwrap(page_reader.read()).value, "text"); let __mbt_aa_5257 = "page projection"; if !(__mbt_aa_5256 == __mbt_aa_5257) { panic("assert_eq failed at topic_lease_test.mbt:497") } }
+  { let __mbt_aa_5312 = settings::text(mbt_compat::opt_unwrap(page_reader.read()).value, "text"); let __mbt_aa_5313 = "page projection"; if !(__mbt_aa_5312 == __mbt_aa_5313) { panic("assert_eq failed at topic_lease_test.mbt:497") } }
   row_tree.dispose()
-  { let __mbt_aa_5258 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5258, "topic_lease_test.mbt:499") }
+  { let __mbt_aa_5314 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5314, "topic_lease_test.mbt:499") }
   page_tree.dispose()
-  { let __mbt_aa_5259 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5259, "topic_lease_test.mbt:501") }
-  { let __mbt_aa_5260 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5261 = 1; if !(__mbt_aa_5260 == __mbt_aa_5261) { panic("assert_eq failed at topic_lease_test.mbt:502") } }
-  { let __mbt_aa_5262 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5263 = 1; if !(__mbt_aa_5262 == __mbt_aa_5263) { panic("assert_eq failed at topic_lease_test.mbt:503") } }
+  { let __mbt_aa_5315 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5315, "topic_lease_test.mbt:501") }
+  { let __mbt_aa_5316 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5317 = 1; if !(__mbt_aa_5316 == __mbt_aa_5317) { panic("assert_eq failed at topic_lease_test.mbt:502") } }
+  { let __mbt_aa_5318 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5319 = 1; if !(__mbt_aa_5318 == __mbt_aa_5319) { panic("assert_eq failed at topic_lease_test.mbt:503") } }
 }
 
 ///|
@@ -498,18 +498,18 @@ test "a reentrant old view disposal aborts a handover without an orphan reader" 
   early.bind_to(mbt_compat::opt_unwrap(old.v))
   let original = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   let fired = mbt_compat::ref_new(false)
-  let replacement : sfbase::Source = { let __mbt_su_b_5264 : sfbase::Source = source; sfbase::Source::{ topic_read: fn(name, params) {
+  let replacement : sfbase::Source = { let __mbt_su_b_5320 : sfbase::Source = source; sfbase::Source::{ topic_read: fn(name, params) {
     let value = (source.topic_read)(name, params)
     if name == "chat" && !fired.v { fired.v = true; old_tree.dispose() }
     value
-  }, topic_key: __mbt_su_b_5264.topic_key, topic_keyed: __mbt_su_b_5264.topic_keyed, topic_scope: __mbt_su_b_5264.topic_scope, topic_alive: __mbt_su_b_5264.topic_alive, topic_lease_own: __mbt_su_b_5264.topic_lease_own, waits: __mbt_su_b_5264.waits, generation: __mbt_su_b_5264.generation, call: __mbt_su_b_5264.call, call_bytes: __mbt_su_b_5264.call_bytes, read_bytes: __mbt_su_b_5264.read_bytes, read_going: __mbt_su_b_5264.read_going, stream: __mbt_su_b_5264.stream, cancel: __mbt_su_b_5264.cancel, sign_in: __mbt_su_b_5264.sign_in, signing_in: __mbt_su_b_5264.signing_in, sign_in_step: __mbt_su_b_5264.sign_in_step, picture: __mbt_su_b_5264.picture, picture_waits: __mbt_su_b_5264.picture_waits, fatal: __mbt_su_b_5264.fatal, file: __mbt_su_b_5264.file, poster: __mbt_su_b_5264.poster, draft_picture: __mbt_su_b_5264.draft_picture, images: __mbt_su_b_5264.images, now: __mbt_su_b_5264.now, leave: __mbt_su_b_5264.leave, release: __mbt_su_b_5264.release, refresh: __mbt_su_b_5264.refresh, read_only: __mbt_su_b_5264.read_only, reads_ahead: __mbt_su_b_5264.reads_ahead, asks_devices: __mbt_su_b_5264.asks_devices, asks_outline: __mbt_su_b_5264.asks_outline, switches_ahead: __mbt_su_b_5264.switches_ahead, asks_station_updates: __mbt_su_b_5264.asks_station_updates, asks_station_move: __mbt_su_b_5264.asks_station_move, asks_station_workspaces: __mbt_su_b_5264.asks_station_workspaces, asks_terminals: __mbt_su_b_5264.asks_terminals, asks_agent_rates: __mbt_su_b_5264.asks_agent_rates, swr_views: __mbt_su_b_5264.swr_views, gates_opens: __mbt_su_b_5264.gates_opens } }
+  }, topic_key: __mbt_su_b_5320.topic_key, topic_keyed: __mbt_su_b_5320.topic_keyed, topic_scope: __mbt_su_b_5320.topic_scope, topic_alive: __mbt_su_b_5320.topic_alive, topic_lease_own: __mbt_su_b_5320.topic_lease_own, waits: __mbt_su_b_5320.waits, generation: __mbt_su_b_5320.generation, call: __mbt_su_b_5320.call, call_bytes: __mbt_su_b_5320.call_bytes, read_bytes: __mbt_su_b_5320.read_bytes, read_going: __mbt_su_b_5320.read_going, stream: __mbt_su_b_5320.stream, cancel: __mbt_su_b_5320.cancel, sign_in: __mbt_su_b_5320.sign_in, signing_in: __mbt_su_b_5320.signing_in, sign_in_step: __mbt_su_b_5320.sign_in_step, picture: __mbt_su_b_5320.picture, picture_waits: __mbt_su_b_5320.picture_waits, fatal: __mbt_su_b_5320.fatal, file: __mbt_su_b_5320.file, poster: __mbt_su_b_5320.poster, draft_picture: __mbt_su_b_5320.draft_picture, images: __mbt_su_b_5320.images, now: __mbt_su_b_5320.now, leave: __mbt_su_b_5320.leave, release: __mbt_su_b_5320.release, refresh: __mbt_su_b_5320.refresh, read_only: __mbt_su_b_5320.read_only, reads_ahead: __mbt_su_b_5320.reads_ahead, asks_devices: __mbt_su_b_5320.asks_devices, asks_outline: __mbt_su_b_5320.asks_outline, switches_ahead: __mbt_su_b_5320.switches_ahead, asks_station_updates: __mbt_su_b_5320.asks_station_updates, asks_station_move: __mbt_su_b_5320.asks_station_move, asks_station_workspaces: __mbt_su_b_5320.asks_station_workspaces, asks_terminals: __mbt_su_b_5320.asks_terminals, asks_agent_rates: __mbt_su_b_5320.asks_agent_rates, swr_views: __mbt_su_b_5320.swr_views, gates_opens: __mbt_su_b_5320.gates_opens } }
   let handed = early.transfer_to(replacement, mbt_compat::opt_unwrap(next.v)) is Some(_)
   let active = early.read() is Some(_)
   next_tree.dispose()
   let still_present = client.peek_topic("chat") is Some(_)
-  { let __mbt_aa_5265 = fired.v && !handed && !active && !still_present; let __mbt_aa_5266 : String = "fired=\{fired.v}, handed=\{handed}, active=\{active}, orphan=\{still_present}"; if !(__mbt_aa_5265) { panic("assertion failed at topic_lease_test.mbt:532: " + __mbt_aa_5266) } }
-  { let __mbt_aa_5267 = lease_ended(sent, original.id); let __mbt_aa_5268 = 1; if !(__mbt_aa_5267 == __mbt_aa_5268) { panic("assert_eq failed at topic_lease_test.mbt:533") } }
-  { let __mbt_aa_5269 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5270 = 1; if !(__mbt_aa_5269 == __mbt_aa_5270) { panic("assert_eq failed at topic_lease_test.mbt:534") } }
+  { let __mbt_aa_5321 = fired.v && !handed && !active && !still_present; let __mbt_aa_5322 : String = "fired=\{fired.v}, handed=\{handed}, active=\{active}, orphan=\{still_present}"; if !(__mbt_aa_5321) { panic("assertion failed at topic_lease_test.mbt:532: " + __mbt_aa_5322) } }
+  { let __mbt_aa_5323 = lease_ended(sent, original.id); let __mbt_aa_5324 = 1; if !(__mbt_aa_5323 == __mbt_aa_5324) { panic("assert_eq failed at topic_lease_test.mbt:533") } }
+  { let __mbt_aa_5325 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5326 = 1; if !(__mbt_aa_5325 == __mbt_aa_5326) { panic("assert_eq failed at topic_lease_test.mbt:534") } }
 }
 
 ///|
@@ -526,19 +526,19 @@ test "a reentrant destination disposal keeps the original reader until it ends" 
   early.bind_to(mbt_compat::opt_unwrap(old.v))
   let original = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   let fired = mbt_compat::ref_new(false)
-  let replacement : sfbase::Source = { let __mbt_su_b_5271 : sfbase::Source = source; sfbase::Source::{ topic_read: fn(name, params) {
+  let replacement : sfbase::Source = { let __mbt_su_b_5327 : sfbase::Source = source; sfbase::Source::{ topic_read: fn(name, params) {
     let value = (source.topic_read)(name, params)
     if name == "chat" && !fired.v { fired.v = true; next_tree.dispose() }
     value
-  }, topic_key: __mbt_su_b_5271.topic_key, topic_keyed: __mbt_su_b_5271.topic_keyed, topic_scope: __mbt_su_b_5271.topic_scope, topic_alive: __mbt_su_b_5271.topic_alive, topic_lease_own: __mbt_su_b_5271.topic_lease_own, waits: __mbt_su_b_5271.waits, generation: __mbt_su_b_5271.generation, call: __mbt_su_b_5271.call, call_bytes: __mbt_su_b_5271.call_bytes, read_bytes: __mbt_su_b_5271.read_bytes, read_going: __mbt_su_b_5271.read_going, stream: __mbt_su_b_5271.stream, cancel: __mbt_su_b_5271.cancel, sign_in: __mbt_su_b_5271.sign_in, signing_in: __mbt_su_b_5271.signing_in, sign_in_step: __mbt_su_b_5271.sign_in_step, picture: __mbt_su_b_5271.picture, picture_waits: __mbt_su_b_5271.picture_waits, fatal: __mbt_su_b_5271.fatal, file: __mbt_su_b_5271.file, poster: __mbt_su_b_5271.poster, draft_picture: __mbt_su_b_5271.draft_picture, images: __mbt_su_b_5271.images, now: __mbt_su_b_5271.now, leave: __mbt_su_b_5271.leave, release: __mbt_su_b_5271.release, refresh: __mbt_su_b_5271.refresh, read_only: __mbt_su_b_5271.read_only, reads_ahead: __mbt_su_b_5271.reads_ahead, asks_devices: __mbt_su_b_5271.asks_devices, asks_outline: __mbt_su_b_5271.asks_outline, switches_ahead: __mbt_su_b_5271.switches_ahead, asks_station_updates: __mbt_su_b_5271.asks_station_updates, asks_station_move: __mbt_su_b_5271.asks_station_move, asks_station_workspaces: __mbt_su_b_5271.asks_station_workspaces, asks_terminals: __mbt_su_b_5271.asks_terminals, asks_agent_rates: __mbt_su_b_5271.asks_agent_rates, swr_views: __mbt_su_b_5271.swr_views, gates_opens: __mbt_su_b_5271.gates_opens } }
+  }, topic_key: __mbt_su_b_5327.topic_key, topic_keyed: __mbt_su_b_5327.topic_keyed, topic_scope: __mbt_su_b_5327.topic_scope, topic_alive: __mbt_su_b_5327.topic_alive, topic_lease_own: __mbt_su_b_5327.topic_lease_own, waits: __mbt_su_b_5327.waits, generation: __mbt_su_b_5327.generation, call: __mbt_su_b_5327.call, call_bytes: __mbt_su_b_5327.call_bytes, read_bytes: __mbt_su_b_5327.read_bytes, read_going: __mbt_su_b_5327.read_going, stream: __mbt_su_b_5327.stream, cancel: __mbt_su_b_5327.cancel, sign_in: __mbt_su_b_5327.sign_in, signing_in: __mbt_su_b_5327.signing_in, sign_in_step: __mbt_su_b_5327.sign_in_step, picture: __mbt_su_b_5327.picture, picture_waits: __mbt_su_b_5327.picture_waits, fatal: __mbt_su_b_5327.fatal, file: __mbt_su_b_5327.file, poster: __mbt_su_b_5327.poster, draft_picture: __mbt_su_b_5327.draft_picture, images: __mbt_su_b_5327.images, now: __mbt_su_b_5327.now, leave: __mbt_su_b_5327.leave, release: __mbt_su_b_5327.release, refresh: __mbt_su_b_5327.refresh, read_only: __mbt_su_b_5327.read_only, reads_ahead: __mbt_su_b_5327.reads_ahead, asks_devices: __mbt_su_b_5327.asks_devices, asks_outline: __mbt_su_b_5327.asks_outline, switches_ahead: __mbt_su_b_5327.switches_ahead, asks_station_updates: __mbt_su_b_5327.asks_station_updates, asks_station_move: __mbt_su_b_5327.asks_station_move, asks_station_workspaces: __mbt_su_b_5327.asks_station_workspaces, asks_terminals: __mbt_su_b_5327.asks_terminals, asks_agent_rates: __mbt_su_b_5327.asks_agent_rates, swr_views: __mbt_su_b_5327.swr_views, gates_opens: __mbt_su_b_5327.gates_opens } }
   let handed = early.transfer_to(replacement, mbt_compat::opt_unwrap(next.v)) is Some(_)
   let active = early.read() is Some(_)
   let same = match client.peek_topic("chat") { Some(s) => physical_equal(s, original); Option::None => false }
-  { let __mbt_aa_5272 = fired.v && !handed && active && same; let __mbt_aa_5273 : String = "fired=\{fired.v}, handed=\{handed}, active=\{active}, original=\{same}"; if !(__mbt_aa_5272) { panic("assertion failed at topic_lease_test.mbt:562: " + __mbt_aa_5273) } }
+  { let __mbt_aa_5328 = fired.v && !handed && active && same; let __mbt_aa_5329 : String = "fired=\{fired.v}, handed=\{handed}, active=\{active}, original=\{same}"; if !(__mbt_aa_5328) { panic("assertion failed at topic_lease_test.mbt:562: " + __mbt_aa_5329) } }
   old_tree.dispose()
-  { let __mbt_aa_5274 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5274, "topic_lease_test.mbt:564") }
-  { let __mbt_aa_5275 = lease_ended(sent, original.id); let __mbt_aa_5276 = 1; if !(__mbt_aa_5275 == __mbt_aa_5276) { panic("assert_eq failed at topic_lease_test.mbt:565") } }
-  { let __mbt_aa_5277 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5278 = 1; if !(__mbt_aa_5277 == __mbt_aa_5278) { panic("assert_eq failed at topic_lease_test.mbt:566") } }
+  { let __mbt_aa_5330 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5330, "topic_lease_test.mbt:564") }
+  { let __mbt_aa_5331 = lease_ended(sent, original.id); let __mbt_aa_5332 = 1; if !(__mbt_aa_5331 == __mbt_aa_5332) { panic("assert_eq failed at topic_lease_test.mbt:565") } }
+  { let __mbt_aa_5333 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5334 = 1; if !(__mbt_aa_5333 == __mbt_aa_5334) { panic("assert_eq failed at topic_lease_test.mbt:566") } }
 }
 
 ///|
@@ -557,28 +557,28 @@ test "a nested handover wins and the outer attempt leaves no orphan" {
   let nested_ok = mbt_compat::ref_new(false)
   let fired = mbt_compat::ref_new(false)
   let inner_source : sfbase::Source = sfbase::Source::{ ..source }
-  let outer_source : sfbase::Source = { let __mbt_su_b_5279 : sfbase::Source = source; sfbase::Source::{ topic_read: fn(name, params) {
+  let outer_source : sfbase::Source = { let __mbt_su_b_5335 : sfbase::Source = source; sfbase::Source::{ topic_read: fn(name, params) {
     let value = (source.topic_read)(name, params)
     if name == "chat" && !fired.v {
       fired.v = true
       nested_ok.v = mbt_compat::opt_unwrap(early.v).transfer_to(inner_source, mbt_compat::opt_unwrap(inner.v)) is Some(_)
     }
     value
-  }, topic_key: __mbt_su_b_5279.topic_key, topic_keyed: __mbt_su_b_5279.topic_keyed, topic_scope: __mbt_su_b_5279.topic_scope, topic_alive: __mbt_su_b_5279.topic_alive, topic_lease_own: __mbt_su_b_5279.topic_lease_own, waits: __mbt_su_b_5279.waits, generation: __mbt_su_b_5279.generation, call: __mbt_su_b_5279.call, call_bytes: __mbt_su_b_5279.call_bytes, read_bytes: __mbt_su_b_5279.read_bytes, read_going: __mbt_su_b_5279.read_going, stream: __mbt_su_b_5279.stream, cancel: __mbt_su_b_5279.cancel, sign_in: __mbt_su_b_5279.sign_in, signing_in: __mbt_su_b_5279.signing_in, sign_in_step: __mbt_su_b_5279.sign_in_step, picture: __mbt_su_b_5279.picture, picture_waits: __mbt_su_b_5279.picture_waits, fatal: __mbt_su_b_5279.fatal, file: __mbt_su_b_5279.file, poster: __mbt_su_b_5279.poster, draft_picture: __mbt_su_b_5279.draft_picture, images: __mbt_su_b_5279.images, now: __mbt_su_b_5279.now, leave: __mbt_su_b_5279.leave, release: __mbt_su_b_5279.release, refresh: __mbt_su_b_5279.refresh, read_only: __mbt_su_b_5279.read_only, reads_ahead: __mbt_su_b_5279.reads_ahead, asks_devices: __mbt_su_b_5279.asks_devices, asks_outline: __mbt_su_b_5279.asks_outline, switches_ahead: __mbt_su_b_5279.switches_ahead, asks_station_updates: __mbt_su_b_5279.asks_station_updates, asks_station_move: __mbt_su_b_5279.asks_station_move, asks_station_workspaces: __mbt_su_b_5279.asks_station_workspaces, asks_terminals: __mbt_su_b_5279.asks_terminals, asks_agent_rates: __mbt_su_b_5279.asks_agent_rates, swr_views: __mbt_su_b_5279.swr_views, gates_opens: __mbt_su_b_5279.gates_opens } }
+  }, topic_key: __mbt_su_b_5335.topic_key, topic_keyed: __mbt_su_b_5335.topic_keyed, topic_scope: __mbt_su_b_5335.topic_scope, topic_alive: __mbt_su_b_5335.topic_alive, topic_lease_own: __mbt_su_b_5335.topic_lease_own, waits: __mbt_su_b_5335.waits, generation: __mbt_su_b_5335.generation, call: __mbt_su_b_5335.call, call_bytes: __mbt_su_b_5335.call_bytes, read_bytes: __mbt_su_b_5335.read_bytes, read_going: __mbt_su_b_5335.read_going, stream: __mbt_su_b_5335.stream, cancel: __mbt_su_b_5335.cancel, sign_in: __mbt_su_b_5335.sign_in, signing_in: __mbt_su_b_5335.signing_in, sign_in_step: __mbt_su_b_5335.sign_in_step, picture: __mbt_su_b_5335.picture, picture_waits: __mbt_su_b_5335.picture_waits, fatal: __mbt_su_b_5335.fatal, file: __mbt_su_b_5335.file, poster: __mbt_su_b_5335.poster, draft_picture: __mbt_su_b_5335.draft_picture, images: __mbt_su_b_5335.images, now: __mbt_su_b_5335.now, leave: __mbt_su_b_5335.leave, release: __mbt_su_b_5335.release, refresh: __mbt_su_b_5335.refresh, read_only: __mbt_su_b_5335.read_only, reads_ahead: __mbt_su_b_5335.reads_ahead, asks_devices: __mbt_su_b_5335.asks_devices, asks_outline: __mbt_su_b_5335.asks_outline, switches_ahead: __mbt_su_b_5335.switches_ahead, asks_station_updates: __mbt_su_b_5335.asks_station_updates, asks_station_move: __mbt_su_b_5335.asks_station_move, asks_station_workspaces: __mbt_su_b_5335.asks_station_workspaces, asks_terminals: __mbt_su_b_5335.asks_terminals, asks_agent_rates: __mbt_su_b_5335.asks_agent_rates, swr_views: __mbt_su_b_5335.swr_views, gates_opens: __mbt_su_b_5335.gates_opens } }
   let lease = source.lease_topic("chat", mbt_compat::ordered_map_new())
   early.v = Some(lease)
   lease.bind_to(mbt_compat::opt_unwrap(old.v))
   let original = mbt_compat::opt_unwrap(client.peek_topic("chat"))
-  { let __mbt_aa_5280 = lease.transfer_to(outer_source, mbt_compat::opt_unwrap(outer.v)) is Option::None; mbt_compat::assert_true(__mbt_aa_5280, "topic_lease_test.mbt:600") }
-  { let __mbt_aa_5281 = fired.v && nested_ok.v; mbt_compat::assert_true(__mbt_aa_5281, "topic_lease_test.mbt:601") }
+  { let __mbt_aa_5336 = lease.transfer_to(outer_source, mbt_compat::opt_unwrap(outer.v)) is Option::None; mbt_compat::assert_true(__mbt_aa_5336, "topic_lease_test.mbt:600") }
+  { let __mbt_aa_5337 = fired.v && nested_ok.v; mbt_compat::assert_true(__mbt_aa_5337, "topic_lease_test.mbt:601") }
   old_tree.dispose()
   outer_tree.dispose()
-  { let __mbt_aa_5282 = physical_equal(original, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5282, "topic_lease_test.mbt:604") }
+  { let __mbt_aa_5338 = physical_equal(original, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5338, "topic_lease_test.mbt:604") }
   inner_tree.dispose()
-  { let __mbt_aa_5283 = lease.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5283, "topic_lease_test.mbt:606") }
-  { let __mbt_aa_5284 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5284, "topic_lease_test.mbt:607") }
-  { let __mbt_aa_5285 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5286 = 1; if !(__mbt_aa_5285 == __mbt_aa_5286) { panic("assert_eq failed at topic_lease_test.mbt:608") } }
-  { let __mbt_aa_5287 = lease_ended(sent, original.id); let __mbt_aa_5288 = 1; if !(__mbt_aa_5287 == __mbt_aa_5288) { panic("assert_eq failed at topic_lease_test.mbt:609") } }
+  { let __mbt_aa_5339 = lease.read() is Option::None; mbt_compat::assert_true(__mbt_aa_5339, "topic_lease_test.mbt:606") }
+  { let __mbt_aa_5340 = client.peek_topic("chat") is Option::None; mbt_compat::assert_true(__mbt_aa_5340, "topic_lease_test.mbt:607") }
+  { let __mbt_aa_5341 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5342 = 1; if !(__mbt_aa_5341 == __mbt_aa_5342) { panic("assert_eq failed at topic_lease_test.mbt:608") } }
+  { let __mbt_aa_5343 = lease_ended(sent, original.id); let __mbt_aa_5344 = 1; if !(__mbt_aa_5343 == __mbt_aa_5344) { panic("assert_eq failed at topic_lease_test.mbt:609") } }
 }
 
 ///|
@@ -589,22 +589,22 @@ test "a reader released synchronously while being read returns no live value" {
   let base = lease_test_source(client)
   let early : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let triggered = mbt_compat::ref_new(false)
-  let source : sfbase::Source = { let __mbt_su_b_5289 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let source : sfbase::Source = { let __mbt_su_b_5345 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let value = (base.topic_read)(name, params)
     if early.v is Some(reader) && !triggered.v {
       triggered.v = true
       reader.release()
     }
     value
-  }, topic_key: __mbt_su_b_5289.topic_key, topic_keyed: __mbt_su_b_5289.topic_keyed, topic_scope: __mbt_su_b_5289.topic_scope, topic_alive: __mbt_su_b_5289.topic_alive, topic_lease_own: __mbt_su_b_5289.topic_lease_own, waits: __mbt_su_b_5289.waits, generation: __mbt_su_b_5289.generation, call: __mbt_su_b_5289.call, call_bytes: __mbt_su_b_5289.call_bytes, read_bytes: __mbt_su_b_5289.read_bytes, read_going: __mbt_su_b_5289.read_going, stream: __mbt_su_b_5289.stream, cancel: __mbt_su_b_5289.cancel, sign_in: __mbt_su_b_5289.sign_in, signing_in: __mbt_su_b_5289.signing_in, sign_in_step: __mbt_su_b_5289.sign_in_step, picture: __mbt_su_b_5289.picture, picture_waits: __mbt_su_b_5289.picture_waits, fatal: __mbt_su_b_5289.fatal, file: __mbt_su_b_5289.file, poster: __mbt_su_b_5289.poster, draft_picture: __mbt_su_b_5289.draft_picture, images: __mbt_su_b_5289.images, now: __mbt_su_b_5289.now, leave: __mbt_su_b_5289.leave, release: __mbt_su_b_5289.release, refresh: __mbt_su_b_5289.refresh, read_only: __mbt_su_b_5289.read_only, reads_ahead: __mbt_su_b_5289.reads_ahead, asks_devices: __mbt_su_b_5289.asks_devices, asks_outline: __mbt_su_b_5289.asks_outline, switches_ahead: __mbt_su_b_5289.switches_ahead, asks_station_updates: __mbt_su_b_5289.asks_station_updates, asks_station_move: __mbt_su_b_5289.asks_station_move, asks_station_workspaces: __mbt_su_b_5289.asks_station_workspaces, asks_terminals: __mbt_su_b_5289.asks_terminals, asks_agent_rates: __mbt_su_b_5289.asks_agent_rates, swr_views: __mbt_su_b_5289.swr_views, gates_opens: __mbt_su_b_5289.gates_opens } }
+  }, topic_key: __mbt_su_b_5345.topic_key, topic_keyed: __mbt_su_b_5345.topic_keyed, topic_scope: __mbt_su_b_5345.topic_scope, topic_alive: __mbt_su_b_5345.topic_alive, topic_lease_own: __mbt_su_b_5345.topic_lease_own, waits: __mbt_su_b_5345.waits, generation: __mbt_su_b_5345.generation, call: __mbt_su_b_5345.call, call_bytes: __mbt_su_b_5345.call_bytes, read_bytes: __mbt_su_b_5345.read_bytes, read_going: __mbt_su_b_5345.read_going, stream: __mbt_su_b_5345.stream, cancel: __mbt_su_b_5345.cancel, sign_in: __mbt_su_b_5345.sign_in, signing_in: __mbt_su_b_5345.signing_in, sign_in_step: __mbt_su_b_5345.sign_in_step, picture: __mbt_su_b_5345.picture, picture_waits: __mbt_su_b_5345.picture_waits, fatal: __mbt_su_b_5345.fatal, file: __mbt_su_b_5345.file, poster: __mbt_su_b_5345.poster, draft_picture: __mbt_su_b_5345.draft_picture, images: __mbt_su_b_5345.images, now: __mbt_su_b_5345.now, leave: __mbt_su_b_5345.leave, release: __mbt_su_b_5345.release, refresh: __mbt_su_b_5345.refresh, read_only: __mbt_su_b_5345.read_only, reads_ahead: __mbt_su_b_5345.reads_ahead, asks_devices: __mbt_su_b_5345.asks_devices, asks_outline: __mbt_su_b_5345.asks_outline, switches_ahead: __mbt_su_b_5345.switches_ahead, asks_station_updates: __mbt_su_b_5345.asks_station_updates, asks_station_move: __mbt_su_b_5345.asks_station_move, asks_station_workspaces: __mbt_su_b_5345.asks_station_workspaces, asks_terminals: __mbt_su_b_5345.asks_terminals, asks_agent_rates: __mbt_su_b_5345.asks_agent_rates, swr_views: __mbt_su_b_5345.swr_views, gates_opens: __mbt_su_b_5345.gates_opens } }
   let reader = source.lease_topic("chat", mbt_compat::ordered_map_new())
   early.v = Some(reader)
   let original = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::number(original.id.to_double())), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("new"))])))])))
   let value = reader.read()
   let still_present = client.peek_topic("chat") is Some(_)
-  { let __mbt_aa_5290 = triggered.v && value is Option::None && !still_present; let __mbt_aa_5291 : String = "triggered=\{triggered.v}, returned=\{value is Some(_)}, orphan=\{still_present}"; if !(__mbt_aa_5290) { panic("assertion failed at topic_lease_test.mbt:637: " + __mbt_aa_5291) } }
-  { let __mbt_aa_5292 = lease_ended(sent, original.id); let __mbt_aa_5293 = 1; if !(__mbt_aa_5292 == __mbt_aa_5293) { panic("assert_eq failed at topic_lease_test.mbt:638") } }
+  { let __mbt_aa_5346 = triggered.v && value is Option::None && !still_present; let __mbt_aa_5347 : String = "triggered=\{triggered.v}, returned=\{value is Some(_)}, orphan=\{still_present}"; if !(__mbt_aa_5346) { panic("assertion failed at topic_lease_test.mbt:637: " + __mbt_aa_5347) } }
+  { let __mbt_aa_5348 = lease_ended(sent, original.id); let __mbt_aa_5349 = 1; if !(__mbt_aa_5348 == __mbt_aa_5349) { panic("assert_eq failed at topic_lease_test.mbt:638") } }
 }
 
 ///|
@@ -616,7 +616,7 @@ test "a temporary reader released in a callback retires exactly once" {
   let base = lease_test_source(client)
   let early : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let triggered = mbt_compat::ref_new(false)
-  let source : sfbase::Source = { let __mbt_su_b_5294 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let source : sfbase::Source = { let __mbt_su_b_5350 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     events.push("\{phase.v}:read before")
     let value = (base.topic_read)(name, params)
     events.push("\{phase.v}:read after")
@@ -627,11 +627,11 @@ test "a temporary reader released in a callback retires exactly once" {
       events.push("\{phase.v}:lease release after")
     }
     value
-  }, topic_key: __mbt_su_b_5294.topic_key, topic_keyed: __mbt_su_b_5294.topic_keyed, topic_scope: __mbt_su_b_5294.topic_scope, topic_alive: __mbt_su_b_5294.topic_alive, topic_lease_own: __mbt_su_b_5294.topic_lease_own, waits: __mbt_su_b_5294.waits, generation: __mbt_su_b_5294.generation, call: __mbt_su_b_5294.call, call_bytes: __mbt_su_b_5294.call_bytes, read_bytes: __mbt_su_b_5294.read_bytes, read_going: __mbt_su_b_5294.read_going, stream: __mbt_su_b_5294.stream, cancel: __mbt_su_b_5294.cancel, sign_in: __mbt_su_b_5294.sign_in, signing_in: __mbt_su_b_5294.signing_in, sign_in_step: __mbt_su_b_5294.sign_in_step, picture: __mbt_su_b_5294.picture, picture_waits: __mbt_su_b_5294.picture_waits, fatal: __mbt_su_b_5294.fatal, file: __mbt_su_b_5294.file, poster: __mbt_su_b_5294.poster, draft_picture: __mbt_su_b_5294.draft_picture, images: __mbt_su_b_5294.images, now: __mbt_su_b_5294.now, leave: __mbt_su_b_5294.leave, release: fn(name, params) {
+  }, topic_key: __mbt_su_b_5350.topic_key, topic_keyed: __mbt_su_b_5350.topic_keyed, topic_scope: __mbt_su_b_5350.topic_scope, topic_alive: __mbt_su_b_5350.topic_alive, topic_lease_own: __mbt_su_b_5350.topic_lease_own, waits: __mbt_su_b_5350.waits, generation: __mbt_su_b_5350.generation, call: __mbt_su_b_5350.call, call_bytes: __mbt_su_b_5350.call_bytes, read_bytes: __mbt_su_b_5350.read_bytes, read_going: __mbt_su_b_5350.read_going, stream: __mbt_su_b_5350.stream, cancel: __mbt_su_b_5350.cancel, sign_in: __mbt_su_b_5350.sign_in, signing_in: __mbt_su_b_5350.signing_in, sign_in_step: __mbt_su_b_5350.sign_in_step, picture: __mbt_su_b_5350.picture, picture_waits: __mbt_su_b_5350.picture_waits, fatal: __mbt_su_b_5350.fatal, file: __mbt_su_b_5350.file, poster: __mbt_su_b_5350.poster, draft_picture: __mbt_su_b_5350.draft_picture, images: __mbt_su_b_5350.images, now: __mbt_su_b_5350.now, leave: __mbt_su_b_5350.leave, release: fn(name, params) {
     events.push("\{phase.v}:graph release before")
     (base.release)(name, params)
     events.push("\{phase.v}:graph release after")
-  }, refresh: __mbt_su_b_5294.refresh, read_only: __mbt_su_b_5294.read_only, reads_ahead: __mbt_su_b_5294.reads_ahead, asks_devices: __mbt_su_b_5294.asks_devices, asks_outline: __mbt_su_b_5294.asks_outline, switches_ahead: __mbt_su_b_5294.switches_ahead, asks_station_updates: __mbt_su_b_5294.asks_station_updates, asks_station_move: __mbt_su_b_5294.asks_station_move, asks_station_workspaces: __mbt_su_b_5294.asks_station_workspaces, asks_terminals: __mbt_su_b_5294.asks_terminals, asks_agent_rates: __mbt_su_b_5294.asks_agent_rates, swr_views: __mbt_su_b_5294.swr_views, gates_opens: __mbt_su_b_5294.gates_opens } }
+  }, refresh: __mbt_su_b_5350.refresh, read_only: __mbt_su_b_5350.read_only, reads_ahead: __mbt_su_b_5350.reads_ahead, asks_devices: __mbt_su_b_5350.asks_devices, asks_outline: __mbt_su_b_5350.asks_outline, switches_ahead: __mbt_su_b_5350.switches_ahead, asks_station_updates: __mbt_su_b_5350.asks_station_updates, asks_station_move: __mbt_su_b_5350.asks_station_move, asks_station_workspaces: __mbt_su_b_5350.asks_station_workspaces, asks_terminals: __mbt_su_b_5350.asks_terminals, asks_agent_rates: __mbt_su_b_5350.asks_agent_rates, swr_views: __mbt_su_b_5350.swr_views, gates_opens: __mbt_su_b_5350.gates_opens } }
   let reader = source.lease_topic("chat", mbt_compat::ordered_map_new())
   early.v = Some(reader)
   let original = mbt_compat::opt_unwrap(client.peek_topic("chat"))
@@ -645,12 +645,12 @@ test "a temporary reader released in a callback retires exactly once" {
   phase.v = "legacy leave diagnostic"
   client.leave_topic("chat")
   let after_leave = client.peek_topic("chat") is Some(_)
-  { let __mbt_aa_5295 = during_receive; let __mbt_aa_5296 : String = "the callback ran while receiving the update"; if !(__mbt_aa_5295) { panic("assertion failed at topic_lease_test.mbt:683: " + __mbt_aa_5296) } }
-  { let __mbt_aa_5297 = after_receive; let __mbt_aa_5298 : String = "the released reader no longer retains its subscription"; if __mbt_aa_5297 { panic("assertion failed at topic_lease_test.mbt:684: " + __mbt_aa_5298) } }
-  { let __mbt_aa_5299 = value is Option::None; let __mbt_aa_5300 : String = "a released reader does not return a live value"; if !(__mbt_aa_5299) { panic("assertion failed at topic_lease_test.mbt:685: " + __mbt_aa_5300) } }
-  { let __mbt_aa_5301 = after_read; mbt_compat::assert_false(__mbt_aa_5301, "topic_lease_test.mbt:686") }
-  { let __mbt_aa_5302 = after_leave; mbt_compat::assert_false(__mbt_aa_5302, "topic_lease_test.mbt:687") }
-  { let __mbt_aa_5303 = mbt_compat::arr_filter(events, fn(event) { event.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5304 = 1; if !(__mbt_aa_5303 == __mbt_aa_5304) { panic("assert_eq failed at topic_lease_test.mbt:688") } }
+  { let __mbt_aa_5351 = during_receive; let __mbt_aa_5352 : String = "the callback ran while receiving the update"; if !(__mbt_aa_5351) { panic("assertion failed at topic_lease_test.mbt:683: " + __mbt_aa_5352) } }
+  { let __mbt_aa_5353 = after_receive; let __mbt_aa_5354 : String = "the released reader no longer retains its subscription"; if __mbt_aa_5353 { panic("assertion failed at topic_lease_test.mbt:684: " + __mbt_aa_5354) } }
+  { let __mbt_aa_5355 = value is Option::None; let __mbt_aa_5356 : String = "a released reader does not return a live value"; if !(__mbt_aa_5355) { panic("assertion failed at topic_lease_test.mbt:685: " + __mbt_aa_5356) } }
+  { let __mbt_aa_5357 = after_read; mbt_compat::assert_false(__mbt_aa_5357, "topic_lease_test.mbt:686") }
+  { let __mbt_aa_5358 = after_leave; mbt_compat::assert_false(__mbt_aa_5358, "topic_lease_test.mbt:687") }
+  { let __mbt_aa_5359 = mbt_compat::arr_filter(events, fn(event) { event.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_5360 = 1; if !(__mbt_aa_5359 == __mbt_aa_5360) { panic("assert_eq failed at topic_lease_test.mbt:688") } }
 }
 
 ///|
@@ -661,14 +661,14 @@ test "a reader released in its explicit read returns no value and leaves no subs
   let base = lease_test_source(client)
   let early : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let triggered = mbt_compat::ref_new(false)
-  let source : sfbase::Source = { let __mbt_su_b_5305 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let source : sfbase::Source = { let __mbt_su_b_5361 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let value = (base.topic_read)(name, params)
     if early.v is Some(reader) && !triggered.v {
       triggered.v = true
       reader.release()
     }
     value
-  }, topic_key: __mbt_su_b_5305.topic_key, topic_keyed: __mbt_su_b_5305.topic_keyed, topic_scope: __mbt_su_b_5305.topic_scope, topic_alive: __mbt_su_b_5305.topic_alive, topic_lease_own: __mbt_su_b_5305.topic_lease_own, waits: __mbt_su_b_5305.waits, generation: __mbt_su_b_5305.generation, call: __mbt_su_b_5305.call, call_bytes: __mbt_su_b_5305.call_bytes, read_bytes: __mbt_su_b_5305.read_bytes, read_going: __mbt_su_b_5305.read_going, stream: __mbt_su_b_5305.stream, cancel: __mbt_su_b_5305.cancel, sign_in: __mbt_su_b_5305.sign_in, signing_in: __mbt_su_b_5305.signing_in, sign_in_step: __mbt_su_b_5305.sign_in_step, picture: __mbt_su_b_5305.picture, picture_waits: __mbt_su_b_5305.picture_waits, fatal: __mbt_su_b_5305.fatal, file: __mbt_su_b_5305.file, poster: __mbt_su_b_5305.poster, draft_picture: __mbt_su_b_5305.draft_picture, images: __mbt_su_b_5305.images, now: __mbt_su_b_5305.now, leave: __mbt_su_b_5305.leave, release: __mbt_su_b_5305.release, refresh: __mbt_su_b_5305.refresh, read_only: __mbt_su_b_5305.read_only, reads_ahead: __mbt_su_b_5305.reads_ahead, asks_devices: __mbt_su_b_5305.asks_devices, asks_outline: __mbt_su_b_5305.asks_outline, switches_ahead: __mbt_su_b_5305.switches_ahead, asks_station_updates: __mbt_su_b_5305.asks_station_updates, asks_station_move: __mbt_su_b_5305.asks_station_move, asks_station_workspaces: __mbt_su_b_5305.asks_station_workspaces, asks_terminals: __mbt_su_b_5305.asks_terminals, asks_agent_rates: __mbt_su_b_5305.asks_agent_rates, swr_views: __mbt_su_b_5305.swr_views, gates_opens: __mbt_su_b_5305.gates_opens } }
+  }, topic_key: __mbt_su_b_5361.topic_key, topic_keyed: __mbt_su_b_5361.topic_keyed, topic_scope: __mbt_su_b_5361.topic_scope, topic_alive: __mbt_su_b_5361.topic_alive, topic_lease_own: __mbt_su_b_5361.topic_lease_own, waits: __mbt_su_b_5361.waits, generation: __mbt_su_b_5361.generation, call: __mbt_su_b_5361.call, call_bytes: __mbt_su_b_5361.call_bytes, read_bytes: __mbt_su_b_5361.read_bytes, read_going: __mbt_su_b_5361.read_going, stream: __mbt_su_b_5361.stream, cancel: __mbt_su_b_5361.cancel, sign_in: __mbt_su_b_5361.sign_in, signing_in: __mbt_su_b_5361.signing_in, sign_in_step: __mbt_su_b_5361.sign_in_step, picture: __mbt_su_b_5361.picture, picture_waits: __mbt_su_b_5361.picture_waits, fatal: __mbt_su_b_5361.fatal, file: __mbt_su_b_5361.file, poster: __mbt_su_b_5361.poster, draft_picture: __mbt_su_b_5361.draft_picture, images: __mbt_su_b_5361.images, now: __mbt_su_b_5361.now, leave: __mbt_su_b_5361.leave, release: __mbt_su_b_5361.release, refresh: __mbt_su_b_5361.refresh, read_only: __mbt_su_b_5361.read_only, reads_ahead: __mbt_su_b_5361.reads_ahead, asks_devices: __mbt_su_b_5361.asks_devices, asks_outline: __mbt_su_b_5361.asks_outline, switches_ahead: __mbt_su_b_5361.switches_ahead, asks_station_updates: __mbt_su_b_5361.asks_station_updates, asks_station_move: __mbt_su_b_5361.asks_station_move, asks_station_workspaces: __mbt_su_b_5361.asks_station_workspaces, asks_terminals: __mbt_su_b_5361.asks_terminals, asks_agent_rates: __mbt_su_b_5361.asks_agent_rates, swr_views: __mbt_su_b_5361.swr_views, gates_opens: __mbt_su_b_5361.gates_opens } }
   let reader = source.lease_topic("chat", mbt_compat::ordered_map_new())
   let original = mbt_compat::opt_unwrap(client.peek_topic("chat"))
   signals::start_batch()
@@ -678,9 +678,9 @@ test "a reader released in its explicit read returns no value and leaves no subs
   let value = reader.read()
   signals::end_batch()
   let live = client.peek_topic("chat") is Some(_)
-  { let __mbt_aa_5306 = was_triggered; let __mbt_aa_5307 : String = "the release callback has not run before the explicit read"; if __mbt_aa_5306 { panic("assertion failed at topic_lease_test.mbt:719: " + __mbt_aa_5307) } }
-  { let __mbt_aa_5308 = triggered.v && value is Option::None && !live; let __mbt_aa_5309 : String = "triggered=\{triggered.v}, returned=\{value is Some(_)}, remaining=\{live}"; if !(__mbt_aa_5308) { panic("assertion failed at topic_lease_test.mbt:720: " + __mbt_aa_5309) } }
-  { let __mbt_aa_5310 = lease_ended(sent, original.id); let __mbt_aa_5311 = 1; if !(__mbt_aa_5310 == __mbt_aa_5311) { panic("assert_eq failed at topic_lease_test.mbt:721") } }
+  { let __mbt_aa_5362 = was_triggered; let __mbt_aa_5363 : String = "the release callback has not run before the explicit read"; if __mbt_aa_5362 { panic("assertion failed at topic_lease_test.mbt:719: " + __mbt_aa_5363) } }
+  { let __mbt_aa_5364 = triggered.v && value is Option::None && !live; let __mbt_aa_5365 : String = "triggered=\{triggered.v}, returned=\{value is Some(_)}, remaining=\{live}"; if !(__mbt_aa_5364) { panic("assertion failed at topic_lease_test.mbt:720: " + __mbt_aa_5365) } }
+  { let __mbt_aa_5366 = lease_ended(sent, original.id); let __mbt_aa_5367 = 1; if !(__mbt_aa_5366 == __mbt_aa_5367) { panic("assert_eq failed at topic_lease_test.mbt:721") } }
 }
 
 ///|
@@ -695,11 +695,11 @@ fn lease_end_during_handover(dispose_view : Bool) -> Unit {
   let next_tree = view::Tree::new(fn(v) { next.v = Some(v) })
   let early : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let released = mbt_compat::ref_new(0)
-  let source : sfbase::Source = { let __mbt_su_b_5312 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5312.topic_read, topic_key: __mbt_su_b_5312.topic_key, topic_keyed: __mbt_su_b_5312.topic_keyed, topic_scope: __mbt_su_b_5312.topic_scope, topic_alive: __mbt_su_b_5312.topic_alive, topic_lease_own: __mbt_su_b_5312.topic_lease_own, waits: __mbt_su_b_5312.waits, generation: __mbt_su_b_5312.generation, call: __mbt_su_b_5312.call, call_bytes: __mbt_su_b_5312.call_bytes, read_bytes: __mbt_su_b_5312.read_bytes, read_going: __mbt_su_b_5312.read_going, stream: __mbt_su_b_5312.stream, cancel: __mbt_su_b_5312.cancel, sign_in: __mbt_su_b_5312.sign_in, signing_in: __mbt_su_b_5312.signing_in, sign_in_step: __mbt_su_b_5312.sign_in_step, picture: __mbt_su_b_5312.picture, picture_waits: __mbt_su_b_5312.picture_waits, fatal: __mbt_su_b_5312.fatal, file: __mbt_su_b_5312.file, poster: __mbt_su_b_5312.poster, draft_picture: __mbt_su_b_5312.draft_picture, images: __mbt_su_b_5312.images, now: __mbt_su_b_5312.now, leave: __mbt_su_b_5312.leave, release: fn(name, params) {
+  let source : sfbase::Source = { let __mbt_su_b_5368 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5368.topic_read, topic_key: __mbt_su_b_5368.topic_key, topic_keyed: __mbt_su_b_5368.topic_keyed, topic_scope: __mbt_su_b_5368.topic_scope, topic_alive: __mbt_su_b_5368.topic_alive, topic_lease_own: __mbt_su_b_5368.topic_lease_own, waits: __mbt_su_b_5368.waits, generation: __mbt_su_b_5368.generation, call: __mbt_su_b_5368.call, call_bytes: __mbt_su_b_5368.call_bytes, read_bytes: __mbt_su_b_5368.read_bytes, read_going: __mbt_su_b_5368.read_going, stream: __mbt_su_b_5368.stream, cancel: __mbt_su_b_5368.cancel, sign_in: __mbt_su_b_5368.sign_in, signing_in: __mbt_su_b_5368.signing_in, sign_in_step: __mbt_su_b_5368.sign_in_step, picture: __mbt_su_b_5368.picture, picture_waits: __mbt_su_b_5368.picture_waits, fatal: __mbt_su_b_5368.fatal, file: __mbt_su_b_5368.file, poster: __mbt_su_b_5368.poster, draft_picture: __mbt_su_b_5368.draft_picture, images: __mbt_su_b_5368.images, now: __mbt_su_b_5368.now, leave: __mbt_su_b_5368.leave, release: fn(name, params) {
     (base.release)(name, params)
     released.v += 1
     if dispose_view { next_tree.dispose() } else { mbt_compat::opt_unwrap(early.v).release() }
-  }, refresh: __mbt_su_b_5312.refresh, read_only: __mbt_su_b_5312.read_only, reads_ahead: __mbt_su_b_5312.reads_ahead, asks_devices: __mbt_su_b_5312.asks_devices, asks_outline: __mbt_su_b_5312.asks_outline, switches_ahead: __mbt_su_b_5312.switches_ahead, asks_station_updates: __mbt_su_b_5312.asks_station_updates, asks_station_move: __mbt_su_b_5312.asks_station_move, asks_station_workspaces: __mbt_su_b_5312.asks_station_workspaces, asks_terminals: __mbt_su_b_5312.asks_terminals, asks_agent_rates: __mbt_su_b_5312.asks_agent_rates, swr_views: __mbt_su_b_5312.swr_views, gates_opens: __mbt_su_b_5312.gates_opens } }
+  }, refresh: __mbt_su_b_5368.refresh, read_only: __mbt_su_b_5368.read_only, reads_ahead: __mbt_su_b_5368.reads_ahead, asks_devices: __mbt_su_b_5368.asks_devices, asks_outline: __mbt_su_b_5368.asks_outline, switches_ahead: __mbt_su_b_5368.switches_ahead, asks_station_updates: __mbt_su_b_5368.asks_station_updates, asks_station_move: __mbt_su_b_5368.asks_station_move, asks_station_workspaces: __mbt_su_b_5368.asks_station_workspaces, asks_terminals: __mbt_su_b_5368.asks_terminals, asks_agent_rates: __mbt_su_b_5368.asks_agent_rates, swr_views: __mbt_su_b_5368.swr_views, gates_opens: __mbt_su_b_5368.gates_opens } }
   let replacement : sfbase::Source = sfbase::Source::{ ..base }
   let reader = source.lease_topic("chat", mbt_compat::ordered_map_new())
   early.v = Some(reader)
@@ -709,15 +709,15 @@ fn lease_end_during_handover(dispose_view : Bool) -> Unit {
   let active = reader.read() is Some(_)
   let live = client.peek_topic("chat") is Some(_)
   if dispose_view {
-    { let __mbt_aa_5313 = released.v == 1 && handed is Option::None && !active && !live; let __mbt_aa_5314 : String = "disposing the new view makes the handover fail and releases it"; if !(__mbt_aa_5313) { panic("assertion failed at topic_lease_test.mbt:753: " + __mbt_aa_5314) } }
+    { let __mbt_aa_5369 = released.v == 1 && handed is Option::None && !active && !live; let __mbt_aa_5370 : String = "disposing the new view makes the handover fail and releases it"; if !(__mbt_aa_5369) { panic("assertion failed at topic_lease_test.mbt:753: " + __mbt_aa_5370) } }
   } else {
-    { let __mbt_aa_5315 = released.v == 1 && handed is Some(_) && !active && live; let __mbt_aa_5316 : String = "a late release of the old handle leaves the new reader alive"; if !(__mbt_aa_5315) { panic("assertion failed at topic_lease_test.mbt:755: " + __mbt_aa_5316) } }
-    { let __mbt_aa_5317 = physical_equal(original, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5317, "topic_lease_test.mbt:756") }
+    { let __mbt_aa_5371 = released.v == 1 && handed is Some(_) && !active && live; let __mbt_aa_5372 : String = "a late release of the old handle leaves the new reader alive"; if !(__mbt_aa_5371) { panic("assertion failed at topic_lease_test.mbt:755: " + __mbt_aa_5372) } }
+    { let __mbt_aa_5373 = physical_equal(original, mbt_compat::opt_unwrap(client.peek_topic("chat"))); mbt_compat::assert_true(__mbt_aa_5373, "topic_lease_test.mbt:756") }
   }
   old_tree.dispose()
   next_tree.dispose()
-  { let __mbt_aa_5318 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5319 = 1; if !(__mbt_aa_5318 == __mbt_aa_5319) { panic("assert_eq failed at topic_lease_test.mbt:760") } }
-  { let __mbt_aa_5320 = lease_ended(sent, original.id); let __mbt_aa_5321 = 1; if !(__mbt_aa_5320 == __mbt_aa_5321) { panic("assert_eq failed at topic_lease_test.mbt:761") } }
+  { let __mbt_aa_5374 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_5375 = 1; if !(__mbt_aa_5374 == __mbt_aa_5375) { panic("assert_eq failed at topic_lease_test.mbt:760") } }
+  { let __mbt_aa_5376 = lease_ended(sent, original.id); let __mbt_aa_5377 = 1; if !(__mbt_aa_5376 == __mbt_aa_5377) { panic("assert_eq failed at topic_lease_test.mbt:761") } }
 }
 
 ///|

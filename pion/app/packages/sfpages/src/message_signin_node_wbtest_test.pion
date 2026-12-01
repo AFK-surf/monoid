@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -120,12 +120,12 @@ fn signin_src(fails? : Bool, calls? : Array[(String, mbt_compat::MbtJson)]) -> s
   let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
 
   let base = card_src("chat-signin", calls=calls)
-  { let __mbt_su_b_4919 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4919.topic_read, topic_key: __mbt_su_b_4919.topic_key, topic_keyed: __mbt_su_b_4919.topic_keyed, topic_scope: __mbt_su_b_4919.topic_scope, topic_alive: __mbt_su_b_4919.topic_alive, topic_lease_own: __mbt_su_b_4919.topic_lease_own, waits: __mbt_su_b_4919.waits, generation: __mbt_su_b_4919.generation, call: fn(name, params, done) {
+  { let __mbt_su_b_5151 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5151.topic_read, topic_key: __mbt_su_b_5151.topic_key, topic_keyed: __mbt_su_b_5151.topic_keyed, topic_scope: __mbt_su_b_5151.topic_scope, topic_alive: __mbt_su_b_5151.topic_alive, topic_lease_own: __mbt_su_b_5151.topic_lease_own, waits: __mbt_su_b_5151.waits, generation: __mbt_su_b_5151.generation, call: fn(name, params, done) {
     (base.call)(name, params, done)
     if fails && name == "vault.approve" {
       done(Err(mbt_compat::MbtJson::string("密钥库已锁定")))
     }
-  }, call_bytes: __mbt_su_b_4919.call_bytes, read_bytes: __mbt_su_b_4919.read_bytes, read_going: __mbt_su_b_4919.read_going, stream: __mbt_su_b_4919.stream, cancel: __mbt_su_b_4919.cancel, sign_in: __mbt_su_b_4919.sign_in, signing_in: __mbt_su_b_4919.signing_in, sign_in_step: __mbt_su_b_4919.sign_in_step, picture: __mbt_su_b_4919.picture, picture_waits: __mbt_su_b_4919.picture_waits, fatal: __mbt_su_b_4919.fatal, file: __mbt_su_b_4919.file, poster: __mbt_su_b_4919.poster, draft_picture: __mbt_su_b_4919.draft_picture, images: __mbt_su_b_4919.images, now: __mbt_su_b_4919.now, leave: __mbt_su_b_4919.leave, release: __mbt_su_b_4919.release, refresh: __mbt_su_b_4919.refresh, read_only: __mbt_su_b_4919.read_only, reads_ahead: __mbt_su_b_4919.reads_ahead, asks_devices: __mbt_su_b_4919.asks_devices, asks_outline: __mbt_su_b_4919.asks_outline, switches_ahead: __mbt_su_b_4919.switches_ahead, asks_station_updates: __mbt_su_b_4919.asks_station_updates, asks_station_move: __mbt_su_b_4919.asks_station_move, asks_station_workspaces: __mbt_su_b_4919.asks_station_workspaces, asks_terminals: __mbt_su_b_4919.asks_terminals, asks_agent_rates: __mbt_su_b_4919.asks_agent_rates, swr_views: __mbt_su_b_4919.swr_views, gates_opens: __mbt_su_b_4919.gates_opens } }
+  }, call_bytes: __mbt_su_b_5151.call_bytes, read_bytes: __mbt_su_b_5151.read_bytes, read_going: __mbt_su_b_5151.read_going, stream: __mbt_su_b_5151.stream, cancel: __mbt_su_b_5151.cancel, sign_in: __mbt_su_b_5151.sign_in, signing_in: __mbt_su_b_5151.signing_in, sign_in_step: __mbt_su_b_5151.sign_in_step, picture: __mbt_su_b_5151.picture, picture_waits: __mbt_su_b_5151.picture_waits, fatal: __mbt_su_b_5151.fatal, file: __mbt_su_b_5151.file, poster: __mbt_su_b_5151.poster, draft_picture: __mbt_su_b_5151.draft_picture, images: __mbt_su_b_5151.images, now: __mbt_su_b_5151.now, leave: __mbt_su_b_5151.leave, release: __mbt_su_b_5151.release, refresh: __mbt_su_b_5151.refresh, read_only: __mbt_su_b_5151.read_only, reads_ahead: __mbt_su_b_5151.reads_ahead, asks_devices: __mbt_su_b_5151.asks_devices, asks_outline: __mbt_su_b_5151.asks_outline, switches_ahead: __mbt_su_b_5151.switches_ahead, asks_station_updates: __mbt_su_b_5151.asks_station_updates, asks_station_move: __mbt_su_b_5151.asks_station_move, asks_station_workspaces: __mbt_su_b_5151.asks_station_workspaces, asks_terminals: __mbt_su_b_5151.asks_terminals, asks_agent_rates: __mbt_su_b_5151.asks_agent_rates, swr_views: __mbt_su_b_5151.swr_views, gates_opens: __mbt_su_b_5151.gates_opens } }
 }
 
 ///|
@@ -179,14 +179,14 @@ test "a sign-in in place of its post's words, made once as nodes: waiting with n
         .NoManager => "on screen"
       }
       if c.name != from {
-        { let __mbt_aa_4920 = mbt_compat::ordered_map_get_mapkey(drawn, c.name) != mbt_compat::ordered_map_get_mapkey(drawn, from); let __mbt_aa_4921 : String = "\{c.name} at \{mbt_compat::double_to_string(w)}: drawn as \{from}"; if !(__mbt_aa_4920) { panic("assertion failed at message_signin_node_wbtest.mbt:185: " + __mbt_aa_4921) } }
+        { let __mbt_aa_5152 = mbt_compat::ordered_map_get_mapkey(drawn, c.name) != mbt_compat::ordered_map_get_mapkey(drawn, from); let __mbt_aa_5153 : String = "\{c.name} at \{mbt_compat::double_to_string(w)}: drawn as \{from}"; if !(__mbt_aa_5152) { panic("assertion failed at message_signin_node_wbtest.mbt:185: " + __mbt_aa_5153) } }
       }
     }
   }
   let cases = signin_cases()
   for i in [1, 4, 8, 9] {
     let t = signin_held(cases[i], 390.0, scale=1.3)
-    { let __mbt_aa_4922 = t.fixed_outgrown(); let __mbt_aa_4923 : String = cases[i].name; if !(__mbt_aa_4922 == []) { panic("assert_eq failed at message_signin_node_wbtest.mbt:192" + ": " + __mbt_aa_4923) } }
+    { let __mbt_aa_5154 = t.fixed_outgrown(); let __mbt_aa_5155 : String = cases[i].name; if !(__mbt_aa_5154 == []) { panic("assert_eq failed at message_signin_node_wbtest.mbt:192" + ": " + __mbt_aa_5155) } }
     (match card_audit(t, "\{cases[i].name} at 1.3", 0) { Ok(__mbt_ok_103) => __mbt_ok_103, Err(__mbt_err_104) => mbt_compat::mbt_abort((__mbt_err_104).to_string()) })
   }
 }
@@ -315,10 +315,10 @@ test "a sign-in on its card, made once as nodes: on screen, signin.self; 1Passwo
     let (now, t) = (match signin_act_new(c.1, c.2, 760.0, c.3) { Ok(__mbt_ok_105) => __mbt_ok_105, Err(__mbt_err_106) => mbt_compat::mbt_abort((__mbt_err_106).to_string()) })
     let named = mbt_compat::arr_filter(now, fn(a) { mbt_compat::str_has_prefix(a, "signin.") || mbt_compat::str_has_prefix(a, "vault.") })
     if c.4 == "" {
-      { let __mbt_aa_4924 = named; let __mbt_aa_4925 : String = c.0; if !(__mbt_aa_4924 == []) { panic("assert_eq failed at message_signin_node_wbtest.mbt:345" + ": " + __mbt_aa_4925) } }
+      { let __mbt_aa_5156 = named; let __mbt_aa_5157 : String = c.0; if !(__mbt_aa_5156 == []) { panic("assert_eq failed at message_signin_node_wbtest.mbt:345" + ": " + __mbt_aa_5157) } }
     } else {
-      { let __mbt_aa_4926 = named.length(); let __mbt_aa_4927 = 1; let __mbt_aa_4928 : String = c.0 + ": " + now.join(" | "); if !(__mbt_aa_4926 == __mbt_aa_4927) { panic("assert_eq failed at message_signin_node_wbtest.mbt:347" + ": " + __mbt_aa_4928) } }
-      { let __mbt_aa_4929 = mbt_compat::str_has_prefix(named[0], c.4 + " "); let __mbt_aa_4930 : String = c.0 + ": " + named[0]; if !(__mbt_aa_4929) { panic("assertion failed at message_signin_node_wbtest.mbt:348: " + __mbt_aa_4930) } }
+      { let __mbt_aa_5158 = named.length(); let __mbt_aa_5159 = 1; let __mbt_aa_5160 : String = c.0 + ": " + now.join(" | "); if !(__mbt_aa_5158 == __mbt_aa_5159) { panic("assert_eq failed at message_signin_node_wbtest.mbt:347" + ": " + __mbt_aa_5160) } }
+      { let __mbt_aa_5161 = mbt_compat::str_has_prefix(named[0], c.4 + " "); let __mbt_aa_5162 : String = c.0 + ": " + named[0]; if !(__mbt_aa_5161) { panic("assertion failed at message_signin_node_wbtest.mbt:348: " + __mbt_aa_5162) } }
     }
     (match card_audit(t, c.0, 0) { Ok(__mbt_ok_107) => __mbt_ok_107, Err(__mbt_err_108) => mbt_compat::mbt_abort((__mbt_err_108).to_string()) })
   }
@@ -329,29 +329,29 @@ test "a sign-in asked of 1Password, made once as nodes: what it is at said as th
   let t = card_new(760.0, card_src("chat-signin"), fn() { signin_post_with() }, begun=signin_host(.OnePassword(signin_two_logins, true, false)))
   t.run_for(ui::move_most_ms)
   signin_press(t, "用 1Password 登录")
-  { let __mbt_aa_4931 = card_has(t, "正在问 1Password…"); mbt_compat::assert_true(__mbt_aa_4931, "message_signin_node_wbtest.mbt:359") }
-  { let __mbt_aa_4932 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_true(__mbt_aa_4932, "message_signin_node_wbtest.mbt:360") }
+  { let __mbt_aa_5163 = card_has(t, "正在问 1Password…"); mbt_compat::assert_true(__mbt_aa_5163, "message_signin_node_wbtest.mbt:359") }
+  { let __mbt_aa_5164 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_true(__mbt_aa_5164, "message_signin_node_wbtest.mbt:360") }
   // (while it runs: nothing built again for it, the app at rest)
-  { let __mbt_aa_4933 = t.at_rest(); let __mbt_aa_4934 : String = t.rest_why(); if !(__mbt_aa_4933) { panic("assertion failed at message_signin_node_wbtest.mbt:362: " + __mbt_aa_4934) } }
+  { let __mbt_aa_5165 = t.at_rest(); let __mbt_aa_5166 : String = t.rest_why(); if !(__mbt_aa_5165) { panic("assertion failed at message_signin_node_wbtest.mbt:362: " + __mbt_aa_5166) } }
   // its list comes: the logins to pick from, at that moment (its buttons fading where they stood as the list comes in
   // their place: at rest a move after the frame that took it)
   ui::fake_op_pending.v = false
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4935 = card_has(t, "选一个 github.com 的登录"); mbt_compat::assert_true(__mbt_aa_4935, "message_signin_node_wbtest.mbt:368") }
-  { let __mbt_aa_4936 = card_has(t, "GitHub · lin"); mbt_compat::assert_true(__mbt_aa_4936, "message_signin_node_wbtest.mbt:369") }
-  { let __mbt_aa_4937 = card_has(t, "GitHub 工作 · lin-work"); mbt_compat::assert_true(__mbt_aa_4937, "message_signin_node_wbtest.mbt:370") }
+  { let __mbt_aa_5167 = card_has(t, "选一个 github.com 的登录"); mbt_compat::assert_true(__mbt_aa_5167, "message_signin_node_wbtest.mbt:368") }
+  { let __mbt_aa_5168 = card_has(t, "GitHub · lin"); mbt_compat::assert_true(__mbt_aa_5168, "message_signin_node_wbtest.mbt:369") }
+  { let __mbt_aa_5169 = card_has(t, "GitHub 工作 · lin-work"); mbt_compat::assert_true(__mbt_aa_5169, "message_signin_node_wbtest.mbt:370") }
   (match card_audit(t, "picking", 0) { Ok(__mbt_ok_109) => __mbt_ok_109, Err(__mbt_err_110) => mbt_compat::mbt_abort((__mbt_err_110).to_string()) })
   // asked again, slow, and let go of for the screen: its note gone, nothing it says after taken
   let t = card_new(760.0, card_src("chat-signin"), fn() { signin_post_with() }, begun=signin_host(.OnePassword(signin_two_logins, true, false)))
   t.run_for(ui::move_most_ms)
   signin_press(t, "用 1Password 登录")
   signin_press(t, "在画面中登录")
-  { let __mbt_aa_4938 = card_has(t, "正在问 1Password…"); mbt_compat::assert_false(__mbt_aa_4938, "message_signin_node_wbtest.mbt:377") }
+  { let __mbt_aa_5170 = card_has(t, "正在问 1Password…"); mbt_compat::assert_false(__mbt_aa_5170, "message_signin_node_wbtest.mbt:377") }
   ui::fake_op_pending.v = false
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4939 = card_has(t, "选一个 github.com 的登录"); mbt_compat::assert_false(__mbt_aa_4939, "message_signin_node_wbtest.mbt:380") }
-  { let __mbt_aa_4940 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_false(__mbt_aa_4940, "message_signin_node_wbtest.mbt:381") }
+  { let __mbt_aa_5171 = card_has(t, "选一个 github.com 的登录"); mbt_compat::assert_false(__mbt_aa_5171, "message_signin_node_wbtest.mbt:380") }
+  { let __mbt_aa_5172 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_false(__mbt_aa_5172, "message_signin_node_wbtest.mbt:381") }
   (match card_audit(t, "let go", 0) { Ok(__mbt_ok_111) => __mbt_ok_111, Err(__mbt_err_112) => mbt_compat::mbt_abort((__mbt_err_112).to_string()) })
 }
 
@@ -361,22 +361,22 @@ test "a sign-in decided as its card shows, made once as nodes: the card goes, th
   let m = signals::signal(signin_post_with())
   let t = card_new(390.0, card_src("chat-signin"), fn() { m.get() }, begun=signin_host(.NoManager))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4941 = card_has(t, "在画面中登录"); mbt_compat::assert_true(__mbt_aa_4941, "message_signin_node_wbtest.mbt:391") }
+  { let __mbt_aa_5173 = card_has(t, "在画面中登录"); mbt_compat::assert_true(__mbt_aa_5173, "message_signin_node_wbtest.mbt:391") }
   m.set(signin_post_with(more=({ let __mbt_pairs_392_31 : Array[(String, mbt_compat::MbtJson)] = [("status", mbt_compat::MbtJson::string("done")), ("keep", mbt_compat::MbtJson::boolean(true)), ("save", mbt_compat::MbtJson::string("r-save")), ("kept", mbt_compat::MbtJson::string("granted"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_392_31) })))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4942 = card_has(t, "在画面中登录"); mbt_compat::assert_false(__mbt_aa_4942, "message_signin_node_wbtest.mbt:394") }
-  { let __mbt_aa_4943 = card_has(t, "查看 PR #512 的 Actions 日志"); mbt_compat::assert_false(__mbt_aa_4943, "message_signin_node_wbtest.mbt:395") }
+  { let __mbt_aa_5174 = card_has(t, "在画面中登录"); mbt_compat::assert_false(__mbt_aa_5174, "message_signin_node_wbtest.mbt:394") }
+  { let __mbt_aa_5175 = card_has(t, "查看 PR #512 的 Actions 日志"); mbt_compat::assert_false(__mbt_aa_5175, "message_signin_node_wbtest.mbt:395") }
   let line = "已登录 github.com · 已存入密钥库"
-  { let __mbt_aa_4944 = card_has(t, line); mbt_compat::assert_true(__mbt_aa_4944, "message_signin_node_wbtest.mbt:397") }
+  { let __mbt_aa_5176 = card_has(t, line); mbt_compat::assert_true(__mbt_aa_5176, "message_signin_node_wbtest.mbt:397") }
   (match card_audit(t, "decided", signin_rooms("kept")) { Ok(__mbt_ok_113) => __mbt_ok_113, Err(__mbt_err_114) => mbt_compat::mbt_abort((__mbt_err_114).to_string()) })
   t.click(.Button, label=line + " · " + sf::t("web-main.history.details"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4945 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_4945, "message_signin_node_wbtest.mbt:401") }
-  { let __mbt_aa_4946 = card_has(t, "登录 github.com"); mbt_compat::assert_true(__mbt_aa_4946, "message_signin_node_wbtest.mbt:402") }
-  { let __mbt_aa_4947 = card_has(t, "查看 PR #512 的 Actions 日志"); mbt_compat::assert_true(__mbt_aa_4947, "message_signin_node_wbtest.mbt:403") }
+  { let __mbt_aa_5177 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_5177, "message_signin_node_wbtest.mbt:401") }
+  { let __mbt_aa_5178 = card_has(t, "登录 github.com"); mbt_compat::assert_true(__mbt_aa_5178, "message_signin_node_wbtest.mbt:402") }
+  { let __mbt_aa_5179 = card_has(t, "查看 PR #512 的 Actions 日志"); mbt_compat::assert_true(__mbt_aa_5179, "message_signin_node_wbtest.mbt:403") }
   sf::close_all_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4948 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_4948, "message_signin_node_wbtest.mbt:406") }
+  { let __mbt_aa_5180 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_5180, "message_signin_node_wbtest.mbt:406") }
 }
 
 ///|
@@ -391,7 +391,7 @@ test "many 1Password logins including a long OAuth username: stacked top to bott
   }
   for w in [760.0, 390.0] {
     let t = signin_held(c, w)
-    { let __mbt_aa_4949 = t.fixed_outgrown(); let __mbt_aa_4950 : String = "outgrown at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4949 == []) { panic("assert_eq failed at message_signin_node_wbtest.mbt:421" + ": " + __mbt_aa_4950) } }
+    { let __mbt_aa_5181 = t.fixed_outgrown(); let __mbt_aa_5182 : String = "outgrown at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_5181 == []) { panic("assert_eq failed at message_signin_node_wbtest.mbt:421" + ": " + __mbt_aa_5182) } }
     (match card_audit(t, "five logins at \{mbt_compat::double_to_string(w)}", 0) { Ok(__mbt_ok_115) => __mbt_ok_115, Err(__mbt_err_116) => mbt_compat::mbt_abort((__mbt_err_116).to_string()) })
     let y1 = mbt_compat::opt_unwrap(t.find_last("GitHub · lin@example.com")).1
     let y2 = mbt_compat::opt_unwrap(t.find_last("GitHub · lin.personal@example.com")).1
@@ -400,11 +400,11 @@ test "many 1Password logins including a long OAuth username: stacked top to bott
     let y5 = mbt_compat::opt_unwrap(t.find_last("GitHub OAuth")).1
     let y_self = mbt_compat::opt_unwrap(t.find_last("在画面中登录")).1
     let y_keep = mbt_compat::opt_unwrap(t.find_last("登录后存入密钥库")).1
-    { let __mbt_aa_4951 = y1 < y2 && y2 < y3 && y3 < y4 && y4 < y5; let __mbt_aa_4952 : String = "top-to-bottom order: \{mbt_compat::double_to_string(y1)},\{mbt_compat::double_to_string(y2)},\{mbt_compat::double_to_string(y3)},\{mbt_compat::double_to_string(y4)},\{mbt_compat::double_to_string(y5)}"; if !(__mbt_aa_4951) { panic("assertion failed at message_signin_node_wbtest.mbt:430: " + __mbt_aa_4952) } }
-    { let __mbt_aa_4953 = y5 < y_self && y5 < y_keep; let __mbt_aa_4954 : String = "actions below choices: \{mbt_compat::double_to_string(y5)} vs \{mbt_compat::double_to_string(y_self)},\{mbt_compat::double_to_string(y_keep)}"; if !(__mbt_aa_4953) { panic("assertion failed at message_signin_node_wbtest.mbt:431: " + __mbt_aa_4954) } }
+    { let __mbt_aa_5183 = y1 < y2 && y2 < y3 && y3 < y4 && y4 < y5; let __mbt_aa_5184 : String = "top-to-bottom order: \{mbt_compat::double_to_string(y1)},\{mbt_compat::double_to_string(y2)},\{mbt_compat::double_to_string(y3)},\{mbt_compat::double_to_string(y4)},\{mbt_compat::double_to_string(y5)}"; if !(__mbt_aa_5183) { panic("assertion failed at message_signin_node_wbtest.mbt:430: " + __mbt_aa_5184) } }
+    { let __mbt_aa_5185 = y5 < y_self && y5 < y_keep; let __mbt_aa_5186 : String = "actions below choices: \{mbt_compat::double_to_string(y5)} vs \{mbt_compat::double_to_string(y_self)},\{mbt_compat::double_to_string(y_keep)}"; if !(__mbt_aa_5185) { panic("assertion failed at message_signin_node_wbtest.mbt:431: " + __mbt_aa_5186) } }
   }
   let t = signin_held(c, 390.0, scale=1.3)
-  { let __mbt_aa_4955 = t.fixed_outgrown(); let __mbt_aa_4956 : String = "outgrown at 390 1.3"; if !(__mbt_aa_4955 == []) { panic("assert_eq failed at message_signin_node_wbtest.mbt:434" + ": " + __mbt_aa_4956) } }
+  { let __mbt_aa_5187 = t.fixed_outgrown(); let __mbt_aa_5188 : String = "outgrown at 390 1.3"; if !(__mbt_aa_5187 == []) { panic("assert_eq failed at message_signin_node_wbtest.mbt:434" + ": " + __mbt_aa_5188) } }
   (match card_audit(t, "five logins at 390 1.3", 0) { Ok(__mbt_ok_117) => __mbt_ok_117, Err(__mbt_err_118) => mbt_compat::mbt_abort((__mbt_err_118).to_string()) })
 }
 
@@ -426,25 +426,25 @@ test "a sign-in's card made once as nodes moves on without a jump: 1Password's l
   let m = signals::signal(signin_post_with())
   let t = card_new(760.0, card_src("chat-signin"), fn() { m.get() }, begun=signin_host(.OnePassword(signin_two_logins, false, false)))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4957 = signin_seen(t, "用 1Password 登录"); if !(__mbt_aa_4957 == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:457") } }
+  { let __mbt_aa_5189 = signin_seen(t, "用 1Password 登录"); if !(__mbt_aa_5189 == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:457") } }
   // 1Password asked: its logins to pick from, its buttons before fading as they go, never gone in that frame
   t.tap_text("用 1Password 登录")
   t.run_for(sf::leave_ms / 2.0)
   let half = signin_seen(t, "用 1Password 登录")
-  { let __mbt_aa_4958 = half is Some(a) && a > 0.0 && a < 1.0; let __mbt_aa_4959 : String = "its button half way out: \{mbt_compat::mbt_debug_render(match (half) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_4958) { panic("assertion failed at message_signin_node_wbtest.mbt:462: " + __mbt_aa_4959) } }
+  { let __mbt_aa_5190 = half is Some(a) && a > 0.0 && a < 1.0; let __mbt_aa_5191 : String = "its button half way out: \{mbt_compat::mbt_debug_render(match (half) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_5190) { panic("assertion failed at message_signin_node_wbtest.mbt:462: " + __mbt_aa_5191) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4960 = signin_seen(t, "用 1Password 登录") is Option::None; let __mbt_aa_4961 : String = "its button not gone"; if !(__mbt_aa_4960) { panic("assertion failed at message_signin_node_wbtest.mbt:464: " + __mbt_aa_4961) } }
-  { let __mbt_aa_4962 = signin_seen(t, "GitHub · lin"); if !(__mbt_aa_4962 == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:465") } }
-  { let __mbt_aa_4963 = signin_seen(t, "GitHub 工作 · lin-work"); if !(__mbt_aa_4963 == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:466") } }
+  { let __mbt_aa_5192 = signin_seen(t, "用 1Password 登录") is Option::None; let __mbt_aa_5193 : String = "its button not gone"; if !(__mbt_aa_5192) { panic("assertion failed at message_signin_node_wbtest.mbt:464: " + __mbt_aa_5193) } }
+  { let __mbt_aa_5194 = signin_seen(t, "GitHub · lin"); if !(__mbt_aa_5194 == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:465") } }
+  { let __mbt_aa_5195 = signin_seen(t, "GitHub 工作 · lin-work"); if !(__mbt_aa_5195 == Some(1.0)) { panic("assert_eq failed at message_signin_node_wbtest.mbt:466") } }
   // ended: the card fading where it stood, the line in its place once it is gone
   m.set(signin_post_with(more=({ let __mbt_pairs_468_31 : Array[(String, mbt_compat::MbtJson)] = [("status", mbt_compat::MbtJson::string("done")), ("keep", mbt_compat::MbtJson::boolean(false))]; mbt_compat::ordered_map_from_array(__mbt_pairs_468_31) })))
   ui::came_from_outside()
   t.run_for(sf::leave_ms / 2.0)
   let half = signin_seen(t, "GitHub · lin")
-  { let __mbt_aa_4964 = half is Some(a) && a > 0.0 && a < 1.0; let __mbt_aa_4965 : String = "the card half way out: \{mbt_compat::mbt_debug_render(match (half) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_4964) { panic("assertion failed at message_signin_node_wbtest.mbt:472: " + __mbt_aa_4965) } }
+  { let __mbt_aa_5196 = half is Some(a) && a > 0.0 && a < 1.0; let __mbt_aa_5197 : String = "the card half way out: \{mbt_compat::mbt_debug_render(match (half) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_5196) { panic("assertion failed at message_signin_node_wbtest.mbt:472: " + __mbt_aa_5197) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4966 = signin_seen(t, "GitHub · lin") is Option::None; let __mbt_aa_4967 : String = "the card not gone"; if !(__mbt_aa_4966) { panic("assertion failed at message_signin_node_wbtest.mbt:474: " + __mbt_aa_4967) } }
-  { let __mbt_aa_4968 = mbt_compat::arr_iter(t.words()).any(fn(w) { mbt_compat::str_has_prefix(w.0, "已登录 github.com") }); let __mbt_aa_4969 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4968) { panic("assertion failed at message_signin_node_wbtest.mbt:475: " + __mbt_aa_4969) } }
+  { let __mbt_aa_5198 = signin_seen(t, "GitHub · lin") is Option::None; let __mbt_aa_5199 : String = "the card not gone"; if !(__mbt_aa_5198) { panic("assertion failed at message_signin_node_wbtest.mbt:474: " + __mbt_aa_5199) } }
+  { let __mbt_aa_5200 = mbt_compat::arr_iter(t.words()).any(fn(w) { mbt_compat::str_has_prefix(w.0, "已登录 github.com") }); let __mbt_aa_5201 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5200) { panic("assertion failed at message_signin_node_wbtest.mbt:475: " + __mbt_aa_5201) } }
   (match card_audit(t, "ended", 0) { Ok(__mbt_ok_119) => __mbt_ok_119, Err(__mbt_err_120) => mbt_compat::mbt_abort((__mbt_err_120).to_string()) })
 }
 
@@ -455,8 +455,8 @@ test "a sign-in ended as its card is made, made once as nodes: the line saying h
     signin_post_with(more=({ let __mbt_pairs_483_27 : Array[(String, mbt_compat::MbtJson)] = [("status", mbt_compat::MbtJson::string("done")), ("keep", mbt_compat::MbtJson::boolean(false))]; mbt_compat::ordered_map_from_array(__mbt_pairs_483_27) }))
   }, begun=signin_host(.NoManager))
   t.draw()
-  { let __mbt_aa_4970 = mbt_compat::arr_iter(t.words()).any(fn(w) { mbt_compat::str_has_prefix(w.0, "已登录 github.com") }); let __mbt_aa_4971 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4970) { panic("assertion failed at message_signin_node_wbtest.mbt:486: " + __mbt_aa_4971) } }
-  { let __mbt_aa_4972 = signin_seen(t, "在画面中登录") is Option::None; mbt_compat::assert_true(__mbt_aa_4972, "message_signin_node_wbtest.mbt:487") }
+  { let __mbt_aa_5202 = mbt_compat::arr_iter(t.words()).any(fn(w) { mbt_compat::str_has_prefix(w.0, "已登录 github.com") }); let __mbt_aa_5203 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5202) { panic("assertion failed at message_signin_node_wbtest.mbt:486: " + __mbt_aa_5203) } }
+  { let __mbt_aa_5204 = signin_seen(t, "在画面中登录") is Option::None; mbt_compat::assert_true(__mbt_aa_5204, "message_signin_node_wbtest.mbt:487") }
 }
 
 ///|
@@ -477,15 +477,15 @@ test "sign-in card reads username, password and inline TOTP from one op item get
   t.run_for(ui::move_most_ms)
   signin_press(t, "用 1Password 登录")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4973 = ui::fake_op_runs.length(); let __mbt_aa_4974 = 2; if !(__mbt_aa_4973 == __mbt_aa_4974) { panic("assert_eq failed at message_signin_node_wbtest.mbt:508") } }
-  { let __mbt_aa_4975 = ui::fake_op_runs[0]; let __mbt_aa_4976 = ["item", "list", "--categories", "Login", "--format", "json"]; if !(__mbt_aa_4975 == __mbt_aa_4976) { panic("assert_eq failed at message_signin_node_wbtest.mbt:509") } }
-  { let __mbt_aa_4977 = ui::fake_op_runs[1]; let __mbt_aa_4978 = ["item", "get", "gh1", "--vault", "v1", "--reveal", "--format", "json"]; if !(__mbt_aa_4977 == __mbt_aa_4978) { panic("assert_eq failed at message_signin_node_wbtest.mbt:510") } }
+  { let __mbt_aa_5205 = ui::fake_op_runs.length(); let __mbt_aa_5206 = 2; if !(__mbt_aa_5205 == __mbt_aa_5206) { panic("assert_eq failed at message_signin_node_wbtest.mbt:508") } }
+  { let __mbt_aa_5207 = ui::fake_op_runs[0]; let __mbt_aa_5208 = ["item", "list", "--categories", "Login", "--format", "json"]; if !(__mbt_aa_5207 == __mbt_aa_5208) { panic("assert_eq failed at message_signin_node_wbtest.mbt:509") } }
+  { let __mbt_aa_5209 = ui::fake_op_runs[1]; let __mbt_aa_5210 = ["item", "get", "gh1", "--vault", "v1", "--reveal", "--format", "json"]; if !(__mbt_aa_5209 == __mbt_aa_5210) { panic("assert_eq failed at message_signin_node_wbtest.mbt:510") } }
   let fills = mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.fill" })
-  { let __mbt_aa_4979 = fills.length(); let __mbt_aa_4980 = 1; if !(__mbt_aa_4979 == __mbt_aa_4980) { panic("assert_eq failed at message_signin_node_wbtest.mbt:512") } }
+  { let __mbt_aa_5211 = fills.length(); let __mbt_aa_5212 = 1; if !(__mbt_aa_5211 == __mbt_aa_5212) { panic("assert_eq failed at message_signin_node_wbtest.mbt:512") } }
   let login = settings::field(Some(fills[0].1), "login")
-  { let __mbt_aa_4981 = settings::text(login, "username"); let __mbt_aa_4982 = "lin"; if !(__mbt_aa_4981 == __mbt_aa_4982) { panic("assert_eq failed at message_signin_node_wbtest.mbt:514") } }
-  { let __mbt_aa_4983 = settings::text(login, "password"); let __mbt_aa_4984 = "s3cret"; if !(__mbt_aa_4983 == __mbt_aa_4984) { panic("assert_eq failed at message_signin_node_wbtest.mbt:515") } }
-  { let __mbt_aa_4985 = settings::text(login, "code"); let __mbt_aa_4986 = "246810"; if !(__mbt_aa_4985 == __mbt_aa_4986) { panic("assert_eq failed at message_signin_node_wbtest.mbt:516") } }
+  { let __mbt_aa_5213 = settings::text(login, "username"); let __mbt_aa_5214 = "lin"; if !(__mbt_aa_5213 == __mbt_aa_5214) { panic("assert_eq failed at message_signin_node_wbtest.mbt:514") } }
+  { let __mbt_aa_5215 = settings::text(login, "password"); let __mbt_aa_5216 = "s3cret"; if !(__mbt_aa_5215 == __mbt_aa_5216) { panic("assert_eq failed at message_signin_node_wbtest.mbt:515") } }
+  { let __mbt_aa_5217 = settings::text(login, "code"); let __mbt_aa_5218 = "246810"; if !(__mbt_aa_5217 == __mbt_aa_5218) { panic("assert_eq failed at message_signin_node_wbtest.mbt:516") } }
   ui::fake_op.v = Option::None
 }
 
@@ -495,36 +495,36 @@ test "cancelling a sign-in card stops 1Password, disables buttons while in fligh
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let fail_deny = mbt_compat::ref_new(true)
   let base = card_src("chat-signin", calls=calls)
-  let src : sfbase::Source = { let __mbt_su_b_4987 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4987.topic_read, topic_key: __mbt_su_b_4987.topic_key, topic_keyed: __mbt_su_b_4987.topic_keyed, topic_scope: __mbt_su_b_4987.topic_scope, topic_alive: __mbt_su_b_4987.topic_alive, topic_lease_own: __mbt_su_b_4987.topic_lease_own, waits: __mbt_su_b_4987.waits, generation: __mbt_su_b_4987.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_5219 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5219.topic_read, topic_key: __mbt_su_b_5219.topic_key, topic_keyed: __mbt_su_b_5219.topic_keyed, topic_scope: __mbt_su_b_5219.topic_scope, topic_alive: __mbt_su_b_5219.topic_alive, topic_lease_own: __mbt_su_b_5219.topic_lease_own, waits: __mbt_su_b_5219.waits, generation: __mbt_su_b_5219.generation, call: fn(name, params, done) {
     (base.call)(name, params, done)
     if name == "signin.deny" && fail_deny.v {
       done(Err(mbt_compat::MbtJson::string("the sign-in is done already")))
     }
-  }, call_bytes: __mbt_su_b_4987.call_bytes, read_bytes: __mbt_su_b_4987.read_bytes, read_going: __mbt_su_b_4987.read_going, stream: __mbt_su_b_4987.stream, cancel: __mbt_su_b_4987.cancel, sign_in: __mbt_su_b_4987.sign_in, signing_in: __mbt_su_b_4987.signing_in, sign_in_step: __mbt_su_b_4987.sign_in_step, picture: __mbt_su_b_4987.picture, picture_waits: __mbt_su_b_4987.picture_waits, fatal: __mbt_su_b_4987.fatal, file: __mbt_su_b_4987.file, poster: __mbt_su_b_4987.poster, draft_picture: __mbt_su_b_4987.draft_picture, images: __mbt_su_b_4987.images, now: __mbt_su_b_4987.now, leave: __mbt_su_b_4987.leave, release: __mbt_su_b_4987.release, refresh: __mbt_su_b_4987.refresh, read_only: __mbt_su_b_4987.read_only, reads_ahead: __mbt_su_b_4987.reads_ahead, asks_devices: __mbt_su_b_4987.asks_devices, asks_outline: __mbt_su_b_4987.asks_outline, switches_ahead: __mbt_su_b_4987.switches_ahead, asks_station_updates: __mbt_su_b_4987.asks_station_updates, asks_station_move: __mbt_su_b_4987.asks_station_move, asks_station_workspaces: __mbt_su_b_4987.asks_station_workspaces, asks_terminals: __mbt_su_b_4987.asks_terminals, asks_agent_rates: __mbt_su_b_4987.asks_agent_rates, swr_views: __mbt_su_b_4987.swr_views, gates_opens: __mbt_su_b_4987.gates_opens } }
+  }, call_bytes: __mbt_su_b_5219.call_bytes, read_bytes: __mbt_su_b_5219.read_bytes, read_going: __mbt_su_b_5219.read_going, stream: __mbt_su_b_5219.stream, cancel: __mbt_su_b_5219.cancel, sign_in: __mbt_su_b_5219.sign_in, signing_in: __mbt_su_b_5219.signing_in, sign_in_step: __mbt_su_b_5219.sign_in_step, picture: __mbt_su_b_5219.picture, picture_waits: __mbt_su_b_5219.picture_waits, fatal: __mbt_su_b_5219.fatal, file: __mbt_su_b_5219.file, poster: __mbt_su_b_5219.poster, draft_picture: __mbt_su_b_5219.draft_picture, images: __mbt_su_b_5219.images, now: __mbt_su_b_5219.now, leave: __mbt_su_b_5219.leave, release: __mbt_su_b_5219.release, refresh: __mbt_su_b_5219.refresh, read_only: __mbt_su_b_5219.read_only, reads_ahead: __mbt_su_b_5219.reads_ahead, asks_devices: __mbt_su_b_5219.asks_devices, asks_outline: __mbt_su_b_5219.asks_outline, switches_ahead: __mbt_su_b_5219.switches_ahead, asks_station_updates: __mbt_su_b_5219.asks_station_updates, asks_station_move: __mbt_su_b_5219.asks_station_move, asks_station_workspaces: __mbt_su_b_5219.asks_station_workspaces, asks_terminals: __mbt_su_b_5219.asks_terminals, asks_agent_rates: __mbt_su_b_5219.asks_agent_rates, swr_views: __mbt_su_b_5219.swr_views, gates_opens: __mbt_su_b_5219.gates_opens } }
   let m = signals::signal(signin_post_with())
   let t = card_new(760.0, src, fn() { m.get() }, begun=signin_host(.OnePassword(signin_two_logins, true, false)))
   t.run_for(ui::move_most_ms)
   // Start 1Password (pending), then cancel: op is stopped, error recovers button state
   signin_press(t, "用 1Password 登录")
-  { let __mbt_aa_4988 = card_has(t, "正在问 1Password…"); mbt_compat::assert_true(__mbt_aa_4988, "message_signin_node_wbtest.mbt:540") }
+  { let __mbt_aa_5220 = card_has(t, "正在问 1Password…"); mbt_compat::assert_true(__mbt_aa_5220, "message_signin_node_wbtest.mbt:540") }
   t.click(.Button, label="取消登录")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4989 = card_has(t, "正在问 1Password…"); mbt_compat::assert_false(__mbt_aa_4989, "message_signin_node_wbtest.mbt:543") }
-  { let __mbt_aa_4990 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.deny" }).length(); let __mbt_aa_4991 = 1; if !(__mbt_aa_4990 == __mbt_aa_4991) { panic("assert_eq failed at message_signin_node_wbtest.mbt:544") } }
-  { let __mbt_aa_4992 = t.get(.Button, label="取消登录").disabled; mbt_compat::assert_false(__mbt_aa_4992, "message_signin_node_wbtest.mbt:545") }
-  { let __mbt_aa_4993 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_false(__mbt_aa_4993, "message_signin_node_wbtest.mbt:546") }
+  { let __mbt_aa_5221 = card_has(t, "正在问 1Password…"); mbt_compat::assert_false(__mbt_aa_5221, "message_signin_node_wbtest.mbt:543") }
+  { let __mbt_aa_5222 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.deny" }).length(); let __mbt_aa_5223 = 1; if !(__mbt_aa_5222 == __mbt_aa_5223) { panic("assert_eq failed at message_signin_node_wbtest.mbt:544") } }
+  { let __mbt_aa_5224 = t.get(.Button, label="取消登录").disabled; mbt_compat::assert_false(__mbt_aa_5224, "message_signin_node_wbtest.mbt:545") }
+  { let __mbt_aa_5225 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_false(__mbt_aa_5225, "message_signin_node_wbtest.mbt:546") }
   // Next cancel stays in flight: buttons disable until the station settles the card
   fail_deny.v = false
   t.click(.Button, label="取消登录")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4994 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.deny" }).length(); let __mbt_aa_4995 = 2; if !(__mbt_aa_4994 == __mbt_aa_4995) { panic("assert_eq failed at message_signin_node_wbtest.mbt:551") } }
-  { let __mbt_aa_4996 = t.get(.Button, label="取消登录").disabled; mbt_compat::assert_true(__mbt_aa_4996, "message_signin_node_wbtest.mbt:552") }
-  { let __mbt_aa_4997 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_true(__mbt_aa_4997, "message_signin_node_wbtest.mbt:553") }
-  { let __mbt_aa_4998 = t.get(.Button, label="在画面中登录").disabled; mbt_compat::assert_true(__mbt_aa_4998, "message_signin_node_wbtest.mbt:554") }
+  { let __mbt_aa_5226 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.deny" }).length(); let __mbt_aa_5227 = 2; if !(__mbt_aa_5226 == __mbt_aa_5227) { panic("assert_eq failed at message_signin_node_wbtest.mbt:551") } }
+  { let __mbt_aa_5228 = t.get(.Button, label="取消登录").disabled; mbt_compat::assert_true(__mbt_aa_5228, "message_signin_node_wbtest.mbt:552") }
+  { let __mbt_aa_5229 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_true(__mbt_aa_5229, "message_signin_node_wbtest.mbt:553") }
+  { let __mbt_aa_5230 = t.get(.Button, label="在画面中登录").disabled; mbt_compat::assert_true(__mbt_aa_5230, "message_signin_node_wbtest.mbt:554") }
   // Settled as denied: card collapses to outcome line
   m.set(signin_post_with(more=({ let __mbt_pairs_556_31 : Array[(String, mbt_compat::MbtJson)] = [("status", mbt_compat::MbtJson::string("denied"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_556_31) })))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4999 = card_has(t, "已取消登录 github.com"); mbt_compat::assert_true(__mbt_aa_4999, "message_signin_node_wbtest.mbt:558") }
+  { let __mbt_aa_5231 = card_has(t, "已取消登录 github.com"); mbt_compat::assert_true(__mbt_aa_5231, "message_signin_node_wbtest.mbt:558") }
   (match card_audit(t, "denied outcome", 0) { Ok(__mbt_ok_121) => __mbt_ok_121, Err(__mbt_err_122) => mbt_compat::mbt_abort((__mbt_err_122).to_string()) })
   // Settled as withdrawn by agent: card collapses to withdrawn outcome line
   let m2 = signals::signal(signin_post_with())
@@ -532,6 +532,6 @@ test "cancelling a sign-in card stops 1Password, disables buttons while in fligh
   t2.run_for(ui::move_most_ms)
   m2.set(signin_post_with(more=({ let __mbt_pairs_564_32 : Array[(String, mbt_compat::MbtJson)] = [("status", mbt_compat::MbtJson::string("withdrawn"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_564_32) })))
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_5000 = card_has(t2, "agent 已撤回登录 github.com"); mbt_compat::assert_true(__mbt_aa_5000, "message_signin_node_wbtest.mbt:566") }
+  { let __mbt_aa_5232 = card_has(t2, "agent 已撤回登录 github.com"); mbt_compat::assert_true(__mbt_aa_5232, "message_signin_node_wbtest.mbt:566") }
   (match card_audit(t2, "withdrawn outcome", 0) { Ok(__mbt_ok_123) => __mbt_ok_123, Err(__mbt_err_124) => mbt_compat::mbt_abort((__mbt_err_124).to_string()) })
 }

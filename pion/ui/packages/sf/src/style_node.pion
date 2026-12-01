@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -38,7 +38,7 @@ pub fn style_node(v : view::View, look : () -> ui::Style, in_row? : Bool, loc~ :
   }, fn(s) {
     style_set(v, was.v, s, loc)
     was.v = Some(match was.v {
-      Some(w) => { let __mbt_su_b_8560 : StyleSet = s; StyleSet::{ says: w.says.joined(s.says), row: __mbt_su_b_8560.row, w: __mbt_su_b_8560.w, h: __mbt_su_b_8560.h, grow: __mbt_su_b_8560.grow, fills: __mbt_su_b_8560.fills, cut: __mbt_su_b_8560.cut, min_w: __mbt_su_b_8560.min_w, min_w_within: __mbt_su_b_8560.min_w_within, max_w: __mbt_su_b_8560.max_w, max_w_within: __mbt_su_b_8560.max_w_within, min_h: __mbt_su_b_8560.min_h, padding: __mbt_su_b_8560.padding, gap: __mbt_su_b_8560.gap, lines_up: __mbt_su_b_8560.lines_up, lies_along: __mbt_su_b_8560.lies_along, margin: __mbt_su_b_8560.margin, corner: __mbt_su_b_8560.corner, ground: __mbt_su_b_8560.ground, edge_w: __mbt_su_b_8560.edge_w, edge_c: __mbt_su_b_8560.edge_c, clip: __mbt_su_b_8560.clip } }
+      Some(w) => { let __mbt_su_b_8571 : StyleSet = s; StyleSet::{ says: w.says.joined(s.says), row: __mbt_su_b_8571.row, w: __mbt_su_b_8571.w, h: __mbt_su_b_8571.h, grow: __mbt_su_b_8571.grow, fills: __mbt_su_b_8571.fills, cut: __mbt_su_b_8571.cut, min_w: __mbt_su_b_8571.min_w, min_w_within: __mbt_su_b_8571.min_w_within, max_w: __mbt_su_b_8571.max_w, max_w_within: __mbt_su_b_8571.max_w_within, min_h: __mbt_su_b_8571.min_h, padding: __mbt_su_b_8571.padding, gap: __mbt_su_b_8571.gap, lines_up: __mbt_su_b_8571.lines_up, lies_along: __mbt_su_b_8571.lies_along, margin: __mbt_su_b_8571.margin, corner: __mbt_su_b_8571.corner, ground: __mbt_su_b_8571.ground, edge_w: __mbt_su_b_8571.edge_w, edge_c: __mbt_su_b_8571.edge_c, clip: __mbt_su_b_8571.clip } }
       Option::None => s
     })
   })
@@ -61,7 +61,7 @@ pub fn style_node_and[T : Eq](v : view::View, look : () -> ui::Style, also : () 
     let (s, a) = p
     style_set(v, was.v, s, loc)
     was.v = Some(match was.v {
-      Some(w) => { let __mbt_su_b_8561 : StyleSet = s; StyleSet::{ says: w.says.joined(s.says), row: __mbt_su_b_8561.row, w: __mbt_su_b_8561.w, h: __mbt_su_b_8561.h, grow: __mbt_su_b_8561.grow, fills: __mbt_su_b_8561.fills, cut: __mbt_su_b_8561.cut, min_w: __mbt_su_b_8561.min_w, min_w_within: __mbt_su_b_8561.min_w_within, max_w: __mbt_su_b_8561.max_w, max_w_within: __mbt_su_b_8561.max_w_within, min_h: __mbt_su_b_8561.min_h, padding: __mbt_su_b_8561.padding, gap: __mbt_su_b_8561.gap, lines_up: __mbt_su_b_8561.lines_up, lies_along: __mbt_su_b_8561.lies_along, margin: __mbt_su_b_8561.margin, corner: __mbt_su_b_8561.corner, ground: __mbt_su_b_8561.ground, edge_w: __mbt_su_b_8561.edge_w, edge_c: __mbt_su_b_8561.edge_c, clip: __mbt_su_b_8561.clip } }
+      Some(w) => { let __mbt_su_b_8572 : StyleSet = s; StyleSet::{ says: w.says.joined(s.says), row: __mbt_su_b_8572.row, w: __mbt_su_b_8572.w, h: __mbt_su_b_8572.h, grow: __mbt_su_b_8572.grow, fills: __mbt_su_b_8572.fills, cut: __mbt_su_b_8572.cut, min_w: __mbt_su_b_8572.min_w, min_w_within: __mbt_su_b_8572.min_w_within, max_w: __mbt_su_b_8572.max_w, max_w_within: __mbt_su_b_8572.max_w_within, min_h: __mbt_su_b_8572.min_h, padding: __mbt_su_b_8572.padding, gap: __mbt_su_b_8572.gap, lines_up: __mbt_su_b_8572.lines_up, lies_along: __mbt_su_b_8572.lies_along, margin: __mbt_su_b_8572.margin, corner: __mbt_su_b_8572.corner, ground: __mbt_su_b_8572.ground, edge_w: __mbt_su_b_8572.edge_w, edge_c: __mbt_su_b_8572.edge_c, clip: __mbt_su_b_8572.clip } }
       Option::None => s
     })
     set_also(a)
@@ -84,7 +84,7 @@ fn style_node_ring(v : view::View, look : () -> ui::Style, ring : () -> (Double,
   }, fn(sr) {
     style_set(v, was.v, sr.0, loc)
     was.v = Some(match was.v {
-      Some(w) => { let __mbt_su_b_8562 : StyleSet = sr.0; StyleSet::{ says: w.says.joined(sr.0.says), row: __mbt_su_b_8562.row, w: __mbt_su_b_8562.w, h: __mbt_su_b_8562.h, grow: __mbt_su_b_8562.grow, fills: __mbt_su_b_8562.fills, cut: __mbt_su_b_8562.cut, min_w: __mbt_su_b_8562.min_w, min_w_within: __mbt_su_b_8562.min_w_within, max_w: __mbt_su_b_8562.max_w, max_w_within: __mbt_su_b_8562.max_w_within, min_h: __mbt_su_b_8562.min_h, padding: __mbt_su_b_8562.padding, gap: __mbt_su_b_8562.gap, lines_up: __mbt_su_b_8562.lines_up, lies_along: __mbt_su_b_8562.lies_along, margin: __mbt_su_b_8562.margin, corner: __mbt_su_b_8562.corner, ground: __mbt_su_b_8562.ground, edge_w: __mbt_su_b_8562.edge_w, edge_c: __mbt_su_b_8562.edge_c, clip: __mbt_su_b_8562.clip } }
+      Some(w) => { let __mbt_su_b_8573 : StyleSet = sr.0; StyleSet::{ says: w.says.joined(sr.0.says), row: __mbt_su_b_8573.row, w: __mbt_su_b_8573.w, h: __mbt_su_b_8573.h, grow: __mbt_su_b_8573.grow, fills: __mbt_su_b_8573.fills, cut: __mbt_su_b_8573.cut, min_w: __mbt_su_b_8573.min_w, min_w_within: __mbt_su_b_8573.min_w_within, max_w: __mbt_su_b_8573.max_w, max_w_within: __mbt_su_b_8573.max_w_within, min_h: __mbt_su_b_8573.min_h, padding: __mbt_su_b_8573.padding, gap: __mbt_su_b_8573.gap, lines_up: __mbt_su_b_8573.lines_up, lies_along: __mbt_su_b_8573.lies_along, margin: __mbt_su_b_8573.margin, corner: __mbt_su_b_8573.corner, ground: __mbt_su_b_8573.ground, edge_w: __mbt_su_b_8573.edge_w, edge_c: __mbt_su_b_8573.edge_c, clip: __mbt_su_b_8573.clip } }
       Option::None => sr.0
     })
     if rung.v != Some(sr.1) {

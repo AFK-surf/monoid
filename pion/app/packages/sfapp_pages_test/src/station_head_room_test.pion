@@ -36,7 +36,7 @@ fn duo_station_page() -> ui::Tester {
   sfbase::app.nav.push_over(sfbase::Page::Setting(settings::Route::Station("ws1/st1")))
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4600 = sfdesk::wide.tape.get(); mbt_compat::assert_true(__mbt_aa_4600, "station_head_room_test.mbt:18") }
+  { let __mbt_aa_4656 = sfdesk::wide.tape.get(); mbt_compat::assert_true(__mbt_aa_4656, "station_head_room_test.mbt:18") }
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -70,28 +70,28 @@ test "a station's page in a panel of the tape, narrow: its head (its mark, its n
               match mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.label == sf::t("common.more") && s.rect.1 < cy }) {
                 Some(more) => {
 
-                  { let __mbt_aa_4605 = mark.rect.0 >= cx; let __mbt_aa_4606 : String = "the mark at \{mbt_compat::double_to_string(mark.rect.0)}, the choice at \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_4605) { panic("assertion failed at station_head_room_test.mbt:53: " + __mbt_aa_4606) } }
-                  { let __mbt_aa_4607 = more.rect.0 + more.rect.2 <= cx + cw; let __mbt_aa_4608 : String = "⋯ ends at \{mbt_compat::double_to_string(more.rect.0 + more.rect.2)}, the choice at \{mbt_compat::double_to_string(cx + cw)}"; if !(__mbt_aa_4607) { panic("assertion failed at station_head_room_test.mbt:54: " + __mbt_aa_4608) } }
+                  { let __mbt_aa_4661 = mark.rect.0 >= cx; let __mbt_aa_4662 : String = "the mark at \{mbt_compat::double_to_string(mark.rect.0)}, the choice at \{mbt_compat::double_to_string(cx)}"; if !(__mbt_aa_4661) { panic("assertion failed at station_head_room_test.mbt:53: " + __mbt_aa_4662) } }
+                  { let __mbt_aa_4663 = more.rect.0 + more.rect.2 <= cx + cw; let __mbt_aa_4664 : String = "⋯ ends at \{mbt_compat::double_to_string(more.rect.0 + more.rect.2)}, the choice at \{mbt_compat::double_to_string(cx + cw)}"; if !(__mbt_aa_4663) { panic("assertion failed at station_head_room_test.mbt:54: " + __mbt_aa_4664) } }
                   // (the page's own 4 inside the room, each side)
-                  { let __mbt_aa_4609 = mark.rect.0 - cx; let __mbt_aa_4610 = cx + cw - (more.rect.0 + more.rect.2); if !(__mbt_aa_4609 == __mbt_aa_4610) { panic("assert_eq failed at station_head_room_test.mbt:56") } }
+                  { let __mbt_aa_4665 = mark.rect.0 - cx; let __mbt_aa_4666 = cx + cw - (more.rect.0 + more.rect.2); if !(__mbt_aa_4665 == __mbt_aa_4666) { panic("assert_eq failed at station_head_room_test.mbt:56") } }
                 }
                 _ => {
-                  { let __mbt_aa_4604 = "no ⋯"; mbt_compat::fail(__mbt_aa_4604, "station_head_room_test.mbt:51") }
+                  { let __mbt_aa_4660 = "no ⋯"; mbt_compat::fail(__mbt_aa_4660, "station_head_room_test.mbt:51") }
                 }
               }
             }
             _ => {
-              { let __mbt_aa_4603 = "no mark"; mbt_compat::fail(__mbt_aa_4603, "station_head_room_test.mbt:48") }
+              { let __mbt_aa_4659 = "no mark"; mbt_compat::fail(__mbt_aa_4659, "station_head_room_test.mbt:48") }
             }
           }
         }
         _ => {
-          { let __mbt_aa_4602 = "no parts' choice around 概览 at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; mbt_compat::fail(__mbt_aa_4602, "station_head_room_test.mbt:43") }
+          { let __mbt_aa_4658 = "no parts' choice around 概览 at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; mbt_compat::fail(__mbt_aa_4658, "station_head_room_test.mbt:43") }
         }
       }
     }
     _ => {
-      { let __mbt_aa_4601 = "no parts' choice: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(shown, fn(s) { (s.role, s.label) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_1.0).__mbt_debug_repr()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_4601, "station_head_room_test.mbt:32") }
+      { let __mbt_aa_4657 = "no parts' choice: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(shown, fn(s) { (s.role, s.label) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_1.0).__mbt_debug_repr()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_4657, "station_head_room_test.mbt:32") }
     }
   }
 }

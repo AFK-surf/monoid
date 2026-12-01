@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sfbase"
@@ -30,7 +30,7 @@ fn notice_board_at(w : Double, h : Double, platform? : Int) -> (ui::Tester, sfba
 ///|
 fn notice_board_tap(t : ui::Tester, opens : String) -> Unit {
   ui::notice_show(channel="消息", tag="board-notice", title="通知", body="打开通知", opens=opens)
-  { let __mbt_aa_17695 = t.tap_notice("打开通知"); mbt_compat::assert_true(__mbt_aa_17695, "notice_board_wbtest.mbt:16") }
+  { let __mbt_aa_17807 = t.tap_notice("打开通知"); mbt_compat::assert_true(__mbt_aa_17807, "notice_board_wbtest.mbt:16") }
   t.draw()
   t.run_for(ui::move_most_ms)
 }
@@ -41,22 +41,22 @@ test "大屏: a system notification on the board opens its chat beside it, at it
     let (t, _) = notice_board_at(1440.0, 900.0)
     let before = sfbase::go_tos_said.untracked()
     notice_board_tap(t, url)
-    { let __mbt_aa_17696 = sfbase::app.nav.top() is sfbase::Page::Home; let __mbt_aa_17697 : String = url; if !(__mbt_aa_17696) { panic("assertion failed at notice_board_wbtest.mbt:27: " + __mbt_aa_17697) } }
+    { let __mbt_aa_17808 = sfbase::app.nav.top() is sfbase::Page::Home; let __mbt_aa_17809 : String = url; if !(__mbt_aa_17808) { panic("assertion failed at notice_board_wbtest.mbt:27: " + __mbt_aa_17809) } }
     match sfbase::board_pick.get() {
       Some(r) => {
 
-        { let __mbt_aa_17699 = (r.station, r.session); let __mbt_aa_17700 = ("ws1/st1", "s-c1"); let __mbt_aa_17701 : String = url; if !(__mbt_aa_17699 == __mbt_aa_17700) { panic("assert_eq failed at notice_board_wbtest.mbt:29" + ": " + __mbt_aa_17701) } }
-        { let __mbt_aa_17702 = sfbase::go_tos_said.untracked() > before; let __mbt_aa_17703 : String = "the notice's message is requested: \{url}"; if !(__mbt_aa_17702) { panic("assertion failed at notice_board_wbtest.mbt:30: " + __mbt_aa_17703) } }
-        { let __mbt_aa_17704 = t.query(.Button, label="全屏打开") is Some(_); let __mbt_aa_17705 : String = url; if !(__mbt_aa_17704) { panic("assertion failed at notice_board_wbtest.mbt:31: " + __mbt_aa_17705) } }
+        { let __mbt_aa_17811 = (r.station, r.session); let __mbt_aa_17812 = ("ws1/st1", "s-c1"); let __mbt_aa_17813 : String = url; if !(__mbt_aa_17811 == __mbt_aa_17812) { panic("assert_eq failed at notice_board_wbtest.mbt:29" + ": " + __mbt_aa_17813) } }
+        { let __mbt_aa_17814 = sfbase::go_tos_said.untracked() > before; let __mbt_aa_17815 : String = "the notice's message is requested: \{url}"; if !(__mbt_aa_17814) { panic("assertion failed at notice_board_wbtest.mbt:30: " + __mbt_aa_17815) } }
+        { let __mbt_aa_17816 = t.query(.Button, label="全屏打开") is Some(_); let __mbt_aa_17817 : String = url; if !(__mbt_aa_17816) { panic("assertion failed at notice_board_wbtest.mbt:31: " + __mbt_aa_17817) } }
         // A second notification for the same chat does not toggle it closed.
         notice_board_tap(t, url)
-        { let __mbt_aa_17706 = sfbase::board_pick.get() is Option::Some(_); let __mbt_aa_17707 : String = url; if !(__mbt_aa_17706) { panic("assertion failed at notice_board_wbtest.mbt:34: " + __mbt_aa_17707) } }
+        { let __mbt_aa_17818 = sfbase::board_pick.get() is Option::Some(_); let __mbt_aa_17819 : String = url; if !(__mbt_aa_17818) { panic("assertion failed at notice_board_wbtest.mbt:34: " + __mbt_aa_17819) } }
         // The URL has no row title, but the card still recognizes the selected chat.
         t.click(.Button, label="整理发布清单")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_17708 = sfbase::board_pick.get() is Option::None; let __mbt_aa_17709 : String = url; if !(__mbt_aa_17708) { panic("assertion failed at notice_board_wbtest.mbt:38: " + __mbt_aa_17709) } }
+        { let __mbt_aa_17820 = sfbase::board_pick.get() is Option::None; let __mbt_aa_17821 : String = url; if !(__mbt_aa_17820) { panic("assertion failed at notice_board_wbtest.mbt:38: " + __mbt_aa_17821) } }
       }
-      _ => { { let __mbt_aa_17698 = "no chat beside the board: \{url}"; mbt_compat::fail(__mbt_aa_17698, "notice_board_wbtest.mbt:28") } }
+      _ => { { let __mbt_aa_17810 = "no chat beside the board: \{url}"; mbt_compat::fail(__mbt_aa_17810, "notice_board_wbtest.mbt:28") } }
     }
   }
 }
@@ -79,16 +79,16 @@ test "大屏: 待处理 opens the chosen chat beside the board, and replaces one
     let (x, y, w, h) = row.rect
     t.tap(x + w / 2.0, y + h / 2.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17711 = sfbase::app.nav.top() is sfbase::Page::Home; mbt_compat::assert_true(__mbt_aa_17711, "notice_board_wbtest.mbt:59") }
+    { let __mbt_aa_17823 = sfbase::app.nav.top() is sfbase::Page::Home; mbt_compat::assert_true(__mbt_aa_17823, "notice_board_wbtest.mbt:59") }
     match sfbase::board_pick.get() {
       Some(r) => {
 
-        { let __mbt_aa_17713 = (r.station, r.session); let __mbt_aa_17714 = ("ws1/st2", "s-c3"); if !(__mbt_aa_17713 == __mbt_aa_17714) { panic("assert_eq failed at notice_board_wbtest.mbt:61") } }
-        { let __mbt_aa_17715 = t.query(.Button, label="全屏打开") is Some(_); mbt_compat::assert_true(__mbt_aa_17715, "notice_board_wbtest.mbt:62") }
+        { let __mbt_aa_17825 = (r.station, r.session); let __mbt_aa_17826 = ("ws1/st2", "s-c3"); if !(__mbt_aa_17825 == __mbt_aa_17826) { panic("assert_eq failed at notice_board_wbtest.mbt:61") } }
+        { let __mbt_aa_17827 = t.query(.Button, label="全屏打开") is Some(_); mbt_compat::assert_true(__mbt_aa_17827, "notice_board_wbtest.mbt:62") }
       }
-      _ => { { let __mbt_aa_17712 = "no chat beside the board"; mbt_compat::fail(__mbt_aa_17712, "notice_board_wbtest.mbt:60") } }
+      _ => { { let __mbt_aa_17824 = "no chat beside the board"; mbt_compat::fail(__mbt_aa_17824, "notice_board_wbtest.mbt:60") } }
     }
-  } else { { let __mbt_aa_17710 = "the notification row is not shown"; mbt_compat::fail(__mbt_aa_17710, "notice_board_wbtest.mbt:50") } }
+  } else { { let __mbt_aa_17822 = "the notification row is not shown"; mbt_compat::fail(__mbt_aa_17822, "notice_board_wbtest.mbt:50") } }
 }
 
 ///|
@@ -100,7 +100,7 @@ test "a notification while a chat is in view opens a chat page, even with the bo
   t.run_for(ui::move_most_ms)
   // (a chat opened from the board on the wide frame shows the list again, open_where's: the preference turned on
   // again under the chat page, as the prefs can still say it)
-  { let __mbt_aa_17716 = !sfbase::board_on_of(src, "ws1"); mbt_compat::assert_true(__mbt_aa_17716, "notice_board_wbtest.mbt:74") }
+  { let __mbt_aa_17828 = !sfbase::board_on_of(src, "ws1"); mbt_compat::assert_true(__mbt_aa_17828, "notice_board_wbtest.mbt:74") }
   sfbase::set_board_on(src, "ws1", true)
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
@@ -110,13 +110,13 @@ test "a notification while a chat is in view opens a chat page, even with the bo
       match sfbase::app.nav.top() {
         .Chat(r) => {
 
-          { let __mbt_aa_17719 = (r.station, r.session); let __mbt_aa_17720 = ("ws1/st1", "s-c1"); if !(__mbt_aa_17719 == __mbt_aa_17720) { panic("assert_eq failed at notice_board_wbtest.mbt:80") } }
-          { let __mbt_aa_17721 = sfbase::board_pick.get() is Option::None; mbt_compat::assert_true(__mbt_aa_17721, "notice_board_wbtest.mbt:81") }
+          { let __mbt_aa_17831 = (r.station, r.session); let __mbt_aa_17832 = ("ws1/st1", "s-c1"); if !(__mbt_aa_17831 == __mbt_aa_17832) { panic("assert_eq failed at notice_board_wbtest.mbt:80") } }
+          { let __mbt_aa_17833 = sfbase::board_pick.get() is Option::None; mbt_compat::assert_true(__mbt_aa_17833, "notice_board_wbtest.mbt:81") }
         }
-        _ => { { let __mbt_aa_17718 = "the chat page was not opened"; mbt_compat::fail(__mbt_aa_17718, "notice_board_wbtest.mbt:79") } }
+        _ => { { let __mbt_aa_17830 = "the chat page was not opened"; mbt_compat::fail(__mbt_aa_17830, "notice_board_wbtest.mbt:79") } }
       }
     }
-    _ => { { let __mbt_aa_17717 = "the chat page is no longer in view"; mbt_compat::fail(__mbt_aa_17717, "notice_board_wbtest.mbt:77") } }
+    _ => { { let __mbt_aa_17829 = "the chat page is no longer in view"; mbt_compat::fail(__mbt_aa_17829, "notice_board_wbtest.mbt:77") } }
   }
 }
 
@@ -129,7 +129,7 @@ test "大屏: 待处理 from a chat opens another chat page while the board pref
   t.run_for(ui::move_most_ms)
   // (a chat opened from the board on the wide frame shows the list again, open_where's: the preference turned on
   // again under the chat page, as the prefs can still say it)
-  { let __mbt_aa_17722 = !sfbase::board_on_of(src, "ws1"); mbt_compat::assert_true(__mbt_aa_17722, "notice_board_wbtest.mbt:93") }
+  { let __mbt_aa_17834 = !sfbase::board_on_of(src, "ws1"); mbt_compat::assert_true(__mbt_aa_17834, "notice_board_wbtest.mbt:93") }
   sfbase::set_board_on(src, "ws1", true)
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
@@ -142,32 +142,32 @@ test "大屏: 待处理 from a chat opens another chat page while the board pref
       match sfbase::app.nav.top() {
         .Chat(r) => {
 
-          { let __mbt_aa_17725 = (r.station, r.session); let __mbt_aa_17726 = ("ws1/st2", "s-c3"); if !(__mbt_aa_17725 == __mbt_aa_17726) { panic("assert_eq failed at notice_board_wbtest.mbt:102") } }
-          { let __mbt_aa_17727 = sfbase::board_pick.get() is Option::None; mbt_compat::assert_true(__mbt_aa_17727, "notice_board_wbtest.mbt:103") }
+          { let __mbt_aa_17837 = (r.station, r.session); let __mbt_aa_17838 = ("ws1/st2", "s-c3"); if !(__mbt_aa_17837 == __mbt_aa_17838) { panic("assert_eq failed at notice_board_wbtest.mbt:102") } }
+          { let __mbt_aa_17839 = sfbase::board_pick.get() is Option::None; mbt_compat::assert_true(__mbt_aa_17839, "notice_board_wbtest.mbt:103") }
         }
-        _ => { { let __mbt_aa_17724 = "the chat page was not opened"; mbt_compat::fail(__mbt_aa_17724, "notice_board_wbtest.mbt:101") } }
+        _ => { { let __mbt_aa_17836 = "the chat page was not opened"; mbt_compat::fail(__mbt_aa_17836, "notice_board_wbtest.mbt:101") } }
       }
     }
-    _ => { { let __mbt_aa_17723 = "the chat page is no longer in view"; mbt_compat::fail(__mbt_aa_17723, "notice_board_wbtest.mbt:96") } }
+    _ => { { let __mbt_aa_17835 = "the chat page is no longer in view"; mbt_compat::fail(__mbt_aa_17835, "notice_board_wbtest.mbt:96") } }
   }
 }
 
 ///|
 test "小屏 and 中屏: a notification from the board opens a page, with back to the board" {
-  for __mbt_for_17734 in [(390.0, 844.0), (760.0, 800.0)] { let (w, h) = __mbt_for_17734;
+  for __mbt_for_17846 in [(390.0, 844.0), (760.0, 800.0)] { let (w, h) = __mbt_for_17846;
     let (t, _) = notice_board_at(w, h, platform=2)
     notice_board_tap(t, "/o/ws1/st1/s-c1\n8")
     match sfbase::app.nav.top() {
       .Chat(r) => {
 
-        { let __mbt_aa_17729 = (r.station, r.session); let __mbt_aa_17730 = ("ws1/st1", "s-c1"); if !(__mbt_aa_17729 == __mbt_aa_17730) { panic("assert_eq failed at notice_board_wbtest.mbt:112") } }
-        { let __mbt_aa_17731 = sfbase::board_pick.get() is Option::None; mbt_compat::assert_true(__mbt_aa_17731, "notice_board_wbtest.mbt:113") }
-        { let __mbt_aa_17732 = t.takes_back(); mbt_compat::assert_true(__mbt_aa_17732, "notice_board_wbtest.mbt:114") }
+        { let __mbt_aa_17841 = (r.station, r.session); let __mbt_aa_17842 = ("ws1/st1", "s-c1"); if !(__mbt_aa_17841 == __mbt_aa_17842) { panic("assert_eq failed at notice_board_wbtest.mbt:112") } }
+        { let __mbt_aa_17843 = sfbase::board_pick.get() is Option::None; mbt_compat::assert_true(__mbt_aa_17843, "notice_board_wbtest.mbt:113") }
+        { let __mbt_aa_17844 = t.takes_back(); mbt_compat::assert_true(__mbt_aa_17844, "notice_board_wbtest.mbt:114") }
         t.back()
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_17733 = sfbase::app.nav.top() is sfbase::Page::Home; mbt_compat::assert_true(__mbt_aa_17733, "notice_board_wbtest.mbt:117") }
+        { let __mbt_aa_17845 = sfbase::app.nav.top() is sfbase::Page::Home; mbt_compat::assert_true(__mbt_aa_17845, "notice_board_wbtest.mbt:117") }
       }
-      _ => { { let __mbt_aa_17728 = "\{mbt_compat::double_to_string(w)}: no chat page"; mbt_compat::fail(__mbt_aa_17728, "notice_board_wbtest.mbt:111") } }
+      _ => { { let __mbt_aa_17840 = "\{mbt_compat::double_to_string(w)}: no chat page"; mbt_compat::fail(__mbt_aa_17840, "notice_board_wbtest.mbt:111") } }
     }
   }
 }
@@ -177,7 +177,7 @@ test "a notification for another workspace or a service keeps the ordinary page-
   for url in ["/o/ws2/st9/s-x\n1", "/o/ws1/st1/s-c1?service=j-web"] {
     let (t, _) = notice_board_at(1440.0, 900.0)
     notice_board_tap(t, url)
-    { let __mbt_aa_17735 = (match sfbase::app.nav.top() { .Chat(_) | .Service(_, _) => true, _ => false }); let __mbt_aa_17736 : String = url; if !(__mbt_aa_17735) { panic("assertion failed at notice_board_wbtest.mbt:126: " + __mbt_aa_17736) } }
-    { let __mbt_aa_17737 = sfbase::board_pick.get() is Option::None; let __mbt_aa_17738 : String = url; if !(__mbt_aa_17737) { panic("assertion failed at notice_board_wbtest.mbt:127: " + __mbt_aa_17738) } }
+    { let __mbt_aa_17847 = (match sfbase::app.nav.top() { .Chat(_) | .Service(_, _) => true, _ => false }); let __mbt_aa_17848 : String = url; if !(__mbt_aa_17847) { panic("assertion failed at notice_board_wbtest.mbt:126: " + __mbt_aa_17848) } }
+    { let __mbt_aa_17849 = sfbase::board_pick.get() is Option::None; let __mbt_aa_17850 : String = url; if !(__mbt_aa_17849) { panic("assertion failed at notice_board_wbtest.mbt:127: " + __mbt_aa_17850) } }
   }
 }

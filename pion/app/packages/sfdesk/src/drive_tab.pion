@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "sf"
@@ -129,6 +129,9 @@ pub fn tab_go(at : sfbase::DriveAt) -> Unit {
 ///|
 /// The way to `abs`: from the home (主目录) when it is under it, else from the top of the disk.
 fn ftab_trail(abs : String, home : String) -> Array[(String, String)] {
+  if ftab_drive_path(abs) {
+    return ftab_drive_trail(abs, home)
+  }
   let trim = fn(p : String) { if mbt_compat::utf16_len(p) > 1 && mbt_compat::str_has_suffix(p, "/") { mbt_compat::str_to_owned(mbt_compat::str_exact_view(p, end=mbt_compat::utf16_len(p) - 1)) } else { p } }
   let at = trim(abs)
   let h = trim(home)
@@ -147,6 +150,69 @@ fn ftab_trail(abs : String, home : String) -> Array[(String, String)] {
     }
   }
   out
+}
+
+///|
+/// Whether `abs` is on a Windows drive (`F:\`, `F:/x`, as dv_absolute writes one under a drive's root): its top is the
+/// drive, not `/`, and either separator parts it.
+fn ftab_drive_path(abs : String) -> Bool {
+  mbt_compat::str_find(abs, ":") is Some(1) && sfbase::dv_windows_path(if mbt_compat::utf16_len(abs) == 2 { abs + "\\" } else { abs })
+}
+
+///|
+/// A Windows path as compared: `/` between its parts, none at its end, its case aside.
+fn ftab_drive_key(p : String) -> String {
+  mbt_compat::str_to_lower(mbt_compat::str_to_owned(mbt_compat::str_trim_end(p.replace("\\", "/"), chars="/")))
+}
+
+///|
+/// The way to `abs` on a Windows drive: from the home when it is under it, else from the drive (`F:`, at `F:\`), each
+/// step's path in the drive's own separator (never from `/`: the station reads a path from `/` on its current drive).
+fn ftab_drive_trail(abs : String, home : String) -> Array[(String, String)] {
+  let at = mbt_compat::str_to_owned(mbt_compat::str_trim_end(abs.replace("\\", "/"), chars="/"))
+  let h = mbt_compat::str_to_owned(mbt_compat::str_trim_end(home.replace("\\", "/"), chars="/"))
+  let under = h != "" &&
+  ftab_drive_path(home) &&
+  (ftab_drive_key(at) == ftab_drive_key(h) || mbt_compat::str_has_prefix(ftab_drive_key(at), ftab_drive_key(h) + "/"))
+  let out : Array[(String, String)] = if under {
+    [(sf::t("web-pages.drive.home"), mbt_compat::str_to_owned(mbt_compat::str_trim_end(home, chars="/\\")))]
+  } else {
+    [(mbt_compat::str_to_owned(mbt_compat::str_exact_view(at, end=2)), mbt_compat::str_to_owned(mbt_compat::str_exact_view(at, end=2)) + "\\")]
+  }
+  let rest = mbt_compat::str_to_owned(mbt_compat::str_exact_view(at, start=if under { mbt_compat::utf16_len(h) } else { 2 }))
+  for part in rest.split("/") {
+    if part != "" {
+      let (_, last) = out[out.length() - 1]
+      out.push((mbt_compat::str_to_owned(part), if mbt_compat::str_has_suffix(last, "\\") { last + mbt_compat::str_to_owned(part) } else { last + "\\" + mbt_compat::str_to_owned(part) }))
+    }
+  }
+  out
+}
+
+///|
+/// Where `abs`, a step of the way, is gone to from the folder pinned (or reached) as `root`: under it, as its path
+/// there (`/` between its parts); else as a root of its own. A Windows root and a step are compared by ftab_drive_key.
+fn ftab_place_in(root : String, abs : String) -> (String, String) {
+  if ftab_drive_path(root) && ftab_drive_path(abs) {
+    let (r, a) = (ftab_drive_key(root), ftab_drive_key(abs))
+    if a == r {
+      return (root, "")
+    }
+    if mbt_compat::str_has_prefix(a, r + "/") {
+      let rest = mbt_compat::str_to_owned(mbt_compat::str_trim_end(abs.replace("\\", "/"), chars="/"))
+      let top = mbt_compat::str_to_owned(mbt_compat::str_trim_end(root.replace("\\", "/"), chars="/"))
+      return (root, mbt_compat::str_to_owned(mbt_compat::str_exact_view(rest, start=mbt_compat::utf16_len(top) + 1)))
+    }
+    return (abs, "")
+  }
+  let prefix = if mbt_compat::str_has_suffix(root, "/") { root } else { root + "/" }
+  if abs == root {
+    (root, "")
+  } else if mbt_compat::str_has_prefix(abs, prefix) {
+    (root, mbt_compat::str_to_owned(mbt_compat::str_exact_view(abs, start=mbt_compat::utf16_len(prefix))))
+  } else {
+    (abs, "")
+  }
 }
 
 ///|

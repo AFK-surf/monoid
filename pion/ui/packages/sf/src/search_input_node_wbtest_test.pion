@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "headless"
 import "mbt_compat"
@@ -69,7 +69,7 @@ test "search_input_node: typed, its words told as they change; the clear key onl
   t.type_text("主题")
   t.draw()
   let typed_has = t.query(.Button, label=search_clear_label()) is Some(_)
-  { let __mbt_aa_7408 = (empty_has, typed_has, f.text(), mbt_compat::arr_last(told)); let __mbt_aa_7409 = (false, true, "主题", Some("主题")); if !(__mbt_aa_7408 == __mbt_aa_7409) { panic("assert_eq failed at search_input_node_wbtest.mbt:57") } }
+  { let __mbt_aa_7419 = (empty_has, typed_has, f.text(), mbt_compat::arr_last(told)); let __mbt_aa_7420 = (false, true, "主题", Some("主题")); if !(__mbt_aa_7419 == __mbt_aa_7420) { panic("assert_eq failed at search_input_node_wbtest.mbt:57") } }
 }
 
 ///|
@@ -86,7 +86,7 @@ test "search_input_node: the clear key empties it, tells it cleared and its word
   t.draw()
   let focused = mbt_compat::opt_map(t.focused(), fn(s) { s.label })
   let gone = t.query(.Button, label=search_clear_label()) is Option::None
-  { let __mbt_aa_7410 = (f.text(), told, cleared.v, focused, gone); let __mbt_aa_7411 = ("", [""], 1, Some("搜索设置"), true); if !(__mbt_aa_7410 == __mbt_aa_7411) { panic("assert_eq failed at search_input_node_wbtest.mbt:74") } }
+  { let __mbt_aa_7421 = (f.text(), told, cleared.v, focused, gone); let __mbt_aa_7422 = ("", [""], 1, Some("搜索设置"), true); if !(__mbt_aa_7421 == __mbt_aa_7422) { panic("assert_eq failed at search_input_node_wbtest.mbt:74") } }
 }
 
 ///|
@@ -106,7 +106,7 @@ test "search_input_node: Enter gives its words up once; Escape its caller's wher
   t.type_text("归档")
   t.key_named("enter") |> ignore
   t.key_named("escape") |> ignore
-  { let __mbt_aa_7412 = (sent, escaped.v); let __mbt_aa_7413 = (["归档"], 1); if !(__mbt_aa_7412 == __mbt_aa_7413) { panic("assert_eq failed at search_input_node_wbtest.mbt:94") } }
+  { let __mbt_aa_7423 = (sent, escaped.v); let __mbt_aa_7424 = (["归档"], 1); if !(__mbt_aa_7423 == __mbt_aa_7424) { panic("assert_eq failed at search_input_node_wbtest.mbt:94") } }
 }
 
 ///|
@@ -133,9 +133,9 @@ test "panel_search_input_node: rebinding finder.down distinguishes Finder contex
   let (px, py, pw, ph) = t1.get(.TextField, label="面板搜索").rect
   t1.tap(px + pw / 2.0, py + ph / 2.0)
   t1.key(ui::key_code_down)
-  { let __mbt_aa_7414 = panel_steps; if !(__mbt_aa_7414 == []) { panic("assert_eq failed at search_input_node_wbtest.mbt:124") } }
+  { let __mbt_aa_7425 = panel_steps; if !(__mbt_aa_7425 == []) { panic("assert_eq failed at search_input_node_wbtest.mbt:124") } }
   t1.key(ui::key_code_page_down)
-  { let __mbt_aa_7415 = panel_steps; let __mbt_aa_7416 = [1]; if !(__mbt_aa_7415 == __mbt_aa_7416) { panic("assert_eq failed at search_input_node_wbtest.mbt:126") } }
+  { let __mbt_aa_7426 = panel_steps; let __mbt_aa_7427 = [1]; if !(__mbt_aa_7426 == __mbt_aa_7427) { panic("assert_eq failed at search_input_node_wbtest.mbt:126") } }
   // 2. search_input_node responds to combobox's Down, not Finder's rebound PageDown
   let combo_f = ui::Field::new()
   let combo_steps : Array[Int] = []
@@ -157,9 +157,9 @@ test "panel_search_input_node: rebinding finder.down distinguishes Finder contex
   let (cx, cy, cw, ch) = t2.get(.TextField, label="列表搜索").rect
   t2.tap(cx + cw / 2.0, cy + ch / 2.0)
   t2.key(ui::key_code_page_down)
-  { let __mbt_aa_7417 = combo_steps; if !(__mbt_aa_7417 == []) { panic("assert_eq failed at search_input_node_wbtest.mbt:148") } }
+  { let __mbt_aa_7428 = combo_steps; if !(__mbt_aa_7428 == []) { panic("assert_eq failed at search_input_node_wbtest.mbt:148") } }
   t2.key(ui::key_code_down)
-  { let __mbt_aa_7418 = combo_steps; let __mbt_aa_7419 = [1]; if !(__mbt_aa_7418 == __mbt_aa_7419) { panic("assert_eq failed at search_input_node_wbtest.mbt:150") } }
+  { let __mbt_aa_7429 = combo_steps; let __mbt_aa_7430 = [1]; if !(__mbt_aa_7429 == __mbt_aa_7430) { panic("assert_eq failed at search_input_node_wbtest.mbt:150") } }
 }
 
 ///|
@@ -205,40 +205,40 @@ test "panel_search_input_node: step_can gates arrows; Escape clears once then bu
   // Empty: Down bubbles to outer (step_can is false), Escape bubbles to outer
   t.key(ui::key_code_down)
   t.key(ui::key_escape)
-  { let __mbt_aa_7420 = (steps, outer_downs.v, outer_escapes.v); if !(__mbt_aa_7420 == ([], 1, 1)) { panic("assert_eq failed at search_input_node_wbtest.mbt:204") } }
+  { let __mbt_aa_7431 = (steps, outer_downs.v, outer_escapes.v); if !(__mbt_aa_7431 == ([], 1, 1)) { panic("assert_eq failed at search_input_node_wbtest.mbt:204") } }
   // Non-empty: Down/Up consumed by panel_search_input_node, Enter submits once, Escape clears once & consumes
   t.type_text("gpt")
   t.draw()
   t.key(ui::key_code_down)
   t.key(ui::key_code_up)
   t.key(ui::key_code_enter)
-  { let __mbt_aa_7421 = (steps, outer_downs.v, submitted); let __mbt_aa_7422 = ([1, -1], 1, ["gpt"]); if !(__mbt_aa_7421 == __mbt_aa_7422) { panic("assert_eq failed at search_input_node_wbtest.mbt:211") } }
+  { let __mbt_aa_7432 = (steps, outer_downs.v, submitted); let __mbt_aa_7433 = ([1, -1], 1, ["gpt"]); if !(__mbt_aa_7432 == __mbt_aa_7433) { panic("assert_eq failed at search_input_node_wbtest.mbt:211") } }
   let edits_before_esc = edited.length()
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_7423 = (f.text(), edited.length() - edits_before_esc, mbt_compat::arr_last(edited), outer_escapes.v); let __mbt_aa_7424 = ("", 1, Some(""), 1); if !(__mbt_aa_7423 == __mbt_aa_7424) { panic("assert_eq failed at search_input_node_wbtest.mbt:215") } }
+  { let __mbt_aa_7434 = (f.text(), edited.length() - edits_before_esc, mbt_compat::arr_last(edited), outer_escapes.v); let __mbt_aa_7435 = ("", 1, Some(""), 1); if !(__mbt_aa_7434 == __mbt_aa_7435) { panic("assert_eq failed at search_input_node_wbtest.mbt:215") } }
   // Empty again: Escape bubbles to outer
   t.key(ui::key_escape)
-  { let __mbt_aa_7425 = (outer_escapes.v, edited.length() - edits_before_esc); let __mbt_aa_7426 = (2, 1); if !(__mbt_aa_7425 == __mbt_aa_7426) { panic("assert_eq failed at search_input_node_wbtest.mbt:218") } }
+  { let __mbt_aa_7436 = (outer_escapes.v, edited.length() - edits_before_esc); let __mbt_aa_7437 = (2, 1); if !(__mbt_aa_7436 == __mbt_aa_7437) { panic("assert_eq failed at search_input_node_wbtest.mbt:218") } }
   // Shift+Escape also clears non-empty text and consumes (matching original panel search behavior)
   t.type_text("gemini")
   t.draw()
   let edits_before_shift_esc = edited.length()
   t.key(ui::key_escape, mods=ui::mod_shift_key)
   t.draw()
-  { let __mbt_aa_7427 = (f.text(), edited.length() - edits_before_shift_esc, mbt_compat::arr_last(edited), outer_escapes.v); let __mbt_aa_7428 = ("", 1, Some(""), 2); if !(__mbt_aa_7427 == __mbt_aa_7428) { panic("assert_eq failed at search_input_node_wbtest.mbt:225") } }
+  { let __mbt_aa_7438 = (f.text(), edited.length() - edits_before_shift_esc, mbt_compat::arr_last(edited), outer_escapes.v); let __mbt_aa_7439 = ("", 1, Some(""), 2); if !(__mbt_aa_7438 == __mbt_aa_7439) { panic("assert_eq failed at search_input_node_wbtest.mbt:225") } }
   // Clear button uses panel-specific label ("清除"), empties once and notifies edited("") once
-  { let __mbt_aa_7429 = panel_search_clear_label() != search_clear_label(); mbt_compat::assert_true(__mbt_aa_7429, "search_input_node_wbtest.mbt:227") }
+  { let __mbt_aa_7440 = panel_search_clear_label() != search_clear_label(); mbt_compat::assert_true(__mbt_aa_7440, "search_input_node_wbtest.mbt:227") }
   t.type_text("claude")
   t.draw()
-  { let __mbt_aa_7430 = t.query(.Button, label=panel_search_clear_label()) is Some(_); mbt_compat::assert_true(__mbt_aa_7430, "search_input_node_wbtest.mbt:230") }
-  { let __mbt_aa_7431 = t.query(.Button, label=search_clear_label()) is Option::None; mbt_compat::assert_true(__mbt_aa_7431, "search_input_node_wbtest.mbt:231") }
+  { let __mbt_aa_7441 = t.query(.Button, label=panel_search_clear_label()) is Some(_); mbt_compat::assert_true(__mbt_aa_7441, "search_input_node_wbtest.mbt:230") }
+  { let __mbt_aa_7442 = t.query(.Button, label=search_clear_label()) is Option::None; mbt_compat::assert_true(__mbt_aa_7442, "search_input_node_wbtest.mbt:231") }
   let edits_before_clear = edited.length()
   let (bx, by, bw, bh) = t.get(.Button, label=panel_search_clear_label()).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.draw()
-  { let __mbt_aa_7432 = (f.text(), edited.length() - edits_before_clear, mbt_compat::arr_last(edited)); let __mbt_aa_7433 = ("", 1, Some("")); if !(__mbt_aa_7432 == __mbt_aa_7433) { panic("assert_eq failed at search_input_node_wbtest.mbt:236") } }
-  { let __mbt_aa_7434 = t.query(.Button, label=panel_search_clear_label()) is Option::None; mbt_compat::assert_true(__mbt_aa_7434, "search_input_node_wbtest.mbt:237") }
+  { let __mbt_aa_7443 = (f.text(), edited.length() - edits_before_clear, mbt_compat::arr_last(edited)); let __mbt_aa_7444 = ("", 1, Some("")); if !(__mbt_aa_7443 == __mbt_aa_7444) { panic("assert_eq failed at search_input_node_wbtest.mbt:236") } }
+  { let __mbt_aa_7445 = t.query(.Button, label=panel_search_clear_label()) is Option::None; mbt_compat::assert_true(__mbt_aa_7445, "search_input_node_wbtest.mbt:237") }
 }
 
 ///|
@@ -255,13 +255,13 @@ test "panel_search_input_node: touch clear button empties field without forcing 
     |> ignore
   })
   t.draw()
-  { let __mbt_aa_7435 = t.ime().0; let __mbt_aa_7436 : String = "IME closed initially"; if __mbt_aa_7435 { panic("assertion failed at search_input_node_wbtest.mbt:254: " + __mbt_aa_7436) } }
+  { let __mbt_aa_7446 = t.ime().0; let __mbt_aa_7447 : String = "IME closed initially"; if __mbt_aa_7446 { panic("assertion failed at search_input_node_wbtest.mbt:254: " + __mbt_aa_7447) } }
   let (bx, by, bw, bh) = t.get(.Button, label=panel_search_clear_label()).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.draw()
-  { let __mbt_aa_7437 = (f.text(), edited); let __mbt_aa_7438 = ("", [""]); if !(__mbt_aa_7437 == __mbt_aa_7438) { panic("assert_eq failed at search_input_node_wbtest.mbt:258") } }
-  { let __mbt_aa_7439 = t.ime().0; let __mbt_aa_7440 : String = "tapping clear button on touch must not raise IME"; if __mbt_aa_7439 { panic("assertion failed at search_input_node_wbtest.mbt:259: " + __mbt_aa_7440) } }
-  { let __mbt_aa_7441 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) != Some("搜索模型"); let __mbt_aa_7442 : String = "tapping clear button on touch must not force field focus"; if !(__mbt_aa_7441) { panic("assertion failed at search_input_node_wbtest.mbt:260: " + __mbt_aa_7442) } }
+  { let __mbt_aa_7448 = (f.text(), edited); let __mbt_aa_7449 = ("", [""]); if !(__mbt_aa_7448 == __mbt_aa_7449) { panic("assert_eq failed at search_input_node_wbtest.mbt:258") } }
+  { let __mbt_aa_7450 = t.ime().0; let __mbt_aa_7451 : String = "tapping clear button on touch must not raise IME"; if __mbt_aa_7450 { panic("assertion failed at search_input_node_wbtest.mbt:259: " + __mbt_aa_7451) } }
+  { let __mbt_aa_7452 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) != Some("搜索模型"); let __mbt_aa_7453 : String = "tapping clear button on touch must not force field focus"; if !(__mbt_aa_7452) { panic("assertion failed at search_input_node_wbtest.mbt:260: " + __mbt_aa_7453) } }
 }
 
 ///|
@@ -272,9 +272,9 @@ test "panel_search_input_node: placeholder_by updates live when language switche
   let t = search_input_case(fn(b) {
     panel_search_input_node(b, f, fn() { t("common.search") }, loc="src/controls/search_input_node_wbtest.mbt:269:5-269:63@ui") |> ignore
   })
-  { let __mbt_aa_7443 = t.query(.TextField, label="搜索") is Some(_); mbt_compat::assert_true(__mbt_aa_7443, "search_input_node_wbtest.mbt:271") }
+  { let __mbt_aa_7454 = t.query(.TextField, label="搜索") is Some(_); mbt_compat::assert_true(__mbt_aa_7454, "search_input_node_wbtest.mbt:271") }
   set_language(Some("en"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7444 = t.query(.TextField, label="Search") is Some(_); mbt_compat::assert_true(__mbt_aa_7444, "search_input_node_wbtest.mbt:274") }
+  { let __mbt_aa_7455 = t.query(.TextField, label="Search") is Some(_); mbt_compat::assert_true(__mbt_aa_7455, "search_input_node_wbtest.mbt:274") }
   set_language(Option::None)
 }

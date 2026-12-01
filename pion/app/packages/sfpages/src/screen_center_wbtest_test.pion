@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -84,11 +84,11 @@ fn center_opened(r : ScreenRig) -> Unit {
 test "控制中心 on 小屏: a sheet from the foot, each word and each thing to press where it is" {
   let r = screen_rig()
   center_opened(r)
-  { let __mbt_aa_7493 = mbt_compat::arr_concat(center_words_off(r.t, center_phone_words), center_said_off(r.t, center_phone_said)); if !(__mbt_aa_7493 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:78") } }
-  { let __mbt_aa_7494 = r.t.audit(); if !(__mbt_aa_7494 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:79") } }
+  { let __mbt_aa_7775 = mbt_compat::arr_concat(center_words_off(r.t, center_phone_words), center_said_off(r.t, center_phone_said)); if !(__mbt_aa_7775 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:78") } }
+  { let __mbt_aa_7776 = r.t.audit(); if !(__mbt_aa_7776 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:79") } }
   // no keys: they are 按键's
-  { let __mbt_aa_7495 = r.t.find(tr("web-pages.screen.combos")) is Option::None; mbt_compat::assert_true(__mbt_aa_7495, "screen_center_wbtest.mbt:81") }
-  { let __mbt_aa_7496 = r.t.find("F5") is Option::None; mbt_compat::assert_true(__mbt_aa_7496, "screen_center_wbtest.mbt:82") }
+  { let __mbt_aa_7777 = r.t.find(tr("web-pages.screen.combos")) is Option::None; mbt_compat::assert_true(__mbt_aa_7777, "screen_center_wbtest.mbt:81") }
+  { let __mbt_aa_7778 = r.t.find("F5") is Option::None; mbt_compat::assert_true(__mbt_aa_7778, "screen_center_wbtest.mbt:82") }
   shut(r)
   screen_done(r.t)
 }
@@ -97,9 +97,9 @@ test "控制中心 on 小屏: a sheet from the foot, each word and each thing to
 test "控制中心 with keyboard and mouse: beside its button, each word and each thing to press where it is; no 触控板 (the mouse is the screen's pointer)" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0)
   center_opened(r)
-  { let __mbt_aa_7497 = mbt_compat::arr_concat(center_words_off(r.t, center_wide_words), center_said_off(r.t, center_wide_said)); if !(__mbt_aa_7497 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:91") } }
-  { let __mbt_aa_7498 = r.t.find(tr("android-misc.screen.trackpad")) is Option::None; mbt_compat::assert_true(__mbt_aa_7498, "screen_center_wbtest.mbt:92") }
-  { let __mbt_aa_7499 = r.t.audit(); if !(__mbt_aa_7499 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:93") } }
+  { let __mbt_aa_7779 = mbt_compat::arr_concat(center_words_off(r.t, center_wide_words), center_said_off(r.t, center_wide_said)); if !(__mbt_aa_7779 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:91") } }
+  { let __mbt_aa_7780 = r.t.find(tr("android-misc.screen.trackpad")) is Option::None; mbt_compat::assert_true(__mbt_aa_7780, "screen_center_wbtest.mbt:92") }
+  { let __mbt_aa_7781 = r.t.audit(); if !(__mbt_aa_7781 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:93") } }
   shut(r)
   screen_done(r.t)
 }
@@ -111,8 +111,8 @@ test "控制中心 while only looking: none of driving's, the rest where it is" 
   center_all_said(r, control=false)
   open_center(r)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7500 = center_words_off(r.t, center_looking_words); if !(__mbt_aa_7500 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:105") } }
-  { let __mbt_aa_7501 = r.t.find(tr("android-misc.screen.trackpad")) is Option::None; mbt_compat::assert_true(__mbt_aa_7501, "screen_center_wbtest.mbt:106") }
+  { let __mbt_aa_7782 = center_words_off(r.t, center_looking_words); if !(__mbt_aa_7782 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:105") } }
+  { let __mbt_aa_7783 = r.t.find(tr("android-misc.screen.trackpad")) is Option::None; mbt_compat::assert_true(__mbt_aa_7783, "screen_center_wbtest.mbt:106") }
   shut(r)
   screen_done(r.t)
 }
@@ -138,18 +138,18 @@ test "控制中心 follows what it shows as it is told: the time seen, the sound
   let net = tr("web-pages.screen.stats")
   let seen = fn() { net + " " + seen_for(r.ui()) }
   let was = seen()
-  { let __mbt_aa_7502 = center_said_at(r.t, "Button", was) is Some(_); mbt_compat::assert_true(__mbt_aa_7502, "screen_center_wbtest.mbt:132") }
+  { let __mbt_aa_7784 = center_said_at(r.t, "Button", was) is Some(_); mbt_compat::assert_true(__mbt_aa_7784, "screen_center_wbtest.mbt:132") }
   r.t.run_for(sfbase::second_ms)
-  { let __mbt_aa_7503 = seen() != was; mbt_compat::assert_true(__mbt_aa_7503, "screen_center_wbtest.mbt:134") }
-  { let __mbt_aa_7504 = center_said_at(r.t, "Button", seen()) is Some(_); mbt_compat::assert_true(__mbt_aa_7504, "screen_center_wbtest.mbt:135") }
+  { let __mbt_aa_7785 = seen() != was; mbt_compat::assert_true(__mbt_aa_7785, "screen_center_wbtest.mbt:134") }
+  { let __mbt_aa_7786 = center_said_at(r.t, "Button", seen()) is Some(_); mbt_compat::assert_true(__mbt_aa_7786, "screen_center_wbtest.mbt:135") }
   // the sound come as this device plays it: its tile, saying it is muted as it is
-  { let __mbt_aa_7505 = r.t.find(tr("web-pages.drive.player.mute")) is Option::None; mbt_compat::assert_true(__mbt_aa_7505, "screen_center_wbtest.mbt:137") }
+  { let __mbt_aa_7787 = r.t.find(tr("web-pages.drive.player.mute")) is Option::None; mbt_compat::assert_true(__mbt_aa_7787, "screen_center_wbtest.mbt:137") }
   r.sess().audio_ready.set(true)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7506 = center_said_at(r.t, "Button", tr("web-pages.drive.player.mute")) is Some(_); mbt_compat::assert_true(__mbt_aa_7506, "screen_center_wbtest.mbt:140") }
+  { let __mbt_aa_7788 = center_said_at(r.t, "Button", tr("web-pages.drive.player.mute")) is Some(_); mbt_compat::assert_true(__mbt_aa_7788, "screen_center_wbtest.mbt:140") }
   r.sess().audio_muted.set(true)
   r.t.draw()
-  { let __mbt_aa_7507 = center_said_at(r.t, "Button", tr("web-pages.drive.player.unmute")) is Some(_); mbt_compat::assert_true(__mbt_aa_7507, "screen_center_wbtest.mbt:143") }
+  { let __mbt_aa_7789 = center_said_at(r.t, "Button", tr("web-pages.drive.player.unmute")) is Some(_); mbt_compat::assert_true(__mbt_aa_7789, "screen_center_wbtest.mbt:143") }
   shut(r)
   screen_done(r.t)
 }
@@ -166,10 +166,10 @@ test "控制中心's 快捷操作: each tile there only where it applies" {
   r.live(others=[])
   open_center(r)
   // a tab of a browser that takes no paste nor files, no sound come: 全屏 and 触控板 alone
-  { let __mbt_aa_7508 = center_tile(r, tr("android-misc.screen.full")); mbt_compat::assert_true(__mbt_aa_7508, "screen_center_wbtest.mbt:160") }
-  { let __mbt_aa_7509 = center_tile(r, tr("android-misc.screen.trackpad")); mbt_compat::assert_true(__mbt_aa_7509, "screen_center_wbtest.mbt:161") }
+  { let __mbt_aa_7790 = center_tile(r, tr("android-misc.screen.full")); mbt_compat::assert_true(__mbt_aa_7790, "screen_center_wbtest.mbt:160") }
+  { let __mbt_aa_7791 = center_tile(r, tr("android-misc.screen.trackpad")); mbt_compat::assert_true(__mbt_aa_7791, "screen_center_wbtest.mbt:161") }
   for absent in ["web-pages.screen.paste", "android-misc.screen.sendFile", "web-pages.drive.player.mute", "web-pages.screen.window"] {
-    { let __mbt_aa_7510 = center_tile(r, tr(absent)); let __mbt_aa_7511 : String = absent; if __mbt_aa_7510 { panic("assertion failed at screen_center_wbtest.mbt:163: " + __mbt_aa_7511) } }
+    { let __mbt_aa_7792 = center_tile(r, tr(absent)); let __mbt_aa_7793 : String = absent; if __mbt_aa_7792 { panic("assertion failed at screen_center_wbtest.mbt:163: " + __mbt_aa_7793) } }
   }
   shut(r)
   // the clipboard both ways and files taken, its sound come: those too
@@ -177,15 +177,15 @@ test "控制中心's 快捷操作: each tile there only where it applies" {
   r.sess().audio_ready.set(true)
   open_center(r)
   for present in ["android-misc.screen.full", "web-pages.screen.paste", "android-misc.screen.sendFile", "web-pages.drive.player.mute", "android-misc.screen.trackpad"] {
-    { let __mbt_aa_7512 = center_tile(r, tr(present)); let __mbt_aa_7513 : String = present; if !(__mbt_aa_7512) { panic("assertion failed at screen_center_wbtest.mbt:171: " + __mbt_aa_7513) } }
+    { let __mbt_aa_7794 = center_tile(r, tr(present)); let __mbt_aa_7795 : String = present; if !(__mbt_aa_7794) { panic("assertion failed at screen_center_wbtest.mbt:171: " + __mbt_aa_7795) } }
   }
   shut(r)
   // only looking: no 触控板, nothing to paste into
   r.state("live", control=false, others=[], clipboard=["text"])
   open_center(r)
-  { let __mbt_aa_7514 = center_tile(r, tr("android-misc.screen.trackpad")); mbt_compat::assert_false(__mbt_aa_7514, "screen_center_wbtest.mbt:177") }
-  { let __mbt_aa_7515 = center_tile(r, tr("web-pages.screen.paste")); mbt_compat::assert_false(__mbt_aa_7515, "screen_center_wbtest.mbt:178") }
-  { let __mbt_aa_7516 = center_tile(r, tr("android-misc.screen.full")); mbt_compat::assert_true(__mbt_aa_7516, "screen_center_wbtest.mbt:179") }
+  { let __mbt_aa_7796 = center_tile(r, tr("android-misc.screen.trackpad")); mbt_compat::assert_false(__mbt_aa_7796, "screen_center_wbtest.mbt:177") }
+  { let __mbt_aa_7797 = center_tile(r, tr("web-pages.screen.paste")); mbt_compat::assert_false(__mbt_aa_7797, "screen_center_wbtest.mbt:178") }
+  { let __mbt_aa_7798 = center_tile(r, tr("android-misc.screen.full")); mbt_compat::assert_true(__mbt_aa_7798, "screen_center_wbtest.mbt:179") }
   shut(r)
   screen_done(r.t)
 }
@@ -199,45 +199,45 @@ test "控制中心's tiles: 全屏, 粘贴 and 发送文件 close it as they act
   // 静音: lit, said pressed, 控制中心 open still; again, not
   r.tap_label(tr("web-pages.drive.player.mute"))
   r.t.draw()
-  { let __mbt_aa_7517 = r.sess().audio_muted.get(); mbt_compat::assert_true(__mbt_aa_7517, "screen_center_wbtest.mbt:193") }
-  { let __mbt_aa_7518 = pressed_of(r, tr("web-pages.drive.player.unmute")); if !(__mbt_aa_7518 == Some(true)) { panic("assert_eq failed at screen_center_wbtest.mbt:194") } }
-  { let __mbt_aa_7519 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_7519, "screen_center_wbtest.mbt:195") }
+  { let __mbt_aa_7799 = r.sess().audio_muted.get(); mbt_compat::assert_true(__mbt_aa_7799, "screen_center_wbtest.mbt:193") }
+  { let __mbt_aa_7800 = pressed_of(r, tr("web-pages.drive.player.unmute")); if !(__mbt_aa_7800 == Some(true)) { panic("assert_eq failed at screen_center_wbtest.mbt:194") } }
+  { let __mbt_aa_7801 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_7801, "screen_center_wbtest.mbt:195") }
   r.tap_label(tr("web-pages.drive.player.unmute"))
   r.t.draw()
-  { let __mbt_aa_7520 = pressed_of(r, tr("web-pages.drive.player.mute")); if !(__mbt_aa_7520 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:198") } }
+  { let __mbt_aa_7802 = pressed_of(r, tr("web-pages.drive.player.mute")); if !(__mbt_aa_7802 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:198") } }
   // 触控板 (a page of a browser: direct at first): lit as it is chosen, told the core, open still; again, off
-  { let __mbt_aa_7521 = pressed_of(r, tr("android-misc.screen.trackpad")); if !(__mbt_aa_7521 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:200") } }
+  { let __mbt_aa_7803 = pressed_of(r, tr("android-misc.screen.trackpad")); if !(__mbt_aa_7803 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:200") } }
   r.tap_label(tr("android-misc.screen.trackpad"))
   r.t.draw()
-  { let __mbt_aa_7522 = pressed_of(r, tr("android-misc.screen.trackpad")); if !(__mbt_aa_7522 == Some(true)) { panic("assert_eq failed at screen_center_wbtest.mbt:203") } }
-  { let __mbt_aa_7523 = mbt_compat::arr_last(r.told("prefs.set")) is Some(mbt_compat::MbtJson::Object(o)) && mbt_compat::ordered_map_get_mapkey(o, "screenTouch") == Some(mbt_compat::MbtJson::null()); mbt_compat::assert_true(__mbt_aa_7523, "screen_center_wbtest.mbt:204") }
-  { let __mbt_aa_7524 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_7524, "screen_center_wbtest.mbt:205") }
+  { let __mbt_aa_7804 = pressed_of(r, tr("android-misc.screen.trackpad")); if !(__mbt_aa_7804 == Some(true)) { panic("assert_eq failed at screen_center_wbtest.mbt:203") } }
+  { let __mbt_aa_7805 = mbt_compat::arr_last(r.told("prefs.set")) is Some(mbt_compat::MbtJson::Object(o)) && mbt_compat::ordered_map_get_mapkey(o, "screenTouch") == Some(mbt_compat::MbtJson::null()); mbt_compat::assert_true(__mbt_aa_7805, "screen_center_wbtest.mbt:204") }
+  { let __mbt_aa_7806 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_7806, "screen_center_wbtest.mbt:205") }
   r.tap_label(tr("android-misc.screen.trackpad"))
   r.t.draw()
-  { let __mbt_aa_7525 = pressed_of(r, tr("android-misc.screen.trackpad")); if !(__mbt_aa_7525 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:208") } }
-  { let __mbt_aa_7526 = settings::text(mbt_compat::arr_last(r.told("prefs.set")), "screenTouch"); let __mbt_aa_7527 = "direct"; if !(__mbt_aa_7526 == __mbt_aa_7527) { panic("assert_eq failed at screen_center_wbtest.mbt:209") } }
+  { let __mbt_aa_7807 = pressed_of(r, tr("android-misc.screen.trackpad")); if !(__mbt_aa_7807 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:208") } }
+  { let __mbt_aa_7808 = settings::text(mbt_compat::arr_last(r.told("prefs.set")), "screenTouch"); let __mbt_aa_7809 = "direct"; if !(__mbt_aa_7808 == __mbt_aa_7809) { panic("assert_eq failed at screen_center_wbtest.mbt:209") } }
   r.t.run_for(sf::toast_ms)
   // 粘贴: closed as the clipboard is read
   r.t.clipboard_gives("hello")
   r.tap_label(tr("web-pages.screen.paste"))
   r.t.draw()
-  { let __mbt_aa_7528 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_7528, "screen_center_wbtest.mbt:215") }
+  { let __mbt_aa_7810 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_7810, "screen_center_wbtest.mbt:215") }
   r.t.run_for(sf::later_ms)
   to_sheet_rest(r.t)
-  { let __mbt_aa_7529 = r.told("screen.clipboard").length(); let __mbt_aa_7530 = 1; if !(__mbt_aa_7529 == __mbt_aa_7530) { panic("assert_eq failed at screen_center_wbtest.mbt:218") } }
+  { let __mbt_aa_7811 = r.told("screen.clipboard").length(); let __mbt_aa_7812 = 1; if !(__mbt_aa_7811 == __mbt_aa_7812) { panic("assert_eq failed at screen_center_wbtest.mbt:218") } }
   // 发送文件: closed as the picker opens
   open_center(r)
   r.tap_label(tr("android-misc.screen.sendFile"))
   r.t.draw()
-  { let __mbt_aa_7531 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_7531, "screen_center_wbtest.mbt:223") }
+  { let __mbt_aa_7813 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_7813, "screen_center_wbtest.mbt:223") }
   r.t.run_for(sf::later_ms)
   to_sheet_rest(r.t)
   // 全屏: closed, the screen alone
   open_center(r)
   r.tap_label(tr("android-misc.screen.full"))
   r.t.draw()
-  { let __mbt_aa_7532 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_7532, "screen_center_wbtest.mbt:230") }
-  { let __mbt_aa_7533 = r.ui().full.get(); mbt_compat::assert_true(__mbt_aa_7533, "screen_center_wbtest.mbt:231") }
+  { let __mbt_aa_7814 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_7814, "screen_center_wbtest.mbt:230") }
+  { let __mbt_aa_7815 = r.ui().full.get(); mbt_compat::assert_true(__mbt_aa_7815, "screen_center_wbtest.mbt:231") }
   r.t.run_for(sf::later_ms)
   to_sheet_rest(r.t)
   screen_done(r.t)
@@ -249,22 +249,22 @@ test "a 画面 row: pressed, its choices beside it with what each means, the one
   r.live()
   open_center(r)
   let quality = tr("web-pages.screen.quality")
-  { let __mbt_aa_7534 = center_said_at(r.t, "Button", quality + " " + tr("web-pages.screen.quality.auto")) is Some(_); mbt_compat::assert_true(__mbt_aa_7534, "screen_center_wbtest.mbt:243") }
+  { let __mbt_aa_7816 = center_said_at(r.t, "Button", quality + " " + tr("web-pages.screen.quality.auto")) is Some(_); mbt_compat::assert_true(__mbt_aa_7816, "screen_center_wbtest.mbt:243") }
   r.tap_label(quality + " " + tr("web-pages.screen.quality.auto"))
   r.t.run_for(ui::move_most_ms)
   to_sheet_rest(r.t)
   // each with what it means: 720p under 流畅
-  { let __mbt_aa_7535 = r.t.find(tr("web-pages.screen.qualityHint.smooth")) is Some(_); mbt_compat::assert_true(__mbt_aa_7535, "screen_center_wbtest.mbt:248") }
-  { let __mbt_aa_7536 = r.t.find(tr("web-pages.screen.quality.original")) is Some(_); mbt_compat::assert_true(__mbt_aa_7536, "screen_center_wbtest.mbt:249") }
+  { let __mbt_aa_7817 = r.t.find(tr("web-pages.screen.qualityHint.smooth")) is Some(_); mbt_compat::assert_true(__mbt_aa_7817, "screen_center_wbtest.mbt:248") }
+  { let __mbt_aa_7818 = r.t.find(tr("web-pages.screen.quality.original")) is Some(_); mbt_compat::assert_true(__mbt_aa_7818, "screen_center_wbtest.mbt:249") }
   r.t.tap_text(tr("web-pages.screen.quality.smooth"))
   r.t.run_for(ui::move_most_ms)
   to_sheet_rest(r.t)
   let set = mbt_compat::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenQuality") is Some(_) })
-  { let __mbt_aa_7537 = set.length(); let __mbt_aa_7538 = 1; if !(__mbt_aa_7537 == __mbt_aa_7538) { panic("assert_eq failed at screen_center_wbtest.mbt:254") } }
-  { let __mbt_aa_7539 = settings::text(Some(set[0]), "screenQuality"); let __mbt_aa_7540 = "smooth"; if !(__mbt_aa_7539 == __mbt_aa_7540) { panic("assert_eq failed at screen_center_wbtest.mbt:255") } }
+  { let __mbt_aa_7819 = set.length(); let __mbt_aa_7820 = 1; if !(__mbt_aa_7819 == __mbt_aa_7820) { panic("assert_eq failed at screen_center_wbtest.mbt:254") } }
+  { let __mbt_aa_7821 = settings::text(Some(set[0]), "screenQuality"); let __mbt_aa_7822 = "smooth"; if !(__mbt_aa_7821 == __mbt_aa_7822) { panic("assert_eq failed at screen_center_wbtest.mbt:255") } }
   // 控制中心 open still, its row saying what is chosen now
-  { let __mbt_aa_7541 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_7541, "screen_center_wbtest.mbt:257") }
-  { let __mbt_aa_7542 = center_said_at(r.t, "Button", quality + " " + tr("web-pages.screen.quality.smooth")) is Some(_); mbt_compat::assert_true(__mbt_aa_7542, "screen_center_wbtest.mbt:258") }
+  { let __mbt_aa_7823 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_7823, "screen_center_wbtest.mbt:257") }
+  { let __mbt_aa_7824 = center_said_at(r.t, "Button", quality + " " + tr("web-pages.screen.quality.smooth")) is Some(_); mbt_compat::assert_true(__mbt_aa_7824, "screen_center_wbtest.mbt:258") }
   shut(r)
   screen_done(r.t)
 }
@@ -303,7 +303,7 @@ test "控制中心 whole, nothing scrolled, with all it can hold: on 小屏, on 
   r.sess().audio_ready.set(true)
   open_center(r)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7543 = center_whole(r, 844.0); let __mbt_aa_7544 = ""; if !(__mbt_aa_7543 == __mbt_aa_7544) { panic("assert_eq failed at screen_center_wbtest.mbt:297") } }
+  { let __mbt_aa_7825 = center_whole(r, 844.0); let __mbt_aa_7826 = ""; if !(__mbt_aa_7825 == __mbt_aa_7826) { panic("assert_eq failed at screen_center_wbtest.mbt:297") } }
   shut(r)
   screen_done(r.t)
   // an iPhone Duo, by its system bar's 控制中心
@@ -317,8 +317,8 @@ test "控制中心 whole, nothing scrolled, with all it can hold: on 小屏, on 
     sf::native_bars.side.set(side)
     r.t.run_for(ui::move_most_ms)
     native_pressed(r, "over/screen-center")
-    { let __mbt_aa_7545 = center_whole(r, h); let __mbt_aa_7546 = ""; let __mbt_aa_7547 : String = "\{mbt_compat::double_to_string(w)}×\{mbt_compat::double_to_string(h)}"; if !(__mbt_aa_7545 == __mbt_aa_7546) { panic("assert_eq failed at screen_center_wbtest.mbt:311" + ": " + __mbt_aa_7547) } }
-    { let __mbt_aa_7548 = r.t.audit(); let __mbt_aa_7549 : String = "\{mbt_compat::double_to_string(w)}×\{mbt_compat::double_to_string(h)}"; if !(__mbt_aa_7548 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:312" + ": " + __mbt_aa_7549) } }
+    { let __mbt_aa_7827 = center_whole(r, h); let __mbt_aa_7828 = ""; let __mbt_aa_7829 : String = "\{mbt_compat::double_to_string(w)}×\{mbt_compat::double_to_string(h)}"; if !(__mbt_aa_7827 == __mbt_aa_7828) { panic("assert_eq failed at screen_center_wbtest.mbt:311" + ": " + __mbt_aa_7829) } }
+    { let __mbt_aa_7830 = r.t.audit(); let __mbt_aa_7831 : String = "\{mbt_compat::double_to_string(w)}×\{mbt_compat::double_to_string(h)}"; if !(__mbt_aa_7830 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:312" + ": " + __mbt_aa_7831) } }
     shut(r)
     screen_done(r.t)
   }
@@ -329,7 +329,7 @@ test "控制中心 whole, nothing scrolled, with all it can hold: on 小屏, on 
   r.sess().audio_ready.set(true)
   open_center(r)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7550 = center_whole(r, 800.0); let __mbt_aa_7551 = ""; if !(__mbt_aa_7550 == __mbt_aa_7551) { panic("assert_eq failed at screen_center_wbtest.mbt:323") } }
+  { let __mbt_aa_7832 = center_whole(r, 800.0); let __mbt_aa_7833 = ""; if !(__mbt_aa_7832 == __mbt_aa_7833) { panic("assert_eq failed at screen_center_wbtest.mbt:323") } }
   shut(r)
   screen_done(r.t)
 }
@@ -362,12 +362,12 @@ test "the tiles stand on the panel's words' edges, its labels' and rows': 控制
     center_all_said(r)
     open_center(r)
     r.t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7552 = tiles_edges_off(r, tr("web-pages.screen.quick"), tr("android-misc.screen.full"), tr("android-misc.screen.sendFile")); let __mbt_aa_7553 = ""; let __mbt_aa_7554 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7552 == __mbt_aa_7553) { panic("assert_eq failed at screen_center_wbtest.mbt:356" + ": " + __mbt_aa_7554) } }
+    { let __mbt_aa_7834 = tiles_edges_off(r, tr("web-pages.screen.quick"), tr("android-misc.screen.full"), tr("android-misc.screen.sendFile")); let __mbt_aa_7835 = ""; let __mbt_aa_7836 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7834 == __mbt_aa_7835) { panic("assert_eq failed at screen_center_wbtest.mbt:356" + ": " + __mbt_aa_7836) } }
     // (a row's chevron ends where the label's words do)
     let label = mbt_compat::opt_unwrap(r.t.rect_of(tr("web-pages.screen.picture")))
     let row = mbt_compat::opt_unwrap(mbt_compat::arr_iter(r.t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && mbt_compat::str_has_prefix(s.label, tr("web-pages.screen.quality")) })).rect
     let (_, _, cw, _) = mbt_compat::opt_unwrap(r.t.rect_of(tr("web-pages.screen.quick")))
-    { let __mbt_aa_7555 = label.0 + label.2 <= row.0 + row.2 && cw > 0.0; let __mbt_aa_7556 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7555) { panic("assertion failed at screen_center_wbtest.mbt:365: " + __mbt_aa_7556) } }
+    { let __mbt_aa_7837 = label.0 + label.2 <= row.0 + row.2 && cw > 0.0; let __mbt_aa_7838 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7837) { panic("assertion failed at screen_center_wbtest.mbt:365: " + __mbt_aa_7838) } }
     shut(r)
     if platform == 2 {
       open_keys(r)
@@ -377,10 +377,10 @@ test "the tiles stand on the panel's words' edges, its labels' and rows': 控制
     let first = tr("web-pages.screen.combo.start")
     let last = tr("web-pages.screen.combo.desktop")
     if platform == 2 {
-      { let __mbt_aa_7557 = tiles_edges_off(r, tr("web-pages.screen.combos"), first, last); let __mbt_aa_7558 = ""; let __mbt_aa_7559 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7557 == __mbt_aa_7558) { panic("assert_eq failed at screen_center_wbtest.mbt:375" + ": " + __mbt_aa_7559) } }
-      { let __mbt_aa_7560 = tiles_edges_off(r, tr("web-pages.screen.commonKeys"), "F1", "F6"); let __mbt_aa_7561 = ""; let __mbt_aa_7562 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7560 == __mbt_aa_7561) { panic("assert_eq failed at screen_center_wbtest.mbt:376" + ": " + __mbt_aa_7562) } }
+      { let __mbt_aa_7839 = tiles_edges_off(r, tr("web-pages.screen.combos"), first, last); let __mbt_aa_7840 = ""; let __mbt_aa_7841 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7839 == __mbt_aa_7840) { panic("assert_eq failed at screen_center_wbtest.mbt:375" + ": " + __mbt_aa_7841) } }
+      { let __mbt_aa_7842 = tiles_edges_off(r, tr("web-pages.screen.commonKeys"), "F1", "F6"); let __mbt_aa_7843 = ""; let __mbt_aa_7844 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7842 == __mbt_aa_7843) { panic("assert_eq failed at screen_center_wbtest.mbt:376" + ": " + __mbt_aa_7844) } }
     }
-    { let __mbt_aa_7563 = r.t.audit(); let __mbt_aa_7564 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7563 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:378" + ": " + __mbt_aa_7564) } }
+    { let __mbt_aa_7845 = r.t.audit(); let __mbt_aa_7846 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7845 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:378" + ": " + __mbt_aa_7846) } }
     shut(r)
     screen_done(r.t)
   }
@@ -413,32 +413,32 @@ test "控制中心's 麦克风: there driving a screen with a virtual microphone
   r.live(others=[])
   open_center(r)
   let mic = tr("web-pages.screen.mic")
-  { let __mbt_aa_7565 = center_tile(r, mic); mbt_compat::assert_false(__mbt_aa_7565, "screen_center_wbtest.mbt:491") }
+  { let __mbt_aa_7847 = center_tile(r, mic); mbt_compat::assert_false(__mbt_aa_7847, "screen_center_wbtest.mbt:491") }
   shut(r)
   // a desktop whose app records its virtual microphone (the fixture's screen-center-mic)
   let more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::string("desktop")), ("mic", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("active", mbt_compat::MbtJson::True), ("epoch", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])
   r.state("live", others=[], clipboard=["text", "png"], drop=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("folder", mbt_compat::MbtJson::String("/Users/alice/Downloads")), ("reveal", mbt_compat::MbtJson::True)])), more=more)
   open_center(r)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7566 = pressed_of(r, mic); if !(__mbt_aa_7566 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:501") } }
-  { let __mbt_aa_7567 = r.t.audit(); if !(__mbt_aa_7567 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:502") } }
+  { let __mbt_aa_7848 = pressed_of(r, mic); if !(__mbt_aa_7848 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:501") } }
+  { let __mbt_aa_7849 = r.t.audit(); if !(__mbt_aa_7849 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:502") } }
   r.tap_label(mic)
   r.t.draw()
-  { let __mbt_aa_7568 = r.sess().mic_on.get(); mbt_compat::assert_true(__mbt_aa_7568, "screen_center_wbtest.mbt:505") }
-  { let __mbt_aa_7569 = pressed_of(r, mic); if !(__mbt_aa_7569 == Some(true)) { panic("assert_eq failed at screen_center_wbtest.mbt:506") } }
-  { let __mbt_aa_7570 = mbt_compat::opt_unwrap(mbt_compat::arr_last(r.told("screen.micOn"))).stringify().contains("\"on\":true"); mbt_compat::assert_true(__mbt_aa_7570, "screen_center_wbtest.mbt:507") }
-  { let __mbt_aa_7571 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_7571, "screen_center_wbtest.mbt:508") }
-  { let __mbt_aa_7572 = r.t.audit(); if !(__mbt_aa_7572 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:509") } }
+  { let __mbt_aa_7850 = r.sess().mic_on.get(); mbt_compat::assert_true(__mbt_aa_7850, "screen_center_wbtest.mbt:505") }
+  { let __mbt_aa_7851 = pressed_of(r, mic); if !(__mbt_aa_7851 == Some(true)) { panic("assert_eq failed at screen_center_wbtest.mbt:506") } }
+  { let __mbt_aa_7852 = mbt_compat::opt_unwrap(mbt_compat::arr_last(r.told("screen.micOn"))).stringify().contains("\"on\":true"); mbt_compat::assert_true(__mbt_aa_7852, "screen_center_wbtest.mbt:507") }
+  { let __mbt_aa_7853 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_7853, "screen_center_wbtest.mbt:508") }
+  { let __mbt_aa_7854 = r.t.audit(); if !(__mbt_aa_7854 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:509") } }
   r.tap_label(mic)
   r.t.draw()
-  { let __mbt_aa_7573 = pressed_of(r, mic); if !(__mbt_aa_7573 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:512") } }
-  { let __mbt_aa_7574 = mbt_compat::opt_unwrap(mbt_compat::arr_last(r.told("screen.micOn"))).stringify().contains("\"on\":false"); mbt_compat::assert_true(__mbt_aa_7574, "screen_center_wbtest.mbt:513") }
+  { let __mbt_aa_7855 = pressed_of(r, mic); if !(__mbt_aa_7855 == Some(false)) { panic("assert_eq failed at screen_center_wbtest.mbt:512") } }
+  { let __mbt_aa_7856 = mbt_compat::opt_unwrap(mbt_compat::arr_last(r.told("screen.micOn"))).stringify().contains("\"on\":false"); mbt_compat::assert_true(__mbt_aa_7856, "screen_center_wbtest.mbt:513") }
   // only looking: none
   shut(r)
   r.state("live", control=false, others=[])
   r.t.run_for(ui::move_most_ms)
   open_center(r)
-  { let __mbt_aa_7575 = center_tile(r, mic); mbt_compat::assert_false(__mbt_aa_7575, "screen_center_wbtest.mbt:519") }
+  { let __mbt_aa_7857 = center_tile(r, mic); mbt_compat::assert_false(__mbt_aa_7857, "screen_center_wbtest.mbt:519") }
   shut(r)
   screen_done(r.t)
 }
@@ -449,69 +449,69 @@ test "控制中心's 跨系统快捷键映射 & ⌃ 保留为 Ctrl: default on, 
   let title = tr("web-pages.screen.keyMap")
   let keep = tr("web-pages.screen.keepCtrl")
   center_opened(r)
-  { let __mbt_aa_7576 = r.t.audit(); if !(__mbt_aa_7576 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:530") } }
-  { let __mbt_aa_7577 = r.t.find(title) is Some(_); mbt_compat::assert_true(__mbt_aa_7577, "screen_center_wbtest.mbt:531") }
-  { let __mbt_aa_7578 = r.t.find(keep) is Some(_); mbt_compat::assert_true(__mbt_aa_7578, "screen_center_wbtest.mbt:532") }
-  { let __mbt_aa_7579 = mbt_compat::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == title }).length(); let __mbt_aa_7580 = 1; if !(__mbt_aa_7579 == __mbt_aa_7580) { panic("assert_eq failed at screen_center_wbtest.mbt:533") } }
-  { let __mbt_aa_7581 = mbt_compat::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == keep }).length(); let __mbt_aa_7582 = 1; if !(__mbt_aa_7581 == __mbt_aa_7582) { panic("assert_eq failed at screen_center_wbtest.mbt:534") } }
+  { let __mbt_aa_7858 = r.t.audit(); if !(__mbt_aa_7858 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:530") } }
+  { let __mbt_aa_7859 = r.t.find(title) is Some(_); mbt_compat::assert_true(__mbt_aa_7859, "screen_center_wbtest.mbt:531") }
+  { let __mbt_aa_7860 = r.t.find(keep) is Some(_); mbt_compat::assert_true(__mbt_aa_7860, "screen_center_wbtest.mbt:532") }
+  { let __mbt_aa_7861 = mbt_compat::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == title }).length(); let __mbt_aa_7862 = 1; if !(__mbt_aa_7861 == __mbt_aa_7862) { panic("assert_eq failed at screen_center_wbtest.mbt:533") } }
+  { let __mbt_aa_7863 = mbt_compat::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == keep }).length(); let __mbt_aa_7864 = 1; if !(__mbt_aa_7863 == __mbt_aa_7864) { panic("assert_eq failed at screen_center_wbtest.mbt:534") } }
   // Toggle keepCtrl OFF -> prefs.set { screenKeepCtrl: "off" }
   r.tap_label(keep)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7583 = r.keep_ctrl.untracked(); let __mbt_aa_7584 = "off"; if !(__mbt_aa_7583 == __mbt_aa_7584) { panic("assert_eq failed at screen_center_wbtest.mbt:538") } }
-  { let __mbt_aa_7585 = mbt_compat::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == keep }).length(); let __mbt_aa_7586 = 1; if !(__mbt_aa_7585 == __mbt_aa_7586) { panic("assert_eq failed at screen_center_wbtest.mbt:539") } }
-  { let __mbt_aa_7587 = settings::field(mbt_compat::arr_last(r.told("prefs.set")), "screenKeepCtrl"); let __mbt_aa_7588 = Some(mbt_compat::MbtJson::string("off")); if !(__mbt_aa_7587 == __mbt_aa_7588) { panic("assert_eq failed at screen_center_wbtest.mbt:540") } }
+  { let __mbt_aa_7865 = r.keep_ctrl.untracked(); let __mbt_aa_7866 = "off"; if !(__mbt_aa_7865 == __mbt_aa_7866) { panic("assert_eq failed at screen_center_wbtest.mbt:538") } }
+  { let __mbt_aa_7867 = mbt_compat::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == keep }).length(); let __mbt_aa_7868 = 1; if !(__mbt_aa_7867 == __mbt_aa_7868) { panic("assert_eq failed at screen_center_wbtest.mbt:539") } }
+  { let __mbt_aa_7869 = settings::field(mbt_compat::arr_last(r.told("prefs.set")), "screenKeepCtrl"); let __mbt_aa_7870 = Some(mbt_compat::MbtJson::string("off")); if !(__mbt_aa_7869 == __mbt_aa_7870) { panic("assert_eq failed at screen_center_wbtest.mbt:540") } }
   // Toggle keepCtrl ON -> prefs.set { screenKeepCtrl: null }
   r.tap_label(keep)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7589 = r.keep_ctrl.untracked(); let __mbt_aa_7590 = ""; if !(__mbt_aa_7589 == __mbt_aa_7590) { panic("assert_eq failed at screen_center_wbtest.mbt:544") } }
-  { let __mbt_aa_7591 = mbt_compat::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == keep }).length(); let __mbt_aa_7592 = 1; if !(__mbt_aa_7591 == __mbt_aa_7592) { panic("assert_eq failed at screen_center_wbtest.mbt:545") } }
-  { let __mbt_aa_7593 = settings::field(mbt_compat::arr_last(r.told("prefs.set")), "screenKeepCtrl"); let __mbt_aa_7594 = Some(mbt_compat::MbtJson::null()); if !(__mbt_aa_7593 == __mbt_aa_7594) { panic("assert_eq failed at screen_center_wbtest.mbt:546") } }
+  { let __mbt_aa_7871 = r.keep_ctrl.untracked(); let __mbt_aa_7872 = ""; if !(__mbt_aa_7871 == __mbt_aa_7872) { panic("assert_eq failed at screen_center_wbtest.mbt:544") } }
+  { let __mbt_aa_7873 = mbt_compat::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == keep }).length(); let __mbt_aa_7874 = 1; if !(__mbt_aa_7873 == __mbt_aa_7874) { panic("assert_eq failed at screen_center_wbtest.mbt:545") } }
+  { let __mbt_aa_7875 = settings::field(mbt_compat::arr_last(r.told("prefs.set")), "screenKeepCtrl"); let __mbt_aa_7876 = Some(mbt_compat::MbtJson::null()); if !(__mbt_aa_7875 == __mbt_aa_7876) { panic("assert_eq failed at screen_center_wbtest.mbt:546") } }
   // Toggle keyMap OFF -> prefs.set { screenKeyMap: "off" } and keepCtrl hides
   r.tap_label(title)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7595 = r.key_map.untracked(); let __mbt_aa_7596 = "off"; if !(__mbt_aa_7595 == __mbt_aa_7596) { panic("assert_eq failed at screen_center_wbtest.mbt:550") } }
-  { let __mbt_aa_7597 = mbt_compat::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == title }).length(); let __mbt_aa_7598 = 1; if !(__mbt_aa_7597 == __mbt_aa_7598) { panic("assert_eq failed at screen_center_wbtest.mbt:551") } }
-  { let __mbt_aa_7599 = r.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7599, "screen_center_wbtest.mbt:552") }
-  { let __mbt_aa_7600 = settings::field(mbt_compat::arr_last(r.told("prefs.set")), "screenKeyMap"); let __mbt_aa_7601 = Some(mbt_compat::MbtJson::string("off")); if !(__mbt_aa_7600 == __mbt_aa_7601) { panic("assert_eq failed at screen_center_wbtest.mbt:553") } }
+  { let __mbt_aa_7877 = r.key_map.untracked(); let __mbt_aa_7878 = "off"; if !(__mbt_aa_7877 == __mbt_aa_7878) { panic("assert_eq failed at screen_center_wbtest.mbt:550") } }
+  { let __mbt_aa_7879 = mbt_compat::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == title }).length(); let __mbt_aa_7880 = 1; if !(__mbt_aa_7879 == __mbt_aa_7880) { panic("assert_eq failed at screen_center_wbtest.mbt:551") } }
+  { let __mbt_aa_7881 = r.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7881, "screen_center_wbtest.mbt:552") }
+  { let __mbt_aa_7882 = settings::field(mbt_compat::arr_last(r.told("prefs.set")), "screenKeyMap"); let __mbt_aa_7883 = Some(mbt_compat::MbtJson::string("off")); if !(__mbt_aa_7882 == __mbt_aa_7883) { panic("assert_eq failed at screen_center_wbtest.mbt:553") } }
   // Toggle keyMap ON -> prefs.set { screenKeyMap: null } and keepCtrl returns
   r.tap_label(title)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7602 = r.key_map.untracked(); let __mbt_aa_7603 = ""; if !(__mbt_aa_7602 == __mbt_aa_7603) { panic("assert_eq failed at screen_center_wbtest.mbt:557") } }
-  { let __mbt_aa_7604 = mbt_compat::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == title }).length(); let __mbt_aa_7605 = 1; if !(__mbt_aa_7604 == __mbt_aa_7605) { panic("assert_eq failed at screen_center_wbtest.mbt:558") } }
-  { let __mbt_aa_7606 = r.t.find(keep) is Some(_); mbt_compat::assert_true(__mbt_aa_7606, "screen_center_wbtest.mbt:559") }
-  { let __mbt_aa_7607 = settings::field(mbt_compat::arr_last(r.told("prefs.set")), "screenKeyMap"); let __mbt_aa_7608 = Some(mbt_compat::MbtJson::null()); if !(__mbt_aa_7607 == __mbt_aa_7608) { panic("assert_eq failed at screen_center_wbtest.mbt:560") } }
+  { let __mbt_aa_7884 = r.key_map.untracked(); let __mbt_aa_7885 = ""; if !(__mbt_aa_7884 == __mbt_aa_7885) { panic("assert_eq failed at screen_center_wbtest.mbt:557") } }
+  { let __mbt_aa_7886 = mbt_compat::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == title }).length(); let __mbt_aa_7887 = 1; if !(__mbt_aa_7886 == __mbt_aa_7887) { panic("assert_eq failed at screen_center_wbtest.mbt:558") } }
+  { let __mbt_aa_7888 = r.t.find(keep) is Some(_); mbt_compat::assert_true(__mbt_aa_7888, "screen_center_wbtest.mbt:559") }
+  { let __mbt_aa_7889 = settings::field(mbt_compat::arr_last(r.told("prefs.set")), "screenKeyMap"); let __mbt_aa_7890 = Some(mbt_compat::MbtJson::null()); if !(__mbt_aa_7889 == __mbt_aa_7890) { panic("assert_eq failed at screen_center_wbtest.mbt:560") } }
   // Only looking -> both hidden
   shut(r)
   center_all_said(r, control=false)
   open_center(r)
   r.t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7609 = r.t.find(title) is Option::None; mbt_compat::assert_true(__mbt_aa_7609, "screen_center_wbtest.mbt:566") }
-  { let __mbt_aa_7610 = r.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7610, "screen_center_wbtest.mbt:567") }
+  { let __mbt_aa_7891 = r.t.find(title) is Option::None; mbt_compat::assert_true(__mbt_aa_7891, "screen_center_wbtest.mbt:566") }
+  { let __mbt_aa_7892 = r.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7892, "screen_center_wbtest.mbt:567") }
   shut(r)
   screen_done(r.t)
 
   // Windows driving Mac -> keyMap shown, keepCtrl hidden (only applies Mac -> Win/Linux)
   let win_mac = screen_rig(w=1280.0, h=800.0, platform=3, os="macOS 26")
   center_opened(win_mac)
-  { let __mbt_aa_7611 = win_mac.t.audit(); if !(__mbt_aa_7611 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:574") } }
-  { let __mbt_aa_7612 = win_mac.t.find(title) is Some(_); mbt_compat::assert_true(__mbt_aa_7612, "screen_center_wbtest.mbt:575") }
-  { let __mbt_aa_7613 = win_mac.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7613, "screen_center_wbtest.mbt:576") }
+  { let __mbt_aa_7893 = win_mac.t.audit(); if !(__mbt_aa_7893 == []) { panic("assert_eq failed at screen_center_wbtest.mbt:574") } }
+  { let __mbt_aa_7894 = win_mac.t.find(title) is Some(_); mbt_compat::assert_true(__mbt_aa_7894, "screen_center_wbtest.mbt:575") }
+  { let __mbt_aa_7895 = win_mac.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7895, "screen_center_wbtest.mbt:576") }
   shut(win_mac)
   screen_done(win_mac.t)
 
   // Same OS (Mac -> Mac) -> hidden
   let same = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26")
   center_opened(same)
-  { let __mbt_aa_7614 = same.t.find(title) is Option::None; mbt_compat::assert_true(__mbt_aa_7614, "screen_center_wbtest.mbt:583") }
-  { let __mbt_aa_7615 = same.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7615, "screen_center_wbtest.mbt:584") }
+  { let __mbt_aa_7896 = same.t.find(title) is Option::None; mbt_compat::assert_true(__mbt_aa_7896, "screen_center_wbtest.mbt:583") }
+  { let __mbt_aa_7897 = same.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7897, "screen_center_wbtest.mbt:584") }
   shut(same)
   screen_done(same.t)
 
   // Touch phone driving Windows -> hidden
   let touch = screen_rig(os="Windows 11 Pro")
   center_opened(touch)
-  { let __mbt_aa_7616 = touch.t.find(title) is Option::None; mbt_compat::assert_true(__mbt_aa_7616, "screen_center_wbtest.mbt:591") }
-  { let __mbt_aa_7617 = touch.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7617, "screen_center_wbtest.mbt:592") }
+  { let __mbt_aa_7898 = touch.t.find(title) is Option::None; mbt_compat::assert_true(__mbt_aa_7898, "screen_center_wbtest.mbt:591") }
+  { let __mbt_aa_7899 = touch.t.find(keep) is Option::None; mbt_compat::assert_true(__mbt_aa_7899, "screen_center_wbtest.mbt:592") }
   shut(touch)
   screen_done(touch.t)
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "ui"
@@ -66,7 +66,7 @@ test "touch tablet: the sidebar's chats flung after the app was put away and bro
     let (w, h, side_w) = (840.0, 900.0, 300.0)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=2, loc="src/sfapp/side_fling_wbtest.mbt:54:13-54:92@stillfail")
     let log = t.drive("system {\"size_class\":{\"width\":\"expanded\",\"height\":\"regular\"}}\n")
-    { let __mbt_aa_25969 = log.contains("EXIT 0"); let __mbt_aa_25970 : String = log.join("\n"); if !(__mbt_aa_25969) { panic("assertion failed at side_fling_wbtest.mbt:56: " + __mbt_aa_25970) } }
+    { let __mbt_aa_26112 = log.contains("EXIT 0"); let __mbt_aa_26113 : String = log.join("\n"); if !(__mbt_aa_26112) { panic("assertion failed at side_fling_wbtest.mbt:56: " + __mbt_aa_26113) } }
     t.draw()
     t.run_for(window_opened_ms)
     t.drag(150.0, 780.0, 150.0, 300.0, steps=3)
@@ -93,5 +93,5 @@ test "touch tablet: the sidebar's chats flung after the app was put away and bro
     }
     said.push("glyphs moved on \{moved_on}: \{ui::list_text(gaps)}")
   }
-  { let __mbt_aa_25971 = said; if !(__mbt_aa_25971 == ["glyphs moved on false: []", "glyphs moved on true: []"]) { panic("assert_eq failed at side_fling_wbtest.mbt:83") } }
+  { let __mbt_aa_26114 = said; if !(__mbt_aa_26114 == ["glyphs moved on false: []", "glyphs moved on true: []"]) { panic("assert_eq failed at side_fling_wbtest.mbt:83") } }
 }

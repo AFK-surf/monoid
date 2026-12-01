@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -18,11 +18,11 @@ import "ui"
 test "the account: 注销账号 at its foot asks first, saying what goes" {
   let t = settings_tester("me")
   shown_on_page(t, "注销账号")
-  { let __mbt_aa_16259 = !sf::presenting(); mbt_compat::assert_true(__mbt_aa_16259, "me_legal_wbtest.mbt:7") }
+  { let __mbt_aa_16290 = !sf::presenting(); mbt_compat::assert_true(__mbt_aa_16290, "me_legal_wbtest.mbt:7") }
   t.tap_text("注销账号")
   t.frame()
-  { let __mbt_aa_16260 = sf::presenting(); let __mbt_aa_16261 : String = "asked first"; if !(__mbt_aa_16260) { panic("assertion failed at me_legal_wbtest.mbt:10: " + __mbt_aa_16261) } }
-  { let __mbt_aa_16262 = t.find("注销后无法恢复") is Some(_); mbt_compat::assert_true(__mbt_aa_16262, "me_legal_wbtest.mbt:11") }
+  { let __mbt_aa_16291 = sf::presenting(); let __mbt_aa_16292 : String = "asked first"; if !(__mbt_aa_16291) { panic("assertion failed at me_legal_wbtest.mbt:10: " + __mbt_aa_16292) } }
+  { let __mbt_aa_16293 = t.find("注销后无法恢复") is Some(_); mbt_compat::assert_true(__mbt_aa_16293, "me_legal_wbtest.mbt:11") }
 }
 
 ///|
@@ -30,9 +30,9 @@ test "关于: 服务条款 and 隐私政策 open still.fail's pages" {
   let t = settings_tester("about")
   shown_on_page(t, "隐私政策")
   t.tap_text("服务条款")
-  { let __mbt_aa_16263 = t.opened().contains("https://still.fail/terms"); mbt_compat::assert_true(__mbt_aa_16263, "me_legal_wbtest.mbt:19") }
+  { let __mbt_aa_16294 = t.opened().contains("https://still.fail/terms"); mbt_compat::assert_true(__mbt_aa_16294, "me_legal_wbtest.mbt:19") }
   t.tap_text("隐私政策")
-  { let __mbt_aa_16264 = t.opened().contains("https://still.fail/privacy"); mbt_compat::assert_true(__mbt_aa_16264, "me_legal_wbtest.mbt:21") }
+  { let __mbt_aa_16295 = t.opened().contains("https://still.fail/privacy"); mbt_compat::assert_true(__mbt_aa_16295, "me_legal_wbtest.mbt:21") }
 }
 
 ///|

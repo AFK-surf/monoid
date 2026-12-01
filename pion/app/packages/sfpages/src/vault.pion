@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -79,9 +79,9 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
   // (its blocks' keys, worked out once for each change of what it reads: what holds the page's list reads them alone)
   let keys = signals::computed(fn(_) {
     match vault_first_keys(ws(), view().value, include_discover=true) {
-      Some(keys) => keys
+      Some(keys) => vault_told_keys(view().value, keys, false)
       Option::None => {
-        let out = vault_library_keys(shown.get())
+        let out = vault_told_keys(view().value, vault_library_keys(shown.get()), true)
         if settings::flag(pw_view(), "enabled") {
           out.push("external-providers")
         }
@@ -1152,7 +1152,10 @@ fn vault_first_keys(ws : String, v : Option[mbt_compat::MbtJson], include_discov
     // (no safe mode: first check whether another device pre-authorized this one via first-time TOFU, otherwise
     // show face-to-face personal-lock approval; in safe mode, 安全 is where a device is approved)
     Some(_) if !settings::flag(v, "canSign") && !settings::flag(v, "locked") && settings::field(v, "tofuCandidate") is Some(_) => Some(with_pending(["tofu-confirm"]))
-    Some(_) if !settings::flag(v, "canSign") && !settings::flag(v, "locked") => Some(with_pending(["personal-lock"]))
+    // (the last 这不是我的 to be undone first: on this page too, where the stations went by what was dismissed)
+    // (the last 这不是我的 to be undone first: on this page too, where the stations went by what was dismissed)
+    Some(_) if !settings::flag(v, "canSign") && !settings::flag(v, "locked") =>
+    Some(with_pending(if settings::text(v, "elsewhereUndoText") != "" { ["elsewhere-undo", "personal-lock"] } else { ["personal-lock"] }))
     Some(_) if !settings::flag(v, "canSign") => Some(with_pending(["not-signer"]))
     // (not set up here — or only silently prepared a recovery-less BoxCert for a pending workspace join — while the
     // person has no vaults yet: keep showing 开启 so applying to join never flips the personal section into 暂无密钥 /
@@ -1191,17 +1194,20 @@ fn vault_first_node(b : view::View, core : settings::Core, here : () -> settings
         Some(e) => settings::error_text(e)
         Option::None => ""
       }
-    }, loc="src/sfpages/vault.mbt:1471:7-1476:9@stillfail")
-    "read-only" => sf::page_note_node(b, fn() { sf::t("android-settings.vault.readOnly") }, loc="src/sfpages/vault.mbt:1477:20-1477:92@stillfail")
+    }, loc="src/sfpages/vault.mbt:1473:7-1478:9@stillfail")
+    "read-only" => sf::page_note_node(b, fn() { sf::t("android-settings.vault.readOnly") }, loc="src/sfpages/vault.mbt:1479:20-1479:92@stillfail")
     "not-signer" => vault_gate_node(b, core, "web-pages.vault.notSigner", "web-pages.vault.notSignerWhy")
     "tofu-confirm" => vault_tofu_confirm_node(b, core, here, view)
     "personal-lock" => vault_personal_node(b, core, here)
+    "elsewhere" => vault_elsewhere_node(b, core, here, view)
+    "elsewhere-undo" => vault_elsewhere_undo_node(b, core, here, view)
     "confirm-signer" => vault_confirm_node(b, core, ws, view)
     // (what it waits for, in the core's words, nothing to press: it comes by itself)
     // (what it waits for, in the core's words, nothing to press: it comes by itself)
     "lock-waiting" =>
-    sf::page_card_node(b, fn(k) { sf::card_lines_node(k, fn() { "" }, words=fn() { settings::text(view().value, "stateText") }, loc="src/sfpages/vault.mbt:1484:37-1484:120@stillfail") }, loc="src/sfpages/vault.mbt:1484:7-1484:123@stillfail")
+    sf::page_card_node(b, fn(k) { sf::card_lines_node(k, fn() { "" }, words=fn() { settings::text(view().value, "stateText") }, loc="src/sfpages/vault.mbt:1488:37-1488:120@stillfail") }, loc="src/sfpages/vault.mbt:1488:7-1488:123@stillfail")
     "off" => vault_off_node(b, core, here, view)
+    "off-beside" => vault_off_node(b, core, here, view, beside=true)
     k if mbt_compat::str_has_prefix(k, "named/") => {
       let id = mbt_compat::str_to_owned(mbt_compat::str_exact_view(k, start=6))
       vault_named_node(b, core, ws, fn() { named.get(id) })
@@ -1222,16 +1228,122 @@ fn vault_personal_node(b : view::View, core : settings::Core, here : () -> setti
 }
 
 ///|
+/// 密钥's blocks `keys` (the library's, `library`; else what comes before it, vault_first_keys) with "elsewhere" first
+/// where the core's `vaults` (`v`) tells of devices their stations keep beside this device's (`elsewhereText`): over
+/// the library, or in the place of 开启 ("off"), which would make a vault the stations do not go by; never over what
+/// this device is to do first. Once some told of were said not to be theirs (`elsewhereSetup`), 开启 comes back under
+/// the card as the lesser way ("off-beside"): a station saying ever new geneses of its own never holds a vault back.
+/// The last 这不是我的 to be undone (`elsewhereUndoText`): its card ("elsewhere-undo") after the notice's, or first.
+fn vault_told_keys(v : Option[mbt_compat::MbtJson], keys : Array[String], library : Bool) -> Array[String] {
+  if !settings::flag(v, "canSign") || !(library || keys.contains("off")) {
+    return keys
+  }
+  let undo = if settings::text(v, "elsewhereUndoText") != "" { ["elsewhere-undo"] } else { [] }
+  if settings::text(v, "elsewhereText") == "" {
+    mbt_compat::arr_concat(undo, keys)
+  } else if settings::flag(v, "elsewhereSetup") {
+    mbt_compat::arr_concat(mbt_compat::arr_concat(["elsewhere"], undo), mbt_compat::arr_map(keys, fn(k) { if k == "off" { "off-beside" } else { k } }))
+  } else {
+    mbt_compat::arr_concat(mbt_compat::arr_concat(["elsewhere"], undo), mbt_compat::arr_filter(keys, fn(k) { k != "off" }))
+  }
+}
+
+///|
+/// The last 这不是我的 on this device, the core's words for it (`elsewhereUndoText`), with 撤销 at its foot
+/// (`adb.personalNotMineUndo`): those devices told of again, the way back where it was a mistake.
+fn vault_elsewhere_undo_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
+  let words = signals::computed(fn(_) { settings::text(view().value, "elsewhereUndoText") }, loc="src/sfpages/vault.mbt:1541:15-1541:83@stillfail")
+  let undo = fn() { sf::t("core-misc.personal.elsewhereUndo") }
+  sf::page_card_node(b, footed=true, fn(k) {
+    sf::card_lines_node(k, fn() { "" }, words=fn() { words.get() }, loc="src/sfpages/vault.mbt:1544:5-1544:68@stillfail")
+    sf::card_foot_node(k, fn(f) {
+      sf::button_node(f, undo, fn() {
+        // (the press its card shows, never a later one)
+        let batch = settings::field(signals::untracked(view).value, "elsewhereUndoBatch").unwrap_or(mbt_compat::MbtJson::number(-1.0))
+        settings::act(core, signals::untracked(undo), "adb.personalNotMineUndo", settings::obj([("sub", settings::str(signals::untracked(here).sub)), ("batch", batch)]))
+      }, tone=.Plain, busy=fn() { settings::is_doing(core, ["adb.personalNotMineUndo"], []) }, card_words=true, loc="src/sfpages/vault.mbt:1546:7-1557:8@stillfail")
+      |> ignore
+    }, loc="src/sfpages/vault.mbt:1545:5-1559:7@stillfail")
+  }, loc="src/sfpages/vault.mbt:1543:3-1560:5@stillfail")
+}
+
+///|
+/// Their stations keeping another set of trusted devices of the person's beside the ones this device is on (the
+/// core's `elsewhereText`, in its words, which name no lock): 发送批准请求 (`adb.personalJoin`) asks those devices to
+/// show a code, typed in here as 共享调试 has it (@settings.personal_join_node). Once one of them approves it, this
+/// device goes by those and the card goes; nothing changes till then. The core's `adbShare` is read only while this
+/// shows.
+fn vault_elsewhere_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
+  let adb = fn() { (core.topic)("adbShare", mbt_compat::ordered_map_new()).get().value }
+  // (this account's own lock as 共享调试 has it: its try to join, `pair`)
+  let mine = fn() -> Option[mbt_compat::MbtJson] {
+    let all = settings::items(adb(), "personal")
+    for l in all {
+      if settings::text(Some(l), "sub") == here().sub {
+        return Some(l)
+      }
+    }
+    mbt_compat::arr_get(all, 0)
+  }
+  let state = fn() { settings::text(settings::field(mine(), "pair"), "state") }
+  let request = fn() { sf::t("web-pages.security.request") }
+  let doing = fn() { settings::is_doing(core, ["adb.personalJoin", "adb.personalCode", "adb.personalNotMine"], []) }
+  let not_mine = fn() { sf::t("core-misc.personal.elsewhereNotMine") }
+  // (its words, and the note under it, told on only as they change: a vault's item changed runs none of what shows them)
+  let words = signals::computed(fn(_) { settings::text(view().value, "elsewhereText") }, loc="src/sfpages/vault.mbt:1586:15-1586:79@stillfail")
+  let note = signals::computed(fn(_) { settings::text(view().value, "elsewhereNoteText") }, loc="src/sfpages/vault.mbt:1587:14-1587:82@stillfail")
+  sf::page_card_node(b, footed=true, fn(k) {
+    // (under its words, what to do where 这不是我的 was a mistake: on the card it is of, while its buttons show)
+    sf::card_lines_node(k, fn() { "" }, words=fn() { words.get() }, note=fn() {
+      if (match state() { "" | "none" | "failed" | "done" => true, _ => false }) {
+        note.get()
+      } else {
+        ""
+      }
+    }, loc="src/sfpages/vault.mbt:1590:5-1596:7@stillfail")
+    sf::card_foot_node(k, fn(f) {
+      f.show(fn() { (match state() { "" | "none" | "failed" | "done" => true, _ => false }) }, fn(s) {
+        sf::button_node(s, request, fn() {
+          settings::act(core, signals::untracked(request), "adb.personalJoin", settings::obj([("sub", settings::str(signals::untracked(here).sub)), ("elsewhere", mbt_compat::MbtJson::boolean(true))]))
+        }, tone=.Primary, busy=doing, disabled=doing, card_words=true, loc="src/sfpages/vault.mbt:1599:9-1609:10@stillfail")
+        |> ignore
+      }, loc="src/sfpages/vault.mbt:1598:7-1611:9@stillfail")
+      // (not theirs, they say: never told again on this device, nothing else changed)
+      f.show(fn() { (match state() { "" | "none" | "failed" | "done" => true, _ => false }) }, fn(s) {
+        sf::button_node(s, not_mine, fn() {
+          // (only what this card shows: one told since it was drawn is not turned down with them)
+          let roots = settings::field(signals::untracked(view).value, "elsewhereRoots").unwrap_or(mbt_compat::MbtJson::array([]))
+          settings::act(core, signals::untracked(not_mine), "adb.personalNotMine", settings::obj([("sub", settings::str(signals::untracked(here).sub)), ("roots", roots)]))
+        }, tone=.Ghost, disabled=doing, card_words=true, loc="src/sfpages/vault.mbt:1614:9-1625:10@stillfail")
+        |> ignore
+      }, loc="src/sfpages/vault.mbt:1613:7-1627:9@stillfail")
+    }, loc="src/sfpages/vault.mbt:1597:5-1628:7@stillfail")
+  }, loc="src/sfpages/vault.mbt:1588:3-1629:5@stillfail")
+  // (asked: the code one of those devices shows, typed in here, as far as it got; under the card at the page's width,
+  // as the page that waits for approval has it, so its six boxes stand as there)
+  b.show(fn() { state() != "" && state() != "done" }, fn(j) {
+    sf::style_node(j, fn() { vault_elsewhere_join }, loc="src/sfpages/vault.mbt:1633:5-1633:53@stillfail")
+    settings::personal_join_node(j, core, mine)
+  }, loc="src/sfpages/vault.mbt:1632:3-1635:5@stillfail")
+}
+
+///|
+/// The code typed under the card (vault_elsewhere_node): as wide as the page that waits for approval keeps it
+/// (@sf.waiting_page_node's column), its words in the middle.
+// kept across runs: a value (no field of it changes)
+// moved to 00_init_order.pion: vault_elsewhere_join
+
+///|
 /// What the vault waits for before anything else (Gate, ToSecurity): said on a card (`title`, `why`: their words'
 /// keys), with the way there at its foot.
 fn vault_gate_node(b : view::View, core : settings::Core, title : String, why : String) -> Unit {
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { sf::t(title) }, note=fn() { sf::t(why) }, loc="src/sfpages/vault.mbt:1516:5-1516:76@stillfail")
+    sf::card_lines_node(k, fn() { sf::t(title) }, note=fn() { sf::t(why) }, loc="src/sfpages/vault.mbt:1649:5-1649:76@stillfail")
     sf::card_foot_node(k, fn(f) {
-      sf::button_node(f, fn() { sf::t("web-pages.vault.toSecurity") }, fn() { (core.push)(.Security) }, tone=.Primary, card_words=true, loc="src/sfpages/vault.mbt:1518:7-1518:134@stillfail")
+      sf::button_node(f, fn() { sf::t("web-pages.vault.toSecurity") }, fn() { (core.push)(.Security) }, tone=.Primary, card_words=true, loc="src/sfpages/vault.mbt:1651:7-1651:134@stillfail")
       |> ignore
-    }, loc="src/sfpages/vault.mbt:1517:5-1520:7@stillfail")
-  }, loc="src/sfpages/vault.mbt:1515:3-1521:5@stillfail")
+    }, loc="src/sfpages/vault.mbt:1650:5-1653:7@stillfail")
+  }, loc="src/sfpages/vault.mbt:1648:3-1654:5@stillfail")
 }
 
 ///|
@@ -1241,12 +1353,12 @@ fn vault_gate_node(b : view::View, core : settings::Core, title : String, why : 
 fn vault_confirm_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> settings::Read) -> Unit {
   let label = fn() { settings::text(view().value, "confirmText") }
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { "" }, words=fn() { settings::text(view().value, "stateText") }, loc="src/sfpages/vault.mbt:1531:5-1531:88@stillfail")
+    sf::card_lines_node(k, fn() { "" }, words=fn() { settings::text(view().value, "stateText") }, loc="src/sfpages/vault.mbt:1664:5-1664:88@stillfail")
     sf::card_foot_node(k, fn(f) {
-      sf::button_node(f, label, fn() { settings::lock_call(core, signals::untracked(ws), "confirmSigner", signals::untracked(label), []) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.confirmSigner"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.mbt:1533:7-1540:8@stillfail")
+      sf::button_node(f, label, fn() { settings::lock_call(core, signals::untracked(ws), "confirmSigner", signals::untracked(label), []) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.confirmSigner"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.mbt:1666:7-1673:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/vault.mbt:1532:5-1542:7@stillfail")
-  }, loc="src/sfpages/vault.mbt:1530:3-1543:5@stillfail")
+    }, loc="src/sfpages/vault.mbt:1665:5-1675:7@stillfail")
+  }, loc="src/sfpages/vault.mbt:1663:3-1676:5@stillfail")
 }
 
 ///|
@@ -1268,23 +1380,23 @@ fn vault_tofu_confirm_node(b : view::View, core : settings::Core, here : () -> s
       } else {
         sf::t("web-pages.vault.tofuConfirm.wordsUnnamed")
       }
-    }, note=fn() { sf::t("web-pages.vault.tofuConfirm.note") }, loc="src/sfpages/vault.mbt:1558:5-1570:6@stillfail")
+    }, note=fn() { sf::t("web-pages.vault.tofuConfirm.note") }, loc="src/sfpages/vault.mbt:1691:5-1703:6@stillfail")
     k.show(fn() { lock_code() != "" }, fn(c) {
-      sf::style_node(c, fn() { vt_code_box }, loc="src/sfpages/vault.mbt:1572:7-1572:46@stillfail")
+      sf::style_node(c, fn() { vt_code_box }, loc="src/sfpages/vault.mbt:1705:7-1705:46@stillfail")
       c
       .words_runs(.By(fn() {
         [text::span(sf::t("web-pages.vault.tofuConfirm.codeLabel"), color=sf::theme().p.muted), text::span(lock_code(), mono=true, bold=true, color=sf::theme().p.text)]
-      }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/vault.mbt:1573:7-1582:8@stillfail")
+      }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/vault.mbt:1706:7-1715:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/vault.mbt:1571:5-1584:7@stillfail")
+    }, loc="src/sfpages/vault.mbt:1704:5-1717:7@stillfail")
     k.show(multi, fn(w) {
-      sf::words_node(w, fn() { sf::t("web-pages.vault.tofuConfirm.multipleWarning") }, fn() { vt_danger_words }, loc="src/sfpages/vault.mbt:1586:7-1590:8@stillfail")
+      sf::words_node(w, fn() { sf::t("web-pages.vault.tofuConfirm.multipleWarning") }, fn() { vt_danger_words }, loc="src/sfpages/vault.mbt:1719:7-1723:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/vault.mbt:1585:5-1592:7@stillfail")
+    }, loc="src/sfpages/vault.mbt:1718:5-1725:7@stillfail")
     k.show(fn() { !multi() && partial() }, fn(w) {
-      sf::words_node(w, fn() { sf::t("web-pages.vault.tofuConfirm.partialOffline") }, fn() { vt_warn_words }, loc="src/sfpages/vault.mbt:1594:7-1598:8@stillfail")
+      sf::words_node(w, fn() { sf::t("web-pages.vault.tofuConfirm.partialOffline") }, fn() { vt_warn_words }, loc="src/sfpages/vault.mbt:1727:7-1731:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/vault.mbt:1593:5-1600:7@stillfail")
+    }, loc="src/sfpages/vault.mbt:1726:5-1733:7@stillfail")
     sf::card_foot_node(k, fn(f) {
       sf::button_node(f, fn() { sf::t("web-pages.vault.tofuConfirm.accept") }, fn() {
         let c = signals::untracked(cand)
@@ -1297,7 +1409,7 @@ fn vault_tofu_confirm_node(b : view::View, core : settings::Core, here : () -> s
       }, tone=.Primary, disabled=fn() {
         let c = cand()
         multi() || settings::text(c, "genesis") == "" || settings::text(c, "head") == "" || settings::text(c, "lockCodeDigest") == ""
-      }, busy=fn() { settings::is_doing(core, ["vault.acceptTofu"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.mbt:1602:7-1628:8@stillfail")
+      }, busy=fn() { settings::is_doing(core, ["vault.acceptTofu"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.mbt:1735:7-1761:8@stillfail")
       |> ignore
       sf::button_node(f, fn() { sf::t("web-pages.vault.tofuConfirm.reject") }, fn() {
         let c = signals::untracked(cand)
@@ -1305,24 +1417,27 @@ fn vault_tofu_confirm_node(b : view::View, core : settings::Core, here : () -> s
         if genesis != "" {
           settings::vault_act(core, signals::untracked(ws), "rejectTofu", [("genesis", settings::str(genesis))], sf::t("web-pages.vault.tofuConfirm.rejectWhat"), done=sf::t("web-pages.vault.tofuConfirm.rejected"))
         }
-      }, tone=.Plain, busy=fn() { settings::is_doing(core, ["vault.rejectTofu"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.mbt:1630:7-1650:8@stillfail")
+      }, tone=.Plain, busy=fn() { settings::is_doing(core, ["vault.rejectTofu"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.mbt:1763:7-1783:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/vault.mbt:1601:5-1652:7@stillfail")
-  }, loc="src/sfpages/vault.mbt:1557:3-1653:5@stillfail")
+    }, loc="src/sfpages/vault.mbt:1734:5-1785:7@stillfail")
+  }, loc="src/sfpages/vault.mbt:1690:3-1786:5@stillfail")
 }
 
 ///|
 /// Not set up on this device yet (Off): what it is, what agents do with it and how it is opened, a line each; 开启
 /// (confirmed first, then `vault.setup`) at its foot.
-fn vault_off_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
+/// `beside`: under the card of devices their stations keep (vault_elsewhere_node), the lesser way, its button plain.
+fn vault_off_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, beside? : Bool) -> Unit {
+  let beside = match beside { Some(__mbt_v) => __mbt_v, None => false }
+
   let ws = fn() { here().workspace }
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { sf::t("android-settings.vault.offTitle") }, words=fn() { sf::t("android-settings.vault.offWhat") }, note=fn() { sf::t("android-settings.vault.offAgents") + "\n" + sf::t("android-settings.vault.offUnlock") }, loc="src/sfpages/vault.mbt:1662:5-1667:6@stillfail")
+    sf::card_lines_node(k, fn() { sf::t("android-settings.vault.offTitle") }, words=fn() { sf::t("android-settings.vault.offWhat") }, note=fn() { sf::t("android-settings.vault.offAgents") + "\n" + sf::t("android-settings.vault.offUnlock") }, loc="src/sfpages/vault.mbt:1796:5-1801:6@stillfail")
     sf::card_foot_node(k, fn(f) {
-      sf::button_node(f, fn() { sf::t("android-settings.vault.turnOn") }, fn() { vault_setup_confirm(core, signals::untracked(here), signals::untracked(view).value, create_only=false) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["vault.setup"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.mbt:1669:7-1676:8@stillfail")
+      sf::button_node(f, fn() { sf::t("android-settings.vault.turnOn") }, fn() { vault_setup_confirm(core, signals::untracked(here), signals::untracked(view).value, create_only=false) }, tone=if beside { .Plain } else { .Primary }, busy=fn() { settings::is_doing(core, ["vault.setup"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.mbt:1803:7-1810:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/vault.mbt:1668:5-1678:7@stillfail")
-  }, loc="src/sfpages/vault.mbt:1661:3-1679:5@stillfail")
+    }, loc="src/sfpages/vault.mbt:1802:5-1812:7@stillfail")
+  }, loc="src/sfpages/vault.mbt:1795:3-1813:5@stillfail")
 }
 
 ///|
@@ -1335,9 +1450,9 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
     mbt_compat::ordered_map_get_mapkey(settings::recovery_words, ws()).unwrap_or([])
   }
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { sf::t("android-settings.vault.wordsTitle") }, words=fn() { sf::t("android-settings.vault.wordsWhy") }, note=fn() { sf::t("android-settings.vault.wordsOnce") }, loc="src/sfpages/vault.mbt:1692:5-1697:6@stillfail")
+    sf::card_lines_node(k, fn() { sf::t("android-settings.vault.wordsTitle") }, words=fn() { sf::t("android-settings.vault.wordsWhy") }, note=fn() { sf::t("android-settings.vault.wordsOnce") }, loc="src/sfpages/vault.mbt:1826:5-1831:6@stillfail")
     k.by_room(fn(all, given) {
-      all.row(.Is(true), loc="src/sfpages/vault.mbt:1699:7-1699:24@stillfail").wraps(.Is(Some(vt_words_row_gap)), loc="src/sfpages/vault.mbt:1699:7-1699:58@stillfail").padding(.Is((0.0, vt_words_top, 0.0, 0.0)), loc="src/sfpages/vault.mbt:1699:7-1699:101@stillfail") |> ignore
+      all.row(.Is(true), loc="src/sfpages/vault.mbt:1833:7-1833:24@stillfail").wraps(.Is(Some(vt_words_row_gap)), loc="src/sfpages/vault.mbt:1833:7-1833:58@stillfail").padding(.Is((0.0, vt_words_top, 0.0, 0.0)), loc="src/sfpages/vault.mbt:1833:7-1833:101@stillfail") |> ignore
       let cell_w = fn() {
         all.words_redone() |> ignore
         let room = given.width()
@@ -1347,17 +1462,17 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
         (room / cols.to_double()).floor()
       }
       all.each(fn() { mbt_compat::arr_makei(words().length(), fn(i) { i }) }, fn(i) { i }, fn(w, i) {
-        w.row(.Is(true), loc="src/sfpages/vault.mbt:1709:9-1709:24@stillfail").gap(.Is(vt_word_gap), loc="src/sfpages/vault.mbt:1709:9-1709:45@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/vault.mbt:1709:9-1709:69@stillfail").width(.By(fn() { Some(cell_w()) }), loc="src/sfpages/vault.mbt:1709:9-1709:104@stillfail").shrink(.Is(0.0), loc="src/sfpages/vault.mbt:1709:9-1709:120@stillfail") |> ignore
+        w.row(.Is(true), loc="src/sfpages/vault.mbt:1843:9-1843:24@stillfail").gap(.Is(vt_word_gap), loc="src/sfpages/vault.mbt:1843:9-1843:45@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/vault.mbt:1843:9-1843:69@stillfail").width(.By(fn() { Some(cell_w()) }), loc="src/sfpages/vault.mbt:1843:9-1843:104@stillfail").shrink(.Is(0.0), loc="src/sfpages/vault.mbt:1843:9-1843:120@stillfail") |> ignore
         w.box(fn(n) {
           // Keep index numbers out of drag selection so dragging the grid copies only the 24 words.
           n.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
-          sf::style_node(n, fn() { vt_word_number }, loc="src/sfpages/vault.mbt:1713:11-1713:53@stillfail")
-          sf::mono_line_node(n, fn() { (i.get() + 1).to_string() }, .Meta, fn() { sf::theme().p.subtle }, loc="src/sfpages/vault.mbt:1714:11-1714:105@stillfail")
-        }, loc="src/sfpages/vault.mbt:1710:9-1715:11@stillfail")
+          sf::style_node(n, fn() { vt_word_number }, loc="src/sfpages/vault.mbt:1847:11-1847:53@stillfail")
+          sf::mono_line_node(n, fn() { (i.get() + 1).to_string() }, .Meta, fn() { sf::theme().p.subtle }, loc="src/sfpages/vault.mbt:1848:11-1848:105@stillfail")
+        }, loc="src/sfpages/vault.mbt:1844:9-1849:11@stillfail")
         |> ignore
-        sf::mono_line_node(w, fn() { mbt_compat::arr_get(words(), i.get()).unwrap_or("") }, .Body, fn() { sf::theme().p.text }, loc="src/sfpages/vault.mbt:1717:9-1717:110@stillfail")
-      }, loc="src/sfpages/vault.mbt:1708:7-1718:9@stillfail")
-    }, loc="src/sfpages/vault.mbt:1698:5-1719:7@stillfail")
+        sf::mono_line_node(w, fn() { mbt_compat::arr_get(words(), i.get()).unwrap_or("") }, .Body, fn() { sf::theme().p.text }, loc="src/sfpages/vault.mbt:1851:9-1851:110@stillfail")
+      }, loc="src/sfpages/vault.mbt:1842:7-1852:9@stillfail")
+    }, loc="src/sfpages/vault.mbt:1832:5-1853:7@stillfail")
     |> ignore
     sf::card_foot_node(k, at_end=true, fn(f) {
       sf::button_node(f, fn() { sf::t("web-pages.vault.words.copy") }, fn() {
@@ -1367,7 +1482,7 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
           ui::haptic(.KeyboardTap)
           (core.say)(sf::t("android-settings.vault.copied"))
         }
-      }, tone=.Plain, icon="copy", loc="src/sfpages/vault.mbt:1722:7-1735:8@stillfail")
+      }, tone=.Plain, icon="copy", loc="src/sfpages/vault.mbt:1856:7-1869:8@stillfail")
       |> ignore
       sf::button_node(f, fn() { sf::t("web-pages.vault.words.download") }, fn() {
         let list = signals::untracked(words)
@@ -1375,7 +1490,7 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
           let content = list.join(" ") + "\n"
           sfbase::keep_bytes_now("stillfail-vault-recovery-words.txt", "text/plain; charset=utf-8", mbt_compat::utf8_encode(content), way=.Downloads)
         }
-      }, tone=.Plain, icon="download", loc="src/sfpages/vault.mbt:1737:7-1754:8@stillfail")
+      }, tone=.Plain, icon="download", loc="src/sfpages/vault.mbt:1871:7-1888:8@stillfail")
       |> ignore
       sf::button_node(f, fn() { sf::t("android-settings.vault.wordsDone") }, fn() {
         let w = signals::untracked(ws)
@@ -1394,10 +1509,10 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
             }
           }
         })
-      }, tone=.Primary, icon="check", loc="src/sfpages/vault.mbt:1756:7-1785:8@stillfail")
+      }, tone=.Primary, icon="check", loc="src/sfpages/vault.mbt:1890:7-1919:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/vault.mbt:1721:5-1787:7@stillfail")
-  }, loc="src/sfpages/vault.mbt:1691:3-1788:5@stillfail")
+    }, loc="src/sfpages/vault.mbt:1855:5-1921:7@stillfail")
+  }, loc="src/sfpages/vault.mbt:1825:3-1922:5@stillfail")
 }
 
 ///|
@@ -1462,14 +1577,14 @@ fn vault_all_node(b : view::View, core : settings::Core, ws : () -> String, view
       // (each secret by its vault and id: one added or taken out comes and goes where it is)
       found.show(fn() { all.rows.get().length() > 0 }, fn(s) {
         sf::group_node(s, fn(g) {
-          g.each(fn() { all.rows.get() }, fn(r) { r.0 }, fn(row, r) { vault_row_node(row, core, ws, fn() { r.get().1 }) }, loc="src/sfpages/vault.mbt:1851:11-1851:123@stillfail")
-        }, loc="src/sfpages/vault.mbt:1850:9-1852:11@stillfail")
-      }, loc="src/sfpages/vault.mbt:1849:7-1853:9@stillfail")
+          g.each(fn() { all.rows.get() }, fn(r) { r.0 }, fn(row, r) { vault_row_node(row, core, ws, fn() { r.get().1 }) }, loc="src/sfpages/vault.mbt:1985:11-1985:123@stillfail")
+        }, loc="src/sfpages/vault.mbt:1984:9-1986:11@stillfail")
+      }, loc="src/sfpages/vault.mbt:1983:7-1987:9@stillfail")
       // the accounts, folded under a row naming them (open where what is looked for is among them)
-      found.show(fn() { all.accounts.get().length() > 0 }, fn(s) { vault_accounts_node(s, core, all) }, loc="src/sfpages/vault.mbt:1855:7-1855:104@stillfail")
-      found.pick(fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, ws, what) }, loc="src/sfpages/vault.mbt:1856:7-1856:103@stillfail")
-    }, loc="src/sfpages/vault.mbt:1847:5-1857:7@stillfail")
-  }, loc="src/sfpages/vault.mbt:1843:3-1858:5@stillfail")
+      found.show(fn() { all.accounts.get().length() > 0 }, fn(s) { vault_accounts_node(s, core, all) }, loc="src/sfpages/vault.mbt:1989:7-1989:104@stillfail")
+      found.pick(fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, ws, what) }, loc="src/sfpages/vault.mbt:1990:7-1990:103@stillfail")
+    }, loc="src/sfpages/vault.mbt:1981:5-1991:7@stillfail")
+  }, loc="src/sfpages/vault.mbt:1977:3-1992:5@stillfail")
   |> ignore
 }
 
@@ -1498,10 +1613,10 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[mb
   // (a row's line: what is said of it, those words that are not empty, a dot between)
   let said = fn(words : Array[String]) { mbt_compat::arr_filter(words, fn(w) { w != "" }).join(" · ") }
   let vaults = fn() { settings::items(view(), "vaults") }
-  let topic_of = fn(rv : Option[mbt_compat::MbtJson]) { (core.topic)("vaultItems", ({ let __mbt_pairs_1887_62 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv, "id")))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1887_62) })).get() }
+  let topic_of = fn(rv : Option[mbt_compat::MbtJson]) { (core.topic)("vaultItems", ({ let __mbt_pairs_2021_62 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv, "id")))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2021_62) })).get() }
   // (each worked out once for each change of what it reads, read by all that shows it: the card's rows, whether there
   // are any, what is said in their place)
-  let reading = signals::computed(fn(_) { let mut a = false; for r in vaults() { if topic_of(Some(r)).value is None { a = true; break } }; a }, loc="src/sfpages/vault.mbt:1890:17-1890:144@stillfail")
+  let reading = signals::computed(fn(_) { let mut a = false; for r in vaults() { if topic_of(Some(r)).value is None { a = true; break } }; a }, loc="src/sfpages/vault.mbt:2024:17-2024:144@stillfail")
   // each vault's secrets, by name (the core's order); those it does not name, a row
   let rows = signals::computed(fn(_) {
     let plain = settings::flag(view(), "plain")
@@ -1528,11 +1643,11 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[mb
       }
     }
     mbt_compat::arr_concat(out, unnamed)
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:1892:14-1922:31@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:2026:14-2056:31@stillfail")
   // (the secrets found by their names: not found, whatever a vault does not name)
-  let named = signals::computed(fn(_) { mbt_compat::arr_iter(rows.get()).filter(fn(r) { r.1 is Secret(_, _, _, _, _) }).count() }, loc="src/sfpages/vault.mbt:1924:15-1924:116@stillfail")
+  let named = signals::computed(fn(_) { mbt_compat::arr_iter(rows.get()).filter(fn(r) { r.1 is Secret(_, _, _, _, _) }).count() }, loc="src/sfpages/vault.mbt:2058:15-2058:116@stillfail")
   // (the profiles' accounts in their groups, as the profiles list them)
-  let groups = signals::computed(fn(_) { settings::profile_groups(settings::items((core.topic)("profiles", ({ let __mbt_pairs_1927_59 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1927_59) })).get().value, "items")) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:1926:16-1929:4@stillfail")
+  let groups = signals::computed(fn(_) { settings::profile_groups(settings::items((core.topic)("profiles", ({ let __mbt_pairs_2061_59 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2061_59) })).get().value, "items")) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:2060:16-2063:4@stillfail")
   // the profiles' accounts, as the profiles list them: each its key, its title, what is said under it, its trouble, its
   // group, where it goes
   let accounts = signals::computed(fn(_) {
@@ -1549,21 +1664,21 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[mb
       }
     }
     out
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:1932:18-1955:31@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:2066:18-2089:31@stillfail")
   let kept_accounts = signals::computed(fn(_) {
     let mut n = 0
     for g in groups.get() {
       n += g.1.length()
     }
     n
-  }, loc="src/sfpages/vault.mbt:1956:23-1962:5@stillfail")
+  }, loc="src/sfpages/vault.mbt:2090:23-2096:5@stillfail")
   let at = signals::computed(fn(_) {
     let out : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     for i, r in rows.get() {
       out.set(r.0, i)
     }
     out
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:1963:12-1969:31@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:2097:12-2103:31@stillfail")
   VaultAll::{ rows: rows, at: at, named: named, accounts: accounts, kept_accounts: kept_accounts, reading: reading }
 }
 
@@ -1571,9 +1686,9 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[mb
 /// What 全部密钥's search is typed in (vault_find).
 fn vault_find_node(b : view::View) -> Unit {
   b.box(fn(f) {
-    sf::style_node(f, fn() { vt_find }, loc="src/sfpages/vault.mbt:1977:5-1977:40@stillfail")
+    sf::style_node(f, fn() { vt_find }, loc="src/sfpages/vault.mbt:2111:5-2111:40@stillfail")
     sf::input_node(f, vault_find, placeholder=sf::t("web-pages.vault.find")) |> ignore
-  }, loc="src/sfpages/vault.mbt:1976:3-1979:5@stillfail")
+  }, loc="src/sfpages/vault.mbt:2110:3-2113:5@stillfail")
   |> ignore
 }
 
@@ -1589,14 +1704,14 @@ fn vault_accounts_node(s : view::View, core : settings::Core, all : VaultAll) ->
       if signals::untracked(find) == "" {
         vault_accounts_open.set(!signals::untracked(open))
       }
-    }, note=fn() { if open() { "" } else { mbt_compat::arr_map(all.accounts.get(), fn(a) { a.1 }).join("、") } }, folds=open, lead=.LeadMade(fn(l) { l.width(.Is(Some(vt_no_mark_w)), loc="src/sfpages/vault.mbt:2001:29-2001:60@stillfail") |> ignore }), loc="src/sfpages/vault.mbt:1991:5-2002:6@stillfail")
+    }, note=fn() { if open() { "" } else { mbt_compat::arr_map(all.accounts.get(), fn(a) { a.1 }).join("、") } }, folds=open, lead=.LeadMade(fn(l) { l.width(.Is(Some(vt_no_mark_w)), loc="src/sfpages/vault.mbt:2135:29-2135:60@stillfail") |> ignore }), loc="src/sfpages/vault.mbt:2125:5-2136:6@stillfail")
     g.show(open, fn(o) {
       o.each(fn() { all.accounts.get() }, fn(a) { a.0 }, fn(row, a) {
         let av = fn() { a.get() }
-        sf::link_row_node(row, fn() { av().1 }, fn() { (core.push)(signals::untracked(av).5) }, note=fn() { av().2 }, trouble=fn() { av().3 }, lead=.LeadMade(fn(l) { l.pick(fn() { av().4 }, fn(m, group) { vt_group_mark_node(m, group) }, loc="src/sfpages/vault.mbt:2012:33-2012:103@stillfail") }), loc="src/sfpages/vault.mbt:2006:9-2013:10@stillfail")
-      }, loc="src/sfpages/vault.mbt:2004:7-2014:9@stillfail")
-    }, loc="src/sfpages/vault.mbt:2003:5-2015:7@stillfail")
-  }, loc="src/sfpages/vault.mbt:1989:3-2016:5@stillfail")
+        sf::link_row_node(row, fn() { av().1 }, fn() { (core.push)(signals::untracked(av).5) }, note=fn() { av().2 }, trouble=fn() { av().3 }, lead=.LeadMade(fn(l) { l.pick(fn() { av().4 }, fn(m, group) { vt_group_mark_node(m, group) }, loc="src/sfpages/vault.mbt:2146:33-2146:103@stillfail") }), loc="src/sfpages/vault.mbt:2140:9-2147:10@stillfail")
+      }, loc="src/sfpages/vault.mbt:2138:7-2148:9@stillfail")
+    }, loc="src/sfpages/vault.mbt:2137:5-2149:7@stillfail")
+  }, loc="src/sfpages/vault.mbt:2123:3-2150:5@stillfail")
 }
 
 ///|
@@ -1627,10 +1742,10 @@ fn vault_all_said_node(p : view::View, core : settings::Core, ws : () -> String,
         for x in vault_sample_items() {
           vault_row_node(g, core.quiet(), ws, fn() { VaultRow::Secret("", "", mbt_compat::MbtJson::object(x), false, true) })
         }
-      }, loc="src/sfpages/vault.mbt:2042:9-2046:11@stillfail")
-    }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.reading"), failing: [] } }, loc="src/sfpages/vault.mbt:2041:7-2047:86@stillfail")
-    2 => sf::page_note_node(p, fn() { sf::t("web-pages.vault.noMatch", args=[("q", mbt_compat::str_to_owned(mbt_compat::str_trim(vault_find.text(), chars=" ")))]) }, loc="src/sfpages/vault.mbt:2048:10-2048:134@stillfail")
-    3 => sf::page_note_node(p, fn() { sf::t("web-pages.vault.empty") }, loc="src/sfpages/vault.mbt:2049:10-2049:72@stillfail")
+      }, loc="src/sfpages/vault.mbt:2176:9-2180:11@stillfail")
+    }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.reading"), failing: [] } }, loc="src/sfpages/vault.mbt:2175:7-2181:86@stillfail")
+    2 => sf::page_note_node(p, fn() { sf::t("web-pages.vault.noMatch", args=[("q", mbt_compat::str_to_owned(mbt_compat::str_trim(vault_find.text(), chars=" ")))]) }, loc="src/sfpages/vault.mbt:2182:10-2182:134@stillfail")
+    3 => sf::page_note_node(p, fn() { sf::t("web-pages.vault.empty") }, loc="src/sfpages/vault.mbt:2183:10-2183:72@stillfail")
     _ => ()
   }
 }
@@ -1687,7 +1802,7 @@ fn vault_all_block(b : view::View, core : settings::Core, ws : () -> String, all
   match key {
     "find" => vault_find_node(b)
     "accounts" => vault_accounts_node(b, core, all)
-    "said" => b.pick(fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, ws, what) }, loc="src/sfpages/vault.mbt:2106:15-2106:107@stillfail")
+    "said" => b.pick(fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, ws, what) }, loc="src/sfpages/vault.mbt:2240:15-2240:107@stillfail")
     _ => {
       // (which piece of the card it is and its row, worked out once for each change of the list and told on only as
       // they change: a secret used, or one added, runs the bindings of the rows it changes, never every row's; as last,
@@ -1704,20 +1819,20 @@ fn vault_all_block(b : view::View, core : settings::Core, ws : () -> String, all
             Option::None => Option::None
           }
         }
-      }, loc="src/sfpages/vault.mbt:2111:66-2123:9@stillfail")
+      }, loc="src/sfpages/vault.mbt:2245:66-2257:9@stillfail")
       guard signals::untracked(fn() { held.get() }) is Some(_) else { return }
       let piece = signals::computed(fn(_) {
         match held.get() {
           Some((p, _)) => p
           Option::None => sf::CardPiece::CardWhole
         }
-      }, loc="src/sfpages/vault.mbt:2125:19-2130:9@stillfail")
-      let row = signals::computed(fn(_) { mbt_compat::opt_unwrap(held.get()).1 }, loc="src/sfpages/vault.mbt:2131:17-2131:67@stillfail")
+      }, loc="src/sfpages/vault.mbt:2259:19-2264:9@stillfail")
+      let row = signals::computed(fn(_) { mbt_compat::opt_unwrap(held.get()).1 }, loc="src/sfpages/vault.mbt:2265:17-2265:67@stillfail")
       // (as tall as its block, its piece of the card in it as tall: card_piece_node)
-      b.grow(.Is(1.0), loc="src/sfpages/vault.mbt:2133:7-2133:22@stillfail") |> ignore
+      b.grow(.Is(1.0), loc="src/sfpages/vault.mbt:2267:7-2267:22@stillfail") |> ignore
       sf::card_piece_node(b, fn() { piece.get() }, wide_group=true, fn(card) {
         vault_row_node(card, core, ws, fn() { row.get() })
-      }, loc="src/sfpages/vault.mbt:2134:7-2136:9@stillfail")
+      }, loc="src/sfpages/vault.mbt:2268:7-2270:9@stillfail")
     }
   }
 }
@@ -1754,9 +1869,9 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
           .join(" · ")
         }, lead=.LeadMade(fn(l) {
           l.pick(fn() { settings::kind_icon(settings::text(parts().2, "kind")) }, fn(m, icon) {
-            sf::icon_node(m, icon, vt_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/vault.mbt:2178:15-2178:80@stillfail") |> ignore
-          }, loc="src/sfpages/vault.mbt:2177:13-2179:15@stillfail")
-        }), goes=keyed, loc="src/sfpages/vault.mbt:2163:9-2182:10@stillfail")
+            sf::icon_node(m, icon, vt_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/vault.mbt:2312:15-2312:80@stillfail") |> ignore
+          }, loc="src/sfpages/vault.mbt:2311:13-2313:15@stillfail")
+        }), goes=keyed, loc="src/sfpages/vault.mbt:2297:9-2316:10@stillfail")
       }
       _ => {
         let words = fn() {
@@ -1765,9 +1880,9 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
             _ => ""
           }
         }
-        let lead : sf::RowLead = .LeadMade(fn(l : view::View) { l.width(.Is(Some(vt_no_mark_w)), loc="src/sfpages/vault.mbt:2191:64-2191:95@stillfail") |> ignore })
+        let lead : sf::RowLead = .LeadMade(fn(l : view::View) { l.width(.Is(Some(vt_no_mark_w)), loc="src/sfpages/vault.mbt:2325:64-2325:95@stillfail") |> ignore })
         if how == 3 {
-          sf::link_row_node(p, words, fn() { }, lead=lead, goes=false, loc="src/sfpages/vault.mbt:2193:11-2193:68@stillfail")
+          sf::link_row_node(p, words, fn() { }, lead=lead, goes=false, loc="src/sfpages/vault.mbt:2327:11-2327:68@stillfail")
         } else {
           sf::link_row_node(p, words, fn() {
             match signals::untracked(r) {
@@ -1775,11 +1890,11 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
               settings::act(core, sf::t("web-pages.vault.unlockWhat"), "vault.open", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("item", settings::str(first))]))
               _ => ()
             }
-          }, value=fn() { sf::t("web-pages.vault.unlock") }, value_lit=true, chevron=false, lead=lead, loc="src/sfpages/vault.mbt:2195:11-2209:12@stillfail")
+          }, value=fn() { sf::t("web-pages.vault.unlock") }, value_lit=true, chevron=false, lead=lead, loc="src/sfpages/vault.mbt:2329:11-2343:12@stillfail")
         }
       }
     }
-  }, loc="src/sfpages/vault.mbt:2153:3-2213:5@stillfail")
+  }, loc="src/sfpages/vault.mbt:2287:3-2347:5@stillfail")
 }
 
 ///|
@@ -1796,7 +1911,7 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
 /// may ask for it under it, a green dot at its end where agents are told of it; while they are read the first time,
 /// rows of made-up ones in their bones.
 fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[mbt_compat::MbtJson]) -> Unit {
-  let topic = fn() { (core.topic)("vaultItems", ({ let __mbt_pairs_2230_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv(), "id")))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2230_49) })).get() }
+  let topic = fn() { (core.topic)("vaultItems", ({ let __mbt_pairs_2364_49 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv(), "id")))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2364_49) })).get() }
   let list = fn() { settings::items(topic().value, "items") }
   sf::section_node(b, fn() { settings::text(rv(), "name") }, fn(s) {
     s.pick(fn() {
@@ -1810,18 +1925,18 @@ fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv
       }
     }, fn(p, what) {
       match what {
-        0 => sf::group_node(p, fn(g) { named_rows_node(g, list) }, loc="src/sfpages/vault.mbt:2246:16-2246:69@stillfail")
-        1 => sf::page_note_node(p, fn() { sf::t("android-settings.vault.empty") }, loc="src/sfpages/vault.mbt:2247:16-2247:85@stillfail")
-        2 => sf::page_note_node(p, fn() { mbt_compat::opt_map(topic().error, settings::error_text).unwrap_or("") }, bad=fn() { true }, loc="src/sfpages/vault.mbt:2248:16-2248:110@stillfail")
+        0 => sf::group_node(p, fn(g) { named_rows_node(g, list) }, loc="src/sfpages/vault.mbt:2380:16-2380:69@stillfail")
+        1 => sf::page_note_node(p, fn() { sf::t("android-settings.vault.empty") }, loc="src/sfpages/vault.mbt:2381:16-2381:85@stillfail")
+        2 => sf::page_note_node(p, fn() { mbt_compat::opt_map(topic().error, settings::error_text).unwrap_or("") }, bad=fn() { true }, loc="src/sfpages/vault.mbt:2382:16-2382:110@stillfail")
         // (read the first time: rows' shapes where its card's rows will be)
         // (read the first time: rows' shapes where its card's rows will be)
         _ =>
         sf::waiting_node(p, fn(w) {
-          sf::group_node(w, fn(g) { named_rows_node(g, fn() { mbt_compat::arr_map(vault_sample_items(), mbt_compat::MbtJson::object) }) }, loc="src/sfpages/vault.mbt:2252:15-2252:111@stillfail")
-        }, loc="src/sfpages/vault.mbt:2251:13-2253:15@stillfail")
+          sf::group_node(w, fn(g) { named_rows_node(g, fn() { mbt_compat::arr_map(vault_sample_items(), mbt_compat::MbtJson::object) }) }, loc="src/sfpages/vault.mbt:2386:15-2386:111@stillfail")
+        }, loc="src/sfpages/vault.mbt:2385:13-2387:15@stillfail")
       }
-    }, loc="src/sfpages/vault.mbt:2233:5-2256:6@stillfail")
-  }, loc="src/sfpages/vault.mbt:2232:3-2257:5@stillfail")
+    }, loc="src/sfpages/vault.mbt:2367:5-2390:6@stillfail")
+  }, loc="src/sfpages/vault.mbt:2366:3-2391:5@stillfail")
 }
 
 ///|
@@ -1830,26 +1945,26 @@ fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv
 fn named_rows_node(g : view::View, list : () -> Array[mbt_compat::MbtJson]) -> Unit {
   g.each(list, vault_id, fn(row, x) {
     let iv = fn() { Some(x.get()) }
-    sf::link_row_node(row, fn() { settings::opt_text(iv(), "name").unwrap_or(sf::t("android-settings.vault.lockedItem")) }, fn() { }, note=fn() { settings::text(iv(), "agentText") }, goes=false, tail=fn(e) { sf::state_dot_node(e, fn() { "up" }, size=vt_listed_side, loc="src/sfpages/vault.mbt:2272:20-2272:77@stillfail") }, tail_shown=fn() { settings::flag(iv(), "listed") }, loc="src/sfpages/vault.mbt:2266:5-2274:6@stillfail")
-  }, loc="src/sfpages/vault.mbt:2264:3-2275:5@stillfail")
+    sf::link_row_node(row, fn() { settings::opt_text(iv(), "name").unwrap_or(sf::t("android-settings.vault.lockedItem")) }, fn() { }, note=fn() { settings::text(iv(), "agentText") }, goes=false, tail=fn(e) { sf::state_dot_node(e, fn() { "up" }, size=vt_listed_side, loc="src/sfpages/vault.mbt:2406:20-2406:77@stillfail") }, tail_shown=fn() { settings::flag(iv(), "listed") }, loc="src/sfpages/vault.mbt:2400:5-2408:6@stillfail")
+  }, loc="src/sfpages/vault.mbt:2398:3-2409:5@stillfail")
 }
 
 ///|
 /// What a profile's group is by (@settings.group_mark's) as a node: a key's, else its provider's, 16 across.
 fn vt_group_mark_node(parent : view::View, group : String) -> Unit {
   match group {
-    "key" => sf::icon_node(parent, "key", vt_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/vault.mbt:2282:14-2282:85@stillfail") |> ignore
-    "service" => sf::provider_logo_node(parent, "", "service", vt_glyph, "", loc="src/sfpages/vault.mbt:2283:18-2283:77@stillfail") |> ignore
-    "colab" => sf::provider_logo_node(parent, "", "service", vt_glyph, "colab", loc="src/sfpages/vault.mbt:2284:16-2284:80@stillfail") |> ignore
+    "key" => sf::icon_node(parent, "key", vt_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/vault.mbt:2416:14-2416:85@stillfail") |> ignore
+    "service" => sf::provider_logo_node(parent, "", "service", vt_glyph, "", loc="src/sfpages/vault.mbt:2417:18-2417:77@stillfail") |> ignore
+    "colab" => sf::provider_logo_node(parent, "", "service", vt_glyph, "colab", loc="src/sfpages/vault.mbt:2418:16-2418:80@stillfail") |> ignore
     // signed in to an account: its provider's
     // signed in to an account: its provider's
-    "kimi" => sf::provider_logo_node(parent, "claude", "api-provider", vt_glyph, "kimi", loc="src/sfpages/vault.mbt:2286:15-2286:89@stillfail") |> ignore
-    "opencode" => sf::provider_logo_node(parent, "claude", "opencode-go", vt_glyph, "", loc="src/sfpages/vault.mbt:2287:19-2287:88@stillfail") |> ignore
+    "kimi" => sf::provider_logo_node(parent, "claude", "api-provider", vt_glyph, "kimi", loc="src/sfpages/vault.mbt:2420:15-2420:89@stillfail") |> ignore
+    "opencode" => sf::provider_logo_node(parent, "claude", "opencode-go", vt_glyph, "", loc="src/sfpages/vault.mbt:2421:19-2421:88@stillfail") |> ignore
     // a subscription: its vendor's, by the runtime it is (ChatGPT's Codex; SuperGrok's xAI, Cursor's, Devin's)
     // a subscription: its vendor's, by the runtime it is (ChatGPT's Codex; SuperGrok's xAI, Cursor's, Devin's)
-    "chatgpt" => sf::provider_logo_node(parent, "codex", "subscription", vt_glyph, "", loc="src/sfpages/vault.mbt:2289:18-2289:87@stillfail") |> ignore
-    "" => sf::provider_logo_node(parent, "claude", "subscription", vt_glyph, "", loc="src/sfpages/vault.mbt:2290:11-2290:81@stillfail") |> ignore
-    g => sf::provider_logo_node(parent, g, "subscription", vt_glyph, "", loc="src/sfpages/vault.mbt:2291:10-2291:73@stillfail") |> ignore
+    "chatgpt" => sf::provider_logo_node(parent, "codex", "subscription", vt_glyph, "", loc="src/sfpages/vault.mbt:2423:18-2423:87@stillfail") |> ignore
+    "" => sf::provider_logo_node(parent, "claude", "subscription", vt_glyph, "", loc="src/sfpages/vault.mbt:2424:11-2424:81@stillfail") |> ignore
+    g => sf::provider_logo_node(parent, g, "subscription", vt_glyph, "", loc="src/sfpages/vault.mbt:2425:10-2425:73@stillfail") |> ignore
   }
 }
 
@@ -1870,6 +1985,6 @@ fn vault_named_by(v : view::View, view : () -> settings::Read) -> signals::Keyed
     } else {
       []
     }
-  }, loc="src/sfpages/vault.mbt:2305:15-2312:5@stillfail")
+  }, loc="src/sfpages/vault.mbt:2439:15-2446:5@stillfail")
   v.keyed_by(fn() { named.get() }, vault_id)
 }

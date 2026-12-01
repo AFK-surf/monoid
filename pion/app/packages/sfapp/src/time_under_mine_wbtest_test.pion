@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "halt"
 import "mbt_compat"
@@ -53,12 +53,12 @@ test "the time under one's own message comes in where it rests, never jumping ac
       t.run_shown(sfbase::flight_desk_ms * 4.0)
       t.each_frame(Option::None)
       sffixture::fix_core_for.v = 0.0
-      { let __mbt_aa_28852 = sides.length() > 2; let __mbt_aa_28853 : String = "刚刚 seen in \{sides.length()} frames"; if !(__mbt_aa_28852) { panic("assertion failed at time_under_mine_wbtest.mbt:40: " + __mbt_aa_28853) } }
+      { let __mbt_aa_28995 = sides.length() > 2; let __mbt_aa_28996 : String = "刚刚 seen in \{sides.length()} frames"; if !(__mbt_aa_28995) { panic("assertion failed at time_under_mine_wbtest.mbt:40: " + __mbt_aa_28996) } }
       // (from one frame to the next its edges move as it grows, a few points; never across in one frame)
       for i in 1..<sides.length() {
         let (x0, e0) = sides[i - 1]
         let (x1, e1) = sides[i]
-        { let __mbt_aa_28854 = (x1 - x0).abs() <= time_step_most && (e1 - e0).abs() <= time_step_most; let __mbt_aa_28855 : String = "刚刚 from \{mbt_compat::double_to_string(x0)}..\{mbt_compat::double_to_string(e0)} to \{mbt_compat::double_to_string(x1)}..\{mbt_compat::double_to_string(e1)} in one frame"; if !(__mbt_aa_28854) { panic("assertion failed at time_under_mine_wbtest.mbt:45: " + __mbt_aa_28855) } }
+        { let __mbt_aa_28997 = (x1 - x0).abs() <= time_step_most && (e1 - e0).abs() <= time_step_most; let __mbt_aa_28998 : String = "刚刚 from \{mbt_compat::double_to_string(x0)}..\{mbt_compat::double_to_string(e0)} to \{mbt_compat::double_to_string(x1)}..\{mbt_compat::double_to_string(e1)} in one frame"; if !(__mbt_aa_28997) { panic("assertion failed at time_under_mine_wbtest.mbt:45: " + __mbt_aa_28998) } }
       }
     }
     _ => { halt::saying("no composer's field", loc="src/sfapp/time_under_mine_wbtest.mbt:20:60-20:95@stillfail") }
@@ -103,9 +103,9 @@ test "the time under one's own message, once seen, is not drawn from nothing aga
       t.run_shown(4000.0)
       t.each_frame(Option::None)
       sffixture::fix_core_for.v = 0.0
-      { let __mbt_aa_28856 = whole.v; let __mbt_aa_28857 : String = "刚刚 under one's own message never seen whole"; if !(__mbt_aa_28856) { panic("assertion failed at time_under_mine_wbtest.mbt:90: " + __mbt_aa_28857) } }
-      { let __mbt_aa_28858 = answered.v; let __mbt_aa_28859 : String = "the agent's answer never came"; if !(__mbt_aa_28858) { panic("assertion failed at time_under_mine_wbtest.mbt:91: " + __mbt_aa_28859) } }
-      { let __mbt_aa_28860 = least.v >= 0.999; let __mbt_aa_28861 : String = "刚刚 drawn at \{mbt_compat::double_to_string(least.v)} after it was seen whole"; if !(__mbt_aa_28860) { panic("assertion failed at time_under_mine_wbtest.mbt:92: " + __mbt_aa_28861) } }
+      { let __mbt_aa_28999 = whole.v; let __mbt_aa_29000 : String = "刚刚 under one's own message never seen whole"; if !(__mbt_aa_28999) { panic("assertion failed at time_under_mine_wbtest.mbt:90: " + __mbt_aa_29000) } }
+      { let __mbt_aa_29001 = answered.v; let __mbt_aa_29002 : String = "the agent's answer never came"; if !(__mbt_aa_29001) { panic("assertion failed at time_under_mine_wbtest.mbt:91: " + __mbt_aa_29002) } }
+      { let __mbt_aa_29003 = least.v >= 0.999; let __mbt_aa_29004 : String = "刚刚 drawn at \{mbt_compat::double_to_string(least.v)} after it was seen whole"; if !(__mbt_aa_29003) { panic("assertion failed at time_under_mine_wbtest.mbt:92: " + __mbt_aa_29004) } }
     }
     _ => { halt::saying("no composer's field", loc="src/sfapp/time_under_mine_wbtest.mbt:62:60-62:95@stillfail") }
   }

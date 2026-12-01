@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "dmath"
 import "mbt_compat"
@@ -208,26 +208,28 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
             row.pick(along_row=true, shown, fn(m, on) {
               if on {
                 m.box(fn(w) {
-                  style_node(w, fn() { video_capsule_words_slot }, loc="src/controls/icons.mbt:199:19-199:67@ui")
-                  words_node(w, fn() { "\{(dmin(1.0, dmax(0.0, part())) * 100.0).floor().to_int()}%" }, fn() { video_capsule_words }, loc="src/controls/icons.mbt:200:19-200:134@ui")
+                  style_node(w, fn() {
+                    video_capsule_words_slot.then(ui::style(min_w=.Fixed(media_badge_percent_min_w(w) + ui::Space::S1.px() + media_badge_optical_pr.px()), align=.AEnd))
+                  }, loc="src/controls/icons.mbt:199:19-206:21@ui")
+                  words_node(w, fn() { "\{(dmin(1.0, dmax(0.0, part())) * 100.0).floor().to_int()}%" }, fn() { video_capsule_words }, loc="src/controls/icons.mbt:207:19-207:134@ui")
                   |> ignore
-                }, loc="src/controls/icons.mbt:198:17-202:19@ui")
+                }, loc="src/controls/icons.mbt:198:17-209:19@ui")
                 |> ignore
               } else if length != "" {
                 m.box(fn(w) {
-                  style_node(w, fn() { video_capsule_words_slot }, loc="src/controls/icons.mbt:206:19-206:67@ui")
-                  words_node(w, fn() { length }, fn() { video_capsule_words }, loc="src/controls/icons.mbt:207:19-207:79@ui") |> ignore
-                }, loc="src/controls/icons.mbt:205:17-208:19@ui")
+                  style_node(w, fn() { video_capsule_words_slot }, loc="src/controls/icons.mbt:213:19-213:67@ui")
+                  words_node(w, fn() { length }, fn() { video_capsule_words }, loc="src/controls/icons.mbt:214:19-214:79@ui") |> ignore
+                }, loc="src/controls/icons.mbt:212:17-215:19@ui")
                 |> ignore
               }
-            }, loc="src/controls/icons.mbt:196:13-211:15@ui")
+            }, loc="src/controls/icons.mbt:196:13-218:15@ui")
           }
         }
-      }, loc="src/controls/icons.mbt:161:7-214:9@ui")
+      }, loc="src/controls/icons.mbt:161:7-221:9@ui")
       |> ignore
-    }, loc="src/controls/icons.mbt:141:5-216:7@ui")
+    }, loc="src/controls/icons.mbt:141:5-223:7@ui")
     |> ignore
-  }, loc="src/controls/icons.mbt:137:3-218:5@ui")
+  }, loc="src/controls/icons.mbt:137:3-225:5@ui")
   |> ignore
 }
 
@@ -427,7 +429,7 @@ fn read_numbers(text : String) -> Array[Double] {
   let mut point = false
   let mut div = 1.0
   let mut digits = false
-  { let __mbt_s_428 = text + " "; let __mbt_sn_428 = mbt_compat::str_byte_len(__mbt_s_428); let mut __mbt_sp_428 = 0; while __mbt_sp_428 < __mbt_sn_428 { let (__mbt_ch_428, __mbt_spn_428) = mbt_compat::str_cursor_step(__mbt_s_428, __mbt_sp_428); __mbt_sp_428 = __mbt_spn_428; let c = __mbt_ch_428;
+  { let __mbt_s_430 = text + " "; let __mbt_sn_430 = mbt_compat::str_byte_len(__mbt_s_430); let mut __mbt_sp_430 = 0; while __mbt_sp_430 < __mbt_sn_430 { let (__mbt_ch_430, __mbt_spn_430) = mbt_compat::str_cursor_step(__mbt_s_430, __mbt_sp_430); __mbt_sp_430 = __mbt_spn_430; let c = __mbt_ch_430;
     if c == ' ' {
       if digits {
         let v = m.to_double() / div

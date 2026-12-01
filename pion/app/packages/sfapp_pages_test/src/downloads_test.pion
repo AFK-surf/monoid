@@ -38,7 +38,7 @@ fn downloads_src(mode : String, list : Array[mbt_compat::MbtJson], calls : Array
   let part = match part { Some(__mbt_v) => __mbt_v, None => 4 * 1024 * 1024 }
 
   let base = sffixture::fixture(mode)
-  { let __mbt_su_b_984 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_1040 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "downloads" {
       // (a new answer each time it is told: its own copy of the rows and a version of its own, as the core's)
       let v = told.get() + 1
@@ -46,7 +46,7 @@ fn downloads_src(mode : String, list : Array[mbt_compat::MbtJson], calls : Array
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_984.topic_key, topic_keyed: __mbt_su_b_984.topic_keyed, topic_scope: __mbt_su_b_984.topic_scope, topic_alive: __mbt_su_b_984.topic_alive, topic_lease_own: __mbt_su_b_984.topic_lease_own, waits: __mbt_su_b_984.waits, generation: __mbt_su_b_984.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_1040.topic_key, topic_keyed: __mbt_su_b_1040.topic_keyed, topic_scope: __mbt_su_b_1040.topic_scope, topic_alive: __mbt_su_b_1040.topic_alive, topic_lease_own: __mbt_su_b_1040.topic_lease_own, waits: __mbt_su_b_1040.waits, generation: __mbt_su_b_1040.generation, call: fn(name, params, done) {
     calls.push((name, params))
     match name {
       "download.take" => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("taken", mbt_compat::MbtJson::True)]))))
@@ -54,7 +54,7 @@ fn downloads_src(mode : String, list : Array[mbt_compat::MbtJson], calls : Array
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_984.call_bytes, read_bytes: fn(name, params, done) {
+  }, call_bytes: __mbt_su_b_1040.call_bytes, read_bytes: fn(name, params, done) {
     calls.push((name, params))
     // (the saving's reads, off the device: a preview's own go to the fixture)
     if name == "download.read" {
@@ -65,7 +65,7 @@ fn downloads_src(mode : String, list : Array[mbt_compat::MbtJson], calls : Array
     } else {
       (base.read_bytes)(name, params, done)
     }
-  }, read_going: __mbt_su_b_984.read_going, stream: __mbt_su_b_984.stream, cancel: __mbt_su_b_984.cancel, sign_in: __mbt_su_b_984.sign_in, signing_in: __mbt_su_b_984.signing_in, sign_in_step: __mbt_su_b_984.sign_in_step, picture: __mbt_su_b_984.picture, picture_waits: __mbt_su_b_984.picture_waits, fatal: __mbt_su_b_984.fatal, file: __mbt_su_b_984.file, poster: __mbt_su_b_984.poster, draft_picture: __mbt_su_b_984.draft_picture, images: __mbt_su_b_984.images, now: __mbt_su_b_984.now, leave: __mbt_su_b_984.leave, release: __mbt_su_b_984.release, refresh: __mbt_su_b_984.refresh, read_only: __mbt_su_b_984.read_only, reads_ahead: __mbt_su_b_984.reads_ahead, asks_devices: __mbt_su_b_984.asks_devices, asks_outline: __mbt_su_b_984.asks_outline, switches_ahead: __mbt_su_b_984.switches_ahead, asks_station_updates: __mbt_su_b_984.asks_station_updates, asks_station_move: __mbt_su_b_984.asks_station_move, asks_station_workspaces: __mbt_su_b_984.asks_station_workspaces, asks_terminals: __mbt_su_b_984.asks_terminals, asks_agent_rates: __mbt_su_b_984.asks_agent_rates, swr_views: __mbt_su_b_984.swr_views, gates_opens: __mbt_su_b_984.gates_opens } }
+  }, read_going: __mbt_su_b_1040.read_going, stream: __mbt_su_b_1040.stream, cancel: __mbt_su_b_1040.cancel, sign_in: __mbt_su_b_1040.sign_in, signing_in: __mbt_su_b_1040.signing_in, sign_in_step: __mbt_su_b_1040.sign_in_step, picture: __mbt_su_b_1040.picture, picture_waits: __mbt_su_b_1040.picture_waits, fatal: __mbt_su_b_1040.fatal, file: __mbt_su_b_1040.file, poster: __mbt_su_b_1040.poster, draft_picture: __mbt_su_b_1040.draft_picture, images: __mbt_su_b_1040.images, now: __mbt_su_b_1040.now, leave: __mbt_su_b_1040.leave, release: __mbt_su_b_1040.release, refresh: __mbt_su_b_1040.refresh, read_only: __mbt_su_b_1040.read_only, reads_ahead: __mbt_su_b_1040.reads_ahead, asks_devices: __mbt_su_b_1040.asks_devices, asks_outline: __mbt_su_b_1040.asks_outline, switches_ahead: __mbt_su_b_1040.switches_ahead, asks_station_updates: __mbt_su_b_1040.asks_station_updates, asks_station_move: __mbt_su_b_1040.asks_station_move, asks_station_workspaces: __mbt_su_b_1040.asks_station_workspaces, asks_terminals: __mbt_su_b_1040.asks_terminals, asks_agent_rates: __mbt_su_b_1040.asks_agent_rates, swr_views: __mbt_su_b_1040.swr_views, gates_opens: __mbt_su_b_1040.gates_opens } }
 }
 
 ///|
@@ -110,35 +110,35 @@ test "downloads: a message's file and video offer 下载 by right click and long
       }
       t.draw()
       let role : view::Role = if platform == 0 { .MenuItem } else { .Button }
-      { let __mbt_aa_985 = t.query(role, label=sfbase::tr("web-main.chat.quote")) is Some(_); let __mbt_aa_986 : String = "\{platform} \{name}"; if !(__mbt_aa_985) { panic("assertion failed at downloads_test.mbt:109: " + __mbt_aa_986) } }
+      { let __mbt_aa_1041 = t.query(role, label=sfbase::tr("web-main.chat.quote")) is Some(_); let __mbt_aa_1042 : String = "\{platform} \{name}"; if !(__mbt_aa_1041) { panic("assertion failed at downloads_test.mbt:109: " + __mbt_aa_1042) } }
       t.click(role, label=sfbase::tr("web-main.preview.download"))
       t.frame()
       t.run_for(ui::move_most_ms)
       let starts = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.start" })
-      { let __mbt_aa_987 = starts.length(); let __mbt_aa_988 = 1; let __mbt_aa_989 : String = "\{platform} \{name}"; if !(__mbt_aa_987 == __mbt_aa_988) { panic("assert_eq failed at downloads_test.mbt:114" + ": " + __mbt_aa_989) } }
+      { let __mbt_aa_1043 = starts.length(); let __mbt_aa_1044 = 1; let __mbt_aa_1045 : String = "\{platform} \{name}"; if !(__mbt_aa_1043 == __mbt_aa_1044) { panic("assert_eq failed at downloads_test.mbt:114" + ": " + __mbt_aa_1045) } }
       let p = Some(starts[0].1)
-      { let __mbt_aa_990 = settings::text(p, "station"); let __mbt_aa_991 = "ws1/st1"; if !(__mbt_aa_990 == __mbt_aa_991) { panic("assert_eq failed at downloads_test.mbt:116") } }
-      { let __mbt_aa_992 = settings::text(p, "key"); let __mbt_aa_993 = "s-c1"; if !(__mbt_aa_992 == __mbt_aa_993) { panic("assert_eq failed at downloads_test.mbt:117") } }
-      { let __mbt_aa_994 = settings::text(p, "name"); let __mbt_aa_995 = name; if !(__mbt_aa_994 == __mbt_aa_995) { panic("assert_eq failed at downloads_test.mbt:118") } }
-      { let __mbt_aa_996 = settings::number(p, "size"); let __mbt_aa_997 = if name == "发布包.zip" { 52428800.0 } else { 5242880.0 }; if !(__mbt_aa_996 == __mbt_aa_997) { panic("assert_eq failed at downloads_test.mbt:119") } }
+      { let __mbt_aa_1046 = settings::text(p, "station"); let __mbt_aa_1047 = "ws1/st1"; if !(__mbt_aa_1046 == __mbt_aa_1047) { panic("assert_eq failed at downloads_test.mbt:116") } }
+      { let __mbt_aa_1048 = settings::text(p, "key"); let __mbt_aa_1049 = "s-c1"; if !(__mbt_aa_1048 == __mbt_aa_1049) { panic("assert_eq failed at downloads_test.mbt:117") } }
+      { let __mbt_aa_1050 = settings::text(p, "name"); let __mbt_aa_1051 = name; if !(__mbt_aa_1050 == __mbt_aa_1051) { panic("assert_eq failed at downloads_test.mbt:118") } }
+      { let __mbt_aa_1052 = settings::number(p, "size"); let __mbt_aa_1053 = if name == "发布包.zip" { 52428800.0 } else { 5242880.0 }; if !(__mbt_aa_1052 == __mbt_aa_1053) { panic("assert_eq failed at downloads_test.mbt:119") } }
       let from = settings::field(p, "from")
-      { let __mbt_aa_998 = settings::text(from, "session"); let __mbt_aa_999 = "s-c1"; if !(__mbt_aa_998 == __mbt_aa_999) { panic("assert_eq failed at downloads_test.mbt:121") } }
-      { let __mbt_aa_1000 = settings::text(settings::field(from, "file"), "name"); let __mbt_aa_1001 = name; if !(__mbt_aa_1000 == __mbt_aa_1001) { panic("assert_eq failed at downloads_test.mbt:122") } }
-      { let __mbt_aa_1002 = sfbase::viewer.get() is Option::None; mbt_compat::assert_true(__mbt_aa_1002, "downloads_test.mbt:123") }
+      { let __mbt_aa_1054 = settings::text(from, "session"); let __mbt_aa_1055 = "s-c1"; if !(__mbt_aa_1054 == __mbt_aa_1055) { panic("assert_eq failed at downloads_test.mbt:121") } }
+      { let __mbt_aa_1056 = settings::text(settings::field(from, "file"), "name"); let __mbt_aa_1057 = name; if !(__mbt_aa_1056 == __mbt_aa_1057) { panic("assert_eq failed at downloads_test.mbt:122") } }
+      { let __mbt_aa_1058 = sfbase::viewer.get() is Option::None; mbt_compat::assert_true(__mbt_aa_1058, "downloads_test.mbt:123") }
       if name == "发布包.zip" {
         list.push(listed(name, "going", 22020096.0, 52428800.0, "正在下载 42% · 50 MB"))
         told.set(told.get() + 1)
         t.draw()
-        { let __mbt_aa_1003 = t.find("正在下载 42% · 50 MB") is Some(_); mbt_compat::assert_true(__mbt_aa_1003, "downloads_test.mbt:128") }
+        { let __mbt_aa_1059 = t.find("正在下载 42% · 50 MB") is Some(_); mbt_compat::assert_true(__mbt_aa_1059, "downloads_test.mbt:128") }
         t.click(.Button, label=sfbase::tr("web-main.file.cancelDownload"))
         t.frame()
-        { let __mbt_aa_1004 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.cancel" }).length(); let __mbt_aa_1005 = 1; if !(__mbt_aa_1004 == __mbt_aa_1005) { panic("assert_eq failed at downloads_test.mbt:131") } }
+        { let __mbt_aa_1060 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.cancel" }).length(); let __mbt_aa_1061 = 1; if !(__mbt_aa_1060 == __mbt_aa_1061) { panic("assert_eq failed at downloads_test.mbt:131") } }
       } else {
         list.push(listed(name, "going", 1048576.0, 5242880.0, "正在下载 20% · 5 MB"))
         told.set(told.get() + 1)
         t.draw()
         t.run_for(sf::dur_ms)
-        { let __mbt_aa_1006 = t.find("20%") is Some(_); mbt_compat::assert_true(__mbt_aa_1006, "downloads_test.mbt:137") }
+        { let __mbt_aa_1062 = t.find("20%") is Some(_); mbt_compat::assert_true(__mbt_aa_1062, "downloads_test.mbt:137") }
       }
     }
   }
@@ -161,14 +161,14 @@ test "downloads: an image's menu downloads it and its picture shows the download
   t.click(.MenuItem, label=sfbase::tr("web-main.preview.download"))
   t.frame()
   let starts = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.start" })
-  { let __mbt_aa_1007 = starts.length(); let __mbt_aa_1008 = 1; if !(__mbt_aa_1007 == __mbt_aa_1008) { panic("assert_eq failed at downloads_test.mbt:160") } }
-  { let __mbt_aa_1009 = settings::text(Some(starts[0].1), "name"); let __mbt_aa_1010 = "compare.png"; if !(__mbt_aa_1009 == __mbt_aa_1010) { panic("assert_eq failed at downloads_test.mbt:161") } }
-  { let __mbt_aa_1011 = sfbase::viewer.get() is Option::None; mbt_compat::assert_true(__mbt_aa_1011, "downloads_test.mbt:162") }
+  { let __mbt_aa_1063 = starts.length(); let __mbt_aa_1064 = 1; if !(__mbt_aa_1063 == __mbt_aa_1064) { panic("assert_eq failed at downloads_test.mbt:160") } }
+  { let __mbt_aa_1065 = settings::text(Some(starts[0].1), "name"); let __mbt_aa_1066 = "compare.png"; if !(__mbt_aa_1065 == __mbt_aa_1066) { panic("assert_eq failed at downloads_test.mbt:161") } }
+  { let __mbt_aa_1067 = sfbase::viewer.get() is Option::None; mbt_compat::assert_true(__mbt_aa_1067, "downloads_test.mbt:162") }
   list.push(listed("compare.png", "going", 25.0, 100.0, "正在下载 25% · 100 B"))
   told.set(told.get() + 1)
   t.draw()
   t.run_for(sfpages::coming_after_ms + sfpages::coming_in_ms)
-  { let __mbt_aa_1012 = t.find("25%") is Some(_); let __mbt_aa_1013 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1012) { panic("assertion failed at downloads_test.mbt:167: " + __mbt_aa_1013) } }
+  { let __mbt_aa_1068 = t.find("25%") is Some(_); let __mbt_aa_1069 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1068) { panic("assertion failed at downloads_test.mbt:167: " + __mbt_aa_1069) } }
 }
 
 ///|
@@ -190,24 +190,24 @@ test "downloads: a message's video right clicked, 加载: the core brings it bef
     t.draw()
   }
   video()
-  { let __mbt_aa_1014 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == sfbase::tr("web-main.file.stopLoading") }).length(); let __mbt_aa_1015 = 0; if !(__mbt_aa_1014 == __mbt_aa_1015) { panic("assert_eq failed at downloads_test.mbt:189") } }
+  { let __mbt_aa_1070 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == sfbase::tr("web-main.file.stopLoading") }).length(); let __mbt_aa_1071 = 0; if !(__mbt_aa_1070 == __mbt_aa_1071) { panic("assert_eq failed at downloads_test.mbt:189") } }
   let first = sf::last_presented()
   // (the menu's 加载, its row: not the chat's words that hold the same, under it)
   let (lx, ly, lw, lh) = t.get(.MenuItem, label=sfbase::tr("web-main.file.load")).rect
   t.tap(lx + lw / 2.0, ly + lh / 2.0)
   t.frame()
-  { let __mbt_aa_1016 = sf::presented_open_of(first); mbt_compat::assert_false(__mbt_aa_1016, "downloads_test.mbt:195") }
+  { let __mbt_aa_1072 = sf::presented_open_of(first); mbt_compat::assert_false(__mbt_aa_1072, "downloads_test.mbt:195") }
   // (gone as it closes)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_1017 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.start" }).length(); let __mbt_aa_1018 = 0; if !(__mbt_aa_1017 == __mbt_aa_1018) { panic("assert_eq failed at downloads_test.mbt:198") } }
+  { let __mbt_aa_1073 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.start" }).length(); let __mbt_aa_1074 = 0; if !(__mbt_aa_1073 == __mbt_aa_1074) { panic("assert_eq failed at downloads_test.mbt:198") } }
   let wants = mbt_compat::arr_filter(calls, fn(m) { m.0 == "fill.want" })
-  { let __mbt_aa_1019 = wants.length(); let __mbt_aa_1020 = 1; if !(__mbt_aa_1019 == __mbt_aa_1020) { panic("assert_eq failed at downloads_test.mbt:200") } }
+  { let __mbt_aa_1075 = wants.length(); let __mbt_aa_1076 = 1; if !(__mbt_aa_1075 == __mbt_aa_1076) { panic("assert_eq failed at downloads_test.mbt:200") } }
   let p = Some(wants[0].1)
-  { let __mbt_aa_1021 = settings::text(p, "key"); let __mbt_aa_1022 = "s-c1"; if !(__mbt_aa_1021 == __mbt_aa_1022) { panic("assert_eq failed at downloads_test.mbt:202") } }
-  { let __mbt_aa_1023 = settings::text(p, "name"); let __mbt_aa_1024 = "演示录屏.mp4"; if !(__mbt_aa_1023 == __mbt_aa_1024) { panic("assert_eq failed at downloads_test.mbt:203") } }
-  { let __mbt_aa_1025 = settings::field(p, "from") is Some(mbt_compat::MbtJson::Object(_)); mbt_compat::assert_true(__mbt_aa_1025, "downloads_test.mbt:204") }
+  { let __mbt_aa_1077 = settings::text(p, "key"); let __mbt_aa_1078 = "s-c1"; if !(__mbt_aa_1077 == __mbt_aa_1078) { panic("assert_eq failed at downloads_test.mbt:202") } }
+  { let __mbt_aa_1079 = settings::text(p, "name"); let __mbt_aa_1080 = "演示录屏.mp4"; if !(__mbt_aa_1079 == __mbt_aa_1080) { panic("assert_eq failed at downloads_test.mbt:203") } }
+  { let __mbt_aa_1081 = settings::field(p, "from") is Some(mbt_compat::MbtJson::Object(_)); mbt_compat::assert_true(__mbt_aa_1081, "downloads_test.mbt:204") }
   // nothing opened over the chat
-  { let __mbt_aa_1026 = sfbase::viewer.get() is Option::None; mbt_compat::assert_true(__mbt_aa_1026, "downloads_test.mbt:206") }
+  { let __mbt_aa_1082 = sfbase::viewer.get() is Option::None; mbt_compat::assert_true(__mbt_aa_1082, "downloads_test.mbt:206") }
   // brought as loaded: how far over its picture, its menu stops it
   let id = "chat\nws1/st1\ns-c1\n演示录屏.mp4"
   let brought = fn(state : String, said : String, wanted : Bool) -> mbt_compat::MbtJson {
@@ -221,30 +221,30 @@ test "downloads: a message's video right clicked, 加载: the core brings it bef
   told.set(told.get() + 1)
   t.draw()
   t.run_for(sf::dur_ms)
-  { let __mbt_aa_1027 = t.find("20%") is Some(_); mbt_compat::assert_true(__mbt_aa_1027, "downloads_test.mbt:231") }
+  { let __mbt_aa_1083 = t.find("20%") is Some(_); mbt_compat::assert_true(__mbt_aa_1083, "downloads_test.mbt:231") }
   let stop_it = fn() {
     video()
-    { let __mbt_aa_1028 = sf::last_presented() != first && sf::presented_open_of(sf::last_presented()); mbt_compat::assert_true(__mbt_aa_1028, "downloads_test.mbt:234") }
+    { let __mbt_aa_1084 = sf::last_presented() != first && sf::presented_open_of(sf::last_presented()); mbt_compat::assert_true(__mbt_aa_1084, "downloads_test.mbt:234") }
     // (加载 alone, not in 停止加载)
-    { let __mbt_aa_1029 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == sfbase::tr("web-main.file.load") }).length(); let __mbt_aa_1030 = 0; if !(__mbt_aa_1029 == __mbt_aa_1030) { panic("assert_eq failed at downloads_test.mbt:236") } }
+    { let __mbt_aa_1085 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == sfbase::tr("web-main.file.load") }).length(); let __mbt_aa_1086 = 0; if !(__mbt_aa_1085 == __mbt_aa_1086) { panic("assert_eq failed at downloads_test.mbt:236") } }
     let stop = t.reachable(sfbase::tr("web-main.file.stopLoading"))
-    { let __mbt_aa_1031 = stop.length(); let __mbt_aa_1032 = 1; if !(__mbt_aa_1031 == __mbt_aa_1032) { panic("assert_eq failed at downloads_test.mbt:238") } }
+    { let __mbt_aa_1087 = stop.length(); let __mbt_aa_1088 = 1; if !(__mbt_aa_1087 == __mbt_aa_1088) { panic("assert_eq failed at downloads_test.mbt:238") } }
     t.tap(stop[0].0, stop[0].1)
     t.frame()
     t.run_for(motion::pop_out_ms)
   }
   stop_it()
-  { let __mbt_aa_1033 = mbt_compat::arr_map(mbt_compat::arr_filter(calls, fn(m) { m.0 == "fill.stop" }), fn(m) { settings::text(Some(m.1), "id") }); let __mbt_aa_1034 = [id]; if !(__mbt_aa_1033 == __mbt_aa_1034) { panic("assert_eq failed at downloads_test.mbt:244") } }
+  { let __mbt_aa_1089 = mbt_compat::arr_map(mbt_compat::arr_filter(calls, fn(m) { m.0 == "fill.stop" }), fn(m) { settings::text(Some(m.1), "id") }); let __mbt_aa_1090 = [id]; if !(__mbt_aa_1089 == __mbt_aa_1090) { panic("assert_eq failed at downloads_test.mbt:244") } }
   // brought in the background (opened and let go): the same, one thing whichever way it began
   keeping.clear()
   keeping.push(brought("queued", "后台缓存排队中 · 20%", false))
   told.set(told.get() + 1)
   t.draw()
   t.run_for(sf::dur_ms)
-  { let __mbt_aa_1035 = t.find("20%") is Some(_); mbt_compat::assert_true(__mbt_aa_1035, "downloads_test.mbt:251") }
+  { let __mbt_aa_1091 = t.find("20%") is Some(_); mbt_compat::assert_true(__mbt_aa_1091, "downloads_test.mbt:251") }
   stop_it()
-  { let __mbt_aa_1036 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "fill.stop" }).length(); let __mbt_aa_1037 = 2; if !(__mbt_aa_1036 == __mbt_aa_1037) { panic("assert_eq failed at downloads_test.mbt:253") } }
-  { let __mbt_aa_1038 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "fill.want" }).length(); let __mbt_aa_1039 = 1; let __mbt_aa_1040 : String = "加载 not asked again over it"; if !(__mbt_aa_1038 == __mbt_aa_1039) { panic("assert_eq failed at downloads_test.mbt:254" + ": " + __mbt_aa_1040) } }
+  { let __mbt_aa_1092 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "fill.stop" }).length(); let __mbt_aa_1093 = 2; if !(__mbt_aa_1092 == __mbt_aa_1093) { panic("assert_eq failed at downloads_test.mbt:253") } }
+  { let __mbt_aa_1094 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "fill.want" }).length(); let __mbt_aa_1095 = 1; let __mbt_aa_1096 : String = "加载 not asked again over it"; if !(__mbt_aa_1094 == __mbt_aa_1095) { panic("assert_eq failed at downloads_test.mbt:254" + ": " + __mbt_aa_1096) } }
 }
 
 ///|
@@ -257,22 +257,22 @@ test "downloads: one the core has all here is taken once, read off the device a 
   t.frame()
   t.frame()
   t.frame()
-  { let __mbt_aa_1041 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.take" }).length(); let __mbt_aa_1042 = 1; if !(__mbt_aa_1041 == __mbt_aa_1042) { panic("assert_eq failed at downloads_test.mbt:267") } }
+  { let __mbt_aa_1097 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.take" }).length(); let __mbt_aa_1098 = 1; if !(__mbt_aa_1097 == __mbt_aa_1098) { panic("assert_eq failed at downloads_test.mbt:267") } }
   // read off the device, as the core keeps it with its chat (not asked of the station again), 4 at a time
   let reads = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.read" })
-  { let __mbt_aa_1043 = mbt_compat::arr_map(reads, fn(r) { settings::number(Some(r.1), "offset") }); let __mbt_aa_1044 = [0.0, 4.0, 8.0]; if !(__mbt_aa_1043 == __mbt_aa_1044) { panic("assert_eq failed at downloads_test.mbt:270") } }
-  { let __mbt_aa_1045 = settings::text(Some(reads[0].1), "id"); let __mbt_aa_1046 = "ws1/st1|s-c1|dist.zip"; if !(__mbt_aa_1045 == __mbt_aa_1046) { panic("assert_eq failed at downloads_test.mbt:271") } }
+  { let __mbt_aa_1099 = mbt_compat::arr_map(reads, fn(r) { settings::number(Some(r.1), "offset") }); let __mbt_aa_1100 = [0.0, 4.0, 8.0]; if !(__mbt_aa_1099 == __mbt_aa_1100) { panic("assert_eq failed at downloads_test.mbt:270") } }
+  { let __mbt_aa_1101 = settings::text(Some(reads[0].1), "id"); let __mbt_aa_1102 = "ws1/st1|s-c1|dist.zip"; if !(__mbt_aa_1101 == __mbt_aa_1102) { panic("assert_eq failed at downloads_test.mbt:271") } }
   // nothing of it read whole
-  { let __mbt_aa_1047 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "station.file" }).length(); let __mbt_aa_1048 = 0; if !(__mbt_aa_1047 == __mbt_aa_1048) { panic("assert_eq failed at downloads_test.mbt:273") } }
+  { let __mbt_aa_1103 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "station.file" }).length(); let __mbt_aa_1104 = 0; if !(__mbt_aa_1103 == __mbt_aa_1104) { panic("assert_eq failed at downloads_test.mbt:273") } }
   let kept = t.kept()
-  { let __mbt_aa_1049 = kept.length(); let __mbt_aa_1050 = 1; if !(__mbt_aa_1049 == __mbt_aa_1050) { panic("assert_eq failed at downloads_test.mbt:275") } }
-  { let __mbt_aa_1051 = kept[0].0; let __mbt_aa_1052 = "dist.zip"; if !(__mbt_aa_1051 == __mbt_aa_1052) { panic("assert_eq failed at downloads_test.mbt:276") } }
-  { let __mbt_aa_1053 = kept[0].1; let __mbt_aa_1054 = "application/zip"; if !(__mbt_aa_1053 == __mbt_aa_1054) { panic("assert_eq failed at downloads_test.mbt:277") } }
-  { let __mbt_aa_1055 = kept[0].2; let __mbt_aa_1056 = bytes; if !(__mbt_aa_1055 == __mbt_aa_1056) { panic("assert_eq failed at downloads_test.mbt:278") } }
+  { let __mbt_aa_1105 = kept.length(); let __mbt_aa_1106 = 1; if !(__mbt_aa_1105 == __mbt_aa_1106) { panic("assert_eq failed at downloads_test.mbt:275") } }
+  { let __mbt_aa_1107 = kept[0].0; let __mbt_aa_1108 = "dist.zip"; if !(__mbt_aa_1107 == __mbt_aa_1108) { panic("assert_eq failed at downloads_test.mbt:276") } }
+  { let __mbt_aa_1109 = kept[0].1; let __mbt_aa_1110 = "application/zip"; if !(__mbt_aa_1109 == __mbt_aa_1110) { panic("assert_eq failed at downloads_test.mbt:277") } }
+  { let __mbt_aa_1111 = kept[0].2; let __mbt_aa_1112 = bytes; if !(__mbt_aa_1111 == __mbt_aa_1112) { panic("assert_eq failed at downloads_test.mbt:278") } }
   // the host has answered: done, once, with where the host put it (read back from there: the core's `saved`)
   let done = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.done" })
-  { let __mbt_aa_1057 = mbt_compat::arr_map(done, fn(m) { settings::text(Some(m.1), "id") }); let __mbt_aa_1058 = ["ws1/st1|s-c1|dist.zip"]; if !(__mbt_aa_1057 == __mbt_aa_1058) { panic("assert_eq failed at downloads_test.mbt:281") } }
-  { let __mbt_aa_1059 = settings::text(Some(done[0].1), "at"); let __mbt_aa_1060 = "Download/dist.zip"; if !(__mbt_aa_1059 == __mbt_aa_1060) { panic("assert_eq failed at downloads_test.mbt:282") } }
+  { let __mbt_aa_1113 = mbt_compat::arr_map(done, fn(m) { settings::text(Some(m.1), "id") }); let __mbt_aa_1114 = ["ws1/st1|s-c1|dist.zip"]; if !(__mbt_aa_1113 == __mbt_aa_1114) { panic("assert_eq failed at downloads_test.mbt:281") } }
+  { let __mbt_aa_1115 = settings::text(Some(done[0].1), "at"); let __mbt_aa_1116 = "Download/dist.zip"; if !(__mbt_aa_1115 == __mbt_aa_1116) { panic("assert_eq failed at downloads_test.mbt:282") } }
 }
 
 ///|
@@ -293,8 +293,8 @@ test "downloads: a file sent up is saved under its original name" {
   t.frame()
   t.frame()
   t.frame()
-  { let __mbt_aa_1061 = mbt_compat::arr_map(t.kept(), fn(k) { k.0 }); let __mbt_aa_1062 = ["report.pdf"]; if !(__mbt_aa_1061 == __mbt_aa_1062) { panic("assert_eq failed at downloads_test.mbt:303") } }
-  { let __mbt_aa_1063 = settings::text(Some(mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.done" })[0].1), "at"); let __mbt_aa_1064 = "Download/report.pdf"; if !(__mbt_aa_1063 == __mbt_aa_1064) { panic("assert_eq failed at downloads_test.mbt:304") } }
+  { let __mbt_aa_1117 = mbt_compat::arr_map(t.kept(), fn(k) { k.0 }); let __mbt_aa_1118 = ["report.pdf"]; if !(__mbt_aa_1117 == __mbt_aa_1118) { panic("assert_eq failed at downloads_test.mbt:303") } }
+  { let __mbt_aa_1119 = settings::text(Some(mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.done" })[0].1), "at"); let __mbt_aa_1120 = "Download/report.pdf"; if !(__mbt_aa_1119 == __mbt_aa_1120) { panic("assert_eq failed at downloads_test.mbt:304") } }
 }
 
 ///|
@@ -313,8 +313,8 @@ test "downloads: on a phone a picture or a film is kept in the photo album, said
     t.frame()
     t.frame()
     t.frame()
-    { let __mbt_aa_1065 = mbt_compat::arr_map(t.kept_ways(), fn(k) { (k.0, (k.1).to_string()) }); let __mbt_aa_1066 = [(name, way)]; if !(__mbt_aa_1065 == __mbt_aa_1066) { panic("assert_eq failed at downloads_test.mbt:323") } }
-    { let __mbt_aa_1067 = t.find(said) is Some(_); let __mbt_aa_1068 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) })}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_1067) { panic("assertion failed at downloads_test.mbt:324: " + __mbt_aa_1068) } }
+    { let __mbt_aa_1121 = mbt_compat::arr_map(t.kept_ways(), fn(k) { (k.0, (k.1).to_string()) }); let __mbt_aa_1122 = [(name, way)]; if !(__mbt_aa_1121 == __mbt_aa_1122) { panic("assert_eq failed at downloads_test.mbt:323") } }
+    { let __mbt_aa_1123 = t.find(said) is Some(_); let __mbt_aa_1124 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) })}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_1123) { panic("assertion failed at downloads_test.mbt:324: " + __mbt_aa_1124) } }
   }
 }
 
@@ -327,14 +327,14 @@ test "downloads: a file's card says how far the core has downloaded it in its si
   sfapp::open_fixture_mode("chat-download")
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/downloads_test.mbt:335:11-335:100@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1069 = t.find("正在下载 42% · 50 MB") is Some(_); let __mbt_aa_1070 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1069) { panic("assertion failed at downloads_test.mbt:337: " + __mbt_aa_1070) } }
+  { let __mbt_aa_1125 = t.find("正在下载 42% · 50 MB") is Some(_); let __mbt_aa_1126 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1125) { panic("assertion failed at downloads_test.mbt:337: " + __mbt_aa_1126) } }
   // (in its size's place)
-  { let __mbt_aa_1071 = !mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "50 MB" }); mbt_compat::assert_true(__mbt_aa_1071, "downloads_test.mbt:339") }
+  { let __mbt_aa_1127 = !mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "50 MB" }); mbt_compat::assert_true(__mbt_aa_1127, "downloads_test.mbt:339") }
   t.click(.Button, label=sfbase::tr("web-main.file.cancelDownload"))
   t.frame()
-  { let __mbt_aa_1072 = mbt_compat::arr_map(mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.cancel" }), fn(m) { settings::text(Some(m.1), "id") }); let __mbt_aa_1073 = ["ws1/st1|s-c1|发布包.zip"]; if !(__mbt_aa_1072 == __mbt_aa_1073) { panic("assert_eq failed at downloads_test.mbt:342") } }
+  { let __mbt_aa_1128 = mbt_compat::arr_map(mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.cancel" }), fn(m) { settings::text(Some(m.1), "id") }); let __mbt_aa_1129 = ["ws1/st1|s-c1|发布包.zip"]; if !(__mbt_aa_1128 == __mbt_aa_1129) { panic("assert_eq failed at downloads_test.mbt:342") } }
   // nothing opened by it
-  { let __mbt_aa_1074 = sfbase::viewer.get() is Option::None; mbt_compat::assert_true(__mbt_aa_1074, "downloads_test.mbt:344") }
+  { let __mbt_aa_1130 = sfbase::viewer.get() is Option::None; mbt_compat::assert_true(__mbt_aa_1130, "downloads_test.mbt:344") }
   // the desk's: failed, why, in its size's place; ↻ asks it again
   sfapp::new_run()
   let failed = listed("发布包.zip", "failed", 0.0, 52428800.0, "下载失败：无法连接 station")
@@ -342,11 +342,11 @@ test "downloads: a file's card says how far the core has downloaded it in its si
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/downloads_test.mbt:349:11-349:101@stillfail")
   sfapp::open_fixture_mode("chat-download")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1075 = t.find("下载失败：无法连接 station") is Some(_); let __mbt_aa_1076 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1075) { panic("assertion failed at downloads_test.mbt:352: " + __mbt_aa_1076) } }
+  { let __mbt_aa_1131 = t.find("下载失败：无法连接 station") is Some(_); let __mbt_aa_1132 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1131) { panic("assertion failed at downloads_test.mbt:352: " + __mbt_aa_1132) } }
   t.click(.Button, label=sfbase::tr("web-main.file.retryDownload"))
   t.frame()
   let again = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.retry" })
-  { let __mbt_aa_1077 = mbt_compat::arr_map(again, fn(m) { settings::text(Some(m.1), "id") }); let __mbt_aa_1078 = ["ws1/st1|s-c1|发布包.zip"]; if !(__mbt_aa_1077 == __mbt_aa_1078) { panic("assert_eq failed at downloads_test.mbt:356") } }
+  { let __mbt_aa_1133 = mbt_compat::arr_map(again, fn(m) { settings::text(Some(m.1), "id") }); let __mbt_aa_1134 = ["ws1/st1|s-c1|发布包.zip"]; if !(__mbt_aa_1133 == __mbt_aa_1134) { panic("assert_eq failed at downloads_test.mbt:356") } }
 }
 
 ///|
@@ -358,7 +358,7 @@ test "downloads: a video's block in the chat says how far the core has downloade
   sfapp::open_fixture_mode("chat-download")
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/downloads_test.mbt:366:11-366:100@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1079 = t.find("20%") is Some(_); let __mbt_aa_1080 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1079) { panic("assertion failed at downloads_test.mbt:368: " + __mbt_aa_1080) } }
+  { let __mbt_aa_1135 = t.find("20%") is Some(_); let __mbt_aa_1136 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1135) { panic("assertion failed at downloads_test.mbt:368: " + __mbt_aa_1136) } }
 }
 
 ///|
@@ -379,14 +379,14 @@ test "downloads: on the desk a file's sheet fills from its foot as the core down
     let least = fn(a : Array[Double]) { mbt_compat::arr_fold(a, 100.0, fn(m, y) { if y < m { y } else { m } }) }
     let most = fn(a : Array[Double]) { mbt_compat::arr_fold(a, 0.0, fn(m, y) { if y > m { y } else { m } }) }
     // nothing of it here: nothing filled
-    { let __mbt_aa_1081 = ys(0.0).length(); let __mbt_aa_1082 = 0; if !(__mbt_aa_1081 == __mbt_aa_1082) { panic("assert_eq failed at downloads_test.mbt:389") } }
+    { let __mbt_aa_1137 = ys(0.0).length(); let __mbt_aa_1138 = 0; if !(__mbt_aa_1137 == __mbt_aa_1138) { panic("assert_eq failed at downloads_test.mbt:389") } }
     // a quarter: from 27 down to its foot (34.25)
-    { let __mbt_aa_1083 = (least(ys(0.25)) - 27.0).abs() < 0.001; let __mbt_aa_1084 : String = "\{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(least(ys(0.25)))}"; if !(__mbt_aa_1083) { panic("assertion failed at downloads_test.mbt:391: " + __mbt_aa_1084) } }
-    { let __mbt_aa_1085 = (most(ys(0.25)) - 34.25).abs() < 0.01; let __mbt_aa_1086 : String = "\{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(most(ys(0.25)))}"; if !(__mbt_aa_1085) { panic("assertion failed at downloads_test.mbt:392: " + __mbt_aa_1086) } }
+    { let __mbt_aa_1139 = (least(ys(0.25)) - 27.0).abs() < 0.001; let __mbt_aa_1140 : String = "\{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(least(ys(0.25)))}"; if !(__mbt_aa_1139) { panic("assertion failed at downloads_test.mbt:391: " + __mbt_aa_1140) } }
+    { let __mbt_aa_1141 = (most(ys(0.25)) - 34.25).abs() < 0.01; let __mbt_aa_1142 : String = "\{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(most(ys(0.25)))}"; if !(__mbt_aa_1141) { panic("assertion failed at downloads_test.mbt:392: " + __mbt_aa_1142) } }
     // three quarters: from 9, where its fold ends
-    { let __mbt_aa_1087 = (least(ys(0.75)) - 9.0).abs() < 0.001; let __mbt_aa_1088 : String = "\{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(least(ys(0.75)))}"; if !(__mbt_aa_1087) { panic("assertion failed at downloads_test.mbt:394: " + __mbt_aa_1088) } }
+    { let __mbt_aa_1143 = (least(ys(0.75)) - 9.0).abs() < 0.001; let __mbt_aa_1144 : String = "\{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(least(ys(0.75)))}"; if !(__mbt_aa_1143) { panic("assertion failed at downloads_test.mbt:394: " + __mbt_aa_1144) } }
     // whole: the whole sheet, from its top (1.75)
-    { let __mbt_aa_1089 = (least(ys(1.0)) - 1.75).abs() < 0.001; let __mbt_aa_1090 : String = "\{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(least(ys(1.0)))}"; if !(__mbt_aa_1089) { panic("assertion failed at downloads_test.mbt:396: " + __mbt_aa_1090) } }
+    { let __mbt_aa_1145 = (least(ys(1.0)) - 1.75).abs() < 0.001; let __mbt_aa_1146 : String = "\{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(least(ys(1.0)))}"; if !(__mbt_aa_1145) { panic("assertion failed at downloads_test.mbt:396: " + __mbt_aa_1146) } }
   }
 }
 
@@ -403,12 +403,12 @@ test "downloads: 下载 on a file told of asks the core to download it, which go
   t.tap(x, y)
   t.frame()
   let starts = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.start" })
-  { let __mbt_aa_1091 = starts.length(); let __mbt_aa_1092 = 1; if !(__mbt_aa_1091 == __mbt_aa_1092) { panic("assert_eq failed at downloads_test.mbt:413") } }
-  { let __mbt_aa_1093 = settings::field(Some(starts[0].1), "name"); let __mbt_aa_1094 = Some(mbt_compat::MbtJson::string("dist.zip")); if !(__mbt_aa_1093 == __mbt_aa_1094) { panic("assert_eq failed at downloads_test.mbt:414") } }
-  { let __mbt_aa_1095 = settings::field(Some(starts[0].1), "key"); let __mbt_aa_1096 = Some(mbt_compat::MbtJson::string("s-c1")); if !(__mbt_aa_1095 == __mbt_aa_1096) { panic("assert_eq failed at downloads_test.mbt:415") } }
-  { let __mbt_aa_1097 = settings::field(Some(starts[0].1), "size"); let __mbt_aa_1098 = Some(mbt_compat::MbtJson::number(52428800.0)); if !(__mbt_aa_1097 == __mbt_aa_1098) { panic("assert_eq failed at downloads_test.mbt:416") } }
+  { let __mbt_aa_1147 = starts.length(); let __mbt_aa_1148 = 1; if !(__mbt_aa_1147 == __mbt_aa_1148) { panic("assert_eq failed at downloads_test.mbt:413") } }
+  { let __mbt_aa_1149 = settings::field(Some(starts[0].1), "name"); let __mbt_aa_1150 = Some(mbt_compat::MbtJson::string("dist.zip")); if !(__mbt_aa_1149 == __mbt_aa_1150) { panic("assert_eq failed at downloads_test.mbt:414") } }
+  { let __mbt_aa_1151 = settings::field(Some(starts[0].1), "key"); let __mbt_aa_1152 = Some(mbt_compat::MbtJson::string("s-c1")); if !(__mbt_aa_1151 == __mbt_aa_1152) { panic("assert_eq failed at downloads_test.mbt:415") } }
+  { let __mbt_aa_1153 = settings::field(Some(starts[0].1), "size"); let __mbt_aa_1154 = Some(mbt_compat::MbtJson::number(52428800.0)); if !(__mbt_aa_1153 == __mbt_aa_1154) { panic("assert_eq failed at downloads_test.mbt:416") } }
   // not read whole by the preview itself: the core's download is the one
-  { let __mbt_aa_1099 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "station.file" }).length(); let __mbt_aa_1100 = 0; if !(__mbt_aa_1099 == __mbt_aa_1100) { panic("assert_eq failed at downloads_test.mbt:418") } }
+  { let __mbt_aa_1155 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "station.file" }).length(); let __mbt_aa_1156 = 0; if !(__mbt_aa_1155 == __mbt_aa_1156) { panic("assert_eq failed at downloads_test.mbt:418") } }
 }
 
 ///|
@@ -420,10 +420,10 @@ test "downloads: while the core downloads a file told of, the preview says how f
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/downloads_test.mbt:427:11-427:100@stillfail")
   sfbase::open_preview("ws1/st1", "s-c1", sfbase::attachment_of(file))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1101 = t.find("正在下载 2% · 50 MB") is Some(_); let __mbt_aa_1102 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1101) { panic("assertion failed at downloads_test.mbt:430: " + __mbt_aa_1102) } }
+  { let __mbt_aa_1157 = t.find("正在下载 2% · 50 MB") is Some(_); let __mbt_aa_1158 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1157) { panic("assertion failed at downloads_test.mbt:430: " + __mbt_aa_1158) } }
   t.tap_text(sfbase::tr("web-main.file.cancelDownload"))
   t.frame()
-  { let __mbt_aa_1103 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.cancel" }).length(); let __mbt_aa_1104 = 1; if !(__mbt_aa_1103 == __mbt_aa_1104) { panic("assert_eq failed at downloads_test.mbt:433") } }
+  { let __mbt_aa_1159 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.cancel" }).length(); let __mbt_aa_1160 = 1; if !(__mbt_aa_1159 == __mbt_aa_1160) { panic("assert_eq failed at downloads_test.mbt:433") } }
 }
 
 ///|
@@ -436,11 +436,11 @@ test "desk: a file's card has its name's extension right after its stem, not at 
   let words = t.words()
   let stem = mbt_compat::arr_filter(words, fn(w) { w.0 == "发布包" })
   let ext = mbt_compat::arr_filter(words, fn(w) { w.0 == ".zip" })
-  { let __mbt_aa_1105 = stem.length(); let __mbt_aa_1106 = 1; if !(__mbt_aa_1105 == __mbt_aa_1106) { panic("assert_eq failed at downloads_test.mbt:446") } }
-  { let __mbt_aa_1107 = ext.length(); let __mbt_aa_1108 = 1; if !(__mbt_aa_1107 == __mbt_aa_1108) { panic("assert_eq failed at downloads_test.mbt:447") } }
+  { let __mbt_aa_1161 = stem.length(); let __mbt_aa_1162 = 1; if !(__mbt_aa_1161 == __mbt_aa_1162) { panic("assert_eq failed at downloads_test.mbt:446") } }
+  { let __mbt_aa_1163 = ext.length(); let __mbt_aa_1164 = 1; if !(__mbt_aa_1163 == __mbt_aa_1164) { panic("assert_eq failed at downloads_test.mbt:447") } }
   // right after three characters of 13 (not some 180 on, where the card's words end)
-  { let __mbt_aa_1109 = (ext[0].1 - (stem[0].1 + stem[0].3)).abs() < 0.5; let __mbt_aa_1110 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stem[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = ext[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_1109) { panic("assertion failed at downloads_test.mbt:449: " + __mbt_aa_1110) } }
-  { let __mbt_aa_1111 = ext[0].1 - stem[0].1 < 3.0 * 13.0 + 1.0; let __mbt_aa_1112 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stem[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = ext[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_1111) { panic("assertion failed at downloads_test.mbt:450: " + __mbt_aa_1112) } }
+  { let __mbt_aa_1165 = (ext[0].1 - (stem[0].1 + stem[0].3)).abs() < 0.5; let __mbt_aa_1166 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stem[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = ext[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_1165) { panic("assertion failed at downloads_test.mbt:449: " + __mbt_aa_1166) } }
+  { let __mbt_aa_1167 = ext[0].1 - stem[0].1 < 3.0 * 13.0 + 1.0; let __mbt_aa_1168 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = stem[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = ext[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_1167) { panic("assertion failed at downloads_test.mbt:450: " + __mbt_aa_1168) } }
 }
 
 ///|
@@ -450,8 +450,8 @@ test "downloads: a drive's file downloading shows how far on its row; a folder b
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/downloads_test.mbt:457:11-457:100@stillfail")
   sfapp::open_fixture_mode("drive-download")
   t.run_for(ui::move_most_ms + 600.0)
-  { let __mbt_aa_1113 = t.find("40%") is Some(_); let __mbt_aa_1114 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1113) { panic("assertion failed at downloads_test.mbt:460: " + __mbt_aa_1114) } }
-  { let __mbt_aa_1115 = t.find("0%") is Some(_); mbt_compat::assert_true(__mbt_aa_1115, "downloads_test.mbt:461") }
+  { let __mbt_aa_1169 = t.find("40%") is Some(_); let __mbt_aa_1170 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1169) { panic("assertion failed at downloads_test.mbt:460: " + __mbt_aa_1170) } }
+  { let __mbt_aa_1171 = t.find("0%") is Some(_); mbt_compat::assert_true(__mbt_aa_1171, "downloads_test.mbt:461") }
 }
 
 ///|
@@ -459,10 +459,10 @@ test "downloads: the desk's files page lists the drive's downloads among its tra
   sfapp::new_run()
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let base = sffixture::fixture("drive-download")
-  let src : sfbase::Source = { let __mbt_su_b_1116 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1116.topic_read, topic_key: __mbt_su_b_1116.topic_key, topic_keyed: __mbt_su_b_1116.topic_keyed, topic_scope: __mbt_su_b_1116.topic_scope, topic_alive: __mbt_su_b_1116.topic_alive, topic_lease_own: __mbt_su_b_1116.topic_lease_own, waits: __mbt_su_b_1116.waits, generation: __mbt_su_b_1116.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1172 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1172.topic_read, topic_key: __mbt_su_b_1172.topic_key, topic_keyed: __mbt_su_b_1172.topic_keyed, topic_scope: __mbt_su_b_1172.topic_scope, topic_alive: __mbt_su_b_1172.topic_alive, topic_lease_own: __mbt_su_b_1172.topic_lease_own, waits: __mbt_su_b_1172.waits, generation: __mbt_su_b_1172.generation, call: fn(name, params, done) {
     calls.push((name, params))
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_1116.call_bytes, read_bytes: __mbt_su_b_1116.read_bytes, read_going: __mbt_su_b_1116.read_going, stream: __mbt_su_b_1116.stream, cancel: __mbt_su_b_1116.cancel, sign_in: __mbt_su_b_1116.sign_in, signing_in: __mbt_su_b_1116.signing_in, sign_in_step: __mbt_su_b_1116.sign_in_step, picture: __mbt_su_b_1116.picture, picture_waits: __mbt_su_b_1116.picture_waits, fatal: __mbt_su_b_1116.fatal, file: __mbt_su_b_1116.file, poster: __mbt_su_b_1116.poster, draft_picture: __mbt_su_b_1116.draft_picture, images: __mbt_su_b_1116.images, now: __mbt_su_b_1116.now, leave: __mbt_su_b_1116.leave, release: __mbt_su_b_1116.release, refresh: __mbt_su_b_1116.refresh, read_only: __mbt_su_b_1116.read_only, reads_ahead: __mbt_su_b_1116.reads_ahead, asks_devices: __mbt_su_b_1116.asks_devices, asks_outline: __mbt_su_b_1116.asks_outline, switches_ahead: __mbt_su_b_1116.switches_ahead, asks_station_updates: __mbt_su_b_1116.asks_station_updates, asks_station_move: __mbt_su_b_1116.asks_station_move, asks_station_workspaces: __mbt_su_b_1116.asks_station_workspaces, asks_terminals: __mbt_su_b_1116.asks_terminals, asks_agent_rates: __mbt_su_b_1116.asks_agent_rates, swr_views: __mbt_su_b_1116.swr_views, gates_opens: __mbt_su_b_1116.gates_opens } }
+  }, call_bytes: __mbt_su_b_1172.call_bytes, read_bytes: __mbt_su_b_1172.read_bytes, read_going: __mbt_su_b_1172.read_going, stream: __mbt_su_b_1172.stream, cancel: __mbt_su_b_1172.cancel, sign_in: __mbt_su_b_1172.sign_in, signing_in: __mbt_su_b_1172.signing_in, sign_in_step: __mbt_su_b_1172.sign_in_step, picture: __mbt_su_b_1172.picture, picture_waits: __mbt_su_b_1172.picture_waits, fatal: __mbt_su_b_1172.fatal, file: __mbt_su_b_1172.file, poster: __mbt_su_b_1172.poster, draft_picture: __mbt_su_b_1172.draft_picture, images: __mbt_su_b_1172.images, now: __mbt_su_b_1172.now, leave: __mbt_su_b_1172.leave, release: __mbt_su_b_1172.release, refresh: __mbt_su_b_1172.refresh, read_only: __mbt_su_b_1172.read_only, reads_ahead: __mbt_su_b_1172.reads_ahead, asks_devices: __mbt_su_b_1172.asks_devices, asks_outline: __mbt_su_b_1172.asks_outline, switches_ahead: __mbt_su_b_1172.switches_ahead, asks_station_updates: __mbt_su_b_1172.asks_station_updates, asks_station_move: __mbt_su_b_1172.asks_station_move, asks_station_workspaces: __mbt_su_b_1172.asks_station_workspaces, asks_terminals: __mbt_su_b_1172.asks_terminals, asks_agent_rates: __mbt_su_b_1172.asks_agent_rates, swr_views: __mbt_su_b_1172.swr_views, gates_opens: __mbt_su_b_1172.gates_opens } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/downloads_test.mbt:476:11-476:101@stillfail")
   sfapp::open_fixture_mode("drive-download")
   t.run_for(ui::move_most_ms)
@@ -470,16 +470,16 @@ test "downloads: the desk's files page lists the drive's downloads among its tra
   let (x, y, w, h) = mbt_compat::opt_unwrap(t.query(.Button, label="2 个传输 · 40% · 1000 B")).rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1117 = t.find("到此设备") is Some(_); let __mbt_aa_1118 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1117) { panic("assertion failed at downloads_test.mbt:483: " + __mbt_aa_1118) } }
-  { let __mbt_aa_1119 = t.find("正在打包") is Some(_); mbt_compat::assert_true(__mbt_aa_1119, "downloads_test.mbt:484") }
-  { let __mbt_aa_1120 = t.find("正在下载 40%") is Some(_); mbt_compat::assert_true(__mbt_aa_1120, "downloads_test.mbt:485") }
+  { let __mbt_aa_1173 = t.find("到此设备") is Some(_); let __mbt_aa_1174 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_1173) { panic("assertion failed at downloads_test.mbt:483: " + __mbt_aa_1174) } }
+  { let __mbt_aa_1175 = t.find("正在打包") is Some(_); mbt_compat::assert_true(__mbt_aa_1175, "downloads_test.mbt:484") }
+  { let __mbt_aa_1176 = t.find("正在下载 40%") is Some(_); mbt_compat::assert_true(__mbt_aa_1176, "downloads_test.mbt:485") }
   // (the file's, the first: the folder's is being zipped)
   let cancels = t.all(.Button, label=sfbase::tr("web-main.file.cancelDownload"))
-  { let __mbt_aa_1121 = cancels.length(); let __mbt_aa_1122 = 2; if !(__mbt_aa_1121 == __mbt_aa_1122) { panic("assert_eq failed at downloads_test.mbt:488") } }
+  { let __mbt_aa_1177 = cancels.length(); let __mbt_aa_1178 = 2; if !(__mbt_aa_1177 == __mbt_aa_1178) { panic("assert_eq failed at downloads_test.mbt:488") } }
   let (x, y, w, h) = cancels[0].rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.frame()
-  { let __mbt_aa_1123 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.cancel" }).length(); let __mbt_aa_1124 = 1; if !(__mbt_aa_1123 == __mbt_aa_1124) { panic("assert_eq failed at downloads_test.mbt:492") } }
+  { let __mbt_aa_1179 = mbt_compat::arr_filter(calls, fn(m) { m.0 == "download.cancel" }).length(); let __mbt_aa_1180 = 1; if !(__mbt_aa_1179 == __mbt_aa_1180) { panic("assert_eq failed at downloads_test.mbt:492") } }
 }
 
 ///|
@@ -504,16 +504,16 @@ test "downloads: saving on a desktop offers revealing the file in its folder fro
     t.frame()
     t.frame()
     t.run_for(motion::presence_in_ms)
-    { let __mbt_aa_1125 = t.find("已保存到「下载」") is Some(_); let __mbt_aa_1126 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string())]) })}"; if !(__mbt_aa_1125) { panic("assertion failed at downloads_test.mbt:517: " + __mbt_aa_1126) } }
+    { let __mbt_aa_1181 = t.find("已保存到「下载」") is Some(_); let __mbt_aa_1182 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string())]) })}"; if !(__mbt_aa_1181) { panic("assertion failed at downloads_test.mbt:517: " + __mbt_aa_1182) } }
     if !reveals {
-      { let __mbt_aa_1127 = t.query(.Button, label=action) is Option::None; let __mbt_aa_1128 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string())]) })}"; if !(__mbt_aa_1127) { panic("assertion failed at downloads_test.mbt:519: " + __mbt_aa_1128) } }
+      { let __mbt_aa_1183 = t.query(.Button, label=action) is Option::None; let __mbt_aa_1184 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string())]) })}"; if !(__mbt_aa_1183) { panic("assertion failed at downloads_test.mbt:519: " + __mbt_aa_1184) } }
       continue
     }
     let btn = t.get(.Button, label=action)
     let (x, y, w, h) = btn.rect
     t.tap(x + w / 2.0, y + h / 2.0)
     t.run_for(motion::presence_out_ms)
-    { let __mbt_aa_1129 = t.revealed(); let __mbt_aa_1130 = ["Download/dist.zip"]; let __mbt_aa_1131 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string())]) })}"; if !(__mbt_aa_1129 == __mbt_aa_1130) { panic("assert_eq failed at downloads_test.mbt:526" + ": " + __mbt_aa_1131) } }
+    { let __mbt_aa_1185 = t.revealed(); let __mbt_aa_1186 = ["Download/dist.zip"]; let __mbt_aa_1187 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string())]) })}"; if !(__mbt_aa_1185 == __mbt_aa_1186) { panic("assert_eq failed at downloads_test.mbt:526" + ": " + __mbt_aa_1187) } }
   }
 }
 
@@ -533,8 +533,8 @@ test "downloads: unsupported file preview shows reveal button after download and
   t.tap(fx, fy)
   t.run_for(ui::move_most_ms)
   let finder = sfbase::tr("web-main.preview.revealFinder")
-  { let __mbt_aa_1132 = t.find(sfbase::tr("web-main.preview.unsupported")) is Some(_); mbt_compat::assert_true(__mbt_aa_1132, "downloads_test.mbt:546") }
-  { let __mbt_aa_1133 = t.query(.Button, label=finder) is Option::None; let __mbt_aa_1134 : String = "not saved yet"; if !(__mbt_aa_1133) { panic("assertion failed at downloads_test.mbt:547: " + __mbt_aa_1134) } }
+  { let __mbt_aa_1188 = t.find(sfbase::tr("web-main.preview.unsupported")) is Some(_); mbt_compat::assert_true(__mbt_aa_1188, "downloads_test.mbt:546") }
+  { let __mbt_aa_1189 = t.query(.Button, label=finder) is Option::None; let __mbt_aa_1190 : String = "not saved yet"; if !(__mbt_aa_1189) { panic("assertion failed at downloads_test.mbt:547: " + __mbt_aa_1190) } }
   // Complete download via core downloads topic
   list.push(listed("发布包.zip", "ready", 4.0, 4.0, "已下载 · 4 B"))
   told.set(1)
@@ -543,28 +543,28 @@ test "downloads: unsupported file preview shows reveal button after download and
   list.clear()
   told.set(2)
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_1135 = t.find("已保存到「下载」") is Some(_); mbt_compat::assert_true(__mbt_aa_1135, "downloads_test.mbt:556") }
+  { let __mbt_aa_1191 = t.find("已保存到「下载」") is Some(_); mbt_compat::assert_true(__mbt_aa_1191, "downloads_test.mbt:556") }
   // Toast action + tab toolbar icon + facts primary button all offer 在访达中显示
   let reveals = t.all(.Button, label=finder)
-  { let __mbt_aa_1136 = reveals.length(); let __mbt_aa_1137 = 3; let __mbt_aa_1138 : String = "expected reveal buttons on toast, toolbar, and preview, got \{reveals.length()}"; if !(__mbt_aa_1136 == __mbt_aa_1137) { panic("assert_eq failed at downloads_test.mbt:559" + ": " + __mbt_aa_1138) } }
+  { let __mbt_aa_1192 = reveals.length(); let __mbt_aa_1193 = 3; let __mbt_aa_1194 : String = "expected reveal buttons on toast, toolbar, and preview, got \{reveals.length()}"; if !(__mbt_aa_1192 == __mbt_aa_1193) { panic("assert_eq failed at downloads_test.mbt:559" + ": " + __mbt_aa_1194) } }
   let faults = t.audit()
-  { let __mbt_aa_1139 = faults; let __mbt_aa_1140 : String = "audit faults: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_1139 == []) { panic("assert_eq failed at downloads_test.mbt:561" + ": " + __mbt_aa_1140) } }
+  { let __mbt_aa_1195 = faults; let __mbt_aa_1196 : String = "audit faults: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_1195 == []) { panic("assert_eq failed at downloads_test.mbt:561" + ": " + __mbt_aa_1196) } }
   // Dismiss toast by tapping the facts reveal button (not the toast's), verify reveal path
   let facts_btn = mbt_compat::opt_unwrap(mbt_compat::arr_iter(reveals).find_first(fn(b) { b.rect.2 >= sf::viewer_facts_actions - 1.0 }))
   t.tap(facts_btn.rect.0 + facts_btn.rect.2 / 2.0, facts_btn.rect.1 + facts_btn.rect.3 / 2.0)
   t.frame()
-  { let __mbt_aa_1141 = t.revealed(); let __mbt_aa_1142 = ["Download/发布包.zip"]; if !(__mbt_aa_1141 == __mbt_aa_1142) { panic("assert_eq failed at downloads_test.mbt:566") } }
+  { let __mbt_aa_1197 = t.revealed(); let __mbt_aa_1198 = ["Download/发布包.zip"]; if !(__mbt_aa_1197 == __mbt_aa_1198) { panic("assert_eq failed at downloads_test.mbt:566") } }
 
   // 2) Opening an already-saved file queries download.saved and offers 在访达中显示 right away.
   sfapp::new_run()
   let base = sffixture::fixture("chat-download")
-  let src2 : sfbase::Source = { let __mbt_su_b_1143 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1143.topic_read, topic_key: __mbt_su_b_1143.topic_key, topic_keyed: __mbt_su_b_1143.topic_keyed, topic_scope: __mbt_su_b_1143.topic_scope, topic_alive: __mbt_su_b_1143.topic_alive, topic_lease_own: __mbt_su_b_1143.topic_lease_own, waits: __mbt_su_b_1143.waits, generation: __mbt_su_b_1143.generation, call: fn(name, params, done) {
+  let src2 : sfbase::Source = { let __mbt_su_b_1199 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1199.topic_read, topic_key: __mbt_su_b_1199.topic_key, topic_keyed: __mbt_su_b_1199.topic_keyed, topic_scope: __mbt_su_b_1199.topic_scope, topic_alive: __mbt_su_b_1199.topic_alive, topic_lease_own: __mbt_su_b_1199.topic_lease_own, waits: __mbt_su_b_1199.waits, generation: __mbt_su_b_1199.generation, call: fn(name, params, done) {
     if name == "download.saved" {
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::string("/Users/me/Downloads/发布包.zip"))]))))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_1143.call_bytes, read_bytes: __mbt_su_b_1143.read_bytes, read_going: __mbt_su_b_1143.read_going, stream: __mbt_su_b_1143.stream, cancel: __mbt_su_b_1143.cancel, sign_in: __mbt_su_b_1143.sign_in, signing_in: __mbt_su_b_1143.signing_in, sign_in_step: __mbt_su_b_1143.sign_in_step, picture: __mbt_su_b_1143.picture, picture_waits: __mbt_su_b_1143.picture_waits, fatal: __mbt_su_b_1143.fatal, file: __mbt_su_b_1143.file, poster: __mbt_su_b_1143.poster, draft_picture: __mbt_su_b_1143.draft_picture, images: __mbt_su_b_1143.images, now: __mbt_su_b_1143.now, leave: __mbt_su_b_1143.leave, release: __mbt_su_b_1143.release, refresh: __mbt_su_b_1143.refresh, read_only: __mbt_su_b_1143.read_only, reads_ahead: __mbt_su_b_1143.reads_ahead, asks_devices: __mbt_su_b_1143.asks_devices, asks_outline: __mbt_su_b_1143.asks_outline, switches_ahead: __mbt_su_b_1143.switches_ahead, asks_station_updates: __mbt_su_b_1143.asks_station_updates, asks_station_move: __mbt_su_b_1143.asks_station_move, asks_station_workspaces: __mbt_su_b_1143.asks_station_workspaces, asks_terminals: __mbt_su_b_1143.asks_terminals, asks_agent_rates: __mbt_su_b_1143.asks_agent_rates, swr_views: __mbt_su_b_1143.swr_views, gates_opens: __mbt_su_b_1143.gates_opens } }
+  }, call_bytes: __mbt_su_b_1199.call_bytes, read_bytes: __mbt_su_b_1199.read_bytes, read_going: __mbt_su_b_1199.read_going, stream: __mbt_su_b_1199.stream, cancel: __mbt_su_b_1199.cancel, sign_in: __mbt_su_b_1199.sign_in, signing_in: __mbt_su_b_1199.signing_in, sign_in_step: __mbt_su_b_1199.sign_in_step, picture: __mbt_su_b_1199.picture, picture_waits: __mbt_su_b_1199.picture_waits, fatal: __mbt_su_b_1199.fatal, file: __mbt_su_b_1199.file, poster: __mbt_su_b_1199.poster, draft_picture: __mbt_su_b_1199.draft_picture, images: __mbt_su_b_1199.images, now: __mbt_su_b_1199.now, leave: __mbt_su_b_1199.leave, release: __mbt_su_b_1199.release, refresh: __mbt_su_b_1199.refresh, read_only: __mbt_su_b_1199.read_only, reads_ahead: __mbt_su_b_1199.reads_ahead, asks_devices: __mbt_su_b_1199.asks_devices, asks_outline: __mbt_su_b_1199.asks_outline, switches_ahead: __mbt_su_b_1199.switches_ahead, asks_station_updates: __mbt_su_b_1199.asks_station_updates, asks_station_move: __mbt_su_b_1199.asks_station_move, asks_station_workspaces: __mbt_su_b_1199.asks_station_workspaces, asks_terminals: __mbt_su_b_1199.asks_terminals, asks_agent_rates: __mbt_su_b_1199.asks_agent_rates, swr_views: __mbt_su_b_1199.swr_views, gates_opens: __mbt_su_b_1199.gates_opens } }
   let t2 = ui::Tester::new(fn(c) { sfapp::view(c, src2) }, tree=sfapp::app_tree(src2), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/downloads_test.mbt:581:12-581:104@stillfail")
   t2.set_reveals(true)
   sfapp::open_fixture_mode("chat-download")
@@ -573,12 +573,12 @@ test "downloads: unsupported file preview shows reveal button after download and
   t2.tap(fx2, fy2)
   t2.run_for(ui::move_most_ms)
   let btns = t2.all(.Button, label=finder)
-  { let __mbt_aa_1144 = btns.length(); let __mbt_aa_1145 = 2; let __mbt_aa_1146 : String = "saved file should offer reveal in toolbar and preview facts, got \{btns.length()}"; if !(__mbt_aa_1144 == __mbt_aa_1145) { panic("assert_eq failed at downloads_test.mbt:589" + ": " + __mbt_aa_1146) } }
-  { let __mbt_aa_1147 = t2.audit(); let __mbt_aa_1148 : String = "saved preview audit faults"; if !(__mbt_aa_1147 == []) { panic("assert_eq failed at downloads_test.mbt:590" + ": " + __mbt_aa_1148) } }
+  { let __mbt_aa_1200 = btns.length(); let __mbt_aa_1201 = 2; let __mbt_aa_1202 : String = "saved file should offer reveal in toolbar and preview facts, got \{btns.length()}"; if !(__mbt_aa_1200 == __mbt_aa_1201) { panic("assert_eq failed at downloads_test.mbt:589" + ": " + __mbt_aa_1202) } }
+  { let __mbt_aa_1203 = t2.audit(); let __mbt_aa_1204 : String = "saved preview audit faults"; if !(__mbt_aa_1203 == []) { panic("assert_eq failed at downloads_test.mbt:590" + ": " + __mbt_aa_1204) } }
   let (bx, by, bw, bh) = btns[btns.length() - 1].rect
   t2.tap(bx + bw / 2.0, by + bh / 2.0)
   t2.frame()
-  { let __mbt_aa_1149 = t2.revealed(); let __mbt_aa_1150 = ["/Users/me/Downloads/发布包.zip"]; if !(__mbt_aa_1149 == __mbt_aa_1150) { panic("assert_eq failed at downloads_test.mbt:594") } }
+  { let __mbt_aa_1205 = t2.revealed(); let __mbt_aa_1206 = ["/Users/me/Downloads/发布包.zip"]; if !(__mbt_aa_1205 == __mbt_aa_1206) { panic("assert_eq failed at downloads_test.mbt:594") } }
 
   // 3) When the host cannot reveal files (e.g. phone/web), neither toast nor preview offers reveal.
   sfapp::new_run()
@@ -600,27 +600,27 @@ test "downloads: unsupported file preview shows reveal button after download and
   list3.clear()
   told3.set(2)
   t3.run_for(motion::presence_in_ms)
-  { let __mbt_aa_1151 = t3.find("已保存到「下载」") is Some(_); mbt_compat::assert_true(__mbt_aa_1151, "downloads_test.mbt:616") }
-  { let __mbt_aa_1152 = t3.all(.Button, label=finder).length(); let __mbt_aa_1153 = 0; let __mbt_aa_1154 : String = "no reveal buttons when reveals_files is false"; if !(__mbt_aa_1152 == __mbt_aa_1153) { panic("assert_eq failed at downloads_test.mbt:617" + ": " + __mbt_aa_1154) } }
+  { let __mbt_aa_1207 = t3.find("已保存到「下载」") is Some(_); mbt_compat::assert_true(__mbt_aa_1207, "downloads_test.mbt:616") }
+  { let __mbt_aa_1208 = t3.all(.Button, label=finder).length(); let __mbt_aa_1209 = 0; let __mbt_aa_1210 : String = "no reveal buttons when reveals_files is false"; if !(__mbt_aa_1208 == __mbt_aa_1209) { panic("assert_eq failed at downloads_test.mbt:617" + ": " + __mbt_aa_1210) } }
 
   // 4) An already-saved APK keeps 安装 primary with 在访达中显示 and 下载 below it, zero audit faults.
   sfapp::new_run()
   let apk_base = sffixture::fixture("chat-download")
-  let apk_src : sfbase::Source = { let __mbt_su_b_1155 : sfbase::Source = apk_base; sfbase::Source::{ topic_read: __mbt_su_b_1155.topic_read, topic_key: __mbt_su_b_1155.topic_key, topic_keyed: __mbt_su_b_1155.topic_keyed, topic_scope: __mbt_su_b_1155.topic_scope, topic_alive: __mbt_su_b_1155.topic_alive, topic_lease_own: __mbt_su_b_1155.topic_lease_own, waits: __mbt_su_b_1155.waits, generation: __mbt_su_b_1155.generation, call: fn(name, params, done) {
+  let apk_src : sfbase::Source = { let __mbt_su_b_1211 : sfbase::Source = apk_base; sfbase::Source::{ topic_read: __mbt_su_b_1211.topic_read, topic_key: __mbt_su_b_1211.topic_key, topic_keyed: __mbt_su_b_1211.topic_keyed, topic_scope: __mbt_su_b_1211.topic_scope, topic_alive: __mbt_su_b_1211.topic_alive, topic_lease_own: __mbt_su_b_1211.topic_lease_own, waits: __mbt_su_b_1211.waits, generation: __mbt_su_b_1211.generation, call: fn(name, params, done) {
     if name == "download.saved" {
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::string("/Users/me/Downloads/测试版.apk"))]))))
     } else {
       (apk_base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_1155.call_bytes, read_bytes: __mbt_su_b_1155.read_bytes, read_going: __mbt_su_b_1155.read_going, stream: __mbt_su_b_1155.stream, cancel: __mbt_su_b_1155.cancel, sign_in: __mbt_su_b_1155.sign_in, signing_in: __mbt_su_b_1155.signing_in, sign_in_step: __mbt_su_b_1155.sign_in_step, picture: __mbt_su_b_1155.picture, picture_waits: __mbt_su_b_1155.picture_waits, fatal: __mbt_su_b_1155.fatal, file: __mbt_su_b_1155.file, poster: __mbt_su_b_1155.poster, draft_picture: __mbt_su_b_1155.draft_picture, images: __mbt_su_b_1155.images, now: __mbt_su_b_1155.now, leave: __mbt_su_b_1155.leave, release: __mbt_su_b_1155.release, refresh: __mbt_su_b_1155.refresh, read_only: __mbt_su_b_1155.read_only, reads_ahead: __mbt_su_b_1155.reads_ahead, asks_devices: __mbt_su_b_1155.asks_devices, asks_outline: __mbt_su_b_1155.asks_outline, switches_ahead: __mbt_su_b_1155.switches_ahead, asks_station_updates: __mbt_su_b_1155.asks_station_updates, asks_station_move: __mbt_su_b_1155.asks_station_move, asks_station_workspaces: __mbt_su_b_1155.asks_station_workspaces, asks_terminals: __mbt_su_b_1155.asks_terminals, asks_agent_rates: __mbt_su_b_1155.asks_agent_rates, swr_views: __mbt_su_b_1155.swr_views, gates_opens: __mbt_su_b_1155.gates_opens } }
+  }, call_bytes: __mbt_su_b_1211.call_bytes, read_bytes: __mbt_su_b_1211.read_bytes, read_going: __mbt_su_b_1211.read_going, stream: __mbt_su_b_1211.stream, cancel: __mbt_su_b_1211.cancel, sign_in: __mbt_su_b_1211.sign_in, signing_in: __mbt_su_b_1211.signing_in, sign_in_step: __mbt_su_b_1211.sign_in_step, picture: __mbt_su_b_1211.picture, picture_waits: __mbt_su_b_1211.picture_waits, fatal: __mbt_su_b_1211.fatal, file: __mbt_su_b_1211.file, poster: __mbt_su_b_1211.poster, draft_picture: __mbt_su_b_1211.draft_picture, images: __mbt_su_b_1211.images, now: __mbt_su_b_1211.now, leave: __mbt_su_b_1211.leave, release: __mbt_su_b_1211.release, refresh: __mbt_su_b_1211.refresh, read_only: __mbt_su_b_1211.read_only, reads_ahead: __mbt_su_b_1211.reads_ahead, asks_devices: __mbt_su_b_1211.asks_devices, asks_outline: __mbt_su_b_1211.asks_outline, switches_ahead: __mbt_su_b_1211.switches_ahead, asks_station_updates: __mbt_su_b_1211.asks_station_updates, asks_station_move: __mbt_su_b_1211.asks_station_move, asks_station_workspaces: __mbt_su_b_1211.asks_station_workspaces, asks_terminals: __mbt_su_b_1211.asks_terminals, asks_agent_rates: __mbt_su_b_1211.asks_agent_rates, swr_views: __mbt_su_b_1211.swr_views, gates_opens: __mbt_su_b_1211.gates_opens } }
   let t4 = ui::Tester::new(fn(c) { sfapp::view(c, apk_src) }, tree=sfapp::app_tree(apk_src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/downloads_test.mbt:632:12-632:110@stillfail")
   t4.set_reveals(true)
   sfapp::open_fixture_mode("chat-download")
   t4.run_for(ui::move_most_ms)
   sfbase::open_preview("ws1/st1", "s-c1", sfbase::attachment_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("测试版.apk")), ("path", mbt_compat::MbtJson::String("work/s-c1/测试版.apk")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C0000000000000UL.reinterpret_as_int64()), Option::None))]))), beside=false)
   t4.run_for(ui::move_most_ms)
-  { let __mbt_aa_1156 = t4.find(sfbase::tr("android-chat.file.install")) is Some(_); mbt_compat::assert_true(__mbt_aa_1156, "downloads_test.mbt:638") }
-  { let __mbt_aa_1157 = t4.all(.Button, label=finder).length(); let __mbt_aa_1158 = 2; let __mbt_aa_1159 : String = "saved APK should show reveal in bar and preview facts"; if !(__mbt_aa_1157 == __mbt_aa_1158) { panic("assert_eq failed at downloads_test.mbt:639" + ": " + __mbt_aa_1159) } }
-  { let __mbt_aa_1160 = t4.all(.Button, label=sfbase::tr("web-main.preview.download")).length() >= 1; let __mbt_aa_1161 : String = "saved APK should keep download button"; if !(__mbt_aa_1160) { panic("assertion failed at downloads_test.mbt:640: " + __mbt_aa_1161) } }
-  { let __mbt_aa_1162 = t4.audit(); let __mbt_aa_1163 : String = "saved APK preview audit faults"; if !(__mbt_aa_1162 == []) { panic("assert_eq failed at downloads_test.mbt:641" + ": " + __mbt_aa_1163) } }
+  { let __mbt_aa_1212 = t4.find(sfbase::tr("android-chat.file.install")) is Some(_); mbt_compat::assert_true(__mbt_aa_1212, "downloads_test.mbt:638") }
+  { let __mbt_aa_1213 = t4.all(.Button, label=finder).length(); let __mbt_aa_1214 = 2; let __mbt_aa_1215 : String = "saved APK should show reveal in bar and preview facts"; if !(__mbt_aa_1213 == __mbt_aa_1214) { panic("assert_eq failed at downloads_test.mbt:639" + ": " + __mbt_aa_1215) } }
+  { let __mbt_aa_1216 = t4.all(.Button, label=sfbase::tr("web-main.preview.download")).length() >= 1; let __mbt_aa_1217 : String = "saved APK should keep download button"; if !(__mbt_aa_1216) { panic("assertion failed at downloads_test.mbt:640: " + __mbt_aa_1217) } }
+  { let __mbt_aa_1218 = t4.audit(); let __mbt_aa_1219 : String = "saved APK preview audit faults"; if !(__mbt_aa_1218 == []) { panic("assert_eq failed at downloads_test.mbt:641" + ": " + __mbt_aa_1219) } }
 }

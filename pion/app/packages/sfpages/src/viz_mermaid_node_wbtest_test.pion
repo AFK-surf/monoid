@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "sf"
@@ -24,7 +24,7 @@ import "view"
 /// "refused", "coming": none yet), what it was asked counted in `asked`.
 fn mm_src(answer : String, asked : mbt_compat::Ref[Int]) -> sfbase::Source {
   let base = sffixture::fixture("chat-viz")
-  { let __mbt_su_b_13767 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_13767.topic_read, topic_key: __mbt_su_b_13767.topic_key, topic_keyed: __mbt_su_b_13767.topic_keyed, topic_scope: __mbt_su_b_13767.topic_scope, topic_alive: __mbt_su_b_13767.topic_alive, topic_lease_own: __mbt_su_b_13767.topic_lease_own, waits: __mbt_su_b_13767.waits, generation: __mbt_su_b_13767.generation, call: fn(name, params, done) {
+  { let __mbt_su_b_14211 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_14211.topic_read, topic_key: __mbt_su_b_14211.topic_key, topic_keyed: __mbt_su_b_14211.topic_keyed, topic_scope: __mbt_su_b_14211.topic_scope, topic_alive: __mbt_su_b_14211.topic_alive, topic_lease_own: __mbt_su_b_14211.topic_lease_own, waits: __mbt_su_b_14211.waits, generation: __mbt_su_b_14211.generation, call: fn(name, params, done) {
     if name == "mermaid.chart" {
       asked.v += 1
       match answer {
@@ -35,7 +35,7 @@ fn mm_src(answer : String, asked : mbt_compat::Ref[Int]) -> sfbase::Source {
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_13767.call_bytes, read_bytes: __mbt_su_b_13767.read_bytes, read_going: __mbt_su_b_13767.read_going, stream: __mbt_su_b_13767.stream, cancel: __mbt_su_b_13767.cancel, sign_in: __mbt_su_b_13767.sign_in, signing_in: __mbt_su_b_13767.signing_in, sign_in_step: __mbt_su_b_13767.sign_in_step, picture: __mbt_su_b_13767.picture, picture_waits: __mbt_su_b_13767.picture_waits, fatal: __mbt_su_b_13767.fatal, file: __mbt_su_b_13767.file, poster: __mbt_su_b_13767.poster, draft_picture: __mbt_su_b_13767.draft_picture, images: __mbt_su_b_13767.images, now: __mbt_su_b_13767.now, leave: __mbt_su_b_13767.leave, release: __mbt_su_b_13767.release, refresh: __mbt_su_b_13767.refresh, read_only: __mbt_su_b_13767.read_only, reads_ahead: __mbt_su_b_13767.reads_ahead, asks_devices: __mbt_su_b_13767.asks_devices, asks_outline: __mbt_su_b_13767.asks_outline, switches_ahead: __mbt_su_b_13767.switches_ahead, asks_station_updates: __mbt_su_b_13767.asks_station_updates, asks_station_move: __mbt_su_b_13767.asks_station_move, asks_station_workspaces: __mbt_su_b_13767.asks_station_workspaces, asks_terminals: __mbt_su_b_13767.asks_terminals, asks_agent_rates: __mbt_su_b_13767.asks_agent_rates, swr_views: __mbt_su_b_13767.swr_views, gates_opens: __mbt_su_b_13767.gates_opens } }
+  }, call_bytes: __mbt_su_b_14211.call_bytes, read_bytes: __mbt_su_b_14211.read_bytes, read_going: __mbt_su_b_14211.read_going, stream: __mbt_su_b_14211.stream, cancel: __mbt_su_b_14211.cancel, sign_in: __mbt_su_b_14211.sign_in, signing_in: __mbt_su_b_14211.signing_in, sign_in_step: __mbt_su_b_14211.sign_in_step, picture: __mbt_su_b_14211.picture, picture_waits: __mbt_su_b_14211.picture_waits, fatal: __mbt_su_b_14211.fatal, file: __mbt_su_b_14211.file, poster: __mbt_su_b_14211.poster, draft_picture: __mbt_su_b_14211.draft_picture, images: __mbt_su_b_14211.images, now: __mbt_su_b_14211.now, leave: __mbt_su_b_14211.leave, release: __mbt_su_b_14211.release, refresh: __mbt_su_b_14211.refresh, read_only: __mbt_su_b_14211.read_only, reads_ahead: __mbt_su_b_14211.reads_ahead, asks_devices: __mbt_su_b_14211.asks_devices, asks_outline: __mbt_su_b_14211.asks_outline, switches_ahead: __mbt_su_b_14211.switches_ahead, asks_station_updates: __mbt_su_b_14211.asks_station_updates, asks_station_move: __mbt_su_b_14211.asks_station_move, asks_station_workspaces: __mbt_su_b_14211.asks_station_workspaces, asks_terminals: __mbt_su_b_14211.asks_terminals, asks_agent_rates: __mbt_su_b_14211.asks_agent_rates, swr_views: __mbt_su_b_14211.swr_views, gates_opens: __mbt_su_b_14211.gates_opens } }
 }
 
 ///|
@@ -79,7 +79,7 @@ fn mm_new(w : Double, src : sfbase::Source, blocks? : Int, h? : Double) -> ui::T
 ///|
 test "a mermaid block, made once as nodes, audits cleanly: its chart made, refused, being made; wide and narrow, at 1.3" {
   for answer in ["made", "refused", "coming"] {
-    for __mbt_for_13778 in [(760.0, 1.0), (390.0, 1.0), (390.0, 1.3)] { let (w, scale) = __mbt_for_13778;
+    for __mbt_for_14222 in [(760.0, 1.0), (390.0, 1.0), (390.0, 1.3)] { let (w, scale) = __mbt_for_14222;
       let at = "\{answer} at \{mbt_compat::double_to_string(w)}, \{mbt_compat::double_to_string(scale)}"
       let t = mm_new(w, mm_src(answer, mbt_compat::ref_new(0)))
       t.set_font_scale(scale)
@@ -87,14 +87,14 @@ test "a mermaid block, made once as nodes, audits cleanly: its chart made, refus
       t.frames_owed()
       match answer {
         "made" => {
-          { let __mbt_aa_13768 = t.image_loads().is_empty(); let __mbt_aa_13769 : String = at; if __mbt_aa_13768 { panic("assertion failed at viz_mermaid_node_wbtest.mbt:78: " + __mbt_aa_13769) } }
-          { let __mbt_aa_13770 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == sfbase::viz_tr("android-misc.viz.fullscreen") }); let __mbt_aa_13771 : String = at; if !(__mbt_aa_13770) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:79: " + __mbt_aa_13771) } }
+          { let __mbt_aa_14212 = t.image_loads().is_empty(); let __mbt_aa_14213 : String = at; if __mbt_aa_14212 { panic("assertion failed at viz_mermaid_node_wbtest.mbt:78: " + __mbt_aa_14213) } }
+          { let __mbt_aa_14214 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.label == sfbase::viz_tr("android-misc.viz.fullscreen") }); let __mbt_aa_14215 : String = at; if !(__mbt_aa_14214) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:79: " + __mbt_aa_14215) } }
         }
-        "refused" => { let __mbt_aa_13772 = t.find("graph TD; A-->B") is Some(_); let __mbt_aa_13773 : String = at; if !(__mbt_aa_13772) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:81: " + __mbt_aa_13773) } }
-        _ => { let __mbt_aa_13774 = t.drawn_rects().is_empty(); let __mbt_aa_13775 : String = at; if __mbt_aa_13774 { panic("assertion failed at viz_mermaid_node_wbtest.mbt:82: " + __mbt_aa_13775) } }
+        "refused" => { let __mbt_aa_14216 = t.find("graph TD; A-->B") is Some(_); let __mbt_aa_14217 : String = at; if !(__mbt_aa_14216) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:81: " + __mbt_aa_14217) } }
+        _ => { let __mbt_aa_14218 = t.drawn_rects().is_empty(); let __mbt_aa_14219 : String = at; if __mbt_aa_14218 { panic("assertion failed at viz_mermaid_node_wbtest.mbt:82: " + __mbt_aa_14219) } }
       }
       let faults = t.audit()
-      { let __mbt_aa_13776 = faults.is_empty(); let __mbt_aa_13777 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13776) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:85: " + __mbt_aa_13777) } }
+      { let __mbt_aa_14220 = faults.is_empty(); let __mbt_aa_14221 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_14220) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:85: " + __mbt_aa_14221) } }
     }
   }
 }
@@ -105,12 +105,12 @@ test "two identical mermaid blocks are two pictures, each with its way to the wh
   let t = mm_new(390.0, mm_src("made", asked), blocks=2)
   t.run_for(ui::move_most_ms)
   t.frames_owed()
-  { let __mbt_aa_13779 = asked.v; let __mbt_aa_13780 = 1; if !(__mbt_aa_13779 == __mbt_aa_13780) { panic("assert_eq failed at viz_mermaid_node_wbtest.mbt:96") } }
+  { let __mbt_aa_14223 = asked.v; let __mbt_aa_14224 = 1; if !(__mbt_aa_14223 == __mbt_aa_14224) { panic("assert_eq failed at viz_mermaid_node_wbtest.mbt:96") } }
   let ways = mbt_compat::arr_filter(t.semantics(), fn(s) { s.label == sfbase::viz_tr("android-misc.viz.fullscreen") })
-  { let __mbt_aa_13781 = ways.length(); let __mbt_aa_13782 = 2; if !(__mbt_aa_13781 == __mbt_aa_13782) { panic("assert_eq failed at viz_mermaid_node_wbtest.mbt:98") } }
-  { let __mbt_aa_13783 = ways[0].rect.1 != ways[1].rect.1; mbt_compat::assert_true(__mbt_aa_13783, "viz_mermaid_node_wbtest.mbt:99") }
+  { let __mbt_aa_14225 = ways.length(); let __mbt_aa_14226 = 2; if !(__mbt_aa_14225 == __mbt_aa_14226) { panic("assert_eq failed at viz_mermaid_node_wbtest.mbt:98") } }
+  { let __mbt_aa_14227 = ways[0].rect.1 != ways[1].rect.1; mbt_compat::assert_true(__mbt_aa_14227, "viz_mermaid_node_wbtest.mbt:99") }
   let faults = t.audit()
-  { let __mbt_aa_13784 = faults.is_empty(); let __mbt_aa_13785 : String = faults.join(" | "); if !(__mbt_aa_13784) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:101: " + __mbt_aa_13785) } }
+  { let __mbt_aa_14228 = faults.is_empty(); let __mbt_aa_14229 : String = faults.join(" | "); if !(__mbt_aa_14228) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:101: " + __mbt_aa_14229) } }
 }
 
 ///|
@@ -120,10 +120,10 @@ test "全屏 under a chart opens it over the whole screen" {
   t.frames_owed()
   t.click(.Button, label=sfbase::viz_tr("android-misc.viz.fullscreen"))
   t.frame()
-  { let __mbt_aa_13786 = sfbase::preview_open(); let __mbt_aa_13787 : String = "open over the whole screen"; if !(__mbt_aa_13786) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:111: " + __mbt_aa_13787) } }
+  { let __mbt_aa_14230 = sfbase::preview_open(); let __mbt_aa_14231 : String = "open over the whole screen"; if !(__mbt_aa_14230) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:111: " + __mbt_aa_14231) } }
   sfbase::close_now()
   let faults = t.audit()
-  { let __mbt_aa_13788 = faults.is_empty(); let __mbt_aa_13789 : String = faults.join(" | "); if !(__mbt_aa_13788) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:114: " + __mbt_aa_13789) } }
+  { let __mbt_aa_14232 = faults.is_empty(); let __mbt_aa_14233 : String = faults.join(" | "); if !(__mbt_aa_14232) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:114: " + __mbt_aa_14233) } }
 }
 
 ///|
@@ -135,9 +135,9 @@ test "tap a Mermaid picture to open it and drag across it to scroll" {
   let cx = x + w / 2.0
   let cy = y + h / 2.0
   t.tap(cx, cy)
-  { let __mbt_aa_13790 = sfbase::preview_open(); let __mbt_aa_13791 : String = "tap the picture itself"; if !(__mbt_aa_13790) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:126: " + __mbt_aa_13791) } }
+  { let __mbt_aa_14234 = sfbase::preview_open(); let __mbt_aa_14235 : String = "tap the picture itself"; if !(__mbt_aa_14234) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:126: " + __mbt_aa_14235) } }
   sfbase::close_now()
   t.drag(cx, cy, cx, cy - 40.0)
-  { let __mbt_aa_13792 = sfbase::preview_open(); let __mbt_aa_13793 : String = "a finger drag leaves the viewer closed"; if __mbt_aa_13792 { panic("assertion failed at viz_mermaid_node_wbtest.mbt:129: " + __mbt_aa_13793) } }
-  { let __mbt_aa_13794 = t.get(.Button, label="Mermaid.svg").rect.1 < y; let __mbt_aa_13795 : String = "the chat scrolls"; if !(__mbt_aa_13794) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:130: " + __mbt_aa_13795) } }
+  { let __mbt_aa_14236 = sfbase::preview_open(); let __mbt_aa_14237 : String = "a finger drag leaves the viewer closed"; if __mbt_aa_14236 { panic("assertion failed at viz_mermaid_node_wbtest.mbt:129: " + __mbt_aa_14237) } }
+  { let __mbt_aa_14238 = t.get(.Button, label="Mermaid.svg").rect.1 < y; let __mbt_aa_14239 : String = "the chat scrolls"; if !(__mbt_aa_14238) { panic("assertion failed at viz_mermaid_node_wbtest.mbt:130: " + __mbt_aa_14239) } }
 }

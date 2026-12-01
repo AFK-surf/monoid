@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "hostapi"
 import "mbt_compat"
@@ -289,7 +289,7 @@ fn bar_action(id : String, title : String, icon : String, act : () -> Unit, raw?
 /// archiving it where it may be.
 /// In place of its buttons (who is in it and where it runs stay by its
 /// title, as the desktop's); false where there are no system's bars (the page draws its own).
-fn bar_chat(src : sfbase::Source, r : sfbase::ChatRef, agents : Array[sfbase::Agent], info : () -> Unit, rows : Array[Option[sf::MenuItem]], more : () -> Unit, jobs : Option[(() -> Unit, Bool)], screen : Option[(() -> Unit, Bool)], subchats : Option[(() -> Unit, Bool)], archive : Option[() -> Unit]) -> Bool {
+fn bar_chat(src : sfbase::Source, r : sfbase::ChatRef, agents : Array[sfbase::Agent], info : () -> Unit, rows : Array[Option[sf::MenuItem]], more : () -> Unit, jobs : Option[(() -> Unit, Bool)], screen : Option[(() -> Unit, Bool)], archive : Option[() -> Unit]) -> Bool {
   if !sf::native_on() {
     return false
   }
@@ -301,7 +301,7 @@ fn bar_chat(src : sfbase::Source, r : sfbase::ChatRef, agents : Array[sfbase::Ag
     bar_chat_carried.clear()
   }
   // (the short column: its services and screens rows of the "…" (chat_page.mbt), their dot on it)
-  let dot = column_short.get() && (jobs is Some((_, true)) || screen is Some((_, true)) || subchats is Some((_, true)))
+  let dot = column_short.get() && (jobs is Some((_, true)) || screen is Some((_, true)))
   let mut any_row = false
   for i in 0..<rows.length() {
     if rows[i] is Some(_) {
@@ -326,10 +326,6 @@ fn bar_chat(src : sfbase::Source, r : sfbase::ChatRef, agents : Array[sfbase::Ag
         side_change(src, r, "open", Some(key))
       }
     }) |> ignore
-  }
-  match subchats {
-    Some((act, has_tone)) => bar_action("chat/subchats", sf::t("web-pages.chat.subchats"), "spawned", act, dot=has_tone) |> ignore
-    Option::None => ()
   }
   match jobs {
     Some((act, alarm)) => bar_action("chat/jobs", sf::t("web-main.jobs.services"), "web", act, dot=alarm) |> ignore
@@ -444,17 +440,17 @@ fn histories_ticked() -> Unit {
 }
 
 ///|
-/// bar_anchor's for a popover of nodes (chat_pops_node's): the mark where it was chosen; where the
-/// page has its own, beside its own button (`own`, a node: as it is drawn) on `side`, lined up `along` it; none where
-/// that is not made.
+/// bar_anchor's for a popover of nodes (chat_pops_node's): beside its own button (`own`, a node: as it is drawn) on
+/// `side`, lined up `along` it; where the page has none of its own, the mark of the system's bars where it was chosen;
+/// none where neither is made.
 fn bar_anchor_node(own : Option[view::View], side : view::Side, along : view::Along) -> Option[(sf::Anchor, view::Side, view::Along)] {
-  match native_mark_now() {
-    Some(m) => return Some(if sf::native_side() { (.Node(m), .Left, .Start) } else { (.Node(m), .Bottom, .End) })
-    Option::None => ()
-  }
   match own {
-    Some(v) if v.alive() => Some((.Node(v), side, along))
-    _ => Option::None
+    Some(v) if v.alive() => return Some((.Node(v), side, along))
+    _ => ()
+  }
+  match native_mark_now() {
+    Some(m) => Some(if sf::native_side() { (.Node(m), .Left, .Start) } else { (.Node(m), .Bottom, .End) })
+    Option::None => Option::None
   }
 }
 
@@ -630,7 +626,7 @@ fn rail_more() -> Double {
 /// overlays_node), while the system's bars show the rail's places.
 fn rail_native_marks_node(v : view::View) -> Unit {
   v.show(at_once=true, sf::native_on, fn(layer) {
-    layer.over(.Is(true), loc="src/sfdesk/rail_native.mbt:624:5-624:25@stillfail") |> ignore
+    layer.over(.Is(true), loc="src/sfdesk/rail_native.mbt:619:5-619:25@stillfail") |> ignore
     layer.box(fn(m) {
       // (at the bell where the system says it is; else where the column has it: moved there as the system says where
       // an item was chosen, @sfbase.nav_tapped_place)
@@ -639,13 +635,13 @@ fn rail_native_marks_node(v : view::View) -> Unit {
         native_mark_in(m.window())
       }
       m
-      .shrink(.Is(0.0), loc="src/sfdesk/rail_native.mbt:632:7-633:23@stillfail")
-      .width(.Is(Some(native_mark_w)), loc="src/sfdesk/rail_native.mbt:632:7-634:38@stillfail")
-      .height(.By(fn() { Some(at().2) }), loc="src/sfdesk/rail_native.mbt:632:7-635:41@stillfail")
+      .shrink(.Is(0.0), loc="src/sfdesk/rail_native.mbt:627:7-628:23@stillfail")
+      .width(.Is(Some(native_mark_w)), loc="src/sfdesk/rail_native.mbt:627:7-629:38@stillfail")
+      .height(.By(fn() { Some(at().2) }), loc="src/sfdesk/rail_native.mbt:627:7-630:41@stillfail")
       .offset(.By(fn() {
         let (x, y, _) = at()
         (x, y)
-      }), loc="src/sfdesk/rail_native.mbt:632:7-639:10@stillfail")
+      }), loc="src/sfdesk/rail_native.mbt:627:7-634:10@stillfail")
       |> ignore
       native_mark_node.v = Some(m)
       m.owns(fn() {
@@ -655,9 +651,9 @@ fn rail_native_marks_node(v : view::View) -> Unit {
         }
       })
       |> ignore
-    }, loc="src/sfdesk/rail_native.mbt:625:5-649:7@stillfail")
+    }, loc="src/sfdesk/rail_native.mbt:620:5-644:7@stillfail")
     |> ignore
-  }, loc="src/sfdesk/rail_native.mbt:623:3-651:5@stillfail")
+  }, loc="src/sfdesk/rail_native.mbt:618:3-646:5@stillfail")
 }
 
 ///|
@@ -714,7 +710,7 @@ fn rail_nav(src : sfbase::Source, w : sfbase::Workspace, _all : Array[sfbase::Wo
     if p == "stations" {
       // (its icon the stations at a glance, as the rail's: online ones lit, a dot while one fails)
       let glance = sfbase::stations_at_glance(src, w.id).0
-      { let __mbt_su_b_240 : hostapi::NavItem = item("place/stations", rail_label(src, "stations"), "stations"); hostapi::NavItem::{ id: __mbt_su_b_240.id, title: __mbt_su_b_240.title, icon: sf::station_glyph_icon(glance), dot: glance.failing > 0, prominent: __mbt_su_b_240.prominent, menu: __mbt_su_b_240.menu } }
+      { let __mbt_su_b_270 : hostapi::NavItem = item("place/stations", rail_label(src, "stations"), "stations"); hostapi::NavItem::{ id: __mbt_su_b_270.id, title: __mbt_su_b_270.title, icon: sf::station_glyph_icon(glance), dot: glance.failing > 0, prominent: __mbt_su_b_270.prominent, menu: __mbt_su_b_270.menu } }
     } else {
       // (密钥 is no place of the rail's: its words the bar's)
       let title = if p == "vault" { sf::t("android-misc.bar.place.vault") } else { rail_label(src, p) }
@@ -730,7 +726,7 @@ fn rail_nav(src : sfbase::Source, w : sfbase::Workspace, _all : Array[sfbase::Wo
   }
   if !slots.menu.is_empty() {
     // (the host knows the tab by its menu: every place of the menu a row, in their order, the one shown ticked)
-    tabs.push({ let __mbt_su_b_241 : hostapi::NavItem = place_item(slots.more); hostapi::NavItem::{ id: __mbt_su_b_241.id, title: __mbt_su_b_241.title, icon: __mbt_su_b_241.icon, dot: __mbt_su_b_241.dot, prominent: __mbt_su_b_241.prominent, menu: mbt_compat::arr_map(slots.menu, fn(p) {
+    tabs.push({ let __mbt_su_b_271 : hostapi::NavItem = place_item(slots.more); hostapi::NavItem::{ id: __mbt_su_b_271.id, title: __mbt_su_b_271.title, icon: __mbt_su_b_271.icon, dot: __mbt_su_b_271.dot, prominent: __mbt_su_b_271.prominent, menu: mbt_compat::arr_map(slots.menu, fn(p) {
       let row = place_item(p)
       (row.id, row.title, shown == p, row.icon, row.dot)
     }) } })
@@ -740,7 +736,7 @@ fn rail_nav(src : sfbase::Source, w : sfbase::Workspace, _all : Array[sfbase::Wo
   tabs.push(item("settings", sf::t("android-settings.title"), "settings"))
   // (待处理 a popover over the page, as the bell's: pressed, never chosen; in the column down the side, upright at the
   // bar's lead, left of the top, on the status bar's row: the user 2026-10-27)
-  tabs.push({ let __mbt_su_b_242 : hostapi::NavItem = item(at + "attention", rail_label(src, "attention"), "bell"); hostapi::NavItem::{ id: __mbt_su_b_242.id, title: __mbt_su_b_242.title, icon: __mbt_su_b_242.icon, dot: bell_lit(src, w), prominent: __mbt_su_b_242.prominent, menu: __mbt_su_b_242.menu } })
+  tabs.push({ let __mbt_su_b_272 : hostapi::NavItem = item(at + "attention", rail_label(src, "attention"), "bell"); hostapi::NavItem::{ id: __mbt_su_b_272.id, title: __mbt_su_b_272.title, icon: __mbt_su_b_272.icon, dot: bell_lit(src, w), prominent: __mbt_su_b_272.prominent, menu: __mbt_su_b_272.menu } })
   let selected = tab_of_place(slots.slots(), lit)
   let t = sf::theme()
   let new_item : hostapi::NavItem = hostapi::NavItem::{
@@ -858,7 +854,7 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
   }
   // (another page come to by what was chosen, mid-frame: the actions the one left handed in frames before not its; the
   // one come to hands its own as it is drawn after this: nav_frame)
-  let __mbt_defer_fn_243 = fn() -> Unit {
+  let __mbt_defer_fn_273 = fn() -> Unit {
     nav_page_for(sfbase::app.nav.top())
     ()
   }
@@ -975,7 +971,7 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
       rail_go(c, src, w, "attention")
     }
   }
-  __mbt_defer_fn_243()
+  __mbt_defer_fn_273()
   ()
 }
 

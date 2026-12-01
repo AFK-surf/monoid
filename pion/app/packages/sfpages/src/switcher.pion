@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -596,7 +596,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       return
     }
     finder.asked.set(a)
-    let params = match mbt_compat::mbt_json_parse(a) { Ok(__mbt_ok_204) => __mbt_ok_204, Err(_) => mbt_compat::MbtJson::null() }
+    let params = match mbt_compat::mbt_json_parse(a) { Ok(__mbt_ok_205) => __mbt_ok_205, Err(_) => mbt_compat::MbtJson::null() }
     (src.call)("commands.find", params, fn(res) {
       match res {
         Ok(v) if finder.asked.untracked() == a => {
@@ -1132,7 +1132,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
             // (what it says of the chat follows the words typed: found in its words, or its name alone)
             let found = fn() {
               match now() {
-                FindLine::Chat(__mbt_sp_12603) if (match __mbt_sp_12603.found { Some(_) => true, _ => false }) => true
+                FindLine::Chat(__mbt_sp_13000) if (match __mbt_sp_13000.found { Some(_) => true, _ => false }) => true
                 _ => false
               }
             }
@@ -1140,7 +1140,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
               fw.grow(view::Live::Is(1.0), loc="src/sfpages/switcher.mbt:1207:15-1207:31@stillfail").shrink(view::Live::Is(1.0), loc="src/sfpages/switcher.mbt:1207:15-1207:47@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/switcher.mbt:1207:15-1207:72@stillfail") |> ignore
               sf::found_words_node(fw, fn() {
                 match now() {
-                  FindLine::Chat(__mbt_sp_12604) if (match __mbt_sp_12604.found { Some(w) => true, _ => false }) => match __mbt_sp_12604.found { Some(w) => w, _ => panic("unreachable") }
+                  FindLine::Chat(__mbt_sp_13001) if (match __mbt_sp_13001.found { Some(w) => true, _ => false }) => match __mbt_sp_13001.found { Some(w) => w, _ => panic("unreachable") }
                   _ => ""
                 }
               }, fn() {

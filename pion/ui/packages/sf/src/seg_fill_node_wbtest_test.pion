@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "glass"
 import "mbt_compat"
@@ -64,7 +64,7 @@ test "a narrow page's choice as nodes: each chosen, filling its room, at normal 
   for case in [(390.0, three, 1.0), (390.0, five, 1.0), (260.0, five, 1.0), (200.0, five, 1.0), (390.0, three, 2.0), (390.0, five, 1.5)] {
     let (w, labels, scale) = case
     for k in 0..<labels.length() {
-      { let __mbt_aa_7506 = seg_fill_drawn(w, k, labels, scale=scale).length() > 0; let __mbt_aa_7507 : String = "\{mbt_compat::double_to_string(w)} \{labels.length()} at \{mbt_compat::double_to_string(scale)}, chosen \{k}"; if !(__mbt_aa_7506) { panic("assertion failed at seg_fill_node_wbtest.mbt:49: " + __mbt_aa_7507) } }
+      { let __mbt_aa_7517 = seg_fill_drawn(w, k, labels, scale=scale).length() > 0; let __mbt_aa_7518 : String = "\{mbt_compat::double_to_string(w)} \{labels.length()} at \{mbt_compat::double_to_string(scale)}, chosen \{k}"; if !(__mbt_aa_7517) { panic("assertion failed at seg_fill_node_wbtest.mbt:49: " + __mbt_aa_7518) } }
     }
   }
 }
@@ -81,12 +81,12 @@ test "a narrow page's choice as nodes too narrow for its options side by side: o
     let (w, labels, scale) = case
     for k in 0..<labels.length() {
       let made = seg_fill_drawn(w, k, labels, scale=scale)
-      { let __mbt_aa_7508 = made.length() > 0; let __mbt_aa_7509 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_2[__mbt_dbg_i_2]))); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} chosen \{k}"; if !(__mbt_aa_7508) { panic("assertion failed at seg_fill_node_wbtest.mbt:66: " + __mbt_aa_7509) } }
+      { let __mbt_aa_7519 = made.length() > 0; let __mbt_aa_7520 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_2[__mbt_dbg_i_2]))); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} chosen \{k}"; if !(__mbt_aa_7519) { panic("assertion failed at seg_fill_node_wbtest.mbt:66: " + __mbt_aa_7520) } }
       // (not side by side: no words of the others drawn)
       let drawn = mbt_compat::opt_unwrap(ui::view_tree()).drawn()
       for j, l in labels {
         if j != k {
-          { let __mbt_aa_7510 = !mbt_compat::arr_iter(drawn).any(fn(d) { d.words == l }); let __mbt_aa_7511 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_2[__mbt_dbg_i_2]))); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: a pick, \{l} not drawn"; if !(__mbt_aa_7510) { panic("assertion failed at seg_fill_node_wbtest.mbt:71: " + __mbt_aa_7511) } }
+          { let __mbt_aa_7521 = !mbt_compat::arr_iter(drawn).any(fn(d) { d.words == l }); let __mbt_aa_7522 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_2[__mbt_dbg_i_2]))); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: a pick, \{l} not drawn"; if !(__mbt_aa_7521) { panic("assertion failed at seg_fill_node_wbtest.mbt:71: " + __mbt_aa_7522) } }
         }
       }
     }
@@ -177,9 +177,9 @@ fn seg_drive(t : ui::Tester, steps : Array[(Double, SegStep)], moments : Array[D
       continue
     }
     prev = p
-    { let __mbt_aa_7512 = t0 + p >= t.time(); let __mbt_aa_7513 : String = "the time line goes on: \{mbt_compat::double_to_string(p)} after \{mbt_compat::double_to_string(t.time() - t0)}"; if !(__mbt_aa_7512) { panic("assertion failed at seg_fill_node_wbtest.mbt:160: " + __mbt_aa_7513) } }
+    { let __mbt_aa_7523 = t0 + p >= t.time(); let __mbt_aa_7524 : String = "the time line goes on: \{mbt_compat::double_to_string(p)} after \{mbt_compat::double_to_string(t.time() - t0)}"; if !(__mbt_aa_7523) { panic("assertion failed at seg_fill_node_wbtest.mbt:160: " + __mbt_aa_7524) } }
     t.advance(t0 + p - t.time())
-    { let __mbt_aa_7514 = t.time() == t0 + p; let __mbt_aa_7515 : String = "at \{mbt_compat::double_to_string(p)} as its steps come: \{mbt_compat::double_to_string(t.time() - t0)}"; if !(__mbt_aa_7514) { panic("assertion failed at seg_fill_node_wbtest.mbt:162: " + __mbt_aa_7515) } }
+    { let __mbt_aa_7525 = t.time() == t0 + p; let __mbt_aa_7526 : String = "at \{mbt_compat::double_to_string(p)} as its steps come: \{mbt_compat::double_to_string(t.time() - t0)}"; if !(__mbt_aa_7525) { panic("assertion failed at seg_fill_node_wbtest.mbt:162: " + __mbt_aa_7526) } }
     for s in steps {
       if s.0 == p {
         match s.1 {
@@ -228,8 +228,8 @@ test "a narrow page's choice selects the pressed option once and keeps its label
   for held in [30.0, 250.0] {
     let steps = [(0.0, Down(seg_third_x)), (held, Up)]
     let (m, made_n, made_at) = seg_run(390.0, seg_three, steps, seg_moments)
-    { let __mbt_aa_7516 = (made_n, made_at); let __mbt_aa_7517 = (1, 2); let __mbt_aa_7518 : String = "held \{mbt_compat::double_to_string(held)}: the third chosen once"; if !(__mbt_aa_7516 == __mbt_aa_7517) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:215" + ": " + __mbt_aa_7518) } }
-    { let __mbt_aa_7519 = m.length() == seg_moments.length(); mbt_compat::assert_true(__mbt_aa_7519, "seg_fill_node_wbtest.mbt:216") }
+    { let __mbt_aa_7527 = (made_n, made_at); let __mbt_aa_7528 = (1, 2); let __mbt_aa_7529 : String = "held \{mbt_compat::double_to_string(held)}: the third chosen once"; if !(__mbt_aa_7527 == __mbt_aa_7528) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:215" + ": " + __mbt_aa_7529) } }
+    { let __mbt_aa_7530 = m.length() == seg_moments.length(); mbt_compat::assert_true(__mbt_aa_7530, "seg_fill_node_wbtest.mbt:216") }
   }
 }
 
@@ -261,32 +261,32 @@ test "a narrow page's thumb sent to either end stays in the track and slows to r
           t.touch(2, x, y)
           t.run_shown(ui::move_most_ms)
         }
-        _ => { { let __mbt_aa_7520 = "no \{seg_three[k]}"; mbt_compat::fail(__mbt_aa_7520, "seg_fill_node_wbtest.mbt:243") } }
+        _ => { { let __mbt_aa_7531 = "no \{seg_three[k]}"; mbt_compat::fail(__mbt_aa_7531, "seg_fill_node_wbtest.mbt:243") } }
       }
     }
   }
   t.each_frame(Option::None)
-  { let __mbt_aa_7521 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7522 = (2 * between, 0); if !(__mbt_aa_7521 == __mbt_aa_7522) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:250") } }
-  { let __mbt_aa_7523 = out.is_empty(); let __mbt_aa_7524 : String = "the thumb out of the track's inside \{mbt_compat::double_to_string(inside_l)} to \{mbt_compat::double_to_string(inside_r)}: \{out.join("; ")}"; if !(__mbt_aa_7523) { panic("assertion failed at seg_fill_node_wbtest.mbt:251: " + __mbt_aa_7524) } }
+  { let __mbt_aa_7532 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7533 = (2 * between, 0); if !(__mbt_aa_7532 == __mbt_aa_7533) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:250") } }
+  { let __mbt_aa_7534 = out.is_empty(); let __mbt_aa_7535 : String = "the thumb out of the track's inside \{mbt_compat::double_to_string(inside_l)} to \{mbt_compat::double_to_string(inside_r)}: \{out.join("; ")}"; if !(__mbt_aa_7534) { panic("assertion failed at seg_fill_node_wbtest.mbt:251: " + __mbt_aa_7535) } }
 }
 
 ///|
 test "a held narrow choice draws the liquid glass lens and respects reduced transparency" {
   let rig = seg_rig(390.0, seg_three)
   let t = rig.t
-  { let __mbt_aa_7525 = !mbt_compat::arr_iter(t.drawn_glass()).any(fn(g) { g.4 == 6 }); mbt_compat::assert_true(__mbt_aa_7525, "seg_fill_node_wbtest.mbt:258") }
+  { let __mbt_aa_7536 = !mbt_compat::arr_iter(t.drawn_glass()).any(fn(g) { g.4 == 6 }); mbt_compat::assert_true(__mbt_aa_7536, "seg_fill_node_wbtest.mbt:258") }
   t.touch(0, seg_third_x, 37.0)
   t.run_for(part_whole_ms)
   let lenses = mbt_compat::arr_filter(t.drawn_instances(), fn(i) { i[5] == 6.0 })
-  { let __mbt_aa_7526 = lenses.length(); let __mbt_aa_7527 = 1; if !(__mbt_aa_7526 == __mbt_aa_7527) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:262") } }
-  { let __mbt_aa_7528 = lenses[0][14]; let __mbt_aa_7529 = 0.0; if !(__mbt_aa_7528 == __mbt_aa_7529) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:263") } }
-  { let __mbt_aa_7530 = lenses[0][21] > 0.0; mbt_compat::assert_true(__mbt_aa_7530, "seg_fill_node_wbtest.mbt:264") }
+  { let __mbt_aa_7537 = lenses.length(); let __mbt_aa_7538 = 1; if !(__mbt_aa_7537 == __mbt_aa_7538) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:262") } }
+  { let __mbt_aa_7539 = lenses[0][14]; let __mbt_aa_7540 = 0.0; if !(__mbt_aa_7539 == __mbt_aa_7540) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:263") } }
+  { let __mbt_aa_7541 = lenses[0][21] > 0.0; mbt_compat::assert_true(__mbt_aa_7541, "seg_fill_node_wbtest.mbt:264") }
   t.set_reduce_transparency(true)
   t.run_for(part_whole_ms)
-  { let __mbt_aa_7531 = !mbt_compat::arr_iter(t.drawn_glass()).any(fn(g) { g.4 == 6 }); mbt_compat::assert_true(__mbt_aa_7531, "seg_fill_node_wbtest.mbt:267") }
+  { let __mbt_aa_7542 = !mbt_compat::arr_iter(t.drawn_glass()).any(fn(g) { g.4 == 6 }); mbt_compat::assert_true(__mbt_aa_7542, "seg_fill_node_wbtest.mbt:267") }
   t.touch(2, seg_third_x, 37.0)
   t.run_for(part_whole_ms)
-  { let __mbt_aa_7532 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7533 = (1, 2); if !(__mbt_aa_7532 == __mbt_aa_7533) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:270") } }
+  { let __mbt_aa_7543 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7544 = (1, 2); if !(__mbt_aa_7543 == __mbt_aa_7544) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:270") } }
 }
 
 ///|
@@ -304,24 +304,24 @@ test "a segmented thumb follows the finger and selects on release below the trac
     let lens = fn() { mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a[5] == 6.0 }) }
     t.touch(0, from_x, at_y)
     t.run_for(quick_touch_ms)
-    { let __mbt_aa_7534 = lens().is_empty(); mbt_compat::assert_true(__mbt_aa_7534, "seg_fill_node_wbtest.mbt:288") }
+    { let __mbt_aa_7545 = lens().is_empty(); mbt_compat::assert_true(__mbt_aa_7545, "seg_fill_node_wbtest.mbt:288") }
     t.run_for(part_whole_ms)
     let before = lens()[0][0] + lens()[0][2] / 2.0
     t.touch(1, from_x + w / 4.0, at_y)
     t.run_for(part_whole_ms)
     let next = lens()[0][0] + lens()[0][2] / 2.0
-    { let __mbt_aa_7535 = next > before + 2.0 && next < x + w; mbt_compat::assert_true(__mbt_aa_7535, "seg_fill_node_wbtest.mbt:294") }
+    { let __mbt_aa_7546 = next > before + 2.0 && next < x + w; mbt_compat::assert_true(__mbt_aa_7546, "seg_fill_node_wbtest.mbt:294") }
     t.touch(1, to_x, below)
     t.run_for(part_whole_ms)
-    { let __mbt_aa_7536 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7537 = (0, 0); if !(__mbt_aa_7536 == __mbt_aa_7537) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:297") } }
+    { let __mbt_aa_7547 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7548 = (0, 0); if !(__mbt_aa_7547 == __mbt_aa_7548) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:297") } }
     let over_end = lens()
-    { let __mbt_aa_7538 = over_end.length(); let __mbt_aa_7539 = 1; if !(__mbt_aa_7538 == __mbt_aa_7539) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:299") } }
+    { let __mbt_aa_7549 = over_end.length(); let __mbt_aa_7550 = 1; if !(__mbt_aa_7549 == __mbt_aa_7550) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:299") } }
     let center = over_end[0][0] + over_end[0][2] / 2.0
-    { let __mbt_aa_7540 = center > end && center < end + end_w; mbt_compat::assert_true(__mbt_aa_7540, "seg_fill_node_wbtest.mbt:301") }
+    { let __mbt_aa_7551 = center > end && center < end + end_w; mbt_compat::assert_true(__mbt_aa_7551, "seg_fill_node_wbtest.mbt:301") }
     t.touch(2, to_x, below)
     t.run_for(part_whole_ms)
-    { let __mbt_aa_7541 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7542 = (1, 2); if !(__mbt_aa_7541 == __mbt_aa_7542) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:304") } }
-    { let __mbt_aa_7543 = t.get(.Radio, label=seg_three[2]).check is Some(.On); mbt_compat::assert_true(__mbt_aa_7543, "seg_fill_node_wbtest.mbt:305") }
+    { let __mbt_aa_7552 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7553 = (1, 2); if !(__mbt_aa_7552 == __mbt_aa_7553) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:304") } }
+    { let __mbt_aa_7554 = t.get(.Radio, label=seg_three[2]).check is Some(.On); mbt_compat::assert_true(__mbt_aa_7554, "seg_fill_node_wbtest.mbt:305") }
   }
 }
 
@@ -339,7 +339,7 @@ test "a narrow page's choice as nodes: selects last option when resized or font-
     let (what, change) = c
     let steps = [(0.0, SegStep::Down(x)), (16.0, SegStep::Up), (59.0, SegStep::Change(change))]
     let (_, made_n, made_at) = seg_run(300.0, seg_five, steps, moments)
-    { let __mbt_aa_7544 = (made_n, made_at); let __mbt_aa_7545 = (1, 4); let __mbt_aa_7546 : String = "\{what}: the node's last chosen once"; if !(__mbt_aa_7544 == __mbt_aa_7545) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:326" + ": " + __mbt_aa_7546) } }
+    { let __mbt_aa_7555 = (made_n, made_at); let __mbt_aa_7556 = (1, 4); let __mbt_aa_7557 : String = "\{what}: the node's last chosen once"; if !(__mbt_aa_7555 == __mbt_aa_7556) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:326" + ": " + __mbt_aa_7557) } }
   }
 }
 
@@ -362,19 +362,19 @@ test "a narrow page's choice as nodes: switches between side-by-side and narrow 
     t.resize_next(w, 200.0)
     t.run_for(ui::move_most_ms)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7547 = seg_drawn(t).length() > 0; let __mbt_aa_7548 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_7547) { panic("assertion failed at seg_fill_node_wbtest.mbt:349: " + __mbt_aa_7548) } }
-    { let __mbt_aa_7549 = t.audit(); let __mbt_aa_7550 : String = "\{mbt_compat::double_to_string(w)} wide audit"; if !(__mbt_aa_7549 == []) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:350" + ": " + __mbt_aa_7550) } }
+    { let __mbt_aa_7558 = seg_drawn(t).length() > 0; let __mbt_aa_7559 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_7558) { panic("assertion failed at seg_fill_node_wbtest.mbt:349: " + __mbt_aa_7559) } }
+    { let __mbt_aa_7560 = t.audit(); let __mbt_aa_7561 : String = "\{mbt_compat::double_to_string(w)} wide audit"; if !(__mbt_aa_7560 == []) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:350" + ": " + __mbt_aa_7561) } }
   }
   // Mutating labels and font scale after resize round-trip keeps layout and selection intact.
   labels.set(["全天", "智能", "静默", "仅工作", "每日定时"])
   t.set_font_scale(1.3)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7551 = seg_drawn(t).length() > 0; let __mbt_aa_7552 : String = "after label change + 1.3x font scale"; if !(__mbt_aa_7551) { panic("assertion failed at seg_fill_node_wbtest.mbt:356: " + __mbt_aa_7552) } }
-  { let __mbt_aa_7553 = t.get(.Radio, label="仅工作").check; let __mbt_aa_7554 = Some(view::Check::On); if !(__mbt_aa_7553 == __mbt_aa_7554) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:357") } }
-  { let __mbt_aa_7555 = t.audit(); let __mbt_aa_7556 : String = "after label change + 1.3x audit"; if !(__mbt_aa_7555 == []) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:358" + ": " + __mbt_aa_7556) } }
+  { let __mbt_aa_7562 = seg_drawn(t).length() > 0; let __mbt_aa_7563 : String = "after label change + 1.3x font scale"; if !(__mbt_aa_7562) { panic("assertion failed at seg_fill_node_wbtest.mbt:356: " + __mbt_aa_7563) } }
+  { let __mbt_aa_7564 = t.get(.Radio, label="仅工作").check; let __mbt_aa_7565 = Some(view::Check::On); if !(__mbt_aa_7564 == __mbt_aa_7565) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:357") } }
+  { let __mbt_aa_7566 = t.audit(); let __mbt_aa_7567 : String = "after label change + 1.3x audit"; if !(__mbt_aa_7566 == []) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:358" + ": " + __mbt_aa_7567) } }
   t.set_font_scale(1.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7557 = t.audit(); let __mbt_aa_7558 : String = "restored 1.0x audit"; if !(__mbt_aa_7557 == []) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:361" + ": " + __mbt_aa_7558) } }
+  { let __mbt_aa_7568 = t.audit(); let __mbt_aa_7569 : String = "restored 1.0x audit"; if !(__mbt_aa_7568 == []) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:361" + ": " + __mbt_aa_7569) } }
 }
 
 ///|
@@ -401,15 +401,15 @@ test "seg_fill_node: shared SegThumb rebuilt across hosts syncs bounds and lets 
   t.draw()
   t.key(ui::key_code_end)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7559 = chosen.get(); let __mbt_aa_7560 = 2; let __mbt_aa_7561 : String = "keyboard End must select 3rd item"; if !(__mbt_aa_7559 == __mbt_aa_7560) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:396" + ": " + __mbt_aa_7561) } }
-  { let __mbt_aa_7562 = t.get(.Radio, label=seg_three[2]).check; let __mbt_aa_7563 = Some(view::Check::On); if !(__mbt_aa_7562 == __mbt_aa_7563) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:397") } }
+  { let __mbt_aa_7570 = chosen.get(); let __mbt_aa_7571 = 2; let __mbt_aa_7572 : String = "keyboard End must select 3rd item"; if !(__mbt_aa_7570 == __mbt_aa_7571) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:396" + ": " + __mbt_aa_7572) } }
+  { let __mbt_aa_7573 = t.get(.Radio, label=seg_three[2]).check; let __mbt_aa_7574 = Some(view::Check::On); if !(__mbt_aa_7573 == __mbt_aa_7574) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:397") } }
   let r2 = t.get(.Radio, label=seg_three[2]).rect
   let lifted = ui::tree_theme().lifted
   let thumbs = mbt_compat::arr_filter(t.drawn_rects(), fn(d) { d.4 == lifted && (d.3 - r2.3).abs() < 0.5 })
-  { let __mbt_aa_7564 = thumbs.length(); let __mbt_aa_7565 = 1; let __mbt_aa_7566 : String = "expected 1 lifted thumb after rebuild + keyboard End"; if !(__mbt_aa_7564 == __mbt_aa_7565) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:401" + ": " + __mbt_aa_7566) } }
+  { let __mbt_aa_7575 = thumbs.length(); let __mbt_aa_7576 = 1; let __mbt_aa_7577 : String = "expected 1 lifted thumb after rebuild + keyboard End"; if !(__mbt_aa_7575 == __mbt_aa_7576) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:401" + ": " + __mbt_aa_7577) } }
   let tcx = thumbs[0].0 + thumbs[0].2 / 2.0
   let r2cx = r2.0 + r2.2 / 2.0
-  { let __mbt_aa_7567 = (tcx - r2cx).abs() < 1.0; let __mbt_aa_7568 : String = "thumb center \{mbt_compat::double_to_string(tcx)} must align with 3rd item center \{mbt_compat::double_to_string(r2cx)}"; if !(__mbt_aa_7567) { panic("assertion failed at seg_fill_node_wbtest.mbt:404: " + __mbt_aa_7568) } }
+  { let __mbt_aa_7578 = (tcx - r2cx).abs() < 1.0; let __mbt_aa_7579 : String = "thumb center \{mbt_compat::double_to_string(tcx)} must align with 3rd item center \{mbt_compat::double_to_string(r2cx)}"; if !(__mbt_aa_7578) { panic("assertion failed at seg_fill_node_wbtest.mbt:404: " + __mbt_aa_7579) } }
 }
 
 ///|
@@ -426,27 +426,27 @@ test "seg_fill_node: entering narrow menu mid-drag cancels preview back to commi
   t.run_for(part_whole_ms)
   t.touch(1, c2x, y)
   t.run_for(part_whole_ms / 2.0)
-  { let __mbt_aa_7569 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7570 = (0, 0); let __mbt_aa_7571 : String = "mid-drag must not commit yet"; if !(__mbt_aa_7569 == __mbt_aa_7570) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:421" + ": " + __mbt_aa_7571) } }
+  { let __mbt_aa_7580 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7581 = (0, 0); let __mbt_aa_7582 : String = "mid-drag must not commit yet"; if !(__mbt_aa_7580 == __mbt_aa_7581) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:421" + ": " + __mbt_aa_7582) } }
   // Shrink into narrow menu mode mid-drag -> must cancel_to(committed) with 0 choose callbacks.
   t.resize_next(90.0, 200.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7572 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7573 = (0, 0); let __mbt_aa_7574 : String = "entering menu mid-drag must fire 0 choose callbacks"; if !(__mbt_aa_7572 == __mbt_aa_7573) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:425" + ": " + __mbt_aa_7574) } }
-  { let __mbt_aa_7575 = t.drawn_glass().length(); let __mbt_aa_7576 = 0; let __mbt_aa_7577 : String = "narrow menu must clear held lens"; if !(__mbt_aa_7575 == __mbt_aa_7576) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:426" + ": " + __mbt_aa_7577) } }
+  { let __mbt_aa_7583 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7584 = (0, 0); let __mbt_aa_7585 : String = "entering menu mid-drag must fire 0 choose callbacks"; if !(__mbt_aa_7583 == __mbt_aa_7584) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:425" + ": " + __mbt_aa_7585) } }
+  { let __mbt_aa_7586 = t.drawn_glass().length(); let __mbt_aa_7587 = 0; let __mbt_aa_7588 : String = "narrow menu must clear held lens"; if !(__mbt_aa_7586 == __mbt_aa_7587) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:426" + ": " + __mbt_aa_7588) } }
   // Expand back to 390pt -> thumb center must sit on committed option 0, Radio states intact, 0 callbacks.
   t.touch(3, c2x, y)
   t.resize_next(390.0, 200.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7578 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7579 = (0, 0); let __mbt_aa_7580 : String = "expanding back must still have 0 choose callbacks"; if !(__mbt_aa_7578 == __mbt_aa_7579) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:431" + ": " + __mbt_aa_7580) } }
-  { let __mbt_aa_7581 = t.get(.Radio, label=seg_three[0]).check; let __mbt_aa_7582 = Some(view::Check::On); if !(__mbt_aa_7581 == __mbt_aa_7582) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:432") } }
-  { let __mbt_aa_7583 = t.get(.Radio, label=seg_three[1]).check; let __mbt_aa_7584 = Some(view::Check::Off); if !(__mbt_aa_7583 == __mbt_aa_7584) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:433") } }
-  { let __mbt_aa_7585 = t.get(.Radio, label=seg_three[2]).check; let __mbt_aa_7586 = Some(view::Check::Off); if !(__mbt_aa_7585 == __mbt_aa_7586) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:434") } }
+  { let __mbt_aa_7589 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7590 = (0, 0); let __mbt_aa_7591 : String = "expanding back must still have 0 choose callbacks"; if !(__mbt_aa_7589 == __mbt_aa_7590) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:431" + ": " + __mbt_aa_7591) } }
+  { let __mbt_aa_7592 = t.get(.Radio, label=seg_three[0]).check; let __mbt_aa_7593 = Some(view::Check::On); if !(__mbt_aa_7592 == __mbt_aa_7593) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:432") } }
+  { let __mbt_aa_7594 = t.get(.Radio, label=seg_three[1]).check; let __mbt_aa_7595 = Some(view::Check::Off); if !(__mbt_aa_7594 == __mbt_aa_7595) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:433") } }
+  { let __mbt_aa_7596 = t.get(.Radio, label=seg_three[2]).check; let __mbt_aa_7597 = Some(view::Check::Off); if !(__mbt_aa_7596 == __mbt_aa_7597) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:434") } }
   let r0_after = t.get(.Radio, label=seg_three[0]).rect
   let lifted = ui::tree_theme().lifted
   let thumbs = mbt_compat::arr_filter(t.drawn_rects(), fn(d) { d.4 == lifted && (d.3 - r0_after.3).abs() < 0.5 })
-  { let __mbt_aa_7587 = thumbs.length(); let __mbt_aa_7588 = 1; let __mbt_aa_7589 : String = "expected 1 lifted thumb after expanding back"; if !(__mbt_aa_7587 == __mbt_aa_7588) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:438" + ": " + __mbt_aa_7589) } }
+  { let __mbt_aa_7598 = thumbs.length(); let __mbt_aa_7599 = 1; let __mbt_aa_7600 : String = "expected 1 lifted thumb after expanding back"; if !(__mbt_aa_7598 == __mbt_aa_7599) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:438" + ": " + __mbt_aa_7600) } }
   let tcx = thumbs[0].0 + thumbs[0].2 / 2.0
   let r0cx = r0_after.0 + r0_after.2 / 2.0
-  { let __mbt_aa_7590 = (tcx - r0cx).abs() < 1.0; let __mbt_aa_7591 : String = "thumb center \{mbt_compat::double_to_string(tcx)} must return to committed option 0 (\{mbt_compat::double_to_string(r0cx)})"; if !(__mbt_aa_7590) { panic("assertion failed at seg_fill_node_wbtest.mbt:441: " + __mbt_aa_7591) } }
+  { let __mbt_aa_7601 = (tcx - r0cx).abs() < 1.0; let __mbt_aa_7602 : String = "thumb center \{mbt_compat::double_to_string(tcx)} must return to committed option 0 (\{mbt_compat::double_to_string(r0cx)})"; if !(__mbt_aa_7601) { panic("assertion failed at seg_fill_node_wbtest.mbt:441: " + __mbt_aa_7602) } }
 }
 
 ///|
@@ -464,7 +464,7 @@ test "seg_fill_node: finger drag emits exactly one TextHandleMove haptic per cro
   let before = count_ticks()
   t.touch(0, c0x, y)
   t.run_for(part_whole_ms)
-  { let __mbt_aa_7592 = count_ticks() - before; let __mbt_aa_7593 = 0; let __mbt_aa_7594 : String = "holding on already-selected option 0 emits 0 ticks"; if !(__mbt_aa_7592 == __mbt_aa_7593) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:459" + ": " + __mbt_aa_7594) } }
+  { let __mbt_aa_7603 = count_ticks() - before; let __mbt_aa_7604 = 0; let __mbt_aa_7605 : String = "holding on already-selected option 0 emits 0 ticks"; if !(__mbt_aa_7603 == __mbt_aa_7604) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:459" + ": " + __mbt_aa_7605) } }
   // Multiple continuous moves inside option 1 emit only 1 tick total.
   t.touch(1, c1x - 10.0, y)
   t.frame()
@@ -472,18 +472,18 @@ test "seg_fill_node: finger drag emits exactly one TextHandleMove haptic per cro
   t.frame()
   t.touch(1, c1x + 10.0, y)
   t.frame()
-  { let __mbt_aa_7595 = count_ticks() - before; let __mbt_aa_7596 = 1; let __mbt_aa_7597 : String = "crossing into option 1 must emit exactly 1 TextHandleMove"; if !(__mbt_aa_7595 == __mbt_aa_7596) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:467" + ": " + __mbt_aa_7597) } }
+  { let __mbt_aa_7606 = count_ticks() - before; let __mbt_aa_7607 = 1; let __mbt_aa_7608 : String = "crossing into option 1 must emit exactly 1 TextHandleMove"; if !(__mbt_aa_7606 == __mbt_aa_7607) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:467" + ": " + __mbt_aa_7608) } }
   // Multiple continuous moves inside option 2 emit 1 more tick (total 2).
   t.touch(1, c2x - 8.0, y)
   t.frame()
   t.touch(1, c2x, y)
   t.frame()
-  { let __mbt_aa_7598 = count_ticks() - before; let __mbt_aa_7599 = 2; let __mbt_aa_7600 : String = "crossing into option 2 must emit exactly 1 more TextHandleMove"; if !(__mbt_aa_7598 == __mbt_aa_7599) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:473" + ": " + __mbt_aa_7600) } }
+  { let __mbt_aa_7609 = count_ticks() - before; let __mbt_aa_7610 = 2; let __mbt_aa_7611 : String = "crossing into option 2 must emit exactly 1 more TextHandleMove"; if !(__mbt_aa_7609 == __mbt_aa_7610) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:473" + ": " + __mbt_aa_7611) } }
   // Releasing on option 2 must NOT double-fire haptic since option 2 was already felt.
   t.touch(2, c2x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7601 = count_ticks() - before; let __mbt_aa_7602 = 2; let __mbt_aa_7603 : String = "releasing on already-felt option 2 must not duplicate haptic"; if !(__mbt_aa_7601 == __mbt_aa_7602) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:477" + ": " + __mbt_aa_7603) } }
-  { let __mbt_aa_7604 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7605 = (1, 2); if !(__mbt_aa_7604 == __mbt_aa_7605) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:478") } }
+  { let __mbt_aa_7612 = count_ticks() - before; let __mbt_aa_7613 = 2; let __mbt_aa_7614 : String = "releasing on already-felt option 2 must not duplicate haptic"; if !(__mbt_aa_7612 == __mbt_aa_7613) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:477" + ": " + __mbt_aa_7614) } }
+  { let __mbt_aa_7615 = (rig.chosen.v, rig.at.get()); let __mbt_aa_7616 = (1, 2); if !(__mbt_aa_7615 == __mbt_aa_7616) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:478") } }
 }
 
 ///|
@@ -493,7 +493,7 @@ test "a narrow page's choice as nodes: tapped, held, cancelled" {
   for c in cases {
     let (what, scrolled, steps, times) = c
     let (_, made_n, _) = seg_run(390.0, seg_three, steps, [1000.0], scrolled=scrolled)
-    { let __mbt_aa_7606 = made_n; let __mbt_aa_7607 = times; let __mbt_aa_7608 : String = "\{what}: chosen \{made_n} times, want \{times}"; if !(__mbt_aa_7606 == __mbt_aa_7607) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:492" + ": " + __mbt_aa_7608) } }
+    { let __mbt_aa_7617 = made_n; let __mbt_aa_7618 = times; let __mbt_aa_7619 : String = "\{what}: chosen \{made_n} times, want \{times}"; if !(__mbt_aa_7617 == __mbt_aa_7618) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:492" + ": " + __mbt_aa_7619) } }
   }
 }
 
@@ -511,8 +511,8 @@ test "seg_fill_node: liquid glass lens animation during drag causes zero relayou
   r.t.tree_frames_from_now()
   r.t.run_for(lens_step_ms)
   let frames = r.t.tree_frames()
-  { let __mbt_aa_7609 = frames.length() > 0; let __mbt_aa_7610 : String = "expected animation frames while seg_fill_node lens scales"; if !(__mbt_aa_7609) { panic("assertion failed at seg_fill_node_wbtest.mbt:510: " + __mbt_aa_7610) } }
-  { let __mbt_aa_7611 = mbt_compat::arr_iter(frames).all(fn(f) { f.laid == 0 }); let __mbt_aa_7612 : String = "seg_fill_node lens animation must not trigger relayout: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(frames, fn(f) { f.laid }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7611) { panic("assertion failed at seg_fill_node_wbtest.mbt:511: " + __mbt_aa_7612) } }
+  { let __mbt_aa_7620 = frames.length() > 0; let __mbt_aa_7621 : String = "expected animation frames while seg_fill_node lens scales"; if !(__mbt_aa_7620) { panic("assertion failed at seg_fill_node_wbtest.mbt:510: " + __mbt_aa_7621) } }
+  { let __mbt_aa_7622 = mbt_compat::arr_iter(frames).all(fn(f) { f.laid == 0 }); let __mbt_aa_7623 : String = "seg_fill_node lens animation must not trigger relayout: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(frames, fn(f) { f.laid }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7622) { panic("assertion failed at seg_fill_node_wbtest.mbt:511: " + __mbt_aa_7623) } }
   r.t.touch(2, seg_third_x, y)
   r.t.run_for(ui::move_most_ms * 2.0)
 }
@@ -543,10 +543,10 @@ test "seg_fill_node: SegThumb::new with chosen >= 2 aligns resting capsule on fi
   let r2 = t.get(.Radio, label=seg_three[2]).rect
   let lifted = ui::tree_theme().lifted
   let thumbs = mbt_compat::arr_filter(t.drawn_rects(), fn(d) { d.4 == lifted && (d.3 - r2.3).abs() < 0.5 })
-  { let __mbt_aa_7613 = thumbs.length(); let __mbt_aa_7614 = 1; let __mbt_aa_7615 : String = "expected 1 lifted thumb on first draw"; if !(__mbt_aa_7613 == __mbt_aa_7614) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:548" + ": " + __mbt_aa_7615) } }
+  { let __mbt_aa_7624 = thumbs.length(); let __mbt_aa_7625 = 1; let __mbt_aa_7626 : String = "expected 1 lifted thumb on first draw"; if !(__mbt_aa_7624 == __mbt_aa_7625) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:548" + ": " + __mbt_aa_7626) } }
   let tcx = thumbs[0].0 + thumbs[0].2 / 2.0
   let r2cx = r2.0 + r2.2 / 2.0
-  { let __mbt_aa_7616 = (tcx - r2cx).abs() < 0.5; let __mbt_aa_7617 : String = "first-draw thumb center \{mbt_compat::double_to_string(tcx)} must align with 3rd radio center \{mbt_compat::double_to_string(r2cx)}"; if !(__mbt_aa_7616) { panic("assertion failed at seg_fill_node_wbtest.mbt:551: " + __mbt_aa_7617) } }
+  { let __mbt_aa_7627 = (tcx - r2cx).abs() < 0.5; let __mbt_aa_7628 : String = "first-draw thumb center \{mbt_compat::double_to_string(tcx)} must align with 3rd radio center \{mbt_compat::double_to_string(r2cx)}"; if !(__mbt_aa_7627) { panic("assertion failed at seg_fill_node_wbtest.mbt:551: " + __mbt_aa_7628) } }
 }
 
 ///|
@@ -576,21 +576,21 @@ test "seg_fill_node: unmounting shared SegThumb host mid-drag cancels cleanly on
   t.run_for(part_whole_ms)
   t.touch(1, r2.0 + r2.2 / 2.0, y)
   t.run_for(part_whole_ms / 2.0)
-  { let __mbt_aa_7618 = t.drawn_glass().length() > 0; let __mbt_aa_7619 : String = "lens should be active mid-drag before host swap"; if !(__mbt_aa_7618) { panic("assertion failed at seg_fill_node_wbtest.mbt:595: " + __mbt_aa_7619) } }
+  { let __mbt_aa_7629 = t.drawn_glass().length() > 0; let __mbt_aa_7630 : String = "lens should be active mid-drag before host swap"; if !(__mbt_aa_7629) { panic("assertion failed at seg_fill_node_wbtest.mbt:595: " + __mbt_aa_7630) } }
   // Unmount old host and mount fresh host while finger is still held.
   host_ver.set(1)
   t.draw()
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_7620 = callbacks.v; let __mbt_aa_7621 = 0; let __mbt_aa_7622 : String = "unmounting mid-drag must fire 0 choose callbacks"; if !(__mbt_aa_7620 == __mbt_aa_7621) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:600" + ": " + __mbt_aa_7622) } }
-  { let __mbt_aa_7623 = chosen.get(); let __mbt_aa_7624 = 0; let __mbt_aa_7625 : String = "chosen must remain committed item 0"; if !(__mbt_aa_7623 == __mbt_aa_7624) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:601" + ": " + __mbt_aa_7625) } }
-  { let __mbt_aa_7626 = t.drawn_glass().length(); let __mbt_aa_7627 = 0; let __mbt_aa_7628 : String = "new host must not retain permanent held lens"; if !(__mbt_aa_7626 == __mbt_aa_7627) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:602" + ": " + __mbt_aa_7628) } }
+  { let __mbt_aa_7631 = callbacks.v; let __mbt_aa_7632 = 0; let __mbt_aa_7633 : String = "unmounting mid-drag must fire 0 choose callbacks"; if !(__mbt_aa_7631 == __mbt_aa_7632) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:600" + ": " + __mbt_aa_7633) } }
+  { let __mbt_aa_7634 = chosen.get(); let __mbt_aa_7635 = 0; let __mbt_aa_7636 : String = "chosen must remain committed item 0"; if !(__mbt_aa_7634 == __mbt_aa_7635) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:601" + ": " + __mbt_aa_7636) } }
+  { let __mbt_aa_7637 = t.drawn_glass().length(); let __mbt_aa_7638 = 0; let __mbt_aa_7639 : String = "new host must not retain permanent held lens"; if !(__mbt_aa_7637 == __mbt_aa_7638) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:602" + ": " + __mbt_aa_7639) } }
   let r0_new = t.get(.Radio, label=seg_three[0]).rect
   let lifted = ui::tree_theme().lifted
   let thumbs = mbt_compat::arr_filter(t.drawn_rects(), fn(d) { d.4 == lifted && (d.3 - r0_new.3).abs() < 0.5 })
-  { let __mbt_aa_7629 = thumbs.length(); let __mbt_aa_7630 = 1; let __mbt_aa_7631 : String = "expected 1 resting thumb on new host"; if !(__mbt_aa_7629 == __mbt_aa_7630) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:606" + ": " + __mbt_aa_7631) } }
+  { let __mbt_aa_7640 = thumbs.length(); let __mbt_aa_7641 = 1; let __mbt_aa_7642 : String = "expected 1 resting thumb on new host"; if !(__mbt_aa_7640 == __mbt_aa_7641) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:606" + ": " + __mbt_aa_7642) } }
   let tcx = thumbs[0].0 + thumbs[0].2 / 2.0
   let r0cx = r0_new.0 + r0_new.2 / 2.0
-  { let __mbt_aa_7632 = (tcx - r0cx).abs() < 1.0; let __mbt_aa_7633 : String = "thumb center \{mbt_compat::double_to_string(tcx)} must return to committed radio 0 (\{mbt_compat::double_to_string(r0cx)})"; if !(__mbt_aa_7632) { panic("assertion failed at seg_fill_node_wbtest.mbt:609: " + __mbt_aa_7633) } }
+  { let __mbt_aa_7643 = (tcx - r0cx).abs() < 1.0; let __mbt_aa_7644 : String = "thumb center \{mbt_compat::double_to_string(tcx)} must return to committed radio 0 (\{mbt_compat::double_to_string(r0cx)})"; if !(__mbt_aa_7643) { panic("assertion failed at seg_fill_node_wbtest.mbt:609: " + __mbt_aa_7644) } }
 }
 
 ///|
@@ -615,21 +615,21 @@ test "seg_fill_node: switching shared SegThumb host mid-animation continues smoo
   let lifted = ui::tree_theme().lifted
   let thumb_cx = fn() {
     let thumbs = mbt_compat::arr_filter(t.drawn_rects(), fn(d) { d.4 == lifted && (d.3 - r0.3).abs() < 0.5 })
-    { let __mbt_aa_7634 = thumbs.length(); let __mbt_aa_7635 = 1; let __mbt_aa_7636 : String = "expected 1 thumb rect"; if !(__mbt_aa_7634 == __mbt_aa_7635) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:642" + ": " + __mbt_aa_7636) } }
+    { let __mbt_aa_7645 = thumbs.length(); let __mbt_aa_7646 = 1; let __mbt_aa_7647 : String = "expected 1 thumb rect"; if !(__mbt_aa_7645 == __mbt_aa_7646) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:642" + ": " + __mbt_aa_7647) } }
     thumbs[0].0 + thumbs[0].2 / 2.0
   }
   chosen.set(2)
   t.run_for(part_whole_ms / 2.0)
   let mid_cx = thumb_cx()
-  { let __mbt_aa_7637 = mid_cx > r0cx + 5.0 && mid_cx < r2cx - 5.0; let __mbt_aa_7638 : String = "expected mid-flight thumb center, got \{mbt_compat::double_to_string(mid_cx)}"; if !(__mbt_aa_7637) { panic("assertion failed at seg_fill_node_wbtest.mbt:648: " + __mbt_aa_7638) } }
+  { let __mbt_aa_7648 = mid_cx > r0cx + 5.0 && mid_cx < r2cx - 5.0; let __mbt_aa_7649 : String = "expected mid-flight thumb center, got \{mbt_compat::double_to_string(mid_cx)}"; if !(__mbt_aa_7648) { panic("assertion failed at seg_fill_node_wbtest.mbt:648: " + __mbt_aa_7649) } }
   // Swap host mid-animation: thumb must keep moving from mid-flight rather than jumping back or stalling.
   host_ver.set(1)
   t.draw()
   let swapped_cx = thumb_cx()
-  { let __mbt_aa_7639 = swapped_cx > r0cx + 5.0; let __mbt_aa_7640 : String = "host swap must not reset thumb back to start (\{mbt_compat::double_to_string(swapped_cx)})"; if !(__mbt_aa_7639) { panic("assertion failed at seg_fill_node_wbtest.mbt:653: " + __mbt_aa_7640) } }
+  { let __mbt_aa_7650 = swapped_cx > r0cx + 5.0; let __mbt_aa_7651 : String = "host swap must not reset thumb back to start (\{mbt_compat::double_to_string(swapped_cx)})"; if !(__mbt_aa_7650) { panic("assertion failed at seg_fill_node_wbtest.mbt:653: " + __mbt_aa_7651) } }
   t.run_for(ui::move_most_ms)
   let end_cx = thumb_cx()
-  { let __mbt_aa_7641 = (end_cx - r2cx).abs() < 1.0; let __mbt_aa_7642 : String = "thumb center \{mbt_compat::double_to_string(end_cx)} must finish at radio 2 (\{mbt_compat::double_to_string(r2cx)})"; if !(__mbt_aa_7641) { panic("assertion failed at seg_fill_node_wbtest.mbt:656: " + __mbt_aa_7642) } }
+  { let __mbt_aa_7652 = (end_cx - r2cx).abs() < 1.0; let __mbt_aa_7653 : String = "thumb center \{mbt_compat::double_to_string(end_cx)} must finish at radio 2 (\{mbt_compat::double_to_string(r2cx)})"; if !(__mbt_aa_7652) { panic("assertion failed at seg_fill_node_wbtest.mbt:656: " + __mbt_aa_7653) } }
 }
 
 ///|
@@ -666,16 +666,16 @@ test "seg_fill_node: controlled sync rejection reverts capsule to committed radi
       t.release(c2x, y)
     }
     t.run_for(ui::move_most_ms * 2.0)
-    { let __mbt_aa_7643 = requested.v; let __mbt_aa_7644 = 2; let __mbt_aa_7645 : String = "plat=\{plat}: on_select must be called with 2"; if !(__mbt_aa_7643 == __mbt_aa_7644) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:696" + ": " + __mbt_aa_7645) } }
-    { let __mbt_aa_7646 = chosen.get(); let __mbt_aa_7647 = 0; let __mbt_aa_7648 : String = "plat=\{plat}: sync rejection keeps chosen at 0"; if !(__mbt_aa_7646 == __mbt_aa_7647) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:697" + ": " + __mbt_aa_7648) } }
-    { let __mbt_aa_7649 = t.get(.Radio, label=seg_three[0]).check; let __mbt_aa_7650 = Some(view::Check::On); if !(__mbt_aa_7649 == __mbt_aa_7650) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:698") } }
-    { let __mbt_aa_7651 = t.drawn_glass().length(); let __mbt_aa_7652 = 0; let __mbt_aa_7653 : String = "plat=\{plat}: lens must clear after rejection settle"; if !(__mbt_aa_7651 == __mbt_aa_7652) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:699" + ": " + __mbt_aa_7653) } }
+    { let __mbt_aa_7654 = requested.v; let __mbt_aa_7655 = 2; let __mbt_aa_7656 : String = "plat=\{plat}: on_select must be called with 2"; if !(__mbt_aa_7654 == __mbt_aa_7655) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:696" + ": " + __mbt_aa_7656) } }
+    { let __mbt_aa_7657 = chosen.get(); let __mbt_aa_7658 = 0; let __mbt_aa_7659 : String = "plat=\{plat}: sync rejection keeps chosen at 0"; if !(__mbt_aa_7657 == __mbt_aa_7658) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:697" + ": " + __mbt_aa_7659) } }
+    { let __mbt_aa_7660 = t.get(.Radio, label=seg_three[0]).check; let __mbt_aa_7661 = Some(view::Check::On); if !(__mbt_aa_7660 == __mbt_aa_7661) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:698") } }
+    { let __mbt_aa_7662 = t.drawn_glass().length(); let __mbt_aa_7663 = 0; let __mbt_aa_7664 : String = "plat=\{plat}: lens must clear after rejection settle"; if !(__mbt_aa_7662 == __mbt_aa_7663) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:699" + ": " + __mbt_aa_7664) } }
     let lifted = ui::tree_theme().lifted
     let thumbs0 = mbt_compat::arr_filter(t.drawn_rects(), fn(d) { d.4 == lifted && (d.3 - r0.3).abs() < 0.5 })
-    { let __mbt_aa_7654 = thumbs0.length(); let __mbt_aa_7655 = 1; if !(__mbt_aa_7654 == __mbt_aa_7655) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:702") } }
+    { let __mbt_aa_7665 = thumbs0.length(); let __mbt_aa_7666 = 1; if !(__mbt_aa_7665 == __mbt_aa_7666) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:702") } }
     let tcx0 = thumbs0[0].0 + thumbs0[0].2 / 2.0
     let r0cx = r0.0 + r0.2 / 2.0
-    { let __mbt_aa_7656 = (tcx0 - r0cx).abs() < 1.0; let __mbt_aa_7657 : String = "plat=\{plat}: rejected capsule \{mbt_compat::double_to_string(tcx0)} must align with item 0 (\{mbt_compat::double_to_string(r0cx)})"; if !(__mbt_aa_7656) { panic("assertion failed at seg_fill_node_wbtest.mbt:705: " + __mbt_aa_7657) } }
+    { let __mbt_aa_7667 = (tcx0 - r0cx).abs() < 1.0; let __mbt_aa_7668 : String = "plat=\{plat}: rejected capsule \{mbt_compat::double_to_string(tcx0)} must align with item 0 (\{mbt_compat::double_to_string(r0cx)})"; if !(__mbt_aa_7667) { panic("assertion failed at seg_fill_node_wbtest.mbt:705: " + __mbt_aa_7668) } }
   }
 }
 
@@ -746,19 +746,19 @@ test "seg_fill_node: controlled optimistic async pattern stays steady without re
     }))
     t.run_for(part_whole_ms / 2.0)
     t.each_frame(Option::None)
-    { let __mbt_aa_7658 = samples.v > 0; let __mbt_aa_7659 : String = "plat=\{plat}: must observe at least 1 capsule/lens frame during async wait"; if !(__mbt_aa_7658) { panic("assertion failed at seg_fill_node_wbtest.mbt:786: " + __mbt_aa_7659) } }
-    { let __mbt_aa_7660 = retreated.is_empty(); let __mbt_aa_7661 : String = "plat=\{plat}: optimistic async must not bounce back: \{retreated.join("; ")}"; if !(__mbt_aa_7660) { panic("assertion failed at seg_fill_node_wbtest.mbt:787: " + __mbt_aa_7661) } }
+    { let __mbt_aa_7669 = samples.v > 0; let __mbt_aa_7670 : String = "plat=\{plat}: must observe at least 1 capsule/lens frame during async wait"; if !(__mbt_aa_7669) { panic("assertion failed at seg_fill_node_wbtest.mbt:786: " + __mbt_aa_7670) } }
+    { let __mbt_aa_7671 = retreated.is_empty(); let __mbt_aa_7672 : String = "plat=\{plat}: optimistic async must not bounce back: \{retreated.join("; ")}"; if !(__mbt_aa_7671) { panic("assertion failed at seg_fill_node_wbtest.mbt:787: " + __mbt_aa_7672) } }
     let r2cx = r2.0 + r2.2 / 2.0
-    { let __mbt_aa_7662 = (last_cx.v - r2cx).abs() < 12.0; let __mbt_aa_7663 : String = "plat=\{plat}: thumb \{mbt_compat::double_to_string(last_cx.v)} must stay near item 2 (\{mbt_compat::double_to_string(r2cx)})"; if !(__mbt_aa_7662) { panic("assertion failed at seg_fill_node_wbtest.mbt:789: " + __mbt_aa_7663) } }
+    { let __mbt_aa_7673 = (last_cx.v - r2cx).abs() < 12.0; let __mbt_aa_7674 : String = "plat=\{plat}: thumb \{mbt_compat::double_to_string(last_cx.v)} must stay near item 2 (\{mbt_compat::double_to_string(r2cx)})"; if !(__mbt_aa_7673) { panic("assertion failed at seg_fill_node_wbtest.mbt:789: " + __mbt_aa_7674) } }
     // Server confirms and pending clears -> stays cleanly aligned with item 2 and 0 glass.
     chosen.set(2)
     pending.set(Option::None)
     t.run_for(ui::move_most_ms * 2.0)
-    { let __mbt_aa_7664 = t.drawn_glass().length(); let __mbt_aa_7665 = 0; let __mbt_aa_7666 : String = "plat=\{plat}: lens must clear after settle"; if !(__mbt_aa_7664 == __mbt_aa_7665) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:794" + ": " + __mbt_aa_7666) } }
+    { let __mbt_aa_7675 = t.drawn_glass().length(); let __mbt_aa_7676 = 0; let __mbt_aa_7677 : String = "plat=\{plat}: lens must clear after settle"; if !(__mbt_aa_7675 == __mbt_aa_7676) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:794" + ": " + __mbt_aa_7677) } }
     let thumbs2 = mbt_compat::arr_filter(t.drawn_rects(), fn(d) { d.4 == lifted && (d.3 - r2.3).abs() < 0.5 })
-    { let __mbt_aa_7667 = thumbs2.length(); let __mbt_aa_7668 = 1; if !(__mbt_aa_7667 == __mbt_aa_7668) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:796") } }
+    { let __mbt_aa_7678 = thumbs2.length(); let __mbt_aa_7679 = 1; if !(__mbt_aa_7678 == __mbt_aa_7679) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:796") } }
     let tcx2 = thumbs2[0].0 + thumbs2[0].2 / 2.0
-    { let __mbt_aa_7669 = (tcx2 - r2cx).abs() < 1.0; let __mbt_aa_7670 : String = "plat=\{plat}: settled thumb must align with item 2 (\{mbt_compat::double_to_string(tcx2)} vs \{mbt_compat::double_to_string(r2cx)})"; if !(__mbt_aa_7669) { panic("assertion failed at seg_fill_node_wbtest.mbt:798: " + __mbt_aa_7670) } }
+    { let __mbt_aa_7680 = (tcx2 - r2cx).abs() < 1.0; let __mbt_aa_7681 : String = "plat=\{plat}: settled thumb must align with item 2 (\{mbt_compat::double_to_string(tcx2)} vs \{mbt_compat::double_to_string(r2cx)})"; if !(__mbt_aa_7680) { panic("assertion failed at seg_fill_node_wbtest.mbt:798: " + __mbt_aa_7681) } }
   }
 }
 
@@ -787,14 +787,14 @@ test "seg_fill_node: synchronous on_select redirect moves thumb to redirected it
   t.run_for(part_whole_ms / 2.0)
   t.touch(2, r2.0 + r2.2 / 2.0, y)
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_7671 = chosen.get(); let __mbt_aa_7672 = 1; if !(__mbt_aa_7671 == __mbt_aa_7672) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:830") } }
-  { let __mbt_aa_7673 = t.drawn_glass().length(); let __mbt_aa_7674 = 0; let __mbt_aa_7675 : String = "lens must clear after redirect settle"; if !(__mbt_aa_7673 == __mbt_aa_7674) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:831" + ": " + __mbt_aa_7675) } }
+  { let __mbt_aa_7682 = chosen.get(); let __mbt_aa_7683 = 1; if !(__mbt_aa_7682 == __mbt_aa_7683) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:830") } }
+  { let __mbt_aa_7684 = t.drawn_glass().length(); let __mbt_aa_7685 = 0; let __mbt_aa_7686 : String = "lens must clear after redirect settle"; if !(__mbt_aa_7684 == __mbt_aa_7685) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:831" + ": " + __mbt_aa_7686) } }
   let lifted = ui::tree_theme().lifted
   let thumbs1 = mbt_compat::arr_filter(t.drawn_rects(), fn(d) { d.4 == lifted && (d.3 - r1.3).abs() < 0.5 })
-  { let __mbt_aa_7676 = thumbs1.length(); let __mbt_aa_7677 = 1; if !(__mbt_aa_7676 == __mbt_aa_7677) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:834") } }
+  { let __mbt_aa_7687 = thumbs1.length(); let __mbt_aa_7688 = 1; if !(__mbt_aa_7687 == __mbt_aa_7688) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:834") } }
   let tcx1 = thumbs1[0].0 + thumbs1[0].2 / 2.0
   let r1cx = r1.0 + r1.2 / 2.0
-  { let __mbt_aa_7678 = (tcx1 - r1cx).abs() < 1.0; let __mbt_aa_7679 : String = "redirected commit must align with item 1 (\{mbt_compat::double_to_string(tcx1)} vs \{mbt_compat::double_to_string(r1cx)})"; if !(__mbt_aa_7678) { panic("assertion failed at seg_fill_node_wbtest.mbt:837: " + __mbt_aa_7679) } }
+  { let __mbt_aa_7689 = (tcx1 - r1cx).abs() < 1.0; let __mbt_aa_7690 : String = "redirected commit must align with item 1 (\{mbt_compat::double_to_string(tcx1)} vs \{mbt_compat::double_to_string(r1cx)})"; if !(__mbt_aa_7689) { panic("assertion failed at seg_fill_node_wbtest.mbt:837: " + __mbt_aa_7690) } }
 }
 
 ///|
@@ -827,22 +827,22 @@ test "seg_fill_node: mouse drag continuously interpolates label ink before and a
         gx >= rect.0 && gx <= rect.0 + rect.2 && gy >= rect.1 && gy <= rect.1 + rect.3
     })
 
-    { let __mbt_aa_7680 = glyphs.length() > 0; let __mbt_aa_7681 : String = "expected glyphs in \{label}"; if !(__mbt_aa_7680) { panic("assertion failed at seg_fill_node_wbtest.mbt:873: " + __mbt_aa_7681) } }
+    { let __mbt_aa_7691 = glyphs.length() > 0; let __mbt_aa_7692 : String = "expected glyphs in \{label}"; if !(__mbt_aa_7691) { panic("assertion failed at seg_fill_node_wbtest.mbt:873: " + __mbt_aa_7692) } }
     for g in glyphs {
-      { let __mbt_aa_7682 = seg_rgb_near(g, expected); let __mbt_aa_7683 : String = "\{label} glyph RGB mismatch"; if !(__mbt_aa_7682) { panic("assertion failed at seg_fill_node_wbtest.mbt:875: " + __mbt_aa_7683) } }
+      { let __mbt_aa_7693 = seg_rgb_near(g, expected); let __mbt_aa_7694 : String = "\{label} glyph RGB mismatch"; if !(__mbt_aa_7693) { panic("assertion failed at seg_fill_node_wbtest.mbt:875: " + __mbt_aa_7694) } }
     }
   }
   // Press item 0 and drag to item 1 center without releasing.
   t.press_at(c0x, y)
   t.move_to(c1x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7684 = chosen.get(); let __mbt_aa_7685 = 0; let __mbt_aa_7686 : String = "must not commit before mouse release"; if !(__mbt_aa_7684 == __mbt_aa_7685) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:882" + ": " + __mbt_aa_7686) } }
+  { let __mbt_aa_7695 = chosen.get(); let __mbt_aa_7696 = 0; let __mbt_aa_7697 : String = "must not commit before mouse release"; if !(__mbt_aa_7695 == __mbt_aa_7696) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:882" + ": " + __mbt_aa_7697) } }
   check_glyphs(r1, theme().p.text, "item 1 while held")
   check_glyphs(r0, theme().p.muted, "item 0 while held")
   // Release and verify ink stays matched after commit.
   t.release(c1x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7687 = chosen.get(); let __mbt_aa_7688 = 1; if !(__mbt_aa_7687 == __mbt_aa_7688) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:888") } }
+  { let __mbt_aa_7698 = chosen.get(); let __mbt_aa_7699 = 1; if !(__mbt_aa_7698 == __mbt_aa_7699) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:888") } }
   check_glyphs(r1, theme().p.text, "item 1 after release")
   check_glyphs(r0, theme().p.muted, "item 0 after release")
 }
@@ -855,12 +855,12 @@ test "seg_fill_node: side-by-side and narrow menu track colors match identically
     let rig = seg_rig(390.0, seg_three)
     let t = rig.t
     let wide_tracks = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { (r.3 - segmented_narrow_h).abs() < 0.5 && r.4 == expected })
-    { let __mbt_aa_7689 = wide_tracks.length(); let __mbt_aa_7690 = 1; let __mbt_aa_7691 : String = "dark=\{dark}: side-by-side track must use ctrl_seg_embedded_track_ink"; if !(__mbt_aa_7689 == __mbt_aa_7690) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:901" + ": " + __mbt_aa_7691) } }
+    { let __mbt_aa_7700 = wide_tracks.length(); let __mbt_aa_7701 = 1; let __mbt_aa_7702 : String = "dark=\{dark}: side-by-side track must use ctrl_seg_embedded_track_ink"; if !(__mbt_aa_7700 == __mbt_aa_7701) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:901" + ": " + __mbt_aa_7702) } }
     t.resize_next(90.0, 200.0)
     t.run_for(ui::move_most_ms)
     let menu_tracks = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { (r.3 - segmented_narrow_h).abs() < 0.5 && r.4 == expected })
-    { let __mbt_aa_7692 = menu_tracks.length(); let __mbt_aa_7693 = 1; let __mbt_aa_7694 : String = "dark=\{dark}: narrow menu track must use identical ctrl_seg_embedded_track_ink"; if !(__mbt_aa_7692 == __mbt_aa_7693) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:905" + ": " + __mbt_aa_7694) } }
-    { let __mbt_aa_7695 = wide_tracks[0].4; let __mbt_aa_7696 = menu_tracks[0].4; let __mbt_aa_7697 : String = "dark=\{dark}: wide and menu track colors must be identical"; if !(__mbt_aa_7695 == __mbt_aa_7696) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:906" + ": " + __mbt_aa_7697) } }
+    { let __mbt_aa_7703 = menu_tracks.length(); let __mbt_aa_7704 = 1; let __mbt_aa_7705 : String = "dark=\{dark}: narrow menu track must use identical ctrl_seg_embedded_track_ink"; if !(__mbt_aa_7703 == __mbt_aa_7704) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:905" + ": " + __mbt_aa_7705) } }
+    { let __mbt_aa_7706 = wide_tracks[0].4; let __mbt_aa_7707 = menu_tracks[0].4; let __mbt_aa_7708 : String = "dark=\{dark}: wide and menu track colors must be identical"; if !(__mbt_aa_7706 == __mbt_aa_7707) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:906" + ": " + __mbt_aa_7708) } }
   }
   set_dark(Option::None)
 }
@@ -878,17 +878,17 @@ test "seg_fill_node: sparse finger jump across multiple segments emits one TextH
   let before = count_ticks()
   t.touch(0, c0x, y)
   t.run_for(part_whole_ms)
-  { let __mbt_aa_7698 = count_ticks() - before; let __mbt_aa_7699 = 0; let __mbt_aa_7700 : String = "holding on initial item 0 emits 0 ticks"; if !(__mbt_aa_7698 == __mbt_aa_7699) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:924" + ": " + __mbt_aa_7700) } }
+  { let __mbt_aa_7709 = count_ticks() - before; let __mbt_aa_7710 = 0; let __mbt_aa_7711 : String = "holding on initial item 0 emits 0 ticks"; if !(__mbt_aa_7709 == __mbt_aa_7710) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:924" + ": " + __mbt_aa_7711) } }
   // Single sparse Moved directly from 0 to 2 -> 2 ticks.
   t.touch(1, c2x, y)
   t.frame()
-  { let __mbt_aa_7701 = count_ticks() - before; let __mbt_aa_7702 = 2; let __mbt_aa_7703 : String = "single jump 0 -> 2 must emit 2 TextHandleMove haptics"; if !(__mbt_aa_7701 == __mbt_aa_7702) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:928" + ": " + __mbt_aa_7703) } }
+  { let __mbt_aa_7712 = count_ticks() - before; let __mbt_aa_7713 = 2; let __mbt_aa_7714 : String = "single jump 0 -> 2 must emit 2 TextHandleMove haptics"; if !(__mbt_aa_7712 == __mbt_aa_7713) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:928" + ": " + __mbt_aa_7714) } }
   // Single sparse Moved directly from 2 back to 0 -> +2 ticks (total 4).
   t.touch(1, c0x, y)
   t.frame()
-  { let __mbt_aa_7704 = count_ticks() - before; let __mbt_aa_7705 = 4; let __mbt_aa_7706 : String = "single jump 2 -> 0 must emit 2 more TextHandleMove haptics"; if !(__mbt_aa_7704 == __mbt_aa_7705) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:932" + ": " + __mbt_aa_7706) } }
+  { let __mbt_aa_7715 = count_ticks() - before; let __mbt_aa_7716 = 4; let __mbt_aa_7717 : String = "single jump 2 -> 0 must emit 2 more TextHandleMove haptics"; if !(__mbt_aa_7715 == __mbt_aa_7716) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:932" + ": " + __mbt_aa_7717) } }
   // Release on 0 -> still 4 (no extra tick).
   t.touch(2, c0x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7707 = count_ticks() - before; let __mbt_aa_7708 = 4; let __mbt_aa_7709 : String = "releasing on 0 must not emit extra haptic"; if !(__mbt_aa_7707 == __mbt_aa_7708) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:936" + ": " + __mbt_aa_7709) } }
+  { let __mbt_aa_7718 = count_ticks() - before; let __mbt_aa_7719 = 4; let __mbt_aa_7720 : String = "releasing on 0 must not emit extra haptic"; if !(__mbt_aa_7718 == __mbt_aa_7719) { panic("assert_eq failed at seg_fill_node_wbtest.mbt:936" + ": " + __mbt_aa_7720) } }
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "hostapi"
 import "mbt_compat"
@@ -895,7 +895,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       Some(fn() {
         sfbase::workspace_projects_on(src, id) &&
         !mbt_compat::opt_map_or(read().0, false, fn(vw) { vw.grouped }) &&
-        sfbase::project_filter_of(id) == .All
+        sfbase::project_filter_of(id) == sfbase::ProjectFilter::All
       })
     } else {
       Option::None
@@ -1327,7 +1327,7 @@ fn search_tucked(view : Option[sfbase::ChatsView]) -> Bool {
     return false
   }
   match view {
-    Option::Some(__mbt_sp_11106) if (match __mbt_sp_11106.note { Option::Some(__mbt_sp_11107) => __mbt_sp_11107.empty == true, _ => false }) => match __mbt_sp_11106.note { Option::Some(__mbt_sp_11107) => false, _ => panic("unreachable") }
+    Option::Some(__mbt_sp_11446) if (match __mbt_sp_11446.note { Option::Some(__mbt_sp_11447) => __mbt_sp_11447.empty == true, _ => false }) => match __mbt_sp_11446.note { Option::Some(__mbt_sp_11447) => false, _ => panic("unreachable") }
     Option::None => false
     Some(_) => true
     _ => panic("unreachable")
@@ -1915,7 +1915,7 @@ fn RowsMotion::lines(self : RowsMotion, lines : Array[String]) -> Array[String] 
   let order = self.undo_lines.to_array()
   mbt_compat::arr_sort_by(order, fn(a, b) { mbt_compat::str_compare(a.0, b.0) })
   for g in order {
-    let (k, __mbt_tup_11108) = g; let (_, after) = __mbt_tup_11108
+    let (k, __mbt_tup_11448) = g; let (_, after) = __mbt_tup_11448
     let mut at = 0
     if after != "" {
       for i, kk in out {

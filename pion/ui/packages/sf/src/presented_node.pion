@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -240,7 +240,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
       stage_node(row, open, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, shown=shown, gone=gone, covered=covered)
       // (one of nodes that goes in steps in the middle of the window: its steps pages of one dialog)
       // (one of nodes that goes in steps in the middle of the window: its steps pages of one dialog)
-      Shows::Panel(x) if (match x.nodes { __mbt_sp_6064 => (__mbt_sp_6064.steps == true) && (p.from == .Unanchored || x.form), _ => false }) => match x.nodes { __mbt_sp_6064 => steps_centred_node(row, open, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, p, shown=shown, gone=gone, dims=dims, covered=covered), _ => panic("unreachable") }
+      Shows::Panel(x) if (match x.nodes { __mbt_sp_6075 => (__mbt_sp_6075.steps == true) && (p.from == .Unanchored || x.form), _ => false }) => match x.nodes { __mbt_sp_6075 => steps_centred_node(row, open, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, p, shown=shown, gone=gone, dims=dims, covered=covered), _ => panic("unreachable") }
       Shows::Panel(x) if p.from == .Unanchored || x.form =>
       panel_centred_node(row, open, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, p, shown=shown, gone=gone, dims=dims, covered=covered)
       Shows::Panel(x) => {

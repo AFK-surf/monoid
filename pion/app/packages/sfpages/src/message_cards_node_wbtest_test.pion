@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -48,12 +48,12 @@ fn card_src(mode : String, doing? : Option[mbt_compat::MbtJson], calls? : Array[
   let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
 
   let base = sffixture::fixture(mode)
-  { let __mbt_su_b_3919 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_4139 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match (name, doing) {
       ("doing", Some(d)) => sfbase::Topic::{ value: Some(d), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_3919.topic_key, topic_keyed: __mbt_su_b_3919.topic_keyed, topic_scope: __mbt_su_b_3919.topic_scope, topic_alive: __mbt_su_b_3919.topic_alive, topic_lease_own: __mbt_su_b_3919.topic_lease_own, waits: __mbt_su_b_3919.waits, generation: __mbt_su_b_3919.generation, call: fn(name, params, _) { calls.push((name, params)) }, call_bytes: __mbt_su_b_3919.call_bytes, read_bytes: __mbt_su_b_3919.read_bytes, read_going: __mbt_su_b_3919.read_going, stream: __mbt_su_b_3919.stream, cancel: __mbt_su_b_3919.cancel, sign_in: __mbt_su_b_3919.sign_in, signing_in: __mbt_su_b_3919.signing_in, sign_in_step: __mbt_su_b_3919.sign_in_step, picture: __mbt_su_b_3919.picture, picture_waits: __mbt_su_b_3919.picture_waits, fatal: __mbt_su_b_3919.fatal, file: __mbt_su_b_3919.file, poster: __mbt_su_b_3919.poster, draft_picture: __mbt_su_b_3919.draft_picture, images: __mbt_su_b_3919.images, now: __mbt_su_b_3919.now, leave: __mbt_su_b_3919.leave, release: __mbt_su_b_3919.release, refresh: __mbt_su_b_3919.refresh, read_only: __mbt_su_b_3919.read_only, reads_ahead: __mbt_su_b_3919.reads_ahead, asks_devices: __mbt_su_b_3919.asks_devices, asks_outline: __mbt_su_b_3919.asks_outline, switches_ahead: __mbt_su_b_3919.switches_ahead, asks_station_updates: __mbt_su_b_3919.asks_station_updates, asks_station_move: __mbt_su_b_3919.asks_station_move, asks_station_workspaces: __mbt_su_b_3919.asks_station_workspaces, asks_terminals: __mbt_su_b_3919.asks_terminals, asks_agent_rates: __mbt_su_b_3919.asks_agent_rates, swr_views: __mbt_su_b_3919.swr_views, gates_opens: __mbt_su_b_3919.gates_opens } }
+  }, topic_key: __mbt_su_b_4139.topic_key, topic_keyed: __mbt_su_b_4139.topic_keyed, topic_scope: __mbt_su_b_4139.topic_scope, topic_alive: __mbt_su_b_4139.topic_alive, topic_lease_own: __mbt_su_b_4139.topic_lease_own, waits: __mbt_su_b_4139.waits, generation: __mbt_su_b_4139.generation, call: fn(name, params, _) { calls.push((name, params)) }, call_bytes: __mbt_su_b_4139.call_bytes, read_bytes: __mbt_su_b_4139.read_bytes, read_going: __mbt_su_b_4139.read_going, stream: __mbt_su_b_4139.stream, cancel: __mbt_su_b_4139.cancel, sign_in: __mbt_su_b_4139.sign_in, signing_in: __mbt_su_b_4139.signing_in, sign_in_step: __mbt_su_b_4139.sign_in_step, picture: __mbt_su_b_4139.picture, picture_waits: __mbt_su_b_4139.picture_waits, fatal: __mbt_su_b_4139.fatal, file: __mbt_su_b_4139.file, poster: __mbt_su_b_4139.poster, draft_picture: __mbt_su_b_4139.draft_picture, images: __mbt_su_b_4139.images, now: __mbt_su_b_4139.now, leave: __mbt_su_b_4139.leave, release: __mbt_su_b_4139.release, refresh: __mbt_su_b_4139.refresh, read_only: __mbt_su_b_4139.read_only, reads_ahead: __mbt_su_b_4139.reads_ahead, asks_devices: __mbt_su_b_4139.asks_devices, asks_outline: __mbt_su_b_4139.asks_outline, switches_ahead: __mbt_su_b_4139.switches_ahead, asks_station_updates: __mbt_su_b_4139.asks_station_updates, asks_station_move: __mbt_su_b_4139.asks_station_move, asks_station_workspaces: __mbt_su_b_4139.asks_station_workspaces, asks_terminals: __mbt_su_b_4139.asks_terminals, asks_agent_rates: __mbt_su_b_4139.asks_agent_rates, swr_views: __mbt_su_b_4139.swr_views, gates_opens: __mbt_su_b_4139.gates_opens } }
 }
 
 ///|
@@ -163,8 +163,8 @@ fn card_audit(t : ui::Tester, at : String, rooms : Int) -> Result[Unit, MbtFailu
   // (a sign-in's 登录后存入密钥库 16 in at its start, 12.6 at its end: rule 4, said once the spacing rules saw the window's tree's words and icons (2026-11-15), drawn as the old view draws it (the test's own comparison): left for its own change)
   let kept = fn(f : String) { mbt_compat::str_has_prefix(f, "rule 4: what 「登录后存入密钥库」") }
   let rest = mbt_compat::arr_filter(faults, fn(f) { !stacked(f) && !kept(f) })
-  { let __mbt_aa_3920 = rest.is_empty(); let __mbt_aa_3921 : String = at + ": " + rest.join(" | "); if !(__mbt_aa_3920) { return Err(Failure("assertion failed at message_cards_node_wbtest.mbt:183" + ": " + __mbt_aa_3921)) } }
-  { let __mbt_aa_3922 = mbt_compat::arr_filter(faults, stacked).length(); let __mbt_aa_3923 = rooms; let __mbt_aa_3924 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_3922 == __mbt_aa_3923) { return Err(Failure("assert_eq failed at message_cards_node_wbtest.mbt:184" + ": " + __mbt_aa_3924)) } }
+  { let __mbt_aa_4140 = rest.is_empty(); let __mbt_aa_4141 : String = at + ": " + rest.join(" | "); if !(__mbt_aa_4140) { return Err(Failure("assertion failed at message_cards_node_wbtest.mbt:183" + ": " + __mbt_aa_4141)) } }
+  { let __mbt_aa_4142 = mbt_compat::arr_filter(faults, stacked).length(); let __mbt_aa_4143 = rooms; let __mbt_aa_4144 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4142 == __mbt_aa_4143) { return Err(Failure("assert_eq failed at message_cards_node_wbtest.mbt:184" + ": " + __mbt_aa_4144)) } }
   Ok(())
 }
 
@@ -202,7 +202,7 @@ test "a rig's request in place of its post's words, made once as nodes: waiting,
       if c.0 == "waiting" {
         waiting = now
       } else {
-        { let __mbt_aa_3925 = now != waiting; let __mbt_aa_3926 : String = at + ": drawn as waiting"; if !(__mbt_aa_3925) { panic("assertion failed at message_cards_node_wbtest.mbt:224: " + __mbt_aa_3926) } }
+        { let __mbt_aa_4145 = now != waiting; let __mbt_aa_4146 : String = at + ": drawn as waiting"; if !(__mbt_aa_4145) { panic("assertion failed at message_cards_node_wbtest.mbt:224: " + __mbt_aa_4146) } }
       }
       (match card_audit(t, at, card_rig_rooms(c)) { Ok(__mbt_ok_53) => __mbt_ok_53, Err(__mbt_err_54) => mbt_compat::mbt_abort((__mbt_err_54).to_string()) })
     }
@@ -229,26 +229,26 @@ test "a rig's request allowed: rig.decide with what the card said of the chat an
   t.click(.Button, label="允许")
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_filter(calls, fn(c) { c.0 == "rig.decide" })
-  { let __mbt_aa_3927 = made.length(); let __mbt_aa_3928 = 1; if !(__mbt_aa_3927 == __mbt_aa_3928) { panic("assert_eq failed at message_cards_node_wbtest.mbt:251") } }
+  { let __mbt_aa_4147 = made.length(); let __mbt_aa_4148 = 1; if !(__mbt_aa_4147 == __mbt_aa_4148) { panic("assert_eq failed at message_cards_node_wbtest.mbt:251") } }
   let p = Some(made[0].1)
-  { let __mbt_aa_3929 = settings::text(p, "station"); let __mbt_aa_3930 = "ws1/st1"; if !(__mbt_aa_3929 == __mbt_aa_3930) { panic("assert_eq failed at message_cards_node_wbtest.mbt:253") } }
-  { let __mbt_aa_3931 = settings::text(p, "request"); let __mbt_aa_3932 = "r-1"; if !(__mbt_aa_3931 == __mbt_aa_3932) { panic("assert_eq failed at message_cards_node_wbtest.mbt:254") } }
-  { let __mbt_aa_3933 = settings::flag(p, "allow"); mbt_compat::assert_true(__mbt_aa_3933, "message_cards_node_wbtest.mbt:255") }
-  { let __mbt_aa_3934 = settings::text(p, "timeoutKind"); let __mbt_aa_3935 = "idle"; if !(__mbt_aa_3934 == __mbt_aa_3935) { panic("assert_eq failed at message_cards_node_wbtest.mbt:256") } }
-  { let __mbt_aa_3936 = settings::number(p, "timeoutSeconds"); let __mbt_aa_3937 = 3600.0; if !(__mbt_aa_3936 == __mbt_aa_3937) { panic("assert_eq failed at message_cards_node_wbtest.mbt:257") } }
+  { let __mbt_aa_4149 = settings::text(p, "station"); let __mbt_aa_4150 = "ws1/st1"; if !(__mbt_aa_4149 == __mbt_aa_4150) { panic("assert_eq failed at message_cards_node_wbtest.mbt:253") } }
+  { let __mbt_aa_4151 = settings::text(p, "request"); let __mbt_aa_4152 = "r-1"; if !(__mbt_aa_4151 == __mbt_aa_4152) { panic("assert_eq failed at message_cards_node_wbtest.mbt:254") } }
+  { let __mbt_aa_4153 = settings::flag(p, "allow"); mbt_compat::assert_true(__mbt_aa_4153, "message_cards_node_wbtest.mbt:255") }
+  { let __mbt_aa_4154 = settings::text(p, "timeoutKind"); let __mbt_aa_4155 = "idle"; if !(__mbt_aa_4154 == __mbt_aa_4155) { panic("assert_eq failed at message_cards_node_wbtest.mbt:256") } }
+  { let __mbt_aa_4156 = settings::number(p, "timeoutSeconds"); let __mbt_aa_4157 = 3600.0; if !(__mbt_aa_4156 == __mbt_aa_4157) { panic("assert_eq failed at message_cards_node_wbtest.mbt:257") } }
   let ask = settings::field(p, "ask")
-  { let __mbt_aa_3938 = settings::text(ask, "rig"); let __mbt_aa_3939 = "aa11"; if !(__mbt_aa_3938 == __mbt_aa_3939) { panic("assert_eq failed at message_cards_node_wbtest.mbt:259") } }
-  { let __mbt_aa_3940 = settings::text(ask, "session"); let __mbt_aa_3941 = "s-c1"; if !(__mbt_aa_3940 == __mbt_aa_3941) { panic("assert_eq failed at message_cards_node_wbtest.mbt:260") } }
-  { let __mbt_aa_3942 = settings::text(ask, "chat"); let __mbt_aa_3943 = "CHAT/1"; if !(__mbt_aa_3942 == __mbt_aa_3943) { panic("assert_eq failed at message_cards_node_wbtest.mbt:261") } }
-  { let __mbt_aa_3944 = settings::text(ask, "title"); let __mbt_aa_3945 = "修 CI"; if !(__mbt_aa_3944 == __mbt_aa_3945) { panic("assert_eq failed at message_cards_node_wbtest.mbt:262") } }
-  { let __mbt_aa_3946 = settings::text(ask, "by"); let __mbt_aa_3947 = "lin@example.com"; if !(__mbt_aa_3946 == __mbt_aa_3947) { panic("assert_eq failed at message_cards_node_wbtest.mbt:263") } }
+  { let __mbt_aa_4158 = settings::text(ask, "rig"); let __mbt_aa_4159 = "aa11"; if !(__mbt_aa_4158 == __mbt_aa_4159) { panic("assert_eq failed at message_cards_node_wbtest.mbt:259") } }
+  { let __mbt_aa_4160 = settings::text(ask, "session"); let __mbt_aa_4161 = "s-c1"; if !(__mbt_aa_4160 == __mbt_aa_4161) { panic("assert_eq failed at message_cards_node_wbtest.mbt:260") } }
+  { let __mbt_aa_4162 = settings::text(ask, "chat"); let __mbt_aa_4163 = "CHAT/1"; if !(__mbt_aa_4162 == __mbt_aa_4163) { panic("assert_eq failed at message_cards_node_wbtest.mbt:261") } }
+  { let __mbt_aa_4164 = settings::text(ask, "title"); let __mbt_aa_4165 = "修 CI"; if !(__mbt_aa_4164 == __mbt_aa_4165) { panic("assert_eq failed at message_cards_node_wbtest.mbt:262") } }
+  { let __mbt_aa_4166 = settings::text(ask, "by"); let __mbt_aa_4167 = "lin@example.com"; if !(__mbt_aa_4166 == __mbt_aa_4167) { panic("assert_eq failed at message_cards_node_wbtest.mbt:263") } }
   // (turning past its words, neither taking a press)
-  { let __mbt_aa_3948 = t.drawn_lines().length() > 0; mbt_compat::assert_true(__mbt_aa_3948, "message_cards_node_wbtest.mbt:265") }
-  { let __mbt_aa_3949 = t.get(.Button, label="允许").disabled; mbt_compat::assert_true(__mbt_aa_3949, "message_cards_node_wbtest.mbt:266") }
-  { let __mbt_aa_3950 = t.get(.Button, label="拒绝").disabled; mbt_compat::assert_true(__mbt_aa_3950, "message_cards_node_wbtest.mbt:267") }
+  { let __mbt_aa_4168 = t.drawn_lines().length() > 0; mbt_compat::assert_true(__mbt_aa_4168, "message_cards_node_wbtest.mbt:265") }
+  { let __mbt_aa_4169 = t.get(.Button, label="允许").disabled; mbt_compat::assert_true(__mbt_aa_4169, "message_cards_node_wbtest.mbt:266") }
+  { let __mbt_aa_4170 = t.get(.Button, label="拒绝").disabled; mbt_compat::assert_true(__mbt_aa_4170, "message_cards_node_wbtest.mbt:267") }
   t.click(.Button, label="拒绝")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3951 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "rig.decide" }).length(); let __mbt_aa_3952 = 1; if !(__mbt_aa_3951 == __mbt_aa_3952) { panic("assert_eq failed at message_cards_node_wbtest.mbt:270") } }
+  { let __mbt_aa_4171 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "rig.decide" }).length(); let __mbt_aa_4172 = 1; if !(__mbt_aa_4171 == __mbt_aa_4172) { panic("assert_eq failed at message_cards_node_wbtest.mbt:270") } }
   (match card_audit(t, "allowed", 0) { Ok(__mbt_ok_61) => __mbt_ok_61, Err(__mbt_err_62) => mbt_compat::mbt_abort((__mbt_err_62).to_string()) })
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let t = card_new(390.0, card_src("chat-rig", calls=calls), fn() { card_rig("") })
@@ -256,9 +256,9 @@ test "a rig's request allowed: rig.decide with what the card said of the chat an
   t.click(.Button, label="拒绝")
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_filter(calls, fn(c) { c.0 == "rig.decide" })
-  { let __mbt_aa_3953 = made.length(); let __mbt_aa_3954 = 1; if !(__mbt_aa_3953 == __mbt_aa_3954) { panic("assert_eq failed at message_cards_node_wbtest.mbt:278") } }
-  { let __mbt_aa_3955 = settings::flag(Some(made[0].1), "allow"); mbt_compat::assert_false(__mbt_aa_3955, "message_cards_node_wbtest.mbt:279") }
-  { let __mbt_aa_3956 = settings::text(Some(made[0].1), "timeoutKind"); let __mbt_aa_3957 = ""; if !(__mbt_aa_3956 == __mbt_aa_3957) { panic("assert_eq failed at message_cards_node_wbtest.mbt:280") } }
+  { let __mbt_aa_4173 = made.length(); let __mbt_aa_4174 = 1; if !(__mbt_aa_4173 == __mbt_aa_4174) { panic("assert_eq failed at message_cards_node_wbtest.mbt:278") } }
+  { let __mbt_aa_4175 = settings::flag(Some(made[0].1), "allow"); mbt_compat::assert_false(__mbt_aa_4175, "message_cards_node_wbtest.mbt:279") }
+  { let __mbt_aa_4176 = settings::text(Some(made[0].1), "timeoutKind"); let __mbt_aa_4177 = ""; if !(__mbt_aa_4176 == __mbt_aa_4177) { panic("assert_eq failed at message_cards_node_wbtest.mbt:280") } }
   (match card_audit(t, "refused", 0) { Ok(__mbt_ok_63) => __mbt_ok_63, Err(__mbt_err_64) => mbt_compat::mbt_abort((__mbt_err_64).to_string()) })
 }
 
@@ -271,18 +271,18 @@ test "a rig's request's time chosen at its card's foot: its menu of every time, 
   t.click(.Button, label="闲置 1 小时")
   t.run_for(ui::move_most_ms)
   for words in ["闲置 1 小时后失效", "1 小时后失效", "8 小时后失效", "1 天后失效", "7 天后失效"] {
-    { let __mbt_aa_3958 = card_has(t, words); let __mbt_aa_3959 : String = words; if !(__mbt_aa_3958) { panic("assertion failed at message_cards_node_wbtest.mbt:293: " + __mbt_aa_3959) } }
+    { let __mbt_aa_4178 = card_has(t, words); let __mbt_aa_4179 : String = words; if !(__mbt_aa_4178) { panic("assertion failed at message_cards_node_wbtest.mbt:293: " + __mbt_aa_4179) } }
   }
   t.tap_text("8 小时后失效")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3960 = card_has(t, "1 天后失效"); mbt_compat::assert_false(__mbt_aa_3960, "message_cards_node_wbtest.mbt:297") }
-  { let __mbt_aa_3961 = card_has(t, "固定 8 小时"); mbt_compat::assert_true(__mbt_aa_3961, "message_cards_node_wbtest.mbt:298") }
+  { let __mbt_aa_4180 = card_has(t, "1 天后失效"); mbt_compat::assert_false(__mbt_aa_4180, "message_cards_node_wbtest.mbt:297") }
+  { let __mbt_aa_4181 = card_has(t, "固定 8 小时"); mbt_compat::assert_true(__mbt_aa_4181, "message_cards_node_wbtest.mbt:298") }
   t.click(.Button, label="允许")
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_filter(calls, fn(c) { c.0 == "rig.decide" })
-  { let __mbt_aa_3962 = made.length(); let __mbt_aa_3963 = 1; if !(__mbt_aa_3962 == __mbt_aa_3963) { panic("assert_eq failed at message_cards_node_wbtest.mbt:302") } }
-  { let __mbt_aa_3964 = settings::text(Some(made[0].1), "timeoutKind"); let __mbt_aa_3965 = "fixed"; if !(__mbt_aa_3964 == __mbt_aa_3965) { panic("assert_eq failed at message_cards_node_wbtest.mbt:303") } }
-  { let __mbt_aa_3966 = settings::number(Some(made[0].1), "timeoutSeconds"); let __mbt_aa_3967 = 28800.0; if !(__mbt_aa_3966 == __mbt_aa_3967) { panic("assert_eq failed at message_cards_node_wbtest.mbt:304") } }
+  { let __mbt_aa_4182 = made.length(); let __mbt_aa_4183 = 1; if !(__mbt_aa_4182 == __mbt_aa_4183) { panic("assert_eq failed at message_cards_node_wbtest.mbt:302") } }
+  { let __mbt_aa_4184 = settings::text(Some(made[0].1), "timeoutKind"); let __mbt_aa_4185 = "fixed"; if !(__mbt_aa_4184 == __mbt_aa_4185) { panic("assert_eq failed at message_cards_node_wbtest.mbt:303") } }
+  { let __mbt_aa_4186 = settings::number(Some(made[0].1), "timeoutSeconds"); let __mbt_aa_4187 = 28800.0; if !(__mbt_aa_4186 == __mbt_aa_4187) { panic("assert_eq failed at message_cards_node_wbtest.mbt:304") } }
   (match card_audit(t, "8 hours", 0) { Ok(__mbt_ok_65) => __mbt_ok_65, Err(__mbt_err_66) => mbt_compat::mbt_abort((__mbt_err_66).to_string()) })
 }
 
@@ -292,22 +292,22 @@ test "a rig's request decided as its card shows: the card goes, the line saying 
   let m = signals::signal(card_rig(""))
   let t = card_new(760.0, card_src("chat-rig"), fn() { m.get() })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3968 = t.find("在 Linux 上跑一遍完整的 station 测试") is Some(_); mbt_compat::assert_true(__mbt_aa_3968, "message_cards_node_wbtest.mbt:314") }
+  { let __mbt_aa_4188 = t.find("在 Linux 上跑一遍完整的 station 测试") is Some(_); mbt_compat::assert_true(__mbt_aa_4188, "message_cards_node_wbtest.mbt:314") }
   m.set(card_rig("granted"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3969 = card_has(t, "允许"); mbt_compat::assert_false(__mbt_aa_3969, "message_cards_node_wbtest.mbt:317") }
-  { let __mbt_aa_3970 = t.find("在 Linux 上跑一遍完整的 station 测试") is Option::None; mbt_compat::assert_true(__mbt_aa_3970, "message_cards_node_wbtest.mbt:318") }
+  { let __mbt_aa_4189 = card_has(t, "允许"); mbt_compat::assert_false(__mbt_aa_4189, "message_cards_node_wbtest.mbt:317") }
+  { let __mbt_aa_4190 = t.find("在 Linux 上跑一遍完整的 station 测试") is Option::None; mbt_compat::assert_true(__mbt_aa_4190, "message_cards_node_wbtest.mbt:318") }
   let line = "已允许使用这台 station · 8 小时后失效"
-  { let __mbt_aa_3971 = t.find(line) is Some(_); mbt_compat::assert_true(__mbt_aa_3971, "message_cards_node_wbtest.mbt:320") }
+  { let __mbt_aa_4191 = t.find(line) is Some(_); mbt_compat::assert_true(__mbt_aa_4191, "message_cards_node_wbtest.mbt:320") }
   (match card_audit(t, "decided", 0) { Ok(__mbt_ok_67) => __mbt_ok_67, Err(__mbt_err_68) => mbt_compat::mbt_abort((__mbt_err_68).to_string()) })
   t.click(.Button, label=line + " · " + sf::t("web-main.history.details"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3972 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_3972, "message_cards_node_wbtest.mbt:324") }
-  { let __mbt_aa_3973 = t.find("允许这个对话的 agent 使用 station「build-box」？") is Some(_); mbt_compat::assert_true(__mbt_aa_3973, "message_cards_node_wbtest.mbt:325") }
-  { let __mbt_aa_3974 = t.find("在 Linux 上跑一遍完整的 station 测试") is Some(_); mbt_compat::assert_true(__mbt_aa_3974, "message_cards_node_wbtest.mbt:326") }
+  { let __mbt_aa_4192 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_4192, "message_cards_node_wbtest.mbt:324") }
+  { let __mbt_aa_4193 = t.find("允许这个对话的 agent 使用 station「build-box」？") is Some(_); mbt_compat::assert_true(__mbt_aa_4193, "message_cards_node_wbtest.mbt:325") }
+  { let __mbt_aa_4194 = t.find("在 Linux 上跑一遍完整的 station 测试") is Some(_); mbt_compat::assert_true(__mbt_aa_4194, "message_cards_node_wbtest.mbt:326") }
   sf::close_all_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3975 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_3975, "message_cards_node_wbtest.mbt:329") }
+  { let __mbt_aa_4195 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_4195, "message_cards_node_wbtest.mbt:329") }
 }
 
 ///|
@@ -336,13 +336,13 @@ fn card_login_src(login : Option[mbt_compat::MbtJson], can? : Bool, calls? : Arr
   let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
 
   let base = sffixture::fixture("chat")
-  { let __mbt_su_b_3976 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_4196 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login.unwrap_or(mbt_compat::MbtJson::null())), error: Option::None, version: 1 }
       "machineLogins" => sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("canLogin", mbt_compat::MbtJson::boolean(can)), ("canRelay", mbt_compat::MbtJson::True)]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_3976.topic_key, topic_keyed: __mbt_su_b_3976.topic_keyed, topic_scope: __mbt_su_b_3976.topic_scope, topic_alive: __mbt_su_b_3976.topic_alive, topic_lease_own: __mbt_su_b_3976.topic_lease_own, waits: __mbt_su_b_3976.waits, generation: __mbt_su_b_3976.generation, call: fn(name, params, _) { calls.push((name, params)) }, call_bytes: __mbt_su_b_3976.call_bytes, read_bytes: __mbt_su_b_3976.read_bytes, read_going: __mbt_su_b_3976.read_going, stream: __mbt_su_b_3976.stream, cancel: __mbt_su_b_3976.cancel, sign_in: __mbt_su_b_3976.sign_in, signing_in: __mbt_su_b_3976.signing_in, sign_in_step: __mbt_su_b_3976.sign_in_step, picture: __mbt_su_b_3976.picture, picture_waits: __mbt_su_b_3976.picture_waits, fatal: __mbt_su_b_3976.fatal, file: __mbt_su_b_3976.file, poster: __mbt_su_b_3976.poster, draft_picture: __mbt_su_b_3976.draft_picture, images: __mbt_su_b_3976.images, now: __mbt_su_b_3976.now, leave: __mbt_su_b_3976.leave, release: __mbt_su_b_3976.release, refresh: __mbt_su_b_3976.refresh, read_only: __mbt_su_b_3976.read_only, reads_ahead: __mbt_su_b_3976.reads_ahead, asks_devices: __mbt_su_b_3976.asks_devices, asks_outline: __mbt_su_b_3976.asks_outline, switches_ahead: __mbt_su_b_3976.switches_ahead, asks_station_updates: __mbt_su_b_3976.asks_station_updates, asks_station_move: __mbt_su_b_3976.asks_station_move, asks_station_workspaces: __mbt_su_b_3976.asks_station_workspaces, asks_terminals: __mbt_su_b_3976.asks_terminals, asks_agent_rates: __mbt_su_b_3976.asks_agent_rates, swr_views: __mbt_su_b_3976.swr_views, gates_opens: __mbt_su_b_3976.gates_opens } }
+  }, topic_key: __mbt_su_b_4196.topic_key, topic_keyed: __mbt_su_b_4196.topic_keyed, topic_scope: __mbt_su_b_4196.topic_scope, topic_alive: __mbt_su_b_4196.topic_alive, topic_lease_own: __mbt_su_b_4196.topic_lease_own, waits: __mbt_su_b_4196.waits, generation: __mbt_su_b_4196.generation, call: fn(name, params, _) { calls.push((name, params)) }, call_bytes: __mbt_su_b_4196.call_bytes, read_bytes: __mbt_su_b_4196.read_bytes, read_going: __mbt_su_b_4196.read_going, stream: __mbt_su_b_4196.stream, cancel: __mbt_su_b_4196.cancel, sign_in: __mbt_su_b_4196.sign_in, signing_in: __mbt_su_b_4196.signing_in, sign_in_step: __mbt_su_b_4196.sign_in_step, picture: __mbt_su_b_4196.picture, picture_waits: __mbt_su_b_4196.picture_waits, fatal: __mbt_su_b_4196.fatal, file: __mbt_su_b_4196.file, poster: __mbt_su_b_4196.poster, draft_picture: __mbt_su_b_4196.draft_picture, images: __mbt_su_b_4196.images, now: __mbt_su_b_4196.now, leave: __mbt_su_b_4196.leave, release: __mbt_su_b_4196.release, refresh: __mbt_su_b_4196.refresh, read_only: __mbt_su_b_4196.read_only, reads_ahead: __mbt_su_b_4196.reads_ahead, asks_devices: __mbt_su_b_4196.asks_devices, asks_outline: __mbt_su_b_4196.asks_outline, switches_ahead: __mbt_su_b_4196.switches_ahead, asks_station_updates: __mbt_su_b_4196.asks_station_updates, asks_station_move: __mbt_su_b_4196.asks_station_move, asks_station_workspaces: __mbt_su_b_4196.asks_station_workspaces, asks_terminals: __mbt_su_b_4196.asks_terminals, asks_agent_rates: __mbt_su_b_4196.asks_agent_rates, swr_views: __mbt_su_b_4196.swr_views, gates_opens: __mbt_su_b_4196.gates_opens } }
 }
 
 ///|
@@ -405,7 +405,7 @@ test "a login's card under its post, made once as nodes: under way, not to be fi
     for c in cases {
       let from = if c.0 == "settled" { "whose, asked" } else { "under way" }
       if c.0 != from {
-        { let __mbt_aa_3977 = mbt_compat::ordered_map_get_mapkey(drawn, c.0) != mbt_compat::ordered_map_get_mapkey(drawn, from); let __mbt_aa_3978 : String = "\{c.0} at \{mbt_compat::double_to_string(w)}: drawn as \{from}"; if !(__mbt_aa_3977) { panic("assertion failed at message_cards_node_wbtest.mbt:440: " + __mbt_aa_3978) } }
+        { let __mbt_aa_4197 = mbt_compat::ordered_map_get_mapkey(drawn, c.0) != mbt_compat::ordered_map_get_mapkey(drawn, from); let __mbt_aa_4198 : String = "\{c.0} at \{mbt_compat::double_to_string(w)}: drawn as \{from}"; if !(__mbt_aa_4197) { panic("assertion failed at message_cards_node_wbtest.mbt:440: " + __mbt_aa_4198) } }
       }
     }
   }
@@ -421,13 +421,13 @@ test "a login's card under its post, made once as nodes: under way, not to be fi
 test "a login's card ended while it shows: the card and who is to finish it go, its line comes in its place, 忽略 stays" {
   let login = signals::signal(card_login(true, "browser"))
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_3979 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_4199 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login.get()), error: Option::None, version: 1 }
       "machineLogins" => sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("canLogin", mbt_compat::MbtJson::boolean(true)), ("canRelay", mbt_compat::MbtJson::True)]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_3979.topic_key, topic_keyed: __mbt_su_b_3979.topic_keyed, topic_scope: __mbt_su_b_3979.topic_scope, topic_alive: __mbt_su_b_3979.topic_alive, topic_lease_own: __mbt_su_b_3979.topic_lease_own, waits: __mbt_su_b_3979.waits, generation: __mbt_su_b_3979.generation, call: __mbt_su_b_3979.call, call_bytes: __mbt_su_b_3979.call_bytes, read_bytes: __mbt_su_b_3979.read_bytes, read_going: __mbt_su_b_3979.read_going, stream: __mbt_su_b_3979.stream, cancel: __mbt_su_b_3979.cancel, sign_in: __mbt_su_b_3979.sign_in, signing_in: __mbt_su_b_3979.signing_in, sign_in_step: __mbt_su_b_3979.sign_in_step, picture: __mbt_su_b_3979.picture, picture_waits: __mbt_su_b_3979.picture_waits, fatal: __mbt_su_b_3979.fatal, file: __mbt_su_b_3979.file, poster: __mbt_su_b_3979.poster, draft_picture: __mbt_su_b_3979.draft_picture, images: __mbt_su_b_3979.images, now: __mbt_su_b_3979.now, leave: __mbt_su_b_3979.leave, release: __mbt_su_b_3979.release, refresh: __mbt_su_b_3979.refresh, read_only: __mbt_su_b_3979.read_only, reads_ahead: __mbt_su_b_3979.reads_ahead, asks_devices: __mbt_su_b_3979.asks_devices, asks_outline: __mbt_su_b_3979.asks_outline, switches_ahead: __mbt_su_b_3979.switches_ahead, asks_station_updates: __mbt_su_b_3979.asks_station_updates, asks_station_move: __mbt_su_b_3979.asks_station_move, asks_station_workspaces: __mbt_su_b_3979.asks_station_workspaces, asks_terminals: __mbt_su_b_3979.asks_terminals, asks_agent_rates: __mbt_su_b_3979.asks_agent_rates, swr_views: __mbt_su_b_3979.swr_views, gates_opens: __mbt_su_b_3979.gates_opens } }
+  }, topic_key: __mbt_su_b_4199.topic_key, topic_keyed: __mbt_su_b_4199.topic_keyed, topic_scope: __mbt_su_b_4199.topic_scope, topic_alive: __mbt_su_b_4199.topic_alive, topic_lease_own: __mbt_su_b_4199.topic_lease_own, waits: __mbt_su_b_4199.waits, generation: __mbt_su_b_4199.generation, call: __mbt_su_b_4199.call, call_bytes: __mbt_su_b_4199.call_bytes, read_bytes: __mbt_su_b_4199.read_bytes, read_going: __mbt_su_b_4199.read_going, stream: __mbt_su_b_4199.stream, cancel: __mbt_su_b_4199.cancel, sign_in: __mbt_su_b_4199.sign_in, signing_in: __mbt_su_b_4199.signing_in, sign_in_step: __mbt_su_b_4199.sign_in_step, picture: __mbt_su_b_4199.picture, picture_waits: __mbt_su_b_4199.picture_waits, fatal: __mbt_su_b_4199.fatal, file: __mbt_su_b_4199.file, poster: __mbt_su_b_4199.poster, draft_picture: __mbt_su_b_4199.draft_picture, images: __mbt_su_b_4199.images, now: __mbt_su_b_4199.now, leave: __mbt_su_b_4199.leave, release: __mbt_su_b_4199.release, refresh: __mbt_su_b_4199.refresh, read_only: __mbt_su_b_4199.read_only, reads_ahead: __mbt_su_b_4199.reads_ahead, asks_devices: __mbt_su_b_4199.asks_devices, asks_outline: __mbt_su_b_4199.asks_outline, switches_ahead: __mbt_su_b_4199.switches_ahead, asks_station_updates: __mbt_su_b_4199.asks_station_updates, asks_station_move: __mbt_su_b_4199.asks_station_move, asks_station_workspaces: __mbt_su_b_4199.asks_station_workspaces, asks_terminals: __mbt_su_b_4199.asks_terminals, asks_agent_rates: __mbt_su_b_4199.asks_agent_rates, swr_views: __mbt_su_b_4199.swr_views, gates_opens: __mbt_su_b_4199.gates_opens } }
   let m = card_login_post(who="等 林 完成", asked=true)
   let t = card_login_new(760.0, src, fn() { m })
   t.run_for(ui::move_most_ms)
@@ -435,16 +435,16 @@ test "a login's card ended while it shows: the card and who is to finish it go, 
   let seen = fn(words : String) {
     mbt_compat::arr_iter(t.words()).fold(init=0.0, fn(a, w) { if w.0 == words && w.5 > a { w.5 } else { a } })
   }
-  { let __mbt_aa_3980 = seen("在 Willow 上登录 gh"); let __mbt_aa_3981 = 1.0; if !(__mbt_aa_3980 == __mbt_aa_3981) { panic("assert_eq failed at message_cards_node_wbtest.mbt:473") } }
-  { let __mbt_aa_3982 = seen("等 林 完成"); let __mbt_aa_3983 = 1.0; if !(__mbt_aa_3982 == __mbt_aa_3983) { panic("assert_eq failed at message_cards_node_wbtest.mbt:474") } }
-  { let __mbt_aa_3984 = seen(line); let __mbt_aa_3985 = 0.0; if !(__mbt_aa_3984 == __mbt_aa_3985) { panic("assert_eq failed at message_cards_node_wbtest.mbt:475") } }
+  { let __mbt_aa_4200 = seen("在 Willow 上登录 gh"); let __mbt_aa_4201 = 1.0; if !(__mbt_aa_4200 == __mbt_aa_4201) { panic("assert_eq failed at message_cards_node_wbtest.mbt:473") } }
+  { let __mbt_aa_4202 = seen("等 林 完成"); let __mbt_aa_4203 = 1.0; if !(__mbt_aa_4202 == __mbt_aa_4203) { panic("assert_eq failed at message_cards_node_wbtest.mbt:474") } }
+  { let __mbt_aa_4204 = seen(line); let __mbt_aa_4205 = 0.0; if !(__mbt_aa_4204 == __mbt_aa_4205) { panic("assert_eq failed at message_cards_node_wbtest.mbt:475") } }
   login.set(card_login(false, "done", more=({ let __mbt_pairs_476_44 : Array[(String, mbt_compat::MbtJson)] = [("statusText", mbt_compat::MbtJson::String(line)), ("endedText", mbt_compat::MbtJson::String(line))]; mbt_compat::ordered_map_from_array(__mbt_pairs_476_44) })))
   // (gone, and the line come whole in its place)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3986 = seen("在 Willow 上登录 gh"); let __mbt_aa_3987 = 0.0; if !(__mbt_aa_3986 == __mbt_aa_3987) { panic("assert_eq failed at message_cards_node_wbtest.mbt:479") } }
-  { let __mbt_aa_3988 = seen("等 林 完成"); let __mbt_aa_3989 = 0.0; if !(__mbt_aa_3988 == __mbt_aa_3989) { panic("assert_eq failed at message_cards_node_wbtest.mbt:480") } }
-  { let __mbt_aa_3990 = seen(line); let __mbt_aa_3991 = 1.0; if !(__mbt_aa_3990 == __mbt_aa_3991) { panic("assert_eq failed at message_cards_node_wbtest.mbt:481") } }
-  { let __mbt_aa_3992 = card_has(t, "忽略"); mbt_compat::assert_true(__mbt_aa_3992, "message_cards_node_wbtest.mbt:482") }
+  { let __mbt_aa_4206 = seen("在 Willow 上登录 gh"); let __mbt_aa_4207 = 0.0; if !(__mbt_aa_4206 == __mbt_aa_4207) { panic("assert_eq failed at message_cards_node_wbtest.mbt:479") } }
+  { let __mbt_aa_4208 = seen("等 林 完成"); let __mbt_aa_4209 = 0.0; if !(__mbt_aa_4208 == __mbt_aa_4209) { panic("assert_eq failed at message_cards_node_wbtest.mbt:480") } }
+  { let __mbt_aa_4210 = seen(line); let __mbt_aa_4211 = 1.0; if !(__mbt_aa_4210 == __mbt_aa_4211) { panic("assert_eq failed at message_cards_node_wbtest.mbt:481") } }
+  { let __mbt_aa_4212 = card_has(t, "忽略"); mbt_compat::assert_true(__mbt_aa_4212, "message_cards_node_wbtest.mbt:482") }
 }
 
 ///|
@@ -457,9 +457,9 @@ test "a login's card under its post: its × cancels it on the card's station (an
     t.click(.Button, label=sf::t("web-main.logins.cancelWhat"))
     t.run_for(ui::move_most_ms)
     let made = mbt_compat::arr_filter(calls, fn(c) { c.0 == "machineLogin.cancel" })
-    { let __mbt_aa_3993 = made.length(); let __mbt_aa_3994 = 1; let __mbt_aa_3995 : String = other; if !(__mbt_aa_3993 == __mbt_aa_3994) { panic("assert_eq failed at message_cards_node_wbtest.mbt:495" + ": " + __mbt_aa_3995) } }
-    { let __mbt_aa_3996 = settings::text(Some(made[0].1), "station"); let __mbt_aa_3997 = if other == "" { "ws1/st1" } else { "ws1/st2" }; let __mbt_aa_3998 : String = other; if !(__mbt_aa_3996 == __mbt_aa_3997) { panic("assert_eq failed at message_cards_node_wbtest.mbt:496" + ": " + __mbt_aa_3998) } }
-    { let __mbt_aa_3999 = settings::text(Some(made[0].1), "id"); let __mbt_aa_4000 = "login-1"; let __mbt_aa_4001 : String = other; if !(__mbt_aa_3999 == __mbt_aa_4000) { panic("assert_eq failed at message_cards_node_wbtest.mbt:497" + ": " + __mbt_aa_4001) } }
+    { let __mbt_aa_4213 = made.length(); let __mbt_aa_4214 = 1; let __mbt_aa_4215 : String = other; if !(__mbt_aa_4213 == __mbt_aa_4214) { panic("assert_eq failed at message_cards_node_wbtest.mbt:495" + ": " + __mbt_aa_4215) } }
+    { let __mbt_aa_4216 = settings::text(Some(made[0].1), "station"); let __mbt_aa_4217 = if other == "" { "ws1/st1" } else { "ws1/st2" }; let __mbt_aa_4218 : String = other; if !(__mbt_aa_4216 == __mbt_aa_4217) { panic("assert_eq failed at message_cards_node_wbtest.mbt:496" + ": " + __mbt_aa_4218) } }
+    { let __mbt_aa_4219 = settings::text(Some(made[0].1), "id"); let __mbt_aa_4220 = "login-1"; let __mbt_aa_4221 : String = other; if !(__mbt_aa_4219 == __mbt_aa_4220) { panic("assert_eq failed at message_cards_node_wbtest.mbt:497" + ": " + __mbt_aa_4221) } }
     (match dec_audit(t, "cancelled " + other) { Ok(__mbt_ok_73) => __mbt_ok_73, Err(__mbt_err_74) => mbt_compat::mbt_abort((__mbt_err_74).to_string()) })
   }
   rows_reset()
@@ -470,10 +470,10 @@ test "a login's card under its post: its × cancels it on the card's station (an
   t.click(.Button, label="忽略")
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_filter(calls, fn(c) { c.0 == "decision.dismiss" })
-  { let __mbt_aa_4002 = made.length(); let __mbt_aa_4003 = 1; if !(__mbt_aa_4002 == __mbt_aa_4003) { panic("assert_eq failed at message_cards_node_wbtest.mbt:508") } }
-  { let __mbt_aa_4004 = settings::number(Some(made[0].1), "seq"); let __mbt_aa_4005 = 9.0; if !(__mbt_aa_4004 == __mbt_aa_4005) { panic("assert_eq failed at message_cards_node_wbtest.mbt:509") } }
-  { let __mbt_aa_4006 = card_has(t, "忽略"); mbt_compat::assert_false(__mbt_aa_4006, "message_cards_node_wbtest.mbt:510") }
-  { let __mbt_aa_4007 = card_has(t, "在 Willow 上登录 gh"); mbt_compat::assert_true(__mbt_aa_4007, "message_cards_node_wbtest.mbt:511") }
+  { let __mbt_aa_4222 = made.length(); let __mbt_aa_4223 = 1; if !(__mbt_aa_4222 == __mbt_aa_4223) { panic("assert_eq failed at message_cards_node_wbtest.mbt:508") } }
+  { let __mbt_aa_4224 = settings::number(Some(made[0].1), "seq"); let __mbt_aa_4225 = 9.0; if !(__mbt_aa_4224 == __mbt_aa_4225) { panic("assert_eq failed at message_cards_node_wbtest.mbt:509") } }
+  { let __mbt_aa_4226 = card_has(t, "忽略"); mbt_compat::assert_false(__mbt_aa_4226, "message_cards_node_wbtest.mbt:510") }
+  { let __mbt_aa_4227 = card_has(t, "在 Willow 上登录 gh"); mbt_compat::assert_true(__mbt_aa_4227, "message_cards_node_wbtest.mbt:511") }
   (match dec_audit(t, "let go") { Ok(__mbt_ok_75) => __mbt_ok_75, Err(__mbt_err_76) => mbt_compat::mbt_abort((__mbt_err_76).to_string()) })
   rows_reset()
 }
@@ -531,13 +531,13 @@ fn card_phone_src(mode : String, doing? : Option[mbt_compat::MbtJson], old? : Bo
   if !old {
     return base
   }
-  { let __mbt_su_b_4008 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_4228 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "adbShare" {
       sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("grants", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p-1")), ("status", mbt_compat::MbtJson::String("pending")), ("oldStation", mbt_compat::MbtJson::True)]))]))]))), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_4008.topic_key, topic_keyed: __mbt_su_b_4008.topic_keyed, topic_scope: __mbt_su_b_4008.topic_scope, topic_alive: __mbt_su_b_4008.topic_alive, topic_lease_own: __mbt_su_b_4008.topic_lease_own, waits: __mbt_su_b_4008.waits, generation: __mbt_su_b_4008.generation, call: __mbt_su_b_4008.call, call_bytes: __mbt_su_b_4008.call_bytes, read_bytes: __mbt_su_b_4008.read_bytes, read_going: __mbt_su_b_4008.read_going, stream: __mbt_su_b_4008.stream, cancel: __mbt_su_b_4008.cancel, sign_in: __mbt_su_b_4008.sign_in, signing_in: __mbt_su_b_4008.signing_in, sign_in_step: __mbt_su_b_4008.sign_in_step, picture: __mbt_su_b_4008.picture, picture_waits: __mbt_su_b_4008.picture_waits, fatal: __mbt_su_b_4008.fatal, file: __mbt_su_b_4008.file, poster: __mbt_su_b_4008.poster, draft_picture: __mbt_su_b_4008.draft_picture, images: __mbt_su_b_4008.images, now: __mbt_su_b_4008.now, leave: __mbt_su_b_4008.leave, release: __mbt_su_b_4008.release, refresh: __mbt_su_b_4008.refresh, read_only: __mbt_su_b_4008.read_only, reads_ahead: __mbt_su_b_4008.reads_ahead, asks_devices: __mbt_su_b_4008.asks_devices, asks_outline: __mbt_su_b_4008.asks_outline, switches_ahead: __mbt_su_b_4008.switches_ahead, asks_station_updates: __mbt_su_b_4008.asks_station_updates, asks_station_move: __mbt_su_b_4008.asks_station_move, asks_station_workspaces: __mbt_su_b_4008.asks_station_workspaces, asks_terminals: __mbt_su_b_4008.asks_terminals, asks_agent_rates: __mbt_su_b_4008.asks_agent_rates, swr_views: __mbt_su_b_4008.swr_views, gates_opens: __mbt_su_b_4008.gates_opens } }
+  }, topic_key: __mbt_su_b_4228.topic_key, topic_keyed: __mbt_su_b_4228.topic_keyed, topic_scope: __mbt_su_b_4228.topic_scope, topic_alive: __mbt_su_b_4228.topic_alive, topic_lease_own: __mbt_su_b_4228.topic_lease_own, waits: __mbt_su_b_4228.waits, generation: __mbt_su_b_4228.generation, call: __mbt_su_b_4228.call, call_bytes: __mbt_su_b_4228.call_bytes, read_bytes: __mbt_su_b_4228.read_bytes, read_going: __mbt_su_b_4228.read_going, stream: __mbt_su_b_4228.stream, cancel: __mbt_su_b_4228.cancel, sign_in: __mbt_su_b_4228.sign_in, signing_in: __mbt_su_b_4228.signing_in, sign_in_step: __mbt_su_b_4228.sign_in_step, picture: __mbt_su_b_4228.picture, picture_waits: __mbt_su_b_4228.picture_waits, fatal: __mbt_su_b_4228.fatal, file: __mbt_su_b_4228.file, poster: __mbt_su_b_4228.poster, draft_picture: __mbt_su_b_4228.draft_picture, images: __mbt_su_b_4228.images, now: __mbt_su_b_4228.now, leave: __mbt_su_b_4228.leave, release: __mbt_su_b_4228.release, refresh: __mbt_su_b_4228.refresh, read_only: __mbt_su_b_4228.read_only, reads_ahead: __mbt_su_b_4228.reads_ahead, asks_devices: __mbt_su_b_4228.asks_devices, asks_outline: __mbt_su_b_4228.asks_outline, switches_ahead: __mbt_su_b_4228.switches_ahead, asks_station_updates: __mbt_su_b_4228.asks_station_updates, asks_station_move: __mbt_su_b_4228.asks_station_move, asks_station_workspaces: __mbt_su_b_4228.asks_station_workspaces, asks_terminals: __mbt_su_b_4228.asks_terminals, asks_agent_rates: __mbt_su_b_4228.asks_agent_rates, swr_views: __mbt_su_b_4228.swr_views, gates_opens: __mbt_su_b_4228.gates_opens } }
 }
 
 ///|
@@ -576,14 +576,14 @@ test "a phone's request in place of its post's words, made once as nodes: waitin
       let at = "\{c.0} at \{mbt_compat::double_to_string(w)}"
       let (now, t) = card_phone_run(c.1, c.2, w)
       if c.0 == "waiting" || c.0 == "under way" {
-        { let __mbt_aa_4009 = card_has(t, "允许"); let __mbt_aa_4010 : String = at; if !(__mbt_aa_4009) { panic("assertion failed at message_cards_node_wbtest.mbt:620: " + __mbt_aa_4010) } }
-        { let __mbt_aa_4011 = card_has(t, "拒绝"); let __mbt_aa_4012 : String = at; if !(__mbt_aa_4011) { panic("assertion failed at message_cards_node_wbtest.mbt:621: " + __mbt_aa_4012) } }
-        { let __mbt_aa_4013 = card_has(t, sf::t("android-settings.vault.scope.idle")); let __mbt_aa_4014 : String = at; if !(__mbt_aa_4013) { panic("assertion failed at message_cards_node_wbtest.mbt:622: " + __mbt_aa_4014) } }
+        { let __mbt_aa_4229 = card_has(t, "允许"); let __mbt_aa_4230 : String = at; if !(__mbt_aa_4229) { panic("assertion failed at message_cards_node_wbtest.mbt:620: " + __mbt_aa_4230) } }
+        { let __mbt_aa_4231 = card_has(t, "拒绝"); let __mbt_aa_4232 : String = at; if !(__mbt_aa_4231) { panic("assertion failed at message_cards_node_wbtest.mbt:621: " + __mbt_aa_4232) } }
+        { let __mbt_aa_4233 = card_has(t, sf::t("android-settings.vault.scope.idle")); let __mbt_aa_4234 : String = at; if !(__mbt_aa_4233) { panic("assertion failed at message_cards_node_wbtest.mbt:622: " + __mbt_aa_4234) } }
       }
       if c.0 == "waiting" {
         waiting = now
       } else {
-        { let __mbt_aa_4015 = now != waiting; let __mbt_aa_4016 : String = at + ": drawn as waiting"; if !(__mbt_aa_4015) { panic("assertion failed at message_cards_node_wbtest.mbt:627: " + __mbt_aa_4016) } }
+        { let __mbt_aa_4235 = now != waiting; let __mbt_aa_4236 : String = at + ": drawn as waiting"; if !(__mbt_aa_4235) { panic("assertion failed at message_cards_node_wbtest.mbt:627: " + __mbt_aa_4236) } }
       }
       (match card_audit(t, at, card_phone_rooms(c.0, w)) { Ok(__mbt_ok_77) => __mbt_ok_77, Err(__mbt_err_78) => mbt_compat::mbt_abort((__mbt_err_78).to_string()) })
     }
@@ -592,8 +592,8 @@ test "a phone's request in place of its post's words, made once as nodes: waitin
   let t_wait_13 = card_new(390.0, cases[0].1, fn() { cases[0].2 })
   t_wait_13.set_font_scale(1.3)
   t_wait_13.run_for(ui::move_most_ms)
-  { let __mbt_aa_4017 = card_has(t_wait_13, "允许"); let __mbt_aa_4018 : String = "waiting at 1.3"; if !(__mbt_aa_4017) { panic("assertion failed at message_cards_node_wbtest.mbt:636: " + __mbt_aa_4018) } }
-  { let __mbt_aa_4019 = card_has(t_wait_13, sf::t("android-settings.vault.scope.idle")); let __mbt_aa_4020 : String = "waiting at 1.3"; if !(__mbt_aa_4019) { panic("assertion failed at message_cards_node_wbtest.mbt:637: " + __mbt_aa_4020) } }
+  { let __mbt_aa_4237 = card_has(t_wait_13, "允许"); let __mbt_aa_4238 : String = "waiting at 1.3"; if !(__mbt_aa_4237) { panic("assertion failed at message_cards_node_wbtest.mbt:636: " + __mbt_aa_4238) } }
+  { let __mbt_aa_4239 = card_has(t_wait_13, sf::t("android-settings.vault.scope.idle")); let __mbt_aa_4240 : String = "waiting at 1.3"; if !(__mbt_aa_4239) { panic("assertion failed at message_cards_node_wbtest.mbt:637: " + __mbt_aa_4240) } }
   (match card_audit(t_wait_13, "waiting at 1.3", 0) { Ok(__mbt_ok_79) => __mbt_ok_79, Err(__mbt_err_80) => mbt_compat::mbt_abort((__mbt_err_80).to_string()) })
   for i in [1, 8] {
     let c = cases[i]
@@ -613,21 +613,21 @@ test "a phone's request allowed: adb.decide for its station and request, for the
   t.click(.Button, label=scope_("idle"))
   t.run_for(ui::move_most_ms)
   for s in ["hour", "eight", "chat"] {
-    { let __mbt_aa_4021 = card_has(t, scope_(s)); let __mbt_aa_4022 : String = s; if !(__mbt_aa_4021) { panic("assertion failed at message_cards_node_wbtest.mbt:657: " + __mbt_aa_4022) } }
+    { let __mbt_aa_4241 = card_has(t, scope_(s)); let __mbt_aa_4242 : String = s; if !(__mbt_aa_4241) { panic("assertion failed at message_cards_node_wbtest.mbt:657: " + __mbt_aa_4242) } }
   }
   t.tap_text(scope_("chat"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4023 = card_has(t, scope_("hour")); mbt_compat::assert_false(__mbt_aa_4023, "message_cards_node_wbtest.mbt:661") }
+  { let __mbt_aa_4243 = card_has(t, scope_("hour")); mbt_compat::assert_false(__mbt_aa_4243, "message_cards_node_wbtest.mbt:661") }
   t.click(.Button, label="允许")
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_filter(calls, fn(c) { c.0 == "adb.decide" })
-  { let __mbt_aa_4024 = made.length(); let __mbt_aa_4025 = 1; if !(__mbt_aa_4024 == __mbt_aa_4025) { panic("assert_eq failed at message_cards_node_wbtest.mbt:665") } }
+  { let __mbt_aa_4244 = made.length(); let __mbt_aa_4245 = 1; if !(__mbt_aa_4244 == __mbt_aa_4245) { panic("assert_eq failed at message_cards_node_wbtest.mbt:665") } }
   let p = Some(made[0].1)
-  { let __mbt_aa_4026 = settings::text(p, "station"); let __mbt_aa_4027 = "ws1/st1"; if !(__mbt_aa_4026 == __mbt_aa_4027) { panic("assert_eq failed at message_cards_node_wbtest.mbt:667") } }
-  { let __mbt_aa_4028 = settings::text(p, "request"); let __mbt_aa_4029 = "p-1"; if !(__mbt_aa_4028 == __mbt_aa_4029) { panic("assert_eq failed at message_cards_node_wbtest.mbt:668") } }
-  { let __mbt_aa_4030 = settings::text(p, "scope"); let __mbt_aa_4031 = "chat"; if !(__mbt_aa_4030 == __mbt_aa_4031) { panic("assert_eq failed at message_cards_node_wbtest.mbt:669") } }
-  { let __mbt_aa_4032 = t.get(.Button, label="允许").disabled; mbt_compat::assert_true(__mbt_aa_4032, "message_cards_node_wbtest.mbt:670") }
-  { let __mbt_aa_4033 = t.get(.Button, label="拒绝").disabled; mbt_compat::assert_true(__mbt_aa_4033, "message_cards_node_wbtest.mbt:671") }
+  { let __mbt_aa_4246 = settings::text(p, "station"); let __mbt_aa_4247 = "ws1/st1"; if !(__mbt_aa_4246 == __mbt_aa_4247) { panic("assert_eq failed at message_cards_node_wbtest.mbt:667") } }
+  { let __mbt_aa_4248 = settings::text(p, "request"); let __mbt_aa_4249 = "p-1"; if !(__mbt_aa_4248 == __mbt_aa_4249) { panic("assert_eq failed at message_cards_node_wbtest.mbt:668") } }
+  { let __mbt_aa_4250 = settings::text(p, "scope"); let __mbt_aa_4251 = "chat"; if !(__mbt_aa_4250 == __mbt_aa_4251) { panic("assert_eq failed at message_cards_node_wbtest.mbt:669") } }
+  { let __mbt_aa_4252 = t.get(.Button, label="允许").disabled; mbt_compat::assert_true(__mbt_aa_4252, "message_cards_node_wbtest.mbt:670") }
+  { let __mbt_aa_4253 = t.get(.Button, label="拒绝").disabled; mbt_compat::assert_true(__mbt_aa_4253, "message_cards_node_wbtest.mbt:671") }
   (match card_audit(t, "allowed", 0) { Ok(__mbt_ok_83) => __mbt_ok_83, Err(__mbt_err_84) => mbt_compat::mbt_abort((__mbt_err_84).to_string()) })
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let t = card_new(390.0, card_phone_src("chat-phone", calls=calls), fn() { card_phone("") })
@@ -635,18 +635,18 @@ test "a phone's request allowed: adb.decide for its station and request, for the
   t.click(.Button, label="拒绝")
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_filter(calls, fn(c) { c.0 == "adb.decide" })
-  { let __mbt_aa_4034 = made.length(); let __mbt_aa_4035 = 1; if !(__mbt_aa_4034 == __mbt_aa_4035) { panic("assert_eq failed at message_cards_node_wbtest.mbt:679") } }
-  { let __mbt_aa_4036 = settings::text(Some(made[0].1), "scope"); let __mbt_aa_4037 = ""; if !(__mbt_aa_4036 == __mbt_aa_4037) { panic("assert_eq failed at message_cards_node_wbtest.mbt:680") } }
+  { let __mbt_aa_4254 = made.length(); let __mbt_aa_4255 = 1; if !(__mbt_aa_4254 == __mbt_aa_4255) { panic("assert_eq failed at message_cards_node_wbtest.mbt:679") } }
+  { let __mbt_aa_4256 = settings::text(Some(made[0].1), "scope"); let __mbt_aa_4257 = ""; if !(__mbt_aa_4256 == __mbt_aa_4257) { panic("assert_eq failed at message_cards_node_wbtest.mbt:680") } }
   (match card_audit(t, "refused", 0) { Ok(__mbt_ok_85) => __mbt_ok_85, Err(__mbt_err_86) => mbt_compat::mbt_abort((__mbt_err_86).to_string()) })
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let t = card_new(390.0, card_phone_src("chat-phone-outside", calls=calls), fn() { card_phone("") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4038 = card_has(t, "允许"); mbt_compat::assert_false(__mbt_aa_4038, "message_cards_node_wbtest.mbt:685") }
+  { let __mbt_aa_4258 = card_has(t, "允许"); mbt_compat::assert_false(__mbt_aa_4258, "message_cards_node_wbtest.mbt:685") }
   t.click(.Button, label=sf::t("android-misc.adb.ask.how"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4039 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "adb.decide" }).length(); let __mbt_aa_4040 = 0; if !(__mbt_aa_4039 == __mbt_aa_4040) { panic("assert_eq failed at message_cards_node_wbtest.mbt:688") } }
+  { let __mbt_aa_4259 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "adb.decide" }).length(); let __mbt_aa_4260 = 0; if !(__mbt_aa_4259 == __mbt_aa_4260) { panic("assert_eq failed at message_cards_node_wbtest.mbt:688") } }
   // (共享调试 opened with the chat's station's step first: beside the chat where there is room, the station's tab)
-  { let __mbt_aa_4041 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::AdbShare("ws1/st1")); mbt_compat::assert_true(__mbt_aa_4041, "message_cards_node_wbtest.mbt:690") }
+  { let __mbt_aa_4261 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::AdbShare("ws1/st1")); mbt_compat::assert_true(__mbt_aa_4261, "message_cards_node_wbtest.mbt:690") }
 }
 
 ///|
@@ -657,17 +657,17 @@ test "a phone's request decided as its card shows: the card goes, the line sayin
   t.run_for(ui::move_most_ms)
   m.set(card_phone("granted"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4042 = card_has(t, "允许"); mbt_compat::assert_false(__mbt_aa_4042, "message_cards_node_wbtest.mbt:701") }
+  { let __mbt_aa_4262 = card_has(t, "允许"); mbt_compat::assert_false(__mbt_aa_4262, "message_cards_node_wbtest.mbt:701") }
   let line = "已允许调试手机 · 本对话内"
-  { let __mbt_aa_4043 = card_has(t, line); mbt_compat::assert_true(__mbt_aa_4043, "message_cards_node_wbtest.mbt:703") }
+  { let __mbt_aa_4263 = card_has(t, line); mbt_compat::assert_true(__mbt_aa_4263, "message_cards_node_wbtest.mbt:703") }
   (match card_audit(t, "decided", 0) { Ok(__mbt_ok_87) => __mbt_ok_87, Err(__mbt_err_88) => mbt_compat::mbt_abort((__mbt_err_88).to_string()) })
   t.click(.Button, label=line + " · " + sf::t("web-main.history.details"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4044 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_4044, "message_cards_node_wbtest.mbt:707") }
-  { let __mbt_aa_4045 = card_has(t, "装上刚编好的测试包，看首屏在折叠屏展开时排得对不对"); mbt_compat::assert_true(__mbt_aa_4045, "message_cards_node_wbtest.mbt:708") }
+  { let __mbt_aa_4264 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_4264, "message_cards_node_wbtest.mbt:707") }
+  { let __mbt_aa_4265 = card_has(t, "装上刚编好的测试包，看首屏在折叠屏展开时排得对不对"); mbt_compat::assert_true(__mbt_aa_4265, "message_cards_node_wbtest.mbt:708") }
   sf::close_all_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4046 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_4046, "message_cards_node_wbtest.mbt:711") }
+  { let __mbt_aa_4266 = sf::presenting(); mbt_compat::assert_false(__mbt_aa_4266, "message_cards_node_wbtest.mbt:711") }
 }
 
 ///|
@@ -708,14 +708,14 @@ test "an agent's post whole in its row, made once as nodes: a rig's request in i
     ("rig", card_src("chat-rig"), card_rig(""), "允许"),
     ("rig granted", card_src("chat-rig"), card_rig("granted"), "已允许使用这台 station"),
     // (its words' Markdown as the core reads it: no word asked of a core this test does not keep)
-    ("login", card_login_src(Some(card_login(true, "browser"))), { let __mbt_su_b_4047 : sfbase::Message = card_login_post(); sfbase::Message::{ seq: __mbt_su_b_4047.seq, thread: __mbt_su_b_4047.thread, ts: __mbt_su_b_4047.ts, author_kind: __mbt_su_b_4047.author_kind, author: __mbt_su_b_4047.author, text: __mbt_su_b_4047.text, md: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("在 Willow 上登录一下 gh，我再接着推。")])])])), words: __mbt_su_b_4047.words, attachments: __mbt_su_b_4047.attachments, quotes: __mbt_su_b_4047.quotes, created_at: __mbt_su_b_4047.created_at, mine: __mbt_su_b_4047.mine, system: __mbt_su_b_4047.system, profile: __mbt_su_b_4047.profile, install: __mbt_su_b_4047.install, blocked: __mbt_su_b_4047.blocked, by: __mbt_su_b_4047.by, waiting: __mbt_su_b_4047.waiting, followed: __mbt_su_b_4047.followed, joined: __mbt_su_b_4047.joined, time: __mbt_su_b_4047.time, options: __mbt_su_b_4047.options, card: __mbt_su_b_4047.card, decision: __mbt_su_b_4047.decision, asked: __mbt_su_b_4047.asked, ending: __mbt_su_b_4047.ending, elsewhere: __mbt_su_b_4047.elsewhere, placed: __mbt_su_b_4047.placed, said: __mbt_su_b_4047.said, outgoing: __mbt_su_b_4047.outgoing, reportable: __mbt_su_b_4047.reportable, notice_failed: __mbt_su_b_4047.notice_failed, notice_words: __mbt_su_b_4047.notice_words, notice_link: __mbt_su_b_4047.notice_link, notice_profile_action: __mbt_su_b_4047.notice_profile_action, notice_software: __mbt_su_b_4047.notice_software, notice_md: __mbt_su_b_4047.notice_md, notice_retry_session: __mbt_su_b_4047.notice_retry_session, notice_again_session: __mbt_su_b_4047.notice_again_session, notice_continue_session: __mbt_su_b_4047.notice_continue_session, notice_reassign_session: __mbt_su_b_4047.notice_reassign_session, notice_detail: __mbt_su_b_4047.notice_detail, notice_count: __mbt_su_b_4047.notice_count, notice_last_seq: __mbt_su_b_4047.notice_last_seq, notice_short: __mbt_su_b_4047.notice_short, notice_lines: __mbt_su_b_4047.notice_lines, notice_sides: __mbt_su_b_4047.notice_sides, chats: __mbt_su_b_4047.chats, proposal: __mbt_su_b_4047.proposal } }, "在 Willow 上登录 gh"),
+    ("login", card_login_src(Some(card_login(true, "browser"))), { let __mbt_su_b_4267 : sfbase::Message = card_login_post(); sfbase::Message::{ seq: __mbt_su_b_4267.seq, thread: __mbt_su_b_4267.thread, ts: __mbt_su_b_4267.ts, author_kind: __mbt_su_b_4267.author_kind, author: __mbt_su_b_4267.author, text: __mbt_su_b_4267.text, md: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("在 Willow 上登录一下 gh，我再接着推。")])])])), words: __mbt_su_b_4267.words, attachments: __mbt_su_b_4267.attachments, quotes: __mbt_su_b_4267.quotes, created_at: __mbt_su_b_4267.created_at, mine: __mbt_su_b_4267.mine, system: __mbt_su_b_4267.system, profile: __mbt_su_b_4267.profile, install: __mbt_su_b_4267.install, blocked: __mbt_su_b_4267.blocked, by: __mbt_su_b_4267.by, waiting: __mbt_su_b_4267.waiting, followed: __mbt_su_b_4267.followed, joined: __mbt_su_b_4267.joined, time: __mbt_su_b_4267.time, options: __mbt_su_b_4267.options, card: __mbt_su_b_4267.card, decision: __mbt_su_b_4267.decision, asked: __mbt_su_b_4267.asked, ending: __mbt_su_b_4267.ending, elsewhere: __mbt_su_b_4267.elsewhere, placed: __mbt_su_b_4267.placed, said: __mbt_su_b_4267.said, outgoing: __mbt_su_b_4267.outgoing, reportable: __mbt_su_b_4267.reportable, notice_failed: __mbt_su_b_4267.notice_failed, notice_words: __mbt_su_b_4267.notice_words, notice_link: __mbt_su_b_4267.notice_link, notice_profile_action: __mbt_su_b_4267.notice_profile_action, notice_software: __mbt_su_b_4267.notice_software, notice_md: __mbt_su_b_4267.notice_md, notice_retry_session: __mbt_su_b_4267.notice_retry_session, notice_again_session: __mbt_su_b_4267.notice_again_session, notice_continue_session: __mbt_su_b_4267.notice_continue_session, notice_reassign_session: __mbt_su_b_4267.notice_reassign_session, notice_detail: __mbt_su_b_4267.notice_detail, notice_count: __mbt_su_b_4267.notice_count, notice_last_seq: __mbt_su_b_4267.notice_last_seq, notice_short: __mbt_su_b_4267.notice_short, notice_lines: __mbt_su_b_4267.notice_lines, notice_sides: __mbt_su_b_4267.notice_sides, chats: __mbt_su_b_4267.chats, proposal: __mbt_su_b_4267.proposal } }, "在 Willow 上登录 gh"),
   ]
   for c in cases {
     for w in [760.0, 390.0] {
       let at = "\{c.0} at \{mbt_compat::double_to_string(w)}"
       let t = card_row_new(w, c.1, c.2)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_4048 = t.find(c.3) is Some(_); let __mbt_aa_4049 : String = at; if !(__mbt_aa_4048) { panic("assertion failed at message_cards_node_wbtest.mbt:771: " + __mbt_aa_4049) } }
+      { let __mbt_aa_4268 = t.find(c.3) is Some(_); let __mbt_aa_4269 : String = at; if !(__mbt_aa_4268) { panic("assertion failed at message_cards_node_wbtest.mbt:771: " + __mbt_aa_4269) } }
     }
   }
 }

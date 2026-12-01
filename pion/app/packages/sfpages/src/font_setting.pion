@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "hostapi"
 import "mbt_compat"
@@ -973,7 +973,7 @@ fn face_in_node(parent : view::View, words : () -> String, face : () -> Int, sty
       if ss == 1.0 && ls == 1.0 {
         base
       } else {
-        { let __mbt_su_b_3210 : view::WordsLook = base; view::WordsLook::{ size: base.size * ss, weight: __mbt_su_b_3210.weight, line: base.line * ss * ls, wrap: __mbt_su_b_3210.wrap, tracking: __mbt_su_b_3210.tracking, balance: __mbt_su_b_3210.balance, max_lines: __mbt_su_b_3210.max_lines, tabular: __mbt_su_b_3210.tabular, diagonal_fractions: __mbt_su_b_3210.diagonal_fractions } }
+        { let __mbt_su_b_3430 : view::WordsLook = base; view::WordsLook::{ size: base.size * ss, weight: __mbt_su_b_3430.weight, line: base.line * ss * ls, wrap: __mbt_su_b_3430.wrap, tracking: __mbt_su_b_3430.tracking, balance: __mbt_su_b_3430.balance, max_lines: __mbt_su_b_3430.max_lines, tabular: __mbt_su_b_3430.tabular, diagonal_fractions: __mbt_su_b_3430.diagonal_fractions } }
       }
     }), loc="src/sfpages/font_setting.mbt:1030:5-1050:8@stillfail")
     .ink(.By(fn() { ui::style_ink(style) }), loc="src/sfpages/font_setting.mbt:1030:5-1051:44@stillfail")
@@ -984,7 +984,7 @@ fn face_in_node(parent : view::View, words : () -> String, face : () -> Int, sty
           Some(c) => c()
           Option::None => None
         }
-        { let __mbt_su_b_3211 : view::RunsLook = view::runs_plain; view::RunsLook::{ link: __mbt_su_b_3211.link, pressed: __mbt_su_b_3211.pressed, code_ink: __mbt_su_b_3211.code_ink, code_ground: __mbt_su_b_3211.code_ground, code_scale: __mbt_su_b_3211.code_scale, words: match person {
+        { let __mbt_su_b_3431 : view::RunsLook = view::runs_plain; view::RunsLook::{ link: __mbt_su_b_3431.link, pressed: __mbt_su_b_3431.pressed, code_ink: __mbt_su_b_3431.code_ink, code_ground: __mbt_su_b_3431.code_ground, code_scale: __mbt_su_b_3431.code_scale, words: match person {
           Some(p) => p()
           Option::None => false
         }, cjk: if mono { Option::None } else { ov }, code_cjk: if mono { ov } else { Option::None } } }

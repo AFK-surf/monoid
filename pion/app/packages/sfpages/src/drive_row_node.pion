@@ -6,8 +6,9 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
+import "hostapi"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -74,7 +75,7 @@ fn drive_row_menu(key : String, items : Array[Option[sf::MenuItem]], from : sf::
 
   let done = mbt_compat::arr_map(items, fn(x) {
     mbt_compat::opt_map(x, fn(m) {
-      { let __mbt_su_b_3044 : sf::MenuItem = m; sf::MenuItem::{ label: __mbt_su_b_3044.label, icon: __mbt_su_b_3044.icon, danger: __mbt_su_b_3044.danger, disabled: __mbt_su_b_3044.disabled, chosen: __mbt_su_b_3044.chosen, checkbox: __mbt_su_b_3044.checkbox, heading: __mbt_su_b_3044.heading, further: __mbt_su_b_3044.further, select: fn() {
+      { let __mbt_su_b_3264 : sf::MenuItem = m; sf::MenuItem::{ label: __mbt_su_b_3264.label, icon: __mbt_su_b_3264.icon, danger: __mbt_su_b_3264.danger, disabled: __mbt_su_b_3264.disabled, chosen: __mbt_su_b_3264.chosen, checkbox: __mbt_su_b_3264.checkbox, heading: __mbt_su_b_3264.heading, further: __mbt_su_b_3264.further, select: fn() {
         row_menu_up.set("")
         (m.select)()
       } } }
@@ -455,7 +456,7 @@ fn download_chip_node(parent : view::View, percent : () -> Int) -> Unit {
   }
   let fill = motion::NodeWay::new(signals::untracked(p).to_double())
   parent.box(fn(chip) {
-    sf::style_node(chip, fn() { chip_box }, loc="src/sfpages/drive_row_node.mbt:493:5-493:44@stillfail")
+    sf::style_node(chip, fn() { chip_box.then(ui::style(min_w=.Fixed(download_chip_min_w(chip)))) }, loc="src/sfpages/drive_row_node.mbt:493:5-493:100@stillfail")
     chip.reacts(p, fn(now) { fill.go_ms(chip, now.to_double(), chip_fill_ms, loc="src/sfpages/drive_row_node.mbt:494:30-494:77@stillfail") }, at_start=false)
     chip.box(fn(track) {
       track.over(.Is(true), loc="src/sfpages/drive_row_node.mbt:496:7-496:27@stillfail") |> ignore
@@ -512,6 +513,15 @@ fn download_chip_node(parent : view::View, percent : () -> Int) -> Unit {
 // moved to 00_init_order.pion: chip_track
 
 ///|
+/// Minimum width of `download_chip_node` at node `v`'s font scale, sized to `"100%"` + horizontal padding so
+/// progress ticks across `0%` -> `5%` -> `50%` -> `100%` never change the chip width or trigger flex relayout.
+fn download_chip_min_w(v : view::View) -> Double {
+  v.words_redone() |> ignore
+  let size = sf::node_sp(v, ui::tree_theme().text_size(.Caption).0)
+  ui::text_advance("100%", size=size, weight=600, style=hostapi::style_tabular).ceil() + 2.0 * ui::Space::S2.px()
+}
+
+///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: chip_words_box
 
@@ -525,29 +535,29 @@ fn download_chip_node(parent : view::View, percent : () -> Int) -> Unit {
 pub fn list_head_node(parent : view::View, a : () -> sfbase::Arrangement, on_sort : (String) -> Unit) -> Unit {
   let head = fn(row : view::View, by : String, words : String, style : ui::Style, drop : Int) {
     sf::action_box_node(row, fn() { words }, on=fn() { a().by == by }, fn(_) { on_sort(by) }, fn(h) {
-      sf::style_node(h, fn() { style.then(ui::style(min_h=.Fixed(ui::room_least()))) }, in_row=true, loc="src/sfpages/drive_row_node.mbt:564:7-564:100@stillfail")
+      sf::style_node(h, fn() { style.then(ui::style(min_h=.Fixed(ui::room_least()))) }, in_row=true, loc="src/sfpages/drive_row_node.mbt:573:7-573:100@stillfail")
       if drop > 0 {
-        h.drops(.Is(drop), loc="src/sfpages/drive_row_node.mbt:566:9-566:26@stillfail") |> ignore
+        h.drops(.Is(drop), loc="src/sfpages/drive_row_node.mbt:575:9-575:26@stillfail") |> ignore
       }
-      sf::words_node(h, fn() { words }, fn() { if a().by == by || sf::lit_node(h) { head_words_on } else { head_words } }, loc="src/sfpages/drive_row_node.mbt:568:7-568:123@stillfail") |> ignore
+      sf::words_node(h, fn() { words }, fn() { if a().by == by || sf::lit_node(h) { head_words_on } else { head_words } }, loc="src/sfpages/drive_row_node.mbt:577:7-577:123@stillfail") |> ignore
       h.show(fn() { a().by == by }, at_once=true, fn(c) {
         sf::icon_node(c, "", head_chevron, .By(fn() { sf::theme().p.text }), name_now=fn() {
           if a().down { "chevron-up" } else { "chevron-down" }
-        }, loc="src/sfpages/drive_row_node.mbt:570:9-572:11@stillfail")
+        }, loc="src/sfpages/drive_row_node.mbt:579:9-581:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/drive_row_node.mbt:569:7-574:9@stillfail")
-    }, loc="src/sfpages/drive_row_node.mbt:563:5-575:7@stillfail")
+      }, loc="src/sfpages/drive_row_node.mbt:578:7-583:9@stillfail")
+    }, loc="src/sfpages/drive_row_node.mbt:572:5-584:7@stillfail")
     |> ignore
   }
   parent.box(fn(row) {
-    sf::style_node(row, fn() { list_head_row }, loc="src/sfpages/drive_row_node.mbt:579:5-579:48@stillfail")
-    row.fits(.Is(true), loc="src/sfpages/drive_row_node.mbt:580:5-580:23@stillfail") |> ignore
-    row.box(fn(m) { sf::style_node(m, fn() { head_mark }, in_row=true, loc="src/sfpages/drive_row_node.mbt:581:21-581:71@stillfail") }, loc="src/sfpages/drive_row_node.mbt:581:5-581:74@stillfail") |> ignore
+    sf::style_node(row, fn() { list_head_row }, loc="src/sfpages/drive_row_node.mbt:588:5-588:48@stillfail")
+    row.fits(.Is(true), loc="src/sfpages/drive_row_node.mbt:589:5-589:23@stillfail") |> ignore
+    row.box(fn(m) { sf::style_node(m, fn() { head_mark }, in_row=true, loc="src/sfpages/drive_row_node.mbt:590:21-590:71@stillfail") }, loc="src/sfpages/drive_row_node.mbt:590:5-590:74@stillfail") |> ignore
     head(row, "name", sf::t("web-pages.drive.sortBy.nameHead"), head_name, 0)
     head(row, "size", sf::t("web-pages.drive.sortBy.sizeHead"), head_size, list_drop_size)
     head(row, "time", sf::t("web-pages.drive.sortBy.timeHead"), head_time, list_drop_time)
-    row.box(fn(x) { sf::style_node(x, fn() { end_cell }, in_row=true, loc="src/sfpages/drive_row_node.mbt:585:21-585:70@stillfail") }, loc="src/sfpages/drive_row_node.mbt:585:5-585:73@stillfail") |> ignore
-  }, loc="src/sfpages/drive_row_node.mbt:578:3-586:5@stillfail")
+    row.box(fn(x) { sf::style_node(x, fn() { end_cell }, in_row=true, loc="src/sfpages/drive_row_node.mbt:594:21-594:70@stillfail") }, loc="src/sfpages/drive_row_node.mbt:594:5-594:73@stillfail") |> ignore
+  }, loc="src/sfpages/drive_row_node.mbt:587:3-595:5@stillfail")
   |> ignore
 }
 
@@ -741,7 +751,7 @@ pub fn list_head_node(parent : view::View, a : () -> sfbase::Arrangement, on_sor
 /// as tall as that line at the system's size of words, across its middle (@sf.first_line_node, by the theme's name).
 fn name_line_node(parent : view::View, make : (view::View) -> Unit) -> Unit {
   let name = signals::untracked(fn() { sf::theme().items.name.base })
-  sf::first_line_node(parent, name.size.unwrap_or(.Ui), leading?=name.leading, make, loc="src/sfpages/drive_row_node.mbt:781:3-781:84@stillfail") |> ignore
+  sf::first_line_node(parent, name.size.unwrap_or(.Ui), leading?=name.leading, make, loc="src/sfpages/drive_row_node.mbt:790:3-790:84@stillfail") |> ignore
 }
 
 ///|

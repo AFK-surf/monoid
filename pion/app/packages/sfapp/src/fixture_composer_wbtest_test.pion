@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -25,15 +25,15 @@ test "the fixture sends each quote's own file as the core does" {
   (src.call)("composer.take", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::string(key))])), fn(r) { answer.v = Some(r) })
   let sent = match answer.v {
     Some(Ok(v)) => Some(v)
-    _ => { let __mbt_aa_13605 = "the fixture did not take the draft"; mbt_compat::fail(__mbt_aa_13605, "fixture_composer_wbtest.mbt:28") }
+    _ => { let __mbt_aa_13636 = "the fixture did not take the draft"; mbt_compat::fail(__mbt_aa_13636, "fixture_composer_wbtest.mbt:28") }
   }
   let quotes = settings::items(sent, "quotes")
-  { let __mbt_aa_13606 = quotes.length(); let __mbt_aa_13607 = 4; if !(__mbt_aa_13606 == __mbt_aa_13607) { panic("assert_eq failed at fixture_composer_wbtest.mbt:31") } }
-  { let __mbt_aa_13608 = settings::text(Some(quotes[0]), "file"); let __mbt_aa_13609 = "first.png"; if !(__mbt_aa_13608 == __mbt_aa_13609) { panic("assert_eq failed at fixture_composer_wbtest.mbt:32") } }
-  { let __mbt_aa_13610 = settings::text(Some(quotes[1]), "file"); let __mbt_aa_13611 = "second.png"; if !(__mbt_aa_13610 == __mbt_aa_13611) { panic("assert_eq failed at fixture_composer_wbtest.mbt:33") } }
-  { let __mbt_aa_13612 = settings::field(Some(quotes[2]), "file") is Option::None; mbt_compat::assert_true(__mbt_aa_13612, "fixture_composer_wbtest.mbt:34") }
-  { let __mbt_aa_13613 = settings::text(Some(quotes[3]), "file"); let __mbt_aa_13614 = "first.png"; if !(__mbt_aa_13613 == __mbt_aa_13614) { panic("assert_eq failed at fixture_composer_wbtest.mbt:35") } }
-  { let __mbt_aa_13615 = settings::items(sent, "attachments").length(); let __mbt_aa_13616 = 2; if !(__mbt_aa_13615 == __mbt_aa_13616) { panic("assert_eq failed at fixture_composer_wbtest.mbt:36") } }
-  { let __mbt_aa_13617 = settings::text(Some(quotes[0]), "comment"); let __mbt_aa_13618 = "note"; if !(__mbt_aa_13617 == __mbt_aa_13618) { panic("assert_eq failed at fixture_composer_wbtest.mbt:37") } }
-  { let __mbt_aa_13619 = settings::field(Some(quotes[0]), "id") is Option::None; mbt_compat::assert_true(__mbt_aa_13619, "fixture_composer_wbtest.mbt:38") }
+  { let __mbt_aa_13637 = quotes.length(); let __mbt_aa_13638 = 4; if !(__mbt_aa_13637 == __mbt_aa_13638) { panic("assert_eq failed at fixture_composer_wbtest.mbt:31") } }
+  { let __mbt_aa_13639 = settings::text(Some(quotes[0]), "file"); let __mbt_aa_13640 = "first.png"; if !(__mbt_aa_13639 == __mbt_aa_13640) { panic("assert_eq failed at fixture_composer_wbtest.mbt:32") } }
+  { let __mbt_aa_13641 = settings::text(Some(quotes[1]), "file"); let __mbt_aa_13642 = "second.png"; if !(__mbt_aa_13641 == __mbt_aa_13642) { panic("assert_eq failed at fixture_composer_wbtest.mbt:33") } }
+  { let __mbt_aa_13643 = settings::field(Some(quotes[2]), "file") is Option::None; mbt_compat::assert_true(__mbt_aa_13643, "fixture_composer_wbtest.mbt:34") }
+  { let __mbt_aa_13644 = settings::text(Some(quotes[3]), "file"); let __mbt_aa_13645 = "first.png"; if !(__mbt_aa_13644 == __mbt_aa_13645) { panic("assert_eq failed at fixture_composer_wbtest.mbt:35") } }
+  { let __mbt_aa_13646 = settings::items(sent, "attachments").length(); let __mbt_aa_13647 = 2; if !(__mbt_aa_13646 == __mbt_aa_13647) { panic("assert_eq failed at fixture_composer_wbtest.mbt:36") } }
+  { let __mbt_aa_13648 = settings::text(Some(quotes[0]), "comment"); let __mbt_aa_13649 = "note"; if !(__mbt_aa_13648 == __mbt_aa_13649) { panic("assert_eq failed at fixture_composer_wbtest.mbt:37") } }
+  { let __mbt_aa_13650 = settings::field(Some(quotes[0]), "id") is Option::None; mbt_compat::assert_true(__mbt_aa_13650, "fixture_composer_wbtest.mbt:38") }
 }

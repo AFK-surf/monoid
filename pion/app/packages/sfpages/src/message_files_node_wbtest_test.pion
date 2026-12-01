@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -115,54 +115,54 @@ fn files_capsules(t : ui::Tester) -> Array[(Double, Double, Double)] {
 test "a message's file as a card: its capsule as wide as what it says, its name over its size; the viewer's at the column's end; under the pointer, the hover ground" {
   let t = files_new(390.0, files_src(), [files_one("report.pdf")], false)
   let caps = files_capsules(t)
-  { let __mbt_aa_4166 = caps.length(); let __mbt_aa_4167 = 1; if !(__mbt_aa_4166 == __mbt_aa_4167) { panic("assert_eq failed at message_files_node_wbtest.mbt:118") } }
+  { let __mbt_aa_4386 = caps.length(); let __mbt_aa_4387 = 1; if !(__mbt_aa_4386 == __mbt_aa_4387) { panic("assert_eq failed at message_files_node_wbtest.mbt:118") } }
   let (cx, cy, cw) = caps[0]
-  { let __mbt_aa_4168 = cx; let __mbt_aa_4169 = 0.0; if !(__mbt_aa_4168 == __mbt_aa_4169) { panic("assert_eq failed at message_files_node_wbtest.mbt:120") } }
-  { let __mbt_aa_4170 = cw < sf::file_card_w; mbt_compat::assert_true(__mbt_aa_4170, "message_files_node_wbtest.mbt:121") }
+  { let __mbt_aa_4388 = cx; let __mbt_aa_4389 = 0.0; if !(__mbt_aa_4388 == __mbt_aa_4389) { panic("assert_eq failed at message_files_node_wbtest.mbt:120") } }
+  { let __mbt_aa_4390 = cw < sf::file_card_w; mbt_compat::assert_true(__mbt_aa_4390, "message_files_node_wbtest.mbt:121") }
   let (sx, sy, sw, _) = mbt_compat::opt_unwrap(t.rect_of("report"))
   let (ex, ey, _, _) = mbt_compat::opt_unwrap(t.rect_of(".pdf"))
   let (mx, my, _, _) = mbt_compat::opt_unwrap(t.rect_of(sf::file_size(12345.0)))
   // (its mark before its words, the extension right after the stem, the size under the name from the same start)
-  { let __mbt_aa_4171 = sx > cx + 24.0; mbt_compat::assert_true(__mbt_aa_4171, "message_files_node_wbtest.mbt:126") }
-  { let __mbt_aa_4172 = ex; let __mbt_aa_4173 = sx + sw; if !(__mbt_aa_4172 == __mbt_aa_4173) { panic("assert_eq failed at message_files_node_wbtest.mbt:127") } }
-  { let __mbt_aa_4174 = ey; let __mbt_aa_4175 = sy; if !(__mbt_aa_4174 == __mbt_aa_4175) { panic("assert_eq failed at message_files_node_wbtest.mbt:128") } }
-  { let __mbt_aa_4176 = mx; let __mbt_aa_4177 = sx; if !(__mbt_aa_4176 == __mbt_aa_4177) { panic("assert_eq failed at message_files_node_wbtest.mbt:129") } }
-  { let __mbt_aa_4178 = my > sy; mbt_compat::assert_true(__mbt_aa_4178, "message_files_node_wbtest.mbt:130") }
-  { let __mbt_aa_4179 = sx + sw < cx + cw; mbt_compat::assert_true(__mbt_aa_4179, "message_files_node_wbtest.mbt:131") }
-  { let __mbt_aa_4180 = audit_but_card_marks(t); if !(__mbt_aa_4180 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:132") } }
+  { let __mbt_aa_4391 = sx > cx + 24.0; mbt_compat::assert_true(__mbt_aa_4391, "message_files_node_wbtest.mbt:126") }
+  { let __mbt_aa_4392 = ex; let __mbt_aa_4393 = sx + sw; if !(__mbt_aa_4392 == __mbt_aa_4393) { panic("assert_eq failed at message_files_node_wbtest.mbt:127") } }
+  { let __mbt_aa_4394 = ey; let __mbt_aa_4395 = sy; if !(__mbt_aa_4394 == __mbt_aa_4395) { panic("assert_eq failed at message_files_node_wbtest.mbt:128") } }
+  { let __mbt_aa_4396 = mx; let __mbt_aa_4397 = sx; if !(__mbt_aa_4396 == __mbt_aa_4397) { panic("assert_eq failed at message_files_node_wbtest.mbt:129") } }
+  { let __mbt_aa_4398 = my > sy; mbt_compat::assert_true(__mbt_aa_4398, "message_files_node_wbtest.mbt:130") }
+  { let __mbt_aa_4399 = sx + sw < cx + cw; mbt_compat::assert_true(__mbt_aa_4399, "message_files_node_wbtest.mbt:131") }
+  { let __mbt_aa_4400 = audit_but_card_marks(t); if !(__mbt_aa_4400 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:132") } }
   // under the pointer, its ground the hover's
   let ground = fn() { mbt_compat::arr_map(mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.1 == cy && r.2 == cw }), fn(r) { r.4 }) }
   let at_rest = ground()
   t.move_to(cx + cw / 2.0, cy + 10.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4181 = ground() != at_rest; mbt_compat::assert_true(__mbt_aa_4181, "message_files_node_wbtest.mbt:138") }
+  { let __mbt_aa_4401 = ground() != at_rest; mbt_compat::assert_true(__mbt_aa_4401, "message_files_node_wbtest.mbt:138") }
   t.move_to(380.0, 300.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4182 = ground(); let __mbt_aa_4183 = at_rest; if !(__mbt_aa_4182 == __mbt_aa_4183) { panic("assert_eq failed at message_files_node_wbtest.mbt:141") } }
+  { let __mbt_aa_4402 = ground(); let __mbt_aa_4403 = at_rest; if !(__mbt_aa_4402 == __mbt_aa_4403) { panic("assert_eq failed at message_files_node_wbtest.mbt:141") } }
   // the viewer's: at the column's end
   let mine = files_new(390.0, files_src(), [files_one("report.pdf")], true)
   let (mx, _, mw) = files_capsules(mine)[0]
-  { let __mbt_aa_4184 = mx + mw; let __mbt_aa_4185 = 390.0; if !(__mbt_aa_4184 == __mbt_aa_4185) { panic("assert_eq failed at message_files_node_wbtest.mbt:145") } }
-  { let __mbt_aa_4186 = audit_but_card_marks(mine); if !(__mbt_aa_4186 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:146") } }
+  { let __mbt_aa_4404 = mx + mw; let __mbt_aa_4405 = 390.0; if !(__mbt_aa_4404 == __mbt_aa_4405) { panic("assert_eq failed at message_files_node_wbtest.mbt:145") } }
+  { let __mbt_aa_4406 = audit_but_card_marks(mine); if !(__mbt_aa_4406 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:146") } }
 }
 
 ///|
 test "a message's files in rows by the width given: as wide as two cards and the gap, side by side; a point less, the second at the start of the next row, the gap under the first" {
   let two = [files_one("notes.md", size=900.0), files_one("a-longer-design-document.docx", size=2400000.0)]
   let wide = files_capsules(files_new(760.0, files_src(), two, false))
-  { let __mbt_aa_4187 = wide.length(); let __mbt_aa_4188 = 2; if !(__mbt_aa_4187 == __mbt_aa_4188) { panic("assert_eq failed at message_files_node_wbtest.mbt:153") } }
+  { let __mbt_aa_4407 = wide.length(); let __mbt_aa_4408 = 2; if !(__mbt_aa_4407 == __mbt_aa_4408) { panic("assert_eq failed at message_files_node_wbtest.mbt:153") } }
   let across = wide[0].2 + 6.0 + wide[1].2
   for w in [across, across + 0.5] {
     let c = files_capsules(files_new(w, files_src(), two, false))
-    { let __mbt_aa_4189 = c[1].1; let __mbt_aa_4190 = c[0].1; let __mbt_aa_4191 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4189 == __mbt_aa_4190) { panic("assert_eq failed at message_files_node_wbtest.mbt:157" + ": " + __mbt_aa_4191) } }
-    { let __mbt_aa_4192 = c[1].0; let __mbt_aa_4193 = c[0].0 + c[0].2 + 6.0; let __mbt_aa_4194 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4192 == __mbt_aa_4193) { panic("assert_eq failed at message_files_node_wbtest.mbt:158" + ": " + __mbt_aa_4194) } }
+    { let __mbt_aa_4409 = c[1].1; let __mbt_aa_4410 = c[0].1; let __mbt_aa_4411 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4409 == __mbt_aa_4410) { panic("assert_eq failed at message_files_node_wbtest.mbt:157" + ": " + __mbt_aa_4411) } }
+    { let __mbt_aa_4412 = c[1].0; let __mbt_aa_4413 = c[0].0 + c[0].2 + 6.0; let __mbt_aa_4414 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4412 == __mbt_aa_4413) { panic("assert_eq failed at message_files_node_wbtest.mbt:158" + ": " + __mbt_aa_4414) } }
   }
   for w in [across - 0.5, across - 1.0] {
     let t = files_new(w, files_src(), two, false)
     let c = files_capsules(t)
-    { let __mbt_aa_4195 = c[1].0; let __mbt_aa_4196 = 0.0; let __mbt_aa_4197 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4195 == __mbt_aa_4196) { panic("assert_eq failed at message_files_node_wbtest.mbt:163" + ": " + __mbt_aa_4197) } }
-    { let __mbt_aa_4198 = c[1].1; let __mbt_aa_4199 = c[0].1 + files_capsule_h() + 6.0; let __mbt_aa_4200 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4198 == __mbt_aa_4199) { panic("assert_eq failed at message_files_node_wbtest.mbt:164" + ": " + __mbt_aa_4200) } }
-    { let __mbt_aa_4201 = audit_but_card_marks(t); let __mbt_aa_4202 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4201 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:165" + ": " + __mbt_aa_4202) } }
+    { let __mbt_aa_4415 = c[1].0; let __mbt_aa_4416 = 0.0; let __mbt_aa_4417 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4415 == __mbt_aa_4416) { panic("assert_eq failed at message_files_node_wbtest.mbt:163" + ": " + __mbt_aa_4417) } }
+    { let __mbt_aa_4418 = c[1].1; let __mbt_aa_4419 = c[0].1 + files_capsule_h() + 6.0; let __mbt_aa_4420 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4418 == __mbt_aa_4419) { panic("assert_eq failed at message_files_node_wbtest.mbt:164" + ": " + __mbt_aa_4420) } }
+    { let __mbt_aa_4421 = audit_but_card_marks(t); let __mbt_aa_4422 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4421 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:165" + ": " + __mbt_aa_4422) } }
   }
 }
 
@@ -170,29 +170,29 @@ test "a message's files in rows by the width given: as wide as two cards and the
 test "a file the core downloads: how far in its size's place, ✕ calls it off; failed, why, ↻ asks it again; brought once let go, ✕ stops that" {
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let coming = files_new(390.0, files_src(list=[files_download("report.pdf", "going", true, 0.4, "40% · 4.9 KB")], calls=calls), [files_one("report.pdf")], false)
-  { let __mbt_aa_4203 = coming.find("40% · 4.9 KB") is Some(_); mbt_compat::assert_true(__mbt_aa_4203, "message_files_node_wbtest.mbt:178") }
-  { let __mbt_aa_4204 = coming.find(sf::file_size(12345.0)) is Option::None; mbt_compat::assert_true(__mbt_aa_4204, "message_files_node_wbtest.mbt:179") }
-  { let __mbt_aa_4205 = coming.query(.Button, label=sf::t("web-main.file.retryDownload")) is Option::None; mbt_compat::assert_true(__mbt_aa_4205, "message_files_node_wbtest.mbt:180") }
+  { let __mbt_aa_4423 = coming.find("40% · 4.9 KB") is Some(_); mbt_compat::assert_true(__mbt_aa_4423, "message_files_node_wbtest.mbt:178") }
+  { let __mbt_aa_4424 = coming.find(sf::file_size(12345.0)) is Option::None; mbt_compat::assert_true(__mbt_aa_4424, "message_files_node_wbtest.mbt:179") }
+  { let __mbt_aa_4425 = coming.query(.Button, label=sf::t("web-main.file.retryDownload")) is Option::None; mbt_compat::assert_true(__mbt_aa_4425, "message_files_node_wbtest.mbt:180") }
   coming.click(.Button, label=sf::t("web-main.file.cancelDownload"))
   coming.run_for(ui::move_most_ms)
-  { let __mbt_aa_4206 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4207 = ["download.cancel"]; if !(__mbt_aa_4206 == __mbt_aa_4207) { panic("assert_eq failed at message_files_node_wbtest.mbt:183") } }
-  { let __mbt_aa_4208 = settings::text(Some(calls[0].1), "id"); let __mbt_aa_4209 = "d-report.pdf"; if !(__mbt_aa_4208 == __mbt_aa_4209) { panic("assert_eq failed at message_files_node_wbtest.mbt:184") } }
-  { let __mbt_aa_4210 = audit_but_card_marks(coming); if !(__mbt_aa_4210 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:185") } }
+  { let __mbt_aa_4426 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4427 = ["download.cancel"]; if !(__mbt_aa_4426 == __mbt_aa_4427) { panic("assert_eq failed at message_files_node_wbtest.mbt:183") } }
+  { let __mbt_aa_4428 = settings::text(Some(calls[0].1), "id"); let __mbt_aa_4429 = "d-report.pdf"; if !(__mbt_aa_4428 == __mbt_aa_4429) { panic("assert_eq failed at message_files_node_wbtest.mbt:184") } }
+  { let __mbt_aa_4430 = audit_but_card_marks(coming); if !(__mbt_aa_4430 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:185") } }
   calls.clear()
   let failed = files_new(390.0, files_src(list=[files_download("report.pdf", "failed", false, 0.2, "网络断开了")], calls=calls), [files_one("report.pdf")], false)
-  { let __mbt_aa_4211 = failed.find("网络断开了") is Some(_); mbt_compat::assert_true(__mbt_aa_4211, "message_files_node_wbtest.mbt:193") }
-  { let __mbt_aa_4212 = failed.query(.Button, label=sf::t("web-main.file.cancelDownload")) is Option::None; mbt_compat::assert_true(__mbt_aa_4212, "message_files_node_wbtest.mbt:194") }
+  { let __mbt_aa_4431 = failed.find("网络断开了") is Some(_); mbt_compat::assert_true(__mbt_aa_4431, "message_files_node_wbtest.mbt:193") }
+  { let __mbt_aa_4432 = failed.query(.Button, label=sf::t("web-main.file.cancelDownload")) is Option::None; mbt_compat::assert_true(__mbt_aa_4432, "message_files_node_wbtest.mbt:194") }
   failed.click(.Button, label=sf::t("web-main.file.retryDownload"))
   failed.run_for(ui::move_most_ms)
-  { let __mbt_aa_4213 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4214 = ["download.retry"]; if !(__mbt_aa_4213 == __mbt_aa_4214) { panic("assert_eq failed at message_files_node_wbtest.mbt:197") } }
-  { let __mbt_aa_4215 = audit_but_card_marks(failed); if !(__mbt_aa_4215 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:198") } }
+  { let __mbt_aa_4433 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4434 = ["download.retry"]; if !(__mbt_aa_4433 == __mbt_aa_4434) { panic("assert_eq failed at message_files_node_wbtest.mbt:197") } }
+  { let __mbt_aa_4435 = audit_but_card_marks(failed); if !(__mbt_aa_4435 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:198") } }
   calls.clear()
   let kept = files_new(390.0, files_src(keeping=[files_download("report.pdf", "yielding", false, 0.7, "70%")], calls=calls), [files_one("report.pdf")], false)
-  { let __mbt_aa_4216 = kept.find("70%") is Some(_); mbt_compat::assert_true(__mbt_aa_4216, "message_files_node_wbtest.mbt:206") }
+  { let __mbt_aa_4436 = kept.find("70%") is Some(_); mbt_compat::assert_true(__mbt_aa_4436, "message_files_node_wbtest.mbt:206") }
   kept.click(.Button, label=sf::t("web-pages.files.stopKeeping"))
   kept.run_for(ui::move_most_ms)
-  { let __mbt_aa_4217 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4218 = ["fill.stop"]; if !(__mbt_aa_4217 == __mbt_aa_4218) { panic("assert_eq failed at message_files_node_wbtest.mbt:209") } }
-  { let __mbt_aa_4219 = audit_but_card_marks(kept); if !(__mbt_aa_4219 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:210") } }
+  { let __mbt_aa_4437 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4438 = ["fill.stop"]; if !(__mbt_aa_4437 == __mbt_aa_4438) { panic("assert_eq failed at message_files_node_wbtest.mbt:209") } }
+  { let __mbt_aa_4439 = audit_but_card_marks(kept); if !(__mbt_aa_4439 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:210") } }
 }
 
 ///|
@@ -202,16 +202,16 @@ test "a picture among a message's files takes its box by its data before anythin
   let (bw, bh, _) = image_box(pic, image_least, min_side=image_min_side)
   let t = files_new(760.0, files_src(), list, false)
   let c = files_capsules(t)
-  { let __mbt_aa_4220 = c.length(); let __mbt_aa_4221 = 1; if !(__mbt_aa_4220 == __mbt_aa_4221) { panic("assert_eq failed at message_files_node_wbtest.mbt:220") } }
-  { let __mbt_aa_4222 = c[0].0; let __mbt_aa_4223 = bw + 6.0; if !(__mbt_aa_4222 == __mbt_aa_4223) { panic("assert_eq failed at message_files_node_wbtest.mbt:221") } }
-  { let __mbt_aa_4224 = c[0].1; let __mbt_aa_4225 = 0.0; if !(__mbt_aa_4224 == __mbt_aa_4225) { panic("assert_eq failed at message_files_node_wbtest.mbt:222") } }
-  { let __mbt_aa_4226 = audit_but_card_marks(t); if !(__mbt_aa_4226 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:223") } }
+  { let __mbt_aa_4440 = c.length(); let __mbt_aa_4441 = 1; if !(__mbt_aa_4440 == __mbt_aa_4441) { panic("assert_eq failed at message_files_node_wbtest.mbt:220") } }
+  { let __mbt_aa_4442 = c[0].0; let __mbt_aa_4443 = bw + 6.0; if !(__mbt_aa_4442 == __mbt_aa_4443) { panic("assert_eq failed at message_files_node_wbtest.mbt:221") } }
+  { let __mbt_aa_4444 = c[0].1; let __mbt_aa_4445 = 0.0; if !(__mbt_aa_4444 == __mbt_aa_4445) { panic("assert_eq failed at message_files_node_wbtest.mbt:222") } }
+  { let __mbt_aa_4446 = audit_but_card_marks(t); if !(__mbt_aa_4446 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:223") } }
   let w = bw - 40.0
   let n = files_new(w, files_src(), list, false)
   let c = files_capsules(n)
-  { let __mbt_aa_4227 = c[0].0; let __mbt_aa_4228 = 0.0; if !(__mbt_aa_4227 == __mbt_aa_4228) { panic("assert_eq failed at message_files_node_wbtest.mbt:227") } }
-  { let __mbt_aa_4229 = c[0].1; let __mbt_aa_4230 = bh * w / bw + 6.0; if !(__mbt_aa_4229 == __mbt_aa_4230) { panic("assert_eq failed at message_files_node_wbtest.mbt:228") } }
-  { let __mbt_aa_4231 = audit_but_card_marks(n); if !(__mbt_aa_4231 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:229") } }
+  { let __mbt_aa_4447 = c[0].0; let __mbt_aa_4448 = 0.0; if !(__mbt_aa_4447 == __mbt_aa_4448) { panic("assert_eq failed at message_files_node_wbtest.mbt:227") } }
+  { let __mbt_aa_4449 = c[0].1; let __mbt_aa_4450 = bh * w / bw + 6.0; if !(__mbt_aa_4449 == __mbt_aa_4450) { panic("assert_eq failed at message_files_node_wbtest.mbt:228") } }
+  { let __mbt_aa_4451 = audit_but_card_marks(n); if !(__mbt_aa_4451 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:229") } }
 }
 
 ///|
@@ -235,24 +235,24 @@ test "a file's card right clicked, or held by a finger, asks for its menu where,
     if platform == 0 {
       t.right_click(x, y)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_4232 = asked; let __mbt_aa_4233 = ["menu \{at}"]; let __mbt_aa_4234 : String = "\{platform}"; if !(__mbt_aa_4232 == __mbt_aa_4233) { panic("assert_eq failed at message_files_node_wbtest.mbt:271" + ": " + __mbt_aa_4234) } }
+      { let __mbt_aa_4452 = asked; let __mbt_aa_4453 = ["menu \{at}"]; let __mbt_aa_4454 : String = "\{platform}"; if !(__mbt_aa_4452 == __mbt_aa_4453) { panic("assert_eq failed at message_files_node_wbtest.mbt:271" + ": " + __mbt_aa_4454) } }
       asked.clear()
     }
     t.press_at(x, y)
     t.run_for(ui::long_press_ms)
     t.release(x, y)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4235 = asked; let __mbt_aa_4236 = if platform == 0 { ["Open"] } else { ["menu \{at}"] }; let __mbt_aa_4237 : String = "\{platform}"; if !(__mbt_aa_4235 == __mbt_aa_4236) { panic("assert_eq failed at message_files_node_wbtest.mbt:278" + ": " + __mbt_aa_4237) } }
+    { let __mbt_aa_4455 = asked; let __mbt_aa_4456 = if platform == 0 { ["Open"] } else { ["menu \{at}"] }; let __mbt_aa_4457 : String = "\{platform}"; if !(__mbt_aa_4455 == __mbt_aa_4456) { panic("assert_eq failed at message_files_node_wbtest.mbt:278" + ": " + __mbt_aa_4457) } }
     asked.clear()
     t.tap(x, y)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4238 = asked; let __mbt_aa_4239 = ["Open"]; let __mbt_aa_4240 : String = "\{platform}"; if !(__mbt_aa_4238 == __mbt_aa_4239) { panic("assert_eq failed at message_files_node_wbtest.mbt:282" + ": " + __mbt_aa_4240) } }
+    { let __mbt_aa_4458 = asked; let __mbt_aa_4459 = ["Open"]; let __mbt_aa_4460 : String = "\{platform}"; if !(__mbt_aa_4458 == __mbt_aa_4459) { panic("assert_eq failed at message_files_node_wbtest.mbt:282" + ": " + __mbt_aa_4460) } }
     asked.clear()
     t.click(.Button, label="重新下载")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4241 = asked; let __mbt_aa_4242 = ["Retry"]; let __mbt_aa_4243 : String = "\{platform}"; if !(__mbt_aa_4241 == __mbt_aa_4242) { panic("assert_eq failed at message_files_node_wbtest.mbt:286" + ": " + __mbt_aa_4243) } }
-    { let __mbt_aa_4244 = t.query(.Group, label="report.pdf") is Some(_); let __mbt_aa_4245 : String = "\{platform}"; if !(__mbt_aa_4244) { panic("assertion failed at message_files_node_wbtest.mbt:287: " + __mbt_aa_4245) } }
-    { let __mbt_aa_4246 = audit_but_card_marks(t); let __mbt_aa_4247 : String = "\{platform}"; if !(__mbt_aa_4246 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:288" + ": " + __mbt_aa_4247) } }
+    { let __mbt_aa_4461 = asked; let __mbt_aa_4462 = ["Retry"]; let __mbt_aa_4463 : String = "\{platform}"; if !(__mbt_aa_4461 == __mbt_aa_4462) { panic("assert_eq failed at message_files_node_wbtest.mbt:286" + ": " + __mbt_aa_4463) } }
+    { let __mbt_aa_4464 = t.query(.Group, label="report.pdf") is Some(_); let __mbt_aa_4465 : String = "\{platform}"; if !(__mbt_aa_4464) { panic("assertion failed at message_files_node_wbtest.mbt:287: " + __mbt_aa_4465) } }
+    { let __mbt_aa_4466 = audit_but_card_marks(t); let __mbt_aa_4467 : String = "\{platform}"; if !(__mbt_aa_4466 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:288" + ": " + __mbt_aa_4467) } }
   }
 }
 
@@ -260,19 +260,19 @@ test "a file's card right clicked, or held by a finger, asks for its menu where,
 test "a file in the place of another, its key another: what is drawn there is the new file's name and size, not the old one's" {
   let list = signals::signal([files_one("report.pdf"), files_one("data.csv", size=900.0)])
   let t = files_new_by(390.0, files_src(), fn() { list.get() }, false)
-  { let __mbt_aa_4248 = t.find("report") is Some(_); mbt_compat::assert_true(__mbt_aa_4248, "message_files_node_wbtest.mbt:296") }
-  { let __mbt_aa_4249 = t.find(sf::file_size(12345.0)) is Some(_); mbt_compat::assert_true(__mbt_aa_4249, "message_files_node_wbtest.mbt:297") }
+  { let __mbt_aa_4468 = t.find("report") is Some(_); mbt_compat::assert_true(__mbt_aa_4468, "message_files_node_wbtest.mbt:296") }
+  { let __mbt_aa_4469 = t.find(sf::file_size(12345.0)) is Some(_); mbt_compat::assert_true(__mbt_aa_4469, "message_files_node_wbtest.mbt:297") }
   list.set([files_one("budget.xlsx", size=2400000.0), files_one("data.csv", size=900.0)])
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4250 = t.find("report") is Option::None; mbt_compat::assert_true(__mbt_aa_4250, "message_files_node_wbtest.mbt:300") }
-  { let __mbt_aa_4251 = t.find(".pdf") is Option::None; mbt_compat::assert_true(__mbt_aa_4251, "message_files_node_wbtest.mbt:301") }
-  { let __mbt_aa_4252 = t.find(sf::file_size(12345.0)) is Option::None; mbt_compat::assert_true(__mbt_aa_4252, "message_files_node_wbtest.mbt:302") }
-  { let __mbt_aa_4253 = t.find("budget") is Some(_); mbt_compat::assert_true(__mbt_aa_4253, "message_files_node_wbtest.mbt:303") }
-  { let __mbt_aa_4254 = t.find(".xlsx") is Some(_); mbt_compat::assert_true(__mbt_aa_4254, "message_files_node_wbtest.mbt:304") }
-  { let __mbt_aa_4255 = t.find(sf::file_size(2400000.0)) is Some(_); mbt_compat::assert_true(__mbt_aa_4255, "message_files_node_wbtest.mbt:305") }
-  { let __mbt_aa_4256 = t.find("data") is Some(_); mbt_compat::assert_true(__mbt_aa_4256, "message_files_node_wbtest.mbt:306") }
-  { let __mbt_aa_4257 = files_capsules(t).length(); let __mbt_aa_4258 = 2; if !(__mbt_aa_4257 == __mbt_aa_4258) { panic("assert_eq failed at message_files_node_wbtest.mbt:307") } }
-  { let __mbt_aa_4259 = audit_but_card_marks(t); if !(__mbt_aa_4259 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:308") } }
+  { let __mbt_aa_4470 = t.find("report") is Option::None; mbt_compat::assert_true(__mbt_aa_4470, "message_files_node_wbtest.mbt:300") }
+  { let __mbt_aa_4471 = t.find(".pdf") is Option::None; mbt_compat::assert_true(__mbt_aa_4471, "message_files_node_wbtest.mbt:301") }
+  { let __mbt_aa_4472 = t.find(sf::file_size(12345.0)) is Option::None; mbt_compat::assert_true(__mbt_aa_4472, "message_files_node_wbtest.mbt:302") }
+  { let __mbt_aa_4473 = t.find("budget") is Some(_); mbt_compat::assert_true(__mbt_aa_4473, "message_files_node_wbtest.mbt:303") }
+  { let __mbt_aa_4474 = t.find(".xlsx") is Some(_); mbt_compat::assert_true(__mbt_aa_4474, "message_files_node_wbtest.mbt:304") }
+  { let __mbt_aa_4475 = t.find(sf::file_size(2400000.0)) is Some(_); mbt_compat::assert_true(__mbt_aa_4475, "message_files_node_wbtest.mbt:305") }
+  { let __mbt_aa_4476 = t.find("data") is Some(_); mbt_compat::assert_true(__mbt_aa_4476, "message_files_node_wbtest.mbt:306") }
+  { let __mbt_aa_4477 = files_capsules(t).length(); let __mbt_aa_4478 = 2; if !(__mbt_aa_4477 == __mbt_aa_4478) { panic("assert_eq failed at message_files_node_wbtest.mbt:307") } }
+  { let __mbt_aa_4479 = audit_but_card_marks(t); if !(__mbt_aa_4479 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:308") } }
 }
 
 ///|
@@ -281,17 +281,17 @@ test "a long name in a card at its widest: its stem cut short, its extension who
     let long = "a-very-long-file-name-that-is-certainly-cut-short-in-its-middle-somewhere.tar.gz"
     let t = files_new(w, files_src(), [files_one(long), files_one("a-longer-design-document.docx")], false)
     let caps = files_capsules(t)
-    { let __mbt_aa_4260 = caps.length(); let __mbt_aa_4261 = 2; let __mbt_aa_4262 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4260 == __mbt_aa_4261) { panic("assert_eq failed at message_files_node_wbtest.mbt:317" + ": " + __mbt_aa_4262) } }
+    { let __mbt_aa_4480 = caps.length(); let __mbt_aa_4481 = 2; let __mbt_aa_4482 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4480 == __mbt_aa_4481) { panic("assert_eq failed at message_files_node_wbtest.mbt:317" + ": " + __mbt_aa_4482) } }
     for i, pair in [("a-very-long-file-name-that-is-certainly-cut-short-in-its-middle-somewhere.tar", ".gz"), ("a-longer-design-document", ".docx")] {
       let (stem, ext) = pair
       let (cx, _, cw) = caps[i]
-      { let __mbt_aa_4263 = cw; let __mbt_aa_4264 = sf::file_card_w; let __mbt_aa_4265 : String = "\{mbt_compat::double_to_string(w)} \{ext}"; if !(__mbt_aa_4263 == __mbt_aa_4264) { panic("assert_eq failed at message_files_node_wbtest.mbt:321" + ": " + __mbt_aa_4265) } }
+      { let __mbt_aa_4483 = cw; let __mbt_aa_4484 = sf::file_card_w; let __mbt_aa_4485 : String = "\{mbt_compat::double_to_string(w)} \{ext}"; if !(__mbt_aa_4483 == __mbt_aa_4484) { panic("assert_eq failed at message_files_node_wbtest.mbt:321" + ": " + __mbt_aa_4485) } }
       let (sx, _, sw, _) = mbt_compat::opt_unwrap(t.rect_of(stem))
       let (ex, _, ew, _) = mbt_compat::opt_unwrap(t.rect_of(ext))
-      { let __mbt_aa_4266 = ex; let __mbt_aa_4267 = sx + sw; let __mbt_aa_4268 : String = "\{mbt_compat::double_to_string(w)} \{ext}: right after the stem"; if !(__mbt_aa_4266 == __mbt_aa_4267) { panic("assert_eq failed at message_files_node_wbtest.mbt:324" + ": " + __mbt_aa_4268) } }
-      { let __mbt_aa_4269 = sx > cx && ex + ew <= cx + cw; let __mbt_aa_4270 : String = "\{mbt_compat::double_to_string(w)} \{ext}: \{mbt_compat::double_to_string(sx)}..\{mbt_compat::double_to_string(ex + ew)} in \{mbt_compat::double_to_string(cx)}..\{mbt_compat::double_to_string(cx + cw)}"; if !(__mbt_aa_4269) { panic("assertion failed at message_files_node_wbtest.mbt:325: " + __mbt_aa_4270) } }
+      { let __mbt_aa_4486 = ex; let __mbt_aa_4487 = sx + sw; let __mbt_aa_4488 : String = "\{mbt_compat::double_to_string(w)} \{ext}: right after the stem"; if !(__mbt_aa_4486 == __mbt_aa_4487) { panic("assert_eq failed at message_files_node_wbtest.mbt:324" + ": " + __mbt_aa_4488) } }
+      { let __mbt_aa_4489 = sx > cx && ex + ew <= cx + cw; let __mbt_aa_4490 : String = "\{mbt_compat::double_to_string(w)} \{ext}: \{mbt_compat::double_to_string(sx)}..\{mbt_compat::double_to_string(ex + ew)} in \{mbt_compat::double_to_string(cx)}..\{mbt_compat::double_to_string(cx + cw)}"; if !(__mbt_aa_4489) { panic("assertion failed at message_files_node_wbtest.mbt:325: " + __mbt_aa_4490) } }
     }
-    { let __mbt_aa_4271 = audit_but_card_marks(t); let __mbt_aa_4272 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4271 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:327" + ": " + __mbt_aa_4272) } }
+    { let __mbt_aa_4491 = audit_but_card_marks(t); let __mbt_aa_4492 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_4491 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:327" + ": " + __mbt_aa_4492) } }
   }
 }
 
@@ -304,7 +304,7 @@ test "a file's card whose name shows cut short says it whole by it as the pointe
     t.move_to(cx + cw / 2.0, cy + 10.0)
     t.run_for(sf::tip_delay_ms + ui::move_most_ms)
     let tips = mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }), fn(s) { s.label })
-    { let __mbt_aa_4273 = tips; let __mbt_aa_4274 = if name == long { [long] } else { [] }; let __mbt_aa_4275 : String = name; if !(__mbt_aa_4273 == __mbt_aa_4274) { panic("assert_eq failed at message_files_node_wbtest.mbt:340" + ": " + __mbt_aa_4275) } }
+    { let __mbt_aa_4493 = tips; let __mbt_aa_4494 = if name == long { [long] } else { [] }; let __mbt_aa_4495 : String = name; if !(__mbt_aa_4493 == __mbt_aa_4494) { panic("assert_eq failed at message_files_node_wbtest.mbt:340" + ": " + __mbt_aa_4495) } }
   }
 }
 
@@ -353,24 +353,24 @@ test "a file's menu where this device shows files in their folders: 在访达中
     t.right_click(x, y)
     t.run_for(ui::move_most_ms)
     let said = "\{at} \{reveals}"
-    { let __mbt_aa_4276 = t.query(.MenuItem, label=sf::t("web-main.preview.download")) is Some(_); let __mbt_aa_4277 : String = said; if !(__mbt_aa_4276) { panic("assertion failed at message_files_node_wbtest.mbt:398: " + __mbt_aa_4277) } }
+    { let __mbt_aa_4496 = t.query(.MenuItem, label=sf::t("web-main.preview.download")) is Some(_); let __mbt_aa_4497 : String = said; if !(__mbt_aa_4496) { panic("assertion failed at message_files_node_wbtest.mbt:398: " + __mbt_aa_4497) } }
     if !reveals {
-      { let __mbt_aa_4278 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4279 : String = said; if !(__mbt_aa_4278 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:400" + ": " + __mbt_aa_4279) } }
-      { let __mbt_aa_4280 = t.query(.MenuItem, label=finder) is Option::None; let __mbt_aa_4281 : String = said; if !(__mbt_aa_4280) { panic("assertion failed at message_files_node_wbtest.mbt:401: " + __mbt_aa_4281) } }
+      { let __mbt_aa_4498 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4499 : String = said; if !(__mbt_aa_4498 == []) { panic("assert_eq failed at message_files_node_wbtest.mbt:400" + ": " + __mbt_aa_4499) } }
+      { let __mbt_aa_4500 = t.query(.MenuItem, label=finder) is Option::None; let __mbt_aa_4501 : String = said; if !(__mbt_aa_4500) { panic("assertion failed at message_files_node_wbtest.mbt:401: " + __mbt_aa_4501) } }
       sf::presenters_reset()
       continue
     }
-    { let __mbt_aa_4282 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4283 = ["download.saved"]; let __mbt_aa_4284 : String = said; if !(__mbt_aa_4282 == __mbt_aa_4283) { panic("assert_eq failed at message_files_node_wbtest.mbt:405" + ": " + __mbt_aa_4284) } }
+    { let __mbt_aa_4502 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_4503 = ["download.saved"]; let __mbt_aa_4504 : String = said; if !(__mbt_aa_4502 == __mbt_aa_4503) { panic("assert_eq failed at message_files_node_wbtest.mbt:405" + ": " + __mbt_aa_4504) } }
     let asked = Some(calls[0].1)
-    { let __mbt_aa_4285 = (settings::text(asked, "station"), settings::text(asked, "key"), settings::text(asked, "name")); let __mbt_aa_4286 = ("st", "ag", "report.pdf"); let __mbt_aa_4287 : String = said; if !(__mbt_aa_4285 == __mbt_aa_4286) { panic("assert_eq failed at message_files_node_wbtest.mbt:407" + ": " + __mbt_aa_4287) } }
+    { let __mbt_aa_4505 = (settings::text(asked, "station"), settings::text(asked, "key"), settings::text(asked, "name")); let __mbt_aa_4506 = ("st", "ag", "report.pdf"); let __mbt_aa_4507 : String = said; if !(__mbt_aa_4505 == __mbt_aa_4506) { panic("assert_eq failed at message_files_node_wbtest.mbt:407" + ": " + __mbt_aa_4507) } }
     if at == "" {
-      { let __mbt_aa_4288 = t.query(.MenuItem, label=finder) is Option::None; let __mbt_aa_4289 : String = said; if !(__mbt_aa_4288) { panic("assertion failed at message_files_node_wbtest.mbt:409: " + __mbt_aa_4289) } }
+      { let __mbt_aa_4508 = t.query(.MenuItem, label=finder) is Option::None; let __mbt_aa_4509 : String = said; if !(__mbt_aa_4508) { panic("assertion failed at message_files_node_wbtest.mbt:409: " + __mbt_aa_4509) } }
       sf::presenters_reset()
       continue
     }
     t.click(.MenuItem, label=finder)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4290 = t.revealed(); let __mbt_aa_4291 = [at]; let __mbt_aa_4292 : String = said; if !(__mbt_aa_4290 == __mbt_aa_4291) { panic("assert_eq failed at message_files_node_wbtest.mbt:415" + ": " + __mbt_aa_4292) } }
+    { let __mbt_aa_4510 = t.revealed(); let __mbt_aa_4511 = [at]; let __mbt_aa_4512 : String = said; if !(__mbt_aa_4510 == __mbt_aa_4511) { panic("assert_eq failed at message_files_node_wbtest.mbt:415" + ": " + __mbt_aa_4512) } }
   }
   sf::presenters_reset()
 }

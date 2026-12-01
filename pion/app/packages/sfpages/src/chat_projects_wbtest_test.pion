@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -77,7 +77,7 @@ fn cp_chat_view(projects : Bool, msgs : Array[mbt_compat::MbtJson], project? : O
     Option::None => ()
   }
   let v = sfbase::chat_view_made(mbt_compat::MbtJson::object(base))
-  { let __mbt_su_b_2280 : sfbase::ChatView = v; sfbase::ChatView::{ title: __mbt_su_b_2280.title, thread: __mbt_su_b_2280.thread, unread: __mbt_su_b_2280.unread, people: __mbt_su_b_2280.people, agents: __mbt_su_b_2280.agents, messages: mbt_compat::arr_map(msgs, sfbase::message_of), elsewhere: __mbt_su_b_2280.elsewhere, more: __mbt_su_b_2280.more, newer: __mbt_su_b_2280.newer, first_entry: __mbt_su_b_2280.first_entry, last_entry: __mbt_su_b_2280.last_entry, older: __mbt_su_b_2280.older, older_failed: __mbt_su_b_2280.older_failed, letters: __mbt_su_b_2280.letters, at: __mbt_su_b_2280.at, at_offset: __mbt_su_b_2280.at_offset, unread_line: __mbt_su_b_2280.unread_line, unread_above: __mbt_su_b_2280.unread_above, outbox: __mbt_su_b_2280.outbox, joins_until: __mbt_su_b_2280.joins_until, offline: __mbt_su_b_2280.offline, offline_note: __mbt_su_b_2280.offline_note, updating: __mbt_su_b_2280.updating, moving: __mbt_su_b_2280.moving, move_failed: __mbt_su_b_2280.move_failed, cache_cold: __mbt_su_b_2280.cache_cold, state: __mbt_su_b_2280.state, state_ask: __mbt_su_b_2280.state_ask, ask_clear: __mbt_su_b_2280.ask_clear, archived: __mbt_su_b_2280.archived, archivable: __mbt_su_b_2280.archivable, pending: __mbt_su_b_2280.pending, key: __mbt_su_b_2280.key, asks: __mbt_su_b_2280.asks, station_update: __mbt_su_b_2280.station_update, me: __mbt_su_b_2280.me, tabs: __mbt_su_b_2280.tabs, cc: __mbt_su_b_2280.cc, screens: __mbt_su_b_2280.screens, opener: __mbt_su_b_2280.opener, openers: __mbt_su_b_2280.openers, opened: __mbt_su_b_2280.opened, opened_text: __mbt_su_b_2280.opened_text, project: __mbt_su_b_2280.project, project_locked: __mbt_su_b_2280.project_locked, tags: __mbt_su_b_2280.tags, projects: __mbt_su_b_2280.projects, projects_writable: __mbt_su_b_2280.projects_writable } }
+  { let __mbt_su_b_2487 : sfbase::ChatView = v; sfbase::ChatView::{ title: __mbt_su_b_2487.title, thread: __mbt_su_b_2487.thread, unread: __mbt_su_b_2487.unread, people: __mbt_su_b_2487.people, agents: __mbt_su_b_2487.agents, messages: mbt_compat::arr_map(msgs, sfbase::message_of), elsewhere: __mbt_su_b_2487.elsewhere, more: __mbt_su_b_2487.more, newer: __mbt_su_b_2487.newer, first_entry: __mbt_su_b_2487.first_entry, last_entry: __mbt_su_b_2487.last_entry, older: __mbt_su_b_2487.older, older_failed: __mbt_su_b_2487.older_failed, letters: __mbt_su_b_2487.letters, at: __mbt_su_b_2487.at, at_offset: __mbt_su_b_2487.at_offset, unread_line: __mbt_su_b_2487.unread_line, unread_above: __mbt_su_b_2487.unread_above, outbox: __mbt_su_b_2487.outbox, joins_until: __mbt_su_b_2487.joins_until, offline: __mbt_su_b_2487.offline, offline_note: __mbt_su_b_2487.offline_note, updating: __mbt_su_b_2487.updating, moving: __mbt_su_b_2487.moving, move_failed: __mbt_su_b_2487.move_failed, cache_cold: __mbt_su_b_2487.cache_cold, state: __mbt_su_b_2487.state, state_ask: __mbt_su_b_2487.state_ask, ask_clear: __mbt_su_b_2487.ask_clear, archived: __mbt_su_b_2487.archived, archivable: __mbt_su_b_2487.archivable, pending: __mbt_su_b_2487.pending, key: __mbt_su_b_2487.key, asks: __mbt_su_b_2487.asks, station_update: __mbt_su_b_2487.station_update, me: __mbt_su_b_2487.me, tabs: __mbt_su_b_2487.tabs, cc: __mbt_su_b_2487.cc, screens: __mbt_su_b_2487.screens, opener: __mbt_su_b_2487.opener, openers: __mbt_su_b_2487.openers, opened: __mbt_su_b_2487.opened, opened_text: __mbt_su_b_2487.opened_text, project: __mbt_su_b_2487.project, project_locked: __mbt_su_b_2487.project_locked, tags: __mbt_su_b_2487.tags, projects: __mbt_su_b_2487.projects, projects_writable: __mbt_su_b_2487.projects_writable } }
 }
 
 ///|
@@ -151,27 +151,27 @@ test "proposal bar: strictly 2 buttons on same row at 320x568 @ 1.3x with zero a
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)
   // Title, note, refs shown; never internal term "静默提案"
-  { let __mbt_aa_2281 = cp_has_substr(t, "建议新建项目：chat-projects"); mbt_compat::assert_true(__mbt_aa_2281, "chat_projects_wbtest.mbt:174") }
-  { let __mbt_aa_2282 = cp_has_substr(t, "Agent 与人协作"); mbt_compat::assert_true(__mbt_aa_2282, "chat_projects_wbtest.mbt:175") }
-  { let __mbt_aa_2283 = cp_has_substr(t, "AFK-surf/"); mbt_compat::assert_true(__mbt_aa_2283, "chat_projects_wbtest.mbt:176") }
-  { let __mbt_aa_2284 = cp_has_substr(t, "monoid"); mbt_compat::assert_true(__mbt_aa_2284, "chat_projects_wbtest.mbt:177") }
-  { let __mbt_aa_2285 = cp_has_substr(t, "静默提案"); mbt_compat::assert_false(__mbt_aa_2285, "chat_projects_wbtest.mbt:178") }
+  { let __mbt_aa_2488 = cp_has_substr(t, "建议新建项目：chat-projects"); mbt_compat::assert_true(__mbt_aa_2488, "chat_projects_wbtest.mbt:174") }
+  { let __mbt_aa_2489 = cp_has_substr(t, "Agent 与人协作"); mbt_compat::assert_true(__mbt_aa_2489, "chat_projects_wbtest.mbt:175") }
+  { let __mbt_aa_2490 = cp_has_substr(t, "AFK-surf/"); mbt_compat::assert_true(__mbt_aa_2490, "chat_projects_wbtest.mbt:176") }
+  { let __mbt_aa_2491 = cp_has_substr(t, "monoid"); mbt_compat::assert_true(__mbt_aa_2491, "chat_projects_wbtest.mbt:177") }
+  { let __mbt_aa_2492 = cp_has_substr(t, "静默提案"); mbt_compat::assert_false(__mbt_aa_2492, "chat_projects_wbtest.mbt:178") }
   // Strictly 2 buttons: 创建 + 编辑, on the exact same row and within 320pt width
   let create_w = cp_find_word(t, "创建")
   let edit_w = cp_find_word(t, "编辑")
-  { let __mbt_aa_2286 = create_w is Some(_); mbt_compat::assert_true(__mbt_aa_2286, "chat_projects_wbtest.mbt:182") }
-  { let __mbt_aa_2287 = edit_w is Some(_); mbt_compat::assert_true(__mbt_aa_2287, "chat_projects_wbtest.mbt:183") }
-  { let __mbt_aa_2288 = cp_has_substr(t, "设为跨项目 / 其他"); mbt_compat::assert_false(__mbt_aa_2288, "chat_projects_wbtest.mbt:184") }
-  { let __mbt_aa_2289 = cp_has_substr(t, "仅忽略"); mbt_compat::assert_false(__mbt_aa_2289, "chat_projects_wbtest.mbt:185") }
+  { let __mbt_aa_2493 = create_w is Some(_); mbt_compat::assert_true(__mbt_aa_2493, "chat_projects_wbtest.mbt:182") }
+  { let __mbt_aa_2494 = edit_w is Some(_); mbt_compat::assert_true(__mbt_aa_2494, "chat_projects_wbtest.mbt:183") }
+  { let __mbt_aa_2495 = cp_has_substr(t, "设为跨项目 / 其他"); mbt_compat::assert_false(__mbt_aa_2495, "chat_projects_wbtest.mbt:184") }
+  { let __mbt_aa_2496 = cp_has_substr(t, "仅忽略"); mbt_compat::assert_false(__mbt_aa_2496, "chat_projects_wbtest.mbt:185") }
   match (create_w, edit_w) {
     (Some(c), Some(e)) => {
-      { let __mbt_aa_2290 = (c.2 - e.2).abs() < 2.0; mbt_compat::assert_true(__mbt_aa_2290, "chat_projects_wbtest.mbt:188") }
-      { let __mbt_aa_2291 = c.1 + c.3 <= 320.0; mbt_compat::assert_true(__mbt_aa_2291, "chat_projects_wbtest.mbt:189") }
-      { let __mbt_aa_2292 = e.1 + e.3 <= 320.0; mbt_compat::assert_true(__mbt_aa_2292, "chat_projects_wbtest.mbt:190") }
+      { let __mbt_aa_2497 = (c.2 - e.2).abs() < 2.0; mbt_compat::assert_true(__mbt_aa_2497, "chat_projects_wbtest.mbt:188") }
+      { let __mbt_aa_2498 = c.1 + c.3 <= 320.0; mbt_compat::assert_true(__mbt_aa_2498, "chat_projects_wbtest.mbt:189") }
+      { let __mbt_aa_2499 = e.1 + e.3 <= 320.0; mbt_compat::assert_true(__mbt_aa_2499, "chat_projects_wbtest.mbt:190") }
     }
-    _ => { let __mbt_aa_2293 = "missing create/edit buttons"; mbt_compat::fail(__mbt_aa_2293, "chat_projects_wbtest.mbt:192") }
+    _ => { let __mbt_aa_2500 = "missing create/edit buttons"; mbt_compat::fail(__mbt_aa_2500, "chat_projects_wbtest.mbt:192") }
   }
-  { let __mbt_aa_2294 = t.audit(); if !(__mbt_aa_2294 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:194") } }
+  { let __mbt_aa_2501 = t.audit(); if !(__mbt_aa_2501 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:194") } }
 }
 
 ///|
@@ -193,19 +193,19 @@ test "chat_body_shape exits reuse for proposal when projects_on, and multi-slice
     jump: Option::None,
     picture: Option::None,
   }
-  let here_off : MessageNodeHere = { let __mbt_su_b_2295 : MessageNodeHere = here_on; MessageNodeHere::{ station: __mbt_su_b_2295.station, session: __mbt_su_b_2295.session, view: fn() { cv_off }, width: __mbt_su_b_2295.width, tips: __mbt_su_b_2295.tips, stint: __mbt_su_b_2295.stint, jump: __mbt_su_b_2295.jump, picture: __mbt_su_b_2295.picture } }
+  let here_off : MessageNodeHere = { let __mbt_su_b_2502 : MessageNodeHere = here_on; MessageNodeHere::{ station: __mbt_su_b_2502.station, session: __mbt_su_b_2502.session, view: fn() { cv_off }, width: __mbt_su_b_2502.width, tips: __mbt_su_b_2502.tips, stint: __mbt_su_b_2502.stint, jump: __mbt_su_b_2502.jump, picture: __mbt_su_b_2502.picture } }
   // projects_on && proposal is Some(_) => None (exits block reuse)
-  { let __mbt_aa_2296 = chat_body_shape(here_on, row, Option::None); if !(__mbt_aa_2296 == Option::None) { panic("assert_eq failed at chat_projects_wbtest.mbt:218") } }
+  { let __mbt_aa_2503 = chat_body_shape(here_on, row, Option::None); if !(__mbt_aa_2503 == Option::None) { panic("assert_eq failed at chat_projects_wbtest.mbt:218") } }
   // projects_on == false => normal reuse shape (Some(_))
-  { let __mbt_aa_2297 = chat_body_shape(here_off, row, Option::None) is Some(_); mbt_compat::assert_true(__mbt_aa_2297, "chat_projects_wbtest.mbt:220") }
+  { let __mbt_aa_2504 = chat_body_shape(here_off, row, Option::None) is Some(_); mbt_compat::assert_true(__mbt_aa_2504, "chat_projects_wbtest.mbt:220") }
   // Render multi-slice long message: proposal bar must render ONCE (on last slice only)
   let view = signals::signal(cv_on)
   let entries = signals::signal(sfbase::entries_of(cv_on))
   let t = body_new(src, 800.0, 900.0, 0, view, entries)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2298 = cp_count_word(t, "创建"); let __mbt_aa_2299 = 1; if !(__mbt_aa_2298 == __mbt_aa_2299) { panic("assert_eq failed at chat_projects_wbtest.mbt:226") } }
-  { let __mbt_aa_2300 = cp_count_word(t, "编辑"); let __mbt_aa_2301 = 1; if !(__mbt_aa_2300 == __mbt_aa_2301) { panic("assert_eq failed at chat_projects_wbtest.mbt:227") } }
-  { let __mbt_aa_2302 = t.audit(); if !(__mbt_aa_2302 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:228") } }
+  { let __mbt_aa_2505 = cp_count_word(t, "创建"); let __mbt_aa_2506 = 1; if !(__mbt_aa_2505 == __mbt_aa_2506) { panic("assert_eq failed at chat_projects_wbtest.mbt:226") } }
+  { let __mbt_aa_2507 = cp_count_word(t, "编辑"); let __mbt_aa_2508 = 1; if !(__mbt_aa_2507 == __mbt_aa_2508) { panic("assert_eq failed at chat_projects_wbtest.mbt:227") } }
+  { let __mbt_aa_2509 = t.audit(); if !(__mbt_aa_2509 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:228") } }
 }
 
 ///|
@@ -225,12 +225,12 @@ test "proposal actions: create sends accept+entryN; edit panel exposes rename-cr
   let c1 = mbt_compat::opt_unwrap(cp_find_word(t1, "创建"))
   t1.tap(c1.1 + c1.3 / 2.0, c1.2 + c1.4 / 2.0)
   t1.run_for(ui::move_most_ms)
-  { let __mbt_aa_2303 = calls.length(); let __mbt_aa_2304 = 1; if !(__mbt_aa_2303 == __mbt_aa_2304) { panic("assert_eq failed at chat_projects_wbtest.mbt:248") } }
-  { let __mbt_aa_2305 = calls[0].0; let __mbt_aa_2306 = "proposal.resolve"; if !(__mbt_aa_2305 == __mbt_aa_2306) { panic("assert_eq failed at chat_projects_wbtest.mbt:249") } }
-  { let __mbt_aa_2307 = settings::text(Some(calls[0].1), "action"); let __mbt_aa_2308 = "accept"; if !(__mbt_aa_2307 == __mbt_aa_2308) { panic("assert_eq failed at chat_projects_wbtest.mbt:250") } }
-  { let __mbt_aa_2309 = settings::text(Some(calls[0].1), "name"); let __mbt_aa_2310 = "chat-projects"; if !(__mbt_aa_2309 == __mbt_aa_2310) { panic("assert_eq failed at chat_projects_wbtest.mbt:251") } }
-  { let __mbt_aa_2311 = settings::number(Some(calls[0].1), "entryN"); let __mbt_aa_2312 = 12.0; if !(__mbt_aa_2311 == __mbt_aa_2312) { panic("assert_eq failed at chat_projects_wbtest.mbt:252") } }
-  { let __mbt_aa_2313 = cp_has_substr(t1, "已创建项目「chat-projects」"); mbt_compat::assert_true(__mbt_aa_2313, "chat_projects_wbtest.mbt:253") }
+  { let __mbt_aa_2510 = calls.length(); let __mbt_aa_2511 = 1; if !(__mbt_aa_2510 == __mbt_aa_2511) { panic("assert_eq failed at chat_projects_wbtest.mbt:248") } }
+  { let __mbt_aa_2512 = calls[0].0; let __mbt_aa_2513 = "proposal.resolve"; if !(__mbt_aa_2512 == __mbt_aa_2513) { panic("assert_eq failed at chat_projects_wbtest.mbt:249") } }
+  { let __mbt_aa_2514 = settings::text(Some(calls[0].1), "action"); let __mbt_aa_2515 = "accept"; if !(__mbt_aa_2514 == __mbt_aa_2515) { panic("assert_eq failed at chat_projects_wbtest.mbt:250") } }
+  { let __mbt_aa_2516 = settings::text(Some(calls[0].1), "name"); let __mbt_aa_2517 = "chat-projects"; if !(__mbt_aa_2516 == __mbt_aa_2517) { panic("assert_eq failed at chat_projects_wbtest.mbt:251") } }
+  { let __mbt_aa_2518 = settings::number(Some(calls[0].1), "entryN"); let __mbt_aa_2519 = 12.0; if !(__mbt_aa_2518 == __mbt_aa_2519) { panic("assert_eq failed at chat_projects_wbtest.mbt:252") } }
+  { let __mbt_aa_2520 = cp_has_substr(t1, "已创建项目「chat-projects」"); mbt_compat::assert_true(__mbt_aa_2520, "chat_projects_wbtest.mbt:253") }
 
   // 2. 编辑 panel -> top-level 改名创建 / 改归已有 / 设为未归类
   calls.clear()
@@ -242,17 +242,17 @@ test "proposal actions: create sends accept+entryN; edit panel exposes rename-cr
   let e2 = mbt_compat::opt_unwrap(cp_find_word(t2, "编辑"))
   t2.tap(e2.1 + e2.3 / 2.0, e2.2 + e2.4 / 2.0)
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_2314 = cp_find_word(t2, "改名创建") is Some(_); mbt_compat::assert_true(__mbt_aa_2314, "chat_projects_wbtest.mbt:265") }
-  { let __mbt_aa_2315 = cp_find_word(t2, "改归已有") is Some(_); mbt_compat::assert_true(__mbt_aa_2315, "chat_projects_wbtest.mbt:266") }
-  { let __mbt_aa_2316 = cp_find_word(t2, "不归入项目") is Some(_); mbt_compat::assert_true(__mbt_aa_2316, "chat_projects_wbtest.mbt:267") }
-  { let __mbt_aa_2317 = cp_find_word(t2, "board") is Some(_); mbt_compat::assert_true(__mbt_aa_2317, "chat_projects_wbtest.mbt:268") }
+  { let __mbt_aa_2521 = cp_find_word(t2, "改名创建") is Some(_); mbt_compat::assert_true(__mbt_aa_2521, "chat_projects_wbtest.mbt:265") }
+  { let __mbt_aa_2522 = cp_find_word(t2, "改归已有") is Some(_); mbt_compat::assert_true(__mbt_aa_2522, "chat_projects_wbtest.mbt:266") }
+  { let __mbt_aa_2523 = cp_find_word(t2, "不归入项目") is Some(_); mbt_compat::assert_true(__mbt_aa_2523, "chat_projects_wbtest.mbt:267") }
+  { let __mbt_aa_2524 = cp_find_word(t2, "board") is Some(_); mbt_compat::assert_true(__mbt_aa_2524, "chat_projects_wbtest.mbt:268") }
   // Click 改名创建 -> accept + name
   let rc = mbt_compat::opt_unwrap(cp_find_word(t2, "改名创建"))
   t2.tap(rc.1 + rc.3 / 2.0, rc.2 + rc.4 / 2.0)
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_2318 = calls.length(); let __mbt_aa_2319 = 1; if !(__mbt_aa_2318 == __mbt_aa_2319) { panic("assert_eq failed at chat_projects_wbtest.mbt:273") } }
-  { let __mbt_aa_2320 = settings::text(Some(calls[0].1), "action"); let __mbt_aa_2321 = "accept"; if !(__mbt_aa_2320 == __mbt_aa_2321) { panic("assert_eq failed at chat_projects_wbtest.mbt:274") } }
-  { let __mbt_aa_2322 = settings::text(Some(calls[0].1), "name"); let __mbt_aa_2323 = "chat-projects"; if !(__mbt_aa_2322 == __mbt_aa_2323) { panic("assert_eq failed at chat_projects_wbtest.mbt:275") } }
+  { let __mbt_aa_2525 = calls.length(); let __mbt_aa_2526 = 1; if !(__mbt_aa_2525 == __mbt_aa_2526) { panic("assert_eq failed at chat_projects_wbtest.mbt:273") } }
+  { let __mbt_aa_2527 = settings::text(Some(calls[0].1), "action"); let __mbt_aa_2528 = "accept"; if !(__mbt_aa_2527 == __mbt_aa_2528) { panic("assert_eq failed at chat_projects_wbtest.mbt:274") } }
+  { let __mbt_aa_2529 = settings::text(Some(calls[0].1), "name"); let __mbt_aa_2530 = "chat-projects"; if !(__mbt_aa_2529 == __mbt_aa_2530) { panic("assert_eq failed at chat_projects_wbtest.mbt:275") } }
 
   // 3. 编辑 -> 改归已有项目 ("board") -> reassign + target:"board"
   calls.clear()
@@ -267,10 +267,10 @@ test "proposal actions: create sends accept+entryN; edit panel exposes rename-cr
   let board_row = mbt_compat::opt_unwrap(cp_find_word(t3, "board"))
   t3.tap(board_row.1 + board_row.3 / 2.0, board_row.2 + board_row.4 / 2.0)
   t3.run_for(ui::move_most_ms)
-  { let __mbt_aa_2324 = calls.length(); let __mbt_aa_2325 = 1; if !(__mbt_aa_2324 == __mbt_aa_2325) { panic("assert_eq failed at chat_projects_wbtest.mbt:290") } }
-  { let __mbt_aa_2326 = settings::text(Some(calls[0].1), "action"); let __mbt_aa_2327 = "reassign"; if !(__mbt_aa_2326 == __mbt_aa_2327) { panic("assert_eq failed at chat_projects_wbtest.mbt:291") } }
-  { let __mbt_aa_2328 = settings::text(Some(calls[0].1), "target"); let __mbt_aa_2329 = "board"; if !(__mbt_aa_2328 == __mbt_aa_2329) { panic("assert_eq failed at chat_projects_wbtest.mbt:292") } }
-  { let __mbt_aa_2330 = cp_has_substr(t3, "已归入项目「board」"); mbt_compat::assert_true(__mbt_aa_2330, "chat_projects_wbtest.mbt:293") }
+  { let __mbt_aa_2531 = calls.length(); let __mbt_aa_2532 = 1; if !(__mbt_aa_2531 == __mbt_aa_2532) { panic("assert_eq failed at chat_projects_wbtest.mbt:290") } }
+  { let __mbt_aa_2533 = settings::text(Some(calls[0].1), "action"); let __mbt_aa_2534 = "reassign"; if !(__mbt_aa_2533 == __mbt_aa_2534) { panic("assert_eq failed at chat_projects_wbtest.mbt:291") } }
+  { let __mbt_aa_2535 = settings::text(Some(calls[0].1), "target"); let __mbt_aa_2536 = "board"; if !(__mbt_aa_2535 == __mbt_aa_2536) { panic("assert_eq failed at chat_projects_wbtest.mbt:292") } }
+  { let __mbt_aa_2537 = cp_has_substr(t3, "已归入项目「board」"); mbt_compat::assert_true(__mbt_aa_2537, "chat_projects_wbtest.mbt:293") }
 
   // 4. 编辑 -> 设为未归类 -> dismiss + markCross:true
   calls.clear()
@@ -285,10 +285,10 @@ test "proposal actions: create sends accept+entryN; edit panel exposes rename-cr
   let cross_row = mbt_compat::opt_unwrap(cp_find_word(t4, "不归入项目"))
   t4.tap(cross_row.1 + cross_row.3 / 2.0, cross_row.2 + cross_row.4 / 2.0)
   t4.run_for(ui::move_most_ms)
-  { let __mbt_aa_2331 = calls.length(); let __mbt_aa_2332 = 1; if !(__mbt_aa_2331 == __mbt_aa_2332) { panic("assert_eq failed at chat_projects_wbtest.mbt:308") } }
-  { let __mbt_aa_2333 = settings::text(Some(calls[0].1), "action"); let __mbt_aa_2334 = "dismiss"; if !(__mbt_aa_2333 == __mbt_aa_2334) { panic("assert_eq failed at chat_projects_wbtest.mbt:309") } }
-  { let __mbt_aa_2335 = settings::flag(Some(calls[0].1), "markCross"); mbt_compat::assert_true(__mbt_aa_2335, "chat_projects_wbtest.mbt:310") }
-  { let __mbt_aa_2336 = cp_has_substr(t4, "已忽略项目建议"); mbt_compat::assert_true(__mbt_aa_2336, "chat_projects_wbtest.mbt:311") }
+  { let __mbt_aa_2538 = calls.length(); let __mbt_aa_2539 = 1; if !(__mbt_aa_2538 == __mbt_aa_2539) { panic("assert_eq failed at chat_projects_wbtest.mbt:308") } }
+  { let __mbt_aa_2540 = settings::text(Some(calls[0].1), "action"); let __mbt_aa_2541 = "dismiss"; if !(__mbt_aa_2540 == __mbt_aa_2541) { panic("assert_eq failed at chat_projects_wbtest.mbt:309") } }
+  { let __mbt_aa_2542 = settings::flag(Some(calls[0].1), "markCross"); mbt_compat::assert_true(__mbt_aa_2542, "chat_projects_wbtest.mbt:310") }
+  { let __mbt_aa_2543 = cp_has_substr(t4, "已忽略项目建议"); mbt_compat::assert_true(__mbt_aa_2543, "chat_projects_wbtest.mbt:311") }
 }
 
 ///|
@@ -311,18 +311,18 @@ test "alreadyResolved 200 without follow-up push immediately unlocks and converg
   t.tap(c.1 + c.3 / 2.0, c.2 + c.4 / 2.0)
   t.run_for(sf::dur_ms)
   // Station 1 is busy, station 2 with identical seq=20 is NOT locked
-  { let __mbt_aa_2337 = sfbase::proposal_is_pending(body_ref.station, 7.0, 20.0); mbt_compat::assert_true(__mbt_aa_2337, "chat_projects_wbtest.mbt:334") }
-  { let __mbt_aa_2338 = sfbase::proposal_is_pending("ws1/st-other", 7.0, 20.0); mbt_compat::assert_false(__mbt_aa_2338, "chat_projects_wbtest.mbt:335") }
+  { let __mbt_aa_2544 = sfbase::proposal_is_pending(body_ref.station, 7.0, 20.0); mbt_compat::assert_true(__mbt_aa_2544, "chat_projects_wbtest.mbt:334") }
+  { let __mbt_aa_2545 = sfbase::proposal_is_pending("ws1/st-other", 7.0, 20.0); mbt_compat::assert_false(__mbt_aa_2545, "chat_projects_wbtest.mbt:335") }
   // Complete with 200 alreadyResolved and NO chat topic push
   match held.v {
     Some(done) =>
     done(Ok(mbt_compat::MbtJson::object(({ let __mbt_pairs_341_24 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::boolean(true)), ("alreadyResolved", mbt_compat::MbtJson::boolean(true)), ("status", mbt_compat::MbtJson::string("reassigned")), ("resolvedProject", mbt_compat::MbtJson::string("still.fail"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_341_24) })),))
-    Option::None => { let __mbt_aa_2339 = "proposal.resolve was not called"; mbt_compat::fail(__mbt_aa_2339, "chat_projects_wbtest.mbt:349") }
+    Option::None => { let __mbt_aa_2546 = "proposal.resolve was not called"; mbt_compat::fail(__mbt_aa_2546, "chat_projects_wbtest.mbt:349") }
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2340 = sfbase::proposal_is_pending(body_ref.station, 7.0, 20.0); mbt_compat::assert_false(__mbt_aa_2340, "chat_projects_wbtest.mbt:352") }
-  { let __mbt_aa_2341 = cp_has_substr(t, "已归入项目「still.fail」"); mbt_compat::assert_true(__mbt_aa_2341, "chat_projects_wbtest.mbt:353") }
-  { let __mbt_aa_2342 = t.audit(); if !(__mbt_aa_2342 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:354") } }
+  { let __mbt_aa_2547 = sfbase::proposal_is_pending(body_ref.station, 7.0, 20.0); mbt_compat::assert_false(__mbt_aa_2547, "chat_projects_wbtest.mbt:352") }
+  { let __mbt_aa_2548 = cp_has_substr(t, "已归入项目「still.fail」"); mbt_compat::assert_true(__mbt_aa_2548, "chat_projects_wbtest.mbt:353") }
+  { let __mbt_aa_2549 = t.audit(); if !(__mbt_aa_2549 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:354") } }
 }
 
 ///|
@@ -367,13 +367,13 @@ test "wide 1280x800 shows inline fits attrs; tight 768x900 hides fits attrs befo
     sf::presented_nodes(root, loc="src/sfpages/chat_projects_wbtest.mbt:402:7-402:32@stillfail")
   }, w=1280.0, h=800.0, platform=0, scale=2.0, loc="src/sfpages/chat_projects_wbtest.mbt:373:16-408:4@stillfail")
   t_wide.run_for(ui::move_most_ms)
-  { let __mbt_aa_2343 = cp_find_word(t_wide, "monoid") is Some(_); mbt_compat::assert_true(__mbt_aa_2343, "chat_projects_wbtest.mbt:410") }
-  { let __mbt_aa_2344 = cp_find_word(t_wide, "#ui-review") is Some(_); mbt_compat::assert_true(__mbt_aa_2344, "chat_projects_wbtest.mbt:411") }
-  { let __mbt_aa_2345 = cp_find_word(t_wide, "#ios") is Some(_); mbt_compat::assert_true(__mbt_aa_2345, "chat_projects_wbtest.mbt:412") }
-  { let __mbt_aa_2346 = t_wide.audit(); if !(__mbt_aa_2346 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:413") } }
+  { let __mbt_aa_2550 = cp_find_word(t_wide, "monoid") is Some(_); mbt_compat::assert_true(__mbt_aa_2550, "chat_projects_wbtest.mbt:410") }
+  { let __mbt_aa_2551 = cp_find_word(t_wide, "#ui-review") is Some(_); mbt_compat::assert_true(__mbt_aa_2551, "chat_projects_wbtest.mbt:411") }
+  { let __mbt_aa_2552 = cp_find_word(t_wide, "#ios") is Some(_); mbt_compat::assert_true(__mbt_aa_2552, "chat_projects_wbtest.mbt:412") }
+  { let __mbt_aa_2553 = t_wide.audit(); if !(__mbt_aa_2553 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:413") } }
   // App chrome top bar uses Apple iOS 27 .soft scroll-edge backdrop + stable theme ink (no bare adaptive ink).
   let bare = mbt_compat::arr_filter(t_wide.drawn_instances(), fn(a) { a.length() > 23 && a[23] < 0.0 })
-  { let __mbt_aa_2347 = bare.length(); let __mbt_aa_2348 = 0; let __mbt_aa_2349 : String = "app chrome top bar should not emit bare adaptive ink"; if !(__mbt_aa_2347 == __mbt_aa_2348) { panic("assert_eq failed at chat_projects_wbtest.mbt:416" + ": " + __mbt_aa_2349) } }
+  { let __mbt_aa_2554 = bare.length(); let __mbt_aa_2555 = 0; let __mbt_aa_2556 : String = "app chrome top bar should not emit bare adaptive ink"; if !(__mbt_aa_2554 == __mbt_aa_2555) { panic("assert_eq failed at chat_projects_wbtest.mbt:416" + ": " + __mbt_aa_2556) } }
   // the project's hover ground is a capsule (its corners at least half its height), not a rounded square
   let capsules = fn() {
     mbt_compat::arr_filter(t_wide.drawn_instances(), fn(a) { a[5] == 0.0 && a[3] >= 30.0 && a[4] * 2.0 >= a[3] - 1.0 }).length()
@@ -388,17 +388,17 @@ test "wide 1280x800 shows inline fits attrs; tight 768x900 hides fits attrs befo
       d.x <= tag_cx && d.x + d.w >= tag_cx && d.y <= tag_cy && d.y + d.h >= tag_cy && d.h >= 20.0 && d.h <= 44.0 && d.ground != 0L
     })
   }
-  { let __mbt_aa_2350 = tag_grounds().length(); let __mbt_aa_2351 = 0; let __mbt_aa_2352 : String = "tag chip paints a ground at rest"; if !(__mbt_aa_2350 == __mbt_aa_2351) { panic("assert_eq failed at chat_projects_wbtest.mbt:431" + ": " + __mbt_aa_2352) } }
+  { let __mbt_aa_2557 = tag_grounds().length(); let __mbt_aa_2558 = 0; let __mbt_aa_2559 : String = "tag chip paints a ground at rest"; if !(__mbt_aa_2557 == __mbt_aa_2558) { panic("assert_eq failed at chat_projects_wbtest.mbt:431" + ": " + __mbt_aa_2559) } }
   t_wide.move_to(tag_cx, tag_cy)
   t_wide.run_for(ui::move_most_ms)
-  { let __mbt_aa_2353 = capsules(); let __mbt_aa_2354 = at_rest + 1; let __mbt_aa_2355 : String = "tag chip lost its hover capsule"; if !(__mbt_aa_2353 == __mbt_aa_2354) { panic("assert_eq failed at chat_projects_wbtest.mbt:434" + ": " + __mbt_aa_2355) } }
+  { let __mbt_aa_2560 = capsules(); let __mbt_aa_2561 = at_rest + 1; let __mbt_aa_2562 : String = "tag chip lost its hover capsule"; if !(__mbt_aa_2560 == __mbt_aa_2561) { panic("assert_eq failed at chat_projects_wbtest.mbt:434" + ": " + __mbt_aa_2562) } }
   t_wide.move_to(0.0, 0.0)
   t_wide.run_for(ui::move_most_ms)
   let proj = mbt_compat::opt_unwrap(cp_find_word(t_wide, "monoid"))
   t_wide.move_to(proj.1 + proj.3 / 2.0, proj.2 + proj.4 / 2.0)
   t_wide.run_for(ui::move_most_ms)
-  { let __mbt_aa_2356 = capsules(); let __mbt_aa_2357 = at_rest + 1; if !(__mbt_aa_2356 == __mbt_aa_2357) { panic("assert_eq failed at chat_projects_wbtest.mbt:440") } }
-  { let __mbt_aa_2358 = t_wide.audit(); if !(__mbt_aa_2358 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:441") } }
+  { let __mbt_aa_2563 = capsules(); let __mbt_aa_2564 = at_rest + 1; if !(__mbt_aa_2563 == __mbt_aa_2564) { panic("assert_eq failed at chat_projects_wbtest.mbt:440") } }
+  { let __mbt_aa_2565 = t_wide.audit(); if !(__mbt_aa_2565 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:441") } }
 
   // 2. Medium 768x900 with constrained title row (360pt bar room): fits hides attrs first, title stays intact
   let t_med = ui::Tester::new(fn(c) {
@@ -432,9 +432,9 @@ test "wide 1280x800 shows inline fits attrs; tight 768x900 hides fits attrs befo
     sf::presented_nodes(root, loc="src/sfpages/chat_projects_wbtest.mbt:474:7-474:32@stillfail")
   }, w=768.0, h=900.0, platform=0, scale=2.0, loc="src/sfpages/chat_projects_wbtest.mbt:444:15-480:4@stillfail")
   t_med.run_for(ui::move_most_ms)
-  { let __mbt_aa_2359 = cp_find_word(t_med, "monoid") is Option::None; mbt_compat::assert_true(__mbt_aa_2359, "chat_projects_wbtest.mbt:482") }
-  { let __mbt_aa_2360 = cp_find_word(t_med, "#ui-review") is Option::None; mbt_compat::assert_true(__mbt_aa_2360, "chat_projects_wbtest.mbt:483") }
-  { let __mbt_aa_2361 = t_med.audit(); if !(__mbt_aa_2361 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:484") } }
+  { let __mbt_aa_2566 = cp_find_word(t_med, "monoid") is Option::None; mbt_compat::assert_true(__mbt_aa_2566, "chat_projects_wbtest.mbt:482") }
+  { let __mbt_aa_2567 = cp_find_word(t_med, "#ui-review") is Option::None; mbt_compat::assert_true(__mbt_aa_2567, "chat_projects_wbtest.mbt:483") }
+  { let __mbt_aa_2568 = t_med.audit(); if !(__mbt_aa_2568 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:484") } }
 
   // 3. Narrow 390x844: classify in chat info section
   let t_narrow = ui::Tester::new(fn(c) {
@@ -450,10 +450,10 @@ test "wide 1280x800 shows inline fits attrs; tight 768x900 hides fits attrs befo
     sf::presented_nodes(root, loc="src/sfpages/chat_projects_wbtest.mbt:499:7-499:32@stillfail")
   }, w=390.0, h=844.0, platform=2, scale=2.0, loc="src/sfpages/chat_projects_wbtest.mbt:487:18-505:4@stillfail")
   t_narrow.run_for(ui::move_most_ms)
-  { let __mbt_aa_2362 = cp_find_word(t_narrow, "项目与标签") is Some(_); mbt_compat::assert_true(__mbt_aa_2362, "chat_projects_wbtest.mbt:507") }
-  { let __mbt_aa_2363 = cp_find_word(t_narrow, "monoid") is Some(_); mbt_compat::assert_true(__mbt_aa_2363, "chat_projects_wbtest.mbt:508") }
-  { let __mbt_aa_2364 = cp_find_word(t_narrow, "#ui-review") is Some(_); mbt_compat::assert_true(__mbt_aa_2364, "chat_projects_wbtest.mbt:509") }
-  { let __mbt_aa_2365 = cp_has_substr(t_narrow, "由成员指定后，Agent 不会自动改"); mbt_compat::assert_true(__mbt_aa_2365, "chat_projects_wbtest.mbt:510") }
+  { let __mbt_aa_2569 = cp_find_word(t_narrow, "项目与标签") is Some(_); mbt_compat::assert_true(__mbt_aa_2569, "chat_projects_wbtest.mbt:507") }
+  { let __mbt_aa_2570 = cp_find_word(t_narrow, "monoid") is Some(_); mbt_compat::assert_true(__mbt_aa_2570, "chat_projects_wbtest.mbt:508") }
+  { let __mbt_aa_2571 = cp_find_word(t_narrow, "#ui-review") is Some(_); mbt_compat::assert_true(__mbt_aa_2571, "chat_projects_wbtest.mbt:509") }
+  { let __mbt_aa_2572 = cp_has_substr(t_narrow, "由成员指定后，Agent 不会自动改"); mbt_compat::assert_true(__mbt_aa_2572, "chat_projects_wbtest.mbt:510") }
   // Click project row to open picker and select "board"
   let prow = mbt_compat::opt_unwrap(cp_find_word(t_narrow, "monoid"))
   t_narrow.tap(prow.1 + prow.3 / 2.0, prow.2 + prow.4 / 2.0)
@@ -461,8 +461,8 @@ test "wide 1280x800 shows inline fits attrs; tight 768x900 hides fits attrs befo
   let board_opt = mbt_compat::opt_unwrap(cp_find_word(t_narrow, "board"))
   t_narrow.tap(board_opt.1 + board_opt.3 / 2.0, board_opt.2 + board_opt.4 / 2.0)
   t_narrow.run_for(ui::move_most_ms)
-  { let __mbt_aa_2366 = mbt_compat::arr_iter(calls).any(fn(c) { c.0 == "chat.classify" && settings::text(Some(c.1), "project") == "board" }); mbt_compat::assert_true(__mbt_aa_2366, "chat_projects_wbtest.mbt:518") }
-  { let __mbt_aa_2367 = t_narrow.audit(); if !(__mbt_aa_2367 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:519") } }
+  { let __mbt_aa_2573 = mbt_compat::arr_iter(calls).any(fn(c) { c.0 == "chat.classify" && settings::text(Some(c.1), "project") == "board" }); mbt_compat::assert_true(__mbt_aa_2573, "chat_projects_wbtest.mbt:518") }
+  { let __mbt_aa_2574 = t_narrow.audit(); if !(__mbt_aa_2574 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:519") } }
 }
 
 ///|
@@ -508,12 +508,12 @@ test "cv.projects == false renders zero proposal, bar, or info classification UI
   }, w=800.0, h=700.0, platform=0, scale=2.0, loc="src/sfpages/chat_projects_wbtest.mbt:530:11-569:4@stillfail")
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2368 = cp_has_substr(t, "建议新建项目："); mbt_compat::assert_false(__mbt_aa_2368, "chat_projects_wbtest.mbt:572") }
-  { let __mbt_aa_2369 = cp_find_word(t, "创建") is Option::None; mbt_compat::assert_true(__mbt_aa_2369, "chat_projects_wbtest.mbt:573") }
-  { let __mbt_aa_2370 = cp_find_word(t, "编辑") is Option::None; mbt_compat::assert_true(__mbt_aa_2370, "chat_projects_wbtest.mbt:574") }
-  { let __mbt_aa_2371 = cp_find_word(t, "项目与标签") is Option::None; mbt_compat::assert_true(__mbt_aa_2371, "chat_projects_wbtest.mbt:575") }
-  { let __mbt_aa_2372 = cp_find_word(t, "#ui-review") is Option::None; mbt_compat::assert_true(__mbt_aa_2372, "chat_projects_wbtest.mbt:576") }
-  { let __mbt_aa_2373 = t.audit(); if !(__mbt_aa_2373 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:577") } }
+  { let __mbt_aa_2575 = cp_has_substr(t, "建议新建项目："); mbt_compat::assert_false(__mbt_aa_2575, "chat_projects_wbtest.mbt:572") }
+  { let __mbt_aa_2576 = cp_find_word(t, "创建") is Option::None; mbt_compat::assert_true(__mbt_aa_2576, "chat_projects_wbtest.mbt:573") }
+  { let __mbt_aa_2577 = cp_find_word(t, "编辑") is Option::None; mbt_compat::assert_true(__mbt_aa_2577, "chat_projects_wbtest.mbt:574") }
+  { let __mbt_aa_2578 = cp_find_word(t, "项目与标签") is Option::None; mbt_compat::assert_true(__mbt_aa_2578, "chat_projects_wbtest.mbt:575") }
+  { let __mbt_aa_2579 = cp_find_word(t, "#ui-review") is Option::None; mbt_compat::assert_true(__mbt_aa_2579, "chat_projects_wbtest.mbt:576") }
+  { let __mbt_aa_2580 = t.audit(); if !(__mbt_aa_2580 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:577") } }
 }
 
 ///|
@@ -556,15 +556,15 @@ test "English locale and 1.3x text scale render cleanly with zero audit faults" 
   ui::set_font_scale(Some(1.3))
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2374 = cp_find_word(t, "Projects & Tags") is Some(_); mbt_compat::assert_true(__mbt_aa_2374, "chat_projects_wbtest.mbt:627") }
-  { let __mbt_aa_2375 = cp_find_word(t, "Create") is Some(_); mbt_compat::assert_true(__mbt_aa_2375, "chat_projects_wbtest.mbt:628") }
-  { let __mbt_aa_2376 = cp_find_word(t, "Edit") is Some(_); mbt_compat::assert_true(__mbt_aa_2376, "chat_projects_wbtest.mbt:629") }
+  { let __mbt_aa_2581 = cp_find_word(t, "Projects & Tags") is Some(_); mbt_compat::assert_true(__mbt_aa_2581, "chat_projects_wbtest.mbt:627") }
+  { let __mbt_aa_2582 = cp_find_word(t, "Create") is Some(_); mbt_compat::assert_true(__mbt_aa_2582, "chat_projects_wbtest.mbt:628") }
+  { let __mbt_aa_2583 = cp_find_word(t, "Edit") is Some(_); mbt_compat::assert_true(__mbt_aa_2583, "chat_projects_wbtest.mbt:629") }
   // Opus P1-1: at 320px @ 1.3x, every proposal card word & button must stay strictly inside the viewport right edge
   let create_box = mbt_compat::opt_unwrap(cp_find_word(t, "Create"))
   let edit_box = mbt_compat::opt_unwrap(cp_find_word(t, "Edit"))
-  { let __mbt_aa_2377 = create_box.1 >= 0.0 && create_box.1 + create_box.3 <= 320.0 - 12.0; mbt_compat::assert_true(__mbt_aa_2377, "chat_projects_wbtest.mbt:633") }
-  { let __mbt_aa_2378 = edit_box.1 >= 0.0 && edit_box.1 + edit_box.3 <= 320.0 - 12.0; mbt_compat::assert_true(__mbt_aa_2378, "chat_projects_wbtest.mbt:634") }
-  { let __mbt_aa_2379 = t.audit(); if !(__mbt_aa_2379 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:635") } }
+  { let __mbt_aa_2584 = create_box.1 >= 0.0 && create_box.1 + create_box.3 <= 320.0 - 12.0; mbt_compat::assert_true(__mbt_aa_2584, "chat_projects_wbtest.mbt:633") }
+  { let __mbt_aa_2585 = edit_box.1 >= 0.0 && edit_box.1 + edit_box.3 <= 320.0 - 12.0; mbt_compat::assert_true(__mbt_aa_2585, "chat_projects_wbtest.mbt:634") }
+  { let __mbt_aa_2586 = t.audit(); if !(__mbt_aa_2586 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:635") } }
   sf::set_language(Option::None)
 }
 
@@ -598,15 +598,15 @@ test "proposal accept with infoError stays retryable until PROJECTS.jsonl sync s
   view.set(cv_reopen)
   entries.set(sfbase::entries_of(cv_reopen))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2380 = attempt.v; let __mbt_aa_2381 = 1; if !(__mbt_aa_2380 == __mbt_aa_2381) { panic("assert_eq failed at chat_projects_wbtest.mbt:690") } }
-  { let __mbt_aa_2382 = cp_find_word(t, "创建") is Some(_); let __mbt_aa_2383 : String = "infoError must keep proposal bar retryable after refresh"; if !(__mbt_aa_2382) { panic("assertion failed at chat_projects_wbtest.mbt:691: " + __mbt_aa_2383) } }
-  { let __mbt_aa_2384 = cp_has_substr(t, "已创建项目「chat-projects」"); mbt_compat::assert_false(__mbt_aa_2384, "chat_projects_wbtest.mbt:692") }
+  { let __mbt_aa_2587 = attempt.v; let __mbt_aa_2588 = 1; if !(__mbt_aa_2587 == __mbt_aa_2588) { panic("assert_eq failed at chat_projects_wbtest.mbt:690") } }
+  { let __mbt_aa_2589 = cp_find_word(t, "创建") is Some(_); let __mbt_aa_2590 : String = "infoError must keep proposal bar retryable after refresh"; if !(__mbt_aa_2589) { panic("assertion failed at chat_projects_wbtest.mbt:691: " + __mbt_aa_2590) } }
+  { let __mbt_aa_2591 = cp_has_substr(t, "已创建项目「chat-projects」"); mbt_compat::assert_false(__mbt_aa_2591, "chat_projects_wbtest.mbt:692") }
   // Second click replays idempotent resolve -> succeeds cleanly and converges!
   let c2 = mbt_compat::opt_unwrap(cp_find_word(t, "创建"))
   t.tap(c2.1 + c2.3 / 2.0, c2.2 + c2.4 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2385 = attempt.v; let __mbt_aa_2386 = 2; if !(__mbt_aa_2385 == __mbt_aa_2386) { panic("assert_eq failed at chat_projects_wbtest.mbt:697") } }
-  { let __mbt_aa_2387 = cp_has_substr(t, "已创建项目「chat-projects」"); mbt_compat::assert_true(__mbt_aa_2387, "chat_projects_wbtest.mbt:698") }
+  { let __mbt_aa_2592 = attempt.v; let __mbt_aa_2593 = 2; if !(__mbt_aa_2592 == __mbt_aa_2593) { panic("assert_eq failed at chat_projects_wbtest.mbt:697") } }
+  { let __mbt_aa_2594 = cp_has_substr(t, "已创建项目「chat-projects」"); mbt_compat::assert_true(__mbt_aa_2594, "chat_projects_wbtest.mbt:698") }
   sffixture::fx_projects_reset()
 }
 
@@ -634,7 +634,7 @@ test "chat info projects section: capsule radii, read-only non-button, and zero 
   }, w=400.0, h=400.0, platform=0, scale=2.0, loc="src/sfpages/chat_projects_wbtest.mbt:712:11-730:4@stillfail")
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2388 = t.audit(); if !(__mbt_aa_2388 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:733") } }
+  { let __mbt_aa_2595 = t.audit(); if !(__mbt_aa_2595 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:733") } }
   // Editable wide panel: project row is Button, hover draws panel_in (18.0) radius
   let proj_btn = t.get(.Button, label="monoid")
   t.move_to(proj_btn.rect.0 + proj_btn.rect.2 / 2.0, proj_btn.rect.1 + proj_btn.rect.3 / 2.0)
@@ -642,13 +642,13 @@ test "chat info projects section: capsule radii, read-only non-button, and zero 
   let proj_drawn = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
     (d.x - proj_btn.rect.0).abs() < 1.0 && (d.y - proj_btn.rect.1).abs() < 1.0 && (d.h - proj_btn.rect.3).abs() < 1.0
   })
-  { let __mbt_aa_2389 = mbt_compat::arr_iter(proj_drawn).any(fn(d) { d.radius >= 17.5 }); let __mbt_aa_2390 : String = "wide project row uses panel_in radius"; if !(__mbt_aa_2389) { panic("assertion failed at chat_projects_wbtest.mbt:741: " + __mbt_aa_2390) } }
+  { let __mbt_aa_2596 = mbt_compat::arr_iter(proj_drawn).any(fn(d) { d.radius >= 17.5 }); let __mbt_aa_2597 : String = "wide project row uses panel_in radius"; if !(__mbt_aa_2596) { panic("assertion failed at chat_projects_wbtest.mbt:741: " + __mbt_aa_2597) } }
   // Tag chip `#ui-review` uses full capsule (r >= 13.0)
   let tag_word = mbt_compat::opt_unwrap(cp_find_word(t, "#ui-review"))
   let chip_drawn = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
     d.x <= tag_word.1 && d.x + d.w >= tag_word.1 + tag_word.3 && d.y <= tag_word.2 && d.y + d.h >= tag_word.2 + tag_word.4 && d.h >= 25.0 && d.h <= 30.0
   })
-  { let __mbt_aa_2391 = mbt_compat::arr_iter(chip_drawn).any(fn(d) { d.radius >= 13.0 }); let __mbt_aa_2392 : String = "tag chip uses full capsule radius"; if !(__mbt_aa_2391) { panic("assertion failed at chat_projects_wbtest.mbt:747: " + __mbt_aa_2392) } }
+  { let __mbt_aa_2598 = mbt_compat::arr_iter(chip_drawn).any(fn(d) { d.radius >= 13.0 }); let __mbt_aa_2599 : String = "tag chip uses full capsule radius"; if !(__mbt_aa_2598) { panic("assertion failed at chat_projects_wbtest.mbt:747: " + __mbt_aa_2599) } }
   // Remove `×` button uses full capsule (r >= 9.0)
   let rm_btn = t.get(.Button, label=sf::t("common.remove") + " #ui-review")
   t.move_to(rm_btn.rect.0 + rm_btn.rect.2 / 2.0, rm_btn.rect.1 + rm_btn.rect.3 / 2.0)
@@ -656,7 +656,7 @@ test "chat info projects section: capsule radii, read-only non-button, and zero 
   let rm_drawn = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
     (d.x - rm_btn.rect.0).abs() < 1.0 && (d.y - rm_btn.rect.1).abs() < 1.0 && (d.h - rm_btn.rect.3).abs() < 1.0
   })
-  { let __mbt_aa_2393 = mbt_compat::arr_iter(rm_drawn).any(fn(d) { d.radius >= 9.0 }); let __mbt_aa_2394 : String = "tag remove button uses full capsule radius"; if !(__mbt_aa_2393) { panic("assertion failed at chat_projects_wbtest.mbt:755: " + __mbt_aa_2394) } }
+  { let __mbt_aa_2600 = mbt_compat::arr_iter(rm_drawn).any(fn(d) { d.radius >= 9.0 }); let __mbt_aa_2601 : String = "tag remove button uses full capsule radius"; if !(__mbt_aa_2600) { panic("assertion failed at chat_projects_wbtest.mbt:755: " + __mbt_aa_2601) } }
   // `+ 添加标签` button uses full capsule (r >= 13.0)
   let add_btn = t.get(.Button, label="添加标签")
   t.move_to(add_btn.rect.0 + add_btn.rect.2 / 2.0, add_btn.rect.1 + add_btn.rect.3 / 2.0)
@@ -664,14 +664,14 @@ test "chat info projects section: capsule radii, read-only non-button, and zero 
   let add_drawn = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
     (d.x - add_btn.rect.0).abs() < 1.0 && (d.y - add_btn.rect.1).abs() < 1.0 && (d.h - add_btn.rect.3).abs() < 1.0
   })
-  { let __mbt_aa_2395 = mbt_compat::arr_iter(add_drawn).any(fn(d) { d.radius >= 13.0 }); let __mbt_aa_2396 : String = "add tag button uses full capsule radius"; if !(__mbt_aa_2395) { panic("assertion failed at chat_projects_wbtest.mbt:763: " + __mbt_aa_2396) } }
-  { let __mbt_aa_2397 = t.audit(); if !(__mbt_aa_2397 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:764") } }
+  { let __mbt_aa_2602 = mbt_compat::arr_iter(add_drawn).any(fn(d) { d.radius >= 13.0 }); let __mbt_aa_2603 : String = "add tag button uses full capsule radius"; if !(__mbt_aa_2602) { panic("assertion failed at chat_projects_wbtest.mbt:763: " + __mbt_aa_2603) } }
+  { let __mbt_aa_2604 = t.audit(); if !(__mbt_aa_2604 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:764") } }
   // Read-only state: project row is NOT a Button, shows no hover ground, hides remove/add buttons, and click does not open picker
   view.set(make_cv(false))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2398 = t.query(.Button, label="monoid") is Option::None; let __mbt_aa_2399 : String = "read-only project row must not expose Button role"; if !(__mbt_aa_2398) { panic("assertion failed at chat_projects_wbtest.mbt:768: " + __mbt_aa_2399) } }
-  { let __mbt_aa_2400 = t.query(.Button, label=sf::t("common.remove") + " #ui-review") is Option::None; let __mbt_aa_2401 : String = "read-only hides tag remove button"; if !(__mbt_aa_2400) { panic("assertion failed at chat_projects_wbtest.mbt:769: " + __mbt_aa_2401) } }
-  { let __mbt_aa_2402 = t.query(.Button, label="添加标签") is Option::None; let __mbt_aa_2403 : String = "read-only hides add tag button"; if !(__mbt_aa_2402) { panic("assertion failed at chat_projects_wbtest.mbt:770: " + __mbt_aa_2403) } }
+  { let __mbt_aa_2605 = t.query(.Button, label="monoid") is Option::None; let __mbt_aa_2606 : String = "read-only project row must not expose Button role"; if !(__mbt_aa_2605) { panic("assertion failed at chat_projects_wbtest.mbt:768: " + __mbt_aa_2606) } }
+  { let __mbt_aa_2607 = t.query(.Button, label=sf::t("common.remove") + " #ui-review") is Option::None; let __mbt_aa_2608 : String = "read-only hides tag remove button"; if !(__mbt_aa_2607) { panic("assertion failed at chat_projects_wbtest.mbt:769: " + __mbt_aa_2608) } }
+  { let __mbt_aa_2609 = t.query(.Button, label="添加标签") is Option::None; let __mbt_aa_2610 : String = "read-only hides add tag button"; if !(__mbt_aa_2609) { panic("assertion failed at chat_projects_wbtest.mbt:770: " + __mbt_aa_2610) } }
   let ro_word = mbt_compat::opt_unwrap(cp_find_word(t, "monoid"))
   let ro_cx = ro_word.1 + ro_word.3 / 2.0
   let ro_cy = ro_word.2 + ro_word.4 / 2.0
@@ -680,11 +680,11 @@ test "chat info projects section: capsule radii, read-only non-button, and zero 
   let ro_hover_drawn = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
     d.x <= ro_cx && d.x + d.w >= ro_cx && d.y <= ro_cy && d.y + d.h >= ro_cy && d.h >= 30.0 && d.h <= 44.0 && d.ground != 0L
   })
-  { let __mbt_aa_2404 = ro_hover_drawn.length(); let __mbt_aa_2405 = 0; let __mbt_aa_2406 : String = "read-only project row must not paint hover ground"; if !(__mbt_aa_2404 == __mbt_aa_2405) { panic("assert_eq failed at chat_projects_wbtest.mbt:779" + ": " + __mbt_aa_2406) } }
+  { let __mbt_aa_2611 = ro_hover_drawn.length(); let __mbt_aa_2612 = 0; let __mbt_aa_2613 : String = "read-only project row must not paint hover ground"; if !(__mbt_aa_2611 == __mbt_aa_2612) { panic("assert_eq failed at chat_projects_wbtest.mbt:779" + ": " + __mbt_aa_2613) } }
   t.tap(ro_cx, ro_cy)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2407 = t.query(.Button, label=sf::t("web-main.projects.project_none")) is Option::None; let __mbt_aa_2408 : String = "read-only click must not open project picker"; if !(__mbt_aa_2407) { panic("assertion failed at chat_projects_wbtest.mbt:782: " + __mbt_aa_2408) } }
-  { let __mbt_aa_2409 = t.audit(); if !(__mbt_aa_2409 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:783") } }
+  { let __mbt_aa_2614 = t.query(.Button, label=sf::t("web-main.projects.project_none")) is Option::None; let __mbt_aa_2615 : String = "read-only click must not open project picker"; if !(__mbt_aa_2614) { panic("assertion failed at chat_projects_wbtest.mbt:782: " + __mbt_aa_2615) } }
+  { let __mbt_aa_2616 = t.audit(); if !(__mbt_aa_2616 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:783") } }
   // Sheet mode: project row min_height=44 and full capsule radius (>= 22.0)
   let view_s = signals::signal(make_cv(true))
   let ts = ui::Tester::new(fn(c) {
@@ -702,12 +702,12 @@ test "chat info projects section: capsule radii, read-only non-button, and zero 
   ts.set_rows_on_pixels(true)
   ts.run_for(ui::move_most_ms)
   let s_btn = ts.get(.Button, label="monoid")
-  { let __mbt_aa_2410 = s_btn.rect.3 >= 44.0; let __mbt_aa_2411 : String = "sheet project row min height 44"; if !(__mbt_aa_2410) { panic("assertion failed at chat_projects_wbtest.mbt:808: " + __mbt_aa_2411) } }
+  { let __mbt_aa_2617 = s_btn.rect.3 >= 44.0; let __mbt_aa_2618 : String = "sheet project row min height 44"; if !(__mbt_aa_2617) { panic("assertion failed at chat_projects_wbtest.mbt:808: " + __mbt_aa_2618) } }
   ts.move_to(s_btn.rect.0 + s_btn.rect.2 / 2.0, s_btn.rect.1 + s_btn.rect.3 / 2.0)
   ts.draw()
   let s_drawn = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
     (d.x - s_btn.rect.0).abs() < 1.0 && (d.y - s_btn.rect.1).abs() < 1.0 && (d.h - s_btn.rect.3).abs() < 1.0
   })
-  { let __mbt_aa_2412 = mbt_compat::arr_iter(s_drawn).any(fn(d) { d.radius >= 22.0 }); let __mbt_aa_2413 : String = "sheet project row uses full capsule radius"; if !(__mbt_aa_2412) { panic("assertion failed at chat_projects_wbtest.mbt:814: " + __mbt_aa_2413) } }
-  { let __mbt_aa_2414 = ts.audit(); if !(__mbt_aa_2414 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:815") } }
+  { let __mbt_aa_2619 = mbt_compat::arr_iter(s_drawn).any(fn(d) { d.radius >= 22.0 }); let __mbt_aa_2620 : String = "sheet project row uses full capsule radius"; if !(__mbt_aa_2619) { panic("assertion failed at chat_projects_wbtest.mbt:814: " + __mbt_aa_2620) } }
+  { let __mbt_aa_2621 = ts.audit(); if !(__mbt_aa_2621 == []) { panic("assert_eq failed at chat_projects_wbtest.mbt:815") } }
 }

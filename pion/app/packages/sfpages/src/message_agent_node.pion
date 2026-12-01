@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "motion"
@@ -325,8 +325,8 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       Option::None => ()
     }
     sf::markdown_node(w, fn() { m().text }, tree=fn() { m().md }, size=fn() { body_size }, typography=fn() {
-      { let __mbt_su_b_3853 : sf::MdTypography = sf::md_typography_default; sf::MdTypography::{ prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale(), text_cjk: __mbt_su_b_3853.text_cjk, code_cjk: __mbt_su_b_3853.code_cjk } }
-    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(__mbt_sp_3854) if (__mbt_sp_3854.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
+      { let __mbt_su_b_4073 : sf::MdTypography = sf::md_typography_default; sf::MdTypography::{ prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale(), text_cjk: __mbt_su_b_4073.text_cjk, code_cjk: __mbt_su_b_4073.code_cjk } }
+    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(__mbt_sp_4074) if (__mbt_sp_4074.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
       // (what it places as it is now: a file sent from here told its size, its upload taken over by the core's row,
       // the same nodes reading it; as it was made where it is placed no more)
       let current = fn(a : sfbase::Attachment) { fn() { placed(name).unwrap_or(a) } }

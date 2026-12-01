@@ -35,27 +35,27 @@ test "快捷键 made once, on each screen: recording, another page put over it (
     let at = "\{mbt_compat::double_to_string(w)}"
     // (its keys in the window, to be pressed)
     let keys = t.get(.Button, label=sf::t("web-main.keymap.chat.switch")).rect
-    { let __mbt_aa_4225 = keys.0 >= 0.0 && keys.0 + keys.2 <= w; let __mbt_aa_4226 : String = "\{at}: its keys at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = keys; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4225) { panic("assertion failed at shortcuts_made_test.mbt:20: " + __mbt_aa_4226) } }
+    { let __mbt_aa_4281 = keys.0 >= 0.0 && keys.0 + keys.2 <= w; let __mbt_aa_4282 : String = "\{at}: its keys at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = keys; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4281) { panic("assertion failed at shortcuts_made_test.mbt:20: " + __mbt_aa_4282) } }
     t.click(.Button, label=sf::t("web-main.keymap.chat.switch"))
     t.frame()
-    { let __mbt_aa_4227 = settings::keys_recording.get(); let __mbt_aa_4228 = "chat.switch"; let __mbt_aa_4229 : String = at; if !(__mbt_aa_4227 == __mbt_aa_4228) { panic("assert_eq failed at shortcuts_made_test.mbt:23" + ": " + __mbt_aa_4229) } }
+    { let __mbt_aa_4283 = settings::keys_recording.get(); let __mbt_aa_4284 = "chat.switch"; let __mbt_aa_4285 : String = at; if !(__mbt_aa_4283 == __mbt_aa_4284) { panic("assert_eq failed at shortcuts_made_test.mbt:23" + ": " + __mbt_aa_4285) } }
     // another page over it: it records none, the shortcuts back as they were
     sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::About))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4230 = settings::keys_recording.get(); let __mbt_aa_4231 = ""; let __mbt_aa_4232 : String = at; if !(__mbt_aa_4230 == __mbt_aa_4231) { panic("assert_eq failed at shortcuts_made_test.mbt:27" + ": " + __mbt_aa_4232) } }
+    { let __mbt_aa_4286 = settings::keys_recording.get(); let __mbt_aa_4287 = ""; let __mbt_aa_4288 : String = at; if !(__mbt_aa_4286 == __mbt_aa_4287) { panic("assert_eq failed at shortcuts_made_test.mbt:27" + ": " + __mbt_aa_4288) } }
     let mod = if ui::keys_system() == 0 { ui::mod_cmd } else { ui::mod_ctrl }
     t.key(ui::key_of_char('j'), mods=mod)
     t.frame()
-    { let __mbt_aa_4233 = sfapptest::named(calls, "keys.set").length(); let __mbt_aa_4234 = 0; let __mbt_aa_4235 : String = at; if !(__mbt_aa_4233 == __mbt_aa_4234) { panic("assert_eq failed at shortcuts_made_test.mbt:31" + ": " + __mbt_aa_4235) } }
+    { let __mbt_aa_4289 = sfapptest::named(calls, "keys.set").length(); let __mbt_aa_4290 = 0; let __mbt_aa_4291 : String = at; if !(__mbt_aa_4289 == __mbt_aa_4290) { panic("assert_eq failed at shortcuts_made_test.mbt:31" + ": " + __mbt_aa_4291) } }
     // and the shortcuts do what they do again: ⌘⇧+ the window's words larger
     let width = t.ctx().window_size().0
     t.key(ui::key_of_char('+'), mods=ui::mod_cmd | ui::mod_shift_key)
     t.frame()
-    { let __mbt_aa_4236 = t.ctx().window_size().0 < width; let __mbt_aa_4237 : String = "\{at}: zoomed in"; if !(__mbt_aa_4236) { panic("assertion failed at shortcuts_made_test.mbt:36: " + __mbt_aa_4237) } }
+    { let __mbt_aa_4292 = t.ctx().window_size().0 < width; let __mbt_aa_4293 : String = "\{at}: zoomed in"; if !(__mbt_aa_4292) { panic("assertion failed at shortcuts_made_test.mbt:36: " + __mbt_aa_4293) } }
     // back to it: still none
     sfbase::app.nav.pop() |> ignore
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4238 = settings::keys_recording.get(); let __mbt_aa_4239 = ""; let __mbt_aa_4240 : String = at; if !(__mbt_aa_4238 == __mbt_aa_4239) { panic("assert_eq failed at shortcuts_made_test.mbt:40" + ": " + __mbt_aa_4240) } }
-    { let __mbt_aa_4241 = t.find("按下新的快捷键…") is Option::None; let __mbt_aa_4242 : String = at; if !(__mbt_aa_4241) { panic("assertion failed at shortcuts_made_test.mbt:41: " + __mbt_aa_4242) } }
+    { let __mbt_aa_4294 = settings::keys_recording.get(); let __mbt_aa_4295 = ""; let __mbt_aa_4296 : String = at; if !(__mbt_aa_4294 == __mbt_aa_4295) { panic("assert_eq failed at shortcuts_made_test.mbt:40" + ": " + __mbt_aa_4296) } }
+    { let __mbt_aa_4297 = t.find("按下新的快捷键…") is Option::None; let __mbt_aa_4298 : String = at; if !(__mbt_aa_4297) { panic("assertion failed at shortcuts_made_test.mbt:41: " + __mbt_aa_4298) } }
   }
 }

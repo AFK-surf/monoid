@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -50,7 +50,7 @@ fn zf_pic(t : ui::Tester) -> Option[ZfPic] {
 ///|
 /// No fault found, or the test fails saying them and `what` it was.
 fn zf_none(faults : Array[String], what : String) -> Unit {
-  { let __mbt_aa_34144 = faults.is_empty(); let __mbt_aa_34145 : String = "\{what}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_34144) { panic("assertion failed at zoom_flight_wbtest.mbt:38: " + __mbt_aa_34145) } }
+  { let __mbt_aa_34287 = faults.is_empty(); let __mbt_aa_34288 : String = "\{what}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_34287) { panic("assertion failed at zoom_flight_wbtest.mbt:38: " + __mbt_aa_34288) } }
 }
 
 ///|
@@ -138,7 +138,7 @@ test "zoomed past the window and closed, a picture and a film fly back with roun
   for film in [false, true] {
     // 小屏, a finger: pinched 3 times as big
     let (t, v, corners) = zf_opened(film, 2, 390.0)
-    { let __mbt_aa_34146 = corners.0 > 4.0; let __mbt_aa_34147 : String = "the thumbnail's corners \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = corners; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34146) { panic("assertion failed at zoom_flight_wbtest.mbt:132: " + __mbt_aa_34147) } }
+    { let __mbt_aa_34289 = corners.0 > 4.0; let __mbt_aa_34290 : String = "the thumbnail's corners \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = corners; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34289) { panic("assertion failed at zoom_flight_wbtest.mbt:132: " + __mbt_aa_34290) } }
     zf_pinch(t, 240.0, 420.0)
     t.run_for(ui::move_most_ms)
     let start = zf_closed(t, film, false)
@@ -160,7 +160,7 @@ fn zf_film_back_ms(from : Double) -> Double {
   zf_pinch(t, from, 330.0)
   t.run_for(ui::move_most_ms)
   let (x, y, w, h) = mbt_compat::opt_unwrap(sf::player_picture_at(mbt_compat::opt_unwrap(v.media).key()))
-  { let __mbt_aa_34148 = x <= 0.0 && y <= 0.0 && x + w >= 390.0 && y + h >= 844.0; let __mbt_aa_34149 : String = "over the whole window: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, w, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34148) { panic("assertion failed at zoom_flight_wbtest.mbt:154: " + __mbt_aa_34149) } }
+  { let __mbt_aa_34291 = x <= 0.0 && y <= 0.0 && x + w >= 390.0 && y + h >= 844.0; let __mbt_aa_34292 : String = "over the whole window: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, w, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34291) { panic("assertion failed at zoom_flight_wbtest.mbt:154: " + __mbt_aa_34292) } }
   let start = zf_closed(t, true, false)
   pic_flight_end(t, v) - start
 }
@@ -169,7 +169,7 @@ fn zf_film_back_ms(from : Double) -> Double {
 test "a film zoomed past the whole window flies back as long however far past it is: what is seen of it goes as far" {
   // 6 times and 12 times as big
   let (six, twelve) = (zf_film_back_ms(180.0), zf_film_back_ms(165.0))
-  { let __mbt_aa_34150 = (six - twelve).abs() < 1.0; let __mbt_aa_34151 : String = "\{mbt_compat::double_to_string(six)} \{mbt_compat::double_to_string(twelve)}"; if !(__mbt_aa_34150) { panic("assertion failed at zoom_flight_wbtest.mbt:163: " + __mbt_aa_34151) } }
+  { let __mbt_aa_34293 = (six - twelve).abs() < 1.0; let __mbt_aa_34294 : String = "\{mbt_compat::double_to_string(six)} \{mbt_compat::double_to_string(twelve)}"; if !(__mbt_aa_34293) { panic("assertion failed at zoom_flight_wbtest.mbt:163: " + __mbt_aa_34294) } }
 }
 
 ///|
@@ -244,14 +244,14 @@ test "a film pinched smaller than fitted and let go: back to fitted, as an image
   t.draw()
   t.touch(5, 240.0, 422.0)
   t.draw()
-  { let __mbt_aa_34152 = mbt_compat::opt_unwrap(sf::player_picture_at(key)).2 < fit.2 * 0.75; let __mbt_aa_34153 : String = "\{mbt_compat::mbt_debug_render(match (sf::player_picture_at(key)) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = fit; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34152) { panic("assertion failed at zoom_flight_wbtest.mbt:238: " + __mbt_aa_34153) } }
+  { let __mbt_aa_34295 = mbt_compat::opt_unwrap(sf::player_picture_at(key)).2 < fit.2 * 0.75; let __mbt_aa_34296 : String = "\{mbt_compat::mbt_debug_render(match (sf::player_picture_at(key)) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = fit; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34295) { panic("assertion failed at zoom_flight_wbtest.mbt:238: " + __mbt_aa_34296) } }
   t.touch(6, 240.0, 422.0)
   t.draw()
   t.touch(2, 150.0, 422.0)
   t.draw()
   t.run_for(ui::move_most_ms)
   let now = mbt_compat::opt_unwrap(sf::player_picture_at(key))
-  { let __mbt_aa_34154 = (now.0 - fit.0).abs() < 0.01 && (now.1 - fit.1).abs() < 0.01 && (now.2 - fit.2).abs() < 0.01 && (now.3 - fit.3).abs() < 0.01; let __mbt_aa_34155 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = fit; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34154) { panic("assertion failed at zoom_flight_wbtest.mbt:245: " + __mbt_aa_34155) } }
+  { let __mbt_aa_34297 = (now.0 - fit.0).abs() < 0.01 && (now.1 - fit.1).abs() < 0.01 && (now.2 - fit.2).abs() < 0.01 && (now.3 - fit.3).abs() < 0.01; let __mbt_aa_34298 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = fit; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34297) { panic("assertion failed at zoom_flight_wbtest.mbt:245: " + __mbt_aa_34298) } }
 }
 
 ///|
@@ -270,11 +270,11 @@ test "a film zoomed, flung and closed: its flight back sets out where its player
     t.draw()
   }
   let last = mbt_compat::opt_unwrap(sf::player_picture_at(key))
-  { let __mbt_aa_34156 = last.0 > let_go.0 + 8.0; let __mbt_aa_34157 : String = "flung on: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = let_go; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = last; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34156) { panic("assertion failed at zoom_flight_wbtest.mbt:267: " + __mbt_aa_34157) } }
+  { let __mbt_aa_34299 = last.0 > let_go.0 + 8.0; let __mbt_aa_34300 : String = "flung on: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = let_go; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = last; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34299) { panic("assertion failed at zoom_flight_wbtest.mbt:267: " + __mbt_aa_34300) } }
   film_frame_answered(t)
-  { let __mbt_aa_34158 = v.tree_way.get() && !v.leaving_grab; mbt_compat::assert_true(__mbt_aa_34158, "zoom_flight_wbtest.mbt:269") }
+  { let __mbt_aa_34301 = v.tree_way.get() && !v.leaving_grab; mbt_compat::assert_true(__mbt_aa_34301, "zoom_flight_wbtest.mbt:269") }
   let p = mbt_compat::opt_unwrap(zf_pic(t))
-  { let __mbt_aa_34159 = (p.whole.0 - last.0).abs() < 0.5 && (p.whole.2 - last.2).abs() < 0.5; let __mbt_aa_34160 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = p.whole; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = last; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34159) { panic("assertion failed at zoom_flight_wbtest.mbt:271: " + __mbt_aa_34160) } }
+  { let __mbt_aa_34302 = (p.whole.0 - last.0).abs() < 0.5 && (p.whole.2 - last.2).abs() < 0.5; let __mbt_aa_34303 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = p.whole; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = last; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34302) { panic("assertion failed at zoom_flight_wbtest.mbt:271: " + __mbt_aa_34303) } }
 }
 
 ///|
@@ -284,7 +284,7 @@ test "a film opened again and closed while it still flies in: back from where th
   t.run_for(ui::move_most_ms * 2.0)
   zf_closed(t, true, false) |> ignore
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_34161 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; mbt_compat::assert_true(__mbt_aa_34161, "zoom_flight_wbtest.mbt:281") }
+  { let __mbt_aa_34304 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; mbt_compat::assert_true(__mbt_aa_34304, "zoom_flight_wbtest.mbt:281") }
   // again: its player's view here already
   t.tap(x, y)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
@@ -292,18 +292,18 @@ test "a film opened again and closed while it still flies in: back from where th
     t.advance(ui::frame_period_default)
     t.draw()
   }
-  { let __mbt_aa_34162 = v.tree_way.get(); let __mbt_aa_34163 : String = "still flying in"; if !(__mbt_aa_34162) { panic("assertion failed at zoom_flight_wbtest.mbt:289: " + __mbt_aa_34163) } }
+  { let __mbt_aa_34305 = v.tree_way.get(); let __mbt_aa_34306 : String = "still flying in"; if !(__mbt_aa_34305) { panic("assertion failed at zoom_flight_wbtest.mbt:289: " + __mbt_aa_34306) } }
   let before = mbt_compat::opt_unwrap(zf_pic(t))
   t.back()
-  { let __mbt_aa_34164 = !v.leaving_grab; let __mbt_aa_34165 : String = "no frame waited for"; if !(__mbt_aa_34164) { panic("assertion failed at zoom_flight_wbtest.mbt:292: " + __mbt_aa_34165) } }
-  { let __mbt_aa_34166 = t.holes(); if !(__mbt_aa_34166 == []) { panic("assert_eq failed at zoom_flight_wbtest.mbt:293") } }
+  { let __mbt_aa_34307 = !v.leaving_grab; let __mbt_aa_34308 : String = "no frame waited for"; if !(__mbt_aa_34307) { panic("assertion failed at zoom_flight_wbtest.mbt:292: " + __mbt_aa_34308) } }
+  { let __mbt_aa_34309 = t.holes(); if !(__mbt_aa_34309 == []) { panic("assert_eq failed at zoom_flight_wbtest.mbt:293") } }
   let after = mbt_compat::opt_unwrap(zf_pic(t))
-  { let __mbt_aa_34167 = after.at.2 <= before.at.2 + 0.5; let __mbt_aa_34168 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = before.at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = after.at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34167) { panic("assertion failed at zoom_flight_wbtest.mbt:295: " + __mbt_aa_34168) } }
+  { let __mbt_aa_34310 = after.at.2 <= before.at.2 + 0.5; let __mbt_aa_34311 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = before.at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = after.at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34310) { panic("assertion failed at zoom_flight_wbtest.mbt:295: " + __mbt_aa_34311) } }
   t.advance(ui::frame_period_default)
   t.draw()
-  { let __mbt_aa_34169 = t.holes(); if !(__mbt_aa_34169 == []) { panic("assert_eq failed at zoom_flight_wbtest.mbt:298") } }
+  { let __mbt_aa_34312 = t.holes(); if !(__mbt_aa_34312 == []) { panic("assert_eq failed at zoom_flight_wbtest.mbt:298") } }
   let next = mbt_compat::opt_unwrap(zf_pic(t))
-  { let __mbt_aa_34170 = next.at.2 < after.at.2; let __mbt_aa_34171 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = after.at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = next.at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34170) { panic("assertion failed at zoom_flight_wbtest.mbt:300: " + __mbt_aa_34171) } }
+  { let __mbt_aa_34313 = next.at.2 < after.at.2; let __mbt_aa_34314 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = after.at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = next.at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_34313) { panic("assertion failed at zoom_flight_wbtest.mbt:300: " + __mbt_aa_34314) } }
 }
 
 ///|
@@ -336,7 +336,7 @@ test "a picture's and a film's flight out and back: its four corners as round as
   for film in [false, true] {
     let (t, x, y) = if film { film_in_chat() } else { image_in_chat("compare.png") }
     let (tl, tr, br, bl) = mbt_compat::opt_unwrap(pic_at(t, x, y)).1
-    { let __mbt_aa_34172 = tl > 4.0 && tl == tr && tl == br && tl == bl; let __mbt_aa_34173 : String = "the thumbnail's corners"; if !(__mbt_aa_34172) { panic("assertion failed at zoom_flight_wbtest.mbt:333: " + __mbt_aa_34173) } }
+    { let __mbt_aa_34315 = tl > 4.0 && tl == tr && tl == br && tl == bl; let __mbt_aa_34316 : String = "the thumbnail's corners"; if !(__mbt_aa_34315) { panic("assertion failed at zoom_flight_wbtest.mbt:333: " + __mbt_aa_34316) } }
     t.tap(x, y)
     let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
     zf_none(zf_uneven_frames(t, pic_flight_end(t, v)), "film \{film}, out")

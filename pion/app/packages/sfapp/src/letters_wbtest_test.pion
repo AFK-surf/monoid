@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -23,39 +23,39 @@ test "letters are not in the chat: from its sheet, the chats written with, one o
   new_run()
   let base = sffixture::fixture("chat-info")
   let asked : Array[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] = []
-  let src : sfbase::Source = { let __mbt_su_b_15106 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_15137 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = base.topic(name, params).get().snapshot()
     match (name, t.value) {
-      ("chat", Some(v)) => { let __mbt_su_b_15107 : sfbase::Topic = t; sfbase::Topic::{ value: Some(sffixture::fix_with_letters(v)), error: __mbt_su_b_15107.error, version: __mbt_su_b_15107.version } }
+      ("chat", Some(v)) => { let __mbt_su_b_15138 : sfbase::Topic = t; sfbase::Topic::{ value: Some(sffixture::fix_with_letters(v)), error: __mbt_su_b_15138.error, version: __mbt_su_b_15138.version } }
       ("chatLetters", _) => {
         asked.push(params)
-        { let __mbt_su_b_15108 : sfbase::Topic = t; sfbase::Topic::{ value: Some(sffixture::fix_letters()), error: __mbt_su_b_15108.error, version: __mbt_su_b_15108.version } }
+        { let __mbt_su_b_15139 : sfbase::Topic = t; sfbase::Topic::{ value: Some(sffixture::fix_letters()), error: __mbt_su_b_15139.error, version: __mbt_su_b_15139.version } }
       }
       _ => t
     }
-  }, topic_key: __mbt_su_b_15106.topic_key, topic_keyed: __mbt_su_b_15106.topic_keyed, topic_scope: __mbt_su_b_15106.topic_scope, topic_alive: __mbt_su_b_15106.topic_alive, topic_lease_own: __mbt_su_b_15106.topic_lease_own, waits: __mbt_su_b_15106.waits, generation: __mbt_su_b_15106.generation, call: __mbt_su_b_15106.call, call_bytes: __mbt_su_b_15106.call_bytes, read_bytes: __mbt_su_b_15106.read_bytes, read_going: __mbt_su_b_15106.read_going, stream: __mbt_su_b_15106.stream, cancel: __mbt_su_b_15106.cancel, sign_in: __mbt_su_b_15106.sign_in, signing_in: __mbt_su_b_15106.signing_in, sign_in_step: __mbt_su_b_15106.sign_in_step, picture: __mbt_su_b_15106.picture, picture_waits: __mbt_su_b_15106.picture_waits, fatal: __mbt_su_b_15106.fatal, file: __mbt_su_b_15106.file, poster: __mbt_su_b_15106.poster, draft_picture: __mbt_su_b_15106.draft_picture, images: __mbt_su_b_15106.images, now: __mbt_su_b_15106.now, leave: __mbt_su_b_15106.leave, release: __mbt_su_b_15106.release, refresh: __mbt_su_b_15106.refresh, read_only: __mbt_su_b_15106.read_only, reads_ahead: __mbt_su_b_15106.reads_ahead, asks_devices: __mbt_su_b_15106.asks_devices, asks_outline: __mbt_su_b_15106.asks_outline, switches_ahead: __mbt_su_b_15106.switches_ahead, asks_station_updates: __mbt_su_b_15106.asks_station_updates, asks_station_move: __mbt_su_b_15106.asks_station_move, asks_station_workspaces: __mbt_su_b_15106.asks_station_workspaces, asks_terminals: __mbt_su_b_15106.asks_terminals, asks_agent_rates: __mbt_su_b_15106.asks_agent_rates, swr_views: __mbt_su_b_15106.swr_views, gates_opens: __mbt_su_b_15106.gates_opens } }
+  }, topic_key: __mbt_su_b_15137.topic_key, topic_keyed: __mbt_su_b_15137.topic_keyed, topic_scope: __mbt_su_b_15137.topic_scope, topic_alive: __mbt_su_b_15137.topic_alive, topic_lease_own: __mbt_su_b_15137.topic_lease_own, waits: __mbt_su_b_15137.waits, generation: __mbt_su_b_15137.generation, call: __mbt_su_b_15137.call, call_bytes: __mbt_su_b_15137.call_bytes, read_bytes: __mbt_su_b_15137.read_bytes, read_going: __mbt_su_b_15137.read_going, stream: __mbt_su_b_15137.stream, cancel: __mbt_su_b_15137.cancel, sign_in: __mbt_su_b_15137.sign_in, signing_in: __mbt_su_b_15137.signing_in, sign_in_step: __mbt_su_b_15137.sign_in_step, picture: __mbt_su_b_15137.picture, picture_waits: __mbt_su_b_15137.picture_waits, fatal: __mbt_su_b_15137.fatal, file: __mbt_su_b_15137.file, poster: __mbt_su_b_15137.poster, draft_picture: __mbt_su_b_15137.draft_picture, images: __mbt_su_b_15137.images, now: __mbt_su_b_15137.now, leave: __mbt_su_b_15137.leave, release: __mbt_su_b_15137.release, refresh: __mbt_su_b_15137.refresh, read_only: __mbt_su_b_15137.read_only, reads_ahead: __mbt_su_b_15137.reads_ahead, asks_devices: __mbt_su_b_15137.asks_devices, asks_outline: __mbt_su_b_15137.asks_outline, switches_ahead: __mbt_su_b_15137.switches_ahead, asks_station_updates: __mbt_su_b_15137.asks_station_updates, asks_station_move: __mbt_su_b_15137.asks_station_move, asks_station_workspaces: __mbt_su_b_15137.asks_station_workspaces, asks_terminals: __mbt_su_b_15137.asks_terminals, asks_agent_rates: __mbt_su_b_15137.asks_agent_rates, swr_views: __mbt_su_b_15137.swr_views, gates_opens: __mbt_su_b_15137.gates_opens } }
   open_fixture_over("chat-info", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/letters_wbtest.mbt:25:11-25:100@stillfail")
   t.run_for(ui::move_most_ms)
   // the chat's sheet open over it: a row for them, saying how many; none of them in the chat
-  { let __mbt_aa_15109 = t.find("agent 往来") is Some(_); let __mbt_aa_15110 : String = "its row in the chat's sheet"; if !(__mbt_aa_15109) { panic("assertion failed at letters_wbtest.mbt:28: " + __mbt_aa_15110) } }
-  { let __mbt_aa_15111 = t.find("4 条") is Some(_); mbt_compat::assert_true(__mbt_aa_15111, "letters_wbtest.mbt:29") }
-  { let __mbt_aa_15112 = t.find("补充一点") is Option::None; let __mbt_aa_15113 : String = "not in the chat"; if !(__mbt_aa_15112) { panic("assertion failed at letters_wbtest.mbt:30: " + __mbt_aa_15113) } }
+  { let __mbt_aa_15140 = t.find("agent 往来") is Some(_); let __mbt_aa_15141 : String = "its row in the chat's sheet"; if !(__mbt_aa_15140) { panic("assertion failed at letters_wbtest.mbt:28: " + __mbt_aa_15141) } }
+  { let __mbt_aa_15142 = t.find("4 条") is Some(_); mbt_compat::assert_true(__mbt_aa_15142, "letters_wbtest.mbt:29") }
+  { let __mbt_aa_15143 = t.find("补充一点") is Option::None; let __mbt_aa_15144 : String = "not in the chat"; if !(__mbt_aa_15143) { panic("assertion failed at letters_wbtest.mbt:30: " + __mbt_aa_15144) } }
   t.tap_text("agent 往来")
   // (the chat's sheet goes, theirs comes up, to where it rests)
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_15114 = asked.length() > 0; mbt_compat::assert_true(__mbt_aa_15114, "letters_wbtest.mbt:34") }
+  { let __mbt_aa_15145 = asked.length() > 0; mbt_compat::assert_true(__mbt_aa_15145, "letters_wbtest.mbt:34") }
   let of_chat : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::string("ws1/st1")), ("thread", mbt_compat::MbtJson::number(7.0))])
-  { let __mbt_aa_15115 = asked[0]; let __mbt_aa_15116 = of_chat; if !(__mbt_aa_15115 == __mbt_aa_15116) { panic("assert_eq failed at letters_wbtest.mbt:36") } }
+  { let __mbt_aa_15146 = asked[0]; let __mbt_aa_15147 = of_chat; if !(__mbt_aa_15146 == __mbt_aa_15147) { panic("assert_eq failed at letters_wbtest.mbt:36") } }
   // the chats written with, a row each: how many and when, the last letter in brief; none of the letters yet
-  { let __mbt_aa_15117 = t.find("BFT 备份尺寸分析") is Some(_); mbt_compat::assert_true(__mbt_aa_15117, "letters_wbtest.mbt:38") }
-  { let __mbt_aa_15118 = t.find("3 条 · 5 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_15118, "letters_wbtest.mbt:39") }
-  { let __mbt_aa_15119 = t.find("1 条 · 4 分钟前") is Some(_); let __mbt_aa_15120 : String = "the one written with last, first"; if !(__mbt_aa_15119) { panic("assertion failed at letters_wbtest.mbt:40: " + __mbt_aa_15120) } }
-  { let __mbt_aa_15121 = t.find("补充一点：系统自带的") is Some(_); mbt_compat::assert_true(__mbt_aa_15121, "letters_wbtest.mbt:41") }
-  { let __mbt_aa_15122 = t.find("用户让精简备份") is Option::None; let __mbt_aa_15123 : String = "its letters once opened"; if !(__mbt_aa_15122) { panic("assertion failed at letters_wbtest.mbt:42: " + __mbt_aa_15123) } }
+  { let __mbt_aa_15148 = t.find("BFT 备份尺寸分析") is Some(_); mbt_compat::assert_true(__mbt_aa_15148, "letters_wbtest.mbt:38") }
+  { let __mbt_aa_15149 = t.find("3 条 · 5 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_15149, "letters_wbtest.mbt:39") }
+  { let __mbt_aa_15150 = t.find("1 条 · 4 分钟前") is Some(_); let __mbt_aa_15151 : String = "the one written with last, first"; if !(__mbt_aa_15150) { panic("assertion failed at letters_wbtest.mbt:40: " + __mbt_aa_15151) } }
+  { let __mbt_aa_15152 = t.find("补充一点：系统自带的") is Some(_); mbt_compat::assert_true(__mbt_aa_15152, "letters_wbtest.mbt:41") }
+  { let __mbt_aa_15153 = t.find("用户让精简备份") is Option::None; let __mbt_aa_15154 : String = "its letters once opened"; if !(__mbt_aa_15153) { panic("assertion failed at letters_wbtest.mbt:42: " + __mbt_aa_15154) } }
   t.tap_text("BFT 备份尺寸分析")
   t.frame()
-  { let __mbt_aa_15124 = t.find("用户让精简备份") is Some(_); let __mbt_aa_15125 : String = "coming in"; if !(__mbt_aa_15124) { panic("assertion failed at letters_wbtest.mbt:45: " + __mbt_aa_15125) } }
-  { let __mbt_aa_15126 = t.find("已替换") is Some(_); let __mbt_aa_15127 : String = "going out"; if !(__mbt_aa_15126) { panic("assertion failed at letters_wbtest.mbt:46: " + __mbt_aa_15127) } }
-  { let __mbt_aa_15128 = t.find("「BFT 备份尺寸分析」的 agent") is Some(_); mbt_compat::assert_true(__mbt_aa_15128, "letters_wbtest.mbt:47") }
+  { let __mbt_aa_15155 = t.find("用户让精简备份") is Some(_); let __mbt_aa_15156 : String = "coming in"; if !(__mbt_aa_15155) { panic("assertion failed at letters_wbtest.mbt:45: " + __mbt_aa_15156) } }
+  { let __mbt_aa_15157 = t.find("已替换") is Some(_); let __mbt_aa_15158 : String = "going out"; if !(__mbt_aa_15157) { panic("assertion failed at letters_wbtest.mbt:46: " + __mbt_aa_15158) } }
+  { let __mbt_aa_15159 = t.find("「BFT 备份尺寸分析」的 agent") is Some(_); mbt_compat::assert_true(__mbt_aa_15159, "letters_wbtest.mbt:47") }
 }

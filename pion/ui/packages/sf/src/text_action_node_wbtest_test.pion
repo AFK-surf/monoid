@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -34,10 +34,10 @@ test "words pressed: a button by their words, pressed once; disabled, none" {
   })
   t.click(.Button, label="显示全部 12 个")
   t.draw()
-  { let __mbt_aa_8987 = t.get(.Button, label="换一个").disabled; let __mbt_aa_8988 = true; if !(__mbt_aa_8987 == __mbt_aa_8988) { panic("assert_eq failed at text_action_node_wbtest.mbt:23") } }
+  { let __mbt_aa_9008 = t.get(.Button, label="换一个").disabled; let __mbt_aa_9009 = true; if !(__mbt_aa_9008 == __mbt_aa_9009) { panic("assert_eq failed at text_action_node_wbtest.mbt:23") } }
   t.click(.Button, label="换一个")
   t.draw()
-  { let __mbt_aa_8989 = pressed.v; let __mbt_aa_8990 = 1; if !(__mbt_aa_8989 == __mbt_aa_8990) { panic("assert_eq failed at text_action_node_wbtest.mbt:26") } }
+  { let __mbt_aa_9010 = pressed.v; let __mbt_aa_9011 = 1; if !(__mbt_aa_9010 == __mbt_aa_9011) { panic("assert_eq failed at text_action_node_wbtest.mbt:26") } }
 }
 
 ///|
@@ -65,9 +65,9 @@ test "blocks pressed: chosen read out selected, open read out expanded, a toggle
   t.click(.Button, label="权限")
   t.click(.Button, label="全屏")
   t.draw()
-  { let __mbt_aa_8991 = mbt_compat::arr_map(t.all(.Button, selected=true), fn(s) { s.label }); let __mbt_aa_8992 = ["b"]; if !(__mbt_aa_8991 == __mbt_aa_8992) { panic("assert_eq failed at text_action_node_wbtest.mbt:54") } }
-  { let __mbt_aa_8993 = mbt_compat::arr_map(t.all(.Button, expanded=true), fn(s) { s.label }); let __mbt_aa_8994 = ["权限"]; if !(__mbt_aa_8993 == __mbt_aa_8994) { panic("assert_eq failed at text_action_node_wbtest.mbt:55") } }
-  { let __mbt_aa_8995 = t.get(.Button, label="全屏").pressed; if !(__mbt_aa_8995 == Some(true)) { panic("assert_eq failed at text_action_node_wbtest.mbt:56") } }
+  { let __mbt_aa_9012 = mbt_compat::arr_map(t.all(.Button, selected=true), fn(s) { s.label }); let __mbt_aa_9013 = ["b"]; if !(__mbt_aa_9012 == __mbt_aa_9013) { panic("assert_eq failed at text_action_node_wbtest.mbt:54") } }
+  { let __mbt_aa_9014 = mbt_compat::arr_map(t.all(.Button, expanded=true), fn(s) { s.label }); let __mbt_aa_9015 = ["权限"]; if !(__mbt_aa_9014 == __mbt_aa_9015) { panic("assert_eq failed at text_action_node_wbtest.mbt:55") } }
+  { let __mbt_aa_9016 = t.get(.Button, label="全屏").pressed; if !(__mbt_aa_9016 == Some(true)) { panic("assert_eq failed at text_action_node_wbtest.mbt:56") } }
 }
 
 ///|
@@ -83,7 +83,7 @@ test "a block pressed only while it goes somewhere: a button then, else nothing 
   t.draw()
   goes.set(false)
   t.draw()
-  { let __mbt_aa_8996 = (went.v, t.all(.Button, label="下一步").length()); let __mbt_aa_8997 = (1, 0); if !(__mbt_aa_8996 == __mbt_aa_8997) { panic("assert_eq failed at text_action_node_wbtest.mbt:72") } }
+  { let __mbt_aa_9017 = (went.v, t.all(.Button, label="下一步").length()); let __mbt_aa_9018 = (1, 0); if !(__mbt_aa_9017 == __mbt_aa_9018) { panic("assert_eq failed at text_action_node_wbtest.mbt:72") } }
 }
 
 ///|
@@ -107,7 +107,7 @@ test "a block pressed whose name never changes (label_is): a button by it, press
   }
   t.enter()
   t.draw()
-  { let __mbt_aa_8998 = (s.actions.contains(view::Action::Activate), at, pressed.v); let __mbt_aa_8999 = (true, "Claude · Studio", 2); if !(__mbt_aa_8998 == __mbt_aa_8999) { panic("assert_eq failed at text_action_node_wbtest.mbt:96") } }
+  { let __mbt_aa_9019 = (s.actions.contains(view::Action::Activate), at, pressed.v); let __mbt_aa_9020 = (true, "Claude · Studio", 2); if !(__mbt_aa_9019 == __mbt_aa_9020) { panic("assert_eq failed at text_action_node_wbtest.mbt:96") } }
 }
 
 ///|
@@ -123,5 +123,5 @@ test "a block pressed only while it goes somewhere, in its pick's own node (in_p
   t.draw()
   goes.set(false)
   t.draw()
-  { let __mbt_aa_9000 = (went.v, t.all(.Button, label="下一步").length(), t.find("下一步") is Some(_)); let __mbt_aa_9001 = (1, 0, true); if !(__mbt_aa_9000 == __mbt_aa_9001) { panic("assert_eq failed at text_action_node_wbtest.mbt:112") } }
+  { let __mbt_aa_9021 = (went.v, t.all(.Button, label="下一步").length(), t.find("下一步") is Some(_)); let __mbt_aa_9022 = (1, 0, true); if !(__mbt_aa_9021 == __mbt_aa_9022) { panic("assert_eq failed at text_action_node_wbtest.mbt:112") } }
 }

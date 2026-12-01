@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "motion"
@@ -249,7 +249,7 @@ fn side_narrower(src : sfbase::Source, n : view::View, serial : Int, pane : Doub
   }
   let laid = laid_toward(pane - way.value_at(t), pane - way.value_at(way.starts_at()), pane - way.target(), from_side?=mbt_compat::ordered_map_get_mapkey(panel_own.from_side, key))
   if centred {
-    { let __mbt_su_b_54 : sfbase::ColumnLaid = laid; sfbase::ColumnLaid::{ by: __mbt_su_b_54.by, across: -laid.by / 2.0, laid: __mbt_su_b_54.laid, toward: __mbt_su_b_54.toward, toward_by: __mbt_su_b_54.toward_by } }
+    { let __mbt_su_b_84 : sfbase::ColumnLaid = laid; sfbase::ColumnLaid::{ by: __mbt_su_b_84.by, across: -laid.by / 2.0, laid: __mbt_su_b_84.laid, toward: __mbt_su_b_84.toward, toward_by: __mbt_su_b_84.toward_by } }
   } else {
     laid
   }
@@ -763,10 +763,25 @@ fn side_own_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab 
         // (over the whole window, the command key not held as it was pressed: sfbase's tab_full.mbt; not in the panel
         // yet, only to go there, lone)
         let full = sfbase::full_asked()
-        let lone = full && !side_now(src, r).0.contains("service:" + job)
-        side_tab_open(src, r, "service:" + job)
+        let tab_key = "service:" + job
+        let in_panel = side_now(src, r).0.contains(tab_key) && tab_is_live(r, tab_key)
+        let lone = full && !in_panel
+        if lone {
+          if sfbase::tab_window_front(r, tab_key) is Some(_) {
+            return
+          }
+          side_under(src, r, "open", tab_key)
+          sfbase::tab_full_open(r, tab_key, lone=true)
+          return
+        }
+        let keep_lone = full &&
+        signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, tab_key) }) &&
+        sfbase::tab_full_lone()
+        if !keep_lone {
+          side_tab_open(src, r, tab_key)
+        }
         if full {
-          sfbase::tab_full_open(r, "service:" + job, lone=lone)
+          sfbase::tab_full_open(r, tab_key, lone=keep_lone)
         }
       })
       // (what its press asked, taken over by what it read as it was made: side_front_pressed)
@@ -776,7 +791,7 @@ fn side_own_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab 
     // (once its view, and so its thread, is read: what both show is the thread's)
     // (its head alone: sfbase's chat_view_now)
     s.switch_by(fn() { mbt_compat::opt_bind(sfbase::chat_view_now(src, r), fn(v) { v.thread }) }, fn(t, thread) {
-      t.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:852:7-852:22@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:852:7-852:48@stillfail") |> ignore
+      t.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:867:7-867:22@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:867:7-867:48@stillfail") |> ignore
       guard thread is Some(th) else { return }
       if tab == "letters" {
         let first = signals::untracked(fn() { sfbase::chat_view_now(src, r) })
@@ -785,8 +800,8 @@ fn side_own_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab 
       } else {
         sfpages::things_node(t, src, r, th, fn(seq) { sfbase::go_to(r, seq) }, beside=true)
       }
-    }, loc="src/sfdesk/panel_node.mbt:851:5-861:7@stillfail")
-  }, loc="src/sfdesk/panel_node.mbt:813:3-862:5@stillfail")
+    }, loc="src/sfdesk/panel_node.mbt:866:5-876:7@stillfail")
+  }, loc="src/sfdesk/panel_node.mbt:813:3-877:5@stillfail")
   |> ignore
 }
 
@@ -810,17 +825,17 @@ fn side_files_tab(front : String) -> Option[String] {
 /// of what the pointer rests on in `tips`.
 fn side_files_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, station : String, foot : () -> ui::Style, tips : sf::TipLayer) -> Unit {
   q.box(fn(s) {
-    s.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:886:5-886:20@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.mbt:886:5-886:36@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:886:5-886:57@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:886:5-886:83@stillfail").clips(.Is(true), loc="src/sfdesk/panel_node.mbt:886:5-886:99@stillfail") |> ignore
+    s.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:901:5-901:20@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.mbt:901:5-901:36@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:901:5-901:57@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:901:5-901:83@stillfail").clips(.Is(true), loc="src/sfdesk/panel_node.mbt:901:5-901:99@stillfail") |> ignore
     s.pick(fn() { mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }, fn(p, id) {
       guard id is Some(ws) else { return }
-      p.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:889:7-889:22@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:889:7-889:48@stillfail") |> ignore
+      p.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:904:7-904:22@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:904:7-904:48@stillfail") |> ignore
       if station == "" {
         files_tab_node(p, src, ws, tabs_key(r), r.station, foot, tips)
       } else {
         files_tab_node(p, src, ws, tabs_key(r), station, foot, tips, only_station=true, scope_=station_files_scope(r, station))
       }
-    }, loc="src/sfdesk/panel_node.mbt:887:5-895:7@stillfail")
-  }, loc="src/sfdesk/panel_node.mbt:885:3-896:5@stillfail")
+    }, loc="src/sfdesk/panel_node.mbt:902:5-910:7@stillfail")
+  }, loc="src/sfdesk/panel_node.mbt:900:3-911:5@stillfail")
   |> ignore
 }
 
@@ -841,10 +856,10 @@ fn side_station_tab(front : String) -> Option[String] {
 /// tape (`on_tape`), in a panel of its own, its cards the panel's (@sf.pane_lent), as tape_made's pages are.
 fn side_station_node(q : view::View, src : sfbase::Source, station : String, tips : sf::TipLayer, width : () -> Double, on_tape : Bool) -> Unit {
   q.box(fn(s) {
-    s.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:924:5-924:20@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.mbt:924:5-924:36@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:924:5-924:57@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:924:5-924:83@stillfail") |> ignore
+    s.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:939:5-939:20@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.mbt:939:5-939:36@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:939:5-939:57@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:939:5-939:83@stillfail") |> ignore
     s.pick(fn() { mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }, fn(p, _id) {
       guard signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(w) else { return }
-      p.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:927:7-927:22@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:927:7-927:48@stillfail") |> ignore
+      p.grow(.Is(1.0), loc="src/sfdesk/panel_node.mbt:942:7-942:22@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.mbt:942:7-942:48@stillfail") |> ignore
       let core = sfbase::settings_core(src, w)
       let here = fn() { settings::here_of(core, w.id, w.name) }
       settings::frame(core, signals::untracked(here))
@@ -857,8 +872,8 @@ fn side_station_node(q : view::View, src : sfbase::Source, station : String, tip
       sfpages::station_node(p, core, src, here, station, on_back=fn() { }, frame=fn() {
         sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: true }
       }, width=width, tips=tips)
-    }, loc="src/sfdesk/panel_node.mbt:925:5-940:7@stillfail")
-  }, loc="src/sfdesk/panel_node.mbt:923:3-941:5@stillfail")
+    }, loc="src/sfdesk/panel_node.mbt:940:5-955:7@stillfail")
+  }, loc="src/sfdesk/panel_node.mbt:938:3-956:5@stillfail")
   |> ignore
 }
 
@@ -873,22 +888,22 @@ fn side_bar_clip_node(parent : view::View, src : sfbase::Source, at : () -> Doub
   parent.box(fn(c) {
     let sliding_win = fn() { ui::window_keys_own_now() && at() < side_whole(src, c) - 0.5 }
     c
-    .shrink(.Is(0.0), loc="src/sfdesk/panel_node.mbt:960:5-961:21@stillfail")
-    .clips(.By(sliding_win), loc="src/sfdesk/panel_node.mbt:960:5-962:28@stillfail")
-    .bounds_input(.By(sliding_win), loc="src/sfdesk/panel_node.mbt:960:5-963:35@stillfail")
+    .shrink(.Is(0.0), loc="src/sfdesk/panel_node.mbt:975:5-976:21@stillfail")
+    .clips(.By(sliding_win), loc="src/sfdesk/panel_node.mbt:975:5-977:28@stillfail")
+    .bounds_input(.By(sliding_win), loc="src/sfdesk/panel_node.mbt:975:5-978:35@stillfail")
     .width(.By(fn() {
       if sliding_win() {
         Some(sf::dmax(0.0, at() - sf::window_keys_room(roots=ui::tree_corner_roots_now())))
       } else {
         Option::None
       }
-    }), loc="src/sfdesk/panel_node.mbt:960:5-972:6@stillfail")
+    }), loc="src/sfdesk/panel_node.mbt:975:5-987:6@stillfail")
     |> ignore
     c.box(fn(inner) {
-      inner.shrink(.Is(0.0), loc="src/sfdesk/panel_node.mbt:975:7-975:28@stillfail").width(.By(fn() { if ui::window_keys_own_now() { Some(side_whole(src, inner)) } else { Option::None } }), loc="src/sfdesk/panel_node.mbt:975:7-975:124@stillfail") |> ignore
+      inner.shrink(.Is(0.0), loc="src/sfdesk/panel_node.mbt:990:7-990:28@stillfail").width(.By(fn() { if ui::window_keys_own_now() { Some(side_whole(src, inner)) } else { Option::None } }), loc="src/sfdesk/panel_node.mbt:990:7-990:124@stillfail") |> ignore
       make(inner)
-    }, loc="src/sfdesk/panel_node.mbt:974:5-977:7@stillfail")
+    }, loc="src/sfdesk/panel_node.mbt:989:5-992:7@stillfail")
     |> ignore
-  }, loc="src/sfdesk/panel_node.mbt:958:3-979:5@stillfail")
+  }, loc="src/sfdesk/panel_node.mbt:973:3-994:5@stillfail")
   |> ignore
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -24,7 +24,7 @@ import "view"
 fn named_at(t : ui::Tester, label : String) -> Option[(Double, Double, Double, Double)] {
   let all = mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(s) { !s.hidden && s.label == label && s.role is view::Role::Button }), fn(s) { s.rect })
   if all.length() > 1 {
-    { let __mbt_aa_33491 = "\{all.length()} buttons named \{label}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = all; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_33491, "window_keys_wbtest.mbt:10") }
+    { let __mbt_aa_33634 = "\{all.length()} buttons named \{label}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = all; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_33634, "window_keys_wbtest.mbt:10") }
   }
   mbt_compat::arr_get(all, 0)
 }
@@ -50,7 +50,7 @@ fn past_rule(t : ui::Tester, x : Double) -> Option[String] {
 fn assert_no_wk_faults(t : ui::Tester, at : String) -> Unit {
   let faults = t.window_keys_faults()
   if !faults.is_empty() {
-    { let __mbt_aa_33492 = "\{at}: \{faults.length()} window_keys_faults:\n" + faults.join("\n"); mbt_compat::fail(__mbt_aa_33492, "window_keys_wbtest.mbt:36") }
+    { let __mbt_aa_33635 = "\{at}: \{faults.length()} window_keys_faults:\n" + faults.join("\n"); mbt_compat::fail(__mbt_aa_33635, "window_keys_wbtest.mbt:36") }
   }
 }
 
@@ -64,30 +64,30 @@ test "a Windows window laid out Large: its own buttons at the top row's right, 9
   match named_at(t, "关闭窗口") {
     Some((cx, cy, cw, ch)) => {
 
-      { let __mbt_aa_33494 = (cx + cw, cy, cw, ch); let __mbt_aa_33495 = (1269.0, 11.0, 32.0, 32.0); if !(__mbt_aa_33494 == __mbt_aa_33495) { panic("assert_eq failed at window_keys_wbtest.mbt:48") } }
+      { let __mbt_aa_33637 = (cx + cw, cy, cw, ch); let __mbt_aa_33638 = (1269.0, 11.0, 32.0, 32.0); if !(__mbt_aa_33637 == __mbt_aa_33638) { panic("assert_eq failed at window_keys_wbtest.mbt:48") } }
       match named_at(t, "最大化") {
         Some((zx, zy, _, _)) => {
 
-          { let __mbt_aa_33497 = (zx, zy); let __mbt_aa_33498 = (cx - 34.0, 11.0); if !(__mbt_aa_33497 == __mbt_aa_33498) { panic("assert_eq failed at window_keys_wbtest.mbt:50") } }
+          { let __mbt_aa_33640 = (zx, zy); let __mbt_aa_33641 = (cx - 34.0, 11.0); if !(__mbt_aa_33640 == __mbt_aa_33641) { panic("assert_eq failed at window_keys_wbtest.mbt:50") } }
           match named_at(t, "最小化") {
             Some((mx, _, _, _)) => {
 
-              { let __mbt_aa_33500 = mx; let __mbt_aa_33501 = zx - 34.0; if !(__mbt_aa_33500 == __mbt_aa_33501) { panic("assert_eq failed at window_keys_wbtest.mbt:52") } }
+              { let __mbt_aa_33643 = mx; let __mbt_aa_33644 = zx - 34.0; if !(__mbt_aa_33643 == __mbt_aa_33644) { panic("assert_eq failed at window_keys_wbtest.mbt:52") } }
               // the maximize one's place, the host's (the pointer there is its)
-              { let __mbt_aa_33502 = t.window_snap_rect(); let __mbt_aa_33503 = (zx, zy, 32.0, 32.0); if !(__mbt_aa_33502 == __mbt_aa_33503) { panic("assert_eq failed at window_keys_wbtest.mbt:54") } }
+              { let __mbt_aa_33645 = t.window_snap_rect(); let __mbt_aa_33646 = (zx, zy, 32.0, 32.0); if !(__mbt_aa_33645 == __mbt_aa_33646) { panic("assert_eq failed at window_keys_wbtest.mbt:54") } }
               // the chat's bar's keys before their pill (its outer edge 2 before the first)
-              { let __mbt_aa_33504 = past_rule(t, mx - 2.0); if !(__mbt_aa_33504 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:56") } }
+              { let __mbt_aa_33647 = past_rule(t, mx - 2.0); if !(__mbt_aa_33647 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:56") } }
               // its top row drags the window but for what is pressed there, the buttons among it
-              { let __mbt_aa_33505 = t.drags_window_at(700.0, 22.0); mbt_compat::assert_true(__mbt_aa_33505, "window_keys_wbtest.mbt:58") }
-              { let __mbt_aa_33506 = t.drags_window_at(cx + 16.0, 22.0); mbt_compat::assert_false(__mbt_aa_33506, "window_keys_wbtest.mbt:59") }
+              { let __mbt_aa_33648 = t.drags_window_at(700.0, 22.0); mbt_compat::assert_true(__mbt_aa_33648, "window_keys_wbtest.mbt:58") }
+              { let __mbt_aa_33649 = t.drags_window_at(cx + 16.0, 22.0); mbt_compat::assert_false(__mbt_aa_33649, "window_keys_wbtest.mbt:59") }
             }
-            _ => { { let __mbt_aa_33499 = "no minimize button"; mbt_compat::fail(__mbt_aa_33499, "window_keys_wbtest.mbt:51") } }
+            _ => { { let __mbt_aa_33642 = "no minimize button"; mbt_compat::fail(__mbt_aa_33642, "window_keys_wbtest.mbt:51") } }
           }
         }
-        _ => { { let __mbt_aa_33496 = "no maximize button"; mbt_compat::fail(__mbt_aa_33496, "window_keys_wbtest.mbt:49") } }
+        _ => { { let __mbt_aa_33639 = "no maximize button"; mbt_compat::fail(__mbt_aa_33639, "window_keys_wbtest.mbt:49") } }
       }
     }
-    _ => { { let __mbt_aa_33493 = "no close button"; mbt_compat::fail(__mbt_aa_33493, "window_keys_wbtest.mbt:47") } }
+    _ => { { let __mbt_aa_33636 = "no close button"; mbt_compat::fail(__mbt_aa_33636, "window_keys_wbtest.mbt:47") } }
   }
 }
 
@@ -96,25 +96,25 @@ test "a Windows window laid out Large: a new chat's Station 文件 before the wi
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="newchat-files", platform=3, window_corner=8.0, window_inset=true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33507 = sfbase::app.nav.top() == sfbase::Page::NewChat; mbt_compat::assert_true(__mbt_aa_33507, "window_keys_wbtest.mbt:67") }
+  { let __mbt_aa_33650 = sfbase::app.nav.top() == sfbase::Page::NewChat; mbt_compat::assert_true(__mbt_aa_33650, "window_keys_wbtest.mbt:67") }
   match named_at(t, "最小化") {
     Some((mx, _, _, _)) => {
 
       // kept open: the panel's bar's switch before them
-      { let __mbt_aa_33509 = past_rule(t, mx - 2.0); if !(__mbt_aa_33509 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:70") } }
+      { let __mbt_aa_33652 = past_rule(t, mx - 2.0); if !(__mbt_aa_33652 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:70") } }
       // closed: 文件 at the page's end before their pill, as a chat's bar's last is (it stood under close)
       t.click(.Button, label="收起侧栏")
       t.run_for(ui::move_most_ms)
       match named_at(t, "Station 文件") {
         Some((fx, _, fw, _)) => {
 
-          { let __mbt_aa_33511 = fx + fw; let __mbt_aa_33512 = mx - 2.0 - 12.0; if !(__mbt_aa_33511 == __mbt_aa_33512) { panic("assert_eq failed at window_keys_wbtest.mbt:75") } }
-          { let __mbt_aa_33513 = past_rule(t, mx - 2.0); if !(__mbt_aa_33513 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:76") } }
+          { let __mbt_aa_33654 = fx + fw; let __mbt_aa_33655 = mx - 2.0 - 12.0; if !(__mbt_aa_33654 == __mbt_aa_33655) { panic("assert_eq failed at window_keys_wbtest.mbt:75") } }
+          { let __mbt_aa_33656 = past_rule(t, mx - 2.0); if !(__mbt_aa_33656 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:76") } }
         }
-        _ => { { let __mbt_aa_33510 = "no Station 文件"; mbt_compat::fail(__mbt_aa_33510, "window_keys_wbtest.mbt:74") } }
+        _ => { { let __mbt_aa_33653 = "no Station 文件"; mbt_compat::fail(__mbt_aa_33653, "window_keys_wbtest.mbt:74") } }
       }
     }
-    _ => { { let __mbt_aa_33508 = "no minimize button"; mbt_compat::fail(__mbt_aa_33508, "window_keys_wbtest.mbt:68") } }
+    _ => { { let __mbt_aa_33651 = "no minimize button"; mbt_compat::fail(__mbt_aa_33651, "window_keys_wbtest.mbt:68") } }
   }
 }
 
@@ -131,7 +131,7 @@ test "a Windows window's buttons: minimize and close do what the window's do; ma
         Some((cx, cy, cw, ch)) => {
 
           t.tap(cx + cw / 2.0, cy + ch / 2.0)
-          { let __mbt_aa_33516 = t.window_acts(); let __mbt_aa_33517 = [1, 3]; if !(__mbt_aa_33516 == __mbt_aa_33517) { panic("assert_eq failed at window_keys_wbtest.mbt:88") } }
+          { let __mbt_aa_33659 = t.window_acts(); let __mbt_aa_33660 = [1, 3]; if !(__mbt_aa_33659 == __mbt_aa_33660) { panic("assert_eq failed at window_keys_wbtest.mbt:88") } }
           // the pointer on maximize, then pressing it, as the host says: lit, then held down (its press the host's)
           t.set_window_snap(1)
           t.run_for(sf::dur_ms)
@@ -141,13 +141,13 @@ test "a Windows window's buttons: minimize and close do what the window's do; ma
           // maximized, its button the one bringing it back
           t.set_window_zoomed(true)
           t.frame()
-          { let __mbt_aa_33518 = named_at(t, "还原") is Some(_); mbt_compat::assert_true(__mbt_aa_33518, "window_keys_wbtest.mbt:98") }
-          { let __mbt_aa_33519 = named_at(t, "最大化") is Option::None; mbt_compat::assert_true(__mbt_aa_33519, "window_keys_wbtest.mbt:99") }
+          { let __mbt_aa_33661 = named_at(t, "还原") is Some(_); mbt_compat::assert_true(__mbt_aa_33661, "window_keys_wbtest.mbt:98") }
+          { let __mbt_aa_33662 = named_at(t, "最大化") is Option::None; mbt_compat::assert_true(__mbt_aa_33662, "window_keys_wbtest.mbt:99") }
         }
-        _ => { { let __mbt_aa_33515 = "no close button"; mbt_compat::fail(__mbt_aa_33515, "window_keys_wbtest.mbt:86") } }
+        _ => { { let __mbt_aa_33658 = "no close button"; mbt_compat::fail(__mbt_aa_33658, "window_keys_wbtest.mbt:86") } }
       }
     }
-    _ => { { let __mbt_aa_33514 = "no minimize button"; mbt_compat::fail(__mbt_aa_33514, "window_keys_wbtest.mbt:84") } }
+    _ => { { let __mbt_aa_33657 = "no minimize button"; mbt_compat::fail(__mbt_aa_33657, "window_keys_wbtest.mbt:84") } }
   }
 }
 
@@ -159,12 +159,12 @@ test "a Windows window laid out Small: its buttons in the band over the page; on
   match named_at(t, "关闭窗口") {
     Some((cx, cy, cw, _)) => {
 
-      { let __mbt_aa_33521 = (cx + cw, cy); let __mbt_aa_33522 = (379.0, 11.0); if !(__mbt_aa_33521 == __mbt_aa_33522) { panic("assert_eq failed at window_keys_wbtest.mbt:108") } }
+      { let __mbt_aa_33664 = (cx + cw, cy); let __mbt_aa_33665 = (379.0, 11.0); if !(__mbt_aa_33664 == __mbt_aa_33665) { panic("assert_eq failed at window_keys_wbtest.mbt:108") } }
       // nothing of the page's in the band (54) under them
       for s in t.semantics() {
         let (_, sy, _, sh) = s.rect
         if !s.hidden && s.label != "" && !window_key_names.contains(s.label) && sy + sh > 0.0 && sy < 54.0 {
-          { let __mbt_aa_33523 = "\{s.label} in the band of the window's buttons"; mbt_compat::fail(__mbt_aa_33523, "window_keys_wbtest.mbt:113") }
+          { let __mbt_aa_33666 = "\{s.label} in the band of the window's buttons"; mbt_compat::fail(__mbt_aa_33666, "window_keys_wbtest.mbt:113") }
         }
       }
       // laid out Medium: on the tape's line, concentric with the top right corner of the panel at the window's edge (its
@@ -176,24 +176,24 @@ test "a Windows window laid out Small: its buttons in the band over the page; on
         Some((cx, cy, cw, _)) => {
 
           let line = sf::window_in + sf::tape_line
-          { let __mbt_aa_33525 = (cx + cw, cy); let __mbt_aa_33526 = (690.0 - line, line); if !(__mbt_aa_33525 == __mbt_aa_33526) { panic("assert_eq failed at window_keys_wbtest.mbt:123") } }
+          { let __mbt_aa_33668 = (cx + cw, cy); let __mbt_aa_33669 = (690.0 - line, line); if !(__mbt_aa_33668 == __mbt_aa_33669) { panic("assert_eq failed at window_keys_wbtest.mbt:123") } }
           match named_at(t, "最小化") {
             Some((mx, _, _, _)) => {
 
-              { let __mbt_aa_33528 = (sfdesk::tape_shows_right() - (690.0 - (mx - 2.0) + 6.0)).abs() < 1.0e-9; mbt_compat::assert_true(__mbt_aa_33528, "window_keys_wbtest.mbt:125") }
+              { let __mbt_aa_33671 = (sfdesk::tape_shows_right() - (690.0 - (mx - 2.0) + 6.0)).abs() < 1.0e-9; mbt_compat::assert_true(__mbt_aa_33671, "window_keys_wbtest.mbt:125") }
               // the page's panel brought over: where they are the same, its bar's keys before them
               t.tap(650.0, 400.0)
               t.run_for(ui::move_most_ms * 2.0)
-              { let __mbt_aa_33529 = mbt_compat::opt_map(named_at(t, "关闭窗口"), fn(r) { (r.0 + r.2, r.1) }); let __mbt_aa_33530 = Some((690.0 - line, line)); if !(__mbt_aa_33529 == __mbt_aa_33530) { panic("assert_eq failed at window_keys_wbtest.mbt:129") } }
-              { let __mbt_aa_33531 = past_rule(t, mx - 2.0); if !(__mbt_aa_33531 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:130") } }
+              { let __mbt_aa_33672 = mbt_compat::opt_map(named_at(t, "关闭窗口"), fn(r) { (r.0 + r.2, r.1) }); let __mbt_aa_33673 = Some((690.0 - line, line)); if !(__mbt_aa_33672 == __mbt_aa_33673) { panic("assert_eq failed at window_keys_wbtest.mbt:129") } }
+              { let __mbt_aa_33674 = past_rule(t, mx - 2.0); if !(__mbt_aa_33674 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:130") } }
             }
-            _ => { { let __mbt_aa_33527 = "no minimize button"; mbt_compat::fail(__mbt_aa_33527, "window_keys_wbtest.mbt:124") } }
+            _ => { { let __mbt_aa_33670 = "no minimize button"; mbt_compat::fail(__mbt_aa_33670, "window_keys_wbtest.mbt:124") } }
           }
         }
-        _ => { { let __mbt_aa_33524 = "no close button"; mbt_compat::fail(__mbt_aa_33524, "window_keys_wbtest.mbt:121") } }
+        _ => { { let __mbt_aa_33667 = "no close button"; mbt_compat::fail(__mbt_aa_33667, "window_keys_wbtest.mbt:121") } }
       }
     }
-    _ => { { let __mbt_aa_33520 = "no close button"; mbt_compat::fail(__mbt_aa_33520, "window_keys_wbtest.mbt:107") } }
+    _ => { { let __mbt_aa_33663 = "no close button"; mbt_compat::fail(__mbt_aa_33663, "window_keys_wbtest.mbt:107") } }
   }
 }
 
@@ -233,7 +233,7 @@ fn tape_bar_short_of_keys(mode : String, last : String, w : Double) -> Double {
   }
   let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=840.0, platform=3, window_corner=8.0, window_inset=true, loc="src/sfapp/window_keys_wbtest.mbt:167:11-175:4@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33532 = sfdesk::wide.tape.get(); let __mbt_aa_33533 : String = "\{mode} at \{mbt_compat::double_to_string(w)}: not on the tape"; if !(__mbt_aa_33532) { panic("assertion failed at window_keys_wbtest.mbt:177: " + __mbt_aa_33533) } }
+  { let __mbt_aa_33675 = sfdesk::wide.tape.get(); let __mbt_aa_33676 : String = "\{mode} at \{mbt_compat::double_to_string(w)}: not on the tape"; if !(__mbt_aa_33675) { panic("assertion failed at window_keys_wbtest.mbt:177: " + __mbt_aa_33676) } }
   if !(sfdesk::wide.tape_at.get() is Page) {
     page_over(t, w)
   }
@@ -241,14 +241,14 @@ fn tape_bar_short_of_keys(mode : String, last : String, w : Double) -> Double {
     Some((mx, _, _, _)) => {
 
       let at = mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(s) { !s.hidden && s.label == last }), fn(s) { s.rect })
-      match ({ let __mbt_ap_33536 = at; if (__mbt_ap_33536).length() == 1 { let __mbt_el_33537 = __mbt_ap_33536[0]; { let (x, y, kw, kh) = __mbt_el_33537; if (y + kh / 2.0 < sf::window_keys_band + sf::window_in) { Option::Some({
+      match ({ let __mbt_ap_33679 = at; if (__mbt_ap_33679).length() == 1 { let __mbt_el_33680 = __mbt_ap_33679[0]; { let (x, y, kw, kh) = __mbt_el_33680; if (y + kh / 2.0 < sf::window_keys_band + sf::window_in) { Option::Some({
 
         mx - (x + kw)
-      }) } else { Option::None } } } else { Option::None } }) { Option::Some(__mbt_gv_33538) => __mbt_gv_33538, Option::None => {
-        { let __mbt_aa_33535 = "\{mode} at \{mbt_compat::double_to_string(w)}: \{last} not one in the top row: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = at; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_33535, "window_keys_wbtest.mbt:184") }
+      }) } else { Option::None } } } else { Option::None } }) { Option::Some(__mbt_gv_33681) => __mbt_gv_33681, Option::None => {
+        { let __mbt_aa_33678 = "\{mode} at \{mbt_compat::double_to_string(w)}: \{last} not one in the top row: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = at; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_33678, "window_keys_wbtest.mbt:184") }
       } }
     }
-    _ => { { let __mbt_aa_33534 = "\{mode} at \{mbt_compat::double_to_string(w)}: no minimize button"; mbt_compat::fail(__mbt_aa_33534, "window_keys_wbtest.mbt:181") } }
+    _ => { { let __mbt_aa_33677 = "\{mode} at \{mbt_compat::double_to_string(w)}: no minimize button"; mbt_compat::fail(__mbt_aa_33677, "window_keys_wbtest.mbt:181") } }
   }
 }
 
@@ -261,7 +261,7 @@ test "a Windows window laid out Medium: a settings page's bar made as nodes ends
     let chat = tape_bar_short_of_keys("chat", "打开侧栏", w) - 2.0
     for page in [("settings-connects", "添加连接"), ("settings-usage", "7 天 30 天 累计"), ("settings-completion", "重新发现模型")] {
       let short = tape_bar_short_of_keys(page.0, page.1, w)
-      { let __mbt_aa_33539 = (short - chat).abs() < 1.0e-9; let __mbt_aa_33540 : String = "\{page.0} at \{mbt_compat::double_to_string(w)}: \{page.1} ends \{mbt_compat::double_to_string(short)} before minimize, a chat's bar's last \{mbt_compat::double_to_string(chat)}"; if !(__mbt_aa_33539) { panic("assertion failed at window_keys_wbtest.mbt:198: " + __mbt_aa_33540) } }
+      { let __mbt_aa_33682 = (short - chat).abs() < 1.0e-9; let __mbt_aa_33683 : String = "\{page.0} at \{mbt_compat::double_to_string(w)}: \{page.1} ends \{mbt_compat::double_to_string(short)} before minimize, a chat's bar's last \{mbt_compat::double_to_string(chat)}"; if !(__mbt_aa_33682) { panic("assertion failed at window_keys_wbtest.mbt:198: " + __mbt_aa_33683) } }
     }
   }
 }
@@ -318,7 +318,7 @@ test "a Windows window laid out Large: chat side panel open, close and interrupt
     Some((mx, _, _, _)) => {
 
       let limit = mx - 2.0
-      { let __mbt_aa_33542 = past_rule(t, limit); if !(__mbt_aa_33542 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:256") } }
+      { let __mbt_aa_33685 = past_rule(t, limit); if !(__mbt_aa_33685 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:256") } }
       match button_x_opt(t, "更多") {
         Some(more0) => {
 
@@ -346,14 +346,14 @@ test "a Windows window laid out Large: chat side panel open, close and interrupt
               t.click(.Button, label="打开侧栏")
               t.run_for(ui::move_most_ms * 2.0)
               t.each_frame(Option::None)
-              { let __mbt_aa_33545 = open_faults; if !(__mbt_aa_33545 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:283") } }
-              { let __mbt_aa_33546 = past_rule(t, limit); if !(__mbt_aa_33546 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:284") } }
-              { let __mbt_aa_33547 = open_more.length() >= 2 && open_more[open_more.length() - 1] < more0 - 50.0; let __mbt_aa_33548 : String = "open_more=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = open_more; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33547) { panic("assertion failed at window_keys_wbtest.mbt:285: " + __mbt_aa_33548) } }
+              { let __mbt_aa_33688 = open_faults; if !(__mbt_aa_33688 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:283") } }
+              { let __mbt_aa_33689 = past_rule(t, limit); if !(__mbt_aa_33689 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:284") } }
+              { let __mbt_aa_33690 = open_more.length() >= 2 && open_more[open_more.length() - 1] < more0 - 50.0; let __mbt_aa_33691 : String = "open_more=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = open_more; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33690) { panic("assertion failed at window_keys_wbtest.mbt:285: " + __mbt_aa_33691) } }
               for i in 1..<open_more.length() {
-                { let __mbt_aa_33549 = open_more[i] <= open_more[i - 1] + 0.5; let __mbt_aa_33550 : String = "open 更多 moved right at frame \{i}: \{mbt_compat::double_to_string(open_more[i - 1])} -> \{mbt_compat::double_to_string(open_more[i])} (all=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = open_more; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_33549) { panic("assertion failed at window_keys_wbtest.mbt:287: " + __mbt_aa_33550) } }
+                { let __mbt_aa_33692 = open_more[i] <= open_more[i - 1] + 0.5; let __mbt_aa_33693 : String = "open 更多 moved right at frame \{i}: \{mbt_compat::double_to_string(open_more[i - 1])} -> \{mbt_compat::double_to_string(open_more[i])} (all=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = open_more; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_33692) { panic("assertion failed at window_keys_wbtest.mbt:287: " + __mbt_aa_33693) } }
               }
               for i in 1..<open_info.length() {
-                { let __mbt_aa_33551 = open_info[i] <= open_info[i - 1] + 0.5; let __mbt_aa_33552 : String = "open 对话信息 moved right at frame \{i}: \{mbt_compat::double_to_string(open_info[i - 1])} -> \{mbt_compat::double_to_string(open_info[i])} (all=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = open_info; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_33551) { panic("assertion failed at window_keys_wbtest.mbt:293: " + __mbt_aa_33552) } }
+                { let __mbt_aa_33694 = open_info[i] <= open_info[i - 1] + 0.5; let __mbt_aa_33695 : String = "open 对话信息 moved right at frame \{i}: \{mbt_compat::double_to_string(open_info[i - 1])} -> \{mbt_compat::double_to_string(open_info[i])} (all=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = open_info; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_33694) { panic("assertion failed at window_keys_wbtest.mbt:293: " + __mbt_aa_33695) } }
               }
 
               // 2) Close side panel: every frame clear of window keys, 更多 & 对话信息 monotonically return right to exact start
@@ -377,16 +377,16 @@ test "a Windows window laid out Large: chat side panel open, close and interrupt
               t.click(.Button, label="收起侧栏")
               t.run_for(ui::move_most_ms * 2.0)
               t.each_frame(Option::None)
-              { let __mbt_aa_33553 = close_faults; if !(__mbt_aa_33553 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:322") } }
-              { let __mbt_aa_33554 = past_rule(t, limit); if !(__mbt_aa_33554 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:323") } }
+              { let __mbt_aa_33696 = close_faults; if !(__mbt_aa_33696 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:322") } }
+              { let __mbt_aa_33697 = past_rule(t, limit); if !(__mbt_aa_33697 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:323") } }
               for i in 1..<close_more.length() {
-                { let __mbt_aa_33555 = close_more[i] >= close_more[i - 1] - 0.5; let __mbt_aa_33556 : String = "close 更多 moved left at frame \{i}: \{mbt_compat::double_to_string(close_more[i - 1])} -> \{mbt_compat::double_to_string(close_more[i])} (all=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = close_more; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_33555) { panic("assertion failed at window_keys_wbtest.mbt:325: " + __mbt_aa_33556) } }
+                { let __mbt_aa_33698 = close_more[i] >= close_more[i - 1] - 0.5; let __mbt_aa_33699 : String = "close 更多 moved left at frame \{i}: \{mbt_compat::double_to_string(close_more[i - 1])} -> \{mbt_compat::double_to_string(close_more[i])} (all=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = close_more; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_33698) { panic("assertion failed at window_keys_wbtest.mbt:325: " + __mbt_aa_33699) } }
               }
               for i in 1..<close_info.length() {
-                { let __mbt_aa_33557 = close_info[i] >= close_info[i - 1] - 0.5; let __mbt_aa_33558 : String = "close 对话信息 moved left at frame \{i}: \{mbt_compat::double_to_string(close_info[i - 1])} -> \{mbt_compat::double_to_string(close_info[i])} (all=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = close_info; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_33557) { panic("assertion failed at window_keys_wbtest.mbt:331: " + __mbt_aa_33558) } }
+                { let __mbt_aa_33700 = close_info[i] >= close_info[i - 1] - 0.5; let __mbt_aa_33701 : String = "close 对话信息 moved left at frame \{i}: \{mbt_compat::double_to_string(close_info[i - 1])} -> \{mbt_compat::double_to_string(close_info[i])} (all=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = close_info; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_33700) { panic("assertion failed at window_keys_wbtest.mbt:331: " + __mbt_aa_33701) } }
               }
-              { let __mbt_aa_33559 = (close_more[close_more.length() - 1] - more0).abs() < 0.5; let __mbt_aa_33560 : String = "close 更多 ended at \{mbt_compat::double_to_string(close_more[close_more.length() - 1])}, expected \{mbt_compat::double_to_string(more0)}"; if !(__mbt_aa_33559) { panic("assertion failed at window_keys_wbtest.mbt:336: " + __mbt_aa_33560) } }
-              { let __mbt_aa_33561 = (close_info[close_info.length() - 1] - info0).abs() < 0.5; let __mbt_aa_33562 : String = "close 对话信息 ended at \{mbt_compat::double_to_string(close_info[close_info.length() - 1])}, expected \{mbt_compat::double_to_string(info0)}"; if !(__mbt_aa_33561) { panic("assertion failed at window_keys_wbtest.mbt:337: " + __mbt_aa_33562) } }
+              { let __mbt_aa_33702 = (close_more[close_more.length() - 1] - more0).abs() < 0.5; let __mbt_aa_33703 : String = "close 更多 ended at \{mbt_compat::double_to_string(close_more[close_more.length() - 1])}, expected \{mbt_compat::double_to_string(more0)}"; if !(__mbt_aa_33702) { panic("assertion failed at window_keys_wbtest.mbt:336: " + __mbt_aa_33703) } }
+              { let __mbt_aa_33704 = (close_info[close_info.length() - 1] - info0).abs() < 0.5; let __mbt_aa_33705 : String = "close 对话信息 ended at \{mbt_compat::double_to_string(close_info[close_info.length() - 1])}, expected \{mbt_compat::double_to_string(info0)}"; if !(__mbt_aa_33704) { panic("assertion failed at window_keys_wbtest.mbt:337: " + __mbt_aa_33705) } }
 
               // 3) Interrupted open -> close mid-flight: every frame clear of window keys and returns cleanly
               let mid_faults : Array[String] = []
@@ -404,23 +404,23 @@ test "a Windows window laid out Large: chat side panel open, close and interrupt
               t.key(ui::key_escape)
               t.run_for(ui::move_most_ms * 2.0)
               t.each_frame(Option::None)
-              { let __mbt_aa_33563 = mid_faults; if !(__mbt_aa_33563 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:357") } }
-              { let __mbt_aa_33564 = past_rule(t, limit); if !(__mbt_aa_33564 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:358") } }
+              { let __mbt_aa_33706 = mid_faults; if !(__mbt_aa_33706 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:357") } }
+              { let __mbt_aa_33707 = past_rule(t, limit); if !(__mbt_aa_33707 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:358") } }
               match button_x_opt(t, "更多") {
                 Some(more_end) => {
 
-                  { let __mbt_aa_33566 = (more_end - more0).abs() < 0.5; let __mbt_aa_33567 : String = "interrupt 更多 ended at \{mbt_compat::double_to_string(more_end)}, expected \{mbt_compat::double_to_string(more0)}"; if !(__mbt_aa_33566) { panic("assertion failed at window_keys_wbtest.mbt:360: " + __mbt_aa_33567) } }
+                  { let __mbt_aa_33709 = (more_end - more0).abs() < 0.5; let __mbt_aa_33710 : String = "interrupt 更多 ended at \{mbt_compat::double_to_string(more_end)}, expected \{mbt_compat::double_to_string(more0)}"; if !(__mbt_aa_33709) { panic("assertion failed at window_keys_wbtest.mbt:360: " + __mbt_aa_33710) } }
                 }
-                _ => { { let __mbt_aa_33565 = "no 更多 after interrupt"; mbt_compat::fail(__mbt_aa_33565, "window_keys_wbtest.mbt:359") } }
+                _ => { { let __mbt_aa_33708 = "no 更多 after interrupt"; mbt_compat::fail(__mbt_aa_33708, "window_keys_wbtest.mbt:359") } }
               }
             }
-            _ => { { let __mbt_aa_33544 = "no 对话信息 button"; mbt_compat::fail(__mbt_aa_33544, "window_keys_wbtest.mbt:258") } }
+            _ => { { let __mbt_aa_33687 = "no 对话信息 button"; mbt_compat::fail(__mbt_aa_33687, "window_keys_wbtest.mbt:258") } }
           }
         }
-        _ => { { let __mbt_aa_33543 = "no 更多 button"; mbt_compat::fail(__mbt_aa_33543, "window_keys_wbtest.mbt:257") } }
+        _ => { { let __mbt_aa_33686 = "no 更多 button"; mbt_compat::fail(__mbt_aa_33686, "window_keys_wbtest.mbt:257") } }
       }
     }
-    _ => { { let __mbt_aa_33541 = "no minimize button"; mbt_compat::fail(__mbt_aa_33541, "window_keys_wbtest.mbt:254") } }
+    _ => { { let __mbt_aa_33684 = "no minimize button"; mbt_compat::fail(__mbt_aa_33684, "window_keys_wbtest.mbt:254") } }
   }
 }
 
@@ -433,7 +433,7 @@ test "a Windows window laid out Large: new chat Station 文件 side panel close 
     Some((mx, _, _, _)) => {
 
       let limit = mx - 2.0
-      { let __mbt_aa_33569 = past_rule(t, limit); if !(__mbt_aa_33569 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:370") } }
+      { let __mbt_aa_33712 = past_rule(t, limit); if !(__mbt_aa_33712 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:370") } }
       let faults : Array[String] = []
       t.each_frame(Some(fn() {
         if chat_bar_past_rule(t, limit) is Some(lbl) {
@@ -445,14 +445,14 @@ test "a Windows window laid out Large: new chat Station 文件 side panel close 
       }))
       t.click(.Button, label="收起侧栏")
       t.run_for(ui::move_most_ms * 2.0)
-      { let __mbt_aa_33570 = past_rule(t, limit); if !(__mbt_aa_33570 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:384") } }
+      { let __mbt_aa_33713 = past_rule(t, limit); if !(__mbt_aa_33713 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:384") } }
       t.click(.Button, label="Station 文件")
       t.run_for(ui::move_most_ms * 2.0)
       t.each_frame(Option::None)
-      { let __mbt_aa_33571 = faults; if !(__mbt_aa_33571 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:388") } }
-      { let __mbt_aa_33572 = past_rule(t, limit); if !(__mbt_aa_33572 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:389") } }
+      { let __mbt_aa_33714 = faults; if !(__mbt_aa_33714 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:388") } }
+      { let __mbt_aa_33715 = past_rule(t, limit); if !(__mbt_aa_33715 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:389") } }
     }
-    _ => { { let __mbt_aa_33568 = "no minimize button"; mbt_compat::fail(__mbt_aa_33568, "window_keys_wbtest.mbt:368") } }
+    _ => { { let __mbt_aa_33711 = "no minimize button"; mbt_compat::fail(__mbt_aa_33711, "window_keys_wbtest.mbt:368") } }
   }
 }
 
@@ -465,7 +465,7 @@ test "a Windows window laid out Large narrow (overlay panel): chat bar keys stay
     Some((mx, _, _, _)) => {
 
       let limit = mx - 2.0
-      { let __mbt_aa_33574 = past_rule(t, limit); if !(__mbt_aa_33574 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:399") } }
+      { let __mbt_aa_33717 = past_rule(t, limit); if !(__mbt_aa_33717 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:399") } }
       let faults : Array[String] = []
       t.each_frame(Some(fn() {
         if chat_bar_past_rule(t, limit) is Some(lbl) {
@@ -477,14 +477,14 @@ test "a Windows window laid out Large narrow (overlay panel): chat bar keys stay
       }))
       t.click(.Button, label="打开侧栏")
       t.run_for(ui::move_most_ms * 2.0)
-      { let __mbt_aa_33575 = past_rule(t, limit); if !(__mbt_aa_33575 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:413") } }
+      { let __mbt_aa_33718 = past_rule(t, limit); if !(__mbt_aa_33718 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:413") } }
       t.click(.Button, label="收起侧栏")
       t.run_for(ui::move_most_ms * 2.0)
       t.each_frame(Option::None)
-      { let __mbt_aa_33576 = faults; if !(__mbt_aa_33576 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:417") } }
-      { let __mbt_aa_33577 = past_rule(t, limit); if !(__mbt_aa_33577 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:418") } }
+      { let __mbt_aa_33719 = faults; if !(__mbt_aa_33719 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:417") } }
+      { let __mbt_aa_33720 = past_rule(t, limit); if !(__mbt_aa_33720 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:418") } }
     }
-    _ => { { let __mbt_aa_33573 = "no minimize button"; mbt_compat::fail(__mbt_aa_33573, "window_keys_wbtest.mbt:397") } }
+    _ => { { let __mbt_aa_33716 = "no minimize button"; mbt_compat::fail(__mbt_aa_33716, "window_keys_wbtest.mbt:397") } }
   }
 }
 
@@ -498,7 +498,7 @@ test "a Windows window laid out Medium: chat side panel open and close keep bar 
     Some((mx, _, _, _)) => {
 
       let limit = mx - 2.0
-      { let __mbt_aa_33579 = past_rule(t, limit); if !(__mbt_aa_33579 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:429") } }
+      { let __mbt_aa_33722 = past_rule(t, limit); if !(__mbt_aa_33722 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:429") } }
       let faults : Array[String] = []
       t.each_frame(Some(fn() {
         if chat_bar_past_rule(t, limit) is Some(lbl) {
@@ -513,18 +513,18 @@ test "a Windows window laid out Medium: chat side panel open and close keep bar 
       match named_at(t, "收起侧栏") {
         Some((cx, _, cw, _)) => {
 
-          { let __mbt_aa_33581 = cx + cw <= limit; let __mbt_aa_33582 : String = "Medium panel 收起侧栏 at \{mbt_compat::double_to_string(cx + cw)} > \{mbt_compat::double_to_string(limit)}"; if !(__mbt_aa_33581) { panic("assertion failed at window_keys_wbtest.mbt:444: " + __mbt_aa_33582) } }
-          { let __mbt_aa_33583 = past_rule(t, limit); if !(__mbt_aa_33583 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:445") } }
+          { let __mbt_aa_33724 = cx + cw <= limit; let __mbt_aa_33725 : String = "Medium panel 收起侧栏 at \{mbt_compat::double_to_string(cx + cw)} > \{mbt_compat::double_to_string(limit)}"; if !(__mbt_aa_33724) { panic("assertion failed at window_keys_wbtest.mbt:444: " + __mbt_aa_33725) } }
+          { let __mbt_aa_33726 = past_rule(t, limit); if !(__mbt_aa_33726 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:445") } }
           t.click(.Button, label="收起侧栏")
           t.run_for(ui::move_most_ms * 2.0)
           t.each_frame(Option::None)
-          { let __mbt_aa_33584 = faults; if !(__mbt_aa_33584 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:449") } }
-          { let __mbt_aa_33585 = past_rule(t, limit); if !(__mbt_aa_33585 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:450") } }
+          { let __mbt_aa_33727 = faults; if !(__mbt_aa_33727 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:449") } }
+          { let __mbt_aa_33728 = past_rule(t, limit); if !(__mbt_aa_33728 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:450") } }
         }
-        _ => { { let __mbt_aa_33580 = "no 收起侧栏 on Medium panel"; mbt_compat::fail(__mbt_aa_33580, "window_keys_wbtest.mbt:443") } }
+        _ => { { let __mbt_aa_33723 = "no 收起侧栏 on Medium panel"; mbt_compat::fail(__mbt_aa_33723, "window_keys_wbtest.mbt:443") } }
       }
     }
-    _ => { { let __mbt_aa_33578 = "no minimize button"; mbt_compat::fail(__mbt_aa_33578, "window_keys_wbtest.mbt:427") } }
+    _ => { { let __mbt_aa_33721 = "no minimize button"; mbt_compat::fail(__mbt_aa_33721, "window_keys_wbtest.mbt:427") } }
   }
 }
 
@@ -536,7 +536,7 @@ test "window_keys_node: inset toggle, window resize, and lone_window_tree update
   match named_at(t, "最大化") {
     Some((zx0, zy0, _, _)) => {
 
-      { let __mbt_aa_33587 = t.window_snap_rect(); let __mbt_aa_33588 = (zx0, zy0, 32.0, 32.0); if !(__mbt_aa_33587 == __mbt_aa_33588) { panic("assert_eq failed at window_keys_wbtest.mbt:459") } }
+      { let __mbt_aa_33730 = t.window_snap_rect(); let __mbt_aa_33731 = (zx0, zy0, 32.0, 32.0); if !(__mbt_aa_33730 == __mbt_aa_33731) { panic("assert_eq failed at window_keys_wbtest.mbt:459") } }
 
       // Resize window: buttons and window_snap_rect follow immediately
       t.resize(960.0, 800.0)
@@ -544,16 +544,16 @@ test "window_keys_node: inset toggle, window resize, and lone_window_tree update
       match named_at(t, "最大化") {
         Some((zx1, zy1, _, _)) => {
 
-          { let __mbt_aa_33590 = (zx1 - (zx0 - 320.0)).abs() < 1.0e-9; let __mbt_aa_33591 : String = "expected zx1=\{mbt_compat::double_to_string(zx0 - 320.0)}, got \{mbt_compat::double_to_string(zx1)}"; if !(__mbt_aa_33590) { panic("assertion failed at window_keys_wbtest.mbt:465: " + __mbt_aa_33591) } }
-          { let __mbt_aa_33592 = t.window_snap_rect(); let __mbt_aa_33593 = (zx1, zy1, 32.0, 32.0); if !(__mbt_aa_33592 == __mbt_aa_33593) { panic("assert_eq failed at window_keys_wbtest.mbt:466") } }
+          { let __mbt_aa_33733 = (zx1 - (zx0 - 320.0)).abs() < 1.0e-9; let __mbt_aa_33734 : String = "expected zx1=\{mbt_compat::double_to_string(zx0 - 320.0)}, got \{mbt_compat::double_to_string(zx1)}"; if !(__mbt_aa_33733) { panic("assertion failed at window_keys_wbtest.mbt:465: " + __mbt_aa_33734) } }
+          { let __mbt_aa_33735 = t.window_snap_rect(); let __mbt_aa_33736 = (zx1, zy1, 32.0, 32.0); if !(__mbt_aa_33735 == __mbt_aa_33736) { panic("assert_eq failed at window_keys_wbtest.mbt:466") } }
 
           // Toggle window_keys_own_now off via set_window_inset(false): buttons vanish and snap rect clears
           t.set_window_inset(false)
           t.frame()
-          { let __mbt_aa_33594 = named_at(t, "最小化"); if !(__mbt_aa_33594 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:471") } }
-          { let __mbt_aa_33595 = named_at(t, "最大化"); if !(__mbt_aa_33595 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:472") } }
-          { let __mbt_aa_33596 = named_at(t, "关闭窗口"); if !(__mbt_aa_33596 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:473") } }
-          { let __mbt_aa_33597 = t.window_snap_rect(); let __mbt_aa_33598 = (0.0, 0.0, 0.0, 0.0); if !(__mbt_aa_33597 == __mbt_aa_33598) { panic("assert_eq failed at window_keys_wbtest.mbt:474") } }
+          { let __mbt_aa_33737 = named_at(t, "最小化"); if !(__mbt_aa_33737 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:471") } }
+          { let __mbt_aa_33738 = named_at(t, "最大化"); if !(__mbt_aa_33738 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:472") } }
+          { let __mbt_aa_33739 = named_at(t, "关闭窗口"); if !(__mbt_aa_33739 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:473") } }
+          { let __mbt_aa_33740 = t.window_snap_rect(); let __mbt_aa_33741 = (0.0, 0.0, 0.0, 0.0); if !(__mbt_aa_33740 == __mbt_aa_33741) { panic("assert_eq failed at window_keys_wbtest.mbt:474") } }
 
           // Toggle back on: buttons return and snap rect is restored
           t.set_window_inset(true)
@@ -561,7 +561,7 @@ test "window_keys_node: inset toggle, window resize, and lone_window_tree update
           match named_at(t, "最大化") {
             Some((zx2, zy2, _, _)) => {
 
-              { let __mbt_aa_33600 = t.window_snap_rect(); let __mbt_aa_33601 = (zx2, zy2, 32.0, 32.0); if !(__mbt_aa_33600 == __mbt_aa_33601) { panic("assert_eq failed at window_keys_wbtest.mbt:480") } }
+              { let __mbt_aa_33743 = t.window_snap_rect(); let __mbt_aa_33744 = (zx2, zy2, 32.0, 32.0); if !(__mbt_aa_33743 == __mbt_aa_33744) { panic("assert_eq failed at window_keys_wbtest.mbt:480") } }
 
               // Standalone lone_window_tree on narrow width: whole=true keeps buttons on bar_keys_top and reports snap rect + acts
               let src = fixture_app("chat")
@@ -570,35 +570,35 @@ test "window_keys_node: inset toggle, window resize, and lone_window_tree update
               match named_at(t2, "关闭窗口") {
                 Some((cx, cy, cw, ch)) => {
 
-                  { let __mbt_aa_33603 = (cx + cw, cy, cw, ch); let __mbt_aa_33604 = (589.0, 11.0, 32.0, 32.0); if !(__mbt_aa_33603 == __mbt_aa_33604) { panic("assert_eq failed at window_keys_wbtest.mbt:495") } }
+                  { let __mbt_aa_33746 = (cx + cw, cy, cw, ch); let __mbt_aa_33747 = (589.0, 11.0, 32.0, 32.0); if !(__mbt_aa_33746 == __mbt_aa_33747) { panic("assert_eq failed at window_keys_wbtest.mbt:495") } }
                   match named_at(t2, "最大化") {
                     Some((zx, zy, zw, zh)) => {
 
-                      { let __mbt_aa_33606 = t2.window_snap_rect(); let __mbt_aa_33607 = (zx, zy, 32.0, 32.0); if !(__mbt_aa_33606 == __mbt_aa_33607) { panic("assert_eq failed at window_keys_wbtest.mbt:497") } }
+                      { let __mbt_aa_33749 = t2.window_snap_rect(); let __mbt_aa_33750 = (zx, zy, 32.0, 32.0); if !(__mbt_aa_33749 == __mbt_aa_33750) { panic("assert_eq failed at window_keys_wbtest.mbt:497") } }
                       match named_at(t2, "最小化") {
                         Some((mx, my, mw, mh)) => {
 
                           t2.tap(mx + mw / 2.0, my + mh / 2.0)
                           t2.tap(zx + zw / 2.0, zy + zh / 2.0)
                           t2.tap(cx + cw / 2.0, cy + ch / 2.0)
-                          { let __mbt_aa_33609 = t2.window_acts(); let __mbt_aa_33610 = [1, 2, 3]; if !(__mbt_aa_33609 == __mbt_aa_33610) { panic("assert_eq failed at window_keys_wbtest.mbt:502") } }
+                          { let __mbt_aa_33752 = t2.window_acts(); let __mbt_aa_33753 = [1, 2, 3]; if !(__mbt_aa_33752 == __mbt_aa_33753) { panic("assert_eq failed at window_keys_wbtest.mbt:502") } }
                         }
-                        _ => { { let __mbt_aa_33608 = "lone: no minimize button"; mbt_compat::fail(__mbt_aa_33608, "window_keys_wbtest.mbt:498") } }
+                        _ => { { let __mbt_aa_33751 = "lone: no minimize button"; mbt_compat::fail(__mbt_aa_33751, "window_keys_wbtest.mbt:498") } }
                       }
                     }
-                    _ => { { let __mbt_aa_33605 = "lone: no maximize button"; mbt_compat::fail(__mbt_aa_33605, "window_keys_wbtest.mbt:496") } }
+                    _ => { { let __mbt_aa_33748 = "lone: no maximize button"; mbt_compat::fail(__mbt_aa_33748, "window_keys_wbtest.mbt:496") } }
                   }
                 }
-                _ => { { let __mbt_aa_33602 = "lone: no close button"; mbt_compat::fail(__mbt_aa_33602, "window_keys_wbtest.mbt:494") } }
+                _ => { { let __mbt_aa_33745 = "lone: no close button"; mbt_compat::fail(__mbt_aa_33745, "window_keys_wbtest.mbt:494") } }
               }
             }
-            _ => { { let __mbt_aa_33599 = "no maximize button after inset restored"; mbt_compat::fail(__mbt_aa_33599, "window_keys_wbtest.mbt:479") } }
+            _ => { { let __mbt_aa_33742 = "no maximize button after inset restored"; mbt_compat::fail(__mbt_aa_33742, "window_keys_wbtest.mbt:479") } }
           }
         }
-        _ => { { let __mbt_aa_33589 = "no maximize button at 960"; mbt_compat::fail(__mbt_aa_33589, "window_keys_wbtest.mbt:464") } }
+        _ => { { let __mbt_aa_33732 = "no maximize button at 960"; mbt_compat::fail(__mbt_aa_33732, "window_keys_wbtest.mbt:464") } }
       }
     }
-    _ => { { let __mbt_aa_33586 = "no maximize button at 1280"; mbt_compat::fail(__mbt_aa_33586, "window_keys_wbtest.mbt:458") } }
+    _ => { { let __mbt_aa_33729 = "no maximize button at 1280"; mbt_compat::fail(__mbt_aa_33729, "window_keys_wbtest.mbt:458") } }
   }
 }
 
@@ -612,12 +612,12 @@ fn window_keys_pill(t : ui::Tester) -> Option[(Double, Double, Double, Double, I
         .drawn_glass(), fn(g) { g.0 <= cx && g.0 + g.2 >= cx + cw && g.1 <= cy && g.1 + g.3 >= cy + ch && g.3 < 60.0 })
 
       match around {
-        __mbt_ap_33612 if __mbt_ap_33612.length() == 0 => Option::None
-        __mbt_ap_33613 if __mbt_ap_33613.length() == 1 && (match __mbt_ap_33613[0] { g => true, _ => false }) => match __mbt_ap_33613[0] { g => Some((g.0, g.1, g.2, g.3, g.4)), _ => panic("unreachable") }
-        _ => { let __mbt_aa_33614 = "\{around.length()} glasses round the window's buttons: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = around; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_33614, "window_keys_wbtest.mbt:515") }
+        __mbt_ap_33755 if __mbt_ap_33755.length() == 0 => Option::None
+        __mbt_ap_33756 if __mbt_ap_33756.length() == 1 && (match __mbt_ap_33756[0] { g => true, _ => false }) => match __mbt_ap_33756[0] { g => Some((g.0, g.1, g.2, g.3, g.4)), _ => panic("unreachable") }
+        _ => { let __mbt_aa_33757 = "\{around.length()} glasses round the window's buttons: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = around; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_33757, "window_keys_wbtest.mbt:515") }
       }
     }
-    _ => { { let __mbt_aa_33611 = "no close button"; mbt_compat::fail(__mbt_aa_33611, "window_keys_wbtest.mbt:508") } }
+    _ => { { let __mbt_aa_33754 = "no close button"; mbt_compat::fail(__mbt_aa_33754, "window_keys_wbtest.mbt:508") } }
   }
 }
 
@@ -665,15 +665,15 @@ test "a Windows window's buttons in one liquid glass pill: 104 by 36 round them,
       match window_keys_pill(t) {
         Some((gx, gy, gw, gh, kind)) => {
 
-          { let __mbt_aa_33616 = (kind, gw, gh); let __mbt_aa_33617 = (6, 104.0, 36.0); let __mbt_aa_33618 : String = at; if !(__mbt_aa_33616 == __mbt_aa_33617) { panic("assert_eq failed at window_keys_wbtest.mbt:561" + ": " + __mbt_aa_33618) } }
+          { let __mbt_aa_33759 = (kind, gw, gh); let __mbt_aa_33760 = (6, 104.0, 36.0); let __mbt_aa_33761 : String = at; if !(__mbt_aa_33759 == __mbt_aa_33760) { panic("assert_eq failed at window_keys_wbtest.mbt:561" + ": " + __mbt_aa_33761) } }
           match named_at(t, "最小化") {
             Some((mx, my, _, _)) => {
 
-              { let __mbt_aa_33620 = (mx - 2.0, my - 2.0); let __mbt_aa_33621 = (gx, gy); let __mbt_aa_33622 : String = at; if !(__mbt_aa_33620 == __mbt_aa_33621) { panic("assert_eq failed at window_keys_wbtest.mbt:563" + ": " + __mbt_aa_33622) } }
-              { let __mbt_aa_33623 = window_keys_shadows(t, (gx, gy, gw, gh)); let __mbt_aa_33624 = [sf::glass_control_shadow()]; let __mbt_aa_33625 : String = at; if !(__mbt_aa_33623 == __mbt_aa_33624) { panic("assert_eq failed at window_keys_wbtest.mbt:564" + ": " + __mbt_aa_33625) } }
+              { let __mbt_aa_33763 = (mx - 2.0, my - 2.0); let __mbt_aa_33764 = (gx, gy); let __mbt_aa_33765 : String = at; if !(__mbt_aa_33763 == __mbt_aa_33764) { panic("assert_eq failed at window_keys_wbtest.mbt:563" + ": " + __mbt_aa_33765) } }
+              { let __mbt_aa_33766 = window_keys_shadows(t, (gx, gy, gw, gh)); let __mbt_aa_33767 = [sf::glass_control_shadow()]; let __mbt_aa_33768 : String = at; if !(__mbt_aa_33766 == __mbt_aa_33767) { panic("assert_eq failed at window_keys_wbtest.mbt:564" + ": " + __mbt_aa_33768) } }
               let rule = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.2 <= 1.5 && r.3 >= 10.0 && r.1 < 50.0 && r.0 > gx - 20.0 })
-              { let __mbt_aa_33626 = rule.length(); let __mbt_aa_33627 = 0; let __mbt_aa_33628 : String = "\{at}: a rule \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rule; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33626 == __mbt_aa_33627) { panic("assert_eq failed at window_keys_wbtest.mbt:566" + ": " + __mbt_aa_33628) } }
-              { let __mbt_aa_33629 = window_keys_faults(t); let __mbt_aa_33630 : String = at; if !(__mbt_aa_33629 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:567" + ": " + __mbt_aa_33630) } }
+              { let __mbt_aa_33769 = rule.length(); let __mbt_aa_33770 = 0; let __mbt_aa_33771 : String = "\{at}: a rule \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rule; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33769 == __mbt_aa_33770) { panic("assert_eq failed at window_keys_wbtest.mbt:566" + ": " + __mbt_aa_33771) } }
+              { let __mbt_aa_33772 = window_keys_faults(t); let __mbt_aa_33773 : String = at; if !(__mbt_aa_33772 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:567" + ": " + __mbt_aa_33773) } }
               // MBUI_GLASS=solid: the panel's ground and edge, no glass round them
               ui::set_glass_solid(Some(true))
               t.frame()
@@ -686,12 +686,12 @@ test "a Windows window's buttons in one liquid glass pill: 104 by 36 round them,
               .any(fn(r) { r.4 != ground && (r.4 & 0xFFL) == 0xFFL && r.2 == 104.0 && r.3 == 36.0 })
               let faults = window_keys_faults(t)
               ui::set_glass_solid(Option::None)
-              { let __mbt_aa_33631 = (solid, has_ground, faults); let __mbt_aa_33632 : String = "\{at} solid"; if !(__mbt_aa_33631 == (None, true, [])) { panic("assert_eq failed at window_keys_wbtest.mbt:580" + ": " + __mbt_aa_33632) } }
+              { let __mbt_aa_33774 = (solid, has_ground, faults); let __mbt_aa_33775 : String = "\{at} solid"; if !(__mbt_aa_33774 == (None, true, [])) { panic("assert_eq failed at window_keys_wbtest.mbt:580" + ": " + __mbt_aa_33775) } }
             }
-            _ => { { let __mbt_aa_33619 = "\{at}: no minimize button"; mbt_compat::fail(__mbt_aa_33619, "window_keys_wbtest.mbt:562") } }
+            _ => { { let __mbt_aa_33762 = "\{at}: no minimize button"; mbt_compat::fail(__mbt_aa_33762, "window_keys_wbtest.mbt:562") } }
           }
         }
-        _ => { { let __mbt_aa_33615 = "\{at}: no glass round the buttons"; mbt_compat::fail(__mbt_aa_33615, "window_keys_wbtest.mbt:560") } }
+        _ => { { let __mbt_aa_33758 = "\{at}: no glass round the buttons"; mbt_compat::fail(__mbt_aa_33758, "window_keys_wbtest.mbt:560") } }
       }
     }
   }
@@ -708,31 +708,31 @@ test "a Windows window's buttons pressed, maximize held down as the host says: t
 
         w
       }
-      _ => { { let __mbt_aa_33633 = "no glass round the buttons"; mbt_compat::fail(__mbt_aa_33633, "window_keys_wbtest.mbt:591") } }
+      _ => { { let __mbt_aa_33776 = "no glass round the buttons"; mbt_compat::fail(__mbt_aa_33776, "window_keys_wbtest.mbt:591") } }
     }
   }
-  { let __mbt_aa_33634 = width(); let __mbt_aa_33635 = 104.0; if !(__mbt_aa_33634 == __mbt_aa_33635) { panic("assert_eq failed at window_keys_wbtest.mbt:594") } }
+  { let __mbt_aa_33777 = width(); let __mbt_aa_33778 = 104.0; if !(__mbt_aa_33777 == __mbt_aa_33778) { panic("assert_eq failed at window_keys_wbtest.mbt:594") } }
   for label in ["最小化", "关闭窗口"] {
     match named_at(t, label) {
       Some((x, y, w, h)) => {
 
         t.press_at(x + w / 2.0, y + h / 2.0)
         t.run_for(sf::dur_ms * 2.0)
-        { let __mbt_aa_33637 = width() > 104.0 * 1.01; let __mbt_aa_33638 : String = "\{label} pressed: pill \{mbt_compat::double_to_string(width())} across"; if !(__mbt_aa_33637) { panic("assertion failed at window_keys_wbtest.mbt:599: " + __mbt_aa_33638) } }
+        { let __mbt_aa_33780 = width() > 104.0 * 1.01; let __mbt_aa_33781 : String = "\{label} pressed: pill \{mbt_compat::double_to_string(width())} across"; if !(__mbt_aa_33780) { panic("assertion failed at window_keys_wbtest.mbt:599: " + __mbt_aa_33781) } }
         t.release(x + w / 2.0, y + h / 2.0)
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_33639 = (width() - 104.0).abs() < 0.3; let __mbt_aa_33640 : String = "\{label} let go: pill \{mbt_compat::double_to_string(width())} across"; if !(__mbt_aa_33639) { panic("assertion failed at window_keys_wbtest.mbt:602: " + __mbt_aa_33640) } }
+        { let __mbt_aa_33782 = (width() - 104.0).abs() < 0.3; let __mbt_aa_33783 : String = "\{label} let go: pill \{mbt_compat::double_to_string(width())} across"; if !(__mbt_aa_33782) { panic("assertion failed at window_keys_wbtest.mbt:602: " + __mbt_aa_33783) } }
       }
-      _ => { { let __mbt_aa_33636 = "no \{label}"; mbt_compat::fail(__mbt_aa_33636, "window_keys_wbtest.mbt:596") } }
+      _ => { { let __mbt_aa_33779 = "no \{label}"; mbt_compat::fail(__mbt_aa_33779, "window_keys_wbtest.mbt:596") } }
     }
   }
-  { let __mbt_aa_33641 = t.window_acts(); let __mbt_aa_33642 = [1, 3]; if !(__mbt_aa_33641 == __mbt_aa_33642) { panic("assert_eq failed at window_keys_wbtest.mbt:604") } }
+  { let __mbt_aa_33784 = t.window_acts(); let __mbt_aa_33785 = [1, 3]; if !(__mbt_aa_33784 == __mbt_aa_33785) { panic("assert_eq failed at window_keys_wbtest.mbt:604") } }
   t.set_window_snap(2)
   t.run_for(sf::dur_ms * 2.0)
-  { let __mbt_aa_33643 = width() > 104.0 * 1.01; let __mbt_aa_33644 : String = "maximize held: pill \{mbt_compat::double_to_string(width())} across"; if !(__mbt_aa_33643) { panic("assertion failed at window_keys_wbtest.mbt:607: " + __mbt_aa_33644) } }
+  { let __mbt_aa_33786 = width() > 104.0 * 1.01; let __mbt_aa_33787 : String = "maximize held: pill \{mbt_compat::double_to_string(width())} across"; if !(__mbt_aa_33786) { panic("assertion failed at window_keys_wbtest.mbt:607: " + __mbt_aa_33787) } }
   t.set_window_snap(0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33645 = (width() - 104.0).abs() < 0.3; let __mbt_aa_33646 : String = "maximize let go: pill \{mbt_compat::double_to_string(width())} across"; if !(__mbt_aa_33645) { panic("assertion failed at window_keys_wbtest.mbt:610: " + __mbt_aa_33646) } }
+  { let __mbt_aa_33788 = (width() - 104.0).abs() < 0.3; let __mbt_aa_33789 : String = "maximize let go: pill \{mbt_compat::double_to_string(width())} across"; if !(__mbt_aa_33788) { panic("assertion failed at window_keys_wbtest.mbt:610: " + __mbt_aa_33789) } }
   t.assert_idle()
 }
 
@@ -755,10 +755,10 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
         let pills = mbt_compat::arr_filter(t
           .drawn_glass(), fn(g) { g.0 <= cx && g.0 + g.2 >= cx + cw && g.1 <= cy && g.1 + g.3 >= cy + ch && g.4 == 6 })
 
-        match ({ let __mbt_ap_33649 = pills; if __mbt_ap_33649.length() == 1 { let __mbt_el_33650 = __mbt_ap_33649[0]; { let (gx, gy, gw, gh, kind, _) = __mbt_el_33650; Option::Some({
+        match ({ let __mbt_ap_33792 = pills; if __mbt_ap_33792.length() == 1 { let __mbt_el_33793 = __mbt_ap_33792[0]; { let (gx, gy, gw, gh, kind, _) = __mbt_el_33793; Option::Some({
 
-          { let __mbt_aa_33651 = (kind, gw, gh); let __mbt_aa_33652 = (6, 104.0, 36.0); let __mbt_aa_33653 : String = mode; if !(__mbt_aa_33651 == __mbt_aa_33652) { panic("assert_eq failed at window_keys_wbtest.mbt:632" + ": " + __mbt_aa_33653) } }
-          { let __mbt_aa_33654 = (gy, 1280.0 - (gx + gw)); let __mbt_aa_33655 = (9.0, 9.0); let __mbt_aa_33656 : String = mode; if !(__mbt_aa_33654 == __mbt_aa_33655) { panic("assert_eq failed at window_keys_wbtest.mbt:633" + ": " + __mbt_aa_33656) } }
+          { let __mbt_aa_33794 = (kind, gw, gh); let __mbt_aa_33795 = (6, 104.0, 36.0); let __mbt_aa_33796 : String = mode; if !(__mbt_aa_33794 == __mbt_aa_33795) { panic("assert_eq failed at window_keys_wbtest.mbt:632" + ": " + __mbt_aa_33796) } }
+          { let __mbt_aa_33797 = (gy, 1280.0 - (gx + gw)); let __mbt_aa_33798 = (9.0, 9.0); let __mbt_aa_33799 : String = mode; if !(__mbt_aa_33797 == __mbt_aa_33798) { panic("assert_eq failed at window_keys_wbtest.mbt:633" + ": " + __mbt_aa_33799) } }
 
           let has_adaptive_glass = mbt_compat::arr_iter(t
             .drawn_instances())
@@ -783,7 +783,7 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
             a[1] + a[3] <= gy + gh &&
             a[23] > 0.0
           })
-          { let __mbt_aa_33657 = (has_adaptive_glass, has_adaptive_icon, window_keys_faults(t)); let __mbt_aa_33658 : String = mode; if !(__mbt_aa_33657 == (true, true, [])) { panic("assert_eq failed at window_keys_wbtest.mbt:658" + ": " + __mbt_aa_33658) } }
+          { let __mbt_aa_33800 = (has_adaptive_glass, has_adaptive_icon, window_keys_faults(t)); let __mbt_aa_33801 : String = mode; if !(__mbt_aa_33800 == (true, true, [])) { panic("assert_eq failed at window_keys_wbtest.mbt:658" + ": " + __mbt_aa_33801) } }
           let is_video = mode == "chat-preview-video" || mode == "player-video"
           let wk_insts = mbt_compat::arr_filter(t
             .drawn_instances(), fn(a) {
@@ -795,12 +795,12 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
               (a[3] - 36.0).abs() < 0.01
           })
 
-          { let __mbt_aa_33659 = wk_insts.length(); let __mbt_aa_33660 = 1; let __mbt_aa_33661 : String = "\{mode}: expected 1 window_keys glass instance"; if !(__mbt_aa_33659 == __mbt_aa_33660) { panic("assert_eq failed at window_keys_wbtest.mbt:670" + ": " + __mbt_aa_33661) } }
+          { let __mbt_aa_33802 = wk_insts.length(); let __mbt_aa_33803 = 1; let __mbt_aa_33804 : String = "\{mode}: expected 1 window_keys glass instance"; if !(__mbt_aa_33802 == __mbt_aa_33803) { panic("assert_eq failed at window_keys_wbtest.mbt:670" + ": " + __mbt_aa_33804) } }
           let wk_lum = 0.2126 * wk_insts[0][8] + 0.7152 * wk_insts[0][9] + 0.0722 * wk_insts[0][10]
           if is_video {
             let wk_chroma = sf::dmax(wk_insts[0][8], sf::dmax(wk_insts[0][9], wk_insts[0][10])) -
             sf::dmin(wk_insts[0][8], sf::dmin(wk_insts[0][9], wk_insts[0][10]))
-            { let __mbt_aa_33662 = wk_lum < 0.35 && wk_chroma < 0.02; let __mbt_aa_33663 : String = "\{mode}: window_keys must switch to neutral dark glass over video stage, luma=\{mbt_compat::double_to_string(wk_lum)}, chroma=\{mbt_compat::double_to_string(wk_chroma)}"; if !(__mbt_aa_33662) { panic("assertion failed at window_keys_wbtest.mbt:675: " + __mbt_aa_33663) } }
+            { let __mbt_aa_33805 = wk_lum < 0.35 && wk_chroma < 0.02; let __mbt_aa_33806 : String = "\{mode}: window_keys must switch to neutral dark glass over video stage, luma=\{mbt_compat::double_to_string(wk_lum)}, chroma=\{mbt_compat::double_to_string(wk_chroma)}"; if !(__mbt_aa_33805) { panic("assertion failed at window_keys_wbtest.mbt:675: " + __mbt_aa_33806) } }
             // Every liquid glass pill drawn above the opaque black video stage (ignoring occluded chat pills underneath
             // a modal preview) must agree on dark polarity (luma < 0.35) and neutral cinema tone (chroma < 0.02).
             let mut stage_idx = -1
@@ -817,18 +817,18 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
                 stage_idx = i
               }
             }
-            { let __mbt_aa_33664 = stage_idx >= 0; let __mbt_aa_33665 : String = "\{mode}: expected opaque black video stage rect"; if !(__mbt_aa_33664) { panic("assertion failed at window_keys_wbtest.mbt:692: " + __mbt_aa_33665) } }
+            { let __mbt_aa_33807 = stage_idx >= 0; let __mbt_aa_33808 : String = "\{mode}: expected opaque black video stage rect"; if !(__mbt_aa_33807) { panic("assertion failed at window_keys_wbtest.mbt:692: " + __mbt_aa_33808) } }
             let mut dark_pills = 0
             for let mut i = stage_idx + 1; i < drawn.length(); i = i + 1 {
               let a = drawn[i]
               if a.length() > 14 && a[5] == 6.0 {
                 let lum = 0.2126 * a[8] + 0.7152 * a[9] + 0.0722 * a[10]
                 let chroma = sf::dmax(a[8], sf::dmax(a[9], a[10])) - sf::dmin(a[8], sf::dmin(a[9], a[10]))
-                { let __mbt_aa_33666 = lum < 0.35 && chroma < 0.02; let __mbt_aa_33667 : String = "\{mode}: every visible video glass pill must be neutral dark, got luma=\{mbt_compat::double_to_string(lum)} chroma=\{mbt_compat::double_to_string(chroma)} at (\{mbt_compat::double_to_string(a[0])}, \{mbt_compat::double_to_string(a[1])}, \{mbt_compat::double_to_string(a[2])}x\{mbt_compat::double_to_string(a[3])})"; if !(__mbt_aa_33666) { panic("assertion failed at window_keys_wbtest.mbt:699: " + __mbt_aa_33667) } }
+                { let __mbt_aa_33809 = lum < 0.35 && chroma < 0.02; let __mbt_aa_33810 : String = "\{mode}: every visible video glass pill must be neutral dark, got luma=\{mbt_compat::double_to_string(lum)} chroma=\{mbt_compat::double_to_string(chroma)} at (\{mbt_compat::double_to_string(a[0])}, \{mbt_compat::double_to_string(a[1])}, \{mbt_compat::double_to_string(a[2])}x\{mbt_compat::double_to_string(a[3])})"; if !(__mbt_aa_33809) { panic("assertion failed at window_keys_wbtest.mbt:699: " + __mbt_aa_33810) } }
                 dark_pills += 1
               }
             }
-            { let __mbt_aa_33668 = dark_pills >= 4; let __mbt_aa_33669 : String = "\{mode}: expected >= 4 dark video glass pills above stage, got \{dark_pills}"; if !(__mbt_aa_33668) { panic("assertion failed at window_keys_wbtest.mbt:706: " + __mbt_aa_33669) } }
+            { let __mbt_aa_33811 = dark_pills >= 4; let __mbt_aa_33812 : String = "\{mode}: expected >= 4 dark video glass pills above stage, got \{dark_pills}"; if !(__mbt_aa_33811) { panic("assertion failed at window_keys_wbtest.mbt:706: " + __mbt_aa_33812) } }
             if mode == "chat-preview-video" {
               // Closing video preview keeps window_keys dark while pv_leaving fades out, then restores Light glass.
               t.key(ui::key_escape)
@@ -838,25 +838,25 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
                   a.length() > 14 && a[5] == 6.0 && (a[0] - gx).abs() < 0.5 && (a[1] - gy).abs() < 0.5 && (a[2] - 104.0).abs() < 0.01
               })
 
-              { let __mbt_aa_33670 = mid_wk.length(); let __mbt_aa_33671 = 1; let __mbt_aa_33672 : String = "chat-preview-video mid-close: expected 1 window_keys pill"; if !(__mbt_aa_33670 == __mbt_aa_33671) { panic("assert_eq failed at window_keys_wbtest.mbt:716" + ": " + __mbt_aa_33672) } }
+              { let __mbt_aa_33813 = mid_wk.length(); let __mbt_aa_33814 = 1; let __mbt_aa_33815 : String = "chat-preview-video mid-close: expected 1 window_keys pill"; if !(__mbt_aa_33813 == __mbt_aa_33814) { panic("assert_eq failed at window_keys_wbtest.mbt:716" + ": " + __mbt_aa_33815) } }
               let mid_lum = 0.2126 * mid_wk[0][8] + 0.7152 * mid_wk[0][9] + 0.0722 * mid_wk[0][10]
-              { let __mbt_aa_33673 = mid_lum < 0.35; let __mbt_aa_33674 : String = "chat-preview-video mid-close: window_keys stays dark during close fade, luma=\{mbt_compat::double_to_string(mid_lum)}"; if !(__mbt_aa_33673) { panic("assertion failed at window_keys_wbtest.mbt:718: " + __mbt_aa_33674) } }
+              { let __mbt_aa_33816 = mid_lum < 0.35; let __mbt_aa_33817 : String = "chat-preview-video mid-close: window_keys stays dark during close fade, luma=\{mbt_compat::double_to_string(mid_lum)}"; if !(__mbt_aa_33816) { panic("assertion failed at window_keys_wbtest.mbt:718: " + __mbt_aa_33817) } }
               t.run_for(ui::move_most_ms)
               let after_wk = mbt_compat::arr_filter(t
                 .drawn_instances(), fn(a) {
                   a.length() > 14 && a[5] == 6.0 && (a[0] - gx).abs() < 0.5 && (a[1] - gy).abs() < 0.5 && (a[2] - 104.0).abs() < 0.01
               })
 
-              { let __mbt_aa_33675 = after_wk.length(); let __mbt_aa_33676 = 1; let __mbt_aa_33677 : String = "chat-preview-video after-close: expected 1 window_keys pill"; if !(__mbt_aa_33675 == __mbt_aa_33676) { panic("assert_eq failed at window_keys_wbtest.mbt:725" + ": " + __mbt_aa_33677) } }
+              { let __mbt_aa_33818 = after_wk.length(); let __mbt_aa_33819 = 1; let __mbt_aa_33820 : String = "chat-preview-video after-close: expected 1 window_keys pill"; if !(__mbt_aa_33818 == __mbt_aa_33819) { panic("assert_eq failed at window_keys_wbtest.mbt:725" + ": " + __mbt_aa_33820) } }
               let after_lum = 0.2126 * after_wk[0][8] + 0.7152 * after_wk[0][9] + 0.0722 * after_wk[0][10]
-              { let __mbt_aa_33678 = after_lum >= 0.35; let __mbt_aa_33679 : String = "chat-preview-video after-close: window_keys restores Light glass, luma=\{mbt_compat::double_to_string(after_lum)}"; if !(__mbt_aa_33678) { panic("assertion failed at window_keys_wbtest.mbt:727: " + __mbt_aa_33679) } }
+              { let __mbt_aa_33821 = after_lum >= 0.35; let __mbt_aa_33822 : String = "chat-preview-video after-close: window_keys restores Light glass, luma=\{mbt_compat::double_to_string(after_lum)}"; if !(__mbt_aa_33821) { panic("assertion failed at window_keys_wbtest.mbt:727: " + __mbt_aa_33822) } }
             }
           } else {
-            { let __mbt_aa_33680 = wk_lum >= 0.35; let __mbt_aa_33681 : String = "\{mode}: window_keys stays light on light pages, luma=\{mbt_compat::double_to_string(wk_lum)}"; if !(__mbt_aa_33680) { panic("assertion failed at window_keys_wbtest.mbt:730: " + __mbt_aa_33681) } }
+            { let __mbt_aa_33823 = wk_lum >= 0.35; let __mbt_aa_33824 : String = "\{mode}: window_keys stays light on light pages, luma=\{mbt_compat::double_to_string(wk_lum)}"; if !(__mbt_aa_33823) { panic("assertion failed at window_keys_wbtest.mbt:730: " + __mbt_aa_33824) } }
           }
-        }) } } else { Option::None } }) { Option::Some(__mbt_gv_33682) => __mbt_gv_33682, Option::None => { { let __mbt_aa_33648 = "\{mode}: expected 1 liquid pill round close, got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pills; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_33648, "window_keys_wbtest.mbt:631") } } }
+        }) } } else { Option::None } }) { Option::Some(__mbt_gv_33825) => __mbt_gv_33825, Option::None => { { let __mbt_aa_33791 = "\{mode}: expected 1 liquid pill round close, got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pills; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_33791, "window_keys_wbtest.mbt:631") } } }
       }
-      _ => { { let __mbt_aa_33647 = "\{mode}: no close button"; mbt_compat::fail(__mbt_aa_33647, "window_keys_wbtest.mbt:627") } }
+      _ => { { let __mbt_aa_33790 = "\{mode}: no close button"; mbt_compat::fail(__mbt_aa_33790, "window_keys_wbtest.mbt:627") } }
     }
   }
 }
@@ -913,7 +913,7 @@ test "window_keys_faults: place-remote (desktop screen, simulator, terminal) on 
     if sfdesk::wide.tape.get() && !(sfdesk::wide.tape_at.get() is Page) {
       page_over(t, win.1)
     }
-    { let __mbt_aa_33683 = named_at(t, "粘贴") is Some(_); let __mbt_aa_33684 : String = "place-remote 新建终端 did not open Terminal tab (\{win.0})"; if !(__mbt_aa_33683) { panic("assertion failed at window_keys_wbtest.mbt:800: " + __mbt_aa_33684) } }
+    { let __mbt_aa_33826 = named_at(t, "粘贴") is Some(_); let __mbt_aa_33827 : String = "place-remote 新建终端 did not open Terminal tab (\{win.0})"; if !(__mbt_aa_33826) { panic("assertion failed at window_keys_wbtest.mbt:800: " + __mbt_aa_33827) } }
     assert_no_wk_faults(t, "place-remote terminal \{win.0}")
   }
 }
@@ -945,7 +945,7 @@ test "window_keys_faults: Large narrow pane (880x800) settings sub-page aligns b
   let t = wk_mode_tester("settings-completion", w=880.0, h=800.0, loc="src/sfapp/window_keys_wbtest.mbt:829:11-829:66@stillfail")
   t.run_for(ui::move_most_ms)
   // Verify the pushed settings sub-page rendered in Narrow look with its back bar and zero window-keys faults
-  { let __mbt_aa_33685 = t.find("归档建议") is Some(_); mbt_compat::assert_true(__mbt_aa_33685, "window_keys_wbtest.mbt:832") }
+  { let __mbt_aa_33828 = t.find("归档建议") is Some(_); mbt_compat::assert_true(__mbt_aa_33828, "window_keys_wbtest.mbt:832") }
   assert_no_wk_faults(t, "880x800 settings-completion")
 }
 
@@ -968,7 +968,7 @@ test "window_keys_faults: terminal in-app fullscreen exit button on Large and Me
     t.run_for(ui::move_most_ms)
     t.click(.Button, label="全屏")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_33686 = named_at(t, "退出全屏") is Some(_); let __mbt_aa_33687 : String = "terminal fullscreen exit button missing (\{win.0})"; if !(__mbt_aa_33686) { panic("assertion failed at window_keys_wbtest.mbt:855: " + __mbt_aa_33687) } }
+    { let __mbt_aa_33829 = named_at(t, "退出全屏") is Some(_); let __mbt_aa_33830 : String = "terminal fullscreen exit button missing (\{win.0})"; if !(__mbt_aa_33829) { panic("assertion failed at window_keys_wbtest.mbt:855: " + __mbt_aa_33830) } }
     assert_no_wk_faults(t, "terminal fullscreen \{win.0}")
   }
 }
@@ -1002,12 +1002,12 @@ test "window_keys_faults: Medium single-service side panel path clears window ke
           }
         }
       }
-      { let __mbt_aa_33689 = right_most >= kx - 48.0; let __mbt_aa_33690 : String = "Medium chat bar over-reserved trailing space (> 48 pt) when side panel is open: right_most=\{mbt_compat::double_to_string(right_most)}, kx=\{mbt_compat::double_to_string(kx)}"; if !(__mbt_aa_33689) { panic("assertion failed at window_keys_wbtest.mbt:887: " + __mbt_aa_33690) } }
+      { let __mbt_aa_33832 = right_most >= kx - 48.0; let __mbt_aa_33833 : String = "Medium chat bar over-reserved trailing space (> 48 pt) when side panel is open: right_most=\{mbt_compat::double_to_string(right_most)}, kx=\{mbt_compat::double_to_string(kx)}"; if !(__mbt_aa_33832) { panic("assertion failed at window_keys_wbtest.mbt:887: " + __mbt_aa_33833) } }
       sfdesk::wide.tape_ask.set(Some(.Panel))
       t.run_for(ui::move_most_ms * 2.0)
       assert_no_wk_faults(t, "Medium chat-service-side (Panel)")
     }
-    _ => { { let __mbt_aa_33688 = "chat-service-side: no minimize button"; mbt_compat::fail(__mbt_aa_33688, "window_keys_wbtest.mbt:871") } }
+    _ => { { let __mbt_aa_33831 = "chat-service-side: no minimize button"; mbt_compat::fail(__mbt_aa_33831, "window_keys_wbtest.mbt:871") } }
   }
 }
 
@@ -1020,9 +1020,9 @@ test "window_keys_faults: Small 390x844 and real lone_window_tree Screen window 
   t_main.set_window_opens(true)
   t_main.set_windows_in_process(true)
   t_main.run_for(ui::move_most_ms)
-  { let __mbt_aa_33691 = sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "display:0", title: "桌面", until_gone: false })); let __mbt_aa_33692 : String = "failed to open in-process lone_window_tree screen"; if !(__mbt_aa_33691) { panic("assertion failed at window_keys_wbtest.mbt:905: " + __mbt_aa_33692) } }
+  { let __mbt_aa_33834 = sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "display:0", title: "桌面", until_gone: false })); let __mbt_aa_33835 : String = "failed to open in-process lone_window_tree screen"; if !(__mbt_aa_33834) { panic("assertion failed at window_keys_wbtest.mbt:905: " + __mbt_aa_33835) } }
   t_main.run_for(ui::move_most_ms)
-  { let __mbt_aa_33693 = t_main.windows_beside().length(); let __mbt_aa_33694 = 1; if !(__mbt_aa_33693 == __mbt_aa_33694) { panic("assert_eq failed at window_keys_wbtest.mbt:910") } }
+  { let __mbt_aa_33836 = t_main.windows_beside().length(); let __mbt_aa_33837 = 1; if !(__mbt_aa_33836 == __mbt_aa_33837) { panic("assert_eq failed at window_keys_wbtest.mbt:910") } }
   let (wid, _) = t_main.windows_beside()[0]
   t_main.set_window_beside_size(wid, 800.0, 720.0)
   t_main.set_window_inset_of(wid, true)
@@ -1035,9 +1035,9 @@ test "window_keys_faults: Small 390x844 and real lone_window_tree Screen window 
     lone_close.v = mbt_compat::arr_any(t_main.semantics(), fn(s) { !s.hidden && s.label == "关闭窗口" })
     lone_faults.v = t_main.window_keys_faults()
   })
-  { let __mbt_aa_33695 = lone_center.v; let __mbt_aa_33696 : String = "lone_window_tree screen controls missing"; if !(__mbt_aa_33695) { panic("assertion failed at window_keys_wbtest.mbt:923: " + __mbt_aa_33696) } }
-  { let __mbt_aa_33697 = lone_close.v; let __mbt_aa_33698 : String = "lone_window_tree window keys missing"; if !(__mbt_aa_33697) { panic("assertion failed at window_keys_wbtest.mbt:924: " + __mbt_aa_33698) } }
-  { let __mbt_aa_33699 = lone_faults.v; let __mbt_aa_33700 : String = "lone_window_tree screen faults"; if !(__mbt_aa_33699 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:925" + ": " + __mbt_aa_33700) } }
+  { let __mbt_aa_33838 = lone_center.v; let __mbt_aa_33839 : String = "lone_window_tree screen controls missing"; if !(__mbt_aa_33838) { panic("assertion failed at window_keys_wbtest.mbt:923: " + __mbt_aa_33839) } }
+  { let __mbt_aa_33840 = lone_close.v; let __mbt_aa_33841 : String = "lone_window_tree window keys missing"; if !(__mbt_aa_33840) { panic("assertion failed at window_keys_wbtest.mbt:924: " + __mbt_aa_33841) } }
+  { let __mbt_aa_33842 = lone_faults.v; let __mbt_aa_33843 : String = "lone_window_tree screen faults"; if !(__mbt_aa_33842 == []) { panic("assert_eq failed at window_keys_wbtest.mbt:925" + ": " + __mbt_aa_33843) } }
 }
 
 ///|
@@ -1045,9 +1045,9 @@ test "window_keys_faults: reactive toggle set_window_inset(false) -> true update
   let t = wk_mode_tester("place-remote", w=1280.0, h=800.0, window_inset=false, loc="src/sfapp/window_keys_wbtest.mbt:930:11-930:80@stillfail")
   t.run_for(ui::move_most_ms)
   assert_no_wk_faults(t, "inset false")
-  { let __mbt_aa_33701 = named_at(t, "关闭窗口"); if !(__mbt_aa_33701 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:933") } }
+  { let __mbt_aa_33844 = named_at(t, "关闭窗口"); if !(__mbt_aa_33844 == Option::None) { panic("assert_eq failed at window_keys_wbtest.mbt:933") } }
   t.set_window_inset(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33702 = named_at(t, "关闭窗口") is Some(_); mbt_compat::assert_true(__mbt_aa_33702, "window_keys_wbtest.mbt:936") }
+  { let __mbt_aa_33845 = named_at(t, "关闭窗口") is Some(_); mbt_compat::assert_true(__mbt_aa_33845, "window_keys_wbtest.mbt:936") }
   assert_no_wk_faults(t, "inset toggled true")
 }

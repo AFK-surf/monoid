@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "motion"
@@ -87,26 +87,26 @@ test "refused: a disabled button, wide button and send tapped shake across, then
   let probe = motion::ShakeWay::new(amplitude=refused_reach, duration_ms=refused_ms, cycles=1.5)
   probe.shake(at=0.0, loc="src/controls/refused_shake_wbtest.mbt:72:3-72:22@ui")
   let widest = probe.offset_at(refused_mid_ms)
-  { let __mbt_aa_7207 = widest > 2.0; let __mbt_aa_7208 : String = "its first swing at \{mbt_compat::double_to_string(widest)}"; if !(__mbt_aa_7207) { panic("assertion failed at refused_shake_wbtest.mbt:74: " + __mbt_aa_7208) } }
+  { let __mbt_aa_7218 = widest > 2.0; let __mbt_aa_7219 : String = "its first swing at \{mbt_compat::double_to_string(widest)}"; if !(__mbt_aa_7218) { panic("assertion failed at refused_shake_wbtest.mbt:74: " + __mbt_aa_7219) } }
   for g in got {
-    { let __mbt_aa_7209 = (g.1 - widest).abs() < 0.01; let __mbt_aa_7210 : String = "its widest swing \{mbt_compat::double_to_string(g.1)}, ShakeWay's \{mbt_compat::double_to_string(widest)}"; if !(__mbt_aa_7209) { panic("assertion failed at refused_shake_wbtest.mbt:76: " + __mbt_aa_7210) } }
-    { let __mbt_aa_7211 = g.2; let __mbt_aa_7212 = 0.0; if !(__mbt_aa_7211 == __mbt_aa_7212) { panic("assert_eq failed at refused_shake_wbtest.mbt:77") } }
+    { let __mbt_aa_7220 = (g.1 - widest).abs() < 0.01; let __mbt_aa_7221 : String = "its widest swing \{mbt_compat::double_to_string(g.1)}, ShakeWay's \{mbt_compat::double_to_string(widest)}"; if !(__mbt_aa_7220) { panic("assertion failed at refused_shake_wbtest.mbt:76: " + __mbt_aa_7221) } }
+    { let __mbt_aa_7222 = g.2; let __mbt_aa_7223 = 0.0; if !(__mbt_aa_7222 == __mbt_aa_7223) { panic("assert_eq failed at refused_shake_wbtest.mbt:77") } }
   }
-  { let __mbt_aa_7213 = (pressed, haptics, idle); let __mbt_aa_7214 = (0, [ui::Reject, ui::Reject, ui::Reject], Option::None); if !(__mbt_aa_7213 == __mbt_aa_7214) { panic("assert_eq failed at refused_shake_wbtest.mbt:79") } }
+  { let __mbt_aa_7224 = (pressed, haptics, idle); let __mbt_aa_7225 = (0, [ui::Reject, ui::Reject, ui::Reject], Option::None); if !(__mbt_aa_7224 == __mbt_aa_7225) { panic("assert_eq failed at refused_shake_wbtest.mbt:79") } }
 }
 
 ///|
 test "refused: at work (busy, a new chat being made) a press shakes none of them" {
   let (got, _, haptics, _) = refused_taps(true, true)
-  { let __mbt_aa_7215 = mbt_compat::arr_map(got, fn(g) { (g.1, g.2) }); let __mbt_aa_7216 = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]; if !(__mbt_aa_7215 == __mbt_aa_7216) { panic("assert_eq failed at refused_shake_wbtest.mbt:85") } }
-  { let __mbt_aa_7217 = haptics; if !(__mbt_aa_7217 == []) { panic("assert_eq failed at refused_shake_wbtest.mbt:86") } }
+  { let __mbt_aa_7226 = mbt_compat::arr_map(got, fn(g) { (g.1, g.2) }); let __mbt_aa_7227 = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]; if !(__mbt_aa_7226 == __mbt_aa_7227) { panic("assert_eq failed at refused_shake_wbtest.mbt:85") } }
+  { let __mbt_aa_7228 = haptics; if !(__mbt_aa_7228 == []) { panic("assert_eq failed at refused_shake_wbtest.mbt:86") } }
 }
 
 ///|
 test "refused: enabled, a press runs and shakes nothing" {
   let (got, pressed, haptics, _) = refused_taps(false, false)
-  { let __mbt_aa_7218 = mbt_compat::arr_map(got, fn(g) { (g.1, g.2) }); let __mbt_aa_7219 = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]; if !(__mbt_aa_7218 == __mbt_aa_7219) { panic("assert_eq failed at refused_shake_wbtest.mbt:92") } }
-  { let __mbt_aa_7220 = (pressed, haptics); if !(__mbt_aa_7220 == (3, [])) { panic("assert_eq failed at refused_shake_wbtest.mbt:93") } }
+  { let __mbt_aa_7229 = mbt_compat::arr_map(got, fn(g) { (g.1, g.2) }); let __mbt_aa_7230 = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]; if !(__mbt_aa_7229 == __mbt_aa_7230) { panic("assert_eq failed at refused_shake_wbtest.mbt:92") } }
+  { let __mbt_aa_7231 = (pressed, haptics); if !(__mbt_aa_7231 == (3, [])) { panic("assert_eq failed at refused_shake_wbtest.mbt:93") } }
 }
 
 ///|
@@ -114,8 +114,8 @@ test "refused: under reduced motion the press is felt, nothing moves" {
   ui::set_motion_chosen(Some(true))
   let (got, pressed, haptics, _) = refused_taps(true, false)
   ui::set_motion_chosen(Option::None)
-  { let __mbt_aa_7221 = mbt_compat::arr_map(got, fn(g) { (g.1, g.2) }); let __mbt_aa_7222 = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]; if !(__mbt_aa_7221 == __mbt_aa_7222) { panic("assert_eq failed at refused_shake_wbtest.mbt:101") } }
-  { let __mbt_aa_7223 = (pressed, haptics); let __mbt_aa_7224 = (0, [ui::Reject, ui::Reject, ui::Reject]); if !(__mbt_aa_7223 == __mbt_aa_7224) { panic("assert_eq failed at refused_shake_wbtest.mbt:102") } }
+  { let __mbt_aa_7232 = mbt_compat::arr_map(got, fn(g) { (g.1, g.2) }); let __mbt_aa_7233 = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]; if !(__mbt_aa_7232 == __mbt_aa_7233) { panic("assert_eq failed at refused_shake_wbtest.mbt:101") } }
+  { let __mbt_aa_7234 = (pressed, haptics); let __mbt_aa_7235 = (0, [ui::Reject, ui::Reject, ui::Reject]); if !(__mbt_aa_7234 == __mbt_aa_7235) { panic("assert_eq failed at refused_shake_wbtest.mbt:102") } }
 }
 
 ///|
@@ -134,13 +134,13 @@ test "refused: a press that went down elsewhere and was let go on it, or moved o
   t.run_for(refused_mid_ms)
   let moved_off = refused_x(t, "保存") - rest
   ui::set_pointing(Option::None)
-  { let __mbt_aa_7225 = (from_elsewhere, moved_off, pressed.v); let __mbt_aa_7226 = (0.0, 0.0, 0); if !(__mbt_aa_7225 == __mbt_aa_7226) { panic("assert_eq failed at refused_shake_wbtest.mbt:121") } }
-  { let __mbt_aa_7227 = t.audit(); if !(__mbt_aa_7227 == []) { panic("assert_eq failed at refused_shake_wbtest.mbt:122") } }
+  { let __mbt_aa_7236 = (from_elsewhere, moved_off, pressed.v); let __mbt_aa_7237 = (0.0, 0.0, 0); if !(__mbt_aa_7236 == __mbt_aa_7237) { panic("assert_eq failed at refused_shake_wbtest.mbt:121") } }
+  { let __mbt_aa_7238 = t.audit(); if !(__mbt_aa_7238 == []) { panic("assert_eq failed at refused_shake_wbtest.mbt:122") } }
 }
 
 ///|
 test "refused: its shake dies away by its own curve, at rest exactly at its start and end" {
-  { let __mbt_aa_7228 = (refused_dx(0.0), refused_dx(1.0), refused_dx(-0.5), refused_dx(1.5)); let __mbt_aa_7229 = (0.0, 0.0, 0.0, 0.0); if !(__mbt_aa_7228 == __mbt_aa_7229) { panic("assert_eq failed at refused_shake_wbtest.mbt:127") } }
+  { let __mbt_aa_7239 = (refused_dx(0.0), refused_dx(1.0), refused_dx(-0.5), refused_dx(1.5)); let __mbt_aa_7240 = (0.0, 0.0, 0.0, 0.0); if !(__mbt_aa_7239 == __mbt_aa_7240) { panic("assert_eq failed at refused_shake_wbtest.mbt:127") } }
   let mut most = 0.0
   for i in 1..<100 {
     let d = refused_dx(i.to_double() / 100.0).abs()
@@ -148,7 +148,7 @@ test "refused: its shake dies away by its own curve, at rest exactly at its star
       most = d
     }
   }
-  { let __mbt_aa_7230 = most <= refused_reach && most > 2.0; let __mbt_aa_7231 : String = "its widest \{mbt_compat::double_to_string(most)}"; if !(__mbt_aa_7230) { panic("assertion failed at refused_shake_wbtest.mbt:135: " + __mbt_aa_7231) } }
+  { let __mbt_aa_7241 = most <= refused_reach && most > 2.0; let __mbt_aa_7242 : String = "its widest \{mbt_compat::double_to_string(most)}"; if !(__mbt_aa_7241) { panic("assertion failed at refused_shake_wbtest.mbt:135: " + __mbt_aa_7242) } }
 }
 
 ///|
@@ -181,7 +181,7 @@ test "refused: send pressed while it can go, its press disabling it (sent), shak
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(refused_mid_ms)
   let refused = refused_x(t, "发送") - rest
-  { let __mbt_aa_7232 = (pressed.v, sent, refused != 0.0); let __mbt_aa_7233 = (1, 0.0, true); if !(__mbt_aa_7232 == __mbt_aa_7233) { panic("assert_eq failed at refused_shake_wbtest.mbt:168") } }
+  { let __mbt_aa_7243 = (pressed.v, sent, refused != 0.0); let __mbt_aa_7244 = (1, 0.0, true); if !(__mbt_aa_7243 == __mbt_aa_7244) { panic("assert_eq failed at refused_shake_wbtest.mbt:168") } }
 }
 
 ///|
@@ -219,5 +219,5 @@ test "refused: send drawn over what takes the press there (the field it stands i
   t.run_for(refused_mid_ms)
   let mid = refused_x(t, "发送") - rest
   t.run_for(refused_past_ms)
-  { let __mbt_aa_7234 = (mid != 0.0, refused_x(t, "发送") - rest, pressed.v, under.v); let __mbt_aa_7235 = (true, 0.0, 0, 1); if !(__mbt_aa_7234 == __mbt_aa_7235) { panic("assert_eq failed at refused_shake_wbtest.mbt:206") } }
+  { let __mbt_aa_7245 = (mid != 0.0, refused_x(t, "发送") - rest, pressed.v, under.v); let __mbt_aa_7246 = (true, 0.0, 0, 1); if !(__mbt_aa_7245 == __mbt_aa_7246) { panic("assert_eq failed at refused_shake_wbtest.mbt:206") } }
 }

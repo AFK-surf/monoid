@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "halt"
 import "mbt_compat"
@@ -126,16 +126,16 @@ fn nt_src(doing : Option[mbt_compat::MbtJson], calls : Array[(String, mbt_compat
   let read_only = match read_only { Some(__mbt_v) => __mbt_v, None => false }
 
   let base = sffixture::fixture("history")
-  { let __mbt_su_b_4526 = base; let __mbt_su_f_4527 : Bool = read_only; let __mbt_su_f_4528 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_4758 = base; let __mbt_su_f_4759 : Bool = read_only; let __mbt_su_f_4760 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "doing" {
       sfbase::Topic::{ value: Some(doing.unwrap_or(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([]))])))), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
-  }; let __mbt_su_f_4529 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_4761 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push((name, params))
     done(Ok(answer))
-  }; sfbase::Source::{ ..__mbt_su_b_4526, read_only: __mbt_su_f_4527, topic_read: __mbt_su_f_4528, call: __mbt_su_f_4529 } }
+  }; sfbase::Source::{ ..__mbt_su_b_4758, read_only: __mbt_su_f_4759, topic_read: __mbt_su_f_4760, call: __mbt_su_f_4761 } }
 }
 
 ///|
@@ -271,7 +271,7 @@ fn nt_known(c : (String, sfbase::Message, Option[mbt_compat::MbtJson], Bool), sc
 ///|
 test "what still.fail said, made once as nodes: closed and open, failed, · 安装, · 上报, 取消, a run changed, a profile's link, a chat opened; wide and narrow, at 1.3" {
   for c in nt_cases() {
-    for __mbt_for_4534 in [(760.0, 1.0), (390.0, 1.0), (390.0, 1.3)] { let (w, scale) = __mbt_for_4534;
+    for __mbt_for_4766 in [(760.0, 1.0), (390.0, 1.0), (390.0, 1.3)] { let (w, scale) = __mbt_for_4766;
       let at = "\{c.0} at \{mbt_compat::double_to_string(w)}, \{mbt_compat::double_to_string(scale)}"
       let t = nt_new(w, nt_src(c.2, []), fn() { c.1 })
       t.set_font_scale(scale)
@@ -279,10 +279,10 @@ test "what still.fail said, made once as nodes: closed and open, failed, · 安�
       if c.3 {
         nt_open(t)
       }
-      { let __mbt_aa_4530 = t.words().length() > 0; let __mbt_aa_4531 : String = at; if !(__mbt_aa_4530) { panic("assertion failed at message_notice_node_wbtest.mbt:388: " + __mbt_aa_4531) } }
+      { let __mbt_aa_4762 = t.words().length() > 0; let __mbt_aa_4763 : String = at; if !(__mbt_aa_4762) { panic("assertion failed at message_notice_node_wbtest.mbt:388: " + __mbt_aa_4763) } }
       let (time, copy, act, dot) = nt_known(c, scale)
       let faults = nt_audit(t, time, copy, act, dot)
-      { let __mbt_aa_4532 = faults.is_empty(); let __mbt_aa_4533 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4532) { panic("assertion failed at message_notice_node_wbtest.mbt:391: " + __mbt_aa_4533) } }
+      { let __mbt_aa_4764 = faults.is_empty(); let __mbt_aa_4765 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4764) { panic("assertion failed at message_notice_node_wbtest.mbt:391: " + __mbt_aa_4765) } }
     }
   }
 }
@@ -293,15 +293,15 @@ test "pressed, a notice opens, kept open by its message: all its words, its time
   let m = nt_msg()
   let t = nt_new(760.0, nt_src(Option::None, []), fn() { m }, opened=opened)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4535 = t.find("1 分钟前") is Option::None; let __mbt_aa_4536 : String = "closed: no time"; if !(__mbt_aa_4535) { panic("assertion failed at message_notice_node_wbtest.mbt:402: " + __mbt_aa_4536) } }
+  { let __mbt_aa_4767 = t.find("1 分钟前") is Option::None; let __mbt_aa_4768 : String = "closed: no time"; if !(__mbt_aa_4767) { panic("assertion failed at message_notice_node_wbtest.mbt:402: " + __mbt_aa_4768) } }
   nt_open(t)
-  { let __mbt_aa_4537 = opened.get("ts9"); if !(__mbt_aa_4537 == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:404") } }
-  { let __mbt_aa_4538 = t.find("1 分钟前") is Some(_); let __mbt_aa_4539 : String = "open: its time under it"; if !(__mbt_aa_4538) { panic("assertion failed at message_notice_node_wbtest.mbt:405: " + __mbt_aa_4539) } }
+  { let __mbt_aa_4769 = opened.get("ts9"); if !(__mbt_aa_4769 == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:404") } }
+  { let __mbt_aa_4770 = t.find("1 分钟前") is Some(_); let __mbt_aa_4771 : String = "open: its time under it"; if !(__mbt_aa_4770) { panic("assertion failed at message_notice_node_wbtest.mbt:405: " + __mbt_aa_4771) } }
   nt_open(t)
-  { let __mbt_aa_4540 = opened.get("ts9"); if !(__mbt_aa_4540 == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:407") } }
-  { let __mbt_aa_4541 = t.find("1 分钟前") is Option::None; let __mbt_aa_4542 : String = "closed again"; if !(__mbt_aa_4541) { panic("assertion failed at message_notice_node_wbtest.mbt:408: " + __mbt_aa_4542) } }
+  { let __mbt_aa_4772 = opened.get("ts9"); if !(__mbt_aa_4772 == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:407") } }
+  { let __mbt_aa_4773 = t.find("1 分钟前") is Option::None; let __mbt_aa_4774 : String = "closed again"; if !(__mbt_aa_4773) { panic("assertion failed at message_notice_node_wbtest.mbt:408: " + __mbt_aa_4774) } }
   let faults = nt_audit(t, 0, 0, 0, 0)
-  { let __mbt_aa_4543 = faults.is_empty(); let __mbt_aa_4544 : String = faults.join(" | "); if !(__mbt_aa_4543) { panic("assertion failed at message_notice_node_wbtest.mbt:410: " + __mbt_aa_4544) } }
+  { let __mbt_aa_4775 = faults.is_empty(); let __mbt_aa_4776 : String = faults.join(" | "); if !(__mbt_aa_4775) { panic("assertion failed at message_notice_node_wbtest.mbt:410: " + __mbt_aa_4776) } }
 }
 
 ///|
@@ -314,15 +314,15 @@ test "what failed said, copied: 已复制 till copied_ms from the press, then �
   t.run_for(ui::move_most_ms)
   t.tap_run("复制")
   t.frame()
-  { let __mbt_aa_4545 = t.clipboard(); let __mbt_aa_4546 = detail; if !(__mbt_aa_4545 == __mbt_aa_4546) { panic("assert_eq failed at message_notice_node_wbtest.mbt:423") } }
-  { let __mbt_aa_4547 = t.find("已复制") is Some(_); let __mbt_aa_4548 : String = "said copied"; if !(__mbt_aa_4547) { panic("assertion failed at message_notice_node_wbtest.mbt:424: " + __mbt_aa_4548) } }
-  { let __mbt_aa_4549 = opened.get("ts9"); let __mbt_aa_4550 : String = "the press its own, the pill not closed"; if !(__mbt_aa_4549 == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:425" + ": " + __mbt_aa_4550) } }
-  { let __mbt_aa_4551 = copied.get("ts9") is Option::Some(_); let __mbt_aa_4552 : String = "kept by its message"; if !(__mbt_aa_4551) { panic("assertion failed at message_notice_node_wbtest.mbt:426: " + __mbt_aa_4552) } }
+  { let __mbt_aa_4777 = t.clipboard(); let __mbt_aa_4778 = detail; if !(__mbt_aa_4777 == __mbt_aa_4778) { panic("assert_eq failed at message_notice_node_wbtest.mbt:423") } }
+  { let __mbt_aa_4779 = t.find("已复制") is Some(_); let __mbt_aa_4780 : String = "said copied"; if !(__mbt_aa_4779) { panic("assertion failed at message_notice_node_wbtest.mbt:424: " + __mbt_aa_4780) } }
+  { let __mbt_aa_4781 = opened.get("ts9"); let __mbt_aa_4782 : String = "the press its own, the pill not closed"; if !(__mbt_aa_4781 == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:425" + ": " + __mbt_aa_4782) } }
+  { let __mbt_aa_4783 = copied.get("ts9") is Option::Some(_); let __mbt_aa_4784 : String = "kept by its message"; if !(__mbt_aa_4783) { panic("assertion failed at message_notice_node_wbtest.mbt:426: " + __mbt_aa_4784) } }
   t.run_for(sf::copied_ms)
-  { let __mbt_aa_4553 = t.find("已复制") is Option::None; let __mbt_aa_4554 : String = "no more after copied_ms"; if !(__mbt_aa_4553) { panic("assertion failed at message_notice_node_wbtest.mbt:428: " + __mbt_aa_4554) } }
-  { let __mbt_aa_4555 = t.find("复制") is Some(_); mbt_compat::assert_true(__mbt_aa_4555, "message_notice_node_wbtest.mbt:429") }
+  { let __mbt_aa_4785 = t.find("已复制") is Option::None; let __mbt_aa_4786 : String = "no more after copied_ms"; if !(__mbt_aa_4785) { panic("assertion failed at message_notice_node_wbtest.mbt:428: " + __mbt_aa_4786) } }
+  { let __mbt_aa_4787 = t.find("复制") is Some(_); mbt_compat::assert_true(__mbt_aa_4787, "message_notice_node_wbtest.mbt:429") }
   let faults = nt_audit(t, 0, 0, 0, 0)
-  { let __mbt_aa_4556 = faults.is_empty(); let __mbt_aa_4557 : String = faults.join(" | "); if !(__mbt_aa_4556) { panic("assertion failed at message_notice_node_wbtest.mbt:431: " + __mbt_aa_4557) } }
+  { let __mbt_aa_4788 = faults.is_empty(); let __mbt_aa_4789 : String = faults.join(" | "); if !(__mbt_aa_4788) { panic("assertion failed at message_notice_node_wbtest.mbt:431: " + __mbt_aa_4789) } }
 }
 
 ///|
@@ -333,19 +333,19 @@ test "· 安装 installs the runtime (software.update), not offered while it ins
   t.run_for(ui::move_most_ms)
   t.tap_run("安装")
   t.frame()
-  { let __mbt_aa_4558 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "software.update" }).length(); let __mbt_aa_4559 = 1; if !(__mbt_aa_4558 == __mbt_aa_4559) { panic("assert_eq failed at message_notice_node_wbtest.mbt:442") } }
-  { let __mbt_aa_4560 = opened.get("ts9"); let __mbt_aa_4561 : String = "the pill not opened"; if !(__mbt_aa_4560 == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:443" + ": " + __mbt_aa_4561) } }
+  { let __mbt_aa_4790 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "software.update" }).length(); let __mbt_aa_4791 = 1; if !(__mbt_aa_4790 == __mbt_aa_4791) { panic("assert_eq failed at message_notice_node_wbtest.mbt:442") } }
+  { let __mbt_aa_4792 = opened.get("ts9"); let __mbt_aa_4793 : String = "the pill not opened"; if !(__mbt_aa_4792 == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:443" + ": " + __mbt_aa_4793) } }
   let busy : Array[(String, mbt_compat::MbtJson)] = []
   let t = nt_new(760.0, nt_src(Some(nt_doing("software.update")), busy), fn() { nt_msg(install=true) })
   t.run_for(ui::move_most_ms)
   t.tap_run("安装")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4562 = mbt_compat::arr_filter(busy, fn(c) { c.0 == "software.update" }).length(); let __mbt_aa_4563 = 0; let __mbt_aa_4564 : String = "not while it installs"; if !(__mbt_aa_4562 == __mbt_aa_4563) { panic("assert_eq failed at message_notice_node_wbtest.mbt:449" + ": " + __mbt_aa_4564) } }
+  { let __mbt_aa_4794 = mbt_compat::arr_filter(busy, fn(c) { c.0 == "software.update" }).length(); let __mbt_aa_4795 = 0; let __mbt_aa_4796 : String = "not while it installs"; if !(__mbt_aa_4794 == __mbt_aa_4795) { panic("assert_eq failed at message_notice_node_wbtest.mbt:449" + ": " + __mbt_aa_4796) } }
   // (not offered: a press there is the pill's, which opens; closed again)
-  { let __mbt_aa_4565 = t.find("1 分钟前") is Some(_); let __mbt_aa_4566 : String = "the pill's press"; if !(__mbt_aa_4565) { panic("assertion failed at message_notice_node_wbtest.mbt:451: " + __mbt_aa_4566) } }
+  { let __mbt_aa_4797 = t.find("1 分钟前") is Some(_); let __mbt_aa_4798 : String = "the pill's press"; if !(__mbt_aa_4797) { panic("assertion failed at message_notice_node_wbtest.mbt:451: " + __mbt_aa_4798) } }
   nt_open(t)
   let faults = nt_audit(t, 0, 0, 0, 1)
-  { let __mbt_aa_4567 = faults.is_empty(); let __mbt_aa_4568 : String = faults.join(" | "); if !(__mbt_aa_4567) { panic("assertion failed at message_notice_node_wbtest.mbt:454: " + __mbt_aa_4568) } }
+  { let __mbt_aa_4799 = faults.is_empty(); let __mbt_aa_4800 : String = faults.join(" | "); if !(__mbt_aa_4799) { panic("assertion failed at message_notice_node_wbtest.mbt:454: " + __mbt_aa_4800) } }
 }
 
 ///|
@@ -358,24 +358,24 @@ test "· 上报 asks first, then reports the failure (chat.report) and says what
   t.run_for(ui::move_most_ms)
   t.tap_run("上报")
   t.frame()
-  { let __mbt_aa_4569 = sf::presenting(); let __mbt_aa_4570 : String = "asked first"; if !(__mbt_aa_4569) { panic("assertion failed at message_notice_node_wbtest.mbt:467: " + __mbt_aa_4570) } }
-  { let __mbt_aa_4571 = calls.length(); let __mbt_aa_4572 = 0; if !(__mbt_aa_4571 == __mbt_aa_4572) { panic("assert_eq failed at message_notice_node_wbtest.mbt:468") } }
+  { let __mbt_aa_4801 = sf::presenting(); let __mbt_aa_4802 : String = "asked first"; if !(__mbt_aa_4801) { panic("assertion failed at message_notice_node_wbtest.mbt:467: " + __mbt_aa_4802) } }
+  { let __mbt_aa_4803 = calls.length(); let __mbt_aa_4804 = 0; if !(__mbt_aa_4803 == __mbt_aa_4804) { panic("assert_eq failed at message_notice_node_wbtest.mbt:468") } }
   t.run_for(ui::move_most_ms)
   let ok = t.get(.Button, label="上报", within=t.get(.Dialog))
   t.tap(ok.rect.0 + ok.rect.2 / 2.0, ok.rect.1 + ok.rect.3 / 2.0)
   t.frame()
   let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "chat.report" })
-  { let __mbt_aa_4573 = sent.length(); let __mbt_aa_4574 = 1; if !(__mbt_aa_4573 == __mbt_aa_4574) { panic("assert_eq failed at message_notice_node_wbtest.mbt:474") } }
-  { let __mbt_aa_4575 = settings::text(Some(sent[0].1), "station"); let __mbt_aa_4576 = "ws1/st1"; if !(__mbt_aa_4575 == __mbt_aa_4576) { panic("assert_eq failed at message_notice_node_wbtest.mbt:475") } }
-  { let __mbt_aa_4577 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4578 = 9.0; if !(__mbt_aa_4577 == __mbt_aa_4578) { panic("assert_eq failed at message_notice_node_wbtest.mbt:476") } }
-  { let __mbt_aa_4579 = settings::number(Some(sent[0].1), "thread"); let __mbt_aa_4580 = 7.0; if !(__mbt_aa_4579 == __mbt_aa_4580) { panic("assert_eq failed at message_notice_node_wbtest.mbt:477") } }
+  { let __mbt_aa_4805 = sent.length(); let __mbt_aa_4806 = 1; if !(__mbt_aa_4805 == __mbt_aa_4806) { panic("assert_eq failed at message_notice_node_wbtest.mbt:474") } }
+  { let __mbt_aa_4807 = settings::text(Some(sent[0].1), "station"); let __mbt_aa_4808 = "ws1/st1"; if !(__mbt_aa_4807 == __mbt_aa_4808) { panic("assert_eq failed at message_notice_node_wbtest.mbt:475") } }
+  { let __mbt_aa_4809 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4810 = 9.0; if !(__mbt_aa_4809 == __mbt_aa_4810) { panic("assert_eq failed at message_notice_node_wbtest.mbt:476") } }
+  { let __mbt_aa_4811 = settings::number(Some(sent[0].1), "thread"); let __mbt_aa_4812 = 7.0; if !(__mbt_aa_4811 == __mbt_aa_4812) { panic("assert_eq failed at message_notice_node_wbtest.mbt:477") } }
   t.frame()
-  { let __mbt_aa_4581 = sfbase::toast_words(); let __mbt_aa_4582 = "已上报为 FB-42"; if !(__mbt_aa_4581 == __mbt_aa_4582) { panic("assert_eq failed at message_notice_node_wbtest.mbt:479") } }
+  { let __mbt_aa_4813 = sfbase::toast_words(); let __mbt_aa_4814 = "已上报为 FB-42"; if !(__mbt_aa_4813 == __mbt_aa_4814) { panic("assert_eq failed at message_notice_node_wbtest.mbt:479") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4583 = !sf::presenting(); let __mbt_aa_4584 : String = "closed once it went"; if !(__mbt_aa_4583) { panic("assertion failed at message_notice_node_wbtest.mbt:481: " + __mbt_aa_4584) } }
+  { let __mbt_aa_4815 = !sf::presenting(); let __mbt_aa_4816 : String = "closed once it went"; if !(__mbt_aa_4815) { panic("assertion failed at message_notice_node_wbtest.mbt:481: " + __mbt_aa_4816) } }
   // (· 上报's room as nt_known's `act` says it, no 取消 beside the pill any more)
   let faults = nt_audit(t, 0, 0, 1, 1)
-  { let __mbt_aa_4585 = faults.is_empty(); let __mbt_aa_4586 : String = faults.join(" | "); if !(__mbt_aa_4585) { panic("assertion failed at message_notice_node_wbtest.mbt:484: " + __mbt_aa_4586) } }
+  { let __mbt_aa_4817 = faults.is_empty(); let __mbt_aa_4818 : String = faults.join(" | "); if !(__mbt_aa_4817) { panic("assertion failed at message_notice_node_wbtest.mbt:484: " + __mbt_aa_4818) } }
 }
 
 ///|
@@ -388,24 +388,24 @@ test "取消 while its agent waits to retry cancels it (session.cancelRetry); no
   t.tap_text("取消")
   t.frame()
   let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "session.cancelRetry" })
-  { let __mbt_aa_4587 = sent.length(); let __mbt_aa_4588 = 1; if !(__mbt_aa_4587 == __mbt_aa_4588) { panic("assert_eq failed at message_notice_node_wbtest.mbt:497") } }
-  { let __mbt_aa_4589 = settings::text(Some(sent[0].1), "key"); let __mbt_aa_4590 = "s-c1"; if !(__mbt_aa_4589 == __mbt_aa_4590) { panic("assert_eq failed at message_notice_node_wbtest.mbt:498") } }
-  { let __mbt_aa_4591 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4592 = 9.0; if !(__mbt_aa_4591 == __mbt_aa_4592) { panic("assert_eq failed at message_notice_node_wbtest.mbt:499") } }
+  { let __mbt_aa_4819 = sent.length(); let __mbt_aa_4820 = 1; if !(__mbt_aa_4819 == __mbt_aa_4820) { panic("assert_eq failed at message_notice_node_wbtest.mbt:497") } }
+  { let __mbt_aa_4821 = settings::text(Some(sent[0].1), "key"); let __mbt_aa_4822 = "s-c1"; if !(__mbt_aa_4821 == __mbt_aa_4822) { panic("assert_eq failed at message_notice_node_wbtest.mbt:498") } }
+  { let __mbt_aa_4823 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4824 = 9.0; if !(__mbt_aa_4823 == __mbt_aa_4824) { panic("assert_eq failed at message_notice_node_wbtest.mbt:499") } }
   retry.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4593 = t.find("取消") is Option::None; let __mbt_aa_4594 : String = "gone once the retry is over"; if !(__mbt_aa_4593) { panic("assertion failed at message_notice_node_wbtest.mbt:502: " + __mbt_aa_4594) } }
-  for __mbt_for_4601 in [(true, false), (false, true)] { let (ro, off) = __mbt_for_4601;
+  { let __mbt_aa_4825 = t.find("取消") is Option::None; let __mbt_aa_4826 : String = "gone once the retry is over"; if !(__mbt_aa_4825) { panic("assertion failed at message_notice_node_wbtest.mbt:502: " + __mbt_aa_4826) } }
+  for __mbt_for_4833 in [(true, false), (false, true)] { let (ro, off) = __mbt_for_4833;
     let calls : Array[(String, mbt_compat::MbtJson)] = []
     let t = nt_new(760.0, nt_src(Option::None, calls, read_only=ro), fn() {
       nt_msg(words="模型满载，自动重试，与额度无关", failed=true, retry=true)
     }, view=nt_view(offline=off))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_4595 = t.get(.Button, label="取消").disabled; let __mbt_aa_4596 : String = "read only \{ro}, offline \{off}"; if !(__mbt_aa_4595) { panic("assertion failed at message_notice_node_wbtest.mbt:509: " + __mbt_aa_4596) } }
+    { let __mbt_aa_4827 = t.get(.Button, label="取消").disabled; let __mbt_aa_4828 : String = "read only \{ro}, offline \{off}"; if !(__mbt_aa_4827) { panic("assertion failed at message_notice_node_wbtest.mbt:509: " + __mbt_aa_4828) } }
     t.tap_text("取消")
     t.frame()
-    { let __mbt_aa_4597 = calls.length(); let __mbt_aa_4598 = 0; if !(__mbt_aa_4597 == __mbt_aa_4598) { panic("assert_eq failed at message_notice_node_wbtest.mbt:512") } }
+    { let __mbt_aa_4829 = calls.length(); let __mbt_aa_4830 = 0; if !(__mbt_aa_4829 == __mbt_aa_4830) { panic("assert_eq failed at message_notice_node_wbtest.mbt:512") } }
     let faults = nt_audit(t, 0, 0, 0, 1)
-    { let __mbt_aa_4599 = faults.is_empty(); let __mbt_aa_4600 : String = faults.join(" | "); if !(__mbt_aa_4599) { panic("assertion failed at message_notice_node_wbtest.mbt:514: " + __mbt_aa_4600) } }
+    { let __mbt_aa_4831 = faults.is_empty(); let __mbt_aa_4832 : String = faults.join(" | "); if !(__mbt_aa_4831) { panic("assertion failed at message_notice_node_wbtest.mbt:514: " + __mbt_aa_4832) } }
   }
 }
 
@@ -416,20 +416,20 @@ test "重试 on a failed turn's notice tries it again (session.retry); gone once
   let m = fn() { nt_msg(words="与模型服务的连接中断，回复即可重试", failed=true, again=again.get()) }
   let t = nt_new(760.0, nt_src(Option::None, calls), m)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4602 = t.query(.Button, label="取消") is Option::None; mbt_compat::assert_true(__mbt_aa_4602, "message_notice_node_wbtest.mbt:525") }
+  { let __mbt_aa_4834 = t.query(.Button, label="取消") is Option::None; mbt_compat::assert_true(__mbt_aa_4834, "message_notice_node_wbtest.mbt:525") }
   t.click(.Button, label="重试")
   t.frame()
   let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "session.retry" })
-  { let __mbt_aa_4603 = sent.length(); let __mbt_aa_4604 = 1; if !(__mbt_aa_4603 == __mbt_aa_4604) { panic("assert_eq failed at message_notice_node_wbtest.mbt:529") } }
-  { let __mbt_aa_4605 = settings::text(Some(sent[0].1), "key"); let __mbt_aa_4606 = "s-c1"; if !(__mbt_aa_4605 == __mbt_aa_4606) { panic("assert_eq failed at message_notice_node_wbtest.mbt:530") } }
-  { let __mbt_aa_4607 = settings::number(Some(sent[0].1), "thread"); let __mbt_aa_4608 = 7.0; if !(__mbt_aa_4607 == __mbt_aa_4608) { panic("assert_eq failed at message_notice_node_wbtest.mbt:531") } }
-  { let __mbt_aa_4609 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4610 = 9.0; if !(__mbt_aa_4609 == __mbt_aa_4610) { panic("assert_eq failed at message_notice_node_wbtest.mbt:532") } }
+  { let __mbt_aa_4835 = sent.length(); let __mbt_aa_4836 = 1; if !(__mbt_aa_4835 == __mbt_aa_4836) { panic("assert_eq failed at message_notice_node_wbtest.mbt:529") } }
+  { let __mbt_aa_4837 = settings::text(Some(sent[0].1), "key"); let __mbt_aa_4838 = "s-c1"; if !(__mbt_aa_4837 == __mbt_aa_4838) { panic("assert_eq failed at message_notice_node_wbtest.mbt:530") } }
+  { let __mbt_aa_4839 = settings::number(Some(sent[0].1), "thread"); let __mbt_aa_4840 = 7.0; if !(__mbt_aa_4839 == __mbt_aa_4840) { panic("assert_eq failed at message_notice_node_wbtest.mbt:531") } }
+  { let __mbt_aa_4841 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4842 = 9.0; if !(__mbt_aa_4841 == __mbt_aa_4842) { panic("assert_eq failed at message_notice_node_wbtest.mbt:532") } }
   again.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4611 = t.query(.Button, label="重试") is Option::None; let __mbt_aa_4612 : String = "gone once its agent goes on"; if !(__mbt_aa_4611) { panic("assertion failed at message_notice_node_wbtest.mbt:535: " + __mbt_aa_4612) } }
-  { let __mbt_aa_4613 = t.query(.Button, label="取消") is Option::None; let __mbt_aa_4614 : String = "never 取消 on its way out"; if !(__mbt_aa_4613) { panic("assertion failed at message_notice_node_wbtest.mbt:536: " + __mbt_aa_4614) } }
+  { let __mbt_aa_4843 = t.query(.Button, label="重试") is Option::None; let __mbt_aa_4844 : String = "gone once its agent goes on"; if !(__mbt_aa_4843) { panic("assertion failed at message_notice_node_wbtest.mbt:535: " + __mbt_aa_4844) } }
+  { let __mbt_aa_4845 = t.query(.Button, label="取消") is Option::None; let __mbt_aa_4846 : String = "never 取消 on its way out"; if !(__mbt_aa_4845) { panic("assertion failed at message_notice_node_wbtest.mbt:536: " + __mbt_aa_4846) } }
   let faults = nt_audit(t, 0, 0, 0, 0)
-  { let __mbt_aa_4615 = faults.is_empty(); let __mbt_aa_4616 : String = faults.join(" | "); if !(__mbt_aa_4615) { panic("assertion failed at message_notice_node_wbtest.mbt:538: " + __mbt_aa_4616) } }
+  { let __mbt_aa_4847 = faults.is_empty(); let __mbt_aa_4848 : String = faults.join(" | "); if !(__mbt_aa_4847) { panic("assertion failed at message_notice_node_wbtest.mbt:538: " + __mbt_aa_4848) } }
 }
 
 ///|
@@ -440,21 +440,21 @@ test "继续 on an external-limit notice takes precedence over 上报 and resume
   let m = fn() { nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=cont.get(), reportable=rep.get()) }
   let t = nt_new(760.0, nt_src(Option::None, calls), m)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4617 = t.query(.Button, label="上报") is Option::None; let __mbt_aa_4618 : String = "continueSession takes precedence over reportable"; if !(__mbt_aa_4617) { panic("assertion failed at message_notice_node_wbtest.mbt:549: " + __mbt_aa_4618) } }
+  { let __mbt_aa_4849 = t.query(.Button, label="上报") is Option::None; let __mbt_aa_4850 : String = "continueSession takes precedence over reportable"; if !(__mbt_aa_4849) { panic("assertion failed at message_notice_node_wbtest.mbt:549: " + __mbt_aa_4850) } }
   t.click(.Button, label="继续")
   t.frame()
   let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "session.retry" })
-  { let __mbt_aa_4619 = sent.length(); let __mbt_aa_4620 = 1; if !(__mbt_aa_4619 == __mbt_aa_4620) { panic("assert_eq failed at message_notice_node_wbtest.mbt:553") } }
-  { let __mbt_aa_4621 = settings::text(Some(sent[0].1), "key"); let __mbt_aa_4622 = "s-c1"; if !(__mbt_aa_4621 == __mbt_aa_4622) { panic("assert_eq failed at message_notice_node_wbtest.mbt:554") } }
-  { let __mbt_aa_4623 = settings::number(Some(sent[0].1), "thread"); let __mbt_aa_4624 = 7.0; if !(__mbt_aa_4623 == __mbt_aa_4624) { panic("assert_eq failed at message_notice_node_wbtest.mbt:555") } }
-  { let __mbt_aa_4625 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4626 = 9.0; if !(__mbt_aa_4625 == __mbt_aa_4626) { panic("assert_eq failed at message_notice_node_wbtest.mbt:556") } }
+  { let __mbt_aa_4851 = sent.length(); let __mbt_aa_4852 = 1; if !(__mbt_aa_4851 == __mbt_aa_4852) { panic("assert_eq failed at message_notice_node_wbtest.mbt:553") } }
+  { let __mbt_aa_4853 = settings::text(Some(sent[0].1), "key"); let __mbt_aa_4854 = "s-c1"; if !(__mbt_aa_4853 == __mbt_aa_4854) { panic("assert_eq failed at message_notice_node_wbtest.mbt:554") } }
+  { let __mbt_aa_4855 = settings::number(Some(sent[0].1), "thread"); let __mbt_aa_4856 = 7.0; if !(__mbt_aa_4855 == __mbt_aa_4856) { panic("assert_eq failed at message_notice_node_wbtest.mbt:555") } }
+  { let __mbt_aa_4857 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4858 = 9.0; if !(__mbt_aa_4857 == __mbt_aa_4858) { panic("assert_eq failed at message_notice_node_wbtest.mbt:556") } }
   cont.set(false)
   rep.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4627 = t.query(.Button, label="继续") is Option::None; let __mbt_aa_4628 : String = "gone once its agent goes on"; if !(__mbt_aa_4627) { panic("assertion failed at message_notice_node_wbtest.mbt:560: " + __mbt_aa_4628) } }
-  { let __mbt_aa_4629 = t.query(.Button, label="上报") is Option::None; let __mbt_aa_4630 : String = "external notice has no 上报 once cont clears"; if !(__mbt_aa_4629) { panic("assertion failed at message_notice_node_wbtest.mbt:561: " + __mbt_aa_4630) } }
+  { let __mbt_aa_4859 = t.query(.Button, label="继续") is Option::None; let __mbt_aa_4860 : String = "gone once its agent goes on"; if !(__mbt_aa_4859) { panic("assertion failed at message_notice_node_wbtest.mbt:560: " + __mbt_aa_4860) } }
+  { let __mbt_aa_4861 = t.query(.Button, label="上报") is Option::None; let __mbt_aa_4862 : String = "external notice has no 上报 once cont clears"; if !(__mbt_aa_4861) { panic("assertion failed at message_notice_node_wbtest.mbt:561: " + __mbt_aa_4862) } }
   let faults = nt_audit(t, 0, 0, 0, 0)
-  { let __mbt_aa_4631 = faults.is_empty(); let __mbt_aa_4632 : String = faults.join(" | "); if !(__mbt_aa_4631) { panic("assertion failed at message_notice_node_wbtest.mbt:563: " + __mbt_aa_4632) } }
+  { let __mbt_aa_4863 = faults.is_empty(); let __mbt_aa_4864 : String = faults.join(" | "); if !(__mbt_aa_4863) { panic("assertion failed at message_notice_node_wbtest.mbt:563: " + __mbt_aa_4864) } }
 }
 
 ///|
@@ -466,10 +466,10 @@ test "a notice about a profile: what went wrong leads to the profile's page" {
   t.run_for(ui::move_most_ms)
   t.tap_run("请在设置里重新登录")
   t.frame()
-  { let __mbt_aa_4633 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p1")); mbt_compat::assert_true(__mbt_aa_4633, "message_notice_node_wbtest.mbt:575") }
-  { let __mbt_aa_4634 = opened.get("ts9"); let __mbt_aa_4635 : String = "the pill not opened"; if !(__mbt_aa_4634 == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:576" + ": " + __mbt_aa_4635) } }
+  { let __mbt_aa_4865 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p1")); mbt_compat::assert_true(__mbt_aa_4865, "message_notice_node_wbtest.mbt:575") }
+  { let __mbt_aa_4866 = opened.get("ts9"); let __mbt_aa_4867 : String = "the pill not opened"; if !(__mbt_aa_4866 == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:576" + ": " + __mbt_aa_4867) } }
   let faults = nt_audit(t, 0, 0, 0, 0)
-  { let __mbt_aa_4636 = faults.is_empty(); let __mbt_aa_4637 : String = faults.join(" | "); if !(__mbt_aa_4636) { panic("assertion failed at message_notice_node_wbtest.mbt:578: " + __mbt_aa_4637) } }
+  { let __mbt_aa_4868 = faults.is_empty(); let __mbt_aa_4869 : String = faults.join(" | "); if !(__mbt_aa_4868) { panic("assertion failed at message_notice_node_wbtest.mbt:578: " + __mbt_aa_4869) } }
 }
 
 ///|
@@ -481,21 +481,21 @@ test "a notice about a profile the station says what to do of: · 重新登录 o
   }
   let t = nt_new(760.0, nt_src(Option::None, []), m, opened=opened)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4638 = t.query(.Button, label="上报") is Option::None; let __mbt_aa_4639 : String = "what to do of it, not 上报"; if !(__mbt_aa_4638) { panic("assertion failed at message_notice_node_wbtest.mbt:597: " + __mbt_aa_4639) } }
-  { let __mbt_aa_4640 = t.find("401 UNAUTHENTICATED") is Option::None; let __mbt_aa_4641 : String = "closed: what failed said not shown"; if !(__mbt_aa_4640) { panic("assertion failed at message_notice_node_wbtest.mbt:598: " + __mbt_aa_4641) } }
+  { let __mbt_aa_4870 = t.query(.Button, label="上报") is Option::None; let __mbt_aa_4871 : String = "what to do of it, not 上报"; if !(__mbt_aa_4870) { panic("assertion failed at message_notice_node_wbtest.mbt:597: " + __mbt_aa_4871) } }
+  { let __mbt_aa_4872 = t.find("401 UNAUTHENTICATED") is Option::None; let __mbt_aa_4873 : String = "closed: what failed said not shown"; if !(__mbt_aa_4872) { panic("assertion failed at message_notice_node_wbtest.mbt:598: " + __mbt_aa_4873) } }
   // (its words: the pill's press, which opens what failed said; once more, closed)
   nt_open(t)
-  { let __mbt_aa_4642 = opened.get("ts9"); if !(__mbt_aa_4642 == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:601") } }
-  { let __mbt_aa_4643 = t.find("401 UNAUTHENTICATED") is Some(_); let __mbt_aa_4644 : String = "open: what failed said"; if !(__mbt_aa_4643) { panic("assertion failed at message_notice_node_wbtest.mbt:602: " + __mbt_aa_4644) } }
-  { let __mbt_aa_4645 = sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p2")); let __mbt_aa_4646 : String = "the words open the pill, not the page"; if !(__mbt_aa_4645) { panic("assertion failed at message_notice_node_wbtest.mbt:603: " + __mbt_aa_4646) } }
+  { let __mbt_aa_4874 = opened.get("ts9"); if !(__mbt_aa_4874 == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:601") } }
+  { let __mbt_aa_4875 = t.find("401 UNAUTHENTICATED") is Some(_); let __mbt_aa_4876 : String = "open: what failed said"; if !(__mbt_aa_4875) { panic("assertion failed at message_notice_node_wbtest.mbt:602: " + __mbt_aa_4876) } }
+  { let __mbt_aa_4877 = sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p2")); let __mbt_aa_4878 : String = "the words open the pill, not the page"; if !(__mbt_aa_4877) { panic("assertion failed at message_notice_node_wbtest.mbt:603: " + __mbt_aa_4878) } }
   nt_open(t)
-  { let __mbt_aa_4647 = opened.get("ts9"); if !(__mbt_aa_4647 == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:605") } }
+  { let __mbt_aa_4879 = opened.get("ts9"); if !(__mbt_aa_4879 == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:605") } }
   t.click(.Button, label="重新登录")
   t.frame()
-  { let __mbt_aa_4648 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p2")); mbt_compat::assert_true(__mbt_aa_4648, "message_notice_node_wbtest.mbt:608") }
-  { let __mbt_aa_4649 = opened.get("ts9"); let __mbt_aa_4650 : String = "the pill not opened by it"; if !(__mbt_aa_4649 == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:609" + ": " + __mbt_aa_4650) } }
+  { let __mbt_aa_4880 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p2")); mbt_compat::assert_true(__mbt_aa_4880, "message_notice_node_wbtest.mbt:608") }
+  { let __mbt_aa_4881 = opened.get("ts9"); let __mbt_aa_4882 : String = "the pill not opened by it"; if !(__mbt_aa_4881 == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:609" + ": " + __mbt_aa_4882) } }
   let faults = nt_audit(t, 0, 0, 1, 1)
-  { let __mbt_aa_4651 = faults.is_empty(); let __mbt_aa_4652 : String = faults.join(" | "); if !(__mbt_aa_4651) { panic("assertion failed at message_notice_node_wbtest.mbt:611: " + __mbt_aa_4652) } }
+  { let __mbt_aa_4883 = faults.is_empty(); let __mbt_aa_4884 : String = faults.join(" | "); if !(__mbt_aa_4883) { panic("assertion failed at message_notice_node_wbtest.mbt:611: " + __mbt_aa_4884) } }
 }
 
 ///|
@@ -505,15 +505,15 @@ test "the row's node, with the row's key as it is made, across the list round it
   t.run_for(ui::move_most_ms)
   match row.v {
     Some((r, k)) => {
-      { let __mbt_aa_4653 = k; let __mbt_aa_4654 = "m:ts9"; if !(__mbt_aa_4653 == __mbt_aa_4654) { panic("assert_eq failed at message_notice_node_wbtest.mbt:621") } }
+      { let __mbt_aa_4885 = k; let __mbt_aa_4886 = "m:ts9"; if !(__mbt_aa_4885 == __mbt_aa_4886) { panic("assert_eq failed at message_notice_node_wbtest.mbt:621") } }
       let (_, _, w, h) = r.rect()
       let (_, ty, _, th) = t.rect_of("Willow 的 codex 这一轮超时了，已经停下").unwrap_or((0.0, 0.0, 0.0, 0.0))
-      { let __mbt_aa_4655 = (w - 760.0).abs() < 0.5 && h >= th && ty > 0.0; let __mbt_aa_4656 : String = "the row across the list round its pill"; if !(__mbt_aa_4655) { panic("assertion failed at message_notice_node_wbtest.mbt:624: " + __mbt_aa_4656) } }
+      { let __mbt_aa_4887 = (w - 760.0).abs() < 0.5 && h >= th && ty > 0.0; let __mbt_aa_4888 : String = "the row across the list round its pill"; if !(__mbt_aa_4887) { panic("assertion failed at message_notice_node_wbtest.mbt:624: " + __mbt_aa_4888) } }
     }
-    Option::None => { let __mbt_aa_4657 = "no row told"; mbt_compat::fail(__mbt_aa_4657, "message_notice_node_wbtest.mbt:626") }
+    Option::None => { let __mbt_aa_4889 = "no row told"; mbt_compat::fail(__mbt_aa_4889, "message_notice_node_wbtest.mbt:626") }
   }
   let faults = nt_audit(t, 0, 0, 0, 0)
-  { let __mbt_aa_4658 = faults.is_empty(); let __mbt_aa_4659 : String = faults.join(" | "); if !(__mbt_aa_4658) { panic("assertion failed at message_notice_node_wbtest.mbt:629: " + __mbt_aa_4659) } }
+  { let __mbt_aa_4890 = faults.is_empty(); let __mbt_aa_4891 : String = faults.join(" | "); if !(__mbt_aa_4890) { panic("assertion failed at message_notice_node_wbtest.mbt:629: " + __mbt_aa_4891) } }
 }
 
 ///|
@@ -524,17 +524,17 @@ test "取消 comes at the end of the pill's line as a retry begins and goes as i
   let m = fn() { nt_msg(words=words, failed=true, retry=retry.get()) }
   let t = nt_new(760.0, nt_src(Option::None, calls), m)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4660 = t.find("取消") is Option::None; mbt_compat::assert_true(__mbt_aa_4660, "message_notice_node_wbtest.mbt:640") }
+  { let __mbt_aa_4892 = t.find("取消") is Option::None; mbt_compat::assert_true(__mbt_aa_4892, "message_notice_node_wbtest.mbt:640") }
   retry.set(true)
   t.run_for(ui::move_most_ms)
   let (wx, wy, ww, _) = mbt_compat::opt_unwrap(t.rect_of(words))
   let (cx, cy, _, _) = mbt_compat::opt_unwrap(t.rect_of("取消"))
-  { let __mbt_aa_4661 = cx > wx + ww && (cy - wy).abs() < 2.0; let __mbt_aa_4662 : String = "取消 after its words, on their line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (wx, wy, ww, cx, cy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_4661) { panic("assertion failed at message_notice_node_wbtest.mbt:645: " + __mbt_aa_4662) } }
+  { let __mbt_aa_4893 = cx > wx + ww && (cy - wy).abs() < 2.0; let __mbt_aa_4894 : String = "取消 after its words, on their line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (wx, wy, ww, cx, cy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_4893) { panic("assertion failed at message_notice_node_wbtest.mbt:645: " + __mbt_aa_4894) } }
   retry.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4663 = t.find("取消") is Option::None; let __mbt_aa_4664 : String = "gone once the retry is over"; if !(__mbt_aa_4663) { panic("assertion failed at message_notice_node_wbtest.mbt:648: " + __mbt_aa_4664) } }
+  { let __mbt_aa_4895 = t.find("取消") is Option::None; let __mbt_aa_4896 : String = "gone once the retry is over"; if !(__mbt_aa_4895) { panic("assertion failed at message_notice_node_wbtest.mbt:648: " + __mbt_aa_4896) } }
   let faults = nt_audit(t, 0, 0, 0, 0)
-  { let __mbt_aa_4665 = faults.is_empty(); let __mbt_aa_4666 : String = faults.join(" | "); if !(__mbt_aa_4665) { panic("assertion failed at message_notice_node_wbtest.mbt:650: " + __mbt_aa_4666) } }
+  { let __mbt_aa_4897 = faults.is_empty(); let __mbt_aa_4898 : String = faults.join(" | "); if !(__mbt_aa_4897) { panic("assertion failed at message_notice_node_wbtest.mbt:650: " + __mbt_aa_4898) } }
 }
 
 ///|
@@ -544,19 +544,19 @@ test "重新分配账号 on a notice whose allowance showed a limit moves it (se
   let m = fn() { nt_msg(words="查了额度：Fable 在这个账号上已用完", failed=true, reassign=offered.get()) }
   let t = nt_new(760.0, nt_src(Option::None, calls), m)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4667 = t.query(.Button, label="重试") is Option::None; mbt_compat::assert_true(__mbt_aa_4667, "message_notice_node_wbtest.mbt:660") }
+  { let __mbt_aa_4899 = t.query(.Button, label="重试") is Option::None; mbt_compat::assert_true(__mbt_aa_4899, "message_notice_node_wbtest.mbt:660") }
   t.click(.Button, label="重新分配账号")
   t.frame()
   let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "session.reassign" })
-  { let __mbt_aa_4668 = sent.length(); let __mbt_aa_4669 = 1; if !(__mbt_aa_4668 == __mbt_aa_4669) { panic("assert_eq failed at message_notice_node_wbtest.mbt:664") } }
-  { let __mbt_aa_4670 = settings::text(Some(sent[0].1), "key"); let __mbt_aa_4671 = "s-c1"; if !(__mbt_aa_4670 == __mbt_aa_4671) { panic("assert_eq failed at message_notice_node_wbtest.mbt:665") } }
-  { let __mbt_aa_4672 = settings::number(Some(sent[0].1), "thread"); let __mbt_aa_4673 = 7.0; if !(__mbt_aa_4672 == __mbt_aa_4673) { panic("assert_eq failed at message_notice_node_wbtest.mbt:666") } }
-  { let __mbt_aa_4674 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4675 = 9.0; if !(__mbt_aa_4674 == __mbt_aa_4675) { panic("assert_eq failed at message_notice_node_wbtest.mbt:667") } }
+  { let __mbt_aa_4900 = sent.length(); let __mbt_aa_4901 = 1; if !(__mbt_aa_4900 == __mbt_aa_4901) { panic("assert_eq failed at message_notice_node_wbtest.mbt:664") } }
+  { let __mbt_aa_4902 = settings::text(Some(sent[0].1), "key"); let __mbt_aa_4903 = "s-c1"; if !(__mbt_aa_4902 == __mbt_aa_4903) { panic("assert_eq failed at message_notice_node_wbtest.mbt:665") } }
+  { let __mbt_aa_4904 = settings::number(Some(sent[0].1), "thread"); let __mbt_aa_4905 = 7.0; if !(__mbt_aa_4904 == __mbt_aa_4905) { panic("assert_eq failed at message_notice_node_wbtest.mbt:666") } }
+  { let __mbt_aa_4906 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4907 = 9.0; if !(__mbt_aa_4906 == __mbt_aa_4907) { panic("assert_eq failed at message_notice_node_wbtest.mbt:667") } }
   offered.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4676 = t.query(.Button, label="重新分配账号") is Option::None; let __mbt_aa_4677 : String = "gone once its agent goes on"; if !(__mbt_aa_4676) { panic("assertion failed at message_notice_node_wbtest.mbt:670: " + __mbt_aa_4677) } }
+  { let __mbt_aa_4908 = t.query(.Button, label="重新分配账号") is Option::None; let __mbt_aa_4909 : String = "gone once its agent goes on"; if !(__mbt_aa_4908) { panic("assertion failed at message_notice_node_wbtest.mbt:670: " + __mbt_aa_4909) } }
   let faults = nt_audit(t, 0, 0, 0, 0)
-  { let __mbt_aa_4678 = faults.is_empty(); let __mbt_aa_4679 : String = faults.join(" | "); if !(__mbt_aa_4678) { panic("assertion failed at message_notice_node_wbtest.mbt:672: " + __mbt_aa_4679) } }
+  { let __mbt_aa_4910 = faults.is_empty(); let __mbt_aa_4911 : String = faults.join(" | "); if !(__mbt_aa_4910) { panic("assertion failed at message_notice_node_wbtest.mbt:672: " + __mbt_aa_4911) } }
 }
 
 ///|
@@ -567,16 +567,16 @@ test "a notice's action at the end of its first line, closed and opened: it neve
   t.run_for(ui::move_most_ms)
   let (wx, wy, ww, _) = mbt_compat::opt_unwrap(t.rect_of(words))
   let (ax, ay, _, _) = mbt_compat::opt_unwrap(t.rect_of("重新分配账号"))
-  { let __mbt_aa_4680 = ax > wx + ww && (ay - wy).abs() < 2.0; let __mbt_aa_4681 : String = "closed, after its words on their line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (wx, wy, ww, ax, ay); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_4680) { panic("assertion failed at message_notice_node_wbtest.mbt:683: " + __mbt_aa_4681) } }
+  { let __mbt_aa_4912 = ax > wx + ww && (ay - wy).abs() < 2.0; let __mbt_aa_4913 : String = "closed, after its words on their line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (wx, wy, ww, ax, ay); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_4912) { panic("assertion failed at message_notice_node_wbtest.mbt:683: " + __mbt_aa_4913) } }
   nt_open(t)
   let (ox, oy, ow, _) = mbt_compat::opt_unwrap(t.rect_of(words))
   let (bx, by, _, _) = mbt_compat::opt_unwrap(t.rect_of("重新分配账号"))
-  { let __mbt_aa_4682 = bx > ox + ow && (by - oy).abs() < 2.0; let __mbt_aa_4683 : String = "opened, still after its words on their line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ox, oy, ow, bx, by); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_4682) { panic("assertion failed at message_notice_node_wbtest.mbt:687: " + __mbt_aa_4683) } }
+  { let __mbt_aa_4914 = bx > ox + ow && (by - oy).abs() < 2.0; let __mbt_aa_4915 : String = "opened, still after its words on their line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ox, oy, ow, bx, by); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_4914) { panic("assertion failed at message_notice_node_wbtest.mbt:687: " + __mbt_aa_4915) } }
   // (what was pressed never moves across as it opens: its first line in the middle of the pill, which opens about its
   // middle; its action with it)
-  { let __mbt_aa_4684 = (ox - wx).abs() < 0.5 && (bx - ax).abs() < 0.5; let __mbt_aa_4685 : String = "opened, its first line where it was: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (wx, ox, ax, bx); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4684) { panic("assertion failed at message_notice_node_wbtest.mbt:690: " + __mbt_aa_4685) } }
+  { let __mbt_aa_4916 = (ox - wx).abs() < 0.5 && (bx - ax).abs() < 0.5; let __mbt_aa_4917 : String = "opened, its first line where it was: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (wx, ox, ax, bx); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4916) { panic("assertion failed at message_notice_node_wbtest.mbt:690: " + __mbt_aa_4917) } }
   let faults = nt_audit(t, 0, 0, 0, 1)
-  { let __mbt_aa_4686 = faults.is_empty(); let __mbt_aa_4687 : String = faults.join(" | "); if !(__mbt_aa_4686) { panic("assertion failed at message_notice_node_wbtest.mbt:692: " + __mbt_aa_4687) } }
+  { let __mbt_aa_4918 = faults.is_empty(); let __mbt_aa_4919 : String = faults.join(" | "); if !(__mbt_aa_4918) { panic("assertion failed at message_notice_node_wbtest.mbt:692: " + __mbt_aa_4919) } }
   // Even when a long notice wraps onto multiple lines once opened, its trailing action stays aligned with the first line.
   let long_words = "与模型服务的连接中断，回复即可重试；同一报错连续出现时请检查中转节点"
   let t_long = nt_new(390.0, nt_src(Option::None, []), fn() { nt_msg(words=long_words, detail=said, failed=true, again=true) })
@@ -584,7 +584,7 @@ test "a notice's action at the end of its first line, closed and opened: it neve
   nt_open(t_long)
   let first_y = mbt_compat::arr_iter(t_long.words()).fold(init=1.0e9, fn(m, w) { if w.2 < m { w.2 } else { m } })
   let (_, ry, _, _) = mbt_compat::opt_unwrap(t_long.rect_of("重试"))
-  { let __mbt_aa_4688 = (ry - first_y).abs() < 2.0; let __mbt_aa_4689 : String = "wrapped open notice keeps action on first line: \{mbt_compat::double_to_string(ry)} vs \{mbt_compat::double_to_string(first_y)}"; if !(__mbt_aa_4688) { panic("assertion failed at message_notice_node_wbtest.mbt:700: " + __mbt_aa_4689) } }
+  { let __mbt_aa_4920 = (ry - first_y).abs() < 2.0; let __mbt_aa_4921 : String = "wrapped open notice keeps action on first line: \{mbt_compat::double_to_string(ry)} vs \{mbt_compat::double_to_string(first_y)}"; if !(__mbt_aa_4920) { panic("assertion failed at message_notice_node_wbtest.mbt:700: " + __mbt_aa_4921) } }
 }
 
 ///|
@@ -609,7 +609,7 @@ test "failures said alike folded: ×11 after their words and before 重试, both
   for c in [(lost, true, false), (long, true, false), (long, false, true)] {
     let (words, again, reportable) = c
     let end = if again { "重试" } else { "上报" }
-    for __mbt_for_4700 in [(760.0, 1.0), (390.0, 1.0), (390.0, 1.3)] { let (w, scale) = __mbt_for_4700;
+    for __mbt_for_4932 in [(760.0, 1.0), (390.0, 1.0), (390.0, 1.3)] { let (w, scale) = __mbt_for_4932;
       let at = "\{words} at \{mbt_compat::double_to_string(w)}, \{mbt_compat::double_to_string(scale)}"
       let t = nt_new(w, nt_src(Option::None, []), fn() { nt_msg(words=words, failed=true, again=again, reportable=reportable, count=11, last=19) })
       t.set_font_scale(scale)
@@ -618,15 +618,15 @@ test "failures said alike folded: ×11 after their words and before 重试, both
       let (ex, ey, _, eh) = nt_word(t, end)
       let (_, wy, _, wh) = t.words()[0] |> nt_rect
       // (on the words' line, at its foot as what it ends in always stood)
-      { let __mbt_aa_4690 = ex >= nx + nw && ny >= wy - 0.5 && (ny + nh - (wy + wh)).abs() < 0.5 && (ey + eh - (ny + nh)).abs() < 0.5; let __mbt_aa_4691 : String = at + ": ×11 then " + end + " on the words' line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, ny, nw, nh, ex, ey, wy, wh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.6)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.7))]) })}"; if !(__mbt_aa_4690) { panic("assertion failed at message_notice_node_wbtest.mbt:734: " + __mbt_aa_4691) } }
+      { let __mbt_aa_4922 = ex >= nx + nw && ny >= wy - 0.5 && (ny + nh - (wy + wh)).abs() < 0.5 && (ey + eh - (ny + nh)).abs() < 0.5; let __mbt_aa_4923 : String = at + ": ×11 then " + end + " on the words' line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, ny, nw, nh, ex, ey, wy, wh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.6)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.7))]) })}"; if !(__mbt_aa_4922) { panic("assertion failed at message_notice_node_wbtest.mbt:734: " + __mbt_aa_4923) } }
       // (only the words give way: what they end in is drawn whole, inside the row)
       let runs = mbt_compat::arr_filter(t.words(), fn(x) { x.0 != words && mbt_compat::str_has_suffix(x.0, "…") })
-      { let __mbt_aa_4692 = mbt_compat::arr_iter(runs).all(fn(x) { mbt_compat::str_has_prefix(words, mbt_compat::str_to_owned(mbt_compat::str_clamped_view(x.0, end=mbt_compat::utf16_len(x.0) - 1))) }); let __mbt_aa_4693 : String = at + ": cut short only its words: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(runs, fn(x) { x.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4692) { panic("assertion failed at message_notice_node_wbtest.mbt:737: " + __mbt_aa_4693) } }
-      { let __mbt_aa_4694 = nx + nw <= w && ex <= w; let __mbt_aa_4695 : String = at; if !(__mbt_aa_4694) { panic("assertion failed at message_notice_node_wbtest.mbt:738: " + __mbt_aa_4695) } }
+      { let __mbt_aa_4924 = mbt_compat::arr_iter(runs).all(fn(x) { mbt_compat::str_has_prefix(words, mbt_compat::str_to_owned(mbt_compat::str_clamped_view(x.0, end=mbt_compat::utf16_len(x.0) - 1))) }); let __mbt_aa_4925 : String = at + ": cut short only its words: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(runs, fn(x) { x.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4924) { panic("assertion failed at message_notice_node_wbtest.mbt:737: " + __mbt_aa_4925) } }
+      { let __mbt_aa_4926 = nx + nw <= w && ex <= w; let __mbt_aa_4927 : String = at; if !(__mbt_aa_4926) { panic("assertion failed at message_notice_node_wbtest.mbt:738: " + __mbt_aa_4927) } }
       // (read out with how many it folds)
-      { let __mbt_aa_4696 = t.query(.Button, label=words + " ×11") is Some(_); let __mbt_aa_4697 : String = at + ": read out with ×11"; if !(__mbt_aa_4696) { panic("assertion failed at message_notice_node_wbtest.mbt:740: " + __mbt_aa_4697) } }
+      { let __mbt_aa_4928 = t.query(.Button, label=words + " ×11") is Some(_); let __mbt_aa_4929 : String = at + ": read out with ×11"; if !(__mbt_aa_4928) { panic("assertion failed at message_notice_node_wbtest.mbt:740: " + __mbt_aa_4929) } }
       let faults = nt_audit(t, 0, 0, if scale == 1.0 { 1 } else { 0 }, 1)
-      { let __mbt_aa_4698 = faults.is_empty(); let __mbt_aa_4699 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4698) { panic("assertion failed at message_notice_node_wbtest.mbt:742: " + __mbt_aa_4699) } }
+      { let __mbt_aa_4930 = faults.is_empty(); let __mbt_aa_4931 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4930) { panic("assertion failed at message_notice_node_wbtest.mbt:742: " + __mbt_aa_4931) } }
     }
   }
 }
@@ -634,7 +634,7 @@ test "failures said alike folded: ×11 after their words and before 重试, both
 ///|
 test "opened on several lines, a folded notice's ×11 and 重试 stay on its first line" {
   let long = "本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意"
-  for __mbt_for_4709 in [(390.0, 1.0), (390.0, 1.3)] { let (w, scale) = __mbt_for_4709;
+  for __mbt_for_4941 in [(390.0, 1.0), (390.0, 1.3)] { let (w, scale) = __mbt_for_4941;
     let at = "\{mbt_compat::double_to_string(w)}, \{mbt_compat::double_to_string(scale)}"
     let t = nt_new(w, nt_src(Option::None, []), fn() { nt_msg(words=long, failed=true, again=true, detail="request r19: ECONNRESET", count=11, last=19) })
     t.set_font_scale(scale)
@@ -647,12 +647,12 @@ test "opened on several lines, a folded notice's ×11 and 重试 stay on its fir
     let (_, first, _, bh) = nt_word(t, long)
     let (_, ny, _, nh) = nt_word(t, "×11")
     let (_, ey, _, eh) = nt_word(t, "重试")
-    { let __mbt_aa_4701 = bh > line * 1.5; let __mbt_aa_4702 : String = at + ": opened on several lines: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (bh, line); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_4701) { panic("assertion failed at message_notice_node_wbtest.mbt:763: " + __mbt_aa_4702) } }
+    { let __mbt_aa_4933 = bh > line * 1.5; let __mbt_aa_4934 : String = at + ": opened on several lines: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (bh, line); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_4933) { panic("assertion failed at message_notice_node_wbtest.mbt:763: " + __mbt_aa_4934) } }
     // (at the foot of its first line, where they stood closed: never moved down to its last)
-    { let __mbt_aa_4703 = (ny - closed_n).abs() < 0.01 && (ey - closed_e).abs() < 0.01 && (ny + nh - (first + line)).abs() < 0.5 && (ey + eh - (first + line)).abs() < 0.5; let __mbt_aa_4704 : String = at + ": on the first line \{mbt_compat::double_to_string(first)}+\{mbt_compat::double_to_string(line)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ny, nh, ey, eh, closed_n, closed_e); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_4703) { panic("assertion failed at message_notice_node_wbtest.mbt:765: " + __mbt_aa_4704) } }
-    { let __mbt_aa_4705 = t.find("request r19: ECONNRESET") is Some(_); let __mbt_aa_4706 : String = at + ": the last's failure in words under it"; if !(__mbt_aa_4705) { panic("assertion failed at message_notice_node_wbtest.mbt:766: " + __mbt_aa_4706) } }
+    { let __mbt_aa_4935 = (ny - closed_n).abs() < 0.01 && (ey - closed_e).abs() < 0.01 && (ny + nh - (first + line)).abs() < 0.5 && (ey + eh - (first + line)).abs() < 0.5; let __mbt_aa_4936 : String = at + ": on the first line \{mbt_compat::double_to_string(first)}+\{mbt_compat::double_to_string(line)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ny, nh, ey, eh, closed_n, closed_e); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5))]) })}"; if !(__mbt_aa_4935) { panic("assertion failed at message_notice_node_wbtest.mbt:765: " + __mbt_aa_4936) } }
+    { let __mbt_aa_4937 = t.find("request r19: ECONNRESET") is Some(_); let __mbt_aa_4938 : String = at + ": the last's failure in words under it"; if !(__mbt_aa_4937) { panic("assertion failed at message_notice_node_wbtest.mbt:766: " + __mbt_aa_4938) } }
     let faults = nt_audit(t, 0, 0, 0, 1)
-    { let __mbt_aa_4707 = faults.is_empty(); let __mbt_aa_4708 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4707) { panic("assertion failed at message_notice_node_wbtest.mbt:768: " + __mbt_aa_4708) } }
+    { let __mbt_aa_4939 = faults.is_empty(); let __mbt_aa_4940 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_4939) { panic("assertion failed at message_notice_node_wbtest.mbt:768: " + __mbt_aa_4940) } }
   }
 }
 
@@ -662,7 +662,7 @@ test "one failure, then two, then eleven said alike: the same pill, ×2 then ×1
   let lost = "与模型服务的连接中断，回复即可重试"
   let t = nt_new(390.0, nt_src(Option::None, []), fn() { nt_msg(words=lost, failed=true, again=true, count=count.get(), last=8 + count.get()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4710 = t.find("×1") is Option::None && t.find("×2") is Option::None; let __mbt_aa_4711 : String = "one: no count"; if !(__mbt_aa_4710) { panic("assertion failed at message_notice_node_wbtest.mbt:778: " + __mbt_aa_4711) } }
+  { let __mbt_aa_4942 = t.find("×1") is Option::None && t.find("×2") is Option::None; let __mbt_aa_4943 : String = "one: no count"; if !(__mbt_aa_4942) { panic("assertion failed at message_notice_node_wbtest.mbt:778: " + __mbt_aa_4943) } }
   let (_, wy, ww, _) = nt_word(t, lost)
   for n in [2, 11] {
     count.set(n)
@@ -670,11 +670,11 @@ test "one failure, then two, then eleven said alike: the same pill, ×2 then ×1
     let (nx, ny, _, _) = nt_word(t, "×\{n}")
     let (x, y, w, _) = nt_word(t, lost)
     // (the pill widened round them, centred as it is: its words on their line, not cut, ×n after them)
-    { let __mbt_aa_4712 = (y - wy).abs() < 0.01 && (w - ww).abs() < 0.01 && nx >= x + w && (ny - y).abs() < 2.0; let __mbt_aa_4713 : String = "at ×\{n}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, w, wy, ww, nx, ny); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.6))]) })}"; if !(__mbt_aa_4712) { panic("assertion failed at message_notice_node_wbtest.mbt:786: " + __mbt_aa_4713) } }
-    { let __mbt_aa_4714 = t.query(.Button, label="重试") is Some(_); mbt_compat::assert_true(__mbt_aa_4714, "message_notice_node_wbtest.mbt:787") }
+    { let __mbt_aa_4944 = (y - wy).abs() < 0.01 && (w - ww).abs() < 0.01 && nx >= x + w && (ny - y).abs() < 2.0; let __mbt_aa_4945 : String = "at ×\{n}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, w, wy, ww, nx, ny); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.5)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.6))]) })}"; if !(__mbt_aa_4944) { panic("assertion failed at message_notice_node_wbtest.mbt:786: " + __mbt_aa_4945) } }
+    { let __mbt_aa_4946 = t.query(.Button, label="重试") is Some(_); mbt_compat::assert_true(__mbt_aa_4946, "message_notice_node_wbtest.mbt:787") }
   }
   let faults = nt_audit(t, 0, 0, 1, 1)
-  { let __mbt_aa_4715 = faults.is_empty(); let __mbt_aa_4716 : String = faults.join(" | "); if !(__mbt_aa_4715) { panic("assertion failed at message_notice_node_wbtest.mbt:790: " + __mbt_aa_4716) } }
+  { let __mbt_aa_4947 = faults.is_empty(); let __mbt_aa_4948 : String = faults.join(" | "); if !(__mbt_aa_4947) { panic("assertion failed at message_notice_node_wbtest.mbt:790: " + __mbt_aa_4948) } }
 }
 
 ///|
@@ -687,8 +687,8 @@ test "重试 and · 上报 on a folded notice act on the last failure it folds (
   t.click(.Button, label="重试")
   t.frame()
   let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "session.retry" })
-  { let __mbt_aa_4717 = sent.length(); let __mbt_aa_4718 = 1; if !(__mbt_aa_4717 == __mbt_aa_4718) { panic("assert_eq failed at message_notice_node_wbtest.mbt:803") } }
-  { let __mbt_aa_4719 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4720 = 19.0; if !(__mbt_aa_4719 == __mbt_aa_4720) { panic("assert_eq failed at message_notice_node_wbtest.mbt:804") } }
+  { let __mbt_aa_4949 = sent.length(); let __mbt_aa_4950 = 1; if !(__mbt_aa_4949 == __mbt_aa_4950) { panic("assert_eq failed at message_notice_node_wbtest.mbt:803") } }
+  { let __mbt_aa_4951 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4952 = 19.0; if !(__mbt_aa_4951 == __mbt_aa_4952) { panic("assert_eq failed at message_notice_node_wbtest.mbt:804") } }
   // · 上报, asked first, the last's seq; under way by it
   sf::presenters_reset()
   let calls : Array[(String, mbt_compat::MbtJson)] = []
@@ -702,15 +702,15 @@ test "重试 and · 上报 on a folded notice act on the last failure it folds (
   t.tap(ok.rect.0 + ok.rect.2 / 2.0, ok.rect.1 + ok.rect.3 / 2.0)
   t.frame()
   let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "chat.report" })
-  { let __mbt_aa_4721 = sent.length(); let __mbt_aa_4722 = 1; if !(__mbt_aa_4721 == __mbt_aa_4722) { panic("assert_eq failed at message_notice_node_wbtest.mbt:818") } }
-  { let __mbt_aa_4723 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4724 = 19.0; if !(__mbt_aa_4723 == __mbt_aa_4724) { panic("assert_eq failed at message_notice_node_wbtest.mbt:819") } }
+  { let __mbt_aa_4953 = sent.length(); let __mbt_aa_4954 = 1; if !(__mbt_aa_4953 == __mbt_aa_4954) { panic("assert_eq failed at message_notice_node_wbtest.mbt:818") } }
+  { let __mbt_aa_4955 = settings::number(Some(sent[0].1), "seq"); let __mbt_aa_4956 = 19.0; if !(__mbt_aa_4955 == __mbt_aa_4956) { panic("assert_eq failed at message_notice_node_wbtest.mbt:819") } }
   t.run_for(ui::move_most_ms)
   let busy : Array[(String, mbt_compat::MbtJson)] = []
   let t = nt_new(760.0, nt_src(Some(nt_doing("chat.report", seq="19")), busy), fn() {
     nt_msg(words=lost, failed=true, reportable=true, count=11, last=19)
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4725 = t.get(.Button, label="上报").disabled; let __mbt_aa_4726 : String = "under way by its last's seq"; if !(__mbt_aa_4725) { panic("assertion failed at message_notice_node_wbtest.mbt:826: " + __mbt_aa_4726) } }
+  { let __mbt_aa_4957 = t.get(.Button, label="上报").disabled; let __mbt_aa_4958 : String = "under way by its last's seq"; if !(__mbt_aa_4957) { panic("assertion failed at message_notice_node_wbtest.mbt:826: " + __mbt_aa_4958) } }
 }
 
 ///|
@@ -723,15 +723,15 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
     nt_msg(words=words, failed=true, reportable=true, software=Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("repair")), ("action", mbt_compat::MbtJson::String("用 npm 修复"))]))))
   }, opened=opened)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4727 = t.query(.Button, label="上报") is Option::None; mbt_compat::assert_true(__mbt_aa_4727, "message_notice_node_wbtest.mbt:839") }
+  { let __mbt_aa_4959 = t.query(.Button, label="上报") is Option::None; mbt_compat::assert_true(__mbt_aa_4959, "message_notice_node_wbtest.mbt:839") }
   t.click(.Button, label="用 npm 修复")
   t.frame()
   let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "software.update" })
-  { let __mbt_aa_4728 = sent.length(); let __mbt_aa_4729 = 1; if !(__mbt_aa_4728 == __mbt_aa_4729) { panic("assert_eq failed at message_notice_node_wbtest.mbt:843") } }
-  { let __mbt_aa_4730 = settings::text(Some(sent[0].1), "station"); let __mbt_aa_4731 = "ws1/st1"; if !(__mbt_aa_4730 == __mbt_aa_4731) { panic("assert_eq failed at message_notice_node_wbtest.mbt:844") } }
-  { let __mbt_aa_4732 = settings::text(Some(sent[0].1), "id"); let __mbt_aa_4733 = "codex"; if !(__mbt_aa_4732 == __mbt_aa_4733) { panic("assert_eq failed at message_notice_node_wbtest.mbt:845") } }
-  { let __mbt_aa_4734 = settings::flag(Some(sent[0].1), "repair"); mbt_compat::assert_true(__mbt_aa_4734, "message_notice_node_wbtest.mbt:846") }
-  { let __mbt_aa_4735 = opened.get("ts9"); if !(__mbt_aa_4735 == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:847") } }
+  { let __mbt_aa_4960 = sent.length(); let __mbt_aa_4961 = 1; if !(__mbt_aa_4960 == __mbt_aa_4961) { panic("assert_eq failed at message_notice_node_wbtest.mbt:843") } }
+  { let __mbt_aa_4962 = settings::text(Some(sent[0].1), "station"); let __mbt_aa_4963 = "ws1/st1"; if !(__mbt_aa_4962 == __mbt_aa_4963) { panic("assert_eq failed at message_notice_node_wbtest.mbt:844") } }
+  { let __mbt_aa_4964 = settings::text(Some(sent[0].1), "id"); let __mbt_aa_4965 = "codex"; if !(__mbt_aa_4964 == __mbt_aa_4965) { panic("assert_eq failed at message_notice_node_wbtest.mbt:845") } }
+  { let __mbt_aa_4966 = settings::flag(Some(sent[0].1), "repair"); mbt_compat::assert_true(__mbt_aa_4966, "message_notice_node_wbtest.mbt:846") }
+  { let __mbt_aa_4967 = opened.get("ts9"); if !(__mbt_aa_4967 == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:847") } }
 
   // update: sends software.update without repair.
   let up_calls : Array[(String, mbt_compat::MbtJson)] = []
@@ -742,9 +742,9 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
   t.click(.Button, label="更新")
   t.frame()
   let up_sent = mbt_compat::arr_filter(up_calls, fn(c) { c.0 == "software.update" })
-  { let __mbt_aa_4736 = up_sent.length(); let __mbt_aa_4737 = 1; if !(__mbt_aa_4736 == __mbt_aa_4737) { panic("assert_eq failed at message_notice_node_wbtest.mbt:858") } }
-  { let __mbt_aa_4738 = settings::text(Some(up_sent[0].1), "id"); let __mbt_aa_4739 = "codex"; if !(__mbt_aa_4738 == __mbt_aa_4739) { panic("assert_eq failed at message_notice_node_wbtest.mbt:859") } }
-  { let __mbt_aa_4740 = settings::flag(Some(up_sent[0].1), "repair"); mbt_compat::assert_false(__mbt_aa_4740, "message_notice_node_wbtest.mbt:860") }
+  { let __mbt_aa_4968 = up_sent.length(); let __mbt_aa_4969 = 1; if !(__mbt_aa_4968 == __mbt_aa_4969) { panic("assert_eq failed at message_notice_node_wbtest.mbt:858") } }
+  { let __mbt_aa_4970 = settings::text(Some(up_sent[0].1), "id"); let __mbt_aa_4971 = "codex"; if !(__mbt_aa_4970 == __mbt_aa_4971) { panic("assert_eq failed at message_notice_node_wbtest.mbt:859") } }
+  { let __mbt_aa_4972 = settings::flag(Some(up_sent[0].1), "repair"); mbt_compat::assert_false(__mbt_aa_4972, "message_notice_node_wbtest.mbt:860") }
 
   // updating: disabled and sends nothing.
   let prog_calls : Array[(String, mbt_compat::MbtJson)] = []
@@ -752,8 +752,8 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
     nt_msg(words=words, failed=true, software=Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("updating")), ("action", mbt_compat::MbtJson::String("正在修复…"))]))))
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4741 = t.get(.Button, label="正在修复…").disabled; mbt_compat::assert_true(__mbt_aa_4741, "message_notice_node_wbtest.mbt:868") }
-  { let __mbt_aa_4742 = prog_calls.length(); let __mbt_aa_4743 = 0; if !(__mbt_aa_4742 == __mbt_aa_4743) { panic("assert_eq failed at message_notice_node_wbtest.mbt:869") } }
+  { let __mbt_aa_4973 = t.get(.Button, label="正在修复…").disabled; mbt_compat::assert_true(__mbt_aa_4973, "message_notice_node_wbtest.mbt:868") }
+  { let __mbt_aa_4974 = prog_calls.length(); let __mbt_aa_4975 = 0; if !(__mbt_aa_4974 == __mbt_aa_4975) { panic("assert_eq failed at message_notice_node_wbtest.mbt:869") } }
 
   // settings: opens the station's page without calling software.update.
   let set_calls : Array[(String, mbt_compat::MbtJson)] = []
@@ -763,8 +763,8 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="软件设置")
   t.frame()
-  { let __mbt_aa_4744 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); mbt_compat::assert_true(__mbt_aa_4744, "message_notice_node_wbtest.mbt:879") }
-  { let __mbt_aa_4745 = set_calls.length(); let __mbt_aa_4746 = 0; if !(__mbt_aa_4745 == __mbt_aa_4746) { panic("assert_eq failed at message_notice_node_wbtest.mbt:880") } }
+  { let __mbt_aa_4976 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); mbt_compat::assert_true(__mbt_aa_4976, "message_notice_node_wbtest.mbt:879") }
+  { let __mbt_aa_4977 = set_calls.length(); let __mbt_aa_4978 = 0; if !(__mbt_aa_4977 == __mbt_aa_4978) { panic("assert_eq failed at message_notice_node_wbtest.mbt:880") } }
 
   // offline disables repair/update, while settings stays openable.
   let off_calls : Array[(String, mbt_compat::MbtJson)] = []
@@ -772,5 +772,5 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
     nt_msg(words=words, failed=true, software=Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("kind", mbt_compat::MbtJson::String("repair")), ("action", mbt_compat::MbtJson::String("用 npm 修复"))]))))
   }, view=nt_view(offline=true))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4747 = t.get(.Button, label="用 npm 修复").disabled; mbt_compat::assert_true(__mbt_aa_4747, "message_notice_node_wbtest.mbt:888") }
+  { let __mbt_aa_4979 = t.get(.Button, label="用 npm 修复").disabled; mbt_compat::assert_true(__mbt_aa_4979, "message_notice_node_wbtest.mbt:888") }
 }

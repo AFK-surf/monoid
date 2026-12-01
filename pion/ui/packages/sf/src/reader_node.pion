@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "glass"
 import "headless"
@@ -1304,7 +1304,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
           style_node(tr, fn() { narrow_track_row }, loc="src/controls/reader_node.mbt:1558:11-1558:52@ui")
           tr.box(fn(k) {
             style_node(k, fn() { narrow_track_box }, in_row=true, loc="src/controls/reader_node.mbt:1560:13-1560:66@ui")
-            slider_node(k, fn() { t("web-pages.drive.reader.position") }, share, desk_none, desk_whole, narrow_track_step, fn() { { let __mbt_su_b_6962 : ReaderPaper = paper(); ReaderPaper::{ ground: paper().raised, ink: __mbt_su_b_6962.ink, muted: __mbt_su_b_6962.muted, raised: __mbt_su_b_6962.raised, line: __mbt_su_b_6962.line, accent: __mbt_su_b_6962.accent, dark: __mbt_su_b_6962.dark } } }, fn(v) { r.draft.set(v) }, fn(to) {
+            slider_node(k, fn() { t("web-pages.drive.reader.position") }, share, desk_none, desk_whole, narrow_track_step, fn() { { let __mbt_su_b_6973 : ReaderPaper = paper(); ReaderPaper::{ ground: paper().raised, ink: __mbt_su_b_6973.ink, muted: __mbt_su_b_6973.muted, raised: __mbt_su_b_6973.raised, line: __mbt_su_b_6973.line, accent: __mbt_su_b_6973.accent, dark: __mbt_su_b_6973.dark } } }, fn(v) { r.draft.set(v) }, fn(to) {
               match r.book.untracked() {
                 Some(b) if b.length > 0 && b.chunks.length() > 0 => {
                   let (chunk, offset) = b.at((to * b.length.to_double()).round().to_int())

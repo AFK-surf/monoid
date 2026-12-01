@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -49,16 +49,16 @@ test "usage: the chosen series keeps its colour and shows its own peak on the wh
   let date = mbt_compat::opt_unwrap(t.rect_of("10/18"))
   usage_pick.only.set(("models", "b"))
   t.draw()
-  { let __mbt_aa_12725 = t.rect_of("10/18"); let __mbt_aa_12726 = Some(date); if !(__mbt_aa_12725 == __mbt_aa_12726) { panic("assert_eq failed at usage_wbtest.mbt:56") } }
+  { let __mbt_aa_13122 = t.rect_of("10/18"); let __mbt_aa_13123 = Some(date); if !(__mbt_aa_13122 == __mbt_aa_13123) { panic("assert_eq failed at usage_wbtest.mbt:56") } }
   // (the whole period's peak closing its room as the series' own comes, gone once it has)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12727 = t.find("$20") is Some(_); mbt_compat::assert_true(__mbt_aa_12727, "usage_wbtest.mbt:59") }
-  { let __mbt_aa_12728 = t.find("$82") is Option::None; mbt_compat::assert_true(__mbt_aa_12728, "usage_wbtest.mbt:60") }
-  { let __mbt_aa_12729 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 24.0 && r.4 == sf::usage_series(1) }); mbt_compat::assert_true(__mbt_aa_12729, "usage_wbtest.mbt:61") }
-  { let __mbt_aa_12730 = !mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 24.0 && r.4 == sf::usage_series(0) }); mbt_compat::assert_true(__mbt_aa_12730, "usage_wbtest.mbt:62") }
+  { let __mbt_aa_13124 = t.find("$20") is Some(_); mbt_compat::assert_true(__mbt_aa_13124, "usage_wbtest.mbt:59") }
+  { let __mbt_aa_13125 = t.find("$82") is Option::None; mbt_compat::assert_true(__mbt_aa_13125, "usage_wbtest.mbt:60") }
+  { let __mbt_aa_13126 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 24.0 && r.4 == sf::usage_series(1) }); mbt_compat::assert_true(__mbt_aa_13126, "usage_wbtest.mbt:61") }
+  { let __mbt_aa_13127 = !mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 24.0 && r.4 == sf::usage_series(0) }); mbt_compat::assert_true(__mbt_aa_13127, "usage_wbtest.mbt:62") }
   t.tap_text("10/17")
   t.draw()
-  { let __mbt_aa_12731 = t.find("$2") is Some(_); mbt_compat::assert_true(__mbt_aa_12731, "usage_wbtest.mbt:65") }
+  { let __mbt_aa_13128 = t.find("$2") is Some(_); mbt_compat::assert_true(__mbt_aa_13128, "usage_wbtest.mbt:65") }
 }
 
 ///|
@@ -106,31 +106,31 @@ test "usage: each day's bar 24 wide in the middle of its day, over its date, on 
   let t = days_tester(usage_week(mbt_compat::arr_map(costs, fn(c) { [c] })))
   // (each bar in full its one part's colour)
   let bars = usage_full_bars(t)
-  { let __mbt_aa_12732 = bars.length(); let __mbt_aa_12733 = 7; if !(__mbt_aa_12732 == __mbt_aa_12733) { panic("assert_eq failed at usage_wbtest.mbt:114") } }
+  { let __mbt_aa_13129 = bars.length(); let __mbt_aa_13130 = 7; if !(__mbt_aa_13129 == __mbt_aa_13130) { panic("assert_eq failed at usage_wbtest.mbt:114") } }
   // the most spent 120 high (80 of 100), its foot the days'
   let (_, top3, _, _) = bars[3]
   let foot = top3 + 120.0
   for i, b in bars {
     let (x, y, w, h) = b
     let high = 150.0 * costs[i] / 100.0
-    { let __mbt_aa_12734 = w; let __mbt_aa_12735 = 24.0; if !(__mbt_aa_12734 == __mbt_aa_12735) { panic("assert_eq failed at usage_wbtest.mbt:121") } }
-    { let __mbt_aa_12736 = (y - (foot - high)).abs() < 0.01; mbt_compat::assert_true(__mbt_aa_12736, "usage_wbtest.mbt:122") }
-    { let __mbt_aa_12737 = (h - high).abs() < 0.01; mbt_compat::assert_true(__mbt_aa_12737, "usage_wbtest.mbt:123") }
+    { let __mbt_aa_13131 = w; let __mbt_aa_13132 = 24.0; if !(__mbt_aa_13131 == __mbt_aa_13132) { panic("assert_eq failed at usage_wbtest.mbt:121") } }
+    { let __mbt_aa_13133 = (y - (foot - high)).abs() < 0.01; mbt_compat::assert_true(__mbt_aa_13133, "usage_wbtest.mbt:122") }
+    { let __mbt_aa_13134 = (h - high).abs() < 0.01; mbt_compat::assert_true(__mbt_aa_13134, "usage_wbtest.mbt:123") }
     if i < 6 {
       match t.rect_of("10/\{17 + i}") {
-        Some((lx, _, lw, _)) => { let __mbt_aa_12738 = (lx + lw / 2.0 - (x + w / 2.0)).abs() < 0.5; mbt_compat::assert_true(__mbt_aa_12738, "usage_wbtest.mbt:126") }
-        Option::None => { let __mbt_aa_12739 = "no date \{i}"; mbt_compat::fail(__mbt_aa_12739, "usage_wbtest.mbt:127") }
+        Some((lx, _, lw, _)) => { let __mbt_aa_13135 = (lx + lw / 2.0 - (x + w / 2.0)).abs() < 0.5; mbt_compat::assert_true(__mbt_aa_13135, "usage_wbtest.mbt:126") }
+        Option::None => { let __mbt_aa_13136 = "no date \{i}"; mbt_compat::fail(__mbt_aa_13136, "usage_wbtest.mbt:127") }
       }
     }
   }
   // none picked at first: every day's bar in full, the most spent's cost said over it, with the Y-axis scale labels
-  { let __mbt_aa_12740 = usage_faded_bars(t).length(); let __mbt_aa_12741 = 0; if !(__mbt_aa_12740 == __mbt_aa_12741) { panic("assert_eq failed at usage_wbtest.mbt:132") } }
-  { let __mbt_aa_12742 = usage_pick.day.get(); let __mbt_aa_12743 = ""; if !(__mbt_aa_12742 == __mbt_aa_12743) { panic("assert_eq failed at usage_wbtest.mbt:133") } }
+  { let __mbt_aa_13137 = usage_faded_bars(t).length(); let __mbt_aa_13138 = 0; if !(__mbt_aa_13137 == __mbt_aa_13138) { panic("assert_eq failed at usage_wbtest.mbt:132") } }
+  { let __mbt_aa_13139 = usage_pick.day.get(); let __mbt_aa_13140 = ""; if !(__mbt_aa_13139 == __mbt_aa_13140) { panic("assert_eq failed at usage_wbtest.mbt:133") } }
   match t.rect_of("$80") {
-    Some((_, y, _, h)) => { let __mbt_aa_12744 = y + h <= top3 + 0.01; mbt_compat::assert_true(__mbt_aa_12744, "usage_wbtest.mbt:135") }
-    Option::None => { let __mbt_aa_12745 = "the most spent day's cost not said"; mbt_compat::fail(__mbt_aa_12745, "usage_wbtest.mbt:136") }
+    Some((_, y, _, h)) => { let __mbt_aa_13141 = y + h <= top3 + 0.01; mbt_compat::assert_true(__mbt_aa_13141, "usage_wbtest.mbt:135") }
+    Option::None => { let __mbt_aa_13142 = "the most spent day's cost not said"; mbt_compat::fail(__mbt_aa_13142, "usage_wbtest.mbt:136") }
   }
-  { let __mbt_aa_12746 = t.rect_of("$100") is Some(_) && t.rect_of("$50") is Some(_) && t.rect_of("$0") is Some(_); mbt_compat::assert_true(__mbt_aa_12746, "usage_wbtest.mbt:138") }
+  { let __mbt_aa_13143 = t.rect_of("$100") is Some(_) && t.rect_of("$50") is Some(_) && t.rect_of("$0") is Some(_); mbt_compat::assert_true(__mbt_aa_13143, "usage_wbtest.mbt:138") }
 }
 
 ///|
@@ -147,21 +147,21 @@ test "usage: a finger slid across the days lets go on a day: it stays, the other
   let (x4, y4) = at("10/21")
   t.drag(x2, y2 - 60.0, x4, y4)
   t.draw()
-  { let __mbt_aa_12747 = usage_pick.day.get(); let __mbt_aa_12748 = "2026-10-21"; if !(__mbt_aa_12747 == __mbt_aa_12748) { panic("assert_eq failed at usage_wbtest.mbt:155") } }
-  { let __mbt_aa_12749 = full().length(); let __mbt_aa_12750 = 1; if !(__mbt_aa_12749 == __mbt_aa_12750) { panic("assert_eq failed at usage_wbtest.mbt:156") } }
+  { let __mbt_aa_13144 = usage_pick.day.get(); let __mbt_aa_13145 = "2026-10-21"; if !(__mbt_aa_13144 == __mbt_aa_13145) { panic("assert_eq failed at usage_wbtest.mbt:155") } }
+  { let __mbt_aa_13146 = full().length(); let __mbt_aa_13147 = 1; if !(__mbt_aa_13146 == __mbt_aa_13147) { panic("assert_eq failed at usage_wbtest.mbt:156") } }
   // a tap on a date picks its day: its bar alone in full, the first
   let (x0, y0) = at("10/17")
   t.tap(x0, y0)
   t.draw()
-  { let __mbt_aa_12751 = usage_pick.day.get(); let __mbt_aa_12752 = "2026-10-17"; if !(__mbt_aa_12751 == __mbt_aa_12752) { panic("assert_eq failed at usage_wbtest.mbt:161") } }
-  { let __mbt_aa_12753 = full().length(); let __mbt_aa_12754 = 1; if !(__mbt_aa_12753 == __mbt_aa_12754) { panic("assert_eq failed at usage_wbtest.mbt:162") } }
-  { let __mbt_aa_12755 = mbt_compat::arr_all(usage_faded_bars(t), fn(r) { full()[0].0 < r.0 }); mbt_compat::assert_true(__mbt_aa_12755, "usage_wbtest.mbt:163") }
-  { let __mbt_aa_12756 = usage_faded_bars(t).length(); let __mbt_aa_12757 = 6; if !(__mbt_aa_12756 == __mbt_aa_12757) { panic("assert_eq failed at usage_wbtest.mbt:164") } }
+  { let __mbt_aa_13148 = usage_pick.day.get(); let __mbt_aa_13149 = "2026-10-17"; if !(__mbt_aa_13148 == __mbt_aa_13149) { panic("assert_eq failed at usage_wbtest.mbt:161") } }
+  { let __mbt_aa_13150 = full().length(); let __mbt_aa_13151 = 1; if !(__mbt_aa_13150 == __mbt_aa_13151) { panic("assert_eq failed at usage_wbtest.mbt:162") } }
+  { let __mbt_aa_13152 = mbt_compat::arr_all(usage_faded_bars(t), fn(r) { full()[0].0 < r.0 }); mbt_compat::assert_true(__mbt_aa_13152, "usage_wbtest.mbt:163") }
+  { let __mbt_aa_13153 = usage_faded_bars(t).length(); let __mbt_aa_13154 = 6; if !(__mbt_aa_13153 == __mbt_aa_13154) { panic("assert_eq failed at usage_wbtest.mbt:164") } }
   // tapped again: let go, every day in full
   t.tap(x0, y0)
   t.draw()
-  { let __mbt_aa_12758 = usage_pick.day.get(); let __mbt_aa_12759 = ""; if !(__mbt_aa_12758 == __mbt_aa_12759) { panic("assert_eq failed at usage_wbtest.mbt:168") } }
-  { let __mbt_aa_12760 = full().length(); let __mbt_aa_12761 = 7; if !(__mbt_aa_12760 == __mbt_aa_12761) { panic("assert_eq failed at usage_wbtest.mbt:169") } }
+  { let __mbt_aa_13155 = usage_pick.day.get(); let __mbt_aa_13156 = ""; if !(__mbt_aa_13155 == __mbt_aa_13156) { panic("assert_eq failed at usage_wbtest.mbt:168") } }
+  { let __mbt_aa_13157 = full().length(); let __mbt_aa_13158 = 7; if !(__mbt_aa_13157 == __mbt_aa_13158) { panic("assert_eq failed at usage_wbtest.mbt:169") } }
 }
 
 ///|
@@ -202,9 +202,9 @@ test "the year: a month whose weeks have not the room for its name says none, no
   })
   t.draw()
   t.draw()
-  { let __mbt_aa_12762 = t.rect_of("10月") is Some(_); mbt_compat::assert_true(__mbt_aa_12762, "usage_wbtest.mbt:228") }
+  { let __mbt_aa_13159 = t.rect_of("10月") is Some(_); mbt_compat::assert_true(__mbt_aa_13159, "usage_wbtest.mbt:228") }
   let last = t.lines_of("11月")
-  { let __mbt_aa_12763 = mbt_compat::arr_iter(last).all(fn(l) { !mbt_compat::str_has_suffix(l, "…") }); let __mbt_aa_12764 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = last; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12763) { panic("assertion failed at usage_wbtest.mbt:230: " + __mbt_aa_12764) } }
+  { let __mbt_aa_13160 = mbt_compat::arr_iter(last).all(fn(l) { !mbt_compat::str_has_suffix(l, "…") }); let __mbt_aa_13161 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = last; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13160) { panic("assertion failed at usage_wbtest.mbt:230: " + __mbt_aa_13161) } }
   // a day pointed at: its date and tokens a moment later (week 50's fourth day: its column and row among the cells,
   // each a square under the months' row)
   let squares = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.2 == r.3 && r.2 > 4.0 && r.2 < 20.0 })
@@ -216,11 +216,11 @@ test "the year: a month whose weeks have not the room for its name says none, no
   let xs = mbt_compat::arr_map(cells, fn(r) { r.0 })
   mbt_compat::arr_sort_double(xs)
   mbt_compat::arr_dedup(xs)
-  { let __mbt_aa_12765 = xs.length() >= 52 && ys.length() >= 7; let __mbt_aa_12766 : String = "the grid's columns \{xs.length()}, rows \{ys.length()}"; if !(__mbt_aa_12765) { panic("assertion failed at usage_wbtest.mbt:242: " + __mbt_aa_12766) } }
+  { let __mbt_aa_13162 = xs.length() >= 52 && ys.length() >= 7; let __mbt_aa_13163 : String = "the grid's columns \{xs.length()}, rows \{ys.length()}"; if !(__mbt_aa_13162) { panic("assertion failed at usage_wbtest.mbt:242: " + __mbt_aa_13163) } }
   let side = cells[0].2
   t.move_to(xs[50] + side / 2.0, ys[3] + side / 2.0)
   t.run_for(sf::tip_delay_ms * 2.0)
-  { let __mbt_aa_12767 = t.find("第 \{50 * 7 + 3} 天 · 1 token") is Some(_); let __mbt_aa_12768 : String = "\{t.drawn_text()}"; if !(__mbt_aa_12767) { panic("assertion failed at usage_wbtest.mbt:246: " + __mbt_aa_12768) } }
+  { let __mbt_aa_13164 = t.find("第 \{50 * 7 + 3} 天 · 1 token") is Some(_); let __mbt_aa_13165 : String = "\{t.drawn_text()}"; if !(__mbt_aa_13164) { panic("assertion failed at usage_wbtest.mbt:246: " + __mbt_aa_13165) } }
   t.leave()
   t.run_for(sf::tip_delay_ms * 2.0)
 }
@@ -232,45 +232,45 @@ test "用量, at each width and with either hand: the cost and its change, the d
     let t = setting_tester(.Usage, w, platform=platform, h=2400.0)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     // the cost, its change, secondary figures, and the days split by who spent it, each named
-    { let __mbt_aa_12769 = t.find("$118") is Some(_) && t.find("↑18%") is Some(_) && t.find("比前 7 天") is Some(_); let __mbt_aa_12770 : String = at; if !(__mbt_aa_12769) { panic("assertion failed at usage_wbtest.mbt:258: " + __mbt_aa_12770) } }
-    { let __mbt_aa_12771 = t.find("2,310 万") is Some(_) && t.find("1,416 次") is Some(_); let __mbt_aa_12772 : String = at; if !(__mbt_aa_12771) { panic("assertion failed at usage_wbtest.mbt:259: " + __mbt_aa_12772) } }
-    { let __mbt_aa_12773 = t.find("Ana") is Some(_) && t.find("按人") is Some(_) && t.find("按模型") is Some(_) && t.find("按账号") is Some(_); let __mbt_aa_12774 : String = at; if !(__mbt_aa_12773) { panic("assertion failed at usage_wbtest.mbt:260: " + __mbt_aa_12774) } }
+    { let __mbt_aa_13166 = t.find("$118") is Some(_) && t.find("↑18%") is Some(_) && t.find("比前 7 天") is Some(_); let __mbt_aa_13167 : String = at; if !(__mbt_aa_13166) { panic("assertion failed at usage_wbtest.mbt:258: " + __mbt_aa_13167) } }
+    { let __mbt_aa_13168 = t.find("2,310 万") is Some(_) && t.find("1,416 次") is Some(_); let __mbt_aa_13169 : String = at; if !(__mbt_aa_13168) { panic("assertion failed at usage_wbtest.mbt:259: " + __mbt_aa_13169) } }
+    { let __mbt_aa_13170 = t.find("Ana") is Some(_) && t.find("按人") is Some(_) && t.find("按模型") is Some(_) && t.find("按账号") is Some(_); let __mbt_aa_13171 : String = at; if !(__mbt_aa_13170) { panic("assertion failed at usage_wbtest.mbt:260: " + __mbt_aa_13171) } }
     // the spending breakdown card: chats, people, models, accounts
-    { let __mbt_aa_12775 = t.find("花费明细") is Some(_) && t.find("整理发布清单") is Some(_) && t.find("林 · Opus 5.5 · Willow") is Some(_); let __mbt_aa_12776 : String = at; if !(__mbt_aa_12775) { panic("assertion failed at usage_wbtest.mbt:262: " + __mbt_aa_12776) } }
+    { let __mbt_aa_13172 = t.find("花费明细") is Some(_) && t.find("整理发布清单") is Some(_) && t.find("林 · Opus 5.5 · Willow") is Some(_); let __mbt_aa_13173 : String = at; if !(__mbt_aa_13172) { panic("assertion failed at usage_wbtest.mbt:262: " + __mbt_aa_13173) } }
     // not here: the raw email
-    { let __mbt_aa_12777 = t.find("lin@example.com") is Option::None; let __mbt_aa_12778 : String = at; if !(__mbt_aa_12777) { panic("assertion failed at usage_wbtest.mbt:264: " + __mbt_aa_12778) } }
+    { let __mbt_aa_13174 = t.find("lin@example.com") is Option::None; let __mbt_aa_13175 : String = at; if !(__mbt_aa_13174) { panic("assertion failed at usage_wbtest.mbt:264: " + __mbt_aa_13175) } }
     // split by model instead: each model named
     t.tap_text("按模型")
     t.draw()
-    { let __mbt_aa_12779 = usage_pick.split.get(); let __mbt_aa_12780 = "models"; let __mbt_aa_12781 : String = at; if !(__mbt_aa_12779 == __mbt_aa_12780) { panic("assert_eq failed at usage_wbtest.mbt:268" + ": " + __mbt_aa_12781) } }
-    { let __mbt_aa_12782 = t.find("GPT-6") is Some(_); let __mbt_aa_12783 : String = at; if !(__mbt_aa_12782) { panic("assertion failed at usage_wbtest.mbt:269: " + __mbt_aa_12783) } }
+    { let __mbt_aa_13176 = usage_pick.split.get(); let __mbt_aa_13177 = "models"; let __mbt_aa_13178 : String = at; if !(__mbt_aa_13176 == __mbt_aa_13177) { panic("assert_eq failed at usage_wbtest.mbt:268" + ": " + __mbt_aa_13178) } }
+    { let __mbt_aa_13179 = t.find("GPT-6") is Some(_); let __mbt_aa_13180 : String = at; if !(__mbt_aa_13179) { panic("assertion failed at usage_wbtest.mbt:269: " + __mbt_aa_13180) } }
     t.tap_text("按人")
     t.draw()
     // a day picked (its bars on the overview): everything of it, said over it, its chip back to all the days
     t.tap_text("10/3")
     t.draw()
-    { let __mbt_aa_12784 = t.find("折合费用 · 10/3") is Some(_) && t.find("$20") is Some(_); let __mbt_aa_12785 : String = at; if !(__mbt_aa_12784) { panic("assertion failed at usage_wbtest.mbt:275: " + __mbt_aa_12785) } }
+    { let __mbt_aa_13181 = t.find("折合费用 · 10/3") is Some(_) && t.find("$20") is Some(_); let __mbt_aa_13182 : String = at; if !(__mbt_aa_13181) { panic("assertion failed at usage_wbtest.mbt:275: " + __mbt_aa_13182) } }
     // (its chip on its way in as the day was picked: pressed once it is there)
     t.run_for(ui::move_most_ms)
     t.tap_text("只看 10/3")
     // (the day's chip on its way out as all the days come back)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12786 = t.find("折合费用 · 近 7 天") is Some(_) && t.find("$118") is Some(_); let __mbt_aa_12787 : String = at; if !(__mbt_aa_12786) { panic("assertion failed at usage_wbtest.mbt:281: " + __mbt_aa_12787) } }
+    { let __mbt_aa_13183 = t.find("折合费用 · 近 7 天") is Some(_) && t.find("$118") is Some(_); let __mbt_aa_13184 : String = at; if !(__mbt_aa_13183) { panic("assertion failed at usage_wbtest.mbt:281: " + __mbt_aa_13184) } }
     t.tap_text("30 天")
     t.draw()
-    { let __mbt_aa_12788 = t.find("$486") is Some(_); let __mbt_aa_12789 : String = at; if !(__mbt_aa_12788) { panic("assertion failed at usage_wbtest.mbt:284: " + __mbt_aa_12789) } }
+    { let __mbt_aa_13185 = t.find("$486") is Some(_); let __mbt_aa_13186 : String = at; if !(__mbt_aa_13185) { panic("assertion failed at usage_wbtest.mbt:284: " + __mbt_aa_13186) } }
     // 30 days: a date a week under the bars (the core's `tick`), today's among them
-    { let __mbt_aa_12790 = t.find("10/23") is Some(_); let __mbt_aa_12791 : String = at; if !(__mbt_aa_12790) { panic("assertion failed at usage_wbtest.mbt:286: " + __mbt_aa_12791) } }
-    { let __mbt_aa_12792 = t.find("10/24") is Option::None; let __mbt_aa_12793 : String = at; if !(__mbt_aa_12792) { panic("assertion failed at usage_wbtest.mbt:287: " + __mbt_aa_12793) } }
+    { let __mbt_aa_13187 = t.find("10/23") is Some(_); let __mbt_aa_13188 : String = at; if !(__mbt_aa_13187) { panic("assertion failed at usage_wbtest.mbt:286: " + __mbt_aa_13188) } }
+    { let __mbt_aa_13189 = t.find("10/24") is Option::None; let __mbt_aa_13190 : String = at; if !(__mbt_aa_13189) { panic("assertion failed at usage_wbtest.mbt:287: " + __mbt_aa_13190) } }
     // 累计: what was done since counting began: the figures, the year, each device's work, where the chats came from
     t.tap_text("累计")
     t.draw()
-    { let __mbt_aa_12794 = t.find("累计 token") is Some(_) && t.find("18.3 亿") is Some(_) && t.find("Token 活跃度") is Some(_); let __mbt_aa_12795 : String = at; if !(__mbt_aa_12794) { panic("assertion failed at usage_wbtest.mbt:291: " + __mbt_aa_12795) } }
-    { let __mbt_aa_12796 = t.find("跨设备任务") is Some(_) && t.find("各设备的工作量") is Some(_) && t.find("对话来自") is Some(_); let __mbt_aa_12797 : String = at; if !(__mbt_aa_12796) { panic("assertion failed at usage_wbtest.mbt:292: " + __mbt_aa_12797) } }
+    { let __mbt_aa_13191 = t.find("累计 token") is Some(_) && t.find("18.3 亿") is Some(_) && t.find("Token 活跃度") is Some(_); let __mbt_aa_13192 : String = at; if !(__mbt_aa_13191) { panic("assertion failed at usage_wbtest.mbt:291: " + __mbt_aa_13192) } }
+    { let __mbt_aa_13193 = t.find("跨设备任务") is Some(_) && t.find("各设备的工作量") is Some(_) && t.find("对话来自") is Some(_); let __mbt_aa_13194 : String = at; if !(__mbt_aa_13193) { panic("assertion failed at usage_wbtest.mbt:292: " + __mbt_aa_13194) } }
     t.tap_text("按周")
     t.draw()
-    { let __mbt_aa_12798 = usage_pick.year.get(); let __mbt_aa_12799 = 1; let __mbt_aa_12800 : String = at; if !(__mbt_aa_12798 == __mbt_aa_12799) { panic("assert_eq failed at usage_wbtest.mbt:295" + ": " + __mbt_aa_12800) } }
-    { let __mbt_aa_12801 = t.find("每列一周 · 最高 1.1 亿") is Some(_); let __mbt_aa_12802 : String = at; if !(__mbt_aa_12801) { panic("assertion failed at usage_wbtest.mbt:296: " + __mbt_aa_12802) } }
+    { let __mbt_aa_13195 = usage_pick.year.get(); let __mbt_aa_13196 = 1; let __mbt_aa_13197 : String = at; if !(__mbt_aa_13195 == __mbt_aa_13196) { panic("assert_eq failed at usage_wbtest.mbt:295" + ": " + __mbt_aa_13197) } }
+    { let __mbt_aa_13198 = t.find("每列一周 · 最高 1.1 亿") is Some(_); let __mbt_aa_13199 : String = at; if !(__mbt_aa_13198) { panic("assertion failed at usage_wbtest.mbt:296: " + __mbt_aa_13199) } }
     t.tap_text("按天")
     t.draw()
   }
@@ -282,7 +282,7 @@ test "用量: selecting a model keeps every legend and the chart in place while 
     let (w, platform) = case
     let pending = signals::signal(true, same=fn(a, b) { a == b })
     let t = setting_tester(.Usage, w, platform=platform, h=2400.0, over=fn(base) {
-      { let __mbt_su_b_12803 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+      { let __mbt_su_b_13200 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         let answer = base.topic(name, params).get().snapshot()
         if name != "usage" || mbt_compat::ordered_map_get_mapkey(params, "only") is Option::None {
           answer
@@ -291,7 +291,7 @@ test "用量: selecting a model keeps every legend and the chart in place while 
         } else {
           answer
         }
-      }, topic_key: __mbt_su_b_12803.topic_key, topic_keyed: __mbt_su_b_12803.topic_keyed, topic_scope: __mbt_su_b_12803.topic_scope, topic_alive: __mbt_su_b_12803.topic_alive, topic_lease_own: __mbt_su_b_12803.topic_lease_own, waits: __mbt_su_b_12803.waits, generation: __mbt_su_b_12803.generation, call: __mbt_su_b_12803.call, call_bytes: __mbt_su_b_12803.call_bytes, read_bytes: __mbt_su_b_12803.read_bytes, read_going: __mbt_su_b_12803.read_going, stream: __mbt_su_b_12803.stream, cancel: __mbt_su_b_12803.cancel, sign_in: __mbt_su_b_12803.sign_in, signing_in: __mbt_su_b_12803.signing_in, sign_in_step: __mbt_su_b_12803.sign_in_step, picture: __mbt_su_b_12803.picture, picture_waits: __mbt_su_b_12803.picture_waits, fatal: __mbt_su_b_12803.fatal, file: __mbt_su_b_12803.file, poster: __mbt_su_b_12803.poster, draft_picture: __mbt_su_b_12803.draft_picture, images: __mbt_su_b_12803.images, now: __mbt_su_b_12803.now, leave: __mbt_su_b_12803.leave, release: __mbt_su_b_12803.release, refresh: __mbt_su_b_12803.refresh, read_only: __mbt_su_b_12803.read_only, reads_ahead: __mbt_su_b_12803.reads_ahead, asks_devices: __mbt_su_b_12803.asks_devices, asks_outline: __mbt_su_b_12803.asks_outline, switches_ahead: __mbt_su_b_12803.switches_ahead, asks_station_updates: __mbt_su_b_12803.asks_station_updates, asks_station_move: __mbt_su_b_12803.asks_station_move, asks_station_workspaces: __mbt_su_b_12803.asks_station_workspaces, asks_terminals: __mbt_su_b_12803.asks_terminals, asks_agent_rates: __mbt_su_b_12803.asks_agent_rates, swr_views: __mbt_su_b_12803.swr_views, gates_opens: __mbt_su_b_12803.gates_opens } }
+      }, topic_key: __mbt_su_b_13200.topic_key, topic_keyed: __mbt_su_b_13200.topic_keyed, topic_scope: __mbt_su_b_13200.topic_scope, topic_alive: __mbt_su_b_13200.topic_alive, topic_lease_own: __mbt_su_b_13200.topic_lease_own, waits: __mbt_su_b_13200.waits, generation: __mbt_su_b_13200.generation, call: __mbt_su_b_13200.call, call_bytes: __mbt_su_b_13200.call_bytes, read_bytes: __mbt_su_b_13200.read_bytes, read_going: __mbt_su_b_13200.read_going, stream: __mbt_su_b_13200.stream, cancel: __mbt_su_b_13200.cancel, sign_in: __mbt_su_b_13200.sign_in, signing_in: __mbt_su_b_13200.signing_in, sign_in_step: __mbt_su_b_13200.sign_in_step, picture: __mbt_su_b_13200.picture, picture_waits: __mbt_su_b_13200.picture_waits, fatal: __mbt_su_b_13200.fatal, file: __mbt_su_b_13200.file, poster: __mbt_su_b_13200.poster, draft_picture: __mbt_su_b_13200.draft_picture, images: __mbt_su_b_13200.images, now: __mbt_su_b_13200.now, leave: __mbt_su_b_13200.leave, release: __mbt_su_b_13200.release, refresh: __mbt_su_b_13200.refresh, read_only: __mbt_su_b_13200.read_only, reads_ahead: __mbt_su_b_13200.reads_ahead, asks_devices: __mbt_su_b_13200.asks_devices, asks_outline: __mbt_su_b_13200.asks_outline, switches_ahead: __mbt_su_b_13200.switches_ahead, asks_station_updates: __mbt_su_b_13200.asks_station_updates, asks_station_move: __mbt_su_b_13200.asks_station_move, asks_station_workspaces: __mbt_su_b_13200.asks_station_workspaces, asks_terminals: __mbt_su_b_13200.asks_terminals, asks_agent_rates: __mbt_su_b_13200.asks_agent_rates, swr_views: __mbt_su_b_13200.swr_views, gates_opens: __mbt_su_b_13200.gates_opens } }
     })
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     t.tap_text("按模型")
@@ -301,27 +301,27 @@ test "用量: selecting a model keeps every legend and the chart in place while 
     let date = mbt_compat::opt_unwrap(t.rect_of("10/3"))
     t.tap_text("GPT-6")
     t.draw()
-    { let __mbt_aa_12804 = usage_pick.only.get(); let __mbt_aa_12805 = ("models", "gpt-6"); let __mbt_aa_12806 : String = at; if !(__mbt_aa_12804 == __mbt_aa_12805) { panic("assert_eq failed at usage_wbtest.mbt:327" + ": " + __mbt_aa_12806) } }
-    { let __mbt_aa_12807 = t.rect_of("Opus 5.5"); let __mbt_aa_12808 = Some(opus); let __mbt_aa_12809 : String = at; if !(__mbt_aa_12807 == __mbt_aa_12808) { panic("assert_eq failed at usage_wbtest.mbt:328" + ": " + __mbt_aa_12809) } }
-    { let __mbt_aa_12810 = t.rect_of("GPT-6"); let __mbt_aa_12811 = Some(gpt); let __mbt_aa_12812 : String = at; if !(__mbt_aa_12810 == __mbt_aa_12811) { panic("assert_eq failed at usage_wbtest.mbt:329" + ": " + __mbt_aa_12812) } }
-    { let __mbt_aa_12813 = t.rect_of("10/3"); let __mbt_aa_12814 = Some(date); let __mbt_aa_12815 : String = at; if !(__mbt_aa_12813 == __mbt_aa_12814) { panic("assert_eq failed at usage_wbtest.mbt:330" + ": " + __mbt_aa_12815) } }
-    { let __mbt_aa_12816 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 24.0 && r.4 == sf::usage_series(1) }); let __mbt_aa_12817 : String = at; if !(__mbt_aa_12816) { panic("assertion failed at usage_wbtest.mbt:331: " + __mbt_aa_12817) } }
-    { let __mbt_aa_12818 = !mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 24.0 && r.4 == sf::usage_series(0) }); let __mbt_aa_12819 : String = at; if !(__mbt_aa_12818) { panic("assertion failed at usage_wbtest.mbt:332: " + __mbt_aa_12819) } }
+    { let __mbt_aa_13201 = usage_pick.only.get(); let __mbt_aa_13202 = ("models", "gpt-6"); let __mbt_aa_13203 : String = at; if !(__mbt_aa_13201 == __mbt_aa_13202) { panic("assert_eq failed at usage_wbtest.mbt:327" + ": " + __mbt_aa_13203) } }
+    { let __mbt_aa_13204 = t.rect_of("Opus 5.5"); let __mbt_aa_13205 = Some(opus); let __mbt_aa_13206 : String = at; if !(__mbt_aa_13204 == __mbt_aa_13205) { panic("assert_eq failed at usage_wbtest.mbt:328" + ": " + __mbt_aa_13206) } }
+    { let __mbt_aa_13207 = t.rect_of("GPT-6"); let __mbt_aa_13208 = Some(gpt); let __mbt_aa_13209 : String = at; if !(__mbt_aa_13207 == __mbt_aa_13208) { panic("assert_eq failed at usage_wbtest.mbt:329" + ": " + __mbt_aa_13209) } }
+    { let __mbt_aa_13210 = t.rect_of("10/3"); let __mbt_aa_13211 = Some(date); let __mbt_aa_13212 : String = at; if !(__mbt_aa_13210 == __mbt_aa_13211) { panic("assert_eq failed at usage_wbtest.mbt:330" + ": " + __mbt_aa_13212) } }
+    { let __mbt_aa_13213 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 24.0 && r.4 == sf::usage_series(1) }); let __mbt_aa_13214 : String = at; if !(__mbt_aa_13213) { panic("assertion failed at usage_wbtest.mbt:331: " + __mbt_aa_13214) } }
+    { let __mbt_aa_13215 = !mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 24.0 && r.4 == sf::usage_series(0) }); let __mbt_aa_13216 : String = at; if !(__mbt_aa_13215) { panic("assertion failed at usage_wbtest.mbt:332: " + __mbt_aa_13216) } }
     pending.set(false)
     t.draw()
-    { let __mbt_aa_12820 = t.rect_of("Opus 5.5"); let __mbt_aa_12821 = Some(opus); let __mbt_aa_12822 : String = at; if !(__mbt_aa_12820 == __mbt_aa_12821) { panic("assert_eq failed at usage_wbtest.mbt:335" + ": " + __mbt_aa_12822) } }
-    { let __mbt_aa_12823 = t.rect_of("GPT-6"); let __mbt_aa_12824 = Some(gpt); let __mbt_aa_12825 : String = at; if !(__mbt_aa_12823 == __mbt_aa_12824) { panic("assert_eq failed at usage_wbtest.mbt:336" + ": " + __mbt_aa_12825) } }
-    { let __mbt_aa_12826 = t.rect_of("10/3"); let __mbt_aa_12827 = Some(date); let __mbt_aa_12828 : String = at; if !(__mbt_aa_12826 == __mbt_aa_12827) { panic("assert_eq failed at usage_wbtest.mbt:337" + ": " + __mbt_aa_12828) } }
-    { let __mbt_aa_12829 = t.find("$50") is Some(_); let __mbt_aa_12830 : String = at; if !(__mbt_aa_12829) { panic("assertion failed at usage_wbtest.mbt:338: " + __mbt_aa_12830) } }
+    { let __mbt_aa_13217 = t.rect_of("Opus 5.5"); let __mbt_aa_13218 = Some(opus); let __mbt_aa_13219 : String = at; if !(__mbt_aa_13217 == __mbt_aa_13218) { panic("assert_eq failed at usage_wbtest.mbt:335" + ": " + __mbt_aa_13219) } }
+    { let __mbt_aa_13220 = t.rect_of("GPT-6"); let __mbt_aa_13221 = Some(gpt); let __mbt_aa_13222 : String = at; if !(__mbt_aa_13220 == __mbt_aa_13221) { panic("assert_eq failed at usage_wbtest.mbt:336" + ": " + __mbt_aa_13222) } }
+    { let __mbt_aa_13223 = t.rect_of("10/3"); let __mbt_aa_13224 = Some(date); let __mbt_aa_13225 : String = at; if !(__mbt_aa_13223 == __mbt_aa_13224) { panic("assert_eq failed at usage_wbtest.mbt:337" + ": " + __mbt_aa_13225) } }
+    { let __mbt_aa_13226 = t.find("$50") is Some(_); let __mbt_aa_13227 : String = at; if !(__mbt_aa_13226) { panic("assertion failed at usage_wbtest.mbt:338: " + __mbt_aa_13227) } }
     // A different legend can be chosen directly; pressing it again restores all.
     t.tap_text("Opus 5.5")
     t.draw()
-    { let __mbt_aa_12831 = usage_pick.only.get(); let __mbt_aa_12832 = ("models", "claude-opus-5-5"); let __mbt_aa_12833 : String = at; if !(__mbt_aa_12831 == __mbt_aa_12832) { panic("assert_eq failed at usage_wbtest.mbt:342" + ": " + __mbt_aa_12833) } }
+    { let __mbt_aa_13228 = usage_pick.only.get(); let __mbt_aa_13229 = ("models", "claude-opus-5-5"); let __mbt_aa_13230 : String = at; if !(__mbt_aa_13228 == __mbt_aa_13229) { panic("assert_eq failed at usage_wbtest.mbt:342" + ": " + __mbt_aa_13230) } }
     t.tap_text("Opus 5.5")
     t.draw()
-    { let __mbt_aa_12834 = usage_pick.only.get(); let __mbt_aa_12835 = ("", ""); let __mbt_aa_12836 : String = at; if !(__mbt_aa_12834 == __mbt_aa_12835) { panic("assert_eq failed at usage_wbtest.mbt:345" + ": " + __mbt_aa_12836) } }
-    { let __mbt_aa_12837 = t.rect_of("GPT-6"); let __mbt_aa_12838 = Some(gpt); let __mbt_aa_12839 : String = at; if !(__mbt_aa_12837 == __mbt_aa_12838) { panic("assert_eq failed at usage_wbtest.mbt:346" + ": " + __mbt_aa_12839) } }
-    { let __mbt_aa_12840 = t.find("$118") is Some(_); let __mbt_aa_12841 : String = at; if !(__mbt_aa_12840) { panic("assertion failed at usage_wbtest.mbt:347: " + __mbt_aa_12841) } }
+    { let __mbt_aa_13231 = usage_pick.only.get(); let __mbt_aa_13232 = ("", ""); let __mbt_aa_13233 : String = at; if !(__mbt_aa_13231 == __mbt_aa_13232) { panic("assert_eq failed at usage_wbtest.mbt:345" + ": " + __mbt_aa_13233) } }
+    { let __mbt_aa_13234 = t.rect_of("GPT-6"); let __mbt_aa_13235 = Some(gpt); let __mbt_aa_13236 : String = at; if !(__mbt_aa_13234 == __mbt_aa_13235) { panic("assert_eq failed at usage_wbtest.mbt:346" + ": " + __mbt_aa_13236) } }
+    { let __mbt_aa_13237 = t.find("$118") is Some(_); let __mbt_aa_13238 : String = at; if !(__mbt_aa_13237) { panic("assertion failed at usage_wbtest.mbt:347: " + __mbt_aa_13238) } }
   }
 }
 
@@ -333,12 +333,12 @@ test "用量: the overview follows the page's theme, including after a day is pi
     let (x, y, w, h) = mbt_compat::opt_unwrap(t.rect_of(words))
     let palette = sf::theme().p
     // The cost and the selected-day chip both stand on the page's card, with the theme's readable ink.
-    { let __mbt_aa_12842 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) {
+    { let __mbt_aa_13239 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) {
       r.0 <= x && r.1 <= y && r.0 + r.2 >= x + w && r.1 + r.3 >= y + h && r.3 > 100.0 && r.4 == palette.card
-    }); let __mbt_aa_12843 : String = "overview ground for \{words}"; if !(__mbt_aa_12842) { panic("assertion failed at usage_wbtest.mbt:359: " + __mbt_aa_12843) } }
-    { let __mbt_aa_12844 = mbt_compat::arr_iter(t.drawn_glyphs()).any(fn(g) {
+    }); let __mbt_aa_13240 : String = "overview ground for \{words}"; if !(__mbt_aa_13239) { panic("assertion failed at usage_wbtest.mbt:359: " + __mbt_aa_13240) } }
+    { let __mbt_aa_13241 = mbt_compat::arr_iter(t.drawn_glyphs()).any(fn(g) {
       g.0 >= x && g.0 < x + w && g.1 >= y && g.1 < y + h && g.2 == palette.text
-    }); let __mbt_aa_12845 : String = "overview ink for \{words}"; if !(__mbt_aa_12844) { panic("assertion failed at usage_wbtest.mbt:362: " + __mbt_aa_12845) } }
+    }); let __mbt_aa_13242 : String = "overview ink for \{words}"; if !(__mbt_aa_13241) { panic("assertion failed at usage_wbtest.mbt:362: " + __mbt_aa_13242) } }
   }
   for dark in [false, true, false] {
     sf::set_dark(Some(dark))
@@ -365,12 +365,12 @@ test "价目表: the first column starts in line with the card's note at every w
         match t.rect_of("Opus 5.5") {
           Some((first, _, _, _)) => {
 
-            { let __mbt_aa_12848 = (first - note).abs() < 0.5; let __mbt_aa_12849 : String = "\{mbt_compat::double_to_string(w)}: table \{mbt_compat::double_to_string(first)}, note \{mbt_compat::double_to_string(note)}"; if !(__mbt_aa_12848) { panic("assertion failed at usage_wbtest.mbt:387: " + __mbt_aa_12849) } }
+            { let __mbt_aa_13245 = (first - note).abs() < 0.5; let __mbt_aa_13246 : String = "\{mbt_compat::double_to_string(w)}: table \{mbt_compat::double_to_string(first)}, note \{mbt_compat::double_to_string(note)}"; if !(__mbt_aa_13245) { panic("assertion failed at usage_wbtest.mbt:387: " + __mbt_aa_13246) } }
           }
-          _ => { { let __mbt_aa_12847 = "\{mbt_compat::double_to_string(w)}: no first column"; mbt_compat::fail(__mbt_aa_12847, "usage_wbtest.mbt:386") } }
+          _ => { { let __mbt_aa_13244 = "\{mbt_compat::double_to_string(w)}: no first column"; mbt_compat::fail(__mbt_aa_13244, "usage_wbtest.mbt:386") } }
         }
       }
-      _ => { { let __mbt_aa_12846 = "\{mbt_compat::double_to_string(w)}: no note"; mbt_compat::fail(__mbt_aa_12846, "usage_wbtest.mbt:385") } }
+      _ => { { let __mbt_aa_13243 = "\{mbt_compat::double_to_string(w)}: no note"; mbt_compat::fail(__mbt_aa_13243, "usage_wbtest.mbt:385") } }
     }
   }
 }
@@ -381,13 +381,13 @@ test "价目表, at each width and with either hand: unified model pricing card,
     let (w, platform) = case
     let t = setting_tester(.UsagePrices(7), w, platform=platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_12850 = t.find("价目表") is Some(_); let __mbt_aa_12851 : String = at; if !(__mbt_aa_12850) { panic("assertion failed at usage_wbtest.mbt:397: " + __mbt_aa_12851) } }
-    { let __mbt_aa_12852 = t.find("模型折算单价") is Some(_); let __mbt_aa_12853 : String = at; if !(__mbt_aa_12852) { panic("assertion failed at usage_wbtest.mbt:398: " + __mbt_aa_12853) } }
-    { let __mbt_aa_12854 = t.find("每百万 token 的美元价格") is Some(_); let __mbt_aa_12855 : String = at; if !(__mbt_aa_12854) { panic("assertion failed at usage_wbtest.mbt:399: " + __mbt_aa_12855) } }
-    { let __mbt_aa_12856 = t.find("Opus 5.5") is Some(_); let __mbt_aa_12857 : String = at; if !(__mbt_aa_12856) { panic("assertion failed at usage_wbtest.mbt:400: " + __mbt_aa_12857) } }
-    { let __mbt_aa_12858 = t.find("$25") is Some(_); let __mbt_aa_12859 : String = at; if !(__mbt_aa_12858) { panic("assertion failed at usage_wbtest.mbt:401: " + __mbt_aa_12859) } }
-    { let __mbt_aa_12860 = t.find("GPT-6") is Some(_); let __mbt_aa_12861 : String = at; if !(__mbt_aa_12860) { panic("assertion failed at usage_wbtest.mbt:402: " + __mbt_aa_12861) } }
-    { let __mbt_aa_12862 = t.find("Haiku 5") is Some(_); let __mbt_aa_12863 : String = at; if !(__mbt_aa_12862) { panic("assertion failed at usage_wbtest.mbt:403: " + __mbt_aa_12863) } }
+    { let __mbt_aa_13247 = t.find("价目表") is Some(_); let __mbt_aa_13248 : String = at; if !(__mbt_aa_13247) { panic("assertion failed at usage_wbtest.mbt:397: " + __mbt_aa_13248) } }
+    { let __mbt_aa_13249 = t.find("模型折算单价") is Some(_); let __mbt_aa_13250 : String = at; if !(__mbt_aa_13249) { panic("assertion failed at usage_wbtest.mbt:398: " + __mbt_aa_13250) } }
+    { let __mbt_aa_13251 = t.find("每百万 token 的美元价格") is Some(_); let __mbt_aa_13252 : String = at; if !(__mbt_aa_13251) { panic("assertion failed at usage_wbtest.mbt:399: " + __mbt_aa_13252) } }
+    { let __mbt_aa_13253 = t.find("Opus 5.5") is Some(_); let __mbt_aa_13254 : String = at; if !(__mbt_aa_13253) { panic("assertion failed at usage_wbtest.mbt:400: " + __mbt_aa_13254) } }
+    { let __mbt_aa_13255 = t.find("$25") is Some(_); let __mbt_aa_13256 : String = at; if !(__mbt_aa_13255) { panic("assertion failed at usage_wbtest.mbt:401: " + __mbt_aa_13256) } }
+    { let __mbt_aa_13257 = t.find("GPT-6") is Some(_); let __mbt_aa_13258 : String = at; if !(__mbt_aa_13257) { panic("assertion failed at usage_wbtest.mbt:402: " + __mbt_aa_13258) } }
+    { let __mbt_aa_13259 = t.find("Haiku 5") is Some(_); let __mbt_aa_13260 : String = at; if !(__mbt_aa_13259) { panic("assertion failed at usage_wbtest.mbt:403: " + __mbt_aa_13260) } }
   }
 }
 
@@ -410,13 +410,13 @@ test "用量 of a workspace spread over stations, as the core makes it and shape
     // (every rule of what is drawn, on the page as the core's value has it)
     // (but where the parts of a day's bar meet, as a stacked bar's do by design)
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !(mbt_compat::str_has_prefix(f, "rule 3:") && f.contains(" meet, in a box in ")) })
-    { let __mbt_aa_12864 = faults.length() == 0; let __mbt_aa_12865 : String = "\{at} 7 days: \{faults.join("\n")}"; if !(__mbt_aa_12864) { panic("assertion failed at usage_wbtest.mbt:426: " + __mbt_aa_12865) } }
+    { let __mbt_aa_13261 = faults.length() == 0; let __mbt_aa_13262 : String = "\{at} 7 days: \{faults.join("\n")}"; if !(__mbt_aa_13261) { panic("assertion failed at usage_wbtest.mbt:426: " + __mbt_aa_13262) } }
     // what the core says under each figure, kept as it goes out (UsageTile `sub`): drawn
     let tiles = settings::items(value, "tiles")
     for i in 1..<tiles.length() {
       let tile = tiles[i]
       let sub = settings::text(Some(tile), "sub")
-      { let __mbt_aa_12866 = sub != "" && t.find(sub) is Some(_); let __mbt_aa_12867 : String = "\{at}: \{sub} \{t.drawn_text()}"; if !(__mbt_aa_12866) { panic("assertion failed at usage_wbtest.mbt:432: " + __mbt_aa_12867) } }
+      { let __mbt_aa_13263 = sub != "" && t.find(sub) is Some(_); let __mbt_aa_13264 : String = "\{at}: \{sub} \{t.drawn_text()}"; if !(__mbt_aa_13263) { panic("assertion failed at usage_wbtest.mbt:432: " + __mbt_aa_13264) } }
     }
     // the chats no station names any more: one row, its cost as the core counts it, nothing to open
     let chats = match mbt_compat::arr_search_by(settings::items(value, "lists"), fn(l) { settings::text(Some(l), "key") == "chats" }) {
@@ -424,20 +424,20 @@ test "用量 of a workspace spread over stations, as the core makes it and shape
       None => []
     }
     let gone = mbt_compat::arr_filter(chats, fn(c) { settings::flag(Some(c), "deleted") })
-    { let __mbt_aa_12868 = gone.length(); let __mbt_aa_12869 = 1; let __mbt_aa_12870 : String = at; if !(__mbt_aa_12868 == __mbt_aa_12869) { panic("assert_eq failed at usage_wbtest.mbt:440" + ": " + __mbt_aa_12870) } }
-    { let __mbt_aa_12871 = settings::text(Some(gone[0]), "costText"); let __mbt_aa_12872 = "$428"; let __mbt_aa_12873 : String = at; if !(__mbt_aa_12871 == __mbt_aa_12872) { panic("assert_eq failed at usage_wbtest.mbt:441" + ": " + __mbt_aa_12873) } }
+    { let __mbt_aa_13265 = gone.length(); let __mbt_aa_13266 = 1; let __mbt_aa_13267 : String = at; if !(__mbt_aa_13265 == __mbt_aa_13266) { panic("assert_eq failed at usage_wbtest.mbt:440" + ": " + __mbt_aa_13267) } }
+    { let __mbt_aa_13268 = settings::text(Some(gone[0]), "costText"); let __mbt_aa_13269 = "$428"; let __mbt_aa_13270 : String = at; if !(__mbt_aa_13268 == __mbt_aa_13269) { panic("assert_eq failed at usage_wbtest.mbt:441" + ": " + __mbt_aa_13270) } }
     // (last in the list, past its first few: all of it shown)
-    { let __mbt_aa_12874 = settings::text(Some(chats[chats.length() - 1]), "key"); let __mbt_aa_12875 = "deleted/all"; let __mbt_aa_12876 : String = at; if !(__mbt_aa_12874 == __mbt_aa_12875) { panic("assert_eq failed at usage_wbtest.mbt:443" + ": " + __mbt_aa_12876) } }
+    { let __mbt_aa_13271 = settings::text(Some(chats[chats.length() - 1]), "key"); let __mbt_aa_13272 = "deleted/all"; let __mbt_aa_13273 : String = at; if !(__mbt_aa_13271 == __mbt_aa_13272) { panic("assert_eq failed at usage_wbtest.mbt:443" + ": " + __mbt_aa_13273) } }
     t.tap_text(sf::t("web-main.usage.showAll", args=[("n", chats.length().to_string())]))
     t.draw()
-    { let __mbt_aa_12877 = t.find("已删除的对话") is Some(_) && t.find("$428") is Some(_); let __mbt_aa_12878 : String = "\{at}: \{t.drawn_text()}"; if !(__mbt_aa_12877) { panic("assertion failed at usage_wbtest.mbt:446: " + __mbt_aa_12878) } }
-    { let __mbt_aa_12879 = t.query(view::Role::Link, label="已删除的对话") is Option::None; let __mbt_aa_12880 : String = at; if !(__mbt_aa_12879) { panic("assertion failed at usage_wbtest.mbt:447: " + __mbt_aa_12880) } }
-    { let __mbt_aa_12881 = t.query(view::Role::Link, label=settings::text(Some(mbt_compat::arr_filter(chats, fn(c) { !settings::flag(Some(c), "deleted") })[0]), "title")) is Some(_); let __mbt_aa_12882 : String = at; if !(__mbt_aa_12881) { panic("assertion failed at usage_wbtest.mbt:448: " + __mbt_aa_12882) } }
+    { let __mbt_aa_13274 = t.find("已删除的对话") is Some(_) && t.find("$428") is Some(_); let __mbt_aa_13275 : String = "\{at}: \{t.drawn_text()}"; if !(__mbt_aa_13274) { panic("assertion failed at usage_wbtest.mbt:446: " + __mbt_aa_13275) } }
+    { let __mbt_aa_13276 = t.query(view::Role::Link, label="已删除的对话") is Option::None; let __mbt_aa_13277 : String = at; if !(__mbt_aa_13276) { panic("assertion failed at usage_wbtest.mbt:447: " + __mbt_aa_13277) } }
+    { let __mbt_aa_13278 = t.query(view::Role::Link, label=settings::text(Some(mbt_compat::arr_filter(chats, fn(c) { !settings::flag(Some(c), "deleted") })[0]), "title")) is Some(_); let __mbt_aa_13279 : String = at; if !(__mbt_aa_13278) { panic("assertion failed at usage_wbtest.mbt:448: " + __mbt_aa_13279) } }
     // the days' legend beside the split's choice: the choice on the legend's first line, however many it takes
     let first = settings::text(Some(settings::items(value, "series")[0]), "name")
     match (usage_middle_of(t, first), usage_middle_of(t, "按人")) {
-      (Some(a), Some(b)) => { let __mbt_aa_12883 = (a - b).abs() < 1.0; let __mbt_aa_12884 : String = "\{at}: legend \{mbt_compat::double_to_string(a)}, choice \{mbt_compat::double_to_string(b)}"; if !(__mbt_aa_12883) { panic("assertion failed at usage_wbtest.mbt:452: " + __mbt_aa_12884) } }
-      _ => { let __mbt_aa_12885 = "\{at}: no legend or choice"; mbt_compat::fail(__mbt_aa_12885, "usage_wbtest.mbt:453") }
+      (Some(a), Some(b)) => { let __mbt_aa_13280 = (a - b).abs() < 1.0; let __mbt_aa_13281 : String = "\{at}: legend \{mbt_compat::double_to_string(a)}, choice \{mbt_compat::double_to_string(b)}"; if !(__mbt_aa_13280) { panic("assertion failed at usage_wbtest.mbt:452: " + __mbt_aa_13281) } }
+      _ => { let __mbt_aa_13282 = "\{at}: no legend or choice"; mbt_compat::fail(__mbt_aa_13282, "usage_wbtest.mbt:453") }
     }
     // 30 days: every day of the stations that have them (none dropped for the station come six days ago), what the
     // most spent day spent said whole over the days too narrow for it
@@ -445,30 +445,30 @@ test "用量 of a workspace spread over stations, as the core makes it and shape
     // (at rest: what the switch moves gone its way)
     t.run_for(ui::move_most_ms)
     let month = settings::usage_real(30, "")
-    { let __mbt_aa_12886 = mbt_compat::arr_iter(settings::items(month, "daily")).all(fn(d) { settings::text(Some(d), "costText") != "—" }); let __mbt_aa_12887 : String = at; if !(__mbt_aa_12886) { panic("assertion failed at usage_wbtest.mbt:461: " + __mbt_aa_12887) } }
+    { let __mbt_aa_13283 = mbt_compat::arr_iter(settings::items(month, "daily")).all(fn(d) { settings::text(Some(d), "costText") != "—" }); let __mbt_aa_13284 : String = at; if !(__mbt_aa_13283) { panic("assertion failed at usage_wbtest.mbt:461: " + __mbt_aa_13284) } }
     // (but where the parts of a day's bar meet, as a stacked bar's do by design)
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !(mbt_compat::str_has_prefix(f, "rule 3:") && f.contains(" meet, in a box in ")) })
-    { let __mbt_aa_12888 = faults.length() == 0; let __mbt_aa_12889 : String = "\{at} 30 days: \{faults.join("\n")}"; if !(__mbt_aa_12888) { panic("assertion failed at usage_wbtest.mbt:464: " + __mbt_aa_12889) } }
+    { let __mbt_aa_13285 = faults.length() == 0; let __mbt_aa_13286 : String = "\{at} 30 days: \{faults.join("\n")}"; if !(__mbt_aa_13285) { panic("assertion failed at usage_wbtest.mbt:464: " + __mbt_aa_13286) } }
     // a multi-line subtitle in the breakdown stays whole across the row's width while share and cost sit on the title's line
     t.click(.Radio, label="账号")
     t.run_for(ui::move_most_ms)
     match (usage_middle_of(t, "team@cue.surf"), usage_middle_of(t, "49%"), usage_middle_of(t, "$755")) {
-      (Some(ty), Some(py), Some(cy)) => { let __mbt_aa_12890 = (ty - py).abs() < 1.0 && (ty - cy).abs() < 1.0; let __mbt_aa_12891 : String = "\{at}: title \{mbt_compat::double_to_string(ty)}, share \{mbt_compat::double_to_string(py)}, cost \{mbt_compat::double_to_string(cy)}"; if !(__mbt_aa_12890) { panic("assertion failed at usage_wbtest.mbt:469: " + __mbt_aa_12891) } }
-      _ => { let __mbt_aa_12892 = "\{at}: no account title, share or cost"; mbt_compat::fail(__mbt_aa_12892, "usage_wbtest.mbt:470") }
+      (Some(ty), Some(py), Some(cy)) => { let __mbt_aa_13287 = (ty - py).abs() < 1.0 && (ty - cy).abs() < 1.0; let __mbt_aa_13288 : String = "\{at}: title \{mbt_compat::double_to_string(ty)}, share \{mbt_compat::double_to_string(py)}, cost \{mbt_compat::double_to_string(cy)}"; if !(__mbt_aa_13287) { panic("assertion failed at usage_wbtest.mbt:469: " + __mbt_aa_13288) } }
+      _ => { let __mbt_aa_13289 = "\{at}: no account title, share or cost"; mbt_compat::fail(__mbt_aa_13289, "usage_wbtest.mbt:470") }
     }
-    { let __mbt_aa_12893 = t.find("5360 万 token") is Some(_); let __mbt_aa_12894 : String = at; if !(__mbt_aa_12893) { panic("assertion failed at usage_wbtest.mbt:472: " + __mbt_aa_12894) } }
+    { let __mbt_aa_13290 = t.find("5360 万 token") is Some(_); let __mbt_aa_13291 : String = at; if !(__mbt_aa_13290) { panic("assertion failed at usage_wbtest.mbt:472: " + __mbt_aa_13291) } }
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !(mbt_compat::str_has_prefix(f, "rule 3:") && f.contains(" meet, in a box in ")) })
-    { let __mbt_aa_12895 = faults.length() == 0; let __mbt_aa_12896 : String = "\{at} 30 days accounts: \{faults.join("\n")}"; if !(__mbt_aa_12895) { panic("assertion failed at usage_wbtest.mbt:474: " + __mbt_aa_12896) } }
+    { let __mbt_aa_13292 = faults.length() == 0; let __mbt_aa_13293 : String = "\{at} 30 days accounts: \{faults.join("\n")}"; if !(__mbt_aa_13292) { panic("assertion failed at usage_wbtest.mbt:474: " + __mbt_aa_13293) } }
     // the year: how it is drawn chosen on its title's line
     t.tap_text("累计")
     t.run_for(ui::move_most_ms)
     match (usage_middle_of(t, "Token 活跃度"), usage_middle_of(t, "按天")) {
-      (Some(a), Some(b)) => { let __mbt_aa_12897 = (a - b).abs() < 1.0; let __mbt_aa_12898 : String = "\{at}: title \{mbt_compat::double_to_string(a)}, choice \{mbt_compat::double_to_string(b)}"; if !(__mbt_aa_12897) { panic("assertion failed at usage_wbtest.mbt:479: " + __mbt_aa_12898) } }
-      _ => { let __mbt_aa_12899 = "\{at}: no year's title or choice \{t.drawn_text()}"; mbt_compat::fail(__mbt_aa_12899, "usage_wbtest.mbt:480") }
+      (Some(a), Some(b)) => { let __mbt_aa_13294 = (a - b).abs() < 1.0; let __mbt_aa_13295 : String = "\{at}: title \{mbt_compat::double_to_string(a)}, choice \{mbt_compat::double_to_string(b)}"; if !(__mbt_aa_13294) { panic("assertion failed at usage_wbtest.mbt:479: " + __mbt_aa_13295) } }
+      _ => { let __mbt_aa_13296 = "\{at}: no year's title or choice \{t.drawn_text()}"; mbt_compat::fail(__mbt_aa_13296, "usage_wbtest.mbt:480") }
     }
     // (but where the parts of a day's bar meet, as a stacked bar's do by design)
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !(mbt_compat::str_has_prefix(f, "rule 3:") && f.contains(" meet, in a box in ")) })
-    { let __mbt_aa_12900 = faults.length() == 0; let __mbt_aa_12901 : String = "\{at} all time: \{faults.join("\n")}"; if !(__mbt_aa_12900) { panic("assertion failed at usage_wbtest.mbt:484: " + __mbt_aa_12901) } }
+    { let __mbt_aa_13297 = faults.length() == 0; let __mbt_aa_13298 : String = "\{at} all time: \{faults.join("\n")}"; if !(__mbt_aa_13297) { panic("assertion failed at usage_wbtest.mbt:484: " + __mbt_aa_13298) } }
   }
 }
 
@@ -477,7 +477,7 @@ test "用量: skeleton loading caches sample and split choices without redundant
   let reads = mbt_compat::ref_new(0)
   let pending = signals::signal(true, same=fn(a, b) { a == b })
   let t = setting_tester(.Usage, 1280.0, platform=0, h=1200.0, over=fn(base) {
-    { let __mbt_su_b_12902 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_13299 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let answer = base.topic(name, params).get().snapshot()
       if name != "usage" {
         answer
@@ -487,15 +487,15 @@ test "用量: skeleton loading caches sample and split choices without redundant
       } else {
         answer
       }
-    }, topic_key: __mbt_su_b_12902.topic_key, topic_keyed: __mbt_su_b_12902.topic_keyed, topic_scope: __mbt_su_b_12902.topic_scope, topic_alive: __mbt_su_b_12902.topic_alive, topic_lease_own: __mbt_su_b_12902.topic_lease_own, waits: __mbt_su_b_12902.waits, generation: __mbt_su_b_12902.generation, call: __mbt_su_b_12902.call, call_bytes: __mbt_su_b_12902.call_bytes, read_bytes: __mbt_su_b_12902.read_bytes, read_going: __mbt_su_b_12902.read_going, stream: __mbt_su_b_12902.stream, cancel: __mbt_su_b_12902.cancel, sign_in: __mbt_su_b_12902.sign_in, signing_in: __mbt_su_b_12902.signing_in, sign_in_step: __mbt_su_b_12902.sign_in_step, picture: __mbt_su_b_12902.picture, picture_waits: __mbt_su_b_12902.picture_waits, fatal: __mbt_su_b_12902.fatal, file: __mbt_su_b_12902.file, poster: __mbt_su_b_12902.poster, draft_picture: __mbt_su_b_12902.draft_picture, images: __mbt_su_b_12902.images, now: __mbt_su_b_12902.now, leave: __mbt_su_b_12902.leave, release: __mbt_su_b_12902.release, refresh: __mbt_su_b_12902.refresh, read_only: __mbt_su_b_12902.read_only, reads_ahead: __mbt_su_b_12902.reads_ahead, asks_devices: __mbt_su_b_12902.asks_devices, asks_outline: __mbt_su_b_12902.asks_outline, switches_ahead: __mbt_su_b_12902.switches_ahead, asks_station_updates: __mbt_su_b_12902.asks_station_updates, asks_station_move: __mbt_su_b_12902.asks_station_move, asks_station_workspaces: __mbt_su_b_12902.asks_station_workspaces, asks_terminals: __mbt_su_b_12902.asks_terminals, asks_agent_rates: __mbt_su_b_12902.asks_agent_rates, swr_views: __mbt_su_b_12902.swr_views, gates_opens: __mbt_su_b_12902.gates_opens } }
+    }, topic_key: __mbt_su_b_13299.topic_key, topic_keyed: __mbt_su_b_13299.topic_keyed, topic_scope: __mbt_su_b_13299.topic_scope, topic_alive: __mbt_su_b_13299.topic_alive, topic_lease_own: __mbt_su_b_13299.topic_lease_own, waits: __mbt_su_b_13299.waits, generation: __mbt_su_b_13299.generation, call: __mbt_su_b_13299.call, call_bytes: __mbt_su_b_13299.call_bytes, read_bytes: __mbt_su_b_13299.read_bytes, read_going: __mbt_su_b_13299.read_going, stream: __mbt_su_b_13299.stream, cancel: __mbt_su_b_13299.cancel, sign_in: __mbt_su_b_13299.sign_in, signing_in: __mbt_su_b_13299.signing_in, sign_in_step: __mbt_su_b_13299.sign_in_step, picture: __mbt_su_b_13299.picture, picture_waits: __mbt_su_b_13299.picture_waits, fatal: __mbt_su_b_13299.fatal, file: __mbt_su_b_13299.file, poster: __mbt_su_b_13299.poster, draft_picture: __mbt_su_b_13299.draft_picture, images: __mbt_su_b_13299.images, now: __mbt_su_b_13299.now, leave: __mbt_su_b_13299.leave, release: __mbt_su_b_13299.release, refresh: __mbt_su_b_13299.refresh, read_only: __mbt_su_b_13299.read_only, reads_ahead: __mbt_su_b_13299.reads_ahead, asks_devices: __mbt_su_b_13299.asks_devices, asks_outline: __mbt_su_b_13299.asks_outline, switches_ahead: __mbt_su_b_13299.switches_ahead, asks_station_updates: __mbt_su_b_13299.asks_station_updates, asks_station_move: __mbt_su_b_13299.asks_station_move, asks_station_workspaces: __mbt_su_b_13299.asks_station_workspaces, asks_terminals: __mbt_su_b_13299.asks_terminals, asks_agent_rates: __mbt_su_b_13299.asks_agent_rates, swr_views: __mbt_su_b_13299.swr_views, gates_opens: __mbt_su_b_13299.gates_opens } }
   })
   t.draw()
   // Skeleton rendered while usage topic is pending; switching to real data settles cleanly.
-  { let __mbt_aa_12903 = reads.v > 0; mbt_compat::assert_true(__mbt_aa_12903, "usage_wbtest.mbt:507") }
+  { let __mbt_aa_13300 = reads.v > 0; mbt_compat::assert_true(__mbt_aa_13300, "usage_wbtest.mbt:507") }
   pending.set(false)
   t.draw()
-  { let __mbt_aa_12904 = t.find("$118") is Some(_); mbt_compat::assert_true(__mbt_aa_12904, "usage_wbtest.mbt:510") }
-  { let __mbt_aa_12905 = t.find("按人") is Some(_) && t.find("按模型") is Some(_) && t.find("按账号") is Some(_); mbt_compat::assert_true(__mbt_aa_12905, "usage_wbtest.mbt:511") }
+  { let __mbt_aa_13301 = t.find("$118") is Some(_); mbt_compat::assert_true(__mbt_aa_13301, "usage_wbtest.mbt:510") }
+  { let __mbt_aa_13302 = t.find("按人") is Some(_) && t.find("按模型") is Some(_) && t.find("按账号") is Some(_); mbt_compat::assert_true(__mbt_aa_13302, "usage_wbtest.mbt:511") }
 }
 
 ///|
@@ -514,7 +514,7 @@ test "用量: narrowed filter chip stays full-capsule and concentric with 26pt o
     let chip_drawn = mbt_compat::arr_filter(drawn, fn(d) {
       (d.x - cx).abs() < 1.0 && (d.y - cy).abs() < 1.0 && (d.w - cw).abs() < 1.0 && (d.h - ch).abs() < 1.0
     })
-    { let __mbt_aa_12906 = mbt_compat::arr_iter(chip_drawn).any(fn(d) { d.radius >= ch / 2.0 - 0.5 }); let __mbt_aa_12907 : String = "scale \{mbt_compat::double_to_string(scale)}: chip h=\{mbt_compat::double_to_string(ch)} must draw full capsule"; if !(__mbt_aa_12906) { panic("assertion failed at usage_wbtest.mbt:530: " + __mbt_aa_12907) } }
+    { let __mbt_aa_13303 = mbt_compat::arr_iter(chip_drawn).any(fn(d) { d.radius >= ch / 2.0 - 0.5 }); let __mbt_aa_13304 : String = "scale \{mbt_compat::double_to_string(scale)}: chip h=\{mbt_compat::double_to_string(ch)} must draw full capsule"; if !(__mbt_aa_13303) { panic("assertion failed at usage_wbtest.mbt:530: " + __mbt_aa_13304) } }
     // Enclosing 26pt overview card containing the chip
     let cards = mbt_compat::arr_filter(drawn, fn(d) {
       (d.radius - sf::card_corner).abs() < 0.5 &&
@@ -523,13 +523,13 @@ test "用量: narrowed filter chip stays full-capsule and concentric with 26pt o
       d.x + d.w >= cx + cw &&
       d.y + d.h >= cy + ch
     })
-    { let __mbt_aa_12908 = cards.length() > 0; let __mbt_aa_12909 : String = "scale \{mbt_compat::double_to_string(scale)}: enclosing 26pt card not found"; if !(__mbt_aa_12908) { panic("assertion failed at usage_wbtest.mbt:542: " + __mbt_aa_12909) } }
+    { let __mbt_aa_13305 = cards.length() > 0; let __mbt_aa_13306 : String = "scale \{mbt_compat::double_to_string(scale)}: enclosing 26pt card not found"; if !(__mbt_aa_13305) { panic("assertion failed at usage_wbtest.mbt:542: " + __mbt_aa_13306) } }
     let card = cards[cards.length() - 1]
     let want_in = sf::card_foot_in(ch)
     let left_in = cx - card.x
     let foot_in = card.y + card.h - (cy + ch)
-    { let __mbt_aa_12910 = (left_in - want_in).abs() < 1.5 && (foot_in - want_in).abs() < 1.5; let __mbt_aa_12911 : String = "scale \{mbt_compat::double_to_string(scale)}: chip h=\{mbt_compat::double_to_string(ch)} want inset \{mbt_compat::double_to_string(want_in)}, got left=\{mbt_compat::double_to_string(left_in)}, foot=\{mbt_compat::double_to_string(foot_in)}"; if !(__mbt_aa_12910) { panic("assertion failed at usage_wbtest.mbt:547: " + __mbt_aa_12911) } }
-    { let __mbt_aa_12912 = t.corner_faults(); let __mbt_aa_12913 : String = "scale \{mbt_compat::double_to_string(scale)}: zero corner faults"; if !(__mbt_aa_12912 == []) { panic("assert_eq failed at usage_wbtest.mbt:551" + ": " + __mbt_aa_12913) } }
+    { let __mbt_aa_13307 = (left_in - want_in).abs() < 1.5 && (foot_in - want_in).abs() < 1.5; let __mbt_aa_13308 : String = "scale \{mbt_compat::double_to_string(scale)}: chip h=\{mbt_compat::double_to_string(ch)} want inset \{mbt_compat::double_to_string(want_in)}, got left=\{mbt_compat::double_to_string(left_in)}, foot=\{mbt_compat::double_to_string(foot_in)}"; if !(__mbt_aa_13307) { panic("assertion failed at usage_wbtest.mbt:547: " + __mbt_aa_13308) } }
+    { let __mbt_aa_13309 = t.corner_faults(); let __mbt_aa_13310 : String = "scale \{mbt_compat::double_to_string(scale)}: zero corner faults"; if !(__mbt_aa_13309 == []) { panic("assert_eq failed at usage_wbtest.mbt:551" + ": " + __mbt_aa_13310) } }
   }
 }
 
@@ -544,32 +544,32 @@ test "用量 · 并行与整机资源: synchronized 3-row scrub without layout s
     }
     t.run_for(ui::move_most_ms)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_12914 = t.find("并行与整机资源") is Some(_); let __mbt_aa_12915 : String = at; if !(__mbt_aa_12914) { panic("assertion failed at usage_wbtest.mbt:566: " + __mbt_aa_12915) } }
-    { let __mbt_aa_12916 = t.find("并行任务") is Some(_) && t.find("整机 CPU") is Some(_) && t.find("整机内存") is Some(_); let __mbt_aa_12917 : String = at; if !(__mbt_aa_12916) { panic("assertion failed at usage_wbtest.mbt:567: " + __mbt_aa_12917) } }
-    { let __mbt_aa_12918 = t.find("Willow") is Some(_) && t.find("Maple") is Some(_) && t.find("Birch") is Some(_); let __mbt_aa_12919 : String = at; if !(__mbt_aa_12918) { panic("assertion failed at usage_wbtest.mbt:568: " + __mbt_aa_12919) } }
+    { let __mbt_aa_13311 = t.find("并行与整机资源") is Some(_); let __mbt_aa_13312 : String = at; if !(__mbt_aa_13311) { panic("assertion failed at usage_wbtest.mbt:566: " + __mbt_aa_13312) } }
+    { let __mbt_aa_13313 = t.find("并行任务") is Some(_) && t.find("整机 CPU") is Some(_) && t.find("整机内存") is Some(_); let __mbt_aa_13314 : String = at; if !(__mbt_aa_13313) { panic("assertion failed at usage_wbtest.mbt:567: " + __mbt_aa_13314) } }
+    { let __mbt_aa_13315 = t.find("Willow") is Some(_) && t.find("Maple") is Some(_) && t.find("Birch") is Some(_); let __mbt_aa_13316 : String = at; if !(__mbt_aa_13315) { panic("assertion failed at usage_wbtest.mbt:568: " + __mbt_aa_13316) } }
     // Audit visual & geometric invariants: workload card sits below breakdown + notes and above live rates card, each separated by 16pt (ug_body_gap).
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !(mbt_compat::str_has_prefix(f, "rule 3:") && f.contains(" meet, in a box in ")) })
-    { let __mbt_aa_12920 = faults; let __mbt_aa_12921 : String = "\{at} 7d audit"; if !(__mbt_aa_12920 == []) { panic("assert_eq failed at usage_wbtest.mbt:571" + ": " + __mbt_aa_12921) } }
+    { let __mbt_aa_13317 = faults; let __mbt_aa_13318 : String = "\{at} 7d audit"; if !(__mbt_aa_13317 == []) { panic("assert_eq failed at usage_wbtest.mbt:571" + ": " + __mbt_aa_13318) } }
     let drawn_cards = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
       (d.radius - sf::card_corner).abs() < 0.5 && d.w > 200.0 && d.h > 80.0
     })
     mbt_compat::arr_sort_by(drawn_cards, fn(a, b) { a.y.compare(b.y) })
-    { let __mbt_aa_12922 = drawn_cards.length() >= 4; let __mbt_aa_12923 : String = "\{at}: expected overview, breakdown, workload, and rates cards"; if !(__mbt_aa_12922) { panic("assertion failed at usage_wbtest.mbt:576: " + __mbt_aa_12923) } }
+    { let __mbt_aa_13319 = drawn_cards.length() >= 4; let __mbt_aa_13320 : String = "\{at}: expected overview, breakdown, workload, and rates cards"; if !(__mbt_aa_13319) { panic("assertion failed at usage_wbtest.mbt:576: " + __mbt_aa_13320) } }
     let wl_card = drawn_cards[drawn_cards.length() - 2]
     let rates_card = drawn_cards[drawn_cards.length() - 1]
     let (_, wl_ty, _, _) = mbt_compat::opt_unwrap(t.rect_of("并行与整机资源"))
     let (_, rates_ty, _, _) = mbt_compat::opt_unwrap(t.rect_of("实时输出速度"))
-    { let __mbt_aa_12924 = wl_ty >= wl_card.y && wl_ty <= wl_card.y + wl_card.h && rates_ty >= rates_card.y && rates_ty <= rates_card.y + rates_card.h; let __mbt_aa_12925 : String = "\{at}: workload must precede live rates card at the bottom"; if !(__mbt_aa_12924) { panic("assertion failed at usage_wbtest.mbt:581: " + __mbt_aa_12925) } }
+    { let __mbt_aa_13321 = wl_ty >= wl_card.y && wl_ty <= wl_card.y + wl_card.h && rates_ty >= rates_card.y && rates_ty <= rates_card.y + rates_card.h; let __mbt_aa_13322 : String = "\{at}: workload must precede live rates card at the bottom"; if !(__mbt_aa_13321) { panic("assertion failed at usage_wbtest.mbt:581: " + __mbt_aa_13322) } }
     let (_, note_y, _, note_h) = mbt_compat::opt_unwrap(t.rect_of("按各服务商公开的 API 价格折算，不是实际账单。"))
     let note_to_wl = wl_card.y - (note_y + note_h)
-    { let __mbt_aa_12926 = (note_to_wl - ug_body_gap).abs() < 1.5; let __mbt_aa_12927 : String = "\{at}: expected \{mbt_compat::double_to_string(ug_body_gap)}pt gap between usage notes and workload card, got \{mbt_compat::double_to_string(note_to_wl)}"; if !(__mbt_aa_12926) { panic("assertion failed at usage_wbtest.mbt:587: " + __mbt_aa_12927) } }
+    { let __mbt_aa_13323 = (note_to_wl - ug_body_gap).abs() < 1.5; let __mbt_aa_13324 : String = "\{at}: expected \{mbt_compat::double_to_string(ug_body_gap)}pt gap between usage notes and workload card, got \{mbt_compat::double_to_string(note_to_wl)}"; if !(__mbt_aa_13323) { panic("assertion failed at usage_wbtest.mbt:587: " + __mbt_aa_13324) } }
     let wl_to_rates = rates_card.y - (wl_card.y + wl_card.h)
-    { let __mbt_aa_12928 = (wl_to_rates - ug_body_gap).abs() < 1.0; let __mbt_aa_12929 : String = "\{at}: expected \{mbt_compat::double_to_string(ug_body_gap)}pt gap between workload and rates cards, got \{mbt_compat::double_to_string(wl_to_rates)}"; if !(__mbt_aa_12928) { panic("assertion failed at usage_wbtest.mbt:589: " + __mbt_aa_12929) } }
+    { let __mbt_aa_13325 = (wl_to_rates - ug_body_gap).abs() < 1.0; let __mbt_aa_13326 : String = "\{at}: expected \{mbt_compat::double_to_string(ug_body_gap)}pt gap between workload and rates cards, got \{mbt_compat::double_to_string(wl_to_rates)}"; if !(__mbt_aa_13325) { panic("assertion failed at usage_wbtest.mbt:589: " + __mbt_aa_13326) } }
     // At 320px@1.3x, adaptive tick thinning keeps X-axis labels visible and `.shorter` keeps 均值 visible.
     let (_, mem_ry, _, mem_rh) = mbt_compat::opt_unwrap(t.rect_of("整机内存"))
     let axis_words = mbt_compat::arr_filter(t.words(), fn(wd) { wd.2 > mem_ry + mem_rh && wd.0 != "" })
-    { let __mbt_aa_12930 = mbt_compat::arr_iter(axis_words).any(fn(wd) { wd.0 == "今天" || wd.0 == "10/1" }); let __mbt_aa_12931 : String = "\{at}: X-axis ticks visible"; if !(__mbt_aa_12930) { panic("assertion failed at usage_wbtest.mbt:593: " + __mbt_aa_12931) } }
-    { let __mbt_aa_12932 = mbt_compat::arr_iter(t.drawn_words_found()).any(fn(d) { d.3.contains(sf::t("core-views.usage.workload.avg")) }); let __mbt_aa_12933 : String = "\{at}: avg shown in drawn row header"; if !(__mbt_aa_12932) { panic("assertion failed at usage_wbtest.mbt:594: " + __mbt_aa_12933) } }
+    { let __mbt_aa_13327 = mbt_compat::arr_iter(axis_words).any(fn(wd) { wd.0 == "今天" || wd.0 == "10/1" }); let __mbt_aa_13328 : String = "\{at}: X-axis ticks visible"; if !(__mbt_aa_13327) { panic("assertion failed at usage_wbtest.mbt:593: " + __mbt_aa_13328) } }
+    { let __mbt_aa_13329 = mbt_compat::arr_iter(t.drawn_words_found()).any(fn(d) { d.3.contains(sf::t("core-views.usage.workload.avg")) }); let __mbt_aa_13330 : String = "\{at}: avg shown in drawn row header"; if !(__mbt_aa_13329) { panic("assertion failed at usage_wbtest.mbt:594: " + __mbt_aa_13330) } }
     // Record row header Y coordinates before scrubbing: scrubbing must never shift vertical layout.
     let (_, conc_y0, _, _) = mbt_compat::opt_unwrap(t.rect_of("并行任务"))
     let (_, cpu_y0, _, _) = mbt_compat::opt_unwrap(t.rect_of("整机 CPU"))
@@ -579,11 +579,11 @@ test "用量 · 并行与整机资源: synchronized 3-row scrub without layout s
     // Drag horizontally across the 3-row chart: scrub cursor updates time span (`at` timestamp) & all 3 rows with zero layout shift.
     t.drag(rx + rw * 0.35, ry + rh * 0.4, rx + rw * 0.72, ry + rh * 0.4)
     t.draw()
-    { let __mbt_aa_12934 = usage_pick.scrub.get() >= 0.0; let __mbt_aa_12935 : String = "\{at}: scrub pinned by bucket timestamp"; if !(__mbt_aa_12934) { panic("assertion failed at usage_wbtest.mbt:607: " + __mbt_aa_12935) } }
+    { let __mbt_aa_13331 = usage_pick.scrub.get() >= 0.0; let __mbt_aa_13332 : String = "\{at}: scrub pinned by bucket timestamp"; if !(__mbt_aa_13331) { panic("assertion failed at usage_wbtest.mbt:607: " + __mbt_aa_13332) } }
     let (_, conc_y1, _, _) = mbt_compat::opt_unwrap(t.rect_of("并行任务"))
     let (_, cpu_y1, _, _) = mbt_compat::opt_unwrap(t.rect_of("整机 CPU"))
     let (_, mem_y1, _, _) = mbt_compat::opt_unwrap(t.rect_of("整机内存"))
-    { let __mbt_aa_12936 = (conc_y1 - conc_y0).abs() < 0.01 && (cpu_y1 - cpu_y0).abs() < 0.01 && (mem_y1 - mem_y0).abs() < 0.01; let __mbt_aa_12937 : String = "\{at}: zero vertical shift on scrub"; if !(__mbt_aa_12936) { panic("assertion failed at usage_wbtest.mbt:611: " + __mbt_aa_12937) } }
+    { let __mbt_aa_13333 = (conc_y1 - conc_y0).abs() < 0.01 && (cpu_y1 - cpu_y0).abs() < 0.01 && (mem_y1 - mem_y0).abs() < 0.01; let __mbt_aa_13334 : String = "\{at}: zero vertical shift on scrub"; if !(__mbt_aa_13333) { panic("assertion failed at usage_wbtest.mbt:611: " + __mbt_aa_13334) } }
     // Click station row to filter to single station (matching Willow's exact computed peak), verify header == row peak, then clear via chip.
 
     let willow_btn = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t
@@ -594,50 +594,50 @@ test "用量 · 并行与整机资源: synchronized 3-row scrub without layout s
     let off_willow = sf::t("web-main.usage.onlyOff", args=[("name", "Willow")])
     t.click(.Button, label=willow_btn.label)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12938 = usage_pick.station.get(); let __mbt_aa_12939 = "ws/willow"; let __mbt_aa_12940 : String = at; if !(__mbt_aa_12938 == __mbt_aa_12939) { panic("assert_eq failed at usage_wbtest.mbt:622" + ": " + __mbt_aa_12940) } }
-    { let __mbt_aa_12941 = t.query(.Button, label=off_willow) is Some(_); let __mbt_aa_12942 : String = at; if !(__mbt_aa_12941) { panic("assertion failed at usage_wbtest.mbt:623: " + __mbt_aa_12942) } }
-    { let __mbt_aa_12943 = mbt_compat::arr_iter(t.words()).any(fn(wd) { mbt_compat::str_has_prefix(wd.0, willow_pk_suffix) }); let __mbt_aa_12944 : String = "\{at}: single-station chart peak matches station row \{willow_pk_suffix}"; if !(__mbt_aa_12943) { panic("assertion failed at usage_wbtest.mbt:624: " + __mbt_aa_12944) } }
+    { let __mbt_aa_13335 = usage_pick.station.get(); let __mbt_aa_13336 = "ws/willow"; let __mbt_aa_13337 : String = at; if !(__mbt_aa_13335 == __mbt_aa_13336) { panic("assert_eq failed at usage_wbtest.mbt:622" + ": " + __mbt_aa_13337) } }
+    { let __mbt_aa_13338 = t.query(.Button, label=off_willow) is Some(_); let __mbt_aa_13339 : String = at; if !(__mbt_aa_13338) { panic("assertion failed at usage_wbtest.mbt:623: " + __mbt_aa_13339) } }
+    { let __mbt_aa_13340 = mbt_compat::arr_iter(t.words()).any(fn(wd) { mbt_compat::str_has_prefix(wd.0, willow_pk_suffix) }); let __mbt_aa_13341 : String = "\{at}: single-station chart peak matches station row \{willow_pk_suffix}"; if !(__mbt_aa_13340) { panic("assertion failed at usage_wbtest.mbt:624: " + __mbt_aa_13341) } }
     t.click(.Button, label=off_willow)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12945 = usage_pick.station.get(); let __mbt_aa_12946 = ""; let __mbt_aa_12947 : String = at; if !(__mbt_aa_12945 == __mbt_aa_12946) { panic("assert_eq failed at usage_wbtest.mbt:627" + ": " + __mbt_aa_12947) } }
+    { let __mbt_aa_13342 = usage_pick.station.get(); let __mbt_aa_13343 = ""; let __mbt_aa_13344 : String = at; if !(__mbt_aa_13342 == __mbt_aa_13343) { panic("assert_eq failed at usage_wbtest.mbt:627" + ": " + __mbt_aa_13344) } }
     // Single-day drilldown switches workload to 15-minute buckets ("06:00", "12:00", "18:00").
     t.tap_text("10/3")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12948 = t.find("12:00") is Some(_); let __mbt_aa_12949 : String = "\{at}: 15m clock ticks"; if !(__mbt_aa_12948) { panic("assertion failed at usage_wbtest.mbt:631: " + __mbt_aa_12949) } }
+    { let __mbt_aa_13345 = t.find("12:00") is Some(_); let __mbt_aa_13346 : String = "\{at}: 15m clock ticks"; if !(__mbt_aa_13345) { panic("assertion failed at usage_wbtest.mbt:631: " + __mbt_aa_13346) } }
     t.click(.Button, label=sf::t("web-main.usage.onlyOff", args=[("name", "10/3")]))
     t.run_for(ui::move_most_ms)
     // Hidden on 累计 (all-time), while live rates remains the last card below the summary card.
     t.tap_text("累计")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12950 = t.find("并行与整机资源") is Option::None; let __mbt_aa_12951 : String = "\{at}: hidden on all-time"; if !(__mbt_aa_12950) { panic("assertion failed at usage_wbtest.mbt:637: " + __mbt_aa_12951) } }
-    { let __mbt_aa_12952 = t.find("实时输出速度") is Some(_); let __mbt_aa_12953 : String = "\{at}: live rates remains visible on all-time"; if !(__mbt_aa_12952) { panic("assertion failed at usage_wbtest.mbt:638: " + __mbt_aa_12953) } }
+    { let __mbt_aa_13347 = t.find("并行与整机资源") is Option::None; let __mbt_aa_13348 : String = "\{at}: hidden on all-time"; if !(__mbt_aa_13347) { panic("assertion failed at usage_wbtest.mbt:637: " + __mbt_aa_13348) } }
+    { let __mbt_aa_13349 = t.find("实时输出速度") is Some(_); let __mbt_aa_13350 : String = "\{at}: live rates remains visible on all-time"; if !(__mbt_aa_13349) { panic("assertion failed at usage_wbtest.mbt:638: " + __mbt_aa_13350) } }
     let (_, sum_ty, _, _) = mbt_compat::opt_unwrap(t.rect_of("Token 活跃度"))
     let (_, sum_rates_ty, _, _) = mbt_compat::opt_unwrap(t.rect_of("实时输出速度"))
-    { let __mbt_aa_12954 = sum_rates_ty > sum_ty; let __mbt_aa_12955 : String = "\{at}: live rates sits below summary on all-time"; if !(__mbt_aa_12954) { panic("assertion failed at usage_wbtest.mbt:641: " + __mbt_aa_12955) } }
+    { let __mbt_aa_13351 = sum_rates_ty > sum_ty; let __mbt_aa_13352 : String = "\{at}: live rates sits below summary on all-time"; if !(__mbt_aa_13351) { panic("assertion failed at usage_wbtest.mbt:641: " + __mbt_aa_13352) } }
     // Switching back from 累计 to 7 天 keeps live rates mounted without unsub/resub flicker.
     t.tap_text("7 天")
     t.draw()
-    { let __mbt_aa_12956 = t.find("实时输出速度") is Some(_); let __mbt_aa_12957 : String = "\{at}: live rates stays mounted returning from all-time"; if !(__mbt_aa_12956) { panic("assertion failed at usage_wbtest.mbt:645: " + __mbt_aa_12957) } }
+    { let __mbt_aa_13353 = t.find("实时输出速度") is Some(_); let __mbt_aa_13354 : String = "\{at}: live rates stays mounted returning from all-time"; if !(__mbt_aa_13353) { panic("assertion failed at usage_wbtest.mbt:645: " + __mbt_aa_13354) } }
   }
   // On a 360x740 phone viewport, workload and live rates stay off-screen at scroll=0 and materialize cleanly in order on scroll.
   usage_reset()
   let tp = setting_tester(.Usage, 360.0, platform=2, h=740.0)
-  { let __mbt_aa_12958 = tp.find("并行与整机资源") is Option::None; let __mbt_aa_12959 : String = "phone cold-open keeps workload block virtualized below fold"; if !(__mbt_aa_12958) { panic("assertion failed at usage_wbtest.mbt:650: " + __mbt_aa_12959) } }
-  { let __mbt_aa_12960 = tp.find("实时输出速度") is Option::None; let __mbt_aa_12961 : String = "phone cold-open keeps live rates block virtualized below fold"; if !(__mbt_aa_12960) { panic("assertion failed at usage_wbtest.mbt:651: " + __mbt_aa_12961) } }
+  { let __mbt_aa_13355 = tp.find("并行与整机资源") is Option::None; let __mbt_aa_13356 : String = "phone cold-open keeps workload block virtualized below fold"; if !(__mbt_aa_13355) { panic("assertion failed at usage_wbtest.mbt:650: " + __mbt_aa_13356) } }
+  { let __mbt_aa_13357 = tp.find("实时输出速度") is Option::None; let __mbt_aa_13358 : String = "phone cold-open keeps live rates block virtualized below fold"; if !(__mbt_aa_13357) { panic("assertion failed at usage_wbtest.mbt:651: " + __mbt_aa_13358) } }
   tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
   tp.run_for(ui::move_most_ms + 400.0)
   tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
   tp.run_for(ui::move_most_ms + 400.0)
-  { let __mbt_aa_12962 = tp.find("并行与整机资源") is Some(_); let __mbt_aa_12963 : String = "phone scroll materializes workload block"; if !(__mbt_aa_12962) { panic("assertion failed at usage_wbtest.mbt:656: " + __mbt_aa_12963) } }
+  { let __mbt_aa_13359 = tp.find("并行与整机资源") is Some(_); let __mbt_aa_13360 : String = "phone scroll materializes workload block"; if !(__mbt_aa_13359) { panic("assertion failed at usage_wbtest.mbt:656: " + __mbt_aa_13360) } }
   let pfaults = mbt_compat::arr_filter(tp.audit(), fn(f) { !(mbt_compat::str_has_prefix(f, "rule 3:") && f.contains(" meet, in a box in ")) })
-  { let __mbt_aa_12964 = pfaults; let __mbt_aa_12965 : String = "phone scrolled workload audit"; if !(__mbt_aa_12964 == []) { panic("assert_eq failed at usage_wbtest.mbt:658" + ": " + __mbt_aa_12965) } }
+  { let __mbt_aa_13361 = pfaults; let __mbt_aa_13362 : String = "phone scrolled workload audit"; if !(__mbt_aa_13361 == []) { panic("assert_eq failed at usage_wbtest.mbt:658" + ": " + __mbt_aa_13362) } }
   tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
   tp.run_for(ui::move_most_ms + 400.0)
   tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
   tp.run_for(ui::move_most_ms + 400.0)
-  { let __mbt_aa_12966 = tp.find("实时输出速度") is Some(_); let __mbt_aa_12967 : String = "phone scroll materializes live rates block at the bottom"; if !(__mbt_aa_12966) { panic("assertion failed at usage_wbtest.mbt:663: " + __mbt_aa_12967) } }
+  { let __mbt_aa_13363 = tp.find("实时输出速度") is Some(_); let __mbt_aa_13364 : String = "phone scroll materializes live rates block at the bottom"; if !(__mbt_aa_13363) { panic("assertion failed at usage_wbtest.mbt:663: " + __mbt_aa_13364) } }
   let prfaults = mbt_compat::arr_filter(tp.audit(), fn(f) { !(mbt_compat::str_has_prefix(f, "rule 3:") && f.contains(" meet, in a box in ")) })
-  { let __mbt_aa_12968 = prfaults; let __mbt_aa_12969 : String = "phone scrolled live rates audit"; if !(__mbt_aa_12968 == []) { panic("assert_eq failed at usage_wbtest.mbt:665" + ": " + __mbt_aa_12969) } }
+  { let __mbt_aa_13365 = prfaults; let __mbt_aa_13366 : String = "phone scrolled live rates audit"; if !(__mbt_aa_13365 == []) { panic("assert_eq failed at usage_wbtest.mbt:665" + ": " + __mbt_aa_13366) } }
 }
 
 ///|
@@ -652,21 +652,21 @@ test "用量 · 实时输出速度: live row count changes at the page foot neve
   }
   usage_reset()
   let t = setting_tester(.Usage, 1280.0, platform=0, h=2800.0, over=fn(base) {
-    { let __mbt_su_b_12970 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_13367 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "agentRates" {
         let n = rates_count.get()
         sfbase::Topic::{ value: Some(make_rates(n)), error: Option::None, version: n + 1 }
       } else {
         base.topic(name, params).get().snapshot()
       }
-    }, topic_key: __mbt_su_b_12970.topic_key, topic_keyed: __mbt_su_b_12970.topic_keyed, topic_scope: __mbt_su_b_12970.topic_scope, topic_alive: __mbt_su_b_12970.topic_alive, topic_lease_own: __mbt_su_b_12970.topic_lease_own, waits: __mbt_su_b_12970.waits, generation: __mbt_su_b_12970.generation, call: __mbt_su_b_12970.call, call_bytes: __mbt_su_b_12970.call_bytes, read_bytes: __mbt_su_b_12970.read_bytes, read_going: __mbt_su_b_12970.read_going, stream: __mbt_su_b_12970.stream, cancel: __mbt_su_b_12970.cancel, sign_in: __mbt_su_b_12970.sign_in, signing_in: __mbt_su_b_12970.signing_in, sign_in_step: __mbt_su_b_12970.sign_in_step, picture: __mbt_su_b_12970.picture, picture_waits: __mbt_su_b_12970.picture_waits, fatal: __mbt_su_b_12970.fatal, file: __mbt_su_b_12970.file, poster: __mbt_su_b_12970.poster, draft_picture: __mbt_su_b_12970.draft_picture, images: __mbt_su_b_12970.images, now: __mbt_su_b_12970.now, leave: __mbt_su_b_12970.leave, release: __mbt_su_b_12970.release, refresh: __mbt_su_b_12970.refresh, read_only: __mbt_su_b_12970.read_only, reads_ahead: __mbt_su_b_12970.reads_ahead, asks_devices: __mbt_su_b_12970.asks_devices, asks_outline: __mbt_su_b_12970.asks_outline, switches_ahead: __mbt_su_b_12970.switches_ahead, asks_station_updates: __mbt_su_b_12970.asks_station_updates, asks_station_move: __mbt_su_b_12970.asks_station_move, asks_station_workspaces: __mbt_su_b_12970.asks_station_workspaces, asks_terminals: __mbt_su_b_12970.asks_terminals, asks_agent_rates: __mbt_su_b_12970.asks_agent_rates, swr_views: __mbt_su_b_12970.swr_views, gates_opens: __mbt_su_b_12970.gates_opens } }
+    }, topic_key: __mbt_su_b_13367.topic_key, topic_keyed: __mbt_su_b_13367.topic_keyed, topic_scope: __mbt_su_b_13367.topic_scope, topic_alive: __mbt_su_b_13367.topic_alive, topic_lease_own: __mbt_su_b_13367.topic_lease_own, waits: __mbt_su_b_13367.waits, generation: __mbt_su_b_13367.generation, call: __mbt_su_b_13367.call, call_bytes: __mbt_su_b_13367.call_bytes, read_bytes: __mbt_su_b_13367.read_bytes, read_going: __mbt_su_b_13367.read_going, stream: __mbt_su_b_13367.stream, cancel: __mbt_su_b_13367.cancel, sign_in: __mbt_su_b_13367.sign_in, signing_in: __mbt_su_b_13367.signing_in, sign_in_step: __mbt_su_b_13367.sign_in_step, picture: __mbt_su_b_13367.picture, picture_waits: __mbt_su_b_13367.picture_waits, fatal: __mbt_su_b_13367.fatal, file: __mbt_su_b_13367.file, poster: __mbt_su_b_13367.poster, draft_picture: __mbt_su_b_13367.draft_picture, images: __mbt_su_b_13367.images, now: __mbt_su_b_13367.now, leave: __mbt_su_b_13367.leave, release: __mbt_su_b_13367.release, refresh: __mbt_su_b_13367.refresh, read_only: __mbt_su_b_13367.read_only, reads_ahead: __mbt_su_b_13367.reads_ahead, asks_devices: __mbt_su_b_13367.asks_devices, asks_outline: __mbt_su_b_13367.asks_outline, switches_ahead: __mbt_su_b_13367.switches_ahead, asks_station_updates: __mbt_su_b_13367.asks_station_updates, asks_station_move: __mbt_su_b_13367.asks_station_move, asks_station_workspaces: __mbt_su_b_13367.asks_station_workspaces, asks_terminals: __mbt_su_b_13367.asks_terminals, asks_agent_rates: __mbt_su_b_13367.asks_agent_rates, swr_views: __mbt_su_b_13367.swr_views, gates_opens: __mbt_su_b_13367.gates_opens } }
   })
   t.run_for(ui::move_most_ms)
   let (_, cost_y0, _, _) = mbt_compat::opt_unwrap(t.rect_of("$118"))
   let (_, ranks_y0, _, _) = mbt_compat::opt_unwrap(t.rect_of("花费明细"))
   let (_, wl_y0, _, wl_h0) = mbt_compat::opt_unwrap(t.rect_of("并行与整机资源"))
   let (_, rates_y0, _, _) = mbt_compat::opt_unwrap(t.rect_of("实时输出速度"))
-  { let __mbt_aa_12971 = rates_y0 > wl_y0 + wl_h0; let __mbt_aa_12972 : String = "live rates card must sit below workload card"; if !(__mbt_aa_12971) { panic("assertion failed at usage_wbtest.mbt:712: " + __mbt_aa_12972) } }
+  { let __mbt_aa_13368 = rates_y0 > wl_y0 + wl_h0; let __mbt_aa_13369 : String = "live rates card must sit below workload card"; if !(__mbt_aa_13368) { panic("assertion failed at usage_wbtest.mbt:712: " + __mbt_aa_13369) } }
   for n in [3, 1, 5, 0] {
     rates_count.set(n)
     t.run_for(ui::move_most_ms)
@@ -674,10 +674,10 @@ test "用量 · 实时输出速度: live row count changes at the page foot neve
     let (_, ranks_y, _, _) = mbt_compat::opt_unwrap(t.rect_of("花费明细"))
     let (_, wl_y, _, _) = mbt_compat::opt_unwrap(t.rect_of("并行与整机资源"))
     let (_, rates_y, _, _) = mbt_compat::opt_unwrap(t.rect_of("实时输出速度"))
-    { let __mbt_aa_12973 = (cost_y - cost_y0).abs() < 0.01; let __mbt_aa_12974 : String = "n=\{n}: overview shifted"; if !(__mbt_aa_12973) { panic("assertion failed at usage_wbtest.mbt:720: " + __mbt_aa_12974) } }
-    { let __mbt_aa_12975 = (ranks_y - ranks_y0).abs() < 0.01; let __mbt_aa_12976 : String = "n=\{n}: breakdown shifted"; if !(__mbt_aa_12975) { panic("assertion failed at usage_wbtest.mbt:721: " + __mbt_aa_12976) } }
-    { let __mbt_aa_12977 = (wl_y - wl_y0).abs() < 0.01; let __mbt_aa_12978 : String = "n=\{n}: workload shifted from \{mbt_compat::double_to_string(wl_y0)} to \{mbt_compat::double_to_string(wl_y)}"; if !(__mbt_aa_12977) { panic("assertion failed at usage_wbtest.mbt:722: " + __mbt_aa_12978) } }
-    { let __mbt_aa_12979 = (rates_y - rates_y0).abs() < 0.01; let __mbt_aa_12980 : String = "n=\{n}: live rates top shifted from \{mbt_compat::double_to_string(rates_y0)} to \{mbt_compat::double_to_string(rates_y)}"; if !(__mbt_aa_12979) { panic("assertion failed at usage_wbtest.mbt:723: " + __mbt_aa_12980) } }
+    { let __mbt_aa_13370 = (cost_y - cost_y0).abs() < 0.01; let __mbt_aa_13371 : String = "n=\{n}: overview shifted"; if !(__mbt_aa_13370) { panic("assertion failed at usage_wbtest.mbt:720: " + __mbt_aa_13371) } }
+    { let __mbt_aa_13372 = (ranks_y - ranks_y0).abs() < 0.01; let __mbt_aa_13373 : String = "n=\{n}: breakdown shifted"; if !(__mbt_aa_13372) { panic("assertion failed at usage_wbtest.mbt:721: " + __mbt_aa_13373) } }
+    { let __mbt_aa_13374 = (wl_y - wl_y0).abs() < 0.01; let __mbt_aa_13375 : String = "n=\{n}: workload shifted from \{mbt_compat::double_to_string(wl_y0)} to \{mbt_compat::double_to_string(wl_y)}"; if !(__mbt_aa_13374) { panic("assertion failed at usage_wbtest.mbt:722: " + __mbt_aa_13375) } }
+    { let __mbt_aa_13376 = (rates_y - rates_y0).abs() < 0.01; let __mbt_aa_13377 : String = "n=\{n}: live rates top shifted from \{mbt_compat::double_to_string(rates_y0)} to \{mbt_compat::double_to_string(rates_y)}"; if !(__mbt_aa_13376) { panic("assertion failed at usage_wbtest.mbt:723: " + __mbt_aa_13377) } }
   }
 }
 
@@ -690,7 +690,7 @@ test "用量 · 并行与整机资源: selecting an unreported/offline station k
   let ash_row : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws/ash")), ("name", mbt_compat::MbtJson::String("Ash")), ("online", mbt_compat::MbtJson::boolean(false)), ("reported", mbt_compat::MbtJson::boolean(false)), ("peakText", mbt_compat::MbtJson::String("—")), ("cpuText", mbt_compat::MbtJson::String("—")), ("cpuWarn", mbt_compat::MbtJson::boolean(false)), ("memText", mbt_compat::MbtJson::String("—")), ("memWarn", mbt_compat::MbtJson::boolean(false))]))
   let ash_wl : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("并行与整机资源")), ("station", mbt_compat::MbtJson::String("ws/ash")), ("stationName", mbt_compat::MbtJson::String("Ash")), ("empty", mbt_compat::MbtJson::boolean(false)), ("reading", mbt_compat::MbtJson::boolean(false)), ("concurrent", empty_sum("并行任务", 1000.0, "1", "0.5")), ("cpu", empty_sum("整机 CPU", 4000.0, "4 核", "2 核")), ("memory", empty_sum("整机内存", 16777216.0, "16 GB", "8 GB")), ("series", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Agent"), mbt_compat::MbtJson::String("后台任务"), mbt_compat::MbtJson::String("跨站任务")])), ("buckets", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x427A0F4C2C400000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("今天 00:00–02:00")), ("tick", mbt_compat::MbtJson::String("今天")), ("agent", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("job", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("task", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws/willow")), ("name", mbt_compat::MbtJson::String("Willow")), ("online", mbt_compat::MbtJson::boolean(true)), ("reported", mbt_compat::MbtJson::boolean(true)), ("peakText", mbt_compat::MbtJson::String("峰值 8")), ("cpuText", mbt_compat::MbtJson::String("10.2 / 24 核")), ("cpuWarn", mbt_compat::MbtJson::boolean(false)), ("memText", mbt_compat::MbtJson::String("62.4 GB / 128 GB")), ("memWarn", mbt_compat::MbtJson::boolean(false))])), ash_row])), ("notes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("并行数按留存会话与任务记录还原，CPU 与内存为设备整机读数")]))]))
   let t = setting_tester(.Usage, 1280.0, platform=0, h=2800.0, over=fn(base) {
-    { let __mbt_su_b_12981 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_13378 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "usageWorkload" {
         let st = match mbt_compat::ordered_map_get_mapkey(params, "station") {
           Some(mbt_compat::MbtJson::String(s)) => s
@@ -721,24 +721,24 @@ test "用量 · 并行与整机资源: selecting an unreported/offline station k
       } else {
         base.topic(name, params).get().snapshot()
       }
-    }, topic_key: __mbt_su_b_12981.topic_key, topic_keyed: __mbt_su_b_12981.topic_keyed, topic_scope: __mbt_su_b_12981.topic_scope, topic_alive: __mbt_su_b_12981.topic_alive, topic_lease_own: __mbt_su_b_12981.topic_lease_own, waits: __mbt_su_b_12981.waits, generation: __mbt_su_b_12981.generation, call: __mbt_su_b_12981.call, call_bytes: __mbt_su_b_12981.call_bytes, read_bytes: __mbt_su_b_12981.read_bytes, read_going: __mbt_su_b_12981.read_going, stream: __mbt_su_b_12981.stream, cancel: __mbt_su_b_12981.cancel, sign_in: __mbt_su_b_12981.sign_in, signing_in: __mbt_su_b_12981.signing_in, sign_in_step: __mbt_su_b_12981.sign_in_step, picture: __mbt_su_b_12981.picture, picture_waits: __mbt_su_b_12981.picture_waits, fatal: __mbt_su_b_12981.fatal, file: __mbt_su_b_12981.file, poster: __mbt_su_b_12981.poster, draft_picture: __mbt_su_b_12981.draft_picture, images: __mbt_su_b_12981.images, now: __mbt_su_b_12981.now, leave: __mbt_su_b_12981.leave, release: __mbt_su_b_12981.release, refresh: __mbt_su_b_12981.refresh, read_only: __mbt_su_b_12981.read_only, reads_ahead: __mbt_su_b_12981.reads_ahead, asks_devices: __mbt_su_b_12981.asks_devices, asks_outline: __mbt_su_b_12981.asks_outline, switches_ahead: __mbt_su_b_12981.switches_ahead, asks_station_updates: __mbt_su_b_12981.asks_station_updates, asks_station_move: __mbt_su_b_12981.asks_station_move, asks_station_workspaces: __mbt_su_b_12981.asks_station_workspaces, asks_terminals: __mbt_su_b_12981.asks_terminals, asks_agent_rates: __mbt_su_b_12981.asks_agent_rates, swr_views: __mbt_su_b_12981.swr_views, gates_opens: __mbt_su_b_12981.gates_opens } }
+    }, topic_key: __mbt_su_b_13378.topic_key, topic_keyed: __mbt_su_b_13378.topic_keyed, topic_scope: __mbt_su_b_13378.topic_scope, topic_alive: __mbt_su_b_13378.topic_alive, topic_lease_own: __mbt_su_b_13378.topic_lease_own, waits: __mbt_su_b_13378.waits, generation: __mbt_su_b_13378.generation, call: __mbt_su_b_13378.call, call_bytes: __mbt_su_b_13378.call_bytes, read_bytes: __mbt_su_b_13378.read_bytes, read_going: __mbt_su_b_13378.read_going, stream: __mbt_su_b_13378.stream, cancel: __mbt_su_b_13378.cancel, sign_in: __mbt_su_b_13378.sign_in, signing_in: __mbt_su_b_13378.signing_in, sign_in_step: __mbt_su_b_13378.sign_in_step, picture: __mbt_su_b_13378.picture, picture_waits: __mbt_su_b_13378.picture_waits, fatal: __mbt_su_b_13378.fatal, file: __mbt_su_b_13378.file, poster: __mbt_su_b_13378.poster, draft_picture: __mbt_su_b_13378.draft_picture, images: __mbt_su_b_13378.images, now: __mbt_su_b_13378.now, leave: __mbt_su_b_13378.leave, release: __mbt_su_b_13378.release, refresh: __mbt_su_b_13378.refresh, read_only: __mbt_su_b_13378.read_only, reads_ahead: __mbt_su_b_13378.reads_ahead, asks_devices: __mbt_su_b_13378.asks_devices, asks_outline: __mbt_su_b_13378.asks_outline, switches_ahead: __mbt_su_b_13378.switches_ahead, asks_station_updates: __mbt_su_b_13378.asks_station_updates, asks_station_move: __mbt_su_b_13378.asks_station_move, asks_station_workspaces: __mbt_su_b_13378.asks_station_workspaces, asks_terminals: __mbt_su_b_13378.asks_terminals, asks_agent_rates: __mbt_su_b_13378.asks_agent_rates, swr_views: __mbt_su_b_13378.swr_views, gates_opens: __mbt_su_b_13378.gates_opens } }
   })
   t.run_for(ui::move_most_ms)
   let ash_label = sf::t("web-main.usage.only", args=[("name", "Ash")]) + " —"
   let off_ash = sf::t("web-main.usage.onlyOff", args=[("name", "Ash")])
   t.click(.Button, label=ash_label)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12982 = usage_pick.station.get(); let __mbt_aa_12983 = "ws/ash"; if !(__mbt_aa_12982 == __mbt_aa_12983) { panic("assert_eq failed at usage_wbtest.mbt:826") } }
-  { let __mbt_aa_12984 = t.find("并行与整机资源") is Some(_); let __mbt_aa_12985 : String = "card must remain mounted for unreported single station"; if !(__mbt_aa_12984) { panic("assertion failed at usage_wbtest.mbt:827: " + __mbt_aa_12985) } }
-  { let __mbt_aa_12986 = t.query(.Button, label=off_ash) is Some(_); let __mbt_aa_12987 : String = "dismiss chip must remain reachable"; if !(__mbt_aa_12986) { panic("assertion failed at usage_wbtest.mbt:828: " + __mbt_aa_12987) } }
+  { let __mbt_aa_13379 = usage_pick.station.get(); let __mbt_aa_13380 = "ws/ash"; if !(__mbt_aa_13379 == __mbt_aa_13380) { panic("assert_eq failed at usage_wbtest.mbt:826") } }
+  { let __mbt_aa_13381 = t.find("并行与整机资源") is Some(_); let __mbt_aa_13382 : String = "card must remain mounted for unreported single station"; if !(__mbt_aa_13381) { panic("assertion failed at usage_wbtest.mbt:827: " + __mbt_aa_13382) } }
+  { let __mbt_aa_13383 = t.query(.Button, label=off_ash) is Some(_); let __mbt_aa_13384 : String = "dismiss chip must remain reachable"; if !(__mbt_aa_13383) { panic("assertion failed at usage_wbtest.mbt:828: " + __mbt_aa_13384) } }
   t.click(.Button, label=off_ash)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12988 = usage_pick.station.get(); let __mbt_aa_12989 = ""; if !(__mbt_aa_12988 == __mbt_aa_12989) { panic("assert_eq failed at usage_wbtest.mbt:831") } }
+  { let __mbt_aa_13385 = usage_pick.station.get(); let __mbt_aa_13386 = ""; if !(__mbt_aa_13385 == __mbt_aa_13386) { panic("assert_eq failed at usage_wbtest.mbt:831") } }
 
   // 3-digit multi-station Y-axis scale (`300 GB`) on 390pt touch (`platform=2`) must never truncate to `300…`.
   usage_reset()
   let tn = setting_tester(.Usage, 390.0, platform=2, h=2800.0, over=fn(base) {
-    { let __mbt_su_b_12990 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_13387 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let snap = base.topic(name, params).get().snapshot()
       if name != "usageWorkload" {
         return snap
@@ -761,8 +761,8 @@ test "用量 · 并行与整机资源: selecting an unreported/offline station k
         other => other
       }
       sfbase::Topic::{ ..snap, value: patched }
-    }, topic_key: __mbt_su_b_12990.topic_key, topic_keyed: __mbt_su_b_12990.topic_keyed, topic_scope: __mbt_su_b_12990.topic_scope, topic_alive: __mbt_su_b_12990.topic_alive, topic_lease_own: __mbt_su_b_12990.topic_lease_own, waits: __mbt_su_b_12990.waits, generation: __mbt_su_b_12990.generation, call: __mbt_su_b_12990.call, call_bytes: __mbt_su_b_12990.call_bytes, read_bytes: __mbt_su_b_12990.read_bytes, read_going: __mbt_su_b_12990.read_going, stream: __mbt_su_b_12990.stream, cancel: __mbt_su_b_12990.cancel, sign_in: __mbt_su_b_12990.sign_in, signing_in: __mbt_su_b_12990.signing_in, sign_in_step: __mbt_su_b_12990.sign_in_step, picture: __mbt_su_b_12990.picture, picture_waits: __mbt_su_b_12990.picture_waits, fatal: __mbt_su_b_12990.fatal, file: __mbt_su_b_12990.file, poster: __mbt_su_b_12990.poster, draft_picture: __mbt_su_b_12990.draft_picture, images: __mbt_su_b_12990.images, now: __mbt_su_b_12990.now, leave: __mbt_su_b_12990.leave, release: __mbt_su_b_12990.release, refresh: __mbt_su_b_12990.refresh, read_only: __mbt_su_b_12990.read_only, reads_ahead: __mbt_su_b_12990.reads_ahead, asks_devices: __mbt_su_b_12990.asks_devices, asks_outline: __mbt_su_b_12990.asks_outline, switches_ahead: __mbt_su_b_12990.switches_ahead, asks_station_updates: __mbt_su_b_12990.asks_station_updates, asks_station_move: __mbt_su_b_12990.asks_station_move, asks_station_workspaces: __mbt_su_b_12990.asks_station_workspaces, asks_terminals: __mbt_su_b_12990.asks_terminals, asks_agent_rates: __mbt_su_b_12990.asks_agent_rates, swr_views: __mbt_su_b_12990.swr_views, gates_opens: __mbt_su_b_12990.gates_opens } }
+    }, topic_key: __mbt_su_b_13387.topic_key, topic_keyed: __mbt_su_b_13387.topic_keyed, topic_scope: __mbt_su_b_13387.topic_scope, topic_alive: __mbt_su_b_13387.topic_alive, topic_lease_own: __mbt_su_b_13387.topic_lease_own, waits: __mbt_su_b_13387.waits, generation: __mbt_su_b_13387.generation, call: __mbt_su_b_13387.call, call_bytes: __mbt_su_b_13387.call_bytes, read_bytes: __mbt_su_b_13387.read_bytes, read_going: __mbt_su_b_13387.read_going, stream: __mbt_su_b_13387.stream, cancel: __mbt_su_b_13387.cancel, sign_in: __mbt_su_b_13387.sign_in, signing_in: __mbt_su_b_13387.signing_in, sign_in_step: __mbt_su_b_13387.sign_in_step, picture: __mbt_su_b_13387.picture, picture_waits: __mbt_su_b_13387.picture_waits, fatal: __mbt_su_b_13387.fatal, file: __mbt_su_b_13387.file, poster: __mbt_su_b_13387.poster, draft_picture: __mbt_su_b_13387.draft_picture, images: __mbt_su_b_13387.images, now: __mbt_su_b_13387.now, leave: __mbt_su_b_13387.leave, release: __mbt_su_b_13387.release, refresh: __mbt_su_b_13387.refresh, read_only: __mbt_su_b_13387.read_only, reads_ahead: __mbt_su_b_13387.reads_ahead, asks_devices: __mbt_su_b_13387.asks_devices, asks_outline: __mbt_su_b_13387.asks_outline, switches_ahead: __mbt_su_b_13387.switches_ahead, asks_station_updates: __mbt_su_b_13387.asks_station_updates, asks_station_move: __mbt_su_b_13387.asks_station_move, asks_station_workspaces: __mbt_su_b_13387.asks_station_workspaces, asks_terminals: __mbt_su_b_13387.asks_terminals, asks_agent_rates: __mbt_su_b_13387.asks_agent_rates, swr_views: __mbt_su_b_13387.swr_views, gates_opens: __mbt_su_b_13387.gates_opens } }
   })
   tn.run_for(ui::move_most_ms)
-  { let __mbt_aa_12991 = mbt_compat::arr_iter(tn.drawn_words_found()).any(fn(d) { d.3 == "300 GB" }); let __mbt_aa_12992 : String = "390pt touch scale column must fit '300 GB' without ellipsis truncation"; if !(__mbt_aa_12991) { panic("assertion failed at usage_wbtest.mbt:865: " + __mbt_aa_12992) } }
+  { let __mbt_aa_13388 = mbt_compat::arr_iter(tn.drawn_words_found()).any(fn(d) { d.3 == "300 GB" }); let __mbt_aa_13389 : String = "390pt touch scale column must fit '300 GB' without ellipsis truncation"; if !(__mbt_aa_13388) { panic("assertion failed at usage_wbtest.mbt:865: " + __mbt_aa_13389) } }
 }

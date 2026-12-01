@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "settings"
@@ -29,7 +29,7 @@ fn station_tab(tab : String) -> Option[(String, String, String)] {
   for kind in ["screen", "terminal", "drive", "station", "adb"] {
     let prefix = kind + ":"
     if mbt_compat::str_has_prefix(tab, prefix) {
-      let value = match mbt_compat::mbt_json_parse(({ let __mbt_sl_277 = tab; mbt_compat::utf16_slice(__mbt_sl_277, mbt_compat::utf16_len(prefix), mbt_compat::utf16_len(__mbt_sl_277)) })) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => return Option::None }
+      let value = match mbt_compat::mbt_json_parse(({ let __mbt_sl_307 = tab; mbt_compat::utf16_slice(__mbt_sl_307, mbt_compat::utf16_len(prefix), mbt_compat::utf16_len(__mbt_sl_307)) })) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => return Option::None }
       guard value is mbt_compat::MbtJson::Array(xs) else { return Option::None }
       if kind == "screen" {
         guard xs.length() == 2 && xs[0] is mbt_compat::MbtJson::String(station) && station != "" && xs[1] is mbt_compat::MbtJson::String(screen) else { return Option::None }
@@ -128,7 +128,7 @@ pub fn station_page_beside(src : sfbase::Source, r : sfbase::ChatRef, p : sfbase
       } else {
         ""
       }
-      panel_terminal_pages.set(tabs_key(r) + "/" + tab, { let __mbt_su_b_278 : sfbase::TerminalAt = at; sfbase::TerminalAt::{ station: __mbt_su_b_278.station, terminal: sfbase::terminal_with_chat(term_id, chat), watch: __mbt_su_b_278.watch, cwd: __mbt_su_b_278.cwd } })
+      panel_terminal_pages.set(tabs_key(r) + "/" + tab, { let __mbt_su_b_308 : sfbase::TerminalAt = at; sfbase::TerminalAt::{ station: __mbt_su_b_308.station, terminal: sfbase::terminal_with_chat(term_id, chat), watch: __mbt_su_b_308.watch, cwd: __mbt_su_b_308.cwd } })
       tab
     }
     .Drive(at) => {

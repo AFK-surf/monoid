@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -56,13 +56,13 @@ fn work_view(agents : Array[mbt_compat::MbtJson]) -> sfbase::ChatView {
 /// calls kept in `calls`.
 fn work_src(live : signals::Signal[Option[mbt_compat::MbtJson]], calls : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
   let base = dec_src(signals::signal(Option::None), calls)
-  { let __mbt_su_b_5425 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_5657 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "live" {
       sfbase::Topic::{ value: live.get(), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_5425.topic_key, topic_keyed: __mbt_su_b_5425.topic_keyed, topic_scope: __mbt_su_b_5425.topic_scope, topic_alive: __mbt_su_b_5425.topic_alive, topic_lease_own: __mbt_su_b_5425.topic_lease_own, waits: __mbt_su_b_5425.waits, generation: __mbt_su_b_5425.generation, call: __mbt_su_b_5425.call, call_bytes: __mbt_su_b_5425.call_bytes, read_bytes: __mbt_su_b_5425.read_bytes, read_going: __mbt_su_b_5425.read_going, stream: __mbt_su_b_5425.stream, cancel: __mbt_su_b_5425.cancel, sign_in: __mbt_su_b_5425.sign_in, signing_in: __mbt_su_b_5425.signing_in, sign_in_step: __mbt_su_b_5425.sign_in_step, picture: __mbt_su_b_5425.picture, picture_waits: __mbt_su_b_5425.picture_waits, fatal: __mbt_su_b_5425.fatal, file: __mbt_su_b_5425.file, poster: __mbt_su_b_5425.poster, draft_picture: __mbt_su_b_5425.draft_picture, images: __mbt_su_b_5425.images, now: fn() { work_now }, leave: __mbt_su_b_5425.leave, release: __mbt_su_b_5425.release, refresh: __mbt_su_b_5425.refresh, read_only: __mbt_su_b_5425.read_only, reads_ahead: __mbt_su_b_5425.reads_ahead, asks_devices: __mbt_su_b_5425.asks_devices, asks_outline: __mbt_su_b_5425.asks_outline, switches_ahead: __mbt_su_b_5425.switches_ahead, asks_station_updates: __mbt_su_b_5425.asks_station_updates, asks_station_move: __mbt_su_b_5425.asks_station_move, asks_station_workspaces: __mbt_su_b_5425.asks_station_workspaces, asks_terminals: __mbt_su_b_5425.asks_terminals, asks_agent_rates: __mbt_su_b_5425.asks_agent_rates, swr_views: __mbt_su_b_5425.swr_views, gates_opens: __mbt_su_b_5425.gates_opens } }
+  }, topic_key: __mbt_su_b_5657.topic_key, topic_keyed: __mbt_su_b_5657.topic_keyed, topic_scope: __mbt_su_b_5657.topic_scope, topic_alive: __mbt_su_b_5657.topic_alive, topic_lease_own: __mbt_su_b_5657.topic_lease_own, waits: __mbt_su_b_5657.waits, generation: __mbt_su_b_5657.generation, call: __mbt_su_b_5657.call, call_bytes: __mbt_su_b_5657.call_bytes, read_bytes: __mbt_su_b_5657.read_bytes, read_going: __mbt_su_b_5657.read_going, stream: __mbt_su_b_5657.stream, cancel: __mbt_su_b_5657.cancel, sign_in: __mbt_su_b_5657.sign_in, signing_in: __mbt_su_b_5657.signing_in, sign_in_step: __mbt_su_b_5657.sign_in_step, picture: __mbt_su_b_5657.picture, picture_waits: __mbt_su_b_5657.picture_waits, fatal: __mbt_su_b_5657.fatal, file: __mbt_su_b_5657.file, poster: __mbt_su_b_5657.poster, draft_picture: __mbt_su_b_5657.draft_picture, images: __mbt_su_b_5657.images, now: fn() { work_now }, leave: __mbt_su_b_5657.leave, release: __mbt_su_b_5657.release, refresh: __mbt_su_b_5657.refresh, read_only: __mbt_su_b_5657.read_only, reads_ahead: __mbt_su_b_5657.reads_ahead, asks_devices: __mbt_su_b_5657.asks_devices, asks_outline: __mbt_su_b_5657.asks_outline, switches_ahead: __mbt_su_b_5657.switches_ahead, asks_station_updates: __mbt_su_b_5657.asks_station_updates, asks_station_move: __mbt_su_b_5657.asks_station_move, asks_station_workspaces: __mbt_su_b_5657.asks_station_workspaces, asks_terminals: __mbt_su_b_5657.asks_terminals, asks_agent_rates: __mbt_su_b_5657.asks_agent_rates, swr_views: __mbt_su_b_5657.swr_views, gates_opens: __mbt_su_b_5657.gates_opens } }
 }
 
 ///|
@@ -102,8 +102,8 @@ test "an agent at work, made once as nodes: at work, doing something, in the mon
       let view = work_view(c.1)
       let t = work_new(w, work_src(signals::signal(c.2), []), fn() { view })
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_5426 = mbt_compat::utf16_len(head_drawn(t)) > 0; let __mbt_aa_5427 : String = at; if !(__mbt_aa_5426) { panic("assertion failed at message_working_node_wbtest.mbt:100: " + __mbt_aa_5427) } }
-      { let __mbt_aa_5428 = t.audit(); let __mbt_aa_5429 : String = at; if !(__mbt_aa_5428 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:101" + ": " + __mbt_aa_5429) } }
+      { let __mbt_aa_5658 = mbt_compat::utf16_len(head_drawn(t)) > 0; let __mbt_aa_5659 : String = at; if !(__mbt_aa_5658) { panic("assertion failed at message_working_node_wbtest.mbt:100: " + __mbt_aa_5659) } }
+      { let __mbt_aa_5660 = t.audit(); let __mbt_aa_5661 : String = at; if !(__mbt_aa_5660 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:101" + ": " + __mbt_aa_5661) } }
     }
   }
   for k in [1, 3] {
@@ -113,7 +113,7 @@ test "an agent at work, made once as nodes: at work, doing something, in the mon
     let t = work_new(390.0, work_src(signals::signal(c.2), []), fn() { view })
     t.set_font_scale(1.3)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_5430 = t.audit(); let __mbt_aa_5431 : String = at; if !(__mbt_aa_5430 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:111" + ": " + __mbt_aa_5431) } }
+    { let __mbt_aa_5662 = t.audit(); let __mbt_aa_5663 : String = at; if !(__mbt_aa_5662 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:111" + ": " + __mbt_aa_5663) } }
   }
 }
 
@@ -125,11 +125,11 @@ test "what it says changed: once steadied, the new words in the old's place" {
   let live = signals::signal(Some(first))
   let t = work_new(760.0, work_src(live, []), fn() { view })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5432 = t.find("读 chat_rows.mbt") is Some(_); mbt_compat::assert_true(__mbt_aa_5432, "message_working_node_wbtest.mbt:123") }
+  { let __mbt_aa_5664 = t.find("读 chat_rows.mbt") is Some(_); mbt_compat::assert_true(__mbt_aa_5664, "message_working_node_wbtest.mbt:123") }
   live.set(Some(then))
   t.run_for(steady_dwell_ms * 2.0)
-  { let __mbt_aa_5433 = t.find("改 decision.mbt") is Some(_); mbt_compat::assert_true(__mbt_aa_5433, "message_working_node_wbtest.mbt:126") }
-  { let __mbt_aa_5434 = t.audit(); if !(__mbt_aa_5434 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:127") } }
+  { let __mbt_aa_5665 = t.find("改 decision.mbt") is Some(_); mbt_compat::assert_true(__mbt_aa_5665, "message_working_node_wbtest.mbt:126") }
+  { let __mbt_aa_5666 = t.audit(); if !(__mbt_aa_5666 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:127") } }
 }
 
 ///|
@@ -143,14 +143,14 @@ test "one of two agents under the pointer: its words in the text's ink, its stop
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   let faults = t.audit()
-  { let __mbt_aa_5435 = faults; let __mbt_aa_5436 : String = faults.join(" | "); if !(__mbt_aa_5435 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:141" + ": " + __mbt_aa_5436) } }
+  { let __mbt_aa_5667 = faults; let __mbt_aa_5668 : String = faults.join(" | "); if !(__mbt_aa_5667 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:141" + ": " + __mbt_aa_5668) } }
   t.host_says_finger(Some(false))
   t.click(.Button, label=sf::t("web-main.activity.stop", args=[("who", "Claude")]))
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_filter(calls, fn(c) { c.0 == "session.stop" })
-  { let __mbt_aa_5437 = made.length(); let __mbt_aa_5438 = 1; if !(__mbt_aa_5437 == __mbt_aa_5438) { panic("assert_eq failed at message_working_node_wbtest.mbt:146") } }
-  { let __mbt_aa_5439 = settings::text(Some(made[0].1), "key"); let __mbt_aa_5440 = "s-c1"; if !(__mbt_aa_5439 == __mbt_aa_5440) { panic("assert_eq failed at message_working_node_wbtest.mbt:147") } }
-  { let __mbt_aa_5441 = settings::text(Some(made[0].1), "station"); let __mbt_aa_5442 = "ws1/st1"; if !(__mbt_aa_5441 == __mbt_aa_5442) { panic("assert_eq failed at message_working_node_wbtest.mbt:148") } }
+  { let __mbt_aa_5669 = made.length(); let __mbt_aa_5670 = 1; if !(__mbt_aa_5669 == __mbt_aa_5670) { panic("assert_eq failed at message_working_node_wbtest.mbt:146") } }
+  { let __mbt_aa_5671 = settings::text(Some(made[0].1), "key"); let __mbt_aa_5672 = "s-c1"; if !(__mbt_aa_5671 == __mbt_aa_5672) { panic("assert_eq failed at message_working_node_wbtest.mbt:147") } }
+  { let __mbt_aa_5673 = settings::text(Some(made[0].1), "station"); let __mbt_aa_5674 = "ws1/st1"; if !(__mbt_aa_5673 == __mbt_aa_5674) { panic("assert_eq failed at message_working_node_wbtest.mbt:148") } }
 }
 
 ///|
@@ -159,8 +159,8 @@ test "an agent at work's segments as nodes: eight arcs in their strengths over t
     sf::segments_node(f, ring_side, ring_stroke, fn() { sf::theme().p.accent }, fn() { sf::theme().p.bg }, loc="src/sfpages/message_working_node_wbtest.mbt:154:5-154:107@stillfail") |> ignore
   })
   t.draw()
-  { let __mbt_aa_5443 = t.drawn_lines().length() > 0; mbt_compat::assert_true(__mbt_aa_5443, "message_working_node_wbtest.mbt:157") }
-  { let __mbt_aa_5444 = t.audit(); if !(__mbt_aa_5444 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:158") } }
+  { let __mbt_aa_5675 = t.drawn_lines().length() > 0; mbt_compat::assert_true(__mbt_aa_5675, "message_working_node_wbtest.mbt:157") }
+  { let __mbt_aa_5676 = t.audit(); if !(__mbt_aa_5676 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:158") } }
 }
 
 ///|
@@ -184,7 +184,7 @@ test "its words cut into their cells once as they are said, not again as each fr
   let t = work_unclocked(work_src(live, []), steadies, came)
   t.run_for(ui::move_most_ms)
   // (its words at rest: cut once)
-  { let __mbt_aa_5445 = working_cells_made.v - made; let __mbt_aa_5446 = 1; if !(__mbt_aa_5445 == __mbt_aa_5446) { panic("assert_eq failed at message_working_node_wbtest.mbt:182") } }
+  { let __mbt_aa_5677 = working_cells_made.v - made; let __mbt_aa_5678 = 1; if !(__mbt_aa_5677 == __mbt_aa_5678) { panic("assert_eq failed at message_working_node_wbtest.mbt:182") } }
   // (coming in glyph by glyph, drawn on the way: cut no more)
   came.set(Some(t.time()))
   let seen : Array[String] = []
@@ -192,14 +192,14 @@ test "its words cut into their cells once as they are said, not again as each fr
     t.run_for(activity_glyph_in_ms / 8.0)
     seen.push(glyphs_drawn(t))
   }
-  { let __mbt_aa_5447 = seen[3].contains(" a0."); let __mbt_aa_5448 : String = seen[3]; if !(__mbt_aa_5447) { panic("assertion failed at message_working_node_wbtest.mbt:190: " + __mbt_aa_5448) } }
-  { let __mbt_aa_5449 = working_cells_made.v - made; let __mbt_aa_5450 = 1; if !(__mbt_aa_5449 == __mbt_aa_5450) { panic("assert_eq failed at message_working_node_wbtest.mbt:191") } }
+  { let __mbt_aa_5679 = seen[3].contains(" a0."); let __mbt_aa_5680 : String = seen[3]; if !(__mbt_aa_5679) { panic("assertion failed at message_working_node_wbtest.mbt:190: " + __mbt_aa_5680) } }
+  { let __mbt_aa_5681 = working_cells_made.v - made; let __mbt_aa_5682 = 1; if !(__mbt_aa_5681 == __mbt_aa_5682) { panic("assert_eq failed at message_working_node_wbtest.mbt:191") } }
   // (giving way to a step of other words: the two cut as it begins, then nothing as it goes, the new words at rest
   // once more as it is over)
   let (changed, _) = glyphs_walk(t, live, [work_live("读 a.mbt", key="read2")], 0.0, fn() { glyphs_new_due(steadies) })
-  { let __mbt_aa_5451 = changed[3].contains(" a0."); let __mbt_aa_5452 : String = changed[3]; if !(__mbt_aa_5451) { panic("assertion failed at message_working_node_wbtest.mbt:195: " + __mbt_aa_5452) } }
-  { let __mbt_aa_5453 = working_cells_made.v - made; let __mbt_aa_5454 = 4; if !(__mbt_aa_5453 == __mbt_aa_5454) { panic("assert_eq failed at message_working_node_wbtest.mbt:196") } }
-  { let __mbt_aa_5455 = t.audit(); if !(__mbt_aa_5455 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:197") } }
+  { let __mbt_aa_5683 = changed[3].contains(" a0."); let __mbt_aa_5684 : String = changed[3]; if !(__mbt_aa_5683) { panic("assertion failed at message_working_node_wbtest.mbt:195: " + __mbt_aa_5684) } }
+  { let __mbt_aa_5685 = working_cells_made.v - made; let __mbt_aa_5686 = 4; if !(__mbt_aa_5685 == __mbt_aa_5686) { panic("assert_eq failed at message_working_node_wbtest.mbt:196") } }
+  { let __mbt_aa_5687 = t.audit(); if !(__mbt_aa_5687 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:197") } }
 }
 
 ///|
@@ -215,14 +215,14 @@ test "its agent's card opens over its picture under a pointer, as over a message
       let (x, y, _, h) = line.rect
       t.move_to(x + 15.0, y + h / 2.0)
       t.run_for(hover_open_ms * 2.0)
-      { let __mbt_aa_5457 = t.words().length() > shut; let __mbt_aa_5458 : String = "its card over its picture"; if !(__mbt_aa_5457) { panic("assertion failed at message_working_node_wbtest.mbt:213: " + __mbt_aa_5458) } }
+      { let __mbt_aa_5689 = t.words().length() > shut; let __mbt_aa_5690 : String = "its card over its picture"; if !(__mbt_aa_5689) { panic("assertion failed at message_working_node_wbtest.mbt:213: " + __mbt_aa_5690) } }
       t.move_to(1.0, 1.0)
       t.run_for(hover_close_ms * 2.0)
-      { let __mbt_aa_5459 = t.words().length(); let __mbt_aa_5460 = shut; let __mbt_aa_5461 : String = "closed"; if !(__mbt_aa_5459 == __mbt_aa_5460) { panic("assert_eq failed at message_working_node_wbtest.mbt:216" + ": " + __mbt_aa_5461) } }
-      { let __mbt_aa_5462 = t.audit(); if !(__mbt_aa_5462 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:217") } }
+      { let __mbt_aa_5691 = t.words().length(); let __mbt_aa_5692 = shut; let __mbt_aa_5693 : String = "closed"; if !(__mbt_aa_5691 == __mbt_aa_5692) { panic("assert_eq failed at message_working_node_wbtest.mbt:216" + ": " + __mbt_aa_5693) } }
+      { let __mbt_aa_5694 = t.audit(); if !(__mbt_aa_5694 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:217") } }
     }
     _ => {
-      { let __mbt_aa_5456 = "no line at work"; mbt_compat::fail(__mbt_aa_5456, "message_working_node_wbtest.mbt:207") }
+      { let __mbt_aa_5688 = "no line at work"; mbt_compat::fail(__mbt_aa_5688, "message_working_node_wbtest.mbt:207") }
     }
   }
 }
@@ -242,13 +242,13 @@ test "an agent at work's picture inside its ring has no neutral disc of its own,
     let t = work_new(390.0, work_src(signals::signal(c.2), []), fn() { view })
     t.run_for(ui::move_most_ms)
     let discs = neutral_discs(t)
-    { let __mbt_aa_5463 = discs.is_empty(); let __mbt_aa_5464 : String = "\{c.0}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = discs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5463) { panic("assertion failed at message_working_node_wbtest.mbt:235: " + __mbt_aa_5464) } }
-    { let __mbt_aa_5465 = t.drawn_glyphs().length() + t.drawn_images().length() + t.drawn_shapes().length() > 0; let __mbt_aa_5466 : String = c.0; if !(__mbt_aa_5465) { panic("assertion failed at message_working_node_wbtest.mbt:236: " + __mbt_aa_5466) } }
-    { let __mbt_aa_5467 = t.audit(); let __mbt_aa_5468 : String = c.0; if !(__mbt_aa_5467 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:237" + ": " + __mbt_aa_5468) } }
+    { let __mbt_aa_5695 = discs.is_empty(); let __mbt_aa_5696 : String = "\{c.0}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = discs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5695) { panic("assertion failed at message_working_node_wbtest.mbt:235: " + __mbt_aa_5696) } }
+    { let __mbt_aa_5697 = t.drawn_glyphs().length() + t.drawn_images().length() + t.drawn_shapes().length() > 0; let __mbt_aa_5698 : String = c.0; if !(__mbt_aa_5697) { panic("assertion failed at message_working_node_wbtest.mbt:236: " + __mbt_aa_5698) } }
+    { let __mbt_aa_5699 = t.audit(); let __mbt_aa_5700 : String = c.0; if !(__mbt_aa_5699 == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:237" + ": " + __mbt_aa_5700) } }
   }
   let t = dec_new(390.0, fn() { dec_view() }, fn(f, _) {
     agent_avatar_node(f, fn() { "anthropic" }, fn() { "claude" }) |> ignore
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5469 = neutral_discs(t).length(); let __mbt_aa_5470 = 1; if !(__mbt_aa_5469 == __mbt_aa_5470) { panic("assert_eq failed at message_working_node_wbtest.mbt:243") } }
+  { let __mbt_aa_5701 = neutral_discs(t).length(); let __mbt_aa_5702 = 1; if !(__mbt_aa_5701 == __mbt_aa_5702) { panic("assert_eq failed at message_working_node_wbtest.mbt:243") } }
 }

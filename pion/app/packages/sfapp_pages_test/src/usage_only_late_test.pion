@@ -63,8 +63,8 @@ test "用量: a person picked in the breakdown, their view answered late, the ca
     let note = t.rect_of("按各服务商公开的 API 价格折算，不是实际账单。")
     match (row, note) {
       (Some(r), Some(n)) =>
-      { let __mbt_aa_5577 = n.1 >= r.1 + r.3 + 16.0; let __mbt_aa_5578 : String = "\{at}: the card's last row at \{mbt_compat::double_to_string(r.1)}+\{mbt_compat::double_to_string(r.3)}, the note under it at \{mbt_compat::double_to_string(n.1)}"; if !(__mbt_aa_5577) { panic("assertion failed at usage_only_late_test.mbt:49: " + __mbt_aa_5578) } }
-      _ => { let __mbt_aa_5579 = "\{at}: the last row at \{mbt_compat::opt_map(row, ui::rect_text).unwrap_or("none")}, the note at \{mbt_compat::opt_map(note, ui::rect_text).unwrap_or("none")}"; mbt_compat::fail(__mbt_aa_5579, "usage_only_late_test.mbt:50") }
+      { let __mbt_aa_5633 = n.1 >= r.1 + r.3 + 16.0; let __mbt_aa_5634 : String = "\{at}: the card's last row at \{mbt_compat::double_to_string(r.1)}+\{mbt_compat::double_to_string(r.3)}, the note under it at \{mbt_compat::double_to_string(n.1)}"; if !(__mbt_aa_5633) { panic("assertion failed at usage_only_late_test.mbt:49: " + __mbt_aa_5634) } }
+      _ => { let __mbt_aa_5635 = "\{at}: the last row at \{mbt_compat::opt_map(row, ui::rect_text).unwrap_or("none")}, the note at \{mbt_compat::opt_map(note, ui::rect_text).unwrap_or("none")}"; mbt_compat::fail(__mbt_aa_5635, "usage_only_late_test.mbt:50") }
     }
   }
 }
@@ -73,6 +73,6 @@ test "用量: a person picked in the breakdown, their view answered late, the ca
 fn only_late_tap(t : ui::Tester, words : String) -> Unit {
   match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == words && w.2 > 60.0 && w.2 < 740.0 }) {
     Some(w) => t.tap(w.1 + 4.0, w.2 + 4.0)
-    None => { let __mbt_aa_5580 = "no \{words} on screen"; mbt_compat::fail(__mbt_aa_5580, "usage_only_late_test.mbt:59") }
+    None => { let __mbt_aa_5636 = "no \{words} on screen"; mbt_compat::fail(__mbt_aa_5636, "usage_only_late_test.mbt:59") }
   }
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 314feb28f7e8731aa8ea434ba63d4df8b9189ca6eeba88f70a64cd6d947e6b5b
+// abi-sha256: 0b93a319732fa53272b1eac39c6e5283e541e5b5bd088d2cd3435db55b9311ee
 
 import "mbt_compat"
 import "sf"
@@ -250,6 +250,7 @@ pub fn open_window(p : Page) -> Bool {
           windows_here_show.set(wid, p)
           windows_here_owner.set(wid, owner)
           windows_here_told(p, wid)
+          windows_here_changed()
           (window_page_given.v)(p, wid, owner)
           return true
         } else if p is .SideTab(f) {
@@ -277,6 +278,17 @@ pub fn open_window(p : Page) -> Bool {
 ///|
 /// The page each window of this run beside its first shows, by the window's id (open_window), while it is open.
 // moved to 00_init_order.pion: windows_here_show
+
+///|
+/// Bumped whenever `windows_here_show` changes so reactive views (such as the remote workbench) release popped-out
+/// screens and terminals immediately.
+// kept across runs: put back by pages.mbt's reset
+// moved to 00_init_order.pion: windows_here_version
+
+///|
+fn windows_here_changed() -> Unit {
+  windows_here_version.set(windows_here_version.untracked() + 1)
+}
 
 ///|
 /// Creation account owner of each standalone window (by window id), so subject switches cannot alias windows.
@@ -313,7 +325,7 @@ fn windows_here_told(p : Page, wid : Int) -> Unit {
 /// Window `wid` of this run shows `p` no more: a chat's tab taken out of tab_windows.
 fn windows_here_untold(p : Page, wid : Int) -> Unit {
   match (p, window_key(p)) {
-    (SideTab(_), Some(key)) if tab_windows.get(key) == Some(wid) => tab_windows.remove(key, loc="src/sfbase/window.mbt:356:69-356:92@stillfail")
+    (SideTab(_), Some(key)) if tab_windows.get(key) == Some(wid) => tab_windows.remove(key, loc="src/sfbase/window.mbt:368:69-368:92@stillfail")
     _ => ()
   }
 }
@@ -370,6 +382,7 @@ pub fn window_gives_back(wid : Int) -> Unit {
     Some(key) if mbt_compat::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
   }
+  windows_here_changed()
   // (a chat's tab: what it plays goes on beside the chat as it was, not paused as the window's node goes)
   match p {
     .SideTab(f) => tab_viewer_moves(f.chat.station + ":" + f.chat.session, f.tab)
@@ -428,7 +441,8 @@ pub fn window_has_screen(station : String, screen : String) -> Bool {
 ///|
 /// Whether a standalone window belonging to `owner` shows `screen` on `station` now.
 pub fn window_has_screen_for_owner(owner : String, station : String, screen : String) -> Bool {
-  { let __mbt_mit_429 = mbt_compat::ordered_map_iter_lazy(windows_here_show); while true { match (__mbt_mit_429.next)() { Some((wid, p)) => {
+  windows_here_version.get() |> ignore
+  { let __mbt_mit_444 = mbt_compat::ordered_map_iter_lazy(windows_here_show); while true { match (__mbt_mit_444.next)() { Some((wid, p)) => {
     if p is Page::Screen(at) && at.station == station && at.screen == screen && mbt_compat::ordered_map_get_mapkey(windows_here_owner, wid) == Some(owner) {
       return true
     }
@@ -517,6 +531,7 @@ pub fn window_here_owner_matches(wid : Int, station : String, screen? : String) 
 ///|
 /// Whether a window of this run beside its first shows `terminal` on `station` now.
 pub fn window_has_terminal(station : String, terminal : String) -> Bool {
+  windows_here_version.get() |> ignore
   mbt_compat::ordered_map_values_iter(windows_here_show).any(fn(p) { p is Page::Terminal(at) && at.station == station && at.terminal == terminal })
 }
 
@@ -546,6 +561,7 @@ pub fn lone_page_replace(next : Page) -> Unit {
     Some(key) => windows_open.set(key, .Here(wid))
     Option::None => ()
   }
+  windows_here_changed()
 }
 
 ///|
@@ -564,6 +580,7 @@ fn window_here_gone(wid : Int) -> Unit {
     .SideTab(f) => (window_tab_left.v)(f)
     _ => (window_page_left.v)(p, owner)
   }
+  windows_here_changed()
 }
 
 ///|

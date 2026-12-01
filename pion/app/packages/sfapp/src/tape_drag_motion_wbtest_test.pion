@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sfdesk"
@@ -18,10 +18,10 @@ import "ui"
 test "中屏磁带拖动切栏过程，面板明暗随拖动距离实时插值且松手不跳变" {
   let t = tape_chat(2, 720.0, 840.0, width="medium", height="medium")
   page_over(t, 720.0)
-  { let __mbt_aa_27738 = sfdesk::wide.tape_at.get(); let __mbt_aa_27739 = sfdesk::TapePane::Page; if !(__mbt_aa_27738 == __mbt_aa_27739) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:7") } }
+  { let __mbt_aa_27881 = sfdesk::wide.tape_at.get(); let __mbt_aa_27882 = sfdesk::TapePane::Page; if !(__mbt_aa_27881 == __mbt_aa_27882) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:7") } }
   let b_page_0 = sfdesk::tape_behind_now(.Page, t.time())
   let b_side_0 = sfdesk::tape_behind_now(.Side, t.time())
-  { let __mbt_aa_27740 = b_page_0 < 0.01 && b_side_0 > 0.99; let __mbt_aa_27741 : String = "rest: page=\{mbt_compat::double_to_string(b_page_0)}, side=\{mbt_compat::double_to_string(b_side_0)}"; if !(__mbt_aa_27740) { panic("assertion failed at tape_drag_motion_wbtest.mbt:10: " + __mbt_aa_27741) } }
+  { let __mbt_aa_27883 = b_page_0 < 0.01 && b_side_0 > 0.99; let __mbt_aa_27884 : String = "rest: page=\{mbt_compat::double_to_string(b_page_0)}, side=\{mbt_compat::double_to_string(b_side_0)}"; if !(__mbt_aa_27883) { panic("assertion failed at tape_drag_motion_wbtest.mbt:10: " + __mbt_aa_27884) } }
   // (drag right on Page to pull Side out)
   let x0 = 160.0
   let y0 = 360.0
@@ -32,20 +32,20 @@ test "中屏磁带拖动切栏过程，面板明暗随拖动距离实时插值�
   }
   let b_page_mid = sfdesk::tape_behind_now(.Page, t.time())
   let b_side_mid = sfdesk::tape_behind_now(.Side, t.time())
-  { let __mbt_aa_27742 = b_page_mid > 0.15 && b_page_mid < 0.95; let __mbt_aa_27743 : String = "mid drag page behind: \{mbt_compat::double_to_string(b_page_mid)}"; if !(__mbt_aa_27742) { panic("assertion failed at tape_drag_motion_wbtest.mbt:21: " + __mbt_aa_27743) } }
-  { let __mbt_aa_27744 = b_side_mid > 0.05 && b_side_mid < 0.85; let __mbt_aa_27745 : String = "mid drag side behind: \{mbt_compat::double_to_string(b_side_mid)}"; if !(__mbt_aa_27744) { panic("assertion failed at tape_drag_motion_wbtest.mbt:22: " + __mbt_aa_27745) } }
-  { let __mbt_aa_27746 = (b_page_mid + b_side_mid - 1.0).abs() < 0.02; let __mbt_aa_27747 : String = "complementary behind: page=\{mbt_compat::double_to_string(b_page_mid)}, side=\{mbt_compat::double_to_string(b_side_mid)}"; if !(__mbt_aa_27746) { panic("assertion failed at tape_drag_motion_wbtest.mbt:23: " + __mbt_aa_27747) } }
+  { let __mbt_aa_27885 = b_page_mid > 0.15 && b_page_mid < 0.95; let __mbt_aa_27886 : String = "mid drag page behind: \{mbt_compat::double_to_string(b_page_mid)}"; if !(__mbt_aa_27885) { panic("assertion failed at tape_drag_motion_wbtest.mbt:21: " + __mbt_aa_27886) } }
+  { let __mbt_aa_27887 = b_side_mid > 0.05 && b_side_mid < 0.85; let __mbt_aa_27888 : String = "mid drag side behind: \{mbt_compat::double_to_string(b_side_mid)}"; if !(__mbt_aa_27887) { panic("assertion failed at tape_drag_motion_wbtest.mbt:22: " + __mbt_aa_27888) } }
+  { let __mbt_aa_27889 = (b_page_mid + b_side_mid - 1.0).abs() < 0.02; let __mbt_aa_27890 : String = "complementary behind: page=\{mbt_compat::double_to_string(b_page_mid)}, side=\{mbt_compat::double_to_string(b_side_mid)}"; if !(__mbt_aa_27889) { panic("assertion failed at tape_drag_motion_wbtest.mbt:23: " + __mbt_aa_27890) } }
   // (release past threshold: no jump at release moment)
   t.advance(ui::input_step_ms)
   t.touch(2, x0 + 140.0, y0)
   let b_page_rel = sfdesk::tape_behind_now(.Page, t.time())
   let b_side_rel = sfdesk::tape_behind_now(.Side, t.time())
-  { let __mbt_aa_27748 = (b_page_rel - b_page_mid).abs() < 0.02; let __mbt_aa_27749 : String = "page behind jump at release: mid=\{mbt_compat::double_to_string(b_page_mid)}, rel=\{mbt_compat::double_to_string(b_page_rel)}"; if !(__mbt_aa_27748) { panic("assertion failed at tape_drag_motion_wbtest.mbt:29: " + __mbt_aa_27749) } }
-  { let __mbt_aa_27750 = (b_side_rel - b_side_mid).abs() < 0.02; let __mbt_aa_27751 : String = "side behind jump at release: mid=\{mbt_compat::double_to_string(b_side_mid)}, rel=\{mbt_compat::double_to_string(b_side_rel)}"; if !(__mbt_aa_27750) { panic("assertion failed at tape_drag_motion_wbtest.mbt:30: " + __mbt_aa_27751) } }
+  { let __mbt_aa_27891 = (b_page_rel - b_page_mid).abs() < 0.02; let __mbt_aa_27892 : String = "page behind jump at release: mid=\{mbt_compat::double_to_string(b_page_mid)}, rel=\{mbt_compat::double_to_string(b_page_rel)}"; if !(__mbt_aa_27891) { panic("assertion failed at tape_drag_motion_wbtest.mbt:29: " + __mbt_aa_27892) } }
+  { let __mbt_aa_27893 = (b_side_rel - b_side_mid).abs() < 0.02; let __mbt_aa_27894 : String = "side behind jump at release: mid=\{mbt_compat::double_to_string(b_side_mid)}, rel=\{mbt_compat::double_to_string(b_side_rel)}"; if !(__mbt_aa_27893) { panic("assertion failed at tape_drag_motion_wbtest.mbt:30: " + __mbt_aa_27894) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27752 = sfdesk::wide.tape_at.get(); let __mbt_aa_27753 = sfdesk::TapePane::Side; if !(__mbt_aa_27752 == __mbt_aa_27753) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:32") } }
-  { let __mbt_aa_27754 = sfdesk::tape_behind_now(.Side, t.time()) < 0.01; mbt_compat::assert_true(__mbt_aa_27754, "tape_drag_motion_wbtest.mbt:33") }
-  { let __mbt_aa_27755 = sfdesk::tape_behind_now(.Page, t.time()) > 0.99; mbt_compat::assert_true(__mbt_aa_27755, "tape_drag_motion_wbtest.mbt:34") }
+  { let __mbt_aa_27895 = sfdesk::wide.tape_at.get(); let __mbt_aa_27896 = sfdesk::TapePane::Side; if !(__mbt_aa_27895 == __mbt_aa_27896) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:32") } }
+  { let __mbt_aa_27897 = sfdesk::tape_behind_now(.Side, t.time()) < 0.01; mbt_compat::assert_true(__mbt_aa_27897, "tape_drag_motion_wbtest.mbt:33") }
+  { let __mbt_aa_27898 = sfdesk::tape_behind_now(.Page, t.time()) > 0.99; mbt_compat::assert_true(__mbt_aa_27898, "tape_drag_motion_wbtest.mbt:34") }
 }
 
 ///|
@@ -83,10 +83,10 @@ test "中屏磁带高速甩手松手后前 2 帧位移显著大于静止松手�
   // slow pause has ~0 velocity)
   let (fast_d2, fast_end, _) = tape_release_step(110.0, 3, 0.0)
   let (slow_d2, slow_end, _) = tape_release_step(110.0, 12, ui::input_step_ms * 6.0)
-  { let __mbt_aa_27756 = (fast_end - slow_end).abs() < 0.5; let __mbt_aa_27757 : String = "same settled target: fast=\{mbt_compat::double_to_string(fast_end)}, slow=\{mbt_compat::double_to_string(slow_end)}"; if !(__mbt_aa_27756) { panic("assertion failed at tape_drag_motion_wbtest.mbt:72: " + __mbt_aa_27757) } }
+  { let __mbt_aa_27899 = (fast_end - slow_end).abs() < 0.5; let __mbt_aa_27900 : String = "same settled target: fast=\{mbt_compat::double_to_string(fast_end)}, slow=\{mbt_compat::double_to_string(slow_end)}"; if !(__mbt_aa_27899) { panic("assertion failed at tape_drag_motion_wbtest.mbt:72: " + __mbt_aa_27900) } }
   if !ui::test_at_a_rate() {
-    { let __mbt_aa_27758 = fast_d2 > slow_d2 + 8.0; let __mbt_aa_27759 : String = "fast flick should cover more in first 2 frames: fast=\{mbt_compat::double_to_string(fast_d2)}, slow=\{mbt_compat::double_to_string(slow_d2)}"; if !(__mbt_aa_27758) { panic("assertion failed at tape_drag_motion_wbtest.mbt:74: " + __mbt_aa_27759) } }
-    { let __mbt_aa_27760 = fast_end <= 0.5; let __mbt_aa_27761 : String = "settled at Side x=0 without overshoot: \{mbt_compat::double_to_string(fast_end)}"; if !(__mbt_aa_27760) { panic("assertion failed at tape_drag_motion_wbtest.mbt:75: " + __mbt_aa_27761) } }
+    { let __mbt_aa_27901 = fast_d2 > slow_d2 + 8.0; let __mbt_aa_27902 : String = "fast flick should cover more in first 2 frames: fast=\{mbt_compat::double_to_string(fast_d2)}, slow=\{mbt_compat::double_to_string(slow_d2)}"; if !(__mbt_aa_27901) { panic("assertion failed at tape_drag_motion_wbtest.mbt:74: " + __mbt_aa_27902) } }
+    { let __mbt_aa_27903 = fast_end <= 0.5; let __mbt_aa_27904 : String = "settled at Side x=0 without overshoot: \{mbt_compat::double_to_string(fast_end)}"; if !(__mbt_aa_27903) { panic("assertion failed at tape_drag_motion_wbtest.mbt:75: " + __mbt_aa_27904) } }
   }
 }
 
@@ -94,7 +94,7 @@ test "中屏磁带高速甩手松手后前 2 帧位移显著大于静止松手�
 test "中屏磁带水平拖拽每步绑定与布局收敛，零重排且松手后位置与底色正确" {
   let t = tape_chat(2, 720.0, 840.0, width="medium", height="medium")
   page_over(t, 720.0)
-  { let __mbt_aa_27762 = sfdesk::wide.tape_at.get(); let __mbt_aa_27763 = sfdesk::TapePane::Page; if !(__mbt_aa_27762 == __mbt_aa_27763) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:83") } }
+  { let __mbt_aa_27905 = sfdesk::wide.tape_at.get(); let __mbt_aa_27906 = sfdesk::TapePane::Page; if !(__mbt_aa_27905 == __mbt_aa_27906) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:83") } }
   let x_rest = tape_now().0
   let x0 = 160.0
   let y0 = 360.0
@@ -114,22 +114,22 @@ test "中屏磁带水平拖拽每步绑定与布局收敛，零重排且松手�
   }
   if !ui::test_at_a_rate() {
     let frames = t.tree_frames()
-    { let __mbt_aa_27764 = frames.length() == 4; let __mbt_aa_27765 : String = "expected 4 drag frames, got \{frames.length()}"; if !(__mbt_aa_27764) { panic("assertion failed at tape_drag_motion_wbtest.mbt:103: " + __mbt_aa_27765) } }
+    { let __mbt_aa_27907 = frames.length() == 4; let __mbt_aa_27908 : String = "expected 4 drag frames, got \{frames.length()}"; if !(__mbt_aa_27907) { panic("assertion failed at tape_drag_motion_wbtest.mbt:103: " + __mbt_aa_27908) } }
     for i, f in frames {
-      { let __mbt_aa_27766 = f.laid; let __mbt_aa_27767 = 0; let __mbt_aa_27768 : String = "drag frame \{i} triggered layout: \{f.laid}"; if !(__mbt_aa_27766 == __mbt_aa_27767) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:105" + ": " + __mbt_aa_27768) } }
-      { let __mbt_aa_27769 = f.bindings <= 20; let __mbt_aa_27770 : String = "drag frame \{i} ran too many bindings: \{f.bindings}"; if !(__mbt_aa_27769) { panic("assertion failed at tape_drag_motion_wbtest.mbt:106: " + __mbt_aa_27770) } }
+      { let __mbt_aa_27909 = f.laid; let __mbt_aa_27910 = 0; let __mbt_aa_27911 : String = "drag frame \{i} triggered layout: \{f.laid}"; if !(__mbt_aa_27909 == __mbt_aa_27910) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:105" + ": " + __mbt_aa_27911) } }
+      { let __mbt_aa_27912 = f.bindings <= 20; let __mbt_aa_27913 : String = "drag frame \{i} ran too many bindings: \{f.bindings}"; if !(__mbt_aa_27912) { panic("assertion failed at tape_drag_motion_wbtest.mbt:106: " + __mbt_aa_27913) } }
     }
   }
   let x_mid = tape_now().0
-  { let __mbt_aa_27771 = x_mid > x_rest + 80.0; let __mbt_aa_27772 : String = "mid drag should move tape right: rest=\{mbt_compat::double_to_string(x_rest)}, mid=\{mbt_compat::double_to_string(x_mid)}"; if !(__mbt_aa_27771) { panic("assertion failed at tape_drag_motion_wbtest.mbt:110: " + __mbt_aa_27772) } }
+  { let __mbt_aa_27914 = x_mid > x_rest + 80.0; let __mbt_aa_27915 : String = "mid drag should move tape right: rest=\{mbt_compat::double_to_string(x_rest)}, mid=\{mbt_compat::double_to_string(x_mid)}"; if !(__mbt_aa_27914) { panic("assertion failed at tape_drag_motion_wbtest.mbt:110: " + __mbt_aa_27915) } }
   let b_page_mid = sfdesk::tape_behind_now(.Page, t.time())
   let b_side_mid = sfdesk::tape_behind_now(.Side, t.time())
-  { let __mbt_aa_27773 = b_page_mid > 0.15 && b_side_mid < 0.85; let __mbt_aa_27774 : String = "mid drag behind: page=\{mbt_compat::double_to_string(b_page_mid)}, side=\{mbt_compat::double_to_string(b_side_mid)}"; if !(__mbt_aa_27773) { panic("assertion failed at tape_drag_motion_wbtest.mbt:113: " + __mbt_aa_27774) } }
+  { let __mbt_aa_27916 = b_page_mid > 0.15 && b_side_mid < 0.85; let __mbt_aa_27917 : String = "mid drag behind: page=\{mbt_compat::double_to_string(b_page_mid)}, side=\{mbt_compat::double_to_string(b_side_mid)}"; if !(__mbt_aa_27916) { panic("assertion failed at tape_drag_motion_wbtest.mbt:113: " + __mbt_aa_27917) } }
   t.advance(ui::input_step_ms)
   t.touch(2, x0 + 160.0, y0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27775 = sfdesk::wide.tape_at.get(); let __mbt_aa_27776 = sfdesk::TapePane::Side; if !(__mbt_aa_27775 == __mbt_aa_27776) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:117") } }
-  { let __mbt_aa_27777 = tape_now().0.abs() < 0.5; let __mbt_aa_27778 : String = "settled at Side x=0: \{mbt_compat::double_to_string(tape_now().0)}"; if !(__mbt_aa_27777) { panic("assertion failed at tape_drag_motion_wbtest.mbt:118: " + __mbt_aa_27778) } }
-  { let __mbt_aa_27779 = sfdesk::tape_behind_now(.Side, t.time()) < 0.01; mbt_compat::assert_true(__mbt_aa_27779, "tape_drag_motion_wbtest.mbt:119") }
-  { let __mbt_aa_27780 = sfdesk::tape_behind_now(.Page, t.time()) > 0.99; mbt_compat::assert_true(__mbt_aa_27780, "tape_drag_motion_wbtest.mbt:120") }
+  { let __mbt_aa_27918 = sfdesk::wide.tape_at.get(); let __mbt_aa_27919 = sfdesk::TapePane::Side; if !(__mbt_aa_27918 == __mbt_aa_27919) { panic("assert_eq failed at tape_drag_motion_wbtest.mbt:117") } }
+  { let __mbt_aa_27920 = tape_now().0.abs() < 0.5; let __mbt_aa_27921 : String = "settled at Side x=0: \{mbt_compat::double_to_string(tape_now().0)}"; if !(__mbt_aa_27920) { panic("assertion failed at tape_drag_motion_wbtest.mbt:118: " + __mbt_aa_27921) } }
+  { let __mbt_aa_27922 = sfdesk::tape_behind_now(.Side, t.time()) < 0.01; mbt_compat::assert_true(__mbt_aa_27922, "tape_drag_motion_wbtest.mbt:119") }
+  { let __mbt_aa_27923 = sfdesk::tape_behind_now(.Page, t.time()) > 0.99; mbt_compat::assert_true(__mbt_aa_27923, "tape_drag_motion_wbtest.mbt:120") }
 }

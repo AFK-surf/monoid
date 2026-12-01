@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "motion"
@@ -101,7 +101,7 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   let open = fn() {
     screen_panel_toggle(u, "center", fn() {
-      sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.close, done) }, from=from, side=screen_panel_side(), focus=false)
+      sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.close, done, on_window=pg.on_window) }, from=from, side=screen_panel_side(), focus=false)
     })
   }
   // (pressed again while it waits: given up, nothing opened; up already: closed at once)
@@ -119,11 +119,11 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   // (once what it reads as it is first made is answered, the screen as it was meanwhile: how its station is reached,
   // read while the screen is live (screen_net), comes with it, never changing its 连接 line after it came)
-  let asks : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = ({ let __mbt_sp_7339 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_7339.push(("prefs", mbt_compat::ordered_map_new())); let __mbt_sps_7341 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if signals::untracked(fn() { s.phase() == "live" }) {
+  let asks : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = ({ let __mbt_sp_7621 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_7621.push(("prefs", mbt_compat::ordered_map_new())); let __mbt_sps_7623 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if signals::untracked(fn() { s.phase() == "live" }) {
     [("stationNet", ({ let __mbt_pairs_111_23 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(s.station))]; mbt_compat::ordered_map_from_array(__mbt_pairs_111_23) }))]
   } else {
     []
-  }; for __mbt_spe_7340 in __mbt_sps_7341 { __mbt_sp_7339.push(__mbt_spe_7340) }; __mbt_sp_7339 })
+  }; for __mbt_spe_7622 in __mbt_sps_7623 { __mbt_sp_7621.push(__mbt_spe_7622) }; __mbt_sp_7621 })
   let w = sfbase::present_answered(s.src, asks, open)
   if w.waiting() {
     center_wait.v = Some(w)

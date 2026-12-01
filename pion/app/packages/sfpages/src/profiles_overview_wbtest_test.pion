@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 
@@ -66,7 +66,7 @@ test "ov_refill_minutes: zero-alloc scanner matches reference across zh/en/edge 
     let (input, expected) = c
     let got = ov_refill_minutes(input)
     let ref_val = ov_refill_minutes_ref(input)
-    { let __mbt_aa_6811 = got; let __mbt_aa_6812 = expected; let __mbt_aa_6813 : String = "input=\{mbt_compat::debug_string(input)}"; if !(__mbt_aa_6811 == __mbt_aa_6812) { panic("assert_eq failed at profiles_overview_wbtest.mbt:79" + ": " + __mbt_aa_6813) } }
-    { let __mbt_aa_6814 = got; let __mbt_aa_6815 = ref_val; let __mbt_aa_6816 : String = "input=\{mbt_compat::debug_string(input)} vs ref"; if !(__mbt_aa_6814 == __mbt_aa_6815) { panic("assert_eq failed at profiles_overview_wbtest.mbt:80" + ": " + __mbt_aa_6816) } }
+    { let __mbt_aa_7043 = got; let __mbt_aa_7044 = expected; let __mbt_aa_7045 : String = "input=\{mbt_compat::debug_string(input)}"; if !(__mbt_aa_7043 == __mbt_aa_7044) { panic("assert_eq failed at profiles_overview_wbtest.mbt:79" + ": " + __mbt_aa_7045) } }
+    { let __mbt_aa_7046 = got; let __mbt_aa_7047 = ref_val; let __mbt_aa_7048 : String = "input=\{mbt_compat::debug_string(input)} vs ref"; if !(__mbt_aa_7046 == __mbt_aa_7047) { panic("assert_eq failed at profiles_overview_wbtest.mbt:80" + ": " + __mbt_aa_7048) } }
   }
 }

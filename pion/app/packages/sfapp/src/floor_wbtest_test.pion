@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sfbase"
@@ -46,11 +46,11 @@ test "an agent's line gone from the chat's end: what is over it makes way, nothi
   let t = linger_core()
   // its turn over as its answer comes out of its avatar: its line goes as the answer comes into the list
   t.run_for(sffixture::fix_deliver_ms + sffixture::fix_answer_ms + sffixture::fix_turn_end_ms)
-  { let __mbt_aa_13655 = t.at_end(); mbt_compat::assert_true(__mbt_aa_13655, "floor_wbtest.mbt:34") }
+  { let __mbt_aa_13686 = t.at_end(); mbt_compat::assert_true(__mbt_aa_13686, "floor_wbtest.mbt:34") }
   let ys = answer_ys(t, emit_all_ms() + 100.0)
   // gone, its room kept as it goes, given back as the rows over it make way (the rows' spring, from where they stood)
-  { let __mbt_aa_13656 = t.find(sfbase::tr("android-chat.chat.working")) is Option::None; mbt_compat::assert_true(__mbt_aa_13656, "floor_wbtest.mbt:37") }
-  { let __mbt_aa_13657 = ys.length() > 1; mbt_compat::assert_true(__mbt_aa_13657, "floor_wbtest.mbt:38") }
+  { let __mbt_aa_13687 = t.find(sfbase::tr("android-chat.chat.working")) is Option::None; mbt_compat::assert_true(__mbt_aa_13687, "floor_wbtest.mbt:37") }
+  { let __mbt_aa_13688 = ys.length() > 1; mbt_compat::assert_true(__mbt_aa_13688, "floor_wbtest.mbt:38") }
   let rest = t.rest_of("")
   if rest > t.time() && rest < mbt_compat::double_inf() {
     let more = answer_ys(t, rest - t.time())
@@ -60,10 +60,10 @@ test "an agent's line gone from the chat's end: what is over it makes way, nothi
   }
   // (each frame a step of the spring's, none the line's whole room at once)
   for i in 1..<ys.length() {
-    { let __mbt_aa_13658 = (ys[i] - ys[i - 1]).abs() < 20.0; let __mbt_aa_13659 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13658) { panic("assertion failed at floor_wbtest.mbt:48: " + __mbt_aa_13659) } }
+    { let __mbt_aa_13689 = (ys[i] - ys[i - 1]).abs() < 20.0; let __mbt_aa_13690 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13689) { panic("assertion failed at floor_wbtest.mbt:48: " + __mbt_aa_13690) } }
   }
-  { let __mbt_aa_13660 = floor_now(); let __mbt_aa_13661 = 0.0; if !(__mbt_aa_13660 == __mbt_aa_13661) { panic("assert_eq failed at floor_wbtest.mbt:50") } }
-  { let __mbt_aa_13662 = t.at_end(); mbt_compat::assert_true(__mbt_aa_13662, "floor_wbtest.mbt:51") }
+  { let __mbt_aa_13691 = floor_now(); let __mbt_aa_13692 = 0.0; if !(__mbt_aa_13691 == __mbt_aa_13692) { panic("assert_eq failed at floor_wbtest.mbt:50") } }
+  { let __mbt_aa_13693 = t.at_end(); mbt_compat::assert_true(__mbt_aa_13693, "floor_wbtest.mbt:51") }
   t.assert_idle()
 }
 
@@ -77,6 +77,6 @@ test "what is sent as the rows make way for an agent's line gone: no room left, 
   tap_send(t)
   // its row in the list (the core's at once: this fixture's outbox), as tall as the room or taller
   t.run_for(sfbase::flight_ms)
-  { let __mbt_aa_13663 = floor_now(); let __mbt_aa_13664 = 0.0; if !(__mbt_aa_13663 == __mbt_aa_13664) { panic("assert_eq failed at floor_wbtest.mbt:65") } }
-  { let __mbt_aa_13665 = t.at_end(); mbt_compat::assert_true(__mbt_aa_13665, "floor_wbtest.mbt:66") }
+  { let __mbt_aa_13694 = floor_now(); let __mbt_aa_13695 = 0.0; if !(__mbt_aa_13694 == __mbt_aa_13695) { panic("assert_eq failed at floor_wbtest.mbt:65") } }
+  { let __mbt_aa_13696 = t.at_end(); mbt_compat::assert_true(__mbt_aa_13696, "floor_wbtest.mbt:66") }
 }

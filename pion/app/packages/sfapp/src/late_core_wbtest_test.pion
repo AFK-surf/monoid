@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "core"
 import "mbt_compat"
@@ -83,7 +83,7 @@ test "two readers of a topic over the late core: subscribed once; the first let 
   let again_later = signals::untracked(fn() { src.topic("prefs", mbt_compat::ordered_map_new()).get().value is Some(_) })
   let read_again = wire_subs(heard)
   three()
-  { let __mbt_aa_14965 = (both, answered, first_gone, all_gone, read_again, again_now, again_later); let __mbt_aa_14966 = (
+  { let __mbt_aa_14996 = (both, answered, first_gone, all_gone, read_again, again_now, again_later); let __mbt_aa_14997 = (
     ["sub prefs"],
     true,
     ["sub prefs"],
@@ -91,7 +91,7 @@ test "two readers of a topic over the late core: subscribed once; the first let 
     ["sub prefs", "unsub prefs", "sub prefs"],
     false,
     true,
-  ); if !(__mbt_aa_14965 == __mbt_aa_14966) { panic("assert_eq failed at late_core_wbtest.mbt:65") } }
+  ); if !(__mbt_aa_14996 == __mbt_aa_14997) { panic("assert_eq failed at late_core_wbtest.mbt:65") } }
 }
 
 ///|
@@ -120,7 +120,7 @@ test "a late core done with, a kept conversation taking the core after it as the
   t2.run_for(place_core_soon_ms * 2.0)
   stop()
   core::Replay::detach()
-  { let __mbt_aa_14967 = (told, heard.length() - heard_then); let __mbt_aa_14968 = (true, 0); if !(__mbt_aa_14967 == __mbt_aa_14968) { panic("assert_eq failed at late_core_wbtest.mbt:105") } }
+  { let __mbt_aa_14998 = (told, heard.length() - heard_then); let __mbt_aa_14999 = (true, 0); if !(__mbt_aa_14998 == __mbt_aa_14999) { panic("assert_eq failed at late_core_wbtest.mbt:105") } }
 }
 
 ///|
@@ -137,18 +137,18 @@ fn switch_core(late : (String) -> Double, heard : Array[String], three? : Bool) 
 
   let base = sffixture::fixture("home")
   let base = if three {
-    { let __mbt_su_b_14969 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_15000 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let t = (base.topic_read)(name, params)
-      let o = match (if (name == "workspaces") { match t.value { Some(mbt_compat::MbtJson::Array(__mbt_arr_14970)) => { let __mbt_ap_14971 = __mbt_arr_14970; if __mbt_ap_14971.length() == 1 { let __mbt_el_14972 = __mbt_ap_14971[0]; match __mbt_el_14972 { mbt_compat::MbtJson::Object(o) => Option::Some(o), _ => Option::None } } else { Option::None } }, _ => Option::None } } else { Option::None }) { Option::Some(__mbt_gv_14973) => __mbt_gv_14973, Option::None => { return t } }
+      let o = match (if (name == "workspaces") { match t.value { Some(mbt_compat::MbtJson::Array(__mbt_arr_15001)) => { let __mbt_ap_15002 = __mbt_arr_15001; if __mbt_ap_15002.length() == 1 { let __mbt_el_15003 = __mbt_ap_15002[0]; match __mbt_el_15003 { mbt_compat::MbtJson::Object(o) => Option::Some(o), _ => Option::None } } else { Option::None } }, _ => Option::None } } else { Option::None }) { Option::Some(__mbt_gv_15004) => __mbt_gv_15004, Option::None => { return t } }
       guard mbt_compat::ordered_map_get_mapkey(o, "workspaces") is Option::Some(Array(list)) else { return t }
       let m = o.copy()
-      m.set("workspaces", mbt_compat::MbtJson::array(({ let __mbt_sp_14974 : Array[mbt_compat::MbtJson] = []; for __mbt_spe_14975 in list { __mbt_sp_14974.push(__mbt_spe_14975) }; __mbt_sp_14974.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws3")), ("name", mbt_compat::MbtJson::String("第三个")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))); __mbt_sp_14974 })))
+      m.set("workspaces", mbt_compat::MbtJson::array(({ let __mbt_sp_15005 : Array[mbt_compat::MbtJson] = []; for __mbt_spe_15006 in list { __mbt_sp_15005.push(__mbt_spe_15006) }; __mbt_sp_15005.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws3")), ("name", mbt_compat::MbtJson::String("第三个")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))); __mbt_sp_15005 })))
       sfbase::Topic::{ value: Some(mbt_compat::MbtJson::array([mbt_compat::MbtJson::object(m)])), error: t.error, version: t.version }
-    }, topic_key: __mbt_su_b_14969.topic_key, topic_keyed: __mbt_su_b_14969.topic_keyed, topic_scope: __mbt_su_b_14969.topic_scope, topic_alive: __mbt_su_b_14969.topic_alive, topic_lease_own: __mbt_su_b_14969.topic_lease_own, waits: __mbt_su_b_14969.waits, generation: __mbt_su_b_14969.generation, call: __mbt_su_b_14969.call, call_bytes: __mbt_su_b_14969.call_bytes, read_bytes: __mbt_su_b_14969.read_bytes, read_going: __mbt_su_b_14969.read_going, stream: __mbt_su_b_14969.stream, cancel: __mbt_su_b_14969.cancel, sign_in: __mbt_su_b_14969.sign_in, signing_in: __mbt_su_b_14969.signing_in, sign_in_step: __mbt_su_b_14969.sign_in_step, picture: __mbt_su_b_14969.picture, picture_waits: __mbt_su_b_14969.picture_waits, fatal: __mbt_su_b_14969.fatal, file: __mbt_su_b_14969.file, poster: __mbt_su_b_14969.poster, draft_picture: __mbt_su_b_14969.draft_picture, images: __mbt_su_b_14969.images, now: __mbt_su_b_14969.now, leave: __mbt_su_b_14969.leave, release: __mbt_su_b_14969.release, refresh: __mbt_su_b_14969.refresh, read_only: __mbt_su_b_14969.read_only, reads_ahead: __mbt_su_b_14969.reads_ahead, asks_devices: __mbt_su_b_14969.asks_devices, asks_outline: __mbt_su_b_14969.asks_outline, switches_ahead: __mbt_su_b_14969.switches_ahead, asks_station_updates: __mbt_su_b_14969.asks_station_updates, asks_station_move: __mbt_su_b_14969.asks_station_move, asks_station_workspaces: __mbt_su_b_14969.asks_station_workspaces, asks_terminals: __mbt_su_b_14969.asks_terminals, asks_agent_rates: __mbt_su_b_14969.asks_agent_rates, swr_views: __mbt_su_b_14969.swr_views, gates_opens: __mbt_su_b_14969.gates_opens } }
+    }, topic_key: __mbt_su_b_15000.topic_key, topic_keyed: __mbt_su_b_15000.topic_keyed, topic_scope: __mbt_su_b_15000.topic_scope, topic_alive: __mbt_su_b_15000.topic_alive, topic_lease_own: __mbt_su_b_15000.topic_lease_own, waits: __mbt_su_b_15000.waits, generation: __mbt_su_b_15000.generation, call: __mbt_su_b_15000.call, call_bytes: __mbt_su_b_15000.call_bytes, read_bytes: __mbt_su_b_15000.read_bytes, read_going: __mbt_su_b_15000.read_going, stream: __mbt_su_b_15000.stream, cancel: __mbt_su_b_15000.cancel, sign_in: __mbt_su_b_15000.sign_in, signing_in: __mbt_su_b_15000.signing_in, sign_in_step: __mbt_su_b_15000.sign_in_step, picture: __mbt_su_b_15000.picture, picture_waits: __mbt_su_b_15000.picture_waits, fatal: __mbt_su_b_15000.fatal, file: __mbt_su_b_15000.file, poster: __mbt_su_b_15000.poster, draft_picture: __mbt_su_b_15000.draft_picture, images: __mbt_su_b_15000.images, now: __mbt_su_b_15000.now, leave: __mbt_su_b_15000.leave, release: __mbt_su_b_15000.release, refresh: __mbt_su_b_15000.refresh, read_only: __mbt_su_b_15000.read_only, reads_ahead: __mbt_su_b_15000.reads_ahead, asks_devices: __mbt_su_b_15000.asks_devices, asks_outline: __mbt_su_b_15000.asks_outline, switches_ahead: __mbt_su_b_15000.switches_ahead, asks_station_updates: __mbt_su_b_15000.asks_station_updates, asks_station_move: __mbt_su_b_15000.asks_station_move, asks_station_workspaces: __mbt_su_b_15000.asks_station_workspaces, asks_terminals: __mbt_su_b_15000.asks_terminals, asks_agent_rates: __mbt_su_b_15000.asks_agent_rates, swr_views: __mbt_su_b_15000.swr_views, gates_opens: __mbt_su_b_15000.gates_opens } }
   } else {
     base
   }
-  { let __mbt_su_b_14976 : sfbase::Source = sffixture::round_trip_again(base, 0.0, heard=fn(h) { heard.push(h) }, late=fn(name, _) { late(name) }); sfbase::Source::{ topic_read: __mbt_su_b_14976.topic_read, topic_key: __mbt_su_b_14976.topic_key, topic_keyed: __mbt_su_b_14976.topic_keyed, topic_scope: __mbt_su_b_14976.topic_scope, topic_alive: __mbt_su_b_14976.topic_alive, topic_lease_own: __mbt_su_b_14976.topic_lease_own, waits: __mbt_su_b_14976.waits, generation: __mbt_su_b_14976.generation, call: __mbt_su_b_14976.call, call_bytes: __mbt_su_b_14976.call_bytes, read_bytes: __mbt_su_b_14976.read_bytes, read_going: __mbt_su_b_14976.read_going, stream: __mbt_su_b_14976.stream, cancel: __mbt_su_b_14976.cancel, sign_in: __mbt_su_b_14976.sign_in, signing_in: __mbt_su_b_14976.signing_in, sign_in_step: __mbt_su_b_14976.sign_in_step, picture: __mbt_su_b_14976.picture, picture_waits: __mbt_su_b_14976.picture_waits, fatal: __mbt_su_b_14976.fatal, file: __mbt_su_b_14976.file, poster: __mbt_su_b_14976.poster, draft_picture: __mbt_su_b_14976.draft_picture, images: __mbt_su_b_14976.images, now: __mbt_su_b_14976.now, leave: __mbt_su_b_14976.leave, release: __mbt_su_b_14976.release, refresh: __mbt_su_b_14976.refresh, read_only: __mbt_su_b_14976.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_14976.asks_devices, asks_outline: __mbt_su_b_14976.asks_outline, switches_ahead: __mbt_su_b_14976.switches_ahead, asks_station_updates: __mbt_su_b_14976.asks_station_updates, asks_station_move: __mbt_su_b_14976.asks_station_move, asks_station_workspaces: __mbt_su_b_14976.asks_station_workspaces, asks_terminals: __mbt_su_b_14976.asks_terminals, asks_agent_rates: __mbt_su_b_14976.asks_agent_rates, swr_views: __mbt_su_b_14976.swr_views, gates_opens: __mbt_su_b_14976.gates_opens } }
+  { let __mbt_su_b_15007 : sfbase::Source = sffixture::round_trip_again(base, 0.0, heard=fn(h) { heard.push(h) }, late=fn(name, _) { late(name) }); sfbase::Source::{ topic_read: __mbt_su_b_15007.topic_read, topic_key: __mbt_su_b_15007.topic_key, topic_keyed: __mbt_su_b_15007.topic_keyed, topic_scope: __mbt_su_b_15007.topic_scope, topic_alive: __mbt_su_b_15007.topic_alive, topic_lease_own: __mbt_su_b_15007.topic_lease_own, waits: __mbt_su_b_15007.waits, generation: __mbt_su_b_15007.generation, call: __mbt_su_b_15007.call, call_bytes: __mbt_su_b_15007.call_bytes, read_bytes: __mbt_su_b_15007.read_bytes, read_going: __mbt_su_b_15007.read_going, stream: __mbt_su_b_15007.stream, cancel: __mbt_su_b_15007.cancel, sign_in: __mbt_su_b_15007.sign_in, signing_in: __mbt_su_b_15007.signing_in, sign_in_step: __mbt_su_b_15007.sign_in_step, picture: __mbt_su_b_15007.picture, picture_waits: __mbt_su_b_15007.picture_waits, fatal: __mbt_su_b_15007.fatal, file: __mbt_su_b_15007.file, poster: __mbt_su_b_15007.poster, draft_picture: __mbt_su_b_15007.draft_picture, images: __mbt_su_b_15007.images, now: __mbt_su_b_15007.now, leave: __mbt_su_b_15007.leave, release: __mbt_su_b_15007.release, refresh: __mbt_su_b_15007.refresh, read_only: __mbt_su_b_15007.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_15007.asks_devices, asks_outline: __mbt_su_b_15007.asks_outline, switches_ahead: __mbt_su_b_15007.switches_ahead, asks_station_updates: __mbt_su_b_15007.asks_station_updates, asks_station_move: __mbt_su_b_15007.asks_station_move, asks_station_workspaces: __mbt_su_b_15007.asks_station_workspaces, asks_terminals: __mbt_su_b_15007.asks_terminals, asks_agent_rates: __mbt_su_b_15007.asks_agent_rates, swr_views: __mbt_su_b_15007.swr_views, gates_opens: __mbt_su_b_15007.gates_opens } }
 }
 
 ///|
@@ -259,17 +259,17 @@ test "the workspaces' sheet open asks nothing of another workspace; its row tapp
           let start = t.time()
           t.tap(w.1 + 4.0, w.2 + 4.0)
           let frames = switch_frames(t, src, start, sfbase::switch_wait_ms + ui::move_most_ms * 2.0)
-          { let __mbt_aa_14979 = asked_open; let __mbt_aa_14980 = ["sub ws1"]; if !(__mbt_aa_14979 == __mbt_aa_14980) { panic("assert_eq failed at late_core_wbtest.mbt:262") } }
-          { let __mbt_aa_14981 = mbt_compat::arr_filter(frames, fn(f) { f.1 > 0 }); if !(__mbt_aa_14981 == []) { panic("assert_eq failed at late_core_wbtest.mbt:263") } }
-          { let __mbt_aa_14982 = mbt_compat::arr_filter(frames, fn(f) { f.0 < 60.0 && f.2 != "ws1" }); if !(__mbt_aa_14982 == []) { panic("assert_eq failed at late_core_wbtest.mbt:264") } }
-          { let __mbt_aa_14983 = mbt_compat::arr_filter(frames, fn(f) { f.0 > 60.0 && (f.2 != "ws2" || f.3 != "ws2") }); if !(__mbt_aa_14983 == []) { panic("assert_eq failed at late_core_wbtest.mbt:265") } }
+          { let __mbt_aa_15010 = asked_open; let __mbt_aa_15011 = ["sub ws1"]; if !(__mbt_aa_15010 == __mbt_aa_15011) { panic("assert_eq failed at late_core_wbtest.mbt:262") } }
+          { let __mbt_aa_15012 = mbt_compat::arr_filter(frames, fn(f) { f.1 > 0 }); if !(__mbt_aa_15012 == []) { panic("assert_eq failed at late_core_wbtest.mbt:263") } }
+          { let __mbt_aa_15013 = mbt_compat::arr_filter(frames, fn(f) { f.0 < 60.0 && f.2 != "ws1" }); if !(__mbt_aa_15013 == []) { panic("assert_eq failed at late_core_wbtest.mbt:264") } }
+          { let __mbt_aa_15014 = mbt_compat::arr_filter(frames, fn(f) { f.0 > 60.0 && (f.2 != "ws2" || f.3 != "ws2") }); if !(__mbt_aa_15014 == []) { panic("assert_eq failed at late_core_wbtest.mbt:265") } }
         }
         _ => {
-          { let __mbt_aa_14978 = "no 个人 in the sheet"; mbt_compat::fail(__mbt_aa_14978, "late_core_wbtest.mbt:257") }
+          { let __mbt_aa_15009 = "no 个人 in the sheet"; mbt_compat::fail(__mbt_aa_15009, "late_core_wbtest.mbt:257") }
         }
       }
     }
-    _ => { { let __mbt_aa_14977 = "no sheet"; mbt_compat::fail(__mbt_aa_14977, "late_core_wbtest.mbt:254") } }
+    _ => { { let __mbt_aa_15008 = "no sheet"; mbt_compat::fail(__mbt_aa_15008, "late_core_wbtest.mbt:254") } }
   }
 }
 
@@ -280,9 +280,9 @@ test "a workspace switched over a core 120 ms late: the first one's list and no 
   let start = t.time()
   mbt_compat::opt_unwrap(ui::view_tree()).event(start, fn() { sfpages::switch_workspace(src, "ws2") })
   let frames = switch_frames(t, src, start, sfbase::switch_wait_ms + ui::move_most_ms * 2.0)
-  { let __mbt_aa_14984 = mbt_compat::arr_filter(frames, fn(f) { f.1 > 0 }); if !(__mbt_aa_14984 == []) { panic("assert_eq failed at late_core_wbtest.mbt:275") } }
-  { let __mbt_aa_14985 = mbt_compat::arr_filter(frames, fn(f) { f.0 < 120.0 && (f.2 != "ws1" || f.3 != "ws1") }); if !(__mbt_aa_14985 == []) { panic("assert_eq failed at late_core_wbtest.mbt:276") } }
-  { let __mbt_aa_14986 = mbt_compat::arr_filter(frames, fn(f) { f.0 > 120.0 && (f.2 != "ws2" || f.3 != "ws2") }); if !(__mbt_aa_14986 == []) { panic("assert_eq failed at late_core_wbtest.mbt:277") } }
+  { let __mbt_aa_15015 = mbt_compat::arr_filter(frames, fn(f) { f.1 > 0 }); if !(__mbt_aa_15015 == []) { panic("assert_eq failed at late_core_wbtest.mbt:275") } }
+  { let __mbt_aa_15016 = mbt_compat::arr_filter(frames, fn(f) { f.0 < 120.0 && (f.2 != "ws1" || f.3 != "ws1") }); if !(__mbt_aa_15016 == []) { panic("assert_eq failed at late_core_wbtest.mbt:276") } }
+  { let __mbt_aa_15017 = mbt_compat::arr_filter(frames, fn(f) { f.0 > 120.0 && (f.2 != "ws2" || f.3 != "ws2") }); if !(__mbt_aa_15017 == []) { panic("assert_eq failed at late_core_wbtest.mbt:277") } }
 }
 
 ///|
@@ -293,11 +293,11 @@ test "a workspace switched over a core 600 ms late: no bone and the first one sh
   mbt_compat::opt_unwrap(ui::view_tree()).event(start, fn() { sfpages::switch_workspace(src, "ws2") })
   let frames = switch_frames(t, src, start, 600.0 + ui::move_most_ms)
   let wait = sfbase::switch_wait_ms
-  { let __mbt_aa_14987 = mbt_compat::arr_filter(frames, fn(f) { f.0 < wait && (f.1 > 0 || f.2 != "ws1" || f.3 != "ws1") }); if !(__mbt_aa_14987 == []) { panic("assert_eq failed at late_core_wbtest.mbt:288") } }
-  { let __mbt_aa_14988 = mbt_compat::arr_filter(frames, fn(f) { f.0 > wait && f.2 != "ws2" }); if !(__mbt_aa_14988 == []) { panic("assert_eq failed at late_core_wbtest.mbt:289") } }
+  { let __mbt_aa_15018 = mbt_compat::arr_filter(frames, fn(f) { f.0 < wait && (f.1 > 0 || f.2 != "ws1" || f.3 != "ws1") }); if !(__mbt_aa_15018 == []) { panic("assert_eq failed at late_core_wbtest.mbt:288") } }
+  { let __mbt_aa_15019 = mbt_compat::arr_filter(frames, fn(f) { f.0 > wait && f.2 != "ws2" }); if !(__mbt_aa_15019 == []) { panic("assert_eq failed at late_core_wbtest.mbt:289") } }
   // (nothing answered by then: its Home's bones, till the answer)
-  { let __mbt_aa_14989 = mbt_compat::arr_iter(frames).any(fn(f) { f.0 > wait && f.0 < 600.0 && f.1 > 0 }); mbt_compat::assert_true(__mbt_aa_14989, "late_core_wbtest.mbt:291") }
-  { let __mbt_aa_14990 = mbt_compat::arr_filter(frames, fn(f) { f.0 > 600.0 && (f.1 > 0 || f.3 != "ws2") }); if !(__mbt_aa_14990 == []) { panic("assert_eq failed at late_core_wbtest.mbt:292") } }
+  { let __mbt_aa_15020 = mbt_compat::arr_iter(frames).any(fn(f) { f.0 > wait && f.0 < 600.0 && f.1 > 0 }); mbt_compat::assert_true(__mbt_aa_15020, "late_core_wbtest.mbt:291") }
+  { let __mbt_aa_15021 = mbt_compat::arr_filter(frames, fn(f) { f.0 > 600.0 && (f.1 > 0 || f.3 != "ws2") }); if !(__mbt_aa_15021 == []) { panic("assert_eq failed at late_core_wbtest.mbt:292") } }
 }
 
 ///|
@@ -310,7 +310,7 @@ test "a workspace switched and switched back: each workspace's chats subscribed 
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfpages::switch_workspace(src, "ws1") })
   t.run_for(sfbase::switch_wait_ms + ui::move_most_ms * 2.0)
   let back = wire_chats(heard)
-  { let __mbt_aa_14991 = (there, back); let __mbt_aa_14992 = (["sub ws1", "sub ws2", "unsub ws1"], ["sub ws1", "sub ws2", "unsub ws1", "sub ws1", "unsub ws2"]); if !(__mbt_aa_14991 == __mbt_aa_14992) { panic("assert_eq failed at late_core_wbtest.mbt:305") } }
+  { let __mbt_aa_15022 = (there, back); let __mbt_aa_15023 = (["sub ws1", "sub ws2", "unsub ws1"], ["sub ws1", "sub ws2", "unsub ws1", "sub ws1", "unsub ws2"]); if !(__mbt_aa_15022 == __mbt_aa_15023) { panic("assert_eq failed at late_core_wbtest.mbt:305") } }
 }
 
 ///|
@@ -348,7 +348,7 @@ test "a workspace switched over a core answering each of its topics tens of ms l
       faults.push(name + ": before the switch \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = before; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}")
     }
     // (the switch's frame and every frame after it the other's, whole (on the wide frame the pane filled), no bone)
-    let after = mbt_compat::arr_filter(({ let __mbt_sl_14993 = frames; mbt_compat::array_slice_clamp(__mbt_sl_14993, i, __mbt_sl_14993.length()) }), fn(f) { f.1 > 0 || f.2 != "ws2" || f.3 != "ws2" || (wide && !f.4) })
+    let after = mbt_compat::arr_filter(({ let __mbt_sl_15024 = frames; mbt_compat::array_slice_clamp(__mbt_sl_15024, i, __mbt_sl_15024.length()) }), fn(f) { f.1 > 0 || f.2 != "ws2" || f.3 != "ws2" || (wide && !f.4) })
     if after.length() > 0 {
       faults.push(name + ": from the switch on \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = after; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}")
     }
@@ -361,7 +361,7 @@ test "a workspace switched over a core answering each of its topics tens of ms l
       faults.push(name + ": switched at \{mbt_compat::double_to_string(f.0)}, not between \{mbt_compat::double_to_string(last)} and \{mbt_compat::double_to_string(sfbase::switch_wait_ms)}")
     }
   }
-  { let __mbt_aa_14994 = faults; if !(__mbt_aa_14994 == []) { panic("assert_eq failed at late_core_wbtest.mbt:359") } }
+  { let __mbt_aa_15025 = faults; if !(__mbt_aa_15025 == []) { panic("assert_eq failed at late_core_wbtest.mbt:359") } }
 }
 
 ///|
@@ -383,7 +383,7 @@ test "a workspace switched over a core that answers none of it within switch_wai
       faults.push(name + ": after switch_wait_ms \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = late; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}")
     }
   }
-  { let __mbt_aa_14995 = faults; if !(__mbt_aa_14995 == []) { panic("assert_eq failed at late_core_wbtest.mbt:381") } }
+  { let __mbt_aa_15026 = faults; if !(__mbt_aa_15026 == []) { panic("assert_eq failed at late_core_wbtest.mbt:381") } }
 }
 
 ///|
@@ -393,7 +393,7 @@ test "a workspace shown earlier in the run switched to again, all its first scre
     let wide = name != "小屏"
     new_run()
     // (each of the core's topics late the first time it is read, at once after: what was read before is answered)
-    let src = { let __mbt_su_b_14996 : sfbase::Source = sffixture::round_trip_by(sffixture::fixture("home"), fn() { 60.0 }); sfbase::Source::{ topic_read: __mbt_su_b_14996.topic_read, topic_key: __mbt_su_b_14996.topic_key, topic_keyed: __mbt_su_b_14996.topic_keyed, topic_scope: __mbt_su_b_14996.topic_scope, topic_alive: __mbt_su_b_14996.topic_alive, topic_lease_own: __mbt_su_b_14996.topic_lease_own, waits: __mbt_su_b_14996.waits, generation: __mbt_su_b_14996.generation, call: __mbt_su_b_14996.call, call_bytes: __mbt_su_b_14996.call_bytes, read_bytes: __mbt_su_b_14996.read_bytes, read_going: __mbt_su_b_14996.read_going, stream: __mbt_su_b_14996.stream, cancel: __mbt_su_b_14996.cancel, sign_in: __mbt_su_b_14996.sign_in, signing_in: __mbt_su_b_14996.signing_in, sign_in_step: __mbt_su_b_14996.sign_in_step, picture: __mbt_su_b_14996.picture, picture_waits: __mbt_su_b_14996.picture_waits, fatal: __mbt_su_b_14996.fatal, file: __mbt_su_b_14996.file, poster: __mbt_su_b_14996.poster, draft_picture: __mbt_su_b_14996.draft_picture, images: __mbt_su_b_14996.images, now: __mbt_su_b_14996.now, leave: __mbt_su_b_14996.leave, release: __mbt_su_b_14996.release, refresh: __mbt_su_b_14996.refresh, read_only: __mbt_su_b_14996.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_14996.asks_devices, asks_outline: __mbt_su_b_14996.asks_outline, switches_ahead: __mbt_su_b_14996.switches_ahead, asks_station_updates: __mbt_su_b_14996.asks_station_updates, asks_station_move: __mbt_su_b_14996.asks_station_move, asks_station_workspaces: __mbt_su_b_14996.asks_station_workspaces, asks_terminals: __mbt_su_b_14996.asks_terminals, asks_agent_rates: __mbt_su_b_14996.asks_agent_rates, swr_views: __mbt_su_b_14996.swr_views, gates_opens: __mbt_su_b_14996.gates_opens } }
+    let src = { let __mbt_su_b_15027 : sfbase::Source = sffixture::round_trip_by(sffixture::fixture("home"), fn() { 60.0 }); sfbase::Source::{ topic_read: __mbt_su_b_15027.topic_read, topic_key: __mbt_su_b_15027.topic_key, topic_keyed: __mbt_su_b_15027.topic_keyed, topic_scope: __mbt_su_b_15027.topic_scope, topic_alive: __mbt_su_b_15027.topic_alive, topic_lease_own: __mbt_su_b_15027.topic_lease_own, waits: __mbt_su_b_15027.waits, generation: __mbt_su_b_15027.generation, call: __mbt_su_b_15027.call, call_bytes: __mbt_su_b_15027.call_bytes, read_bytes: __mbt_su_b_15027.read_bytes, read_going: __mbt_su_b_15027.read_going, stream: __mbt_su_b_15027.stream, cancel: __mbt_su_b_15027.cancel, sign_in: __mbt_su_b_15027.sign_in, signing_in: __mbt_su_b_15027.signing_in, sign_in_step: __mbt_su_b_15027.sign_in_step, picture: __mbt_su_b_15027.picture, picture_waits: __mbt_su_b_15027.picture_waits, fatal: __mbt_su_b_15027.fatal, file: __mbt_su_b_15027.file, poster: __mbt_su_b_15027.poster, draft_picture: __mbt_su_b_15027.draft_picture, images: __mbt_su_b_15027.images, now: __mbt_su_b_15027.now, leave: __mbt_su_b_15027.leave, release: __mbt_su_b_15027.release, refresh: __mbt_su_b_15027.refresh, read_only: __mbt_su_b_15027.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_15027.asks_devices, asks_outline: __mbt_su_b_15027.asks_outline, switches_ahead: __mbt_su_b_15027.switches_ahead, asks_station_updates: __mbt_su_b_15027.asks_station_updates, asks_station_move: __mbt_su_b_15027.asks_station_move, asks_station_workspaces: __mbt_su_b_15027.asks_station_workspaces, asks_terminals: __mbt_su_b_15027.asks_terminals, asks_agent_rates: __mbt_su_b_15027.asks_agent_rates, swr_views: __mbt_su_b_15027.swr_views, gates_opens: __mbt_su_b_15027.gates_opens } }
     let t = switch_screen(src, w, h, platform, 60.0)
     let tree = mbt_compat::opt_unwrap(ui::view_tree())
     let away = sfbase::switch_wait_ms + ui::move_most_ms * 2.0
@@ -405,7 +405,7 @@ test "a workspace shown earlier in the run switched to again, all its first scre
     tree.event(start, fn() { sfpages::switch_workspace(src, "ws2") })
     let now = signals::untracked(fn() { mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }).unwrap_or("") })
     let f = switch_frames(t, src, start, 0.0)[0]
-    { let __mbt_aa_14997 = (name, now, f.1, f.2, f.3, !wide || f.4); let __mbt_aa_14998 = (name, "ws2", 0, "ws2", "ws2", true); if !(__mbt_aa_14997 == __mbt_aa_14998) { panic("assert_eq failed at late_core_wbtest.mbt:403") } }
+    { let __mbt_aa_15028 = (name, now, f.1, f.2, f.3, !wide || f.4); let __mbt_aa_15029 = (name, "ws2", 0, "ws2", "ws2", true); if !(__mbt_aa_15028 == __mbt_aa_15029) { panic("assert_eq failed at late_core_wbtest.mbt:403") } }
   }
 }
 
@@ -430,14 +430,14 @@ test "a second workspace asked while a switch waits takes its place, the first n
     let second = t.time() - start
     tree.event(t.time(), fn() { sfpages::switch_workspace(src, "ws3") })
     let then = switch_frames(t, src, start, second + sfbase::switch_wait_ms + ui::move_most_ms)
-    let frames = ({ let __mbt_sp_14999 = []; for __mbt_spe_15000 in first { __mbt_sp_14999.push(__mbt_spe_15000) }; for __mbt_spe_15001 in then { __mbt_sp_14999.push(__mbt_spe_15001) }; __mbt_sp_14999 })
+    let frames = ({ let __mbt_sp_15030 = []; for __mbt_spe_15031 in first { __mbt_sp_15030.push(__mbt_spe_15031) }; for __mbt_spe_15032 in then { __mbt_sp_15030.push(__mbt_spe_15032) }; __mbt_sp_15030 })
     // (the first workspace as it was, no bone, till the second's is answered (150 after it), the one asked first never)
-    { let __mbt_aa_15002 = (name, mbt_compat::arr_filter(frames, fn(f) { f.2 == "ws2" })); let __mbt_aa_15003 = (name, []); if !(__mbt_aa_15002 == __mbt_aa_15003) { panic("assert_eq failed at late_core_wbtest.mbt:430") } }
-    { let __mbt_aa_15004 = (name, mbt_compat::arr_filter(frames, fn(f) { f.0 < second + 150.0 && (f.1 > 0 || f.2 != "ws1" || f.3 != "ws1") })); let __mbt_aa_15005 = (name, []); if !(__mbt_aa_15004 == __mbt_aa_15005) { panic("assert_eq failed at late_core_wbtest.mbt:431") } }
+    { let __mbt_aa_15033 = (name, mbt_compat::arr_filter(frames, fn(f) { f.2 == "ws2" })); let __mbt_aa_15034 = (name, []); if !(__mbt_aa_15033 == __mbt_aa_15034) { panic("assert_eq failed at late_core_wbtest.mbt:430") } }
+    { let __mbt_aa_15035 = (name, mbt_compat::arr_filter(frames, fn(f) { f.0 < second + 150.0 && (f.1 > 0 || f.2 != "ws1" || f.3 != "ws1") })); let __mbt_aa_15036 = (name, []); if !(__mbt_aa_15035 == __mbt_aa_15036) { panic("assert_eq failed at late_core_wbtest.mbt:431") } }
     // (the second within switch_wait_ms of its own press)
-    { let __mbt_aa_15006 = (name, mbt_compat::arr_filter(frames, fn(f) { f.0 > second + sfbase::switch_wait_ms && f.2 != "ws3" })); let __mbt_aa_15007 = (name, []); if !(__mbt_aa_15006 == __mbt_aa_15007) { panic("assert_eq failed at late_core_wbtest.mbt:436") } }
+    { let __mbt_aa_15037 = (name, mbt_compat::arr_filter(frames, fn(f) { f.0 > second + sfbase::switch_wait_ms && f.2 != "ws3" })); let __mbt_aa_15038 = (name, []); if !(__mbt_aa_15037 == __mbt_aa_15038) { panic("assert_eq failed at late_core_wbtest.mbt:436") } }
     let (sub, unsub) = chats_held_of(heard, "ws2")
-    { let __mbt_aa_15008 = sub > 0 && sub == unsub; let __mbt_aa_15009 : String = name + ": ws2's chats subscribed \{sub}, let go of \{unsub}"; if !(__mbt_aa_15008) { panic("assertion failed at late_core_wbtest.mbt:438: " + __mbt_aa_15009) } }
+    { let __mbt_aa_15039 = sub > 0 && sub == unsub; let __mbt_aa_15040 : String = name + ": ws2's chats subscribed \{sub}, let go of \{unsub}"; if !(__mbt_aa_15039) { panic("assertion failed at late_core_wbtest.mbt:438: " + __mbt_aa_15040) } }
   }
 }
 
@@ -455,9 +455,9 @@ test "the workspace in view asked while a switch waits calls it off: on 小屏, 
     let off = t.time() - start
     tree.event(t.time(), fn() { sfpages::switch_workspace(src, "ws1") })
     let then = switch_frames(t, src, start, off + sfbase::switch_wait_ms + ui::move_most_ms * 2.0)
-    let frames = ({ let __mbt_sp_15010 = []; for __mbt_spe_15011 in first { __mbt_sp_15010.push(__mbt_spe_15011) }; for __mbt_spe_15012 in then { __mbt_sp_15010.push(__mbt_spe_15012) }; __mbt_sp_15010 })
-    { let __mbt_aa_15013 = (name, mbt_compat::arr_filter(frames, fn(f) { f.1 > 0 || f.2 != "ws1" || f.3 != "ws1" })); let __mbt_aa_15014 = (name, []); if !(__mbt_aa_15013 == __mbt_aa_15014) { panic("assert_eq failed at late_core_wbtest.mbt:457") } }
+    let frames = ({ let __mbt_sp_15041 = []; for __mbt_spe_15042 in first { __mbt_sp_15041.push(__mbt_spe_15042) }; for __mbt_spe_15043 in then { __mbt_sp_15041.push(__mbt_spe_15043) }; __mbt_sp_15041 })
+    { let __mbt_aa_15044 = (name, mbt_compat::arr_filter(frames, fn(f) { f.1 > 0 || f.2 != "ws1" || f.3 != "ws1" })); let __mbt_aa_15045 = (name, []); if !(__mbt_aa_15044 == __mbt_aa_15045) { panic("assert_eq failed at late_core_wbtest.mbt:457") } }
     let (sub, unsub) = chats_held_of(heard, "ws2")
-    { let __mbt_aa_15015 = sub > 0 && sub == unsub; let __mbt_aa_15016 : String = name + ": ws2's chats subscribed \{sub}, let go of \{unsub}"; if !(__mbt_aa_15015) { panic("assertion failed at late_core_wbtest.mbt:459: " + __mbt_aa_15016) } }
+    { let __mbt_aa_15046 = sub > 0 && sub == unsub; let __mbt_aa_15047 : String = name + ": ws2's chats subscribed \{sub}, let go of \{unsub}"; if !(__mbt_aa_15046) { panic("assertion failed at late_core_wbtest.mbt:459: " + __mbt_aa_15047) } }
   }
 }

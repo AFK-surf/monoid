@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -25,15 +25,15 @@ test "nav bar node: back where it says where to; with nowhere back, no back at a
   t.check_looks(false)
   ui::set_view_app(fn(root) { nav_bar_node(root, fn() { back.get() }, fn() { "文档" }, fn() { }, loc="src/controls/nav_bar_node_wbtest.mbt:11:31-11:96@ui") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4048 = t.query(view::Role::Link, label="文件") is Some(_); mbt_compat::assert_true(__mbt_aa_4048, "nav_bar_node_wbtest.mbt:13") }
+  { let __mbt_aa_4059 = t.query(view::Role::Link, label="文件") is Some(_); mbt_compat::assert_true(__mbt_aa_4059, "nav_bar_node_wbtest.mbt:13") }
   let title = t.locate("文档")
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { back.set("") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4049 = t.query(view::Role::Link) is Option::None; mbt_compat::assert_true(__mbt_aa_4049, "nav_bar_node_wbtest.mbt:17") }
-  { let __mbt_aa_4050 = t.find("文件") is Option::None; mbt_compat::assert_true(__mbt_aa_4050, "nav_bar_node_wbtest.mbt:18") }
-  { let __mbt_aa_4051 = t.locate("文档"); let __mbt_aa_4052 = title; if !(__mbt_aa_4051 == __mbt_aa_4052) { panic("assert_eq failed at nav_bar_node_wbtest.mbt:19") } }
+  { let __mbt_aa_4060 = t.query(view::Role::Link) is Option::None; mbt_compat::assert_true(__mbt_aa_4060, "nav_bar_node_wbtest.mbt:17") }
+  { let __mbt_aa_4061 = t.find("文件") is Option::None; mbt_compat::assert_true(__mbt_aa_4061, "nav_bar_node_wbtest.mbt:18") }
+  { let __mbt_aa_4062 = t.locate("文档"); let __mbt_aa_4063 = title; if !(__mbt_aa_4062 == __mbt_aa_4063) { panic("assert_eq failed at nav_bar_node_wbtest.mbt:19") } }
   // (somewhere to go again: back as it was)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { back.set("文件") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4053 = t.query(view::Role::Link, label="文件") is Some(_); mbt_compat::assert_true(__mbt_aa_4053, "nav_bar_node_wbtest.mbt:23") }
+  { let __mbt_aa_4064 = t.query(view::Role::Link, label="文件") is Some(_); mbt_compat::assert_true(__mbt_aa_4064, "nav_bar_node_wbtest.mbt:23") }
 }

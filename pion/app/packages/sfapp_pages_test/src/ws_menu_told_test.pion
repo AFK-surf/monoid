@@ -42,13 +42,13 @@ fn ws_menu_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
       seen.push(sfpages::workspace_menu_open())
       seen
     }
-    _ => { { let __mbt_aa_5996 = "no ＋"; mbt_compat::fail(__mbt_aa_5996, "ws_menu_told_test.mbt:12") } }
+    _ => { { let __mbt_aa_6052 = "no ＋"; mbt_compat::fail(__mbt_aa_6052, "ws_menu_told_test.mbt:12") } }
   }
 }
 
 ///|
 test "大屏: the ＋'s menu dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_5997 = ws_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_5998 = [true, false, false, true, true]; if !(__mbt_aa_5997 == __mbt_aa_5998) { panic("assert_eq failed at ws_menu_told_test.mbt:31") } }
+  { let __mbt_aa_6053 = ws_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_6054 = [true, false, false, true, true]; if !(__mbt_aa_6053 == __mbt_aa_6054) { panic("assert_eq failed at ws_menu_told_test.mbt:31") } }
 }
 
 ///|
@@ -59,7 +59,7 @@ test "大屏: the ＋'s menu dismissed by a press on the page: closed as it goes
     down.push(sfpages::workspace_menu_open())
     t.touch_at(2, 900.0, 300.0, t.time())
   })
-  { let __mbt_aa_5999 = (down, seen); let __mbt_aa_6000 = ([false], [true, false, false, true, true]); if !(__mbt_aa_5999 == __mbt_aa_6000) { panic("assert_eq failed at ws_menu_told_test.mbt:42") } }
+  { let __mbt_aa_6055 = (down, seen); let __mbt_aa_6056 = ([false], [true, false, false, true, true]); if !(__mbt_aa_6055 == __mbt_aa_6056) { panic("assert_eq failed at ws_menu_told_test.mbt:42") } }
 }
 
 ///|
@@ -67,5 +67,5 @@ test "大屏: the ＋ pressed again with its menu open, then Escape at once: clo
   let run = fn(frames : Bool) {
     button_then_escape(sfapptest::wide_tester([], loc="src/sfapp_pages_test/ws_menu_told_test.mbt:48:24-48:39@stillfail"), "新建 workspace、添加账号", fn() { sfpages::workspace_menu_open() }, frames)
   }
-  { let __mbt_aa_6001 = (run(false), run(true)); let __mbt_aa_6002 = ([false, false, false], [false, false, false]); if !(__mbt_aa_6001 == __mbt_aa_6002) { panic("assert_eq failed at ws_menu_told_test.mbt:50") } }
+  { let __mbt_aa_6057 = (run(false), run(true)); let __mbt_aa_6058 = ([false, false, false], [false, false, false]); if !(__mbt_aa_6057 == __mbt_aa_6058) { panic("assert_eq failed at ws_menu_told_test.mbt:50") } }
 }

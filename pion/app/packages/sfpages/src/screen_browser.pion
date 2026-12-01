@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "paint"
@@ -239,7 +239,7 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
       }
     }, fn(key) { mbt_compat::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, fn(b, key, shown) { sf::tab_words_node(b, fn() { mbt_compat::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, shown, loc="src/sfpages/screen_browser.mbt:230:27-230:114@stillfail") |> ignore }, close=fn(key) {
       match signals::untracked(fn() { tab_of(key) }) {
-        Option::Some(__mbt_sp_7342) if (match __mbt_sp_7342.close { Some(a) => true, _ => false }) => match __mbt_sp_7342.close { Some(a) => tab_do(s, u, a, pg.close), _ => panic("unreachable") }
+        Option::Some(__mbt_sp_7624) if (match __mbt_sp_7624.close { Some(a) => true, _ => false }) => match __mbt_sp_7624.close { Some(a) => tab_do(s, u, a, pg.close), _ => panic("unreachable") }
         _ => ()
       }
     }, closes=fn(key) { mbt_compat::opt_map(tab_of(key), fn(t) { t.close is Some(_) }).unwrap_or(false) }, close_label=fn(_) { sf::t("web-pages.screen.closeTab") }, trail=fn(e) {

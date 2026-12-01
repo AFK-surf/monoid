@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -116,7 +116,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "replaced" => replaced_node(b, core, ws, lock)
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.mbt:119:22-119:103@stillfail")
       k if mbt_compat::str_has_prefix(k, upgrade_key) =>
-      upgrade_line_node(b, core, lock, match mbt_compat::str_try_parse_int(({ let __mbt_sl_10379 = k; mbt_compat::utf16_slice(__mbt_sl_10379, mbt_compat::utf16_len(upgrade_key), mbt_compat::utf16_len(__mbt_sl_10379)) })) { Ok(__mbt_ok_157) => __mbt_ok_157, Err(_) => 0 })
+      upgrade_line_node(b, core, lock, match mbt_compat::str_try_parse_int(({ let __mbt_sl_10709 = k; mbt_compat::utf16_slice(__mbt_sl_10709, mbt_compat::utf16_len(upgrade_key), mbt_compat::utf16_len(__mbt_sl_10709)) })) { Ok(__mbt_ok_158) => __mbt_ok_158, Err(_) => 0 })
       "pending" => sf::section_heading_node(b, fn() { settings::text(lock(), "pendingText") }, loc="src/sfpages/security.mbt:122:22-122:87@stillfail")
       k if mbt_compat::str_has_prefix(k, pending_key) => pending_node(b, core, ws, lock, mbt_compat::str_unsafe_substring(k, start=mbt_compat::utf16_len(pending_key), end=mbt_compat::utf16_len(k)))
       "mine" => sf::section_heading_node(b, fn() { sf::t("web-pages.security.myDevices") }, loc="src/sfpages/security.mbt:124:19-124:94@stillfail")
@@ -808,10 +808,16 @@ fn sec_station_row_node(row : view::View, core : settings::Core, ws : () -> Stri
   let id = fn() { settings::text(sv(), "id") }
   let name = fn() { settings::text(sv(), "name") }
   let guarded = fn() { settings::flag(sv(), "protected") }
-  let can = fn() { settings::flag(lock(), "owner") && settings::flag(lock(), "signs") }
+  let can = fn() { settings::flag(lock(), "owner") && settings::flag(lock(), "signs") && !settings::flag(sv(), "tooOld") }
   let joining = fn() { settings::is_doing(core, ["lock.joinStation"], [("workspace", ws()), ("station", id())]) }
   let lead = sec_station_lead(guarded, fn() { settings::text(sv(), "emoji") }, fn() { settings::text(sv(), "icon") }, stint)
-  let why = fn() { sf::t("web-pages.security.unprotectedWhy") }
+  let why = fn() {
+    if settings::flag(sv(), "tooOld") {
+      sf::t("web-pages.security.tooOld")
+    } else {
+      sf::t("web-pages.security.unprotectedWhy")
+    }
+  }
   row.pick(fn() {
     if guarded() {
       0
@@ -823,7 +829,7 @@ fn sec_station_row_node(row : view::View, core : settings::Core, ws : () -> Stri
   }, fn(r, which) {
     match which {
       0 =>
-      sf::link_row_node(r, name, fn() { }, value=fn() { sf::t("web-pages.security.protected") }, lead=lead, goes=false, chevron=false, loc="src/sfpages/security.mbt:990:11-990:136@stillfail")
+      sf::link_row_node(r, name, fn() { }, value=fn() { sf::t("web-pages.security.protected") }, lead=lead, goes=false, chevron=false, loc="src/sfpages/security.mbt:996:11-996:136@stillfail")
       1 => {
         let press = fn() { settings::join_dialog(core, signals::untracked(ws), signals::untracked(id), signals::untracked(name)) }
         let label = fn() { sf::t("web-pages.security.join") }
@@ -831,17 +837,17 @@ fn sec_station_row_node(row : view::View, core : settings::Core, ws : () -> Stri
           // (the card's first row's in its corner, concentric with it; any other's at its end)
           c.pick(fn() { at() == 0 }, fn(p, first) {
             if first {
-              sf::row_corner_button_node(p, label, press, busy=joining, loc="src/sfpages/security.mbt:998:17-998:74@stillfail") |> ignore
+              sf::row_corner_button_node(p, label, press, busy=joining, loc="src/sfpages/security.mbt:1004:17-1004:74@stillfail") |> ignore
             } else {
-              sf::row_end_button_node(p, label, press, busy=joining, loc="src/sfpages/security.mbt:1000:17-1000:71@stillfail") |> ignore
+              sf::row_end_button_node(p, label, press, busy=joining, loc="src/sfpages/security.mbt:1006:17-1006:71@stillfail") |> ignore
             }
-          }, loc="src/sfpages/security.mbt:996:13-1002:15@stillfail")
-        }, loc="src/sfpages/security.mbt:994:11-1003:13@stillfail")
+          }, loc="src/sfpages/security.mbt:1002:13-1008:15@stillfail")
+        }, loc="src/sfpages/security.mbt:1000:11-1009:13@stillfail")
       }
       _ =>
-      sf::link_row_node(r, name, fn() { }, note=why, value=fn() { sf::t("web-pages.security.unprotected") }, value_warn=fn() { true }, lead=lead, goes=false, chevron=false, loc="src/sfpages/security.mbt:1006:11-1016:12@stillfail")
+      sf::link_row_node(r, name, fn() { }, note=why, value=fn() { sf::t("web-pages.security.unprotected") }, value_warn=fn() { true }, lead=lead, goes=false, chevron=false, loc="src/sfpages/security.mbt:1012:11-1022:12@stillfail")
     }
-  }, loc="src/sfpages/security.mbt:977:3-1019:4@stillfail")
+  }, loc="src/sfpages/security.mbt:983:3-1025:4@stillfail")
 }
 
 ///|
@@ -852,12 +858,12 @@ fn sec_station_row_node(row : view::View, core : settings::Core, ws : () -> Stri
 fn sec_station_lead(guarded : () -> Bool, emoji : () -> String, icon : () -> String, stint : () -> Int) -> sf::RowLead {
   .LeadLine(fn(l) {
     l.box(fn(r) {
-      sf::style_node(r, fn() { sec_station_lead_row }, loc="src/sfpages/security.mbt:1030:7-1030:55@stillfail")
-      sf::state_dot_node(r, fn() { if guarded() { "up" } else { "restart" } }, loc="src/sfpages/security.mbt:1031:7-1031:79@stillfail")
+      sf::style_node(r, fn() { sec_station_lead_row }, loc="src/sfpages/security.mbt:1036:7-1036:55@stillfail")
+      sf::state_dot_node(r, fn() { if guarded() { "up" } else { "restart" } }, loc="src/sfpages/security.mbt:1037:7-1037:79@stillfail")
       r.show(fn() { sf::has_station_mark(emoji(), icon()) }, fn(m) {
-        sf::station_mark_node(m, emoji, icon, sf::row_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/security.mbt:1033:9-1033:96@stillfail")
-      }, loc="src/sfpages/security.mbt:1032:7-1034:9@stillfail")
-    }, loc="src/sfpages/security.mbt:1029:5-1035:7@stillfail")
+        sf::station_mark_node(m, emoji, icon, sf::row_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/security.mbt:1039:9-1039:96@stillfail")
+      }, loc="src/sfpages/security.mbt:1038:7-1040:9@stillfail")
+    }, loc="src/sfpages/security.mbt:1035:5-1041:7@stillfail")
     |> ignore
   })
 }
@@ -886,8 +892,8 @@ fn turn_off_node(parent : view::View, core : settings::Core, ws : () -> String, 
     }
   }
   sf::group_node(parent, fn(g) {
-    sf::link_row_node(g, fn() { sf::t("web-pages.security.turnOff") }, press, danger=true, chevron=false, acts=true, busy=off, loc="src/sfpages/security.mbt:1064:5-1064:127@stillfail")
-  }, loc="src/sfpages/security.mbt:1063:3-1065:5@stillfail")
+    sf::link_row_node(g, fn() { sf::t("web-pages.security.turnOff") }, press, danger=true, chevron=false, acts=true, busy=off, loc="src/sfpages/security.mbt:1070:5-1070:127@stillfail")
+  }, loc="src/sfpages/security.mbt:1069:3-1071:5@stillfail")
 }
 
 ///|
@@ -896,7 +902,7 @@ fn turn_off_node(parent : view::View, core : settings::Core, ws : () -> String, 
 /// (`lock.open`); back to 安全 once it is on. Read the first time, a draft made up in its bones.
 pub fn security_open_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let ws = fn() { here().workspace }
-  let topic = fn() { (core.topic)("lockDraft", ({ let __mbt_pairs_1082_48 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1082_48) })).get() }
+  let topic = fn() { (core.topic)("lockDraft", ({ let __mbt_pairs_1088_48 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1088_48) })).get() }
   let draft = fn() { topic().value }
   let read = fn() { !(draft() is None || settings::flag(draft(), "loading")) }
   sf::page_node(v, fn() { sf::t("web-pages.security.openTitle") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.openLead") }, fn() { if read() { ["members", "devices", "stations", "foot"] } else { ["waiting"] } }, fn(b, key) {
@@ -910,7 +916,7 @@ pub fn security_open_node(v : view::View, core : settings::Core, here : () -> se
           Some(e) => settings::error_text(e)
           None => ""
         }
-      }, loc="src/sfpages/security.mbt:1096:9-1109:10@stillfail")
+      }, loc="src/sfpages/security.mbt:1102:9-1115:10@stillfail")
     } else {
       open_block_node(b, core, ws, draft, key)
     }
@@ -935,8 +941,8 @@ fn open_block_node(parent : view::View, core : settings::Core, ws : () -> String
         if !signals::untracked(fixed) {
           toggle(settings::text(signals::untracked(sv), "id"))
         }
-      }, note=fn() { note(sv()) }, disabled=fixed, lead=fn(l) { sf::check_mark_node(l, fn() { settings::flag(sv(), "on") }, dimmed=fixed, loc="src/sfpages/security.mbt:1142:22-1142:85@stillfail") }, loc="src/sfpages/security.mbt:1131:7-1143:8@stillfail")
-    }, loc="src/sfpages/security.mbt:1128:5-1144:7@stillfail")
+      }, note=fn() { note(sv()) }, disabled=fixed, lead=fn(l) { sf::check_mark_node(l, fn() { settings::flag(sv(), "on") }, dimmed=fixed, loc="src/sfpages/security.mbt:1148:22-1148:85@stillfail") }, loc="src/sfpages/security.mbt:1137:7-1149:8@stillfail")
+    }, loc="src/sfpages/security.mbt:1134:5-1150:7@stillfail")
   }
   match key {
     "members" =>
@@ -944,12 +950,12 @@ fn open_block_node(parent : view::View, core : settings::Core, ws : () -> String
       sf::group_node(s, fn(g) {
         g.each(fn() { indexed(settings::items(draft(), "members")) }, fn(e) { e.0 }, fn(row, e) {
           let mv = fn() { Some(e.get().1) }
-          sf::link_row_node(row, fn() { settings::text(mv(), "nameText") }, fn() { }, note=fn() { settings::text(mv(), "email") }, value=fn() { settings::text(mv(), "roleText") }, goes=false, chevron=false, loc="src/sfpages/security.mbt:1156:15-1164:16@stillfail")
-        }, loc="src/sfpages/security.mbt:1154:13-1165:15@stillfail")
-      }, loc="src/sfpages/security.mbt:1153:11-1166:13@stillfail")
-    }, loc="src/sfpages/security.mbt:1148:7-1168:8@stillfail")
+          sf::link_row_node(row, fn() { settings::text(mv(), "nameText") }, fn() { }, note=fn() { settings::text(mv(), "email") }, value=fn() { settings::text(mv(), "roleText") }, goes=false, chevron=false, loc="src/sfpages/security.mbt:1162:15-1170:16@stillfail")
+        }, loc="src/sfpages/security.mbt:1160:13-1171:15@stillfail")
+      }, loc="src/sfpages/security.mbt:1159:11-1172:13@stillfail")
+    }, loc="src/sfpages/security.mbt:1154:7-1174:8@stillfail")
     "devices" =>
-    sf::section_node(parent, fn() { sf::t("web-pages.security.devices") }, note=fn() { sf::t("web-pages.security.devicesWhich") }, fn(s) { sf::group_node(s, fn(g) { checks(g, fn() { settings::items(draft(), "devices") }, "nameText", fn(dv) { settings::text(dv, "howText") }) }, loc="src/sfpages/security.mbt:1174:17-1174:135@stillfail") }, loc="src/sfpages/security.mbt:1170:7-1175:8@stillfail")
+    sf::section_node(parent, fn() { sf::t("web-pages.security.devices") }, note=fn() { sf::t("web-pages.security.devicesWhich") }, fn(s) { sf::group_node(s, fn(g) { checks(g, fn() { settings::items(draft(), "devices") }, "nameText", fn(dv) { settings::text(dv, "howText") }) }, loc="src/sfpages/security.mbt:1180:17-1180:135@stillfail") }, loc="src/sfpages/security.mbt:1176:7-1181:8@stillfail")
     "stations" =>
     sf::section_node(parent, fn() { "Station" }, fn(s) {
       sf::group_node(s, fn(g) {
@@ -960,26 +966,26 @@ fn open_block_node(parent : view::View, core : settings::Core, ws : () -> String
             (why, v) => why + " · " + v
           }
         })
-      }, loc="src/sfpages/security.mbt:1178:9-1186:11@stillfail")
-      sf::page_note_node(s, fn() { sf::t("web-pages.security.unprotectedNote") }, loc="src/sfpages/security.mbt:1187:9-1187:84@stillfail")
-    }, loc="src/sfpages/security.mbt:1177:7-1188:9@stillfail")
+      }, loc="src/sfpages/security.mbt:1184:9-1192:11@stillfail")
+      sf::page_note_node(s, fn() { sf::t("web-pages.security.unprotectedNote") }, loc="src/sfpages/security.mbt:1193:9-1193:84@stillfail")
+    }, loc="src/sfpages/security.mbt:1183:7-1194:9@stillfail")
     // what signing it means for a web page, cancel, 签名并开启 (foot)
     // what signing it means for a web page, cancel, 签名并开启 (foot)
     _ => {
       let opening = fn() { settings::is_doing(core, ["lock.open"], [("workspace", ws())]) }
       sf::page_foot_bar_node(parent, wrap_gap=sec_open_foot_gap, fn(f) {
-        sf::words_node(f, fn() { sf::t(if settings::flag(draft(), "canSign") { "web-pages.security.webExpiry" } else { "web-pages.security.webCannotSign" }) }, fn() { sec_open_foot_note }, loc="src/sfpages/security.mbt:1193:9-1197:10@stillfail")
+        sf::words_node(f, fn() { sf::t(if settings::flag(draft(), "canSign") { "web-pages.security.webExpiry" } else { "web-pages.security.webCannotSign" }) }, fn() { sec_open_foot_note }, loc="src/sfpages/security.mbt:1199:9-1203:10@stillfail")
         |> ignore
         f.box(fn(a) {
-          sf::style_node(a, fn() { sec_actions }, loc="src/sfpages/security.mbt:1200:11-1200:50@stillfail")
-          sf::button_node(a, fn() { sf::t("common.cancel") }, fn() { (core.pop)() }, tone=.Ghost, loc="src/sfpages/security.mbt:1201:11-1201:97@stillfail") |> ignore
+          sf::style_node(a, fn() { sec_actions }, loc="src/sfpages/security.mbt:1206:11-1206:50@stillfail")
+          sf::button_node(a, fn() { sf::t("common.cancel") }, fn() { (core.pop)() }, tone=.Ghost, loc="src/sfpages/security.mbt:1207:11-1207:97@stillfail") |> ignore
           sf::button_node(a, fn() { sf::t("web-pages.security.signAndTurnOn") }, fn() {
             settings::act(core, sf::t("web-pages.security.turnOn"), "lock.open", settings::obj([("workspace", settings::str(signals::untracked(ws)))]), done=sf::t("web-pages.security.turnedOn"), then=fn(_) { (core.pop)() })
-          }, tone=.Primary, busy=opening, disabled=fn() { !(settings::flag(draft(), "ready") && settings::flag(draft(), "owner") && settings::flag(draft(), "canSign")) }, loc="src/sfpages/security.mbt:1202:11-1218:12@stillfail")
+          }, tone=.Primary, busy=opening, disabled=fn() { !(settings::flag(draft(), "ready") && settings::flag(draft(), "owner") && settings::flag(draft(), "canSign")) }, loc="src/sfpages/security.mbt:1208:11-1224:12@stillfail")
           |> ignore
-        }, loc="src/sfpages/security.mbt:1199:9-1220:11@stillfail")
+        }, loc="src/sfpages/security.mbt:1205:9-1226:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/security.mbt:1192:7-1222:9@stillfail")
+      }, loc="src/sfpages/security.mbt:1198:7-1228:9@stillfail")
     }
   }
 }
@@ -1015,22 +1021,22 @@ pub fn turn_off_dialog(core : settings::Core, ws : String, name : String) -> Uni
   }
   open_dialog_nodes(sf::t("web-pages.security.turnOffTitle"), description=sf::t("web-pages.security.turnOffBody"), fn(v, shut) {
     sf::icon_points_node(v, fn(l) {
-      sf::icon_point_row_node(l, "server", fn() { sf::t("web-pages.security.nowRisk") }, loc="src/sfpages/security.mbt:1279:9-1279:91@stillfail")
-      sf::icon_point_row_node(l, "devices", fn() { sf::t("web-pages.security.turnOffApproval") }, loc="src/sfpages/security.mbt:1280:9-1280:100@stillfail")
-      sf::icon_point_row_node(l, "key", fn() { sf::t("web-pages.security.turnOffVault") }, loc="src/sfpages/security.mbt:1281:9-1281:93@stillfail")
-    }, loc="src/sfpages/security.mbt:1278:7-1282:9@stillfail")
+      sf::icon_point_row_node(l, "server", fn() { sf::t("web-pages.security.nowRisk") }, loc="src/sfpages/security.mbt:1285:9-1285:91@stillfail")
+      sf::icon_point_row_node(l, "devices", fn() { sf::t("web-pages.security.turnOffApproval") }, loc="src/sfpages/security.mbt:1286:9-1286:100@stillfail")
+      sf::icon_point_row_node(l, "key", fn() { sf::t("web-pages.security.turnOffVault") }, loc="src/sfpages/security.mbt:1287:9-1287:93@stillfail")
+    }, loc="src/sfpages/security.mbt:1284:7-1288:9@stillfail")
     let label = sf::t("web-pages.security.turnOffType", args=[("name", name)])
     sf::field_node(v, fn() { label }, fn(f) {
       // (written in as it opens: the keyboard's focus on it, on a sheet too, as the old dialog's focus_editor)
       sf::panel_opens_in_node(sf::input_node(f, typed, label=label, submitted=fn(_) { if named() { go(f, shut) } }))
-    }, loc="src/sfpages/security.mbt:1284:7-1287:9@stillfail")
+    }, loc="src/sfpages/security.mbt:1290:7-1293:9@stillfail")
   }, fn(v, shut) {
     sf::button_node(v, fn() { sf::t("common.cancel") }, fn() {
       v.focus_let_go()
       shut()
-    }, tone=.Ghost, loc="src/sfpages/security.mbt:1290:7-1298:8@stillfail")
+    }, tone=.Ghost, loc="src/sfpages/security.mbt:1296:7-1304:8@stillfail")
     |> ignore
-    sf::button_node(v, fn() { sf::t("web-pages.security.turnOff") }, fn() { go(v, shut) }, tone=.DangerSolid, disabled=fn() { !named() }, loc="src/sfpages/security.mbt:1300:7-1300:139@stillfail")
+    sf::button_node(v, fn() { sf::t("web-pages.security.turnOff") }, fn() { go(v, shut) }, tone=.DangerSolid, disabled=fn() { !named() }, loc="src/sfpages/security.mbt:1306:7-1306:139@stillfail")
     |> ignore
   })
 }

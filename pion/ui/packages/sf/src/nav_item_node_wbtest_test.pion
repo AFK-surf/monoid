@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -80,7 +80,7 @@ fn nav_chip_at(t : ui::Tester, mark : String) -> (Double, Double) {
       (x + w / 2.0, y + h / 2.0)
     }
     _ => {
-      { let __mbt_aa_4054 = "no chip marked \{mark}"; mbt_compat::fail(__mbt_aa_4054, "nav_item_node_wbtest.mbt:74") }
+      { let __mbt_aa_4065 = "no chip marked \{mark}"; mbt_compat::fail(__mbt_aa_4065, "nav_item_node_wbtest.mbt:74") }
     }
   }
 }
@@ -88,20 +88,20 @@ fn nav_chip_at(t : ui::Tester, mark : String) -> (Double, Double) {
 ///|
 test "a sidebar row stays lit as the pointer goes from its words onto a chip that tips and on across the chips" {
   let t = nav_chips_tester()
-  { let __mbt_aa_4055 = nav_row_lit(t); let __mbt_aa_4056 = 0.0; let __mbt_aa_4057 : String = "none lit"; if !(__mbt_aa_4055 == __mbt_aa_4056) { panic("assert_eq failed at nav_item_node_wbtest.mbt:82" + ": " + __mbt_aa_4057) } }
+  { let __mbt_aa_4066 = nav_row_lit(t); let __mbt_aa_4067 = 0.0; let __mbt_aa_4068 : String = "none lit"; if !(__mbt_aa_4066 == __mbt_aa_4067) { panic("assert_eq failed at nav_item_node_wbtest.mbt:82" + ": " + __mbt_aa_4068) } }
   let (x, y, _, _) = t.get(.Button, label="账号").rect
   t.move_to(x + 40.0, y + 12.0)
   t.run_for(dur_ms * 2.0)
-  { let __mbt_aa_4058 = nav_row_lit(t); let __mbt_aa_4059 = 1.0; let __mbt_aa_4060 : String = "lit on its words"; if !(__mbt_aa_4058 == __mbt_aa_4059) { panic("assert_eq failed at nav_item_node_wbtest.mbt:86" + ": " + __mbt_aa_4060) } }
+  { let __mbt_aa_4069 = nav_row_lit(t); let __mbt_aa_4070 = 1.0; let __mbt_aa_4071 : String = "lit on its words"; if !(__mbt_aa_4069 == __mbt_aa_4070) { panic("assert_eq failed at nav_item_node_wbtest.mbt:86" + ": " + __mbt_aa_4071) } }
   for mark in nav_chip_marks {
     let (cx, cy) = nav_chip_at(t, mark)
     t.move_to(cx, cy)
     // (at once and at rest: never faded out on the way)
-    { let __mbt_aa_4061 = nav_row_lit(t); let __mbt_aa_4062 = 1.0; let __mbt_aa_4063 : String = "lit the moment the pointer is on chip \{mark}"; if !(__mbt_aa_4061 == __mbt_aa_4062) { panic("assert_eq failed at nav_item_node_wbtest.mbt:91" + ": " + __mbt_aa_4063) } }
+    { let __mbt_aa_4072 = nav_row_lit(t); let __mbt_aa_4073 = 1.0; let __mbt_aa_4074 : String = "lit the moment the pointer is on chip \{mark}"; if !(__mbt_aa_4072 == __mbt_aa_4073) { panic("assert_eq failed at nav_item_node_wbtest.mbt:91" + ": " + __mbt_aa_4074) } }
     t.run_for(dur_ms * 2.0)
-    { let __mbt_aa_4064 = nav_row_lit(t); let __mbt_aa_4065 = 1.0; let __mbt_aa_4066 : String = "lit at rest on chip \{mark}"; if !(__mbt_aa_4064 == __mbt_aa_4065) { panic("assert_eq failed at nav_item_node_wbtest.mbt:93" + ": " + __mbt_aa_4066) } }
+    { let __mbt_aa_4075 = nav_row_lit(t); let __mbt_aa_4076 = 1.0; let __mbt_aa_4077 : String = "lit at rest on chip \{mark}"; if !(__mbt_aa_4075 == __mbt_aa_4076) { panic("assert_eq failed at nav_item_node_wbtest.mbt:93" + ": " + __mbt_aa_4077) } }
   }
   t.move_to(310.0, 190.0)
   t.run_for(dur_ms * 2.0)
-  { let __mbt_aa_4067 = nav_row_lit(t); let __mbt_aa_4068 = 0.0; let __mbt_aa_4069 : String = "out once the pointer is off the row"; if !(__mbt_aa_4067 == __mbt_aa_4068) { panic("assert_eq failed at nav_item_node_wbtest.mbt:97" + ": " + __mbt_aa_4069) } }
+  { let __mbt_aa_4078 = nav_row_lit(t); let __mbt_aa_4079 = 0.0; let __mbt_aa_4080 : String = "out once the pointer is off the row"; if !(__mbt_aa_4078 == __mbt_aa_4079) { panic("assert_eq failed at nav_item_node_wbtest.mbt:97" + ": " + __mbt_aa_4080) } }
 }

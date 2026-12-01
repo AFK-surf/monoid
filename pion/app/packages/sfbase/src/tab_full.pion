@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 314feb28f7e8731aa8ea434ba63d4df8b9189ca6eeba88f70a64cd6d947e6b5b
+// abi-sha256: 0b93a319732fa53272b1eac39c6e5283e541e5b5bd088d2cd3435db55b9311ee
 
 import "signals"
 import "ui"
@@ -62,16 +62,29 @@ pub fn full_asked() -> Bool {
 
 ///|
 /// Tab `tab` of chat `r`'s side panel over the whole window; `lone`: put in the panel only to go there (full_lone).
-pub fn tab_full_open(r : ChatRef, tab : String, lone? : Bool) -> Unit {
+/// `drop_prev`: drop an active `lone` tab being replaced by a different tab (false when the caller already replaced it).
+pub fn tab_full_open(r : ChatRef, tab : String, lone? : Bool, drop_prev? : Bool) -> Unit {
   let lone = match lone { Some(__mbt_v) => __mbt_v, None => false }
+  let drop_prev = match drop_prev { Some(__mbt_v) => __mbt_v, None => true }
 
   // (in a window of its own: that window to the front instead, window.mbt's tab_window_front)
   if tab_window_front(r, tab) is Some(_) {
     return
   }
+  let next : TabFull = TabFull::{ chat: r, tab: tab }
+  let drop = match tab_full.untracked() {
+    Some(prev) if drop_prev && full_lone.v && (prev.tab != tab || prev.chat.station != r.station || prev.chat.session != r.session) => Some(prev)
+    _ => None
+  }
   tab_viewer_moves(r.station + ":" + r.session, tab)
+  signals::start_batch()
   full_lone.v = lone
-  tab_full.set(Some(TabFull::{ chat: r, tab: tab }))
+  tab_full.set(Some(next))
+  match drop {
+    Some(prev) => (tab_full_drop.v)(prev)
+    Option::None => ()
+  }
+  signals::end_batch()
 }
 
 ///|

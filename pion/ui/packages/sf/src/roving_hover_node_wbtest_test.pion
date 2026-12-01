@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -83,17 +83,17 @@ fn rove_whole(t : ui::Tester, k : Int) -> Array[(Double, Double, Double, Double,
 ///|
 test "a row's shared hover ground: faded in under the first tool the pointer comes to, from nowhere else" {
   let t = rove_tester()
-  { let __mbt_aa_7269 = rove_grounds(t); let __mbt_aa_7270 : String = "none lit"; if !(__mbt_aa_7269 == []) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:80" + ": " + __mbt_aa_7270) } }
+  { let __mbt_aa_7280 = rove_grounds(t); let __mbt_aa_7281 : String = "none lit"; if !(__mbt_aa_7280 == []) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:80" + ": " + __mbt_aa_7281) } }
   let (x, y) = rove_mid(rove_tool(t, 0))
   t.move_to(x, y)
   t.run_for(rove_in_ms / 2.0)
   let half = rove_grounds(t)
   let (tx, ty, tw, th) = rove_tool(t, 0)
-  { let __mbt_aa_7271 = half.length(); let __mbt_aa_7272 = 1; let __mbt_aa_7273 : String = "one: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = half; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7271 == __mbt_aa_7272) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:86" + ": " + __mbt_aa_7273) } }
-  { let __mbt_aa_7274 = (half[0].0, half[0].1, half[0].2, half[0].3); let __mbt_aa_7275 = (tx, ty, tw, th); let __mbt_aa_7276 : String = "where the tool is"; if !(__mbt_aa_7274 == __mbt_aa_7275) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:87" + ": " + __mbt_aa_7276) } }
-  { let __mbt_aa_7277 = half[0].4 > 0.0 && half[0].4 < 1.0; let __mbt_aa_7278 : String = "fading in: \{mbt_compat::double_to_string(half[0].4)}"; if !(__mbt_aa_7277) { panic("assertion failed at roving_hover_node_wbtest.mbt:88: " + __mbt_aa_7278) } }
+  { let __mbt_aa_7282 = half.length(); let __mbt_aa_7283 = 1; let __mbt_aa_7284 : String = "one: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = half; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7282 == __mbt_aa_7283) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:86" + ": " + __mbt_aa_7284) } }
+  { let __mbt_aa_7285 = (half[0].0, half[0].1, half[0].2, half[0].3); let __mbt_aa_7286 = (tx, ty, tw, th); let __mbt_aa_7287 : String = "where the tool is"; if !(__mbt_aa_7285 == __mbt_aa_7286) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:87" + ": " + __mbt_aa_7287) } }
+  { let __mbt_aa_7288 = half[0].4 > 0.0 && half[0].4 < 1.0; let __mbt_aa_7289 : String = "fading in: \{mbt_compat::double_to_string(half[0].4)}"; if !(__mbt_aa_7288) { panic("assertion failed at roving_hover_node_wbtest.mbt:88: " + __mbt_aa_7289) } }
   t.run_for(rove_over_ms)
-  { let __mbt_aa_7279 = rove_grounds(t); let __mbt_aa_7280 = rove_whole(t, 0); let __mbt_aa_7281 : String = "whole under it"; if !(__mbt_aa_7279 == __mbt_aa_7280) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:90" + ": " + __mbt_aa_7281) } }
+  { let __mbt_aa_7290 = rove_grounds(t); let __mbt_aa_7291 = rove_whole(t, 0); let __mbt_aa_7292 : String = "whole under it"; if !(__mbt_aa_7290 == __mbt_aa_7291) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:90" + ": " + __mbt_aa_7292) } }
 }
 
 ///|
@@ -104,30 +104,30 @@ test "a row's shared hover ground: the pointer gone to the next, from where it w
   t.run_for(rove_over_ms)
   let (x, y) = rove_mid(rove_tool(t, 1))
   t.move_to(x, y)
-  { let __mbt_aa_7282 = rove_grounds(t); let __mbt_aa_7283 = rove_whole(t, 0); let __mbt_aa_7284 : String = "as the pointer comes: where it was"; if !(__mbt_aa_7282 == __mbt_aa_7283) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:101" + ": " + __mbt_aa_7284) } }
+  { let __mbt_aa_7293 = rove_grounds(t); let __mbt_aa_7294 = rove_whole(t, 0); let __mbt_aa_7295 : String = "as the pointer comes: where it was"; if !(__mbt_aa_7293 == __mbt_aa_7294) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:101" + ": " + __mbt_aa_7295) } }
   t.run_for(rove_mid_ms)
   let mid = rove_grounds(t)
-  { let __mbt_aa_7285 = mid.length(); let __mbt_aa_7286 = 1; let __mbt_aa_7287 : String = "one ground on its way: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mid; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7285 == __mbt_aa_7286) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:104" + ": " + __mbt_aa_7287) } }
+  { let __mbt_aa_7296 = mid.length(); let __mbt_aa_7297 = 1; let __mbt_aa_7298 : String = "one ground on its way: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mid; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7296 == __mbt_aa_7297) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:104" + ": " + __mbt_aa_7298) } }
   let (from, to) = (rove_mid(rove_tool(t, 0)).0, rove_mid(rove_tool(t, 1)).0)
   let m = mid[0].0 + mid[0].2 / 2.0
-  { let __mbt_aa_7288 = m > from && m < to; let __mbt_aa_7289 : String = "on its way: \{mbt_compat::double_to_string(m)} between \{mbt_compat::double_to_string(from)} and \{mbt_compat::double_to_string(to)}"; if !(__mbt_aa_7288) { panic("assertion failed at roving_hover_node_wbtest.mbt:107: " + __mbt_aa_7289) } }
-  { let __mbt_aa_7290 = mid[0].4; let __mbt_aa_7291 = 1.0; let __mbt_aa_7292 : String = "whole on its way"; if !(__mbt_aa_7290 == __mbt_aa_7291) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:108" + ": " + __mbt_aa_7292) } }
+  { let __mbt_aa_7299 = m > from && m < to; let __mbt_aa_7300 : String = "on its way: \{mbt_compat::double_to_string(m)} between \{mbt_compat::double_to_string(from)} and \{mbt_compat::double_to_string(to)}"; if !(__mbt_aa_7299) { panic("assertion failed at roving_hover_node_wbtest.mbt:107: " + __mbt_aa_7300) } }
+  { let __mbt_aa_7301 = mid[0].4; let __mbt_aa_7302 = 1.0; let __mbt_aa_7303 : String = "whole on its way"; if !(__mbt_aa_7301 == __mbt_aa_7302) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:108" + ": " + __mbt_aa_7303) } }
   // (on to a third on its way: from where it is then)
   let (x, y) = rove_mid(rove_tool(t, 2))
   t.move_to(x, y)
-  { let __mbt_aa_7293 = rove_grounds(t); let __mbt_aa_7294 = mid; let __mbt_aa_7295 : String = "turned: from where it was on its way"; if !(__mbt_aa_7293 == __mbt_aa_7294) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:112" + ": " + __mbt_aa_7295) } }
+  { let __mbt_aa_7304 = rove_grounds(t); let __mbt_aa_7305 = mid; let __mbt_aa_7306 : String = "turned: from where it was on its way"; if !(__mbt_aa_7304 == __mbt_aa_7305) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:112" + ": " + __mbt_aa_7306) } }
   t.run_for(rove_over_ms)
-  { let __mbt_aa_7296 = rove_grounds(t); let __mbt_aa_7297 = rove_whole(t, 2); let __mbt_aa_7298 : String = "under the third"; if !(__mbt_aa_7296 == __mbt_aa_7297) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:114" + ": " + __mbt_aa_7298) } }
+  { let __mbt_aa_7307 = rove_grounds(t); let __mbt_aa_7308 = rove_whole(t, 2); let __mbt_aa_7309 : String = "under the third"; if !(__mbt_aa_7307 == __mbt_aa_7308) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:114" + ": " + __mbt_aa_7309) } }
   // (off the row: fading out where it was, then none)
   t.leave()
   t.run_for(rove_out_ms / 2.0)
   let out = rove_grounds(t)
   let (tx, ty, tw, th) = rove_tool(t, 2)
-  { let __mbt_aa_7299 = out.length(); let __mbt_aa_7300 = 1; let __mbt_aa_7301 : String = "fading: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = out; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7299 == __mbt_aa_7300) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:120" + ": " + __mbt_aa_7301) } }
-  { let __mbt_aa_7302 = (out[0].0, out[0].1, out[0].2, out[0].3); let __mbt_aa_7303 = (tx, ty, tw, th); let __mbt_aa_7304 : String = "where it was"; if !(__mbt_aa_7302 == __mbt_aa_7303) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:121" + ": " + __mbt_aa_7304) } }
-  { let __mbt_aa_7305 = out[0].4 > 0.0 && out[0].4 < 1.0; let __mbt_aa_7306 : String = "fading out: \{mbt_compat::double_to_string(out[0].4)}"; if !(__mbt_aa_7305) { panic("assertion failed at roving_hover_node_wbtest.mbt:122: " + __mbt_aa_7306) } }
+  { let __mbt_aa_7310 = out.length(); let __mbt_aa_7311 = 1; let __mbt_aa_7312 : String = "fading: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = out; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7310 == __mbt_aa_7311) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:120" + ": " + __mbt_aa_7312) } }
+  { let __mbt_aa_7313 = (out[0].0, out[0].1, out[0].2, out[0].3); let __mbt_aa_7314 = (tx, ty, tw, th); let __mbt_aa_7315 : String = "where it was"; if !(__mbt_aa_7313 == __mbt_aa_7314) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:121" + ": " + __mbt_aa_7315) } }
+  { let __mbt_aa_7316 = out[0].4 > 0.0 && out[0].4 < 1.0; let __mbt_aa_7317 : String = "fading out: \{mbt_compat::double_to_string(out[0].4)}"; if !(__mbt_aa_7316) { panic("assertion failed at roving_hover_node_wbtest.mbt:122: " + __mbt_aa_7317) } }
   t.run_for(rove_over_ms)
-  { let __mbt_aa_7307 = rove_grounds(t); let __mbt_aa_7308 : String = "gone"; if !(__mbt_aa_7307 == []) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:124" + ": " + __mbt_aa_7308) } }
+  { let __mbt_aa_7318 = rove_grounds(t); let __mbt_aa_7319 : String = "gone"; if !(__mbt_aa_7318 == []) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:124" + ": " + __mbt_aa_7319) } }
 }
 
 ///|
@@ -141,9 +141,9 @@ test "a row's shared hover ground: the pointer back on the row as it fades out, 
   let fading = rove_grounds(t)
   let (x, y) = rove_mid(rove_tool(t, 1))
   t.move_to(x, y)
-  { let __mbt_aa_7309 = rove_grounds(t); let __mbt_aa_7310 = fading; let __mbt_aa_7311 : String = "from where it was, as much of it seen"; if !(__mbt_aa_7309 == __mbt_aa_7310) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:138" + ": " + __mbt_aa_7311) } }
+  { let __mbt_aa_7320 = rove_grounds(t); let __mbt_aa_7321 = fading; let __mbt_aa_7322 : String = "from where it was, as much of it seen"; if !(__mbt_aa_7320 == __mbt_aa_7321) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:138" + ": " + __mbt_aa_7322) } }
   t.run_for(rove_over_ms)
-  { let __mbt_aa_7312 = rove_grounds(t); let __mbt_aa_7313 = rove_whole(t, 1); let __mbt_aa_7314 : String = "under the one it came to"; if !(__mbt_aa_7312 == __mbt_aa_7313) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:140" + ": " + __mbt_aa_7314) } }
+  { let __mbt_aa_7323 = rove_grounds(t); let __mbt_aa_7324 = rove_whole(t, 1); let __mbt_aa_7325 : String = "under the one it came to"; if !(__mbt_aa_7323 == __mbt_aa_7324) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:140" + ": " + __mbt_aa_7325) } }
 }
 
 ///|
@@ -151,15 +151,15 @@ test "a row's shared hover ground: the keyboard's focus taken along the row, the
   let t = rove_tester()
   t.tab()
   t.run_for(rove_over_ms)
-  { let __mbt_aa_7315 = rove_grounds(t); let __mbt_aa_7316 = rove_whole(t, 0); let __mbt_aa_7317 : String = "under the first, focused"; if !(__mbt_aa_7315 == __mbt_aa_7316) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:148" + ": " + __mbt_aa_7317) } }
+  { let __mbt_aa_7326 = rove_grounds(t); let __mbt_aa_7327 = rove_whole(t, 0); let __mbt_aa_7328 : String = "under the first, focused"; if !(__mbt_aa_7326 == __mbt_aa_7327) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:148" + ": " + __mbt_aa_7328) } }
   t.tab()
-  { let __mbt_aa_7318 = rove_grounds(t); let __mbt_aa_7319 = rove_whole(t, 0); let __mbt_aa_7320 : String = "as the focus goes on: where it was"; if !(__mbt_aa_7318 == __mbt_aa_7319) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:150" + ": " + __mbt_aa_7320) } }
+  { let __mbt_aa_7329 = rove_grounds(t); let __mbt_aa_7330 = rove_whole(t, 0); let __mbt_aa_7331 : String = "as the focus goes on: where it was"; if !(__mbt_aa_7329 == __mbt_aa_7330) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:150" + ": " + __mbt_aa_7331) } }
   t.run_for(rove_mid_ms)
   let mid = rove_grounds(t)
   let (from, to) = (rove_mid(rove_tool(t, 0)).0, rove_mid(rove_tool(t, 1)).0)
-  { let __mbt_aa_7321 = mid.length() == 1 && mid[0].0 + mid[0].2 / 2.0 > from && mid[0].0 + mid[0].2 / 2.0 < to; let __mbt_aa_7322 : String = "on its way: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mid; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7321) { panic("assertion failed at roving_hover_node_wbtest.mbt:154: " + __mbt_aa_7322) } }
+  { let __mbt_aa_7332 = mid.length() == 1 && mid[0].0 + mid[0].2 / 2.0 > from && mid[0].0 + mid[0].2 / 2.0 < to; let __mbt_aa_7333 : String = "on its way: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mid; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7332) { panic("assertion failed at roving_hover_node_wbtest.mbt:154: " + __mbt_aa_7333) } }
   t.run_for(rove_over_ms)
-  { let __mbt_aa_7323 = rove_grounds(t); let __mbt_aa_7324 = rove_whole(t, 1); let __mbt_aa_7325 : String = "under the second, focused"; if !(__mbt_aa_7323 == __mbt_aa_7324) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:156" + ": " + __mbt_aa_7325) } }
+  { let __mbt_aa_7334 = rove_grounds(t); let __mbt_aa_7335 = rove_whole(t, 1); let __mbt_aa_7336 : String = "under the second, focused"; if !(__mbt_aa_7334 == __mbt_aa_7335) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:156" + ": " + __mbt_aa_7336) } }
 }
 
 ///|
@@ -169,18 +169,18 @@ test "a row's shared hover ground: a finger's press lit under the tool at once, 
   let (x, y) = rove_mid(rove_tool(t, 1))
   t.touch(0, x, y)
   t.draw()
-  { let __mbt_aa_7326 = rove_grounds(t); let __mbt_aa_7327 = rove_whole(t, 1); let __mbt_aa_7328 : String = "pressed: at once, under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rove_grounds(t); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7326 == __mbt_aa_7327) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:166" + ": " + __mbt_aa_7328) } }
+  { let __mbt_aa_7337 = rove_grounds(t); let __mbt_aa_7338 = rove_whole(t, 1); let __mbt_aa_7339 : String = "pressed: at once, under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rove_grounds(t); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7337 == __mbt_aa_7338) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:166" + ": " + __mbt_aa_7339) } }
   t.touch(2, x, y)
   t.draw()
-  { let __mbt_aa_7329 = rove_grounds(t); let __mbt_aa_7330 : String = "let go: out at once"; if !(__mbt_aa_7329 == []) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:169" + ": " + __mbt_aa_7330) } }
+  { let __mbt_aa_7340 = rove_grounds(t); let __mbt_aa_7341 : String = "let go: out at once"; if !(__mbt_aa_7340 == []) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:169" + ": " + __mbt_aa_7341) } }
   let (x, y) = rove_mid(rove_tool(t, 2))
   t.touch(0, x, y)
   t.draw()
-  { let __mbt_aa_7331 = rove_grounds(t); let __mbt_aa_7332 = rove_whole(t, 2); let __mbt_aa_7333 : String = "the next pressed: at once, under it, from nowhere"; if !(__mbt_aa_7331 == __mbt_aa_7332) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:173" + ": " + __mbt_aa_7333) } }
+  { let __mbt_aa_7342 = rove_grounds(t); let __mbt_aa_7343 = rove_whole(t, 2); let __mbt_aa_7344 : String = "the next pressed: at once, under it, from nowhere"; if !(__mbt_aa_7342 == __mbt_aa_7343) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:173" + ": " + __mbt_aa_7344) } }
   t.touch(2, x, y)
   t.draw()
   t.run_for(rove_over_ms)
-  { let __mbt_aa_7334 = rove_grounds(t); let __mbt_aa_7335 : String = "none"; if !(__mbt_aa_7334 == []) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:177" + ": " + __mbt_aa_7335) } }
+  { let __mbt_aa_7345 = rove_grounds(t); let __mbt_aa_7346 : String = "none"; if !(__mbt_aa_7345 == []) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:177" + ": " + __mbt_aa_7346) } }
 }
 
 ///|
@@ -197,10 +197,10 @@ test "roving_hover_node: critically damped handoff from tool 0 to tool 1 never o
   for _ in 0..<25 {
     t.run_for(step)
     let gs = rove_grounds(t)
-    { let __mbt_aa_7336 = gs.length(); let __mbt_aa_7337 = 1; let __mbt_aa_7338 : String = "one ground during handoff: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = gs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7336 == __mbt_aa_7337) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:194" + ": " + __mbt_aa_7338) } }
+    { let __mbt_aa_7347 = gs.length(); let __mbt_aa_7348 = 1; let __mbt_aa_7349 : String = "one ground during handoff: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = gs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7347 == __mbt_aa_7348) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:194" + ": " + __mbt_aa_7349) } }
     let gx = gs[0].0
-    { let __mbt_aa_7339 = gx >= left0 - 0.01 && gx <= left1 + 0.01; let __mbt_aa_7340 : String = "roving hover overshot [\{mbt_compat::double_to_string(left0)}, \{mbt_compat::double_to_string(left1)}]: gx=\{mbt_compat::double_to_string(gx)}"; if !(__mbt_aa_7339) { panic("assertion failed at roving_hover_node_wbtest.mbt:196: " + __mbt_aa_7340) } }
+    { let __mbt_aa_7350 = gx >= left0 - 0.01 && gx <= left1 + 0.01; let __mbt_aa_7351 : String = "roving hover overshot [\{mbt_compat::double_to_string(left0)}, \{mbt_compat::double_to_string(left1)}]: gx=\{mbt_compat::double_to_string(gx)}"; if !(__mbt_aa_7350) { panic("assertion failed at roving_hover_node_wbtest.mbt:196: " + __mbt_aa_7351) } }
   }
   t.run_for(rove_over_ms)
-  { let __mbt_aa_7341 = rove_grounds(t); let __mbt_aa_7342 = rove_whole(t, 1); let __mbt_aa_7343 : String = "settled on tool 1"; if !(__mbt_aa_7341 == __mbt_aa_7342) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:199" + ": " + __mbt_aa_7343) } }
+  { let __mbt_aa_7352 = rove_grounds(t); let __mbt_aa_7353 = rove_whole(t, 1); let __mbt_aa_7354 : String = "settled on tool 1"; if !(__mbt_aa_7352 == __mbt_aa_7353) { panic("assert_eq failed at roving_hover_node_wbtest.mbt:199" + ": " + __mbt_aa_7354) } }
 }

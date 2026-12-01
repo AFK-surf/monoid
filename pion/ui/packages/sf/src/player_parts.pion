@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "motion"
@@ -385,7 +385,7 @@ fn view_for(key : String, margin? : Double) -> PlayerView {
 /// down), while its view is open: what a viewer closing it flies back from.
 pub fn player_picture_at(key : String) -> Option[(Double, Double, Double, Double)] {
   match mbt_compat::ordered_map_get_mapkey(player_views, key) {
-    Option::Some(__mbt_sp_5069) if (match __mbt_sp_5069.placed_by { Some(f) => true, _ => false }) => match __mbt_sp_5069.placed_by { Some(f) => f(), _ => panic("unreachable") }
+    Option::Some(__mbt_sp_5080) if (match __mbt_sp_5080.placed_by { Some(f) => true, _ => false }) => match __mbt_sp_5080.placed_by { Some(f) => f(), _ => panic("unreachable") }
     _ => Option::None
   }
 }

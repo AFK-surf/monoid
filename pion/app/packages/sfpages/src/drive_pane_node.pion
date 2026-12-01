@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "hostapi"
 import "mbt_compat"
@@ -126,8 +126,8 @@ fn fpane_read(src : sfbase::Source, station : String, root : String, path : Stri
     fpane.reading.set(true)
   }
   let parts : Array[Bytes] = []
-  let __mbt_cap_21_e = e; let __mbt_cap_21_key = key; let __mbt_cap_21_parts = parts; let __mbt_cap_21_path = path; let __mbt_cap_21_root = root; let __mbt_cap_21_src = src; let __mbt_cap_21_station = station; let __mbt_cap_21_way = way; ()
-  __mbt_local_fpane_read_next_21(__mbt_cap_21_e, __mbt_cap_21_key, __mbt_cap_21_parts, __mbt_cap_21_path, __mbt_cap_21_root, __mbt_cap_21_src, __mbt_cap_21_station, __mbt_cap_21_way, 0)
+  let __mbt_cap_23_e = e; let __mbt_cap_23_key = key; let __mbt_cap_23_parts = parts; let __mbt_cap_23_path = path; let __mbt_cap_23_root = root; let __mbt_cap_23_src = src; let __mbt_cap_23_station = station; let __mbt_cap_23_way = way; ()
+  __mbt_local_fpane_read_next_23(__mbt_cap_23_e, __mbt_cap_23_key, __mbt_cap_23_parts, __mbt_cap_23_path, __mbt_cap_23_root, __mbt_cap_23_src, __mbt_cap_23_station, __mbt_cap_23_way, 0)
 }
 
 ///|
@@ -204,7 +204,7 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
                 // (its path, in the code's letters, on one line, cut where it does not fit)
                 values.box(fn(p) {
                   p
-                  .words_runs(.By(fn() { [text::span(abs, mono=true)] }), look={ let __mbt_su_b_3024 : view::WordsLook = view::words_plain; view::WordsLook::{ size: sf::theme().t.caption, weight: __mbt_su_b_3024.weight, line: __mbt_su_b_3024.line, wrap: false, tracking: __mbt_su_b_3024.tracking, balance: __mbt_su_b_3024.balance, max_lines: 1, tabular: __mbt_su_b_3024.tabular, diagonal_fractions: __mbt_su_b_3024.diagonal_fractions } }, loc="src/sfpages/drive_pane_node.mbt:262:19-263:176@stillfail")
+                  .words_runs(.By(fn() { [text::span(abs, mono=true)] }), look={ let __mbt_su_b_3244 : view::WordsLook = view::words_plain; view::WordsLook::{ size: sf::theme().t.caption, weight: __mbt_su_b_3244.weight, line: __mbt_su_b_3244.line, wrap: false, tracking: __mbt_su_b_3244.tracking, balance: __mbt_su_b_3244.balance, max_lines: 1, tabular: __mbt_su_b_3244.tabular, diagonal_fractions: __mbt_su_b_3244.diagonal_fractions } }, loc="src/sfpages/drive_pane_node.mbt:262:19-263:176@stillfail")
                   .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/drive_pane_node.mbt:262:19-264:56@stillfail")
                   |> ignore
                 }, loc="src/sfpages/drive_pane_node.mbt:261:17-266:19@stillfail")
@@ -319,7 +319,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
                   if signals::untracked(i) < blocks.length() {
                     c.box(fn(w) {
                       w
-                      .words_runs(.By(fn() { [text::span(blocks[i()], mono=true)] }), look={ let __mbt_su_b_3025 : view::WordsLook = view::words_plain; view::WordsLook::{ size: sf::theme().t.caption, weight: __mbt_su_b_3025.weight, line: __mbt_su_b_3025.line, wrap: true, tracking: __mbt_su_b_3025.tracking, balance: __mbt_su_b_3025.balance, max_lines: __mbt_su_b_3025.max_lines, tabular: __mbt_su_b_3025.tabular, diagonal_fractions: __mbt_su_b_3025.diagonal_fractions } }, loc="src/sfpages/drive_pane_node.mbt:394:25-395:175@stillfail")
+                      .words_runs(.By(fn() { [text::span(blocks[i()], mono=true)] }), look={ let __mbt_su_b_3245 : view::WordsLook = view::words_plain; view::WordsLook::{ size: sf::theme().t.caption, weight: __mbt_su_b_3245.weight, line: __mbt_su_b_3245.line, wrap: true, tracking: __mbt_su_b_3245.tracking, balance: __mbt_su_b_3245.balance, max_lines: __mbt_su_b_3245.max_lines, tabular: __mbt_su_b_3245.tabular, diagonal_fractions: __mbt_su_b_3245.diagonal_fractions } }, loc="src/sfpages/drive_pane_node.mbt:394:25-395:175@stillfail")
                       .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/drive_pane_node.mbt:394:25-396:62@stillfail")
                       |> ignore
                     }, loc="src/sfpages/drive_pane_node.mbt:393:23-398:25@stillfail")
@@ -490,17 +490,17 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
 /// The start of a text a preview shows (TEXT_PART).
 // moved to 00_init_order.pion: preview_text_part
 
-fn __mbt_local_fpane_read_next_21(__mbt_cap_21_e : sfbase::DvEntry, __mbt_cap_21_key : String, __mbt_cap_21_parts : Array[Bytes], __mbt_cap_21_path : String, __mbt_cap_21_root : String, __mbt_cap_21_src : sfbase::Source, __mbt_cap_21_station : String, __mbt_cap_21_way : String, got : Int) -> Unit {
-  let want = if __mbt_cap_21_way == "text" {
-    sf::dmin(fpane_text_part.to_double(), __mbt_cap_21_e.size).to_int()
+fn __mbt_local_fpane_read_next_23(__mbt_cap_23_e : sfbase::DvEntry, __mbt_cap_23_key : String, __mbt_cap_23_parts : Array[Bytes], __mbt_cap_23_path : String, __mbt_cap_23_root : String, __mbt_cap_23_src : sfbase::Source, __mbt_cap_23_station : String, __mbt_cap_23_way : String, got : Int) -> Unit {
+  let want = if __mbt_cap_23_way == "text" {
+    sf::dmin(fpane_text_part.to_double(), __mbt_cap_23_e.size).to_int()
   } else {
     sfbase::drive_part
   }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::string(__mbt_cap_21_station)), ("root", mbt_compat::MbtJson::string(__mbt_cap_21_root)), ("path", mbt_compat::MbtJson::string(__mbt_cap_21_path)), ("offset", mbt_compat::MbtJson::number(got.to_double())), ("length", mbt_compat::MbtJson::number(want.to_double()))])
-  sfbase::drive_keep(p, "file", __mbt_cap_21_e.mtime, __mbt_cap_21_e.size)
-  (__mbt_cap_21_src.read_bytes)("drive.read", mbt_compat::MbtJson::object(p), fn(r) {
+  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::string(__mbt_cap_23_station)), ("root", mbt_compat::MbtJson::string(__mbt_cap_23_root)), ("path", mbt_compat::MbtJson::string(__mbt_cap_23_path)), ("offset", mbt_compat::MbtJson::number(got.to_double())), ("length", mbt_compat::MbtJson::number(want.to_double()))])
+  sfbase::drive_keep(p, "file", __mbt_cap_23_e.mtime, __mbt_cap_23_e.size)
+  (__mbt_cap_23_src.read_bytes)("drive.read", mbt_compat::MbtJson::object(p), fn(r) {
     // (another file chosen since: what comes is let go)
-    if fpane.key != __mbt_cap_21_key {
+    if fpane.key != __mbt_cap_23_key {
       return
     }
     match r {
@@ -509,23 +509,23 @@ fn __mbt_local_fpane_read_next_21(__mbt_cap_21_e : sfbase::DvEntry, __mbt_cap_21
           Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
           _ => got + bytes.length()
         }
-        __mbt_cap_21_parts.push(bytes)
+        __mbt_cap_23_parts.push(bytes)
         let now = got + bytes.length()
-        if __mbt_cap_21_way == "text" {
+        if __mbt_cap_23_way == "text" {
           let (words, _) = hostapi::decode_text(bytes, truncated=total > now)
           fpane.failed.set("")
           fpane.reading.set(false)
           fpane.text.set(Some(words))
         } else if bytes.length() > 0 && now < total {
-          __mbt_local_fpane_read_next_21(__mbt_cap_21_e, __mbt_cap_21_key, __mbt_cap_21_parts, __mbt_cap_21_path, __mbt_cap_21_root, __mbt_cap_21_src, __mbt_cap_21_station, __mbt_cap_21_way, now)
+          __mbt_local_fpane_read_next_23(__mbt_cap_23_e, __mbt_cap_23_key, __mbt_cap_23_parts, __mbt_cap_23_path, __mbt_cap_23_root, __mbt_cap_23_src, __mbt_cap_23_station, __mbt_cap_23_way, now)
         } else {
           let whole : Array[Byte] = { mbt_compat::arr_capacity_check(now); [] }
-          for b in __mbt_cap_21_parts {
+          for b in __mbt_cap_23_parts {
             for i in 0..<b.length() {
               whole.push(b[i])
             }
           }
-          let name = "mem:files-pane/" + __mbt_cap_21_key
+          let name = "mem:files-pane/" + __mbt_cap_23_key
           ui::add_image(name, mbt_compat::bytes_from_array(mbt_compat::array_slice_clamp(whole, 0, whole.length())))
           fpane.failed.set("")
           fpane.reading.set(false)

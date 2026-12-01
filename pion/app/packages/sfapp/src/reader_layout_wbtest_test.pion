@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -113,19 +113,19 @@ test "小屏: the layout a sheet half the window tall, each of its words and con
     ("目录", 65.0, 802.0, 24.0, 16.0),
     ("排版", 183.0, 802.0, 24.0, 16.0),
   ]
-  { let __mbt_aa_23692 = words; let __mbt_aa_23693 = old; if !(__mbt_aa_23692 == __mbt_aa_23693) { panic("assert_eq failed at reader_layout_wbtest.mbt:98") } }
+  { let __mbt_aa_23804 = words; let __mbt_aa_23805 = old; if !(__mbt_aa_23804 == __mbt_aa_23805) { panic("assert_eq failed at reader_layout_wbtest.mbt:98") } }
   // its controls where the old ones were read out (the sliders now named by their rows)
-  { let __mbt_aa_23694 = layout_control(t, .Button, "文 纸白").0; let __mbt_aa_23695 = (26.0, 494.0, 63.5, 64.0); if !(__mbt_aa_23694 == __mbt_aa_23695) { panic("assert_eq failed at reader_layout_wbtest.mbt:100") } }
-  { let __mbt_aa_23696 = layout_control(t, .Button, "文 护眼").0; let __mbt_aa_23697 = (97.5, 494.0, 63.5, 64.0); if !(__mbt_aa_23696 == __mbt_aa_23697) { panic("assert_eq failed at reader_layout_wbtest.mbt:101") } }
-  { let __mbt_aa_23698 = layout_control(t, .Button, "文 浅灰").0; let __mbt_aa_23699 = (169.0, 494.0, 63.5, 64.0); if !(__mbt_aa_23698 == __mbt_aa_23699) { panic("assert_eq failed at reader_layout_wbtest.mbt:102") } }
-  { let __mbt_aa_23700 = layout_control(t, .Button, "减小字号").0; let __mbt_aa_23701 = (34.0, 602.0, 44.0, 32.0); if !(__mbt_aa_23700 == __mbt_aa_23701) { panic("assert_eq failed at reader_layout_wbtest.mbt:103") } }
-  { let __mbt_aa_23702 = layout_control(t, .Button, "增大字号").0; let __mbt_aa_23703 = (312.0, 602.0, 44.0, 32.0); if !(__mbt_aa_23702 == __mbt_aa_23703) { panic("assert_eq failed at reader_layout_wbtest.mbt:104") } }
-  { let __mbt_aa_23704 = layout_control(t, .Slider, "行距"); let __mbt_aa_23705 = ((84.0, 652.0, 222.0, 28.0), "1.7"); if !(__mbt_aa_23704 == __mbt_aa_23705) { panic("assert_eq failed at reader_layout_wbtest.mbt:105") } }
-  { let __mbt_aa_23706 = layout_control(t, .Slider, "边距"); let __mbt_aa_23707 = ((84.0, 690.0, 222.0, 28.0), "22"); if !(__mbt_aa_23706 == __mbt_aa_23707) { panic("assert_eq failed at reader_layout_wbtest.mbt:106") } }
-  { let __mbt_aa_23708 = layout_control(t, .Radio, "宋体").0; let __mbt_aa_23709 = (29.0, 757.0, 80.0, 30.0); if !(__mbt_aa_23708 == __mbt_aa_23709) { panic("assert_eq failed at reader_layout_wbtest.mbt:107") } }
-  { let __mbt_aa_23710 = layout_control(t, .Radio, "黑体").0; let __mbt_aa_23711 = (111.0, 757.0, 80.0, 30.0); if !(__mbt_aa_23710 == __mbt_aa_23711) { panic("assert_eq failed at reader_layout_wbtest.mbt:108") } }
-  { let __mbt_aa_23712 = layout_control(t, .Radio, "首行缩进").0; let __mbt_aa_23713 = (211.0, 757.0, 84.0, 30.0); if !(__mbt_aa_23712 == __mbt_aa_23713) { panic("assert_eq failed at reader_layout_wbtest.mbt:109") } }
-  { let __mbt_aa_23714 = layout_control(t, .Radio, "顶格").0; let __mbt_aa_23715 = (297.0, 757.0, 76.0, 30.0); if !(__mbt_aa_23714 == __mbt_aa_23715) { panic("assert_eq failed at reader_layout_wbtest.mbt:110") } }
+  { let __mbt_aa_23806 = layout_control(t, .Button, "文 纸白").0; let __mbt_aa_23807 = (26.0, 494.0, 63.5, 64.0); if !(__mbt_aa_23806 == __mbt_aa_23807) { panic("assert_eq failed at reader_layout_wbtest.mbt:100") } }
+  { let __mbt_aa_23808 = layout_control(t, .Button, "文 护眼").0; let __mbt_aa_23809 = (97.5, 494.0, 63.5, 64.0); if !(__mbt_aa_23808 == __mbt_aa_23809) { panic("assert_eq failed at reader_layout_wbtest.mbt:101") } }
+  { let __mbt_aa_23810 = layout_control(t, .Button, "文 浅灰").0; let __mbt_aa_23811 = (169.0, 494.0, 63.5, 64.0); if !(__mbt_aa_23810 == __mbt_aa_23811) { panic("assert_eq failed at reader_layout_wbtest.mbt:102") } }
+  { let __mbt_aa_23812 = layout_control(t, .Button, "减小字号").0; let __mbt_aa_23813 = (34.0, 602.0, 44.0, 32.0); if !(__mbt_aa_23812 == __mbt_aa_23813) { panic("assert_eq failed at reader_layout_wbtest.mbt:103") } }
+  { let __mbt_aa_23814 = layout_control(t, .Button, "增大字号").0; let __mbt_aa_23815 = (312.0, 602.0, 44.0, 32.0); if !(__mbt_aa_23814 == __mbt_aa_23815) { panic("assert_eq failed at reader_layout_wbtest.mbt:104") } }
+  { let __mbt_aa_23816 = layout_control(t, .Slider, "行距"); let __mbt_aa_23817 = ((84.0, 652.0, 222.0, 28.0), "1.7"); if !(__mbt_aa_23816 == __mbt_aa_23817) { panic("assert_eq failed at reader_layout_wbtest.mbt:105") } }
+  { let __mbt_aa_23818 = layout_control(t, .Slider, "边距"); let __mbt_aa_23819 = ((84.0, 690.0, 222.0, 28.0), "22"); if !(__mbt_aa_23818 == __mbt_aa_23819) { panic("assert_eq failed at reader_layout_wbtest.mbt:106") } }
+  { let __mbt_aa_23820 = layout_control(t, .Radio, "宋体").0; let __mbt_aa_23821 = (29.0, 757.0, 80.0, 30.0); if !(__mbt_aa_23820 == __mbt_aa_23821) { panic("assert_eq failed at reader_layout_wbtest.mbt:107") } }
+  { let __mbt_aa_23822 = layout_control(t, .Radio, "黑体").0; let __mbt_aa_23823 = (111.0, 757.0, 80.0, 30.0); if !(__mbt_aa_23822 == __mbt_aa_23823) { panic("assert_eq failed at reader_layout_wbtest.mbt:108") } }
+  { let __mbt_aa_23824 = layout_control(t, .Radio, "首行缩进").0; let __mbt_aa_23825 = (211.0, 757.0, 84.0, 30.0); if !(__mbt_aa_23824 == __mbt_aa_23825) { panic("assert_eq failed at reader_layout_wbtest.mbt:109") } }
+  { let __mbt_aa_23826 = layout_control(t, .Radio, "顶格").0; let __mbt_aa_23827 = (297.0, 757.0, 76.0, 30.0); if !(__mbt_aa_23826 == __mbt_aa_23827) { panic("assert_eq failed at reader_layout_wbtest.mbt:110") } }
   t.assert_idle()
 }
 
@@ -133,40 +133,40 @@ test "小屏: the layout a sheet half the window tall, each of its words and con
 test "小屏: the layout's controls pressed where they are drawn: the size, a paper, the lines, the face, the indent; Escape lets the sheet go" {
   let t = layout_phone()
   let r = layout_reading()
-  { let __mbt_aa_23716 = r.panel.get() == sf::ReaderPanel::Layout; mbt_compat::assert_true(__mbt_aa_23716, "reader_layout_wbtest.mbt:118") }
+  { let __mbt_aa_23828 = r.panel.get() == sf::ReaderPanel::Layout; mbt_compat::assert_true(__mbt_aa_23828, "reader_layout_wbtest.mbt:118") }
   let was = layout_style()
   // A+: a size more, said in its row
   let (x, y) = layout_middle(t, .Button, "增大字号")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23717 = layout_style().size; let __mbt_aa_23718 = was.size + 1; if !(__mbt_aa_23717 == __mbt_aa_23718) { panic("assert_eq failed at reader_layout_wbtest.mbt:124") } }
-  { let __mbt_aa_23719 = t.find("\{was.size + 1}") is Some(_); mbt_compat::assert_true(__mbt_aa_23719, "reader_layout_wbtest.mbt:125") }
+  { let __mbt_aa_23829 = layout_style().size; let __mbt_aa_23830 = was.size + 1; if !(__mbt_aa_23829 == __mbt_aa_23830) { panic("assert_eq failed at reader_layout_wbtest.mbt:124") } }
+  { let __mbt_aa_23831 = t.find("\{was.size + 1}") is Some(_); mbt_compat::assert_true(__mbt_aa_23831, "reader_layout_wbtest.mbt:125") }
   // 护眼: its paper
   let (x, y) = layout_middle(t, .Button, "文 护眼")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23720 = layout_style().paper; let __mbt_aa_23721 = "green"; if !(__mbt_aa_23720 == __mbt_aa_23721) { panic("assert_eq failed at reader_layout_wbtest.mbt:130") } }
+  { let __mbt_aa_23832 = layout_style().paper; let __mbt_aa_23833 = "green"; if !(__mbt_aa_23832 == __mbt_aa_23833) { panic("assert_eq failed at reader_layout_wbtest.mbt:130") } }
   // the lines tapped a quarter along (its capsule thumb's middle 19 in from either end): 1.2 + a quarter of 1.2, kept as it is
   // let go
-  let (__mbt_tup_23722, _) = layout_control(t, .Slider, "行距"); let (sx, sy, sw, sh) = __mbt_tup_23722
+  let (__mbt_tup_23834, _) = layout_control(t, .Slider, "行距"); let (sx, sy, sw, sh) = __mbt_tup_23834
   t.tap(sx + 19.0 + (sw - 38.0) * 0.25, sy + sh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23723 = (layout_style().line - 1.5).abs() < 1.0e-9; let __mbt_aa_23724 : String = "\{mbt_compat::double_to_string(layout_style().line)}"; if !(__mbt_aa_23723) { panic("assertion failed at reader_layout_wbtest.mbt:136: " + __mbt_aa_23724) } }
-  { let __mbt_aa_23725 = t.find("150%") is Some(_); mbt_compat::assert_true(__mbt_aa_23725, "reader_layout_wbtest.mbt:137") }
+  { let __mbt_aa_23835 = (layout_style().line - 1.5).abs() < 1.0e-9; let __mbt_aa_23836 : String = "\{mbt_compat::double_to_string(layout_style().line)}"; if !(__mbt_aa_23835) { panic("assertion failed at reader_layout_wbtest.mbt:136: " + __mbt_aa_23836) } }
+  { let __mbt_aa_23837 = t.find("150%") is Some(_); mbt_compat::assert_true(__mbt_aa_23837, "reader_layout_wbtest.mbt:137") }
   // 宋体, then 顶格: each chosen as it is pressed
   t.tap_text("宋体")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23726 = layout_style().face; let __mbt_aa_23727 = "serif"; if !(__mbt_aa_23726 == __mbt_aa_23727) { panic("assert_eq failed at reader_layout_wbtest.mbt:141") } }
+  { let __mbt_aa_23838 = layout_style().face; let __mbt_aa_23839 = "serif"; if !(__mbt_aa_23838 == __mbt_aa_23839) { panic("assert_eq failed at reader_layout_wbtest.mbt:141") } }
   t.tap_text("顶格")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23728 = layout_style().indent; mbt_compat::assert_false(__mbt_aa_23728, "reader_layout_wbtest.mbt:144") }
+  { let __mbt_aa_23840 = layout_style().indent; mbt_compat::assert_false(__mbt_aa_23840, "reader_layout_wbtest.mbt:144") }
   // (no 版面宽度 on a phone: its column is the window's at every width)
-  { let __mbt_aa_23729 = t.find("版面宽度") is Option::None; let __mbt_aa_23730 : String = "no width in the sheet"; if !(__mbt_aa_23729) { panic("assertion failed at reader_layout_wbtest.mbt:146: " + __mbt_aa_23730) } }
+  { let __mbt_aa_23841 = t.find("版面宽度") is Option::None; let __mbt_aa_23842 : String = "no width in the sheet"; if !(__mbt_aa_23841) { panic("assertion failed at reader_layout_wbtest.mbt:146: " + __mbt_aa_23842) } }
   // Escape: the panel closed at once, the sheet sinking away, then gone
   t.key(ui::key_escape)
-  { let __mbt_aa_23731 = r.panel.get() == sf::ReaderPanel::NoPanel; mbt_compat::assert_true(__mbt_aa_23731, "reader_layout_wbtest.mbt:149") }
+  { let __mbt_aa_23843 = r.panel.get() == sf::ReaderPanel::NoPanel; mbt_compat::assert_true(__mbt_aa_23843, "reader_layout_wbtest.mbt:149") }
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_23732 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23732, "reader_layout_wbtest.mbt:151") }
+  { let __mbt_aa_23844 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23844, "reader_layout_wbtest.mbt:151") }
   t.assert_idle()
 }
 
@@ -203,32 +203,32 @@ test "wide: the layout docked at the right under the bar, each of its words and 
     ("宽", 1114.0, 536.0, 13.0, 18.0),
     ("铺满", 1199.0, 536.0, 26.0, 18.0),
   ]
-  { let __mbt_aa_23733 = words; let __mbt_aa_23734 = old; if !(__mbt_aa_23733 == __mbt_aa_23734) { panic("assert_eq failed at reader_layout_wbtest.mbt:188") } }
+  { let __mbt_aa_23845 = words; let __mbt_aa_23846 = old; if !(__mbt_aa_23845 == __mbt_aa_23846) { panic("assert_eq failed at reader_layout_wbtest.mbt:188") } }
   // on the paper, 319 wide at the window's right, from under the bar to its foot
   let ground = sf::reader_paper(layout_style().paper).ground
-  { let __mbt_aa_23735 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.0 == 961.0 && r.1 == 45.0 && r.2 == 319.0 && r.3 == 755.0 && r.4 == ground }); let __mbt_aa_23736 : String = "its paper"; if !(__mbt_aa_23735) { panic("assertion failed at reader_layout_wbtest.mbt:191: " + __mbt_aa_23736) } }
-  { let __mbt_aa_23737 = layout_control(t, .Button, "关闭").0; let __mbt_aa_23738 = (1238.0, 57.0, 30.0, 30.0); if !(__mbt_aa_23737 == __mbt_aa_23738) { panic("assert_eq failed at reader_layout_wbtest.mbt:195") } }
-  { let __mbt_aa_23739 = layout_control(t, .Button, "文 纸白").0; let __mbt_aa_23740 = (981.0, 123.0, 49.5, 64.0); if !(__mbt_aa_23739 == __mbt_aa_23740) { panic("assert_eq failed at reader_layout_wbtest.mbt:196") } }
-  { let __mbt_aa_23741 = layout_control(t, .Button, "文 护眼").0; let __mbt_aa_23742 = (1038.5, 123.0, 49.5, 64.0); if !(__mbt_aa_23741 == __mbt_aa_23742) { panic("assert_eq failed at reader_layout_wbtest.mbt:197") } }
-  { let __mbt_aa_23743 = layout_control(t, .Button, "文 浅灰").0; let __mbt_aa_23744 = (1096.0, 123.0, 49.5, 64.0); if !(__mbt_aa_23743 == __mbt_aa_23744) { panic("assert_eq failed at reader_layout_wbtest.mbt:198") } }
-  { let __mbt_aa_23745 = layout_control(t, .Button, "减小字号").0; let __mbt_aa_23746 = (989.0, 231.0, 44.0, 32.0); if !(__mbt_aa_23745 == __mbt_aa_23746) { panic("assert_eq failed at reader_layout_wbtest.mbt:199") } }
-  { let __mbt_aa_23747 = layout_control(t, .Button, "增大字号").0; let __mbt_aa_23748 = (1208.0, 231.0, 44.0, 32.0); if !(__mbt_aa_23747 == __mbt_aa_23748) { panic("assert_eq failed at reader_layout_wbtest.mbt:200") } }
-  { let __mbt_aa_23749 = layout_control(t, .Slider, "行距"); let __mbt_aa_23750 = ((1039.0, 281.0, 163.0, 28.0), "1.7"); if !(__mbt_aa_23749 == __mbt_aa_23750) { panic("assert_eq failed at reader_layout_wbtest.mbt:201") } }
-  { let __mbt_aa_23751 = layout_control(t, .Slider, "边距"); let __mbt_aa_23752 = ((1039.0, 319.0, 163.0, 28.0), "22"); if !(__mbt_aa_23751 == __mbt_aa_23752) { panic("assert_eq failed at reader_layout_wbtest.mbt:202") } }
-  { let __mbt_aa_23753 = layout_control(t, .Radio, "宋体").0; let __mbt_aa_23754 = (984.0, 386.0, 135.5, 30.0); if !(__mbt_aa_23753 == __mbt_aa_23754) { panic("assert_eq failed at reader_layout_wbtest.mbt:203") } }
-  { let __mbt_aa_23755 = layout_control(t, .Radio, "黑体").0; let __mbt_aa_23756 = (1121.5, 386.0, 135.5, 30.0); if !(__mbt_aa_23755 == __mbt_aa_23756) { panic("assert_eq failed at reader_layout_wbtest.mbt:204") } }
-  { let __mbt_aa_23757 = layout_control(t, .Radio, "首行缩进").0; let __mbt_aa_23758 = (984.0, 458.0, 135.5, 30.0); if !(__mbt_aa_23757 == __mbt_aa_23758) { panic("assert_eq failed at reader_layout_wbtest.mbt:205") } }
-  { let __mbt_aa_23759 = layout_control(t, .Radio, "顶格").0; let __mbt_aa_23760 = (1121.5, 458.0, 135.5, 30.0); if !(__mbt_aa_23759 == __mbt_aa_23760) { panic("assert_eq failed at reader_layout_wbtest.mbt:206") } }
+  { let __mbt_aa_23847 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.0 == 961.0 && r.1 == 45.0 && r.2 == 319.0 && r.3 == 755.0 && r.4 == ground }); let __mbt_aa_23848 : String = "its paper"; if !(__mbt_aa_23847) { panic("assertion failed at reader_layout_wbtest.mbt:191: " + __mbt_aa_23848) } }
+  { let __mbt_aa_23849 = layout_control(t, .Button, "关闭").0; let __mbt_aa_23850 = (1238.0, 57.0, 30.0, 30.0); if !(__mbt_aa_23849 == __mbt_aa_23850) { panic("assert_eq failed at reader_layout_wbtest.mbt:195") } }
+  { let __mbt_aa_23851 = layout_control(t, .Button, "文 纸白").0; let __mbt_aa_23852 = (981.0, 123.0, 49.5, 64.0); if !(__mbt_aa_23851 == __mbt_aa_23852) { panic("assert_eq failed at reader_layout_wbtest.mbt:196") } }
+  { let __mbt_aa_23853 = layout_control(t, .Button, "文 护眼").0; let __mbt_aa_23854 = (1038.5, 123.0, 49.5, 64.0); if !(__mbt_aa_23853 == __mbt_aa_23854) { panic("assert_eq failed at reader_layout_wbtest.mbt:197") } }
+  { let __mbt_aa_23855 = layout_control(t, .Button, "文 浅灰").0; let __mbt_aa_23856 = (1096.0, 123.0, 49.5, 64.0); if !(__mbt_aa_23855 == __mbt_aa_23856) { panic("assert_eq failed at reader_layout_wbtest.mbt:198") } }
+  { let __mbt_aa_23857 = layout_control(t, .Button, "减小字号").0; let __mbt_aa_23858 = (989.0, 231.0, 44.0, 32.0); if !(__mbt_aa_23857 == __mbt_aa_23858) { panic("assert_eq failed at reader_layout_wbtest.mbt:199") } }
+  { let __mbt_aa_23859 = layout_control(t, .Button, "增大字号").0; let __mbt_aa_23860 = (1208.0, 231.0, 44.0, 32.0); if !(__mbt_aa_23859 == __mbt_aa_23860) { panic("assert_eq failed at reader_layout_wbtest.mbt:200") } }
+  { let __mbt_aa_23861 = layout_control(t, .Slider, "行距"); let __mbt_aa_23862 = ((1039.0, 281.0, 163.0, 28.0), "1.7"); if !(__mbt_aa_23861 == __mbt_aa_23862) { panic("assert_eq failed at reader_layout_wbtest.mbt:201") } }
+  { let __mbt_aa_23863 = layout_control(t, .Slider, "边距"); let __mbt_aa_23864 = ((1039.0, 319.0, 163.0, 28.0), "22"); if !(__mbt_aa_23863 == __mbt_aa_23864) { panic("assert_eq failed at reader_layout_wbtest.mbt:202") } }
+  { let __mbt_aa_23865 = layout_control(t, .Radio, "宋体").0; let __mbt_aa_23866 = (984.0, 386.0, 135.5, 30.0); if !(__mbt_aa_23865 == __mbt_aa_23866) { panic("assert_eq failed at reader_layout_wbtest.mbt:203") } }
+  { let __mbt_aa_23867 = layout_control(t, .Radio, "黑体").0; let __mbt_aa_23868 = (1121.5, 386.0, 135.5, 30.0); if !(__mbt_aa_23867 == __mbt_aa_23868) { panic("assert_eq failed at reader_layout_wbtest.mbt:204") } }
+  { let __mbt_aa_23869 = layout_control(t, .Radio, "首行缩进").0; let __mbt_aa_23870 = (984.0, 458.0, 135.5, 30.0); if !(__mbt_aa_23869 == __mbt_aa_23870) { panic("assert_eq failed at reader_layout_wbtest.mbt:205") } }
+  { let __mbt_aa_23871 = layout_control(t, .Radio, "顶格").0; let __mbt_aa_23872 = (1121.5, 458.0, 135.5, 30.0); if !(__mbt_aa_23871 == __mbt_aa_23872) { panic("assert_eq failed at reader_layout_wbtest.mbt:206") } }
   // the width's three a third of the track each, side by side within the panel's room, none over another
   let thirds = []
   for l in ["标准", "宽", "铺满"] {
     thirds.push(layout_control(t, .Radio, l).0)
   }
   for i, r in thirds {
-    { let __mbt_aa_23761 = (r.1, r.3); let __mbt_aa_23762 = (530.0, 30.0); let __mbt_aa_23763 : String = "\{i}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_23761 == __mbt_aa_23762) { panic("assert_eq failed at reader_layout_wbtest.mbt:213" + ": " + __mbt_aa_23763) } }
-    { let __mbt_aa_23764 = r.2 >= 88.0 && r.0 >= 981.0 && r.0 + r.2 <= 1260.0; let __mbt_aa_23765 : String = "\{i}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_23764) { panic("assertion failed at reader_layout_wbtest.mbt:214: " + __mbt_aa_23765) } }
+    { let __mbt_aa_23873 = (r.1, r.3); let __mbt_aa_23874 = (530.0, 30.0); let __mbt_aa_23875 : String = "\{i}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_23873 == __mbt_aa_23874) { panic("assert_eq failed at reader_layout_wbtest.mbt:213" + ": " + __mbt_aa_23875) } }
+    { let __mbt_aa_23876 = r.2 >= 88.0 && r.0 >= 981.0 && r.0 + r.2 <= 1260.0; let __mbt_aa_23877 : String = "\{i}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_23876) { panic("assertion failed at reader_layout_wbtest.mbt:214: " + __mbt_aa_23877) } }
     if i > 0 {
-      { let __mbt_aa_23766 = r.0 >= thirds[i - 1].0 + thirds[i - 1].2; let __mbt_aa_23767 : String = "\{i} over \{i - 1}"; if !(__mbt_aa_23766) { panic("assertion failed at reader_layout_wbtest.mbt:216: " + __mbt_aa_23767) } }
+      { let __mbt_aa_23878 = r.0 >= thirds[i - 1].0 + thirds[i - 1].2; let __mbt_aa_23879 : String = "\{i} over \{i - 1}"; if !(__mbt_aa_23878) { panic("assertion failed at reader_layout_wbtest.mbt:216: " + __mbt_aa_23879) } }
     }
   }
   t.assert_idle()
@@ -238,59 +238,59 @@ test "wide: the layout docked at the right under the bar, each of its words and 
 test "wide: the layout's controls pressed where they are drawn: the size, a paper, the margins dragged and stepped by the keys, the face, the indent; Esc closes it, then goes back; its close closes it" {
   let t = layout_wide()
   let r = layout_reading()
-  { let __mbt_aa_23768 = r.panel.get() == sf::ReaderPanel::Layout; mbt_compat::assert_true(__mbt_aa_23768, "reader_layout_wbtest.mbt:226") }
+  { let __mbt_aa_23880 = r.panel.get() == sf::ReaderPanel::Layout; mbt_compat::assert_true(__mbt_aa_23880, "reader_layout_wbtest.mbt:226") }
   let was = layout_style()
   let (x, y) = layout_middle(t, .Button, "减小字号")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23769 = layout_style().size; let __mbt_aa_23770 = was.size - 1; if !(__mbt_aa_23769 == __mbt_aa_23770) { panic("assert_eq failed at reader_layout_wbtest.mbt:231") } }
+  { let __mbt_aa_23881 = layout_style().size; let __mbt_aa_23882 = was.size - 1; if !(__mbt_aa_23881 == __mbt_aa_23882) { panic("assert_eq failed at reader_layout_wbtest.mbt:231") } }
   let (x, y) = layout_middle(t, .Button, "文 浅灰")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23771 = layout_style().paper; let __mbt_aa_23772 = "grey"; if !(__mbt_aa_23771 == __mbt_aa_23772) { panic("assert_eq failed at reader_layout_wbtest.mbt:235") } }
+  { let __mbt_aa_23883 = layout_style().paper; let __mbt_aa_23884 = "grey"; if !(__mbt_aa_23883 == __mbt_aa_23884) { panic("assert_eq failed at reader_layout_wbtest.mbt:235") } }
   // the margins dragged from their knob past the line's end: the most, kept as it is let go
-  let (__mbt_tup_23773, _) = layout_control(t, .Slider, "边距"); let (sx, sy, sw, sh) = __mbt_tup_23773
+  let (__mbt_tup_23885, _) = layout_control(t, .Slider, "边距"); let (sx, sy, sw, sh) = __mbt_tup_23885
   let (least, most) = sf::reader_margins
   let from = sx + 19.0 + (sw - 38.0) * (was.margin - least).to_double() / (most - least).to_double()
   t.drag(from, sy + sh / 2.0, sx + sw + 20.0, sy + sh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23774 = layout_style().margin; let __mbt_aa_23775 = most; if !(__mbt_aa_23774 == __mbt_aa_23775) { panic("assert_eq failed at reader_layout_wbtest.mbt:242") } }
-  { let __mbt_aa_23776 = t.find_last("\{most}") is Some(_); mbt_compat::assert_true(__mbt_aa_23776, "reader_layout_wbtest.mbt:243") }
+  { let __mbt_aa_23886 = layout_style().margin; let __mbt_aa_23887 = most; if !(__mbt_aa_23886 == __mbt_aa_23887) { panic("assert_eq failed at reader_layout_wbtest.mbt:242") } }
+  { let __mbt_aa_23888 = t.find_last("\{most}") is Some(_); mbt_compat::assert_true(__mbt_aa_23888, "reader_layout_wbtest.mbt:243") }
   // its focus there from the press: ← a step back, kept at once
   t.key(ui::key_code_left)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23777 = layout_style().margin; let __mbt_aa_23778 = most - 1; if !(__mbt_aa_23777 == __mbt_aa_23778) { panic("assert_eq failed at reader_layout_wbtest.mbt:247") } }
+  { let __mbt_aa_23889 = layout_style().margin; let __mbt_aa_23890 = most - 1; if !(__mbt_aa_23889 == __mbt_aa_23890) { panic("assert_eq failed at reader_layout_wbtest.mbt:247") } }
   // a screen reader's step up
   t.act(.Slider, .Increment, label="边距")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23779 = layout_style().margin; let __mbt_aa_23780 = most; if !(__mbt_aa_23779 == __mbt_aa_23780) { panic("assert_eq failed at reader_layout_wbtest.mbt:251") } }
+  { let __mbt_aa_23891 = layout_style().margin; let __mbt_aa_23892 = most; if !(__mbt_aa_23891 == __mbt_aa_23892) { panic("assert_eq failed at reader_layout_wbtest.mbt:251") } }
   t.tap_text("宋体")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23781 = layout_style().face; let __mbt_aa_23782 = "serif"; if !(__mbt_aa_23781 == __mbt_aa_23782) { panic("assert_eq failed at reader_layout_wbtest.mbt:254") } }
+  { let __mbt_aa_23893 = layout_style().face; let __mbt_aa_23894 = "serif"; if !(__mbt_aa_23893 == __mbt_aa_23894) { panic("assert_eq failed at reader_layout_wbtest.mbt:254") } }
   t.tap_text("顶格")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23783 = layout_style().indent; mbt_compat::assert_false(__mbt_aa_23783, "reader_layout_wbtest.mbt:257") }
+  { let __mbt_aa_23895 = layout_style().indent; mbt_compat::assert_false(__mbt_aa_23895, "reader_layout_wbtest.mbt:257") }
   t.tap_text("铺满")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23784 = layout_style().width; let __mbt_aa_23785 = "full"; if !(__mbt_aa_23784 == __mbt_aa_23785) { panic("assert_eq failed at reader_layout_wbtest.mbt:260") } }
+  { let __mbt_aa_23896 = layout_style().width; let __mbt_aa_23897 = "full"; if !(__mbt_aa_23896 == __mbt_aa_23897) { panic("assert_eq failed at reader_layout_wbtest.mbt:260") } }
   t.tap_text("标准")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23786 = layout_style().width; let __mbt_aa_23787 = "standard"; if !(__mbt_aa_23786 == __mbt_aa_23787) { panic("assert_eq failed at reader_layout_wbtest.mbt:263") } }
+  { let __mbt_aa_23898 = layout_style().width; let __mbt_aa_23899 = "standard"; if !(__mbt_aa_23898 == __mbt_aa_23899) { panic("assert_eq failed at reader_layout_wbtest.mbt:263") } }
   // Esc: closed at once; again: back to the folder
   t.key(ui::key_escape)
-  { let __mbt_aa_23788 = r.panel.get() == sf::ReaderPanel::NoPanel; mbt_compat::assert_true(__mbt_aa_23788, "reader_layout_wbtest.mbt:266") }
-  { let __mbt_aa_23789 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23789, "reader_layout_wbtest.mbt:267") }
+  { let __mbt_aa_23900 = r.panel.get() == sf::ReaderPanel::NoPanel; mbt_compat::assert_true(__mbt_aa_23900, "reader_layout_wbtest.mbt:266") }
+  { let __mbt_aa_23901 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23901, "reader_layout_wbtest.mbt:267") }
   // opened again, its close closes it
   t.tap(desk_tool_x(1), 22.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23790 = r.panel.get() == sf::ReaderPanel::Layout; mbt_compat::assert_true(__mbt_aa_23790, "reader_layout_wbtest.mbt:271") }
+  { let __mbt_aa_23902 = r.panel.get() == sf::ReaderPanel::Layout; mbt_compat::assert_true(__mbt_aa_23902, "reader_layout_wbtest.mbt:271") }
   let (x, y) = layout_middle(t, .Button, "关闭")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23791 = r.panel.get() == sf::ReaderPanel::NoPanel; mbt_compat::assert_true(__mbt_aa_23791, "reader_layout_wbtest.mbt:275") }
-  { let __mbt_aa_23792 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23792, "reader_layout_wbtest.mbt:276") }
+  { let __mbt_aa_23903 = r.panel.get() == sf::ReaderPanel::NoPanel; mbt_compat::assert_true(__mbt_aa_23903, "reader_layout_wbtest.mbt:275") }
+  { let __mbt_aa_23904 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23904, "reader_layout_wbtest.mbt:276") }
   t.key(ui::key_escape)
-  { let __mbt_aa_23793 = sfbase::app.nav.top() is .DriveRead(_); mbt_compat::assert_false(__mbt_aa_23793, "reader_layout_wbtest.mbt:278") }
+  { let __mbt_aa_23905 = sfbase::app.nav.top() is .DriveRead(_); mbt_compat::assert_false(__mbt_aa_23905, "reader_layout_wbtest.mbt:278") }
 }
 
 ///|
@@ -304,17 +304,17 @@ test "wide: the layout of a chat's Markdown answers its controls, is under a lat
   let (x, y) = layout_middle(t, .Button, "增大字号")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23794 = layout_style().size; let __mbt_aa_23795 = was.size + 1; if !(__mbt_aa_23794 == __mbt_aa_23795) { panic("assert_eq failed at reader_layout_wbtest.mbt:292") } }
-  { let __mbt_aa_23796 = t.find("\{was.size + 1}") is Some(_); mbt_compat::assert_true(__mbt_aa_23796, "reader_layout_wbtest.mbt:293") }
+  { let __mbt_aa_23906 = layout_style().size; let __mbt_aa_23907 = was.size + 1; if !(__mbt_aa_23906 == __mbt_aa_23907) { panic("assert_eq failed at reader_layout_wbtest.mbt:292") } }
+  { let __mbt_aa_23908 = t.find("\{was.size + 1}") is Some(_); mbt_compat::assert_true(__mbt_aa_23908, "reader_layout_wbtest.mbt:293") }
   let (x, y) = layout_middle(t, .Button, "文 护眼")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23797 = layout_style().paper; let __mbt_aa_23798 = "green"; if !(__mbt_aa_23797 == __mbt_aa_23798) { panic("assert_eq failed at reader_layout_wbtest.mbt:297") } }
-  let (__mbt_tup_23799, _) = layout_control(t, .Slider, "行距"); let (sx, sy, sw, sh) = __mbt_tup_23799
+  { let __mbt_aa_23909 = layout_style().paper; let __mbt_aa_23910 = "green"; if !(__mbt_aa_23909 == __mbt_aa_23910) { panic("assert_eq failed at reader_layout_wbtest.mbt:297") } }
+  let (__mbt_tup_23911, _) = layout_control(t, .Slider, "行距"); let (sx, sy, sw, sh) = __mbt_tup_23911
   t.tap(sx + 19.0 + (sw - 38.0) * 0.25, sy + sh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23800 = (layout_style().line - 1.5).abs() < 1.0e-9; mbt_compat::assert_true(__mbt_aa_23800, "reader_layout_wbtest.mbt:301") }
-  let (__mbt_tup_23801, _) = layout_control(t, .Slider, "边距"); let (sx, sy, sw, sh) = __mbt_tup_23801
+  { let __mbt_aa_23912 = (layout_style().line - 1.5).abs() < 1.0e-9; mbt_compat::assert_true(__mbt_aa_23912, "reader_layout_wbtest.mbt:301") }
+  let (__mbt_tup_23913, _) = layout_control(t, .Slider, "边距"); let (sx, sy, sw, sh) = __mbt_tup_23913
   let (least, most) = sf::reader_margins
   let from = sx + 19.0 + (sw - 38.0) * (was.margin - least).to_double() / (most - least).to_double()
   // The whole gesture between frames: it is still captured by this slider when let go beyond its end.
@@ -322,33 +322,33 @@ test "wide: the layout of a chat's Markdown answers its controls, is under a lat
   t.touch(1, sx + sw + 20.0, sy + sh / 2.0)
   t.touch(2, sx + sw + 20.0, sy + sh / 2.0)
   t.draw()
-  { let __mbt_aa_23802 = layout_style().margin; let __mbt_aa_23803 = most; if !(__mbt_aa_23802 == __mbt_aa_23803) { panic("assert_eq failed at reader_layout_wbtest.mbt:310") } }
+  { let __mbt_aa_23914 = layout_style().margin; let __mbt_aa_23915 = most; if !(__mbt_aa_23914 == __mbt_aa_23915) { panic("assert_eq failed at reader_layout_wbtest.mbt:310") } }
   let (x, y) = layout_middle(t, .Radio, "宋体")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23804 = layout_style().face; let __mbt_aa_23805 = "serif"; if !(__mbt_aa_23804 == __mbt_aa_23805) { panic("assert_eq failed at reader_layout_wbtest.mbt:314") } }
+  { let __mbt_aa_23916 = layout_style().face; let __mbt_aa_23917 = "serif"; if !(__mbt_aa_23916 == __mbt_aa_23917) { panic("assert_eq failed at reader_layout_wbtest.mbt:314") } }
   let (x, y) = layout_middle(t, .Radio, "顶格")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23806 = layout_style().indent; mbt_compat::assert_false(__mbt_aa_23806, "reader_layout_wbtest.mbt:318") }
+  { let __mbt_aa_23918 = layout_style().indent; mbt_compat::assert_false(__mbt_aa_23918, "reader_layout_wbtest.mbt:318") }
   // A dialog opened afterwards owns the input until it is dismissed.
   sf::confirm("确认", "继续吗？", "继续", fn() { })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23807 = t.all(.Button, label="增大字号").length(); let __mbt_aa_23808 = 0; if !(__mbt_aa_23807 == __mbt_aa_23808) { panic("assert_eq failed at reader_layout_wbtest.mbt:322") } }
+  { let __mbt_aa_23919 = t.all(.Button, label="增大字号").length(); let __mbt_aa_23920 = 0; if !(__mbt_aa_23919 == __mbt_aa_23920) { panic("assert_eq failed at reader_layout_wbtest.mbt:322") } }
   let (x, y) = layout_middle(t, .Button, "取消")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23809 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23809, "reader_layout_wbtest.mbt:328") }
-  { let __mbt_aa_23810 = sfbase::viewer.get() is Some(_); mbt_compat::assert_true(__mbt_aa_23810, "reader_layout_wbtest.mbt:329") }
+  { let __mbt_aa_23921 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23921, "reader_layout_wbtest.mbt:328") }
+  { let __mbt_aa_23922 = sfbase::viewer.get() is Some(_); mbt_compat::assert_true(__mbt_aa_23922, "reader_layout_wbtest.mbt:329") }
   let (x, y) = layout_middle(t, .Button, "排版")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   let (x, y) = layout_middle(t, .Button, "关闭")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23811 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23811, "reader_layout_wbtest.mbt:336") }
+  { let __mbt_aa_23923 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23923, "reader_layout_wbtest.mbt:336") }
 }
 
 ///|
@@ -364,12 +364,12 @@ test "小屏: the layout of a chat's Markdown answers its controls and closes" {
   let (x, y) = layout_middle(t, .Button, "增大字号")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23812 = layout_style().size; let __mbt_aa_23813 = was + 1; if !(__mbt_aa_23812 == __mbt_aa_23813) { panic("assert_eq failed at reader_layout_wbtest.mbt:352") } }
-  { let __mbt_aa_23814 = mbt_compat::arr_iter(layout_words(t, fn(_, _) { true })).any(fn(w) { w.0 == "\{was + 1}" }); mbt_compat::assert_true(__mbt_aa_23814, "reader_layout_wbtest.mbt:353") }
+  { let __mbt_aa_23924 = layout_style().size; let __mbt_aa_23925 = was + 1; if !(__mbt_aa_23924 == __mbt_aa_23925) { panic("assert_eq failed at reader_layout_wbtest.mbt:352") } }
+  { let __mbt_aa_23926 = mbt_compat::arr_iter(layout_words(t, fn(_, _) { true })).any(fn(w) { w.0 == "\{was + 1}" }); mbt_compat::assert_true(__mbt_aa_23926, "reader_layout_wbtest.mbt:353") }
   t.key(ui::key_escape)
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_23815 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23815, "reader_layout_wbtest.mbt:356") }
-  { let __mbt_aa_23816 = sfbase::viewer.get() is Some(_); mbt_compat::assert_true(__mbt_aa_23816, "reader_layout_wbtest.mbt:357") }
+  { let __mbt_aa_23927 = t.find("背景") is Option::None; mbt_compat::assert_true(__mbt_aa_23927, "reader_layout_wbtest.mbt:356") }
+  { let __mbt_aa_23928 = sfbase::viewer.get() is Some(_); mbt_compat::assert_true(__mbt_aa_23928, "reader_layout_wbtest.mbt:357") }
 }
 
 ///|
@@ -377,13 +377,13 @@ test "wide: layout changes show while the core is still keeping them" {
   new_run()
   let base = sffixture::fixture("reader")
   let pending : Array[mbt_compat::MbtJson] = []
-  let src : sfbase::Source = { let __mbt_su_b_23817 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_23817.topic_read, topic_key: __mbt_su_b_23817.topic_key, topic_keyed: __mbt_su_b_23817.topic_keyed, topic_scope: __mbt_su_b_23817.topic_scope, topic_alive: __mbt_su_b_23817.topic_alive, topic_lease_own: __mbt_su_b_23817.topic_lease_own, waits: __mbt_su_b_23817.waits, generation: __mbt_su_b_23817.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_23929 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_23929.topic_read, topic_key: __mbt_su_b_23929.topic_key, topic_keyed: __mbt_su_b_23929.topic_keyed, topic_scope: __mbt_su_b_23929.topic_scope, topic_alive: __mbt_su_b_23929.topic_alive, topic_lease_own: __mbt_su_b_23929.topic_lease_own, waits: __mbt_su_b_23929.waits, generation: __mbt_su_b_23929.generation, call: fn(name, params, done) {
     if name == "prefs.set" && settings::field(Some(params), "reader") is Some(_) {
       pending.push(params)
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_23817.call_bytes, read_bytes: __mbt_su_b_23817.read_bytes, read_going: __mbt_su_b_23817.read_going, stream: __mbt_su_b_23817.stream, cancel: __mbt_su_b_23817.cancel, sign_in: __mbt_su_b_23817.sign_in, signing_in: __mbt_su_b_23817.signing_in, sign_in_step: __mbt_su_b_23817.sign_in_step, picture: __mbt_su_b_23817.picture, picture_waits: __mbt_su_b_23817.picture_waits, fatal: __mbt_su_b_23817.fatal, file: __mbt_su_b_23817.file, poster: __mbt_su_b_23817.poster, draft_picture: __mbt_su_b_23817.draft_picture, images: __mbt_su_b_23817.images, now: __mbt_su_b_23817.now, leave: __mbt_su_b_23817.leave, release: __mbt_su_b_23817.release, refresh: __mbt_su_b_23817.refresh, read_only: __mbt_su_b_23817.read_only, reads_ahead: __mbt_su_b_23817.reads_ahead, asks_devices: __mbt_su_b_23817.asks_devices, asks_outline: __mbt_su_b_23817.asks_outline, switches_ahead: __mbt_su_b_23817.switches_ahead, asks_station_updates: __mbt_su_b_23817.asks_station_updates, asks_station_move: __mbt_su_b_23817.asks_station_move, asks_station_workspaces: __mbt_su_b_23817.asks_station_workspaces, asks_terminals: __mbt_su_b_23817.asks_terminals, asks_agent_rates: __mbt_su_b_23817.asks_agent_rates, swr_views: __mbt_su_b_23817.swr_views, gates_opens: __mbt_su_b_23817.gates_opens } }
+  }, call_bytes: __mbt_su_b_23929.call_bytes, read_bytes: __mbt_su_b_23929.read_bytes, read_going: __mbt_su_b_23929.read_going, stream: __mbt_su_b_23929.stream, cancel: __mbt_su_b_23929.cancel, sign_in: __mbt_su_b_23929.sign_in, signing_in: __mbt_su_b_23929.signing_in, sign_in_step: __mbt_su_b_23929.sign_in_step, picture: __mbt_su_b_23929.picture, picture_waits: __mbt_su_b_23929.picture_waits, fatal: __mbt_su_b_23929.fatal, file: __mbt_su_b_23929.file, poster: __mbt_su_b_23929.poster, draft_picture: __mbt_su_b_23929.draft_picture, images: __mbt_su_b_23929.images, now: __mbt_su_b_23929.now, leave: __mbt_su_b_23929.leave, release: __mbt_su_b_23929.release, refresh: __mbt_su_b_23929.refresh, read_only: __mbt_su_b_23929.read_only, reads_ahead: __mbt_su_b_23929.reads_ahead, asks_devices: __mbt_su_b_23929.asks_devices, asks_outline: __mbt_su_b_23929.asks_outline, switches_ahead: __mbt_su_b_23929.switches_ahead, asks_station_updates: __mbt_su_b_23929.asks_station_updates, asks_station_move: __mbt_su_b_23929.asks_station_move, asks_station_workspaces: __mbt_su_b_23929.asks_station_workspaces, asks_terminals: __mbt_su_b_23929.asks_terminals, asks_agent_rates: __mbt_su_b_23929.asks_agent_rates, swr_views: __mbt_su_b_23929.swr_views, gates_opens: __mbt_su_b_23929.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/reader_layout_wbtest.mbt:375:11-375:101@stillfail")
   t.draw()
   sfbase::app.nav.replace(.Home)
@@ -397,27 +397,27 @@ test "wide: layout changes show while the core is still keeping them" {
   let (x, y) = layout_middle(t, .Button, "增大字号")
   t.tap(x, y)
   t.draw()
-  { let __mbt_aa_23818 = layout_style().size; let __mbt_aa_23819 = was + 1; if !(__mbt_aa_23818 == __mbt_aa_23819) { panic("assert_eq failed at reader_layout_wbtest.mbt:388") } }
-  { let __mbt_aa_23820 = pending.length(); let __mbt_aa_23821 = 1; if !(__mbt_aa_23820 == __mbt_aa_23821) { panic("assert_eq failed at reader_layout_wbtest.mbt:389") } }
-  { let __mbt_aa_23822 = mbt_compat::arr_iter(layout_words(t, fn(_, _) { true })).any(fn(w) { w.0 == "\{was + 1}" }); let __mbt_aa_23823 : String = "the chosen size shows before the core replies"; if !(__mbt_aa_23822) { panic("assertion failed at reader_layout_wbtest.mbt:390: " + __mbt_aa_23823) } }
+  { let __mbt_aa_23930 = layout_style().size; let __mbt_aa_23931 = was + 1; if !(__mbt_aa_23930 == __mbt_aa_23931) { panic("assert_eq failed at reader_layout_wbtest.mbt:388") } }
+  { let __mbt_aa_23932 = pending.length(); let __mbt_aa_23933 = 1; if !(__mbt_aa_23932 == __mbt_aa_23933) { panic("assert_eq failed at reader_layout_wbtest.mbt:389") } }
+  { let __mbt_aa_23934 = mbt_compat::arr_iter(layout_words(t, fn(_, _) { true })).any(fn(w) { w.0 == "\{was + 1}" }); let __mbt_aa_23935 : String = "the chosen size shows before the core replies"; if !(__mbt_aa_23934) { panic("assertion failed at reader_layout_wbtest.mbt:390: " + __mbt_aa_23935) } }
   let (x, y) = layout_middle(t, .Radio, "宋体")
   t.tap(x, y)
   t.draw()
-  { let __mbt_aa_23824 = layout_style().face; let __mbt_aa_23825 = "serif"; if !(__mbt_aa_23824 == __mbt_aa_23825) { panic("assert_eq failed at reader_layout_wbtest.mbt:397") } }
-  { let __mbt_aa_23826 = t.get(.Radio, label="宋体").check; if !(__mbt_aa_23826 == Some(.On)) { panic("assert_eq failed at reader_layout_wbtest.mbt:398") } }
-  let (__mbt_tup_23827, _) = layout_control(t, .Slider, "行距"); let (sx, sy, sw, sh) = __mbt_tup_23827
+  { let __mbt_aa_23936 = layout_style().face; let __mbt_aa_23937 = "serif"; if !(__mbt_aa_23936 == __mbt_aa_23937) { panic("assert_eq failed at reader_layout_wbtest.mbt:397") } }
+  { let __mbt_aa_23938 = t.get(.Radio, label="宋体").check; if !(__mbt_aa_23938 == Some(.On)) { panic("assert_eq failed at reader_layout_wbtest.mbt:398") } }
+  let (__mbt_tup_23939, _) = layout_control(t, .Slider, "行距"); let (sx, sy, sw, sh) = __mbt_tup_23939
   t.tap(sx + 19.0 + (sw - 38.0) * 0.25, sy + sh / 2.0)
   t.draw()
-  { let __mbt_aa_23828 = t.find("150%") is Some(_); mbt_compat::assert_true(__mbt_aa_23828, "reader_layout_wbtest.mbt:402") }
-  { let __mbt_aa_23829 = pending.length(); let __mbt_aa_23830 = 3; if !(__mbt_aa_23829 == __mbt_aa_23830) { panic("assert_eq failed at reader_layout_wbtest.mbt:403") } }
+  { let __mbt_aa_23940 = t.find("150%") is Some(_); mbt_compat::assert_true(__mbt_aa_23940, "reader_layout_wbtest.mbt:402") }
+  { let __mbt_aa_23941 = pending.length(); let __mbt_aa_23942 = 3; if !(__mbt_aa_23941 == __mbt_aa_23942) { panic("assert_eq failed at reader_layout_wbtest.mbt:403") } }
   // 版面宽度's 宽: the column wider at once, kept by the core as the reader's width
   let (x, y) = layout_middle(t, .Radio, "宽")
   t.tap(x, y)
   t.draw()
-  { let __mbt_aa_23831 = layout_style().width; let __mbt_aa_23832 = "wide"; if !(__mbt_aa_23831 == __mbt_aa_23832) { panic("assert_eq failed at reader_layout_wbtest.mbt:408") } }
-  { let __mbt_aa_23833 = t.get(.Radio, label="宽").check; if !(__mbt_aa_23833 == Some(.On)) { panic("assert_eq failed at reader_layout_wbtest.mbt:409") } }
-  { let __mbt_aa_23834 = pending.length(); let __mbt_aa_23835 = 4; if !(__mbt_aa_23834 == __mbt_aa_23835) { panic("assert_eq failed at reader_layout_wbtest.mbt:410") } }
-  { let __mbt_aa_23836 = settings::field(Some(pending[3]), "reader"); let __mbt_aa_23837 = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("width", mbt_compat::MbtJson::String("wide"))]))); if !(__mbt_aa_23836 == __mbt_aa_23837) { panic("assert_eq failed at reader_layout_wbtest.mbt:411") } }
+  { let __mbt_aa_23943 = layout_style().width; let __mbt_aa_23944 = "wide"; if !(__mbt_aa_23943 == __mbt_aa_23944) { panic("assert_eq failed at reader_layout_wbtest.mbt:408") } }
+  { let __mbt_aa_23945 = t.get(.Radio, label="宽").check; if !(__mbt_aa_23945 == Some(.On)) { panic("assert_eq failed at reader_layout_wbtest.mbt:409") } }
+  { let __mbt_aa_23946 = pending.length(); let __mbt_aa_23947 = 4; if !(__mbt_aa_23946 == __mbt_aa_23947) { panic("assert_eq failed at reader_layout_wbtest.mbt:410") } }
+  { let __mbt_aa_23948 = settings::field(Some(pending[3]), "reader"); let __mbt_aa_23949 = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("width", mbt_compat::MbtJson::String("wide"))]))); if !(__mbt_aa_23948 == __mbt_aa_23949) { panic("assert_eq failed at reader_layout_wbtest.mbt:411") } }
 }
 
 ///|
@@ -431,12 +431,12 @@ test "wide: the mouse's pointer over the layout's ground (its title, a heading's
   }
   let grounds = mbt_compat::arr_map(["排版", "背景"], fn(s) {
     match mbt_compat::arr_filter(words, fn(w) { w.0 == s }) {
-      __mbt_ap_23838 if __mbt_ap_23838.length() >= 1 && (match __mbt_ap_23838[0] { (_, x, y, w, h) => true, _ => false }) => match __mbt_ap_23838[0] { (_, x, y, w, h) => (s, shape_on(x + w / 2.0, y + h / 2.0)), _ => panic("unreachable") }
-      __mbt_ap_23839 if __mbt_ap_23839.length() == 0 => (s, view::Cursor::NotAllowed)
+      __mbt_ap_23950 if __mbt_ap_23950.length() >= 1 && (match __mbt_ap_23950[0] { (_, x, y, w, h) => true, _ => false }) => match __mbt_ap_23950[0] { (_, x, y, w, h) => (s, shape_on(x + w / 2.0, y + h / 2.0)), _ => panic("unreachable") }
+      __mbt_ap_23951 if __mbt_ap_23951.length() == 0 => (s, view::Cursor::NotAllowed)
       _ => panic("unreachable")
     }
   })
-  { let __mbt_aa_23840 = grounds; let __mbt_aa_23841 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = words; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_23840 == [("排版", .Arrow), ("背景", .Arrow)]) { panic("assert_eq failed at reader_layout_wbtest.mbt:429" + ": " + __mbt_aa_23841) } }
+  { let __mbt_aa_23952 = grounds; let __mbt_aa_23953 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = words; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_23952 == [("排版", .Arrow), ("背景", .Arrow)]) { panic("assert_eq failed at reader_layout_wbtest.mbt:429" + ": " + __mbt_aa_23953) } }
   let (kx, ky) = layout_middle(t, .Button, "增大字号")
-  { let __mbt_aa_23842 = shape_on(kx, ky); if !(__mbt_aa_23842 == .Hand) { panic("assert_eq failed at reader_layout_wbtest.mbt:431") } }
+  { let __mbt_aa_23954 = shape_on(kx, ky); if !(__mbt_aa_23954 == .Hand) { panic("assert_eq failed at reader_layout_wbtest.mbt:431") } }
 }

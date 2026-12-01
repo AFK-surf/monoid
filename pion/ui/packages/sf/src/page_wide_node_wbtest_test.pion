@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -22,8 +22,8 @@ fn wide_drawn(t : ui::Tester) -> Result[Array[String], MbtFailure] { Ok({
   t.draw()
   let usage = t.get(.Switch, label="发送使用统计")
   let performance = t.get(.Switch, label="性能记录")
-  { let __mbt_aa_4589 = usage.check is Some(.On); if !(__mbt_aa_4589) { return Err(Failure("assertion failed at page_wide_node_wbtest.mbt:11")) } }
-  { let __mbt_aa_4590 = performance.check is Some(.Off); if !(__mbt_aa_4590) { return Err(Failure("assertion failed at page_wide_node_wbtest.mbt:12")) } }
+  { let __mbt_aa_4600 = usage.check is Some(.On); if !(__mbt_aa_4600) { return Err(Failure("assertion failed at page_wide_node_wbtest.mbt:11")) } }
+  { let __mbt_aa_4601 = performance.check is Some(.Off); if !(__mbt_aa_4601) { return Err(Failure("assertion failed at page_wide_node_wbtest.mbt:12")) } }
   let switches = [usage.rect, performance.rect]
   // Switch paint has its own tests. Compare the rest of the wide page at both text sizes.
   let all = mbt_compat::arr_map(mbt_compat::arr_filter(t.drawn_instances_keyed(), fn(a) {
@@ -89,7 +89,7 @@ fn about_blocks_drawn(scale : Double) -> Result[Array[String], MbtFailure] { Ok(
 test "关于 on a wide page keeps the switches' states and draws the blocks around them at text sizes 1 and 2" {
   for scale in [1.0, 2.0] {
     let made = (match about_blocks_drawn(scale) { Ok(__mbt_ok_27) => __mbt_ok_27, Err(__mbt_err_28) => mbt_compat::mbt_abort((__mbt_err_28).to_string()) })
-    { let __mbt_aa_4591 = made.length() > 0; let __mbt_aa_4592 : String = "at \{mbt_compat::double_to_string(scale)}"; if !(__mbt_aa_4591) { panic("assertion failed at page_wide_node_wbtest.mbt:78: " + __mbt_aa_4592) } }
+    { let __mbt_aa_4602 = made.length() > 0; let __mbt_aa_4603 : String = "at \{mbt_compat::double_to_string(scale)}"; if !(__mbt_aa_4602) { panic("assertion failed at page_wide_node_wbtest.mbt:78: " + __mbt_aa_4603) } }
   }
 }
 
@@ -111,20 +111,20 @@ test "a page made once by the width it is given: made again only as its arrangem
     |> ignore
   })
   _t.draw()
-  { let __mbt_aa_4593 = made == [Look::Wide]; mbt_compat::assert_true(__mbt_aa_4593, "page_wide_node_wbtest.mbt:107") }
+  { let __mbt_aa_4604 = made == [Look::Wide]; mbt_compat::assert_true(__mbt_aa_4604, "page_wide_node_wbtest.mbt:107") }
   // (narrower, wide still: nothing made again)
   width.set(700.0)
   _t.draw()
-  { let __mbt_aa_4594 = made == [Look::Wide]; mbt_compat::assert_true(__mbt_aa_4594, "page_wide_node_wbtest.mbt:111") }
+  { let __mbt_aa_4605 = made == [Look::Wide]; mbt_compat::assert_true(__mbt_aa_4605, "page_wide_node_wbtest.mbt:111") }
   // (shown later: as the page is laid out)
   shown.set(true)
   _t.draw()
-  { let __mbt_aa_4595 = later == [Look::Wide]; mbt_compat::assert_true(__mbt_aa_4595, "page_wide_node_wbtest.mbt:115") }
+  { let __mbt_aa_4606 = later == [Look::Wide]; mbt_compat::assert_true(__mbt_aa_4606, "page_wide_node_wbtest.mbt:115") }
   // (narrow now: made again, narrow, what shows in it as well)
   width.set(500.0)
   _t.draw()
-  { let __mbt_aa_4596 = made == [Look::Wide, .Narrow]; mbt_compat::assert_true(__mbt_aa_4596, "page_wide_node_wbtest.mbt:119") }
-  { let __mbt_aa_4597 = later == [Look::Wide, .Narrow]; mbt_compat::assert_true(__mbt_aa_4597, "page_wide_node_wbtest.mbt:120") }
+  { let __mbt_aa_4607 = made == [Look::Wide, .Narrow]; mbt_compat::assert_true(__mbt_aa_4607, "page_wide_node_wbtest.mbt:119") }
+  { let __mbt_aa_4608 = later == [Look::Wide, .Narrow]; mbt_compat::assert_true(__mbt_aa_4608, "page_wide_node_wbtest.mbt:120") }
 }
 
 ///|
@@ -140,5 +140,5 @@ test "a wide panel's list card holds a one-line setting's control out of its cor
     |> ignore
   })
   t.draw()
-  { let __mbt_aa_4598 = t.corner_faults(); if !(__mbt_aa_4598 == []) { panic("assert_eq failed at page_wide_node_wbtest.mbt:136") } }
+  { let __mbt_aa_4609 = t.corner_faults(); if !(__mbt_aa_4609 == []) { panic("assert_eq failed at page_wide_node_wbtest.mbt:136") } }
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "sf"
@@ -55,7 +55,7 @@ fn rp_last_rows(words : String) -> (Array[(Double, Double, Double, Double)], Dou
   for l in tree.lists_seen() {
     let rows = mbt_compat::arr_map(l.rows, fn(r) { r.2 })
     if mbt_compat::arr_iter(rows).any(fn(r) { mx >= r.0 && mx <= r.0 + r.2 && my >= r.1 && my <= r.1 + r.3 }) {
-      let last = if rows.length() > 2 { ({ let __mbt_sl_2684 = rows; mbt_compat::array_slice_clamp(__mbt_sl_2684, rows.length() - 2, __mbt_sl_2684.length()) }) } else { rows }
+      let last = if rows.length() > 2 { ({ let __mbt_sl_2891 = rows; mbt_compat::array_slice_clamp(__mbt_sl_2891, rows.length() - 2, __mbt_sl_2891.length()) }) } else { rows }
       let (top, foot) = match tree.drawn_of(l.list) {
         Some(ld) => (ld.y, ld.y + ld.h)
         Option::None => (mbt_compat::double_neg_inf(), mbt_compat::double_inf())
@@ -177,32 +177,32 @@ test "a notice at a chat's list's foot, opened and shut, its time coming and goi
         let steady = [words, "第12条：列表的高度量过一次就记住", "1 分钟前"]
         let (cut, shown, step) = rp_looks(t, words, "1 分钟前", 800.0, fn() { t.tap(x + 2.0, y + h / 2.0) }, steady=steady)
         match cut {
-          Some(w) => { let __mbt_aa_2686 = "\{s.0}, opened: \{w}"; mbt_compat::fail(__mbt_aa_2686, "chat_row_parts_wbtest.mbt:185") }
+          Some(w) => { let __mbt_aa_2893 = "\{s.0}, opened: \{w}"; mbt_compat::fail(__mbt_aa_2893, "chat_row_parts_wbtest.mbt:185") }
           Option::None => ()
         }
         match step {
-          Some(w) => { let __mbt_aa_2687 = "\{s.0}, opened: \{w}"; mbt_compat::fail(__mbt_aa_2687, "chat_row_parts_wbtest.mbt:189") }
+          Some(w) => { let __mbt_aa_2894 = "\{s.0}, opened: \{w}"; mbt_compat::fail(__mbt_aa_2894, "chat_row_parts_wbtest.mbt:189") }
           Option::None => ()
         }
-        { let __mbt_aa_2688 = shown; let __mbt_aa_2689 : String = "\{s.0}: its time not shown once opened"; if !(__mbt_aa_2688) { panic("assertion failed at chat_row_parts_wbtest.mbt:192: " + __mbt_aa_2689) } }
+        { let __mbt_aa_2895 = shown; let __mbt_aa_2896 : String = "\{s.0}: its time not shown once opened"; if !(__mbt_aa_2895) { panic("assertion failed at chat_row_parts_wbtest.mbt:192: " + __mbt_aa_2896) } }
         match t.rect_of(words) {
           Some((x, y, _, h)) => {
 
             let (cut, shown, step) = rp_looks(t, words, "1 分钟前", 800.0, fn() { t.tap(x + 2.0, y + h / 2.0) }, steady=steady)
             match cut {
-              Some(w) => { let __mbt_aa_2691 = "\{s.0}, shut: \{w}"; mbt_compat::fail(__mbt_aa_2691, "chat_row_parts_wbtest.mbt:196") }
+              Some(w) => { let __mbt_aa_2898 = "\{s.0}, shut: \{w}"; mbt_compat::fail(__mbt_aa_2898, "chat_row_parts_wbtest.mbt:196") }
               Option::None => ()
             }
             match step {
-              Some(w) => { let __mbt_aa_2692 = "\{s.0}, shut: \{w}"; mbt_compat::fail(__mbt_aa_2692, "chat_row_parts_wbtest.mbt:200") }
+              Some(w) => { let __mbt_aa_2899 = "\{s.0}, shut: \{w}"; mbt_compat::fail(__mbt_aa_2899, "chat_row_parts_wbtest.mbt:200") }
               Option::None => ()
             }
-            { let __mbt_aa_2693 = shown; let __mbt_aa_2694 : String = "\{s.0}: its time still shown once shut"; if __mbt_aa_2693 { panic("assertion failed at chat_row_parts_wbtest.mbt:203: " + __mbt_aa_2694) } }
+            { let __mbt_aa_2900 = shown; let __mbt_aa_2901 : String = "\{s.0}: its time still shown once shut"; if __mbt_aa_2900 { panic("assertion failed at chat_row_parts_wbtest.mbt:203: " + __mbt_aa_2901) } }
           }
-          _ => { { let __mbt_aa_2690 = "\{s.0}: the notice not drawn opened"; mbt_compat::fail(__mbt_aa_2690, "chat_row_parts_wbtest.mbt:193") } }
+          _ => { { let __mbt_aa_2897 = "\{s.0}: the notice not drawn opened"; mbt_compat::fail(__mbt_aa_2897, "chat_row_parts_wbtest.mbt:193") } }
         }
       }
-      _ => { { let __mbt_aa_2685 = "\{s.0}: the notice not drawn"; mbt_compat::fail(__mbt_aa_2685, "chat_row_parts_wbtest.mbt:180") } }
+      _ => { { let __mbt_aa_2892 = "\{s.0}: the notice not drawn"; mbt_compat::fail(__mbt_aa_2892, "chat_row_parts_wbtest.mbt:180") } }
     }
   }
 }
@@ -215,7 +215,7 @@ test "a message said elsewhere at a chat's list's foot whose sending fails, then
       mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("e9")), ("after", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::String(text)), ("place", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("星火#发布")), ("surface", mbt_compat::MbtJson::String("slack:T1")), ("url", mbt_compat::MbtJson::String("https://acme.slack.com/archives/C1/p1"))]))), ("failed", mbt_compat::MbtJson::boolean(failed)), ("received", mbt_compat::MbtJson::False), ("by", sffixture::by_agent("anthropic", "claude", "s-c1")), ("time", sffixture::ago("3 分钟前", "2026-11-11 21:04"))]))
     }
     let (t, view, entries) = rp_open(s, rp_view(said(false), elsewhere=true))
-    { let __mbt_aa_2695 = t.rect_of(text) is Some(_); let __mbt_aa_2696 : String = "\{s.0}: what was said elsewhere not drawn"; if !(__mbt_aa_2695) { panic("assertion failed at chat_row_parts_wbtest.mbt:224: " + __mbt_aa_2696) } }
+    { let __mbt_aa_2902 = t.rect_of(text) is Some(_); let __mbt_aa_2903 : String = "\{s.0}: what was said elsewhere not drawn"; if !(__mbt_aa_2902) { panic("assertion failed at chat_row_parts_wbtest.mbt:224: " + __mbt_aa_2903) } }
     let failed = sf::t("web-main.history.sendFailed")
     let to = fn(f : Bool) {
       let v = rp_view(said(f), elsewhere=true)
@@ -224,15 +224,15 @@ test "a message said elsewhere at a chat's list's foot whose sending fails, then
     }
     let (cut, shown, _) = rp_looks(t, text, failed, 800.0, fn() { to(true) })
     match cut {
-      Some(w) => { let __mbt_aa_2697 = "\{s.0}, failing: \{w}"; mbt_compat::fail(__mbt_aa_2697, "chat_row_parts_wbtest.mbt:233") }
+      Some(w) => { let __mbt_aa_2904 = "\{s.0}, failing: \{w}"; mbt_compat::fail(__mbt_aa_2904, "chat_row_parts_wbtest.mbt:233") }
       Option::None => ()
     }
-    { let __mbt_aa_2698 = shown; let __mbt_aa_2699 : String = "\{s.0}: 发送失败 not shown"; if !(__mbt_aa_2698) { panic("assertion failed at chat_row_parts_wbtest.mbt:236: " + __mbt_aa_2699) } }
+    { let __mbt_aa_2905 = shown; let __mbt_aa_2906 : String = "\{s.0}: 发送失败 not shown"; if !(__mbt_aa_2905) { panic("assertion failed at chat_row_parts_wbtest.mbt:236: " + __mbt_aa_2906) } }
     let (cut, shown, _) = rp_looks(t, text, failed, 800.0, fn() { to(false) })
     match cut {
-      Some(w) => { let __mbt_aa_2700 = "\{s.0}, gone after all: \{w}"; mbt_compat::fail(__mbt_aa_2700, "chat_row_parts_wbtest.mbt:239") }
+      Some(w) => { let __mbt_aa_2907 = "\{s.0}, gone after all: \{w}"; mbt_compat::fail(__mbt_aa_2907, "chat_row_parts_wbtest.mbt:239") }
       Option::None => ()
     }
-    { let __mbt_aa_2701 = shown; let __mbt_aa_2702 : String = "\{s.0}: 发送失败 still shown"; if __mbt_aa_2701 { panic("assertion failed at chat_row_parts_wbtest.mbt:242: " + __mbt_aa_2702) } }
+    { let __mbt_aa_2908 = shown; let __mbt_aa_2909 : String = "\{s.0}: 发送失败 still shown"; if __mbt_aa_2908 { panic("assertion failed at chat_row_parts_wbtest.mbt:242: " + __mbt_aa_2909) } }
   }
 }

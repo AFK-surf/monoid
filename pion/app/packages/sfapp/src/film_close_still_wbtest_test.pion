@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -89,9 +89,9 @@ fn fc_opened(platform : Int, w : Double, decode : FcDecode) -> FcRun {
       t.check_looks(false)
       t.tap(x, y)
       t.run_for(ui::move_most_ms * 2.0)
-      { let __mbt_aa_12938 = sfbase::viewer.get() is Some(_); let __mbt_aa_12939 : String = "the viewer opened"; if !(__mbt_aa_12938) { panic("assertion failed at film_close_still_wbtest.mbt:79: " + __mbt_aa_12939) } }
+      { let __mbt_aa_12969 = sfbase::viewer.get() is Some(_); let __mbt_aa_12970 : String = "the viewer opened"; if !(__mbt_aa_12969) { panic("assertion failed at film_close_still_wbtest.mbt:79: " + __mbt_aa_12970) } }
       let opened = mbt_compat::arr_filter(t.views(), fn(l) { mbt_compat::str_has_prefix(l, "open ") })
-      { let __mbt_aa_12940 = opened.length() > 0; let __mbt_aa_12941 : String = "a player opened: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12940) { panic("assertion failed at film_close_still_wbtest.mbt:81: " + __mbt_aa_12941) } }
+      { let __mbt_aa_12971 = opened.length() > 0; let __mbt_aa_12972 : String = "a player opened: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12971) { panic("assertion failed at film_close_still_wbtest.mbt:81: " + __mbt_aa_12972) } }
       let mut view = 0
       { let __mbt_s_79 = mbt_compat::arr_to_array(opened[opened.length() - 1].split(" "))[1]; let __mbt_sn_79 = mbt_compat::str_byte_len(__mbt_s_79); let mut __mbt_sp_79 = 0; while __mbt_sp_79 < __mbt_sn_79 { let (__mbt_ch_79, __mbt_spn_79) = mbt_compat::str_cursor_step(__mbt_s_79, __mbt_sp_79); __mbt_sp_79 = __mbt_spn_79; let c = __mbt_ch_79;
         view = view * 10 + (c.to_int() - '0'.to_int())
@@ -111,7 +111,7 @@ fn fc_opened(platform : Int, w : Double, decode : FcDecode) -> FcRun {
         faults: [],
       }
     }
-    _ => { { let __mbt_aa_12937 = "no thumbnail drawn at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; mbt_compat::fail(__mbt_aa_12937, "film_close_still_wbtest.mbt:74") } }
+    _ => { { let __mbt_aa_12968 = "no thumbnail drawn at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; mbt_compat::fail(__mbt_aa_12968, "film_close_still_wbtest.mbt:74") } }
   }
 }
 
@@ -282,10 +282,10 @@ fn fc_closed(platform : Int, w : Double, how : String, decode : FcDecode) -> Uni
   t.time() < start + ui::move_most_ms * 6.0 {
     fc_frame(r, name)
   }
-  { let __mbt_aa_12942 = r.faults; let __mbt_aa_12943 : String = name; if !(__mbt_aa_12942 == []) { panic("assert_eq failed at film_close_still_wbtest.mbt:271" + ": " + __mbt_aa_12943) } }
-  { let __mbt_aa_12944 = r.grabbed; let __mbt_aa_12945 : String = "\{name}: the frame its player showed asked for"; if !(__mbt_aa_12944) { panic("assertion failed at film_close_still_wbtest.mbt:272: " + __mbt_aa_12945) } }
-  { let __mbt_aa_12946 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; let __mbt_aa_12947 : String = "\{name}: the viewer gone"; if !(__mbt_aa_12946) { panic("assertion failed at film_close_still_wbtest.mbt:273: " + __mbt_aa_12947) } }
-  { let __mbt_aa_12948 = r.closed; let __mbt_aa_12949 : String = "\{name}: the player closed"; if !(__mbt_aa_12948) { panic("assertion failed at film_close_still_wbtest.mbt:274: " + __mbt_aa_12949) } }
+  { let __mbt_aa_12973 = r.faults; let __mbt_aa_12974 : String = name; if !(__mbt_aa_12973 == []) { panic("assert_eq failed at film_close_still_wbtest.mbt:271" + ": " + __mbt_aa_12974) } }
+  { let __mbt_aa_12975 = r.grabbed; let __mbt_aa_12976 : String = "\{name}: the frame its player showed asked for"; if !(__mbt_aa_12975) { panic("assertion failed at film_close_still_wbtest.mbt:272: " + __mbt_aa_12976) } }
+  { let __mbt_aa_12977 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; let __mbt_aa_12978 : String = "\{name}: the viewer gone"; if !(__mbt_aa_12977) { panic("assertion failed at film_close_still_wbtest.mbt:273: " + __mbt_aa_12978) } }
+  { let __mbt_aa_12979 = r.closed; let __mbt_aa_12980 : String = "\{name}: the player closed"; if !(__mbt_aa_12979) { panic("assertion failed at film_close_still_wbtest.mbt:274: " + __mbt_aa_12980) } }
   let (x, y) = r.at
   let back = mbt_compat::opt_map(pic_at(t, x, y), fn(p) { p.0 })
   let landed = match back {
@@ -296,7 +296,7 @@ fn fc_closed(platform : Int, w : Double, how : String, decode : FcDecode) -> Uni
     (b.3 - r.thumb.3).abs() < 1.5
     None => false
   }
-  { let __mbt_aa_12950 = landed; let __mbt_aa_12951 : String = "\{name}: the thumbnail drawn again where it was, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r.thumb; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}: \{mbt_compat::mbt_debug_render(match (back) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_12950) { panic("assertion failed at film_close_still_wbtest.mbt:285: " + __mbt_aa_12951) } }
+  { let __mbt_aa_12981 = landed; let __mbt_aa_12982 : String = "\{name}: the thumbnail drawn again where it was, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r.thumb; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}: \{mbt_compat::mbt_debug_render(match (back) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_12981) { panic("assertion failed at film_close_still_wbtest.mbt:285: " + __mbt_aa_12982) } }
 }
 
 ///|

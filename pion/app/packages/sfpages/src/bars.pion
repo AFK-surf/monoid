@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -179,11 +179,11 @@ fn bar_places_sections_node(host : view::View, core : settings::Core, native : B
                 view::DragIs::Down =>
                 match held.untracked() {
                   Option::None => begin_hold(d, d.y - d.oy)
-                  Some(h) => held.set(Some({ let __mbt_su_b_1790 : BarHeld = h; BarHeld::{ key: __mbt_su_b_1790.key, x: __mbt_su_b_1790.x, y: __mbt_su_b_1790.y, dy: d.wy - from.v, w: __mbt_su_b_1790.w, h: __mbt_su_b_1790.h, start_wy: __mbt_su_b_1790.start_wy } }))
+                  Some(h) => held.set(Some({ let __mbt_su_b_1997 : BarHeld = h; BarHeld::{ key: __mbt_su_b_1997.key, x: __mbt_su_b_1997.x, y: __mbt_su_b_1997.y, dy: d.wy - from.v, w: __mbt_su_b_1997.w, h: __mbt_su_b_1997.h, start_wy: __mbt_su_b_1997.start_wy } }))
                 }
                 view::DragIs::Moved =>
                 match held.untracked() {
-                  Some(h) => held.set(Some({ let __mbt_su_b_1791 : BarHeld = h; BarHeld::{ key: __mbt_su_b_1791.key, x: __mbt_su_b_1791.x, y: __mbt_su_b_1791.y, dy: d.wy - from.v, w: __mbt_su_b_1791.w, h: __mbt_su_b_1791.h, start_wy: __mbt_su_b_1791.start_wy } }))
+                  Some(h) => held.set(Some({ let __mbt_su_b_1998 : BarHeld = h; BarHeld::{ key: __mbt_su_b_1998.key, x: __mbt_su_b_1998.x, y: __mbt_su_b_1998.y, dy: d.wy - from.v, w: __mbt_su_b_1998.w, h: __mbt_su_b_1998.h, start_wy: __mbt_su_b_1998.start_wy } }))
                   Option::None => ()
                 }
                 view::DragIs::Up =>

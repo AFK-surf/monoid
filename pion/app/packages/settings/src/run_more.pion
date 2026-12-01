@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 59123f7281fbe01430bbdac630f3c8170fc4970ae4fb129753988492f6f4d11e
+// abi-sha256: 0a0d6776a3eeac2f07454c5da436a2fd80ac741d51cded5e1340d1f6d95d3bb8
 
 import "mbt_compat"
 import "sf"
@@ -849,7 +849,7 @@ fn add_people_slack_node(p : view::View, core : Core, st : AddPeople) -> Unit {
         let image = text(pv, "image")
         sf::choice_row_node(row, fn() { name }, fn() { there || st.picked.get().contains(e) }, press=fn() {
           let now = st.picked.untracked()
-          st.picked.set(if now.contains(e) { mbt_compat::arr_filter(now, fn(y) { y != e }) } else { ({ let __mbt_sp_93 : Array[String] = []; let __mbt_sps_95 : Array[String] = now; for __mbt_spe_94 in __mbt_sps_95 { __mbt_sp_93.push(__mbt_spe_94) }; __mbt_sp_93.push(e); __mbt_sp_93 }) })
+          st.picked.set(if now.contains(e) { mbt_compat::arr_filter(now, fn(y) { y != e }) } else { ({ let __mbt_sp_100 : Array[String] = []; let __mbt_sps_102 : Array[String] = now; for __mbt_spe_101 in __mbt_sps_102 { __mbt_sp_100.push(__mbt_spe_101) }; __mbt_sp_100.push(e); __mbt_sp_100 }) })
         }, note=fn() {
           join([e, if there { tr("android-settings.add.in") } else if flag(pv, "guest") { tr("android-settings.add.guest") } else { "" }], " · ")
         }, lead=fn(l) {

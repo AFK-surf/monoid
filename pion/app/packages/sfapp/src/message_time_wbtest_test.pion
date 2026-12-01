@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 
@@ -17,17 +17,17 @@ import "mbt_compat"
 test "a message's time pressed: every time in the chat says when it was (10/19 …); pressed again, how long ago" {
   let t = chat_tester("chat")
   // (the last message's, msg 10: 5 分钟前, at 10/19 00:12:04)
-  { let __mbt_aa_16420 = t.find("5 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_16420, "message_time_wbtest.mbt:8") }
-  { let __mbt_aa_16421 = t.find("10/19 00:12:04") is Option::None; mbt_compat::assert_true(__mbt_aa_16421, "message_time_wbtest.mbt:9") }
+  { let __mbt_aa_16451 = t.find("5 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_16451, "message_time_wbtest.mbt:8") }
+  { let __mbt_aa_16452 = t.find("10/19 00:12:04") is Option::None; mbt_compat::assert_true(__mbt_aa_16452, "message_time_wbtest.mbt:9") }
   t.tap_text("5 分钟前")
   t.draw()
-  { let __mbt_aa_16422 = t.find("10/19 00:12:04") is Some(_); mbt_compat::assert_true(__mbt_aa_16422, "message_time_wbtest.mbt:12") }
-  { let __mbt_aa_16423 = t.find("5 分钟前") is Option::None; mbt_compat::assert_true(__mbt_aa_16423, "message_time_wbtest.mbt:13") }
+  { let __mbt_aa_16453 = t.find("10/19 00:12:04") is Some(_); mbt_compat::assert_true(__mbt_aa_16453, "message_time_wbtest.mbt:12") }
+  { let __mbt_aa_16454 = t.find("5 分钟前") is Option::None; mbt_compat::assert_true(__mbt_aa_16454, "message_time_wbtest.mbt:13") }
   // (the others too: msg 9's 15 分钟前)
-  { let __mbt_aa_16424 = t.find("15 分钟前") is Option::None; mbt_compat::assert_true(__mbt_aa_16424, "message_time_wbtest.mbt:15") }
+  { let __mbt_aa_16455 = t.find("15 分钟前") is Option::None; mbt_compat::assert_true(__mbt_aa_16455, "message_time_wbtest.mbt:15") }
   t.tap_text("10/19 00:12:04")
   t.draw()
-  { let __mbt_aa_16425 = t.find("5 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_16425, "message_time_wbtest.mbt:18") }
-  { let __mbt_aa_16426 = t.find("15 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_16426, "message_time_wbtest.mbt:19") }
-  { let __mbt_aa_16427 = t.find("10/19 00:12:04") is Option::None; mbt_compat::assert_true(__mbt_aa_16427, "message_time_wbtest.mbt:20") }
+  { let __mbt_aa_16456 = t.find("5 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_16456, "message_time_wbtest.mbt:18") }
+  { let __mbt_aa_16457 = t.find("15 分钟前") is Some(_); mbt_compat::assert_true(__mbt_aa_16457, "message_time_wbtest.mbt:19") }
+  { let __mbt_aa_16458 = t.find("10/19 00:12:04") is Option::None; mbt_compat::assert_true(__mbt_aa_16458, "message_time_wbtest.mbt:20") }
 }

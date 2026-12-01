@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -46,29 +46,29 @@ test "stale build prompt appears on Small and Large with zero new audit faults a
       }))
     })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26637 = t.find("当前版本已超过 7 天，点此升级到最新版本。") is Some(_); let __mbt_aa_26638 : String = at; if !(__mbt_aa_26637) { panic("assertion failed at stale_build_wbtest.mbt:44: " + __mbt_aa_26638) } }
-    { let __mbt_aa_26639 = t.query(.Button, label="立即更新") is Some(_); let __mbt_aa_26640 : String = at; if !(__mbt_aa_26639) { panic("assertion failed at stale_build_wbtest.mbt:45: " + __mbt_aa_26640) } }
+    { let __mbt_aa_26780 = t.find("当前版本已超过 7 天，点此升级到最新版本。") is Some(_); let __mbt_aa_26781 : String = at; if !(__mbt_aa_26780) { panic("assertion failed at stale_build_wbtest.mbt:44: " + __mbt_aa_26781) } }
+    { let __mbt_aa_26782 = t.query(.Button, label="立即更新") is Some(_); let __mbt_aa_26783 : String = at; if !(__mbt_aa_26782) { panic("assertion failed at stale_build_wbtest.mbt:45: " + __mbt_aa_26783) } }
     let faults = added(t.audit())
-    { let __mbt_aa_26641 = faults.is_empty(); let __mbt_aa_26642 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_26641) { panic("assertion failed at stale_build_wbtest.mbt:47: " + __mbt_aa_26642) } }
+    { let __mbt_aa_26784 = faults.is_empty(); let __mbt_aa_26785 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_26784) { panic("assertion failed at stale_build_wbtest.mbt:47: " + __mbt_aa_26785) } }
 
     // Ready state switches card title to 重启更新 and applies update on press
     t.tells_update("{\"phase\":\"ready\",\"percent\":100,\"error\":\"\",\"file\":\"stillfail-2000.zip\",\"away\":false}")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26643 = t.query(.Button, label="重启更新") is Some(_); let __mbt_aa_26644 : String = at; if !(__mbt_aa_26643) { panic("assertion failed at stale_build_wbtest.mbt:52: " + __mbt_aa_26644) } }
+    { let __mbt_aa_26786 = t.query(.Button, label="重启更新") is Some(_); let __mbt_aa_26787 : String = at; if !(__mbt_aa_26786) { panic("assertion failed at stale_build_wbtest.mbt:52: " + __mbt_aa_26787) } }
     t.click(.Button, label="重启更新")
     t.frame()
-    { let __mbt_aa_26645 = t.update_asked().contains("apply"); let __mbt_aa_26646 : String = at + ": " + t.update_asked().join(","); if !(__mbt_aa_26645) { panic("assertion failed at stale_build_wbtest.mbt:55: " + __mbt_aa_26646) } }
+    { let __mbt_aa_26788 = t.update_asked().contains("apply"); let __mbt_aa_26789 : String = at + ": " + t.update_asked().join(","); if !(__mbt_aa_26788) { panic("assertion failed at stale_build_wbtest.mbt:55: " + __mbt_aa_26789) } }
 
     // Allow state switches card title to 允许安装更新 and suppresses duplicate update_card_node
     t.tells_update("{\"phase\":\"allow\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2000.zip\",\"away\":true}")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26647 = t.query(.Button, label="允许安装更新") is Some(_); let __mbt_aa_26648 : String = at; if !(__mbt_aa_26647) { panic("assertion failed at stale_build_wbtest.mbt:60: " + __mbt_aa_26648) } }
-    { let __mbt_aa_26649 = !sfpages::update_card_shown(); let __mbt_aa_26650 : String = at + ": duplicate allow card must be suppressed"; if !(__mbt_aa_26649) { panic("assertion failed at stale_build_wbtest.mbt:61: " + __mbt_aa_26650) } }
+    { let __mbt_aa_26790 = t.query(.Button, label="允许安装更新") is Some(_); let __mbt_aa_26791 : String = at; if !(__mbt_aa_26790) { panic("assertion failed at stale_build_wbtest.mbt:60: " + __mbt_aa_26791) } }
+    { let __mbt_aa_26792 = !sfpages::update_card_shown(); let __mbt_aa_26793 : String = at + ": duplicate allow card must be suppressed"; if !(__mbt_aa_26792) { panic("assertion failed at stale_build_wbtest.mbt:61: " + __mbt_aa_26793) } }
 
     // Coming state shows progress and card title switches to 查看更新进度
     t.tells_update("{\"phase\":\"downloading\",\"percent\":45,\"error\":\"\",\"file\":\"stillfail-2000.zip\",\"away\":false}")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26651 = t.query(.Button, label="查看更新进度") is Some(_); let __mbt_aa_26652 : String = at; if !(__mbt_aa_26651) { panic("assertion failed at stale_build_wbtest.mbt:66: " + __mbt_aa_26652) } }
+    { let __mbt_aa_26794 = t.query(.Button, label="查看更新进度") is Some(_); let __mbt_aa_26795 : String = at; if !(__mbt_aa_26794) { panic("assertion failed at stale_build_wbtest.mbt:66: " + __mbt_aa_26795) } }
   }
 }
 
@@ -79,11 +79,11 @@ test "stale build prompt on iOS (no update source) opens TestFlight via itms-bet
     sfbase::update_version.v = 0
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26653 = t.find("当前版本已超过 7 天，点此前往 TestFlight 更新。") is Some(_); mbt_compat::assert_true(__mbt_aa_26653, "stale_build_wbtest.mbt:77") }
-  { let __mbt_aa_26654 = t.query(.Button, label="打开 TestFlight") is Some(_); mbt_compat::assert_true(__mbt_aa_26654, "stale_build_wbtest.mbt:78") }
+  { let __mbt_aa_26796 = t.find("当前版本已超过 7 天，点此前往 TestFlight 更新。") is Some(_); mbt_compat::assert_true(__mbt_aa_26796, "stale_build_wbtest.mbt:77") }
+  { let __mbt_aa_26797 = t.query(.Button, label="打开 TestFlight") is Some(_); mbt_compat::assert_true(__mbt_aa_26797, "stale_build_wbtest.mbt:78") }
   t.click(.Button, label="打开 TestFlight")
   t.frame()
-  { let __mbt_aa_26655 = t.opened().contains("itms-beta://"); let __mbt_aa_26656 : String = t.opened().join(","); if !(__mbt_aa_26655) { panic("assertion failed at stale_build_wbtest.mbt:81: " + __mbt_aa_26656) } }
+  { let __mbt_aa_26798 = t.opened().contains("itms-beta://"); let __mbt_aa_26799 : String = t.opened().join(","); if !(__mbt_aa_26798) { panic("assertion failed at stale_build_wbtest.mbt:81: " + __mbt_aa_26799) } }
 }
 
 ///|
@@ -94,11 +94,11 @@ test "stale build prompt on iOS from the App Store: none shown, TestFlight never
     sfbase::update_version.v = 0
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26657 = sfbase::stale_build_now(); mbt_compat::assert_false(__mbt_aa_26657, "stale_build_wbtest.mbt:92") }
-  { let __mbt_aa_26658 = t.find("当前版本已超过 7 天，点此前往 TestFlight 更新。") is Option::None; mbt_compat::assert_true(__mbt_aa_26658, "stale_build_wbtest.mbt:93") }
-  { let __mbt_aa_26659 = t.query(.Button, label="打开 TestFlight") is Option::None; mbt_compat::assert_true(__mbt_aa_26659, "stale_build_wbtest.mbt:94") }
-  { let __mbt_aa_26660 = t.find("版本已超过 7 天，前往 TestFlight") is Option::None; mbt_compat::assert_true(__mbt_aa_26660, "stale_build_wbtest.mbt:95") }
-  { let __mbt_aa_26661 = !t.opened().contains("itms-beta://"); let __mbt_aa_26662 : String = t.opened().join(","); if !(__mbt_aa_26661) { panic("assertion failed at stale_build_wbtest.mbt:96: " + __mbt_aa_26662) } }
+  { let __mbt_aa_26800 = sfbase::stale_build_now(); mbt_compat::assert_false(__mbt_aa_26800, "stale_build_wbtest.mbt:92") }
+  { let __mbt_aa_26801 = t.find("当前版本已超过 7 天，点此前往 TestFlight 更新。") is Option::None; mbt_compat::assert_true(__mbt_aa_26801, "stale_build_wbtest.mbt:93") }
+  { let __mbt_aa_26802 = t.query(.Button, label="打开 TestFlight") is Option::None; mbt_compat::assert_true(__mbt_aa_26802, "stale_build_wbtest.mbt:94") }
+  { let __mbt_aa_26803 = t.find("版本已超过 7 天，前往 TestFlight") is Option::None; mbt_compat::assert_true(__mbt_aa_26803, "stale_build_wbtest.mbt:95") }
+  { let __mbt_aa_26804 = !t.opened().contains("itms-beta://"); let __mbt_aa_26805 : String = t.opened().join(","); if !(__mbt_aa_26804) { panic("assertion failed at stale_build_wbtest.mbt:96: " + __mbt_aa_26805) } }
 }
 
 ///|
@@ -108,11 +108,11 @@ test "stale build prompt on Web reloads the page via update_apply" {
     sfbase::update_version.v = 0
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26663 = t.find("当前版本已超过 7 天，点此刷新页面加载最新版本。") is Some(_); mbt_compat::assert_true(__mbt_aa_26663, "stale_build_wbtest.mbt:106") }
-  { let __mbt_aa_26664 = t.query(.Button, label="刷新以更新") is Some(_); mbt_compat::assert_true(__mbt_aa_26664, "stale_build_wbtest.mbt:107") }
+  { let __mbt_aa_26806 = t.find("当前版本已超过 7 天，点此刷新页面加载最新版本。") is Some(_); mbt_compat::assert_true(__mbt_aa_26806, "stale_build_wbtest.mbt:106") }
+  { let __mbt_aa_26807 = t.query(.Button, label="刷新以更新") is Some(_); mbt_compat::assert_true(__mbt_aa_26807, "stale_build_wbtest.mbt:107") }
   t.click(.Button, label="刷新以更新")
   t.frame()
-  { let __mbt_aa_26665 = t.update_asked().contains("apply"); let __mbt_aa_26666 : String = t.update_asked().join(","); if !(__mbt_aa_26665) { panic("assertion failed at stale_build_wbtest.mbt:110: " + __mbt_aa_26666) } }
+  { let __mbt_aa_26808 = t.update_asked().contains("apply"); let __mbt_aa_26809 : String = t.update_asked().join(","); if !(__mbt_aa_26808) { panic("assertion failed at stale_build_wbtest.mbt:110: " + __mbt_aa_26809) } }
 }
 
 ///|
@@ -129,14 +129,14 @@ test "stale station over 7 days shows detail in stationUpdates dialog with zero 
   ignore(read())
   t.frame()
   let label = settings::text(read(), "labelText")
-  { let __mbt_aa_26667 = mbt_compat::str_has_suffix(label, "台 station 需要更新"); let __mbt_aa_26668 : String = label; if !(__mbt_aa_26667) { panic("assertion failed at stale_build_wbtest.mbt:127: " + __mbt_aa_26668) } }
+  { let __mbt_aa_26810 = mbt_compat::str_has_suffix(label, "台 station 需要更新"); let __mbt_aa_26811 : String = label; if !(__mbt_aa_26810) { panic("assertion failed at stale_build_wbtest.mbt:127: " + __mbt_aa_26811) } }
   let key = t.query(.Button, label=label)
-  { let __mbt_aa_26669 = key is Some(_); let __mbt_aa_26670 : String = label + ": " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26669) { panic("assertion failed at stale_build_wbtest.mbt:129: " + __mbt_aa_26670) } }
+  { let __mbt_aa_26812 = key is Some(_); let __mbt_aa_26813 : String = label + ": " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26812) { panic("assertion failed at stale_build_wbtest.mbt:129: " + __mbt_aa_26813) } }
   let (kx, ky, kw, kh) = mbt_compat::opt_unwrap(key).rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26671 = t.find("Station 更新") is Some(_); mbt_compat::assert_true(__mbt_aa_26671, "stale_build_wbtest.mbt:133") }
-  { let __mbt_aa_26672 = t.find("版本已超过 7 天，请尽快升级") is Some(_); let __mbt_aa_26673 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26672) { panic("assertion failed at stale_build_wbtest.mbt:134: " + __mbt_aa_26673) } }
+  { let __mbt_aa_26814 = t.find("Station 更新") is Some(_); mbt_compat::assert_true(__mbt_aa_26814, "stale_build_wbtest.mbt:133") }
+  { let __mbt_aa_26815 = t.find("版本已超过 7 天，请尽快升级") is Some(_); let __mbt_aa_26816 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_26815) { panic("assertion failed at stale_build_wbtest.mbt:134: " + __mbt_aa_26816) } }
   let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !known.contains(f) && !f.contains("panel_centred_node.mbt:147") })
-  { let __mbt_aa_26674 = faults.is_empty(); let __mbt_aa_26675 : String = faults.join(" | "); if !(__mbt_aa_26674) { panic("assertion failed at stale_build_wbtest.mbt:136: " + __mbt_aa_26675) } }
+  { let __mbt_aa_26817 = faults.is_empty(); let __mbt_aa_26818 : String = faults.join(" | "); if !(__mbt_aa_26817) { panic("assertion failed at stale_build_wbtest.mbt:136: " + __mbt_aa_26818) } }
 }

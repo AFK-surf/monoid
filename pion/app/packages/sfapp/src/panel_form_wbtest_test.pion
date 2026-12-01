@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -119,8 +119,8 @@ test "panel a form, 大屏 keyboard and mouse and a tablet by touch: at a point,
     t.run_for(ui::move_most_ms)
     out.push("\{kind}: \{open} | \{typed}\{grown}\{far} | escape: presenting \{sf::presenting()} focus \{panel_focus_said(t)}")
   }
-  { let __mbt_aa_19556 = mbt_compat::arr_iter(drawn).all(fn(d) { d }); mbt_compat::assert_true(__mbt_aa_19556, "panel_form_wbtest.mbt:103") }
-  { let __mbt_aa_19557 = out; let __mbt_aa_19558 : String = (
+  { let __mbt_aa_19668 = mbt_compat::arr_iter(drawn).all(fn(d) { d }); mbt_compat::assert_true(__mbt_aa_19668, "panel_form_wbtest.mbt:103") }
+  { let __mbt_aa_19669 = out; let __mbt_aa_19670 : String = (
     #|[
     #|  "at: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)",
     #|  "tall at: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)",
@@ -131,7 +131,7 @@ test "panel a form, 大屏 keyboard and mouse and a tablet by touch: at a point,
     #|  "unfield: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)",
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19557; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19558, "panel_form_wbtest.mbt:104") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19669; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19670, "panel_form_wbtest.mbt:104") }
 }
 
 ///|
@@ -154,14 +154,14 @@ test "panel a form at a point, its field given the focus and holding it, 大屏 
     t.run_for(ui::move_most_ms)
     out.push("\{how}: open {\{open}} closed {\{at_close}} after {\{panel_focus_said(t)}} said \{ui::list_text(said)} presenting \{sf::presenting()}")
   }
-  { let __mbt_aa_19559 = out; let __mbt_aa_19560 : String = (
+  { let __mbt_aa_19671 = out; let __mbt_aa_19672 : String = (
     #|[
     #|  "close: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [] presenting false",
     #|  "escape: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [] presenting false",
     #|  "outside: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [] presenting false",
     #|  "own: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [ok] presenting false",
     #|]
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19559; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19560, "panel_form_wbtest.mbt:138") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19671; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19672, "panel_form_wbtest.mbt:138") }
 }
 
 ///|
@@ -192,10 +192,10 @@ test "panel a form at a point, its field holding the focus, its own button closi
   t.type_text("乙")
   t.run_for(ui::move_most_ms)
   // (the other form's field the focus's from the frame the first closes in, typed into; the first's field none of it)
-  { let __mbt_aa_19561 = [open, at_close, after, "填 \{pf.text()} 另 \{other.text()} said \{ui::list_text(said)}"]; let __mbt_aa_19562 = [
+  { let __mbt_aa_19673 = [open, at_close, after, "填 \{pf.text()} 另 \{other.text()} said \{ui::list_text(said)}"]; let __mbt_aa_19674 = [
     "focused Some(TextField 填一下) ime (true, , 0, 0)",
     "focused Some(TextField 另一框) ime (true, , 0, 0)",
     "focused Some(TextField 另一框) ime (true, , 0, 0)",
     "填  另 乙 said [ok]",
-  ]; if !(__mbt_aa_19561 == __mbt_aa_19562) { panic("assert_eq failed at panel_form_wbtest.mbt:176") } }
+  ]; if !(__mbt_aa_19673 == __mbt_aa_19674) { panic("assert_eq failed at panel_form_wbtest.mbt:176") } }
 }

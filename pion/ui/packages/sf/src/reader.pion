@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "hostapi"
 import "mbt_compat"
@@ -577,7 +577,7 @@ fn reader_marked(runs : Array[text::Run], drawn : (Int) -> Int, marks : Array[Te
           bg = g.2
         }
       }
-      out.push({ let __mbt_su_b_6911 : text::Run = run; text::Run::{ text: mbt_compat::str_to_owned(mbt_compat::str_clamped_view(run.text, start=a, end=b)), weight: __mbt_su_b_6911.weight, italic: __mbt_su_b_6911.italic, emph: __mbt_su_b_6911.emph, code: __mbt_su_b_6911.code, mono: __mbt_su_b_6911.mono, serif: __mbt_su_b_6911.serif, face: __mbt_su_b_6911.face, scale: __mbt_su_b_6911.scale, color: __mbt_su_b_6911.color, bg: bg, ground: __mbt_su_b_6911.ground, strike: __mbt_su_b_6911.strike, underline: __mbt_su_b_6911.underline, link: __mbt_su_b_6911.link, drawing: __mbt_su_b_6911.drawing, tabular: __mbt_su_b_6911.tabular, diagonal_fractions: __mbt_su_b_6911.diagonal_fractions } })
+      out.push({ let __mbt_su_b_6922 : text::Run = run; text::Run::{ text: mbt_compat::str_to_owned(mbt_compat::str_clamped_view(run.text, start=a, end=b)), weight: __mbt_su_b_6922.weight, italic: __mbt_su_b_6922.italic, emph: __mbt_su_b_6922.emph, code: __mbt_su_b_6922.code, mono: __mbt_su_b_6922.mono, serif: __mbt_su_b_6922.serif, face: __mbt_su_b_6922.face, scale: __mbt_su_b_6922.scale, color: __mbt_su_b_6922.color, bg: bg, ground: __mbt_su_b_6922.ground, strike: __mbt_su_b_6922.strike, underline: __mbt_su_b_6922.underline, link: __mbt_su_b_6922.link, drawing: __mbt_su_b_6922.drawing, tabular: __mbt_su_b_6922.tabular, diagonal_fractions: __mbt_su_b_6922.diagonal_fractions } })
     }
     at += len
   }

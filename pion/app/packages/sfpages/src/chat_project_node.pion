@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -301,7 +301,7 @@ pub fn open_chat_project_picker(src : sfbase::Source, r : sfbase::ChatRef, view 
         err.set(proj_t("web-main.projects.read_only_hint"))
         return
       }
-      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_2274) => match __mbt_sp_2274.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2275) => __mbt_gv_2275, Option::None => { return } }
+      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_2481) => match __mbt_sp_2481.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2482) => __mbt_gv_2482, Option::None => { return } }
       if target != "" {
         match sfbase::validate_project_name(target) {
           Err(msg) => {
@@ -454,7 +454,7 @@ pub fn open_chat_tag_picker(src : sfbase::Source, r : sfbase::ChatRef, view : ()
         err.set(proj_t("web-main.projects.read_only_hint"))
         return
       }
-      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_2276) => match __mbt_sp_2276.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2277) => __mbt_gv_2277, Option::None => { return } }
+      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_2483) => match __mbt_sp_2483.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2484) => __mbt_gv_2484, Option::None => { return } }
       match sfbase::validate_tag_name(raw) {
         Err(msg) => {
           err.set(msg)
@@ -589,7 +589,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
     })
     let remove_tag = fn(target : String) {
       guard signals::untracked(can_edit) else { return }
-      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_2278) => match __mbt_sp_2278.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2279) => __mbt_gv_2279, Option::None => { return } }
+      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_2485) => match __mbt_sp_2485.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2486) => __mbt_gv_2486, Option::None => { return } }
       sfbase::chat_remove_tag(src, r.station, th, signals::untracked(tags_now), target, on_done=fn(res) {
         if !res.ok {
           sfbase::toast_later(res.error)

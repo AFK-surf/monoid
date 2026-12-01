@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "headless"
 import "mbt_compat"
@@ -86,7 +86,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       if layer.leaving() && x.fade_out_together {
         // Fade the whole panel from that appearance, retaining the popover's scale and curve.
         let fade = if leave_from.v > 0.0 { dmin(1.0, dmax(0.0, p / leave_from.v)) } else { 0.0 }
-        { let __mbt_su_b_4686 : ui::Look = pop_out_for(layer).at(p, p); ui::Look::{ alpha: leave_look.v.alpha * fade, dx: __mbt_su_b_4686.dx, dy: __mbt_su_b_4686.dy, sx: __mbt_su_b_4686.sx, sy: __mbt_su_b_4686.sy, ox: __mbt_su_b_4686.ox, oy: __mbt_su_b_4686.oy, rot: __mbt_su_b_4686.rot, circle: __mbt_su_b_4686.circle, words: leave_look.v.words } }
+        { let __mbt_su_b_4697 : ui::Look = pop_out_for(layer).at(p, p); ui::Look::{ alpha: leave_look.v.alpha * fade, dx: __mbt_su_b_4697.dx, dy: __mbt_su_b_4697.dy, sx: __mbt_su_b_4697.sx, sy: __mbt_su_b_4697.sy, ox: __mbt_su_b_4697.ox, oy: __mbt_su_b_4697.oy, rot: __mbt_su_b_4697.rot, circle: __mbt_su_b_4697.circle, words: leave_look.v.words } }
       } else if layer.leaving() {
         pop_out_for(layer).at(p, p)
       } else {

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -210,36 +210,32 @@ fn agent_card_head_node(p : view::View, a : () -> Option[mbt_compat::MbtJson], s
           n.show(tiered, fn(t) { sf::row_tag_node(t, plan, loc="src/sfpages/agent_card_node.mbt:214:34-214:59@stillfail") }, loc="src/sfpages/agent_card_node.mbt:214:11-214:62@stillfail")
         }
         let chips = fn(c : view::View) {
-          c.show(fn() { windows().length() > 0 }, fn(q) {
-            q.pick(fn() { windows().length() > 1 }, fn(m, marked) {
-              sfbase::quota_chips_node(m, quota, small=true, marked=marked, gap=agent_card_chips_gap.px(), tips=tips, tips_within=true)
-            }, loc="src/sfpages/agent_card_node.mbt:218:13-220:15@stillfail")
-          }, loc="src/sfpages/agent_card_node.mbt:217:11-221:13@stillfail")
+          sfbase::quota_chips_node(c, quota, small=true, gap=agent_card_chips_gap.px(), tips=tips, tips_within=true, localized_marks=true)
         }
         ways.box(fn(o) {
-          sf::style_node(o, fn() { agent_card_account }, in_row=true, loc="src/sfpages/agent_card_node.mbt:224:11-224:70@stillfail")
+          sf::style_node(o, fn() { agent_card_account }, in_row=true, loc="src/sfpages/agent_card_node.mbt:220:11-220:70@stillfail")
           o.box(fn(n) {
-            sf::style_node(n, fn() { agent_card_name_room }, in_row=true, loc="src/sfpages/agent_card_node.mbt:226:13-226:74@stillfail")
+            sf::style_node(n, fn() { agent_card_name_room }, in_row=true, loc="src/sfpages/agent_card_node.mbt:222:13-222:74@stillfail")
             identity(n, false)
-          }, loc="src/sfpages/agent_card_node.mbt:225:11-228:13@stillfail")
+          }, loc="src/sfpages/agent_card_node.mbt:221:11-224:13@stillfail")
           |> ignore
           chips(o)
-        }, loc="src/sfpages/agent_card_node.mbt:223:9-231:11@stillfail")
+        }, loc="src/sfpages/agent_card_node.mbt:219:9-227:11@stillfail")
         |> ignore
         ways.box(fn(o) {
-          sf::style_node(o, fn() { agent_card_account_under }, in_row=true, loc="src/sfpages/agent_card_node.mbt:234:11-234:76@stillfail")
+          sf::style_node(o, fn() { agent_card_account_under }, in_row=true, loc="src/sfpages/agent_card_node.mbt:230:11-230:76@stillfail")
           o.box(fn(n) {
-            sf::style_node(n, fn() { agent_card_line_box }, loc="src/sfpages/agent_card_node.mbt:236:13-236:60@stillfail")
+            sf::style_node(n, fn() { agent_card_line_box }, loc="src/sfpages/agent_card_node.mbt:232:13-232:60@stillfail")
             identity(n, true)
-          }, loc="src/sfpages/agent_card_node.mbt:235:11-238:13@stillfail")
+          }, loc="src/sfpages/agent_card_node.mbt:231:11-234:13@stillfail")
           |> ignore
           chips(o)
-        }, loc="src/sfpages/agent_card_node.mbt:233:9-241:11@stillfail")
+        }, loc="src/sfpages/agent_card_node.mbt:229:9-237:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/agent_card_node.mbt:195:7-243:9@stillfail")
-    }, loc="src/sfpages/agent_card_node.mbt:192:5-244:7@stillfail")
+      }, loc="src/sfpages/agent_card_node.mbt:195:7-239:9@stillfail")
+    }, loc="src/sfpages/agent_card_node.mbt:192:5-240:7@stillfail")
     |> ignore
-  }, loc="src/sfpages/agent_card_node.mbt:184:3-246:5@stillfail")
+  }, loc="src/sfpages/agent_card_node.mbt:184:3-242:5@stillfail")
 }
 
 ///|
@@ -255,24 +251,24 @@ fn agent_card_head_node(p : view::View, a : () -> Option[mbt_compat::MbtJson], s
 fn agent_card_mark_node(p : view::View, a : () -> Option[mbt_compat::MbtJson], s : () -> Option[mbt_compat::MbtJson]) -> Unit {
   let side = agent_card_mark
   p.box(fn(t) {
-    sf::style_node(t, fn() { agent_tile.then(agent_card_mark_tile) }, in_row=true, loc="src/sfpages/agent_card_node.mbt:262:5-262:83@stillfail")
-    t.shrink(.Is(0.0), loc="src/sfpages/agent_card_node.mbt:263:5-263:22@stillfail") |> ignore
+    sf::style_node(t, fn() { agent_tile.then(agent_card_mark_tile) }, in_row=true, loc="src/sfpages/agent_card_node.mbt:258:5-258:83@stillfail")
+    t.shrink(.Is(0.0), loc="src/sfpages/agent_card_node.mbt:259:5-259:22@stillfail") |> ignore
     t.says(.By(fn() {
       match settings::text(s(), "badgeText") {
         "" => Option::None
         said => Some(view::said(.Image, label=said))
       }
-    }), loc="src/sfpages/agent_card_node.mbt:264:5-269:8@stillfail")
+    }), loc="src/sfpages/agent_card_node.mbt:260:5-265:8@stillfail")
     |> ignore
     t.pick(fn() { (settings::text(settings::field(s(), "maker"), "id"), settings::text(s(), "runtime")) }, fn(m, k) {
-      sf::maker_mark_node(m, k.0, k.1, (side * agent_logo_of).round(), loc="src/sfpages/agent_card_node.mbt:272:7-272:71@stillfail") |> ignore
-    }, loc="src/sfpages/agent_card_node.mbt:271:5-273:7@stillfail")
+      sf::maker_mark_node(m, k.0, k.1, (side * agent_logo_of).round(), loc="src/sfpages/agent_card_node.mbt:268:7-268:71@stillfail") |> ignore
+    }, loc="src/sfpages/agent_card_node.mbt:267:5-269:7@stillfail")
     // (over the tile, as large as it: the badge at its corner)
     t.pick(fn() { settings::text(a(), "badge") }, fn(b, badge) {
-      b.over(.Is(true), loc="src/sfpages/agent_card_node.mbt:276:7-276:23@stillfail").width(.Is(Some(side)), loc="src/sfpages/agent_card_node.mbt:276:7-276:45@stillfail").height(.Is(Some(side)), loc="src/sfpages/agent_card_node.mbt:276:7-276:68@stillfail") |> ignore
+      b.over(.Is(true), loc="src/sfpages/agent_card_node.mbt:272:7-272:23@stillfail").width(.Is(Some(side)), loc="src/sfpages/agent_card_node.mbt:272:7-272:45@stillfail").height(.Is(Some(side)), loc="src/sfpages/agent_card_node.mbt:272:7-272:68@stillfail") |> ignore
       agent_badge_node(b, badge, side, ground=fn() { sf::panel_ground() })
-    }, loc="src/sfpages/agent_card_node.mbt:275:5-278:7@stillfail")
-  }, loc="src/sfpages/agent_card_node.mbt:261:3-279:5@stillfail")
+    }, loc="src/sfpages/agent_card_node.mbt:271:5-274:7@stillfail")
+  }, loc="src/sfpages/agent_card_node.mbt:257:3-275:5@stillfail")
   |> ignore
 }
 
@@ -288,16 +284,16 @@ fn agent_card_stands_node(p : view::View, src : sfbase::Source, station : String
   let status = fn() { settings::text(a(), "status") }
   let working = fn() { status() == "running" || status() == "queued" }
   p.box(fn(row) {
-    sf::style_node(row, fn() { agent_card_stands }, loc="src/sfpages/agent_card_node.mbt:303:5-303:52@stillfail")
+    sf::style_node(row, fn() { agent_card_stands }, loc="src/sfpages/agent_card_node.mbt:299:5-299:52@stillfail")
     row.box(fn(st) {
-      sf::style_node(st, fn() { agent_card_status }, in_row=true, loc="src/sfpages/agent_card_node.mbt:305:7-305:66@stillfail")
+      sf::style_node(st, fn() { agent_card_status }, in_row=true, loc="src/sfpages/agent_card_node.mbt:301:7-301:66@stillfail")
       st.box(fn(d) {
-        sf::style_node(d, fn() { agent_card_dot_room }, loc="src/sfpages/agent_card_node.mbt:307:9-307:56@stillfail")
+        sf::style_node(d, fn() { agent_card_dot_room }, loc="src/sfpages/agent_card_node.mbt:303:9-303:56@stillfail")
         d.box(fn(dot) {
-          sf::style_node(dot, fn() { agent_card_dot.then(ui::style(bg=tone_token(settings::text(s(), "tone")))) }, loc="src/sfpages/agent_card_node.mbt:309:11-309:105@stillfail")
-        }, loc="src/sfpages/agent_card_node.mbt:308:9-310:11@stillfail")
+          sf::style_node(dot, fn() { agent_card_dot.then(ui::style(bg=tone_token(settings::text(s(), "tone")))) }, loc="src/sfpages/agent_card_node.mbt:305:11-305:105@stillfail")
+        }, loc="src/sfpages/agent_card_node.mbt:304:9-306:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/agent_card_node.mbt:306:7-312:9@stillfail")
+      }, loc="src/sfpages/agent_card_node.mbt:302:7-308:9@stillfail")
       |> ignore
       let tick = agent_card_seconds(st, src, fn() { agent_wait_of(a()) })
       st.box(fn(w) {
@@ -311,17 +307,17 @@ fn agent_card_stands_node(p : view::View, src : sfbase::Source, station : String
             runs.push(text::span(" · " + since, color=t.p.muted))
           }
           runs
-        }), loc="src/sfpages/agent_card_node.mbt:316:9-326:12@stillfail")
-        .words_look(.By(fn() { ui::style_words(agent_card_words) }), loc="src/sfpages/agent_card_node.mbt:316:9-327:68@stillfail")
-        .ink(.By(fn() { ui::style_ink(agent_card_words) }), loc="src/sfpages/agent_card_node.mbt:316:9-328:59@stillfail")
+        }), loc="src/sfpages/agent_card_node.mbt:312:9-322:12@stillfail")
+        .words_look(.By(fn() { ui::style_words(agent_card_words) }), loc="src/sfpages/agent_card_node.mbt:312:9-323:68@stillfail")
+        .ink(.By(fn() { ui::style_ink(agent_card_words) }), loc="src/sfpages/agent_card_node.mbt:312:9-324:59@stillfail")
         |> ignore
-        sf::style_node(w, fn() { agent_card_words_room }, in_row=true, loc="src/sfpages/agent_card_node.mbt:330:9-330:71@stillfail")
-      }, loc="src/sfpages/agent_card_node.mbt:315:7-331:9@stillfail")
+        sf::style_node(w, fn() { agent_card_words_room }, in_row=true, loc="src/sfpages/agent_card_node.mbt:326:9-326:71@stillfail")
+      }, loc="src/sfpages/agent_card_node.mbt:311:7-327:9@stillfail")
       |> ignore
-    }, loc="src/sfpages/agent_card_node.mbt:304:5-333:7@stillfail")
+    }, loc="src/sfpages/agent_card_node.mbt:300:5-329:7@stillfail")
     |> ignore
-    row.show(working, fn(x) { agent_card_stop_node(x, src, station, key, tips) }, loc="src/sfpages/agent_card_node.mbt:335:5-335:82@stillfail")
-  }, loc="src/sfpages/agent_card_node.mbt:302:3-336:5@stillfail")
+    row.show(working, fn(x) { agent_card_stop_node(x, src, station, key, tips) }, loc="src/sfpages/agent_card_node.mbt:331:5-331:82@stillfail")
+  }, loc="src/sfpages/agent_card_node.mbt:298:3-332:5@stillfail")
   |> ignore
 }
 
@@ -416,16 +412,16 @@ fn agent_card_stop_node(p : view::View, src : sfbase::Source, station : String, 
       sfbase::act(src, sf::t("web-pages.chat.stop"), skey, "session.stop", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::string(station)), ("key", mbt_compat::MbtJson::string(key))])), done=sf::t("web-pages.chat.stopAsked"))
     }
   }, fn(b) {
-    sf::style_node(b, fn() { agent_card_stop_box }, in_row=true, loc="src/sfpages/agent_card_node.mbt:446:5-446:65@stillfail")
+    sf::style_node(b, fn() { agent_card_stop_box }, in_row=true, loc="src/sfpages/agent_card_node.mbt:442:5-442:65@stillfail")
     sf::tip_node(tips, b, label) |> ignore
     b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
       if busy {
-        sf::spinner_node(i, size=agent_card_stop_icon, loc="src/sfpages/agent_card_node.mbt:450:9-450:55@stillfail") |> ignore
+        sf::spinner_node(i, size=agent_card_stop_icon, loc="src/sfpages/agent_card_node.mbt:446:9-446:55@stillfail") |> ignore
       } else {
-        sf::icon_node(i, "stop", agent_card_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfpages/agent_card_node.mbt:452:9-452:87@stillfail") |> ignore
+        sf::icon_node(i, "stop", agent_card_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfpages/agent_card_node.mbt:448:9-448:87@stillfail") |> ignore
       }
-    }, loc="src/sfpages/agent_card_node.mbt:448:5-454:7@stillfail")
-  }, loc="src/sfpages/agent_card_node.mbt:434:3-455:5@stillfail")
+    }, loc="src/sfpages/agent_card_node.mbt:444:5-450:7@stillfail")
+  }, loc="src/sfpages/agent_card_node.mbt:430:3-451:5@stillfail")
   |> ignore
 }
 
@@ -433,8 +429,8 @@ fn agent_card_stop_node(p : view::View, src : sfbase::Source, station : String, 
 /// Words of the card that lead somewhere (agent_card_link's) in `p`: in `style`, in `hot` under the hand; `press`.
 fn agent_card_link_node(p : view::View, words : () -> String, style : () -> ui::TextStyle, hot : () -> ui::TextStyle, press : () -> Unit) -> Unit {
   sf::action_box_node(p, words, fn(_) { press() }, fn(b) {
-    sf::style_node(b, fn() { agent_card_link_box }, loc="src/sfpages/agent_card_node.mbt:469:5-469:52@stillfail")
-    sf::words_node(b, words, fn() { if sf::lit_node(b) { hot() } else { style() } }, loc="src/sfpages/agent_card_node.mbt:470:5-470:85@stillfail") |> ignore
-  }, loc="src/sfpages/agent_card_node.mbt:468:3-471:5@stillfail")
+    sf::style_node(b, fn() { agent_card_link_box }, loc="src/sfpages/agent_card_node.mbt:465:5-465:52@stillfail")
+    sf::words_node(b, words, fn() { if sf::lit_node(b) { hot() } else { style() } }, loc="src/sfpages/agent_card_node.mbt:466:5-466:85@stillfail") |> ignore
+  }, loc="src/sfpages/agent_card_node.mbt:464:3-467:5@stillfail")
   |> ignore
 }

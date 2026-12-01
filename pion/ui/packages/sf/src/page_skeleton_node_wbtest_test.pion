@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -28,7 +28,7 @@ fn run_list_500(reuse : Bool) -> Result[(Int, Int, Int), MbtFailure] { Ok({
   let t = ui::Tester::tree(w=390.0, h=844.0, platform=2, theme=fn() { ui_theme() }, fn(root) {
     root.box(fn(b) {
       b.height(.Is(Some(844.0)), loc="src/controls/page_skeleton_node_wbtest.mbt:15:7-15:32@ui").width(.Is(Some(390.0)), loc="src/controls/page_skeleton_node_wbtest.mbt:15:7-15:55@ui") |> ignore
-      let opts : ListPageOpts[Int] = { let __mbt_su_b_4472 = ListPageOpts::default(); let __mbt_su_f_4473 : (Int) -> Bool = fn(_) { reuse }; let __mbt_su_f_4474 : Option[view::Scroll] = Some(scroll); let __mbt_su_f_4475 : Option[() -> Double] = Some(fn() { 390.0 }); let __mbt_su_f_4476 : Double = 56.0; ListPageOpts::{ ..__mbt_su_b_4472, reuses: __mbt_su_f_4473, scroll: __mbt_su_f_4474, width: __mbt_su_f_4475, est: __mbt_su_f_4476 } }
+      let opts : ListPageOpts[Int] = { let __mbt_su_b_4483 = ListPageOpts::default(); let __mbt_su_f_4484 : (Int) -> Bool = fn(_) { reuse }; let __mbt_su_f_4485 : Option[view::Scroll] = Some(scroll); let __mbt_su_f_4486 : Option[() -> Double] = Some(fn() { 390.0 }); let __mbt_su_f_4487 : Double = 56.0; ListPageOpts::{ ..__mbt_su_b_4483, reuses: __mbt_su_f_4484, scroll: __mbt_su_f_4485, width: __mbt_su_f_4486, est: __mbt_su_f_4487 } }
       list_page_node(b, fn() { "Items" }, fn() { keys }, fn(room, key) {
         item_made.v = item_made.v + 1
         fixed_row_node(room, fn() { "Row #\{key()}" }, press=fn() { }, fn(row) { row.chevron() }, loc="src/controls/page_skeleton_node_wbtest.mbt:29:11-29:101@ui")
@@ -39,7 +39,7 @@ fn run_list_500(reuse : Bool) -> Result[(Int, Int, Int), MbtFailure] { Ok({
   t.draw()
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let initial_made = tree.work().made
-  { let __mbt_aa_4477 = t.rect_of("Row #0") is Some(_); let __mbt_aa_4478 : String = "initial top row visible"; if !(__mbt_aa_4477) { return Err(Failure("assertion failed at page_skeleton_node_wbtest.mbt:40" + ": " + __mbt_aa_4478)) } }
+  { let __mbt_aa_4488 = t.rect_of("Row #0") is Some(_); let __mbt_aa_4489 : String = "initial top row visible"; if !(__mbt_aa_4488) { return Err(Failure("assertion failed at page_skeleton_node_wbtest.mbt:40" + ": " + __mbt_aa_4489)) } }
   // Scroll 10 screens down (~8000 px) in smooth 120 px steps
   for step in 1..=67 {
     scroll.put(step.to_double() * 120.0)
@@ -51,15 +51,15 @@ fn run_list_500(reuse : Bool) -> Result[(Int, Int, Int), MbtFailure] { Ok({
   let visible_rows = mbt_compat::arr_map(mbt_compat::arr_filter(tree
     .drawn(), fn(d) { mbt_compat::str_has_prefix(d.words, "Row #") && d.y + d.h > 0.0 && d.y < 844.0 }), fn(d) { d.words })
 
-  { let __mbt_aa_4479 = visible_rows.length() > 0; let __mbt_aa_4480 : String = "rows visible after 10 screens"; if !(__mbt_aa_4479) { return Err(Failure("assertion failed at page_skeleton_node_wbtest.mbt:52" + ": " + __mbt_aa_4480)) } }
+  { let __mbt_aa_4490 = visible_rows.length() > 0; let __mbt_aa_4491 : String = "rows visible after 10 screens"; if !(__mbt_aa_4490) { return Err(Failure("assertion failed at page_skeleton_node_wbtest.mbt:52" + ": " + __mbt_aa_4491)) } }
   let rows_s = visible_rows.join(", ")
-  { let __mbt_aa_4481 = !visible_rows.contains("Row #0"); let __mbt_aa_4482 : String = "scrolled past Row #0: \{rows_s}"; if !(__mbt_aa_4481) { return Err(Failure("assertion failed at page_skeleton_node_wbtest.mbt:54" + ": " + __mbt_aa_4482)) } }
-  { let __mbt_aa_4483 = mbt_compat::arr_iter(visible_rows).any(fn(s) {
+  { let __mbt_aa_4492 = !visible_rows.contains("Row #0"); let __mbt_aa_4493 : String = "scrolled past Row #0: \{rows_s}"; if !(__mbt_aa_4492) { return Err(Failure("assertion failed at page_skeleton_node_wbtest.mbt:54" + ": " + __mbt_aa_4493)) } }
+  { let __mbt_aa_4494 = mbt_compat::arr_iter(visible_rows).any(fn(s) {
     let num = mbt_compat::str_strip_prefix(s, "Row #").unwrap_or("0")
     mbt_compat::utf16_len(num) >= 3
-  }); let __mbt_aa_4484 : String = "expected high-index rows at y=8000, got \{rows_s}"; if !(__mbt_aa_4483) { return Err(Failure("assertion failed at page_skeleton_node_wbtest.mbt:55" + ": " + __mbt_aa_4484)) } }
-  { let __mbt_aa_4485 = t.fixed_outgrown(); if !(__mbt_aa_4485 == []) { return Err(Failure("assert_eq failed at page_skeleton_node_wbtest.mbt:62")) } }
-  { let __mbt_aa_4486 = t.audit(); if !(__mbt_aa_4486 == []) { return Err(Failure("assert_eq failed at page_skeleton_node_wbtest.mbt:63")) } }
+  }); let __mbt_aa_4495 : String = "expected high-index rows at y=8000, got \{rows_s}"; if !(__mbt_aa_4494) { return Err(Failure("assertion failed at page_skeleton_node_wbtest.mbt:55" + ": " + __mbt_aa_4495)) } }
+  { let __mbt_aa_4496 = t.fixed_outgrown(); if !(__mbt_aa_4496 == []) { return Err(Failure("assert_eq failed at page_skeleton_node_wbtest.mbt:62")) } }
+  { let __mbt_aa_4497 = t.audit(); if !(__mbt_aa_4497 == []) { return Err(Failure("assert_eq failed at page_skeleton_node_wbtest.mbt:63")) } }
   (item_made.v, initial_made, after_made)
 }) }
 
@@ -70,9 +70,9 @@ test "list_page_node: 500 items scrolled 10 screens reuses blocks (O(visible) ma
   let fresh_delta = fresh_after - fresh_init
   let reused_delta = reused_after - reused_init
   // Block reuse proof: item builder called O(visible) vs O(scrolled rows) without reuse
-  { let __mbt_aa_4487 = fresh_items >= 140; let __mbt_aa_4488 : String = "fresh_items=\{fresh_items}"; if !(__mbt_aa_4487) { panic("assertion failed at page_skeleton_node_wbtest.mbt:74: " + __mbt_aa_4488) } }
-  { let __mbt_aa_4489 = reused_items > 0 && reused_items < 40; let __mbt_aa_4490 : String = "reused_items=\{reused_items} (fresh=\{fresh_items})"; if !(__mbt_aa_4489) { panic("assertion failed at page_skeleton_node_wbtest.mbt:75: " + __mbt_aa_4490) } }
-  { let __mbt_aa_4491 = reused_delta * 3 < fresh_delta; let __mbt_aa_4492 : String = "reused_delta=\{reused_delta} vs fresh_delta=\{fresh_delta} (reused_after=\{reused_after}, fresh_after=\{fresh_after})"; if !(__mbt_aa_4491) { panic("assertion failed at page_skeleton_node_wbtest.mbt:76: " + __mbt_aa_4492) } }
+  { let __mbt_aa_4498 = fresh_items >= 140; let __mbt_aa_4499 : String = "fresh_items=\{fresh_items}"; if !(__mbt_aa_4498) { panic("assertion failed at page_skeleton_node_wbtest.mbt:74: " + __mbt_aa_4499) } }
+  { let __mbt_aa_4500 = reused_items > 0 && reused_items < 40; let __mbt_aa_4501 : String = "reused_items=\{reused_items} (fresh=\{fresh_items})"; if !(__mbt_aa_4500) { panic("assertion failed at page_skeleton_node_wbtest.mbt:75: " + __mbt_aa_4501) } }
+  { let __mbt_aa_4502 = reused_delta * 3 < fresh_delta; let __mbt_aa_4503 : String = "reused_delta=\{reused_delta} vs fresh_delta=\{fresh_delta} (reused_after=\{reused_after}, fresh_after=\{fresh_after})"; if !(__mbt_aa_4502) { panic("assertion failed at page_skeleton_node_wbtest.mbt:76: " + __mbt_aa_4503) } }
 }
 
 ///|
@@ -82,33 +82,33 @@ test "list_page_node: loading -> empty -> data three-state switch with no leftov
   let t = ui::Tester::tree(w=390.0, h=844.0, platform=2, theme=fn() { ui_theme() }, fn(root) {
     root.box(fn(b) {
       b.height(.Is(Some(844.0)), loc="src/controls/page_skeleton_node_wbtest.mbt:88:7-88:32@ui").width(.Is(Some(390.0)), loc="src/controls/page_skeleton_node_wbtest.mbt:88:7-88:55@ui") |> ignore
-      let opts : ListPageOpts[Int] = { let __mbt_su_b_4493 = ListPageOpts::default(); let __mbt_su_f_4494 : Option[() -> Double] = Some(fn() { 390.0 }); let __mbt_su_f_4495 : Option[() -> Bool] = Some(fn() { loading.get() }); let __mbt_su_f_4496 : Option[(view::View) -> Unit] = Some(fn(e) { empty_state_node(e, "list", fn() { "暂无记录" }, loc="src/controls/page_skeleton_node_wbtest.mbt:93:29-93:73@ui") |> ignore }); ListPageOpts::{ ..__mbt_su_b_4493, width: __mbt_su_f_4494, loading: __mbt_su_f_4495, empty: __mbt_su_f_4496 } }
+      let opts : ListPageOpts[Int] = { let __mbt_su_b_4504 = ListPageOpts::default(); let __mbt_su_f_4505 : Option[() -> Double] = Some(fn() { 390.0 }); let __mbt_su_f_4506 : Option[() -> Bool] = Some(fn() { loading.get() }); let __mbt_su_f_4507 : Option[(view::View) -> Unit] = Some(fn(e) { empty_state_node(e, "list", fn() { "暂无记录" }, loc="src/controls/page_skeleton_node_wbtest.mbt:93:29-93:73@ui") |> ignore }); ListPageOpts::{ ..__mbt_su_b_4504, width: __mbt_su_f_4505, loading: __mbt_su_f_4506, empty: __mbt_su_f_4507 } }
       list_page_node(b, fn() { "Records" }, fn() { keys.get() }, fn(room, key) { fixed_row_node(room, fn() { "Entry \{key()}" }, fn(_) { }, loc="src/controls/page_skeleton_node_wbtest.mbt:99:25-99:84@ui") }, on_back=fn() { }, opts=opts, loc="src/controls/page_skeleton_node_wbtest.mbt:95:7-102:8@ui")
     }, loc="src/controls/page_skeleton_node_wbtest.mbt:87:5-103:7@ui")
     |> ignore
   }, loc="src/controls/page_skeleton_node_wbtest.mbt:86:11-105:5@ui")
   t.draw()
   // 1. Loading state: skeleton cards shown, neither empty state nor data rows
-  { let __mbt_aa_4497 = t.rect_of("暂无记录") is Option::None; let __mbt_aa_4498 : String = "empty hidden while loading"; if !(__mbt_aa_4497) { panic("assertion failed at page_skeleton_node_wbtest.mbt:108: " + __mbt_aa_4498) } }
-  { let __mbt_aa_4499 = t.rect_of("Entry 0") is Option::None; let __mbt_aa_4500 : String = "data hidden while loading"; if !(__mbt_aa_4499) { panic("assertion failed at page_skeleton_node_wbtest.mbt:109: " + __mbt_aa_4500) } }
-  { let __mbt_aa_4501 = t.drawn_rects().length() > 0; let __mbt_aa_4502 : String = "skeleton rects drawn"; if !(__mbt_aa_4501) { panic("assertion failed at page_skeleton_node_wbtest.mbt:110: " + __mbt_aa_4502) } }
-  { let __mbt_aa_4503 = t.audit(); let __mbt_aa_4504 : String = "loading audit"; if !(__mbt_aa_4503 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:111" + ": " + __mbt_aa_4504) } }
+  { let __mbt_aa_4508 = t.rect_of("暂无记录") is Option::None; let __mbt_aa_4509 : String = "empty hidden while loading"; if !(__mbt_aa_4508) { panic("assertion failed at page_skeleton_node_wbtest.mbt:108: " + __mbt_aa_4509) } }
+  { let __mbt_aa_4510 = t.rect_of("Entry 0") is Option::None; let __mbt_aa_4511 : String = "data hidden while loading"; if !(__mbt_aa_4510) { panic("assertion failed at page_skeleton_node_wbtest.mbt:109: " + __mbt_aa_4511) } }
+  { let __mbt_aa_4512 = t.drawn_rects().length() > 0; let __mbt_aa_4513 : String = "skeleton rects drawn"; if !(__mbt_aa_4512) { panic("assertion failed at page_skeleton_node_wbtest.mbt:110: " + __mbt_aa_4513) } }
+  { let __mbt_aa_4514 = t.audit(); let __mbt_aa_4515 : String = "loading audit"; if !(__mbt_aa_4514 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:111" + ": " + __mbt_aa_4515) } }
 
   // 2. Empty state: empty_state_node shown, no data rows
   loading.set(false)
   t.draw()
-  { let __mbt_aa_4505 = t.rect_of("暂无记录") is Some(_); let __mbt_aa_4506 : String = "empty state visible"; if !(__mbt_aa_4505) { panic("assertion failed at page_skeleton_node_wbtest.mbt:116: " + __mbt_aa_4506) } }
-  { let __mbt_aa_4507 = t.rect_of("Entry 0") is Option::None; let __mbt_aa_4508 : String = "data still absent"; if !(__mbt_aa_4507) { panic("assertion failed at page_skeleton_node_wbtest.mbt:117: " + __mbt_aa_4508) } }
-  { let __mbt_aa_4509 = t.audit(); let __mbt_aa_4510 : String = "empty audit"; if !(__mbt_aa_4509 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:118" + ": " + __mbt_aa_4510) } }
+  { let __mbt_aa_4516 = t.rect_of("暂无记录") is Some(_); let __mbt_aa_4517 : String = "empty state visible"; if !(__mbt_aa_4516) { panic("assertion failed at page_skeleton_node_wbtest.mbt:116: " + __mbt_aa_4517) } }
+  { let __mbt_aa_4518 = t.rect_of("Entry 0") is Option::None; let __mbt_aa_4519 : String = "data still absent"; if !(__mbt_aa_4518) { panic("assertion failed at page_skeleton_node_wbtest.mbt:117: " + __mbt_aa_4519) } }
+  { let __mbt_aa_4520 = t.audit(); let __mbt_aa_4521 : String = "empty audit"; if !(__mbt_aa_4520 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:118" + ": " + __mbt_aa_4521) } }
 
   // 3. Data state: rows shown, empty state gone
   keys.set([0, 1, 2])
   t.draw()
-  { let __mbt_aa_4511 = t.rect_of("暂无记录") is Option::None; let __mbt_aa_4512 : String = "empty state removed"; if !(__mbt_aa_4511) { panic("assertion failed at page_skeleton_node_wbtest.mbt:123: " + __mbt_aa_4512) } }
-  { let __mbt_aa_4513 = t.rect_of("Entry 0") is Some(_); let __mbt_aa_4514 : String = "Entry 0 visible"; if !(__mbt_aa_4513) { panic("assertion failed at page_skeleton_node_wbtest.mbt:124: " + __mbt_aa_4514) } }
-  { let __mbt_aa_4515 = t.rect_of("Entry 2") is Some(_); let __mbt_aa_4516 : String = "Entry 2 visible"; if !(__mbt_aa_4515) { panic("assertion failed at page_skeleton_node_wbtest.mbt:125: " + __mbt_aa_4516) } }
-  { let __mbt_aa_4517 = t.fixed_outgrown(); if !(__mbt_aa_4517 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:126") } }
-  { let __mbt_aa_4518 = t.audit(); let __mbt_aa_4519 : String = "data audit"; if !(__mbt_aa_4518 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:127" + ": " + __mbt_aa_4519) } }
+  { let __mbt_aa_4522 = t.rect_of("暂无记录") is Option::None; let __mbt_aa_4523 : String = "empty state removed"; if !(__mbt_aa_4522) { panic("assertion failed at page_skeleton_node_wbtest.mbt:123: " + __mbt_aa_4523) } }
+  { let __mbt_aa_4524 = t.rect_of("Entry 0") is Some(_); let __mbt_aa_4525 : String = "Entry 0 visible"; if !(__mbt_aa_4524) { panic("assertion failed at page_skeleton_node_wbtest.mbt:124: " + __mbt_aa_4525) } }
+  { let __mbt_aa_4526 = t.rect_of("Entry 2") is Some(_); let __mbt_aa_4527 : String = "Entry 2 visible"; if !(__mbt_aa_4526) { panic("assertion failed at page_skeleton_node_wbtest.mbt:125: " + __mbt_aa_4527) } }
+  { let __mbt_aa_4528 = t.fixed_outgrown(); if !(__mbt_aa_4528 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:126") } }
+  { let __mbt_aa_4529 = t.audit(); let __mbt_aa_4530 : String = "data audit"; if !(__mbt_aa_4529 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:127" + ": " + __mbt_aa_4530) } }
 }
 
 ///|
@@ -129,7 +129,7 @@ test "reused_page_node: 100 blocks default pooled reuse with single builder" {
     |> ignore
   }, loc="src/controls/page_skeleton_node_wbtest.mbt:134:11-153:5@ui")
   t.draw()
-  { let __mbt_aa_4520 = t.rect_of("blk k0") is Some(_); let __mbt_aa_4521 : String = "k0 visible at top"; if !(__mbt_aa_4520) { panic("assertion failed at page_skeleton_node_wbtest.mbt:155: " + __mbt_aa_4521) } }
+  { let __mbt_aa_4531 = t.rect_of("blk k0") is Some(_); let __mbt_aa_4532 : String = "k0 visible at top"; if !(__mbt_aa_4531) { panic("assertion failed at page_skeleton_node_wbtest.mbt:155: " + __mbt_aa_4532) } }
   // Scroll several screens via wheel (positive dy scrolls down)
   for _ in 0..<25 {
     t.wheel(195.0, 400.0, 120.0)
@@ -141,10 +141,10 @@ test "reused_page_node: 100 blocks default pooled reuse with single builder" {
     .drawn(), fn(d) { mbt_compat::str_has_prefix(d.words, "blk ") && d.y + d.h > 0.0 && d.y < 800.0 }), fn(d) { d.words })
 
   let vis_s = visible.join(", ")
-  { let __mbt_aa_4522 = visible.length() > 0; let __mbt_aa_4523 : String = "blocks visible after scrolling"; if !(__mbt_aa_4522) { panic("assertion failed at page_skeleton_node_wbtest.mbt:167: " + __mbt_aa_4523) } }
-  { let __mbt_aa_4524 = !visible.contains("blk k0"); let __mbt_aa_4525 : String = "scrolled past k0: \{vis_s}"; if !(__mbt_aa_4524) { panic("assertion failed at page_skeleton_node_wbtest.mbt:168: " + __mbt_aa_4525) } }
-  { let __mbt_aa_4526 = made.v > 0 && made.v < 40; let __mbt_aa_4527 : String = "reused_page_node made=\{made.v} (expected << 100)"; if !(__mbt_aa_4526) { panic("assertion failed at page_skeleton_node_wbtest.mbt:169: " + __mbt_aa_4527) } }
-  { let __mbt_aa_4528 = t.audit(); if !(__mbt_aa_4528 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:170") } }
+  { let __mbt_aa_4533 = visible.length() > 0; let __mbt_aa_4534 : String = "blocks visible after scrolling"; if !(__mbt_aa_4533) { panic("assertion failed at page_skeleton_node_wbtest.mbt:167: " + __mbt_aa_4534) } }
+  { let __mbt_aa_4535 = !visible.contains("blk k0"); let __mbt_aa_4536 : String = "scrolled past k0: \{vis_s}"; if !(__mbt_aa_4535) { panic("assertion failed at page_skeleton_node_wbtest.mbt:168: " + __mbt_aa_4536) } }
+  { let __mbt_aa_4537 = made.v > 0 && made.v < 40; let __mbt_aa_4538 : String = "reused_page_node made=\{made.v} (expected << 100)"; if !(__mbt_aa_4537) { panic("assertion failed at page_skeleton_node_wbtest.mbt:169: " + __mbt_aa_4538) } }
+  { let __mbt_aa_4539 = t.audit(); if !(__mbt_aa_4539 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:170") } }
 }
 
 ///|
@@ -176,20 +176,20 @@ test "detail_page_node: narrow (390x844, 1.0x/1.3x, light/dark) and wide (1280x8
     }
     t.draw()
     let tag = "\{mbt_compat::double_to_string(w)}x\{mbt_compat::double_to_string(h)} scale=\{mbt_compat::double_to_string(scale)} dark=\{dark}"
-    { let __mbt_aa_4529 = t.rect_of("Detail Page") is Some(_); let __mbt_aa_4530 : String = "\{tag}: title visible"; if !(__mbt_aa_4529) { panic("assertion failed at page_skeleton_node_wbtest.mbt:218: " + __mbt_aa_4530) } }
-    { let __mbt_aa_4531 = t.rect_of("Account") is Some(_); let __mbt_aa_4532 : String = "\{tag}: row visible"; if !(__mbt_aa_4531) { panic("assertion failed at page_skeleton_node_wbtest.mbt:219: " + __mbt_aa_4532) } }
-    { let __mbt_aa_4533 = t.fixed_outgrown(); let __mbt_aa_4534 : String = "\{tag}: fixed_outgrown"; if !(__mbt_aa_4533 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:220" + ": " + __mbt_aa_4534) } }
+    { let __mbt_aa_4540 = t.rect_of("Detail Page") is Some(_); let __mbt_aa_4541 : String = "\{tag}: title visible"; if !(__mbt_aa_4540) { panic("assertion failed at page_skeleton_node_wbtest.mbt:218: " + __mbt_aa_4541) } }
+    { let __mbt_aa_4542 = t.rect_of("Account") is Some(_); let __mbt_aa_4543 : String = "\{tag}: row visible"; if !(__mbt_aa_4542) { panic("assertion failed at page_skeleton_node_wbtest.mbt:219: " + __mbt_aa_4543) } }
+    { let __mbt_aa_4544 = t.fixed_outgrown(); let __mbt_aa_4545 : String = "\{tag}: fixed_outgrown"; if !(__mbt_aa_4544 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:220" + ": " + __mbt_aa_4545) } }
     let faults = t.audit()
     let faults_s = faults.join("; ")
-    { let __mbt_aa_4535 = faults; let __mbt_aa_4536 : String = "\{tag}: audit: \{faults_s}"; if !(__mbt_aa_4535 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:223" + ": " + __mbt_aa_4536) } }
+    { let __mbt_aa_4546 = faults; let __mbt_aa_4547 : String = "\{tag}: audit: \{faults_s}"; if !(__mbt_aa_4546 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:223" + ": " + __mbt_aa_4547) } }
 
     // Also verify loading skeleton passes audit
     loading.set(true)
     t.draw()
-    { let __mbt_aa_4537 = t.rect_of("Account") is Option::None; let __mbt_aa_4538 : String = "\{tag}: body hidden while loading"; if !(__mbt_aa_4537) { panic("assertion failed at page_skeleton_node_wbtest.mbt:228: " + __mbt_aa_4538) } }
+    { let __mbt_aa_4548 = t.rect_of("Account") is Option::None; let __mbt_aa_4549 : String = "\{tag}: body hidden while loading"; if !(__mbt_aa_4548) { panic("assertion failed at page_skeleton_node_wbtest.mbt:228: " + __mbt_aa_4549) } }
     let load_faults = t.audit()
     let load_faults_s = load_faults.join("; ")
-    { let __mbt_aa_4539 = load_faults; let __mbt_aa_4540 : String = "\{tag}: loading audit: \{load_faults_s}"; if !(__mbt_aa_4539 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:231" + ": " + __mbt_aa_4540) } }
+    { let __mbt_aa_4550 = load_faults; let __mbt_aa_4551 : String = "\{tag}: loading audit: \{load_faults_s}"; if !(__mbt_aa_4550 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:231" + ": " + __mbt_aa_4551) } }
   }
 }
 
@@ -225,35 +225,35 @@ test "cached_row_height and fixed_row_node: single-cell cache hit and 1.0x->1.3x
   let first = getter()
   let second = getter()
   let third = getter()
-  { let __mbt_aa_4541 = first; let __mbt_aa_4542 = 48.0; if !(__mbt_aa_4541 == __mbt_aa_4542) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:269") } }
-  { let __mbt_aa_4543 = second; let __mbt_aa_4544 = 48.0; if !(__mbt_aa_4543 == __mbt_aa_4544) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:270") } }
-  { let __mbt_aa_4545 = third; let __mbt_aa_4546 = 48.0; if !(__mbt_aa_4545 == __mbt_aa_4546) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:271") } }
-  { let __mbt_aa_4547 = calls.v; let __mbt_aa_4548 = 1; let __mbt_aa_4549 : String = "measure called only once on repeated reads"; if !(__mbt_aa_4547 == __mbt_aa_4548) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:272" + ": " + __mbt_aa_4549) } }
+  { let __mbt_aa_4552 = first; let __mbt_aa_4553 = 48.0; if !(__mbt_aa_4552 == __mbt_aa_4553) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:269") } }
+  { let __mbt_aa_4554 = second; let __mbt_aa_4555 = 48.0; if !(__mbt_aa_4554 == __mbt_aa_4555) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:270") } }
+  { let __mbt_aa_4556 = third; let __mbt_aa_4557 = 48.0; if !(__mbt_aa_4556 == __mbt_aa_4557) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:271") } }
+  { let __mbt_aa_4558 = calls.v; let __mbt_aa_4559 = 1; let __mbt_aa_4560 : String = "measure called only once on repeated reads"; if !(__mbt_aa_4558 == __mbt_aa_4559) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:272" + ": " + __mbt_aa_4560) } }
 
   let h1_10 = (mbt_compat::opt_unwrap(h1_fn.v))()
   let h2_10 = (mbt_compat::opt_unwrap(h2_fn.v))()
-  { let __mbt_aa_4550 = h1_10 >= 44.0; let __mbt_aa_4551 : String = "single-line floor: \{mbt_compat::double_to_string(h1_10)}"; if !(__mbt_aa_4550) { panic("assertion failed at page_skeleton_node_wbtest.mbt:276: " + __mbt_aa_4551) } }
-  { let __mbt_aa_4552 = h2_10 >= 56.0 && h2_10 > h1_10; let __mbt_aa_4553 : String = "two-line floor: \{mbt_compat::double_to_string(h2_10)} > \{mbt_compat::double_to_string(h1_10)}"; if !(__mbt_aa_4552) { panic("assertion failed at page_skeleton_node_wbtest.mbt:277: " + __mbt_aa_4553) } }
-  { let __mbt_aa_4554 = t.fixed_outgrown(); let __mbt_aa_4555 : String = "1.0x fixed_outgrown"; if !(__mbt_aa_4554 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:278" + ": " + __mbt_aa_4555) } }
+  { let __mbt_aa_4561 = h1_10 >= 44.0; let __mbt_aa_4562 : String = "single-line floor: \{mbt_compat::double_to_string(h1_10)}"; if !(__mbt_aa_4561) { panic("assertion failed at page_skeleton_node_wbtest.mbt:276: " + __mbt_aa_4562) } }
+  { let __mbt_aa_4563 = h2_10 >= 56.0 && h2_10 > h1_10; let __mbt_aa_4564 : String = "two-line floor: \{mbt_compat::double_to_string(h2_10)} > \{mbt_compat::double_to_string(h1_10)}"; if !(__mbt_aa_4563) { panic("assertion failed at page_skeleton_node_wbtest.mbt:277: " + __mbt_aa_4564) } }
+  { let __mbt_aa_4565 = t.fixed_outgrown(); let __mbt_aa_4566 : String = "1.0x fixed_outgrown"; if !(__mbt_aa_4565 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:278" + ": " + __mbt_aa_4566) } }
   let audit10 = t.audit()
   let audit10_s = audit10.join("; ")
-  { let __mbt_aa_4556 = audit10; let __mbt_aa_4557 : String = "1.0x audit: \{audit10_s}"; if !(__mbt_aa_4556 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:281" + ": " + __mbt_aa_4557) } }
+  { let __mbt_aa_4567 = audit10; let __mbt_aa_4568 : String = "1.0x audit: \{audit10_s}"; if !(__mbt_aa_4567 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:281" + ": " + __mbt_aa_4568) } }
 
   // Switch font scale 1.0x -> 1.3x: cache invalidates, height grows, zero fixed_outgrown
   t.set_font_scale(1.3)
   t.draw()
   let scaled = getter()
   let scaled_again = getter()
-  { let __mbt_aa_4558 = scaled; let __mbt_aa_4559 = scaled_again; if !(__mbt_aa_4558 == __mbt_aa_4559) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:288") } }
-  { let __mbt_aa_4560 = scaled > first; let __mbt_aa_4561 : String = "scaled \{mbt_compat::double_to_string(scaled)} > \{mbt_compat::double_to_string(first)}"; if !(__mbt_aa_4560) { panic("assertion failed at page_skeleton_node_wbtest.mbt:289: " + __mbt_aa_4561) } }
-  { let __mbt_aa_4562 = calls.v; let __mbt_aa_4563 = 2; let __mbt_aa_4564 : String = "measure called once more after scale change"; if !(__mbt_aa_4562 == __mbt_aa_4563) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:290" + ": " + __mbt_aa_4564) } }
+  { let __mbt_aa_4569 = scaled; let __mbt_aa_4570 = scaled_again; if !(__mbt_aa_4569 == __mbt_aa_4570) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:288") } }
+  { let __mbt_aa_4571 = scaled > first; let __mbt_aa_4572 : String = "scaled \{mbt_compat::double_to_string(scaled)} > \{mbt_compat::double_to_string(first)}"; if !(__mbt_aa_4571) { panic("assertion failed at page_skeleton_node_wbtest.mbt:289: " + __mbt_aa_4572) } }
+  { let __mbt_aa_4573 = calls.v; let __mbt_aa_4574 = 2; let __mbt_aa_4575 : String = "measure called once more after scale change"; if !(__mbt_aa_4573 == __mbt_aa_4574) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:290" + ": " + __mbt_aa_4575) } }
 
   let h1_13 = (mbt_compat::opt_unwrap(h1_fn.v))()
   let h2_13 = (mbt_compat::opt_unwrap(h2_fn.v))()
-  { let __mbt_aa_4565 = h1_13 > h1_10; let __mbt_aa_4566 : String = "1.3x single-line grew: \{mbt_compat::double_to_string(h1_13)} > \{mbt_compat::double_to_string(h1_10)}"; if !(__mbt_aa_4565) { panic("assertion failed at page_skeleton_node_wbtest.mbt:294: " + __mbt_aa_4566) } }
-  { let __mbt_aa_4567 = h2_13 > h2_10; let __mbt_aa_4568 : String = "1.3x two-line grew: \{mbt_compat::double_to_string(h2_13)} > \{mbt_compat::double_to_string(h2_10)}"; if !(__mbt_aa_4567) { panic("assertion failed at page_skeleton_node_wbtest.mbt:295: " + __mbt_aa_4568) } }
-  { let __mbt_aa_4569 = t.fixed_outgrown(); let __mbt_aa_4570 : String = "1.3x fixed_outgrown"; if !(__mbt_aa_4569 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:296" + ": " + __mbt_aa_4570) } }
-  { let __mbt_aa_4571 = t.audit(); let __mbt_aa_4572 : String = "1.3x audit"; if !(__mbt_aa_4571 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:297" + ": " + __mbt_aa_4572) } }
+  { let __mbt_aa_4576 = h1_13 > h1_10; let __mbt_aa_4577 : String = "1.3x single-line grew: \{mbt_compat::double_to_string(h1_13)} > \{mbt_compat::double_to_string(h1_10)}"; if !(__mbt_aa_4576) { panic("assertion failed at page_skeleton_node_wbtest.mbt:294: " + __mbt_aa_4577) } }
+  { let __mbt_aa_4578 = h2_13 > h2_10; let __mbt_aa_4579 : String = "1.3x two-line grew: \{mbt_compat::double_to_string(h2_13)} > \{mbt_compat::double_to_string(h2_10)}"; if !(__mbt_aa_4578) { panic("assertion failed at page_skeleton_node_wbtest.mbt:295: " + __mbt_aa_4579) } }
+  { let __mbt_aa_4580 = t.fixed_outgrown(); let __mbt_aa_4581 : String = "1.3x fixed_outgrown"; if !(__mbt_aa_4580 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:296" + ": " + __mbt_aa_4581) } }
+  { let __mbt_aa_4582 = t.audit(); let __mbt_aa_4583 : String = "1.3x audit"; if !(__mbt_aa_4582 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:297" + ": " + __mbt_aa_4583) } }
 }
 
 ///|
@@ -264,9 +264,9 @@ test "list_page_node and detail_page_node mount TipLayer overlay without blockin
   let t1 = ui::Tester::tree(w=1280.0, h=800.0, platform=0, theme=fn() { ui_theme() }, fn(root) {
     root.box(fn(b) {
       b.height(.Is(Some(800.0)), loc="src/controls/page_skeleton_node_wbtest.mbt:307:7-307:32@ui").width(.Is(Some(1280.0)), loc="src/controls/page_skeleton_node_wbtest.mbt:307:7-307:56@ui") |> ignore
-      let opts : ListPageOpts[Int] = { let __mbt_su_b_4573 : ListPageOpts[Int] = ListPageOpts::default(); ListPageOpts::{ shape: __mbt_su_b_4573.shape, reuses: __mbt_su_b_4573.reuses, est: __mbt_su_b_4573.est, frame: __mbt_su_b_4573.frame, width: Some(fn() { 1280.0 }), scroll: __mbt_su_b_4573.scroll, actions: Some(fn(a) {
+      let opts : ListPageOpts[Int] = { let __mbt_su_b_4584 : ListPageOpts[Int] = ListPageOpts::default(); ListPageOpts::{ shape: __mbt_su_b_4584.shape, reuses: __mbt_su_b_4584.reuses, est: __mbt_su_b_4584.est, frame: __mbt_su_b_4584.frame, width: Some(fn() { 1280.0 }), scroll: __mbt_su_b_4584.scroll, actions: Some(fn(a) {
         button_node(a, fn() { "Refresh" }, fn() { list_pressed.v = true }, loc="src/controls/page_skeleton_node_wbtest.mbt:312:11-312:79@ui") |> ignore
-      }), empty: __mbt_su_b_4573.empty, loading: __mbt_su_b_4573.loading, loading_view: __mbt_su_b_4573.loading_view, near_foot: __mbt_su_b_4573.near_foot } }
+      }), empty: __mbt_su_b_4584.empty, loading: __mbt_su_b_4584.loading, loading_view: __mbt_su_b_4584.loading_view, near_foot: __mbt_su_b_4584.near_foot } }
       list_page_node(b, fn() { "List Tips" }, fn() { [0, 1] }, fn(room, key) {
         if list_tips.v is Option::None {
           list_tips.v = room.lent(skeleton_tips_lent)
@@ -282,13 +282,13 @@ test "list_page_node and detail_page_node mount TipLayer overlay without blockin
     Some(host) => {
       host.box(fn(tip) { tip.words(.Is("List Tip Ready"), loc="src/controls/page_skeleton_node_wbtest.mbt:335:26-335:57@ui") |> ignore }, loc="src/controls/page_skeleton_node_wbtest.mbt:335:7-335:70@ui") |> ignore
       t1.draw()
-      { let __mbt_aa_4574 = t1.rect_of("List Tip Ready") is Some(_); let __mbt_aa_4575 : String = "list TipLayer renders mounted tip"; if !(__mbt_aa_4574) { panic("assertion failed at page_skeleton_node_wbtest.mbt:337: " + __mbt_aa_4575) } }
+      { let __mbt_aa_4585 = t1.rect_of("List Tip Ready") is Some(_); let __mbt_aa_4586 : String = "list TipLayer renders mounted tip"; if !(__mbt_aa_4585) { panic("assertion failed at page_skeleton_node_wbtest.mbt:337: " + __mbt_aa_4586) } }
     }
-    Option::None => { let __mbt_aa_4576 = "list_page_node TipLayer host not mounted"; mbt_compat::fail(__mbt_aa_4576, "page_skeleton_node_wbtest.mbt:339") }
+    Option::None => { let __mbt_aa_4587 = "list_page_node TipLayer host not mounted"; mbt_compat::fail(__mbt_aa_4587, "page_skeleton_node_wbtest.mbt:339") }
   }
   t1.act(.Button, .Activate, label="Refresh")
-  { let __mbt_aa_4577 = list_pressed.v; let __mbt_aa_4578 : String = "list action button clickable under TipLayer overlay"; if !(__mbt_aa_4577) { panic("assertion failed at page_skeleton_node_wbtest.mbt:342: " + __mbt_aa_4578) } }
-  { let __mbt_aa_4579 = t1.audit(); let __mbt_aa_4580 : String = "list_page_node TipLayer audit"; if !(__mbt_aa_4579 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:343" + ": " + __mbt_aa_4580) } }
+  { let __mbt_aa_4588 = list_pressed.v; let __mbt_aa_4589 : String = "list action button clickable under TipLayer overlay"; if !(__mbt_aa_4588) { panic("assertion failed at page_skeleton_node_wbtest.mbt:342: " + __mbt_aa_4589) } }
+  { let __mbt_aa_4590 = t1.audit(); let __mbt_aa_4591 : String = "list_page_node TipLayer audit"; if !(__mbt_aa_4590 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:343" + ": " + __mbt_aa_4591) } }
 
   // 2. detail_page_node
   let detail_tips : mbt_compat::Ref[Option[TipLayer]] = mbt_compat::ref_new(Option::None)
@@ -309,11 +309,11 @@ test "list_page_node and detail_page_node mount TipLayer overlay without blockin
     Some(host) => {
       host.box(fn(tip) { tip.words(.Is("Detail Tip Ready"), loc="src/controls/page_skeleton_node_wbtest.mbt:369:26-369:59@ui") |> ignore }, loc="src/controls/page_skeleton_node_wbtest.mbt:369:7-369:72@ui") |> ignore
       t2.draw()
-      { let __mbt_aa_4581 = t2.rect_of("Detail Tip Ready") is Some(_); let __mbt_aa_4582 : String = "detail TipLayer renders mounted tip"; if !(__mbt_aa_4581) { panic("assertion failed at page_skeleton_node_wbtest.mbt:371: " + __mbt_aa_4582) } }
+      { let __mbt_aa_4592 = t2.rect_of("Detail Tip Ready") is Some(_); let __mbt_aa_4593 : String = "detail TipLayer renders mounted tip"; if !(__mbt_aa_4592) { panic("assertion failed at page_skeleton_node_wbtest.mbt:371: " + __mbt_aa_4593) } }
     }
-    Option::None => { let __mbt_aa_4583 = "detail_page_node TipLayer host not mounted"; mbt_compat::fail(__mbt_aa_4583, "page_skeleton_node_wbtest.mbt:373") }
+    Option::None => { let __mbt_aa_4594 = "detail_page_node TipLayer host not mounted"; mbt_compat::fail(__mbt_aa_4594, "page_skeleton_node_wbtest.mbt:373") }
   }
   t2.act(.Button, .Activate, label="Save")
-  { let __mbt_aa_4584 = detail_pressed.v; let __mbt_aa_4585 : String = "detail action button clickable under TipLayer overlay"; if !(__mbt_aa_4584) { panic("assertion failed at page_skeleton_node_wbtest.mbt:376: " + __mbt_aa_4585) } }
-  { let __mbt_aa_4586 = t2.audit(); let __mbt_aa_4587 : String = "detail_page_node TipLayer audit"; if !(__mbt_aa_4586 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:377" + ": " + __mbt_aa_4587) } }
+  { let __mbt_aa_4595 = detail_pressed.v; let __mbt_aa_4596 : String = "detail action button clickable under TipLayer overlay"; if !(__mbt_aa_4595) { panic("assertion failed at page_skeleton_node_wbtest.mbt:376: " + __mbt_aa_4596) } }
+  { let __mbt_aa_4597 = t2.audit(); let __mbt_aa_4598 : String = "detail_page_node TipLayer audit"; if !(__mbt_aa_4597 == []) { panic("assert_eq failed at page_skeleton_node_wbtest.mbt:377" + ": " + __mbt_aa_4598) } }
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "halt"
 import "mbt_compat"
@@ -29,23 +29,23 @@ test "大屏聊天右侧面板开合途中反向打断，速度连续无瞬移�
       t.frame()
     }
     let x_before = mbt_compat::opt_map(t.find("后台任务"), fn(p) { p.0 }).unwrap_or(-999.0)
-    { let __mbt_aa_11424 = x_before > 0.0 && x_before < 1280.0; let __mbt_aa_11425 : String = "panel mid-open: \{mbt_compat::double_to_string(x_before)}"; if !(__mbt_aa_11424) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:15: " + __mbt_aa_11425) } }
+    { let __mbt_aa_11439 = x_before > 0.0 && x_before < 1280.0; let __mbt_aa_11440 : String = "panel mid-open: \{mbt_compat::double_to_string(x_before)}"; if !(__mbt_aa_11439) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:15: " + __mbt_aa_11440) } }
     // (interrupt mid-open by closing)
     side_change(side_tab_chat, "clear", Option::None)
     t.frame()
     let x_f1 = mbt_compat::opt_map(t.find("后台任务"), fn(p) { p.0 }).unwrap_or(-999.0)
     // (opening moves the panel's left edge leftward; on frame 1 after close interrupt it carries leftward momentum smoothly)
-    { let __mbt_aa_11426 = x_f1 < x_before && (x_f1 - x_before).abs() < 80.0; let __mbt_aa_11427 : String = "continuous after interrupt: before=\{mbt_compat::double_to_string(x_before)}, f1=\{mbt_compat::double_to_string(x_f1)}"; if !(__mbt_aa_11426) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:21: " + __mbt_aa_11427) } }
+    { let __mbt_aa_11441 = x_f1 < x_before && (x_f1 - x_before).abs() < 80.0; let __mbt_aa_11442 : String = "continuous after interrupt: before=\{mbt_compat::double_to_string(x_before)}, f1=\{mbt_compat::double_to_string(x_f1)}"; if !(__mbt_aa_11441) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:21: " + __mbt_aa_11442) } }
     t.frame()
     let x_f2 = mbt_compat::opt_map(t.find("后台任务"), fn(p) { p.0 }).unwrap_or(-999.0)
     // (decelerating smoothly toward closing rightward)
-    { let __mbt_aa_11428 = x_f2 - x_f1 > x_f1 - x_before; let __mbt_aa_11429 : String = "decelerating smoothly: before=\{mbt_compat::double_to_string(x_before)}, f1=\{mbt_compat::double_to_string(x_f1)}, f2=\{mbt_compat::double_to_string(x_f2)}"; if !(__mbt_aa_11428) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:25: " + __mbt_aa_11429) } }
+    { let __mbt_aa_11443 = x_f2 - x_f1 > x_f1 - x_before; let __mbt_aa_11444 : String = "decelerating smoothly: before=\{mbt_compat::double_to_string(x_before)}, f1=\{mbt_compat::double_to_string(x_f1)}, f2=\{mbt_compat::double_to_string(x_f2)}"; if !(__mbt_aa_11443) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:25: " + __mbt_aa_11444) } }
   } else {
     t.run_for(ui::move_ms(400.0) / 3.0)
     side_change(side_tab_chat, "clear", Option::None)
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_11430 = t.find("后台任务") is Option::None; let __mbt_aa_11431 : String = "panel closed at rest"; if !(__mbt_aa_11430) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:31: " + __mbt_aa_11431) } }
+  { let __mbt_aa_11445 = t.find("后台任务") is Option::None; let __mbt_aa_11446 : String = "panel closed at rest"; if !(__mbt_aa_11445) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:31: " + __mbt_aa_11446) } }
 }
 
 ///|
@@ -57,38 +57,38 @@ test "大屏聊天右侧面板多 Tab 切换柔和进场，冷启动不动画且
   match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == jobs_anchor }) {
     Some(cold) => {
 
-      { let __mbt_aa_11432 = (cold.5 - 1.0).abs() < 0.01; let __mbt_aa_11433 : String = "cold start panel tab alpha is 1: \{mbt_compat::double_to_string(cold.5)}"; if !(__mbt_aa_11432) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:43: " + __mbt_aa_11433) } }
+      { let __mbt_aa_11447 = (cold.5 - 1.0).abs() < 0.01; let __mbt_aa_11448 : String = "cold start panel tab alpha is 1: \{mbt_compat::double_to_string(cold.5)}"; if !(__mbt_aa_11447) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:43: " + __mbt_aa_11448) } }
       t.run_for(ui::move_most_ms)
       match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == jobs_anchor }) {
         Some(rest_w) => {
 
           let rest_x = rest_w.1
           let tabs = side_tabs_said(t)
-          { let __mbt_aa_11434 = tabs.length(); let __mbt_aa_11435 = 2; if !(__mbt_aa_11434 == __mbt_aa_11435) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:50") } }
-          let (_, _, __mbt_tup_11436) = tabs[0]; let (ax, ay, _, ah) = __mbt_tup_11436
+          { let __mbt_aa_11449 = tabs.length(); let __mbt_aa_11450 = 2; if !(__mbt_aa_11449 == __mbt_aa_11450) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:50") } }
+          let (_, _, __mbt_tup_11451) = tabs[0]; let (ax, ay, _, ah) = __mbt_tup_11451
 
           // (switch leftward: jobs (1) -> s-c1 (0))
           t.tap(ax + 16.0, ay + ah / 2.0)
           if !ui::test_at_a_rate() {
             t.frame()
             let body_fading = mbt_compat::arr_iter(t.words()).any(fn(w) { w.1 > ax && w.2 > ay + ah && w.5 > 0.0 && w.5 < 1.0 })
-            { let __mbt_aa_11437 = body_fading; let __mbt_aa_11438 : String = "leftward tab switch fades in panel body"; if !(__mbt_aa_11437) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:58: " + __mbt_aa_11438) } }
+            { let __mbt_aa_11452 = body_fading; let __mbt_aa_11453 : String = "leftward tab switch fades in panel body"; if !(__mbt_aa_11452) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:58: " + __mbt_aa_11453) } }
           }
           t.run_for(ui::move_most_ms)
-          { let __mbt_aa_11439 = side_now(side_tab_chat).1; let __mbt_aa_11440 = "s-c1"; if !(__mbt_aa_11439 == __mbt_aa_11440) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:61") } }
+          { let __mbt_aa_11454 = side_now(side_tab_chat).1; let __mbt_aa_11455 = "s-c1"; if !(__mbt_aa_11454 == __mbt_aa_11455) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:61") } }
 
           // (switch rightward: s-c1 (0) -> jobs (1); dir = +1.0, enters from +x)
           let tabs2 = side_tabs_said(t)
-          { let __mbt_aa_11441 = tabs2.length(); let __mbt_aa_11442 = 2; if !(__mbt_aa_11441 == __mbt_aa_11442) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:65") } }
-          let (_, _, __mbt_tup_11443) = tabs2[1]; let (jx, jy, _, jh) = __mbt_tup_11443
+          { let __mbt_aa_11456 = tabs2.length(); let __mbt_aa_11457 = 2; if !(__mbt_aa_11456 == __mbt_aa_11457) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:65") } }
+          let (_, _, __mbt_tup_11458) = tabs2[1]; let (jx, jy, _, jh) = __mbt_tup_11458
           t.tap(jx + 16.0, jy + jh / 2.0)
           if !ui::test_at_a_rate() {
             t.frame()
             match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == jobs_anchor }) {
               Some(w_back_mid) => {
 
-                { let __mbt_aa_11444 = w_back_mid.1 > rest_x; let __mbt_aa_11445 : String = "rightward tab switch enters from +x: rest=\{mbt_compat::double_to_string(rest_x)}, mid=\{mbt_compat::double_to_string(w_back_mid.1)}"; if !(__mbt_aa_11444) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:73: " + __mbt_aa_11445) } }
-                { let __mbt_aa_11446 = w_back_mid.5 > 0.0 && w_back_mid.5 < 1.0; let __mbt_aa_11447 : String = "rightward tab switch fades in: \{mbt_compat::double_to_string(w_back_mid.5)}"; if !(__mbt_aa_11446) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:74: " + __mbt_aa_11447) } }
+                { let __mbt_aa_11459 = w_back_mid.1 > rest_x; let __mbt_aa_11460 : String = "rightward tab switch enters from +x: rest=\{mbt_compat::double_to_string(rest_x)}, mid=\{mbt_compat::double_to_string(w_back_mid.1)}"; if !(__mbt_aa_11459) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:73: " + __mbt_aa_11460) } }
+                { let __mbt_aa_11461 = w_back_mid.5 > 0.0 && w_back_mid.5 < 1.0; let __mbt_aa_11462 : String = "rightward tab switch fades in: \{mbt_compat::double_to_string(w_back_mid.5)}"; if !(__mbt_aa_11461) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:74: " + __mbt_aa_11462) } }
               }
               _ => {
                 halt::saying("panel tab back mid missing jobs_anchor: front=\{side_now(side_tab_chat).1}", loc="src/sfapp/desk_motion_interactions_wbtest.mbt:71:7-71:97@stillfail")
@@ -96,12 +96,12 @@ test "大屏聊天右侧面板多 Tab 切换柔和进场，冷启动不动画且
             }
           }
           t.run_for(ui::move_most_ms)
-          { let __mbt_aa_11448 = side_now(side_tab_chat).1; let __mbt_aa_11449 = "jobs"; if !(__mbt_aa_11448 == __mbt_aa_11449) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:77") } }
+          { let __mbt_aa_11463 = side_now(side_tab_chat).1; let __mbt_aa_11464 = "jobs"; if !(__mbt_aa_11463 == __mbt_aa_11464) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:77") } }
           match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == jobs_anchor }) {
             Some(w_back_end) => {
 
-              { let __mbt_aa_11450 = (w_back_end.1 - rest_x).abs() < 0.5; let __mbt_aa_11451 : String = "settled x matches rest: rest=\{mbt_compat::double_to_string(rest_x)}, end=\{mbt_compat::double_to_string(w_back_end.1)}"; if !(__mbt_aa_11450) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:81: " + __mbt_aa_11451) } }
-              { let __mbt_aa_11452 = (w_back_end.5 - 1.0).abs() < 0.01; let __mbt_aa_11453 : String = "settled alpha is 1: \{mbt_compat::double_to_string(w_back_end.5)}"; if !(__mbt_aa_11452) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:82: " + __mbt_aa_11453) } }
+              { let __mbt_aa_11465 = (w_back_end.1 - rest_x).abs() < 0.5; let __mbt_aa_11466 : String = "settled x matches rest: rest=\{mbt_compat::double_to_string(rest_x)}, end=\{mbt_compat::double_to_string(w_back_end.1)}"; if !(__mbt_aa_11465) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:81: " + __mbt_aa_11466) } }
+              { let __mbt_aa_11467 = (w_back_end.5 - 1.0).abs() < 0.01; let __mbt_aa_11468 : String = "settled alpha is 1: \{mbt_compat::double_to_string(w_back_end.5)}"; if !(__mbt_aa_11467) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:82: " + __mbt_aa_11468) } }
             }
             _ => {
               halt::saying("panel tab back end missing jobs_anchor: front=\{side_now(side_tab_chat).1}", loc="src/sfapp/desk_motion_interactions_wbtest.mbt:79:5-79:95@stillfail")
@@ -133,7 +133,7 @@ test "大屏左侧栏顶层切栏：冷启动与切换板块均无纵向滑入�
         Some(chats_rest_w) => {
 
           let chats_y_rest = chats_rest_w.2
-          { let __mbt_aa_11454 = (cold_y - chats_y_rest).abs() < 0.5; let __mbt_aa_11455 : String = "cold start sidebar has no offset: cold=\{mbt_compat::double_to_string(cold_y)}, rest=\{mbt_compat::double_to_string(chats_y_rest)}"; if !(__mbt_aa_11454) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:99: " + __mbt_aa_11455) } }
+          { let __mbt_aa_11469 = (cold_y - chats_y_rest).abs() < 0.5; let __mbt_aa_11470 : String = "cold start sidebar has no offset: cold=\{mbt_compat::double_to_string(cold_y)}, rest=\{mbt_compat::double_to_string(chats_y_rest)}"; if !(__mbt_aa_11469) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:99: " + __mbt_aa_11470) } }
 
           // (switch downward: chats -> files; settled immediately on frame 0/1 with zero vertical slide)
           t.click(.Button, label="文件")
@@ -148,7 +148,7 @@ test "大屏左侧栏顶层切栏：冷启动与切换板块均无纵向滑入�
 
               let files_y_rest = files_rest_w.2
               if files_mid_y is Some(my) {
-                { let __mbt_aa_11456 = (my - files_y_rest).abs() < 0.5; let __mbt_aa_11457 : String = "downward rail switch must not slide vertically: rest=\{mbt_compat::double_to_string(files_y_rest)}, mid=\{mbt_compat::double_to_string(my)}"; if !(__mbt_aa_11456) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:114: " + __mbt_aa_11457) } }
+                { let __mbt_aa_11471 = (my - files_y_rest).abs() < 0.5; let __mbt_aa_11472 : String = "downward rail switch must not slide vertically: rest=\{mbt_compat::double_to_string(files_y_rest)}, mid=\{mbt_compat::double_to_string(my)}"; if !(__mbt_aa_11471) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:114: " + __mbt_aa_11472) } }
               }
 
               // (switch upward: files -> chats; settled immediately on frame 0/1 with zero vertical slide)
@@ -158,7 +158,7 @@ test "大屏左侧栏顶层切栏：冷启动与切换板块均无纵向滑入�
                 match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == "新建对话" }) {
                   Some(chats_mid) => {
 
-                    { let __mbt_aa_11458 = (chats_mid.2 - chats_y_rest).abs() < 0.5; let __mbt_aa_11459 : String = "upward rail switch must not slide vertically: rest=\{mbt_compat::double_to_string(chats_y_rest)}, mid=\{mbt_compat::double_to_string(chats_mid.2)}"; if !(__mbt_aa_11458) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:124: " + __mbt_aa_11459) } }
+                    { let __mbt_aa_11473 = (chats_mid.2 - chats_y_rest).abs() < 0.5; let __mbt_aa_11474 : String = "upward rail switch must not slide vertically: rest=\{mbt_compat::double_to_string(chats_y_rest)}, mid=\{mbt_compat::double_to_string(chats_mid.2)}"; if !(__mbt_aa_11473) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:124: " + __mbt_aa_11474) } }
                   }
                   _ => {
                     halt::saying("sidebar upward mid missing 新建对话", loc="src/sfapp/desk_motion_interactions_wbtest.mbt:122:7-122:54@stillfail")
@@ -169,7 +169,7 @@ test "大屏左侧栏顶层切栏：冷启动与切换板块均无纵向滑入�
               match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == "新建对话" }) {
                 Some(chats_end) => {
 
-                  { let __mbt_aa_11460 = (chats_end.2 - chats_y_rest).abs() < 0.5; let __mbt_aa_11461 : String = "chats sidebar settled y matches rest: rest=\{mbt_compat::double_to_string(chats_y_rest)}, end=\{mbt_compat::double_to_string(chats_end.2)}"; if !(__mbt_aa_11460) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:130: " + __mbt_aa_11461) } }
+                  { let __mbt_aa_11475 = (chats_end.2 - chats_y_rest).abs() < 0.5; let __mbt_aa_11476 : String = "chats sidebar settled y matches rest: rest=\{mbt_compat::double_to_string(chats_y_rest)}, end=\{mbt_compat::double_to_string(chats_end.2)}"; if !(__mbt_aa_11475) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:130: " + __mbt_aa_11476) } }
                 }
                 _ => {
                   halt::saying("sidebar upward end missing 新建对话", loc="src/sfapp/desk_motion_interactions_wbtest.mbt:128:5-128:52@stillfail")
@@ -227,14 +227,14 @@ test "大屏左侧栏在 Station 与账号之间来回切换：侧边栏各行�
               match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == st_label }) {
                 Some(w) => {
 
-                  { let __mbt_aa_11462 = (w.2 - st_y_rest).abs() < 0.5; let __mbt_aa_11463 : String = "stations hot-return y drifted: rest=\{mbt_compat::double_to_string(st_y_rest)}, got=\{mbt_compat::double_to_string(w.2)}"; if !(__mbt_aa_11462) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:168: " + __mbt_aa_11463) } }
+                  { let __mbt_aa_11477 = (w.2 - st_y_rest).abs() < 0.5; let __mbt_aa_11478 : String = "stations hot-return y drifted: rest=\{mbt_compat::double_to_string(st_y_rest)}, got=\{mbt_compat::double_to_string(w.2)}"; if !(__mbt_aa_11477) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:168: " + __mbt_aa_11478) } }
                 }
                 _ => {
                   halt::saying("stations hot-return missing \{st_label}", loc="src/sfapp/desk_motion_interactions_wbtest.mbt:166:9-166:64@stillfail")
                 }
               }
             }
-            { let __mbt_aa_11464 = drawn >= 1; let __mbt_aa_11465 : String = "stations hot-return drew no frame"; if !(__mbt_aa_11464) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:170: " + __mbt_aa_11465) } }
+            { let __mbt_aa_11479 = drawn >= 1; let __mbt_aa_11480 : String = "stations hot-return drew no frame"; if !(__mbt_aa_11479) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:170: " + __mbt_aa_11480) } }
           }
           t.run_for(ui::move_most_ms)
 
@@ -251,14 +251,14 @@ test "大屏左侧栏在 Station 与账号之间来回切换：侧边栏各行�
               match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == prof_label }) {
                 Some(w) => {
 
-                  { let __mbt_aa_11466 = (w.2 - prof_y_rest).abs() < 0.5; let __mbt_aa_11467 : String = "profiles hot-return y drifted: rest=\{mbt_compat::double_to_string(prof_y_rest)}, got=\{mbt_compat::double_to_string(w.2)}"; if !(__mbt_aa_11466) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:187: " + __mbt_aa_11467) } }
+                  { let __mbt_aa_11481 = (w.2 - prof_y_rest).abs() < 0.5; let __mbt_aa_11482 : String = "profiles hot-return y drifted: rest=\{mbt_compat::double_to_string(prof_y_rest)}, got=\{mbt_compat::double_to_string(w.2)}"; if !(__mbt_aa_11481) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:187: " + __mbt_aa_11482) } }
                 }
                 _ => {
                   halt::saying("profiles hot-return missing \{prof_label}", loc="src/sfapp/desk_motion_interactions_wbtest.mbt:185:9-185:66@stillfail")
                 }
               }
             }
-            { let __mbt_aa_11468 = drawn >= 1; let __mbt_aa_11469 : String = "profiles hot-return drew no frame"; if !(__mbt_aa_11468) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:189: " + __mbt_aa_11469) } }
+            { let __mbt_aa_11483 = drawn >= 1; let __mbt_aa_11484 : String = "profiles hot-return drew no frame"; if !(__mbt_aa_11483) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:189: " + __mbt_aa_11484) } }
           }
           t.run_for(ui::move_most_ms)
         }
@@ -287,9 +287,9 @@ test "大屏迟答 core 真实退订重订：聊天/Station 切回账号首帧�
   // Warm chats, profiles, and stations so all three sidebars are kept/parked on switch away.
   go_settled("chats")
   go_settled("profiles")
-  { let __mbt_aa_11470 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.1 < 330.0 && w.0 == manage_label }); let __mbt_aa_11471 : String = "warm profiles must show \{manage_label}"; if !(__mbt_aa_11470) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:208: " + __mbt_aa_11471) } }
+  { let __mbt_aa_11485 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.1 < 330.0 && w.0 == manage_label }); let __mbt_aa_11486 : String = "warm profiles must show \{manage_label}"; if !(__mbt_aa_11485) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:208: " + __mbt_aa_11486) } }
   let settled_account_y = mbt_compat::opt_map(mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.1 < 330.0 && w.0 == "Claude 主账号" }), fn(w) { w.2 }).unwrap_or(-1.0)
-  { let __mbt_aa_11472 = settled_account_y > 0.0; let __mbt_aa_11473 : String = "warm profiles missing account row"; if !(__mbt_aa_11472) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:213: " + __mbt_aa_11473) } }
+  { let __mbt_aa_11487 = settled_account_y > 0.0; let __mbt_aa_11488 : String = "warm profiles missing account row"; if !(__mbt_aa_11487) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:213: " + __mbt_aa_11488) } }
   go_settled("stations")
   go_settled("chats")
 
@@ -298,9 +298,9 @@ test "大屏迟答 core 真实退订重订：聊天/Station 切回账号首帧�
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_place("profiles") |> ignore })
   if !ui::test_at_a_rate() {
     t.frame()
-    { let __mbt_aa_11474 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.1 < 330.0 && w.0 == manage_label }); let __mbt_aa_11475 : String = "chats->profiles frame 1 must keep \{manage_label} while waiting on 40ms core"; if !(__mbt_aa_11474) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:222: " + __mbt_aa_11475) } }
+    { let __mbt_aa_11489 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.1 < 330.0 && w.0 == manage_label }); let __mbt_aa_11490 : String = "chats->profiles frame 1 must keep \{manage_label} while waiting on 40ms core"; if !(__mbt_aa_11489) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:222: " + __mbt_aa_11490) } }
     let y_f1 = mbt_compat::opt_map(mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.1 < 330.0 && w.0 == "Claude 主账号" }), fn(w) { w.2 }).unwrap_or(-2.0)
-    { let __mbt_aa_11476 = (y_f1 - settled_account_y).abs() < 0.5; let __mbt_aa_11477 : String = "chats->profiles frame 1 row y shifted: rest=\{mbt_compat::double_to_string(settled_account_y)}, f1=\{mbt_compat::double_to_string(y_f1)}"; if !(__mbt_aa_11476) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:227: " + __mbt_aa_11477) } }
+    { let __mbt_aa_11491 = (y_f1 - settled_account_y).abs() < 0.5; let __mbt_aa_11492 : String = "chats->profiles frame 1 row y shifted: rest=\{mbt_compat::double_to_string(settled_account_y)}, f1=\{mbt_compat::double_to_string(y_f1)}"; if !(__mbt_aa_11491) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:227: " + __mbt_aa_11492) } }
   }
   t.run_for(settle_ms)
 
@@ -309,16 +309,16 @@ test "大屏迟答 core 真实退订重订：聊天/Station 切回账号首帧�
   let prof_key = sfbase::place_key("ws1", "profiles")
   sfbase::place_pick.put(prof_key, settings::Route::ProfilesManage(""))
   t.run_for(settle_ms)
-  { let __mbt_aa_11478 = sfbase::place_pick.get(prof_key) is Option::Some(.ProfilesManage(_)); let __mbt_aa_11479 : String = "place_pick must hold ProfilesManage before switch"; if !(__mbt_aa_11478) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:236: " + __mbt_aa_11479) } }
+  { let __mbt_aa_11493 = sfbase::place_pick.get(prof_key) is Option::Some(.ProfilesManage(_)); let __mbt_aa_11494 : String = "place_pick must hold ProfilesManage before switch"; if !(__mbt_aa_11493) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:236: " + __mbt_aa_11494) } }
   go_settled("stations")
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_place("profiles") |> ignore })
   if !ui::test_at_a_rate() {
     t.frame()
-    { let __mbt_aa_11480 = sfbase::place_pick.get(prof_key) is Option::Some(.ProfilesManage(_)); let __mbt_aa_11481 : String = "stations->profiles frame 1 must not clear ProfilesManage pick on sanitized SWR profiles"; if !(__mbt_aa_11480) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:241: " + __mbt_aa_11481) } }
-    { let __mbt_aa_11482 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.1 < 330.0 && w.0 == manage_label }); let __mbt_aa_11483 : String = "stations->profiles frame 1 must keep \{manage_label}"; if !(__mbt_aa_11482) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:245: " + __mbt_aa_11483) } }
-    { let __mbt_aa_11484 = t.bones_drawn(); let __mbt_aa_11485 = 0; let __mbt_aa_11486 : String = "stations->profiles frame 1 on ProfilesManage must not flash skeleton bones"; if !(__mbt_aa_11484 == __mbt_aa_11485) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:249" + ": " + __mbt_aa_11486) } }
-    { let __mbt_aa_11487 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.1 > 330.0 && w.0 == "Claude 主账号" }); let __mbt_aa_11488 : String = "stations->profiles frame 1 on ProfilesManage must keep right-side table rows rendered"; if !(__mbt_aa_11487) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:254: " + __mbt_aa_11488) } }
+    { let __mbt_aa_11495 = sfbase::place_pick.get(prof_key) is Option::Some(.ProfilesManage(_)); let __mbt_aa_11496 : String = "stations->profiles frame 1 must not clear ProfilesManage pick on sanitized SWR profiles"; if !(__mbt_aa_11495) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:241: " + __mbt_aa_11496) } }
+    { let __mbt_aa_11497 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.1 < 330.0 && w.0 == manage_label }); let __mbt_aa_11498 : String = "stations->profiles frame 1 must keep \{manage_label}"; if !(__mbt_aa_11497) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:245: " + __mbt_aa_11498) } }
+    { let __mbt_aa_11499 = t.bones_drawn(); let __mbt_aa_11500 = 0; let __mbt_aa_11501 : String = "stations->profiles frame 1 on ProfilesManage must not flash skeleton bones"; if !(__mbt_aa_11499 == __mbt_aa_11500) { panic("assert_eq failed at desk_motion_interactions_wbtest.mbt:249" + ": " + __mbt_aa_11501) } }
+    { let __mbt_aa_11502 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.1 > 330.0 && w.0 == "Claude 主账号" }); let __mbt_aa_11503 : String = "stations->profiles frame 1 on ProfilesManage must keep right-side table rows rendered"; if !(__mbt_aa_11502) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:254: " + __mbt_aa_11503) } }
   }
   t.run_for(settle_ms)
-  { let __mbt_aa_11489 = sfbase::place_pick.get(prof_key) is Option::Some(.ProfilesManage(_)); let __mbt_aa_11490 : String = "stations->profiles after live core must still keep ProfilesManage pick"; if !(__mbt_aa_11489) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:260: " + __mbt_aa_11490) } }
+  { let __mbt_aa_11504 = sfbase::place_pick.get(prof_key) is Option::Some(.ProfilesManage(_)); let __mbt_aa_11505 : String = "stations->profiles after live core must still keep ProfilesManage pick"; if !(__mbt_aa_11504) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:260: " + __mbt_aa_11505) } }
 }

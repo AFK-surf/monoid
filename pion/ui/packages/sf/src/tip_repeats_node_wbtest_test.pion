@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -53,10 +53,10 @@ test "a tip saying what its control shows: shown where that shows cut short as i
   let (whole, whole_laid) = repeats_tip(words, 390.0, true)
   let (cut, cut_laid) = repeats_tip(words, 80.0, true)
   let (cut_said, cut_said_laid) = repeats_tip(words, 80.0, false)
-  { let __mbt_aa_9145 = (whole, cut, cut_said); let __mbt_aa_9146 = ([], [words], [words]); if !(__mbt_aa_9145 == __mbt_aa_9146) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:42") } }
+  { let __mbt_aa_9166 = (whole, cut, cut_said); let __mbt_aa_9167 = ([], [words], [words]); if !(__mbt_aa_9166 == __mbt_aa_9167) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:42") } }
   // (read at the moment it would show: the same layouts as the tip that reads nothing; whole, its own showing's none)
-  { let __mbt_aa_9147 = cut_laid; let __mbt_aa_9148 = cut_said_laid; let __mbt_aa_9149 : String = "cut: \{cut_laid} reading, \{cut_said_laid} not"; if !(__mbt_aa_9147 == __mbt_aa_9148) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:44" + ": " + __mbt_aa_9149) } }
-  { let __mbt_aa_9150 = whole_laid; let __mbt_aa_9151 = 0; let __mbt_aa_9152 : String = "whole: none shown, nothing laid out to read it"; if !(__mbt_aa_9150 == __mbt_aa_9151) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:45" + ": " + __mbt_aa_9152) } }
+  { let __mbt_aa_9168 = cut_laid; let __mbt_aa_9169 = cut_said_laid; let __mbt_aa_9170 : String = "cut: \{cut_laid} reading, \{cut_said_laid} not"; if !(__mbt_aa_9168 == __mbt_aa_9169) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:44" + ": " + __mbt_aa_9170) } }
+  { let __mbt_aa_9171 = whole_laid; let __mbt_aa_9172 = 0; let __mbt_aa_9173 : String = "whole: none shown, nothing laid out to read it"; if !(__mbt_aa_9171 == __mbt_aa_9172) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:45" + ": " + __mbt_aa_9173) } }
 }
 
 ///|
@@ -79,6 +79,6 @@ test "a file's card's name cut short is reported in a column too narrow for it; 
       |> ignore
     })
     t.draw()
-    { let __mbt_aa_9153 = (w, mbt_compat::opt_unwrap(card.v).words_cut_now()); let __mbt_aa_9154 = (w, w < 200.0); if !(__mbt_aa_9153 == __mbt_aa_9154) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:70") } }
+    { let __mbt_aa_9174 = (w, mbt_compat::opt_unwrap(card.v).words_cut_now()); let __mbt_aa_9175 = (w, w < 200.0); if !(__mbt_aa_9174 == __mbt_aa_9175) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:70") } }
   }
 }

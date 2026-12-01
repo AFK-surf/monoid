@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -55,13 +55,13 @@ fn local_menu_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
       seen.push(open())
       seen
     }
-    _ => { { let __mbt_aa_15366 = "no ⋯"; mbt_compat::fail(__mbt_aa_15366, "local_menu_told_wbtest.mbt:24") } }
+    _ => { { let __mbt_aa_15397 = "no ⋯"; mbt_compat::fail(__mbt_aa_15397, "local_menu_told_wbtest.mbt:24") } }
   }
 }
 
 ///|
 test "大屏: 本机 Station's menu dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_15367 = local_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_15368 = [true, false, false, true, true]; if !(__mbt_aa_15367 == __mbt_aa_15368) { panic("assert_eq failed at local_menu_told_wbtest.mbt:44") } }
+  { let __mbt_aa_15398 = local_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_15399 = [true, false, false, true, true]; if !(__mbt_aa_15398 == __mbt_aa_15399) { panic("assert_eq failed at local_menu_told_wbtest.mbt:44") } }
 }
 
 ///|
@@ -72,7 +72,7 @@ test "大屏: 本机 Station's menu dismissed by a press on the page: closed as 
     down.push(sfpages::local_menu_open())
     t.touch_at(2, 1200.0, 760.0, t.time())
   })
-  { let __mbt_aa_15369 = (down, seen); let __mbt_aa_15370 = ([false], [true, false, false, true, true]); if !(__mbt_aa_15369 == __mbt_aa_15370) { panic("assert_eq failed at local_menu_told_wbtest.mbt:55") } }
+  { let __mbt_aa_15400 = (down, seen); let __mbt_aa_15401 = ([false], [true, false, false, true, true]); if !(__mbt_aa_15400 == __mbt_aa_15401) { panic("assert_eq failed at local_menu_told_wbtest.mbt:55") } }
 }
 
 ///|
@@ -80,7 +80,7 @@ test "大屏: 本机 Station's ⋯ pressed again with its menu open, then Escape
   let run = fn(frames : Bool) {
     button_then_escape(local_tester(), "更多操作", fn() { sfpages::local_menu_open() }, frames)
   }
-  { let __mbt_aa_15371 = (run(false), run(true)); let __mbt_aa_15372 = ([false, false, false], [false, false, false]); if !(__mbt_aa_15371 == __mbt_aa_15372) { panic("assert_eq failed at local_menu_told_wbtest.mbt:63") } }
+  { let __mbt_aa_15402 = (run(false), run(true)); let __mbt_aa_15403 = ([false, false, false], [false, false, false]); if !(__mbt_aa_15402 == __mbt_aa_15403) { panic("assert_eq failed at local_menu_told_wbtest.mbt:63") } }
 }
 
 ///|
@@ -89,12 +89,12 @@ test "大屏: 本机 Station's menu chosen from (停止): closed as it is chosen
   t.click(.Button, label="更多操作")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15373 = sfpages::local_menu_open(); mbt_compat::assert_true(__mbt_aa_15373, "local_menu_told_wbtest.mbt:72") }
+  { let __mbt_aa_15404 = sfpages::local_menu_open(); mbt_compat::assert_true(__mbt_aa_15404, "local_menu_told_wbtest.mbt:72") }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("停止"))
   t.tap(x, y)
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15374 = t.app_told("local_station_act"); let __mbt_aa_15375 = ["stop"]; if !(__mbt_aa_15374 == __mbt_aa_15375) { panic("assert_eq failed at local_menu_told_wbtest.mbt:77") } }
-  { let __mbt_aa_15376 = sfpages::local_menu_open(); mbt_compat::assert_false(__mbt_aa_15376, "local_menu_told_wbtest.mbt:78") }
-  { let __mbt_aa_15377 = t.query(.Button, label="更多操作", expanded=false) is Some(_); mbt_compat::assert_true(__mbt_aa_15377, "local_menu_told_wbtest.mbt:79") }
+  { let __mbt_aa_15405 = t.app_told("local_station_act"); let __mbt_aa_15406 = ["stop"]; if !(__mbt_aa_15405 == __mbt_aa_15406) { panic("assert_eq failed at local_menu_told_wbtest.mbt:77") } }
+  { let __mbt_aa_15407 = sfpages::local_menu_open(); mbt_compat::assert_false(__mbt_aa_15407, "local_menu_told_wbtest.mbt:78") }
+  { let __mbt_aa_15408 = t.query(.Button, label="更多操作", expanded=false) is Some(_); mbt_compat::assert_true(__mbt_aa_15408, "local_menu_told_wbtest.mbt:79") }
 }

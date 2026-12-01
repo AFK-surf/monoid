@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 
@@ -16,33 +16,33 @@ import "mbt_compat"
 ///|
 test "a folder's order: numbers as numbers; what follows" {
   let list = playlist_of(["E10.mp4", "E2.mp4", "notes.txt", "E1.mp4", "E2.mp4"], fn(n) { mbt_compat::str_has_suffix(n, ".mp4") })
-  { let __mbt_aa_3999 = list; let __mbt_aa_4000 = ["E1.mp4", "E2.mp4", "E10.mp4"]; if !(__mbt_aa_3999 == __mbt_aa_4000) { panic("assert_eq failed at names_wbtest.mbt:7") } }
-  { let __mbt_aa_4001 = next_in("E2.mp4", list); if !(__mbt_aa_4001 == Some("E10.mp4")) { panic("assert_eq failed at names_wbtest.mbt:8") } }
-  { let __mbt_aa_4002 = next_in("E10.mp4", list); if !(__mbt_aa_4002 == Option::None) { panic("assert_eq failed at names_wbtest.mbt:9") } }
+  { let __mbt_aa_4010 = list; let __mbt_aa_4011 = ["E1.mp4", "E2.mp4", "E10.mp4"]; if !(__mbt_aa_4010 == __mbt_aa_4011) { panic("assert_eq failed at names_wbtest.mbt:7") } }
+  { let __mbt_aa_4012 = next_in("E2.mp4", list); if !(__mbt_aa_4012 == Some("E10.mp4")) { panic("assert_eq failed at names_wbtest.mbt:8") } }
+  { let __mbt_aa_4013 = next_in("E10.mp4", list); if !(__mbt_aa_4013 == Option::None) { panic("assert_eq failed at names_wbtest.mbt:9") } }
   // one not in the list still has a place by its name
-  { let __mbt_aa_4003 = next_in("E3.mp4", list); if !(__mbt_aa_4003 == Some("E10.mp4")) { panic("assert_eq failed at names_wbtest.mbt:11") } }
-  { let __mbt_aa_4004 = compare_natural("第2集", "第10集") < 0; mbt_compat::assert_true(__mbt_aa_4004, "names_wbtest.mbt:12") }
-  { let __mbt_aa_4005 = compare_natural("a.mp4", "B.mp4") < 0; mbt_compat::assert_true(__mbt_aa_4005, "names_wbtest.mbt:13") }
-  { let __mbt_aa_4006 = compare_natural("E01", "E1") != 0; mbt_compat::assert_true(__mbt_aa_4006, "names_wbtest.mbt:14") }
+  { let __mbt_aa_4014 = next_in("E3.mp4", list); if !(__mbt_aa_4014 == Some("E10.mp4")) { panic("assert_eq failed at names_wbtest.mbt:11") } }
+  { let __mbt_aa_4015 = compare_natural("第2集", "第10集") < 0; mbt_compat::assert_true(__mbt_aa_4015, "names_wbtest.mbt:12") }
+  { let __mbt_aa_4016 = compare_natural("a.mp4", "B.mp4") < 0; mbt_compat::assert_true(__mbt_aa_4016, "names_wbtest.mbt:13") }
+  { let __mbt_aa_4017 = compare_natural("E01", "E1") != 0; mbt_compat::assert_true(__mbt_aa_4017, "names_wbtest.mbt:14") }
 }
 
 ///|
 test "the subtitle beside a video: the exact name first, the whole name winning a tie, SubRip before the rest" {
-  { let __mbt_aa_4007 = side_subtitle("E01.mp4", ["E01.zh.srt", "E01.srt", "E01.ass", "other.srt"]); if !(__mbt_aa_4007 == Some("E01.srt")) { panic("assert_eq failed at names_wbtest.mbt:19") } }
-  { let __mbt_aa_4008 = side_subtitle("E01.mp4", ["E01.srt", "E01.mp4.vtt"]); if !(__mbt_aa_4008 == Some("E01.mp4.vtt")) { panic("assert_eq failed at names_wbtest.mbt:20") } }
-  { let __mbt_aa_4009 = side_subtitle("E01.mp4", ["E01.zh.srt", "E01.en.srt"]); if !(__mbt_aa_4009 == Some("E01.en.srt")) { panic("assert_eq failed at names_wbtest.mbt:21") } }
-  { let __mbt_aa_4010 = side_subtitle("e01.MP4", ["E01.SRT"]); if !(__mbt_aa_4010 == Some("E01.SRT")) { panic("assert_eq failed at names_wbtest.mbt:22") } }
-  { let __mbt_aa_4011 = side_subtitle("E01.mp4", ["E02.srt", "E01.txt"]); if !(__mbt_aa_4011 == Option::None) { panic("assert_eq failed at names_wbtest.mbt:23") } }
+  { let __mbt_aa_4018 = side_subtitle("E01.mp4", ["E01.zh.srt", "E01.srt", "E01.ass", "other.srt"]); if !(__mbt_aa_4018 == Some("E01.srt")) { panic("assert_eq failed at names_wbtest.mbt:19") } }
+  { let __mbt_aa_4019 = side_subtitle("E01.mp4", ["E01.srt", "E01.mp4.vtt"]); if !(__mbt_aa_4019 == Some("E01.mp4.vtt")) { panic("assert_eq failed at names_wbtest.mbt:20") } }
+  { let __mbt_aa_4020 = side_subtitle("E01.mp4", ["E01.zh.srt", "E01.en.srt"]); if !(__mbt_aa_4020 == Some("E01.en.srt")) { panic("assert_eq failed at names_wbtest.mbt:21") } }
+  { let __mbt_aa_4021 = side_subtitle("e01.MP4", ["E01.SRT"]); if !(__mbt_aa_4021 == Some("E01.SRT")) { panic("assert_eq failed at names_wbtest.mbt:22") } }
+  { let __mbt_aa_4022 = side_subtitle("E01.mp4", ["E02.srt", "E01.txt"]); if !(__mbt_aa_4022 == Option::None) { panic("assert_eq failed at names_wbtest.mbt:23") } }
 }
 
 ///|
 test "times and speeds as they are shown" {
-  { let __mbt_aa_4012 = clock(0.0); let __mbt_aa_4013 = "0:00"; if !(__mbt_aa_4012 == __mbt_aa_4013) { panic("assert_eq failed at names_wbtest.mbt:28") } }
-  { let __mbt_aa_4014 = clock(61500.0); let __mbt_aa_4015 = "1:02"; if !(__mbt_aa_4014 == __mbt_aa_4015) { panic("assert_eq failed at names_wbtest.mbt:29") } }
-  { let __mbt_aa_4016 = clock(3723000.0); let __mbt_aa_4017 = "1:02:03"; if !(__mbt_aa_4016 == __mbt_aa_4017) { panic("assert_eq failed at names_wbtest.mbt:30") } }
-  { let __mbt_aa_4018 = clock(-5.0); let __mbt_aa_4019 = "0:00"; if !(__mbt_aa_4018 == __mbt_aa_4019) { panic("assert_eq failed at names_wbtest.mbt:31") } }
-  { let __mbt_aa_4020 = speed_label(1.0); let __mbt_aa_4021 = "1×"; if !(__mbt_aa_4020 == __mbt_aa_4021) { panic("assert_eq failed at names_wbtest.mbt:32") } }
-  { let __mbt_aa_4022 = speed_label(1.25); let __mbt_aa_4023 = "1.25×"; if !(__mbt_aa_4022 == __mbt_aa_4023) { panic("assert_eq failed at names_wbtest.mbt:33") } }
-  { let __mbt_aa_4024 = speed_label(0.5); let __mbt_aa_4025 = "0.5×"; if !(__mbt_aa_4024 == __mbt_aa_4025) { panic("assert_eq failed at names_wbtest.mbt:34") } }
-  { let __mbt_aa_4026 = speed_label(2.0); let __mbt_aa_4027 = "2×"; if !(__mbt_aa_4026 == __mbt_aa_4027) { panic("assert_eq failed at names_wbtest.mbt:35") } }
+  { let __mbt_aa_4023 = clock(0.0); let __mbt_aa_4024 = "0:00"; if !(__mbt_aa_4023 == __mbt_aa_4024) { panic("assert_eq failed at names_wbtest.mbt:28") } }
+  { let __mbt_aa_4025 = clock(61500.0); let __mbt_aa_4026 = "1:02"; if !(__mbt_aa_4025 == __mbt_aa_4026) { panic("assert_eq failed at names_wbtest.mbt:29") } }
+  { let __mbt_aa_4027 = clock(3723000.0); let __mbt_aa_4028 = "1:02:03"; if !(__mbt_aa_4027 == __mbt_aa_4028) { panic("assert_eq failed at names_wbtest.mbt:30") } }
+  { let __mbt_aa_4029 = clock(-5.0); let __mbt_aa_4030 = "0:00"; if !(__mbt_aa_4029 == __mbt_aa_4030) { panic("assert_eq failed at names_wbtest.mbt:31") } }
+  { let __mbt_aa_4031 = speed_label(1.0); let __mbt_aa_4032 = "1×"; if !(__mbt_aa_4031 == __mbt_aa_4032) { panic("assert_eq failed at names_wbtest.mbt:32") } }
+  { let __mbt_aa_4033 = speed_label(1.25); let __mbt_aa_4034 = "1.25×"; if !(__mbt_aa_4033 == __mbt_aa_4034) { panic("assert_eq failed at names_wbtest.mbt:33") } }
+  { let __mbt_aa_4035 = speed_label(0.5); let __mbt_aa_4036 = "0.5×"; if !(__mbt_aa_4035 == __mbt_aa_4036) { panic("assert_eq failed at names_wbtest.mbt:34") } }
+  { let __mbt_aa_4037 = speed_label(2.0); let __mbt_aa_4038 = "2×"; if !(__mbt_aa_4037 == __mbt_aa_4038) { panic("assert_eq failed at names_wbtest.mbt:35") } }
 }

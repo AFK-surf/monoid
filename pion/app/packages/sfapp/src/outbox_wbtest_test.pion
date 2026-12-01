@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -44,7 +44,7 @@ fn outbox_chat(calls : Array[Made], out : mbt_compat::MbtJson, offline? : Bool) 
     if offline {
       o.set("offline", mbt_compat::MbtJson::boolean(true))
     }
-    { let __mbt_su_b_18671 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::object(o)), error: __mbt_su_b_18671.error, version: __mbt_su_b_18671.version } }
+    { let __mbt_su_b_18783 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::object(o)), error: __mbt_su_b_18783.error, version: __mbt_su_b_18783.version } }
   })
 }
 
@@ -76,7 +76,7 @@ fn unsent_press(t : ui::Tester, label : String) -> Unit {
       t.tap(x + w / 2.0, y + h / 2.0)
       t.draw()
     }
-    _ => { { let __mbt_aa_18672 = "no \{label}"; mbt_compat::fail(__mbt_aa_18672, "outbox_wbtest.mbt:66") } }
+    _ => { { let __mbt_aa_18784 = "no \{label}"; mbt_compat::fail(__mbt_aa_18784, "outbox_wbtest.mbt:66") } }
   }
 }
 
@@ -85,19 +85,19 @@ test "what did not go says 未发送 under it; 重试 asks the core to send it a
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("failed", error="连不上 Willow"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18673 = t.find("这条还在路上") is Some(_); mbt_compat::assert_true(__mbt_aa_18673, "outbox_wbtest.mbt:77") }
-  { let __mbt_aa_18674 = t.find("未发送") is Some(_); mbt_compat::assert_true(__mbt_aa_18674, "outbox_wbtest.mbt:78") }
-  { let __mbt_aa_18675 = t.find("编辑") is Option::None; mbt_compat::assert_true(__mbt_aa_18675, "outbox_wbtest.mbt:79") }
+  { let __mbt_aa_18785 = t.find("这条还在路上") is Some(_); mbt_compat::assert_true(__mbt_aa_18785, "outbox_wbtest.mbt:77") }
+  { let __mbt_aa_18786 = t.find("未发送") is Some(_); mbt_compat::assert_true(__mbt_aa_18786, "outbox_wbtest.mbt:78") }
+  { let __mbt_aa_18787 = t.find("编辑") is Option::None; mbt_compat::assert_true(__mbt_aa_18787, "outbox_wbtest.mbt:79") }
   unsent_press(t, "重试")
   let made = named(calls, "chat.retry")
-  { let __mbt_aa_18676 = made.length(); let __mbt_aa_18677 = 1; if !(__mbt_aa_18676 == __mbt_aa_18677) { panic("assert_eq failed at outbox_wbtest.mbt:82") } }
-  { let __mbt_aa_18678 = settings::text(Some(made[0].params), "id"); let __mbt_aa_18679 = "o-1"; if !(__mbt_aa_18678 == __mbt_aa_18679) { panic("assert_eq failed at outbox_wbtest.mbt:83") } }
-  { let __mbt_aa_18680 = settings::text(Some(made[0].params), "station"); let __mbt_aa_18681 = "ws1/st1"; if !(__mbt_aa_18680 == __mbt_aa_18681) { panic("assert_eq failed at outbox_wbtest.mbt:84") } }
-  { let __mbt_aa_18682 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_18683 = 7.0; if !(__mbt_aa_18682 == __mbt_aa_18683) { panic("assert_eq failed at outbox_wbtest.mbt:85") } }
+  { let __mbt_aa_18788 = made.length(); let __mbt_aa_18789 = 1; if !(__mbt_aa_18788 == __mbt_aa_18789) { panic("assert_eq failed at outbox_wbtest.mbt:82") } }
+  { let __mbt_aa_18790 = settings::text(Some(made[0].params), "id"); let __mbt_aa_18791 = "o-1"; if !(__mbt_aa_18790 == __mbt_aa_18791) { panic("assert_eq failed at outbox_wbtest.mbt:83") } }
+  { let __mbt_aa_18792 = settings::text(Some(made[0].params), "station"); let __mbt_aa_18793 = "ws1/st1"; if !(__mbt_aa_18792 == __mbt_aa_18793) { panic("assert_eq failed at outbox_wbtest.mbt:84") } }
+  { let __mbt_aa_18794 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_18795 = 7.0; if !(__mbt_aa_18794 == __mbt_aa_18795) { panic("assert_eq failed at outbox_wbtest.mbt:85") } }
   unsent_press(t, "删除")
   let made = named(calls, "chat.discard")
-  { let __mbt_aa_18684 = made.length(); let __mbt_aa_18685 = 1; if !(__mbt_aa_18684 == __mbt_aa_18685) { panic("assert_eq failed at outbox_wbtest.mbt:88") } }
-  { let __mbt_aa_18686 = settings::text(Some(made[0].params), "id"); let __mbt_aa_18687 = "o-1"; if !(__mbt_aa_18686 == __mbt_aa_18687) { panic("assert_eq failed at outbox_wbtest.mbt:89") } }
+  { let __mbt_aa_18796 = made.length(); let __mbt_aa_18797 = 1; if !(__mbt_aa_18796 == __mbt_aa_18797) { panic("assert_eq failed at outbox_wbtest.mbt:88") } }
+  { let __mbt_aa_18798 = settings::text(Some(made[0].params), "id"); let __mbt_aa_18799 = "o-1"; if !(__mbt_aa_18798 == __mbt_aa_18799) { panic("assert_eq failed at outbox_wbtest.mbt:89") } }
 }
 
 ///|
@@ -105,18 +105,18 @@ test "what was refused as it is says why, and 编辑 in place of 重试 puts its
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("failed", refused=true, error="a.jpg 的上传源已丢失"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18688 = t.find("发送失败：a.jpg 的上传源已丢失") is Some(_); mbt_compat::assert_true(__mbt_aa_18688, "outbox_wbtest.mbt:97") }
-  { let __mbt_aa_18689 = t.query(.Button, label="重试") is Option::None; mbt_compat::assert_true(__mbt_aa_18689, "outbox_wbtest.mbt:98") }
+  { let __mbt_aa_18800 = t.find("发送失败：a.jpg 的上传源已丢失") is Some(_); mbt_compat::assert_true(__mbt_aa_18800, "outbox_wbtest.mbt:97") }
+  { let __mbt_aa_18801 = t.query(.Button, label="重试") is Option::None; mbt_compat::assert_true(__mbt_aa_18801, "outbox_wbtest.mbt:98") }
   unsent_press(t, "编辑")
-  { let __mbt_aa_18690 = named(calls, "chat.discard").length(); let __mbt_aa_18691 = 1; if !(__mbt_aa_18690 == __mbt_aa_18691) { panic("assert_eq failed at outbox_wbtest.mbt:100") } }
-  { let __mbt_aa_18692 = named(calls, "chat.retry").length(); let __mbt_aa_18693 = 0; if !(__mbt_aa_18692 == __mbt_aa_18693) { panic("assert_eq failed at outbox_wbtest.mbt:101") } }
+  { let __mbt_aa_18802 = named(calls, "chat.discard").length(); let __mbt_aa_18803 = 1; if !(__mbt_aa_18802 == __mbt_aa_18803) { panic("assert_eq failed at outbox_wbtest.mbt:100") } }
+  { let __mbt_aa_18804 = named(calls, "chat.retry").length(); let __mbt_aa_18805 = 0; if !(__mbt_aa_18804 == __mbt_aa_18805) { panic("assert_eq failed at outbox_wbtest.mbt:101") } }
   // (dropped from the list as it is from the core: its bubble and why it was refused gone)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18694 = t.find("发送失败：a.jpg 的上传源已丢失") is Option::None; mbt_compat::assert_true(__mbt_aa_18694, "outbox_wbtest.mbt:104") }
-  { let __mbt_aa_18695 = t.find("a.jpg 的上传源已丢失") is Option::None; mbt_compat::assert_true(__mbt_aa_18695, "outbox_wbtest.mbt:105") }
+  { let __mbt_aa_18806 = t.find("发送失败：a.jpg 的上传源已丢失") is Option::None; mbt_compat::assert_true(__mbt_aa_18806, "outbox_wbtest.mbt:104") }
+  { let __mbt_aa_18807 = t.find("a.jpg 的上传源已丢失") is Option::None; mbt_compat::assert_true(__mbt_aa_18807, "outbox_wbtest.mbt:105") }
   // (its words in the composer's field, to be sent anew)
   let typed = mbt_compat::arr_map(named(calls, "composer.text"), fn(m) { settings::text(Some(m.params), "text") })
-  { let __mbt_aa_18696 = typed.contains("这条还在路上"); let __mbt_aa_18697 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = typed; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_18696) { panic("assertion failed at outbox_wbtest.mbt:108: " + __mbt_aa_18697) } }
+  { let __mbt_aa_18808 = typed.contains("这条还在路上"); let __mbt_aa_18809 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = typed; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_18808) { panic("assertion failed at outbox_wbtest.mbt:108: " + __mbt_aa_18809) } }
 }
 
 ///|
@@ -125,9 +125,9 @@ test "its station not reached, what did not go cannot be sent again from here (�
   let t = outbox_chat(calls, outgoing("failed"), offline=true)
   t.run_for(ui::move_most_ms)
   unsent_press(t, "重试")
-  { let __mbt_aa_18698 = named(calls, "chat.retry").length(); let __mbt_aa_18699 = 0; if !(__mbt_aa_18698 == __mbt_aa_18699) { panic("assert_eq failed at outbox_wbtest.mbt:117") } }
+  { let __mbt_aa_18810 = named(calls, "chat.retry").length(); let __mbt_aa_18811 = 0; if !(__mbt_aa_18810 == __mbt_aa_18811) { panic("assert_eq failed at outbox_wbtest.mbt:117") } }
   unsent_press(t, "删除")
-  { let __mbt_aa_18700 = named(calls, "chat.discard").length(); let __mbt_aa_18701 = 1; if !(__mbt_aa_18700 == __mbt_aa_18701) { panic("assert_eq failed at outbox_wbtest.mbt:119") } }
+  { let __mbt_aa_18812 = named(calls, "chat.discard").length(); let __mbt_aa_18813 = 1; if !(__mbt_aa_18812 == __mbt_aa_18813) { panic("assert_eq failed at outbox_wbtest.mbt:119") } }
 }
 
 ///|
@@ -135,14 +135,14 @@ test "正在发送 shows under what is on its way only once it has been a while 
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("sending"))
   t.draw()
-  { let __mbt_aa_18702 = !outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18702, "outbox_wbtest.mbt:127") }
+  { let __mbt_aa_18814 = !outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18814, "outbox_wbtest.mbt:127") }
   t.run_for(sfpages::sending_shows_ms)
-  { let __mbt_aa_18703 = outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18703, "outbox_wbtest.mbt:129") }
+  { let __mbt_aa_18815 = outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18815, "outbox_wbtest.mbt:129") }
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("sending", waits="正在上传 2 个文件"))
   t.run_for(sfpages::sending_shows_ms)
-  { let __mbt_aa_18704 = outbox_seen(t, "正在上传 2 个文件"); mbt_compat::assert_true(__mbt_aa_18704, "outbox_wbtest.mbt:133") }
-  { let __mbt_aa_18705 = !outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18705, "outbox_wbtest.mbt:134") }
+  { let __mbt_aa_18816 = outbox_seen(t, "正在上传 2 个文件"); mbt_compat::assert_true(__mbt_aa_18816, "outbox_wbtest.mbt:133") }
+  { let __mbt_aa_18817 = !outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18817, "outbox_wbtest.mbt:134") }
 }
 
 ///|
@@ -151,7 +151,7 @@ test "a chat opened on what has been on its way a while says 正在发送 under 
   // (sent 5 s before the source's time of day: the fixture's, 0)
   let t = outbox_chat(calls, outgoing("sending", at=-5000.0))
   t.draw()
-  { let __mbt_aa_18706 = outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18706, "outbox_wbtest.mbt:143") }
+  { let __mbt_aa_18818 = outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18818, "outbox_wbtest.mbt:143") }
 }
 
 ///|
@@ -159,9 +159,9 @@ test "once the station has it, what was sent says its time under it, not 正在�
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("sent"))
   t.run_for(sfpages::sending_shows_ms)
-  { let __mbt_aa_18707 = !outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18707, "outbox_wbtest.mbt:151") }
-  { let __mbt_aa_18708 = outbox_seen(t, "刚刚"); let __mbt_aa_18709 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_18708) { panic("assertion failed at outbox_wbtest.mbt:152: " + __mbt_aa_18709) } }
-  { let __mbt_aa_18710 = t.find("未发送") is Option::None; mbt_compat::assert_true(__mbt_aa_18710, "outbox_wbtest.mbt:153") }
+  { let __mbt_aa_18819 = !outbox_seen(t, "正在发送"); mbt_compat::assert_true(__mbt_aa_18819, "outbox_wbtest.mbt:151") }
+  { let __mbt_aa_18820 = outbox_seen(t, "刚刚"); let __mbt_aa_18821 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_18820) { panic("assertion failed at outbox_wbtest.mbt:152: " + __mbt_aa_18821) } }
+  { let __mbt_aa_18822 = t.find("未发送") is Option::None; mbt_compat::assert_true(__mbt_aa_18822, "outbox_wbtest.mbt:153") }
 }
 
 ///|
@@ -179,20 +179,20 @@ test "编辑 on what was refused puts its words after the draft begun and its qu
   let merged = "刚写的草稿\n这条还在路上"
   // (in the field, as the composer has been built again since, and as the core keeps it)
   let (active, words, _, _) = t.ime()
-  { let __mbt_aa_18711 = active; mbt_compat::assert_true(__mbt_aa_18711, "outbox_wbtest.mbt:180") }
-  { let __mbt_aa_18712 = words; let __mbt_aa_18713 = merged; if !(__mbt_aa_18712 == __mbt_aa_18713) { panic("assert_eq failed at outbox_wbtest.mbt:181") } }
+  { let __mbt_aa_18823 = active; mbt_compat::assert_true(__mbt_aa_18823, "outbox_wbtest.mbt:180") }
+  { let __mbt_aa_18824 = words; let __mbt_aa_18825 = merged; if !(__mbt_aa_18824 == __mbt_aa_18825) { panic("assert_eq failed at outbox_wbtest.mbt:181") } }
   let typed = named(calls, "composer.text")
-  { let __mbt_aa_18714 = settings::text(Some(typed[typed.length() - 1].params), "text"); let __mbt_aa_18715 = merged; if !(__mbt_aa_18714 == __mbt_aa_18715) { panic("assert_eq failed at outbox_wbtest.mbt:183") } }
+  { let __mbt_aa_18826 = settings::text(Some(typed[typed.length() - 1].params), "text"); let __mbt_aa_18827 = merged; if !(__mbt_aa_18826 == __mbt_aa_18827) { panic("assert_eq failed at outbox_wbtest.mbt:183") } }
   // its quote put back as it was said
   let quoted = named(calls, "composer.quote")
-  { let __mbt_aa_18716 = quoted.length(); let __mbt_aa_18717 = 1; if !(__mbt_aa_18716 == __mbt_aa_18717) { panic("assert_eq failed at outbox_wbtest.mbt:186") } }
+  { let __mbt_aa_18828 = quoted.length(); let __mbt_aa_18829 = 1; if !(__mbt_aa_18828 == __mbt_aa_18829) { panic("assert_eq failed at outbox_wbtest.mbt:186") } }
   let q = settings::field(Some(quoted[0].params), "quote")
-  { let __mbt_aa_18718 = settings::text(q, "text"); let __mbt_aa_18719 = "引用的那一段"; if !(__mbt_aa_18718 == __mbt_aa_18719) { panic("assert_eq failed at outbox_wbtest.mbt:188") } }
-  { let __mbt_aa_18720 = settings::text(q, "comment"); let __mbt_aa_18721 = "再看看"; if !(__mbt_aa_18720 == __mbt_aa_18721) { panic("assert_eq failed at outbox_wbtest.mbt:189") } }
-  { let __mbt_aa_18722 = settings::text(q, "ts"); let __mbt_aa_18723 = "1.0"; if !(__mbt_aa_18722 == __mbt_aa_18723) { panic("assert_eq failed at outbox_wbtest.mbt:190") } }
-  { let __mbt_aa_18724 = named(calls, "chat.discard").length(); let __mbt_aa_18725 = 1; if !(__mbt_aa_18724 == __mbt_aa_18725) { panic("assert_eq failed at outbox_wbtest.mbt:191") } }
-  { let __mbt_aa_18726 = t.find("发送失败：a.jpg 的上传源已丢失") is Option::None; mbt_compat::assert_true(__mbt_aa_18726, "outbox_wbtest.mbt:192") }
-  { let __mbt_aa_18727 = t.find("a.jpg 的上传源已丢失") is Option::None; mbt_compat::assert_true(__mbt_aa_18727, "outbox_wbtest.mbt:193") }
+  { let __mbt_aa_18830 = settings::text(q, "text"); let __mbt_aa_18831 = "引用的那一段"; if !(__mbt_aa_18830 == __mbt_aa_18831) { panic("assert_eq failed at outbox_wbtest.mbt:188") } }
+  { let __mbt_aa_18832 = settings::text(q, "comment"); let __mbt_aa_18833 = "再看看"; if !(__mbt_aa_18832 == __mbt_aa_18833) { panic("assert_eq failed at outbox_wbtest.mbt:189") } }
+  { let __mbt_aa_18834 = settings::text(q, "ts"); let __mbt_aa_18835 = "1.0"; if !(__mbt_aa_18834 == __mbt_aa_18835) { panic("assert_eq failed at outbox_wbtest.mbt:190") } }
+  { let __mbt_aa_18836 = named(calls, "chat.discard").length(); let __mbt_aa_18837 = 1; if !(__mbt_aa_18836 == __mbt_aa_18837) { panic("assert_eq failed at outbox_wbtest.mbt:191") } }
+  { let __mbt_aa_18838 = t.find("发送失败：a.jpg 的上传源已丢失") is Option::None; mbt_compat::assert_true(__mbt_aa_18838, "outbox_wbtest.mbt:192") }
+  { let __mbt_aa_18839 = t.find("a.jpg 的上传源已丢失") is Option::None; mbt_compat::assert_true(__mbt_aa_18839, "outbox_wbtest.mbt:193") }
 }
 
 ///|
@@ -200,25 +200,25 @@ test "what is held till its station is reached says 连上后发出 with 编辑 
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("sending", waits="连上后发出", held=true, at=-5000.0), offline=true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18728 = outbox_seen(t, "连上后发出"); mbt_compat::assert_true(__mbt_aa_18728, "outbox_wbtest.mbt:201") }
-  { let __mbt_aa_18729 = t.find("未发送") is Option::None; mbt_compat::assert_true(__mbt_aa_18729, "outbox_wbtest.mbt:202") }
-  { let __mbt_aa_18730 = t.query(.Button, label="重试") is Option::None; mbt_compat::assert_true(__mbt_aa_18730, "outbox_wbtest.mbt:203") }
+  { let __mbt_aa_18840 = outbox_seen(t, "连上后发出"); mbt_compat::assert_true(__mbt_aa_18840, "outbox_wbtest.mbt:201") }
+  { let __mbt_aa_18841 = t.find("未发送") is Option::None; mbt_compat::assert_true(__mbt_aa_18841, "outbox_wbtest.mbt:202") }
+  { let __mbt_aa_18842 = t.query(.Button, label="重试") is Option::None; mbt_compat::assert_true(__mbt_aa_18842, "outbox_wbtest.mbt:203") }
   unsent_press(t, "删除")
   let made = named(calls, "chat.discard")
-  { let __mbt_aa_18731 = made.length(); let __mbt_aa_18732 = 1; if !(__mbt_aa_18731 == __mbt_aa_18732) { panic("assert_eq failed at outbox_wbtest.mbt:206") } }
-  { let __mbt_aa_18733 = settings::text(Some(made[0].params), "id"); let __mbt_aa_18734 = "o-1"; if !(__mbt_aa_18733 == __mbt_aa_18734) { panic("assert_eq failed at outbox_wbtest.mbt:207") } }
+  { let __mbt_aa_18843 = made.length(); let __mbt_aa_18844 = 1; if !(__mbt_aa_18843 == __mbt_aa_18844) { panic("assert_eq failed at outbox_wbtest.mbt:206") } }
+  { let __mbt_aa_18845 = settings::text(Some(made[0].params), "id"); let __mbt_aa_18846 = "o-1"; if !(__mbt_aa_18845 == __mbt_aa_18846) { panic("assert_eq failed at outbox_wbtest.mbt:207") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18735 = t.find("这条还在路上") is Option::None; mbt_compat::assert_true(__mbt_aa_18735, "outbox_wbtest.mbt:209") }
-  { let __mbt_aa_18736 = !outbox_seen(t, "连上后发出"); mbt_compat::assert_true(__mbt_aa_18736, "outbox_wbtest.mbt:210") }
+  { let __mbt_aa_18847 = t.find("这条还在路上") is Option::None; mbt_compat::assert_true(__mbt_aa_18847, "outbox_wbtest.mbt:209") }
+  { let __mbt_aa_18848 = !outbox_seen(t, "连上后发出"); mbt_compat::assert_true(__mbt_aa_18848, "outbox_wbtest.mbt:210") }
   // 编辑: its words back in the composer as it is dropped
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("sending", waits="连上后发出", held=true, at=-5000.0), offline=true)
   t.run_for(ui::move_most_ms)
   unsent_press(t, "编辑")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18737 = named(calls, "chat.discard").length(); let __mbt_aa_18738 = 1; if !(__mbt_aa_18737 == __mbt_aa_18738) { panic("assert_eq failed at outbox_wbtest.mbt:217") } }
+  { let __mbt_aa_18849 = named(calls, "chat.discard").length(); let __mbt_aa_18850 = 1; if !(__mbt_aa_18849 == __mbt_aa_18850) { panic("assert_eq failed at outbox_wbtest.mbt:217") } }
   let (_, words, _, _) = t.ime()
-  { let __mbt_aa_18739 = words; let __mbt_aa_18740 = "这条还在路上"; if !(__mbt_aa_18739 == __mbt_aa_18740) { panic("assert_eq failed at outbox_wbtest.mbt:219") } }
+  { let __mbt_aa_18851 = words; let __mbt_aa_18852 = "这条还在路上"; if !(__mbt_aa_18851 == __mbt_aa_18852) { panic("assert_eq failed at outbox_wbtest.mbt:219") } }
 }
 
 ///|
@@ -226,9 +226,9 @@ test "what is on its way and not held (its station updating) has nothing beside 
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("sending", waits="station 更新完后发出", at=-5000.0))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18741 = outbox_seen(t, "station 更新完后发出"); mbt_compat::assert_true(__mbt_aa_18741, "outbox_wbtest.mbt:227") }
-  { let __mbt_aa_18742 = t.query(.Button, label="删除") is Option::None; mbt_compat::assert_true(__mbt_aa_18742, "outbox_wbtest.mbt:228") }
-  { let __mbt_aa_18743 = t.query(.Button, label="编辑") is Option::None; mbt_compat::assert_true(__mbt_aa_18743, "outbox_wbtest.mbt:229") }
+  { let __mbt_aa_18853 = outbox_seen(t, "station 更新完后发出"); mbt_compat::assert_true(__mbt_aa_18853, "outbox_wbtest.mbt:227") }
+  { let __mbt_aa_18854 = t.query(.Button, label="删除") is Option::None; mbt_compat::assert_true(__mbt_aa_18854, "outbox_wbtest.mbt:228") }
+  { let __mbt_aa_18855 = t.query(.Button, label="编辑") is Option::None; mbt_compat::assert_true(__mbt_aa_18855, "outbox_wbtest.mbt:229") }
 }
 
 ///|
@@ -236,8 +236,8 @@ test "what did not go after it went out with no answer (it may be the station's 
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("failed", error="连接断开", unsure=true))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18744 = t.find("未发送") is Some(_); mbt_compat::assert_true(__mbt_aa_18744, "outbox_wbtest.mbt:237") }
-  { let __mbt_aa_18745 = t.query(.Button, label="删除") is Option::None; mbt_compat::assert_true(__mbt_aa_18745, "outbox_wbtest.mbt:238") }
+  { let __mbt_aa_18856 = t.find("未发送") is Some(_); mbt_compat::assert_true(__mbt_aa_18856, "outbox_wbtest.mbt:237") }
+  { let __mbt_aa_18857 = t.query(.Button, label="删除") is Option::None; mbt_compat::assert_true(__mbt_aa_18857, "outbox_wbtest.mbt:238") }
   unsent_press(t, "重试")
-  { let __mbt_aa_18746 = named(calls, "chat.retry").length(); let __mbt_aa_18747 = 1; if !(__mbt_aa_18746 == __mbt_aa_18747) { panic("assert_eq failed at outbox_wbtest.mbt:240") } }
+  { let __mbt_aa_18858 = named(calls, "chat.retry").length(); let __mbt_aa_18859 = 1; if !(__mbt_aa_18858 == __mbt_aa_18859) { panic("assert_eq failed at outbox_wbtest.mbt:240") } }
 }

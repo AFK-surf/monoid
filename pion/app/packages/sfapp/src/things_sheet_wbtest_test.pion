@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -61,7 +61,7 @@ fn things_seen(t : ui::Tester, r : sfbase::ChatRef, open : () -> Unit) -> (Array
   let files = words_below(t, things_share)
   t.key(ui::key_escape)
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_28752 = sf::presenting(); let __mbt_aa_28753 : String = "closed"; if __mbt_aa_28752 { panic("assertion failed at things_sheet_wbtest.mbt:46: " + __mbt_aa_28753) } }
+  { let __mbt_aa_28895 = sf::presenting(); let __mbt_aa_28896 : String = "closed"; if __mbt_aa_28895 { panic("assertion failed at things_sheet_wbtest.mbt:46: " + __mbt_aa_28896) } }
   (first, files)
 }
 
@@ -69,8 +69,8 @@ fn things_seen(t : ui::Tester, r : sfbase::ChatRef, open : () -> Unit) -> (Array
 test "小屏: the chat's things, a sheet whose body is nodes: each of its words where the host's sheet of its old body has it; 文件 pressed where it is drawn: its files, where the old one's are" {
   let (t, src, r) = things_chat()
   let (first, files) = things_seen(t, r, fn() { open_things(src, r, 7.0) })
-  { let __mbt_aa_28754 = mbt_compat::arr_iter(first).any(fn(w) { w.0 == "媒体 4" }); let __mbt_aa_28755 : String = "the kinds' choice"; if !(__mbt_aa_28754) { panic("assertion failed at things_sheet_wbtest.mbt:54: " + __mbt_aa_28755) } }
-  { let __mbt_aa_28756 = first; let __mbt_aa_28757 : String = (
+  { let __mbt_aa_28897 = mbt_compat::arr_iter(first).any(fn(w) { w.0 == "媒体 4" }); let __mbt_aa_28898 : String = "the kinds' choice"; if !(__mbt_aa_28897) { panic("assertion failed at things_sheet_wbtest.mbt:54: " + __mbt_aa_28898) } }
+  { let __mbt_aa_28899 = first; let __mbt_aa_28900 : String = (
 
     #|[
     #|  ("图片、文件和链接", 127, 196, 136, 22),
@@ -103,10 +103,10 @@ test "小屏: the chat's things, a sheet whose body is nodes: each of its words 
     #|  ("22:40 · Ana", 24, 775, 71.5, 18),
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_28756; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_28757, "things_sheet_wbtest.mbt:55") }
-  { let __mbt_aa_28758 = mbt_compat::arr_iter(files).any(fn(w) { w.0 == "build.log" }); let __mbt_aa_28759 : String = "its files"; if !(__mbt_aa_28758) { panic("assertion failed at things_sheet_wbtest.mbt:95: " + __mbt_aa_28759) } }
-  { let __mbt_aa_28760 = mbt_compat::arr_iter(files).any(fn(w) { w.0 == "列表高度改前改后" }); let __mbt_aa_28761 : String = "its pictures' words gone"; if __mbt_aa_28760 { panic("assertion failed at things_sheet_wbtest.mbt:96: " + __mbt_aa_28761) } }
-  { let __mbt_aa_28762 = files; let __mbt_aa_28763 : String = (
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_28899; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_28900, "things_sheet_wbtest.mbt:55") }
+  { let __mbt_aa_28901 = mbt_compat::arr_iter(files).any(fn(w) { w.0 == "build.log" }); let __mbt_aa_28902 : String = "its files"; if !(__mbt_aa_28901) { panic("assertion failed at things_sheet_wbtest.mbt:95: " + __mbt_aa_28902) } }
+  { let __mbt_aa_28903 = mbt_compat::arr_iter(files).any(fn(w) { w.0 == "列表高度改前改后" }); let __mbt_aa_28904 : String = "its pictures' words gone"; if __mbt_aa_28903 { panic("assertion failed at things_sheet_wbtest.mbt:96: " + __mbt_aa_28904) } }
+  { let __mbt_aa_28905 = files; let __mbt_aa_28906 : String = (
 
     #|[
     #|  ("图片、文件和链接", 127, 196, 136, 22),
@@ -135,7 +135,7 @@ test "小屏: the chat's things, a sheet whose body is nodes: each of its words 
     #|  ("做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。", 16, 595, 358, 46),
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_28762; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_28763, "things_sheet_wbtest.mbt:97") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_28905; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_28906, "things_sheet_wbtest.mbt:97") }
 }
 
 ///|
@@ -144,19 +144,19 @@ test "小屏: the chat's things whose body is nodes: a file's 在对话中查看
   sfpages::things_choose(r, "files")
   open_things(src, r, 7.0)
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_28764 = t.find("性能报告.pdf") is Some(_); let __mbt_aa_28765 : String = "its files"; if !(__mbt_aa_28764) { panic("assertion failed at things_sheet_wbtest.mbt:141: " + __mbt_aa_28765) } }
+  { let __mbt_aa_28907 = t.find("性能报告.pdf") is Some(_); let __mbt_aa_28908 : String = "its files"; if !(__mbt_aa_28907) { panic("assertion failed at things_sheet_wbtest.mbt:141: " + __mbt_aa_28908) } }
   // (the field: what is typed finds among them)
   t.tap_text(sf::t("web-main.things.find"))
   t.type_text("build")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28766 = t.find("build.log") is Some(_); let __mbt_aa_28767 : String = "found"; if !(__mbt_aa_28766) { panic("assertion failed at things_sheet_wbtest.mbt:146: " + __mbt_aa_28767) } }
-  { let __mbt_aa_28768 = t.find("性能报告.pdf") is Option::None; let __mbt_aa_28769 : String = "the rest not"; if !(__mbt_aa_28768) { panic("assertion failed at things_sheet_wbtest.mbt:147: " + __mbt_aa_28769) } }
+  { let __mbt_aa_28909 = t.find("build.log") is Some(_); let __mbt_aa_28910 : String = "found"; if !(__mbt_aa_28909) { panic("assertion failed at things_sheet_wbtest.mbt:146: " + __mbt_aa_28910) } }
+  { let __mbt_aa_28911 = t.find("性能报告.pdf") is Option::None; let __mbt_aa_28912 : String = "the rest not"; if !(__mbt_aa_28911) { panic("assertion failed at things_sheet_wbtest.mbt:147: " + __mbt_aa_28912) } }
   let shows = mbt_compat::arr_filter(t.all(.Button, label=sf::t("web-main.things.show")), fn(s) { s.rect.1 >= 844.0 * (1.0 - things_share) })
-  { let __mbt_aa_28770 = shows.length() > 0; let __mbt_aa_28771 : String = "在对话中查看 on its row"; if !(__mbt_aa_28770) { panic("assertion failed at things_sheet_wbtest.mbt:149: " + __mbt_aa_28771) } }
+  { let __mbt_aa_28913 = shows.length() > 0; let __mbt_aa_28914 : String = "在对话中查看 on its row"; if !(__mbt_aa_28913) { panic("assertion failed at things_sheet_wbtest.mbt:149: " + __mbt_aa_28914) } }
   let (x, y, w, h) = shows[0].rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_28772 = sf::presenting(); let __mbt_aa_28773 : String = "closed"; if __mbt_aa_28772 { panic("assertion failed at things_sheet_wbtest.mbt:153: " + __mbt_aa_28773) } }
+  { let __mbt_aa_28915 = sf::presenting(); let __mbt_aa_28916 : String = "closed"; if __mbt_aa_28915 { panic("assertion failed at things_sheet_wbtest.mbt:153: " + __mbt_aa_28916) } }
 }
 
 ///|
@@ -170,7 +170,7 @@ fn things_held_seen(t : ui::Tester, r : sfbase::ChatRef, name : String, open : (
   open()
   t.run_for(sheet_way_ms(t))
   let at = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == name && w.2 >= 844.0 * (1.0 - things_share) })
-  match ({ let __mbt_ap_28775 = at; if __mbt_ap_28775.length() >= 1 { let __mbt_el_28776 = __mbt_ap_28775[0]; { let (_, x, y, w, h, _) = __mbt_el_28776; Option::Some({
+  match ({ let __mbt_ap_28918 = at; if __mbt_ap_28918.length() >= 1 { let __mbt_el_28919 = __mbt_ap_28918[0]; { let (_, x, y, w, h, _) = __mbt_el_28919; Option::Some({
 
     let (px, py) = (x + w / 2.0, y + h / 2.0)
     let half = fn(v : Double) { (v * 2.0).round() / 2.0 }
@@ -190,15 +190,15 @@ fn things_held_seen(t : ui::Tester, r : sfbase::ChatRef, name : String, open : (
     let menu_lit = lit()
     // (its menu's 在对话中查看 in words: the row's own is its icon alone)
     let menu = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == sf::t("web-main.things.show") && w.5 > 0.0 })
-    let haptics = ({ let __mbt_sl_28777 = t.haptics(); mbt_compat::array_slice_clamp(__mbt_sl_28777, felt, __mbt_sl_28777.length()) })
+    let haptics = ({ let __mbt_sl_28920 = t.haptics(); mbt_compat::array_slice_clamp(__mbt_sl_28920, felt, __mbt_sl_28920.length()) })
     // (the sheet under the menu: pushed back, its row's words where they are then, and dimmed, the scrim drawn over them)
     let pushed = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(w) { w.0 == name }), fn(w) { (half(w.1), half(w.2)) })
     let dimmed = match pushed {
 
-      __mbt_ap_28778 if (__mbt_ap_28778).length() >= 1 && (match __mbt_ap_28778[0] { (wx, wy) => true, _ => false }) => match __mbt_ap_28778[0] { (wx, wy) => mbt_compat::arr_map(mbt_compat::arr_filter(t
+      __mbt_ap_28921 if (__mbt_ap_28921).length() >= 1 && (match __mbt_ap_28921[0] { (wx, wy) => true, _ => false }) => match __mbt_ap_28921[0] { (wx, wy) => mbt_compat::arr_map(mbt_compat::arr_filter(t
         .drawn_rects(), fn(b) { b.4 == sf::sheet_scrim && b.0 <= wx && wx <= b.0 + b.2 && b.1 <= wy && wy <= b.1 + b.3 }), fn(b) { (half(b.0), half(b.1), half(b.2), half(b.3)) }), _ => panic("unreachable") }
 
-      __mbt_ap_28779 if (__mbt_ap_28779).length() == 0 => []
+      __mbt_ap_28922 if (__mbt_ap_28922).length() == 0 => []
       _ => panic("unreachable")
     }
     // (its menu closed, then the sheet)
@@ -206,21 +206,21 @@ fn things_held_seen(t : ui::Tester, r : sfbase::ChatRef, name : String, open : (
     t.run_for(sheet_way_ms(t))
     t.key(ui::key_escape)
     t.run_for(sheet_way_ms(t))
-    { let __mbt_aa_28780 = sf::presenting(); let __mbt_aa_28781 : String = "closed"; if __mbt_aa_28780 { panic("assertion failed at things_sheet_wbtest.mbt:202: " + __mbt_aa_28781) } }
+    { let __mbt_aa_28923 = sf::presenting(); let __mbt_aa_28924 : String = "closed"; if __mbt_aa_28923 { panic("assertion failed at things_sheet_wbtest.mbt:202: " + __mbt_aa_28924) } }
     (haptics, held, menu_lit, menu, (half(y), pushed, dimmed))
-  }) } } else { Option::None } }) { Option::Some(__mbt_gv_28782) => __mbt_gv_28782, Option::None => { { let __mbt_aa_28774 = "\{name}: not drawn"; mbt_compat::fail(__mbt_aa_28774, "things_sheet_wbtest.mbt:167") } } }
+  }) } } else { Option::None } }) { Option::Some(__mbt_gv_28925) => __mbt_gv_28925, Option::None => { { let __mbt_aa_28917 = "\{name}: not drawn"; mbt_compat::fail(__mbt_aa_28917, "things_sheet_wbtest.mbt:167") } } }
 }
 
 ///|
 test "小屏: the chat's things whose body is nodes: a file's row held by a finger is felt, lit and its menu opened as the old body's is, held and with its menu open, the sheet behind it pushed back and dimmed" {
   let (t, src, r) = things_chat()
   let now = things_held_seen(t, r, "build.log", fn() { open_things(src, r, 7.0) })
-  { let __mbt_aa_28783 = now.3; let __mbt_aa_28784 : String = "its menu opened"; if !(__mbt_aa_28783) { panic("assertion failed at things_sheet_wbtest.mbt:210: " + __mbt_aa_28784) } }
+  { let __mbt_aa_28926 = now.3; let __mbt_aa_28927 : String = "its menu opened"; if !(__mbt_aa_28926) { panic("assertion failed at things_sheet_wbtest.mbt:210: " + __mbt_aa_28927) } }
   // (the sheet behind it pushed back and dimmed: its row up from where it was, the scrim over it)
-  { let __mbt_aa_28785 = now.4 .1.length() > 0 && now.4 .1[0].1 < now.4 .0; let __mbt_aa_28786 : String = "pushed back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now.4; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push({ let __mbt_dbg_t_4 = __mbt_dbg_a_3[__mbt_dbg_i_3]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.3))]) }); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }]) })}"; if !(__mbt_aa_28785) { panic("assertion failed at things_sheet_wbtest.mbt:212: " + __mbt_aa_28786) } }
-  { let __mbt_aa_28787 = now.4 .2.length() > 1; let __mbt_aa_28788 : String = "dimmed over itself: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now.4; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push({ let __mbt_dbg_t_4 = __mbt_dbg_a_3[__mbt_dbg_i_3]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.3))]) }); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }]) })}"; if !(__mbt_aa_28787) { panic("assertion failed at things_sheet_wbtest.mbt:213: " + __mbt_aa_28788) } }
+  { let __mbt_aa_28928 = now.4 .1.length() > 0 && now.4 .1[0].1 < now.4 .0; let __mbt_aa_28929 : String = "pushed back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now.4; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push({ let __mbt_dbg_t_4 = __mbt_dbg_a_3[__mbt_dbg_i_3]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.3))]) }); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }]) })}"; if !(__mbt_aa_28928) { panic("assertion failed at things_sheet_wbtest.mbt:212: " + __mbt_aa_28929) } }
+  { let __mbt_aa_28930 = now.4 .2.length() > 1; let __mbt_aa_28931 : String = "dimmed over itself: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now.4; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push({ let __mbt_dbg_t_4 = __mbt_dbg_a_3[__mbt_dbg_i_3]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.3))]) }); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }]) })}"; if !(__mbt_aa_28930) { panic("assertion failed at things_sheet_wbtest.mbt:213: " + __mbt_aa_28931) } }
   // (felt, lit while held and while its menu is open, pushed back and dimmed: as the old body's was)
-  { let __mbt_aa_28789 = now; let __mbt_aa_28790 : String = (
+  { let __mbt_aa_28932 = now; let __mbt_aa_28933 : String = (
 
     #|(
     #|  [LongPress],
@@ -230,7 +230,7 @@ test "小屏: the chat's things whose body is nodes: a file's row held by a fing
     #|  (353, [(58, 206)], [(0, 0, 390, 844), (0, 22, 390, 675)]),
     #|)
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_28789; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_1 = __mbt_dbg_t_0.0; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(((__mbt_dbg_a_1[__mbt_dbg_i_1]).__mbt_debug_repr())); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }, { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push({ let __mbt_dbg_t_4 = __mbt_dbg_a_3[__mbt_dbg_i_3]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.3))]) }); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), { let __mbt_dbg_t_5 = __mbt_dbg_t_0.4; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_5.0)), { let __mbt_dbg_a_52 = __mbt_dbg_t_5.1; let __mbt_dbg_r_52 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_52 = 0; while __mbt_dbg_i_52 < __mbt_dbg_a_52.length() { __mbt_dbg_r_52.push({ let __mbt_dbg_t_53 = __mbt_dbg_a_52[__mbt_dbg_i_52]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_53.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_53.1))]) }); __mbt_dbg_i_52 = __mbt_dbg_i_52 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_52) }, { let __mbt_dbg_a_53 = __mbt_dbg_t_5.2; let __mbt_dbg_r_53 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_53 = 0; while __mbt_dbg_i_53 < __mbt_dbg_a_53.length() { __mbt_dbg_r_53.push({ let __mbt_dbg_t_54 = __mbt_dbg_a_53[__mbt_dbg_i_53]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_54.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_54.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_54.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_54.3))]) }); __mbt_dbg_i_53 = __mbt_dbg_i_53 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_53) }]) }]) }), __mbt_aa_28790, "things_sheet_wbtest.mbt:215") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_28932; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_1 = __mbt_dbg_t_0.0; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(((__mbt_dbg_a_1[__mbt_dbg_i_1]).__mbt_debug_repr())); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }, { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push({ let __mbt_dbg_t_4 = __mbt_dbg_a_3[__mbt_dbg_i_3]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_4.3))]) }); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string()), { let __mbt_dbg_t_5 = __mbt_dbg_t_0.4; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_5.0)), { let __mbt_dbg_a_52 = __mbt_dbg_t_5.1; let __mbt_dbg_r_52 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_52 = 0; while __mbt_dbg_i_52 < __mbt_dbg_a_52.length() { __mbt_dbg_r_52.push({ let __mbt_dbg_t_53 = __mbt_dbg_a_52[__mbt_dbg_i_52]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_53.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_53.1))]) }); __mbt_dbg_i_52 = __mbt_dbg_i_52 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_52) }, { let __mbt_dbg_a_53 = __mbt_dbg_t_5.2; let __mbt_dbg_r_53 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_53 = 0; while __mbt_dbg_i_53 < __mbt_dbg_a_53.length() { __mbt_dbg_r_53.push({ let __mbt_dbg_t_54 = __mbt_dbg_a_53[__mbt_dbg_i_53]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_54.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_54.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_54.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_54.3))]) }); __mbt_dbg_i_53 = __mbt_dbg_i_53 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_53) }]) }]) }), __mbt_aa_28933, "things_sheet_wbtest.mbt:215") }
 }
 
 ///|
@@ -259,41 +259,41 @@ fn things_first_seen(t : ui::Tester, r : sfbase::ChatRef, frame : Bytes, open : 
   let before = t.views().length()
   open()
   t.run_for(sheet_way_ms(t))
-  let grabs = mbt_compat::arr_filter_map(({ let __mbt_sl_28791 = t
-    .views(); mbt_compat::array_slice_clamp(__mbt_sl_28791, before, __mbt_sl_28791.length()) }), fn(l) {
+  let grabs = mbt_compat::arr_filter_map(({ let __mbt_sl_28934 = t
+    .views(); mbt_compat::array_slice_clamp(__mbt_sl_28934, before, __mbt_sl_28934.length()) }), fn(l) {
     match mbt_compat::arr_to_array(mbt_compat::arr_map(l.split(" "), fn(p) { mbt_compat::str_to_owned(p) })) {
-      __mbt_ap_28792 if (__mbt_ap_28792).length() >= 3 && (match (__mbt_ap_28792[0], __mbt_ap_28792[1], __mbt_ap_28792[2]) { ("control", view, "21") => true, _ => false }) => match (__mbt_ap_28792[0], __mbt_ap_28792[1], __mbt_ap_28792[2]) { ("control", view, "21") => Some(view), _ => panic("unreachable") }
+      __mbt_ap_28935 if (__mbt_ap_28935).length() >= 3 && (match (__mbt_ap_28935[0], __mbt_ap_28935[1], __mbt_ap_28935[2]) { ("control", view, "21") => true, _ => false }) => match (__mbt_ap_28935[0], __mbt_ap_28935[1], __mbt_ap_28935[2]) { ("control", view, "21") => Some(view), _ => panic("unreachable") }
       _ => None
     }
   })
 
-  match ({ let __mbt_ap_28794 = grabs; if (__mbt_ap_28794).length() >= 1 { let view = __mbt_ap_28794[0]; Option::Some({
+  match ({ let __mbt_ap_28937 = grabs; if (__mbt_ap_28937).length() >= 1 { let view = __mbt_ap_28937[0]; Option::Some({
 
-    { let __mbt_aa_28795 = t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{hex_bytes(frame)}\"}"); let __mbt_aa_28796 : String = "answered"; if !(__mbt_aa_28795) { panic("assertion failed at things_sheet_wbtest.mbt:265: " + __mbt_aa_28796) } }
+    { let __mbt_aa_28938 = t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{hex_bytes(frame)}\"}"); let __mbt_aa_28939 : String = "answered"; if !(__mbt_aa_28938) { panic("assertion failed at things_sheet_wbtest.mbt:265: " + __mbt_aa_28939) } }
     t.run_for(ui::move_most_ms)
     let drawn = things_firsts_drawn(t)
     t.key(ui::key_escape)
     t.run_for(sheet_way_ms(t))
-    { let __mbt_aa_28797 = sf::presenting(); let __mbt_aa_28798 : String = "closed"; if __mbt_aa_28797 { panic("assertion failed at things_sheet_wbtest.mbt:270: " + __mbt_aa_28798) } }
+    { let __mbt_aa_28940 = sf::presenting(); let __mbt_aa_28941 : String = "closed"; if __mbt_aa_28940 { panic("assertion failed at things_sheet_wbtest.mbt:270: " + __mbt_aa_28941) } }
     (grabs.length(), drawn)
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_28799) => __mbt_gv_28799, Option::None => { { let __mbt_aa_28793 = "no frame asked of a player: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_28793, "things_sheet_wbtest.mbt:264") } } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_28942) => __mbt_gv_28942, Option::None => { { let __mbt_aa_28936 = "no frame asked of a player: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_28936, "things_sheet_wbtest.mbt:264") } } }
 }
 
 ///|
 test "小屏: the chat's things whose body is nodes: a video the station made no still of shows its first frame drawn here, as the old body's tile does: a frame asked of a player of it, shown where the old one's is once the host answers" {
   let (t, base, r) = things_chat()
-  let src : sfbase::Source = { let __mbt_su_b_28800 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_28800.topic_read, topic_key: __mbt_su_b_28800.topic_key, topic_keyed: __mbt_su_b_28800.topic_keyed, topic_scope: __mbt_su_b_28800.topic_scope, topic_alive: __mbt_su_b_28800.topic_alive, topic_lease_own: __mbt_su_b_28800.topic_lease_own, waits: __mbt_su_b_28800.waits, generation: __mbt_su_b_28800.generation, call: __mbt_su_b_28800.call, call_bytes: __mbt_su_b_28800.call_bytes, read_bytes: __mbt_su_b_28800.read_bytes, read_going: __mbt_su_b_28800.read_going, stream: __mbt_su_b_28800.stream, cancel: __mbt_su_b_28800.cancel, sign_in: __mbt_su_b_28800.sign_in, signing_in: __mbt_su_b_28800.signing_in, sign_in_step: __mbt_su_b_28800.sign_in_step, picture: __mbt_su_b_28800.picture, picture_waits: __mbt_su_b_28800.picture_waits, fatal: __mbt_su_b_28800.fatal, file: __mbt_su_b_28800.file, poster: fn(_, _, _) { "!" }, draft_picture: __mbt_su_b_28800.draft_picture, images: __mbt_su_b_28800.images, now: __mbt_su_b_28800.now, leave: __mbt_su_b_28800.leave, release: __mbt_su_b_28800.release, refresh: __mbt_su_b_28800.refresh, read_only: __mbt_su_b_28800.read_only, reads_ahead: __mbt_su_b_28800.reads_ahead, asks_devices: __mbt_su_b_28800.asks_devices, asks_outline: __mbt_su_b_28800.asks_outline, switches_ahead: __mbt_su_b_28800.switches_ahead, asks_station_updates: __mbt_su_b_28800.asks_station_updates, asks_station_move: __mbt_su_b_28800.asks_station_move, asks_station_workspaces: __mbt_su_b_28800.asks_station_workspaces, asks_terminals: __mbt_su_b_28800.asks_terminals, asks_agent_rates: __mbt_su_b_28800.asks_agent_rates, swr_views: __mbt_su_b_28800.swr_views, gates_opens: __mbt_su_b_28800.gates_opens } }
+  let src : sfbase::Source = { let __mbt_su_b_28943 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_28943.topic_read, topic_key: __mbt_su_b_28943.topic_key, topic_keyed: __mbt_su_b_28943.topic_keyed, topic_scope: __mbt_su_b_28943.topic_scope, topic_alive: __mbt_su_b_28943.topic_alive, topic_lease_own: __mbt_su_b_28943.topic_lease_own, waits: __mbt_su_b_28943.waits, generation: __mbt_su_b_28943.generation, call: __mbt_su_b_28943.call, call_bytes: __mbt_su_b_28943.call_bytes, read_bytes: __mbt_su_b_28943.read_bytes, read_going: __mbt_su_b_28943.read_going, stream: __mbt_su_b_28943.stream, cancel: __mbt_su_b_28943.cancel, sign_in: __mbt_su_b_28943.sign_in, signing_in: __mbt_su_b_28943.signing_in, sign_in_step: __mbt_su_b_28943.sign_in_step, picture: __mbt_su_b_28943.picture, picture_waits: __mbt_su_b_28943.picture_waits, fatal: __mbt_su_b_28943.fatal, file: __mbt_su_b_28943.file, poster: fn(_, _, _) { "!" }, draft_picture: __mbt_su_b_28943.draft_picture, images: __mbt_su_b_28943.images, now: __mbt_su_b_28943.now, leave: __mbt_su_b_28943.leave, release: __mbt_su_b_28943.release, refresh: __mbt_su_b_28943.refresh, read_only: __mbt_su_b_28943.read_only, reads_ahead: __mbt_su_b_28943.reads_ahead, asks_devices: __mbt_su_b_28943.asks_devices, asks_outline: __mbt_su_b_28943.asks_outline, switches_ahead: __mbt_su_b_28943.switches_ahead, asks_station_updates: __mbt_su_b_28943.asks_station_updates, asks_station_move: __mbt_su_b_28943.asks_station_move, asks_station_workspaces: __mbt_su_b_28943.asks_station_workspaces, asks_terminals: __mbt_su_b_28943.asks_terminals, asks_agent_rates: __mbt_su_b_28943.asks_agent_rates, swr_views: __mbt_su_b_28943.swr_views, gates_opens: __mbt_su_b_28943.gates_opens } }
   let frame = sffixture::fixture_file_png("演示录屏.mp4")
   let now = things_first_seen(t, r, frame, fn() { open_things(src, r, 7.0) })
-  { let __mbt_aa_28801 = now.0 > 0 && now.1.length() > 0; let __mbt_aa_28802 : String = "its first frame: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.4))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }]) })}"; if !(__mbt_aa_28801) { panic("assertion failed at things_sheet_wbtest.mbt:280: " + __mbt_aa_28802) } }
-  { let __mbt_aa_28803 = now; let __mbt_aa_28804 : String = (
+  { let __mbt_aa_28944 = now.0 > 0 && now.1.length() > 0; let __mbt_aa_28945 : String = "its first frame: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.4))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }]) })}"; if !(__mbt_aa_28944) { panic("assertion failed at things_sheet_wbtest.mbt:280: " + __mbt_aa_28945) } }
+  { let __mbt_aa_28946 = now; let __mbt_aa_28947 : String = (
 
     #|(
     #|  1,
     #|  [("mem:pv-first/5789003989113648266/31/演示录屏.mp4", 24, 587, 242, 136)],
     #|)
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_28803; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.4))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }]) }), __mbt_aa_28804, "things_sheet_wbtest.mbt:281") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_28946; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), { let __mbt_dbg_a_2 = __mbt_dbg_t_0.1; let __mbt_dbg_r_2 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_2 = 0; while __mbt_dbg_i_2 < __mbt_dbg_a_2.length() { __mbt_dbg_r_2.push({ let __mbt_dbg_t_3 = __mbt_dbg_a_2[__mbt_dbg_i_2]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.4))]) }); __mbt_dbg_i_2 = __mbt_dbg_i_2 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_2) }]) }), __mbt_aa_28947, "things_sheet_wbtest.mbt:281") }
 }
 
 ///|
@@ -306,18 +306,18 @@ fn things_chat_mouse(previews? : mbt_compat::OrderedMap[String, mbt_compat::MbtJ
   new_run()
   let base = sffixture::fixture("chat")
   // (a link's card as `previews` has it by its address, where it has one: the made-up core's otherwise)
-  let src : sfbase::Source = { let __mbt_su_b_28805 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_28948 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match mbt_compat::ordered_map_get_mapkey(previews, settings::text(Some(mbt_compat::MbtJson::object(params)), "url")) {
       Some(v) if name == "linkPreview" => sfbase::Topic::{ ..got, value: Some(v) }
       _ => got
     }
-  }, topic_key: __mbt_su_b_28805.topic_key, topic_keyed: __mbt_su_b_28805.topic_keyed, topic_scope: __mbt_su_b_28805.topic_scope, topic_alive: __mbt_su_b_28805.topic_alive, topic_lease_own: __mbt_su_b_28805.topic_lease_own, waits: __mbt_su_b_28805.waits, generation: __mbt_su_b_28805.generation, call: __mbt_su_b_28805.call, call_bytes: __mbt_su_b_28805.call_bytes, read_bytes: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_28948.topic_key, topic_keyed: __mbt_su_b_28948.topic_keyed, topic_scope: __mbt_su_b_28948.topic_scope, topic_alive: __mbt_su_b_28948.topic_alive, topic_lease_own: __mbt_su_b_28948.topic_lease_own, waits: __mbt_su_b_28948.waits, generation: __mbt_su_b_28948.generation, call: __mbt_su_b_28948.call, call_bytes: __mbt_su_b_28948.call_bytes, read_bytes: fn(name, params, done) {
     match mbt_compat::ordered_map_get_mapkey(pictures, settings::text(Some(params), "url") + "\u{1}" + settings::text(Some(params), "which")) {
       Some(b) if name == "link.preview.picture" => done(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::String("image/png"))])), b)))
       _ => (base.read_bytes)(name, params, done)
     }
-  }, read_going: __mbt_su_b_28805.read_going, stream: __mbt_su_b_28805.stream, cancel: __mbt_su_b_28805.cancel, sign_in: __mbt_su_b_28805.sign_in, signing_in: __mbt_su_b_28805.signing_in, sign_in_step: __mbt_su_b_28805.sign_in_step, picture: __mbt_su_b_28805.picture, picture_waits: __mbt_su_b_28805.picture_waits, fatal: __mbt_su_b_28805.fatal, file: __mbt_su_b_28805.file, poster: __mbt_su_b_28805.poster, draft_picture: __mbt_su_b_28805.draft_picture, images: __mbt_su_b_28805.images, now: __mbt_su_b_28805.now, leave: __mbt_su_b_28805.leave, release: __mbt_su_b_28805.release, refresh: __mbt_su_b_28805.refresh, read_only: __mbt_su_b_28805.read_only, reads_ahead: __mbt_su_b_28805.reads_ahead, asks_devices: __mbt_su_b_28805.asks_devices, asks_outline: __mbt_su_b_28805.asks_outline, switches_ahead: __mbt_su_b_28805.switches_ahead, asks_station_updates: __mbt_su_b_28805.asks_station_updates, asks_station_move: __mbt_su_b_28805.asks_station_move, asks_station_workspaces: __mbt_su_b_28805.asks_station_workspaces, asks_terminals: __mbt_su_b_28805.asks_terminals, asks_agent_rates: __mbt_su_b_28805.asks_agent_rates, swr_views: __mbt_su_b_28805.swr_views, gates_opens: __mbt_su_b_28805.gates_opens } }
+  }, read_going: __mbt_su_b_28948.read_going, stream: __mbt_su_b_28948.stream, cancel: __mbt_su_b_28948.cancel, sign_in: __mbt_su_b_28948.sign_in, signing_in: __mbt_su_b_28948.signing_in, sign_in_step: __mbt_su_b_28948.sign_in_step, picture: __mbt_su_b_28948.picture, picture_waits: __mbt_su_b_28948.picture_waits, fatal: __mbt_su_b_28948.fatal, file: __mbt_su_b_28948.file, poster: __mbt_su_b_28948.poster, draft_picture: __mbt_su_b_28948.draft_picture, images: __mbt_su_b_28948.images, now: __mbt_su_b_28948.now, leave: __mbt_su_b_28948.leave, release: __mbt_su_b_28948.release, refresh: __mbt_su_b_28948.refresh, read_only: __mbt_su_b_28948.read_only, reads_ahead: __mbt_su_b_28948.reads_ahead, asks_devices: __mbt_su_b_28948.asks_devices, asks_outline: __mbt_su_b_28948.asks_outline, switches_ahead: __mbt_su_b_28948.switches_ahead, asks_station_updates: __mbt_su_b_28948.asks_station_updates, asks_station_move: __mbt_su_b_28948.asks_station_move, asks_station_workspaces: __mbt_su_b_28948.asks_station_workspaces, asks_terminals: __mbt_su_b_28948.asks_terminals, asks_agent_rates: __mbt_su_b_28948.asks_agent_rates, swr_views: __mbt_su_b_28948.swr_views, gates_opens: __mbt_su_b_28948.gates_opens } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, pointing=.Mouse, loc="src/sfapp/things_sheet_wbtest.mbt:316:11-316:116@stillfail")
@@ -335,7 +335,7 @@ fn things_peek_seen(t : ui::Tester, r : sfbase::ChatRef, kind : String, name : S
   t.run_for(sheet_way_ms(t))
   let before = words_below(t, 1.0)
   let at = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == name && w.2 >= 844.0 * (1.0 - things_share) })
-  match ({ let __mbt_ap_28807 = at; if __mbt_ap_28807.length() >= 1 { let __mbt_el_28808 = __mbt_ap_28807[0]; { let (_, x, y, w, h, _) = __mbt_el_28808; Option::Some({
+  match ({ let __mbt_ap_28950 = at; if __mbt_ap_28950.length() >= 1 { let __mbt_el_28951 = __mbt_ap_28950[0]; { let (_, x, y, w, h, _) = __mbt_el_28951; Option::Some({
 
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.run_for(sfpages::hover_open_ms + ui::move_most_ms)
@@ -346,9 +346,9 @@ fn things_peek_seen(t : ui::Tester, r : sfbase::ChatRef, kind : String, name : S
     let gone = mbt_compat::arr_filter(words_below(t, 1.0), fn(w) { !before.contains(w) }).length() == 0
     t.key(ui::key_escape)
     t.run_for(sheet_way_ms(t))
-    { let __mbt_aa_28809 = sf::presenting(); let __mbt_aa_28810 : String = "closed"; if __mbt_aa_28809 { panic("assertion failed at things_sheet_wbtest.mbt:341: " + __mbt_aa_28810) } }
+    { let __mbt_aa_28952 = sf::presenting(); let __mbt_aa_28953 : String = "closed"; if __mbt_aa_28952 { panic("assertion failed at things_sheet_wbtest.mbt:341: " + __mbt_aa_28953) } }
     (card, gone)
-  }) } } else { Option::None } }) { Option::Some(__mbt_gv_28811) => __mbt_gv_28811, Option::None => { { let __mbt_aa_28806 = "\{name}: not drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = before; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_28806, "things_sheet_wbtest.mbt:331") } } }
+  }) } } else { Option::None } }) { Option::Some(__mbt_gv_28954) => __mbt_gv_28954, Option::None => { { let __mbt_aa_28949 = "\{name}: not drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = before; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_28949, "things_sheet_wbtest.mbt:331") } } }
 }
 
 ///|
@@ -358,10 +358,10 @@ test "小屏 with a mouse: the chat's things whose body is nodes: a link's row a
   for k in [("links", "列表滚动的性能数据"), ("pulls", "首页列表按天分组")] {
     let (kind, name) = k
     let now = things_peek_seen(t, r, kind, name, fn() { open_things(src, r, 7.0) })
-    { let __mbt_aa_28812 = now.0.length() > 0 && now.1; let __mbt_aa_28813 : String = "\{kind}: its card, gone after: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_1 = __mbt_dbg_t_0.0; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push({ let __mbt_dbg_t_2 = __mbt_dbg_a_1[__mbt_dbg_i_1]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.4))]) }); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }, mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_28812) { panic("assertion failed at things_sheet_wbtest.mbt:352: " + __mbt_aa_28813) } }
+    { let __mbt_aa_28955 = now.0.length() > 0 && now.1; let __mbt_aa_28956 : String = "\{kind}: its card, gone after: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_1 = __mbt_dbg_t_0.0; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push({ let __mbt_dbg_t_2 = __mbt_dbg_a_1[__mbt_dbg_i_1]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.4))]) }); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }, mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_28955) { panic("assertion failed at things_sheet_wbtest.mbt:352: " + __mbt_aa_28956) } }
     seen.push(now)
   }
-  { let __mbt_aa_28814 = seen; let __mbt_aa_28815 : String = (
+  { let __mbt_aa_28957 = seen; let __mbt_aa_28958 : String = (
 
     #|[
     #|  (
@@ -389,7 +389,7 @@ test "小屏 with a mouse: the chat's things whose body is nodes: a link's row a
     #|  ),
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_28814; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_11 = __mbt_dbg_t_1.0; let __mbt_dbg_r_11 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_11 = 0; while __mbt_dbg_i_11 < __mbt_dbg_a_11.length() { __mbt_dbg_r_11.push({ let __mbt_dbg_t_12 = __mbt_dbg_a_11[__mbt_dbg_i_11]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.4))]) }); __mbt_dbg_i_11 = __mbt_dbg_i_11 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_11) }, mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_28815, "things_sheet_wbtest.mbt:355") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_28957; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_11 = __mbt_dbg_t_1.0; let __mbt_dbg_r_11 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_11 = 0; while __mbt_dbg_i_11 < __mbt_dbg_a_11.length() { __mbt_dbg_r_11.push({ let __mbt_dbg_t_12 = __mbt_dbg_a_11[__mbt_dbg_i_11]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.4))]) }); __mbt_dbg_i_11 = __mbt_dbg_i_11 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_11) }, mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_28958, "things_sheet_wbtest.mbt:355") }
 }
 
 ///|
@@ -400,7 +400,7 @@ fn things_card_seen(t : ui::Tester, r : sfbase::ChatRef, kind : String, name : S
   open()
   t.run_for(sheet_way_ms(t))
   let at = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == name && w.2 >= 844.0 * (1.0 - things_share) })
-  match ({ let __mbt_ap_28817 = at; if __mbt_ap_28817.length() >= 1 { let __mbt_el_28818 = __mbt_ap_28817[0]; { let (_, x, y, w, h, _) = __mbt_el_28818; Option::Some({
+  match ({ let __mbt_ap_28960 = at; if __mbt_ap_28960.length() >= 1 { let __mbt_el_28961 = __mbt_ap_28960[0]; { let (_, x, y, w, h, _) = __mbt_el_28961; Option::Some({
 
     let (px, py) = (x + w / 2.0, y + h / 2.0)
     t.move_to(px, py)
@@ -415,9 +415,9 @@ fn things_card_seen(t : ui::Tester, r : sfbase::ChatRef, kind : String, name : S
         t.run_for(sheet_way_ms(t))
       }
     }
-    { let __mbt_aa_28819 = sf::presenting(); let __mbt_aa_28820 : String = "closed"; if __mbt_aa_28819 { panic("assertion failed at things_sheet_wbtest.mbt:408: " + __mbt_aa_28820) } }
+    { let __mbt_aa_28962 = sf::presenting(); let __mbt_aa_28963 : String = "closed"; if __mbt_aa_28962 { panic("assertion failed at things_sheet_wbtest.mbt:408: " + __mbt_aa_28963) } }
     out
-  }) } } else { Option::None } }) { Option::Some(__mbt_gv_28821) => __mbt_gv_28821, Option::None => { { let __mbt_aa_28816 = "\{name}: not drawn"; mbt_compat::fail(__mbt_aa_28816, "things_sheet_wbtest.mbt:394") } } }
+  }) } } else { Option::None } }) { Option::Some(__mbt_gv_28964) => __mbt_gv_28964, Option::None => { { let __mbt_aa_28959 = "\{name}: not drawn"; mbt_compat::fail(__mbt_aa_28959, "things_sheet_wbtest.mbt:394") } } }
 }
 
 ///|
@@ -435,11 +435,11 @@ test "小屏 with a mouse: a link's card whose row is nodes waits for the hand t
     open()
     t.run_for(sheet_way_ms(t))
     let at = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "列表滚动的性能数据" && w.2 >= 844.0 * (1.0 - things_share) })
-    match ({ let __mbt_ap_28823 = at; if __mbt_ap_28823.length() >= 1 { let __mbt_el_28824 = __mbt_ap_28823[0]; { let (_, x, y, w, h, _) = __mbt_el_28824; Option::Some({
+    match ({ let __mbt_ap_28966 = at; if __mbt_ap_28966.length() >= 1 { let __mbt_el_28967 = __mbt_ap_28966[0]; { let (_, x, y, w, h, _) = __mbt_el_28967; Option::Some({
 
       // (held down in the sheet's field, carried onto the row, rested there)
       let title = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == sf::t("web-main.things.find") })
-      match ({ let __mbt_ap_28826 = title; if __mbt_ap_28826.length() >= 1 { let __mbt_el_28827 = __mbt_ap_28826[0]; { let (_, tx, ty, tw, th, _) = __mbt_el_28827; Option::Some({
+      match ({ let __mbt_ap_28969 = title; if __mbt_ap_28969.length() >= 1 { let __mbt_el_28970 = __mbt_ap_28969[0]; { let (_, tx, ty, tw, th, _) = __mbt_el_28970; Option::Some({
 
         t.press_at(tx + tw / 2.0, ty + th / 2.0)
         t.move_to(x + w / 2.0, y + h / 2.0)
@@ -453,11 +453,11 @@ test "小屏 with a mouse: a link's card whose row is nodes waits for the hand t
         t.key(ui::key_escape)
         t.run_for(sheet_way_ms(t))
         (held, after)
-      }) } } else { Option::None } }) { Option::Some(__mbt_gv_28828) => __mbt_gv_28828, Option::None => { { let __mbt_aa_28825 = "the sheet's field: not drawn"; mbt_compat::fail(__mbt_aa_28825, "things_sheet_wbtest.mbt:430") } } }
-    }) } } else { Option::None } }) { Option::Some(__mbt_gv_28829) => __mbt_gv_28829, Option::None => { { let __mbt_aa_28822 = "the link's row: not drawn"; mbt_compat::fail(__mbt_aa_28822, "things_sheet_wbtest.mbt:427") } } }
+      }) } } else { Option::None } }) { Option::Some(__mbt_gv_28971) => __mbt_gv_28971, Option::None => { { let __mbt_aa_28968 = "the sheet's field: not drawn"; mbt_compat::fail(__mbt_aa_28968, "things_sheet_wbtest.mbt:430") } } }
+    }) } } else { Option::None } }) { Option::Some(__mbt_gv_28972) => __mbt_gv_28972, Option::None => { { let __mbt_aa_28965 = "the link's row: not drawn"; mbt_compat::fail(__mbt_aa_28965, "things_sheet_wbtest.mbt:427") } } }
   }
   let now = seen(fn() { open_things(src, r, 7.0) })
-  { let __mbt_aa_28830 = now; let __mbt_aa_28831 = (false, true); if !(__mbt_aa_28830 == __mbt_aa_28831) { panic("assert_eq failed at things_sheet_wbtest.mbt:445") } }
+  { let __mbt_aa_28973 = now; let __mbt_aa_28974 = (false, true); if !(__mbt_aa_28973 == __mbt_aa_28974) { panic("assert_eq failed at things_sheet_wbtest.mbt:445") } }
 }
 
 ///|
@@ -475,11 +475,11 @@ test "小屏 with a mouse: a link's card whose row is nodes holds a page's icon 
   let key = fn() { sfbase::link_picture(src, r.station, "https://example.com/bench/list", Some(page), "icon") }
   let drawn = fn(_x : Double, _y : Double) { mbt_compat::arr_map(media_drawn(t, key()), fn(b) { "\{ui::rect_text(b)}" }).join(" ") }
   let now = things_card_seen(t, r, "links", "列表滚动的性能数据", fn() { open_things(src, r, 7.0) }, drawn)
-  { let __mbt_aa_28832 = now != ""; let __mbt_aa_28833 : String = "its icon"; if !(__mbt_aa_28832) { panic("assertion failed at things_sheet_wbtest.mbt:471: " + __mbt_aa_28833) } }
-  { let __mbt_aa_28834 = now; let __mbt_aa_28835 : String = (
+  { let __mbt_aa_28975 = now != ""; let __mbt_aa_28976 : String = "its icon"; if !(__mbt_aa_28975) { panic("assertion failed at things_sheet_wbtest.mbt:471: " + __mbt_aa_28976) } }
+  { let __mbt_aa_28977 = now; let __mbt_aa_28978 : String = (
     #|"(30, 369.29999999999995, 20, 15)"
 
-  ); mbt_compat::inspect_eq(mbt_compat::debug_string(__mbt_aa_28834), __mbt_aa_28835, "things_sheet_wbtest.mbt:472") }
+  ); mbt_compat::inspect_eq(mbt_compat::debug_string(__mbt_aa_28977), __mbt_aa_28978, "things_sheet_wbtest.mbt:472") }
 }
 
 ///|
@@ -499,7 +499,7 @@ test "小屏 with a mouse: a link's card whose row is nodes taller than the wind
       let shown = mbt_compat::arr_filter(things_words_drawn(t), fn(w) { mbt_compat::str_has_prefix(w.0, "label ") })
       // (wheeled on over the card, at its middle: its first label's line, as the card has it)
       let (lx, ly) = match shown {
-        __mbt_ap_28836 if __mbt_ap_28836.length() >= 1 && (match __mbt_ap_28836[0] { (_, x, y, w, h) => true, _ => false }) => match __mbt_ap_28836[0] { (_, x, y, w, h) => (x + w / 2.0, y + h / 2.0), _ => panic("unreachable") }
+        __mbt_ap_28979 if __mbt_ap_28979.length() >= 1 && (match __mbt_ap_28979[0] { (_, x, y, w, h) => true, _ => false }) => match __mbt_ap_28979[0] { (_, x, y, w, h) => (x + w / 2.0, y + h / 2.0), _ => panic("unreachable") }
         _ => (0.0, 0.0)
       }
       t.move_to(lx, ly)
@@ -510,10 +510,10 @@ test "小屏 with a mouse: a link's card whose row is nodes taller than the wind
     })
   }
   let now = seen(fn() { open_things(src, r, 7.0) })
-  { let __mbt_aa_28837 = now.contains("label 0"); let __mbt_aa_28838 : String = "its card"; if !(__mbt_aa_28837) { panic("assertion failed at things_sheet_wbtest.mbt:516: " + __mbt_aa_28838) } }
-  { let __mbt_aa_28839 = now; let __mbt_aa_28840 : String = (
+  { let __mbt_aa_28980 = now.contains("label 0"); let __mbt_aa_28981 : String = "its card"; if !(__mbt_aa_28980) { panic("assertion failed at things_sheet_wbtest.mbt:516: " + __mbt_aa_28981) } }
+  { let __mbt_aa_28982 = now; let __mbt_aa_28983 : String = (
     #|"[(label 0, 81.5, 81, 45.5, 18), (label 1, 147, 81, 45.5, 18), (label 2, 212.5, 81, 45.5, 18), (label 3, 28, 109, 45.5, 18), (label 4, 93.5, 109, 45.5, 18), (label 5, 159, 109, 45.5, 18), (label 6, 224.5, 109, 45.5, 18), (label 7, 28, 137, 45.5, 18), (label 8, 93.5, 137, 45.5, 18), (label 9, 159, 137, 45.5, 18), (label 10, 224.5, 137, 52, 18), (label 11, 28, 165, 52, 18), (label 12, 100, 165, 52, 18), (label 13, 172, 165, 52, 18), (label 14, 28, 193, 52, 18), (label 15, 100, 193, 52, 18), (label 16, 172, 193, 52, 18), (label 17, 28, 221, 52, 18), (label 18, 100, 221, 52, 18), (label 19, 172, 221, 52, 18), (label 20, 28, 249, 52, 18), (label 21, 100, 249, 52, 18), (label 22, 172, 249, 52, 18), (label 23, 28, 277, 52, 18), (label 24, 100, 277, 52, 18), (label 25, 172, 277, 52, 18), (label 26, 28, 305, 52, 18), (label 27, 100, 305, 52, 18), (label 28, 172, 305, 52, 18), (label 29, 28, 333, 52, 18), (label 30, 100, 333, 52, 18), (label 31, 172, 333, 52, 18), (label 32, 28, 361, 52, 18), (label 33, 100, 361, 52, 18), (label 34, 172, 361, 52, 18), (label 35, 28, 389, 52, 18), (label 36, 100, 389, 52, 18), (label 37, 172, 389, 52, 18), (label 38, 28, 417, 52, 18), (label 39, 100, 417, 52, 18), (label 40, 172, 417, 52, 18), (label 41, 28, 445, 52, 18), (label 42, 100, 445, 52, 18), (label 43, 172, 445, 52, 18), (label 44, 28, 473, 52, 18), (label 45, 100, 473, 52, 18), (label 46, 172, 473, 52, 18), (label 47, 28, 501, 52, 18), (label 48, 100, 501, 52, 18), (label 49, 172, 501, 52, 18), (label 50, 28, 529, 52, 18), (label 51, 100, 529, 52, 18), (label 52, 172, 529, 52, 18), (label 53, 28, 557, 52, 18), (label 54, 100, 557, 52, 18), (label 55, 172, 557, 52, 18), (label 56, 28, 585, 52, 18), (label 57, 100, 585, 52, 18), (label 58, 172, 585, 52, 18), (label 59, 28, 613, 52, 18), (label 60, 100, 613, 52, 18), (label 61, 172, 613, 52, 18), (label 62, 28, 641, 52, 18), (label 63, 100, 641, 52, 18), (label 64, 172, 641, 52, 18), (label 65, 28, 669, 52, 18), (label 66, 100, 669, 52, 18), (label 67, 172, 669, 52, 18), (label 68, 28, 697, 52, 18), (label 69, 100, 697, 52, 18), (label 70, 172, 697, 52, 18), (label 71, 28, 725, 52, 18), (label 72, 100, 725, 52, 18), (label 73, 172, 725, 52, 18), (label 74, 28, 753, 52, 18), (label 75, 100, 753, 52, 18), (label 76, 172, 753, 52, 18), (label 77, 28, 781, 52, 18), (label 78, 100, 781, 52, 18), (label 79, 172, 781, 52, 18), (label 80, 28, 809, 52, 18), (label 81, 100, 809, 52, 18), (label 82, 172, 809, 52, 18), (label 83, 28, 837, 52, 18), (label 84, 100, 837, 52, 18), (label 85, 172, 837, 52, 18)]\n[(label 26, 28, 5, 52, 18), (label 27, 100, 5, 52, 18), (label 28, 172, 5, 52, 18), (label 29, 28, 33, 52, 18), (label 30, 100, 33, 52, 18), (label 31, 172, 33, 52, 18), (label 32, 28, 61, 52, 18), (label 33, 100, 61, 52, 18), (label 34, 172, 61, 52, 18), (label 35, 28, 89, 52, 18), (label 36, 100, 89, 52, 18), (label 37, 172, 89, 52, 18), (label 38, 28, 117, 52, 18), (label 39, 100, 117, 52, 18), (label 40, 172, 117, 52, 18), (label 41, 28, 145, 52, 18), (label 42, 100, 145, 52, 18), (label 43, 172, 145, 52, 18), (label 44, 28, 173, 52, 18), (label 45, 100, 173, 52, 18), (label 46, 172, 173, 52, 18), (label 47, 28, 201, 52, 18), (label 48, 100, 201, 52, 18), (label 49, 172, 201, 52, 18), (label 50, 28, 229, 52, 18), (label 51, 100, 229, 52, 18), (label 52, 172, 229, 52, 18), (label 53, 28, 257, 52, 18), (label 54, 100, 257, 52, 18), (label 55, 172, 257, 52, 18), (label 56, 28, 285, 52, 18), (label 57, 100, 285, 52, 18), (label 58, 172, 285, 52, 18), (label 59, 28, 313, 52, 18), (label 60, 100, 313, 52, 18), (label 61, 172, 313, 52, 18), (label 62, 28, 341, 52, 18), (label 63, 100, 341, 52, 18), (label 64, 172, 341, 52, 18), (label 65, 28, 369, 52, 18), (label 66, 100, 369, 52, 18), (label 67, 172, 369, 52, 18), (label 68, 28, 397, 52, 18), (label 69, 100, 397, 52, 18), (label 70, 172, 397, 52, 18), (label 71, 28, 425, 52, 18), (label 72, 100, 425, 52, 18), (label 73, 172, 425, 52, 18), (label 74, 28, 453, 52, 18), (label 75, 100, 453, 52, 18), (label 76, 172, 453, 52, 18), (label 77, 28, 481, 52, 18), (label 78, 100, 481, 52, 18), (label 79, 172, 481, 52, 18), (label 80, 28, 509, 52, 18), (label 81, 100, 509, 52, 18), (label 82, 172, 509, 52, 18), (label 83, 28, 537, 52, 18), (label 84, 100, 537, 52, 18), (label 85, 172, 537, 52, 18), (label 86, 28, 565, 52, 18), (label 87, 100, 565, 52, 18), (label 88, 172, 565, 52, 18), (label 89, 28, 593, 52, 18), (label 90, 100, 593, 52, 18), (label 91, 172, 593, 52, 18), (label 92, 28, 621, 52, 18), (label 93, 100, 621, 52, 18), (label 94, 172, 621, 52, 18), (label 95, 28, 649, 52, 18), (label 96, 100, 649, 52, 18), (label 97, 172, 649, 52, 18), (label 98, 28, 677, 52, 18), (label 99, 100, 677, 52, 18), (label 100, 172, 677, 58.5, 18), (label 101, 28, 705, 58.5, 18), (label 102, 106.5, 705, 58.5, 18), (label 103, 185, 705, 58.5, 18), (label 104, 28, 733, 58.5, 18), (label 105, 106.5, 733, 58.5, 18), (label 106, 185, 733, 58.5, 18), (label 107, 28, 761, 58.5, 18), (label 108, 106.5, 761, 58.5, 18), (label 109, 185, 761, 58.5, 18), (label 110, 28, 789, 58.5, 18), (label 111, 106.5, 789, 58.5, 18), (label 112, 185, 789, 58.5, 18), (label 113, 28, 817, 58.5, 18), (label 114, 106.5, 817, 58.5, 18), (label 115, 185, 817, 58.5, 18)]"
-  ); mbt_compat::inspect_eq(mbt_compat::debug_string(__mbt_aa_28839), __mbt_aa_28840, "things_sheet_wbtest.mbt:517") }
+  ); mbt_compat::inspect_eq(mbt_compat::debug_string(__mbt_aa_28982), __mbt_aa_28983, "things_sheet_wbtest.mbt:517") }
 }
 
 ///|
@@ -524,12 +524,12 @@ test "小屏 with a mouse: a link's card whose row is nodes, its address copied,
     open()
     t.run_for(sheet_way_ms(t))
     let at = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "列表滚动的性能数据" && w.2 >= 844.0 * (1.0 - things_share) })
-    match ({ let __mbt_ap_28842 = at; if __mbt_ap_28842.length() >= 1 { let __mbt_el_28843 = __mbt_ap_28842[0]; { let (_, x, y, w, h, _) = __mbt_el_28843; Option::Some({
+    match ({ let __mbt_ap_28985 = at; if __mbt_ap_28985.length() >= 1 { let __mbt_el_28986 = __mbt_ap_28985[0]; { let (_, x, y, w, h, _) = __mbt_el_28986; Option::Some({
 
       let (px, py) = (x + w / 2.0, y + h / 2.0)
       t.move_to(px, py)
       t.run_for(sfpages::hover_open_ms + ui::move_most_ms)
-      match ({ let __mbt_ap_28845 = t.all(.Button, label=sf::t("common.link.copy")); if __mbt_ap_28845.length() >= 1 { let b = __mbt_ap_28845[0]; Option::Some({
+      match ({ let __mbt_ap_28988 = t.all(.Button, label=sf::t("common.link.copy")); if __mbt_ap_28988.length() >= 1 { let b = __mbt_ap_28988[0]; Option::Some({
 
         let (bx, by, bw, bh) = b.rect
         t.move_to(bx + bw / 2.0, by + bh / 2.0)
@@ -547,11 +547,11 @@ test "小屏 with a mouse: a link's card whose row is nodes, its address copied,
         t.key(ui::key_escape)
         t.run_for(sheet_way_ms(t))
         (again, after)
-      }) } else { Option::None } }) { Option::Some(__mbt_gv_28846) => __mbt_gv_28846, Option::None => { { let __mbt_aa_28844 = "its copy: not drawn"; mbt_compat::fail(__mbt_aa_28844, "things_sheet_wbtest.mbt:534") } } }
-    }) } } else { Option::None } }) { Option::Some(__mbt_gv_28847) => __mbt_gv_28847, Option::None => { { let __mbt_aa_28841 = "the link's row: not drawn"; mbt_compat::fail(__mbt_aa_28841, "things_sheet_wbtest.mbt:530") } } }
+      }) } else { Option::None } }) { Option::Some(__mbt_gv_28989) => __mbt_gv_28989, Option::None => { { let __mbt_aa_28987 = "its copy: not drawn"; mbt_compat::fail(__mbt_aa_28987, "things_sheet_wbtest.mbt:534") } } }
+    }) } } else { Option::None } }) { Option::Some(__mbt_gv_28990) => __mbt_gv_28990, Option::None => { { let __mbt_aa_28984 = "the link's row: not drawn"; mbt_compat::fail(__mbt_aa_28984, "things_sheet_wbtest.mbt:530") } } }
   }
   let now = seen(fn() { open_things(src, r, 7.0) })
-  { let __mbt_aa_28848 = now; let __mbt_aa_28849 = (true, true); if !(__mbt_aa_28848 == __mbt_aa_28849) { panic("assert_eq failed at things_sheet_wbtest.mbt:553") } }
+  { let __mbt_aa_28991 = now; let __mbt_aa_28992 = (true, true); if !(__mbt_aa_28991 == __mbt_aa_28992) { panic("assert_eq failed at things_sheet_wbtest.mbt:553") } }
 }
 
 ///|
@@ -575,5 +575,5 @@ test "小屏 with a mouse: a link's card in the chat's things (web_peek_node): t
     }
   }
   let got = things_card_seen(t, r, "links", "列表滚动的性能数据", fn() { open_things(src, r, 7.0) }, seen)
-  { let __mbt_aa_28850 = mbt_compat::str_has_prefix(got, "Arrow Arrow Arrow Arrow "); let __mbt_aa_28851 : String = got; if !(__mbt_aa_28850) { panic("assertion failed at things_sheet_wbtest.mbt:577: " + __mbt_aa_28851) } }
+  { let __mbt_aa_28993 = mbt_compat::str_has_prefix(got, "Arrow Arrow Arrow Arrow "); let __mbt_aa_28994 : String = got; if !(__mbt_aa_28993) { panic("assertion failed at things_sheet_wbtest.mbt:577: " + __mbt_aa_28994) } }
 }

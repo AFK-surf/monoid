@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -123,7 +123,7 @@ fn level_size_steps(t : ui::Tester, levels : signals::Signal[Array[MenuLevel]], 
   t.run_for(level_size_mid_ms)
   out.push(size())
   t.run_for(level_size_settle_ms)
-  { let __mbt_aa_3442 = size(); let __mbt_aa_3443 = out[0]; let __mbt_aa_3444 : String = "back at rest on the first level as it stood"; if !(__mbt_aa_3442 == __mbt_aa_3443) { return Err(Failure("assert_eq failed at menu_level_size_wbtest.mbt:150" + ": " + __mbt_aa_3444)) } }
+  { let __mbt_aa_3453 = size(); let __mbt_aa_3454 = out[0]; let __mbt_aa_3455 : String = "back at rest on the first level as it stood"; if !(__mbt_aa_3453 == __mbt_aa_3454) { return Err(Failure("assert_eq failed at menu_level_size_wbtest.mbt:150" + ": " + __mbt_aa_3455)) } }
   out
 }) }
 
@@ -143,7 +143,7 @@ fn level_size_between(x : Double, a : Double, b : Double) -> Bool {
 
 ///|
 test "menu panel goes its width and height both ways through a narrower submenu level" {
-  let __mbt_defer_fn_3445 = fn() -> Unit {
+  let __mbt_defer_fn_3456 = fn() -> Unit {
     {
       set_dark(Option::None)
       presenters_reset()
@@ -154,16 +154,16 @@ test "menu panel goes its width and height both ways through a narrower submenu 
   let s = (match level_size_run(true) { Ok(__mbt_ok_18) => __mbt_ok_18, Err(__mbt_err_19) => mbt_compat::mbt_abort((__mbt_err_19).to_string()) })
   let (w0, h0) = s[0]
   let (w1, h1) = s[2]
-  { let __mbt_aa_3446 = w1 < w0 && h1 < h0; let __mbt_aa_3447 : String = "the pushed level narrower and shorter: \{level_size_text(s)}"; if !(__mbt_aa_3446) { panic("assertion failed at menu_level_size_wbtest.mbt:177: " + __mbt_aa_3447) } }
-  { let __mbt_aa_3448 = level_size_between(s[1].0, w0, w1) && level_size_between(s[1].1, h0, h1); let __mbt_aa_3449 : String = "on its way in, between: \{level_size_text(s)}"; if !(__mbt_aa_3448) { panic("assertion failed at menu_level_size_wbtest.mbt:178: " + __mbt_aa_3449) } }
-  let __mbt_defer_res_3452 = { let __mbt_aa_3450 = level_size_between(s[3].0, w1, w0) && level_size_between(s[3].1, h1, h0); let __mbt_aa_3451 : String = "on its way back, between: \{level_size_text(s)}"; if !(__mbt_aa_3450) { panic("assertion failed at menu_level_size_wbtest.mbt:179: " + __mbt_aa_3451) } }
-  __mbt_defer_fn_3445()
-  __mbt_defer_res_3452
+  { let __mbt_aa_3457 = w1 < w0 && h1 < h0; let __mbt_aa_3458 : String = "the pushed level narrower and shorter: \{level_size_text(s)}"; if !(__mbt_aa_3457) { panic("assertion failed at menu_level_size_wbtest.mbt:177: " + __mbt_aa_3458) } }
+  { let __mbt_aa_3459 = level_size_between(s[1].0, w0, w1) && level_size_between(s[1].1, h0, h1); let __mbt_aa_3460 : String = "on its way in, between: \{level_size_text(s)}"; if !(__mbt_aa_3459) { panic("assertion failed at menu_level_size_wbtest.mbt:178: " + __mbt_aa_3460) } }
+  let __mbt_defer_res_3463 = { let __mbt_aa_3461 = level_size_between(s[3].0, w1, w0) && level_size_between(s[3].1, h1, h0); let __mbt_aa_3462 : String = "on its way back, between: \{level_size_text(s)}"; if !(__mbt_aa_3461) { panic("assertion failed at menu_level_size_wbtest.mbt:179: " + __mbt_aa_3462) } }
+  __mbt_defer_fn_3456()
+  __mbt_defer_res_3463
 }
 
 ///|
 test "menu panel goes its width and height both ways through a wider submenu level" {
-  let __mbt_defer_fn_3453 = fn() -> Unit {
+  let __mbt_defer_fn_3464 = fn() -> Unit {
     {
       set_dark(Option::None)
       presenters_reset()
@@ -174,11 +174,11 @@ test "menu panel goes its width and height both ways through a wider submenu lev
   let s = (match level_size_run(false) { Ok(__mbt_ok_20) => __mbt_ok_20, Err(__mbt_err_21) => mbt_compat::mbt_abort((__mbt_err_21).to_string()) })
   let (w0, h0) = s[0]
   let (w1, h1) = s[2]
-  { let __mbt_aa_3454 = w1 > w0 && h1 < h0; let __mbt_aa_3455 : String = "the pushed level wider and shorter: \{level_size_text(s)}"; if !(__mbt_aa_3454) { panic("assertion failed at menu_level_size_wbtest.mbt:191: " + __mbt_aa_3455) } }
-  { let __mbt_aa_3456 = level_size_between(s[1].0, w0, w1) && level_size_between(s[1].1, h0, h1); let __mbt_aa_3457 : String = "on its way in, between: \{level_size_text(s)}"; if !(__mbt_aa_3456) { panic("assertion failed at menu_level_size_wbtest.mbt:192: " + __mbt_aa_3457) } }
-  let __mbt_defer_res_3460 = { let __mbt_aa_3458 = level_size_between(s[3].0, w1, w0) && level_size_between(s[3].1, h1, h0); let __mbt_aa_3459 : String = "on its way back, between: \{level_size_text(s)}"; if !(__mbt_aa_3458) { panic("assertion failed at menu_level_size_wbtest.mbt:193: " + __mbt_aa_3459) } }
-  __mbt_defer_fn_3453()
-  __mbt_defer_res_3460
+  { let __mbt_aa_3465 = w1 > w0 && h1 < h0; let __mbt_aa_3466 : String = "the pushed level wider and shorter: \{level_size_text(s)}"; if !(__mbt_aa_3465) { panic("assertion failed at menu_level_size_wbtest.mbt:191: " + __mbt_aa_3466) } }
+  { let __mbt_aa_3467 = level_size_between(s[1].0, w0, w1) && level_size_between(s[1].1, h0, h1); let __mbt_aa_3468 : String = "on its way in, between: \{level_size_text(s)}"; if !(__mbt_aa_3467) { panic("assertion failed at menu_level_size_wbtest.mbt:192: " + __mbt_aa_3468) } }
+  let __mbt_defer_res_3471 = { let __mbt_aa_3469 = level_size_between(s[3].0, w1, w0) && level_size_between(s[3].1, h1, h0); let __mbt_aa_3470 : String = "on its way back, between: \{level_size_text(s)}"; if !(__mbt_aa_3469) { panic("assertion failed at menu_level_size_wbtest.mbt:193: " + __mbt_aa_3470) } }
+  __mbt_defer_fn_3464()
+  __mbt_defer_res_3471
 }
 
 ///|
@@ -187,7 +187,7 @@ test "menu panel goes its width and height both ways through a wider submenu lev
 /// as they make it without a snap at the end (sizes_steady); going in again and back while that slides, the level
 /// that leaves drawn as itself.
 test "menu panel comes back to a first level with values and notes, and goes back mid-slide, without a snap" {
-  let __mbt_defer_fn_3461 = fn() -> Unit {
+  let __mbt_defer_fn_3472 = fn() -> Unit {
     {
       set_dark(Option::None)
       presenters_reset()
@@ -209,7 +209,7 @@ test "menu panel comes back to a first level with values and notes, and goes bac
     }
   })
   let s = (match level_size_steps(t, levels, panel) { Ok(__mbt_ok_22) => __mbt_ok_22, Err(__mbt_err_23) => mbt_compat::mbt_abort((__mbt_err_23).to_string()) })
-  { let __mbt_aa_3462 = level_size_between(s[3].0, s[2].0, s[0].0); let __mbt_aa_3463 : String = "on its way back: \{level_size_text(s)}"; if !(__mbt_aa_3462) { panic("assertion failed at menu_level_size_wbtest.mbt:220: " + __mbt_aa_3463) } }
+  { let __mbt_aa_3473 = level_size_between(s[3].0, s[2].0, s[0].0); let __mbt_aa_3474 : String = "on its way back: \{level_size_text(s)}"; if !(__mbt_aa_3473) { panic("assertion failed at menu_level_size_wbtest.mbt:220: " + __mbt_aa_3474) } }
   // (in again, and back before it is there: the level that leaves the one it went in to; in again after)
   view::transition(fn() {
     levels.set([MenuLevel::{ n: 2, title: "Share", kind: .MenuItems([Some(menu_item_of("Copy chat link", fn() { }))], fn(_) { menu_no_extra }), gone: fn() { } }])
@@ -218,7 +218,7 @@ test "menu panel comes back to a first level with values and notes, and goes bac
   t.back()
   // (what slides out the level it was going in to, not the first level it left before)
   t.run_for(level_size_leaving_ms)
-  { let __mbt_aa_3464 = t.find("Copy chat link") is Some(_); let __mbt_aa_3465 : String = "the level going out drawn as itself"; if !(__mbt_aa_3464) { panic("assertion failed at menu_level_size_wbtest.mbt:229: " + __mbt_aa_3465) } }
+  { let __mbt_aa_3475 = t.find("Copy chat link") is Some(_); let __mbt_aa_3476 : String = "the level going out drawn as itself"; if !(__mbt_aa_3475) { panic("assertion failed at menu_level_size_wbtest.mbt:229: " + __mbt_aa_3476) } }
   t.run_for(level_size_settle_ms)
   view::transition(fn() {
     levels.set([MenuLevel::{ n: 3, title: "Share", kind: .MenuItems([Some(menu_item_of("Copy chat link", fn() { }))], fn(_) { menu_no_extra }), gone: fn() { } }])
@@ -227,10 +227,10 @@ test "menu panel comes back to a first level with values and notes, and goes bac
   t.back()
   t.run_for(level_size_settle_ms)
   let (_, _, w, h) = mbt_compat::opt_unwrap(panel.v).placed_window_now()
-  { let __mbt_aa_3466 = (w, h); let __mbt_aa_3467 = s[0]; let __mbt_aa_3468 : String = "back at rest on the first level as it stood"; if !(__mbt_aa_3466 == __mbt_aa_3467) { panic("assert_eq failed at menu_level_size_wbtest.mbt:238" + ": " + __mbt_aa_3468) } }
-  let __mbt_defer_res_3470 = { let __mbt_aa_3469 = t.find("12 GB") is Some(_) && t.find("正在迁入另一个会话") is Some(_); mbt_compat::assert_true(__mbt_aa_3469, "menu_level_size_wbtest.mbt:239") }
-  __mbt_defer_fn_3461()
-  __mbt_defer_res_3470
+  { let __mbt_aa_3477 = (w, h); let __mbt_aa_3478 = s[0]; let __mbt_aa_3479 : String = "back at rest on the first level as it stood"; if !(__mbt_aa_3477 == __mbt_aa_3478) { panic("assert_eq failed at menu_level_size_wbtest.mbt:238" + ": " + __mbt_aa_3479) } }
+  let __mbt_defer_res_3481 = { let __mbt_aa_3480 = t.find("12 GB") is Some(_) && t.find("正在迁入另一个会话") is Some(_); mbt_compat::assert_true(__mbt_aa_3480, "menu_level_size_wbtest.mbt:239") }
+  __mbt_defer_fn_3472()
+  __mbt_defer_res_3481
 }
 
 ///|
@@ -239,7 +239,7 @@ test "menu panel comes back to a first level with values and notes, and goes bac
 /// (menu_back_row_node; before, a round `<` concentric with the corner stood 5 nearer the edge than their icons and
 /// the title 4 further in than their words).
 test "a submenu level's back and title stand on its rows' mark column and words" {
-  let __mbt_defer_fn_3471 = fn() -> Unit {
+  let __mbt_defer_fn_3482 = fn() -> Unit {
     {
       set_dark(Option::None)
       presenters_reset()
@@ -264,7 +264,7 @@ test "a submenu level's back and title stand on its rows' mark column and words"
   t.run_for(level_size_settle_ms)
   let back = t.get(.Button, label="返回")
   let row = t.get(.MenuItem, label="Maple")
-  { let __mbt_aa_3472 = (back.rect.0 - row.rect.0).abs() < 0.5 && (back.rect.2 - row.rect.2).abs() < 0.5; let __mbt_aa_3473 : String = "back at \{mbt_compat::double_to_string(back.rect.0)} \{mbt_compat::double_to_string(back.rect.2)} wide, a row at \{mbt_compat::double_to_string(row.rect.0)} \{mbt_compat::double_to_string(row.rect.2)} wide"; if !(__mbt_aa_3472) { panic("assertion failed at menu_level_size_wbtest.mbt:274: " + __mbt_aa_3473) } }
+  { let __mbt_aa_3483 = (back.rect.0 - row.rect.0).abs() < 0.5 && (back.rect.2 - row.rect.2).abs() < 0.5; let __mbt_aa_3484 : String = "back at \{mbt_compat::double_to_string(back.rect.0)} \{mbt_compat::double_to_string(back.rect.2)} wide, a row at \{mbt_compat::double_to_string(row.rect.0)} \{mbt_compat::double_to_string(row.rect.2)} wide"; if !(__mbt_aa_3483) { panic("assertion failed at menu_level_size_wbtest.mbt:274: " + __mbt_aa_3484) } }
   let word_x = fn(s : String) {
     match mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == s }) {
       Some(w) => w.1
@@ -272,19 +272,19 @@ test "a submenu level's back and title stand on its rows' mark column and words"
     }
   }
   let row_words = word_x("Maple")
-  { let __mbt_aa_3474 = row_words > 0.0 && (word_x("迁到") - row_words).abs() < 0.5; let __mbt_aa_3475 : String = "title \{mbt_compat::double_to_string(word_x("迁到"))}, rows' words \{mbt_compat::double_to_string(row_words)}"; if !(__mbt_aa_3474) { panic("assertion failed at menu_level_size_wbtest.mbt:282: " + __mbt_aa_3475) } }
-  { let __mbt_aa_3476 = t.audit(); if !(__mbt_aa_3476 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:283") } }
+  { let __mbt_aa_3485 = row_words > 0.0 && (word_x("迁到") - row_words).abs() < 0.5; let __mbt_aa_3486 : String = "title \{mbt_compat::double_to_string(word_x("迁到"))}, rows' words \{mbt_compat::double_to_string(row_words)}"; if !(__mbt_aa_3485) { panic("assertion failed at menu_level_size_wbtest.mbt:282: " + __mbt_aa_3486) } }
+  { let __mbt_aa_3487 = t.audit(); if !(__mbt_aa_3487 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:283") } }
   // (back on the first level, pressed: its rows again)
   t.click(.Button, label="返回")
   t.run_for(level_size_settle_ms)
-  let __mbt_defer_res_3478 = { let __mbt_aa_3477 = t.find("Rename") is Some(_); mbt_compat::assert_true(__mbt_aa_3477, "menu_level_size_wbtest.mbt:287") }
-  __mbt_defer_fn_3471()
-  __mbt_defer_res_3478
+  let __mbt_defer_res_3489 = { let __mbt_aa_3488 = t.find("Rename") is Some(_); mbt_compat::assert_true(__mbt_aa_3488, "menu_level_size_wbtest.mbt:287") }
+  __mbt_defer_fn_3482()
+  __mbt_defer_res_3489
 }
 
 ///|
 test "inline confirm level: right edge (200pt room) locks side with smooth position, narrow 320pt, short scrolling window, 1.3x font scale, long path + warning, and >= 4.5 contrast" {
-  let __mbt_defer_fn_3479 = fn() -> Unit {
+  let __mbt_defer_fn_3490 = fn() -> Unit {
     {
       set_dark(Option::None)
       presenters_reset()
@@ -337,7 +337,7 @@ test "inline confirm level: right edge (200pt room) locks side with smooth posit
   t.draw()
   t.run_for(level_size_rest_ms)
   let (x0, y0, w0, h0) = mbt_compat::opt_unwrap(panel.v).placed_window_now()
-  { let __mbt_aa_3480 = x0 >= 600.0; let __mbt_aa_3481 : String = "initial menu sits on Right side: x0=\{mbt_compat::double_to_string(x0)}"; if !(__mbt_aa_3480) { panic("assertion failed at menu_level_size_wbtest.mbt:358: " + __mbt_aa_3481) } }
+  { let __mbt_aa_3491 = x0 >= 600.0; let __mbt_aa_3492 : String = "initial menu sits on Right side: x0=\{mbt_compat::double_to_string(x0)}"; if !(__mbt_aa_3491) { panic("assertion failed at menu_level_size_wbtest.mbt:358: " + __mbt_aa_3492) } }
   let push_confirm = fn(n : Int) {
     view::transition(fn() {
       levels.set([MenuLevel::{
@@ -362,18 +362,18 @@ test "inline confirm level: right edge (200pt room) locks side with smooth posit
   for _ in 0..<24 {
     t.run_for(ui::frame_period_default)
     let (nx, ny, nw, _) = mbt_compat::opt_unwrap(panel.v).placed_window_now()
-    { let __mbt_aa_3482 = (nx - prev_x).abs() < 60.0; let __mbt_aa_3483 : String = "no horizontal side-flip jump on push: \{mbt_compat::double_to_string(prev_x)} -> \{mbt_compat::double_to_string(nx)}"; if !(__mbt_aa_3482) { panic("assertion failed at menu_level_size_wbtest.mbt:385: " + __mbt_aa_3483) } }
-    { let __mbt_aa_3484 = (ny - prev_y).abs() < 40.0; let __mbt_aa_3485 : String = "no vertical side-flip jump on push: \{mbt_compat::double_to_string(prev_y)} -> \{mbt_compat::double_to_string(ny)}"; if !(__mbt_aa_3484) { panic("assertion failed at menu_level_size_wbtest.mbt:386: " + __mbt_aa_3485) } }
-    { let __mbt_aa_3486 = nx + nw <= 800.0 - 7.0; let __mbt_aa_3487 : String = "clamped within right viewport edge: x=\{mbt_compat::double_to_string(nx)} w=\{mbt_compat::double_to_string(nw)}"; if !(__mbt_aa_3486) { panic("assertion failed at menu_level_size_wbtest.mbt:387: " + __mbt_aa_3487) } }
+    { let __mbt_aa_3493 = (nx - prev_x).abs() < 60.0; let __mbt_aa_3494 : String = "no horizontal side-flip jump on push: \{mbt_compat::double_to_string(prev_x)} -> \{mbt_compat::double_to_string(nx)}"; if !(__mbt_aa_3493) { panic("assertion failed at menu_level_size_wbtest.mbt:385: " + __mbt_aa_3494) } }
+    { let __mbt_aa_3495 = (ny - prev_y).abs() < 40.0; let __mbt_aa_3496 : String = "no vertical side-flip jump on push: \{mbt_compat::double_to_string(prev_y)} -> \{mbt_compat::double_to_string(ny)}"; if !(__mbt_aa_3495) { panic("assertion failed at menu_level_size_wbtest.mbt:386: " + __mbt_aa_3496) } }
+    { let __mbt_aa_3497 = nx + nw <= 800.0 - 7.0; let __mbt_aa_3498 : String = "clamped within right viewport edge: x=\{mbt_compat::double_to_string(nx)} w=\{mbt_compat::double_to_string(nw)}"; if !(__mbt_aa_3497) { panic("assertion failed at menu_level_size_wbtest.mbt:387: " + __mbt_aa_3498) } }
     prev_x = nx
     prev_y = ny
   }
   t.run_for(level_size_settle_ms)
   let (xf, yf, wf, hf) = mbt_compat::opt_unwrap(panel.v).placed_window_now()
-  { let __mbt_aa_3488 = wf > w0 && wf <= 297.0; let __mbt_aa_3489 : String = "expanded to confirm width: \{mbt_compat::double_to_string(wf)}"; if !(__mbt_aa_3488) { panic("assertion failed at menu_level_size_wbtest.mbt:393: " + __mbt_aa_3489) } }
-  { let __mbt_aa_3490 = xf >= 490.0 && xf + wf <= 800.0 - 7.0; let __mbt_aa_3491 : String = "stayed on right side clamped in viewport: x=\{mbt_compat::double_to_string(xf)} w=\{mbt_compat::double_to_string(wf)}"; if !(__mbt_aa_3490) { panic("assertion failed at menu_level_size_wbtest.mbt:394: " + __mbt_aa_3491) } }
-  { let __mbt_aa_3492 = yf >= 0.0 && yf + hf <= 600.0; let __mbt_aa_3493 : String = "within vertical bounds"; if !(__mbt_aa_3492) { panic("assertion failed at menu_level_size_wbtest.mbt:395: " + __mbt_aa_3493) } }
-  { let __mbt_aa_3494 = t.audit(); if !(__mbt_aa_3494 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:396") } }
+  { let __mbt_aa_3499 = wf > w0 && wf <= 297.0; let __mbt_aa_3500 : String = "expanded to confirm width: \{mbt_compat::double_to_string(wf)}"; if !(__mbt_aa_3499) { panic("assertion failed at menu_level_size_wbtest.mbt:393: " + __mbt_aa_3500) } }
+  { let __mbt_aa_3501 = xf >= 490.0 && xf + wf <= 800.0 - 7.0; let __mbt_aa_3502 : String = "stayed on right side clamped in viewport: x=\{mbt_compat::double_to_string(xf)} w=\{mbt_compat::double_to_string(wf)}"; if !(__mbt_aa_3501) { panic("assertion failed at menu_level_size_wbtest.mbt:394: " + __mbt_aa_3502) } }
+  { let __mbt_aa_3503 = yf >= 0.0 && yf + hf <= 600.0; let __mbt_aa_3504 : String = "within vertical bounds"; if !(__mbt_aa_3503) { panic("assertion failed at menu_level_size_wbtest.mbt:395: " + __mbt_aa_3504) } }
+  { let __mbt_aa_3505 = t.audit(); if !(__mbt_aa_3505 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:396") } }
   // Back to root menu: verify smooth return without jump
   t.back()
   prev_x = xf
@@ -381,14 +381,14 @@ test "inline confirm level: right edge (200pt room) locks side with smooth posit
   for _ in 0..<24 {
     t.run_for(ui::frame_period_default)
     let (nx, ny, _, _) = mbt_compat::opt_unwrap(panel.v).placed_window_now()
-    { let __mbt_aa_3495 = (nx - prev_x).abs() < 60.0; let __mbt_aa_3496 : String = "no horizontal jump on back: \{mbt_compat::double_to_string(prev_x)} -> \{mbt_compat::double_to_string(nx)}"; if !(__mbt_aa_3495) { panic("assertion failed at menu_level_size_wbtest.mbt:404: " + __mbt_aa_3496) } }
-    { let __mbt_aa_3497 = (ny - prev_y).abs() < 40.0; let __mbt_aa_3498 : String = "no vertical jump on back: \{mbt_compat::double_to_string(prev_y)} -> \{mbt_compat::double_to_string(ny)}"; if !(__mbt_aa_3497) { panic("assertion failed at menu_level_size_wbtest.mbt:405: " + __mbt_aa_3498) } }
+    { let __mbt_aa_3506 = (nx - prev_x).abs() < 60.0; let __mbt_aa_3507 : String = "no horizontal jump on back: \{mbt_compat::double_to_string(prev_x)} -> \{mbt_compat::double_to_string(nx)}"; if !(__mbt_aa_3506) { panic("assertion failed at menu_level_size_wbtest.mbt:404: " + __mbt_aa_3507) } }
+    { let __mbt_aa_3508 = (ny - prev_y).abs() < 40.0; let __mbt_aa_3509 : String = "no vertical jump on back: \{mbt_compat::double_to_string(prev_y)} -> \{mbt_compat::double_to_string(ny)}"; if !(__mbt_aa_3508) { panic("assertion failed at menu_level_size_wbtest.mbt:405: " + __mbt_aa_3509) } }
     prev_x = nx
     prev_y = ny
   }
   t.run_for(level_size_settle_ms)
   let (_, _, wb, hb) = mbt_compat::opt_unwrap(panel.v).placed_window_now()
-  { let __mbt_aa_3499 = (wb, hb); let __mbt_aa_3500 = (w0, h0); let __mbt_aa_3501 : String = "returned cleanly to initial menu size"; if !(__mbt_aa_3499 == __mbt_aa_3500) { panic("assert_eq failed at menu_level_size_wbtest.mbt:411" + ": " + __mbt_aa_3501) } }
+  { let __mbt_aa_3510 = (wb, hb); let __mbt_aa_3511 = (w0, h0); let __mbt_aa_3512 : String = "returned cleanly to initial menu size"; if !(__mbt_aa_3510 == __mbt_aa_3511) { panic("assert_eq failed at menu_level_size_wbtest.mbt:411" + ": " + __mbt_aa_3512) } }
   // Mid-slide reversal: push confirm -> back mid-slide -> settle cleanly without snap
   push_confirm(2)
   t.run_for(level_size_mid_ms)
@@ -399,13 +399,13 @@ test "inline confirm level: right edge (200pt room) locks side with smooth posit
   for _ in 0..<24 {
     t.run_for(ui::frame_period_default)
     let (nx, ny, _, _) = mbt_compat::opt_unwrap(panel.v).placed_window_now()
-    { let __mbt_aa_3502 = (nx - prev_x).abs() < 60.0; let __mbt_aa_3503 : String = "no horizontal jump on mid-slide reversal: \{mbt_compat::double_to_string(prev_x)} -> \{mbt_compat::double_to_string(nx)}"; if !(__mbt_aa_3502) { panic("assertion failed at menu_level_size_wbtest.mbt:422: " + __mbt_aa_3503) } }
-    { let __mbt_aa_3504 = (ny - prev_y).abs() < 40.0; let __mbt_aa_3505 : String = "no vertical jump on mid-slide reversal: \{mbt_compat::double_to_string(prev_y)} -> \{mbt_compat::double_to_string(ny)}"; if !(__mbt_aa_3504) { panic("assertion failed at menu_level_size_wbtest.mbt:423: " + __mbt_aa_3505) } }
+    { let __mbt_aa_3513 = (nx - prev_x).abs() < 60.0; let __mbt_aa_3514 : String = "no horizontal jump on mid-slide reversal: \{mbt_compat::double_to_string(prev_x)} -> \{mbt_compat::double_to_string(nx)}"; if !(__mbt_aa_3513) { panic("assertion failed at menu_level_size_wbtest.mbt:422: " + __mbt_aa_3514) } }
+    { let __mbt_aa_3515 = (ny - prev_y).abs() < 40.0; let __mbt_aa_3516 : String = "no vertical jump on mid-slide reversal: \{mbt_compat::double_to_string(prev_y)} -> \{mbt_compat::double_to_string(ny)}"; if !(__mbt_aa_3515) { panic("assertion failed at menu_level_size_wbtest.mbt:423: " + __mbt_aa_3516) } }
     prev_x = nx
     prev_y = ny
   }
   t.run_for(level_size_settle_ms)
-  { let __mbt_aa_3506 = mbt_compat::opt_unwrap(panel.v).placed_window_now().2; let __mbt_aa_3507 = w0; let __mbt_aa_3508 : String = "mid-slide reversal settles at root width"; if !(__mbt_aa_3506 == __mbt_aa_3507) { panic("assert_eq failed at menu_level_size_wbtest.mbt:428" + ": " + __mbt_aa_3508) } }
+  { let __mbt_aa_3517 = mbt_compat::opt_unwrap(panel.v).placed_window_now().2; let __mbt_aa_3518 = w0; let __mbt_aa_3519 : String = "mid-slide reversal settles at root width"; if !(__mbt_aa_3517 == __mbt_aa_3518) { panic("assert_eq failed at menu_level_size_wbtest.mbt:428" + ": " + __mbt_aa_3519) } }
 
   // 2) Short narrow window (320x220) + 1.3x font scale + very long multi-line title + warning:
   //    header+body scroll smoothly while footer [Cancel, Delete] stays permanently visible & clickable
@@ -465,28 +465,28 @@ test "inline confirm level: right edge (200pt room) locks side with smooth posit
   t2.run_for(level_size_rest_ms)
   let del_btn = t2.get(.Button, label="删除")
   let cancel_btn = t2.get(.Button, label=cancel_label)
-  { let __mbt_aa_3509 = del_btn.rect.1 + del_btn.rect.3 <= 220.0; let __mbt_aa_3510 : String = "confirm action button stays visible in short window: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = del_btn.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_3509) { panic("assertion failed at menu_level_size_wbtest.mbt:506: " + __mbt_aa_3510) } }
-  { let __mbt_aa_3511 = cancel_btn.rect.1 + cancel_btn.rect.3 <= 220.0; let __mbt_aa_3512 : String = "cancel button stays visible in short window: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = cancel_btn.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_3511) { panic("assertion failed at menu_level_size_wbtest.mbt:507: " + __mbt_aa_3512) } }
+  { let __mbt_aa_3520 = del_btn.rect.1 + del_btn.rect.3 <= 220.0; let __mbt_aa_3521 : String = "confirm action button stays visible in short window: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = del_btn.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_3520) { panic("assertion failed at menu_level_size_wbtest.mbt:506: " + __mbt_aa_3521) } }
+  { let __mbt_aa_3522 = cancel_btn.rect.1 + cancel_btn.rect.3 <= 220.0; let __mbt_aa_3523 : String = "cancel button stays visible in short window: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = cancel_btn.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_3522) { panic("assertion failed at menu_level_size_wbtest.mbt:507: " + __mbt_aa_3523) } }
   // Scroll inside the header+body scroll region, assert real scroll displacement, click Cancel & Delete, then Back
   let back_y_before = t2.get(.Button, label=back_label).rect.1
   let (px, py, pw, _) = mbt_compat::opt_unwrap(panel2.v).placed_window_now()
   t2.wheel(px + pw / 2.0, py + 40.0, 80.0)
   t2.run_for(level_size_rest_ms)
   let back_y_after = t2.get(.Button, label=back_label).rect.1
-  { let __mbt_aa_3513 = back_y_after < back_y_before - 10.0; let __mbt_aa_3514 : String = "scroll moved content upward: \{mbt_compat::double_to_string(back_y_before)} -> \{mbt_compat::double_to_string(back_y_after)}"; if !(__mbt_aa_3513) { panic("assertion failed at menu_level_size_wbtest.mbt:514: " + __mbt_aa_3514) } }
+  { let __mbt_aa_3524 = back_y_after < back_y_before - 10.0; let __mbt_aa_3525 : String = "scroll moved content upward: \{mbt_compat::double_to_string(back_y_before)} -> \{mbt_compat::double_to_string(back_y_after)}"; if !(__mbt_aa_3524) { panic("assertion failed at menu_level_size_wbtest.mbt:514: " + __mbt_aa_3525) } }
   t2.click(.Button, label=cancel_label)
   t2.click(.Button, label="删除")
-  { let __mbt_aa_3515 = cancelled.v; let __mbt_aa_3516 = 1; let __mbt_aa_3517 : String = "cancel button clickable in short window with long title"; if !(__mbt_aa_3515 == __mbt_aa_3516) { panic("assert_eq failed at menu_level_size_wbtest.mbt:517" + ": " + __mbt_aa_3517) } }
-  { let __mbt_aa_3518 = deleted.v; let __mbt_aa_3519 = 1; let __mbt_aa_3520 : String = "delete button clickable in short window with long title"; if !(__mbt_aa_3518 == __mbt_aa_3519) { panic("assert_eq failed at menu_level_size_wbtest.mbt:518" + ": " + __mbt_aa_3520) } }
-  { let __mbt_aa_3521 = t2.audit(); if !(__mbt_aa_3521 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:519") } }
+  { let __mbt_aa_3526 = cancelled.v; let __mbt_aa_3527 = 1; let __mbt_aa_3528 : String = "cancel button clickable in short window with long title"; if !(__mbt_aa_3526 == __mbt_aa_3527) { panic("assert_eq failed at menu_level_size_wbtest.mbt:517" + ": " + __mbt_aa_3528) } }
+  { let __mbt_aa_3529 = deleted.v; let __mbt_aa_3530 = 1; let __mbt_aa_3531 : String = "delete button clickable in short window with long title"; if !(__mbt_aa_3529 == __mbt_aa_3530) { panic("assert_eq failed at menu_level_size_wbtest.mbt:518" + ": " + __mbt_aa_3531) } }
+  { let __mbt_aa_3532 = t2.audit(); if !(__mbt_aa_3532 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:519") } }
   // Back from scrolled confirm state: leaving snapshot preserves scrolled y offset on frame 1 (does not jump to top)
   let warn_y_before = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t2.words()).find_first(fn(w) { w.0.contains("同时移除关联的快捷入口") })).2
   t2.back()
   t2.frame()
   let warn_y_leaving = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t2.words()).find_first(fn(w) { w.0.contains("同时移除关联的快捷入口") })).2
-  { let __mbt_aa_3522 = (warn_y_leaving - warn_y_before).abs() <= 2.0; let __mbt_aa_3523 : String = "leaving confirm snapshot preserves scrolled vertical position: \{mbt_compat::double_to_string(warn_y_before)} -> \{mbt_compat::double_to_string(warn_y_leaving)}"; if !(__mbt_aa_3522) { panic("assertion failed at menu_level_size_wbtest.mbt:525: " + __mbt_aa_3523) } }
+  { let __mbt_aa_3533 = (warn_y_leaving - warn_y_before).abs() <= 2.0; let __mbt_aa_3534 : String = "leaving confirm snapshot preserves scrolled vertical position: \{mbt_compat::double_to_string(warn_y_before)} -> \{mbt_compat::double_to_string(warn_y_leaving)}"; if !(__mbt_aa_3533) { panic("assertion failed at menu_level_size_wbtest.mbt:525: " + __mbt_aa_3534) } }
   t2.run_for(level_size_settle_ms)
-  { let __mbt_aa_3524 = t2.find("编辑") is Some(_); let __mbt_aa_3525 : String = "Back from scrolled confirm returns to menu"; if !(__mbt_aa_3524) { panic("assertion failed at menu_level_size_wbtest.mbt:530: " + __mbt_aa_3525) } }
+  { let __mbt_aa_3535 = t2.find("编辑") is Some(_); let __mbt_aa_3536 : String = "Back from scrolled confirm returns to menu"; if !(__mbt_aa_3535) { panic("assertion failed at menu_level_size_wbtest.mbt:530: " + __mbt_aa_3536) } }
 
   // 2b) Real pill_morph capsule anchor (`bar_pill_group_node`): draw first so pill layout completes before opening
   //     the menu via click (hits the live liquid-pill morph branch), then push confirm and assert zero frame-0 jump
@@ -542,30 +542,30 @@ test "inline confirm level: right edge (200pt room) locks side with smooth posit
   // First frame after transition must keep right edge pinned (`along=End`) and vertical origin exact (zero δ jump)
   tp.frame()
   let (px1, py1, pw1, _) = mbt_compat::opt_unwrap(pill_panel.v).placed_window_now()
-  { let __mbt_aa_3526 = ((px1 + pw1) - (px0 + pw0)).abs() < 0.5 && (py1 - py0).abs() < 0.5 && (px1 - px0).abs() < 15.0; let __mbt_aa_3527 : String = "pill_morph first-frame smooth expansion with zero jump: (\{mbt_compat::double_to_string(px0)}, \{mbt_compat::double_to_string(py0)}, \{mbt_compat::double_to_string(pw0)}) -> (\{mbt_compat::double_to_string(px1)}, \{mbt_compat::double_to_string(py1)}, \{mbt_compat::double_to_string(pw1)})"; if !(__mbt_aa_3526) { panic("assertion failed at menu_level_size_wbtest.mbt:605: " + __mbt_aa_3527) } }
+  { let __mbt_aa_3537 = ((px1 + pw1) - (px0 + pw0)).abs() < 0.5 && (py1 - py0).abs() < 0.5 && (px1 - px0).abs() < 15.0; let __mbt_aa_3538 : String = "pill_morph first-frame smooth expansion with zero jump: (\{mbt_compat::double_to_string(px0)}, \{mbt_compat::double_to_string(py0)}, \{mbt_compat::double_to_string(pw0)}) -> (\{mbt_compat::double_to_string(px1)}, \{mbt_compat::double_to_string(py1)}, \{mbt_compat::double_to_string(pw1)})"; if !(__mbt_aa_3537) { panic("assertion failed at menu_level_size_wbtest.mbt:605: " + __mbt_aa_3538) } }
   tp.run_for(level_size_settle_ms)
   tp.back()
   tp.run_for(level_size_settle_ms)
-  { let __mbt_aa_3528 = tp.audit(); if !(__mbt_aa_3528 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:612") } }
+  { let __mbt_aa_3539 = tp.audit(); if !(__mbt_aa_3539 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:612") } }
 
   // 3) Contrast >= 4.5:1 for warning ink on light glass (#F5F5F7), dark glass (#4F5053), and solid panel grounds
   set_dark(Some(false))
   let light_warn = menu_confirm_warning_ink()
   let light_solid_bg = panel_ground()
-  { let __mbt_aa_3529 = ui::contrast_ratio(light_warn, 0xF5F5F7FFL) >= 4.5; let __mbt_aa_3530 : String = "light glass warning contrast >= 4.5"; if !(__mbt_aa_3529) { panic("assertion failed at menu_level_size_wbtest.mbt:618: " + __mbt_aa_3530) } }
-  { let __mbt_aa_3531 = ui::contrast_ratio(light_warn, light_solid_bg) >= 4.5; let __mbt_aa_3532 : String = "light solid warning contrast >= 4.5"; if !(__mbt_aa_3531) { panic("assertion failed at menu_level_size_wbtest.mbt:619: " + __mbt_aa_3532) } }
+  { let __mbt_aa_3540 = ui::contrast_ratio(light_warn, 0xF5F5F7FFL) >= 4.5; let __mbt_aa_3541 : String = "light glass warning contrast >= 4.5"; if !(__mbt_aa_3540) { panic("assertion failed at menu_level_size_wbtest.mbt:618: " + __mbt_aa_3541) } }
+  { let __mbt_aa_3542 = ui::contrast_ratio(light_warn, light_solid_bg) >= 4.5; let __mbt_aa_3543 : String = "light solid warning contrast >= 4.5"; if !(__mbt_aa_3542) { panic("assertion failed at menu_level_size_wbtest.mbt:619: " + __mbt_aa_3543) } }
   set_dark(Some(true))
   let dark_warn = menu_confirm_warning_ink()
   let dark_solid_bg = panel_ground()
-  { let __mbt_aa_3533 = ui::contrast_ratio(dark_warn, 0x4F5053FFL) >= 4.5; let __mbt_aa_3534 : String = "dark glass warning contrast >= 4.5"; if !(__mbt_aa_3533) { panic("assertion failed at menu_level_size_wbtest.mbt:623: " + __mbt_aa_3534) } }
-  let __mbt_defer_res_3537 = { let __mbt_aa_3535 = ui::contrast_ratio(dark_warn, dark_solid_bg) >= 4.5; let __mbt_aa_3536 : String = "dark solid warning contrast >= 4.5"; if !(__mbt_aa_3535) { panic("assertion failed at menu_level_size_wbtest.mbt:624: " + __mbt_aa_3536) } }
-  __mbt_defer_fn_3479()
-  __mbt_defer_res_3537
+  { let __mbt_aa_3544 = ui::contrast_ratio(dark_warn, 0x4F5053FFL) >= 4.5; let __mbt_aa_3545 : String = "dark glass warning contrast >= 4.5"; if !(__mbt_aa_3544) { panic("assertion failed at menu_level_size_wbtest.mbt:623: " + __mbt_aa_3545) } }
+  let __mbt_defer_res_3548 = { let __mbt_aa_3546 = ui::contrast_ratio(dark_warn, dark_solid_bg) >= 4.5; let __mbt_aa_3547 : String = "dark solid warning contrast >= 4.5"; if !(__mbt_aa_3546) { panic("assertion failed at menu_level_size_wbtest.mbt:624: " + __mbt_aa_3547) } }
+  __mbt_defer_fn_3490()
+  __mbt_defer_res_3548
 }
 
 ///|
 test "menu_node_by and pick_node opened Left/Right from inside a floating panel align to host outer edge with floating_surface_gap (8pt)" {
-  let __mbt_defer_fn_3538 = fn() -> Unit {
+  let __mbt_defer_fn_3549 = fn() -> Unit {
     {
       set_dark(Option::None)
       presenters_reset()
@@ -613,19 +613,19 @@ test "menu_node_by and pick_node opened Left/Right from inside a floating panel 
   t.run_for(level_size_settle_ms)
   let menu_rect = t.get(view::Role::Menu, label="").rect
   let gap_menu = menu_rect.0 - host_right
-  { let __mbt_aa_3539 = (gap_menu - floating_surface_gap).abs() <= 0.5; let __mbt_aa_3540 : String = "menu opened Right inside panel_node must keep floating_surface_gap (8pt): host_right=\{mbt_compat::double_to_string(host_right)}, menu_left=\{mbt_compat::double_to_string(menu_rect.0)}, gap=\{mbt_compat::double_to_string(gap_menu)}"; if !(__mbt_aa_3539) { panic("assertion failed at menu_level_size_wbtest.mbt:692: " + __mbt_aa_3540) } }
+  { let __mbt_aa_3550 = (gap_menu - floating_surface_gap).abs() <= 0.5; let __mbt_aa_3551 : String = "menu opened Right inside panel_node must keep floating_surface_gap (8pt): host_right=\{mbt_compat::double_to_string(host_right)}, menu_left=\{mbt_compat::double_to_string(menu_rect.0)}, gap=\{mbt_compat::double_to_string(gap_menu)}"; if !(__mbt_aa_3550) { panic("assertion failed at menu_level_size_wbtest.mbt:692: " + __mbt_aa_3551) } }
   // Push inline confirm level: gap must stay exactly 8pt
   t.tap_text("删除")
   t.run_for(level_size_settle_ms)
   let confirm_rect = t.get(.Dialog, label="删除预设？").rect
   let gap_confirm = confirm_rect.0 - host_right
-  { let __mbt_aa_3541 = (gap_confirm - floating_surface_gap).abs() <= 0.5; let __mbt_aa_3542 : String = "inline confirm level must keep floating_surface_gap (8pt): host_right=\{mbt_compat::double_to_string(host_right)}, confirm_left=\{mbt_compat::double_to_string(confirm_rect.0)}, gap=\{mbt_compat::double_to_string(gap_confirm)}"; if !(__mbt_aa_3541) { panic("assertion failed at menu_level_size_wbtest.mbt:701: " + __mbt_aa_3542) } }
-  { let __mbt_aa_3543 = (confirm_rect.2 - menu_confirm_w).abs() <= 0.5; let __mbt_aa_3544 : String = "inline confirm width at 1.0x words_scale must stay 296pt: \{mbt_compat::double_to_string(confirm_rect.2)}"; if !(__mbt_aa_3543) { panic("assertion failed at menu_level_size_wbtest.mbt:705: " + __mbt_aa_3544) } }
+  { let __mbt_aa_3552 = (gap_confirm - floating_surface_gap).abs() <= 0.5; let __mbt_aa_3553 : String = "inline confirm level must keep floating_surface_gap (8pt): host_right=\{mbt_compat::double_to_string(host_right)}, confirm_left=\{mbt_compat::double_to_string(confirm_rect.0)}, gap=\{mbt_compat::double_to_string(gap_confirm)}"; if !(__mbt_aa_3552) { panic("assertion failed at menu_level_size_wbtest.mbt:701: " + __mbt_aa_3553) } }
+  { let __mbt_aa_3554 = (confirm_rect.2 - menu_confirm_w).abs() <= 0.5; let __mbt_aa_3555 : String = "inline confirm width at 1.0x words_scale must stay 296pt: \{mbt_compat::double_to_string(confirm_rect.2)}"; if !(__mbt_aa_3554) { panic("assertion failed at menu_level_size_wbtest.mbt:705: " + __mbt_aa_3555) } }
   // At 1.3x words_scale in a wide window, confirm width scales proportionally up to submenu_max_w (380pt)
   t.set_font_scale(1.3)
   t.run_for(level_size_settle_ms)
   let confirm_rect_130 = t.get(.Dialog, label="删除预设？").rect
-  { let __mbt_aa_3545 = (confirm_rect_130.2 - submenu_max_w).abs() <= 0.5; let __mbt_aa_3546 : String = "inline confirm width at 1.3x words_scale must scale to submenu_max_w (380pt): \{mbt_compat::double_to_string(confirm_rect_130.2)}"; if !(__mbt_aa_3545) { panic("assertion failed at menu_level_size_wbtest.mbt:713: " + __mbt_aa_3546) } }
+  { let __mbt_aa_3556 = (confirm_rect_130.2 - submenu_max_w).abs() <= 0.5; let __mbt_aa_3557 : String = "inline confirm width at 1.3x words_scale must scale to submenu_max_w (380pt): \{mbt_compat::double_to_string(confirm_rect_130.2)}"; if !(__mbt_aa_3556) { panic("assertion failed at menu_level_size_wbtest.mbt:713: " + __mbt_aa_3557) } }
   t.set_font_scale(1.0)
   t.run_for(level_size_settle_ms)
   t.key(ui::key_escape)
@@ -635,8 +635,8 @@ test "menu_node_by and pick_node opened Left/Right from inside a floating panel 
   t.run_for(level_size_settle_ms)
   let pick_rect = t.get(.Dialog, label="目标列表").rect
   let gap_pick = pick_rect.0 - host_right
-  { let __mbt_aa_3547 = (gap_pick - floating_surface_gap).abs() <= 0.5; let __mbt_aa_3548 : String = "long pick_node opened Right inside panel_node must keep floating_surface_gap (8pt): host_right=\{mbt_compat::double_to_string(host_right)}, pick_left=\{mbt_compat::double_to_string(pick_rect.0)}, gap=\{mbt_compat::double_to_string(gap_pick)}"; if !(__mbt_aa_3547) { panic("assertion failed at menu_level_size_wbtest.mbt:726: " + __mbt_aa_3548) } }
-  let __mbt_defer_res_3550 = { let __mbt_aa_3549 = t.audit(); if !(__mbt_aa_3549 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:730") } }
-  __mbt_defer_fn_3538()
-  __mbt_defer_res_3550
+  { let __mbt_aa_3558 = (gap_pick - floating_surface_gap).abs() <= 0.5; let __mbt_aa_3559 : String = "long pick_node opened Right inside panel_node must keep floating_surface_gap (8pt): host_right=\{mbt_compat::double_to_string(host_right)}, pick_left=\{mbt_compat::double_to_string(pick_rect.0)}, gap=\{mbt_compat::double_to_string(gap_pick)}"; if !(__mbt_aa_3558) { panic("assertion failed at menu_level_size_wbtest.mbt:726: " + __mbt_aa_3559) } }
+  let __mbt_defer_res_3561 = { let __mbt_aa_3560 = t.audit(); if !(__mbt_aa_3560 == []) { panic("assert_eq failed at menu_level_size_wbtest.mbt:730") } }
+  __mbt_defer_fn_3549()
+  __mbt_defer_res_3561
 }

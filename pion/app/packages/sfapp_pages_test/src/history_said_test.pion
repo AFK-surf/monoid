@@ -58,10 +58,10 @@ test "the history's details on a phone, the model's name at its longest, at the 
       for scale in [1.0, 1.3] {
         let t = sfapptest::screen_in("history-details", win, "zh", said=true, font_scale=scale, loc="src/sfapp_pages_test/history_said_test.mbt:42:13-42:81@stillfail")
         let wrong = name_line_wrong(t, "phone, words at \{mbt_compat::double_to_string(scale)}", "Opus 5.5 — ", " · ", win.1, "sfapp/history.mbt")
-        { let __mbt_aa_2320 = wrong; let __mbt_aa_2321 = ""; if !(__mbt_aa_2320 == __mbt_aa_2321) { panic("assert_eq failed at history_said_test.mbt:44") } }
+        { let __mbt_aa_2376 = wrong; let __mbt_aa_2377 = ""; if !(__mbt_aa_2376 == __mbt_aa_2377) { panic("assert_eq failed at history_said_test.mbt:44") } }
       }
     }
-    _ => { { let __mbt_aa_2319 = "no phone window in corner_windows"; mbt_compat::fail(__mbt_aa_2319, "history_said_test.mbt:39") } }
+    _ => { { let __mbt_aa_2375 = "no phone window in corner_windows"; mbt_compat::fail(__mbt_aa_2375, "history_said_test.mbt:39") } }
   }
 }
 
@@ -74,9 +74,9 @@ test "the station an agent's history runs on, its name at its longest beside a c
         let win = sfapptest::corner_windows[i]
         let t = sfapptest::screen_in("history-details", win, "zh", said=true, loc="src/sfapp_pages_test/history_said_test.mbt:53:13-53:63@stillfail")
         let wrong = name_line_wrong(t, "\{name} history-details", "Willow — ", " · MacBook", win.1, "sfdesk/history.mbt")
-        { let __mbt_aa_2323 = wrong; let __mbt_aa_2324 = ""; if !(__mbt_aa_2323 == __mbt_aa_2324) { panic("assert_eq failed at history_said_test.mbt:55") } }
+        { let __mbt_aa_2379 = wrong; let __mbt_aa_2380 = ""; if !(__mbt_aa_2379 == __mbt_aa_2380) { panic("assert_eq failed at history_said_test.mbt:55") } }
       }
-      _ => { { let __mbt_aa_2322 = "no \{name} window in corner_windows"; mbt_compat::fail(__mbt_aa_2322, "history_said_test.mbt:51") } }
+      _ => { { let __mbt_aa_2378 = "no \{name} window in corner_windows"; mbt_compat::fail(__mbt_aa_2378, "history_said_test.mbt:51") } }
     }
   }
 }

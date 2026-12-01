@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -208,7 +208,7 @@ pub fn folder_view_node(parent : view::View, src : sfbase::Source, f : FolderOf,
             chosen: fn() { b.is_chosen(src, in_.path, name) },
             renaming: fn() { b.renaming() == Some(row_key(in_.path, name)) },
             rename: fn(to) { b.rename(src, in_.path, signals::untracked(e), to) },
-            drop: if signals::untracked(e).dir { into({ let __mbt_su_b_3209 : sfbase::DriveAt = in_; sfbase::DriveAt::{ station: __mbt_su_b_3209.station, root: __mbt_su_b_3209.root, path: sfbase::dv_join(in_.path, name) } }) } else { Option::None },
+            drop: if signals::untracked(e).dir { into({ let __mbt_su_b_3429 : sfbase::DriveAt = in_; sfbase::DriveAt::{ station: __mbt_su_b_3429.station, root: __mbt_su_b_3429.root, path: sfbase::dv_join(in_.path, name) } }) } else { Option::None },
           }
         },
         drop_on: into,

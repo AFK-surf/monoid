@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "motion"
@@ -334,7 +334,7 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
 fn fold_look_tape(s : Double, col : Double, top : Double, foot : Double, x? : Double) -> FoldLook {
   let x = match x { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
-  { let __mbt_su_b_50 : FoldLook = fold_look_of(PaneRoom::{ gated: false, bare: false, crowded: false, on_fold: Option::None, bar: false, peek: false, s: s, top: top, foot: foot }, 0.0); FoldLook::{ x: x, col: col, aside: __mbt_su_b_50.aside, bar_pl: __mbt_su_b_50.bar_pl, bar_ml: __mbt_su_b_50.bar_ml, bar_mr: __mbt_su_b_50.bar_mr, brand: __mbt_su_b_50.brand, band: __mbt_su_b_50.band, mark: __mbt_su_b_50.mark, ml: bar_in_now(), mt: bar_in_now(), mr: bar_gap_now(), mb: bar_in_now(), line: 1.0, showing: __mbt_su_b_50.showing, blur: closed_shadow.0, fall: closed_shadow.1, shade: closed_shadow.2, corner: __mbt_su_b_50.corner, glass: 0.0, ground: apart_ground(), side_w: __mbt_su_b_50.side_w, rail_w: __mbt_su_b_50.rail_w, rail_pl: __mbt_su_b_50.rail_pl, rail_pt: __mbt_su_b_50.rail_pt, rail_pb: __mbt_su_b_50.rail_pb, rail_top: __mbt_su_b_50.rail_top, edge: __mbt_su_b_50.edge } }
+  { let __mbt_su_b_80 : FoldLook = fold_look_of(PaneRoom::{ gated: false, bare: false, crowded: false, on_fold: Option::None, bar: false, peek: false, s: s, top: top, foot: foot }, 0.0); FoldLook::{ x: x, col: col, aside: __mbt_su_b_80.aside, bar_pl: __mbt_su_b_80.bar_pl, bar_ml: __mbt_su_b_80.bar_ml, bar_mr: __mbt_su_b_80.bar_mr, brand: __mbt_su_b_80.brand, band: __mbt_su_b_80.band, mark: __mbt_su_b_80.mark, ml: bar_in_now(), mt: bar_in_now(), mr: bar_gap_now(), mb: bar_in_now(), line: 1.0, showing: __mbt_su_b_80.showing, blur: closed_shadow.0, fall: closed_shadow.1, shade: closed_shadow.2, corner: __mbt_su_b_80.corner, glass: 0.0, ground: apart_ground(), side_w: __mbt_su_b_80.side_w, rail_w: __mbt_su_b_80.rail_w, rail_pl: __mbt_su_b_80.rail_pl, rail_pt: __mbt_su_b_80.rail_pt, rail_pb: __mbt_su_b_80.rail_pb, rail_top: __mbt_su_b_80.rail_top, edge: __mbt_su_b_80.edge } }
 }
 
 ///|

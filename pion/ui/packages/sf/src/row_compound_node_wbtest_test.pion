@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -120,11 +120,11 @@ test "rows said in parts are drawn as link_row_node's, narrow and wide, mouse an
         let now = compound_drawn(t)
         let only_old = mbt_compat::arr_filter(old, fn(x) { !now.contains(x) })
         let only_now = mbt_compat::arr_filter(now, fn(x) { !old.contains(x) })
-        { let __mbt_aa_7344 = now; let __mbt_aa_7345 = old; let __mbt_aa_7346 : String = "\{at}\nonly link_row_node's:\n\{only_old.join("\n")}\nonly row_box_node's:\n\{only_now.join("\n")}"; if !(__mbt_aa_7344 == __mbt_aa_7345) { panic("assert_eq failed at row_compound_node_wbtest.mbt:108" + ": " + __mbt_aa_7346) } }
-        { let __mbt_aa_7347 = t.audit(); let __mbt_aa_7348 : String = at; if !(__mbt_aa_7347 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:109" + ": " + __mbt_aa_7348) } }
-        { let __mbt_aa_7349 = t.corner_faults(); let __mbt_aa_7350 : String = at; if !(__mbt_aa_7349 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:110" + ": " + __mbt_aa_7350) } }
-        { let __mbt_aa_7351 = t.first_line_faults(); let __mbt_aa_7352 : String = at; if !(__mbt_aa_7351 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:111" + ": " + __mbt_aa_7352) } }
-        { let __mbt_aa_7353 = t.beside_faults(); let __mbt_aa_7354 : String = at; if !(__mbt_aa_7353 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:112" + ": " + __mbt_aa_7354) } }
+        { let __mbt_aa_7355 = now; let __mbt_aa_7356 = old; let __mbt_aa_7357 : String = "\{at}\nonly link_row_node's:\n\{only_old.join("\n")}\nonly row_box_node's:\n\{only_now.join("\n")}"; if !(__mbt_aa_7355 == __mbt_aa_7356) { panic("assert_eq failed at row_compound_node_wbtest.mbt:108" + ": " + __mbt_aa_7357) } }
+        { let __mbt_aa_7358 = t.audit(); let __mbt_aa_7359 : String = at; if !(__mbt_aa_7358 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:109" + ": " + __mbt_aa_7359) } }
+        { let __mbt_aa_7360 = t.corner_faults(); let __mbt_aa_7361 : String = at; if !(__mbt_aa_7360 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:110" + ": " + __mbt_aa_7361) } }
+        { let __mbt_aa_7362 = t.first_line_faults(); let __mbt_aa_7363 : String = at; if !(__mbt_aa_7362 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:111" + ": " + __mbt_aa_7363) } }
+        { let __mbt_aa_7364 = t.beside_faults(); let __mbt_aa_7365 : String = at; if !(__mbt_aa_7364 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:112" + ": " + __mbt_aa_7365) } }
       }
     }
   }
@@ -135,9 +135,9 @@ test "an icon before a row's title stays on its first line as its note takes lin
   let t = compound_case(true, false, 2, 1.3)
   let (_, ty, _, th) = mbt_compat::opt_unwrap(t.rect_of("Station"))
   let (_, ny, _, nh) = mbt_compat::opt_unwrap(t.rect_of("下载完成后会在下次打开时自动安装，安装前不会打断正在进行的对话"))
-  { let __mbt_aa_7355 = nh > th * 1.5; let __mbt_aa_7356 : String = "the note on lines of its own: \{mbt_compat::double_to_string(nh)} against \{mbt_compat::double_to_string(th)}"; if !(__mbt_aa_7355) { panic("assertion failed at row_compound_node_wbtest.mbt:123: " + __mbt_aa_7356) } }
-  { let __mbt_aa_7357 = ny >= ty + th - 0.5; let __mbt_aa_7358 : String = "the note under the title"; if !(__mbt_aa_7357) { panic("assertion failed at row_compound_node_wbtest.mbt:124: " + __mbt_aa_7358) } }
-  { let __mbt_aa_7359 = t.first_line_faults(); if !(__mbt_aa_7359 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:125") } }
+  { let __mbt_aa_7366 = nh > th * 1.5; let __mbt_aa_7367 : String = "the note on lines of its own: \{mbt_compat::double_to_string(nh)} against \{mbt_compat::double_to_string(th)}"; if !(__mbt_aa_7366) { panic("assertion failed at row_compound_node_wbtest.mbt:123: " + __mbt_aa_7367) } }
+  { let __mbt_aa_7368 = ny >= ty + th - 0.5; let __mbt_aa_7369 : String = "the note under the title"; if !(__mbt_aa_7368) { panic("assertion failed at row_compound_node_wbtest.mbt:124: " + __mbt_aa_7369) } }
+  { let __mbt_aa_7370 = t.first_line_faults(); if !(__mbt_aa_7370 == []) { panic("assert_eq failed at row_compound_node_wbtest.mbt:125") } }
 }
 
 ///|
@@ -167,19 +167,19 @@ test "a row said in parts: pressed, it does what it is given; busy, nothing unti
     |> ignore
   })
   t.draw()
-  { let __mbt_aa_7360 = narrow.v; mbt_compat::assert_true(__mbt_aa_7360, "row_compound_node_wbtest.mbt:155") }
-  { let __mbt_aa_7361 = !under.v; mbt_compat::assert_true(__mbt_aa_7361, "row_compound_node_wbtest.mbt:156") }
+  { let __mbt_aa_7371 = narrow.v; mbt_compat::assert_true(__mbt_aa_7371, "row_compound_node_wbtest.mbt:155") }
+  { let __mbt_aa_7372 = !under.v; mbt_compat::assert_true(__mbt_aa_7372, "row_compound_node_wbtest.mbt:156") }
   t.tap_text("更新日志")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7362 = gone.v; let __mbt_aa_7363 = 1; if !(__mbt_aa_7362 == __mbt_aa_7363) { panic("assert_eq failed at row_compound_node_wbtest.mbt:159") } }
+  { let __mbt_aa_7373 = gone.v; let __mbt_aa_7374 = 1; if !(__mbt_aa_7373 == __mbt_aa_7374) { panic("assert_eq failed at row_compound_node_wbtest.mbt:159") } }
   t.tap_text("删除这台设备")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7364 = done.v; let __mbt_aa_7365 = 0; if !(__mbt_aa_7364 == __mbt_aa_7365) { panic("assert_eq failed at row_compound_node_wbtest.mbt:162") } }
+  { let __mbt_aa_7375 = done.v; let __mbt_aa_7376 = 0; if !(__mbt_aa_7375 == __mbt_aa_7376) { panic("assert_eq failed at row_compound_node_wbtest.mbt:162") } }
   busy.set(false)
   t.draw()
   t.tap_text("删除这台设备")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7366 = done.v; let __mbt_aa_7367 = 1; if !(__mbt_aa_7366 == __mbt_aa_7367) { panic("assert_eq failed at row_compound_node_wbtest.mbt:167") } }
-  { let __mbt_aa_7368 = t.query(view::Role::Link, label="更新日志") is Some(_); mbt_compat::assert_true(__mbt_aa_7368, "row_compound_node_wbtest.mbt:168") }
-  { let __mbt_aa_7369 = t.query(view::Role::Link, label="still.fail 1.0.42") is Option::None; mbt_compat::assert_true(__mbt_aa_7369, "row_compound_node_wbtest.mbt:169") }
+  { let __mbt_aa_7377 = done.v; let __mbt_aa_7378 = 1; if !(__mbt_aa_7377 == __mbt_aa_7378) { panic("assert_eq failed at row_compound_node_wbtest.mbt:167") } }
+  { let __mbt_aa_7379 = t.query(view::Role::Link, label="更新日志") is Some(_); mbt_compat::assert_true(__mbt_aa_7379, "row_compound_node_wbtest.mbt:168") }
+  { let __mbt_aa_7380 = t.query(view::Role::Link, label="still.fail 1.0.42") is Option::None; mbt_compat::assert_true(__mbt_aa_7380, "row_compound_node_wbtest.mbt:169") }
 }

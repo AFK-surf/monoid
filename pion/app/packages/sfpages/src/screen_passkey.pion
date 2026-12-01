@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "hostapi"
 import "mbt_compat"
@@ -177,13 +177,13 @@ fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
     (looking.v)()
     looking.v = fn() { }
   }
-  let __mbt_cap_26_c = c; let __mbt_cap_26_looking = looking; let __mbt_cap_26_s = s; ()
+  let __mbt_cap_28_c = c; let __mbt_cap_28_looking = looking; let __mbt_cap_28_s = s; ()
 
   c.owns(stop_looking) |> ignore
   c.reacts(fn() { s.passkey_step.get() }, fn(step) {
     stop_looking()
     if step == "asking" {
-      __mbt_local_passkey_sign_node_look_26(__mbt_cap_26_c, __mbt_cap_26_looking, __mbt_cap_26_s, s.passkey_gen, s.passkey_owner_principal)
+      __mbt_local_passkey_sign_node_look_28(__mbt_cap_28_c, __mbt_cap_28_looking, __mbt_cap_28_s, s.passkey_gen, s.passkey_owner_principal)
     }
   })
   let ask = fn() {
@@ -237,25 +237,25 @@ fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
     }, loc="src/sfpages/screen_passkey.mbt:210:5-253:7@stillfail")
   }, loc="src/sfpages/screen_passkey.mbt:206:3-254:5@stillfail")
 }
-fn __mbt_local_passkey_sign_node_look_26(__mbt_cap_26_c : view::View, __mbt_cap_26_looking : mbt_compat::Ref[() -> Unit], __mbt_cap_26_s : ScreenSess, expected_gen : Int, expected_principal : String) -> Unit {
-  __mbt_cap_26_looking.v = fn() { }
-  if !__mbt_cap_26_c.alive() {
+fn __mbt_local_passkey_sign_node_look_28(__mbt_cap_28_c : view::View, __mbt_cap_28_looking : mbt_compat::Ref[() -> Unit], __mbt_cap_28_s : ScreenSess, expected_gen : Int, expected_principal : String) -> Unit {
+  __mbt_cap_28_looking.v = fn() { }
+  if !__mbt_cap_28_c.alive() {
     return
   }
-  if !__mbt_cap_26_s.is_active_principal() ||
-  __mbt_cap_26_s.passkey_gen != expected_gen ||
-  __mbt_cap_26_s.passkey_owner_principal != expected_principal {
-    if __mbt_cap_26_s.passkey_gen == expected_gen && __mbt_cap_26_s.passkey_run is Some(_) {
-      __mbt_cap_26_s.passkey_stop()
+  if !__mbt_cap_28_s.is_active_principal() ||
+  __mbt_cap_28_s.passkey_gen != expected_gen ||
+  __mbt_cap_28_s.passkey_owner_principal != expected_principal {
+    if __mbt_cap_28_s.passkey_gen == expected_gen && __mbt_cap_28_s.passkey_run is Some(_) {
+      __mbt_cap_28_s.passkey_stop()
     }
     return
   }
-  match __mbt_cap_26_s.passkey_run {
+  match __mbt_cap_28_s.passkey_run {
     Some(r) =>
     if r.done() is Some(_) {
-      __mbt_cap_26_s.passkey_took(expected_gen, expected_principal)
+      __mbt_cap_28_s.passkey_took(expected_gen, expected_principal)
     } else {
-      __mbt_cap_26_looking.v = __mbt_cap_26_c.at_moment(__mbt_cap_26_c.logic_at() + passkey_look_ms, fn() { __mbt_local_passkey_sign_node_look_26(__mbt_cap_26_c, __mbt_cap_26_looking, __mbt_cap_26_s, expected_gen, expected_principal) }, later=true, loc="src/sfpages/screen_passkey.mbt:188:25-188:129@stillfail")
+      __mbt_cap_28_looking.v = __mbt_cap_28_c.at_moment(__mbt_cap_28_c.logic_at() + passkey_look_ms, fn() { __mbt_local_passkey_sign_node_look_28(__mbt_cap_28_c, __mbt_cap_28_looking, __mbt_cap_28_s, expected_gen, expected_principal) }, later=true, loc="src/sfpages/screen_passkey.mbt:188:25-188:129@stillfail")
     }
     Option::None => ()
   }

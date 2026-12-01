@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "sfbase"
@@ -45,9 +45,9 @@ test "the page on top told whole: a new chat put on and taken off in one change 
   sfbase::app.nav.pop() |> ignore
   signals::end_batch()
   t.draw()
-  { let __mbt_aa_279 = page_switch.was == Some(switch_chat()); mbt_compat::assert_true(__mbt_aa_279, "switch_said_wbtest.mbt:33") }
+  { let __mbt_aa_309 = page_switch.was == Some(switch_chat()); mbt_compat::assert_true(__mbt_aa_309, "switch_said_wbtest.mbt:33") }
   // (no new chat come to: nothing put back)
-  { let __mbt_aa_280 = (sfbase::fresh.room.get(), sfbase::fresh.foot.get()); let __mbt_aa_281 = (5.0, 5.0); if !(__mbt_aa_280 == __mbt_aa_281) { panic("assert_eq failed at switch_said_wbtest.mbt:35") } }
+  { let __mbt_aa_310 = (sfbase::fresh.room.get(), sfbase::fresh.foot.get()); let __mbt_aa_311 = (5.0, 5.0); if !(__mbt_aa_310 == __mbt_aa_311) { panic("assert_eq failed at switch_said_wbtest.mbt:35") } }
 }
 
 ///|
@@ -55,13 +55,13 @@ test "the page on top told apart: a new chat come to, then left for the chat, no
   let t = switch_said_tester()
   sfbase::app.nav.push(sfbase::Page::NewChat)
   // (come to: put back as its page begins)
-  { let __mbt_aa_282 = page_switch.was == Some(.NewChat); mbt_compat::assert_true(__mbt_aa_282, "switch_said_wbtest.mbt:43") }
-  { let __mbt_aa_283 = sfbase::fresh.room.get(); let __mbt_aa_284 = 0.0; if !(__mbt_aa_283 == __mbt_aa_284) { panic("assert_eq failed at switch_said_wbtest.mbt:44") } }
+  { let __mbt_aa_312 = page_switch.was == Some(.NewChat); mbt_compat::assert_true(__mbt_aa_312, "switch_said_wbtest.mbt:43") }
+  { let __mbt_aa_313 = sfbase::fresh.room.get(); let __mbt_aa_314 = 0.0; if !(__mbt_aa_313 == __mbt_aa_314) { panic("assert_eq failed at switch_said_wbtest.mbt:44") } }
   sfbase::fresh.room.set(5.0)
   sfbase::app.nav.pop() |> ignore
   // (left for another chat: gone at once, nothing of it set leaving over the chat)
-  { let __mbt_aa_285 = page_switch.was == Some(switch_chat()); mbt_compat::assert_true(__mbt_aa_285, "switch_said_wbtest.mbt:48") }
-  { let __mbt_aa_286 = sfbase::fresh.room.get(); let __mbt_aa_287 = 5.0; if !(__mbt_aa_286 == __mbt_aa_287) { panic("assert_eq failed at switch_said_wbtest.mbt:49") } }
+  { let __mbt_aa_315 = page_switch.was == Some(switch_chat()); mbt_compat::assert_true(__mbt_aa_315, "switch_said_wbtest.mbt:48") }
+  { let __mbt_aa_316 = sfbase::fresh.room.get(); let __mbt_aa_317 = 5.0; if !(__mbt_aa_316 == __mbt_aa_317) { panic("assert_eq failed at switch_said_wbtest.mbt:49") } }
   t.draw()
 }
 
@@ -73,6 +73,6 @@ test "the page on top: a new chat become its chat in place (its words sent) no s
   // (as the new chat's words are sent: became said first, the page become the chat after)
   sfbase::fresh.became.set(Some(sfbase::ChatRef::{ station: "ws1/st1", session: "s-new", title: "", station_name: "Willow" }))
   sfbase::app.nav.become(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-new", title: "", station_name: "Willow" }))
-  { let __mbt_aa_288 = sfbase::fresh.room.get(); let __mbt_aa_289 = 7.0; if !(__mbt_aa_288 == __mbt_aa_289) { panic("assert_eq failed at switch_said_wbtest.mbt:61") } }
+  { let __mbt_aa_318 = sfbase::fresh.room.get(); let __mbt_aa_319 = 7.0; if !(__mbt_aa_318 == __mbt_aa_319) { panic("assert_eq failed at switch_said_wbtest.mbt:61") } }
   t.draw()
 }

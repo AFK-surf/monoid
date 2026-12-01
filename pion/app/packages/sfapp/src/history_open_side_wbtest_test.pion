@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "ui"
@@ -56,11 +56,11 @@ test "the history beside a chat: a group's steps open from their words' column, 
   t.tap_text("读了 src/ui/list.mbt 等 2 个文件，跑了测试")
   // (its first step's line, 读取 src/ui/list.mbt, starts with its verb)
   let first = open_side_xs(t, "读取")
-  { let __mbt_aa_13978 = open_side_held(first); let __mbt_aa_13979 : String = "a group's first step: \{open_side_text(first)}"; if !(__mbt_aa_13978) { panic("assertion failed at history_open_side_wbtest.mbt:46: " + __mbt_aa_13979) } }
+  { let __mbt_aa_14009 = open_side_held(first); let __mbt_aa_14010 : String = "a group's first step: \{open_side_text(first)}"; if !(__mbt_aa_14009) { panic("assertion failed at history_open_side_wbtest.mbt:46: " + __mbt_aa_14010) } }
   // (closed and opened again: its second step's line, 命令 跑一遍列表的测试)
   t.tap_text("读了 src/ui/list.mbt 等 2 个文件，跑了测试")
   t.run_for(ui::move_most_ms)
   t.tap_text("读了 src/ui/list.mbt 等 2 个文件，跑了测试")
   let second = open_side_xs(t, "命令")
-  { let __mbt_aa_13980 = open_side_held(second); let __mbt_aa_13981 : String = "a group's second step: \{open_side_text(second)}"; if !(__mbt_aa_13980) { panic("assertion failed at history_open_side_wbtest.mbt:52: " + __mbt_aa_13981) } }
+  { let __mbt_aa_14011 = open_side_held(second); let __mbt_aa_14012 : String = "a group's second step: \{open_side_text(second)}"; if !(__mbt_aa_14011) { panic("assertion failed at history_open_side_wbtest.mbt:52: " + __mbt_aa_14012) } }
 }

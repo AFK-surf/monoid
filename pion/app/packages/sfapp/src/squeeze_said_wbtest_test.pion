@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sffixture"
@@ -24,9 +24,9 @@ test "said_stretch: the words at a path at their longest, each item of a list or
   let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("jobs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j1")), ("name", mbt_compat::MbtJson::String("盯 CI"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j2")), ("name", mbt_compat::MbtJson::String(""))]))])), ("by", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("a", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("林"))])))]))), ("note", mbt_compat::MbtJson::String("在线"))]))
   let out = sffixture::said_stretch(sffixture::said_stretch(v, ["jobs", "*", "name"]), ["by", "*", "name"])
   let expected : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("jobs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j1")), ("name", mbt_compat::MbtJson::string("盯 CI" + sffixture::said_more))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j2")), ("name", mbt_compat::MbtJson::String(""))]))])), ("by", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("a", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::string("林" + sffixture::said_more))])))]))), ("note", mbt_compat::MbtJson::String("在线"))]))
-  { let __mbt_aa_26530 = out; let __mbt_aa_26531 = expected; if !(__mbt_aa_26530 == __mbt_aa_26531) { panic("assert_eq failed at squeeze_said_wbtest.mbt:21") } }
+  { let __mbt_aa_26673 = out; let __mbt_aa_26674 = expected; if !(__mbt_aa_26673 == __mbt_aa_26674) { panic("assert_eq failed at squeeze_said_wbtest.mbt:21") } }
   // (a path that is not there: as it was)
-  { let __mbt_aa_26532 = sffixture::said_stretch(v, ["gone", "name"]); let __mbt_aa_26533 = v; if !(__mbt_aa_26532 == __mbt_aa_26533) { panic("assert_eq failed at squeeze_said_wbtest.mbt:23") } }
+  { let __mbt_aa_26675 = sffixture::said_stretch(v, ["gone", "name"]); let __mbt_aa_26676 = v; if !(__mbt_aa_26675 == __mbt_aa_26676) { panic("assert_eq failed at squeeze_said_wbtest.mbt:23") } }
 }
 
 ///|
@@ -56,7 +56,7 @@ test "squeeze: every screen fits what people, agents and stations wrote in it at
     }
   }
   if wrong.length() > 0 {
-    { let __mbt_aa_26534 = wrong.join("\n"); mbt_compat::fail(__mbt_aa_26534, "squeeze_said_wbtest.mbt:54") }
+    { let __mbt_aa_26677 = wrong.join("\n"); mbt_compat::fail(__mbt_aa_26677, "squeeze_said_wbtest.mbt:54") }
   }
 }
 
@@ -104,7 +104,7 @@ test "said_stretch: a figure made what leaf makes of it, the rest as it was" {
   let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("cost", mbt_compat::MbtJson::String("$4.20")), ("note", mbt_compat::MbtJson::String("x"))]))
   let out = sffixture::said_stretch(v, ["cost"], leaf=fn(s) { if s == "" { s } else { "$8,888" } })
   let expected : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("cost", mbt_compat::MbtJson::String("$8,888")), ("note", mbt_compat::MbtJson::String("x"))]))
-  { let __mbt_aa_26535 = out; let __mbt_aa_26536 = expected; if !(__mbt_aa_26535 == __mbt_aa_26536) { panic("assert_eq failed at squeeze_said_wbtest.mbt:115") } }
+  { let __mbt_aa_26678 = out; let __mbt_aa_26679 = expected; if !(__mbt_aa_26678 == __mbt_aa_26679) { panic("assert_eq failed at squeeze_said_wbtest.mbt:115") } }
 }
 
 ///|
@@ -143,6 +143,6 @@ test "figures: none cut short at its widest, measured as a real face measures it
     }
   }
   if wrong.length() > 0 {
-    { let __mbt_aa_26537 = wrong.join("\n"); mbt_compat::fail(__mbt_aa_26537, "squeeze_said_wbtest.mbt:169") }
+    { let __mbt_aa_26680 = wrong.join("\n"); mbt_compat::fail(__mbt_aa_26680, "squeeze_said_wbtest.mbt:169") }
   }
 }

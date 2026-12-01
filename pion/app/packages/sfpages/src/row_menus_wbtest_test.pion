@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -43,16 +43,16 @@ fn menu_shows(t : ui::Tester, items : Array[String], not? : Array[String], at~ :
   let mut last = -1.0
   for item in items {
     guard t.find_last(item) is Some((_, y)) else { return Err(.Failure("\{at}: no \{item} in its menu: \{words_said(t)}")) }
-    { let __mbt_aa_7303 = y > last; let __mbt_aa_7304 : String = "\{at}: \{item} after the one before"; if !(__mbt_aa_7303) { return Err(Failure("assertion failed at row_menus_wbtest.mbt:27" + ": " + __mbt_aa_7304)) } }
+    { let __mbt_aa_7585 = y > last; let __mbt_aa_7586 : String = "\{at}: \{item} after the one before"; if !(__mbt_aa_7585) { return Err(Failure("assertion failed at row_menus_wbtest.mbt:27" + ": " + __mbt_aa_7586)) } }
     last = y
   }
   for item in not {
-    { let __mbt_aa_7305 = t.find(item) is Option::None; let __mbt_aa_7306 : String = "\{at}: no \{item}"; if !(__mbt_aa_7305) { return Err(Failure("assertion failed at row_menus_wbtest.mbt:31" + ": " + __mbt_aa_7306)) } }
+    { let __mbt_aa_7587 = t.find(item) is Option::None; let __mbt_aa_7588 : String = "\{at}: no \{item}"; if !(__mbt_aa_7587) { return Err(Failure("assertion failed at row_menus_wbtest.mbt:31" + ": " + __mbt_aa_7588)) } }
   }
   // (what the rules find in the menu itself: the page under it is held to them by the screens' sweeps, with what they
   // knew of it before)
   let faults = mbt_compat::arr_filter(t.audit(), fn(f) { mbt_compat::arr_iter(items).any(fn(i) { f.contains(i) }) })
-  { let __mbt_aa_7307 = faults.is_empty(); let __mbt_aa_7308 : String = "\{at}: \{faults.join("\n")}"; if !(__mbt_aa_7307) { return Err(Failure("assertion failed at row_menus_wbtest.mbt:36" + ": " + __mbt_aa_7308)) } }
+  { let __mbt_aa_7589 = faults.is_empty(); let __mbt_aa_7590 : String = "\{at}: \{faults.join("\n")}"; if !(__mbt_aa_7589) { return Err(Failure("assertion failed at row_menus_wbtest.mbt:36" + ": " + __mbt_aa_7590)) } }
   Ok(())
 }
 
@@ -65,15 +65,15 @@ test "a station's card: its menu at the pointer opens it and copies its name and
     (match menu_shows(t, ["打开", "复制名称", "复制地址"], at=at) { Ok(__mbt_ok_129) => __mbt_ok_129, Err(__mbt_err_130) => mbt_compat::mbt_abort((__mbt_err_130).to_string()) })
     t.tap_text("复制名称")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7309 = t.clipboard(); let __mbt_aa_7310 = "Willow"; let __mbt_aa_7311 : String = at; if !(__mbt_aa_7309 == __mbt_aa_7310) { panic("assert_eq failed at row_menus_wbtest.mbt:49" + ": " + __mbt_aa_7311) } }
+    { let __mbt_aa_7591 = t.clipboard(); let __mbt_aa_7592 = "Willow"; let __mbt_aa_7593 : String = at; if !(__mbt_aa_7591 == __mbt_aa_7592) { panic("assert_eq failed at row_menus_wbtest.mbt:49" + ": " + __mbt_aa_7593) } }
     (match right_click_words(t, "Willow") { Ok(__mbt_ok_131) => __mbt_ok_131, Err(__mbt_err_132) => mbt_compat::mbt_abort((__mbt_err_132).to_string()) })
     t.tap_text("复制地址")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7312 = t.clipboard(); let __mbt_aa_7313 = "ws1/st1"; let __mbt_aa_7314 : String = at; if !(__mbt_aa_7312 == __mbt_aa_7313) { panic("assert_eq failed at row_menus_wbtest.mbt:53" + ": " + __mbt_aa_7314) } }
+    { let __mbt_aa_7594 = t.clipboard(); let __mbt_aa_7595 = "ws1/st1"; let __mbt_aa_7596 : String = at; if !(__mbt_aa_7594 == __mbt_aa_7595) { panic("assert_eq failed at row_menus_wbtest.mbt:53" + ": " + __mbt_aa_7596) } }
     (match right_click_words(t, "Willow") { Ok(__mbt_ok_133) => __mbt_ok_133, Err(__mbt_err_134) => mbt_compat::mbt_abort((__mbt_err_134).to_string()) })
     t.tap_text("打开")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7315 = sfbase::app.nav.top() == sfbase::Page::Setting(.Station("ws1/st1")); let __mbt_aa_7316 : String = at; if !(__mbt_aa_7315) { panic("assertion failed at row_menus_wbtest.mbt:57: " + __mbt_aa_7316) } }
+    { let __mbt_aa_7597 = sfbase::app.nav.top() == sfbase::Page::Setting(.Station("ws1/st1")); let __mbt_aa_7598 : String = at; if !(__mbt_aa_7597) { panic("assertion failed at row_menus_wbtest.mbt:57: " + __mbt_aa_7598) } }
   }
 }
 
@@ -86,11 +86,11 @@ test "a connect's row: its menu anywhere on the row opens its page and copies it
     (match menu_shows(t, ["打开", "复制名称"], not=["复制地址"], at=at) { Ok(__mbt_ok_137) => __mbt_ok_137, Err(__mbt_err_138) => mbt_compat::mbt_abort((__mbt_err_138).to_string()) })
     t.tap_text("复制名称")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7317 = t.clipboard(); let __mbt_aa_7318 = "星火助手"; let __mbt_aa_7319 : String = at; if !(__mbt_aa_7317 == __mbt_aa_7318) { panic("assert_eq failed at row_menus_wbtest.mbt:70" + ": " + __mbt_aa_7319) } }
+    { let __mbt_aa_7599 = t.clipboard(); let __mbt_aa_7600 = "星火助手"; let __mbt_aa_7601 : String = at; if !(__mbt_aa_7599 == __mbt_aa_7600) { panic("assert_eq failed at row_menus_wbtest.mbt:70" + ": " + __mbt_aa_7601) } }
     (match right_click_words(t, "星火助手") { Ok(__mbt_ok_139) => __mbt_ok_139, Err(__mbt_err_140) => mbt_compat::mbt_abort((__mbt_err_140).to_string()) })
     t.tap_text("打开")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7320 = sfbase::app.nav.top() is .Setting(.Connect(_, _)); let __mbt_aa_7321 : String = at; if !(__mbt_aa_7320) { panic("assertion failed at row_menus_wbtest.mbt:74: " + __mbt_aa_7321) } }
+    { let __mbt_aa_7602 = sfbase::app.nav.top() is .Setting(.Connect(_, _)); let __mbt_aa_7603 : String = at; if !(__mbt_aa_7602) { panic("assertion failed at row_menus_wbtest.mbt:74: " + __mbt_aa_7603) } }
   }
 }
 
@@ -107,12 +107,12 @@ test "an account's row: its menu opens its page and copies its name" {
       (match menu_shows(t, ["打开", "复制名称"], at=at) { Ok(__mbt_ok_143) => __mbt_ok_143, Err(__mbt_err_144) => mbt_compat::mbt_abort((__mbt_err_144).to_string()) })
       t.tap_text("复制名称")
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_7323 = t.clipboard(); let __mbt_aa_7324 = "Claude 主账号"; let __mbt_aa_7325 : String = at; if !(__mbt_aa_7323 == __mbt_aa_7324) { panic("assert_eq failed at row_menus_wbtest.mbt:90" + ": " + __mbt_aa_7325) } }
+      { let __mbt_aa_7605 = t.clipboard(); let __mbt_aa_7606 = "Claude 主账号"; let __mbt_aa_7607 : String = at; if !(__mbt_aa_7605 == __mbt_aa_7606) { panic("assert_eq failed at row_menus_wbtest.mbt:90" + ": " + __mbt_aa_7607) } }
       (match right_click_words(t, "Claude 主账号") { Ok(__mbt_ok_145) => __mbt_ok_145, Err(__mbt_err_146) => mbt_compat::mbt_abort((__mbt_err_146).to_string()) })
       t.tap_text("打开")
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_7326 = sfbase::app.nav.top() is .Setting(.Profile(_, _)); let __mbt_aa_7327 : String = at; if !(__mbt_aa_7326) { panic("assertion failed at row_menus_wbtest.mbt:94: " + __mbt_aa_7327) } }
-    } else { { let __mbt_aa_7322 = "\{at}: no Claude 主账号: \{words_said(t)}"; mbt_compat::fail(__mbt_aa_7322, "row_menus_wbtest.mbt:85") } }
+      { let __mbt_aa_7608 = sfbase::app.nav.top() is .Setting(.Profile(_, _)); let __mbt_aa_7609 : String = at; if !(__mbt_aa_7608) { panic("assertion failed at row_menus_wbtest.mbt:94: " + __mbt_aa_7609) } }
+    } else { { let __mbt_aa_7604 = "\{at}: no Claude 主账号: \{words_said(t)}"; mbt_compat::fail(__mbt_aa_7604, "row_menus_wbtest.mbt:85") } }
   }
 }
 
@@ -126,10 +126,10 @@ fn archive_tester(w : Double, calls : Array[(String, mbt_compat::MbtJson)]) -> u
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   let base = sffixture::fixture("settings")
-  let src = { let __mbt_su_b_7328 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_7328.topic_read, topic_key: __mbt_su_b_7328.topic_key, topic_keyed: __mbt_su_b_7328.topic_keyed, topic_scope: __mbt_su_b_7328.topic_scope, topic_alive: __mbt_su_b_7328.topic_alive, topic_lease_own: __mbt_su_b_7328.topic_lease_own, waits: __mbt_su_b_7328.waits, generation: __mbt_su_b_7328.generation, call: fn(name, params, done) {
+  let src = { let __mbt_su_b_7610 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_7610.topic_read, topic_key: __mbt_su_b_7610.topic_key, topic_keyed: __mbt_su_b_7610.topic_keyed, topic_scope: __mbt_su_b_7610.topic_scope, topic_alive: __mbt_su_b_7610.topic_alive, topic_lease_own: __mbt_su_b_7610.topic_lease_own, waits: __mbt_su_b_7610.waits, generation: __mbt_su_b_7610.generation, call: fn(name, params, done) {
     calls.push((name, params))
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_7328.call_bytes, read_bytes: __mbt_su_b_7328.read_bytes, read_going: __mbt_su_b_7328.read_going, stream: __mbt_su_b_7328.stream, cancel: __mbt_su_b_7328.cancel, sign_in: __mbt_su_b_7328.sign_in, signing_in: __mbt_su_b_7328.signing_in, sign_in_step: __mbt_su_b_7328.sign_in_step, picture: __mbt_su_b_7328.picture, picture_waits: __mbt_su_b_7328.picture_waits, fatal: __mbt_su_b_7328.fatal, file: __mbt_su_b_7328.file, poster: __mbt_su_b_7328.poster, draft_picture: __mbt_su_b_7328.draft_picture, images: __mbt_su_b_7328.images, now: __mbt_su_b_7328.now, leave: __mbt_su_b_7328.leave, release: __mbt_su_b_7328.release, refresh: __mbt_su_b_7328.refresh, read_only: __mbt_su_b_7328.read_only, reads_ahead: __mbt_su_b_7328.reads_ahead, asks_devices: __mbt_su_b_7328.asks_devices, asks_outline: __mbt_su_b_7328.asks_outline, switches_ahead: __mbt_su_b_7328.switches_ahead, asks_station_updates: __mbt_su_b_7328.asks_station_updates, asks_station_move: __mbt_su_b_7328.asks_station_move, asks_station_workspaces: __mbt_su_b_7328.asks_station_workspaces, asks_terminals: __mbt_su_b_7328.asks_terminals, asks_agent_rates: __mbt_su_b_7328.asks_agent_rates, swr_views: __mbt_su_b_7328.swr_views, gates_opens: __mbt_su_b_7328.gates_opens } }
+  }, call_bytes: __mbt_su_b_7610.call_bytes, read_bytes: __mbt_su_b_7610.read_bytes, read_going: __mbt_su_b_7610.read_going, stream: __mbt_su_b_7610.stream, cancel: __mbt_su_b_7610.cancel, sign_in: __mbt_su_b_7610.sign_in, signing_in: __mbt_su_b_7610.signing_in, sign_in_step: __mbt_su_b_7610.sign_in_step, picture: __mbt_su_b_7610.picture, picture_waits: __mbt_su_b_7610.picture_waits, fatal: __mbt_su_b_7610.fatal, file: __mbt_su_b_7610.file, poster: __mbt_su_b_7610.poster, draft_picture: __mbt_su_b_7610.draft_picture, images: __mbt_su_b_7610.images, now: __mbt_su_b_7610.now, leave: __mbt_su_b_7610.leave, release: __mbt_su_b_7610.release, refresh: __mbt_su_b_7610.refresh, read_only: __mbt_su_b_7610.read_only, reads_ahead: __mbt_su_b_7610.reads_ahead, asks_devices: __mbt_su_b_7610.asks_devices, asks_outline: __mbt_su_b_7610.asks_outline, switches_ahead: __mbt_su_b_7610.switches_ahead, asks_station_updates: __mbt_su_b_7610.asks_station_updates, asks_station_move: __mbt_su_b_7610.asks_station_move, asks_station_workspaces: __mbt_su_b_7610.asks_station_workspaces, asks_terminals: __mbt_su_b_7610.asks_terminals, asks_agent_rates: __mbt_su_b_7610.asks_agent_rates, swr_views: __mbt_su_b_7610.swr_views, gates_opens: __mbt_su_b_7610.gates_opens } }
   sfbase::app.nav.push(sfbase::Page::Settings)
   let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
@@ -174,7 +174,7 @@ test "an archived chat's row: its menu opens it and restores it; 删除 after a 
     (match menu_shows(t, ["打开对话", "恢复对话", "删除"], at="\{at} 整理上个月的发票") { Ok(__mbt_ok_153) => __mbt_ok_153, Err(__mbt_err_154) => mbt_compat::mbt_abort((__mbt_err_154).to_string()) })
     t.tap_text("删除")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7329 = t.find("删除归档对话") is Some(_) && t.find("整理上个月的发票") is Some(_); let __mbt_aa_7330 : String = "\{at}: asked first: \{words_said(t)}"; if !(__mbt_aa_7329) { panic("assertion failed at row_menus_wbtest.mbt:168: " + __mbt_aa_7330) } }
+    { let __mbt_aa_7611 = t.find("删除归档对话") is Some(_) && t.find("整理上个月的发票") is Some(_); let __mbt_aa_7612 : String = "\{at}: asked first: \{words_said(t)}"; if !(__mbt_aa_7611) { panic("assertion failed at row_menus_wbtest.mbt:168: " + __mbt_aa_7612) } }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
     // 恢复对话: as its 恢复 does (chat.archive, archived false)
@@ -182,8 +182,8 @@ test "an archived chat's row: its menu opens it and restores it; 删除 after a 
     t.tap_text("恢复对话")
     t.run_for(ui::move_most_ms)
     let restores = mbt_compat::arr_filter(calls, fn(c) { c.0 == "chat.archive" })
-    { let __mbt_aa_7331 = restores.length(); let __mbt_aa_7332 = 1; let __mbt_aa_7333 : String = at; if !(__mbt_aa_7331 == __mbt_aa_7332) { panic("assert_eq failed at row_menus_wbtest.mbt:176" + ": " + __mbt_aa_7333) } }
-    { let __mbt_aa_7334 = settings::text(Some(restores[0].1), "session"); let __mbt_aa_7335 = "s-a1"; let __mbt_aa_7336 : String = at; if !(__mbt_aa_7334 == __mbt_aa_7335) { panic("assert_eq failed at row_menus_wbtest.mbt:177" + ": " + __mbt_aa_7336) } }
-    { let __mbt_aa_7337 = settings::field(Some(restores[0].1), "archived") is Some(mbt_compat::MbtJson::False); let __mbt_aa_7338 : String = at; if !(__mbt_aa_7337) { panic("assertion failed at row_menus_wbtest.mbt:178: " + __mbt_aa_7338) } }
+    { let __mbt_aa_7613 = restores.length(); let __mbt_aa_7614 = 1; let __mbt_aa_7615 : String = at; if !(__mbt_aa_7613 == __mbt_aa_7614) { panic("assert_eq failed at row_menus_wbtest.mbt:176" + ": " + __mbt_aa_7615) } }
+    { let __mbt_aa_7616 = settings::text(Some(restores[0].1), "session"); let __mbt_aa_7617 = "s-a1"; let __mbt_aa_7618 : String = at; if !(__mbt_aa_7616 == __mbt_aa_7617) { panic("assert_eq failed at row_menus_wbtest.mbt:177" + ": " + __mbt_aa_7618) } }
+    { let __mbt_aa_7619 = settings::field(Some(restores[0].1), "archived") is Some(mbt_compat::MbtJson::False); let __mbt_aa_7620 : String = at; if !(__mbt_aa_7619) { panic("assertion failed at row_menus_wbtest.mbt:178: " + __mbt_aa_7620) } }
   }
 }

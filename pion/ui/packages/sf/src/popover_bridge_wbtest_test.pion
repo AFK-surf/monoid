@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "glass"
 import "mbt_compat"
@@ -133,7 +133,7 @@ fn bridge_plain_menu_tester(open : signals::Signal[Bool], solid : Bool) -> ui::T
 
 ///|
 test "bar_pill_group_node menu performs iOS 27.0 LiquidMorphPhysics with upward close recoil and horizontal splash while Archive stays isolated" {
-  let __mbt_defer_fn_5607 = fn() -> Unit {
+  let __mbt_defer_fn_5618 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -147,9 +147,9 @@ test "bar_pill_group_node menu performs iOS 27.0 LiquidMorphPhysics with upward 
   // Before open: 2 resting pill liquid glass instances ([Archive] + [(i) ...]), both merge == 0.0
   let init_glass = t.drawn_glass()
   let init_liq = bridge_liquid_instances(t)
-  { let __mbt_aa_5608 = init_liq.length(); let __mbt_aa_5609 = 2; let __mbt_aa_5610 : String = "2 resting pills emit 2 liquid glass instances"; if !(__mbt_aa_5608 == __mbt_aa_5609) { panic("assert_eq failed at popover_bridge_wbtest.mbt:167" + ": " + __mbt_aa_5610) } }
-  { let __mbt_aa_5611 = init_liq[0].1; let __mbt_aa_5612 = 0.0; let __mbt_aa_5613 : String = "resting archive pill merge is 0.0"; if !(__mbt_aa_5611 == __mbt_aa_5612) { panic("assert_eq failed at popover_bridge_wbtest.mbt:168" + ": " + __mbt_aa_5613) } }
-  { let __mbt_aa_5614 = init_liq[1].1; let __mbt_aa_5615 = 0.0; let __mbt_aa_5616 : String = "resting trigger pill merge is 0.0"; if !(__mbt_aa_5614 == __mbt_aa_5615) { panic("assert_eq failed at popover_bridge_wbtest.mbt:169" + ": " + __mbt_aa_5616) } }
+  { let __mbt_aa_5619 = init_liq.length(); let __mbt_aa_5620 = 2; let __mbt_aa_5621 : String = "2 resting pills emit 2 liquid glass instances"; if !(__mbt_aa_5619 == __mbt_aa_5620) { panic("assert_eq failed at popover_bridge_wbtest.mbt:167" + ": " + __mbt_aa_5621) } }
+  { let __mbt_aa_5622 = init_liq[0].1; let __mbt_aa_5623 = 0.0; let __mbt_aa_5624 : String = "resting archive pill merge is 0.0"; if !(__mbt_aa_5622 == __mbt_aa_5623) { panic("assert_eq failed at popover_bridge_wbtest.mbt:168" + ": " + __mbt_aa_5624) } }
+  { let __mbt_aa_5625 = init_liq[1].1; let __mbt_aa_5626 = 0.0; let __mbt_aa_5627 : String = "resting trigger pill merge is 0.0"; if !(__mbt_aa_5625 == __mbt_aa_5626) { panic("assert_eq failed at popover_bridge_wbtest.mbt:169" + ": " + __mbt_aa_5627) } }
   let rest_pill_y = init_glass[1].1
   let rest_pill_w = init_glass[1].2
 
@@ -161,19 +161,19 @@ test "bar_pill_group_node menu performs iOS 27.0 LiquidMorphPhysics with upward 
   let mid_gl = glass_menu_morph(0.5)
   let rest_gl = glass_menu()
   let frosted_gl = glass_menu_morph(1.0)
-  { let __mbt_aa_5617 = clear_gl.tint; let __mbt_aa_5618 = pill_gl.tint; let __mbt_aa_5619 : String = "stage=0.0 tint bit-identical to glass_bar_pill"; if !(__mbt_aa_5617 == __mbt_aa_5618) { panic("assert_eq failed at popover_bridge_wbtest.mbt:181" + ": " + __mbt_aa_5619) } }
-  { let __mbt_aa_5620 = clear_gl.blur; let __mbt_aa_5621 = pill_gl.blur; let __mbt_aa_5622 : String = "stage=0.0 blur bit-identical to glass_bar_pill"; if !(__mbt_aa_5620 == __mbt_aa_5621) { panic("assert_eq failed at popover_bridge_wbtest.mbt:182" + ": " + __mbt_aa_5622) } }
-  { let __mbt_aa_5623 = clear_gl.chroma; let __mbt_aa_5624 = 0.0; let __mbt_aa_5625 : String = "stage=0.0 chroma off: \{mbt_compat::double_to_string(clear_gl.chroma)}"; if !(__mbt_aa_5623 == __mbt_aa_5624) { panic("assert_eq failed at popover_bridge_wbtest.mbt:183" + ": " + __mbt_aa_5625) } }
-  { let __mbt_aa_5626 = mid_gl.tint & 0xFFL; let __mbt_aa_5627 = 0x74L; let __mbt_aa_5628 : String = "stage=0.5 light droplet uses 0x74 mid-translucent alpha"; if !(__mbt_aa_5626 == __mbt_aa_5627) { panic("assert_eq failed at popover_bridge_wbtest.mbt:184" + ": " + __mbt_aa_5628) } }
-  { let __mbt_aa_5629 = (mid_gl.blur - 6.0).abs() < 1.0e-9; let __mbt_aa_5630 : String = "stage=0.5 droplet uses 6.0pt blur: \{mbt_compat::double_to_string(mid_gl.blur)}"; if !(__mbt_aa_5629) { panic("assertion failed at popover_bridge_wbtest.mbt:185: " + __mbt_aa_5630) } }
-  { let __mbt_aa_5631 = (mid_gl.bezel - 18.0).abs() < 1.0e-9; let __mbt_aa_5632 : String = "stage=0.5 droplet uses 18.0pt bezel: \{mbt_compat::double_to_string(mid_gl.bezel)}"; if !(__mbt_aa_5631) { panic("assertion failed at popover_bridge_wbtest.mbt:186: " + __mbt_aa_5632) } }
-  { let __mbt_aa_5633 = (mid_gl.refraction - 18.0).abs() < 1.0e-9; let __mbt_aa_5634 : String = "stage=0.5 droplet uses 18.0pt refraction: \{mbt_compat::double_to_string(mid_gl.refraction)}"; if !(__mbt_aa_5633) { panic("assertion failed at popover_bridge_wbtest.mbt:187: " + __mbt_aa_5634) } }
-  { let __mbt_aa_5635 = mid_gl.chroma; let __mbt_aa_5636 = 0.0; let __mbt_aa_5637 : String = "stage=0.5 droplet chroma off: \{mbt_compat::double_to_string(mid_gl.chroma)}"; if !(__mbt_aa_5635 == __mbt_aa_5636) { panic("assert_eq failed at popover_bridge_wbtest.mbt:188" + ": " + __mbt_aa_5637) } }
-  { let __mbt_aa_5638 = frosted_gl.tint; let __mbt_aa_5639 = rest_gl.tint; let __mbt_aa_5640 : String = "stage=1.0 tint bit-identical to glass_menu"; if !(__mbt_aa_5638 == __mbt_aa_5639) { panic("assert_eq failed at popover_bridge_wbtest.mbt:189" + ": " + __mbt_aa_5640) } }
-  { let __mbt_aa_5641 = frosted_gl.blur; let __mbt_aa_5642 = rest_gl.blur; let __mbt_aa_5643 : String = "stage=1.0 blur bit-identical to glass_menu"; if !(__mbt_aa_5641 == __mbt_aa_5642) { panic("assert_eq failed at popover_bridge_wbtest.mbt:190" + ": " + __mbt_aa_5643) } }
-  { let __mbt_aa_5644 = frosted_gl.bezel; let __mbt_aa_5645 = rest_gl.bezel; let __mbt_aa_5646 : String = "stage=1.0 bezel bit-identical to glass_menu"; if !(__mbt_aa_5644 == __mbt_aa_5645) { panic("assert_eq failed at popover_bridge_wbtest.mbt:191" + ": " + __mbt_aa_5646) } }
-  { let __mbt_aa_5647 = frosted_gl.refraction; let __mbt_aa_5648 = rest_gl.refraction; let __mbt_aa_5649 : String = "stage=1.0 refraction bit-identical to glass_menu"; if !(__mbt_aa_5647 == __mbt_aa_5648) { panic("assert_eq failed at popover_bridge_wbtest.mbt:192" + ": " + __mbt_aa_5649) } }
-  { let __mbt_aa_5650 = frosted_gl.chroma; let __mbt_aa_5651 = rest_gl.chroma; let __mbt_aa_5652 : String = "stage=1.0 chroma bit-identical to glass_menu"; if !(__mbt_aa_5650 == __mbt_aa_5651) { panic("assert_eq failed at popover_bridge_wbtest.mbt:193" + ": " + __mbt_aa_5652) } }
+  { let __mbt_aa_5628 = clear_gl.tint; let __mbt_aa_5629 = pill_gl.tint; let __mbt_aa_5630 : String = "stage=0.0 tint bit-identical to glass_bar_pill"; if !(__mbt_aa_5628 == __mbt_aa_5629) { panic("assert_eq failed at popover_bridge_wbtest.mbt:181" + ": " + __mbt_aa_5630) } }
+  { let __mbt_aa_5631 = clear_gl.blur; let __mbt_aa_5632 = pill_gl.blur; let __mbt_aa_5633 : String = "stage=0.0 blur bit-identical to glass_bar_pill"; if !(__mbt_aa_5631 == __mbt_aa_5632) { panic("assert_eq failed at popover_bridge_wbtest.mbt:182" + ": " + __mbt_aa_5633) } }
+  { let __mbt_aa_5634 = clear_gl.chroma; let __mbt_aa_5635 = 0.0; let __mbt_aa_5636 : String = "stage=0.0 chroma off: \{mbt_compat::double_to_string(clear_gl.chroma)}"; if !(__mbt_aa_5634 == __mbt_aa_5635) { panic("assert_eq failed at popover_bridge_wbtest.mbt:183" + ": " + __mbt_aa_5636) } }
+  { let __mbt_aa_5637 = mid_gl.tint & 0xFFL; let __mbt_aa_5638 = 0x74L; let __mbt_aa_5639 : String = "stage=0.5 light droplet uses 0x74 mid-translucent alpha"; if !(__mbt_aa_5637 == __mbt_aa_5638) { panic("assert_eq failed at popover_bridge_wbtest.mbt:184" + ": " + __mbt_aa_5639) } }
+  { let __mbt_aa_5640 = (mid_gl.blur - 6.0).abs() < 1.0e-9; let __mbt_aa_5641 : String = "stage=0.5 droplet uses 6.0pt blur: \{mbt_compat::double_to_string(mid_gl.blur)}"; if !(__mbt_aa_5640) { panic("assertion failed at popover_bridge_wbtest.mbt:185: " + __mbt_aa_5641) } }
+  { let __mbt_aa_5642 = (mid_gl.bezel - 18.0).abs() < 1.0e-9; let __mbt_aa_5643 : String = "stage=0.5 droplet uses 18.0pt bezel: \{mbt_compat::double_to_string(mid_gl.bezel)}"; if !(__mbt_aa_5642) { panic("assertion failed at popover_bridge_wbtest.mbt:186: " + __mbt_aa_5643) } }
+  { let __mbt_aa_5644 = (mid_gl.refraction - 18.0).abs() < 1.0e-9; let __mbt_aa_5645 : String = "stage=0.5 droplet uses 18.0pt refraction: \{mbt_compat::double_to_string(mid_gl.refraction)}"; if !(__mbt_aa_5644) { panic("assertion failed at popover_bridge_wbtest.mbt:187: " + __mbt_aa_5645) } }
+  { let __mbt_aa_5646 = mid_gl.chroma; let __mbt_aa_5647 = 0.0; let __mbt_aa_5648 : String = "stage=0.5 droplet chroma off: \{mbt_compat::double_to_string(mid_gl.chroma)}"; if !(__mbt_aa_5646 == __mbt_aa_5647) { panic("assert_eq failed at popover_bridge_wbtest.mbt:188" + ": " + __mbt_aa_5648) } }
+  { let __mbt_aa_5649 = frosted_gl.tint; let __mbt_aa_5650 = rest_gl.tint; let __mbt_aa_5651 : String = "stage=1.0 tint bit-identical to glass_menu"; if !(__mbt_aa_5649 == __mbt_aa_5650) { panic("assert_eq failed at popover_bridge_wbtest.mbt:189" + ": " + __mbt_aa_5651) } }
+  { let __mbt_aa_5652 = frosted_gl.blur; let __mbt_aa_5653 = rest_gl.blur; let __mbt_aa_5654 : String = "stage=1.0 blur bit-identical to glass_menu"; if !(__mbt_aa_5652 == __mbt_aa_5653) { panic("assert_eq failed at popover_bridge_wbtest.mbt:190" + ": " + __mbt_aa_5654) } }
+  { let __mbt_aa_5655 = frosted_gl.bezel; let __mbt_aa_5656 = rest_gl.bezel; let __mbt_aa_5657 : String = "stage=1.0 bezel bit-identical to glass_menu"; if !(__mbt_aa_5655 == __mbt_aa_5656) { panic("assert_eq failed at popover_bridge_wbtest.mbt:191" + ": " + __mbt_aa_5657) } }
+  { let __mbt_aa_5658 = frosted_gl.refraction; let __mbt_aa_5659 = rest_gl.refraction; let __mbt_aa_5660 : String = "stage=1.0 refraction bit-identical to glass_menu"; if !(__mbt_aa_5658 == __mbt_aa_5659) { panic("assert_eq failed at popover_bridge_wbtest.mbt:192" + ": " + __mbt_aa_5660) } }
+  { let __mbt_aa_5661 = frosted_gl.chroma; let __mbt_aa_5662 = rest_gl.chroma; let __mbt_aa_5663 : String = "stage=1.0 chroma bit-identical to glass_menu"; if !(__mbt_aa_5661 == __mbt_aa_5662) { panic("assert_eq failed at popover_bridge_wbtest.mbt:193" + ": " + __mbt_aa_5663) } }
 
   // Open menu and settle (>= 600ms): Archive + Menu (2 instances), 0 kind==8 lens overhead at rest, clean audit
   open.set(true)
@@ -181,15 +181,15 @@ test "bar_pill_group_node menu performs iOS 27.0 LiquidMorphPhysics with upward 
   t.run_for(bridge_test_settle_ms)
   let rest_glass = t.drawn_glass()
   let rest_liq = bridge_liquid_instances(t)
-  { let __mbt_aa_5653 = rest_glass.length(); let __mbt_aa_5654 = 2; let __mbt_aa_5655 : String = "rest has 2 liquid surfaces (Archive + in-place Menu)"; if !(__mbt_aa_5653 == __mbt_aa_5654) { panic("assert_eq failed at popover_bridge_wbtest.mbt:201" + ": " + __mbt_aa_5655) } }
-  { let __mbt_aa_5656 = rest_liq.length(); let __mbt_aa_5657 = 2; let __mbt_aa_5658 : String = "rest has 2 raw liquid instances"; if !(__mbt_aa_5656 == __mbt_aa_5657) { panic("assert_eq failed at popover_bridge_wbtest.mbt:202" + ": " + __mbt_aa_5658) } }
-  { let __mbt_aa_5659 = (rest_glass[1].1 - rest_glass[0].1).abs() <= 1.5; let __mbt_aa_5660 : String = "menu top aligns with top bar pill top"; if !(__mbt_aa_5659) { panic("assertion failed at popover_bridge_wbtest.mbt:203: " + __mbt_aa_5660) } }
+  { let __mbt_aa_5664 = rest_glass.length(); let __mbt_aa_5665 = 2; let __mbt_aa_5666 : String = "rest has 2 liquid surfaces (Archive + in-place Menu)"; if !(__mbt_aa_5664 == __mbt_aa_5665) { panic("assert_eq failed at popover_bridge_wbtest.mbt:201" + ": " + __mbt_aa_5666) } }
+  { let __mbt_aa_5667 = rest_liq.length(); let __mbt_aa_5668 = 2; let __mbt_aa_5669 : String = "rest has 2 raw liquid instances"; if !(__mbt_aa_5667 == __mbt_aa_5668) { panic("assert_eq failed at popover_bridge_wbtest.mbt:202" + ": " + __mbt_aa_5669) } }
+  { let __mbt_aa_5670 = (rest_glass[1].1 - rest_glass[0].1).abs() <= 1.5; let __mbt_aa_5671 : String = "menu top aligns with top bar pill top"; if !(__mbt_aa_5670) { panic("assertion failed at popover_bridge_wbtest.mbt:203: " + __mbt_aa_5671) } }
   for x in rest_liq {
-    { let __mbt_aa_5661 = x.1; let __mbt_aa_5662 = 0.0; let __mbt_aa_5663 : String = "rest merge is 0.0 for all surfaces"; if !(__mbt_aa_5661 == __mbt_aa_5662) { panic("assert_eq failed at popover_bridge_wbtest.mbt:205" + ": " + __mbt_aa_5663) } }
+    { let __mbt_aa_5672 = x.1; let __mbt_aa_5673 = 0.0; let __mbt_aa_5674 : String = "rest merge is 0.0 for all surfaces"; if !(__mbt_aa_5672 == __mbt_aa_5673) { panic("assert_eq failed at popover_bridge_wbtest.mbt:205" + ": " + __mbt_aa_5674) } }
   }
   let rest_lens_n = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 5 && a[5] == 8.0 }).length()
-  { let __mbt_aa_5664 = rest_lens_n; let __mbt_aa_5665 = 0; let __mbt_aa_5666 : String = "resting menu emits 0 kind == 8 content_lens instances"; if !(__mbt_aa_5664 == __mbt_aa_5665) { panic("assert_eq failed at popover_bridge_wbtest.mbt:208" + ": " + __mbt_aa_5666) } }
-  { let __mbt_aa_5667 = t.audit(); let __mbt_aa_5668 : String = "clean audit at rest"; if !(__mbt_aa_5667 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:209" + ": " + __mbt_aa_5668) } }
+  { let __mbt_aa_5675 = rest_lens_n; let __mbt_aa_5676 = 0; let __mbt_aa_5677 : String = "resting menu emits 0 kind == 8 content_lens instances"; if !(__mbt_aa_5675 == __mbt_aa_5676) { panic("assert_eq failed at popover_bridge_wbtest.mbt:208" + ": " + __mbt_aa_5677) } }
+  { let __mbt_aa_5678 = t.audit(); let __mbt_aa_5679 : String = "clean audit at rest"; if !(__mbt_aa_5678 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:209" + ": " + __mbt_aa_5679) } }
 
   // Close menu: advance to ~185ms (peak parallel upward recoil ~-16..-17.5pt)
   open.set(false)
@@ -200,11 +200,11 @@ test "bar_pill_group_node menu performs iOS 27.0 LiquidMorphPhysics with upward 
   if recoil_dt >= 140.0 && recoil_dt <= 260.0 {
     let recoil_glass = t.drawn_glass()
     let recoil_liq = bridge_liquid_instances(t)
-    { let __mbt_aa_5669 = recoil_liq[0].1; let __mbt_aa_5670 = 0.0; let __mbt_aa_5671 : String = "Archive pill stays 100% isolated during close recoil"; if !(__mbt_aa_5669 == __mbt_aa_5670) { panic("assert_eq failed at popover_bridge_wbtest.mbt:220" + ": " + __mbt_aa_5671) } }
+    { let __mbt_aa_5680 = recoil_liq[0].1; let __mbt_aa_5681 = 0.0; let __mbt_aa_5682 : String = "Archive pill stays 100% isolated during close recoil"; if !(__mbt_aa_5680 == __mbt_aa_5681) { panic("assert_eq failed at popover_bridge_wbtest.mbt:220" + ": " + __mbt_aa_5682) } }
     // Trigger pill (index 1 when Blob A emerged) has significant upward negative dy displacement
     if recoil_glass.length() >= 3 {
       let trig_dy = recoil_glass[1].1 - rest_pill_y
-      { let __mbt_aa_5672 = trig_dy <= -6.5 && trig_dy >= -11.5; let __mbt_aa_5673 : String = "trigger pill kicks upward ~-9.5pt at \{mbt_compat::double_to_string(recoil_dt)}ms: dy=\{mbt_compat::double_to_string(trig_dy)}"; if !(__mbt_aa_5672) { panic("assertion failed at popover_bridge_wbtest.mbt:224: " + __mbt_aa_5673) } }
+      { let __mbt_aa_5683 = trig_dy <= -6.5 && trig_dy >= -11.5; let __mbt_aa_5684 : String = "trigger pill kicks upward ~-9.5pt at \{mbt_compat::double_to_string(recoil_dt)}ms: dy=\{mbt_compat::double_to_string(trig_dy)}"; if !(__mbt_aa_5683) { panic("assertion failed at popover_bridge_wbtest.mbt:224: " + __mbt_aa_5684) } }
     }
   }
 
@@ -214,26 +214,26 @@ test "bar_pill_group_node menu performs iOS 27.0 LiquidMorphPhysics with upward 
   if splash_dt >= 340.0 && splash_dt <= 460.0 {
     let splash_glass = t.drawn_glass()
     let splash_liq = bridge_liquid_instances(t)
-    { let __mbt_aa_5674 = splash_liq.length(); let __mbt_aa_5675 = 2; let __mbt_aa_5676 : String = "post-handoff has 2 liquid instances (no double glass) at \{mbt_compat::double_to_string(splash_dt)}ms"; if !(__mbt_aa_5674 == __mbt_aa_5675) { panic("assert_eq failed at popover_bridge_wbtest.mbt:234" + ": " + __mbt_aa_5676) } }
-    { let __mbt_aa_5677 = splash_glass[1].2 > rest_pill_w + 0.1; let __mbt_aa_5678 : String = "horizontal splash exceeds resting width at \{mbt_compat::double_to_string(splash_dt)}ms: w=\{mbt_compat::double_to_string(splash_glass[1].2)} vs rest=\{mbt_compat::double_to_string(rest_pill_w)}"; if !(__mbt_aa_5677) { panic("assertion failed at popover_bridge_wbtest.mbt:235: " + __mbt_aa_5678) } }
+    { let __mbt_aa_5685 = splash_liq.length(); let __mbt_aa_5686 = 2; let __mbt_aa_5687 : String = "post-handoff has 2 liquid instances (no double glass) at \{mbt_compat::double_to_string(splash_dt)}ms"; if !(__mbt_aa_5685 == __mbt_aa_5686) { panic("assert_eq failed at popover_bridge_wbtest.mbt:234" + ": " + __mbt_aa_5687) } }
+    { let __mbt_aa_5688 = splash_glass[1].2 > rest_pill_w + 0.1; let __mbt_aa_5689 : String = "horizontal splash exceeds resting width at \{mbt_compat::double_to_string(splash_dt)}ms: w=\{mbt_compat::double_to_string(splash_glass[1].2)} vs rest=\{mbt_compat::double_to_string(rest_pill_w)}"; if !(__mbt_aa_5688) { panic("assertion failed at popover_bridge_wbtest.mbt:235: " + __mbt_aa_5689) } }
   }
 
   // Complete full 580ms close recoil + splash settle: trigger pill restored cleanly to resting y & w
   t.run_for(bridge_test_settle_ms)
   let after_glass = t.drawn_glass()
   let after_liq = bridge_liquid_instances(t)
-  { let __mbt_aa_5679 = after_liq.length(); let __mbt_aa_5680 = 2; let __mbt_aa_5681 : String = "only 2 original top bar pills remain after close finishes"; if !(__mbt_aa_5679 == __mbt_aa_5680) { panic("assert_eq failed at popover_bridge_wbtest.mbt:242" + ": " + __mbt_aa_5681) } }
-  { let __mbt_aa_5682 = after_liq[0].1; let __mbt_aa_5683 = 0.0; let __mbt_aa_5684 : String = "restored archive pill merge is 0.0"; if !(__mbt_aa_5682 == __mbt_aa_5683) { panic("assert_eq failed at popover_bridge_wbtest.mbt:243" + ": " + __mbt_aa_5684) } }
-  { let __mbt_aa_5685 = after_liq[1].1; let __mbt_aa_5686 = 0.0; let __mbt_aa_5687 : String = "restored trigger pill merge is 0.0"; if !(__mbt_aa_5685 == __mbt_aa_5686) { panic("assert_eq failed at popover_bridge_wbtest.mbt:244" + ": " + __mbt_aa_5687) } }
-  { let __mbt_aa_5688 = (after_glass[1].1 - rest_pill_y).abs() < 0.5; let __mbt_aa_5689 : String = "trigger pill returns to resting y"; if !(__mbt_aa_5688) { panic("assertion failed at popover_bridge_wbtest.mbt:245: " + __mbt_aa_5689) } }
-  let __mbt_defer_res_5692 = { let __mbt_aa_5690 = (after_glass[1].2 - rest_pill_w).abs() < 0.5; let __mbt_aa_5691 : String = "trigger pill returns to resting width"; if !(__mbt_aa_5690) { panic("assertion failed at popover_bridge_wbtest.mbt:246: " + __mbt_aa_5691) } }
-  __mbt_defer_fn_5607()
-  __mbt_defer_res_5692
+  { let __mbt_aa_5690 = after_liq.length(); let __mbt_aa_5691 = 2; let __mbt_aa_5692 : String = "only 2 original top bar pills remain after close finishes"; if !(__mbt_aa_5690 == __mbt_aa_5691) { panic("assert_eq failed at popover_bridge_wbtest.mbt:242" + ": " + __mbt_aa_5692) } }
+  { let __mbt_aa_5693 = after_liq[0].1; let __mbt_aa_5694 = 0.0; let __mbt_aa_5695 : String = "restored archive pill merge is 0.0"; if !(__mbt_aa_5693 == __mbt_aa_5694) { panic("assert_eq failed at popover_bridge_wbtest.mbt:243" + ": " + __mbt_aa_5695) } }
+  { let __mbt_aa_5696 = after_liq[1].1; let __mbt_aa_5697 = 0.0; let __mbt_aa_5698 : String = "restored trigger pill merge is 0.0"; if !(__mbt_aa_5696 == __mbt_aa_5697) { panic("assert_eq failed at popover_bridge_wbtest.mbt:244" + ": " + __mbt_aa_5698) } }
+  { let __mbt_aa_5699 = (after_glass[1].1 - rest_pill_y).abs() < 0.5; let __mbt_aa_5700 : String = "trigger pill returns to resting y"; if !(__mbt_aa_5699) { panic("assertion failed at popover_bridge_wbtest.mbt:245: " + __mbt_aa_5700) } }
+  let __mbt_defer_res_5703 = { let __mbt_aa_5701 = (after_glass[1].2 - rest_pill_w).abs() < 0.5; let __mbt_aa_5702 : String = "trigger pill returns to resting width"; if !(__mbt_aa_5701) { panic("assertion failed at popover_bridge_wbtest.mbt:246: " + __mbt_aa_5702) } }
+  __mbt_defer_fn_5618()
+  __mbt_defer_res_5703
 }
 
 ///|
 test "a pill menu starts closing at its drawn position and size when dismissed during opening" {
-  let __mbt_defer_fn_5693 = fn() -> Unit {
+  let __mbt_defer_fn_5704 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -250,18 +250,18 @@ test "a pill menu starts closing at its drawn position and size when dismissed d
   open.set(false)
   t.draw()
   let after = mbt_compat::opt_unwrap(mbt_compat::arr_last(t.drawn_glass()))
-  for __mbt_for_5696 in [(before.0, after.0), (before.1, after.1), (before.2, after.2), (before.3, after.3)] { let (a, b) = __mbt_for_5696;
-    { let __mbt_aa_5694 = (a - b).abs() < 0.001; let __mbt_aa_5695 : String = "menu bounds before and after close: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = before; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.5).to_string())]) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = after; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.5).to_string())]) })}"; if !(__mbt_aa_5694) { panic("assertion failed at popover_bridge_wbtest.mbt:265: " + __mbt_aa_5695) } }
+  for __mbt_for_5707 in [(before.0, after.0), (before.1, after.1), (before.2, after.2), (before.3, after.3)] { let (a, b) = __mbt_for_5707;
+    { let __mbt_aa_5705 = (a - b).abs() < 0.001; let __mbt_aa_5706 : String = "menu bounds before and after close: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = before; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.5).to_string())]) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = after; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.5).to_string())]) })}"; if !(__mbt_aa_5705) { panic("assertion failed at popover_bridge_wbtest.mbt:265: " + __mbt_aa_5706) } }
   }
   t.run_for(bridge_test_settle_ms)
-  let __mbt_defer_res_5699 = { let __mbt_aa_5697 = t.drawn_glass().length(); let __mbt_aa_5698 = 2; if !(__mbt_aa_5697 == __mbt_aa_5698) { panic("assert_eq failed at popover_bridge_wbtest.mbt:268") } }
-  __mbt_defer_fn_5693()
-  __mbt_defer_res_5699
+  let __mbt_defer_res_5710 = { let __mbt_aa_5708 = t.drawn_glass().length(); let __mbt_aa_5709 = 2; if !(__mbt_aa_5708 == __mbt_aa_5709) { panic("assert_eq failed at popover_bridge_wbtest.mbt:268") } }
+  __mbt_defer_fn_5704()
+  __mbt_defer_res_5710
 }
 
 ///|
 test "non-pill plain button anchored popover keeps FromBeside 0.97..1.0 scale without stacking extra glass" {
-  let __mbt_defer_fn_5700 = fn() -> Unit {
+  let __mbt_defer_fn_5711 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -275,29 +275,29 @@ test "non-pill plain button anchored popover keeps FromBeside 0.97..1.0 scale wi
   t.draw()
   t.run_for(motion::pop_ms * 0.3)
   let enter_glass = t.drawn_glass()
-  { let __mbt_aa_5701 = enter_glass.length(); let __mbt_aa_5702 = 1; let __mbt_aa_5703 : String = "non-pill button emits single glass surface without fake droplet"; if !(__mbt_aa_5701 == __mbt_aa_5702) { panic("assert_eq failed at popover_bridge_wbtest.mbt:283" + ": " + __mbt_aa_5703) } }
+  { let __mbt_aa_5712 = enter_glass.length(); let __mbt_aa_5713 = 1; let __mbt_aa_5714 : String = "non-pill button emits single glass surface without fake droplet"; if !(__mbt_aa_5712 == __mbt_aa_5713) { panic("assert_eq failed at popover_bridge_wbtest.mbt:283" + ": " + __mbt_aa_5714) } }
   t.run_for(motion::pop_ms)
   let rest_glass = t.drawn_glass()
-  { let __mbt_aa_5704 = rest_glass.length(); let __mbt_aa_5705 = 1; let __mbt_aa_5706 : String = "rest emits 1 liquid glass instance"; if !(__mbt_aa_5704 == __mbt_aa_5705) { panic("assert_eq failed at popover_bridge_wbtest.mbt:286" + ": " + __mbt_aa_5706) } }
-  { let __mbt_aa_5707 = t.audit(); let __mbt_aa_5708 : String = "clean audit at rest"; if !(__mbt_aa_5707 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:287" + ": " + __mbt_aa_5708) } }
+  { let __mbt_aa_5715 = rest_glass.length(); let __mbt_aa_5716 = 1; let __mbt_aa_5717 : String = "rest emits 1 liquid glass instance"; if !(__mbt_aa_5715 == __mbt_aa_5716) { panic("assert_eq failed at popover_bridge_wbtest.mbt:286" + ": " + __mbt_aa_5717) } }
+  { let __mbt_aa_5718 = t.audit(); let __mbt_aa_5719 : String = "clean audit at rest"; if !(__mbt_aa_5718 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:287" + ": " + __mbt_aa_5719) } }
   let rest_h = rest_glass[0].3
-  { let __mbt_aa_5709 = enter_glass[0].3 / rest_h >= 0.96; let __mbt_aa_5710 : String = "non-pill entrance keeps 0.97..1.0 FromBeside scale: \{mbt_compat::double_to_string(enter_glass[0].3 / rest_h)}"; if !(__mbt_aa_5709) { panic("assertion failed at popover_bridge_wbtest.mbt:289: " + __mbt_aa_5710) } }
+  { let __mbt_aa_5720 = enter_glass[0].3 / rest_h >= 0.96; let __mbt_aa_5721 : String = "non-pill entrance keeps 0.97..1.0 FromBeside scale: \{mbt_compat::double_to_string(enter_glass[0].3 / rest_h)}"; if !(__mbt_aa_5720) { panic("assertion failed at popover_bridge_wbtest.mbt:289: " + __mbt_aa_5721) } }
   open.set(false)
   t.draw()
   t.run_for(motion::pop_out_ms * 0.5)
   let exit_glass = t.drawn_glass()
-  { let __mbt_aa_5711 = exit_glass.length(); let __mbt_aa_5712 = 1; let __mbt_aa_5713 : String = "non-pill exit emits 1 liquid glass instance"; if !(__mbt_aa_5711 == __mbt_aa_5712) { panic("assert_eq failed at popover_bridge_wbtest.mbt:294" + ": " + __mbt_aa_5713) } }
+  { let __mbt_aa_5722 = exit_glass.length(); let __mbt_aa_5723 = 1; let __mbt_aa_5724 : String = "non-pill exit emits 1 liquid glass instance"; if !(__mbt_aa_5722 == __mbt_aa_5723) { panic("assert_eq failed at popover_bridge_wbtest.mbt:294" + ": " + __mbt_aa_5724) } }
   let exit_scale = exit_glass[0].3 / rest_h
-  { let __mbt_aa_5714 = exit_scale >= 0.96 && exit_scale <= 1.0; let __mbt_aa_5715 : String = "non-pill exit keeps 0.97..1.0 FromBeside scale: scale=\{mbt_compat::double_to_string(exit_scale)}"; if !(__mbt_aa_5714) { panic("assertion failed at popover_bridge_wbtest.mbt:296: " + __mbt_aa_5715) } }
+  { let __mbt_aa_5725 = exit_scale >= 0.96 && exit_scale <= 1.0; let __mbt_aa_5726 : String = "non-pill exit keeps 0.97..1.0 FromBeside scale: scale=\{mbt_compat::double_to_string(exit_scale)}"; if !(__mbt_aa_5725) { panic("assertion failed at popover_bridge_wbtest.mbt:296: " + __mbt_aa_5726) } }
   t.run_for(motion::pop_out_ms)
-  let __mbt_defer_res_5719 = { let __mbt_aa_5716 = t.drawn_glass().length(); let __mbt_aa_5717 = 0; let __mbt_aa_5718 : String = "no glass instances after non-pill exit completes"; if !(__mbt_aa_5716 == __mbt_aa_5717) { panic("assert_eq failed at popover_bridge_wbtest.mbt:298" + ": " + __mbt_aa_5718) } }
-  __mbt_defer_fn_5700()
-  __mbt_defer_res_5719
+  let __mbt_defer_res_5730 = { let __mbt_aa_5727 = t.drawn_glass().length(); let __mbt_aa_5728 = 0; let __mbt_aa_5729 : String = "no glass instances after non-pill exit completes"; if !(__mbt_aa_5727 == __mbt_aa_5728) { panic("assert_eq failed at popover_bridge_wbtest.mbt:298" + ": " + __mbt_aa_5729) } }
+  __mbt_defer_fn_5711()
+  __mbt_defer_res_5730
 }
 
 ///|
 test "1x1 point anchor context menu never emits a capillary bridge and keeps 0.97 scale" {
-  let __mbt_defer_fn_5720 = fn() -> Unit {
+  let __mbt_defer_fn_5731 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -322,26 +322,26 @@ test "1x1 point anchor context menu never emits a capillary bridge and keeps 0.9
   t.draw()
   t.run_for(motion::pop_ms * 0.3)
   let pt_mid = t.drawn_glass()
-  { let __mbt_aa_5721 = pt_mid.length() <= 1; let __mbt_aa_5722 : String = "at_point mid-entrance emits at most 1 glass instance"; if !(__mbt_aa_5721) { panic("assertion failed at popover_bridge_wbtest.mbt:327: " + __mbt_aa_5722) } }
+  { let __mbt_aa_5732 = pt_mid.length() <= 1; let __mbt_aa_5733 : String = "at_point mid-entrance emits at most 1 glass instance"; if !(__mbt_aa_5732) { panic("assertion failed at popover_bridge_wbtest.mbt:327: " + __mbt_aa_5733) } }
   t.run_for(motion::pop_ms)
   let pt_rest = t.drawn_glass()
-  { let __mbt_aa_5723 = pt_rest.length(); let __mbt_aa_5724 = 1; let __mbt_aa_5725 : String = "at_point resting emits 1 glass instance"; if !(__mbt_aa_5723 == __mbt_aa_5724) { panic("assert_eq failed at popover_bridge_wbtest.mbt:330" + ": " + __mbt_aa_5725) } }
-  { let __mbt_aa_5726 = pt_mid[0].3 / pt_rest[0].3 >= 0.96; let __mbt_aa_5727 : String = "at_point keeps 0.97..1.0 scale range: \{mbt_compat::double_to_string(pt_mid[0].3 / pt_rest[0].3)}"; if !(__mbt_aa_5726) { panic("assertion failed at popover_bridge_wbtest.mbt:331: " + __mbt_aa_5727) } }
+  { let __mbt_aa_5734 = pt_rest.length(); let __mbt_aa_5735 = 1; let __mbt_aa_5736 : String = "at_point resting emits 1 glass instance"; if !(__mbt_aa_5734 == __mbt_aa_5735) { panic("assert_eq failed at popover_bridge_wbtest.mbt:330" + ": " + __mbt_aa_5736) } }
+  { let __mbt_aa_5737 = pt_mid[0].3 / pt_rest[0].3 >= 0.96; let __mbt_aa_5738 : String = "at_point keeps 0.97..1.0 scale range: \{mbt_compat::double_to_string(pt_mid[0].3 / pt_rest[0].3)}"; if !(__mbt_aa_5737) { panic("assertion failed at popover_bridge_wbtest.mbt:331: " + __mbt_aa_5738) } }
   t.key(ui::key_escape)
   t.draw()
   t.run_for(motion::pop_out_ms * 0.5)
   let pt_exit = t.drawn_glass()
-  { let __mbt_aa_5728 = pt_exit.length() <= 1; let __mbt_aa_5729 : String = "at_point mid-exit emits at most 1 glass instance"; if !(__mbt_aa_5728) { panic("assertion failed at popover_bridge_wbtest.mbt:336: " + __mbt_aa_5729) } }
-  { let __mbt_aa_5730 = pt_exit[0].3 / pt_rest[0].3 >= 0.96; let __mbt_aa_5731 : String = "at_point exit keeps 0.97..1.0 scale range: \{mbt_compat::double_to_string(pt_exit[0].3 / pt_rest[0].3)}"; if !(__mbt_aa_5730) { panic("assertion failed at popover_bridge_wbtest.mbt:337: " + __mbt_aa_5731) } }
+  { let __mbt_aa_5739 = pt_exit.length() <= 1; let __mbt_aa_5740 : String = "at_point mid-exit emits at most 1 glass instance"; if !(__mbt_aa_5739) { panic("assertion failed at popover_bridge_wbtest.mbt:336: " + __mbt_aa_5740) } }
+  { let __mbt_aa_5741 = pt_exit[0].3 / pt_rest[0].3 >= 0.96; let __mbt_aa_5742 : String = "at_point exit keeps 0.97..1.0 scale range: \{mbt_compat::double_to_string(pt_exit[0].3 / pt_rest[0].3)}"; if !(__mbt_aa_5741) { panic("assertion failed at popover_bridge_wbtest.mbt:337: " + __mbt_aa_5742) } }
   t.run_for(motion::pop_out_ms)
-  let __mbt_defer_res_5735 = { let __mbt_aa_5732 = t.drawn_glass().length(); let __mbt_aa_5733 = 0; let __mbt_aa_5734 : String = "at_point exit clears glass"; if !(__mbt_aa_5732 == __mbt_aa_5733) { panic("assert_eq failed at popover_bridge_wbtest.mbt:339" + ": " + __mbt_aa_5734) } }
-  __mbt_defer_fn_5720()
-  __mbt_defer_res_5735
+  let __mbt_defer_res_5746 = { let __mbt_aa_5743 = t.drawn_glass().length(); let __mbt_aa_5744 = 0; let __mbt_aa_5745 : String = "at_point exit clears glass"; if !(__mbt_aa_5743 == __mbt_aa_5744) { panic("assert_eq failed at popover_bridge_wbtest.mbt:339" + ": " + __mbt_aa_5745) } }
+  __mbt_defer_fn_5731()
+  __mbt_defer_res_5746
 }
 
 ///|
 test "MBUI_GLASS=solid emits zero liquid glass instances across pill menu entrance, rest, and exit" {
-  let __mbt_defer_fn_5736 = fn() -> Unit {
+  let __mbt_defer_fn_5747 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -354,24 +354,24 @@ test "MBUI_GLASS=solid emits zero liquid glass instances across pill menu entran
   open.set(true)
   t.draw()
   t.run_for(motion::pop_ms * 0.3)
-  { let __mbt_aa_5737 = t.drawn_glass().length(); let __mbt_aa_5738 = 0; let __mbt_aa_5739 : String = "solid mid-entrance has 0 glass"; if !(__mbt_aa_5737 == __mbt_aa_5738) { panic("assert_eq failed at popover_bridge_wbtest.mbt:353" + ": " + __mbt_aa_5739) } }
+  { let __mbt_aa_5748 = t.drawn_glass().length(); let __mbt_aa_5749 = 0; let __mbt_aa_5750 : String = "solid mid-entrance has 0 glass"; if !(__mbt_aa_5748 == __mbt_aa_5749) { panic("assert_eq failed at popover_bridge_wbtest.mbt:353" + ": " + __mbt_aa_5750) } }
   // (opened out of its pill as liquid glass opens: at rest once that way ends)
   t.run_for(glass::lm_open_duration_ms)
-  { let __mbt_aa_5740 = t.drawn_glass().length(); let __mbt_aa_5741 = 0; let __mbt_aa_5742 : String = "solid rest has 0 glass"; if !(__mbt_aa_5740 == __mbt_aa_5741) { panic("assert_eq failed at popover_bridge_wbtest.mbt:356" + ": " + __mbt_aa_5742) } }
-  { let __mbt_aa_5743 = t.audit(); let __mbt_aa_5744 : String = "solid rest audit clean: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.audit(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5743 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:357" + ": " + __mbt_aa_5744) } }
+  { let __mbt_aa_5751 = t.drawn_glass().length(); let __mbt_aa_5752 = 0; let __mbt_aa_5753 : String = "solid rest has 0 glass"; if !(__mbt_aa_5751 == __mbt_aa_5752) { panic("assert_eq failed at popover_bridge_wbtest.mbt:356" + ": " + __mbt_aa_5753) } }
+  { let __mbt_aa_5754 = t.audit(); let __mbt_aa_5755 : String = "solid rest audit clean: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.audit(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5754 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:357" + ": " + __mbt_aa_5755) } }
   open.set(false)
   t.draw()
   t.run_for(motion::pop_out_ms * 0.4)
-  { let __mbt_aa_5745 = t.drawn_glass().length(); let __mbt_aa_5746 = 0; let __mbt_aa_5747 : String = "solid mid-exit has 0 glass"; if !(__mbt_aa_5745 == __mbt_aa_5746) { panic("assert_eq failed at popover_bridge_wbtest.mbt:361" + ": " + __mbt_aa_5747) } }
+  { let __mbt_aa_5756 = t.drawn_glass().length(); let __mbt_aa_5757 = 0; let __mbt_aa_5758 : String = "solid mid-exit has 0 glass"; if !(__mbt_aa_5756 == __mbt_aa_5757) { panic("assert_eq failed at popover_bridge_wbtest.mbt:361" + ": " + __mbt_aa_5758) } }
   t.run_for(motion::pop_out_ms)
-  let __mbt_defer_res_5751 = { let __mbt_aa_5748 = t.drawn_glass().length(); let __mbt_aa_5749 = 0; let __mbt_aa_5750 : String = "solid post-exit has 0 glass"; if !(__mbt_aa_5748 == __mbt_aa_5749) { panic("assert_eq failed at popover_bridge_wbtest.mbt:363" + ": " + __mbt_aa_5750) } }
-  __mbt_defer_fn_5736()
-  __mbt_defer_res_5751
+  let __mbt_defer_res_5762 = { let __mbt_aa_5759 = t.drawn_glass().length(); let __mbt_aa_5760 = 0; let __mbt_aa_5761 : String = "solid post-exit has 0 glass"; if !(__mbt_aa_5759 == __mbt_aa_5760) { panic("assert_eq failed at popover_bridge_wbtest.mbt:363" + ": " + __mbt_aa_5761) } }
+  __mbt_defer_fn_5747()
+  __mbt_defer_res_5762
 }
 
 ///|
 test "pill menu submenu slides in-container with single glass shell, concentric back header, and clean dismiss" {
-  let __mbt_defer_fn_5752 = fn() -> Unit {
+  let __mbt_defer_fn_5763 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -419,29 +419,29 @@ test "pill menu submenu slides in-container with single glass shell, concentric 
   t.press_at(mx + mw * 0.5, my + mh * 0.5)
   t.release(mx + mw * 0.5, my + mh * 0.5)
   t.run_for(bridge_test_settle_ms)
-  { let __mbt_aa_5753 = t.find("分享") is Some(_); let __mbt_aa_5754 : String = "root menu shows 分享"; if !(__mbt_aa_5753) { panic("assertion failed at popover_bridge_wbtest.mbt:428: " + __mbt_aa_5754) } }
-  { let __mbt_aa_5755 = bridge_liquid_instances(t).length(); let __mbt_aa_5756 = 2; let __mbt_aa_5757 : String = "root menu rest: Archive + 1 menu glass"; if !(__mbt_aa_5755 == __mbt_aa_5756) { panic("assert_eq failed at popover_bridge_wbtest.mbt:429" + ": " + __mbt_aa_5757) } }
-  { let __mbt_aa_5758 = t.audit(); let __mbt_aa_5759 : String = "root menu rest audit clean"; if !(__mbt_aa_5758 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:430" + ": " + __mbt_aa_5759) } }
-  { let __mbt_aa_5760 = t.corner_faults(); let __mbt_aa_5761 : String = "root menu rest corner_faults clean"; if !(__mbt_aa_5760 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:431" + ": " + __mbt_aa_5761) } }
+  { let __mbt_aa_5764 = t.find("分享") is Some(_); let __mbt_aa_5765 : String = "root menu shows 分享"; if !(__mbt_aa_5764) { panic("assertion failed at popover_bridge_wbtest.mbt:428: " + __mbt_aa_5765) } }
+  { let __mbt_aa_5766 = bridge_liquid_instances(t).length(); let __mbt_aa_5767 = 2; let __mbt_aa_5768 : String = "root menu rest: Archive + 1 menu glass"; if !(__mbt_aa_5766 == __mbt_aa_5767) { panic("assert_eq failed at popover_bridge_wbtest.mbt:429" + ": " + __mbt_aa_5768) } }
+  { let __mbt_aa_5769 = t.audit(); let __mbt_aa_5770 : String = "root menu rest audit clean"; if !(__mbt_aa_5769 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:430" + ": " + __mbt_aa_5770) } }
+  { let __mbt_aa_5771 = t.corner_faults(); let __mbt_aa_5772 : String = "root menu rest corner_faults clean"; if !(__mbt_aa_5771 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:431" + ": " + __mbt_aa_5772) } }
 
   // Tap 分享 -> push submenu in same glass container (no 2nd menu glass ball!)
   let (sx, sy) = mbt_compat::opt_unwrap(t.find("分享"))
   t.press_at(sx, sy)
   t.release(sx, sy)
   t.run_for(bridge_test_mid_slide_ms)
-  { let __mbt_aa_5762 = bridge_liquid_instances(t).length(); let __mbt_aa_5763 = 2; let __mbt_aa_5764 : String = "mid-slide submenu still has only 2 liquid instances (Archive + 1 menu)"; if !(__mbt_aa_5762 == __mbt_aa_5763) { panic("assert_eq failed at popover_bridge_wbtest.mbt:438" + ": " + __mbt_aa_5764) } }
+  { let __mbt_aa_5773 = bridge_liquid_instances(t).length(); let __mbt_aa_5774 = 2; let __mbt_aa_5775 : String = "mid-slide submenu still has only 2 liquid instances (Archive + 1 menu)"; if !(__mbt_aa_5773 == __mbt_aa_5774) { panic("assert_eq failed at popover_bridge_wbtest.mbt:438" + ": " + __mbt_aa_5775) } }
   t.run_for(bridge_test_slide_settle_ms)
-  { let __mbt_aa_5765 = t.find("复制链接") is Some(_); let __mbt_aa_5766 : String = "submenu shows 复制链接"; if !(__mbt_aa_5765) { panic("assertion failed at popover_bridge_wbtest.mbt:440: " + __mbt_aa_5766) } }
-  { let __mbt_aa_5767 = bridge_liquid_instances(t).length(); let __mbt_aa_5768 = 2; let __mbt_aa_5769 : String = "submenu rest: Archive + 1 menu glass"; if !(__mbt_aa_5767 == __mbt_aa_5768) { panic("assert_eq failed at popover_bridge_wbtest.mbt:441" + ": " + __mbt_aa_5769) } }
-  { let __mbt_aa_5770 = t.audit(); let __mbt_aa_5771 : String = "submenu rest audit clean"; if !(__mbt_aa_5770 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:442" + ": " + __mbt_aa_5771) } }
-  { let __mbt_aa_5772 = t.corner_faults(); let __mbt_aa_5773 : String = "submenu rest corner_faults clean"; if !(__mbt_aa_5772 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:443" + ": " + __mbt_aa_5773) } }
+  { let __mbt_aa_5776 = t.find("复制链接") is Some(_); let __mbt_aa_5777 : String = "submenu shows 复制链接"; if !(__mbt_aa_5776) { panic("assertion failed at popover_bridge_wbtest.mbt:440: " + __mbt_aa_5777) } }
+  { let __mbt_aa_5778 = bridge_liquid_instances(t).length(); let __mbt_aa_5779 = 2; let __mbt_aa_5780 : String = "submenu rest: Archive + 1 menu glass"; if !(__mbt_aa_5778 == __mbt_aa_5779) { panic("assert_eq failed at popover_bridge_wbtest.mbt:441" + ": " + __mbt_aa_5780) } }
+  { let __mbt_aa_5781 = t.audit(); let __mbt_aa_5782 : String = "submenu rest audit clean"; if !(__mbt_aa_5781 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:442" + ": " + __mbt_aa_5782) } }
+  { let __mbt_aa_5783 = t.corner_faults(); let __mbt_aa_5784 : String = "submenu rest corner_faults clean"; if !(__mbt_aa_5783 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:443" + ": " + __mbt_aa_5784) } }
 
   // Tap back -> slide back to root menu
   t.back()
   t.run_for(bridge_test_slide_settle_ms)
-  { let __mbt_aa_5774 = t.find("固定") is Some(_); let __mbt_aa_5775 : String = "back returns to root menu"; if !(__mbt_aa_5774) { panic("assertion failed at popover_bridge_wbtest.mbt:448: " + __mbt_aa_5775) } }
-  { let __mbt_aa_5776 = bridge_liquid_instances(t).length(); let __mbt_aa_5777 = 2; let __mbt_aa_5778 : String = "back rest: Archive + 1 menu glass"; if !(__mbt_aa_5776 == __mbt_aa_5777) { panic("assert_eq failed at popover_bridge_wbtest.mbt:449" + ": " + __mbt_aa_5778) } }
-  { let __mbt_aa_5779 = t.audit(); let __mbt_aa_5780 : String = "back rest audit clean"; if !(__mbt_aa_5779 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:450" + ": " + __mbt_aa_5780) } }
+  { let __mbt_aa_5785 = t.find("固定") is Some(_); let __mbt_aa_5786 : String = "back returns to root menu"; if !(__mbt_aa_5785) { panic("assertion failed at popover_bridge_wbtest.mbt:448: " + __mbt_aa_5786) } }
+  { let __mbt_aa_5787 = bridge_liquid_instances(t).length(); let __mbt_aa_5788 = 2; let __mbt_aa_5789 : String = "back rest: Archive + 1 menu glass"; if !(__mbt_aa_5787 == __mbt_aa_5788) { panic("assert_eq failed at popover_bridge_wbtest.mbt:449" + ": " + __mbt_aa_5789) } }
+  { let __mbt_aa_5790 = t.audit(); let __mbt_aa_5791 : String = "back rest audit clean"; if !(__mbt_aa_5790 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:450" + ": " + __mbt_aa_5791) } }
 
   // Push submenu again and dismiss by tapping outside -> whole menu closes cleanly back into pill
   let (sx2, sy2) = mbt_compat::opt_unwrap(t.find("分享"))
@@ -451,15 +451,15 @@ test "pill menu submenu slides in-container with single glass shell, concentric 
   t.press_at(40.0, 500.0)
   t.release(40.0, 500.0)
   t.run_for(bridge_test_settle_ms)
-  { let __mbt_aa_5781 = t.find("复制链接") is Option::None; let __mbt_aa_5782 : String = "outside tap closes whole submenu"; if !(__mbt_aa_5781) { panic("assertion failed at popover_bridge_wbtest.mbt:460: " + __mbt_aa_5782) } }
-  let __mbt_defer_res_5786 = { let __mbt_aa_5783 = bridge_liquid_instances(t).length(); let __mbt_aa_5784 = 2; let __mbt_aa_5785 : String = "post-close restores 2 top bar pills"; if !(__mbt_aa_5783 == __mbt_aa_5784) { panic("assert_eq failed at popover_bridge_wbtest.mbt:461" + ": " + __mbt_aa_5785) } }
-  __mbt_defer_fn_5752()
-  __mbt_defer_res_5786
+  { let __mbt_aa_5792 = t.find("复制链接") is Option::None; let __mbt_aa_5793 : String = "outside tap closes whole submenu"; if !(__mbt_aa_5792) { panic("assertion failed at popover_bridge_wbtest.mbt:460: " + __mbt_aa_5793) } }
+  let __mbt_defer_res_5797 = { let __mbt_aa_5794 = bridge_liquid_instances(t).length(); let __mbt_aa_5795 = 2; let __mbt_aa_5796 : String = "post-close restores 2 top bar pills"; if !(__mbt_aa_5794 == __mbt_aa_5795) { panic("assert_eq failed at popover_bridge_wbtest.mbt:461" + ": " + __mbt_aa_5796) } }
+  __mbt_defer_fn_5763()
+  __mbt_defer_res_5797
 }
 
 ///|
 test "rapid close and reopen on same pill trigger preserves morph_owner without old unmount clobber" {
-  let __mbt_defer_fn_5787 = fn() -> Unit {
+  let __mbt_defer_fn_5798 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -507,16 +507,16 @@ test "rapid close and reopen on same pill trigger preserves morph_owner without 
   t.draw()
   // Wait past menu 1's old 610ms window + menu 2 settle: menu 2 must remain intact with exactly 1 glass instance
   t.run_for(bridge_test_settle_ms)
-  { let __mbt_aa_5788 = t.find("Item A") is Some(_); let __mbt_aa_5789 : String = "menu 2 stays open after menu 1 unmount"; if !(__mbt_aa_5788) { panic("assertion failed at popover_bridge_wbtest.mbt:517: " + __mbt_aa_5789) } }
-  { let __mbt_aa_5790 = bridge_liquid_instances(t).length(); let __mbt_aa_5791 = 1; let __mbt_aa_5792 : String = "only menu 2 glass instance active (old trigger stays hidden)"; if !(__mbt_aa_5790 == __mbt_aa_5791) { panic("assert_eq failed at popover_bridge_wbtest.mbt:518" + ": " + __mbt_aa_5792) } }
-  { let __mbt_aa_5793 = t.audit(); let __mbt_aa_5794 : String = "reopen rest audit clean"; if !(__mbt_aa_5793 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:519" + ": " + __mbt_aa_5794) } }
+  { let __mbt_aa_5799 = t.find("Item A") is Some(_); let __mbt_aa_5800 : String = "menu 2 stays open after menu 1 unmount"; if !(__mbt_aa_5799) { panic("assertion failed at popover_bridge_wbtest.mbt:517: " + __mbt_aa_5800) } }
+  { let __mbt_aa_5801 = bridge_liquid_instances(t).length(); let __mbt_aa_5802 = 1; let __mbt_aa_5803 : String = "only menu 2 glass instance active (old trigger stays hidden)"; if !(__mbt_aa_5801 == __mbt_aa_5802) { panic("assert_eq failed at popover_bridge_wbtest.mbt:518" + ": " + __mbt_aa_5803) } }
+  { let __mbt_aa_5804 = t.audit(); let __mbt_aa_5805 : String = "reopen rest audit clean"; if !(__mbt_aa_5804 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:519" + ": " + __mbt_aa_5805) } }
   // Close menu 2 cleanly: trigger pill must restore to alpha=1
   t.key(ui::key_escape)
   t.draw()
   t.run_for(bridge_test_settle_ms)
-  let __mbt_defer_res_5798 = { let __mbt_aa_5795 = bridge_liquid_instances(t).length(); let __mbt_aa_5796 = 1; let __mbt_aa_5797 : String = "trigger pill restored cleanly after menu 2 close"; if !(__mbt_aa_5795 == __mbt_aa_5796) { panic("assert_eq failed at popover_bridge_wbtest.mbt:524" + ": " + __mbt_aa_5797) } }
-  __mbt_defer_fn_5787()
-  __mbt_defer_res_5798
+  let __mbt_defer_res_5809 = { let __mbt_aa_5806 = bridge_liquid_instances(t).length(); let __mbt_aa_5807 = 1; let __mbt_aa_5808 : String = "trigger pill restored cleanly after menu 2 close"; if !(__mbt_aa_5806 == __mbt_aa_5807) { panic("assert_eq failed at popover_bridge_wbtest.mbt:524" + ": " + __mbt_aa_5808) } }
+  __mbt_defer_fn_5798()
+  __mbt_defer_res_5809
 }
 
 ///|
@@ -525,13 +525,13 @@ test "tall 8-item pill menu clamps mid-open content scale to min(cur_w/w, cur_h/
   let scale_w = f120.cur_w / 200.0
   let scale_h = f120.cur_h / 390.0
   let clamped = dclamp(dmin(scale_w, scale_h), 0.20, 1.0)
-  { let __mbt_aa_5799 = scale_h < scale_w; let __mbt_aa_5800 : String = "tall 8-item menu has cur_h/h < cur_w/w at 120ms: h=\{mbt_compat::double_to_string(scale_h)} w=\{mbt_compat::double_to_string(scale_w)}"; if !(__mbt_aa_5799) { panic("assertion failed at popover_bridge_wbtest.mbt:533: " + __mbt_aa_5800) } }
-  { let __mbt_aa_5801 = clamped <= scale_h + 1.0e-9; let __mbt_aa_5802 : String = "content scale <= cur_h/h prevents top-row clipping: \{mbt_compat::double_to_string(clamped)} vs \{mbt_compat::double_to_string(scale_h)}"; if !(__mbt_aa_5801) { panic("assertion failed at popover_bridge_wbtest.mbt:534: " + __mbt_aa_5802) } }
+  { let __mbt_aa_5810 = scale_h < scale_w; let __mbt_aa_5811 : String = "tall 8-item menu has cur_h/h < cur_w/w at 120ms: h=\{mbt_compat::double_to_string(scale_h)} w=\{mbt_compat::double_to_string(scale_w)}"; if !(__mbt_aa_5810) { panic("assertion failed at popover_bridge_wbtest.mbt:533: " + __mbt_aa_5811) } }
+  { let __mbt_aa_5812 = clamped <= scale_h + 1.0e-9; let __mbt_aa_5813 : String = "content scale <= cur_h/h prevents top-row clipping: \{mbt_compat::double_to_string(clamped)} vs \{mbt_compat::double_to_string(scale_h)}"; if !(__mbt_aa_5812) { panic("assertion failed at popover_bridge_wbtest.mbt:534: " + __mbt_aa_5813) } }
 }
 
 ///|
 test "bar_pill_group_node panel_node performs liquid morph with OpenGate, zero rest lens, upward recoil, and horizontal splash" {
-  let __mbt_defer_fn_5803 = fn() -> Unit {
+  let __mbt_defer_fn_5814 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -578,7 +578,7 @@ test "bar_pill_group_node panel_node performs liquid morph with OpenGate, zero r
   })
   t.draw()
   let init_glass = t.drawn_glass()
-  { let __mbt_aa_5804 = init_glass.length(); let __mbt_aa_5805 = 2; let __mbt_aa_5806 : String = "2 resting pills before panel open"; if !(__mbt_aa_5804 == __mbt_aa_5805) { panic("assert_eq failed at popover_bridge_wbtest.mbt:587" + ": " + __mbt_aa_5806) } }
+  { let __mbt_aa_5815 = init_glass.length(); let __mbt_aa_5816 = 2; let __mbt_aa_5817 : String = "2 resting pills before panel open"; if !(__mbt_aa_5815 == __mbt_aa_5816) { panic("assert_eq failed at popover_bridge_wbtest.mbt:587" + ": " + __mbt_aa_5817) } }
   let rest_pill_y = init_glass[1].1
   let rest_pill_w = init_glass[1].2
 
@@ -586,15 +586,15 @@ test "bar_pill_group_node panel_node performs liquid morph with OpenGate, zero r
   t.press_at(ix + iw * 0.5, iy + ih * 0.5)
   t.release(ix + iw * 0.5, iy + ih * 0.5)
   t.run_for(bridge_test_settle_ms)
-  { let __mbt_aa_5807 = t.find("Panel Body Content") is Some(_); let __mbt_aa_5808 : String = "panel body visible at rest"; if !(__mbt_aa_5807) { panic("assertion failed at popover_bridge_wbtest.mbt:595: " + __mbt_aa_5808) } }
+  { let __mbt_aa_5818 = t.find("Panel Body Content") is Some(_); let __mbt_aa_5819 : String = "panel body visible at rest"; if !(__mbt_aa_5818) { panic("assertion failed at popover_bridge_wbtest.mbt:595: " + __mbt_aa_5819) } }
   let rest_glass = t.drawn_glass()
   let rest_liq = bridge_liquid_instances(t)
-  { let __mbt_aa_5809 = rest_glass.length(); let __mbt_aa_5810 = 2; let __mbt_aa_5811 : String = "rest panel has 2 liquid instances (Archive + Panel)"; if !(__mbt_aa_5809 == __mbt_aa_5810) { panic("assert_eq failed at popover_bridge_wbtest.mbt:598" + ": " + __mbt_aa_5811) } }
-  { let __mbt_aa_5812 = rest_liq.length(); let __mbt_aa_5813 = 2; let __mbt_aa_5814 : String = "rest panel has 2 raw liquid instances"; if !(__mbt_aa_5812 == __mbt_aa_5813) { panic("assert_eq failed at popover_bridge_wbtest.mbt:599" + ": " + __mbt_aa_5814) } }
-  { let __mbt_aa_5815 = (rest_glass[1].1 - rest_glass[0].1).abs() <= 1.5; let __mbt_aa_5816 : String = "panel top aligns with top bar pill top"; if !(__mbt_aa_5815) { panic("assertion failed at popover_bridge_wbtest.mbt:600: " + __mbt_aa_5816) } }
+  { let __mbt_aa_5820 = rest_glass.length(); let __mbt_aa_5821 = 2; let __mbt_aa_5822 : String = "rest panel has 2 liquid instances (Archive + Panel)"; if !(__mbt_aa_5820 == __mbt_aa_5821) { panic("assert_eq failed at popover_bridge_wbtest.mbt:598" + ": " + __mbt_aa_5822) } }
+  { let __mbt_aa_5823 = rest_liq.length(); let __mbt_aa_5824 = 2; let __mbt_aa_5825 : String = "rest panel has 2 raw liquid instances"; if !(__mbt_aa_5823 == __mbt_aa_5824) { panic("assert_eq failed at popover_bridge_wbtest.mbt:599" + ": " + __mbt_aa_5825) } }
+  { let __mbt_aa_5826 = (rest_glass[1].1 - rest_glass[0].1).abs() <= 1.5; let __mbt_aa_5827 : String = "panel top aligns with top bar pill top"; if !(__mbt_aa_5826) { panic("assertion failed at popover_bridge_wbtest.mbt:600: " + __mbt_aa_5827) } }
   let rest_lens_n = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 5 && a[5] == 8.0 }).length()
-  { let __mbt_aa_5817 = rest_lens_n; let __mbt_aa_5818 = 0; let __mbt_aa_5819 : String = "resting panel emits 0 kind == 8 content_lens"; if !(__mbt_aa_5817 == __mbt_aa_5818) { panic("assert_eq failed at popover_bridge_wbtest.mbt:602" + ": " + __mbt_aa_5819) } }
-  { let __mbt_aa_5820 = t.audit(); let __mbt_aa_5821 : String = "panel rest audit clean"; if !(__mbt_aa_5820 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:603" + ": " + __mbt_aa_5821) } }
+  { let __mbt_aa_5828 = rest_lens_n; let __mbt_aa_5829 = 0; let __mbt_aa_5830 : String = "resting panel emits 0 kind == 8 content_lens"; if !(__mbt_aa_5828 == __mbt_aa_5829) { panic("assert_eq failed at popover_bridge_wbtest.mbt:602" + ": " + __mbt_aa_5830) } }
+  { let __mbt_aa_5831 = t.audit(); let __mbt_aa_5832 : String = "panel rest audit clean"; if !(__mbt_aa_5831 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:603" + ": " + __mbt_aa_5832) } }
 
   t.key(ui::key_escape)
   t.draw()
@@ -605,30 +605,30 @@ test "bar_pill_group_node panel_node performs liquid morph with OpenGate, zero r
     let recoil_glass = t.drawn_glass()
     if recoil_glass.length() >= 3 {
       let trig_dy = recoil_glass[1].1 - rest_pill_y
-      { let __mbt_aa_5822 = trig_dy <= -6.0 && trig_dy >= -11.5; let __mbt_aa_5823 : String = "panel close trigger recoil upward at \{mbt_compat::double_to_string(recoil_dt)}ms: dy=\{mbt_compat::double_to_string(trig_dy)}"; if !(__mbt_aa_5822) { panic("assertion failed at popover_bridge_wbtest.mbt:614: " + __mbt_aa_5823) } }
+      { let __mbt_aa_5833 = trig_dy <= -6.0 && trig_dy >= -11.5; let __mbt_aa_5834 : String = "panel close trigger recoil upward at \{mbt_compat::double_to_string(recoil_dt)}ms: dy=\{mbt_compat::double_to_string(trig_dy)}"; if !(__mbt_aa_5833) { panic("assertion failed at popover_bridge_wbtest.mbt:614: " + __mbt_aa_5834) } }
     }
   }
   t.run_for(bridge_test_splash_step_ms)
   let splash_dt = t.time() - close_t0
   if splash_dt >= 340.0 && splash_dt <= 460.0 {
     let splash_glass = t.drawn_glass()
-    { let __mbt_aa_5824 = bridge_liquid_instances(t).length(); let __mbt_aa_5825 = 2; let __mbt_aa_5826 : String = "panel post-handoff has 2 liquid instances"; if !(__mbt_aa_5824 == __mbt_aa_5825) { panic("assert_eq failed at popover_bridge_wbtest.mbt:621" + ": " + __mbt_aa_5826) } }
-    { let __mbt_aa_5827 = splash_glass[1].2 > rest_pill_w + 0.1; let __mbt_aa_5828 : String = "panel close horizontal splash: w=\{mbt_compat::double_to_string(splash_glass[1].2)} vs \{mbt_compat::double_to_string(rest_pill_w)}"; if !(__mbt_aa_5827) { panic("assertion failed at popover_bridge_wbtest.mbt:622: " + __mbt_aa_5828) } }
+    { let __mbt_aa_5835 = bridge_liquid_instances(t).length(); let __mbt_aa_5836 = 2; let __mbt_aa_5837 : String = "panel post-handoff has 2 liquid instances"; if !(__mbt_aa_5835 == __mbt_aa_5836) { panic("assert_eq failed at popover_bridge_wbtest.mbt:621" + ": " + __mbt_aa_5837) } }
+    { let __mbt_aa_5838 = splash_glass[1].2 > rest_pill_w + 0.1; let __mbt_aa_5839 : String = "panel close horizontal splash: w=\{mbt_compat::double_to_string(splash_glass[1].2)} vs \{mbt_compat::double_to_string(rest_pill_w)}"; if !(__mbt_aa_5838) { panic("assertion failed at popover_bridge_wbtest.mbt:622: " + __mbt_aa_5839) } }
   }
   t.run_for(bridge_test_settle_ms)
   let after_glass = t.drawn_glass()
-  { let __mbt_aa_5829 = t.find("Panel Body Content") is Option::None; let __mbt_aa_5830 : String = "panel unmounted after close"; if !(__mbt_aa_5829) { panic("assertion failed at popover_bridge_wbtest.mbt:626: " + __mbt_aa_5830) } }
-  { let __mbt_aa_5831 = bridge_liquid_instances(t).length(); let __mbt_aa_5832 = 2; let __mbt_aa_5833 : String = "2 resting pills after panel close"; if !(__mbt_aa_5831 == __mbt_aa_5832) { panic("assert_eq failed at popover_bridge_wbtest.mbt:627" + ": " + __mbt_aa_5833) } }
-  { let __mbt_aa_5834 = (after_glass[1].1 - rest_pill_y).abs() < 0.5; let __mbt_aa_5835 : String = "pill returns to resting y"; if !(__mbt_aa_5834) { panic("assertion failed at popover_bridge_wbtest.mbt:628: " + __mbt_aa_5835) } }
-  { let __mbt_aa_5836 = (after_glass[1].2 - rest_pill_w).abs() < 0.5; let __mbt_aa_5837 : String = "pill returns to resting width"; if !(__mbt_aa_5836) { panic("assertion failed at popover_bridge_wbtest.mbt:629: " + __mbt_aa_5837) } }
-  let __mbt_defer_res_5840 = { let __mbt_aa_5838 = t.audit(); let __mbt_aa_5839 : String = "post-close panel audit clean"; if !(__mbt_aa_5838 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:630" + ": " + __mbt_aa_5839) } }
-  __mbt_defer_fn_5803()
-  __mbt_defer_res_5840
+  { let __mbt_aa_5840 = t.find("Panel Body Content") is Option::None; let __mbt_aa_5841 : String = "panel unmounted after close"; if !(__mbt_aa_5840) { panic("assertion failed at popover_bridge_wbtest.mbt:626: " + __mbt_aa_5841) } }
+  { let __mbt_aa_5842 = bridge_liquid_instances(t).length(); let __mbt_aa_5843 = 2; let __mbt_aa_5844 : String = "2 resting pills after panel close"; if !(__mbt_aa_5842 == __mbt_aa_5843) { panic("assert_eq failed at popover_bridge_wbtest.mbt:627" + ": " + __mbt_aa_5844) } }
+  { let __mbt_aa_5845 = (after_glass[1].1 - rest_pill_y).abs() < 0.5; let __mbt_aa_5846 : String = "pill returns to resting y"; if !(__mbt_aa_5845) { panic("assertion failed at popover_bridge_wbtest.mbt:628: " + __mbt_aa_5846) } }
+  { let __mbt_aa_5847 = (after_glass[1].2 - rest_pill_w).abs() < 0.5; let __mbt_aa_5848 : String = "pill returns to resting width"; if !(__mbt_aa_5847) { panic("assertion failed at popover_bridge_wbtest.mbt:629: " + __mbt_aa_5848) } }
+  let __mbt_defer_res_5851 = { let __mbt_aa_5849 = t.audit(); let __mbt_aa_5850 : String = "post-close panel audit clean"; if !(__mbt_aa_5849 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:630" + ": " + __mbt_aa_5850) } }
+  __mbt_defer_fn_5814()
+  __mbt_defer_res_5851
 }
 
 ///|
 test "bar_pill_group_node pick_node performs liquid morph with smooth exit recoil and clean unmount" {
-  let __mbt_defer_fn_5841 = fn() -> Unit {
+  let __mbt_defer_fn_5852 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -678,13 +678,13 @@ test "bar_pill_group_node pick_node performs liquid morph with smooth exit recoi
   t.press_at(px + pw * 0.5, py + ph * 0.5)
   t.release(px + pw * 0.5, py + ph * 0.5)
   t.run_for(bridge_test_settle_ms)
-  { let __mbt_aa_5842 = t.find("Option 1") is Some(_); let __mbt_aa_5843 : String = "pick_node options visible at rest"; if !(__mbt_aa_5842) { panic("assertion failed at popover_bridge_wbtest.mbt:681: " + __mbt_aa_5843) } }
+  { let __mbt_aa_5853 = t.find("Option 1") is Some(_); let __mbt_aa_5854 : String = "pick_node options visible at rest"; if !(__mbt_aa_5853) { panic("assertion failed at popover_bridge_wbtest.mbt:681: " + __mbt_aa_5854) } }
   let rest_glass = t.drawn_glass()
-  { let __mbt_aa_5844 = rest_glass.length(); let __mbt_aa_5845 = 2; let __mbt_aa_5846 : String = "rest pick_node has 2 liquid instances (Archive + Pick)"; if !(__mbt_aa_5844 == __mbt_aa_5845) { panic("assert_eq failed at popover_bridge_wbtest.mbt:683" + ": " + __mbt_aa_5846) } }
-  { let __mbt_aa_5847 = (rest_glass[1].1 - rest_glass[0].1).abs() <= 1.5; let __mbt_aa_5848 : String = "pick_node top aligns with top bar pill top"; if !(__mbt_aa_5847) { panic("assertion failed at popover_bridge_wbtest.mbt:684: " + __mbt_aa_5848) } }
+  { let __mbt_aa_5855 = rest_glass.length(); let __mbt_aa_5856 = 2; let __mbt_aa_5857 : String = "rest pick_node has 2 liquid instances (Archive + Pick)"; if !(__mbt_aa_5855 == __mbt_aa_5856) { panic("assert_eq failed at popover_bridge_wbtest.mbt:683" + ": " + __mbt_aa_5857) } }
+  { let __mbt_aa_5858 = (rest_glass[1].1 - rest_glass[0].1).abs() <= 1.5; let __mbt_aa_5859 : String = "pick_node top aligns with top bar pill top"; if !(__mbt_aa_5858) { panic("assertion failed at popover_bridge_wbtest.mbt:684: " + __mbt_aa_5859) } }
   let rest_lens_n = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 5 && a[5] == 8.0 }).length()
-  { let __mbt_aa_5849 = rest_lens_n; let __mbt_aa_5850 = 0; let __mbt_aa_5851 : String = "resting pick_node emits 0 kind == 8 content_lens"; if !(__mbt_aa_5849 == __mbt_aa_5850) { panic("assert_eq failed at popover_bridge_wbtest.mbt:686" + ": " + __mbt_aa_5851) } }
-  { let __mbt_aa_5852 = t.audit(); let __mbt_aa_5853 : String = "pick_node rest audit clean"; if !(__mbt_aa_5852 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:687" + ": " + __mbt_aa_5853) } }
+  { let __mbt_aa_5860 = rest_lens_n; let __mbt_aa_5861 = 0; let __mbt_aa_5862 : String = "resting pick_node emits 0 kind == 8 content_lens"; if !(__mbt_aa_5860 == __mbt_aa_5861) { panic("assert_eq failed at popover_bridge_wbtest.mbt:686" + ": " + __mbt_aa_5862) } }
+  { let __mbt_aa_5863 = t.audit(); let __mbt_aa_5864 : String = "pick_node rest audit clean"; if !(__mbt_aa_5863 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:687" + ": " + __mbt_aa_5864) } }
 
   t.key(ui::key_escape)
   t.draw()
@@ -695,23 +695,23 @@ test "bar_pill_group_node pick_node performs liquid morph with smooth exit recoi
     let recoil_glass = t.drawn_glass()
     if recoil_glass.length() >= 3 {
       let trig_dy = recoil_glass[1].1 - rest_pill_y
-      { let __mbt_aa_5854 = trig_dy <= -6.0 && trig_dy >= -11.5; let __mbt_aa_5855 : String = "pick_node close recoil upward at \{mbt_compat::double_to_string(recoil_dt)}ms: dy=\{mbt_compat::double_to_string(trig_dy)}"; if !(__mbt_aa_5854) { panic("assertion failed at popover_bridge_wbtest.mbt:698: " + __mbt_aa_5855) } }
+      { let __mbt_aa_5865 = trig_dy <= -6.0 && trig_dy >= -11.5; let __mbt_aa_5866 : String = "pick_node close recoil upward at \{mbt_compat::double_to_string(recoil_dt)}ms: dy=\{mbt_compat::double_to_string(trig_dy)}"; if !(__mbt_aa_5865) { panic("assertion failed at popover_bridge_wbtest.mbt:698: " + __mbt_aa_5866) } }
     }
   }
   t.run_for(bridge_test_settle_ms)
-  { let __mbt_aa_5856 = t.find("Option 1") is Option::None; let __mbt_aa_5857 : String = "pick_node unmounted after close"; if !(__mbt_aa_5856) { panic("assertion failed at popover_bridge_wbtest.mbt:702: " + __mbt_aa_5857) } }
+  { let __mbt_aa_5867 = t.find("Option 1") is Option::None; let __mbt_aa_5868 : String = "pick_node unmounted after close"; if !(__mbt_aa_5867) { panic("assertion failed at popover_bridge_wbtest.mbt:702: " + __mbt_aa_5868) } }
   let after_glass = t.drawn_glass()
-  { let __mbt_aa_5858 = bridge_liquid_instances(t).length(); let __mbt_aa_5859 = 2; let __mbt_aa_5860 : String = "2 resting pills after pick_node close"; if !(__mbt_aa_5858 == __mbt_aa_5859) { panic("assert_eq failed at popover_bridge_wbtest.mbt:704" + ": " + __mbt_aa_5860) } }
-  { let __mbt_aa_5861 = (after_glass[1].1 - rest_pill_y).abs() < 0.5; let __mbt_aa_5862 : String = "pill returns to resting y after pick_node close"; if !(__mbt_aa_5861) { panic("assertion failed at popover_bridge_wbtest.mbt:705: " + __mbt_aa_5862) } }
-  { let __mbt_aa_5863 = (after_glass[1].2 - rest_pill_w).abs() < 0.5; let __mbt_aa_5864 : String = "pill returns to resting width after pick_node close"; if !(__mbt_aa_5863) { panic("assertion failed at popover_bridge_wbtest.mbt:706: " + __mbt_aa_5864) } }
-  let __mbt_defer_res_5867 = { let __mbt_aa_5865 = t.audit(); let __mbt_aa_5866 : String = "post-close pick_node audit clean"; if !(__mbt_aa_5865 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:707" + ": " + __mbt_aa_5866) } }
-  __mbt_defer_fn_5841()
-  __mbt_defer_res_5867
+  { let __mbt_aa_5869 = bridge_liquid_instances(t).length(); let __mbt_aa_5870 = 2; let __mbt_aa_5871 : String = "2 resting pills after pick_node close"; if !(__mbt_aa_5869 == __mbt_aa_5870) { panic("assert_eq failed at popover_bridge_wbtest.mbt:704" + ": " + __mbt_aa_5871) } }
+  { let __mbt_aa_5872 = (after_glass[1].1 - rest_pill_y).abs() < 0.5; let __mbt_aa_5873 : String = "pill returns to resting y after pick_node close"; if !(__mbt_aa_5872) { panic("assertion failed at popover_bridge_wbtest.mbt:705: " + __mbt_aa_5873) } }
+  { let __mbt_aa_5874 = (after_glass[1].2 - rest_pill_w).abs() < 0.5; let __mbt_aa_5875 : String = "pill returns to resting width after pick_node close"; if !(__mbt_aa_5874) { panic("assertion failed at popover_bridge_wbtest.mbt:706: " + __mbt_aa_5875) } }
+  let __mbt_defer_res_5878 = { let __mbt_aa_5876 = t.audit(); let __mbt_aa_5877 : String = "post-close pick_node audit clean"; if !(__mbt_aa_5876 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:707" + ": " + __mbt_aa_5877) } }
+  __mbt_defer_fn_5852()
+  __mbt_defer_res_5878
 }
 
 ///|
 test "glass_capsule_node trigger=true menu_node side=Top morphs upward, recoils downward, and restores capsule material" {
-  let __mbt_defer_fn_5868 = fn() -> Unit {
+  let __mbt_defer_fn_5879 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -750,7 +750,7 @@ test "glass_capsule_node trigger=true menu_node side=Top morphs upward, recoils 
   })
   t.draw()
   let init_glass = t.drawn_glass()
-  { let __mbt_aa_5869 = init_glass.length(); let __mbt_aa_5870 = 1; let __mbt_aa_5871 : String = "1 resting trigger capsule"; if !(__mbt_aa_5869 == __mbt_aa_5870) { panic("assert_eq failed at popover_bridge_wbtest.mbt:756" + ": " + __mbt_aa_5871) } }
+  { let __mbt_aa_5880 = init_glass.length(); let __mbt_aa_5881 = 1; let __mbt_aa_5882 : String = "1 resting trigger capsule"; if !(__mbt_aa_5880 == __mbt_aa_5881) { panic("assert_eq failed at popover_bridge_wbtest.mbt:756" + ": " + __mbt_aa_5882) } }
   let rest_cap_y = init_glass[0].1
   let rest_cap_w = init_glass[0].2
   let rest_cap_h = init_glass[0].3
@@ -759,13 +759,13 @@ test "glass_capsule_node trigger=true menu_node side=Top morphs upward, recoils 
   t.press_at(cx + cw * 0.5, cy + ch * 0.5)
   t.release(cx + cw * 0.5, cy + ch * 0.5)
   t.run_for(bridge_test_settle_ms)
-  { let __mbt_aa_5872 = t.find("Claude 5") is Some(_); let __mbt_aa_5873 : String = "Top menu visible at rest"; if !(__mbt_aa_5872) { panic("assertion failed at popover_bridge_wbtest.mbt:765: " + __mbt_aa_5873) } }
+  { let __mbt_aa_5883 = t.find("Claude 5") is Some(_); let __mbt_aa_5884 : String = "Top menu visible at rest"; if !(__mbt_aa_5883) { panic("assertion failed at popover_bridge_wbtest.mbt:765: " + __mbt_aa_5884) } }
   let rest_glass = t.drawn_glass()
-  { let __mbt_aa_5874 = rest_glass.length(); let __mbt_aa_5875 = 1; let __mbt_aa_5876 : String = "rest Top menu replaces trigger capsule (1 liquid instance)"; if !(__mbt_aa_5874 == __mbt_aa_5875) { panic("assert_eq failed at popover_bridge_wbtest.mbt:767" + ": " + __mbt_aa_5876) } }
-  { let __mbt_aa_5877 = (rest_glass[0].1 + rest_glass[0].3 - (rest_cap_y + rest_cap_h)).abs() <= 2.0; let __mbt_aa_5878 : String = "Top menu bottom aligns with capsule bottom"; if !(__mbt_aa_5877) { panic("assertion failed at popover_bridge_wbtest.mbt:768: " + __mbt_aa_5878) } }
+  { let __mbt_aa_5885 = rest_glass.length(); let __mbt_aa_5886 = 1; let __mbt_aa_5887 : String = "rest Top menu replaces trigger capsule (1 liquid instance)"; if !(__mbt_aa_5885 == __mbt_aa_5886) { panic("assert_eq failed at popover_bridge_wbtest.mbt:767" + ": " + __mbt_aa_5887) } }
+  { let __mbt_aa_5888 = (rest_glass[0].1 + rest_glass[0].3 - (rest_cap_y + rest_cap_h)).abs() <= 2.0; let __mbt_aa_5889 : String = "Top menu bottom aligns with capsule bottom"; if !(__mbt_aa_5888) { panic("assertion failed at popover_bridge_wbtest.mbt:768: " + __mbt_aa_5889) } }
   let rest_lens_n = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 5 && a[5] == 8.0 }).length()
-  { let __mbt_aa_5879 = rest_lens_n; let __mbt_aa_5880 = 0; let __mbt_aa_5881 : String = "resting Top menu emits 0 kind == 8 content_lens"; if !(__mbt_aa_5879 == __mbt_aa_5880) { panic("assert_eq failed at popover_bridge_wbtest.mbt:773" + ": " + __mbt_aa_5881) } }
-  { let __mbt_aa_5882 = t.audit(); let __mbt_aa_5883 : String = "Top menu rest audit clean"; if !(__mbt_aa_5882 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:774" + ": " + __mbt_aa_5883) } }
+  { let __mbt_aa_5890 = rest_lens_n; let __mbt_aa_5891 = 0; let __mbt_aa_5892 : String = "resting Top menu emits 0 kind == 8 content_lens"; if !(__mbt_aa_5890 == __mbt_aa_5891) { panic("assert_eq failed at popover_bridge_wbtest.mbt:773" + ": " + __mbt_aa_5892) } }
+  { let __mbt_aa_5893 = t.audit(); let __mbt_aa_5894 : String = "Top menu rest audit clean"; if !(__mbt_aa_5893 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:774" + ": " + __mbt_aa_5894) } }
 
   t.key(ui::key_escape)
   t.draw()
@@ -776,23 +776,23 @@ test "glass_capsule_node trigger=true menu_node side=Top morphs upward, recoils 
     let recoil_glass = t.drawn_glass()
     if recoil_glass.length() >= 2 {
       let trig_dy = recoil_glass[0].1 - rest_cap_y
-      { let __mbt_aa_5884 = trig_dy >= 4.0 && trig_dy <= 11.5; let __mbt_aa_5885 : String = "Top menu close recoils downward at \{mbt_compat::double_to_string(recoil_dt)}ms: dy=\{mbt_compat::double_to_string(trig_dy)}"; if !(__mbt_aa_5884) { panic("assertion failed at popover_bridge_wbtest.mbt:785: " + __mbt_aa_5885) } }
+      { let __mbt_aa_5895 = trig_dy >= 4.0 && trig_dy <= 11.5; let __mbt_aa_5896 : String = "Top menu close recoils downward at \{mbt_compat::double_to_string(recoil_dt)}ms: dy=\{mbt_compat::double_to_string(trig_dy)}"; if !(__mbt_aa_5895) { panic("assertion failed at popover_bridge_wbtest.mbt:785: " + __mbt_aa_5896) } }
     }
   }
   t.run_for(bridge_test_settle_ms)
   let after_glass = t.drawn_glass()
-  { let __mbt_aa_5886 = t.find("Claude 5") is Option::None; let __mbt_aa_5887 : String = "Top menu unmounted after close"; if !(__mbt_aa_5886) { panic("assertion failed at popover_bridge_wbtest.mbt:790: " + __mbt_aa_5887) } }
-  { let __mbt_aa_5888 = after_glass.length(); let __mbt_aa_5889 = 1; let __mbt_aa_5890 : String = "trigger capsule restored after Top menu close"; if !(__mbt_aa_5888 == __mbt_aa_5889) { panic("assert_eq failed at popover_bridge_wbtest.mbt:791" + ": " + __mbt_aa_5890) } }
-  { let __mbt_aa_5891 = (after_glass[0].1 - rest_cap_y).abs() < 0.5; let __mbt_aa_5892 : String = "capsule returns to resting y"; if !(__mbt_aa_5891) { panic("assertion failed at popover_bridge_wbtest.mbt:792: " + __mbt_aa_5892) } }
-  { let __mbt_aa_5893 = (after_glass[0].2 - rest_cap_w).abs() < 0.5; let __mbt_aa_5894 : String = "capsule returns to resting w"; if !(__mbt_aa_5893) { panic("assertion failed at popover_bridge_wbtest.mbt:793: " + __mbt_aa_5894) } }
-  let __mbt_defer_res_5897 = { let __mbt_aa_5895 = t.audit(); let __mbt_aa_5896 : String = "Top menu post-close audit clean"; if !(__mbt_aa_5895 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:794" + ": " + __mbt_aa_5896) } }
-  __mbt_defer_fn_5868()
-  __mbt_defer_res_5897
+  { let __mbt_aa_5897 = t.find("Claude 5") is Option::None; let __mbt_aa_5898 : String = "Top menu unmounted after close"; if !(__mbt_aa_5897) { panic("assertion failed at popover_bridge_wbtest.mbt:790: " + __mbt_aa_5898) } }
+  { let __mbt_aa_5899 = after_glass.length(); let __mbt_aa_5900 = 1; let __mbt_aa_5901 : String = "trigger capsule restored after Top menu close"; if !(__mbt_aa_5899 == __mbt_aa_5900) { panic("assert_eq failed at popover_bridge_wbtest.mbt:791" + ": " + __mbt_aa_5901) } }
+  { let __mbt_aa_5902 = (after_glass[0].1 - rest_cap_y).abs() < 0.5; let __mbt_aa_5903 : String = "capsule returns to resting y"; if !(__mbt_aa_5902) { panic("assertion failed at popover_bridge_wbtest.mbt:792: " + __mbt_aa_5903) } }
+  { let __mbt_aa_5904 = (after_glass[0].2 - rest_cap_w).abs() < 0.5; let __mbt_aa_5905 : String = "capsule returns to resting w"; if !(__mbt_aa_5904) { panic("assertion failed at popover_bridge_wbtest.mbt:793: " + __mbt_aa_5905) } }
+  let __mbt_defer_res_5908 = { let __mbt_aa_5906 = t.audit(); let __mbt_aa_5907 : String = "Top menu post-close audit clean"; if !(__mbt_aa_5906 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:794" + ": " + __mbt_aa_5907) } }
+  __mbt_defer_fn_5879()
+  __mbt_defer_res_5908
 }
 
 ///|
 test "vertical float_pill_group_node panel_node side=Left contracts vertically, recoils rightward, and splashes vertically" {
-  let __mbt_defer_fn_5898 = fn() -> Unit {
+  let __mbt_defer_fn_5909 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -832,23 +832,23 @@ test "vertical float_pill_group_node panel_node side=Left contracts vertically, 
   })
   t.draw()
   let init_glass = t.drawn_glass()
-  { let __mbt_aa_5899 = init_glass.length(); let __mbt_aa_5900 = 1; let __mbt_aa_5901 : String = "1 vertical float_pill_group_node at rest"; if !(__mbt_aa_5899 == __mbt_aa_5900) { panic("assert_eq failed at popover_bridge_wbtest.mbt:841" + ": " + __mbt_aa_5901) } }
+  { let __mbt_aa_5910 = init_glass.length(); let __mbt_aa_5911 = 1; let __mbt_aa_5912 : String = "1 vertical float_pill_group_node at rest"; if !(__mbt_aa_5910 == __mbt_aa_5911) { panic("assert_eq failed at popover_bridge_wbtest.mbt:841" + ": " + __mbt_aa_5912) } }
   let rest_pill_x = init_glass[0].0
   let rest_pill_y = init_glass[0].1
   let rest_pill_w = init_glass[0].2
   let rest_pill_h = init_glass[0].3
-  { let __mbt_aa_5902 = rest_pill_h > rest_pill_w * 2.0; let __mbt_aa_5903 : String = "vertical pill is taller than wide: \{mbt_compat::double_to_string(rest_pill_w)}x\{mbt_compat::double_to_string(rest_pill_h)}"; if !(__mbt_aa_5902) { panic("assertion failed at popover_bridge_wbtest.mbt:846: " + __mbt_aa_5903) } }
+  { let __mbt_aa_5913 = rest_pill_h > rest_pill_w * 2.0; let __mbt_aa_5914 : String = "vertical pill is taller than wide: \{mbt_compat::double_to_string(rest_pill_w)}x\{mbt_compat::double_to_string(rest_pill_h)}"; if !(__mbt_aa_5913) { panic("assertion failed at popover_bridge_wbtest.mbt:846: " + __mbt_aa_5914) } }
 
   let (tx, ty, tw, th) = mbt_compat::opt_unwrap(toc_ref.v).placed_window_now()
   t.press_at(tx + tw * 0.5, ty + th * 0.5)
   t.release(tx + tw * 0.5, ty + th * 0.5)
   t.run_for(bridge_test_settle_ms)
-  { let __mbt_aa_5904 = t.find("Section One") is Some(_); let __mbt_aa_5905 : String = "Left panel visible at rest"; if !(__mbt_aa_5904) { panic("assertion failed at popover_bridge_wbtest.mbt:852: " + __mbt_aa_5905) } }
+  { let __mbt_aa_5915 = t.find("Section One") is Some(_); let __mbt_aa_5916 : String = "Left panel visible at rest"; if !(__mbt_aa_5915) { panic("assertion failed at popover_bridge_wbtest.mbt:852: " + __mbt_aa_5916) } }
   let rest_glass = t.drawn_glass()
-  { let __mbt_aa_5906 = rest_glass.length(); let __mbt_aa_5907 = 1; let __mbt_aa_5908 : String = "rest Left panel replaces vertical pill (1 liquid instance)"; if !(__mbt_aa_5906 == __mbt_aa_5907) { panic("assert_eq failed at popover_bridge_wbtest.mbt:854" + ": " + __mbt_aa_5908) } }
+  { let __mbt_aa_5917 = rest_glass.length(); let __mbt_aa_5918 = 1; let __mbt_aa_5919 : String = "rest Left panel replaces vertical pill (1 liquid instance)"; if !(__mbt_aa_5917 == __mbt_aa_5918) { panic("assert_eq failed at popover_bridge_wbtest.mbt:854" + ": " + __mbt_aa_5919) } }
   let rest_lens_n = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 5 && a[5] == 8.0 }).length()
-  { let __mbt_aa_5909 = rest_lens_n; let __mbt_aa_5910 = 0; let __mbt_aa_5911 : String = "resting Left panel emits 0 kind == 8 content_lens"; if !(__mbt_aa_5909 == __mbt_aa_5910) { panic("assert_eq failed at popover_bridge_wbtest.mbt:856" + ": " + __mbt_aa_5911) } }
-  { let __mbt_aa_5912 = t.audit(); let __mbt_aa_5913 : String = "Left panel rest audit clean"; if !(__mbt_aa_5912 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:857" + ": " + __mbt_aa_5913) } }
+  { let __mbt_aa_5920 = rest_lens_n; let __mbt_aa_5921 = 0; let __mbt_aa_5922 : String = "resting Left panel emits 0 kind == 8 content_lens"; if !(__mbt_aa_5920 == __mbt_aa_5921) { panic("assert_eq failed at popover_bridge_wbtest.mbt:856" + ": " + __mbt_aa_5922) } }
+  { let __mbt_aa_5923 = t.audit(); let __mbt_aa_5924 : String = "Left panel rest audit clean"; if !(__mbt_aa_5923 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:857" + ": " + __mbt_aa_5924) } }
 
   t.key(ui::key_escape)
   t.draw()
@@ -859,31 +859,31 @@ test "vertical float_pill_group_node panel_node side=Left contracts vertically, 
     let recoil_glass = t.drawn_glass()
     if recoil_glass.length() >= 2 {
       let trig_dx = recoil_glass[0].0 - rest_pill_x
-      { let __mbt_aa_5914 = trig_dx >= 4.0 && trig_dx <= 11.5; let __mbt_aa_5915 : String = "Left panel close recoils rightward at \{mbt_compat::double_to_string(recoil_dt)}ms: dx=\{mbt_compat::double_to_string(trig_dx)}"; if !(__mbt_aa_5914) { panic("assertion failed at popover_bridge_wbtest.mbt:868: " + __mbt_aa_5915) } }
+      { let __mbt_aa_5925 = trig_dx >= 4.0 && trig_dx <= 11.5; let __mbt_aa_5926 : String = "Left panel close recoils rightward at \{mbt_compat::double_to_string(recoil_dt)}ms: dx=\{mbt_compat::double_to_string(trig_dx)}"; if !(__mbt_aa_5925) { panic("assertion failed at popover_bridge_wbtest.mbt:868: " + __mbt_aa_5926) } }
     }
   }
   t.run_for(bridge_test_splash_step_ms)
   let splash_dt = t.time() - close_t0
   if splash_dt >= 340.0 && splash_dt <= 460.0 {
     let splash_glass = t.drawn_glass()
-    { let __mbt_aa_5916 = bridge_liquid_instances(t).length(); let __mbt_aa_5917 = 1; let __mbt_aa_5918 : String = "vertical pill post-handoff has 1 liquid instance"; if !(__mbt_aa_5916 == __mbt_aa_5917) { panic("assert_eq failed at popover_bridge_wbtest.mbt:875" + ": " + __mbt_aa_5918) } }
-    { let __mbt_aa_5919 = splash_glass[0].3 > rest_pill_h + 0.1; let __mbt_aa_5920 : String = "vertical splash exceeds resting height at \{mbt_compat::double_to_string(splash_dt)}ms: h=\{mbt_compat::double_to_string(splash_glass[0].3)} vs \{mbt_compat::double_to_string(rest_pill_h)}"; if !(__mbt_aa_5919) { panic("assertion failed at popover_bridge_wbtest.mbt:876: " + __mbt_aa_5920) } }
+    { let __mbt_aa_5927 = bridge_liquid_instances(t).length(); let __mbt_aa_5928 = 1; let __mbt_aa_5929 : String = "vertical pill post-handoff has 1 liquid instance"; if !(__mbt_aa_5927 == __mbt_aa_5928) { panic("assert_eq failed at popover_bridge_wbtest.mbt:875" + ": " + __mbt_aa_5929) } }
+    { let __mbt_aa_5930 = splash_glass[0].3 > rest_pill_h + 0.1; let __mbt_aa_5931 : String = "vertical splash exceeds resting height at \{mbt_compat::double_to_string(splash_dt)}ms: h=\{mbt_compat::double_to_string(splash_glass[0].3)} vs \{mbt_compat::double_to_string(rest_pill_h)}"; if !(__mbt_aa_5930) { panic("assertion failed at popover_bridge_wbtest.mbt:876: " + __mbt_aa_5931) } }
   }
   t.run_for(bridge_test_settle_ms)
   let after_glass = t.drawn_glass()
-  { let __mbt_aa_5921 = t.find("Section One") is Option::None; let __mbt_aa_5922 : String = "Left panel unmounted after close"; if !(__mbt_aa_5921) { panic("assertion failed at popover_bridge_wbtest.mbt:880: " + __mbt_aa_5922) } }
-  { let __mbt_aa_5923 = after_glass.length(); let __mbt_aa_5924 = 1; let __mbt_aa_5925 : String = "vertical pill restored after close"; if !(__mbt_aa_5923 == __mbt_aa_5924) { panic("assert_eq failed at popover_bridge_wbtest.mbt:881" + ": " + __mbt_aa_5925) } }
-  { let __mbt_aa_5926 = (after_glass[0].0 - rest_pill_x).abs() < 0.5; let __mbt_aa_5927 : String = "vertical pill returns to resting x"; if !(__mbt_aa_5926) { panic("assertion failed at popover_bridge_wbtest.mbt:882: " + __mbt_aa_5927) } }
-  { let __mbt_aa_5928 = (after_glass[0].1 - rest_pill_y).abs() < 0.5; let __mbt_aa_5929 : String = "vertical pill returns to resting y"; if !(__mbt_aa_5928) { panic("assertion failed at popover_bridge_wbtest.mbt:883: " + __mbt_aa_5929) } }
-  { let __mbt_aa_5930 = (after_glass[0].3 - rest_pill_h).abs() < 0.5; let __mbt_aa_5931 : String = "vertical pill returns to resting height"; if !(__mbt_aa_5930) { panic("assertion failed at popover_bridge_wbtest.mbt:884: " + __mbt_aa_5931) } }
-  let __mbt_defer_res_5934 = { let __mbt_aa_5932 = t.audit(); let __mbt_aa_5933 : String = "vertical pill post-close audit clean"; if !(__mbt_aa_5932 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:885" + ": " + __mbt_aa_5933) } }
-  __mbt_defer_fn_5898()
-  __mbt_defer_res_5934
+  { let __mbt_aa_5932 = t.find("Section One") is Option::None; let __mbt_aa_5933 : String = "Left panel unmounted after close"; if !(__mbt_aa_5932) { panic("assertion failed at popover_bridge_wbtest.mbt:880: " + __mbt_aa_5933) } }
+  { let __mbt_aa_5934 = after_glass.length(); let __mbt_aa_5935 = 1; let __mbt_aa_5936 : String = "vertical pill restored after close"; if !(__mbt_aa_5934 == __mbt_aa_5935) { panic("assert_eq failed at popover_bridge_wbtest.mbt:881" + ": " + __mbt_aa_5936) } }
+  { let __mbt_aa_5937 = (after_glass[0].0 - rest_pill_x).abs() < 0.5; let __mbt_aa_5938 : String = "vertical pill returns to resting x"; if !(__mbt_aa_5937) { panic("assertion failed at popover_bridge_wbtest.mbt:882: " + __mbt_aa_5938) } }
+  { let __mbt_aa_5939 = (after_glass[0].1 - rest_pill_y).abs() < 0.5; let __mbt_aa_5940 : String = "vertical pill returns to resting y"; if !(__mbt_aa_5939) { panic("assertion failed at popover_bridge_wbtest.mbt:883: " + __mbt_aa_5940) } }
+  { let __mbt_aa_5941 = (after_glass[0].3 - rest_pill_h).abs() < 0.5; let __mbt_aa_5942 : String = "vertical pill returns to resting height"; if !(__mbt_aa_5941) { panic("assertion failed at popover_bridge_wbtest.mbt:884: " + __mbt_aa_5942) } }
+  let __mbt_defer_res_5945 = { let __mbt_aa_5943 = t.audit(); let __mbt_aa_5944 : String = "vertical pill post-close audit clean"; if !(__mbt_aa_5943 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:885" + ": " + __mbt_aa_5944) } }
+  __mbt_defer_fn_5909()
+  __mbt_defer_res_5945
 }
 
 ///|
 test "plain button panel/pick and glass_capsule_node trigger=false do not trigger pill_morph" {
-  let __mbt_defer_fn_5935 = fn() -> Unit {
+  let __mbt_defer_fn_5946 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -929,11 +929,11 @@ test "plain button panel/pick and glass_capsule_node trigger=false do not trigge
   t.press_at(cx + cw * 0.5, cy + ch * 0.5)
   t.release(cx + cw * 0.5, cy + ch * 0.5)
   t.run_for(motion::pop_ms)
-  { let __mbt_aa_5936 = t.find("Cap Item") is Some(_); let __mbt_aa_5937 : String = "non-trigger capsule menu opens"; if !(__mbt_aa_5936) { panic("assertion failed at popover_bridge_wbtest.mbt:932: " + __mbt_aa_5937) } }
-  { let __mbt_aa_5938 = t.drawn_glass().length(); let __mbt_aa_5939 = 2; let __mbt_aa_5940 : String = "trigger=false capsule stays visible beside menu (no morph)"; if !(__mbt_aa_5938 == __mbt_aa_5939) { panic("assert_eq failed at popover_bridge_wbtest.mbt:933" + ": " + __mbt_aa_5940) } }
+  { let __mbt_aa_5947 = t.find("Cap Item") is Some(_); let __mbt_aa_5948 : String = "non-trigger capsule menu opens"; if !(__mbt_aa_5947) { panic("assertion failed at popover_bridge_wbtest.mbt:932: " + __mbt_aa_5948) } }
+  { let __mbt_aa_5949 = t.drawn_glass().length(); let __mbt_aa_5950 = 2; let __mbt_aa_5951 : String = "trigger=false capsule stays visible beside menu (no morph)"; if !(__mbt_aa_5949 == __mbt_aa_5950) { panic("assert_eq failed at popover_bridge_wbtest.mbt:933" + ": " + __mbt_aa_5951) } }
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_5941 = t.find("Cap Item") is Option::None; let __mbt_aa_5942 : String = "non-trigger capsule menu closes"; if !(__mbt_aa_5941) { panic("assertion failed at popover_bridge_wbtest.mbt:936: " + __mbt_aa_5942) } }
+  { let __mbt_aa_5952 = t.find("Cap Item") is Option::None; let __mbt_aa_5953 : String = "non-trigger capsule menu closes"; if !(__mbt_aa_5952) { panic("assertion failed at popover_bridge_wbtest.mbt:936: " + __mbt_aa_5953) } }
 
   // 2. Plain button opening pick_node uses standard FromBeside without morph
   let (bx, by, bw, bh) = mbt_compat::opt_unwrap(btn_ref.v).placed_window_now()
@@ -941,16 +941,16 @@ test "plain button panel/pick and glass_capsule_node trigger=false do not trigge
   t.release(bx + bw * 0.5, by + bh * 0.5)
   t.run_for(motion::pop_ms * 0.3)
   let mid_glass = t.drawn_glass()
-  { let __mbt_aa_5943 = mid_glass.length(); let __mbt_aa_5944 = 2; let __mbt_aa_5945 : String = "plain button pick emits capsule + 1 pick glass"; if !(__mbt_aa_5943 == __mbt_aa_5944) { panic("assert_eq failed at popover_bridge_wbtest.mbt:944" + ": " + __mbt_aa_5945) } }
+  { let __mbt_aa_5954 = mid_glass.length(); let __mbt_aa_5955 = 2; let __mbt_aa_5956 : String = "plain button pick emits capsule + 1 pick glass"; if !(__mbt_aa_5954 == __mbt_aa_5955) { panic("assert_eq failed at popover_bridge_wbtest.mbt:944" + ": " + __mbt_aa_5956) } }
   t.run_for(motion::pop_ms)
   let rest_glass = t.drawn_glass()
-  { let __mbt_aa_5946 = mid_glass[1].3 / rest_glass[1].3 >= 0.96; let __mbt_aa_5947 : String = "plain pick keeps FromBeside 0.97..1.0 scale"; if !(__mbt_aa_5946) { panic("assertion failed at popover_bridge_wbtest.mbt:947: " + __mbt_aa_5947) } }
+  { let __mbt_aa_5957 = mid_glass[1].3 / rest_glass[1].3 >= 0.96; let __mbt_aa_5958 : String = "plain pick keeps FromBeside 0.97..1.0 scale"; if !(__mbt_aa_5957) { panic("assertion failed at popover_bridge_wbtest.mbt:947: " + __mbt_aa_5958) } }
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_5948 = t.find("Plain 1") is Option::None; let __mbt_aa_5949 : String = "plain pick closes after pop_out_ms"; if !(__mbt_aa_5948) { panic("assertion failed at popover_bridge_wbtest.mbt:950: " + __mbt_aa_5949) } }
-  let __mbt_defer_res_5952 = { let __mbt_aa_5950 = t.audit(); let __mbt_aa_5951 : String = "plain pick post-close audit clean"; if !(__mbt_aa_5950 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:951" + ": " + __mbt_aa_5951) } }
-  __mbt_defer_fn_5935()
-  __mbt_defer_res_5952
+  { let __mbt_aa_5959 = t.find("Plain 1") is Option::None; let __mbt_aa_5960 : String = "plain pick closes after pop_out_ms"; if !(__mbt_aa_5959) { panic("assertion failed at popover_bridge_wbtest.mbt:950: " + __mbt_aa_5960) } }
+  let __mbt_defer_res_5963 = { let __mbt_aa_5961 = t.audit(); let __mbt_aa_5962 : String = "plain pick post-close audit clean"; if !(__mbt_aa_5961 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:951" + ": " + __mbt_aa_5962) } }
+  __mbt_defer_fn_5946()
+  __mbt_defer_res_5963
 }
 
 ///|
@@ -994,7 +994,7 @@ fn reduce_case(env : Array[(String, String)]) -> (ui::Tester, mbt_compat::Ref[Op
 
 ///|
 test "MBUI_REDUCE_MOTION=1 opens a pill's panel where and as it opens otherwise, only at once" {
-  let __mbt_defer_fn_5953 = fn() -> Unit {
+  let __mbt_defer_fn_5964 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -1009,36 +1009,36 @@ test "MBUI_REDUCE_MOTION=1 opens a pill's panel where and as it opens otherwise,
   t.press_at(ix + iw * 0.5, iy + ih * 0.5)
   t.release(ix + iw * 0.5, iy + ih * 0.5)
   t.run_for(glass::lm_open_duration_ms + motion::pop_ms)
-  let __mbt_defer_res_5973 = match t.find("Reduced Motion Panel") {
+  let __mbt_defer_res_5984 = match t.find("Reduced Motion Panel") {
     Some(at_rest) => {
 
       let glass_at_rest = t.drawn_glass().length()
       // (motion reduced: the same panel in the same place in the frame it opens, nothing left to move)
       let (r, info_ref) = reduce_case([("MBUI_REDUCE_MOTION", "1")])
-      { let __mbt_aa_5955 = r.drawn_glass().length(); let __mbt_aa_5956 = 1; let __mbt_aa_5957 : String = "1 resting pill before open"; if !(__mbt_aa_5955 == __mbt_aa_5956) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1015" + ": " + __mbt_aa_5957) } }
+      { let __mbt_aa_5966 = r.drawn_glass().length(); let __mbt_aa_5967 = 1; let __mbt_aa_5968 : String = "1 resting pill before open"; if !(__mbt_aa_5966 == __mbt_aa_5967) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1015" + ": " + __mbt_aa_5968) } }
       let (ix, iy, iw, ih) = mbt_compat::opt_unwrap(info_ref.v).placed_window_now()
       r.press_at(ix + iw * 0.5, iy + ih * 0.5)
       r.release(ix + iw * 0.5, iy + ih * 0.5)
       r.draw()
-      { let __mbt_aa_5958 = r.find("Reduced Motion Panel"); let __mbt_aa_5959 = Some(at_rest); let __mbt_aa_5960 : String = "reduced-motion panel where it rests otherwise, at once"; if !(__mbt_aa_5958 == __mbt_aa_5959) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1020" + ": " + __mbt_aa_5960) } }
-      { let __mbt_aa_5961 = r.drawn_glass().length(); let __mbt_aa_5962 = glass_at_rest; let __mbt_aa_5963 : String = "reduced-motion panel as glassed as otherwise"; if !(__mbt_aa_5961 == __mbt_aa_5962) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1021" + ": " + __mbt_aa_5963) } }
-      { let __mbt_aa_5964 = r.audit(); let __mbt_aa_5965 : String = "reduced-motion open audit clean"; if !(__mbt_aa_5964 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1022" + ": " + __mbt_aa_5965) } }
+      { let __mbt_aa_5969 = r.find("Reduced Motion Panel"); let __mbt_aa_5970 = Some(at_rest); let __mbt_aa_5971 : String = "reduced-motion panel where it rests otherwise, at once"; if !(__mbt_aa_5969 == __mbt_aa_5970) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1020" + ": " + __mbt_aa_5971) } }
+      { let __mbt_aa_5972 = r.drawn_glass().length(); let __mbt_aa_5973 = glass_at_rest; let __mbt_aa_5974 : String = "reduced-motion panel as glassed as otherwise"; if !(__mbt_aa_5972 == __mbt_aa_5973) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1021" + ": " + __mbt_aa_5974) } }
+      { let __mbt_aa_5975 = r.audit(); let __mbt_aa_5976 : String = "reduced-motion open audit clean"; if !(__mbt_aa_5975 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1022" + ": " + __mbt_aa_5976) } }
       r.key(ui::key_escape)
       // (gone once a plain panel's leave is over, none of the morph's close it takes otherwise)
       r.run_for(motion::pop_out_ms * 2.0)
-      { let __mbt_aa_5966 = r.find("Reduced Motion Panel") is Option::None; let __mbt_aa_5967 : String = "reduced-motion panel gone at once"; if !(__mbt_aa_5966) { panic("assertion failed at popover_bridge_wbtest.mbt:1026: " + __mbt_aa_5967) } }
-      { let __mbt_aa_5968 = r.drawn_glass().length(); let __mbt_aa_5969 = 1; let __mbt_aa_5970 : String = "1 resting pill after reduced-motion close"; if !(__mbt_aa_5968 == __mbt_aa_5969) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1027" + ": " + __mbt_aa_5970) } }
-      { let __mbt_aa_5971 = r.audit(); let __mbt_aa_5972 : String = "reduced-motion post-close audit clean"; if !(__mbt_aa_5971 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1028" + ": " + __mbt_aa_5972) } }
+      { let __mbt_aa_5977 = r.find("Reduced Motion Panel") is Option::None; let __mbt_aa_5978 : String = "reduced-motion panel gone at once"; if !(__mbt_aa_5977) { panic("assertion failed at popover_bridge_wbtest.mbt:1026: " + __mbt_aa_5978) } }
+      { let __mbt_aa_5979 = r.drawn_glass().length(); let __mbt_aa_5980 = 1; let __mbt_aa_5981 : String = "1 resting pill after reduced-motion close"; if !(__mbt_aa_5979 == __mbt_aa_5980) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1027" + ": " + __mbt_aa_5981) } }
+      { let __mbt_aa_5982 = r.audit(); let __mbt_aa_5983 : String = "reduced-motion post-close audit clean"; if !(__mbt_aa_5982 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1028" + ": " + __mbt_aa_5983) } }
     }
-    _ => { { let __mbt_aa_5954 = "panel open at rest"; mbt_compat::fail(__mbt_aa_5954, "popover_bridge_wbtest.mbt:1011") } }
+    _ => { { let __mbt_aa_5965 = "panel open at rest"; mbt_compat::fail(__mbt_aa_5965, "popover_bridge_wbtest.mbt:1011") } }
   }
-  __mbt_defer_fn_5953()
-  __mbt_defer_res_5973
+  __mbt_defer_fn_5964()
+  __mbt_defer_res_5984
 }
 
 ///|
 test "popover closing after its trigger pill unmounted still enters is_closing and shrinks on the next frame" {
-  let __mbt_defer_fn_5974 = fn() -> Unit {
+  let __mbt_defer_fn_5985 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -1080,18 +1080,18 @@ test "popover closing after its trigger pill unmounted still enters is_closing a
   t.release(ix + iw * 0.5, iy + ih * 0.5)
   t.run_for(ui::move_most_ms)
   let open_glass = t.drawn_glass()
-  { let __mbt_aa_5975 = open_glass.length() >= 1; let __mbt_aa_5976 : String = "open pick has glass surface"; if !(__mbt_aa_5975) { panic("assertion failed at popover_bridge_wbtest.mbt:1078: " + __mbt_aa_5976) } }
+  { let __mbt_aa_5986 = open_glass.length() >= 1; let __mbt_aa_5987 : String = "open pick has glass surface"; if !(__mbt_aa_5986) { panic("assertion failed at popover_bridge_wbtest.mbt:1078: " + __mbt_aa_5987) } }
   let open_h = open_glass[open_glass.length() - 1].3
   // Clicking WS 2 unmounts the trigger pill (show_bar=false) in the same turn that pick_nodes begins leaving.
   t.click(.MenuItemRadio, label="WS 2")
   t.run_for(ui::frame_period_default * 2.0)
   let closing_glass = t.drawn_glass()
-  { let __mbt_aa_5977 = closing_glass.length() == 0 || closing_glass[closing_glass.length() - 1].3 < open_h - 1.0; let __mbt_aa_5978 : String = "popover shrinks promptly even after trigger pill unmounted: open_h=\{mbt_compat::double_to_string(open_h)}, count=\{closing_glass.length()}"; if !(__mbt_aa_5977) { panic("assertion failed at popover_bridge_wbtest.mbt:1084: " + __mbt_aa_5978) } }
+  { let __mbt_aa_5988 = closing_glass.length() == 0 || closing_glass[closing_glass.length() - 1].3 < open_h - 1.0; let __mbt_aa_5989 : String = "popover shrinks promptly even after trigger pill unmounted: open_h=\{mbt_compat::double_to_string(open_h)}, count=\{closing_glass.length()}"; if !(__mbt_aa_5988) { panic("assertion failed at popover_bridge_wbtest.mbt:1084: " + __mbt_aa_5989) } }
   t.run_for(glass::lm_close_duration_ms)
-  { let __mbt_aa_5979 = t.find("WS 2") is Option::None; let __mbt_aa_5980 : String = "popover unmounts cleanly after dead-trigger close"; if !(__mbt_aa_5979) { panic("assertion failed at popover_bridge_wbtest.mbt:1089: " + __mbt_aa_5980) } }
-  let __mbt_defer_res_5983 = { let __mbt_aa_5981 = t.audit(); let __mbt_aa_5982 : String = "dead-trigger close audit clean"; if !(__mbt_aa_5981 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1090" + ": " + __mbt_aa_5982) } }
-  __mbt_defer_fn_5974()
-  __mbt_defer_res_5983
+  { let __mbt_aa_5990 = t.find("WS 2") is Option::None; let __mbt_aa_5991 : String = "popover unmounts cleanly after dead-trigger close"; if !(__mbt_aa_5990) { panic("assertion failed at popover_bridge_wbtest.mbt:1089: " + __mbt_aa_5991) } }
+  let __mbt_defer_res_5994 = { let __mbt_aa_5992 = t.audit(); let __mbt_aa_5993 : String = "dead-trigger close audit clean"; if !(__mbt_aa_5992 == []) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1090" + ": " + __mbt_aa_5993) } }
+  __mbt_defer_fn_5985()
+  __mbt_defer_res_5994
 }
 
 ///|
@@ -1107,30 +1107,30 @@ fn bridge_visible_glyphs(t : ui::Tester) -> Array[Array[Double]] {
 /// inter-glyph offset relative to `cur[0]` as `rest` (proving zero mid-motion `view_rephase` and zero per-glyph
 /// pixel snapping).
 fn assert_glyphs_rigid(cur : Array[Array[Double]], rest : Array[Array[Double]], phase : String) -> Unit {
-  { let __mbt_aa_5984 = cur.length(); let __mbt_aa_5985 = rest.length(); let __mbt_aa_5986 : String = "\{phase}: glyph count \{cur.length()} vs rest \{rest.length()}"; if !(__mbt_aa_5984 == __mbt_aa_5985) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1110" + ": " + __mbt_aa_5986) } }
+  { let __mbt_aa_5995 = cur.length(); let __mbt_aa_5996 = rest.length(); let __mbt_aa_5997 : String = "\{phase}: glyph count \{cur.length()} vs rest \{rest.length()}"; if !(__mbt_aa_5995 == __mbt_aa_5996) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1110" + ": " + __mbt_aa_5997) } }
   if cur.is_empty() {
     return
   }
   let g0 = cur[0]
   let r0 = rest[0]
   let s = g0[2] / r0[2]
-  { let __mbt_aa_5987 = s > 0.05 && s <= 1.2; let __mbt_aa_5988 : String = "\{phase}: unexpected glyph scale \{mbt_compat::double_to_string(s)}"; if !(__mbt_aa_5987) { panic("assertion failed at popover_bridge_wbtest.mbt:1117: " + __mbt_aa_5988) } }
+  { let __mbt_aa_5998 = s > 0.05 && s <= 1.2; let __mbt_aa_5999 : String = "\{phase}: unexpected glyph scale \{mbt_compat::double_to_string(s)}"; if !(__mbt_aa_5998) { panic("assertion failed at popover_bridge_wbtest.mbt:1117: " + __mbt_aa_5999) } }
   for i in 0..<cur.length() {
     let g = cur[i]
     let r = rest[i]
-    { let __mbt_aa_5989 = g[12]; let __mbt_aa_5990 = r[12]; let __mbt_aa_5991 : String = "\{phase} glyph \{i}: atlas u rephased \{mbt_compat::double_to_string(g[12])} vs rest \{mbt_compat::double_to_string(r[12])}"; if !(__mbt_aa_5989 == __mbt_aa_5990) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1121" + ": " + __mbt_aa_5991) } }
-    { let __mbt_aa_5992 = g[13]; let __mbt_aa_5993 = r[13]; let __mbt_aa_5994 : String = "\{phase} glyph \{i}: atlas v rephased \{mbt_compat::double_to_string(g[13])} vs rest \{mbt_compat::double_to_string(r[13])}"; if !(__mbt_aa_5992 == __mbt_aa_5993) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1122" + ": " + __mbt_aa_5994) } }
-    { let __mbt_aa_5995 = g[14]; let __mbt_aa_5996 = r[14]; let __mbt_aa_5997 : String = "\{phase} glyph \{i}: atlas w changed \{mbt_compat::double_to_string(g[14])} vs rest \{mbt_compat::double_to_string(r[14])}"; if !(__mbt_aa_5995 == __mbt_aa_5996) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1123" + ": " + __mbt_aa_5997) } }
-    { let __mbt_aa_5998 = g[15]; let __mbt_aa_5999 = r[15]; let __mbt_aa_6000 : String = "\{phase} glyph \{i}: atlas h changed \{mbt_compat::double_to_string(g[15])} vs rest \{mbt_compat::double_to_string(r[15])}"; if !(__mbt_aa_5998 == __mbt_aa_5999) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1124" + ": " + __mbt_aa_6000) } }
+    { let __mbt_aa_6000 = g[12]; let __mbt_aa_6001 = r[12]; let __mbt_aa_6002 : String = "\{phase} glyph \{i}: atlas u rephased \{mbt_compat::double_to_string(g[12])} vs rest \{mbt_compat::double_to_string(r[12])}"; if !(__mbt_aa_6000 == __mbt_aa_6001) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1121" + ": " + __mbt_aa_6002) } }
+    { let __mbt_aa_6003 = g[13]; let __mbt_aa_6004 = r[13]; let __mbt_aa_6005 : String = "\{phase} glyph \{i}: atlas v rephased \{mbt_compat::double_to_string(g[13])} vs rest \{mbt_compat::double_to_string(r[13])}"; if !(__mbt_aa_6003 == __mbt_aa_6004) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1122" + ": " + __mbt_aa_6005) } }
+    { let __mbt_aa_6006 = g[14]; let __mbt_aa_6007 = r[14]; let __mbt_aa_6008 : String = "\{phase} glyph \{i}: atlas w changed \{mbt_compat::double_to_string(g[14])} vs rest \{mbt_compat::double_to_string(r[14])}"; if !(__mbt_aa_6006 == __mbt_aa_6007) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1123" + ": " + __mbt_aa_6008) } }
+    { let __mbt_aa_6009 = g[15]; let __mbt_aa_6010 = r[15]; let __mbt_aa_6011 : String = "\{phase} glyph \{i}: atlas h changed \{mbt_compat::double_to_string(g[15])} vs rest \{mbt_compat::double_to_string(r[15])}"; if !(__mbt_aa_6009 == __mbt_aa_6010) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1124" + ": " + __mbt_aa_6011) } }
     let dx = (g[0] - g0[0]) / s - (r[0] - r0[0])
     let dy = (g[1] - g0[1]) / s - (r[1] - r0[1])
-    { let __mbt_aa_6001 = dx.abs() < 0.01 && dy.abs() < 0.01; let __mbt_aa_6002 : String = "\{phase} glyph \{i}: relative snap dx=\{mbt_compat::double_to_string(dx)} dy=\{mbt_compat::double_to_string(dy)} at scale=\{mbt_compat::double_to_string(s)}"; if !(__mbt_aa_6001) { panic("assertion failed at popover_bridge_wbtest.mbt:1127: " + __mbt_aa_6002) } }
+    { let __mbt_aa_6012 = dx.abs() < 0.01 && dy.abs() < 0.01; let __mbt_aa_6013 : String = "\{phase} glyph \{i}: relative snap dx=\{mbt_compat::double_to_string(dx)} dy=\{mbt_compat::double_to_string(dy)} at scale=\{mbt_compat::double_to_string(s)}"; if !(__mbt_aa_6012) { panic("assertion failed at popover_bridge_wbtest.mbt:1127: " + __mbt_aa_6013) } }
   }
 }
 
 ///|
 test "pill menu expand and collapse keep glyph phases and inter-glyph spacing rigid without shell drift" {
-  let __mbt_defer_fn_6003 = fn() -> Unit {
+  let __mbt_defer_fn_6014 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -1180,7 +1180,7 @@ test "pill menu expand and collapse keep glyph phases and inter-glyph spacing ri
   t.draw()
   // Trigger pill press-scale must decay continuously on the release frame (no 1-frame snap to 1.0x).
   let release_pill = t.drawn_glass()[0]
-  { let __mbt_aa_6004 = (release_pill.2 - pre_release_pill.2).abs() < 0.5 && (release_pill.3 - pre_release_pill.3).abs() < 0.5; let __mbt_aa_6005 : String = "trigger pill snapped on release frame: pre=(\{mbt_compat::double_to_string(pre_release_pill.2)}x\{mbt_compat::double_to_string(pre_release_pill.3)}) vs release=(\{mbt_compat::double_to_string(release_pill.2)}x\{mbt_compat::double_to_string(release_pill.3)})"; if !(__mbt_aa_6004) { panic("assertion failed at popover_bridge_wbtest.mbt:1200: " + __mbt_aa_6005) } }
+  { let __mbt_aa_6015 = (release_pill.2 - pre_release_pill.2).abs() < 0.5 && (release_pill.3 - pre_release_pill.3).abs() < 0.5; let __mbt_aa_6016 : String = "trigger pill snapped on release frame: pre=(\{mbt_compat::double_to_string(pre_release_pill.2)}x\{mbt_compat::double_to_string(pre_release_pill.3)}) vs release=(\{mbt_compat::double_to_string(release_pill.2)}x\{mbt_compat::double_to_string(release_pill.3)})"; if !(__mbt_aa_6015) { panic("assertion failed at popover_bridge_wbtest.mbt:1200: " + __mbt_aa_6016) } }
 
   // Sample every ~20ms across open (0..420ms).
   let open_frames : Array[(Double, Array[Array[Double]])] = []
@@ -1203,13 +1203,13 @@ test "pill menu expand and collapse keep glyph phases and inter-glyph spacing ri
   }
   t.run_for(bridge_test_settle_ms)
   let rest_glyphs = bridge_visible_glyphs(t)
-  { let __mbt_aa_6006 = rest_glyphs.length() >= 18; let __mbt_aa_6007 : String = "settled menu has visible glyphs: \{rest_glyphs.length()}"; if !(__mbt_aa_6006) { panic("assertion failed at popover_bridge_wbtest.mbt:1226: " + __mbt_aa_6007) } }
-  { let __mbt_aa_6008 = open_frames.length() >= 10; let __mbt_aa_6009 : String = "captured open frames: \{open_frames.length()}"; if !(__mbt_aa_6008) { panic("assertion failed at popover_bridge_wbtest.mbt:1227: " + __mbt_aa_6009) } }
+  { let __mbt_aa_6017 = rest_glyphs.length() >= 18; let __mbt_aa_6018 : String = "settled menu has visible glyphs: \{rest_glyphs.length()}"; if !(__mbt_aa_6017) { panic("assertion failed at popover_bridge_wbtest.mbt:1226: " + __mbt_aa_6018) } }
+  { let __mbt_aa_6019 = open_frames.length() >= 10; let __mbt_aa_6020 : String = "captured open frames: \{open_frames.length()}"; if !(__mbt_aa_6019) { panic("assertion failed at popover_bridge_wbtest.mbt:1227: " + __mbt_aa_6020) } }
   let (rest_sx, rest_sy, _, _) = mbt_compat::opt_unwrap(panel_ref.v).placed_window_now()
-  { let __mbt_aa_6010 = open_shell_pos.length() >= 10; let __mbt_aa_6011 : String = "captured open shell boxes: \{open_shell_pos.length()}"; if !(__mbt_aa_6010) { panic("assertion failed at popover_bridge_wbtest.mbt:1229: " + __mbt_aa_6011) } }
+  { let __mbt_aa_6021 = open_shell_pos.length() >= 10; let __mbt_aa_6022 : String = "captured open shell boxes: \{open_shell_pos.length()}"; if !(__mbt_aa_6021) { panic("assertion failed at popover_bridge_wbtest.mbt:1229: " + __mbt_aa_6022) } }
   // Laid-out menu shell position must not drift while press_way decays during open.
   for p in open_shell_pos {
-    { let __mbt_aa_6012 = (p.1 - rest_sx).abs() < 0.01 && (p.2 - rest_sy).abs() < 0.01; let __mbt_aa_6013 : String = "open t=\{mbt_compat::double_to_string(p.0)}ms: laid-out menu shell drifted (\{mbt_compat::double_to_string(p.1)}, \{mbt_compat::double_to_string(p.2)}) vs rest (\{mbt_compat::double_to_string(rest_sx)}, \{mbt_compat::double_to_string(rest_sy)})"; if !(__mbt_aa_6012) { panic("assertion failed at popover_bridge_wbtest.mbt:1232: " + __mbt_aa_6013) } }
+    { let __mbt_aa_6023 = (p.1 - rest_sx).abs() < 0.01 && (p.2 - rest_sy).abs() < 0.01; let __mbt_aa_6024 : String = "open t=\{mbt_compat::double_to_string(p.0)}ms: laid-out menu shell drifted (\{mbt_compat::double_to_string(p.1)}, \{mbt_compat::double_to_string(p.2)}) vs rest (\{mbt_compat::double_to_string(rest_sx)}, \{mbt_compat::double_to_string(rest_sy)})"; if !(__mbt_aa_6023) { panic("assertion failed at popover_bridge_wbtest.mbt:1232: " + __mbt_aa_6024) } }
   }
   for frame in open_frames {
     assert_glyphs_rigid(frame.1, rest_glyphs, "open t=\{mbt_compat::double_to_string(frame.0)}ms")
@@ -1229,16 +1229,16 @@ test "pill menu expand and collapse keep glyph phases and inter-glyph spacing ri
       close_checked += 1
     }
   }
-  { let __mbt_aa_6014 = close_checked >= 5; let __mbt_aa_6015 : String = "checked close frames: \{close_checked}"; if !(__mbt_aa_6014) { panic("assertion failed at popover_bridge_wbtest.mbt:1255: " + __mbt_aa_6015) } }
+  { let __mbt_aa_6025 = close_checked >= 5; let __mbt_aa_6026 : String = "checked close frames: \{close_checked}"; if !(__mbt_aa_6025) { panic("assertion failed at popover_bridge_wbtest.mbt:1255: " + __mbt_aa_6026) } }
   t.run_for(bridge_test_settle_ms)
-  let __mbt_defer_res_6019 = { let __mbt_aa_6016 = bridge_visible_glyphs(t).length(); let __mbt_aa_6017 = 0; let __mbt_aa_6018 : String = "all menu glyphs unmounted after close"; if !(__mbt_aa_6016 == __mbt_aa_6017) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1257" + ": " + __mbt_aa_6018) } }
-  __mbt_defer_fn_6003()
-  __mbt_defer_res_6019
+  let __mbt_defer_res_6030 = { let __mbt_aa_6027 = bridge_visible_glyphs(t).length(); let __mbt_aa_6028 = 0; let __mbt_aa_6029 : String = "all menu glyphs unmounted after close"; if !(__mbt_aa_6027 == __mbt_aa_6028) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1257" + ": " + __mbt_aa_6029) } }
+  __mbt_defer_fn_6014()
+  __mbt_defer_res_6030
 }
 
 ///|
 test "glass_capsule_node trigger text keeps glyph phases and spacing rigid during close recoil" {
-  let __mbt_defer_fn_6020 = fn() -> Unit {
+  let __mbt_defer_fn_6031 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -1277,7 +1277,7 @@ test "glass_capsule_node trigger text keeps glyph phases and spacing rigid durin
   })
   t.draw()
   let rest_cap_glyphs = bridge_visible_glyphs(t)
-  { let __mbt_aa_6021 = rest_cap_glyphs.length() >= 7; let __mbt_aa_6022 : String = "capsule trigger has visible glyphs: \{rest_cap_glyphs.length()}"; if !(__mbt_aa_6021) { panic("assertion failed at popover_bridge_wbtest.mbt:1305: " + __mbt_aa_6022) } }
+  { let __mbt_aa_6032 = rest_cap_glyphs.length() >= 7; let __mbt_aa_6033 : String = "capsule trigger has visible glyphs: \{rest_cap_glyphs.length()}"; if !(__mbt_aa_6032) { panic("assertion failed at popover_bridge_wbtest.mbt:1305: " + __mbt_aa_6033) } }
   let rest_cap_glass = t.drawn_glass()[0]
   let rest_cap_rel_y = rest_cap_glyphs[0][1] - rest_cap_glass.1
 
@@ -1300,18 +1300,18 @@ test "glass_capsule_node trigger text keeps glyph phases and spacing rigid durin
       assert_glyphs_rigid(gs, rest_cap_glyphs, "capsule recoil t=\{mbt_compat::double_to_string(elapsed)}ms")
       let s = gs[0][2] / rest_cap_glyphs[0][2]
       let rel_y = (gs[0][1] - glass[0].1) / s
-      { let __mbt_aa_6023 = (rel_y - rest_cap_rel_y).abs() < 0.01; let __mbt_aa_6024 : String = "capsule recoil t=\{mbt_compat::double_to_string(elapsed)}ms: glyph baseline snapped vs glass (rel_y=\{mbt_compat::double_to_string(rel_y)} vs rest=\{mbt_compat::double_to_string(rest_cap_rel_y)})"; if !(__mbt_aa_6023) { panic("assertion failed at popover_bridge_wbtest.mbt:1328: " + __mbt_aa_6024) } }
+      { let __mbt_aa_6034 = (rel_y - rest_cap_rel_y).abs() < 0.01; let __mbt_aa_6035 : String = "capsule recoil t=\{mbt_compat::double_to_string(elapsed)}ms: glyph baseline snapped vs glass (rel_y=\{mbt_compat::double_to_string(rel_y)} vs rest=\{mbt_compat::double_to_string(rest_cap_rel_y)})"; if !(__mbt_aa_6034) { panic("assertion failed at popover_bridge_wbtest.mbt:1328: " + __mbt_aa_6035) } }
       checked += 1
     }
   }
-  let __mbt_defer_res_6027 = { let __mbt_aa_6025 = checked >= 8; let __mbt_aa_6026 : String = "checked capsule recoil frames: \{checked}"; if !(__mbt_aa_6025) { panic("assertion failed at popover_bridge_wbtest.mbt:1335: " + __mbt_aa_6026) } }
-  __mbt_defer_fn_6020()
-  __mbt_defer_res_6027
+  let __mbt_defer_res_6038 = { let __mbt_aa_6036 = checked >= 8; let __mbt_aa_6037 : String = "checked capsule recoil frames: \{checked}"; if !(__mbt_aa_6036) { panic("assertion failed at popover_bridge_wbtest.mbt:1335: " + __mbt_aa_6037) } }
+  __mbt_defer_fn_6031()
+  __mbt_defer_res_6038
 }
 
 ///|
 test "menu submenu horizontal slide keeps glyph phases and spacing rigid" {
-  let __mbt_defer_fn_6028 = fn() -> Unit {
+  let __mbt_defer_fn_6039 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -1369,7 +1369,7 @@ test "menu submenu horizontal slide keeps glyph phases and spacing rigid" {
   t.run_for(bridge_test_slide_settle_ms)
   let rest_sub = bridge_visible_glyphs(t)
   let n_sub = rest_sub.length()
-  { let __mbt_aa_6029 = n_sub >= 12; let __mbt_aa_6030 : String = "settled submenu has visible glyphs: \{n_sub}"; if !(__mbt_aa_6029) { panic("assertion failed at popover_bridge_wbtest.mbt:1409: " + __mbt_aa_6030) } }
+  { let __mbt_aa_6040 = n_sub >= 12; let __mbt_aa_6041 : String = "settled submenu has visible glyphs: \{n_sub}"; if !(__mbt_aa_6040) { panic("assertion failed at popover_bridge_wbtest.mbt:1409: " + __mbt_aa_6041) } }
   let has_atlas = fn(ref_gs : Array[Array[Double]], g : Array[Double]) -> Bool {
     for r in ref_gs {
       if g[12] == r[12] && g[13] == r[13] && g[14] == r[14] && g[15] == r[15] {
@@ -1384,21 +1384,21 @@ test "menu submenu horizontal slide keeps glyph phases and spacing rigid" {
       // Every visible glyph (both entering and leaving levels) must keep its settled atlas phase.
       for i in 0..<f.1.length() {
         let g = f.1[i]
-        { let __mbt_aa_6031 = has_atlas(rest_sub, g) || has_atlas(rest_root, g); let __mbt_aa_6032 : String = "submenu slide t=\{mbt_compat::double_to_string(f.0)}ms glyph \{i}: atlas (\{mbt_compat::double_to_string(g[12])}, \{mbt_compat::double_to_string(g[13])}) rephased outside settled root/submenu slots"; if !(__mbt_aa_6031) { panic("assertion failed at popover_bridge_wbtest.mbt:1424: " + __mbt_aa_6032) } }
+        { let __mbt_aa_6042 = has_atlas(rest_sub, g) || has_atlas(rest_root, g); let __mbt_aa_6043 : String = "submenu slide t=\{mbt_compat::double_to_string(f.0)}ms glyph \{i}: atlas (\{mbt_compat::double_to_string(g[12])}, \{mbt_compat::double_to_string(g[13])}) rephased outside settled root/submenu slots"; if !(__mbt_aa_6042) { panic("assertion failed at popover_bridge_wbtest.mbt:1424: " + __mbt_aa_6043) } }
       }
       let active_gs = mbt_compat::array_slice_clamp(f.1, 0, n_sub)
       assert_glyphs_rigid(active_gs, rest_sub, "submenu slide t=\{mbt_compat::double_to_string(f.0)}ms")
       checked += 1
     }
   }
-  let __mbt_defer_res_6035 = { let __mbt_aa_6033 = checked >= 5; let __mbt_aa_6034 : String = "checked submenu slide frames: \{checked}"; if !(__mbt_aa_6033) { panic("assertion failed at popover_bridge_wbtest.mbt:1434: " + __mbt_aa_6034) } }
-  __mbt_defer_fn_6028()
-  __mbt_defer_res_6035
+  let __mbt_defer_res_6046 = { let __mbt_aa_6044 = checked >= 5; let __mbt_aa_6045 : String = "checked submenu slide frames: \{checked}"; if !(__mbt_aa_6044) { panic("assertion failed at popover_bridge_wbtest.mbt:1434: " + __mbt_aa_6045) } }
+  __mbt_defer_fn_6039()
+  __mbt_defer_res_6046
 }
 
 ///|
 test "plain button menu opened by click keeps shell laid-out origin and glyph phases steady during button press-bounce" {
-  let __mbt_defer_fn_6036 = fn() -> Unit {
+  let __mbt_defer_fn_6047 = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
       set_dark(Option::None)
@@ -1461,14 +1461,14 @@ test "plain button menu opened by click keeps shell laid-out origin and glyph ph
   t.run_for(motion::pop_ms)
   let (rest_sx, rest_sy, _, _) = mbt_compat::opt_unwrap(panel_ref.v).placed_window_now()
   let rest_menu_gs = menu_glyphs_in()
-  { let __mbt_aa_6037 = rest_menu_gs.length() >= 18; let __mbt_aa_6038 : String = "plain menu settled glyphs: \{rest_menu_gs.length()}"; if !(__mbt_aa_6037) { panic("assertion failed at popover_bridge_wbtest.mbt:1516: " + __mbt_aa_6038) } }
-  { let __mbt_aa_6039 = open_shell_pos.length() >= 4; let __mbt_aa_6040 : String = "plain menu open shell samples: \{open_shell_pos.length()}"; if !(__mbt_aa_6039) { panic("assertion failed at popover_bridge_wbtest.mbt:1517: " + __mbt_aa_6040) } }
+  { let __mbt_aa_6048 = rest_menu_gs.length() >= 18; let __mbt_aa_6049 : String = "plain menu settled glyphs: \{rest_menu_gs.length()}"; if !(__mbt_aa_6048) { panic("assertion failed at popover_bridge_wbtest.mbt:1516: " + __mbt_aa_6049) } }
+  { let __mbt_aa_6050 = open_shell_pos.length() >= 4; let __mbt_aa_6051 : String = "plain menu open shell samples: \{open_shell_pos.length()}"; if !(__mbt_aa_6050) { panic("assertion failed at popover_bridge_wbtest.mbt:1517: " + __mbt_aa_6051) } }
   for p in open_shell_pos {
-    { let __mbt_aa_6041 = (p.1 - rest_sx).abs() < 0.01 && (p.2 - rest_sy).abs() < 0.01; let __mbt_aa_6042 : String = "plain menu open t=\{mbt_compat::double_to_string(p.0)}ms: shell drifted (\{mbt_compat::double_to_string(p.1)}, \{mbt_compat::double_to_string(p.2)}) vs rest (\{mbt_compat::double_to_string(rest_sx)}, \{mbt_compat::double_to_string(rest_sy)})"; if !(__mbt_aa_6041) { panic("assertion failed at popover_bridge_wbtest.mbt:1519: " + __mbt_aa_6042) } }
+    { let __mbt_aa_6052 = (p.1 - rest_sx).abs() < 0.01 && (p.2 - rest_sy).abs() < 0.01; let __mbt_aa_6053 : String = "plain menu open t=\{mbt_compat::double_to_string(p.0)}ms: shell drifted (\{mbt_compat::double_to_string(p.1)}, \{mbt_compat::double_to_string(p.2)}) vs rest (\{mbt_compat::double_to_string(rest_sx)}, \{mbt_compat::double_to_string(rest_sy)})"; if !(__mbt_aa_6052) { panic("assertion failed at popover_bridge_wbtest.mbt:1519: " + __mbt_aa_6053) } }
   }
   for frame in open_frames {
     assert_glyphs_rigid(frame.1, rest_menu_gs, "plain menu open t=\{mbt_compat::double_to_string(frame.0)}ms")
   }
-  __mbt_defer_fn_6036()
+  __mbt_defer_fn_6047()
   ()
 }

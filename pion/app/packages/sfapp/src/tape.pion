@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "halt"
 import "hostapi"
@@ -118,7 +118,7 @@ fn tape_topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_com
 /// `base` (a made-up core's, the caller's: the app's own code links none). `at` read where it is followed (a signal's):
 /// what reads a topic of it follows the moment as it moves on.
 fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_27512 = base; let __mbt_su_f_27513 : () -> Double = fn() { tape.wall + at() }; let __mbt_su_f_27514 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_27655 = base; let __mbt_su_f_27656 : () -> Double = fn() { tape.wall + at() }; let __mbt_su_f_27657 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let want = tape_topic_key(name, params)
     let mut value : Option[mbt_compat::MbtJson] = Option::None
     let mut version = 0
@@ -149,11 +149,11 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
     }
     // (its values as the tape set them by now: followed by its moment as it moves on, `at`)
     sfbase::Topic::{ value: value, error: Option::None, version: version }
-  }; let __mbt_su_f_27515 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_27658 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     // answered as the core's answer comes: an event from outside, here at once
     let rt = ui::runtime()
     let ticket = rt.outside_start("core: " + name)
-    let __mbt_defer_fn_27516 = fn() -> Unit {
+    let __mbt_defer_fn_27659 = fn() -> Unit {
       rt.outside_end(ticket)
       ()
     }
@@ -163,7 +163,7 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
       Some(c) => Some(c)
       None => mbt_compat::arr_get(calls, 0)
     }
-    let __mbt_defer_res_27517 = match said {
+    let __mbt_defer_res_27660 = match said {
       Some(c) =>
       match settings::field(Some(c), "error") {
         Some(err) => done(Err(err))
@@ -171,9 +171,9 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
       }
       Option::None => done(Ok(mbt_compat::MbtJson::null()))
     }
-    __mbt_defer_fn_27516()
-    __mbt_defer_res_27517
-  }; sfbase::Source::{ ..__mbt_su_b_27512, now: __mbt_su_f_27513, topic_read: __mbt_su_f_27514, call: __mbt_su_f_27515 } }
+    __mbt_defer_fn_27659()
+    __mbt_defer_res_27660
+  }; sfbase::Source::{ ..__mbt_su_b_27655, now: __mbt_su_f_27656, topic_read: __mbt_su_f_27657, call: __mbt_su_f_27658 } }
 }
 
 ///|

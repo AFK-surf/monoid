@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "hostapi"
 import "mbt_compat"
@@ -29,14 +29,14 @@ test "kept as a host keeps it: an App Link's chat alone over its workspace's Hom
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/o/ws1/st1/s-c2\"}")
   t.frame()
   let pages = sfbase::app.nav.pages()
-  { let __mbt_aa_15135 = pages.length(); let __mbt_aa_15136 = 2; if !(__mbt_aa_15135 == __mbt_aa_15136) { panic("assert_eq failed at links_given_kept_wbtest.mbt:15") } }
-  { let __mbt_aa_15137 = pages[0] == .Home; mbt_compat::assert_true(__mbt_aa_15137, "links_given_kept_wbtest.mbt:16") }
-  { let __mbt_aa_15138 = top_chat() == Some(sfbase::chat_ref("ws1/st1", "s-c2")); mbt_compat::assert_true(__mbt_aa_15138, "links_given_kept_wbtest.mbt:17") }
+  { let __mbt_aa_15166 = pages.length(); let __mbt_aa_15167 = 2; if !(__mbt_aa_15166 == __mbt_aa_15167) { panic("assert_eq failed at links_given_kept_wbtest.mbt:15") } }
+  { let __mbt_aa_15168 = pages[0] == .Home; mbt_compat::assert_true(__mbt_aa_15168, "links_given_kept_wbtest.mbt:16") }
+  { let __mbt_aa_15169 = top_chat() == Some(sfbase::chat_ref("ws1/st1", "s-c2")); mbt_compat::assert_true(__mbt_aa_15169, "links_given_kept_wbtest.mbt:17") }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15139 = t.find("好的，我来处理。") is Some(_); mbt_compat::assert_true(__mbt_aa_15139, "links_given_kept_wbtest.mbt:19") }
+  { let __mbt_aa_15170 = t.find("好的，我来处理。") is Some(_); mbt_compat::assert_true(__mbt_aa_15170, "links_given_kept_wbtest.mbt:19") }
   // taken once
   t.frame()
-  { let __mbt_aa_15140 = named(calls, "link.parse").length(); let __mbt_aa_15141 = 1; if !(__mbt_aa_15140 == __mbt_aa_15141) { panic("assert_eq failed at links_given_kept_wbtest.mbt:22") } }
+  { let __mbt_aa_15171 = named(calls, "link.parse").length(); let __mbt_aa_15172 = 1; if !(__mbt_aa_15171 == __mbt_aa_15172) { panic("assert_eq failed at links_given_kept_wbtest.mbt:22") } }
 }
 
 ///|
@@ -46,9 +46,9 @@ test "kept as a host keeps it, on the wide frame: an App Link's chat on top" {
     let t = links_core(calls, "chat", w=size.0, h=size.1, platform=0, as_host=true)
     t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/o/ws1/st1/s-c2\"}")
     t.frame()
-    { let __mbt_aa_15142 = top_chat() == Some(sfbase::chat_ref("ws1/st1", "s-c2")); let __mbt_aa_15143 : String = "the linked chat at \{mbt_compat::double_to_string(size.0)}"; if !(__mbt_aa_15142) { panic("assertion failed at links_given_kept_wbtest.mbt:32: " + __mbt_aa_15143) } }
+    { let __mbt_aa_15173 = top_chat() == Some(sfbase::chat_ref("ws1/st1", "s-c2")); let __mbt_aa_15174 : String = "the linked chat at \{mbt_compat::double_to_string(size.0)}"; if !(__mbt_aa_15173) { panic("assertion failed at links_given_kept_wbtest.mbt:32: " + __mbt_aa_15174) } }
     t.frame()
-    { let __mbt_aa_15144 = named(calls, "link.parse").length(); let __mbt_aa_15145 = 1; let __mbt_aa_15146 : String = "taken once at \{mbt_compat::double_to_string(size.0)}"; if !(__mbt_aa_15144 == __mbt_aa_15145) { panic("assert_eq failed at links_given_kept_wbtest.mbt:34" + ": " + __mbt_aa_15146) } }
+    { let __mbt_aa_15175 = named(calls, "link.parse").length(); let __mbt_aa_15176 = 1; let __mbt_aa_15177 : String = "taken once at \{mbt_compat::double_to_string(size.0)}"; if !(__mbt_aa_15175 == __mbt_aa_15176) { panic("assert_eq failed at links_given_kept_wbtest.mbt:34" + ": " + __mbt_aa_15177) } }
   }
 }
 
@@ -59,18 +59,18 @@ test "kept as a host keeps it: an invitation's link, what it leads to, then join
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/invite#tok1\"}")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15147 = t.find("加入「新的工作室」") is Some(_); mbt_compat::assert_true(__mbt_aa_15147, "links_given_kept_wbtest.mbt:45") }
-  { let __mbt_aa_15148 = t.find("周邀请你以成员身份加入。") is Some(_); mbt_compat::assert_true(__mbt_aa_15148, "links_given_kept_wbtest.mbt:46") }
+  { let __mbt_aa_15178 = t.find("加入「新的工作室」") is Some(_); mbt_compat::assert_true(__mbt_aa_15178, "links_given_kept_wbtest.mbt:45") }
+  { let __mbt_aa_15179 = t.find("周邀请你以成员身份加入。") is Some(_); mbt_compat::assert_true(__mbt_aa_15179, "links_given_kept_wbtest.mbt:46") }
   let read = named(calls, "invitation.preview")
-  { let __mbt_aa_15149 = read.length(); let __mbt_aa_15150 = 1; if !(__mbt_aa_15149 == __mbt_aa_15150) { panic("assert_eq failed at links_given_kept_wbtest.mbt:48") } }
-  { let __mbt_aa_15151 = settings::text(Some(read[0].params), "token"); let __mbt_aa_15152 = "tok1"; if !(__mbt_aa_15151 == __mbt_aa_15152) { panic("assert_eq failed at links_given_kept_wbtest.mbt:49") } }
-  { let __mbt_aa_15153 = settings::text(Some(read[0].params), "account"); let __mbt_aa_15154 = "u1"; if !(__mbt_aa_15153 == __mbt_aa_15154) { panic("assert_eq failed at links_given_kept_wbtest.mbt:50") } }
+  { let __mbt_aa_15180 = read.length(); let __mbt_aa_15181 = 1; if !(__mbt_aa_15180 == __mbt_aa_15181) { panic("assert_eq failed at links_given_kept_wbtest.mbt:48") } }
+  { let __mbt_aa_15182 = settings::text(Some(read[0].params), "token"); let __mbt_aa_15183 = "tok1"; if !(__mbt_aa_15182 == __mbt_aa_15183) { panic("assert_eq failed at links_given_kept_wbtest.mbt:49") } }
+  { let __mbt_aa_15184 = settings::text(Some(read[0].params), "account"); let __mbt_aa_15185 = "u1"; if !(__mbt_aa_15184 == __mbt_aa_15185) { panic("assert_eq failed at links_given_kept_wbtest.mbt:50") } }
   t.tap_text("以 lin@example.com 加入")
-  { let __mbt_aa_15155 = named(calls, "invitation.accept").length(); let __mbt_aa_15156 = 1; if !(__mbt_aa_15155 == __mbt_aa_15156) { panic("assert_eq failed at links_given_kept_wbtest.mbt:52") } }
-  { let __mbt_aa_15157 = sfbase::app.picked.get(); let __mbt_aa_15158 = "ws3"; if !(__mbt_aa_15157 == __mbt_aa_15158) { panic("assert_eq failed at links_given_kept_wbtest.mbt:53") } }
-  { let __mbt_aa_15159 = toast_said(t, "已加入「新的工作室」"); mbt_compat::assert_true(__mbt_aa_15159, "links_given_kept_wbtest.mbt:54") }
+  { let __mbt_aa_15186 = named(calls, "invitation.accept").length(); let __mbt_aa_15187 = 1; if !(__mbt_aa_15186 == __mbt_aa_15187) { panic("assert_eq failed at links_given_kept_wbtest.mbt:52") } }
+  { let __mbt_aa_15188 = sfbase::app.picked.get(); let __mbt_aa_15189 = "ws3"; if !(__mbt_aa_15188 == __mbt_aa_15189) { panic("assert_eq failed at links_given_kept_wbtest.mbt:53") } }
+  { let __mbt_aa_15190 = toast_said(t, "已加入「新的工作室」"); mbt_compat::assert_true(__mbt_aa_15190, "links_given_kept_wbtest.mbt:54") }
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_15160 = t.find("已加入「新的工作室」") is Some(_); mbt_compat::assert_true(__mbt_aa_15160, "links_given_kept_wbtest.mbt:56") }
+  { let __mbt_aa_15191 = t.find("已加入「新的工作室」") is Some(_); mbt_compat::assert_true(__mbt_aa_15191, "links_given_kept_wbtest.mbt:56") }
 }
 
 ///|
@@ -80,11 +80,11 @@ test "kept as a host keeps it: an invitation that cannot be used, why" {
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/invite#tok2\"}")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15161 = t.find("邀请无效") is Some(_); mbt_compat::assert_true(__mbt_aa_15161, "links_given_kept_wbtest.mbt:66") }
-  { let __mbt_aa_15162 = t.find("邀请已过期") is Some(_); mbt_compat::assert_true(__mbt_aa_15162, "links_given_kept_wbtest.mbt:67") }
-  { let __mbt_aa_15163 = t.find("使用其他链接") is Option::None; mbt_compat::assert_true(__mbt_aa_15163, "links_given_kept_wbtest.mbt:68") }
+  { let __mbt_aa_15192 = t.find("邀请无效") is Some(_); mbt_compat::assert_true(__mbt_aa_15192, "links_given_kept_wbtest.mbt:66") }
+  { let __mbt_aa_15193 = t.find("邀请已过期") is Some(_); mbt_compat::assert_true(__mbt_aa_15193, "links_given_kept_wbtest.mbt:67") }
+  { let __mbt_aa_15194 = t.find("使用其他链接") is Option::None; mbt_compat::assert_true(__mbt_aa_15194, "links_given_kept_wbtest.mbt:68") }
   t.tap_text("关闭")
-  { let __mbt_aa_15164 = !sheet_open(); mbt_compat::assert_true(__mbt_aa_15164, "links_given_kept_wbtest.mbt:70") }
+  { let __mbt_aa_15195 = !sheet_open(); mbt_compat::assert_true(__mbt_aa_15195, "links_given_kept_wbtest.mbt:70") }
 }
 
 ///|
@@ -94,7 +94,7 @@ test "kept as a host keeps it: an invitation's link opened signed out, sign in f
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/invite#tok3\"}")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15165 = t.find("登录 still.fail") is Some(_); mbt_compat::assert_true(__mbt_aa_15165, "links_given_kept_wbtest.mbt:80") }
-  { let __mbt_aa_15166 = t.find("你收到了一个 still.fail workspace 的邀请。先登录，再决定是否加入。") is Some(_); mbt_compat::assert_true(__mbt_aa_15166, "links_given_kept_wbtest.mbt:81") }
-  { let __mbt_aa_15167 = named(calls, "invitation.preview").length(); let __mbt_aa_15168 = 0; if !(__mbt_aa_15167 == __mbt_aa_15168) { panic("assert_eq failed at links_given_kept_wbtest.mbt:82") } }
+  { let __mbt_aa_15196 = t.find("登录 still.fail") is Some(_); mbt_compat::assert_true(__mbt_aa_15196, "links_given_kept_wbtest.mbt:80") }
+  { let __mbt_aa_15197 = t.find("你收到了一个 still.fail workspace 的邀请。先登录，再决定是否加入。") is Some(_); mbt_compat::assert_true(__mbt_aa_15197, "links_given_kept_wbtest.mbt:81") }
+  { let __mbt_aa_15198 = named(calls, "invitation.preview").length(); let __mbt_aa_15199 = 0; if !(__mbt_aa_15198 == __mbt_aa_15199) { panic("assert_eq failed at links_given_kept_wbtest.mbt:82") } }
 }

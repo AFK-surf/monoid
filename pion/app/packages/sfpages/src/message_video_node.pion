@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "motion"
@@ -113,8 +113,8 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         }
         // (being downloaded to be saved, or going up: nothing to load or stop here)
         if !going_up() && !settings::flag(sfbase::download_of(src, here.station, owner, name), "active") {
-          { let __mbt_scrut_5163 = (sfbase::keeping_of(src, here.station, owner, name)); match __mbt_scrut_5163 {
-            Option::Some(_) => { let brought = __mbt_scrut_5163; {
+          { let __mbt_scrut_5395 = (sfbase::keeping_of(src, here.station, owner, name)); match __mbt_scrut_5395 {
+            Option::Some(_) => { let brought = __mbt_scrut_5395; {
               let id = settings::text(brought, "id")
               items.push(Some(sf::menu_item_of(sf::t("web-main.file.stopLoading"), fn() { sfbase::keeping_stop(src, id) }, icon="stop")))
             } }
@@ -208,8 +208,8 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         if settings::flag(dl, "active") {
           Some(settings::number(dl, "progress"))
         } else {
-          { let __mbt_scrut_5164 = (sfbase::keeping_of(src, station(), owner(), name)); match __mbt_scrut_5164 {
-            Option::Some(_) => { let kept = __mbt_scrut_5164; Some(settings::number(kept, "progress")) }
+          { let __mbt_scrut_5396 = (sfbase::keeping_of(src, station(), owner(), name)); match __mbt_scrut_5396 {
+            Option::Some(_) => { let kept = __mbt_scrut_5396; Some(settings::number(kept, "progress")) }
             Option::None => Option::None
           } }
         }

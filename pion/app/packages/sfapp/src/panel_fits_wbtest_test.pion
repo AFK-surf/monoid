@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -59,8 +59,8 @@ test "panel fits, 大屏 keyboard and mouse: as wide as its words as they change
   t.run_for(ui::move_most_ms)
   out.push("\{before} | wheel: \{ui::list_text(mbt_compat::arr_map(row0(), ui::rect_text))}")
   drawn.push(tree_said(.Dialog, "面板") is Some(_))
-  { let __mbt_aa_19546 = drawn; let __mbt_aa_19547 = Array::make(drawn.length(), true); if !(__mbt_aa_19546 == __mbt_aa_19547) { panic("assert_eq failed at panel_fits_wbtest.mbt:53") } }
-  { let __mbt_aa_19548 = out; let __mbt_aa_19549 : String = (
+  { let __mbt_aa_19658 = drawn; let __mbt_aa_19659 = Array::make(drawn.length(), true); if !(__mbt_aa_19658 == __mbt_aa_19659) { panic("assert_eq failed at panel_fits_wbtest.mbt:53") } }
+  { let __mbt_aa_19660 = out; let __mbt_aa_19661 : String = (
     #|[
     #|  "plain 3: dialog Some((600, 106, 70, 64)) title [(622, 118, 26, 20)] words [(606, 142, 58, 22)] button None end None",
     #|  "plain 38: dialog Some((600, 106, 400, 86)) title [(622, 118, 356, 20)] words [(606, 142, 388, 44)] button None end None",
@@ -77,7 +77,7 @@ test "panel fits, 大屏 keyboard and mouse: as wide as its words as they change
     #|  "column: dialog (600, 90, 70, 402) row0 [(606, 126, 58, 22)] | wheel: [(606, 6, 58, 22)]",
     #|]
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19548; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19549, "panel_fits_wbtest.mbt:54") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19660; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19661, "panel_fits_wbtest.mbt:54") }
 }
 
 ///|
@@ -92,7 +92,7 @@ test "panel fits, the model's (model_pop): where it is, its models and how hard 
     // past, not the one picked)
     let runs_on = if mode == "newchat-model" { "Opus 5.5 · 高" } else { "DeepSeek V4.1 Flash · DSH · 高" }
     let on = t.get(.Button, label=runs_on)
-    { let __mbt_aa_19550 = wholly_in_view(t, on.rect); let __mbt_aa_19551 : String = "\{mode}: \{runs_on} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = on.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} out of view"; if !(__mbt_aa_19550) { panic("assertion failed at panel_fits_wbtest.mbt:86: " + __mbt_aa_19551) } }
+    { let __mbt_aa_19662 = wholly_in_view(t, on.rect); let __mbt_aa_19663 : String = "\{mode}: \{runs_on} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = on.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} out of view"; if !(__mbt_aa_19662) { panic("assertion failed at panel_fits_wbtest.mbt:86: " + __mbt_aa_19663) } }
     drawn.push(tree_said(.Dialog, mbt_compat::opt_map(t.query(.Dialog), fn(s) { s.label }).unwrap_or("")) is Some(_))
     if mode == "newchat-crowded-model" {
       for label in ["低", "最高"] {
@@ -102,7 +102,7 @@ test "panel fits, the model's (model_pop): where it is, its models and how hard 
       }
     }
   }
-  { let __mbt_aa_19552 = out; let __mbt_aa_19553 : String = (
+  { let __mbt_aa_19664 = out; let __mbt_aa_19665 : String = (
     #|[
     #|  "newchat-model: dialog Some((650, 136, 332, 390)) opus Some((656, 172, 168, 36)) high Some((865, 246, 111, 36))",
     #|  "newchat-tall-model: dialog Some((650, 62, 520, 464)) opus Some((656, -50, 369, 36)) high Some((1066, 209, 98, 36))",
@@ -110,6 +110,6 @@ test "panel fits, the model's (model_pop): where it is, its models and how hard 
     #|  "newchat-crowded-model 低: dialog Some((650, 75.5, 371, 450.5)) high Some((931, 185.5, 84, 36))",
     #|  "newchat-crowded-model 最高: dialog Some((650, 75.5, 371, 450.5)) high Some((931, 185.5, 84, 36))",
     #|]
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19552; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19553, "panel_fits_wbtest.mbt:96") }
-  { let __mbt_aa_19554 = drawn; let __mbt_aa_19555 = [true, true, true]; if !(__mbt_aa_19554 == __mbt_aa_19555) { panic("assert_eq failed at panel_fits_wbtest.mbt:105") } }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_a_0 = __mbt_aa_19664; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }), __mbt_aa_19665, "panel_fits_wbtest.mbt:96") }
+  { let __mbt_aa_19666 = drawn; let __mbt_aa_19667 = [true, true, true]; if !(__mbt_aa_19666 == __mbt_aa_19667) { panic("assert_eq failed at panel_fits_wbtest.mbt:105") } }
 }

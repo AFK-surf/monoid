@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "hostapi"
 import "mbt_compat"
@@ -283,7 +283,7 @@ pub fn files_from_outside_node(v : view::View) -> Unit {
     }
   }, take=fn(x, y) {
     match ndrag_at(x, y) {
-      Option::Some(__mbt_sp_3053) if (match (__mbt_sp_3053.into, __mbt_sp_3053.src) { (Some(into), src) => true, _ => false }) => match (__mbt_sp_3053.into, __mbt_sp_3053.src) { (Some(into), src) => Some(fn(pick : ui::Pick) {
+      Option::Some(__mbt_sp_3273) if (match (__mbt_sp_3273.into, __mbt_sp_3273.src) { (Some(into), src) => true, _ => false }) => match (__mbt_sp_3273.into, __mbt_sp_3273.src) { (Some(into), src) => Some(fn(pick : ui::Pick) {
         // (up once their reading is done: its answer)
         let files : mbt_compat::Ref[Option[Array[hostapi::Picked]]] = mbt_compat::ref_new(Option::None)
         ndrag_when(fn() {
@@ -345,8 +345,8 @@ fn ndrag_put_up(src : sfbase::Source, into : sfbase::DriveAt, files : Array[host
     sfbase::dv_pump(src)
   }
   // (one after another: a folder's parent made before it)
-  let __mbt_cap_22_folders = folders; let __mbt_cap_22_into = into; let __mbt_cap_22_root = root; let __mbt_cap_22_send = send; let __mbt_cap_22_src = src; ()
-  __mbt_local_ndrag_put_up_make_22(__mbt_cap_22_folders, __mbt_cap_22_into, __mbt_cap_22_root, __mbt_cap_22_send, __mbt_cap_22_src, 0)
+  let __mbt_cap_24_folders = folders; let __mbt_cap_24_into = into; let __mbt_cap_24_root = root; let __mbt_cap_24_send = send; let __mbt_cap_24_src = src; ()
+  __mbt_local_ndrag_put_up_make_24(__mbt_cap_24_folders, __mbt_cap_24_into, __mbt_cap_24_root, __mbt_cap_24_send, __mbt_cap_24_src, 0)
 }
 
 ///|
@@ -459,7 +459,7 @@ fn ndrag_send(src : sfbase::Source, item : sfbase::Dragged, into : sfbase::Drive
           match r {
             Ok(v) =>
             match settings::items(Some(v), "moves") {
-              __mbt_ap_3054 if __mbt_ap_3054.length() == 1 && (match __mbt_ap_3054[0] { m => true, _ => false }) => match __mbt_ap_3054[0] { m => rename(Some(m), answer), _ => panic("unreachable") }
+              __mbt_ap_3274 if __mbt_ap_3274.length() == 1 && (match __mbt_ap_3274[0] { m => true, _ => false }) => match __mbt_ap_3274[0] { m => rename(Some(m), answer), _ => panic("unreachable") }
               _ => transfer(answer)
             }
             Err(e) => (act_said(what))(Err(e))
@@ -791,14 +791,14 @@ fn dv_kind_of(name : String) -> String {
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: clash_note
 
-fn __mbt_local_ndrag_put_up_make_22(__mbt_cap_22_folders : Array[String], __mbt_cap_22_into : sfbase::DriveAt, __mbt_cap_22_root : String, __mbt_cap_22_send : () -> Unit, __mbt_cap_22_src : sfbase::Source, i : Int) -> Unit {
-  if i >= __mbt_cap_22_folders.length() {
-    __mbt_cap_22_send()
+fn __mbt_local_ndrag_put_up_make_24(__mbt_cap_24_folders : Array[String], __mbt_cap_24_into : sfbase::DriveAt, __mbt_cap_24_root : String, __mbt_cap_24_send : () -> Unit, __mbt_cap_24_src : sfbase::Source, i : Int) -> Unit {
+  if i >= __mbt_cap_24_folders.length() {
+    __mbt_cap_24_send()
     return
   }
-  (__mbt_cap_22_src.call)(
+  (__mbt_cap_24_src.call)(
     "drive.mkdir",
-    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::string(__mbt_cap_22_into.station)), ("root", mbt_compat::MbtJson::string(__mbt_cap_22_root)), ("path", mbt_compat::MbtJson::string(sfbase::dv_join(__mbt_cap_22_into.path, __mbt_cap_22_folders[i])))])),
-    fn(_) { __mbt_local_ndrag_put_up_make_22(__mbt_cap_22_folders, __mbt_cap_22_into, __mbt_cap_22_root, __mbt_cap_22_send, __mbt_cap_22_src, i + 1) },
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::string(__mbt_cap_24_into.station)), ("root", mbt_compat::MbtJson::string(__mbt_cap_24_root)), ("path", mbt_compat::MbtJson::string(sfbase::dv_join(__mbt_cap_24_into.path, __mbt_cap_24_folders[i])))])),
+    fn(_) { __mbt_local_ndrag_put_up_make_24(__mbt_cap_24_folders, __mbt_cap_24_into, __mbt_cap_24_root, __mbt_cap_24_send, __mbt_cap_24_src, i + 1) },
   )
 }

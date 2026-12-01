@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -525,8 +525,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       if ts.version < -1 {
         Option::None
       } else {
-        { let __mbt_scrut_6807 = (ts.value); match __mbt_scrut_6807 {
-          Option::Some(_) => { let pv = __mbt_scrut_6807; Some(settings::flag(pv, "manages")) }
+        { let __mbt_scrut_7039 = (ts.value); match __mbt_scrut_7039 {
+          Option::Some(_) => { let pv = __mbt_scrut_7039; Some(settings::flag(pv, "manages")) }
           None => Option::None
         } }
       }
@@ -898,9 +898,9 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       match stations_topic().value {
         Option::None => return "waiting"
         Some(mbt_compat::MbtJson::Array(_)) =>
-        { let __mbt_scrut_6808 = (one_now.get()); match __mbt_scrut_6808 {
+        { let __mbt_scrut_7040 = (one_now.get()); match __mbt_scrut_7040 {
           Option::None => return "station-gone"
-          Option::Some(_) => { let one = __mbt_scrut_6808; {
+          Option::Some(_) => { let one = __mbt_scrut_7040; {
             let st_val = station_topic()
             if !settings::flag(one, "online") && settings::field(st_val, "overview") is Option::None {
               return "station-offline"
@@ -926,8 +926,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       let e = if only == "" {
         profiles_topic().error
       } else {
-        { let __mbt_scrut_6809 = (stations_topic().error); match __mbt_scrut_6809 {
-          Option::Some(_) => { let se = __mbt_scrut_6809; se }
+        { let __mbt_scrut_7041 = (stations_topic().error); match __mbt_scrut_7041 {
+          Option::Some(_) => { let se = __mbt_scrut_7041; se }
           Option::None =>
           match station_read_opt() {
             Some(r) => r.error
@@ -1071,7 +1071,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
   let framed = fn() {
     let f = frame()
     if !sf::width_is_wide(width) && has_selected() {
-      { let __mbt_su_b_6810 : sf::PageFrame = f; sf::PageFrame::{ back: __mbt_su_b_6810.back, top: __mbt_su_b_6810.top, foot: f.foot + profiles_batch_room(narrow=true), named: __mbt_su_b_6810.named } }
+      { let __mbt_su_b_7042 : sf::PageFrame = f; sf::PageFrame::{ back: __mbt_su_b_7042.back, top: __mbt_su_b_7042.top, foot: f.foot + profiles_batch_room(narrow=true), named: __mbt_su_b_7042.named } }
     } else {
       f
     }

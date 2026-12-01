@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "halt"
 import "mbt_compat"
@@ -133,4 +133,38 @@ test "media_ring_node: smooth SDF border track and round-capped arc line ease sm
   { let __mbt_aa_3421 = t.drawn_lines().length() > 0; let __mbt_aa_3422 : String = "at 50%: round-capped arc line drawn"; if !(__mbt_aa_3421) { panic("assertion failed at media_badge_node_wbtest.mbt:134: " + __mbt_aa_3422) } }
   let ring_audit = t.audit()
   { let __mbt_aa_3423 = ring_audit; let __mbt_aa_3424 : String = "ring audit=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ring_audit; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3423 == []) { panic("assert_eq failed at media_badge_node_wbtest.mbt:136" + ": " + __mbt_aa_3424) } }
+}
+
+///|
+// moved to 00_init_order_test.pion: badge_real_latin
+
+///|
+// moved to 00_init_order_test.pion: badge_real_latin_bold
+
+///|
+test "video_capsule_node: download pill holds steady width across 5% -> 37% -> 88% -> 100% at 1.0x..1.8x" {
+  let shade = video_shade_u64()
+  for scale in [1.0, 1.3, 1.8] {
+    let part : signals::Signal[Option[Double]] = signals::signal(Some(0.05))
+    let t = media_badge_tester(42000.0, Some(fn() { part.get() }), dark=false, scale=scale)
+    t.latin_advances(badge_real_latin, badge_real_latin_bold)
+    t.draw()
+    let pill_of = fn() {
+      let pills = mbt_compat::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == shade })
+      { let __mbt_aa_3425 = pills.length(); let __mbt_aa_3426 = 1; let __mbt_aa_3427 : String = "scale=\{mbt_compat::double_to_string(scale)}: 1 pill"; if !(__mbt_aa_3425 == __mbt_aa_3426) { panic("assert_eq failed at media_badge_node_wbtest.mbt:169" + ": " + __mbt_aa_3427) } }
+      pills[0]
+    }
+    let (x0, _, w0, _, _, _) = pill_of()
+    for pair in [(0.05, "5%"), (0.37, "37%"), (0.88, "88%"), (1.0, "100%")] {
+      let (p, label) = pair
+      part.set(Some(p))
+      t.draw()
+      { let __mbt_aa_3428 = t.find(label) is Some(_); let __mbt_aa_3429 : String = "scale=\{mbt_compat::double_to_string(scale)} \{label}: label missing"; if !(__mbt_aa_3428) { panic("assertion failed at media_badge_node_wbtest.mbt:177: " + __mbt_aa_3429) } }
+      let (px, _, pw, _, _, _) = pill_of()
+      { let __mbt_aa_3430 = (px - x0).abs() < 0.01 && (pw - w0).abs() < 0.01; let __mbt_aa_3431 : String = "scale=\{mbt_compat::double_to_string(scale)} \{label}: pill moved from (\{mbt_compat::double_to_string(x0)}, \{mbt_compat::double_to_string(w0)}) to (\{mbt_compat::double_to_string(px)}, \{mbt_compat::double_to_string(pw)})"; if !(__mbt_aa_3430) { panic("assertion failed at media_badge_node_wbtest.mbt:179: " + __mbt_aa_3431) } }
+      { let __mbt_aa_3432 = t.audit(); let __mbt_aa_3433 : String = "scale=\{mbt_compat::double_to_string(scale)} \{label}"; if !(__mbt_aa_3432 == []) { panic("assert_eq failed at media_badge_node_wbtest.mbt:183" + ": " + __mbt_aa_3433) } }
+      { let __mbt_aa_3434 = t.fixed_outgrown(); let __mbt_aa_3435 : String = "scale=\{mbt_compat::double_to_string(scale)} \{label}: fixed_outgrown"; if !(__mbt_aa_3434 == []) { panic("assert_eq failed at media_badge_node_wbtest.mbt:184" + ": " + __mbt_aa_3435) } }
+    }
+    t.set_font_scale(1.0)
+  }
 }

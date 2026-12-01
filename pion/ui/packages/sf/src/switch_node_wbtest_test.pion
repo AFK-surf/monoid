@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "glass"
 import "mbt_compat"
@@ -36,24 +36,24 @@ test "the switch's focus ring surrounds its track and both Space and Enter activ
   for platform in [0, 2] {
     let on = signals::signal(false)
     let t = switch_tester(platform, on, false)
-    { let __mbt_aa_8608 = t.all(.Switch).length(); let __mbt_aa_8609 = 1; if !(__mbt_aa_8608 == __mbt_aa_8609) { panic("assert_eq failed at switch_node_wbtest.mbt:23") } }
+    { let __mbt_aa_8619 = t.all(.Switch).length(); let __mbt_aa_8620 = 1; if !(__mbt_aa_8619 == __mbt_aa_8620) { panic("assert_eq failed at switch_node_wbtest.mbt:23") } }
     let s = t.get(.Switch, label="性能记录")
-    { let __mbt_aa_8610 = s.check is Some(.Off); mbt_compat::assert_true(__mbt_aa_8610, "switch_node_wbtest.mbt:25") }
+    { let __mbt_aa_8621 = s.check is Some(.Off); mbt_compat::assert_true(__mbt_aa_8621, "switch_node_wbtest.mbt:25") }
     let (x, y, w, h) = s.rect
-    { let __mbt_aa_8611 = (w, h); let __mbt_aa_8612 = (63.0, 28.0); if !(__mbt_aa_8611 == __mbt_aa_8612) { panic("assert_eq failed at switch_node_wbtest.mbt:27") } }
+    { let __mbt_aa_8622 = (w, h); let __mbt_aa_8623 = (63.0, 28.0); if !(__mbt_aa_8622 == __mbt_aa_8623) { panic("assert_eq failed at switch_node_wbtest.mbt:27") } }
     t.key(ui::key_tab)
     t.frame()
-    { let __mbt_aa_8613 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_8613 == Some("性能记录")) { panic("assert_eq failed at switch_node_wbtest.mbt:30") } }
-    { let __mbt_aa_8614 = mbt_compat::arr_iter(t.boxes_held()).any(fn(b) { b.hit && (b.x, b.y, b.w, b.h) == s.rect }); mbt_compat::assert_true(__mbt_aa_8614, "switch_node_wbtest.mbt:31") }
-    { let __mbt_aa_8615 = mbt_compat::arr_iter(t.boxes_held()).any(fn(b) {
+    { let __mbt_aa_8624 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_8624 == Some("性能记录")) { panic("assert_eq failed at switch_node_wbtest.mbt:30") } }
+    { let __mbt_aa_8625 = mbt_compat::arr_iter(t.boxes_held()).any(fn(b) { b.hit && (b.x, b.y, b.w, b.h) == s.rect }); mbt_compat::assert_true(__mbt_aa_8625, "switch_node_wbtest.mbt:31") }
+    { let __mbt_aa_8626 = mbt_compat::arr_iter(t.boxes_held()).any(fn(b) {
       b.border_w > 0.0 && b.x + b.w / 2.0 == x + w / 2.0 && b.y + b.h / 2.0 == y + h / 2.0
-    }); mbt_compat::assert_true(__mbt_aa_8615, "switch_node_wbtest.mbt:32") }
+    }); mbt_compat::assert_true(__mbt_aa_8626, "switch_node_wbtest.mbt:32") }
     t.key(ui::key_space)
     t.frame()
-    { let __mbt_aa_8616 = on.get(); mbt_compat::assert_true(__mbt_aa_8616, "switch_node_wbtest.mbt:37") }
+    { let __mbt_aa_8627 = on.get(); mbt_compat::assert_true(__mbt_aa_8627, "switch_node_wbtest.mbt:37") }
     t.enter()
     t.frame()
-    { let __mbt_aa_8617 = !on.get(); mbt_compat::assert_true(__mbt_aa_8617, "switch_node_wbtest.mbt:40") }
+    { let __mbt_aa_8628 = !on.get(); mbt_compat::assert_true(__mbt_aa_8628, "switch_node_wbtest.mbt:40") }
   }
 }
 
@@ -62,14 +62,14 @@ test "a disabled switch is read out as disabled and Tab passes it over" {
   for platform in [0, 2] {
     let on = signals::signal(false)
     let t = switch_tester(platform, on, true)
-    { let __mbt_aa_8618 = t.get(.Switch, label="性能记录").disabled; mbt_compat::assert_true(__mbt_aa_8618, "switch_node_wbtest.mbt:49") }
+    { let __mbt_aa_8629 = t.get(.Switch, label="性能记录").disabled; mbt_compat::assert_true(__mbt_aa_8629, "switch_node_wbtest.mbt:49") }
     t.key(ui::key_tab)
     t.frame()
-    { let __mbt_aa_8619 = t.focused() is Option::None; mbt_compat::assert_true(__mbt_aa_8619, "switch_node_wbtest.mbt:52") }
+    { let __mbt_aa_8630 = t.focused() is Option::None; mbt_compat::assert_true(__mbt_aa_8630, "switch_node_wbtest.mbt:52") }
     t.key(ui::key_space)
     t.enter()
     t.frame()
-    { let __mbt_aa_8620 = !on.get(); mbt_compat::assert_true(__mbt_aa_8620, "switch_node_wbtest.mbt:56") }
+    { let __mbt_aa_8631 = !on.get(); mbt_compat::assert_true(__mbt_aa_8631, "switch_node_wbtest.mbt:56") }
   }
 }
 
@@ -97,10 +97,10 @@ fn switch_off_title_line(look : Look, scale : Double, platform : Int, words? : B
     t.draw()
     let (_, sy, _, sh) = t.get(.Switch, label="性能记录").rect
     let title = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "性能记录" })
-    { let __mbt_aa_8621 = title.length(); let __mbt_aa_8622 = 1; if !(__mbt_aa_8621 == __mbt_aa_8622) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:82")) } }
+    { let __mbt_aa_8632 = title.length(); let __mbt_aa_8633 = 1; if !(__mbt_aa_8632 == __mbt_aa_8633) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:82")) } }
     let (_, _, ty, _, th, _) = title[0]
-    { let __mbt_aa_8623 = t.first_line_faults(); if !(__mbt_aa_8623 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:84")) } }
-    { let __mbt_aa_8624 = t.corner_faults(); if !(__mbt_aa_8624 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:85")) } }
+    { let __mbt_aa_8634 = t.first_line_faults(); if !(__mbt_aa_8634 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:84")) } }
+    { let __mbt_aa_8635 = t.corner_faults(); if !(__mbt_aa_8635 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:85")) } }
     (sy + sh / 2.0 - (ty + th / 2.0)).abs()
   }) }
 
@@ -111,7 +111,7 @@ test "a switch row with a note under its title has its switch on the title's lin
       for platform in [0, 2] {
         for scale in [1.0, 1.3] {
           let off = (match switch_off_title_line(look, scale, platform, words=words) { Ok(__mbt_ok_55) => __mbt_ok_55, Err(__mbt_err_56) => mbt_compat::mbt_abort((__mbt_err_56).to_string()) })
-          { let __mbt_aa_8625 = off <= 0.5; let __mbt_aa_8626 : String = "words \{words} wide \{look is Look::Wide} on \{platform} at \{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(off)} off its title's line"; if !(__mbt_aa_8625) { panic("assertion failed at switch_node_wbtest.mbt:96: " + __mbt_aa_8626) } }
+          { let __mbt_aa_8636 = off <= 0.5; let __mbt_aa_8637 : String = "words \{words} wide \{look is Look::Wide} on \{platform} at \{mbt_compat::double_to_string(scale)}: \{mbt_compat::double_to_string(off)} off its title's line"; if !(__mbt_aa_8636) { panic("assertion failed at switch_node_wbtest.mbt:96: " + __mbt_aa_8637) } }
         }
       }
     }
@@ -131,8 +131,8 @@ test "switch_node: liquid glass lens scale animation causes zero relayout (laid 
   t.tree_frames_from_now()
   t.run_for(lens_step_ms)
   let frames = t.tree_frames()
-  { let __mbt_aa_8627 = frames.length() > 0; let __mbt_aa_8628 : String = "expected animation frames while switch lens scales"; if !(__mbt_aa_8627) { panic("assertion failed at switch_node_wbtest.mbt:116: " + __mbt_aa_8628) } }
-  { let __mbt_aa_8629 = mbt_compat::arr_iter(frames).all(fn(f) { f.laid == 0 }); let __mbt_aa_8630 : String = "switch_node lens animation must not trigger relayout: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(frames, fn(f) { f.laid }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8629) { panic("assertion failed at switch_node_wbtest.mbt:117: " + __mbt_aa_8630) } }
+  { let __mbt_aa_8638 = frames.length() > 0; let __mbt_aa_8639 : String = "expected animation frames while switch lens scales"; if !(__mbt_aa_8638) { panic("assertion failed at switch_node_wbtest.mbt:116: " + __mbt_aa_8639) } }
+  { let __mbt_aa_8640 = mbt_compat::arr_iter(frames).all(fn(f) { f.laid == 0 }); let __mbt_aa_8641 : String = "switch_node lens animation must not trigger relayout: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(frames, fn(f) { f.laid }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8640) { panic("assertion failed at switch_node_wbtest.mbt:117: " + __mbt_aa_8641) } }
   t.touch(2, x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms * 2.0)
 }
@@ -162,7 +162,7 @@ test "a switch dragged past its on end and brought back three quarters of the wa
   t.run_for(ui::input_step_ms)
   t.release(back, y0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8631 = on.get(); mbt_compat::assert_true(__mbt_aa_8631, "switch_node_wbtest.mbt:150") }
+  { let __mbt_aa_8642 = on.get(); mbt_compat::assert_true(__mbt_aa_8642, "switch_node_wbtest.mbt:150") }
 }
 
 ///|
@@ -182,7 +182,7 @@ test "a switch dragged past its off end and brought back three quarters of the w
   t.run_for(ui::input_step_ms)
   t.release(back, y0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8632 = !on.get(); mbt_compat::assert_true(__mbt_aa_8632, "switch_node_wbtest.mbt:170") }
+  { let __mbt_aa_8643 = !on.get(); mbt_compat::assert_true(__mbt_aa_8643, "switch_node_wbtest.mbt:170") }
 }
 
 ///|
@@ -200,10 +200,10 @@ fn switch_size_in(name : String, look : Look, w : Double, platform : Int, make :
   t.draw()
   let (_, _, sw, sh) = t.get(.Switch, label="性能记录").rect
   let at = "\{name} wide \{look is Look::Wide} \{mbt_compat::double_to_string(w)} on \{platform}"
-  { let __mbt_aa_8633 = t.first_line_faults(); let __mbt_aa_8634 : String = at; if !(__mbt_aa_8633 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:194" + ": " + __mbt_aa_8634)) } }
-  { let __mbt_aa_8635 = t.corner_faults(); let __mbt_aa_8636 : String = at; if !(__mbt_aa_8635 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:195" + ": " + __mbt_aa_8636)) } }
-  { let __mbt_aa_8637 = t.squeeze_faults(); let __mbt_aa_8638 : String = at; if !(__mbt_aa_8637 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:196" + ": " + __mbt_aa_8638)) } }
-  { let __mbt_aa_8639 = t.audit(); let __mbt_aa_8640 : String = at; if !(__mbt_aa_8639 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:197" + ": " + __mbt_aa_8640)) } }
+  { let __mbt_aa_8644 = t.first_line_faults(); let __mbt_aa_8645 : String = at; if !(__mbt_aa_8644 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:194" + ": " + __mbt_aa_8645)) } }
+  { let __mbt_aa_8646 = t.corner_faults(); let __mbt_aa_8647 : String = at; if !(__mbt_aa_8646 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:195" + ": " + __mbt_aa_8647)) } }
+  { let __mbt_aa_8648 = t.squeeze_faults(); let __mbt_aa_8649 : String = at; if !(__mbt_aa_8648 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:196" + ": " + __mbt_aa_8649)) } }
+  { let __mbt_aa_8650 = t.audit(); let __mbt_aa_8651 : String = at; if !(__mbt_aa_8650 == []) { return Err(Failure("assert_eq failed at switch_node_wbtest.mbt:197" + ": " + __mbt_aa_8651)) } }
   (sw, sh)
 }) }
 
@@ -219,10 +219,10 @@ test "every switch is its look's one size, 63 by 28 narrow and 50 by 22 wide, wi
     let (name, make) = made
     for platform in [0, 2] {
       for w in [320.0, 360.0, 390.0, 430.0] {
-        { let __mbt_aa_8641 = (match switch_size_in(name, .Narrow, w, platform, make) { Ok(__mbt_ok_57) => __mbt_ok_57, Err(__mbt_err_58) => mbt_compat::mbt_abort((__mbt_err_58).to_string()) }); let __mbt_aa_8642 = (63.0, 28.0); let __mbt_aa_8643 : String = "\{name} narrow \{mbt_compat::double_to_string(w)} on \{platform}"; if !(__mbt_aa_8641 == __mbt_aa_8642) { panic("assert_eq failed at switch_node_wbtest.mbt:223" + ": " + __mbt_aa_8643) } }
+        { let __mbt_aa_8652 = (match switch_size_in(name, .Narrow, w, platform, make) { Ok(__mbt_ok_57) => __mbt_ok_57, Err(__mbt_err_58) => mbt_compat::mbt_abort((__mbt_err_58).to_string()) }); let __mbt_aa_8653 = (63.0, 28.0); let __mbt_aa_8654 : String = "\{name} narrow \{mbt_compat::double_to_string(w)} on \{platform}"; if !(__mbt_aa_8652 == __mbt_aa_8653) { panic("assert_eq failed at switch_node_wbtest.mbt:223" + ": " + __mbt_aa_8654) } }
       }
       for w in [760.0, 1280.0] {
-        { let __mbt_aa_8644 = (match switch_size_in(name, Look::Wide, w, platform, make) { Ok(__mbt_ok_59) => __mbt_ok_59, Err(__mbt_err_60) => mbt_compat::mbt_abort((__mbt_err_60).to_string()) }); let __mbt_aa_8645 = (50.0, 22.0); let __mbt_aa_8646 : String = "\{name} wide \{mbt_compat::double_to_string(w)} on \{platform}"; if !(__mbt_aa_8644 == __mbt_aa_8645) { panic("assert_eq failed at switch_node_wbtest.mbt:226" + ": " + __mbt_aa_8646) } }
+        { let __mbt_aa_8655 = (match switch_size_in(name, Look::Wide, w, platform, make) { Ok(__mbt_ok_59) => __mbt_ok_59, Err(__mbt_err_60) => mbt_compat::mbt_abort((__mbt_err_60).to_string()) }); let __mbt_aa_8656 = (50.0, 22.0); let __mbt_aa_8657 : String = "\{name} wide \{mbt_compat::double_to_string(w)} on \{platform}"; if !(__mbt_aa_8655 == __mbt_aa_8656) { panic("assert_eq failed at switch_node_wbtest.mbt:226" + ": " + __mbt_aa_8657) } }
       }
     }
   }
@@ -242,13 +242,13 @@ test "a narrow heading with a long title puts its trailing switch on a line of i
     t.draw()
     let at = "narrow heading wrap on \{platform}"
     let (_, sw_y, sw_w, sw_h) = t.get(.Switch, label="Highlight").rect
-    { let __mbt_aa_8647 = (sw_w, sw_h); let __mbt_aa_8648 = (63.0, 28.0); let __mbt_aa_8649 : String = at; if !(__mbt_aa_8647 == __mbt_aa_8648) { panic("assert_eq failed at switch_node_wbtest.mbt:250" + ": " + __mbt_aa_8649) } }
+    { let __mbt_aa_8658 = (sw_w, sw_h); let __mbt_aa_8659 = (63.0, 28.0); let __mbt_aa_8660 : String = at; if !(__mbt_aa_8658 == __mbt_aa_8659) { panic("assert_eq failed at switch_node_wbtest.mbt:250" + ": " + __mbt_aa_8660) } }
     let title_box = mbt_compat::arr_filter(t.boxes_held(), fn(b) { b.text.contains("Hold") })
-    { let __mbt_aa_8650 = !title_box.is_empty(); let __mbt_aa_8651 : String = at; if !(__mbt_aa_8650) { panic("assertion failed at switch_node_wbtest.mbt:252: " + __mbt_aa_8651) } }
-    { let __mbt_aa_8652 = sw_y > title_box[0].y + title_box[0].h; let __mbt_aa_8653 : String = "switch wrapped below title: \{at}"; if !(__mbt_aa_8652) { panic("assertion failed at switch_node_wbtest.mbt:253: " + __mbt_aa_8653) } }
-    { let __mbt_aa_8654 = t.first_line_faults(); let __mbt_aa_8655 : String = at; if !(__mbt_aa_8654 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:254" + ": " + __mbt_aa_8655) } }
-    { let __mbt_aa_8656 = t.squeeze_faults(); let __mbt_aa_8657 : String = at; if !(__mbt_aa_8656 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:255" + ": " + __mbt_aa_8657) } }
-    { let __mbt_aa_8658 = t.audit(); let __mbt_aa_8659 : String = at; if !(__mbt_aa_8658 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:256" + ": " + __mbt_aa_8659) } }
+    { let __mbt_aa_8661 = !title_box.is_empty(); let __mbt_aa_8662 : String = at; if !(__mbt_aa_8661) { panic("assertion failed at switch_node_wbtest.mbt:252: " + __mbt_aa_8662) } }
+    { let __mbt_aa_8663 = sw_y > title_box[0].y + title_box[0].h; let __mbt_aa_8664 : String = "switch wrapped below title: \{at}"; if !(__mbt_aa_8663) { panic("assertion failed at switch_node_wbtest.mbt:253: " + __mbt_aa_8664) } }
+    { let __mbt_aa_8665 = t.first_line_faults(); let __mbt_aa_8666 : String = at; if !(__mbt_aa_8665 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:254" + ": " + __mbt_aa_8666) } }
+    { let __mbt_aa_8667 = t.squeeze_faults(); let __mbt_aa_8668 : String = at; if !(__mbt_aa_8667 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:255" + ": " + __mbt_aa_8668) } }
+    { let __mbt_aa_8669 = t.audit(); let __mbt_aa_8670 : String = at; if !(__mbt_aa_8669 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:256" + ": " + __mbt_aa_8670) } }
   }
 }
 
@@ -272,10 +272,36 @@ test "an expanded last kind in kinds_card_node keeps its narrow 63x28 switch cle
     })
     t.draw()
     let at = "kinds_card_node \{mbt_compat::double_to_string(w)} on \{platform}"
-    { let __mbt_aa_8660 = t.get(.Switch, label="横幅").rect.2; let __mbt_aa_8661 = 63.0; let __mbt_aa_8662 : String = at; if !(__mbt_aa_8660 == __mbt_aa_8661) { panic("assert_eq failed at switch_node_wbtest.mbt:288" + ": " + __mbt_aa_8662) } }
-    { let __mbt_aa_8663 = t.get(.Switch, label="横幅").rect.3; let __mbt_aa_8664 = 28.0; let __mbt_aa_8665 : String = at; if !(__mbt_aa_8663 == __mbt_aa_8664) { panic("assert_eq failed at switch_node_wbtest.mbt:289" + ": " + __mbt_aa_8665) } }
-    { let __mbt_aa_8666 = t.corner_faults(); let __mbt_aa_8667 : String = at; if !(__mbt_aa_8666 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:290" + ": " + __mbt_aa_8667) } }
-    { let __mbt_aa_8668 = t.first_line_faults(); let __mbt_aa_8669 : String = at; if !(__mbt_aa_8668 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:291" + ": " + __mbt_aa_8669) } }
-    { let __mbt_aa_8670 = t.audit(); let __mbt_aa_8671 : String = at; if !(__mbt_aa_8670 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:292" + ": " + __mbt_aa_8671) } }
+    { let __mbt_aa_8671 = t.get(.Switch, label="横幅").rect.2; let __mbt_aa_8672 = 63.0; let __mbt_aa_8673 : String = at; if !(__mbt_aa_8671 == __mbt_aa_8672) { panic("assert_eq failed at switch_node_wbtest.mbt:288" + ": " + __mbt_aa_8673) } }
+    { let __mbt_aa_8674 = t.get(.Switch, label="横幅").rect.3; let __mbt_aa_8675 = 28.0; let __mbt_aa_8676 : String = at; if !(__mbt_aa_8674 == __mbt_aa_8675) { panic("assert_eq failed at switch_node_wbtest.mbt:289" + ": " + __mbt_aa_8676) } }
+    { let __mbt_aa_8677 = t.corner_faults(); let __mbt_aa_8678 : String = at; if !(__mbt_aa_8677 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:290" + ": " + __mbt_aa_8678) } }
+    { let __mbt_aa_8679 = t.first_line_faults(); let __mbt_aa_8680 : String = at; if !(__mbt_aa_8679 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:291" + ": " + __mbt_aa_8680) } }
+    { let __mbt_aa_8681 = t.audit(); let __mbt_aa_8682 : String = at; if !(__mbt_aa_8681 == []) { panic("assert_eq failed at switch_node_wbtest.mbt:292" + ": " + __mbt_aa_8682) } }
+  }
+}
+
+///|
+test "a switch held by a mouse or a finger lifts its knob into a lens, gone once it is let go and rests" {
+  for platform in [0, 2] {
+    let on = signals::signal(false)
+    let t = switch_tester(platform, on, false)
+    let (x, y, _, h) = t.get(.Switch, label="性能记录").rect
+    let (x0, y0) = (x + h / 2.0, y + h / 2.0)
+    { let __mbt_aa_8683 = t.drawn_glass().length(); let __mbt_aa_8684 = 0; let __mbt_aa_8685 : String = "at rest on \{platform}"; if !(__mbt_aa_8683 == __mbt_aa_8684) { panic("assert_eq failed at switch_node_wbtest.mbt:303" + ": " + __mbt_aa_8685) } }
+    if platform == 0 {
+      t.press_at(x0, y0)
+    } else {
+      t.touch(0, x0, y0)
+    }
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_8686 = t.drawn_glass().length() > 0; let __mbt_aa_8687 : String = "held on \{platform}: no lens"; if !(__mbt_aa_8686) { panic("assertion failed at switch_node_wbtest.mbt:310: " + __mbt_aa_8687) } }
+    if platform == 0 {
+      t.release(x0, y0)
+    } else {
+      t.touch(2, x0, y0)
+    }
+    t.run_for(ui::move_most_ms * 2.0)
+    { let __mbt_aa_8688 = on.get(); let __mbt_aa_8689 : String = "let go on \{platform}: not turned"; if !(__mbt_aa_8688) { panic("assertion failed at switch_node_wbtest.mbt:317: " + __mbt_aa_8689) } }
+    { let __mbt_aa_8690 = t.drawn_glass().length(); let __mbt_aa_8691 = 0; let __mbt_aa_8692 : String = "let go on \{platform}: lens stays"; if !(__mbt_aa_8690 == __mbt_aa_8691) { panic("assert_eq failed at switch_node_wbtest.mbt:318" + ": " + __mbt_aa_8692) } }
   }
 }

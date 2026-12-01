@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "settings"
@@ -51,20 +51,20 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
       }
     }
     Option::Some(.ProfilesOverview) | Option::Some(.Profiles("")) =>
-    { let __mbt_scrut_123 = (src.topic("profiles", ({ let __mbt_pairs_33_35 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::string(w.id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_33_35) })).get().value); match __mbt_scrut_123 {
-      Option::Some(_) if ({ let v = __mbt_scrut_123; settings::items(v, "items").length() == 0 }) => { let v = __mbt_scrut_123; Option::None }
+    { let __mbt_scrut_153 = (src.topic("profiles", ({ let __mbt_pairs_33_35 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::string(w.id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_33_35) })).get().value); match __mbt_scrut_153 {
+      Option::Some(_) if ({ let v = __mbt_scrut_153; settings::items(v, "items").length() == 0 }) => { let v = __mbt_scrut_153; Option::None }
       _ => Some(settings::Route::ProfilesOverview)
     } }
     Option::Some(.ProfilesManage(_)) => {
       let ts = src.topic("profiles", ({ let __mbt_pairs_38_38 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::string(w.id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_38_38) })).get()
-      { let __mbt_scrut_124 = (ts.value); match __mbt_scrut_124 {
-        Option::Some(_) if ({ let v = __mbt_scrut_124; settings::items(v, "items").length() == 0 }) => { let v = __mbt_scrut_124; place_route_first(src, w, place) }
-        Option::Some(_) if ({ let v = __mbt_scrut_124; !ts.kept() && !settings::flag(v, "manages") }) => { let v = __mbt_scrut_124; place_route_first(src, w, place) }
+      { let __mbt_scrut_154 = (ts.value); match __mbt_scrut_154 {
+        Option::Some(_) if ({ let v = __mbt_scrut_154; settings::items(v, "items").length() == 0 }) => { let v = __mbt_scrut_154; place_route_first(src, w, place) }
+        Option::Some(_) if ({ let v = __mbt_scrut_154; !ts.kept() && !settings::flag(v, "manages") }) => { let v = __mbt_scrut_154; place_route_first(src, w, place) }
         _ => Some(settings::Route::ProfilesManage(""))
       } }
     }
-    Option::Some(r) if (match r { .Profile(_, _) => true, _ => false }) => { let __mbt_scrut_125 = (src.topic("profiles", ({ let __mbt_pairs_46_35 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::string(w.id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_46_35) })).get().value); match __mbt_scrut_125 {
-      Option::Some(_) if ({ let v = __mbt_scrut_125; !has_profile_route(settings::items(v, "items"), r) }) => { let v = __mbt_scrut_125; place_route_first(src, w, place) }
+    Option::Some(r) if (match r { .Profile(_, _) => true, _ => false }) => { let __mbt_scrut_155 = (src.topic("profiles", ({ let __mbt_pairs_46_35 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::string(w.id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_46_35) })).get().value); match __mbt_scrut_155 {
+      Option::Some(_) if ({ let v = __mbt_scrut_155; !has_profile_route(settings::items(v, "items"), r) }) => { let v = __mbt_scrut_155; place_route_first(src, w, place) }
       _ => Some(r)
     } }
     Option::Some(r) => Some(r)
@@ -242,7 +242,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       StationsShown::First => stations_first_node(p, core, here, frame, width, said?=said, tips?=tips)
     }
   }, at_once=true, keeps_max=4, keep_if=fn(at) { at is .Picked(_) }, on_take=fn(_, at) {
-    { let __mbt_ms_126 = at; match __mbt_ms_126 {
+    { let __mbt_ms_156 = at; match __mbt_ms_156 {
       StationsShown::Picked(a) => ui::after_drawn_frame(fn() { sfbase::shown_read(sfpages::station_shown_at(a)) })
       _ => ()
     } }
@@ -276,8 +276,8 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
         if ts.kept() {
           true
         } else {
-          { let __mbt_scrut_127 = (ts.value); match __mbt_scrut_127 {
-            Option::Some(_) => { let pv = __mbt_scrut_127; settings::flag(pv, "manages") }
+          { let __mbt_scrut_157 = (ts.value); match __mbt_scrut_157 {
+            Option::Some(_) => { let pv = __mbt_scrut_157; settings::flag(pv, "manages") }
             None => true
           } }
         }

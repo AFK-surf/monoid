@@ -463,7 +463,7 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfpages (1,009 tests)
+      - name: Run sfpages (1,031 tests)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"
@@ -607,7 +607,7 @@ jobs:
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp_pages_test (614 tests)
+      - name: Run sfapp_pages_test (616 tests)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"

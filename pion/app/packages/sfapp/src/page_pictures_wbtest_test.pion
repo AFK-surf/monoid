@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sfbase"
@@ -49,11 +49,11 @@ fn face_open(wide : Bool, waits : Bool, decode_ms : Double, mode : String, page 
       _ => done(Some(other))
     }
   })
-  let src : sfbase::Source = { let __mbt_su_b_19109 = sffixture::round_trip_again(sffixture::fixture(mode), 0.0); let __mbt_su_f_19110 : () -> Bool = fn() { true }; let __mbt_su_f_19111 : () -> Bool = fn() { true }; let __mbt_su_f_19112 : (String, Int) -> String = fn(url, stint) {
+  let src : sfbase::Source = { let __mbt_su_b_19221 = sffixture::round_trip_again(sffixture::fixture(mode), 0.0); let __mbt_su_f_19222 : () -> Bool = fn() { true }; let __mbt_su_f_19223 : () -> Bool = fn() { true }; let __mbt_su_f_19224 : (String, Int) -> String = fn(url, stint) {
     let key = (faces.shown)(url, stint)
     sfbase::picture_gated(key)
     key
-  }; let __mbt_su_f_19113 : (String) -> Bool = fn(url) { waits && (faces.waits)(url) }; sfbase::Source::{ ..__mbt_su_b_19109, reads_ahead: __mbt_su_f_19110, gates_opens: __mbt_su_f_19111, picture: __mbt_su_f_19112, picture_waits: __mbt_su_f_19113 } }
+  }; let __mbt_su_f_19225 : (String) -> Bool = fn(url) { waits && (faces.waits)(url) }; sfbase::Source::{ ..__mbt_su_b_19221, reads_ahead: __mbt_su_f_19222, gates_opens: __mbt_su_f_19223, picture: __mbt_su_f_19224, picture_waits: __mbt_su_f_19225 } }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/page_pictures_wbtest.mbt:61:11-61:78@stillfail")
   t.decode_bytes_after(bytes, decode_ms)
@@ -117,5 +117,5 @@ test "a chat opened whose person's face the device holds but decodes 50 ms late:
       _ => faults.push("\{at}, not on the device: its words first drawn at \{mbt_compat::mbt_debug_render(match (words) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} (\{mbt_compat::mbt_debug_render(match (unheld) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} not waited for), the face at \{mbt_compat::mbt_debug_render(match (face) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}")
     }
   }
-  { let __mbt_aa_19114 = faults; if !(__mbt_aa_19114 == []) { panic("assert_eq failed at page_pictures_wbtest.mbt:131") } }
+  { let __mbt_aa_19226 = faults; if !(__mbt_aa_19226 == []) { panic("assert_eq failed at page_pictures_wbtest.mbt:131") } }
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "glass"
 import "headless"
@@ -103,17 +103,17 @@ pub fn seg_node(parent : view::View, labels : () -> Array[String], chosen : () -
             Option::None
           }
         }
-        let menu = fn() { (match fit() { Option::Some(__mbt_sp_7854) if ((match __mbt_sp_7854.fit { Fit::Menu => true, _ => false })) => true, _ => false }) }
+        let menu = fn() { (match fit() { Option::Some(__mbt_sp_7865) if ((match __mbt_sp_7865.fit { Fit::Menu => true, _ => false })) => true, _ => false }) }
         // (each option's width: its column, or its share of the room as fitted; its words that much smaller)
         let widths = fn() {
           match fit() {
-            Option::Some(__mbt_sp_7855) if ((match __mbt_sp_7855.fit { Fit::Whole | .Smaller(_) => true, _ => false })) && (match __mbt_sp_7855.widths { widths => true, _ => false }) => match __mbt_sp_7855.widths { widths => widths, _ => panic("unreachable") }
+            Option::Some(__mbt_sp_7866) if ((match __mbt_sp_7866.fit { Fit::Whole | .Smaller(_) => true, _ => false })) && (match __mbt_sp_7866.widths { widths => true, _ => false }) => match __mbt_sp_7866.widths { widths => widths, _ => panic("unreachable") }
             _ => cols()
           }
         }
         let smaller = fn() {
           match fit() {
-            Option::Some(__mbt_sp_7856) if (match __mbt_sp_7856.fit { .Smaller(k) => true, _ => false }) => match __mbt_sp_7856.fit { .Smaller(k) => k, _ => panic("unreachable") }
+            Option::Some(__mbt_sp_7867) if (match __mbt_sp_7867.fit { .Smaller(k) => true, _ => false }) => match __mbt_sp_7867.fit { .Smaller(k) => k, _ => panic("unreachable") }
             _ => 1.0
           }
         }
@@ -263,10 +263,10 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
       let size = node_sp(inner, ui::tree_theme().text_size(.Base).0)
       seg_shares(given.width() - 2.0 * seg_inset, mbt_compat::arr_map(labels(), fn(l) { node_words_w(l, size) + 2.0 * seg_side }))
     }
-    let menu = fn() { (match fit() { Option::Some(__mbt_sp_7857) if ((match __mbt_sp_7857.fit { Fit::Menu => true, _ => false })) => true, _ => false }) }
+    let menu = fn() { (match fit() { Option::Some(__mbt_sp_7868) if ((match __mbt_sp_7868.fit { Fit::Menu => true, _ => false })) => true, _ => false }) }
     let widths = fn() {
       match fit() {
-        Option::Some(__mbt_sp_7858) if ((match __mbt_sp_7858.fit { Fit::Whole | .Smaller(_) => true, _ => false })) && (match __mbt_sp_7858.widths { widths => true, _ => false }) => match __mbt_sp_7858.widths { widths => widths, _ => panic("unreachable") }
+        Option::Some(__mbt_sp_7869) if ((match __mbt_sp_7869.fit { Fit::Whole | .Smaller(_) => true, _ => false })) && (match __mbt_sp_7869.widths { widths => true, _ => false }) => match __mbt_sp_7869.widths { widths => widths, _ => panic("unreachable") }
         _ => []
       }
     }
@@ -276,7 +276,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
     }
     let smaller = fn() {
       match fit() {
-        Option::Some(__mbt_sp_7859) if (match __mbt_sp_7859.fit { .Smaller(k) => true, _ => false }) => match __mbt_sp_7859.fit { .Smaller(k) => k, _ => panic("unreachable") }
+        Option::Some(__mbt_sp_7870) if (match __mbt_sp_7870.fit { .Smaller(k) => true, _ => false }) => match __mbt_sp_7870.fit { .Smaller(k) => k, _ => panic("unreachable") }
         _ => 1.0
       }
     }

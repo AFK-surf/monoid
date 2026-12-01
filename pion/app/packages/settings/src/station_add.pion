@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 59123f7281fbe01430bbdac630f3c8170fc4970ae4fb129753988492f6f4d11e
+// abi-sha256: 0a0d6776a3eeac2f07454c5da436a2fd80ac741d51cded5e1340d1f6d95d3bb8
 
 import "mbt_compat"
 import "sf"
@@ -110,7 +110,7 @@ fn open_add_station(core : Core, here : Here, known : Array[String], existing? :
   let tasks = match tasks { Some(__mbt_v) => __mbt_v, None => false }
   let from = match from { Some(__mbt_v) => __mbt_v, None => .Unanchored }
 
-  let known = ({ let __mbt_sp_96 = []; for __mbt_spe_97 in known { __mbt_sp_96.push(__mbt_spe_97) }; for __mbt_spe_98 in mbt_compat::arr_map(rigs_listed(core, here), fn(r) { text(Some(r), "id") }) { __mbt_sp_96.push(__mbt_spe_98) }; __mbt_sp_96 })
+  let known = ({ let __mbt_sp_103 = []; for __mbt_spe_104 in known { __mbt_sp_103.push(__mbt_spe_104) }; for __mbt_spe_105 in mbt_compat::arr_map(rigs_listed(core, here), fn(r) { text(Some(r), "id") }) { __mbt_sp_103.push(__mbt_spe_105) }; __mbt_sp_103 })
   adding_reset(known, existing, tasks=tasks)
   let manager = manager_of(core, here) == Some(true)
   // (whether this machine can be added here, as the host says it as the panel opens: what the panel shows, on its way

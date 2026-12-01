@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "motion"
@@ -88,6 +88,9 @@ pub fn view_step(src : sfbase::Source, r : sfbase::ChatRef, tab : String, was : 
     Some(f) => {
       let mut found : Option[String] = Option::None
       for t in now.0 {
+        if !tab_is_live(r, t) {
+          continue
+        }
         match sfbase::view_tab_file(t) {
           Some(g) if f.same_file(g) => {
             found = Some(t)
@@ -110,7 +113,7 @@ pub fn view_step(src : sfbase::Source, r : sfbase::ChatRef, tab : String, was : 
   let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("chat", mbt_compat::MbtJson::string(tabs_key(r))), ("tab", mbt_compat::MbtJson::string(put)), ("was", mbt_compat::MbtJson::string(was))])
   (src.call)("chat.tabs.replace", mbt_compat::MbtJson::object(params), sfbase::answer_unread)
   if full {
-    sfbase::tab_full_open(r, put, lone=lone)
+    sfbase::tab_full_open(r, put, lone=lone, drop_prev=false)
   }
   put
 }
@@ -168,11 +171,11 @@ fn side_tab_reads(r : sfbase::ChatRef, tab : String) -> Array[(String, mbt_compa
   match tab {
     "jobs" => [("chatJobs", sfbase::chat_params(r))]
     _ if side_history_tab(tab) =>
-    ({ let __mbt_sp_51 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_51.push(("pick", ({ let __mbt_pairs_152_18 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("of", mbt_compat::MbtJson::string("session:" + tab))]; mbt_compat::ordered_map_from_array(__mbt_pairs_152_18) }))); let __mbt_sps_53 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if signals::untracked(fn() { !history_own.shut.get() }) {
+    ({ let __mbt_sp_81 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_81.push(("pick", ({ let __mbt_pairs_155_18 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("of", mbt_compat::MbtJson::string("session:" + tab))]; mbt_compat::ordered_map_from_array(__mbt_pairs_155_18) }))); let __mbt_sps_83 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if signals::untracked(fn() { !history_own.shut.get() }) {
       wh_details_asks(r.station, tab)
     } else {
       [sfpages::history_ask(r.station, tab)]
-    }; for __mbt_spe_52 in __mbt_sps_53 { __mbt_sp_51.push(__mbt_spe_52) }; __mbt_sp_51 })
+    }; for __mbt_spe_82 in __mbt_sps_83 { __mbt_sp_81.push(__mbt_spe_82) }; __mbt_sp_81 })
     _ => []
   }
 }
@@ -183,6 +186,15 @@ fn side_tab_reads(r : sfbase::ChatRef, tab : String) -> Array[(String, mbt_compa
 /// them, not by the wide frame's node for as long as it lives (Source::owned_by's raw read: the chat held after it left).
 fn side_change_from(src : sfbase::Source, r : sfbase::ChatRef, action : String, tab : Option[String], now : (Array[String], String)) -> Unit {
   let (tabs, front) = now
+  let ck = sfpages::chat_key(r)
+  if action == "open" || action == "front" || action == "reopen" || action == "clear" {
+    if side_under_chat.v == ck {
+      side_under_chat.v = ""
+    }
+    if side_unseen.untracked() == ck {
+      side_unseen.set("")
+    }
+  }
   let any = match action {
     "open" | "front" | "closeOthers" | "closeRight" | "reopen" => true
     "close" => mbt_compat::arr_iter(tabs).any(fn(t) { Option::Some(t) != tab })
@@ -289,6 +301,9 @@ pub fn view_beside(src : sfbase::Source, r : sfbase::ChatRef, tab : String, full
     Some(f) => {
       let mut found : Option[String] = Option::None
       for t in side_now(src, r).0 {
+        if !tab_is_live(r, t) {
+          continue
+        }
         match sfbase::view_tab_file(t) {
           Some(g) if f.same_file(g) => {
             found = Some(t)
@@ -311,22 +326,43 @@ pub fn view_beside(src : sfbase::Source, r : sfbase::ChatRef, tab : String, full
 }
 
 ///|
+/// Whether `tab` in chat `r` is not currently marked closing while its `chat.tabs.close` is in flight.
+fn tab_is_live(r : sfbase::ChatRef, tab : String) -> Bool {
+  !signals::untracked(fn() { tab_closing.contains(tab_hold_key(r, tab)) })
+}
+
+///|
 /// Tab `tab` of chat `r` opened in its panel (`action` open) or closed there (close) while over the whole window, put
 /// there only to go there (sfbase's tab_full.mbt, `lone`): the panel told nothing, so it is open or closed under it at
 /// once, sliding neither way as the whole window's layer comes or goes.
 pub fn side_under(src : sfbase::Source, r : sfbase::ChatRef, action : String, tab : String) -> Unit {
+  let ck = sfpages::chat_key(r)
   match action {
     "open" => {
-      side_under_chat.v = sfpages::chat_key(r)
-      // (nothing in the panel before: it stays closed under the whole window, the chat's column as wide as it was, till
-      // the tab is put beside to stay or closed with the layer: side_unseen)
-      if side_now(src, r).0.is_empty() {
-        side_unseen.set(sfpages::chat_key(r))
+      side_under_chat.v = ck
+      // (nothing live in the panel before: it stays closed under the whole window, the chat's column as wide as it was,
+      // till the tab is put beside to stay or closed with the layer: side_unseen)
+      let mut __all_closing = true
+      for __t in side_now(src, r).0 {
+        if tab_is_live(r, __t) { __all_closing = false; break }
+      }
+      if __all_closing {
+        side_unseen.set(ck)
       }
       tab_kept(r, tab)
     }
     _ => {
-      side_under_chat.v = ""
+      let keep_under = sfbase::tab_full_lone() &&
+      sfbase::tab_full.untracked() is Some(cur) &&
+      sfpages::chat_key(cur.chat) == ck
+      if !keep_under {
+        if side_under_chat.v == ck {
+          side_under_chat.v = ""
+        }
+        if side_unseen.untracked() == ck {
+          side_unseen.set("")
+        }
+      }
       tab_let_go(src, r, tab)
     }
   }
@@ -417,12 +453,12 @@ fn side_tab_asks(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Arr
     "jobs" => [("chatJobs", sfbase::chat_params(r))]
     "letters" =>
     match signals::untracked(fn() { mbt_compat::opt_bind(sfbase::view_of_chat(src, r).0, fn(v) { v.thread }) }) {
-      Some(thread) => [("chatLetters", ({ let __mbt_pairs_405_42 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("thread", mbt_compat::MbtJson::number(thread))]; mbt_compat::ordered_map_from_array(__mbt_pairs_405_42) }))]
+      Some(thread) => [("chatLetters", ({ let __mbt_pairs_441_42 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("thread", mbt_compat::MbtJson::number(thread))]; mbt_compat::ordered_map_from_array(__mbt_pairs_441_42) }))]
       None => []
     }
     _ =>
     match tab_service(tab) {
-      Some(job) => [("job", ({ let __mbt_pairs_410_31 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_410_31) }))]
+      Some(job) => [("job", ({ let __mbt_pairs_446_31 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::string(r.station)), ("id", mbt_compat::MbtJson::string(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_446_31) }))]
       Option::None => []
     }
   }
@@ -576,7 +612,7 @@ struct PanelOwn {
 ///|
 pub fn side_slide_reset() -> Unit {
   panel_own.width.set(Option::None)
-  panel_own.was.clear(loc="src/sfdesk/panel.mbt:590:3-590:24@stillfail")
+  panel_own.was.clear(loc="src/sfdesk/panel.mbt:626:3-626:24@stillfail")
   panel_own.asked.set("")
   panel_own.leaving.set(Option::None)
   panel_own.goes.clear()

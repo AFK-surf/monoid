@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "hostapi"
 import "mbt_compat"
@@ -41,10 +41,10 @@ test "native_workspace_placed preserves native_floating during bare overlays and
     h: 36.0,
     blocked: false,
   }
-  { let __mbt_aa_244 = [base] == [same]; mbt_compat::assert_true(__mbt_aa_244, "rail_native_wbtest.mbt:30") }
-  { let __mbt_aa_245 = [base] == [hostapi::NavFloating::{ ..same, x: 13.0 }]; mbt_compat::assert_false(__mbt_aa_245, "rail_native_wbtest.mbt:31") }
-  { let __mbt_aa_246 = [base] == [hostapi::NavFloating::{ ..same, blocked: true }]; mbt_compat::assert_false(__mbt_aa_246, "rail_native_wbtest.mbt:32") }
-  { let __mbt_aa_248 = [base] == [{ let __mbt_su_b_247 : hostapi::NavFloating = same; hostapi::NavFloating::{ item: hostapi::NavItem::{ ..item, dot: true }, x: __mbt_su_b_247.x, y: __mbt_su_b_247.y, w: __mbt_su_b_247.w, h: __mbt_su_b_247.h, blocked: __mbt_su_b_247.blocked } }]; mbt_compat::assert_false(__mbt_aa_248, "rail_native_wbtest.mbt:33") }
+  { let __mbt_aa_274 = [base] == [same]; mbt_compat::assert_true(__mbt_aa_274, "rail_native_wbtest.mbt:30") }
+  { let __mbt_aa_275 = [base] == [hostapi::NavFloating::{ ..same, x: 13.0 }]; mbt_compat::assert_false(__mbt_aa_275, "rail_native_wbtest.mbt:31") }
+  { let __mbt_aa_276 = [base] == [hostapi::NavFloating::{ ..same, blocked: true }]; mbt_compat::assert_false(__mbt_aa_276, "rail_native_wbtest.mbt:32") }
+  { let __mbt_aa_278 = [base] == [{ let __mbt_su_b_277 : hostapi::NavFloating = same; hostapi::NavFloating::{ item: hostapi::NavItem::{ ..item, dot: true }, x: __mbt_su_b_277.x, y: __mbt_su_b_277.y, w: __mbt_su_b_277.w, h: __mbt_su_b_277.h, blocked: __mbt_su_b_277.blocked } }]; mbt_compat::assert_false(__mbt_aa_278, "rail_native_wbtest.mbt:33") }
 
   // While `bare: true`, native_workspace_placed must keep `native_floating` intact so closing `bare`
   // immediately re-sends the cached floating items on `nav_frame` and reuses native glass buttons.
@@ -63,13 +63,13 @@ test "native_workspace_placed preserves native_floating during bare overlays and
   floating_bar.v = Some(bare_bar)
   let t = ui::Tester::new(fn(c) { native_workspace_placed(c) }, w=669.0, h=951.0, loc="src/sfdesk/rail_native_wbtest.mbt:50:11-50:82@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_249 = native_floating.v == [base]; mbt_compat::assert_true(__mbt_aa_249, "rail_native_wbtest.mbt:52") }
-  { let __mbt_aa_250 = native_floating_sent.v == Some([base]); mbt_compat::assert_true(__mbt_aa_250, "rail_native_wbtest.mbt:53") }
+  { let __mbt_aa_279 = native_floating.v == [base]; mbt_compat::assert_true(__mbt_aa_279, "rail_native_wbtest.mbt:52") }
+  { let __mbt_aa_280 = native_floating_sent.v == Some([base]); mbt_compat::assert_true(__mbt_aa_280, "rail_native_wbtest.mbt:53") }
 
   // Once `bare` clears, native_workspace_placed reconciles against current semantics (empty here).
   { let __mbt_r = floating_bar; __mbt_r.v = (Some(hostapi::NavBar::{ ..bare_bar, bare: false })) }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_251 = native_floating.v == []; mbt_compat::assert_true(__mbt_aa_251, "rail_native_wbtest.mbt:58") }
-  { let __mbt_aa_252 = native_floating_sent.v == Some([]); mbt_compat::assert_true(__mbt_aa_252, "rail_native_wbtest.mbt:59") }
+  { let __mbt_aa_281 = native_floating.v == []; mbt_compat::assert_true(__mbt_aa_281, "rail_native_wbtest.mbt:58") }
+  { let __mbt_aa_282 = native_floating_sent.v == Some([]); mbt_compat::assert_true(__mbt_aa_282, "rail_native_wbtest.mbt:59") }
   rail_native_reset()
 }

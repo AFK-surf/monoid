@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sfbase"
@@ -21,28 +21,28 @@ test "a row swiped off and archived, the core refusing it: the row comes back to
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_24589 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_24589.topic_read, topic_key: __mbt_su_b_24589.topic_key, topic_keyed: __mbt_su_b_24589.topic_keyed, topic_scope: __mbt_su_b_24589.topic_scope, topic_alive: __mbt_su_b_24589.topic_alive, topic_lease_own: __mbt_su_b_24589.topic_lease_own, waits: __mbt_su_b_24589.waits, generation: __mbt_su_b_24589.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_24732 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_24732.topic_read, topic_key: __mbt_su_b_24732.topic_key, topic_keyed: __mbt_su_b_24732.topic_keyed, topic_scope: __mbt_su_b_24732.topic_scope, topic_alive: __mbt_su_b_24732.topic_alive, topic_lease_own: __mbt_su_b_24732.topic_lease_own, waits: __mbt_su_b_24732.waits, generation: __mbt_su_b_24732.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "chat.archive" {
       done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("Willow 不在线"))]))))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_24589.call_bytes, read_bytes: __mbt_su_b_24589.read_bytes, read_going: __mbt_su_b_24589.read_going, stream: __mbt_su_b_24589.stream, cancel: __mbt_su_b_24589.cancel, sign_in: __mbt_su_b_24589.sign_in, signing_in: __mbt_su_b_24589.signing_in, sign_in_step: __mbt_su_b_24589.sign_in_step, picture: __mbt_su_b_24589.picture, picture_waits: __mbt_su_b_24589.picture_waits, fatal: __mbt_su_b_24589.fatal, file: __mbt_su_b_24589.file, poster: __mbt_su_b_24589.poster, draft_picture: __mbt_su_b_24589.draft_picture, images: __mbt_su_b_24589.images, now: __mbt_su_b_24589.now, leave: __mbt_su_b_24589.leave, release: __mbt_su_b_24589.release, refresh: __mbt_su_b_24589.refresh, read_only: __mbt_su_b_24589.read_only, reads_ahead: __mbt_su_b_24589.reads_ahead, asks_devices: __mbt_su_b_24589.asks_devices, asks_outline: __mbt_su_b_24589.asks_outline, switches_ahead: __mbt_su_b_24589.switches_ahead, asks_station_updates: __mbt_su_b_24589.asks_station_updates, asks_station_move: __mbt_su_b_24589.asks_station_move, asks_station_workspaces: __mbt_su_b_24589.asks_station_workspaces, asks_terminals: __mbt_su_b_24589.asks_terminals, asks_agent_rates: __mbt_su_b_24589.asks_agent_rates, swr_views: __mbt_su_b_24589.swr_views, gates_opens: __mbt_su_b_24589.gates_opens } }
+  }, call_bytes: __mbt_su_b_24732.call_bytes, read_bytes: __mbt_su_b_24732.read_bytes, read_going: __mbt_su_b_24732.read_going, stream: __mbt_su_b_24732.stream, cancel: __mbt_su_b_24732.cancel, sign_in: __mbt_su_b_24732.sign_in, signing_in: __mbt_su_b_24732.signing_in, sign_in_step: __mbt_su_b_24732.sign_in_step, picture: __mbt_su_b_24732.picture, picture_waits: __mbt_su_b_24732.picture_waits, fatal: __mbt_su_b_24732.fatal, file: __mbt_su_b_24732.file, poster: __mbt_su_b_24732.poster, draft_picture: __mbt_su_b_24732.draft_picture, images: __mbt_su_b_24732.images, now: __mbt_su_b_24732.now, leave: __mbt_su_b_24732.leave, release: __mbt_su_b_24732.release, refresh: __mbt_su_b_24732.refresh, read_only: __mbt_su_b_24732.read_only, reads_ahead: __mbt_su_b_24732.reads_ahead, asks_devices: __mbt_su_b_24732.asks_devices, asks_outline: __mbt_su_b_24732.asks_outline, switches_ahead: __mbt_su_b_24732.switches_ahead, asks_station_updates: __mbt_su_b_24732.asks_station_updates, asks_station_move: __mbt_su_b_24732.asks_station_move, asks_station_workspaces: __mbt_su_b_24732.asks_station_workspaces, asks_terminals: __mbt_su_b_24732.asks_terminals, asks_agent_rates: __mbt_su_b_24732.asks_agent_rates, swr_views: __mbt_su_b_24732.swr_views, gates_opens: __mbt_su_b_24732.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/row_swipe_refused_wbtest.mbt:20:11-20:100@stillfail")
   list_down(t, 12)
   t.draw()
   let (x0, y) = mbt_compat::opt_unwrap(t.find("把旧的截图都换成新的"))
   t.drag(340.0, y, 120.0, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24590 = named(calls, "chat.archive").length(); let __mbt_aa_24591 = 1; if !(__mbt_aa_24590 == __mbt_aa_24591) { panic("assert_eq failed at row_swipe_refused_wbtest.mbt:26") } }
+  { let __mbt_aa_24733 = named(calls, "chat.archive").length(); let __mbt_aa_24734 = 1; if !(__mbt_aa_24733 == __mbt_aa_24734) { panic("assert_eq failed at row_swipe_refused_wbtest.mbt:26") } }
   t.run_for(ui::move_most_ms * 2.0)
   match t.find("把旧的截图都换成新的") {
     Some((x, y1)) => {
 
-      { let __mbt_aa_24593 = (x - x0).abs() < 0.5 && (y1 - y).abs() < 0.5; let __mbt_aa_24594 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x0, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y1); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24593) { panic("assertion failed at row_swipe_refused_wbtest.mbt:29: " + __mbt_aa_24594) } }
-      { let __mbt_aa_24595 = sfbase::app.toast.get().words.contains("Willow 不在线"); let __mbt_aa_24596 : String = sfbase::app.toast.get().words; if !(__mbt_aa_24595) { panic("assertion failed at row_swipe_refused_wbtest.mbt:30: " + __mbt_aa_24596) } }
+      { let __mbt_aa_24736 = (x - x0).abs() < 0.5 && (y1 - y).abs() < 0.5; let __mbt_aa_24737 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x0, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y1); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24736) { panic("assertion failed at row_swipe_refused_wbtest.mbt:29: " + __mbt_aa_24737) } }
+      { let __mbt_aa_24738 = sfbase::app.toast.get().words.contains("Willow 不在线"); let __mbt_aa_24739 : String = sfbase::app.toast.get().words; if !(__mbt_aa_24738) { panic("assertion failed at row_swipe_refused_wbtest.mbt:30: " + __mbt_aa_24739) } }
     }
-    _ => { { let __mbt_aa_24592 = "the row not back"; mbt_compat::fail(__mbt_aa_24592, "row_swipe_refused_wbtest.mbt:28") } }
+    _ => { { let __mbt_aa_24735 = "the row not back"; mbt_compat::fail(__mbt_aa_24735, "row_swipe_refused_wbtest.mbt:28") } }
   }
 }

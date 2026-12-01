@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 
@@ -18,29 +18,29 @@ test "通知, at each width and with either hand: the ways, each kind with what 
     let (w, platform) = case
     let t = setting_tester(.Notifications, w, platform=platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_5511 = t.find("提醒方式") is Some(_); let __mbt_aa_5512 : String = at; if !(__mbt_aa_5511) { panic("assertion failed at notifications_wbtest.mbt:9: " + __mbt_aa_5512) } }
-    { let __mbt_aa_5513 = t.find("通知类别") is Some(_); let __mbt_aa_5514 : String = at; if !(__mbt_aa_5513) { panic("assertion failed at notifications_wbtest.mbt:10: " + __mbt_aa_5514) } }
-    { let __mbt_aa_5515 = t.find("待你决定") is Some(_); let __mbt_aa_5516 : String = at; if !(__mbt_aa_5515) { panic("assertion failed at notifications_wbtest.mbt:11: " + __mbt_aa_5516) } }
+    { let __mbt_aa_5743 = t.find("提醒方式") is Some(_); let __mbt_aa_5744 : String = at; if !(__mbt_aa_5743) { panic("assertion failed at notifications_wbtest.mbt:9: " + __mbt_aa_5744) } }
+    { let __mbt_aa_5745 = t.find("通知类别") is Some(_); let __mbt_aa_5746 : String = at; if !(__mbt_aa_5745) { panic("assertion failed at notifications_wbtest.mbt:10: " + __mbt_aa_5746) } }
+    { let __mbt_aa_5747 = t.find("待你决定") is Some(_); let __mbt_aa_5748 : String = at; if !(__mbt_aa_5747) { panic("assertion failed at notifications_wbtest.mbt:11: " + __mbt_aa_5748) } }
     // a done turn: its banner while away (the core's `done`), counted in the badge (the core's badgeKinds)
-    { let __mbt_aa_5517 = t.find("横幅（离开时）") is Some(_); let __mbt_aa_5518 : String = at; if !(__mbt_aa_5517) { panic("assertion failed at notifications_wbtest.mbt:13: " + __mbt_aa_5518) } }
+    { let __mbt_aa_5749 = t.find("横幅（离开时）") is Some(_); let __mbt_aa_5750 : String = at; if !(__mbt_aa_5749) { panic("assertion failed at notifications_wbtest.mbt:13: " + __mbt_aa_5750) } }
     // (the kind's head, not the preview's banner that says it too)
     t.click(.Button, label="待你决定")
     t.draw()
     // the badge a way where the system shows the app's number (a Mac's Dock), none on Android (its dot the system's)
-    { let __mbt_aa_5519 = t.find("计入红点") is Some(_); let __mbt_aa_5520 = platform == 0; let __mbt_aa_5521 : String = at; if !(__mbt_aa_5519 == __mbt_aa_5520) { panic("assert_eq failed at notifications_wbtest.mbt:18" + ": " + __mbt_aa_5521) } }
-    { let __mbt_aa_5522 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "红点" }); let __mbt_aa_5523 = platform == 0; let __mbt_aa_5524 : String = at; if !(__mbt_aa_5522 == __mbt_aa_5523) { panic("assert_eq failed at notifications_wbtest.mbt:19" + ": " + __mbt_aa_5524) } }
+    { let __mbt_aa_5751 = t.find("计入红点") is Some(_); let __mbt_aa_5752 = platform == 0; let __mbt_aa_5753 : String = at; if !(__mbt_aa_5751 == __mbt_aa_5752) { panic("assert_eq failed at notifications_wbtest.mbt:18" + ": " + __mbt_aa_5753) } }
+    { let __mbt_aa_5754 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "红点" }); let __mbt_aa_5755 = platform == 0; let __mbt_aa_5756 : String = at; if !(__mbt_aa_5754 == __mbt_aa_5755) { panic("assert_eq failed at notifications_wbtest.mbt:19" + ": " + __mbt_aa_5756) } }
   }
 }
 
 ///|
 test "notification workspace rows do not repeat an unmarked workspace's initial" {
-  for __mbt_for_5529 in page_cases { let (w, platform) = __mbt_for_5529;
+  for __mbt_for_5761 in page_cases { let (w, platform) = __mbt_for_5761;
     let t = setting_tester(.Notifications, w, platform=platform, h=2400.0)
     // (the tree's nodes among them: the page is made once)
     let boxes = t.boxes_held()
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_5525 = mbt_compat::arr_iter(boxes).any(fn(b) { b.text == "个人" }); let __mbt_aa_5526 : String = at; if !(__mbt_aa_5525) { panic("assertion failed at notifications_wbtest.mbt:30: " + __mbt_aa_5526) } }
-    { let __mbt_aa_5527 = mbt_compat::arr_filter(boxes, fn(b) { b.text == "个" }).is_empty(); let __mbt_aa_5528 : String = at; if !(__mbt_aa_5527) { panic("assertion failed at notifications_wbtest.mbt:31: " + __mbt_aa_5528) } }
+    { let __mbt_aa_5757 = mbt_compat::arr_iter(boxes).any(fn(b) { b.text == "个人" }); let __mbt_aa_5758 : String = at; if !(__mbt_aa_5757) { panic("assertion failed at notifications_wbtest.mbt:30: " + __mbt_aa_5758) } }
+    { let __mbt_aa_5759 = mbt_compat::arr_filter(boxes, fn(b) { b.text == "个" }).is_empty(); let __mbt_aa_5760 : String = at; if !(__mbt_aa_5759) { panic("assertion failed at notifications_wbtest.mbt:31: " + __mbt_aa_5760) } }
   }
 }
 
@@ -52,6 +52,6 @@ test "通知, the system having refused them: the banner's way to allow them ope
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     t.tap_text("在系统设置中开启")
     t.draw()
-    { let __mbt_aa_5530 = t.notice_settings_opened(); let __mbt_aa_5531 = 1; let __mbt_aa_5532 : String = at; if !(__mbt_aa_5530 == __mbt_aa_5531) { panic("assert_eq failed at notifications_wbtest.mbt:43" + ": " + __mbt_aa_5532) } }
+    { let __mbt_aa_5762 = t.notice_settings_opened(); let __mbt_aa_5763 = 1; let __mbt_aa_5764 : String = at; if !(__mbt_aa_5762 == __mbt_aa_5763) { panic("assert_eq failed at notifications_wbtest.mbt:43" + ": " + __mbt_aa_5764) } }
   }
 }

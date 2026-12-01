@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -336,7 +336,7 @@ fn pic_models(c : Pen, spent : () -> Array[mbt_compat::MbtJson]) -> Unit {
     out
   }
   c.show(fn() { lines().length() > 0 }, style=pic_models_box, fn(c) {
-    c.each(lines, fn(l) { ({ let __mbt_asc_12504 : PicLineKey = PicLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_12504 }) }, style_of=fn(l) { if l.model < 0 { pic_other } else { pic_model } }, fn(c, l) {
+    c.each(lines, fn(l) { ({ let __mbt_asc_12901 : PicLineKey = PicLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_12901 }) }, style_of=fn(l) { if l.model < 0 { pic_other } else { pic_model } }, fn(c, l) {
       let q = fn() { Some(l().of) }
       // (which line it is is its key's: a kind's or a model's, whose colour)
       let kind = signals::untracked(l).kind

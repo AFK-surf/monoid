@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "paint"
@@ -480,7 +480,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
       // Section 1: Grouping (list mode only)
       if !in_board {
         let effective_project = fn() {
-          sfbase::project_filter_of(ws) == .All && sfbase::list_group_by(src, ws) == "project"
+          sfbase::project_filter_of(ws) == sfbase::ProjectFilter::All && sfbase::list_group_by(src, ws) == "project"
         }
         col.box(fn(sec) {
           sec.row(.Is(false), loc="src/sfpages/sidebar.mbt:507:13-507:31@stillfail").gap(.Is(2.0), loc="src/sfpages/sidebar.mbt:507:13-507:44@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.mbt:507:13-507:65@stillfail") |> ignore
@@ -528,8 +528,8 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
             sf::seg_fill_node(seg_wrap, fn() { [sf::t("web-main.projects.group_by_time"), sf::t("web-main.projects.group_by_project")] }, fn() { if effective_project() { 1 } else { 0 } }, fn(i) {
               if i == 1 {
                 signals::start_batch()
-                if sfbase::project_filter_of(ws) != .All {
-                  sfbase::set_project_filter(ws, .All)
+                if sfbase::project_filter_of(ws) != sfbase::ProjectFilter::All {
+                  sfbase::set_project_filter(ws, sfbase::ProjectFilter::All)
                 }
                 sfbase::set_list_group_by(src, ws, "project")
                 signals::end_batch()
@@ -540,7 +540,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
             |> ignore
           }, loc="src/sfpages/sidebar.mbt:547:13-568:15@stillfail")
           |> ignore
-          sec.show(at_once=true, fn() { sfbase::project_filter_of(ws) != .All }, fn(h) {
+          sec.show(at_once=true, fn() { sfbase::project_filter_of(ws) != sfbase::ProjectFilter::All }, fn(h) {
             h.padding(.Is((body_px + cvp_in, 6.0, body_px + cvp_in, 0.0)), loc="src/sfpages/sidebar.mbt:571:15-571:76@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.mbt:571:15-571:97@stillfail") |> ignore
             sf::words_node(h, fn() { sf::t("web-main.projects.group_by_project_clears_filter") }, fn() { cvp_hint_look }, loc="src/sfpages/sidebar.mbt:572:15-572:124@stillfail") |> ignore
           }, loc="src/sfpages/sidebar.mbt:570:13-573:15@stillfail")
@@ -634,14 +634,14 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               let k = signals::untracked(fn() { ksig.get() })
               if k == "u" {
                 sf::filter_toggle_chip_node(slot, fn() { sf::t("web-main.projects.unclassified") }, fn() { sfbase::project_filter_of(ws) == sfbase::ProjectFilter::Unclassified }, fn() {
-                  let next : sfbase::ProjectFilter = if sfbase::project_filter_of(ws) == sfbase::ProjectFilter::Unclassified { .All } else { .Unclassified }
+                  let next : sfbase::ProjectFilter = if sfbase::project_filter_of(ws) == sfbase::ProjectFilter::Unclassified { sfbase::ProjectFilter::All } else { .Unclassified }
                   sfbase::set_project_filter(ws, next)
                 }, max_w=cvp_chip_max_w, loc="src/sfpages/sidebar.mbt:669:19-678:20@stillfail")
                 |> ignore
               } else {
                 let pname = mbt_compat::str_to_owned(mbt_compat::str_exact_view(k, start=2))
                 sf::filter_toggle_chip_node(slot, fn() { pname }, fn() { sfbase::project_filter_of(ws) == sfbase::ProjectFilter::Named(pname) }, fn() {
-                  let next : sfbase::ProjectFilter = if sfbase::project_filter_of(ws) == sfbase::ProjectFilter::Named(pname) { .All } else { .Named(pname) }
+                  let next : sfbase::ProjectFilter = if sfbase::project_filter_of(ws) == sfbase::ProjectFilter::Named(pname) { sfbase::ProjectFilter::All } else { .Named(pname) }
                   sfbase::set_project_filter(ws, next)
                 }, max_w=cvp_chip_max_w, loc="src/sfpages/sidebar.mbt:682:19-691:20@stillfail")
                 |> ignore
@@ -802,12 +802,12 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
           let cur = fn() { sfbase::project_filter_of(ws) }
           if k == "all" {
             sf::action_box_node(r, fn() { sf::t("web-main.projects.filter_all") }, fn(_) {
-              sfbase::set_project_filter(ws, .All)
+              sfbase::set_project_filter(ws, sfbase::ProjectFilter::All)
               finish()
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.mbt:876:17-876:34@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.mbt:876:17-876:61@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.mbt:876:17-876:116@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.mbt:876:17-876:172@stillfail") |> ignore
               sf::words_node(row, fn() { sf::t("web-main.projects.filter_all") }, fn() { proj_row_name }, loc="src/sfpages/sidebar.mbt:877:17-877:108@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.mbt:877:17-877:122@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.mbt:877:17-877:143@stillfail") |> ignore
-              row.show(fn() { cur() == .All }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.mbt:878:58-878:123@stillfail") |> ignore }, loc="src/sfpages/sidebar.mbt:878:17-878:136@stillfail")
+              row.show(fn() { cur() == sfbase::ProjectFilter::All }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.mbt:878:58-878:123@stillfail") |> ignore }, loc="src/sfpages/sidebar.mbt:878:17-878:136@stillfail")
             }, loc="src/sfpages/sidebar.mbt:872:15-879:17@stillfail")
             |> ignore
           } else if k == "unclassified" {
@@ -1072,10 +1072,10 @@ pub fn active_filter_bar_node(parent : view::View, src : sfbase::Source, ws : ()
       |> ignore
       let pill_max_w = fn() -> Option[Double] {
         let avail = sf::dmax(140.0, given.width() - 2.0 * px)
-        let both = sfbase::project_filter_of(ws()) != .All && sfbase::tag_filter_of(ws()) is Some(_)
+        let both = sfbase::project_filter_of(ws()) != sfbase::ProjectFilter::All && sfbase::tag_filter_of(ws()) is Some(_)
         Some(if both { sf::dmin(avail, sf::dmax(150.0, avail * 0.62)) } else { avail })
       }
-      bar.show(at_once=true, fn() { sfbase::project_filter_of(ws()) != .All }, fn(slot) {
+      bar.show(at_once=true, fn() { sfbase::project_filter_of(ws()) != sfbase::ProjectFilter::All }, fn(slot) {
         slot.shrink(.Is(0.0), loc="src/sfpages/sidebar.mbt:1175:9-1175:29@stillfail").max_width(.By(pill_max_w), loc="src/sfpages/sidebar.mbt:1175:9-1175:55@stillfail") |> ignore
         let label = fn() {
           match sfbase::project_filter_of(ws()) {
@@ -1086,7 +1086,7 @@ pub fn active_filter_bar_node(parent : view::View, src : sfbase::Source, ws : ()
         }
         sf::filter_pill_node(slot, label, fn(pill) { open_project_filter_panel(src, signals::untracked(ws), .Node(pill), along=along) }, picked=fn() { true }, chevron=false, lead=fn(b) {
           sf::icon_node(b, "folder", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/sidebar.mbt:1190:13-1190:79@stillfail") |> ignore
-        }, clear=fn() { sfbase::set_project_filter(signals::untracked(ws), .All) }, clear_label=fn() { sf::t("web-main.projects.clear_project_filter") }, loc="src/sfpages/sidebar.mbt:1183:9-1194:10@stillfail")
+        }, clear=fn() { sfbase::set_project_filter(signals::untracked(ws), sfbase::ProjectFilter::All) }, clear_label=fn() { sf::t("web-main.projects.clear_project_filter") }, loc="src/sfpages/sidebar.mbt:1183:9-1194:10@stillfail")
         |> ignore
       }, loc="src/sfpages/sidebar.mbt:1174:7-1196:9@stillfail")
       bar.show(at_once=true, fn() { sfbase::tag_filter_of(ws()) is Some(_) }, fn(slot) {

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -41,14 +41,14 @@ fn sw_tester() -> ui::Tester {
 test "styled_words: one line filling it, cut, said so; one saying nothing, cut, a fault; both laid out alike" {
   let t = sw_tester()
   let drawn = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == sw_long })
-  match ({ let __mbt_ap_8597 = drawn; if __mbt_ap_8597.length() == 2 { let a = __mbt_ap_8597[0]; let b = __mbt_ap_8597[1]; Option::Some({
+  match ({ let __mbt_ap_8608 = drawn; if __mbt_ap_8608.length() == 2 { let a = __mbt_ap_8608[0]; let b = __mbt_ap_8608[1]; Option::Some({
 
     // (laid out alike: saying it may be cut is no layout of its own)
-    { let __mbt_aa_8598 = a.w; let __mbt_aa_8599 = b.w; if !(__mbt_aa_8598 == __mbt_aa_8599) { panic("assert_eq failed at styled_words_wbtest.mbt:33") } }
-    { let __mbt_aa_8600 = a.w <= 60.0; let __mbt_aa_8601 : String = mbt_compat::double_to_string(a.w); if !(__mbt_aa_8600) { panic("assertion failed at styled_words_wbtest.mbt:34: " + __mbt_aa_8601) } }
+    { let __mbt_aa_8609 = a.w; let __mbt_aa_8610 = b.w; if !(__mbt_aa_8609 == __mbt_aa_8610) { panic("assert_eq failed at styled_words_wbtest.mbt:33") } }
+    { let __mbt_aa_8611 = a.w <= 60.0; let __mbt_aa_8612 : String = mbt_compat::double_to_string(a.w); if !(__mbt_aa_8611) { panic("assertion failed at styled_words_wbtest.mbt:34: " + __mbt_aa_8612) } }
     // (named as the squeeze names a node: its first words)
     let faults = mbt_compat::arr_filter(t.squeeze_faults(), fn(f) { f.contains("words much") })
-    { let __mbt_aa_8602 = faults.length(); let __mbt_aa_8603 = 1; let __mbt_aa_8604 : String = faults.join("\n"); if !(__mbt_aa_8602 == __mbt_aa_8603) { panic("assert_eq failed at styled_words_wbtest.mbt:37" + ": " + __mbt_aa_8604) } }
-    { let __mbt_aa_8605 = faults[0].contains("cut short without saying they may be"); let __mbt_aa_8606 : String = faults[0]; if !(__mbt_aa_8605) { panic("assertion failed at styled_words_wbtest.mbt:38: " + __mbt_aa_8606) } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_8607) => __mbt_gv_8607, Option::None => { { let __mbt_aa_8596 = "the words drawn twice: \{drawn.length()}"; mbt_compat::fail(__mbt_aa_8596, "styled_words_wbtest.mbt:31") } } }
+    { let __mbt_aa_8613 = faults.length(); let __mbt_aa_8614 = 1; let __mbt_aa_8615 : String = faults.join("\n"); if !(__mbt_aa_8613 == __mbt_aa_8614) { panic("assert_eq failed at styled_words_wbtest.mbt:37" + ": " + __mbt_aa_8615) } }
+    { let __mbt_aa_8616 = faults[0].contains("cut short without saying they may be"); let __mbt_aa_8617 : String = faults[0]; if !(__mbt_aa_8616) { panic("assertion failed at styled_words_wbtest.mbt:38: " + __mbt_aa_8617) } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_8618) => __mbt_gv_8618, Option::None => { { let __mbt_aa_8607 = "the words drawn twice: \{drawn.length()}"; mbt_compat::fail(__mbt_aa_8607, "styled_words_wbtest.mbt:31") } } }
 }

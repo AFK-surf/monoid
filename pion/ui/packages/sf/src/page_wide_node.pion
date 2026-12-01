@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "paint"
@@ -641,7 +641,7 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         |> ignore
         corner_card_node(k, fn() { corner }, inset=fn() { pad })
       }
-      k.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_wide_node.mbt:687:7-687:58@ui").lends(part_at, { let __mbt_su_b_4588 : PartAt = at; PartAt::{ look: __mbt_su_b_4588.look, section: __mbt_su_b_4588.section, list: !card, card: card } }) |> ignore
+      k.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_wide_node.mbt:687:7-687:58@ui").lends(part_at, { let __mbt_su_b_4599 : PartAt = at; PartAt::{ look: __mbt_su_b_4599.look, section: __mbt_su_b_4599.section, list: !card, card: card } }) |> ignore
       rows(k)
     }, loc="src/controls/page_wide_node.mbt:670:5-689:7@ui")
     |> ignore

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -43,17 +43,17 @@ fn sheets_over(said : Array[String], under_lines? : Int) -> ui::Tester {
 test "one sheet over another, each the window's tree's: one scrim dims what is under them" {
   let said : Array[String] = []
   let t = sheets_over(said)
-  { let __mbt_aa_8250 = scrims_drawn(t, phone); let __mbt_aa_8251 = 1; if !(__mbt_aa_8250 == __mbt_aa_8251) { panic("assert_eq failed at sheet_over_wbtest.mbt:31") } }
+  { let __mbt_aa_8261 = scrims_drawn(t, phone); let __mbt_aa_8262 = 1; if !(__mbt_aa_8261 == __mbt_aa_8262) { panic("assert_eq failed at sheet_over_wbtest.mbt:31") } }
 }
 
 ///|
 test "docked tall sheet covered by a stacked sheet and uncovered stays steady frame to frame" {
   let said : Array[String] = []
   let t = sheets_over(said, under_lines=32)
-  { let __mbt_aa_8252 = scrims_drawn(t, phone); let __mbt_aa_8253 = 1; if !(__mbt_aa_8252 == __mbt_aa_8253) { panic("assert_eq failed at sheet_over_wbtest.mbt:38") } }
+  { let __mbt_aa_8263 = scrims_drawn(t, phone); let __mbt_aa_8264 = 1; if !(__mbt_aa_8263 == __mbt_aa_8264) { panic("assert_eq failed at sheet_over_wbtest.mbt:38") } }
   // Dismiss the upper sheet and let the docked sheet beneath uncover smoothly
   t.key_named("esc") |> ignore
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8254 = said.contains("over gone"); mbt_compat::assert_true(__mbt_aa_8254, "sheet_over_wbtest.mbt:42") }
-  { let __mbt_aa_8255 = !said.contains("under gone"); mbt_compat::assert_true(__mbt_aa_8255, "sheet_over_wbtest.mbt:43") }
+  { let __mbt_aa_8265 = said.contains("over gone"); mbt_compat::assert_true(__mbt_aa_8265, "sheet_over_wbtest.mbt:42") }
+  { let __mbt_aa_8266 = !said.contains("under gone"); mbt_compat::assert_true(__mbt_aa_8266, "sheet_over_wbtest.mbt:43") }
 }

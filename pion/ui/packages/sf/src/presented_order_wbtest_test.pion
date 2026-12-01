@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "motion"
@@ -30,7 +30,7 @@ test "presented as it is told: what reads it as it is told finds it there, each 
   confirm("甲", "", "好", fn() { })
   confirm("乙", "", "好", fn() { })
   stop()
-  { let __mbt_aa_6065 = seen; if !(__mbt_aa_6065 == [([], false), ([1], true), ([1, 2], true)]) { panic("assert_eq failed at presented_order_wbtest.mbt:19") } }
+  { let __mbt_aa_6076 = seen; if !(__mbt_aa_6076 == [([], false), ([1], true), ([1, 2], true)]) { panic("assert_eq failed at presented_order_wbtest.mbt:19") } }
 }
 
 ///|
@@ -44,7 +44,7 @@ test "opened, closed and another opened with no frame between: the one closed un
   t.run_for(motion::presence_in_ms)
   let shown = (t.find("甲") is Option::None, t.find("乙") is Some(_), presented_open_of(1), presented_open_of(2))
   t.run_for(motion::presence_out_ms)
-  { let __mbt_aa_6066 = (shown, gone.v); let __mbt_aa_6067 = ((true, true, false, true), 1); if !(__mbt_aa_6066 == __mbt_aa_6067) { panic("assert_eq failed at presented_order_wbtest.mbt:33") } }
+  { let __mbt_aa_6077 = (shown, gone.v); let __mbt_aa_6078 = ((true, true, false, true), 1); if !(__mbt_aa_6077 == __mbt_aa_6078) { panic("assert_eq failed at presented_order_wbtest.mbt:33") } }
 }
 
 ///|
@@ -59,5 +59,5 @@ test "one said that opens another as it is done: the one said closes, its run on
   t.run_for(motion::presence_in_ms)
   t.tap_text("好")
   t.run_for(motion::presence_out_ms + motion::presence_in_ms)
-  { let __mbt_aa_6068 = (runs.v, presented_open_of(1), presented_open_of(2), t.find("再来") is Some(_)); let __mbt_aa_6069 = (1, false, true, true); if !(__mbt_aa_6068 == __mbt_aa_6069) { panic("assert_eq failed at presented_order_wbtest.mbt:48") } }
+  { let __mbt_aa_6079 = (runs.v, presented_open_of(1), presented_open_of(2), t.find("再来") is Some(_)); let __mbt_aa_6080 = (1, false, true, true); if !(__mbt_aa_6079 == __mbt_aa_6080) { panic("assert_eq failed at presented_order_wbtest.mbt:48") } }
 }

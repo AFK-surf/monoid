@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "motion"
@@ -62,13 +62,13 @@ test "⌘K dismissed by Escape: the first clears what was typed (a Mac's search 
     t.key_told(ui::key_escape, 0, t.time())
     t.key_told(ui::key_escape, 0, t.time())
   })
-  { let __mbt_aa_15082 = seen; let __mbt_aa_15083 = switcher_closed_seen; if !(__mbt_aa_15082 == __mbt_aa_15083) { panic("assert_eq failed at layer_told_wbtest.mbt:52") } }
+  { let __mbt_aa_15113 = seen; let __mbt_aa_15114 = switcher_closed_seen; if !(__mbt_aa_15113 == __mbt_aa_15114) { panic("assert_eq failed at layer_told_wbtest.mbt:52") } }
 }
 
 ///|
 test "⌘K dismissed by back: closed as back is taken; the frame after closes nothing more, ⌘K again its own" {
   let seen = switcher_dismissed(fn(t) { t.back_raw(2, 0.0, t.time()) })
-  { let __mbt_aa_15084 = seen; let __mbt_aa_15085 = switcher_closed_seen; if !(__mbt_aa_15084 == __mbt_aa_15085) { panic("assert_eq failed at layer_told_wbtest.mbt:58") } }
+  { let __mbt_aa_15115 = seen; let __mbt_aa_15116 = switcher_closed_seen; if !(__mbt_aa_15115 == __mbt_aa_15116) { panic("assert_eq failed at layer_told_wbtest.mbt:58") } }
 }
 
 ///|
@@ -80,7 +80,7 @@ test "⌘K dismissed by a press outside its panel: closed as the press goes down
     down.push((sfdesk::switcher_open(), sfpages::finder_query()))
     t.touch_at(2, 20.0, 780.0, t.time())
   })
-  { let __mbt_aa_15086 = (down, seen); let __mbt_aa_15087 = ([(false, "")], switcher_closed_seen); if !(__mbt_aa_15086 == __mbt_aa_15087) { panic("assert_eq failed at layer_told_wbtest.mbt:70") } }
+  { let __mbt_aa_15117 = (down, seen); let __mbt_aa_15118 = ([(false, "")], switcher_closed_seen); if !(__mbt_aa_15117 == __mbt_aa_15118) { panic("assert_eq failed at layer_told_wbtest.mbt:70") } }
 }
 
 ///|
@@ -92,7 +92,7 @@ test "⌘K in one kind's list, words typed, Escape: what was typed cleared first
       t.tap(x, y)
       t.frame()
       let kind = sfpages::finder_kind()
-      { let __mbt_aa_15089 = kind != ""; let __mbt_aa_15090 : String = "one kind's list"; if !(__mbt_aa_15089) { panic("assertion failed at layer_told_wbtest.mbt:80: " + __mbt_aa_15090) } }
+      { let __mbt_aa_15120 = kind != ""; let __mbt_aa_15121 : String = "one kind's list"; if !(__mbt_aa_15120) { panic("assertion failed at layer_told_wbtest.mbt:80: " + __mbt_aa_15121) } }
       let seen = []
       for _ in 0..<2 {
         t.key_told(ui::key_escape, 0, t.time())
@@ -104,9 +104,9 @@ test "⌘K in one kind's list, words typed, Escape: what was typed cleared first
       seen.push((sfdesk::switcher_open(), sfpages::finder_kind()))
       t.draw()
       seen.push((sfdesk::switcher_open(), sfpages::finder_kind()))
-      { let __mbt_aa_15091 = seen; let __mbt_aa_15092 = [(true, kind), (true, kind), (true, ""), (true, ""), (false, ""), (false, "")]; if !(__mbt_aa_15091 == __mbt_aa_15092) { panic("assert_eq failed at layer_told_wbtest.mbt:92") } }
+      { let __mbt_aa_15122 = seen; let __mbt_aa_15123 = [(true, kind), (true, kind), (true, ""), (true, ""), (false, ""), (false, "")]; if !(__mbt_aa_15122 == __mbt_aa_15123) { panic("assert_eq failed at layer_told_wbtest.mbt:92") } }
     }
-    _ => { { let __mbt_aa_15088 = "no 查看更多: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; mbt_compat::fail(__mbt_aa_15088, "layer_told_wbtest.mbt:76") } }
+    _ => { { let __mbt_aa_15119 = "no 查看更多: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; mbt_compat::fail(__mbt_aa_15119, "layer_told_wbtest.mbt:76") } }
   }
 }
 
@@ -141,7 +141,7 @@ test "分享图片's page dismissed by back: closed as back is taken; the frame 
   seen.push(sfpages::publish_open())
   t.run_for(ui::move_most_ms)
   seen.push(sfpages::publish_open())
-  { let __mbt_aa_15093 = seen; let __mbt_aa_15094 = [true, false, false, true, true]; if !(__mbt_aa_15093 == __mbt_aa_15094) { panic("assert_eq failed at layer_told_wbtest.mbt:123") } }
+  { let __mbt_aa_15124 = seen; let __mbt_aa_15125 = [true, false, false, true, true]; if !(__mbt_aa_15124 == __mbt_aa_15125) { panic("assert_eq failed at layer_told_wbtest.mbt:123") } }
 }
 
 ///|
@@ -152,7 +152,7 @@ test "分享图片's page dismissed by Escape: closed as the key is taken; the f
   seen.push(sfpages::publish_open())
   t.draw()
   seen.push(sfpages::publish_open())
-  { let __mbt_aa_15095 = seen; let __mbt_aa_15096 = [true, false, false]; if !(__mbt_aa_15095 == __mbt_aa_15096) { panic("assert_eq failed at layer_told_wbtest.mbt:134") } }
+  { let __mbt_aa_15126 = seen; let __mbt_aa_15127 = [true, false, false]; if !(__mbt_aa_15126 == __mbt_aa_15127) { panic("assert_eq failed at layer_told_wbtest.mbt:134") } }
 }
 
 ///|
@@ -193,7 +193,7 @@ fn publish_busy() -> ui::Tester {
   t.touch_at(2, bx + bw / 2.0, by + bh / 2.0, t.time())
   t.frame()
   t.frame()
-  { let __mbt_aa_15097 = t.ctx().taking_shot(publish_shot_key) && t.shots().length() == 0; let __mbt_aa_15098 : String = "being taken: \{t.ctx().taking_shot(publish_shot_key)}, shots \{t.shots().length()}, pending \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.pending(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15097) { panic("assertion failed at layer_told_wbtest.mbt:176: " + __mbt_aa_15098) } }
+  { let __mbt_aa_15128 = t.ctx().taking_shot(publish_shot_key) && t.shots().length() == 0; let __mbt_aa_15129 : String = "being taken: \{t.ctx().taking_shot(publish_shot_key)}, shots \{t.shots().length()}, pending \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.pending(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15128) { panic("assertion failed at layer_told_wbtest.mbt:176: " + __mbt_aa_15129) } }
   t
 }
 
@@ -215,7 +215,7 @@ fn publish_busy_seen(hand : (ui::Tester) -> Unit) -> Array[(Bool, Bool)] {
   t.finish_all()
   t.frame()
   t.frame()
-  { let __mbt_aa_15099 = !t.ctx().taking_shot(publish_shot_key) && t.shots().length() == 1; let __mbt_aa_15100 : String = "taken: \{t.shots().length()}"; if !(__mbt_aa_15099) { panic("assertion failed at layer_told_wbtest.mbt:201: " + __mbt_aa_15100) } }
+  { let __mbt_aa_15130 = !t.ctx().taking_shot(publish_shot_key) && t.shots().length() == 1; let __mbt_aa_15131 : String = "taken: \{t.shots().length()}"; if !(__mbt_aa_15130) { panic("assertion failed at layer_told_wbtest.mbt:201: " + __mbt_aa_15131) } }
   hand(t)
   seen.push(look())
   t.draw()
@@ -228,12 +228,12 @@ fn publish_busy_seen(hand : (ui::Tester) -> Unit) -> Array[(Bool, Bool)] {
 
 ///|
 test "分享图片's page while its picture is being taken (a video's still in it not decoded yet): back twice, no frame between, closes nothing and reaches nothing under it; once it is taken, back closes it at once" {
-  { let __mbt_aa_15101 = publish_busy_seen(fn(t) { t.back_raw(2, 0.0, t.time()) }); let __mbt_aa_15102 = publish_busy_want; if !(__mbt_aa_15101 == __mbt_aa_15102) { panic("assert_eq failed at layer_told_wbtest.mbt:214") } }
+  { let __mbt_aa_15132 = publish_busy_seen(fn(t) { t.back_raw(2, 0.0, t.time()) }); let __mbt_aa_15133 = publish_busy_want; if !(__mbt_aa_15132 == __mbt_aa_15133) { panic("assert_eq failed at layer_told_wbtest.mbt:214") } }
 }
 
 ///|
 test "分享图片's page while its picture is being taken (a video's still in it not decoded yet): Escape twice, no frame between, closes nothing and reaches nothing under it; once it is taken, Escape closes it at once" {
-  { let __mbt_aa_15103 = publish_busy_seen(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_15104 = publish_busy_want; if !(__mbt_aa_15103 == __mbt_aa_15104) { panic("assert_eq failed at layer_told_wbtest.mbt:219") } }
+  { let __mbt_aa_15134 = publish_busy_seen(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_15135 = publish_busy_want; if !(__mbt_aa_15134 == __mbt_aa_15135) { panic("assert_eq failed at layer_told_wbtest.mbt:219") } }
 }
 
 ///|

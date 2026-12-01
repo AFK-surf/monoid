@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 
@@ -23,19 +23,19 @@ test "cursor: a message's link is a hand, its words round it the I-beam, a chat'
   t.move_to(900.0, 400.0)
   for _ in 0..<12 {
     let dy = match t.run_rects(link) {
-      __mbt_ap_10588 => if __mbt_ap_10588.length() >= 1 { let __mbt_el_10590 = __mbt_ap_10588[0]; match (match __mbt_el_10590 { (_, y, _, h) => if (y + h / 2.0 > 160.0 && y + h / 2.0 < 600.0) { Option::Some((y, h)) } else { Option::None }, _ => Option::None }) { Option::Some((y, h)) => break, Option::None => match __mbt_ap_10588 { __mbt_ap_10594 => if __mbt_ap_10594.length() >= 1 { match (match __mbt_el_10590 { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_10595) => __mbt_apr_10595, Option::None => match __mbt_ap_10594 { _ => -300.0 } } } else { match __mbt_ap_10594 { _ => -300.0 } } } } } else { match __mbt_ap_10588 { __mbt_ap_10591 => if __mbt_ap_10591.length() >= 1 { let __mbt_el_10593 = __mbt_ap_10591[0]; match (match __mbt_el_10593 { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_10592) => __mbt_apr_10592, Option::None => match __mbt_ap_10591 { _ => -300.0 } } } else { match __mbt_ap_10591 { _ => -300.0 } } } }
+      __mbt_ap_10603 => if __mbt_ap_10603.length() >= 1 { let __mbt_el_10605 = __mbt_ap_10603[0]; match (match __mbt_el_10605 { (_, y, _, h) => if (y + h / 2.0 > 160.0 && y + h / 2.0 < 600.0) { Option::Some((y, h)) } else { Option::None }, _ => Option::None }) { Option::Some((y, h)) => break, Option::None => match __mbt_ap_10603 { __mbt_ap_10609 => if __mbt_ap_10609.length() >= 1 { match (match __mbt_el_10605 { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_10610) => __mbt_apr_10610, Option::None => match __mbt_ap_10609 { _ => -300.0 } } } else { match __mbt_ap_10609 { _ => -300.0 } } } } } else { match __mbt_ap_10603 { __mbt_ap_10606 => if __mbt_ap_10606.length() >= 1 { let __mbt_el_10608 = __mbt_ap_10606[0]; match (match __mbt_el_10608 { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_10607) => __mbt_apr_10607, Option::None => match __mbt_ap_10606 { _ => -300.0 } } } else { match __mbt_ap_10606 { _ => -300.0 } } } }
     }
     t.wheel(900.0, 400.0, dy)
   }
   let (x, y, w, h) = t.run_rects(link)[0]
   t.move_to(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_10596 = t.cursor(); if !(__mbt_aa_10596 == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:22") } }
+  { let __mbt_aa_10611 = t.cursor(); if !(__mbt_aa_10611 == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:22") } }
   let (x, y, w, h) = t.run_rects("性能数据放在")[0]
   t.move_to(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_10597 = t.cursor(); if !(__mbt_aa_10597 == .IBeam) { panic("assert_eq failed at cursor_wbtest.mbt:25") } }
+  { let __mbt_aa_10612 = t.cursor(); if !(__mbt_aa_10612 == .IBeam) { panic("assert_eq failed at cursor_wbtest.mbt:25") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("夜里的构建又失败了"))
   t.move_to(x, y)
-  { let __mbt_aa_10598 = t.cursor(); if !(__mbt_aa_10598 == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:28") } }
+  { let __mbt_aa_10613 = t.cursor(); if !(__mbt_aa_10613 == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:28") } }
 }
 
 ///|
@@ -45,5 +45,5 @@ test "cursor: the library's icon button in a chat's bar is a hand" {
   let more = t.get(.Button, label="对话信息")
   let (x, y, w, h) = more.rect
   t.move_to(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_10599 = t.cursor(); if !(__mbt_aa_10599 == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:38") } }
+  { let __mbt_aa_10614 = t.cursor(); if !(__mbt_aa_10614 == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:38") } }
 }

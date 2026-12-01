@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "motion"
@@ -18,9 +18,9 @@ test "rail: the list of transfers opens beside the rail, out of it, not over it 
   t.run_for(motion::presence_in_ms)
   // the workspace in view's mark: 3 wide, in the rail's margin
   let bar = mbt_compat::arr_search_by(t.drawn_rects(), fn(r) { r.2 == 3.0 && r.0 < 12.0 && r.3 > 6.0 && r.3 < 20.0 })
-  { let __mbt_aa_23651 = bar is Some(_); let __mbt_aa_23652 : String = "no mark of the workspace in view"; if !(__mbt_aa_23651) { panic("assertion failed at rail_layers_wbtest.mbt:7: " + __mbt_aa_23652) } }
+  { let __mbt_aa_23763 = bar is Some(_); let __mbt_aa_23764 : String = "no mark of the workspace in view"; if !(__mbt_aa_23763) { panic("assertion failed at rail_layers_wbtest.mbt:7: " + __mbt_aa_23764) } }
   match t.find("传输") {
-    Some((x, _)) => { let __mbt_aa_23653 = x >= sfdesk::rail_w; let __mbt_aa_23654 : String = "its title at \{mbt_compat::double_to_string(x)}, in the rail (\{mbt_compat::double_to_string(sfdesk::rail_w)})"; if !(__mbt_aa_23653) { panic("assertion failed at rail_layers_wbtest.mbt:9: " + __mbt_aa_23654) } }
-    Option::None => { let __mbt_aa_23655 = "no list of transfers"; mbt_compat::fail(__mbt_aa_23655, "rail_layers_wbtest.mbt:10") }
+    Some((x, _)) => { let __mbt_aa_23765 = x >= sfdesk::rail_w; let __mbt_aa_23766 : String = "its title at \{mbt_compat::double_to_string(x)}, in the rail (\{mbt_compat::double_to_string(sfdesk::rail_w)})"; if !(__mbt_aa_23765) { panic("assertion failed at rail_layers_wbtest.mbt:9: " + __mbt_aa_23766) } }
+    Option::None => { let __mbt_aa_23767 = "no list of transfers"; mbt_compat::fail(__mbt_aa_23767, "rail_layers_wbtest.mbt:10") }
   }
 }

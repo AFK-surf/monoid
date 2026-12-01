@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "motion"
@@ -1234,11 +1234,9 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           }, loc="src/sfdesk/chat_bar_wide_node.mbt:1422:11-1435:13@stillfail")
           sf::tip_node(tips, btn, label) |> ignore
         }, loc="src/sfdesk/chat_bar_wide_node.mbt:1401:22-1437:11@stillfail")
-        if signals::untracked(own) {
-          chat_subchats_pop_node(b, src, r, view, Some(button))
-        }
-      }, loc="src/sfdesk/chat_bar_wide_node.mbt:1397:7-1441:9@stillfail")
-    }, loc="src/sfdesk/chat_bar_wide_node.mbt:1328:5-1442:7@stillfail")
+        chat_subchats_pop_node(b, src, r, view, Some(button))
+      }, loc="src/sfdesk/chat_bar_wide_node.mbt:1397:7-1439:9@stillfail")
+    }, loc="src/sfdesk/chat_bar_wide_node.mbt:1328:5-1440:7@stillfail")
     |> ignore
-  }, loc="src/sfdesk/chat_bar_wide_node.mbt:1318:3-1444:5@stillfail")
+  }, loc="src/sfdesk/chat_bar_wide_node.mbt:1318:3-1442:5@stillfail")
 }

@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -47,8 +47,8 @@ fn sl_keyed_run(n : Int, which : Int) -> (Int, Int, Bool) {
   let core = sfbase::settings_core(src, rig_workspace)
   let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
   let t = station_part_tester(fn(p) { stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }) }, w=390.0, h=8000.0, platform=2)
-  { let __mbt_aa_12314 = t.find("设备 \{which}") is Some(_); let __mbt_aa_12315 : String = "\{n}: its devices shown"; if !(__mbt_aa_12314) { panic("assertion failed at stations_list_keyed_wbtest.mbt:38: " + __mbt_aa_12315) } }
-  { let __mbt_aa_12316 = t.find("机器 \{which}") is Some(_); let __mbt_aa_12317 : String = "\{n}: its rigs shown"; if !(__mbt_aa_12316) { panic("assertion failed at stations_list_keyed_wbtest.mbt:39: " + __mbt_aa_12317) } }
+  { let __mbt_aa_12711 = t.find("设备 \{which}") is Some(_); let __mbt_aa_12712 : String = "\{n}: its devices shown"; if !(__mbt_aa_12711) { panic("assertion failed at stations_list_keyed_wbtest.mbt:38: " + __mbt_aa_12712) } }
+  { let __mbt_aa_12713 = t.find("机器 \{which}") is Some(_); let __mbt_aa_12714 : String = "\{n}: its rigs shown"; if !(__mbt_aa_12713) { panic("assertion failed at stations_list_keyed_wbtest.mbt:39: " + __mbt_aa_12714) } }
   let ran = fn(change : () -> Unit) {
     t.tree_frames_from_now()
     change()
@@ -76,8 +76,8 @@ fn sl_keyed_run(n : Int, which : Int) -> (Int, Int, Bool) {
 test "stations_list: one device or rig of many changed runs its own card's bindings alone, as many as of a few" {
   let (few_device, few_rig, few_shown) = sl_keyed_run(3, 1)
   let (many_device, many_rig, many_shown) = sl_keyed_run(30, 17)
-  { let __mbt_aa_12318 = few_shown && many_shown; let __mbt_aa_12319 : String = "the changed one's new name shown, the others as they were"; if !(__mbt_aa_12318) { panic("assertion failed at stations_list_keyed_wbtest.mbt:67: " + __mbt_aa_12319) } }
-  { let __mbt_aa_12320 = few_device > 0 && few_rig > 0; let __mbt_aa_12321 : String = "the changed card told: \{few_device}, \{few_rig}"; if !(__mbt_aa_12320) { panic("assertion failed at stations_list_keyed_wbtest.mbt:68: " + __mbt_aa_12321) } }
+  { let __mbt_aa_12715 = few_shown && many_shown; let __mbt_aa_12716 : String = "the changed one's new name shown, the others as they were"; if !(__mbt_aa_12715) { panic("assertion failed at stations_list_keyed_wbtest.mbt:67: " + __mbt_aa_12716) } }
+  { let __mbt_aa_12717 = few_device > 0 && few_rig > 0; let __mbt_aa_12718 : String = "the changed card told: \{few_device}, \{few_rig}"; if !(__mbt_aa_12717) { panic("assertion failed at stations_list_keyed_wbtest.mbt:68: " + __mbt_aa_12718) } }
   // (the other cards' bindings woken none: the same count at thirty as at three)
-  { let __mbt_aa_12322 = (many_device, many_rig); let __mbt_aa_12323 = (few_device, few_rig); if !(__mbt_aa_12322 == __mbt_aa_12323) { panic("assert_eq failed at stations_list_keyed_wbtest.mbt:70") } }
+  { let __mbt_aa_12719 = (many_device, many_rig); let __mbt_aa_12720 = (few_device, few_rig); if !(__mbt_aa_12719 == __mbt_aa_12720) { panic("assert_eq failed at stations_list_keyed_wbtest.mbt:70") } }
 }

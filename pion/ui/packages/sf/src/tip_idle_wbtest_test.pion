@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -37,9 +37,9 @@ test "twenty tips no finger holds: none follows the window's presses or taps, so
   t.draw()
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let follows = fn() { (tree.pressed_anywhere.watched(), tree.tapped_anywhere.watched()) }
-  { let __mbt_aa_9118 = follows(); let __mbt_aa_9119 = (false, false); let __mbt_aa_9120 : String = "the window's presses and taps followed by no tip"; if !(__mbt_aa_9118 == __mbt_aa_9119) { panic("assert_eq failed at tip_idle_wbtest.mbt:26" + ": " + __mbt_aa_9120) } }
+  { let __mbt_aa_9139 = follows(); let __mbt_aa_9140 = (false, false); let __mbt_aa_9141 : String = "the window's presses and taps followed by no tip"; if !(__mbt_aa_9139 == __mbt_aa_9140) { panic("assert_eq failed at tip_idle_wbtest.mbt:26" + ": " + __mbt_aa_9141) } }
   t.touch(0, 700.0, 400.0)
   t.touch(2, 700.0, 400.0)
   t.run_for(tip_settled_ms)
-  { let __mbt_aa_9121 = follows(); let __mbt_aa_9122 = (false, false); let __mbt_aa_9123 : String = "after a tap on nothing"; if !(__mbt_aa_9121 == __mbt_aa_9122) { panic("assert_eq failed at tip_idle_wbtest.mbt:30" + ": " + __mbt_aa_9123) } }
+  { let __mbt_aa_9142 = follows(); let __mbt_aa_9143 = (false, false); let __mbt_aa_9144 : String = "after a tap on nothing"; if !(__mbt_aa_9142 == __mbt_aa_9143) { panic("assert_eq failed at tip_idle_wbtest.mbt:30" + ": " + __mbt_aa_9144) } }
 }

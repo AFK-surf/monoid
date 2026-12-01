@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "motion"
@@ -58,7 +58,7 @@ test "a link's card, its row carried from under a still pointer on a way: open a
   t.run_for(carried_ms - hover_close_ms)
   let midway = card()
   t.run_for(hover_close_ms + (hover_close_ms + 90.0) * 2.0)
-  { let __mbt_aa_6232 = (opened, midway, card()); let __mbt_aa_6233 = (1, 1, 0); if !(__mbt_aa_6232 == __mbt_aa_6233) { panic("assert_eq failed at peek_still_pointer_wbtest.mbt:44") } }
+  { let __mbt_aa_6464 = (opened, midway, card()); let __mbt_aa_6465 = (1, 1, 0); if !(__mbt_aa_6464 == __mbt_aa_6465) { panic("assert_eq failed at peek_still_pointer_wbtest.mbt:44") } }
 }
 
 ///|
@@ -86,6 +86,6 @@ test "a link's card: what its page is called on two lines at most, the second en
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(hover_open_ms * 2.0)
   let lines = t.lines_of("一个名字")
-  { let __mbt_aa_6234 = lines.length(); let __mbt_aa_6235 = 2; let __mbt_aa_6236 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6234 == __mbt_aa_6235) { panic("assert_eq failed at peek_still_pointer_wbtest.mbt:72" + ": " + __mbt_aa_6236) } }
-  { let __mbt_aa_6237 = mbt_compat::str_has_suffix(lines[1], "…"); let __mbt_aa_6238 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6237) { panic("assertion failed at peek_still_pointer_wbtest.mbt:73: " + __mbt_aa_6238) } }
+  { let __mbt_aa_6466 = lines.length(); let __mbt_aa_6467 = 2; let __mbt_aa_6468 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6466 == __mbt_aa_6467) { panic("assert_eq failed at peek_still_pointer_wbtest.mbt:72" + ": " + __mbt_aa_6468) } }
+  { let __mbt_aa_6469 = mbt_compat::str_has_suffix(lines[1], "…"); let __mbt_aa_6470 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6469) { panic("assertion failed at peek_still_pointer_wbtest.mbt:73: " + __mbt_aa_6470) } }
 }

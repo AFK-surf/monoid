@@ -32,17 +32,17 @@ test "profiles: the sidebar thumb is outside its rows, dragging it scrolls witho
   t.wheel(260.0, 200.0, 100.0)
   t.run_for(ui::scrollbar_fade_ms)
   let bar = profiles_side_bar(t)
-  { let __mbt_aa_3321 = bar.0 >= row.x + row.w; mbt_compat::assert_true(__mbt_aa_3321, "profiles_scroll_test.mbt:19") }
+  { let __mbt_aa_3377 = bar.0 >= row.x + row.w; mbt_compat::assert_true(__mbt_aa_3377, "profiles_scroll_test.mbt:19") }
   // (as far in from the panel's edge as a bar is from what holds it: what the panel holds reaches its edge, under its
   // line)
-  { let __mbt_aa_3322 = bar.0 + bar.2; let __mbt_aa_3323 = edge - ui::scroll_bar_inset; if !(__mbt_aa_3322 == __mbt_aa_3323) { panic("assert_eq failed at profiles_scroll_test.mbt:22") } }
+  { let __mbt_aa_3378 = bar.0 + bar.2; let __mbt_aa_3379 = edge - ui::scroll_bar_inset; if !(__mbt_aa_3378 == __mbt_aa_3379) { panic("assert_eq failed at profiles_scroll_test.mbt:22") } }
   let x = bar.0 + bar.2 / 2.0
   let y = bar.1 + bar.3 / 2.0
   t.move_to(x, y)
   t.drag(x, y, x, y - 80.0)
-  { let __mbt_aa_3324 = profiles_side_bar(t).1 < bar.1; mbt_compat::assert_true(__mbt_aa_3324, "profiles_scroll_test.mbt:27") }
-  { let __mbt_aa_3325 = sfdesk::wide.side_w.get(); let __mbt_aa_3326 = width; if !(__mbt_aa_3325 == __mbt_aa_3326) { panic("assert_eq failed at profiles_scroll_test.mbt:28") } }
-  { let __mbt_aa_3327 = sfdesk::wide.folded.get(); mbt_compat::assert_false(__mbt_aa_3327, "profiles_scroll_test.mbt:29") }
+  { let __mbt_aa_3380 = profiles_side_bar(t).1 < bar.1; mbt_compat::assert_true(__mbt_aa_3380, "profiles_scroll_test.mbt:27") }
+  { let __mbt_aa_3381 = sfdesk::wide.side_w.get(); let __mbt_aa_3382 = width; if !(__mbt_aa_3381 == __mbt_aa_3382) { panic("assert_eq failed at profiles_scroll_test.mbt:28") } }
+  { let __mbt_aa_3383 = sfdesk::wide.folded.get(); mbt_compat::assert_false(__mbt_aa_3383, "profiles_scroll_test.mbt:29") }
   t.drag(edge + 2.0, 200.0, edge + 62.0, 200.0)
-  { let __mbt_aa_3328 = sfdesk::wide.side_w.get(); let __mbt_aa_3329 = width + 60.0; if !(__mbt_aa_3328 == __mbt_aa_3329) { panic("assert_eq failed at profiles_scroll_test.mbt:31") } }
+  { let __mbt_aa_3384 = sfdesk::wide.side_w.get(); let __mbt_aa_3385 = width + 60.0; if !(__mbt_aa_3384 == __mbt_aa_3385) { panic("assert_eq failed at profiles_scroll_test.mbt:31") } }
 }

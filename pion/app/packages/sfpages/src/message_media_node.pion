@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "motion"
@@ -334,27 +334,31 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
         if known {
           let part = fn() {
             match how_far() {
-              Some((n, Some(total))) => sf::dmin(1.0, n / total)
+              Some((n, Some(total))) => sf::dmax(0.0, sf::dmin(1.0, n / total))
               _ => 0.0
             }
           }
           sf::media_ring_node(q, part, loc="src/sfpages/message_media_node.mbt:362:11-362:39@stillfail") |> ignore
-          sf::words_node(q, fn() { "\{(part() * 100.0).floor().to_int()}%" }, fn() { coming_words }, loc="src/sfpages/message_media_node.mbt:363:11-363:101@stillfail") |> ignore
+          q.box(fn(w) {
+            sf::style_node(w, fn() { ui::style(min_w=.Fixed(sf::media_badge_percent_min_w(w)), align=.AEnd) }, in_row=true, loc="src/sfpages/message_media_node.mbt:364:13-364:122@stillfail")
+            sf::words_node(w, fn() { "\{(part() * 100.0).floor().to_int()}%" }, fn() { coming_words }, loc="src/sfpages/message_media_node.mbt:365:13-365:103@stillfail") |> ignore
+          }, loc="src/sfpages/message_media_node.mbt:363:11-366:13@stillfail")
+          |> ignore
         } else {
           // Keep the transparent full-circle ring line so `spinner_node`'s `turn(drawn=true)` pivots about the
           // full ring bbox center while the visible translucent track is drawn bead-free via the SDF circle edge.
-          sf::spinner_node(q, size=coming_ring, stroke=sf::media_badge_stroke, ring=fn() { 0L }, arc=fn() { sf::white }, loc="src/sfpages/message_media_node.mbt:367:11-367:121@stillfail")
-          .radius(.Is(coming_ring / 2.0), loc="src/sfpages/message_media_node.mbt:367:11-368:41@stillfail")
-          .edge(.Is((sf::media_badge_stroke, coming_track)), loc="src/sfpages/message_media_node.mbt:367:11-369:60@stillfail")
+          sf::spinner_node(q, size=coming_ring, stroke=sf::media_badge_stroke, ring=fn() { 0L }, arc=fn() { sf::white }, loc="src/sfpages/message_media_node.mbt:371:11-371:121@stillfail")
+          .radius(.Is(coming_ring / 2.0), loc="src/sfpages/message_media_node.mbt:371:11-372:41@stillfail")
+          .edge(.Is((sf::media_badge_stroke, coming_track)), loc="src/sfpages/message_media_node.mbt:371:11-373:60@stillfail")
           |> ignore
-          sf::words_node(q, fn() { sf::file_size(mbt_compat::opt_map_or(how_far(), 0.0, fn(c) { c.0 })) }, fn() { coming_words }, loc="src/sfpages/message_media_node.mbt:371:11-371:113@stillfail")
+          sf::words_node(q, fn() { sf::file_size(mbt_compat::opt_map_or(how_far(), 0.0, fn(c) { c.0 })) }, fn() { coming_words }, loc="src/sfpages/message_media_node.mbt:375:11-375:113@stillfail")
           |> ignore
         }
-      }, loc="src/sfpages/message_media_node.mbt:352:7-374:9@stillfail")
+      }, loc="src/sfpages/message_media_node.mbt:352:7-378:9@stillfail")
       |> ignore
-    }, loc="src/sfpages/message_media_node.mbt:341:5-376:7@stillfail")
+    }, loc="src/sfpages/message_media_node.mbt:341:5-380:7@stillfail")
     |> ignore
-  }, loc="src/sfpages/message_media_node.mbt:326:3-378:5@stillfail")
+  }, loc="src/sfpages/message_media_node.mbt:326:3-382:5@stillfail")
   |> ignore
 }
 

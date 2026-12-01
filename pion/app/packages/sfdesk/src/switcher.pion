@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "motion"
@@ -230,13 +230,13 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
   let prefs = src.topic("prefs", mbt_compat::ordered_map_new()).get().value
   let keys = fn(action : String) { settings::key_label(prefs, action) }
   let all : Array[sfpages::Offered] = []
-  let offer = fn(o : sfpages::Offered) { all.push({ let __mbt_su_b_290 : sfpages::Offered = o; sfpages::Offered::{ id: __mbt_su_b_290.id, label: __mbt_su_b_290.label, group: __mbt_su_b_290.group, words: __mbt_su_b_290.words, typed: __mbt_su_b_290.typed, version: __mbt_su_b_290.version, station: __mbt_su_b_290.station, icon: __mbt_su_b_290.icon, keys: keys(o.id), run: __mbt_su_b_290.run } }) }
+  let offer = fn(o : sfpages::Offered) { all.push({ let __mbt_su_b_320 : sfpages::Offered = o; sfpages::Offered::{ id: __mbt_su_b_320.id, label: __mbt_su_b_320.label, group: __mbt_su_b_320.group, words: __mbt_su_b_320.words, typed: __mbt_su_b_320.typed, version: __mbt_su_b_320.version, station: __mbt_su_b_320.station, icon: __mbt_su_b_320.icon, keys: keys(o.id), run: __mbt_su_b_320.run } }) }
   // the open chat's (ChatPage.tsx chat.find, the outline's chat.outline, chat.jobs, chat.archive, chat.history, chat.stop, composer.file; Relay.tsx
   // chat.relay; StationUpdate.tsx update.station)
   match sfbase::app.nav.top() {
     .Chat(r) => {
       let view = sfbase::view_of_chat(src, r).0
-      match view { Option::Some(__mbt_sp_291) => if ((match __mbt_sp_291.thread { Some(_) => true, _ => false })) { {
+      match view { Option::Some(__mbt_sp_321) => if ((match __mbt_sp_321.thread { Some(_) => true, _ => false })) { {
         offer(action_offered("chat.find", "search", fn() { chat_find_open(r) }))
         // (its outline: beside its rail or its round button where one shows, its field taking the keys; not in a replay
         // of a run from before the outline, whose app offered none: Source's `asks_outline`)

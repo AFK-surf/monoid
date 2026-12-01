@@ -21,18 +21,18 @@ import "sfapptest"
 test "a sign-in's card: on screen where there is no password manager here, a code typed on it, a person's step said done" {
   let calls : Array[sfapptest::Made] = []
   let t = sfapptest::cards_core(calls, mode="chat-signin", loc="src/sfapp_pages_test/signin_test.mbt:9:11-9:48@stillfail")
-  { let __mbt_aa_4278 = t.find("登录 github.com") is Some(_); mbt_compat::assert_true(__mbt_aa_4278, "signin_test.mbt:10") }
-  { let __mbt_aa_4279 = t.find("查看 PR #512 的 Actions 日志") is Some(_); mbt_compat::assert_true(__mbt_aa_4279, "signin_test.mbt:11") }
+  { let __mbt_aa_4334 = t.find("登录 github.com") is Some(_); mbt_compat::assert_true(__mbt_aa_4334, "signin_test.mbt:10") }
+  { let __mbt_aa_4335 = t.find("查看 PR #512 的 Actions 日志") is Some(_); mbt_compat::assert_true(__mbt_aa_4335, "signin_test.mbt:11") }
   t.tap_text("在画面中登录")
   t.draw()
   let self = sfapptest::named(calls, "signin.self")
-  { let __mbt_aa_4280 = self.length(); let __mbt_aa_4281 = 1; if !(__mbt_aa_4280 == __mbt_aa_4281) { panic("assert_eq failed at signin_test.mbt:15") } }
-  { let __mbt_aa_4282 = settings::text(Some(self[0].params), "id"); let __mbt_aa_4283 = "g-1"; if !(__mbt_aa_4282 == __mbt_aa_4283) { panic("assert_eq failed at signin_test.mbt:16") } }
-  { let __mbt_aa_4284 = mbt_compat::ordered_map_get_mapkey(mbt_compat::opt_unwrap((if self[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_4285 = Some(mbt_compat::MbtJson::boolean(false)); if !(__mbt_aa_4284 == __mbt_aa_4285) { panic("assert_eq failed at signin_test.mbt:17") } }
+  { let __mbt_aa_4336 = self.length(); let __mbt_aa_4337 = 1; if !(__mbt_aa_4336 == __mbt_aa_4337) { panic("assert_eq failed at signin_test.mbt:15") } }
+  { let __mbt_aa_4338 = settings::text(Some(self[0].params), "id"); let __mbt_aa_4339 = "g-1"; if !(__mbt_aa_4338 == __mbt_aa_4339) { panic("assert_eq failed at signin_test.mbt:16") } }
+  { let __mbt_aa_4340 = mbt_compat::ordered_map_get_mapkey(mbt_compat::opt_unwrap((if self[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_4341 = Some(mbt_compat::MbtJson::boolean(false)); if !(__mbt_aa_4340 == __mbt_aa_4341) { panic("assert_eq failed at signin_test.mbt:17") } }
   // the page asks a code: typed on the card, 继续 sends it alone
   let calls : Array[sfapptest::Made] = []
   let t = sfapptest::cards_core(calls, mode="chat-signin-code", loc="src/sfapp_pages_test/signin_test.mbt:20:11-20:53@stillfail")
-  { let __mbt_aa_4286 = t.find("github.com 要求输入验证码") is Some(_); mbt_compat::assert_true(__mbt_aa_4286, "signin_test.mbt:21") }
+  { let __mbt_aa_4342 = t.find("github.com 要求输入验证码") is Some(_); mbt_compat::assert_true(__mbt_aa_4342, "signin_test.mbt:21") }
   // (the field: the last words with 验证码 in them, the line above says it too)
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("验证码"))
   t.tap(x, y)
@@ -41,17 +41,17 @@ test "a sign-in's card: on screen where there is no password manager here, a cod
   t.tap_text("继续")
   t.draw()
   let fill = sfapptest::named(calls, "signin.fill")
-  { let __mbt_aa_4287 = fill.length(); let __mbt_aa_4288 = 1; if !(__mbt_aa_4287 == __mbt_aa_4288) { panic("assert_eq failed at signin_test.mbt:30") } }
-  { let __mbt_aa_4289 = mbt_compat::ordered_map_get_mapkey(mbt_compat::opt_unwrap((if fill[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "login"); let __mbt_aa_4290 = Some(mbt_compat::MbtJson::object(({ let __mbt_pairs_31_113 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::string("123456"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_31_113) }))); if !(__mbt_aa_4289 == __mbt_aa_4290) { panic("assert_eq failed at signin_test.mbt:31") } }
+  { let __mbt_aa_4343 = fill.length(); let __mbt_aa_4344 = 1; if !(__mbt_aa_4343 == __mbt_aa_4344) { panic("assert_eq failed at signin_test.mbt:30") } }
+  { let __mbt_aa_4345 = mbt_compat::ordered_map_get_mapkey(mbt_compat::opt_unwrap((if fill[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "login"); let __mbt_aa_4346 = Some(mbt_compat::MbtJson::object(({ let __mbt_pairs_31_113 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::string("123456"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_31_113) }))); if !(__mbt_aa_4345 == __mbt_aa_4346) { panic("assert_eq failed at signin_test.mbt:31") } }
   // a captcha: the screen a tap away, 我已登录 once done there
   let calls : Array[sfapptest::Made] = []
   let t = sfapptest::cards_core(calls, mode="chat-signin-person", loc="src/sfapp_pages_test/signin_test.mbt:34:11-34:55@stillfail")
-  { let __mbt_aa_4291 = t.find("网页出现了人机验证，请在画面中完成") is Some(_); mbt_compat::assert_true(__mbt_aa_4291, "signin_test.mbt:35") }
+  { let __mbt_aa_4347 = t.find("网页出现了人机验证，请在画面中完成") is Some(_); mbt_compat::assert_true(__mbt_aa_4347, "signin_test.mbt:35") }
   t.tap_text("我已登录")
   t.draw()
   let self = sfapptest::named(calls, "signin.self")
-  { let __mbt_aa_4292 = self.length(); let __mbt_aa_4293 = 1; if !(__mbt_aa_4292 == __mbt_aa_4293) { panic("assert_eq failed at signin_test.mbt:39") } }
-  { let __mbt_aa_4294 = mbt_compat::ordered_map_get_mapkey(mbt_compat::opt_unwrap((if self[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_4295 = Some(mbt_compat::MbtJson::boolean(true)); if !(__mbt_aa_4294 == __mbt_aa_4295) { panic("assert_eq failed at signin_test.mbt:40") } }
+  { let __mbt_aa_4348 = self.length(); let __mbt_aa_4349 = 1; if !(__mbt_aa_4348 == __mbt_aa_4349) { panic("assert_eq failed at signin_test.mbt:39") } }
+  { let __mbt_aa_4350 = mbt_compat::ordered_map_get_mapkey(mbt_compat::opt_unwrap((if self[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_4351 = Some(mbt_compat::MbtJson::boolean(true)); if !(__mbt_aa_4350 == __mbt_aa_4351) { panic("assert_eq failed at signin_test.mbt:40") } }
 }
 
 ///|
@@ -60,15 +60,15 @@ test "signed in and to be kept: approved here once, in place; kept, one line in 
   let t = sfapptest::cards_core(calls, mode="chat-signin-done", loc="src/sfapp_pages_test/signin_test.mbt:46:11-46:53@stillfail")
   t.draw()
   let approve = sfapptest::named(calls, "vault.approve")
-  { let __mbt_aa_4296 = approve.length(); let __mbt_aa_4297 = 1; if !(__mbt_aa_4296 == __mbt_aa_4297) { panic("assert_eq failed at signin_test.mbt:49") } }
-  { let __mbt_aa_4298 = settings::text(Some(approve[0].params), "request"); let __mbt_aa_4299 = "r-save"; if !(__mbt_aa_4298 == __mbt_aa_4299) { panic("assert_eq failed at signin_test.mbt:50") } }
+  { let __mbt_aa_4352 = approve.length(); let __mbt_aa_4353 = 1; if !(__mbt_aa_4352 == __mbt_aa_4353) { panic("assert_eq failed at signin_test.mbt:49") } }
+  { let __mbt_aa_4354 = settings::text(Some(approve[0].params), "request"); let __mbt_aa_4355 = "r-save"; if !(__mbt_aa_4354 == __mbt_aa_4355) { panic("assert_eq failed at signin_test.mbt:50") } }
   // (the card stays while it is kept: its title, how the keeping goes under it)
-  { let __mbt_aa_4300 = t.find("登录 github.com") is Some(_); mbt_compat::assert_true(__mbt_aa_4300, "signin_test.mbt:52") }
+  { let __mbt_aa_4356 = t.find("登录 github.com") is Some(_); mbt_compat::assert_true(__mbt_aa_4356, "signin_test.mbt:52") }
   let calls : Array[sfapptest::Made] = []
   let t = sfapptest::cards_core(calls, mode="chat-signin-kept", loc="src/sfapp_pages_test/signin_test.mbt:54:11-54:53@stillfail")
   sfapptest::out_of_sight(t)
-  { let __mbt_aa_4301 = t.find("已登录 github.com · 已存入密钥库") is Some(_); mbt_compat::assert_true(__mbt_aa_4301, "signin_test.mbt:56") }
-  { let __mbt_aa_4302 = sfapptest::named(calls, "vault.approve").length(); let __mbt_aa_4303 = 0; if !(__mbt_aa_4302 == __mbt_aa_4303) { panic("assert_eq failed at signin_test.mbt:57") } }
+  { let __mbt_aa_4357 = t.find("已登录 github.com · 已存入密钥库") is Some(_); mbt_compat::assert_true(__mbt_aa_4357, "signin_test.mbt:56") }
+  { let __mbt_aa_4358 = sfapptest::named(calls, "vault.approve").length(); let __mbt_aa_4359 = 0; if !(__mbt_aa_4358 == __mbt_aa_4359) { panic("assert_eq failed at signin_test.mbt:57") } }
 }
 
 ///|
@@ -77,15 +77,15 @@ test "1Password slow to answer: the card says it is asked, and the screen is the
   let t = sfapptest::cards_core(calls, mode="chat-signin", op=Some(fn(_) { (0, "[]", "") }), op_pending=true, loc="src/sfapp_pages_test/signin_test.mbt:63:11-63:99@stillfail")
   t.tap_text("用 1Password 登录")
   t.draw()
-  { let __mbt_aa_4304 = t.find("正在问 1Password…") is Some(_); mbt_compat::assert_true(__mbt_aa_4304, "signin_test.mbt:66") }
-  { let __mbt_aa_4305 = t.get(.Button, label="在画面中登录").disabled; mbt_compat::assert_false(__mbt_aa_4305, "signin_test.mbt:67") }
+  { let __mbt_aa_4360 = t.find("正在问 1Password…") is Some(_); mbt_compat::assert_true(__mbt_aa_4360, "signin_test.mbt:66") }
+  { let __mbt_aa_4361 = t.get(.Button, label="在画面中登录").disabled; mbt_compat::assert_false(__mbt_aa_4361, "signin_test.mbt:67") }
   t.tap_text("在画面中登录")
   t.draw()
   let self = sfapptest::named(calls, "signin.self")
-  { let __mbt_aa_4306 = self.length(); let __mbt_aa_4307 = 1; if !(__mbt_aa_4306 == __mbt_aa_4307) { panic("assert_eq failed at signin_test.mbt:71") } }
-  { let __mbt_aa_4308 = mbt_compat::ordered_map_get_mapkey(mbt_compat::opt_unwrap((if self[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_4309 = Some(mbt_compat::MbtJson::boolean(false)); if !(__mbt_aa_4308 == __mbt_aa_4309) { panic("assert_eq failed at signin_test.mbt:72") } }
+  { let __mbt_aa_4362 = self.length(); let __mbt_aa_4363 = 1; if !(__mbt_aa_4362 == __mbt_aa_4363) { panic("assert_eq failed at signin_test.mbt:71") } }
+  { let __mbt_aa_4364 = mbt_compat::ordered_map_get_mapkey(mbt_compat::opt_unwrap((if self[0].params is mbt_compat::MbtJson::Object(o) { Some(o) } else { None })), "done"); let __mbt_aa_4365 = Some(mbt_compat::MbtJson::boolean(false)); if !(__mbt_aa_4364 == __mbt_aa_4365) { panic("assert_eq failed at signin_test.mbt:72") } }
   // (1Password let go of: what it would have said no more taken)
-  { let __mbt_aa_4310 = t.find("正在问 1Password…") is Option::None; mbt_compat::assert_true(__mbt_aa_4310, "signin_test.mbt:74") }
+  { let __mbt_aa_4366 = t.find("正在问 1Password…") is Option::None; mbt_compat::assert_true(__mbt_aa_4366, "signin_test.mbt:74") }
 }
 
 ///|
@@ -98,7 +98,7 @@ test "1Password allowed but its servers not reached: the card says so, in no wor
   t.draw()
   t.draw()
   t.draw()
-  { let __mbt_aa_4311 = t.find("1Password 没连上它的服务器，再试一次") is Some(_); mbt_compat::assert_true(__mbt_aa_4311, "signin_test.mbt:91") }
-  { let __mbt_aa_4312 = t.find("unexpected EOF") is Option::None; mbt_compat::assert_true(__mbt_aa_4312, "signin_test.mbt:92") }
-  { let __mbt_aa_4313 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_false(__mbt_aa_4313, "signin_test.mbt:93") }
+  { let __mbt_aa_4367 = t.find("1Password 没连上它的服务器，再试一次") is Some(_); mbt_compat::assert_true(__mbt_aa_4367, "signin_test.mbt:91") }
+  { let __mbt_aa_4368 = t.find("unexpected EOF") is Option::None; mbt_compat::assert_true(__mbt_aa_4368, "signin_test.mbt:92") }
+  { let __mbt_aa_4369 = t.get(.Button, label="用 1Password 登录").disabled; mbt_compat::assert_false(__mbt_aa_4369, "signin_test.mbt:93") }
 }

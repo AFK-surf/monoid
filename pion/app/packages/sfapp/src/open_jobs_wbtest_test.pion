@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -33,17 +33,17 @@ fn open_jobs_tester(long : mbt_compat::MbtJson, calls? : Array[(String, mbt_comp
 
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_18115 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_18227 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name == "longJobs" {
       sfbase::Topic::{ ..got, value: Some(long) }
     } else {
       got
     }
-  }, topic_key: __mbt_su_b_18115.topic_key, topic_keyed: __mbt_su_b_18115.topic_keyed, topic_scope: __mbt_su_b_18115.topic_scope, topic_alive: __mbt_su_b_18115.topic_alive, topic_lease_own: __mbt_su_b_18115.topic_lease_own, waits: __mbt_su_b_18115.waits, generation: __mbt_su_b_18115.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_18227.topic_key, topic_keyed: __mbt_su_b_18227.topic_keyed, topic_scope: __mbt_su_b_18227.topic_scope, topic_alive: __mbt_su_b_18227.topic_alive, topic_lease_own: __mbt_su_b_18227.topic_lease_own, waits: __mbt_su_b_18227.waits, generation: __mbt_su_b_18227.generation, call: fn(name, params, done) {
     calls.push((name, params))
     answers.push(done)
-  }, call_bytes: __mbt_su_b_18115.call_bytes, read_bytes: __mbt_su_b_18115.read_bytes, read_going: __mbt_su_b_18115.read_going, stream: __mbt_su_b_18115.stream, cancel: __mbt_su_b_18115.cancel, sign_in: __mbt_su_b_18115.sign_in, signing_in: __mbt_su_b_18115.signing_in, sign_in_step: __mbt_su_b_18115.sign_in_step, picture: __mbt_su_b_18115.picture, picture_waits: __mbt_su_b_18115.picture_waits, fatal: __mbt_su_b_18115.fatal, file: __mbt_su_b_18115.file, poster: __mbt_su_b_18115.poster, draft_picture: __mbt_su_b_18115.draft_picture, images: __mbt_su_b_18115.images, now: __mbt_su_b_18115.now, leave: __mbt_su_b_18115.leave, release: __mbt_su_b_18115.release, refresh: __mbt_su_b_18115.refresh, read_only: __mbt_su_b_18115.read_only, reads_ahead: __mbt_su_b_18115.reads_ahead, asks_devices: __mbt_su_b_18115.asks_devices, asks_outline: __mbt_su_b_18115.asks_outline, switches_ahead: __mbt_su_b_18115.switches_ahead, asks_station_updates: __mbt_su_b_18115.asks_station_updates, asks_station_move: __mbt_su_b_18115.asks_station_move, asks_station_workspaces: __mbt_su_b_18115.asks_station_workspaces, asks_terminals: __mbt_su_b_18115.asks_terminals, asks_agent_rates: __mbt_su_b_18115.asks_agent_rates, swr_views: __mbt_su_b_18115.swr_views, gates_opens: __mbt_su_b_18115.gates_opens } }
+  }, call_bytes: __mbt_su_b_18227.call_bytes, read_bytes: __mbt_su_b_18227.read_bytes, read_going: __mbt_su_b_18227.read_going, stream: __mbt_su_b_18227.stream, cancel: __mbt_su_b_18227.cancel, sign_in: __mbt_su_b_18227.sign_in, signing_in: __mbt_su_b_18227.signing_in, sign_in_step: __mbt_su_b_18227.sign_in_step, picture: __mbt_su_b_18227.picture, picture_waits: __mbt_su_b_18227.picture_waits, fatal: __mbt_su_b_18227.fatal, file: __mbt_su_b_18227.file, poster: __mbt_su_b_18227.poster, draft_picture: __mbt_su_b_18227.draft_picture, images: __mbt_su_b_18227.images, now: __mbt_su_b_18227.now, leave: __mbt_su_b_18227.leave, release: __mbt_su_b_18227.release, refresh: __mbt_su_b_18227.refresh, read_only: __mbt_su_b_18227.read_only, reads_ahead: __mbt_su_b_18227.reads_ahead, asks_devices: __mbt_su_b_18227.asks_devices, asks_outline: __mbt_su_b_18227.asks_outline, switches_ahead: __mbt_su_b_18227.switches_ahead, asks_station_updates: __mbt_su_b_18227.asks_station_updates, asks_station_move: __mbt_su_b_18227.asks_station_move, asks_station_workspaces: __mbt_su_b_18227.asks_station_workspaces, asks_terminals: __mbt_su_b_18227.asks_terminals, asks_agent_rates: __mbt_su_b_18227.asks_agent_rates, swr_views: __mbt_su_b_18227.swr_views, gates_opens: __mbt_su_b_18227.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2, loc="src/sfapp/open_jobs_wbtest.mbt:34:11-34:95@stillfail")
   if words != 1.0 {
     t.set_font_scale(words)
@@ -88,7 +88,7 @@ fn open_bell(t : ui::Tester) -> Unit {
       t.tap(x + w / 2.0, y + h / 2.0)
       t.run_for(ui::move_most_ms)
     }
-    _ => { { let __mbt_aa_18116 = "no bell"; mbt_compat::fail(__mbt_aa_18116, "open_jobs_wbtest.mbt:93") } }
+    _ => { { let __mbt_aa_18228 = "no bell"; mbt_compat::fail(__mbt_aa_18228, "open_jobs_wbtest.mbt:93") } }
   }
 }
 
@@ -96,9 +96,9 @@ fn open_bell(t : ui::Tester) -> Unit {
 test "小屏 Home: what is left up long is not on the list, which opens on the chats" {
   let t = open_jobs_tester(open_jobs_shared())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18117 = t.find("长时间运行的网页服务") is Option::None; let __mbt_aa_18118 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_18117) { panic("assertion failed at open_jobs_wbtest.mbt:103: " + __mbt_aa_18118) } }
-  { let __mbt_aa_18119 = t.find("Willow · 整理发布清单 · 3 小时") is Option::None; mbt_compat::assert_true(__mbt_aa_18119, "open_jobs_wbtest.mbt:104") }
-  { let __mbt_aa_18120 = t.find("其他运行中") is Option::None; mbt_compat::assert_true(__mbt_aa_18120, "open_jobs_wbtest.mbt:105") }
+  { let __mbt_aa_18229 = t.find("长时间运行的网页服务") is Option::None; let __mbt_aa_18230 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_18229) { panic("assertion failed at open_jobs_wbtest.mbt:103: " + __mbt_aa_18230) } }
+  { let __mbt_aa_18231 = t.find("Willow · 整理发布清单 · 3 小时") is Option::None; mbt_compat::assert_true(__mbt_aa_18231, "open_jobs_wbtest.mbt:104") }
+  { let __mbt_aa_18232 = t.find("其他运行中") is Option::None; mbt_compat::assert_true(__mbt_aa_18232, "open_jobs_wbtest.mbt:105") }
 }
 
 ///|
@@ -120,22 +120,22 @@ test "小屏 the bell: lit by the viewer's own not looked at yet, never by the o
       // (no chat waiting on the viewer and no station in trouble: what is left up long alone lights it or not)
       let lit_of = fn(long : mbt_compat::MbtJson) {
         let base = sffixture::fixture("home")
-        let src : sfbase::Source = { let __mbt_su_b_18122 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+        let src : sfbase::Source = { let __mbt_su_b_18234 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
           let got = base.topic(name, params).get().snapshot()
           if name == "longJobs" {
             sfbase::Topic::{ ..got, value: Some(long) }
           } else if name == "workspaceMarks" {
-            { let __mbt_su_b_18123 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))]))), error: __mbt_su_b_18123.error, version: __mbt_su_b_18123.version } }
+            { let __mbt_su_b_18235 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))]))), error: __mbt_su_b_18235.error, version: __mbt_su_b_18235.version } }
           } else {
             got
           }
-        }, topic_key: __mbt_su_b_18122.topic_key, topic_keyed: __mbt_su_b_18122.topic_keyed, topic_scope: __mbt_su_b_18122.topic_scope, topic_alive: __mbt_su_b_18122.topic_alive, topic_lease_own: __mbt_su_b_18122.topic_lease_own, waits: __mbt_su_b_18122.waits, generation: __mbt_su_b_18122.generation, call: __mbt_su_b_18122.call, call_bytes: __mbt_su_b_18122.call_bytes, read_bytes: __mbt_su_b_18122.read_bytes, read_going: __mbt_su_b_18122.read_going, stream: __mbt_su_b_18122.stream, cancel: __mbt_su_b_18122.cancel, sign_in: __mbt_su_b_18122.sign_in, signing_in: __mbt_su_b_18122.signing_in, sign_in_step: __mbt_su_b_18122.sign_in_step, picture: __mbt_su_b_18122.picture, picture_waits: __mbt_su_b_18122.picture_waits, fatal: __mbt_su_b_18122.fatal, file: __mbt_su_b_18122.file, poster: __mbt_su_b_18122.poster, draft_picture: __mbt_su_b_18122.draft_picture, images: __mbt_su_b_18122.images, now: __mbt_su_b_18122.now, leave: __mbt_su_b_18122.leave, release: __mbt_su_b_18122.release, refresh: __mbt_su_b_18122.refresh, read_only: __mbt_su_b_18122.read_only, reads_ahead: __mbt_su_b_18122.reads_ahead, asks_devices: __mbt_su_b_18122.asks_devices, asks_outline: __mbt_su_b_18122.asks_outline, switches_ahead: __mbt_su_b_18122.switches_ahead, asks_station_updates: __mbt_su_b_18122.asks_station_updates, asks_station_move: __mbt_su_b_18122.asks_station_move, asks_station_workspaces: __mbt_su_b_18122.asks_station_workspaces, asks_terminals: __mbt_su_b_18122.asks_terminals, asks_agent_rates: __mbt_su_b_18122.asks_agent_rates, swr_views: __mbt_su_b_18122.swr_views, gates_opens: __mbt_su_b_18122.gates_opens } }
+        }, topic_key: __mbt_su_b_18234.topic_key, topic_keyed: __mbt_su_b_18234.topic_keyed, topic_scope: __mbt_su_b_18234.topic_scope, topic_alive: __mbt_su_b_18234.topic_alive, topic_lease_own: __mbt_su_b_18234.topic_lease_own, waits: __mbt_su_b_18234.waits, generation: __mbt_su_b_18234.generation, call: __mbt_su_b_18234.call, call_bytes: __mbt_su_b_18234.call_bytes, read_bytes: __mbt_su_b_18234.read_bytes, read_going: __mbt_su_b_18234.read_going, stream: __mbt_su_b_18234.stream, cancel: __mbt_su_b_18234.cancel, sign_in: __mbt_su_b_18234.sign_in, signing_in: __mbt_su_b_18234.signing_in, sign_in_step: __mbt_su_b_18234.sign_in_step, picture: __mbt_su_b_18234.picture, picture_waits: __mbt_su_b_18234.picture_waits, fatal: __mbt_su_b_18234.fatal, file: __mbt_su_b_18234.file, poster: __mbt_su_b_18234.poster, draft_picture: __mbt_su_b_18234.draft_picture, images: __mbt_su_b_18234.images, now: __mbt_su_b_18234.now, leave: __mbt_su_b_18234.leave, release: __mbt_su_b_18234.release, refresh: __mbt_su_b_18234.refresh, read_only: __mbt_su_b_18234.read_only, reads_ahead: __mbt_su_b_18234.reads_ahead, asks_devices: __mbt_su_b_18234.asks_devices, asks_outline: __mbt_su_b_18234.asks_outline, switches_ahead: __mbt_su_b_18234.switches_ahead, asks_station_updates: __mbt_su_b_18234.asks_station_updates, asks_station_move: __mbt_su_b_18234.asks_station_move, asks_station_workspaces: __mbt_su_b_18234.asks_station_workspaces, asks_terminals: __mbt_su_b_18234.asks_terminals, asks_agent_rates: __mbt_su_b_18234.asks_agent_rates, swr_views: __mbt_su_b_18234.swr_views, gates_opens: __mbt_su_b_18234.gates_opens } }
         signals::untracked(fn() { sfdesk::bell_lit(src, w) })
       }
-      { let __mbt_aa_18124 = lit_of(open_jobs_shared()); mbt_compat::assert_true(__mbt_aa_18124, "open_jobs_wbtest.mbt:140") }
-      { let __mbt_aa_18125 = lit_of(others_only); mbt_compat::assert_false(__mbt_aa_18125, "open_jobs_wbtest.mbt:141") }
+      { let __mbt_aa_18236 = lit_of(open_jobs_shared()); mbt_compat::assert_true(__mbt_aa_18236, "open_jobs_wbtest.mbt:140") }
+      { let __mbt_aa_18237 = lit_of(others_only); mbt_compat::assert_false(__mbt_aa_18237, "open_jobs_wbtest.mbt:141") }
     }
-    _ => { { let __mbt_aa_18121 = "no workspace"; mbt_compat::fail(__mbt_aa_18121, "open_jobs_wbtest.mbt:111") } }
+    _ => { { let __mbt_aa_18233 = "no workspace"; mbt_compat::fail(__mbt_aa_18233, "open_jobs_wbtest.mbt:111") } }
   }
 }
 
@@ -145,8 +145,8 @@ test "小屏 the bell's sheet: the viewer's own kept as looked at as it opens; w
   let t = open_jobs_tester(open_jobs_shared(), calls=calls)
   open_bell(t)
   let seen = mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" && settings::field(Some(c.1), "jobsSeen") is Some(_) })
-  { let __mbt_aa_18126 = seen.length(); let __mbt_aa_18127 = 1; if !(__mbt_aa_18126 == __mbt_aa_18127) { panic("assert_eq failed at open_jobs_wbtest.mbt:150") } }
-  { let __mbt_aa_18128 = settings::field(settings::field(Some(seen[0].1), "jobsSeen"), "ws1"); let __mbt_aa_18129 = Some(mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("ws1/st1/j-web")])); if !(__mbt_aa_18128 == __mbt_aa_18129) { panic("assert_eq failed at open_jobs_wbtest.mbt:151") } }
+  { let __mbt_aa_18238 = seen.length(); let __mbt_aa_18239 = 1; if !(__mbt_aa_18238 == __mbt_aa_18239) { panic("assert_eq failed at open_jobs_wbtest.mbt:150") } }
+  { let __mbt_aa_18240 = settings::field(settings::field(Some(seen[0].1), "jobsSeen"), "ws1"); let __mbt_aa_18241 = Some(mbt_compat::MbtJson::array([mbt_compat::MbtJson::string("ws1/st1/j-web")])); if !(__mbt_aa_18240 == __mbt_aa_18241) { panic("assert_eq failed at open_jobs_wbtest.mbt:151") } }
   // (the viewer's own, then the others' fold, folded)
   match t.find("Willow · 整理发布清单 · 3 小时") {
     Some((_, own_y)) => {
@@ -154,23 +154,23 @@ test "小屏 the bell's sheet: the viewer's own kept as looked at as it opens; w
       match t.find("其他运行中 · 4") {
         Some((_, fold_y)) => {
 
-          { let __mbt_aa_18132 = fold_y > own_y; mbt_compat::assert_true(__mbt_aa_18132, "open_jobs_wbtest.mbt:155") }
-          { let __mbt_aa_18133 = t.find("ana-preview") is Option::None; mbt_compat::assert_true(__mbt_aa_18133, "open_jobs_wbtest.mbt:156") }
-          { let __mbt_aa_18134 = t.find("Demo iPhone") is Option::None; mbt_compat::assert_true(__mbt_aa_18134, "open_jobs_wbtest.mbt:157") }
-          { let __mbt_aa_18135 = t.audit(); if !(__mbt_aa_18135 == []) { panic("assert_eq failed at open_jobs_wbtest.mbt:158") } }
+          { let __mbt_aa_18244 = fold_y > own_y; mbt_compat::assert_true(__mbt_aa_18244, "open_jobs_wbtest.mbt:155") }
+          { let __mbt_aa_18245 = t.find("ana-preview") is Option::None; mbt_compat::assert_true(__mbt_aa_18245, "open_jobs_wbtest.mbt:156") }
+          { let __mbt_aa_18246 = t.find("Demo iPhone") is Option::None; mbt_compat::assert_true(__mbt_aa_18246, "open_jobs_wbtest.mbt:157") }
+          { let __mbt_aa_18247 = t.audit(); if !(__mbt_aa_18247 == []) { panic("assert_eq failed at open_jobs_wbtest.mbt:158") } }
           // pressed: the others' under it, each where it leads, its stop's word
           t.tap_text("其他运行中 · 4")
           t.run_for(ui::move_most_ms)
-          { let __mbt_aa_18136 = t.find("ana-preview") is Some(_); mbt_compat::assert_true(__mbt_aa_18136, "open_jobs_wbtest.mbt:162") }
-          { let __mbt_aa_18137 = t.find("Demo iPhone · iOS 27.2") is Some(_); mbt_compat::assert_true(__mbt_aa_18137, "open_jobs_wbtest.mbt:163") }
-          { let __mbt_aa_18138 = t.query(.Button, label="关闭 Demo iPhone · iOS 27.2") is Some(_); mbt_compat::assert_true(__mbt_aa_18138, "open_jobs_wbtest.mbt:164") }
-          { let __mbt_aa_18139 = t.query(.Button, label="断开 Willow 的桌面") is Some(_); mbt_compat::assert_true(__mbt_aa_18139, "open_jobs_wbtest.mbt:165") }
-          { let __mbt_aa_18140 = t.audit(); if !(__mbt_aa_18140 == []) { panic("assert_eq failed at open_jobs_wbtest.mbt:166") } }
+          { let __mbt_aa_18248 = t.find("ana-preview") is Some(_); mbt_compat::assert_true(__mbt_aa_18248, "open_jobs_wbtest.mbt:162") }
+          { let __mbt_aa_18249 = t.find("Demo iPhone · iOS 27.2") is Some(_); mbt_compat::assert_true(__mbt_aa_18249, "open_jobs_wbtest.mbt:163") }
+          { let __mbt_aa_18250 = t.query(.Button, label="关闭 Demo iPhone · iOS 27.2") is Some(_); mbt_compat::assert_true(__mbt_aa_18250, "open_jobs_wbtest.mbt:164") }
+          { let __mbt_aa_18251 = t.query(.Button, label="断开 Willow 的桌面") is Some(_); mbt_compat::assert_true(__mbt_aa_18251, "open_jobs_wbtest.mbt:165") }
+          { let __mbt_aa_18252 = t.audit(); if !(__mbt_aa_18252 == []) { panic("assert_eq failed at open_jobs_wbtest.mbt:166") } }
         }
-        _ => { { let __mbt_aa_18131 = "no fold"; mbt_compat::fail(__mbt_aa_18131, "open_jobs_wbtest.mbt:154") } }
+        _ => { { let __mbt_aa_18243 = "no fold"; mbt_compat::fail(__mbt_aa_18243, "open_jobs_wbtest.mbt:154") } }
       }
     }
-    _ => { { let __mbt_aa_18130 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); mbt_compat::fail(__mbt_aa_18130, "open_jobs_wbtest.mbt:153") } }
+    _ => { { let __mbt_aa_18242 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); mbt_compat::fail(__mbt_aa_18242, "open_jobs_wbtest.mbt:153") } }
   }
 }
 
@@ -183,29 +183,29 @@ test "小屏 the bell's sheet: a simulator leads to its screen, a service to its
   t.tap_text("Demo iPhone · iOS 27.2")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    sfbase::Page::Screen(s) => { let __mbt_aa_18141 = (s.station, s.screen); let __mbt_aa_18142 = ("ws1/st1", "simulator:A"); if !(__mbt_aa_18141 == __mbt_aa_18142) { panic("assert_eq failed at open_jobs_wbtest.mbt:178") } }
-    _ => { let __mbt_aa_18143 = "no screen"; mbt_compat::fail(__mbt_aa_18143, "open_jobs_wbtest.mbt:179") }
+    sfbase::Page::Screen(s) => { let __mbt_aa_18253 = (s.station, s.screen); let __mbt_aa_18254 = ("ws1/st1", "simulator:A"); if !(__mbt_aa_18253 == __mbt_aa_18254) { panic("assert_eq failed at open_jobs_wbtest.mbt:178") } }
+    _ => { let __mbt_aa_18255 = "no screen"; mbt_compat::fail(__mbt_aa_18255, "open_jobs_wbtest.mbt:179") }
   }
   let t = open_jobs_tester(open_jobs_shared())
   open_bell(t)
   t.tap_text("Willow · 整理发布清单 · 3 小时")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    .Service(station, id) => { let __mbt_aa_18144 = (station, id); let __mbt_aa_18145 = ("ws1/st1", "j-web"); if !(__mbt_aa_18144 == __mbt_aa_18145) { panic("assert_eq failed at open_jobs_wbtest.mbt:186") } }
-    _ => { let __mbt_aa_18146 = "no service's page"; mbt_compat::fail(__mbt_aa_18146, "open_jobs_wbtest.mbt:187") }
+    .Service(station, id) => { let __mbt_aa_18256 = (station, id); let __mbt_aa_18257 = ("ws1/st1", "j-web"); if !(__mbt_aa_18256 == __mbt_aa_18257) { panic("assert_eq failed at open_jobs_wbtest.mbt:186") } }
+    _ => { let __mbt_aa_18258 = "no service's page"; mbt_compat::fail(__mbt_aa_18258, "open_jobs_wbtest.mbt:187") }
   }
   // (over Home: back comes to Home)
-  { let __mbt_aa_18147 = sfbase::app.nav.depth(); let __mbt_aa_18148 = 2; if !(__mbt_aa_18147 == __mbt_aa_18148) { panic("assert_eq failed at open_jobs_wbtest.mbt:190") } }
+  { let __mbt_aa_18259 = sfbase::app.nav.depth(); let __mbt_aa_18260 = 2; if !(__mbt_aa_18259 == __mbt_aa_18260) { panic("assert_eq failed at open_jobs_wbtest.mbt:190") } }
   let t = open_jobs_tester(open_jobs_shared())
   open_bell(t)
   t.tap_text("其他运行中 · 4")
   t.run_for(ui::move_most_ms)
   // (a task in no chat: no link, pressing it changes nothing)
-  { let __mbt_aa_18149 = t.query(.Link, label="e2e soak") is Option::None; mbt_compat::assert_true(__mbt_aa_18149, "open_jobs_wbtest.mbt:196") }
+  { let __mbt_aa_18261 = t.query(.Link, label="e2e soak") is Option::None; mbt_compat::assert_true(__mbt_aa_18261, "open_jobs_wbtest.mbt:196") }
   t.tap_text("e2e soak")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18150 = sfbase::app.nav.depth(); let __mbt_aa_18151 = 1; if !(__mbt_aa_18150 == __mbt_aa_18151) { panic("assert_eq failed at open_jobs_wbtest.mbt:199") } }
-  { let __mbt_aa_18152 = t.find("e2e soak") is Some(_); let __mbt_aa_18153 : String = "the sheet closed"; if !(__mbt_aa_18152) { panic("assertion failed at open_jobs_wbtest.mbt:200: " + __mbt_aa_18153) } }
+  { let __mbt_aa_18262 = sfbase::app.nav.depth(); let __mbt_aa_18263 = 1; if !(__mbt_aa_18262 == __mbt_aa_18263) { panic("assert_eq failed at open_jobs_wbtest.mbt:199") } }
+  { let __mbt_aa_18264 = t.find("e2e soak") is Some(_); let __mbt_aa_18265 : String = "the sheet closed"; if !(__mbt_aa_18264) { panic("assertion failed at open_jobs_wbtest.mbt:200: " + __mbt_aa_18265) } }
 }
 
 ///|
@@ -222,8 +222,8 @@ test "小屏 the bell's sheet: a task run for a chat leads to that chat, on its 
   t.tap_text("Studio · 修登录 · 来自 Willow · 3 小时")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    .Chat(r) => { let __mbt_aa_18154 = (r.station, r.session, r.title); let __mbt_aa_18155 = ("ws1/st2", "s-elsewhere", "修登录"); if !(__mbt_aa_18154 == __mbt_aa_18155) { panic("assert_eq failed at open_jobs_wbtest.mbt:217") } }
-    _ => { let __mbt_aa_18156 = "no chat"; mbt_compat::fail(__mbt_aa_18156, "open_jobs_wbtest.mbt:218") }
+    .Chat(r) => { let __mbt_aa_18266 = (r.station, r.session, r.title); let __mbt_aa_18267 = ("ws1/st2", "s-elsewhere", "修登录"); if !(__mbt_aa_18266 == __mbt_aa_18267) { panic("assert_eq failed at open_jobs_wbtest.mbt:217") } }
+    _ => { let __mbt_aa_18268 = "no chat"; mbt_compat::fail(__mbt_aa_18268, "open_jobs_wbtest.mbt:218") }
   }
 }
 
@@ -243,17 +243,17 @@ test "小屏 the bell's sheet: a stop takes its row out at once, back where it c
       answers.clear()
       t.tap(x + w / 2.0, y + h / 2.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_18158 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_18159 = ["screen.close"]; if !(__mbt_aa_18158 == __mbt_aa_18159) { panic("assert_eq failed at open_jobs_wbtest.mbt:236") } }
-      { let __mbt_aa_18160 = t.find("Demo iPhone · iOS 27.2") is Option::None; let __mbt_aa_18161 : String = "still listed"; if !(__mbt_aa_18160) { panic("assertion failed at open_jobs_wbtest.mbt:237: " + __mbt_aa_18161) } }
-      { let __mbt_aa_18162 = t.find("其他运行中 · 3") is Some(_); let __mbt_aa_18163 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_18162) { panic("assertion failed at open_jobs_wbtest.mbt:238: " + __mbt_aa_18163) } }
-      { let __mbt_aa_18164 = sfbase::app.nav.depth(); let __mbt_aa_18165 = 1; if !(__mbt_aa_18164 == __mbt_aa_18165) { panic("assert_eq failed at open_jobs_wbtest.mbt:239") } }
+      { let __mbt_aa_18270 = mbt_compat::arr_map(calls, fn(c) { c.0 }); let __mbt_aa_18271 = ["screen.close"]; if !(__mbt_aa_18270 == __mbt_aa_18271) { panic("assert_eq failed at open_jobs_wbtest.mbt:236") } }
+      { let __mbt_aa_18272 = t.find("Demo iPhone · iOS 27.2") is Option::None; let __mbt_aa_18273 : String = "still listed"; if !(__mbt_aa_18272) { panic("assertion failed at open_jobs_wbtest.mbt:237: " + __mbt_aa_18273) } }
+      { let __mbt_aa_18274 = t.find("其他运行中 · 3") is Some(_); let __mbt_aa_18275 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_18274) { panic("assertion failed at open_jobs_wbtest.mbt:238: " + __mbt_aa_18275) } }
+      { let __mbt_aa_18276 = sfbase::app.nav.depth(); let __mbt_aa_18277 = 1; if !(__mbt_aa_18276 == __mbt_aa_18277) { panic("assert_eq failed at open_jobs_wbtest.mbt:239") } }
       // (not done: listed again)
       answers[0](Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::string("http_500")), ("message", mbt_compat::MbtJson::string("no"))]))))
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_18166 = t.find("Demo iPhone · iOS 27.2") is Some(_); mbt_compat::assert_true(__mbt_aa_18166, "open_jobs_wbtest.mbt:243") }
-      { let __mbt_aa_18167 = t.find("其他运行中 · 4") is Some(_); mbt_compat::assert_true(__mbt_aa_18167, "open_jobs_wbtest.mbt:244") }
+      { let __mbt_aa_18278 = t.find("Demo iPhone · iOS 27.2") is Some(_); mbt_compat::assert_true(__mbt_aa_18278, "open_jobs_wbtest.mbt:243") }
+      { let __mbt_aa_18279 = t.find("其他运行中 · 4") is Some(_); mbt_compat::assert_true(__mbt_aa_18279, "open_jobs_wbtest.mbt:244") }
     }
-    _ => { { let __mbt_aa_18157 = "no stop"; mbt_compat::fail(__mbt_aa_18157, "open_jobs_wbtest.mbt:230") } }
+    _ => { { let __mbt_aa_18269 = "no stop"; mbt_compat::fail(__mbt_aa_18269, "open_jobs_wbtest.mbt:230") } }
   }
 }
 
@@ -265,12 +265,12 @@ test "小屏 the bell's sheet: a group of five, three shown, the rest under 还�
   }
   let t = open_jobs_tester(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("groups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("simulators")), ("head", mbt_compat::MbtJson::String("长时间开着的模拟器 · 5")), ("jobs", mbt_compat::MbtJson::array(jobs))]))])), ("lit", mbt_compat::MbtJson::True)])))
   open_bell(t)
-  { let __mbt_aa_18168 = t.find("模拟器 2") is Some(_); mbt_compat::assert_true(__mbt_aa_18168, "open_jobs_wbtest.mbt:257") }
-  { let __mbt_aa_18169 = t.find("模拟器 3") is Option::None; mbt_compat::assert_true(__mbt_aa_18169, "open_jobs_wbtest.mbt:258") }
+  { let __mbt_aa_18280 = t.find("模拟器 2") is Some(_); mbt_compat::assert_true(__mbt_aa_18280, "open_jobs_wbtest.mbt:257") }
+  { let __mbt_aa_18281 = t.find("模拟器 3") is Option::None; mbt_compat::assert_true(__mbt_aa_18281, "open_jobs_wbtest.mbt:258") }
   t.tap_text("还有 2 个")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18170 = t.find("模拟器 4") is Some(_); mbt_compat::assert_true(__mbt_aa_18170, "open_jobs_wbtest.mbt:261") }
-  { let __mbt_aa_18171 = t.find("还有 2 个") is Option::None; mbt_compat::assert_true(__mbt_aa_18171, "open_jobs_wbtest.mbt:262") }
+  { let __mbt_aa_18282 = t.find("模拟器 4") is Some(_); mbt_compat::assert_true(__mbt_aa_18282, "open_jobs_wbtest.mbt:261") }
+  { let __mbt_aa_18283 = t.find("还有 2 个") is Option::None; mbt_compat::assert_true(__mbt_aa_18283, "open_jobs_wbtest.mbt:262") }
 }
 
 ///|
@@ -297,11 +297,11 @@ test "小屏 the bell's sheet at 320 wide, words at 1.3: a long name cut short o
     Some(stop) => {
 
       let (sx, sy, sw, sh) = stop.rect
-      { let __mbt_aa_18173 = t.audit(); if !(__mbt_aa_18173 == []) { panic("assert_eq failed at open_jobs_wbtest.mbt:289") } }
-      { let __mbt_aa_18174 = sx + sw <= 320.0; let __mbt_aa_18175 : String = "its stop at \{mbt_compat::double_to_string(sx)},\{mbt_compat::double_to_string(sy)} \{mbt_compat::double_to_string(sw)}×\{mbt_compat::double_to_string(sh)}; " + t.sources_at(sx + sw / 2.0, sy + sh / 2.0); if !(__mbt_aa_18174) { panic("assertion failed at open_jobs_wbtest.mbt:290: " + __mbt_aa_18175) } }
+      { let __mbt_aa_18285 = t.audit(); if !(__mbt_aa_18285 == []) { panic("assert_eq failed at open_jobs_wbtest.mbt:289") } }
+      { let __mbt_aa_18286 = sx + sw <= 320.0; let __mbt_aa_18287 : String = "its stop at \{mbt_compat::double_to_string(sx)},\{mbt_compat::double_to_string(sy)} \{mbt_compat::double_to_string(sw)}×\{mbt_compat::double_to_string(sh)}; " + t.sources_at(sx + sw / 2.0, sy + sh / 2.0); if !(__mbt_aa_18286) { panic("assertion failed at open_jobs_wbtest.mbt:290: " + __mbt_aa_18287) } }
     }
     _ => {
-      { let __mbt_aa_18172 = "no stop"; mbt_compat::fail(__mbt_aa_18172, "open_jobs_wbtest.mbt:286") }
+      { let __mbt_aa_18284 = "no stop"; mbt_compat::fail(__mbt_aa_18284, "open_jobs_wbtest.mbt:286") }
     }
   }
 }

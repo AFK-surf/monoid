@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "hostapi"
 import "mbt_compat"
@@ -80,7 +80,7 @@ fn bar_choose(t : ui::Tester, item : String) -> Unit {
           return
         }
       }
-      { let __mbt_aa_20323 = "no \{item} on the bar: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_20323, "pick_wbtest.mbt:64") }
+      { let __mbt_aa_20435 = "no \{item} on the bar: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_20435, "pick_wbtest.mbt:64") }
     }
   }
 }
@@ -90,7 +90,7 @@ fn bar_choose(t : ui::Tester, item : String) -> Unit {
 fn picking_now(t : ui::Tester) -> ui::Picking {
   match t.picking() {
     Some(p) => p
-    Option::None => { let __mbt_aa_20324 = "nothing picked"; mbt_compat::fail(__mbt_aa_20324, "pick_wbtest.mbt:74") }
+    Option::None => { let __mbt_aa_20436 = "nothing picked"; mbt_compat::fail(__mbt_aa_20436, "pick_wbtest.mbt:74") }
   }
 }
 
@@ -103,18 +103,18 @@ test "held still on a message's words: the word under the finger is picked, the 
   // (a word: a Han character; its handles at its ends)
   if t.picking() is Some(p) && p.finger && mbt_compat::arr_get(p.ends, 0) is Some(Some((sx, sy))) {
 
-    { let __mbt_aa_20326 = mbt_compat::utf16_len(p.text); let __mbt_aa_20327 = 1; if !(__mbt_aa_20326 == __mbt_aa_20327) { panic("assert_eq failed at pick_wbtest.mbt:88") } }
+    { let __mbt_aa_20438 = mbt_compat::utf16_len(p.text); let __mbt_aa_20439 = 1; if !(__mbt_aa_20438 == __mbt_aa_20439) { panic("assert_eq failed at pick_wbtest.mbt:88") } }
     // felt as it picked, once
-    { let __mbt_aa_20328 = t.haptics(); let __mbt_aa_20329 = [ui::Haptic::LongPress]; if !(__mbt_aa_20328 == __mbt_aa_20329) { panic("assert_eq failed at pick_wbtest.mbt:90") } }
-    { let __mbt_aa_20330 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20330, "pick_wbtest.mbt:91") }
-    { let __mbt_aa_20331 = bar_offers(t, "复制"); mbt_compat::assert_true(__mbt_aa_20331, "pick_wbtest.mbt:92") }
-    { let __mbt_aa_20332 = bar_offers(t, "全选"); mbt_compat::assert_true(__mbt_aa_20332, "pick_wbtest.mbt:93") }
+    { let __mbt_aa_20440 = t.haptics(); let __mbt_aa_20441 = [ui::Haptic::LongPress]; if !(__mbt_aa_20440 == __mbt_aa_20441) { panic("assert_eq failed at pick_wbtest.mbt:90") } }
+    { let __mbt_aa_20442 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20442, "pick_wbtest.mbt:91") }
+    { let __mbt_aa_20443 = bar_offers(t, "复制"); mbt_compat::assert_true(__mbt_aa_20443, "pick_wbtest.mbt:92") }
+    { let __mbt_aa_20444 = bar_offers(t, "全选"); mbt_compat::assert_true(__mbt_aa_20444, "pick_wbtest.mbt:93") }
     // the passage drawn behind the words (translucent, a line's height), from its start's handle
     let grounds = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { (r.4 & 0xFFL) < 0xFFL && r.3 > 8.0 && r.3 < 60.0 })
-    { let __mbt_aa_20333 = mbt_compat::arr_iter(grounds).any(fn(r) { (r.0 - sx).abs() < 1.5 && sy > r.1 - 30.0 && sy < r.1 + r.3 + 30.0 }); let __mbt_aa_20334 : String = "no passage drawn from its start's handle at \{mbt_compat::double_to_string(sx)},\{mbt_compat::double_to_string(sy)}"; if !(__mbt_aa_20333) { panic("assertion failed at pick_wbtest.mbt:96: " + __mbt_aa_20334) } }
+    { let __mbt_aa_20445 = mbt_compat::arr_iter(grounds).any(fn(r) { (r.0 - sx).abs() < 1.5 && sy > r.1 - 30.0 && sy < r.1 + r.3 + 30.0 }); let __mbt_aa_20446 : String = "no passage drawn from its start's handle at \{mbt_compat::double_to_string(sx)},\{mbt_compat::double_to_string(sy)}"; if !(__mbt_aa_20445) { panic("assertion failed at pick_wbtest.mbt:96: " + __mbt_aa_20446) } }
     t.assert_idle()
   } else {
-    { let __mbt_aa_20325 = "no handles over what the finger picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; mbt_compat::fail(__mbt_aa_20325, "pick_wbtest.mbt:86") }
+    { let __mbt_aa_20437 = "no handles over what the finger picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; mbt_compat::fail(__mbt_aa_20437, "pick_wbtest.mbt:86") }
   }
 }
 
@@ -131,11 +131,11 @@ test "a finger sliding on widens it by words, from the word first held; the list
   slide(t, x, y, x + 60.0, y, 6)
   t.release(x + 60.0, y)
   let now = picking_now(t)
-  { let __mbt_aa_20335 = mbt_compat::str_has_prefix(now.text, first.text) && mbt_compat::utf16_len(now.text) > mbt_compat::utf16_len(first.text) + 2; let __mbt_aa_20336 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (first, now); mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_20335) { panic("assertion failed at pick_wbtest.mbt:116: " + __mbt_aa_20336) } }
-  { let __mbt_aa_20337 = t.list_offset(); let __mbt_aa_20338 = before; if !(__mbt_aa_20337 == __mbt_aa_20338) { panic("assert_eq failed at pick_wbtest.mbt:117") } }
+  { let __mbt_aa_20447 = mbt_compat::str_has_prefix(now.text, first.text) && mbt_compat::utf16_len(now.text) > mbt_compat::utf16_len(first.text) + 2; let __mbt_aa_20448 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (first, now); mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_20447) { panic("assertion failed at pick_wbtest.mbt:116: " + __mbt_aa_20448) } }
+  { let __mbt_aa_20449 = t.list_offset(); let __mbt_aa_20450 = before; if !(__mbt_aa_20449 == __mbt_aa_20450) { panic("assert_eq failed at pick_wbtest.mbt:117") } }
   // lifting it tapped nothing: still picked
   t.run_for(sfbase::pick_bar_in_ms)
-  { let __mbt_aa_20339 = picking_now(t).text; let __mbt_aa_20340 = now.text; if !(__mbt_aa_20339 == __mbt_aa_20340) { panic("assert_eq failed at pick_wbtest.mbt:120") } }
+  { let __mbt_aa_20451 = picking_now(t).text; let __mbt_aa_20452 = now.text; if !(__mbt_aa_20451 == __mbt_aa_20452) { panic("assert_eq failed at pick_wbtest.mbt:120") } }
   t.assert_idle()
 }
 
@@ -149,23 +149,23 @@ test "复制 puts the passage on the clipboard and lets go; 全选 takes all of 
   let own_bar = t.find("复制") is Some(_)
   bar_choose(t, "复制")
   t.frame()
-  { let __mbt_aa_20341 = t.clipboard(); let __mbt_aa_20342 = one; if !(__mbt_aa_20341 == __mbt_aa_20342) { panic("assert_eq failed at pick_wbtest.mbt:134") } }
-  { let __mbt_aa_20343 = t.picking() is Option::None; let __mbt_aa_20344 : String = "still picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20343) { panic("assertion failed at pick_wbtest.mbt:135: " + __mbt_aa_20344) } }
+  { let __mbt_aa_20453 = t.clipboard(); let __mbt_aa_20454 = one; if !(__mbt_aa_20453 == __mbt_aa_20454) { panic("assert_eq failed at pick_wbtest.mbt:134") } }
+  { let __mbt_aa_20455 = t.picking() is Option::None; let __mbt_aa_20456 : String = "still picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20455) { panic("assertion failed at pick_wbtest.mbt:135: " + __mbt_aa_20456) } }
   if own_bar {
     // (said at once, read out: seen as it has come in, toast_said)
-    { let __mbt_aa_20345 = toast_said(t, "已复制"); mbt_compat::assert_true(__mbt_aa_20345, "pick_wbtest.mbt:138") }
+    { let __mbt_aa_20457 = toast_said(t, "已复制"); mbt_compat::assert_true(__mbt_aa_20457, "pick_wbtest.mbt:138") }
     t.run_for(motion::presence_in_ms)
-    { let __mbt_aa_20346 = t.find("已复制") is Some(_); mbt_compat::assert_true(__mbt_aa_20346, "pick_wbtest.mbt:140") }
+    { let __mbt_aa_20458 = t.find("已复制") is Some(_); mbt_compat::assert_true(__mbt_aa_20458, "pick_wbtest.mbt:140") }
     // (its toast gone: it says 已复制 over the composer, where the bar of the next passage picked stands)
     t.run_for(sf::toast_ms)
   }
   hold_on(t, "做完了：列表、跳到最新的按钮") |> ignore
   bar_choose(t, "全选")
   t.frame()
-  { let __mbt_aa_20347 = mbt_compat::str_has_prefix(picking_now(t).text, "做完了：列表、跳到最新的按钮"); let __mbt_aa_20348 : String = "\{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20347) { panic("assertion failed at pick_wbtest.mbt:147: " + __mbt_aa_20348) } }
+  { let __mbt_aa_20459 = mbt_compat::str_has_prefix(picking_now(t).text, "做完了：列表、跳到最新的按钮"); let __mbt_aa_20460 : String = "\{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20459) { panic("assertion failed at pick_wbtest.mbt:147: " + __mbt_aa_20460) } }
   bar_choose(t, "复制")
   t.frame()
-  { let __mbt_aa_20349 = mbt_compat::str_has_prefix(t.clipboard(), "做完了：列表、跳到最新的按钮"); mbt_compat::assert_true(__mbt_aa_20349, "pick_wbtest.mbt:150") }
+  { let __mbt_aa_20461 = mbt_compat::str_has_prefix(t.clipboard(), "做完了：列表、跳到最新的按钮"); mbt_compat::assert_true(__mbt_aa_20461, "pick_wbtest.mbt:150") }
 }
 
 ///|
@@ -173,42 +173,42 @@ test "a message that did not go: a finger can select and copy its words" {
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("chat-failed")
-  let src : sfbase::Source = { let __mbt_su_b_20350 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20350.topic_read, topic_key: __mbt_su_b_20350.topic_key, topic_keyed: __mbt_su_b_20350.topic_keyed, topic_scope: __mbt_su_b_20350.topic_scope, topic_alive: __mbt_su_b_20350.topic_alive, topic_lease_own: __mbt_su_b_20350.topic_lease_own, waits: __mbt_su_b_20350.waits, generation: __mbt_su_b_20350.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_20462 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20462.topic_read, topic_key: __mbt_su_b_20462.topic_key, topic_keyed: __mbt_su_b_20462.topic_keyed, topic_scope: __mbt_su_b_20462.topic_scope, topic_alive: __mbt_su_b_20462.topic_alive, topic_lease_own: __mbt_su_b_20462.topic_lease_own, waits: __mbt_su_b_20462.waits, generation: __mbt_su_b_20462.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_20350.call_bytes, read_bytes: __mbt_su_b_20350.read_bytes, read_going: __mbt_su_b_20350.read_going, stream: __mbt_su_b_20350.stream, cancel: __mbt_su_b_20350.cancel, sign_in: __mbt_su_b_20350.sign_in, signing_in: __mbt_su_b_20350.signing_in, sign_in_step: __mbt_su_b_20350.sign_in_step, picture: __mbt_su_b_20350.picture, picture_waits: __mbt_su_b_20350.picture_waits, fatal: __mbt_su_b_20350.fatal, file: __mbt_su_b_20350.file, poster: __mbt_su_b_20350.poster, draft_picture: __mbt_su_b_20350.draft_picture, images: __mbt_su_b_20350.images, now: __mbt_su_b_20350.now, leave: __mbt_su_b_20350.leave, release: __mbt_su_b_20350.release, refresh: __mbt_su_b_20350.refresh, read_only: __mbt_su_b_20350.read_only, reads_ahead: __mbt_su_b_20350.reads_ahead, asks_devices: __mbt_su_b_20350.asks_devices, asks_outline: __mbt_su_b_20350.asks_outline, switches_ahead: __mbt_su_b_20350.switches_ahead, asks_station_updates: __mbt_su_b_20350.asks_station_updates, asks_station_move: __mbt_su_b_20350.asks_station_move, asks_station_workspaces: __mbt_su_b_20350.asks_station_workspaces, asks_terminals: __mbt_su_b_20350.asks_terminals, asks_agent_rates: __mbt_su_b_20350.asks_agent_rates, swr_views: __mbt_su_b_20350.swr_views, gates_opens: __mbt_su_b_20350.gates_opens } }
+  }, call_bytes: __mbt_su_b_20462.call_bytes, read_bytes: __mbt_su_b_20462.read_bytes, read_going: __mbt_su_b_20462.read_going, stream: __mbt_su_b_20462.stream, cancel: __mbt_su_b_20462.cancel, sign_in: __mbt_su_b_20462.sign_in, signing_in: __mbt_su_b_20462.signing_in, sign_in_step: __mbt_su_b_20462.sign_in_step, picture: __mbt_su_b_20462.picture, picture_waits: __mbt_su_b_20462.picture_waits, fatal: __mbt_su_b_20462.fatal, file: __mbt_su_b_20462.file, poster: __mbt_su_b_20462.poster, draft_picture: __mbt_su_b_20462.draft_picture, images: __mbt_su_b_20462.images, now: __mbt_su_b_20462.now, leave: __mbt_su_b_20462.leave, release: __mbt_su_b_20462.release, refresh: __mbt_su_b_20462.refresh, read_only: __mbt_su_b_20462.read_only, reads_ahead: __mbt_su_b_20462.reads_ahead, asks_devices: __mbt_su_b_20462.asks_devices, asks_outline: __mbt_su_b_20462.asks_outline, switches_ahead: __mbt_su_b_20462.switches_ahead, asks_station_updates: __mbt_su_b_20462.asks_station_updates, asks_station_move: __mbt_su_b_20462.asks_station_move, asks_station_workspaces: __mbt_su_b_20462.asks_station_workspaces, asks_terminals: __mbt_su_b_20462.asks_terminals, asks_agent_rates: __mbt_su_b_20462.asks_agent_rates, swr_views: __mbt_su_b_20462.swr_views, gates_opens: __mbt_su_b_20462.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/pick_wbtest.mbt:166:11-166:100@stillfail")
   t.run_for(ui::move_most_ms)
   let words = "好，就按这个改，顺便把深色模式的截图也换掉"
-  { let __mbt_aa_20351 = t.find("未发送") is Some(_); mbt_compat::assert_true(__mbt_aa_20351, "pick_wbtest.mbt:169") }
+  { let __mbt_aa_20463 = t.find("未发送") is Some(_); mbt_compat::assert_true(__mbt_aa_20463, "pick_wbtest.mbt:169") }
   hold_on(t, words) |> ignore
   let one = picking_now(t).text
-  { let __mbt_aa_20352 = bar_offers(t, "复制"); mbt_compat::assert_true(__mbt_aa_20352, "pick_wbtest.mbt:172") }
+  { let __mbt_aa_20464 = bar_offers(t, "复制"); mbt_compat::assert_true(__mbt_aa_20464, "pick_wbtest.mbt:172") }
   // The passage can be quoted too; there is no message at the station to link to or share yet.
-  { let __mbt_aa_20353 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20353, "pick_wbtest.mbt:174") }
-  { let __mbt_aa_20354 = t.query(.Button, label="复制消息链接") is Option::None; mbt_compat::assert_true(__mbt_aa_20354, "pick_wbtest.mbt:175") }
-  { let __mbt_aa_20355 = t.query(.Button, label="多选") is Option::None; mbt_compat::assert_true(__mbt_aa_20355, "pick_wbtest.mbt:176") }
-  { let __mbt_aa_20356 = bar_offers(t, "多选"); mbt_compat::assert_false(__mbt_aa_20356, "pick_wbtest.mbt:177") }
-  { let __mbt_aa_20357 = bar_offers(t, "复制链接"); mbt_compat::assert_false(__mbt_aa_20357, "pick_wbtest.mbt:178") }
+  { let __mbt_aa_20465 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20465, "pick_wbtest.mbt:174") }
+  { let __mbt_aa_20466 = t.query(.Button, label="复制消息链接") is Option::None; mbt_compat::assert_true(__mbt_aa_20466, "pick_wbtest.mbt:175") }
+  { let __mbt_aa_20467 = t.query(.Button, label="多选") is Option::None; mbt_compat::assert_true(__mbt_aa_20467, "pick_wbtest.mbt:176") }
+  { let __mbt_aa_20468 = bar_offers(t, "多选"); mbt_compat::assert_false(__mbt_aa_20468, "pick_wbtest.mbt:177") }
+  { let __mbt_aa_20469 = bar_offers(t, "复制链接"); mbt_compat::assert_false(__mbt_aa_20469, "pick_wbtest.mbt:178") }
   bar_choose(t, "复制")
-  { let __mbt_aa_20358 = t.clipboard(); let __mbt_aa_20359 = one; if !(__mbt_aa_20358 == __mbt_aa_20359) { panic("assert_eq failed at pick_wbtest.mbt:180") } }
+  { let __mbt_aa_20470 = t.clipboard(); let __mbt_aa_20471 = one; if !(__mbt_aa_20470 == __mbt_aa_20471) { panic("assert_eq failed at pick_wbtest.mbt:180") } }
   t.run_for(sf::toast_ms)
   hold_on(t, words) |> ignore
   bar_choose(t, "全选")
   bar_choose(t, "复制")
-  { let __mbt_aa_20360 = t.clipboard(); let __mbt_aa_20361 = words; if !(__mbt_aa_20360 == __mbt_aa_20361) { panic("assert_eq failed at pick_wbtest.mbt:185") } }
-  { let __mbt_aa_20362 = t.find("未发送") is Some(_); mbt_compat::assert_true(__mbt_aa_20362, "pick_wbtest.mbt:186") }
+  { let __mbt_aa_20472 = t.clipboard(); let __mbt_aa_20473 = words; if !(__mbt_aa_20472 == __mbt_aa_20473) { panic("assert_eq failed at pick_wbtest.mbt:185") } }
+  { let __mbt_aa_20474 = t.find("未发送") is Some(_); mbt_compat::assert_true(__mbt_aa_20474, "pick_wbtest.mbt:186") }
   t.run_for(sf::toast_ms)
   hold_on(t, words) |> ignore
   // (each chosen on the bar as it stands: no frame between)
   bar_choose(t, "全选")
   bar_choose(t, "引用")
   let quoted = named(calls, "composer.quote")
-  { let __mbt_aa_20363 = quoted.length(); let __mbt_aa_20364 = 1; if !(__mbt_aa_20363 == __mbt_aa_20364) { panic("assert_eq failed at pick_wbtest.mbt:193") } }
+  { let __mbt_aa_20475 = quoted.length(); let __mbt_aa_20476 = 1; if !(__mbt_aa_20475 == __mbt_aa_20476) { panic("assert_eq failed at pick_wbtest.mbt:193") } }
   let q = settings::field(Some(quoted[0].params), "quote")
-  { let __mbt_aa_20365 = settings::text(q, "text"); let __mbt_aa_20366 = words; if !(__mbt_aa_20365 == __mbt_aa_20366) { panic("assert_eq failed at pick_wbtest.mbt:195") } }
-  { let __mbt_aa_20367 = settings::text(q, "ts"); let __mbt_aa_20368 = ""; if !(__mbt_aa_20367 == __mbt_aa_20368) { panic("assert_eq failed at pick_wbtest.mbt:196") } }
+  { let __mbt_aa_20477 = settings::text(q, "text"); let __mbt_aa_20478 = words; if !(__mbt_aa_20477 == __mbt_aa_20478) { panic("assert_eq failed at pick_wbtest.mbt:195") } }
+  { let __mbt_aa_20479 = settings::text(q, "ts"); let __mbt_aa_20480 = ""; if !(__mbt_aa_20479 == __mbt_aa_20480) { panic("assert_eq failed at pick_wbtest.mbt:196") } }
 }
 
 ///|
@@ -220,12 +220,12 @@ test "a message on its way: a finger can select and copy its words" {
   t.run_for(ui::move_most_ms)
   let words = "好，就按这个改，顺便把深色模式的截图也换掉"
   hold_on(t, words) |> ignore
-  { let __mbt_aa_20369 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20369, "pick_wbtest.mbt:208") }
+  { let __mbt_aa_20481 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20481, "pick_wbtest.mbt:208") }
   bar_choose(t, "全选")
   t.frame()
   bar_choose(t, "复制")
   t.frame()
-  { let __mbt_aa_20370 = t.clipboard(); let __mbt_aa_20371 = words; if !(__mbt_aa_20370 == __mbt_aa_20371) { panic("assert_eq failed at pick_wbtest.mbt:213") } }
+  { let __mbt_aa_20482 = t.clipboard(); let __mbt_aa_20483 = words; if !(__mbt_aa_20482 == __mbt_aa_20483) { panic("assert_eq failed at pick_wbtest.mbt:213") } }
 }
 
 ///|
@@ -235,10 +235,10 @@ test "a message picked on its way and then delivered keeps its selection and quo
   let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_20372 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20372.topic_read, topic_key: __mbt_su_b_20372.topic_key, topic_keyed: __mbt_su_b_20372.topic_keyed, topic_scope: __mbt_su_b_20372.topic_scope, topic_alive: __mbt_su_b_20372.topic_alive, topic_lease_own: __mbt_su_b_20372.topic_lease_own, waits: __mbt_su_b_20372.waits, generation: __mbt_su_b_20372.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_20484 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20484.topic_read, topic_key: __mbt_su_b_20484.topic_key, topic_keyed: __mbt_su_b_20484.topic_keyed, topic_scope: __mbt_su_b_20484.topic_scope, topic_alive: __mbt_su_b_20484.topic_alive, topic_lease_own: __mbt_su_b_20484.topic_lease_own, waits: __mbt_su_b_20484.waits, generation: __mbt_su_b_20484.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_20372.call_bytes, read_bytes: __mbt_su_b_20372.read_bytes, read_going: __mbt_su_b_20372.read_going, stream: __mbt_su_b_20372.stream, cancel: __mbt_su_b_20372.cancel, sign_in: __mbt_su_b_20372.sign_in, signing_in: __mbt_su_b_20372.signing_in, sign_in_step: __mbt_su_b_20372.sign_in_step, picture: __mbt_su_b_20372.picture, picture_waits: __mbt_su_b_20372.picture_waits, fatal: __mbt_su_b_20372.fatal, file: __mbt_su_b_20372.file, poster: __mbt_su_b_20372.poster, draft_picture: __mbt_su_b_20372.draft_picture, images: __mbt_su_b_20372.images, now: __mbt_su_b_20372.now, leave: __mbt_su_b_20372.leave, release: __mbt_su_b_20372.release, refresh: __mbt_su_b_20372.refresh, read_only: __mbt_su_b_20372.read_only, reads_ahead: __mbt_su_b_20372.reads_ahead, asks_devices: __mbt_su_b_20372.asks_devices, asks_outline: __mbt_su_b_20372.asks_outline, switches_ahead: __mbt_su_b_20372.switches_ahead, asks_station_updates: __mbt_su_b_20372.asks_station_updates, asks_station_move: __mbt_su_b_20372.asks_station_move, asks_station_workspaces: __mbt_su_b_20372.asks_station_workspaces, asks_terminals: __mbt_su_b_20372.asks_terminals, asks_agent_rates: __mbt_su_b_20372.asks_agent_rates, swr_views: __mbt_su_b_20372.swr_views, gates_opens: __mbt_su_b_20372.gates_opens } }
+  }, call_bytes: __mbt_su_b_20484.call_bytes, read_bytes: __mbt_su_b_20484.read_bytes, read_going: __mbt_su_b_20484.read_going, stream: __mbt_su_b_20484.stream, cancel: __mbt_su_b_20484.cancel, sign_in: __mbt_su_b_20484.sign_in, signing_in: __mbt_su_b_20484.signing_in, sign_in_step: __mbt_su_b_20484.sign_in_step, picture: __mbt_su_b_20484.picture, picture_waits: __mbt_su_b_20484.picture_waits, fatal: __mbt_su_b_20484.fatal, file: __mbt_su_b_20484.file, poster: __mbt_su_b_20484.poster, draft_picture: __mbt_su_b_20484.draft_picture, images: __mbt_su_b_20484.images, now: __mbt_su_b_20484.now, leave: __mbt_su_b_20484.leave, release: __mbt_su_b_20484.release, refresh: __mbt_su_b_20484.refresh, read_only: __mbt_su_b_20484.read_only, reads_ahead: __mbt_su_b_20484.reads_ahead, asks_devices: __mbt_su_b_20484.asks_devices, asks_outline: __mbt_su_b_20484.asks_outline, switches_ahead: __mbt_su_b_20484.switches_ahead, asks_station_updates: __mbt_su_b_20484.asks_station_updates, asks_station_move: __mbt_su_b_20484.asks_station_move, asks_station_workspaces: __mbt_su_b_20484.asks_station_workspaces, asks_terminals: __mbt_su_b_20484.asks_terminals, asks_agent_rates: __mbt_su_b_20484.asks_agent_rates, swr_views: __mbt_su_b_20484.swr_views, gates_opens: __mbt_su_b_20484.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/pick_wbtest.mbt:231:11-231:100@stillfail")
   t.run_for(ui::move_most_ms)
@@ -250,17 +250,17 @@ test "a message picked on its way and then delivered keeps its selection and quo
   let picked = picking_now(t)
   sffixture::fix_clock_set(clock, sffixture::fix_deliver_ms)
   t.draw()
-  { let __mbt_aa_20373 = mbt_compat::opt_map(t.picking(), fn(p) { p.text }); let __mbt_aa_20374 = Some(picked.text); if !(__mbt_aa_20373 == __mbt_aa_20374) { panic("assert_eq failed at pick_wbtest.mbt:241") } }
-  { let __mbt_aa_20375 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20375, "pick_wbtest.mbt:242") }
+  { let __mbt_aa_20485 = mbt_compat::opt_map(t.picking(), fn(p) { p.text }); let __mbt_aa_20486 = Some(picked.text); if !(__mbt_aa_20485 == __mbt_aa_20486) { panic("assert_eq failed at pick_wbtest.mbt:241") } }
+  { let __mbt_aa_20487 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20487, "pick_wbtest.mbt:242") }
   bar_choose(t, "全选")
   t.frame()
   bar_choose(t, "引用")
   t.frame()
   let quoted = named(calls, "composer.quote")
-  { let __mbt_aa_20376 = quoted.length(); let __mbt_aa_20377 = 1; if !(__mbt_aa_20376 == __mbt_aa_20377) { panic("assert_eq failed at pick_wbtest.mbt:248") } }
+  { let __mbt_aa_20488 = quoted.length(); let __mbt_aa_20489 = 1; if !(__mbt_aa_20488 == __mbt_aa_20489) { panic("assert_eq failed at pick_wbtest.mbt:248") } }
   let q = settings::field(Some(quoted[0].params), "quote")
-  { let __mbt_aa_20378 = settings::text(q, "text"); let __mbt_aa_20379 = "测试一下"; if !(__mbt_aa_20378 == __mbt_aa_20379) { panic("assert_eq failed at pick_wbtest.mbt:250") } }
-  { let __mbt_aa_20380 = mbt_compat::str_has_prefix(settings::text(q, "ts"), "sent"); mbt_compat::assert_true(__mbt_aa_20380, "pick_wbtest.mbt:251") }
+  { let __mbt_aa_20490 = settings::text(q, "text"); let __mbt_aa_20491 = "测试一下"; if !(__mbt_aa_20490 == __mbt_aa_20491) { panic("assert_eq failed at pick_wbtest.mbt:250") } }
+  { let __mbt_aa_20492 = mbt_compat::str_has_prefix(settings::text(q, "ts"), "sent"); mbt_compat::assert_true(__mbt_aa_20492, "pick_wbtest.mbt:251") }
   sffixture::fix_clock.v = Option::None
 }
 
@@ -270,28 +270,28 @@ test "⋯ on the bar opens the labeled whole-message menu (复制消息 / 复制
   let t = fake_core(calls)
   hold_on(t, "做完了：列表、跳到最新的按钮") |> ignore
   // Selection bar shows labeled selection actions + single ⋯ overflow, never unlabeled 多选/复制链接 marks.
-  { let __mbt_aa_20381 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20381, "pick_wbtest.mbt:261") }
-  { let __mbt_aa_20382 = bar_offers(t, "复制"); mbt_compat::assert_true(__mbt_aa_20382, "pick_wbtest.mbt:262") }
-  { let __mbt_aa_20383 = bar_offers(t, "分享图"); mbt_compat::assert_true(__mbt_aa_20383, "pick_wbtest.mbt:263") }
-  { let __mbt_aa_20384 = bar_offers(t, "全选"); mbt_compat::assert_true(__mbt_aa_20384, "pick_wbtest.mbt:264") }
-  { let __mbt_aa_20385 = t.query(.Button, label="多选") is Option::None; let __mbt_aa_20386 : String = "多选 must live inside ⋯ menu, not as unlabeled mark"; if !(__mbt_aa_20385) { panic("assertion failed at pick_wbtest.mbt:265: " + __mbt_aa_20386) } }
-  { let __mbt_aa_20387 = t.query(.Button, label="复制链接") is Option::None; let __mbt_aa_20388 : String = "复制链接 must live inside ⋯ menu, not as unlabeled mark"; if !(__mbt_aa_20387) { panic("assertion failed at pick_wbtest.mbt:266: " + __mbt_aa_20388) } }
+  { let __mbt_aa_20493 = bar_offers(t, "引用"); mbt_compat::assert_true(__mbt_aa_20493, "pick_wbtest.mbt:261") }
+  { let __mbt_aa_20494 = bar_offers(t, "复制"); mbt_compat::assert_true(__mbt_aa_20494, "pick_wbtest.mbt:262") }
+  { let __mbt_aa_20495 = bar_offers(t, "分享图"); mbt_compat::assert_true(__mbt_aa_20495, "pick_wbtest.mbt:263") }
+  { let __mbt_aa_20496 = bar_offers(t, "全选"); mbt_compat::assert_true(__mbt_aa_20496, "pick_wbtest.mbt:264") }
+  { let __mbt_aa_20497 = t.query(.Button, label="多选") is Option::None; let __mbt_aa_20498 : String = "多选 must live inside ⋯ menu, not as unlabeled mark"; if !(__mbt_aa_20497) { panic("assertion failed at pick_wbtest.mbt:265: " + __mbt_aa_20498) } }
+  { let __mbt_aa_20499 = t.query(.Button, label="复制链接") is Option::None; let __mbt_aa_20500 : String = "复制链接 must live inside ⋯ menu, not as unlabeled mark"; if !(__mbt_aa_20499) { panic("assertion failed at pick_wbtest.mbt:266: " + __mbt_aa_20500) } }
   t.click(.Button, label="更多操作")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20389 = t.picking() is Option::None; let __mbt_aa_20390 : String = "still picked after ⋯: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20389) { panic("assertion failed at pick_wbtest.mbt:269: " + __mbt_aa_20390) } }
-  { let __mbt_aa_20391 = sfbase::message_more.get() != ""; let __mbt_aa_20392 : String = "target message row must stay highlighted while ⋯ menu is open"; if !(__mbt_aa_20391) { panic("assertion failed at pick_wbtest.mbt:270: " + __mbt_aa_20392) } }
-  { let __mbt_aa_20393 = t.find("复制消息") is Some(_); let __mbt_aa_20394 : String = "expected 复制消息 in ⋯ menu"; if !(__mbt_aa_20393) { panic("assertion failed at pick_wbtest.mbt:271: " + __mbt_aa_20394) } }
-  { let __mbt_aa_20395 = t.find("复制消息链接") is Some(_); let __mbt_aa_20396 : String = "expected 复制消息链接 in ⋯ menu"; if !(__mbt_aa_20395) { panic("assertion failed at pick_wbtest.mbt:272: " + __mbt_aa_20396) } }
-  { let __mbt_aa_20397 = t.find("多选") is Some(_); let __mbt_aa_20398 : String = "expected 多选 in ⋯ menu"; if !(__mbt_aa_20397) { panic("assertion failed at pick_wbtest.mbt:273: " + __mbt_aa_20398) } }
+  { let __mbt_aa_20501 = t.picking() is Option::None; let __mbt_aa_20502 : String = "still picked after ⋯: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20501) { panic("assertion failed at pick_wbtest.mbt:269: " + __mbt_aa_20502) } }
+  { let __mbt_aa_20503 = sfbase::message_more.get() != ""; let __mbt_aa_20504 : String = "target message row must stay highlighted while ⋯ menu is open"; if !(__mbt_aa_20503) { panic("assertion failed at pick_wbtest.mbt:270: " + __mbt_aa_20504) } }
+  { let __mbt_aa_20505 = t.find("复制消息") is Some(_); let __mbt_aa_20506 : String = "expected 复制消息 in ⋯ menu"; if !(__mbt_aa_20505) { panic("assertion failed at pick_wbtest.mbt:271: " + __mbt_aa_20506) } }
+  { let __mbt_aa_20507 = t.find("复制消息链接") is Some(_); let __mbt_aa_20508 : String = "expected 复制消息链接 in ⋯ menu"; if !(__mbt_aa_20507) { panic("assertion failed at pick_wbtest.mbt:272: " + __mbt_aa_20508) } }
+  { let __mbt_aa_20509 = t.find("多选") is Some(_); let __mbt_aa_20510 : String = "expected 多选 in ⋯ menu"; if !(__mbt_aa_20509) { panic("assertion failed at pick_wbtest.mbt:273: " + __mbt_aa_20510) } }
   t.tap_text("多选")
   t.frame()
-  { let __mbt_aa_20399 = sfbase::message_more.get(); let __mbt_aa_20400 = ""; let __mbt_aa_20401 : String = "message highlight must clear after choosing 多选 from ⋯ menu"; if !(__mbt_aa_20399 == __mbt_aa_20400) { panic("assert_eq failed at pick_wbtest.mbt:276" + ": " + __mbt_aa_20401) } }
+  { let __mbt_aa_20511 = sfbase::message_more.get(); let __mbt_aa_20512 = ""; let __mbt_aa_20513 : String = "message highlight must clear after choosing 多选 from ⋯ menu"; if !(__mbt_aa_20511 == __mbt_aa_20512) { panic("assert_eq failed at pick_wbtest.mbt:276" + ": " + __mbt_aa_20513) } }
   let asked = named(calls, "chat.publishPreview")
-  { let __mbt_aa_20402 = asked.length(); let __mbt_aa_20403 = 1; if !(__mbt_aa_20402 == __mbt_aa_20403) { panic("assert_eq failed at pick_wbtest.mbt:278") } }
-  { let __mbt_aa_20404 = settings::text(Some(asked[0].params), "station"); let __mbt_aa_20405 = "ws1/st1"; if !(__mbt_aa_20404 == __mbt_aa_20405) { panic("assert_eq failed at pick_wbtest.mbt:279") } }
-  { let __mbt_aa_20406 = settings::number(Some(asked[0].params), "thread"); let __mbt_aa_20407 = 7.0; if !(__mbt_aa_20406 == __mbt_aa_20407) { panic("assert_eq failed at pick_wbtest.mbt:280") } }
+  { let __mbt_aa_20514 = asked.length(); let __mbt_aa_20515 = 1; if !(__mbt_aa_20514 == __mbt_aa_20515) { panic("assert_eq failed at pick_wbtest.mbt:278") } }
+  { let __mbt_aa_20516 = settings::text(Some(asked[0].params), "station"); let __mbt_aa_20517 = "ws1/st1"; if !(__mbt_aa_20516 == __mbt_aa_20517) { panic("assert_eq failed at pick_wbtest.mbt:279") } }
+  { let __mbt_aa_20518 = settings::number(Some(asked[0].params), "thread"); let __mbt_aa_20519 = 7.0; if !(__mbt_aa_20518 == __mbt_aa_20519) { panic("assert_eq failed at pick_wbtest.mbt:280") } }
   // (the whole chat asked: the message ticked alone once it is read)
-  { let __mbt_aa_20408 = settings::field(Some(asked[0].params), "turn") is Option::None; mbt_compat::assert_true(__mbt_aa_20408, "pick_wbtest.mbt:282") }
+  { let __mbt_aa_20520 = settings::field(Some(asked[0].params), "turn") is Option::None; mbt_compat::assert_true(__mbt_aa_20520, "pick_wbtest.mbt:282") }
 }
 
 ///|
@@ -304,15 +304,15 @@ test "小屏触屏划词浮条：带文字的「分享图」可直接打开分�
       let words = "做完了：列表、跳到最新的按钮"
       hold_on(t, words) |> ignore
       let pill_label = if lang == "zh" { "分享图" } else { "Share" }
-      { let __mbt_aa_20409 = bar_offers(t, pill_label); let __mbt_aa_20410 : String = "missing \{pill_label} on touch bar (\{lang} \{mbt_compat::double_to_string(scale)})"; if !(__mbt_aa_20409) { panic("assertion failed at pick_wbtest.mbt:295: " + __mbt_aa_20410) } }
+      { let __mbt_aa_20521 = bar_offers(t, pill_label); let __mbt_aa_20522 : String = "missing \{pill_label} on touch bar (\{lang} \{mbt_compat::double_to_string(scale)})"; if !(__mbt_aa_20521) { panic("assertion failed at pick_wbtest.mbt:295: " + __mbt_aa_20522) } }
       let faults = t.audit()
-      { let __mbt_aa_20411 = faults; let __mbt_aa_20412 : String = "touch pick_bar audit failed (\{lang} \{mbt_compat::double_to_string(scale)}): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20411 == []) { panic("assert_eq failed at pick_wbtest.mbt:297" + ": " + __mbt_aa_20412) } }
+      { let __mbt_aa_20523 = faults; let __mbt_aa_20524 : String = "touch pick_bar audit failed (\{lang} \{mbt_compat::double_to_string(scale)}): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20523 == []) { panic("assert_eq failed at pick_wbtest.mbt:297" + ": " + __mbt_aa_20524) } }
       bar_choose(t, pill_label)
       t.run_for(ui::move_most_ms)
       let save_label = if lang == "zh" { "保存到相册" } else { "Save to Photos" }
-      { let __mbt_aa_20413 = t.find(save_label) is Some(_); let __mbt_aa_20414 : String = "share stage did not open from touch bar (\{lang} \{mbt_compat::double_to_string(scale)})"; if !(__mbt_aa_20413) { panic("assertion failed at pick_wbtest.mbt:301: " + __mbt_aa_20414) } }
+      { let __mbt_aa_20525 = t.find(save_label) is Some(_); let __mbt_aa_20526 : String = "share stage did not open from touch bar (\{lang} \{mbt_compat::double_to_string(scale)})"; if !(__mbt_aa_20525) { panic("assertion failed at pick_wbtest.mbt:301: " + __mbt_aa_20526) } }
       let stage_faults = t.audit()
-      { let __mbt_aa_20415 = stage_faults; let __mbt_aa_20416 : String = "share stage audit failed (\{lang} \{mbt_compat::double_to_string(scale)}): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stage_faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20415 == []) { panic("assert_eq failed at pick_wbtest.mbt:303" + ": " + __mbt_aa_20416) } }
+      { let __mbt_aa_20527 = stage_faults; let __mbt_aa_20528 : String = "share stage audit failed (\{lang} \{mbt_compat::double_to_string(scale)}): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = stage_faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20527 == []) { panic("assert_eq failed at pick_wbtest.mbt:303" + ": " + __mbt_aa_20528) } }
     }
   }
 }
@@ -329,10 +329,10 @@ test "a handle moves its end: the passage's end follows the finger" {
     slide(t, kx, ky, kx + 50.0, ky, 5)
     t.release(kx + 50.0, ky)
     let now = picking_now(t)
-    { let __mbt_aa_20418 = mbt_compat::str_has_prefix(now.text, first.text) && mbt_compat::utf16_len(now.text) > mbt_compat::utf16_len(first.text) + 2; let __mbt_aa_20419 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (first, now); mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_20418) { panic("assertion failed at pick_wbtest.mbt:321: " + __mbt_aa_20419) } }
+    { let __mbt_aa_20530 = mbt_compat::str_has_prefix(now.text, first.text) && mbt_compat::utf16_len(now.text) > mbt_compat::utf16_len(first.text) + 2; let __mbt_aa_20531 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (first, now); mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_20530) { panic("assertion failed at pick_wbtest.mbt:321: " + __mbt_aa_20531) } }
     t.assert_idle()
   } else {
-    { let __mbt_aa_20417 = "no end's handle: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; mbt_compat::fail(__mbt_aa_20417, "pick_wbtest.mbt:315") }
+    { let __mbt_aa_20529 = "no end's handle: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; mbt_compat::fail(__mbt_aa_20529, "pick_wbtest.mbt:315") }
   }
 }
 
@@ -372,7 +372,7 @@ fn long_answer_core(calls : Array[Made]) -> ui::Tester {
         }
         let o2 = o.copy()
         o2.set("messages", mbt_compat::MbtJson::array(all))
-        { let __mbt_su_b_20420 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::object(o2)), error: __mbt_su_b_20420.error, version: __mbt_su_b_20420.version } }
+        { let __mbt_su_b_20532 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::object(o2)), error: __mbt_su_b_20532.error, version: __mbt_su_b_20532.version } }
       }
       _ => tp
     }
@@ -387,33 +387,33 @@ test "a handle moved down lines to a short line and let go past its end: still p
   // (in the last message's first paragraph, its end's handle where a finger takes it)
   if t.picking() is Some(first) && mbt_compat::arr_get(first.ends, 1) is Some(Some((kx, ky))) {
 
-    { let __mbt_aa_20422 = long_answer[0].contains(first.text); let __mbt_aa_20423 : String = "\{mbt_compat::mbt_debug_render(((first).__mbt_debug_repr()))}"; if !(__mbt_aa_20422) { panic("assertion failed at pick_wbtest.mbt:381: " + __mbt_aa_20423) } }
+    { let __mbt_aa_20534 = long_answer[0].contains(first.text); let __mbt_aa_20535 : String = "\{mbt_compat::mbt_debug_render(((first).__mbt_debug_repr()))}"; if !(__mbt_aa_20534) { panic("assertion failed at pick_wbtest.mbt:381: " + __mbt_aa_20535) } }
     // the first paragraph runs over several lines
-    { let __mbt_aa_20424 = t.run_rects(long_answer[0]).length() > 3; let __mbt_aa_20425 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.run_rects(long_answer[0]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20424) { panic("assertion failed at pick_wbtest.mbt:383: " + __mbt_aa_20425) } }
+    { let __mbt_aa_20536 = t.run_rects(long_answer[0]).length() > 3; let __mbt_aa_20537 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.run_rects(long_answer[0]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20536) { panic("assertion failed at pick_wbtest.mbt:383: " + __mbt_aa_20537) } }
     // the short one: its line ends well short of the screen's right
-    match ({ let __mbt_ap_20427 = t.run_rects(long_answer[1]); if __mbt_ap_20427.length() >= 1 { let line = __mbt_ap_20427[0]; Option::Some({
+    match ({ let __mbt_ap_20539 = t.run_rects(long_answer[1]); if __mbt_ap_20539.length() >= 1 { let line = __mbt_ap_20539[0]; Option::Some({
 
-      { let __mbt_aa_20428 = line.0 + line.2 + 60.0 < 390.0; mbt_compat::assert_true(__mbt_aa_20428, "pick_wbtest.mbt:386") }
+      { let __mbt_aa_20540 = line.0 + line.2 + 60.0 < 390.0; mbt_compat::assert_true(__mbt_aa_20540, "pick_wbtest.mbt:386") }
       // the end's handle taken down to the short line, the finger past its end (as far from the line's middle as it took
       // the handle from its first line's): the end at the line's end, away from the finger
-      match ({ let __mbt_ap_20430 = t.run_rects(long_answer[0]); if __mbt_ap_20430.length() >= 1 { let held = __mbt_ap_20430[0]; Option::Some({
+      match ({ let __mbt_ap_20542 = t.run_rects(long_answer[0]); if __mbt_ap_20542.length() >= 1 { let held = __mbt_ap_20542[0]; Option::Some({
 
         let off = ky - (held.1 + held.3 / 2.0)
         let (tx, ty) = (line.0 + line.2 + 60.0, line.1 + line.3 / 2.0 + off)
         t.press_at(kx, ky)
         slide(t, kx, ky, tx, ty, 8)
         let now = picking_now(t)
-        { let __mbt_aa_20431 = mbt_compat::str_has_prefix(now.text, first.text) && mbt_compat::str_has_suffix(now.text, long_answer[1]); let __mbt_aa_20432 : String = "\{mbt_compat::mbt_debug_render(((now).__mbt_debug_repr()))}"; if !(__mbt_aa_20431) { panic("assertion failed at pick_wbtest.mbt:395: " + __mbt_aa_20432) } }
+        { let __mbt_aa_20543 = mbt_compat::str_has_prefix(now.text, first.text) && mbt_compat::str_has_suffix(now.text, long_answer[1]); let __mbt_aa_20544 : String = "\{mbt_compat::mbt_debug_render(((now).__mbt_debug_repr()))}"; if !(__mbt_aa_20543) { panic("assertion failed at pick_wbtest.mbt:395: " + __mbt_aa_20544) } }
         t.release(tx, ty)
         // let go: no tap away from it, the passage kept and its bar back over it
-        { let __mbt_aa_20433 = mbt_compat::opt_map(t.picking(), fn(p) { p.text }); let __mbt_aa_20434 = Some(now.text); if !(__mbt_aa_20433 == __mbt_aa_20434) { panic("assert_eq failed at pick_wbtest.mbt:398") } }
+        { let __mbt_aa_20545 = mbt_compat::opt_map(t.picking(), fn(p) { p.text }); let __mbt_aa_20546 = Some(now.text); if !(__mbt_aa_20545 == __mbt_aa_20546) { panic("assert_eq failed at pick_wbtest.mbt:398") } }
         t.frame()
-        { let __mbt_aa_20435 = bar_offers(t, "复制"); mbt_compat::assert_true(__mbt_aa_20435, "pick_wbtest.mbt:400") }
+        { let __mbt_aa_20547 = bar_offers(t, "复制"); mbt_compat::assert_true(__mbt_aa_20547, "pick_wbtest.mbt:400") }
         t.assert_idle()
-      }) } else { Option::None } }) { Option::Some(__mbt_gv_20436) => __mbt_gv_20436, Option::None => { { let __mbt_aa_20429 = "the first paragraph not drawn"; mbt_compat::fail(__mbt_aa_20429, "pick_wbtest.mbt:389") } } }
-    }) } else { Option::None } }) { Option::Some(__mbt_gv_20437) => __mbt_gv_20437, Option::None => { { let __mbt_aa_20426 = "the short paragraph not drawn"; mbt_compat::fail(__mbt_aa_20426, "pick_wbtest.mbt:385") } } }
+      }) } else { Option::None } }) { Option::Some(__mbt_gv_20548) => __mbt_gv_20548, Option::None => { { let __mbt_aa_20541 = "the first paragraph not drawn"; mbt_compat::fail(__mbt_aa_20541, "pick_wbtest.mbt:389") } } }
+    }) } else { Option::None } }) { Option::Some(__mbt_gv_20549) => __mbt_gv_20549, Option::None => { { let __mbt_aa_20538 = "the short paragraph not drawn"; mbt_compat::fail(__mbt_aa_20538, "pick_wbtest.mbt:385") } } }
   } else {
-    { let __mbt_aa_20421 = "no end's handle: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; mbt_compat::fail(__mbt_aa_20421, "pick_wbtest.mbt:379") }
+    { let __mbt_aa_20533 = "no end's handle: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; mbt_compat::fail(__mbt_aa_20533, "pick_wbtest.mbt:379") }
   }
 }
 
@@ -422,17 +422,17 @@ test "a tap anywhere else lets go of it, as back does" {
   let calls : Array[Made] = []
   let t = fake_core(calls)
   hold_on(t, "做完了：列表、跳到最新的按钮") |> ignore
-  { let __mbt_aa_20438 = t.picking() is Some(_); mbt_compat::assert_true(__mbt_aa_20438, "pick_wbtest.mbt:409") }
+  { let __mbt_aa_20550 = t.picking() is Some(_); mbt_compat::assert_true(__mbt_aa_20550, "pick_wbtest.mbt:409") }
   t.tap(195.0, 300.0)
   t.frame()
-  { let __mbt_aa_20439 = t.picking() is Option::None; let __mbt_aa_20440 : String = "still picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20439) { panic("assertion failed at pick_wbtest.mbt:412: " + __mbt_aa_20440) } }
+  { let __mbt_aa_20551 = t.picking() is Option::None; let __mbt_aa_20552 : String = "still picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20551) { panic("assertion failed at pick_wbtest.mbt:412: " + __mbt_aa_20552) } }
   hold_on(t, "做完了：列表、跳到最新的按钮") |> ignore
-  { let __mbt_aa_20441 = t.picking() is Some(_); mbt_compat::assert_true(__mbt_aa_20441, "pick_wbtest.mbt:414") }
+  { let __mbt_aa_20553 = t.picking() is Some(_); mbt_compat::assert_true(__mbt_aa_20553, "pick_wbtest.mbt:414") }
   t.back()
   t.frame()
-  { let __mbt_aa_20442 = t.picking() is Option::None; let __mbt_aa_20443 : String = "still picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20442) { panic("assertion failed at pick_wbtest.mbt:417: " + __mbt_aa_20443) } }
+  { let __mbt_aa_20554 = t.picking() is Option::None; let __mbt_aa_20555 : String = "still picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20554) { panic("assertion failed at pick_wbtest.mbt:417: " + __mbt_aa_20555) } }
   // the chat is still the page shown (back let go of the pick only)
-  { let __mbt_aa_20444 = sfbase::app.nav.depth(); let __mbt_aa_20445 = 2; if !(__mbt_aa_20444 == __mbt_aa_20445) { panic("assert_eq failed at pick_wbtest.mbt:419") } }
+  { let __mbt_aa_20556 = sfbase::app.nav.depth(); let __mbt_aa_20557 = 2; if !(__mbt_aa_20556 == __mbt_aa_20557) { panic("assert_eq failed at pick_wbtest.mbt:419") } }
 }
 
 ///|
@@ -444,21 +444,21 @@ test "小屏, a chat only in Feishu: a finger held on what was said there offers
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("chat-feishu")
-  let src : sfbase::Source = { let __mbt_su_b_20446 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20446.topic_read, topic_key: __mbt_su_b_20446.topic_key, topic_keyed: __mbt_su_b_20446.topic_keyed, topic_scope: __mbt_su_b_20446.topic_scope, topic_alive: __mbt_su_b_20446.topic_alive, topic_lease_own: __mbt_su_b_20446.topic_lease_own, waits: __mbt_su_b_20446.waits, generation: __mbt_su_b_20446.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_20558 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_20558.topic_read, topic_key: __mbt_su_b_20558.topic_key, topic_keyed: __mbt_su_b_20558.topic_keyed, topic_scope: __mbt_su_b_20558.topic_scope, topic_alive: __mbt_su_b_20558.topic_alive, topic_lease_own: __mbt_su_b_20558.topic_lease_own, waits: __mbt_su_b_20558.waits, generation: __mbt_su_b_20558.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_20446.call_bytes, read_bytes: __mbt_su_b_20446.read_bytes, read_going: __mbt_su_b_20446.read_going, stream: __mbt_su_b_20446.stream, cancel: __mbt_su_b_20446.cancel, sign_in: __mbt_su_b_20446.sign_in, signing_in: __mbt_su_b_20446.signing_in, sign_in_step: __mbt_su_b_20446.sign_in_step, picture: __mbt_su_b_20446.picture, picture_waits: __mbt_su_b_20446.picture_waits, fatal: __mbt_su_b_20446.fatal, file: __mbt_su_b_20446.file, poster: __mbt_su_b_20446.poster, draft_picture: __mbt_su_b_20446.draft_picture, images: __mbt_su_b_20446.images, now: __mbt_su_b_20446.now, leave: __mbt_su_b_20446.leave, release: __mbt_su_b_20446.release, refresh: __mbt_su_b_20446.refresh, read_only: __mbt_su_b_20446.read_only, reads_ahead: __mbt_su_b_20446.reads_ahead, asks_devices: __mbt_su_b_20446.asks_devices, asks_outline: __mbt_su_b_20446.asks_outline, switches_ahead: __mbt_su_b_20446.switches_ahead, asks_station_updates: __mbt_su_b_20446.asks_station_updates, asks_station_move: __mbt_su_b_20446.asks_station_move, asks_station_workspaces: __mbt_su_b_20446.asks_station_workspaces, asks_terminals: __mbt_su_b_20446.asks_terminals, asks_agent_rates: __mbt_su_b_20446.asks_agent_rates, swr_views: __mbt_su_b_20446.swr_views, gates_opens: __mbt_su_b_20446.gates_opens } }
+  }, call_bytes: __mbt_su_b_20558.call_bytes, read_bytes: __mbt_su_b_20558.read_bytes, read_going: __mbt_su_b_20558.read_going, stream: __mbt_su_b_20558.stream, cancel: __mbt_su_b_20558.cancel, sign_in: __mbt_su_b_20558.sign_in, signing_in: __mbt_su_b_20558.signing_in, sign_in_step: __mbt_su_b_20558.sign_in_step, picture: __mbt_su_b_20558.picture, picture_waits: __mbt_su_b_20558.picture_waits, fatal: __mbt_su_b_20558.fatal, file: __mbt_su_b_20558.file, poster: __mbt_su_b_20558.poster, draft_picture: __mbt_su_b_20558.draft_picture, images: __mbt_su_b_20558.images, now: __mbt_su_b_20558.now, leave: __mbt_su_b_20558.leave, release: __mbt_su_b_20558.release, refresh: __mbt_su_b_20558.refresh, read_only: __mbt_su_b_20558.read_only, reads_ahead: __mbt_su_b_20558.reads_ahead, asks_devices: __mbt_su_b_20558.asks_devices, asks_outline: __mbt_su_b_20558.asks_outline, switches_ahead: __mbt_su_b_20558.switches_ahead, asks_station_updates: __mbt_su_b_20558.asks_station_updates, asks_station_move: __mbt_su_b_20558.asks_station_move, asks_station_workspaces: __mbt_su_b_20558.asks_station_workspaces, asks_terminals: __mbt_su_b_20558.asks_terminals, asks_agent_rates: __mbt_su_b_20558.asks_agent_rates, swr_views: __mbt_su_b_20558.swr_views, gates_opens: __mbt_su_b_20558.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "飞书群消息排查", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/pick_wbtest.mbt:440:11-440:100@stillfail")
   t.run_for(ui::move_most_ms)
   hold_on(t, "已经定位到飞书接入会话") |> ignore
   let one = picking_now(t).text
-  { let __mbt_aa_20447 = mbt_compat::arr_filter(["引用", "复制", "全选", "多选", "复制链接"], fn(i) { bar_offers(t, i) }); let __mbt_aa_20448 = ["引用", "复制", "全选"]; if !(__mbt_aa_20447 == __mbt_aa_20448) { panic("assert_eq failed at pick_wbtest.mbt:444") } }
+  { let __mbt_aa_20559 = mbt_compat::arr_filter(["引用", "复制", "全选", "多选", "复制链接"], fn(i) { bar_offers(t, i) }); let __mbt_aa_20560 = ["引用", "复制", "全选"]; if !(__mbt_aa_20559 == __mbt_aa_20560) { panic("assert_eq failed at pick_wbtest.mbt:444") } }
   bar_choose(t, "引用")
   t.frame()
   let quoted = named(calls, "composer.quote")
-  { let __mbt_aa_20449 = quoted.length(); let __mbt_aa_20450 = 1; if !(__mbt_aa_20449 == __mbt_aa_20450) { panic("assert_eq failed at pick_wbtest.mbt:448") } }
+  { let __mbt_aa_20561 = quoted.length(); let __mbt_aa_20562 = 1; if !(__mbt_aa_20561 == __mbt_aa_20562) { panic("assert_eq failed at pick_wbtest.mbt:448") } }
   let q = settings::field(Some(quoted[0].params), "quote")
-  { let __mbt_aa_20451 = (settings::text(q, "text"), settings::text(q, "ts"), settings::text(q, "role"), settings::text(q, "author")); let __mbt_aa_20452 = (one, "", "agent", "Claude"); if !(__mbt_aa_20451 == __mbt_aa_20452) { panic("assert_eq failed at pick_wbtest.mbt:450") } }
-  { let __mbt_aa_20453 = t.picking() is Option::None; let __mbt_aa_20454 : String = "still picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20453) { panic("assertion failed at pick_wbtest.mbt:451: " + __mbt_aa_20454) } }
+  { let __mbt_aa_20563 = (settings::text(q, "text"), settings::text(q, "ts"), settings::text(q, "role"), settings::text(q, "author")); let __mbt_aa_20564 = (one, "", "agent", "Claude"); if !(__mbt_aa_20563 == __mbt_aa_20564) { panic("assert_eq failed at pick_wbtest.mbt:450") } }
+  { let __mbt_aa_20565 = t.picking() is Option::None; let __mbt_aa_20566 : String = "still picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_20565) { panic("assertion failed at pick_wbtest.mbt:451: " + __mbt_aa_20566) } }
 }

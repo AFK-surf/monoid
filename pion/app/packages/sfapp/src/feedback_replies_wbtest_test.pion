@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -45,28 +45,28 @@ fn feedback_core(calls : Array[Made], replied? : Bool, value? : mbt_compat::MbtJ
 test "a chat whose report the team replied on says so at the bottom of its list; one with none says nothing" {
   let calls : Array[Made] = []
   let t = feedback_core(calls)
-  { let __mbt_aa_12859 = t.find("still.fail 团队回复了 FB-12") is Some(_); mbt_compat::assert_true(__mbt_aa_12859, "feedback_replies_wbtest.mbt:43") }
-  { let __mbt_aa_12860 = t.find("能再说一下出错时在跑什么吗？") is Some(_); mbt_compat::assert_true(__mbt_aa_12860, "feedback_replies_wbtest.mbt:44") }
-  { let __mbt_aa_12861 = t.find("查看") is Some(_); mbt_compat::assert_true(__mbt_aa_12861, "feedback_replies_wbtest.mbt:45") }
+  { let __mbt_aa_12890 = t.find("still.fail 团队回复了 FB-12") is Some(_); mbt_compat::assert_true(__mbt_aa_12890, "feedback_replies_wbtest.mbt:43") }
+  { let __mbt_aa_12891 = t.find("能再说一下出错时在跑什么吗？") is Some(_); mbt_compat::assert_true(__mbt_aa_12891, "feedback_replies_wbtest.mbt:44") }
+  { let __mbt_aa_12892 = t.find("查看") is Some(_); mbt_compat::assert_true(__mbt_aa_12892, "feedback_replies_wbtest.mbt:45") }
   // Inline card at the bottom of the message list: below last message, non-glass, zero audit faults
   let (_, my, _, mh) = mbt_compat::opt_unwrap(t.rect_of("截图也换了"))
   let (fx, fy, _, fh) = mbt_compat::opt_unwrap(t.rect_of("still.fail 团队回复了 FB-12"))
-  { let __mbt_aa_12862 = fy >= my + mh; let __mbt_aa_12863 : String = "feedback card sits below last message: my+mh=\{mbt_compat::double_to_string(my + mh)}, fy=\{mbt_compat::double_to_string(fy)}"; if !(__mbt_aa_12862) { panic("assertion failed at feedback_replies_wbtest.mbt:49: " + __mbt_aa_12863) } }
+  { let __mbt_aa_12893 = fy >= my + mh; let __mbt_aa_12894 : String = "feedback card sits below last message: my+mh=\{mbt_compat::double_to_string(my + mh)}, fy=\{mbt_compat::double_to_string(fy)}"; if !(__mbt_aa_12893) { panic("assertion failed at feedback_replies_wbtest.mbt:49: " + __mbt_aa_12894) } }
   let glass = mbt_compat::arr_filter(t
     .drawn_glass_corners(), fn(g) { g.0 < fx && g.0 + g.2 > fx && g.1 < fy && g.1 + g.3 > fy + fh })
 
-  { let __mbt_aa_12864 = glass.length(); let __mbt_aa_12865 = 0; let __mbt_aa_12866 : String = "feedback card is quiet inline surface, not floating glass"; if !(__mbt_aa_12864 == __mbt_aa_12865) { panic("assert_eq failed at feedback_replies_wbtest.mbt:53" + ": " + __mbt_aa_12866) } }
-  { let __mbt_aa_12867 = t.audit(); let __mbt_aa_12868 : String = "feedback card has zero audit faults"; if !(__mbt_aa_12867 == []) { panic("assert_eq failed at feedback_replies_wbtest.mbt:54" + ": " + __mbt_aa_12868) } }
+  { let __mbt_aa_12895 = glass.length(); let __mbt_aa_12896 = 0; let __mbt_aa_12897 : String = "feedback card is quiet inline surface, not floating glass"; if !(__mbt_aa_12895 == __mbt_aa_12896) { panic("assert_eq failed at feedback_replies_wbtest.mbt:53" + ": " + __mbt_aa_12897) } }
+  { let __mbt_aa_12898 = t.audit(); let __mbt_aa_12899 : String = "feedback card has zero audit faults"; if !(__mbt_aa_12898 == []) { panic("assert_eq failed at feedback_replies_wbtest.mbt:54" + ": " + __mbt_aa_12899) } }
   // Scrolling up moves the feedback card out of the viewport with the messages
   for _ in 0..<8 {
     t.wheel(195.0, 400.0, -300.0)
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12869 = t.find("still.fail 团队回复了 FB-12") is Option::None; let __mbt_aa_12870 : String = "feedback card scrolled out of viewport"; if !(__mbt_aa_12869) { panic("assertion failed at feedback_replies_wbtest.mbt:60: " + __mbt_aa_12870) } }
+  { let __mbt_aa_12900 = t.find("still.fail 团队回复了 FB-12") is Option::None; let __mbt_aa_12901 : String = "feedback card scrolled out of viewport"; if !(__mbt_aa_12900) { panic("assertion failed at feedback_replies_wbtest.mbt:60: " + __mbt_aa_12901) } }
   // nothing of it is sent anywhere by being shown: no call names it
-  { let __mbt_aa_12871 = mbt_compat::arr_filter(calls, fn(m) { m.name.contains("feedback") || m.name == "chat.send" }).length(); let __mbt_aa_12872 = 0; if !(__mbt_aa_12871 == __mbt_aa_12872) { panic("assert_eq failed at feedback_replies_wbtest.mbt:62") } }
+  { let __mbt_aa_12902 = mbt_compat::arr_filter(calls, fn(m) { m.name.contains("feedback") || m.name == "chat.send" }).length(); let __mbt_aa_12903 = 0; if !(__mbt_aa_12902 == __mbt_aa_12903) { panic("assert_eq failed at feedback_replies_wbtest.mbt:62") } }
   let none = feedback_core([], replied=false)
-  { let __mbt_aa_12873 = none.find("查看") is Option::None; mbt_compat::assert_true(__mbt_aa_12873, "feedback_replies_wbtest.mbt:64") }
+  { let __mbt_aa_12904 = none.find("查看") is Option::None; mbt_compat::assert_true(__mbt_aa_12904, "feedback_replies_wbtest.mbt:64") }
 }
 
 ///|
@@ -75,21 +75,21 @@ test "查看 opens the replies; 回复 answers the team as the person, the field
   let t = feedback_core(calls)
   t.tap_text("查看")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12874 = t.find("FB-12 · chat_post 偶尔发不出去") is Some(_); mbt_compat::assert_true(__mbt_aa_12874, "feedback_replies_wbtest.mbt:73") }
-  { let __mbt_aa_12875 = t.find("能再说一下出错时在跑什么吗？") is Some(_); mbt_compat::assert_true(__mbt_aa_12875, "feedback_replies_wbtest.mbt:74") }
+  { let __mbt_aa_12905 = t.find("FB-12 · chat_post 偶尔发不出去") is Some(_); mbt_compat::assert_true(__mbt_aa_12905, "feedback_replies_wbtest.mbt:73") }
+  { let __mbt_aa_12906 = t.find("能再说一下出错时在跑什么吗？") is Some(_); mbt_compat::assert_true(__mbt_aa_12906, "feedback_replies_wbtest.mbt:74") }
   t.tap_text("回复 still.fail 团队")
   t.type_text("那会儿在跑 pnpm build")
   t.click(.Button, label="回复")
   let asked = named(calls, "workspace.feedbackReply")
-  { let __mbt_aa_12876 = asked.length(); let __mbt_aa_12877 = 1; if !(__mbt_aa_12876 == __mbt_aa_12877) { panic("assert_eq failed at feedback_replies_wbtest.mbt:79") } }
+  { let __mbt_aa_12907 = asked.length(); let __mbt_aa_12908 = 1; if !(__mbt_aa_12907 == __mbt_aa_12908) { panic("assert_eq failed at feedback_replies_wbtest.mbt:79") } }
   let p = Some(asked[0].params)
-  { let __mbt_aa_12878 = [settings::text(p, "account"), settings::text(p, "workspace"), settings::text(p, "id"), settings::text(p, "text")]; let __mbt_aa_12879 = ["u1", "ws1", "FB12", "那会儿在跑 pnpm build"]; if !(__mbt_aa_12878 == __mbt_aa_12879) { panic("assert_eq failed at feedback_replies_wbtest.mbt:81") } }
+  { let __mbt_aa_12909 = [settings::text(p, "account"), settings::text(p, "workspace"), settings::text(p, "id"), settings::text(p, "text")]; let __mbt_aa_12910 = ["u1", "ws1", "FB12", "那会儿在跑 pnpm build"]; if !(__mbt_aa_12909 == __mbt_aa_12910) { panic("assert_eq failed at feedback_replies_wbtest.mbt:81") } }
   // nothing goes to the chat's agent
-  { let __mbt_aa_12880 = named(calls, "chat.send").length(); let __mbt_aa_12881 = 0; if !(__mbt_aa_12880 == __mbt_aa_12881) { panic("assert_eq failed at feedback_replies_wbtest.mbt:83") } }
-  { let __mbt_aa_12882 = named(calls, "composer.quote").length(); let __mbt_aa_12883 = 0; if !(__mbt_aa_12882 == __mbt_aa_12883) { panic("assert_eq failed at feedback_replies_wbtest.mbt:84") } }
+  { let __mbt_aa_12911 = named(calls, "chat.send").length(); let __mbt_aa_12912 = 0; if !(__mbt_aa_12911 == __mbt_aa_12912) { panic("assert_eq failed at feedback_replies_wbtest.mbt:83") } }
+  { let __mbt_aa_12913 = named(calls, "composer.quote").length(); let __mbt_aa_12914 = 0; if !(__mbt_aa_12913 == __mbt_aa_12914) { panic("assert_eq failed at feedback_replies_wbtest.mbt:84") } }
   (asked[0].done)(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("r2"))]))))
   t.draw()
-  { let __mbt_aa_12884 = t.find("那会儿在跑 pnpm build") is Option::None; mbt_compat::assert_true(__mbt_aa_12884, "feedback_replies_wbtest.mbt:87") }
+  { let __mbt_aa_12915 = t.find("那会儿在跑 pnpm build") is Option::None; mbt_compat::assert_true(__mbt_aa_12915, "feedback_replies_wbtest.mbt:87") }
 }
 
 ///|
@@ -101,13 +101,13 @@ test "交给 agent puts the team's reply in the chat's draft as a quote, whose i
   t.click(.Button, label="交给 agent")
   t.run_for(ui::move_most_ms)
   let quoted = named(calls, "composer.quote")
-  { let __mbt_aa_12885 = quoted.length(); let __mbt_aa_12886 = 1; if !(__mbt_aa_12885 == __mbt_aa_12886) { panic("assert_eq failed at feedback_replies_wbtest.mbt:99") } }
+  { let __mbt_aa_12916 = quoted.length(); let __mbt_aa_12917 = 1; if !(__mbt_aa_12916 == __mbt_aa_12917) { panic("assert_eq failed at feedback_replies_wbtest.mbt:99") } }
   let q = settings::field(Some(quoted[0].params), "quote")
-  { let __mbt_aa_12887 = settings::text(q, "author"); let __mbt_aa_12888 = "still.fail 团队 · FB-12"; if !(__mbt_aa_12887 == __mbt_aa_12888) { panic("assert_eq failed at feedback_replies_wbtest.mbt:101") } }
-  { let __mbt_aa_12889 = settings::text(q, "text"); let __mbt_aa_12890 = "能再说一下出错时在跑什么吗？"; if !(__mbt_aa_12889 == __mbt_aa_12890) { panic("assert_eq failed at feedback_replies_wbtest.mbt:102") } }
+  { let __mbt_aa_12918 = settings::text(q, "author"); let __mbt_aa_12919 = "still.fail 团队 · FB-12"; if !(__mbt_aa_12918 == __mbt_aa_12919) { panic("assert_eq failed at feedback_replies_wbtest.mbt:101") } }
+  { let __mbt_aa_12920 = settings::text(q, "text"); let __mbt_aa_12921 = "能再说一下出错时在跑什么吗？"; if !(__mbt_aa_12920 == __mbt_aa_12921) { panic("assert_eq failed at feedback_replies_wbtest.mbt:102") } }
   // in the draft, not sent: the person sends it, or not
-  { let __mbt_aa_12891 = named(calls, "chat.send").length(); let __mbt_aa_12892 = 0; if !(__mbt_aa_12891 == __mbt_aa_12892) { panic("assert_eq failed at feedback_replies_wbtest.mbt:104") } }
-  { let __mbt_aa_12893 = t.find("FB-12 · chat_post 偶尔发不出去") is Option::None; mbt_compat::assert_true(__mbt_aa_12893, "feedback_replies_wbtest.mbt:105") }
+  { let __mbt_aa_12922 = named(calls, "chat.send").length(); let __mbt_aa_12923 = 0; if !(__mbt_aa_12922 == __mbt_aa_12923) { panic("assert_eq failed at feedback_replies_wbtest.mbt:104") } }
+  { let __mbt_aa_12924 = t.find("FB-12 · chat_post 偶尔发不出去") is Option::None; mbt_compat::assert_true(__mbt_aa_12924, "feedback_replies_wbtest.mbt:105") }
 }
 
 ///|
@@ -116,49 +116,49 @@ test "关闭 lets the notice go (feedback.dismiss), still reachable from the cha
   let reply_val : signals::Signal[mbt_compat::MbtJson] = signals::signal(feedback_value())
   let t = fake_core(calls, over=fn(name, tp) {
     if name == "chatFeedback" {
-      { let __mbt_su_b_12894 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(reply_val.get()), error: __mbt_su_b_12894.error, version: __mbt_su_b_12894.version } }
+      { let __mbt_su_b_12925 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(reply_val.get()), error: __mbt_su_b_12925.error, version: __mbt_su_b_12925.version } }
     } else if name == "chatRow" {
-      { let __mbt_su_b_12895 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::null()), error: __mbt_su_b_12895.error, version: __mbt_su_b_12895.version } }
+      { let __mbt_su_b_12926 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::null()), error: __mbt_su_b_12926.error, version: __mbt_su_b_12926.version } }
     } else {
       tp
     }
   })
   // (its heading and the latest reply on two lines of their own, composer_notice_node's)
-  { let __mbt_aa_12896 = t.find("still.fail 团队回复了 FB-12") is Some(_); mbt_compat::assert_true(__mbt_aa_12896, "feedback_replies_wbtest.mbt:122") }
-  { let __mbt_aa_12897 = t.find("能再说一下出错时在跑什么吗？") is Some(_); mbt_compat::assert_true(__mbt_aa_12897, "feedback_replies_wbtest.mbt:123") }
+  { let __mbt_aa_12927 = t.find("still.fail 团队回复了 FB-12") is Some(_); mbt_compat::assert_true(__mbt_aa_12927, "feedback_replies_wbtest.mbt:122") }
+  { let __mbt_aa_12928 = t.find("能再说一下出错时在跑什么吗？") is Some(_); mbt_compat::assert_true(__mbt_aa_12928, "feedback_replies_wbtest.mbt:123") }
   // 查看 and 关闭 keep to the room, corner, gap, contrast and hand rules
   let notice_faults = mbt_compat::arr_filter(t.room_faults(), fn(f) { f.contains("composer/feedback") || f.contains("查看") || f.contains("关闭") })
-  { let __mbt_aa_12898 = notice_faults; if !(__mbt_aa_12898 == []) { panic("assert_eq failed at feedback_replies_wbtest.mbt:126") } }
-  { let __mbt_aa_12899 = t.hand_moves(); if !(__mbt_aa_12899 == []) { panic("assert_eq failed at feedback_replies_wbtest.mbt:127") } }
-  { let __mbt_aa_12900 = t.fixed_outgrown(); if !(__mbt_aa_12900 == []) { panic("assert_eq failed at feedback_replies_wbtest.mbt:128") } }
+  { let __mbt_aa_12929 = notice_faults; if !(__mbt_aa_12929 == []) { panic("assert_eq failed at feedback_replies_wbtest.mbt:126") } }
+  { let __mbt_aa_12930 = t.hand_moves(); if !(__mbt_aa_12930 == []) { panic("assert_eq failed at feedback_replies_wbtest.mbt:127") } }
+  { let __mbt_aa_12931 = t.fixed_outgrown(); if !(__mbt_aa_12931 == []) { panic("assert_eq failed at feedback_replies_wbtest.mbt:128") } }
 
   t.click(.Button, label="关闭")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12901 = t.find("still.fail 团队回复了 FB-12：能再说一下出错时在跑什么吗？") is Option::None; mbt_compat::assert_true(__mbt_aa_12901, "feedback_replies_wbtest.mbt:132") }
-  { let __mbt_aa_12902 = t.find("查看") is Option::None; mbt_compat::assert_true(__mbt_aa_12902, "feedback_replies_wbtest.mbt:133") }
+  { let __mbt_aa_12932 = t.find("still.fail 团队回复了 FB-12：能再说一下出错时在跑什么吗？") is Option::None; mbt_compat::assert_true(__mbt_aa_12932, "feedback_replies_wbtest.mbt:132") }
+  { let __mbt_aa_12933 = t.find("查看") is Option::None; mbt_compat::assert_true(__mbt_aa_12933, "feedback_replies_wbtest.mbt:133") }
   let dismissed = named(calls, "feedback.dismiss")
-  { let __mbt_aa_12903 = dismissed.length(); let __mbt_aa_12904 = 1; if !(__mbt_aa_12903 == __mbt_aa_12904) { panic("assert_eq failed at feedback_replies_wbtest.mbt:135") } }
+  { let __mbt_aa_12934 = dismissed.length(); let __mbt_aa_12935 = 1; if !(__mbt_aa_12934 == __mbt_aa_12935) { panic("assert_eq failed at feedback_replies_wbtest.mbt:135") } }
   let dp = Some(dismissed[0].params)
-  { let __mbt_aa_12905 = [settings::text(dp, "workspace"), settings::text(dp, "id"), settings::text(dp, "reply")]; let __mbt_aa_12906 = ["ws1", "FB12", "r1"]; if !(__mbt_aa_12905 == __mbt_aa_12906) { panic("assert_eq failed at feedback_replies_wbtest.mbt:137") } }
-  { let __mbt_aa_12907 = named(calls, "chat.send").length(); let __mbt_aa_12908 = 0; if !(__mbt_aa_12907 == __mbt_aa_12908) { panic("assert_eq failed at feedback_replies_wbtest.mbt:138") } }
+  { let __mbt_aa_12936 = [settings::text(dp, "workspace"), settings::text(dp, "id"), settings::text(dp, "reply")]; let __mbt_aa_12937 = ["ws1", "FB12", "r1"]; if !(__mbt_aa_12936 == __mbt_aa_12937) { panic("assert_eq failed at feedback_replies_wbtest.mbt:137") } }
+  { let __mbt_aa_12938 = named(calls, "chat.send").length(); let __mbt_aa_12939 = 0; if !(__mbt_aa_12938 == __mbt_aa_12939) { panic("assert_eq failed at feedback_replies_wbtest.mbt:138") } }
 
   // still reachable from the chat's "…" menu once the banner is gone
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12909 = t.find("FB-12 的回复") is Some(_); mbt_compat::assert_true(__mbt_aa_12909, "feedback_replies_wbtest.mbt:143") }
+  { let __mbt_aa_12940 = t.find("FB-12 的回复") is Some(_); mbt_compat::assert_true(__mbt_aa_12940, "feedback_replies_wbtest.mbt:143") }
   t.tap_text("FB-12 的回复")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12910 = t.find("FB-12 · chat_post 偶尔发不出去") is Some(_); mbt_compat::assert_true(__mbt_aa_12910, "feedback_replies_wbtest.mbt:146") }
+  { let __mbt_aa_12941 = t.find("FB-12 · chat_post 偶尔发不出去") is Some(_); mbt_compat::assert_true(__mbt_aa_12941, "feedback_replies_wbtest.mbt:146") }
   t.back()
   t.run_for(ui::move_most_ms)
 
   // a newer reply from the team brings the notice back over the composer
   reply_val.set(feedback_value(latest_id="r2", latest_text="查到了，下个版本修。"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12911 = t.find("still.fail 团队回复了 FB-12") is Some(_); mbt_compat::assert_true(__mbt_aa_12911, "feedback_replies_wbtest.mbt:153") }
-  { let __mbt_aa_12912 = t.find("查到了，下个版本修。") is Some(_); mbt_compat::assert_true(__mbt_aa_12912, "feedback_replies_wbtest.mbt:154") }
+  { let __mbt_aa_12942 = t.find("still.fail 团队回复了 FB-12") is Some(_); mbt_compat::assert_true(__mbt_aa_12942, "feedback_replies_wbtest.mbt:153") }
+  { let __mbt_aa_12943 = t.find("查到了，下个版本修。") is Some(_); mbt_compat::assert_true(__mbt_aa_12943, "feedback_replies_wbtest.mbt:154") }
 
   // already dismissed in the core: does not show on opening
   let already = feedback_core([], value=feedback_value(dismissed=true))
-  { let __mbt_aa_12913 = already.find("查看") is Option::None; mbt_compat::assert_true(__mbt_aa_12913, "feedback_replies_wbtest.mbt:158") }
+  { let __mbt_aa_12944 = already.find("查看") is Option::None; mbt_compat::assert_true(__mbt_aa_12944, "feedback_replies_wbtest.mbt:158") }
 }

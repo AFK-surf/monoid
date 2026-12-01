@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -51,11 +51,11 @@ pub fn web_peek_node(row : view::View, src : sfbase::Source, station : String, h
   let unified = sf::transient_layer_of(row)
   let fallback : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() {
-    { let __mbt_scrut_6356 = ((unified.layer)()); match __mbt_scrut_6356 {
-      Option::Some(_) => { let l = __mbt_scrut_6356; l }
+    { let __mbt_scrut_6588 = ((unified.layer)()); match __mbt_scrut_6588 {
+      Option::Some(_) => { let l = __mbt_scrut_6588; l }
       Option::None =>
-      { let __mbt_scrut_6357 = (fallback.v); match __mbt_scrut_6357 {
-        Option::Some(_) => { let l = __mbt_scrut_6357; l }
+      { let __mbt_scrut_6589 = (fallback.v); match __mbt_scrut_6589 {
+        Option::Some(_) => { let l = __mbt_scrut_6589; l }
         Option::None => {
           let l = peek_layer(row).box(fn(h) { h.over(.Is(true), loc="src/sfpages/peeks_node.mbt:47:49-47:65@stillfail").over_all(.Is(true)) |> ignore }, loc="src/sfpages/peeks_node.mbt:47:21-47:97@stillfail").lives_with(row)
           fallback.v = Some(l)

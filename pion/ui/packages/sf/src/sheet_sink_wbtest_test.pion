@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -67,7 +67,7 @@ fn sink_closed(grow : Bool, body : Double, more : Double, into : Double) -> Unit
   sink_frames(t, into)
   t.key(ui::key_escape)
   sink_frames(t, ui::move_most_ms)
-  { let __mbt_aa_8269 = t.find("第一行") is Option::None; let __mbt_aa_8270 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8269) { panic("assertion failed at sheet_sink_wbtest.mbt:57: " + __mbt_aa_8270) } }
+  { let __mbt_aa_8280 = t.find("第一行") is Option::None; let __mbt_aa_8281 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8280) { panic("assertion failed at sheet_sink_wbtest.mbt:57: " + __mbt_aa_8281) } }
 }
 
 ///|
@@ -106,9 +106,9 @@ test "a sheet rising as what it holds grows: it rises to as tall as it comes to,
     match t.find("最后一行") {
       Some((_, y)) => {
 
-        { let __mbt_aa_8272 = y < 844.0; let __mbt_aa_8273 : String = "\{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_8272) { panic("assertion failed at sheet_sink_wbtest.mbt:94: " + __mbt_aa_8273) } }
+        { let __mbt_aa_8283 = y < 844.0; let __mbt_aa_8284 : String = "\{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_8283) { panic("assertion failed at sheet_sink_wbtest.mbt:94: " + __mbt_aa_8284) } }
       }
-      _ => { { let __mbt_aa_8271 = "no 最后一行: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_8271, "sheet_sink_wbtest.mbt:93") } }
+      _ => { { let __mbt_aa_8282 = "no 最后一行: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; mbt_compat::fail(__mbt_aa_8282, "sheet_sink_wbtest.mbt:93") } }
     }
   }
 }
@@ -148,7 +148,7 @@ test "a sheet closed as what it holds grows or shrinks: the same at each moment 
       let jumped = sink_tops(grow, c, false)
       let walked = sink_tops(grow, c, true)
       for i in 0..<jumped.length() {
-        { let __mbt_aa_8274 = (jumped[i] - walked[i]).abs() < 1.0e-6; let __mbt_aa_8275 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} \{grow}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = jumped; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = walked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8274) { panic("assertion failed at sheet_sink_wbtest.mbt:133: " + __mbt_aa_8275) } }
+        { let __mbt_aa_8285 = (jumped[i] - walked[i]).abs() < 1.0e-6; let __mbt_aa_8286 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} \{grow}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = jumped; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = walked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8285) { panic("assertion failed at sheet_sink_wbtest.mbt:133: " + __mbt_aa_8286) } }
       }
     }
   }
@@ -188,7 +188,7 @@ test "a sheet's sink, said at its moment, goes as it was said whatever what it h
     let as_said = sink_tops_after(c, false)
     let changed = sink_tops_after(c, true)
     for i in 0..<as_said.length() {
-      { let __mbt_aa_8276 = (as_said[i] - changed[i]).abs() < 1.0e-6; let __mbt_aa_8277 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = as_said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = changed; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8276) { panic("assertion failed at sheet_sink_wbtest.mbt:173: " + __mbt_aa_8277) } }
+      { let __mbt_aa_8287 = (as_said[i] - changed[i]).abs() < 1.0e-6; let __mbt_aa_8288 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = as_said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = changed; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8287) { panic("assertion failed at sheet_sink_wbtest.mbt:173: " + __mbt_aa_8288) } }
     }
   }
 }
@@ -245,7 +245,7 @@ test "a sheet of nodes closed for a step further in as what it holds grows: the 
   for ms in [1000.0 / 60.0, 1000.0 / 120.0] {
     let walked = cause_own_tops(Some(ms), into)
     for i in 0..<jumped.length() {
-      { let __mbt_aa_8278 = (jumped[i] - walked[i]).abs() < 1.0e-9; let __mbt_aa_8279 : String = "frames \{mbt_compat::double_to_string(ms)} ms apart: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = walked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} against \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = jumped; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8278) { panic("assertion failed at sheet_sink_wbtest.mbt:234: " + __mbt_aa_8279) } }
+      { let __mbt_aa_8289 = (jumped[i] - walked[i]).abs() < 1.0e-9; let __mbt_aa_8290 : String = "frames \{mbt_compat::double_to_string(ms)} ms apart: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = walked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} against \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = jumped; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8289) { panic("assertion failed at sheet_sink_wbtest.mbt:234: " + __mbt_aa_8290) } }
     }
   }
 }
@@ -291,6 +291,6 @@ test "a sheet of nodes a step further in, what the new page holds growing as it 
     tops.push(one_sheet(t).0)
   }
   for i in 1..<tops.length() {
-    { let __mbt_aa_8280 = tops[i] <= tops[i - 1] + 1.0e-9; let __mbt_aa_8281 : String = "frame \{i}: its top went back down, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8280) { panic("assertion failed at sheet_sink_wbtest.mbt:288: " + __mbt_aa_8281) } }
+    { let __mbt_aa_8291 = tops[i] <= tops[i - 1] + 1.0e-9; let __mbt_aa_8292 : String = "frame \{i}: its top went back down, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tops; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8291) { panic("assertion failed at sheet_sink_wbtest.mbt:288: " + __mbt_aa_8292) } }
   }
 }

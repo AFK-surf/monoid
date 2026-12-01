@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sf"
@@ -39,7 +39,7 @@ fn menu_back_twice() -> (Bool, String) {
 
 ///|
 test "大屏: a chat's menu shown, back twice with no frame between: the menu's, then the history's" {
-  { let __mbt_aa_15063 = menu_back_twice(); let __mbt_aa_15064 = (false, "s-c1"); if !(__mbt_aa_15063 == __mbt_aa_15064) { panic("assert_eq failed at layer_back_wbtest.mbt:26") } }
+  { let __mbt_aa_15094 = menu_back_twice(); let __mbt_aa_15095 = (false, "s-c1"); if !(__mbt_aa_15094 == __mbt_aa_15095) { panic("assert_eq failed at layer_back_wbtest.mbt:26") } }
 }
 
 ///|
@@ -66,7 +66,7 @@ fn question_over_stack() -> (Bool, Int, sfdesk::TapePane) {
 
 ///|
 test "中屏: a question over a chat opened over the page, back twice with no frame between: the question's, then the page's own stack's (the chat over it off), the page still in use" {
-  { let __mbt_aa_15065 = question_over_stack(); let __mbt_aa_15066 = (false, 2, sfdesk::TapePane::Page); if !(__mbt_aa_15065 == __mbt_aa_15066) { panic("assert_eq failed at layer_back_wbtest.mbt:53") } }
+  { let __mbt_aa_15096 = question_over_stack(); let __mbt_aa_15097 = (false, 2, sfdesk::TapePane::Page); if !(__mbt_aa_15096 == __mbt_aa_15097) { panic("assert_eq failed at layer_back_wbtest.mbt:53") } }
 }
 
 ///|
@@ -77,12 +77,12 @@ test "大屏: a chat's menu shown, the system's back gesture begun and called of
   let (x, y, _, h) = mbt_compat::opt_unwrap(t.rect_of("整理发布清单"))
   t.right_click(x + 4.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15067 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_15067, "layer_back_wbtest.mbt:64") }
+  { let __mbt_aa_15098 = sf::presenting(); mbt_compat::assert_true(__mbt_aa_15098, "layer_back_wbtest.mbt:64") }
   let at = t.time()
   t.back_raw(0, 0.0, at)
   t.back_raw(1, 60.0, at)
   t.back_raw(3, 60.0, at)
   t.back_raw(2, 0.0, at)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15068 = (sf::presenting(), top_session()); let __mbt_aa_15069 = (false, "s-c2"); if !(__mbt_aa_15068 == __mbt_aa_15069) { panic("assert_eq failed at layer_back_wbtest.mbt:71") } }
+  { let __mbt_aa_15099 = (sf::presenting(), top_session()); let __mbt_aa_15100 = (false, "s-c2"); if !(__mbt_aa_15099 == __mbt_aa_15100) { panic("assert_eq failed at layer_back_wbtest.mbt:71") } }
 }

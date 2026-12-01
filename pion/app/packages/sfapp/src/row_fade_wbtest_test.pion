@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "motion"
@@ -77,7 +77,7 @@ test "a real chat row's selected ground fades without rebuilding or laying out i
   let builds = mbt_compat::ref_new(0)
   let t = fading_chat_row(on, builds)
   let initial = fade_row_ground(t)
-  { let __mbt_aa_24464 = initial; let __mbt_aa_24465 = sf::theme().p.selected; if !(__mbt_aa_24464 == __mbt_aa_24465) { panic("assert_eq failed at row_fade_wbtest.mbt:84") } }
+  { let __mbt_aa_24607 = initial; let __mbt_aa_24608 = sf::theme().p.selected; if !(__mbt_aa_24607 == __mbt_aa_24608) { panic("assert_eq failed at row_fade_wbtest.mbt:84") } }
   on.set(false)
   t.draw()
   t.run_for(sfpages::left_lit_ms + sfpages::left_fade_ms / 4.0)
@@ -89,9 +89,9 @@ test "a real chat row's selected ground fades without rebuilding or laying out i
   let middle = fade_row_ground(t)
   let p = t.frame_perf()
   t.check_looks(true)
-  { let __mbt_aa_24466 = first != initial && middle != first && middle != 0L; let __mbt_aa_24467 : String = "\{initial} -> \{first} -> \{middle}"; if !(__mbt_aa_24466) { panic("assertion failed at row_fade_wbtest.mbt:96: " + __mbt_aa_24467) } }
-  { let __mbt_aa_24468 = builds.v - before; let __mbt_aa_24469 = 0; let __mbt_aa_24470 : String = "no frame of the fade builds; got \{builds.v - before}"; if !(__mbt_aa_24468 == __mbt_aa_24469) { panic("assert_eq failed at row_fade_wbtest.mbt:97" + ": " + __mbt_aa_24470) } }
-  { let __mbt_aa_24471 = (p.passes, p.laid); let __mbt_aa_24472 = (0, 0); let __mbt_aa_24473 : String = "the last fade frame only paints"; if !(__mbt_aa_24471 == __mbt_aa_24472) { panic("assert_eq failed at row_fade_wbtest.mbt:98" + ": " + __mbt_aa_24473) } }
+  { let __mbt_aa_24609 = first != initial && middle != first && middle != 0L; let __mbt_aa_24610 : String = "\{initial} -> \{first} -> \{middle}"; if !(__mbt_aa_24609) { panic("assertion failed at row_fade_wbtest.mbt:96: " + __mbt_aa_24610) } }
+  { let __mbt_aa_24611 = builds.v - before; let __mbt_aa_24612 = 0; let __mbt_aa_24613 : String = "no frame of the fade builds; got \{builds.v - before}"; if !(__mbt_aa_24611 == __mbt_aa_24612) { panic("assert_eq failed at row_fade_wbtest.mbt:97" + ": " + __mbt_aa_24613) } }
+  { let __mbt_aa_24614 = (p.passes, p.laid); let __mbt_aa_24615 = (0, 0); let __mbt_aa_24616 : String = "the last fade frame only paints"; if !(__mbt_aa_24614 == __mbt_aa_24615) { panic("assert_eq failed at row_fade_wbtest.mbt:98" + ": " + __mbt_aa_24616) } }
 }
 
 ///|
@@ -100,32 +100,32 @@ test "a chat row keeps its colour, face rings, geometry and press as its selecte
   let t = fading_chat_row(on, mbt_compat::ref_new(0))
   let initial = fade_row_ground(t)
   let rect = fade_row_rect(t)
-  { let __mbt_aa_24474 = (rect.2, rect.3); let __mbt_aa_24475 = (390.0, sfpages::touch_row_h); if !(__mbt_aa_24474 == __mbt_aa_24475) { panic("assert_eq failed at row_fade_wbtest.mbt:107") } }
-  { let __mbt_aa_24476 = fade_rings(t, sf::over(0x123456FFL, initial)); let __mbt_aa_24477 = 2; if !(__mbt_aa_24476 == __mbt_aa_24477) { panic("assert_eq failed at row_fade_wbtest.mbt:108") } }
+  { let __mbt_aa_24617 = (rect.2, rect.3); let __mbt_aa_24618 = (390.0, sfpages::touch_row_h); if !(__mbt_aa_24617 == __mbt_aa_24618) { panic("assert_eq failed at row_fade_wbtest.mbt:107") } }
+  { let __mbt_aa_24619 = fade_rings(t, sf::over(0x123456FFL, initial)); let __mbt_aa_24620 = 2; if !(__mbt_aa_24619 == __mbt_aa_24620) { panic("assert_eq failed at row_fade_wbtest.mbt:108") } }
   on.set(false)
   let left_at = t.time()
   t.draw()
   t.run_for(sfpages::left_lit_ms / 2.0)
-  { let __mbt_aa_24478 = fade_row_ground(t); let __mbt_aa_24479 = initial; if !(__mbt_aa_24478 == __mbt_aa_24479) { panic("assert_eq failed at row_fade_wbtest.mbt:113") } }
+  { let __mbt_aa_24621 = fade_row_ground(t); let __mbt_aa_24622 = initial; if !(__mbt_aa_24621 == __mbt_aa_24622) { panic("assert_eq failed at row_fade_wbtest.mbt:113") } }
   t.run_for(sfpages::left_lit_ms / 2.0 + sfpages::left_fade_ms / 2.0)
   let at = t.time() - (left_at + sfpages::left_lit_ms)
   let fraction = motion::tween(sfpages::left_fade_ms, ease=.Leave).value_at(at, sfpages::left_fade_ms, 1.0, 0.0, 0.0).0
   let ground = sf::alpha(initial, fraction)
-  { let __mbt_aa_24480 = fade_row_ground(t); let __mbt_aa_24481 = ground; if !(__mbt_aa_24480 == __mbt_aa_24481) { panic("assert_eq failed at row_fade_wbtest.mbt:118") } }
-  { let __mbt_aa_24482 = fade_rings(t, sf::over(0x123456FFL, ground)); let __mbt_aa_24483 = 2; if !(__mbt_aa_24482 == __mbt_aa_24483) { panic("assert_eq failed at row_fade_wbtest.mbt:119") } }
-  { let __mbt_aa_24484 = fade_row_rect(t); let __mbt_aa_24485 = rect; if !(__mbt_aa_24484 == __mbt_aa_24485) { panic("assert_eq failed at row_fade_wbtest.mbt:120") } }
+  { let __mbt_aa_24623 = fade_row_ground(t); let __mbt_aa_24624 = ground; if !(__mbt_aa_24623 == __mbt_aa_24624) { panic("assert_eq failed at row_fade_wbtest.mbt:118") } }
+  { let __mbt_aa_24625 = fade_rings(t, sf::over(0x123456FFL, ground)); let __mbt_aa_24626 = 2; if !(__mbt_aa_24625 == __mbt_aa_24626) { panic("assert_eq failed at row_fade_wbtest.mbt:119") } }
+  { let __mbt_aa_24627 = fade_row_rect(t); let __mbt_aa_24628 = rect; if !(__mbt_aa_24627 == __mbt_aa_24628) { panic("assert_eq failed at row_fade_wbtest.mbt:120") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("Fade row"))
   t.press_at(x, y)
   t.run_for(ui::tap_indication_ms)
   let pressed = sf::alpha(sf::theme().p.text, 0.05)
-  { let __mbt_aa_24486 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == rect.2 && r.3 == rect.3 && r.4 == pressed }); mbt_compat::assert_true(__mbt_aa_24486, "row_fade_wbtest.mbt:125") }
-  { let __mbt_aa_24487 = fade_rings(t, sf::over(0x123456FFL, pressed)); let __mbt_aa_24488 = 2; if !(__mbt_aa_24487 == __mbt_aa_24488) { panic("assert_eq failed at row_fade_wbtest.mbt:126") } }
+  { let __mbt_aa_24629 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == rect.2 && r.3 == rect.3 && r.4 == pressed }); mbt_compat::assert_true(__mbt_aa_24629, "row_fade_wbtest.mbt:125") }
+  { let __mbt_aa_24630 = fade_rings(t, sf::over(0x123456FFL, pressed)); let __mbt_aa_24631 = 2; if !(__mbt_aa_24630 == __mbt_aa_24631) { panic("assert_eq failed at row_fade_wbtest.mbt:126") } }
   t.release(x, y)
-  { let __mbt_aa_24489 = sfbase::app.nav.top() is .Chat(_); mbt_compat::assert_true(__mbt_aa_24489, "row_fade_wbtest.mbt:128") }
+  { let __mbt_aa_24632 = sfbase::app.nav.top() is .Chat(_); mbt_compat::assert_true(__mbt_aa_24632, "row_fade_wbtest.mbt:128") }
   t.run_for(sfpages::left_fade_ms)
-  { let __mbt_aa_24490 = fade_row_ground(t); let __mbt_aa_24491 = 0L; if !(__mbt_aa_24490 == __mbt_aa_24491) { panic("assert_eq failed at row_fade_wbtest.mbt:130") } }
-  { let __mbt_aa_24492 = fade_rings(t, 0x123456FFL); let __mbt_aa_24493 = 2; if !(__mbt_aa_24492 == __mbt_aa_24493) { panic("assert_eq failed at row_fade_wbtest.mbt:131") } }
-  { let __mbt_aa_24494 = fade_row_rect(t); let __mbt_aa_24495 = rect; if !(__mbt_aa_24494 == __mbt_aa_24495) { panic("assert_eq failed at row_fade_wbtest.mbt:132") } }
+  { let __mbt_aa_24633 = fade_row_ground(t); let __mbt_aa_24634 = 0L; if !(__mbt_aa_24633 == __mbt_aa_24634) { panic("assert_eq failed at row_fade_wbtest.mbt:130") } }
+  { let __mbt_aa_24635 = fade_rings(t, 0x123456FFL); let __mbt_aa_24636 = 2; if !(__mbt_aa_24635 == __mbt_aa_24636) { panic("assert_eq failed at row_fade_wbtest.mbt:131") } }
+  { let __mbt_aa_24637 = fade_row_rect(t); let __mbt_aa_24638 = rect; if !(__mbt_aa_24637 == __mbt_aa_24638) { panic("assert_eq failed at row_fade_wbtest.mbt:132") } }
 }
 
 ///|
@@ -136,17 +136,17 @@ test "a chat row selected again cancels its old fade, and a later return starts 
   on.set(false)
   t.draw()
   t.run_for(sfpages::left_lit_ms + sfpages::left_fade_ms / 2.0)
-  { let __mbt_aa_24496 = fade_row_ground(t) != initial; mbt_compat::assert_true(__mbt_aa_24496, "row_fade_wbtest.mbt:143") }
+  { let __mbt_aa_24639 = fade_row_ground(t) != initial; mbt_compat::assert_true(__mbt_aa_24639, "row_fade_wbtest.mbt:143") }
   on.set(true)
   t.draw()
   t.run_for(sfpages::left_fade_ms)
-  { let __mbt_aa_24497 = fade_row_ground(t); let __mbt_aa_24498 = initial; if !(__mbt_aa_24497 == __mbt_aa_24498) { panic("assert_eq failed at row_fade_wbtest.mbt:147") } }
+  { let __mbt_aa_24640 = fade_row_ground(t); let __mbt_aa_24641 = initial; if !(__mbt_aa_24640 == __mbt_aa_24641) { panic("assert_eq failed at row_fade_wbtest.mbt:147") } }
   on.set(false)
   t.draw()
   t.run_for(sfpages::left_lit_ms / 2.0)
-  { let __mbt_aa_24499 = fade_row_ground(t); let __mbt_aa_24500 = initial; if !(__mbt_aa_24499 == __mbt_aa_24500) { panic("assert_eq failed at row_fade_wbtest.mbt:151") } }
+  { let __mbt_aa_24642 = fade_row_ground(t); let __mbt_aa_24643 = initial; if !(__mbt_aa_24642 == __mbt_aa_24643) { panic("assert_eq failed at row_fade_wbtest.mbt:151") } }
   t.run_for(sfpages::left_lit_ms / 2.0 + sfpages::left_fade_ms)
-  { let __mbt_aa_24501 = fade_row_ground(t); let __mbt_aa_24502 = 0L; if !(__mbt_aa_24501 == __mbt_aa_24502) { panic("assert_eq failed at row_fade_wbtest.mbt:153") } }
+  { let __mbt_aa_24644 = fade_row_ground(t); let __mbt_aa_24645 = 0L; if !(__mbt_aa_24644 == __mbt_aa_24645) { panic("assert_eq failed at row_fade_wbtest.mbt:153") } }
 }
 
 ///|
@@ -158,7 +158,7 @@ test "a chat row's fade respects reduced motion" {
   on.set(false)
   t.draw()
   t.run_for(sfpages::left_lit_ms + t.frame_period())
-  { let __mbt_aa_24503 = fade_row_ground(t); let __mbt_aa_24504 = 0L; if !(__mbt_aa_24503 == __mbt_aa_24504) { panic("assert_eq failed at row_fade_wbtest.mbt:165") } }
+  { let __mbt_aa_24646 = fade_row_ground(t); let __mbt_aa_24647 = 0L; if !(__mbt_aa_24646 == __mbt_aa_24647) { panic("assert_eq failed at row_fade_wbtest.mbt:165") } }
 }
 
 ///|
@@ -168,10 +168,10 @@ test "a removed chat row does not leave the hold's wake behind" {
   let t = fading_chat_row(on, mbt_compat::ref_new(0), shown=shown)
   on.set(false)
   t.draw()
-  { let __mbt_aa_24505 = t.wanted_after() < mbt_compat::double_inf(); mbt_compat::assert_true(__mbt_aa_24505, "row_fade_wbtest.mbt:175") }
+  { let __mbt_aa_24648 = t.wanted_after() < mbt_compat::double_inf(); mbt_compat::assert_true(__mbt_aa_24648, "row_fade_wbtest.mbt:175") }
   shown.set(false)
   t.draw()
-  { let __mbt_aa_24506 = t.wanted_after(); let __mbt_aa_24507 = mbt_compat::double_inf(); if !(__mbt_aa_24506 == __mbt_aa_24507) { panic("assert_eq failed at row_fade_wbtest.mbt:178") } }
+  { let __mbt_aa_24649 = t.wanted_after(); let __mbt_aa_24650 = mbt_compat::double_inf(); if !(__mbt_aa_24649 == __mbt_aa_24650) { panic("assert_eq failed at row_fade_wbtest.mbt:178") } }
 }
 
 ///|
@@ -184,10 +184,10 @@ test "a removed chat row is not built when its old fade would have ended" {
   t.draw()
   t.run_for(sfpages::left_lit_ms + sfpages::left_fade_ms / 4.0)
   let end = left_at + sfpages::left_lit_ms + sfpages::left_fade_ms
-  { let __mbt_aa_24508 = end > t.time(); mbt_compat::assert_true(__mbt_aa_24508, "row_fade_wbtest.mbt:191") }
+  { let __mbt_aa_24651 = end > t.time(); mbt_compat::assert_true(__mbt_aa_24651, "row_fade_wbtest.mbt:191") }
   shown.set(false)
   t.draw()
   t.frame_at(end)
-  { let __mbt_aa_24509 = t.built_why(); let __mbt_aa_24510 = ""; if !(__mbt_aa_24509 == __mbt_aa_24510) { panic("assert_eq failed at row_fade_wbtest.mbt:195") } }
-  { let __mbt_aa_24511 = t.wanted_after(); let __mbt_aa_24512 = mbt_compat::double_inf(); if !(__mbt_aa_24511 == __mbt_aa_24512) { panic("assert_eq failed at row_fade_wbtest.mbt:196") } }
+  { let __mbt_aa_24652 = t.built_why(); let __mbt_aa_24653 = ""; if !(__mbt_aa_24652 == __mbt_aa_24653) { panic("assert_eq failed at row_fade_wbtest.mbt:195") } }
+  { let __mbt_aa_24654 = t.wanted_after(); let __mbt_aa_24655 = mbt_compat::double_inf(); if !(__mbt_aa_24654 == __mbt_aa_24655) { panic("assert_eq failed at row_fade_wbtest.mbt:196") } }
 }

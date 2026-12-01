@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "motion"
@@ -57,35 +57,35 @@ fn play_tester(mode : String) -> ui::Tester {
 ///|
 test "the player of a drive's video: its name, which of the folder's films, paused its time to the ms, its subtitle" {
   let t = play_tester("player-video")
-  { let __mbt_aa_3026 = t.find("第02集.mp4") is Some(_); mbt_compat::assert_true(__mbt_aa_3026, "drive_play_wbtest.mbt:49") }
-  { let __mbt_aa_3027 = t.find("2 / 3") is Some(_); mbt_compat::assert_true(__mbt_aa_3027, "drive_play_wbtest.mbt:50") }
-  { let __mbt_aa_3028 = t.find("5:12.000 / 23:24") is Some(_); mbt_compat::assert_true(__mbt_aa_3028, "drive_play_wbtest.mbt:51") }
-  { let __mbt_aa_3029 = t.find("反正也不急") is Some(_); mbt_compat::assert_true(__mbt_aa_3029, "drive_play_wbtest.mbt:52") }
-  { let __mbt_aa_3030 = sfbase::app.nav.top() is .DrivePlay(_); mbt_compat::assert_true(__mbt_aa_3030, "drive_play_wbtest.mbt:53") }
+  { let __mbt_aa_3246 = t.find("第02集.mp4") is Some(_); mbt_compat::assert_true(__mbt_aa_3246, "drive_play_wbtest.mbt:49") }
+  { let __mbt_aa_3247 = t.find("2 / 3") is Some(_); mbt_compat::assert_true(__mbt_aa_3247, "drive_play_wbtest.mbt:50") }
+  { let __mbt_aa_3248 = t.find("5:12.000 / 23:24") is Some(_); mbt_compat::assert_true(__mbt_aa_3248, "drive_play_wbtest.mbt:51") }
+  { let __mbt_aa_3249 = t.find("反正也不急") is Some(_); mbt_compat::assert_true(__mbt_aa_3249, "drive_play_wbtest.mbt:52") }
+  { let __mbt_aa_3250 = sfbase::app.nav.top() is .DrivePlay(_); mbt_compat::assert_true(__mbt_aa_3250, "drive_play_wbtest.mbt:53") }
   // the subtitle kept on the device as the film's parts are, as played, as
   // its folder lists it
   let sub = mbt_compat::arr_filter(sffixture::fix_reads, fn(p) { mbt_compat::str_has_suffix(settings::text(Some(p), "path"), "第02集.srt") })
-  { let __mbt_aa_3031 = sub.length() > 0; mbt_compat::assert_true(__mbt_aa_3031, "drive_play_wbtest.mbt:57") }
-  { let __mbt_aa_3032 = settings::text(Some(sub[0]), "keep"); let __mbt_aa_3033 = "played"; if !(__mbt_aa_3032 == __mbt_aa_3033) { panic("assert_eq failed at drive_play_wbtest.mbt:58") } }
-  { let __mbt_aa_3034 = settings::number(Some(sub[0]), "size"); let __mbt_aa_3035 = 2210.0; if !(__mbt_aa_3034 == __mbt_aa_3035) { panic("assert_eq failed at drive_play_wbtest.mbt:59") } }
+  { let __mbt_aa_3251 = sub.length() > 0; mbt_compat::assert_true(__mbt_aa_3251, "drive_play_wbtest.mbt:57") }
+  { let __mbt_aa_3252 = settings::text(Some(sub[0]), "keep"); let __mbt_aa_3253 = "played"; if !(__mbt_aa_3252 == __mbt_aa_3253) { panic("assert_eq failed at drive_play_wbtest.mbt:58") } }
+  { let __mbt_aa_3254 = settings::number(Some(sub[0]), "size"); let __mbt_aa_3255 = 2210.0; if !(__mbt_aa_3254 == __mbt_aa_3255) { panic("assert_eq failed at drive_play_wbtest.mbt:59") } }
   t.assert_idle()
 }
 
 ///|
 test "a song of the drive: its mark and name in the middle, alone of its kind; an episode at its end offers the next" {
   let t = play_tester("player-audio")
-  { let __mbt_aa_3036 = t.find("1:03 / 3:34") is Some(_); mbt_compat::assert_true(__mbt_aa_3036, "drive_play_wbtest.mbt:66") }
-  { let __mbt_aa_3037 = t.find_last("片尾曲.m4a") is Some(_); mbt_compat::assert_true(__mbt_aa_3037, "drive_play_wbtest.mbt:67") }
-  { let __mbt_aa_3038 = t.find(" / 4") is Option::None; mbt_compat::assert_true(__mbt_aa_3038, "drive_play_wbtest.mbt:68") }
+  { let __mbt_aa_3256 = t.find("1:03 / 3:34") is Some(_); mbt_compat::assert_true(__mbt_aa_3256, "drive_play_wbtest.mbt:66") }
+  { let __mbt_aa_3257 = t.find_last("片尾曲.m4a") is Some(_); mbt_compat::assert_true(__mbt_aa_3257, "drive_play_wbtest.mbt:67") }
+  { let __mbt_aa_3258 = t.find(" / 4") is Option::None; mbt_compat::assert_true(__mbt_aa_3258, "drive_play_wbtest.mbt:68") }
   let e = play_tester("player-ended")
-  { let __mbt_aa_3039 = e.find("播放结束") is Some(_); mbt_compat::assert_true(__mbt_aa_3039, "drive_play_wbtest.mbt:70") }
+  { let __mbt_aa_3259 = e.find("播放结束") is Some(_); mbt_compat::assert_true(__mbt_aa_3259, "drive_play_wbtest.mbt:70") }
   // (下一个 the card's button, its line under the title naming the one it goes to)
-  { let __mbt_aa_3040 = e.find("下一个：第02集.mp4") is Some(_); mbt_compat::assert_true(__mbt_aa_3040, "drive_play_wbtest.mbt:72") }
+  { let __mbt_aa_3260 = e.find("下一个：第02集.mp4") is Some(_); mbt_compat::assert_true(__mbt_aa_3260, "drive_play_wbtest.mbt:72") }
   let (nx, ny) = mbt_compat::opt_unwrap(e.find_last("下一个"))
   e.tap(nx, ny)
   match sfbase::app.nav.top() {
-    .DrivePlay(at) => { let __mbt_aa_3041 = at.path; let __mbt_aa_3042 = sffixture::fix_films + "/第02集.mp4"; if !(__mbt_aa_3041 == __mbt_aa_3042) { panic("assert_eq failed at drive_play_wbtest.mbt:76") } }
-    _ => { let __mbt_aa_3043 = "not the next one"; mbt_compat::fail(__mbt_aa_3043, "drive_play_wbtest.mbt:77") }
+    .DrivePlay(at) => { let __mbt_aa_3261 = at.path; let __mbt_aa_3262 = sffixture::fix_films + "/第02集.mp4"; if !(__mbt_aa_3261 == __mbt_aa_3262) { panic("assert_eq failed at drive_play_wbtest.mbt:76") } }
+    _ => { let __mbt_aa_3263 = "not the next one"; mbt_compat::fail(__mbt_aa_3263, "drive_play_wbtest.mbt:77") }
   }
   // the last tap's ripple shown whole, its way in and out
   e.run_for(motion::ripple_tap_ms)

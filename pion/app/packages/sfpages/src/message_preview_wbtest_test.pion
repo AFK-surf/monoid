@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "hostapi"
 import "mbt_compat"
@@ -57,7 +57,7 @@ fn pv_chat(list : () -> Array[sfbase::Attachment], w? : Double, h? : Double, pla
   sfbase::file_viewer_reset()
   // (its files shown once their pictures are said to decode a while after they are asked: video_tester's)
   let shown = signals::signal(false)
-  let src : sfbase::Source = { let __mbt_su_b_4780 : sfbase::Source = files_src(); sfbase::Source::{ topic_read: __mbt_su_b_4780.topic_read, topic_key: __mbt_su_b_4780.topic_key, topic_keyed: __mbt_su_b_4780.topic_keyed, topic_scope: __mbt_su_b_4780.topic_scope, topic_alive: __mbt_su_b_4780.topic_alive, topic_lease_own: __mbt_su_b_4780.topic_lease_own, waits: __mbt_su_b_4780.waits, generation: __mbt_su_b_4780.generation, call: __mbt_su_b_4780.call, call_bytes: __mbt_su_b_4780.call_bytes, read_bytes: __mbt_su_b_4780.read_bytes, read_going: __mbt_su_b_4780.read_going, stream: __mbt_su_b_4780.stream, cancel: __mbt_su_b_4780.cancel, sign_in: __mbt_su_b_4780.sign_in, signing_in: __mbt_su_b_4780.signing_in, sign_in_step: __mbt_su_b_4780.sign_in_step, picture: __mbt_su_b_4780.picture, picture_waits: __mbt_su_b_4780.picture_waits, fatal: __mbt_su_b_4780.fatal, file: fn(_, _, name) { prefix + name }, poster: fn(_, _, name) { prefix + name + ".still" }, draft_picture: __mbt_su_b_4780.draft_picture, images: __mbt_su_b_4780.images, now: __mbt_su_b_4780.now, leave: __mbt_su_b_4780.leave, release: __mbt_su_b_4780.release, refresh: __mbt_su_b_4780.refresh, read_only: __mbt_su_b_4780.read_only, reads_ahead: __mbt_su_b_4780.reads_ahead, asks_devices: __mbt_su_b_4780.asks_devices, asks_outline: __mbt_su_b_4780.asks_outline, switches_ahead: __mbt_su_b_4780.switches_ahead, asks_station_updates: __mbt_su_b_4780.asks_station_updates, asks_station_move: __mbt_su_b_4780.asks_station_move, asks_station_workspaces: __mbt_su_b_4780.asks_station_workspaces, asks_terminals: __mbt_su_b_4780.asks_terminals, asks_agent_rates: __mbt_su_b_4780.asks_agent_rates, swr_views: __mbt_su_b_4780.swr_views, gates_opens: __mbt_su_b_4780.gates_opens } }
+  let src : sfbase::Source = { let __mbt_su_b_5012 : sfbase::Source = files_src(); sfbase::Source::{ topic_read: __mbt_su_b_5012.topic_read, topic_key: __mbt_su_b_5012.topic_key, topic_keyed: __mbt_su_b_5012.topic_keyed, topic_scope: __mbt_su_b_5012.topic_scope, topic_alive: __mbt_su_b_5012.topic_alive, topic_lease_own: __mbt_su_b_5012.topic_lease_own, waits: __mbt_su_b_5012.waits, generation: __mbt_su_b_5012.generation, call: __mbt_su_b_5012.call, call_bytes: __mbt_su_b_5012.call_bytes, read_bytes: __mbt_su_b_5012.read_bytes, read_going: __mbt_su_b_5012.read_going, stream: __mbt_su_b_5012.stream, cancel: __mbt_su_b_5012.cancel, sign_in: __mbt_su_b_5012.sign_in, signing_in: __mbt_su_b_5012.signing_in, sign_in_step: __mbt_su_b_5012.sign_in_step, picture: __mbt_su_b_5012.picture, picture_waits: __mbt_su_b_5012.picture_waits, fatal: __mbt_su_b_5012.fatal, file: fn(_, _, name) { prefix + name }, poster: fn(_, _, name) { prefix + name + ".still" }, draft_picture: __mbt_su_b_5012.draft_picture, images: __mbt_su_b_5012.images, now: __mbt_su_b_5012.now, leave: __mbt_su_b_5012.leave, release: __mbt_su_b_5012.release, refresh: __mbt_su_b_5012.refresh, read_only: __mbt_su_b_5012.read_only, reads_ahead: __mbt_su_b_5012.reads_ahead, asks_devices: __mbt_su_b_5012.asks_devices, asks_outline: __mbt_su_b_5012.asks_outline, switches_ahead: __mbt_su_b_5012.switches_ahead, asks_station_updates: __mbt_su_b_5012.asks_station_updates, asks_station_move: __mbt_su_b_5012.asks_station_move, asks_station_workspaces: __mbt_su_b_5012.asks_station_workspaces, asks_terminals: __mbt_su_b_5012.asks_terminals, asks_agent_rates: __mbt_su_b_5012.asks_agent_rates, swr_views: __mbt_su_b_5012.swr_views, gates_opens: __mbt_su_b_5012.gates_opens } }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() {
@@ -115,24 +115,24 @@ test "a picture of a chat made as nodes, pressed: the viewer flies from its thum
   // its first frame: flown by the window's tree from its thumbnail (View::shared, the thumbnail the end that stays, drawn
   // nowhere meanwhile), one picture seen, where the thumbnail is (never a frame of nothing, never two)
   t.draw()
-  { let __mbt_aa_4781 = t.flight_of(v.thumb_id()) is Some(_); let __mbt_aa_4782 : String = "flies from its thumbnail"; if !(__mbt_aa_4781) { panic("assertion failed at message_preview_wbtest.mbt:113: " + __mbt_aa_4782) } }
+  { let __mbt_aa_5013 = t.flight_of(v.thumb_id()) is Some(_); let __mbt_aa_5014 : String = "flies from its thumbnail"; if !(__mbt_aa_5013) { panic("assertion failed at message_preview_wbtest.mbt:113: " + __mbt_aa_5014) } }
   let first = pv_seen(t)
-  { let __mbt_aa_4783 = first.length(); let __mbt_aa_4784 = 1; let __mbt_aa_4785 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4783 == __mbt_aa_4784) { panic("assert_eq failed at message_preview_wbtest.mbt:115" + ": " + __mbt_aa_4785) } }
-  { let __mbt_aa_4786 = pv_at(first[0], 0.0, 200.0, media_test_w, media_test_h); let __mbt_aa_4787 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4786) { panic("assertion failed at message_preview_wbtest.mbt:116: " + __mbt_aa_4787) } }
+  { let __mbt_aa_5015 = first.length(); let __mbt_aa_5016 = 1; let __mbt_aa_5017 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5015 == __mbt_aa_5016) { panic("assert_eq failed at message_preview_wbtest.mbt:115" + ": " + __mbt_aa_5017) } }
+  { let __mbt_aa_5018 = pv_at(first[0], 0.0, 200.0, media_test_w, media_test_h); let __mbt_aa_5019 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5018) { panic("assertion failed at message_preview_wbtest.mbt:116: " + __mbt_aa_5019) } }
   // landed: no flight left
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4788 = t.flight_of(v.thumb_id()) is Option::None; let __mbt_aa_4789 : String = "landed"; if !(__mbt_aa_4788) { panic("assertion failed at message_preview_wbtest.mbt:119: " + __mbt_aa_4789) } }
+  { let __mbt_aa_5020 = t.flight_of(v.thumb_id()) is Option::None; let __mbt_aa_5021 : String = "landed"; if !(__mbt_aa_5020) { panic("assertion failed at message_preview_wbtest.mbt:119: " + __mbt_aa_5021) } }
   t.back()
   t.draw()
-  { let __mbt_aa_4790 = t.flight_of(v.thumb_id()) is Some(_); let __mbt_aa_4791 : String = "back into its thumbnail"; if !(__mbt_aa_4790) { panic("assertion failed at message_preview_wbtest.mbt:122: " + __mbt_aa_4791) } }
+  { let __mbt_aa_5022 = t.flight_of(v.thumb_id()) is Some(_); let __mbt_aa_5023 : String = "back into its thumbnail"; if !(__mbt_aa_5022) { panic("assertion failed at message_preview_wbtest.mbt:122: " + __mbt_aa_5023) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4792 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; mbt_compat::assert_true(__mbt_aa_4792, "message_preview_wbtest.mbt:124") }
-  { let __mbt_aa_4793 = t.flight_of(v.thumb_id()) is Option::None; let __mbt_aa_4794 : String = "landed back"; if !(__mbt_aa_4793) { panic("assertion failed at message_preview_wbtest.mbt:125: " + __mbt_aa_4794) } }
+  { let __mbt_aa_5024 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; mbt_compat::assert_true(__mbt_aa_5024, "message_preview_wbtest.mbt:124") }
+  { let __mbt_aa_5025 = t.flight_of(v.thumb_id()) is Option::None; let __mbt_aa_5026 : String = "landed back"; if !(__mbt_aa_5025) { panic("assertion failed at message_preview_wbtest.mbt:125: " + __mbt_aa_5026) } }
   // landed: the thumbnail alone, where it was
   t.draw()
   let last = pv_seen(t)
-  { let __mbt_aa_4795 = last.length(); let __mbt_aa_4796 = 1; let __mbt_aa_4797 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = last; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4795 == __mbt_aa_4796) { panic("assert_eq failed at message_preview_wbtest.mbt:129" + ": " + __mbt_aa_4797) } }
-  { let __mbt_aa_4798 = pv_at(last[0], 0.0, 200.0, media_test_w, media_test_h); let __mbt_aa_4799 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = last; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4798) { panic("assertion failed at message_preview_wbtest.mbt:130: " + __mbt_aa_4799) } }
+  { let __mbt_aa_5027 = last.length(); let __mbt_aa_5028 = 1; let __mbt_aa_5029 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = last; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5027 == __mbt_aa_5028) { panic("assert_eq failed at message_preview_wbtest.mbt:129" + ": " + __mbt_aa_5029) } }
+  { let __mbt_aa_5030 = pv_at(last[0], 0.0, 200.0, media_test_w, media_test_h); let __mbt_aa_5031 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = last; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5030) { panic("assertion failed at message_preview_wbtest.mbt:130: " + __mbt_aa_5031) } }
 }
 
 ///|
@@ -149,7 +149,7 @@ fn pv_player(t : ui::Tester) -> Int {
     .views(), 0, fn(most, l) {
       let parts = mbt_compat::arr_to_array(l.split(" "))
       if parts.length() >= 2 && mbt_compat::str_to_owned(parts[0]) == "control" {
-        let id = match mbt_compat::str_try_parse_int(({ let __mbt_sl_4800 = parts[1]; mbt_compat::utf16_slice(__mbt_sl_4800, 0, mbt_compat::utf16_len(__mbt_sl_4800)) })) { Ok(__mbt_ok_95) => __mbt_ok_95, Err(_) => 0 }
+        let id = match mbt_compat::str_try_parse_int(({ let __mbt_sl_5032 = parts[1]; mbt_compat::utf16_slice(__mbt_sl_5032, 0, mbt_compat::utf16_len(__mbt_sl_5032)) })) { Ok(__mbt_ok_95) => __mbt_ok_95, Err(_) => 0 }
         if id > most {
           id
         } else {
@@ -186,13 +186,13 @@ test "a video of a chat made as nodes, pressed: the viewer flies from its thumbn
   pv_video_tap(t)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   t.draw()
-  { let __mbt_aa_4801 = t.flight_of(v.thumb_id()) is Some(_); let __mbt_aa_4802 : String = "flies from its thumbnail"; if !(__mbt_aa_4801) { panic("assertion failed at message_preview_wbtest.mbt:184: " + __mbt_aa_4802) } }
+  { let __mbt_aa_5033 = t.flight_of(v.thumb_id()) is Some(_); let __mbt_aa_5034 : String = "flies from its thumbnail"; if !(__mbt_aa_5033) { panic("assertion failed at message_preview_wbtest.mbt:184: " + __mbt_aa_5034) } }
   let (bw, bh) = video_box()
   let first = pv_seen(t)
-  { let __mbt_aa_4803 = first.length(); let __mbt_aa_4804 = 1; let __mbt_aa_4805 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4803 == __mbt_aa_4804) { panic("assert_eq failed at message_preview_wbtest.mbt:187" + ": " + __mbt_aa_4805) } }
-  { let __mbt_aa_4806 = pv_at(first[0], 0.0, 200.0, bw, bh); let __mbt_aa_4807 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4806) { panic("assertion failed at message_preview_wbtest.mbt:188: " + __mbt_aa_4807) } }
+  { let __mbt_aa_5035 = first.length(); let __mbt_aa_5036 = 1; let __mbt_aa_5037 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5035 == __mbt_aa_5036) { panic("assert_eq failed at message_preview_wbtest.mbt:187" + ": " + __mbt_aa_5037) } }
+  { let __mbt_aa_5038 = pv_at(first[0], 0.0, 200.0, bw, bh); let __mbt_aa_5039 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = first; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5038) { panic("assertion failed at message_preview_wbtest.mbt:188: " + __mbt_aa_5039) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4808 = t.flight_of(v.thumb_id()) is Option::None; let __mbt_aa_4809 : String = "landed"; if !(__mbt_aa_4808) { panic("assertion failed at message_preview_wbtest.mbt:190: " + __mbt_aa_4809) } }
+  { let __mbt_aa_5040 = t.flight_of(v.thumb_id()) is Option::None; let __mbt_aa_5041 : String = "landed"; if !(__mbt_aa_5040) { panic("assertion failed at message_preview_wbtest.mbt:190: " + __mbt_aa_5041) } }
 }
 
 ///|
@@ -210,8 +210,8 @@ fn pv_video_left(ms : Double) -> Result[(Option[(String, Double)], Double, Int),
   t.back()
   // (the frame it shows asked for, the host's answer said)
   let n = pv_player(t)
-  { let __mbt_aa_4810 = t.views().contains("control \{n} 22 640"); let __mbt_aa_4811 : String = "its frame asked for: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4810) { return Err(Failure("assertion failed at message_preview_wbtest.mbt:208" + ": " + __mbt_aa_4811)) } }
-  { let __mbt_aa_4812 = t.view_said("{\"still\":{\"view\":\{n}},\"b\":\"\{pv_hex(pv_png())}\"}"); if !(__mbt_aa_4812) { return Err(Failure("assertion failed at message_preview_wbtest.mbt:209")) } }
+  { let __mbt_aa_5042 = t.views().contains("control \{n} 22 640"); let __mbt_aa_5043 : String = "its frame asked for: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5042) { return Err(Failure("assertion failed at message_preview_wbtest.mbt:208" + ": " + __mbt_aa_5043)) } }
+  { let __mbt_aa_5044 = t.view_said("{\"still\":{\"view\":\{n}},\"b\":\"\{pv_hex(pv_png())}\"}"); if !(__mbt_aa_5044) { return Err(Failure("assertion failed at message_preview_wbtest.mbt:209")) } }
   t.draw()
   t.run_for(ui::move_most_ms * 2.0)
   let kept = mbt_compat::ordered_map_get_mapkey(sfbase::pv_frames, id)
@@ -232,22 +232,22 @@ fn pv_video_left(ms : Double) -> Result[(Option[(String, Double)], Double, Int),
 test "a video of a chat made as nodes closed 3.2 s in: where it was kept for its thumbnail; opened again, on from there" {
   let (kept, start, seeks) = (match pv_video_left(3200.0) { Ok(__mbt_ok_97) => __mbt_ok_97, Err(__mbt_err_98) => mbt_compat::mbt_abort((__mbt_err_98).to_string()) })
   match kept {
-    Some((_, at)) => { let __mbt_aa_4813 = at; let __mbt_aa_4814 = 3200.0; if !(__mbt_aa_4813 == __mbt_aa_4814) { panic("assert_eq failed at message_preview_wbtest.mbt:230") } }
-    Option::None => { let __mbt_aa_4815 = "nothing kept"; mbt_compat::fail(__mbt_aa_4815, "message_preview_wbtest.mbt:231") }
+    Some((_, at)) => { let __mbt_aa_5045 = at; let __mbt_aa_5046 = 3200.0; if !(__mbt_aa_5045 == __mbt_aa_5046) { panic("assert_eq failed at message_preview_wbtest.mbt:230") } }
+    Option::None => { let __mbt_aa_5047 = "nothing kept"; mbt_compat::fail(__mbt_aa_5047, "message_preview_wbtest.mbt:231") }
   }
   ignore(start)
-  { let __mbt_aa_4816 = seeks >= 1; let __mbt_aa_4817 : String = "opened from there: \{seeks}"; if !(__mbt_aa_4816) { panic("assertion failed at message_preview_wbtest.mbt:234: " + __mbt_aa_4817) } }
+  { let __mbt_aa_5048 = seeks >= 1; let __mbt_aa_5049 : String = "opened from there: \{seeks}"; if !(__mbt_aa_5048) { panic("assertion failed at message_preview_wbtest.mbt:234: " + __mbt_aa_5049) } }
 }
 
 ///|
 test "a video of a chat made as nodes closed 0.6 s in: where it was kept; opened again, on from there (under a second is no start)" {
   let (kept, start, seeks) = (match pv_video_left(600.0) { Ok(__mbt_ok_99) => __mbt_ok_99, Err(__mbt_err_100) => mbt_compat::mbt_abort((__mbt_err_100).to_string()) })
   match kept {
-    Some((_, at)) => { let __mbt_aa_4818 = at; let __mbt_aa_4819 = 600.0; if !(__mbt_aa_4818 == __mbt_aa_4819) { panic("assert_eq failed at message_preview_wbtest.mbt:241") } }
-    Option::None => { let __mbt_aa_4820 = "nothing kept"; mbt_compat::fail(__mbt_aa_4820, "message_preview_wbtest.mbt:242") }
+    Some((_, at)) => { let __mbt_aa_5050 = at; let __mbt_aa_5051 = 600.0; if !(__mbt_aa_5050 == __mbt_aa_5051) { panic("assert_eq failed at message_preview_wbtest.mbt:241") } }
+    Option::None => { let __mbt_aa_5052 = "nothing kept"; mbt_compat::fail(__mbt_aa_5052, "message_preview_wbtest.mbt:242") }
   }
   ignore(start)
-  { let __mbt_aa_4821 = seeks >= 1; let __mbt_aa_4822 : String = "opened from there: \{seeks}"; if !(__mbt_aa_4821) { panic("assertion failed at message_preview_wbtest.mbt:245: " + __mbt_aa_4822) } }
+  { let __mbt_aa_5053 = seeks >= 1; let __mbt_aa_5054 : String = "opened from there: \{seeks}"; if !(__mbt_aa_5053) { panic("assertion failed at message_preview_wbtest.mbt:245: " + __mbt_aa_5054) } }
 }
 
 ///|
@@ -259,8 +259,8 @@ test "a video's 全屏 from where a tab played it, at 0:00: from its start, not 
   sfbase::open_preview(here.station, a.owner, a, start=0.0, beside=false)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4823 = pv_player(t) > 0; let __mbt_aa_4824 : String = "its player opened: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4823) { panic("assertion failed at message_preview_wbtest.mbt:257: " + __mbt_aa_4824) } }
-  { let __mbt_aa_4825 = pv_seeks(t, 3200); let __mbt_aa_4826 = 0; if !(__mbt_aa_4825 == __mbt_aa_4826) { panic("assert_eq failed at message_preview_wbtest.mbt:258") } }
+  { let __mbt_aa_5055 = pv_player(t) > 0; let __mbt_aa_5056 : String = "its player opened: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5055) { panic("assertion failed at message_preview_wbtest.mbt:257: " + __mbt_aa_5056) } }
+  { let __mbt_aa_5057 = pv_seeks(t, 3200); let __mbt_aa_5058 = 0; if !(__mbt_aa_5057 == __mbt_aa_5058) { panic("assert_eq failed at message_preview_wbtest.mbt:258") } }
 }
 
 ///|
@@ -277,7 +277,7 @@ test "a wide video of a chat made as nodes: touch double tap on right jumps 15 s
   t.tap(1100.0, 400.0)
   t.draw()
   let said = sf::t("android-misc.drive.player.ahead", args=[("n", "15")])
-  { let __mbt_aa_4827 = t.find(said) is Some(_); let __mbt_aa_4828 : String = "said: \{said}"; if !(__mbt_aa_4827) { panic("assertion failed at message_preview_wbtest.mbt:275: " + __mbt_aa_4828) } }
+  { let __mbt_aa_5059 = t.find(said) is Some(_); let __mbt_aa_5060 : String = "said: \{said}"; if !(__mbt_aa_5059) { panic("assertion failed at message_preview_wbtest.mbt:275: " + __mbt_aa_5060) } }
   // 2. Wide pointer: a click alone shows or hides the controls, never plays/pauses; a double click in the middle does once
   let tp = pv_chat(fn() { [video_one()] }, w=1280.0, h=800.0, platform=0)
   tp.host_says_finger(Some(false))
@@ -294,12 +294,12 @@ test "a wide video of a chat made as nodes: touch double tap on right jumps 15 s
   let c0 = plays()
   tp.tap(640.0, 400.0)
   tp.run_for(ui::double_tap_ms + 10.0)
-  { let __mbt_aa_4829 = plays(); let __mbt_aa_4830 = c0; let __mbt_aa_4831 : String = "pointer click alone never plays/pauses"; if !(__mbt_aa_4829 == __mbt_aa_4830) { panic("assert_eq failed at message_preview_wbtest.mbt:292" + ": " + __mbt_aa_4831) } }
+  { let __mbt_aa_5061 = plays(); let __mbt_aa_5062 = c0; let __mbt_aa_5063 : String = "pointer click alone never plays/pauses"; if !(__mbt_aa_5061 == __mbt_aa_5062) { panic("assert_eq failed at message_preview_wbtest.mbt:292" + ": " + __mbt_aa_5063) } }
   tp.tap(640.0, 400.0)
   tp.advance(ui::double_tap_ms / 2.0)
   tp.tap(640.0, 400.0)
   tp.draw()
-  { let __mbt_aa_4832 = plays(); let __mbt_aa_4833 = c0 + 1; let __mbt_aa_4834 : String = "pointer double click in the middle plays/pauses once"; if !(__mbt_aa_4832 == __mbt_aa_4833) { panic("assert_eq failed at message_preview_wbtest.mbt:297" + ": " + __mbt_aa_4834) } }
+  { let __mbt_aa_5064 = plays(); let __mbt_aa_5065 = c0 + 1; let __mbt_aa_5066 : String = "pointer double click in the middle plays/pauses once"; if !(__mbt_aa_5064 == __mbt_aa_5065) { panic("assert_eq failed at message_preview_wbtest.mbt:297" + ": " + __mbt_aa_5066) } }
 }
 
 ///|
@@ -313,25 +313,25 @@ test "a desktop's video of a chat made as nodes at its end, its host still sayin
   let before = t.views().length()
   t.click(.Button, label=sf::t("web-main.video.playKey"))
   t.draw()
-  let told = ({ let __mbt_sl_4835 = t.views(); mbt_compat::array_slice_clamp(__mbt_sl_4835, before, __mbt_sl_4835.length()) })
-  { let __mbt_aa_4836 = mbt_compat::arr_iter(told).any(fn(l) { l == "control \{n} 3 0" }); let __mbt_aa_4837 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = told; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4836) { panic("assertion failed at message_preview_wbtest.mbt:312: " + __mbt_aa_4837) } }
-  { let __mbt_aa_4838 = !mbt_compat::arr_iter(told).any(fn(l) { l == "control \{n} 2" || mbt_compat::str_has_prefix(l, "control \{n} 2 ") }); let __mbt_aa_4839 : String = "paused: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = told; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4838) { panic("assertion failed at message_preview_wbtest.mbt:313: " + __mbt_aa_4839) } }
+  let told = ({ let __mbt_sl_5067 = t.views(); mbt_compat::array_slice_clamp(__mbt_sl_5067, before, __mbt_sl_5067.length()) })
+  { let __mbt_aa_5068 = mbt_compat::arr_iter(told).any(fn(l) { l == "control \{n} 3 0" }); let __mbt_aa_5069 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = told; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5068) { panic("assertion failed at message_preview_wbtest.mbt:312: " + __mbt_aa_5069) } }
+  { let __mbt_aa_5070 = !mbt_compat::arr_iter(told).any(fn(l) { l == "control \{n} 2" || mbt_compat::str_has_prefix(l, "control \{n} 2 ") }); let __mbt_aa_5071 : String = "paused: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = told; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5070) { panic("assertion failed at message_preview_wbtest.mbt:313: " + __mbt_aa_5071) } }
 }
 
 ///|
 test "a video sent from here told its station's file as the core's row takes it over (its path, its length): its capsule says how long it is, the same nodes" {
-  let sent : sfbase::Attachment = { let __mbt_su_b_4840 = video_one(); let __mbt_su_f_4841 : String = "u1"; let __mbt_su_f_4842 : String = sfbase::upload_path("u1"); let __mbt_su_f_4843 : Double = 0.0; sfbase::Attachment::{ ..__mbt_su_b_4840, upload: __mbt_su_f_4841, path: __mbt_su_f_4842, duration: __mbt_su_f_4843 } }
+  let sent : sfbase::Attachment = { let __mbt_su_b_5072 = video_one(); let __mbt_su_f_5073 : String = "u1"; let __mbt_su_f_5074 : String = sfbase::upload_path("u1"); let __mbt_su_f_5075 : Double = 0.0; sfbase::Attachment::{ ..__mbt_su_b_5072, upload: __mbt_su_f_5073, path: __mbt_su_f_5074, duration: __mbt_su_f_5075 } }
   let cur : mbt_compat::Ref[sfbase::Attachment] = mbt_compat::ref_new(sent)
   let rev = signals::signal(0)
   let t = pv_chat(fn() {
     rev.get() |> ignore
     [cur.v]
   })
-  { let __mbt_aa_4844 = t.rect_of(sf::clock(42000.0)) is Option::None; mbt_compat::assert_true(__mbt_aa_4844, "message_preview_wbtest.mbt:325") }
+  { let __mbt_aa_5076 = t.rect_of(sf::clock(42000.0)) is Option::None; mbt_compat::assert_true(__mbt_aa_5076, "message_preview_wbtest.mbt:325") }
   cur.v = sfbase::Attachment::{ ..video_one(), upload: "u1" }
   rev.set(1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4845 = t.rect_of(sf::clock(42000.0)) is Some(_); let __mbt_aa_4846 : String = "its length said"; if !(__mbt_aa_4845) { panic("assertion failed at message_preview_wbtest.mbt:329: " + __mbt_aa_4846) } }
+  { let __mbt_aa_5077 = t.rect_of(sf::clock(42000.0)) is Some(_); let __mbt_aa_5078 : String = "its length said"; if !(__mbt_aa_5077) { panic("assertion failed at message_preview_wbtest.mbt:329: " + __mbt_aa_5078) } }
 }
 
 ///|
@@ -342,11 +342,11 @@ test "a phone's video of a chat made as nodes turned sideways by its 全屏, its
   t.click(.Button, label=sf::t("android-misc.drive.player.full"))
   t.resize(844.0, 390.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4847 = t.query(.Button, label=sf::t("android-misc.drive.player.unfull")) is Some(_); let __mbt_aa_4848 : String = "a phone's 退出全屏"; if !(__mbt_aa_4847) { panic("assertion failed at message_preview_wbtest.mbt:340: " + __mbt_aa_4848) } }
+  { let __mbt_aa_5079 = t.query(.Button, label=sf::t("android-misc.drive.player.unfull")) is Some(_); let __mbt_aa_5080 : String = "a phone's 退出全屏"; if !(__mbt_aa_5079) { panic("assertion failed at message_preview_wbtest.mbt:340: " + __mbt_aa_5080) } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4849 = sfbase::viewer.get() is Option::Some(_); let __mbt_aa_4850 : String = "back turns it upright first, the viewer staying"; if !(__mbt_aa_4849) { panic("assertion failed at message_preview_wbtest.mbt:343: " + __mbt_aa_4850) } }
-  { let __mbt_aa_4851 = !hostapi::sideways(); let __mbt_aa_4852 : String = "upright"; if !(__mbt_aa_4851) { panic("assertion failed at message_preview_wbtest.mbt:344: " + __mbt_aa_4852) } }
+  { let __mbt_aa_5081 = sfbase::viewer.get() is Option::Some(_); let __mbt_aa_5082 : String = "back turns it upright first, the viewer staying"; if !(__mbt_aa_5081) { panic("assertion failed at message_preview_wbtest.mbt:343: " + __mbt_aa_5082) } }
+  { let __mbt_aa_5083 = !hostapi::sideways(); let __mbt_aa_5084 : String = "upright"; if !(__mbt_aa_5083) { panic("assertion failed at message_preview_wbtest.mbt:344: " + __mbt_aa_5084) } }
 }
 
 ///|
@@ -371,13 +371,13 @@ fn pv_left_after(t : ui::Tester, ms : Double, ended? : Bool) -> Option[(String, 
 test "a video of a chat made as nodes played to its end and closed: opened again, from its start; taken back to its start and closed: from its start, nothing of where it was before" {
   let t = pv_chat(fn() { [video_one()] })
   match pv_left_after(t, 42000.0, ended=true) {
-    Some((_, at)) => { let __mbt_aa_4853 = at; let __mbt_aa_4854 = 0.0; if !(__mbt_aa_4853 == __mbt_aa_4854) { panic("assert_eq failed at message_preview_wbtest.mbt:367") } }
+    Some((_, at)) => { let __mbt_aa_5085 = at; let __mbt_aa_5086 = 0.0; if !(__mbt_aa_5085 == __mbt_aa_5086) { panic("assert_eq failed at message_preview_wbtest.mbt:367") } }
     Option::None => ()
   }
   let t = pv_chat(fn() { [video_one()] })
-  { let __mbt_aa_4856 = match pv_left_after(t, 3200.0) { Some((_, __mbt_fpat_4855)) if __mbt_fpat_4855 == 3200.0 => true, _ => false }; mbt_compat::assert_true(__mbt_aa_4856, "message_preview_wbtest.mbt:371") }
+  { let __mbt_aa_5088 = match pv_left_after(t, 3200.0) { Some((_, __mbt_fpat_5087)) if __mbt_fpat_5087 == 3200.0 => true, _ => false }; mbt_compat::assert_true(__mbt_aa_5088, "message_preview_wbtest.mbt:371") }
   match pv_left_after(t, 0.0) {
-    Some((_, at)) => { let __mbt_aa_4857 = at; let __mbt_aa_4858 = 0.0; if !(__mbt_aa_4857 == __mbt_aa_4858) { panic("assert_eq failed at message_preview_wbtest.mbt:373") } }
+    Some((_, at)) => { let __mbt_aa_5089 = at; let __mbt_aa_5090 = 0.0; if !(__mbt_aa_5089 == __mbt_aa_5090) { panic("assert_eq failed at message_preview_wbtest.mbt:373") } }
     Option::None => ()
   }
 }
@@ -391,13 +391,13 @@ test "a tall picture of a chat made as nodes, cut from its top in its box: the v
   // thumbnail's image_covers_at that the flight draws it by)
   let from_top = fn(what : String) {
     let seen = pv_seen(t)
-    { let __mbt_aa_4859 = seen.length() == 1 && (seen[0].1 - 200.0).abs() < 1.0 && seen[0].3 > seen[0].2; let __mbt_aa_4860 : String = "\{what}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4859) { panic("assertion failed at message_preview_wbtest.mbt:387: " + __mbt_aa_4860) } }
+    { let __mbt_aa_5091 = seen.length() == 1 && (seen[0].1 - 200.0).abs() < 1.0 && seen[0].3 > seen[0].2; let __mbt_aa_5092 : String = "\{what}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5091) { panic("assertion failed at message_preview_wbtest.mbt:387: " + __mbt_aa_5092) } }
   }
   match sfbase::viewer.get() {
     Some(v) => {
 
       t.draw()
-      { let __mbt_aa_4862 = t.flight_of(v.thumb_id()) is Some(_); let __mbt_aa_4863 : String = "flies"; if !(__mbt_aa_4862) { panic("assertion failed at message_preview_wbtest.mbt:391: " + __mbt_aa_4863) } }
+      { let __mbt_aa_5094 = t.flight_of(v.thumb_id()) is Some(_); let __mbt_aa_5095 : String = "flies"; if !(__mbt_aa_5094) { panic("assertion failed at message_preview_wbtest.mbt:391: " + __mbt_aa_5095) } }
       from_top("from its top")
       t.run_for(ui::move_most_ms)
       // (back: its last frame on the way, near the thumbnail, its top at the box's top as well)
@@ -411,11 +411,11 @@ test "a tall picture of a chat made as nodes, cut from its top in its box: the v
       t.run_shown(ui::move_most_ms)
       t.each_frame(Option::None)
       let seen = last.v
-      { let __mbt_aa_4864 = seen.length() == 1 && (seen[0].1 - 200.0).abs() < 2.0 && seen[0].3 > seen[0].2; let __mbt_aa_4865 : String = "back to its top: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4864) { panic("assertion failed at message_preview_wbtest.mbt:407: " + __mbt_aa_4865) } }
+      { let __mbt_aa_5096 = seen.length() == 1 && (seen[0].1 - 200.0).abs() < 2.0 && seen[0].3 > seen[0].2; let __mbt_aa_5097 : String = "back to its top: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5096) { panic("assertion failed at message_preview_wbtest.mbt:407: " + __mbt_aa_5097) } }
       // (closed whole: nothing of it left to a test after this one)
       t.run_for(ui::move_most_ms)
     }
-    _ => { { let __mbt_aa_4861 = "not opened"; mbt_compat::fail(__mbt_aa_4861, "message_preview_wbtest.mbt:389") } }
+    _ => { { let __mbt_aa_5093 = "not opened"; mbt_compat::fail(__mbt_aa_5093, "message_preview_wbtest.mbt:389") } }
   }
 }
 
@@ -447,19 +447,19 @@ test "a wide picture (2888x640, start_crop) closing on large and small screens: 
         t.run_shown(ui::move_most_ms)
         t.each_frame(Option::None)
         let n = frames.length()
-        { let __mbt_aa_4867 = n > 0; let __mbt_aa_4868 : String = "no closing flight frames on \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)}"; if !(__mbt_aa_4867) { panic("assertion failed at message_preview_wbtest.mbt:440: " + __mbt_aa_4868) } }
+        { let __mbt_aa_5099 = n > 0; let __mbt_aa_5100 : String = "no closing flight frames on \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)}"; if !(__mbt_aa_5099) { panic("assertion failed at message_preview_wbtest.mbt:440: " + __mbt_aa_5100) } }
         let picks = [0, n / 4, n / 2, n * 3 / 4, n - 1]
         for idx in picks {
           let (fl, imgs) = frames[idx]
-          { let __mbt_aa_4869 = imgs.length(); let __mbt_aa_4870 = 1; let __mbt_aa_4871 : String = "screen \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)} idx=\{idx}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = imgs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4869 == __mbt_aa_4870) { panic("assert_eq failed at message_preview_wbtest.mbt:444" + ": " + __mbt_aa_4871) } }
+          { let __mbt_aa_5101 = imgs.length(); let __mbt_aa_5102 = 1; let __mbt_aa_5103 : String = "screen \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)} idx=\{idx}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = imgs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5101 == __mbt_aa_5102) { panic("assert_eq failed at message_preview_wbtest.mbt:444" + ": " + __mbt_aa_5103) } }
           let img = imgs[0]
-          { let __mbt_aa_4872 = (img[2] - fl.2).abs() < 1.5 && (img[3] - fl.3).abs() < 1.5; let __mbt_aa_4873 : String = "screen \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)} idx=\{idx}: img=\{mbt_compat::double_to_string(img[2])}x\{mbt_compat::double_to_string(img[3])} vs flight=\{mbt_compat::double_to_string(fl.2)}x\{mbt_compat::double_to_string(fl.3)}"; if !(__mbt_aa_4872) { panic("assertion failed at message_preview_wbtest.mbt:446: " + __mbt_aa_4873) } }
+          { let __mbt_aa_5104 = (img[2] - fl.2).abs() < 1.5 && (img[3] - fl.3).abs() < 1.5; let __mbt_aa_5105 : String = "screen \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)} idx=\{idx}: img=\{mbt_compat::double_to_string(img[2])}x\{mbt_compat::double_to_string(img[3])} vs flight=\{mbt_compat::double_to_string(fl.2)}x\{mbt_compat::double_to_string(fl.3)}"; if !(__mbt_aa_5104) { panic("assertion failed at message_preview_wbtest.mbt:446: " + __mbt_aa_5105) } }
         }
         let img0 = frames[0].1[0]
-        { let __mbt_aa_4874 = img0[4].abs() < 0.02 && img0[5].abs() < 0.02 && img0[6] > 0.98 && img0[7] > 0.98; let __mbt_aa_4875 : String = "screen \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)} frame0 uv cropped: u0=\{mbt_compat::double_to_string(img0[4])} v0=\{mbt_compat::double_to_string(img0[5])} uw=\{mbt_compat::double_to_string(img0[6])} vh=\{mbt_compat::double_to_string(img0[7])}"; if !(__mbt_aa_4874) { panic("assertion failed at message_preview_wbtest.mbt:452: " + __mbt_aa_4875) } }
+        { let __mbt_aa_5106 = img0[4].abs() < 0.02 && img0[5].abs() < 0.02 && img0[6] > 0.98 && img0[7] > 0.98; let __mbt_aa_5107 : String = "screen \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)} frame0 uv cropped: u0=\{mbt_compat::double_to_string(img0[4])} v0=\{mbt_compat::double_to_string(img0[5])} uw=\{mbt_compat::double_to_string(img0[6])} vh=\{mbt_compat::double_to_string(img0[7])}"; if !(__mbt_aa_5106) { panic("assertion failed at message_preview_wbtest.mbt:452: " + __mbt_aa_5107) } }
         t.run_for(ui::move_most_ms)
       }
-      _ => { { let __mbt_aa_4866 = "wide not opened on \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)}"; mbt_compat::fail(__mbt_aa_4866, "message_preview_wbtest.mbt:425") } }
+      _ => { { let __mbt_aa_5098 = "wide not opened on \{mbt_compat::double_to_string(sw)}x\{mbt_compat::double_to_string(sh)}"; mbt_compat::fail(__mbt_aa_5098, "message_preview_wbtest.mbt:425") } }
     }
   }
 }
@@ -484,16 +484,16 @@ test "a tall picture (200x4000, start_crop) closing: image fills lift_rect heigh
       t.run_shown(ui::move_most_ms)
       t.each_frame(Option::None)
       let n = frames.length()
-      { let __mbt_aa_4877 = n > 0; let __mbt_aa_4878 : String = "no closing flight frames for tall picture"; if !(__mbt_aa_4877) { panic("assertion failed at message_preview_wbtest.mbt:480: " + __mbt_aa_4878) } }
+      { let __mbt_aa_5109 = n > 0; let __mbt_aa_5110 : String = "no closing flight frames for tall picture"; if !(__mbt_aa_5109) { panic("assertion failed at message_preview_wbtest.mbt:480: " + __mbt_aa_5110) } }
       for idx in [0, n / 2] {
         let (fl, imgs) = frames[idx]
-        { let __mbt_aa_4879 = imgs.length(); let __mbt_aa_4880 = 1; let __mbt_aa_4881 : String = "tall idx=\{idx}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = imgs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4879 == __mbt_aa_4880) { panic("assert_eq failed at message_preview_wbtest.mbt:483" + ": " + __mbt_aa_4881) } }
+        { let __mbt_aa_5111 = imgs.length(); let __mbt_aa_5112 = 1; let __mbt_aa_5113 : String = "tall idx=\{idx}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = imgs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5111 == __mbt_aa_5112) { panic("assert_eq failed at message_preview_wbtest.mbt:483" + ": " + __mbt_aa_5113) } }
         let img = imgs[0]
-        { let __mbt_aa_4882 = (img[2] - fl.2).abs() < 1.5 && (img[3] - fl.3).abs() < 1.5; let __mbt_aa_4883 : String = "tall idx=\{idx}: img=\{mbt_compat::double_to_string(img[2])}x\{mbt_compat::double_to_string(img[3])} vs flight=\{mbt_compat::double_to_string(fl.2)}x\{mbt_compat::double_to_string(fl.3)}"; if !(__mbt_aa_4882) { panic("assertion failed at message_preview_wbtest.mbt:485: " + __mbt_aa_4883) } }
+        { let __mbt_aa_5114 = (img[2] - fl.2).abs() < 1.5 && (img[3] - fl.3).abs() < 1.5; let __mbt_aa_5115 : String = "tall idx=\{idx}: img=\{mbt_compat::double_to_string(img[2])}x\{mbt_compat::double_to_string(img[3])} vs flight=\{mbt_compat::double_to_string(fl.2)}x\{mbt_compat::double_to_string(fl.3)}"; if !(__mbt_aa_5114) { panic("assertion failed at message_preview_wbtest.mbt:485: " + __mbt_aa_5115) } }
       }
       t.run_for(ui::move_most_ms)
     }
-    _ => { { let __mbt_aa_4876 = "tall not opened"; mbt_compat::fail(__mbt_aa_4876, "message_preview_wbtest.mbt:465") } }
+    _ => { { let __mbt_aa_5108 = "tall not opened"; mbt_compat::fail(__mbt_aa_5108, "message_preview_wbtest.mbt:465") } }
   }
 }
 
@@ -524,12 +524,12 @@ test "an unknown-size upright video (295x640 in 240x160) and a wide letterboxed 
       match first1.v {
         Some((fl1, imgs1)) => {
 
-          { let __mbt_aa_4886 = imgs1.length(); let __mbt_aa_4887 = 1; let __mbt_aa_4888 : String = "upright video frame0: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = imgs1; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4886 == __mbt_aa_4887) { panic("assert_eq failed at message_preview_wbtest.mbt:518" + ": " + __mbt_aa_4888) } }
+          { let __mbt_aa_5118 = imgs1.length(); let __mbt_aa_5119 = 1; let __mbt_aa_5120 : String = "upright video frame0: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = imgs1; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5118 == __mbt_aa_5119) { panic("assert_eq failed at message_preview_wbtest.mbt:518" + ": " + __mbt_aa_5120) } }
           let i1 = imgs1[0]
-          { let __mbt_aa_4889 = (i1[0] - fl1.0).abs() < 1.5 &&
+          { let __mbt_aa_5121 = (i1[0] - fl1.0).abs() < 1.5 &&
             (i1[1] - fl1.1).abs() < 1.5 &&
             (i1[2] - fl1.2).abs() < 1.5 &&
-            (i1[3] - fl1.3).abs() < 1.5; let __mbt_aa_4890 : String = "upright video frame0: img=(\{mbt_compat::double_to_string(i1[0])},\{mbt_compat::double_to_string(i1[1])},\{mbt_compat::double_to_string(i1[2])},\{mbt_compat::double_to_string(i1[3])}) vs flight=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = fl1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4889) { panic("assertion failed at message_preview_wbtest.mbt:520: " + __mbt_aa_4890) } }
+            (i1[3] - fl1.3).abs() < 1.5; let __mbt_aa_5122 : String = "upright video frame0: img=(\{mbt_compat::double_to_string(i1[0])},\{mbt_compat::double_to_string(i1[1])},\{mbt_compat::double_to_string(i1[2])},\{mbt_compat::double_to_string(i1[3])}) vs flight=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = fl1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_5121) { panic("assertion failed at message_preview_wbtest.mbt:520: " + __mbt_aa_5122) } }
           t1.run_for(ui::move_most_ms)
 
           // Wide letterboxed video (360x40 in 360x96)
@@ -557,23 +557,23 @@ test "an unknown-size upright video (295x640 in 240x160) and a wide letterboxed 
               match first2.v {
                 Some((fl2, imgs2)) => {
 
-                  { let __mbt_aa_4893 = imgs2.length(); let __mbt_aa_4894 = 1; let __mbt_aa_4895 : String = "wide video frame0: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = imgs2; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4893 == __mbt_aa_4894) { panic("assert_eq failed at message_preview_wbtest.mbt:560" + ": " + __mbt_aa_4895) } }
+                  { let __mbt_aa_5125 = imgs2.length(); let __mbt_aa_5126 = 1; let __mbt_aa_5127 : String = "wide video frame0: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = imgs2; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5125 == __mbt_aa_5126) { panic("assert_eq failed at message_preview_wbtest.mbt:560" + ": " + __mbt_aa_5127) } }
                   let i2 = imgs2[0]
-                  { let __mbt_aa_4896 = (i2[0] - fl2.0).abs() < 1.5 &&
+                  { let __mbt_aa_5128 = (i2[0] - fl2.0).abs() < 1.5 &&
                     (i2[1] - fl2.1).abs() < 1.5 &&
                     (i2[2] - fl2.2).abs() < 1.5 &&
-                    (i2[3] - fl2.3).abs() < 1.5; let __mbt_aa_4897 : String = "wide video frame0: img=(\{mbt_compat::double_to_string(i2[0])},\{mbt_compat::double_to_string(i2[1])},\{mbt_compat::double_to_string(i2[2])},\{mbt_compat::double_to_string(i2[3])}) vs flight=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = fl2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4896) { panic("assertion failed at message_preview_wbtest.mbt:562: " + __mbt_aa_4897) } }
+                    (i2[3] - fl2.3).abs() < 1.5; let __mbt_aa_5129 : String = "wide video frame0: img=(\{mbt_compat::double_to_string(i2[0])},\{mbt_compat::double_to_string(i2[1])},\{mbt_compat::double_to_string(i2[2])},\{mbt_compat::double_to_string(i2[3])}) vs flight=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = fl2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_5128) { panic("assertion failed at message_preview_wbtest.mbt:562: " + __mbt_aa_5129) } }
                   t2.run_for(ui::move_most_ms)
                 }
-                _ => { { let __mbt_aa_4892 = "wide video no close flight"; mbt_compat::fail(__mbt_aa_4892, "message_preview_wbtest.mbt:559") } }
+                _ => { { let __mbt_aa_5124 = "wide video no close flight"; mbt_compat::fail(__mbt_aa_5124, "message_preview_wbtest.mbt:559") } }
               }
             }
-            _ => { { let __mbt_aa_4891 = "wide video not opened"; mbt_compat::fail(__mbt_aa_4891, "message_preview_wbtest.mbt:541") } }
+            _ => { { let __mbt_aa_5123 = "wide video not opened"; mbt_compat::fail(__mbt_aa_5123, "message_preview_wbtest.mbt:541") } }
           }
         }
-        _ => { { let __mbt_aa_4885 = "upright video no close flight"; mbt_compat::fail(__mbt_aa_4885, "message_preview_wbtest.mbt:517") } }
+        _ => { { let __mbt_aa_5117 = "upright video no close flight"; mbt_compat::fail(__mbt_aa_5117, "message_preview_wbtest.mbt:517") } }
       }
     }
-    _ => { { let __mbt_aa_4884 = "upright video not opened"; mbt_compat::fail(__mbt_aa_4884, "message_preview_wbtest.mbt:499") } }
+    _ => { { let __mbt_aa_5116 = "upright video not opened"; mbt_compat::fail(__mbt_aa_5116, "message_preview_wbtest.mbt:499") } }
   }
 }

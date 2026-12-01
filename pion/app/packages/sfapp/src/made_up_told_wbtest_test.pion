@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "settings"
@@ -38,22 +38,22 @@ test "a made-up topic answered late: told once to the reader that read it first 
   let early = signals::watch(fn() { told[0] += 1 })
   let late = signals::watch(fn() { told[1] += 1 })
   // the first reads it before its answer: none yet; the second after the first, the same
-  { let __mbt_aa_15898 = early.read(fn() { step.get() }); if !(__mbt_aa_15898 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:25") } }
-  { let __mbt_aa_15899 = late.read(fn() { step.get() }); if !(__mbt_aa_15899 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:26") } }
+  { let __mbt_aa_15929 = early.read(fn() { step.get() }); if !(__mbt_aa_15929 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:25") } }
+  { let __mbt_aa_15930 = late.read(fn() { step.get() }); if !(__mbt_aa_15930 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:26") } }
   // its answer comes late: both told, once
   sffixture::fix_clock_set(clock, 100.0)
-  { let __mbt_aa_15900 = told; let __mbt_aa_15901 = [1, 1]; if !(__mbt_aa_15900 == __mbt_aa_15901) { panic("assert_eq failed at made_up_told_wbtest.mbt:29") } }
+  { let __mbt_aa_15931 = told; let __mbt_aa_15932 = [1, 1]; if !(__mbt_aa_15931 == __mbt_aa_15932) { panic("assert_eq failed at made_up_told_wbtest.mbt:29") } }
   let first = early.read(fn() { step.get() })
-  { let __mbt_aa_15902 = first is Some(_); mbt_compat::assert_true(__mbt_aa_15902, "made_up_told_wbtest.mbt:31") }
-  { let __mbt_aa_15903 = late.read(fn() { step.get() }); let __mbt_aa_15904 = first; if !(__mbt_aa_15903 == __mbt_aa_15904) { panic("assert_eq failed at made_up_told_wbtest.mbt:32") } }
+  { let __mbt_aa_15933 = first is Some(_); mbt_compat::assert_true(__mbt_aa_15933, "made_up_told_wbtest.mbt:31") }
+  { let __mbt_aa_15934 = late.read(fn() { step.get() }); let __mbt_aa_15935 = first; if !(__mbt_aa_15934 == __mbt_aa_15935) { panic("assert_eq failed at made_up_told_wbtest.mbt:32") } }
   // it changes again: both told again
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", "整理下一步") })
-  { let __mbt_aa_15905 = told; let __mbt_aa_15906 = [2, 2]; if !(__mbt_aa_15905 == __mbt_aa_15906) { panic("assert_eq failed at made_up_told_wbtest.mbt:35") } }
-  { let __mbt_aa_15907 = early.read(fn() { step.get() }); if !(__mbt_aa_15907 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:36") } }
-  { let __mbt_aa_15908 = late.read(fn() { step.get() }); if !(__mbt_aa_15908 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:37") } }
+  { let __mbt_aa_15936 = told; let __mbt_aa_15937 = [2, 2]; if !(__mbt_aa_15936 == __mbt_aa_15937) { panic("assert_eq failed at made_up_told_wbtest.mbt:35") } }
+  { let __mbt_aa_15938 = early.read(fn() { step.get() }); if !(__mbt_aa_15938 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:36") } }
+  { let __mbt_aa_15939 = late.read(fn() { step.get() }); if !(__mbt_aa_15939 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:37") } }
   // set as it was: the made-up core says it changed, what was made of it is the same, neither told
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", "整理下一步") })
-  { let __mbt_aa_15909 = told; let __mbt_aa_15910 = [2, 2]; if !(__mbt_aa_15909 == __mbt_aa_15910) { panic("assert_eq failed at made_up_told_wbtest.mbt:40") } }
+  { let __mbt_aa_15940 = told; let __mbt_aa_15941 = [2, 2]; if !(__mbt_aa_15940 == __mbt_aa_15941) { panic("assert_eq failed at made_up_told_wbtest.mbt:40") } }
   early.stop()
   late.stop()
   step.dispose()

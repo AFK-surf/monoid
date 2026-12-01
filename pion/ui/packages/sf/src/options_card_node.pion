@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "headless"
 import "mbt_compat"
@@ -120,7 +120,7 @@ fn option_row_node(r : view::View, i : () -> Int, o : () -> (String, String, Boo
             k.box(fn(w) {
               w
               .words(.By(fn() { "\{i() + 1}" }), loc="src/controls/options_card_node.mbt:133:15-134:48@ui")
-              .words_look(.By(fn() { { let __mbt_su_b_4248 : view::WordsLook = view::words_plain; view::WordsLook::{ size: theme().t.caption, weight: 600, line: __mbt_su_b_4248.line, wrap: false, tracking: __mbt_su_b_4248.tracking, balance: __mbt_su_b_4248.balance, max_lines: __mbt_su_b_4248.max_lines, tabular: __mbt_su_b_4248.tabular, diagonal_fractions: __mbt_su_b_4248.diagonal_fractions } } }), loc="src/controls/options_card_node.mbt:133:15-135:132@ui")
+              .words_look(.By(fn() { { let __mbt_su_b_4259 : view::WordsLook = view::words_plain; view::WordsLook::{ size: theme().t.caption, weight: 600, line: __mbt_su_b_4259.line, wrap: false, tracking: __mbt_su_b_4259.tracking, balance: __mbt_su_b_4259.balance, max_lines: __mbt_su_b_4259.max_lines, tabular: __mbt_su_b_4259.tabular, diagonal_fractions: __mbt_su_b_4259.diagonal_fractions } } }), loc="src/controls/options_card_node.mbt:133:15-135:132@ui")
               .ink(.By(color), loc="src/controls/options_card_node.mbt:133:15-136:30@ui")
               |> ignore
             }, loc="src/controls/options_card_node.mbt:132:13-138:15@ui")

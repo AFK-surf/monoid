@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -118,12 +118,12 @@ test "what waits as nodes drawn in its bones: draws bones and breathes over its 
   let t = bones_tester(mbt_compat::ref_new(0))
   let t0 = t.time()
   let d0 = bones_drawn(t)
-  { let __mbt_aa_9800 = d0.length() > 0; mbt_compat::assert_true(__mbt_aa_9800, "waiting_node_wbtest.mbt:107") }
+  { let __mbt_aa_9821 = d0.length() > 0; mbt_compat::assert_true(__mbt_aa_9821, "waiting_node_wbtest.mbt:107") }
   t.frame_at(t0 + breath_ms / 4.0)
   let d1 = bones_drawn(t)
   t.frame_at(t0 + breath_ms / 2.0)
   let d2 = bones_drawn(t)
-  { let __mbt_aa_9801 = d1 != d0 && d2 != d1; let __mbt_aa_9802 : String = "bones breathe"; if !(__mbt_aa_9801) { panic("assertion failed at waiting_node_wbtest.mbt:112: " + __mbt_aa_9802) } }
+  { let __mbt_aa_9822 = d1 != d0 && d2 != d1; let __mbt_aa_9823 : String = "bones breathe"; if !(__mbt_aa_9822) { panic("assertion failed at waiting_node_wbtest.mbt:112: " + __mbt_aa_9823) } }
 }
 
 ///|
@@ -134,14 +134,14 @@ test "what waits as nodes, in its bones: none of it pressed, read out, found by 
   for y in [20.0, 60.0, 100.0, 140.0] {
     t.tap(195.0, y)
   }
-  { let __mbt_aa_9803 = pressed.v; let __mbt_aa_9804 = 0; if !(__mbt_aa_9803 == __mbt_aa_9804) { panic("assert_eq failed at waiting_node_wbtest.mbt:123") } }
+  { let __mbt_aa_9824 = pressed.v; let __mbt_aa_9825 = 0; if !(__mbt_aa_9824 == __mbt_aa_9825) { panic("assert_eq failed at waiting_node_wbtest.mbt:123") } }
   // (no words of its sample found, nor read out)
-  { let __mbt_aa_9805 = !mbt_compat::arr_iter(t.words()).any(fn(w) { w.0.contains("字") || w.0.contains("按钮") }); let __mbt_aa_9806 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9805) { panic("assertion failed at waiting_node_wbtest.mbt:125: " + __mbt_aa_9806) } }
-  { let __mbt_aa_9807 = t.find("字") is Option::None; mbt_compat::assert_true(__mbt_aa_9807, "waiting_node_wbtest.mbt:126") }
-  { let __mbt_aa_9808 = !t.semantics_dump().contains("字"); let __mbt_aa_9809 : String = t.semantics_dump(); if !(__mbt_aa_9808) { panic("assertion failed at waiting_node_wbtest.mbt:127: " + __mbt_aa_9809) } }
+  { let __mbt_aa_9826 = !mbt_compat::arr_iter(t.words()).any(fn(w) { w.0.contains("字") || w.0.contains("按钮") }); let __mbt_aa_9827 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9826) { panic("assertion failed at waiting_node_wbtest.mbt:125: " + __mbt_aa_9827) } }
+  { let __mbt_aa_9828 = t.find("字") is Option::None; mbt_compat::assert_true(__mbt_aa_9828, "waiting_node_wbtest.mbt:126") }
+  { let __mbt_aa_9829 = !t.semantics_dump().contains("字"); let __mbt_aa_9830 : String = t.semantics_dump(); if !(__mbt_aa_9829) { panic("assertion failed at waiting_node_wbtest.mbt:127: " + __mbt_aa_9830) } }
   // (its picture never asked for)
-  { let __mbt_aa_9810 = t.pending().length(); let __mbt_aa_9811 = 0; if !(__mbt_aa_9810 == __mbt_aa_9811) { panic("assert_eq failed at waiting_node_wbtest.mbt:129") } }
-  { let __mbt_aa_9812 = t.image_loads().length(); let __mbt_aa_9813 = 0; if !(__mbt_aa_9812 == __mbt_aa_9813) { panic("assert_eq failed at waiting_node_wbtest.mbt:130") } }
+  { let __mbt_aa_9831 = t.pending().length(); let __mbt_aa_9832 = 0; if !(__mbt_aa_9831 == __mbt_aa_9832) { panic("assert_eq failed at waiting_node_wbtest.mbt:129") } }
+  { let __mbt_aa_9833 = t.image_loads().length(); let __mbt_aa_9834 = 0; if !(__mbt_aa_9833 == __mbt_aa_9834) { panic("assert_eq failed at waiting_node_wbtest.mbt:130") } }
 }
 
 ///|
@@ -176,5 +176,5 @@ fn fits_wait_faults(fits : Bool) -> Array[String] {
 ///|
 test "waiting_node fits: in a narrow row that fits what it holds, its sample drops what does not fit, nothing cut off" {
   let faults = fits_wait_faults(true)
-  { let __mbt_aa_9814 = faults.is_empty(); let __mbt_aa_9815 : String = faults.join("\n"); if !(__mbt_aa_9814) { panic("assertion failed at waiting_node_wbtest.mbt:169: " + __mbt_aa_9815) } }
+  { let __mbt_aa_9835 = faults.is_empty(); let __mbt_aa_9836 : String = faults.join("\n"); if !(__mbt_aa_9835) { panic("assertion failed at waiting_node_wbtest.mbt:169: " + __mbt_aa_9836) } }
 }

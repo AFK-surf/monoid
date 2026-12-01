@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "signals"
@@ -55,7 +55,7 @@ fn panel_empty_drawn(at : (Int, Double, Double), pressed : Bool, full : Bool) ->
   mbt_compat::arr_sort_string(words)
   close_all_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4634 = presented_drawn(); let __mbt_aa_4635 : String = "closed"; if __mbt_aa_4634 { return Err(Failure("assertion failed at panel_empty_node_wbtest.mbt:56" + ": " + __mbt_aa_4635)) } }
+  { let __mbt_aa_4645 = presented_drawn(); let __mbt_aa_4646 : String = "closed"; if __mbt_aa_4645 { return Err(Failure("assertion failed at panel_empty_node_wbtest.mbt:56" + ": " + __mbt_aa_4646)) } }
   mbt_compat::arr_concat(drawn, words)
 }) }
 
@@ -76,7 +76,7 @@ test "a panel's body holding nothing takes none of its room; holding something, 
 
     }
   }
-  { let __mbt_aa_4636 = seen.join("\n"); let __mbt_aa_4637 : String = (
+  { let __mbt_aa_4647 = seen.join("\n"); let __mbt_aa_4648 : String = (
     #|sheet opened by nothing, empty:
     #|rect 40,40 310x32 3907312895
     #|rect 0,0 390x844 71
@@ -165,7 +165,7 @@ test "a panel's body holding nothing takes none of its room; holding something, 
     #|words 它说的话@164,266 472x20 a1
     #|words 它里面的话@164,304 472x18 a1
 
-  ); mbt_compat::inspect_eq((__mbt_aa_4636).to_string(), __mbt_aa_4637, "panel_empty_node_wbtest.mbt:76") }
+  ); mbt_compat::inspect_eq((__mbt_aa_4647).to_string(), __mbt_aa_4648, "panel_empty_node_wbtest.mbt:76") }
 }
 
 ///|
@@ -203,7 +203,7 @@ fn panel_emptied_drawn(at : (Int, Double, Double)) -> Result[Array[String], MbtF
   mbt_compat::arr_sort_string(words)
   close_all_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4638 = presented_drawn(); let __mbt_aa_4639 : String = "closed"; if __mbt_aa_4638 { return Err(Failure("assertion failed at panel_empty_node_wbtest.mbt:219" + ": " + __mbt_aa_4639)) } }
+  { let __mbt_aa_4649 = presented_drawn(); let __mbt_aa_4650 : String = "closed"; if __mbt_aa_4649 { return Err(Failure("assertion failed at panel_empty_node_wbtest.mbt:219" + ": " + __mbt_aa_4650)) } }
   mbt_compat::arr_concat(drawn, words)
 }) }
 
@@ -223,6 +223,6 @@ test "what a panel's body holds going, the body closes its way to none of its ro
     }
   }
   if !differs.is_empty() {
-    { let __mbt_aa_4640 = differs.join("\n"); mbt_compat::fail(__mbt_aa_4640, "panel_empty_node_wbtest.mbt:239") }
+    { let __mbt_aa_4651 = differs.join("\n"); mbt_compat::fail(__mbt_aa_4651, "panel_empty_node_wbtest.mbt:239") }
   }
 }

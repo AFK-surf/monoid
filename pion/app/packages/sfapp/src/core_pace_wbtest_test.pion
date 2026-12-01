@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sfbase"
@@ -47,8 +47,8 @@ fn pace_chat_send(t : ui::Tester, s : Screen, ms : Double) -> Unit {
   tap_send(t)
   t.run_for(sfbase::flight_ms + sfbase::sent_down_ms + ms + ui::move_most_ms)
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_9670 = field; let __mbt_aa_9671 = ""; let __mbt_aa_9672 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms"; if !(__mbt_aa_9670 == __mbt_aa_9671) { panic("assert_eq failed at core_pace_wbtest.mbt:43" + ": " + __mbt_aa_9672) } }
-  { let __mbt_aa_9673 = t.find(words) is Some(_); let __mbt_aa_9674 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms: 「\{words}」 not seen"; if !(__mbt_aa_9673) { panic("assertion failed at core_pace_wbtest.mbt:44: " + __mbt_aa_9674) } }
+  { let __mbt_aa_9685 = field; let __mbt_aa_9686 = ""; let __mbt_aa_9687 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms"; if !(__mbt_aa_9685 == __mbt_aa_9686) { panic("assert_eq failed at core_pace_wbtest.mbt:43" + ": " + __mbt_aa_9687) } }
+  { let __mbt_aa_9688 = t.find(words) is Some(_); let __mbt_aa_9689 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms: 「\{words}」 not seen"; if !(__mbt_aa_9688) { panic("assertion failed at core_pace_wbtest.mbt:44: " + __mbt_aa_9689) } }
 }
 
 ///|
@@ -70,9 +70,9 @@ fn pace_new_chat(t : ui::Tester, s : Screen, ms : Double) -> Unit {
   t.draw()
   tap_send(t)
   t.run_for(sfbase::flight_desk_ms + sfbase::new_leave_ms + sfbase::sent_down_ms + ms + ui::move_most_ms)
-  { let __mbt_aa_9675 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_9676 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms: not the chat"; if !(__mbt_aa_9675) { panic("assertion failed at core_pace_wbtest.mbt:66: " + __mbt_aa_9676) } }
+  { let __mbt_aa_9690 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_9691 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms: not the chat"; if !(__mbt_aa_9690) { panic("assertion failed at core_pace_wbtest.mbt:66: " + __mbt_aa_9691) } }
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_9677 = field; let __mbt_aa_9678 = ""; let __mbt_aa_9679 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms"; if !(__mbt_aa_9677 == __mbt_aa_9678) { panic("assert_eq failed at core_pace_wbtest.mbt:68" + ": " + __mbt_aa_9679) } }
+  { let __mbt_aa_9692 = field; let __mbt_aa_9693 = ""; let __mbt_aa_9694 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms"; if !(__mbt_aa_9692 == __mbt_aa_9693) { panic("assert_eq failed at core_pace_wbtest.mbt:68" + ": " + __mbt_aa_9694) } }
 }
 
 ///|

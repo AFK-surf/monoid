@@ -1204,6 +1204,40 @@ def process_one_app(spec):
                 new_bar = '"phone settings-vault-add": (720, 498, 76),'
                 if old_bar in txt:
                     open(dst_p, "w").write(txt.replace(old_bar, new_bar, 1))
+            # Temporary mbt2pion@9ec08d79 staging normalizations for two new origin/main expressions
+            # (block-expr inside Json literal and tuple-field `.0.iter().all(...)`), zero upstream diff:
+            if pkg_name == "settings" and fn == "fixture.mbt":
+                txt = open(dst_p).read()
+                old_block = (
+                    '    "modelsText": {\n'
+                    '      let dis = fx.models_disabled.get(id).unwrap_or([])\n'
+                    '      let all = ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"]\n'
+                    '      let en = all.filter(fn(m) { !dis.contains(m) }).length()\n'
+                    '      if en == all.length() { "\\{all.length()} 个模型" } else { "\\{en} / \\{all.length()} 个模型" }\n'
+                    '    },'
+                )
+                new_block = (
+                    '    "modelsText": str({\n'
+                    '      let dis = fx.models_disabled.get(id).unwrap_or([])\n'
+                    '      let all = ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"]\n'
+                    '      let en = all.filter(fn(m) { !dis.contains(m) }).length()\n'
+                    '      if en == all.length() { "\\{all.length()} 个模型" } else { "\\{en} / \\{all.length()} 个模型" }\n'
+                    '    }),'
+                )
+                if old_block in txt:
+                    open(dst_p, "w").write(txt.replace(old_block, new_block, 1))
+            if pkg_name == "sfdesk" and fn == "panel.mbt":
+                txt = open(dst_p).read()
+                old_iter = "if side_now(src, r).0.iter().all(fn(t) { !tab_is_live(r, t) }) {"
+                new_iter = (
+                    "let mut __all_closing = true\n"
+                    "      for __t in side_now(src, r).0 {\n"
+                    "        if tab_is_live(r, __t) { __all_closing = false; break }\n"
+                    "      }\n"
+                    "      if __all_closing {"
+                )
+                if old_iter in txt:
+                    open(dst_p, "w").write(txt.replace(old_iter, new_iter, 1))
             h.update(f"src:{fn}:{sha256_file(dst_p)}\n".encode())
     if stub_file:
         open(os.path.join(stage_src, stub_file[0]), "w").write(stub_file[1])

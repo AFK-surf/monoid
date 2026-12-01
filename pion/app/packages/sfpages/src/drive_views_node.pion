@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ca96899bc0bdd3bcd7a106c1e1adc113ff90f427071a8f13da777b5dd74522a9
+// abi-sha256: 66a90d81f843322997dd8eab106c69f3034cb4c81124bb4429285eb2a80b2b45
 
 import "mbt_compat"
 import "settings"
@@ -134,7 +134,7 @@ pub fn view_press(src : sfbase::Source, b : Browse, v : String, others? : Array[
     }
     views_put(views_held, place, Some(shown))
     views_put(views_pressed, place, Some(v))
-    browse_switch(src, mbt_compat::arr_map(({ let __mbt_sp_3045 = []; __mbt_sp_3045.push(b); for __mbt_spe_3046 in others { __mbt_sp_3045.push(__mbt_spe_3046) }; __mbt_sp_3045 }), fn(s) { (s, BrowseTo::{ view: v, at: (s.at)() }) }), place, fn(to, view) {
+    browse_switch(src, mbt_compat::arr_map(({ let __mbt_sp_3265 = []; __mbt_sp_3265.push(b); for __mbt_spe_3266 in others { __mbt_sp_3265.push(__mbt_spe_3266) }; __mbt_sp_3265 }), fn(s) { (s, BrowseTo::{ view: v, at: (s.at)() }) }), place, fn(to, view) {
       let path = to.at.path
       match v {
         "columns" => {
@@ -237,7 +237,7 @@ fn tree_lines(s : Shown, at : sfbase::DriveAt, depth : Int, out : Array[Line], e
   }
   match entries {
     Option::None => out.push(Line::Reading(depth))
-    __mbt_mc_3048 => match __mbt_mc_3048 { Option::Some(__mbt_ap_3047) => if __mbt_ap_3047.length() == 0 { if !(depth == 0 && empty) { out.push(Line::Note(sf::t("web-pages.drive.emptyFolder"), depth)) } } else { match __mbt_mc_3048 { Some(list) =>
+    __mbt_mc_3268 => match __mbt_mc_3268 { Option::Some(__mbt_ap_3267) => if __mbt_ap_3267.length() == 0 { if !(depth == 0 && empty) { out.push(Line::Note(sf::t("web-pages.drive.emptyFolder"), depth)) } } else { match __mbt_mc_3268 { Some(list) =>
       { for e in list {
         let full = sfbase::dv_join(at.path, e.name)
         let open = e.dir && s.b.is_open(src, full)
@@ -246,7 +246,7 @@ fn tree_lines(s : Shown, at : sfbase::DriveAt, depth : Int, out : Array[Line], e
           tree_lines(s, sfbase::DriveAt::{ ..at, path: full }, depth + 1, out, false)
         }
       } }
-      _ => panic("unreachable") } }, _ => match __mbt_mc_3048 { Some(list) =>
+      _ => panic("unreachable") } }, _ => match __mbt_mc_3268 { Some(list) =>
       { for e in list {
         let full = sfbase::dv_join(at.path, e.name)
         let open = e.dir && s.b.is_open(src, full)
@@ -358,7 +358,7 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
     }, foot=fn(f) { f.height(.By(fn() { Some(rows_foot + foot()) }), loc="src/sfpages/drive_views_node.mbt:366:20-366:67@stillfail") |> ignore }, fn(b, k) {
       guard signals::untracked(fn() { keyed.get(k) }) is Some(first) else { return }
       let now = fn() { keyed.get(k).unwrap_or(first) }
-      { let __mbt_ms_3049 = first.line; match __mbt_ms_3049 {
+      { let __mbt_ms_3269 = first.line; match __mbt_ms_3269 {
         Line::Empty => match empty {
           Some(f) => f(b)
           Option::None => ()
@@ -451,7 +451,7 @@ pub fn rows_sample_node(parent : view::View, s : Shown, at : sfbase::DriveAt, co
       let (dir, name) = rows_sample_names[mbt_compat::mod_checked_i32(i, rows_sample_names.length())]
       let e = sfbase::dv_entry(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::string(sf::sample_words(name) + (if dir { "" } else { ".md" }))), ("dir", mbt_compat::MbtJson::boolean(dir)), ("sizeText", mbt_compat::MbtJson::string(if dir { "" } else { sf::sample_words(3) })), ("timeText", mbt_compat::MbtJson::string(sf::sample_words(4)))])))
       let row = fn(r : view::View) {
-        drive_row_node(r, { let __mbt_su_b_3050 : Shown = s; Shown::{ src: sfbase::sample_source, b: __mbt_su_b_3050.b, row_of: fn(_, _) { rows_sample_props }, drop_on: __mbt_su_b_3050.drop_on, clear: __mbt_su_b_3050.clear, write: __mbt_su_b_3050.write, transfers: __mbt_su_b_3050.transfers, stacked: __mbt_su_b_3050.stacked, carries: __mbt_su_b_3050.carries } }, at, fn() { e }, compact=compact)
+        drive_row_node(r, { let __mbt_su_b_3270 : Shown = s; Shown::{ src: sfbase::sample_source, b: __mbt_su_b_3270.b, row_of: fn(_, _) { rows_sample_props }, drop_on: __mbt_su_b_3270.drop_on, clear: __mbt_su_b_3270.clear, write: __mbt_su_b_3270.write, transfers: __mbt_su_b_3270.transfers, stacked: __mbt_su_b_3270.stacked, carries: __mbt_su_b_3270.carries } }, at, fn() { e }, compact=compact)
       }
       if card {
         sf::card_piece_node(w, fn() { sf::card_piece_of(i, count) }, row, loc="src/sfpages/drive_views_node.mbt:486:9-486:74@stillfail")
@@ -660,8 +660,8 @@ fn column_node(parent : view::View, s : Shown, at : sfbase::DriveAt, next : () -
         (Some(_), _) =>
         match s.b.arranged(src, at.path) {
           Option::None => 2
-          __mbt_mc_3052 => match __mbt_mc_3052 { Option::Some(__mbt_ap_3051) => if __mbt_ap_3051.length() == 0 { 3 } else { match __mbt_mc_3052 { Some(_) => 4
-            _ => panic("unreachable") } }, _ => match __mbt_mc_3052 { Some(_) => 4
+          __mbt_mc_3272 => match __mbt_mc_3272 { Option::Some(__mbt_ap_3271) => if __mbt_ap_3271.length() == 0 { 3 } else { match __mbt_mc_3272 { Some(_) => 4
+            _ => panic("unreachable") } }, _ => match __mbt_mc_3272 { Some(_) => 4
             _ => panic("unreachable") } }
         }
       }

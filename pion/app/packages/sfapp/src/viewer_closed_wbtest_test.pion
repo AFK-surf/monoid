@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 468101eb454a50dc1e0100bad6b8c8198ea2d36329074c00e2a7a9aab56662f5
+// abi-sha256: 9add48abdf3c73876a5e1ad39f66cdeea961a2680c76ffb55efb70220854dbc3
 
 import "mbt_compat"
 import "sfbase"
@@ -33,7 +33,7 @@ test "a viewer closed sets out no way after it lands, and the thumbnail it lande
         t.set_frame_period(period)
         t.tap(x, y)
         t.run_for(ui::move_most_ms * 2.0)
-        { let __mbt_aa_30243 = sfbase::viewer.get() is Some(_); let __mbt_aa_30244 : String = "\{name}: the viewer opened"; if !(__mbt_aa_30243) { panic("assertion failed at viewer_closed_wbtest.mbt:22: " + __mbt_aa_30244) } }
+        { let __mbt_aa_30386 = sfbase::viewer.get() is Some(_); let __mbt_aa_30387 : String = "\{name}: the viewer opened"; if !(__mbt_aa_30386) { panic("assertion failed at viewer_closed_wbtest.mbt:22: " + __mbt_aa_30387) } }
         t.back()
         if film {
           film_frame_answered(t)
@@ -43,7 +43,7 @@ test "a viewer closed sets out no way after it lands, and the thumbnail it lande
         let start = t.time()
         while sfbase::pv_leaving.get() is Some(_) || sfbase::viewer.get() is Some(_) {
           t.ways_set_out() |> ignore
-          { let __mbt_aa_30245 = t.time() < start + 2000.0; let __mbt_aa_30246 : String = "\{name}: the viewer closed"; if !(__mbt_aa_30245) { panic("assertion failed at viewer_closed_wbtest.mbt:32: " + __mbt_aa_30246) } }
+          { let __mbt_aa_30388 = t.time() < start + 2000.0; let __mbt_aa_30389 : String = "\{name}: the viewer closed"; if !(__mbt_aa_30388) { panic("assertion failed at viewer_closed_wbtest.mbt:32: " + __mbt_aa_30389) } }
           t.frame_at(t.time() + period)
         }
         let landed = t.time()
@@ -53,10 +53,10 @@ test "a viewer closed sets out no way after it lands, and the thumbnail it lande
           mbt_compat::arr_push_iter(ways, mbt_compat::arr_iter(t.ways_set_out()))
 
         }
-        { let __mbt_aa_30247 = mbt_compat::arr_map(ways, fn(s) { "\{s.kind} \{s.made} +\{mbt_compat::double_to_string((s.at - landed).round())}" }); let __mbt_aa_30248 : String = "\{name}: ways set out after it landed"; if !(__mbt_aa_30247 == []) { panic("assert_eq failed at viewer_closed_wbtest.mbt:41" + ": " + __mbt_aa_30248) } }
+        { let __mbt_aa_30390 = mbt_compat::arr_map(ways, fn(s) { "\{s.kind} \{s.made} +\{mbt_compat::double_to_string((s.at - landed).round())}" }); let __mbt_aa_30391 : String = "\{name}: ways set out after it landed"; if !(__mbt_aa_30390 == []) { panic("assert_eq failed at viewer_closed_wbtest.mbt:41" + ": " + __mbt_aa_30391) } }
         t.tap(x, y)
         t.run_for(period)
-        { let __mbt_aa_30249 = sfbase::viewer.get() is Some(_); let __mbt_aa_30250 : String = "\{name}: the thumbnail it landed on opens it again"; if !(__mbt_aa_30249) { panic("assertion failed at viewer_closed_wbtest.mbt:48: " + __mbt_aa_30250) } }
+        { let __mbt_aa_30392 = sfbase::viewer.get() is Some(_); let __mbt_aa_30393 : String = "\{name}: the thumbnail it landed on opens it again"; if !(__mbt_aa_30392) { panic("assertion failed at viewer_closed_wbtest.mbt:48: " + __mbt_aa_30393) } }
       }
     }
   }

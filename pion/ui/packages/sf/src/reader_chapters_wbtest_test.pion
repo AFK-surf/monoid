@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 10dc1830efa892dd251972597dcb427b30e095f2188e3a293a7e3f9aa327faa5
+// abi-sha256: dbe49b8b069e4506691c809d2c1dbcad5857c7801bfd307dc5668095e8309ddc
 
 import "mbt_compat"
 import "ui"
@@ -73,26 +73,26 @@ test "on 小屏 a chapter gone to from the contents is the one read, and 下一�
   let prev = t("web-pages.drive.reader.prevChapter")
   let search = t("web-pages.drive.reader.findPlaceholder")
   let (t, r, book) = chapters_tester("chapters-small", 390.0, 844.0)
-  { let __mbt_aa_6912 = book.chapters.length() == 5 && book.chapters[3].2 > 0; let __mbt_aa_6913 : String = "the fourth chapter's heading inside a block"; if !(__mbt_aa_6912) { panic("assertion failed at reader_chapters_wbtest.mbt:63: " + __mbt_aa_6913) } }
+  { let __mbt_aa_6923 = book.chapters.length() == 5 && book.chapters[3].2 > 0; let __mbt_aa_6924 : String = "the fourth chapter's heading inside a block"; if !(__mbt_aa_6923) { panic("assertion failed at reader_chapters_wbtest.mbt:63: " + __mbt_aa_6924) } }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { reader_open_panel(r, ReaderPanel::Contents) })
   t.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_6914 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == search }); let __mbt_aa_6915 : String = "its sheet up"; if !(__mbt_aa_6914) { panic("assertion failed at reader_chapters_wbtest.mbt:66: " + __mbt_aa_6915) } }
+  { let __mbt_aa_6925 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == search }); let __mbt_aa_6926 : String = "its sheet up"; if !(__mbt_aa_6925) { panic("assertion failed at reader_chapters_wbtest.mbt:66: " + __mbt_aa_6926) } }
   t.click(.Button, label="第四章 回程")
   t.run_for(2.0 * ui::move_most_ms)
-  { let __mbt_aa_6916 = chapter_now(r, book); let __mbt_aa_6917 = 3; let __mbt_aa_6918 : String = "the fourth chapter read"; if !(__mbt_aa_6916 == __mbt_aa_6917) { panic("assert_eq failed at reader_chapters_wbtest.mbt:69" + ": " + __mbt_aa_6918) } }
-  { let __mbt_aa_6919 = r.panel.get() == NoPanel; let __mbt_aa_6920 : String = "the contents closed as it is gone to"; if !(__mbt_aa_6919) { panic("assertion failed at reader_chapters_wbtest.mbt:70: " + __mbt_aa_6920) } }
-  { let __mbt_aa_6921 = !mbt_compat::arr_any(t.words(), fn(w) { w.0 == search }); let __mbt_aa_6922 : String = "its sheet gone: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6921) { panic("assertion failed at reader_chapters_wbtest.mbt:71: " + __mbt_aa_6922) } }
-  { let __mbt_aa_6923 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == "第四章 回程" }); let __mbt_aa_6924 : String = "the bar says the fourth chapter"; if !(__mbt_aa_6923) { panic("assertion failed at reader_chapters_wbtest.mbt:72: " + __mbt_aa_6924) } }
+  { let __mbt_aa_6927 = chapter_now(r, book); let __mbt_aa_6928 = 3; let __mbt_aa_6929 : String = "the fourth chapter read"; if !(__mbt_aa_6927 == __mbt_aa_6928) { panic("assert_eq failed at reader_chapters_wbtest.mbt:69" + ": " + __mbt_aa_6929) } }
+  { let __mbt_aa_6930 = r.panel.get() == NoPanel; let __mbt_aa_6931 : String = "the contents closed as it is gone to"; if !(__mbt_aa_6930) { panic("assertion failed at reader_chapters_wbtest.mbt:70: " + __mbt_aa_6931) } }
+  { let __mbt_aa_6932 = !mbt_compat::arr_any(t.words(), fn(w) { w.0 == search }); let __mbt_aa_6933 : String = "its sheet gone: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6932) { panic("assertion failed at reader_chapters_wbtest.mbt:71: " + __mbt_aa_6933) } }
+  { let __mbt_aa_6934 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == "第四章 回程" }); let __mbt_aa_6935 : String = "the bar says the fourth chapter"; if !(__mbt_aa_6934) { panic("assertion failed at reader_chapters_wbtest.mbt:72: " + __mbt_aa_6935) } }
   // (its heading in sight under the top bar, which still shows: not under it, nor far below it)
   let under = narrow_bar_off + narrow_found_down
   let heading = mbt_compat::arr_filter(t.text_runs(), fn(l) { l.text == "第四章 回程" && l.top < 400.0 })
-  { let __mbt_aa_6925 = heading.length() == 1 && heading[0].top >= under - 1.0 && heading[0].top < under + 24.0; let __mbt_aa_6926 : String = "its heading under the bar: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(heading, fn(l) { l.top }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6925) { panic("assertion failed at reader_chapters_wbtest.mbt:76: " + __mbt_aa_6926) } }
+  { let __mbt_aa_6936 = heading.length() == 1 && heading[0].top >= under - 1.0 && heading[0].top < under + 24.0; let __mbt_aa_6937 : String = "its heading under the bar: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(heading, fn(l) { l.top }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_6936) { panic("assertion failed at reader_chapters_wbtest.mbt:76: " + __mbt_aa_6937) } }
   t.click(.Button, label=next)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6927 = chapter_now(r, book); let __mbt_aa_6928 = 4; let __mbt_aa_6929 : String = "下一章: the last"; if !(__mbt_aa_6927 == __mbt_aa_6928) { panic("assert_eq failed at reader_chapters_wbtest.mbt:82" + ": " + __mbt_aa_6929) } }
+  { let __mbt_aa_6938 = chapter_now(r, book); let __mbt_aa_6939 = 4; let __mbt_aa_6940 : String = "下一章: the last"; if !(__mbt_aa_6938 == __mbt_aa_6939) { panic("assert_eq failed at reader_chapters_wbtest.mbt:82" + ": " + __mbt_aa_6940) } }
   t.click(.Button, label=prev)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6930 = chapter_now(r, book); let __mbt_aa_6931 = 3; let __mbt_aa_6932 : String = "上一章: the fourth again"; if !(__mbt_aa_6930 == __mbt_aa_6931) { panic("assert_eq failed at reader_chapters_wbtest.mbt:85" + ": " + __mbt_aa_6932) } }
+  { let __mbt_aa_6941 = chapter_now(r, book); let __mbt_aa_6942 = 3; let __mbt_aa_6943 : String = "上一章: the fourth again"; if !(__mbt_aa_6941 == __mbt_aa_6942) { panic("assert_eq failed at reader_chapters_wbtest.mbt:85" + ": " + __mbt_aa_6943) } }
   // from the first, 下一章 one press at a time to the last
   t.click(.Button, label=prev)
   t.run_for(ui::move_most_ms)
@@ -100,11 +100,11 @@ test "on 小屏 a chapter gone to from the contents is the one read, and 下一�
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=prev)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6933 = chapter_now(r, book); let __mbt_aa_6934 = 0; let __mbt_aa_6935 : String = "back to the first"; if !(__mbt_aa_6933 == __mbt_aa_6934) { panic("assert_eq failed at reader_chapters_wbtest.mbt:93" + ": " + __mbt_aa_6935) } }
+  { let __mbt_aa_6944 = chapter_now(r, book); let __mbt_aa_6945 = 0; let __mbt_aa_6946 : String = "back to the first"; if !(__mbt_aa_6944 == __mbt_aa_6945) { panic("assert_eq failed at reader_chapters_wbtest.mbt:93" + ": " + __mbt_aa_6946) } }
   for to in 1..<5 {
     t.click(.Button, label=next)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_6936 = chapter_now(r, book); let __mbt_aa_6937 = to; let __mbt_aa_6938 : String = "下一章 to chapter \{to + 1}"; if !(__mbt_aa_6936 == __mbt_aa_6937) { panic("assert_eq failed at reader_chapters_wbtest.mbt:97" + ": " + __mbt_aa_6938) } }
+    { let __mbt_aa_6947 = chapter_now(r, book); let __mbt_aa_6948 = to; let __mbt_aa_6949 : String = "下一章 to chapter \{to + 1}"; if !(__mbt_aa_6947 == __mbt_aa_6948) { panic("assert_eq failed at reader_chapters_wbtest.mbt:97" + ": " + __mbt_aa_6949) } }
   }
   reader_let_go("chapters-small")
 }
@@ -117,8 +117,8 @@ test "on 大屏 a chapter gone to from the contents beside the text is the one m
   for i in [3, 1, 4, 2] {
     t.click(.Button, label=book.chapters[i].0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_6939 = chapter_now(r, book); let __mbt_aa_6940 = i; let __mbt_aa_6941 : String = "\{book.chapters[i].0} read"; if !(__mbt_aa_6939 == __mbt_aa_6940) { panic("assert_eq failed at reader_chapters_wbtest.mbt:110" + ": " + __mbt_aa_6941) } }
-    { let __mbt_aa_6942 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == book.chapters[i].0 }); let __mbt_aa_6943 : String = "\{book.chapters[i].0} shown"; if !(__mbt_aa_6942) { panic("assertion failed at reader_chapters_wbtest.mbt:111: " + __mbt_aa_6943) } }
+    { let __mbt_aa_6950 = chapter_now(r, book); let __mbt_aa_6951 = i; let __mbt_aa_6952 : String = "\{book.chapters[i].0} read"; if !(__mbt_aa_6950 == __mbt_aa_6951) { panic("assert_eq failed at reader_chapters_wbtest.mbt:110" + ": " + __mbt_aa_6952) } }
+    { let __mbt_aa_6953 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == book.chapters[i].0 }); let __mbt_aa_6954 : String = "\{book.chapters[i].0} shown"; if !(__mbt_aa_6953) { panic("assertion failed at reader_chapters_wbtest.mbt:111: " + __mbt_aa_6954) } }
   }
   reader_let_go("chapters-large")
 }
@@ -132,11 +132,11 @@ test "a place found is brought a little under the top, the chapter it is in read
   match r.list.sight_now() {
     Some(s) => {
 
-      { let __mbt_aa_6945 = s.first; let __mbt_aa_6946 = k; if !(__mbt_aa_6945 == __mbt_aa_6946) { panic("assert_eq failed at reader_chapters_wbtest.mbt:123") } }
-      { let __mbt_aa_6947 = s.into > 0.0; let __mbt_aa_6948 : String = "a little before it showing too: \{""}"; if !(__mbt_aa_6947) { panic("assertion failed at reader_chapters_wbtest.mbt:124: " + __mbt_aa_6948) } }
+      { let __mbt_aa_6956 = s.first; let __mbt_aa_6957 = k; if !(__mbt_aa_6956 == __mbt_aa_6957) { panic("assert_eq failed at reader_chapters_wbtest.mbt:123") } }
+      { let __mbt_aa_6958 = s.into > 0.0; let __mbt_aa_6959 : String = "a little before it showing too: \{""}"; if !(__mbt_aa_6958) { panic("assertion failed at reader_chapters_wbtest.mbt:124: " + __mbt_aa_6959) } }
       reader_let_go("chapters-found")
     }
-    _ => { { let __mbt_aa_6944 = "nothing in sight"; mbt_compat::fail(__mbt_aa_6944, "reader_chapters_wbtest.mbt:122") } }
+    _ => { { let __mbt_aa_6955 = "nothing in sight"; mbt_compat::fail(__mbt_aa_6955, "reader_chapters_wbtest.mbt:122") } }
   }
 }
 
@@ -151,9 +151,9 @@ test "a desktop's window made narrow to 小屏 and wide again keeps its reader's
   let phone = t.get(.Button, label=next).id
   t.resize(1280.0, 800.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6949 = t.get(.Button, label=find).id; let __mbt_aa_6950 = desk; let __mbt_aa_6951 : String = "the desktop's bar the one made first"; if !(__mbt_aa_6949 == __mbt_aa_6950) { panic("assert_eq failed at reader_chapters_wbtest.mbt:139" + ": " + __mbt_aa_6951) } }
+  { let __mbt_aa_6960 = t.get(.Button, label=find).id; let __mbt_aa_6961 = desk; let __mbt_aa_6962 : String = "the desktop's bar the one made first"; if !(__mbt_aa_6960 == __mbt_aa_6961) { panic("assert_eq failed at reader_chapters_wbtest.mbt:139" + ": " + __mbt_aa_6962) } }
   t.resize(390.0, 844.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6952 = t.get(.Button, label=next).id; let __mbt_aa_6953 = phone; let __mbt_aa_6954 : String = "the phone's bars the ones made first"; if !(__mbt_aa_6952 == __mbt_aa_6953) { panic("assert_eq failed at reader_chapters_wbtest.mbt:142" + ": " + __mbt_aa_6954) } }
+  { let __mbt_aa_6963 = t.get(.Button, label=next).id; let __mbt_aa_6964 = phone; let __mbt_aa_6965 : String = "the phone's bars the ones made first"; if !(__mbt_aa_6963 == __mbt_aa_6964) { panic("assert_eq failed at reader_chapters_wbtest.mbt:142" + ": " + __mbt_aa_6965) } }
   reader_let_go("chapters-resized")
 }

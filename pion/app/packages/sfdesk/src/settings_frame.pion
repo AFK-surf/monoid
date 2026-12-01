@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 38e96267765f3f259e1937cc74559a0c01be5f54bd1dbaddb4a5871007f42395
+// abi-sha256: 0d7b0974d2b006cdd28cbea05384dc2cc4edf5f62fbdd147ff6f763106c475ef
 
 import "mbt_compat"
 import "settings"
@@ -39,11 +39,11 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "connect-mode" =>
     // (the first connect listed, as its page has it: the ways it could change are its page's)
     match settings::items((core.topic)("connects", ({ let __mbt_pairs_22_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str("ws1")), ("mine", mbt_compat::MbtJson::boolean(false))]; mbt_compat::ordered_map_from_array(__mbt_pairs_22_44) })).get().value, "items") {
-      __mbt_ap_273 if __mbt_ap_273.length() >= 1 && (match __mbt_ap_273[0] { row => true, _ => false }) => match __mbt_ap_273[0] { row => {
+      __mbt_ap_303 if __mbt_ap_303.length() >= 1 && (match __mbt_ap_303[0] { row => true, _ => false }) => match __mbt_ap_303[0] { row => {
         let station = settings::text(Some(row), "station")
         let here = settings::here_of(core, "ws1", "星火工作室")
-        { let __mbt_scrut_272 = (settings::connect_of(core, here, station, settings::text(settings::field(Some(row), "connect"), "id"))); match __mbt_scrut_272 {
-          Option::Some(_) => { let item = __mbt_scrut_272; sfpages::cd_mode_dialog(core, station, item) }
+        { let __mbt_scrut_302 = (settings::connect_of(core, here, station, settings::text(settings::field(Some(row), "connect"), "id"))); match __mbt_scrut_302 {
+          Option::Some(_) => { let item = __mbt_scrut_302; sfpages::cd_mode_dialog(core, station, item) }
           Option::None => ()
         } }
       }, _ => panic("unreachable") }
@@ -68,15 +68,15 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "vault-recover" => sfpages::vault_recover_dialog(core, "ws1")
     "vault-setup-confirm" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
-      let v = { let __mbt_scrut_274 = ((core.topic)("vaults", ({ let __mbt_pairs_59_44 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str("ws1"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_59_44) })).get().value); match __mbt_scrut_274 {
-        Option::Some(_) => { let cur = __mbt_scrut_274; cur }
+      let v = { let __mbt_scrut_304 = ((core.topic)("vaults", ({ let __mbt_pairs_59_44 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str("ws1"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_59_44) })).get().value); match __mbt_scrut_304 {
+        Option::Some(_) => { let cur = __mbt_scrut_304; cur }
         None => Some(mbt_compat::MbtJson::object(({ let __mbt_pairs_61_35 : Array[(String, mbt_compat::MbtJson)] = [("thisDeviceText", settings::str("林的 MacBook Pro"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_61_35) })))
       } }
       sfpages::vault_setup_confirm(core, here, v, create_only=false)
     }
     "copies-confirm" =>
     match settings::items(settings::fixture_copies(), "offers") {
-      __mbt_ap_275 if __mbt_ap_275.length() >= 1 && (match __mbt_ap_275[0] { copy => true, _ => false }) => match __mbt_ap_275[0] { copy => sfpages::copies_restore_confirm(core, "ws1/st1", Some(copy)), _ => panic("unreachable") }
+      __mbt_ap_305 if __mbt_ap_305.length() >= 1 && (match __mbt_ap_305[0] { copy => true, _ => false }) => match __mbt_ap_305[0] { copy => sfpages::copies_restore_confirm(core, "ws1/st1", Some(copy)), _ => panic("unreachable") }
       _ => ()
     }
     "copies-s3-form" =>
