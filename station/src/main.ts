@@ -563,8 +563,7 @@ function run() {
           ...(l.diskFree !== null && l.diskTotal !== null ? { diskFreeMb: mb(l.diskFree), diskTotalMb: mb(l.diskTotal) } : {}),
           walBytes: l.walBytes,
           ...(rss.pionRssBytes !== null ? { pionRssMb: mb(rss.pionRssBytes) } : {}),
-          ...(rss.mbRssBytes !== null ? { mbRssMb: mb(rss.mbRssBytes) } : {}),
-          pionProcs: rss.pionProcs, mbProcs: rss.mbProcs,
+          pionProcs: rss.pionProcs,
         });
       });
     }));
