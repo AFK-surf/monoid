@@ -2,6 +2,7 @@
 // and `prepareLocalLinks` (`station/src/sessions/local-links.ts` & `station/native/mesh/src/local.rs`).
 
 import "base_codec"
+import "station_common"
 import "crypto"
 import "flate"
 import "nodepath"
@@ -26,24 +27,6 @@ pub enum DriveCode {
   NoTrash
   TooLarge
   Io
-}
-
-pub fn drive_code_name(c : DriveCode) -> String {
-  match c {
-    DriveCode::InvalidRequest => "invalid_request"
-    DriveCode::NotARoot => "not_a_root"
-    DriveCode::NotFound => "not_found"
-    DriveCode::PathEscape => "path_escape"
-    DriveCode::Protected => "protected"
-    DriveCode::Permission => "permission"
-    DriveCode::IsADirectory => "is_a_directory"
-    DriveCode::NotADirectory => "not_a_directory"
-    DriveCode::Exists => "exists"
-    DriveCode::UploadLost => "upload_lost"
-    DriveCode::NoTrash => "no_trash"
-    DriveCode::TooLarge => "too_large"
-    DriveCode::Io => "io"
-  }
 }
 
 pub fn drive_code_status(c : DriveCode) -> Int {
@@ -80,12 +63,8 @@ pub fn DriveError::with_have(code : DriveCode, message : String, have : Int64) -
 }
 
 pub let MAX_READ : Int = 8 * 1024 * 1024
-pub let MOST_ROOTS : Int = 32
 pub let MOST_ENTRIES : Int = 50_000
 pub let STALE_UPLOAD_MS : Int64 = (24 * 3600).to_int64() * 1000.to_int64()
-pub let ZIPS_KEPT_MS : Int64 = (60 * 60_000).to_int64()
-pub let DRIVE_GRANT_MS : Int64 = (7 * 24 * 3600).to_int64() * 1000.to_int64()
-
 // ---------------------------------------------------------------------------
 // DriveFs: 64-bit positioned IO port + instrumented MemDriveFs
 // ---------------------------------------------------------------------------
@@ -209,30 +188,6 @@ pub fn MemDriveFs::put_text(self : MemDriveFs, path : String, text : String, mod
   self.put_file(path, text.to_bytes(), mode)
 }
 
-/// Inserts a logical sparse file (e.g. 4.5 GiB) with byte patches at arbitrary 64-bit offsets.
-pub fn MemDriveFs::put_sparse_file(
-  self : MemDriveFs,
-  path : String,
-  logical_size : Int64,
-  patches : Array[(Int64, Bytes)],
-) -> Unit {
-  let p = mem_drive_norm(path)
-  self.clock_ms = self.clock_ms + 1.to_int64()
-  self.next_ino = self.next_ino + 1.to_int64()
-  self.entries.push(MemDriveEntry::{
-    path: p,
-    data: Bytes::new(0),
-    logical_size: logical_size,
-    reported_size: None,
-    patches: patches,
-    ino: self.next_ino,
-    mtime_ms: self.clock_ms,
-    mode: 420,
-    is_dir: false,
-    symlink_target: None,
-  })
-}
-
 pub fn MemDriveFs::put_dir(self : MemDriveFs, path : String) -> Unit {
   let p = mem_drive_norm(path)
   if self.find_idx(p) >= 0 { return }
@@ -248,29 +203,6 @@ pub fn MemDriveFs::put_dir(self : MemDriveFs, path : String) -> Unit {
     mode: 493,
     is_dir: true,
     symlink_target: None,
-  })
-}
-
-pub fn MemDriveFs::put_symlink(self : MemDriveFs, path : String, target : String) -> Unit {
-  let p = mem_drive_norm(path)
-  let idx = self.find_idx(p)
-  if idx >= 0 {
-    self.entries[idx].symlink_target = Some(target)
-    self.entries[idx].is_dir = false
-    return
-  }
-  self.next_ino = self.next_ino + 1.to_int64()
-  self.entries.push(MemDriveEntry::{
-    path: p,
-    data: Bytes::new(0),
-    logical_size: 0.to_int64(),
-    reported_size: None,
-    patches: [],
-    ino: self.next_ino,
-    mtime_ms: self.clock_ms,
-    mode: 511,
-    is_dir: false,
-    symlink_target: Some(target),
   })
 }
 
@@ -387,7 +319,7 @@ pub fn MemDriveFs::fs(self : MemDriveFs) -> DriveFs {
         Some(ts) => {
           e.logical_size = ts
           if e.patches.length() == 0 && ts < e.data.length().to_int64() {
-            e.data = station_ops::ops_slice_bytes(e.data, 0, ts.to_int())
+            e.data = station_common::bytes_slice(e.data, 0, ts.to_int())
           }
         }
         None => ()
@@ -403,7 +335,7 @@ pub fn MemDriveFs::fs(self : MemDriveFs) -> DriveFs {
       let e = self.entries[idx]
       e.logical_size = size
       if e.patches.length() == 0 && size < e.data.length().to_int64() {
-        e.data = station_ops::ops_slice_bytes(e.data, 0, size.to_int())
+        e.data = station_common::bytes_slice(e.data, 0, size.to_int())
       }
       Ok(())
     },
@@ -575,7 +507,7 @@ pub fn drive_type_of(name : String) -> String {
     if (name.code_unit_at(i) & 0xFF) == 46 { dot = i }
   }
   if dot <= 0 { return "application/octet-stream" }
-  let ext = ascii_lower_str(station_ops::ops_slice_str(name, dot + 1, name.length()))
+  let ext = station_common::ascii_lower(station_ops::ops_slice_str(name, dot + 1, name.length()))
   match ext {
     "png" => "image/png"
     "jpg" => "image/jpeg"
@@ -626,104 +558,9 @@ pub fn root_name(path : String, is_win : Bool) -> String {
   if b == "" { path } else { b }
 }
 
-pub fn roots_of(raw : base_codec::Json, workspace : Option[String], is_win : Bool) -> Array[String] {
-  let drive_j = match base_codec::json_get(raw, "drive") {
-    Some(d) => d
-    None => return []
-  }
-  let arr_opt = match workspace {
-    None => base_codec::json_get(drive_j, "roots")
-    Some(ws) => match base_codec::json_get(drive_j, "workspaces") {
-      Some(w) => base_codec::json_get(w, ws)
-      None => None
-    }
-  }
-  let out : Array[String] = []
-  match arr_opt {
-    Some(base_codec::Json::Arr(items)) => {
-      for i in 0..<items.length() {
-        match items[i] {
-          base_codec::Json::Str(s) => {
-            if station_ops::platform_path_rooted(is_win, s) {
-              out.push(station_ops::platform_path_clean(is_win, s))
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
 // ---------------------------------------------------------------------------
 // macOS protected folders (`station/src/drive/fs.ts`)
 // ---------------------------------------------------------------------------
-
-pub struct ProtectedPlace {
-  pub top : String
-  pub helper : Bool
-}
-
-pub fn protected_place(path : String, home : String, mounts : Array[String]) -> Option[ProtectedPlace] {
-  let low = ascii_lower_str(path)
-  let under = fn(top : String) -> Bool {
-    let tl = ascii_lower_str(top)
-    low == tl || low.starts_with(tl + "/")
-  }
-  let helper_dirs : Array[String] = ["Documents", "Desktop", "Downloads"]
-  for i in 0..<helper_dirs.length() {
-    let top = home + "/" + helper_dirs[i]
-    if under(top) {
-      return Some(ProtectedPlace::{ top: top, helper: true })
-    }
-  }
-  let cloud_dirs : Array[String] = ["Library/Mobile Documents", "Library/CloudStorage"]
-  for i in 0..<cloud_dirs.length() {
-    let top = home + "/" + cloud_dirs[i]
-    if under(top) {
-      return Some(ProtectedPlace::{ top: top, helper: false })
-    }
-  }
-  let mut deepest : Option[String] = None
-  for i in 0..<mounts.length() {
-    let m = mounts[i]
-    if !low.starts_with("/volumes/") && under(m) {
-      let better = match deepest {
-        Some(prev) => m.length() > prev.length()
-        None => true
-      }
-      if better { deepest = Some(m) }
-    }
-  }
-  match deepest {
-    Some(m) => return Some(ProtectedPlace::{ top: m, helper: true })
-    None => ()
-  }
-  if low.starts_with("/volumes/") && path.length() > 9 {
-    let rest = station_ops::ops_slice_str(path, 9, path.length())
-    let mut slash = rest.length()
-    for i in 0..<rest.length() {
-      if (rest.code_unit_at(i) & 0xFF) == 47 {
-        slash = i
-        break
-      }
-    }
-    let vol_name = station_ops::ops_slice_str(rest, 0, slash)
-    if vol_name != "" {
-      return Some(ProtectedPlace::{ top: "/Volumes/" + vol_name, helper: true })
-    }
-  }
-  None
-}
-
-pub fn protected_top(path : String, home : String, mounts : Array[String]) -> Option[String] {
-  match protected_place(path, home, mounts) {
-    Some(p) => if p.helper { Some(p.top) } else { None }
-    None => None
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Strict path resolution & security (`station/src/drive/drive.ts` `place`)
@@ -920,15 +757,6 @@ fn map_fs_err(e : station_ops::FsErr) -> DriveError {
   }
 }
 
-fn join_rel_parts(parts : Array[String]) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<parts.length() {
-    if i > 0 { sb.write_string("/") }
-    sb.write_string(parts[i])
-  }
-  sb.to_string()
-}
-
 pub fn Drive::place(self : Drive, root : String, path : String, anywhere : Bool) -> Result[DrivePlace, DriveError] {
   resolve_place(self.fs, self.roots, self.protect, root, path, anywhere, self.is_win)
 }
@@ -995,7 +823,7 @@ pub fn Drive::list(self : Drive, root : String, path : String, anywhere : Bool) 
       Err(_) => ()
     }
   }
-  Ok(DriveListResult::{ path: join_rel_parts(at.parts), entries: entries, truncated: truncated })
+  Ok(DriveListResult::{ path: station_common::join_strings(at.parts, "/"), entries: entries, truncated: truncated })
 }
 
 /// Reads ONLY `[offset, offset + length)` using `DriveFs::read_range` (64-bit offset, zero whole-file read).
@@ -1022,53 +850,6 @@ pub fn Drive::read(
   Ok((slice, total_size, mtime_ms, drive_type_of(name)))
 }
 
-/// Attempts a same-station CoW file clone using the same root/path/protected validation as `read`/`upload`.
-/// Returns `None` when cloning is unavailable or declined so callers fall back to chunked streaming.
-pub fn Drive::try_clone_local(
-  self : Drive,
-  from_root : String,
-  from_path : String,
-  to_root : String,
-  to_path : String,
-  anywhere : Bool,
-) -> Option[Result[Int64, DriveError]] {
-  let cloner = match self.fs.clone_file {
-    Some(f) => f
-    None => return None
-  }
-  let src_at = match self.place(from_root, from_path, anywhere) {
-    Ok(p) => p
-    Err(_) => return None
-  }
-  let dst_at = match self.place(to_root, to_path, anywhere) {
-    Ok(p) => p
-    Err(_) => return None
-  }
-  if dst_at.parts.length() == 0 {
-    return None
-  }
-  let sst = match (self.fs.lstat)(src_at.found) {
-    Ok(m) => m
-    Err(_) => return None
-  }
-  if !sst.is_file || sst.is_link {
-    return None
-  }
-  let sep = if self.is_win { "\\" } else { "/" }
-  let parent = nodepath::dirname(sep, dst_at.found)
-  if parent.length() > 0 {
-    match (self.fs.mkdir_p)(parent) {
-      Ok(_) => ()
-      Err(_) => return None
-    }
-  }
-  match cloner(src_at.found, dst_at.found, true) {
-    Ok(true) => Some(Ok(sst.size))
-    Ok(false) => None
-    Err(e) => Some(Err(map_fs_err(e)))
-  }
-}
-
 pub fn Drive::mkdir(self : Drive, root : String, path : String, anywhere : Bool) -> Result[DriveEntry, DriveError] {
   let at = match self.place(root, path, anywhere) {
     Ok(p) => p
@@ -1081,7 +862,7 @@ pub fn Drive::mkdir(self : Drive, root : String, path : String, anywhere : Bool)
     return Err(DriveError::new(DriveCode::Exists, "there is already one by that name"))
   }
   match (self.fs.mkdir_p)(at.found) {
-    Ok(_) => self.stat(root, join_rel_parts(at.parts), anywhere)
+    Ok(_) => self.stat(root, station_common::join_strings(at.parts, "/"), anywhere)
     Err(e) => Err(map_fs_err(e))
   }
 }
@@ -1123,7 +904,7 @@ pub fn Drive::rename(
   let sep = if self.is_win { "\\" } else { "/" }
   let _ = (self.fs.mkdir_p)(nodepath::dirname(sep, b.entry))
   match (self.fs.rename)(a.entry, b.entry) {
-    Ok(_) => self.stat(root, join_rel_parts(b.parts), anywhere)
+    Ok(_) => self.stat(root, station_common::join_strings(b.parts, "/"), anywhere)
     Err(e) => Err(map_fs_err(e))
   }
 }
@@ -1222,7 +1003,7 @@ pub fn Drive::upload(
       return Err(map_fs_err(e))
     }
   }
-  match self.stat(root, join_rel_parts(at.parts), anywhere) {
+  match self.stat(root, station_common::join_strings(at.parts, "/"), anywhere) {
     Ok(entry) => Ok(DriveUploadResult::{ have: total, entry: Some(entry) })
     Err(e) => Err(e)
   }
@@ -1263,159 +1044,6 @@ pub fn Drive::remove(
 // ---------------------------------------------------------------------------
 // Signed cross-station Drive Grants (`station/src/drive/grants.ts`)
 // ---------------------------------------------------------------------------
-
-pub struct DriveGrant {
-  pub v : Int
-  pub workspace : String
-  pub home : Bool
-  pub by : String
-  pub anywhere : Bool
-  pub root : String
-  pub path : String
-  pub names : Array[String]
-  pub move_op : Bool
-  pub expires : Int64
-}
-
-/// Loads `<data_dir>/drive-grant.key` (>= 32 bytes) or generates a new 32-byte key (mode 0600).
-pub fn load_or_create_grant_key(
-  fs : DriveFs,
-  data_dir : String,
-  rng : (Int) -> Bytes,
-) -> Result[Bytes, station_ops::FsErr] {
-  let path = data_dir + "/drive-grant.key"
-  match (fs.read_bytes)(path) {
-    Ok(existing) => if existing.length() >= 32 { return Ok(existing) }
-    Err(_) => ()
-  }
-  let key = rng(32)
-  match (fs.write_bytes)(path, key, 384) { // 0o600
-    Ok(_) => Ok(key)
-    Err(e) => Err(e)
-  }
-}
-
-pub fn sign_drive_grant(key : Bytes, g : DriveGrant) -> String {
-  let names_j : Array[base_codec::Json] = []
-  for i in 0..<g.names.length() { names_j.push(base_codec::json_str(g.names[i])) }
-  let payload = base_codec::json_stringify(base_codec::json_obj([
-    ("v", base_codec::json_int(g.v)),
-    ("workspace", base_codec::json_str(g.workspace)),
-    ("home", base_codec::json_bool(g.home)),
-    ("by", base_codec::json_str(g.by)),
-    ("anywhere", base_codec::json_bool(g.anywhere)),
-    ("root", base_codec::json_str(g.root)),
-    ("path", base_codec::json_str(g.path)),
-    ("names", base_codec::json_arr(names_j)),
-    ("move", base_codec::json_bool(g.move_op)),
-    ("expires", base_codec::json_int64(g.expires)),
-  ]))
-  let body = base_codec::base64url_encode(payload.to_bytes())
-  let sig = base_codec::base64url_encode(crypto::hmac_sha256(key, body.to_bytes()))
-  body + "." + sig
-}
-
-pub fn verify_drive_grant(
-  key : Bytes,
-  token : String,
-  workspace : Option[String],
-  now : Int64,
-) -> Result[DriveGrant, DriveError] {
-  let refuse = fn() -> DriveError {
-    DriveError::new(DriveCode::Permission, "that is not a grant of this station's")
-  }
-  let mut dot = -1
-  for i in 0..<token.length() {
-    if (token.code_unit_at(i) & 0xFF) == 46 {
-      dot = i
-      break
-    }
-  }
-  if dot <= 0 || dot + 1 >= token.length() {
-    return Err(refuse())
-  }
-  let body = station_ops::ops_slice_str(token, 0, dot)
-  let sig = station_ops::ops_slice_str(token, dot + 1, token.length())
-  let want = crypto::hmac_sha256(key, body.to_bytes())
-  let got = match base_codec::base64url_decode(sig) {
-    Some(b) => b
-    None => return Err(refuse())
-  }
-  if got.length() != want.length() || !crypto::constant_time_eq(got, want) {
-    return Err(refuse())
-  }
-  let raw_bytes = match base_codec::base64url_decode(body) {
-    Some(b) => b
-    None => return Err(refuse())
-  }
-  let v = match base_codec::json_parse(station_ops::ops_bytes_to_str(raw_bytes)) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => return Err(refuse())
-  }
-  let ver = match base_codec::json_get(v, "v") {
-    Some(base_codec::Json::Num(d, _)) => d.to_int()
-    _ => 0
-  }
-  if ver != 1 { return Err(refuse()) }
-  let names : Array[String] = []
-  match base_codec::json_get(v, "names") {
-    Some(base_codec::Json::Arr(arr)) => {
-      for i in 0..<arr.length() {
-        match arr[i] {
-          base_codec::Json::Str(s) => names.push(s)
-          _ => ()
-        }
-      }
-    }
-    _ => return Err(refuse())
-  }
-  let expires = match base_codec::json_get(v, "expires") {
-    Some(base_codec::Json::Num(d, _)) => d.to_int64()
-    _ => return Err(refuse())
-  }
-  if expires < now {
-    return Err(DriveError::new(DriveCode::Permission, "that grant has expired"))
-  }
-  let ws = match base_codec::json_get(v, "workspace") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  match workspace {
-    Some(expected_ws) => if ws != expected_ws { return Err(refuse()) }
-    None => ()
-  }
-  Ok(DriveGrant::{
-    v: 1,
-    workspace: ws,
-    home: opt_json_bool(v, "home"),
-    by: match opt_json_str(v, "by") { Some(s) => s; None => "" },
-    anywhere: opt_json_bool(v, "anywhere"),
-    root: match opt_json_str(v, "root") { Some(s) => s; None => "" },
-    path: match opt_json_str(v, "path") { Some(s) => s; None => "" },
-    names: names,
-    move_op: opt_json_bool(v, "move"),
-    expires: expires,
-  })
-}
-
-pub fn grant_covers(g : DriveGrant, rel_path : String) -> Bool {
-  if rel_path == "" { return false }
-  let parts : Array[String] = []
-  let n = rel_path.length()
-  let mut start = 0
-  for i in 0..<n {
-    if (rel_path.code_unit_at(i) & 0xFF) == 47 {
-      let seg = station_ops::ops_slice_str(rel_path, start, i)
-      if seg == "" || seg == "." || seg == ".." { return false }
-      parts.push(seg)
-      start = i + 1
-    }
-  }
-  let last = station_ops::ops_slice_str(rel_path, start, n)
-  if last == "" || last == "." || last == ".." { return false }
-  parts.push(last)
-  parts.length() > 0 && array_has_str(g.names, parts[0])
-}
 
 // ---------------------------------------------------------------------------
 // Trash (`station/src/drive/trash.ts`)
@@ -1563,308 +1191,9 @@ pub fn move_to_trash(
 // Non-recursive FolderWatches (`station/src/drive/watch.ts`)
 // ---------------------------------------------------------------------------
 
-pub let DRIVE_WATCH_HELD_MS : Int64 = 25_000.to_int64()
-pub let DRIVE_WATCH_KEPT_MS : Int64 = 60_000.to_int64()
-pub let DRIVE_WATCH_MOST : Int = 256
-pub let DRIVE_WATCH_SETTLE_MS : Int64 = 250.to_int64()
-
-pub struct WatchPort {
-  /// Opens a strictly non-recursive watch for a single directory; returns Some(handle_id) or None.
-  pub open_dir : (String) -> Option[Int]
-  pub close_handle : (Int) -> Unit
-}
-
-pub struct WatchedDir {
-  pub key : String
-  pub dir : String
-  pub handle_id : Int
-  pub mut changed : Bool
-  pub mut waiting_count : Int
-  pub mut settle_at : Option[Int64]
-  pub mut drop_at : Option[Int64]
-  pub mut asked_at : Int64
-  pub mut notify_count : Int
-}
-
-pub struct FolderWatches {
-  pub port : WatchPort
-  pub held_ms : Int64
-  pub kept_ms : Int64
-  pub max_watches : Int
-  pub entries : Array[WatchedDir]
-  pub mut follower_seq : Int
-}
-
-pub fn FolderWatches::new(
-  port : WatchPort,
-  held_ms : Int64 = DRIVE_WATCH_HELD_MS,
-  kept_ms : Int64 = DRIVE_WATCH_KEPT_MS,
-  max_watches : Int = DRIVE_WATCH_MOST,
-) -> FolderWatches {
-  FolderWatches::{
-    port: port,
-    held_ms: held_ms,
-    kept_ms: kept_ms,
-    max_watches: max_watches,
-    entries: [],
-    follower_seq: 0,
-  }
-}
-
-/// Validates a folder can be watched: refuses helper-backed protected folders (`Permission`).
-pub fn folder_to_watch(
-  drive : Drive,
-  root : String,
-  path : String,
-  anywhere : Bool,
-  is_helper_backed : Bool,
-) -> Result[String, DriveError] {
-  let at = match drive.place(root, path, anywhere) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  if is_helper_backed {
-    return Err(DriveError::new(DriveCode::Permission, "a folder reached through still.fail Helper is not watched"))
-  }
-  match (drive.fs.stat)(at.found) {
-    Ok(st) => if st.is_dir { Ok(at.found) } else { Err(DriveError::new(DriveCode::NotADirectory, "that is a file")) }
-    Err(e) => Err(map_fs_err(e))
-  }
-}
-
-fn FolderWatches::find_idx(self : FolderWatches, key : String) -> Int {
-  for i in 0..<self.entries.length() {
-    if self.entries[i].key == key { return i }
-  }
-  -1
-}
-
-fn FolderWatches::close_idx(self : FolderWatches, idx : Int) -> Unit {
-  if idx < 0 || idx >= self.entries.length() { return }
-  let w = self.entries[idx]
-  (self.port.close_handle)(w.handle_id)
-  let kept : Array[WatchedDir] = []
-  for i in 0..<self.entries.length() {
-    if i != idx { kept.push(self.entries[i]) }
-  }
-  while self.entries.length() > 0 { let _ = self.entries.pop() }
-  for i in 0..<kept.length() { self.entries.push(kept[i]) }
-}
-
-fn FolderWatches::ensure_watch(self : FolderWatches, key : String, dir : String, now : Int64) -> Int {
-  let existing = self.find_idx(key)
-  if existing >= 0 {
-    self.entries[existing].asked_at = now
-    return existing
-  }
-  if self.entries.length() >= self.max_watches {
-    let mut oldest_idx = -1
-    let mut oldest_at = 0.to_int64()
-    for i in 0..<self.entries.length() {
-      let w = self.entries[i]
-      if w.waiting_count == 0 {
-        if oldest_idx < 0 || w.asked_at < oldest_at {
-          oldest_idx = i
-          oldest_at = w.asked_at
-        }
-      }
-    }
-    if oldest_idx >= 0 {
-      self.close_idx(oldest_idx)
-    } else {
-      return -1
-    }
-  }
-  match (self.port.open_dir)(dir) {
-    Some(hid) => {
-      self.entries.push(WatchedDir::{
-        key: key,
-        dir: dir,
-        handle_id: hid,
-        changed: false,
-        waiting_count: 0,
-        settle_at: None,
-        drop_at: None,
-        asked_at: now,
-        notify_count: 0,
-      })
-      self.entries.length() - 1
-    }
-    None => -1
-  }
-}
-
-pub enum ChangedAskResult {
-  ChangedNow(String)
-  Waiting(String)
-  Unavailable
-}
-
-/// Legacy client `changed(dir, id)` long-poll path: updates `asked_at`, returns `ChangedNow`
-/// if a change arrived since last ask, else `Waiting(key)` until `on_fs_event`/`tick` or timeout.
-pub fn FolderWatches::changed(self : FolderWatches, dir : String, id : String, now : Int64) -> ChangedAskResult {
-  let key = id + "\u{0000}" + dir
-  let idx = self.ensure_watch(key, dir, now)
-  if idx < 0 { return ChangedAskResult::Unavailable }
-  let w = self.entries[idx]
-  w.drop_at = None
-  w.asked_at = now
-  if w.changed {
-    w.changed = false
-    if w.waiting_count == 0 {
-      w.drop_at = Some(now + self.kept_ms)
-    }
-    return ChangedAskResult::ChangedNow(key)
-  }
-  w.waiting_count = w.waiting_count + 1
-  ChangedAskResult::Waiting(key)
-}
-
-/// Ends a `changed()` wait (either after notification or timeout) and schedules idle `kept_ms` drop.
-pub fn FolderWatches::finish_changed(self : FolderWatches, key : String, told : Bool, now : Int64) -> Unit {
-  let idx = self.find_idx(key)
-  if idx < 0 { return }
-  let w = self.entries[idx]
-  if w.waiting_count > 0 { w.waiting_count = w.waiting_count - 1 }
-  if told { w.changed = false }
-  if w.waiting_count == 0 {
-    w.drop_at = Some(now + self.kept_ms)
-  }
-}
-
-/// Registers a non-recursive streaming follower for `dir`; returns watch key or None.
-pub fn FolderWatches::follow(self : FolderWatches, dir : String, now : Int64) -> Option[String] {
-  self.follower_seq = self.follower_seq + 1
-  let key = "f:" + self.follower_seq.to_string() + ":" + dir
-  let idx = self.ensure_watch(key, dir, now)
-  if idx < 0 { return None }
-  self.entries[idx].waiting_count = 1
-  self.entries[idx].drop_at = None
-  self.entries[idx].asked_at = now
-  Some(key)
-}
-
-pub fn FolderWatches::unfollow(self : FolderWatches, key : String) -> Unit {
-  let idx = self.find_idx(key)
-  if idx >= 0 {
-    self.close_idx(idx)
-  }
-}
-
-/// Records an OS non-recursive directory event; returns affected watch keys on error (and closes them).
-pub fn FolderWatches::on_fs_event(self : FolderWatches, handle_id : Int, is_error : Bool, now : Int64) -> Array[String] {
-  let affected : Array[String] = []
-  let mut idx = 0
-  while idx < self.entries.length() {
-    let w = self.entries[idx]
-    if w.handle_id == handle_id {
-      if is_error {
-        affected.push(w.key)
-        self.close_idx(idx)
-        continue
-      }
-      if w.settle_at is None {
-        w.settle_at = Some(now + DRIVE_WATCH_SETTLE_MS)
-      }
-    }
-    idx = idx + 1
-  }
-  affected
-}
-
-/// Advances virtual clock for deterministic settle debounce & idle watch expiration.
-pub fn FolderWatches::tick(self : FolderWatches, now : Int64) -> Array[String] {
-  let notified : Array[String] = []
-  let mut i = 0
-  while i < self.entries.length() {
-    let w = self.entries[i]
-    match w.settle_at {
-      Some(at) => {
-        if now >= at {
-          w.settle_at = None
-          if w.waiting_count > 0 {
-            w.notify_count = w.notify_count + 1
-            notified.push(w.key)
-          } else {
-            w.changed = true
-          }
-        }
-      }
-      None => ()
-    }
-    match w.drop_at {
-      Some(at) => {
-        if now >= at && w.waiting_count == 0 {
-          self.close_idx(i)
-          continue
-        }
-      }
-      None => ()
-    }
-    i = i + 1
-  }
-  notified
-}
-
-pub fn FolderWatches::close_all(self : FolderWatches) -> Unit {
-  while self.entries.length() > 0 {
-    self.close_idx(self.entries.length() - 1)
-  }
-}
-
-/// Production `WatchPort` backed by `station_sys::fs_watch_open` (strictly non-recursive).
-pub fn sys_watch_port(handles : Map[Int, station_sys::FsWatchHandle]) -> WatchPort {
-  let next_id : Array[Int] = [1]
-  WatchPort::{
-    open_dir: fn(dir : String) -> Option[Int] {
-      let id = next_id[0]
-      next_id[0] = id + 1
-      match station_sys::fs_watch_open(id.to_int64(), dir) {
-        Some(h) => {
-          handles.set(id, h)
-          Some(id)
-        }
-        None => None
-      }
-    },
-    close_handle: fn(id : Int) -> Unit {
-      match handles.get(id) {
-        Some(h) => {
-          let _ = h.close()
-          handles.remove(id)
-        }
-        None => ()
-      }
-    },
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Thumbnails & Posters (`station/src/drive/{thumbs,posters}.ts`) via `ThumbPort`
 // ---------------------------------------------------------------------------
-
-pub let THUMB_SMALL : Int = 24 * 1024
-pub let POSTER_SIDE : Int = 640
-
-pub fn thumb_wanted(name : String) -> Bool {
-  let low = ascii_lower_str(name)
-  low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp")
-}
-
-pub fn poster_wanted(name : String) -> Bool {
-  let low = ascii_lower_str(name)
-  low.ends_with(".mp4") || low.ends_with(".m4v") || low.ends_with(".mov") ||
-  low.ends_with(".webm") || low.ends_with(".ogv") || low.ends_with(".mkv") || low.ends_with(".avi")
-}
-
-pub fn thumb_id_of(image_path : String) -> String {
-  let full = crypto::sha256_hex(image_path.to_bytes())
-  station_ops::ops_slice_str(full, 0, 32)
-}
-
-pub fn poster_path(video_path : String, thumbs_dir : String) -> String {
-  thumbs_dir + "/" + thumb_id_of(video_path) + ".poster.jpg"
-}
 
 pub struct Thumbnail {
   pub path : String
@@ -1883,478 +1212,9 @@ pub struct ThumbPort {
   pub thumbhash : (String, Option[String]) -> Option[ThumbHashInfo]
 }
 
-pub fn thumb_kept(fs : DriveFs, thumbs_dir : String, id : String, since : Option[Int64]) -> Option[Thumbnail] {
-  let exts : Array[(String, String)] = [("jpg", "image/jpeg"), ("png", "image/png")]
-  for i in 0..<exts.length() {
-    let (ext, mime) = exts[i]
-    let path = thumbs_dir + "/" + id + "." + ext
-    match (fs.stat)(path) {
-      Ok(st) => {
-        if !st.is_file { continue }
-        match since {
-          Some(s) => {
-            if st.mtime_ms < s {
-              let _ = (fs.remove)(path)
-              return None
-            }
-          }
-          None => ()
-        }
-        return Some(Thumbnail::{ path: path, mime: mime })
-      }
-      Err(_) => ()
-    }
-  }
-  None
-}
-
-pub fn make_thumbnail(
-  fs : DriveFs,
-  port : Option[ThumbPort],
-  image_path : String,
-  thumbs_dir : String,
-  since : Option[Int64],
-  boxed : Bool,
-) -> Option[Thumbnail] {
-  let p = match port {
-    Some(x) => x
-    None => return None
-  }
-  if !boxed {
-    match since {
-      Some(_) => { let _ = thumb_kept(fs, thumbs_dir, thumb_id_of(image_path), since) }
-      None => ()
-    }
-  }
-  (p.thumbnail)(image_path, thumbs_dir, boxed)
-}
-
-pub struct PosterCache {
-  pub failed_stamps : Map[String, String]
-}
-
-pub fn PosterCache::new() -> PosterCache {
-  PosterCache::{ failed_stamps: Map::new() }
-}
-
-pub fn PosterCache::get_or_make(
-  self : PosterCache,
-  fs : DriveFs,
-  video_path : String,
-  thumbs_dir : String,
-  since : Option[Int64],
-  maker : (String, String) -> Bool,
-) -> Option[String] {
-  let out_path = poster_path(video_path, thumbs_dir)
-  match (fs.stat)(out_path) {
-    Ok(had) => {
-      if had.is_file {
-        let fresh = match since {
-          Some(s) => had.mtime_ms >= s
-          None => true
-        }
-        if fresh { return Some(out_path) }
-      }
-    }
-    Err(_) => ()
-  }
-  let vst = match (fs.stat)(video_path) {
-    Ok(s) => if s.is_file { s } else { return None }
-    Err(_) => return None
-  }
-  let stamp = vst.size.to_string() + ":" + vst.mtime_ms.to_string()
-  match self.failed_stamps.get(out_path) {
-    Some(prev) => if prev == stamp { return None }
-    None => ()
-  }
-  if maker(video_path, out_path) {
-    Some(out_path)
-  } else {
-    self.failed_stamps.set(out_path, stamp)
-    None
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Bounded streaming pure-Pion ZIP writer (`station/src/drive/zip.ts`)
 // ---------------------------------------------------------------------------
-
-pub let ZIP_CHUNK : Int = 256 * 1024
-pub let ZIP_MAX_DEPTH : Int = 64
-pub let ZIP_MAX_ENTRIES : Int = 65_535
-pub let ZIP32_MAX_BYTES : Int64 = 65535.to_int64() * 65537.to_int64() // 0xFFFFFFFF (4 GiB - 1)
-
-struct ZipEntryMeta {
-  pub name : Bytes
-  pub crc : Int64
-  pub size : Int64
-  pub packed : Int64
-  pub method : Int
-  pub offset : Int64
-  pub time : Int
-  pub date : Int
-}
-
-fn write_u16_le(b : Bytes, at : Int, v : Int) -> Unit {
-  b[at] = (v & 0xFF) as Byte
-  b[at + 1] = ((v >> 8) & 0xFF) as Byte
-}
-
-fn write_u32_le(b : Bytes, at : Int, v : Int64) -> Unit {
-  b[at] = (v & 0xFF.to_int64()).to_int() as Byte
-  b[at + 1] = ((v >> 8) & 0xFF.to_int64()).to_int() as Byte
-  b[at + 2] = ((v >> 16) & 0xFF.to_int64()).to_int() as Byte
-  b[at + 3] = ((v >> 24) & 0xFF.to_int64()).to_int() as Byte
-}
-
-fn build_local_header(e : ZipEntryMeta) -> Bytes {
-  let h = Bytes::new(30)
-  write_u32_le(h, 0, 0x04034b50.to_int64())
-  write_u16_le(h, 4, 20)
-  write_u16_le(h, 6, 0x0800)
-  write_u16_le(h, 8, e.method)
-  write_u16_le(h, 10, e.time)
-  write_u16_le(h, 12, e.date)
-  write_u32_le(h, 14, e.crc)
-  write_u32_le(h, 18, e.packed)
-  write_u32_le(h, 22, e.size)
-  write_u16_le(h, 26, e.name.length())
-  write_u16_le(h, 28, 0)
-  h
-}
-
-fn sort_strings(arr : Array[String]) -> Array[String] {
-  let out : Array[String] = []
-  for i in 0..<arr.length() { out.push(arr[i]) }
-  let n = out.length()
-  let mut i = 1
-  while i < n {
-    let key = out[i]
-    let mut j = i - 1
-    while j >= 0 && out[j] > key {
-      out[j + 1] = out[j]
-      j = j - 1
-    }
-    out[j + 1] = key
-    i = i + 1
-  }
-  out
-}
-
-/// DOS date/time (2-second resolution, 1980..2107) with explicit local timezone offset in minutes.
-pub fn dos_datetime(ms : Int64, tz_offset_min : Int = 0) -> (Int, Int) {
-  let shifted = ms + tz_offset_min.to_int64() * 60_000.to_int64()
-  let epoch_1980_ms = 315532800.to_int64() * 1000.to_int64()
-  let secs_total = if shifted < epoch_1980_ms { 315532800.to_int64() } else { shifted / 1000.to_int64() }
-  let sec = (secs_total % 60.to_int64()).to_int()
-  let mins_total = secs_total / 60.to_int64()
-  let min = (mins_total % 60.to_int64()).to_int()
-  let hours_total = mins_total / 60.to_int64()
-  let hour = (hours_total % 24.to_int64()).to_int()
-  let mut days = (hours_total / 24.to_int64()).to_int()
-  let mut year = 1970
-  while true {
-    let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
-    let dy = if leap { 366 } else { 365 }
-    if days >= dy {
-      days = days - dy
-      year = year + 1
-    } else {
-      break
-    }
-  }
-  if year < 1980 { year = 1980 }
-  if year > 2107 { year = 2107 }
-  let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
-  let mdays : Array[Int] = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-  let mut month = 1
-  for i in 0..<12 {
-    if days >= mdays[i] {
-      days = days - mdays[i]
-      month = month + 1
-    } else {
-      break
-    }
-  }
-  let day = days + 1
-  let dos_time = (hour << 11) | (min << 5) | (sec / 2)
-  let dos_date = ((year - 1980) << 9) | (month << 5) | day
-  (dos_time, dos_date)
-}
-
-fn validate_zip_segment(seg : String, is_win : Bool) -> Result[String, DriveError] {
-  if seg == "" || seg == "." || seg == ".." || has_byte(seg, 47) || has_byte(seg, 0) {
-    return Err(DriveError::new(DriveCode::InvalidRequest, "invalid zip entry name: " + seg))
-  }
-  if has_byte(seg, 92) {
-    return Err(DriveError::new(DriveCode::InvalidRequest, "zip entry name contains backslash: " + seg))
-  }
-  if is_win && has_byte(seg, 58) {
-    return Err(DriveError::new(DriveCode::InvalidRequest, "windows zip entry name contains colon: " + seg))
-  }
-  Ok(seg)
-}
-
-fn sanitize_zip_top(top_candidate : String, is_win : Bool) -> String {
-  match validate_zip_segment(top_candidate, is_win) {
-    Ok(s) => s
-    Err(_) => "folder"
-  }
-}
-
-struct ZipWalkFrame {
-  pub path : String
-  pub in_zip : String
-  pub names : Array[String]
-  pub mut next : Int
-}
-
-/// Streams `dir` into a ZIP archive at `to_path` via `DriveFs`:
-/// - Reads files in bounded chunks (`<= ZIP_CHUNK` and never past remaining `max_bytes` budget).
-/// - Writes directly to `to_path` via `fs.write_at` + `sync_file` (no 2× in-memory archive buffer).
-/// - Extracts top-level folder name using `is_win` and enforces forward-slash Zip-Slip-free entry names.
-/// - Sorts directory entries deterministically and applies `tz_offset_min` to DOS timestamps.
-struct ZipWriterState {
-  pub mut out_at : Int64
-  pub mut created : Bool
-}
-
-pub fn zip_folder_to(
-  fs : DriveFs,
-  dir : String,
-  to_path : String,
-  max_bytes : Int64,
-  is_win : Bool,
-  tz_offset_min : Int,
-  skip : (String, String) -> Bool,
-) -> Result[Int64, DriveError] {
-  if max_bytes < 0.to_int64() || max_bytes > ZIP32_MAX_BYTES {
-    return Err(DriveError::new(DriveCode::TooLarge, "zip max_bytes exceeds ZIP32 4 GiB limit"))
-  }
-  let entries : Array[ZipEntryMeta] = []
-  let ws = ZipWriterState::{ out_at: 0.to_int64(), created: false }
-  let mut read_bytes : Int64 = 0.to_int64()
-
-  let sink_write = fn(at : Int64, data : Bytes) -> Result[Unit, DriveError] {
-    if data.length() == 0 && ws.created { return Ok(()) }
-    if (at + data.length().to_int64()) > ZIP32_MAX_BYTES {
-      let _ = (fs.remove)(to_path)
-      return Err(DriveError::new(DriveCode::TooLarge, "zip exceeds ZIP32 4 GiB limit"))
-    }
-    let cr = !ws.created
-    ws.created = true
-    match (fs.write_at)(to_path, at, data, cr, None, None, false) {
-      Ok(_) => Ok(())
-      Err(e) => {
-        let _ = (fs.remove)(to_path)
-        Err(map_fs_err(e))
-      }
-    }
-  }
-
-  let append_bytes = fn(data : Bytes) -> Result[Unit, DriveError] {
-    match sink_write(ws.out_at, data) {
-      Ok(_) => {
-        ws.out_at = ws.out_at + data.length().to_int64()
-        Ok(())
-      }
-      Err(e) => Err(e)
-    }
-  }
-
-  let top = sanitize_zip_top(root_name(dir, is_win), is_win)
-  let root_st = match (fs.lstat)(dir) {
-    Ok(s) => s
-    Err(e) => return Err(map_fs_err(e))
-  }
-  let (rt, rd) = dos_datetime(root_st.mtime_ms, tz_offset_min)
-  let root_meta = ZipEntryMeta::{
-    name: (top + "/").to_bytes(),
-    crc: 0.to_int64(),
-    size: 0.to_int64(),
-    packed: 0.to_int64(),
-    method: 0,
-    offset: ws.out_at,
-    time: rt,
-    date: rd,
-  }
-  match append_bytes(build_local_header(root_meta)) { Ok(_) => (); Err(e) => return Err(e) }
-  match append_bytes(root_meta.name) { Ok(_) => (); Err(e) => return Err(e) }
-  entries.push(root_meta)
-
-  let root_names = match (fs.readdir)(dir) {
-    Ok(ns) => sort_strings(ns)
-    Err(e) => return Err(map_fs_err(e))
-  }
-  let stack : Array[ZipWalkFrame] = [ZipWalkFrame::{ path: dir, in_zip: top, names: root_names, next: 0 }]
-
-  while stack.length() > 0 {
-    let f = stack[stack.length() - 1]
-    if f.next >= f.names.length() {
-      let _ = stack.pop()
-      continue
-    }
-    let child = f.names[f.next]
-    f.next = f.next + 1
-    let full = station_ops::platform_path_join(is_win, f.path, child)
-    if skip(full, child) { continue }
-    let safe_child = match validate_zip_segment(child, is_win) {
-      Ok(s) => s
-      Err(err) => {
-        let _ = (fs.remove)(to_path)
-        return Err(err)
-      }
-    }
-    let st = match (fs.lstat)(full) {
-      Ok(s) => s
-      Err(_) => continue
-    }
-    if st.is_link { continue }
-    let in_zip = f.in_zip + "/" + safe_child
-    if entries.length() >= ZIP_MAX_ENTRIES {
-      let _ = (fs.remove)(to_path)
-      return Err(DriveError::new(DriveCode::TooLarge, "too big to send"))
-    }
-    if st.is_dir {
-      if stack.length() > ZIP_MAX_DEPTH {
-        let _ = (fs.remove)(to_path)
-        return Err(DriveError::new(DriveCode::TooLarge, "too big to send"))
-      }
-      let (dt, dd) = dos_datetime(st.mtime_ms, tz_offset_min)
-      let meta = ZipEntryMeta::{
-        name: (in_zip + "/").to_bytes(),
-        crc: 0.to_int64(),
-        size: 0.to_int64(),
-        packed: 0.to_int64(),
-        method: 0,
-        offset: ws.out_at,
-        time: dt,
-        date: dd,
-      }
-      match append_bytes(build_local_header(meta)) { Ok(_) => (); Err(e) => return Err(e) }
-      match append_bytes(meta.name) { Ok(_) => (); Err(e) => return Err(e) }
-      entries.push(meta)
-      let sub_names = match (fs.readdir)(full) {
-        Ok(ns) => sort_strings(ns)
-        Err(_) => []
-      }
-      stack.push(ZipWalkFrame::{ path: full, in_zip: in_zip, names: sub_names, next: 0 })
-    } else if st.is_file {
-      if (read_bytes + st.size) > max_bytes {
-        let _ = (fs.remove)(to_path)
-        return Err(DriveError::new(DriveCode::TooLarge, "too big to send"))
-      }
-      let name_bytes = in_zip.to_bytes()
-      let entry_off = ws.out_at
-      let data_off = entry_off + 30.to_int64() + name_bytes.length().to_int64()
-      let mut file_off : Int64 = 0.to_int64()
-      let mut crc : Int64 = 0.to_int64()
-      let mut single_chunk : Option[Bytes] = None
-      let mut chunk_count = 0
-      let mut stored_at = data_off
-
-      // Stream file in bounded chunks (<= ZIP_CHUNK and <= remaining budget + 1)
-      while true {
-        let rem64 = max_bytes - read_bytes
-        if rem64 < 0.to_int64() {
-          let _ = (fs.remove)(to_path)
-          return Err(DriveError::new(DriveCode::TooLarge, "too big to send"))
-        }
-        let budget_step = if (rem64 + 1.to_int64()) < ZIP_CHUNK.to_int64() { (rem64 + 1.to_int64()).to_int() } else { ZIP_CHUNK }
-        let (chunk, _, _) = match (fs.read_range)(full, file_off, budget_step) {
-          Ok(r) => r
-          Err(e) => {
-            let _ = (fs.remove)(to_path)
-            return Err(map_fs_err(e))
-          }
-        }
-        if chunk.length() == 0 { break }
-        read_bytes = read_bytes + chunk.length().to_int64()
-        if read_bytes > max_bytes {
-          let _ = (fs.remove)(to_path)
-          return Err(DriveError::new(DriveCode::TooLarge, "too big to send"))
-        }
-        crc = base_codec::crc32_update(crc, chunk)
-        if chunk_count == 0 {
-          single_chunk = Some(chunk)
-        } else {
-          single_chunk = None
-        }
-        chunk_count = chunk_count + 1
-        match sink_write(stored_at, chunk) { Ok(_) => (); Err(e) => return Err(e) }
-        stored_at = stored_at + chunk.length().to_int64()
-        file_off = file_off + chunk.length().to_int64()
-        if chunk.length() < budget_step { break }
-      }
-
-      // If single-chunk file, try deflate; keep deflated only when strictly smaller
-      let mut method = 0
-      let mut packed = file_off
-      match single_chunk {
-        Some(raw) => {
-          if raw.length() > 0 {
-            let deflated = flate::deflate_compress_default(raw)
-            if deflated.length() < raw.length() {
-              method = 8
-              packed = deflated.length().to_int64()
-              match sink_write(data_off, deflated) { Ok(_) => (); Err(e) => return Err(e) }
-              let _ = (fs.truncate)(to_path, data_off + packed)
-            }
-          }
-        }
-        None => ()
-      }
-      let (dt, dd) = dos_datetime(st.mtime_ms, tz_offset_min)
-      let meta = ZipEntryMeta::{
-        name: name_bytes,
-        crc: crc,
-        size: file_off,
-        packed: packed,
-        method: method,
-        offset: entry_off,
-        time: dt,
-        date: dd,
-      }
-      match sink_write(entry_off, build_local_header(meta)) { Ok(_) => (); Err(e) => return Err(e) }
-      match sink_write(entry_off + 30.to_int64(), meta.name) { Ok(_) => (); Err(e) => return Err(e) }
-      ws.out_at = data_off + packed
-      entries.push(meta)
-    }
-  }
-
-  let cd_start = ws.out_at
-  for i in 0..<entries.length() {
-    let e = entries[i]
-    let c = Bytes::new(46)
-    write_u32_le(c, 0, 0x02014b50.to_int64())
-    write_u16_le(c, 4, 0x031e)
-    write_u16_le(c, 6, 20)
-    write_u16_le(c, 8, 0x0800)
-    write_u16_le(c, 10, e.method)
-    write_u16_le(c, 12, e.time)
-    write_u16_le(c, 14, e.date)
-    write_u32_le(c, 16, e.crc)
-    write_u32_le(c, 20, e.packed)
-    write_u32_le(c, 24, e.size)
-    write_u16_le(c, 28, e.name.length())
-    let is_folder = e.name.length() > 0 && (e.name[e.name.length() - 1].to_int() & 0xFF) == 47
-    let ext_attr = if is_folder { ((0x41ed.to_int64()) << 16) | 0x10.to_int64() } else { (0x81a4.to_int64()) << 16 }
-    write_u32_le(c, 38, ext_attr)
-    write_u32_le(c, 42, e.offset)
-    match append_bytes(c) { Ok(_) => (); Err(e2) => return Err(e2) }
-    match append_bytes(e.name) { Ok(_) => (); Err(e2) => return Err(e2) }
-  }
-  let cd_size = ws.out_at - cd_start
-  let eocd = Bytes::new(22)
-  write_u32_le(eocd, 0, 0x06054b50.to_int64())
-  write_u16_le(eocd, 8, entries.length())
-  write_u16_le(eocd, 10, entries.length())
-  write_u32_le(eocd, 12, cd_size)
-  write_u32_le(eocd, 16, cd_start)
-  match append_bytes(eocd) { Ok(_) => (); Err(e2) => return Err(e2) }
-  let _ = (fs.sync_file)(to_path)
-  Ok(ws.out_at)
-}
 
 // ---------------------------------------------------------------------------
 // `prepareLocalLinks` (`station/src/sessions/local-links.ts` & `native/mesh/src/local.rs`)
@@ -2603,7 +1463,7 @@ fn parse_inline_dest(text : String, at : Int) -> Option[(Int, Int, Int)] {
 }
 
 fn norm_ref_label(s : String) -> String {
-  let trimmed = trim_ascii(ascii_lower_str(s))
+  let trimmed = station_common::trim_ascii(station_common::ascii_lower(s))
   let sb = StringBuilder::new()
   let mut in_ws = false
   for i in 0..<trimmed.length() {
@@ -2781,7 +1641,7 @@ pub fn parse_file_url_path(dest : String) -> Option[String] {
       if (after.code_unit_at(i) & 0xFF) == 47 { slash = i; break }
     }
     if slash < 0 { return None }
-    let host = ascii_lower_str(station_ops::ops_slice_str(after, 0, slash))
+    let host = station_common::ascii_lower(station_ops::ops_slice_str(after, 0, slash))
     if host != "" && host != "localhost" { return None }
     let path_part = station_ops::ops_slice_str(after, slash, after.length())
     let decoded = percent_decode_str(path_part)
