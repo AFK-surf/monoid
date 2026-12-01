@@ -71,7 +71,7 @@ pub fn main(w : World) -> Int {
     match setup_store(args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
   if args.length() == 6 && args[1] == "search" {
-    match query(w,args[2],args[3],args[4],args[5]) { Ok(text) => { io_println(w,text); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
+    match query(w,args[2],args[4],args[5]) { Ok(text) => { io_println(w,text); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
   }
   if args.length() == 4 && args[1] == "retire" {
     match retirement(w,args[2],args[3]) { Ok(text) => { io_println(w,text); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }

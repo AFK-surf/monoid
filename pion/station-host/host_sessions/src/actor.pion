@@ -35,6 +35,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
             let r = match command {
               Mcp(auth,body) => mcp(w,db,jobs,owner,auth,body)
+              JobUpkeep => {
+                let result = jobs.upkeep(clock_now_ms(w))
+                reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
+              }
               JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
               Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err) }
               Evict(key) => {

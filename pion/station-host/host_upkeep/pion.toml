@@ -3,6 +3,7 @@ name = "host_upkeep"
 version = "0.1.0"
 
 [dependencies]
+host_native = { path = "../host_native" }
 host_runtime = { path = "../host_runtime" }
 upkeep_move_wire = { path = "move_wire" }
 upkeep_routes_wire = { path = "routes_wire" }
@@ -21,5 +22,5 @@ station_store = { path = "../../station-main/packages/station_store" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
 
 [link.linux]
-c_sources = ["native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/search.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+c_sources = ["native/download.c", "native/memory.c", "native/command.c", "native/files.c", "../../station/packages/footprint/native/footprint_fs.c"]
 libs = ["sqlite3", "pthread", "dl", "curl", "crypto"]
