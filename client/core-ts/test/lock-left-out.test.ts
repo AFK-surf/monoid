@@ -108,9 +108,9 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
   const st = { lie: null as string | null, refusals: [] as J[], admitted: 0, asked: [] as string[], down: false, personHeld: o.personHeld === true || o.unread === true, personUntold: o.personHeld === true, lockUnread: o.unread === true, ownUnsaid: false, downs: o.rootLost === true };
   /// The link's hello to A, as the station answers it: null where it lets this device in; else its refusal, told the
   /// core as the mesh wire tells it (station/mesh-wire.ts `refusedFor`).
-  const hello = async (): Promise<CoreError | null> => {
+  const hello = async (checked = true): Promise<CoreError | null> => {
     const own = inner.adb.personal().entries("s1");
-    const said = { lock: { device: base.hex, proof: viewer.lockDevice.proof, ...(own.length > 0 && !st.ownUnsaid ? { person: own } : {}) } };
+    const said = { ...(checked ? { admitCheck: true } : {}), lock: { device: base.hex, proof: viewer.lockDevice.proof, ...(own.length > 0 && !st.ownUnsaid ? { person: own } : {}) } };
     const res = await c.inLockBringing({ viewer, exp: 4102444800, iat: 0, sid: "" }, "member", viewer.device, said, "s1");
     if (!res.ok) {
       const refusal = res.body as J;
@@ -930,6 +930,13 @@ test("a carried unbound member with no app device: v2 non-empty approvers still 
   assert.equal(oldSawHello?.log, undefined, "no log before code");
   assert.equal(oldPage.me.pair?.state, "failed", `old owner app lacking admitCheck rejected (${JSON.stringify(oldPage.me.pair)})`);
   assert.equal(oldConfirmed, false, "never confirmed with old owner app");
+  await oldW.hello(false);
+  const legacy = oldW.st.refusals.at(-1);
+  assert.equal(legacy?.code, "lock_station");
+  assert.equal(legacy?.why, "update");
+  assert.match(legacy?.error, /update the app/i);
+  assert.equal(legacy?.left, undefined);
+
 
   // 2) Updated owner app advertising admitCheck: true receives credential + log in confirm.later after PAKE and admits s1.
   const w = await setUp({ carriedNoApp: true });

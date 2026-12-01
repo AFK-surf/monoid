@@ -70,6 +70,22 @@ async function met(inLock?: { sign_key?: string }, others: Record<string, unknow
   return { ...r, g, prompts, phone, run, hello, prove };
 }
 
+test("a checked first admission accepts only its requested workspace and that workspace's vaults", async () => {
+  const m = await met();
+  await m.hello();
+  const code = (await m.prompts()).pairing[0].code;
+  const next = m.phone.next.bind(m.phone);
+  const scopedVault = { ws: "ws" };
+  const device = {
+    ...m.phone,
+    next: () => Effect.map(next(), (message) => message?.t === "approved"
+      ? { ...message, workspaces: ["ws", "other", "person:s2"], vaults: [scopedVault, { ws: "other" }], chains: { s2: [] }, pending: 1 }
+      : message),
+  };
+  const result = await m.run(tryOne(m.core.inner, { id: ME, d: device, workspaces: ["ws"], first: "ws" }, PHONE, code));
+  assert.deepEqual(result, { ok: { approved: { t: "approved", workspaces: ["ws"], vaults: [scopedVault] } } });
+});
+
 test("a new device met face to face: the code the trusted device shows, typed right, signs it in", async () => {
   const m = await met();
   assert.deepEqual(await m.hello(), { ok: { t: "code", workspaces: ["ws"] } });

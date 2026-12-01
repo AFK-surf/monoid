@@ -231,6 +231,9 @@ pub async fn refusal_of(k : Keeper, hello : Json, device : String, e : Error, ac
           m["out"] = out
         }
         if left_of(k, ws, device, hello, s) is Some(left) {
+          if field(left, "first") == Some(Json::boolean(true)) && field(hello, "admitCheck") != Some(Json::boolean(true)) {
+            return { "error": Json::string("Update the app on this device to request approval for its first trusted app."), "code": "lock_station", "why": "update" }
+          }
           m["left"] = left
         }
       }

@@ -1036,7 +1036,8 @@ function hide(inner: Inner, device: string): void {
 /// (ms, as this device saw it come); `confirmed`: the code's confirmation went to it (only then may it have signed this
 /// device in); `roots`: asked into its person's own locks, the root of each as it said it once it proved the code
 /// (`rootsOf`), by which a lock read elsewhere is taken where its answer is lost (`recoverJoined`).
-export type Met = { id: string; d: Duplex; workspaces: string[]; until?: number; confirmed?: boolean; roots?: Record<string, string> };
+/// The first field names the workspace of a checked first admission, through its final reply.
+export type Met = { id: string; d: Duplex; workspaces: string[]; first?: string; until?: number; confirmed?: boolean; roots?: Record<string, string> };
 /// This device's try: how far it got, the trusted devices showing a code.
 /// `lost`: a trusted device that showed a code ended since, others still showing theirs (the code typed may be its).
 /// `approvedIn`, once `done`: the workspaces it was signed in to (of those it waited in, the others still wait).
@@ -1440,12 +1441,17 @@ function begin(inner: Inner, requested: string): Effect.Effect<unknown, CoreErro
     // said it meanwhile (their app, personal-lock.ts `#addWebs`), and nothing tries it on a timer; where one lets it in
     // now there is nothing to ask there, and the page, as before meanwhile (not confirmed, able to ask), is in.
     const was = waitingIn(inner, base);
-    const left = [...was.workspaces, ...was.needsApp].filter((ws) => leftIn(inner, ws) !== null);
+    const wasFirst = inner.host.appKeys === true && was.workspaces.includes(requested) && leftFirstIn(inner, requested);
+    const left = wasFirst ? [requested] : [...was.workspaces, ...was.needsApp].filter((ws) => leftIn(inner, ws) !== null);
     yield* Effect.forEach(left, (ws) => Effect.ignore(Effect.andThen(Effect.sync(() => refusedAgain(inner, ws)), read(inner, ws)), { log: "Unhandled", message: "left out: tried again" }), { concurrency: "unbounded", discard: true });
     const waiting = waitingIn(inner, base);
     const { approvers, needsApp } = waiting;
     // The page the person acted on is the only workspace involved in its checked admission, through confirmation.
     const first = inner.host.appKeys === true && waiting.workspaces.includes(requested) && leftFirstIn(inner, requested);
+    if (wasFirst && !first) {
+      cancel(inner);
+      return null;
+    }
     const workspaces = first ? [requested] : waiting.workspaces.filter((ws) => !leftFirstIn(inner, ws));
     // The accounts here whose devices a workspace lets in by their own lock, which this device is not on
     // (views/lock.ts `offOwnLock`): asked into it on the same code, by the devices on it (`personalAsked` there), so
@@ -1717,7 +1723,7 @@ function dial(inner: Inner, y: Trying, id: string, relays: string[], hello: J): 
           d.close();
           return true;
         }
-        keep(inner, y, id, d, wsList);
+        keep(inner, y, id, d, wsList, first ?? undefined);
         return true;
       }),
       Effect.sync(() => {
@@ -1740,7 +1746,7 @@ export function trying(inner: Inner, workspaces: string[]): Trying {
 /// too old; its end), and its code's time up with no word from it (PAIR_WAIT_MS and PAIR_GRACE_MS since it came), end
 /// it here at once. If another device is still being sought, keep looking; otherwise the last one ended says why
 /// (`endedText`), so the page asks again. What it answers a code typed is `tryOne`'s.
-export function keep(inner: Inner, y: Trying, id: string, raw: Duplex, workspaces: string[]): Met {
+export function keep(inner: Inner, y: Trying, id: string, raw: Duplex, workspaces: string[], first?: string): Met {
   const heard = Effect.runSync(Queue.unbounded<J | null>());
   const closed = Deferred.makeUnsafe<void>();
   const d: Duplex = {
@@ -1751,7 +1757,7 @@ export function keep(inner: Inner, y: Trying, id: string, raw: Duplex, workspace
       raw.close();
     },
   };
-  const m: Met = { id, d, workspaces, until: inner.host.nowMs() + PAIR_WAIT_MS };
+  const m: Met = { id, d, workspaces, first, until: inner.host.nowMs() + PAIR_WAIT_MS };
   // Whether it is still one of this try's, nothing being checked with it now: what it says then is said to nobody.
   const idle = () => tryings.get(inner) === y && y.met.get(id) === m && y.state !== "checking";
   const end = (why: CoreError) => {
@@ -2073,7 +2079,7 @@ export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUn
       yield* m.d.send({ t: "confirm", mac: hex(keys.mine), waitAsk: true, ...(later !== undefined ? { later } : {}) });
       // (the roots of the person's own locks it said: taken only now, from a device that proved it knows the code, on
       // the connection to the device the lock names by that id)
-      const roots = rootsSaid(r.roots);
+      const roots = m.first === undefined ? rootsSaid(r.roots) : null;
       if (roots !== null) m.roots = roots;
       m.confirmed = true;
       let a = yield* next(PAIR_PROVE_MS);
@@ -2084,7 +2090,11 @@ export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUn
         onAsking?.();
         a = yield* Effect.map(Effect.timeoutOption(m.d.next(), Math.max(0, Math.min(PAIR_ASK_QUIET_MS, askedUntil - inner.host.nowMs()))), (o) => (o._tag === "Some" ? o.value : null)); // timer: a deadline
       }
-      if (isObject(a) && a.t === "approved") return arr(a.workspaces).length > 0 ? { approved: a } : yield* Effect.fail(unsigned(a));
+      if (isObject(a) && a.t === "approved") {
+        if (m.first === undefined) return arr(a.workspaces).length > 0 ? { approved: a } : yield* Effect.fail(unsigned(a));
+        if (!arr(a.workspaces).includes(m.first)) return yield* Effect.fail(unsigned(a));
+        return { approved: { t: "approved", workspaces: [m.first], vaults: arr(a.vaults).filter((v) => get(v, "ws") === m.first) } };
+      }
       if (isObject(a) && a.t === "retry" && typeof a.left === "number" && a.left > 0) {
         // (nothing signed there: what was noted of this try's confirmation goes, so a code typed wrong next is not taken
         // for one it may have signed, `signedAnyway`)

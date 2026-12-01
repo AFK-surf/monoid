@@ -1337,6 +1337,24 @@ test("lock.pair delivers the last account's log to its approver when total multi
     assert.deepEqual(fetched, ["w6"]);
     assert.deepEqual([...received.values()], [{ t: "hello", v: 1, workspaces: [], fallbackWorkspaces: [{ ws: "w6", sub: "s6" }], kind: "app", label: "", sign_key: null }]);
 
+    // A fresh read finishes w6's first admission while the other five workspaces still wait.
+    hooks.lockRefused?.(inner, "w6", A, null, { left: { first: true, apps: false, v: 2, approvers: [approvers[0]!] } });
+    const cameOnline = inner.stations.cameOnline.bind(inner.stations);
+    let refreshed = false;
+    inner.stations.cameOnline = (address) => {
+      if (address === `w6/${A}`) {
+        refreshed = true;
+        hooks.lockRefused?.(inner, "w6", A, null, {});
+      } else cameOnline(address);
+    };
+    fetched.length = 0;
+    received.clear();
+    const finished = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.pair", { workspace: "w6" }), catch: (e) => e as CoreError }));
+    assert.equal(finished.error, undefined, finished.error?.message);
+    assert.equal(refreshed, true);
+    assert.deepEqual(fetched, []);
+    assert.equal(received.size, 0);
+
   } finally {
     dialer.open = prevOpen;
   }

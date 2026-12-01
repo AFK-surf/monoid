@@ -16,7 +16,7 @@ const NOW = 2_000_000;
 mock.method(wall, "now", () => NOW * 1000);
 
 /// A hello of `d` on endpoint `endpoint`: its base key's proof of the endpoint, as a device's hello carries it.
-const helloOf = (d: { base: any }, endpoint: string) => ({ lock: { device: d.base.hex, proof: d.base.sign(endpointBytes(WS, endpoint)) } });
+const helloOf = (d: { base: any }, endpoint: string) => ({ admitCheck: true, lock: { device: d.base.hex, proof: d.base.sign(endpointBytes(WS, endpoint)) } });
 type Refusal = { left?: { approvers: string[]; apps?: boolean; v?: number }; out?: unknown; [k: string]: unknown };
 const refuse = (c: ReturnType<typeof station>, d: { base: any }, sub: string): Refusal => {
   const endpoint = ed().hex;
@@ -99,6 +99,10 @@ test("a carried unbound member with no app device: owners only for an owner, own
   const rFrank = refuse(c, dev(), "frank");
   assert.deepEqual(rFrank.left, { approvers: [w.alice.app.base.hex], apps: false, first: true, v: 2 }, "only owner alice for carried owner frank");
   holdsNothingElse(rFrank);
+  const legacy = refusalOf(c, {}, dev().base.hex, new LockRefusal("refused"), undefined, "frank");
+  assert.equal(legacy.code, "lock_station");
+  assert.match(String(legacy.error), /update the app/i);
+  assert.equal(legacy.left, undefined);
   // Carried unbound member: owner alice comes first before the 15 admins that fit the cap of 16.
   const rHeidi = refuse(c, dev(), "heidi");
   assert.equal(rHeidi.left?.approvers[0], w.alice.app.base.hex, "owner first despite 17 admins appearing earlier");

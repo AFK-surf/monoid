@@ -262,6 +262,9 @@ pub fn lock_refusal(cloud : Cloud, hello : Json?, device : String, why : String,
       out.push(("out", o))
     }
     if left_of(cloud, ws, device, hello, s) is Some(l) {
+      if field(Some(l), "first") == Some(Json::boolean(true)) && field(hello, "admitCheck") != Some(Json::boolean(true)) {
+        return jobj([("error", jstr("Update the app on this device to request approval for its first trusted app.")), ("code", jstr("lock_station")), ("why", jstr("update"))])
+      }
       out.push(("left", l))
     }
   }
