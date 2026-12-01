@@ -2,6 +2,7 @@
 // Model key normalization, catalog lookup on `readops_core::ReaderState`, pricing, and cost calculation.
 
 import "base_codec"
+import "js_json"
 import "builders_core"
 import "jscase"
 import "readops_core"
@@ -12,11 +13,11 @@ pub fn learn_catalog(state : readops_core::ReaderState, models : base_codec::Jso
 }
 
 fn sub_bytes(s : String, start : Int, end : Int) -> String {
-  readops_core::str_slice_bytes(s, start, end)
+  js_json::str_slice_bytes(s, start, end)
 }
 
 fn from_bytes(s : String, start : Int) -> String {
-  readops_core::str_slice_bytes(s, start, s.to_bytes().length())
+  js_json::str_slice_bytes(s, start, s.to_bytes().length())
 }
 
 fn split_on(s : String, sep : String) -> Array[String] {
@@ -208,13 +209,13 @@ pub fn model_key(id : String) -> String {
     for i in 0..<(n - 1) {
       kept.push(parts[i])
     }
-    m = readops_core::join_strings(kept, "-")
+    m = js_json::join_strings(kept, "-")
   } else if n > 3 && is_k_digits(parts[n - 3], 4) && is_k_digits(parts[n - 2], 2) && is_k_digits(parts[n - 1], 2) {
     let kept : Array[String] = []
     for i in 0..<(n - 3) {
       kept.push(parts[i])
     }
-    m = readops_core::join_strings(kept, "-")
+    m = js_json::join_strings(kept, "-")
   }
   if m.starts_with("fusion-") && m.contains("-sidekick-") {
     match devin_fusion_model(m) {

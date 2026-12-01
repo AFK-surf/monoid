@@ -10,29 +10,11 @@ fn map_sql(e : sql_db::SqlError) -> builders_core::StepError {
   builders_core::StepError::Sql(e)
 }
 
-fn is_json_null(j : base_codec::Json) -> Bool {
-  match j {
-    base_codec::Json::Null => true
-    _ => false
-  }
-}
-
 fn is_json_str(j : base_codec::Json) -> Bool {
   match j {
     base_codec::Json::Str(_) => true
     _ => false
   }
-}
-
-fn join_lines(parts : Array[String]) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<parts.length() {
-    if i > 0 {
-      sb.write_string("\n")
-    }
-    sb.write_string(parts[i])
-  }
-  sb.to_string()
 }
 
 /// A statement's one row (an aggregate's, a meta table's).

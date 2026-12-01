@@ -52,7 +52,7 @@ pub fn normalize_jval(v : js_json::JValue) -> js_json::JValue {
     js_json::JValue::Null => js_json::JValue::Null
     js_json::JValue::Bool(b) => js_json::JValue::Bool(b)
     js_json::JValue::Num(d) => {
-      if is_nan_or_inf(d) { js_json::JValue::Null } else { js_json::JValue::Num(d) }
+      if sql_db::is_nan_or_inf(d) { js_json::JValue::Null } else { js_json::JValue::Num(d) }
     }
     js_json::JValue::Str(u) => js_json::JValue::Str(u)
     js_json::JValue::Arr(items) => {
@@ -239,12 +239,12 @@ pub fn clean_endpoint(v : js_json::JValue) -> Result[Option[String], readops_cor
   }
   let mut trimmed = jscase::trim(s)
   while trimmed.ends_with("/") {
-    trimmed = readops_core::str_slice_bytes(trimmed, 0, trimmed.to_bytes().length() - 1)
+    trimmed = js_json::str_slice_bytes(trimmed, 0, trimmed.to_bytes().length() - 1)
   }
   let rest : Option[String] = if trimmed.starts_with("https://") {
-    Some(readops_core::str_slice_bytes(trimmed, 8, trimmed.to_bytes().length()))
+    Some(js_json::str_slice_bytes(trimmed, 8, trimmed.to_bytes().length()))
   } else if trimmed.starts_with("http://") {
-    Some(readops_core::str_slice_bytes(trimmed, 7, trimmed.to_bytes().length()))
+    Some(js_json::str_slice_bytes(trimmed, 7, trimmed.to_bytes().length()))
   } else {
     None
   }
@@ -322,13 +322,6 @@ pub fn endpoints_of(
   }
 }
 
-fn opt_str_eq(v : Option[String], expected : String) -> Bool {
-  match v {
-    Some(s) => s == expected
-    None => false
-  }
-}
-
 /// The first runtime an account of config.json runs (profiles.ts `profileRuntimes`).
 pub fn first_runtime(p : js_json::JValue) -> Result[String, readops_core::ReadError] {
   let access : Option[js_json::JValue] = match readops_core::jget(Some(p), "access") {
@@ -358,7 +351,7 @@ pub fn first_runtime(p : js_json::JValue) -> Result[String, readops_core::ReadEr
     Some(js_json::JValue::Null) => Some("env")
     v => text(v)
   }
-  if opt_str_eq(kind, "api-provider") {
+  if js_json::opt_str_eq(kind, Some("api-provider")) {
     let provider = non_empty_str(readops_core::jget(access, "provider"))
     let endpoint = match readops_core::jget(access, "endpoint") {
       None => None
@@ -411,13 +404,13 @@ pub fn first_runtime(p : js_json::JValue) -> Result[String, readops_core::ReadEr
       return Ok("claude")
     }
   }
-  if opt_str_eq(kind, "opencode-go") || opt_str_eq(kind, "anthropic-api") {
+  if js_json::opt_str_eq(kind, Some("opencode-go")) || js_json::opt_str_eq(kind, Some("anthropic-api")) {
     return Ok("claude")
   }
   match text(readops_core::jget(Some(p), "runtime")) {
     Some(own) => {
       if is_runtime_kind(own) {
-        if (own == "dsh" || own == "pi") && opt_str_eq(kind, "subscription") {
+        if (own == "dsh" || own == "pi") && js_json::opt_str_eq(kind, Some("subscription")) {
           Ok("claude")
         } else {
           Ok(own)
@@ -896,7 +889,7 @@ pub fn usage_history(
     Some((_, t)) => {
       out.push(("tokens", base_codec::json_num(tokens)))
       let iso = js_json::format_iso_ms(t + offset * 60000.to_int64())
-      out.push(("beforeDay", base_codec::json_str(readops_core::str_slice_bytes(iso, 0, 10))))
+      out.push(("beforeDay", base_codec::json_str(js_json::str_slice_bytes(iso, 0, 10))))
     }
     None => ()
   }
@@ -1351,7 +1344,7 @@ pub fn big_given_with(
     None => Err(readops_core::ReadError::App("Cannot convert undefined to a BigInt"))
     Some(base_codec::Json::Null) => Err(readops_core::ReadError::App("Cannot convert null to a BigInt"))
     Some(base_codec::Json::Num(n, _)) => {
-      if n != n || (!is_nan_or_inf(n) && !js_json::is_integer(n)) {
+      if n != n || (!sql_db::is_nan_or_inf(n) && !js_json::is_integer(n)) {
         Err(
           readops_core::ReadError::App(
             "The number " +

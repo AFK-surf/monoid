@@ -160,15 +160,7 @@ pub fn Live::state(self : Live) -> js_json::JValue {
 }
 
 fn Live::to_phase(self : Live, next : String, out : Array[js_json::JValue]) -> Unit {
-  let next_u = js_json::utf16_units(next)
-  let same = match self.phase {
-    Some(p) => live_wire::u16_eq(p, next_u)
-    None => false
-  }
-  if !same {
-    self.phase = Some(next_u)
-    out.push(live_wire::obj([("kind", live_wire::jstr("phase")), ("phase", live_wire::jstr(next))]))
-  }
+  self.phase = live_wire::to_phase(self.phase, next, out)
 }
 
 fn Live::stop_saying(self : Live, out : Array[js_json::JValue]) -> Unit {

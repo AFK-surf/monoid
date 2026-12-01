@@ -4,21 +4,6 @@ import "base_codec"
 import "js_json"
 import "sql_db"
 
-fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
-  let b = s.to_bytes()
-  let n = b.length()
-  let s0 = if start < 0 { 0 } else if start > n { n } else { start }
-  let e0 = if end < 0 { 0 } else if end > n { n } else { end }
-  if s0 >= e0 {
-    return ""
-  }
-  let sb = StringBuilder::new()
-  for i in s0..<e0 {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
-}
-
 fn str_find_bytes_from(hay : String, needle : String, from : Int) -> Option[Int] {
   let hb = hay.to_bytes()
   let nb = needle.to_bytes()
@@ -86,11 +71,11 @@ fn str_split_lf(s : String) -> Array[String] {
   let mut start = 0
   for i in 0..<n {
     if (b[i].to_int() & 0xFF) == 10 {
-      out.push(str_slice_bytes(s, start, i))
+      out.push(js_json::str_slice_bytes(s, start, i))
       start = i + 1
     }
   }
-  out.push(str_slice_bytes(s, start, n))
+  out.push(js_json::str_slice_bytes(s, start, n))
   out
 }
 
@@ -98,30 +83,10 @@ fn str_strip_cr(s : String) -> String {
   let b = s.to_bytes()
   let n = b.length()
   if n > 0 && (b[n - 1].to_int() & 0xFF) == 13 {
-    str_slice_bytes(s, 0, n - 1)
+    js_json::str_slice_bytes(s, 0, n - 1)
   } else {
     s
   }
-}
-
-fn str_join(parts : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<parts.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(parts[i])
-  }
-  sb.to_string()
-}
-
-fn arr_contains_str(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target {
-      return true
-    }
-  }
-  false
 }
 
 /// Stable merge sort (in-place) matching JS/MoonBit `Array::sort_by`.

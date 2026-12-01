@@ -31,35 +31,7 @@ pub fn legacy_said_head(
   db : sql_db::Db,
   thread : base_codec::Json,
 ) -> Result[(Bool, Option[Map[String, base_codec::Json]]), readops_core::ReadError] {
-  let first = match readops_core::one(db, readops_core::LEGACY_SAID_HEAD_FIRST_SQL, [thread]) {
-    Ok(Some(r)) => r
-    Ok(None) => return Ok((true, None))
-    Err(e) => return Err(e)
-  }
-  match readops_core::field(first, "n") {
-    base_codec::Json::Null => ()
-    _ => return Ok((true, Some(first)))
-  }
-  match readops_core::one(db, readops_core::LEGACY_SAID_NEEDS_DRAIN_SQL, [thread]) {
-    Ok(None) => {
-      return match readops_core::one(db, readops_core::LEGACY_SAID_LATEST_SQL, [thread]) {
-        Ok(r) => Ok((true, r))
-        Err(e) => Err(e)
-      }
-    }
-    Ok(Some(_)) => ()
-    Err(e) => return Err(e)
-  }
-  let tail = match readops_core::one(db, readops_core::LEGACY_SAID_HEAD_TAIL_SQL, [thread]) {
-    Ok(Some(r)) => r
-    Ok(None) => return Ok((true, None))
-    Err(e) => return Err(e)
-  }
-  match readops_core::field(tail, "n") {
-    base_codec::Json::Null => ()
-    _ => return Ok((true, Some(tail)))
-  }
-  Ok((readops_core::num(readops_core::field(tail, "count")) < 65.0, None))
+  readops_core::legacy_said_head(db, thread)
 }
 
 fn said_of_body(

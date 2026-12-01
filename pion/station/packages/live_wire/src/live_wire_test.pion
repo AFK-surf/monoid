@@ -57,8 +57,8 @@ test "live_wire: pretty and joined" {
   assert(pretty_with_num(None, lw_fmt_num) == "{}")
   assert(pretty_with_num(Some(js_json::JValue::Null), lw_fmt_num) == "{}")
   assert(pretty_with_num(Some(obj([("a", js_json::JValue::Num(1.0))])), lw_fmt_num) == "{\n  \"a\": 1\n}")
-  assert(joined(["a", "", "b"], ", ") == "a, , b")
-  assert(joined([], ",") == "")
+  assert(js_json::join_strings(["a", "", "b"], ", ") == "a, , b")
+  assert(js_json::join_strings([], ",") == "")
 }
 
 test "live_wire: live events" {

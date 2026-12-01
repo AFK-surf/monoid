@@ -64,7 +64,7 @@ pub fn chat_title(
         words.push(raw_words[j])
       }
     }
-    let joined = readops_core::join_strings(words, " ")
+    let joined = js_json::join_strings(words, " ")
     if joined != "" {
       return joined
     }
@@ -528,12 +528,12 @@ pub fn viewer_chat_list(
   let (when, id) = match readops_core::str_find_byte(page, 58) {
     Some(at) => {
       if at > 0 {
-        let prefix = readops_core::str_slice_bytes(page, 0, at)
+        let prefix = js_json::str_slice_bytes(page, 0, at)
         let n = js_number(prefix)
         if js_json::is_safe_integer(n) {
           (
             base_codec::json_num(n),
-            base_codec::json_str(readops_core::str_slice_bytes(page, at + 1, page.to_bytes().length())),
+            base_codec::json_str(js_json::str_slice_bytes(page, at + 1, page.to_bytes().length())),
           )
         } else {
           default_cursor

@@ -54,7 +54,7 @@ fn list_threads(
   let selected = if where_.length() == 0 {
     base
   } else {
-    base + " WHERE " + readops_core::join_strings(where_, " AND ")
+    base + " WHERE " + js_json::join_strings(where_, " AND ")
   }
   let and_ = if where_.length() == 0 { " WHERE " } else { " AND " }
   let rows = match visible_to {
@@ -662,7 +662,7 @@ pub fn parse_i64(text : String) -> Option[base_codec::Json] {
   while trim_start < n - 1 && (bs[trim_start].to_int() & 0xFF) == 48 {
     trim_start = trim_start + 1
   }
-  let trimmed = readops_core::str_slice_bytes(text, trim_start, n)
+  let trimmed = js_json::str_slice_bytes(text, trim_start, n)
   let limit = if neg { "9223372036854775808" } else { "9223372036854775807" }
   let tlen = trimmed.to_bytes().length()
   if tlen > 19 || (tlen == 19 && readops_core::by_bytes(trimmed, limit) > 0) {

@@ -4,6 +4,7 @@
 // and `tail_utf16` overlap preservation.
 
 import "base_codec"
+import "jscase"
 import "js_json"
 
 fn expect_bs(cond : Bool, msg : String) -> Unit {
@@ -479,9 +480,9 @@ test "HistoriesStepper P11 interleaved A/B cancel + tail overlap + exact-once te
 }
 
 test "ascii_lower and matcher_matches_with_lower reuse lowered chunk across words" {
-  expect_bs(ascii_lower("") == "", "empty")
-  expect_bs(ascii_lower("already lower 123 中文 🚀") == "already lower 123 中文 🚀", "no upper fast path")
-  expect_bs(ascii_lower("HeLLo WoRLD! 中文") == "hello world! 中文", "mixed ascii upper")
+  expect_bs(jscase::ascii_lower("") == "", "empty")
+  expect_bs(jscase::ascii_lower("already lower 123 中文 🚀") == "already lower 123 中文 🚀", "no upper fast path")
+  expect_bs(jscase::ascii_lower("HeLLo WoRLD! 中文") == "hello world! 中文", "mixed ascii upper")
 
   let chunk = "Hello WORLD from Pion Station 中文 🚀"
   let m1 = make_word_matcher("hello")

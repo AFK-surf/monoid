@@ -17,6 +17,10 @@ pub fn str_contains_byte(s : String, b : Int) -> Bool {
   false
 }
 
+pub fn js_space(c : Int) -> Bool {
+  jscase::is_space(c)
+}
+
 pub fn str_rev_find_byte(s : String, b : Int) -> Int {
   let mut i = s.length() - 1
   while i >= 0 {
@@ -171,31 +175,12 @@ pub fn slice_utf16(s : String, max_units : Int) -> String {
   s.slice(0, i)
 }
 
-/// JavaScript `\s` / `String.prototype.trim` whitespace & line terminators.
-pub fn js_space(c : Int) -> Bool {
-  c == 0x09 ||
-  c == 0x0A ||
-  c == 0x0B ||
-  c == 0x0C ||
-  c == 0x0D ||
-  c == 0x20 ||
-  c == 0xA0 ||
-  c == 0x1680 ||
-  (c >= 0x2000 && c <= 0x200A) ||
-  c == 0x2028 ||
-  c == 0x2029 ||
-  c == 0x202F ||
-  c == 0x205F ||
-  c == 0x3000 ||
-  c == 0xFEFF
-}
-
 pub fn js_trim_start(s : String) -> String {
   let n = s.length()
   let mut i = 0
   while i < n {
     let (cp, blen) = utf8_at(s, i)
-    if !js_space(cp) {
+    if !jscase::is_space(cp) {
       break
     }
     i = i + blen
@@ -208,7 +193,7 @@ pub fn js_trim(s : String) -> String {
   let mut start = 0
   while start < n {
     let (cp, blen) = utf8_at(s, start)
-    if !js_space(cp) {
+    if !jscase::is_space(cp) {
       break
     }
     start = start + blen
@@ -221,7 +206,7 @@ pub fn js_trim(s : String) -> String {
   while i < n {
     let (cp, blen) = utf8_at(s, i)
     i = i + blen
-    if !js_space(cp) {
+    if !jscase::is_space(cp) {
       end = i
     }
   }
@@ -640,7 +625,7 @@ fn lead_of(line : String) -> Int {
   let mut i = 0
   while i < n {
     let (cp, blen) = utf8_at(line, i)
-    if !js_space(cp) {
+    if !jscase::is_space(cp) {
       break
     }
     i = i + blen
@@ -668,7 +653,7 @@ fn lead_of(line : String) -> Int {
   let mut k = j
   while k < n {
     let (cp, blen) = utf8_at(line, k)
-    if !js_space(cp) {
+    if !jscase::is_space(cp) {
       break
     }
     k = k + blen

@@ -121,46 +121,6 @@ fn records_of(
   Ok(out)
 }
 
-fn first_code_point(s : String) -> Option[Int] {
-  let u = js_json::utf16_units(s)
-  if u.length() == 0 {
-    return None
-  }
-  let hi = u[0]
-  if hi >= 0xD800 && hi <= 0xDBFF && u.length() >= 2 {
-    let lo = u[1]
-    if lo >= 0xDC00 && lo <= 0xDFFF {
-      return Some(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
-    }
-  }
-  Some(hi)
-}
-
-/// machine.ts `injected`: context Codex adds as a person's message under a tag of its own.
-fn injected(text : String) -> Bool {
-  let t = white_trim_start(text)
-  let tags : Array[String] = [
-    "environment_context",
-    "user_instructions",
-    "permissions",
-    "skills_instructions",
-    "collaboration_mode",
-  ]
-  for i in 0..<tags.length() {
-    let tag = tags[i]
-    let pref = "<" + tag
-    if !t.starts_with(pref) {
-      continue
-    }
-    let after = readops_core::str_slice_bytes(t, pref.to_bytes().length(), t.to_bytes().length())
-    match first_code_point(after) {
-      None => return true
-      Some(cp) => return !builders_search::is_alphanumeric(cp) && cp != 95
-    }
-  }
-  false
-}
-
 /// machine.ts `notSaid`: what the runtime keeps as a person's message though it is not what they said.
 fn not_said(text : String) -> Bool {
   let t = white_trim_start(text)
@@ -182,81 +142,6 @@ fn not_said(text : String) -> Bool {
     }
   }
   false
-}
-
-fn str_rev_find_sub(haystack : String, needle : String) -> Option[Int] {
-  let h = haystack.to_bytes()
-  let n = needle.to_bytes()
-  if n.length() == 0 {
-    return Some(h.length())
-  }
-  if n.length() > h.length() {
-    return None
-  }
-  let mut i = h.length() - n.length()
-  while i >= 0 {
-    let mut ok = true
-    for j in 0..<n.length() {
-      if h[i + j] != n[j] {
-        ok = false
-        break
-      }
-    }
-    if ok {
-      return Some(i)
-    }
-    i = i - 1
-  }
-  None
-}
-
-/// machine.ts `typed`: what the person typed in a part of a Codex user message.
-fn typed(text : String) -> Option[String] {
-  let t = white_trim_start(text)
-  if t.starts_with("# AGENTS.md instructions") {
-    return None
-  }
-  if !t.starts_with("#") {
-    return Some(text)
-  }
-  let marks : Array[String] = ["## My request for Codex:", "## My request:"]
-  for i in 0..<marks.length() {
-    let mark = marks[i]
-    match str_rev_find_sub(t, mark) {
-      Some(at) => {
-        let rest = readops_core::str_slice_bytes(t, at + mark.to_bytes().length(), t.to_bytes().length())
-        return Some(white_trim(rest))
-      }
-      None => ()
-    }
-  }
-  Some(text)
-}
-
-/// machine.ts `wrapped`: context Codex adds as a person's message, one tag around all of it.
-fn wrapped(text : String) -> Bool {
-  let t = white_trim(text)
-  if !t.starts_with("<") {
-    return false
-  }
-  let rest = readops_core::str_slice_bytes(t, 1, t.to_bytes().length())
-  let close = match readops_core::str_find_byte(rest, 62) {
-    Some(c) => c
-    None => return false
-  }
-  let name = readops_core::str_slice_bytes(t, 1, 1 + close)
-  let nb = name.to_bytes()
-  if nb.length() == 0 {
-    return false
-  }
-  for i in 0..<nb.length() {
-    let c = nb[i].to_int() & 0xFF
-    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 45
-    if !ok {
-      return false
-    }
-  }
-  t.ends_with("</" + name + ">")
 }
 
 fn texts_of(content : Option[js_json::JValue]) -> Array[String] {
@@ -337,17 +222,17 @@ fn codex_said(r : js_json::JValue) -> Array[(Bool, String)] {
   let raw_texts = texts_of(readops_core::jget(p, "content"))
   let kept : Array[String] = []
   for i in 0..<raw_texts.length() {
-    let t_opt = if person { typed(raw_texts[i]) } else { Some(raw_texts[i]) }
+    let t_opt = if person { builders_search::typed(raw_texts[i]) } else { Some(raw_texts[i]) }
     match t_opt {
       Some(t) => {
-        if white_trim(t) != "" && !(person && (injected(t) || wrapped(t) || not_said(t))) {
+        if white_trim(t) != "" && !(person && (builders_search::injected(t) || builders_search::wrapped(t) || not_said(t))) {
           kept.push(t)
         }
       }
       None => ()
     }
   }
-  let joined = white_trim(readops_core::join_strings(kept, "\n"))
+  let joined = white_trim(js_json::join_strings(kept, "\n"))
   if joined == "" {
     []
   } else {
@@ -363,7 +248,7 @@ fn codex_event_said(r : js_json::JValue) -> Array[(Bool, String)] {
   let (person, text_opt) = match readops_core::str_of(readops_core::jget(p, "type")) {
     Some("user_message") => {
       let m = match readops_core::str_of(readops_core::jget(p, "message")) {
-        Some(s) => typed(s)
+        Some(s) => builders_search::typed(s)
         None => None
       }
       (true, m)
@@ -379,13 +264,13 @@ fn codex_event_said(r : js_json::JValue) -> Array[(Bool, String)] {
       let parts = texts_of(readops_core::jget(item, "content"))
       let kept : Array[String] = []
       for i in 0..<parts.length() {
-        let t_opt = if is_person { typed(parts[i]) } else { Some(parts[i]) }
+        let t_opt = if is_person { builders_search::typed(parts[i]) } else { Some(parts[i]) }
         match t_opt {
           Some(t) => kept.push(t)
           None => ()
         }
       }
-      (is_person, Some(readops_core::join_strings(kept, "\n")))
+      (is_person, Some(js_json::join_strings(kept, "\n")))
     }
     _ => return []
   }
@@ -394,7 +279,7 @@ fn codex_event_said(r : js_json::JValue) -> Array[(Bool, String)] {
     None => return []
   }
   let t = white_trim(text)
-  if t != "" && !(person && (wrapped(t) || not_said(t))) {
+  if t != "" && !(person && (builders_search::wrapped(t) || not_said(t))) {
     [(person, t)]
   } else {
     []
@@ -424,9 +309,9 @@ fn agy_said(r : js_json::JValue) -> Array[(Bool, String)] {
   if person {
     match readops_core::str_find_sub(body, "<USER_REQUEST>") {
       Some(i) => {
-        let tail = readops_core::str_slice_bytes(body, i + 14, body.to_bytes().length())
+        let tail = js_json::str_slice_bytes(body, i + 14, body.to_bytes().length())
         match readops_core::str_find_sub(tail, "</USER_REQUEST>") {
-          Some(end) => body = readops_core::str_slice_bytes(tail, 0, end)
+          Some(end) => body = js_json::str_slice_bytes(tail, 0, end)
           None => ()
         }
       }
@@ -440,7 +325,7 @@ fn agy_said(r : js_json::JValue) -> Array[(Bool, String)] {
 fn agy_log(sep : String, db : String) -> String {
   let root = nodepath::dirname(sep, nodepath::dirname(sep, db))
   let name = nodepath::basename(sep, db)
-  let id = readops_core::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
+  let id = js_json::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
   nodepath::join(sep, [root, "brain", id, ".system_generated", "logs", "transcript.jsonl"])
 }
 
@@ -589,7 +474,7 @@ fn extension(name : String) -> Option[String] {
   match readops_core::str_rev_find_byte(name, 46) {
     Some(dot) => {
       if dot > 0 {
-        Some(readops_core::str_slice_bytes(name, dot + 1, name.to_bytes().length()))
+        Some(js_json::str_slice_bytes(name, dot + 1, name.to_bytes().length()))
       } else {
         None
       }
@@ -662,7 +547,7 @@ fn tail_records(
   }
   let whole = if from > 0.0 {
     match readops_core::str_find_byte(text, 10) {
-      Some(nl) => readops_core::str_slice_bytes(text, nl + 1, text.to_bytes().length())
+      Some(nl) => js_json::str_slice_bytes(text, nl + 1, text.to_bytes().length())
       None => ""
     }
   } else {
@@ -673,7 +558,7 @@ fn tail_records(
   for i in 0..<raw_lines.length() {
     let l = raw_lines[i]
     if l.ends_with("\r") {
-      lines.push(readops_core::str_slice_bytes(l, 0, l.to_bytes().length() - 1))
+      lines.push(js_json::str_slice_bytes(l, 0, l.to_bytes().length() - 1))
     } else {
       lines.push(l)
     }
@@ -733,7 +618,7 @@ pub fn clip_to(text : String, max : Int) -> String {
       words.push(parts[i])
     }
   }
-  let line = readops_core::join_strings(words, " ")
+  let line = js_json::join_strings(words, " ")
   let cps = js_json::points(line)
   if cps.length() <= max {
     return line
@@ -751,17 +636,6 @@ fn raw_str_of(v : Option[js_json::JValue]) -> Option[Array[Int]] {
     Some(js_json::JValue::Str(u)) => Some(u)
     _ => None
   }
-}
-
-fn machine_utf16_key(units : Array[Int]) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<units.length() {
-    if i > 0 {
-      sb.write_byte(44.to_byte())
-    }
-    sb.write_string(units[i].to_string())
-  }
-  sb.to_string()
 }
 
 fn read_session(
@@ -799,13 +673,13 @@ fn read_session(
   let first = clip_to(said_text, FIRST)
   if runtime == "agy" {
     let name = nodepath::basename(sep, path)
-    let id = readops_core::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
-    return Ok(Some(MachineSession::{runtime: runtime, id: id, raw_id: machine_utf16_key(js_json::utf16_units(id)), cwd: "", title: None, first: first, model: None, updated_at: updated_at, size: size, session: None, path: path}))
+    let id = js_json::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
+    return Ok(Some(MachineSession::{runtime: runtime, id: id, raw_id: utf16_key(js_json::utf16_units(id)), cwd: "", title: None, first: first, model: None, updated_at: updated_at, size: size, session: None, path: path}))
   }
   let (id_opt, raw_id_opt, cwd_opt) = if runtime == "claude" {
     let name = nodepath::basename(sep, path)
     let id = match readops_core::str_rev_find_byte(name, 46) {
-      Some(dot) => if dot > 0 { readops_core::str_slice_bytes(name, 0, dot) } else { name }
+      Some(dot) => if dot > 0 { js_json::str_slice_bytes(name, 0, dot) } else { name }
       None => name
     }
     let mut cwd_found : Option[String] = None
@@ -818,7 +692,7 @@ fn read_session(
         None => ()
       }
     }
-    (Some(id), Some(machine_utf16_key(js_json::utf16_units(id))), cwd_found)
+    (Some(id), Some(utf16_key(js_json::utf16_units(id))), cwd_found)
   } else {
     let mut meta_found : Option[js_json::JValue] = None
     for i in 0..<head.length() {
@@ -832,7 +706,7 @@ fn read_session(
         match raw_str_of(readops_core::jget(Some(meta), "id")) {
           Some(id_units) => (
             Some(js_json::sanitize_str(id_units)),
-            Some(machine_utf16_key(id_units)),
+            Some(utf16_key(id_units)),
             readops_core::str_of(readops_core::jget(Some(meta), "cwd")),
           )
           None => (None, None, readops_core::str_of(readops_core::jget(Some(meta), "cwd")))
@@ -919,7 +793,7 @@ fn codex_names(
       (Some(id_units), Some(name)) => {
         let trimmed = white_trim(name)
         if trimmed != "" {
-          names.set(machine_utf16_key(id_units), trimmed)
+          names.set(utf16_key(id_units), trimmed)
         }
       }
       _ => ()
@@ -1257,7 +1131,7 @@ pub fn said_limit(v : Option[base_codec::Json]) -> Int {
     _ => return 200
   }
   let digits = if text.starts_with("+") {
-    readops_core::str_slice_bytes(text, 1, text.to_bytes().length())
+    js_json::str_slice_bytes(text, 1, text.to_bytes().length())
   } else {
     text
   }
@@ -1275,7 +1149,7 @@ pub fn said_limit(v : Option[base_codec::Json]) -> Int {
   while i < db.length() - 1 && (db[i].to_int() & 0xFF) == 48 {
     i = i + 1
   }
-  let bare = readops_core::str_slice_bytes(digits, i, db.length())
+  let bare = js_json::str_slice_bytes(digits, i, db.length())
   let bb = bare.to_bytes()
   if bb.length() > 20 {
     return 200

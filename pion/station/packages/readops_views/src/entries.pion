@@ -18,10 +18,6 @@ fn is_ascii_digit(b : Int) -> Bool {
   b >= 48 && b <= 57
 }
 
-fn is_nan_or_inf(d : Double) -> Bool {
-  d != d || d == (1.0 / 0.0) || d == (-1.0 / 0.0)
-}
-
 /// views.ts `parseF64`: Rust's `str::parse::<f64>` (no spaces, no hex, nothing empty), none where it does not read.
 pub fn parse_f64(text : String) -> Option[Double] {
   let bs = text.to_bytes()
@@ -37,7 +33,7 @@ pub fn parse_f64(text : String) -> Option[Double] {
       i = i + 1
     }
   }
-  let body = readops_core::str_slice_bytes(text, i, n)
+  let body = js_json::str_slice_bytes(text, i, n)
   let lower = jscase::lower(body)
   if lower == "inf" || lower == "infinity" {
     return Some(sign * (1.0 / 0.0))
@@ -53,7 +49,7 @@ pub fn parse_f64(text : String) -> Option[Double] {
   while j < bn && is_ascii_digit(bb[j].to_int() & 0xFF) {
     j = j + 1
   }
-  let int_part = readops_core::str_slice_bytes(body, int_start, j)
+  let int_part = js_json::str_slice_bytes(body, int_start, j)
   let mut frac = ""
   if j < bn && (bb[j].to_int() & 0xFF) == 46 {
     j = j + 1
@@ -61,7 +57,7 @@ pub fn parse_f64(text : String) -> Option[Double] {
     while j < bn && is_ascii_digit(bb[j].to_int() & 0xFF) {
       j = j + 1
     }
-    frac = readops_core::str_slice_bytes(body, f, j)
+    frac = js_json::str_slice_bytes(body, f, j)
   }
   if int_part == "" && frac == "" {
     return None
@@ -85,7 +81,7 @@ pub fn parse_f64(text : String) -> Option[Double] {
       if j == d {
         return None
       }
-      exp = "e" + readops_core::str_slice_bytes(body, e, j)
+      exp = "e" + js_json::str_slice_bytes(body, e, j)
     }
   }
   if j != bn {
@@ -297,7 +293,7 @@ pub fn merge_proposal_outcome(p : base_codec::Json, outcome : Map[String, base_c
   }
   match readops_core::field(outcome, "resolved_at") {
     base_codec::Json::Num(ra, _) => {
-      if !is_nan_or_inf(ra) {
+      if !sql_db::is_nan_or_inf(ra) {
         out.push(("resolvedAt", base_codec::json_num(ra)))
       }
     }

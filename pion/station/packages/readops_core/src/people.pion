@@ -416,7 +416,7 @@ pub fn Known::place(self : Known, connect : String) -> Result[Option[Place], Rea
       match str_find_byte(connect, 64) {
         Some(at) => {
           if at > 0 {
-            Ok(ps.get(str_slice_bytes(connect, 0, at)))
+            Ok(ps.get(js_json::str_slice_bytes(connect, 0, at)))
           } else {
             Ok(None)
           }
@@ -543,12 +543,12 @@ pub fn Known::creator(
     )
   }
   if r.starts_with("slack:") {
-    let rest = str_slice_bytes(r, 6, r.to_bytes().length())
+    let rest = js_json::str_slice_bytes(r, 6, r.to_bytes().length())
     match str_find_byte(rest, 58) {
       Some(colon) => {
         if colon > 0 && colon < rest.to_bytes().length() - 1 {
-          let connect = str_slice_bytes(rest, 0, colon)
-          let user = str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
+          let connect = js_json::str_slice_bytes(rest, 0, colon)
+          let user = js_json::str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
           let person = match self.person(connect, user) {
             Ok(p) => p
             Err(e) => return Err(e)
@@ -827,12 +827,12 @@ pub fn Names::name(
         None => base_codec::json_null()
       }
     } else if author.starts_with("slack:") {
-      let rest = str_slice_bytes(author, 6, author.to_bytes().length())
+      let rest = js_json::str_slice_bytes(author, 6, author.to_bytes().length())
       match str_find_byte(rest, 58) {
         Some(colon) => {
           if colon > 0 && colon < rest.to_bytes().length() - 1 {
-            let connect = str_slice_bytes(rest, 0, colon)
-            let user = str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
+            let connect = js_json::str_slice_bytes(rest, 0, colon)
+            let user = js_json::str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
             let person = match self.known.person(connect, user) {
               Ok(p) => p
               Err(e) => return Err(e)

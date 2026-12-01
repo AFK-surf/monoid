@@ -125,38 +125,11 @@ fn db_exists(db : sql_db::Db, kind : String, name : String) -> Result[Bool, Stri
 
 /// legacy-said-build.ts `hasLegacySaid`.
 pub fn has_legacy_said(db : sql_db::Db) -> Result[Bool, String] {
-  let has_view = match db_exists(db, "view", "legacy_said") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if !has_view {
-    return Ok(false)
-  }
-  let has_meta = match db_exists(db, "table", "legacy_said_meta") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if !has_meta {
-    return Err("legacy said view has no metadata")
-  }
-  match db_one(db, "SELECT version, scanned FROM legacy_said_meta WHERE id=1", []) {
-    Ok(Some(m)) => {
-      let ver_ok = match m.get("version") {
-        Some(base_codec::Json::Num(v, _)) => v == 1.0
-        _ => false
-      }
-      let scan_ok = match m.get("scanned") {
-        Some(base_codec::Json::Num(v, _)) => v == 0.0 || v == 1.0
-        _ => false
-      }
-      if ver_ok && scan_ok {
-        Ok(true)
-      } else {
-        Err("legacy said view has an unsupported version")
-      }
-    }
-    Ok(None) => Err("legacy said view has an unsupported version")
-    Err(e) => Err(e)
+  match builders_core::has_legacy_said(db) {
+    Ok(b) => Ok(b)
+    Err(builders_core::StepError::Sql(e)) => Err(e.message)
+    Err(builders_core::StepError::App(m)) => Err(m)
+    Err(builders_core::StepError::Fallback) => Err("fallback")
   }
 }
 
@@ -220,7 +193,7 @@ fn title_of(row : Map[String, base_codec::Json], first_text : Option[String]) ->
         words.push(raw_words[j])
       }
     }
-    let joined = str_join(words, " ")
+    let joined = js_json::join_strings(words, " ")
     if joined != "" {
       return joined
     }
@@ -366,7 +339,7 @@ fn job_doc(
     ws: json_text_of(row_field(session, "ws")),
     doc_scope: None,
     title: js_string(row_field(r, "name")),
-    body: str_join(filtered, "\n"),
+    body: js_json::join_strings(filtered, "\n"),
     at: json_num_of(row_field(r, "started_at")),
     refs: refs,
   }
@@ -402,19 +375,19 @@ fn front_field(text : String, key : String) -> Option[String] {
   if !text.starts_with("---\n") {
     return None
   }
-  let body = str_slice_bytes(text, 4, text.to_bytes().length())
+  let body = js_json::str_slice_bytes(text, 4, text.to_bytes().length())
   let end = match str_find_bytes(body, "\n---") {
     Some(e) => e
     None => return None
   }
-  let header = str_slice_bytes(body, 0, end)
+  let header = js_json::str_slice_bytes(body, 0, end)
   let lines = str_split_lf(header)
   let prefix = key + ":"
   let plen = prefix.to_bytes().length()
   for i in 0..<lines.length() {
     let line = str_strip_cr(lines[i])
     if line.starts_with(prefix) {
-      let v = jscase::trim(str_slice_bytes(line, plen, line.to_bytes().length()))
+      let v = jscase::trim(js_json::str_slice_bytes(line, plen, line.to_bytes().length()))
       let vb = v.to_bytes()
       let mut s = 0
       let mut e = vb.length()
@@ -424,7 +397,7 @@ fn front_field(text : String, key : String) -> Option[String] {
       while e > s && (vb[e - 1].to_int() & 0xFF) == 34 {
         e = e - 1
       }
-      return Some(str_slice_bytes(v, s, e))
+      return Some(js_json::str_slice_bytes(v, s, e))
     }
   }
   None
@@ -562,7 +535,7 @@ fn memory_docs(
       Some(d) => d
       None => ""
     }
-    let builtin = arr_contains_str(BUILTIN_SKILLS, name)
+    let builtin = js_json::str_arr_contains(BUILTIN_SKILLS, name)
     let sub_entries = match shell_readdir(client, rust_join(sep, dir, name)) {
       Some(es) => es
       None => []
@@ -622,7 +595,7 @@ fn memory_docs(
         ws: ws,
         doc_scope: None,
         title: k.name,
-        body: str_join(parts, "\n"),
+        body: js_json::join_strings(parts, "\n"),
         at: None,
         refs: [
           ("skill", base_codec::json_str(k.name)),
@@ -705,7 +678,7 @@ fn profile_docs(raw : js_json::JValue) -> Array[Doc] {
         ws: Some("*"),
         doc_scope: None,
         title: title,
-        body: str_join(parts, "\n"),
+        body: js_json::join_strings(parts, "\n"),
         at: None,
         refs: [("profile", base_codec::json_str(id)), ("runtime", base_codec::json_str(runtime))],
       },
@@ -824,7 +797,7 @@ pub fn ReadingStepper::new(
 fn ReadingStepper::wants(self : ReadingStepper, kind : String) -> Bool {
   match self.kinds {
     None => true
-    Some(ks) => arr_contains_str(ks, kind)
+    Some(ks) => js_json::str_arr_contains(ks, kind)
   }
 }
 
@@ -1043,7 +1016,7 @@ fn ReadingStepper::small_job_scope(
           if !is_ascii_printable(s) || !nul_ok {
             return false
           }
-          if !arr_contains_str(keys, s) {
+          if !js_json::str_arr_contains(keys, s) {
             keys.push(s)
           }
         }
@@ -1203,7 +1176,7 @@ fn ReadingStepper::init_thread(
         None => ()
       }
     }
-    str_join(parts, "\n")
+    js_json::join_strings(parts, "\n")
   } else {
     ""
   }
@@ -1424,7 +1397,7 @@ fn ReadingStepper::step_thread_batch(
       }
       None => ()
     }
-    let doc_body = if files.length() > 0 { text + "\n" + str_join(files, "\n") } else { text }
+    let doc_body = if files.length() > 0 { text + "\n" + js_json::join_strings(files, "\n") } else { text }
     self.pages.add(
       Doc::{
         key: "m:" + sql_db::stringify_json(st.id) + ":" + sql_db::stringify_json(msg_n),

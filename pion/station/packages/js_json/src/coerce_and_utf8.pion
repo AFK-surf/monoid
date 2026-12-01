@@ -342,12 +342,6 @@ pub fn write_utf8_with_num(
   write_value(out, v, true, fmt_num)
 }
 
-/// Write `v` as UTF-8 JSON bytes into `out` with U+2028/U+2029 escaped and JS number formatting.
-/// 1:1 aligned with `station/mb/src/jsjson/jsjson.mbt:608` (`write_utf8`).
-pub fn write_utf8(out : StringBuilder, v : JValue) -> Unit {
-  write_value(out, v, true, sqlite_ffi::format_js_double)
-}
-
 /// Lossless UTF-16 `String(v)` on `JValue` preserving lone surrogates (`jsjson.mbt:731`).
 pub fn js_string_u16_with(v : JValue, fmt_num : (Double) -> String) -> Array[Int] {
   match v {
@@ -374,11 +368,6 @@ pub fn js_string_u16_with(v : JValue, fmt_num : (Double) -> String) -> Array[Int
     JValue::Obj(_) => utf16_units("[object Object]")
     other => utf16_units(stringify_with_num(other, fmt_num))
   }
-}
-
-/// Lossless UTF-16 `String(v)` on `JValue` using JS number formatting.
-pub fn js_string_u16(v : JValue) -> Array[Int] {
-  js_string_u16_with(v, sqlite_ffi::format_js_double)
 }
 
 /// `String(v)` on `JValue` with a caller-provided finite-number formatter (`jsjson.mbt:731`).

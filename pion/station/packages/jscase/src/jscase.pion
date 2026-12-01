@@ -439,3 +439,17 @@ pub fn has_word_by(s : String, w : String, in_word : (Int) -> Bool) -> Bool {
   }
   word.to_string() == w
 }
+
+pub fn ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32) as Byte)
+    } else {
+      sb.write_byte(b[i])
+    }
+  }
+  sb.to_string()
+}

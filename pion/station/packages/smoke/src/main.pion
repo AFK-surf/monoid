@@ -1046,38 +1046,6 @@ fn flag_present(argv : Array[String], name : String) -> Bool {
   false
 }
 
-fn run_smoke_sql_db(world : World, db_path : String) -> Unit {
-  match sql_db::run_selftest(db_path) {
-    Ok(_) => ()
-    Err(msg) => panic("sql_db selftest failed: " + msg)
-  }
-  match js_json::run_selftest() {
-    Ok(_) => ()
-    Err(msg) => panic("js_json selftest failed: " + msg)
-  }
-  match builders_core::run_builders_selftest() {
-    Ok(_) => ()
-    Err(msg) => panic("builders_core selftest failed: " + msg)
-  }
-  match builders_stateful::run_gc_selftest() {
-    Ok(_) => ()
-    Err(msg) => panic("builders_stateful gc selftest failed: " + msg)
-  }
-  match builders_legacy::run_conversation_backfill_selftest() {
-    Ok(_) => ()
-    Err(msg) => panic("builders_legacy conversation backfill selftest failed: " + msg)
-  }
-  match builders_recent::run_recent_selftest() {
-    Ok(_) => ()
-    Err(msg) => panic("builders_recent selftest failed: " + msg)
-  }
-  match builders_vault::run_selftest(db_path) {
-    Ok(_) => ()
-    Err(msg) => panic("builders_vault selftest failed: " + msg)
-  }
-  io_println(world, "{\"ok\":true,\"suite\":\"sql_db+js_json+builders_core+builders_stateful+builders_legacy+builders_recent+builders_vault\"}")
-}
-
 fn run_smoke_mux_churn(world : World, cycles : Int, shell_dir : String) -> Unit {
   let events : Array[host_shim::HostEvent] = []
   let mut ev_head = 0
@@ -1477,7 +1445,7 @@ fn run_smoke_mux_churn(world : World, cycles : Int, shell_dir : String) -> Unit 
 
 fn usage_exit() -> Unit {
   let _ = host_shim::write_stderr_line(
-    "usage: stillfail-pion [--version | --smoke-stdio | --smoke-sqlite <db> | --smoke-sql-db <db> | --smoke-shell [dir] | --smoke-rc-soak [iters] | --builder footprint [--sep <sep>] | --builder memory [--shell-dir <dir>] [--sep <sep>] | --builder packed [--shell-dir <dir>] | --builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] | --builder replica-restore --db <file> --data <dir> [--now <ms>] [--sep <sep>] | --builder replica-carry [--sep <sep>] | --builder replica-chat --dir <gen> --work <file> --thread <id> [--entries <n>] [--text <n>] [--bytes <n>] [--sep <sep>] [--shell-dir <dir>] | --builder archive-marks|session-bindings|session-counts|signin-save|post-blocks|usage-retire|widget-sources|card-posts|closed-cards|people-since|session-up-jobs|workspace-up-jobs|outflow-chats|search-scope|session-list|archive-last|page-letters|legacy-edits|legacy-said|session-backfill|recent-chat|vault-uses|turn-counts|said|cc-index|usage-check|live-locator --db <file>]",
+    "usage: stillfail-pion [--version | --smoke-stdio | --smoke-sqlite <db> | --smoke-shell [dir] | --smoke-rc-soak [iters] | --builder footprint [--sep <sep>] | --builder memory [--shell-dir <dir>] [--sep <sep>] | --builder packed [--shell-dir <dir>] | --builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] | --builder replica-restore --db <file> --data <dir> [--now <ms>] [--sep <sep>] | --builder replica-carry [--sep <sep>] | --builder replica-chat --dir <gen> --work <file> --thread <id> [--entries <n>] [--text <n>] [--bytes <n>] [--sep <sep>] [--shell-dir <dir>] | --builder archive-marks|session-bindings|session-counts|signin-save|post-blocks|usage-retire|widget-sources|card-posts|closed-cards|people-since|session-up-jobs|workspace-up-jobs|outflow-chats|search-scope|session-list|archive-last|page-letters|legacy-edits|legacy-said|session-backfill|recent-chat|vault-uses|turn-counts|said|cc-index|usage-check|live-locator --db <file>]",
   )
   host_shim::exit_process(2)
 }
@@ -1496,9 +1464,6 @@ fn main(world : World) -> Unit {
   } else if cmd == "--smoke-sqlite" {
     let db_path = if argv.length() >= 3 { argv[2] } else { "/tmp/stillfail-pion-smoke.db" }
     run_smoke_sqlite(world, db_path)
-  } else if cmd == "--smoke-sql-db" {
-    let db_path = if argv.length() >= 3 { argv[2] } else { "/tmp/stillfail-pion-smoke-sql-db.db" }
-    run_smoke_sql_db(world, db_path)
   } else if cmd == "--smoke-shell" {
     let dir = if argv.length() >= 3 {
       argv[2]

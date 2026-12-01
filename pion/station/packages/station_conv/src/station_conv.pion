@@ -10,24 +10,6 @@ pub let owned_ws_sql : String = "(ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws N
 
 let CONV_MEMBER_JOIN_SQL : String = "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL WHERE thread_sessions.left_at IS NOT NULL"
 
-fn slice_bytes_str(b : Bytes, start : Int, end : Int) -> String {
-  if start >= end {
-    return ""
-  }
-  let sb = StringBuilder::new()
-  for i in start..<end {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
-}
-
-fn is_json_null(v : base_codec::Json) -> Bool {
-  match v {
-    base_codec::Json::Null => true
-    _ => false
-  }
-}
-
 pub fn is_owned_ws(ws : base_codec::Json) -> Bool {
   match ws {
     base_codec::Json::Str(w) => !w.starts_with("handed:") && !w.starts_with("coming:")
@@ -71,14 +53,6 @@ fn conv_str(v : base_codec::Json) -> Option[String] {
   match v {
     base_codec::Json::Str(s) => Some(s)
     _ => None
-  }
-}
-
-fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => x == y
-    (None, None) => true
-    _ => false
   }
 }
 
@@ -204,7 +178,7 @@ pub fn split_session_thread(key : String) -> Option[(String, String)] {
   if prev < 0 || prev + 1 >= last {
     return None
   }
-  Some((slice_bytes_str(b, prev + 1, last), slice_bytes_str(b, last + 1, n)))
+  Some((js_json::slice_bytes_str(b, prev + 1, last), js_json::slice_bytes_str(b, last + 1, n)))
 }
 
 /// Birth thread id(s) of a `scope = 'thread'` session.
@@ -217,7 +191,7 @@ pub fn birth_threads_of(
     Ok(None) => return Ok([])
     Err(e) => return Err(e)
   }
-  if !opt_str_eq(conv_str(sql_db::row_val(ses, "scope")), Some("thread")) || !is_owned_ws(sql_db::row_val(ses, "ws")) {
+  if !js_json::opt_str_eq(conv_str(sql_db::row_val(ses, "scope")), Some("thread")) || !is_owned_ws(sql_db::row_val(ses, "ws")) {
     return Ok([])
   }
   let (ch, ts) = match split_session_thread(key) {
@@ -275,7 +249,7 @@ pub fn settle_conversation_in_tx(
   let mut sole_conv_null = false
   for i in 0..<raw.length() {
     let r = raw[i]
-    if !opt_str_eq(conv_str(sql_db::row_val(r, "scope")), Some("thread")) {
+    if !js_json::opt_str_eq(conv_str(sql_db::row_val(r, "scope")), Some("thread")) {
       continue
     }
     if !is_owned_ws(sql_db::row_val(r, "ws")) {
@@ -287,8 +261,8 @@ pub fn settle_conversation_in_tx(
     }
     birth_count = birth_count + 1
     sole_key = key
-    sole_conv_null = is_json_null(sql_db::row_val(r, "conv"))
-    let is_left = !is_json_null(sql_db::row_val(r, "left_at"))
+    sole_conv_null = sql_db::is_json_null(sql_db::row_val(r, "conv"))
+    let is_left = !sql_db::is_json_null(sql_db::row_val(r, "left_at"))
     left_by_key.set(key, is_left)
     let anchor = match conv_str(sql_db::row_val(r, "conv")) {
       Some(c) => if c != "" { c } else { key }
@@ -333,7 +307,7 @@ pub fn settle_conversation_in_tx(
           Err(e) => return Err(e)
         }
       }
-      if is_some_double(m.archived_at) && opt_str_eq(m.archived_by, Some("manual")) {
+      if is_some_double(m.archived_at) && js_json::opt_str_eq(m.archived_by, Some("manual")) {
         is_manual = true
       }
     }
@@ -452,7 +426,7 @@ pub fn settle_conversation_in_tx(
       let anchor = target.anchor
       for i in 0..<merged.length() {
         let m = merged[i]
-        if !opt_str_eq(m.conv, Some(anchor)) {
+        if !js_json::opt_str_eq(m.conv, Some(anchor)) {
           match db.run("UPDATE sessions SET conv = ? WHERE key = ?", [base_codec::json_str(anchor), base_codec::json_str(m.key)]) {
             Ok(_) => ()
             Err(e) => return Err(e)
@@ -471,7 +445,7 @@ pub fn settle_conversation_in_tx(
         }
         for i in 0..<merged.length() {
           let m = merged[i]
-          if !opt_double_eq(m.archived_at, Some(max_at)) || !opt_str_eq(m.archived_by, Some("manual")) {
+          if !opt_double_eq(m.archived_at, Some(max_at)) || !js_json::opt_str_eq(m.archived_by, Some("manual")) {
             match db.run(
               "UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?",
               [base_codec::json_num(max_at), base_codec::json_str("manual"), base_codec::json_str(m.key)],
@@ -486,7 +460,7 @@ pub fn settle_conversation_in_tx(
         }
         match target.home {
           Some(h) => {
-            if !opt_double_eq(h.hidden_at, Some(max_at)) || !opt_str_eq(h.hidden_by, Some("manual")) {
+            if !opt_double_eq(h.hidden_at, Some(max_at)) || !js_json::opt_str_eq(h.hidden_by, Some("manual")) {
               match db.run(
                 "UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE id = ?",
                 [base_codec::json_num(max_at), base_codec::json_str("manual"), h.id],
@@ -546,7 +520,7 @@ pub fn settle_conversation_in_tx(
           }
           for i in 0..<merged.length() {
             let m = merged[i]
-            if !opt_double_eq(m.archived_at, Some(max_at)) || !opt_str_eq(m.archived_by, Some("auto")) {
+            if !opt_double_eq(m.archived_at, Some(max_at)) || !js_json::opt_str_eq(m.archived_by, Some("auto")) {
               match db.run(
                 "UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?",
                 [base_codec::json_num(max_at), base_codec::json_str("auto"), base_codec::json_str(m.key)],
@@ -561,7 +535,7 @@ pub fn settle_conversation_in_tx(
           }
           match target.home {
             Some(h) => {
-              if !opt_double_eq(h.hidden_at, Some(max_at)) || !opt_str_eq(h.hidden_by, Some("auto")) {
+              if !opt_double_eq(h.hidden_at, Some(max_at)) || !js_json::opt_str_eq(h.hidden_by, Some("auto")) {
                 match db.run(
                   "UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE id = ?",
                   [base_codec::json_num(max_at), base_codec::json_str("auto"), h.id],

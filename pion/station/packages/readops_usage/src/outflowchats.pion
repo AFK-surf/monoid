@@ -25,15 +25,6 @@ let ROUTER_CONNECTS_SQL : String = "SELECT connect FROM comma_router_connects WH
 
 let TASK_PARTICIPANTS_SQL : String = "SELECT connect, email FROM comma_task_participants WHERE thread = ? ORDER BY connect, email LIMIT 128"
 
-fn str_array_contains(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target {
-      return true
-    }
-  }
-  false
-}
-
 /// /^[^\s@]+@[^\s@]+$/
 pub fn participant_email_like(s : String) -> Bool {
   let units = js_json::utf16_units(s)
@@ -95,7 +86,7 @@ fn outflow_participants(
     if participant_email_like(email) &&
     js_json::utf16_len(email) <= MAX_PARTICIPANT_TEXT &&
     out.length() < MAX_PARTICIPANTS &&
-    !str_array_contains(out, email) {
+    !js_json::str_arr_contains(out, email) {
       out.push(email)
     }
   }
@@ -153,11 +144,11 @@ pub fn legacy_router_connect(author : String) -> Option[String] {
   if !author.starts_with("slack:") {
     return None
   }
-  let rest = readops_core::str_slice_bytes(author, 6, author.to_bytes().length())
+  let rest = js_json::str_slice_bytes(author, 6, author.to_bytes().length())
   match readops_core::str_find_byte(rest, 58) {
     Some(colon) => {
       if colon > 0 {
-        Some(readops_core::str_slice_bytes(rest, 0, colon))
+        Some(js_json::str_slice_bytes(rest, 0, colon))
       } else {
         None
       }
@@ -184,7 +175,7 @@ fn outflow_router_connects(
           let trimmed = jscase::trim(c)
           if trimmed != "" &&
           js_json::utf16_len(trimmed) <= MAX_PARTICIPANT_TEXT &&
-          !str_array_contains(recorded, trimmed) {
+          !js_json::str_arr_contains(recorded, trimmed) {
             recorded.push(trimmed)
           }
         }
@@ -218,7 +209,7 @@ fn outflow_router_connects(
         break
       }
     }
-    if !covered && js_json::utf16_len(cid) <= MAX_PARTICIPANT_TEXT && !str_array_contains(combined, cid) {
+    if !covered && js_json::utf16_len(cid) <= MAX_PARTICIPANT_TEXT && !js_json::str_arr_contains(combined, cid) {
       combined.push(cid)
     }
   }
@@ -281,7 +272,7 @@ fn outflow_connect_participants(
         xs
       }
     }
-    if list.length() < MAX_PARTICIPANTS && !str_array_contains(list, email) {
+    if list.length() < MAX_PARTICIPANTS && !js_json::str_arr_contains(list, email) {
       list.push(email)
     }
   }
@@ -859,7 +850,7 @@ pub fn outflow_chats(
       let parts = readops_core::str_split_byte(before, 46) // '.'
       let at = if parts.length() > 0 { js_json::js_number_parse(parts[0]) } else { 0.0 / 0.0 }
       let thread = if parts.length() > 1 { js_json::js_number_parse(parts[1]) } else { 0.0 / 0.0 }
-      if !is_nan_or_inf(at) && !is_nan_or_inf(thread) {
+      if !sql_db::is_nan_or_inf(at) && !sql_db::is_nan_or_inf(thread) {
         Some((at, thread))
       } else {
         None

@@ -3,6 +3,7 @@
 // All named SAVEPOINTs go through `sql_db::Db::savepoint_swallow_err`.
 
 import "base_codec"
+import "js_json"
 import "builders_core"
 import "jscase"
 import "readops_core"
@@ -323,9 +324,9 @@ pub fn went_wrong(text : String) -> Option[String] {
   if !text.starts_with(prefix) {
     return None
   }
-  let rest = readops_core::str_slice_bytes(text, prefix.to_bytes().length(), text.to_bytes().length())
+  let rest = js_json::str_slice_bytes(text, prefix.to_bytes().length(), text.to_bytes().length())
   let first = match readops_core::str_find_sub(rest, "\n\n") {
-    Some(i) => readops_core::str_slice_bytes(rest, 0, i)
+    Some(i) => js_json::str_slice_bytes(rest, 0, i)
     None => rest
   }
   Some(jscase::trim(first))
@@ -613,7 +614,7 @@ pub fn turn_notices(
       Ok(l) => Some(l)
       Err(readops_core::ReadError::Refused(503, m)) => {
         if m.starts_with(LAST_MESSAGE_PENDING) {
-          let tail = readops_core::str_slice_bytes(m, LAST_MESSAGE_PENDING.to_bytes().length(), m.to_bytes().length())
+          let tail = js_json::str_slice_bytes(m, LAST_MESSAGE_PENDING.to_bytes().length(), m.to_bytes().length())
           match sql_db::parse_json(tail) {
             base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
               for j in 0..<xs.length() {

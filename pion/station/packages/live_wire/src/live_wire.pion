@@ -11,15 +11,34 @@ pub fn jstr_u16(u : Array[Int]) -> js_json::JValue {
 }
 
 pub fn u16_eq(a : Array[Int], b : Array[Int]) -> Bool {
-  if a.length() != b.length() {
-    return false
+  js_json::units_eq(a, b)
+}
+
+pub fn remove_entry_at(entries : Array[(Array[Int], Array[Int])], idx : Int) -> Unit {
+  let mut j = idx
+  while j + 1 < entries.length() {
+    entries[j] = entries[j + 1]
+    j = j + 1
   }
-  for i in 0..<a.length() {
-    if a[i] != b[i] {
-      return false
-    }
+  let _ = entries.pop()
+}
+
+pub fn to_phase(
+  cur : Option[Array[Int]],
+  next : String,
+  out : Array[js_json::JValue],
+) -> Option[Array[Int]] {
+  let next_u = js_json::utf16_units(next)
+  let same = match cur {
+    Some(p) => js_json::units_eq(p, next_u)
+    None => false
   }
-  true
+  if !same {
+    out.push(obj([("kind", jstr("phase")), ("phase", jstr(next))]))
+    Some(next_u)
+  } else {
+    cur
+  }
 }
 
 pub fn u16_concat(a : Array[Int], b : Array[Int]) -> Array[Int] {
@@ -151,17 +170,6 @@ pub fn pretty_with_num(v : Option[js_json::JValue], fmt_num : (Double) -> String
 /// live.ts `pretty`: JSON.stringify(v ?? {}, null, 2).
 pub fn pretty(v : Option[js_json::JValue]) -> String {
   js_json::stringify_pretty(or_else(v, obj([])))
-}
-
-pub fn joined(parts : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<parts.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(parts[i])
-  }
-  sb.to_string()
 }
 
 /// A step's start as live.ts `start` makes it: what is none left out.
@@ -399,7 +407,7 @@ pub fn content_text(content : Option[js_json::JValue], allow_str : Bool = true) 
           None => ()
         }
       }
-      joined(parts, "\n")
+      js_json::join_strings(parts, "\n")
     }
     _ => ""
   }

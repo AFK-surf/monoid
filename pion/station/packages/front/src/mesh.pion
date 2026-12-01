@@ -76,20 +76,6 @@ pub fn mesh_stringify(j : base_codec::Json) -> String {
   base_codec::json_stringify(normalize_json(j))
 }
 
-fn str_starts_with(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  if pb.length() > sb.length() {
-    return false
-  }
-  for i in 0..<pb.length() {
-    if sb[i] != pb[i] {
-      return false
-    }
-  }
-  true
-}
-
 pub fn listener_gone_msg(msg : String) -> Bool {
   msg.contains("no handle") || msg.contains("not a listening socket")
 }
@@ -1835,6 +1821,16 @@ fn MeshRunner::start_simple_ask(
 
 // ── Completion handler ──
 
+fn MeshRunner::take_pending_ask(self : MeshRunner, owner_id : Int) -> Option[PendingAsk] {
+  match self.pending_asks.get(owner_id) {
+    Some(r) => {
+      self.pending_asks.remove(owner_id)
+      Some(r)
+    }
+    None => None
+  }
+}
+
 fn MeshRunner::on_done(
   self : MeshRunner,
   tok : builders_core::MuxToken,
@@ -2013,11 +2009,8 @@ fn MeshRunner::on_done(
           None => ()
         }
       } else if kind == TOK_CONNECT {
-        let req = match self.pending_asks.get(owner_id) {
-          Some(r) => {
-            self.pending_asks.remove(owner_id)
-            r
-          }
+        let req = match self.take_pending_ask(owner_id) {
+          Some(r) => r
           None => return
         }
         match self.clients.get(req.client_id) {
@@ -2085,20 +2078,14 @@ fn MeshRunner::on_done(
           }
         }
       } else if kind == TOK_CONNECT_SEEN_FORGET {
-        let req = match self.pending_asks.get(owner_id) {
-          Some(r) => {
-            self.pending_asks.remove(owner_id)
-            r
-          }
+        let req = match self.take_pending_ask(owner_id) {
+          Some(r) => r
           None => return
         }
         self.reply(req.client_id, req.ask_id, req.op, Err(req.err_msg))
       } else if kind == TOK_OPEN_STREAM {
-        let req = match self.pending_asks.get(owner_id) {
-          Some(r) => {
-            self.pending_asks.remove(owner_id)
-            r
-          }
+        let req = match self.take_pending_ask(owner_id) {
+          Some(r) => r
           None => return
         }
         match builders_core::decode_shell_done(done) {
@@ -2155,11 +2142,8 @@ fn MeshRunner::on_done(
           }
         }
       } else if kind == TOK_SIMPLE_ASK {
-        let req = match self.pending_asks.get(owner_id) {
-          Some(r) => {
-            self.pending_asks.remove(owner_id)
-            r
-          }
+        let req = match self.take_pending_ask(owner_id) {
+          Some(r) => r
           None => return
         }
         match builders_core::decode_shell_done(done) {
@@ -2173,16 +2157,13 @@ fn MeshRunner::on_done(
           }
         }
       } else if kind == TOK_CONN_CLOSE {
-        let req = match self.pending_asks.get(owner_id) {
-          Some(r) => {
-            self.pending_asks.remove(owner_id)
-            r
-          }
+        let req = match self.take_pending_ask(owner_id) {
+          Some(r) => r
           None => return
         }
         match builders_core::decode_shell_done(done) {
           Err(e) => {
-            if str_starts_with(e.message, "no handle ") {
+            if (e.message).starts_with("no handle ") {
               self.reply(req.client_id, req.ask_id, req.op, Ok(base_codec::json_obj([])))
             } else {
               self.reply(req.client_id, req.ask_id, req.op, Err(e.message))
@@ -2197,11 +2178,8 @@ fn MeshRunner::on_done(
           }
         }
       } else if kind == TOK_CONN_CLOSED {
-        let req = match self.pending_asks.get(owner_id) {
-          Some(r) => {
-            self.pending_asks.remove(owner_id)
-            r
-          }
+        let req = match self.take_pending_ask(owner_id) {
+          Some(r) => r
           None => return
         }
         match builders_core::decode_shell_done(done) {
@@ -2245,11 +2223,8 @@ fn MeshRunner::on_done(
           }
         }
       } else if kind == TOK_CONN_CLOSED_FORGET {
-        let req = match self.pending_asks.get(owner_id) {
-          Some(r) => {
-            self.pending_asks.remove(owner_id)
-            r
-          }
+        let req = match self.take_pending_ask(owner_id) {
+          Some(r) => r
           None => return
         }
         self.reply(req.client_id, req.ask_id, req.op, Ok(req.said))

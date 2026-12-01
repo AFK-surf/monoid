@@ -95,8 +95,54 @@ pub fn js_trunc(d : Double) -> Double {
   d
 }
 
-fn abs_double(d : Double) -> Double {
+pub fn abs_double(d : Double) -> Double {
   if d < 0.0 { -d } else { d }
+}
+
+pub fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => x == y
+    (None, None) => true
+    _ => false
+  }
+}
+
+pub fn slice_bytes_str(b : Bytes, start : Int, end : Int) -> String {
+  let n = b.length()
+  let s0 = if start < 0 { 0 } else if start > n { n } else { start }
+  let e0 = if end < s0 { s0 } else if end > n { n } else { end }
+  if s0 >= e0 {
+    return ""
+  }
+  let sb = StringBuilder::new()
+  for i in s0..<e0 {
+    sb.write_byte(b[i])
+  }
+  sb.to_string()
+}
+
+pub fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
+  slice_bytes_str(s.to_bytes(), start, end)
+}
+
+pub fn join_strings(parts : Array[String], sep : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<parts.length() {
+    if i > 0 {
+      sb.write_string(sep)
+    }
+    sb.write_string(parts[i])
+  }
+  sb.to_string()
+}
+
+pub fn str_arr_contains(arr : Array[String], target : String) -> Bool {
+  for i in 0..<arr.length() {
+    if arr[i] == target {
+      return true
+    }
+  }
+  false
 }
 
 /// `new Date(ms).toISOString()`: `None` for NaN, ±Inf, or `|trunc(ms)| > 8.64e15`.

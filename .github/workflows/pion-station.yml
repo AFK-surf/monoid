@@ -898,14 +898,15 @@ jobs:
           "$BIN_PION" --version
           node pion/station/scripts/smoke-stdio.mjs "$BIN_PION"
           "$BIN_PION" --smoke-sqlite "$RUNNER_TEMP/smoke.db"
-          "$BIN_PION" --smoke-sql-db "$RUNNER_TEMP/smoke-sql-db.db"
           "$BIN_PION" --smoke-shell "$RUNNER_TEMP/shell-dir"
           "$BIN_PION" --smoke-rc-soak 50000
           mkdir -p "$RUNNER_TEMP/mux-smoke"
           "$BIN_PION" --smoke-mux-churn 10000 "$RUNNER_TEMP/mux-smoke"
 
-          BIN_HARNESS="$RUNNER_TEMP/stillfail-station-readops-harness"
+          BIN_HARNESS="$STAGE/stillfail-station-readops-harness-linux-x64"
           ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-test-harness/build.sh --readops linux-x64 "$BIN_HARNESS"
+          chmod +x "$BIN_HARNESS"
+          "$BIN_HARNESS" --smoke-sql-db "$RUNNER_TEMP/smoke-sql-db.db"
           mkdir -p "$RUNNER_TEMP/smoke-readops"
           "$BIN_HARNESS" --smoke-readops "$RUNNER_TEMP/smoke-readops"
           "$BIN_HARNESS" --smoke-sessions-actors-store "$RUNNER_TEMP/smoke-actors-store.db"
@@ -1373,7 +1374,8 @@ jobs:
             station/test/mb-session-backfill.test.ts \
             station/test/mb-recent-chat.test.ts
 
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test \
+          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
+            STILLFAIL_PION_READOPS_HARNESS="$RUNNER_TEMP/bins/stillfail-station-readops-harness-linux-x64" node --test \
             station/test/builders-requested-pion-switch.test.ts \
             station/test/builders-vault-pion-switch.test.ts \
             station/test/builders-legacy-pion-switch.test.ts \

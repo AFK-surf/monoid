@@ -51,11 +51,11 @@ fn clean_path(env : PlaceEnv, path : String) -> String {
         out.push(part)
       }
     }
-    return "/" + join_strings(out, "/")
+    return "/" + js_json::join_strings(out, "/")
   }
   let n = nodepath::join(env.sep, [if path == "" { "\\" } else { path }])
   if n.length() > 3 && n.ends_with("\\") {
-    str_slice_bytes(n, 0, n.to_bytes().length() - 1)
+    js_json::str_slice_bytes(n, 0, n.to_bytes().length() - 1)
   } else {
     n
   }
@@ -69,7 +69,7 @@ fn clean_posix(env : PlaceEnv, path : String) -> String {
     if i < b.length() && !is_place_sep(env, b[i].to_int() & 0xFF) {
       continue
     }
-    let part = str_slice_bytes(path, start, i)
+    let part = js_json::str_slice_bytes(path, start, i)
     start = i + 1
     if part == "" || part == "." {
       continue
@@ -82,7 +82,7 @@ fn clean_posix(env : PlaceEnv, path : String) -> String {
       out.push(part)
     }
   }
-  "/" + join_strings(out, "/")
+  "/" + js_json::join_strings(out, "/")
 }
 
 fn within_dir(env : PlaceEnv, path : String, dir : String) -> Bool {
@@ -108,7 +108,7 @@ fn place_name(env : PlaceEnv, path : String) -> String {
   if env.win() && start == 0 && end >= 2 && (b[1].to_int() & 0xFF) == 58 {
     start = 2
   }
-  str_slice_bytes(path, start, end)
+  js_json::str_slice_bytes(path, start, end)
 }
 
 fn real_path(env : PlaceEnv, path : String) -> Option[String] {
@@ -172,7 +172,7 @@ fn mounts(env : PlaceEnv) -> Array[String] {
     if open < 1 || (lb[open - 1].to_int() & 0xFF) != 32 {
       continue
     }
-    let inner = str_slice_bytes(line, open + 1, lb.length() - 1)
+    let inner = js_json::str_slice_bytes(line, open + 1, lb.length() - 1)
     if inner.contains(")") {
       continue
     }
@@ -183,7 +183,7 @@ fn mounts(env : PlaceEnv) -> Array[String] {
     if s + 5 > open - 1 {
       continue
     }
-    let at = str_slice_bytes(line, s + 4, open - 1)
+    let at = js_json::str_slice_bytes(line, s + 4, open - 1)
     if at == "/" || at == "/dev" || at.starts_with("/System/Volumes/") {
       continue
     }
@@ -304,11 +304,11 @@ fn follow(env : PlaceEnv, path : String) -> Result[String, Option[String]] {
       next.push(done[i])
     }
     next.push(name)
-    let at = "/" + join_strings(next, "/")
+    let at = "/" + js_json::join_strings(next, "/")
     match protected_place_with(env, prot, at) {
       Some(_) => {
         let full = concat_strings(next, pending)
-        return Err(Some("/" + join_strings(full, "/")))
+        return Err(Some("/" + js_json::join_strings(full, "/")))
       }
       None => ()
     }
@@ -339,7 +339,7 @@ fn follow(env : PlaceEnv, path : String) -> Result[String, Option[String]] {
     }
     pending = concat_strings(split_nonempty_parts(target), pending)
   }
-  Ok("/" + join_strings(done, "/"))
+  Ok("/" + js_json::join_strings(done, "/"))
 }
 
 fn real_outside(env : PlaceEnv, path : String) -> Option[String] {
@@ -481,7 +481,7 @@ fn in_repositories(
   latest : Bool = false,
 ) -> Option[String] {
   let cp = clean_posix(env, given)
-  let tail = str_slice_bytes(cp, 1, cp.to_bytes().length())
+  let tail = js_json::str_slice_bytes(cp, 1, cp.to_bytes().length())
   if tail == "" {
     return None
   }
@@ -529,7 +529,7 @@ fn in_repositories(
       let f = files[j]
       match named_end(parts, f) {
         Some(end) => {
-          let path = nodepath::join(env.sep, [repo, str_slice_bytes(f, 0, end)])
+          let path = nodepath::join(env.sep, [repo, js_json::str_slice_bytes(f, 0, end)])
           let take_it = match best {
             None => true
             Some(b) => at > best_at || (at == best_at && path.length() < b.length())
@@ -590,7 +590,7 @@ fn place_mime(env : PlaceEnv, path : String) -> String {
   if dot <= 0 {
     return "application/octet-stream"
   }
-  let ext = jscase::lower(str_slice_bytes(name, dot + 1, name.to_bytes().length()))
+  let ext = jscase::lower(js_json::str_slice_bytes(name, dot + 1, name.to_bytes().length()))
   if ext == "png" {
     "image/png"
   } else if ext == "jpg" || ext == "jpeg" {
@@ -684,7 +684,7 @@ pub fn session_place(
   let tilde = asked.starts_with("~/") && env.home != ""
   let relative = !tilde && !place_is_abs(env, asked)
   let full = if tilde {
-    nodepath::join(state.sep, [env.home, str_slice_bytes(asked, 2, asked.to_bytes().length())])
+    nodepath::join(state.sep, [env.home, js_json::str_slice_bytes(asked, 2, asked.to_bytes().length())])
   } else if relative {
     nodepath::join(state.sep, [base, asked])
   } else {

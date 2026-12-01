@@ -395,7 +395,7 @@ fn grok_entry(r : js_json::JValue, out : Array[Entry]) -> Unit {
             None => ()
           }
         }
-        str_join(parts, "\n\n")
+        js_json::join_strings(parts, "\n\n")
       }
       _ => ""
     }
@@ -921,7 +921,7 @@ fn tool_name(tool : String) -> String {
   for i in 0..<prefixes.length() {
     let p = prefixes[i]
     if tool.starts_with(p) {
-      return str_slice_bytes(tool, p.to_bytes().length(), tool.to_bytes().length())
+      return js_json::str_slice_bytes(tool, p.to_bytes().length(), tool.to_bytes().length())
     }
   }
   tool

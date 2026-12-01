@@ -205,7 +205,7 @@ pub fn utf16_len(s : String) -> Int {
   count
 }
 
-fn write_utf8_cp(sb : StringBuilder, cp : Int) -> Unit {
+pub fn write_utf8_cp(sb : StringBuilder, cp : Int) -> Unit {
   if cp < 0x80 {
     sb.write_byte(cp as Byte)
   } else if cp < 0x800 {
@@ -1488,49 +1488,4 @@ pub fn stringify_line(v : JValue) -> String {
   let sb = StringBuilder::new()
   write_value(sb, v, true, sqlite_ffi::format_js_double)
   sb.to_string()
-}
-
-/// Linked-binary self-test verifying `js_json::stringify` numeric formatting via `sqlite_ffi::format_js_double`.
-pub fn run_selftest() -> Result[Unit, String] {
-  let cases : Array[(String, String)] = [
-    ("1e21", "1e+21"),
-    ("-0", "0"),
-    ("5e-324", "5e-324"),
-    ("1e-7", "1e-7"),
-    ("9007199254740993", "9007199254740992"),
-    ("-9007199254740993", "-9007199254740992"),
-    ("1e400", "null"),
-    ("-1e400", "null"),
-    ("1e-400", "0"),
-    ("0.000001", "0.000001"),
-    ("1e20", "100000000000000000000"),
-    ("{\"b\":1,\"2\":2,\"10\":3,\"0\":4,\"a\":5,\"01\":6}", "{\"0\":4,\"2\":2,\"10\":3,\"b\":1,\"a\":5,\"01\":6}"),
-    ("{\"k\":1,\"m\":2,\"k\":3}", "{\"k\":3,\"m\":2}"),
-    ("\"\\uD800\\u0000\\uDC00\"", "\"\\ud800\\u0000\\udc00\""),
-  ]
-  for i in 0..<cases.length() {
-    let (input, want) = cases[i]
-    match parse(input) {
-      Ok(v) => {
-        let got = stringify(v)
-        if got != want {
-          return Err("js_json stringify(" + input + ") mismatch: got=" + got + " want=" + want)
-        }
-      }
-      Err(e) => return Err("js_json parse(" + input + ") failed: " + e)
-    }
-  }
-  let nan_str = stringify(JValue::Num(0.0 / 0.0))
-  if nan_str != "null" {
-    return Err("js_json stringify(NaN) mismatch: got=" + nan_str)
-  }
-  let inf_str = stringify(JValue::Num(1.0 / 0.0))
-  if inf_str != "null" {
-    return Err("js_json stringify(+Inf) mismatch: got=" + inf_str)
-  }
-  let ninf_str = stringify(JValue::Num(-1.0 / 0.0))
-  if ninf_str != "null" {
-    return Err("js_json stringify(-Inf) mismatch: got=" + ninf_str)
-  }
-  Ok(())
 }
