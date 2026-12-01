@@ -64,6 +64,7 @@ extern uint8_t *sf_shell_call_sync(
     size_t json_len,
     size_t *out_len);
 extern uint8_t sf_shell_screen_ack(const void *shell, uint64_t call, double ts);
+extern uint8_t sf_shell_screen_ack_wait(const void *shell, uint64_t call, double ts, uint32_t wait_us);
 extern uint8_t sf_shell_screen_input(const void *shell, uint64_t call, const uint8_t *json, size_t len);
 extern void sf_free(uint8_t *ptr, size_t len);
 
@@ -640,6 +641,20 @@ int32_t bsh_screen_ack(double call, double ts) {
         return 0;
     }
     uint8_t ok = sf_shell_screen_ack(sh, (uint64_t)call, ts);
+    bsh_leave();
+    return ok ? 1 : 0;
+}
+
+// Acknowledge a screen frame with client jitter-buffer hold time `wait_us` (µs): thread-safe like `bsh_screen_ack`.
+int32_t bsh_screen_ack_wait(double call, double ts, uint32_t wait_us) {
+    if (!bsh_call_id(call)) {
+        return 0;
+    }
+    void *sh = bsh_enter();
+    if (sh == NULL) {
+        return 0;
+    }
+    uint8_t ok = sf_shell_screen_ack_wait(sh, (uint64_t)call, ts, wait_us);
     bsh_leave();
     return ok ? 1 : 0;
 }
