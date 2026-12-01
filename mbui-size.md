@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [964e18403](https://github.com/AFK-surf/monoid/commit/964e18403762951b8cb7f444ccdd84fce4ba0d40) fix(mbui): wrap sign-in actions that exceed the ca | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [320a225e0](https://github.com/AFK-surf/monoid/commit/320a225e09a6f7aa4573dcd2f2fdc9b80dddd8ef) feat(accounts): allow disabling owned non-machine  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [654018979](https://github.com/AFK-surf/monoid/commit/6540189796e4d08ea2a476a6be1d4ec4af7863df) refactor(station-pion): slim station_whole (-12.4k | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [2de48934a](https://github.com/AFK-surf/monoid/commit/2de48934a05369b46e81b0ec9296b2159c9b1070) refactor(pion/station): slim core packages (-8.5k  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f21f847cb](https://github.com/AFK-surf/monoid/commit/f21f847cb8bc715afa488235ec81134d4119a74c) fix(station): handle peer head-read timeouts, add  | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.39 | 132.23 |
 | [debb7b757](https://github.com/AFK-surf/monoid/commit/debb7b757a75037f60f6fbfb67974840e535d096) fix(ui): follow the selected range in marked text  | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 | [d92177725](https://github.com/AFK-surf/monoid/commit/d92177725ae7b9b18386a1d74a85827c4ab25e02) perf(ui): add verified mono-ASCII fast paths and p | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
-| [79e32ac52](https://github.com/AFK-surf/monoid/commit/79e32ac52f517f7eec0328b75acb991693392f5e) fix(station-pion): enforce single #jobs ownership  | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [964e18403](https://github.com/AFK-surf/monoid/commit/964e18403762951b8cb7f444ccdd84fce4ba0d40) fix(mbui): wrap sign-in actions that exceed the ca | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.9 |
 | [320a225e0](https://github.com/AFK-surf/monoid/commit/320a225e09a6f7aa4573dcd2f2fdc9b80dddd8ef) feat(accounts): allow disabling owned non-machine  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
 | [654018979](https://github.com/AFK-surf/monoid/commit/6540189796e4d08ea2a476a6be1d4ec4af7863df) refactor(station-pion): slim station_whole (-12.4k | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
 | [2de48934a](https://github.com/AFK-surf/monoid/commit/2de48934a05369b46e81b0ec9296b2159c9b1070) refactor(pion/station): slim core packages (-8.5k  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f21f847cb](https://github.com/AFK-surf/monoid/commit/f21f847cb8bc715afa488235ec81134d4119a74c) fix(station): handle peer head-read timeouts, add  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.07 |
 | [debb7b757](https://github.com/AFK-surf/monoid/commit/debb7b757a75037f60f6fbfb67974840e535d096) fix(ui): follow the selected range in marked text  | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.85 |
 | [d92177725](https://github.com/AFK-surf/monoid/commit/d92177725ae7b9b18386a1d74a85827c4ab25e02) perf(ui): add verified mono-ASCII fast paths and p | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.74 |
-| [79e32ac52](https://github.com/AFK-surf/monoid/commit/79e32ac52f517f7eec0328b75acb991693392f5e) fix(station-pion): enforce single #jobs ownership  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59 |
