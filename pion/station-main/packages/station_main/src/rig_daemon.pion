@@ -1259,7 +1259,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             None,
             fn(w_ms : Int64, low_disk : Bool, disk_total : Int64) -> Unit {
               let _ = st.job_mgr.upkeep(w_ms)
-              let _ = st.remote_mgr.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
+              let _ = st.remote_mgr.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total), disk_still_low=if low_disk { Some(fn() -> Bool { station_ops::is_disk_low(ctx.data) }) } else { None })
             },
             on_runners=Some(fn(w_ms : Int64) -> Unit {
               if ctx.is_role_ready() {

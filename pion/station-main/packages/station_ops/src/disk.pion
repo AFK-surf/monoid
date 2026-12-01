@@ -83,6 +83,14 @@ pub fn disk_free(path : String) -> Option[Int64] {
   }
 }
 
+/// Whether free space on the disk holding `path` is currently below `disk_low(total)`.
+pub fn is_disk_low(path : String) -> Bool {
+  match disk_space(path) {
+    Some(s) => s.free < disk_low(s.total)
+    None => false
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Deterministic Host Machine Role Resolution (`personal` vs `dedicated`)
 // ---------------------------------------------------------------------------

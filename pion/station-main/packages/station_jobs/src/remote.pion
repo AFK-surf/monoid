@@ -14,6 +14,7 @@ pub let REMOTE_IDLE_MS : Int64 = 1209600000.to_int64() // 14 days
 pub let REMOTE_GIVE_UP_MS : Int64 = 600000.to_int64() // 10 min
 pub let MIRROR_IDLE_MS : Int64 = 86400000.to_int64() // 24 hours
 pub let MIRROR_RECENT_MS : Int64 = 3600000.to_int64() // 1 hour
+pub let MIRROR_LOW_RECENT_MS : Int64 = 120000.to_int64() // 2 minutes
 pub let ROOM_RECENT_MS : Int64 = 3600000.to_int64() // 1 hour
 pub let TASKS_KEPT_MS : Int64 = 604800000.to_int64() // 7 days
 pub let REMOTE_BUDGET_UNKNOWN : Int64 = 32.to_int64() * (1024 * 1024 * 1024).to_int64()
@@ -2180,6 +2181,8 @@ pub struct RemoteSweepCursor {
   now_ms : Int64
   low_disk : Bool
   disk_total : Option[Int64]
+  disk_still_low : Option[() -> Bool]
+  mirror_order : Array[String]
   mut phase : Int // 0=mirrors, 1=idle_rooms, 2=measure_rooms, 3=budget_evict, 4=expire_tasks, 5=stray_tombstones, 6=done
   mut idx : Int
   mut rm_cursor : Option[RemoveTreeCursor]
@@ -2203,12 +2206,41 @@ pub fn RemoteManager::begin_sweep(
   now_ms : Int64,
   low_disk : Bool = false,
   disk_total : Option[Int64] = None,
+  disk_still_low : Option[() -> Bool] = None,
 ) -> RemoteSweepCursor {
   let _ = self.root.length()
+  let mirror_order : Array[String] = []
+  for i in 0..<self.mirror_keys.length() {
+    mirror_order.push(self.mirror_keys[i])
+  }
+  // Sort mirrors oldest-last_used_at-first so low-disk reclamation drops the stalest idle mirrors first.
+  for i in 1..<mirror_order.length() {
+    let cur_k = mirror_order[i]
+    let cur_u = match self.mirrors_map.get(cur_k) {
+      Some(m) => m.last_used_at
+      None => 0.to_int64()
+    }
+    let mut j = i - 1
+    while j >= 0 {
+      let prev_u = match self.mirrors_map.get(mirror_order[j]) {
+        Some(m) => m.last_used_at
+        None => 0.to_int64()
+      }
+      if cur_u < prev_u {
+        mirror_order[j + 1] = mirror_order[j]
+        j = j - 1
+      } else {
+        break
+      }
+    }
+    mirror_order[j + 1] = cur_k
+  }
   RemoteSweepCursor::{
     now_ms: now_ms,
     low_disk: low_disk,
     disk_total: disk_total,
+    disk_still_low: disk_still_low,
+    mirror_order: mirror_order,
     phase: 0,
     idx: 0,
     rm_cursor: None,
@@ -2247,7 +2279,7 @@ pub fn RemoteManager::step_sweep(
       return SweepStep::Yielded(cur.processed)
     }
     if cur.phase == 0 {
-      // Phase 0: atomically tombstone idle mirrors past mirror_age, mark Cleaned immediately,
+      // Phase 0: atomically tombstone idle mirrors past mirror_age (oldest-used first), mark Cleaned immediately,
       // then cooperatively delete the tombstone via RemoveTreeCursor.
       match cur.rm_cursor {
         Some(rmc) => {
@@ -2273,13 +2305,27 @@ pub fn RemoteManager::step_sweep(
         }
         None => ()
       }
-      if cur.idx >= self.mirror_keys.length() {
+      if cur.idx >= cur.mirror_order.length() {
         cur.phase = 1
         cur.idx = 0
         continue
       }
-      let mirror_age = if cur.low_disk { MIRROR_RECENT_MS } else { MIRROR_IDLE_MS }
-      let mk = self.mirror_keys[cur.idx]
+      let still_low = if cur.low_disk {
+        match cur.disk_still_low {
+          Some(f) => f()
+          None => true
+        }
+      } else {
+        false
+      }
+      let mirror_age = if still_low {
+        MIRROR_LOW_RECENT_MS
+      } else if cur.low_disk {
+        MIRROR_RECENT_MS
+      } else {
+        MIRROR_IDLE_MS
+      }
+      let mk = cur.mirror_order[cur.idx]
       cur.idx = cur.idx + 1
       match self.mirrors_map.get(mk) {
         Some(m) => {
@@ -2473,8 +2519,8 @@ pub fn RemoteManager::step_sweep(
         }
       }
     } else if cur.phase == 3 {
-      // Phase 3: atomically tombstone oldest idle rooms exceeding remote_budget(disk_total),
-      // mark closed immediately, then cooperatively delete the tombstone via RemoveTreeCursor.
+      // Phase 3: atomically tombstone oldest idle rooms exceeding remote_budget(disk_total) or while disk is still
+      // critically low, mark closed immediately, then cooperatively delete the tombstone via RemoveTreeCursor.
       match cur.rm_cursor {
         Some(rmc) => {
           let before = rmc.visited
@@ -2503,14 +2549,23 @@ pub fn RemoteManager::step_sweep(
         }
         None => ()
       }
-      if cur.total_bytes <= cur.budget || cur.idx >= cur.usages.length() {
+      let still_low = if cur.low_disk {
+        match cur.disk_still_low {
+          Some(f) => f()
+          None => false
+        }
+      } else {
+        false
+      }
+      if (cur.total_bytes <= cur.budget && !still_low) || cur.idx >= cur.usages.length() {
         cur.phase = 4
         cur.idx = 0
         continue
       }
       let u = cur.usages[cur.idx]
       cur.idx = cur.idx + 1
-      if cur.now_ms - u.last_used_at >= ROOM_RECENT_MS && !self.room_has_active_tasks(u.room_id) {
+      let room_age = if still_low { MIRROR_LOW_RECENT_MS } else { ROOM_RECENT_MS }
+      if cur.now_ms - u.last_used_at >= room_age && !self.room_has_active_tasks(u.room_id) {
         match self.rooms.get(u.room_id) {
           Some(r) => {
             if !r.closed {
@@ -2654,8 +2709,9 @@ pub fn RemoteManager::sweep(
   now_ms : Int64,
   low_disk : Bool = false,
   disk_total : Option[Int64] = None,
+  disk_still_low : Option[() -> Bool] = None,
 ) -> RemoteSweepReport {
-  let cur = self.begin_sweep(now_ms, low_disk, disk_total)
+  let cur = self.begin_sweep(now_ms, low_disk, disk_total, disk_still_low=disk_still_low)
   while true {
     match self.step_sweep(cur, WALK_YIELD_EVERY) {
       SweepStep::Yielded(_) => ()
