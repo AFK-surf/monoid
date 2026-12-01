@@ -1110,34 +1110,19 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     return r2.cloud.reply(req);
   });
   s2Signer = await inner2.runner.run(Signer.make(r2.host));
-  // (a) Uncertain POST timeout even though follow-up GET returns head: null -> 0 DELETEs!
+  // (a) Astra R9 P1 #1: Uncertain POST timeout even though follow-up GET returns head: null -> 0 DELETEs AND no resetGenesis!
+  // Retrying open() while the uncertain POST could still complete late MUST STILL send 0 DELETEs and fail with 409 lock_exists!
   postMode = "timeout";
   probePayload = { head: null, entries: [], serves: ["told", "forks"] };
   await assert.rejects(r2.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_offline");
   assert.equal(deletes2, 0, "uncertain/timed-out POST MUST send 0 DELETEs even when probe returns head: null");
   assert.equal(r2.cloud.chains.get("ws")?.length, 1, "Cloud genesis preserved after uncertain POST");
-  // Opus R8 #2: station later recovers empty -> retry open() cleans up own seq-0 genesis via resetGenesis and succeeds!
-  let st2Chain: Entry[] = [];
-  inner2.stations.requests.call = (addr, method, path, body) => {
-    if (addr.station === S1 && path.startsWith("/lock")) {
-      if (method === "GET") {
-        const h = st2Chain.length === 0 ? null : { seq: 0, hash: entryHash(st2Chain[0]!), genesis: entryHash(st2Chain[0]!) };
-        return Effect.succeed({ head: h, entries: [...st2Chain], serves: ["told", "forks"] });
-      }
-      if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
-        st2Chain = [...(body as { entries: Entry[] }).entries];
-        return Effect.succeed({ taken: st2Chain.length, head: { seq: 0, hash: entryHash(st2Chain[0]!), genesis: entryHash(st2Chain[0]!) } });
-      }
-    }
-    return Effect.fail(new CoreError("offline", "offline"));
-  };
-  // Advance clock so retry generates a distinct genesis hash (triggering 409 lock_exists -> resetGenesis conditional DELETE).
   await r2.host.time.pass(2_000);
-  const recoveredOffline = (await r2.ask("lock.open", { workspace: "ws" })) as { head: Head };
-  assert.equal(deletes2, 1, "retry after offline recovery conditionally cleaned up own unconfirmed seq-0 genesis");
-  assert.equal(held(inner2, "ws")?.head?.genesis, recoveredOffline.head.genesis, "retry open() succeeded cleanly");
+  await assert.rejects(r2.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
+  assert.equal(deletes2, 0, "retry after uncertain POST MUST NOT authorize DELETE (prevents late-POST fork)");
+  assert.equal(r2.cloud.chains.get("ws")?.length, 1, "original Cloud genesis preserved across retry");
 
-  // (b) Missing/malformed `head` in probe response after definite refusal -> treated as unknown, 0 DELETEs!
+  // (b) Astra R9 P1 #2: Missing `head` OR genesis-less `head` in probe response after definite refusal -> treated as unknown, 0 DELETEs!
   r2.cloud.chains.delete("ws");
   inner2.data.put("lock", "ws", { head: null, entries: [] });
   deletes2 = 0;
@@ -1151,6 +1136,21 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   await assert.rejects(r2.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_offline");
   assert.equal(deletes2, 0, "probe missing `head` field MUST send 0 DELETEs");
   assert.equal(r2.cloud.chains.get("ws")?.length, 1, "Cloud genesis preserved on malformed probe");
+
+  // Also genesis-less head (`{ seq: 0, hash: ... }` without `genesis`) MUST NOT be treated as valid `"other"`!
+  r2.cloud.chains.delete("ws");
+  inner2.data.put("lock", "ws", { head: null, entries: [] });
+  deletes2 = 0;
+  inner2.stations.requests.call = (addr, method, path) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") return Effect.succeed({ head: { seq: 0, hash: "fe".repeat(32) }, entries: [], serves: ["told", "forks"] });
+      if (method === "POST") return Effect.fail(new CoreError("lock_refused", "refused", 409));
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  await assert.rejects(r2.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_offline");
+  assert.equal(deletes2, 0, "genesis-less head in probe MUST NOT be treated as valid `other`");
+  assert.equal(r2.cloud.chains.get("ws")?.length, 1, "Cloud genesis preserved on genesis-less probe");
 
   // (c) Cloud advanced from seq 0 to seq 1 right before cleanup DELETE -> atomic `&head=` rejects with 409 and preserves chain!
   r2.cloud.chains.delete("ws");
@@ -1169,32 +1169,23 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   assert.equal(r2.cloud.chains.get("ws")?.length, 2, "atomic &head= DELETE refused when chain already advanced to seq 1");
   advanceCloudOnDelete = false;
 
-  // --- 3. Opus R8 #1 (`"other"` head on station) + Astra R8 P2 #3 (cleanup DELETE fails transiently then retries) ---
+  // --- 3. Astra R9 P2 #3 & Opus R8 #1: persistent `"other"` head on station across failed 503 cleanup DELETE -> retry STILL cleans up while station holds `"other"`! ---
   const r3 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
   const inner3 = r3.core.inner;
   const otherHead: Head = { seq: 0, hash: "fe".repeat(32), genesis: "fe".repeat(32) };
   let failDeleteOnce = true;
-  let st3Mode: "other" | "accept" = "other";
   let draft3Done = false;
   let deletes3 = 0;
-  let st3Chain: Entry[] = [];
-  inner3.stations.requests.call = (addr, method, path, body) => {
+  inner3.stations.requests.call = (addr, method, path) => {
     if (addr.station === S1 && path.startsWith("/lock")) {
       if (method === "GET") {
         if (!draft3Done) {
           draft3Done = true;
           return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
         }
-        if (st3Chain.length > 0) {
-          return Effect.succeed({ head: { seq: 0, hash: entryHash(st3Chain[0]!), genesis: entryHash(st3Chain[0]!) }, entries: [...st3Chain], serves: ["told", "forks"] });
-        }
-        return Effect.succeed(st3Mode === "other" ? { head: otherHead, entries: [], serves: ["told", "forks"] } : { head: null, entries: [], serves: ["told", "forks"] });
+        return Effect.succeed({ head: otherHead, entries: [], serves: ["told", "forks"] });
       }
-      if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
-        if (st3Mode === "other") return Effect.fail(new CoreError("lock_refused", "holds other lock", 409));
-        st3Chain = [...(body as { entries: Entry[] }).entries];
-        return Effect.succeed({ taken: st3Chain.length, head: { seq: 0, hash: entryHash(st3Chain[0]!), genesis: entryHash(st3Chain[0]!) } });
-      }
+      if (method === "POST") return Effect.fail(new CoreError("lock_refused", "holds other lock", 409));
     }
     return Effect.fail(new CoreError("offline", "offline"));
   };
@@ -1211,18 +1202,70 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     }
     return r3.cloud.reply(req);
   });
-  // Definite refusal + probe "other" attempts cleanup DELETE; transient 503 records resetGenesis for retry!
+  // First attempt: definite refusal + probe "other" -> cleanup DELETE hits 503 -> records seq-0 resetGenesis!
   await assert.rejects(r3.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_refused");
   assert.equal(deletes3, 1, "station holding `other` genesis triggers atomic cleanup DELETE");
   assert.equal(r3.cloud.chains.get("ws")?.length, 1, "transient 503 left Cloud genesis for retry");
-  // Station now empty & Cloud healthy -> advance clock so retry generates a new genesis, cleans up via resetGenesis, and succeeds!
-  st3Mode = "accept";
+  // Second attempt while station STILL holds persistent `otherHead`: retry DELETE succeeds (deleting G1), commits G2,
+  // station still refuses G2 and reports `otherHead`, and G2 is ALSO atomically deleted -> Cloud ends clean (0 entries)!
   await r3.host.time.pass(2_000);
-  const retried3 = (await r3.ask("lock.open", { workspace: "ws" })) as { head: Head };
-  assert.equal(deletes3, 2, "retry completed previously failed cleanup DELETE");
-  assert.equal(held(inner3, "ws")?.head?.genesis, retried3.head.genesis, "retry open() succeeded cleanly");
+  await assert.rejects(r3.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_refused");
+  assert.equal(deletes3, 3, "retry cleared previously failed G1 DELETE (even with persistent otherHead) and cleaned up refused G2");
+  assert.equal(r3.cloud.chains.has("ws"), false, "Cloud ends clean after persistent otherHead cleanup retry");
 
-  // --- 4. Astra R8 P2 #4: user excludes all stations (`targetIds.length === 0`) while excluded station answers head: null -> local chain held as cloudOnly & subsequent signed mutation works! ---
+  // --- 4. Astra R9 P1 #2 (readLockOnce missing `head`) + P2 #4 (open() stations[].pinned return shape on direct ACK & lost-ACK GET recovery) ---
+  const r5 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
+  const inner5 = r5.core.inner;
+  let st5Chain: Entry[] = [];
+  let loseAck5 = true;
+  let returnMalformedRead = false;
+  let deletes5 = 0;
+  inner5.stations.requests.call = (addr, method, path, body) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") {
+        if (returnMalformedRead) return Effect.succeed({ entries: [], serves: ["told", "forks"] }); // missing `head`!
+        const h = st5Chain.length === 0 ? null : { seq: 0, hash: entryHash(st5Chain[0]!), genesis: entryHash(st5Chain[0]!) };
+        return Effect.succeed({ head: h, entries: [...st5Chain], serves: ["told", "forks"] });
+      }
+      if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        st5Chain = [...(body as { entries: Entry[] }).entries];
+        if (loseAck5) {
+          loseAck5 = false;
+          return Effect.fail(new CoreError("network", "ack lost after persist"));
+        }
+        return Effect.succeed({ taken: st5Chain.length, head: { seq: 0, hash: entryHash(st5Chain[0]!), genesis: entryHash(st5Chain[0]!) } });
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r5.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes5++;
+      r5.cloud.chains.delete("ws");
+      return { ok: true };
+    }
+    return r5.cloud.reply(req);
+  });
+  // (a) Lost-ACK GET recovery returns confirmed Head in `stations[0].pinned` (NOT `{ error }`!)
+  const openedLostAck = (await r5.ask("lock.open", { workspace: "ws" })) as { head: Head; stations: { id: string; pinned: Head | null }[] };
+  assert.deepEqual(openedLostAck.stations[0]?.pinned, openedLostAck.head, "lost-ACK GET recovery MUST return confirmed Head in stations[].pinned");
+  assert.equal(held(inner5, "ws")?.head?.genesis, openedLostAck.head.genesis);
+  // (b) Normal `readLockOnce` receiving `{ serves: ["told"] }` missing `head` MUST NOT clear local pin or send DELETE!
+  returnMalformedRead = true;
+  await inner5.runner.run(read(inner5, "ws"));
+  await r5.host.time.pass(200);
+  assert.equal(deletes5, 0, "malformed readLockOnce missing `head` MUST send 0 DELETEs");
+  assert.equal(held(inner5, "ws")?.head?.genesis, openedLostAck.head.genesis, "malformed readLockOnce MUST preserve confirmed pin");
+  // (c) Direct ACK also returns bare Head in `stations[0].pinned` (NOT `{ taken, head }`!)
+  r5.cloud.chains.delete("ws");
+  inner5.data.put("lock", "ws", { head: null, entries: [] });
+  st5Chain = [];
+  returnMalformedRead = false;
+  const openedDirect = (await r5.ask("lock.open", { workspace: "ws" })) as { head: Head; stations: { id: string; pinned: Head | null }[] };
+  assert.deepEqual(openedDirect.stations[0]?.pinned, openedDirect.head, "direct ACK MUST return confirmed Head (not { taken, head }) in stations[].pinned");
+
+  // --- 5. Astra R8 P2 #4: user excludes all stations (`targetIds.length === 0`) while excluded station answers head: null -> local chain held as cloudOnly & subsequent signed mutation works! ---
   const r4 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
   const inner4 = r4.core.inner;
   inner4.stations.requests.call = (addr, method, path) => {

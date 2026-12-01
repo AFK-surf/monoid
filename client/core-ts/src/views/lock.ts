@@ -1071,7 +1071,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
             }
           }
           if (r._tag !== "Success" || !p.serving.has(id)) return null;
-          const head = readHead(get(r.success, "head"));
+          // Require an explicit `head` field (`head: null` or valid `Head`): never treat missing or malformed `head` as empty.
+          if (!isObject(r.success) || !("head" in r.success)) return null;
+          const head = r.success.head === null ? null : readHead(r.success.head);
+          if (r.success.head !== null && head === null) return null;
           if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, head)) headsMoved = true;
           p.heads.set(id, head);
           const more = arr(get(r.success, "entries")) as Entry[];
@@ -4216,9 +4219,13 @@ function letPinnedGo(inner: Inner, ws: string): void {
   const { pinned: _, ...rest } = r;
   inner.data.put(SERVES, ws, rest);
 }
-/// Whether a station `GET /lock` response explicitly says `head: null` (never treating missing or malformed `head` as empty).
-function isExplicitNullHead(v: unknown): boolean {
-  return isObject(v) && "head" in v && v.head === null;
+/// Strict head classifier for delete-authorizing paths: explicit `head: null` is `"empty"`, a complete valid `Head`
+/// with non-empty `genesis` is `"head"`, and missing/malformed `head` (or missing `genesis`) is `"unknown"`.
+function classifyLockHead(v: unknown): { kind: "empty" } | { kind: "head"; head: Head } | { kind: "unknown" } {
+  if (!isObject(v) || !("head" in v)) return { kind: "unknown" };
+  if (v.head === null) return { kind: "empty" };
+  const h = readHead(v.head);
+  return h !== null && h.genesis.length > 0 ? { kind: "head", head: h } : { kind: "unknown" };
 }
 /// Genesis hash (and optional exact head hash for unconfirmed seq-0 `open()` cleanups) of a workspace lock that THIS
 /// device is authorized to conditionally DELETE on `409 lock_exists` once all named stations explicitly report `head: null`.
@@ -5090,10 +5097,9 @@ export class Lock {
     );
   }
 
-  /// Checks whether every station named by `cloudEntries` explicitly answers `head === null` (used strictly together
-  /// with `resetGenesisHeld` so `open()` only retries a missed conditional DELETE for a lock previously confirmed on
-  /// stations and reset).
-  #allCloudNamedReset(cloudEntries: readonly Entry[], timeoutMs: number): Effect.Effect<boolean> {
+  /// Checks whether every station named by `cloudEntries` explicitly answers `head: null` (or, when `allowOtherGenesis`
+  /// is given for a definite-refusal cleanup retry, a complete valid `Head` of a different genesis).
+  #allCloudNamedReset(cloudEntries: readonly Entry[], timeoutMs: number, allowOtherGenesis?: string): Effect.Effect<boolean> {
     const self = this;
     const inner = this.#inner;
     const force = movedRoot(cloudEntries) !== null ? inForceOf(inner, self.ws, cloudEntries) : null;
@@ -5107,7 +5113,12 @@ export class Lock {
           (id) =>
             Effect.map(
               Effect.result(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true })),
-              (r) => r._tag === "Success" && isExplicitNullHead(r.success),
+              (r) => {
+                if (r._tag !== "Success") return false;
+                const c = classifyLockHead(r.success);
+                if (c.kind === "empty") return true;
+                return allowOtherGenesis !== undefined && c.kind === "head" && c.head.genesis !== allowOtherGenesis;
+              },
             ),
           { concurrency: 4 },
         ),
@@ -5213,7 +5224,7 @@ export class Lock {
           && resetRec.genesis === cloudHead.genesis
           && (resetRec.head === undefined || resetRec.head === cloudHead.hash)
           && remReset > 1_000
-          && (yield* self.#allCloudNamedReset(cloudEntries, remReset))
+          && (yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.head !== undefined ? cloudHead.genesis : undefined))
         ) {
           const delPath = resetRec.head
             ? `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}&head=${encodeURIComponent(resetRec.head)}`
@@ -5334,9 +5345,13 @@ export class Lock {
                 Effect.result(self.#station(id, "POST", "/lock", { entries: [genesis] })),
                 (r) => {
                   if (r._tag === "Success") {
-                    pinned[id] = r.success;
                     const h = readHead(get(r.success, "head")) ?? readHead(r.success);
-                    return h !== null && h.genesis === head.genesis ? ("pinned" as const) : ("uncertain" as const);
+                    if (h !== null && h.genesis === head.genesis) {
+                      pinned[id] = h;
+                      return "pinned" as const;
+                    }
+                    pinned[id] = null;
+                    return "uncertain" as const;
                   }
                   pinned[id] = { error: r.failure.message };
                   return isDefiniteRefusal(r.failure) ? ("refused" as const) : ("uncertain" as const);
@@ -5350,30 +5365,36 @@ export class Lock {
             yield* self.#taken(head, [genesis], false);
           } else {
             // Probe target stations with strict head parsing: only explicit `head: null` counts as `"empty"`,
-            // a valid different-genesis `Head` counts as `"other"`, and missing/malformed `head` counts as `"unknown"`.
+            // a complete valid different-genesis `Head` counts as `"other"`, and missing/malformed `head` counts as `"unknown"`.
             const probes = yield* Effect.forEach(
               targetIds,
               (id) =>
                 Effect.map(
                   Effect.result(Effect.timeoutOption(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true }), ASKED_MS)),
-                  (r) => {
-                    if (r._tag !== "Success" || r.success._tag !== "Some") return "unknown" as const;
-                    const v = r.success.value;
-                    if (isExplicitNullHead(v)) return "empty" as const;
-                    const h = readHead(get(v, "head"));
-                    if (h === null) return "unknown" as const;
-                    return h.genesis === head.genesis ? ("pinned" as const) : ("other" as const);
+                  (r): { kind: "pinned"; head: Head } | { kind: "empty" | "other" | "unknown" } => {
+                    if (r._tag !== "Success" || r.success._tag !== "Some") return { kind: "unknown" };
+                    const c = classifyLockHead(r.success.value);
+                    if (c.kind === "empty") return { kind: "empty" };
+                    if (c.kind === "unknown") return { kind: "unknown" };
+                    return c.head.genesis === head.genesis ? { kind: "pinned", head: c.head } : { kind: "other" };
                   },
                 ),
               { concurrency: 4 },
             );
-            const confirmedAfter = targetIds.filter((_, i) => probes[i] === "pinned");
+            const confirmedAfter: string[] = [];
+            for (let i = 0; i < targetIds.length; i++) {
+              const pr = probes[i]!;
+              if (pr.kind === "pinned") {
+                confirmedAfter.push(targetIds[i]!);
+                pinned[targetIds[i]!] = pr.head;
+              }
+            }
             if (confirmedAfter.length > 0) {
               keepPinned(inner, self.ws, head.genesis, confirmedAfter);
               yield* self.#taken(head, [genesis], false);
             } else {
               const allDefiniteRefusal = outcomes.every((o) => o === "refused");
-              if (allDefiniteRefusal && probes.every((x) => x === "empty" || x === "other")) {
+              if (allDefiniteRefusal && probes.every((x) => x.kind === "empty" || x.kind === "other")) {
                 // Atomically clean up ONLY our exact seq-0 genesis (`genesis` + `head`), so if another device already
                 // advanced the chain past seq 0, Cloud rejects DELETE with 409 and preserves the chain.
                 const del = yield* Effect.result(
@@ -5387,7 +5408,8 @@ export class Lock {
                 if (!delOk && !delConflict) keepResetGenesis(inner, self.ws, head.genesis, head.hash);
                 return yield* Effect.fail(new CoreError("lock_station_refused", "no station accepted the new workspace lock"));
               }
-              keepResetGenesis(inner, self.ws, head.genesis, head.hash);
+              // Never authorize automatic DELETE after an uncertain/timed-out POST (a late in-flight POST could still
+              // land on a station while retry creates a second root on Cloud, causing a fork).
               return yield* Effect.fail(new CoreError("lock_station_offline", "no station confirmed the new workspace lock"));
             }
           }
