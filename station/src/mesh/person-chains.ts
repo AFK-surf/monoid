@@ -309,7 +309,7 @@ export class PersonChains {
           const nextAside = new Map(this.#aside);
           const nextHeard = new Map(this.#heard);
           if (t.changed) {
-            // Update in place so existing roots keep their immutable first-seen order in person-chains.json.
+            nextKept.delete(genesis);
             nextKept.set(genesis, t.kept.entries);
             if (t.kept.aside.length > 0) nextAside.set(genesis, t.kept.aside);
             else nextAside.delete(genesis);
@@ -349,6 +349,7 @@ export class PersonChains {
 
         this.#version++;
         if (t.changed) {
+          this.#kept.delete(genesis);
           this.#kept.set(genesis, t.kept.entries);
           if (t.kept.aside.length > 0) this.#aside.set(genesis, t.kept.aside);
           else this.#aside.delete(genesis);
@@ -460,7 +461,7 @@ export class PersonChains {
     if (!changed && !newly) return;
     this.#version++;
     if (changed) {
-      // Update in place so existing roots keep their immutable first-seen order in person-chains.json.
+      this.#kept.delete(genesis);
       this.#kept.set(genesis, kept.entries);
       if (kept.aside.length > 0) this.#aside.set(genesis, kept.aside);
       else this.#aside.delete(genesis);

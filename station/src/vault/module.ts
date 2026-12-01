@@ -35,23 +35,16 @@ export const VaultLive = Layer.effectDiscard(
     const cloud = plane.state;
     const { hub, remote, cardOutcomes, pages } = yield* Agents;
     const vaults = vaultStore(store.db);
-    // What the process before held may come until it is gone (it gives it as it begins to hand over).
-    let coming = true;
     // (what the vault's lock where no safe mode is made of besides the person logs: cloud/vault-lock.ts)
-    const held = {
-      version: () => vaults.version(),
-      vaults: (w: string) => vaults.vaults(w),
-      boxes: (w: string) => vaults.boxes(w),
-      roots: (w: string) => vaults.vaultRoots(w),
-      pinRoot: (w: string, id: string, genesis: string) => { if (!coming) vaults.pinVaultRoot(w, id, genesis); },
-      certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null,
-    };
+    const held = { version: () => vaults.version(), vaults: (w: string) => vaults.vaults(w), boxes: (w: string) => vaults.boxes(w), certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null };
     // The lock a workspace's vault goes by (Cloud `vaultLock`): its lock in force where it is in security mode, else its
     // members' own locks; the home workspace's by null. A member who asks (`viewer`) is known by it from then on.
     const lock = (ws: string | null, viewer?: { workspace: string; sub: string; email: string; role?: string }) => {
       if (viewer !== undefined) seenDevicesOf(cloud).remember(viewer.workspace, viewer.sub, viewer.email.toLowerCase(), viewer.role);
       return cloud.vaultLock(ws, held);
     };
+    // What the process before held may come until it is gone (it gives it as it begins to hand over).
+    let coming = true;
     const previous = yield* Previous;
     const readerConfig = yield* ReaderConfig;
     const writes = vaultWriteGate(previous.pid === null ? null : previous.exited);

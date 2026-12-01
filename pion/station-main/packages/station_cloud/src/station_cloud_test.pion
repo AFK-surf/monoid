@@ -1614,7 +1614,6 @@ test "R4 #2: verify_fn threaded through join_workspace/name_joined_lock and pers
     vaults: [],
     boxes: [],
     cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
-    on_pin_vault_root: None,
   }
   let mut vault_vf_calls = 0
   let vault_vf = fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Bool {
@@ -1951,7 +1950,6 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
       vaults: [],
       boxes: [],
       cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
-      on_pin_vault_root: None,
     },
     verify_fn=vf,
   )
@@ -2003,7 +2001,6 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
       vaults: [],
       boxes: [],
       cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
-      on_pin_vault_root: None,
     },
     verify_fn=vf,
   )

@@ -6,13 +6,10 @@ import "lock"
 import "station_rules_bridge"
 
 pub struct VaultRecordSummary {
-  pub id : String
-  pub vault_scope : String
   pub owner : String
   pub deleted : Bool
   pub sig_key : String
   pub members : Array[String]
-  pub root : Option[String]
 }
 
 pub struct BoxCertSummary {
@@ -34,8 +31,6 @@ pub struct PersonalLockSources {
   pub boxes : Array[BoxCertSummary]
   /// Verify a box certificate against a single-person `LockState`.
   pub cert_ok : (lock::LockState, BoxCertSummary) -> Bool
-  /// One-time migration hook persisting a unique pre-upgrade active-signer match into `vault_roots`.
-  pub on_pin_vault_root : Option[(String, String) -> Unit]
 }
 
 pub fn PersonalLockSources::empty() -> PersonalLockSources {
@@ -46,21 +41,16 @@ pub fn PersonalLockSources::empty() -> PersonalLockSources {
     vaults: [],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
-    on_pin_vault_root: None,
   }
 }
 
 struct FoldedPerson {
   genesis : String
   head : String
-  genesis_at : Int64
   non_removal_at : Int64
+  genesis_at : Int64
   chain : Array[form::Json]
-  /// Active (non-removed) devices at the current head — used for authorization.
   devices : Array[lock::PersonDevice]
-  /// All verified devices/sign_keys ever declared in `genesis`/`device` entries — used only to preserve
-  /// vault/box root selection when the vault-signing device itself is later removed.
-  historical_devices : Array[lock::PersonDevice]
 }
 
 fn sub_of_chain(chain : Array[form::Json]) -> Option[String] {
@@ -76,53 +66,6 @@ fn sub_of_chain(chain : Array[form::Json]) -> Option[String] {
       }
     }
     _ => None
-  }
-}
-
-fn record_hist_device(hist : form::OrderedMap[lock::PersonDevice], dev_opt : Option[form::Json]) -> Unit {
-  let id = match form::json_field(dev_opt, "id") {
-    Some(form::Json::Str(s)) => s
-    _ => return
-  }
-  let key = match form::json_field(dev_opt, "key") {
-    Some(form::Json::Str(s)) => s
-    _ => ""
-  }
-  let label = match form::json_field(dev_opt, "label") {
-    Some(form::Json::Str(s)) => s
-    _ => ""
-  }
-  let sign_key : Option[String] = match form::json_field(dev_opt, "sign_key") {
-    Some(form::Json::Str(s)) => Some(s)
-    _ => None
-  }
-  let add_keys : Array[String] = match sign_key {
-    Some(sk) => [sk]
-    None => []
-  }
-  match hist.get(id) {
-    Some(prev) => {
-      let next_sk = match sign_key {
-        Some(sk) => Some(sk)
-        None => prev.sign_key
-      }
-      hist.set(id, lock::PersonDevice::{
-        key: if key != "" { key } else { prev.key },
-        id: id,
-        label: if label != "" { label } else { prev.label },
-        sign_key: next_sk,
-        sign_keys: merge_unique_strings(prev.sign_keys, add_keys),
-      })
-    }
-    None => {
-      hist.set(id, lock::PersonDevice::{
-        key: key,
-        id: id,
-        label: label,
-        sign_key: sign_key,
-        sign_keys: add_keys,
-      })
-    }
   }
 }
 
@@ -144,16 +87,17 @@ fn fold_one_person(
   } else {
     0.to_int64()
   }
-  let mut non_removal_at = genesis_at
-  let hist : form::OrderedMap[lock::PersonDevice] = form::OrderedMap::new()
-  for i in 0..<chain.length() {
-    let entry_opt = Some(chain[i])
-    let kind = match form::json_field(entry_opt, "kind") {
-      Some(form::Json::Str(k)) => k
-      _ => ""
+  // Track the newest non-`device.remove` entry timestamp so a late revocation pushed onto a retired root cannot
+  // outrank a newer replacement root in the no-vault/no-box fallback.
+  let mut non_removal_at : Int64 = genesis_at
+  let mut ei = 0
+  while ei < chain.length() {
+    let is_remove = match form::json_field(Some(chain[ei]), "kind") {
+      Some(form::Json::Str("device.remove")) => true
+      _ => false
     }
-    if kind != "device.remove" {
-      match form::json_field(entry_opt, "at") {
+    if !is_remove {
+      match form::json_field(Some(chain[ei]), "at") {
         Some(form::Json::Num(n)) => {
           let t = n.to_int64()
           if t > non_removal_at {
@@ -163,20 +107,15 @@ fn fold_one_person(
         _ => ()
       }
     }
-    if kind == "genesis" {
-      record_hist_device(hist, form::json_field(form::json_field(entry_opt, "body"), "device"))
-    } else if kind == "device" {
-      record_hist_device(hist, form::json_field(entry_opt, "body"))
-    }
+    ei = ei + 1
   }
   Some(FoldedPerson::{
     genesis: genesis,
     head: p.head,
-    genesis_at: genesis_at,
     non_removal_at: non_removal_at,
+    genesis_at: genesis_at,
     chain: chain,
     devices: p.devices.values(),
-    historical_devices: hist.values(),
   })
 }
 
@@ -215,14 +154,14 @@ fn bare_lock_state(
   }
 }
 
-fn lock_of_devices(ws : String, sub : String, genesis : String, dev_list : Array[lock::PersonDevice]) -> lock::LockState {
+fn lock_of_one(ws : String, sub : String, f : FoldedPerson) -> lock::LockState {
   let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
   members.set(sub, lock::Member::{ sub: sub, email: "", role: "member" })
   let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
   let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
   let mut i = 0
-  while i < dev_list.length() {
-    let d = dev_list[i]
+  while i < f.devices.length() {
+    let d = f.devices[i]
     let sign_key = match d.sign_key {
       Some(k) => Some(k)
       None => match devices.get(d.id) {
@@ -249,7 +188,7 @@ fn lock_of_devices(ws : String, sub : String, genesis : String, dev_list : Array
     i = i + 1
   }
   let persons : form::OrderedMap[String] = form::OrderedMap::new()
-  persons.set(sub, genesis)
+  persons.set(sub, f.genesis)
   bare_lock_state(ws, members, devices, sign_keys, persons)
 }
 
@@ -268,10 +207,10 @@ fn device_has_key(d : lock::PersonDevice, key : String) -> Bool {
   false
 }
 
-fn dev_list_has_key(devs : Array[lock::PersonDevice], key : String) -> Bool {
+fn log_has_key(f : FoldedPerson, key : String) -> Bool {
   let mut i = 0
-  while i < devs.length() {
-    if device_has_key(devs[i], key) {
+  while i < f.devices.length() {
+    if device_has_key(f.devices[i], key) {
       return true
     }
     i = i + 1
@@ -279,23 +218,15 @@ fn dev_list_has_key(devs : Array[lock::PersonDevice], key : String) -> Bool {
   false
 }
 
-fn dev_list_has_device(devs : Array[lock::PersonDevice], dev_id : String) -> Bool {
+fn log_has_device(f : FoldedPerson, dev_id : String) -> Bool {
   let mut i = 0
-  while i < devs.length() {
-    if devs[i].id == dev_id {
+  while i < f.devices.length() {
+    if f.devices[i].id == dev_id {
       return true
     }
     i = i + 1
   }
   false
-}
-
-fn folded_person_better(a : FoldedPerson, b : FoldedPerson) -> Bool {
-  a.non_removal_at > b.non_removal_at ||
-  (
-    a.non_removal_at == b.non_removal_at &&
-    (a.genesis_at > b.genesis_at || (a.genesis_at == b.genesis_at && a.genesis > b.genesis))
-  )
 }
 
 fn choose_person_log(
@@ -305,72 +236,26 @@ fn choose_person_log(
   vaults : Array[VaultRecordSummary],
   boxes : Array[BoxCertSummary],
   cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
-  on_pin_vault_root : Option[(String, String) -> Unit],
 ) -> FoldedPerson {
   if logs.length() == 1 {
     return logs[0]
   }
-  // 1a. Recorded authoritative vault-to-genesis association (`vault_roots`).
+  // 1. Prefer a log that signed an active own vault of `sub`.
   let mut vi = 0
   while vi < vaults.length() {
     let v = vaults[vi]
-    if v.owner == sub && !v.deleted {
-      match v.root {
-        Some(pinned) => {
-          let mut li = 0
-          while li < logs.length() {
-            if logs[li].genesis == pinned {
-              return logs[li]
-            }
-            li = li + 1
-          }
-        }
-        None => ()
-      }
-    }
-    vi = vi + 1
-  }
-  // 1b. Pre-upgrade / unrecorded vaults: active head signer match first (migrate unique match to `vault_roots`).
-  let mut ai = 0
-  while ai < vaults.length() {
-    let v = vaults[ai]
-    if v.owner == sub && !v.deleted && v.sig_key != "" {
-      let matches : Array[FoldedPerson] = []
-      let mut li = 0
-      while li < logs.length() {
-        if dev_list_has_key(logs[li].devices, v.sig_key) {
-          matches.push(logs[li])
-        }
-        li = li + 1
-      }
-      if matches.length() > 0 {
-        if matches.length() == 1 && v.vault_scope != "workspace" && v.id != "" {
-          match on_pin_vault_root {
-            Some(pin) => pin(v.id, matches[0].genesis)
-            None => ()
-          }
-        }
-        return matches[0]
-      }
-    }
-    ai = ai + 1
-  }
-  // 1c. Historical verified signer fallback when no root holds the vault signer active.
-  let mut hi = 0
-  while hi < vaults.length() {
-    let v = vaults[hi]
     if v.owner == sub && !v.deleted && v.sig_key != "" {
       let mut li = 0
       while li < logs.length() {
-        if dev_list_has_key(logs[li].historical_devices, v.sig_key) {
+        if log_has_key(logs[li], v.sig_key) {
           return logs[li]
         }
         li = li + 1
       }
     }
-    hi = hi + 1
+    vi = vi + 1
   }
-  // 2. Box certificates (newest first): active device match, then verified historical device fallback.
+  // 2. Else prefer the log verified by the newest box certificate (`at` descending).
   let sorted_boxes : Array[BoxCertSummary] = []
   let mut bi = 0
   while bi < boxes.length() {
@@ -394,27 +279,23 @@ fn choose_person_log(
     let cert = sorted_boxes[ci]
     let mut li = 0
     while li < logs.length() {
-      if dev_list_has_device(logs[li].devices, cert.device) && cert_ok(lock_of_devices(ws, sub, logs[li].genesis, logs[li].devices), cert) {
+      if log_has_device(logs[li], cert.device) && cert_ok(lock_of_one(ws, sub, logs[li]), cert) {
         return logs[li]
       }
       li = li + 1
     }
-    let mut hli = 0
-    while hli < logs.length() {
-      if dev_list_has_device(logs[hli].historical_devices, cert.device) && cert_ok(lock_of_devices(ws, sub, logs[hli].genesis, logs[hli].historical_devices), cert) {
-        return logs[hli]
-      }
-      hli = hli + 1
-    }
     ci = ci + 1
   }
-  // 3. Else (no active vault or box yet) pick highest `(non_removal_at, genesis_at, genesis)` descending so an
-  //    archived root receiving a late `device.remove` never flips selection back to the retired root.
+  // 3. Else pick the newest log by `(non_removal_at, genesis_at, genesis)` descending.
   let mut best = logs[0]
   let mut k = 1
   while k < logs.length() {
-    if folded_person_better(logs[k], best) {
-      best = logs[k]
+    let cur = logs[k]
+    let better = cur.non_removal_at > best.non_removal_at ||
+    (cur.non_removal_at == best.non_removal_at && cur.genesis_at > best.genesis_at) ||
+    (cur.non_removal_at == best.non_removal_at && cur.genesis_at == best.genesis_at && cur.genesis >= best.genesis)
+    if better {
+      best = cur
     }
     k = k + 1
   }
@@ -451,26 +332,7 @@ fn select_person_logs(
   let mut ei = 0
   while ei < entries.length() {
     let (sub, logs) = entries[ei]
-    // Persist unique pre-upgrade vault->root matches even when only 1 log is currently kept.
-    if logs.length() == 1 {
-      match sources.on_pin_vault_root {
-        Some(pin) => {
-          let only = logs[0]
-          let mut vi = 0
-          while vi < sources.vaults.length() {
-            let v = sources.vaults[vi]
-            if v.owner == sub && !v.deleted && v.vault_scope != "workspace" && v.id != "" && v.root is None && v.sig_key != "" {
-              if dev_list_has_key(only.devices, v.sig_key) {
-                pin(v.id, only.genesis)
-              }
-            }
-            vi = vi + 1
-          }
-        }
-        None => ()
-      }
-    }
-    let chosen = choose_person_log(ws, sub, logs, sources.vaults, sources.boxes, sources.cert_ok, sources.on_pin_vault_root)
+    let chosen = choose_person_log(ws, sub, logs, sources.vaults, sources.boxes, sources.cert_ok)
     picked.set(sub, chosen)
     ei = ei + 1
   }

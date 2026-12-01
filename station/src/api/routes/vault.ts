@@ -270,7 +270,6 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
           ) {
             return refuse(400, "vault_invalid", "explicit join approval must wrap the vault key for the approved device and box");
           }
-          const rootGenesis = next.scope !== "workspace" && !next.deleted ? l.persons.get(next.owner) : undefined;
           let writeRes: "saved" | "conflict" | "join_cancelled";
           try {
             if (approveJoin !== undefined || addedSubs.length > 0) {
@@ -280,10 +279,9 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
                 approveJoin,
                 isValidAsk: (a) => joinAskOk(l, a) === null,
                 isActiveDismiss: (d) => joinDismissOk(l, targetVault, d) === null,
-                rootGenesis,
               });
             } else {
-              writeRes = vaults.putVaultIf(next, held?.body ?? null, rootGenesis) ? "saved" : "conflict";
+              writeRes = vaults.putVaultIf(next, held?.body ?? null) ? "saved" : "conflict";
             }
           } catch (error) {
             if (!isDeletedVaultWrite(error)) throw error;

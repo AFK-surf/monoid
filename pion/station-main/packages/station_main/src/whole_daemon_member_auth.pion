@@ -298,16 +298,13 @@ fn upsert_and_save_person_chain(
   for i in 0..<prev.length() {
     let (g, es) = prev[i]
     if g == pin {
-      // Update in place so existing roots keep their immutable first-seen order in person-chains.json.
-      updated.push((pin, entries))
       found = true
     } else {
       updated.push((g, es))
     }
   }
-  if !found {
-    updated.push((pin, entries))
-  }
+  updated.push((pin, entries))
+  let _ = found
   // (none let go for it: a chain past `PERSON_CHAINS_A_PERSON` is refused as it is brought, `store_person_chain_and_save`;
   // this one is the log a workspace binds its person by, or its root's, which never count against it)
   cloud.set_person_chains(updated)

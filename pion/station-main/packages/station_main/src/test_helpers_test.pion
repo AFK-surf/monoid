@@ -165,7 +165,6 @@ fn mem_job_fs_port(now_ms : () -> Int64) -> station_jobs::FsPort {
 
 fn stub_vault_store() -> station_vault::VaultStore {
   let vaults : Map[String, String] = Map::new()
-  let vault_roots : Map[String, String] = Map::new()
   let mut port_ref : Array[Option[station_vault::VaultDbPort]] = [None]
   let port = station_vault::VaultDbPort::{
     exec: fn(_sql : String) -> Result[Unit, sql_db::SqlError] { Ok(()) },
@@ -176,27 +175,6 @@ fn stub_vault_store() -> station_vault::VaultStore {
         let body = match params[3] { base_codec::Json::Str(s) => s; _ => "" }
         vaults.set(ws + "\x00" + id, body)
         return Ok(1)
-      }
-      if sql.contains("INSERT OR IGNORE INTO vault_roots") && params.length() >= 3 {
-        let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
-        let id = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
-        let genesis = match params[2] { base_codec::Json::Str(s) => s; _ => "" }
-        let k = ws + "\x00" + id
-        if !vault_roots.contains(k) {
-          vault_roots.set(k, genesis)
-          return Ok(1)
-        }
-        return Ok(0)
-      }
-      if sql.contains("DELETE FROM vault_roots") && params.length() >= 2 {
-        let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
-        let id = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
-        let k = ws + "\x00" + id
-        if vault_roots.contains(k) {
-          vault_roots.remove(k)
-          return Ok(1)
-        }
-        return Ok(0)
       }
       Ok(0)
     },
@@ -222,27 +200,6 @@ fn stub_vault_store() -> station_vault::VaultStore {
       Ok(None)
     },
     all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
-      if sql.contains("FROM vault_roots") && params.length() >= 1 {
-        let want_ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
-        let prefix = want_ws + "\x00"
-        let rows : Array[Map[String, base_codec::Json]] = []
-        let ks = vault_roots.keys()
-        for i in 0..<ks.length() {
-          if ks[i].starts_with(prefix) {
-            match vault_roots.get(ks[i]) {
-              Some(genesis) => {
-                let id = ks[i].slice(prefix.length(), ks[i].length())
-                let m : Map[String, base_codec::Json] = Map::new()
-                m.set("id", base_codec::json_str(id))
-                m.set("genesis", base_codec::json_str(genesis))
-                rows.push(m)
-              }
-              None => ()
-            }
-          }
-        }
-        return Ok(rows)
-      }
       if sql.contains("FROM vaults") && params.length() >= 1 {
         let want_ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
         let rows : Array[Map[String, base_codec::Json]] = []

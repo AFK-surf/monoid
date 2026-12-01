@@ -37,12 +37,6 @@ pub let VAULT_STORE_SCHEMA : String =
 "  body TEXT NOT NULL,\n" +
 "  PRIMARY KEY (ws, device)\n" +
 ");\n" +
-"CREATE TABLE IF NOT EXISTS vault_roots (\n" +
-"  ws TEXT NOT NULL,\n" +
-"  id TEXT NOT NULL,\n" +
-"  genesis TEXT NOT NULL,\n" +
-"  PRIMARY KEY (ws, id)\n" +
-") WITHOUT ROWID;\n" +
 "CREATE TABLE IF NOT EXISTS vault_member_lookup (\n" +
 "  ws TEXT NOT NULL,\n" +
 "  sub TEXT NOT NULL,\n" +
@@ -768,10 +762,6 @@ pub fn VaultStore::put_vault(self : VaultStore, v : form::Json) -> Result[Unit, 
         Err(e) => return Err(e)
       }
       match (txdb.run)("DELETE FROM vault_joins WHERE ws = ? AND vault = ?", [base_codec::json_str(ws), base_codec::json_str(id)]) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      match (txdb.run)("DELETE FROM vault_roots WHERE ws = ? AND id = ?", [base_codec::json_str(ws), base_codec::json_str(id)]) {
         Ok(_) => Ok(())
         Err(e) => Err(e)
       }
@@ -782,61 +772,8 @@ pub fn VaultStore::put_vault(self : VaultStore, v : form::Json) -> Result[Unit, 
   }
 }
 
-fn vault_is_hex64(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = s[i].to_int()
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
-/// Recorded authoritative personal-lock genesis for each personal vault in `ws` (`vault_id -> genesis`).
-pub fn VaultStore::vault_roots(self : VaultStore, ws : String) -> Result[Map[String, String], String] {
-  let out : Map[String, String] = Map::new()
-  match (self.db.all)(
-    "SELECT id, genesis FROM vault_roots WHERE ws = ?",
-    [base_codec::json_str(ws)],
-  ) {
-    Ok(rows) => {
-      for i in 0..<rows.length() {
-        match (row_str(rows[i], "id"), row_str(rows[i], "genesis")) {
-          (Some(id), Some(g)) if id != "" && vault_is_hex64(g) => out.set(id, g)
-          _ => ()
-        }
-      }
-      Ok(out)
-    }
-    Err(e) => Err(e.message)
-  }
-}
-
-/// Record the authoritative personal-lock genesis for a personal vault once (`INSERT OR IGNORE`).
-pub fn VaultStore::pin_vault_root(self : VaultStore, ws : String, id : String, genesis : String) -> Result[Unit, String] {
-  if id == "" || !vault_is_hex64(genesis) {
-    return Ok(())
-  }
-  match (self.db.run)(
-    "INSERT OR IGNORE INTO vault_roots (ws, id, genesis) VALUES (?, ?, ?)",
-    [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(genesis)],
-  ) {
-    Ok(_) => Ok(())
-    Err(e) => Err(e.message)
-  }
-}
-
-pub fn VaultStore::put_vault_if(
-  self : VaultStore,
-  v : form::Json,
-  previous : Option[String],
-  root_genesis : Option[String] = None,
-) -> VaultWriteResult {
-  self.put_vault_checked(v, previous, root_genesis=root_genesis)
+pub fn VaultStore::put_vault_if(self : VaultStore, v : form::Json, previous : Option[String]) -> VaultWriteResult {
+  self.put_vault_checked(v, previous)
 }
 
 /// Atomic vault CAS write with optional join-request approval precondition (`approve_join`, requiring exact
@@ -852,21 +789,12 @@ pub fn VaultStore::put_vault_checked(
   is_active_dismiss : Option[(form::Json) -> Bool] = None,
   prune_key_pairs : Array[(String, String)] = [],
   prune_removed_devices : Array[String] = [],
-  root_genesis : Option[String] = None,
 ) -> VaultWriteResult {
   let ws = json_str_f(v, "ws")
   let id = json_str_f(v, "id")
   let seq = json_i64_f(v, "seq")
   let body = form_to_json_string(v)
   let deleted = json_is_deleted(v)
-  let pin_genesis : Option[String] = if !deleted {
-    match root_genesis {
-      Some(g) if vault_is_hex64(g) => Some(g)
-      _ => None
-    }
-  } else {
-    None
-  }
   let db = self.db
   let do_save = fn(d : VaultDbPort) -> Result[Bool, sql_db::SqlError] {
     match previous {
@@ -886,7 +814,7 @@ pub fn VaultStore::put_vault_checked(
       }
     }
   }
-  let needs_tx = deleted || !(pin_genesis is None) || !(approve_join is None) || added_subs.length() > 0 || prune_key_pairs.length() > 0 || prune_removed_devices.length() > 0
+  let needs_tx = deleted || !(approve_join is None) || added_subs.length() > 0 || prune_key_pairs.length() > 0 || prune_removed_devices.length() > 0
   if !needs_tx {
     self.ver = self.ver + 1L
     return match do_save(db) {
@@ -982,21 +910,7 @@ pub fn VaultStore::put_vault_checked(
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      match (txdb.run)("DELETE FROM vault_roots WHERE ws = ? AND id = ?", [base_codec::json_str(ws), base_codec::json_str(id)]) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
     } else {
-      match pin_genesis {
-        Some(g) => match (txdb.run)(
-          "INSERT OR IGNORE INTO vault_roots (ws, id, genesis) VALUES (?, ?, ?)",
-          [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(g)],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        None => ()
-      }
       for i in 0..<added_subs.length() {
         match (txdb.run)(
           "UPDATE vault_joins SET joined_up_to = CASE WHEN at > joined_up_to THEN at ELSE joined_up_to END WHERE ws = ? AND vault = ? AND sub = ?",
@@ -1058,10 +972,6 @@ pub fn VaultStore::forget_vault(self : VaultStore, ws : String, id : String) -> 
       Err(e) => return Err(e)
     }
     match (txdb.run)("DELETE FROM vault_joins WHERE ws = ? AND vault = ?", p) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
-    match (txdb.run)("DELETE FROM vault_roots WHERE ws = ? AND id = ?", p) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
