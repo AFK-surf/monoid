@@ -1,0 +1,51 @@
+extern "C" fn host_wake_new() -> Int
+extern "C" fn host_wake(fd : Int) -> Unit
+extern "C" fn host_write_fin(fd : Int) -> Int
+
+// Closures cannot cross threads. Each registered wake action owns an eventfd
+// until the reactor unregisters it under the same lock used by cancel.
+pub struct CancelToken {
+  stopped : AtomicInt
+  wakes : Mutex[Array[Int]]
+}
+
+pub fn CancelToken::new() -> CancelToken {
+  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]) }
+}
+
+pub fn cancelled(t : CancelToken) -> Bool { t.stopped.load() != 0 }
+
+pub fn cancel(t : CancelToken) -> Unit {
+  let fds = t.wakes.lock()
+  if !cancelled(t) {
+    t.stopped.store(1)
+    for fd in fds { host_wake(fd) }
+  }
+  t.wakes.unlock()
+}
+
+pub fn subscribe(t : CancelToken) -> Int {
+  let fd = host_wake_new()
+  if fd >= 0 {
+    let fds = t.wakes.lock()
+    fds.push(fd)
+    if cancelled(t) { host_wake(fd) }
+    t.wakes.unlock()
+  }
+  fd
+}
+
+pub fn unsubscribe(w : World, t : CancelToken, fd : Int) -> Unit {
+  let fds = t.wakes.lock()
+  let mut i = 0
+  while i < fds.length() {
+    if fds[i] == fd {
+      fds[i] = fds[fds.length() - 1]
+      let _ = fds.pop()
+      tcp_close(w, fd)
+      break
+    }
+    i = i + 1
+  }
+  t.wakes.unlock()
+}
