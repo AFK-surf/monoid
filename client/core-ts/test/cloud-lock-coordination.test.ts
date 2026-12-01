@@ -1472,6 +1472,74 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   assert.equal(deletes3eB, 0, "Device B open(G2) MUST send 0 DELETEs and refuse to create a second root");
   assert.equal(entryHash(r3d.cloud.chains.get("ws")![0]!), g3d, "Cloud still preserves single root G");
 
+  // --- 3f. Astra R14 P1: stale head H0 naming [S1] MUST bind &head=H0 on direct DELETE & 409 retry so Cloud at H1 (added S2) returns 409 and preserves H1; and readLockOnce resetGenesis (allowOther=false) rejects `"other"` probe ---
+  const r3f = await rig(() => ({}), undefined, [S1, S2B], [], undefined, [], ownerView);
+  const inner3f = r3f.core.inner;
+  const s3fSigner = await inner3f.runner.run(Signer.make(r3f.host));
+  const h0Entry = wsGenesis("ws", s3fSigner, true, [{ key: S1, name: "studio" }], g.keys, ME, []);
+  const h0Hash = entryHash(h0Entry);
+  const h1Entry = s3fSigner.sign(next("ws", { seq: 0, hash: h0Hash, genesis: h0Hash }, 1005, "station", { key: S2B, name: "studio 2" }));
+  const h1Hash = entryHash(h1Entry);
+  // Step 1: Device B observes S1 holding H0 (`named = [S1]`, `pinnedHeld = {S1}`).
+  let s1Chain3f: Entry[] = [h0Entry];
+  let s1Other3f: Head | null = null;
+  let deleteUrls3f: string[] = [];
+  let forceDelete503 = false;
+  r3f.cloud.chains.set("ws", [h0Entry, h1Entry]); // Cloud already advanced to H1 (adding S2B)!
+  inner3f.stations.requests.call = (addr, method, path) => {
+    if (path.startsWith("/lock")) {
+      if (addr.station === S1 && method === "GET") {
+        if (s1Other3f !== null) return Effect.succeed({ head: s1Other3f, entries: [], serves: ["told", "forks"] });
+        const h = s1Chain3f.length === 0 ? null : { seq: s1Chain3f.length - 1, hash: entryHash(s1Chain3f.at(-1)!), genesis: entryHash(s1Chain3f[0]!) };
+        return Effect.succeed({ head: h, entries: [...s1Chain3f], serves: ["told", "forks"] });
+      }
+      // S2B is unreachable from B!
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r3f.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deleteUrls3f.push(req.url);
+      if (forceDelete503) return new Status(503, { error: "unavailable" });
+      return r3f.cloud.reply(req);
+    }
+    return r3f.cloud.reply(req);
+  });
+  await inner3f.runner.run(read(inner3f, "ws"));
+  assert.equal(held(inner3f, "ws")?.head?.hash, h0Hash, "B confirmed H0 on S1");
+  // Step 2: S1 resets while S2B is unreachable; Cloud holds H1!
+  s1Chain3f = [];
+  await inner3f.runner.run(read(inner3f, "ws"));
+  await r3f.host.time.pass(200);
+  assert.equal(deleteUrls3f.length, 1, "B sent conditional DELETE bound to H0");
+  assert.equal(new URL(deleteUrls3f[0]!).searchParams.get("genesis"), h0Hash, "DELETE binds exact genesis");
+  assert.equal(new URL(deleteUrls3f[0]!).searchParams.get("head"), h0Hash, "DELETE binds exact head H0");
+  assert.equal(r3f.cloud.chains.get("ws")?.length, 2, "Cloud atomically returned 409 and preserved H1");
+  assert.equal(entryHash(r3f.cloud.chains.get("ws")!.at(-1)!), h1Hash);
+  // Step 3: B retries open() for G2 -> Cloud 409 returns H1 -> retry sees resetRec.head (H0) !== H1 -> 0 additional DELETEs!
+  await r3f.host.time.pass(2_000);
+  await assert.rejects(r3f.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
+  assert.equal(deleteUrls3f.length, 1, "409 retry MUST NOT delete H1 using stale H0 reset credential");
+  assert.equal(r3f.cloud.chains.get("ws")?.length, 2, "Cloud preserves H1 across retry");
+  // Step 4: Verify `readLockOnce` resetGenesis (`allowOther: false`) NEVER accepts `"other"` genesis on 409 retry!
+  r3f.cloud.chains.set("ws", [h0Entry]); // Cloud is at exact H0 now
+  deleteUrls3f = [];
+  s1Chain3f = [h0Entry];
+  await inner3f.runner.run(read(inner3f, "ws"));
+  forceDelete503 = true;
+  s1Chain3f = [];
+  await inner3f.runner.run(read(inner3f, "ws"));
+  await r3f.host.time.pass(200);
+  assert.equal(deleteUrls3f.length, 1, "direct DELETE hit 503 and persisted readLockOnce resetGenesis (allowOther=false)");
+  // Station S1 now holds a foreign genesis `otherHead` instead of `head: null` -> retry MUST refuse DELETE!
+  forceDelete503 = false;
+  s1Other3f = otherHead;
+  await r3f.host.time.pass(2_000);
+  await assert.rejects(r3f.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
+  assert.equal(deleteUrls3f.length, 1, "readLockOnce resetGenesis (allowOther=false) MUST NOT delete H0 when station holds foreign otherHead");
+  assert.equal(r3f.cloud.chains.get("ws")?.length, 1, "Cloud preserves H0 when allowOther=false probe sees foreign genesis");
+
   // --- 4. Astra R9 P1 #2 (readLockOnce missing `head`) + P2 #4 (open() stations[].pinned return shape on direct ACK & lost-ACK GET recovery) ---
   const r5 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
   const inner5 = r5.core.inner;

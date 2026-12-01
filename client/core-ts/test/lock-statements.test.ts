@@ -111,8 +111,10 @@ async function setUp(o: { root?: "me" | "alice" | "lost"; mine?: "owner" | "memb
   const headOf = (c: Entry[]): Head => ({ seq: c.length - 1, hash: entryHash(c[c.length - 1]!), genesis: entryHash(c[0]!) });
   const moved = signer.sign(next("ws", headOf([g0]), 1001, "moved", { root: gOf(root) }));
   const st = { chain: [g0, moved] as Entry[], logs: [alice, bob, xena, ...(o.root === "lost" ? [lost] : [])], bodies, brought: [] as Brought[], silent: false, own: me.chain as unknown as Entry[], asked: [] as Asked[], reset: false, opened: [] as Entry[][], rootout: false };
+  r.cloud.chains.set("ws", [...st.chain]);
   const g2 = o.two ? r.cloud.chains.get("w2")![0]! : null;
   const st2 = { chain: g2 === null ? [] : [g2, signer.sign(next("w2", headOf([g2]), 1001, "moved", { root: gOf(me) }))] as Entry[], logs: [] as Log[], bodies: bodies2, brought: [] as Brought[], silent: false };
+  if (o.two) r.cloud.chains.set("w2", [...st2.chain]);
   // (each workspace's stations its own chain, logs and bodies; s1's own log the same at all of them)
   const answer = (at: string, method: string, path: string, body: unknown, x: Omit<typeof st, "own" | "asked" | "reset" | "opened" | "rootout"> = st): Effect.Effect<unknown, CoreError> => {
     st.asked.push({ at, method, path, body: JSON.stringify(body ?? null) });

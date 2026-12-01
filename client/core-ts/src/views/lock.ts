@@ -1202,14 +1202,24 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         // whose lock was confirmed on a station — never one read only from Cloud — drops the cloud's copy conditionally
         // by genesis so a concurrent owner's new genesis is never clobbered; not when `was` is already disabled, where
         // the disable entry itself is being mirrored and must not race DELETE)
-        if (was?.head && was.cloudOnly !== true && HEX64.test(was.head.genesis)) {
+        if (was?.head && was.cloudOnly !== true && HEX64.test(was.head.genesis) && HEX64.test(was.head.hash)) {
           const seenPinned = pinnedHeld(inner, ws, was.head.genesis);
           const allNamedConfirmed = named.length > 0 && named.every((id) => seenPinned.has(id));
           letPinnedGo(inner, ws);
           if (allNamedConfirmed && !isUncertainOpen(inner, ws, was.head.genesis)) {
-            keepResetGenesis(inner, ws, was.head.genesis);
+            keepResetGenesis(inner, ws, was.head.genesis, was.head.hash, false);
             if (!off && get(view(inner, ws), "role") === "owner") {
-              inner.runner.fork(Effect.ignore(inner.provider.request(sub, "DELETE", `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}`, null, null)));
+              inner.runner.fork(
+                Effect.ignore(
+                  inner.provider.request(
+                    sub,
+                    "DELETE",
+                    `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}&head=${encodeURIComponent(was.head.hash)}`,
+                    null,
+                    null,
+                  ),
+                ),
+              );
             }
           }
         }
@@ -4268,22 +4278,22 @@ function clearUncertainOpen(inner: Inner, ws: string, genesis: string): void {
   else delete next.uncertainOpens;
   inner.data.put(SERVES, ws, next);
 }
-/// Genesis hash (and optional exact head hash for unconfirmed seq-0 `open()` cleanups) of a workspace lock that THIS
-/// device is authorized to conditionally DELETE on `409 lock_exists` once all named stations explicitly report `head: null`.
-function resetGenesisHeld(inner: Inner, ws: string): { genesis: string; head?: string } | null {
+/// Exact `(genesis, head)` of a workspace lock that THIS device is authorized to conditionally DELETE on `409 lock_exists`
+/// (binding the exact head version that produced the reset/refusal evidence so a newer same-root head on Cloud is never deleted).
+/// `allowOther` is true ONLY for definite-refusal seq-0 `open()` cleanups where stations hold a different genesis.
+function resetGenesisHeld(inner: Inner, ws: string): { genesis: string; head: string; allowOther: boolean } | null {
   const g = get(inner.data.record(SERVES, ws), "resetGenesis");
-  if (typeof g === "string" && g.length > 0) return { genesis: g };
-  if (isObject(g) && typeof g.genesis === "string" && g.genesis.length > 0) {
-    return typeof g.head === "string" && g.head.length > 0 ? { genesis: g.genesis, head: g.head } : { genesis: g.genesis };
+  if (isObject(g) && typeof g.genesis === "string" && HEX64.test(g.genesis) && typeof g.head === "string" && HEX64.test(g.head)) {
+    return { genesis: g.genesis, head: g.head, allowOther: g.allowOther === true };
   }
   return null;
 }
-function keepResetGenesis(inner: Inner, ws: string, genesis: string, head?: string): void {
-  if (isUncertainOpen(inner, ws, genesis)) return;
+function keepResetGenesis(inner: Inner, ws: string, genesis: string, head: string, allowOther = false): void {
+  if (!HEX64.test(genesis) || !HEX64.test(head) || isUncertainOpen(inner, ws, genesis)) return;
   const cur = resetGenesisHeld(inner, ws);
-  if (cur !== null && cur.genesis === genesis && cur.head === head) return;
+  if (cur !== null && cur.genesis === genesis && cur.head === head && cur.allowOther === allowOther) return;
   const r = inner.data.record(SERVES, ws);
-  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), resetGenesis: head ? { genesis, head } : genesis });
+  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), resetGenesis: allowOther ? { genesis, head, allowOther: true } : { genesis, head } });
 }
 function clearResetGenesis(inner: Inner, ws: string): void {
   const r = inner.data.record(SERVES, ws);
@@ -4291,13 +4301,12 @@ function clearResetGenesis(inner: Inner, ws: string): void {
   const { resetGenesis: _, ...rest } = r;
   inner.data.put(SERVES, ws, rest);
 }
-/// Unified eligibility predicate for 409-retry cleanup DELETE: requires a matching `resetGenesis` credential AND
-/// proof that `cloudHead.genesis` is NOT marked uncertain in `uncertainOpens`.
-function canRetryResetDelete(inner: Inner, ws: string, cloudHead: Head): { genesis: string; head?: string } | null {
+/// Unified eligibility predicate for 409-retry cleanup DELETE: requires a matching `(genesis, head)` `resetGenesis`
+/// credential AND proof that `cloudHead.genesis` is NOT marked uncertain in `uncertainOpens`.
+function canRetryResetDelete(inner: Inner, ws: string, cloudHead: Head): { genesis: string; head: string; allowOther: boolean } | null {
   if (isUncertainOpen(inner, ws, cloudHead.genesis)) return null;
   const resetRec = resetGenesisHeld(inner, ws);
-  if (resetRec === null || resetRec.genesis !== cloudHead.genesis) return null;
-  if (resetRec.head !== undefined && resetRec.head !== cloudHead.hash) return null;
+  if (resetRec === null || resetRec.genesis !== cloudHead.genesis || resetRec.head !== cloudHead.hash) return null;
   return resetRec;
 }
 /// Whether a removal of the root's person said here names the root's log (lock-statements.ts `cancelsOf`): only where
@@ -5273,11 +5282,9 @@ export class Lock {
         if (
           resetRec !== null
           && remReset > 1_000
-          && (yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.head !== undefined ? cloudHead.genesis : undefined))
+          && (yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.allowOther ? cloudHead.genesis : undefined))
         ) {
-          const delPath = resetRec.head
-            ? `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}&head=${encodeURIComponent(resetRec.head)}`
-            : `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}`;
+          const delPath = `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}&head=${encodeURIComponent(resetRec.head)}`;
           const del = yield* Effect.result(
             Effect.timeoutOption(self.#cloud("DELETE", delPath), Math.min(ASKED_MS, yield* remaining())),
           );
@@ -5465,7 +5472,7 @@ export class Lock {
                 const delOk = del._tag === "Success" && del.success._tag === "Some";
                 const delConflict = del._tag === "Failure" && (del.failure.status === 409 || del.failure.code === "lock_exists");
                 if (!delOk && !delConflict) {
-                  keepResetGenesis(inner, self.ws, head.genesis, head.hash);
+                  keepResetGenesis(inner, self.ws, head.genesis, head.hash, true);
                   yield* Effect.ignore(inner.data.writtenDurableForWorkspace(self.ws));
                 }
                 return yield* Effect.fail(new CoreError("lock_station_refused", "no station accepted the new workspace lock"));
