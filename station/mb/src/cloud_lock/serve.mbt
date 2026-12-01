@@ -104,13 +104,24 @@ pub fn left_of(cloud : Cloud, ws : String?, device : String, hello : Json?, sub 
         _ => ()
       }
     }
-    for id in admins {
-      if owners.length() >= approvers_most {
-        break
+    if need_owner {
+      owners
+    } else {
+      let half = approvers_most / 2
+      let admin_reserve = if admins.length() < half { admins.length() } else { half }
+      let owner_slots = if owners.length() < approvers_most - admin_reserve { owners.length() } else { approvers_most - admin_reserve }
+      let out : Array[String] = []
+      for i = 0; i < owner_slots; i = i + 1 {
+        out.push(owners[i])
       }
-      owners.push(id)
+      for id in admins {
+        if out.length() >= approvers_most {
+          break
+        }
+        out.push(id)
+      }
+      out
     }
-    owners
   }
   Some(jobj([("approvers", jstrs(approvers)), ("apps", Json::boolean(apps)), ("v", Json::number(2.0))]))
 }

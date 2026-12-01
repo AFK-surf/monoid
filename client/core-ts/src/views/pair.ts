@@ -52,7 +52,8 @@ import { type BoxCert, fromB64url } from "../vault/crypto.ts";
 import { type Checked, checkLock } from "../vault/lock-check.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { ownBuild } from "../station/oldest.ts";
-import { Lock, approvedHere, asked, baseOf, beginsFor, beginsHere, bindsHere, leftAppsIn, leftIn, leftLegacyIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
+import { Lock, approvedHere, asked, baseOf, beginsFor, beginsHere, bindsHere, leftAppsIn, leftIn, leftLegacyIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
+import type { Folded } from "../lock-moved.ts";
 import { BOX_KEY, type HandedVault, handoverForApproved, needsBoxForHandover, pairBoxCerts, previewHandoverVaults, takeHanded } from "./vault.ts";
 import type { Said } from "../lock-statements.ts";
 
@@ -211,6 +212,13 @@ function personalAsked(inner: Inner, hello: J): { key: string; later?: true; sub
   return account === undefined ? null : { key: later ? "" : key, ...(later ? { later: true as const } : {}), subs: mine, who: { sub: account.sub, email: account.email, name: account.name ?? "" } };
 }
 
+function helloWorkspaces(hello: J): { w: J; fallback: boolean }[] {
+  return [
+    ...arr(get(hello, "workspaces")).map((w) => ({ w, fallback: false })),
+    ...arr(get(hello, "fallbackWorkspaces")).map((w) => ({ w, fallback: true })),
+  ];
+}
+
 function placesFor(inner: Inner, hello: J, peer: string, me: string): { places: Asking["places"]; who: { sub: string; email: string; name: string } | null; off: string[] } {
   const signer = signerOf(inner);
   const now = Math.floor(inner.host.nowMs() / 1000);
@@ -218,7 +226,7 @@ function placesFor(inner: Inner, hello: J, peer: string, me: string): { places: 
   let who: { sub: string; email: string; name: string } | null = null;
   const off: string[] = [];
   if (signer === null || !inner.host.appKeys) return { places, who, off };
-  for (const w of arr(get(hello, "workspaces"))) {
+  for (const { w, fallback } of helloWorkspaces(hello)) {
     const ws = str(get(w, "ws")) ?? "";
     const account = inner.workspaces.owner(ws);
     const h = held(inner, ws);
@@ -230,8 +238,8 @@ function placesFor(inner: Inner, hello: J, peer: string, me: string): { places: 
         if (c !== null && c.sub !== "") off.push(ws);
         continue;
       }
-      const m = movedPlace(inner, w, ws, account, hello, peer, me, now);
-      if (m === null || (who !== null && m.c.sub !== who.sub)) continue;
+      const m = movedPlace(inner, w, ws, account, hello, peer, me, now, fallback);
+      if (m === null || (fallback && m.admit === undefined) || (who !== null && m.c.sub !== who.sub)) continue;
       if (who !== null && m.admit?.again === true) {
         if (who.email.trim().toLowerCase() !== m.admit.email.trim().toLowerCase()) continue;
         who = { sub: who.sub, email: m.admit.email, name: "" };
@@ -241,6 +249,7 @@ function placesFor(inner: Inner, hello: J, peer: string, me: string): { places: 
       places.push({ ws, sub: m.c.sub, account, moved: true, ...(m.admit !== undefined ? { admit: m.admit, joins: true } : {}) });
       continue;
     }
+    if (fallback) continue;
     let lock;
     try {
       lock = checkLock(h.entries, now);
@@ -282,7 +291,7 @@ function placesFor(inner: Inner, hello: J, peer: string, me: string): { places: 
 /// signs: an owner or admin lets nobody else's page in (fewer let in than on a chain, where one of theirs could let a
 /// member's first page in). An app is not let in here: its person's own devices put it on their log (the personal
 /// exchange, `personalAsked`), and every moved workspace of theirs follows that.
-function movedPlace(inner: Inner, w: J, ws: string, account: string, hello: J, peer: string, me: string, now: number): { c: { sub: string; email: string; name: string }; admit?: Admit } | null {
+function movedPlace(inner: Inner, w: J, ws: string, account: string, hello: J, peer: string, me: string, now: number, later = false): { c: { sub: string; email: string; name: string }; admit?: Admit } | null {
   const force = inForceOf(inner, ws);
   if (force.said !== "on") return null;
   const personal = inner.adb.personal();
@@ -301,8 +310,8 @@ function movedPlace(inner: Inner, w: J, ws: string, account: string, hello: J, p
   if (live(force.f.devices.get(peer), now) !== undefined) return null;
   const c = credentialOf(str(get(w, "credential")) ?? "", force.settings?.cloud_keys, ws, peer, now);
   if (c === null || c.sub === "") return null;
-  if (get(hello, "kind") === "web") return c.sub === account ? { c } : null;
-  const admit = admitOf(inner, ws, account, c, hello, peer);
+  if (get(hello, "kind") === "web") return !later && c.sub === account ? { c } : null;
+  const admit = admitOf(inner, ws, account, c, hello, peer, later);
   if (admit === null) return null;
   // For an existing roster entry (carried unbound with no app), display the roster's own email alone so an untrusted
   // cloud name cannot misidentify who in the roster is being bound.
@@ -310,11 +319,11 @@ function movedPlace(inner: Inner, w: J, ws: string, account: string, hello: J, p
   return { c: shown, admit };
 }
 
-/// Re-checks against this approver's own signed roster that `sub` is still eligible for a first-device admission:
-/// unbound to any personal lock, zero app devices on the roster, membership presence matching `expectedAgain`, and
-/// matching the roster's own email when `sub` is already in `members`.
-function firstAdmitRefusal(inner: Inner, ws: string, sub: string, expectedEmail: string, expectedAgain: boolean): CoreError | null {
-  const f = stateOf(inner, ws);
+/// Re-checks against the signed roster `f` (evaluated on the same `after` chain being signed, including pending
+/// statements) that `sub` is still eligible for a first-device admission: unbound to any personal lock, zero app
+/// devices on the roster, membership presence matching `expectedAgain`, and matching the roster's own email when `sub`
+/// is already in `members`.
+function firstAdmitRefusal(inner: Inner, ws: string, f: Folded, sub: string, expectedEmail: string, expectedAgain: boolean): CoreError | null {
   const existing = f.members.get(sub);
   const what = expectedEmail || nameOf(inner, ws);
   if (f.persons.has(sub) || [...f.devices.values()].some((d) => d.sub === sub && d.kind === "app")) {
@@ -335,18 +344,21 @@ function firstAdmitRefusal(inner: Inner, ws: string, sub: string, expectedEmail:
 /// Someone's first device where the chain moved (an app): who an owner's or admin's device here says a member, `member
 /// {sub, email, lock, role}`, `lock` the log of their own the hello brought (`log`), checked by the person logs' rules
 /// as the credential's person's (`sub`) with the asking device on it (its base key, the connection's peer). A member
-/// already bound to a personal lock or already listed with an app device on this approver's roster is refused here
-/// (never replaced under a first-device admission prompt); only newcomers and carried unbound members with zero app
-/// devices are admitted. For a carried member, the credential's email must match the signed roster's email for `sub`,
-/// and the roster's own email is written and shown. The role is what the person on this device chose as they added
-/// them here (views/lock.ts `notedRole`, else their carried roster role or a member), lowered to the view's where that
-/// is lower (a viewer, or one lowered elsewhere since): never an admin or an owner on the view's word alone. The rules
-/// decide whether this device may give it (`plan`, before the person is asked): one it may not, its note's or the
-/// view's (an admin's device and an owner), shows no code. Null: no code shown for it.
-export type Admit = { lock: string; role: string; email: string; again: boolean };
-function admitOf(inner: Inner, ws: string, account: string, c: { sub: string; email: string }, hello: J, peer: string): Admit | null {
+/// already bound to a personal lock or already listed with an app device on this approver's roster (including pending
+/// statements) is refused here (never replaced under a first-device admission prompt); only newcomers and carried
+/// unbound members with zero app devices are admitted. For a carried member, the credential's email must match the
+/// signed roster's email for `sub`, and the roster's own email is written and shown. For minimal fallback hellos
+/// (`later = true`), the personal log arrives with `confirm.later` after PAKE verifies the code (`admitLaterOf`). The
+/// role is what the person on this device chose as they added them here (views/lock.ts `notedRole`, else their carried
+/// roster role or a member), lowered to the view's where that is lower (a viewer, or one lowered elsewhere since):
+/// never an admin or an owner on the view's word alone. The rules decide whether this device may give it (`plan`,
+/// before the person is asked): one it may not, its note's or the view's (an admin's device and an owner), shows no
+/// code. Null: no code shown for it.
+export type Admit = { lock: string; role: string; email: string; again: boolean; later?: true };
+const LATER_LOCK_PLACEHOLDER = "0".repeat(64);
+function admitOf(inner: Inner, ws: string, account: string, c: { sub: string; email: string }, hello: J, peer: string, later = false): Admit | null {
   if (c.sub === account || c.email === "") return null;
-  const f = stateOf(inner, ws);
+  const f = stateWithOwn(inner, ws, account, inner.adb.personal().entriesWithPending(account));
   const role = f.members.get(account)?.role;
   if (role !== "owner" && role !== "admin") return null;
   // Never silently replace a member already bound to a personal lock or already holding an app device on the roster.
@@ -355,12 +367,15 @@ function admitOf(inner: Inner, ws: string, account: string, c: { sub: string; em
   const rosterEmail = existing?.email?.trim() ?? "";
   if (existing !== undefined && (rosterEmail === "" || rosterEmail.toLowerCase() !== c.email.trim().toLowerCase())) return null;
   const email = existing !== undefined ? rosterEmail : c.email;
-  const rawLogs = get(hello, "logs");
-  const log = (isObject(rawLogs) && Object.hasOwn(rawLogs, c.sub) && Array.isArray(rawLogs[c.sub]) ? rawLogs[c.sub] : arr(get(hello, "log"))) as Entry[];
-  if (log.length === 0 || utf8(JSON.stringify(log)).length > CARRY_BYTES) return null;
-  const chain = checkChain(log, c.sub);
-  if (chain === null || ![...chain.devices.values()].some((d) => d.id === peer)) return null;
-  const lock = entryHash(log[0]!);
+  let lock = LATER_LOCK_PLACEHOLDER;
+  if (!later) {
+    const rawLogs = get(hello, "logs");
+    const log = (isObject(rawLogs) && Object.hasOwn(rawLogs, c.sub) && Array.isArray(rawLogs[c.sub]) ? rawLogs[c.sub] : arr(get(hello, "log"))) as Entry[];
+    if (log.length === 0 || utf8(JSON.stringify(log)).length > CARRY_BYTES) return null;
+    const chain = checkChain(log, c.sub);
+    if (chain === null || ![...chain.devices.values()].some((d) => d.id === peer)) return null;
+    lock = entryHash(log[0]!);
+  }
   const viewed = str(arr(get(view(inner, ws), "members")).find((m) => m?.sub === c.sub)?.role);
   if (viewed !== "owner" && viewed !== "admin" && viewed !== "member" && viewed !== "viewer") return null;
   const again = existing !== undefined;
@@ -371,8 +386,8 @@ function admitOf(inner: Inner, ws: string, account: string, c: { sub: string; em
   if (noted !== null && movedPlan(inner, ws, account, c.sub, { lock, role: noted, email, again }) === null) return null;
   // (one the state names already, as a member the chain as it moved still names unbound with no app: their role there,
   // which their devices signed for, the note's where this device noted one; else a member; each lowered to the view's)
-  const a: Admit = { lock, role: lower(noted ?? existing?.role ?? "member", viewed), email, again };
-  return movedPlan(inner, ws, account, c.sub, a) === null ? null : a;
+  const a: Admit = { lock: later ? "" : lock, role: lower(noted ?? existing?.role ?? "member", viewed), email, again, ...(later ? { later: true as const } : {}) };
+  return movedPlan(inner, ws, account, c.sub, { ...a, lock }) === null ? null : a;
 }
 /// The lower of two roles (viewer, member, admin, owner): the view's word only lowers what this device noted.
 const RANKS = ["viewer", "member", "admin", "owner"];
@@ -393,7 +408,7 @@ const admitSaid = (sub: string, a: Admit): Said[] => [
 /// already contains that head, it is further ahead than the view and does not need to wait for it.
 function locksToRead(inner: Inner, hello: J): string[] {
   const workspaces = new Set<string>();
-  for (const w of arr(get(hello, "workspaces"))) {
+  for (const { w } of helloWorkspaces(hello)) {
     const ws = str(get(w, "ws"));
     if (ws === null || inner.workspaces.owner(ws) === null) continue;
     const v = view(inner, ws);
@@ -417,7 +432,13 @@ function locksToRead(inner: Inner, hello: J): string[] {
 /// Workspaces whose newer lock has not been read cannot yet be used to decide who may approve.
 function withoutLocks(hello: J, excluded: string[]): J {
   const blocked = new Set(excluded);
-  return { ...hello, workspaces: arr(get(hello, "workspaces")).filter((w) => !blocked.has(str(get(w, "ws")) ?? "")) };
+  return {
+    ...hello,
+    workspaces: arr(get(hello, "workspaces")).filter((w) => !blocked.has(str(get(w, "ws")) ?? "")),
+    ...(Array.isArray(get(hello, "fallbackWorkspaces"))
+      ? { fallbackWorkspaces: arr(get(hello, "fallbackWorkspaces")).filter((w) => !blocked.has(str(get(w, "ws")) ?? "")) }
+      : {}),
+  };
 }
 
 /// Verified moved-workspace requests whose local state on this approver may simply be behind:
@@ -436,7 +457,7 @@ function movedRefreshNeeded(inner: Inner, hello: J, peer: string, me: string): M
   if (signerOf(inner) === null || !inner.host.appKeys) return { lockWs: [], viewWs: [], personalSubs: [] };
   const now = Math.floor(inner.host.nowMs() / 1000);
   const personal = inner.adb.personal();
-  for (const w of arr(get(hello, "workspaces"))) {
+  for (const { w } of helloWorkspaces(hello)) {
     const ws = str(get(w, "ws"));
     if (ws === null) continue;
     const account = inner.workspaces.owner(ws);
@@ -497,7 +518,8 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
     const personalReads = new Map<string, RefreshOutcome>();
     const failedPersonal = new Set<string>();
     const failedViews = new Set<string>();
-    if ((loading !== null && arr(get(hello.value, "workspaces")).length > 0) || initialBegins.length > 0 || (needLock && (stale.length > 0 || (initialMoved !== null && hasMovedRefresh(initialMoved))))) {
+    const hasFallback = arr(get(hello.value, "fallbackWorkspaces")).length > 0;
+    if ((loading !== null && helloWorkspaces(hello.value).length > 0) || initialBegins.length > 0 || (needLock && (stale.length > 0 || (initialMoved !== null && hasMovedRefresh(initialMoved))))) {
       // A host stream read may continue after its waiting effect is interrupted. Keep the same read alive and use its
       // result as the first message after showing the code, so it cannot consume that message behind another read.
       const pending = yield* Effect.forkChild(Effect.orElseSucceed(d.next(), () => null));
@@ -628,15 +650,16 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
       });
       const otherFailed = [...failedLocks].some((ws) => !offSet.has(ws))
         || [...failedViews].some((ws) => !offSet.has(ws))
-        || [...failedPersonal].some((sub) => arr(get(hello.value, "workspaces")).some((w) => {
+        || [...failedPersonal].some((sub) => helloWorkspaces(hello.value).some(({ w }) => {
           const ws = str(get(w, "ws"));
           return ws !== null && !offSet.has(ws) && inner.workspaces.owner(ws) === sub;
         }));
       if (offUnconfirmed || otherFailed) return yield* d.send({ t: "no", error: "retry" });
       if (asked.off.length > 0) return yield* d.send({ t: "no", error: "off" });
       // (to a hello whose personal part comes with the confirmation, said with `later`: this device reads such a hello,
-      // so the new device knows its refusal is not that of a build from before it, `dial`)
-      return yield* d.send({ t: "no", error: "not_here", ...(get(get(hello.value, "personal"), "later") === true ? { later: true } : {}) });
+      // so the new device knows its refusal is not that of a build from before it, `dial`; similarly `admitCheck` for
+      // fallback first-device requests)
+      return yield* d.send({ t: "no", error: "not_here", ...(get(get(hello.value, "personal"), "later") === true ? { later: true } : {}), ...(hasFallback ? { admitCheck: true } : {}) });
     }
     // (their lock begun with nobody asked where it can be, so that its root goes with the code, `rootsOf`)
     if (personal !== null) for (const sub of personal.subs) yield* inner.adb.personal().beginForQuietly(sub);
@@ -660,7 +683,7 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
     const session = pairSession(peer, me, where);
     yield* Effect.ensuring(
       Effect.gen(function* () {
-        yield* d.send({ t: "code", workspaces: where });
+        yield* d.send({ t: "code", workspaces: where, ...(hasFallback ? { admitCheck: true } : {}) });
         let tries = 0;
         let expect: Uint8Array | null = null;
         const wrong = Effect.suspend(() => (tries >= PAIR_TRIES ? d.send({ t: "no", error: "tries" }) : d.send({ t: "wrong", left: PAIR_TRIES - tries })));
@@ -692,8 +715,13 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
             // (a line gone meanwhile holds back nothing it would sign: its answer is lost as before, `signedAnyway`)
             if (waitAsk) yield* Effect.ignore(d.send({ t: "asking" }));
             const beat = waitAsk ? yield* Effect.forkChild(Effect.forever(Effect.andThen(Effect.sleep(PAIR_ASK_BEAT_MS), Effect.ignore(d.send({ t: "asking" }))))) : null; // timer: a heartbeat
-            // (what it said of itself only now, the code proved: its key, name and box certificates, `personalAsked`)
+            // (what it said of itself only now, the code proved: its key, name and box certificates, `personalAsked`;
+            // or for a minimal fallback first-device hello, its personal log and device metadata, `admitLaterOf`)
             if (asking.personal?.later === true && !laterOf(asking, m.later)) {
+              if (beat !== null) yield* Fiber.interrupt(beat);
+              return yield* d.send({ t: "no", error: "denied" });
+            }
+            if (asking.places.some((p) => p.admit?.later === true) && !admitLaterOf(inner, asking, m.later)) {
               if (beat !== null) yield* Fiber.interrupt(beat);
               return yield* d.send({ t: "no", error: "denied" });
             }
@@ -737,6 +765,36 @@ function laterOf(a: Asking, later: unknown): boolean {
   a.label = (str(get(later, "label")) ?? "").slice(0, 120);
   a.signKey = a.kind === "app" ? str(get(later, "sign_key")) : null;
   if (a.kind === "app" && isObject(certs)) a.boxCerts = certs as Record<string, BoxCert>;
+  return true;
+}
+
+/// What a new device that asked with a minimal fallback hello (`fallbackWorkspaces`) sent with its confirmation
+/// (`later`): validates the personal log for each deferred admission place and fills its `lock` genesis hash and
+/// device metadata before signing. False if any log is missing, invalid, or rejected by the rules.
+function admitLaterOf(inner: Inner, a: Asking, later: unknown): boolean {
+  if (!isObject(later)) return false;
+  const rawLogs = get(later, "logs");
+  for (const p of a.places) {
+    if (p.admit?.later !== true) continue;
+    const log = (isObject(rawLogs) && Object.hasOwn(rawLogs, p.sub) && Array.isArray(rawLogs[p.sub]) ? rawLogs[p.sub] : arr(get(later, "log"))) as Entry[];
+    if (log.length === 0 || utf8(JSON.stringify(log)).length > CARRY_BYTES) return false;
+    const chain = checkChain(log, p.sub);
+    if (chain === null || ![...chain.devices.values()].some((d) => d.id === a.device)) return false;
+    const lock = entryHash(log[0]!);
+    const filled: Admit = { lock, role: p.admit.role, email: p.admit.email, again: p.admit.again };
+    if (movedPlan(inner, p.ws, p.account, p.sub, filled) === null) return false;
+    p.admit = filled;
+  }
+  const label = str(get(later, "label"));
+  if (label !== null) a.label = label.slice(0, 120);
+  const build = str(get(later, "build"));
+  if (build !== null) a.build = build.slice(0, 64);
+  if (a.kind === "app") {
+    const signKey = str(get(later, "sign_key"));
+    if (signKey !== null) a.signKey = signKey;
+    const certs = get(later, "boxCerts");
+    if (isObject(certs)) a.boxCerts = certs as Record<string, BoxCert>;
+  }
   return true;
 }
 
@@ -811,7 +869,7 @@ function approve(inner: Inner, a: Asking): Effect.Effect<J> {
     // names it, its hello bringing its log.
     for (const p of a.places.filter((x) => x.admit !== undefined)) {
       const admit = p.admit!;
-      const guard = () => firstAdmitRefusal(inner, p.ws, p.sub, admit.email, admit.again);
+      const guard = (f: Folded) => firstAdmitRefusal(inner, p.ws, f, p.sub, admit.email, admit.again);
       const said = yield* Effect.result(sayAdmit(inner, p.account, p.ws, admitSaid(p.sub, admit), admit.again ? admit.email : (a.email || a.name), guard));
       // (what this person noted as they added them here is used: it goes, `unnote`)
       if (said._tag === "Success") {
@@ -945,7 +1003,7 @@ function hide(inner: Inner, device: string): void {
 /// (ms, as this device saw it come); `confirmed`: the code's confirmation went to it (only then may it have signed this
 /// device in); `roots`: asked into its person's own locks, the root of each as it said it once it proved the code
 /// (`rootsOf`), by which a lock read elsewhere is taken where its answer is lost (`recoverJoined`).
-export type Met = { id: string; d: Duplex; workspaces: string[]; until?: number; confirmed?: boolean; roots?: Record<string, string> };
+export type Met = { id: string; d: Duplex; workspaces: string[]; until?: number; confirmed?: boolean; roots?: Record<string, string>; admitLater?: boolean };
 /// This device's try: how far it got, the trusted devices showing a code.
 /// `lost`: a trusted device that showed a code ended since, others still showing theirs (the code typed may be its).
 /// `approvedIn`, once `done`: the workspaces it was signed in to (of those it waited in, the others still wait).
@@ -956,8 +1014,10 @@ export type Met = { id: string; d: Duplex; workspaces: string[]; until?: number;
 /// device after a code was proved (`prove`). `asking`, while `checking`: the trusted device took the code and asks its
 /// person on its own screen (`tryOne`'s `asking`), which the page says (`checkingText`). `elsewhere`: the person whose
 /// lock kept by their stations beside the one pinned here this try joins (`personalBegin`'s `elsewhere`), its only one;
-/// `told`, the devices it dials for it; `later`, what it says of itself only with the confirmation (`tryOne`).
-export type Trying = { elsewhere?: string; told?: readonly Device[]; later?: J; state: "finding" | "code" | "checking" | "wrong" | "none" | "failed" | "done"; asking?: boolean; left?: number; error?: string; lost?: boolean; approvedIn?: string[]; workspaces: string[]; met: Map<string, Met>; run: number; approvers?: Map<string, string[]>; credentialErrors?: Map<string, string>; lockMoved?: (ws: string) => void; lockSigned?: (ws: string) => void; lockReading?: (ws: string) => void; searching?: boolean; lastEnds?: CoreError[]; offReread?: boolean; answering?: Map<string, Deferred.Deferred<void>> };
+/// `told`, the devices it dials for it; `later`, what it says of itself only with the confirmation (`tryOne`);
+/// `fallback`, workspaces using the pre-v2 station fallback; `admitLater`, deferred personal log and device metadata
+/// sent with `confirm.later` only to approvers that advertised `admitCheck: true` and proved the code.
+export type Trying = { elsewhere?: string; told?: readonly Device[]; later?: J; fallback?: Set<string>; admitLater?: J; state: "finding" | "code" | "checking" | "wrong" | "none" | "failed" | "done"; asking?: boolean; left?: number; error?: string; lost?: boolean; approvedIn?: string[]; workspaces: string[]; met: Map<string, Met>; run: number; approvers?: Map<string, string[]>; credentialErrors?: Map<string, string>; lockMoved?: (ws: string) => void; lockSigned?: (ws: string) => void; lockReading?: (ws: string) => void; searching?: boolean; lastEnds?: CoreError[]; offReread?: boolean; answering?: Map<string, Deferred.Deferred<void>> };
 
 const tryings = new WeakMap<Inner, Trying>();
 let runs = 0;
@@ -1047,10 +1107,11 @@ function drop(y: Trying): void {
 /// the devices that may approve it in them: its person's own that sign, and the owners' and admins' while the person
 /// has none that signs (their first; as the checked lock says, where it checks out: views/pair.ts `placesFor`).
 /// `approvers`: those of each workspace.
-function waitingIn(inner: Inner, base: string): { workspaces: string[]; approvers: Map<string, string[]>; needsApp: string[] } {
+function waitingIn(inner: Inner, base: string): { workspaces: string[]; approvers: Map<string, string[]>; needsApp: string[]; fallback: Set<string> } {
   const workspaces: string[] = [];
   const needsApp: string[] = [];
   const approvers = new Map<string, string[]>();
+  const fallback = new Set<string>();
   const signer = signerOf(inner);
   for (const [ws, sub] of inner.workspaces.owned()) {
     const h = held(inner, ws);
@@ -1087,16 +1148,24 @@ function waitingIn(inner: Inner, base: string): { workspaces: string[]; approver
         needsApp.push(ws);
         continue;
       }
-      const known = force.said === "on" ? f : fold(h.entries);
+      const known = force.said === "on" || force.said === "off" ? f : fold(h.entries);
       const hasApp = [...known.devices.values()].some((d) => d.id !== base && d.sub === sub && d.kind === "app" && typeof d.sign_key === "string");
       // Stations before left v2 return empty `left.approvers` for a carried unbound member who has no app device yet;
       // fall back to the moved chain's owners and admins only for those older stations, never overriding an explicit
       // empty list from a v2+ station.
       const carriedWithoutApp = force.said !== "on" && known.members.has(sub) && !known.persons.has(sub) && !hasApp;
-      if (left !== null && (left.length > 0 || !inner.host.appKeys || !carriedWithoutApp || !leftLegacyIn(inner, ws))) {
+      const isFallback = left !== null && left.length === 0 && inner.host.appKeys === true && carriedWithoutApp && leftLegacyIn(inner, ws);
+      if (left !== null && !isFallback) {
         approvers.set(ws, left.filter((id) => id !== base));
         continue;
       }
+      if (isFallback) fallback.add(ws);
+      // When falling back from a pre-v2 station without signed post-move bodies, avoid dialing admins removed since
+      // the move if the workspace view already lists current members.
+      const viewMembers = isFallback && force.said === "waiting" ? arr(get(view(inner, ws), "members")) : [];
+      const liveViewRoles = viewMembers.length > 0
+        ? new Map(viewMembers.flatMap((m) => (typeof m?.sub === "string" && typeof m?.role === "string" ? [[m.sub, m.role] as const] : [])))
+        : null;
       // (not someone's first device where the chain names them with an app of their own and binds them to no log: their
       // own devices approve it, `carriedUnbound`)
       const first = inner.host.appKeys === true && (!known.members.has(sub) || (!known.persons.has(sub) && !hasApp) || (force.said === "on" && known.persons.get(sub) !== personal.root(sub))) && !carriedUnbound(inner, ws, sub);
@@ -1109,11 +1178,22 @@ function waitingIn(inner: Inner, base: string): { workspaces: string[]; approver
         if (d.sub === sub) own.push(d.id as string);
         else if (first) {
           const role = known.members.get(d.sub)?.role;
+          if (liveViewRoles !== null) {
+            const vr = liveViewRoles.get(d.sub);
+            if (vr !== "owner" && vr !== "admin") continue;
+          }
           if (role === "owner") owners.push(d.id as string);
           else if (!needOwner && role === "admin") admins.push(d.id as string);
         }
       }
-      const ids = new Set([...own, ...owners, ...admins, ...(inner.host.appKeys === true ? [] : personal.approvers(sub).map((d) => d.id))]);
+      const candidates = needOwner
+        ? owners.slice(0, 16)
+        : (() => {
+            const adminReserve = Math.min(admins.length, 8);
+            const ownerSlots = Math.min(owners.length, 16 - adminReserve);
+            return [...owners.slice(0, ownerSlots), ...admins.slice(0, 16 - ownerSlots)];
+          })();
+      const ids = new Set([...own, ...candidates, ...(inner.host.appKeys === true ? [] : personal.approvers(sub).map((d) => d.id))]);
       ids.delete(base);
       approvers.set(ws, [...ids]);
       continue;
@@ -1134,7 +1214,7 @@ function waitingIn(inner: Inner, base: string): { workspaces: string[]; approver
     }
     approvers.set(ws, here);
   }
-  return { workspaces, approvers, needsApp };
+  return { workspaces, approvers, needsApp, fallback };
 }
 
 /// The log of its person's own an app brings to the moved workspaces it waits in (`admitOf` on the device it meets
@@ -1361,7 +1441,7 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
     const was = waitingIn(inner, base);
     const left = [...was.workspaces, ...was.needsApp].filter((ws) => leftIn(inner, ws) !== null);
     yield* Effect.forEach(left, (ws) => Effect.ignore(Effect.andThen(Effect.sync(() => refusedAgain(inner, ws)), read(inner, ws)), { log: "Unhandled", message: "left out: tried again" }), { concurrency: "unbounded", discard: true });
-    const { workspaces, approvers, needsApp } = waitingIn(inner, base);
+    const { workspaces, approvers, needsApp, fallback } = waitingIn(inner, base);
     // The accounts here whose devices a workspace lets in by their own lock, which this device is not on
     // (views/lock.ts `offOwnLock`): asked into it on the same code, by the devices on it (`personalAsked` there), so
     // that one code and one ask on the device showing it let this one in everywhere it waits.
@@ -1377,6 +1457,7 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
     if (workspaces.length === 0 && ownLocked.length === 0) return yield* Effect.fail(CoreError.invalid("this device waits in no workspace"));
     const y = trying(inner, [...workspaces, ...ownLocked.map(personOf)]);
     y.approvers = approvers;
+    y.fallback = fallback;
     // What it says of itself: an app's signing key, and each workspace's credential for its main endpoint.
     const signer = inner.host.appKeys ? yield* Effect.tapError(
       Effect.mapError(Signer.make(inner.host), (e) => CoreError.plainly("lock_key", e, t("core-misc.lock.keyNotKept", { error: asCoreError(e).message }))),
@@ -1453,6 +1534,7 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
         const boxed = inner.host.appKeys === true && signer !== null ? yield* Effect.orElseSucceed(pairBoxCerts(inner, base, signer, personalSubs, workspaces), () => null) : null;
         // (its build, as its requests say it: read by approving cores from before 2026-11-14, which noted it)
         const baseHello: J = { t: "hello", v: 1, workspaces: credentials, kind: inner.host.appKeys ? "app" : "web", label: prefs.deviceName(inner.data) ?? "", sign_key: signer?.id ?? null, build: ownBuild() || "0.1.0", ...(personalKey !== null ? { personal: { subs: personalSubs, key: personalKey } } : {}), ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
+        y.admitLater = { label: baseHello.label, sign_key: baseHello.sign_key, build: baseHello.build, ...(logs !== null ? { logs } : log !== null ? { log } : {}), ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
         const fullHello = buildPairHello(baseHello, logs, log);
         const fullFits = fullHello !== null
           && (!Array.isArray(fullHello.workspaces) || fullHello.workspaces.length === credentials.length)
@@ -1462,9 +1544,25 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
               : Object.keys(logs).length === 1 && fullHello.log !== undefined
           )));
         const helloFor = (id: string): J | null => {
-          if (fullFits) return fullHello;
-          const wsForId = new Set(y.workspaces.filter((ws) => (y.approvers?.get(ws) ?? []).includes(id)));
-          return buildPairHelloForPeer(baseHello, credentials, logs, log, wsForId, (ws) => inner.workspaces.owner(ws));
+          const fb = y.fallback;
+          const hasAnyFallback = fb !== undefined && fb.size > 0;
+          if (!hasAnyFallback && fullFits) return fullHello;
+          const wsForId = y.workspaces.filter((ws) => (y.approvers?.get(ws) ?? []).includes(id));
+          const fbForId = hasAnyFallback ? wsForId.filter((ws) => fb.has(ws)) : [];
+          const normalForId = new Set(wsForId.filter((ws) => !hasAnyFallback || !fb.has(ws)));
+          const fbCreds = fbForId.length > 0 ? credentials.filter((c) => fbForId.includes(c.ws as string)) : [];
+          // For a fallback-only peer (pre-v2 station), send a minimal hello containing only the fallback workspace
+          // credentials (no logs, no other workspaces, no device metadata) until an approver advertises `admitCheck`
+          // and proves the code.
+          if (fbCreds.length > 0 && normalForId.size === 0) {
+            const minimal: J = { t: "hello", v: 1, workspaces: [], fallbackWorkspaces: fbCreds, kind: "app", label: "", sign_key: null };
+            return utf8(JSON.stringify(minimal)).length <= MAX_HELLO_BYTES ? minimal : null;
+          }
+          const scoped = buildPairHelloForPeer(baseHello, credentials, logs, log, normalForId, (ws) => inner.workspaces.owner(ws));
+          if (scoped === null) return null;
+          if (fbCreds.length === 0) return scoped;
+          const combined = { ...scoped, fallbackWorkspaces: fbCreds };
+          return utf8(JSON.stringify(combined)).length <= MAX_HELLO_BYTES ? combined : null;
         };
         // A lock can move while credentials or devices are being sought. Follow it for this try, asking newly named
         // approvers too, but never dial one a second time after its seek ended: it may already be showing a code.
@@ -1501,6 +1599,7 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
           if (!looking(inner, y)) return;
           const current = waitingIn(inner, base);
           y.approvers = new Map([...current.approvers, ...personalApprovers]);
+          y.fallback = current.fallback;
           changed(inner, y);
           for (const ws of y.workspaces) {
             if (!credentialWorkspaces.has(ws) && !personalApprovers.has(ws)) continue;
@@ -1570,12 +1669,19 @@ function dial(inner: Inner, y: Trying, id: string, relays: string[], hello: J): 
       Effect.gen(function* () {
         yield* Effect.onError(d.send(hello), () => Effect.sync(() => d.close()));
         const answer = yield* Effect.orElseSucceed(Effect.timeoutOption(d.next(), PAIR_ANSWER_MS), () => null);
+        const askedFallback = arr(get(hello, "fallbackWorkspaces")).map((w) => str(get(w, "ws"))).filter((w): w is string => w !== null);
         // (no word from it, or this try over meanwhile, or another begun: nothing kept of it)
         if (answer === null || answer._tag === "None" || !looking(inner, y) || !isObject(answer.value) || answer.value.t !== "code") {
           // A device from before hellos whose personal part comes with the confirmation (`personalBegin`'s `elsewhere`)
           // reads such a hello as asking it nothing: it says so without `later`, and its person is to update it there.
-          if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "not_here" && answer.value.later !== true && y.later !== undefined && looking(inner, y)) {
-            if (!(y.lastEnds ??= []).some((e) => e.code === "pair_old_app")) y.lastEnds.push(new CoreError("pair_old_app", "the trusted device's app is too old for this request"));
+          // Similarly, an approver from before `admitCheck` ignores `fallbackWorkspaces` and answers `not_here`
+          // without `admitCheck: true`.
+          if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "not_here" && looking(inner, y)) {
+            const oldPersonal = answer.value.later !== true && y.later !== undefined;
+            const oldFallback = askedFallback.length > 0 && answer.value.admitCheck !== true;
+            if ((oldPersonal || oldFallback) && !(y.lastEnds ??= []).some((e) => e.code === "pair_old_app")) {
+              y.lastEnds.push(new CoreError("pair_old_app", "the trusted device's app is too old for this request"));
+            }
           }
           if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "retry" && looking(inner, y)) {
             d.close();
@@ -1597,7 +1703,19 @@ function dial(inner: Inner, y: Trying, id: string, relays: string[], hello: J): 
           d.close();
           return true;
         }
-        keep(inner, y, id, d, arr(answer.value.workspaces).filter((w): w is string => typeof w === "string"));
+        const admitChecked = answer.value.admitCheck === true;
+        let wsList = arr(answer.value.workspaces).filter((w): w is string => typeof w === "string");
+        if (askedFallback.length > 0 && !admitChecked) {
+          wsList = wsList.filter((w) => !askedFallback.includes(w));
+          if (wsList.length === 0) {
+            if (!(y.lastEnds ??= []).some((e) => e.code === "pair_old_app")) {
+              y.lastEnds.push(new CoreError("pair_old_app", "the trusted device's app is too old for this request"));
+            }
+            d.close();
+            return true;
+          }
+        }
+        keep(inner, y, id, d, wsList, askedFallback.length > 0 && admitChecked && wsList.some((w) => askedFallback.includes(w)));
         return true;
       }),
       Effect.sync(() => {
@@ -1620,7 +1738,7 @@ export function trying(inner: Inner, workspaces: string[]): Trying {
 /// too old; its end), and its code's time up with no word from it (PAIR_WAIT_MS and PAIR_GRACE_MS since it came), end
 /// it here at once. If another device is still being sought, keep looking; otherwise the last one ended says why
 /// (`endedText`), so the page asks again. What it answers a code typed is `tryOne`'s.
-export function keep(inner: Inner, y: Trying, id: string, raw: Duplex, workspaces: string[]): Met {
+export function keep(inner: Inner, y: Trying, id: string, raw: Duplex, workspaces: string[], admitLater = false): Met {
   const heard = Effect.runSync(Queue.unbounded<J | null>());
   const closed = Deferred.makeUnsafe<void>();
   const d: Duplex = {
@@ -1631,7 +1749,7 @@ export function keep(inner: Inner, y: Trying, id: string, raw: Duplex, workspace
       raw.close();
     },
   };
-  const m: Met = { id, d, workspaces, until: inner.host.nowMs() + PAIR_WAIT_MS };
+  const m: Met = { id, d, workspaces, until: inner.host.nowMs() + PAIR_WAIT_MS, ...(admitLater ? { admitLater: true } : {}) };
   // Whether it is still one of this try's, nothing being checked with it now: what it says then is said to nobody.
   const idle = () => tryings.get(inner) === y && y.met.get(id) === m && y.state !== "checking";
   const end = (why: CoreError) => {
@@ -1707,7 +1825,8 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
         changed(inner, y);
       }
     };
-    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, y.later));
+    const laterFor = (m: Met): J | undefined => (m.admitLater && y.admitLater ? { ...(y.later ?? {}), ...y.admitLater } : y.later);
+    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, laterFor(m)));
     const tryAll = (ms: Met[]) =>
       Effect.gen(function* () {
         const tried: (readonly [Met, Effect.Success<ReturnType<typeof attempt>>])[] = [];

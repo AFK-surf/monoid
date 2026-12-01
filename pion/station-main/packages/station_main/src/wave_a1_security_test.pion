@@ -1050,6 +1050,51 @@ test "refusal_left_carried_unbound_without_app_lists_owners_while_bound_and_with
   // 4) Dan (bound to personal lock, 0 devices here): keeps approvers=[], apps=false, v=2.
   let dan_s = left_of("sub-dan")
   test_wd_assert(dan_s.contains("\"approvers\":[]") && dan_s.contains("\"apps\":false") && dan_s.contains("\"v\":2"), "bound member without app keeps empty approvers with v=2: " + dan_s)
+
+  // 5) With 17 owners and 1 admin, a plain member still receives the admin within the 16-device cap
+  // while a carried unbound owner receives owners only.
+  let ws2 = "ws-left-balanced"
+  let cloud2 = r2_make_cloud_with_ws(ws2, st_pub, "/left-balanced")
+  let m2 : Array[form::Json] = [
+    form::Json::Obj([("sub", form::Json::Str("sub-lin")), ("email", form::Json::Str("lin@example.com")), ("role", form::Json::Str("owner"))]),
+    form::Json::Obj([("sub", form::Json::Str("sub-bob")), ("email", form::Json::Str("bob@example.com")), ("role", form::Json::Str("admin"))]),
+    form::Json::Obj([("sub", form::Json::Str("sub-frank")), ("email", form::Json::Str("frank@example.com")), ("role", form::Json::Str("owner"))]),
+    form::Json::Obj([("sub", form::Json::Str("sub-heidi")), ("email", form::Json::Str("heidi@example.com")), ("role", form::Json::Str("member"))]),
+  ]
+  let d2 : Array[form::Json] = [
+    form::Json::Obj([("id", form::Json::Str(lin_pub)), ("sub", form::Json::Str("sub-lin")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("Lin")), ("sign_key", form::Json::Str("ed25519:" + lin_pub))]),
+  ]
+  for oi in 0..<16 {
+    let (_, opub, _) = test_wd_seed(110 + oi)
+    let osub = "sub-own-" + oi.to_string()
+    m2.push(form::Json::Obj([("sub", form::Json::Str(osub)), ("email", form::Json::Str(osub + "@example.com")), ("role", form::Json::Str("owner"))]))
+    d2.push(form::Json::Obj([("id", form::Json::Str(opub)), ("sub", form::Json::Str(osub)), ("kind", form::Json::Str("app")), ("label", form::Json::Str(osub)), ("sign_key", form::Json::Str("ed25519:" + opub))]))
+  }
+  d2.push(form::Json::Obj([("id", form::Json::Str(bob_pub)), ("sub", form::Json::Str("sub-bob")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("Bob")), ("sign_key", form::Json::Str("ed25519:" + bob_pub))]))
+  let g2 = test_wd_sign_entry(lin_seed, lin_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws2)), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(1795000000.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("sub-lin")), ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])), ("rp_id", form::Json::Str("app.still.fail")), ("cloud_keys", form::Json::Obj([])),
+      ("members", form::Json::Arr(m2)), ("devices", form::Json::Arr(d2)), ("passkeys", form::Json::Arr([])),
+      ("stations", form::Json::Arr([form::Json::Obj([("key", form::Json::Str(st_pub)), ("name", form::Json::Str("St1"))])])), ("gateways", form::Json::Arr([])),
+    ])),
+  ])
+  let mv2 = test_wd_sign_entry(lin_seed, lin_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws2)), ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(test_wd_entry_hash(g2))), ("at", form::Json::Num(1795000001.0)), ("kind", form::Json::Str("moved")), ("body", form::Json::Obj([("root", form::Json::Str(lin_root))])),
+  ])
+  let _ = cloud2.take_lock([g2, mv2], Some(now_s))
+  cloud2.set_person_chains([(lin_root, [lin_gen])])
+  let left_of2 = fn(sub_id : String) -> String {
+    let ex = build_lock_refusal_extras(cloud2, ws2, ask_pub, None, None, Some(sub_id), now_s)
+    for i in 0..<ex.length() {
+      if ex[i].0 == "left" { return base_codec::json_stringify(ex[i].1) }
+    }
+    panic("missing left extra for " + sub_id)
+  }
+  let heidi2 = left_of2("sub-heidi")
+  test_wd_assert(heidi2.contains(bob_pub), "plain member must still receive admin Bob despite 17 owners: " + heidi2)
+  let frank2 = left_of2("sub-frank")
+  test_wd_assert(!frank2.contains(bob_pub), "carried owner must not receive admin Bob: " + frank2)
 }
 
 test "r2_p2_seen_devices_dirty_retry_and_per_sub_cap" {

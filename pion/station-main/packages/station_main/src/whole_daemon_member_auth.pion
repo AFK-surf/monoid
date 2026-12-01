@@ -1151,13 +1151,14 @@ fn build_lock_refusal_extras(
               }
             }
             let apps = own.length() > 0
-            if !bound && !apps && !need_owner {
-              for ai in 0..<admins.length() {
-                if owners.length() >= REFUSAL_APPROVERS_MOST { break }
-                owners.push(admins[ai])
-              }
+            let approvers = if bound || apps { own } else if need_owner { owners } else {
+              let out : Array[base_codec::Json] = []
+              let a_res = if admins.length() < REFUSAL_APPROVERS_MOST / 2 { admins.length() } else { REFUSAL_APPROVERS_MOST / 2 }
+              let o_cap = if owners.length() < REFUSAL_APPROVERS_MOST - a_res { owners.length() } else { REFUSAL_APPROVERS_MOST - a_res }
+              for oi in 0..<o_cap { out.push(owners[oi]) }
+              for ai in 0..<admins.length() { if out.length() >= REFUSAL_APPROVERS_MOST { break }; out.push(admins[ai]) }
+              out
             }
-            let approvers = if bound || apps { own } else { owners }
             extras.push((
               "left",
               base_codec::json_obj([

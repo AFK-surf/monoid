@@ -207,7 +207,13 @@ function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub
       if (role === "owner") owners.push(d.id);
       else if (!needOwner && role === "admin") admins.push(d.id);
     }
-    approvers = [...owners, ...admins].slice(0, APPROVERS_MOST);
+    if (needOwner) {
+      approvers = owners.slice(0, APPROVERS_MOST);
+    } else {
+      const adminReserve = Math.min(admins.length, Math.floor(APPROVERS_MOST / 2));
+      const ownerSlots = Math.min(owners.length, APPROVERS_MOST - adminReserve);
+      approvers = [...owners.slice(0, ownerSlots), ...admins.slice(0, APPROVERS_MOST - ownerSlots)];
+    }
   }
   return { approvers, apps, v: 2 };
 }

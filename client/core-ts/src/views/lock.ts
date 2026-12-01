@@ -494,6 +494,22 @@ function keepBodies(inner: Inner, ws: string, given: readonly unknown[]): boolea
 /// held is read for itself (its own `disable`, its stations keeping it, its entries) by `fold`.
 export const stateOf = (inner: Inner, ws: string, entries?: readonly Entry[]): Folded => inForceOf(inner, ws, entries).f;
 
+/// The workspace's effective roster evaluated with `sub`'s own log set to `ownChain` (including any pending entries
+/// not yet pinned at a station). Falls back to `stateOf` when `ownChain` matches the pinned log or `ws` has not moved.
+export function stateWithOwn(inner: Inner, ws: string, sub: string, ownChain: readonly Entry[]): Folded {
+  const h = held(inner, ws);
+  if (!h?.head) return stateOf(inner, ws);
+  const own = inner.adb.personal().root(sub);
+  if (!movedHere(inner, ws) || own === null || ownChain.length === 0) return stateOf(inner, ws, h.entries);
+  const pinned = inner.adb.personal().pinnedOf(sub);
+  if (ownChain.length === pinned.length && ownChain[ownChain.length - 1] === pinned[pinned.length - 1]) {
+    return stateOf(inner, ws, h.entries);
+  }
+  const chains = new Map(logsOf(inner, ws, false));
+  chains.set(own, ownChain);
+  return inForce(ws, h.entries, chains, bodiesHeld(inner, ws), inner.host.nowMs()).f;
+}
+
 /// Whether the chain held of `ws` moved to its people's logs: nothing is signed on it then (`lockMoved`).
 export const movedHere = (inner: Inner, ws: string): boolean => movedRoot(held(inner, ws)?.entries ?? []) !== null;
 
@@ -3735,11 +3751,11 @@ export function roster(inner: Inner, sub: string, ws: string, what: Roster): Eff
 /// cannot say again, is refused in the words of a change not allowed, nothing asked or signed. Taken, the state made
 /// here is to show what was meant; where it does not (someone decided otherwise meanwhile), it is told as a change that
 /// did not take effect (`notInEffect`). `{pending}` its row where no station of the workspace took it.
-function sayMoved(inner: Inner, sub: string, ws: string, meant: Said[], shown: { act: Act | null; name: string; role?: string }, reason: string, guard?: () => CoreError | null): Effect.Effect<unknown, CoreError> {
+function sayMoved(inner: Inner, sub: string, ws: string, meant: Said[], shown: { act: Act | null; name: string; role?: string }, reason: string, guard?: (f: Folded) => CoreError | null): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
-    const blocked = guard?.();
-    if (blocked) return yield* Effect.fail(blocked);
     const personal = inner.adb.personal();
+    const blocked = guard?.(stateWithOwn(inner, ws, sub, personal.entriesWithPending(sub)));
+    if (blocked) return yield* Effect.fail(blocked);
     const force = inForceOf(inner, ws);
     const root = force.root;
     const notAllowed = () => new CoreError("forbidden", t("core-misc.lock.notAllowed"));
@@ -3766,11 +3782,11 @@ function sayMoved(inner: Inner, sub: string, ws: string, meant: Said[], shown: {
           return plan(ws, root, chains, bodiesHeld(inner, ws), { genesis: own, sub, key }, binding && bind !== null ? [bind, ...meant] : meant, now(inner), moved, rootOut);
         };
         const named = rootOut ? rootNamed(root, logsOf(inner, ws, false)) : undefined;
-        const first = worked(personal.entries(sub), true);
+        const first = worked(personal.entriesWithPending(sub), true);
         if ("why" in first) return yield* Effect.fail(notAllowed());
         const salt = () => saltHex(inner);
         const r = yield* personal.say(sub, ws, (after) => {
-          const blockedNow = guard?.();
+          const blockedNow = guard?.(stateWithOwn(inner, ws, sub, after));
           if (blockedNow) return blockedNow;
           // (the binding said already, as the seed came in hand: not said again; else said here first)
           const p = worked(after, bindNeeded(inner, ws, sub) !== null);
@@ -3820,7 +3836,7 @@ export function movedWorks(inner: Inner, ws: string, sub: string, meant: Said[])
   let own = personal.root(sub), key = personal.keyId(sub);
   let bindKey: string | null = null;
   if (own !== null && key !== null && personal.standing(sub) === "member") {
-    chains.set(own, personal.entries(sub));
+    chains.set(own, personal.entriesWithPending(sub));
     bindKey = bindNeeded(inner, ws, sub)?.key ?? null;
   } else if (own === null && beginsHere(inner, ws, sub)) {
     const b = bindable(inner, ws, sub);
@@ -3916,7 +3932,7 @@ function bindsFor(inner: Inner, sub: string): Effect.Effect<{ ws: string; make: 
 
 /// Someone's first device let in where the chain moved (views/pair.ts `approve`): `meant` (their `member`, after the
 /// removal of what bound them before) said as any change of the list is (`sayMoved`), shown and asked as adding them.
-export function sayAdmit(inner: Inner, sub: string, ws: string, meant: Said[], name: string, guard?: () => CoreError | null): Effect.Effect<unknown, CoreError> {
+export function sayAdmit(inner: Inner, sub: string, ws: string, meant: Said[], name: string, guard?: (f: Folded) => CoreError | null): Effect.Effect<unknown, CoreError> {
   const shown = { act: "addMember" as const, name };
   return sayMoved(inner, sub, ws, meant, shown, actText(shown), guard);
 }

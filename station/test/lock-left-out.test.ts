@@ -111,6 +111,40 @@ test("a carried unbound member with no app device: owners only for an owner, own
   holdsNothingElse(rGrace);
 });
 
+test("a plain member with 17 owners and 1 admin still receives the admin within the 16-device cap while an owner applicant gets owners only", () => {
+  const w = world();
+  const origBody = w.first.body as { members: Record<string, unknown>[]; devices: Record<string, unknown>[]; [k: string]: unknown };
+  const extraOwners = Array.from({ length: 16 }, (_, i) => ({ sub: `owner${i}`, d: dev() }));
+  const body = {
+    ...origBody,
+    members: [
+      ...origBody.members,
+      ...extraOwners.map((o) => ({ sub: o.sub, email: `${o.sub}@x.com`, role: "owner" })),
+      { sub: "frank", email: "frank@x.com", role: "owner" },
+      { sub: "heidi", email: "heidi@x.com", role: "member" },
+    ],
+    devices: [
+      ...origBody.devices,
+      ...extraOwners.map((o) => ({ id: o.d.base.hex, sub: o.sub, kind: "app", label: o.sub, sign_key: o.d.signer.id })),
+    ],
+  };
+  w.first = signed({ v: 1, ws: WS, seq: 0, prev: null, at: 1000, kind: "genesis", body }, w.alice.app.signer);
+  w.moved = signed({ v: 1, ws: WS, seq: 1, prev: entryHash(w.first), at: 1000, kind: "moved", body: { root: w.alice.genesis } }, w.alice.app.signer);
+  handover(w);
+  const c = station(w);
+  for (const l of [w.alice, w.bob, w.carol]) bring(c, l);
+  // Plain member: 15 owners + 1 admin (bob) = 16, so offline owners cannot crowd out admins.
+  const rHeidi = refuse(c, dev(), "heidi");
+  assert.equal(rHeidi.left?.v, 2);
+  assert.equal(rHeidi.left?.approvers.length, 16);
+  assert.ok(rHeidi.left?.approvers.includes(w.bob.app.base.hex), "admin bob kept in 16-device cap despite 17 owners");
+  assert.ok(rHeidi.left?.approvers.includes(w.alice.app.base.hex), "owner alice included");
+  // Carried unbound owner: 16 owners only, never bob.
+  const rFrank = refuse(c, dev(), "frank");
+  assert.equal(rFrank.left?.approvers.length, 16);
+  assert.ok(!rFrank.left?.approvers.includes(w.bob.app.base.hex), "admin excluded for carried owner");
+});
+
 test("a station waiting for the root's log tells nobody left out", () => {
   const w = world();
   handover(w);

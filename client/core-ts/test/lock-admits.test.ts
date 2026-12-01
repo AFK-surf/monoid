@@ -184,11 +184,17 @@ async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: 
     const [trusted, phone] = await pipe();
     inner.runner.fork(serveTrusted(inner, id, ME, trusted));
     const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: ["ws", ...also].map((ws) => ({ ws, credential: g.credential(ws, id, sub, 4102444800, "member", claims) })), kind: "app", label: "Pixel", sign_key: "ed25519:" + "11".repeat(32), ...(log !== null ? { log } : {}) }), phone.next()));
-    return { phone, answer: first.ok as { t: string; workspaces?: string[]; error?: string } };
+    return { phone, answer: first.ok as { t: string; workspaces?: string[]; error?: string; admitCheck?: boolean } };
   };
-  const proveApp = async (phone: Awaited<ReturnType<typeof helloApp>>["phone"], id: string) => {
+  const helloFallbackApp = async (sub: string, id: string, claims?: { email?: string; name?: string }) => {
+    const [trusted, phone] = await pipe();
+    inner.runner.fork(serveTrusted(inner, id, ME, trusted));
+    const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], fallbackWorkspaces: [{ ws: "ws", credential: g.credential("ws", id, sub, 4102444800, "member", claims) }], kind: "app", label: "", sign_key: null }), phone.next()));
+    return { phone, answer: first.ok as { t: string; workspaces?: string[]; error?: string; admitCheck?: boolean } };
+  };
+  const proveApp = async (phone: Awaited<ReturnType<typeof helloApp>>["phone"], id: string, later?: unknown) => {
     const code = ((await prompts()).pairing as { device: string; code: string }[]).find((p) => p.device === id)!.code;
-    return run(tryOne(inner, { id: ME, d: phone, workspaces: ["ws"] }, id, code));
+    return run(tryOne(inner, { id: ME, d: phone, workspaces: ["ws"] }, id, code, undefined, undefined, later));
   };
   /// The bodies of this device's statements past what s1's log said before: kind, whom, role, log.
   const stated = () => own().filter((e) => e.kind === "ws").map((e) => {
@@ -197,7 +203,7 @@ async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: 
     return b === undefined ? "(no body)" : [b.kind, b.sub ?? "", b.role ?? "", typeof b.lock === "string" ? b.lock.slice(0, 6) : ""].join(" ").trim();
   });
   const members = () => [...inForceOf(inner, "ws").f.members].map(([sub, m]) => `${sub} ${m.role}`).sort().join(", ");
-  return { r, inner, st, st2, run, ask, said, own, asked, hello, prove, lets, me, bob, prompts, helloApp, proveApp, stated, members, xena, alice, bodies, elsewhere, g };
+  return { r, inner, st, st2, run, ask, said, own, asked, hello, prove, lets, me, bob, prompts, helloApp, helloFallbackApp, proveApp, stated, members, xena, alice, bodies, elsewhere, g };
 }
 
 test("a web page approved face to face where the chain moved: a `web` entry of the person's own log, the person asked once, let in until its `exp`", async () => {
@@ -1369,4 +1375,51 @@ test("carried unbound member first-device admission: enforces roster email match
   assert.equal(race.asked(), beforeRaceSign, "did not even prompt biometrics after guard failed");
   assert.deepEqual(race.stated(), [], "nothing signed");
   assert.equal(inForceOf(race.inner, "ws").f.persons.get("s2"), gOf(otherLock), "existing binding preserved");
+
+  // 5) Pending first-approval counter-case: first approval is signed while station is silent (pending, not pinned),
+  // so `stateOf` still shows s2 unbound; a second concurrent request for another root MUST be refused by the guard on
+  // `after` (never removing the pending admission), and a third arriving while pending receives no code.
+  const pend = await setUp({ view: s2View, keepCarriedS2: true });
+  const devA = key(6210).hex;
+  const devB = key(6211).hex;
+  const devC = key(6212).hex;
+  const logA = newcomer("s2", 6213, devA);
+  const logB = newcomer("s2", 6214, devB);
+  const logC = newcomer("s2", 6215, devC);
+  const rA = await pend.helloApp("s2", devA, logA.chain, [], { email: "b@x.com" });
+  const rB = await pend.helloApp("s2", devB, logB.chain, [], { email: "b@x.com" });
+  assert.deepEqual(rA.answer, { t: "code", workspaces: ["ws"] });
+  assert.deepEqual(rB.answer, { t: "code", workspaces: ["ws"] });
+  // Station silent -> first approval lands in personal lock pending tail (not pinned on station!).
+  pend.st.silent = true;
+  const doneA = await pend.proveApp(rA.phone, devA);
+  assert.equal(doneA.error, undefined, doneA.error?.message);
+  assert.equal(inForceOf(pend.inner, "ws").f.persons.has("s2"), false, "pinned stateOf still sees s2 unbound while first approval is pending");
+  assert.ok(pend.inner.adb.personal().entriesWithPending("s1").length > pend.inner.adb.personal().entries("s1").length, "first approval is in pending tail");
+  const pendingCountBefore = pend.inner.adb.personal().entriesWithPending("s1").length;
+  const askedBeforeB = pend.asked();
+  // Confirming B (which already had a code) MUST fail on `after` without prompting biometrics or signing member.remove.
+  const doneB = await pend.proveApp(rB.phone, devB);
+  assert.equal(doneB.error?.code, "pair_unsigned", "second request refused while first approval is pending");
+  assert.ok(doneB.error?.message.includes("b@x.com"), `conflict message names member: ${doneB.error?.message}`);
+  assert.equal(pend.asked(), askedBeforeB, "no biometrics prompt for second request");
+  assert.equal(pend.inner.adb.personal().entriesWithPending("s1").length, pendingCountBefore, "pending tail unchanged (first admission not removed)");
+  // A third request arriving while first is still pending gets no code at all.
+  assert.deepEqual((await pend.helloApp("s2", devC, logC.chain, [], { email: "b@x.com" })).answer, { t: "no", error: "not_here" });
+
+  // 6) Minimal fallbackWorkspaces hello on serveTrusted: advertises admitCheck: true, accepts log in confirm.later
+  // after PAKE for carried unbound s2, and refuses already-bound r3 with admitCheck: true.
+  const fb = await setUp({ view: s2View, keepCarriedS2: true });
+  const logFb = newcomer("s2", 6220);
+  const rFb = await fb.helloFallbackApp("s2", NEW, { email: "b@x.com", name: "Spoofed" });
+  assert.deepEqual(rFb.answer, { t: "code", workspaces: ["ws"], admitCheck: true });
+  const fbPrompt = ((await fb.prompts()).pairing as { device: string; name: string; email: string }[]).find((p) => p.device === NEW)!;
+  assert.equal(fbPrompt.email, "b@x.com");
+  assert.equal(fbPrompt.name, "");
+  const doneFb = await fb.proveApp(rFb.phone, NEW, { label: "Phone", sign_key: "ed25519:" + "11".repeat(32), log: logFb.chain });
+  assert.equal(doneFb.error, undefined, doneFb.error?.message);
+  assert.equal(inForceOf(fb.inner, "ws").f.persons.get("s2"), gOf(logFb), "bound via minimal fallback + confirm.later");
+  assert.equal(inForceOf(fb.inner, "ws").f.members.get("s2")?.email, "b@x.com");
+  // Already-bound r3 via minimal fallback hello is refused with admitCheck: true.
+  assert.deepEqual((await fb.helloFallbackApp("r3", key(6221).hex, { email: "c@x.com" })).answer, { t: "no", error: "not_here", admitCheck: true });
 });

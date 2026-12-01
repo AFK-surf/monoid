@@ -282,23 +282,32 @@ pub async fn left_of(k : Keeper, ws : String?, device : String, hello : Json, su
     }
   } else {
     let need_owner = s.members.get(sub).unwrap_or("") == "owner"
+    let owners : Array[Json] = []
     let admins : Array[Json] = []
     for _, d in s.devices {
       if d.kind != "app" {
         continue
       }
       let r = s.members.get(d.sub).unwrap_or("")
-      if r == "owner" && approvers.length() < approvers_most {
-        approvers.push(Json::string(d.id))
+      if r == "owner" && owners.length() < approvers_most {
+        owners.push(Json::string(d.id))
       } else if !need_owner && r == "admin" && admins.length() < approvers_most {
         admins.push(Json::string(d.id))
       }
     }
-    for id in admins {
-      if approvers.length() >= approvers_most {
-        break
+    let half = approvers_most / 2
+    let admin_reserve = if need_owner { 0 } else if admins.length() < half { admins.length() } else { half }
+    let owner_slots = if owners.length() < approvers_most - admin_reserve { owners.length() } else { approvers_most - admin_reserve }
+    for i = 0; i < owner_slots; i = i + 1 {
+      approvers.push(owners[i])
+    }
+    if !need_owner {
+      for id in admins {
+        if approvers.length() >= approvers_most {
+          break
+        }
+        approvers.push(id)
       }
-      approvers.push(id)
     }
   }
   Some({ "approvers": Json::array(approvers), "apps": Json::boolean(apps), "v": Json::number(2.0) })

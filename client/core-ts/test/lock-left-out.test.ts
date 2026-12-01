@@ -35,7 +35,7 @@ const CODE = "246810";
 const WEB_DAYS = 10;
 type J = any;
 /// What a trusted device answers once the code is confirmed (it signs what lets the new one in first), by its base id.
-type Approver = { where: (hello: J) => string[]; approve: (hello: J) => J | Promise<J> };
+type Approver = { where: (hello: J) => string[]; approve: (hello: J, confirm?: J) => J | Promise<J>; admitCheck?: boolean };
 
 /// `named`: s1 a member by X's log (`noApp`: a log no station was given, so naming no app of s1's). `web`: this core a
 /// web page. `waiting`: the station given no root's log. `older`: a station from before its refusal said `apps`.
@@ -45,7 +45,7 @@ type Approver = { where: (hello: J) => string[]; approve: (hello: J) => J | Prom
 /// core s1's new app.
 /// `webOnly`: s1 a member the chain names with this web page alone (no app, no log of theirs anywhere), put on the chain
 /// by alice's app before the move with ten days to run (`WEB_DAYS`): the state carries it by the chain until its `exp`.
-async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiting?: boolean; older?: boolean; preV2?: boolean; personHeld?: boolean; carried?: boolean; carriedNoApp?: boolean; unread?: boolean; rootLost?: boolean; webOnly?: boolean } = {}) {
+async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiting?: boolean; older?: boolean; preV2?: boolean; personHeld?: boolean; carried?: boolean; carriedNoApp?: boolean; carriedRole?: "owner" | "member"; viewMembers?: { sub: string; email: string; role: string }[]; unread?: boolean; rootLost?: boolean; webOnly?: boolean } = {}) {
   const g = grant();
   const settings = { origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys };
   const alice = new Log("r1"), bob = new Log("r2"), x = new Log("s1");
@@ -57,9 +57,10 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
   root.say("station", { key: A }, "ws");
   if (o.named) alice.say("member", { sub: "s1", email: "s1@x.com", lock: x.genesis, role: "member" }, "ws");
   const app = (l: Log) => ({ id: l.app.base.hex, sub: l.sub, kind: "app", label: `${l.sub}'s app`, sign_key: l.app.signer.id });
+  const s1Role = o.carriedRole ?? (o.rootLost || o.carriedNoApp ? "owner" : "member");
   const body = {
     owner: root.sub, ...settings, passkeys: [], stations: [{ key: A, name: "a" }], gateways: [],
-    members: [{ sub: "r1", email: "r1@x.com", role: "owner" }, { sub: "r2", email: "r2@x.com", role: "admin" }, ...(o.named || o.carried || o.carriedNoApp || o.rootLost || o.webOnly ? [{ sub: "s1", email: "s1@x.com", role: o.rootLost || o.carriedNoApp ? "owner" : "member" }] : [])],
+    members: [{ sub: "r1", email: "r1@x.com", role: "owner" }, { sub: "r2", email: "r2@x.com", role: "admin" }, ...(o.named || o.carried || o.carriedNoApp || o.rootLost || o.webOnly ? [{ sub: "s1", email: "s1@x.com", role: s1Role }] : [])],
     devices: [app(alice), app(bob), ...(o.named || o.carried || o.rootLost ? [app(x)] : [])],
   };
   const first = signed({ v: 1, ws: "ws", seq: 0, prev: null, at: 1000, kind: "genesis", body }, root.app.signer);
@@ -70,7 +71,7 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
   const moved = signed({ v: 1, ws: "ws", seq: before.length, prev: stationHash(before.at(-1)!), at: Math.max(1000, before.at(-1)!.at), kind: "moved", body: { root: root.genesis } }, root.app.signer);
   const r = await rig(() => ({ ws: first as unknown as Entry }), (host) => {
     if (o.web) host.appKeys = false;
-  }, [A], [A], undefined, [], { role: o.rootLost || o.carriedNoApp ? "owner" : "member", ...(o.unread ? { lock: null } : {}) });
+  }, [A], [A], undefined, [], { role: s1Role, ...(o.viewMembers ? { members: o.viewMembers } : {}), ...(o.unread ? { lock: null } : {}) });
   const clock = () => r.host.nowMs();
   // (the cloud's copy of a person's own lock, for the devices from before: it keeps none of s1's)
   // (`unread`: it keeps s1's, as it does for an app from before, read before any station answered)
@@ -176,14 +177,15 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
       if (a === undefined) return yield* there.send({ t: "no", error: "not_here" });
       const where = a.where(hello);
       // (one that would sign nothing for it shows no code, as views/pair.ts `serveTrusted` answers)
-      if (where.length === 0) return yield* there.send({ t: "no", error: "not_here" });
-      yield* there.send({ t: "code", workspaces: where });
+      if (where.length === 0) return yield* there.send({ t: "no", error: "not_here", ...(a.admitCheck ? { admitCheck: true } : {}) });
+      yield* there.send({ t: "code", workspaces: where, ...(a.admitCheck ? { admitCheck: true } : {}) });
       const m = (yield* there.next()) as J;
+      if (m === null || !m.y) return;
       const p = pakeStart(CODE, pairSession(base.hex, id, where), (b) => b.fill(5));
       const keys = pakeKeys(p, unhex(m.y), "trusted")!;
       yield* there.send({ t: "pake", y: hex(p.share), mac: hex(keys.mine) });
-      yield* there.next();
-      yield* there.send(yield* Effect.promise(() => Promise.resolve(a.approve(hello))));
+      const confirm = (yield* there.next()) as J;
+      yield* there.send(yield* Effect.promise(() => Promise.resolve(a.approve(hello, confirm))));
     }));
     return here;
   }));
@@ -925,16 +927,58 @@ test("a carried unbound member with no app device: refused with owner approvers,
   assert.equal((await w.c.locked())!.state!.members.get("s1")?.role, "owner", "owner role preserved");
 });
 
-test("a carried unbound member with no app device talking to an older pre-v2 station returning empty left.approvers on every refusal: app falls back to moved chain owners", async () => {
-  const w = await setUp({ carriedNoApp: true, preV2: true });
+test("a carried unbound member with no app device talking to an older pre-v2 station returning empty left.approvers on every refusal: sends minimal fallback hello, rejects old approvers lacking admitCheck, skips removed admins, and completes with an updated approver", async () => {
+  // 1) Old approver (does NOT advertise admitCheck: true) is rejected and never receives confirm/log.
+  const oldW = await setUp({ carriedNoApp: true, preV2: true });
+  await oldW.page();
+  let oldSawHello: J = null;
+  let oldConfirmed = false;
+  oldW.approvers.set(oldW.alice.app.base.hex, {
+    where: (hello) => {
+      oldSawHello = hello;
+      return ["ws"];
+    },
+    approve: () => {
+      oldConfirmed = true;
+      return { t: "approved", workspaces: ["ws"], failed: [] };
+    },
+  });
+  const oldAsk = await oldW.ask("lock.pair", { workspace: "ws" });
+  assert.equal(oldAsk.error, undefined, oldAsk.error?.message);
+  await oldW.r.host.time.pass(120_000);
+  const oldPage = await oldW.page();
+  assert.deepEqual(oldW.dialled, [oldW.alice.app.base.hex], "dialled owner via pre-v2 fallback");
+  assert.deepEqual(oldSawHello?.workspaces, [], "minimal fallback hello omits normal workspaces");
+  assert.equal(oldSawHello?.fallbackWorkspaces?.length, 1, "minimal fallback hello carries fallbackWorkspaces");
+  assert.equal(oldSawHello?.label, "", "minimal fallback hello omits label");
+  assert.equal(oldSawHello?.sign_key, null, "minimal fallback hello omits sign_key");
+  assert.equal(oldSawHello?.log, undefined, "minimal fallback hello omits log before code");
+  assert.equal(oldSawHello?.logs, undefined, "minimal fallback hello omits logs before code");
+  assert.equal(oldSawHello?.boxCerts, undefined, "minimal fallback hello omits boxCerts before code");
+  assert.equal(oldPage.me.pair?.state, "failed", `old approver without admitCheck rejected (${JSON.stringify(oldPage.me.pair)})`);
+  assert.equal(oldConfirmed, false, "never confirmed with an old approver");
+
+  // 2) Updated approver advertising admitCheck: true receives minimal hello first, then log in confirm.later after code.
+  // Also verifies a plain member skips an admin removed since the move (absent from view.members).
+  const w = await setUp({
+    carriedNoApp: true,
+    carriedRole: "member",
+    preV2: true,
+    viewMembers: [{ sub: "r1", email: "r1@x.com", role: "owner" }, { sub: "s1", email: "s1@x.com", role: "member" }],
+  });
   await w.page();
   assert.deepEqual(w.st.refusals.at(-1)?.left, { approvers: [], apps: false }, "pre-v2 station omits v and returns empty approvers");
   assert.deepEqual(leftIn(w.inner, "ws"), [], "pre-v2 station recorded empty left.approvers");
+  let sawLater: J = null;
   w.approvers.set(w.alice.app.base.hex, {
-    where: (hello) => (Array.isArray(hello.log) && hello.log.length > 0 ? ["ws"] : []),
-    approve: async (hello) => {
+    admitCheck: true,
+    where: (hello) => (Array.isArray(hello.fallbackWorkspaces) && hello.fallbackWorkspaces.length === 1 && hello.log === undefined ? ["ws"] : []),
+    approve: async (_hello, confirm) => {
+      sawLater = confirm?.later;
+      const log = sawLater?.logs?.s1 ?? sawLater?.log;
+      assert.ok(Array.isArray(log) && log.length > 0, "personal log sent in confirm.later after code verification");
       w.alice.say("member.remove", { sub: "s1", cancels: [stationHash(w.moved)] }, "ws");
-      w.alice.say("member", { sub: "s1", email: "s1@x.com", lock: stationHash(hello.log[0]), role: "owner" }, "ws");
+      w.alice.say("member", { sub: "s1", email: "s1@x.com", lock: stationHash(log[0]), role: "member" }, "ws");
       await w.bring(w.alice);
       return { t: "approved", workspaces: ["ws"], failed: [] };
     },
@@ -944,10 +988,11 @@ test("a carried unbound member with no app device talking to an older pre-v2 sta
   // Every refusal before admission returned the pre-v2 empty payload (fallback truly drove the dial).
   assert.ok(w.st.refusals.every((r) => r.left === undefined || (r.left.approvers.length === 0 && r.left.v === undefined)), "every refusal stayed pre-v2 empty");
   const trying = await w.page();
-  assert.deepEqual(w.dialled, [w.alice.app.base.hex], `fell back to moved chain owner app (${w.why()})`);
-  assert.equal(trying.me.pair?.state, "code", `owner showed code (${JSON.stringify(trying.me.pair)})`);
+  assert.deepEqual(w.dialled, [w.alice.app.base.hex], `dialled only owner alice, skipped removed admin bob (${w.why()})`);
+  assert.equal(trying.me.pair?.state, "code", `updated owner showed code (${JSON.stringify(trying.me.pair)})`);
   const done = await w.ask("lock.pairCode", { workspace: "ws", code: CODE });
   assert.equal(done.error, undefined, done.error?.message);
+  assert.ok(sawLater !== null, "confirm.later delivered after PAKE");
   assert.equal((await w.page()).me.confirmed, true, "confirmed via pre-v2 fallback");
 });
 
