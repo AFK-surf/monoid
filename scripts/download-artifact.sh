@@ -13,6 +13,7 @@
 # DEST, and exits 1, or with --optional says a warning and exits 0. With --merge --allow-empty, 0 matching artifacts
 # creates an empty DEST and exits 0 without a warning (still failing if listing or a matched download fails).
 set -u
+set -o pipefail
 usage="usage: download-artifact.sh [--optional] RUN_ID NAME DEST | download-artifact.sh [--optional] [--allow-empty] --merge RUN_ID DEST PATTERN [PATTERN...]"
 optional=
 allow_empty=
@@ -97,7 +98,7 @@ download_one() {
   case $digest in sha256:*) want=$(printf '%s' "${digest#sha256:}" | tr '[:upper:]' '[:lower:]') ;; esac
   rm -f "$zip"
   for i in $(seq 1 "$tries"); do
-    [ "$i" = 1 ] || sleep "$pause"
+    [ "$i" = 1 ] || sleep $((pause * (i - 1)))
     # (the blob's URL is signed for a minute or so: asked again each try, its redirect not followed with the token)
     blob=$(gh_curl -o /dev/null -w '%{http_code} %{redirect_url}' "$url" | tr -d '\r') || blob=
     case $blob in
@@ -139,8 +140,12 @@ download_one() {
   mkdir -p "$out_dir"
   if command -v unzip > /dev/null 2>&1; then
     unzip -qo "$zip" -d "$out_dir" < /dev/null
-  else
+  elif command -v python3 > /dev/null 2>&1; then
     python3 -m zipfile -e "$zip" "$out_dir" < /dev/null
+  elif command -v python > /dev/null 2>&1; then
+    python -m zipfile -e "$zip" "$out_dir" < /dev/null
+  else
+    return 2
   fi || return 2
   rm -f "$zip"
   say_art "$art_name" "$size bytes${want:+, sha256 as its digest}"
@@ -150,7 +155,7 @@ if [ -z "$merge" ]; then
   # The artifact: the first of its name not expired
   found=
   for i in $(seq 1 "$tries"); do
-    [ "$i" = 1 ] || sleep "$pause"
+    [ "$i" = 1 ] || sleep $((pause * (i - 1)))
     if body=$(gh_curl -f "$api/repos/$repo/actions/runs/$run/artifacts?name=$name&per_page=100") &&
       found=$(printf '%s' "$body" | jq -er --arg n "$name" \
         'first(.artifacts[] | select(.name == $n and (.expired | not))) | "\(.archive_download_url)\t\(.size_in_bytes)\t\(.digest // "")"' | tr -d '\r'); then
@@ -180,7 +185,7 @@ while [ "$page" -le 50 ]; do
   body=
   meta=
   for i in $(seq 1 "$tries"); do
-    [ "$i" = 1 ] || sleep "$pause"
+    [ "$i" = 1 ] || sleep $((pause * (i - 1)))
     if body=$(gh_curl -f "$api/repos/$repo/actions/runs/$run/artifacts?per_page=100&page=$page") &&
       meta=$(printf '%s' "$body" | jq -er 'select(.artifacts | type == "array") | "\(.artifacts | length) \(.total_count // 0)"' | tr -d '\r'); then
       break

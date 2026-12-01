@@ -20,6 +20,10 @@ inputs:
     description: Artifact name pattern for branch native receipt download
     required: false
     default: ''
+  manifests:
+    description: Optional space-separated branch manifest prefixes planned for this run (empty skips artifact download with 0 REST calls; unset lists the run)
+    required: false
+    default: '__unset__'
 runs:
   using: composite
   steps:
@@ -32,8 +36,14 @@ runs:
         TARGETS: ${{ inputs.targets }}
         HARNESS: ${{ inputs.harness }}
         PATTERN: ${{ inputs.pattern }}
+        MANIFESTS: ${{ inputs.manifests }}
       run: |
         set -euo pipefail
+        if [ "${MANIFESTS}" != "__unset__" ] && [ -z "${MANIFESTS}" ]; then
+          mkdir -p "$RUNNER_TEMP/natives"
+          echo "natives: no branch manifests planned (skipping artifact download)"
+          exit 0
+        fi
         patterns=()
         if [ -n "${PATTERN:-}" ]; then
           patterns=("$PATTERN")
@@ -67,7 +77,6 @@ runs:
           if [ -n "$use_all" ] || [ "${#resolved[@]}" -eq 0 ]; then
             patterns=("natives*-$GITHUB_SHA")
           else
-            patterns=("natives-$GITHUB_SHA")
             for target in "${resolved[@]}"; do
               case "$target" in
                 linux-x64)
@@ -98,6 +107,29 @@ runs:
               esac
             done
           fi
+        fi
+        if [ "${MANIFESTS}" != "__unset__" ]; then
+          matched_patterns=()
+          read -ra planned_manifests <<< "$MANIFESTS"
+          if [ "${#planned_manifests[@]}" -gt 0 ]; then
+            for m in "${planned_manifests[@]}"; do
+              [ -n "$m" ] || continue
+              art="${m}-${GITHUB_SHA}"
+              for pat in "${patterns[@]}"; do
+                # shellcheck disable=SC2053
+                if [[ "$art" == $pat ]]; then
+                  matched_patterns+=("$art")
+                  break
+                fi
+              done
+            done
+          fi
+          if [ "${#matched_patterns[@]}" -eq 0 ]; then
+            mkdir -p "$RUNNER_TEMP/natives"
+            echo "natives: no matching branch manifests for this target (skipping artifact download)"
+            exit 0
+          fi
+          patterns=("${matched_patterns[@]}")
         fi
         bash scripts/download-artifact.sh --merge --allow-empty "$GITHUB_RUN_ID" "$RUNNER_TEMP/natives" "${patterns[@]}"
     - if: github.ref != 'refs/heads/main'

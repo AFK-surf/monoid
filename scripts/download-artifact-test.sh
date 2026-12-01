@@ -38,6 +38,8 @@ EOF
 #   merge-empty: 0 matching artifacts
 #   merge-resume: one matched artifact cut at half then resumed, second whole
 #   merge-partial-cut-*: first matched artifact succeeds, second always cut
+#   list-delayed: HTTP 200 with empty artifacts on try 1, then real artifact on try 2 (tests pipefail + jq -e retry)
+#   merge-badjson: HTTP 200 with malformed JSON on try 1, then real artifacts on try 2
 cat > "$t/server.mjs" <<'EOF'
 import http from "node:http";
 import crypto from "node:crypto";
@@ -65,6 +67,18 @@ const server = http.createServer((req, res) => {
     log(`${run} list p${page} ${n} auth=${req.headers.authorization === "Bearer t0ken"}`);
     if (req.headers.authorization !== "Bearer t0ken") { res.writeHead(401).end(); return; }
     if (run === "list502always" || (run === "list502" && n === 1)) { res.writeHead(502).end("bad gateway"); return; }
+    if (run === "list-delayed" && n === 1) {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ total_count: 0, artifacts: [] }));
+      return;
+    }
+    if (run === "merge-badjson") {
+      if (n === 1) { res.writeHead(200, { "content-type": "application/json" }).end("{not-json"); return; }
+      const artifacts = [
+        { id: 10, name: "natives-linux-x64-other-abc", expired: false, size_in_bytes: zip.length, digest, archive_download_url: `${base}/zip/${run}/art1` },
+      ];
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ total_count: 1, artifacts }));
+      return;
+    }
     if (run === "merge-ok") {
       // Page 1: 99 unrelated items + older duplicate of natives-linux-x64-readers-abc (id 100)
       // Page 2: expired match, newer duplicate (id 200), second match (id 201), unrelated item
@@ -246,5 +260,15 @@ grep -q '^::warning::' "$t/err" || fail "merge-partial-cut-opt: no warning"
 # 10. --allow-empty rejected without --merge
 get --allow-empty ok art "$t/bad-flag"
 [ $? = 2 ] || fail "allow-empty without --merge: expected exit 2"
+
+# 11. pipefail: jq -er miss on try 1 must retry instead of being masked by | tr -d '\r'
+get list-delayed art "$t/list-delayed" || fail "list-delayed: exit $?: $(cat "$t/err")"
+whole "$t/list-delayed"
+[ "$(served 'list-delayed list')" = 2 ] || fail "list-delayed: listed $(served 'list-delayed list') times, not 2"
+
+# 12. pipefail in --merge: malformed JSON on try 1 must retry and succeed on try 2
+get --merge merge-badjson "$t/merge-badjson" 'natives-linux-x64-*-abc' || fail "merge-badjson: exit $?: $(cat "$t/err")"
+whole "$t/merge-badjson"
+[ "$(served 'merge-badjson list')" = 2 ] || fail "merge-badjson: listed $(served 'merge-badjson list') times, not 2"
 
 echo "download-artifact-test: ok"
