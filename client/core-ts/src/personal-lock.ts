@@ -782,18 +782,23 @@ export class PersonalLock {
             }
           }
           if (id !== null) this.#myKey = fromUtf8(id);
+          const pinnedRoot = this.#pinned.get(sub)?.[0] ? entryHash(this.#pinned.get(sub)![0]!) : null;
           const pendingGen = parseJson(genesisKept) as J;
           if (
-            (this.#pinned.get(sub)?.length ?? 0) === 0
-            && isObject(pendingGen)
+            isObject(pendingGen)
             && isObject(pendingGen.entry)
             && (pendingGen.replace === null || typeof pendingGen.replace === "string")
             && (pendingGen.entry as Entry).seq === 0
             && (pendingGen.entry as Entry).kind === "genesis"
             && checkChain([pendingGen.entry as Entry], sub) !== null
           ) {
-            this.#cloudGenesis.set(sub, { replace: pendingGen.replace as string | null, entry: pendingGen.entry as Entry });
-          } else if (genesisKept !== null && (this.#pinned.get(sub)?.length ?? 0) > 0) {
+            const pendingReplace = pendingGen.replace as string | null;
+            if (pinnedRoot === null || (pendingReplace !== null && pinnedRoot === pendingReplace)) {
+              this.#cloudGenesis.set(sub, { replace: pendingReplace, entry: pendingGen.entry as Entry });
+            } else {
+              this.#env.runner.fork(Effect.ignore(this.#write(genesisAs(sub), null)));
+            }
+          } else if (genesisKept !== null && pinnedRoot !== null) {
             this.#env.runner.fork(Effect.ignore(this.#write(genesisAs(sub), null)));
           }
           this.#loaded.add(sub);
@@ -1563,10 +1568,6 @@ export class PersonalLock {
     this.#pinned.set(sub, entries);
     this.#aside.set(sub, off);
     this.#cloudSeen.delete(sub);
-    if (this.#cloudGenesis.has(sub)) {
-      this.#cloudGenesis.delete(sub);
-      this.#env.runner.fork(Effect.ignore(this.#write(genesisAs(sub), null)));
-    }
     const pinnedRoot = entries[0] === undefined ? null : entryHash(entries[0]);
     const activeWal = this.#tofuWal.get(sub);
     if (activeWal !== undefined && pinnedRoot !== null && activeWal.root !== pinnedRoot) {
@@ -1592,7 +1593,20 @@ export class PersonalLock {
       return this.#write(key, now.length === 0 ? null : utf8(JSON.stringify(now)));
     }), asCoreError);
     const keptAside = off.length === had.length && off.every((e, i) => e === had[i]) ? Effect.void : kept(asideAs(sub), this.#aside);
-    return Effect.andThen(keptAside, kept(keptAs(sub), this.#pinned));
+    // Only clear persisted pending genesis AFTER `keptAs` is durably written, and never while still pinned on the old
+    // root that a pending `restart` is replacing.
+    return Effect.andThen(
+      Effect.andThen(keptAside, kept(keptAs(sub), this.#pinned)),
+      Effect.suspend(() => {
+        const pendingGen = this.#cloudGenesis.get(sub);
+        if (pendingGen === undefined) return Effect.void;
+        const nowRoot = this.root(sub);
+        if (nowRoot !== null && (pendingGen.replace === null || nowRoot !== pendingGen.replace)) {
+          return this.#clearPendingGenesis(sub);
+        }
+        return Effect.void;
+      }),
+    );
   }
 
   /// `roots` kept as left behind (beside the pinned chain, its write failing as the pin's does), never the root of the
@@ -1779,10 +1793,16 @@ export class PersonalLock {
     }
   }
 
-  #putPendingGenesis(sub: string, val: { replace: string | null; entry: Entry } | null): Effect.Effect<void> {
-    if (val === null) this.#cloudGenesis.delete(sub);
-    else this.#cloudGenesis.set(sub, val);
-    return Effect.ignore(this.#write(genesisAs(sub), val === null ? null : utf8(JSON.stringify(val))));
+  #putPendingGenesis(sub: string, val: { replace: string | null; entry: Entry }): Effect.Effect<void, CoreError> {
+    return Effect.andThen(
+      Effect.mapError(this.#write(genesisAs(sub), utf8(JSON.stringify(val))), asCoreError),
+      Effect.sync(() => void this.#cloudGenesis.set(sub, val)),
+    );
+  }
+
+  #clearPendingGenesis(sub: string): Effect.Effect<void> {
+    this.#cloudGenesis.delete(sub);
+    return Effect.ignore(this.#write(genesisAs(sub), null));
   }
 
   /// This device's key's id; made just now, its seed too: the person was asked once for that, and is not asked again to
@@ -2169,11 +2189,12 @@ export class PersonalLock {
         return;
       }
       if (pinned.length === 0) {
-        // If Cloud already holds an active genesis signed by THIS device's own key (where this device is still a
+        // If Cloud already holds a single-entry genesis signed by THIS device's own key (where this device is still a
         // member, e.g. committed before a crash or station refusal), persist it as our pending genesis for exact
-        // same-root station delivery instead of marking this device `outside` its own lock.
-        if (this.#myKey !== null && entries[0]!.sig?.key === this.#myKey && verified.devices.has(this.#myKey)) {
-          yield* this.#putPendingGenesis(sub, { replace: null, entry: entries[0]! });
+        // same-root station delivery instead of marking this device `outside` its own lock. Restricted to single-entry
+        // chains so multi-entry chains with approved devices are never truncated to genesis.
+        if (entries.length === 1 && this.#myKey !== null && entries[0]!.sig?.key === this.#myKey && verified.devices.has(this.#myKey)) {
+          yield* Effect.ignore(this.#putPendingGenesis(sub, { replace: null, entry: entries[0]! }));
           this.#cloudSeen.delete(sub);
           this.#putSeen(sub, null);
           this.#env.changed();
@@ -2231,10 +2252,10 @@ export class PersonalLock {
       if (tries > 0) this.#tries.set(hashOf(e), tries);
       if (from !== null) this.#again.set(hashOf(e), from);
       const postCloud = (replace: string | null) =>
-        this.#env.cloud(sub, "POST", PATH, { entries: [e], cas: true, ...(replace !== null ? { replace } : {}) });
+        Effect.suspend(() => this.#env.cloud(sub, "POST", PATH, { entries: [e], cas: true, ...(replace !== null ? { replace } : {}) }));
       const rejectGenesis = () =>
         Effect.andThen(
-          kind === "genesis" ? this.#putPendingGenesis(sub, null) : Effect.void,
+          kind === "genesis" ? this.#clearPendingGenesis(sub) : Effect.void,
           Effect.andThen(this.#surfaceCloudLock(sub), Effect.fail(this.#begunMeanwhile())),
         );
       const toCloud = postCloud(replaceTarget).pipe(
@@ -2335,7 +2356,6 @@ export class PersonalLock {
       if (e.seq === 0) {
         if (!this.#beginning.has(sub) || this.root(sub) !== this.#beginning.get(sub)) return yield* Effect.fail(this.#begunMeanwhile());
         yield* this.#pin(sub, [e]);
-        yield* this.#putPendingGenesis(sub, null);
         const seenThen = this.#seen.get(sub);
         if (seenThen !== undefined) this.#seenAsLanded.set(sub, rootOf(seenThen));
         this.#putSeen(sub, null);

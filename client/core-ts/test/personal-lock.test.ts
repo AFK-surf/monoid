@@ -2327,3 +2327,138 @@ test("persist-before-publish genesis survives lost Cloud response, app restart a
     }
   }
 });
+
+test("persist-before-publish durability: genesis write failure blocks Cloud POST, pin write failure preserves pending genesis, and restart() survives app reboot while old root A is still pinned", async () => {
+  // 1. Storage write failure on `personal-lock-genesis-*` MUST abort before issuing any Cloud POST!
+  {
+    let cloudPosts = 0;
+    const c = {
+      ...cloud(),
+      call: (sub: string, method: string, path: string, b: unknown) => {
+        if (method === "POST") cloudPosts++;
+        return cloud().call(sub, method, path, b);
+      },
+    };
+    const st = stations();
+    const p = device(c, "t", st);
+    const origSet = p.host.storageSet.bind(p.host);
+    p.host.storageSet = (k: string, v: Uint8Array) =>
+      k.startsWith("personal-lock-genesis-") ? Effect.fail(new HostError("EIO: genesis")) : origSet(k, v);
+    try {
+      const err = await failed(p, p.lock.open(SUB, "why"));
+      assert.ok(err !== null, "open() fails when pending genesis cannot be persisted");
+      assert.equal(cloudPosts, 0, "MUST NOT POST to Cloud when persist-before-publish fails");
+      assert.equal(st.kept.size, 0);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+
+  // 2. Storage write failure on `keptAs` (`personal-lock-<hex>`) MUST NOT delete `personal-lock-genesis-*` on disk!
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") return Effect.succeed({ entries: stored });
+        const req = b as { entries: Entry[] };
+        stored = [...req.entries];
+        return Effect.succeed({ entries: stored });
+      },
+    };
+    const st = stations();
+    const p = device(c, "u", st);
+    const origSet = p.host.storageSet.bind(p.host);
+    let failPin = true;
+    p.host.storageSet = (k: string, v: Uint8Array) =>
+      failPin && /^personal-lock-[0-9a-f]+$/.test(k) ? Effect.fail(new HostError("EIO: pin")) : origSet(k, v);
+    try {
+      const err = await failed(p, p.lock.open(SUB, "why"));
+      assert.ok(err !== null, "open() fails when keptAs write fails");
+      const hasPendingGen = [...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-"));
+      assert.equal(hasPendingGen, true, "pending genesis MUST remain on disk when keptAs write fails");
+      const hasKept = [...p.host.storage.keys()].some((k) => /^personal-lock-[0-9a-f]+$/.test(k));
+      assert.equal(hasKept, false);
+    } finally {
+      failPin = false;
+      p.runner.shutdown();
+    }
+  }
+
+  // 3. Pinned root A -> user runs restart() -> Cloud accepts B, station returns person_full -> app restarts (disk has
+  //    keptAs=A AND genesisAs={replace:A, entry:B}) -> after station recovers, restart() reuses B verbatim, delivers B
+  //    to station, pins B, and deletes genesisAs!
+  {
+    let stored: Entry[] = [];
+    const c = {
+      ...cloud(),
+      call: (_sub: string, method: string, _path: string, b: unknown) => {
+        if (method === "GET") {
+          return Effect.succeed({ head: stored[0] ? { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) } : null, entries: stored });
+        }
+        const req = b as { entries: Entry[]; replace?: string };
+        if (stored.length > 0 && req.entries[0]!.seq === 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+          if (req.replace === entryHash(stored[0]!)) {
+            stored = [...req.entries];
+            return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+          }
+          return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+        }
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      },
+    };
+    const st = stations();
+    let full = false;
+    const at = {
+      env: {
+        ...st.env,
+        bring: (sub: string, chain: Entry[]) => (full ? Effect.fail(new CoreError("person_full", "too many logs", 409)) : st.env.bring(sub, chain)),
+      },
+    } as unknown as ReturnType<typeof stations>;
+    const p1 = device(c, "v", at);
+    let rootA = "";
+    let rootB = "";
+    try {
+      await p1.runner.run(p1.lock.open(SUB, "why"));
+      rootA = p1.lock.root(SUB)!;
+      assert.equal(p1.lock.standing(SUB), "member");
+      // Advance clock so restart() produces a distinct genesis B; station refuses person_full after Cloud commits B.
+      await p1.host.time.pass(2_000);
+      full = true;
+      assert.equal((await failed(p1, p1.lock.restart(SUB, "why")))?.code, "person_full");
+      rootB = entryHash(stored[0]!);
+      assert.notEqual(rootB, rootA, "Cloud moved to new root B");
+      assert.equal(p1.lock.root(SUB), rootA, "local pin still on A");
+    } finally {
+      p1.runner.shutdown();
+    }
+
+    // Reboot app with same host storage (keptAs=A, genesisAs={replace:A, entry:B}) and recovered station:
+    full = false;
+    await p1.host.time.pass(2_000);
+    const runner2 = new Runner(p1.host.time.clock);
+    const lock2 = new PersonalLock({
+      host: p1.host,
+      runner: runner2,
+      cloud: c.call,
+      device: () => Effect.succeed(p1.id),
+      label: () => "v",
+      changed: () => {},
+      signKey: () => null,
+      stations: at.env,
+    });
+    try {
+      await runner2.run(lock2.refresh(SUB));
+      assert.equal(lock2.root(SUB), rootA, "loaded old pinned root A");
+      await runner2.run(lock2.restart(SUB, "why"));
+      assert.equal(lock2.standing(SUB), "member");
+      assert.equal(lock2.root(SUB), rootB, "rebooted restart() completed exact Cloud-committed root B");
+      assert.equal([...st.kept.values()].some((ch) => entryHash(ch[0]!) === rootB), true, "station received B");
+      const hasPendingGen = [...p1.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-"));
+      assert.equal(hasPendingGen, false, "pending genesis cleared after B was durably pinned");
+    } finally {
+      runner2.shutdown();
+    }
+  }
+});
