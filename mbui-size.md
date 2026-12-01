@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [14d456a65](https://github.com/AFK-surf/monoid/commit/14d456a65bbac276c0a2873ff780b461a67ff6b5) fix(ci): eliminate GITHUB_TOKEN REST rate-limit ex | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [a807ede99](https://github.com/AFK-surf/monoid/commit/a807ede996019b87218e58428cf0bcc49dbf1dc0) refactor(pion-station): remove in-process WireSink | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [964e18403](https://github.com/AFK-surf/monoid/commit/964e18403762951b8cb7f444ccdd84fce4ba0d40) fix(mbui): wrap sign-in actions that exceed the ca | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [320a225e0](https://github.com/AFK-surf/monoid/commit/320a225e09a6f7aa4573dcd2f2fdc9b80dddd8ef) feat(accounts): allow disabling owned non-machine  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f8daa156e](https://github.com/AFK-surf/monoid/commit/f8daa156ebc4ebc7029bf23670ec1a1d9f1085a0) fix(core): keep a pinned personal lock against one | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
 | [bdbda8499](https://github.com/AFK-surf/monoid/commit/bdbda8499cad1fcc3a8f0235378f1f58a455f399) docs(releases): renumber tonight's stable notes to | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
 | [f21f847cb](https://github.com/AFK-surf/monoid/commit/f21f847cb8bc715afa488235ec81134d4119a74c) fix(station): handle peer head-read timeouts, add  | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.39 | 132.23 |
-| [debb7b757](https://github.com/AFK-surf/monoid/commit/debb7b757a75037f60f6fbfb67974840e535d096) fix(ui): follow the selected range in marked text  | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [14d456a65](https://github.com/AFK-surf/monoid/commit/14d456a65bbac276c0a2873ff780b461a67ff6b5) fix(ci): eliminate GITHUB_TOKEN REST rate-limit ex | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.03 |
 | [a807ede99](https://github.com/AFK-surf/monoid/commit/a807ede996019b87218e58428cf0bcc49dbf1dc0) refactor(pion-station): remove in-process WireSink | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.33 |
 | [964e18403](https://github.com/AFK-surf/monoid/commit/964e18403762951b8cb7f444ccdd84fce4ba0d40) fix(mbui): wrap sign-in actions that exceed the ca | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.9 |
 | [320a225e0](https://github.com/AFK-surf/monoid/commit/320a225e09a6f7aa4573dcd2f2fdc9b80dddd8ef) feat(accounts): allow disabling owned non-machine  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f8daa156e](https://github.com/AFK-surf/monoid/commit/f8daa156ebc4ebc7029bf23670ec1a1d9f1085a0) fix(core): keep a pinned personal lock against one | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59 |
 | [bdbda8499](https://github.com/AFK-surf/monoid/commit/bdbda8499cad1fcc3a8f0235378f1f58a455f399) docs(releases): renumber tonight's stable notes to | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.98 |
 | [f21f847cb](https://github.com/AFK-surf/monoid/commit/f21f847cb8bc715afa488235ec81134d4119a74c) fix(station): handle peer head-read timeouts, add  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.07 |
-| [debb7b757](https://github.com/AFK-surf/monoid/commit/debb7b757a75037f60f6fbfb67974840e535d096) fix(ui): follow the selected range in marked text  | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.85 |
