@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a25512226](https://github.com/AFK-surf/monoid/commit/a255122261f439ad392f78402a124f3abba43d3a) refactor(pion-station): share sweep traversal and  | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [4ab05d069](https://github.com/AFK-surf/monoid/commit/4ab05d069b3d641b3a3f28771a02e1b8ae9d5ef6) fix(mbui): keep Duo sub-chats on the composer caps | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [62b6f597b](https://github.com/AFK-surf/monoid/commit/62b6f597bc9b46fe87e72124a5f3584d68ab4d01) ci(pion-station): gate real-binary Linux E2E and p | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [531aa7199](https://github.com/AFK-surf/monoid/commit/531aa71996ec7a5bebf25bc58a4dc4d0f7d276d0) fix(station): stream local admin events and restor | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [649c39201](https://github.com/AFK-surf/monoid/commit/649c39201916ae7abc05a2a334bff05ebb22d251) fix(station): pass Claude instructions via file an | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.26 | 72.01 | 121.91 | 131.85 |
 | [39f790b20](https://github.com/AFK-surf/monoid/commit/39f790b208202f83a056be2cd15c7cafad35d8d1) refactor(station-main): collapse station_rig persi | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.26 | 72.01 | 121.91 | 131.85 |
 | [e2c52ef51](https://github.com/AFK-surf/monoid/commit/e2c52ef5169d9c619eed0640e61edff035bea21a) fix(core): hold `replaced` back while a station th | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.67 | 137.08 |
-| [ec6e59b5c](https://github.com/AFK-surf/monoid/commit/ec6e59b5ce5439f1a455514e6a1f788e471b5477) fix(mbui,station): separate All stations from sele | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.67 | 137.08 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a25512226](https://github.com/AFK-surf/monoid/commit/a255122261f439ad392f78402a124f3abba43d3a) refactor(pion-station): share sweep traversal and  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 58.95 |
 | [4ab05d069](https://github.com/AFK-surf/monoid/commit/4ab05d069b3d641b3a3f28771a02e1b8ae9d5ef6) fix(mbui): keep Duo sub-chats on the composer caps | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.48 |
 | [62b6f597b](https://github.com/AFK-surf/monoid/commit/62b6f597bc9b46fe87e72124a5f3584d68ab4d01) ci(pion-station): gate real-binary Linux E2E and p | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.38 |
 | [531aa7199](https://github.com/AFK-surf/monoid/commit/531aa71996ec7a5bebf25bc58a4dc4d0f7d276d0) fix(station): stream local admin events and restor | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.11 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [649c39201](https://github.com/AFK-surf/monoid/commit/649c39201916ae7abc05a2a334bff05ebb22d251) fix(station): pass Claude instructions via file an | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.11 |
 | [39f790b20](https://github.com/AFK-surf/monoid/commit/39f790b208202f83a056be2cd15c7cafad35d8d1) refactor(station-main): collapse station_rig persi | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.2 |
 | [e2c52ef51](https://github.com/AFK-surf/monoid/commit/e2c52ef5169d9c619eed0640e61edff035bea21a) fix(core): hold `replaced` back while a station th | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.13 |
-| [ec6e59b5c](https://github.com/AFK-surf/monoid/commit/ec6e59b5ce5439f1a455514e6a1f788e471b5477) fix(mbui,station): separate All stations from sele | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.26 |
