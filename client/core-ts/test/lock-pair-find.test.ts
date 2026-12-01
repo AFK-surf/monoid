@@ -915,3 +915,29 @@ for (const elsewhere of [true, false]) {
     else assert.notEqual(state?.error, t("core-misc.personal.elsewhereOldApp"));
   });
 }
+
+// Nothing pinned here and the stations keeping several geneses (personal-lock.ts `approvers`, `approversUnverified`):
+// whichever device's code is typed, its approval's chain is pinned only with that device on it; one it is not on, a
+// self-signed genesis naming this device, is refused, nothing pinned.
+for (const theirs of [true, false]) {
+  test(`nothing pinned, several geneses: an approval ${theirs ? "bringing its own device's lock pins it" : "bringing a lock its device is not on pins nothing"}`, async () => {
+    const w = await waiting({ [PHONE_APP]: "shows-gives" });
+    const personal = w.core.inner.adb.personal();
+    const myKey = await Effect.runPromise(personal.makeKey());
+    const by = await deviceOf(theirs ? PHONE_APP : "ab".repeat(32), 7);
+    gives.chain = await Effect.runPromise(by.addDevice("s1", { key: myKey, id: ME, label: "this" }, "why"));
+    personal.approversUnverified = () => true;
+    personal.approvers = () => [{ id: PHONE_APP, key: "ed25519:" + "77".repeat(32), label: "phone" }];
+    await Effect.runPromise(personalBegin(w.core.inner, ["s1"]));
+    await w.host.time.pass(1_000);
+    assert.equal(typeof personalPairState(w.core.inner, "s1").unverifiedText, "string", "the names the stations' word alone");
+    const out = await typeCode(w, Effect.runPromise(personalProve(w.core.inner, SHOWN[PHONE_APP]!)));
+    if (theirs) {
+      assert.deepEqual(Object.keys(out), ["ok"], JSON.stringify(out));
+      assert.equal(personal.root("s1"), entryHash(gives.chain[0]!));
+    } else {
+      assert.equal(out.error, "personal_outside", JSON.stringify(out));
+      assert.equal(personal.root("s1"), null);
+    }
+  });
+}

@@ -1836,7 +1836,10 @@ function approvedNow(inner: Inner, y: Trying, by: string | null, approvedIn: rea
     for (const sub of subs) {
       const chain = arr(get(chains, sub)) as Entry[];
       if (chain.length === 0) continue;
-      if (y.elsewhere !== sub) yield* personal.joined(sub, chain);
+      // (nothing pinned and the stations keeping several geneses: none chosen by itself, the one of the device whose code
+      // was typed taken, and only with that device on it, personal-lock.ts `approvers`)
+      const several = y.elsewhere !== sub && personal.root(sub) === null && typeof personal.approversUnverified === "function" && personal.approversUnverified(sub);
+      if (y.elsewhere !== sub && !several) yield* personal.joined(sub, chain);
       else if (by !== null) yield* personal.joined(sub, chain, new Set([by]));
     }
     const theirs = [...inner.workspaces.owned()].filter(([ws, o]) => subs.has(o) && held(inner, ws)?.head != null).map(([ws]) => ws);
@@ -2006,7 +2009,10 @@ export const personalPairState = (inner: Inner, sub: string): J => {
   const known = new Map(dialledFor(inner, sub, y).map((d) => [d.id, deviceText({ kind: "app", label: d.label })]));
   const person = personOf(sub);
   const showing = [...(y?.met.values() ?? [])].filter((m) => m.workspaces.includes(person)).map((m) => known.get(m.id) ?? "").filter((n) => n !== "");
-  return { ...at, showing, ...(y?.elsewhere === sub && showing.length > 0 ? { unverifiedText: t("core-misc.personal.elsewhereUnverified") } : {}) };
+  // (named by the stations alone: a lock kept elsewhere, or several geneses where nothing is pinned here)
+  const personal = inner.adb.personal();
+  const unverified = y?.elsewhere === sub || (typeof personal.approversUnverified === "function" && personal.approversUnverified(sub));
+  return { ...at, showing, ...(unverified && showing.length > 0 ? { unverifiedText: t("core-misc.personal.elsewhereUnverified") } : {}) };
 };
 
 function cancel(inner: Inner): void {

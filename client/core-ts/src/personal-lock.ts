@@ -868,22 +868,20 @@ export class PersonalLock {
     return read;
   }
 
-  /// The locks of other geneses the stations keep beside the one pinned here, as each station's own latest word says
+  /// The locks of other geneses the stations keep beside the one pinned here (nothing pinned: every genesis they keep,
+  /// `#unpinnedChains`), as each station's own latest word says
   /// (`stations.words`: what each address of it said last, by its number, all its workspaces' together; a read's
   /// `chains` only where no station keeps words): each of their chains that holds folded by fork choice (as
   /// `#collectTofuCandidates` does), so a station behind on one (from before a device was taken off it) does not bring
   /// that device back. None this device left behind (`#left`) or turned down (`rejectTofu`, `#notMine`). At most
   /// CANDIDATE_ROOTS_MAX: those that more stations keep first, then each station's in turn, so one station's many
-  /// self-signed geneses do not push out the one another station keeps. Each station counts a genesis once, however many chains of it it says, and the length
-  /// of a chain (anyone's to make) ranks nothing. The same chains of a genesis as the last read folded are not checked
+  /// self-signed geneses do not push out the one another station keeps. Each station counts a genesis once, however
+  /// many chains of it it says, and the length of a chain (anyone's to make) ranks nothing. The same chains of a genesis as the last read folded are not checked
   /// or folded again (`#othersFolded`). What it finds is only told (`elsewhere`).
   #othersIn(sub: string, chains: readonly Entry[][]): readonly (readonly Entry[])[] {
     const pinned = this.#pinned.get(sub) ?? [];
-    if (pinned.length === 0) {
-      this.#othersFolded.delete(sub);
-      return [];
-    }
-    const root = entryHash(pinned[0]!);
+    // (nothing pinned: every genesis they keep is another, `#unpinnedChains`)
+    const root = pinned.length === 0 ? null : entryHash(pinned[0]!);
     const rejected = this.#rejectedTofu.get(sub);
     // (by station: an answer landing after a newer word of the same address says nothing, views/lock.ts `said`)
     const words = this.#env.stations?.words?.(sub);
@@ -1036,6 +1034,32 @@ export class PersonalLock {
   /// `elsewhereSetup`), so such a station never holds it back.
   dismissedElsewhere(sub: string): boolean {
     return (this.#notMine.get(sub)?.size ?? 0) > 0;
+  }
+
+  /// The locks of several geneses the stations keep of `sub`'s where this device has nothing pinned, as the latest read
+  /// of them all heard (each station's own latest word, `#othersIn`, at most CANDIDATE_ROOTS_MAX, the same root folded
+  /// by fork choice), null where it pinned one or they keep fewer than two. None is theirs by the order it was read in,
+  /// by its length, nor by the cloud's word: anyone can sign a genesis. Each one's devices are asked to approve
+  /// (`approvers`), named as the stations' word alone (`approversUnverified`).
+  #unpinnedChains(sub: string): readonly (readonly Entry[])[] | null {
+    if ((this.#pinned.get(sub)?.length ?? 0) > 0) return null;
+    const all = (this.#lastRead.get(sub)?.elsewhere ?? []).filter((c) => !this.#isLeft(sub, c));
+    return all.length > 1 ? all : null;
+  }
+
+  /// Whether whom `approvers` names is several geneses' devices, the stations' word alone (`#unpinnedChains`): the
+  /// page says so, and the code typed decides.
+  approversUnverified(sub: string): boolean {
+    return this.#unpinnedChains(sub) !== null;
+  }
+
+  /// Whether a station of `sub`'s on the lists now said, as its latest word, that it keeps a chain of theirs
+  /// (`stations.words`): then the stations decide what this device goes by, never the cloud's copy.
+  #stationsKeep(sub: string): boolean {
+    const words = this.#env.stations?.words?.(sub);
+    if (words === undefined) return false;
+    const listed = words.listed === undefined ? null : new Set(words.listed);
+    return [...words.said].some(([id, cs]) => (listed === null || listed.has(id)) && cs.some((c) => c.length > 0));
   }
 
   /// The geneses `elsewhere` tells of now, by hash: what the vaults' card shows, and what 这不是我的 on it turns down.
@@ -2223,7 +2247,9 @@ export class PersonalLock {
   /// Fetches Cloud's authoritative personal lock after a `409 lock_exists`, verifies it locally with `checkChain`, and
   /// surfaces it via the existing `#seen` / `#candidates` state so the device enters `outside` (ready to join or
   /// restart) or updates its seen target on split-brain `restart`, instead of dead-looping on `personal_begun`.
-  #surfaceCloudLock(sub: string): Effect.Effect<void> {
+  /// `restart`: refused on the person's own restart (`explicitRestart`), whose confirmation needs the root the cloud
+  /// keeps to `replace` it, whatever the stations said; else the stations decide where they keep a chain (`#stationsKeep`).
+  #surfaceCloudLock(sub: string, restart = false): Effect.Effect<void> {
     return Effect.ignore(Effect.gen({ self: this }, function* () {
       const got = (yield* this.#env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null | undefined;
       const entries = Array.isArray(got?.entries) ? got.entries : [];
@@ -2250,6 +2276,9 @@ export class PersonalLock {
         }
         this.#recordCandidates(sub, [entries], false);
       }
+      // (the stations keep chains of theirs: what this device goes by is theirs to say, the cloud's copy a coordinator's
+      // only, never put in their place)
+      if (!restart && this.#stationsKeep(sub)) return;
       this.#cloudSeen.set(sub, entries);
       this.#putSeen(sub, entries);
       this.#env.changed();
@@ -2304,7 +2333,7 @@ export class PersonalLock {
       const rejectGenesis = () =>
         Effect.andThen(
           kind === "genesis" ? this.#clearPendingGenesis(sub) : Effect.void,
-          Effect.andThen(this.#surfaceCloudLock(sub), Effect.fail(this.#begunMeanwhile())),
+          Effect.andThen(this.#surfaceCloudLock(sub, explicitRestart), Effect.fail(this.#begunMeanwhile())),
         );
       const toCloud = postCloud(replaceTarget).pipe(
         Effect.catch((err) => {
@@ -3270,7 +3299,8 @@ export class PersonalLock {
       const before = this.root(sub);
       const other = before !== null && before !== entryHash(entries[0]!);
       if (by !== undefined) {
-        // (the device whose code was typed on it: that device's own lock, as it vouched for it)
+        // (the device whose code was typed on it: that device's own lock, as it vouched for it; also with nothing
+        // pinned, where the stations keep several geneses and none is chosen by itself, views/pair.ts `approvedNow`)
         if (![...chain.devices.values()].some((d) => by.has(d.id))) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       } else if (other && this.standing(sub) === "member") return;
       yield* this.#pin(sub, entries);
@@ -3379,7 +3409,17 @@ export class PersonalLock {
   /// Who may let this device in: the devices on the lock the cloud has, as it says.
   /// A chain seen whose genesis the person said is not theirs (这不是我的, `#notMine`) stays what the stations were heard
   /// to keep (`#seenBeside`), but none of its devices is dialled: the lock pinned is gone by instead.
+  /// On a device with nothing pinned, the devices of every genesis its stations keep where they keep several
+  /// (`#unpinnedChains`): none is chosen for it by the order they are read in (`#best` takes one to be `outside` of);
+  /// the code the person types on one of them decides which lock it joins (views/pair.ts `approvedNow`, `joined`'s `by`).
   approvers(sub: string): Device[] {
+    const several = this.#unpinnedChains(sub);
+    if (several !== null) {
+      const myKey = this.#keyOf(sub);
+      const out = new Map<string, Device>();
+      for (const c of several) for (const d of checkChain(c, sub)?.devices.values() ?? []) if (d.key !== myKey && !out.has(d.id)) out.set(d.id, d);
+      return [...out.values()];
+    }
     const seen = this.#seen.get(sub);
     const mine = seen !== undefined && seen.length > 0 && !(this.#notMine.get(sub)?.has(rootOf(seen)) ?? false) ? seen : undefined;
     const entries = mine ?? this.#pinned.get(sub) ?? [];

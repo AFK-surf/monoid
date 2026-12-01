@@ -702,3 +702,106 @@ test("a station taken off the lists: its last word kept, but the lock only it to
     d.runner.shutdown();
   }
 });
+
+/// Device n, nothing pinned, its stations keeping lock A (device x alone) and lock B (devices y and z), B kept before
+/// A as on the station of issue #9639 (read order picks A by itself).
+async function newDeviceBeside() {
+  const st = stations();
+  const x = device("x");
+  await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+  const a = x.lock.pinnedOf(SUB) as Entry[];
+  const y = device("y");
+  await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
+  const z = device("z");
+  const zKey = await z.runner.run(z.lock.makeKey());
+  const b = await y.runner.run(y.lock.addDevice(SUB, { key: zKey, id: z.id, label: "z" }, "why"));
+  st.kept.set("st1", [b, a]);
+  const n = device("n", st);
+  await n.runner.run(n.lock.makeKey());
+  return { st, n, x, y, z, a, b, done: () => [x, y, z, n].forEach((d) => d.runner.shutdown()) };
+}
+
+test("nothing pinned, the stations keeping two geneses: none picked by read order; the devices of both asked, said to be unverified", async () => {
+  const w = await newDeviceBeside();
+  try {
+    await w.n.runner.run(w.n.lock.refresh(SUB));
+    assert.equal(w.n.lock.standing(SUB), "outside");
+    assert.equal(w.n.lock.root(SUB), null);
+    assert.deepEqual(new Set(w.n.lock.approvers(SUB).map((d) => d.id)), new Set([w.x.id, w.y.id, w.z.id]));
+    assert.equal(w.n.lock.approversUnverified(SUB), true);
+    // (one genesis alone: its devices, as before, nothing said unverified)
+    w.st.kept.set("st1", [w.b]);
+    await w.n.runner.run(w.n.lock.refresh(SUB));
+    assert.deepEqual(new Set(w.n.lock.approvers(SUB).map((d) => d.id)), new Set([w.y.id, w.z.id]));
+    assert.equal(w.n.lock.approversUnverified(SUB), false);
+  } finally {
+    w.done();
+  }
+});
+
+test("nothing pinned, several geneses: the one whose device's code was typed is pinned, only with that device on it; a self-signed one is not", async () => {
+  const w = await newDeviceBeside();
+  try {
+    const f = device("f");
+    await f.runner.run(f.lock.signGrant(SUB, body(), "why"));
+    const nKey = w.n.lock.keyId(SUB)!;
+    const forged = await f.runner.run(f.lock.addDevice(SUB, { key: nKey, id: w.n.id, label: "n" }, "why"));
+    w.st.kept.set("st9", [forged]);
+    await w.n.runner.run(w.n.lock.refresh(SUB));
+    assert.equal(w.n.lock.root(SUB), null, "no read pins any of them");
+    // (the code shown on y typed: y brings B with n on it; a forged chain y is not on is refused)
+    const bad = await w.n.runner.run(Effect.result(w.n.lock.joined(SUB, forged, new Set([w.y.id]))));
+    assert.equal(bad._tag === "Failure" ? bad.failure.code : "taken", "personal_outside");
+    const b2 = await w.y.runner.run(w.y.lock.addDevice(SUB, { key: nKey, id: w.n.id, label: "n" }, "why"));
+    await w.n.runner.run(w.n.lock.joined(SUB, b2, new Set([w.y.id])));
+    assert.equal(w.n.lock.root(SUB), entryHash(w.b[0]!));
+    assert.equal(w.n.lock.standing(SUB), "member");
+    f.runner.shutdown();
+  } finally {
+    w.done();
+  }
+});
+
+test("a genesis refused by the cloud's copy while the stations keep chains: the cloud's chain is not what this device goes by", async () => {
+  const st = stations();
+  const x = device("x");
+  await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+  const a = x.lock.pinnedOf(SUB) as Entry[];
+  const y = device("y");
+  await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
+  const b = y.lock.pinnedOf(SUB) as Entry[];
+  const host = new FakeHost();
+  host.appKeys = true;
+  host.randomBytes = (u: Uint8Array) => void u.fill(0x6e);
+  const sealed = new Map<string, Uint8Array>();
+  host.secureSet = (key: string, value: Uint8Array) => Effect.sync(() => void sealed.set(key, value));
+  host.secureGet = (key: string) => Effect.succeed(sealed.get(key) ?? null);
+  host.secureAsk = () => Effect.void;
+  const runner = new Runner(host.time.clock);
+  // (the cloud keeping A: it refuses the genesis; meanwhile the stations came to say A and B)
+  const cloudCall = (_s: string, method: string, _p: string, sent: unknown) =>
+    Effect.suspend(() => {
+      if (method === "GET") return Effect.succeed({ entries: a });
+      if ((sent as { cas?: boolean })?.cas === true) {
+        st.kept.set("st1", [b, a]);
+        return Effect.andThen(st.env.read(SUB), Effect.fail(new CoreError("lock_exists", "a lock exists", 409)));
+      }
+      return Effect.succeed({});
+    }) as import("effect").Effect.Effect<unknown, CoreErrorT>;
+  const n = new PersonalLock({ host, runner, cloud: cloudCall, device: () => Effect.succeed("6e".repeat(32)), label: () => "n", changed: () => {}, stations: st.env });
+  try {
+    await runner.run(n.refresh(SUB));
+    assert.equal(n.heardNone(SUB), true);
+    const r = await runner.run(Effect.result(n.open(SUB, "why")));
+    assert.equal(r._tag, "Failure");
+    assert.notEqual(n.standing(SUB), "outside", "not put outside the cloud's chain by itself");
+    assert.deepEqual(n.approvers(SUB), []);
+    // (read again: the stations' word, both geneses asked)
+    await runner.run(n.refresh(SUB));
+    assert.deepEqual(new Set(n.approvers(SUB).map((d) => d.id)), new Set([x.id, y.id]));
+  } finally {
+    runner.shutdown();
+    x.runner.shutdown();
+    y.runner.shutdown();
+  }
+});

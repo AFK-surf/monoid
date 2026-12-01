@@ -804,3 +804,27 @@ test("non-security mode allows an owner/member's untrusted app device to deny pe
     rmSync(h.dir, { recursive: true, force: true });
   }
 });
+
+// Issue #9639: the device whose signer signed the vault is on two logs of its person's (it joined the second, its entry
+// there signed by the phone that began it). Which log is theirs does not follow the order the station keeps them in:
+// of the logs the vault's signer is on, their newest box certificate that checks against only one of them decides,
+// then the log whose last entry is newest, then the smallest genesis hash.
+test("a vault's signer on two of its person's logs: the log chosen by box certificates and then by the newest entry, whichever order they are kept in", () => {
+  const desk = person("alice", 1000);
+  const phone = person("alice", 1500);
+  // (the desktop put on the phone's log by the phone)
+  const add = { v: 1, ws: "person:alice", seq: 1, prev: entryHash(phone.chain[0]!), at: 2000, kind: "device", body: { key: desk.log.id, id: desk.base.hex, label: "desk", sign_key: desk.signer.id } } as Omit<Entry, "sig">;
+  const both = { ...phone, chain: [...phone.chain, { ...add, sig: { key: phone.log.id, alg: "Ed25519" as const, sig: phone.log.sign(lockBytes(entryHash(add as Entry))) } } as Entry] };
+  const vault: Vault = signed(
+    { v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "个人", members: ["alice"], epoch: 0, keys: [{ cert: desk.cert(), wrapped: seal(desk.box.pub, fill(4), keyContext(WS, VAULT, 0)) }], at: 1000 },
+    TAG.vault, desk.signer,
+  );
+  const genesisOf = (l: ReturnType<typeof personalVaultLock>) => l.persons.get("alice");
+  for (const order of [[desk, both], [both, desk]]) {
+    const s = sources(order, { alice: "alice@x.com" });
+    // (the desktop's newest certificate checks against both; the phone's, against its own log alone)
+    assert.equal(genesisOf(personalVaultLock({}, WS, s, held([vault], [desk.cert(3000), phone.cert(2500)]))), phone.genesis);
+    // (only the desktop's: the log whose last entry is newest)
+    assert.equal(genesisOf(personalVaultLock({}, WS, s, held([vault], [desk.cert(3000)]))), phone.genesis);
+  }
+});

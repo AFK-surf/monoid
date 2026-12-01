@@ -82,22 +82,28 @@ function bare(ws: string, members: Map<string, Member>, devices: Map<string, Dev
   };
 }
 
-/// Which of `sub`'s logs is theirs here: the one an own vault of theirs is signed by, else the one their newest box
-/// certificate checks against, else the newest.
+/// Which of `sub`'s logs is theirs here, never by the order they are kept in: those the first own vault of theirs is
+/// signed by (its signer may be on several, a device that joined a second lock: issue #9639); of those (or all, where
+/// none is), the ones their box certificates check against, newest first, each narrowing while it leaves one or more;
+/// then the one whose last entry is newest, then the smallest genesis hash.
 function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
   if (logs.length === 1) return logs[0]!;
+  let pool = logs;
   for (const v of vaults ?? []) {
     if (v.owner !== sub || v.deleted) continue;
     const key = v.sig?.key;
-    const by = logs.find((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
-    if (by !== undefined) return by;
+    const by = logs.filter((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
+    if (by.length > 0) {
+      pool = by;
+      break;
+    }
   }
-  const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);
-  for (const cert of certs) {
-    const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
-    if (by !== undefined) return by;
+  for (const cert of [...(boxes ?? [])].sort((a, b) => b.at - a.at)) {
+    if (pool.length === 1) break;
+    const by = pool.filter((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
+    if (by.length > 0) pool = by;
   }
-  return [...logs].sort((a, b) => a.at - b.at).at(-1)!;
+  return [...pool].sort((a, b) => b.at - a.at || (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0))[0]!;
 }
 
 function selectLogs(

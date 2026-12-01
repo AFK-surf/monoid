@@ -213,63 +213,56 @@ fn choose_person_log(
   boxes : Array[BoxCertSummary],
   cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
 ) -> FoldedPerson {
-  if logs.length() == 1 {
-    return logs[0]
-  }
-  // 1. Prefer a log that signed an active own vault of `sub`.
-  let mut vi = 0
-  while vi < vaults.length() {
+  // Never by the order the logs are kept in (issue #9639): of those the first own vault's signer is on (one device may
+  // be on several), the ones their box certificates check against, newest first, each narrowing while it leaves one or
+  // more; then the newest last entry, then the smallest genesis hash (station/src/cloud/vault-lock.ts `chosen`).
+  let mut pool = logs
+  for vi in 0..<vaults.length() {
     let v = vaults[vi]
     if v.owner == sub && !v.deleted && v.sig_key != "" {
-      let mut li = 0
-      while li < logs.length() {
+      let by : Array[FoldedPerson] = []
+      for li in 0..<logs.length() {
         if log_has_key(logs[li], v.sig_key) {
-          return logs[li]
+          by.push(logs[li])
         }
-        li = li + 1
+      }
+      if by.length() > 0 {
+        pool = by
+        break
       }
     }
-    vi = vi + 1
   }
-  // 2. Else prefer the log verified by the newest box certificate (`at` descending).
-  let sorted_boxes : Array[BoxCertSummary] = []
-  let mut bi = 0
-  while bi < boxes.length() {
-    sorted_boxes.push(boxes[bi])
-    bi = bi + 1
-  }
-  // Insertion sort by `at` descending
-  let mut si = 1
-  while si < sorted_boxes.length() {
-    let cur = sorted_boxes[si]
-    let mut sj = si - 1
-    while sj >= 0 && sorted_boxes[sj].at < cur.at {
-      sorted_boxes[sj + 1] = sorted_boxes[sj]
-      sj = sj - 1
+  // (newest first: insertion sort by `at` descending)
+  let certs : Array[BoxCertSummary] = []
+  for bi in 0..<boxes.length() {
+    certs.push(boxes[bi])
+    let mut j = certs.length() - 1
+    while j > 0 && certs[j - 1].at < certs[j].at {
+      let t = certs[j - 1]
+      certs[j - 1] = certs[j]
+      certs[j] = t
+      j = j - 1
     }
-    sorted_boxes[sj + 1] = cur
-    si = si + 1
   }
-  let mut ci = 0
-  while ci < sorted_boxes.length() {
-    let cert = sorted_boxes[ci]
-    let mut li = 0
-    while li < logs.length() {
-      if log_has_device(logs[li], cert.device) && cert_ok(lock_of_one(ws, sub, logs[li]), cert) {
-        return logs[li]
+  for ci in 0..<certs.length() {
+    if pool.length() == 1 {
+      break
+    }
+    let by : Array[FoldedPerson] = []
+    for li in 0..<pool.length() {
+      if log_has_device(pool[li], certs[ci].device) && cert_ok(lock_of_one(ws, sub, pool[li]), certs[ci]) {
+        by.push(pool[li])
       }
-      li = li + 1
     }
-    ci = ci + 1
+    if by.length() > 0 {
+      pool = by
+    }
   }
-  // 3. Else pick the newest log (`at` ascending, take last).
-  let mut best = logs[0]
-  let mut k = 1
-  while k < logs.length() {
-    if logs[k].at >= best.at {
-      best = logs[k]
+  let mut best = pool[0]
+  for k in 1..<pool.length() {
+    if pool[k].at > best.at || (pool[k].at == best.at && pool[k].genesis < best.genesis) {
+      best = pool[k]
     }
-    k = k + 1
   }
   best
 }

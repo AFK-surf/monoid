@@ -2245,3 +2245,51 @@ test "CloudStore::switch_to_monoid_origin validates target, provider, removed, l
     Ok(_) => panic("expected 409 for removed station")
   }
 }
+
+// Issue #9639 (station/src/cloud/vault-lock.ts `chosen`): the device whose signer signed the vault is on two logs of its
+// person's, the second begun by another device that put it on. Which log is theirs never follows the order the logs
+// are kept in: their newest box certificate that checks against one of them alone decides, then the newest last entry.
+test "personal_vault_lock: a vault signer on two logs, chosen by box certificates then the newest entry, whichever order kept" {
+  let desk_id = "ed25519:" + test_owner_pub
+  let phone_id = "ed25519:" + test_station_pub
+  let device = fn(key : String, id : String) -> form::Json {
+    form::Json::Obj([("key", form::Json::Str(key)), ("id", form::Json::Str(id)), ("label", form::Json::Str(id)), ("sign_key", form::Json::Str(key))])
+  }
+  let genesis = fn(seed : String, pub_hex : String, key : String, at : Double) -> form::Json {
+    make_signed_entry(seed, pub_hex, [
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:u1")), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null),
+      ("at", form::Json::Num(at)), ("kind", form::Json::Str("genesis")),
+      ("body", form::Json::Obj([("sub", form::Json::Str("u1")), ("device", device(key, pub_hex))])),
+    ])
+  }
+  let a = genesis(test_owner_seed, test_owner_pub, desk_id, 1700000000.0)
+  let b0 = genesis(test_station_seed, test_station_pub, phone_id, 1700000100.0)
+  let b1 = make_signed_entry(test_station_seed, test_station_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:u1")), ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(hash_of_entry(b0))),
+    ("at", form::Json::Num(1700000200.0)), ("kind", form::Json::Str("device")), ("body", device(desk_id, test_owner_pub)),
+  ])
+  let ga = hash_of_entry(a)
+  let gb = hash_of_entry(b0)
+  let vf = fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+    if alg == "Ed25519" { crypto::ed25519_verify(key, msg, sig) } else { false }
+  }
+  let cert = fn(dev : String, at : Int) -> BoxCertSummary { BoxCertSummary::{ device: dev, at: at.to_int64(), raw: form::Json::Null } }
+  let orderings : Array[Array[(String, Array[form::Json])]] = [[(ga, [a]), (gb, [b0, b1])], [(gb, [b0, b1]), (ga, [a])]]
+  let certings : Array[Array[BoxCertSummary]] = [[cert(test_owner_pub, 3000), cert(test_station_pub, 2500)], [cert(test_owner_pub, 3000)]]
+  for oi in 0..<orderings.length() {
+    for bi in 0..<certings.length() {
+      let orders = orderings[oi]
+      let boxes = certings[bi]
+      let sources = PersonalLockSources::{
+        chains: orders,
+        member_emails: Map::new(),
+        member_roles: Map::new(),
+        vaults: [VaultRecordSummary::{ owner: "u1", deleted: false, sig_key: desk_id, members: ["u1"] }],
+        boxes,
+        cert_ok: fn(l : lock::LockState, c : BoxCertSummary) -> Bool { l.devices.contains(c.device) },
+      }
+      let vlock = personal_vault_lock("ws_home", sources, verify_fn=Some(vf))
+      assert_true(vlock.persons.get("u1") == Some(gb))
+    }
+  }
+}
