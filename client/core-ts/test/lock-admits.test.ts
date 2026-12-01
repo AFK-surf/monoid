@@ -186,10 +186,10 @@ async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: 
     const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: ["ws", ...also].map((ws) => ({ ws, credential: g.credential(ws, id, sub, 4102444800, "member", claims) })), kind: "app", label: "Pixel", sign_key: "ed25519:" + "11".repeat(32), ...(log !== null ? { log } : {}) }), phone.next()));
     return { phone, answer: first.ok as { t: string; workspaces?: string[]; error?: string; admitCheck?: boolean } };
   };
-  const helloFallbackApp = async (sub: string, id: string, claims?: { email?: string; name?: string }) => {
+  const helloFallbackApp = async (sub: string, id: string) => {
     const [trusted, phone] = await pipe();
     inner.runner.fork(serveTrusted(inner, id, ME, trusted));
-    const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], fallbackWorkspaces: [{ ws: "ws", credential: g.credential("ws", id, sub, 4102444800, "member", claims) }], kind: "app", label: "", sign_key: null }), phone.next()));
+    const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], fallbackWorkspaces: [{ ws: "ws", sub }], kind: "app", label: "", sign_key: null }), phone.next()));
     return { phone, answer: first.ok as { t: string; workspaces?: string[]; error?: string; admitCheck?: boolean } };
   };
   const proveApp = async (phone: Awaited<ReturnType<typeof helloApp>>["phone"], id: string, later?: unknown) => {
@@ -1407,19 +1407,44 @@ test("carried unbound member first-device admission: enforces roster email match
   // A third request arriving while first is still pending gets no code at all.
   assert.deepEqual((await pend.helloApp("s2", devC, logC.chain, [], { email: "b@x.com" })).answer, { t: "no", error: "not_here" });
 
-  // 6) Minimal fallbackWorkspaces hello on serveTrusted: advertises admitCheck: true, accepts log in confirm.later
-  // after PAKE for carried unbound s2, and refuses already-bound r3 with admitCheck: true.
+  // 6) Minimal fallbackWorkspaces hello (`{ws, sub}`, NO JWT in hello) on serveTrusted: advertises admitCheck: true,
+  // verifies signed cloud credential + email match + log in confirm.later after PAKE, denies missing/mismatched JWT
+  // before biometrics, and refuses already-bound r3 with admitCheck: true.
   const fb = await setUp({ view: s2View, keepCarriedS2: true });
   const logFb = newcomer("s2", 6220);
-  const rFb = await fb.helloFallbackApp("s2", NEW, { email: "b@x.com", name: "Spoofed" });
+  // Missing JWT in confirm.later -> denied without biometrics.
+  const rNoCred = await fb.helloFallbackApp("s2", NEW);
+  assert.deepEqual(rNoCred.answer, { t: "code", workspaces: ["ws"], admitCheck: true });
+  const askedBeforeNoCred = fb.asked();
+  const deniedNoCred = await fb.proveApp(rNoCred.phone, NEW, { label: "Phone", sign_key: "ed25519:" + "11".repeat(32), log: logFb.chain });
+  assert.equal(deniedNoCred.error?.code, "pair_denied", "missing credential in confirm.later denied");
+  assert.equal(fb.asked(), askedBeforeNoCred, "no biometrics when credential missing");
+  // Mismatched-email JWT in confirm.later -> denied without biometrics.
+  const rBadEmail = await fb.helloFallbackApp("s2", NEW);
+  assert.deepEqual(rBadEmail.answer, { t: "code", workspaces: ["ws"], admitCheck: true });
+  const deniedBadEmail = await fb.proveApp(rBadEmail.phone, NEW, {
+    label: "Phone",
+    sign_key: "ed25519:" + "11".repeat(32),
+    credentials: { ws: fb.g.credential("ws", NEW, "s2", 4102444800, "member", { email: "spoofed@x.com" }) },
+    log: logFb.chain,
+  });
+  assert.equal(deniedBadEmail.error?.code, "pair_denied", "mismatched email credential in confirm.later denied");
+  assert.equal(fb.asked(), askedBeforeNoCred, "no biometrics when credential email disagrees with roster");
+  // Matching JWT + valid log in confirm.later -> succeeds and writes roster email.
+  const rFb = await fb.helloFallbackApp("s2", NEW);
   assert.deepEqual(rFb.answer, { t: "code", workspaces: ["ws"], admitCheck: true });
   const fbPrompt = ((await fb.prompts()).pairing as { device: string; name: string; email: string }[]).find((p) => p.device === NEW)!;
   assert.equal(fbPrompt.email, "b@x.com");
   assert.equal(fbPrompt.name, "");
-  const doneFb = await fb.proveApp(rFb.phone, NEW, { label: "Phone", sign_key: "ed25519:" + "11".repeat(32), log: logFb.chain });
+  const doneFb = await fb.proveApp(rFb.phone, NEW, {
+    label: "Phone",
+    sign_key: "ed25519:" + "11".repeat(32),
+    credentials: { ws: fb.g.credential("ws", NEW, "s2", 4102444800, "member", { email: "B@X.COM", name: "Spoofed" }) },
+    log: logFb.chain,
+  });
   assert.equal(doneFb.error, undefined, doneFb.error?.message);
   assert.equal(inForceOf(fb.inner, "ws").f.persons.get("s2"), gOf(logFb), "bound via minimal fallback + confirm.later");
   assert.equal(inForceOf(fb.inner, "ws").f.members.get("s2")?.email, "b@x.com");
   // Already-bound r3 via minimal fallback hello is refused with admitCheck: true.
-  assert.deepEqual((await fb.helloFallbackApp("r3", key(6221).hex, { email: "c@x.com" })).answer, { t: "no", error: "not_here", admitCheck: true });
+  assert.deepEqual((await fb.helloFallbackApp("r3", key(6221).hex)).answer, { t: "no", error: "not_here", admitCheck: true });
 });

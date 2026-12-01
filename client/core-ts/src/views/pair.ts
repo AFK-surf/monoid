@@ -52,7 +52,7 @@ import { type BoxCert, fromB64url } from "../vault/crypto.ts";
 import { type Checked, checkLock } from "../vault/lock-check.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { ownBuild } from "../station/oldest.ts";
-import { Lock, approvedHere, asked, baseOf, beginsFor, beginsHere, bindsHere, leftAppsIn, leftIn, leftLegacyIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
+import { Lock, approvedHere, asked, baseOf, beginsFor, beginsHere, bindsHere, leftAppsIn, leftIn, leftLegacyIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedWorks, nameOf, offOwnLock, onBoundPerson, personLogOf, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
 import type { Folded } from "../lock-moved.ts";
 import { BOX_KEY, type HandedVault, handoverForApproved, needsBoxForHandover, pairBoxCerts, previewHandoverVaults, takeHanded } from "./vault.ts";
 import type { Said } from "../lock-statements.ts";
@@ -308,14 +308,23 @@ function movedPlace(inner: Inner, w: J, ws: string, account: string, hello: J, p
   if (mine === undefined || mine.kind !== "app" || mine.sub !== account || (!begins && (key === null || personal.chain(account)?.devices.get(key)?.id !== me))) return null;
   // (one let in there already, not run out: nothing to sign; renewed on the security page, `Lock.renew`)
   if (live(force.f.devices.get(peer), now) !== undefined) return null;
-  const c = credentialOf(str(get(w, "credential")) ?? "", force.settings?.cloud_keys, ws, peer, now);
+  const rawCred = str(get(w, "credential")) ?? "";
+  let c: { sub: string; email: string; name: string } | null;
+  if (later && rawCred === "") {
+    // Minimal checked-admit hello carries only `{ ws, sub }` with no binding JWT; the signed cloud credential is
+    // delivered in `confirm.later` and verified by `admitLaterOf` after PAKE proves the code.
+    const sub = str(get(w, "sub")) ?? "";
+    c = sub === "" ? null : { sub, email: "", name: "" };
+  } else {
+    c = credentialOf(rawCred, force.settings?.cloud_keys, ws, peer, now);
+  }
   if (c === null || c.sub === "") return null;
   if (get(hello, "kind") === "web") return !later && c.sub === account ? { c } : null;
   const admit = admitOf(inner, ws, account, c, hello, peer, later);
   if (admit === null) return null;
   // For an existing roster entry (carried unbound with no app), display the roster's own email alone so an untrusted
   // cloud name cannot misidentify who in the roster is being bound.
-  const shown = admit.again ? { sub: c.sub, email: admit.email, name: "" } : c;
+  const shown = admit.again || later ? { sub: c.sub, email: admit.email, name: "" } : c;
   return { c: shown, admit };
 }
 
@@ -347,17 +356,17 @@ function firstAdmitRefusal(inner: Inner, ws: string, f: Folded, sub: string, exp
 /// already bound to a personal lock or already listed with an app device on this approver's roster (including pending
 /// statements) is refused here (never replaced under a first-device admission prompt); only newcomers and carried
 /// unbound members with zero app devices are admitted. For a carried member, the credential's email must match the
-/// signed roster's email for `sub`, and the roster's own email is written and shown. For minimal fallback hellos
-/// (`later = true`), the personal log arrives with `confirm.later` after PAKE verifies the code (`admitLaterOf`). The
-/// role is what the person on this device chose as they added them here (views/lock.ts `notedRole`, else their carried
-/// roster role or a member), lowered to the view's where that is lower (a viewer, or one lowered elsewhere since):
-/// never an admin or an owner on the view's word alone. The rules decide whether this device may give it (`plan`,
-/// before the person is asked): one it may not, its note's or the view's (an admin's device and an owner), shows no
-/// code. Null: no code shown for it.
+/// signed roster's email for `sub`, and the roster's own email is written and shown. For minimal checked-admit hellos
+/// (`later = true`), both the binding credential and the personal log arrive with `confirm.later` after PAKE verifies
+/// the code (`admitLaterOf`). The role is what the person on this device chose as they added them here (views/lock.ts
+/// `notedRole`, else their carried roster role or a member), lowered to the view's where that is lower (a viewer, or
+/// one lowered elsewhere since): never an admin or an owner on the view's word alone. The rules decide whether this
+/// device may give it (`plan`, before the person is asked): one it may not, its note's or the view's (an admin's device
+/// and an owner), shows no code. Null: no code shown for it.
 export type Admit = { lock: string; role: string; email: string; again: boolean; later?: true };
 const LATER_LOCK_PLACEHOLDER = "0".repeat(64);
 function admitOf(inner: Inner, ws: string, account: string, c: { sub: string; email: string }, hello: J, peer: string, later = false): Admit | null {
-  if (c.sub === account || c.email === "") return null;
+  if (c.sub === account || (!later && c.email === "")) return null;
   const f = stateWithOwn(inner, ws, account, inner.adb.personal().entriesWithPending(account));
   const role = f.members.get(account)?.role;
   if (role !== "owner" && role !== "admin") return null;
@@ -365,8 +374,11 @@ function admitOf(inner: Inner, ws: string, account: string, c: { sub: string; em
   if (f.persons.has(c.sub) || [...f.devices.values()].some((d) => d.sub === c.sub && d.kind === "app")) return null;
   const existing = f.members.get(c.sub);
   const rosterEmail = existing?.email?.trim() ?? "";
-  if (existing !== undefined && (rosterEmail === "" || rosterEmail.toLowerCase() !== c.email.trim().toLowerCase())) return null;
-  const email = existing !== undefined ? rosterEmail : c.email;
+  if (existing !== undefined && (rosterEmail === "" || (c.email !== "" && rosterEmail.toLowerCase() !== c.email.trim().toLowerCase()))) return null;
+  const viewedMember = arr(get(view(inner, ws), "members")).find((m) => m?.sub === c.sub);
+  const viewedEmail = str(get(viewedMember, "email"))?.trim() ?? "";
+  const email = existing !== undefined ? rosterEmail : (c.email !== "" ? c.email : viewedEmail);
+  if (email === "") return null;
   let lock = LATER_LOCK_PLACEHOLDER;
   if (!later) {
     const rawLogs = get(hello, "logs");
@@ -768,14 +780,22 @@ function laterOf(a: Asking, later: unknown): boolean {
   return true;
 }
 
-/// What a new device that asked with a minimal fallback hello (`fallbackWorkspaces`) sent with its confirmation
-/// (`later`): validates the personal log for each deferred admission place and fills its `lock` genesis hash and
-/// device metadata before signing. False if any log is missing, invalid, or rejected by the rules.
+/// What a new device that asked with a minimal checked-admit hello (`fallbackWorkspaces`) sent with its confirmation
+/// (`later`): verifies the signed cloud credential (matching `sub` and the signed roster email) and the personal log
+/// for each deferred admission place, and fills its `lock` genesis hash and device metadata before signing. False if
+/// any credential or log is missing, invalid, mismatched, or rejected by the rules.
 function admitLaterOf(inner: Inner, a: Asking, later: unknown): boolean {
   if (!isObject(later)) return false;
+  const now = Math.floor(inner.host.nowMs() / 1000);
+  const rawCreds = get(later, "credentials");
   const rawLogs = get(later, "logs");
   for (const p of a.places) {
     if (p.admit?.later !== true) continue;
+    const force = inForceOf(inner, p.ws);
+    if (force.said !== "on") return false;
+    const token = isObject(rawCreds) ? str(rawCreds[p.ws]) : null;
+    const c = token !== null ? credentialOf(token, force.settings?.cloud_keys, p.ws, a.device, now) : null;
+    if (c === null || c.sub !== p.sub || c.email.trim().toLowerCase() !== p.admit.email.trim().toLowerCase()) return false;
     const log = (isObject(rawLogs) && Object.hasOwn(rawLogs, p.sub) && Array.isArray(rawLogs[p.sub]) ? rawLogs[p.sub] : arr(get(later, "log"))) as Entry[];
     if (log.length === 0 || utf8(JSON.stringify(log)).length > CARRY_BYTES) return false;
     const chain = checkChain(log, p.sub);
@@ -1149,23 +1169,36 @@ function waitingIn(inner: Inner, base: string): { workspaces: string[]; approver
         continue;
       }
       const known = force.said === "on" || force.said === "off" ? f : fold(h.entries);
-      const hasApp = [...known.devices.values()].some((d) => d.id !== base && d.sub === sub && d.kind === "app" && typeof d.sign_key === "string");
+      const hasApp = [...known.devices.values()].some((d) => d.sub === sub && d.kind === "app" && typeof d.sign_key === "string");
+      // Every first-device admission of a carried unbound member with no app goes through `fallbackWorkspaces` +
+      // `admitCheck: true` + `confirm.later`, regardless of whether the approver list came from a v2 station's
+      // non-empty `left.approvers` or from the pre-v2 station fallback.
+      const carriedWithoutApp = known.members.has(sub) && !known.persons.has(sub) && !hasApp;
+      if (inner.host.appKeys === true && carriedWithoutApp) fallback.add(ws);
       // Stations before left v2 return empty `left.approvers` for a carried unbound member who has no app device yet;
-      // fall back to the moved chain's owners and admins only for those older stations, never overriding an explicit
+      // fall back to the held roster's owners and admins only for those older stations, never overriding an explicit
       // empty list from a v2+ station.
-      const carriedWithoutApp = force.said !== "on" && known.members.has(sub) && !known.persons.has(sub) && !hasApp;
-      const isFallback = left !== null && left.length === 0 && inner.host.appKeys === true && carriedWithoutApp && leftLegacyIn(inner, ws);
+      const isFallback = left !== null && left.length === 0 && inner.host.appKeys === true && force.said !== "on" && carriedWithoutApp && leftLegacyIn(inner, ws);
       if (left !== null && !isFallback) {
         approvers.set(ws, left.filter((id) => id !== base));
         continue;
       }
-      if (isFallback) fallback.add(ws);
       // When falling back from a pre-v2 station without signed post-move bodies, avoid dialing admins removed since
-      // the move if the workspace view already lists current members.
+      // the move if the workspace view lists current members, and skip devices removed from any locally held personal
+      // lock for an owner or admin.
       const viewMembers = isFallback && force.said === "waiting" ? arr(get(view(inner, ws), "members")) : [];
       const liveViewRoles = viewMembers.length > 0
         ? new Map(viewMembers.flatMap((m) => (typeof m?.sub === "string" && typeof m?.role === "string" ? [[m.sub, m.role] as const] : [])))
         : null;
+      const heldLiveBySub = new Map<string, Set<string>>();
+      if (force.said === "waiting") {
+        for (const [mSub, genesis] of known.persons) {
+          const pl = personLogOf(inner, ws, genesis);
+          if (pl === null) continue;
+          const chain = checkChain(pl, mSub);
+          if (chain !== null) heldLiveBySub.set(mSub, new Set([...chain.devices.values()].map((dev) => dev.id)));
+        }
+      }
       // (not someone's first device where the chain names them with an app of their own and binds them to no log: their
       // own devices approve it, `carriedUnbound`)
       const first = inner.host.appKeys === true && (!known.members.has(sub) || (!known.persons.has(sub) && !hasApp) || (force.said === "on" && known.persons.get(sub) !== personal.root(sub))) && !carriedUnbound(inner, ws, sub);
@@ -1182,6 +1215,8 @@ function waitingIn(inner: Inner, base: string): { workspaces: string[]; approver
             const vr = liveViewRoles.get(d.sub);
             if (vr !== "owner" && vr !== "admin") continue;
           }
+          const liveOnLog = heldLiveBySub.get(d.sub);
+          if (liveOnLog !== undefined && !liveOnLog.has(d.id as string)) continue;
           if (role === "owner") owners.push(d.id as string);
           else if (!needOwner && role === "admin") admins.push(d.id as string);
         }
@@ -1534,7 +1569,8 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
         const boxed = inner.host.appKeys === true && signer !== null ? yield* Effect.orElseSucceed(pairBoxCerts(inner, base, signer, personalSubs, workspaces), () => null) : null;
         // (its build, as its requests say it: read by approving cores from before 2026-11-14, which noted it)
         const baseHello: J = { t: "hello", v: 1, workspaces: credentials, kind: inner.host.appKeys ? "app" : "web", label: prefs.deviceName(inner.data) ?? "", sign_key: signer?.id ?? null, build: ownBuild() || "0.1.0", ...(personalKey !== null ? { personal: { subs: personalSubs, key: personalKey } } : {}), ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
-        y.admitLater = { label: baseHello.label, sign_key: baseHello.sign_key, build: baseHello.build, ...(logs !== null ? { logs } : log !== null ? { log } : {}), ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
+        const credsByWs = Object.fromEntries(credentials.map((c) => [c.ws as string, c.credential as string]));
+        y.admitLater = { label: baseHello.label, sign_key: baseHello.sign_key, build: baseHello.build, credentials: credsByWs, logs, log, ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
         const fullHello = buildPairHello(baseHello, logs, log);
         const fullFits = fullHello !== null
           && (!Array.isArray(fullHello.workspaces) || fullHello.workspaces.length === credentials.length)
@@ -1550,18 +1586,20 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
           const wsForId = y.workspaces.filter((ws) => (y.approvers?.get(ws) ?? []).includes(id));
           const fbForId = hasAnyFallback ? wsForId.filter((ws) => fb.has(ws)) : [];
           const normalForId = new Set(wsForId.filter((ws) => !hasAnyFallback || !fb.has(ws)));
-          const fbCreds = fbForId.length > 0 ? credentials.filter((c) => fbForId.includes(c.ws as string)) : [];
-          // For a fallback-only peer (pre-v2 station), send a minimal hello containing only the fallback workspace
-          // credentials (no logs, no other workspaces, no device metadata) until an approver advertises `admitCheck`
-          // and proves the code.
-          if (fbCreds.length > 0 && normalForId.size === 0) {
-            const minimal: J = { t: "hello", v: 1, workspaces: [], fallbackWorkspaces: fbCreds, kind: "app", label: "", sign_key: null };
+          // Checked-admit first-device requests carry only `{ ws, sub }` with no binding JWT, no logs, no other
+          // workspaces, and no device metadata until an approver advertises `admitCheck: true` and proves the code.
+          const fbEntries = fbForId.flatMap((ws) => {
+            const owner = inner.workspaces.owner(ws);
+            return owner !== null && Object.hasOwn(credsByWs, ws) ? [{ ws, sub: owner }] : [];
+          });
+          if (fbEntries.length > 0 && normalForId.size === 0) {
+            const minimal: J = { t: "hello", v: 1, workspaces: [], fallbackWorkspaces: fbEntries, kind: "app", label: "", sign_key: null };
             return utf8(JSON.stringify(minimal)).length <= MAX_HELLO_BYTES ? minimal : null;
           }
           const scoped = buildPairHelloForPeer(baseHello, credentials, logs, log, normalForId, (ws) => inner.workspaces.owner(ws));
           if (scoped === null) return null;
-          if (fbCreds.length === 0) return scoped;
-          const combined = { ...scoped, fallbackWorkspaces: fbCreds };
+          if (fbEntries.length === 0) return scoped;
+          const combined = { ...scoped, fallbackWorkspaces: fbEntries };
           return utf8(JSON.stringify(combined)).length <= MAX_HELLO_BYTES ? combined : null;
         };
         // A lock can move while credentials or devices are being sought. Follow it for this try, asking newly named
@@ -1797,6 +1835,37 @@ export function keep(inner: Inner, y: Trying, id: string, raw: Duplex, workspace
   return m;
 }
 
+/// Scope `confirm.later` strictly to the workspace(s) an approver handles so unrelated accounts' credentials,
+/// personal logs, and boxCerts are never sent or pushed past the 64 KiB frame limit.
+export function scopeAdmitLater(admitLater: J, workspaces: readonly string[], ownerOf: (ws: string) => string | null): J {
+  const wsSet = new Set(workspaces.filter((w) => !isPerson(w)));
+  const subs = new Set([...wsSet].map((ws) => ownerOf(ws)).filter((s): s is string => s !== null));
+  const rawCreds = admitLater.credentials as Record<string, string> | undefined;
+  const scopedCreds: Record<string, string> = {};
+  if (rawCreds) for (const ws of wsSet) if (Object.hasOwn(rawCreds, ws)) scopedCreds[ws] = rawCreds[ws]!;
+  const rawLogs = admitLater.logs as Record<string, Entry[]> | null | undefined;
+  const scopedLogs: Record<string, Entry[]> = {};
+  if (rawLogs) for (const sub of subs) if (Object.hasOwn(rawLogs, sub)) scopedLogs[sub] = rawLogs[sub]!;
+  const logSubs = Object.keys(scopedLogs);
+  const rawCerts = admitLater.boxCerts as Record<string, BoxCert> | undefined;
+  const scopedCerts: Record<string, BoxCert> = {};
+  if (rawCerts) for (const ws of wsSet) if (Object.hasOwn(rawCerts, ws)) scopedCerts[ws] = rawCerts[ws]!;
+  return {
+    label: admitLater.label,
+    sign_key: admitLater.sign_key,
+    build: admitLater.build,
+    credentials: scopedCreds,
+    ...(logSubs.length === 1
+      ? { log: scopedLogs[logSubs[0]!] }
+      : logSubs.length > 1
+        ? { logs: scopedLogs }
+        : admitLater.log && subs.size > 0
+          ? { log: admitLater.log }
+          : {}),
+    ...(Object.keys(scopedCerts).length > 0 && admitLater.box !== undefined ? { box: admitLater.box, boxCerts: scopedCerts } : {}),
+  };
+}
+
 /// `lock.pairCode`: the code typed proved to each trusted device showing one; the one it was signs this device in.
 function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
@@ -1825,7 +1894,11 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
         changed(inner, y);
       }
     };
-    const laterFor = (m: Met): J | undefined => (m.admitLater && y.admitLater ? { ...(y.later ?? {}), ...y.admitLater } : y.later);
+    const laterFor = (m: Met): J | undefined => {
+      if (!m.admitLater || !y.admitLater) return y.later;
+      const scopedAdmit = scopeAdmitLater(y.admitLater, m.workspaces, (ws) => inner.workspaces.owner(ws));
+      return y.later ? { ...y.later, ...scopedAdmit } : scopedAdmit;
+    };
     const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, laterFor(m)));
     const tryAll = (ms: Met[]) =>
       Effect.gen(function* () {

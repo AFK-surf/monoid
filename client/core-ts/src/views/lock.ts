@@ -437,6 +437,10 @@ function logsOf(inner: Inner, ws: string, stored: boolean): Map<string, readonly
   return out;
 }
 
+/// A held personal log for `genesis` in `ws` (pinned chain only), if kept locally.
+export const personLogOf = (inner: Inner, ws: string, genesis: string): readonly Entry[] | null =>
+  logsOf(inner, ws, false).get(genesis) ?? null;
+
 /// The person logs stations of `ws` gave (`chains`, `{genesis, entries}` each) kept: each entry the person logs'
 /// rules take after a parent kept, the chain the rules' choice among all (none of its own person's: personal-lock.ts
 /// reads that one of its stations itself). Whether any changed.

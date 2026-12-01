@@ -23,7 +23,7 @@ import { pairSession, pakeKeys, pakeStart } from "../src/pair.ts";
 import { httpError } from "../src/station/requests.ts";
 import { hex } from "../src/util.ts";
 import { held, inForceOf, leftIn, needsAppIn, read, refusedAgain, reopenedIn, safeMode, signerKnown } from "../src/views/lock.ts";
-import { dialer } from "../src/views/pair.ts";
+import { dialer, scopeAdmitLater } from "../src/views/pair.ts";
 import { MbLockStation } from "./mb-lock-station.ts";
 import { grant, pipe, rig } from "./lock-rig.ts";
 import { stationReplies } from "./station-fixture.ts";
@@ -45,7 +45,7 @@ type Approver = { where: (hello: J) => string[]; approve: (hello: J, confirm?: J
 /// core s1's new app.
 /// `webOnly`: s1 a member the chain names with this web page alone (no app, no log of theirs anywhere), put on the chain
 /// by alice's app before the move with ten days to run (`WEB_DAYS`): the state carries it by the chain until its `exp`.
-async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiting?: boolean; older?: boolean; preV2?: boolean; personHeld?: boolean; carried?: boolean; carriedNoApp?: boolean; carriedRole?: "owner" | "member"; viewMembers?: { sub: string; email: string; role: string }[]; unread?: boolean; rootLost?: boolean; webOnly?: boolean } = {}) {
+async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiting?: boolean; older?: boolean; preV2?: boolean; personHeld?: boolean; carried?: boolean; carriedNoApp?: boolean; carriedRole?: "owner" | "member"; bindBob?: boolean; viewMembers?: { sub: string; email: string; role: string }[]; unread?: boolean; rootLost?: boolean; webOnly?: boolean } = {}) {
   const g = grant();
   const settings = { origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys };
   const alice = new Log("r1"), bob = new Log("r2"), x = new Log("s1");
@@ -66,7 +66,11 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
   const first = signed({ v: 1, ws: "ws", seq: 0, prev: null, at: 1000, kind: "genesis", body }, root.app.signer);
   // (`webOnly`: the page approved on the chain at the rig's first moment, FakeHost's start)
   const START = Date.UTC(2026, 9, 6, 9, 0, 0) / 1000;
-  const onChain = o.webOnly ? [signed({ v: 1, ws: "ws", seq: 1, prev: stationHash(first), at: START, kind: "device", body: { id: base.hex, sub: "s1", kind: "web", label: "s1's browser", exp: START + WEB_DAYS * 86400 } }, root.app.signer)] : [];
+  const onChain = o.webOnly
+    ? [signed({ v: 1, ws: "ws", seq: 1, prev: stationHash(first), at: START, kind: "device", body: { id: base.hex, sub: "s1", kind: "web", label: "s1's browser", exp: START + WEB_DAYS * 86400 } }, root.app.signer)]
+    : o.bindBob
+      ? [signed({ v: 1, ws: "ws", seq: 1, prev: stationHash(first), at: 1000, kind: "person", body: { sub: "r2", person: bob.genesis } }, bob.app.signer)]
+      : [];
   const before = [first, ...onChain];
   const moved = signed({ v: 1, ws: "ws", seq: before.length, prev: stationHash(before.at(-1)!), at: Math.max(1000, before.at(-1)!.at), kind: "moved", body: { root: root.genesis } }, root.app.signer);
   const r = await rig(() => ({ ws: first as unknown as Entry }), (host) => {
@@ -898,16 +902,51 @@ test("trusted device answering `no {error: 'off'}` shows cautious station-check 
   }
 });
 
-test("a carried unbound member with no app device: refused with owner approvers, begins own log, gets admitted face to face and enters confirmed", async () => {
+test("a carried unbound member with no app device: v2 non-empty approvers still require admitCheck, reject old owner apps, send minimal hello without JWT, and admit with updated owner", async () => {
+  // 1) Non-empty left.approvers from a v2 station pointing at an OLD owner app (lacking admitCheck: true):
+  // client sends minimal fallbackWorkspaces without JWT/log and rejects the old approver without confirming.
+  const oldW = await setUp({ carriedNoApp: true });
+  await oldW.page();
+  assert.deepEqual(oldW.st.refusals.at(-1)?.left, { approvers: [oldW.alice.app.base.hex], apps: false, v: 2 }, "v2 station returns non-empty owner list");
+  let oldSawHello: J = null;
+  let oldConfirmed = false;
+  oldW.approvers.set(oldW.alice.app.base.hex, {
+    where: (hello) => {
+      oldSawHello = hello;
+      return ["ws"];
+    },
+    approve: () => {
+      oldConfirmed = true;
+      return { t: "approved", workspaces: ["ws"], failed: [] };
+    },
+  });
+  const oldAsked = await oldW.ask("lock.pair", { workspace: "ws" });
+  assert.equal(oldAsked.error, undefined, oldAsked.error?.message);
+  await oldW.r.host.time.pass(120_000);
+  const oldPage = await oldW.page();
+  assert.deepEqual(oldW.dialled, [oldW.alice.app.base.hex], "dialled v2 owner");
+  assert.deepEqual(oldSawHello?.workspaces, [], "minimal hello omits workspaces");
+  assert.deepEqual(oldSawHello?.fallbackWorkspaces, [{ ws: "ws", sub: "s1" }], "minimal hello sends only {ws, sub} without binding JWT");
+  assert.equal(oldSawHello?.log, undefined, "no log before code");
+  assert.equal(oldPage.me.pair?.state, "failed", `old owner app lacking admitCheck rejected (${JSON.stringify(oldPage.me.pair)})`);
+  assert.equal(oldConfirmed, false, "never confirmed with old owner app");
+
+  // 2) Updated owner app advertising admitCheck: true receives credential + log in confirm.later after PAKE and admits s1.
   const w = await setUp({ carriedNoApp: true });
   const before = await w.page();
   assert.deepEqual([before.me.confirmed, before.me.waiting], [false, true], "not confirmed, able to ask");
   assert.deepEqual(w.st.refusals.at(-1)?.left, { approvers: [w.alice.app.base.hex], apps: false, v: 2 }, `owner alice offered alone for carried owner (${w.why()})`);
+  let sawLater: J = null;
   w.approvers.set(w.alice.app.base.hex, {
-    where: (hello) => (Array.isArray(hello.log) && hello.log.length > 0 ? ["ws"] : []),
-    approve: async (hello) => {
+    admitCheck: true,
+    where: (hello) => (Array.isArray(hello.fallbackWorkspaces) && hello.fallbackWorkspaces.length === 1 && hello.fallbackWorkspaces[0].credential === undefined && hello.log === undefined ? ["ws"] : []),
+    approve: async (_hello, confirm) => {
+      sawLater = confirm?.later;
+      const log = sawLater?.logs?.s1 ?? sawLater?.log;
+      assert.equal(sawLater?.credentials?.ws, "signed-member", "binding JWT delivered only in confirm.later");
+      assert.ok(Array.isArray(log) && log.length > 0, "personal log delivered only in confirm.later");
       w.alice.say("member.remove", { sub: "s1", cancels: [stationHash(w.moved)] }, "ws");
-      w.alice.say("member", { sub: "s1", email: "s1@x.com", lock: stationHash(hello.log[0]), role: "owner" }, "ws");
+      w.alice.say("member", { sub: "s1", email: "s1@x.com", lock: stationHash(log[0]), role: "owner" }, "ws");
       await w.bring(w.alice);
       return { t: "approved", workspaces: ["ws"], failed: [] };
     },
@@ -919,6 +958,7 @@ test("a carried unbound member with no app device: refused with owner approvers,
   assert.equal(trying.me.pair?.state, "code", `owner showed code (${JSON.stringify(trying.me.pair)}; ${w.why()})`);
   const done = await w.ask("lock.pairCode", { workspace: "ws", code: CODE });
   assert.equal(done.error, undefined, done.error?.message);
+  assert.ok(sawLater !== null);
   const after = await w.page();
   assert.equal(after.me.confirmed, true, `confirmed after admission (${w.why()})`);
   const log = w.inner.adb.personal().root("s1");
@@ -927,8 +967,8 @@ test("a carried unbound member with no app device: refused with owner approvers,
   assert.equal((await w.c.locked())!.state!.members.get("s1")?.role, "owner", "owner role preserved");
 });
 
-test("a carried unbound member with no app device talking to an older pre-v2 station returning empty left.approvers on every refusal: sends minimal fallback hello, rejects old approvers lacking admitCheck, skips removed admins, and completes with an updated approver", async () => {
-  // 1) Old approver (does NOT advertise admitCheck: true) is rejected and never receives confirm/log.
+test("a carried unbound member with no app device talking to an older pre-v2 station returning empty left.approvers on every refusal: sends minimal hello without JWT, rejects old approvers lacking admitCheck, skips removed admins and removed devices on held personal logs, and completes with an updated approver", async () => {
+  // 1) Old approver (does NOT advertise admitCheck: true) is rejected and never receives confirm/log/JWT.
   const oldW = await setUp({ carriedNoApp: true, preV2: true });
   await oldW.page();
   let oldSawHello: J = null;
@@ -949,7 +989,7 @@ test("a carried unbound member with no app device talking to an older pre-v2 sta
   const oldPage = await oldW.page();
   assert.deepEqual(oldW.dialled, [oldW.alice.app.base.hex], "dialled owner via pre-v2 fallback");
   assert.deepEqual(oldSawHello?.workspaces, [], "minimal fallback hello omits normal workspaces");
-  assert.equal(oldSawHello?.fallbackWorkspaces?.length, 1, "minimal fallback hello carries fallbackWorkspaces");
+  assert.deepEqual(oldSawHello?.fallbackWorkspaces, [{ ws: "ws", sub: "s1" }], "minimal fallback hello carries only {ws, sub} without binding JWT");
   assert.equal(oldSawHello?.label, "", "minimal fallback hello omits label");
   assert.equal(oldSawHello?.sign_key, null, "minimal fallback hello omits sign_key");
   assert.equal(oldSawHello?.log, undefined, "minimal fallback hello omits log before code");
@@ -958,8 +998,9 @@ test("a carried unbound member with no app device talking to an older pre-v2 sta
   assert.equal(oldPage.me.pair?.state, "failed", `old approver without admitCheck rejected (${JSON.stringify(oldPage.me.pair)})`);
   assert.equal(oldConfirmed, false, "never confirmed with an old approver");
 
-  // 2) Updated approver advertising admitCheck: true receives minimal hello first, then log in confirm.later after code.
-  // Also verifies a plain member skips an admin removed since the move (absent from view.members).
+  // 2) Updated approver advertising admitCheck: true receives minimal hello first (no JWT), then scoped credential +
+  // log in confirm.later after code. Also verifies a plain member skips an admin removed since the move (absent from
+  // view.members).
   const w = await setUp({
     carriedNoApp: true,
     carriedRole: "member",
@@ -972,10 +1013,13 @@ test("a carried unbound member with no app device talking to an older pre-v2 sta
   let sawLater: J = null;
   w.approvers.set(w.alice.app.base.hex, {
     admitCheck: true,
-    where: (hello) => (Array.isArray(hello.fallbackWorkspaces) && hello.fallbackWorkspaces.length === 1 && hello.log === undefined ? ["ws"] : []),
+    where: (hello) => (Array.isArray(hello.fallbackWorkspaces) && hello.fallbackWorkspaces.length === 1 && hello.fallbackWorkspaces[0].credential === undefined && hello.log === undefined ? ["ws"] : []),
     approve: async (_hello, confirm) => {
       sawLater = confirm?.later;
       const log = sawLater?.logs?.s1 ?? sawLater?.log;
+      assert.equal(sawLater?.credentials?.ws, "signed-member", "binding JWT sent in confirm.later after code");
+      assert.deepEqual(Object.keys(sawLater?.credentials ?? {}), ["ws"], "credentials scoped strictly to approved workspace");
+      assert.equal(sawLater?.logs, undefined, "single-account confirm.later sends scoped log, not all accounts' logs");
       assert.ok(Array.isArray(log) && log.length > 0, "personal log sent in confirm.later after code verification");
       w.alice.say("member.remove", { sub: "s1", cancels: [stationHash(w.moved)] }, "ws");
       w.alice.say("member", { sub: "s1", email: "s1@x.com", lock: stationHash(log[0]), role: "member" }, "ws");
@@ -1026,4 +1070,59 @@ test("a carried unbound member with no app device on a web page: still told to i
   const asked = await w.ask("lock.pair", { workspace: "ws" });
   assert.equal(asked.error?.code, "lock_needs_app", "lock.pair refuses web page without app");
   assert.deepEqual(w.dialled, [], "never dials owners or admins for a web page");
+});
+
+test("confirm.later scoping: sends only the credentials, personal log, and boxCert for the workspace(s) the approver handles", () => {
+  const logA = [{ seq: 0, ws: "person:s1" }];
+  const logB = [{ seq: 0, ws: "person:s2" }];
+  const full = {
+    label: "Laptop",
+    sign_key: "ed25519:11",
+    build: "0.1.0",
+    credentials: { ws1: "jwt-1", ws2: "jwt-2" },
+    logs: { s1: logA, s2: logB },
+    log: logA,
+    box: "x25519:box",
+    boxCerts: { ws1: { ws: "ws1" }, ws2: { ws: "ws2" } },
+  };
+  const ownerOf = (ws: string) => (ws === "ws1" ? "s1" : ws === "ws2" ? "s2" : null);
+  const forWs1 = scopeAdmitLater(full, ["ws1"], ownerOf);
+  assert.deepEqual(forWs1.credentials, { ws1: "jwt-1" }, "only ws1 credential");
+  assert.deepEqual(forWs1.log, logA, "only s1 log");
+  assert.equal(forWs1.logs, undefined, "no other account logs map");
+  assert.deepEqual(forWs1.boxCerts, { ws1: { ws: "ws1" } }, "only ws1 boxCert");
+  const forBoth = scopeAdmitLater(full, ["ws1", "ws2"], ownerOf);
+  assert.deepEqual(forBoth.credentials, { ws1: "jwt-1", ws2: "jwt-2" });
+  assert.deepEqual(forBoth.logs, { s1: logA, s2: logB });
+  assert.deepEqual(forBoth.boxCerts, { ws1: { ws: "ws1" }, ws2: { ws: "ws2" } });
+});
+
+test("pre-v2 fallback skips a removed device of a still-serving admin when that admin's personal log is held locally", async () => {
+  const w = await setUp({
+    carriedNoApp: true,
+    carriedRole: "member",
+    bindBob: true,
+    preV2: true,
+    viewMembers: [
+      { sub: "r1", email: "r1@x.com", role: "owner" },
+      { sub: "r2", email: "r2@x.com", role: "admin" },
+      { sub: "s1", email: "s1@x.com", role: "member" },
+    ],
+  });
+  await w.page();
+  // Hold a newer copy of bob's personal log where bob's pre-move app was removed after adding a replacement device,
+  // simulating a still-serving admin whose pre-move device was revoked.
+  const bobNew = dev();
+  w.bob.add("device", { key: bobNew.key.id, id: bobNew.base.hex, label: "bob new", sign_key: bobNew.signer.id }, w.bob.app.key, 1001);
+  w.bob.add("device.remove", { key: w.bob.app.key.id }, bobNew.key, 1002);
+  w.inner.data.put("lockLogs", "ws", { logs: [{ genesis: w.bob.genesis, entries: w.bob.entries }] });
+  w.approvers.set(w.alice.app.base.hex, {
+    admitCheck: true,
+    where: () => ["ws"],
+    approve: () => ({ t: "approved", workspaces: ["ws"], failed: [] }),
+  });
+  const asked = await w.ask("lock.pair", { workspace: "ws" });
+  assert.equal(asked.error, undefined, asked.error?.message);
+  await w.page();
+  assert.deepEqual(w.dialled, [w.alice.app.base.hex], "skipped bob's removed device from held personal log");
 });
