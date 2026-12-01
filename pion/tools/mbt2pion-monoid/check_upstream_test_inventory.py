@@ -21,6 +21,7 @@ import sys
 TEST_RE = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"\s*\{', re.M)
 TARGETS_BLOCK_RE = re.compile(r'\btargets\s*:\s*\{([^}]*)\}', re.S)
 TARGET_ENTRY_RE = re.compile(r'"([^"]+)"\s*:\s*\[([^\]]*)\]')
+HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
 SRC_TO_PION_PKGS = {
     "libs/ui/src/controls": ("pion/ui/packages/sf", "pion/ui/packages/sf_test"),
     "apps/mbui/src/core": ("pion/app/packages/core",),
@@ -124,10 +125,17 @@ def load_recorded_inputs(repo_root: str) -> tuple[dict[str, str], list[str]]:
         if not os.path.isfile(p):
             errors.append(f"missing stamp file required by --warn-upstream-drift: {rel}")
             continue
-        for line in open(p, encoding="utf-8"):
-            if line.startswith("in "):
-                parts = line.rstrip("\n").split(" ", 2)
-                if len(parts) == 3 and len(parts[1]) == 64:
+        for lineno, raw_line in enumerate(open(p, encoding="utf-8"), 1):
+            line = raw_line.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(" ", 2)
+            kind = parts[0]
+            if kind in ("in", "in_manual", "in_ui_abi"):
+                if len(parts) != 3 or not HEX64_RE.match(parts[1]) or not parts[2]:
+                    errors.append(f"malformed {kind} entry in {rel}:{lineno}: {line!r}")
+                    continue
+                if kind in ("in", "in_manual"):
                     recorded[parts[2]] = parts[1]
     return recorded, errors
 
@@ -180,7 +188,8 @@ def main() -> int:
         collections.Counter
     )
     drifted_sources: dict[tuple[tuple[str, ...], str], set[str]] = collections.defaultdict(set)
-    unmapped_dirs: dict[str, int] = {}
+    unmapped_synced_dirs: dict[str, int] = {}
+    unmapped_drifted_dirs: dict[str, int] = {}
 
     for root_rel in ("apps/mbui/src", "libs/ui/src/controls"):
         root_abs = os.path.join(repo_root, root_rel)
@@ -195,13 +204,24 @@ def main() -> int:
                 if not names:
                     continue
                 upstream_total += len(names)
-                pion_pkgs = SRC_TO_PION_PKGS.get(rel_dir)
-                if not pion_pkgs:
-                    unmapped_dirs[rel_dir] = unmapped_dirs.get(rel_dir, 0) + len(names)
-                    continue
                 is_drifted = False
                 if args.warn_upstream_drift:
                     is_drifted = recorded_inputs.get(rel_file) != sha256_file(abs_file)
+                pion_pkgs = SRC_TO_PION_PKGS.get(rel_dir)
+                if not pion_pkgs:
+                    non_js_cnt = 0
+                    for name in names:
+                        key = (rel_file, name)
+                        if upstream_js_seen[key] < js_allowed[key]:
+                            upstream_js_seen[key] += 1
+                        else:
+                            non_js_cnt += 1
+                    if non_js_cnt > 0:
+                        if args.warn_upstream_drift and is_drifted:
+                            unmapped_drifted_dirs[rel_dir] = unmapped_drifted_dirs.get(rel_dir, 0) + non_js_cnt
+                        else:
+                            unmapped_synced_dirs[rel_dir] = unmapped_synced_dirs.get(rel_dir, 0) + non_js_cnt
+                    continue
                 for name in names:
                     key = (rel_file, name)
                     if upstream_js_seen[key] < js_allowed[key]:
@@ -212,12 +232,14 @@ def main() -> int:
                     else:
                         upstream_synced_by_target[pion_pkgs][name] += 1
 
-    for d, cnt in sorted(unmapped_dirs.items()):
-        msg = f"unmapped upstream directory with {cnt} test(s): {d}"
-        if args.warn_upstream_drift:
-            warnings.append(msg)
-        else:
-            errors.append(msg)
+    native_total = 0
+    native_matched = 0
+    for d, cnt in sorted(unmapped_synced_dirs.items()):
+        native_total += cnt
+        errors.append(f"unmapped upstream directory with {cnt} synced test(s): {d}")
+    for d, cnt in sorted(unmapped_drifted_dirs.items()):
+        native_total += cnt
+        warnings.append(f"unmapped drifted upstream directory with {cnt} test(s): {d}")
     for key, cnt in sorted(js_allowed.items()):
         if upstream_js_seen[key] != cnt:
             errors.append(
@@ -241,8 +263,6 @@ def main() -> int:
                 for name in names:
                     pion_by_pkg[pkg_rel][name] += 1
 
-    native_total = 0
-    native_matched = 0
     all_targets = sorted(set(upstream_synced_by_target) | set(upstream_drifted_by_target))
     for target_pkgs in all_targets:
         synced_counts = upstream_synced_by_target.get(target_pkgs, collections.Counter())
