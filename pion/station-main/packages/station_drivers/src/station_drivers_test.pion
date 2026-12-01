@@ -2547,38 +2547,6 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
   }
 }
 
-fn str_has_whitespace_or_ctrl(s : String) -> Bool {
-  let b = s.to_bytes()
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    if c <= 32 || c == 127 {
-      return true
-    }
-  }
-  false
-}
-
-fn git_slice_bytes(s : String, start : Int, end : Int) -> String {
-  station_common::slice_bytes_str(s.to_bytes(), start, end)
-}
-
-/// Normalize a workspace member email (`trim` + `lower`); `None` for invalid or non-email identifiers.
-pub fn normalize_member_email(raw : String) -> Option[String] {
-  let cleaned = jscase::lower(jscase::trim(raw))
-  if cleaned.length() == 0 || str_has_whitespace_or_ctrl(cleaned) {
-    return None
-  }
-  let at = str_index_of_byte(cleaned, 64)
-  if at <= 0 || at >= cleaned.length() - 1 {
-    return None
-  }
-  let rest = git_slice_bytes(cleaned, at + 1, cleaned.length())
-  if str_index_of_byte(rest, 64) >= 0 || str_index_of_byte(rest, 46) <= 0 {
-    return None
-  }
-  Some(cleaned)
-}
-
 fn acp_remove_call(calls : Array[String], id : String) -> Unit {
   let kept : Array[String] = []
   for i in 0..<calls.length() {

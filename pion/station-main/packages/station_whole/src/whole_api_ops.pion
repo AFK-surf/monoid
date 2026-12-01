@@ -2187,6 +2187,61 @@ pub fn dispatch_extra_call_op(
     }
   }
 
+  // 8. Per-workspace, per-member Git commit identities (`<data>/git-identities.json`)
+  if op == "git_identities.get" || op == "git_identities.put" || op == "git_identities.delete" {
+    let raw = match (fs.read_file)(nodepath::join(fs.sep, [data_dir, "git-identities.json"])) {
+      Some(s) => s
+      None => ""
+    }
+    if op == "git_identities.get" {
+      return Some(Ok(station_drivers::git_identities_get_response(raw, req.viewer.workspace, req.viewer.email)))
+    }
+    if req.viewer.is_read_only() {
+      return Some(Err(api_forbid("read-only")))
+    }
+    let ws = match station_drivers::normalize_git_workspace(req.viewer.workspace) {
+      Some(w) => w
+      None => return Some(Err(api_bad("workspace is required")))
+    }
+    let viewer_email = station_drivers::normalize_member_email(req.viewer.email)
+    let raw_target = if op == "git_identities.delete" && params.length() > 0 && params[0].length() > 0 {
+      params[0]
+    } else {
+      match station_common::json_str_field(body, "email") {
+        Some(e) if e.trim().length() > 0 => e
+        _ => req.viewer.email
+      }
+    }
+    let target = match station_drivers::normalize_member_email(raw_target) {
+      Some(e) => e
+      None => return Some(Err(api_bad("invalid member email")))
+    }
+    if viewer_email != Some(target) && !req.viewer.manages_station() {
+      return Some(Err(api_forbid("only a station admin may change another member's Git identity")))
+    }
+    if op == "git_identities.put" {
+      match station_drivers::git_identities_set_json(raw, ws, target, body, now_ms) {
+        Ok((next_doc, member_status)) => match write_data_json_file(fs, data_dir, "git-identities.json", next_doc) {
+          Ok(_) => return Some(Ok(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("member", member_status)])))
+          Err(e) => return Some(Err(e))
+        }
+        Err(msg) => return Some(Err(api_bad(msg)))
+      }
+    }
+    match station_drivers::git_identities_delete_json(raw, ws, target) {
+      Ok((next_doc, removed)) => {
+        if removed {
+          match write_data_json_file(fs, data_dir, "git-identities.json", next_doc) {
+            Ok(_) => ()
+            Err(e) => return Some(Err(e))
+          }
+        }
+        return Some(Ok(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("email", base_codec::json_str(target)), ("removed", base_codec::json_bool(removed))])))
+      }
+      Err(msg) => return Some(Err(api_bad(msg)))
+    }
+  }
+
   // 9. Drive roots (manager-gated, MOST_ROOTS=64, startup-aligned OS absolute-path validation & normalization, home vs joined isolation + live hot-update)
   if op == "drive.roots.put" {
     if !req.viewer.manages_station() {

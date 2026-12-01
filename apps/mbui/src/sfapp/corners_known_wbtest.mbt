@@ -39,13 +39,6 @@ let corners_everywhere_known : Map[String, Int] = {
   known["desk-en settings-profile-account"] = 1
   known["desk-win-zh settings-profile-account"] = 3
   known["desk-win-en settings-profile-account"] = 3
-  // 账号 while its signed-in devices are still loading (settings-me-reading) in a 中屏 window, in English (desk,
-  // desk-win; the rail's one besides it on the tape): Delete account's card's foot corners (16 in from the panel's
-  // sides, 26 round; one on the Mac's, both on Windows'): the page is shorter than its panel with the 3-row loading
-  // skeleton, so it does not scroll and its last card stands 25 over the panel's foot, where the panel's 42 would want
-  // them 17. Gone once the devices load (settings-me) or in Chinese / other window sizes.
-  known["desk-en settings-me-reading"] = 1
-  known["desk-win-en settings-me-reading"] = 3
   // 待处理 open beside the rail's bell in a Windows window's 中屏 (home-shared-bell): the rail's one on the tape (the
   // panel a presenter's of the window's tree, no old view holding the rail drawn again beside it).
   known["desk-win-zh home-shared-bell"] = 1

@@ -215,7 +215,7 @@ export type Call =
   /// How the person's agents are asked for progress, changed (views/progress.ts): `minutes`, `strength`, one or both.
   | { kind: "progress"; workspace: string; params: Record<string, unknown> }
   /// The person's own Git commit identity carried across all workspaces' stations (views/git-identity.ts).
-  | { kind: "gitIdentity"; action: "setMine" | "clearMine" | "retry"; account: string; params: Record<string, unknown> }
+  | { kind: "gitIdentity"; action: "setMine" | "clearMine" | "retry"; workspace: string; params: Record<string, unknown> }
   | { kind: "driveTransfer"; action: "start" | "cancel" | "retry"; params: Record<string, unknown> }
   /// A station's files as they are browsed (views/browse.ts): `drive.browse` and the rest of drive-browse.ts's CALLS,
   /// with what each takes.
@@ -473,11 +473,11 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     return { kind: "progress", workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
   }
   if (name === "gitIdentity.setMine" || name === "gitIdentity.clearMine" || name === "gitIdentity.retry") {
-    const p = read(params, [["account", S, "req"]]);
+    const p = read(params, [["workspace", S, "req"]]);
     return {
       kind: "gitIdentity",
       action: name.slice("gitIdentity.".length) as "setMine" | "clearMine" | "retry",
-      account: p.account as string,
+      workspace: p.workspace as string,
       params: isObject(params) ? (params as Record<string, unknown>) : {},
     };
   }

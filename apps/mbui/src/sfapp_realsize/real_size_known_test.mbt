@@ -799,14 +799,11 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide screen-reconnecting": (1282, 879, 80),
   "wide screen-trackpad": (1286, 884, 80),
   "wide screen-trackpad-command": (1286, 884, 80),
-  // Budget-raise: Person Settings (账号 / me_node) now renders the new "Git 提交署名" item card
-  "wide settings-home": (644, 501, 76),
+  "wide settings-home": (591, 460, 68),
   "wide settings-appearance": (709, 549, 107),
   "wide settings-experimental": (526, 419, 64),
-  // Budget-raise: Person Settings (账号 / me_node) now renders the new "Git 提交署名" item card
-  "wide settings-me": (644, 501, 76),
-  // Budget-raise: Person Settings (账号 / me_node) now renders the new "Git 提交署名" item card
-  "wide settings-me-reading": (669, 518, 82),
+  "wide settings-me": (591, 460, 68),
+  "wide settings-me-reading": (616, 477, 74),
   "wide settings-workspace": (764, 572, 110),
   "wide settings-security": (666, 514, 76),
   "wide settings-vault": (769, 566, 93),
@@ -924,10 +921,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   // (raised once, 2026-11-17: the device asking's panel put up by a reaction of the shell as the workspace is in view
   // (sfapp's signed_in_prompts), in the frame the screen opens in, not by the old view over the pages a frame after it:
   // its nodes made, laid out and measured in that frame's count, nothing more shown)
-  // Budget-raise: Person Settings (账号 / me_node) now renders the new "Git 提交署名" item card
-  "wide settings-lock-prompt": (724, 559, 92),
-  // Budget-raise: Person Settings (账号 / me_node) now renders the new "Git 提交署名" item card
-  "wide settings-lock-prompt-role": (726, 561, 93),
+  "wide settings-lock-prompt": (664, 514, 82),
+  "wide settings-lock-prompt-role": (666, 516, 83),
   "wide settings-add-people": (869, 653, 125),
   "wide settings-workspace-mark": (998, 747, 116),
   // (2026-11-25: V8 font settings opens unified curated+local popover on settings-local-fonts; laid drops 800 -> 704)
@@ -972,8 +967,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide settings-about": (658, 498, 79),
   "wide settings-changelog": (701, 555, 139),
   "wide settings-prices": (636, 531, 166),
-  // Budget-raise: Person Settings (账号 / me_node) now renders the new "Git 提交署名" item card
-  "wide settings-notify-off": (644, 501, 76),
+  "wide settings-notify-off": (591, 460, 68),
   "wide settings-notify-denied": (645, 506, 97),
   // (the card to share made once as nodes, 2026-11-17: its poster and its looks' strip, what its old view built, now
   // made, laid out and measured by the window's tree; a change of `fleet` bound to what shows it)

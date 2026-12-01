@@ -145,6 +145,10 @@ let ws_screens : Array[(String, Int, Double, Double)] = [
 fn ws_opened(screen : (String, Int, Double, Double), words : String, over : (Source) -> Source) -> @ui.Tester {
   let (_, platform, w, h) = screen
   let t = setting_tester(Workspace, w, platform~, h~, over~)
+  if words == "中继" {
+    t.wheel(w / 2.0, h / 2.0, 240.0)
+    t.frame()
+  }
   t.tap_text(words)
   t.run_for(@ui.move_most_ms)
   t
@@ -541,6 +545,83 @@ test "workspace auto-assign allowlist panel: managers toggle online stations, of
     assert_true(tm.get(Switch, label="Willow").disabled, msg=at)
     assert_true(tm.get(Switch, label="Maple").disabled, msg=at)
     assert_true(tm.get(Switch, label="Build Rig").disabled, msg=at)
+    @sf.presenters_reset()
+  }
+}
+
+///|
+test "workspace page shows per-workspace Git commit identity: edit, validation, clear, outdated warning, and retry" {
+  let ways_with_git = fn(v : Json?, git : Json) -> Json? {
+    match v {
+      Some(Object(m)) => {
+        let o = m.copy()
+        o["gitIdentity"] = git
+        Some(Json::object(o))
+      }
+      _ => v
+    }
+  }
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{w} platform \{platform}"
+    let calls : Array[(String, Json)] = []
+    let git_json : Json = {
+      "gitName": "Lin",
+      "gitEmail": "lin@spark.example.com",
+      "outdated": ["Maple"],
+      "error": "无法同步到 Willow：连接超时，请稍后重试并检查网络状态",
+      "seq": 1,
+    }
+    let t = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
+      ws_changing(s, calls, ways=fn(v) { ways_with_git(v, git_json) })
+    })
+    assert_true(t.find("我的 Git 提交署名") is Some(_), msg="\{at}: \{t.drawn_text()}")
+    assert_true(t.find("lin@spark.example.com") is Some(_), msg="\{at}: \{t.drawn_text()}")
+    assert_true(t.find("Maple") is Some(_), msg="\{at}: \{t.drawn_text()}")
+    assert_true(t.find("重试") is Some(_), msg="\{at}: \{t.drawn_text()}")
+    assert_eq(t.first_line_faults(), [], msg=at)
+    assert_eq(t.audit(), [], msg=at)
+
+    // Clicking 重试 calls gitIdentity.retry with workspace: "ws1"
+    ws_press(t, Button, "重试")
+    t.draw()
+    assert_eq(calls.length(), 1, msg=at)
+    assert_eq(calls[0].0, "gitIdentity.retry", msg=at)
+    assert_eq(text(Some(calls[0].1), "workspace"), "ws1", msg=at)
+
+    // Opening the edit dialog on a configured workspace shows own name/email fields (no other-member selector),
+    // shows 清除 button, and submits gitIdentity.setMine with workspace: "ws1".
+    t.tap_text("我的 Git 提交署名")
+    t.run_for(@ui.move_most_ms)
+    assert_true(@sf.presenting(), msg=at)
+    assert_true(t.find("设置我的 Git 提交署名") is Some(_), msg=at)
+    assert_true(t.find("清除") is Some(_), msg=at)
+    assert_true(t.query(TextField, label="Git 姓名 (user.name)") is Some(_), msg=at)
+    assert_true(t.query(TextField, label="Git 邮箱 (user.email)") is Some(_), msg=at)
+    t.tap_text("保存")
+    t.draw()
+    assert_eq(calls.length(), 2, msg=at)
+    assert_eq(calls[1].0, "gitIdentity.setMine", msg=at)
+    assert_eq(text(Some(calls[1].1), "workspace"), "ws1", msg=at)
+    assert_eq(text(Some(calls[1].1), "gitName"), "Lin", msg=at)
+    assert_eq(text(Some(calls[1].1), "gitEmail"), "lin@spark.example.com", msg=at)
+    @sf.presenters_reset()
+
+    // Unset workspace: typing an invalid email shows actionable hint and blocks save.
+    let unset_calls : Array[(String, Json)] = []
+    let unset_git : Json = { "gitName": "", "gitEmail": "", "outdated": [], "error": "", "seq": 1 }
+    let tu = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
+      ws_changing(s, unset_calls, ways=fn(v) { ways_with_git(v, unset_git) })
+    })
+    assert_true(tu.find("未设置 · 使用本工作区各 station 默认 git 配置") is Some(_), msg=at)
+    tu.tap_text("我的 Git 提交署名")
+    tu.run_for(@ui.move_most_ms)
+    ws_press(tu, TextField, "Git 邮箱 (user.email)")
+    tu.type_text("not-an-email")
+    tu.tap_text("保存")
+    tu.draw()
+    assert_true(tu.find("请填写 name@example.com 这样的邮箱") is Some(_), msg=at)
+    assert_eq(unset_calls.length(), 0, msg=at)
     @sf.presenters_reset()
   }
 }

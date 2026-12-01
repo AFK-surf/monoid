@@ -253,10 +253,18 @@ type Running = {
 /// where none is given: a rig's, a test's). This is what of them is the machine's, which the program asks for: a
 /// command started in a group of its own and followed to its end, a signal sent, a log read, the memory and a person
 /// at the machine looked at, the store; and what the station asks of them, said to the program.
-export async function applyJobGitIdentity(data: string, store: Pick<Store, "getSession">, sessionKey: string, env: NodeJS.ProcessEnv): Promise<void> {
+export async function applyJobGitIdentity(
+  data: string,
+  store: Pick<Store, "getSession">,
+  sessionKey: string,
+  env: NodeJS.ProcessEnv,
+  fallbackWorkspace?: string | null,
+): Promise<void> {
   if (sessionKey.startsWith("remote:")) return;
-  const member = resolveMemberEmail(store.getSession(sessionKey)?.createdBy);
-  if (member !== null) applyGitIdentityEnv(env, await resolveSessionGitIdentity(data, member));
+  const row = store.getSession(sessionKey);
+  const member = resolveMemberEmail(row?.createdBy);
+  const workspace = row?.ws ?? fallbackWorkspace ?? null;
+  if (member !== null && workspace !== null) applyGitIdentityEnv(env, await resolveSessionGitIdentity(data, workspace, member));
 }
 
 export class Jobs {

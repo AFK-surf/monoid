@@ -97,7 +97,7 @@ pub fn workspace_node(
             let sample = Some(workspace_sample())
             let sample_people = ws_people_at(fn() { sample }, fn() { false })
             for k in ws_block_keys(@signals.untracked(sample_people).0, false) {
-              s.box(fn(k_b) { workspace_block_node(k_b, core.quiet(), here, fn() { sample }, fn() { None }, sample_people, stint, tips, k) }) |> ignore
+              s.box(fn(k_b) { workspace_block_node(k_b, core.quiet(), here, fn() { sample }, fn() { None }, fn() { None }, sample_people, stint, tips, k) }) |> ignore
             }
           },
           error=fn() {
@@ -108,7 +108,7 @@ pub fn workspace_node(
           },
         )
       } else {
-        workspace_block_node(b, core, here, view, lock, people, stint, tips, key)
+        workspace_block_node(b, core, here, view, lock, ways, people, stint, tips, key)
       }
     },
   )
@@ -124,6 +124,7 @@ fn workspace_block_node(
   here : () -> Here,
   view : () -> Json?,
   lock : () -> Json?,
+  ways : () -> Json?,
   people : () -> (Array[(String, Json)], Map[String, Int]),
   stint : () -> Int,
   tips : @sf.TipLayer?,
@@ -195,6 +196,8 @@ fn workspace_block_node(
           }
         })
       })
+    // the signed-in person's own Git commit identity for this workspace only
+    "gitIdentity" => workspace_git_identity_node(b, core, ws, ways)
     // its people: its heading, then each of them a block, a piece of their list card each (a block is a row)
     "people" =>
       @sf.section_heading_node(b, fn() { @sf.t("android-settings.members.title") }, note=fn() {
@@ -339,6 +342,7 @@ fn ws_block_keys(
   if switch_monoid {
     out.push("switch-monoid")
   }
+  out.push("gitIdentity")
   out.push("people")
   for p in people {
     out.push("p/" + p.0)
