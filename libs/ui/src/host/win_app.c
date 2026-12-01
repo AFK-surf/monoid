@@ -2061,13 +2061,34 @@ void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
 // The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.
 void mb_host_clipboard_secret_off(void) { secret_off(0); }
 
-// A picture on the clipboard (@hostapi.clipboard_set_image): a PNG's bytes, under "PNG" and as a bitmap
-// (win_device.h clipboard_png); what is not a PNG is put nowhere.
+// A picture on the clipboard (@hostapi.clipboard_set_image): PNG bytes go straight under "PNG" with a bitmap copy
+// (win_device.h clipboard_png); other WIC-decodable formats (JPEG, WebP, GIF, BMP, ...) are turned upright by EXIF
+// orientation and put under both "PNG" and CF_DIB. Unreadable bytes are put nowhere.
 void mb_host_clipboard_image(moonbit_bytes_t data) {
   int n = Moonbit_array_length(data);
+  if (n <= 0) return;
   static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
-  if (n < 8 || memcmp(data, sig, 8) != 0) return;
-  clipboard_png(data, (size_t)n);
+  if (n >= 8 && memcmp(data, sig, 8) == 0) {
+    clipboard_png(data, (size_t)n);
+    return;
+  }
+  HGLOBAL h = NULL, dib = NULL;
+  if (!mb_clipboard_image_prepare(data, (size_t)n, &h, &dib)) return;
+  UINT f = h ? RegisterClipboardFormatW(L"PNG") : 0;
+  if (h && !f) {
+    GlobalFree(h);
+    h = NULL;
+  }
+  if (!h && !dib) return;
+  if (!OpenClipboard(hwnd)) {
+    if (h) GlobalFree(h);
+    if (dib) GlobalFree(dib);
+    return;
+  }
+  EmptyClipboard();
+  if (h && !SetClipboardData(f, h)) GlobalFree(h);
+  if (dib && !SetClipboardData(CF_DIB, dib)) GlobalFree(dib);
+  CloseClipboard();
 }
 
 
