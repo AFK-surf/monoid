@@ -415,10 +415,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // The person's own lock, coordinated on the account's DO (personal-lock.ts).
   if (path === "/v1/me/personal-lock") {
     const lock = env.ACCOUNTS.getByName(sub);
-    if (method === "GET") return reply(await lock.personalLockState());
+    if (method === "GET") {
+      const root = url.searchParams.get("root") ?? undefined;
+      return reply(await lock.personalLockState(root));
+    }
     if (method === "POST") {
       const replace = typeof input.replace === "string" ? input.replace : undefined;
-      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace });
+      const root = typeof input.root === "string" ? input.root : undefined;
+      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
       if ("refused" in said) {
         return said.current
           ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
@@ -556,14 +560,24 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "GET") return directory(() => dir.lock(sub, ws, Number.isSafeInteger(after) ? after : -1));
     if (method === "POST") {
       return directory(async () => {
-        const said = await dir.appendLock(sub, ws, input.entries, input.keep === true);
+        const said = await dir.appendLock(sub, ws, input.entries, input.keep === true, input.cas === true);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }
         return said;
       });
     }
-    if (method === "DELETE") return directory(() => dir.clearLock(sub, ws));
+    if (method === "DELETE") {
+      const genesis = url.searchParams.has("genesis") ? (url.searchParams.get("genesis") ?? "") : undefined;
+      const head = url.searchParams.has("head") ? (url.searchParams.get("head") ?? "") : undefined;
+      return directory(async () => {
+        const said = await dir.clearLock(sub, ws, genesis, head);
+        if ("refused" in said) {
+          return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
+        }
+        return said;
+      });
+    }
   }
   if (kind === "lock" && target === "requests") {
     if (!action && method === "GET") return directory(() => dir.lockRequests(sub, ws));

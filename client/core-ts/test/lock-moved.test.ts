@@ -430,14 +430,12 @@ test("the background writers on a moved chain, their causes present: a read sign
   assert.ok(pendingHeld(w.inner, "ws").length <= before.pending, "nothing pending more");
 });
 
-test("a change pending on a chain that then moves: failed, told as one that did not take effect, never waiting for ever", async () => {
+test("a legacy change pending on a chain that then moves: failed, told as one that did not take effect, never waiting for ever", async () => {
   const w = await setUp((st) => void (st.chain = [st.chain[0]!]));
   await w.run(read(w.inner, "ws"));
-  stationLater(w.r.host, (req) => (req.method === "PATCH" && new URL(req.url).pathname === "/v1/workspaces/ws/members/s2" ? Promise.resolve(jsonResponse(200, { ok: true })) : undefined));
-  w.st.silent = true;
-  const a = await w.r.ask("workspace.setRole", { account: "s1", workspace: "ws", member: "s2", role: "admin" });
-  assert.equal(a?.pending?.state, "waiting", JSON.stringify(a));
-  w.st.silent = false;
+  // Seed a legacy pre-CAS pending entry persisted before upgrade, then advance the chain to `moved`.
+  const legacyEntry = { ...w.moved, seq: 1, kind: "member", body: { sub: "s2", email: "b@x.com", role: "admin" } };
+  w.inner.data.put("lockPending", "ws", { items: [{ id: entryHash(legacyEntry), entry: legacyEntry, act: "setRole", name: "b@x.com", role: "管理员", at: w.r.host.nowMs(), state: "waiting" }] });
   w.st.chain = [w.g0, w.moved];
   await w.told();
   assert.equal(held(w.inner, "ws")!.head?.hash, entryHash(w.moved), "moved");

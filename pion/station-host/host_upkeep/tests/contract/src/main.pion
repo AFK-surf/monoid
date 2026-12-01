@@ -61,6 +61,9 @@ fn watches(w : World, root : String) -> Result[Unit,String] {
 
 pub fn main(w : World) -> Int {
   let args = world_args(w)
+  if args.length() == 4 && args[1] == "move-usage" {
+    match move_usage(w,args[2],args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 4 && (args[1] == "round" || args[1] == "orphans") {
     match maintenance(w,args[2],base_codec::parse_int64_str(args[3]).unwrap_or(0L),args[1] == "orphans") { Ok(n) => { io_println(w,n.to_string()); return 0 }; Err(e) => { io_eprintln(w,e); return 1 } }
   }
