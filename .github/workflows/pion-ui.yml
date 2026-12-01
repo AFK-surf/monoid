@@ -1192,21 +1192,38 @@ jobs:
           (
             set -eu
             T_APT0="$(date +%s)"
-            # Query only official Ubuntu repos (skip third-party PPAs in /etc/apt/sources.list.d
-            # that can stall apt-get update past the 3-minute Pion CI budget) and bound HTTP timeouts.
+            # Pick a fast official Ubuntu Noble mirror (avoiding throttled EC2 mirrors such as
+            # us-west-2.ec2.archive.ubuntu.com and third-party PPAs), skip Translations, and enable
+            # HTTP pipelining so GTK4/libsoup/epoxy headers install well within the 3-minute budget.
             APT_SRC_ARGS=""
             if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
               mkdir -p "$RUNNER_TEMP/apt-sources"
-              ln -sf /etc/apt/sources.list.d/ubuntu.sources "$RUNNER_TEMP/apt-sources/ubuntu.sources"
+              BEST_MIRROR=""
+              for m in http://mirrors.edge.kernel.org/ubuntu http://azure.archive.ubuntu.com/ubuntu http://archive.ubuntu.com/ubuntu; do
+                if curl -fsI --max-time 2 "$m/dists/noble/InRelease" >/dev/null 2>&1; then
+                  BEST_MIRROR="$m"
+                  break
+                fi
+              done
+              if [ -n "$BEST_MIRROR" ]; then
+                echo "Using Ubuntu mirror: $BEST_MIRROR"
+                printf 'Types: deb\nURIs: %s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$BEST_MIRROR" > "$RUNNER_TEMP/apt-sources/ubuntu.sources"
+              else
+                ln -sf /etc/apt/sources.list.d/ubuntu.sources "$RUNNER_TEMP/apt-sources/ubuntu.sources"
+              fi
               APT_SRC_ARGS="-o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=$RUNNER_TEMP/apt-sources"
             fi
             # shellcheck disable=SC2086
             sudo DEBIAN_FRONTEND=noninteractive apt-get update -q \
               $APT_SRC_ARGS \
+              -o Acquire::Languages=none \
+              -o Acquire::http::Pipeline-Depth=10 \
               -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 </dev/null
             # shellcheck disable=SC2086
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
               $APT_SRC_ARGS \
+              -o Acquire::Languages=none \
+              -o Acquire::http::Pipeline-Depth=10 \
               -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 \
               -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
               libgtk-4-dev libsoup-3.0-dev libepoxy-dev </dev/null
