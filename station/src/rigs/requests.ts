@@ -11,6 +11,7 @@ import { type GrantBody, type RevokeBody, type Signed, type Timeout, TIMEOUT_DEF
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
+import { starterOf } from "../sessions/starter.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
 
@@ -81,6 +82,8 @@ export type RequestsDeps = {
     chat(connect: string): { post(where: { channel: string; threadTs: string }, text: string, files: string[]): Promise<string> };
     shared(thread: number, n: number, session: string, text: string): void;
     notify(session: string, text: string): void;
+    /// The email a platform said of a session's starter (hub.ts `memberEmailOf`, sessions/starter.ts).
+    memberEmailOf?(session: string): string | null;
   };
   /// The station's home workspace (sessions from before workspace membership was recorded), and its own id.
   home(): string | null;
@@ -201,7 +204,7 @@ export class RigRequests {
       id: this.#d.id?.() ?? `r_${this.#d.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
       ws, session, chat, rig: rig.id, rigName: rig.name, owner: rig.owner, ownerEmail: rig.owner_email.toLowerCase(), reason: reason.trim(),
       timeout: timeout ?? TIMEOUT_DEFAULT, at: this.#secs(), status: "pending",
-      title: this.#d.title({ session, chat }) ?? "", by: this.#d.hub.store.starter(session) ?? "",
+      title: this.#d.title({ session, chat }) ?? "", by: starterOf(this.#d.hub, session) ?? "",
       ...(device !== undefined ? { device: device.id, deviceName: device.name } : {}),
     };
     this.#save(r);
