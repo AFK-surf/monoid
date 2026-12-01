@@ -1239,20 +1239,21 @@ def process_one_app(spec):
                 if old_iter in txt:
                     open(dst_p, "w").write(txt.replace(old_iter, new_iter, 1))
             # Temporary mbt2pion@b37d036617 staging normalizations (tuple .compare and StringView::start_offset
-            # after String::split), keeping exact 1-to-1 line counts so upstream SourceLoc line numbers stay identical:
+            # after String::split), keeping exact 1-to-1 line counts so upstream SourceLoc line numbers stay identical.
+            # MoonBit `Compare for Array[T]` compares length FIRST, then elements lexicographically (shortlex).
             if pkg_name == "sfbase" and fn == "selection_intent.mbt":
                 txt = open(dst_p).read()
                 old_cmp = "  on.sort_by(fn(a, b) { let order = a.anchor.compare(b.anchor)"
                 new_cmp = (
                     "  on.sort_by(fn(a, b) { let order = { let mut __o = a.anchor.0.compare(b.anchor.0); "
                     "if __o == 0 { let __al = a.anchor.1; let __bl = b.anchor.1; "
-                    "let __n = if __al.length() < __bl.length() { __al.length() } else { __bl.length() }; "
-                    "for __i = 0; __i < __n; __i = __i + 1 { let __c = __al[__i].compare(__bl[__i]); if __c != 0 { __o = __c; break } }; "
-                    "if __o == 0 { __o = __al.length().compare(__bl.length()) } }; "
+                    "__o = __al.length().compare(__bl.length()); "
+                    "if __o == 0 { for __i = 0; __i < __al.length(); __i = __i + 1 { let __c = __al[__i].compare(__bl[__i]); if __c != 0 { __o = __c; break } } } }; "
                     "if __o == 0 { __o = a.anchor.2.compare(b.anchor.2) }; __o }"
                 )
-                if old_cmp in txt:
-                    open(dst_p, "w").write(txt.replace(old_cmp, new_cmp, 1))
+                if old_cmp not in txt:
+                    raise RuntimeError(f"regen_app.sh staging normalization anchor missing in {pkg_name}/{fn}: {old_cmp!r}")
+                open(dst_p, "w").write(txt.replace(old_cmp, new_cmp, 1))
             if pkg_name == "sfpages" and fn == "drive_dialogs.mbt":
                 txt = open(dst_p).read()
                 old_parts = '  let parts = separated.split("/").filter(fn(part) { part != "" }).to_array()'
@@ -1269,14 +1270,16 @@ def process_one_app(spec):
                 new_tgt = "    let target = if i == parts.length() - 1 { path } else { path.exact_view(end=part.1 + part.0.length()).to_owned() }"
                 old_push = "    way.push((part.to_owned(), target))"
                 new_push = "    way.push((part.0, target))"
-                if old_parts in txt and old_end in txt and old_tgt in txt and old_push in txt:
-                    txt = (
-                        txt.replace(old_parts, new_parts, 1)
-                        .replace(old_end, new_end, 1)
-                        .replace(old_tgt, new_tgt, 1)
-                        .replace(old_push, new_push, 1)
-                    )
-                    open(dst_p, "w").write(txt)
+                missing = [s for s in (old_parts, old_end, old_tgt, old_push) if s not in txt]
+                if missing:
+                    raise RuntimeError(f"regen_app.sh staging normalization anchor(s) missing in {pkg_name}/{fn}: {missing!r}")
+                txt = (
+                    txt.replace(old_parts, new_parts, 1)
+                    .replace(old_end, new_end, 1)
+                    .replace(old_tgt, new_tgt, 1)
+                    .replace(old_push, new_push, 1)
+                )
+                open(dst_p, "w").write(txt)
             h.update(f"src:{fn}:{sha256_file(dst_p)}\n".encode())
     if stub_file:
         open(os.path.join(stage_src, stub_file[0]), "w").write(stub_file[1])

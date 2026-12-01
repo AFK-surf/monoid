@@ -1247,8 +1247,8 @@ jobs:
             fi
           done
           # Link and execute `stillfail_host` `readonly_test` on Linux against a minimal CI-only
-          # `sf_shell_*` link stub so BOTH full Linux link integrity AND `MBUI_READONLY=1` early-env
-          # initialization are guarded on every push.
+          # `sf_shell_*` link stub so BOTH full Linux link integrity AND `MBUI_READONLY=1` startup
+          # env reads via `hostapi::startup_default_host()` are guarded on every push.
           cat > "$RUNNER_TEMP/sf_shell_ci_stub.c" << 'STUB'
           #include <stddef.h>
           #include <stdint.h>

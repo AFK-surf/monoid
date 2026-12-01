@@ -307,7 +307,7 @@ pub fn intent_notes_for(draft : String) -> Array[IntentNote] {
 /// stand together), so that the first lit is the first beside it.
 pub fn intent_notes_on(draft : String, row : String) -> Array[IntentNote] {
   let on = mbt_compat::arr_filter(intent_notes.get(), fn(n) { n.draft == draft && n.row == row })
-  mbt_compat::arr_sort_by(on, fn(a, b) { let order = { let mut __o = mbt_compat::int_compare(a.anchor.0, b.anchor.0); if __o == 0 { let __al = a.anchor.1; let __bl = b.anchor.1; let __n = if __al.length() < __bl.length() { __al.length() } else { __bl.length() }; for let mut __i = 0; __i < __n; __i = __i + 1 { let __c = mbt_compat::int_compare(__al[__i], __bl[__i]); if __c != 0 { __o = __c; break } }; if __o == 0 { __o = mbt_compat::int_compare(__al.length(), __bl.length()) } }; if __o == 0 { __o = mbt_compat::int_compare(a.anchor.2, b.anchor.2) }; __o }
+  mbt_compat::arr_sort_by(on, fn(a, b) { let order = { let mut __o = mbt_compat::int_compare(a.anchor.0, b.anchor.0); if __o == 0 { let __al = a.anchor.1; let __bl = b.anchor.1; __o = mbt_compat::int_compare(__al.length(), __bl.length()); if __o == 0 { for let mut __i = 0; __i < __al.length(); __i = __i + 1 { let __c = mbt_compat::int_compare(__al[__i], __bl[__i]); if __c != 0 { __o = __c; break } } } }; if __o == 0 { __o = mbt_compat::int_compare(a.anchor.2, b.anchor.2) }; __o }
     if order != 0 { order } else { mbt_compat::int_compare(a.id, b.id) } })
   on
 }
