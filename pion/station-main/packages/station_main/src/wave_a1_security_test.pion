@@ -908,6 +908,132 @@ test "r2_p1_8_refusal_out_gives_removal_proof_to_removed_device_and_omits_for_na
   test_wd_assert(!lin_has_out, "named device MUST NOT receive `out` workspace bodies on refusal")
 }
 
+test "refusal_left_carried_unbound_without_app_lists_owners_while_bound_and_with_app_keep_own" {
+  let now_s = 1796000000.0
+  let ws = "ws-left-unbound"
+  let (lin_seed, lin_pub, _) = test_wd_seed(95)
+  let (_, grace_pub, _) = test_wd_seed(96)
+  let (_, st_pub, _) = test_wd_seed(97)
+  let (_, ask_pub, _) = test_wd_seed(98)
+  let (_, dan_lock, _) = test_wd_seed(99)
+  let cloud = r2_make_cloud_with_ws(ws, st_pub, "/left-unbound")
+
+  let (lin_gen, lin_root) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+
+  // Pre-move genesis: Lin (root owner, app), Frank (carried unbound owner, 0 devices), Grace (carried unbound member, 1 app).
+  let ws_gen = test_wd_sign_entry(lin_seed, lin_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1795000000.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("sub-lin")),
+      ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+      ("rp_id", form::Json::Str("app.still.fail")),
+      ("cloud_keys", form::Json::Obj([])),
+      ("members", form::Json::Arr([
+        form::Json::Obj([("sub", form::Json::Str("sub-lin")), ("email", form::Json::Str("lin@example.com")), ("role", form::Json::Str("owner"))]),
+        form::Json::Obj([("sub", form::Json::Str("sub-frank")), ("email", form::Json::Str("frank@example.com")), ("role", form::Json::Str("owner"))]),
+        form::Json::Obj([("sub", form::Json::Str("sub-grace")), ("email", form::Json::Str("grace@example.com")), ("role", form::Json::Str("member"))]),
+      ])),
+      ("devices", form::Json::Arr([
+        form::Json::Obj([
+          ("id", form::Json::Str(lin_pub)),
+          ("sub", form::Json::Str("sub-lin")),
+          ("kind", form::Json::Str("app")),
+          ("label", form::Json::Str("Lin Mac")),
+          ("sign_key", form::Json::Str("ed25519:" + lin_pub)),
+        ]),
+        form::Json::Obj([
+          ("id", form::Json::Str(grace_pub)),
+          ("sub", form::Json::Str("sub-grace")),
+          ("kind", form::Json::Str("app")),
+          ("label", form::Json::Str("Grace Mac")),
+          ("sign_key", form::Json::Str("ed25519:" + grace_pub)),
+        ]),
+      ])),
+      ("passkeys", form::Json::Arr([])),
+      ("stations", form::Json::Arr([form::Json::Obj([("key", form::Json::Str(st_pub)), ("name", form::Json::Str("St1"))])])),
+      ("gateways", form::Json::Arr([])),
+    ])),
+  ])
+  let ws_moved = test_wd_sign_entry(lin_seed, lin_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(test_wd_entry_hash(ws_gen))),
+    ("at", form::Json::Num(1795000001.0)),
+    ("kind", form::Json::Str("moved")),
+    ("body", form::Json::Obj([("root", form::Json::Str(lin_root))])),
+  ])
+  let _ = cloud.take_lock([ws_gen, ws_moved], Some(now_s))
+
+  // Lin admits Dan bound to an absent personal lock (`dan_lock`) so Dan is in `s.members` & `s.persons` with 0 devices.
+  let lc = station_rules_bridge::lock_crypto()
+  let ws_tag = lock::ws_tag(ws, lin_root, lc)
+  let dan_body = form::Json::Obj([
+    ("ws", form::Json::Str(ws)),
+    ("kind", form::Json::Str("member")),
+    ("sub", form::Json::Str("sub-dan")),
+    ("email", form::Json::Str("dan@example.com")),
+    ("lock", form::Json::Str(dan_lock)),
+    ("role", form::Json::Str("member")),
+    ("prev", form::Json::Null),
+    ("salt", form::Json::Str("0123456789abcdef0123456789abcde0")),
+  ])
+  let dan_h = match lock::body_hash(dan_body, lc) {
+    Ok(h) => h
+    Err(_) => panic("dan body_hash failed")
+  }
+  let lin_e1 = test_wd_sign_entry(lin_seed, lin_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:sub-lin")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(lin_root)),
+    ("at", form::Json::Num(1795000003.0)),
+    ("kind", form::Json::Str("ws")),
+    ("body", form::Json::Obj([("t", form::Json::Str(ws_tag)), ("h", form::Json::Str(dan_h))])),
+  ])
+  cloud.set_person_chains([(lin_root, [lin_gen, lin_e1])])
+  match cloud.take_bodies(
+    None,
+    [dan_body],
+    fn(h : String) -> Array[lock::Commit] {
+      commits_to_body(cloud.person_chains, cloud.person_chains_aside, h)
+    },
+  ) {
+    Ok(r) => test_wd_assert(r.taken == 1, "take_bodies must accept dan_body")
+    Err(e) => panic("take_bodies failed: " + e)
+  }
+
+  let left_of = fn(sub_id : String) -> String {
+    let ex = build_lock_refusal_extras(cloud, ws, ask_pub, None, None, Some(sub_id), now_s)
+    for i in 0..<ex.length() {
+      if ex[i].0 == "left" {
+        return base_codec::json_stringify(ex[i].1)
+      }
+    }
+    panic("missing left extra for " + sub_id)
+  }
+
+  // 1) Frank (carried unbound, 0 devices): gets Lin (owner) as approver, apps=false.
+  let frank_s = left_of("sub-frank")
+  test_wd_assert(frank_s.contains(lin_pub), "carried unbound without app must get owner approver: " + frank_s)
+  test_wd_assert(!frank_s.contains(grace_pub), "carried unbound without app must not get plain member approver: " + frank_s)
+  test_wd_assert(frank_s.contains("\"apps\":false"), "frank has apps=false: " + frank_s)
+
+  // 2) Grace (carried unbound, 1 app): gets only Grace's own carried app, apps=true.
+  let grace_s = left_of("sub-grace")
+  test_wd_assert(grace_s.contains(grace_pub) && !grace_s.contains(lin_pub), "carried unbound with app must get own app only: " + grace_s)
+  test_wd_assert(grace_s.contains("\"apps\":true"), "grace has apps=true: " + grace_s)
+
+  // 3) Dan (bound to personal lock, 0 devices here): keeps approvers=[], apps=false.
+  let dan_s = left_of("sub-dan")
+  test_wd_assert(dan_s.contains("\"approvers\":[]") && dan_s.contains("\"apps\":false"), "bound member without app keeps empty approvers: " + dan_s)
+}
+
 test "r2_p2_seen_devices_dirty_retry_and_per_sub_cap" {
   let fail_write : Array[Bool] = [true]
   let ops_mem = station_ops::MemFs::new()

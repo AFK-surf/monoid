@@ -1050,14 +1050,18 @@ function waitingIn(inner: Inner, base: string): { workspaces: string[]; approver
         needsApp.push(ws);
         continue;
       }
-      if (left !== null) {
+      const known = force.said === "on" ? f : fold(h.entries);
+      const hasApp = [...known.devices.values()].some((d) => d.id !== base && d.sub === sub && d.kind === "app" && typeof d.sign_key === "string");
+      // Older stations return empty `left.approvers` for a carried unbound member who has no app device yet; fall back
+      // to the moved chain's owners and admins when an app device is asking.
+      const carriedWithoutApp = force.said !== "on" && known.members.has(sub) && !known.persons.has(sub) && !hasApp;
+      if (left !== null && (left.length > 0 || !inner.host.appKeys || !carriedWithoutApp)) {
         approvers.set(ws, left.filter((id) => id !== base));
         continue;
       }
-      const known = force.said === "on" ? f : fold(h.entries);
       // (not someone's first device where the chain names them with an app of their own and binds them to no log: their
       // own devices approve it, `carriedUnbound`)
-      const first = inner.host.appKeys === true && (!known.members.has(sub) || (force.said === "on" && known.persons.get(sub) !== personal.root(sub))) && !carriedUnbound(inner, ws, sub);
+      const first = inner.host.appKeys === true && (!known.members.has(sub) || (!known.persons.has(sub) && !hasApp) || (force.said === "on" && known.persons.get(sub) !== personal.root(sub))) && !carriedUnbound(inner, ws, sub);
       const here = [...known.devices.values()].filter((d) => d.id !== base && d.kind === "app" && typeof d.sign_key === "string" && (d.sub === sub || (first && ["owner", "admin"].includes(known.members.get(d.sub)?.role ?? ""))));
       const ids = new Set([...here.map((d) => d.id as string), ...(inner.host.appKeys === true ? [] : personal.approvers(sub).map((d) => d.id))]);
       ids.delete(base);

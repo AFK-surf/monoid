@@ -268,14 +268,15 @@ pub async fn left_of(k : Keeper, ws : String?, device : String, hello : Json, su
   if ids.iter().any(id => s.devices.contains(id)) {
     return None
   }
-  let named = s.members.contains(sub)
+  let apps = s.devices.values().any(d => d.kind == "app" && d.sub == sub)
+  let own_only = s.members.contains(sub) && (s.persons.contains(sub) || apps)
   let approvers = []
   for _, d in s.devices {
     if approvers.length() >= approvers_most {
       break
     }
     if d.kind == "app" &&
-      (if named {
+      (if own_only {
         d.sub == sub
       } else {
         let r = s.members.get(d.sub).unwrap_or("")
@@ -284,7 +285,6 @@ pub async fn left_of(k : Keeper, ws : String?, device : String, hello : Json, su
       approvers.push(Json::string(d.id))
     }
   }
-  let apps = s.devices.values().any(d => d.kind == "app" && d.sub == sub)
   Some({ "approvers": Json::array(approvers), "apps": Json::boolean(apps) })
 }
 

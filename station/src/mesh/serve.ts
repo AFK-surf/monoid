@@ -173,8 +173,9 @@ const APPROVERS_MOST = 16;
 /// What a device refused where `ws`'s chain moved is told when the state in force there does not name it (2026-11-14:
 /// such a device was given no logs and read the workspace as waiting for good, nobody to ask): that it is left out, and
 /// whom to ask, the base ids of the app devices that may let it in, `APPROVERS_MOST` at most: its person's own where
-/// the list names them (on the log that binds them: only those put a device of theirs on it), else the owners' and
-/// admins' (they say someone's first device's `member`). Nothing else of the list: a hint the device does not trust,
+/// the list binds them to a person log or names an app device of theirs (only their own devices add to that log or
+/// carry them into one), else the owners' and admins' (they admit a newcomer or a carried unbound member who has no
+/// app device yet). Nothing else of the list: a hint the device does not trust,
 /// dialling them as before a move, the device dialled checking everything itself (client/core-ts/src/views/pair.ts),
 /// so a station that names others only sends it where nobody lets it in. None while the station waits for the root's
 /// log or its `open` (it names nobody, so it cannot tell who is left out), while it is off (nobody is refused for it),
@@ -191,12 +192,12 @@ function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub
   const proof = lockProof(hello?.lock);
   const ids = [device, ...(proof && endpointProof(ws ?? cloud.home() ?? "", proof.base, device, proof.proof) ? [proof.base] : [])];
   if (ids.some((id) => s.devices.has(id))) return null;
-  const named = s.members.has(sub);
+  const apps = [...s.devices.values()].some((d) => d.kind === "app" && d.sub === sub);
+  const ownOnly = s.members.has(sub) && (s.persons.has(sub) || apps);
   const approvers = [...s.devices.values()]
-    .filter((d) => d.kind === "app" && (named ? d.sub === sub : ["owner", "admin"].includes(s.members.get(d.sub)?.role ?? "")))
+    .filter((d) => d.kind === "app" && (ownOnly ? d.sub === sub : ["owner", "admin"].includes(s.members.get(d.sub)?.role ?? "")))
     .map((d) => d.id)
     .slice(0, APPROVERS_MOST);
-  const apps = [...s.devices.values()].some((d) => d.kind === "app" && d.sub === sub);
   return { approvers, apps };
 }
 

@@ -45,7 +45,7 @@ type Approver = { where: (hello: J) => string[]; approve: (hello: J) => J | Prom
 /// core s1's new app.
 /// `webOnly`: s1 a member the chain names with this web page alone (no app, no log of theirs anywhere), put on the chain
 /// by alice's app before the move with ten days to run (`WEB_DAYS`): the state carries it by the chain until its `exp`.
-async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiting?: boolean; older?: boolean; personHeld?: boolean; carried?: boolean; unread?: boolean; rootLost?: boolean; webOnly?: boolean } = {}) {
+async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiting?: boolean; older?: boolean; personHeld?: boolean; carried?: boolean; carriedNoApp?: boolean; unread?: boolean; rootLost?: boolean; webOnly?: boolean } = {}) {
   const g = grant();
   const settings = { origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys };
   const alice = new Log("r1"), bob = new Log("r2"), x = new Log("s1");
@@ -59,7 +59,7 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
   const app = (l: Log) => ({ id: l.app.base.hex, sub: l.sub, kind: "app", label: `${l.sub}'s app`, sign_key: l.app.signer.id });
   const body = {
     owner: root.sub, ...settings, passkeys: [], stations: [{ key: A, name: "a" }], gateways: [],
-    members: [{ sub: "r1", email: "r1@x.com", role: "owner" }, { sub: "r2", email: "r2@x.com", role: "admin" }, ...(o.named || o.carried || o.rootLost || o.webOnly ? [{ sub: "s1", email: "s1@x.com", role: o.rootLost ? "owner" : "member" }] : [])],
+    members: [{ sub: "r1", email: "r1@x.com", role: "owner" }, { sub: "r2", email: "r2@x.com", role: "admin" }, ...(o.named || o.carried || o.carriedNoApp || o.rootLost || o.webOnly ? [{ sub: "s1", email: "s1@x.com", role: o.rootLost || o.carriedNoApp ? "owner" : "member" }] : [])],
     devices: [app(alice), app(bob), ...(o.named || o.carried || o.rootLost ? [app(x)] : [])],
   };
   const first = signed({ v: 1, ws: "ws", seq: 0, prev: null, at: 1000, kind: "genesis", body }, root.app.signer);
@@ -70,7 +70,7 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
   const moved = signed({ v: 1, ws: "ws", seq: before.length, prev: stationHash(before.at(-1)!), at: Math.max(1000, before.at(-1)!.at), kind: "moved", body: { root: root.genesis } }, root.app.signer);
   const r = await rig(() => ({ ws: first as unknown as Entry }), (host) => {
     if (o.web) host.appKeys = false;
-  }, [A], [A], undefined, [], { role: o.rootLost ? "owner" : "member", ...(o.unread ? { lock: null } : {}) });
+  }, [A], [A], undefined, [], { role: o.rootLost || o.carriedNoApp ? "owner" : "member", ...(o.unread ? { lock: null } : {}) });
   const clock = () => r.host.nowMs();
   // (the cloud's copy of a person's own lock, for the devices from before: it keeps none of s1's)
   // (`unread`: it keeps s1's, as it does for an app from before, read before any station answered)
@@ -96,7 +96,7 @@ async function setUp(o: { named?: boolean; noApp?: boolean; web?: boolean; waiti
     await c.bring(l, true, "ws");
   };
   for (const l of o.waiting ? [bob] : (o.named && !o.noApp) || o.rootLost ? [alice, bob, x] : [alice, bob]) await bring(l);
-  const viewer = viewerOf("s1", { base }, o.rootLost ? "owner" : "member", "ws");
+  const viewer = viewerOf("s1", { base }, o.rootLost || o.carriedNoApp ? "owner" : "member", "ws");
   /// What the station does to each of its asks: `lie`, a device its refusals name to ask in place of those it would.
   /// `down`: (`downs`, `rootLost`'s) its link refused and not dialled again yet: asks fail as a link waiting does, no
   /// hello made, until it is dialled again (`hello()` of the test, or as it comes online).
@@ -890,4 +890,69 @@ test("trusted device answering `no {error: 'off'}` shows cautious station-check 
   } finally {
     dialer.open = origOpen;
   }
+});
+
+test("a carried unbound member with no app device: refused with owners and admins, begins own log, gets admitted face to face and enters confirmed", async () => {
+  const w = await setUp({ carriedNoApp: true });
+  const before = await w.page();
+  assert.deepEqual([before.me.confirmed, before.me.waiting], [false, true], "not confirmed, able to ask");
+  assert.deepEqual(new Set(w.st.refusals.at(-1)?.left?.approvers), new Set([w.alice.app.base.hex, w.bob.app.base.hex]), `owners and admins offered (${w.why()})`);
+  assert.equal(w.st.refusals.at(-1)?.left?.apps, false, "no app of theirs yet");
+  w.approvers.set(w.alice.app.base.hex, {
+    where: (hello) => (Array.isArray(hello.log) && hello.log.length > 0 ? ["ws"] : []),
+    approve: async (hello) => {
+      w.alice.say("member.remove", { sub: "s1", cancels: [stationHash(w.moved)] }, "ws");
+      w.alice.say("member", { sub: "s1", email: "s1@x.com", lock: stationHash(hello.log[0]), role: "owner" }, "ws");
+      await w.bring(w.alice);
+      return { t: "approved", workspaces: ["ws"], failed: [] };
+    },
+  });
+  const asked = await w.ask("lock.pair", { workspace: "ws" });
+  assert.equal(asked.error, undefined, asked.error?.message);
+  const trying = await w.page();
+  assert.ok(w.dialled.includes(w.alice.app.base.hex), `owner app dialled (${w.why()})`);
+  assert.equal(trying.me.pair?.state, "code", `owner showed code (${JSON.stringify(trying.me.pair)}; ${w.why()})`);
+  const done = await w.ask("lock.pairCode", { workspace: "ws", code: CODE });
+  assert.equal(done.error, undefined, done.error?.message);
+  const after = await w.page();
+  assert.equal(after.me.confirmed, true, `confirmed after admission (${w.why()})`);
+  const log = w.inner.adb.personal().root("s1");
+  assert.ok(log !== null, "own personal log begun");
+  assert.equal((await w.c.locked())!.state!.persons.get("s1"), log, "bound on station by new log");
+  assert.equal((await w.c.locked())!.state!.members.get("s1")?.role, "owner", "owner role preserved");
+});
+
+test("a carried unbound member with no app device talking to an older station returning empty left.approvers: app falls back to moved chain owners and admins", async () => {
+  const w = await setUp({ carriedNoApp: true });
+  await w.page();
+  // Simulate an older station that returns `left: { approvers: [], apps: false }` for a carried member with no app.
+  hooks.lockRefused?.(w.inner, "ws", w.A, null, { left: { approvers: [], apps: false } });
+  assert.deepEqual(leftIn(w.inner, "ws"), [], "older station recorded empty left.approvers");
+  w.approvers.set(w.alice.app.base.hex, {
+    where: (hello) => (Array.isArray(hello.log) && hello.log.length > 0 ? ["ws"] : []),
+    approve: async (hello) => {
+      w.alice.say("member.remove", { sub: "s1", cancels: [stationHash(w.moved)] }, "ws");
+      w.alice.say("member", { sub: "s1", email: "s1@x.com", lock: stationHash(hello.log[0]), role: "owner" }, "ws");
+      await w.bring(w.alice);
+      return { t: "approved", workspaces: ["ws"], failed: [] };
+    },
+  });
+  const asked = await w.ask("lock.pair", { workspace: "ws" });
+  assert.equal(asked.error, undefined, asked.error?.message);
+  const trying = await w.page();
+  assert.ok(w.dialled.includes(w.alice.app.base.hex), `fell back to moved chain owner app (${w.why()})`);
+  assert.equal(trying.me.pair?.state, "code", `owner showed code (${JSON.stringify(trying.me.pair)})`);
+  const done = await w.ask("lock.pairCode", { workspace: "ws", code: CODE });
+  assert.equal(done.error, undefined, done.error?.message);
+  assert.equal((await w.page()).me.confirmed, true, "confirmed via fallback");
+});
+
+test("a carried unbound member with no app device on a web page: still told to install an app first and never dials owners", async () => {
+  const w = await setUp({ carriedNoApp: true, web: true });
+  const before = await w.page();
+  assert.equal(needsAppIn(w.inner, "ws"), true, "web page with no app device needs app first");
+  assert.ok(typeof before.me.needsAppText === "string" && before.me.needsAppText.length > 0, "needsAppText shown");
+  const asked = await w.ask("lock.pair", { workspace: "ws" });
+  assert.equal(asked.error?.code, "lock_needs_app", "lock.pair refuses web page without app");
+  assert.deepEqual(w.dialled, [], "never dials owners or admins for a web page");
 });

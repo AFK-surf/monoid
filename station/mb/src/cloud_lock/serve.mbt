@@ -78,12 +78,13 @@ pub fn left_of(cloud : Cloud, ws : String?, device : String, hello : Json?, sub 
   if ids.iter().any(id => s.devices.contains(id)) {
     return None
   }
-  let named = s.members.contains(sub)
+  let apps = s.devices.values().any(d => d.kind == "app" && d.sub == sub)
+  let own_only = s.members.contains(sub) && (s.persons.contains(sub) || apps)
   let approvers = s.devices
     .values()
     .filter(d => {
       d.kind == "app" &&
-      (if named {
+      (if own_only {
         d.sub == sub
       } else {
         match s.members.get(d.sub) {
@@ -95,7 +96,6 @@ pub fn left_of(cloud : Cloud, ws : String?, device : String, hello : Json?, sub 
     .map(d => d.id)
     .take(approvers_most)
     .collect()
-  let apps = s.devices.values().any(d => d.kind == "app" && d.sub == sub)
   Some(jobj([("approvers", jstrs(approvers)), ("apps", Json::boolean(apps))]))
 }
 

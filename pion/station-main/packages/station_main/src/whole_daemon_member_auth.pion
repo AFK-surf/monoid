@@ -1134,33 +1134,25 @@ fn build_lock_refusal_extras(
             }
           }
           if !in_devs {
-            let named = s.members.contains(sub)
-            let approvers : Array[base_codec::Json] = []
-            let mut apps = false
+            let bound = s.members.contains(sub) && s.persons.contains(sub)
+            let own : Array[base_codec::Json] = []
+            let mgr : Array[base_codec::Json] = []
             let dkeys = s.devices.keys()
             for di in 0..<dkeys.length() {
-              match s.devices.get(dkeys[di]) {
-                Some(d) => {
-                  if d.kind == "app" {
-                    if d.sub == sub {
-                      apps = true
-                    }
-                    let can_approve = if named {
-                      d.sub == sub
-                    } else {
-                      match s.members.get(d.sub) {
-                        Some(m) => m.role == "owner" || m.role == "admin"
-                        None => false
-                      }
-                    }
-                    if can_approve && approvers.length() < REFUSAL_APPROVERS_MOST {
-                      approvers.push(base_codec::json_str(d.id))
-                    }
+              if s.devices.get(dkeys[di]) is Some(d) && d.kind == "app" {
+                if d.sub == sub {
+                  if own.length() < REFUSAL_APPROVERS_MOST {
+                    own.push(base_codec::json_str(d.id))
+                  }
+                } else if !bound && mgr.length() < REFUSAL_APPROVERS_MOST {
+                  if s.members.get(d.sub) is Some(m) && (m.role == "owner" || m.role == "admin") {
+                    mgr.push(base_codec::json_str(d.id))
                   }
                 }
-                None => ()
               }
             }
+            let apps = own.length() > 0
+            let approvers = if bound || apps { own } else { mgr }
             extras.push((
               "left",
               base_codec::json_obj([

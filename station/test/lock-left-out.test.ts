@@ -7,10 +7,10 @@
 // nobody, and is told to install an app (client/core-ts/src/views/lock.ts `needsAppIn`); of anyone else, nothing.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { LockRefusal, endpointBytes } from "../../shared/lock.ts";
+import { LockRefusal, endpointBytes, entryHash } from "../../shared/lock.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { refusalOf } from "../src/mesh/serve.ts";
-import { WS, bring, dev, ed, handover, station, world } from "./lock-moved-world.ts";
+import { WS, bring, dev, ed, handover, signed, station, world } from "./lock-moved-world.ts";
 
 const NOW = 2_000_000;
 mock.method(wall, "now", () => NOW * 1000);
@@ -64,6 +64,34 @@ test("a web page of a member the list names with no app device: told left out, n
   const r = refuse(c, dev(), "dan");
   assert.deepEqual(r.left, { approvers: [], apps: false });
   holdsNothingElse(r);
+});
+
+test("a carried unbound member with no app device: told left out, owners' and admins' app devices to ask and no app of theirs", () => {
+  const w = world();
+  // Add frank as an owner on the pre-move chain with zero devices, and grace as a carried unbound member with an app.
+  const grace = dev();
+  const body = {
+    ...(w.first.body as Record<string, unknown>),
+    members: [...(w.first.body as { members: unknown[] }).members, { sub: "frank", email: "frank@x", role: "owner" }, { sub: "grace", email: "grace@x", role: "member" }],
+    devices: [...(w.first.body as { devices: unknown[] }).devices, { id: grace.base.hex, sub: "grace", kind: "app", label: "grace", sign_key: grace.signer.id }],
+  };
+  w.first = signed({ v: 1, ws: WS, seq: 0, prev: null, at: 1000, kind: "genesis", body }, w.alice.app.signer);
+  w.moved = signed({ v: 1, ws: WS, seq: 1, prev: entryHash(w.first), at: 1000, kind: "moved", body: { root: w.alice.genesis } }, w.alice.app.signer);
+  handover(w);
+  const c = station(w);
+  for (const l of [w.alice, w.bob, w.carol]) bring(c, l);
+  assert.equal(c.locked()?.waiting, undefined, "the state in force here");
+  assert.equal(c.locked()?.state?.members.has("frank"), true, "frank carried in members");
+  assert.equal(c.locked()?.state?.persons.has("frank"), false, "frank not bound to a personal lock");
+  const rFrank = refuse(c, dev(), "frank");
+  assert.deepEqual(new Set(rFrank.left?.approvers), new Set([w.alice.app.base.hex, w.bob.app.base.hex]), "alice's and bob's apps");
+  assert.equal(rFrank.left?.approvers.length, 2);
+  assert.equal(rFrank.left?.apps, false, "no app of frank's");
+  holdsNothingElse(rFrank);
+  // Carried unbound member WITH an app still asks their own carried app alone.
+  const rGrace = refuse(c, dev(), "grace");
+  assert.deepEqual(rGrace.left, { approvers: [grace.base.hex], apps: true }, "grace's own carried app alone");
+  holdsNothingElse(rGrace);
 });
 
 test("a station waiting for the root's log tells nobody left out", () => {
