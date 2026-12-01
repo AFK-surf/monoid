@@ -73,8 +73,11 @@ export const GIVE_UP_MS = 10 * 60_000;
 /// its tasks made there; the next start syncs it anew. Chats made one for each worktree and kept them all: 204 of
 /// one session's, enough to fill the station's disk in hours (2026-10-20).
 export const MIRROR_IDLE_MS = 24 * 3600 * 1000;
-/// With the station's disk low (`relieve`), a mirror used within this stays.
+/// With the station's disk under the soft mark (`relieve`), a mirror used within this stays.
 export const MIRROR_RECENT_MS = 3600 * 1000;
+/// With the station's disk critically low (under `diskLow`), only mirrors or rooms used within this stay
+/// (exceeding `seen`'s 60 s `session.json` write throttle even across restarts, plus an in-flight `sync.commit -> task.start` handoff).
+export const MIRROR_LOW_RECENT_MS = 2 * 60 * 1000;
 
 export type RemoteOptions = {
   /// The data directory: remote/ and mesh/cloud.json in it.
@@ -370,6 +373,7 @@ export class Remote {
   private serial: Promise<unknown> = Promise.resolve();
   /// When each source session's room was last used here (`seen`), as its record says once written.
   private seenAt = new Map<string, number>();
+  private seenWrittenAt = new Map<string, number>();
   /// What chats used of other stations' workspaces (`usedPath`; null: none), as the program told it (`used`) or as
   /// changed here and asked of it: what `workspaceTargets` says of every chat shown, again and again, read from the disk
   /// each time on the station's thread, 16 of them held it 2.5 s on a station short of memory (2026-11-03).
@@ -571,6 +575,7 @@ export class Remote {
         return this.seenAt.get(a) ?? null;
       case "node.forgetSeen":
         this.seenAt.delete(a);
+        this.seenWrittenAt.delete(a);
         return null;
       case "node.closeRoom":
         return this.closeRoom(a, b, c);
@@ -785,11 +790,12 @@ export class Remote {
   private seen(workspace: string, peer: string, session: string): { work: string; write: boolean; now: number } {
     const room = this.room(workspace, peer, session);
     const now = this.store.now();
-    // Used within the minute: noted already (its record's write may still be on its way: `closeHere` asks this too).
-    const last = this.seenAt.get(room);
+    this.seenAt.set(room, now);
+    // Written within the minute: noted on disk already (its record's write may still be on its way: `closeHere` asks `seenAt`).
+    const last = this.seenWrittenAt.get(room);
     if (last !== undefined && now - last < 60_000) return { work: join(room, "work"), write: false, now };
     mkdirSync(join(room, "work"), { recursive: true }); // sync: work() gives the directory at once; once a minute a room
-    this.seenAt.set(room, now);
+    this.seenWrittenAt.set(room, now);
     return { work: join(room, "work"), write: true, now };
   }
 
@@ -814,6 +820,7 @@ export class Remote {
       moved = true;
     } catch {}
     this.seenAt.delete(room);
+    this.seenWrittenAt.delete(room);
     return { aside, room: moved ? roomGone : null };
   }
 
@@ -823,13 +830,21 @@ export class Remote {
     await this.call("sweep", [now]);
   }
 
-  /// The disk of the station's data has less than DISK_LOW_BYTES free: mirrors go, the longest unused first (the
-  /// program's).
+  /// The disk of the station's data has less than `below` bytes free: mirrors go, the longest unused first (the
+  /// program's). When `evictRooms` is true (critical `< diskLow`), idle remote session rooms go after mirrors if the
+  /// disk is still under `below`.
   /// `below`: what counts as low (under the soft mark the mirrors go sooner: ops/disk.ts).
-  async relieve(now: number, below = DISK_LOW_BYTES): Promise<void> {
+  async relieve(
+    now: number,
+    below = DISK_LOW_BYTES,
+    options?: { recentMs?: number; evictRooms?: boolean },
+  ): Promise<void> {
     this.lowBelow = below;
+    const args: unknown[] = options === undefined
+      ? [now]
+      : [now, options.recentMs ?? MIRROR_RECENT_MS, options.evictRooms ?? false];
     try {
-      await this.call("relieve", [now]);
+      await this.call("relieve", args);
     } finally {
       this.lowBelow = DISK_LOW_BYTES;
     }
