@@ -3679,6 +3679,7 @@ test("a session stays on an account whose five hours are nearly full, though ano
   calls(key, own, [["t4", 100_000], ["t5", 140_000], ["t6", 151_000]]);
   await turn("nearly full");
   assert.equal(r.session(key).profile, own);
+  await done();
   assert.equal(r.hub.accounts.runOn(key).id, own);
   await r.close();
 });
