@@ -3,12 +3,14 @@ import "sql_db"
 import "station_vault"
 import "vault"
 
-fn current_listing(db : sql_db::Db, ws : String, g : Lease) -> Result[Unit, GrantError] {
-  let (item, _) = locked_item(db, ws, g.vault, g.item)?
+fn current_listing(db : sql_db::Db, ws : String, g : Lease) -> Result[Item, GrantError] {
+  let (item, members) = locked_item(db, ws, g.vault, g.item)?
+  if !members.contains(g.signer) { return Err(Refused(403,"vault membership changed")) }
   if item.lasts != "" && scope_rank(item.lasts) < scope_rank(g.scope_name) {
     return Err(Refused(403, "item scope changed"))
   }
-  check_listing(item, g.mode, g.hosts.to_array())
+  check_listing(item, g.mode, g.hosts.to_array())?
+  Ok(item)
 }
 
 pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : String, id : String, mode : String, now : Int64) -> Result[RunGrant, GrantError] {
@@ -26,11 +28,13 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     }
     if record.mode != mode { return Err(Refused(403, "grant mode mismatch")) }
     if record.once && uses != 0 { return Err(Refused(403, "once grant already used")) }
-    current_listing(db, caller.workspace, record)?
+    let item = current_listing(db, caller.workspace, record)?
+    let variable = field(item.listing,"env")
+    if variable != "" && !station_vault::is_valid_env_name(variable) { return Err(Refused(400,"invalid item environment variable")) }
     let next = if record.idle_sec > 0L { now + record.idle_sec } else { until }
     entries.set(key, Held::Granted(record, next, uses+1))
     Ok(RunGrant::{
-      id: id, mode: mode, hosts: record.hosts.to_array(), secret: record.secret, version: key, until: next
+      id: id, mode: mode, hosts: record.hosts, locked:true, signer:record.signer,device:record.device,sign_key:record.sign_key, secret: record.secret, variable:variable,filename:record.filename, username:record.username, version: key, until: next
     })
   })
 }

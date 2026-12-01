@@ -114,7 +114,7 @@ test("rates-said.sh deepens a shallow clone via blobless fetch without lazy rena
     mkdirSync(dirname(join(cwd, rel)), { recursive: true });
     writeFileSync(join(cwd, rel), text);
   };
-  g(originDir, "init", "--bare", "-q");
+  g(originDir, "init", "--bare", "-q", "--initial-branch=main");
   g(originDir, "config", "uploadpack.allowFilter", "true");
   g(originDir, "config", "uploadpack.allowAnySHA1InWant", "true");
 

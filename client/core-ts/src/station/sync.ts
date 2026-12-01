@@ -429,7 +429,13 @@ export class StationsSync {
   }
 
   flushLastSeen(): void {
-    for (const link of this.#links.values()) link.memory.flush(LAST_SEEN);
+    for (const link of this.#links.values()) {
+      try {
+        link.memory.flush(LAST_SEEN);
+      } catch {
+        // Best-effort flush per link so one failure does not skip the rest.
+      }
+    }
   }
 
   link(address: string): Link | undefined {

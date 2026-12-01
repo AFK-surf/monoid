@@ -5,6 +5,7 @@ import "host_devices"
 import "host_connects"
 import "base_codec"
 import "host_http"
+import "host_vault"
 import "host_runtime"
 import "host_shim"
 import "sql_db"
@@ -14,7 +15,7 @@ fn reply(status : Int, body : String) -> host_http::Reply {
   host_http::Reply::{status:status,body:body}
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None) -> Result[Unit,String] {
   let engine = match attach(data,admin) {
     Ok(e) => e
     Err(e) => { let _ = ready.send(false); return Err(e) }
@@ -24,8 +25,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let jobs = open_jobs(w,data,port,db,schedule)
   let _ = ready.send(true)
   let (count,grace) = warm_policy(w,data)
-  let owner = TurnOwner::{inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port}
+  let rooms = RoomUses::{counts:Mutex::new(Map::new())}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port}
+  let counter = UsageCounter::new()
+  let started = clock_now_ms(w)
   scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
+    counter.changed("")
+    match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
       engine.app.host.tick()
       match engine.wait(schedule.delay(jobs,clock_now_ms(w),trim_warm(w,owner))) {
@@ -34,11 +41,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           match station_sys::decode_sys_event(bytes) { Some(ev) => { let _ = jobs.handle_sys_event(id,ev,clock_now_ms(w)) }; _ => () }
         }
         Some(Sys(_, _)) => match box.receive() {
+          Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
           Some(Serving) => match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           Some(Http(command,done)) => {
             owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
             let r = match command {
-              Mcp(auth,body) => match mcp(w,s,stop,db,jobs,owner,auth,body,plane,upkeep,devices,connects,done) { Some(r) => r; None => continue }
+              Mcp(auth,body) => match mcp(w,s,stop,db,jobs,owner,auth,body,plane,upkeep,vault,devices,connects,done) { Some(r) => r; None => continue }
               JobUpkeep => {
                 let result = jobs.upkeep(clock_now_ms(w))
                 reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -97,20 +105,25 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               continue
             }
             match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key,p.newest); _ => () }
+            counter.changed(key)
             match finish(w,engine,db,key,turn,error) { Err(e) => io_eprintln(w,e); _ => () }
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
           None => ()
         }
+        Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
         Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => { let blob=match d.bytes { Some(b) => Some(b.to_string()); None => None }; let msg=host_mesh::PlaneMessage::Completion(d.id,d.error,d.json,blob); let _=p.input.send(move msg) }; None => () }
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
     }
     for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].stop) }
+    host_runtime::cancel(stop)
+    counter.wake.close()
+    counter.done.close()
     jobs.detach_all_for_handover()
     for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
     box.stop()
-    while true { match box.receive() { Some(Http(_,done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(Declared(_,_,ch)) => { let _ = ch.send(true) }; Some(_) => (); None => break } }
+    while true { match box.receive() { Some(Lease(_,_,_,ch)) => { let _ = ch.send(false) }; Some(Http(_,done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(Declared(_,_,ch)) => { let _ = ch.send(true) }; Some(_) => (); None => break } }
     for key in owner.active.keys() {
       match owner.active.get(key) {
         Some(run) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }

@@ -81,7 +81,7 @@ test "添加 station: its mode chosen as it is named; 只执行任务 makes a co
 }
 
 ///|
-test "添加 station on a device not approved yet: 只执行任务 says what first" {
+test "添加 station on a device not approved yet: 只执行任务 says what first, and 去安全设置 takes them to 安全, the panel closed (FB-99)" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="settings-stations-tasks-outside")
   app.nav.replace(Place("stations"))
@@ -99,7 +99,38 @@ test "添加 station on a device not approved yet: 只执行任务 says what fir
   let (x, y) = t.find_last("生成命令").unwrap()
   t.tap(x, y)
   t.run_for(@ui.move_most_ms)
-  assert_true(t.find("此设备尚未获批：先在这台设备上发送批准请求，输入你的受信任设备上显示的安全码") is Some(_))
+  assert_true(t.find("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码") is Some(_))
+  // (no dead end: the step is 安全's, one press away, the panel closed as it goes)
+  t.click(Button, label="去安全设置")
+  t.run_for(@ui.move_most_ms)
+  assert_true(app.nav.top() == Setting(Security))
+  assert_true(t.find("生成命令") is None)
+}
+
+///|
+test "添加 station refused by the person's own lock, the mode switched: the refusal and 去安全设置 gone (FB-99)" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="settings-stations-tasks-outside")
+  app.nav.replace(Place("stations"))
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="添加 station")
+  t.run_for(@ui.move_most_ms)
+  t.click(Radio, label="只执行任务")
+  t.run_for(@ui.move_most_ms)
+  let (x, y) = t.find("例如机器名：willow、cedar").unwrap()
+  t.tap(x, y)
+  t.run_for(@ui.move_most_ms)
+  t.type_text("build-box-2")
+  t.frame()
+  let (x, y) = t.find_last("生成命令").unwrap()
+  t.tap(x, y)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="去安全设置") is Some(_))
+  // (a whole station chosen instead: what was refused is no longer said, nor where to go for it)
+  t.click(Radio, label="完整")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="去安全设置") is None)
+  assert_true(t.find("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码") is None)
 }
 
 ///|

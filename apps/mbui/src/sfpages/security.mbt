@@ -80,6 +80,11 @@ pub fn security_node(
           }
         }
         Some(_) => {
+          // (safe mode off, an app its person's own lock does not name: what joins it there first, as 密钥 offers it;
+          // the core's `ownStep`, FB-99)
+          if flag(field(l, "me"), "ownStep") {
+            out.push("own-step")
+          }
           out.push("off")
           pending_keys(l, out)
           out.push("signing")
@@ -108,6 +113,7 @@ pub fn security_node(
           @sf.page_card_node(b, fn(k) {
             @sf.words_node(k, fn() { @sf.t("web-pages.security.unavailable") }, fn() { sec_said }) |> ignore
           })
+        "own-step" => own_step_node(b, core, here)
         "off" => lock_off_node(b, core, ws, lock)
         "signing" => signing_node(b)
         "on" => lock_on_node(b, lock)
@@ -156,6 +162,26 @@ pub fn security_node(
 }
 
 ///|
+/// Safe mode off, this device off its person's own lock (the core's `lock` `me.ownStep`): approved here by another of
+/// their trusted devices (发送批准请求, the code it shows typed in; none answering or none to ask, 我的其它设备都不在了), or,
+/// their trusted devices set up again elsewhere, said to be theirs (是我做的，继续); as 密钥 has it
+/// (@settings.personal_lock_node). What is signed for its person alone (a rig's command, grants) sends them here
+/// (FB-99). The core's `adbShare` read only while this shows.
+fn own_step_node(b : @view.View, core : Core, here : () -> Here) -> Unit {
+  let adb = fn() { (core.topic)("adbShare", Map([])).get().value }
+  // (a card of its own over the lock's state, as the step that waits in safe mode has: pair_node)
+  @sf.page_card_node(b, fn(k) {
+    @settings.personal_lock_node(
+      k,
+      core,
+      fn() { @settings.personal_lock_step(adb(), here().sub) },
+      outside_note=fn() { @sf.t("web-pages.security.ownStepNote") },
+      restart_note=fn() { @sf.t("core-misc.lock.restartNote") },
+    )
+  })
+}
+
+///|
 /// Off (Off): the lock's state, what it is now and once on and how new devices come in, a line each with its mark at
 /// its first line; the way to turn it on (where this device signs), or who may: an upgraded workspace turned off by one
 /// person alone, to another owner who and the way out (`rootText`), to that person the button that turns it on again as
@@ -190,7 +216,8 @@ fn lock_off_node(parent : @view.View, core : Core, ws : () -> String, lock : () 
           0 => @sf.words_node(q, fn() { @sf.t("web-pages.security.ownerOnly") }, fn() { sec_note }) |> ignore
           1 =>
             q.box(fn(a) {
-              @sf.style_node(a, fn() { sec_actions })
+              // (last on the card, its button reaching into the card's foot corner, concentric with it, as 4's)
+              @sf.style_node(a, fn() { sec_actions.then(@sf.foot_reach(@sf.button_height())) })
               a.wraps(Is(Some(sec_actions_gap))) |> ignore
               @sf.button_node(a, fn() { @sf.t("web-pages.security.turnOn") }, fn() { (core.push)(SecurityOpen) }, tone=Primary)
               |> ignore

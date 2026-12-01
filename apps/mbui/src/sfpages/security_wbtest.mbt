@@ -1340,3 +1340,102 @@ test "等待批准页: devices named by the stations alone are said unverified w
     }
   }
 }
+
+///|
+/// 安全 in `mode` at `w` (platform `platform`), the calls of the person's own lock asked of it kept in `asked` (answered
+/// at once), each topic it reads named in `read`.
+fn own_off_tester(mode : String, w : Double, platform : Int, asked : Array[(String, Json)], read : Array[String]) -> @ui.Tester {
+  setting_tester(Security, w, platform~, mode~, over=fn(base) {
+    {
+      ..base,
+      call: fn(name, params, done) {
+        if name.has_prefix("adb.personal") {
+          asked.push((name, params))
+          done(Ok(Json::null()))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+      topic_read: fn(name, params) {
+        read.push(name)
+        (base.topic_read)(name, params)
+      },
+    }
+  })
+}
+
+///|
+test "安全 with safe mode off, this device off its person's own lock and none of theirs to ask: 发送批准请求 and 我的其它设备都不在了 over the off card, at each width and with either hand (FB-99)" {
+  for (w, platform) in page_cases {
+    let asked : Array[(String, Json)] = []
+    let read : Array[String] = []
+    let t = own_off_tester("settings-security-own-off", w, platform, asked, read)
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    assert_true(t.find(@sf.t("web-pages.security.off")) is Some(_), msg=at)
+    assert_true(drawn_whole(t, "此设备尚未获批"), msg=at)
+    assert_true(lock_said_from(t, "在你的受信任设备上批准这台设备后"), msg=at)
+    assert_true(t.find("发送批准请求") is Some(_), msg=at)
+    assert_true(t.find("我的其它设备都不在了") is Some(_), msg=at)
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    scrolled_to(t, w, "发送批准请求")
+    tap_words(t, "发送批准请求")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(asked.map(fn(a) { a.0 }), ["adb.personalJoin"], msg=at)
+    assert_eq(asked[0].1, { "sub": "s" }, msg=at)
+    scrolled_to(t, w, "我的其它设备都不在了")
+    tap_words(t, "我的其它设备都不在了")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(asked.map(fn(a) { a.0 }), ["adb.personalJoin", "adb.personalRestart"], msg=at)
+  }
+}
+
+///|
+test "安全 with safe mode off, its person's trusted devices set up again elsewhere: 是我做的，继续 asks adb.personalForget (FB-99)" {
+  for (w, platform) in page_cases {
+    let asked : Array[(String, Json)] = []
+    let read : Array[String] = []
+    let t = own_off_tester("settings-security-own-off-replaced", w, platform, asked, read)
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    assert_true(drawn_whole(t, "你的受信任设备被重新设置过"), msg=at)
+    assert_true(t.find("发送批准请求") is None, msg=at)
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    scrolled_to(t, w, "是我做的，继续")
+    tap_words(t, "是我做的，继续")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(asked.map(fn(a) { a.0 }), ["adb.personalForget"], msg=at)
+  }
+}
+
+///|
+test "安全 with safe mode off, this device on its person's own lock or with none (no `ownStep`): no step offered, 共享调试's topic never read (FB-99)" {
+  for (w, platform) in page_cases {
+    let asked : Array[(String, Json)] = []
+    let read : Array[String] = []
+    let t = own_off_tester("settings-security-off-owner", w, platform, asked, read)
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    assert_true(t.find(@sf.t("web-pages.security.off")) is Some(_), msg=at)
+    assert_true(t.find("发送批准请求") is None, msg=at)
+    assert_false(read.contains("adbShare"), msg=at)
+    // (an owner's 开启安全模式 at the card's foot, concentric with its corner: before, 24 from both edges of a corner of 26)
+    assert_true(t.find("开启安全模式") is Some(_), msg=at)
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+  }
+}
+
+///|
+test "安全 off, this device off its own lock, at 1.3x words on a narrow window: nothing cut or overlapping (FB-99)" {
+  let asked : Array[(String, Json)] = []
+  let read : Array[String] = []
+  let t = own_off_tester("settings-security-own-off", 390.0, 2, asked, read)
+  t.set_font_scale(1.3)
+  t.run_for(@ui.move_most_ms)
+  assert_true(drawn_whole(t, "此设备尚未获批"))
+  let faults = t.audit()
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}

@@ -167,7 +167,8 @@ export function workspaceProfiles(stations: J[]): J {
       const sourceName = m.role === "user" ? name(String(profile.share.host)) : "";
       return {
         station: m.station, stationId: m.stationId, stationName: m.stationName, profileId: m.profileId,
-        online: m.online, usable: m.usable, sourceName, state: stateOf(true, sourceName, profile, null).state,
+        online: m.online, usable: m.usable, sourceName,
+        state: stateOf(servesHere[i]! && profile.enabled !== false, sourceName, profile, null, servesHere[i]).state,
       };
     });
     // Permission can arrive before a station's profile does (or while the station is away). Keep that place, but do
@@ -217,12 +218,12 @@ export function workspaceProfiles(stations: J[]): J {
       editable && !several && share !== null && share.allowAuto !== true && Array.isArray(share.allow)
         ? stations.filter((x) => String(x.id) === host || share.allow.includes(String(x.id))).length
         : undefined;
-    // Where it can be used: every station that has it, signed in or borrowing (how each has it is the account's page's,
-    // who may borrow its sharing's).
-    const availableAt = stationsOf(members.filter((m) => m.enabled));
+    // Where it can be used: every station that has it enabled and serving this workspace.
+    const availableAt = stationsOf(members.filter((m, i) => m.enabled && servesHere[i]));
     const where = availableAt.length > 0 ? t("core-views.profiles.usableOn", { stations: availableAt.join(t("core-views.list_separator")) }) : "";
     const kind = group(p);
     const usable = members.some((m) => m.usable);
+    const anyServesHere = servesHere.some(Boolean);
     const hostOnline = byId.get(host)?.online === true;
     const canShare = s.overview?.sharing === true;
     // Whether the list's 多选 can share it or set its stations (`profile.share` on the row's station's profile), else why
@@ -230,9 +231,9 @@ export function workspaceProfiles(stations: J[]): J {
     // nothing (one from before), down, or its kind of login that cannot be lent yet.
     const batchWhy = !editable ? "borrowed" : several ? "several" : !hostOnline ? "offline" : !canShare ? "unsupported" : share === null && p.shareable === false ? "unshareable" : null;
     // Unusable with its host up and none of its copies on a station that is: those stations, not the host, are missing.
-    const awayAt = hostOnline && !members.some((m) => m.online && m.enabled) ? stationsOf(members.filter((m) => !m.online)) : [];
+    const awayAt = hostOnline && !members.some((m, i) => m.online && m.enabled && servesHere[i]) ? stationsOf(members.filter((m, i) => !m.online && m.enabled && servesHere[i])) : [];
     const awayName = awayAt.length > 0 ? awayAt.join(t("core-views.list_separator")) : name(host);
-    const state = stateOf(usable, awayName, p, signedIn.length > 1 ? troubleOn(list, members) : null);
+    const state = stateOf(usable, awayName, p, signedIn.length > 1 ? troubleOn(list, members) : null, anyServesHere);
     // A station's warning stays on the account row. A working copy still supplies the pool.
     const working = state.look ? [...byStation.values()].find(({ i }) =>
       members[i]!.usable && !troubled(i) && members[i]!.checkTone !== "red" && list[i]![1].quota?.state !== "blocked"
@@ -312,6 +313,8 @@ export function stationProfileSummary(overview: J, station: J, byId: Map<string,
   const profiles = listedProfiles(overview, station);
   const profileStates: Record<string, J> = {};
   const groups = new Map<string, { group: string; title: string; troubled: string[]; fine: string[]; ordered: string[]; attention: number }>();
+  const ws = String(station?.station ?? station?.address ?? "").split("/")[0] ?? "";
+  const joined = station?.joined === true;
   for (const p of profiles) {
     if (!isObject(p) || typeof p.id !== "string") continue;
     const kind = group(p);
@@ -320,8 +323,9 @@ export function stationProfileSummary(overview: J, station: J, byId: Map<string,
       g = { group: kind, title: groupTitle(kind), troubled: [], fine: [], ordered: [], attention: 0 };
       groups.set(kind, g);
     }
-    const { usable, awayName } = profileAvailability(station, p, byId);
-    const { state, look } = stateOf(usable, awayName, p, null);
+    const serves = profileServes(p, ws, joined);
+    const { usable: reachable, awayName } = profileAvailability(station, p, byId);
+    const { state, look } = stateOf(reachable && p.enabled !== false && serves, awayName, p, null, serves);
     if (state !== null) profileStates[p.id] = state;
     if (look) g.attention++;
     if (kind === "key") g.ordered.push(p.id);
@@ -351,8 +355,9 @@ function profileAvailability(s: J, p: J, byId: Map<string, J>): { usable: boolea
 /// not made (未检查, neutral), which needs none.
 /// `on`: of an account signed in on several stations, the trouble of those of its copies that have one, said with
 /// where (the row's own copy may be one that works).
-function stateOf(usable: boolean, hostName: string, p: J, on: { stations: string[]; p: J } | null): { state: J; look: boolean } {
+function stateOf(usable: boolean, hostName: string, p: J, on: { stations: string[]; p: J } | null, servesHere = true): { state: J; look: boolean } {
   if (p.enabled === false && !usable) return { state: { text: t("core-views.present.profile.disabled"), tone: "neutral" }, look: false };
+  if (!servesHere && !usable) return { state: { text: t("core-views.present.profile.disabledHere"), tone: "neutral" }, look: false };
   if (!usable) return { state: { text: t("core-views.profiles.away", { station: hostName }), tone: "red" }, look: true };
   if (on !== null) {
     const { state, look } = stateOf(true, hostName, on.p, null);
@@ -366,7 +371,7 @@ function stateOf(usable: boolean, hostName: string, p: J, on: { stations: string
 /// Of an account's copies, those signed in on a station that is up and in trouble: their stations, and the first's profile
 /// (null: none).
 function troubleOn(list: [J, J][], members: J[]): { stations: string[]; p: J } | null {
-  const found = members.flatMap((m, i) => (m.role !== "user" && m.online && isObject(list[i]![1].trouble) ? [i] : []));
+  const found = members.flatMap((m, i) => (m.role !== "user" && m.online && m.serves !== false && isObject(list[i]![1].trouble) ? [i] : []));
   if (found.length === 0) return null;
   return { stations: [...new Set(found.map((i) => String(members[i]!.stationName)))], p: list[found[0]!]![1] };
 }
@@ -377,9 +382,10 @@ function member(s: J, p: J, name: (id: string) => string, byId: Map<string, J>):
   const role = share?.role === "user" ? "user" : share ? "host" : "own";
   const subscription = p.access?.kind === "subscription";
   const online = s.online === true;
+  const serves = profileServes(p, String(s.station).split("/")[0] ?? "", s.joined === true);
   // A borrowed subscription: as good as its host is reachable (the cloud's word, and the borrower's).
   const { usable: reachable } = profileAvailability(s, p, byId);
-  const usable = reachable && p.enabled !== false;
+  const usable = reachable && p.enabled !== false && serves;
   // Only the stations of this workspace: a station from before names those of its other workspaces too, by their ids.
   const users: string[] = role === "host" && Array.isArray(share.users) ? share.users.filter((u: string) => byId.has(u)).map((u: string) => name(u)) : [];
   let about: string;
@@ -393,6 +399,7 @@ function member(s: J, p: J, name: (id: string) => string, byId: Map<string, J>):
     title: String(s.name),
     online,
     enabled: p.enabled !== false,
+    serves,
     profileId: String(p.id),
     profileName: String(p.name ?? ""),
     role,

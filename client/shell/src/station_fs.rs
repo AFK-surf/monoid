@@ -720,6 +720,100 @@ pub unsafe extern "C" fn sts_file_fsync_publish_noreplace_async(
     imp::fsync_spawn_impl(event_id, handle, true, root, part_rel, dst_rel)
 }
 
+// ---------------------------------------------------------------------------
+// Background native CoW extent deduplication (`STS_EV_DEDUP_DONE = 62`)
+// ---------------------------------------------------------------------------
+
+const STS_EV_DEDUP_DONE: u8 = 62;
+const DEDUP_MAX_INFLIGHT: i32 = 2;
+static DEDUP_INFLIGHT: AtomicI32 = AtomicI32::new(0);
+
+fn push_dedup_done(event_id: u64, json_bytes: &[u8]) {
+    let mut payload = Vec::with_capacity(1 + json_bytes.len());
+    payload.push(STS_EV_DEDUP_DONE);
+    payload.extend_from_slice(json_bytes);
+    let p = PUSH_SYS_FN.load(Ordering::Acquire);
+    if !p.is_null() {
+        unsafe {
+            let f: PushSysFn = std::mem::transmute(p);
+            f(event_id, payload.as_ptr(), payload.len());
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sts_dedup_run(req_json: *const c_char, out_len: *mut i64) -> *mut c_void {
+    set(out_len, 0);
+    let Some(raw) = c_str(req_json) else {
+        return null_mut();
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw.to_bytes()) else {
+        return null_mut();
+    };
+    match crate::dedup::run_json(&val) {
+        Ok(res) => {
+            let bytes = serde_json::to_vec(&res).unwrap_or_else(|_| b"{}".to_vec());
+            c_alloc_bytes(&bytes, out_len)
+        }
+        Err(_) => null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sts_dedup_run_async(event_id: u64, req_json: *const c_char) -> i32 {
+    if event_id == 0 {
+        return 0;
+    }
+    let Some(raw) = c_str(req_json) else {
+        return 0;
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw.to_bytes()) else {
+        return 0;
+    };
+    let Ok(req) = crate::dedup::DedupRequest::from_json(&val) else {
+        return 0;
+    };
+    if DEDUP_INFLIGHT.fetch_add(1, Ordering::AcqRel) >= DEDUP_MAX_INFLIGHT {
+        DEDUP_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+        return 0;
+    }
+    // Register this round's cancel handle synchronously BEFORE spawning so an immediate
+    // `sts_dedup_cancel` can never race ahead of worker thread startup.
+    let cancel_reg = crate::dedup::register_cancel(&req.session_key);
+    worker_hook_begin();
+    if std::thread::Builder::new()
+        .name("sts-dedup".into())
+        .spawn(move || {
+            let report = crate::dedup::run_round_with_cancel(&req, cancel_reg.flag());
+            drop(cancel_reg);
+            let bytes = serde_json::to_vec(&report.to_json()).unwrap_or_else(|_| b"{}".to_vec());
+            push_dedup_done(event_id, &bytes);
+            DEDUP_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+            worker_hook_end();
+        })
+        .is_err()
+    {
+        DEDUP_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+        worker_hook_end();
+        return 0;
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sts_dedup_cancel(session_key: *const c_char) -> i32 {
+    if session_key.is_null() {
+        return crate::dedup::cancel_all() as i32;
+    }
+    match c_str(session_key) {
+        Some(s) => match s.to_str() {
+            Ok(k) if !k.is_empty() => i32::from(crate::dedup::cancel_session(k)),
+            _ => crate::dedup::cancel_all() as i32,
+        },
+        None => crate::dedup::cancel_all() as i32,
+    }
+}
+
 // ===========================================================================
 // POSIX implementation (Linux / macOS)
 // ===========================================================================

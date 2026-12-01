@@ -2676,7 +2676,9 @@ pub fn RemoteCtx::close_here_k(
 }
 
 pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let sweep_dedup_gen = self.state.dedup_preempt_gen
   let sessions = self.rjoin([self.state.root, "sessions"])
+  let dedup_by_ws : Map[String, Array[String]] = Map::new()
   self.readdir_names_k(sessions, fn(srex : effect::Exit[Array[String]]) -> Unit {
     bind_k(srex, k, fn(snames) {
       for_each_k(
@@ -2740,7 +2742,27 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
                                         })
                                       } else { remaining.push(m); mk(effect::Exit::Succeeded(())) }
                                     }, fn(fex) {
-                                      bind_k(fex, lk, fn(_) { self.sweep_pool_idle_cap_k(workspace, peer, session, remaining, now, lk) })
+                                      bind_k(fex, lk, fn(_) {
+                                        self.sweep_pool_idle_cap_k(workspace, peer, session, remaining, now, fn(pex) {
+                                          bind_k(pex, lk, fn(_) {
+                                            if workspace == "" || self.state.dedup_unsupported { lk(effect::Exit::Succeeded(())); return }
+                                            let room_dir = self.room(workspace, peer, session)
+                                            for_each_k(remaining, fn(_ri, rm, rmk) {
+                                              if rm.busy || now - rm.used < DEDUP_QUIET_MS { rmk(effect::Exit::Succeeded(())); return }
+                                              self.there_k(self.rjoin([room_dir, "mirrors", rm.name + ".json"]), fn(tex) {
+                                                bind_k(tex, rmk, fn(ok) {
+                                                  if ok {
+                                                    let arr = match dedup_by_ws.get(workspace) { Some(a) => a; None => [] }
+                                                    arr.push(self.rjoin([room_dir, "work", rm.name]))
+                                                    dedup_by_ws.set(workspace, arr)
+                                                  }
+                                                  rmk(effect::Exit::Succeeded(()))
+                                                })
+                                              })
+                                            }, lk)
+                                          })
+                                        })
+                                      })
                                     })
                                   })
                                 })
@@ -2876,7 +2898,21 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
                                 }
                               })
                             },
-                            k,
+                            fn(tex_end) {
+                              bind_k(tex_end, k, fn(_) {
+                                let wss = dedup_by_ws.keys()
+                                let mut has_dedup = false
+                                for wi in 0..<wss.length() {
+                                  match dedup_by_ws.get(wss[wi]) { Some(a) => if a.length() >= 2 { has_dedup = true; break }; None => () }
+                                }
+                                if has_dedup && !self.state.stopped && !self.state.dedup_unsupported && !self.state.dedup_running && self.state.over <= 0.0 && self.state.dedup_preempt_gen == sweep_dedup_gen {
+                                  self.state.dedup_running = true
+                                  self.state.dedup_preempted = false
+                                  self.spawn_work(fn(fk) { self.run_idle_dedup_k(dedup_by_ws, sweep_dedup_gen, fk) })
+                                }
+                                k(effect::Exit::Succeeded(()))
+                              })
+                            },
                           )
                         })
                       })
@@ -3447,26 +3483,13 @@ pub fn RemoteCtx::revoke_k(
 // ── `task.list` clipping and bounding (`remote_target.mbt:1267-1415`) ──
 
 pub fn clip_utf8(s : String, most : Int) -> Option[String] {
-  if bytes_len(s) <= most {
-    return None
-  }
+  if bytes_len(s) <= most { return None }
   let units = js_json::utf16_units(s)
-  let mut n = 0
-  let mut i = 0
+  let mut n = 0; let mut i = 0
   while i < units.length() {
     let c = units[i]
-    let (bytes, step) = if c < 0x80 {
-      (1, 1)
-    } else if c < 0x800 {
-      (2, 1)
-    } else if c >= 0xd800 && c <= 0xdbff && i + 1 < units.length() && units[i + 1] >= 0xdc00 && units[i + 1] <= 0xdfff {
-      (4, 2)
-    } else {
-      (3, 1)
-    }
-    if n + bytes > most {
-      break
-    }
+    let (bytes, step) = if c < 0x80 { (1, 1) } else if c < 0x800 { (2, 1) } else if c >= 0xd800 && c <= 0xdbff && i + 1 < units.length() && units[i + 1] >= 0xdc00 && units[i + 1] <= 0xdfff { (4, 2) } else { (3, 1) }
+    if n + bytes > most { break }
     n = n + bytes
     i = i + step
   }
@@ -3475,12 +3498,7 @@ pub fn clip_utf8(s : String, most : Int) -> Option[String] {
 
 fn clip_field(v : base_codec::Json, key : String) -> (base_codec::Json, Bool) {
   match sessions_core::field_of(v, key) {
-    base_codec::Json::Str(t) => {
-      match clip_utf8(t, LIST_TEXT_BYTES) {
-        Some(c) => (with_field(v, key, sessions_core::jstr(c)), true)
-        None => (v, false)
-      }
-    }
+    base_codec::Json::Str(t) => match clip_utf8(t, LIST_TEXT_BYTES) { Some(c) => (with_field(v, key, sessions_core::jstr(c)), true); None => (v, false) }
     _ => (v, false)
   }
 }
@@ -3488,39 +3506,20 @@ fn clip_field(v : base_codec::Json, key : String) -> (base_codec::Json, Bool) {
 pub fn list_entry(entry : base_codec::Json) -> (base_codec::Json, Bool) {
   let mut clipped = false
   let mut spec = sessions_core::field_of(entry, "spec")
-  let (s1, c1) = clip_field(spec, "command")
-  spec = s1
-  clipped = clipped || c1
-  let (s2, c2) = clip_field(spec, "name")
-  spec = s2
-  clipped = clipped || c2
+  let (s1, c1) = clip_field(spec, "command"); spec = s1; clipped = clipped || c1
+  let (s2, c2) = clip_field(spec, "name"); spec = s2; clipped = clipped || c2
   match sessions_core::field_of(spec, "back") {
     base_codec::Json::Arr(back) => {
       let kept : Array[base_codec::Json] = []
       for i in 0..<back.length() {
-        if kept.length() >= LIST_BACK_MOST {
-          break
-        }
+        if kept.length() >= LIST_BACK_MOST { break }
         match back[i] {
-          base_codec::Json::Str(t) => {
-            match clip_utf8(t, LIST_TEXT_BYTES) {
-              Some(c) => {
-                kept.push(sessions_core::jstr(c))
-                clipped = true
-              }
-              None => kept.push(back[i])
-            }
-          }
+          base_codec::Json::Str(t) => match clip_utf8(t, LIST_TEXT_BYTES) { Some(c) => { kept.push(sessions_core::jstr(c)); clipped = true }; None => kept.push(back[i]) }
           other => kept.push(other)
         }
       }
-      if back.length() > kept.length() {
-        spec = with_field(spec, "backMore", sessions_core::jnum((back.length() - kept.length()).to_double()))
-        clipped = true
-      }
-      if clipped {
-        spec = with_field(spec, "back", base_codec::json_arr(kept))
-      }
+      if back.length() > kept.length() { spec = with_field(spec, "backMore", sessions_core::jnum((back.length() - kept.length()).to_double())); clipped = true }
+      if clipped { spec = with_field(spec, "back", base_codec::json_arr(kept)) }
     }
     _ => ()
   }
@@ -3528,97 +3527,45 @@ pub fn list_entry(entry : base_codec::Json) -> (base_codec::Json, Bool) {
   match job {
     base_codec::Json::Null => ()
     _ => {
-      let (j1, jc1) = clip_field(job, "command")
-      job = j1
-      clipped = clipped || jc1
-      let (j2, jc2) = clip_field(job, "name")
-      job = j2
-      clipped = clipped || jc2
+      let (j1, jc1) = clip_field(job, "command"); job = j1; clipped = clipped || jc1
+      let (j2, jc2) = clip_field(job, "name"); job = j2; clipped = clipped || jc2
     }
   }
-  (
-    base_codec::json_obj([
-      ("key", sessions_core::field_of(entry, "key")),
-      ("spec", spec),
-      ("job", job),
-    ]),
-    clipped,
-  )
+  (base_codec::json_obj([("key", sessions_core::field_of(entry, "key")), ("spec", spec), ("job", job)]), clipped)
 }
 
 pub fn list_rank(job : base_codec::Json) -> Int {
-  if sessions_core::text_of(job, "state") != "running" {
-    2
-  } else {
-    match sessions_core::field_of(job, "queued") {
-      base_codec::Json::Bool(true) => 1
-      _ => 0
-    }
-  }
+  if sessions_core::text_of(job, "state") != "running" { 2 } else { match sessions_core::field_of(job, "queued") { base_codec::Json::Bool(true) => 1; _ => 0 } }
 }
 
 pub fn list_time(job : base_codec::Json) -> Double {
-  let ended = match sessions_core::field_of(job, "endedAt") {
-    base_codec::Json::Num(x, _) => x
-    _ => 0.0
-  }
-  let started = match sessions_core::field_of(job, "startedAt") {
-    base_codec::Json::Num(x, _) => x
-    _ => 0.0
-  }
+  let ended = match sessions_core::field_of(job, "endedAt") { base_codec::Json::Num(x, _) => x; _ => 0.0 }
+  let started = match sessions_core::field_of(job, "startedAt") { base_codec::Json::Num(x, _) => x; _ => 0.0 }
   if ended > started { ended } else { started }
 }
 
 fn list_row_before(a : (Int, Double, String, base_codec::Json), b : (Int, Double, String, base_codec::Json)) -> Bool {
-  let (r1, t1, k1, _) = a
-  let (r2, t2, k2, _) = b
-  if r1 != r2 {
-    r1 < r2
-  } else if t1 != t2 {
-    t1 > t2
-  } else {
-    js_json::js_compare(k1, k2) < 0
-  }
+  let (r1, t1, k1, _) = a; let (r2, t2, k2, _) = b
+  if r1 != r2 { r1 < r2 } else if t1 != t2 { t1 > t2 } else { js_json::js_compare(k1, k2) < 0 }
 }
 
-fn merge_sort_list_rows(
-  rows : Array[(Int, Double, String, base_codec::Json)],
-) -> Array[(Int, Double, String, base_codec::Json)] {
+fn merge_sort_list_rows(rows : Array[(Int, Double, String, base_codec::Json)]) -> Array[(Int, Double, String, base_codec::Json)] {
   let n = rows.length()
-  if n <= 1 {
-    return rows
-  }
-  let mut src = rows
-  let mut width = 1
+  if n <= 1 { return rows }
+  let mut src = rows; let mut width = 1
   while width < n {
     let dst : Array[(Int, Double, String, base_codec::Json)] = []
     let mut left = 0
     while left < n {
       let mid = if left + width < n { left + width } else { n }
       let right = if left + width * 2 < n { left + width * 2 } else { n }
-      let mut i = left
-      let mut j = mid
-      while i < mid && j < right {
-        if list_row_before(src[j], src[i]) {
-          dst.push(src[j])
-          j = j + 1
-        } else {
-          dst.push(src[i])
-          i = i + 1
-        }
-      }
-      while i < mid {
-        dst.push(src[i])
-        i = i + 1
-      }
-      while j < right {
-        dst.push(src[j])
-        j = j + 1
-      }
+      let mut i = left; let mut j = mid
+      while i < mid && j < right { if list_row_before(src[j], src[i]) { dst.push(src[j]); j = j + 1 } else { dst.push(src[i]); i = i + 1 } }
+      while i < mid { dst.push(src[i]); i = i + 1 }
+      while j < right { dst.push(src[j]); j = j + 1 }
       left = left + width * 2
     }
-    src = dst
-    width = width * 2
+    src = dst; width = width * 2
   }
   src
 }
@@ -3626,35 +3573,19 @@ fn merge_sort_list_rows(
 pub fn RemoteCtx::list_bounded(self : RemoteCtx, listed : Array[(Int, Double, String, base_codec::Json)]) -> base_codec::Json {
   let sorted = merge_sort_list_rows(listed)
   let tasks : Array[base_codec::Json] = []
-  let mut used = 1024
-  let mut clipped = false
+  let mut used = 1024; let mut clipped = false
   for i in 0..<sorted.length() {
-    if tasks.length() >= LIST_MOST {
-      break
-    }
+    if tasks.length() >= LIST_MOST { break }
     let (_, _, _, raw_entry) = sorted[i]
     let (entry, c) = list_entry(raw_entry)
     let size = bytes_len(self.js_text(entry)) + 1
-    if used + size > LIST_BYTES {
-      break
-    }
-    used = used + size
-    clipped = clipped || c
-    tasks.push(entry)
+    if used + size > LIST_BYTES { break }
+    used = used + size; clipped = clipped || c; tasks.push(entry)
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("tasks", base_codec::json_arr(tasks)),
-    ("total", sessions_core::jnum(sorted.length().to_double())),
-  ]
-  if tasks.length() < sorted.length() {
-    fields.push(("truncated", sessions_core::jbool(true)))
-  }
+  let fields : Array[(String, base_codec::Json)] = [("tasks", base_codec::json_arr(tasks)), ("total", sessions_core::jnum(sorted.length().to_double()))]
+  if tasks.length() < sorted.length() { fields.push(("truncated", sessions_core::jbool(true))) }
   if tasks.length() < sorted.length() || clipped {
-    let note = tasks.length().to_string() +
-    " of " +
-    sorted.length().to_string() +
-    " tasks listed (running and queued first, then the latest), long commands and paths clipped (…); action get with a task's key says its job whole"
-    fields.push(("note", sessions_core::jstr(note)))
+    fields.push(("note", sessions_core::jstr(tasks.length().to_string() + " of " + sorted.length().to_string() + " tasks listed (running and queued first, then the latest), long commands and paths clipped (…); action get with a task's key says its job whole")))
   }
   base_codec::json_obj(fields)
 }

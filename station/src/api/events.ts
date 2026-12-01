@@ -1393,57 +1393,95 @@ export class Events {
     for (const c of this.clients) if (isFor(to, c, whose)) c.raw(text);
   }
 
-  /// Tells one device's streams an `overview` (or top-level `overview-patch` to opted-in synced streams) with a
-  /// monotonic `EventLog` sequence id, without pinning ~160 KB snapshots per device in `EventLog.#kept` (resuming
-  /// streams compare `overviewToldSeq` instead and receive a full `overview` catch-up).
-  private emitOverview(
-    value: unknown,
-    prevMemo: OverviewKeyMemo | undefined,
-    nextMemo: OverviewKeyMemo,
-    changedKeys: readonly string[] | null,
+  /// Emits prepared overview updates for one round synchronously (no `await`s, so no other event can interleave
+  /// between seq allocation and delivery). Devices in the same round whose serialized `overview-patch` (or full
+  /// `overview`) payload is byte-identical share one monotonic `EventLog` seq and are delivered consecutively in the
+  /// same microtask so `served.ts` `#piece` coalesces them into a single `{ pieces, to }` stdin write; devices with
+  /// distinct payloads each allocate their own `nextSeq()`.
+  private emitOverviewBatch(
+    items: readonly {
+      value: unknown;
+      prevMemo: OverviewKeyMemo | undefined;
+      nextMemo: OverviewKeyMemo;
+      changedKeys: readonly string[] | null;
+      ok: string;
+      vk: string;
+      device: string;
+      missed?: readonly Client[];
+    }[],
     cache: OverviewJsonCache,
-    ok: string,
-    vk: string,
-    device: string,
     roundNow: number,
-    missed?: readonly Client[],
-  ): { bytes: number; patched: boolean } {
-    if (!this.listening()) return { bytes: 0, patched: false };
-    const n = this.log.nextSeq();
-    this.overviewToldSeq.set(ok, n);
-    const to: To = { viewer: vk, device };
-    const missedSet = missed !== undefined && missed.length > 0 ? new Set(missed) : null;
-    const canPatch = prevMemo !== undefined && changedKeys !== null;
-    const patchClients: Client[] = [];
-    const fullClients: Client[] = [];
-    for (const c of this.clients) {
-      if (!isFor(to, c, this.deps)) continue;
-      if (canPatch && c.overviewPatch && !(missedSet?.has(c))) patchClients.push(c);
-      else fullClients.push(c);
-    }
+  ): { pushed: number; patched: number; bytes: number } {
+    if (!this.listening() || items.length === 0) return { pushed: 0, patched: 0, bytes: 0 };
+    type Delivery = { ok: string; clients: Client[] };
+    const patchGroups = new Map<string, Delivery[]>();
+    const fullGroups = new Map<string, Delivery[]>();
+    const emptyDevices: string[] = [];
+    let pushed = 0;
+    let patched = 0;
     let bytes = 0;
-    let patched = false;
-    if (patchClients.length > 0) {
-      const patchJson = serializeOverviewPatch(value, prevMemo!, nextMemo, changedKeys!, cache);
-      if (patchJson !== null) {
-        const patchSse = `id: ${this.log.run}.${n}\nevent: overview-patch\ndata: ${patchJson}\n\n`;
-        for (const c of patchClients) c.raw(patchSse);
-        bytes += Buffer.byteLength(patchJson);
-        patched = true;
-        this.clearOverviewCountsLater(ok);
-      } else {
-        for (const c of patchClients) fullClients.push(c);
+    for (const item of items) {
+      // Guard against an afresh (`!resumes`) stream opening during an async batch yield and clearing `overviewMemo`.
+      const memoUnchanged = this.overviewMemo.get(item.ok) === item.prevMemo;
+      this.overviewMemo.set(item.ok, item.nextMemo);
+      this.overviewTold.delete(item.ok);
+      const to: To = { viewer: item.vk, device: item.device };
+      const missedSet = item.missed !== undefined && item.missed.length > 0 ? new Set(item.missed) : null;
+      const canPatch = memoUnchanged && item.prevMemo !== undefined && item.changedKeys !== null;
+      const patchClients: Client[] = [];
+      const fullClients: Client[] = [];
+      for (const c of this.clients) {
+        if (!isFor(to, c, this.deps)) continue;
+        if (canPatch && c.overviewPatch && !(missedSet?.has(c))) patchClients.push(c);
+        else fullClients.push(c);
+      }
+      pushed++;
+      let devicePatched = false;
+      if (patchClients.length > 0) {
+        const patchJson = serializeOverviewPatch(item.value, item.prevMemo!, item.nextMemo, item.changedKeys!, cache);
+        if (patchJson !== null) {
+          let group = patchGroups.get(patchJson);
+          if (group === undefined) patchGroups.set(patchJson, (group = []));
+          group.push({ ok: item.ok, clients: patchClients });
+          bytes += Buffer.byteLength(patchJson);
+          devicePatched = true;
+        } else {
+          for (const c of patchClients) fullClients.push(c);
+        }
+      }
+      if (devicePatched) patched++;
+      if (fullClients.length > 0) {
+        const rawJson = serializeRawOverview(item.value, item.nextMemo, cache);
+        let group = fullGroups.get(rawJson);
+        if (group === undefined) fullGroups.set(rawJson, (group = []));
+        group.push({ ok: item.ok, clients: fullClients });
+        bytes += Buffer.byteLength(rawJson);
+      }
+      if (!devicePatched && fullClients.length === 0) emptyDevices.push(item.ok);
+    }
+    for (const [patchJson, group] of patchGroups) {
+      const n = this.log.nextSeq();
+      const patchSse = `id: ${this.log.run}.${n}\nevent: overview-patch\ndata: ${patchJson}\n\n`;
+      for (const d of group) {
+        this.overviewToldSeq.set(d.ok, n);
+        this.clearOverviewCountsLater(d.ok);
+        for (const c of d.clients) c.raw(patchSse);
       }
     }
-    if (fullClients.length > 0) {
-      const rawJson = serializeRawOverview(value, nextMemo, cache);
+    for (const [rawJson, group] of fullGroups) {
+      const n = this.log.nextSeq();
       const fullSse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
-      for (const c of fullClients) c.raw(fullSse);
-      bytes += Buffer.byteLength(rawJson);
-      this.overviewFullSentAt.set(ok, roundNow);
-      this.clearOverviewCountsLater(ok);
+      for (const d of group) {
+        this.overviewToldSeq.set(d.ok, n);
+        this.overviewFullSentAt.set(d.ok, roundNow);
+        this.clearOverviewCountsLater(d.ok);
+        for (const c of d.clients) c.raw(fullSse);
+      }
     }
-    return { bytes, patched };
+    for (const ok of emptyDevices) {
+      this.overviewToldSeq.set(ok, this.log.nextSeq());
+    }
+    return { pushed, patched, bytes };
   }
 
   /// `seen` and `inVault` for one event told to every stream: the session, thread or job it names looked up once
@@ -1698,11 +1736,18 @@ export class Events {
       const jsonCache = newOverviewJsonCache();
       const now = this.time.now();
       const changedKeys = new Set<string>();
-      let pushed = 0;
-      let patched = 0;
+      const prepared: {
+        value: unknown;
+        prevMemo: OverviewKeyMemo | undefined;
+        nextMemo: OverviewKeyMemo;
+        changedKeys: readonly string[] | null;
+        ok: string;
+        vk: string;
+        device: string;
+        missed?: readonly Client[];
+      }[] = [];
       let suppressed = 0;
       let initial = 0;
-      let totalBytes = 0;
       // A few devices at a time, the event loop let go between them: station-wide and workspace-scoped parts are shared
       // in `round` and serialized once via `jsonCache`, while each device keeps its own `viewer` state and comparison.
       for (let i = 0; i < targets.length; i += OVERVIEW_VIEWER_BATCH) {
@@ -1777,12 +1822,7 @@ export class Events {
                 }
               }
               if (deviceChangedKeys !== null) for (const key of deviceChangedKeys) changedKeys.add(key);
-              this.overviewMemo.set(ok, next);
-              this.overviewTold.delete(ok);
-              const delivered = this.emitOverview(value, prevMemo, next, deviceChangedKeys, jsonCache, ok, vk, viewer.device, now, missed);
-              pushed++;
-              if (delivered.patched) patched++;
-              totalBytes += delivered.bytes;
+              prepared.push({ value, prevMemo, nextMemo: next, changedKeys: deviceChangedKeys, ok, vk, device: viewer.device, missed });
             } catch (error) {
               log.warn("events", "overview not told", { error: (error as Error).message });
             }
@@ -1790,6 +1830,7 @@ export class Events {
         );
         if (i + OVERVIEW_VIEWER_BATCH < targets.length) await new Promise<void>((resolve) => setImmediate(resolve));
       }
+      const { pushed, patched, bytes: totalBytes } = this.emitOverviewBatch(prepared, jsonCache, now);
       if (pushed > 0) {
         const triggers = [...dirty.overviewReasons].sort();
         log.info("events", "overview pushed", {

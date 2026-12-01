@@ -91,9 +91,8 @@ jobs:
             dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"
           done
           if [ -n "$missing" ]; then
-            export DEBIAN_FRONTEND=noninteractive
-            sudo apt-get -o Dir::Etc::sourcelist="sources.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-            sudo apt-get install -y --no-install-recommends $missing
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Dir::Etc::sourcelist="sources.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
           fi
       - name: Restore pinned host compiler
         uses: actions/cache@v4

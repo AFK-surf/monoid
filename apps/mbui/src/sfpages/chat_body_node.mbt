@@ -780,6 +780,7 @@ fn chat_body_node(
 ) -> @view.View {
   // (its rows move only for a cause said: chat_page_body_node's, @view.transition)
   v.transitions_only() |> ignore
+  v.lends(intent_note_margin, v) |> ignore
   let jump = ChatJump::new()
   // (the list's top: the bar and the room under it, its head; where it opens, where a go-to puts a message and the
   // unread line are counted from it, as before the bar's own edge was told the list)
@@ -2304,6 +2305,7 @@ fn chat_body_row(
     let flash = chat_flash_way(p, whole_key, jump)
     let flash_lit = chat_passage_lit(p, whole_key, jump, flash)
     let lit = flash_lit
+    p.lends(intent_note_row, (p, slice)) |> ignore
     let m0 = match @signals.untracked(entry) {
       Said(m) => m
       _ => chat_body_none
@@ -2321,7 +2323,6 @@ fn chat_body_row(
       p.lends(@sf.md_lits, fn() { intent_note_lits(notes_of, whole_key()) }) |> ignore
       let note_room = fn() { intent_note_room(notes_of, (here.width)()) }
       p.padding(By(fn() { (0.0, 0.0, note_room(), 0.0) })) |> ignore
-      intent_notes_node(p, src, here, m, notes_of, fn() { if slice() > 0 { "" } else { whole_key() } }, note_room, top, stick_top?)
     }
     let frame = fn(body : (@view.View) -> Unit) { message_row_frame_node(p, key, side, top, body) |> ignore }
     match kind {
@@ -2472,6 +2473,9 @@ fn chat_body_row(
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
       KFeedback => frame(fn(b) { chat_feedback_node(b, src, here, to, feedback_report) })
+    }
+    if with_notes {
+      intent_notes_node(p, src, here, m, notes_of, whole_key, slice, top)
     }
   })
 }

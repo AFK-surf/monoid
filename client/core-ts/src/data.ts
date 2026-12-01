@@ -1367,6 +1367,16 @@ export class Data {
     });
   }
 
+  /// Resolves ONLY once the owning account database for `ws` durably commits to SQLite; fails with `SqlError` on
+  /// rollback / disk full (or if no owning database is open).
+  writtenDurableForWorkspace(ws: string): Effect.Effect<void, SqlError> {
+    return Effect.suspend(() => {
+      const db = this.#ofWorkspace(ws);
+      if (db === undefined) return Effect.fail(new SqlError("workspace account database unavailable", "other"));
+      return db.writtenDurable;
+    });
+  }
+
   // ── held topics ──
 
   /// A held topic's value, kept as it is (frozen: shared, the same object while it does not change); undefined while
@@ -1773,11 +1783,14 @@ export class Data {
   }
 
   /// `undefined`: none any more.
-  keepStationMemory(station: string, key: string, value: unknown): void {
+  keepStationMemory(station: string, key: string, value: unknown, soonMs?: number): void {
     const db = this.of(station);
     if (!db) return;
-    if (value !== undefined) db.putStationDoc(station, `${MEMORY}${key}`, value, this.#host.nowMs(), null, false);
-    else if (db.stationDoc(station, `${MEMORY}${key}`) !== undefined) db.dropStationDoc(station, `${MEMORY}${key}`, null);
+    if (value !== undefined) {
+      const write = () => db.putStationDoc(station, `${MEMORY}${key}`, value, this.#host.nowMs(), null, false);
+      if (soonMs !== undefined) db.soon(soonMs, write);
+      else write();
+    } else if (db.stationDoc(station, `${MEMORY}${key}`) !== undefined) db.dropStationDoc(station, `${MEMORY}${key}`, null);
   }
 
   boundStationMemory(station: string, prefix: string, most: number): void {

@@ -149,6 +149,9 @@ extern "C" fn sts_same_cloneable_volume(dir_a : Ptr, dir_b : Ptr) -> Int
 extern "C" fn sts_clone_file(src : Ptr, dst : Ptr, excl : Int) -> Int
 extern "C" fn sts_clone_file_only(src : Ptr, dst : Ptr, excl : Int) -> Int
 extern "C" fn sts_clone_tree(src_dir : Ptr, dst_dir : Ptr) -> Int
+extern "C" fn sts_dedup_run(req_json : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn sts_dedup_run_async(event_id : Int64, req_json : Ptr) -> Int
+extern "C" fn sts_dedup_cancel(session_key : Ptr) -> Int
 extern "C" fn sts_runner_sock_send_verified(sock_path : Ptr, expected_pid : Int, data : Ptr, len : Int64, timeout_ms : Int) -> Int
 extern "C" fn sts_selftest_verified_send_cancel() -> Int
 extern "C" fn sts_win_ask_launcher(pid : Int, op : Ptr) -> Int
@@ -318,6 +321,7 @@ pub enum SysEvent {
   UdpClosed
   DnsResolved(Int, String)
   FsyncDone(Int)
+  DedupDone(String)
 }
 
 // ---------------------------------------------------------------------------
@@ -499,6 +503,9 @@ pub fn decode_sys_event(payload : Bytes) -> Option[SysEvent] {
     }
     let rc = read_i32_le(payload, 1)
     Some(SysEvent::FsyncDone(rc))
+  } else if tag == 62 {
+    let report = bytes_to_str(slice_bytes(payload, 1, n - 1))
+    Some(SysEvent::DedupDone(report))
   } else {
     None
   }
@@ -2097,6 +2104,31 @@ pub fn clone_tree(src_dir : String, dst_dir : String) -> Result[Unit, Int] {
   } else {
     Err(rc)
   }
+}
+
+/// Synchronous native CoW extent dedup round (Linux `FIDEDUPERANGE`; `supported: false` on APFS/Windows).
+pub fn dedup_run_json(req_json : String) -> Option[String] {
+  let out_len = ptr_alloc(8.to_int64())
+  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
+  let p = sts_dedup_run(req_json.as_cstr(), out_len)
+  let _ = req_json.length()
+  let n = ptr_read_i64(out_len, 0.to_int64())
+  sts_free(out_len)
+  take_owned_string(p, n)
+}
+
+/// Background native CoW extent dedup round; emits `SysEvent::DedupDone(report_json)` on `event_id`.
+pub fn dedup_run_async(event_id : Int64, req_json : String) -> Bool {
+  let ok = sts_dedup_run_async(event_id, req_json.as_cstr())
+  let _ = req_json.length()
+  ok != 0
+}
+
+/// Immediately cancels an in-flight dedup session (`""` cancels all active sessions).
+pub fn dedup_cancel(session_key : String) -> Int {
+  let rc = sts_dedup_cancel(session_key.as_cstr())
+  let _ = session_key.length()
+  rc
 }
 
 /// R33 4-state return codes for `runner_sock_send_verified`:

@@ -827,8 +827,9 @@ fn wide_link_row_node(
     if goes {
       hover_ground_node(if reach { o } else { r }, by=r, on=fn() { !busy() })
       // (busy: pressed none)
-      let pressed = press(r)
+      let mut pressed = fn() {  }
       presses_node(r, fn() { if !busy() { pressed() } }, on=fn() { !busy() })
+      pressed = press(r)
       r.says(By(fn() { Some(@view.said(Link, label=title(), expanded?=folds.map(fn(f) { f() }))) })) |> ignore
     }
     // what it is by: on its first line where lines are under it (row_lead: as tall as a list's title's line at least,

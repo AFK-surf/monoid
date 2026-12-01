@@ -295,7 +295,7 @@ pub fn share_lend_authorize_host(
       }
     }
     // Check workspace scope (`withheld`).
-    if ws != home_ws && copilot_list_has(base_codec::json_get(p, "withheld"), ws) {
+    if copilot_list_has(base_codec::json_get(p, "withheld"), ws) {
       return Err(SHARE_NOT_THERE)
     }
     // Refuse disabled profiles only after permission/workspace checks (1:1 with Node).

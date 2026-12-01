@@ -1,0 +1,106 @@
+[package]
+name = "stillfail_host"
+version = "0.1.0"
+
+[dependencies]
+core_runtime = { workspace = true }
+host = { workspace = true }
+mbt_compat = { workspace = true }
+sf_assets_native = { workspace = true }
+sfapp_assets_native = { path = "../sfapp_assets_native" }
+stillfail = { path = "../stillfail" }
+
+[link.macos]
+c_sources = [
+  "native/stillfail_host_glue.c",
+  "native/stillfail_host_apple.m",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+]
+cc_flags = [
+  "-O2",
+  "-fobjc-arc",
+  "-DPION_CORE_IN_PION_APP",
+  "-I../../../../apps/mbui/src/host",
+  "-I../core/native",
+]
+frameworks = [
+  "Foundation",
+  "AppKit",
+  "AuthenticationServices",
+  "SystemConfiguration",
+  "Security",
+  "CoreFoundation",
+]
+libs = ["iconv", "resolv", "pthread"]
+
+[link.ios]
+c_sources = [
+  "native/stillfail_host_glue.c",
+  "native/stillfail_host_apple.m",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+]
+cc_flags = [
+  "-O2",
+  "-fobjc-arc",
+  "-DPION_CORE_IN_PION_APP",
+  "-I../../../../apps/mbui/src/host",
+  "-I../core/native",
+]
+frameworks = [
+  "Foundation",
+  "UIKit",
+  "AuthenticationServices",
+  "Security",
+  "CoreFoundation",
+]
+libs = ["iconv", "resolv", "pthread"]
+
+[link.linux]
+c_sources = [
+  "native/stillfail_host_glue.c",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+]
+cc_flags = [
+  "-O2",
+  "-DPION_CORE_IN_PION_APP",
+  "-I../../../../apps/mbui/src/host",
+  "-I../core/native",
+]
+libs = ["pthread", "dl", "m"]
+
+[link.windows]
+c_sources = [
+  "native/stillfail_host_glue.c",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+]
+cc_flags = [
+  "-O2",
+  "-DPION_CORE_IN_PION_APP",
+  "-I../../../../apps/mbui/src/host",
+  "-I../core/native",
+]
+libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll"]
+
+[link.android]
+c_sources = [
+  "native/stillfail_host_glue.c",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+]
+cc_flags = [
+  "-O2",
+  "-fPIC",
+  "-DPION_CORE_IN_PION_APP",
+  "-I../../../../apps/mbui/src/host",
+  "-I../core/native",
+]
+libs = ["log", "dl", "m"]
