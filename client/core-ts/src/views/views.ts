@@ -141,7 +141,7 @@ type StationShown = { full: Derived<J>; profile: Derived<J>; settings: Derived<J
 /// A station of a scope, as the workspace lists it.
 /// `joined`: the station's home is another workspace, this one it joined.
 /// `icon` is its system's (station-os.ts) where its workspace gave it no mark: `osIcon` then.
-export type StationInfo = { address: string; id: string; name: string; emoji: string | null; icon: string | null; osIcon?: true; online: boolean; lastSeen: J; version: J; joined: boolean };
+export type StationInfo = { address: string; id: string; name: string; emoji: string | null; icon: string | null; osIcon?: true; online: boolean; lastSeen: number | null; version: J; joined: boolean };
 
 /// Whether a station is taken for down: its link found it so, or — not found out yet this time — it was, last.
 export function down(link: J): boolean {
@@ -1131,6 +1131,8 @@ export type ViewsEnv = {
   /// Whether a station's topic with no value yet waits on the station for what it shows (station/topics.ts `waits`);
   /// none does where not given.
   waits?: (topic: Topic) => boolean;
+  /// Last confirmed contact with the station on this device, in seconds.
+  lastSeen?: (station: string) => number | null;
   /// Local reconnect diagnostics of a station's link (`station/link.ts` `Link.diag`).
   linkDiag?: (station: string) => LinkDiag | null;
   /// Local mesh dial diagnostics of a station (`mesh.ts` `Mesh.diag`).
@@ -1168,6 +1170,7 @@ export function envOf(core: Inner): ViewsEnv {
     progressOf: (workspace) => core.progress.shown(workspace),
     gitIdentityOf: (workspace) => core.gitIdentity.shown(workspace),
     waits: (topic) => core.stationTopics.waits(topic),
+    lastSeen: (station) => core.stations.lastSeen(station),
     linkDiag: (station) => core.stations.link(station)?.diag ?? null,
     peerDiag: (station) => {
       try {
@@ -1937,7 +1940,7 @@ export class Views implements Owner {
       const own = str(get(s, "icon")) || null;
       // None given it: its system's, where that is known (station-os.ts).
       const os = emoji === null && own === null ? osIcon(systems[id]) : null;
-      return [{ address, id, name: str(get(s, "name")) ?? id, emoji, icon: own ?? os, ...(os !== null ? { osIcon: true as const } : {}), online: this.#core.store.select({ topic: "link", station: address }, stationOnline), lastSeen: get(s, "last_seen") ?? null, version: get(s, "version") ?? null, joined: get(s, "joined") === true }];
+      return [{ address, id, name: str(get(s, "name")) ?? id, emoji, icon: own ?? os, ...(os !== null ? { osIcon: true as const } : {}), online: this.#core.store.select({ topic: "link", station: address }, stationOnline), lastSeen: u64(get(s, "last_seen")), version: get(s, "version") ?? null, joined: get(s, "joined") === true }];
     });
   }
 
@@ -4487,6 +4490,7 @@ export class Views implements Owner {
     const guard = this.#core.guard?.(scope) ?? null;
     const row = kind === "row";
     const items = stations.filter((s) => only === undefined || s.address === only).map((s) => {
+      const lastSeen = s.online ? s.lastSeen : this.#lastSeen(s.address, s.lastSeen);
       const parts = this.#stationShownOf(s.address);
       // A row reads only its overview's parts it shows (`undefined`: not read; null: not readable here), and whether
       // this core can read the rest: it says so as its page does, its overview none, as before it was a row.
@@ -4525,7 +4529,7 @@ export class Views implements Owner {
       else if (lockBlocked) summary = t("core-views.station.lock_short");
       else if (!s.online && cause === "unreached") summary = t("core-views.station.unreachable_short");
       else if (!s.online) {
-        summary = typeof s.lastSeen === "number" ? t("core-views.station.offline_since", { ago: format.relativeTime(s.lastSeen * 1000, c.now, c.offsetMin) }) : t("core-views.station.offline_short");
+        summary = lastSeen !== null ? t("core-views.station.offline_since", { ago: format.relativeTime(lastSeen * 1000, c.now, c.offsetMin) }) : t("core-views.station.offline_short");
       } else if (unreadable) summary = t("core-views.station.incompatible_short");
       else if (host !== null) {
         const running = u64(get(get(overview, "counts"), "running")) ?? 0;
@@ -4560,8 +4564,8 @@ export class Views implements Owner {
         line: lockBlocked ? t("core-views.station.lock_short") : s.online && unreadable ? t("core-views.station.incompatible_short") : looks.stationLine(s.online, host),
         online: s.online,
         reconnecting: s.online && state !== "online" && state !== "error",
-        ...stationState(s.online, blocked !== null || cause === "updating", summary, typeof s.lastSeen === "number" ? s.lastSeen : null, read !== undefined, running, c),
-        problems: stationProblems(s.online, silent, blocked, typeof s.lastSeen === "number", cause === "updating", unreadable, typeof cause === "string" ? cause : null),
+        ...stationState(s.online, blocked !== null || cause === "updating", summary, lastSeen, read !== undefined, running, c),
+        problems: stationProblems(s.online, silent, blocked, lastSeen !== null, cause === "updating", unreadable, typeof cause === "string" ? cause : null),
         ...(unprotected ? { unprotected: true } : {}),
         // Not named by its workspace's safe mode: its 保护 where it is shown, where the viewer could protect it from here
         // (the user, 2026-11-15: 「在 station 这里要能点成受保护」, 「不需要写不受保护」: the button alone, no words).
@@ -4569,7 +4573,7 @@ export class Views implements Owner {
         ...(safeModeBlock !== null ? { safeModeBlock } : {}),
         // Down for a security mode: why, in place of the page's 离线 words.
         ...(blocked !== null ? { blocked } : {}),
-        lastSeen: s.lastSeen,
+        lastSeen,
         version: s.version,
         overview: shown,
         host: row ? parts.hostRow.get() : host,
@@ -4601,6 +4605,12 @@ export class Views implements Owner {
     return { ok: items };
   }
 
+  #lastSeen(station: string, cloud: number | null): number | null {
+    const local = this.#core.lastSeen?.(station) ?? null;
+    if (local === null) return cloud;
+    return cloud === null ? local : Math.max(cloud, local);
+  }
+
   /// Local connection diagnostics for one station (`stationDiag`).
   #stationDiag(station: string): J {
     const ws = ofAddress(station);
@@ -4618,7 +4628,7 @@ export class Views implements Owner {
       id,
       name: str(get(st, "name")) ?? id,
       version: str(get(st, "version")),
-      lastSeenSec: typeof get(st, "lastSeen") === "number" ? (get(st, "lastSeen") as number) : null,
+      lastSeenSec: this.#lastSeen(station, u64(get(st, "last_seen"))),
       link,
       linkDiag,
       peerDiag,
@@ -6265,7 +6275,7 @@ export function stationDiagView(input: {
   const summary = t(`core-views.station.diag.summary.${cause}`, { name: brand.name() });
   const msg = str(get(link, "message"));
   const detail = msg !== null && msg !== "" ? msg : (linkDiag?.lastEnd ?? null);
-  const lastOnlineMs = lastSeenSec !== null ? lastSeenSec * 1000 : (linkDiag?.downAt ?? null);
+  const lastOnlineMs = lastSeenSec !== null ? lastSeenSec * 1000 : null;
   const lastOnlineText =
     lastOnlineMs !== null
       ? t("core-views.station.diag.last_online", {

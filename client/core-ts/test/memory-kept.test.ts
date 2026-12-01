@@ -171,6 +171,21 @@ test("a_key_is_written_as_it_changes_at_most_once_a_while_its_latest_once_the_wh
   assert.equal(kept.has("host"), false);
 });
 
+test("flushing a pending observation keeps its exact value and leaves later writes throttled", () => {
+  const { k, writes, pass } = keeper();
+  const m = new Memory(k);
+  m.set("seen", 1);
+  pass(10_000);
+  m.set("seen", 2);
+  m.flush("seen");
+  m.set("seen", 3);
+  pass(KEEP_MS - 10_000);
+  assert.deepEqual(writes, [["seen", 1], ["seen", 2]], "the earlier timer cannot take the later write");
+  pass(10_000);
+  m.flush("seen");
+  assert.deepEqual(writes, [["seen", 1], ["seen", 2], ["seen", 3]]);
+});
+
 test("what_was_kept_is_read_as_asked_for_and_is_not_fresh_until_the_station_says_it", () => {
   const { k, kept } = keeper();
   kept.set("machineLogins", { supported: true, logins: [] });

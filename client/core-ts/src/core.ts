@@ -1301,6 +1301,7 @@ export class Core {
     try {
       // (the trees read and not yet written, and what is written and not yet committed: kept for the core that follows)
       this.inner.sendTrace.close();
+      this.inner.stations?.flushLastSeen();
       data.closing();
       liveMeError = this.inner.cloudSync.flushLiveMe();
     } catch (e) {

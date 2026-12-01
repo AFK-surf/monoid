@@ -214,6 +214,11 @@ export class Memory {
     }
   }
 
+  /// Writes a pending observation before its link goes away and cancels its delayed write.
+  flush(key: string): void {
+    if (this.#due.delete(key)) this.#write(key);
+  }
+
   #keep(key: string): void {
     const keeper = this.#keeper;
     if (keeper === null || this.#due.has(key)) return;
@@ -222,7 +227,7 @@ export class Memory {
     if (wait <= 0) return this.#write(key);
     this.#due.add(key);
     keeper.later(wait, () => {
-      if (!this.#due.delete(key)) return;
+      if (this.#written.get(key) !== last || !this.#due.delete(key)) return;
       this.#write(key);
     });
   }
