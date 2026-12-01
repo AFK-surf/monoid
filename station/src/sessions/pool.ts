@@ -8,8 +8,8 @@
 // its short one. So what would be lost is spent first without all sessions crowding onto one account and running its
 // five hours out together (2026-10-19: a dozen sessions moved from one account to the next, emptying each in turn).
 // Even, the one picked least recently. A session keeps its profile while it is usable (on another it starts afresh and
-// reads back what it needs: afresh.ts); on one nearly full it moves before a turn only when that loses little: its
-// runtime has just compacted its context, or is about to (`cheapToLeave`).
+// reads back what it needs: afresh.ts); a nearly full one alone never moves it (sessions bounced between accounts each
+// time one filled and another cleared), only one used up or at its session cap does (sessions/accounts.ts `runOn`).
 // Also the reasoning levels a model offers, which the pool's accounts decide.
 import { agyBaseModel } from "../agents/agy.ts";
 import { splitDevinFusion } from "../agents/devin.ts";
@@ -40,8 +40,8 @@ export type PoolSignals = {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /// Maximum pace weight for a subscription profile with a configured session concurrency cap.
 export const CAPPED_ACCOUNT_MAX_PACE = 1;
-/// A short window this full puts its profile last, and its sessions move off it before their next turn when another
-/// has room: a session sent or kept there would soon run into it.
+/// A short window this full puts its profile last for new sessions and for sessions coming back from an API key (one
+/// sent there would soon run into it); sessions already on it stay.
 const CROWDED_PERCENT = 80;
 /// Usage at or above this percent leaves too little headroom (< 5%) to clear a post-rate-limit cooldown on a quota
 /// poll or to pull a session back off a billed-per-use fallback onto a nearly spent subscription.

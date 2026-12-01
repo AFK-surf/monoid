@@ -48,14 +48,6 @@ pub fn error_of(code : Int) -> (String, String) {
   }
 }
 
-fn bytes_to_str(b : Bytes) -> String {
-  host_shim::decode_utf8_lossy_bytes(b)
-}
-
-fn bytes_slice_to_str(b : Bytes, start : Int, end : Int) -> String {
-  host_shim::decode_utf8_lossy_range(b, start, end)
-}
-
 fn has_nul_byte(s : String) -> Bool {
   let b = s.to_bytes()
   for i in 0..<b.length() {
@@ -117,7 +109,7 @@ pub fn path_up(sep : String, p : String) -> String {
   if cut == 0 {
     return sep
   }
-  let head = bytes_slice_to_str(b, 0, cut)
+  let head = host_shim::decode_utf8_lossy_range(b, 0, cut)
   if sep == "\\" && cut == 2 && b[1].to_int() == 58 {
     head + sep
   } else {
@@ -139,7 +131,7 @@ pub fn cargo_said(text : String) -> Bool {
       if !at_end && end > start && b[end - 1].to_int() == 13 {
         end = end - 1
       }
-      let line = bytes_slice_to_str(b, start, end)
+      let line = host_shim::decode_utf8_lossy_range(b, start, end)
       if line == CARGO_SIG {
         has_sig = true
       }
@@ -393,7 +385,7 @@ fn Measure::rebuildable(self : Measure, parent : String, name : String, path : S
   }
 
   let (head_bytes, head_err) = self.head_raw(join_path(self.sep, path, "CACHEDIR.TAG"), HEAD_BYTES)
-  if head_err == 0 && cargo_said(bytes_to_str(head_bytes)) {
+  if head_err == 0 && cargo_said(host_shim::decode_utf8_lossy_bytes(head_bytes)) {
     if self.exists_raw(join_path(self.sep, path, ".rustc_info.json")) {
       return true
     }
@@ -410,7 +402,7 @@ fn Measure::rebuildable(self : Measure, parent : String, name : String, path : S
   }
   let (py_bytes, py_err) = self.head_raw(join_path(self.sep, path, "pyvenv.cfg"), HEAD_BYTES)
   if py_err == 0 &&
-  pyvenv_said(bytes_to_str(py_bytes)) &&
+  pyvenv_said(host_shim::decode_utf8_lossy_bytes(py_bytes)) &&
   (self.is_dir_raw(join_path(self.sep, path, "bin")) || self.is_dir_raw(join_path(self.sep, path, "Scripts"))) &&
   (self.is_dir_raw(join_path(self.sep, path, "lib")) || self.is_dir_raw(join_path(self.sep, path, "Lib"))) {
     return true
@@ -543,7 +535,7 @@ fn Measure::walk(self : Measure, root : String, base : String, finding : Bool) -
       if listed[i].to_int() != 0 {
         continue
       }
-      let name = bytes_slice_to_str(listed, start, i)
+      let name = host_shim::decode_utf8_lossy_range(listed, start, i)
       start = i + 1
       if self.now_ms() > until {
         self.short("duration")

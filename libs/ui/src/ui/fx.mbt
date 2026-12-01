@@ -77,10 +77,10 @@ pub fn runtime() -> @effect.Runtime {
 fn fx_frame_start(c : Ctx) -> Unit {
   let at = whole_ms(c.clock).to_int64()
   let was = @signals.set_active_sub(None)
-  let owner = @signals.set_owner(None)
+  let saved_owner = @signals.push_owner(None)
   fx.val.frame(at)
   @signals.set_active_sub(was) |> ignore
-  @signals.set_owner(owner) |> ignore
+  @signals.pop_owner(saved_owner)
 }
 
 ///|

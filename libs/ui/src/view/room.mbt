@@ -252,6 +252,7 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
   let was_cause = self.cause_at
   let was_advancing = self.advancing
   self.rooming = at
+  self.room_marks_invalidate()
   self.room_marks = 0
   self.standing = true
   self.advancing = true
@@ -266,6 +267,7 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
   self.standing = was_standing
   self.room_marks = was_marks
   self.rooming = was_room
+  self.room_marks_invalidate()
   // (what is bound outside it, told meanwhile, worked out once all of it is laid out, in this same pass; what was
   // marked outside it marked then)
   if self.rooming < 0 && (!self.bindings_due.is_empty() || !self.room_spill.is_empty()) {
@@ -331,26 +333,59 @@ fn Tree::under_node(self : Tree, at : Int, top : Int) -> Bool {
 /// node, which is being laid out, marked so (what that layout measured of them before forgotten), nothing else. The
 /// room's own node is a fault (boundary.mbt): what it said of its own box is not laid out by it.
 fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
-  if at == self.rooming {
+  let room = self.rooming
+  if at == room {
     self.fault(
       { at, gen: self.nodes[at].gen },
       "View::by_room: its own box said by the room it is given, as it is laid out by it: say it of what it holds",
     )
     return
   }
-  if self.under_node(at, self.rooming) {
-    let mut i = at
-    while i != self.rooming {
-      let n = self.nodes[i]
+  let aux = self.perf_aux()
+  if aux.room_mark_for != room {
+    aux.room_mark_epoch = next_epoch(aux.room_mark_epoch, aux.room_mark_seen)
+    aux.room_mark_for = room
+  }
+  let ep = aux.room_mark_epoch
+  let seen = aux.room_mark_seen
+  let nodes = self.nodes
+  let nlen = nodes.length()
+  let path = aux.room_mark_path
+  path.clear()
+  let mut i = at
+  let mut hit = false
+  while i >= 0 && i < nlen {
+    if i == room {
+      hit = true
+      break
+    }
+    if i < seen.length() && seen.unsafe_get(i) == ep {
+      let n = nodes.unsafe_get(i)
+      if n.flex.dirty && n.flex.cache_gen == -1 && n.flex.pre_gen == -1 {
+        hit = true
+        break
+      }
+    }
+    path.push(i)
+    i = nodes.unsafe_get(i).parent
+  }
+  if hit {
+    let plen = path.length()
+    for j = 0; j < plen; j = j + 1 {
+      let k = path.unsafe_get(j)
+      let n = nodes.unsafe_get(k)
       n.flex.dirty = true
       n.flex.cache_gen = -1
       n.flex.pre_gen = -1
-      i = n.parent
+      ensure_int_slot(seen, k)
+      seen.unsafe_set(k, ep)
     }
-    self.ox_invalidate()
+    path.clear()
+    aux.ox_rev = aux.ox_rev + 1
     self.room_marks = self.room_marks + 1
     return
   }
+  path.clear()
   // (outside it: what reads what it told and is not in it (a layer over it reading how far it scrolls), marked once all
   // of it is laid out, a change of its own then)
   @flex.note_room_spill()

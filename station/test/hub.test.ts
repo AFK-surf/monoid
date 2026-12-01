@@ -3617,7 +3617,7 @@ test("a session given back to the station has its account picked again as a new 
   await r.close();
 });
 
-test("a session leaves an account whose five hours are nearly full for one with room, when its context was just compacted or is about to be", async () => {
+test("a session stays on an account whose five hours are nearly full, though another has room and its context was just compacted", async () => {
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   const now = time.clock.currentTimeMillisUnsafe();
@@ -3658,55 +3658,29 @@ test("a session leaves an account whose five hours are nearly full for one with 
   r.edit((raw) => (raw.profiles[0].models = ["opus"]));
   r.edit(withProfile("cc2", "another", ["opus"]));
   const own = r.session(key).profile;
-  const other = own === "cc" ? "cc2" : "cc";
   // Where its model is compacted here: another session's went from 200k to 15k.
   calls("ember:elsewhere", own, [["x", 200_000], ["x", 15_000]]);
-  // Nearly full, its context neither just compacted nor about to be: it stays, in the same process.
+  // Nearly full, another with room: it stays, in the same process, compacted or not. Moving on a crowded window
+  // alone sent sessions back and forth between accounts, a notice in its chat each time.
   used[own] = 85;
-  calls(key, own, [["t1", 60_000], ["t1", 90_000]]);
   const first = r.claude.last();
+  calls(key, own, [["t1", 60_000], ["t1", 90_000]]);
   await turn("once more");
   assert.equal(r.claude.last(), first);
   assert.equal(r.session(key).profile, own);
   await done();
-  // Its runtime compacted it, but its process has work going in the background, which would end with it: it stays.
+  // Its runtime compacted it.
   calls(key, own, [["t2", 120_000], ["t2", 20_000]]);
-  first.tasks = [{ id: "a1", kind: "agent", description: "profile the build" }];
-  await r.hub.evict(key);
-  assert.ok(!first.disposed);
-  await turn("meanwhile");
+  await turn("and again");
   assert.equal(r.claude.last(), first);
   assert.equal(r.session(key).profile, own);
   await done();
-  // That work over: the next turn starts afresh on the other, its process ended first.
-  first.tasks = [];
-  await turn("and again");
-  assert.ok(first.disposed);
-  assert.equal(r.session(key).profile, other);
-  assert.equal(r.claude.last().options.profile.id, other);
-  await done();
-  // Both nearly full: it stays where it is, compacted or not.
-  used[other] = 90;
-  const second = r.claude.last();
-  calls(key, other, [["t3", 120_000], ["t3", 20_000]]);
-  await turn("on and on");
-  assert.equal(r.claude.last(), second);
-  assert.equal(r.session(key).profile, other);
-  await done();
   // About to be compacted: three quarters of where its model is compacted here.
-  used[own] = 10;
-  calls(key, other, [["t4", 100_000], ["t5", 140_000], ["t6", 151_000]]);
+  calls(key, own, [["t4", 100_000], ["t5", 140_000], ["t6", 151_000]]);
   await turn("nearly full");
   assert.equal(r.session(key).profile, own);
   await done();
-  // Kept to it by hand: it stays however full.
-  used[own] = 90;
-  used[other] = 10;
-  await configure(r.hub, key, { profile: own });
-  calls(key, own, [["t7", 120_000], ["t7", 20_000]]);
-  await turn("pinned");
-  assert.equal(r.session(key).profile, own);
-  await done();
+  assert.equal(r.hub.accounts.runOn(key).id, own);
   await r.close();
 });
 

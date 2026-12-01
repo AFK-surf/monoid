@@ -262,7 +262,7 @@ test "memory helpers and machine helpers" {
   assert(said_limit(Some(base_codec::json_str("18446744073709551615"))) == 1000)
   assert(said_limit(Some(base_codec::json_str("18446744073709551616"))) == 200)
   assert(said_limit(None) == 200)
-  match parse_iso("2026-11-25T00:00:00.000Z") {
+  match builders_usage::parse_iso("2026-11-25T00:00:00.000Z") {
     Some(ms) => assert(ms > 1.7e12)
     None => assert(false)
   }

@@ -1952,7 +1952,9 @@ async function listReleaseAssets(): Promise<ReleaseAsset[] | null> {
           return rel.assets;
         }
       } else {
+        const rateLimited = r.status === 403 && r.headers.get("x-ratelimit-remaining") === "0";
         await r.body?.cancel().catch(() => {});
+        if (rateLimited) return null;
       }
     } catch {
       // (gh, as without a token)
@@ -2023,6 +2025,59 @@ async function published(): Promise<Set<string> | null> {
   const assets = await listReleaseAssets();
   return assets ? new Set(assets.map((a) => a.name)) : null;
 }
+/** Look up a specific set of release asset names via one GraphQL request per 40 names (0 REST quota), falling back to
+ * paginated REST `published()` when no token is present or GraphQL is unavailable. */
+async function publishedNames(names: string[]): Promise<Set<string> | null> {
+  if (names.length === 0) return new Set<string>();
+  const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+  const slash = REPO.indexOf("/");
+  if (token && slash > 0 && slash < REPO.length - 1) {
+    const owner = REPO.slice(0, slash);
+    const repoName = REPO.slice(slash + 1);
+    const unique = [...new Set(names)];
+    const found = new Set<string>();
+    let ok = true;
+    try {
+      for (let off = 0; off < unique.length; off += 40) {
+        const batch = unique.slice(off, off + 40);
+        const varDecls = ["$owner:String!", "$repo:String!", "$tag:String!"];
+        const fields: string[] = [];
+        const variables: Record<string, string> = { owner, repo: repoName, tag: RELEASE };
+        batch.forEach((name, i) => {
+          varDecls.push(`$n${i}:String!`);
+          fields.push(`a${i}:releaseAssets(first:1,name:$n${i}){nodes{name}}`);
+          variables[`n${i}`] = name;
+        });
+        const query = `query(${varDecls.join(",")}){repository(owner:$owner,name:$repo){release(tagName:$tag){${fields.join(" ")}}}}`;
+        const r = await fetch(`${GITHUB_API}/graphql`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/vnd.github+json" },
+          body: JSON.stringify({ query, variables }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!r.ok) { await r.body?.cancel().catch(() => {}); ok = false; break; }
+        const body = await r.json() as {
+          data?: { repository?: { release?: Record<string, { nodes?: { name?: string }[] }> | null } };
+          errors?: unknown[];
+        };
+        const release = body.data?.repository?.release;
+        if ((Array.isArray(body.errors) && body.errors.length > 0) || !release) { ok = false; break; }
+        for (let i = 0; i < batch.length; i++) {
+          const nodes = release[`a${i}`]?.nodes;
+          if (!Array.isArray(nodes)) { ok = false; break; }
+          for (const node of nodes) {
+            if (typeof node?.name === "string") found.add(node.name);
+          }
+        }
+        if (!ok) break;
+      }
+      if (ok) return found;
+    } catch {
+      // Fall back to REST release asset listing.
+    }
+  }
+  return published();
+}
 /// A fetch asked again, ATTEMPTS times in all and RETRY_MS × the tries so far between, when it threw (a connection or
 /// its body broken off: one `fetch failed` ended main's store-sync after seven parts downloaded, none put, 44669202703,
 /// 2026-11-20) or answered 5xx or 429; read takes an answer's body inside the try, so a body cut short is asked again
@@ -2047,15 +2102,17 @@ async function exists(name: string): Promise<boolean> {
 }
 /// Whether the store of prebuilt parts has it (asked twice when the first try threw: one break taken for its lack sent
 /// the part to be downloaded and put again).
-async function inStore(name: string): Promise<boolean> {
+async function inStore(name: string, opts?: { attempts?: number; timeoutMs?: number }): Promise<boolean> {
+  const attempts = opts?.attempts ?? 2;
+  const timeoutMs = opts?.timeoutMs ?? 30_000;
   for (let n = 1; ; n++) {
     try {
       // (its first byte: the store answers HEAD 404 for what it has)
-      const r = await fetchNative(`${STORE}/${name}`, { headers: { Range: "bytes=0-0" }, redirect: "follow", signal: AbortSignal.timeout(30_000) });
+      const r = await fetchNative(`${STORE}/${name}`, { headers: { Range: "bytes=0-0" }, redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
       await r.body?.cancel();
       return r.ok;
     } catch {
-      if (n >= 2) return false;
+      if (n >= attempts) return false;
     }
     await pause(RETRY_MS * n);
   }
@@ -2177,12 +2234,17 @@ async function main(argv: string[]) {
         return;
       }
       const wanted = missingWanted(args);
-      const remote = (await published()) ?? fail("the release's assets could not be listed");
-      // (one the release pruned, KEEP of its group, but the store keeps (store-sync): not missing. The store asked only
-      // of those the release lacks, side by side)
-      const lacking = wanted.filter(([p, t]) => !remote.has(asset(p, t, key(p, t))));
-      const stored = await Promise.all(lacking.map(([p, t]) => inStore(asset(p, t, key(p, t)))));
-      lacking.forEach(([p, t], i) => { if (!stored[i]) console.log(`${p}:${t}`); });
+      // Check the R2 store first (8 in flight, 5 s single-try probe, 0 GitHub API calls). Only parts absent from the
+      // store (or on transient R2 slowness) are looked up against the GitHub release via GraphQL (0 REST quota), then
+      // paginated REST fallback.
+      const entries = wanted.map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
+      const stored = await inTurn(entries, 8, ({ name }) => inStore(name, { attempts: 1, timeoutMs: 5_000 }));
+      const lackingStore = entries.filter((_, i) => !stored[i]);
+      if (lackingStore.length === 0) return;
+      const remote = (await publishedNames(lackingStore.map((e) => e.name))) ?? fail("the release's assets could not be listed");
+      for (const { p, t, name } of lackingStore) {
+        if (!remote.has(name)) console.log(`${p}:${t}`);
+      }
       return;
     }
     case "ensure": {
@@ -2335,7 +2397,8 @@ async function main(argv: string[]) {
         // (the store asked 8 at a time, and the release once for all it lacks, by its API: each asked in turn, a HEAD
         // a part for the release, was ~45 s of the job, 44669202703)
         const stored = await inTurn(parts, 8, ({ name }) => inStore(name));
-        const release = stored.every(Boolean) ? null : await published();
+        const lackingNames = parts.filter((_, i) => !stored[i]).map(({ name }) => name);
+        const release = lackingNames.length === 0 ? null : await publishedNames(lackingNames);
         for (const [i, { p, t, name }] of parts.entries()) {
           if (stored[i]) { console.log(`${name}: in the store`); continue; }
           // (one the release does not give now is left for main's next run, as prune leaves one GitHub dropped)

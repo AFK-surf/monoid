@@ -5,15 +5,6 @@ import "js_json"
 import "live_wire"
 import "parse_claude"
 
-fn remove_entry_at(entries : Array[(Array[Int], Array[Int])], idx : Int) -> Unit {
-  let mut j = idx
-  while j + 1 < entries.length() {
-    entries[j] = entries[j + 1]
-    j = j + 1
-  }
-  let _ = entries.pop()
-}
-
 /// A session's live steps (lossless UTF-16).
 pub struct Live {
   pub open : Array[(Array[Int], Array[Int])]
@@ -56,15 +47,7 @@ pub fn Live::state(self : Live) -> js_json::JValue {
 }
 
 fn Live::to_phase(self : Live, next : String, out : Array[js_json::JValue]) -> Unit {
-  let next_u = js_json::utf16_units(next)
-  let same = match self.phase {
-    Some(p) => live_wire::u16_eq(p, next_u)
-    None => false
-  }
-  if !same {
-    self.phase = Some(next_u)
-    out.push(live_wire::obj([("kind", live_wire::jstr("phase")), ("phase", live_wire::jstr(next))]))
-  }
+  self.phase = live_wire::to_phase(self.phase, next, out)
 }
 
 /// The current message's prefix of its blocks' names: `m<n>#`.
@@ -235,7 +218,7 @@ fn Live::update_with(
     }
   } else if kind == "toolcall_end" {
     match live_wire::find_entry_u16(self.calls, block) {
-      Some(i) => remove_entry_at(self.calls, i)
+      Some(i) => live_wire::remove_entry_at(self.calls, i)
       None => ()
     }
   }

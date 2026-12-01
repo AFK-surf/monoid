@@ -324,7 +324,7 @@ pub fn anchored_popover_bridge(
       )
       let (sp0, _) = trig.fx.get()
       trig.fx.set((sp0, pill_layer))
-      let prev_owner = @signals.set_owner(None)
+      let saved_owner = @signals.push_owner(None)
       trig.pill.drawn_off(
         By(fn() {
           let (_, closing, f) = eval_trig()
@@ -481,7 +481,7 @@ pub fn anchored_popover_bridge(
         )
         |> ignore
       }
-      @signals.set_owner(prev_owner) |> ignore
+      @signals.pop_owner(saved_owner)
       let restored = Ref(false)
       let restore_trig = fn() {
         if restored.val || trig.morph_owner != my_owner {
@@ -511,14 +511,14 @@ pub fn anchored_popover_bridge(
         }
         if trig.pill.alive() {
           if pm.has_press_scale {
-            let prev = @signals.set_owner(None)
+            let saved = @signals.push_owner(None)
             trig.pill.scale(
               By(fn() { 1.0 + 0.05 * trig.press_way.shown(trig.pill) }),
               about=@view.Pivot::At(0.5, 0.5),
               moves_besides=false,
             )
             |> ignore
-            @signals.set_owner(prev) |> ignore
+            @signals.pop_owner(saved)
           } else {
             trig.pill.scale(Is(1.0), about=@view.Pivot::At(0.5, 0.5)) |> ignore
           }

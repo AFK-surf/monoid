@@ -1,5 +1,6 @@
 // Shared live-parser wire helpers (1:1 port of `station/mb/src/live_wire/live_wire.mbt`).
 
+import "host_shim"
 import "js_json"
 
 pub fn jstr(s : String) -> js_json::JValue {
@@ -10,16 +11,31 @@ pub fn jstr_u16(u : Array[Int]) -> js_json::JValue {
   js_json::JValue::Str(u)
 }
 
-pub fn u16_eq(a : Array[Int], b : Array[Int]) -> Bool {
-  if a.length() != b.length() {
-    return false
+pub fn remove_entry_at(entries : Array[(Array[Int], Array[Int])], idx : Int) -> Unit {
+  let mut j = idx
+  while j + 1 < entries.length() {
+    entries[j] = entries[j + 1]
+    j = j + 1
   }
-  for i in 0..<a.length() {
-    if a[i] != b[i] {
-      return false
-    }
+  let _ = entries.pop()
+}
+
+pub fn to_phase(
+  cur : Option[Array[Int]],
+  next : String,
+  out : Array[js_json::JValue],
+) -> Option[Array[Int]] {
+  let next_u = js_json::utf16_units(next)
+  let same = match cur {
+    Some(p) => js_json::units_eq(p, next_u)
+    None => false
   }
-  true
+  if !same {
+    out.push(obj([("kind", jstr("phase")), ("phase", jstr(next))]))
+    Some(next_u)
+  } else {
+    cur
+  }
 }
 
 pub fn u16_concat(a : Array[Int], b : Array[Int]) -> Array[Int] {
@@ -49,7 +65,7 @@ pub fn u16_join(parts : Array[Array[Int]], sep : Int) -> Array[Int] {
 
 pub fn u16_contains(list : Array[Array[Int]], item : Array[Int]) -> Bool {
   for i in 0..<list.length() {
-    if u16_eq(list[i], item) {
+    if js_json::units_eq(list[i], item) {
       return true
     }
   }
@@ -58,7 +74,7 @@ pub fn u16_contains(list : Array[Array[Int]], item : Array[Int]) -> Bool {
 
 pub fn u16_remove_first(list : Array[Array[Int]], item : Array[Int]) -> Bool {
   for i in 0..<list.length() {
-    if u16_eq(list[i], item) {
+    if js_json::units_eq(list[i], item) {
       let mut j = i
       while j + 1 < list.length() {
         list[j] = list[j + 1]
@@ -127,10 +143,6 @@ pub fn is_str(v : Option[js_json::JValue], s : String) -> Bool {
   }
 }
 
-pub fn has_prefix(s : String, p : String) -> Bool {
-  s.starts_with(p)
-}
-
 /// `v ?? fallback`: none or null is the fallback.
 pub fn or_else(v : Option[js_json::JValue], fallback : js_json::JValue) -> js_json::JValue {
   match v {
@@ -151,17 +163,6 @@ pub fn pretty_with_num(v : Option[js_json::JValue], fmt_num : (Double) -> String
 /// live.ts `pretty`: JSON.stringify(v ?? {}, null, 2).
 pub fn pretty(v : Option[js_json::JValue]) -> String {
   js_json::stringify_pretty(or_else(v, obj([])))
-}
-
-pub fn joined(parts : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<parts.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(parts[i])
-  }
-  sb.to_string()
 }
 
 /// A step's start as live.ts `start` makes it: what is none left out.
@@ -355,7 +356,7 @@ pub fn end_non_tool_prefix(
   }
   for i in 0..<snapshot.length() {
     let (id, kind) = snapshot[i]
-    if kind != "tool" && has_prefix(id, prefix) {
+    if kind != "tool" && id.starts_with(prefix) {
       end_entry(open, id, out)
     }
   }
@@ -373,7 +374,7 @@ pub fn has_open_tool(open : Array[(String, String)]) -> Bool {
 
 /// runtime.ts `stationTool`: a call to one of the station's tools, by the name the station gives it.
 pub fn station_tool(name : String) -> Bool {
-  has_prefix(name, "mcp__stillfail__") || has_prefix(name, "stillfail__")
+  name.starts_with("mcp__stillfail__") || name.starts_with("stillfail__")
 }
 
 pub fn str_or_js_with(v : Option[js_json::JValue], fmt_num : (Double) -> String) -> String {
@@ -399,7 +400,7 @@ pub fn content_text(content : Option[js_json::JValue], allow_str : Bool = true) 
           None => ()
         }
       }
-      joined(parts, "\n")
+      host_shim::join_strings(parts, "\n")
     }
     _ => ""
   }
@@ -461,7 +462,7 @@ pub fn opt_str_json_u16(v : Option[Array[Int]]) -> js_json::JValue {
 pub fn find_entry_u16(entries : Array[(Array[Int], Array[Int])], key : Array[Int]) -> Option[Int] {
   for i in 0..<entries.length() {
     let (k, _) = entries[i]
-    if u16_eq(k, key) {
+    if js_json::units_eq(k, key) {
       return Some(i)
     }
   }
@@ -596,7 +597,7 @@ pub fn end_non_tool_prefix_u16(
   }
   for i in 0..<snapshot.length() {
     let (id, kind) = snapshot[i]
-    if !u16_eq(kind, tool_u16) && u16_has_prefix(id, prefix) {
+    if !js_json::units_eq(kind, tool_u16) && u16_has_prefix(id, prefix) {
       end_entry_u16(open, id, out)
     }
   }
@@ -606,7 +607,7 @@ pub fn has_open_tool_u16(open : Array[(Array[Int], Array[Int])]) -> Bool {
   let tool_u16 = js_json::utf16_units("tool")
   for i in 0..<open.length() {
     let (_, kind) = open[i]
-    if u16_eq(kind, tool_u16) {
+    if js_json::units_eq(kind, tool_u16) {
       return true
     }
   }
