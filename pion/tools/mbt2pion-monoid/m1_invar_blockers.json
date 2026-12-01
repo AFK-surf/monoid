@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "6ef00a71b63a0221bab1d9b77220477597aca57e",
-  "invar_target_commit": "c0a819c7ca8009a7e0dcf836a0aea3032c9573ef",
+  "monoid_source_commit": "7c9b07d46e09b4bc722dfffe1f4566a9dc88888b",
+  "invar_target_commit": "ba17b288698895078d1a2c8c9a8603be0298c07f",
   "summary": {
     "strict_invar_blockers": 13,
     "pure_logic_escape_hatch_candidates": 35,
@@ -336,7 +336,7 @@
       "source_sig": null,
       "call_count": 1,
       "locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1704"
+        "libs/ui/src/controls/sheet_node.mbt:1706"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },
@@ -387,12 +387,12 @@
       "source_sig": null,
       "call_count": 11,
       "locations": [
-        "libs/ui/src/controls/tokens.mbt:2459",
-        "libs/ui/src/controls/tokens.mbt:2476",
-        "libs/ui/src/controls/tokens.mbt:2501",
-        "libs/ui/src/controls/tokens.mbt:2515",
-        "libs/ui/src/controls/tokens.mbt:2521",
-        "libs/ui/src/controls/tokens.mbt:2534",
+        "libs/ui/src/controls/tokens.mbt:2464",
+        "libs/ui/src/controls/tokens.mbt:2481",
+        "libs/ui/src/controls/tokens.mbt:2506",
+        "libs/ui/src/controls/tokens.mbt:2520",
+        "libs/ui/src/controls/tokens.mbt:2526",
+        "libs/ui/src/controls/tokens.mbt:2539",
         "libs/ui/src/controls/window_keys.mbt:84",
         "libs/ui/src/controls/window_keys.mbt:96"
       ],
@@ -457,7 +457,7 @@
       "source_sig": null,
       "call_count": 2,
       "locations": [
-        "libs/ui/src/controls/marks_node.mbt:215",
+        "libs/ui/src/controls/marks_node.mbt:216",
         "libs/ui/src/controls/side_rows_node.mbt:280"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
@@ -504,7 +504,7 @@
         "libs/ui/src/controls/icons.mbt:473",
         "libs/ui/src/controls/icons.mbt:496",
         "libs/ui/src/controls/icons.mbt:521",
-        "libs/ui/src/controls/marks_node.mbt:284",
+        "libs/ui/src/controls/marks_node.mbt:285",
         "libs/ui/src/controls/player_node.mbt:1323"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
@@ -586,7 +586,7 @@
       "source_sig": "pub let smooth_scale : Double",
       "call_count": 1,
       "locations": [
-        "libs/ui/src/controls/tokens.mbt:2908"
+        "libs/ui/src/controls/tokens.mbt:2913"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },
@@ -597,7 +597,7 @@
       "source_sig": "pub fn span(String, weight? : Int32, bold? : Bool, italic? : Bool, emph? : Bool, code? : Bool, mono? : Bool, serif? : Bool, face? : Int32?, scale? : Double, color? : Int64, bg? : Int64, ground? : @text.Ground?, strike? : Bool, underline? : Bool, link? : String, drawing? : @text.InlineDrawing?) -> @text.Run",
       "call_count": 47,
       "locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:43",
+        "libs/ui/src/controls/ask_card_node.mbt:68",
         "libs/ui/src/controls/change_node.mbt:154",
         "libs/ui/src/controls/chat_notice_pill_node.mbt:228",
         "libs/ui/src/controls/code_display_node.mbt:54",
@@ -626,7 +626,7 @@
       "source_sig": "pub fn style_words(TextStyle) -> @view.WordsLook",
       "call_count": 36,
       "locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:44",
+        "libs/ui/src/controls/ask_card_node.mbt:69",
         "libs/ui/src/controls/ask_line_node.mbt:89",
         "libs/ui/src/controls/ask_line_node.mbt:131",
         "libs/ui/src/controls/ask_outcome_node.mbt:52",

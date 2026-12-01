@@ -677,8 +677,12 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : @view.Tree) -> Unit {
     if outer_ring_at >= 0 && outer_ring_at < self.ninst {
       rings.push((c.id, self.shot_ring_take(outer_ring_at)))
     }
-    if ring_at >= 0 && ring_at < self.ninst {
-      rings.push((c.id, self.shot_ring_take(ring_at)))
+    if ring_at >= 0 {
+      for _ in 0..<view_ring_n(c.id) {
+        if ring_at < self.ninst {
+          rings.push((c.id, self.shot_ring_take(ring_at)))
+        }
+      }
     }
   })
   close_to(None)

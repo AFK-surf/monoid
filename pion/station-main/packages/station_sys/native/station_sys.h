@@ -9,6 +9,11 @@ extern "C" {
 #endif
 
 // ---------------------------------------------------------------------------
+// Cross-platform system primitives for `stillfail-station-pion`:
+// - Process/PTY/UDP/fs.watch/ctrl/signals/DNS/machine info live in `station_sys.c`.
+// - Filesystem, nofollow walker, flock, atomic write, CoW clone, streaming RO/RW
+//   handles, and async fsync+publish live in Rust `client/shell/src/station_fs.rs`.
+//
 // STH_EV_SYS payload framing (byte 0 = tag)
 // Control events are pushed via `sth_push_sys` (never starved by data flood).
 // Bulk data events are pushed via `sth_push_sys_bounded` (STH_SYS_DATA_MOST).
@@ -414,8 +419,10 @@ int32_t sts_file_fsync_publish_noreplace_async(
 int32_t sts_fsync_cancel(uint64_t event_id);
 // Returns 1 if an async fsync/publish worker slot for `event_id` is still active, 0 once released.
 int32_t sts_fsync_slot_active(uint64_t event_id);
-// Deterministic self-test exercising `sts_fsync_cancel` atomic gate before publish. Returns 0 on pass.
-int32_t sts_selftest_fsync_cancel_gate(const char *root);
+// Host hook table exported by `station_sys.c` and registered into Rust `station_fs.rs`
+// so async fsync workers push `STS_EV_FSYNC_DONE` via `sth_push_sys` and count in `sts_active_workers`.
+const void *sts_sys_fs_hooks(void);
+void sts_fs_register_sys_hooks(const void *hooks);
 
 // Replace the current process in-place:
 // - POSIX: `execv(program, argv)` preserving PID, PGID, signal mask, and inherited FDs (e.g. launcher 3/4/5).
@@ -459,6 +466,20 @@ int32_t sts_runner_sock_send_verified(
 // Deterministic self-test exercising the production lock-free `sts_vs_*` verified-send
 // cancel/submit state machine across all 4 interleavings. Returns 0 on pass, non-zero error code on failure.
 int32_t sts_selftest_verified_send_cancel(void);
+
+// Windows: send a single JSON line `{"op":"<op>"}\n` to `\\.\pipe\stillfail-launcher-<pid>`
+// after verifying the pipe server PID matches `pid`. Returns 0 on success, -1 on failure (and on Unix).
+int32_t sts_win_ask_launcher(int32_t pid, const char *op);
+
+// Build a safe `cmd.exe /d /v:off /s /c "..."` command line for launching a Windows `.cmd`/`.bat`
+// script without BatBadBut (`"`/`\r`/`\n`) injection or `%VAR%` expansion. Returns a heap-allocated
+// UTF-8 string (free via `sts_free`), or NULL on unsafe input / OOM (populating `err_buf`).
+char *sts_win_build_batch_cmdline(
+    const char *program,
+    const uint8_t *args_nul,
+    int64_t args_len,
+    char *err_buf,
+    int64_t err_cap);
 
 // Free any buffer returned by `sts_*`.
 void sts_free(void *ptr);

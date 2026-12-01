@@ -570,3 +570,22 @@ test "pyvenv_said requires a PEP 405 home key with a non-empty value" {
   expect_true(!pyvenv_said("# home = /usr/bin\n"), "commented home")
   expect_true(!pyvenv_said("myhome = /usr/bin\n"), "prefixed key")
 }
+
+test "valid_single_filename and has_nul reject traversal, separators, and NUL" {
+  expect_true(valid_single_filename("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "sha256 ok")
+  expect_true(valid_single_filename("session-a.jsonl"), "plain file ok")
+  expect_true(!valid_single_filename(""), "empty rejected")
+  expect_true(!valid_single_filename("."), "dot rejected")
+  expect_true(!valid_single_filename(".."), "dotdot rejected")
+  expect_true(!valid_single_filename("../etc/passwd"), "posix traversal rejected")
+  expect_true(!valid_single_filename("a/b"), "slash rejected")
+  expect_true(!valid_single_filename("a\\b"), "backslash rejected")
+  expect_true(!valid_single_filename("ok\u{0000}bad"), "nul rejected")
+  expect_true(!valid_single_filename("a:b"), "colon rejected")
+  expect_true(!valid_single_filename("CON"), "windows CON rejected")
+  expect_true(!valid_single_filename("nul.txt"), "windows nul.txt rejected")
+  expect_true(!valid_single_filename("COM1"), "windows COM1 rejected")
+  expect_true(!valid_single_filename("lpt9.log"), "windows lpt9.log rejected")
+  expect_true(has_nul("a\u{0000}b"), "has_nul true")
+  expect_true(!has_nul("abc"), "has_nul false")
+}

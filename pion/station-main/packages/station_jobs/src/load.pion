@@ -3,9 +3,23 @@
 
 import "base_codec"
 import "host_shim"
+import "station_common"
 import "station_sys"
 
-pub let LOAD_OLDER : String = "unknown (older station)"
+pub enum Pressure {
+  Normal
+  High
+  Critical
+}
+
+pub fn pressure_to_str(p : Pressure) -> String {
+  match p {
+    Pressure::Normal => "normal"
+    Pressure::High => "high"
+    Pressure::Critical => "critical"
+  }
+}
+
 let GIB_F : Double = 1073741824.0
 
 /// Normalize `station_sys::os_name()` (`"darwin"`/`"linux"`/`"win32"`) to Rust/Node `describe` OS names.
@@ -153,22 +167,6 @@ pub fn live_sys_load_probe(
   }
 }
 
-fn load_json_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(n, repr)) => {
-      if repr.length() > 0 {
-        match base_codec::parse_int64_str(repr) {
-          Some(v) => Some(v)
-          None => Some(n.to_int64())
-        }
-      } else {
-        Some(n.to_int64())
-      }
-    }
-    _ => None
-  }
-}
-
 pub fn parse_machine_stats(json_str : String) -> ParsedMachineStats {
   let empty = ParsedMachineStats::{
     cpus: None,
@@ -206,23 +204,23 @@ pub fn parse_machine_stats(json_str : String) -> ParsedMachineStats {
         }
         match base_codec::json_get(c, "times") {
           Some(t) => {
-            let u = match load_json_i64(t, "user") {
+            let u = match station_common::json_int64_field(t, "user") {
               Some(x) => x
               None => 0.to_int64()
             }
-            let ni = match load_json_i64(t, "nice") {
+            let ni = match station_common::json_int64_field(t, "nice") {
               Some(x) => x
               None => 0.to_int64()
             }
-            let sy = match load_json_i64(t, "sys") {
+            let sy = match station_common::json_int64_field(t, "sys") {
               Some(x) => x
               None => 0.to_int64()
             }
-            let id = match load_json_i64(t, "idle") {
+            let id = match station_common::json_int64_field(t, "idle") {
               Some(x) => x
               None => 0.to_int64()
             }
-            let iq = match load_json_i64(t, "irq") {
+            let iq = match station_common::json_int64_field(t, "irq") {
               Some(x) => x
               None => 0.to_int64()
             }
@@ -235,11 +233,11 @@ pub fn parse_machine_stats(json_str : String) -> ParsedMachineStats {
     }
     _ => ()
   }
-  let total_mem = match load_json_i64(v, "totalmem") {
+  let total_mem = match station_common::json_int64_field(v, "totalmem") {
     Some(x) => if x > 0.to_int64() { Some(x) } else { None }
     None => None
   }
-  let free_mem = match load_json_i64(v, "freemem") {
+  let free_mem = match station_common::json_int64_field(v, "freemem") {
     Some(x) => if x >= 0.to_int64() { Some(x) } else { None }
     None => None
   }
@@ -275,11 +273,11 @@ pub fn parse_machine_stats(json_str : String) -> ParsedMachineStats {
 pub fn parse_disk_of(json_str : String) -> ParsedDisk {
   match base_codec::json_parse(json_str) {
     base_codec::JsonParseResult::Ok(v) => {
-      let total = match load_json_i64(v, "total") {
+      let total = match station_common::json_int64_field(v, "total") {
         Some(x) => if x > 0.to_int64() { Some(x) } else { None }
         None => None
       }
-      let free = match (total, load_json_i64(v, "free")) {
+      let free = match (total, station_common::json_int64_field(v, "free")) {
         (Some(t), Some(f)) => if f >= 0.to_int64() && f <= t { Some(f) } else { None }
         _ => None
       }
@@ -294,23 +292,23 @@ pub fn parse_psi_pressure(json_str : String) -> Option[PsiPressure] {
     base_codec::JsonParseResult::Ok(j) => j
     _ => return None
   }
-  let cpu_some = match load_json_i64(v, "cpuSome") {
+  let cpu_some = match station_common::json_int64_field(v, "cpuSome") {
     Some(x) => x
     None => return None
   }
-  let mem_some = match load_json_i64(v, "memorySome") {
+  let mem_some = match station_common::json_int64_field(v, "memorySome") {
     Some(x) => x
     None => return None
   }
-  let mem_full = match load_json_i64(v, "memoryFull") {
+  let mem_full = match station_common::json_int64_field(v, "memoryFull") {
     Some(x) => x
     None => return None
   }
-  let compact_stalls = match load_json_i64(v, "compactStalls") {
+  let compact_stalls = match station_common::json_int64_field(v, "compactStalls") {
     Some(x) => x
     None => 0.to_int64()
   }
-  let alloc_stalls = match load_json_i64(v, "allocStalls") {
+  let alloc_stalls = match station_common::json_int64_field(v, "allocStalls") {
     Some(x) => x
     None => 0.to_int64()
   }

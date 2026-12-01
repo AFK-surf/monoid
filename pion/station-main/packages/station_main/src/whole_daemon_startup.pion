@@ -187,7 +187,6 @@ struct WholeRuntimeState {
   replica_rpc : station_whole::ReplicaRpcState
   replica_runner : ReplicaDaemonRunner
   devices : station_whole::DevicesOsRuntime
-  terminals : station_whole::TerminalsOsRuntime
   logins : station_whole::LoginsOsRuntime
   accounts_logins : station_whole::AccountsLoginManager
   quota_generations : Map[String, Int64]
@@ -222,17 +221,21 @@ struct WholeRuntimeState {
   mut replica_before_store_ok : Bool
   mcp_srv : station_http::HttpServer
   mcp_cb : station_http::ServerCallbacks
+  local_previews : LocalPreviewState
   mcp_pending : station_whole::McpPendingTable
   remote_outbox : station_whole::RemoteTaskOutbox
   serve : station_mesh::ServeEndpoint
   admin_conns : Map[Int64, AdminConnState]
   seen_members : Map[String, Map[String, Map[String, SeenMember]]]
+  seen_devices : SeenDevices
   admin_streams : Map[Int64, AdminStreamState]
   proxy_streams : Map[Int64, ProxyStreamState]
   proxy_by_sock : Map[Int64, Int64]
+  rig_recheck_dirty : Array[Bool]
+  mut next_grants_retry_ms : Int64
+  prev_rig_owners : Map[String, String]
   drive_rpc_puts : Map[Int64, WholeDriveRpcPutState]
-  rig_put_streams : Map[Int64, (WholeStreamPutState, String)]
-  w17e4d : W17e4dRuntime
+  updates_restore : UpdatesRestoreRuntime
   secret_runs : SecretRunManager
   peer_inbound : PeerInboundState
   memory_sync : WholeMemorySyncManager
@@ -252,6 +255,7 @@ struct WholeRuntimeState {
   bg_sids : BgSidAllocator
   station_marks : station_mesh::StationMarksStore
   mut marks_write_seq : Int
+  rig_meet_tracker : RigMeetTracker
   sessions_host : WholeSessionsHostBridge
 }
 
@@ -259,28 +263,42 @@ fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
   self.bg_sids.next()
 }
 
+/// Single source of truth for full-station `allowed_workspaces`, shared by startup
+/// (`build_whole_core_config`) and live cloud reloads (`WholeDaemonRuntime::on_cloud_changed`).
+/// Returns `["local"]` when unenrolled, `[]` when removed (fail-closed), and otherwise all
+/// `full_memberships` plus `home_ws` when it is not a rig workspace.
+pub fn compute_allowed_workspaces(cloud : station_cloud::CloudStore, now_secs : Double) -> Array[String] {
+  let state = match cloud.state {
+    None => return ["local"]
+    Some(s) => s
+  }
+  if cloud.removed() {
+    return []
+  }
+  if state.workspace.length() == 0 {
+    return ["local"]
+  }
+  let allowed : Array[String] = []
+  let full_ms = cloud.full_memberships(now_secs)
+  for i in 0..<full_ms.length() {
+    let w = full_ms[i].workspace
+    if w.length() > 0 && !allowed.contains(w) {
+      allowed.push(w)
+    }
+  }
+  match cloud.home() {
+    Some(h) if h.length() > 0 && cloud.rig_in(h) is None && !allowed.contains(h) => allowed.push(h)
+    _ => ()
+  }
+  allowed
+}
+
 fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole::WholeCoreConfig {
   let home_ws = match ctx.cloud.state {
     Some(s) => if s.workspace.length() > 0 { s.workspace } else { "local" }
     None => "local"
   }
-  let allowed : Array[String] = []
-  let full_ms = ctx.cloud.full_memberships(now_secs)
-  for i in 0..<full_ms.length() {
-    let w = full_ms[i].workspace
-    if w.length() > 0 {
-      allowed.push(w)
-    }
-  }
-  let mut has_home = false
-  for i in 0..<allowed.length() {
-    if allowed[i] == home_ws {
-      has_home = true
-    }
-  }
-  if !has_home && home_ws.length() > 0 && ctx.cloud.rig_in(home_ws) is None {
-    allowed.push(home_ws)
-  }
+  let allowed = compute_allowed_workspaces(ctx.cloud, now_secs)
 
   let rig_ws : Array[String] = []
   let mut rig_owner_email = ""
@@ -302,18 +320,12 @@ fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole:
   }
 
   let home_drive_roots = parse_drive_roots_for_workspace(ctx.cfg_raw, home_ws, true)
-  let runner_bin = match station_sys::env_get("STILLFAIL_RUNNER") {
-    Some(p) => if p.trim().length() > 0 { p.trim() } else {
-      match ctx.args.app {
-        Some(a) => nodepath::join(ctx.sep, [a, "station", "stillfail-runner"])
-        None => ""
-      }
-    }
-    None => match ctx.args.app {
-      Some(a) => nodepath::join(ctx.sep, [a, "station", "stillfail-runner"])
-      None => ""
-    }
-  }
+  let runner_bin = resolve_startup_runner_bin(
+    station_sys::env_get("STILLFAIL_RUNNER"),
+    ctx.args.app,
+    ctx.sep,
+    station_sys::os_name(),
+  )
   station_whole::WholeCoreConfig::{
     station_id: ctx.station_key.id,
     station_build: ctx.station_version,

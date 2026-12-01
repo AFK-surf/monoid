@@ -115,7 +115,9 @@ test "a shared subscription's main switch and its station details remain usable 
     t.tap_text("可用的 station")
     presented_in(t)
     assert_true(t.find("以后新加的 station 也能用") is Some(_), msg=at)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(On), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(false), msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
     @sf.presenters_reset()
     // (what was presented let go at once by hand, the test's way to close it: no signal of it, said)
@@ -308,8 +310,9 @@ test "sharing a Claude subscription asks about requests on the target stations b
     presented_in(t)
     assert_true(t.find("其他 station 会借用此账号的登录凭证，在各自的机器上直接向 Claude 发送请求") is Some(_), msg=at)
     assert_true(t.find("请自行确保目标 station 能安全访问 Claude") is Some(_), msg=at)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(Off), msg=at)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(On), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(true), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(false), msg=at)
     assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
     assert_eq(t.get(Switch, label="Willow").check, Some(On), msg=at)
     assert_true(t.get(Switch, label="Willow").disabled, msg=at)
@@ -321,7 +324,7 @@ test "sharing a Claude subscription asks about requests on the target stations b
     assert_eq(t.get(Switch, label="分享给其他 station").check, Some(Off), msg=at)
     t.click(Switch, label="分享给其他 station")
     presented_in(t)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(On), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(true), msg=at)
     assert_false(t.get(Button, label="已了解，分享账号").disabled, msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
     t.click(Button, label="已了解，分享账号")
@@ -345,17 +348,22 @@ test "sharing a Claude subscription asks about requests on the target stations b
     scrolled_to(old, w, "分享给其他 station")
     old.click(Switch, label="分享给其他 station")
     presented_in(old)
-    assert_eq(old.get(Switch, label="跟随工作区白名单").check, Some(Off), msg=at)
-    assert_true(old.get(Switch, label="跟随工作区白名单").disabled, msg=at)
+    assert_eq(old.get(Button, label="全部 station").selected, Some(false), msg=at)
+    assert_eq(old.get(Button, label="跟随工作区白名单").selected, Some(false), msg=at)
+    assert_eq(old.get(Button, label="指定 station").selected, Some(false), msg=at)
+    assert_true(old.get(Button, label="跟随工作区白名单").disabled, msg=at)
     assert_eq(old.get(Switch, label="Maple").check, Some(Off), msg=at)
     assert_true(old.get(Button, label="已了解，分享账号").disabled, msg=at)
     old.click(Switch, label="Maple")
     old.run_for(@ui.move_most_ms)
+    assert_eq(old.get(Button, label="指定 station").selected, Some(true), msg=at)
+    assert_eq(old.get(Button, label="全部 station").selected, Some(false), msg="\{at}: ticking every current station stays in Picked")
     assert_false(old.get(Button, label="已了解，分享账号").disabled, msg=at)
     old.click(Button, label="已了解，分享账号")
     old.frame()
     assert_eq(old_asked.length(), 1, msg=at)
     assert_eq(field(Some(old_asked[0]), "allowAuto"), None, msg=at)
+    assert_eq(field(Some(old_asked[0]), "allow"), Some(Json::array([Json::string("st1"), Json::string("st2")])), msg="\{at}: manual tick of all current stations sends explicit allow")
   }
 }
 
@@ -385,22 +393,34 @@ test "sharing an account with three stations defaults to whitelist, supports par
     scrolled_to(t, w, "分享给其他 station")
     t.click(Switch, label="分享给其他 station")
     presented_in(t)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(Off), msg=at)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(On), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(true), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(false), msg=at)
     assert_eq(t.get(Switch, label="Maple").check, Some(Off), msg=at)
     assert_eq(t.get(Switch, label="Birch").check, Some(Off), msg=at)
     assert_true(t.find("以后新加的 station 不会自动加进来") is Some(_), msg=at)
     assert_false(t.get(Button, label="已了解，分享账号").disabled, msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
-    // Partial pick: only Maple (exits whitelist mode)
+    // Partial pick: only Maple (exits whitelist mode into Picked)
     t.click(Switch, label="Maple")
     t.run_for(@ui.move_most_ms)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(Off), msg=at)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(Off), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg=at)
     assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
     assert_eq(t.get(Switch, label="Birch").check, Some(Off), msg=at)
     assert_false(t.get(Button, label="已了解，分享账号").disabled, msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
+    // Ticking Birch too (now every current station is on) stays in Picked and does NOT jump to All stations
+    t.click(Switch, label="Birch")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg="\{at}: ticking all current stations must not select All stations")
+    assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
+    assert_eq(t.get(Switch, label="Birch").check, Some(On), msg=at)
+    // Untick Birch back to partial pick [st1, st2] and confirm
+    t.click(Switch, label="Birch")
+    t.run_for(@ui.move_most_ms)
     t.click(Button, label="已了解，分享账号")
     t.run_for(@motion.presence_out_ms)
     assert_eq(asked.length(), 1, msg=at)
@@ -408,39 +428,44 @@ test "sharing an account with three stations defaults to whitelist, supports par
     assert_eq(field(Some(asked[0]), "allowAuto"), None, msg=at)
     assert_eq(field(Some(asked[0]), "allow"), Some(Json::array([Json::string("st1"), Json::string("st2")])), msg=at)
     assert_eq(field(Some(asked[0]), "among"), None, msg="\{at}: initial partial share omits among")
-    // Re-open and test select-all toggle on -> off -> on
+    // Re-open and test All stations -> Picked (keeps current stations ticked) -> All stations
     t.click(Switch, label="分享给其他 station")
     presented_in(t)
-    t.click(Switch, label="全部 station")
+    t.click(Button, label="全部 station")
     t.run_for(@ui.move_most_ms)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(On), msg=at)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(Off), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(false), msg=at)
     assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
     assert_eq(t.get(Switch, label="Birch").check, Some(On), msg=at)
     assert_true(t.find("以后新加的 station 也能用") is Some(_), msg=at)
     assert_false(t.get(Button, label="已了解，分享账号").disabled, msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
-    t.click(Switch, label="全部 station")
+    t.click(Button, label="指定 station")
     t.frame()
-    assert_eq(t.get(Switch, label="全部 station").check, Some(Off), msg=at)
-    assert_eq(t.get(Switch, label="Maple").check, Some(Off), msg=at)
-    assert_eq(t.get(Switch, label="Birch").check, Some(Off), msg=at)
-    assert_true(t.find("以后新加的 station 不会自动加进来") is Some(_), msg=at)
-    assert_true(t.get(Button, label="已了解，分享账号").disabled, msg=at)
-    t.click(Switch, label="全部 station")
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Switch, label="Maple").check, Some(On), msg="\{at}: switching All -> Picked keeps current stations on")
+    assert_eq(t.get(Switch, label="Birch").check, Some(On), msg=at)
+    assert_false(t.get(Button, label="已了解，分享账号").disabled, msg=at)
+    t.click(Switch, label="Maple")
+    t.click(Switch, label="Birch")
+    t.frame()
+    assert_true(t.get(Button, label="已了解，分享账号").disabled, msg="\{at}: Picked with no other station disables initial share")
+    t.click(Button, label="全部 station")
     t.frame()
     t.click(Button, label="已了解，分享账号")
     t.run_for(@motion.presence_out_ms)
     assert_eq(asked.length(), 2, msg=at)
     assert_eq(field(Some(asked[1]), "on"), Some(Json::boolean(true)), msg=at)
     assert_eq(field(Some(asked[1]), "allowAuto"), None, msg=at)
-    assert_eq(field(Some(asked[1]), "allow"), None, msg="\{at}: select-all omits allow")
-    assert_eq(field(Some(asked[1]), "among"), None, msg="\{at}: initial select-all omits among")
+    assert_eq(field(Some(asked[1]), "allow"), None, msg="\{at}: All stations omits allow")
+    assert_eq(field(Some(asked[1]), "among"), None, msg="\{at}: initial All stations omits among")
   }
 }
 
 ///|
-test "sharing an account with only its own station defaults to whitelist and requires turning on all stations if whitelist is turned off" {
+test "sharing an account with only its own station defaults to whitelist and requires All stations if switched to Picked" {
   let one : Array[Json] = [{ "id": "st1", "name": "Willow", "online": true }]
   for case in page_cases {
     let (w, platform) = case
@@ -460,17 +485,18 @@ test "sharing an account with only its own station defaults to whitelist and req
     scrolled_to(t, w, "分享给其他 station")
     t.click(Switch, label="分享给其他 station")
     presented_in(t)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(Off), msg=at)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(On), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(true), msg=at)
     assert_false(t.get(Button, label="已了解，分享账号").disabled, msg=at)
-    t.click(Switch, label="跟随工作区白名单")
+    t.click(Button, label="指定 station")
     t.frame()
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(Off), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg=at)
     assert_true(t.get(Button, label="已了解，分享账号").disabled, msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
-    t.click(Switch, label="全部 station")
+    t.click(Button, label="全部 station")
     t.run_for(@ui.move_most_ms)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(On), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(true), msg=at)
     assert_true(t.find("以后新加的 station 也能用") is Some(_), msg=at)
     assert_false(t.get(Button, label="已了解，分享账号").disabled, msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
@@ -485,7 +511,7 @@ test "sharing an account with only its own station defaults to whitelist and req
 }
 
 ///|
-test "editing allowed stations supports toggling all stations off and picking a subset with among" {
+test "editing allowed stations supports switching All stations to Picked (keeping all current stations) and picking a subset with among" {
   let three : Array[Json] = [
     { "id": "st1", "name": "Willow", "online": true },
     { "id": "st2", "name": "Maple", "online": true },
@@ -509,26 +535,49 @@ test "editing allowed stations supports toggling all stations off and picking a 
     scrolled_to(t, w, "可用的 station")
     t.tap_text("可用的 station")
     presented_in(t)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(On), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(false), msg=at)
     assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
     assert_eq(t.get(Switch, label="Birch").check, Some(On), msg=at)
     assert_false(t.get(Button, label="完成").disabled, msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
-    t.click(Switch, label="全部 station")
+    // Switching from All stations to Picked keeps all current stations ticked and submits explicit allow
+    t.click(Button, label="指定 station")
     t.frame()
-    assert_eq(t.get(Switch, label="Maple").check, Some(Off), msg=at)
-    assert_eq(t.get(Switch, label="Birch").check, Some(Off), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
+    assert_eq(t.get(Switch, label="Birch").check, Some(On), msg=at)
     assert_false(t.get(Button, label="完成").disabled, msg="\{at}: edit mode keeps Done enabled")
-    t.click(Switch, label="Maple")
-    t.frame()
-    assert_eq(t.get(Switch, label="全部 station").check, Some(Off), msg=at)
-    assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
     t.click(Button, label="完成")
     t.run_for(@motion.presence_out_ms)
     assert_eq(asked.length(), 1, msg=at)
-    assert_eq(field(Some(asked[0]), "allow"), Some(Json::array([Json::string("st1"), Json::string("st2")])), msg=at)
+    assert_eq(
+      field(Some(asked[0]), "allow"),
+      Some(Json::array([Json::string("st1"), Json::string("st2"), Json::string("st3")])),
+      msg="\{at}: Picked with all current stations submits explicit allow, not null",
+    )
     assert_eq(
       field(Some(asked[0]), "among"),
+      Some(Json::array([Json::string("st1"), Json::string("st2"), Json::string("st3")])),
+      msg=at,
+    )
+    // Re-open from All stations and untick Birch directly -> switches to Picked with [st1, st2]
+    t.tap_text("可用的 station")
+    presented_in(t)
+    t.click(Switch, label="Birch")
+    t.frame()
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
+    assert_eq(t.get(Switch, label="Birch").check, Some(Off), msg=at)
+    assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
+    t.click(Button, label="完成")
+    t.run_for(@motion.presence_out_ms)
+    assert_eq(asked.length(), 2, msg=at)
+    assert_eq(field(Some(asked[1]), "allow"), Some(Json::array([Json::string("st1"), Json::string("st2")])), msg=at)
+    assert_eq(
+      field(Some(asked[1]), "among"),
       Some(Json::array([Json::string("st1"), Json::string("st2"), Json::string("st3")])),
       msg=at,
     )
@@ -559,8 +608,8 @@ test "sharing other accounts explains how they are used on target stations" {
       assert_true(t.find(body) is Some(_), msg=at)
       assert_true(t.find("在各自的机器上发送请求") is Some(_), msg=at)
       assert_true(t.find("安全访问 Claude") is None, msg=at)
-      assert_eq(t.get(Switch, label="全部 station").check, Some(Off), msg=at)
-      assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(On), msg=at)
+      assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg=at)
+      assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(true), msg=at)
       assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
       assert_false(t.get(Button, label="分享账号").disabled, msg=at)
       assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
@@ -570,7 +619,7 @@ test "sharing other accounts explains how they are used on target stations" {
       assert_eq(t.get(Switch, label="分享给其他 station").check, Some(Off), msg=at)
       t.click(Switch, label="分享给其他 station")
       presented_in(t)
-      assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(On), msg=at)
+      assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(true), msg=at)
       assert_false(t.get(Button, label="分享账号").disabled, msg=at)
       assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
       t.click(Button, label="分享账号")
@@ -699,17 +748,17 @@ test "a subscription's resets of two kinds, a row each: what each gives back sai
 }
 
 ///|
-test "a profile's models, a narrow page with a mouse: how many in a row; all of them in a panel, each a box to star; one named by hand added there, then taken off by its ×" {
+test "a profile's models, a narrow page with a mouse: how many in a row; all of them in a panel, each a box to enable; one named by hand added there, then taken off by its ×" {
   let t = setting_tester(Profile("ws1/st1", "cx"), 390.0)
   scrolled_to(t, 390.0, "可用模型")
   assert_true(t.find("12 个模型") is Some(_), msg="how many")
-  assert_true(t.find("勾选常用模型，或按名称添加自定义模型") is Some(_), msg="what clicking it does")
+  assert_true(t.find("勾选此账号允许使用的模型，或按名称添加自定义模型") is Some(_), msg="what clicking it does")
   assert_true(t.find("GPT-6-MINI") is None, msg="not laid out on the page")
   t.tap_text("可用模型")
   t.run_for(@motion.presence_in_ms)
   assert_true(@sf.presenting(), msg="a panel")
   assert_true(t.find("GPT-6-MINI") is Some(_), msg="every one it runs")
-  assert_true(t.query(Checkbox, label="喜欢 GPT-6-MINI") is Some(_), msg="its box")
+  assert_true(t.query(Checkbox, label="启用 GPT-6-MINI") is Some(_), msg="its box")
   assert_true(t.query(Button, label="移除 GPT-6-MINI") is None, msg="one its provider lists: not taken off")
   // a name typed, then 添加
   t.tap_text("按名称添加模型")
@@ -736,7 +785,7 @@ test "a profile model's id appears beside the option the pointer is over" {
   t.run_for(@motion.presence_in_ms)
   for (name, id) in [("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5", "claude-sonnet-5")] {
     // (its name on its box's row in the panel, not where the page under it says it)
-    let (bx, by, _, bh) = t.get(Checkbox, label="喜欢 \{name}").rect
+    let (bx, by, _, bh) = t.get(Checkbox, label="启用 \{name}").rect
     let (_, x, y, w, h, _) = t.words().filter(fn(e) { e.0 == name && e.1 > bx && (e.2 + e.4 / 2.0 - (by + bh / 2.0)).abs() < 2.0 })[0]
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.run_for(@sf.tip_delay_ms + @motion.presence_in_ms)
@@ -1656,15 +1705,17 @@ test "可用的 station follows the workspace's whitelist: the rows show those o
     scrolled_to(t, w, "可用的 station")
     t.tap_text("可用的 station")
     presented_in(t)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(On), msg=at)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(Off), msg=at)
-    assert_false(t.get(Switch, label="跟随工作区白名单").disabled, msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(false), msg=at)
+    assert_false(t.get(Button, label="跟随工作区白名单").disabled, msg=at)
     assert_true(t.find("白名单内现有 1 台 station，随白名单同步") is Some(_), msg=at)
     // On: every station off, the rows those on the whitelist (and this one, always)
-    t.click(Switch, label="跟随工作区白名单")
+    t.click(Button, label="跟随工作区白名单")
     t.run_for(@ui.move_most_ms)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(On), msg=at)
-    assert_eq(t.get(Switch, label="全部 station").check, Some(Off), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(true), msg=at)
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(false), msg=at)
     assert_eq(t.get(Switch, label="Willow").check, Some(On), msg=at)
     assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
     assert_eq(t.get(Switch, label="Birch").check, Some(Off), msg=at)
@@ -1678,11 +1729,12 @@ test "可用的 station follows the workspace's whitelist: the rows show those o
     // Following it, then Maple ticked off by hand: chosen by hand, the rest as it was
     t.tap_text("可用的 station")
     presented_in(t)
-    t.click(Switch, label="跟随工作区白名单")
+    t.click(Button, label="跟随工作区白名单")
     t.frame()
     t.click(Switch, label="Maple")
     t.run_for(@ui.move_most_ms)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(Off), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg=at)
     assert_eq(t.get(Switch, label="Maple").check, Some(Off), msg=at)
     t.click(Button, label="完成")
     t.run_for(@motion.presence_out_ms)
@@ -1704,7 +1756,7 @@ test "a share following the whitelist says so on its page and opens following it
     assert_true(t.find("跟随工作区白名单") is Some(_), msg="\{at}: its row's value")
     t.tap_text("可用的 station")
     presented_in(t)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(On), msg=at)
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(true), msg=at)
     assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
     assert_eq(t.get(Switch, label="Birch").check, Some(Off), msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
@@ -1714,8 +1766,108 @@ test "a share following the whitelist says so on its page and opens following it
     scrolled_to(old, w, "可用的 station")
     old.tap_text("可用的 station")
     presented_in(old)
-    assert_true(old.get(Switch, label="跟随工作区白名单").disabled, msg=at)
+    assert_true(old.get(Button, label="跟随工作区白名单").disabled, msg=at)
     assert_true(old.find("该 station 版本较旧，更新后可用") is Some(_), msg=at)
+  }
+}
+
+///|
+test "explicit allow naming every current station opens in Picked and stays Picked (not All stations)" {
+  let two : Array[Json] = [
+    { "id": "st1", "name": "Willow", "online": true, "acceptAutoChats": true },
+    { "id": "st2", "name": "Maple", "online": true, "acceptAutoChats": true },
+  ]
+  for case in page_cases {
+    let (w, platform) = case
+    let asked : Array[Json] = []
+    let t = setting_tester(Profile("ws1/st1", "cc"), w, platform~, h=2400.0, over=fn(base) {
+      let s = with_share_stations(with_share_auto(base), two)
+      {
+        ..s,
+        topic_read: fn(name, params) {
+          let v = s.topic(name, params).get().snapshot()
+          if name == "station" {
+            match v.value {
+              Some(Object(o)) => {
+                let m = o.copy()
+                match m.get("overview") {
+                  Some(Object(ov)) => {
+                    let ov2 = ov.copy()
+                    match ov2.get("profiles") {
+                      Some(Array(ps)) =>
+                        ov2["profiles"] = Json::array(
+                          ps.map(fn(p) {
+                            if text(Some(p), "id") == "cc" {
+                              match p {
+                                Object(po) => {
+                                  let pm = po.copy()
+                                  match pm.get("share") {
+                                    Some(Object(sh)) => {
+                                      let shm = sh.copy()
+                                      shm["allow"] = Json::array([Json::string("st1"), Json::string("st2")])
+                                      pm["share"] = Json::object(shm)
+                                    }
+                                    _ => ()
+                                  }
+                                  Json::object(pm)
+                                }
+                                _ => p
+                              }
+                            } else {
+                              p
+                            }
+                          }),
+                        )
+                      _ => ()
+                    }
+                    m["overview"] = Json::object(ov2)
+                  }
+                  _ => ()
+                }
+                { ..v, value: Some(Json::object(m)) }
+              }
+              _ => v
+            }
+          } else {
+            v
+          }
+        },
+        call: fn(name, params, done) {
+          if name == "profile.share" {
+            asked.push(params)
+            done(Ok(obj([])))
+          } else {
+            (s.call)(name, params, done)
+          }
+        },
+      }
+    })
+    let at = "\{w} platform \{platform}"
+    scrolled_to(t, w, "可用的 station")
+    t.tap_text("可用的 station")
+    presented_in(t)
+    // Opens in Picked (not All stations) even though every current station is allowed.
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg="\{at}: fixed list of all current stations must not show All stations")
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(false), msg=at)
+    assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Switch, label="Willow").check, Some(On), msg=at)
+    assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
+    assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
+    // Switching to Follow (where every station is on the whitelist) then back to Picked stays Picked, never All.
+    t.click(Button, label="跟随工作区白名单")
+    t.frame()
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(true), msg=at)
+    t.click(Button, label="指定 station")
+    t.frame()
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg="\{at}: Follow -> Picked with all stations on whitelist must not jump to All")
+    assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg=at)
+    assert_eq(t.get(Switch, label="Maple").check, Some(On), msg=at)
+    // Saving sends explicit allow=[st1, st2] rather than null.
+    t.click(Button, label="完成")
+    t.run_for(@motion.presence_out_ms)
+    assert_eq(asked.length(), 1, msg=at)
+    assert_eq(field(Some(asked[0]), "allowAuto"), None, msg=at)
+    assert_eq(field(Some(asked[0]), "allow"), Some(Json::array([Json::string("st1"), Json::string("st2")])), msg=at)
   }
 }
 
@@ -1788,9 +1940,11 @@ test "批量管理 shares several accounts, sets stations at once, stops sharing
     presented_in(t)
     assert_true(t.find("将应用于 2 个 Profile") is Some(_), msg=at)
     assert_true(t.find("保存后将把所选账号统一更新为下方策略") is Some(_), msg=at)
-    assert_eq(t.get(Switch, label="跟随工作区白名单").check, Some(Off), msg="\{at}: mixed selection starts neutral undecided")
+    assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg="\{at}: mixed selection starts neutral undecided")
+    assert_eq(t.get(Button, label="跟随工作区白名单").selected, Some(false), msg="\{at}: mixed selection starts neutral undecided")
+    assert_eq(t.get(Button, label="指定 station").selected, Some(false), msg="\{at}: mixed selection starts neutral undecided")
     assert_true(t.get(Button, label="完成").disabled, msg="\{at}: neutral undecided disables primary until user chooses")
-    t.click(Switch, label="跟随工作区白名单")
+    t.click(Button, label="跟随工作区白名单")
     t.run_for(@ui.move_most_ms)
     assert_false(t.get(Button, label="完成").disabled, msg=at)
     assert_eq(t.audit(), [], msg="\{at}: " + t.audit().join("; "))
@@ -2009,7 +2163,8 @@ test "批量管理 R2 regressions: SWR version -2 skipped, single-station empty 
   ver.set(1)
   t1.run_for(@ui.move_most_ms)
   presented_in(t1)
-  assert_eq(t1.get(Switch, label="全部 station").check, Some(Off), msg="B1 SWR: fresh version 1 preserves custom allow")
+  assert_eq(t1.get(Button, label="全部 station").selected, Some(false), msg="B1 SWR: fresh version 1 preserves custom allow")
+  assert_eq(t1.get(Button, label="指定 station").selected, Some(true), msg="B1 SWR: fresh version 1 opens in Picked")
   t1.click(Button, label="取消")
   t1.run_for(@motion.presence_out_ms)
 
@@ -2239,7 +2394,8 @@ test "批量管理 B1 single-row authoritative read preserves allow, rejects err
   t.click(Button, label="共享")
   presented_in(t)
   // Custom allow list [st1] must be preserved (Maple Off, All stations Off).
-  assert_eq(t.get(Switch, label="全部 station").check, Some(Off), msg="H2+B1: custom allow preserved, not broadened to all")
+  assert_eq(t.get(Button, label="全部 station").selected, Some(false), msg="H2+B1: custom allow preserved, not broadened to all")
+  assert_eq(t.get(Button, label="指定 station").selected, Some(true), msg="H2+B1: custom allow opens in Picked")
   assert_eq(t.get(Switch, label="Maple").check, Some(Off), msg="H2+B1: Maple stays excluded by custom allow")
   t.click(Button, label="取消")
   t.run_for(@motion.presence_out_ms)
@@ -3301,4 +3457,260 @@ test "批量管理 aligns quota chip columns across sibling rows (including miss
   assert_eq(rules_between(tn, hdr_y, z1), 0, msg="no separator above new first row after sort")
   assert_eq(rules_between(tn, z1, a1), 1, msg="exactly one separator between flipped sibling rows after sort")
   assert_eq(tn.audit(), [], msg="narrow sort audit: " + tn.audit().join("; "))
+}
+
+///|
+test "new profile Kiro sign-in keeps fixed title, shows method line above code, and shows Kiro device-code note" {
+  let connect_view : Json = {
+    "step": "connect",
+    "method": "kiro-google",
+    "title": "连接 Kiro",
+    "groups": [],
+    "choices": [],
+    "signIn": { "runtime": "kiro", "access": "kiro-google", "provider": "Google" },
+    "usesLine": "添加后可用于：Kiro",
+    "showKey": false,
+    "showEndpoint": false,
+    "protocols": [],
+    "regions": [],
+    "canSubmit": false,
+    "pending": false,
+    "error": null,
+  }
+  let job_item : Json = {
+    "id": "job-kiro-1",
+    "job": {
+      "state": "needs_approval",
+      "url": "https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Google",
+      "userCode": "ABCD-EFGH",
+    },
+  }
+  let t = setting_tester(NewProfile("ws1/st1"), 1280.0, over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "profileFlow" {
+          { value: Some(connect_view), version: 1, error: None }
+        } else if name == "stationPart" && text(Some(Json::object(params)), "part") == "logins" {
+          { value: Some(Json::array([job_item])), version: 1, error: None }
+        } else {
+          s.topic(name, params).get().snapshot()
+        }
+      },
+      call: fn(name, params, done) {
+        if name == "login.new" {
+          done(Ok({ "id": "job-kiro-1" }))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.frame()
+  assert_true(t.find("连接 Kiro") is Some(_), msg="connect step keeps fixed title")
+  let lead_pos = t.find(@sf.t("web-pages.profiles.kiroSignIn.google"))
+  let code_pos = t.find("ABCD-EFGH")
+  assert_true(lead_pos is Some(_), msg="method line is shown in connect step")
+  assert_true(code_pos is Some(_), msg="device code is shown")
+  assert_true(lead_pos.unwrap().1 < code_pos.unwrap().1, msg="method line sits above device code")
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.deviceCodeNoteKiro")) is Some(_),
+    msg="Kiro sign-in shows Kiro device-code note even when signIn.provider is Google",
+  )
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])) is None,
+    msg="Kiro sign-in must not fall back to OpenAI/ChatGPT device-code note",
+  )
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "new profile Kiro method step renders Google, GitHub, and AWS Builder ID with own marks" {
+  let method_view : Json = {
+    "step": "method",
+    "title": "连接 Kiro",
+    "tile": { "id": "kiro", "label": "Kiro", "kind": "subscription", "runtime": "kiro", "mark": "kiro" },
+    "groups": [],
+    "choices": [
+      { "id": "kiro-google", "title": "Google 账号", "hint": "用 Google 账号登录的 Kiro 账号" },
+      { "id": "kiro-github", "title": "GitHub 账号", "hint": "用 GitHub 账号登录的 Kiro 账号" },
+      { "id": "kiro-builder-id", "title": "AWS Builder ID", "hint": "用 AWS Builder ID 登录的 Kiro 账号" },
+    ],
+    "showKey": false,
+    "showEndpoint": false,
+    "protocols": [],
+    "regions": [],
+    "canSubmit": false,
+    "pending": false,
+    "error": null,
+  }
+  let t = setting_tester(NewProfile("ws1/st1"), 1280.0, over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "profileFlow" {
+          { value: Some(method_view), version: 1, error: None }
+        } else {
+          s.topic(name, params).get().snapshot()
+        }
+      },
+    }
+  })
+  t.frame()
+  assert_true(@sf.has_drawable("maker_google"), msg="maker_google drawable is registered")
+  assert_true(@sf.has_drawable("maker_github"), msg="maker_github drawable is registered")
+  assert_true(@sf.has_drawable("maker_kiro"), msg="maker_kiro drawable is registered")
+  assert_true(t.find("Google 账号") is Some(_), msg="Google method card shown")
+  assert_true(t.find("GitHub 账号") is Some(_), msg="GitHub method card shown")
+  assert_true(t.find("AWS Builder ID") is Some(_), msg="AWS Builder ID method card shown")
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "profile available models panel toggles per-profile disabledModels instead of global pick.like" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      },
+    }
+  })
+  scrolled_to(t, 1280.0, "可用模型")
+  assert_true(t.find("3 个模型") is Some(_), msg="all 3 models enabled initially")
+  t.tap_text("可用模型")
+  t.run_for(@motion.presence_in_ms)
+  assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::On))
+  assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::On))
+  // Uncheck Sonnet 5 on profile cc -> calls profile.put with disabledModels, never pick.like.
+  t.click(Checkbox, label="启用 Sonnet 5")
+  t.frame()
+  assert_eq(calls.map(fn(x) { x.0 }), ["profile.put"])
+  assert_true(
+    calls[0].1.stringify().contains("\"disabledModels\":[\"claude-sonnet-5\"]"),
+    msg="expected disabledModels payload, got: \{calls[0].1.stringify()}",
+  )
+  assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::Off))
+  assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::On))
+  // Re-check Sonnet 5 -> clears disabledModels.
+  t.click(Checkbox, label="启用 Sonnet 5")
+  t.frame()
+  assert_eq(calls.map(fn(x) { x.0 }), ["profile.put", "profile.put"])
+  assert_true(
+    calls[1].1.stringify().contains("\"disabledModels\":[]"),
+    msg="expected empty disabledModels payload, got: \{calls[1].1.stringify()}",
+  )
+  assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::On))
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "disabling a model on one profile updates its enabled count without affecting sibling profiles, and locks checkboxes while modelsSaving" {
+  let t_cc = setting_tester(Profile("ws1/st1", "cc"), 1280.0)
+  scrolled_to(t_cc, 1280.0, "可用模型")
+  t_cc.tap_text("可用模型")
+  t_cc.run_for(@motion.presence_in_ms)
+  t_cc.click(Checkbox, label="启用 Sonnet 5")
+  t_cc.frame()
+  assert_eq(t_cc.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::Off))
+  // Close panel and check row summary shows 2 / 3 on cc.
+  t_cc.click(Button, label="关闭")
+  t_cc.run_for(@motion.presence_out_ms)
+  assert_true(t_cc.find("2 / 3 个模型") is Some(_), msg="cc shows enabled/total count")
+
+  // Sibling profile cx keeps all its own models enabled.
+  let t_cx = setting_tester(Profile("ws1/st1", "cx"), 1280.0)
+  scrolled_to(t_cx, 1280.0, "可用模型")
+  assert_true(t_cx.find("12 个模型") is Some(_), msg="sibling profile cx unaffected")
+
+  // While modelsSaving is in flight, checkboxes are disabled.
+  let calls : Array[(String, Json)] = []
+  let t_saving = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    fn as_saving(v : Json) -> Json {
+      match v {
+        Object(o) if o.get("id") == Some(Json::string("cc")) && o.contains("available") => {
+          let p = o.copy()
+          p["modelsSaving"] = ["claude-sonnet-5"]
+          Json::object(p)
+        }
+        Object(o) => {
+          let p = o.copy()
+          for k, x in o {
+            p[k] = as_saving(x)
+          }
+          Json::object(p)
+        }
+        Array(a) => Json::array(a.map(as_saving))
+        _ => v
+      }
+    }
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        match v.value {
+          Some(x) => { ..v, value: Some(as_saving(x)) }
+          None => v
+        }
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        done(Ok(obj([])))
+      },
+    }
+  })
+  scrolled_to(t_saving, 1280.0, "可用模型")
+  t_saving.tap_text("可用模型")
+  t_saving.run_for(@motion.presence_in_ms)
+  assert_true(t_saving.get(Checkbox, label="启用 Sonnet 5").disabled, msg="checkbox disabled while modelsSaving")
+  t_saving.click(Checkbox, label="启用 Sonnet 5")
+  t_saving.frame()
+  assert_eq(calls.length(), 0, msg="clicking disabled checkbox sends no call")
+  assert_eq(t_saving.audit(), [])
+}
+
+///|
+test "older station without profileDisabledModels disables model checkboxes and shows update note" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    fn strip_cap(v : Json) -> Json {
+      match v {
+        Object(o) => {
+          let p = o.copy()
+          for k, x in o {
+            p[k] = strip_cap(x)
+          }
+          p.remove("profileDisabledModels")
+          Json::object(p)
+        }
+        Array(a) => Json::array(a.map(strip_cap))
+        _ => v
+      }
+    }
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        match v.value {
+          Some(x) => { ..v, value: Some(strip_cap(x)) }
+          None => v
+        }
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        done(Ok(obj([])))
+      },
+    }
+  })
+  scrolled_to(t, 1280.0, "可用模型")
+  t.tap_text("可用模型")
+  t.run_for(@motion.presence_in_ms)
+  assert_true(t.find("更新此 station 后可按账号启用或禁用模型") is Some(_), msg="update-station note shown")
+  assert_true(t.get(Checkbox, label="启用 Sonnet 5").disabled, msg="checkbox disabled on older station")
+  t.click(Checkbox, label="启用 Sonnet 5")
+  t.frame()
+  assert_eq(calls.length(), 0, msg="clicking disabled checkbox on older station sends no call")
+  assert_eq(t.audit(), [])
 }

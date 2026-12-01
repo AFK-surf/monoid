@@ -1,6 +1,7 @@
 // `WholeDaemonRuntime` member admin request routing (`stillfail/admin/1`, `whole_daemon_runtime.pion`): Drive,
 // session files, stops, live ops, link previews, reports and the `WholeCore` peer HTTP API.
 
+import "station_common"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -211,6 +212,64 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
       }
       None => ()
     }
+  }
+
+  // Security mode: Member HTTP `POST /rigs/:id/add` (1:1 with Node `rigs/module.ts:576-593`).
+  match extract_rig_add_http_id(head.method, norm_path) {
+    Some(rig_id) => {
+      match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+        Some(old_resp) => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        None => ()
+      }
+      match peer_id {
+        station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+          let now_s = (now_w / 1000L).to_double()
+          let outbox_opt : Option[RigOutboxPort] = if st.core.store.require_open() is Ok(_) {
+            Some(wire_rig_outbox_sqlite_core(st.core))
+          } else {
+            None
+          }
+          let resp = handle_rig_add_http_with(
+            ctx.cloud,
+            ctx.rig_adds,
+            Some(st.rig_meet_tracker),
+            ctx.station_key.id,
+            v.workspace,
+            v.sub,
+            v.role,
+            rig_id,
+            body,
+            now_s,
+            fn(peer : String, ws : String, rpc_req : base_codec::Json) -> Unit {
+              let _ = ctx.ask_peer_rpc(peer, ws, rpc_req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
+            },
+            outbox=outbox_opt,
+            ask_outbox_fn=Some(fn(peer : String, ws : String, rpc_req : base_codec::Json, on_done : (RigOutboxSendResult) -> Unit) -> Unit {
+              let kind = rig_outbox_kind_from_req(rpc_req)
+              let _ = ctx.ask_peer_rpc_outcome(peer, ws, rpc_req, fn(o : PeerAskOutcome) -> Unit {
+                on_done(peer_outcome_to_rig_outbox_result(kind, o))
+              })
+            }),
+          )
+          if resp.status == 200 {
+            rig_meet_look(st.rig_meet_tracker, ctx, now_s)
+          }
+          self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        _ => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+      }
+    }
+    None => ()
   }
 
   // P1-4: Direct authenticated `POST /sessions/<key>/stop` interception (avoids whole_api.pion 501).
@@ -526,7 +585,7 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           Some(u) => u.trim()
           None => ""
         }
-        let low_u = wd_ascii_lower(raw_url)
+        let low_u = station_common::ascii_lower(raw_url)
         if (!low_u.starts_with("http://") && !low_u.starts_with("https://")) || raw_url.to_bytes().length() > station_whole::LINK_PREVIEW_MAX_URL_LEN {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "an http(s) url is required"))
           astream.mode = AdminStreamMode::Done
@@ -767,12 +826,12 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
     station_http::HandlerAction::Defer => return
     station_http::HandlerAction::Respond(resp) => {
       if resp.status >= 200 && resp.status < 300 {
-        match extract_session_stop_key(head.method, head.path) {
+        match extract_session_stop_key(head.method, norm_path) {
           Some(stop_skey) => {
             let _ = st.sessions_host.stop_session(ctx, st, stop_skey)
           }
           None => {
-            st.sessions_host.on_admin_http_success(ctx, st, head.method, head.path, resp.body)
+            st.sessions_host.on_admin_http_success(ctx, st, head.method, norm_path, resp.body)
           }
         }
       }

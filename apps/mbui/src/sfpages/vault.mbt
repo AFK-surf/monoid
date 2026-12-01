@@ -71,9 +71,9 @@ pub fn vault_node(
   // (its blocks' keys, worked out once for each change of what it reads: what holds the page's list reads them alone)
   let keys = @signals.computed(fn(_) {
     match vault_first_keys(ws(), view().value, include_discover=true) {
-      Some(keys) => keys
+      Some(keys) => vault_told_keys(view().value, keys, false)
       None => {
-        let out = vault_library_keys(shown.get())
+        let out = vault_told_keys(view().value, vault_library_keys(shown.get()), true)
         if flag(pw_view(), "enabled") {
           out.push("external-providers")
         }
@@ -1429,7 +1429,9 @@ fn vault_first_keys(ws : String, v : Json?, include_discover? : Bool = false) ->
     // (no safe mode: first check whether another device pre-authorized this one via first-time TOFU, otherwise
     // show face-to-face personal-lock approval; in safe mode, 安全 is where a device is approved)
     Some(_) if !flag(v, "canSign") && !flag(v, "locked") && field(v, "tofuCandidate") is Some(_) => Some(with_pending(["tofu-confirm"]))
-    Some(_) if !flag(v, "canSign") && !flag(v, "locked") => Some(with_pending(["personal-lock"]))
+    // (the last 这不是我的 to be undone first: on this page too, where the stations went by what was dismissed)
+    Some(_) if !flag(v, "canSign") && !flag(v, "locked") =>
+      Some(with_pending(if text(v, "elsewhereUndoText") != "" { ["elsewhere-undo", "personal-lock"] } else { ["personal-lock"] }))
     Some(_) if !flag(v, "canSign") => Some(with_pending(["not-signer"]))
     // (not set up here — or only silently prepared a recovery-less BoxCert for a pending workspace join — while the
     // person has no vaults yet: keep showing 开启 so applying to join never flips the personal section into 暂无密钥 /
@@ -1478,11 +1480,14 @@ fn vault_first_node(
     "not-signer" => vault_gate_node(b, core, "web-pages.vault.notSigner", "web-pages.vault.notSignerWhy")
     "tofu-confirm" => vault_tofu_confirm_node(b, core, here, view)
     "personal-lock" => vault_personal_node(b, core, here)
+    "elsewhere" => vault_elsewhere_node(b, core, here, view)
+    "elsewhere-undo" => vault_elsewhere_undo_node(b, core, here, view)
     "confirm-signer" => vault_confirm_node(b, core, ws, view)
     // (what it waits for, in the core's words, nothing to press: it comes by itself)
     "lock-waiting" =>
       @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { "" }, words=fn() { text(view().value, "stateText") }) })
     "off" => vault_off_node(b, core, here, view)
+    "off-beside" => vault_off_node(b, core, here, view, beside=true)
     k if k.has_prefix("named/") => {
       let id = k.exact_view(start=6).to_owned()
       vault_named_node(b, core, ws, fn() { named.get(id) })
@@ -1507,6 +1512,134 @@ fn vault_personal_node(b : @view.View, core : Core, here : () -> Here) -> Unit {
     restart_note=fn() { @sf.t("web-pages.vault.restartNote") },
   )
 }
+
+///|
+/// 密钥's blocks `keys` (the library's, `library`; else what comes before it, vault_first_keys) with "elsewhere" first
+/// where the core's `vaults` (`v`) tells of devices their stations keep beside this device's (`elsewhereText`): over
+/// the library, or in the place of 开启 ("off"), which would make a vault the stations do not go by; never over what
+/// this device is to do first. Once some told of were said not to be theirs (`elsewhereSetup`), 开启 comes back under
+/// the card as the lesser way ("off-beside"): a station saying ever new geneses of its own never holds a vault back.
+/// The last 这不是我的 to be undone (`elsewhereUndoText`): its card ("elsewhere-undo") after the notice's, or first.
+fn vault_told_keys(v : Json?, keys : Array[String], library : Bool) -> Array[String] {
+  if !flag(v, "canSign") || !(library || keys.contains("off")) {
+    return keys
+  }
+  let undo = if text(v, "elsewhereUndoText") != "" { ["elsewhere-undo"] } else { [] }
+  if text(v, "elsewhereText") == "" {
+    undo + keys
+  } else if flag(v, "elsewhereSetup") {
+    ["elsewhere"] + undo + keys.map(fn(k) { if k == "off" { "off-beside" } else { k } })
+  } else {
+    ["elsewhere"] + undo + keys.filter(fn(k) { k != "off" })
+  }
+}
+
+///|
+/// The last 这不是我的 on this device, the core's words for it (`elsewhereUndoText`), with 撤销 at its foot
+/// (`adb.personalNotMineUndo`): those devices told of again, the way back where it was a mistake.
+fn vault_elsewhere_undo_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read) -> Unit {
+  let words = @signals.computed(fn(_) { text(view().value, "elsewhereUndoText") })
+  let undo = fn() { @sf.t("core-misc.personal.elsewhereUndo") }
+  @sf.page_card_node(b, footed=true, fn(k) {
+    @sf.card_lines_node(k, fn() { "" }, words=fn() { words.get() })
+    @sf.card_foot_node(k, fn(f) {
+      @sf.button_node(
+        f,
+        undo,
+        fn() {
+          // (the press its card shows, never a later one)
+          let batch = field(@signals.untracked(view).value, "elsewhereUndoBatch").unwrap_or(Json::number(-1.0))
+          @settings.act(core, @signals.untracked(undo), "adb.personalNotMineUndo", obj([("sub", str(@signals.untracked(here).sub)), ("batch", batch)]))
+        },
+        tone=Plain,
+        busy=fn() { is_doing(core, ["adb.personalNotMineUndo"], []) },
+        card_words=true,
+      )
+      |> ignore
+    })
+  })
+}
+
+///|
+/// Their stations keeping another set of trusted devices of the person's beside the ones this device is on (the
+/// core's `elsewhereText`, in its words, which name no lock): 发送批准请求 (`adb.personalJoin`) asks those devices to
+/// show a code, typed in here as 共享调试 has it (@settings.personal_join_node). Once one of them approves it, this
+/// device goes by those and the card goes; nothing changes till then. The core's `adbShare` is read only while this
+/// shows.
+fn vault_elsewhere_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read) -> Unit {
+  let adb = fn() { (core.topic)("adbShare", Map([])).get().value }
+  // (this account's own lock as 共享调试 has it: its try to join, `pair`)
+  let mine = fn() -> Json? {
+    let all = items(adb(), "personal")
+    for l in all {
+      if text(Some(l), "sub") == here().sub {
+        return Some(l)
+      }
+    }
+    all.get(0)
+  }
+  let state = fn() { text(field(mine(), "pair"), "state") }
+  let request = fn() { @sf.t("web-pages.security.request") }
+  let doing = fn() { is_doing(core, ["adb.personalJoin", "adb.personalCode", "adb.personalNotMine"], []) }
+  let not_mine = fn() { @sf.t("core-misc.personal.elsewhereNotMine") }
+  // (its words, and the note under it, told on only as they change: a vault's item changed runs none of what shows them)
+  let words = @signals.computed(fn(_) { text(view().value, "elsewhereText") })
+  let note = @signals.computed(fn(_) { text(view().value, "elsewhereNoteText") })
+  @sf.page_card_node(b, footed=true, fn(k) {
+    // (under its words, what to do where 这不是我的 was a mistake: on the card it is of, while its buttons show)
+    @sf.card_lines_node(k, fn() { "" }, words=fn() { words.get() }, note=fn() {
+      if state() is ("" | "none" | "failed" | "done") {
+        note.get()
+      } else {
+        ""
+      }
+    })
+    @sf.card_foot_node(k, fn(f) {
+      f.show(fn() { state() is ("" | "none" | "failed" | "done") }, fn(s) {
+        @sf.button_node(
+          s,
+          request,
+          fn() {
+            @settings.act(core, @signals.untracked(request), "adb.personalJoin", obj([("sub", str(@signals.untracked(here).sub)), ("elsewhere", Json::boolean(true))]))
+          },
+          tone=Primary,
+          busy=doing,
+          disabled=doing,
+          card_words=true,
+        )
+        |> ignore
+      })
+      // (not theirs, they say: never told again on this device, nothing else changed)
+      f.show(fn() { state() is ("" | "none" | "failed" | "done") }, fn(s) {
+        @sf.button_node(
+          s,
+          not_mine,
+          fn() {
+            // (only what this card shows: one told since it was drawn is not turned down with them)
+            let roots = field(@signals.untracked(view).value, "elsewhereRoots").unwrap_or(Json::array([]))
+            @settings.act(core, @signals.untracked(not_mine), "adb.personalNotMine", obj([("sub", str(@signals.untracked(here).sub)), ("roots", roots)]))
+          },
+          tone=Ghost,
+          disabled=doing,
+          card_words=true,
+        )
+        |> ignore
+      })
+    })
+  })
+  // (asked: the code one of those devices shows, typed in here, as far as it got; under the card at the page's width,
+  // as the page that waits for approval has it, so its six boxes stand as there)
+  b.show(fn() { state() != "" && state() != "done" }, fn(j) {
+    @sf.style_node(j, fn() { vault_elsewhere_join })
+    @settings.personal_join_node(j, core, mine)
+  })
+}
+
+///|
+/// The code typed under the card (vault_elsewhere_node): as wide as the page that waits for approval keeps it
+/// (@sf.waiting_page_node's column), its words in the middle.
+// kept across runs: a value (no field of it changes)
+let vault_elsewhere_join : @ui.Style = @ui.css("w=Full px=S7 align=ACenter")
 
 ///|
 /// What the vault waits for before anything else (Gate, ToSecurity): said on a card (`title`, `why`: their words'
@@ -1656,7 +1789,8 @@ fn vault_tofu_confirm_node(b : @view.View, core : Core, here : () -> Here, view 
 ///|
 /// Not set up on this device yet (Off): what it is, what agents do with it and how it is opened, a line each; 开启
 /// (confirmed first, then `vault.setup`) at its foot.
-fn vault_off_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read) -> Unit {
+/// `beside`: under the card of devices their stations keep (vault_elsewhere_node), the lesser way, its button plain.
+fn vault_off_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read, beside? : Bool = false) -> Unit {
   let ws = fn() { here().workspace }
   @sf.page_card_node(b, footed=true, fn(k) {
     @sf.card_lines_node(
@@ -1670,7 +1804,7 @@ fn vault_off_node(b : @view.View, core : Core, here : () -> Here, view : () -> @
         f,
         fn() { @sf.t("android-settings.vault.turnOn") },
         fn() { vault_setup_confirm(core, @signals.untracked(here), @signals.untracked(view).value, create_only=false) },
-        tone=Primary,
+        tone=if beside { Plain } else { Primary },
         busy=fn() { is_doing(core, ["vault.setup"], [("workspace", ws())]) },
         card_words=true,
       )

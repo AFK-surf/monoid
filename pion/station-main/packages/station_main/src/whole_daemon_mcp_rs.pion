@@ -8,6 +8,7 @@
 
 import "base64"
 import "base_codec"
+import "station_common"
 import "crypto"
 import "host_shim"
 import "station_cli"
@@ -23,37 +24,20 @@ import "station_tools"
 import "station_whole"
 
 fn dm_bytes_to_hex(b : Bytes) -> String {
-  let hex = "0123456789abcdef".to_bytes()
-  let out = Bytes::new(b.length() * 2)
-  for i in 0..<b.length() {
-    let v = b[i].to_int() & 0xFF
-    out[i * 2] = hex[(v >> 4) & 0xF]
-    out[i * 2 + 1] = hex[v & 0xF]
-  }
-  out.to_string()
+  crypto::bytes_to_hex(b)
 }
 
 fn dm_json_str(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s.trim()
-    _ => ""
-  }
+  station_common::json_str_field(j, key).unwrap_or("").trim()
 }
 
 fn dm_json_int(j : base_codec::Json, key : String) -> Option[Int] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
-    _ => None
-  }
+  station_common::json_int_field(j, key)
 }
 
 fn dm_json_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-    _ => None
-  }
+  station_common::json_int64_field(j, key)
 }
-
 /// Strictly parse a non-negative integer JSON number (rejects floats, scientific notation, negatives, and > 2^53-1).
 pub fn dm_json_nonneg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
   match base_codec::json_get(j, key) {
@@ -252,19 +236,6 @@ pub fn build_daemon_station_peers(
     }
     None => ()
   }
-  // Compute workspace lock protection for peers (`mesh/peer.ts:75`).
-  let lock_roster_opt = ctx.cloud.roster_of(now_secs, ws=Some(caller_ws))
-  let peer_unprotected_why = fn(pid : String) -> Option[String] {
-    match lock_roster_opt {
-      None => None
-      Some(eff) => {
-        match eff.state {
-          None => Some(station_mesh::UNPROTECTED)
-          Some(ls) => if ls.stations.contains(pid) { None } else { Some(station_mesh::UNPROTECTED) }
-        }
-      }
-    }
-  }
   let running_jobs = core.agents.jobs.list().length()
   let self_ver = if core.config.station_build.length() > 0 { Some(core.config.station_build) } else { None }
   let self_relay_ping_ms : Option[Int] = match ctx.relay_load() {
@@ -298,26 +269,35 @@ pub fn build_daemon_station_peers(
       relay_ping_ms: self_relay_ping_ms,
     },
   )
-  match mem_opt {
-    Some(m) => {
+  let roster = build_cloud_roster(ctx.cloud, now_secs, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+  match roster.membership(caller_ws) {
+    Some(rm) => {
       let seen : Map[String, Bool] = Map::new()
       seen.set(ctx.station_key.id, true)
-      for i in 0..<m.peers.length() {
-        let pj = m.peers[i]
-        let pid = dm_json_str(pj, "id")
-        if pid.length() == 0 || seen.contains(pid) {
+      // Keep version lookup from raw cloud peers if available.
+      let peer_versions : Map[String, String] = Map::new()
+      match mem_opt {
+        Some(raw_m) => {
+          for pi in 0..<raw_m.peers.length() {
+            let pid = dm_json_str(raw_m.peers[pi], "id")
+            match base_codec::json_get(raw_m.peers[pi], "version") {
+              Some(base_codec::Json::Str(s)) if pid.length() > 0 && s.length() > 0 => peer_versions.set(pid, s)
+              _ => ()
+            }
+          }
+        }
+        None => ()
+      }
+      for i in 0..<rm.peers.length() {
+        let p = rm.peers[i]
+        if p.id.length() == 0 || seen.contains(p.id) {
           continue
         }
-        seen.set(pid, true)
-        let pname = dm_json_str(pj, "name")
-        let pver = match base_codec::json_get(pj, "version") {
-          Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-          _ => None
-        }
+        seen.set(p.id, true)
         out.push(
           station_whole::McpStationPeer::{
-            id: pid,
-            name: if pname.length() > 0 { pname } else { pid },
+            id: p.id,
+            name: if p.name.length() > 0 { p.name } else { p.id },
             workspace: caller_ws,
             is_self: false,
             mode: "whole",
@@ -325,8 +305,8 @@ pub fn build_daemon_station_peers(
             owner_email: "",
             owner_name: "",
             rig_open: false,
-            unprotected_why: peer_unprotected_why(pid),
-            version: pver,
+            unprotected_why: None,
+            version: peer_versions.get(p.id),
             cores: 0,
             arch: "",
             os: "",
@@ -339,64 +319,107 @@ pub fn build_daemon_station_peers(
           },
         )
       }
-      match m.rigs {
-        Some(rigs) => {
-          for i in 0..<rigs.length() {
-            let r = rigs[i]
-            if r.id.length() == 0 || seen.contains(r.id) {
-              continue
-            }
-            seen.set(r.id, true)
-            out.push(
-              station_whole::McpStationPeer::{
-                id: r.id,
-                name: if r.name.length() > 0 { r.name } else { r.id },
-                workspace: caller_ws,
-                is_self: false,
-                mode: "tasks",
-                owner_sub: r.owner,
-                owner_email: r.owner_email,
-                owner_name: r.owner_name,
-                rig_open: false,
-                unprotected_why: peer_unprotected_why(r.id),
-                version: r.version,
-                cores: 0,
-                arch: "",
-                os: "",
-                cpu_busy: None,
-                load_1m: None,
-                free_mem_bytes: None,
-                free_disk_bytes: None,
-                running_jobs: 0,
-                relay_ping_ms: None,
-              },
-            )
-          }
+      for i in 0..<rm.unprotected.length() {
+        let p = rm.unprotected[i]
+        if p.id.length() == 0 || seen.contains(p.id) {
+          continue
         }
-        None => ()
+        seen.set(p.id, true)
+        out.push(
+          station_whole::McpStationPeer::{
+            id: p.id,
+            name: if p.name.length() > 0 { p.name } else { p.id },
+            workspace: caller_ws,
+            is_self: false,
+            mode: "whole",
+            owner_sub: "",
+            owner_email: "",
+            owner_name: "",
+            rig_open: false,
+            unprotected_why: Some(station_mesh::UNPROTECTED),
+            version: None,
+            cores: 0,
+            arch: "",
+            os: "",
+            cpu_busy: None,
+            load_1m: None,
+            free_mem_bytes: None,
+            free_disk_bytes: None,
+            running_jobs: 0,
+            relay_ping_ms: None,
+          },
+        )
+      }
+      // Vouched rigs (`rm.rigs`): admitted and never falsely marked UNPROTECTED.
+      for i in 0..<rm.rigs.length() {
+        let r = rm.rigs[i]
+        if r.id.length() == 0 || seen.contains(r.id) {
+          continue
+        }
+        seen.set(r.id, true)
+        out.push(
+          station_whole::McpStationPeer::{
+            id: r.id,
+            name: if r.name.length() > 0 { r.name } else { r.id },
+            workspace: caller_ws,
+            is_self: false,
+            mode: "tasks",
+            owner_sub: r.owner,
+            owner_email: r.owner_email,
+            owner_name: r.owner_name,
+            rig_open: false,
+            unprotected_why: None,
+            version: r.version,
+            cores: 0,
+            arch: "",
+            os: "",
+            cpu_busy: None,
+            load_1m: None,
+            free_mem_bytes: None,
+            free_disk_bytes: None,
+            running_jobs: 0,
+            relay_ping_ms: None,
+          },
+        )
+      }
+      // Unvouched rigs in security mode (`rm.rigs_named` not in `rm.rigs`): explain why and next step.
+      for i in 0..<rm.rigs_named.length() {
+        let r = rm.rigs_named[i]
+        if r.id.length() == 0 || seen.contains(r.id) {
+          continue
+        }
+        seen.set(r.id, true)
+        let owner_label = if r.owner_email.length() > 0 { r.owner_email } else { r.owner }
+        let wait_why = "not taken into this workspace yet: its owner " + owner_label + " has to check its security code in still.fail first"
+        out.push(
+          station_whole::McpStationPeer::{
+            id: r.id,
+            name: if r.name.length() > 0 { r.name } else { r.id },
+            workspace: caller_ws,
+            is_self: false,
+            mode: "tasks",
+            owner_sub: r.owner,
+            owner_email: r.owner_email,
+            owner_name: r.owner_name,
+            rig_open: false,
+            unprotected_why: Some(wait_why),
+            version: r.version,
+            cores: 0,
+            arch: "",
+            os: "",
+            cpu_busy: None,
+            load_1m: None,
+            free_mem_bytes: None,
+            free_disk_bytes: None,
+            running_jobs: 0,
+            relay_ping_ms: None,
+          },
+        )
       }
     }
     None => ()
   }
   out
-}
-
-/// Build a production `station_mesh::WaysStore` seeded from `CloudStore` + real workspace `ways`.
-pub fn build_daemon_ways_store(ctx : DaemonCtx) -> station_mesh::WaysStore {
-  let still_fail : Array[String] = []
-  let mut insecure = false
-  match ctx.cloud.state {
-    Some(cs) => {
-      if cs.relay_url.length() > 0 {
-        still_fail.push(cs.relay_url)
-      }
-      if cs.origin.starts_with("http://") {
-        insecure = true
-      }
-    }
-    None => ()
-  }
-  station_mesh::WaysStore::new(ctx.station_key.id, still_fail, insecure=insecure)
 }
 
 /// Build a read-only `MoveScheduler` populated from SQLite chats in `ws` (`plan`/`status` work;
@@ -722,14 +745,8 @@ fn dispatch_local_remote_task(
     let name = dm_json_str(args, "name")
     let dir_s = dm_json_str(args, "dir")
     let dir_opt = if dir_s.length() > 0 { Some(dir_s) } else { None }
-    let screen = match base_codec::json_get(args, "screen") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
-    let small = match base_codec::json_get(args, "small") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
+    let screen = station_common::json_bool_field(args, "screen").unwrap_or(false)
+    let small = station_common::json_bool_field(args, "small").unwrap_or(false)
     let back : Array[String] = []
     match base_codec::json_get(args, "back") {
       Some(base_codec::Json::Arr(xs)) => {
@@ -975,10 +992,7 @@ pub fn settle_session_close_reply(
 ) -> Bool {
   match res {
     Ok(v) => {
-      let closed_ok = match base_codec::json_get(v, "closed") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      let closed_ok = station_common::json_bool_field(v, "closed").unwrap_or(false)
       if closed_ok {
         remote_outbox.mark_session_close_done(session, ws, peer_id)
         return true
@@ -1542,7 +1556,10 @@ pub fn flush_deferred_mcp_starts(
               }
               match v {
                 base_codec::Json::Str(s) => station_tools::text_reply(s)
-                _ => station_tools::text_reply(base_codec::json_stringify(v))
+                _ => match base_codec::json_get(v, "text") {
+                  Some(base_codec::Json::Str(s)) => station_tools::text_reply(s)
+                  _ => station_tools::text_reply(base_codec::json_stringify(v))
+                }
               }
             }
             Err(e) => station_tools::error_reply(e)
@@ -1981,14 +1998,8 @@ fn pump_async_file_download_stream(
             }
             None => chunk_size
           }
-          let b64_opt = match base_codec::json_get(v, "data") {
-            Some(base_codec::Json::Str(s)) => Some(s)
-            _ => None
-          }
-          let is_eof = match base_codec::json_get(v, "eof") {
-            Some(base_codec::Json::Bool(true)) => true
-            _ => false
-          }
+          let b64_opt = station_common::json_str_field(v, "data")
+          let is_eof = station_common::json_bool_field(v, "eof").unwrap_or(false)
           let decoded = match b64_opt {
             None => {
               complete_deferred_mcp(

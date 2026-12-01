@@ -63,6 +63,9 @@ public final class MBTextTest extends Instrumentation {
             "if (a != b && c <= d || e >= f && g == h) return a -> b => c; // PR #9330 0.1.12150",
             "\"Hello\" 'World' (foo) [bar] {baz} a--b a---b a...b T A V W Y f i l \u3000end",
             "中\u0301a \u0301 end 中文\uFE0Fa \u200D字",
+            "foo\u0600bar baz \r\n next line ✅ end",
+            "中文长段落前缀，用于验证单表情触发非单元快路径。".repeat(8) + "✅" + "后续英文与中文混排测试 123ms → 16ms。".repeat(8),
+            "fn shape_line(text: String) -> Int {\n  let mut i = 0;\n  while i < n { i += 1; }\n  return i;\n}\n",
             "# flex fi\n## 中文漢字仮名\n\tTo AV Markdown\n".repeat(48),
             "文字版面布局測試包含中文日本語支援漢字的長篇測量".repeat(64)
         };
@@ -90,6 +93,33 @@ public final class MBTextTest extends Instrumentation {
         check(hanPage != null && !Float.isNaN(hanPage[sampleHan & 255]),
                 "non-Bidi mixed emoji/symbol run did not populate isolated Han unitAdv cache");
         sameShape(mixed, 400, 0, 2.625f);
+
+        // Verify monoAsciiState lazily activates after 6 calls on style=2, invalidates on setScale/facesChanged,
+        // and stays bit-exact with MBTextBefore across code lines and newlines.
+        MBText.Clusters mf = MBText.clusters(17.25f, 400, 2);
+        String codeSample = "if (a != b && c <= d) {\n  return x + y;\n}\n";
+        double[] codeOut = new double[codeSample.length() * 4];
+        for (int ci = 0; ci < 8; ci++) {
+            MBText.shape(codeSample, 17.25, 400, 2, codeOut);
+        }
+        check(mf.monoAsciiState == 1, "expected monoAsciiState == 1 for system MONOSPACE, got " + mf.monoAsciiState);
+        sameShape(codeSample, 400, 2, 2.625f);
+        MBText.setScale(2.0f);
+        MBTextBefore.setScale(2.0f);
+        check(mf.monoAsciiState == 1, "monoAsciiState clears lazily on next shape after setScale");
+        sameShape(codeSample, 400, 2, 2.0f);
+        check(mf.monoAsciiState == 0, "setScale did not invalidate monoAsciiState on next shape");
+        for (int ci = 0; ci < 7; ci++) {
+            MBText.shape(codeSample, 17.25, 400, 2, codeOut);
+        }
+        check(mf.monoAsciiState == 1, "monoAsciiState did not re-verify after setScale");
+        sameShape(codeSample, 400, 2, 2.0f);
+        MBText.facesChanged();
+        MBTextBefore.facesChanged();
+        sameShape(codeSample, 400, 2, 2.0f);
+        check(mf.monoAsciiState == 0, "facesChanged did not invalidate monoAsciiState");
+        MBText.setScale(2.625f);
+        MBTextBefore.setScale(2.625f);
 
         // Verify multi-char piece cache actually populates, hits (via poison check), evicts on 2-way conflict,
         // invalidates on setScale / facesChanged / faceSetLigatures / keysSweep, and obeys PIECE_TABLES_MOST.

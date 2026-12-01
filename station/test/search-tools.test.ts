@@ -41,12 +41,12 @@ function deps(data: string, readCatalog = catalogOf(data)): SearchDeps {
 
 const tool = (d: SearchDeps, name: string) => searchTools(d).find((t) => t.name === name)!;
 
-test("search gives a usable remote skill read call, carrying the session workspace", async (t) => {
+test("search gives a usable remote skill read call when station is named, carrying the session workspace", async (t) => {
   const d = deps(fixture(t));
   const calls: Record<string, unknown>[] = [];
   const ask = d.ask;
   d.ask = async (station, request) => { calls.push(request); return ask(station, request); };
-  const result = await tool(d, "search").run("session", { query: "offscreen", kinds: ["skill"] });
+  const result = await tool(d, "search").run("session", { query: "offscreen", kinds: ["skill"], station: "cedar" });
   const args = JSON.parse(result.match(/read with skill_read (\{[^\n]+\})/)![1]!);
   assert.deepEqual(args, { station: "remote", name: "mbui" });
   const read = await tool(d, "skill_read").run("session", args);
@@ -54,6 +54,43 @@ test("search gives a usable remote skill read call, carrying the session workspa
   assert.doesNotMatch(read, /home instructions/);
   assert.ok(calls.every((c) => c.workspace === "W2"));
   assert.match(await tool(d, "skill_read").run("session", { ...args, file: "render.md" }), /offscreen reference/);
+});
+
+test("search queries synced kinds (skill/memory) locally without remote fan-out when station is omitted", async (t) => {
+  const d = deps(fixture(t));
+  const localCalls: Record<string, unknown>[] = [];
+  const remoteCalls: Record<string, unknown>[] = [];
+  d.search = {
+    query: async (_q: string, _a: unknown, opts: Record<string, unknown>) => {
+      localCalls.push(opts);
+      return {
+        groups: [{ kind: "skill", more: false, hits: [{ key: "k:W2:mbui", kind: "skill", skill: "mbui", title: "mbui", text: "offscreen", at: null }] }],
+        building: false,
+      };
+    },
+  } as unknown as SearchDeps["search"];
+  d.ask = async (_station, request) => {
+    remoteCalls.push(request);
+    return { groups: [] };
+  };
+
+  // Synced kinds only -> local station alone, zero peer RPCs.
+  const onlySkill = await tool(d, "search").run("session", { query: "offscreen", kinds: ["skill"] });
+  assert.match(onlySkill, /## orchard \(this station\)/);
+  assert.doesNotMatch(onlySkill, /## cedar/);
+  assert.equal(remoteCalls.length, 0);
+
+  await tool(d, "search").run("session", { query: "offscreen", kinds: ["skill", "memory"] });
+  assert.equal(remoteCalls.length, 0);
+
+  // Mixed / all kinds -> local searches everything; remote peer strips synced kinds.
+  await tool(d, "search").run("session", { query: "offscreen" });
+  assert.equal(remoteCalls.length, 1);
+  const peerKinds = remoteCalls[0]!.kinds as string[];
+  assert.ok(peerKinds.includes("chat") && peerKinds.includes("message"));
+  assert.equal(peerKinds.includes("skill"), false);
+  assert.equal(peerKinds.includes("memory"), false);
+  assert.ok((localCalls.at(-1)!.kinds as string[]).includes("skill"));
 });
 
 test("local and peer readers use only the selected workspace catalog and listed files", async (t) => {

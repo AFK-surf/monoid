@@ -15,7 +15,7 @@
 #   --mbt-compat <dir>         Path to `mbt_compat` package (defaults to $MBT_COMPAT_DIR if set)
 #   --package-manifest <path>  Optional package pion.toml for real Stage A.5 / Stage B check
 #   --dep <name=path>          Optional extra dependency (repeatable)
-#   --src-prefix <rel>         Repo-relative SourceLoc prefix (default: ui/src/controls)
+#   --src-prefix <rel>         Repo-relative SourceLoc prefix (default: src/controls@ui)
 #   --with-tests               Include *_test.mbt / *_wbtest.mbt
 #   --check                    Verify 100% full-byte equality (including headers) without modifying disk
 #   --no-fmt                   Skip `pionc fmt` pass
@@ -46,7 +46,7 @@ OVERLAY_DIR=""
 MBT_COMPAT_ARG="${MBT_COMPAT_DIR:-}"
 PKG_MANIFEST=""
 DEPS_LIST=""
-SRC_PREFIX="ui/src/controls"
+SRC_PREFIX="src/controls@ui"
 WITH_TESTS=""
 CHECK_FLAG=""
 NO_FMT=""
@@ -96,8 +96,10 @@ $2"
   esac
 done
 
-# 1. Always enforce single repo-wide invar pin
-sh "$SCRIPT_DIR/check_single_invar_pin.sh"
+# 1. Always enforce single repo-wide invar pin (unless already checked by caller)
+if [ "${SKIP_PIN_CHECK:-0}" != "1" ]; then
+  sh "$SCRIPT_DIR/check_single_invar_pin.sh"
+fi
 
 # 2. Optional asset regeneration (or pure read-only verification when --check is set)
 if [ "$RUN_ASSETS" -eq 1 ]; then
@@ -143,7 +145,7 @@ MANIFEST="$SCRIPT_DIR/manifest.toml"
 M2P_COMMIT="$(sed -n 's/^mbt2pion_commit *= *"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
 TC_LOCK="$(sed -n 's/^toolchain_lock *= *"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
 SRC_COMMIT="$(sed -n 's/^monoid_source_commit *= *"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
-M2P_COMMIT="${M2P_COMMIT:-1267d0a8269413bef5ec5b205246d12476296c16}"
+M2P_COMMIT="${M2P_COMMIT:-5ae7ac92ee606101a8dbb419a6a653334b9ed7ee}"
 TC_LOCK="${TC_LOCK:-unpinned}"
 SRC_COMMIT="${SRC_COMMIT:-working-tree}"
 

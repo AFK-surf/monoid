@@ -16,7 +16,13 @@ import type { Json } from "./store.ts";
 /// Each connect's Slack workspace (`slack.team`), as config.json has it; a Feishu, Comma or group connect's names are keyed by
 /// the connect itself (src/feishu, src/comma: its people's ids are its app's own, or its Comma Group's), a Feishu one's
 /// company its team. `book`: the platform whose names book has them.
-export type Team = { id: string; name: string; book: keyof typeof NAMES_FILE };
+export type Team = { id: string; name: string; book: keyof typeof NAMES_FILE; owner?: string };
+
+const ownerEmailOf = (v: unknown): string | undefined => {
+  if (typeof v !== "string") return undefined;
+  const email = v.trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+$/.test(email) && email.length <= 200 ? email : undefined;
+};
 
 /// The connects' places, by config.json's connects.
 export function configTeams(raw: Json): Map<string, Team> {
@@ -29,7 +35,13 @@ export function configTeams(raw: Json): Map<string, Team> {
     }
     if (c?.kind === "comma") {
       const peer = commaPeerFromConfig(c?.comma);
-      out.set(c.id, { id: c.id, name: commaTeamLabel(peer.product, peer.tenantName, peer.groupName) ?? "", book: "comma" });
+      const owner = peer.product === "personal" ? ownerEmailOf(c?.createdBy?.id) : undefined;
+      out.set(c.id, {
+        id: c.id,
+        name: commaTeamLabel(peer.product, peer.tenantName, peer.groupName) ?? "",
+        book: "comma",
+        ...(owner !== undefined ? { owner } : {}),
+      });
       continue;
     }
     if (c?.kind === "group") {

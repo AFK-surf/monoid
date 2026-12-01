@@ -28,6 +28,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     // (not `apiProviders`, the providers a key can be added for: the core's own forms read it, no client; a third of
     // each station the `stations` list sent, 2026-11-08)
     ["claudeTokenSignIn", opt("bool"), { doc: "A Claude subscription can be signed in with a token pasted from `claude setup-token`. Absent from a station older\nthan it: not offered." }],
+    ["profileDisabledModels", opt("bool"), { doc: "A profile can enable or disable individual models (`profile.put` `disabledModels`). Absent from a station older\nthan it: checkboxes stay read-only with an update note." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them)." }],
     ["processesText", "String", { doc: "Its agents' processes, in a line." }],
     ["agentEnv", vec("EnvVar"), { default: true, doc: "The variables everything it starts for its agents runs with, by name, a secret's value\nmasked (none from a station older than them, which then does not offer them)." }],
@@ -58,6 +59,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
+    ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "As Overview's." }],
     ["processesText", "String", { doc: "Its agents' processes, in a line." }],
     ["agentEnv", vec("EnvVar"), { default: true, doc: "As Overview's." }],
@@ -451,6 +453,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["joined", "bool", { default: true, doc: "Its home is another workspace: this one it joined, and only the owners and\nadmins of that one manage the machine." }],
     ["home", opt("String"), { said: true, doc: "With `joined`: its home workspace's name, when the viewer is in that one too." }],
     ["mine", "bool", { default: true, doc: "The viewer may change its mode: they own or administer the workspace, or they added it." }],
+    ["legacyOrigin", opt("String"), { doc: "The station's control plane is still enrolled on a legacy still.fail origin (`app.still.fail`, `app.youdid.wtf`,\n`ember.3720.org`), eligible to switch to monoid (`station.switchToMonoid`). Absent once switched or on another cloud." }],
   ], { doc: "One station's page (the `station` topic): all of what it shows of it but the models it can run, which only a\nmodel's choice reads (`pick`, `newChat`). Its face and line under its name in a list, when it was last seen\n(`face`, `line`, `lastSeen`, its `time`) are the rows' (StationRow), the core's here." }),
   StationRow: struct([
     ["station", "String"],

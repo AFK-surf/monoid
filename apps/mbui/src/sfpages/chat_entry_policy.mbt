@@ -240,6 +240,23 @@ fn chat_entry_policy(e : Entry) -> ChatEntryPolicy {
         live_role: LiveAlways,
         leaves_room: false,
       }
+    MoveFailed(_, _, _, _) =>
+      {
+        stage: {
+          lane: Trailer,
+          during_barrier: DeferUntilBarriers,
+          rekey_on_prev_change: true,
+          hold_as_anchor: true,
+          live_removable: true,
+        },
+        in_list: true,
+        hide_on_online_send: false,
+        is_tail_slot: true,
+        comes: true,
+        follow_role: Ignore,
+        live_role: LiveAlways,
+        leaves_room: false,
+      }
     Archived =>
       {
         stage: {
@@ -308,6 +325,7 @@ fn chat_key_rekeys_on_prev_change(raw_k : String) -> Bool {
   match raw_k {
     "state" => chat_entry_policy(Entry::State("", "", "")).stage.rekey_on_prev_change
     "cache_cold" => chat_entry_policy(Entry::CacheCold("", "", "", false)).stage.rekey_on_prev_change
+    "move_failed" => chat_entry_policy(Entry::MoveFailed("", "", "", 0.0)).stage.rekey_on_prev_change
     "archived" => chat_entry_policy(Entry::Archived).stage.rekey_on_prev_change
     "feedback" => chat_entry_policy(Entry::Feedback).stage.rekey_on_prev_change
     _ => false

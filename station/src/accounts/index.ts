@@ -20,7 +20,7 @@ import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
 import { agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
-import { kiroAccountFile } from "../agents/kiro.ts";
+import { type KiroMethod, kiroAccountFile, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel } from "../agents/runtime.ts";
 import type { Clock } from "effect";
 import { createHash, randomBytes } from "node:crypto";
@@ -36,12 +36,12 @@ import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import { allowedIn, hubConfig, type HubConfig, type Profile } from "../sessions/config.ts";
-import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel } from "../sessions/decision.ts";
+import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
+import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import type { Store } from "../store/store.ts";
 import { hashPaceV2, paceView, paceViewV2, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
-import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type QuotaHour, type SpeedQuarter, type SpendHour } from "../store/profile-hours.ts";
+import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type ProfileHoursReadRequest, type ProfileHoursReadResult, type QuotaHour, type SpeedQuarter, type SpendHour } from "../store/profile-hours.ts";
 import { joinPath } from "../ops/paths.ts";
 import { modelName } from "../ops/model-name.ts";
 import { titleOf } from "../read/views.ts";
@@ -72,6 +72,50 @@ const SPEND_FULL_REFRESH_MS = 15 * 60_000;
 /// By profile, then hour, as the store's reads give them (store/profile-hours.ts); a stable sort keeps each hour's in theirs.
 const byProfileHour = (a: { profile: string; hour: number }, b: { profile: string; hour: number }): number =>
   (a.profile < b.profile ? -1 : a.profile > b.profile ? 1 : 0) || a.hour - b.hour;
+
+type QuotaCacheMutation = { kind: "upsert"; row: QuotaHour } | { kind: "delete"; profile: string };
+
+type PaceReadPlan = {
+  initial: boolean;
+  minute: number;
+  nowHour: number;
+  fromHour: number;
+  prevFromHour: number;
+  nextMinute: boolean;
+  full: boolean;
+  readQuotas: boolean;
+  readSpendFrom: number | null;
+  readSpeedFrom: number | null;
+  trimQuotasToWindow: boolean;
+};
+
+/// Applies a single committed `profile_quota_hours` upsert or profile deletion to a `(profile, hour)`-sorted cache
+/// snapshot in O(N), matching `Store.setProfileQuota` and `Store.forgetProfileHours` without rereading SQLite.
+function applyQuotaMutation(quotas: QuotaHour[], m: QuotaCacheMutation, fromHour: number): QuotaHour[] {
+  if (m.kind === "delete") return quotas.filter((q) => q.profile !== m.profile);
+  const row = m.row;
+  const minForProfile = Math.max(fromHour, row.hour - PACE_HOURS);
+  const out: QuotaHour[] = [];
+  let inserted = row.hour < fromHour;
+  for (const q of quotas) {
+    if (q.profile === row.profile) {
+      if (q.hour < minForProfile || q.hour === row.hour) continue;
+      if (!inserted && q.hour > row.hour) {
+        out.push(row);
+        inserted = true;
+      }
+      out.push(q);
+    } else {
+      if (!inserted && q.profile > row.profile) {
+        out.push(row);
+        inserted = true;
+      }
+      out.push(q);
+    }
+  }
+  if (!inserted) out.push(row);
+  return out;
+}
 
 export { checkConfig } from "./check.ts";
 export { LOGIN_BROWSER_FILE };
@@ -139,6 +183,9 @@ export type AccountsDeps = {
   data: string;
   store: Store;
   config: ConfigFile;
+  /// Off-main-thread reader for `GET /profiles/pace` (`Readers.profileHours`). Absent in sync unit tests, which fall
+  /// back to `store`.
+  readProfileHours?: (req: ProfileHoursReadRequest, signal?: AbortSignal) => Promise<ProfileHoursReadResult>;
   /// The hub, whose account pool picks profiles by their checks and allowances (and knows which ran out lately).
   /// Starts reviewing the done chats no decision has answered (review.ts): how many, or null without a usable model.
   reviewUndecided?: () => number | null | Promise<number | null>;
@@ -172,7 +219,7 @@ export type AccountsDeps = {
   /// Copilot's SDK lists every model its GitHub account may use (agents/copilot.ts).
   copilot?: () => { models(profile: Profile): Promise<string[]> } | undefined;
   /// Kiro CLI lists its available models via ACP session/new when checking env profiles or fallback.
-  kiro?: () => { models(profile: Profile): Promise<string[]> } | undefined;
+  kiro?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<{ models: string[]; efforts?: Record<string, string[]>; defaults?: Record<string, string> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
   /// The station's environment (where the machine's logins are, and the CLIs found); process.env by default.
@@ -229,8 +276,11 @@ export type AccountsDeps = {
 
 /// A sign-in with no profile yet: its runtime, its home while signing in, who started it, what it made.
 /// `access`: an OpenCode Go profile signed in to the OpenCode Console, or a Kimi Code one to Kimi (absent: the runtime's
-/// subscription).
-type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; home: string; by: Viewer; created: string | null; error: string | null };
+/// subscription). `kiro`: how a Kiro one signs in.
+type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; home: string; by: Viewer; created: string | null; error: string | null };
+
+/// `login.new`'s `access` for each way a Kiro account is signed in to.
+const KIRO_ACCESS: Record<string, KiroMethod> = { "kiro-google": "google", "kiro-github": "github", "kiro-builder-id": "builder-id" };
 
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const manages = managesStation;
@@ -492,6 +542,7 @@ export class Accounts {
 
   async close() {
     this.closed = true;
+    this.#paceAbort.abort();
     for (const stop of this.stops.splice(0)) stop();
     await this.logins.close();
     await this.background.close();
@@ -589,6 +640,13 @@ export class Accounts {
   async codexAccountsRead(): Promise<void> {
     const codex = this.profiles().filter((p) => p.runtime === "codex" && accessKind(p) === "subscription");
     await Promise.all(codex.map((p) => this.codexAccountRead(p, true)));
+  }
+
+  /// Puts back any Kiro sign-in left set aside by a station that ended mid-sign-in, skipping any profile whose
+  /// sign-in is under way.
+  async restoreKiroSignIns(): Promise<void> {
+    const kiro = this.profiles().filter((p) => p.runtime === "kiro" && accessKind(p) === "subscription" && !borrowed(p));
+    await Promise.all(kiro.map((p) => this.logins.restoreKiro(p.home)));
   }
 
   /// How a profile is doing, told to a station borrowing it: its allowance asked again first when older than a round
@@ -699,6 +757,8 @@ export class Accounts {
       });
       if (before.enabled !== false && given.enabled === false) {
         this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a paused copy failed", { profile: id, error: (error as Error).message }));
+      } else if (before.enabled === false && given.enabled === true && this.profile(id)?.enabled !== false) {
+        this.deps.loginBack?.(id);
       }
       return;
     }
@@ -712,7 +772,7 @@ export class Accounts {
       const existing: Json | undefined = list.find((p) => p?.id === id);
       const machine = existing?.machine === true;
       // One on the machine's login is the machine's: only which of its models are used, and how it runs, are chosen.
-      const get = (key: string): unknown => (machine && !["model", "models", "backgroundOnMessage", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota"].includes(key) ? undefined : given[key]);
+      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "backgroundOnMessage", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota"].includes(key) ? undefined : given[key]);
       // env: a string sets the value; null removes the key; an omitted key keeps it (so masked secrets survive edits).
       const env: Record<string, string> = isObject(existing?.env) ? { ...existing.env } : {};
       const givenEnv = get("env");
@@ -762,11 +822,31 @@ export class Accounts {
       if (models !== undefined && models.length === 0) models = undefined;
       // One model named by hand (a provider that does not list its models): added to those enabled.
       const added = get("addModel");
-      if (typeof added === "string" && added.trim() !== "") {
-        const one = added.trim();
+      const addedOne = typeof added === "string" && added.trim() !== "" ? [...added.trim()].slice(0, 200).join("") : undefined;
+      if (addedOne !== undefined) {
         models ??= [];
-        if (!models.includes(one)) models.push([...one].slice(0, 200).join(""));
+        if (!models.includes(addedOne)) models.push(addedOne);
       }
+      const givenDisabled = get("disabledModels");
+      let disabledModels: string[] | undefined;
+      if (givenDisabled === null) {
+        disabledModels = undefined;
+      } else if (Array.isArray(givenDisabled)) {
+        if (!givenDisabled.every((m) => typeof m === "string")) throw new Refusal(400, "disabledModels must be an array of strings");
+        const seen = new Set<string>();
+        disabledModels = givenDisabled
+          .map((m) => m.trim())
+          .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
+          .slice(0, 200);
+      } else if (givenDisabled !== undefined) {
+        throw new Refusal(400, "disabledModels must be an array of strings");
+      } else if (Array.isArray(existing?.disabledModels)) {
+        disabledModels = [...existing.disabledModels];
+      }
+      if (addedOne !== undefined && disabledModels !== undefined) {
+        disabledModels = disabledModels.filter((m) => !sameModel(m, addedOne));
+      }
+      if (disabledModels !== undefined && disabledModels.length === 0) disabledModels = undefined;
       const givenFast = get("fast");
       let fast: boolean | undefined;
       if (typeof givenFast === "boolean") fast = givenFast;
@@ -835,6 +915,7 @@ export class Accounts {
       next.env = env;
       if (model !== undefined) next.model = model;
       if (models !== undefined) next.models = models;
+      if (disabledModels !== undefined) next.disabledModels = disabledModels;
       if (machine) next.machine = true;
       // Shared with other stations: still (share/index.ts keeps this).
       if (isObject(existing?.share)) next.share = existing.share;
@@ -861,6 +942,9 @@ export class Accounts {
     }
     if (before?.enabled !== false && given.enabled === false) {
       this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a disabled profile failed", { profile: id, error: (error as Error).message }));
+    } else if (before?.enabled === false && given.enabled === true) {
+      this.deps.loginBack?.(id);
+      if (this.quotaFn) this.background.spawn(() => this.readQuota(id, false).catch(() => undefined));
     }
   }
 
@@ -891,8 +975,8 @@ export class Accounts {
 
   /// An allowance read kept, and as its hour's (store.ts setProfileQuota).
   #keepQuota(id: string, quota: Json): void {
-    this.deps.store.setProfileQuota(id, quota);
-    this.#dirtyQuotaProfiles.add(id);
+    const written = this.deps.store.setProfileQuota(id, quota);
+    if (written !== null) this.#applyQuotaMutation({ kind: "upsert", row: written });
     this.deps.hub?.quotaUpdated?.(id);
   }
 
@@ -906,7 +990,7 @@ export class Accounts {
       raw.profiles = list.filter((p) => p?.id !== id);
     });
     this.deps.store.forgetProfileHours(id);
-    this.#dirtyQuotaProfiles.add(id);
+    this.#applyQuotaMutation({ kind: "delete", profile: id });
     this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a deleted profile failed", { profile: id, error: (error as Error).message }));
   }
 
@@ -1082,13 +1166,16 @@ export class Accounts {
       email = EMAIL_RE.test(candidate) ? candidate : null;
     }
     if (profile.runtime === undefined) throw new Refusal(400, tr(lang, "station.admin.loginSubscriptionOnly"));
+    // A Kiro account signs in again the way it is signed in (as its check noted: another way is another account).
+    if (profile.runtime === "kiro") return this.logins.start({ id, runtime: "kiro", home: profile.home, kiro: await kiroMethodNoted(profile.home) }, lang);
     return this.logins.start({ id, runtime: profile.runtime, home: profile.home, ...(email ? { email } : {}) }, lang);
   }
 
   /// POST /logins: signing a subscription in before there is a profile; the profile is made once it succeeds.
   /// `access: "opencode-go"`: an OpenCode Go profile signed in to the OpenCode Console instead (no runtime given);
   /// `access: "kimi-code"`: a Kimi Code profile signed in to Kimi; `access: "agy-enterprise"`: an Antigravity CLI one
-  /// signed in to a company's Google account.
+  /// signed in to a company's Google account; `access: "kiro-google"`, `"kiro-github"`, `"kiro-builder-id"`: a Kiro one
+  /// signed in that way (`runtime: "kiro"` alone, as cores before the choice send: AWS Builder ID).
   async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<{ id: string; job: LoginJob }> {
     const id = `login-${randomBytes(4).toString("hex")}`;
     const home = join(this.deps.data, "homes", id);
@@ -1113,6 +1200,12 @@ export class Accounts {
       this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null });
       log.info("accounts", "company Google sign-in for a new profile started", { login: id, by: viewer.email });
       return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true }, lang) };
+    }
+    const kiro = typeof input.access === "string" ? KIRO_ACCESS[input.access] : undefined;
+    if (kiro !== undefined) {
+      this.pending.set(id, { runtime: "kiro", kiro, home, by: viewer, created: null, error: null });
+      log.info("accounts", "Kiro sign-in for a new profile started", { login: id, method: kiro, by: viewer.email });
+      return { id, job: await this.logins.start({ id, runtime: "kiro", home, kiro }, lang) };
     }
     const runtime = runtimeOf(input.runtime);
     if (!runtime) throw new Refusal(400, `unknown runtime ${text(input.runtime)}`);
@@ -1301,6 +1394,8 @@ export class Accounts {
       await rm(target, { recursive: true, force: true });
       return;
     }
+    // How a Kiro account was signed in to, noted in its home for signing in again the same way.
+    if (p.runtime === "kiro" && p.kiro !== undefined) await noteKiroAccount(target, { method: p.kiro }).catch(() => {});
     const enterprise = p.access === "agy-enterprise";
     const subscriptionName = () => {
       if (p.runtime === "claude") return tr(lang, "station.profile.claudeSubscription");
@@ -1569,6 +1664,14 @@ export class Accounts {
   /// now lists other models among those a discovery tries (`sameModelList`). Each probe is a billed completion on the profile's own key (up to 8
   /// models), and checks run on every start, catalog change and recheck: probing on each billed an idle key every day
   /// (beta updates restart a station some 50 times a day).
+  /// Whether profile `id` has (or can have) a decision capability that needs re-probing when `disabledModels` changes.
+  hasDecisionCapability(id: string): boolean {
+    const state = this.checks.get(id)?.decision?.state;
+    if (state !== undefined && state !== "unsupported") return true;
+    const p = this.profiles().find((x) => x.id === id);
+    return p !== undefined && supportsDecision(p);
+  }
+
   private async decisionOf(profile: Profile, check: ProfileCheck, rediscover: boolean): Promise<Capability> {
     const before = this.checks.get(profile.id);
     const kept = before?.decision;
@@ -1854,6 +1957,7 @@ export class Accounts {
     const kimiLogin = kimi ? await readKimi(profile.home) : null;
     const key = kimi ? (kimiLogin?.access ?? "") : String((profile.access as Json)?.key ?? "").trim();
     const signedOut = kimi && (kimiLogin?.refresh ?? "") === "";
+    if (profile.runtime === "kiro" && kind === "subscription" && !borrowed(profile)) await this.logins.restoreKiro(profile.home);
     const check = await this.checkFn(
       { runtime: profile.runtime, kind, key: signedOut ? "" : key, via: profileVia(profile), service: serviceOf(profile), profile, home: profile.home, machine: profile.machine === true, login: (profile.access as Json)?.login === true, ...(recheck ? { recheck: true } : {}) },
       lang,
@@ -1940,18 +2044,27 @@ export class Accounts {
         }
       }
     }
-    if (profile.runtime === "kiro" && (check.state === "ok" || check.state === "unknown") && check.models === null && this.deps.kiro?.()) {
+    // (A subscription's models are listed by its CLI already (profiles.ts): its session is asked all the same, as only
+    // it says the models' effort levels.)
+    if (profile.runtime === "kiro" && (check.state === "ok" || check.state === "unknown") && this.deps.kiro?.()) {
       try {
-        const models = await this.deps.kiro()!.models(profile);
-        if (models.length > 0) {
-          check.models = models;
+        const kiro = this.deps.kiro()!;
+        const catalog = kiro.catalog ? await kiro.catalog(profile) : check.models === null ? { models: await kiro.models(profile) } : null;
+        if (catalog !== null && catalog.models.length > 0) {
+          if (check.models === null) check.models = catalog.models;
+          if (catalog.efforts !== undefined) check.modelEfforts = { kiro: catalog.efforts };
+          if (catalog.defaults !== undefined && Object.keys(catalog.defaults).length > 0) check.modelEffortDefaults = { kiro: catalog.defaults };
           if (check.state === "unknown") {
             check.state = "ok";
-            check.detail = tr(lang, "station.profile.works", { n: models.length });
+            check.detail = tr(lang, "station.profile.works", { n: check.models.length });
           }
         }
       } catch (e) {
-        if (check.state === "unknown") check.models = this.checks.get(id)?.models ?? null;
+        // (its session not opened this time: the levels its models were found to offer stay)
+        const previous = this.checks.get(id);
+        if (check.state === "unknown") check.models = previous?.models ?? null;
+        if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
+        if (previous?.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
         log.warn("accounts", "could not list Kiro models", { profile: id, error: (e as Error).message });
       }
     }
@@ -2453,10 +2566,13 @@ export class Accounts {
     this.authRevoked.delete(id);
     if (this.quotas.get(id)?.restricted === true) this.quotas.delete(id);
     const profile = this.profile(id);
-    if (profile?.enabled === false) await this.deps.hub?.profileGone?.(id);
+    if (profile?.enabled === false) {
+      await this.deps.hub?.profileGone?.(id);
+      return;
+    }
     if (!profile || !borrowed(profile)) return;
     if (accessKind(profile) !== "subscription") {
-      if (profile.enabled !== false) await this.check(id, stationLang()).catch(() => undefined);
+      await this.check(id, stationLang()).catch(() => undefined);
       return;
     }
     if (!this.deps.shared) return;
@@ -2772,8 +2888,10 @@ export class Accounts {
           login: (kind === "opencode-go" || kimiSignedIn(p)) && a.login === true,
         },
         home: p.home, homeExists: says.exists, model: p.model ?? null,
-        // What it runs, and of those what config.json names (by hand where its provider lists none: those can be taken off).
+        // What it runs, and of those what config.json names (by hand where its provider lists none: those can be taken off),
+        // plus any models explicitly disabled on this profile.
         models: p.models, named: p.named,
+        ...(p.disabledModels && p.disabledModels.length > 0 ? { disabledModels: p.disabledModels } : {}),
         env,
         // Connects whose sessions can run on it: of its runtime, and its models have theirs.
         usedBy: p.enabled === false ? [] : config.connects.filter((c) => p.runtimes.includes(c.bind.runtime) && serves(p, c.bind.model)).map((c) => c.id),
@@ -2807,11 +2925,29 @@ export class Accounts {
   }
 
   /// GET /profiles/pace: the hours of the accounts the viewer's workspace may run on (as `serves` says in profilesView).
-  /// What it read is kept (`#paceRead`): an allowance kept or a profile deleted reads that profile's hours again alone;
+  /// What it read is kept (`#paceRead`): an allowance kept or a profile deleted updates `#paceRead.quotas` in memory;
   /// the calls' are read again once a minute at most, the last two hours of them (what is still written to); both all
   /// PACE_HOURS every SPEND_FULL_REFRESH_MS or when the clock goes back.
   paceView(viewer?: Viewer): PaceView {
     this.#refreshPaceRead();
+    return this.#paceViewFromCache(viewer);
+  }
+
+  /// GET /profiles/pace?v=2[&sinceRev=<rev>]: cached v2 view with profile-level delta support (v1 stays uncached & untouched).
+  paceResponse(viewer?: Viewer, opts?: { v?: string; sinceRev?: string }): PaceView | PaceResponseV2 {
+    this.#refreshPaceRead();
+    return this.#paceResponseFromCache(viewer, opts);
+  }
+
+  /// Async GET /profiles/pace entrypoint used by the HTTP route: reads SQLite off the main thread through
+  /// `deps.readProfileHours` (`Readers.profileHours`) with single-flight coalescing, falling back to sync `store`
+  /// reads when no reader is wired.
+  async paceResponseAsync(viewer?: Viewer, opts?: { v?: string; sinceRev?: string }): Promise<PaceView | PaceResponseV2> {
+    await this.#refreshPaceReadAsync();
+    return this.#paceResponseFromCache(viewer, opts);
+  }
+
+  #paceViewFromCache(viewer?: Viewer): PaceView {
     const joined = viewer !== undefined && viewer.home === false ? viewer.workspace : null;
     const home = this.deps.workspaces?.()[0] ?? null;
     const config = this.settings();
@@ -2820,9 +2956,8 @@ export class Accounts {
     return paceView(kept.v1Now, kept, (id) => serves.has(id));
   }
 
-  /// GET /profiles/pace?v=2[&sinceRev=<rev>]: cached v2 view with profile-level delta support (v1 stays uncached & untouched).
-  paceResponse(viewer?: Viewer, opts?: { v?: string; sinceRev?: string }): PaceView | PaceResponseV2 {
-    if (opts?.v !== "2") return this.paceView(viewer);
+  #paceResponseFromCache(viewer?: Viewer, opts?: { v?: string; sinceRev?: string }): PaceView | PaceResponseV2 {
+    if (opts?.v !== "2") return this.#paceViewFromCache(viewer);
     const scope = this.#paceScope(viewer);
     const sinceRev = opts.sinceRev;
     if (sinceRev !== undefined && sinceRev === scope.current.rev) {
@@ -2853,83 +2988,170 @@ export class Accounts {
     return scope.v2;
   }
 
-  #refreshPaceRead(): void {
+  #applyQuotaMutation(m: QuotaCacheMutation): void {
+    if (this.#paceInFlightMutations !== null) this.#paceInFlightMutations.push(m);
+    const read = this.#paceRead;
+    if (read === null) return;
     const now = this.deps.store.now();
+    const nextQuotas = applyQuotaMutation(read.quotas, m, read.quotaHour - PACE_HOURS);
+    read.v1Now = now;
+    if (!sameQuotaHours(read.quotas, nextQuotas)) {
+      read.quotas = nextQuotas;
+      read.now = now;
+      this.#paceDataVersion++;
+    }
+  }
+
+  #pacePlan(now: number): PaceReadPlan {
     const minute = Math.floor(now / 60_000);
     const nowHour = Math.floor(now / HOUR_MS);
     const fromHour = nowHour - PACE_HOURS;
     const read = this.#paceRead;
-    // (each mark of a profile's allowance let go only once what it asks for is read: a read that throws leaves it)
     if (read === null) {
-      const { quotas, spend, speed } = this.deps.store.profileHours(nowHour);
-      this.#paceRead = { now, v1Now: now, quotaHour: nowHour, quotas, spendMinute: minute, spendHour: nowHour, spendFullAt: now, spend, speed };
-      this.#dirtyQuotaProfiles.clear();
-      this.#paceDataVersion++;
-      return;
+      return {
+        initial: true,
+        minute,
+        nowHour,
+        fromHour,
+        prevFromHour: fromHour,
+        nextMinute: true,
+        full: true,
+        readQuotas: true,
+        readSpendFrom: fromHour,
+        readSpeedFrom: (nowHour - SPEED_QUARTER_HOURS) * 4,
+        trimQuotasToWindow: false,
+      };
     }
     const prevFromHour = read.quotaHour - PACE_HOURS;
     const nextMinute = read.spendMinute !== minute;
     // All PACE_HOURS read again: every SPEND_FULL_REFRESH_MS, and when the clock went back (a jump of two hours on
     // is past SPEND_FULL_REFRESH_MS too).
     const full = nextMinute && (now - read.spendFullAt >= SPEND_FULL_REFRESH_MS || now < read.spendFullAt || nowHour < read.spendHour);
+    const readQuotas = full || nowHour < read.quotaHour;
+    const trimQuotasToWindow = !readQuotas && nowHour > read.quotaHour;
+    const readSpendFrom = nextMinute ? (full ? fromHour : Math.max(fromHour, nowHour - 1)) : null;
+    const readSpeedFrom = nextMinute ? (nowHour - SPEED_QUARTER_HOURS) * 4 : null;
+    return { initial: false, minute, nowHour, fromHour, prevFromHour, nextMinute, full, readQuotas, readSpendFrom, readSpeedFrom, trimQuotasToWindow };
+  }
+
+  #paceCommit(
+    now: number,
+    plan: PaceReadPlan,
+    fetched: ProfileHoursReadResult,
+    mutations: readonly QuotaCacheMutation[],
+  ): void {
+    const read = this.#paceRead;
+    if (read === null || plan.initial) {
+      let quotas = fetched.quotas ?? [];
+      for (const m of mutations) quotas = applyQuotaMutation(quotas, m, plan.fromHour);
+      this.#paceRead = {
+        now,
+        v1Now: now,
+        quotaHour: plan.nowHour,
+        quotas,
+        spendMinute: plan.minute,
+        spendHour: plan.nowHour,
+        spendFullAt: now,
+        spend: fetched.spend ?? [],
+        speed: fetched.speed ?? [],
+      };
+      this.#paceDataVersion++;
+      return;
+    }
     let nextQuotas = read.quotas;
-    let clearAllDirty = false;
-    let clearDirty: string[] | null = null;
     let v1Updated = false;
-    if (full || nowHour < read.quotaHour) {
-      // (the allowances' hours too: what another process wrote, the station before in a handover, shows by then)
-      nextQuotas = this.deps.store.profileQuotaHours(fromHour);
-      clearAllDirty = true;
+    if (plan.readQuotas) {
+      nextQuotas = fetched.quotas ?? [];
+      for (const m of mutations) nextQuotas = applyQuotaMutation(nextQuotas, m, plan.fromHour);
       v1Updated = true;
-    } else {
-      if (nowHour > read.quotaHour) {
-        nextQuotas = nextQuotas.filter((q) => q.hour >= fromHour);
-        v1Updated = true;
-      }
-      if (this.#dirtyQuotaProfiles.size > 0) {
-        const dirty = [...this.#dirtyQuotaProfiles];
-        const fresh = dirty.flatMap((id) => this.deps.store.profileQuotaHoursFor(id, fromHour));
-        const gone = new Set(dirty);
-        nextQuotas = [...nextQuotas.filter((q) => !gone.has(q.profile)), ...fresh].sort(byProfileHour);
-        clearDirty = dirty;
-        v1Updated = true;
-      }
+    } else if (plan.trimQuotasToWindow) {
+      nextQuotas = read.quotas.filter((q) => q.hour >= plan.fromHour);
+      v1Updated = true;
     }
     let nextSpend = read.spend;
     let nextSpeed = read.speed;
-    if (nextMinute) {
-      if (full) {
-        nextSpend = this.deps.store.profileSpendHours(fromHour);
+    if (plan.nextMinute) {
+      if (plan.full) {
+        nextSpend = fetched.spend ?? [];
       } else {
         // (the hours before the last two as read, those that are still in PACE_HOURS; the last two read again)
-        const tailFrom = Math.max(fromHour, nowHour - 1);
-        const tail = this.deps.store.profileSpendHours(tailFrom);
-        nextSpend = [...read.spend.filter((s) => s.hour >= fromHour && s.hour < tailFrom), ...tail].sort(byProfileHour);
+        const tailFrom = plan.readSpendFrom!;
+        nextSpend = [...read.spend.filter((s) => s.hour >= plan.fromHour && s.hour < tailFrom), ...(fetched.spend ?? [])].sort(byProfileHour);
       }
-      nextSpeed = this.deps.store.profileSpeedQuarters((nowHour - SPEED_QUARTER_HOURS) * 4);
+      nextSpeed = fetched.speed ?? [];
       v1Updated = true;
     }
-    // Commit only after all store reads succeeded.
     const changed =
-      fromHour !== prevFromHour ||
+      plan.fromHour !== plan.prevFromHour ||
       !sameQuotaHours(read.quotas, nextQuotas) ||
       !sameSpendHours(read.spend, nextSpend) ||
       !sameSpeedQuarters(read.speed, nextSpeed);
     read.quotas = nextQuotas;
-    read.quotaHour = nowHour;
-    if (clearAllDirty) this.#dirtyQuotaProfiles.clear();
-    else if (clearDirty !== null) for (const id of clearDirty) this.#dirtyQuotaProfiles.delete(id);
-    if (nextMinute) {
+    read.quotaHour = plan.nowHour;
+    if (plan.nextMinute) {
       read.spend = nextSpend;
       read.speed = nextSpeed;
-      read.spendMinute = minute;
-      read.spendHour = nowHour;
-      if (full) read.spendFullAt = now;
+      read.spendMinute = plan.minute;
+      read.spendHour = plan.nowHour;
+      if (plan.full) read.spendFullAt = now;
     }
     if (v1Updated) read.v1Now = now;
     if (changed) {
       read.now = now;
       this.#paceDataVersion++;
+    }
+  }
+
+  #refreshPaceRead(): void {
+    const now = this.deps.store.now();
+    const plan = this.#pacePlan(now);
+    if (plan.initial) {
+      this.#paceCommit(now, plan, this.deps.store.profileHours(plan.nowHour), []);
+      return;
+    }
+    const fetched: ProfileHoursReadResult = {};
+    if (plan.readQuotas) fetched.quotas = this.deps.store.profileQuotaHours(plan.fromHour);
+    if (plan.readSpendFrom !== null) fetched.spend = this.deps.store.profileSpendHours(plan.readSpendFrom);
+    if (plan.readSpeedFrom !== null) fetched.speed = this.deps.store.profileSpeedQuarters(plan.readSpeedFrom);
+    this.#paceCommit(now, plan, fetched, []);
+  }
+
+  async #refreshPaceReadAsync(): Promise<void> {
+    const reader = this.deps.readProfileHours;
+    if (reader === undefined) {
+      this.#refreshPaceRead();
+      return;
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      if (this.#paceRefreshInFlight !== null) {
+        await this.#paceRefreshInFlight;
+        continue;
+      }
+      const now = this.deps.store.now();
+      const plan = this.#pacePlan(now);
+      if (!plan.readQuotas && plan.readSpendFrom === null && plan.readSpeedFrom === null) {
+        if (plan.trimQuotasToWindow) this.#paceCommit(now, plan, {}, []);
+        return;
+      }
+      const req: ProfileHoursReadRequest = {
+        ...(plan.readQuotas ? { quotaFromHour: plan.fromHour } : {}),
+        ...(plan.readSpendFrom !== null ? { spendFromHour: plan.readSpendFrom } : {}),
+        ...(plan.readSpeedFrom !== null ? { speedFromQuarter: plan.readSpeedFrom } : {}),
+      };
+      const mutations: QuotaCacheMutation[] = [];
+      this.#paceInFlightMutations = mutations;
+      const run = (async () => {
+        const fetched = await reader(req, this.#paceAbort.signal);
+        this.#paceCommit(now, plan, fetched, mutations);
+      })();
+      this.#paceRefreshInFlight = run;
+      try {
+        await run;
+      } finally {
+        if (this.#paceRefreshInFlight === run) this.#paceRefreshInFlight = null;
+        if (this.#paceInFlightMutations === mutations) this.#paceInFlightMutations = null;
+      }
+      return;
     }
   }
 
@@ -2942,7 +3164,6 @@ export class Accounts {
     current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number };
     history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number }>;
   } {
-    this.#refreshPaceRead();
     const joined = viewer !== undefined && viewer.home === false ? viewer.workspace : null;
     const home = this.deps.workspaces?.()[0] ?? null;
     const config = this.settings();
@@ -3028,8 +3249,9 @@ export class Accounts {
     current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number };
     history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number }>;
   }>();
-  /// The profiles whose allowances' hours were kept or forgotten since GET /profiles/pace read them.
-  #dirtyQuotaProfiles = new Set<string>();
+  #paceRefreshInFlight: Promise<void> | null = null;
+  #paceInFlightMutations: QuotaCacheMutation[] | null = null;
+  #paceAbort = new AbortController();
   /// The outdated models' last unchecking, its config.json edit waited for as the accounts close.
   #unchecking: Promise<void> = Promise.resolve();
 

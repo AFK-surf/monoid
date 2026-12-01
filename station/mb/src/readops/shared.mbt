@@ -421,6 +421,71 @@ fn need_view(db : @sql.Db, thread : Json, agents : Array[Json], names : Names, d
 }
 
 ///|
+fn has_comma_agent_sender(connect : String, mine_of : Array[Json]) -> Bool {
+  let prefix = "slack:\{connect}:agent:"
+  for p in mine_of {
+    if p is Object(o) {
+      let has_email = match o.get("email") {
+        Some(String(e)) => e != ""
+        _ => false
+      }
+      if !has_email && o.get("id") is Some(String(id)) && id.has_prefix(prefix) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+fn append_personal_comma_owners(
+  known : Known,
+  connects : Array[String],
+  mine_of : Array[Json],
+) -> Unit raise {
+  let seen_connects : Set[String] = Set::new()
+  let seen_owners : Set[String] = Set::new()
+  for c in connects {
+    if c == "" || c == "chat" || seen_connects.contains(c) {
+      continue
+    }
+    seen_connects.add(c)
+    let owner = known.personal_comma_owner(c)
+    if owner == "" || seen_owners.contains(owner) || !has_comma_agent_sender(c, mine_of) {
+      continue
+    }
+    seen_owners.add(owner)
+    let p = known.creator(Json::string(owner))
+    if !(p is Null) {
+      mine_of.push(p)
+    }
+  }
+}
+
+///|
+fn collect_thread_connects(
+  thread : Map[String, Json],
+  sessions : Array[Map[String, Json]],
+  out : Array[String],
+) -> Unit {
+  for m in sessions {
+    match field(m, "connect") {
+      String(c) if c != "" && c != "chat" => out.push(c)
+      _ => ()
+    }
+  }
+  match field(thread, "surface") {
+    String(s) if s.has_prefix("comma:") => {
+      let c = s.view(start_offset=6).to_owned()
+      if c != "" {
+        out.push(c)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
 /// views.ts `sharedChats(station, false, scope)`: the rows shown (of `scope`, its rows alone).
 fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = false, skip_said? : Bool = false) -> Array[Json] raise {
   let (_, reviews) = known.config()
@@ -806,6 +871,13 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
     for a in agents {
       mine_of.append(spoke.get(js_text(a.value("key").unwrap())).unwrap_or([]))
     }
+    let comma_connects : Array[String] = []
+    collect_thread_connects(t.thread, t.sessions, comma_connects)
+    match from {
+      Some(f) => collect_thread_connects(f.thread, f.sessions, comma_connects)
+      None => ()
+    }
+    append_personal_comma_owners(known, comma_connects, mine_of)
     row["mineOf"] = Json::array(mine_of.filter(p => !(p is Null)))
     row["said"] = said_by.get(id.stringify()).unwrap_or(Json::null())
     row["archiveReminderDismissed"] = false
@@ -924,6 +996,7 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
     let mut max_active = num(field(ax, "last_active_at"))
     let mut last_active_json = field(ax, "last_active_at")
     let mine_of : Array[Json] = []
+    let comma_connects : Array[String] = []
     for mk in ms {
       let mx = shown.get(mk).unwrap()
       let la = num(field(mx, "last_active_at"))
@@ -936,7 +1009,16 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
         mine_of.push(st)
       }
       mine_of.append(spoke.get(mk).unwrap_or([]))
+      match field(mx, "connect") {
+        String(c) if c != "" && c != "chat" => comma_connects.push(c)
+        _ => ()
+      }
     }
+    match from {
+      Some(f) => collect_thread_connects(f.thread, f.sessions, comma_connects)
+      None => ()
+    }
+    append_personal_comma_owners(known, comma_connects, mine_of)
     let people_arr : Array[Json] = if ms.length() == 1 {
       if starter is Null { [] } else { [starter] }
     } else {

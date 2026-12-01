@@ -17,6 +17,8 @@ import "station_sys"
 import "station_whole"
 
 fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Result[Unit, String] {
+  self.data_dir = ctx.data
+  self.sep = ctx.sep
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
   let cfg = build_whole_core_config(ctx, now_secs)
   let verify_fn = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
@@ -43,6 +45,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     }
   })
   wire_whole_remote_callbacks(ctx, core)
+  let rig_recheck_dirty : Array[Bool] = [false]
+  wire_whole_rig_persistence(core, ctx.cloud, ctx.ops_fs, ctx.data, ctx.sep, ctx.self_pid, recheck_dirty=Some(rig_recheck_dirty))
   // Watch `config.json` directory so external edits hot-reload `disabledRuntimes` via `ConfigFile::listen`.
   match core.config_file {
     Some(cfg_file) => {
@@ -64,8 +68,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     Err(e) => return Err("failed to open ReplicaOsRuntime: " + e)
   }
   let devices = station_whole::DevicesOsRuntime::new()
-  let terminals = station_whole::TerminalsOsRuntime::new(ctx.data)
-  let logins = station_whole::LoginsOsRuntime::new(None)
+  let logins = station_whole::LoginsOsRuntime::new(None, data_dir=ctx.data)
   let hold_hub = station_browser::AgentHoldHubPort::{
     people_views: fn(_sid : String) -> Array[station_browser::ScreenWatcherView] { [] },
     has_taken_view: fn(_sid : String) -> Bool { false },
@@ -478,9 +481,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       Err(e) => Err(e)
     }
   })
-  core.agents.comma_memory_managed_fn = Some(fn(skey : String) -> Bool {
-    connects.comma_task_memory(skey).is_some()
-  })
   if core.config.assets_dir.length() > 0 {
     core.agents.assets_dir_override = Some(core.config.assets_dir)
   }
@@ -506,9 +506,10 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
         "devices",
         base_codec::json_obj([
           ("registered", base_codec::json_int(count_registered_devices_sql(core.store))),
-          ("terminals", base_codec::json_int(terminals.live_count())),
+          // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
+          ("terminals", base_codec::json_int(0)),
           ("logins", base_codec::json_int(logins.live_count())),
-          ("pendingKills", base_codec::json_int(devices.pending_kill_count() + terminals.pending_kill_count() + logins.pending_kill_count())),
+          ("pendingKills", base_codec::json_int(devices.pending_kill_count() + logins.pending_kill_count())),
         ]),
       ),
       (
@@ -569,10 +570,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let mcp_pending = station_whole::McpPendingTable::new()
   let remote_outbox = station_whole::RemoteTaskOutbox::new(ctx.data, core.agents.jobs.fs)
   let mcp_defer_capture = station_whole::DeferredMcpCapture::new()
+  let local_previews = LocalPreviewState::new()
   let mcp_srv = station_http::HttpServer::with_defaults(ctx.mux_door)
   mcp_srv.set_conn_closed_hook(
     Some(fn(cid : Int) -> Unit {
       on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid)
+      local_preview_on_conn_closed(ctx, local_previews, cid)
       match self.state_opt {
         Some(st) => st.sessions_host.on_mcp_conn_closed(cid)
         None => ()
@@ -619,6 +622,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   mcp_cb_cell[0] = Some(mcp_cb)
   let now0 = host_shim::now_ms()
   let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
+  let seen_devices_path = nodepath::join(ctx.sep, [station_cloud::mesh_dir(ctx.data, sep=ctx.sep), "seen-devices.json"])
+  let seen_devices = SeenDevices::open(ctx.ops_fs, seen_devices_path, ctx.self_pid, sep=ctx.sep)
   let no_browser_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-browser"])
   let accounts_logins = station_whole::AccountsLoginManager::production(no_browser_dir=Some(no_browser_dir))
   if station_sys::os_name() == "darwin" {
@@ -652,7 +657,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),
     replica_runner: ReplicaDaemonRunner::new(),
     devices: devices,
-    terminals: terminals,
     logins: logins,
     accounts_logins: accounts_logins,
     quota_generations: Map::new(),
@@ -684,17 +688,21 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     replica_before_store_ok: false,
     mcp_srv: mcp_srv,
     mcp_cb: mcp_cb,
+    local_previews: local_previews,
     mcp_pending: mcp_pending,
     remote_outbox: remote_outbox,
     serve: station_mesh::ServeEndpoint::new(),
     admin_conns: Map::new(),
     seen_members: seen_members,
+    seen_devices: seen_devices,
     admin_streams: Map::new(),
     proxy_streams: Map::new(),
     proxy_by_sock: Map::new(),
+    rig_recheck_dirty: rig_recheck_dirty,
+    next_grants_retry_ms: 0L,
+    prev_rig_owners: snapshot_rig_owners(ctx.cloud, (host_shim::wall_ms() / 1000L).to_double()),
     drive_rpc_puts: Map::new(),
-    rig_put_streams: Map::new(),
-    w17e4d: W17e4dRuntime::new(),
+    updates_restore: UpdatesRestoreRuntime::new(),
     secret_runs: secret_runs,
     peer_inbound: PeerInboundState::new(),
     memory_sync: WholeMemorySyncManager::production(),
@@ -715,6 +723,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     bg_sids: BgSidAllocator::new(),
     station_marks: station_marks,
     marks_write_seq: 0,
+    rig_meet_tracker: RigMeetTracker::new(),
     sessions_host: WholeSessionsHostBridge::new(
       ctx.data,
       ctx.sep,
@@ -730,6 +739,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   })
   st_made.core.api.hooks.on_session_evict = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
     st_made.sessions_host.evict_session(ctx, st_made, key)
+  })
+  st_made.core.api.hooks.on_job_stop = Some(fn(job_id : String) -> Result[Unit, String] {
+    st_made.sessions_host.stop_job(job_id)
   })
   st_made.core.api.hooks.on_session_warm = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
     st_made.sessions_host.warm_session(ctx, st_made, key)
@@ -765,8 +777,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       None => return false
     }
     let at_idx = station_connects::str_index_of(cid, "@", 0)
-    let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
-    let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+    let cb = cid.to_bytes()
+    let raw_id = if at_idx > 0 { station_common::slice_bytes_str(cb, 0, at_idx) } else { cid }
+    let raw_origin = if at_idx > 0 { station_common::slice_bytes_str(cb, at_idx + 1, cb.length()) } else { rec.station }
     let ws_for = match connect_meta.get(cid) {
       Some(m) => m.ws
       None => core.config.home_workspace
@@ -798,7 +811,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
   })
   core.api.hooks.on_updates_wait_changed = Some(fn(check_after : Bool) -> Unit {
-    w17e4d_trigger_wait_feed_check(ctx, st_made, check_after)
+    upd_restore_trigger_wait_feed_check(ctx, st_made, check_after)
   })
   core.api.hooks.on_copies_restore = Some(fn(
     ws : String,
@@ -810,12 +823,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     start_copies_restore_job(ctx, st_made, ws, origin, gen, from_kind, from_id)
   })
   core.api.hooks.copies_restoring_json = Some(fn(ws : String) -> Option[base_codec::Json] {
-    w17e4d_copies_overview_json(ctx, st_made, ws)
+    upd_restore_copies_overview_json(ctx, st_made, ws)
   })
   core.api.hooks.on_xshare_reconcile = Some(fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
-    w17e4d_reconcile_xshare_host(ctx, st_made, own_ws, host_st, target_ws)
+    xshare_reconcile_host(ctx, st_made, own_ws, host_st, target_ws)
   })
-  w17e4d_follow_started_on_boot(ctx, st_made)
+  upd_restore_follow_started_on_boot(ctx, st_made)
   replica_daemon_wire_hooks(ctx, st_made)
   self.state_opt = Some(st_made)
   Ok(())
@@ -943,7 +956,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
                           err_sb.write_string(s)
                           err_bytes = err_bytes + s.to_bytes().length()
                         } else {
-                          err_sb.write_string(station_connects::str_slice(s, 0, rem))
+                          err_sb.write_string(station_common::slice_bytes_str(s.to_bytes(), 0, rem))
                           err_bytes = err_cap
                         }
                       }
@@ -1008,9 +1021,18 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
         runners=live_runners,
         wait_ms=5000,
         now_ms=w_now,
+        adopt_jobs=false,
       ) {
         Ok(_) => {
           let _ = read_opened.fetch_add(1)
+          let flush_errs = attach_rig_adds_sqlite_persistence(ctx.rig_adds, st.core)
+          for fi in 0..<flush_errs.length() {
+            ctx.log("[rigs] " + flush_errs[fi])
+          }
+          rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
+          rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
+          // Put back any Kiro sign-in left set aside by a station that ended mid-sign-in once the predecessor is gone.
+          st.accounts_logins.restore_kiro_profiles(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
           match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
             Ok(_) => ()
             Err(e) => {
@@ -1020,10 +1042,11 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             }
           }
           ctx.sync_rescue_trust_now()
+          let _ = sync_rig_workspace_memberships(ctx.cloud, st.core.rig, st.prev_rig_owners, (host_shim::wall_ms() / 1000L).to_double())
           st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
           recover_pending_workspace_join(ctx, st)
           run_pending_project_rename_continuations(ctx, st)
-          w17e4d_on_predecessor_gone(ctx, st)
+          upd_restore_on_predecessor_gone(ctx, st)
           // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
           st.remote_outbox.load_pending_closes(
             host_shim::now_ms(),
@@ -1080,9 +1103,10 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
                 "devices",
                 base_codec::json_obj([
                   ("registered", base_codec::json_int(count_registered_devices_sql(st.core.store))),
-                  ("terminals", base_codec::json_int(st.terminals.live_count())),
+                  // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
+                  ("terminals", base_codec::json_int(0)),
                   ("logins", base_codec::json_int(st.logins.live_count())),
-                  ("pendingKills", base_codec::json_int(st.devices.pending_kill_count() + st.terminals.pending_kill_count() + st.logins.pending_kill_count())),
+                  ("pendingKills", base_codec::json_int(st.devices.pending_kill_count() + st.logins.pending_kill_count())),
                 ]),
               ),
               (

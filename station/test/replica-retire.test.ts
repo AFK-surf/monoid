@@ -178,6 +178,7 @@ class Mesh {
     const answered = <T>(v: T): T => ((node.answer = Math.max(node.answer, JSON.stringify(v).length)), v);
     node.retire = new Retire({
       data,
+      store: node.store,
       here: () => nid,
       home: () => node.homeIs,
       roster: () => roster(),
@@ -387,7 +388,7 @@ test("a station retired: its chats, transcripts and rooms go on on the station p
   assert.equal(b.restores, 1);
   // (what goes along is in place on B before it starts again; what an install makes is not)
   assert.equal(readFileSync(join(there, "notes.md"), "utf8"), "what I was doing, more and more");
-  assert.equal(statSync(join(there, "notes.md")).nlink, 2, "linked to what was sent: its bytes not copied");
+  assert.equal(statSync(join(there, "notes.md")).nlink, 1, "copied rather than hardlinked to CAS blob");
   assert.equal(existsSync(join(there, "node_modules")), false, "a build's output stays behind");
   // (a retirement's transcript keeps its place under the workspace's own project there, not its room's: a chat handed over is
   // the one put under its room's)
@@ -838,8 +839,8 @@ test("what goes along: an archived chat's room whole, nothing of a directory not
   assert.equal(existsSync(join(to, "station.key")), false);
   assert.equal(readFileSync(join(to, "sessions", "chat", "chat:b", "workspace.tar.zst"), "utf8"), "packed");
   assert.equal(readlinkSync(join(to, "sessions", "chat", "chat:a", "workspace", "pic-link")), join(to, "sessions", "chat", "chat:a", "workspace", "uploads", "pic.png"));
-  // (linked to what was sent: its bytes not copied)
-  assert.equal(statSync(join(to, "sessions", "chat", "chat:b", "workspace.tar.zst")).ino, statSync(join(files, hashFile(join(room, "workspace.tar.zst")))).ino);
+  // (never hardlinked to immutable CAS blob)
+  assert.notEqual(statSync(join(to, "sessions", "chat", "chat:b", "workspace.tar.zst")).ino, statSync(join(files, hashFile(join(room, "workspace.tar.zst")))).ino);
   // put in again (started again after it): what is there with the same bytes stays
   const again = await place(to, g.index, files);
   assert.equal(again.placed, 0);
@@ -989,7 +990,7 @@ test("a linked worktree whose branch was deleted on its remote is made again wit
   assert.deepEqual(await rebuildGits(to, join(to, "repos"), index, files, gitAsync), { made: 1, failed: 0 });
   const there = join(to, wt.slice(from.length + 1));
   // (the clone it made keeps git from starting gc or maintenance by itself in it, ops/repo-branches.ts)
-  for (const [key, value] of [["gc.auto", "0"], ["gc.autodetach", "false"], ["maintenance.auto", "false"]]) assert.equal(git(join(to, "repos", "r"), "config", "--local", "--get", key!), value);
+  for (const [key, value] of [["gc.auto", "0"], ["gc.autodetach", "false"], ["maintenance.auto", "false"], ["repack.writebitmaps", "false"]]) assert.equal(git(join(to, "repos", "r"), "config", "--local", "--get", key!), value);
   assert.equal(git(there, "rev-parse", "HEAD"), y);
   assert.equal(git(there, "symbolic-ref", "--short", "HEAD"), "feat");
   git(there, "cat-file", "-e", `${x}^{commit}`);
@@ -1711,12 +1712,13 @@ test("a file put in place is linked to what was sent, no byte of it copied; the 
   const blob = (name: string) => join(files, hashFile(join(aws, name)));
   const ino = (path: string) => statSync(path).ino;
   assert.equal((await place(to, g.index, files)).missing, 0);
-  // (the first path of some bytes is linked to them; the second has its own file)
-  assert.equal(ino(join(there, "own.txt")), ino(blob("own.txt")), "linked to what was sent");
-  assert.equal(ino(join(there, "same-1.txt")), ino(blob("same-1.txt")));
+  // (never hardlinked to immutable CAS blobs; each placed path has its own inode)
+  assert.notEqual(ino(join(there, "own.txt")), ino(blob("own.txt")), "never hardlinked to CAS blob");
+  assert.notEqual(ino(join(there, "same-1.txt")), ino(blob("same-1.txt")), "never hardlinked to CAS blob");
   assert.notEqual(ino(join(there, "same-2.txt")), ino(join(there, "same-1.txt")), "two paths, two files");
   appendFileSync(join(there, "same-1.txt"), ", changed in place");
   assert.equal(readFileSync(join(there, "same-2.txt"), "utf8"), "the same bytes", "one written in place leaves the other");
+  assert.equal(readFileSync(blob("same-1.txt"), "utf8"), "the same bytes", "CAS blob remains immutable");
   writeFileSync(join(there, "same-1.txt"), "the same bytes");
   // placed again: what is there stays
   const inos = ["own.txt", "same-1.txt", "same-2.txt"].map((n) => ino(join(there, n)));

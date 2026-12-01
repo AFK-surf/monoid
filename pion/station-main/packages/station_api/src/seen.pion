@@ -105,31 +105,6 @@ pub fn job_seen(store : SeenStore, viewer : Viewer, id : String) -> Bool {
   }
 }
 
-/// Screen source visibility metadata.
-pub struct ScreenVisibility {
-  pub user_tab : Bool
-  pub opened_by : Option[String]
-  pub workspace : Option[Option[String]]
-}
-
-pub fn screen_seen(store : SeenStore, viewer : Viewer, src : ScreenVisibility) -> Bool {
-  if src.user_tab {
-    return true
-  }
-  match src.opened_by {
-    Some(session_key) => {
-      if session_key.length() > 0 {
-        return session_seen(store, viewer, session_key)
-      }
-    }
-    None => ()
-  }
-  match src.workspace {
-    Some(ws) => sees_workspace(viewer, ws)
-    None => true
-  }
-}
-
 /// Extract `(kind, decoded_id)` from `/sessions/:key...`, `/threads/:id...`, or `/jobs/:id...`.
 fn parse_named_resource(path : String) -> Option[(String, String)] {
   let parts = path.split("/")

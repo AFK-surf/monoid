@@ -21,6 +21,7 @@ import "readops_local"
 import "readops_views"
 import "sql_db"
 import "station_api"
+import "station_common"
 
 /// The status an armed read answers with after recording its job (never sent to anyone).
 pub let OFFLOADED : Int = 599
@@ -114,7 +115,7 @@ pub fn run_offloaded_read(
 ) -> String {
   let ask = match base_codec::json_parse(ask_text) {
     base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(_) => return offload_error(station_api::ApiError::new(500, "a read's ask did not parse"))
+    base_codec::JsonParseResult::Err(_) => return offload_error(api_internal("a read's ask did not parse"))
   }
   let client = state.client
   let run = fn() -> Result[base_codec::Json, readops_core::ReadError] {
@@ -168,24 +169,15 @@ fn offload_error(e : station_api::ApiError) -> String {
 fn offload_decode_error(text : String) -> station_api::ApiError {
   match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(v) => {
-      let status = match base_codec::json_get(v, "status") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int()
-        _ => 500
-      }
-      let message = match base_codec::json_get(v, "message") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => "read failed"
-      }
-      let no_cache = match base_codec::json_get(v, "noCache") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
+      let status = jint_or(v, "status", 500)
+      let message = station_common::json_str_field(v, "message").unwrap_or("read failed")
+      let no_cache = station_common::json_bool_field(v, "noCache").unwrap_or(false)
       match base_codec::json_get(v, "raw") {
         Some(raw) => station_api::ApiError::json(status, raw, no_cache=no_cache)
         None => station_api::ApiError::{ status: status, message: message, no_cache: no_cache, raw_body: None }
       }
     }
-    base_codec::JsonParseResult::Err(_) => station_api::ApiError::new(500, "a read worker's answer did not parse")
+    base_codec::JsonParseResult::Err(_) => api_internal("a read worker's answer did not parse")
   }
 }
 
@@ -258,20 +250,20 @@ fn offload_start(
       }
       let st = match whole_store.require_open() {
         Ok(s) => s
-        Err(e) => return done(station_api::RouteResult::err(station_api::ApiError::new(503, e)))
+        Err(e) => return done(station_api::RouteResult::err(api_unavail(e)))
       }
       if attempt >= OFFLOAD_ATTEMPTS {
-        return done(station_api::RouteResult::err(station_api::ApiError::new(503, "readops index preparation did not converge")))
+        return done(station_api::RouteResult::err(api_unavail("readops index preparation did not converge")))
       }
       match ro_settle_pending(st.db, budget, rest) {
         Ok(true) => offload_start(submit, wanted, whole_store, name, ask_text, attempt + 1, budget, done, now)
-        Ok(false) => done(station_api::RouteResult::err(station_api::ApiError::new(503, rest)))
+        Ok(false) => done(station_api::RouteResult::err(api_unavail(rest)))
         Err(e) => done(station_api::RouteResult::err(e))
       }
     } else if kind == "e" {
       done(station_api::RouteResult::err(offload_decode_error(rest)))
     } else {
-      done(station_api::RouteResult::err(station_api::ApiError::new(500, "a read worker gave no answer")))
+      done(station_api::RouteResult::err(api_internal("a read worker gave no answer")))
     }
   })
   if took == REFUSED {
@@ -358,10 +350,7 @@ fn ReadWorker::checkpoint_connection(self : ReadWorker, opened : Int) -> Result[
       Err(e) => return Err("a read worker could not open the store for checkpoint: " + e.message)
     }
   }
-  match self.ckpt_db {
-    Some(d) => Ok(d)
-    None => Err("the station's store is not open yet")
-  }
+  match self.ckpt_db { Some(d) => Ok(d), None => Err("the station's store is not open yet") }
 }
 
 /// Runs one offloaded read (`name`, `ask_text`) or hard `TRUNCATE` WAL checkpoint (`"wal_checkpoint"`)
@@ -373,7 +362,7 @@ pub fn ReadWorker::run(self : ReadWorker, opened : Int, name : String, ask_text 
       Ok(db) => {
         match db.exec("PRAGMA busy_timeout = 1000") {
           Ok(_) => ()
-          Err(e) => return offload_error(station_api::ApiError::new(500, "wal_checkpoint busy_timeout failed: " + e.message))
+          Err(e) => return offload_error(api_internal("wal_checkpoint busy_timeout failed: " + e.message))
         }
         let ckpt_res = db.all_ordered("PRAGMA wal_checkpoint(TRUNCATE)", [])
         match db.exec("PRAGMA busy_timeout = 0") {
@@ -389,15 +378,15 @@ pub fn ReadWorker::run(self : ReadWorker, opened : Int, name : String, ask_text 
           } else {
             "o" + base_codec::json_stringify(base_codec::json_obj(rows[0]))
           }
-          Err(e) => offload_error(station_api::ApiError::new(500, "wal_checkpoint(TRUNCATE) failed: " + e.message))
+          Err(e) => offload_error(api_internal("wal_checkpoint(TRUNCATE) failed: " + e.message))
         }
       }
-      Err(msg) => offload_error(station_api::ApiError::new(503, msg))
+      Err(msg) => offload_error(api_unavail(msg))
     }
   }
   match self.connection(opened) {
     Ok(db) => run_offloaded_read(db, self.state, self.data_dir, self.sep, name, ask_text)
-    Err(msg) => offload_error(station_api::ApiError::new(503, msg))
+    Err(msg) => offload_error(api_unavail(msg))
   }
 }
 
@@ -434,5 +423,5 @@ pub fn wal_ckpt_can_start(
 
 /// What a worker answers for a job it did not run (`cancelled`, `timed out`), as an envelope.
 pub fn offload_not_run(why : String) -> String {
-  offload_error(station_api::ApiError::new(503, "the read was " + why))
+  offload_error(api_unavail("the read was " + why))
 }

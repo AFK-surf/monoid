@@ -31,7 +31,7 @@ const member = viewer("dev@example.com", "member");
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 
-async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; review?: AccountsDeps["reviewUndecided"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean } = {}) {
+async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; review?: AccountsDeps["reviewUndecided"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; loginBack?: AccountsDeps["loginBack"] } = {}) {
   const data = o.data ?? temp("routes");
   const path = join(data, "config.json");
   if (!existsSync(path)) {
@@ -79,6 +79,7 @@ async function rig(o: { approval?: string; data?: string; store?: Store; quota?:
     workspaces: () => o.workspaces ?? [],
     shared: o.shared,
     urls: o.urls,
+    loginBack: o.loginBack,
     ...(o.claudeVersion !== undefined ? { claudeVersion: () => o.claudeVersion! } : {}),
   });
   accounts.start();
@@ -2606,6 +2607,204 @@ test("what a profile can decide with is probed once for its key, not on every ch
     assert.equal(probes, 10);
   } finally {
     await again?.close();
+    await t.close();
+  }
+});
+
+test("re-enabling a disabled subscription profile clears cooldown and triggers quota refresh", async () => {
+  const data = temp("sub-reenable");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{
+      id: "cc",
+      name: "Claude Sub",
+      runtime: "claude",
+      home: "homes/cc",
+      access: { kind: "subscription" },
+      enabled: true,
+    }],
+    connects: [],
+  }));
+  const gone: string[] = [];
+  const back: string[] = [];
+  let quotaReads = 0;
+  const t = await rig({
+    data,
+    hub: {
+      accounts: { setHealth: () => {}, healthOf: () => ({}) },
+      profileGone: async (id) => { gone.push(id); },
+    },
+    loginBack: (id) => { back.push(id); },
+    readQuota: async () => {
+      quotaReads++;
+      return { state: "ok", windows: [], detail: "ok", checkedAt: Date.now() };
+    },
+  });
+  try {
+    assert.equal((await t.call("PUT", "/profiles/cc", { enabled: false }))[0], 200);
+    assert.equal(t.view("cc")!.enabled, false);
+    assert.deepEqual(gone, ["cc"]);
+    assert.equal(back.length, 0);
+
+    assert.equal((await t.call("PUT", "/profiles/cc", { enabled: true }))[0], 200);
+    assert.equal(t.view("cc")!.enabled, true);
+    assert.ok(back.includes("cc"), "re-enabling clears login cooldown immediately");
+    await until(() => quotaReads > 0, "quota refreshed after re-enabling subscription");
+  } finally {
+    await t.close();
+  }
+});
+
+test("sharedChanged on a host-disabled borrowed subscription moves sessions off without lending credentials", async () => {
+  const data = temp("borrowed-disabled-changed");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{
+      id: "bx",
+      runtime: "codex",
+      home: "homes/bx",
+      access: { kind: "subscription" },
+      enabled: false,
+      share: { id: "s1", borrowed: true, host: "H", hostOff: true },
+    }],
+    connects: [],
+  }));
+  const gone: string[] = [];
+  let statusCalls = 0;
+  let lendCalls = 0;
+  const t = await rig({
+    data,
+    hub: { accounts: { setHealth: () => {}, healthOf: () => ({}) }, profileGone: async (id) => { gone.push(id); } },
+    shared: {
+      status: async () => { statusCalls++; return { check: { state: "ok", detail: "host", models: null, checkedAt: 1 }, quota: null }; },
+      lendCodex: async () => { lendCalls++; return Date.now() + 86_400_000; },
+      view: () => null,
+    },
+  });
+  try {
+    await t.accounts.sharedChanged("bx", false);
+    assert.deepEqual(gone, ["bx"]);
+    assert.equal(statusCalls, 0);
+    assert.equal(lendCalls, 0);
+  } finally {
+    await t.close();
+  }
+});
+
+test("PUT /profiles/:id disabledModels toggles per-profile models without re-checking provider or affecting sibling profiles", async () => {
+  const data = temp("disabled-models");
+  writeFileSync(
+    join(data, "config.json"),
+    JSON.stringify({
+      profiles: [
+        { id: "p1", runtime: "claude", home: "homes/p1", access: { kind: "subscription" } },
+        { id: "p2", runtime: "claude", home: "homes/p2", access: { kind: "subscription" } },
+        { id: "m1", runtime: "claude", home: "homes/m1", machine: true, access: { kind: "subscription" } },
+      ],
+      connects: [],
+    }),
+  );
+  let checks = 0;
+  const check = async () => {
+    checks += 1;
+    return { state: "ok", detail: "ok", models: ["claude-opus-5-5", "claude-sonnet-5"], checkedAt: 0 };
+  };
+  const t = await rig({ data, check });
+  try {
+    await t.accounts.check("p1");
+    await t.accounts.check("p2");
+    await t.accounts.check("m1");
+    assert.equal(checks, 3);
+
+    const [badStatus] = await t.call("PUT", "/profiles/p1", { disabledModels: [123] });
+    assert.equal(badStatus, 400);
+
+    const [status] = await t.call("PUT", "/profiles/p1", { disabledModels: ["claude-sonnet-5"] });
+    assert.equal(status, 200);
+    await settle();
+    assert.equal(checks, 3, "updating only disabledModels skips external provider check");
+    assert.deepEqual(t.view("p1")!.models, ["claude-opus-5-5"]);
+    assert.deepEqual(t.view("p1")!.disabledModels, ["claude-sonnet-5"]);
+    assert.deepEqual(t.view("p2")!.models, ["claude-opus-5-5", "claude-sonnet-5"]);
+    assert.equal(t.view("p2")!.disabledModels, undefined);
+
+    // Machine login profiles can also toggle disabledModels.
+    const [mStatus] = await t.call("PUT", "/profiles/m1", { disabledModels: ["claude-opus-5-5"] });
+    assert.equal(mStatus, 200);
+    assert.deepEqual(t.view("m1")!.models, ["claude-sonnet-5"]);
+    assert.deepEqual(t.view("m1")!.disabledModels, ["claude-opus-5-5"]);
+
+    // Adding a previously disabled model re-enables it.
+    const [addStatus] = await t.call("PUT", "/profiles/p1", { addModel: "claude-sonnet-5" });
+    assert.equal(addStatus, 200);
+    assert.deepEqual(t.view("p1")!.models, ["claude-sonnet-5", "claude-opus-5-5"]);
+    assert.equal(t.view("p1")!.disabledModels, undefined);
+  } finally {
+    await t.close();
+  }
+});
+
+test("PUT /profiles/:id disabledModels re-probes decision capability when a profile has one", async () => {
+  const data = temp("disabled-decision");
+  writeFileSync(
+    join(data, "config.json"),
+    JSON.stringify({
+      profiles: [
+        { id: "ds", home: "homes/ds", access: { kind: "api-provider", provider: "deepseek", key: "sk-test" } },
+      ],
+      connects: [],
+    }),
+  );
+  let checks = 0;
+  let discoveries = 0;
+  const check = async () => {
+    checks += 1;
+    return { state: "ok", detail: "ok", models: ["deepseek-v4-flash", "deepseek-v4"], checkedAt: 0 };
+  };
+  const discover = async (p: any) => {
+    discoveries += 1;
+    const base = p.models.length > 0 ? (p.models as string[]) : ["deepseek-v4-flash", "deepseek-v4"];
+    const enabled = base.filter((m) => !(p.disabledModels ?? []).includes(m));
+    const { fingerprint } = await import("../src/sessions/decision.ts");
+    return {
+      state: enabled.length > 0 ? "ready" : "unsupported",
+      detail: "ok",
+      reason: enabled.length > 0 ? "found" : "none_verified",
+      model: enabled[0] ?? null,
+      provider: enabled.length > 0 ? ("chat_logprobs" as const) : null,
+      models: enabled,
+      fingerprint: fingerprint(p),
+    };
+  };
+  const t = await rig({ data, check, discover });
+  try {
+    await t.accounts.check("ds");
+    assert.equal(checks, 1);
+    assert.equal(discoveries, 1);
+    assert.deepEqual(t.accounts.decisionModels().map((m) => m.id).sort(), ["deepseek-v4", "deepseek-v4-flash"]);
+
+    // Disabling one model re-probes decision capability.
+    const [status] = await t.call("PUT", "/profiles/ds", { disabledModels: ["deepseek-v4-flash"] });
+    assert.equal(status, 200);
+    await until(
+      () => discoveries === 2 && t.accounts.decisionModels().map((m) => m.id).join(",") === "deepseek-v4",
+      "decision capability re-probed after disabling model",
+    );
+    assert.equal(checks, 2);
+
+    // Disabling all models transitions decision state to unsupported, and re-enabling still re-probes.
+    const [sAll] = await t.call("PUT", "/profiles/ds", { disabledModels: ["deepseek-v4-flash", "deepseek-v4"] });
+    assert.equal(sAll, 200);
+    await until(
+      () => discoveries === 3 && t.accounts.decisionModels().length === 0,
+      "decision capability re-probed after disabling all models",
+    );
+
+    const [sRe] = await t.call("PUT", "/profiles/ds", { disabledModels: [] });
+    assert.equal(sRe, 200);
+    await until(
+      () => discoveries === 4 && t.accounts.decisionModels().map((m) => m.id).sort().join(",") === "deepseek-v4,deepseek-v4-flash",
+      "decision capability re-probed after re-enabling models",
+    );
+  } finally {
     await t.close();
   }
 });

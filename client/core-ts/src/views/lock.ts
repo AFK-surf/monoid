@@ -1418,7 +1418,7 @@ export function refusedAgain(inner: Inner, ws: string): void {
 function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown }): CoreError | null {
   if (inner.provider.kind !== "stillfail") return null;
   const p = part(inner, ws);
-  heardRefused(inner, ws, told?.person);
+  heardRefused(inner, ws, told?.person, station);
   heardTail(inner, ws, told?.entries);
   heardOut(inner, ws, told?.out);
   heardOwnOnPage(inner, ws, told?.person);
@@ -1720,7 +1720,7 @@ export function offOwnLock(inner: Inner, ws: string): boolean {
   // to ask by what it held before, an admin; 2026-11-14, the side run of f6cfdf7af1, N: 「…或请其管理员…」 then
   // `lock.pair` "this device waits in no workspace" a moment before it knew).
   // (only until the person's lock here has heard of one: then it says, `standing` below)
-  const told = inner.adb.personal().standing(sub) === "none" ? (refusedChains.get(inner)?.get(sub) ?? []) : [];
+  const told = inner.adb.personal().standing(sub) === "none" ? [...(refusedChains.get(inner)?.get(sub)?.values() ?? [])].flat() : [];
   if (told.length > 0) {
     const me = inner.adb.personal().keyId(sub);
     if (!told.some((c) => me !== null && checkChain(c, sub)?.devices.has(me) === true)) return true;
@@ -2365,17 +2365,61 @@ export function tellStations(inner: Inner, sub: string, chain: Entry[]): void {
   }
 }
 
-/// The chains of each person's own lock the stations that refused this device told (`person`), the latest: what a
-/// device not let in anywhere knows of its person's lock with no cloud (who may let it in face to face).
-const refusedChains = new WeakMap<Inner, Map<string, Entry[][]>>();
-function heardRefused(inner: Inner, ws: string, person: unknown): void {
+/// The chains of each person's own lock the stations that refused this device told (`person`), the latest of each
+/// station's, by station: what a device not let in anywhere knows of its person's lock with no cloud (who may let it in
+/// face to face), and what a read of them all hears of each that refuses it (`personalStations`), its own word, never
+/// another station's.
+const refusedChains = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
+/// `station`: the one that refused: what it told is its word (`personalStations` `words`), numbered as it lands (a
+/// station refuses a device as its link opens, so what it tells is its word as of then, not as of a request's start).
+function heardRefused(inner: Inner, ws: string, person: unknown, station: string): void {
   const sub = inner.workspaces.owner(ws);
   if (sub === null || !Array.isArray(person)) return;
   const chains = person.map((c) => arr(get(c, "entries")) as Entry[]).filter((c) => c.length > 0);
   let m = refusedChains.get(inner);
   if (!m) refusedChains.set(inner, (m = new Map()));
-  m.set(sub, chains);
+  let of = m.get(sub);
+  if (!of) m.set(sub, (of = new Map()));
+  of.set(station, chains);
+  said(inner, sub, `${ws}/${station}`, chains, nextWord(inner));
   inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains), { log: "Unhandled", message: "personal lock heard of a refusal" }));
+}
+
+/// What each station of a person's said last of their own lock this run, its own word, by its address (a station of
+/// several workspaces is asked in each): an answer to a read of it, or a refusal of this device telling the chains it
+/// keeps (one telling none says nothing). Per core. Each word is put by its number (`nextWord`, `wordNos`): a read's as
+/// it began, a refusal's as it landed. An answer to a read begun before another word of the same address, landing
+/// after it, is an older word and puts nothing (false), so a station's latest word is never undone by one it said
+/// earlier.
+const wordsOf = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
+/// When each of those words was said (seconds, this device's clock), by address alike.
+const wordsAtOf = new WeakMap<Inner, Map<string, Map<string, number>>>();
+const wordNos = new WeakMap<Inner, { last: number; by: Map<string, Map<string, number>> }>();
+/// The number of a read of a person's own lock begun now, or of a refusal landed now: one counter a core.
+function nextWord(inner: Inner): number {
+  let w = wordNos.get(inner);
+  if (w === undefined) wordNos.set(inner, (w = { last: 0, by: new Map() }));
+  return ++w.last;
+}
+function said(inner: Inner, sub: string, address: string, chains: Entry[][], n: number): boolean {
+  let w = wordNos.get(inner);
+  if (w === undefined) wordNos.set(inner, (w = { last: 0, by: new Map() }));
+  const nos = w.by;
+  let no = nos.get(sub);
+  if (no === undefined) nos.set(sub, (no = new Map()));
+  if (n < (no.get(address) ?? 0)) return false;
+  no.set(address, n);
+  let a = wordsAtOf.get(inner);
+  if (a === undefined) wordsAtOf.set(inner, (a = new Map()));
+  let at = a.get(sub);
+  if (at === undefined) a.set(sub, (at = new Map()));
+  at.set(address, now(inner));
+  let m = wordsOf.get(inner);
+  if (m === undefined) wordsOf.set(inner, (m = new Map()));
+  let of = m.get(sub);
+  if (of === undefined) m.set(sub, (of = new Map()));
+  of.set(address, chains);
+  return true;
 }
 
 /// The last entries of the lock a station refusing this device told, as they go on from an entry of the lock held here
@@ -2397,6 +2441,29 @@ function heardTail(inner: Inner, ws: string, raw: unknown): void {
   if (tail.every((e) => known.has(hashOf(e))) || entryHash(entries[0]!) !== was.head.genesis) return;
   const last = entries[entries.length - 1]!;
   inner.runner.fork(hold(inner, ws, sub, { seq: last.seq, hash: entryHash(last), genesis: was.head.genesis }, entries, was.seen ?? null));
+}
+
+/// A station's refusal of `sub`'s own lock as it is brought, said: one keeping as many locks of theirs as it keeps
+/// (`person_full`, station/src/mesh/person-chains.ts `CHAINS_A_PERSON`) names the station and the step its owner takes
+/// there; any other is a lock at odds, `lock_refused`, as the station said it.
+/// The refusal said of what stations answered: one keeping as many of the person's locks as it keeps first (its step
+/// is the one the person can take), else the first lock at odds.
+function refusalOf<A>(answers: Result.Result<A, CoreError>[]): Result.Result<A, CoreError> | undefined {
+  return answers.find((r) => r._tag === "Failure" && r.failure.code === "person_full") ?? answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
+}
+
+function personRefusal(e: CoreError): CoreError {
+  return e.code === "person_full" ? e : new CoreError("lock_refused", e.message, 409);
+}
+
+/// `sub`'s own lock brought to station `at` (POST /lock/person): its `person_full` said with that station named, as
+/// the answers a call gathers are not in the stations' order (`answersOf` leaves out those that did not answer).
+function bringPerson(inner: Inner, sub: string, at: StationAddr, body: unknown): Effect.Effect<unknown, CoreError> {
+  return Effect.mapError(inner.stations.requests.call(at, "POST", "/lock/person", body, { quiet: true }), (e) => {
+    if (e.code !== "person_full") return e;
+    const name = str(arr(get(view(inner, at.workspace), "stations")).find((s) => s?.id === at.station)?.name) || at.station.slice(0, 8);
+    return new CoreError("person_full", t("core-misc.personal.full", { station: name, account: sub }), 409);
+  });
 }
 
 /// The stations of `sub`'s linked workspaces here, each once (one in two of them is asked in the first).
@@ -2467,7 +2534,7 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
     inner.runner.fork(Effect.ignore(inner.stations.requests.call(other, "POST", "/lock/person", { chain }, { quiet: true }), { log: "Unhandled", message: "personal lock brought to a station of another workspace" }));
   }
   const hashes = new Set(stated.bodies.map((b) => bodyHash(b)));
-  const answering = answersOf(inner, at.map((a) => inner.stations.requests.call(a, "POST", "/lock/person", { chain, bodies: stated.bodies }, { quiet: true })), tookOrRefused, at.map(String));
+  const answering = answersOf(inner, at.map((a) => bringPerson(inner, sub, a, { chain, bodies: stated.bodies })), tookOrRefused, at.map(String));
   const decide = (answers: Result.Result<unknown, CoreError>[]): Effect.Effect<number | null, CoreError> => {
     const took = answers.filter((r) => r._tag === "Success" && !arr(get(r.success, "refused")).some((x) => hashes.has(get(x, "hash") as string))).length;
     if (took > 0) {
@@ -2476,8 +2543,8 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
       for (const e of chain) shown.add(hashOf(e));
       return Effect.succeed(took);
     }
-    const refused = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
-    return refused !== undefined && refused._tag === "Failure" ? Effect.fail(new CoreError("lock_refused", refused.failure.message, 409)) : Effect.succeed(0);
+    const refused = refusalOf(answers);
+    return refused !== undefined && refused._tag === "Failure" ? Effect.fail(personRefusal(refused.failure)) : Effect.succeed(0);
   };
   if (within === undefined) return Effect.flatMap(answering, decide);
   return Effect.flatMap(within.first(answering), (r): Effect.Effect<number | null | { later: Effect.Effect<number | null, CoreError> }, CoreError> =>
@@ -2488,6 +2555,8 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
 const answeredOf = new WeakMap<Inner, Map<string, Set<string>>>();
 /// Whether every recent station answered during the most recent fresh read of `sub`'s own lock.
 const freshAnsweredOf = new WeakMap<Inner, Map<string, boolean>>();
+/// Whether every recent station of the workspaces asked (linked now) answered it.
+const reachedAnsweredOf = new WeakMap<Inner, Map<string, boolean>>();
 /// Of each person's own lock, per core (`personalStations` `carry`): what each station showed at its last read (by its
 /// address, the hashes of the chains it keeps), the entries a station showed or took this run, what was carried where.
 const personShown = new WeakMap<Inner, { last: Map<string, Map<string, Set<string>>>; shown: Map<string, Set<string>>; carried: Set<string> }>();
@@ -2531,13 +2600,17 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       const asked = personStations(inner, sub).filter((at) => only === undefined || at.toString() === only);
       const heard = heardOf(sub);
       const answeredNow = new Set<string>();
+      /// Those that refused this device in this read: what each told last is its answer.
+      const refusedNow = new Set<string>();
       const m = personShownOf(inner);
       const last = m.last.get(sub) ?? new Map<string, Set<string>>();
       m.last.set(sub, last);
       const shown = m.shown.get(sub) ?? new Set<string>();
       m.shown.set(sub, shown);
       // (what it keeps, for `carry`: the entries of every chain it answered with)
-      const kept = (at: StationAddr, answer: unknown) => Effect.sync(() => {
+      const kept = (at: StationAddr, answer: unknown, n: number) => Effect.sync(() => {
+        // (an answer older than what the station said since tells nothing of what it keeps now)
+        if (!said(inner, sub, at.toString(), arr(get(answer, "chains")).map((c) => arr(get(c, "entries")) as Entry[]), n)) return;
         const rawServes = get(answer, "serves");
         if (Array.isArray(rawServes) && typeof inner.workspaces?.of === "function") {
           const dk = part(inner, at.workspace).deviceKeys;
@@ -2565,29 +2638,43 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           // back for it alone, is asked again now. Nothing else would ask it until a lock of theirs next moved.
           if (!before && answered(sub)) inner.runner.fork(ownLockFor(inner, at.workspace));
         });
-        return Effect.tapError(Effect.tap(inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true }), (answer) => Effect.andThen(noted, kept(at, answer))), (e) => (e.code === "lock_unconfirmed" ? noted : Effect.void));
+        // (numbered as it begins: what it hears is the station's word as of then, `said`)
+        return Effect.suspend(() => {
+          const n = nextWord(inner);
+          return Effect.tapError(Effect.tap(inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true }), (answer) => Effect.andThen(noted, kept(at, answer, n))), (e) => (e.code === "lock_unconfirmed" ? Effect.andThen(Effect.sync(() => void refusedNow.add(at.station)), noted) : Effect.void));
+        });
       };
       return Effect.map(answersOf(inner, asked.map(ask), () => OTHERS_MS, asked.map(String)), (answers) => {
         if (only === undefined) {
           let fm = freshAnsweredOf.get(inner);
           if (fm === undefined) freshAnsweredOf.set(inner, (fm = new Map()));
           let allRecent = answeredNow.size > 0;
+          // (every station asked that may keep it answered: those of workspaces not linked, not asked, aside)
+          let reached = true;
           const atSec = now(inner);
           for (const [ws, owner] of inner.workspaces.owned()) {
             if (owner !== sub) continue;
+            const linked = workspaceLinked(inner, ws);
             for (const s of arr(get(view(inner, ws), "stations"))) {
               if (typeof s?.id === "string" && typeof s.last_seen === "number" && atSec - s.last_seen <= SEEN_SECS && !answeredNow.has(s.id)) {
                 allRecent = false;
+                if (linked) reached = false;
               }
             }
           }
           fm.set(sub, allRecent);
+          let rm = reachedAnsweredOf.get(inner);
+          if (rm === undefined) reachedAnsweredOf.set(inner, (rm = new Map()));
+          rm.set(sub, reached);
         }
         const ok = answers.filter((r) => r._tag === "Success");
         const refused = answers.some((r) => r._tag === "Failure" && r.failure.code === "lock_unconfirmed");
         // What the refusals told of it (this device not let in there yet), not the cloud's: alone where all refused, else
-        // beside what the others kept, so a chain told only in a refusal is taken now.
-        const told = refused ? refusedChains.get(inner)?.get(sub) : undefined;
+        // beside what the others kept, so a chain told only in a refusal is taken now. Each station's own, as it last
+        // told: one asked again only as the lock moves on (refused here at once) is not taken to say what another told.
+        const toldOf = refusedChains.get(inner)?.get(sub);
+        const theirs = [...refusedNow].flatMap((id) => toldOf?.get(id) ?? []);
+        const told = refused && theirs.length > 0 ? theirs : undefined;
         if (ok.length === 0) return told ?? null;
         const kept = ok.flatMap((r) => arr(get(r.success, "chains")).map((c) => arr(get(c, "entries")) as Entry[]));
         return told === undefined ? kept : [...kept, ...told];
@@ -2595,11 +2682,48 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
     },
     answered,
     freshAnswered: (sub) => freshAnsweredOf.get(inner)?.get(sub) === true,
+    reachedAnswered: (sub) => reachedAnsweredOf.get(inner)?.get(sub) === true,
+    unasked: (sub) => {
+      const at = now(inner);
+      // (a station also of a workspace linked is asked there)
+      const asked = new Set(personStations(inner, sub).map((a) => a.station));
+      const out: string[] = [];
+      for (const [ws, owner] of inner.workspaces.owned()) {
+        if (owner !== sub || workspaceLinked(inner, ws)) continue;
+        const recent = arr(get(view(inner, ws), "stations")).some((s) => typeof s?.id === "string" && !asked.has(s.id) && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS);
+        if (recent) out.push(str(get(view(inner, ws), "name")) || ws);
+      }
+      return out;
+    },
+    words: (sub) => {
+      const at = now(inner);
+      const required = new Set<string>();
+      // (of every workspace of theirs, those this device does not ask now too: one never asked says nothing, and so
+      // holds `replaced` back, as one asked that did not answer does)
+      for (const [ws, owner] of inner.workspaces.owned()) {
+        if (owner !== sub) continue;
+        for (const s of arr(get(view(inner, ws), "stations"))) {
+          if (typeof s?.id === "string" && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS) required.add(s.id);
+        }
+      }
+      const said = new Map<string, Entry[][]>();
+      // (a station of several workspaces may tell each its own: what it keeps is all of what each said last, so one
+      // address's word never takes another's out)
+      const saidAt = new Map<string, number>();
+      const ats = wordsAtOf.get(inner)?.get(sub);
+      for (const [address, chains] of wordsOf.get(inner)?.get(sub) ?? []) {
+        const id = address.slice(address.lastIndexOf("/") + 1);
+        said.set(id, [...(said.get(id) ?? []), ...chains]);
+        saidAt.set(id, Math.max(saidAt.get(id) ?? 0, ats?.get(address) ?? 0));
+      }
+      // (`listed`: the stations on the person's workspaces' lists now, as a read asks them, `personStations`)
+      return { required: [...required], said, at: saidAt, listed: personStations(inner, sub).map((a) => a.station) };
+    },
     bringBatch: (sub, chain, within) => {
       const asked = personStations(inner, sub);
       const answering = answersOf(
         inner,
-        asked.map((at) => Effect.map(inner.stations.requests.call(at, "POST", "/lock/person", { chain }, { quiet: true }), () => at.toString())),
+        asked.map((at) => Effect.map(bringPerson(inner, sub, at, { chain }), () => at.toString())),
         tookOrRefused,
         asked.map(String),
       );
@@ -2610,10 +2734,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           personShownOf(inner).shown.set(sub, shown);
           for (const e of chain) shown.add(hashOf(e));
         }
-        const refusedRes = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
-        const refused = refusedRes !== undefined && refusedRes._tag === "Failure"
-          ? new CoreError("lock_refused", refusedRes.failure.message, 409)
-          : null;
+        const refusedRes = refusalOf(answers);
+        const refused = refusedRes !== undefined && refusedRes._tag === "Failure" ? personRefusal(refusedRes.failure) : null;
         return Effect.succeed({ took, asked: asked.length, refused });
       };
       if (within === undefined) return Effect.flatMap(answering, decide);
@@ -2623,7 +2745,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       if (stated !== undefined) return bringStated(inner, sub, chain, within, stated);
       const asked = personStations(inner, sub);
       // (done once one took it: the others are brought it all the same, and keep each other level)
-      const answering = answersOf(inner, asked.map((at) => inner.stations.requests.call(at, "POST", "/lock/person", { chain }, { quiet: true })), tookOrRefused, asked.map(String));
+      const answering = answersOf(inner, asked.map((at) => bringPerson(inner, sub, at, { chain })), tookOrRefused, asked.map(String));
       const decide = (answers: Result.Result<unknown, CoreError>[]): Effect.Effect<number | null, CoreError> => {
         const took = answers.filter((r) => r._tag === "Success").length;
         if (took > 0) {
@@ -2634,8 +2756,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         }
         // Refused where it was heard (another device's entry got there first): said so, as the cloud's refusal was.
         // Else none took it (0), or none could be asked (null: they are none, a person's lock no station keeps).
-        const refused = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
-        return refused !== undefined && refused._tag === "Failure" ? Effect.fail(new CoreError("lock_refused", refused.failure.message, 409)) : Effect.succeed(asked.length === 0 ? null : 0);
+        const refused = refusalOf(answers);
+        return refused !== undefined && refused._tag === "Failure" ? Effect.fail(personRefusal(refused.failure)) : Effect.succeed(asked.length === 0 ? null : 0);
       };
       if (within === undefined) return Effect.flatMap(answering, decide);
       // A call a person waits on: as the stations stand at its wait's end, else the way to hear them still, the cloud
@@ -3001,10 +3123,17 @@ export function lockView(inner: Inner, ws: string): J {
         const d = f.devices.get(a.id) ?? (on === undefined ? undefined : { id: a.id, sub, kind: "app", label: on.label });
         const v = d === undefined ? null : device(d);
         const { group } = prefs.deviceParts(v?.label ?? "");
+        const ownerPerson = d !== undefined && d.sub !== sub ? people.get(d.sub) : undefined;
+        const ownerLock = d !== undefined && d.sub !== sub ? f.members.get(d.sub) : undefined;
+        const ownerText = d !== undefined && d.sub !== sub
+          ? (str(get(ownerPerson, "name")) || ownerLock?.email || str(get(ownerPerson, "email")) || null)
+          : null;
         return {
           id: a.id, showing: a.showing === true,
           kind: group !== null && /^(android|ios) /.test(group) ? "phone" : "computer",
           nameText: v?.nameText ?? t("web-pages.security.appDevice"),
+          ...(v?.appText ? { appText: v.appText } : {}),
+          ...(ownerText ? { ownerText } : {}),
           lastSeen: v?.lastSeen ?? null,
         };
       })
@@ -3025,6 +3154,9 @@ export function lockView(inner: Inner, ws: string): J {
   const root = movedHere(inner, ws) && role === "owner" && force.said !== "waiting" ? rootOf(inner, ws) : null;
   const rootText = root !== null && root.sub !== sub ? t("core-misc.lock.rootOnlyPage", { name: root.name }) : null;
   const onAgain = root !== null && root.sub === sub && force.said === "off" && !reopened;
+  const legacyOrigin = locked && root !== null && root.sub === sub && signs && force.said === "on"
+    ? legacyLockOrigin(force.settings?.origins)
+    : null;
   return {
     available: true,
     locked,
@@ -3075,6 +3207,7 @@ export function lockView(inner: Inner, ws: string): J {
     // it is off, the button that turns it on again (`lock.open`).
     ...(rootText !== null ? { rootText } : {}),
     ...(onAgain ? { onAgainText: t("core-misc.lock.reason.enable") } : {}),
+    ...(legacyOrigin !== null ? { legacyOrigin } : {}),
   };
 }
 
@@ -3396,6 +3529,10 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
         result = yield* lock.append("disable", {});
         break;
       }
+      case "switchToMonoid":
+        if (!movedHere(inner, c.workspace)) return yield* Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
+        result = yield* switchToMonoidMoved(inner, sub, c.workspace);
+        break;
       // The chain handed over to its people's own logs: where chains are handed over by themselves (`handsOver`; it moves
       // by itself, `movedBySelf`, asking nobody, so the page offers no button for it), or the host is one made for tests;
       // else as no such call is answered.
@@ -4250,6 +4387,28 @@ function webMoved(inner: Inner, sub: string, ws: string, id: string, kind: "web"
   });
 }
 
+const MONOID_ORIGIN = "https://app.monoid.build";
+const MONOID_RP_ID = "app.monoid.build";
+const PUBLIC_ORIGINS: Record<string, string> = {
+  "https://app.still.fail": "https://app.still.fail",
+  "https://app.youdid.wtf": "https://app.still.fail",
+  "https://ember.3720.org": "https://app.still.fail",
+  "https://app.monoid.build": MONOID_ORIGIN,
+  "https://app.monoid.zone": MONOID_ORIGIN,
+};
+
+/// Returns the first public origin pinned by a workspace's safe mode if it is still a legacy still.fail origin
+/// (matching `station/src/sessions/page.ts` `pageOrigin`), or null once monoid / another cloud is first.
+function legacyLockOrigin(origins: readonly string[] | undefined): string | null {
+  if (!origins) return null;
+  for (const raw of origins) {
+    const norm = raw.replace(/\/+$/, "");
+    const mapped = PUBLIC_ORIGINS[norm];
+    if (mapped !== undefined) return mapped === "https://app.still.fail" ? norm : null;
+  }
+  return null;
+}
+
 /// A moved workspace turned off (`off`) or on again (`open`, with the settings in force and the root's person's email),
 /// by the root's person alone (`offAllowed`, either way: another owner's `open` on their own log would count for
 /// nothing, and was signed there all the same).
@@ -4262,6 +4421,34 @@ function onOffMoved(inner: Inner, sub: string, ws: string, on: boolean): Effect.
     const email = force.f.members.get(sub)?.email;
     if (st === undefined || email === undefined) return Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
     return sayMoved(inner, sub, ws, [{ kind: "open", origins: st.origins, rp_id: st.rp_id, cloud_keys: st.cloud_keys, email }], { act: "enable", name }, t("core-misc.lock.reason.enable"));
+  });
+}
+
+/// Update an upgraded workspace's active safe-mode origin/rp_id from a legacy still.fail origin to monoid
+/// (`https://app.monoid.build` / `app.monoid.build`). Refuses if safe mode is off so it never re-enables safe mode.
+function switchToMonoidMoved(inner: Inner, sub: string, ws: string): Effect.Effect<unknown, CoreError> {
+  return Effect.andThen(offAllowed(inner, sub, ws), () => {
+    const force = inForceOf(inner, ws);
+    if (force.said !== "on") return Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
+    const st = force.settings;
+    const email = force.f.members.get(sub)?.email;
+    if (st === undefined || email === undefined) return Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
+    if (legacyLockOrigin(st.origins) === null) return Effect.succeed(null);
+    const nextOrigins: string[] = [MONOID_ORIGIN];
+    for (const raw of st.origins) {
+      const norm = raw.replace(/\/+$/, "");
+      if (PUBLIC_ORIGINS[norm] === "https://app.still.fail" || norm === MONOID_ORIGIN) continue;
+      if (!nextOrigins.includes(raw)) nextOrigins.push(raw);
+    }
+    const name = nameOf(inner, ws);
+    return sayMoved(
+      inner,
+      sub,
+      ws,
+      [{ kind: "open", origins: nextOrigins, rp_id: MONOID_RP_ID, cloud_keys: st.cloud_keys, email }],
+      { act: "switchToMonoid", name },
+      t("core-misc.lock.reason.switchToMonoid"),
+    );
   });
 }
 

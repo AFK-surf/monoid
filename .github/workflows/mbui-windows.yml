@@ -75,7 +75,6 @@ jobs:
       - name: Text against DirectWrite's own (scripts/textdiff.sh windows; the report is in the artifact)
         if: matrix.check == 'text'
         run: |
-          mkdir -p out/node && (cd out/node && { [ -f package.json ] || npm init -y >/dev/null; } && npm i pngjs >/dev/null)
           export MBC_LOG="$RUNNER_TEMP/mbc.log"
           s=$SECONDS
           scripts/textdiff.sh windows

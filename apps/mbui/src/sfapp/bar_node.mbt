@@ -1206,7 +1206,7 @@ fn bar_face_node(
 fn bar_slot_cx_at(l : BarLaid, i : Int, t : Double) -> Double {
   let k = bar.k_at(t)
   let c = bar.collapse_at(t)
-  let exp_cx = bar_centres(l.w, k, l.items.length())[i]
+  let exp_cx = bar_centre(l.w, k, l.items.length(), i)
   let cx = exp_cx + (l.track / 2.0 - exp_cx) * c
   let mid = bar_cur_capsule_w(l.w, k, c) / 2.0
   mid + (cx - mid) * bar.grown_at(t) * bar_menu.major_at(t)
@@ -1254,7 +1254,7 @@ fn bar_more_key() -> String {
 fn bar_x_laid(w : Double, i : Int) -> Double {
   bar_part_said(Notch) |> ignore
   let n = bar_laid_now().items.length()
-  bar_centres(w, bar.k_end(), n)[i] - bar_slot(w, n) / 2.0
+  bar_centre(w, bar.k_end(), n, i) - bar_slot(w, n) / 2.0
 }
 
 ///|

@@ -148,92 +148,6 @@ pub fn JobsHostPorts::noop() -> JobsHostPorts {
   }
 }
 
-/// Generic async dispatcher adapter for `JobsHostPorts`, useful when routing all `node.*` calls
-/// through a single async handler table or in unit tests.
-pub fn JobsHostPorts::from_dispatch(
-  store_call : (String, Array[base_codec::Json], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit,
-  node_call : (String, Array[base_codec::Json], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit,
-  on_log : (String, String, base_codec::Json) -> Unit,
-  on_end_group : (Int) -> Unit,
-) -> JobsHostPorts {
-  JobsHostPorts::{
-    store_call: store_call,
-    append: fn(path : String, text : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("append", [base_codec::json_str(path), base_codec::json_str(text)], reply)
-    },
-    end_left_behind: fn(
-      pgid : Int,
-      job_id : String,
-      _running : Array[RunningJob],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      node_call("endLeftBehind", [base_codec::json_int(pgid), base_codec::json_str(job_id)], reply)
-    },
-    follow: fn(job_id : String, pgid : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("follow", [base_codec::json_str(job_id), base_codec::json_int(pgid)], reply)
-    },
-    grace: fn(
-      job_id : String,
-      pgid : Option[Int],
-      _running : Array[RunningJob],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      let args : Array[base_codec::Json] = [base_codec::json_str(job_id)]
-      match pgid {
-        Some(p) => args.push(base_codec::json_int(p))
-        None => ()
-      }
-      node_call("grace", args, reply)
-    },
-    input_idle: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("inputIdle", [], reply)
-    },
-    is_dir: fn(path : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("isDir", [base_codec::json_str(path)], reply)
-    },
-    keep_claims: fn(claims : base_codec::Json, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("keepClaims", [claims], reply)
-    },
-    lost: fn(job_id : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("lost", [base_codec::json_str(job_id)], reply)
-    },
-    new_job: fn(args : Array[base_codec::Json], reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("newJob", args, reply)
-    },
-    notify: fn(session : String, text : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("notify", [base_codec::json_str(session), base_codec::json_str(text)], reply)
-    },
-    pid_alive: fn(pid : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("pidAlive", [base_codec::json_int(pid)], reply)
-    },
-    pressure: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("pressure", [], reply)
-    },
-    read_exit: fn(job_id : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("readExit", [base_codec::json_str(job_id)], reply)
-    },
-    recorded_groups: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("recordedGroups", [], reply)
-    },
-    signal: fn(pgid : Int, sig : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("signal", [base_codec::json_int(pgid), base_codec::json_str(sig)], reply)
-    },
-    spawn_job: fn(
-      job_id : String,
-      restarted : Bool,
-      extra : base_codec::Json,
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      node_call("spawn", [base_codec::json_str(job_id), base_codec::json_bool(restarted), extra], reply)
-    },
-    tail: fn(path : String, lines : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("tail", [base_codec::json_str(path), base_codec::json_int(lines)], reply)
-    },
-    on_log: on_log,
-    on_end_group: on_end_group,
-  }
-}
-
 pub struct JobsHost {
   actors : ActorsHost
   pub ports : JobsHostPorts
@@ -440,21 +354,6 @@ pub fn JobsHost::relaunch(self : JobsHost, on_done : (Result[base_codec::Json, S
   self.call_jobs("relaunch", [], on_done)
 }
 
-/// 7. `screenAsked(token, ask, pid)`
-pub fn JobsHost::screen_asked(
-  self : JobsHost,
-  token : String,
-  ask : String,
-  pid : Int,
-  on_done : (Result[base_codec::Json, String]) -> Unit,
-) -> Int {
-  self.call_jobs(
-    "screenAsked",
-    [base_codec::json_str(token), base_codec::json_str(ask), base_codec::json_int(pid)],
-    on_done,
-  )
-}
-
 /// 8. `screenHolder(except)`
 pub fn JobsHost::screen_holder(
   self : JobsHost,
@@ -496,14 +395,8 @@ pub fn JobsHost::start_id(
     Some(s) => base_codec::json_str(s)
     None => base_codec::json_null()
   }
-  let queue_j = match queue {
-    Some(q) => q
-    None => base_codec::json_null()
-  }
-  let sandbox_j = match sandbox {
-    Some(sb) => sb
-    None => base_codec::json_null()
-  }
+  let queue_j = queue.unwrap_or(base_codec::json_null())
+  let sandbox_j = sandbox.unwrap_or(base_codec::json_null())
   self.call_jobs(
     "startId",
     [
@@ -605,15 +498,12 @@ pub fn JobsHost::handle_rpc(
     reply(Err(RpcError::simple("no jobs' ask " + f)))
     return
   }
-  let prefix = slice_str_bytes(f, 0, dot)
-  let name = slice_str_bytes(f, dot + 1, f.length() - dot - 1)
+  let fb = f.to_bytes()
+  let prefix = station_common::slice_bytes_str(fb, 0, dot)
+  let name = station_common::slice_bytes_str(fb, dot + 1, fb.length())
   let req_gen = self.generation
 
   if prefix == "store" {
-    if !is_jobs_store_rpc(name) {
-      reply(Err(RpcError::simple("no store method " + name)))
-      return
-    }
     // Critical invariant (1:1 with `station/src/jobs/jobs.ts:379`):
     // On `store.jobEnded`, immediately delete `args[0]` from `self.running` BEFORE replying.
     if name == "jobEnded" {
@@ -640,7 +530,7 @@ pub fn JobsHost::handle_rpc(
     return
   }
 
-  if prefix != "node" || !is_jobs_node_rpc(name) {
+  if prefix != "node" {
     reply(Err(RpcError::simple("no jobs' ask " + f)))
     return
   }

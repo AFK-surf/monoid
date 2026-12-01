@@ -133,23 +133,6 @@ pub fn hide_thread(
   })
 }
 
-/// Unhide (unarchive) a thread directly.
-pub fn unhide_thread(
-  db : sql_db::Db,
-  thread_id : Int64,
-  shown_at : Option[Int64] = None,
-) -> Result[Bool, sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run(
-      "UPDATE threads SET hidden_at = NULL, hidden_by = NULL, shown_at = COALESCE(?1, shown_at) WHERE id = ?2",
-      [opt_i64_to_json(shown_at), sql_db::int64_to_json(thread_id)],
-    ) {
-      Ok(n) => Ok(n > 0)
-      Err(e) => Err(e)
-    }
-  })
-}
-
 /// Return the `keep` most recently active conversation anchors per workspace
 /// (matching `store.ts` `recentConversations`).
 pub fn recent_conversations(

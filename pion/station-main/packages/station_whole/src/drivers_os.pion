@@ -188,6 +188,7 @@ pub fn open_options_with_deps(
     hermes_header_line: base.hermes_header_line,
     model_context: model_context,
     model_output: model_output,
+    git_identity: base.git_identity,
   }
 }
 
@@ -258,13 +259,6 @@ pub fn os_open_options(
     model_output=model_output,
     stub_dir_override=priv_stub,
   )
-}
-
-/// All 10 CLI coding-agent runtimes (`station_drivers::runtime_kinds()`).
-/// Together with the ACP JSON-RPC runtime driver (`acp_rpc_frame` / `acp_mcp_servers_json` /
-/// `acp_outcome`), this covers all 11 coding-agent runtimes.
-pub fn all_supported_runtimes() -> Array[station_drivers::RuntimeKind] {
-  station_drivers::runtime_kinds()
 }
 
 /// Builds a launch spec for any of the 10 CLI coding-agent runtimes.

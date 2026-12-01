@@ -513,6 +513,21 @@ if part ts; then
   if touches '^station/src/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
     step "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
   fi
+  # The Pion station only shrinks (pion/station-main/AGENTS.md, Anti-bloat rules): file sizes, total lines, wave-named
+  # files and production test hooks against pion/station-main/size-ratchet.json, and that ratchet against the one
+  # this change starts from (HEAD for a commit, the range's start for a push), so no number of it is raised by hand.
+  if touches '^pion/station-main/|^pion/station/|^scripts/pion-station-hygiene\.mjs$'; then
+    case "$mode" in
+      commit) hygiene_base="--base HEAD" ;;
+      push|full) hygiene_base="--base ${range%%..*}" ;;
+      *) hygiene_base="" ;;
+    esac
+    # shellcheck disable=SC2086
+    step "pion station: size ratchet, no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
+  fi
+  if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
+    step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
+  fi
   # Symmetric static invariants for the Pion station workspace (pion/station-main/packages/):
   # Comment-stripping scanner (BSD/GNU identical) enforcing:
   # - no polling timers without a `timer:` comment on the line or previous line;
@@ -677,9 +692,7 @@ if part ts; then
           // `client/shell` `"tcp.listen"` is hardcoded to 127.0.0.1 or inherited fd in Rust (`client/shell/src/net.rs` `"tcp.listen"`);
           // allow it unless an explicit non-local address or `"host":` key appears in the call.
           const isShellTcpListen = token === "\"tcp.listen\"" && !explicitHostKeyRe.test(call);
-          // Ephemeral port-0 UDP sockets for outbound LAN mDNS discovery in `devices_os.pion` bind `0.0.0.0:0` and close on timeout.
-          const isEphemeralUdpBind = file === "pion/station-main/packages/station_whole/src/devices_os.pion" && /\budp_bind\s*\(/.test(token) && /,\s*"0\.0\.0\.0"\s*,\s*0\s*\)$/.test(call);
-          if (!isEphemeralUdpBind && (nonLocalBindRe.test(call) || (!isShellTcpListen && !listenAllowedRe.test(call)))) {
+          if (nonLocalBindRe.test(call) || (!isShellTcpListen && !listenAllowedRe.test(call))) {
             violations.push(`${file}:${ln}: listeners on this machine only (${rawLines[ln - 1].trim()})`);
           }
         }

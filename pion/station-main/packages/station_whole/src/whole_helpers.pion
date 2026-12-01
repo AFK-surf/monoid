@@ -1,0 +1,300 @@
+// Shared internal helpers for `station_whole`: typed JSON defaults, array/exact-int extractors,
+// optional-to-JSON encoders, SQLite row decoders, ApiError constructors, and NewMessage builder.
+// Single-purpose byte/string/JSON primitives live in `station_common` and are called directly.
+
+import "base_codec"
+import "station_api"
+import "station_common"
+import "station_store"
+import "station_tools"
+
+fn jstr_trim(obj : base_codec::Json, key : String) -> String {
+  station_common::trim_ascii(station_common::json_str_field(obj, key).unwrap_or(""))
+}
+
+fn jstr_nonempty(obj : base_codec::Json, key : String) -> Option[String] {
+  let t = jstr_trim(obj, key)
+  if t.length() > 0 { Some(t) } else { None }
+}
+
+fn jint_or(obj : base_codec::Json, key : String, def : Int) -> Int {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => def
+  }
+}
+
+fn ji64_or(obj : base_codec::Json, key : String, def : Int64) -> Int64 {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => def
+  }
+}
+
+fn jnum_field(obj : base_codec::Json, key : String) -> Option[Double] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(d, _)) => Some(d)
+    _ => None
+  }
+}
+
+fn jarr_field(obj : base_codec::Json, key : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(obj, key) { Some(base_codec::Json::Arr(a)) => a, _ => [] }
+}
+
+fn jobj_field(obj : base_codec::Json, key : String) -> base_codec::Json {
+  match base_codec::json_get(obj, key) { Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs), _ => base_codec::json_obj([]) }
+}
+
+fn jparse_or_obj(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_obj([])
+  }
+}
+
+fn jstr_arr_field(obj : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  let items = jarr_field(obj, key)
+  for i in 0..<items.length() {
+    match items[i] { base_codec::Json::Str(s) => out.push(s), _ => () }
+  }
+  out
+}
+
+fn jopt_str(v : Option[String]) -> base_codec::Json {
+  match v { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }
+}
+
+fn jopt_i64(v : Option[Int64]) -> base_codec::Json {
+  match v { Some(n) => base_codec::json_int64(n), None => base_codec::json_null() }
+}
+
+fn jpush_opt_str(fs : Array[(String, base_codec::Json)], key : String, v : Option[String]) -> Unit {
+  match v { Some(s) => fs.push((key, base_codec::json_str(s))), None => () }
+}
+
+fn jpush_nonempty(fs : Array[(String, base_codec::Json)], key : String, v : Option[String]) -> Unit {
+  match v { Some(s) if s.length() > 0 => fs.push((key, base_codec::json_str(s))), _ => () }
+}
+
+fn jpush_opt_i64(fs : Array[(String, base_codec::Json)], key : String, v : Option[Int64]) -> Unit {
+  match v { Some(n) => fs.push((key, base_codec::json_int64(n))), None => () }
+}
+
+fn jpush_opt_json(fs : Array[(String, base_codec::Json)], key : String, v : Option[base_codec::Json]) -> Unit {
+  match v { Some(j) => fs.push((key, j)), None => () }
+}
+
+fn jstr_arr(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<xs.length() {
+    out.push(base_codec::json_str(xs[i]))
+  }
+  base_codec::json_arr(out)
+}
+
+fn jok_json() -> base_codec::Json {
+  base_codec::json_obj([("ok", base_codec::json_bool(true))])
+}
+
+fn mcp_json_reply(j : base_codec::Json) -> station_tools::ToolReply {
+  station_tools::text_reply(base_codec::json_stringify(j))
+}
+
+fn mcp_result_reply(r : Result[base_codec::Json, String]) -> station_tools::ToolReply {
+  match r {
+    Ok(res) => mcp_json_reply(res)
+    Err(e) => station_tools::error_reply(e)
+  }
+}
+
+fn sql_row_str(row : Map[String, base_codec::Json], col : String, def : String = "") -> String {
+  match row.get(col) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => def
+  }
+}
+
+fn sql_row_opt_str(row : Map[String, base_codec::Json], col : String) -> Option[String] {
+  match row.get(col) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn sql_row_nonempty_str(row : Map[String, base_codec::Json], col : String) -> Option[String] {
+  match row.get(col) {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+}
+
+fn sql_row_i64(row : Map[String, base_codec::Json], col : String, def : Int64 = 0L) -> Int64 {
+  match row.get(col) {
+    Some(base_codec::Json::Num(n, raw)) => base_codec::parse_int64_str(raw).unwrap_or(n.to_int64())
+    _ => def
+  }
+}
+
+fn sql_row_opt_i64(row : Map[String, base_codec::Json], col : String) -> Option[Int64] {
+  match row.get(col) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn sql_row_int(row : Map[String, base_codec::Json], col : String, def : Int = 0) -> Int {
+  match row.get(col) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => def
+  }
+}
+
+fn api_bad(msg : String) -> station_api::ApiError { station_api::ApiError::new(400, msg) }
+fn api_forbid(msg : String) -> station_api::ApiError { station_api::ApiError::new(403, msg) }
+fn api_not_found(msg : String) -> station_api::ApiError { station_api::ApiError::new(404, msg) }
+fn api_internal(msg : String) -> station_api::ApiError { station_api::ApiError::new(500, msg) }
+fn api_unavail(msg : String) -> station_api::ApiError { station_api::ApiError::new(503, msg) }
+
+fn new_message(
+  thread : Int64,
+  author_kind : String,
+  author : String,
+  at : Int64,
+  ts : Option[String] = None,
+  agent_identity : Option[String] = None,
+  text : Option[String] = None,
+  attachments : Option[String] = None,
+  quotes : Option[String] = None,
+  declared : Option[String] = None,
+  client : Option[String] = None,
+  card : Option[String] = None,
+  options : Option[String] = None,
+  proposal : Option[String] = None,
+) -> station_store::NewMessage {
+  station_store::NewMessage::{
+    thread: thread,
+    ts: ts,
+    author_kind: author_kind,
+    author: author,
+    agent_identity: agent_identity,
+    text: text,
+    attachments: attachments,
+    quotes: quotes,
+    declared: declared,
+    client: client,
+    card: card,
+    options: options,
+    proposal: proposal,
+    at: at,
+  }
+}
+
+/// 1:1 with Node `ensureConversationChat` (`station/src/sessions/lifecycle.ts:119`):
+/// look up the session's own still.fail chat by `home = COALESCE(conv, key)` (never
+/// falling back to arbitrary Slack/Feishu threads in `thread_sessions`), creating it via
+/// `Store::ensure_thread` + `active_conversation_members` + `Store::join_thread` if absent.
+/// Returns `(thread_id, created)`.
+pub fn ensure_conversation_chat_thread(
+  st : station_store::Store,
+  skey : String,
+  viewer : station_api::Viewer,
+  title_opt : Option[String],
+  now_ms : Int64,
+) -> Result[(Int64, Bool), station_api::ApiError] {
+  let srow = match st.get_session(skey) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err(api_not_found("unknown session " + skey))
+    Err(e) => return Err(api_internal(e.message))
+  }
+  if !station_api::sees_workspace(viewer, srow.ws) {
+    return Err(api_not_found("unknown session " + skey))
+  }
+  let anchor = match station_store::conversation_of(st.db, skey) {
+    Ok(a) if a.length() > 0 => a
+    _ => skey
+  }
+  match st.db.first(
+    "SELECT id FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND (home = ?1 OR home = ?2) ORDER BY id ASC LIMIT 1",
+    [base_codec::json_str(anchor), base_codec::json_str(skey)],
+  ) {
+    Ok(Some(r)) => match sql_row_opt_i64(r, "id") {
+      Some(id) => return Ok((id, false))
+      None => ()
+    }
+    _ => ()
+  }
+  let req_title = match title_opt {
+    Some(t) if t.trim().length() > 0 => Some(station_common::truncate_utf16(t.trim(), 80))
+    _ => match st.get_session(anchor) {
+      Ok(Some(ar)) => ar.title
+      _ => srow.title
+    }
+  }
+  let mut seq : Int64 = 1L
+  let mut thread_ts = station_store::format_message_ts(now_ms, seq)
+  while seq < 1000L {
+    match st.db.first(
+      "SELECT 1 FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND thread_ts = ?1 LIMIT 1",
+      [base_codec::json_str(thread_ts)],
+    ) {
+      Ok(Some(_)) => {
+        seq = seq + 1L
+        thread_ts = station_store::format_message_ts(now_ms, seq)
+      }
+      _ => break
+    }
+  }
+  let tid = match st.ensure_thread("chat", "CHAT", thread_ts, req_title, Some(viewer.email), now_ms, home=Some(anchor)) {
+    Ok(id) => id
+    Err(e) => return Err(api_internal(e.message))
+  }
+  let members = match station_store::active_conversation_members(st.db, anchor, skey) {
+    Ok(ms) if ms.length() > 0 => ms
+    _ => [skey]
+  }
+  for mi in 0..<members.length() {
+    match st.join_thread(tid, members[mi], "chat", now_ms) {
+      Ok(_) => ()
+      Err(e) => return Err(api_internal(e.message))
+    }
+  }
+  Ok((tid, true))
+}
+
+/// Constant-time lookup of `candidate` token, falling back to a single indexed SQLite
+/// `sessions` lookup on memory miss (1:1 with Node `store.ts` `sessionKeyByToken`).
+pub fn WholeAgents::resolve_token_ct_in_store(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  candidate : String,
+) -> Option[String] {
+  match self.resolve_token_ct(candidate) {
+    Some(sk) => return Some(sk)
+    None => ()
+  }
+  if candidate.length() == 0 || candidate.starts_with("revoked:") || self.revoked_tokens.get(candidate).is_some() {
+    return None
+  }
+  let st = match whole_store.require_open() {
+    Ok(s) => s
+    Err(_) => return None
+  }
+  let row = match st.db.first(
+    "SELECT key, runtime, token FROM sessions WHERE token = ?1 AND archived_at IS NULL LIMIT 1",
+    [base_codec::json_str(candidate)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let key = sql_row_str(row, "key")
+  let rt = sql_row_str(row, "runtime", def="claude")
+  let tok = sql_row_str(row, "token")
+  if key.length() == 0 || tok.length() == 0 || tok.starts_with("revoked:") || !ct_eq_str(tok, candidate) {
+    return None
+  }
+  self.session_runtimes.set(key, rt)
+  self.register_adopted_token(key, tok)
+  Some(key)
+}

@@ -9,6 +9,7 @@ import "sql_db"
 import "station_api"
 import "station_ops"
 import "station_sys"
+import "station_common"
 
 // ============================================================================
 // 4. `links.preview` (Strict SSRF Defense + HTML `<head>` Extraction)
@@ -84,7 +85,7 @@ pub fn resolve_redirect_url(base_url : String, location : String) -> Option[Stri
   if loc.length() == 0 {
     return None
   }
-  let low = ro_ascii_lower(loc)
+  let low = station_common::ascii_lower(loc)
   if low.starts_with("http://") || low.starts_with("https://") {
     return Some(loc)
   }
@@ -174,7 +175,7 @@ fn lp_find_ci(haystack_lower : String, needle_lower : String, start : Int) -> In
 }
 
 fn lp_extract_attr(tag : String, attr_name_lower : String) -> Option[String] {
-  let tag_low = ro_ascii_lower(tag)
+  let tag_low = station_common::ascii_lower(tag)
   let mut pos = 0
   let nlen = attr_name_lower.length()
   while pos < tag_low.length() {
@@ -235,7 +236,7 @@ fn lp_extract_attr(tag : String, attr_name_lower : String) -> Option[String] {
 /// Extracts `{ kind: "page", url, title, description?, site?, image? }` from an HTML document's
 /// `<head>` (or `{ kind: "none" }` when no title is found).
 pub fn parse_link_preview_html(html : String, final_url : String) -> base_codec::Json {
-  let low = ro_ascii_lower(html)
+  let low = station_common::ascii_lower(html)
   let head_end = low.index_of("</head>")
   let head = if head_end >= 0 { html.slice(0, head_end) } else { html }
   let head_low = if head_end >= 0 { low.slice(0, head_end) } else { low }
@@ -253,9 +254,9 @@ pub fn parse_link_preview_html(html : String, final_url : String) -> base_codec:
     }
     let tag = head.slice(mstart, mend + 1)
     let key_opt = match lp_extract_attr(tag, "property") {
-      Some(p) => Some(ro_ascii_lower(p.trim()))
+      Some(p) => Some(station_common::ascii_lower(p.trim()))
       None => match lp_extract_attr(tag, "name") {
-        Some(n) => Some(ro_ascii_lower(n.trim()))
+        Some(n) => Some(station_common::ascii_lower(n.trim()))
         None => None
       }
     }
@@ -326,75 +327,6 @@ pub struct LinkPreviewHopResponse {
   pub body : String
 }
 
-/// Deterministic multi-hop SSRF-verified link preview engine (for unit tests and injected transports).
-/// Verifies scheme, literal host, DNS-resolved IPs, and every redirect hop (max 4 hops).
-pub fn fetch_link_preview_with_ports(
-  raw_url : String,
-  resolve_host : (String) -> Array[String],
-  fetch_hop : (String, Array[String]) -> Option[LinkPreviewHopResponse],
-) -> Result[base_codec::Json, station_api::ApiError] {
-  let trimmed = raw_url.trim()
-  if trimmed.length() == 0 || trimmed.to_bytes().length() > LINK_PREVIEW_MAX_URL_LEN {
-    return Err(station_api::ApiError::new(400, "an http(s) url is required"))
-  }
-  let low0 = ro_ascii_lower(trimmed)
-  if !low0.starts_with("http://") && !low0.starts_with("https://") {
-    return Err(station_api::ApiError::new(400, "an http(s) url is required"))
-  }
-  let mut cur_url = trimmed
-  let mut hop = 0
-  while hop < LINK_PREVIEW_MAX_HOPS {
-    let parsed = match validate_link_preview_url(cur_url) {
-      Ok(p) => p
-      Err(_) => return Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-    }
-    let ips = resolve_host(parsed.host)
-    if ips.length() == 0 {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-    }
-    for i in 0..<ips.length() {
-      if !is_public_link_preview_ip(ips[i]) {
-        return Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-      }
-    }
-    let resp = match fetch_hop(cur_url, ips) {
-      Some(r) => r
-      None => return Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-    }
-    let enc = ro_ascii_lower(resp.content_encoding.trim())
-    if enc.length() > 0 && enc != "identity" {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-    }
-    if resp.status >= 300 && resp.status < 400 {
-      match resp.location {
-        Some(loc) => match resolve_redirect_url(cur_url, loc) {
-          Some(next_url) => {
-            cur_url = next_url
-            hop = hop + 1
-            continue
-          }
-          None => return Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-        }
-        None => return Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-      }
-    }
-    if resp.status < 200 || resp.status >= 300 {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-    }
-    let ct = ro_ascii_lower(resp.content_type)
-    if !ct.contains("text/html") && !ct.contains("application/xhtml") {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-    }
-    let capped = if resp.body.length() > LINK_PREVIEW_MAX_BYTES {
-      resp.body.slice(0, LINK_PREVIEW_MAX_BYTES)
-    } else {
-      resp.body
-    }
-    return Ok(parse_link_preview_html(capped, cur_url))
-  }
-  Ok(base_codec::json_obj([("kind", base_codec::json_str("none"))]))
-}
-
 // ============================================================================
 // 5. `feedback.report`
 // ============================================================================
@@ -402,7 +334,7 @@ pub fn fetch_link_preview_with_ports(
 /// Resolves the effective update channel matching `station/src/updates/versions.ts:48-64`:
 /// `config.updateChannel` (trimmed `"stable"` | `"beta"`) ?? installed `<app>/CHANNEL` ?? `"stable"`.
 pub fn resolve_feedback_channel(cfg_raw : base_codec::Json, installed_channel : Option[String]) -> String {
-  match json_field_str(cfg_raw, "updateChannel") {
+  match station_common::json_str_field(cfg_raw, "updateChannel") {
     Some(raw) => {
       let ch = raw.trim()
       if ch == "stable" || ch == "beta" {
@@ -424,7 +356,7 @@ pub fn resolve_feedback_channel(cfg_raw : base_codec::Json, installed_channel : 
 }
 
 fn classify_feedback_detail(detail : String) -> String {
-  let low = ro_ascii_lower(detail.trim())
+  let low = station_common::ascii_lower(detail.trim())
   if low.starts_with("network:") {
     "network"
   } else if low.starts_with("model:") {
@@ -447,7 +379,7 @@ fn classify_feedback_detail(detail : String) -> String {
 }
 
 fn normalize_feedback_runtime(rt : String) -> String {
-  let low = ro_ascii_lower(rt.trim())
+  let low = station_common::ascii_lower(rt.trim())
   if low == "claude" || low == "codex" || low == "acp" {
     low
   } else {
@@ -470,33 +402,33 @@ pub fn prepare_feedback_notice_report(
 ) -> Result[(base_codec::Json, Option[String]), station_api::ApiError] {
   let st = match whole_store.require_open() {
     Ok(s) => s
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(api_unavail(e))
   }
   let (t_channel, t_ts) = match st.db.first(
     "SELECT channel, thread_ts FROM threads WHERE id = ?1 LIMIT 1",
     [base_codec::json_int(thread_id)],
   ) {
     Ok(Some(row)) => (
-      match row.get("channel") { Some(base_codec::Json::Str(s)) => s, _ => "" },
-      match row.get("thread_ts") { Some(base_codec::Json::Str(s)) => s, _ => "" },
+      sql_row_str(row, "channel"),
+      sql_row_str(row, "thread_ts"),
     )
-    Ok(None) => return Err(station_api::ApiError::new(404, "unknown thread " + thread_id.to_string()))
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Ok(None) => return Err(api_not_found("unknown thread " + thread_id.to_string()))
+    Err(e) => return Err(api_internal(e.message))
   }
   let (author_kind, entry_text, entry_at) = match st.db.first(
     "SELECT author_kind, text, at FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
     [base_codec::json_int(thread_id), base_codec::json_int(entry_n)],
   ) {
     Ok(Some(row)) => (
-      match row.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "" },
-      match row.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" },
-      match row.get("at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L },
+      sql_row_str(row, "author_kind"),
+      sql_row_str(row, "text"),
+      sql_row_i64(row, "at"),
     )
-    Ok(None) => return Err(station_api::ApiError::new(404, "station.feedback.notAFailure"))
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Ok(None) => return Err(api_not_found("station.feedback.notAFailure"))
+    Err(e) => return Err(api_internal(e.message))
   }
   if !station_api::is_failure_notice_entry(author_kind, entry_text) {
-    return Err(station_api::ApiError::new(404, "station.feedback.notAFailure"))
+    return Err(api_not_found("station.feedback.notAFailure"))
   }
 
   let mut sess_key : Option[String] = None
@@ -512,7 +444,7 @@ pub fn prepare_feedback_notice_report(
     [base_codec::json_int(thread_id), base_codec::json_str(fallback_ws), base_codec::json_str(viewer.workspace)],
   ) {
     Ok(Some(srow)) => {
-      let sk = match srow.get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let sk = sql_row_str(srow, "key")
       if sk.length() > 0 {
         sess_key = Some(sk)
         sess_ws = match srow.get("ws") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s), _ => None }
@@ -541,12 +473,12 @@ pub fn prepare_feedback_notice_report(
             }
           }
           Ok(None) => ()
-          Err(e) => return Err(station_api::ApiError::new(500, e.message))
+          Err(e) => return Err(api_internal(e.message))
         }
       }
     }
     Ok(None) => ()
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Err(e) => return Err(api_internal(e.message))
   }
 
   // Strictly whitelisted static title & body (NEVER transmit raw `entries.text`, `turns.detail`, or logs).
@@ -580,10 +512,7 @@ pub fn prepare_feedback_notice_report(
       }
       next_ctx.push(("outcome", base_codec::json_str(turn_outcome)))
       next_ctx.push(("category", base_codec::json_str(failure_category)))
-      match turn_id_opt {
-        Some(tid_s) => next_ctx.push(("turnId", base_codec::json_str(tid_s)))
-        None => ()
-      }
+      jpush_opt_str(next_ctx, "turnId", turn_id_opt)
       report = json_obj_set(report, "context", Some(base_codec::json_obj(next_ctx)))
     }
     _ => ()
@@ -619,8 +548,8 @@ pub fn parse_feedback_cloud_response(
       ))
     }
   }
-  let num = match ro_json_int_field(parsed, "number") {
-    Some(n) if n >= 0 => n
+  let num = match station_common::json_strict_int64_field(parsed, "number") {
+    Some(n) if n >= 0L && n <= 2147483647L => n.to_int()
     _ => {
       return Err(station_api::ApiError::json(
         502,
@@ -632,7 +561,7 @@ pub fn parse_feedback_cloud_response(
     }
   }
   let out : Array[(String, base_codec::Json)] = [("number", base_codec::json_int(num))]
-  match json_field_bool(parsed, "duplicate") {
+  match station_common::json_bool_field(parsed, "duplicate") {
     Some(true) => out.push(("duplicate", base_codec::json_bool(true)))
     _ => ()
   }
@@ -654,9 +583,9 @@ pub fn dispatch_interactive_call_op(
     match hooks.on_links_preview {
       Some(f) => {
         let url = match req.param("url") { Some(u) => u.trim(), None => "" }
-        let low = ro_ascii_lower(url)
+        let low = station_common::ascii_lower(url)
         if (!low.starts_with("http://") && !low.starts_with("https://")) || url.to_bytes().length() > LINK_PREVIEW_MAX_URL_LEN {
-          return Some(Err(station_api::ApiError::new(400, "an http(s) url is required")))
+          return Some(Err(api_bad("an http(s) url is required")))
         }
         return Some(f(url))
       }
@@ -670,11 +599,11 @@ pub fn dispatch_interactive_call_op(
         let tid_str = if params.length() > 0 { params[0] } else { "" }
         let tid = match station_api::parse_uint_str(tid_str) {
           Some(v) if v >= 1 => v
-          _ => return Some(Err(station_api::ApiError::new(400, "invalid thread id")))
+          _ => return Some(Err(api_bad("invalid thread id")))
         }
-        let entry_n = match ro_json_int_field(body, "n") {
-          Some(n) if n >= 1 => n
-          _ => return Some(Err(station_api::ApiError::new(400, "n must be a positive integer")))
+        let entry_n = match station_common::json_strict_int64_field(body, "n") {
+          Some(n) if n >= 1L && n <= 2147483647L => n.to_int()
+          _ => return Some(Err(api_bad("n must be a positive integer")))
         }
         return Some(f(req, tid, entry_n))
       }
@@ -683,93 +612,4 @@ pub fn dispatch_interactive_call_op(
   }
 
   None
-}
-
-// ============================================================================
-// 7. Real SQLite + Real FS Selftest for Wave 17D-3 (called by `--smoke-w17c3a-sqlite`)
-// ============================================================================
-
-pub fn run_w17d3_sqlite_selftest(root_tmp : String) -> Result[Unit, String] {
-  let d_root = root_tmp + "/w17d3"
-  let _ = station_sys::mkdir_p(d_root)
-  let store = WholeStore::new_pre_handover_with_sep(d_root, "/")
-  match store.open_primary_after_predecessor_gone(true, fn(_d) { Ok(()) }) {
-    Ok(_) => ()
-    Err(e) => return Err("w17d3 open_primary failed: " + e)
-  }
-  let st = match store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err("w17d3 require_open failed: " + e)
-  }
-  let _ = st.db.run(
-    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s1', 'chat', 'chat', '/tmp/w', 'tok1', 'claude', 'default', 0, 100, 100, 'ws-main')",
-    [],
-  )
-  let _ = st.db.run(
-    "INSERT INTO threads (id, surface, channel, thread_ts, created_at, home, project) VALUES (1, 'stillfail', 'CHAT', '1', 100, 's1', 'Alpha')",
-    [],
-  )
-  let _ = st.db.run("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (1, 's1', 'chat', 100)", [])
-  let _ = st.db.run("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (1, 1, 'message', 'station', 'station', '⚠️ Turn failed: CUSTOM_SENSITIVE_ENTRY_SECRET_999', 200)", [])
-  let _ = st.db.run("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, detail, profile) VALUES ('t-smoke-1', 's1', 'prompt', 150, 195, 'failed', 'network: CUSTOM_SENSITIVE_DETAIL_SECRET_888', 'default')", [])
-
-  // 1. Real SQLite `feedback.report`: strictly whitelisted structured metadata ONLY (zero raw entry/detail free text!)
-  let viewer = station_api::Viewer::{
-    email: "alice@example.com", sub: "u1", name: "Alice", workspace: "ws-main", home: true, role: "member", device: None, lock_base: None, lock_proof: None,
-  }
-  match prepare_feedback_notice_report(store, 1, 1, viewer, "linux", "x64", "/home/alice", None) {
-    Ok((rep, _)) => {
-      let rs = base_codec::json_stringify(rep)
-      if rs.contains("CUSTOM_SENSITIVE_ENTRY_SECRET_999") || rs.contains("CUSTOM_SENSITIVE_DETAIL_SECRET_888") {
-        return Err("feedback report leaked raw free text into outbound payload")
-      }
-      if !rs.contains("\"category\":\"network\"") || !rs.contains("\"outcome\":\"failed\"") {
-        return Err("feedback report missing whitelisted structured category/outcome")
-      }
-    }
-    Err(e) => return Err("feedback prepare failed: " + e.message)
-  }
-
-  // 1b. Regression: a thread whose ONLY `thread_sessions` row belongs to another workspace with `left_at IS NOT NULL`
-  // (after `chat_leave`) MUST NOT be visible to home workspace viewers, and DB errors MUST fail-closed!
-  let _ = st.db.run(
-    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s-other', 'chat', 'chat', '/tmp/w2', 'tok2', 'claude', 'default', 0, 100, 100, 'ws-other')",
-    [],
-  )
-  let _ = st.db.run(
-    "INSERT INTO threads (id, surface, channel, thread_ts, created_at, home, project) VALUES (2, 'stillfail', 'CHAT', '2', 100, 's-other', 'Beta')",
-    [],
-  )
-  let _ = st.db.run(
-    "INSERT INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (2, 's-other', 'chat', 100, 150)",
-    [],
-  )
-  let real_seen = build_real_seen_store(store)
-  if station_api::thread_seen(real_seen, viewer, 2) {
-    return Err("home viewer must NOT see thread with only left_at!=NULL foreign workspace session")
-  }
-  let other_viewer = station_api::Viewer::{
-    email: "bob@example.com", sub: "u2", name: "Bob", workspace: "ws-other", home: false, role: "member", device: None, lock_base: None, lock_proof: None,
-  }
-  if !station_api::thread_seen(real_seen, other_viewer, 2) {
-    return Err("foreign workspace viewer should still see its own left_at!=NULL thread")
-  }
-  let closed_store = WholeStore::new_pre_handover_with_sep(d_root + "/unopened", "/")
-  let closed_seen = build_real_seen_store(closed_store)
-  if station_api::thread_seen(closed_seen, viewer, 1) {
-    return Err("thread_seen must fail-closed on store/DB error instead of falling back to home workspace")
-  }
-
-  // 2. PR #9161 P2: `station_sys::utimes_now`, `utimes_dir_children_now`, and `cleanup_stale_tar_extracts_dir`
-  let uf = d_root + "/utimes-probe"
-  let tmpd = d_root + "/tmp"
-  let _ = station_sys::mkdir_p(tmpd)
-  let tf = tmpd + "/tar-extract-smoke.bin"
-  if !station_sys::write_file_atomic(uf, "ok".to_bytes(), 420) || !station_sys::utimes_now(uf) || !station_sys::utimes_dir_children_now(d_root) {
-    return Err("station_sys::utimes_dir_children_now selftest failed")
-  }
-  if !station_sys::write_file_atomic(tf, "ok".to_bytes(), 420) || station_sys::cleanup_stale_tar_extracts_dir(tmpd, 2000000000000L, 0L) != 1 {
-    return Err("station_sys::cleanup_stale_tar_extracts_dir selftest failed")
-  }
-  Ok(())
 }

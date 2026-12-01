@@ -11,6 +11,7 @@ import "station_api"
 import "station_jobs"
 import "station_ops"
 import "station_sys"
+import "station_common"
 
 /// How long a token `claude setup-token` makes is good for (about a year): when one given here is taken to run out.
 pub let CLAUDE_TOKEN_LIFE_MS : Int64 = 31536000000L
@@ -103,7 +104,7 @@ pub fn claude_token_check_outcome(
 ) -> Result[Unit, station_api::ApiError] {
   match status {
     Some(200) => Ok(())
-    Some(s) if s == 401 || s == 403 => Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.claudeToken.refused", [("status", s.to_string())])))
+    Some(s) if s == 401 || s == 403 => Err(api_bad(station_ops::tr(lang, "station.claudeToken.refused", [("status", s.to_string())])))
     Some(s) => Err(station_api::ApiError::new(502, station_ops::tr(lang, "station.claudeToken.unchecked", [("status", s.to_string())])))
     None => Err(station_api::ApiError::new(502, station_ops::tr(lang, "station.claudeToken.unchecked", [("status", "-")])))
   }
@@ -117,7 +118,7 @@ pub fn claude_token_precheck_new(
   lang : station_ops::Lang,
 ) -> Result[String, station_api::ApiError] {
   if viewer.is_read_only() {
-    return Err(station_api::ApiError::new(403, "read-only members cannot sign in profiles"))
+    return Err(api_forbid("read-only members cannot sign in profiles"))
   }
   claude_token_form(body, lang)
 }
@@ -132,22 +133,22 @@ pub fn claude_token_precheck_give(
   lang : station_ops::Lang,
 ) -> Result[String, station_api::ApiError] {
   if viewer.is_read_only() {
-    return Err(station_api::ApiError::new(403, "read-only members cannot sign in profiles"))
+    return Err(api_forbid("read-only members cannot sign in profiles"))
   }
   let e = match entry {
     Some(e) => e
-    None => return Err(station_api::ApiError::new(404, "unknown profile " + id))
+    None => return Err(api_not_found("unknown profile " + id))
   }
-  let rt = match json_field_str(e, "runtime") { Some(s) => s, None => "" }
+  let rt = station_common::json_str_field(e, "runtime").unwrap_or("")
   let kind = match base_codec::json_get(e, "access") {
-    Some(acc) => match json_field_str(acc, "kind") { Some(k) => k, None => "" }
+    Some(acc) => station_common::json_str_field(acc, "kind").unwrap_or("")
     None => ""
   }
   if rt != "claude" || kind != "subscription" {
-    return Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.claudeToken.claudeOnly")))
+    return Err(api_bad(station_ops::tr(lang, "station.claudeToken.claudeOnly")))
   }
-  if json_field_bool(e, "machine") == Some(true) {
-    return Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.admin.loginOnMachine")))
+  if station_common::json_bool_field(e, "machine") == Some(true) {
+    return Err(api_bad(station_ops::tr(lang, "station.admin.loginOnMachine")))
   }
   if is_profile_borrowed(e) {
     return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.share.borrowedEdit")))
@@ -156,38 +157,16 @@ pub fn claude_token_precheck_give(
 }
 
 fn claude_token_form(body : base_codec::Json, lang : station_ops::Lang) -> Result[String, station_api::ApiError] {
-  let pasted = match base_codec::json_get(body, "token") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let pasted = station_common::json_str_field(body, "token").unwrap_or("")
   match claude_token_of(pasted) {
     Some(t) => Ok(t)
-    None => Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.claudeToken.notToken")))
+    None => Err(api_bad(station_ops::tr(lang, "station.claudeToken.notToken")))
   }
 }
 
 /// `/api/oauth/usage` answered 403 `oauth_scope_insufficient`: a token that may not read the account, not a login refused.
 pub fn claude_usage_scope_insufficient(status : Int, text : String) -> Bool {
   status == 403 && text.contains("oauth_scope_insufficient")
-}
-
-/// A Claude profile's local login is a token's, so its allowance cannot be reset (409), as Node: a local non-borrowed
-/// non-machine Claude profile whose `.credentials.json` text is a token login.
-pub fn claude_token_no_reset(
-  entry : base_codec::Json,
-  creds_text : Option[String],
-  lang : station_ops::Lang,
-) -> Option[station_api::ApiError] {
-  if json_field_str(entry, "runtime") != Some("claude") {
-    return None
-  }
-  if json_field_bool(entry, "machine") == Some(true) || is_profile_borrowed(entry) {
-    return None
-  }
-  match creds_text {
-    Some(t) if claude_token_login_text(t) => Some(station_api::ApiError::new(409, station_ops::tr(lang, "station.quota.claudeTokenNoReset")))
-    _ => None
-  }
 }
 
 /// Claude Code's `.credentials.json` text for a token `token` given at `now_ms`: its own form, no refresh token.
@@ -252,7 +231,7 @@ pub fn give_claude_token(
   lang : station_ops::Lang,
 ) -> Result[Unit, station_api::ApiError] {
   let fail = fn() -> station_api::ApiError {
-    station_api::ApiError::new(500, station_ops::tr(lang, "station.claudeToken.saveFailed"))
+    api_internal(station_ops::tr(lang, "station.claudeToken.saveFailed"))
   }
   if !(port.fs.mkdir_p)(home) {
     return Err(fail())
@@ -369,13 +348,6 @@ fn claude_window_used_up(w : base_codec::Json) -> base_codec::Json {
   }
 }
 
-fn claude_window_label(w : base_codec::Json) -> String {
-  match json_field_str(w, "label") {
-    Some(l) => l
-    None => ""
-  }
-}
-
 /// The allowance `claude -p` told as a turn ran, or as a probe of it did (its `rate_limit_event`'s `rate_limit_info`),
 /// read at `now_ms`, over `before` (what was told last of the same `claude setup-token` login, any `ok` one; never what
 /// was read of /api/oauth/usage, which the caller does not give): the windows it names replaced, the others kept. Its
@@ -402,14 +374,8 @@ pub fn claude_rate_limit_quota(
     told.push((label, w))
   }
   let window_of = fn(kind : String, w : base_codec::Json) -> Unit {
-    let (label, minutes) = match claude_rate_window(kind) {
-      Some(k) => k
-      None => return
-    }
-    match w {
-      base_codec::Json::Obj(_) => ()
-      _ => return
-    }
+    let (label, minutes) = match claude_rate_window(kind) { Some(v) => v, None => return }
+    match w { base_codec::Json::Obj(_) => (), _ => return }
     let rejected = claude_rate_str_is(base_codec::json_get(w, "status"), "rejected")
     let fraction = claude_rate_finite(base_codec::json_get(w, "utilization"))
     if fraction.is_none() && !rejected {
@@ -469,7 +435,7 @@ pub fn claude_rate_limit_quota(
     return None
   }
   let before_ok = match before {
-    Some(b) if json_field_str(b, "state") == Some("ok") => Some(b)
+    Some(b) if station_common::json_str_field(b, "state") == Some("ok") => Some(b)
     _ => None
   }
   let windows : Array[base_codec::Json] = []
@@ -477,7 +443,7 @@ pub fn claude_rate_limit_quota(
     Some(b) => match base_codec::json_get(b, "windows") {
       Some(base_codec::Json::Arr(ws)) => {
         for i in 0..<ws.length() {
-          if !told_has(claude_window_label(ws[i])) {
+          if !told_has(station_common::json_str_field(ws[i], "label").unwrap_or("")) {
             windows.push(ws[i])
           }
         }
@@ -493,7 +459,7 @@ pub fn claude_rate_limit_quota(
   let sorted : Array[base_codec::Json] = []
   for rank in -1..<claude_rate_windows().length() {
     for i in 0..<windows.length() {
-      let r = claude_rate_rank(claude_window_label(windows[i]))
+      let r = claude_rate_rank(station_common::json_str_field(windows[i], "label").unwrap_or(""))
       if r == rank {
         sorted.push(windows[i])
       }
@@ -501,10 +467,7 @@ pub fn claude_rate_limit_quota(
   }
   let q = make_quota_json("ok", sorted, None, now_ms)
   // Extra usage only where it says: on (in use, or allowed), off (a reason it is not), else as before.
-  let using = match base_codec::json_get(info, "isUsingOverage") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let using = station_common::json_bool_field(info, "isUsingOverage").unwrap_or(false)
   let allowed = claude_rate_str_is(base_codec::json_get(info, "overageStatus"), "allowed")
   let warned = claude_rate_str_is(base_codec::json_get(info, "overageStatus"), "allowed_warning")
   let overage : Option[Bool] = if using || allowed || warned {
@@ -513,7 +476,7 @@ pub fn claude_rate_limit_quota(
     match base_codec::json_get(info, "overageDisabledReason") {
       Some(base_codec::Json::Str(r)) if r != "" => Some(false)
       _ => match before_ok {
-        Some(b) => json_field_bool(b, "extraUsage")
+        Some(b) => station_common::json_bool_field(b, "extraUsage")
         None => None
       }
     }
@@ -531,14 +494,14 @@ pub fn claude_rate_limit_quota(
 /// whose `.credentials.json` text (`creds`, read only then) is a token login. Any other login's is asked as ever
 /// (/api/oauth/usage says more), and a borrowed one's is its host's.
 pub fn claude_rate_limit_told_here(entry : base_codec::Json, creds : () -> Option[String]) -> Bool {
-  if json_field_bool(entry, "enabled") == Some(false) || json_field_str(entry, "runtime") != Some("claude") {
+  if station_common::json_bool_field(entry, "enabled") == Some(false) || station_common::json_str_field(entry, "runtime") != Some("claude") {
     return false
   }
   let kind = match base_codec::json_get(entry, "access") {
-    Some(acc) => json_field_str(acc, "kind")
+    Some(acc) => station_common::json_str_field(acc, "kind")
     None => None
   }
-  if kind != Some("subscription") || json_field_bool(entry, "machine") == Some(true) || is_profile_borrowed(entry) {
+  if kind != Some("subscription") || station_common::json_bool_field(entry, "machine") == Some(true) || is_profile_borrowed(entry) {
     return false
   }
   match creds() {
@@ -558,7 +521,7 @@ pub fn claude_rate_limit_kept(
   now_ms : Int64,
 ) -> Option[base_codec::Json] {
   match stored {
-    Some(s) if json_field_bool(s, "restricted") == Some(true) => return None
+    Some(s) if station_common::json_bool_field(s, "restricted") == Some(true) => return None
     _ => ()
   }
   match claude_rate_limit_quota(info, if same_login { stored } else { None }, now_ms) {

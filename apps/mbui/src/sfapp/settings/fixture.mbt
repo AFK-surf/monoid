@@ -54,6 +54,8 @@ priv struct SettingsFixture {
   mut new_login : Bool
   /// The station takes a Claude token pasted for a sign-in (overview `claudeTokenSignIn`; settings-claude-token).
   mut claude_token : Bool
+  /// Whether the station advertises `profileDisabledModels` (false on settings-profile-old-models for older-station UI).
+  mut profile_disabled_models : Bool
   /// …and its subscription's allowance is what its turns told, when they were last seen (quota `seenAt`;
   /// settings-claude-token-seen)
   mut claude_token_seen : Bool
@@ -79,6 +81,16 @@ priv struct SettingsFixture {
   /// the workspace in no safe mode, the vault its person's own (settings-vault-own-…): "" in safe mode; "off" not turned on
   /// yet (开启 begins their own lock); "on" turned on here; "outside" this device to be approved by another of theirs
   mut vault_own : String
+  /// on lin's own lock, their stations keeping another set of trusted devices of theirs beside it (the core's
+  /// `elsewhereText`; settings-vault-own-told, its code being typed: settings-vault-own-told-code)
+  mut vault_told : Bool
+  /// …a station there saying a new genesis of its own each time one is said not to be theirs (settings-vault-own-told-again:
+  /// told again after 这不是我的, `elsewhereSetup`, 开启 beside the card)
+  mut vault_told_again : Bool
+  /// …some said not to be theirs already (`elsewhereSetup`)
+  mut vault_told_setup : Bool
+  /// …the last 这不是我的 to be undone (`elsewhereUndoText`)
+  mut vault_undo : Bool
   /// first-time personal vault TOFU fixture mode: "" none, "setup" device A preview with candidates, "confirm" device B
   /// confirmation card, "confirm-multi" device B competing-roots fail-closed, "done" unlocked with lock code
   mut vault_tofu : String
@@ -105,8 +117,12 @@ priv struct SettingsFixture {
   mut fable_used : Bool
   /// the models named by hand on ChatGPT 团队 (`profile.addModel`)
   models_added : Array[String]
+  /// the models disabled per profile (`profile.put` `disabledModels`)
+  models_disabled : Map[String, Array[String]]
   /// Whether the example API key is enabled.
   mut key_enabled : Bool
+  /// Whether Claude 主账号 is enabled.
+  mut cc_enabled : Bool
   /// Claude 主账号's configured maxConcurrentSessions (null = unlimited) and new-account protection flag.
   mut cc_max_sessions : Json
   mut cc_protection : Bool
@@ -179,6 +195,7 @@ priv struct SettingsFixture {
   mut retire_home : Bool
   // (settings-station-away: Willow away, what it last said of itself kept)
   mut willow_away : Bool
+  mut station_legacy : Bool
   // (settings-stations-incompatible: Willow up, saying what this core cannot read)
   mut willow_incompatible : Bool
   // (settings-stations-tasks-theirs: Willow added by another member, seen by a plain member: its mode not theirs to change)
@@ -252,6 +269,7 @@ let fx : SettingsFixture = {
   login_station: false,
   new_login: false,
   claude_token: false,
+  profile_disabled_models: true,
   claude_token_seen: false,
   claude_token_unread: false,
   new_key: false,
@@ -261,6 +279,10 @@ let fx : SettingsFixture = {
   plain_left: 0,
   vault_waits: false,
   vault_own: "",
+  vault_told: false,
+  vault_told_again: false,
+  vault_told_setup: false,
+  vault_undo: false,
   vault_tofu: "",
   vault_workspace: "",
   vault_workspace_members: ["u1", "u2", "u3"],
@@ -273,7 +295,9 @@ let fx : SettingsFixture = {
   reset_kinds: false,
   fable_used: false,
   models_added: [],
+  models_disabled: {},
   key_enabled: true,
+  cc_enabled: true,
   cc_max_sessions: Json::number(8.0),
   cc_protection: true,
   copy_shown: false,
@@ -307,6 +331,7 @@ let fx : SettingsFixture = {
   retire_others: 0,
   retire_home: true,
   willow_away: false,
+  station_legacy: false,
   willow_incompatible: false,
   willow_theirs: false,
   monthly: false,
@@ -664,7 +689,9 @@ fn fixture_reset() -> Unit {
   fx.reset_kinds = false
   fx.fable_used = false
   fx.models_added.clear()
+  fx.models_disabled.clear()
   fx.key_enabled = true
+  fx.cc_enabled = true
   fx.cc_max_sessions = Json::number(8.0)
   fx.cc_protection = true
   fx.copy_shown = false
@@ -693,6 +720,7 @@ fn fixture_reset() -> Unit {
   fx.login_station = false
   fx.new_login = false
   fx.claude_token = false
+  fx.profile_disabled_models = true
   fx.claude_token_seen = false
   fx.claude_token_unread = false
   fx.new_key = false
@@ -702,6 +730,10 @@ fn fixture_reset() -> Unit {
   fx.plain_left = 0
   fx.vault_waits = false
   fx.vault_own = ""
+  fx.vault_told = false
+  fx.vault_told_again = false
+  fx.vault_told_setup = false
+  fx.vault_undo = false
   fx.vault_tofu = ""
   fx.vault_workspace = ""
   fx.vault_workspace_members.clear()
@@ -738,6 +770,7 @@ fn fixture_reset() -> Unit {
   fx.retire_others = 0
   fx.retire_home = true
   fx.willow_away = false
+  fx.station_legacy = false
   fx.willow_incompatible = false
   fx.willow_theirs = false
   fx.monthly = false
@@ -1127,6 +1160,10 @@ pub fn fixture_page(mode : String) -> String {
       fx.willow_away = true
       station_parts["ws1/st1"] = "settings"
     }
+    "settings-station-legacy" => {
+      fx.station_legacy = true
+      station_parts["ws1/st1"] = "settings"
+    }
     // its 设置 with 高级网络设置 opened: its congestion control, a section of the page after it
     "settings-station-network" => {
       station_parts["ws1/st1"] = "settings"
@@ -1286,6 +1323,10 @@ pub fn fixture_page(mode : String) -> String {
       fx.copy_shown = true
       up("", "settings/profile/ws1/st1/bx", 0)
     }
+    "settings-profile-old-models" => {
+      fx.profile_disabled_models = false
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
     "settings-profile-login-station" => {
       fx.login = "needs_code"
       fx.login_station = true
@@ -1429,6 +1470,34 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_own = "outside"
       fx_adb.val = "lock-replaced"
     }
+    // this device on lin's own lock and its vault not turned on, their stations keeping another set of trusted devices
+    // of theirs (the one their vault goes by): told so, 发送批准请求 asking those; then the code one of them shows typed
+    "settings-vault-own-told" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_told = true
+      fx_adb.val = "lock-member"
+    }
+    "settings-vault-own-told-code" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_told = true
+      fx_adb.val = "lock-member-code"
+    }
+    // (this device dismissed the devices its stations keep by mistake, and the stations went by those: `replaced`, 撤销
+    // offered there too)
+    "settings-vault-own-replaced-undo" => {
+      fx.vault_own = "outside"
+      fx.vault_undo = true
+      fx_adb.val = "lock-replaced"
+    }
+    "settings-vault-own-told-again" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_told = true
+      fx.vault_told_again = true
+      fx_adb.val = "lock-member"
+    }
     "settings-lock-prompt" => fx.pairing = true
     "settings-pair-prompt" => {
       fx.pairing = true
@@ -1527,6 +1596,7 @@ pub fn fixture_page(mode : String) -> String {
     // trusted here by the workspace's lock, its person's own lock begun on another device not naming it: 完成此设备的批准
     // offered on its security page, nothing waiting in front of the app (views/lock.ts `confirmedOffOwn`, FB-45)
     "settings-security-own-outside" => fx.lock_case = "own-outside"
+    "settings-workspace-legacy" => fx.lock_case = "legacy"
     // what the upgrade of safe mode waits for (security.mbt upgrade_keys): a station this person may update, one they
     // may not, a member, a device, more than six, a station of another workspace, a station updating
     m if m.has_prefix("settings-security-upgrade-") => fx.upgrade = m.unsafe_substring(start=26, end=m.length())
@@ -1557,7 +1627,7 @@ pub fn fixture_page(mode : String) -> String {
     _ if moves => "move:ws1/st1"
     "settings-backup" => "backup"
     "settings-backup-station" | "settings-backup-s3-form" | "settings-backup-restore-s3" => "backup:ws1/st1"
-    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
+    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
       "station:ws1/st1"
     "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" =>
       "stations"
@@ -1579,7 +1649,7 @@ pub fn fixture_page(mode : String) -> String {
     | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits"
     | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog"
-    | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced"
+    | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo"
     | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced"
     | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
@@ -1593,7 +1663,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" => "workspace"
+    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" => "workspace"
     "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" =>
       "stations"
     "settings-connects-motion" => "connects"
@@ -1616,7 +1686,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
-    "settings-profile" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-old-models" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
       "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-colab" => "profile:ws1/st1#colab"
@@ -1738,7 +1808,13 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
       obj([("name", str("Sonnet")), ("models", ["claude-sonnet-5"])]),
       obj([("name", str("Haiku")), ("models", ["claude-haiku-5"])]),
     ],
-    "modelsText": "3 个模型",
+    "modelsText": {
+      let dis = fx.models_disabled.get(id).unwrap_or([])
+      let all = ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"]
+      let en = all.filter(fn(m) { !dis.contains(m) }).length()
+      if en == all.length() { "\{all.length()} 个模型" } else { "\{en} / \{all.length()} 个模型" }
+    },
+    "disabledModels": Json::array(fx.models_disabled.get(id).unwrap_or([]).map(str)),
     "available": ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"],
     "usesText": "Claude Code",
     "check": obj([("state", str("ok")), ("detail", str("可用，订阅有效")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))]),
@@ -1818,8 +1894,17 @@ fn fx_cc_name() -> String {
 ///|
 fn fx_profiles() -> Array[Json] {
   let profiles = [
-    fx_profile("cc", fx_cc_name(), "subscription", fx_cc_tone(), "可用", "claude", "Claude 订阅", fx_cc_with([
-      ("share", obj([("id", str("sh1")), ("role", str("host")), ("host", str("st1")), ("users", ["st2"]), ..fx_cc_follows()])),
+    fx_profile(
+      "cc",
+      fx_cc_name(),
+      "subscription",
+      if fx.cc_enabled { fx_cc_tone() } else { "neutral" },
+      if fx.cc_enabled { "可用" } else { "已停用" },
+      "claude",
+      "Claude 订阅",
+      fx_cc_with([
+        ("enabled", Json::boolean(fx.cc_enabled)),
+        ("share", obj([("id", str("sh1")), ("role", str("host")), ("host", str("st1")), ("users", ["st2"]), ..fx_cc_follows()])),
       ("fast", Json::boolean(false)),
       ("backgroundOnMessage", Json::boolean(true)),
       ("maxConcurrentSessions", fx.cc_max_sessions),
@@ -2458,11 +2543,17 @@ fn fx_cc_with(more : Array[(String, Json)]) -> Array[(String, Json)] {
         ("quota", obj([("state", str("blocked")), ("detail", str("本周额度已用完")), ("windows", []), ("checkedAt", Json::number(0.0))])),
       ]
     "login" =>
-      [
-        issue("需要重新登录", "登录已过期", "", "login", "登录"),
-        ("check", obj([("state", str("login")), ("detail", str("登录已过期")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])),
-        ("checkText", str("需要登录")),
-      ]
+      if fx.cc_enabled {
+        [
+          issue("需要重新登录", "登录已过期", "", "login", "登录"),
+          ("check", obj([("state", str("login")), ("detail", str("登录已过期")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])),
+          ("checkText", str("需要登录")),
+        ]
+      } else {
+        [
+          ("check", obj([("state", str("login")), ("detail", str("登录已过期")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])),
+        ]
+      }
     _ => []
   })
 }
@@ -2525,11 +2616,15 @@ fn fx_cx_more() -> Array[(String, Json)] {
     names[m] = str(m.to_upper())
   }
   let left = 2 - fx.resets_used
+  let dis = fx.models_disabled.get("cx").unwrap_or([])
+  let en = ids.filter(fn(m) { !dis.contains(m) })
+  let models_text = if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" }
   [
     ("shareable", Json::boolean(!fx.profile_unshareable)),
     ("maxConcurrentSessions", Json::null()),
-    ("modelsText", str("\{ids.length()} 个模型")),
-    ("models", Json::array(ids.map(str))),
+    ("modelsText", str(models_text)),
+    ("models", Json::array(en.map(str))),
+    ("disabledModels", Json::array(dis.map(str))),
     ("named", Json::array(fx.models_added.map(str))),
     ("added", Json::array(fx.models_added.map(str))),
     ("available", Json::array(ids.map(str))),
@@ -3308,6 +3403,7 @@ fn fx_station(address : String) -> Json {
           ("features", fx_station_features()),
           ("sharing", Json::boolean(true)),
           ("shareAllowAuto", Json::boolean(true)),
+          ..if fx.profile_disabled_models { [("profileDisabledModels", Json::boolean(true))] } else { [] },
           // (absent from a station older than it)
           ..if fx.claude_token { [("claudeTokenSignIn", Json::boolean(true))] } else { [] },
           (
@@ -3381,6 +3477,7 @@ fn fx_station(address : String) -> Json {
         ]),
       ),
       ("betaOffered", Json::boolean(true)),
+      ..if fx.station_legacy { [("legacyOrigin", str("https://app.still.fail"))] } else { [] },
     ])
   } else {
     // (Maple online for Profile's ＋; it, and Cedar besides, to take Willow's chats as it is retired)
@@ -4964,6 +5061,22 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             Json::boolean(fx.vault_own != "outside" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)),
           ),
           ("setUp", Json::boolean(!fx.vault_off)),
+          // (the core's words, core-misc.personal.elsewhere)
+          ..(if fx.vault_told {
+            [
+              ("elsewhereText", str(fx_told_words)),
+              ("elsewhereNoteText", str("选错了也没关系：之后可以在这一页选「撤销」，这些设备会重新出现在这里")),
+              ("elsewhereRoots", Json::array([str("ab".repeat(32))])),
+            ] +
+            (if fx.vault_told_setup { [("elsewhereSetup", Json::boolean(true))] } else { [] })
+          } else {
+            []
+          }),
+          ..(if fx.vault_undo {
+            [("elsewhereUndoText", str("你已将另一组设备标为不是你的。选「撤销」可以取消这个标记")), ("elsewhereUndoBatch", Json::number(1.0))]
+          } else {
+            []
+          }),
           ("canCreateWorkspace", Json::boolean(fx.vault_workspace == "create")),
           ("plainLeft", Json::number(fx.plain_left.to_double())),
           (
@@ -5499,6 +5612,38 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     }
     // this device asking to be approved by another trusted device of lin's (settings-vault-own-outside): the code it
     // shows typed in here next; typed, approved, on lin's own lock (the vault 开启 here next)
+    // (told of the trusted devices their stations keep: asked, the code one of them shows typed in here next; typed,
+    // this device on those, told of none any more)
+    "adb.personalJoin" if fx.vault_told => {
+      fx_adb.val = "lock-member-code"
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    // (not theirs, they say: told of none any more, 开启 back)
+    // (only with the geneses the card showed, as the core turns down no others)
+    // (a station saying a new one each time: told again, and some said not to be theirs, 开启 beside the card)
+    "adb.personalNotMine" if fx.vault_told && items(Some(params), "roots").map(fn(r) { if r is String(s) { Some(s) } else { None } }).contains(Some("ab".repeat(32))) => {
+      fx.vault_told = fx.vault_told_again
+      fx.vault_told_setup = true
+      fx.vault_undo = true
+      fx_changed()
+      Some(Ok(Json::null()))
+    }
+    // (撤销: those devices told of again)
+    "adb.personalNotMineUndo" if fx.vault_undo && field(Some(params), "batch") == Some(Json::number(1.0)) => {
+      fx.vault_told = fx.vault_own != "outside"
+      fx.vault_undo = false
+      // (the only press undone: none dismissed any more, 开启 not offered beside the notice)
+      fx.vault_told_setup = false
+      fx_changed()
+      Some(Ok(Json::null()))
+    }
+    "adb.personalCode" if fx.vault_told => {
+      fx_adb.val = "lock-member"
+      fx.vault_told = false
+      fx_changed()
+      Some(Ok(Json::null()))
+    }
     "adb.personalJoin" if fx.vault_own == "outside" => {
       fx_adb.val = "gate-code"
       fx_changed()
@@ -5744,9 +5889,18 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       Some(Ok(obj([])))
     "agentEnv.form.open" | "agentEnv.form.edit" | "agentEnv.form.drop" | "agentEnv.form.save" => Some(Ok(obj([])))
     // ChatGPT 团队's models named by hand, one taken off
-    "profile.put" if text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(Array(_)) => {
-      let named = items(field(p, "input"), "models").filter_map(fn(m) { if m is String(m) { Some(m) } else { None } })
-      fx.models_added.retain(fn(m) { named.contains(m) })
+    "profile.put" if field(field(p, "input"), "disabledModels") is Some(Array(_)) ||
+      (text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(Array(_))) => {
+      let pid = text(p, "id")
+      let input = field(p, "input")
+      if pid == "cx" && field(input, "models") is Some(Array(_)) {
+        let named = items(input, "models").filter_map(fn(m) { if m is String(m) { Some(m) } else { None } })
+        fx.models_added.retain(fn(m) { named.contains(m) })
+      }
+      if field(input, "disabledModels") is Some(Array(_)) {
+        let dis = items(input, "disabledModels").filter_map(fn(m) { if m is String(m) { Some(m) } else { None } })
+        fx.models_disabled[pid] = dis
+      }
       fx_changed()
       Some(Ok(obj([])))
     }
@@ -5757,6 +5911,11 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
         None => ()
       }
       fx.cc_protection = false
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "profile.put" if text(p, "id") == "cc" && has(field(p, "input"), "enabled") => {
+      fx.cc_enabled = flag(field(p, "input"), "enabled")
       fx_changed()
       Some(Ok(obj([])))
     }
@@ -6109,6 +6268,32 @@ fn waiting_lock(mode : String) -> Json {
     "lock-finding" => obj([("state", str("finding")), ("approvers", waiting_approvers(false))])
     "lock-code" | "lock-upgrade" =>
       obj([("state", str("code")), ("left", Json::number(3.0)), ("untilText", str("14:05 前有效")), ("approvers", waiting_approvers(true))])
+    "lock-code-brands" =>
+      obj([
+        ("state", str("code")),
+        ("left", Json::number(3.0)),
+        ("untilText", str("14:05 前有效")),
+        (
+          "approvers",
+          [
+            obj([
+              ("id", str("d-phone")),
+              ("showing", Json::boolean(true)),
+              ("kind", str("phone")),
+              ("nameText", str("Pixel 9")),
+              ("appText", str("still.fail Android")),
+            ]),
+            obj([
+              ("id", str("d-laptop")),
+              ("showing", Json::boolean(true)),
+              ("kind", str("computer")),
+              ("nameText", str("Ana 的 MacBook Air")),
+              ("ownerText", str("Ana")),
+              ("appText", str("monoid 桌面版")),
+            ]),
+          ],
+        ),
+      ])
     "lock-wrong" => obj([("state", str("wrong")), ("left", Json::number(2.0)), ("untilText", str("14:05 前有效"))])
     "lock-wrong-gone" =>
       obj([("state", str("wrong")), ("left", Json::number(2.0)), ("error", str("安全码不对，或显示它的设备已断开，还可以试 2 次")), ("untilText", str("14:05 前有效"))])
@@ -6964,6 +7149,10 @@ fn fx_resources() -> Json {
 let fx_adb : Ref[String] = Ref("")
 
 ///|
+/// The core's words for devices their stations keep beside this device's (core-misc.personal.elsewhere).
+let fx_told_words : String = "你的 station 上有另一组设备自称是你的受信任设备：如果是你的，在这台设备上发送批准请求，输入其中一台显示的安全码，之后改用它们；如果不是，选「这不是我的」"
+
+///|
 /// The core's `adbShare` for fx_adb: lent to Willow (ws1/st1) and how its adb holds the phone, the ports the app found.
 fn fx_adb_share() -> Json {
   let lent = fn(adb : String, fields : Array[(String, Json)]) {
@@ -7035,6 +7224,11 @@ fn fx_adb_share() -> Json {
     "lock-finding" =>
       lent("connected", [
         ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", Json::array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("finding")), ("devices", Json::number(0.0))]))])])),
+      ])
+    // on the person's own lock, joining the one their stations keep beside it: the code one of those devices shows
+    "lock-member-code" =>
+      lent("connected", [
+        ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("member")), ("devices", Json::array([device("ed25519:aa", "iPhone 16", true)])), ("pair", obj([("state", str("code")), ("devices", Json::number(1.0)), ("untilText", str("14:05 前有效")), ("showing", Json::array([str("林的 MacBook Pro · still.fail 桌面版")])), ("unverifiedText", str("这些设备名称来自 station，尚未核实：只输入你面前那台设备上显示的安全码"))]))])])),
       ])
     "lock-replaced" => lent("connected", [("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("replaced")), ("devices", Json::array([]))])]))])
     // two accounts signed in here: another's lock has this device on it, the workspace's account (u1) is to be approved
@@ -7786,6 +7980,7 @@ fn fx_lock_case_fields() -> Array[(String, Json)] {
     "confirm" => [("me", obj([("stateText", str("此设备需完成一次验证后才能成为受信任设备")), ("confirmText", str("验证"))]))]
     "root" | "root-off" => [("rootText", str(root))]
     "again" => [("onAgainText", str("重新开启安全模式"))]
+    "legacy" => [("legacyOrigin", str("https://app.still.fail"))]
     // (confirmed and signing here; its own lock to join, the ask as the page that waits has it, a code typed as the
     // made-up core takes it: fixture_pair_typed)
     "own-outside" => {

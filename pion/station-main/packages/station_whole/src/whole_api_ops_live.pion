@@ -18,14 +18,11 @@ import "station_drivers"
 import "station_jobs"
 import "station_ops"
 import "station_replica"
+import "station_common"
 
 // ---------------------------------------------------------------------------
 // Shared validation & scrubbing helpers
 // ---------------------------------------------------------------------------
-
-fn live_is_hex_char(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
-}
 
 fn live_is_all_digits(s : String) -> Bool {
   if s.length() == 0 {
@@ -114,7 +111,7 @@ fn live_norm_s3_endpoint(raw : String) -> String {
       break
     }
   }
-  admin_ascii_lower(s.slice(0, path_start)) + s.slice(path_start, s.length())
+  station_common::ascii_lower(s.slice(0, path_start)) + s.slice(path_start, s.length())
 }
 
 /// Validate Google Vertex AI service account JSON structure (`station/src/accounts/profiles.ts:303` `vertexAccount`).
@@ -125,10 +122,10 @@ pub fn live_validate_vertex_key(raw_key : String) -> Bool {
   }
   match base_codec::json_parse(trimmed) {
     base_codec::JsonParseResult::Ok(j) => {
-      let typ = match json_field_str(j, "type") { Some(s) => s.trim(), None => "" }
-      let proj = match json_field_str(j, "project_id") { Some(s) => s.trim(), None => "" }
-      let email = match json_field_str(j, "client_email") { Some(s) => s.trim(), None => "" }
-      let pkey = match json_field_str(j, "private_key") { Some(s) => s.trim(), None => "" }
+      let typ = jstr_trim(j, "type")
+      let proj = jstr_trim(j, "project_id")
+      let email = jstr_trim(j, "client_email")
+      let pkey = jstr_trim(j, "private_key")
       let pem_start = "BE" + "GIN"
       typ == "service_account" && proj.length() > 0 && email.length() > 0 && pkey.contains(pem_start) && pkey.contains("PRIVATE KEY")
     }
@@ -158,12 +155,12 @@ pub fn prepare_s3_test_target(
   body : base_codec::Json,
   raw_cfg : base_codec::Json,
 ) -> Result[station_replica::NormalizedS3Target, station_api::ApiError] {
-  match body {
-    base_codec::Json::Obj(_) => ()
-    _ => return Err(station_api::ApiError::new(400, "invalid JSON"))
-  }
+  match body { base_codec::Json::Obj(_) => (), _ => return Err(api_bad("invalid JSON")) }
   let saved = station_replica::read_backup_config(raw_cfg).s3
-  let req_id = match json_field_str(body, "id") { Some(s) if s.length() > 0 => Some(s), _ => None }
+  let req_id = match station_common::json_str_field(body, "id") {
+    Some(s) if s.length() > 0 => Some(s)
+    _ => None
+  }
   let mut prev_opt : Option[station_replica::NormalizedS3Target] = None
   match req_id {
     Some(rid) => {
@@ -180,7 +177,7 @@ pub fn prepare_s3_test_target(
   let mut reuse_saved_creds = true
   match prev_opt {
     Some(prev) => {
-      match json_field_str(body, "endpoint") {
+      match station_common::json_str_field(body, "endpoint") {
         Some(ep) if ep.trim().length() > 0 => {
           if live_norm_s3_endpoint(ep) != live_norm_s3_endpoint(prev.endpoint) {
             reuse_saved_creds = false
@@ -188,7 +185,7 @@ pub fn prepare_s3_test_target(
         }
         _ => ()
       }
-      match json_field_str(body, "bucket") {
+      match station_common::json_str_field(body, "bucket") {
         Some(bk) if bk.trim().length() > 0 => {
           if bk.trim() != prev.bucket {
             reuse_saved_creds = false
@@ -196,7 +193,7 @@ pub fn prepare_s3_test_target(
         }
         _ => ()
       }
-      match json_field_bool(body, "forcePathStyle") {
+      match station_common::json_bool_field(body, "forcePathStyle") {
         Some(fps) => {
           if fps != prev.force_path_style {
             reuse_saved_creds = false
@@ -209,13 +206,13 @@ pub fn prepare_s3_test_target(
   }
   let dummy_key = "0000000000000000000000000000000000000000000000000000000000000000"
   let pick_str = fn(k : String, fallback : String) -> String {
-    match json_field_str(body, k) {
+    match station_common::json_str_field(body, k) {
       Some(s) if s.trim().length() > 0 => s.trim()
       _ => fallback
     }
   }
   let pick_exact = fn(k : String, fallback : String) -> String {
-    match json_field_str(body, k) {
+    match station_common::json_str_field(body, k) {
       Some(s) if s.length() > 0 => s
       _ => fallback
     }
@@ -232,25 +229,19 @@ pub fn prepare_s3_test_target(
     ("prefix", base_codec::json_str(pick_str("prefix", match prev_opt { Some(p) => p.prefix, None => "" }))),
     (
       "forcePathStyle",
-      base_codec::json_bool(match json_field_bool(body, "forcePathStyle") {
-        Some(b) => b
-        None => match prev_opt { Some(p) => p.force_path_style, None => true }
-      }),
+      base_codec::json_bool(station_common::json_bool_field(body, "forcePathStyle").unwrap_or(match prev_opt { Some(p) => p.force_path_style, None => true })),
     ),
     ("accessKeyId", base_codec::json_str(pick_str("accessKeyId", fallback_ak))),
     ("secretAccessKey", base_codec::json_str(pick_exact("secretAccessKey", fallback_sk))),
     ("encryptionKey", base_codec::json_str(pick_exact("encryptionKey", fallback_ek))),
     (
       "includeTranscripts",
-      base_codec::json_bool(match json_field_bool(body, "includeTranscripts") {
-        Some(b) => b
-        None => match prev_opt { Some(p) => p.include_transcripts, None => false }
-      }),
+      base_codec::json_bool(station_common::json_bool_field(body, "includeTranscripts").unwrap_or(match prev_opt { Some(p) => p.include_transcripts, None => false })),
     ),
   ]
   match station_replica::normalize_s3_target(base_codec::json_obj(merged_fs), 0) {
     Ok(t) => Ok(t)
-    Err(msg) => Err(station_api::ApiError::new(400, msg))
+    Err(msg) => Err(api_bad(msg))
   }
 }
 
@@ -263,7 +254,7 @@ let LIVE_COMMIT_KIND : String = "com" + "mit"
 /// Parse a wait condition spec 1:1 with `station/src/updates/override.ts` (`parseWaitSpec`).
 pub fn live_parse_wait_spec(spec : String) -> Result[base_codec::Json, String] {
   let s = spec.trim()
-  let lower = admin_ascii_lower(s)
+  let lower = station_common::ascii_lower(s)
   if lower.starts_with("pr:") {
     let digits = s.slice(3, s.length())
     match base_codec::parse_int64_str(digits) {
@@ -332,7 +323,7 @@ pub fn live_parse_wait_spec(spec : String) -> Result[base_codec::Json, String] {
     if sha.length() >= 7 && sha.length() <= 40 {
       let mut all_hex = true
       for i in 0..<sha.length() {
-        if !live_is_hex_char(sha.code_unit_at(i)) {
+        if station_common::hex_val(sha.code_unit_at(i)) < 0 {
           all_hex = false
           break
         }
@@ -361,26 +352,20 @@ pub fn live_parse_wait_spec(spec : String) -> Result[base_codec::Json, String] {
 }
 
 fn live_format_wait_condition(c : base_codec::Json) -> String {
-  let kind = match json_field_str(c, "kind") { Some(s) => s, None => "" }
+  let kind = station_common::json_str_field(c, "kind").unwrap_or("")
   if kind == "pr" {
-    match admin_json_num_field(c, "value") {
-      Some(d) => "#" + d.to_int64().to_string()
-      None => ""
-    }
+    match jnum_field(c, "value") { Some(d) => "#" + d.to_int64().to_string(), None => "" }
   } else if kind == "fix" {
-    match admin_json_num_field(c, "value") {
-      Some(d) => "FB-" + d.to_int64().to_string()
-      None => ""
-    }
+    match jnum_field(c, "value") { Some(d) => "FB-" + d.to_int64().to_string(), None => "" }
   } else if kind == LIVE_COMMIT_KIND {
-    match json_field_str(c, "value") {
+    match station_common::json_str_field(c, "value") {
       Some(v) => LIVE_COMMIT_KIND + " " + (if v.length() > 12 { v.slice(0, 12) } else { v })
       None => ""
     }
   } else if kind == "version" {
-    match json_field_str(c, "value") { Some(v) => ">= " + v, None => "" }
+    match station_common::json_str_field(c, "value") { Some(v) => ">= " + v, None => "" }
   } else if kind == "after" {
-    match json_field_str(c, "value") { Some(v) => "> " + v, None => "" }
+    match station_common::json_str_field(c, "value") { Some(v) => "> " + v, None => "" }
   } else {
     ""
   }
@@ -397,17 +382,14 @@ pub fn updates_view_json(
 ) -> base_codec::Json {
   let channel = match resolved_channel {
     Some(ch) if ch == "stable" || ch == "beta" => ch
-    _ => match json_field_str(raw_cfg, "updateChannel") {
+    _ => match station_common::json_str_field(raw_cfg, "updateChannel") {
       Some(ch) if ch == "stable" || ch == "beta" => ch
       _ => "stable"
     }
   }
   // 1:1 with `station/src/updates/updates.ts:448` & `station_cli/src/update.pion:1020`:
   // default `autoUpdate` when omitted is `false` (never silently force `true`).
-  let auto_on = match json_field_bool(raw_cfg, "autoUpdate") {
-    Some(b) => b
-    None => false
-  }
+  let auto_on = station_common::json_bool_field(raw_cfg, "autoUpdate").unwrap_or(false)
   let auto_when_strs : Array[String] = []
   let mut has_auto_when = false
   match base_codec::json_get(raw_cfg, "autoUpdateWhen") {
@@ -454,23 +436,14 @@ pub fn updates_view_json(
     ("uninstallable", base_codec::json_bool(false)),
     ("state", base_codec::json_str(st_state)),
   ]
-  match st.version {
-    Some(v) => st_fields.push(("version", base_codec::json_str(v)))
-    None => ()
-  }
-  match eff_latest {
-    Some(l) => st_fields.push(("latest", base_codec::json_str(l)))
-    None => ()
-  }
+  jpush_opt_str(st_fields, "version", st.version)
+  jpush_opt_str(st_fields, "latest", eff_latest)
   if auto_when_strs.length() > 0 {
-    st_fields.push(("autoWhen", json_str_array(auto_when_strs)))
+    st_fields.push(("autoWhen", jstr_arr(auto_when_strs)))
   } else if has_auto_when {
     st_fields.push(("autoHeld", base_codec::json_bool(true)))
   }
-  match eff_failed_text {
-    Some(m) => st_fields.push(("message", base_codec::json_str(m)))
-    None => ()
-  }
+  jpush_opt_str(st_fields, "message", eff_failed_text)
   let items : Array[base_codec::Json] = [base_codec::json_obj(st_fields)]
   for i in 0..<updates.runtimes.length() {
     let rt = updates.runtimes[i]
@@ -485,22 +458,10 @@ pub fn updates_view_json(
       ("uninstallable", base_codec::json_bool(rt.is_uninstallable())),
       ("state", base_codec::json_str(rt_state)),
     ]
-    match rt.version {
-      Some(v) => rfs.push(("version", base_codec::json_str(v)))
-      None => ()
-    }
-    match rt.latest {
-      Some(l) => rfs.push(("latest", base_codec::json_str(l)))
-      None => ()
-    }
-    match rt.at {
-      Some(p) => rfs.push(("at", base_codec::json_str(p)))
-      None => ()
-    }
-    match rt.failed_text {
-      Some(m) => rfs.push(("message", base_codec::json_str(m)))
-      None => ()
-    }
+    jpush_opt_str(rfs, "version", rt.version)
+    jpush_opt_str(rfs, "latest", rt.latest)
+    jpush_opt_str(rfs, "at", rt.at)
+    jpush_opt_str(rfs, "message", rt.failed_text)
     items.push(base_codec::json_obj(rfs))
   }
   base_codec::json_arr(items)
@@ -522,10 +483,10 @@ pub fn dispatch_live_updates_op(
   }
   let ops_lang = api_lang_to_ops(req.lang)
   if !req.viewer.manages_station() {
-    return Some(Err(station_api::ApiError::new(403, station_ops::tr(ops_lang, "station.admin.updatesManagersOnly"))))
+    return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.admin.updatesManagersOnly"))))
   }
   if hooks.read_only_handover_cell[0] {
-    return Some(Err(station_api::ApiError::new(403, "station is in read-only handover mode")))
+    return Some(Err(api_forbid("station is in read-only handover mode")))
   }
   let resolved_ch : Option[String] = match hooks.resolved_update_channel {
     Some(f) => Some(f())
@@ -541,7 +502,7 @@ pub fn dispatch_live_updates_op(
           match base_codec::json_get(raw, "autoUpdateWhen") {
             None | Some(base_codec::Json::Null) => Ok(raw)
             Some(existing) => {
-              let restore = !override_present && json_field_bool(existing, "restoreAuto") == Some(true)
+              let restore = !override_present && station_common::json_bool_field(existing, "restoreAuto") == Some(true)
               restored_auto = restore
               let r1 = json_obj_set(raw, "autoUpdateWhen", None)
               let r2 = if restore { json_obj_set(r1, "autoUpdate", Some(base_codec::json_bool(true))) } else { r1 }
@@ -566,16 +527,16 @@ pub fn dispatch_live_updates_op(
           match xs[i] {
             base_codec::Json::Str(spec) => match live_parse_wait_spec(spec) {
               Ok(cond) => parsed.push(cond)
-              Err(msg) => return Some(Err(station_api::ApiError::new(400, msg)))
+              Err(msg) => return Some(Err(api_bad(msg)))
             }
-            _ => return Some(Err(station_api::ApiError::new(400, "wait: string[] or null")))
+            _ => return Some(Err(api_bad("wait: string[] or null")))
           }
         }
         match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
           // 1:1 with `station_cli::set_wait_config` & `updates.ts:906`: default `autoUpdate` is `false` when unset!
           let restore_auto = match base_codec::json_get(raw, "autoUpdateWhen") {
-            Some(existing) => json_field_bool(existing, "restoreAuto") == Some(true)
-            None => match json_field_bool(raw, "autoUpdate") { Some(b) => b, None => false }
+            Some(existing) => station_common::json_bool_field(existing, "restoreAuto") == Some(true)
+            None => station_common::json_bool_field(raw, "autoUpdate").unwrap_or(false)
           }
           let when_fs : Array[(String, base_codec::Json)] = [
             ("wait", base_codec::json_arr(parsed)),
@@ -599,7 +560,7 @@ pub fn dispatch_live_updates_op(
           Err(e) => return Some(Err(e))
         }
       }
-      _ => return Some(Err(station_api::ApiError::new(400, "wait: string[] or null")))
+      _ => return Some(Err(api_bad("wait: string[] or null")))
     }
   }
 
@@ -617,13 +578,10 @@ pub fn dispatch_live_updates_op(
   }
 
   // `updates.install` (`POST /updates`): strict input, override, busy & path/URL injection guard before calling live executor.
-  let id = match json_field_str(body, "id") {
-    Some(s) => s.trim()
-    None => ""
-  }
+  let id = jstr_trim(body, "id")
   let valid_id = id == "station" || station_drivers::runtime_kind_from_str(id).is_some()
   if !valid_id {
-    return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.updates.noSuchItem"))))
+    return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.noSuchItem"))))
   }
   let mut has_to = false
   match base_codec::json_get(body, "to") {
@@ -631,34 +589,34 @@ pub fn dispatch_live_updates_op(
     Some(base_codec::Json::Str(to_s)) => {
       has_to = true
       if id != "station" {
-        return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.updates.backStationOnly"))))
+        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.backStationOnly"))))
       }
       if !live_is_valid_version_spec(to_s) {
-        return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.updates.badVersion"))))
+        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.badVersion"))))
       }
     }
-    Some(_) => return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.updates.badVersion"))))
+    Some(_) => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.badVersion"))))
   }
   match base_codec::json_get(body, "repair") {
     None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(false)) => ()
     Some(base_codec::Json::Bool(true)) => {
       if id != "codex" {
-        return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.updates.codexRepairUnavailable"))))
+        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.codexRepairUnavailable"))))
       }
     }
-    Some(_) => return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.updates.codexRepairUnavailable"))))
+    Some(_) => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.codexRepairUnavailable"))))
   }
   if id == "station" {
     if updates.station.updating.is_some() {
-      return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.updates.alreadyUpdating"))))
+      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.alreadyUpdating"))))
     }
     for i in 0..<updates.runtimes.length() {
       if updates.runtimes[i].updating.is_some() {
-        return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.updates.runtimeBusy"))))
+        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.runtimeBusy"))))
       }
     }
     if override_present && has_to {
-      return Some(Err(station_api::ApiError::new(400, "station has a local OVERRIDE; remove OVERRIDE before rolling back")))
+      return Some(Err(api_bad("station has a local OVERRIDE; remove OVERRIDE before rolling back")))
     }
   }
   match hooks.on_updates_op {
@@ -692,7 +650,7 @@ pub fn unique_profile_id(base : String, profiles : Array[base_codec::Json]) -> S
 
 fn live_profile_access_kind(entry : base_codec::Json) -> String {
   match base_codec::json_get(entry, "access") {
-    Some(acc) => match json_field_str(acc, "kind") { Some(k) => k, None => "" }
+    Some(acc) => station_common::json_str_field(acc, "kind").unwrap_or("")
     None => ""
   }
 }
@@ -748,22 +706,22 @@ pub fn dispatch_live_accounts_op(
   // 1. `accounts.profiles.createKeyed` (`POST /profiles`)
   if op == "accounts.profiles.createKeyed" {
     if !req.viewer.manages_station() {
-      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can manage profiles")))
+      return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
     }
     let acc = match base_codec::json_get(body, "access") {
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(body, "access") { Some(v) => v, None => base_codec::json_obj([]) }
-      _ => return Some(Err(station_api::ApiError::new(400, "unknown access ")))
+      _ => return Some(Err(api_bad("unknown access ")))
     }
-    let kind = match json_field_str(acc, "kind") {
+    let kind = match station_common::json_str_field(acc, "kind") {
       Some(k) if is_valid_access_kind(k) => k
-      Some(k) => return Some(Err(station_api::ApiError::new(400, "unknown access " + k)))
-      None => return Some(Err(station_api::ApiError::new(400, "unknown access ")))
+      Some(k) => return Some(Err(api_bad("unknown access " + k)))
+      None => return Some(Err(api_bad("unknown access ")))
     }
     if kind == "subscription" {
-      return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.profile.subscriptionBySignIn"))))
+      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.subscriptionBySignIn"))))
     }
     let trim_opt = fn(k : String) -> Option[String] {
-      match json_field_str(acc, k) {
+      match station_common::json_str_field(acc, k) {
         Some(s) if s.trim().length() > 0 => Some(s.trim())
         _ => None
       }
@@ -778,9 +736,9 @@ pub fn dispatch_live_accounts_op(
       let src = match given_provider {
         Some(pid) => match station_drivers::find_source(pid) {
           Some(s) => s
-          None => return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
+          None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
         }
-        None => return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
+        None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
       }
       let chosen_proto = if src.endpoint_required {
         match given_protocol {
@@ -791,12 +749,12 @@ pub fn dispatch_live_accounts_op(
         None
       }
       if station_drivers::resolve_endpoints(src, given_endpoint, chosen_proto).is_none() {
-        return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.profile.addressNeeded"))))
+        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.addressNeeded"))))
       }
       match given_endpoint {
         Some(ep) => match station_drivers::clean_endpoint(ep) {
           Some(ce) => clean_ep = Some(ce)
-          None => return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.profile.addressNeeded"))))
+          None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.addressNeeded"))))
         }
         None => ()
       }
@@ -808,11 +766,8 @@ pub fn dispatch_live_accounts_op(
       }
       source_opt = Some(src)
     }
-    let key = match json_field_str(acc, "key") { Some(s) => s.trim(), None => "" }
-    let is_vertex = match source_opt {
-      Some(src) => src.id == "google-vertex"
-      None => false
-    }
+    let key = jstr_trim(acc, "key")
+    let is_vertex = match source_opt { Some(src) => src.id == "google-vertex", None => false }
     let key_required = if kind == "env" || kind == "openai-api" {
       false
     } else {
@@ -822,21 +777,21 @@ pub fn dispatch_live_accounts_op(
       }
     }
     if key_required && key.length() == 0 {
-      return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.profile.keyRequired"))))
+      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.keyRequired"))))
     }
     // Google Vertex service-account JSON structural validation (1:1 with `station/src/accounts/profiles.ts:303`)
     if is_vertex {
       if !live_validate_vertex_key(key) {
-        return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.profile.vertexKeyInvalid"))))
+        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.vertexKeyInvalid"))))
       }
     }
     let env_runtime : Option[String] = if kind == "env" {
-      match json_field_str(body, "runtime") {
+      match station_common::json_str_field(body, "runtime") {
         Some(rt) => match station_drivers::runtime_kind_from_str(rt) {
           Some(rk) => Some(station_drivers::runtime_kind_to_str(rk))
-          None => return Some(Err(station_api::ApiError::new(400, "unknown runtime " + rt)))
+          None => return Some(Err(api_bad("unknown runtime " + rt)))
         }
-        None => return Some(Err(station_api::ApiError::new(400, "runtime is required for env profile")))
+        None => return Some(Err(api_bad("runtime is required for env profile")))
       }
     } else {
       None
@@ -869,21 +824,21 @@ pub fn dispatch_live_accounts_op(
       Some(src) => src.id
       None => match env_runtime { Some(r) => r + "-env", None => kind }
     }
-    let cur_before = read_profiles_array(read_config_raw(cfg_opt))
+    let cur_before = jarr_field(read_config_raw(cfg_opt), "profiles")
     let planned_id = unique_profile_id(base_slug, cur_before)
     let home_dir = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "homes", planned_id])
     // Never swallow home directory creation failure!
     if !(agents.jobs.fs.mkdir_p)(home_dir) {
-      return Some(Err(station_api::ApiError::new(500, "failed to create profile home directory")))
+      return Some(Err(api_internal("failed to create profile home directory")))
     }
     let mut created_id = ""
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
-      let cur = read_profiles_array(raw)
+      let cur = jarr_field(raw, "profiles")
       let id = unique_profile_id(base_slug, cur)
       if id != planned_id {
         let alt_dir = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "homes", id])
         if !(agents.jobs.fs.mkdir_p)(alt_dir) {
-          return Err(station_api::ApiError::new(500, "failed to create profile home directory"))
+          return Err(api_internal("failed to create profile home directory"))
         }
       }
       let acc_fs : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str(kind))]
@@ -894,14 +849,8 @@ pub fn dispatch_live_accounts_op(
         Some(src) => acc_fs.push(("provider", base_codec::json_str(src.id)))
         None => ()
       }
-      match clean_ep {
-        Some(ep) => acc_fs.push(("endpoint", base_codec::json_str(ep)))
-        None => ()
-      }
-      match final_proto {
-        Some(pr) => acc_fs.push(("protocol", base_codec::json_str(pr)))
-        None => ()
-      }
+      jpush_opt_str(acc_fs, "endpoint", clean_ep)
+      jpush_opt_str(acc_fs, "protocol", final_proto)
       let made_fs : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(id)),
         ("name", base_codec::json_str(label)),
@@ -909,10 +858,7 @@ pub fn dispatch_live_accounts_op(
         ("home", base_codec::json_str("homes/" + id)),
         ("env", base_codec::json_obj([])),
       ]
-      match env_runtime {
-        Some(rt) => made_fs.push(("runtime", base_codec::json_str(rt)))
-        None => ()
-      }
+      jpush_opt_str(made_fs, "runtime", env_runtime)
       let made = base_codec::json_obj(made_fs)
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
@@ -937,18 +883,18 @@ pub fn dispatch_live_accounts_op(
   // 2. `accounts.profiles.createMachine` (`POST /profiles/machine`)
   if op == "accounts.profiles.createMachine" {
     if !req.viewer.manages_station() {
-      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can manage profiles")))
+      return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
     }
-    let rt_raw = match json_field_str(body, "runtime") { Some(s) => s, None => "" }
+    let rt_raw = station_common::json_str_field(body, "runtime").unwrap_or("")
     let rt_str = match station_drivers::runtime_kind_from_str(rt_raw) {
       Some(rk) => station_drivers::runtime_kind_to_str(rk)
-      None => return Some(Err(station_api::ApiError::new(400, "unknown runtime " + rt_raw)))
+      None => return Some(Err(api_bad("unknown runtime " + rt_raw)))
     }
     if rt_str != "claude" && rt_str != "codex" {
-      return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.machine.notSignedIn"))))
+      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.machine.notSignedIn"))))
     }
     let id = "machine-" + rt_str
-    let cur = read_profiles_array(read_config_raw(cfg_opt))
+    let cur = jarr_field(read_config_raw(cfg_opt), "profiles")
     if find_profile_index(cur, id) >= 0 {
       return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.machine.alreadyUsed"))))
     }
@@ -960,19 +906,19 @@ pub fn dispatch_live_accounts_op(
       None => return Some(Err(err_not_implemented(op)))
     }
     let default_name = if rt_str == "claude" { "Claude Code" } else { "Codex" }
-    let label = match json_field_str(probe_res, "email") {
+    let label = match station_common::json_str_field(probe_res, "email") {
       Some(em) if em.trim().length() > 0 => live_trim_max(em, 120)
-      _ => match json_field_str(probe_res, "name") {
+      _ => match station_common::json_str_field(probe_res, "name") {
         Some(n) if n.trim().length() > 0 => live_trim_max(n, 120)
         _ => default_name
       }
     }
     let home_dir = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "homes", id])
     if !(agents.jobs.fs.mkdir_p)(home_dir) {
-      return Some(Err(station_api::ApiError::new(500, "failed to create profile home directory")))
+      return Some(Err(api_internal("failed to create profile home directory")))
     }
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
-      let existing = read_profiles_array(raw)
+      let existing = jarr_field(raw, "profiles")
       if find_profile_index(existing, id) >= 0 {
         return Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.machine.alreadyUsed")))
       }
@@ -1006,12 +952,12 @@ pub fn dispatch_live_accounts_op(
 
   // 3. `accounts.profiles.pace` (`GET /profiles/pace`, v1 + v2 with `sinceRev` delta/unchanged)
   if op == "accounts.profiles.pace" {
-    let raw_profiles = read_profiles_array(read_config_raw(cfg_opt))
+    let raw_profiles = jarr_field(read_config_raw(cfg_opt), "profiles")
     let visible : Array[String] = []
     let home_opt = live_viewer_home_ws(req.viewer)
     for i in 0..<raw_profiles.length() {
       if live_profile_allowed_in_ws(raw_profiles[i], req.viewer.workspace, home_opt) {
-        match json_field_str(raw_profiles[i], "id") {
+        match station_common::json_str_field(raw_profiles[i], "id") {
           Some(pid) if pid.length() > 0 => visible.push(pid)
           _ => ()
         }
@@ -1030,10 +976,10 @@ pub fn dispatch_live_accounts_op(
 
   // Helper to resolve a workspace-visible profile entry from `config.json`.
   let find_visible_profile = fn(id : String) -> Result[base_codec::Json, station_api::ApiError] {
-    let cur = read_profiles_array(read_config_raw(cfg_opt))
+    let cur = jarr_field(read_config_raw(cfg_opt), "profiles")
     let idx = find_profile_index(cur, id)
     if idx < 0 || !live_profile_allowed_in_ws(cur[idx], req.viewer.workspace, live_viewer_home_ws(req.viewer)) {
-      return Err(station_api::ApiError::new(404, "unknown profile " + id))
+      return Err(api_not_found("unknown profile " + id))
     }
     Ok(cur[idx])
   }
@@ -1041,14 +987,11 @@ pub fn dispatch_live_accounts_op(
   // 4. `accounts.profiles.quota` (`POST /profiles/:id/quota`)
   if op == "accounts.profiles.quota" && params.length() >= 1 {
     if req.viewer.is_read_only() {
-      return Some(Err(station_api::ApiError::new(403, "read-only member cannot refresh profile quota")))
+      return Some(Err(api_forbid("read-only member cannot refresh profile quota")))
     }
     let id = params[0]
-    let entry = match find_visible_profile(id) {
-      Ok(e) => e
-      Err(e) => return Some(Err(e))
-    }
-    if json_field_bool(entry, "enabled") == Some(false) {
+    let entry = match find_visible_profile(id) { Ok(e) => e, Err(e) => return Some(Err(e)) }
+    if station_common::json_bool_field(entry, "enabled") == Some(false) {
       let cached = match (accounts_store.load_quota)(id) {
         Some(q) => q
         None => base_codec::json_null()
@@ -1056,44 +999,39 @@ pub fn dispatch_live_accounts_op(
       return Some(Ok(cached))
     }
     let kind = live_profile_access_kind(entry)
-    let rt = match json_field_str(entry, "runtime") { Some(s) => s, None => "" }
+    let rt = station_common::json_str_field(entry, "runtime").unwrap_or("")
     let prov = match base_codec::json_get(entry, "access") {
-      Some(acc) => match json_field_str(acc, "provider") { Some(s) => s, None => "" }
+      Some(acc) => station_common::json_str_field(acc, "provider").unwrap_or("")
       None => ""
     }
     let is_plan_provider = kind == "api-provider" && (prov == "kimi-code" || prov == "minimax-cn" || prov == "zai-coding-cn")
     if kind == "anthropic-api" || (kind == "api-provider" && !is_plan_provider) {
       let q = make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.payAsYouGo")), now_ms)
       let _ = (accounts_store.save_quota)(id, q, now_ms)
-      hooks.pace_cache.mark_quotas_dirty()
       hooks_notify_overview(hooks, "profiles")
       return Some(Ok(q))
     }
     if kind == "env" {
       let q = make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.envUnsupported")), now_ms)
       let _ = (accounts_store.save_quota)(id, q, now_ms)
-      hooks.pace_cache.mark_quotas_dirty()
       hooks_notify_overview(hooks, "profiles")
       return Some(Ok(q))
     }
     if kind == "subscription" && rt == "cursor" {
       let q = make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.cursorUnsupported")), now_ms)
       let _ = (accounts_store.save_quota)(id, q, now_ms)
-      hooks.pace_cache.mark_quotas_dirty()
       hooks_notify_overview(hooks, "profiles")
       return Some(Ok(q))
     }
     if kind == "subscription" && rt == "devin" {
       let q = make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.devinUnsupported")), now_ms)
       let _ = (accounts_store.save_quota)(id, q, now_ms)
-      hooks.pace_cache.mark_quotas_dirty()
       hooks_notify_overview(hooks, "profiles")
       return Some(Ok(q))
     }
     if kind == "subscription" && rt == "kiro" {
       let q = make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.kiroUnsupported")), now_ms)
       let _ = (accounts_store.save_quota)(id, q, now_ms)
-      hooks.pace_cache.mark_quotas_dirty()
       hooks_notify_overview(hooks, "profiles")
       return Some(Ok(q))
     }
@@ -1106,14 +1044,14 @@ pub fn dispatch_live_accounts_op(
   // 5. `accounts.profiles.resetQuota` (`POST /profiles/:id/reset-quota`)
   if op == "accounts.profiles.resetQuota" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can reset profile quota")))
+      return Some(Err(api_forbid("only workspace owners and admins can reset profile quota")))
     }
     let idem_ok = match req.header("idempotency-key") {
       Some(k) => k.length() > 0 && k.length() <= 200
       None => false
     }
     if !idem_ok {
-      return Some(Err(station_api::ApiError::new(400, "reset requires an idempotency key")))
+      return Some(Err(api_bad("reset requires an idempotency key")))
     }
     let id = params[0]
     let entry = match find_visible_profile(id) {
@@ -1124,9 +1062,9 @@ pub fn dispatch_live_accounts_op(
       return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
     }
     let kind = live_profile_access_kind(entry)
-    let rt = match json_field_str(entry, "runtime") { Some(s) => s, None => "" }
+    let rt = station_common::json_str_field(entry, "runtime").unwrap_or("")
     if kind != "subscription" || (rt != "claude" && rt != "codex") {
-      return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.quota.resetSubscriptionOnly"))))
+      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.quota.resetSubscriptionOnly"))))
     }
     if rt == "codex" {
       return Some(Err(station_api::ApiError::new(501, "Codex resetQuota via app-server is not yet implemented on Pion station")))
@@ -1140,7 +1078,7 @@ pub fn dispatch_live_accounts_op(
   // 6. `accounts.profiles.login` (`POST /profiles/:id/login`)
   if op == "accounts.profiles.login" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can start profile login")))
+      return Some(Err(api_forbid("only workspace owners and admins can start profile login")))
     }
     let id = params[0]
     let entry = match find_visible_profile(id) {
@@ -1150,20 +1088,20 @@ pub fn dispatch_live_accounts_op(
     if is_profile_borrowed(entry) {
       return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
     }
-    if json_field_bool(entry, "machine") == Some(true) {
-      return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.admin.loginOnMachine"))))
+    if station_common::json_bool_field(entry, "machine") == Some(true) {
+      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.admin.loginOnMachine"))))
     }
     let kind = live_profile_access_kind(entry)
-    let rt = match json_field_str(entry, "runtime") { Some(s) => s, None => "" }
+    let rt = station_common::json_str_field(entry, "runtime").unwrap_or("")
     let prov = match base_codec::json_get(entry, "access") {
-      Some(acc) => match json_field_str(acc, "provider") { Some(s) => s, None => "" }
+      Some(acc) => station_common::json_str_field(acc, "provider").unwrap_or("")
       None => ""
     }
     if live_login_needs_deferred_protocol(kind, rt, prov) {
       return Some(Err(err_not_implemented(op)))
     }
     if kind != "subscription" || !live_supports_cli_login(rt) {
-      return Some(Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.admin.loginSubscriptionOnly"))))
+      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.admin.loginSubscriptionOnly"))))
     }
     match hooks.on_profile_live_op {
       Some(f) => return Some(f(op, [id], entry, req.viewer, req.lang))
@@ -1196,7 +1134,7 @@ pub fn dispatch_live_accounts_op(
   // 8. `accounts.profiles.login.delete` (`DELETE /profiles/:id/login`)
   if op == "accounts.profiles.login.delete" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can cancel profile login")))
+      return Some(Err(api_forbid("only workspace owners and admins can cancel profile login")))
     }
     let id = params[0]
     let entry = match find_visible_profile(id) {
@@ -1215,7 +1153,7 @@ pub fn dispatch_live_accounts_op(
   // 9. `accounts.profiles.login-code` (`POST /profiles/:id/login-code`)
   if op == "accounts.profiles.login-code" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can submit login code")))
+      return Some(Err(api_forbid("only workspace owners and admins can submit login code")))
     }
     let id = params[0]
     let entry = match find_visible_profile(id) {
@@ -1243,7 +1181,7 @@ pub fn dispatch_live_accounts_op(
   }
   if op == "accounts.profiles.login-token" && params.length() >= 1 {
     let id = params[0]
-    let cur = read_profiles_array(read_config_raw(cfg_opt))
+    let cur = jarr_field(read_config_raw(cfg_opt), "profiles")
     let idx = find_profile_index(cur, id)
     let entry : Option[base_codec::Json] = if idx >= 0 && live_profile_allowed_in_ws(cur[idx], req.viewer.workspace, live_viewer_home_ws(req.viewer)) {
       Some(cur[idx])
@@ -1275,7 +1213,7 @@ pub fn dispatch_live_copies_s3_test_op(
     return None
   }
   if !req.viewer.manages_station() {
-    return Some(Err(station_api::ApiError::new(403, "only the workspace's owners and admins test backup targets")))
+    return Some(Err(api_forbid("only the workspace's owners and admins test backup targets")))
   }
   let target = match prepare_s3_test_target(body, read_config_raw(cfg_opt)) {
     Ok(t) => t
@@ -1283,7 +1221,7 @@ pub fn dispatch_live_copies_s3_test_op(
   }
   match hooks.on_s3_test {
     Some(f) => match f(target) {
-      Ok(_) => Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+      Ok(_) => Some(Ok(jok_json()))
       Err(msg) => Some(Ok(base_codec::json_obj([
         ("ok", base_codec::json_bool(false)),
         ("error", base_codec::json_str(scrub_s3_error(msg, target))),
@@ -1323,33 +1261,33 @@ pub fn parse_copies_restore_request(
 ) -> Result[(String, String, String, String), station_api::ApiError] {
   match body {
     base_codec::Json::Obj(_) => ()
-    _ => return Err(station_api::ApiError::new(400, "station, gen and from: {station} or {s3} are needed"))
+    _ => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
   }
-  let origin = match json_field_str(body, "station") {
-    Some(s) => s
-    None => return Err(station_api::ApiError::new(400, "station, gen and from: {station} or {s3} are needed"))
+  let origin = match station_common::json_str_field(body, "station") {
+    Some(v) => v
+    None => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
   }
-  let gen = match json_field_str(body, "gen") {
-    Some(s) => s
-    None => return Err(station_api::ApiError::new(400, "station, gen and from: {station} or {s3} are needed"))
+  let gen = match station_common::json_str_field(body, "gen") {
+    Some(v) => v
+    None => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
   }
   let from_obj = match base_codec::json_get(body, "from") {
     Some(base_codec::Json::Obj(_)) => match base_codec::json_get(body, "from") { Some(v) => v, None => base_codec::json_obj([]) }
-    _ => return Err(station_api::ApiError::new(400, "station, gen and from: {station} or {s3} are needed"))
+    _ => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
   }
   let mut from_kind = ""
   let mut from_id = ""
-  match json_field_str(from_obj, "station") {
+  match station_common::json_str_field(from_obj, "station") {
     Some(st_id) if st_id.length() > 0 => {
       from_kind = "station"
       from_id = st_id
     }
-    _ => match json_field_str(from_obj, "s3") {
+    _ => match station_common::json_str_field(from_obj, "s3") {
       Some(s3_id) if s3_id.length() > 0 => {
         from_kind = "s3"
         from_id = s3_id
       }
-      _ => return Err(station_api::ApiError::new(400, "station, gen and from: {station} or {s3} are needed"))
+      _ => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
     }
   }
   if !is_safe_replica_id(origin) || !is_safe_replica_id(gen) || !is_safe_replica_id(ws) {
@@ -1372,10 +1310,10 @@ pub fn dispatch_live_copies_restore_op(
     return None
   }
   if !req.viewer.manages_station() {
-    return Some(Err(station_api::ApiError::new(403, "only the workspace's owners and admins restore a lost station's chats")))
+    return Some(Err(api_forbid("only the workspace's owners and admins restore a lost station's chats")))
   }
   if hooks.read_only_handover_cell[0] {
-    return Some(Err(station_api::ApiError::new(403, "station is in read-only handover mode")))
+    return Some(Err(api_forbid("station is in read-only handover mode")))
   }
   let (origin, gen, from_kind, from_id) = match parse_copies_restore_request(body, req.viewer.workspace) {
     Ok(v) => v
@@ -1458,18 +1396,21 @@ pub fn parse_xshare_host_put_entry(
   body : base_codec::Json,
   own_ws : String,
 ) -> Result[XshareHostPutEntry, station_api::ApiError] {
-  match body {
-    base_codec::Json::Obj(_) => ()
-    _ => return Err(station_api::ApiError::new(400, "invalid JSON"))
-  }
-  let ws = match json_field_str(body, "workspace") { Some(s) => s, None => "" }
-  let st = match json_field_str(body, "station") { Some(s) => s, None => "" }
+  match body { base_codec::Json::Obj(_) => (), _ => return Err(api_bad("invalid JSON")) }
+  let ws = station_common::json_str_field(body, "workspace").unwrap_or("")
+  let st = station_common::json_str_field(body, "station").unwrap_or("")
   if !is_valid_xshare_id(ws) || ws == own_ws || !is_valid_xshare_id(st) {
-    return Err(station_api::ApiError::new(400, "workspace and station are another workspace's"))
+    return Err(api_bad("workspace and station are another workspace's"))
   }
-  let raw_name = match json_field_str(body, "name") { Some(s) => xshare_trim_max_codepoints(s, 80), None => "" }
+  let raw_name = match station_common::json_str_field(body, "name") {
+    Some(s) => xshare_trim_max_codepoints(s, 80)
+    None => ""
+  }
   let name = if raw_name.length() > 0 { raw_name } else { ws }
-  let st_name = match json_field_str(body, "stationName") { Some(s) => xshare_trim_max_codepoints(s, 80), None => "" }
+  let st_name = match station_common::json_str_field(body, "stationName") {
+    Some(s) => xshare_trim_max_codepoints(s, 80)
+    None => ""
+  }
   Ok(XshareHostPutEntry::{ workspace: ws, name: name, station: st, station_name: st_name })
 }
 
@@ -1543,7 +1484,7 @@ pub fn apply_xshare_hosts_put_with_fs(
   // Remove legacy unprefixed `<station>` entry ONLY when its effective `as` (`h.as ?? home_ws`) equals `own_ws`!
   match base_codec::json_get(hosts_obj, entry.station) {
     Some(old_h) => {
-      let old_as = match json_field_str(old_h, "as") { Some(a) => a, None => home_ws }
+      let old_as = station_common::json_str_field(old_h, "as").unwrap_or(home_ws)
       if old_as == own_ws {
         hosts_obj = json_obj_set(hosts_obj, entry.station, None)
       }
@@ -1589,11 +1530,11 @@ pub fn dispatch_live_xshare_hosts_put_op(
   // 1:1 with Node `station/src/api/routes/xshare.ts:45`: any member of an enrolled workspace
   // (non-read-only) may trust an xshare host; `read_only_handover` still blocks writes.
   if hooks.read_only_handover_cell[0] {
-    return Some(Err(station_api::ApiError::new(403, "station is in read-only handover mode")))
+    return Some(Err(api_forbid("station is in read-only handover mode")))
   }
   let own_ws = if req.viewer.home { auth_policy.home_workspace } else { req.viewer.workspace }
   if own_ws.length() == 0 || !ws_allowed(auth_policy.allowed_workspaces, own_ws) {
-    return Some(Err(station_api::ApiError::new(400, "this station is in no workspace")))
+    return Some(Err(api_bad("this station is in no workspace")))
   }
   let entry = match parse_xshare_host_put_entry(body, own_ws) {
     Ok(e) => e
@@ -1601,7 +1542,7 @@ pub fn dispatch_live_xshare_hosts_put_op(
   }
   let fs = match cfg_opt {
     Some(cf) => cf.fs
-    None => return Some(Err(station_api::ApiError::new(500, "station config fs unavailable")))
+    None => return Some(Err(api_internal("station config fs unavailable")))
   }
   match apply_xshare_hosts_put_with_fs(fs, agents.config.data_dir, agents.jobs.fs.sep, own_ws, auth_policy.home_workspace, entry) {
     Ok(_) => {
@@ -1610,8 +1551,8 @@ pub fn dispatch_live_xshare_hosts_put_op(
         None => ()
       }
       hooks_notify_overview(hooks, "xshare")
-      Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+      Some(Ok(jok_json()))
     }
-    Err(msg) => Some(Err(station_api::ApiError::new(500, msg)))
+    Err(msg) => Some(Err(api_internal(msg)))
   }
 }

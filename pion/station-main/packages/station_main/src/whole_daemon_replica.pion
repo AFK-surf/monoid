@@ -17,6 +17,7 @@
 //   `station_replica::S3KnownListing`) at start, after a failure and when the target changes, so a restarted
 //   station sends only the batches and files the bucket lacks; a listing that fails sends everything (fail-safe).
 
+import "station_common"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -838,10 +839,6 @@ pub fn ReplicaPlannedQueue::from_wire(wire : String) -> Result[ReplicaPlannedQue
   )
 }
 
-pub fn ReplicaPlannedQueue::is_done(self : ReplicaPlannedQueue) -> Bool {
-  self.emitted >= self.total_items || self.cursor >= self.items_wire.length()
-}
-
 /// Pop the next planned item in O(1) without eagerly parsing the remaining queue.
 pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[ReplicaPlannedItem] {
   let n = self.items_wire.length()
@@ -952,13 +949,6 @@ pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[Repl
   None
 }
 
-fn replica_stat_file_size_os(path : String) -> Option[Int64] {
-  match station_sys::lstat_raw(path) {
-    Some(raw_st) => w17e4d_parse_lstat_file_size(raw_st)
-    None => None
-  }
-}
-
 fn replica_resolve_and_stat_item(
   data_dir : String,
   sep : String,
@@ -1041,10 +1031,7 @@ pub fn ReplicaBulkWorker::run_with(
     Some(base_codec::Json::Str(s)) => s
     _ => return station_pool::Done::failed(job.id, "missing targetKey in replica plan args")
   }
-  let include_transcripts = match base_codec::json_get(req_j, "includeTranscripts") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => true
-  }
+  let include_transcripts = station_common::json_bool_field(req_j, "includeTranscripts").unwrap_or(true)
   let head = match base_codec::json_get(req_j, "head") {
     Some(hj) => match station_replica::as_head(hj) {
       Some(h) => h
@@ -1052,10 +1039,7 @@ pub fn ReplicaBulkWorker::run_with(
     }
     None => return station_pool::Done::failed(job.id, "missing head in replica plan args")
   }
-  let uploaded_reset = match base_codec::json_get(req_j, "uploadedReset") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let uploaded_reset = station_common::json_bool_field(req_j, "uploadedReset").unwrap_or(false)
   let full_k = ws + "\u{0000}" + target_key
   let uploaded = match self.target_uploaded.get(full_k) {
     Some(m) => {
@@ -1096,7 +1080,7 @@ pub fn ReplicaBulkWorker::run_with(
   }
   // An S3 target's listed files (`ftag:<fileTag>` in `uploaded`) are matched by the tag its key gives a hash.
   let file_tag : Option[(String) -> String] = match base_codec::json_get(req_j, "fileTagKey") {
-    Some(base_codec::Json::Str(hex)) => match w17e4d_hex_to_bytes32(hex) {
+    Some(base_codec::Json::Str(hex)) => match upd_restore_hex_to_bytes32(hex) {
       Some(tag_key) => Some(fn(h : String) -> String { station_replica::s3_file_tag(tag_key, h) })
       None => return station_pool::Done::failed(job.id, "invalid fileTagKey in replica plan args")
     }
@@ -2075,20 +2059,6 @@ pub fn ReplicaDaemonRunner::complete_target_ok(
   }
 }
 
-fn replica_ascii_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let out = Bytes::new(raw.length())
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int()
-    if b >= 65 && b <= 90 {
-      out[i] = (b + 32).to_byte()
-    } else {
-      out[i] = raw[i]
-    }
-  }
-  out.to_string()
-}
-
 fn replica_parse_uint(s : String) -> Option[Int] {
   if s.length() == 0 {
     return None
@@ -2107,7 +2077,7 @@ fn replica_parse_uint(s : String) -> Option[Int] {
 /// Classify whether a peer upload error means the keeper is unreachable/timed out (should trigger
 /// rendezvous fallback), vs an explicit semantic refusal / head conflict (must NOT mark offline).
 pub fn replica_is_peer_offline_error(err : String) -> Bool {
-  let lo = replica_ascii_lower(err)
+  let lo = station_common::ascii_lower(err)
   if lo.contains("refused") || lo.contains("conflict") || lo.contains("invalid") || lo.contains("not here yet") || lo.contains("mismatch") {
     return false
   }
@@ -2402,10 +2372,7 @@ pub fn replica_daemon_on_stream_start(
   sid : Int64,
   auth : PeerAuthInfo,
 ) -> Option[StreamStartAction] {
-  let method = match base_codec::json_get(auth.env.request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
+  let method = station_common::json_str_field(auth.env.request, "method").unwrap_or("")
   if method != "replica.put" && method != "retire.put" {
     return None
   }
@@ -2770,18 +2737,6 @@ pub fn resolve_local_replica_item_path_with(
   }
 }
 
-pub fn resolve_local_replica_item_path(
-  data_dir : String,
-  sep : String,
-  ws : String,
-  resolved_sources : Map[String, String],
-  item : ReplicaUploadItem,
-) -> Option[String] {
-  resolve_local_replica_item_path_with(data_dir, sep, ws, resolved_sources, item, fn(p : String) -> Bool {
-    station_sys::lstat_raw(p) is Some(_)
-  })
-}
-
 fn read_local_manifest_obj(data_dir : String, sep : String, hash : String, _max_bytes : Int) -> Result[Option[Bytes], String] {
   let p = nodepath::join(sep, [data_dir, "replica", "manifests", hash])
   match station_whole::rep_read_binary_file(p) {
@@ -2892,7 +2847,7 @@ pub fn build_s3_put_http1_head(
   let ks = station_replica::sort_strings(headers.keys())
   for i in 0..<ks.length() {
     let k = ks[i]
-    let lo = replica_ascii_lower(k)
+    let lo = station_common::ascii_lower(k)
     if lo == "content-length" || lo == "connection" || lo == "host" {
       continue
     }
@@ -3432,7 +3387,7 @@ pub fn replica_s3_list_request(
   let pairs : Array[(String, String)] = [("host", s3_url_authority(signed.url))]
   let ks = station_replica::sort_strings(signed.headers.keys())
   for i in 0..<ks.length() {
-    if replica_ascii_lower(ks[i]) == "host" {
+    if station_common::ascii_lower(ks[i]) == "host" {
       continue
     }
     match signed.headers.get(ks[i]) {
@@ -3794,7 +3749,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       if !st.replica_runner.try_claim_target(ws, tkey, head_key, false, now_ms) {
         continue
       }
-      let enc_key = match w17e4d_hex_to_bytes32(target.encryption_key) {
+      let enc_key = match upd_restore_hex_to_bytes32(target.encryption_key) {
         Some(k) => k
         None => {
           st.replica_runner.complete_target_err(ws, tkey, "invalid S3 encryption key", now_ms)
@@ -3985,10 +3940,7 @@ pub fn replica_daemon_handle_sys_event(
           }
           match base_codec::json_parse(line) {
             base_codec::JsonParseResult::Ok(j) => {
-              let resp_id = match base_codec::json_get(j, "id") {
-                Some(base_codec::Json::Num(n, _)) => n.to_int()
-                _ => 0
-              }
+              let resp_id = station_common::json_int_field(j, "id").unwrap_or(0)
               if resp_id != 0 && resp_id == st.replica_runner.sources_in_flight_id {
                 let found : Map[String, String] = Map::new()
                 match base_codec::json_get(j, "answer") {
@@ -4012,10 +3964,7 @@ pub fn replica_daemon_handle_sys_event(
                   }
                   _ => match base_codec::json_get(j, "answer") {
                     Some(ans) => {
-                      let more = match base_codec::json_get(ans, "more") {
-                        Some(base_codec::Json::Bool(true)) => true
-                        _ => false
-                      }
+                      let more = station_common::json_bool_field(ans, "more").unwrap_or(false)
                       let parsed_heads : Array[station_replica::Head] = []
                       match base_codec::json_get(ans, "heads") {
                         Some(base_codec::Json::Obj(hfields)) => {
@@ -4103,10 +4052,7 @@ pub fn replica_daemon_handle_sys_event(
                   }
                 }
                 None => {
-                  let emsg = match base_codec::json_get(j, "error") {
-                    Some(base_codec::Json::Str(e)) => e
-                    _ => "chat read failed"
-                  }
+                  let emsg = station_common::json_str_field(j, "error").unwrap_or("chat read failed")
                   let err_b = station_mesh::encode_peer_answer_err(emsg, job.v2_bytes)
                   ctx.reply_peer_rpc(job.sid, err_b, None, job.v2_bytes, job.is_front)
                 }
@@ -4454,6 +4400,45 @@ pub fn replica_daemon_wire_hooks(ctx : DaemonCtx, st : WholeRuntimeState) -> Uni
   })
 }
 
+let REPLICA_EXPORT_CLOSE_GRACE_MS : Int64 = 800L
+let REPLICA_PROC_KILL_WAIT_MS : Int64 = 500L
+let REPLICA_PROC_POLL_STEP_MS : Int64 = 10L
+
+/// Bounded wait for a spawned child process to exit, escalating to `SIGKILL` after `grace_ms`
+/// when `grace_ms > 0`, before closing its handle so SQLite/export file handles are released.
+/// Shutdown-only bounded wait (monotonic clock + `ctx.edge_hub.pump_one`, matching
+/// `managed_mcp.drain_kills_with_hub`: no busy-spin, bounded re-entrancy into `deferred_sys`).
+pub fn reap_child_proc_with(
+  is_alive : () -> Bool,
+  kill_hard : () -> Unit,
+  close_handle : () -> Unit,
+  now_ms : () -> Int64,
+  wait_step : (Int64) -> Unit,
+  grace_ms : Int64,
+  kill_wait_ms : Int64 = REPLICA_PROC_KILL_WAIT_MS,
+  poll_step_ms : Int64 = REPLICA_PROC_POLL_STEP_MS,
+) -> Bool {
+  if grace_ms > 0L {
+    // timer: bounded graceful wait for replica child exit on shutdown
+    let grace_deadline = now_ms() + grace_ms
+    while is_alive() && now_ms() < grace_deadline {
+      wait_step(poll_step_ms)
+    }
+  }
+  let mut killed = false
+  if is_alive() {
+    kill_hard()
+    killed = true
+    // timer: bounded post-SIGKILL exit confirmation wait for replica child
+    let kill_deadline = now_ms() + kill_wait_ms
+    while is_alive() && now_ms() < kill_deadline {
+      wait_step(poll_step_ms)
+    }
+  }
+  close_handle()
+  killed
+}
+
 pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   st.replica_runner.clear_bulk_submit()
   st.replica_runner.export_line_accum.reset()
@@ -4466,20 +4451,49 @@ pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit 
         ("now", base_codec::json_int64(host_shim::wall_ms())),
       ])
       let _ = p.write_stdin((base_codec::json_stringify(msg) + "\n").to_bytes())
-      let _ = p.kill(15, false)
-      let _ = p.close()
+      let _ = p.close_stdin()
+      let _ = p.kill(station_sys::SIG_TERM, false)
+      let _ = reap_child_proc_with(
+        fn() -> Bool { p.kill(station_sys::SIG_PROBE, false) == 0 },
+        fn() -> Unit { let _ = p.kill(station_sys::SIG_KILL, false) },
+        fn() -> Unit { let _ = p.close() },
+        host_shim::now_ms,
+        fn(ms : Int64) -> Unit { let _ = ctx.edge_hub.pump_one(ms) },
+        REPLICA_EXPORT_CLOSE_GRACE_MS,
+      )
       st.replica_runner.export_proc = None
       st.replica_runner.export_ev_id = 0L
     }
     None => ()
   }
+  let kill_procs : Array[station_sys::ChildProcess] = []
   for i in 0..<st.replica_runner.chat_reads_running.length() {
     match st.replica_runner.chat_reads_running[i].proc {
       Some(p) => {
-        let _ = p.kill(9, false)
-        let _ = p.close()
+        let _ = p.kill(station_sys::SIG_KILL, false)
+        kill_procs.push(p)
       }
       None => ()
+    }
+  }
+  if kill_procs.length() > 0 {
+    // timer: bounded post-SIGKILL exit confirmation wait for replica chat_read children
+    let kill_deadline = host_shim::now_ms() + REPLICA_PROC_KILL_WAIT_MS
+    while host_shim::now_ms() < kill_deadline {
+      let mut any_alive = false
+      for i in 0..<kill_procs.length() {
+        if kill_procs[i].kill(station_sys::SIG_PROBE, false) == 0 {
+          any_alive = true
+          break
+        }
+      }
+      if !any_alive {
+        break
+      }
+      let _ = ctx.edge_hub.pump_one(REPLICA_PROC_POLL_STEP_MS)
+    }
+    for i in 0..<kill_procs.length() {
+      let _ = kill_procs[i].close()
     }
   }
   st.replica_runner.chat_reads_running.clear()
@@ -4501,4 +4515,11 @@ pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit 
   }
   st.replica_runner.active_s3_lists.clear()
   st.replica_runner.active_peer_jobs.clear()
+}
+
+fn replica_stat_file_size_os(path : String) -> Option[Int64] {
+  match station_sys::lstat_raw(path) {
+    Some(raw_st) => upd_restore_parse_lstat_file_size(raw_st)
+    None => None
+  }
 }

@@ -497,3 +497,45 @@ test("a locked workspace's roster changes answer within the stations' wait and t
   assert.ok(chain().slice(length).some((e) => e.kind === "station.remove"), "the cloud keeps it");
   assert.ok(held(inner, "ws")!.entries.some((e) => e.kind === "station.remove" && (e.body as { key: string }).key === A), "held");
 });
+
+test("a read of the person's own lock hears each station that refuses this device by what it told itself, never by what another told last", async () => {
+  const { inner, st, run } = await setUp(true);
+  const own = personalStations(inner);
+  // (what each told as it refused: A one chain, S, asleep since, another, told last)
+  const ofA = [{ v: 1, ws: "person:s1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { told: "a" } }] as unknown as Entry[];
+  const ofS = [{ v: 1, ws: "person:s1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { told: "s" } }] as unknown as Entry[];
+  hooks.lockRefused!(inner, "ws", A, st.head(), { person: [{ entries: ofA }] });
+  hooks.lockRefused!(inner, "ws", S, st.head(), { person: [{ entries: ofS }] });
+  // A refuses the read; S does not answer it: what the read hears of the refusal is A's.
+  st.say.refuse = true;
+  assert.deepEqual(await run(own.read("s1")), [ofA]);
+  st.say.refuse = false;
+});
+
+// Both stations refusing this device, each telling the chains it keeps: each station's own word says what it told
+// (`words`), the one source of what a lock told of elsewhere is kept by (personal-lock.ts `#othersIn`), so a lock is
+// counted once by each station that keeps it and one station's many geneses do not push out another's.
+test("two stations refusing this device: each one's word says the chains it told", async () => {
+  const { inner, st, run, asleep } = await setUp(true);
+  const own = personalStations(inner);
+  const ofA = [{ v: 1, ws: "person:s1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { told: "a" } }] as unknown as Entry[];
+  const ofS = [{ v: 1, ws: "person:s1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { told: "s" } }] as unknown as Entry[];
+  hooks.lockRefused!(inner, "ws", A, st.head(), { person: [{ entries: ofA }] });
+  hooks.lockRefused!(inner, "ws", S, st.head(), { person: [{ entries: ofS }] });
+  asleep.now = false;
+  st.say.refuse = true;
+  await run(own.read("s1"));
+  st.say.refuse = false;
+  const said = own.words?.("s1").said;
+  assert.deepEqual([said?.get(A), said?.get(S)], [[ofA], [ofS]]);
+});
+
+// What each station said is told beside the stations on the lists now (`listed`): a word of one taken off since says
+// nothing of a lock elsewhere (personal-lock.ts `#othersIn`).
+test("each station's word comes with the stations on the lists now", async () => {
+  const { inner, run, asleep } = await setUp(true);
+  const own = personalStations(inner);
+  asleep.now = false;
+  await run(own.read("s1"));
+  assert.deepEqual([...(own.words?.("s1").listed ?? [])].sort(), [A, S].sort());
+});

@@ -16,6 +16,7 @@
 #   INVAR_DIR      Optional path to `AFK-surf/invar` checkout at the pinned rev (auto-discovered from pion cache)
 #   PIONC          Path to `pionc` (default: ~/.pion/bin/pionc or PATH)
 #   MOON           Path to `moon` (default: ~/.moon/bin/moon or PATH)
+#   SKIP_WORKSPACE_TESTS  Set to 1 in CI jobs where `pion-ui-check` already runs `pion/ui` + `pion/app` workspace tests (keeps live mbt2pion, 19-case 3-engine oracle + bench, and `fps_readback_probe`)
 
 set -eu
 
@@ -166,6 +167,11 @@ REPORT_ARG=""
 if [ -n "${PILOT_REPORT_OUT:-}" ]; then
   REPORT_ARG="--report $PILOT_REPORT_OUT"
 fi
+MOON_BUILT_ARG=""
+if [ -n "${MOON_BUILT_DIR:-}" ] && [ -d "$MOON_BUILT_DIR" ]; then
+  MOON_BUILT_ARG="--moon-built-dir $MOON_BUILT_DIR"
+fi
+# shellcheck disable=SC2086
 python3 "$SCRIPT_DIR/oracle.py" \
   --moon-dir "$SCRIPT_DIR/moon_pilot" \
   --moon-extra-src "$CONTROLS_DIR/numbers.mbt" \
@@ -175,12 +181,17 @@ python3 "$SCRIPT_DIR/oracle.py" \
   --pion-dir "$PILOT_PKG" \
   --moon-bin "$MOON" \
   --pionc-bin "$PIONC" \
+  $MOON_BUILT_ARG \
   $REPORT_ARG
 
-echo "=== [3/4] Dual-Target Assets (sf_assets_native + sf_assets_web + wasm32 build) ==="
-"$PIONC" test --json "$REPO_ROOT/pion/ui"
-"$PIONC" build --target wasm32 "$REPO_ROOT/pion/ui" -o "$WORK/pion_ui.wasm"
-echo "OK: pion/ui native tests + wasm32 build passed"
+if [ "${SKIP_WORKSPACE_TESTS:-0}" = "1" ]; then
+  echo "=== [3/4] Dual-Target Assets skipped (SKIP_WORKSPACE_TESTS=1; covered by pion-ui-check) ==="
+else
+  echo "=== [3/4] Dual-Target Assets (sf_assets_native + sf_assets_web + wasm32 build) ==="
+  "$PIONC" test --json "$REPO_ROOT/pion/ui"
+  "$PIONC" build --target wasm32 "$REPO_ROOT/pion/ui" -o "$WORK/pion_ui.wasm"
+  echo "OK: pion/ui native tests + wasm32 build passed"
+fi
 
 echo "=== [4/4] Cross-Workspace pion/app sf_smoke + app_state 4-FPS (60/120/24/7) + real frame-cadence probe ==="
 FPS_PKG="$WORK/fps_readback_pkg"
@@ -240,8 +251,12 @@ pub fn main(world : World) -> Int {
 EOF
 "$PIONC" build "$FPS_PKG" -o "$WORK/fps_readback_probe"
 "$WORK/fps_readback_probe"
-"$PIONC" test --json --package sf_smoke "$REPO_ROOT/pion/app" > /dev/null
-"$PIONC" test --json --package app_state "$REPO_ROOT/pion/app" > /dev/null
-echo "OK: sf_smoke + app_state passed across all 4 FPS tiers (60/120/24/7)"
+if [ "${SKIP_WORKSPACE_TESTS:-0}" = "1" ]; then
+  echo "OK: fps_readback_probe passed across all 4 FPS tiers (60/120/24/7); sf_smoke + app_state covered by pion-ui-check"
+else
+  "$PIONC" test --json --package sf_smoke "$REPO_ROOT/pion/app" > /dev/null
+  "$PIONC" test --json --package app_state "$REPO_ROOT/pion/app" > /dev/null
+  echo "OK: sf_smoke + app_state passed across all 4 FPS tiers (60/120/24/7)"
+fi
 
 echo "=== ALL M1.1 VERTICAL DUAL-ORACLE PILOT CHECKS PASSED ==="

@@ -122,7 +122,7 @@ fn lock_http_test_sign_moved_chain(
 }
 
 test "p0-g1: GET /lock narrowed serves (no unimplemented flags) and POST /lock basic validation" {
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
   let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
   let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
@@ -144,8 +144,8 @@ test "p0-g1: GET /lock narrowed serves (no unimplemented flags) and POST /lock b
     !body_s.contains("\"carried\"") &&
     !body_s.contains("\"bind\"") &&
     !body_s.contains("\"rootout\"") &&
-    !body_s.contains("\"devices\""),
-    "GET /lock serves MUST NOT advertise unimplemented capabilities, got: " + body_s,
+    body_s.contains("\"devices\""),
+    "GET /lock serves MUST advertise \"devices\" and NOT advertise unimplemented capabilities, got: " + body_s,
   )
   lock_http_test_assert(body_s.contains("\"head\":null"), "unpinned GET /lock must have head:null")
   lock_http_test_assert(body_s.contains("\"entries\":[]"), "unpinned GET /lock must have entries:[]")
@@ -161,7 +161,7 @@ test "p0-g1: GET /lock narrowed serves (no unimplemented flags) and POST /lock b
 
 test "p0-g1: strict HTTP methods — POST /lock/logs 404, GET /lock/given 405, PUT /ways 405, POST/DELETE /station-mark 405" {
   let st_id = "0000000000000000000000000000000000000000000000000000000000000001"
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + st_id + "\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
   let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
   let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
@@ -196,17 +196,17 @@ test "p0-g1: strict HTTP methods — POST /lock/logs 404, GET /lock/given 405, P
   lock_http_test_assert(r_h.status == 200 && r_h.body.to_string().contains("\"logs\":[]"), "GET /lock/heads empty")
 
   // GET /lock/devices: owner sees all workspace devices; member sees only own sub
-  let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
-  record_seen_member(seen_members, "ws-a", "sub-owner", "conn:1", "owner@a.test", "owner", 1699999000L, "dev-1", 1700009999L)
-  record_seen_member(seen_members, "ws-a", "sub-mem", "conn:2", "mem@a.test", "member", 1699999100L, "dev-2", 1700009999L)
-  record_seen_member(seen_members, "ws-b", "sub-other", "conn:3", "other@b.test", "owner", 1699999200L, "dev-3", 1700009999L)
-  let r_dev_owner = handle_whole_lock_devices(seen_members, "GET", owner, now_s)
+  let seen_devices = SeenDevices::new()
+  seen_devices.saw(1699999000L, "ws-a", "sub-owner", "owner@a.test", "owner", "ep-owner-1", Some("base-owner-1"), Some(base_codec::json_obj([("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Owner Mac"))])))
+  seen_devices.saw(1699999100L, "ws-a", "sub-mem", "mem@a.test", "member", "ep-mem-1", None, Some(base_codec::json_obj([("kind", base_codec::json_str("web")), ("label", base_codec::json_str("Member Browser"))])))
+  seen_devices.saw(1699999200L, "ws-b", "sub-other", "other@b.test", "owner", "ep-other-1", None, None)
+  let r_dev_owner = handle_whole_lock_devices(seen_devices, "GET", owner, now_s)
   let owner_s = r_dev_owner.body.to_string()
   lock_http_test_assert(
-    r_dev_owner.status == 200 && owner_s.contains("owner@a.test") && owner_s.contains("mem@a.test") && !owner_s.contains("other@b.test"),
-    "owner GET /lock/devices must see only ws-a members",
+    r_dev_owner.status == 200 && owner_s.contains("owner@a.test") && owner_s.contains("mem@a.test") && !owner_s.contains("other@b.test") && owner_s.contains("ep-owner-1") && owner_s.contains("base-owner-1"),
+    "owner GET /lock/devices must see only ws-a members with endpoint/base fields",
   )
-  let r_dev_mem = handle_whole_lock_devices(seen_members, "GET", member, now_s)
+  let r_dev_mem = handle_whole_lock_devices(seen_devices, "GET", member, now_s)
   let mem_s = r_dev_mem.body.to_string()
   lock_http_test_assert(
     r_dev_mem.status == 200 && mem_s.contains("mem@a.test") && !mem_s.contains("owner@a.test"),
@@ -248,7 +248,7 @@ test "p0-g1: strict HTTP methods — POST /lock/logs 404, GET /lock/given 405, P
 
 test "p0-g1: real Ed25519 POST /lock/person (accept, invalid sig 409, #onHead keep=false, person SSE meta, device_keys COW rollback)" {
   let st_id = "0000000000000000000000000000000000000000000000000000000000000001"
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + st_id + "\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
   let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
   let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
@@ -351,7 +351,7 @@ test "p0-g1: real Ed25519 POST /lock/person (accept, invalid sig 409, #onHead ke
   }
   let _ = dk2.put(dk_rec, now)
   lock_http_test_assert(dk2.of("ws-a", "sub-alice", now).length() == 1, "dk2 must hold 1 pre-reg key before test")
-  let mem_dk = station_cloud::MemCloudFs::new()
+  let mem_dk = MemCloudFs::new()
   let _ = (mem_dk.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
   let cloud_dk = station_cloud::CloudStore::open("/data", mem_dk.as_fs())
   match lock_http_take_person_chain(
@@ -406,7 +406,7 @@ test "p0-g1: P0-2 unpinned moved-chain pinBrought rejects forged/non-owner/unlis
   let now = 1700000010.0
 
   // Attack 1: Missing logs/bodies arrays -> 403 and ZERO writes
-  let mem1 = station_cloud::MemCloudFs::new()
+  let mem1 = MemCloudFs::new()
   let _ = (mem1.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
   let cloud1 = station_cloud::CloudStore::open("/data", mem1.as_fs())
   let dk1 = station_vault::PreRegDeviceKeys::new()

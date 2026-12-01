@@ -91,6 +91,7 @@ export class ServiceStatus extends DurableObject<Env> {
   #fixesCache: { fixes: ChangelogFix[]; expiresAt: number; refreshAt: number } | null = null;
   #fixesInFlight: Promise<ChangelogFix[]> | null = null;
   #fixesRefreshInFlight: Promise<void> | null = null;
+  #releasedCache = new Map<string, { released: PlatformReleases; expiresAt: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -110,6 +111,7 @@ export class ServiceStatus extends DurableObject<Env> {
     this.#fixesCache = null;
     this.#fixesInFlight = null;
     this.#fixesRefreshInFlight = null;
+    this.#releasedCache.clear();
   }
 
   protected async settleChangelog(): Promise<void> {
@@ -219,12 +221,21 @@ export class ServiceStatus extends DurableObject<Env> {
     // (the newest entries alone, as changelog.ts serveChangelog answers them read directly; the fixes read the whole)
     const body = JSON.stringify({ entries: responseEntries(list.entries), released: have.released });
     const etag = await etagOf(body);
-    if (ttlSeconds > 0 && this.#changelogGen === gen && list.expiresAt !== null && have.expiresAt !== null) {
-      const expiresAt = Math.min(list.expiresAt, have.expiresAt);
+    if (ttlSeconds > 0 && this.#changelogGen === gen) {
       const now = clock.now();
-      if (expiresAt > now) {
-        const refreshAt = now + Math.max(1000, Math.floor((expiresAt - now) * 0.75));
-        this.#responseCache.set(cacheKey, { body, etag, expiresAt, refreshAt });
+      if (have.expiresAt !== null && have.expiresAt > now) {
+        this.#releasedCache.set(cacheKey, { released: have.released, expiresAt: have.expiresAt });
+      }
+      if (channel === "beta" && list.expiresAt !== null && list.expiresAt > now) {
+        const refreshAt = now + Math.max(1000, Math.floor((list.expiresAt - now) * 0.75));
+        this.#fixesCache = { fixes: changelogFixesOf(list.entries), expiresAt: list.expiresAt, refreshAt };
+      }
+      if (list.expiresAt !== null && have.expiresAt !== null) {
+        const expiresAt = Math.min(list.expiresAt, have.expiresAt);
+        if (expiresAt > now) {
+          const refreshAt = now + Math.max(1000, Math.floor((expiresAt - now) * 0.75));
+          this.#responseCache.set(cacheKey, { body, etag, expiresAt, refreshAt });
+        }
       }
     }
     return { ok: true, body, etag };
@@ -399,7 +410,20 @@ export class ServiceStatus extends DurableObject<Env> {
   }
 
   async releasedVersions(channel: Channel, upstream: string | null, ttlSeconds: number): Promise<PlatformReleases> {
-    const { released } = await this.#readReleased(channel, upstream, ttlSeconds, (file, error) => console.error(`changelog ${file} unavailable:`, error));
+    const cacheKey = `${channel}\0${upstream ?? ""}`;
+    if (ttlSeconds > 0) {
+      const cached = this.#releasedCache.get(cacheKey);
+      if (cached && cached.expiresAt > clock.now()) return cached.released;
+    }
+    const gen = this.#changelogGen;
+    let failed = false;
+    const { released, expiresAt } = await this.#readReleased(channel, upstream, ttlSeconds, (file, error) => {
+      failed = true;
+      console.error(`changelog ${file} unavailable:`, error);
+    });
+    if (!failed && ttlSeconds > 0 && this.#changelogGen === gen && expiresAt !== null && expiresAt > clock.now()) {
+      this.#releasedCache.set(cacheKey, { released, expiresAt });
+    }
     return released;
   }
 
@@ -572,11 +596,32 @@ export async function receiveReleased(request: Request, env: Env): Promise<Respo
   await status.invalidateChangelog().catch((error) => console.error("changelog cache invalidate failed:", error));
   // Every device told reads its channel's changelog at once: built here first, they all find it kept.
   const ttl = changelogCacheSeconds(env);
+  let betaWarmed = false;
   if (ttl > 0) {
     const upstream = env.RELEASES_UPSTREAM ?? null;
-    await Promise.all((["beta", "stable"] as const).map((channel) => status.warmChangelog(channel, upstream, ttl).catch((error) => console.error(`changelog ${channel} prewarm failed:`, error))));
+    await Promise.all(
+      (["beta", "stable"] as const).map((channel) =>
+        status
+          .warmChangelog(channel, upstream, ttl)
+          .then(() => {
+            if (channel === "beta") betaWarmed = true;
+          })
+          .catch((error) => console.error(`changelog ${channel} prewarm failed:`, error)),
+      ),
+    );
   }
-  await env.DIRECTORY.getByName("primary").tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
+  const dir = env.DIRECTORY.getByName("primary");
+  if (betaWarmed) {
+    // Every station told calls POST /v1/feedback/fixed at once: mark newly fixed reports once before waking them.
+    const fixes = await status.changelogFixes(ttl).catch((error) => {
+      console.error("changelog fixes prewarm failed:", error);
+      return null;
+    });
+    if (fixes) {
+      await dir.markFixed(fixes).catch((error) => console.error("directory markFixed prewarm failed:", error));
+    }
+  }
+  await dir.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
   return reply({ ok: true });
 }
 

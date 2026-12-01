@@ -1,0 +1,652 @@
+// Copies/replica restore state types, overview projection, history recording, and SFB1 item decoding.
+
+import "base_codec"
+import "crypto"
+import "host_shim"
+import "nodepath"
+import "station_replica"
+import "station_sys"
+
+pub struct RestoringView {
+  pub origin : String
+  pub mut name : String
+  pub workspace : String
+  pub gen : String
+  pub from_label : String
+  pub mut done : Int
+  pub mut total : Int
+  pub mut error : Option[String]
+  pub mut reason : Option[String]
+  pub mut restart : Bool
+}
+
+pub fn RestoringView::to_json(self : RestoringView) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("origin", base_codec::json_str(self.origin)),
+    ("name", base_codec::json_str(self.name)),
+    ("workspace", base_codec::json_str(self.workspace)),
+    ("gen", base_codec::json_str(self.gen)),
+    ("from", base_codec::json_str(self.from_label)),
+    ("done", base_codec::json_int(self.done)),
+    ("total", base_codec::json_int(self.total)),
+    ("error", match self.error { Some(e) => base_codec::json_str(e), None => base_codec::json_null() }),
+    ("reason", match self.reason { Some(r) => base_codec::json_str(r), None => base_codec::json_null() }),
+    ("restart", base_codec::json_bool(self.restart)),
+  ]
+  base_codec::json_obj(fs)
+}
+
+pub enum RestoreFetchItem {
+  Head
+  ManifestRoot(String)
+  ManifestLeaf(String, String)
+  Batch(String)
+  ChatFile(String)
+  TranscriptFile(String)
+}
+
+pub enum RestoreSourceKind {
+  S3(station_replica::NormalizedS3Target, Bytes, String, String)
+  LocalKept(String)
+}
+
+pub struct CopiesRestoreJob {
+  pub job_id : Int64
+  pub ws : String
+  pub origin : String
+  pub gen : String
+  pub from_label : String
+  pub target_kind : String
+  pub target_id : String
+  pub target_name : String
+  pub source : RestoreSourceKind
+  pub stage_dir : String
+  pub manifest_budget : station_replica::ManifestBudget
+  pub mut name : String
+  pub mut head_raw : Option[Bytes]
+  pub mut manifest_queue : Array[RestoreFetchItem]
+  pub mut manifest_idx : Int
+  pub mut queue : Array[RestoreFetchItem]
+  pub mut queue_idx : Int
+  pub mut current_item : Option[RestoreFetchItem]
+  pub mut stream_id : Option[Int]
+  pub mut status : Int
+  pub mut chunks : Array[Bytes]
+  pub mut total_bytes : Int
+  pub mut stall_deadline_ms : Int64
+  pub mut last_progress_push_ms : Int64
+  // Streaming S3 decryption state (zero whole-object RAM buffering / no 64 MiB cap)
+  pub mut s3_streaming : Bool
+  pub mut s3_opener : Option[station_replica::Sfb1StreamOpener]
+  pub mut s3_part_path : Option[String]
+  pub mut s3_final_path : Option[String]
+  pub mut s3_write_offset : Int64
+  pub mut s3_hasher : Option[crypto::Sha256]
+  // Chunked LocalKept copy & metadata-read cursor (bounded per-tick I/O)
+  pub mut kept_src_path : Option[String]
+  pub mut kept_part_path : Option[String]
+  pub mut kept_final_path : Option[String]
+  pub mut kept_offset : Int64
+  pub mut kept_hasher : Option[crypto::Sha256]
+  pub mut kept_meta_chunks : Array[Bytes]
+  pub mut kept_meta_bytes : Int
+}
+
+/// Build `{ restoring?, restored? }` for `GET /overview`'s `copies` section.
+pub fn upd_restore_copies_overview_json(ctx : DaemonCtx, st : WholeRuntimeState, ws : String) -> Option[base_codec::Json] {
+  let fs : Array[(String, base_codec::Json)] = []
+  match st.updates_restore.copies.restoring_view {
+    Some(rv) if rv.workspace == ws => {
+      fs.push(("restoring", rv.to_json()))
+    }
+    _ => ()
+  }
+  let outcome_path = nodepath::join(ctx.sep, [ctx.data, "replica", "restored.json"])
+  match ctx.ops_fs.read_text(outcome_path) {
+    Ok(txt) => match base_codec::json_parse(txt) {
+      base_codec::JsonParseResult::Ok(j) => fs.push(("restored", j))
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  if fs.length() == 0 {
+    None
+  } else {
+    Some(base_codec::json_obj(fs))
+  }
+}
+
+fn upd_restore_s3_object_key(target : station_replica::NormalizedS3Target, rel : String) -> String {
+  if target.prefix.length() > 0 {
+    target.prefix + "/" + rel
+  } else {
+    rel
+  }
+}
+
+fn upd_restore_next_restore_item(job : CopiesRestoreJob) -> Option[RestoreFetchItem] {
+  if job.manifest_idx < job.manifest_queue.length() {
+    let it = job.manifest_queue[job.manifest_idx]
+    job.manifest_idx = job.manifest_idx + 1
+    return Some(it)
+  }
+  if job.queue_idx < job.queue.length() {
+    let it = job.queue[job.queue_idx]
+    job.queue_idx = job.queue_idx + 1
+    return Some(it)
+  }
+  None
+}
+
+/// Pure 1:1 Node `history.json` merger (`station/src/replica/copies.ts:70, 1536`):
+/// Reads `{ v: 1, workspaces: { [ws]: [...] } }` (and tolerates legacy flat `{ [ws]: [...] }`),
+/// preserves all existing workspaces & records, prepends `entry` (capped at 50 per workspace),
+/// and emits `{ v: 1, workspaces: { ... } }`.
+pub fn upd_restore_merge_restore_history_json(
+  existing_raw : Option[String],
+  ws : String,
+  entry : base_codec::Json,
+) -> base_codec::Json {
+  let existing : Map[String, Array[base_codec::Json]] = Map::new()
+  match existing_raw {
+    Some(txt) => match base_codec::json_parse(txt) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let ws_obj = match base_codec::json_get(j, "workspaces") {
+          Some(base_codec::Json::Obj(wfs)) => wfs
+          _ => match j {
+            base_codec::Json::Obj(fs) => fs
+            _ => []
+          }
+        }
+        for i in 0..<ws_obj.length() {
+          match ws_obj[i].1 {
+            base_codec::Json::Arr(xs) => existing.set(ws_obj[i].0, xs)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let list = match existing.get(ws) {
+    Some(xs) => xs
+    None => []
+  }
+  let next_list : Array[base_codec::Json] = [entry]
+  let cap = if list.length() > 49 { 49 } else { list.length() }
+  for i in 0..<cap {
+    next_list.push(list[i])
+  }
+  existing.set(ws, next_list)
+  let out_fs : Array[(String, base_codec::Json)] = []
+  let ks = existing.keys()
+  for i in 0..<ks.length() {
+    match existing.get(ks[i]) {
+      Some(xs) => out_fs.push((ks[i], base_codec::json_arr(xs)))
+      None => ()
+    }
+  }
+  base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("workspaces", base_codec::json_obj(out_fs)),
+  ])
+}
+
+/// Append a restore error entry to `<data>/replica/history.json` (1:1 with Node `copies.ts:1536, 1755-1768`).
+fn upd_restore_record_restore_history(
+  ctx : DaemonCtx,
+  ws : String,
+  target_kind : String,
+  target : String,
+  target_name : String,
+  reason : String,
+  error : String,
+) -> Unit {
+  let rep_dir = nodepath::join(ctx.sep, [ctx.data, "replica"])
+  let _ = station_sys::mkdir_p(rep_dir)
+  let hist_path = nodepath::join(ctx.sep, [rep_dir, "history.json"])
+  // Fail-closed: ONLY create fresh history on confirmed ENOENT (`-2`); on symlink/non-regular/read/parse error,
+  // refuse to clobber existing history.json.
+  let existing_raw : Option[String] = match station_sys::lstat_raw_err(hist_path) {
+    Err(-2) => None
+    Err(_) => return
+    Ok(raw_meta) => {
+      if raw_meta.starts_with("symlink|") || !raw_meta.starts_with("file|") {
+        return
+      }
+      match ctx.ops_fs.read_text(hist_path) {
+        Ok(txt) => match base_codec::json_parse(txt) {
+          base_codec::JsonParseResult::Ok(_) => Some(txt)
+          _ => return
+        }
+        Err(_) => return
+      }
+    }
+  }
+  let at_ms = host_shim::wall_ms()
+  let rand_id = match station_sys::random_hex(4) {
+    Ok(h) => h
+    Err(_) => "0000"
+  }
+  let entry = base_codec::json_obj([
+    ("id", base_codec::json_str("restore-" + at_ms.to_string() + "-" + rand_id)),
+    ("at", base_codec::json_int64(at_ms)),
+    ("kind", base_codec::json_str("restore")),
+    ("targetKind", base_codec::json_str(target_kind)),
+    ("target", base_codec::json_str(target)),
+    ("targetName", base_codec::json_str(target_name)),
+    ("status", base_codec::json_str("error")),
+    ("chats", base_codec::json_int(0)),
+    ("messages", base_codec::json_int(0)),
+    ("batches", base_codec::json_int(0)),
+    ("bytes", base_codec::json_int(0)),
+    ("reason", base_codec::json_str(reason)),
+    ("error", base_codec::json_str(error)),
+  ])
+  let merged = upd_restore_merge_restore_history_json(existing_raw, ws, entry)
+  let _ = station_sys::write_file_atomic(hist_path, (base_codec::json_stringify(merged) + "\n").to_bytes(), mode=384)
+}
+
+fn upd_restore_bump_restore_done(st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
+  match st.updates_restore.copies.restoring_view {
+    Some(rv) => {
+      rv.done = rv.done + 1
+      let now_m = host_shim::now_ms()
+      if now_m - job.last_progress_push_ms >= UPD_RESTORE_TELL_RESTORE_MS {
+        job.last_progress_push_ms = now_m
+        st.core.api.events.overview_changed("copies")
+      }
+    }
+    None => ()
+  }
+}
+
+fn fail_copies_restore_job(ctx : DaemonCtx, st : WholeRuntimeState, msg : String, reason : String) -> Unit {
+  match st.updates_restore.copies.restore_job {
+    Some(job) => {
+      match job.stream_id {
+        Some(id) => {
+          let _ = ctx.edge_hub.call_async_discard("stream.close", "{\"id\":" + id.to_string() + "}", None)
+          job.stream_id = None
+        }
+        None => ()
+      }
+      match job.s3_part_path {
+        Some(p) => { let _ = station_sys::unlink(p); job.s3_part_path = None }
+        None => ()
+      }
+      match job.kept_part_path {
+        Some(p) => { let _ = station_sys::unlink(p); job.kept_part_path = None }
+        None => ()
+      }
+      upd_restore_record_restore_history(ctx, job.ws, job.target_kind, job.target_id, job.target_name, reason, msg)
+      upd_restore_remove_tree(job.stage_dir)
+      st.updates_restore.copies.restore_job = None
+    }
+    None => ()
+  }
+  match st.updates_restore.copies.restoring_view {
+    Some(rv) => {
+      rv.error = Some(msg)
+      rv.reason = Some(reason)
+    }
+    None => ()
+  }
+  st.core.api.events.overview_changed("copies")
+}
+
+fn upd_restore_sfb1_open_bytes(enc_key : Bytes, ws : String, origin : String, logical_path : String, enc : Bytes) -> Result[Bytes, String] {
+  let opener = match station_replica::Sfb1StreamOpener::new(
+    enc_key,
+    station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: logical_path },
+  ) {
+    Ok(o) => o
+    Err(e) => return Err("sfb1 init failed: " + e)
+  }
+  let parts = match opener.push(enc) {
+    Ok(ps) => ps
+    Err(e) => return Err("sfb1 decrypt failed: " + e)
+  }
+  match opener.finish() {
+    Ok(_) => ()
+    Err(e) => return Err("sfb1 auth tag failed: " + e)
+  }
+  let mut total = 0
+  for i in 0..<parts.length() {
+    total = total + parts[i].length()
+  }
+  Ok(live_concat_chunks(parts, total))
+}
+
+fn upd_restore_commit_restore_and_restart(ctx : DaemonCtx, st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
+  match job.head_raw {
+    None => {
+      fail_copies_restore_job(ctx, st, "missing head.json during restore commit", "error")
+      return
+    }
+    Some(head_bytes) => {
+      let head_dst = nodepath::join(ctx.sep, [job.stage_dir, job.gen, "head.json"])
+      match station_whole::rep_write_binary_atomic(head_dst, head_bytes) {
+        Err(e) => {
+          fail_copies_restore_job(ctx, st, "failed to write staged head.json: " + e, "error")
+          return
+        }
+        Ok(_) => ()
+      }
+    }
+  }
+  match upd_restore_station_is_empty(st) {
+    Ok(true) => ()
+    Ok(false) => {
+      fail_copies_restore_job(ctx, st, "this station has chats of its own: a copy is taken back only into a new one", "notEmpty")
+      return
+    }
+    Err(e) => {
+      fail_copies_restore_job(ctx, st, e, "error")
+      return
+    }
+  }
+  match upd_restore_commit_restore_staging(
+    ctx.data,
+    ctx.sep,
+    job.stage_dir,
+    job.origin,
+    job.ws,
+    job.gen,
+    job.name,
+    job.from_label,
+  ) {
+    Err(e) => {
+      upd_restore_record_restore_history(ctx, job.ws, job.target_kind, job.target_id, job.target_name, "error", e)
+      st.updates_restore.copies.restore_job = None
+      match st.updates_restore.copies.restoring_view {
+        Some(rv) => {
+          rv.error = Some(e)
+          rv.reason = Some("error")
+        }
+        None => ()
+      }
+      st.core.api.events.overview_changed("copies")
+    }
+    Ok(_) => {
+      st.updates_restore.copies.restore_job = None
+      // Trigger controlled restart (1:1 with Node `copies.ts:1888-1891`) so `before_store` runs `take_back`.
+      let need_manual_restart = match st.core.api.hooks.on_restart {
+        Some(restart_fn) => match restart_fn() {
+          Ok(_) => false
+          Err(_) => true
+        }
+        None => true
+      }
+      match st.updates_restore.copies.restoring_view {
+        Some(rv) => {
+          rv.error = None
+          rv.reason = None
+          rv.restart = need_manual_restart
+        }
+        None => ()
+      }
+      st.core.api.events.overview_changed("copies")
+    }
+  }
+}
+
+fn upd_restore_parse_and_enqueue_head(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  job : CopiesRestoreJob,
+  plain : Bytes,
+) -> Bool {
+  let head_j = match base_codec::json_parse(plain.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => {
+      fail_copies_restore_job(ctx, st, "corrupt head.json: " + e, "error")
+      return false
+    }
+  }
+  let head = match station_replica::as_head(head_j) {
+    Some(h) => h
+    None => {
+      fail_copies_restore_job(ctx, st, "head.json failed schema validation", "error")
+      return false
+    }
+  }
+  if head.origin != job.origin || head.workspace != job.ws || head.gen != job.gen {
+    fail_copies_restore_job(ctx, st, "head.json origin/workspace/gen mismatch", "error")
+    return false
+  }
+  job.name = if head.name.length() > 0 { head.name } else { job.origin }
+  job.head_raw = Some(plain)
+  for i in 0..<head.batches.length() {
+    let b = head.batches[i]
+    if !station_whole::is_safe_replica_id(b) {
+      fail_copies_restore_job(ctx, st, "unsafe batch name in head.json", "error")
+      return false
+    }
+  }
+  let chat_seen : Map[String, Bool] = Map::new()
+  let chat_files = head.files.keys()
+  for i in 0..<chat_files.length() {
+    let h = chat_files[i]
+    if !upd_restore_is_hex64_lower(h) {
+      fail_copies_restore_job(ctx, st, "unsafe file hash in head.json", "error")
+      return false
+    }
+    chat_seen.set(h, true)
+  }
+  match head.transcript_manifest {
+    Some(root_h) if root_h.length() > 0 => {
+      if !upd_restore_is_hex64_lower(root_h) {
+        fail_copies_restore_job(ctx, st, "unsafe transcriptManifest hash", "error")
+        return false
+      }
+      job.manifest_queue.push(RestoreFetchItem::ManifestRoot(root_h))
+    }
+    _ => match head.transcript_files {
+      Some(tmap) => {
+        let tkeys = tmap.keys()
+        for i in 0..<tkeys.length() {
+          let h = tkeys[i]
+          if !upd_restore_is_hex64_lower(h) {
+            fail_copies_restore_job(ctx, st, "unsafe transcript file hash in head.json", "error")
+            return false
+          }
+          if !chat_seen.contains(h) {
+            job.queue.push(RestoreFetchItem::TranscriptFile(h))
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  for i in 0..<head.batches.length() {
+    job.queue.push(RestoreFetchItem::Batch(head.batches[i]))
+  }
+  for i in 0..<chat_files.length() {
+    job.queue.push(RestoreFetchItem::ChatFile(chat_files[i]))
+  }
+  match st.updates_restore.copies.restoring_view {
+    Some(rv) => {
+      rv.name = job.name
+      rv.total = job.manifest_queue.length() + job.queue.length()
+    }
+    None => ()
+  }
+  st.core.api.events.overview_changed("copies")
+  true
+}
+
+fn upd_restore_handle_restore_item_bytes(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  job : CopiesRestoreJob,
+  item : RestoreFetchItem,
+  status : Int,
+  raw_bytes : Bytes,
+  is_s3 : Bool,
+) -> Unit {
+  let decrypt_if_s3 = fn(origin_aad : String, logical_path : String) -> Result[Bytes, String] {
+    if !is_s3 {
+      return Ok(raw_bytes)
+    }
+    match job.source {
+      RestoreSourceKind::S3(_, enc_key, _, _) => upd_restore_sfb1_open_bytes(enc_key, job.ws, origin_aad, logical_path, raw_bytes)
+      _ => Ok(raw_bytes)
+    }
+  }
+  let bump_done = fn() -> Unit {
+    upd_restore_bump_restore_done(st, job)
+  }
+  match item {
+    RestoreFetchItem::Head => {
+      if status == 404 {
+        fail_copies_restore_job(ctx, st, "that copy is not kept there", "gone")
+        return
+      }
+      if status < 200 || status >= 300 {
+        fail_copies_restore_job(ctx, st, "head fetch failed (HTTP " + status.to_string() + ")", "error")
+        return
+      }
+      let head_aad_origin = match job.source {
+        RestoreSourceKind::S3(_, _, _, ot) => ot
+        _ => job.origin
+      }
+      let plain = match decrypt_if_s3(head_aad_origin, "head/" + job.gen) {
+        Ok(b) => b
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+      }
+      if !upd_restore_parse_and_enqueue_head(ctx, st, job, plain) {
+        return
+      }
+      upd_restore_pump_restore_job(ctx, st, job)
+    }
+
+    RestoreFetchItem::ManifestRoot(root_h) => {
+      if status < 200 || status >= 300 {
+        fail_copies_restore_job(ctx, st, "transcriptManifest root missing (HTTP " + status.to_string() + ")", "error")
+        return
+      }
+      let plain = match decrypt_if_s3(job.origin, "files/" + root_h) {
+        Ok(b) => b
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+      }
+      // Single shared `job.manifest_budget` enforces global anti-bomb cap across root + all leaves!
+      let root_parsed = match station_replica::parse_root_manifest(plain, root_h, job.manifest_budget) {
+        Ok(r) => r
+        Err(e) => { fail_copies_restore_job(ctx, st, "invalid transcriptManifest root: " + e, "error"); return }
+      }
+      let dst = nodepath::join(ctx.sep, [job.stage_dir, "files", root_h])
+      match station_whole::rep_write_binary_atomic(dst, plain) {
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+        Ok(_) => ()
+      }
+      let bkeys = root_parsed.buckets.keys()
+      for i in 0..<bkeys.length() {
+        match root_parsed.buckets.get(bkeys[i]) {
+          Some(lh) => job.manifest_queue.push(RestoreFetchItem::ManifestLeaf(bkeys[i], lh))
+          None => ()
+        }
+      }
+      match st.updates_restore.copies.restoring_view {
+        Some(rv) => rv.total = job.manifest_queue.length() + job.queue.length()
+        None => ()
+      }
+      bump_done()
+      upd_restore_pump_restore_job(ctx, st, job)
+    }
+
+    RestoreFetchItem::ManifestLeaf(bucket, leaf_h) => {
+      if status < 200 || status >= 300 {
+        fail_copies_restore_job(ctx, st, "transcriptManifest leaf missing (HTTP " + status.to_string() + ")", "error")
+        return
+      }
+      let plain = match decrypt_if_s3(job.origin, "files/" + leaf_h) {
+        Ok(b) => b
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+      }
+      let leaf_parsed = match station_replica::parse_leaf_manifest(plain, bucket, leaf_h, job.manifest_budget) {
+        Ok(l) => l
+        Err(e) => { fail_copies_restore_job(ctx, st, "invalid transcriptManifest leaf: " + e, "error"); return }
+      }
+      let dst = nodepath::join(ctx.sep, [job.stage_dir, "files", leaf_h])
+      match station_whole::rep_write_binary_atomic(dst, plain) {
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+        Ok(_) => ()
+      }
+      let fkeys = leaf_parsed.files.keys()
+      for i in 0..<fkeys.length() {
+        job.queue.push(RestoreFetchItem::TranscriptFile(fkeys[i]))
+      }
+      match st.updates_restore.copies.restoring_view {
+        Some(rv) => rv.total = job.manifest_queue.length() + job.queue.length()
+        None => ()
+      }
+      bump_done()
+      upd_restore_pump_restore_job(ctx, st, job)
+    }
+
+    RestoreFetchItem::Batch(b) => {
+      if status < 200 || status >= 300 {
+        fail_copies_restore_job(ctx, st, "batch fetch failed (HTTP " + status.to_string() + ")", "error")
+        return
+      }
+      let plain = match decrypt_if_s3(job.origin, "log/" + job.gen + "/" + b) {
+        Ok(p) => p
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+      }
+      let dst = nodepath::join(ctx.sep, [job.stage_dir, job.gen, "log", b])
+      match station_whole::rep_write_binary_atomic(dst, plain) {
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+        Ok(_) => ()
+      }
+      bump_done()
+      upd_restore_pump_restore_job(ctx, st, job)
+    }
+
+    RestoreFetchItem::ChatFile(h) => {
+      if status < 200 || status >= 300 {
+        fail_copies_restore_job(ctx, st, "chat file fetch failed (HTTP " + status.to_string() + ")", "error")
+        return
+      }
+      let plain = match decrypt_if_s3(job.origin, "files/" + h) {
+        Ok(p) => p
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+      }
+      if crypto::sha256_hex(plain) != h {
+        fail_copies_restore_job(ctx, st, "restored file sha256 mismatch for " + h, "error")
+        return
+      }
+      let dst = nodepath::join(ctx.sep, [job.stage_dir, "files", h])
+      match station_whole::rep_write_binary_atomic(dst, plain) {
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+        Ok(_) => ()
+      }
+      bump_done()
+      upd_restore_pump_restore_job(ctx, st, job)
+    }
+
+    RestoreFetchItem::TranscriptFile(h) => {
+      if status == 404 {
+        bump_done()
+        upd_restore_pump_restore_job(ctx, st, job)
+        return
+      }
+      if status < 200 || status >= 300 {
+        fail_copies_restore_job(ctx, st, "transcript fetch failed (HTTP " + status.to_string() + ")", "error")
+        return
+      }
+      let plain = match decrypt_if_s3(job.origin, "files/" + h) {
+        Ok(p) => p
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+      }
+      let dst = nodepath::join(ctx.sep, [job.stage_dir, "files", h])
+      match station_whole::rep_write_binary_atomic(dst, plain) {
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+        Ok(_) => ()
+      }
+      bump_done()
+      upd_restore_pump_restore_job(ctx, st, job)
+    }
+  }
+}

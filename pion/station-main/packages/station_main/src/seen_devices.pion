@@ -1,0 +1,426 @@
+import "station_common"
+// Persistent `seen-devices.json` tracker (1:1 with `station/src/mesh/seen-devices.ts`):
+// records every member device that presented a valid credential (before workspace/personal lock
+// admission!) so owners/admins can inspect and approve new devices via `GET /lock/devices`.
+
+import "base_codec"
+import "station_ops"
+
+/// How long a seen device is kept (31 days, matching `seen-devices.ts` `SEEN_SECS`).
+pub let SEEN_DEVICES_TTL_SECS : Int64 = 31L * 86400L
+
+/// Minimum interval before re-persisting an unchanged device (`seen-devices.ts` `AGAIN_SECS`).
+pub let SEEN_DEVICES_AGAIN_SECS : Int64 = 3600L
+
+/// Maximum tracked devices across workspaces (`seen-devices.ts` `SEEN_MOST`).
+pub let SEEN_DEVICES_MAX : Int = 4096
+
+/// Per-(workspace, sub) cap so one member cannot flood and evict other members' pending devices.
+pub let SEEN_DEVICES_MAX_PER_SUB : Int = 64
+
+pub struct SeenDevice {
+  pub workspace : String
+  pub sub : String
+  pub email : String
+  pub role : Option[String]
+  pub device : String
+  pub base : Option[String]
+  pub kind : Option[String]
+  pub label : Option[String]
+  pub first_seen : Int64
+  pub last_seen : Int64
+}
+
+pub struct SeenDevices {
+  rows : Map[String, SeenDevice]
+  mut order : Array[String]
+  path : Option[String]
+  ops_fs : Option[station_ops::OpsFs]
+  sep : String
+  pid : Int
+  mut write_seq : Int
+  mut dirty : Bool
+}
+
+fn seen_device_key(ws : String, sub : String, device : String) -> String {
+  ws + "\u{0000}" + sub + "\u{0000}" + device
+}
+
+fn seen_slice_label(s : String) -> String {
+  if s.length() <= 120 {
+    s
+  } else {
+    s.slice(0, 120)
+  }
+}
+
+fn seen_opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+pub fn seen_device_to_json(d : SeenDevice) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("workspace", base_codec::json_str(d.workspace)),
+    ("sub", base_codec::json_str(d.sub)),
+    ("email", base_codec::json_str(d.email)),
+  ]
+  match d.role {
+    Some(r) if r.length() > 0 => fields.push(("role", base_codec::json_str(r)))
+    _ => ()
+  }
+  fields.push(("device", base_codec::json_str(d.device)))
+  fields.push((
+    "base",
+    match d.base {
+      Some(b) => base_codec::json_str(b)
+      None => base_codec::json_null()
+    },
+  ))
+  fields.push((
+    "kind",
+    match d.kind {
+      Some(k) => base_codec::json_str(k)
+      None => base_codec::json_null()
+    },
+  ))
+  fields.push((
+    "label",
+    match d.label {
+      Some(l) => base_codec::json_str(l)
+      None => base_codec::json_null()
+    },
+  ))
+  fields.push(("first_seen", base_codec::json_int64(d.first_seen)))
+  fields.push(("last_seen", base_codec::json_int64(d.last_seen)))
+  base_codec::json_obj(fields)
+}
+
+fn seen_device_from_json(j : base_codec::Json) -> Option[SeenDevice] {
+  let ws = match base_codec::json_get(j, "workspace") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+    _ => return None
+  }
+  let sub = match base_codec::json_get(j, "sub") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+    _ => return None
+  }
+  let device = match base_codec::json_get(j, "device") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+    _ => return None
+  }
+  let email = station_common::json_str_field(j, "email").unwrap_or("")
+  let role = match base_codec::json_get(j, "role") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
+  let base = match base_codec::json_get(j, "base") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
+  let kind = match base_codec::json_get(j, "kind") {
+    Some(base_codec::Json::Str(s)) if s == "app" || s == "web" => Some(s)
+    _ => None
+  }
+  let label = match base_codec::json_get(j, "label") {
+    Some(base_codec::Json::Str(s)) => Some(seen_slice_label(s))
+    _ => None
+  }
+  let first_seen = match base_codec::json_get(j, "first_seen") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+  let last_seen = match base_codec::json_get(j, "last_seen") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => first_seen
+  }
+  Some(SeenDevice::{
+    workspace: ws,
+    sub: sub,
+    email: email,
+    role: role,
+    device: device,
+    base: base,
+    kind: kind,
+    label: label,
+    first_seen: first_seen,
+    last_seen: last_seen,
+  })
+}
+
+pub fn SeenDevices::new() -> SeenDevices {
+  SeenDevices::{
+    rows: Map::new(),
+    order: [],
+    path: None,
+    ops_fs: None,
+    sep: "/",
+    pid: 0,
+    write_seq: 0,
+    dirty: false,
+  }
+}
+
+pub fn SeenDevices::open(
+  ops_fs : station_ops::OpsFs,
+  path : String,
+  pid : Int,
+  sep : String = "/",
+) -> SeenDevices {
+  let sd = SeenDevices::{
+    rows: Map::new(),
+    order: [],
+    path: Some(path),
+    ops_fs: Some(ops_fs),
+    sep: sep,
+    pid: pid,
+    write_seq: 0,
+    dirty: false,
+  }
+  match ops_fs.read_text(path) {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
+        for i in 0..<items.length() {
+          match seen_device_from_json(items[i]) {
+            Some(row) => {
+              let k = seen_device_key(row.workspace, row.sub, row.device)
+              if !sd.rows.contains(k) {
+                sd.order.push(k)
+              }
+              sd.rows.set(k, row)
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  sd
+}
+
+fn SeenDevices::persist(self : SeenDevices) -> Unit {
+  match (self.ops_fs, self.path) {
+    (Some(fs), Some(p)) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<self.order.length() {
+        match self.rows.get(self.order[i]) {
+          Some(r) => arr.push(seen_device_to_json(r))
+          None => ()
+        }
+      }
+      self.write_seq = self.write_seq + 1
+      let body = base_codec::json_stringify(base_codec::json_arr(arr))
+      match station_ops::write_private(fs, p, body.to_bytes(), self.pid, self.write_seq, sep=self.sep) {
+        Ok(_) => self.dirty = false
+        Err(_) => self.dirty = true
+      }
+    }
+    _ => self.dirty = false
+  }
+}
+
+/// Record a device that presented a verified credential (`at`: unix seconds).
+/// `base`: verified lock base key (only when `endpointProof` holds), `said_lock`: `hello.lock`.
+pub fn SeenDevices::saw(
+  self : SeenDevices,
+  at : Int64,
+  ws : String,
+  sub : String,
+  email : String,
+  role_in : String,
+  device : String,
+  base_in : Option[String],
+  said_lock : Option[base_codec::Json],
+) -> Unit {
+  if ws.length() == 0 || sub.length() == 0 || device.length() == 0 {
+    return
+  }
+  let said_kind : Option[String] = match said_lock {
+    Some(lobj) => match base_codec::json_get(lobj, "kind") {
+      Some(base_codec::Json::Str(s)) if s == "app" || s == "web" => Some(s)
+      _ => None
+    }
+    None => None
+  }
+  let said_label : Option[String] = match said_lock {
+    Some(lobj) => match base_codec::json_get(lobj, "label") {
+      Some(base_codec::Json::Str(s)) => Some(seen_slice_label(s))
+      _ => None
+    }
+    None => None
+  }
+  let k = seen_device_key(ws, sub, device)
+  let was_opt = self.rows.get(k)
+  let eff_role : Option[String] = if role_in.length() > 0 {
+    Some(role_in)
+  } else {
+    match was_opt {
+      Some(w) => w.role
+      None => None
+    }
+  }
+  let eff_base : Option[String] = match base_in {
+    Some(b) if b.length() > 0 => Some(b)
+    _ => match was_opt {
+      Some(w) => w.base
+      None => None
+    }
+  }
+  let eff_kind : Option[String] = match said_kind {
+    Some(sk) => Some(sk)
+    None => match was_opt {
+      Some(w) => w.kind
+      None => None
+    }
+  }
+  let eff_label : Option[String] = match said_label {
+    Some(sl) => Some(sl)
+    None => match was_opt {
+      Some(w) => w.label
+      None => None
+    }
+  }
+  let first_seen = match was_opt {
+    Some(w) => w.first_seen
+    None => at
+  }
+  let next = SeenDevice::{
+    workspace: ws,
+    sub: sub,
+    email: email,
+    role: eff_role,
+    device: device,
+    base: eff_base,
+    kind: eff_kind,
+    label: eff_label,
+    first_seen: first_seen,
+    last_seen: at,
+  }
+  match was_opt {
+    Some(w) => {
+      if !self.dirty
+      && at - w.last_seen < SEEN_DEVICES_AGAIN_SECS
+      && seen_opt_str_eq(w.base, next.base)
+      && seen_opt_str_eq(w.kind, next.kind)
+      && seen_opt_str_eq(w.label, next.label)
+      && w.email == next.email
+      && seen_opt_str_eq(w.role, next.role)
+      {
+        return
+      }
+    }
+    None => ()
+  }
+  // Move key to tail of `order` (MRU) and evict expired (>31d), per-sub excess (>SEEN_DEVICES_MAX_PER_SUB),
+  // and global excess (>SEEN_DEVICES_MAX).
+  self.rows.set(k, next)
+  let cutoff = at - SEEN_DEVICES_TTL_SECS
+  let next_order : Array[String] = []
+  let sub_indices : Array[Int] = []
+  for i in 0..<self.order.length() {
+    let ok = self.order[i]
+    if ok == k {
+      continue
+    }
+    match self.rows.get(ok) {
+      Some(r) => {
+        if r.last_seen < cutoff {
+          self.rows.remove(ok)
+        } else {
+          if r.workspace == ws && r.sub == sub {
+            sub_indices.push(next_order.length())
+          }
+          next_order.push(ok)
+        }
+      }
+      None => ()
+    }
+  }
+  sub_indices.push(next_order.length())
+  next_order.push(k)
+  let capped_order : Array[String] = if sub_indices.length() > SEEN_DEVICES_MAX_PER_SUB {
+    let drop_sub = sub_indices.length() - SEEN_DEVICES_MAX_PER_SUB
+    let drop_keys : Map[String, Bool] = Map::new()
+    for si in 0..<drop_sub {
+      let dk = next_order[sub_indices[si]]
+      drop_keys.set(dk, true)
+      self.rows.remove(dk)
+    }
+    let kept : Array[String] = []
+    for i in 0..<next_order.length() {
+      if !drop_keys.contains(next_order[i]) {
+        kept.push(next_order[i])
+      }
+    }
+    kept
+  } else {
+    next_order
+  }
+  if capped_order.length() > SEEN_DEVICES_MAX {
+    let drop_n = capped_order.length() - SEEN_DEVICES_MAX
+    let trimmed : Array[String] = []
+    for i in 0..<capped_order.length() {
+      if i < drop_n {
+        self.rows.remove(capped_order[i])
+      } else {
+        trimmed.push(capped_order[i])
+      }
+    }
+    self.order = trimmed
+  } else {
+    self.order = capped_order
+  }
+  self.persist()
+}
+
+/// Return devices of `ws` seen within `SEEN_DEVICES_TTL_SECS` before `at`:
+/// everyone's if `manages`, else `sub`'s own; sorted by `sub ASC, last_seen DESC`.
+pub fn SeenDevices::of(
+  self : SeenDevices,
+  ws : String,
+  at : Int64,
+  sub : String,
+  manages : Bool,
+) -> Array[SeenDevice] {
+  let cutoff = at - SEEN_DEVICES_TTL_SECS
+  let out : Array[SeenDevice] = []
+  for i in 0..<self.order.length() {
+    match self.rows.get(self.order[i]) {
+      Some(r) => {
+        if r.workspace == ws && r.last_seen >= cutoff && (manages || r.sub == sub) {
+          out.push(r)
+        }
+      }
+      None => ()
+    }
+  }
+  // Insertion sort by (sub ASC, last_seen DESC), matching `seen-devices.ts:75`.
+  let mut i = 1
+  while i < out.length() {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 {
+      let prev = out[j - 1]
+      let swap = if prev.sub > cur.sub {
+        true
+      } else if prev.sub == cur.sub {
+        prev.last_seen < cur.last_seen
+      } else {
+        false
+      }
+      if !swap {
+        break
+      }
+      out[j] = prev
+      j = j - 1
+    }
+    out[j] = cur
+    i = i + 1
+  }
+  out
+}

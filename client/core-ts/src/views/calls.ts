@@ -648,7 +648,7 @@ export class ViewCalls {
       return Effect.gen(function* () {
         if (!("station" in c.op.target)) return yield* Effect.fail(CoreError.invalid(t("core-misc.params.missing_station")));
         const station = c.op.target.station;
-        if (!inner.data.beginModels(station, c.id, c.models)) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.models_saving")));
+        if (!inner.data.beginModels(station, c.id, c.models, c.disabledModels)) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.models_saving")));
         const result = yield* Effect.result(handlers.op!(inner, { kind: "op", op: c.op }, progress, at, ctx));
         inner.data.endModels(station, c.id);
         return yield* settle(result);
@@ -740,6 +740,11 @@ export class ViewCalls {
         },
         catch: asCoreError,
       });
+    };
+    handlers.chatDismissMoveFailed = (_inner, call) => {
+      const c = call as Of<"chatDismissMoveFailed">;
+      this.#local.dismissMoveFailed(c.station, c.session, c.at);
+      return Effect.succeed(null);
     };
     hooks.updateNoticeOpen = (_inner, station, open) => views.updateNoticeOpen(station, open);
   }

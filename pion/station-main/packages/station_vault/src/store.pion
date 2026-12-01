@@ -307,7 +307,7 @@ pub fn sql_db_vault_port(db : sql_db::Db) -> VaultDbPort {
   }
 }
 
-/// Pure-Pion `VaultStore` with pluggable SQLite (`VaultStore::new`) or in-memory (`VaultStore::in_memory`) storage.
+/// Pure-Pion `VaultStore` backed by SQLite (`VaultStore::new` / `VaultStore::new_with_port`).
 pub struct VaultStore {
   db : Option[VaultDbPort]
   mem : Option[MemVaultData]
@@ -325,10 +325,6 @@ pub fn VaultStore::new(db : sql_db::Db) -> Result[VaultStore, String] {
   VaultStore::new_with_port(sql_db_vault_port(db))
 }
 
-pub fn VaultStore::in_memory() -> VaultStore {
-  VaultStore::{ db: None, mem: Some(MemVaultData::new()), ver: 0L }
-}
-
 pub fn VaultStore::version(self : VaultStore) -> Int64 {
   self.ver
 }
@@ -342,6 +338,42 @@ fn parse_form_json(raw : String) -> Option[form::Json] {
     Ok(j) => Some(j)
     Err(_) => None
   }
+}
+
+fn sort_and_parse_pairs(pairs : Array[(String, String)]) -> Array[form::Json] {
+  let mut si = 1
+  while si < pairs.length() {
+    let cur = pairs[si]
+    let mut sj = si - 1
+    while sj >= 0 && pairs[sj].0 > cur.0 {
+      pairs[sj + 1] = pairs[sj]
+      sj = sj - 1
+    }
+    pairs[sj + 1] = cur
+    si = si + 1
+  }
+  let out : Array[form::Json] = []
+  for i in 0..<pairs.length() {
+    match parse_form_json(pairs[i].1) {
+      Some(v) => out.push(v)
+      None => ()
+    }
+  }
+  out
+}
+
+fn parse_body_rows(rows : Array[Map[String, base_codec::Json]]) -> Array[form::Json] {
+  let out : Array[form::Json] = []
+  for i in 0..<rows.length() {
+    match row_str(rows[i], "body") {
+      Some(b) => match parse_form_json(b) {
+        Some(v) => out.push(v)
+        None => ()
+      }
+      None => ()
+    }
+  }
+  out
 }
 
 fn row_str(row : Map[String, base_codec::Json], col : String) -> Option[String] {
@@ -497,41 +529,11 @@ pub fn VaultStore::vaults(self : VaultStore, ws : String) -> Result[Array[form::
           None => ()
         }
       }
-      let mut si = 1
-      while si < pairs.length() {
-        let cur = pairs[si]
-        let mut sj = si - 1
-        while sj >= 0 && pairs[sj].0 > cur.0 {
-          pairs[sj + 1] = pairs[sj]
-          sj = sj - 1
-        }
-        pairs[sj + 1] = cur
-        si = si + 1
-      }
-      let out : Array[form::Json] = []
-      for i in 0..<pairs.length() {
-        match parse_form_json(pairs[i].1) {
-          Some(v) => out.push(v)
-          None => ()
-        }
-      }
-      Ok(out)
+      Ok(sort_and_parse_pairs(pairs))
     }
     None => match self.db {
       Some(db) => match (db.all)("SELECT body FROM vaults WHERE ws = ? ORDER BY id", [base_codec::json_str(ws)]) {
-        Ok(rows) => {
-          let out : Array[form::Json] = []
-          for i in 0..<rows.length() {
-            match row_str(rows[i], "body") {
-              Some(b) => match parse_form_json(b) {
-                Some(v) => out.push(v)
-                None => ()
-              }
-              None => ()
-            }
-          }
-          Ok(out)
-        }
+        Ok(rows) => Ok(parse_body_rows(rows))
         Err(e) => Err(e.message)
       }
       None => Err("vault store closed")
@@ -1427,44 +1429,14 @@ pub fn VaultStore::items(self : VaultStore, ws : String, vault_id : String) -> R
           None => ()
         }
       }
-      let mut si = 1
-      while si < pairs.length() {
-        let cur = pairs[si]
-        let mut sj = si - 1
-        while sj >= 0 && pairs[sj].0 > cur.0 {
-          pairs[sj + 1] = pairs[sj]
-          sj = sj - 1
-        }
-        pairs[sj + 1] = cur
-        si = si + 1
-      }
-      let out : Array[form::Json] = []
-      for i in 0..<pairs.length() {
-        match parse_form_json(pairs[i].1) {
-          Some(v) => out.push(v)
-          None => ()
-        }
-      }
-      Ok(out)
+      Ok(sort_and_parse_pairs(pairs))
     }
     None => match self.db {
       Some(db) => match (db.all)(
         "SELECT body FROM vault_items WHERE ws = ? AND vault = ? ORDER BY id",
         [base_codec::json_str(ws), base_codec::json_str(vault_id)],
       ) {
-        Ok(rows) => {
-          let out : Array[form::Json] = []
-          for i in 0..<rows.length() {
-            match row_str(rows[i], "body") {
-              Some(b) => match parse_form_json(b) {
-                Some(v) => out.push(v)
-                None => ()
-              }
-              None => ()
-            }
-          }
-          Ok(out)
-        }
+        Ok(rows) => Ok(parse_body_rows(rows))
         Err(e) => Err(e.message)
       }
       None => Err("vault store closed")
@@ -1612,41 +1584,11 @@ pub fn VaultStore::boxes(self : VaultStore, ws : String) -> Result[Array[form::J
           }
         }
       }
-      let mut si = 1
-      while si < pairs.length() {
-        let cur = pairs[si]
-        let mut sj = si - 1
-        while sj >= 0 && pairs[sj].0 > cur.0 {
-          pairs[sj + 1] = pairs[sj]
-          sj = sj - 1
-        }
-        pairs[sj + 1] = cur
-        si = si + 1
-      }
-      let out : Array[form::Json] = []
-      for i in 0..<pairs.length() {
-        match parse_form_json(pairs[i].1) {
-          Some(v) => out.push(v)
-          None => ()
-        }
-      }
-      Ok(out)
+      Ok(sort_and_parse_pairs(pairs))
     }
     None => match self.db {
       Some(db) => match (db.all)("SELECT body FROM vault_boxes WHERE ws = ? ORDER BY device", [base_codec::json_str(ws)]) {
-        Ok(rows) => {
-          let out : Array[form::Json] = []
-          for i in 0..<rows.length() {
-            match row_str(rows[i], "body") {
-              Some(b) => match parse_form_json(b) {
-                Some(v) => out.push(v)
-                None => ()
-              }
-              None => ()
-            }
-          }
-          Ok(out)
-        }
+        Ok(rows) => Ok(parse_body_rows(rows))
         Err(e) => Err(e.message)
       }
       None => Err("vault store closed")
@@ -1672,25 +1614,7 @@ pub fn VaultStore::boxes_for(
           None => ()
         }
       }
-      let mut si = 1
-      while si < pairs.length() {
-        let cur = pairs[si]
-        let mut sj = si - 1
-        while sj >= 0 && pairs[sj].0 > cur.0 {
-          pairs[sj + 1] = pairs[sj]
-          sj = sj - 1
-        }
-        pairs[sj + 1] = cur
-        si = si + 1
-      }
-      let out : Array[form::Json] = []
-      for i in 0..<pairs.length() {
-        match parse_form_json(pairs[i].1) {
-          Some(v) => out.push(v)
-          None => ()
-        }
-      }
-      Ok(out)
+      Ok(sort_and_parse_pairs(pairs))
     }
     None => match self.db {
       Some(db) => {
@@ -1703,19 +1627,7 @@ pub fn VaultStore::boxes_for(
           "SELECT body FROM vault_boxes WHERE ws = ? AND device IN (SELECT value FROM json_each(?)) ORDER BY device",
           [base_codec::json_str(ws), base_codec::json_str(dev_json)],
         ) {
-          Ok(rows) => {
-            let out : Array[form::Json] = []
-            for i in 0..<rows.length() {
-              match row_str(rows[i], "body") {
-                Some(b) => match parse_form_json(b) {
-                  Some(v) => out.push(v)
-                  None => ()
-                }
-                None => ()
-              }
-            }
-            Ok(out)
-          }
+          Ok(rows) => Ok(parse_body_rows(rows))
           Err(e) => Err(e.message)
         }
       }

@@ -1,6 +1,7 @@
 // Wave 17E-1: Pure unit tests for `whole_vault_mcp.pion` (zero SQLite FFI).
 
 import "station_vault"
+import "station_tools"
 
 fn vmcp_assert(cond : Bool, msg : String) -> Unit {
   if !cond {

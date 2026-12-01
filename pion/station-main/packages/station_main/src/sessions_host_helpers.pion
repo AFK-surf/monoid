@@ -1,0 +1,885 @@
+// Sessions host env gate, file chunking, runner matching, and JSON/arg helpers.
+
+import "base64"
+import "base_codec"
+import "nodepath"
+import "station_common"
+import "station_ops"
+import "station_pool"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+import "station_whole"
+
+pub let SESSIONS_WORKER_EV_BASE : Int64 = event_domain_base(EventDomain::SessionsWorker)
+pub let SESSIONS_WORKER_EV_END : Int64 = event_domain_end(EventDomain::SessionsWorker)
+pub let SESSIONS_LIVE_WATCH_EV_BASE : Int64 = event_domain_base(EventDomain::SessionsLiveWatch)
+pub let SESSIONS_LIVE_WATCH_EV_END : Int64 = event_domain_end(EventDomain::SessionsLiveWatch)
+pub let SESSIONS_JOBS_EV_BASE : Int64 = event_domain_base(EventDomain::SessionsJobs)
+pub let SESSIONS_JOBS_EV_END : Int64 = event_domain_end(EventDomain::SessionsJobs)
+
+/// Bulk `station_pool` op names for off-main-loop `RemoteHost` I/O.
+pub let SESSIONS_POOL_OP_LAND_SYNC_PUT : String = "sessions.land_sync_put"
+pub let SESSIONS_POOL_OP_UNLINK_LANDED : String = "sessions.unlink_landed"
+pub let SESSIONS_POOL_OP_READ_FILE_B64 : String = "sessions.read_file_b64"
+pub let SESSIONS_POOL_OP_TREE_BYTES : String = "sessions.tree_bytes"
+pub let SESSIONS_POOL_OP_WRITE_FILE_B64 : String = "sessions.write_file_b64"
+pub let SESSIONS_POOL_OP_FILE_GET_LOCAL : String = "sessions.file_get_local"
+
+/// Single-file cap for `bringBack` downloads (64 MiB).
+pub let SESSIONS_BRING_BACK_FILE_MAX : Int = 67108864
+
+/// Local `fileGet` caps matching `station/src/jobs/remote.ts` (1 GiB max file, 256 KiB chunk).
+pub let SESSIONS_REMOTE_MAX_FILE : Int64 = 1073741824L
+pub let SESSIONS_REMOTE_FILE_CHUNK : Int64 = 262144L
+
+/// Bounded deadlines for async state machine phases.
+let SESSIONS_LAND_BULK_DEADLINE_MS : Int64 = 30000L
+let SESSIONS_ADOPT_TIMEOUT_MS : Int64 = 5000L
+let SESSIONS_HANDOVER_SNAP_TIMEOUT_MS : Int64 = 4000L
+let SESSIONS_RUNNER_SPAWN_TIMEOUT_MS : Int64 = 8000L
+/// Bounded async protocol handshake answer timeout for Codex/ACP (`initialize`, `session/new`, `session/load`,
+/// `thread/start`, `thread/resume`), matching Node `own-process.ts:35` `ANSWER_MS = 120_000`.
+pub let RUNTIME_HANDSHAKE_ANSWER_MS : Int64 = 120000L
+
+/// Single production entrypoint for `resolve_session_launch_policy` that always verifies any pre-existing
+/// legacy Node `row.workspace` (`<data>/sessions/chat/c-.../workspace`) against other workspaces in SQLite
+/// AND forwards `STILLFAIL_DRIVE_ROOTS` so no production call site can silently drop either policy input.
+fn resolve_launch_policy_for_session(
+  sdb : station_store::Store,
+  ops_fs : station_ops::OpsFs,
+  live_cfg : base_codec::Json,
+  row : station_store::SessionRow,
+  rt_kind : station_drivers::RuntimeKind,
+  home_ws : String,
+  data_dir : String,
+  sep : String,
+) -> Result[SessionLaunchPolicy, String] {
+  let sess_ws = match row.ws {
+    Some(w) if w.length() > 0 => w
+    _ => home_ws
+  }
+  let verified_legacy = verify_legacy_session_workspace(
+    Some(sdb),
+    ops_fs,
+    row.workspace,
+    data_dir,
+    sess_ws,
+    home_ws,
+    sep,
+    session_key=row.key,
+  )
+  let pinned = match sdb.db.first("SELECT profile_pinned FROM sessions WHERE key = ?1", [base_codec::json_str(row.key)]) {
+    Ok(Some(r)) => match r.get("profile_pinned") { Some(base_codec::Json::Num(n, _)) => n.to_int() != 0, _ => false }
+    _ => false
+  }
+  resolve_session_launch_policy(
+    live_cfg,
+    sys_realpath_checked,
+    row,
+    rt_kind,
+    home_ws,
+    data_dir,
+    sep,
+    env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
+    verified_legacy_ws=verified_legacy,
+    discovered_models=station_whole::read_profile_status_models_from_db(sdb.db),
+    allowed_models=station_whole::read_profile_status_allowed_from_db(sdb.db),
+    profile_pinned=pinned,
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 1. Default-ON Runtime Gate (`STILLFAIL_PION_SESSIONS_HOST`, fail-fast on 0/false)
+// ---------------------------------------------------------------------------
+
+/// Validate `STILLFAIL_PION_SESSIONS_HOST`: unset / empty / `"1"` / `"true"` / `"on"` are allowed
+/// (sessions-host is the sole runtime path); `"0"` / `"false"` / `"off"` or invalid values fail fast.
+pub fn validate_sessions_host_env(raw : Option[String]) -> Result[Unit, String] {
+  match raw {
+    None => Ok(())
+    Some(v) => {
+      let s = station_common::ascii_lower(station_common::trim_ascii(v))
+      if s.length() == 0 || s == "1" || s == "true" || s == "on" {
+        Ok(())
+      } else if s == "0" || s == "false" || s == "off" {
+        Err("STILLFAIL_PION_SESSIONS_HOST=" + v + " is no longer supported: station_sessions_host is the sole runtime path")
+      } else {
+        Err("invalid STILLFAIL_PION_SESSIONS_HOST value: " + v)
+      }
+    }
+  }
+}
+
+/// Fail-fast check at `whole_daemon` startup refusing legacy opt-out `STILLFAIL_PION_SESSIONS_HOST=0`.
+pub fn check_sessions_host_env() -> Result[Unit, String] {
+  validate_sessions_host_env(station_sys::env_get("STILLFAIL_PION_SESSIONS_HOST"))
+}
+
+fn parse_nonneg_int64_decimal(raw : String) -> Option[Int64] {
+  let bytes = raw.to_bytes()
+  if bytes.length() == 0 {
+    return None
+  }
+  let mut acc = 0L
+  let max_i64 = 9223372036854775807L
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    if b < 48 || b > 57 {
+      return None
+    }
+    let digit = (b - 48).to_int64()
+    if acc > (max_i64 - digit) / 10L {
+      return None
+    }
+    acc = acc * 10L + digit
+  }
+  Some(acc)
+}
+
+/// Parses a `task.files` reply matching the real MoonBit/TS/Pion target wire format
+/// (`{ base, files: [[path, size | null], ...] }`).
+/// Returns `Ok((base_prefix, present_files, missing_entries))`, where `size == null` records `"<p>: not there"`.
+pub fn parse_task_files_reply(
+  reply : base_codec::Json,
+) -> Result[(String, Array[(String, Int64)], Array[String]), String] {
+  let base_prefix = station_common::json_str_field(reply, "base").unwrap_or("")
+  let present : Array[(String, Int64)] = []
+  let missing : Array[String] = []
+  match base_codec::json_get(reply, "files") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Arr(tuple) if tuple.length() >= 2 => {
+            match (tuple[0], tuple[1]) {
+              (base_codec::Json::Str(p), base_codec::Json::Num(_, raw)) if p.length() > 0 => {
+                match parse_nonneg_int64_decimal(raw) {
+                  Some(sz_i) => present.push((p, sz_i))
+                  None => return Err("invalid task.files size: must be non-negative decimal integer")
+                }
+              }
+              (base_codec::Json::Str(p), base_codec::Json::Null) if p.length() > 0 => {
+                missing.push(p + ": not there")
+              }
+              _ => return Err("invalid task.files tuple")
+            }
+          }
+          _ => return Err("task.files entries must be [path, size|null] tuples")
+        }
+      }
+    }
+    _ => return Err("task.files did not return files array")
+  }
+  Ok((base_prefix, present, missing))
+}
+
+fn sh_arg_str(args : Array[base_codec::Json], idx : Int, def : String = "") -> String {
+  if idx < 0 || idx >= args.length() {
+    return def
+  }
+  match args[idx] {
+    base_codec::Json::Str(s) => s
+    _ => def
+  }
+}
+
+fn sh_arg_int(args : Array[base_codec::Json], idx : Int, def : Int = 0) -> Int {
+  if idx < 0 || idx >= args.length() {
+    return def
+  }
+  match args[idx] {
+    base_codec::Json::Num(n, _) => n.to_int()
+    _ => def
+  }
+}
+
+fn sh_arg_i64(args : Array[base_codec::Json], idx : Int, def : Int64 = 0L) -> Int64 {
+  if idx < 0 || idx >= args.length() {
+    return def
+  }
+  match args[idx] {
+    base_codec::Json::Num(n, _) => n.to_int64()
+    _ => def
+  }
+}
+
+fn sh_arg_bool(args : Array[base_codec::Json], idx : Int, def : Bool = false) -> Bool {
+  if idx < 0 || idx >= args.length() {
+    return def
+  }
+  match args[idx] {
+    base_codec::Json::Bool(b) => b
+    _ => def
+  }
+}
+
+fn sh_parse_positive_i64(s : String) -> Option[Int64] {
+  let b = s.to_bytes()
+  if b.length() == 0 {
+    return None
+  }
+  let mut acc = 0L
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return None
+    }
+    acc = acc * 10L + (c - 48).to_int64()
+  }
+  if acc > 0L { Some(acc) } else { None }
+}
+
+/// Extract numeric `<id>` from `POST /threads/<id>/messages` (ignoring query string).
+pub fn extract_thread_messages_id(raw_path : String) -> Option[Int64] {
+  let q_idx = raw_path.index_of("?")
+  let path = if q_idx >= 0 { station_common::slice_bytes_str((raw_path).to_bytes(), 0, q_idx) } else { raw_path }
+  if !path.starts_with("/threads/") || !path.ends_with("/messages") {
+    return None
+  }
+  let prefix_len = 9
+  let suffix_len = 9
+  let total = path.to_bytes().length()
+  if total <= prefix_len + suffix_len {
+    return None
+  }
+  let id_str = station_common::slice_bytes_str((path).to_bytes(), prefix_len, total - suffix_len)
+  sh_parse_positive_i64(id_str)
+}
+
+/// Sanitize a landing error message before returning it to a remote peer so local paths are never leaked.
+pub fn sanitize_peer_landing_error(raw_err : String) -> String {
+  if raw_err.index_of("PACKED limit") >= 0 {
+    return "sync.put payload exceeds PACKED limit"
+  }
+  if raw_err.index_of("symlink") >= 0 {
+    return "sync.put refused invalid landing target"
+  }
+  if raw_err.index_of("already exists") >= 0 {
+    return "sync.put landing collision"
+  }
+  if raw_err.index_of("busy") >= 0 || raw_err.index_of("unavailable") >= 0 {
+    return "sync.put temporarily unavailable"
+  }
+  "sync.put landing failed"
+}
+
+// ---------------------------------------------------------------------------
+// 2. Off-Main-Loop `station_pool` Bulk Worker for `RemoteHost` I/O
+// ---------------------------------------------------------------------------
+
+/// Encode a `sessions.land_sync_put` bulk pool job payload.
+pub fn encode_land_sync_put_job_args(
+  landing_dir : String,
+  stem : String,
+  payload : Bytes,
+  max_bytes : Int,
+  sep : String,
+) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("landingDir", base_codec::json_str(landing_dir)),
+      ("stem", base_codec::json_str(stem)),
+      ("payloadB64", base_codec::json_str(base64::encode(payload))),
+      ("maxBytes", base_codec::json_int(max_bytes)),
+      ("sep", base_codec::json_str(sep)),
+    ]),
+  )
+}
+
+/// Execute `sessions.land_sync_put` on the `station_pool` bulk worker thread using injectable `SyncLandingFs`.
+/// Enforces `O_CREAT | O_EXCL | O_NOFOLLOW`, mode `0600`, `max_bytes` (`PACKED` 17 MiB cap), and unlink on error.
+pub fn run_land_sync_put_pool_job_with(
+  job : station_pool::Job,
+  fs_for_sep : (String) -> station_sessions_host::SyncLandingFs,
+) -> station_pool::Done {
+  if job.cancel.load() != 0 {
+    return station_pool::Done::failed(job.id, "cancelled")
+  }
+  let parsed = match base_codec::json_parse(job.args) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => return station_pool::Done::failed(job.id, "invalid land_sync_put args: " + e)
+  }
+  let landing_dir = station_common::json_str_field(parsed, "landingDir").unwrap_or("")
+  let stem = station_common::json_str_field(parsed, "stem").unwrap_or("")
+  let payload_b64 = station_common::json_str_field(parsed, "payloadB64").unwrap_or("")
+  let max_bytes = station_common::json_int_field(parsed, "maxBytes").unwrap_or(station_sessions_host::DIRSYNC_PACKED_MAX)
+  let sep = station_common::json_str_field(parsed, "sep").unwrap_or("/")
+  let payload = match base64::decode(payload_b64) {
+    Ok(b) => b
+    Err(_) => return station_pool::Done::failed(job.id, "invalid sync.put base64 payload")
+  }
+  if job.cancel.load() != 0 {
+    return station_pool::Done::failed(job.id, "cancelled")
+  }
+  let fs = fs_for_sep(sep)
+  match station_sessions_host::land_sync_put_with(fs, landing_dir, stem, payload, max_bytes) {
+    Ok(path) => station_pool::Done::{ id: job.id, ok: true, body: path }
+    Err(e) => station_pool::Done::failed(job.id, e)
+  }
+}
+
+fn parse_stat_size(raw : String) -> Int64 {
+  // `station_sys::lstat_raw` / `stat_raw` format: "<kind>|<size>|<mtime_ms>|..." (e.g. "file|1234|...").
+  let b = raw.to_bytes()
+  let mut i = 0
+  while i < b.length() && (b[i].to_int() & 0xFF) != 124 {
+    i = i + 1
+  }
+  if i >= b.length() {
+    return 0L
+  }
+  i = i + 1
+  let mut acc = 0L
+  let mut any = false
+  while i < b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c >= 48 && c <= 57 {
+      acc = acc * 10L + (c - 48).to_int64()
+      any = true
+      i = i + 1
+    } else {
+      break
+    }
+  }
+  if any { acc } else { 0L }
+}
+
+fn measure_tree_bytes_bounded(root : String, sep : String, limit : Int64) -> (Int64, Bool, Bool) {
+  match station_sys::readlink(root) {
+    Some(_) => return (0L, false, true)
+    None => ()
+  }
+  match station_sys::lstat_raw(root) {
+    None => return (0L, false, true)
+    Some(_) => ()
+  }
+  let stack : Array[String] = [root]
+  let mut total = 0L
+  let mut complete = true
+  let mut steps = 0
+  let max_steps = 50000
+  while stack.length() > 0 {
+    let cur = match stack.pop() {
+      Some(p) => p
+      None => break
+    }
+    steps = steps + 1
+    if steps > max_steps {
+      complete = false
+      break
+    }
+    match station_sys::readlink(cur) {
+      Some(_) => continue
+      None => ()
+    }
+    match station_sys::read_dir(cur) {
+      Some(entries) => {
+        for i in 0..<entries.length() {
+          stack.push(nodepath::join(sep, [cur, entries[i]]))
+        }
+      }
+      None => {
+        match station_sys::lstat_raw(cur) {
+          Some(raw) => {
+            total = total + parse_stat_size(raw)
+            if limit > 0L && total > limit {
+              complete = false
+              break
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  (total, true, complete)
+}
+
+/// Pure injectable core of local `fileGet` (`station/src/jobs/remote.ts:1414-1434`) for unit testing
+/// without native FFI linkage: validates `size <= SESSIONS_REMOTE_MAX_FILE`, `0 <= offset <= size`,
+/// reads up to `chunk_size` bytes, and returns `{ data: base64, size, eof }`.
+pub fn read_local_file_get_chunk_with(
+  open_and_read : (Int64, Int64) -> Result[(Int64, Bytes), String],
+  offset : Int64,
+  chunk_size : Int64 = SESSIONS_REMOTE_FILE_CHUNK,
+) -> Result[base_codec::Json, String] {
+  if offset < 0L {
+    return Err("offset must be non-negative")
+  }
+  let (size, data) = match open_and_read(offset, chunk_size) {
+    Ok(pair) => pair
+    Err(e) => return Err(e)
+  }
+  if size > SESSIONS_REMOTE_MAX_FILE {
+    return Err("file limit exceeded")
+  }
+  if offset > size {
+    return Err("offset past end")
+  }
+  let eof = offset + data.length().to_int64() >= size
+  Ok(
+    base_codec::json_obj([
+      ("data", base_codec::json_str(base64::encode(data))),
+      ("size", base_codec::json_int64(size)),
+      ("eof", base_codec::json_bool(eof)),
+    ]),
+  )
+}
+
+/// Largest rest of a file a `whole` `fileGet` answers in one piece (as `outBytes`); beyond it the answer is one
+/// `SESSIONS_REMOTE_FILE_CHUNK` and the asker pulls the rest by chunks, so a 1 GiB file is never held whole.
+pub let WHOLE_INLINE_MAX_BYTES : Int64 = 4194304L
+
+/// Whether a `whole` `fileGet` of `size` from `offset` is answered whole (bounded) rather than by one chunk.
+pub fn whole_file_get_inline(size : Int64, offset : Int64) -> Bool {
+  offset >= 0L && offset <= size && size - offset <= WHOLE_INLINE_MAX_BYTES
+}
+
+/// Local `fileGet` helper matching `station/src/jobs/remote.ts:1414-1434`:
+/// Walks EVERY intermediate directory under trusted `root` with `O_DIRECTORY | O_NOFOLLOW` and opens
+/// the leaf with `O_RDONLY | O_NOFOLLOW` + `S_ISREG` (`station_sys::file_open_ro_under_nofollow`),
+/// validates `size <= SESSIONS_REMOTE_MAX_FILE` and `0 <= offset <= size`, reads up to `chunk_size`
+/// bytes via `pread`, and returns `{ data: base64, size, eof }`.
+/// Injectable whole-file chunk reader verifying exact byte count against `size - offset` so
+/// concurrent truncation (early EOF) returns an explicit error instead of claiming `eof: true`.
+pub fn read_whole_file_chunks_with(
+  size : Int64,
+  offset : Int64,
+  pread_fn : (Int64, Int64) -> Result[Bytes, Int],
+) -> Result[Bytes, String] {
+  if size > SESSIONS_REMOTE_MAX_FILE {
+    return Err("file limit exceeded")
+  }
+  if offset < 0L || offset > size {
+    return Err("offset past end")
+  }
+  let expected_read = size - offset
+  let chunks : Array[Bytes] = []
+  let mut cur = offset
+  let mut total_read = 0L
+  while cur < size {
+    let rem = size - cur
+    let step = if rem > SESSIONS_REMOTE_FILE_CHUNK { SESSIONS_REMOTE_FILE_CHUNK } else { rem }
+    match pread_fn(cur, step) {
+      Ok(b) => {
+        if b.length() == 0 {
+          break
+        }
+        chunks.push(b)
+        cur = cur + b.length().to_int64()
+        total_read = total_read + b.length().to_int64()
+      }
+      Err(rc) => return Err("file read failed: " + rc.to_string())
+    }
+  }
+  if total_read != expected_read {
+    return Err("file truncated during whole read")
+  }
+  if chunks.length() == 0 {
+    return Ok(Bytes::new(0))
+  }
+  if chunks.length() == 1 {
+    return Ok(chunks[0])
+  }
+  let out = Bytes::new(total_read.to_int())
+  let mut pos = 0
+  for ci in 0..<chunks.length() {
+    let c = chunks[ci]
+    for j in 0..<c.length() {
+      out[pos + j] = c[j]
+    }
+    pos = pos + c.length()
+  }
+  Ok(out)
+}
+
+pub fn read_local_file_get_chunk_under(
+  root : String,
+  rel : String,
+  offset : Int64,
+  chunk_size : Int64 = SESSIONS_REMOTE_FILE_CHUNK,
+  whole : Bool = false,
+) -> Result[base_codec::Json, String] {
+  if root.length() == 0 || rel.length() == 0 {
+    return Err("fileGet root or rel is empty")
+  }
+  if whole {
+    let f = match station_sys::file_open_ro_under_nofollow(root, rel) {
+      Ok(ro) => ro
+      Err(-5) => return Err("only regular files can be transferred")
+      Err(-2) => return Err("file not found")
+      Err(-4) => return Err("only regular files can be transferred")
+      Err(rc) => return Err("failed to open file: " + rc.to_string())
+    }
+    let size = f.size
+    if whole_file_get_inline(size, offset) {
+      let read_res = read_whole_file_chunks_with(size, offset, fn(cur : Int64, step : Int64) -> Result[Bytes, Int] {
+        f.pread(cur, step)
+      })
+      let _ = f.close()
+      match read_res {
+        Err(e) => return Err(e)
+        Ok(all_bytes) => {
+          // (`whole`: the host answers it as `outBytes`, the whole rest in one answer)
+          return Ok(
+            base_codec::json_obj([
+              ("data", base_codec::json_str(base64::encode(all_bytes))),
+              ("size", base_codec::json_int64(size)),
+              ("eof", base_codec::json_bool(true)),
+              ("whole", base_codec::json_bool(true)),
+            ]),
+          )
+        }
+      }
+    }
+    // Over `WHOLE_INLINE_MAX_BYTES` left: one bounded chunk as a station of before answers (`{data, size, eof}`, no
+    // `outBytes`), the asker pulling the rest chunk by chunk (`remote.ts` `download`), never the whole file in memory.
+    let _ = f.close()
+  }
+  read_local_file_get_chunk_with(
+    fn(off : Int64, max_len : Int64) -> Result[(Int64, Bytes), String] {
+      let f = match station_sys::file_open_ro_under_nofollow(root, rel) {
+        Ok(ro) => ro
+        Err(-5) => return Err("only regular files can be transferred")
+        Err(-2) => return Err("file not found")
+        Err(-4) => return Err("only regular files can be transferred")
+        Err(rc) => return Err("failed to open file: " + rc.to_string())
+      }
+      let size = f.size
+      if size > SESSIONS_REMOTE_MAX_FILE {
+        let _ = f.close()
+        return Err("file limit exceeded")
+      }
+      if off > size {
+        let _ = f.close()
+        return Err("offset past end")
+      }
+      let rem = size - off
+      let want = if rem > max_len { max_len } else { rem }
+      let data = if want == 0L {
+        Bytes::new()
+      } else {
+        match f.pread(off, want) {
+          Ok(b) => b
+          Err(rc) => {
+            let _ = f.close()
+            return Err("file read failed: " + rc.to_string())
+          }
+        }
+      }
+      let _ = f.close()
+      Ok((size, data))
+    },
+    offset,
+    chunk_size=chunk_size,
+  )
+}
+
+/// Injectable `filePut` chunk writer aligned 1:1 with `station/src/jobs/remote.ts:64, 1405-1413`:
+/// - Enforces `SESSIONS_REMOTE_FILE_CHUNK` (256 KiB) and `SESSIONS_REMOTE_MAX_FILE` (1 GiB).
+/// - On `is_final == true`, ALWAYS passes `truncate_to = Some(offset + chunk_len)` (even when `chunk_len == 0`)
+///   so overwriting a longer file truncates the old tail cleanly.
+/// - Propagates `write_at` and `sync_file` errors directly to the RPC response (never silently ignored).
+pub fn execute_file_put_chunk_with(
+  offset : Int64,
+  chunk_bytes : Bytes,
+  is_final : Bool,
+  exists : Bool,
+  cur_size : Int64,
+  write_at_fn : (Int64, Bytes, Bool, Option[Int64], Option[Int64], Bool) -> Result[(Int64, Bool), Int],
+  sync_fn : () -> Result[Unit, Int],
+) -> Result[(Int64, Bool), String] {
+  if offset < 0L {
+    return Err("offset is required")
+  }
+  let chunk_len = chunk_bytes.length().to_int64()
+  if chunk_len > SESSIONS_REMOTE_FILE_CHUNK || offset > SESSIONS_REMOTE_MAX_FILE || offset + chunk_len > SESSIONS_REMOTE_MAX_FILE {
+    return Err("file limit exceeded")
+  }
+  if offset > cur_size {
+    return Err("file offset leaves a gap")
+  }
+  let truncate_opt : Option[Int64] = if is_final { Some(offset + chunk_len) } else { None }
+  let at_least_opt : Option[Int64] = if offset > 0L { Some(offset) } else { None }
+  if chunk_len > 0L || !exists || is_final {
+    match write_at_fn(offset, chunk_bytes, !exists, at_least_opt, truncate_opt, is_final) {
+      Ok((_, true)) => return Err("file offset leaves a gap")
+      Ok(_) => ()
+      Err(-5) => return Err("only regular files can be transferred")
+      Err(rc) => return Err("failed to write filePut chunk (" + rc.to_string() + ")")
+    }
+  }
+  if is_final {
+    match sync_fn() {
+      Ok(_) => ()
+      Err(rc) => return Err("failed to sync filePut target (" + rc.to_string() + ")")
+    }
+  }
+  Ok((chunk_len, is_final))
+}
+
+/// Exact runner ID matcher: matches `dr_id == rid` OR `^<rid>-\d+$` (digits only after `-`),
+/// preventing `claude-abc` from ever matching `claude-abc-def`!
+pub fn runner_id_matches_exact(dr_id : String, rid : String) -> Bool {
+  if dr_id == rid {
+    return true
+  }
+  let prefix = rid + "-"
+  if !dr_id.starts_with(prefix) || dr_id.length() <= prefix.length() {
+    return false
+  }
+  let suffix = station_common::slice_bytes_str((dr_id).to_bytes(), prefix.length(), dr_id.length())
+  let b = suffix.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  true
+}
+
+/// Codex shared host runner ID matcher: matches `^codex-<host_key>(\.[0-9a-zA-Z]+)?$`
+/// (1:1 with Node `codex.ts:922-923`: `runnerId("codex", hostKey)` or `${base}.${ts36}`). `key_part` never
+/// yields `.`, so the dot generation suffix is unambiguous; a `-<digits>` suffix could be another profile's
+/// canonical name (`codex-prof-123` for profile `prof-123`) and is never accepted.
+pub fn codex_runner_id_matches(dr_id : String, host_key : String) -> Bool {
+  if host_key.length() == 0 {
+    return false
+  }
+  let base = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, host_key)
+  if dr_id == base {
+    return true
+  }
+  if dr_id.length() <= base.length() + 1 || !dr_id.starts_with(base) {
+    return false
+  }
+  let b = dr_id.to_bytes()
+  let sep_ch = b[base.length()].to_int() & 0xFF
+  if sep_ch == 46 {
+    // '.' followed by base36 timestamp `[0-9a-zA-Z]+` (`codex.ts:923`: `${base}.${ts36}`)
+    for i in (base.length() + 1)..<b.length() {
+      let c = b[i].to_int() & 0xFF
+      let is_digit = c >= 48 && c <= 57
+      let is_lower = c >= 97 && c <= 122
+      let is_upper = c >= 65 && c <= 90
+      if !is_digit && !is_lower && !is_upper {
+        return false
+      }
+    }
+    return true
+  }
+  false
+}
+
+/// Whether `part` has the shape `key_part` gives a cleaned id: ends in `-` and ten lowercase hex digits.
+fn key_part_has_hash_suffix(part : String) -> Bool {
+  let b = part.to_bytes()
+  let n = b.length()
+  if n < 11 || (b[n - 11].to_int() & 0xFF) != 45 {
+    return false
+  }
+  for i in (n - 10)..<n {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether a Codex runner found on disk (`codex-<key_part(id)>`, no profile in its record) can only be the policy
+/// profile's, before it is taken up without a snapshot naming it:
+/// 1. no other configured profile has the same `key_part` (its file name would be the same);
+/// 2. `key_part` returns a safe id (`<= 24` chars) as it is and a cleaned/long id as `<clean(<=24)>-<10 hex>`.
+///    So an uncleaned safe id (`<= 24` chars) can overlap a cleaned id's encoding ONLY when `own.length() <= 24`
+///    AND `own` ends in `-<10 hex>`: a long id (`> 24` chars, e.g. a 25-char safe id -> 35-char `<24>-<10 hex>`)
+///    never collides with any uncleaned safe id (and configured collisions were already rejected by (1)), so Node's
+///    normal `codex app-server` (which passes `CODEX_HOME` in env, not argv) is adopted cleanly on cold sweep.
+///    Short overlapping names (`own.length() <= 24` ending `-<10 hex>`) require positive evidence (`wanted_runner_id`
+///    or `/homes/<id>/` in args); otherwise refused fail-closed.
+pub fn codex_profile_disk_identity_unambiguous(
+  profile_ids : Array[String],
+  policy_profile_id : String,
+  dr : station_drivers::RunnerInfo,
+  wanted_runner_id : String,
+) -> Bool {
+  if policy_profile_id.length() == 0 {
+    return false
+  }
+  let own = station_drivers::key_part(policy_profile_id)
+  for i in 0..<profile_ids.length() {
+    let other = profile_ids[i]
+    if other != policy_profile_id && station_drivers::key_part(other) == own {
+      return false
+    }
+  }
+  if own.length() > 24 || !key_part_has_hash_suffix(own) {
+    return true
+  }
+  if wanted_runner_id.length() > 0 && dr.id == wanted_runner_id {
+    return true
+  }
+  let home = "/homes/" + policy_profile_id + "/"
+  for i in 0..<dr.args.length() {
+    if dr.args[i].contains(home) {
+      return true
+    }
+  }
+  false
+}
+
+/// Cross-check a non-Codex disk runner candidate's `args`/`program` against the target profile so a
+/// session whose profile changed never adopts an old profile's runner.
+/// Invariant: a runner record carries no profile field, so the only positive evidence is a profile home path
+/// (`/homes/<id>/`) in its args (Claude's `--settings` / `--mcp-config`, ACP homes). Every such path must be the
+/// policy's profile's; a record naming none (Node's and Pion's runners of runtimes that pass no home path) is accepted,
+/// since its runner id is already the session's own (`<runtime>-<session>`) and its `cwd` must match exactly.
+pub fn disk_runner_matches_profile_args(
+  dr : station_drivers::RunnerInfo,
+  expected_profile_home : String,
+) -> Bool {
+  if expected_profile_home.length() == 0 {
+    return true
+  }
+  // If the runner recorded an explicit profile-specific home path or `--mcp-config`/`--settings`
+  // under another profile's home directory (`homes/<other>/`), refuse mismatch.
+  for i in 0..<dr.args.length() {
+    let a = dr.args[i]
+    let idx = a.index_of("/homes/")
+    if idx >= 0 && a.index_of(expected_profile_home) < 0 {
+      return false
+    }
+  }
+  true
+}
+
+/// Select a verified, unclaimed, non-PTY Codex shared host runner matching `^codex-<host_key>(\.[0-9a-zA-Z]+)?$`
+/// WITHOUT requiring `dr.cwd == session_cwd` (1:1 with Node `codex.ts:1305-1361`: one profile host serves
+/// multiple sessions with different `cwd`s).
+fn select_best_codex_host_runner(
+  disk_runners : Array[station_drivers::RunnerInfo],
+  host_key : String,
+  wanted_runner_id : String,
+  self_pid : Int,
+  claimed_ids : Map[String, Bool],
+  profile_ids : Array[String],
+) -> Option[station_drivers::RunnerInfo] {
+  let self_pgid = station_sys::getpgrp()
+  let mut best : Option[station_drivers::RunnerInfo] = None
+  let mut match_count = 0
+  for ri in 0..<disk_runners.length() {
+    let dr = disk_runners[ri]
+    if dr.pty || claimed_ids.contains(dr.id) {
+      continue
+    }
+    if !codex_runner_id_matches(dr.id, host_key) {
+      continue
+    }
+    if wanted_runner_id.length() > 0 && dr.id != wanted_runner_id {
+      continue
+    }
+    if !codex_profile_disk_identity_unambiguous(profile_ids, host_key, dr, wanted_runner_id) {
+      continue
+    }
+    if !runner_pid_verified_for_signal(
+      dr.runner_pid,
+      dr.started_at,
+      self_pid,
+      self_pgid,
+      fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
+      station_sys::proc_start_time_ms,
+    ) {
+      continue
+    }
+    if station_sys::lstat_raw(dr.socket) is None {
+      continue
+    }
+    match_count = match_count + 1
+    if wanted_runner_id.length() == 0 && match_count > 1 {
+      return None
+    }
+    best = Some(dr)
+  }
+  best
+}
+
+/// Select a verified, unclaimed, non-PTY runner matching `^<rid>(-\d+)?$` (and `wanted_runner_id` if
+/// non-empty — even an explicit snapshot ID MUST still satisfy `runner_id_matches_exact(dr.id, rid)`!)
+/// with exact `cwd` match, profile-args cross-check, and fail-closed birth-time verification.
+/// When `wanted_runner_id` is empty and multiple verified candidates exist, refuses ambiguity (`None`).
+fn select_best_matching_runner(
+  disk_runners : Array[station_drivers::RunnerInfo],
+  rid : String,
+  wanted_runner_id : String,
+  expected_cwd : String,
+  self_pid : Int,
+  claimed_ids : Map[String, Bool],
+  expected_profile_home : String = "",
+) -> Option[station_drivers::RunnerInfo] {
+  let self_pgid = station_sys::getpgrp()
+  let mut best : Option[station_drivers::RunnerInfo] = None
+  let mut match_count = 0
+  for ri in 0..<disk_runners.length() {
+    let dr = disk_runners[ri]
+    if dr.pty || claimed_ids.contains(dr.id) {
+      continue
+    }
+    // Always enforce exact session-bound runner prefix even when snapshot supplies `wanted_runner_id`!
+    if !runner_id_matches_exact(dr.id, rid) {
+      continue
+    }
+    if wanted_runner_id.length() > 0 && dr.id != wanted_runner_id {
+      continue
+    }
+    let cwd_ok = match dr.cwd {
+      Some(c) => c == expected_cwd
+      None => false
+    }
+    if !cwd_ok {
+      continue
+    }
+    if !disk_runner_matches_profile_args(dr, expected_profile_home) {
+      continue
+    }
+    if !runner_pid_verified_for_signal(
+      dr.runner_pid,
+      dr.started_at,
+      self_pid,
+      self_pgid,
+      fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
+      station_sys::proc_start_time_ms,
+    ) {
+      continue
+    }
+    if station_sys::lstat_raw(dr.socket) is None {
+      continue
+    }
+    match_count = match_count + 1
+    if wanted_runner_id.length() == 0 && match_count > 1 {
+      // Ambiguous unclaimed live runners for the same session without an explicit snapshot ID: refuse!
+      return None
+    }
+    best = Some(dr)
+  }
+  best
+}
+
+/// Decoded cross-engine driver snapshot from `handover.json` `snap.agent` (handles both
+/// Node `CodexSnapshot` `{ runtime: "codex", threadId, profile, busy, turnId, live, host: { runner, signature, nextId, ready, key, keep, draining } }`
+/// and single-process driver snapshots `{ runtime, id, runner, turn, live }`).
+pub struct DecodedDriverSnapshot {
+  pub wanted_runner : String
+  pub runtime_sid : String
+  pub init_turn : base_codec::Json
+  pub init_live : base_codec::Json
+  pub codex_profile : String
+  pub codex_host_key : String
+  pub codex_turn_id : Option[String]
+  pub codex_busy : Bool
+  pub codex_next_id : Int
+  pub codex_ready : Bool
+  pub codex_signature : String
+  pub codex_keep : Int64
+  pub codex_draining : Bool
+}

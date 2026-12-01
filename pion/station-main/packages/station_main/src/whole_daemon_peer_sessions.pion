@@ -8,6 +8,7 @@
 // Disjoint `event_id` range reserved for Wave 17F-2: `18L << 32 .. 19L << 32`.
 
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "nodepath"
 import "station_connects"
@@ -248,40 +249,13 @@ pub fn PeerInboundState::shutdown(self : PeerInboundState) -> Unit {
   self.vault_procs.clear()
 }
 
-fn pi_str(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
+fn pi_str(j : base_codec::Json, key : String) -> String { station_common::json_str_field(j, key).unwrap_or("") }
 fn pi_opt_str(j : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-    _ => None
-  }
+  match station_common::json_str_field(j, key) { Some(s) if s.length() > 0 => Some(s), _ => None }
 }
-
-fn pi_bool(j : base_codec::Json, key : String) -> Bool {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-}
-
-fn pi_i64(j : base_codec::Json, key : String, fallback : Int64) -> Int64 {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
-    _ => fallback
-  }
-}
-
-fn pi_opt_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-    _ => None
-  }
-}
+fn pi_bool(j : base_codec::Json, key : String) -> Bool { station_common::json_bool_field(j, key).unwrap_or(false) }
+fn pi_i64(j : base_codec::Json, key : String, fallback : Int64) -> Int64 { station_common::json_int64_field(j, key).unwrap_or(fallback) }
+fn pi_opt_i64(j : base_codec::Json, key : String) -> Option[Int64] { station_common::json_int64_field(j, key) }
 
 pub fn pi_parse_known_connect(req : base_codec::Json, here_station : String) -> Option[(String, String, String)] {
   // Returns `Some((orig_id, origin_station, local_id))`
@@ -1152,14 +1126,7 @@ pub fn pi_register_remote_login(
   }
 }
 
-fn handle_login_peer_rpc(
-  st : WholeRuntimeState,
-  peer : String,
-  ws : String,
-  method : String,
-  req : base_codec::Json,
-  now_ms : Int64,
-) -> Option[Result[base_codec::Json, String]] {
+fn handle_login_peer_rpc(ctx : DaemonCtx, st : WholeRuntimeState, peer : String, ws : String, method : String, req : base_codec::Json, now_ms : Int64) -> Option[Result[base_codec::Json, String]] {
   if method == "login.told" {
     let session = pi_str(req, "session")
     let text = match base_codec::json_get(req, "text") {
@@ -1239,8 +1206,7 @@ fn handle_login_peer_rpc(
     if ended {
       st.peer_inbound.remote_logins.remove(rl_key)
     }
-    let actor = st.core.agents.hub.ensure_actor(session, srow.runtime)
-    let _ = actor.submit_input(text, handed=[])
+    st.sessions_host.notify_session(ctx, st, session, text, fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { match r { Err(e) => ctx.log("[sessions-host] login.told notify_session failed: " + e.message), Ok(_) => () } })
     return Some(Ok(base_codec::json_obj([])))
   }
   if method == "login.call" {
@@ -1267,6 +1233,7 @@ fn handle_login_peer_rpc(
         }
         if pi_bool(args, "cancel") {
           let _ = st.logins.cancel_login(login_id, None, now_ms)
+          flush_ended_logins(ctx, st)
         } else {
           match base_codec::json_get(args, "paste") {
             Some(base_codec::Json::Bool(on)) => {
@@ -1303,9 +1270,15 @@ fn handle_login_peer_rpc(
             }
           }
         }
+        st.logins.sync_opened(login_id)
         match st.logins.manager.get(login_id) {
           Some(view) => {
-            let text = station_devices::login_told(view, None, None)
+            let link = match ctx.cloud.state {
+              Some(cs) if cs.origin.length() > 0 => Some(cs.origin + "/w/" + ws + "/s/" + ctx.station_key.id + "/login/" + view.id)
+              _ => None
+            }
+            let st_name = match ctx.cloud.state { Some(cs) if cs.name.length() > 0 => cs.name, _ => ctx.station_key.id }
+            let text = station_devices::login_told(view, st.logins.manager.screen(view.id), link, where_station=Some((ctx.station_key.id, st_name)))
             return Some(Ok(base_codec::json_obj([("text", base_codec::json_str(text))])))
           }
           None => return Some(Err("no login " + login_id))
@@ -1355,7 +1328,12 @@ fn handle_login_peer_rpc(
           }
           None => st.peer_inbound.login_starters.set(view.id, PeerLoginStarter::{ peer: peer, ws: ws, session: session })
         }
-        let text = station_devices::login_told(view, None, None)
+        let link = match ctx.cloud.state {
+          Some(cs) if cs.origin.length() > 0 => Some(cs.origin + "/w/" + ws + "/s/" + ctx.station_key.id + "/login/" + view.id)
+          _ => None
+        }
+        let st_name = match ctx.cloud.state { Some(cs) if cs.name.length() > 0 => cs.name, _ => ctx.station_key.id }
+        let text = station_devices::login_told(view, st.logins.manager.screen(view.id), link, where_station=Some((ctx.station_key.id, st_name)))
         return Some(Ok(base_codec::json_obj([("text", base_codec::json_str(text))])))
       }
       Err(e) => return Some(Err(e))
@@ -1492,7 +1470,7 @@ pub fn handle_daemon_peer_sessions_rpc(
 
   // 4. `login.*`
   if method.starts_with("login.") {
-    match handle_login_peer_rpc(st, peer, ws, method, req, now_w) {
+    match handle_login_peer_rpc(ctx, st, peer, ws, method, req, now_w) {
       Some(Ok(ans)) => pi_reply_ok(ctx, sid, ans, None, v2_bytes, is_front)
       Some(Err(msg)) => pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
       None => pi_reply_err(ctx, sid, "unknown method " + method, v2_bytes, is_front)

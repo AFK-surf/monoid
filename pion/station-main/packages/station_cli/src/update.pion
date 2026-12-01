@@ -1,8 +1,9 @@
 // `update` subcommand: feed fetch + Ed25519 verification, delta download/apply,
-// rollback (`plan_back` / `take_archive`), `--apply-delta`, and `--replace-*`.
+// `--apply-delta`, and `--replace-*`.
 // 1:1 with `station/src/updates/{command,release,replace}.ts`.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 import "nodepath"
 import "station_cloud"
@@ -30,13 +31,6 @@ pub struct UpdatePlan {
   pub script : String
   pub env : Array[(String, String)]
   pub delta : Option[DeltaSpec]
-}
-
-pub struct BackPlan {
-  pub plan : UpdatePlan
-  pub archive_url : String
-  pub archive_sha256 : String
-  pub archive_size : Int64
 }
 
 // ── Recursive directory helpers (pure `OpsFs` fallback + optional host ports) ──
@@ -168,11 +162,15 @@ fn mkdir_exclusive_0700(ports : CliPorts, dir : String) -> Result[Unit, String] 
 }
 
 /// Where releases of the station's enrolled control plane are served (`releaseBaseIn`).
-pub fn release_base_in(data : String, ports : CliPorts) -> Result[Option[String], String] {
+pub fn release_base_in(
+  data : String,
+  ports : CliPorts,
+  i18n : station_ops::I18nState = station_ops::I18nState::new(),
+) -> Result[Option[String], String] {
   let path = station_cloud::state_path(data, sep=ports.sep)
   match ports.fs.read_text(path) {
-    Ok(text) => match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(j) => {
+    Ok(text) => match station_ops::parse_json_text(path, text, i18n.lang, i18n.product, i18n.product.id) {
+      Ok(j) => {
         let origin = cli_strip_trailing_slashes(cli_json_str(base_codec::json_get(j, "origin"), ""))
         if origin == "" {
           return Ok(None)
@@ -181,7 +179,7 @@ pub fn release_base_in(data : String, ports : CliPorts) -> Result[Option[String]
         let spec = station_cloud::spec_of(prov)
         Ok(Some(station_cloud::release_base_for(spec, origin)))
       }
-      base_codec::JsonParseResult::Err(_) => Err("invalid JSON in " + path)
+      Err(inv) => Err(inv.message)
     }
     Err(station_ops::FsErr::NotFound) => Ok(None)
     Err(e) => Err(station_ops::fs_err_msg(e))
@@ -314,7 +312,7 @@ fn fetch_feed_json(channel : String, base : String, ports : CliPorts) -> Result[
           return Err(url + ": " + resp.status.to_string())
         } else {
           match resp.header("content-length") {
-            Some(cl) => match parse_nonneg_i64(cli_trim(cl)) {
+            Some(cl) => match parse_nonneg_i64(station_common::trim_ascii(cl)) {
               Some(n) => if n > MAX_FEED_BYTES { return Err(url + ": feed exceeds maximum size") }
               None => ()
             }
@@ -414,81 +412,6 @@ pub fn plan_update(
   })
 }
 
-/// Plan a verified rollback to an earlier release in `feed.earlier` (`planBack`).
-pub fn plan_back(
-  base : String,
-  channel : String,
-  app : String,
-  target_version : String,
-  trusted : Map[String, String],
-  i18n : station_ops::I18nState,
-  ports : CliPorts,
-) -> Result[BackPlan, String] {
-  let said = match fetch_feed_json(channel, base, ports) {
-    Ok(j) => j
-    Err(e) => return Err(e)
-  }
-  let (releases, _) = earlier_in(said, trusted, verify_fn=ports.verify_fn)
-  let mut found : Option[SignedRelease] = None
-  let mut i = 0
-  while i < releases.length() {
-    if releases[i].version == target_version {
-      found = Some(releases[i])
-      break
-    }
-    i = i + 1
-  }
-  let release = match found {
-    Some(r) => r
-    None => return Err(i18n.tr(i18n.lang, "station.updates.backUnknown", [("version", target_version)]))
-  }
-  let cur_ver = station_ops::station_version(ports.fs, app, sep=ports.sep)
-  let cur_build = version_build(cur_ver)
-  let ok_older = match cur_build {
-    Some(cb) => release.build < cb
-    None => false
-  }
-  if !ok_older {
-    let cur_s = match cur_ver {
-      Some(v) => v
-      None => ""
-    }
-    return Err(i18n.tr(i18n.lang, "station.updates.backNotOlder", [("version", release.version), ("current", cur_s)]))
-  }
-  let plat = cli_platform_id(ports.platform_os, ports.arch)
-  let build = match expected_build(release, plat) {
-    Ok(b) => b
-    Err(_) => return Err(i18n.tr(i18n.lang, "station.updates.noBuild", [("version", release.version)]))
-  }
-  let script = bundled_installer(app, i18n.lang, ports.platform_os, sep=ports.sep)
-  if !ports.fs.exists(script) {
-    return Err(i18n.tr(i18n.lang, "station.updates.noInstaller"))
-  }
-  let plat_name = match plat {
-    Some(p) => p
-    None => ""
-  }
-  let ext = if cli_installer_ext(ports.platform_os) == "ps1" { ".zip" } else { ".tar.gz" }
-  let url = base + "/releases/station/archive/" + channel + "/" + release.build.to_string() + "-" + build.sha256 + "-" + plat_name + ext
-  Ok(BackPlan::{
-    plan: UpdatePlan::{
-      release: release,
-      script: script,
-      env: [
-        ("STILLFAIL_ORIGIN", base),
-        ("STILLFAIL_CHANNEL", channel),
-        ("STILLFAIL_RELEASE_SHA256", build.sha256),
-        ("STILLFAIL_NODE_SHA256", build.node_sha256),
-        ("STILLFAIL_INSTALL_LANG", station_ops::installer_lang_code(i18n.lang)),
-      ],
-      delta: None,
-    },
-    archive_url: url,
-    archive_sha256: build.sha256,
-    archive_size: build.size,
-  })
-}
-
 /// Download and verify an archive or delta to `to_path` (checks `content-length`, exact size,
 /// and sha256; retries 502/503/504 and transient network/timeout errors with 1s/2s/4s backoff).
 fn download_verified(
@@ -520,7 +443,7 @@ fn download_verified(
           return Err(url + ": " + resp.status.to_string())
         } else {
           match resp.header("content-length") {
-            Some(cl) => match parse_nonneg_i64(cli_trim(cl)) {
+            Some(cl) => match parse_nonneg_i64(station_common::trim_ascii(cl)) {
               Some(n) => if n != expected_size {
                 return Err("the " + what + " is " + cl + " bytes, the feed says " + expected_size.to_string())
               }
@@ -611,27 +534,6 @@ pub fn take_delta(plan : UpdatePlan, app : String, ports : CliPorts) -> Array[(S
   }
 }
 
-/// Download and verify a rollback release archive (`takeArchive`), cleaning up exclusive temp dir on failure.
-pub fn take_archive(back : BackPlan, ports : CliPorts) -> Result[Array[(String, String)], String] {
-  let hex = (ports.random_hex)(16)
-  let is_win = cli_installer_ext(ports.platform_os) == "ps1"
-  let dir_name = if is_win { "stillfail-handed-" + hex } else { "stillfail-handed." + hex }
-  let archive_name = if is_win { "stillfail.zip" } else { "stillfail.tar.gz" }
-  let dir = nodepath::join(ports.sep, [ports.tmpdir, dir_name])
-  let file = nodepath::join(ports.sep, [dir, archive_name])
-  match mkdir_exclusive_0700(ports, dir) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match download_verified(back.archive_url, back.archive_sha256, back.archive_size, file, "release", DELTA_TIMEOUT_MS, ports) {
-    Ok(_) => Ok([("STILLFAIL_ARCHIVE", file)])
-    Err(e) => {
-      remove_tree_best_effort(ports, dir)
-      Err(e)
-    }
-  }
-}
-
 // ── `--replace-*` subcommands (`station/src/updates/replace.ts`) ──
 
 fn multi_flag(args : Array[String], name : String) -> Array[String] {
@@ -706,7 +608,7 @@ pub fn prepare_replace(
     Some(ov) => ov.base_commit
     None => match ports.fs.read_text(nodepath::join(ports.sep, [app, "VERSION"])) {
       Ok(t) => {
-        let tr = cli_trim(t)
+        let tr = station_common::trim_ascii(t)
         if tr != "" { Some(tr) } else { None }
       }
       Err(_) => None
@@ -790,7 +692,7 @@ pub fn prepare_replace(
     let stage_node = nodepath::join(ports.sep, [stage, "node"])
     if ports.fs.exists(stage_nv) && !ports.fs.exists(stage_node) {
       let node_ver = match ports.fs.read_text(stage_nv) {
-        Ok(t) => cli_trim(t)
+        Ok(t) => station_common::trim_ascii(t)
         Err(_) => ""
       }
       let node_dir = nodepath::join(ports.sep, [data, "node", "v" + node_ver])
@@ -882,7 +784,7 @@ pub fn prepare_replace(
     replaced_at: (ports.now_ms)(),
     note: match note {
       Some(n) => {
-        let t = cli_trim(n)
+        let t = station_common::trim_ascii(n)
         if t != "" { Some(t) } else { None }
       }
       None => None
@@ -958,7 +860,7 @@ pub fn set_wait_config(
           match (ports.wait_for_file)(ans_path, 2000L) {
             Some(text) => {
               let _ = (ports.fs.remove)(ans_path)
-              let t = cli_trim(text)
+              let t = station_common::trim_ascii(text)
               if t.starts_with("ok") {
                 return Ok(())
               }
@@ -1039,6 +941,33 @@ pub fn set_wait_config(
   }
 }
 
+fn append_override_and_wait_lines(
+  lines : Array[String],
+  ov : Option[OverrideMeta],
+  when : Option[AutoUpdateWhen],
+  i18n : station_ops::I18nState,
+  none_key : Option[String] = None,
+) -> Unit {
+  match ov {
+    Some(o) => {
+      lines.push(i18n.tr(i18n.lang, "station.cli.status.override", [("kind", o.kind), ("base", o.base_version.unwrap_or("?"))]))
+      match o.note { Some(n) if n != "" => lines.push(i18n.tr(i18n.lang, "station.cli.status.overrideNote", [("note", n)])), _ => () }
+    }
+    None => match none_key { Some(k) => lines.push(i18n.tr(i18n.lang, k)), None => () }
+  }
+  match when {
+    Some(w) if w.wait.length() > 0 => {
+      let fmt : Array[String] = []
+      for i in 0..<w.wait.length() { fmt.push(format_wait_condition(w.wait[i])) }
+      lines.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", station_common::join_strings(fmt, ", "))]))
+    }
+    _ => {
+      let held = ov.is_some() || match when { Some(w) => w.wait.length() == 0, None => false }
+      if held { lines.push(i18n.tr(i18n.lang, "station.cli.status.autoHeld")) }
+    }
+  }
+}
+
 pub fn replace_status_text(
   app : String,
   data : String,
@@ -1047,61 +976,14 @@ pub fn replace_status_text(
   ports : CliPorts,
 ) -> String {
   let ov = read_override(ports.fs, app, sep=ports.sep)
-  let raw = match read_json_silent(ports.fs, config_path_of(data, env, sep=ports.sep)) {
-    Some(j) => j
-    None => base_codec::json_obj([])
-  }
-  let when = parse_auto_update_when(raw)
+  let raw = read_json_silent(ports.fs, config_path_of(data, env, sep=ports.sep)).unwrap_or(base_codec::json_obj([]))
   let backup_path = nodepath::join(ports.sep, [data, "app.before-replace"])
-  let has_backup = ports.fs.exists(backup_path)
   let lines : Array[String] = []
-  match ov {
-    Some(o) => {
-      let base = match o.base_version {
-        Some(v) => v
-        None => "?"
-      }
-      lines.push(i18n.tr(i18n.lang, "station.cli.status.override", [("kind", o.kind), ("base", base)]))
-      match o.note {
-        Some(n) => if n != "" { lines.push(i18n.tr(i18n.lang, "station.cli.status.overrideNote", [("note", n)])) }
-        None => ()
-      }
-    }
-    None => lines.push(i18n.tr(i18n.lang, "station.cli.replace.none"))
-  }
-  let has_conds = match when {
-    Some(w) => w.wait.length() > 0
-    None => false
-  }
-  if has_conds {
-    match when {
-      Some(w) => {
-        let fmt : Array[String] = []
-        let mut i = 0
-        while i < w.wait.length() {
-          fmt.push(format_wait_condition(w.wait[i]))
-          i = i + 1
-        }
-        lines.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", cli_join(fmt, ", "))]))
-      }
-      None => ()
-    }
-  } else {
-    let held = match ov {
-      Some(_) => true
-      None => match when {
-        Some(w) => w.wait.length() == 0
-        None => false
-      }
-    }
-    if held {
-      lines.push(i18n.tr(i18n.lang, "station.cli.status.autoHeld"))
-    }
-  }
-  if has_backup {
+  append_override_and_wait_lines(lines, ov, parse_auto_update_when(raw), i18n, none_key=Some("station.cli.replace.none"))
+  if ports.fs.exists(backup_path) {
     lines.push(i18n.tr(i18n.lang, "station.cli.replace.backup", [("path", backup_path)]))
   }
-  cli_join(lines, "\n")
+  station_common::join_strings(lines, "\n")
 }
 
 /// Dispatch `--replace-*` subcommands in exact TS order:
@@ -1139,7 +1021,7 @@ fn run_replace_subcommand(
           Some(v) => out_lines.push("baseVersion=" + v)
           None => ()
         }
-        CliResult::ok(cli_join(out_lines, "\n") + "\n")
+        CliResult::ok(station_common::join_strings(out_lines, "\n") + "\n")
       }
       Err(e) => CliResult::err(1, "Error: " + e + "\n")
     }
@@ -1270,7 +1152,7 @@ pub fn run_update_command(
   if asked.length() > 1 || pos.length() != 1 {
     return CliResult::err(2, cli_usage() + "\n")
   }
-  let base = match release_base_in(data, ports) {
+  let base = match release_base_in(data, ports, i18n=i18n) {
     Ok(Some(b)) => b
     Ok(None) => return CliResult::err(1, "Error: " + i18n.tr(i18n.lang, "station.updates.notJoined") + "\n")
     Err(e) => return CliResult::err(1, "Error: " + e + "\n")
@@ -1306,52 +1188,23 @@ pub fn run_update_command(
   // Merge plan.env with handed: override matching keys IN PLACE (matching JS `{ ...plan.env, ...handed }`),
   // then append any new keys from `handed`.
   let merged_env : Array[(String, String)] = []
-  let mut ei = 0
-  while ei < plan.env.length() {
+  let handed_map : Map[String, String] = Map::new()
+  for hi in 0..<handed.length() { handed_map.set(handed[hi].0, handed[hi].1) }
+  let seen_env : Map[String, Bool] = Map::new()
+  for ei in 0..<plan.env.length() {
     let (k, v) = plan.env[ei]
-    let mut final_v = v
-    let mut hi = 0
-    while hi < handed.length() {
-      if handed[hi].0 == k {
-        final_v = handed[hi].1
-        break
-      }
-      hi = hi + 1
-    }
-    merged_env.push((k, final_v))
-    ei = ei + 1
+    seen_env.set(k, true)
+    merged_env.push((k, handed_map.get(k).unwrap_or(v)))
   }
-  let mut hi = 0
-  while hi < handed.length() {
-    let (hk, hv) = handed[hi]
-    let mut exists_in_plan = false
-    let mut pi2 = 0
-    while pi2 < plan.env.length() {
-      if plan.env[pi2].0 == hk {
-        exists_in_plan = true
-        break
-      }
-      pi2 = pi2 + 1
-    }
-    if !exists_in_plan {
-      merged_env.push((hk, hv))
-    }
-    hi = hi + 1
+  for hi in 0..<handed.length() {
+    if !seen_env.contains(handed[hi].0) { merged_env.push(handed[hi]) }
   }
-
   let lines : Array[String] = ["script=" + plan.script]
-  let mut mi = 0
-  while mi < merged_env.length() {
-    let (k, v) = merged_env[mi]
-    lines.push(k + "=" + v)
-    mi = mi + 1
-  }
-  let mut li = 0
-  while li < lines.length() {
+  for mi in 0..<merged_env.length() { lines.push(merged_env[mi].0 + "=" + merged_env[mi].1) }
+  for li in 0..<lines.length() {
     if lines[li].contains("\n") || lines[li].contains("\r") {
       return CliResult::err(1, "Error: a line break in update plan output\n")
     }
-    li = li + 1
   }
   if as_json {
     let env_fields : Array[(String, base_codec::Json)] = []
@@ -1368,5 +1221,5 @@ pub fn run_update_command(
     ])
     return CliResult::ok(base_codec::json_stringify(obj) + "\n")
   }
-  CliResult::ok(cli_join(lines, "\n") + "\n")
+  CliResult::ok(station_common::join_strings(lines, "\n") + "\n")
 }

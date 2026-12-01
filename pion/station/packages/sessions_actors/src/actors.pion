@@ -789,12 +789,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
 }
 
 fn array_contains_str(arr : Array[String], needle : String) -> Bool {
-  for i in 0..<arr.length() {
-    if arr[i] == needle {
-      return true
-    }
-  }
-  false
+  array_index_of_str(arr, needle) is Some(_)
 }
 
 fn array_index_of_str(arr : Array[String], needle : String) -> Option[Int] {
@@ -818,10 +813,7 @@ fn array_remove_at_str(arr : Array[String], idx : Int) -> String {
 }
 
 fn is_some[T](opt : Option[T]) -> Bool {
-  match opt {
-    Some(_) => true
-    None => false
-  }
+  opt is Some(_)
 }
 
 /// Emit `{"mirror": key, "state": ...}` whenever observable actor state changes (`actors.mbt:455-485`).
@@ -1735,20 +1727,21 @@ pub fn ActorsGen::handle_due_id(self : ActorsGen, id : Int) -> Bool {
 }
 
 /// Handle one Node-to-actors stdin line (`actors.mbt:793-953`), taking `dispatch` by value.
-pub fn Actors::heard(
-  self : Actors,
-  line : String,
-  dispatch : sessions_core::SessionDispatch,
-) -> Unit {
-  let ctx = self.current
-  ctx.gen.counters.seen = ctx.gen.counters.seen + 1
+pub fn Actors::heard(self : Actors, line : String, dispatch : sessions_core::SessionDispatch) -> Unit {
   if json_has_lone_surrogate_escape(line) {
+    self.current.gen.counters.seen = self.current.gen.counters.seen + 1
     return
   }
-  let said = match sessions_core::parse_json_strict(line) {
-    Ok(j) => j
-    Err(_) => return
+  match sessions_core::parse_json_strict(line) {
+    Ok(j) => self.heard_json(j, dispatch)
+    Err(_) => self.current.gen.counters.seen = self.current.gen.counters.seen + 1
   }
+}
+
+/// Handle one already-parsed actor message directly in-process (zero JSON stringify/parse).
+pub fn Actors::heard_json(self : Actors, said : base_codec::Json, dispatch : sessions_core::SessionDispatch) -> Unit {
+  let ctx = self.current
+  ctx.gen.counters.seen = ctx.gen.counters.seen + 1
   match sessions_core::num_of(sessions_core::jget(said, "now")) {
     Some(now) => ctx.gen.counters.now = now
     None => ()

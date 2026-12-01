@@ -21,6 +21,8 @@ import "station_api"
 import "station_drivers"
 import "station_ops"
 import "station_sys"
+import "station_common"
+import "station_sessions"
 
 /// Pre-allocated disjoint `station_sys` `event_id` interval `[14 << 32, 15 << 32)` for Accounts LoginJobs.
 pub let ACCOUNTS_LIVE_EVENT_BASE : Int64 = 60129542144L
@@ -228,7 +230,7 @@ pub fn accounts_window_label(minutes_opt : Option[Int], fallback : String) -> St
 
 /// Whether provider error text indicates the account itself is blocked/restricted (`quota.ts:84`).
 pub fn accounts_is_blocked_text(text : String) -> Bool {
-  let lower = admin_ascii_lower(text)
+  let lower = station_common::ascii_lower(text)
   let needles = [
     "on hold",
     "restricted",
@@ -256,16 +258,16 @@ fn acc_extract_error_message(text : String) -> Option[String] {
       let mut said : Option[String] = None
       match base_codec::json_get(j, "error") {
         Some(base_codec::Json::Str(s)) => said = Some(s)
-        Some(err_obj) => match json_field_str(err_obj, "message") {
+        Some(err_obj) => match station_common::json_str_field(err_obj, "message") {
           Some(s) => said = Some(s)
           None => ()
         }
         None => ()
       }
       if said.is_none() {
-        said = match json_field_str(j, "detail") {
+        said = match station_common::json_str_field(j, "detail") {
           Some(s) => Some(s)
-          None => json_field_str(j, "message")
+          None => station_common::json_str_field(j, "message")
         }
       }
       match said {
@@ -368,10 +370,10 @@ pub fn parse_opencode_quota(body : base_codec::Json, now_ms : Int64) -> base_cod
 
 /// Classify a Claude `cedar_ember` grant kind (`claude-reset.ts:52`).
 pub fn claude_grant_kind(g : base_codec::Json) -> String {
-  if json_field_bool(g, "gives_back_weekly") == Some(true) || json_field_str(g, "type") == Some("fable") {
+  if station_common::json_bool_field(g, "gives_back_weekly") == Some(true) || station_common::json_str_field(g, "type") == Some("fable") {
     return "model"
   }
-  match json_field_str(g, "type") {
+  match station_common::json_str_field(g, "type") {
     Some(t) if t == "session" || t == "weekly" || t == "full" => return t
     _ => ()
   }
@@ -400,18 +402,15 @@ pub fn claude_grant_kind(g : base_codec::Json) -> String {
 }
 
 fn claude_tide_ready(tide : base_codec::Json) -> Bool {
-  json_field_bool(tide, "eligible") == Some(true)
-  && json_field_str(tide, "arm") == Some("reset")
-  && json_field_bool(tide, "available") == Some(true)
+  station_common::json_bool_field(tide, "eligible") == Some(true)
+  && station_common::json_str_field(tide, "arm") == Some("reset")
+  && station_common::json_bool_field(tide, "available") == Some(true)
 }
 
 fn claude_grant_live(g : base_codec::Json) -> Bool {
-  let has_id = json_field_str(g, "id").is_some()
-  let left = match base_codec::json_get(g, "resets_left") {
-    Some(base_codec::Json::Num(d, _)) => d.to_int()
-    _ => 0
-  }
-  let paused = json_field_bool(g, "paused") == Some(true)
+  let has_id = station_common::json_str_field(g, "id").is_some()
+  let left = jint_or(g, "resets_left", 0)
+  let paused = station_common::json_bool_field(g, "paused") == Some(true)
   has_id && left > 0 && !paused
 }
 
@@ -461,18 +460,15 @@ pub fn claude_resets_from_body(body : base_codec::Json, model_opt : Option[Strin
     _ => ()
   }
   match base_codec::json_get(body, "cedar_ember") {
-    Some(ember) if json_field_bool(ember, "eligible") == Some(true) => {
+    Some(ember) if station_common::json_bool_field(ember, "eligible") == Some(true) => {
       match base_codec::json_get(ember, "grants") {
         Some(base_codec::Json::Arr(grants)) => {
           for i in 0..<grants.length() {
             let g = grants[i]
             if claude_grant_live(g) {
-              let left = match base_codec::json_get(g, "resets_left") {
-                Some(base_codec::Json::Num(d, _)) => d.to_int()
-                _ => 0
-              }
-              let usable = json_field_bool(g, "usable_now") == Some(true)
-              let ends = match json_field_str(g, "ends_at") {
+              let left = jint_or(g, "resets_left", 0)
+              let usable = station_common::json_bool_field(g, "usable_now") == Some(true)
+              let ends = match station_common::json_str_field(g, "ends_at") {
                 Some(s) => accounts_parse_iso_ms(s)
                 None => None
               }
@@ -539,7 +535,7 @@ pub fn claude_claim(body : base_codec::Json, idem_key : String, kind_opt : Optio
   let mut tide_eligible = false
   match base_codec::json_get(body, "juniper_tide") {
     Some(tide) => {
-      tide_eligible = json_field_bool(tide, "eligible") == Some(true)
+      tide_eligible = station_common::json_bool_field(tide, "eligible") == Some(true)
       if matches_session && claude_tide_ready(tide) {
         return ClaudeClaimResult::Claim(base_codec::json_obj([("program", base_codec::json_str("juniper_tide"))]))
       }
@@ -549,8 +545,8 @@ pub fn claude_claim(body : base_codec::Json, idem_key : String, kind_opt : Optio
   let live_grants : Array[base_codec::Json] = []
   let mut next_grant_id : Option[String] = None
   match base_codec::json_get(body, "cedar_ember") {
-    Some(ember) if json_field_bool(ember, "eligible") == Some(true) => {
-      next_grant_id = json_field_str(ember, "next_grant_id")
+    Some(ember) if station_common::json_bool_field(ember, "eligible") == Some(true) => {
+      next_grant_id = station_common::json_str_field(ember, "next_grant_id")
       match base_codec::json_get(ember, "grants") {
         Some(base_codec::Json::Arr(gs)) => {
           for i in 0..<gs.length() {
@@ -574,15 +570,15 @@ pub fn claude_claim(body : base_codec::Json, idem_key : String, kind_opt : Optio
   let mut best_ends : Int64 = 9223372036854775807L
   for i in 0..<live_grants.length() {
     let g = live_grants[i]
-    if json_field_bool(g, "usable_now") != Some(true) {
+    if station_common::json_bool_field(g, "usable_now") != Some(true) {
       continue
     }
-    let gid = match json_field_str(g, "id") { Some(s) => s, None => continue }
+    let gid = match station_common::json_str_field(g, "id") { Some(s) => s, None => continue }
     if next_grant_id == Some(gid) {
       best_id = Some(gid)
       break
     }
-    let ends = match json_field_str(g, "ends_at") {
+    let ends = match station_common::json_str_field(g, "ends_at") {
       Some(s) => match accounts_parse_iso_ms(s) { Some(t) => t, None => 9223372036854775807L }
       None => 9223372036854775807L
     }
@@ -656,12 +652,12 @@ pub fn parse_claude_quota(
     Some(base_codec::Json::Arr(ls)) => {
       for i in 0..<ls.length() {
         let l = ls[i]
-        if json_field_str(l, "group") != Some("weekly") {
+        if station_common::json_str_field(l, "group") != Some("weekly") {
           continue
         }
         let mname = match base_codec::json_get(l, "scope") {
           Some(sc) => match base_codec::json_get(sc, "model") {
-            Some(mo) => match json_field_str(mo, "display_name") { Some(s) => s.trim(), None => "" }
+            Some(mo) => jstr_trim(mo, "display_name")
             None => ""
           }
           None => ""
@@ -701,7 +697,7 @@ pub fn parse_claude_quota(
     fs.push(("scoped", base_codec::json_arr(scoped)))
   }
   match base_codec::json_get(body, "extra_usage") {
-    Some(eu) => match json_field_bool(eu, "is_enabled") {
+    Some(eu) => match station_common::json_bool_field(eu, "is_enabled") {
       Some(b) => fs.push(("extraUsage", base_codec::json_bool(b)))
       None => ()
     }
@@ -727,10 +723,7 @@ pub fn parse_claude_quota(
 /// Parse ChatGPT/Codex `/backend-api/wham/usage` response (`quota.ts:576-594`).
 pub fn parse_codex_quota(body : base_codec::Json, now_ms : Int64, lang : station_ops::Lang) -> base_codec::Json {
   let windows : Array[base_codec::Json] = []
-  let rl = match base_codec::json_get(body, "rate_limit") {
-    Some(v) => v
-    None => base_codec::json_null()
-  }
+  let rl = base_codec::json_get(body, "rate_limit").unwrap_or(base_codec::json_null())
   let specs = [("primary_window", "5 小时", 300), ("secondary_window", "每周", ACCOUNTS_WEEK_MINUTES)]
   for si in 0..<specs.length() {
     let (key, fallback, def_mins) = specs[si]
@@ -756,27 +749,24 @@ pub fn parse_codex_quota(body : base_codec::Json, now_ms : Int64, lang : station
   match base_codec::json_get(body, "credits") {
     Some(c) => match c {
       base_codec::Json::Obj(_) => {
-        let raw_has = match json_field_bool(c, "hasCredits") {
-          Some(b) => b
-          None => json_field_bool(c, "has_credits") == Some(true)
-        }
-        let overage_blocked = json_field_bool(c, "overage_limit_reached") == Some(true) ||
-        json_field_bool(c, "overageLimitReached") == Some(true) ||
-        json_field_bool(body, "spendControlReached") == Some(true) ||
-        json_field_bool(body, "spend_control_reached") == Some(true) ||
+        let raw_has = station_common::json_bool_field(c, "hasCredits").unwrap_or(station_common::json_bool_field(c, "has_credits") == Some(true))
+        let overage_blocked = station_common::json_bool_field(c, "overage_limit_reached") == Some(true) ||
+        station_common::json_bool_field(c, "overageLimitReached") == Some(true) ||
+        station_common::json_bool_field(body, "spendControlReached") == Some(true) ||
+        station_common::json_bool_field(body, "spend_control_reached") == Some(true) ||
         (match base_codec::json_get(body, "spend_control") {
-          Some(sc) => json_field_bool(sc, "reached") == Some(true)
+          Some(sc) => station_common::json_bool_field(sc, "reached") == Some(true)
           None => false
         }) ||
-        (match json_field_str(body, "rateLimitReachedType") {
+        (match station_common::json_str_field(body, "rateLimitReachedType") {
           Some(s) if s.trim().length() > 0 => true
-          _ => match json_field_str(body, "rate_limit_reached_type") {
+          _ => match station_common::json_str_field(body, "rate_limit_reached_type") {
             Some(s) if s.trim().length() > 0 => true
             _ => false
           }
         })
         let has = raw_has && !overage_blocked
-        let unlim = json_field_bool(c, "unlimited") == Some(true)
+        let unlim = station_common::json_bool_field(c, "unlimited") == Some(true)
         let bal : base_codec::Json = match base_codec::json_get(c, "balance") {
           Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
           Some(base_codec::Json::Num(d, raw)) => base_codec::json_str(if raw.length() > 0 { raw } else { d.to_string() })
@@ -813,7 +803,7 @@ pub fn parse_codex_quota(body : base_codec::Json, now_ms : Int64, lang : station
               Some(base_codec::Json::Arr(cs)) => {
                 let exps : Array[Int64] = []
                 for ci in 0..<cs.length() {
-                  if json_field_str(cs[ci], "status") == Some("available") {
+                  if station_common::json_str_field(cs[ci], "status") == Some("available") {
                     let eo = match base_codec::json_get(cs[ci], "expiresAt") {
                       Some(v) => accounts_parse_time_at(v)
                       None => match base_codec::json_get(cs[ci], "expires_at") {
@@ -821,10 +811,7 @@ pub fn parse_codex_quota(body : base_codec::Json, now_ms : Int64, lang : station
                         None => None
                       }
                     }
-                    match eo {
-                      Some(t) if t > 0L => exps.push(t)
-                      _ => ()
-                    }
+                    match eo { Some(t) if t > 0L => exps.push(t), _ => () }
                   }
                 }
                 if exps.length() > 0 {
@@ -846,7 +833,7 @@ pub fn parse_codex_quota(body : base_codec::Json, now_ms : Int64, lang : station
     }
     None => ()
   }
-  match json_field_str(body, "plan_type") {
+  match station_common::json_str_field(body, "plan_type") {
     Some(p) if p.trim().length() > 0 => fs.push(("plan", base_codec::json_str(p.trim())))
     _ => ()
   }
@@ -863,10 +850,7 @@ pub fn parse_kimi_quota(body : base_codec::Json, now_ms : Int64, lang : station_
     Some(base_codec::Json::Null) | None => false
     _ => true
   }
-  let limits_arr = match base_codec::json_get(body, "limits") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
-  }
+  let limits_arr = jarr_field(body, "limits")
   if !has_usage && limits_arr.length() == 0 {
     return make_quota_json("unsupported", [], Some(station_ops::tr(lang, "station.quota.kimiNone")), now_ms)
   }
@@ -902,7 +886,7 @@ pub fn parse_kimi_quota(body : base_codec::Json, now_ms : Int64, lang : station_
       _ => item
     }
     let dur = match base_codec::json_get(win, "duration") { Some(v) => acc_json_num(v), None => None }
-    let unit = match json_field_str(win, "timeUnit") { Some(s) => s, None => "" }
+    let unit = station_common::json_str_field(win, "timeUnit").unwrap_or("")
     let mins : Option[Int] = match dur {
       None => None
       Some(d) => {
@@ -942,7 +926,7 @@ pub fn parse_kimi_quota(body : base_codec::Json, now_ms : Int64, lang : station_
 
 /// Classify an Antigravity model ID into its quota pool (`"gemini"` or `"3p"`), 1:1 with `agy-quota.ts:120`.
 pub fn agy_scope_for_model(model : String) -> String {
-  let trimmed = admin_ascii_lower(model.trim())
+  let trimmed = station_common::ascii_lower(model.trim())
   if trimmed.length() == 0 {
     return "gemini"
   }
@@ -992,21 +976,12 @@ pub fn agy_scope_for_model(model : String) -> String {
 pub fn parse_agy_allowance(body : base_codec::Json) -> (Array[base_codec::Json], Array[base_codec::Json]) {
   let groups : Array[base_codec::Json] = match base_codec::json_get(body, "command") {
     Some(cmd) => match base_codec::json_get(cmd, "data") {
-      Some(dat) => match base_codec::json_get(dat, "groups") {
-        Some(base_codec::Json::Arr(xs)) => xs
-        _ => []
-      }
+      Some(dat) => jarr_field(dat, "groups")
       None => []
     }
     None => match base_codec::json_get(body, "quotaSummary") {
-      Some(qs) => match base_codec::json_get(qs, "groups") {
-        Some(base_codec::Json::Arr(xs)) => xs
-        _ => []
-      }
-      None => match base_codec::json_get(body, "groups") {
-        Some(base_codec::Json::Arr(xs)) => xs
-        _ => []
-      }
+      Some(qs) => jarr_field(qs, "groups")
+      None => jarr_field(body, "groups")
     }
   }
   let multi_group = groups.length() > 1
@@ -1014,17 +989,11 @@ pub fn parse_agy_allowance(body : base_codec::Json) -> (Array[base_codec::Json],
   let scoped : Array[base_codec::Json] = []
   for gi in 0..<groups.length() {
     let g = groups[gi]
-    let group_name = match json_field_str(g, "displayName") {
-      Some(s) => s
-      None => match json_field_str(g, "name") { Some(s) => s, None => "" }
-    }
-    let buckets = match base_codec::json_get(g, "buckets") {
-      Some(base_codec::Json::Arr(xs)) => xs
-      _ => []
-    }
+    let group_name = station_common::json_str_field(g, "displayName").unwrap_or(station_common::json_str_field(g, "name").unwrap_or(""))
+    let buckets = jarr_field(g, "buckets")
     for bi in 0..<buckets.length() {
       let b = buckets[bi]
-      let disabled = json_field_bool(b, "disabled") == Some(true)
+      let disabled = station_common::json_bool_field(b, "disabled") == Some(true)
       let frac_opt = match base_codec::json_get(b, "remainingFraction") {
         Some(v) => acc_json_num(v)
         None => match base_codec::json_get(b, "remaining_fraction") {
@@ -1041,16 +1010,10 @@ pub fn parse_agy_allowance(body : base_codec::Json) -> (Array[base_codec::Json],
         let f = match frac_opt { Some(x) => x, None => 0.0 }
         accounts_clamp_percent(base_codec::json_num((1.0 - f) * 100.0))
       }
-      let bid = match json_field_str(b, "bucketId") {
-        Some(s) => s
-        None => match json_field_str(b, "id") { Some(s) => s, None => "" }
-      }
-      let raw_win = match json_field_str(b, "refreshWindowLabel") {
-        Some(s) => s
-        None => match json_field_str(b, "window") { Some(s) => s, None => "" }
-      }
-      let wl = admin_ascii_lower(raw_win.trim())
-      let idl = admin_ascii_lower(bid.trim())
+      let bid = station_common::json_str_field(b, "bucketId").unwrap_or(station_common::json_str_field(b, "id").unwrap_or(""))
+      let raw_win = station_common::json_str_field(b, "refreshWindowLabel").unwrap_or(station_common::json_str_field(b, "window").unwrap_or(""))
+      let wl = station_common::ascii_lower(raw_win.trim())
+      let idl = station_common::ascii_lower(bid.trim())
       let (mins, base_lbl) : (Option[Int], String) = if wl == "weekly" || idl.ends_with("-weekly") {
         (Some(ACCOUNTS_WEEK_MINUTES), "每周")
       } else if wl == "monthly" || idl.ends_with("-monthly") {
@@ -1076,7 +1039,7 @@ pub fn parse_agy_allowance(body : base_codec::Json) -> (Array[base_codec::Json],
       } else {
         (None, if raw_win.trim().length() > 0 { raw_win.trim() } else { "限额" })
       }
-      let gl = admin_ascii_lower(group_name.trim())
+      let gl = station_common::ascii_lower(group_name.trim())
       let (suffix, scope_opt, model_scoped) : (String, Option[String], Bool) = if idl.starts_with("gemini-") || gl == "gemini models" || gl == "gemini" {
         ("Gemini", Some("gemini"), false)
       } else if idl.starts_with("3p-") || (gl.contains("claude") && gl.contains("gpt")) || gl == "claude / gpt" {
@@ -1135,7 +1098,7 @@ pub fn parse_agy_model_windows(body : base_codec::Json) -> Array[base_codec::Jso
   let mut p3_reset : Option[Int64] = None
   for i in 0..<models_fs.length() {
     let (mid, entry) = models_fs[i]
-    if admin_ascii_lower(mid).starts_with("tab_") {
+    if station_common::ascii_lower(mid).starts_with("tab_") {
       continue
     }
     let qi = match base_codec::json_get(entry, "quotaInfo") {
@@ -1205,11 +1168,11 @@ pub fn parse_agy_model_windows(body : base_codec::Json) -> Array[base_codec::Jso
 
 /// Extract display plan name from Antigravity `loadCodeAssist` tier object (`agy.ts:309`).
 pub fn parse_agy_plan(tier : base_codec::Json) -> Option[String] {
-  match json_field_str(tier, "name") {
+  match station_common::json_str_field(tier, "name") {
     Some(n) if n.trim().length() > 0 => return Some(n.trim())
     _ => ()
   }
-  match json_field_str(tier, "id") {
+  match station_common::json_str_field(tier, "id") {
     Some(id) if id.trim().length() > 0 => Some(id.trim())
     _ => None
   }
@@ -1228,8 +1191,8 @@ pub fn extract_hour_windows(quota : base_codec::Json) -> Array[base_codec::Json]
       match used_opt {
         None => ()
         Some(used) => {
-          let label = match json_field_str(w, "label") { Some(s) => s, None => "" }
-          let scope_j : base_codec::Json = match json_field_str(w, "scope") {
+          let label = station_common::json_str_field(w, "label").unwrap_or("")
+          let scope_j : base_codec::Json = match station_common::json_str_field(w, "scope") {
             Some(s) if s.length() > 0 => base_codec::json_str(s)
             _ => base_codec::json_null()
           }
@@ -1374,8 +1337,8 @@ pub fn load_all_profile_quotas_sql(store : WholeStore) -> Map[String, base_codec
     Ok(st) => match st.db.all("SELECT profile, quota_json FROM profile_status WHERE quota_json IS NOT NULL", []) {
       Ok(rows) => {
         for i in 0..<rows.length() {
-          let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let qstr = match rows[i].get("quota_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let pid = sql_row_str(rows[i], "profile")
+          let qstr = sql_row_str(rows[i], "quota_json")
           if pid.length() > 0 && qstr.length() > 0 {
             match base_codec::json_parse(qstr) {
               base_codec::JsonParseResult::Ok(j) => out.set(pid, j)
@@ -1399,8 +1362,8 @@ pub fn load_all_profile_allowed_models_sql(store : WholeStore) -> Map[String, Ar
     Ok(st) => match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
       Ok(rows) => {
         for i in 0..<rows.length() {
-          let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let cstr = match rows[i].get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let pid = sql_row_str(rows[i], "profile")
+          let cstr = sql_row_str(rows[i], "check_json")
           if pid.length() > 0 && cstr.length() > 0 {
             match base_codec::json_parse(cstr) {
               base_codec::JsonParseResult::Ok(j) => {
@@ -1428,8 +1391,8 @@ pub fn load_all_profile_checked_models_sql(store : WholeStore) -> Map[String, Ar
     Ok(st) => match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
       Ok(rows) => {
         for i in 0..<rows.length() {
-          let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let cstr = match rows[i].get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let pid = sql_row_str(rows[i], "profile")
+          let cstr = sql_row_str(rows[i], "check_json")
           if pid.length() > 0 && cstr.length() > 0 {
             match base_codec::json_parse(cstr) {
               base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "models") {
@@ -1482,8 +1445,8 @@ pub fn find_quota_blocked_sessions_sql(store : WholeStore, profile_id : String) 
     Err(_) => return out
   }
   for si in 0..<srows.length() {
-    let skey = match srows[si].get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-    let srt = match srows[si].get("runtime") { Some(base_codec::Json::Str(r)) => r, _ => "" }
+    let skey = sql_row_str(srows[si], "key")
+    let srt = sql_row_str(srows[si], "runtime")
     if skey.length() == 0 {
       continue
     }
@@ -1492,8 +1455,8 @@ pub fn find_quota_blocked_sessions_sql(store : WholeStore, profile_id : String) 
       [base_codec::json_str(skey)],
     ) {
       Ok(Some(tr)) => {
-        let out_s = match tr.get("outcome") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-        let det_s = match tr.get("detail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let out_s = sql_row_str(tr, "outcome")
+        let det_s = sql_row_str(tr, "detail")
         out_s == "failed" && (det_s.starts_with("rate_limit:") || det_s.starts_with("spent:"))
       }
       _ => false
@@ -1511,8 +1474,8 @@ pub fn pace_compact_window(w : base_codec::Json) -> base_codec::Json {
     Some(base_codec::Json::Null) | None => None
     Some(v) => Some(v)
   }
-  let scope_str = match json_field_str(w, "scope") { Some(s) => s.trim(), None => "" }
-  let label_str = match json_field_str(w, "label") { Some(s) => s, None => "" }
+  let scope_str = jstr_trim(w, "scope")
+  let label_str = station_common::json_str_field(w, "label").unwrap_or("")
   let omit_label = mins.is_some() && (scope_str.length() > 0 || !label_str.contains(" · "))
   let scope_j = match base_codec::json_get(w, "scope") { Some(v) => v, None => base_codec::json_null() }
   let used_j = match base_codec::json_get(w, "usedPercent") { Some(v) => v, None => base_codec::json_int(0) }
@@ -1538,7 +1501,7 @@ pub fn pace_compact_window(w : base_codec::Json) -> base_codec::Json {
 
 /// Model spend scopes (`pace.ts:175`).
 pub fn pace_spend_scopes(runtime : String, model_opt : Option[String]) -> Array[String] {
-  let raw = match model_opt { Some(m) => admin_ascii_lower(m.trim()), None => "" }
+  let raw = match model_opt { Some(m) => station_common::ascii_lower(m.trim()), None => "" }
   let mut bare = raw
   let br = bare.index_of("[")
   if br >= 0 {
@@ -1681,6 +1644,7 @@ pub struct PaceV2Snap {
 pub struct PaceScopeState {
   pub scope_hash : String
   pub mut visible_sig : String
+  pub mut data_gen : Int64
   pub mut current : PaceV2Snap
   pub mut v2 : base_codec::Json
   pub history : Map[String, PaceV2Snap]
@@ -1690,6 +1654,7 @@ pub struct PaceScopeState {
 pub struct AccountsPaceCache {
   pub mut boot_epoch : String
   pub mut seq : Int64
+  pub mut data_gen : Int64
   pub scopes : Map[String, PaceScopeState]
   pub scope_lru : Array[String]
   pub mut cached_from_hour : Int64
@@ -1705,6 +1670,7 @@ pub fn AccountsPaceCache::new(boot_epoch : String) -> AccountsPaceCache {
   AccountsPaceCache::{
     boot_epoch: boot_epoch,
     seq: 0L,
+    data_gen: 0L,
     scopes: Map::new(),
     scope_lru: [],
     cached_from_hour: -1L,
@@ -1729,8 +1695,69 @@ pub fn AccountsPaceCache::mark_quotas_dirty(self : AccountsPaceCache) -> Unit {
   self.dirty_quotas = true
 }
 
-pub fn AccountsPaceCache::mark_spend_dirty(self : AccountsPaceCache) -> Unit {
-  self.dirty_spend = true
+/// Apply one committed `save_profile_quota_sql` row in memory when the pace cache is already warm,
+/// avoiding a full `profile_quota_hours` reload on routine quota refreshes.
+pub fn AccountsPaceCache::apply_quota(
+  self : AccountsPaceCache,
+  profile_id : String,
+  quota : base_codec::Json,
+  now_ms : Int64,
+) -> Unit {
+  let hour_wins = extract_hour_windows(quota)
+  if hour_wins.length() == 0 || self.cached_from_hour < 0L || self.dirty_quotas {
+    return
+  }
+  let hr = now_ms / ACCOUNTS_HOUR_MS
+  let cutoff = hr - ACCOUNTS_PACE_HOURS.to_int64()
+  let min_hr = if self.cached_from_hour > cutoff { self.cached_from_hour } else { cutoff }
+  let row = (profile_id, hr, now_ms, base_codec::json_arr(hour_wins))
+  let next : Array[(String, Int64, Int64, base_codec::Json)] = []
+  let mut inserted = hr < self.cached_from_hour
+  for i in 0..<self.cached_quotas.length() {
+    let q = self.cached_quotas[i]
+    if q.0 == profile_id {
+      if q.1 < min_hr || q.1 == hr {
+        continue
+      }
+      if !inserted && q.1 > hr {
+        next.push(row)
+        inserted = true
+      }
+      next.push(q)
+    } else {
+      if !inserted && q.0 > profile_id {
+        next.push(row)
+        inserted = true
+      }
+      next.push(q)
+    }
+  }
+  if !inserted {
+    next.push(row)
+  }
+  self.cached_quotas = next
+  self.data_gen = self.data_gen + 1L
+}
+
+/// Drop one deleted profile's cached quota hours in memory without reloading SQLite.
+pub fn AccountsPaceCache::forget_profile(self : AccountsPaceCache, profile_id : String) -> Unit {
+  if self.cached_from_hour < 0L || self.dirty_quotas {
+    return
+  }
+  let next : Array[(String, Int64, Int64, base_codec::Json)] = []
+  let mut dropped = false
+  for i in 0..<self.cached_quotas.length() {
+    let q = self.cached_quotas[i]
+    if q.0 == profile_id {
+      dropped = true
+    } else {
+      next.push(q)
+    }
+  }
+  if dropped {
+    self.cached_quotas = next
+    self.data_gen = self.data_gen + 1L
+  }
 }
 
 fn AccountsPaceCache::touch_scope_lru(self : AccountsPaceCache, key : String) -> Unit {
@@ -1772,35 +1799,6 @@ pub struct AccountsStorePort {
   pub read_pace_rows : (Int64, Int64) -> (Array[(String, Int64, Int64, base_codec::Json)], Array[PaceSpendRow], Array[PaceSpeedRow])
 }
 
-pub fn AccountsStorePort::in_memory() -> AccountsStorePort {
-  let quotas : Map[String, base_codec::Json] = Map::new()
-  let hours : Map[String, (String, Int64, Int64, base_codec::Json)] = Map::new()
-  AccountsStorePort::{
-    save_quota: fn(pid : String, q : base_codec::Json, now_ms : Int64) -> Result[Unit, String] {
-      quotas.set(pid, q)
-      let hw = extract_hour_windows(q)
-      if hw.length() > 0 {
-        let hr = now_ms / ACCOUNTS_HOUR_MS
-        hours.set(pid + ":" + hr.to_string(), (pid, hr, now_ms, base_codec::json_arr(hw)))
-      }
-      Ok(())
-    },
-    load_quota: fn(pid : String) -> Option[base_codec::Json] { quotas.get(pid) },
-    load_all_quotas: fn() -> Map[String, base_codec::Json] { quotas },
-    read_pace_rows: fn(from_hour : Int64, _from_speed_quarter : Int64) -> (Array[(String, Int64, Int64, base_codec::Json)], Array[PaceSpendRow], Array[PaceSpeedRow]) {
-      let qout : Array[(String, Int64, Int64, base_codec::Json)] = []
-      let ks = hours.keys()
-      for i in 0..<ks.length() {
-        match hours.get(ks[i]) {
-          Some((pid, hr, at_v, wj)) if hr >= from_hour => qout.push((pid, hr, at_v, wj))
-          _ => ()
-        }
-      }
-      (qout, [], [])
-    },
-  }
-}
-
 pub fn AccountsStorePort::production(store : WholeStore) -> AccountsStorePort {
   AccountsStorePort::{
     save_quota: fn(pid : String, q : base_codec::Json, now_ms : Int64) -> Result[Unit, String] {
@@ -1818,84 +1816,17 @@ pub fn AccountsStorePort::production(store : WholeStore) -> AccountsStorePort {
   }
 }
 
-/// Loose-index-scan CTE matching Node `profile-hours.ts` `QUOTA_HOURS_READ`:
-/// omits `ORDER BY` so SQLite does not copy and spill `windows_json` into a `TEMP B-TREE`
-/// when the recursive CTE + `CROSS JOIN` already walks `PRIMARY KEY (profile, hour)` in order.
-let QUOTA_HOURS_READ_SQL : String =
-"WITH RECURSIVE profiles(profile) AS (" +
-"  SELECT MIN(profile) FROM profile_quota_hours " +
-"  UNION ALL " +
-"  SELECT (SELECT MIN(profile) FROM profile_quota_hours WHERE profile > p.profile) FROM profiles p WHERE p.profile IS NOT NULL" +
-") " +
-"SELECT q.profile, q.hour, q.at, q.windows_json " +
-"FROM profiles p CROSS JOIN profile_quota_hours q " +
-"WHERE p.profile IS NOT NULL AND q.profile = p.profile AND q.hour >= ?1"
-
-fn quota_row_gt(
-  a : (String, Int64, Int64, base_codec::Json),
-  b : (String, Int64, Int64, base_codec::Json),
-) -> Bool {
-  a.0 > b.0 || (a.0 == b.0 && a.1 > b.1)
-}
-
-fn sift_down_quota_rows(
-  rows : Array[(String, Int64, Int64, base_codec::Json)],
-  start : Int,
-  end_excl : Int,
-) -> Unit {
-  let mut root = start
-  while true {
-    let left = root * 2 + 1
-    if left >= end_excl {
-      break
-    }
-    let mut largest = root
-    if quota_row_gt(rows[left], rows[largest]) {
-      largest = left
-    }
-    let right = left + 1
-    if right < end_excl && quota_row_gt(rows[right], rows[largest]) {
-      largest = right
-    }
-    if largest == root {
-      break
-    }
-    let tmp = rows[root]
-    rows[root] = rows[largest]
-    rows[largest] = tmp
-    root = largest
-  }
-}
+/// Shared loose-index-scan CTE and fallback sort from `readops_core`.
+let QUOTA_HOURS_READ_SQL : String = readops_core::QUOTA_HOURS_READ_SQL
 
 fn sort_quota_rows_if_needed(
   rows : Array[(String, Int64, Int64, base_codec::Json)],
 ) -> Unit {
-  let n = rows.length()
-  if n <= 1 {
-    return
-  }
-  let mut ordered = true
-  for i in 1..<n {
-    if quota_row_gt(rows[i - 1], rows[i]) {
-      ordered = false
-      break
+  let sorted = readops_core::sort_quota_rows_if_needed(rows)
+  if sorted.length() == rows.length() {
+    for i in 0..<sorted.length() {
+      rows[i] = sorted[i]
     }
-  }
-  if ordered {
-    return
-  }
-  let mut start = n / 2 - 1
-  while start >= 0 {
-    sift_down_quota_rows(rows, start, n)
-    start = start - 1
-  }
-  let mut end_excl = n
-  while end_excl > 1 {
-    end_excl = end_excl - 1
-    let tmp = rows[0]
-    rows[0] = rows[end_excl]
-    rows[end_excl] = tmp
-    sift_down_quota_rows(rows, 0, end_excl)
   }
 }
 
@@ -1911,29 +1842,9 @@ fn read_pace_rows_sql(
     Err(_) => (qout, sout, qspeed)
     Ok(st) => {
       let _ = ensure_profile_quota_hours_table(store)
-      match st.db.all(
-        QUOTA_HOURS_READ_SQL,
-        [base_codec::json_int64(from_hour)],
-      ) {
-        Ok(rows) => {
-          for i in 0..<rows.length() {
-            let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-            let hr = match rows[i].get("hour") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-            let at_v = match rows[i].get("at") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-            let wins_j = match rows[i].get("windows_json") {
-              Some(base_codec::Json::Str(s)) => match base_codec::json_parse(s) {
-                base_codec::JsonParseResult::Ok(j) => j
-                base_codec::JsonParseResult::Err(_) => base_codec::json_arr([])
-              }
-              _ => base_codec::json_arr([])
-            }
-            if pid.length() > 0 {
-              qout.push((pid, hr, at_v, wins_j))
-            }
-          }
-          sort_quota_rows_if_needed(qout)
-        }
-        Err(_) => ()
+      let qres = match readops_core::read_quota_hour_tuples(st.db, from_hour) {
+        Ok(rows) => rows
+        Err(_) => qout
       }
       // Read spend & speed strictly from indexed `usage_scope_totals × usage_15m` (never full-scan raw `usage`!).
       let has_15m = match st.db.first(
@@ -1950,23 +1861,12 @@ fn read_pace_rows_sql(
         _ => false
       }
       if has_15m {
-        let from_quarter = from_hour * 4L
-        match st.db.all(
-          "SELECT (CASE WHEN u.quarter >= 0 THEN u.quarter / 4 ELSE (u.quarter - 3) / 4 END) AS hour, " +
-          "u.profile, u.runtime, u.model, u.fast, " +
-          "SUM(u.input) AS input, SUM(u.cache_read) AS cache_read, SUM(u.cache_write) AS cache_write, " +
-          "SUM(u.cache_write_long) AS cache_write_long, SUM(u.output) AS output, " +
-          "SUM(u.gen_ms) AS gen_ms, SUM(u.gen_output) AS gen_output " +
-          "FROM usage_scope_totals s CROSS JOIN usage_15m u " +
-          "WHERE u.scope = s.scope AND u.quarter >= ?1 AND u.profile <> '' AND u.calls > 0 " +
-          "GROUP BY 1, 2, 3, 4, 5 ORDER BY u.profile, hour",
-          [base_codec::json_int64(from_quarter)],
-        ) {
+        match st.db.all(readops_core::SPEND_HOURS_READ_SQL, [base_codec::json_int64(from_hour * 4L)]) {
           Ok(urows) => {
             for i in 0..<urows.length() {
-              let pid = match urows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let hr = match urows[i].get("hour") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-              let rt = match urows[i].get("runtime") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+              let pid = sql_row_str(urows[i], "profile")
+              let hr = sql_row_i64(urows[i], "hour")
+              let rt = sql_row_str(urows[i], "runtime")
               let mo = match urows[i].get("model") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s), _ => None }
               let fast = match urows[i].get("fast") { Some(base_codec::Json::Num(d, _)) => d.to_int() != 0, _ => false }
               let inp = match urows[i].get("input") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
@@ -1974,57 +1874,32 @@ fn read_pace_rows_sql(
               let cw = match urows[i].get("cache_write") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
               let cwl = match urows[i].get("cache_write_long") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
               let out_tok = match urows[i].get("output") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
-              let gen_ms = match urows[i].get("gen_ms") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-              let gen_out = match urows[i].get("gen_output") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
+              let gen_ms = sql_row_i64(urows[i], "gen_ms")
+              let gen_out = sql_row_i64(urows[i], "gen_output")
               if pid.length() > 0 {
-                sout.push(PaceSpendRow::{
-                  profile: pid,
-                  hour: hr,
-                  runtime: rt,
-                  model: mo,
-                  fast: fast,
-                  input: inp,
-                  cache_read: cr,
-                  cache_write: cw,
-                  cache_write_long: cwl,
-                  output: out_tok,
-                  gen_ms: gen_ms,
-                  gen_output: gen_out,
-                })
+                sout.push(PaceSpendRow::{ profile: pid, hour: hr, runtime: rt, model: mo, fast: fast, input: inp, cache_read: cr, cache_write: cw, cache_write_long: cwl, output: out_tok, gen_ms: gen_ms, gen_output: gen_out })
               }
             }
           }
           Err(_) => ()
         }
-        match st.db.all(
-          "SELECT u.quarter, u.profile, u.model, SUM(u.gen_ms) AS gen_ms, SUM(u.gen_output) AS gen_output " +
-          "FROM usage_scope_totals s CROSS JOIN usage_15m u " +
-          "WHERE u.scope = s.scope AND u.quarter >= ?1 AND u.profile <> '' AND u.model <> '' AND u.gen_ms > 0 " +
-          "GROUP BY 1, 2, 3 ORDER BY u.quarter, u.profile, u.model",
-          [base_codec::json_int64(from_speed_quarter)],
-        ) {
+        match st.db.all(readops_core::SPEED_QUARTERS_READ_SQL, [base_codec::json_int64(from_speed_quarter)]) {
           Ok(srows) => {
             for i in 0..<srows.length() {
-              let qt = match srows[i].get("quarter") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-              let pid = match srows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let mo = match srows[i].get("model") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let gen_ms = match srows[i].get("gen_ms") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-              let gen_out = match srows[i].get("gen_output") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
+              let qt = sql_row_i64(srows[i], "quarter")
+              let pid = sql_row_str(srows[i], "profile")
+              let mo = sql_row_str(srows[i], "model")
+              let gen_ms = sql_row_i64(srows[i], "gen_ms")
+              let gen_out = sql_row_i64(srows[i], "gen_output")
               if pid.length() > 0 && mo.length() > 0 && gen_ms > 0L {
-                qspeed.push(PaceSpeedRow::{
-                  at: qt,
-                  profile: pid,
-                  model: mo,
-                  gen_ms: gen_ms,
-                  gen_output: gen_out,
-                })
+                qspeed.push(PaceSpeedRow::{ at: qt, profile: pid, model: mo, gen_ms: gen_ms, gen_output: gen_out })
               }
             }
           }
           Err(_) => ()
         }
       }
-      (qout, sout, qspeed)
+      (qres, sout, qspeed)
     }
   }
 }
@@ -2081,7 +1956,7 @@ pub fn compute_pace_response(
 
   if v_param == Some("2") && cache_fresh {
     match (since_rev, cache.scopes.get(workspace_key)) {
-      (Some(sr), Some(existing)) if sr == existing.current.rev && existing.visible_sig == visible_sig => {
+      (Some(sr), Some(existing)) if sr == existing.current.rev && existing.visible_sig == visible_sig && existing.data_gen == cache.data_gen => {
         cache.touch_scope_lru(workspace_key)
         return Ok(base_codec::json_obj([
           ("unchanged", base_codec::json_bool(true)),
@@ -2103,6 +1978,7 @@ pub fn compute_pace_response(
     cache.cached_quotas = qr
     cache.cached_spend = sr
     cache.cached_speed = spq
+    cache.data_gen = cache.data_gen + 1L
     (qr, sr, spq)
   }
 
@@ -2323,6 +2199,7 @@ pub fn compute_pace_response(
           from_hour: from_hour,
         }
         existing.visible_sig = visible_sig
+        existing.data_gen = cache.data_gen
         existing.current = snap
         existing.v2 = v2_obj
         existing.history.set(rev, snap)
@@ -2341,6 +2218,7 @@ pub fn compute_pace_response(
         }
       } else {
         existing.visible_sig = visible_sig
+        existing.data_gen = cache.data_gen
       }
       cache.touch_scope_lru(workspace_key)
       existing
@@ -2369,6 +2247,7 @@ pub fn compute_pace_response(
       let st = PaceScopeState::{
         scope_hash: sh,
         visible_sig: visible_sig,
+        data_gen: cache.data_gen,
         current: snap,
         v2: v2_obj,
         history: hist,
@@ -2463,14 +2342,8 @@ pub fn ProfileLoginJob::to_json(self : ProfileLoginJob, manages : Bool) -> base_
   let fs : Array[(String, base_codec::Json)] = [
     ("profile", base_codec::json_str(self.profile)),
   ]
-  match self.runtime {
-    Some(r) => fs.push(("runtime", base_codec::json_str(r)))
-    None => ()
-  }
-  match self.provider {
-    Some(p) => fs.push(("provider", base_codec::json_str(p)))
-    None => ()
-  }
+  jpush_opt_str(fs, "runtime", self.runtime)
+  jpush_opt_str(fs, "provider", self.provider)
   fs.push(("state", base_codec::json_str(self.state)))
   fs.push(("url", match self.url { Some(u) => base_codec::json_str(u), None => base_codec::json_null() }))
   fs.push(("userCode", match self.user_code { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }))
@@ -2613,13 +2486,132 @@ fn login_extract_urls(output : String) -> Array[String] {
   out
 }
 
+/// How a Kiro sign-in noted in `<home>/kiro/account.json` signs in again (`agents/kiro.ts` `kiroMethodNoted`):
+/// `google`, `github` or `builder-id`; AWS Builder ID where none is noted (what `kiro-cli login` chose by itself
+/// before the way could be chosen).
+pub fn kiro_noted_method(text : String) -> String {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => match station_common::json_str_field(j, "method") {
+      Some(m) if m == "google" || m == "github" || m == "builder-id" => m
+      _ => "builder-id"
+    }
+    base_codec::JsonParseResult::Err(_) => "builder-id"
+  }
+}
+
+/// How `kiro-cli login` and its link name each way a Kiro account is signed in to (`login.ts` `KIRO_NAMES`).
+pub fn kiro_method_name(method : String) -> String {
+  if method == "google" {
+    "Google"
+  } else if method == "github" {
+    "GitHub"
+  } else if method == "builder-id" {
+    "AWS Builder ID"
+  } else {
+    "?"
+  }
+}
+
+/// How far down `kiro-cli login`'s menu each way is: Builder ID, Google, GitHub (`login.ts` `KIRO_DOWN`).
+fn kiro_menu_down(method : String) -> Int {
+  if method == "google" {
+    1
+  } else if method == "github" {
+    2
+  } else {
+    0
+  }
+}
+
+/// Whether `url` is where `kiro-cli login` sends a sign-in of this way: AWS's device page for Builder ID, Kiro's
+/// with the provider named for Google and GitHub (`login.ts` `kiroLink`).
+fn kiro_link(method : String, url : String) -> Bool {
+  if !url.contains("device") {
+    return false
+  }
+  if method == "builder-id" {
+    return url.contains("awsapps.com/")
+  }
+  if !url.contains("kiro.dev/") {
+    return false
+  }
+  match login_url_query_param(url, "login_provider") {
+    Some(p) => station_common::ascii_lower(p) == method
+    None => false
+  }
+}
+
+fn login_is_space(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13
+}
+
+/// Which way `kiro-cli login` says it took (`Select login method · Use with Google`, the line whole): `"other"`
+/// for one not offered here, `None` while it has not said (`login.ts` `kiroChose`).
+pub fn kiro_chose(output : String) -> Option[String] {
+  let parts = output.split("Select login method")
+  let mut took : Option[String] = None
+  for i in 1..<parts.length() {
+    let part = parts[i]
+    let at = part.index_of("Use with ")
+    if at < 0 || part.slice(0, at).trim() != "\u{b7}" {
+      continue
+    }
+    let rest = part.slice(at + 9, part.length())
+    let mut end = -1
+    for j in 0..<rest.length() {
+      let c = rest.code_unit_at(j)
+      if c == 10 || c == 13 {
+        end = j
+        break
+      }
+    }
+    if end < 0 {
+      continue
+    }
+    let said = station_common::ascii_lower(rest.slice(0, end))
+    took = Some(if said.contains("google") {
+      "google"
+    } else if said.contains("github") {
+      "github"
+    } else if said.contains("builder id") {
+      "builder-id"
+    } else {
+      "other"
+    })
+  }
+  took
+}
+
+/// Which way the sign-in link `kiro-cli login` gave is for (a link read whole: something follows it); `None`
+/// with none (`login.ts` `kiroLinked`).
+pub fn kiro_linked(output : String) -> Option[String] {
+  let mut whole = output.length()
+  while whole > 0 && !login_is_space(output.code_unit_at(whole - 1)) {
+    whole = whole - 1
+  }
+  let urls = login_extract_urls(output.slice(0, whole))
+  for i in 0..<urls.length() {
+    let u = urls[i]
+    if (u.contains("awsapps.com/") || u.contains("kiro.dev/")) && u.contains("device") {
+      for m in ["builder-id", "google", "github"] {
+        if kiro_link(m, u) {
+          return Some(m)
+        }
+      }
+      return Some("other")
+    }
+  }
+  None
+}
+
 /// Parse CLI login output to transition `starting` -> `needs_code` / `needs_approval` (`login.ts:1020`).
-pub fn parse_login_output(job : ProfileLoginJob, output : String) -> Bool {
+/// `kiro`: the way a Kiro sign-in was asked to sign in (a link of another way is not taken).
+pub fn parse_login_output(job : ProfileLoginJob, output : String, kiro : String = "builder-id") -> Bool {
   if job.state != "starting" {
     return false
   }
   let urls = login_extract_urls(output)
-  let lower = admin_ascii_lower(output)
+  let lower = station_common::ascii_lower(output)
   match job.runtime {
     Some("claude") => {
       for i in 0..<urls.length() {
@@ -2658,7 +2650,7 @@ pub fn parse_login_output(job : ProfileLoginJob, output : String) -> Bool {
       let mut found_url : Option[String] = None
       for i in 0..<urls.length() {
         let u = urls[i]
-        if (u.contains("awsapps.com/") || u.contains("kiro.dev/")) && u.contains("device") {
+        if kiro_link(kiro, u) {
           found_url = Some(u)
           break
         }
@@ -2725,7 +2717,7 @@ pub fn claude_code_of(clean : String, auth_url : Option[String], lang : station_
     Some(u) => match login_url_query_param(u, "state") { Some(s) => s, None => "" }
     None => ""
   }
-  let lower = admin_ascii_lower(clean)
+  let lower = station_common::ascii_lower(clean)
   let mut code = ""
   let mut state = ""
   if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -2813,6 +2805,16 @@ pub struct LoginProcBackend {
   pub write_file_mode : (String, Bytes, Int) -> Bool
   /// Returns a SHA-256 fingerprint of the profile's valid persisted credentials (`None` if absent/invalid).
   pub cred_fingerprint : (String, String, String) -> Option[String]
+  /// A command in a pseudo-terminal of its own (Kiro's: only there does it ask how to sign in): event id, program,
+  /// arguments, environment, working directory.
+  pub spawn_pty : (Int64, String, Array[String], Array[String], String) -> Result[station_sys::PtyHandle, String]
+  pub pty_write : (station_sys::PtyHandle, Bytes) -> Bool
+  pub pty_kill : (station_sys::PtyHandle, Int) -> Bool
+  pub pty_close : (station_sys::PtyHandle) -> Bool
+  /// A Kiro sign-in's files set aside and put back: rename, remove, whether one is there.
+  pub rename : (String, String) -> Bool
+  pub unlink : (String) -> Bool
+  pub exists : (String) -> Bool
 }
 
 fn profile_credentials_fingerprint_fs(runtime : String, home_dir : String, sep : String) -> Option[String] {
@@ -2821,7 +2823,7 @@ fn profile_credentials_fingerprint_fs(runtime : String, home_dir : String, sep :
     match station_sys::read_file_strict_capped(p, 262144L) {
       Ok(b) if b.length() > 0 => match base_codec::json_parse(b.to_string()) {
         base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "claudeAiOauth") {
-          Some(oa) => match json_field_str(oa, "accessToken") {
+          Some(oa) => match station_common::json_str_field(oa, "accessToken") {
             Some(t) if t.trim().length() > 0 => Some(crypto::sha256_hex(b))
             _ => None
           }
@@ -2838,13 +2840,22 @@ fn profile_credentials_fingerprint_fs(runtime : String, home_dir : String, sep :
         base_codec::JsonParseResult::Ok(j) => {
           let has_tok = match base_codec::json_get(j, "tokens") {
             Some(ts) => {
-              let a = match json_field_str(ts, "access_token") { Some(s) if s.trim().length() > 0 => true, _ => false }
-              let id = match json_field_str(ts, "id_token") { Some(s) if s.trim().length() > 0 => true, _ => false }
+              let a = match station_common::json_str_field(ts, "access_token") {
+                Some(s) if s.trim().length() > 0 => true
+                _ => false
+              }
+              let id = match station_common::json_str_field(ts, "id_token") {
+                Some(s) if s.trim().length() > 0 => true
+                _ => false
+              }
               a || id
             }
             None => false
           }
-          let has_key = match json_field_str(j, "OPENAI_API_KEY") { Some(s) if s.trim().length() > 0 => true, _ => false }
+          let has_key = match station_common::json_str_field(j, "OPENAI_API_KEY") {
+            Some(s) if s.trim().length() > 0 => true
+            _ => false
+          }
           if has_tok || has_key { Some(crypto::sha256_hex(b)) } else { None }
         }
         base_codec::JsonParseResult::Err(_) => None
@@ -2905,6 +2916,83 @@ pub fn LoginProcBackend::production() -> LoginProcBackend {
     cred_fingerprint: fn(runtime : String, home_dir : String, sep : String) -> Option[String] {
       profile_credentials_fingerprint_fs(runtime, home_dir, sep)
     },
+    spawn_pty: fn(ev_id : Int64, program : String, args : Array[String], env : Array[String], cwd : String) -> Result[station_sys::PtyHandle, String] {
+      station_sys::pty_spawn(ev_id, program, args, Some(env), cwd, ACCOUNTS_LOGIN_PTY_COLS, ACCOUNTS_LOGIN_PTY_ROWS, strip_malloc_space_efficient=false)
+    },
+    pty_write: fn(p : station_sys::PtyHandle, data : Bytes) -> Bool {
+      p.write(data)
+    },
+    pty_kill: fn(p : station_sys::PtyHandle, sig : Int) -> Bool {
+      p.kill(sig)
+    },
+    pty_close: fn(p : station_sys::PtyHandle) -> Bool {
+      p.close()
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      station_sys::rename(from, to)
+    },
+    unlink: fn(path : String) -> Bool {
+      station_sys::unlink(path)
+    },
+    exists: fn(path : String) -> Bool {
+      station_sys::stat_raw(path).is_some()
+    },
+  }
+}
+
+/// The terminal a Kiro sign-in runs in: wide, so that its link is printed on one line (`login.ts` `DEVIN_COLS`).
+let ACCOUNTS_LOGIN_PTY_COLS : Int = 1000
+let ACCOUNTS_LOGIN_PTY_ROWS : Int = 40
+/// Between the keys typed into `kiro-cli login`'s menu: it reads an arrow and Enter apart (`login.ts`
+/// `AGY_KEY_GAP_MS`).
+let ACCOUNTS_LOGIN_KEY_GAP_MS : Int64 = 50L
+
+/// A Kiro sign-in in its data directory (`<XDG_DATA_HOME>/kiro-cli`): the database and what SQLite keeps beside it
+/// (`login.ts` `KIRO_SIGN_IN`).
+fn kiro_sign_in_files() -> Array[String] {
+  ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"]
+}
+
+fn kiro_aside_name(name : String) -> String {
+  name + ".before-sign-in"
+}
+
+fn kiro_data_dir(home_dir : String, sep : String) -> String {
+  nodepath::join(sep, [home_dir, "kiro", "data", "kiro-cli"])
+}
+
+/// Puts the Kiro sign-in set aside back where it was, in place of whatever the sign-in given up left there (all of
+/// it: a log left beside another database would be read into it). Nothing set aside: what is there stays
+/// (`login.ts` `kiroPutBack`).
+pub fn kiro_put_back(backend : LoginProcBackend, data : String, sep : String) -> Unit {
+  let names = kiro_sign_in_files()
+  if !(backend.exists)(nodepath::join(sep, [data, kiro_aside_name(names[0])])) {
+    return
+  }
+  for i in 0..<names.length() {
+    let _ = (backend.unlink)(nodepath::join(sep, [data, names[i]]))
+  }
+  for i in 0..<names.length() {
+    let _ = (backend.rename)(nodepath::join(sep, [data, kiro_aside_name(names[i])]), nodepath::join(sep, [data, names[i]]))
+  }
+}
+
+/// Sets the Kiro sign-in in `data` aside: with it in place `kiro-cli login` only says it is signed in already. One
+/// still set aside (the station ended under a sign-in) is put back first: that sign-in never came to be done
+/// (`login.ts` `kiroSetAside`).
+pub fn kiro_set_aside(backend : LoginProcBackend, data : String, sep : String) -> Unit {
+  kiro_put_back(backend, data, sep)
+  let names = kiro_sign_in_files()
+  for i in 0..<names.length() {
+    let _ = (backend.rename)(nodepath::join(sep, [data, names[i]]), nodepath::join(sep, [data, kiro_aside_name(names[i])]))
+  }
+}
+
+/// Removes the Kiro sign-in set aside: another took its place (`login.ts` `kiroDropAside`).
+pub fn kiro_drop_aside(backend : LoginProcBackend, data : String, sep : String) -> Unit {
+  let names = kiro_sign_in_files()
+  for i in 0..<names.length() {
+    let _ = (backend.unlink)(nodepath::join(sep, [data, kiro_aside_name(names[i])]))
   }
 }
 
@@ -2924,6 +3012,16 @@ struct RunningProfileLogin {
   lang : station_ops::Lang
   expires_mono_ms : Int64
   mut verify_deadline_ms : Option[Int64]
+  /// The terminal its command runs in, where it runs in one (Kiro's): `child` is then only its pid.
+  pty : Option[station_sys::PtyHandle]
+  /// A Kiro sign-in: the way asked for, and where its sign-in is kept (set aside as it started).
+  kiro : Option[String]
+  kiro_data : String
+  /// Its menu answered (once), the keys still to type into it, and when the next is due.
+  mut chose : Bool
+  keys : Array[String]
+  mut key_at : Int
+  mut key_due_ms : Int64
 }
 
 /// Append bytes to a bounded buffer (cap `max_bytes`), preserving valid UTF-8 start boundary when trimmed.
@@ -3000,12 +3098,52 @@ pub fn AccountsLoginManager::production(no_browser_dir : Option[String] = None) 
   m
 }
 
-pub fn AccountsLoginManager::active_count(self : AccountsLoginManager) -> Int {
-  self.active.keys().length()
+/// Whether a Kiro sign-in for `data` is currently under way (`login.ts` `kiroSigningIn`).
+fn AccountsLoginManager::kiro_signing_in(self : AccountsLoginManager, data : String) -> Bool {
+  let ks = self.active.keys()
+  for i in 0..<ks.length() {
+    match self.active.get(ks[i]) {
+      Some(r) if r.kiro.is_some() && r.kiro_data == data => return true
+      _ => ()
+    }
+  }
+  false
 }
 
-pub fn AccountsLoginManager::draining_count(self : AccountsLoginManager) -> Int {
-  self.draining.length()
+/// Puts a Kiro sign-in left set aside by a station that ended mid-sign-in back where it was; skipped while a
+/// sign-in of that data directory is under way (`login.ts` `restoreKiro`).
+pub fn AccountsLoginManager::restore_kiro(
+  self : AccountsLoginManager,
+  home_dir : String,
+  sep : String,
+) -> Unit {
+  let data = kiro_data_dir(home_dir, sep)
+  if self.kiro_signing_in(data) {
+    return
+  }
+  kiro_put_back(self.backend, data, sep)
+}
+
+/// Puts back any Kiro sign-in left set aside across local subscription profiles in `cfg_raw` (called on station
+/// startup once the predecessor is gone). Skips borrowed profiles and any profile whose sign-in is under way.
+pub fn AccountsLoginManager::restore_kiro_profiles(
+  self : AccountsLoginManager,
+  cfg_raw : base_codec::Json,
+  data_dir : String,
+  sep : String,
+) -> Unit {
+  let profiles = parse_profiles_from_config(cfg_raw, data_dir, sep)
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    if p.borrowed || p.home.length() == 0 {
+      continue
+    }
+    match (p.runtime, p.access_kind) {
+      (Some(station_drivers::RuntimeKind::Kiro), station_drivers::AccessKind::Subscription) =>
+      self.restore_kiro(p.home, sep)
+      _ => ()
+    }
+  }
 }
 
 /// Drain profile IDs whose interactive login just reached `"done"` (for `afterSignIn` quota refresh).
@@ -3035,6 +3173,46 @@ fn AccountsLoginManager::terminate_running(
 ) -> ProfileLoginJob {
   self.active.remove(running.profile)
   self.by_event.remove(running.event_id)
+  running.key_at = running.keys.length()
+  match running.pty {
+    Some(p) => {
+      // A terminal's command is ended outright, its group with it: what it leaves half-written is put back below,
+      // and one closing its database in its own time would remove the log put back beside it.
+      if !running.exited {
+        running.exited = true
+        let _ = (self.backend.pty_kill)(p, station_sys::SIG_TERM)
+        let _ = (self.backend.pty_kill)(p, station_sys::SIG_KILL)
+      }
+      let _ = (self.backend.pty_close)(p)
+    }
+    None => self.end_child(running, force_kill, grace_deadline_ms)
+  }
+  // Kiro's sign-in set aside as it started: removed once another took its place, put back on any other end.
+  match running.kiro {
+    Some(_) => {
+      let db = nodepath::join(running.sep, [running.kiro_data, kiro_sign_in_files()[0]])
+      if state == "done" && (self.backend.exists)(db) {
+        kiro_drop_aside(self.backend, running.kiro_data, running.sep)
+      } else {
+        kiro_put_back(self.backend, running.kiro_data, running.sep)
+      }
+    }
+    None => ()
+  }
+  let done = running.job.clone()
+  done.state = state
+  done.error = error
+  self.finished.set(running.profile, done)
+  done
+}
+
+/// Ends a sign-in's piped command (`terminate_running`): its group told to end, reaped at once or after its grace.
+fn AccountsLoginManager::end_child(
+  self : AccountsLoginManager,
+  running : RunningProfileLogin,
+  force_kill : Bool,
+  grace_deadline_ms : Option[Int64],
+) -> Unit {
   if running.exited {
     // Leader already exited: clean up any lingering descendant in the process group while `waitid(WNOWAIT)`
     // holds the PGID locked (zero PID reuse), then close the handle to reap.
@@ -3057,11 +3235,6 @@ fn AccountsLoginManager::terminate_running(
       }
     }
   }
-  let done = running.job.clone()
-  done.state = state
-  done.error = error
-  self.finished.set(running.profile, done)
-  done
 }
 
 pub fn AccountsLoginManager::get(self : AccountsLoginManager, profile : String) -> Option[ProfileLoginJob] {
@@ -3241,6 +3414,12 @@ pub fn login_build_env(
 }
 
 /// Start an interactive CLI login for a subscription profile, replacing any existing active login.
+///
+/// Kiro's (`kiro`: the way its account is signed in to, AWS Builder ID with none) runs in a terminal of its own, as
+/// `login.ts` has it: only there does `kiro-cli login --use-device-flow` ask how to sign in (with none it asks
+/// nothing and signs in to AWS Builder ID, another account than the same email's Google or GitHub one). The
+/// sign-in there already (`<home>/kiro/data/kiro-cli/data.sqlite3`) is set aside first, since with it in place
+/// the command only says it is signed in; it is put back unless the sign-in is done (`terminate_running`).
 pub fn AccountsLoginManager::start(
   self : AccountsLoginManager,
   profile_id : String,
@@ -3251,6 +3430,7 @@ pub fn AccountsLoginManager::start(
   now_mono_ms : Int64,
   now_wall_ms : Int64,
   lang : station_ops::Lang,
+  kiro : Option[String] = None,
 ) -> ProfileLoginJob {
   let _ = self.cancel(profile_id, now_mono_ms=now_mono_ms)
   self.finished.remove(profile_id)
@@ -3261,22 +3441,22 @@ pub fn AccountsLoginManager::start(
     let khome = nodepath::join(sep, [home_dir, "kiro"])
     let _ = (self.backend.mkdir_p)(khome)
     let _ = (self.backend.mkdir_p)(nodepath::join(sep, [khome, "data"]))
+    let _ = (self.backend.mkdir_p)(nodepath::join(sep, [khome, "data", "kiro-cli"]))
   }
   let before_fp = (self.backend.cred_fingerprint)(runtime, home_dir, sep)
   self.run_seq = self.run_seq + 1L
   let (cmd, args) = login_command_for_runtime(runtime, email_opt, self.backend.env_get)
   let ev_id = self.alloc_event_id()
-  let opts = station_sys::SpawnOptions::{
-    program: cmd,
-    args: args,
-    cwd: home_dir,
-    env: Some(login_build_env(runtime, profile_id, self.run_seq, home_dir, self.no_browser_dir, sep, self.backend, file_creds_stub_dir=self.file_creds_stub_dir)),
-    new_pgid: true,
-    strip_malloc_space_efficient: false,
-    pipe_stdin: true,
-    pipe_stdout: true,
-    pipe_stderr: true,
+  let env = login_build_env(runtime, profile_id, self.run_seq, home_dir, self.no_browser_dir, sep, self.backend, file_creds_stub_dir=self.file_creds_stub_dir)
+  let kiro_method : Option[String] = if runtime == "kiro" {
+    match kiro {
+      Some(m) if m == "google" || m == "github" => Some(m)
+      _ => Some("builder-id")
+    }
+  } else {
+    None
   }
+  let kiro_data = kiro_data_dir(home_dir, sep)
   let job = ProfileLoginJob::{
     profile: profile_id,
     runtime: Some(runtime),
@@ -3288,14 +3468,41 @@ pub fn AccountsLoginManager::start(
     started_at: now_wall_ms,
     expires_at: now_wall_ms + self.timeout_ms,
   }
-  match (self.backend.spawn_proc)(ev_id, opts) {
+  // Its command: Kiro's in a terminal, its sign-in set aside first; any other's on pipes.
+  let spawned : Result[(station_sys::ChildProcess, Option[station_sys::PtyHandle]), String] = if kiro_method.is_some() {
+    kiro_set_aside(self.backend, kiro_data, sep)
+    match (self.backend.spawn_pty)(ev_id, cmd, args, env, home_dir) {
+      Ok(p) => Ok((station_sys::ChildProcess::{ handle: 0L, pid: p.pid }, Some(p)))
+      Err(e) => {
+        kiro_put_back(self.backend, kiro_data, sep)
+        Err(e)
+      }
+    }
+  } else {
+    let opts = station_sys::SpawnOptions::{
+      program: cmd,
+      args: args,
+      cwd: home_dir,
+      env: Some(env),
+      new_pgid: true,
+      strip_malloc_space_efficient: false,
+      pipe_stdin: true,
+      pipe_stdout: true,
+      pipe_stderr: true,
+    }
+    match (self.backend.spawn_proc)(ev_id, opts) {
+      Ok(c) => Ok((c, None))
+      Err(e) => Err(e)
+    }
+  }
+  match spawned {
     Err(err_msg) => {
       job.state = "failed"
       job.error = Some(station_ops::tr(lang, "station.login.cannotRun", [("error", err_msg)]))
       self.finished.set(profile_id, job)
       job.clone()
     }
-    Ok(child) => {
+    Ok((child, pty)) => {
       let running = RunningProfileLogin::{
         profile: profile_id,
         runtime: runtime,
@@ -3312,6 +3519,13 @@ pub fn AccountsLoginManager::start(
         lang: lang,
         expires_mono_ms: now_mono_ms + self.timeout_ms,
         verify_deadline_ms: None,
+        pty: pty,
+        kiro: kiro_method,
+        kiro_data: kiro_data,
+        chose: false,
+        keys: [],
+        key_at: 0,
+        key_due_ms: 0L,
       }
       self.active.set(profile_id, running)
       self.by_event.set(ev_id, profile_id)
@@ -3330,19 +3544,19 @@ pub fn AccountsLoginManager::submit_code(
 ) -> Result[ProfileLoginJob, station_api::ApiError] {
   let running = match self.active.get(profile_id) {
     Some(r) => r
-    None => return Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.login.notWaitingForCode")))
+    None => return Err(api_bad(station_ops::tr(lang, "station.login.notWaitingForCode")))
   }
   if running.job.state != "needs_code" && running.job.state != "needs_project" {
-    return Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.login.notWaitingForCode")))
+    return Err(api_bad(station_ops::tr(lang, "station.login.notWaitingForCode")))
   }
   let trimmed = raw_code.trim()
   if trimmed.length() == 0 {
-    return Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.login.emptyCode")))
+    return Err(api_bad(station_ops::tr(lang, "station.login.emptyCode")))
   }
   let clean = if running.job.runtime == Some("claude") {
     match claude_code_of(trimmed, running.job.url, lang) {
       Ok(c) => c
-      Err(msg) => return Err(station_api::ApiError::new(400, msg))
+      Err(msg) => return Err(api_bad(msg))
     }
   } else {
     trimmed
@@ -3355,12 +3569,70 @@ pub fn AccountsLoginManager::submit_code(
     running.verify_deadline_ms = Some(now_mono_ms + self.verify_wait_ms)
   }
   let payload = (clean + "\n").to_bytes()
-  if !(self.backend.write_stdin)(running.child, payload) {
+  if !self.type_in(running, payload) {
     let err_msg = station_ops::tr(lang, "station.login.cannotRun", [("error", "stdin closed")])
     let _ = self.terminate_running(running, "failed", Some(err_msg), false, Some(now_mono_ms + 2000L))
-    return Err(station_api::ApiError::new(400, err_msg))
+    return Err(api_bad(err_msg))
   }
   Ok(running.job.clone())
+}
+
+/// Types into a sign-in's command: its terminal where it runs in one, else its stdin.
+fn AccountsLoginManager::type_in(self : AccountsLoginManager, running : RunningProfileLogin, data : Bytes) -> Bool {
+  match running.pty {
+    Some(p) => (self.backend.pty_write)(p, data)
+    None => (self.backend.write_stdin)(running.child, data)
+  }
+}
+
+/// What `kiro-cli login` asks, answered (`login.ts` `kiroAnswer`): how to sign in, once, with the way asked for
+/// (arrows down to it, then Enter, a moment apart: `tick` types those after the first); what it then says it took,
+/// or the link it gives, being another way's ends the sign-in (it would sign in to another account), as does its
+/// saying it is signed in already. Whether the sign-in ended.
+fn AccountsLoginManager::kiro_answer(self : AccountsLoginManager, running : RunningProfileLogin, now_mono_ms : Int64) -> Bool {
+  let method = match running.kiro {
+    Some(m) => m
+    None => return false
+  }
+  if running.job.state != "starting" {
+    return false
+  }
+  if running.output.contains("Already logged in") {
+    let _ = self.terminate_running(running, "failed", Some(station_ops::tr(running.lang, "station.login.kiroAlreadySignedIn")), false, None)
+    return true
+  }
+  let took = match kiro_chose(running.output) {
+    Some(t) => Some(t)
+    None => kiro_linked(running.output)
+  }
+  match took {
+    Some(t) if t != method => {
+      let msg = station_ops::tr(running.lang, "station.login.kiroWrongMethod", [("asked", kiro_method_name(method)), ("took", kiro_method_name(t))])
+      let _ = self.terminate_running(running, "failed", Some(msg), false, None)
+      return true
+    }
+    _ => ()
+  }
+  if !running.chose && running.output.contains("Select login method") {
+    running.chose = true
+    for _i in 0..<kiro_menu_down(method) {
+      running.keys.push("\u{1b}[B")
+    }
+    running.keys.push("\r")
+    self.type_next_key(running, now_mono_ms)
+  }
+  false
+}
+
+/// Types the next key waiting for a sign-in's menu, the one after it due a moment later.
+fn AccountsLoginManager::type_next_key(self : AccountsLoginManager, running : RunningProfileLogin, now_mono_ms : Int64) -> Unit {
+  if running.key_at >= running.keys.length() {
+    return
+  }
+  let key = running.keys[running.key_at]
+  running.key_at = running.key_at + 1
+  let _ = self.type_in(running, key.to_bytes())
+  running.key_due_ms = now_mono_ms + ACCOUNTS_LOGIN_KEY_GAP_MS
 }
 
 /// Cancel an active login job (sending `SIG_TERM` to its process group, holding the handle unreaped
@@ -3394,6 +3666,7 @@ pub fn AccountsLoginManager::handle_sys_event(
   self : AccountsLoginManager,
   ev_id : Int64,
   sev : station_sys::SysEvent,
+  now_mono_ms : Int64 = 0L,
 ) -> (Bool, Bool) {
   if !is_accounts_live_event_id(ev_id) {
     return (false, false)
@@ -3410,14 +3683,17 @@ pub fn AccountsLoginManager::handle_sys_event(
     }
   }
   match sev {
-    station_sys::SysEvent::ProcStdout(data) | station_sys::SysEvent::ProcStderr(data) => {
+    station_sys::SysEvent::ProcStdout(data) | station_sys::SysEvent::ProcStderr(data) | station_sys::SysEvent::PtyData(data) => {
       let raw_text = login_append_utf8_bytes(running.raw_bytes, data, 32768)
       running.output = login_strip_ansi(raw_text)
+      if self.kiro_answer(running, now_mono_ms) {
+        return (true, true)
+      }
       if running.job.state == "verifying" {
         match running.said_after_code {
           Some(prev_buf) => {
             let said_text = login_append_utf8_bytes(prev_buf, data, 8192)
-            if admin_ascii_lower(login_strip_ansi(said_text)).contains("make sure the full code was copied") {
+            if station_common::ascii_lower(login_strip_ansi(said_text)).contains("make sure the full code was copied") {
               let _ = self.terminate_running(running, "failed", Some(station_ops::tr(running.lang, "station.login.claudeIncompleteCode")), false, Some(0L))
               return (true, true)
             }
@@ -3425,10 +3701,10 @@ pub fn AccountsLoginManager::handle_sys_event(
           None => ()
         }
       }
-      let changed = parse_login_output(running.job, running.output)
+      let changed = parse_login_output(running.job, running.output, kiro=match running.kiro { Some(m) => m, None => "builder-id" })
       (true, changed)
     }
-    station_sys::SysEvent::ProcExit(exit_st) => {
+    station_sys::SysEvent::ProcExit(exit_st) | station_sys::SysEvent::PtyExit(exit_st) => {
       running.exited = true
       if exit_st.code == 0 && exit_st.signal == 0 {
         let after_fp = (self.backend.cred_fingerprint)(running.runtime, running.home_dir, running.sep)
@@ -3497,6 +3773,10 @@ pub fn AccountsLoginManager::tick(self : AccountsLoginManager, now_mono_ms : Int
   for i in 0..<ks.length() {
     match self.active.get(ks[i]) {
       Some(running) => {
+        // timer: the gap between the keys typed into a sign-in's menu (it reads an arrow and Enter apart)
+        if running.key_at < running.keys.length() && now_mono_ms >= running.key_due_ms {
+          self.type_next_key(running, now_mono_ms)
+        }
         if now_mono_ms >= running.expires_mono_ms {
           let _ = self.terminate_running(running, "failed", Some(station_ops::tr(running.lang, "station.login.timedOut")), true, None)
           changed = true
@@ -3538,7 +3818,7 @@ pub fn AccountsLoginManager::stop_all(self : AccountsLoginManager) -> Unit {
 /// Check if a profile JSON entry in `config.json` is borrowed from another station (`accounts/index.ts:218`).
 pub fn is_profile_borrowed(entry : base_codec::Json) -> Bool {
   match base_codec::json_get(entry, "share") {
-    Some(sh) => json_field_bool(sh, "borrowed") == Some(true)
+    Some(sh) => station_common::json_bool_field(sh, "borrowed") == Some(true)
     None => false
   }
 }
@@ -3578,31 +3858,17 @@ pub fn live_profile_allowed_in_ws(
     }
     _ => ()
   }
+  let base_p = station_drivers::Profile::default(
+    match station_common::json_str_field(entry, "id") { Some(s) => s, None => "" },
+    None,
+    "",
+  )
   let p = station_drivers::Profile::{
-    id: match json_field_str(entry, "id") { Some(s) => s, None => "" },
-    runtime: None,
-    home: "",
-    enabled: true,
-    machine: false,
-    fast: false,
-    model: None,
-    models: [],
+    ..base_p,
     access_kind: station_drivers::AccessKind::Subscription,
-    access_key: "",
-    access_provider: None,
-    access_endpoint: None,
-    access_protocol: None,
-    access_service: None,
-    access_login: false,
-    env: [],
     borrowed: borrowed,
-    share_id: None,
-    share_host: None,
     share_workspaces: share_ws,
     withheld: withheld,
-    max_concurrent_sessions: None,
-    direct_quota: false,
-    priority: None,
   }
   let ws_opt = if ws.length() > 0 { Some(ws) } else { None }
   let home_opt = match home_ws {
@@ -3610,33 +3876,4 @@ pub fn live_profile_allowed_in_ws(
     _ => None
   }
   station_drivers::allowed_in(p, ws_opt, home_opt)
-}
-
-/// Formats the localized chat notice when a subscription profile enters overage-credit spending (`accounts.ts` `formatOverageCreditsNotice` 1:1).
-pub fn format_overage_credits_notice(
-  lang : station_ops::Lang,
-  profile_name : String,
-  unlimited : Bool,
-  balance : Option[String],
-) -> String {
-  if unlimited {
-    return station_ops::tr(lang, "station.notice.overageCreditsUnlimited", args=[("profile", profile_name)])
-  }
-  let raw = match balance {
-    Some(b) if b.trim().length() > 0 => b.trim()
-    _ => "0"
-  }
-  let credits_text = match station_drivers::extract_cu_amount(raw) {
-    Some(num) => station_drivers::format_credits_decimal(num) + " CU"
-    None => station_ops::tr(
-      lang,
-      "station.notice.creditsBalance",
-      args=[("balance", station_drivers::format_credits_decimal(raw))],
-    )
-  }
-  station_ops::tr(
-    lang,
-    "station.notice.overageCredits",
-    args=[("profile", profile_name), ("credits", credits_text)],
-  )
 }

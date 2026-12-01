@@ -320,3 +320,310 @@ test "rich_lines defers line_breaks until overflow and matches eager breaks acro
   ignore(rich_lines(one_r, p2, 80.0))
   assert_true(physical_equal(p1.brk, p2.brk))
 }
+
+///|
+test "scan_shape_flags bidi/joining flags and segmented non-joining grapheme path match reference" {
+  // 1. is_unit_char matches unit_clusters for every BMP code unit 0..0xFFFF.
+  for cp in 0..<0xD800 {
+    let s = Int::unsafe_to_char(cp).to_string()
+    assert_eq(is_unit_char(cp), unit_clusters(s), msg="is_unit_char mismatch at U+\{cp}")
+  }
+  for cp in 0xE000..<=0xFFFF {
+    let s = Int::unsafe_to_char(cp).to_string()
+    assert_eq(is_unit_char(cp), unit_clusters(s), msg="is_unit_char mismatch at U+\{cp}")
+  }
+  // 2. may_be_joining_cu is a superset of joining() and may_be_bidi_cu is a superset of @text.bidi_mixed
+  //    across every BMP code point 0..0xFFFF plus SMP joining/RTL blocks.
+  for cp in 0..<0xD800 {
+    let s = Int::unsafe_to_char(cp).to_string()
+    if joining(s, 0) {
+      assert_true(may_be_joining_cu(cp), msg="may_be_joining_cu missed BMP U+\{cp}")
+    }
+    if @text.bidi_mixed(s + "a") is Some(_) {
+      assert_true(may_be_bidi_cu(cp), msg="may_be_bidi_cu missed BMP U+\{cp}")
+    }
+  }
+  for cp in 0xE000..<=0xFFFF {
+    let s = Int::unsafe_to_char(cp).to_string()
+    if joining(s, 0) {
+      assert_true(may_be_joining_cu(cp), msg="may_be_joining_cu missed BMP U+\{cp}")
+    }
+    if @text.bidi_mixed(s + "a") is Some(_) {
+      assert_true(may_be_bidi_cu(cp), msg="may_be_bidi_cu missed BMP U+\{cp}")
+    }
+  }
+  for cp in [0x10D00, 0x10D20, 0x10D3F, 0x11000, 0x11100, 0x111FF] {
+    let s = Int::unsafe_to_char(cp).to_string()
+    assert_true(joining(s, 0), msg="expected joining for SMP U+\{cp}")
+    assert_true(may_be_joining_cu(s.unsafe_get(0).to_int()), msg="may_be_joining_cu missed SMP U+\{cp}")
+  }
+  for cp in [0x10800, 0x10C00, 0x1E800, 0x1EE00] {
+    let s = Int::unsafe_to_char(cp).to_string()
+    assert_true(@text.bidi_mixed(s + "a") is Some(_), msg="expected bidi_mixed for SMP U+\{cp}")
+    assert_true(may_be_bidi_cu(s.unsafe_get(0).to_int()), msg="may_be_bidi_cu missed SMP U+\{cp}")
+  }
+  // 3. Emoji/accent/symbol messages clear bidi and joining flags while RTL/Arabic/Indic/ZWJ set them.
+  let emoji_msg = "完成任务 ✅ 下一步 → 延迟 ≤ 16ms 🎉 状态 📊 指标 👍🏽 café e\u{0301} line1\r\nline2"
+  let ef = scan_shape_flags(emoji_msg)
+  assert_eq(ef & shape_flag_simple, 0)
+  assert_eq(ef & shape_flag_bidi, 0)
+  assert_eq(ef & shape_flag_joining, 0)
+  let rtl_msg = "hello שלום world"
+  assert_true((scan_shape_flags(rtl_msg) & shape_flag_bidi) != 0)
+  assert_eq(scan_shape_flags(rtl_msg) & shape_flag_joining, 0)
+  let ar_msg = "hello مرحبا world"
+  assert_true((scan_shape_flags(ar_msg) & shape_flag_bidi) != 0)
+  assert_true((scan_shape_flags(ar_msg) & shape_flag_joining) != 0)
+  let zwj_msg = "dev 👩\u{200D}💻 ok"
+  assert_true((scan_shape_flags(zwj_msg) & shape_flag_joining) != 0)
+  // 4. Verify shape() produces exact UAX #29 clusters and bidi for non-joining complex strings (including
+  //    when the host splits a multi-unit grapheme like e + \u0301 or \r + \n into separate clusters).
+  let _ = Tester::new(fn(_) {  }, w=400.0, h=300.0)
+  let complex_samples = [
+    emoji_msg,
+    "a\r\nb\r\nc",
+    "e\u{0301}x\u{0308}y",
+    "prefix 👍🏽 suffix 📊 end",
+    "hello שלום 123 ✅ end",
+    "hello مرحبا ✅ end",
+    "a\u{200D}b ✅ c",
+  ]
+  for sample in complex_samples {
+    clear_shapes()
+    let sh = shape(sample, 14.0, 400)
+    let want_gb = @text.graphemes(sample)
+    if (scan_shape_flags(sample) & shape_flag_joining) == 0 {
+      assert_eq(sh.starts.length(), want_gb.length() - 1, msg="cluster count mismatch for \{sample}")
+      for i in 0..<sh.starts.length() {
+        assert_eq(sh.starts[i], want_gb[i], msg="cluster start \{i} mismatch for \{sample}")
+        assert_eq(sh.lens[i], want_gb[i + 1] - want_gb[i], msg="cluster len \{i} mismatch for \{sample}")
+      }
+    }
+    let want_bidi = @text.bidi_mixed(sample)
+    assert_eq(sh.bidi is Some(_), want_bidi is Some(_), msg="bidi presence mismatch for \{sample}")
+  }
+}
+
+///|
+test "merge_non_joining_clusters matches full-grapheme reference on split clusters, gaps, overlaps, -2 keys, and shift/trail/lead" {
+  // Reference full-text @text.graphemes merge (non-joining) for differential testing.
+  let run_ref = fn(
+    text : String,
+    entries : Array[(Int, Int, Double, Int)],
+    all_cjk : Bool,
+    out_cjk : Array[Bool],
+    shift_in : Array[Double],
+    trail_in : Array[Double],
+    lead_in : Array[Double],
+  ) -> (
+    Array[Int],
+    Array[Int],
+    Array[Double],
+    Array[Int],
+    Array[Int],
+    Array[Bool],
+    Array[Double],
+    Array[Double],
+    Array[Double],
+  ) {
+    let m = entries.length()
+    let out = FixedArray::make(m * 4, 0.0)
+    for i in 0..<m {
+      let (st, ln, ad, ky) = entries[i]
+      out[i * 4] = st.to_double()
+      out[i * 4 + 1] = ln.to_double()
+      out[i * 4 + 2] = ad
+      out[i * 4 + 3] = ky.to_double()
+    }
+    let has_cjk_flags = !all_cjk && out_cjk.length() == m && m > 0
+    let key_for = fn(sub : String, is_c : Bool) -> Int {
+      let mut h = if is_c { 9000 } else { 1000 }
+      for k in 0..<sub.length() {
+        h = h * 31 + sub.unsafe_get(k).to_int()
+      }
+      h
+    }
+    let shift = shift_in.copy()
+    let trail = trail_in.copy()
+    let lead = lead_in.copy()
+    let starts : Array[Int] = []
+    let lens : Array[Int] = []
+    let adv : Array[Double] = []
+    let keys : Array[Int] = []
+    let cu : Array[Int] = []
+    let cjk_flags : Array[Bool] = []
+    let gb = if m > 1 { Some(@text.graphemes(text)) } else { None }
+    let boundary = FixedArray::make(text.length() + 1, m <= 1)
+    match gb {
+      Some(g) =>
+        for b in g {
+          boundary[b] = true
+        }
+      None => ()
+    }
+    let mut i = 0
+    while i < m {
+      let mut j = i + 1
+      while j < m && !boundary[out[j * 4].to_int()] {
+        j = j + 1
+      }
+      emit_merged_cluster(
+        text, out, i, j, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+        starts, lens, adv, keys, cu, cjk_flags, key_for,
+      )
+      i = j
+    }
+    if !shift.is_empty() {
+      shift.truncate(starts.length())
+    }
+    if trail.length() > starts.length() {
+      trail.truncate(starts.length())
+    }
+    if lead.length() > starts.length() {
+      lead.truncate(starts.length())
+    }
+    (starts, lens, adv, keys, cu, cjk_flags, shift, trail, lead)
+  }
+
+  let check_case = fn(
+    label : String,
+    text : String,
+    entries : Array[(Int, Int, Double, Int)],
+    all_cjk : Bool,
+    out_cjk : Array[Bool],
+    shift_in : Array[Double],
+    trail_in : Array[Double],
+    lead_in : Array[Double],
+    expect_merged_count : Int,
+  ) -> Unit raise {
+    let m = entries.length()
+    let out = FixedArray::make(m * 4, 0.0)
+    for i in 0..<m {
+      let (st, ln, ad, ky) = entries[i]
+      out[i * 4] = st.to_double()
+      out[i * 4 + 1] = ln.to_double()
+      out[i * 4 + 2] = ad
+      out[i * 4 + 3] = ky.to_double()
+    }
+    let has_cjk_flags = !all_cjk && out_cjk.length() == m && m > 0
+    let key_for = fn(sub : String, is_c : Bool) -> Int {
+      let mut h = if is_c { 9000 } else { 1000 }
+      for k in 0..<sub.length() {
+        h = h * 31 + sub.unsafe_get(k).to_int()
+      }
+      h
+    }
+    let shift = shift_in.copy()
+    let trail = trail_in.copy()
+    let lead = lead_in.copy()
+    let starts : Array[Int] = []
+    let lens : Array[Int] = []
+    let adv : Array[Double] = []
+    let keys : Array[Int] = []
+    let cu : Array[Int] = []
+    let cjk_flags : Array[Bool] = []
+    merge_non_joining_clusters(
+      text, out, m, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+      starts, lens, adv, keys, cu, cjk_flags, key_for,
+    )
+    let (rs, rl, ra, rk, rcu, rcjk, rsh, rtr, rld) = run_ref(
+      text, entries, all_cjk, out_cjk, shift_in, trail_in, lead_in,
+    )
+    assert_eq(starts.length(), expect_merged_count, msg="\{label}: merged count")
+    assert_eq(starts, rs, msg="\{label}: starts")
+    assert_eq(lens, rl, msg="\{label}: lens")
+    assert_eq(adv, ra, msg="\{label}: adv")
+    assert_eq(keys, rk, msg="\{label}: keys")
+    assert_eq(cu, rcu, msg="\{label}: cu")
+    assert_eq(cjk_flags, rcjk, msg="\{label}: cjk_flags")
+    assert_eq(shift, rsh, msg="\{label}: shift")
+    assert_eq(trail, rtr, msg="\{label}: trail")
+    assert_eq(lead, rld, msg="\{label}: lead")
+  }
+
+  // 1. Split e + U+0301 + split \r|\n + non-empty shift/trail/lead + CJK flags (exercises mono_span & gp merge).
+  let s1 = "中e\u{0301}a\r\nb"
+  check_case(
+    "split_combining_and_crlf",
+    s1,
+    [
+      (0, 1, 14.0, 10),
+      (1, 1, 7.0, 11),
+      (2, 1, 0.5, 12),
+      (3, 1, 7.5, 13),
+      (4, 1, 0.0, -1),
+      (5, 1, 0.0, -1),
+      (6, 1, 8.0, 14),
+    ],
+    false,
+    [true, false, false, false, false, false, false],
+    [0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [1.5, 0.0, 2.5, 0.0, 0.0, 3.0, 0.5],
+    [0.5, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+    5,
+  )
+
+  // 2. Split surrogate & skin-tone emoji (👍🏽 = 4 UTF-16 units split into 4) + -2 ligature key before combining mark.
+  let s2 = "f\u{0301}👍🏽x"
+  check_case(
+    "split_skin_tone_and_neg2_key",
+    s2,
+    [
+      (0, 1, 5.0, -2),
+      (1, 1, 0.0, 21),
+      (2, 1, 8.0, 22),
+      (3, 1, 0.0, 23),
+      (4, 1, 8.0, 24),
+      (5, 1, 0.0, 25),
+      (6, 1, 7.0, 26),
+    ],
+    false,
+    [],
+    [],
+    [0.0, 1.25, 0.0, 0.0, 0.0, 2.25, 0.0],
+    [0.75, 0.0, 1.75, 0.0, 0.0, 0.0, 0.0],
+    3,
+  )
+
+  // 3. Pathological non-monotonic / gapped / overlapping / zero-length / non-zero-start host output
+  //    (exercises mono_span == false fallback and lazy full_boundary reuse across multiple spans).
+  let s3 = "e\u{0301}ab\r\ncd"
+  check_case(
+    "non_zero_start_and_gaps",
+    s3,
+    [
+      (1, 1, 0.0, 30), // non-zero start mid-cluster at \u0301
+      (2, 1, 7.0, 31), // 'a'
+      (3, 0, 0.0, 32), // zero-length cluster at 'b'
+      (3, 1, 7.0, 33), // 'b'
+      (4, 1, 0.0, -1), // '\r'
+      (5, 1, 0.0, -1), // '\n'
+      (7, 1, 7.0, 34), // gap skipping 'c' (index 6)
+    ],
+    false,
+    [],
+    [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7],
+    [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+    [0.5, 0.0, 1.5, 0.0, 2.5, 0.0, 3.5],
+    6,
+  )
+
+  // 4. Overlapping clusters inside a combining span (triggers mono_span == false fallback).
+  let s4 = "ae\u{0301}\u{0308}b"
+  check_case(
+    "overlapping_clusters_fallback",
+    s4,
+    [
+      (0, 1, 7.0, 40),
+      (1, 2, 7.0, 41),
+      (2, 2, 0.0, 42), // overlaps index 2 (\u0301) + 3 (\u0308)
+      (4, 1, 7.0, 43),
+    ],
+    false,
+    [],
+    [],
+    [],
+    [],
+    3,
+  )
+}

@@ -22,7 +22,7 @@ import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { Signer } from "../lock.ts";
-import { askPerson } from "./lock.ts";
+import { askPerson, safeMode } from "./lock.ts";
 import type { Topic } from "../protocol.ts";
 import { Marks } from "../reactive.ts";
 import { StationAddr } from "../station/addr.ts";
@@ -489,7 +489,7 @@ function storeUserKeyForMethod(
       const iv = new Uint8Array(16);
       inner.host.randomBytes(salt);
       inner.host.randomBytes(iv);
-      const wrapped = wrapUserKeyWithPin(userKey, pin, salt, iv);
+      const wrapped = wrapUserKeyWithPin(userKey, pin, salt, iv, inner.host.pbkdf2Sha256?.bind(inner.host));
       yield* savePinBlob(inner, { v: 1, salt: base64(salt), wrapped, failures: 0 });
       yield* Effect.ignore(inner.host.secureDelete(BIO_USER_KEY));
     } else {
@@ -796,6 +796,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
         const deviceId = mem(inner).config?.deviceId ?? randomHex(inner, 16);
         const argon2 = inner.host.argon2id?.bind(inner.host);
+        const pbkdf2Native = inner.host.pbkdf2Sha256?.bind(inner.host);
 
         let tokenOut;
         let kdf: KdfConfig;
@@ -816,7 +817,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           creds = { clientId, clientSecret, ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}) };
         } else {
           kdf = yield* prelogin(inner.host, urls, email);
-          const masterKeyForHash = deriveMasterKey(masterPassword, email, kdf, argon2);
+          const masterKeyForHash = deriveMasterKey(masterPassword, email, kdf, argon2, pbkdf2Native);
           const masterPasswordHash = deriveMasterPasswordHash(masterKeyForHash, masterPassword);
           tokenOut = yield* loginPassword(inner.host, urls, {
             email,
@@ -839,7 +840,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
         // Derive master key (with final KDF params) and decrypt user symmetric key.
         // Never store `masterPassword` anywhere!
-        const masterKey = deriveMasterKey(masterPassword, email, kdf, argon2);
+        const masterKey = deriveMasterKey(masterPassword, email, kdf, argon2, pbkdf2Native);
         let protectedKey = tokenOut.protectedKey ?? "";
         if (protectedKey === "") {
           // API key flow may omit `Key` from token response; fetch `/api/sync` profile.key.
@@ -943,7 +944,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
         if (masterPassword !== null) {
           const argon2 = inner.host.argon2id?.bind(inner.host);
-          const masterKey = deriveMasterKey(masterPassword, config.email, config.kdf, argon2);
+          const masterKey = deriveMasterKey(masterPassword, config.email, config.kdf, argon2, inner.host.pbkdf2Sha256?.bind(inner.host));
           userKey = yield* Effect.try({
             try: () => decryptUserKey(config.protectedKey, masterKey),
             catch: () => new CoreError("password_decrypt", t("core-views.passwords.wrongMasterPassword")),
@@ -978,7 +979,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             return yield* fail("password_unlock_password", t("core-views.passwords.pinReset"));
           }
           const unwrapped = yield* Effect.result(Effect.try({
-            try: () => unwrapUserKeyWithPin(blob.wrapped, pin, salt),
+            try: () => unwrapUserKeyWithPin(blob.wrapped, pin, salt, inner.host.pbkdf2Sha256?.bind(inner.host)),
             catch: () => new CoreError("password_pin_wrong", t("core-views.passwords.pinWrong", { n: 0 })),
           }));
           if (unwrapped._tag === "Failure") {
@@ -1170,13 +1171,10 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           secret = got.secret;
         }
 
+        // Read before the person is asked: a device off their lock cannot sign the grant, whatever the source.
+        const signer = yield* signerOrOutside(inner, ws);
         // Every approval asks for user presence once (whatever the source, typed included).
         yield* askPerson(inner, t("core-views.passwords.approveReason", { name: matchedName }), "password_refused");
-
-        const signer = yield* Effect.mapError(Signer.load(inner.host), asCoreError);
-        if (!signer) {
-          return yield* fail("password_no_signer", t("core-views.passwords.noSigner"));
-        }
 
         const eph = new Uint8Array(32);
         inner.host.randomBytes(eph);
@@ -1216,10 +1214,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
         }
         const { request: r, station } = entry;
-        const signer = yield* Effect.mapError(Signer.load(inner.host), asCoreError);
-        if (!signer) {
-          return yield* fail("password_no_signer", t("core-views.passwords.noSigner"));
-        }
+        const signer = yield* signerOrOutside(inner, ws);
         const deny: PasswordDeny = signPasswordObject(
           {
             v: 1 as const,
@@ -1241,6 +1236,17 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         return yield* fail("password_invalid", t("core-views.passwords.unknownCall", { name: String(call.name) }));
     }
   });
+}
+
+/// This device's lock signer, which every grant and denial is signed with (the station takes them only from a device
+/// on the person's lock in force: their own, or the workspace's in safe mode). None: this device was never approved
+/// onto it (a new install, or the other channel's app, which keeps its own keys), and the error says how to be.
+function signerOrOutside(inner: Inner, ws: string): Effect.Effect<Signer, CoreError> {
+  return Effect.flatMap(Effect.mapError(Signer.load(inner.host), asCoreError), (signer) =>
+    signer
+      ? Effect.succeed(signer)
+      : Effect.fail(new CoreError("password_no_signer", t(safeMode(inner, ws) ? "core-misc.personal.outsideSafe" : "core-misc.personal.outside"))),
+  );
 }
 
 function owner(inner: Inner): Owner {

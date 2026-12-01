@@ -552,3 +552,90 @@ test "same-second rolling caches keep the higher numeric id and abort if missing
   let aborted = select_prune_targets([deleted_branch], "refs/heads/main", heads, t + 600.0, fn(_) { None })
   assert_eq(aborted.map(ids_of), None)
 }
+
+///|
+test "sub-1MB per-run check caches prune when superseded while content markers and mbui-tool stay" {
+  assert_true(is_run_attempt_key("check-Linux-46556401322-1"))
+  assert_true(is_run_attempt_key("check-sc-Linux-46556401322-12"))
+  assert_false(is_run_attempt_key("mbui-tool-mbc-Linux-X64-2255359529-341437"))
+  assert_false(is_run_attempt_key("mbui-tool-chk-Linux-X64-1471069843-196624"))
+  assert_false(is_run_attempt_key("mbui-android-refs-same-0123456789abcdef"))
+  let heads : Map[String, Bool] = { "refs/heads/main": true }
+  let t = iso_s("2026-12-01T02:00:00Z")
+  let c : Cache = { id: "0", key: "", ref_: "refs/heads/main", size: 450000L, created: t, accessed: t }
+  let caches = [
+    { ..c, id: "cl-old", key: "check-Linux-46555272504-1", created: t - 600.0, accessed: t - 600.0 },
+    { ..c, id: "cl-new", key: "check-Linux-46556401322-1", created: t, accessed: t },
+    { ..c, id: "sc-old", key: "check-sc-Linux-46555272504-1", size: 12000L, created: t - 600.0, accessed: t - 600.0 },
+    { ..c, id: "sc-new", key: "check-sc-Linux-46556401322-1", size: 12000L, created: t, accessed: t },
+    // Content-hash marker under 1 MB and mbui-tool <cksum>-<bytes> stay untouched.
+    { ..c, id: "mk-old", key: "mbui-android-refs-same-1111111111111111", size: 1000L, created: t - 600.0, accessed: t - 600.0 },
+    { ..c, id: "mk-new", key: "mbui-android-refs-same-2222222222222222", size: 1000L, created: t, accessed: t },
+    { ..c, id: "tl-old", key: "mbui-tool-mbc-Linux-X64-2255359529-341437", size: 430000L, created: t - 600.0, accessed: t - 600.0 },
+    { ..c, id: "tl-new", key: "mbui-tool-mbc-Linux-X64-2571332492-428784", size: 430000L, created: t, accessed: t },
+  ]
+  let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, fn(_) { Some(false) })
+  assert_eq(gone.map(ids_of), Some(["sc-old", "cl-old"]))
+}
+
+///|
+test "versioned and toolchain-keyed Pion caches share a family and retire once superseded" {
+  let h = 3600.0
+  let mb = 1000000L
+  let now = 100.0 * h
+  let main = "refs/heads/main"
+  let tc1 = "9e02300d1a813e617a5201ae539f47eb45eb0b40f44d1b17a6e6f423145e950e"
+  let tc2 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let src = "e84704ba90055a6a890ac9c5890045e724054d8b352583508ce1002461c5dbdb"
+  let sha1 = "1267d0a8269413bef5ec5b205246d12476296c16"
+  let sha2 = "5ae7ac92ee606101a8dbb419a6a653334b9ed7ee"
+  assert_eq(
+    family_of("pion-cas-v1-main-unit-linux-x64-\{tc1}-\{src}"),
+    Some(("pion-cas-main-unit-linux-x64", true)),
+  )
+  assert_eq(
+    family_of("pion-cas-v2-main-unit-linux-x64-\{tc2}-\{src}"),
+    Some(("pion-cas-main-unit-linux-x64", true)),
+  )
+  assert_eq(
+    family_of("pion-ui-cas-linux-x64-v1-\{sha1}-\{src}"),
+    Some(("pion-ui-cas-linux-x64", true)),
+  )
+  assert_eq(
+    family_of("pion-ui-cas-linux-x64-v10-\{sha2}-\{src}"),
+    Some(("pion-ui-cas-linux-x64", true)),
+  )
+  assert_eq(
+    family_of("pion-ui-cas-pilot-linux-x64-v10-\{sha2}-\{src}"),
+    Some(("pion-ui-cas-pilot-linux-x64", true)),
+  )
+  assert_eq(
+    family_of("pion-ui-toolchain-linux-x64-v2-\{sha1}"),
+    Some(("pion-ui-toolchain-linux-x64", true)),
+  )
+  assert_eq(
+    family_of("pion-ui-toolchain-linux-x64-v8-\{sha2}"),
+    Some(("pion-ui-toolchain-linux-x64", true)),
+  )
+  assert_eq(
+    family_of("pion-station-git-v1-\{src}"),
+    Some(("pion-station-git", true)),
+  )
+  assert_eq(
+    family_of("pion-ui-git-v6-\{src}"),
+    Some(("pion-ui-git", true)),
+  )
+  let c : Cache = { id: "0", key: "", ref_: main, size: 120L * mb, created: 1.0, accessed: now }
+  let ids = fn(kept : Array[Cache]) { ids_of(stale_family_caches(kept, main, now)) }
+  let cas_v1 = { ..c, id: "cas1", key: "pion-cas-v1-main-unit-linux-x64-\{tc1}-\{src}", accessed: now - 12.0 * h }
+  let cas_v2 = { ..c, id: "cas2", key: "pion-cas-v2-main-unit-linux-x64-\{tc2}-\{src}", accessed: now - 60.0 }
+  let cas_other_slot = { ..c, id: "other", key: "pion-cas-v1-station-pion-linux-x64-\{tc1}-\{src}", accessed: now - 24.0 * h }
+  assert_eq(ids([cas_v1, cas_v2, cas_other_slot]), ["cas1"])
+  let ui_v1 = { ..c, id: "ui1", key: "pion-ui-cas-linux-x64-v1-\{sha1}-\{src}", accessed: now - 12.0 * h }
+  let ui_v10 = { ..c, id: "ui10", key: "pion-ui-cas-linux-x64-v10-\{sha2}-\{src}", accessed: now - 60.0 }
+  let ui_pilot = { ..c, id: "pilot", key: "pion-ui-cas-pilot-linux-x64-v10-\{sha2}-\{src}", accessed: now - 24.0 * h }
+  assert_eq(ids([ui_v1, ui_v10, ui_pilot]), ["ui1"])
+  let tc_old = { ..c, id: "tc1", key: "pion-ui-toolchain-linux-x64-v2-\{sha1}", size: 4L * mb, accessed: now - 12.0 * h }
+  let tc_new = { ..c, id: "tc8", key: "pion-ui-toolchain-linux-x64-v8-\{sha2}", size: 3L * mb, accessed: now - 60.0 }
+  assert_eq(ids([tc_old, tc_new]), ["tc1"])
+}

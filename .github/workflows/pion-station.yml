@@ -5,6 +5,10 @@ on:
     paths:
       - "client/shell/**"
       - "pion/station/**"
+      - "pion/station-test-harness/build.sh"
+      - "pion/station-test-harness/pion.toml"
+      - "pion/station-test-harness/pion.lock"
+      - "pion/station-test-harness/packages/station_readops_harness/**"
       - "pion/base/**"
       - "station/mb/src/acp/**"
       - "station/mb/src/activity/**"
@@ -485,6 +489,9 @@ jobs:
     timeout-minutes: 3
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
+      gate_natives_matrix: ${{ steps.shell-check.outputs.gate_natives_matrix }}
+      gate_natives_mesh: ${{ steps.shell-check.outputs.gate_natives_mesh }}
+      gate_natives_other: ${{ steps.shell-check.outputs.gate_natives_other }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -492,18 +499,50 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
 
-      - name: Check whether shell-station:linux-x64 is prebuilt
+      - name: Check whether shell-station and Linux gate natives are prebuilt
         id: shell-check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if ! missing="$(node scripts/native.ts missing shell-station:linux-x64)"; then
-            echo "warning: native.ts missing check failed; falling back to wait-shell"
-            missing="unknown"
+          shell_missing="false"
+          mesh_missing=""
+          other_parts=()
+          if missing="$(node scripts/native.ts missing shell-station:linux-x64 mesh:linux-x64 runner:linux-x64 archive-rs:linux-x64)"; then
+            while IFS= read -r item; do
+              case "$item" in
+                shell-station:linux-x64) shell_missing="true" ;;
+                mesh:linux-x64) mesh_missing="mesh:linux-x64" ;;
+                runner:linux-x64|archive-rs:linux-x64) other_parts+=("$item") ;;
+              esac
+            done <<< "$missing"
+          else
+            echo "warning: native.ts missing check failed; falling back to wait-shell and gate-natives"
+            shell_missing="true"
+            mesh_missing="mesh:linux-x64"
+            other_parts=("runner:linux-x64" "archive-rs:linux-x64")
           fi
-          echo "missing=$([ -n "$missing" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "shell-station:linux-x64 missing=${missing:-none}"
+          other_missing=""
+          if [ "${#other_parts[@]}" -gt 0 ]; then
+            other_missing="${other_parts[*]}"
+          fi
+          entries=()
+          if [ -n "$mesh_missing" ]; then
+            entries+=("$(jq -cn --arg slot mesh --arg parts "$mesh_missing" '{slot: $slot, parts: $parts}')")
+          fi
+          if [ -n "$other_missing" ]; then
+            entries+=("$(jq -cn --arg slot other --arg parts "$other_missing" '{slot: $slot, parts: $parts}')")
+          fi
+          if [ "${#entries[@]}" -gt 0 ]; then
+            gate_matrix="$(printf '%s\n' "${entries[@]}" | jq -cs '{include: .}')"
+          else
+            gate_matrix='{"include":[]}'
+          fi
+          echo "missing=$shell_missing" >> "$GITHUB_OUTPUT"
+          echo "gate_natives_matrix=$gate_matrix" >> "$GITHUB_OUTPUT"
+          echo "gate_natives_mesh=$([ -n "$mesh_missing" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "gate_natives_other=$([ -n "$other_missing" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "shell_missing=$shell_missing gate_natives_matrix=$gate_matrix"
 
       - name: Verify access to AFK-surf/pion and AFK-surf/pion-packages
         env:
@@ -633,7 +672,7 @@ jobs:
                 echo "no same-SHA pipeline run found after $((SECONDS - t0)) s (e.g. workflow_dispatch); continuing to build-linux"
                 exit 0
               fi
-              sleep 5
+              sleep 15
             done
           '
           rc=$?
@@ -651,6 +690,101 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::wait-shell took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  gate-natives:
+    name: gate-natives (${{ matrix.slot }})
+    needs: [pion-unit]
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && needs.pion-unit.outputs.gate_natives_matrix != '{"include":[]}' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.pion-unit.outputs.gate_natives_matrix) }}
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - uses: ./.github/actions/setup-native-linux
+        with:
+          parts: ${{ matrix.parts }}
+
+      - name: Restore Cargo registry cache (mesh)
+        if: matrix.slot == 'mesh'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          restore-keys: |
+            native-cargo-reg-v2-mesh-
+            check-rust-ubuntu-24.04-mesh-
+
+      - name: Restore Cargo registry cache (other)
+        if: matrix.slot == 'other'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v2-other-
+
+      - name: Restore Zig cache (linux-x64)
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/zig
+          key: native-zig-cache-v1-linux-x64-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: |
+            native-zig-cache-v1-linux-x64-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+            native-zig-cache-v1-linux-x64-reader-
+            native-zig-cache-v1-linux-x64-shell-
+            native-zig-cache-v1-linux-x64-
+
+      - name: Restore mesh Cargo target cache
+        if: matrix.slot == 'mesh'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/native-target/native/mesh-linux-x64
+          key: native-mesh-cargo-v2-linux-x64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          restore-keys: native-mesh-cargo-v2-linux-x64-${{ env.RUST_TOOLCHAIN }}-
+
+      - name: Build missing Linux gate natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARTS: ${{ matrix.parts }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/gate-natives"
+          inbox="$RUNNER_TEMP/native-inbox"
+          mkdir -p "$out" "$inbox"
+          export STILLFAIL_NATIVE_INBOX="$inbox"
+          read -ra parts <<< "$PARTS"
+          bash scripts/with-timeout.sh @$((JOB_END - 15)) node scripts/native.ts ensure --outbox "$out" "${parts[@]}"
+          (cd "$out" && ls -1 *.tar.gz 2>/dev/null || true) > "$out/built.txt"
+          ls -lh "$out"
+
+      - name: Upload Linux gate natives artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pion-station-gate-natives-${{ matrix.slot }}
+          path: ${{ runner.temp }}/gate-natives
+          retention-days: 1
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-natives (${{ matrix.slot }}) took ${ELAPSED}s (> 60s budget)"
           fi
 
   build-linux:
@@ -763,14 +897,17 @@ jobs:
             echo "shell-station:linux-x64 not published yet; waiting for same-SHA pipeline shell-station"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
+            tick=0
             # Leave >= 55 s before starting a restore for R2 (~6 s), pion build + smoke (~37 s), and artifact upload (~4 s).
             deadline=$(( JOB_END - 55 ))
             while :; do
-              if [ "$GITHUB_REF" = refs/heads/main ]; then
-                missing_shell="$(node scripts/native.ts missing shell-station:linux-x64)"
-                if [ -z "$missing_shell" ]; then
-                  echo "(shell-station published after $((SECONDS - t0)) s)"
-                  break
+              if [ "$GITHUB_REF" = refs/heads/main ] && [ "$tick" -gt 0 ]; then
+                if m="$(node scripts/native.ts missing shell-station:linux-x64)"; then
+                  missing_shell="$m"
+                  if [ -z "$missing_shell" ]; then
+                    echo "(shell-station published after $((SECONDS - t0)) s)"
+                    break
+                  fi
                 fi
               fi
               if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -821,25 +958,25 @@ jobs:
                 else
                   case "$shell_state" in
                     "completed success")
-                      missing_shell="$(node scripts/native.ts missing shell-station:linux-x64)"
+                      if m="$(node scripts/native.ts missing shell-station:linux-x64)"; then missing_shell="$m"; fi
                       if [ -z "$missing_shell" ]; then
                         echo "(shell-station published after $((SECONDS - t0)) s: run $run)"
                         break
                       fi ;;
                     completed*)
-                      missing_shell="$(node scripts/native.ts missing shell-station:linux-x64)"
+                      if m="$(node scripts/native.ts missing shell-station:linux-x64)"; then missing_shell="$m"; fi
                       echo "pipeline shell-station job ended '$shell_state' (run $run) after $((SECONDS - t0)) s"
                       break ;;
                   esac
                   case "$natives_state" in
                     "completed success")
-                      missing_shell="$(node scripts/native.ts missing shell-station:linux-x64)"
+                      if m="$(node scripts/native.ts missing shell-station:linux-x64)"; then missing_shell="$m"; fi
                       if [ -z "$missing_shell" ]; then
                         echo "(shell-station published after $((SECONDS - t0)) s: run $run)"
                         break
                       fi ;;
                     completed*)
-                      missing_shell="$(node scripts/native.ts missing shell-station:linux-x64)"
+                      if m="$(node scripts/native.ts missing shell-station:linux-x64)"; then missing_shell="$m"; fi
                       echo "pipeline natives ended '$natives_state' (run $run) after $((SECONDS - t0)) s"
                       break ;;
                   esac
@@ -848,10 +985,20 @@ jobs:
                 echo "no same-SHA pipeline run found after $((SECONDS - t0)) s (e.g. workflow_dispatch); stopping wait"
                 break
               fi
-              sleep 5
+              tick=$((tick + 1))
+              rem=$(( deadline - $(date +%s) ))
+              if [ "$rem" -le 0 ]; then
+                echo "pipeline shell-station not ready after $((SECONDS - t0)) s (run=${run:-none}, shell=${shell_state:-none}, natives=${natives_state:-none})"
+                break
+              fi
+              sleep $(( rem < 15 ? rem : 15 ))
             done
-            missing_shell="$(node scripts/native.ts missing shell-station:linux-x64)"
-            missing_reader="$(node scripts/native.ts missing reader:linux-x64)"
+            if [ -n "$missing_shell" ]; then
+              if m="$(node scripts/native.ts missing shell-station:linux-x64)"; then missing_shell="$m"; fi
+            fi
+            if [ -n "$missing_reader" ]; then
+              if m="$(node scripts/native.ts missing reader:linux-x64)"; then missing_reader="$m"; fi
+            fi
           fi
 
           if [ -f "$inbox/$shell_asset" ]; then missing_shell=""; fi
@@ -894,15 +1041,19 @@ jobs:
           "$BIN_PION" --version
           node pion/station/scripts/smoke-stdio.mjs "$BIN_PION"
           "$BIN_PION" --smoke-sqlite "$RUNNER_TEMP/smoke.db"
-          "$BIN_PION" --smoke-sql-db "$RUNNER_TEMP/smoke-sql-db.db"
           "$BIN_PION" --smoke-shell "$RUNNER_TEMP/shell-dir"
           "$BIN_PION" --smoke-rc-soak 50000
           mkdir -p "$RUNNER_TEMP/mux-smoke"
           "$BIN_PION" --smoke-mux-churn 10000 "$RUNNER_TEMP/mux-smoke"
+
+          BIN_HARNESS="$STAGE/stillfail-station-readops-harness-linux-x64"
+          ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-test-harness/build.sh --readops linux-x64 "$BIN_HARNESS"
+          chmod +x "$BIN_HARNESS"
+          "$BIN_HARNESS" --smoke-sql-db "$RUNNER_TEMP/smoke-sql-db.db"
           mkdir -p "$RUNNER_TEMP/smoke-readops"
-          "$BIN_PION" --smoke-readops "$RUNNER_TEMP/smoke-readops"
-          "$BIN_PION" --smoke-sessions-actors-store "$RUNNER_TEMP/smoke-actors-store.db"
-          "$BIN_PION" --smoke-parse-codex-num
+          "$BIN_HARNESS" --smoke-readops "$RUNNER_TEMP/smoke-readops"
+          "$BIN_HARNESS" --smoke-sessions-actors-store "$RUNNER_TEMP/smoke-actors-store.db"
+          "$BIN_HARNESS" --smoke-parse-codex-num
 
           chmod +x "$BIN_PION"
           if [ "${{ steps.reader.outputs.has_reader }}" = "true" ]; then
@@ -911,7 +1062,7 @@ jobs:
             cp "$MB_SRC" "$BIN_MB"
             chmod +x "$BIN_MB"
             ls -lh "$BIN_MB"
-            (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 > SHA256SUMS)
+            (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 stillfail-station-readops-harness-linux-x64 > SHA256SUMS)
             cat "$STAGE/SHA256SUMS"
           fi
 
@@ -923,12 +1074,12 @@ jobs:
           path: ${{ runner.temp }}/pion-station-bins
           retention-days: 1
 
-      - name: Upload Pion-only Linux binary (reader deferred to build-linux-reader)
+      - name: Upload Pion-only Linux binaries (reader deferred to build-linux-reader)
         if: steps.reader.outputs.has_reader != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: pion-station-linux-pion
-          path: ${{ runner.temp }}/pion-station-bins/stillfail-pion-linux-x64
+          path: ${{ runner.temp }}/pion-station-bins
           retention-days: 1
 
       - id: zig-save-budget
@@ -974,14 +1125,15 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
 
-      - name: Download Pion binary from build-linux
+      - name: Download Pion binaries from build-linux
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-pion "$RUNNER_TEMP/pion-station-bins"
           test -f "$RUNNER_TEMP/pion-station-bins/stillfail-pion-linux-x64"
-          chmod +x "$RUNNER_TEMP/pion-station-bins/stillfail-pion-linux-x64"
+          test -f "$RUNNER_TEMP/pion-station-bins/stillfail-station-readops-harness-linux-x64"
+          chmod +x "$RUNNER_TEMP/pion-station-bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/pion-station-bins/stillfail-station-readops-harness-linux-x64"
 
       - name: Acquire MoonBit reader:linux-x64 (reuse same-SHA pipeline natives or build locally)
         id: reader
@@ -1004,14 +1156,17 @@ jobs:
             echo "reader:linux-x64 not published yet; waiting for same-SHA pipeline reader"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
+            tick=0
             # Leave >= 105 s in this fresh 3m job to fall back to a local -O0 reader build if pipeline did not run.
             deadline=$(( JOB_END - 105 ))
             while :; do
-              if [ "$GITHUB_REF" = refs/heads/main ]; then
-                missing_reader="$(node scripts/native.ts missing reader:linux-x64)"
-                if [ -z "$missing_reader" ]; then
-                  echo "(reader:linux-x64 published after $((SECONDS - t0)) s)"
-                  break
+              if [ "$GITHUB_REF" = refs/heads/main ] && [ "$tick" -gt 0 ]; then
+                if m="$(node scripts/native.ts missing reader:linux-x64)"; then
+                  missing_reader="$m"
+                  if [ -z "$missing_reader" ]; then
+                    echo "(reader:linux-x64 published after $((SECONDS - t0)) s)"
+                    break
+                  fi
                 fi
               fi
               if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -1056,13 +1211,13 @@ jobs:
                 else
                   case "$reader_state" in
                     completed*)
-                      missing_reader="$(node scripts/native.ts missing reader:linux-x64)"
+                      if m="$(node scripts/native.ts missing reader:linux-x64)"; then missing_reader="$m"; fi
                       echo "pipeline linux reader ended '$reader_state' (run $run) after $((SECONDS - t0)) s"
                       break ;;
                   esac
                   case "$natives_state" in
                     completed*)
-                      missing_reader="$(node scripts/native.ts missing reader:linux-x64)"
+                      if m="$(node scripts/native.ts missing reader:linux-x64)"; then missing_reader="$m"; fi
                       echo "pipeline natives ended '$natives_state' (run $run) after $((SECONDS - t0)) s"
                       break ;;
                   esac
@@ -1071,9 +1226,17 @@ jobs:
                 echo "no same-SHA pipeline run found after $((SECONDS - t0)) s (e.g. workflow_dispatch); building reader locally"
                 break
               fi
-              sleep 5
+              tick=$((tick + 1))
+              rem=$(( deadline - $(date +%s) ))
+              if [ "$rem" -le 0 ]; then
+                echo "pipeline reader not ready after $((SECONDS - t0)) s (run=${run:-none}, reader=${reader_state:-none}, natives=${natives_state:-none}); falling back to local build"
+                break
+              fi
+              sleep $(( rem < 15 ? rem : 15 ))
             done
-            missing_reader="$(node scripts/native.ts missing reader:linux-x64)"
+            if [ -n "$missing_reader" ]; then
+              if m="$(node scripts/native.ts missing reader:linux-x64)"; then missing_reader="$m"; fi
+            fi
           fi
 
           if [ -f "$inbox/$reader_asset" ]; then missing_reader=""; fi
@@ -1160,8 +1323,10 @@ jobs:
           set -euo pipefail
           STAGE="$RUNNER_TEMP/pion-station-bins"
           BIN_PION="$STAGE/stillfail-pion-linux-x64"
+          BIN_HARNESS="$STAGE/stillfail-station-readops-harness-linux-x64"
           BIN_MB="$STAGE/stillfail-reader-linux-x64"
           test -x "$BIN_PION"
+          test -x "$BIN_HARNESS"
           if [ "${{ steps.reader.outputs.missing }}" = "true" ]; then
             MB_SRC="$(PATH="$RUNNER_TEMP/zig-bin:$PATH" STATION_READER_OPT=-O0 MBC_UNIT_KB=8192 MBC_INIT_SPLIT=0 node scripts/native.ts run reader -- sh -c 'printf "%s" "$STILLFAIL_MB_READER"')"
           else
@@ -1169,9 +1334,9 @@ jobs:
           fi
           test -x "$MB_SRC"
           cp "$MB_SRC" "$BIN_MB"
-          chmod +x "$BIN_MB" "$BIN_PION"
+          chmod +x "$BIN_MB" "$BIN_PION" "$BIN_HARNESS"
           ls -lh "$BIN_MB"
-          (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 > SHA256SUMS)
+          (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 stillfail-station-readops-harness-linux-x64 > SHA256SUMS)
           cat "$STAGE/SHA256SUMS"
 
       - name: Upload Linux binaries artifact
@@ -1366,7 +1531,8 @@ jobs:
             station/test/mb-session-backfill.test.ts \
             station/test/mb-recent-chat.test.ts
 
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test \
+          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
+            STILLFAIL_PION_READOPS_HARNESS="$RUNNER_TEMP/bins/stillfail-station-readops-harness-linux-x64" node --test \
             station/test/builders-requested-pion-switch.test.ts \
             station/test/builders-vault-pion-switch.test.ts \
             station/test/builders-legacy-pion-switch.test.ts \
@@ -1633,6 +1799,9 @@ jobs:
             run_tap_suite "Dual-engine switch suite: station/test/builders-replica-pion-switch.test.ts" \
               env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
               node --test --test-reporter=tap station/test/builders-replica-pion-switch.test.ts
+            run_tap_suite "Dual-engine security suite: station/test/replica-path-escape-security.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+              node --test --test-reporter=tap station/test/replica-path-escape-security.test.ts
           ) > "$LOG_DIR/lane-2.log" 2>&1 &
           pid2=$!
 
@@ -1957,8 +2126,8 @@ jobs:
   gate-w7-serve:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [pion-unit, build-linux, build-linux-reader, gate-natives]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1967,10 +2136,19 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      - uses: ./.github/actions/natives
-        with:
-          from-pipeline: 'true'
-          gh-token: ${{ github.token }}
+      - name: Restore Linux gate natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEED_MESH: ${{ needs.pion-unit.outputs.gate_natives_mesh }}
+        run: |
+          set -euo pipefail
+          inbox="$RUNNER_TEMP/natives"
+          mkdir -p "$inbox"
+          echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
+          if [ "$NEED_MESH" = "true" ]; then
+            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-mesh "$RUNNER_TEMP/gate-natives-mesh"
+            find "$RUNNER_TEMP/gate-natives-mesh" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
+          fi
 
       - name: Download and verify Linux binaries
         env:
@@ -2107,8 +2285,8 @@ jobs:
   gate-w8-sessions-1:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [pion-unit, build-linux, build-linux-reader, gate-natives]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2117,10 +2295,24 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      - uses: ./.github/actions/natives
-        with:
-          from-pipeline: 'true'
-          gh-token: ${{ github.token }}
+      - name: Restore Linux gate natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEED_MESH: ${{ needs.pion-unit.outputs.gate_natives_mesh }}
+          NEED_OTHER: ${{ needs.pion-unit.outputs.gate_natives_other }}
+        run: |
+          set -euo pipefail
+          inbox="$RUNNER_TEMP/natives"
+          mkdir -p "$inbox"
+          echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
+          if [ "$NEED_MESH" = "true" ]; then
+            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-mesh "$RUNNER_TEMP/gate-natives-mesh"
+            find "$RUNNER_TEMP/gate-natives-mesh" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
+          fi
+          if [ "$NEED_OTHER" = "true" ]; then
+            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-other "$RUNNER_TEMP/gate-natives-other"
+            find "$RUNNER_TEMP/gate-natives-other" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
+          fi
 
       - name: Download and verify Linux binaries
         env:
@@ -2197,8 +2389,8 @@ jobs:
   gate-w8-sessions-2:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [pion-unit, build-linux, build-linux-reader, gate-natives]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2207,10 +2399,24 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      - uses: ./.github/actions/natives
-        with:
-          from-pipeline: 'true'
-          gh-token: ${{ github.token }}
+      - name: Restore Linux gate natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEED_MESH: ${{ needs.pion-unit.outputs.gate_natives_mesh }}
+          NEED_OTHER: ${{ needs.pion-unit.outputs.gate_natives_other }}
+        run: |
+          set -euo pipefail
+          inbox="$RUNNER_TEMP/natives"
+          mkdir -p "$inbox"
+          echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
+          if [ "$NEED_MESH" = "true" ]; then
+            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-mesh "$RUNNER_TEMP/gate-natives-mesh"
+            find "$RUNNER_TEMP/gate-natives-mesh" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
+          fi
+          if [ "$NEED_OTHER" = "true" ]; then
+            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-other "$RUNNER_TEMP/gate-natives-other"
+            find "$RUNNER_TEMP/gate-natives-other" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
+          fi
 
       - name: Download and verify Linux binaries
         env:
@@ -2287,8 +2493,8 @@ jobs:
   gate-w8-sessions-3:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [pion-unit, build-linux, build-linux-reader, gate-natives]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2297,10 +2503,24 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      - uses: ./.github/actions/natives
-        with:
-          from-pipeline: 'true'
-          gh-token: ${{ github.token }}
+      - name: Restore Linux gate natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEED_MESH: ${{ needs.pion-unit.outputs.gate_natives_mesh }}
+          NEED_OTHER: ${{ needs.pion-unit.outputs.gate_natives_other }}
+        run: |
+          set -euo pipefail
+          inbox="$RUNNER_TEMP/natives"
+          mkdir -p "$inbox"
+          echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
+          if [ "$NEED_MESH" = "true" ]; then
+            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-mesh "$RUNNER_TEMP/gate-natives-mesh"
+            find "$RUNNER_TEMP/gate-natives-mesh" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
+          fi
+          if [ "$NEED_OTHER" = "true" ]; then
+            bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-gate-natives-other "$RUNNER_TEMP/gate-natives-other"
+            find "$RUNNER_TEMP/gate-natives-other" -maxdepth 1 -type f -name '*.tar.gz' -exec mv {} "$inbox"/ \;
+          fi
 
       - name: Download and verify Linux binaries
         env:
@@ -2383,7 +2603,7 @@ jobs:
   verify-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [c-shims, pion-unit, wait-shell, build-linux, build-linux-reader, gate-workers, gate-sqlite-w14, gate-sqlite-w5, gate-w6-locate-search, gate-w6-usage, gate-w6-replica, gate-w7-front, gate-w7-data-1, gate-w7-data-2, gate-w7-serve, gate-w8-foundation, gate-w8-sessions-1, gate-w8-sessions-2, gate-w8-sessions-3]
+    needs: [c-shims, pion-unit, wait-shell, gate-natives, build-linux, build-linux-reader, gate-workers, gate-sqlite-w14, gate-sqlite-w5, gate-w6-locate-search, gate-w6-usage, gate-w6-replica, gate-w7-front, gate-w7-data-1, gate-w7-data-2, gate-w7-serve, gate-w8-foundation, gate-w8-sessions-1, gate-w8-sessions-2, gate-w8-sessions-3]
     if: always()
     steps:
       - name: Record job start time
@@ -2394,6 +2614,7 @@ jobs:
           R_CSHIMS: ${{ needs.c-shims.result }}
           R_UNIT: ${{ needs.pion-unit.result }}
           R_WAIT_SHELL: ${{ needs.wait-shell.result }}
+          R_GATE_NATIVES: ${{ needs.gate-natives.result }}
           R_BUILD: ${{ needs.build-linux.result }}
           R_READER: ${{ needs.build-linux-reader.result }}
           R_WORKERS: ${{ needs.gate-workers.result }}
@@ -2412,9 +2633,13 @@ jobs:
           R_W8_SESSIONS_3: ${{ needs.gate-w8-sessions-3.result }}
         run: |
           set -euo pipefail
-          echo "c-shims=$R_CSHIMS pion-unit=$R_UNIT wait-shell=$R_WAIT_SHELL build-linux=$R_BUILD build-linux-reader=$R_READER gate-workers=$R_WORKERS gate-sqlite-w14=$R_W14 gate-sqlite-w5=$R_W5 gate-w6-locate-search=$R_W6_LOCATE_SEARCH gate-w6-usage=$R_W6_USAGE gate-w6-replica=$R_W6_REPLICA gate-w7-front=$R_W7_FRONT gate-w7-data-1=$R_W7_DATA_1 gate-w7-data-2=$R_W7_DATA_2 gate-w7-serve=$R_W7_SERVE gate-w8-foundation=$R_W8_FOUNDATION gate-w8-sessions-1=$R_W8_SESSIONS_1 gate-w8-sessions-2=$R_W8_SESSIONS_2 gate-w8-sessions-3=$R_W8_SESSIONS_3"
+          echo "c-shims=$R_CSHIMS pion-unit=$R_UNIT wait-shell=$R_WAIT_SHELL gate-natives=$R_GATE_NATIVES build-linux=$R_BUILD build-linux-reader=$R_READER gate-workers=$R_WORKERS gate-sqlite-w14=$R_W14 gate-sqlite-w5=$R_W5 gate-w6-locate-search=$R_W6_LOCATE_SEARCH gate-w6-usage=$R_W6_USAGE gate-w6-replica=$R_W6_REPLICA gate-w7-front=$R_W7_FRONT gate-w7-data-1=$R_W7_DATA_1 gate-w7-data-2=$R_W7_DATA_2 gate-w7-serve=$R_W7_SERVE gate-w8-foundation=$R_W8_FOUNDATION gate-w8-sessions-1=$R_W8_SESSIONS_1 gate-w8-sessions-2=$R_W8_SESSIONS_2 gate-w8-sessions-3=$R_W8_SESSIONS_3"
           if [ "$R_WAIT_SHELL" != "success" ] && [ "$R_WAIT_SHELL" != "skipped" ]; then
             echo "FAIL: wait-shell result is '$R_WAIT_SHELL' (expected 'success' or 'skipped')" >&2
+            exit 1
+          fi
+          if [ "$R_GATE_NATIVES" != "success" ] && [ "$R_GATE_NATIVES" != "skipped" ]; then
+            echo "FAIL: gate-natives result is '$R_GATE_NATIVES' (expected 'success' or 'skipped')" >&2
             exit 1
           fi
           if [ "$R_READER" != "success" ] && [ "$R_READER" != "skipped" ]; then

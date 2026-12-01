@@ -1,3 +1,4 @@
+import "station_common"
 // `DaemonLoop` direct mesh completions (`daemon_core_loop.pion`): `iroh.bind`, the `mux_mesh` token dispatch and the
 // `MESH_TOK_*`, v2 bytes, rescue and presence WebSocket `ShellMux` completions.
 
@@ -223,10 +224,7 @@ fn DaemonLoop::on_mesh_accept_done(self : DaemonLoop, owner_id : Int, kind : Int
         Some(base_codec::Json::Num(n, _)) => n.to_int64()
         _ => -1L
       }
-      let alpn_hex = match base_codec::json_get(v, "alpn") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      let alpn_hex = station_common::json_str_field(v, "alpn").unwrap_or("")
       let alpn = match base_codec::hex_decode(alpn_hex) {
         Some(b) => bytes_to_str_local(b, b.length())
         None => alpn_hex
@@ -254,7 +252,7 @@ fn DaemonLoop::on_mesh_accept_done(self : DaemonLoop, owner_id : Int, kind : Int
           }
         } else if alpn == station_mesh::PEER_HTTP_ALPN {
           let now_s = (host_shim::wall_ms() / 1000L).to_double()
-          let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+          let roster = build_cloud_roster(cloud, now_s, cloud.peers_current, rig_adds=Some(self.rig_adds))
           match authorize_peer_http_conn(roster, remote_id, hooks.accept_peer_http, role_name=hooks.role_name) {
             Ok(_) => {
               active_conns.set(cid, ActivePeerConn::{ id: cid, remote_id: remote_id, alpn: alpn })
@@ -743,10 +741,27 @@ fn DaemonLoop::on_mesh_out_open_bi_done(self : DaemonLoop, owner_id : Int, kind 
               call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
               active_outbounds.remove(oid)
             } else {
-              ob.stream_id = Some(sid)
-              ob.sent = true
-              let wire_payload = format_outbound_payload_for_alpn(ob.payload, ob.alpn)
-              call_envelope(mux_mesh, 0, MESH_TOK_OUT_WRITE, oid, mesh_door::direct_istream_write(sid, wire_payload))
+              // Gate 3 (pre-write): re-verify live authorization right before writing any bytes to the stream.
+              match self.authorize_outbound_now(ob.peer, ob.ws, ob.method, ob.has_bytes) {
+                Err(msg) => {
+                  call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                  active_outbounds.remove(oid)
+                  match ob.conn_id {
+                    Some(cid) => self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "peer revoked")
+                    None => ()
+                  }
+                  match ob.on_ask {
+                    Some(cb) => cb(PeerAskOutcome::Transport(msg))
+                    None => ()
+                  }
+                }
+                Ok(_) => {
+                  ob.stream_id = Some(sid)
+                  ob.sent = true
+                  let wire_payload = format_outbound_payload_for_alpn(ob.payload, ob.alpn)
+                  call_envelope(mux_mesh, 0, MESH_TOK_OUT_WRITE, oid, mesh_door::direct_istream_write(sid, wire_payload))
+                }
+              }
             }
           } else {
             match ob.conn_id {
@@ -905,18 +920,18 @@ fn DaemonLoop::on_mesh_out_read_done(self : DaemonLoop, owner_id : Int, kind : I
       }
       if done_read {
         let reply_str = bytes_to_str_local(ob.reply_buf, ob.reply_buf.length())
-        let (should_retry, until_opt) = if read_err {
-          (true, None)
-        } else if (ob.method == "share.copilotLease" || ob.method == "share.lend") && ob.on_ask_done.is_some() {
-          (false, None)
-        } else {
-          parse_tell_reply(reply_str)
-        }
+        let (should_retry, until_opt, outcome_opt) = settle_outbound_reply(
+          ob.method,
+          ob.on_ask is Some(_),
+          read_err,
+          reply_str,
+          strict_outcome=ob.strict_outcome,
+        )
         if !should_retry {
           (hooks.on_outbound_reply)(ctx, ob.method, ob.ref_id, until_opt)
-          match ob.on_ask_done {
-            Some(cb) => if ob.method == "share.copilotLease" { cb(copilot_mesh_reply(reply_str)) } else { cb(self.parse_ask_reply(reply_str)) }
-            None => ()
+          match (ob.on_ask, outcome_opt) {
+            (Some(cb), Some(outcome)) => cb(outcome)
+            _ => ()
           }
         }
         match ob.conn_id {
@@ -1319,6 +1334,7 @@ fn DaemonLoop::on_presence_ws_open_done(self : DaemonLoop, owner_id : Int, kind 
         } else {
           self.schedule_presence_lapse(now_o)
         }
+        self.evict_revoked_outbound_conns(w_s.to_double())
         (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
         match phase {
           station_cloud::PresencePhase::Removed => ()
@@ -1378,6 +1394,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         for oi in 0..<res.outbound.length() {
           let _ = ws_client.send_text_async(owner_id, base_codec::json_stringify(res.outbound[oi]))
         }
+        self.evict_revoked_outbound_conns(w_s.to_double())
         (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
         let _ = ws_client.recv_async(owner_id)
       }
@@ -1396,6 +1413,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         } else {
           self.schedule_presence_lapse(now_c)
         }
+        self.evict_revoked_outbound_conns(w_s.to_double())
         (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
         match phase {
           station_cloud::PresencePhase::Removed => ()
@@ -1427,6 +1445,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         } else {
           self.schedule_presence_lapse(now_c)
         }
+        self.evict_revoked_outbound_conns(w_s.to_double())
         (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
         match phase {
           station_cloud::PresencePhase::Removed => ()

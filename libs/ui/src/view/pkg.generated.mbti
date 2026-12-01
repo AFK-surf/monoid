@@ -12,6 +12,30 @@ import {
 }
 
 // Values
+pub const PAINT_FADES_OR_SOFT : Int32 = 64
+
+pub const PAINT_GROUND_DRAWN : Int32 = 2
+
+pub const PAINT_GROWN_CUT : Int32 = 8
+
+pub const PAINT_LENS : Int32 = 32
+
+pub const PAINT_LIFT : Int32 = 16
+
+pub const PAINT_OVER_SCRIM : Int32 = 512
+
+pub const PAINT_RIDES_SCROLL : Int32 = 2048
+
+pub const PAINT_ROOT_STACK : Int32 = 4
+
+pub const PAINT_SECTION_SLOT : Int32 = 256
+
+pub const PAINT_STRETCH : Int32 = 128
+
+pub const PAINT_TURN : Int32 = 1
+
+pub const PAINT_WORDS_EDGE : Int32 = 1024
+
 pub let again_names : FixedArray[String]
 
 pub fn answer_marks_left() -> Bool
@@ -1457,6 +1481,7 @@ pub fn Tree::due_count(Self) -> Int32
 pub fn Tree::each_drawn(Self, (Content, Double, Double, Double) -> Unit) -> Unit
 pub fn Tree::each_drawn_laid(Self, (Content, Double, Double, Double, Double, Double, Double) -> Unit) -> Unit
 pub fn Tree::each_drawn_laid_or_past(Self, (Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int32) -> Unit
+pub fn Tree::each_drawn_laid_or_past_ord(Self, (Int32, Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int32) -> Unit
 pub fn Tree::each_drawn_scaled(Self, (Content, Double, Double, Double, Double) -> Unit, inputs_only? : Bool) -> Unit
 pub fn Tree::edge_dashed_of(Self, NodeId) -> Bool
 pub fn Tree::effect_in_view_faults(Self) -> Array[String]
@@ -1604,9 +1629,13 @@ pub fn Tree::on_way_at(Self, Int32, Double, within? : Int32) -> Bool
 pub fn Tree::opener_of(Self, NodeId) -> Opener?
 pub fn Tree::opens_first(Self, NodeId) -> Bool
 pub fn Tree::opens_first_takes(Self, NodeId) -> ((Said) -> Bool)?
+pub fn Tree::order_end_at(Self, Int32) -> Int32
+pub fn Tree::order_pos_of(Self, NodeId) -> Int32
+pub fn Tree::order_rev(Self) -> Int32
 pub fn Tree::over_all(Self, NodeId) -> Bool
 pub fn Tree::over_all_takes(Self, Double, Double) -> Bool
 pub fn Tree::over_scrim_of(Self, NodeId) -> Bool
+pub fn Tree::paint_flags_of(Self, NodeId) -> Int32
 pub fn Tree::parked_retired_count(Self) -> Int32
 pub fn Tree::passes_run(Self) -> Int32
 pub fn Tree::passes_said(Self, at? : Double, events? : Bool) -> Array[String]

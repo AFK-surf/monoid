@@ -372,6 +372,7 @@ fn chat_entry_same(a : Entry, b : Entry) -> Bool {
     (State(w1, l1, r1), State(w2, l2, r2)) => w1 == w2 && l1 == l2 && r1 == r2
     (Working(x), Working(y)) => physical_equal(x, y)
     (CacheCold(s1, st1, d1, a1), CacheCold(s2, st2, d2, a2)) => s1 == s2 && st1 == st2 && d1 == d2 && a1 == a2
+    (MoveFailed(t1, n1, e1, a1), MoveFailed(t2, n2, e2, a2)) => t1 == t2 && n1 == n2 && e1 == e2 && a1 == a2
     _ => false
   }
 }
@@ -385,7 +386,7 @@ fn chat_entry_in_place(a : Entry, b : Entry) -> Bool {
     (Said(x), Said(y)) => x.ts == y.ts && x.seq == y.seq && x.outgoing == y.outgoing && x.joined == y.joined
     (Sent(x), Sent(y)) => x.key == y.key
     (Working(x), Working(y)) => x.key == y.key
-    (State(_, _, _), State(_, _, _)) | (CacheCold(_, _, _, _), CacheCold(_, _, _, _)) | (Archived, Archived) | (Feedback, Feedback) | (Older(_), Older(_)) => true
+    (State(_, _, _), State(_, _, _)) | (CacheCold(_, _, _, _), CacheCold(_, _, _, _)) | (MoveFailed(_, _, _, _), MoveFailed(_, _, _, _)) | (Archived, Archived) | (Feedback, Feedback) | (Older(_), Older(_)) => true
     _ => false
   }
 }
@@ -549,6 +550,7 @@ priv enum ChatBodyKind {
   KState
   KWorking
   KCacheCold
+  KMoveFailed
   KArchived
   KFeedback
 }
@@ -579,6 +581,7 @@ fn chat_body_kind(e : Entry) -> ChatBodyKind {
     State(_, _, _) => KState
     Working(_) => KWorking
     CacheCold(_, _, _, _) => KCacheCold
+    MoveFailed(_, _, _, _) => KMoveFailed
     Archived => KArchived
     Feedback => KFeedback
   }
@@ -2467,6 +2470,15 @@ fn chat_body_row(
           }
         }
         frame(fn(b) { chat_cache_cold_node(b, src, here, cold) })
+      }
+      KMoveFailed => {
+        let failed = fn() {
+          match entry() {
+            MoveFailed(to_id, to_name, err, at) => Some((to_id, to_name, err, at))
+            _ => None
+          }
+        }
+        frame(fn(b) { chat_move_failed_node(b, src, here, failed) })
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
       KFeedback => frame(fn(b) { chat_feedback_node(b, src, here, to, feedback_report) })

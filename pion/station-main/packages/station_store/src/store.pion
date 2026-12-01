@@ -159,16 +159,6 @@ pub fn Store::tx_retry_busy[T](
   self.db.tx(f)
 }
 
-/// Run a read-only snapshot transaction (`BEGIN DEFERRED .. COMMIT`).
-pub fn Store::read_snapshot[T](
-  self : Store,
-  f : (sql_db::Db) -> Result[T, sql_db::SqlError],
-) -> Result[T, sql_db::SqlError] {
-  self.db.deferred_tx_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[T, sql_db::SqlError] {
-    f(self.db)
-  })
-}
-
 pub fn Store::timed_all(
   self : Store,
   by : String,
@@ -182,27 +172,6 @@ pub fn Store::timed_all(
     Ok(rows) => {
       self.tracker.record(sql, elapsed, rows.length(), by, failed=None)
       Ok(rows)
-    }
-    Err(e) => {
-      self.tracker.record(sql, elapsed, -1, by, failed=Some(e.message))
-      Err(e)
-    }
-  }
-}
-
-pub fn Store::timed_run(
-  self : Store,
-  by : String,
-  sql : String,
-  params : Array[base_codec::Json],
-) -> Result[Int, sql_db::SqlError] {
-  let t0 = host_shim::wall_ms()
-  let res = self.db.run(sql, params)
-  let elapsed = host_shim::wall_ms() - t0
-  match res {
-    Ok(n) => {
-      self.tracker.record(sql, elapsed, -1, by, failed=None)
-      Ok(n)
     }
     Err(e) => {
       self.tracker.record(sql, elapsed, -1, by, failed=Some(e.message))
@@ -1529,60 +1498,6 @@ pub let LIVE_WITNESSES_ON_PROFILES_SQL : String =
 pub let LIVE_PROFILE_OF_SESSION_SQL : String =
 "SELECT s.profile AS profile FROM sessions s WHERE s.key = ?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) LIMIT 1"
 
-pub fn Store::live_sessions_on(
-  self : Store,
-  pid : String,
-  most : Int,
-) -> Result[Array[String], sql_db::SqlError] {
-  match self.db.all(LIVE_ON_PROFILE_SQL, [base_codec::json_str(pid), base_codec::json_int(most)]) {
-    Ok(rows) => {
-      let out : Array[String] = []
-      for i in 0..<rows.length() {
-        let k = row_str(rows[i], "key", "")
-        if k.length() > 0 {
-          out.push(k)
-        }
-      }
-      Ok(out)
-    }
-    Err(e) => Err(e)
-  }
-}
-
-/// One live, non-handed-over witness session key for each profile in `pids` via `sessions_live_profile` (`#9025`).
-pub fn Store::live_witnesses_on_profiles(
-  self : Store,
-  pids : Array[String],
-) -> Result[Map[String, String], sql_db::SqlError] {
-  let out : Map[String, String] = Map::new()
-  if pids.length() == 0 {
-    return Ok(out)
-  }
-  let uniq : Array[base_codec::Json] = []
-  let seen : Map[String, Bool] = Map::new()
-  for i in 0..<pids.length() {
-    let p = pids[i]
-    if !seen.contains(p) {
-      seen.set(p, true)
-      uniq.push(base_codec::json_str(p))
-    }
-  }
-  let arr_json = base_codec::json_stringify(base_codec::json_arr(uniq))
-  match self.db.all(LIVE_WITNESSES_ON_PROFILES_SQL, [base_codec::json_str(arr_json)]) {
-    Ok(rows) => {
-      for i in 0..<rows.length() {
-        let p = row_str(rows[i], "profile", "")
-        match row_str_opt(rows[i], "key") {
-          Some(k) => if p.length() > 0 && k.length() > 0 { out.set(p, k) }
-          None => ()
-        }
-      }
-      Ok(out)
-    }
-    Err(e) => Err(e)
-  }
-}
-
 /// Profile id of `key` when currently live (unarchived and not handed away), or `None` (`#9025`).
 pub fn Store::live_profile_of(
   self : Store,
@@ -1632,147 +1547,6 @@ pub fn BorrowedProfileTracker::note_change(
       self.dirty_keys.push(session_key)
     }
   }
-}
-
-/// Reconcile dirty keys and self-heal tracked witnesses against `store`; returns the borrowed
-/// profile ids that currently have NO live sessions (unused).
-pub fn BorrowedProfileTracker::reconcile_unused(
-  self : BorrowedProfileTracker,
-  borrowed_pids : Array[String],
-  store : Store,
-) -> Result[Array[String], sql_db::SqlError] {
-  let borrowed_set : Map[String, Bool] = Map::new()
-  for i in 0..<borrowed_pids.length() {
-    borrowed_set.set(borrowed_pids[i], true)
-  }
-  // Drop profiles no longer borrowed.
-  let kept_pids : Array[String] = []
-  for i in 0..<self.witness_pids.length() {
-    let pid = self.witness_pids[i]
-    if borrowed_set.contains(pid) {
-      kept_pids.push(pid)
-    } else {
-      let _ = self.witness.remove(pid)
-    }
-  }
-  self.witness_pids.clear()
-  for i in 0..<kept_pids.length() {
-    self.witness_pids.push(kept_pids[i])
-  }
-  if borrowed_pids.length() == 0 {
-    self.dirty_keys.clear()
-    return Ok([])
-  }
-
-  let recheck : Map[String, Bool] = Map::new()
-  let recheck_list : Array[String] = []
-  let add_recheck = fn(pid : String) -> Unit {
-    if !recheck.contains(pid) {
-      recheck.set(pid, true)
-      recheck_list.push(pid)
-    }
-  }
-  for i in 0..<borrowed_pids.length() {
-    let pid = borrowed_pids[i]
-    if !self.witness.contains(pid) {
-      add_recheck(pid)
-    }
-  }
-
-  let checked : Map[String, Bool] = Map::new()
-  for i in 0..<self.dirty_keys.length() {
-    let k = self.dirty_keys[i]
-    checked.set(k, true)
-    let now_pid = match store.live_profile_of(k) {
-      Ok(p) => p
-      Err(e) => return Err(e)
-    }
-    match now_pid {
-      Some(pid) => {
-        if borrowed_set.contains(pid) {
-          if !self.witness.contains(pid) {
-            self.witness_pids.push(pid)
-          }
-          self.witness.set(pid, Some(k))
-          let _ = recheck.remove(pid)
-        }
-      }
-      None => ()
-    }
-    for wi in 0..<self.witness_pids.length() {
-      let pid = self.witness_pids[wi]
-      match self.witness.get(pid) {
-        Some(Some(w)) => {
-          let still_same = match now_pid {
-            Some(np) => np == pid
-            None => false
-          }
-          if w == k && !still_same {
-            add_recheck(pid)
-          }
-        }
-        _ => ()
-      }
-    }
-  }
-  self.dirty_keys.clear()
-
-  // Self-heal: verify each tracked witness via O(1) PK seek.
-  for wi in 0..<self.witness_pids.length() {
-    let pid = self.witness_pids[wi]
-    if recheck.contains(pid) {
-      continue
-    }
-    match self.witness.get(pid) {
-      Some(Some(w)) => {
-        if !checked.contains(w) {
-          let live_p = match store.live_profile_of(w) {
-            Ok(p) => p
-            Err(e) => return Err(e)
-          }
-          let ok_same = match live_p {
-            Some(lp) => lp == pid
-            None => false
-          }
-          if !ok_same {
-            add_recheck(pid)
-          }
-        }
-      }
-      _ => ()
-    }
-  }
-
-  let to_query : Array[String] = []
-  for i in 0..<recheck_list.length() {
-    let pid = recheck_list[i]
-    if recheck.contains(pid) {
-      to_query.push(pid)
-    }
-  }
-  if to_query.length() > 0 {
-    let found = match store.live_witnesses_on_profiles(to_query) {
-      Ok(m) => m
-      Err(e) => return Err(e)
-    }
-    for i in 0..<to_query.length() {
-      let pid = to_query[i]
-      if !self.witness.contains(pid) {
-        self.witness_pids.push(pid)
-      }
-      self.witness.set(pid, found.get(pid))
-    }
-  }
-
-  let unused : Array[String] = []
-  for i in 0..<borrowed_pids.length() {
-    let pid = borrowed_pids[i]
-    match self.witness.get(pid) {
-      Some(Some(_)) => ()
-      _ => unused.push(pid)
-    }
-  }
-  Ok(unused)
 }
 
 pub fn BorrowedProfileTracker::witness_of(self : BorrowedProfileTracker, pid : String) -> Option[String] {
@@ -1831,155 +1605,10 @@ pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db
   }
 }
 
-/// Snapshot pending message and letter `HandedToken`s merged by `at` ascending, bounded to `limit` (`#8915`).
-pub fn Store::pending_handed(
-  self : Store,
-  session : String,
-  limit : Int = 1000,
-) -> Result[Array[HandedToken], sql_db::SqlError] {
-  if limit <= 0 {
-    return Ok([])
-  }
-  let said = match self.db.all(PENDING_HANDED_MESSAGES_SQL, [base_codec::json_str(session), base_codec::json_int(limit)]) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  let letters = match self.db.all(PENDING_HANDED_LETTERS_SQL, [base_codec::json_str(session), base_codec::json_int(limit)]) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  let out : Array[HandedToken] = []
-  let mut i = 0
-  let mut j = 0
-  while out.length() < limit && (i < said.length() || j < letters.length()) {
-    let take_msg = if j >= letters.length() {
-      true
-    } else if i < said.length() {
-      row_i64(said[i], "at", 0.to_int64()) <= row_i64(letters[j], "at", 0.to_int64())
-    } else {
-      false
-    }
-    if take_msg {
-      let r = said[i]
-      out.push(HandedToken::{
-        thread: row_i64(r, "thread", 0.to_int64()),
-        n: row_i64(r, "n", 0.to_int64()),
-        apart: false,
-      })
-      i = i + 1
-    } else {
-      let r = letters[j]
-      out.push(HandedToken::{
-        thread: row_i64(r, "thread", 0.to_int64()),
-        n: row_i64(r, "n", 0.to_int64()),
-        apart: true,
-      })
-      j = j + 1
-    }
-  }
-  Ok(out)
-}
-
-/// Mark a batch of snapshotted `HandedToken`s delivered for `session` (`#8915`).
-pub fn Store::mark_handed_delivered(
-  self : Store,
-  session : String,
-  handed : Array[HandedToken],
-  at_ms : Int64,
-) -> Result[Int, sql_db::SqlError] {
-  if handed.length() == 0 {
-    return Ok(0)
-  }
-  with_write_tx(self.db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    let mut updated = 0
-    for i in 0..<handed.length() {
-      let h = handed[i]
-      let sql = if h.apart {
-        "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
-      } else {
-        "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
-      }
-      match t.run(
-        sql,
-        [
-          sql_db::int64_to_json(at_ms),
-          sql_db::int64_to_json(h.thread),
-          sql_db::int64_to_json(h.n),
-          base_codec::json_str(session),
-        ],
-      ) {
-        Ok(c) => updated = updated + c
-        Err(e) => return Err(e)
-      }
-    }
-    Ok(updated)
-  })
-}
-
-/// R9: Returns `true` iff `handed` is non-empty and EVERY token is already recorded with
-/// `delivered_at IS NOT NULL` in SQLite (`deliveries` / `letter_deliveries`), so restart
-/// recovery skips replaying stale snapshots whose deletion failed after delivery succeeded.
-pub fn Store::all_handed_delivered(
-  self : Store,
-  session : String,
-  handed : Array[HandedToken],
-) -> Bool {
-  if handed.length() == 0 {
-    return false
-  }
-  for i in 0..<handed.length() {
-    let h = handed[i]
-    let sql = if h.apart {
-      "SELECT 1 FROM letter_deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at IS NOT NULL LIMIT 1"
-    } else {
-      "SELECT 1 FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at IS NOT NULL LIMIT 1"
-    }
-    match self.db.all(
-      sql,
-      [
-        sql_db::int64_to_json(h.thread),
-        sql_db::int64_to_json(h.n),
-        base_codec::json_str(session),
-      ],
-    ) {
-      Ok(rows) => if rows.length() == 0 {
-        return false
-      }
-      Err(_) => return false
-    }
-  }
-  true
-}
-
 // ── Viewer Marks (`reads`, `hidden_chats`, `muted_chats`, `kept_chats`, `dismissed`, `pins`) ──
 
 fn store_ascii_lower(s : String) -> String {
-  let b = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32).to_byte())
-    } else {
-      sb.write_byte(b[i])
-    }
-  }
-  sb.to_string()
-}
-
-pub fn Store::read_position(
-  self : Store,
-  viewer : String,
-  thread : Int64,
-) -> Result[Int64, sql_db::SqlError] {
-  match self.db.first(
-    "SELECT n FROM reads WHERE viewer = ?1 AND thread = ?2",
-    [base_codec::json_str(viewer), sql_db::int64_to_json(thread)],
-  ) {
-    Ok(Some(row)) => Ok(row_i64(row, "n", 0.to_int64()))
-    Ok(None) => Ok(0.to_int64())
-    Err(e) => Err(e)
-  }
+  ascii_lower(s)
 }
 
 /// Moves a viewer's read position forward (never back) and returns the current value (1:1 with `store.ts` `setRead`).
@@ -2191,4 +1820,180 @@ pub fn Store::set_pin(
       Ok((anchor, None))
     }
   })
+}
+
+// ── Security-mode rig add proofs (`rig_adds`, 1:1 with `station/src/rigs/adds.ts:14-19`) ──
+
+/// Read the persisted owner-signed rig add JSON body for `(ws, rig)`, or `None` if absent.
+pub fn Store::get_rig_add(
+  self : Store,
+  ws : String,
+  rig : String,
+) -> Result[Option[String], sql_db::SqlError] {
+  match self.db.first(
+    "SELECT body FROM rig_adds WHERE ws = ?1 AND rig = ?2",
+    [base_codec::json_str(ws), base_codec::json_str(rig)],
+  ) {
+    Ok(Some(row)) => Ok(Some(row_str(row, "body")))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Persist (upsert) an owner-signed rig add JSON body for `(ws, rig)` transactionally.
+pub fn Store::put_rig_add(
+  self : Store,
+  ws : String,
+  rig : String,
+  body : String,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_put_rig_add", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.run(
+      "INSERT INTO rig_adds (ws, rig, body) VALUES (?1, ?2, ?3) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(body)],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+// ── Rig outbox (`rig_outbox`, 1:1 with Node `station/src/rigs/module.ts:43-50, 161-189`) ──
+
+pub struct RigOutboxRow {
+  pub n : Int64
+  pub ws : String
+  pub rig : String
+  pub kind : String
+  pub body : String
+}
+
+/// Enqueue a pending rig control payload (`added`, `revoke`, `release`, `settings`, `device`) transactionally.
+pub fn Store::enqueue_rig_outbox(
+  self : Store,
+  ws : String,
+  rig : String,
+  kind : String,
+  body : String,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_enqueue_rig_outbox", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if kind == "settings" {
+      match t.run(
+        "DELETE FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = 'settings'",
+        [base_codec::json_str(ws), base_codec::json_str(rig)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match t.run(
+      "INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?1, ?2, ?3, ?4)",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(kind), base_codec::json_str(body)],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Peek the oldest pending `rig_outbox` row for `(ws, rig)`.
+pub fn Store::peek_rig_outbox(
+  self : Store,
+  ws : String,
+  rig : String,
+) -> Result[Option[RigOutboxRow], sql_db::SqlError] {
+  match self.db.first(
+    "SELECT n, ws, rig, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY n LIMIT 1",
+    [base_codec::json_str(ws), base_codec::json_str(rig)],
+  ) {
+    Ok(Some(row)) => Ok(Some(RigOutboxRow::{
+      n: row_i64(row, "n", 0L),
+      ws: row_str(row, "ws"),
+      rig: row_str(row, "rig"),
+      kind: row_str(row, "kind"),
+      body: row_str(row, "body"),
+    }))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Delete a delivered (or definitively refused) `rig_outbox` row by its primary key `n`.
+pub fn Store::delete_rig_outbox(
+  self : Store,
+  n : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_delete_rig_outbox", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.run("DELETE FROM rig_outbox WHERE n = ?1", [sql_db::int64_to_json(n)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Atomically upsert `rig_adds` AND enqueue the matching `rig_outbox` row inside a single write transaction.
+/// If either write fails, the whole transaction rolls back so neither table is left half-persisted.
+pub fn Store::put_rig_add_and_enqueue_outbox(
+  self : Store,
+  ws : String,
+  rig : String,
+  add_body : String,
+  outbox_kind : String,
+  outbox_body : String,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_put_rig_add_and_outbox", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.run(
+      "INSERT INTO rig_adds (ws, rig, body) VALUES (?1, ?2, ?3) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(add_body)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    if outbox_kind == "settings" {
+      match t.run(
+        "DELETE FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = 'settings'",
+        [base_codec::json_str(ws), base_codec::json_str(rig)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match t.run(
+      "INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?1, ?2, ?3, ?4)",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(outbox_kind), base_codec::json_str(outbox_body)],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// List distinct `(ws, rig)` pairs currently having pending rows in `rig_outbox` after `(after_ws, after_rig)` (keyset cursor).
+pub fn Store::list_rig_outbox_targets(
+  self : Store,
+  after_ws : String = "",
+  after_rig : String = "",
+  limit : Int = 256,
+) -> Result[Array[(String, String)], sql_db::SqlError] {
+  let eff_limit = if limit > 0 { limit } else { 256 }
+  let sql = if after_ws.length() > 0 || after_rig.length() > 0 {
+    "SELECT DISTINCT ws, rig FROM rig_outbox WHERE (ws > ?1 OR (ws = ?1 AND rig > ?2)) ORDER BY ws, rig LIMIT ?3"
+  } else {
+    "SELECT DISTINCT ws, rig FROM rig_outbox ORDER BY ws, rig LIMIT ?1"
+  }
+  let params = if after_ws.length() > 0 || after_rig.length() > 0 {
+    [base_codec::json_str(after_ws), base_codec::json_str(after_rig), sql_db::int64_to_json(eff_limit.to_int64())]
+  } else {
+    [sql_db::int64_to_json(eff_limit.to_int64())]
+  }
+  match self.db.all(sql, params) {
+    Ok(rows) => {
+      let out : Array[(String, String)] = []
+      for i in 0..<rows.length() {
+        out.push((row_str(rows[i], "ws"), row_str(rows[i], "rig")))
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e)
+  }
 }

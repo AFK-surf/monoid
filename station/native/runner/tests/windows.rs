@@ -527,6 +527,39 @@ fn an_npm_shim_runs_its_script_with_node_so_a_newline_in_an_argument_gets_throug
 }
 
 #[test]
+fn a_bat_call_forwarder_with_comments_and_endlocal_unshims_multiline_args() {
+    let bin = tmpdir("bat-shim-bin");
+    let npm = bin.join("npm");
+    fs::create_dir_all(npm.join("node_modules").join("said")).unwrap();
+    fs::write(npm.join("node_modules").join("said").join("cli.js"), "process.stdout.write(JSON.stringify(process.argv.slice(2)))").unwrap();
+    fs::write(npm.join("said.cmd"), NPM_SHIM).unwrap();
+    fs::write(
+        bin.join("said.bat"),
+        format!(
+            "@echo off\r\nsetlocal\r\nREM forwarder\r\n:: comment\r\ncall \"{}\" %*\r\nendlocal\r\nexit /b %ERRORLEVEL%\r\n",
+            npm.join("said.cmd").display()
+        ),
+    )
+    .unwrap();
+    let dir = tmpdir("bat-shim");
+    let path = format!("{};{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut child = Command::new(BIN)
+        .args(["--dir", dir.to_str().unwrap(), "--id", "a", "--", "said", "two\nlines", "three\r\nlines"])
+        .env("PATH", path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let info = ready_line(child.stdout.take().unwrap());
+    let runner = Runner { dir, info, child: Some(child) };
+    let mut client = runner.connect();
+    client.send(json!({"op": "attach"}));
+    let ([out, _], exit) = client.until_exit([0, 0]);
+    assert_eq!(String::from_utf8_lossy(&out), r#"["two\nlines","three\r\nlines"]"#);
+    assert_eq!(exit["code"], 0);
+    let _ = fs::remove_dir_all(&bin);
+}
+
+#[test]
 fn what_the_starter_holds_inheritable_is_not_held_by_the_runner_or_its_agent() {
     // A pipe's write end the starter has as inheritable (as Node's own stdio is when it starts the runner): Windows hands
     // it down, and the runner (and so its agent) would keep it open while they live.

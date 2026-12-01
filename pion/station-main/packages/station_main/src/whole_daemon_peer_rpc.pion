@@ -1,3 +1,4 @@
+import "station_common"
 // `WholeDaemonRuntime` station-to-station peer RPCs and peer RPC streams (`whole_daemon_runtime.pion`).
 
 import "base_codec"
@@ -16,10 +17,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
   match self.state_opt {
     Some(st) => {
       let req = auth.env.request
-      let method = match base_codec::json_get(req, "method") {
-        Some(base_codec::Json::Str(m)) => m
-        _ => ""
-      }
+      let method = station_common::json_str_field(req, "method").unwrap_or("")
       let ws = auth.env.workspace
       let is_outside = match auth.route {
         station_mesh::PeerRouteTarget::BusOutside(_) => true
@@ -27,7 +25,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       }
       if is_outside {
         if method == "describe" || method.starts_with("xshare.") {
-          match w17e4d_handle_xshare_peer_rpc(ctx, st, auth.remote_id, ws, req, true) {
+          match xshare_handle_peer_rpc(ctx, st, auth.remote_id, ws, req, true) {
             XsharePeerRpcOutcome::Reply(res_j) => {
               let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
               ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
@@ -52,7 +50,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         return
       }
       if method.starts_with("xshare.") {
-        match w17e4d_handle_xshare_peer_rpc(ctx, st, auth.remote_id, ws, req, false) {
+        match xshare_handle_peer_rpc(ctx, st, auth.remote_id, ws, req, false) {
           XsharePeerRpcOutcome::Reply(res_j) => {
             let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
             ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
@@ -161,20 +159,34 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       if method == "share.changed" {
         // The share protocol retains responsibility for accepting moves and updating profiles.
         // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
-        let changed_id = json_str_field(req, "id")
+        let changed_id = station_common::json_str_field(req, "id").unwrap_or("")
         st.copilot.forget(auth.remote_id, changed_id)
       }
       if method == "share.autoChats" || method == "share.copilotInvalidate" {
         if method == "share.autoChats" {
-          st.copilot.auto_peers.set(auth.remote_id, json_bool_field(req, "acceptAutoChats") && !json_bool_field(req, "tasksOnly"))
+          st.copilot.auto_peers.set(auth.remote_id, station_common::json_bool_field(req, "acceptAutoChats").unwrap_or(false) && !station_common::json_bool_field(req, "tasksOnly").unwrap_or(false))
           copilot_recheck_recipients(ctx, st)
-        } else { st.copilot.forget(auth.remote_id, json_str_field(req, "id")) }
+        } else { st.copilot.forget(auth.remote_id, station_common::json_str_field(req, "id").unwrap_or("")) }
         let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])
         ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(answer, false, v2_bytes), None, v2_bytes, is_front)
         return
       }
       if method == "share.copilotLease" {
         copilot_host_lease(ctx, st, auth, sid, v2_bytes, is_front)
+        return
+      }
+      if method == "rig.add" {
+        match handle_rig_add_peer_rpc_with(ctx.cloud, ctx.rig_adds, Some(st.rig_meet_tracker), ws, req, now_secs_sync) {
+          Ok(res_j) => {
+            rig_meet_look(st.rig_meet_tracker, ctx, now_secs_sync)
+            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          Err(msg) => {
+            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+        }
         return
       }
       if method == "share.lend" {
@@ -185,14 +197,8 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       // Roster station HTTP-over-RPC: strictly read-only `AuthenticatedStation` (`role: "viewer"`).
       // NEVER trusts self-asserted email/role headers; write routes (e.g. `POST /sessions`) MUST return `403`.
       if method == "http" {
-        let http_method = match base_codec::json_get(req, "httpMethod") {
-          Some(base_codec::Json::Str(m)) => m
-          _ => "GET"
-        }
-        let path = match base_codec::json_get(req, "path") {
-          Some(base_codec::Json::Str(p)) => p
-          _ => "/status"
-        }
+        let http_method = station_common::json_str_field(req, "httpMethod").unwrap_or("GET")
+        let path = station_common::json_str_field(req, "path").unwrap_or("/status")
         let hdrs = parse_admin_headers(base_codec::json_get(req, "headers"))
         let body_bytes = match bin_opt {
           Some(b) => b
@@ -275,7 +281,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         let root = match resolve_drive_root_for_ws(
           st.core,
           ws,
-          match base_codec::json_get(req, "root") { Some(base_codec::Json::Str(s)) => Some(s), _ => None },
+          station_common::json_str_field(req, "root"),
         ) {
           Ok(r) => r
           Err(msg) => {
@@ -519,10 +525,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
           _ => 0L
         }
-        let fname = match base_codec::json_get(rf, "file") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        let fname = station_common::json_str_field(rf, "file").unwrap_or("")
         let offset = match base_codec::json_get(rf, "offset") {
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
           _ => 0L
@@ -607,6 +610,9 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       let params_form = station_rules_bridge::base_to_form(req)
       match st.core.handle_peer_rpc(auth.remote_id, ws, method, params_form, now_w) {
         Ok(res_form) => {
+          if method.starts_with("rig.") {
+            self.recheck_live_proxy_streams(ctx, st, (now_w / 1000L).to_double(), false)
+          }
           let res_base = station_rules_bridge::form_to_base(res_form)
           let reply_b = station_mesh::encode_peer_answer_ok(res_base, false, v2_bytes)
           ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
@@ -628,15 +634,12 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
         return StreamStartAction::Reject("station handover in progress")
       }
       let req = auth.env.request
-      let method = match base_codec::json_get(req, "method") {
-        Some(base_codec::Json::Str(m)) => m
-        _ => ""
-      }
+      let method = station_common::json_str_field(req, "method").unwrap_or("")
       if method == "drive.upload" {
         let root = match resolve_drive_root_for_ws(
           st.core,
           auth.env.workspace,
-          match base_codec::json_get(req, "root") { Some(base_codec::Json::Str(s)) => Some(s), _ => None },
+          station_common::json_str_field(req, "root"),
         ) {
           Ok(r) => r
           Err(msg) => return StreamStartAction::Reject(msg)
@@ -657,10 +660,7 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
           _ => return StreamStartAction::Reject("total is required")
         }
-        let replace = match base_codec::json_get(req, "replace") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
+        let replace = station_common::json_bool_field(req, "replace").unwrap_or(false)
         st.drive_rpc_puts.set(
           sid,
           WholeDriveRpcPutState::{
@@ -719,10 +719,7 @@ fn WholeDaemonRuntime::on_stream_chunk(self : WholeDaemonRuntime, _ctx : DaemonC
         }
         None => match replica_daemon_on_stream_chunk(st, sid, chunk) {
           Some(r) => r
-          None => match st.rig_put_streams.get(sid) {
-            Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk, hooks=whole_peer_os_dispatch_hooks())
-            None => Err("streaming upload state missing")
-          }
+          None => Err("streaming upload state missing")
         }
       }
     }
@@ -749,16 +746,7 @@ fn WholeDaemonRuntime::on_stream_end(self : WholeDaemonRuntime, ctx : DaemonCtx,
         }
         None => ()
       }
-      if replica_daemon_on_stream_end(ctx, st, sid, v2_bytes, is_front) {
-        return
-      }
-      match st.rig_put_streams.get(sid) {
-        Some((put_st, target_rel)) => {
-          st.rig_put_streams.remove(sid)
-          finalize_whole_streaming_put(ctx, st.core, sid, put_st, target_rel, v2_bytes, is_front)
-        }
-        None => ()
-      }
+      let _ = replica_daemon_on_stream_end(ctx, st, sid, v2_bytes, is_front)
     }
     None => ()
   }
@@ -769,13 +757,6 @@ fn WholeDaemonRuntime::on_stream_abort(self : WholeDaemonRuntime, _ctx : DaemonC
     Some(st) => {
       st.drive_rpc_puts.remove(sid)
       replica_daemon_on_stream_abort(st, sid)
-      match st.rig_put_streams.get(sid) {
-        Some((put_st, _)) => {
-          cleanup_whole_streaming_put(st.core.remote.fs, put_st, hooks=whole_peer_os_dispatch_hooks())
-          st.rig_put_streams.remove(sid)
-        }
-        None => ()
-      }
     }
     None => ()
   }

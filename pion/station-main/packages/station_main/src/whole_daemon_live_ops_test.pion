@@ -20,7 +20,7 @@ import "station_ops"
 import "station_whole"
 
 test "wave17d2 r3: workspaces.join prepares /v1/stations/join with locks:true and preserves original workspace" {
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cfs = mem.as_fs()
   let data = "/tmp/w17d2-join-test"
   let seed = Bytes::new(32)
@@ -93,7 +93,7 @@ test "wave17d2 r3: AdminApi async idempotency claim, in-flight 409 conflict, and
   let host = station_api::ApiHost::stub()
   let seen = station_api::SeenStore::empty()
   let admin = station_api::AdminApi::new(host, seen, "9999")
-  let viewer = station_api::Viewer::owner("alice@example.com", "ws-1")
+  let viewer = test_viewer_owner("alice@example.com", "ws-1")
   let hdrs = [http1::Header::{ name: "Idempotency-Key", value: "idem-async-1" }]
 
   // 1. First claim succeeds
@@ -199,7 +199,7 @@ test "wave17d2 r4: profile logins manager is completely isolated from machine lo
 }
 
 test "wave17d2 r4: updates.check feed URL uses station_cli::feed_url, live_version_newer, and executable probe" {
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cfs = mem.as_fs()
   mem.files.set(station_cloud::state_path("/tmp/w17d2-feed"), "{\"origin\":\"https://api.still.fail\",\"workspace\":\"ws-1\",\"name\":\"Box\",\"peers\":[],\"joined\":[]}")
   let st_opt = match station_cloud::read_state("/tmp/w17d2-feed", cfs) {
@@ -257,7 +257,7 @@ test "wave17d2 r4: downgraded member rejected before idempotency replay" {
   let host = station_api::ApiHost::stub()
   let seen = station_api::SeenStore::empty()
   let admin = station_api::AdminApi::new(host, seen, "9999")
-  let owner = station_api::Viewer::owner("alice@example.com", "ws-1")
+  let owner = test_viewer_owner("alice@example.com", "ws-1")
   let downgraded_member = station_api::Viewer::member("alice@example.com", "ws-1")
   let hdrs = [http1::Header::{ name: "Idempotency-Key", value: "idem-downgrade-1" }]
 
@@ -381,7 +381,7 @@ test "wave17e4b: durable join constants, CloudStore::reload, PeerAuthPolicy::set
     panic("JOIN_TOK_HTTP_OPEN/READ outside allocated 5310..5319 range")
   }
   // Verify CloudStore::reload picks up newly joined workspace written to cloud.json
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cfs = mem.as_fs()
   let data = "/tmp/w17e4b-reload-test"
   mem.files.set(station_cloud::state_path(data), "{\"origin\":\"https://api.still.fail\",\"workspace\":\"ws-home\",\"workspaceName\":\"Home\",\"name\":\"Box\",\"peers\":[],\"joined\":[]}")
@@ -432,7 +432,7 @@ test "wave17e4b: durable join constants, CloudStore::reload, PeerAuthPolicy::set
     join_id: 77L,
     waiter_sid: Some(999L),
     conn_id: 1L,
-    viewer: station_api::Viewer::owner("alice@example.com", "ws-home"),
+    viewer: test_viewer_owner("alice@example.com", "ws-home"),
     lang: station_api::Lang::En,
     method_name: "POST",
     norm_path: "/workspaces/join",
@@ -609,8 +609,10 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
       next_at_ms: 1000L,
       created_at_ms: 1000L,
       max_retry_ms: 15000L,
-      on_ask_done: None,
+      on_ask: None,
+      strict_outcome: false,
       use_v2_bytes: false,
+      has_bytes: false,
     },
     OutboundTell::{
       ask_id: 2L,
@@ -623,8 +625,10 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
       next_at_ms: 1000L,
       created_at_ms: 1000L,
       max_retry_ms: TELL_RETRY_MAX_MS,
-      on_ask_done: None,
+      on_ask: None,
+      strict_outcome: false,
       use_v2_bytes: false,
+      has_bytes: false,
     },
   ]
   let expired = expire_queued_outbound_tells(q, 16000L)
@@ -703,5 +707,66 @@ test "wave17e4c R6: shared BgSidAllocator yields strictly unique negative SIDs f
   }
   if post_login_sid != -1L || oauth_refresh_sid != -2L || second_quota_sid != -3L {
     panic("expected monotonic -1, -2, -3 sequence")
+  }
+}
+
+test "P1-3 & P1-4: merge_login_history_json preserves prior Node entries and compute_allowed_workspaces fails closed when removed" {
+  // 1. merge_login_history_json keeps newest in-memory entries, preserves non-duplicate prior entries, and caps at max_items
+  let existing = "[{\"id\":\"old-1\",\"state\":\"done\"},{\"id\":\"dup-1\",\"state\":\"failed\"},{\"id\":\"old-2\",\"state\":\"done\"}]"
+  let cur = [
+    base_codec::json_obj([("id", base_codec::json_str("new-1")), ("state", base_codec::json_str("done"))]),
+    base_codec::json_obj([("id", base_codec::json_str("dup-1")), ("state", base_codec::json_str("done"))]),
+  ]
+  match merge_login_history_json(existing, cur, max_items=3) {
+    base_codec::Json::Arr(xs) => {
+      if xs.length() != 3 {
+        panic("expected 3 merged history items, got " + xs.length().to_string())
+      }
+      if station_common::json_str_field(xs[0], "id") != Some("new-1")
+      || station_common::json_str_field(xs[1], "id") != Some("dup-1")
+      || station_common::json_str_field(xs[1], "state") != Some("done")
+      || station_common::json_str_field(xs[2], "id") != Some("old-1") {
+        panic("unexpected merged history order or dedup result: " + base_codec::json_stringify(base_codec::json_arr(xs)))
+      }
+    }
+    _ => panic("merge_login_history_json must return Json::Arr")
+  }
+
+  // 2. compute_allowed_workspaces: unenrolled -> ["local"], enrolled -> full workspaces only, removed -> []
+  let mem_fs = station_cloud::CloudFs::{
+    read_text: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    write_private_text: fn(_p : String, _t : String) -> Result[Unit, String] { Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(_p : String) -> Bool { false },
+  }
+  let cs = station_cloud::CloudStore::open("/tmp/test-allowed-ws", mem_fs)
+  let unenrolled = compute_allowed_workspaces(cs, 1000.0)
+  if unenrolled.length() != 1 || unenrolled[0] != "local" {
+    panic("unenrolled compute_allowed_workspaces must be [\"local\"]")
+  }
+  let raw_state = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"ws-home\",\"workspace_name\":\"Home\",\"name\":\"s1\",\"relay_url\":\"\",\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[],\"joined\":[{\"workspace\":\"ws-full\",\"workspace_name\":\"Full\",\"name\":\"s1\",\"peers\":[],\"revocations\":[]},{\"workspace\":\"ws-rig\",\"workspace_name\":\"Rig\",\"name\":\"s1\",\"peers\":[],\"revocations\":[],\"rig\":{\"owner\":\"o1\",\"owner_email\":\"o@example.com\",\"owner_name\":\"O\",\"person\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}}]}"
+  let files : Map[String, String] = Map::new()
+  files.set(station_cloud::state_path("/tmp/test-allowed-ws", sep="/"), raw_state)
+  let fs_enrolled = station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(files.get(p)) },
+    write_private_text: fn(p : String, t : String) -> Result[Unit, String] { files.set(p, t); Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { files.get(p).is_some() },
+  }
+  let cs2 = station_cloud::CloudStore::open("/tmp/test-allowed-ws", fs_enrolled)
+  let enrolled_ws = compute_allowed_workspaces(cs2, 1000.0)
+  if enrolled_ws.length() != 2 || !enrolled_ws.contains("ws-home") || !enrolled_ws.contains("ws-full") || enrolled_ws.contains("ws-rig") {
+    panic("enrolled compute_allowed_workspaces must include full workspaces only")
+  }
+  let raw_removed = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"ws-home\",\"workspace_name\":\"Home\",\"name\":\"s1\",\"relay_url\":\"\",\"removed_at\":1000,\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[],\"joined\":[]}"
+  files.set(station_cloud::state_path("/tmp/test-allowed-ws", sep="/"), raw_removed)
+  let cs3 = station_cloud::CloudStore::open("/tmp/test-allowed-ws", fs_enrolled)
+  let removed_ws = compute_allowed_workspaces(cs3, 1000.0)
+  if removed_ws.length() != 0 {
+    panic("removed station compute_allowed_workspaces must fail closed with []")
   }
 }

@@ -151,6 +151,7 @@ extern "C" fn sts_clone_file_only(src : Ptr, dst : Ptr, excl : Int) -> Int
 extern "C" fn sts_clone_tree(src_dir : Ptr, dst_dir : Ptr) -> Int
 extern "C" fn sts_runner_sock_send_verified(sock_path : Ptr, expected_pid : Int, data : Ptr, len : Int64, timeout_ms : Int) -> Int
 extern "C" fn sts_selftest_verified_send_cancel() -> Int
+extern "C" fn sts_win_ask_launcher(pid : Int, op : Ptr) -> Int
 
 extern "C" fn sts_peer_process(fd : Int, out_len : Ptr) -> Ptr
 extern "C" fn sts_process_usage(pids : Ptr, count : Int, out_len : Ptr) -> Ptr
@@ -245,8 +246,9 @@ extern "C" fn sts_file_fsync_publish_noreplace_async(
 ) -> Int
 extern "C" fn sts_fsync_cancel(event_id : Int64) -> Int
 extern "C" fn sts_fsync_slot_active(event_id : Int64) -> Int
+extern "C" fn sts_sys_fs_hooks() -> Ptr
+extern "C" fn sts_fs_register_sys_hooks(hooks : Ptr) -> Unit
 extern "C" fn sts_exec_replace(program : Ptr, argv_nul : Ptr, argv_len : Int64) -> Int
-extern "C" fn sts_utimes_now(path : Ptr) -> Int
 extern "C" fn sts_utimes_dir_children_now(dir_path : Ptr) -> Int
 extern "C" fn sts_cleanup_stale_tar_extracts_dir(tmp_dir : Ptr, now_ms : Int64, min_age_ms : Int64) -> Int
 extern "C" fn sts_free(ptr : Ptr) -> Unit
@@ -323,11 +325,7 @@ pub enum SysEvent {
 // ---------------------------------------------------------------------------
 
 fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn slice_bytes(b : Bytes, start : Int, len : Int) -> Bytes {
@@ -335,12 +333,7 @@ fn slice_bytes(b : Bytes, start : Int, len : Int) -> Bytes {
     return Bytes::new(0)
   }
   let end = if start + len > b.length() { b.length() } else { start + len }
-  let actual = end - start
-  let out = Bytes::new(actual)
-  for i in 0..<actual {
-    out[i] = b[start + i]
-  }
-  out
+  b.slice(start, end)
 }
 
 fn read_u16_le(b : Bytes, off : Int) -> Int {
@@ -1441,15 +1434,13 @@ pub fn file_rw_close(handle : Int64) -> Bool {
   sts_file_rw_close(handle) != 0
 }
 
-/// Take ownership of an open writable handle, run `fsync`/`FlushFileBuffers` + close on a bounded
-/// detached worker thread, and emit `SysEvent::FsyncDone(rc)` (`rc == 0` ok) on `event_id`.
+/// Async `fsync`+close on writable handle; emits `SysEvent::FsyncDone(rc)` on `event_id`.
 pub fn file_fsync_close_async(event_id : Int64, handle : Int64) -> Bool {
+  sts_fs_register_sys_hooks(sts_sys_fs_hooks())
   sts_file_fsync_close_async(event_id, handle) != 0
 }
 
-/// Take ownership of an open writable `.part` handle, run `fsync` + identity-verified atomic
-/// no-replace publish (`part_rel` -> `dst_rel` under `root`) + close on a bounded detached worker thread,
-/// and emit `SysEvent::FsyncDone(rc)` (`0` ok, `-7` EEXIST, `-5` symlink/replaced staging, `-1` IO error).
+/// Async `fsync`+identity-verified atomic no-replace publish (`part_rel` -> `dst_rel` under `root`).
 pub fn file_fsync_publish_noreplace_async(
   event_id : Int64,
   handle : Int64,
@@ -1457,6 +1448,7 @@ pub fn file_fsync_publish_noreplace_async(
   part_rel : String,
   dst_rel : String,
 ) -> Bool {
+  sts_fs_register_sys_hooks(sts_sys_fs_hooks())
   let ok = sts_file_fsync_publish_noreplace_async(
     event_id,
     handle,
@@ -1470,7 +1462,7 @@ pub fn file_fsync_publish_noreplace_async(
   ok != 0
 }
 
-/// Atomically cancel an in-flight `file_fsync_publish_noreplace_async` task before it publishes.
+/// Cancel an in-flight `file_fsync_publish_noreplace_async` task before it publishes.
 pub fn fsync_cancel(event_id : Int64) -> Bool {
   sts_fsync_cancel(event_id) != 0
 }
@@ -1480,8 +1472,7 @@ pub fn fsync_slot_active(event_id : Int64) -> Bool {
   sts_fsync_slot_active(event_id) != 0
 }
 
-/// Exclusively create a new regular file under `root` (`O_CREAT|O_EXCL|O_NOFOLLOW` / `CREATE_NEW`),
-/// walking parents with `O_DIRECTORY|O_NOFOLLOW`. Returns `Err(-7)` on `EEXIST`, `Err(-5)` on symlink/escape.
+/// Exclusively create a regular file under `root` (`-7` EEXIST, `-5` symlink/escape).
 pub fn create_excl_under_nofollow(root : String, rel : String, mode : Int = 384) -> Result[Unit, Int] {
   let rc = sts_create_excl_under_nofollow(root.as_cstr(), rel.as_cstr(), mode)
   let _ = root.length()
@@ -2146,13 +2137,6 @@ pub fn resolve_host_all_async(event_id : Int64, host : String) -> Bool {
   ok != 0
 }
 
-/// Update a file or directory's atime/mtime to current wall time (`utimes(path, NULL)` / `SetFileTime`).
-pub fn utimes_now(path : String) -> Bool {
-  let rc = sts_utimes_now(path.as_cstr())
-  let _ = path.length()
-  rc == 1
-}
-
 /// Open `dir_path` with O_DIRECTORY|O_NOFOLLOW and refresh mtime of each non-symlink
 /// child and the directory itself via dirfd-relative `utimensat`/`futimens`.
 pub fn utimes_dir_children_now(dir_path : String) -> Bool {
@@ -2279,4 +2263,12 @@ pub fn runner_sock_send_verified(sock_path : String, expected_pid : Int, payload
 /// selftest (4 deterministic interleavings). Returns `0` on pass.
 pub fn selftest_verified_send_cancel() -> Int {
   sts_selftest_verified_send_cancel()
+}
+
+/// Windows: send `{"op":"<op>"}\n` to `\\.\pipe\stillfail-launcher-<pid>` after verifying peer PID.
+/// Returns 0 on success, -1 on failure (or on Unix).
+pub fn win_ask_launcher(pid : Int, op : String) -> Int {
+  let rc = sts_win_ask_launcher(pid, op.as_cstr())
+  let _ = op.length()
+  rc
 }

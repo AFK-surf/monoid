@@ -2,6 +2,7 @@
 // 1:1 with `station/src/cli.ts` (`enroll`, `staysIn`, `isRig`, `redeem`) and `station/src/main.ts`.
 
 import "base_codec"
+import "station_common"
 import "station_cloud"
 import "station_ops"
 import "station_rules_bridge"
@@ -9,39 +10,7 @@ import "station_rules_bridge"
 /// Whether this station is in a workspace and not removed from it (`staysIn`).
 pub fn stays_in(data : String, ports : CliPorts) -> Bool {
   match station_cloud::read_state(data, ports.cloud_fs, sep=ports.sep) {
-    Ok(Some(st)) => st.workspace != "" && match st.removed_at {
-      Some(_) => false
-      None => true
-    }
-    _ => false
-  }
-}
-
-/// Whether this machine is rig-only now (in at least one workspace and every workspace is tasks-only).
-pub fn is_rig_only(data : String, ports : CliPorts) -> Bool {
-  match station_cloud::read_state(data, ports.cloud_fs, sep=ports.sep) {
-    Ok(Some(st)) => {
-      if st.workspace == "" {
-        return false
-      }
-      match st.removed_at {
-        Some(_) => return false
-        None => ()
-      }
-      match st.rig {
-        None => return false
-        Some(_) => ()
-      }
-      let mut i = 0
-      while i < st.joined.length() {
-        match st.joined[i].rig {
-          None => return false
-          Some(_) => ()
-        }
-        i = i + 1
-      }
-      true
-    }
+    Ok(Some(st)) => st.workspace != "" && st.removed_at.is_none()
     _ => false
   }
 }
@@ -50,13 +19,8 @@ fn json_str_array(j : Option[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
   match j {
     Some(base_codec::Json::Arr(xs)) => {
-      let mut i = 0
-      while i < xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => ()
-        }
-        i = i + 1
+      for i in 0..<xs.length() {
+        match xs[i] { base_codec::Json::Str(s) => out.push(s), _ => () }
       }
     }
     _ => ()
@@ -158,36 +122,17 @@ pub fn enroll_station(
     Ok(k) => k
     Err(e) => return Err(e)
   }
-  let is_rig = match rig_hash {
-    Some(_) => true
-    None => false
-  }
+  let is_rig = rig_hash.is_some()
   // Refuse switching station <-> rig while still in a workspace.
   let was_opt = if (ports.cloud_fs.exists)(station_cloud::state_path(data, sep=ports.sep)) {
-    match station_cloud::read_state(data, ports.cloud_fs, sep=ports.sep) {
-      Ok(s) => s
-      Err(_) => None
-    }
-  } else {
-    None
-  }
+    match station_cloud::read_state(data, ports.cloud_fs, sep=ports.sep) { Ok(s) => s, Err(_) => None }
+  } else { None }
   match was_opt {
-    Some(was) => {
-      let active = was.workspace != "" && match was.removed_at {
-        Some(_) => false
-        None => true
-      }
-      let was_rig = match was.rig {
-        Some(_) => true
-        None => false
-      }
-      if active && was_rig != is_rig {
-        let ws_label = if was.workspace_name != "" { was.workspace_name } else { was.workspace }
-        let msg_key = if was_rig { "station.cli.rig.isRig" } else { "station.cli.rig.isStation" }
-        return Err(i18n.tr(i18n.lang, msg_key, [("workspace", ws_label)]))
-      }
+    Some(was) if was.workspace != "" && was.removed_at.is_none() && was.rig.is_some() != is_rig => {
+      let ws_label = if was.workspace_name != "" { was.workspace_name } else { was.workspace }
+      return Err(i18n.tr(i18n.lang, if was.rig.is_some() { "station.cli.rig.isRig" } else { "station.cli.rig.isStation" }, [("workspace", ws_label)]))
     }
-    None => ()
+    _ => ()
   }
 
   let body = match redeem_enroll(origin, token, provider, key, version, is_rig, ports) {
@@ -199,27 +144,10 @@ pub fn enroll_station(
     None => None
     Some(person_hash) => {
       let rig_obj = base_codec::json_get(body, "rig")
-      let owner = match rig_obj {
-        Some(ro) => cli_json_str(base_codec::json_get(ro, "owner"), "")
-        None => ""
-      }
-      if owner == "" {
-        return Err(plane.name + " did not say whose rig this is")
-      }
-      let owner_email = match rig_obj {
-        Some(ro) => cli_json_str(base_codec::json_get(ro, "owner_email"), "")
-        None => ""
-      }
-      let owner_name = match rig_obj {
-        Some(ro) => cli_json_str(base_codec::json_get(ro, "owner_name"), "")
-        None => ""
-      }
-      Some(station_cloud::RigSelf::{
-        owner: owner,
-        owner_email: owner_email,
-        owner_name: owner_name,
-        person: person_hash,
-      })
+      let rf = fn(k : String) -> String { match rig_obj { Some(ro) => cli_json_str(base_codec::json_get(ro, k), ""), None => "" } }
+      let owner = rf("owner")
+      if owner == "" { return Err(plane.name + " did not say whose rig this is") }
+      Some(station_cloud::RigSelf::{ owner: owner, owner_email: rf("owner_email"), owner_name: rf("owner_name"), person: person_hash })
     }
   }
 
@@ -469,7 +397,7 @@ pub fn run_enroll_command(
           }
           None => ()
         }
-        CliResult::ok(cli_join(lines, "\n") + "\n")
+        CliResult::ok(station_common::join_strings(lines, "\n") + "\n")
       }
       Err(e) => {
         let prefix = if stay {
@@ -541,7 +469,7 @@ pub fn run_enroll_command(
           }
           None => ()
         }
-        CliResult::ok(cli_join(lines, "\n") + "\n")
+        CliResult::ok(station_common::join_strings(lines, "\n") + "\n")
       }
       Err(e) => CliResult::err(1, "Error: " + e + "\n")
     }

@@ -9,6 +9,11 @@ import "sessions_core"
 
 /// Deadline for `node.open` before it is given up (FB-34; `actor_run.mbt:2245`).
 pub let OPEN_TIMEOUT_MS : Double = 120000.0
+pub let HERMES_OPEN_TIMEOUT_MS : Double = 600000.0
+
+pub fn open_timeout_ms_for_runtime(runtime : String) -> Double {
+  if runtime == "hermes" { HERMES_OPEN_TIMEOUT_MS } else { OPEN_TIMEOUT_MS }
+}
 
 /// Maximum profiles tried in a chain of `auth_retry` / `open_over` attempts (FB-44; `actor_run.mbt:2319`).
 pub let AUTH_TRIED_MOST : Int = 16
@@ -40,13 +45,6 @@ fn json_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
 fn is_json_null(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Null => true
-    _ => false
-  }
-}
-
-fn is_json_true_val(v : base_codec::Json) -> Bool {
-  match v {
-    base_codec::Json::Bool(true) => true
     _ => false
   }
 }
@@ -88,17 +86,11 @@ fn opt_str_is(v : Option[String], expected : String) -> Bool {
 }
 
 fn str_or(v : Option[String], fallback : String) -> String {
-  match v {
-    Some(s) => s
-    None => fallback
-  }
+  (v).unwrap_or(fallback)
 }
 
 fn num_or(v : Option[Double], fallback : Double) -> Double {
-  match v {
-    Some(n) => n
-    None => fallback
-  }
+  (v).unwrap_or(fallback)
 }
 
 fn parse_double_or_zero(s : String) -> Double {
@@ -294,7 +286,8 @@ pub fn ActorsGen::rpc_open_k(
   let epoch = self.gen.counters.epoch
   self.host.hub_asked.set(id, sessions_core::HubAskedEntry::{ epoch: epoch, deferred: d })
   a.opening_rpc = Some(id)
-  let timer_id = self.arm_open_timeout_timer(a, OPEN_TIMEOUT_MS, id)
+  let open_timeout = open_timeout_ms_for_runtime(a.runtime)
+  let timer_id = self.arm_open_timeout_timer(a, open_timeout, id)
   self.mirror(a)
   self.gen.counters.active = self.gen.counters.active - 1
   let full_args : Array[base_codec::Json] = []
@@ -466,10 +459,7 @@ pub fn ActorsGen::open_over_k(
                     return
                   }
                   let already = array_contains_str(a.auth_tried, id)
-                  let err_msg = match sessions_core::jget(j, "message") {
-                    Some(v) => v
-                    None => sessions_core::jstr("")
-                  }
+                  let err_msg = (sessions_core::jget(j, "message")).unwrap_or(sessions_core::jstr(""))
                   self.deps_k(
                     a,
                     "recheck",
@@ -505,10 +495,7 @@ pub fn ActorsGen::open_over_k(
                                       ("profile", sessions_core::jstr(id)),
                                       (
                                         "error",
-                                        match sessions_core::jget(j, "message") {
-                                          Some(m) => m
-                                          None => sessions_core::jstr("")
-                                        },
+                                        (sessions_core::jget(j, "message")).unwrap_or(sessions_core::jstr("")),
                                       ),
                                     ],
                                   )
@@ -868,14 +855,8 @@ pub fn ActorsGen::catch_up_k(
                             base_codec::Json::Obj(_) => {
                               a.running_identity = identity
                               self.mirror(a)
-                              let model_v = match sessions_core::jget(identity, "model") {
-                                Some(v) => v
-                                None => sessions_core::jstr("")
-                              }
-                              let effort_v = match sessions_core::jget(identity, "effort") {
-                                Some(v) => v
-                                None => sessions_core::jstr("")
-                              }
+                              let model_v = (sessions_core::jget(identity, "model")).unwrap_or(sessions_core::jstr(""))
+                              let effort_v = (sessions_core::jget(identity, "effort")).unwrap_or(sessions_core::jstr(""))
                               self.log(a, "info", "session process takes the change in place", [
                                 ("model", model_v),
                                 ("effort", effort_v),

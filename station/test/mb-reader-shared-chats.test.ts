@@ -205,3 +205,98 @@ test("the MoonBit reader reads the shared chat list as the worker does", { skip:
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("personal Comma tasks belong to the connect owner's mine list, while CFT tasks do not", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-comma-mine-"));
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    connects: [
+      { id: "comma@st1", kind: "comma", createdBy: { id: "Alice@Example.com", name: "Alice" }, comma: { server: "https://salix.example.com", product: "personal" } },
+      { id: "comma-cft", kind: "comma", createdBy: { id: "admin@example.com", name: "Admin" }, comma: { server: "https://salix.example.com", product: "cft" } },
+      { id: "comma-legacy", kind: "comma", createdBy: { id: "legacy@example.com", name: "Legacy" }, comma: { server: "https://salix.example.com" } },
+    ],
+  }));
+  writeFileSync(join(data, "comma-names.json"), JSON.stringify({
+    "u:comma@st1:agent:agt1": { person: { name: "Comma", email: "", picture: "" } },
+    "u:comma@st1:usr_bob": { person: { name: "Bob", email: "bob@example.com", picture: "" } },
+    "u:comma@st1:usr_anon": { person: { name: "Guest", email: "", picture: "" } },
+    "u:comma-cft:agent:agt2": { person: { name: "Comma", email: "", picture: "" } },
+    "u:comma-legacy:agent:agt3": { person: { name: "Comma", email: "", picture: "" } },
+  }));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const now = wall.now();
+  const addTask = (connect: string, sessionKey: string, agentUser: string, lastActiveAt: number) => {
+    const createdBy = `slack:${connect}:${agentUser}`;
+    store.insertSession({ key: sessionKey, connect, runtime: "claude", profile: "cc", workspace: "/w", token: sessionKey, createdAt: 1, lastActiveAt, ws: "w", createdBy } as Parameters<Store["insertSession"]>[0]);
+    const tid = store.openThread(`comma:${connect}`, "TASK", sessionKey, "Task", createdBy).id;
+    store.joinThread(tid, sessionKey, connect);
+    store.insertMessage({ ...newMessage(tid, "1.000000", "person", agentUser, "run check"), at: now - 10_000 } as ReturnType<typeof newMessage>);
+    return tid;
+  };
+  // 1. Personal Comma task with only a Comma thread (no chat thread yet), opened by the Router agent.
+  addTask("comma@st1", "comma@st1:TASK:1.000001", "agent:agt1", 5000);
+  // 2. Personal Comma task opened by the Router agent that also has a station chat thread where Bob replied.
+  addTask("comma@st1", "comma@st1:TASK:1.000002", "agent:agt1", 4000);
+  const chatTid = store.openThread("chat", "CHAT", "c-personal", "With chat", "slack:comma@st1:agent:agt1").id;
+  store.joinThread(chatTid, "comma@st1:TASK:1.000002", "chat");
+  store.insertMessage({ ...newMessage(chatTid, "2.000000", "person", "bob@example.com", "checking too"), at: now - 6_000 } as ReturnType<typeof newMessage>);
+  store.insertMessage({ ...newMessage(chatTid, "3.000000", "agent", "comma@st1:TASK:1.000002", "working"), at: now - 5_000 } as ReturnType<typeof newMessage>);
+  // 3. Personal Comma task opened by another human person (Bob) with email: belongs to Bob, NOT connect owner Alice.
+  addTask("comma@st1", "comma@st1:TASK:1.000003", "usr_bob", 3800);
+  // 4. Personal Comma task opened by Bob that also has a station chat thread: still belongs to Bob, NOT Alice.
+  addTask("comma@st1", "comma@st1:TASK:1.000004", "usr_bob", 3600);
+  const bobChatTid = store.openThread("chat", "CHAT", "c-bob", "Bob chat", "slack:comma@st1:usr_bob").id;
+  store.joinThread(bobChatTid, "comma@st1:TASK:1.000004", "chat");
+  store.insertMessage({ ...newMessage(bobChatTid, "2.000000", "agent", "comma@st1:TASK:1.000004", "done"), at: now - 4_000 } as ReturnType<typeof newMessage>);
+  // 5. Personal Comma task opened by a non-agent person without email: must NOT attribute to connect owner Alice.
+  addTask("comma@st1", "comma@st1:TASK:1.000005", "usr_anon", 3400);
+  // 6. CFT Comma task opened by an agent: must NOT appear in the CFT connect creator's mine list.
+  addTask("comma-cft", "comma-cft:TASK:2.000001", "agent:agt2", 3000);
+  // 7. Comma connect without known product: must NOT guess personal.
+  addTask("comma-legacy", "comma-legacy:TASK:3.000001", "agent:agt3", 2000);
+
+  const worker = readersOf(data, null);
+  const program = readersOf(data, binary);
+  worker.names.set("alice@example.com", "Alice");
+  program.names.set("alice@example.com", "Alice");
+  worker.names.set("bob@example.com", "Bob");
+  program.names.set("bob@example.com", "Bob");
+  const read = (r: Readers, op: string, args: unknown) => r.read(op, args, "zh").then((t) => JSON.parse(t));
+  try {
+    const sharedMb = await read(program, "sharedOf", { sessions: null, threads: null });
+    const sharedTs = await read(worker, "sharedOf", { sessions: null, threads: null });
+    assert.deepEqual(sharedMb, sharedTs);
+
+    const aliceChats = await read(program, "chats", { viewer: { email: "alice@example.com", workspace: "w", home: true }, archived: false });
+    const bySession = new Map((aliceChats as { session: string; mine: boolean }[]).map((r) => [r.session, r.mine]));
+    assert.equal(bySession.get("comma@st1:TASK:1.000001"), true);
+    assert.equal(bySession.get("comma@st1:TASK:1.000002"), true);
+    assert.equal(bySession.get("comma@st1:TASK:1.000003"), false);
+    assert.equal(bySession.get("comma@st1:TASK:1.000004"), false);
+    assert.equal(bySession.get("comma@st1:TASK:1.000005"), false);
+    assert.equal(bySession.get("comma-cft:TASK:2.000001"), false);
+    assert.equal(bySession.get("comma-legacy:TASK:3.000001"), false);
+
+    const bobChats = await read(program, "chats", { viewer: { email: "bob@example.com", workspace: "w", home: true }, archived: false });
+    const byBob = new Map((bobChats as { session: string; mine: boolean }[]).map((r) => [r.session, r.mine]));
+    assert.equal(byBob.get("comma@st1:TASK:1.000001"), false);
+    assert.equal(byBob.get("comma@st1:TASK:1.000002"), true);
+    assert.equal(byBob.get("comma@st1:TASK:1.000003"), true);
+    assert.equal(byBob.get("comma@st1:TASK:1.000004"), true);
+    assert.equal(byBob.get("comma@st1:TASK:1.000005"), false);
+
+    const adminChats = await read(program, "chats", { viewer: { email: "admin@example.com", workspace: "w", home: true }, archived: false });
+    const byAdmin = new Map((adminChats as { session: string; mine: boolean }[]).map((r) => [r.session, r.mine]));
+    assert.equal(byAdmin.get("comma-cft:TASK:2.000001"), false);
+
+    const legacyChats = await read(program, "chats", { viewer: { email: "legacy@example.com", workspace: "w", home: true }, archived: false });
+    const byLegacy = new Map((legacyChats as { session: string; mine: boolean }[]).map((r) => [r.session, r.mine]));
+    assert.equal(byLegacy.get("comma-legacy:TASK:3.000001"), false);
+
+    const aliceChatsTs = await read(worker, "chats", { viewer: { email: "alice@example.com", workspace: "w", home: true }, archived: false });
+    assert.deepEqual(aliceChats, aliceChatsTs);
+  } finally {
+    worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});

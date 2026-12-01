@@ -21,6 +21,7 @@ import { cleanEnv, type AgentDriver, type AgentSession, type OpenOptions, type P
 import { liveRunners, listeningSoon, type RunnerInfo } from "./runner.ts";
 import { REPO_RULES_COMMAND } from "./repo-rules.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
+import { codexGitIdentityConfig } from "../ops/git-identity.ts";
 import type { Clock } from "effect";
 import { Said, stationLang, tr } from "../ops/i18n.ts";
 import { findCommandSoon, run } from "../updates/runtimes.ts";
@@ -1243,6 +1244,9 @@ export class CodexDriver implements AgentDriver {
     // The most context it runs with: it compacts on its own at it.
     if (options.context !== undefined) config.model_auto_compact_token_limit = options.context;
     if (skillsOff.length > 0) config["skills.config"] = skillsOff;
+    if (!options.textOnly && options.gitIdentity) {
+      Object.assign(config, codexGitIdentityConfig(options.gitIdentity));
+    }
     const common: Json = { cwd: options.cwd, approvalPolicy: "never", sandbox: "danger-full-access", developerInstructions: options.instructions, config };
     if (options.textOnly) {
       common.sandbox = "read-only";

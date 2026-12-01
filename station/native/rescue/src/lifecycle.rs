@@ -419,9 +419,33 @@ pub fn mark_stable(data: &Path, current_version: &str, now_ms: u64) {
     let _ = save_state(data, &state);
 }
 
+/// Promotes `staged` into `cur_bin`. When `aside_path` is provided (Windows running-exe replacement),
+/// renames `cur_bin` aside first and restores `aside -> cur_bin` if promoting `staged` fails.
+pub fn promote_staged_binary(staged: &Path, cur_bin: &Path, aside_path: Option<&Path>) -> Result<(), String> {
+    let mut moved_aside = false;
+    if let Some(aside) = aside_path {
+        if cur_bin.exists() {
+            fs::rename(cur_bin, aside).map_err(|e| format!("move current rescue binary aside failed: {e}"))?;
+            moved_aside = true;
+        }
+    }
+    if let Err(e) = fs::rename(staged, cur_bin) {
+        let _ = fs::remove_file(staged);
+        if moved_aside {
+            if let Some(aside) = aside_path {
+                if aside.exists() && !cur_bin.exists() {
+                    let _ = fs::rename(aside, cur_bin);
+                }
+            }
+        }
+        return Err(format!("promote staged rescue binary failed: {e}"));
+    }
+    Ok(())
+}
+
 /// Verifies a signed `rescue.json` manifest + binary bytes, runs `--self-check`, backs up
-/// `current -> prev`, atomically installs the new binary into `current`, and marks it pending
-/// in `state.json` so the next restart undergoes the 60-second stability window.
+/// `current -> prev`, persists pending upgrade intent in `state.json`, atomically installs the
+/// new binary into `current`, and writes `VERSION`.
 pub fn apply_verified_upgrade(
     data: &Path,
     current_version: &str,
@@ -534,23 +558,9 @@ pub fn apply_verified_upgrade(
         );
     }
 
-    // On Windows a running exe cannot be overwritten directly, so rename aside first if needed.
-    #[cfg(windows)]
-    if cur_bin.exists() {
-        let aside = cur_dir.join(format!("{}.old-{}", binary_filename(), hex::encode(rand)));
-        let _ = fs::rename(&cur_bin, &aside);
-    }
-
-    if let Err(e) = fs::rename(&staged, &cur_bin) {
-        let _ = fs::remove_file(&staged);
-        return Err(format!("promote staged rescue binary failed: {e}"));
-    }
-
-    let _ = write_atomic_private(
-        &version_file_path(data),
-        format!("{}\n", release.version).as_bytes(),
-    );
-
+    // Persist pending upgrade intent BEFORE promoting the binary so a crash right after promote
+    // still enforces the 60-second stability auto-rollback window on the next boot.
+    let prev_state = state.clone();
     let mut next_state = state;
     next_state.pending_version = Some(release.version.clone());
     next_state.consecutive_short_boots = 0;
@@ -558,7 +568,47 @@ pub fn apply_verified_upgrade(
     if next_state.blocked_version.as_deref() == Some(release.version.as_str()) {
         next_state.blocked_version = None;
     }
-    save_state(data, &next_state).map_err(|e| format!("save state.json failed: {e}"))?;
+    if let Err(e) = save_state(data, &next_state) {
+        let _ = fs::remove_file(&staged);
+        return Err(format!("persist pending upgrade intent in state.json failed: {e}"));
+    }
+
+    // On Windows a running exe cannot be overwritten directly, so rename aside first and restore on failure.
+    #[cfg(windows)]
+    let aside_opt = Some(cur_dir.join(format!("{}.old-{}", binary_filename(), hex::encode(rand))));
+    #[cfg(not(windows))]
+    let aside_opt: Option<PathBuf> = None;
+
+    if let Err(e) = promote_staged_binary(&staged, &cur_bin, aside_opt.as_deref()) {
+        let _ = save_state(data, &prev_state);
+        return Err(e);
+    }
+
+    if let Err(e) = write_atomic_private(
+        &version_file_path(data),
+        format!("{}\n", release.version).as_bytes(),
+    ) {
+        // Roll back promoted binary and state so disk VERSION and current binary never diverge.
+        if let Some(ref aside) = aside_opt {
+            if aside.exists() {
+                let _ = fs::remove_file(&cur_bin);
+                let _ = fs::rename(aside, &cur_bin);
+            }
+        } else if prev_bin.exists() {
+            let restore_tmp = cur_dir.join(format!(".restore-{}", hex::encode(rand)));
+            if fs::copy(&prev_bin, &restore_tmp).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&restore_tmp, fs::Permissions::from_mode(0o755));
+                }
+                let _ = fs::rename(&restore_tmp, &cur_bin);
+            }
+            let _ = fs::remove_file(&restore_tmp);
+        }
+        let _ = save_state(data, &prev_state);
+        return Err(format!("write rescue VERSION failed: {e}"));
+    }
 
     Ok(UpgradeOutcome {
         upgraded: true,
@@ -763,6 +813,55 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fs::read(&cur).unwrap(), new_bin);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wave_a4_p1_3_upgrade_fails_if_version_file_unwritable() {
+        let dir = temp_data("ver-fail");
+        let cur = current_bin_path(&dir);
+        fs::create_dir_all(cur.parent().unwrap()).unwrap();
+        let old_bin = b"#!/bin/sh\nexit 0\n";
+        fs::write(&cur, old_bin).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&cur, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Make `rescue/VERSION` a non-empty directory so atomic rename over VERSION fails!
+        let ver_path = version_file_path(&dir);
+        fs::create_dir_all(ver_path.join("blocker")).unwrap();
+
+        let sk = SigningKey::from_bytes(&[77u8; 32]);
+        let pk_b64 = B64.encode(sk.verifying_key().to_bytes());
+        let trusted = trusted_keys(Some(&pk_b64));
+        let new_bin = b"#!/bin/sh\n# upgraded\nexit 0\n";
+        let words = json!({
+            "kind": "stillfail-rescue-release",
+            "version": "0.1.250",
+            "build": 250,
+            "commit": "abcdef1234567890",
+            "builds": {
+                "linux-x64": {
+                    "file": "rescue/stillfail-rescue-0.1.250-linux-x64",
+                    "sha256": sha256_hex(new_bin),
+                    "size": new_bin.len(),
+                }
+            }
+        });
+        let feed = sign_manifest(&sk, &words);
+        let res = apply_verified_upgrade(&dir, "0.1.200", "linux-x64", &feed, new_bin, false, &trusted, 9000);
+        assert!(res.is_err(), "apply_verified_upgrade must not silently ignore VERSION write failure");
+        assert_eq!(fs::read(&cur).unwrap(), old_bin, "failed VERSION write must restore previous current binary");
+
+        // Test Windows aside-and-rollback helper: if staged is missing, cur_bin is restored from aside!
+        let missing_staged = dir.join("rescue/bin/current/.staged-missing");
+        let aside = dir.join("rescue/bin/current/stillfail-rescue.old-test");
+        assert!(promote_staged_binary(&missing_staged, &cur, Some(&aside)).is_err());
+        assert!(cur.exists(), "cur_bin must be restored from aside when staged promotion fails");
+        assert!(!aside.exists(), "aside must be moved back to cur_bin on promotion failure");
+        assert_eq!(fs::read(&cur).unwrap(), old_bin);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -2032,10 +2032,7 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
       } else {
         base_codec::json_null()
       }
-      let asked_j = match t.asked_before {
-        Some(ab) => ab
-        None => base_codec::json_null()
-      }
+      let asked_j = (t.asked_before).unwrap_or(base_codec::json_null())
       let open_j : Array[base_codec::Json] = []
       for i in 0..<t.open_tools.length() {
         open_j.push(sessions_core::jstr(t.open_tools[i]))
@@ -2206,10 +2203,7 @@ pub fn ActorsGen::adopt(
         Some(base_codec::Json::Obj(_)) => sessions_core::jget(t, "askedBefore")
         _ => None
       }
-      let by_v = match sessions_core::jget(t, "by") {
-        Some(bv) => bv
-        None => turn_for_nobody()
-      }
+      let by_v = (sessions_core::jget(t, "by")).unwrap_or(turn_for_nobody())
       let open_tools : Array[String] = []
       match sessions_core::jget(t, "openTools") {
         Some(base_codec::Json::Arr(ids)) => {
@@ -2321,10 +2315,7 @@ pub fn ActorsGen::adopt(
             }
           }
         }
-        let ms = match sessions_core::num_of(sessions_core::jget(snap, "midWaitingMs")) {
-          Some(m) => m
-          None => secs * 1000.0
-        }
+        let ms = (sessions_core::num_of(sessions_core::jget(snap, "midWaitingMs"))).unwrap_or(secs * 1000.0)
         if secs > 0.0 {
           let elapsed = secs * 1000.0 - ms
           if elapsed > 0.0 {

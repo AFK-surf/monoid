@@ -51,7 +51,7 @@ export type Call =
   | { kind: "signOut"; account: string }
   | { kind: "deleteAccount"; account: string }
   | { kind: "op"; op: ops.Request }
-  | { kind: "profileModels"; op: ops.Request; id: string; models: unknown }
+  | { kind: "profileModels"; op: ops.Request; id: string; models?: unknown; disabledModels?: unknown }
   | { kind: "profilesReorder"; scope: string; station: string | null; keys: string[] }
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
   | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null }
@@ -67,6 +67,8 @@ export type Call =
   | { kind: "decisionDismiss"; op: ops.Request; station: string; thread: number; seq: number }
   /// A chat's side-panel tabs changed (chat-tabs.ts): by the key they are kept under, the tab.
   | { kind: "chatTabs"; chat: string; action: "open" | "close" | "closeOthers" | "closeRight" | "move" | "reopen" | "front" | "clear" | "replace"; tab: string | null; auto: boolean; was?: string; to?: number }
+  /// Dismisses a chat's failed migration notice locally until a newer failure arrives.
+  | { kind: "chatDismissMoveFailed"; station: string; session: string; at: number }
   | { kind: "chatRetryIn"; station: string; session: string; id: string }
   | { kind: "chatDiscardIn"; station: string; session: string; id: string }
   | { kind: "chatRetry"; station: string; thread: number; id: string }
@@ -360,7 +362,7 @@ export const VAULT_CALLS = ["state", "lock", "setup", "setupPreview", "acceptTof
 export const PASSWORD_CALLS = ["state", "setEnabled", "connect", "unlock", "lock", "sync", "setSettings", "disconnect", "approve", "deny"];
 
 /// The workspace lock's calls (views/lock.ts).
-export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss", "addStation", "joinStation", "renew", "removeDevice", "disable", "pair", "pairCode", "pairCancel", "handOver", "confirmSigner", "restartOwn", "forgetOwn"];
+export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss", "addStation", "joinStation", "renew", "removeDevice", "disable", "switchToMonoid", "pair", "pairCode", "pairCancel", "handOver", "confirmSigner", "restartOwn", "forgetOwn"];
 
 /// The calls on a new device showing this one's code (views/pair.ts, `lockPrompts`).
 export const LOCK_PROMPT_CALLS = ["deny", "hide", "state"];
@@ -731,6 +733,16 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ...(action === "replace" ? { was: p.was as string } : {}),
         ...(action === "move" ? { to: p.to as number } : {}),
       };
+    }
+    case "chat.dismissMoveFailed": {
+      const p = read(params, [
+        ["station", S, "req"],
+        ["session", S, "req"],
+        ["at", "u64", "req"],
+      ]);
+      if (p.station === "") throw CoreError.invalid(t("core-misc.params.missing", { field: "station" }));
+      if (p.session === "") throw CoreError.invalid(t("core-misc.params.missing", { field: "session" }));
+      return { kind: "chatDismissMoveFailed", station: p.station as string, session: p.session as string, at: p.at as number };
     }
     case "chat.retry":
     case "chat.discard": {
@@ -1434,12 +1446,16 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     }
     return { kind: "profilesReorder", scope: scope ?? "", station: station === "" ? null : station, keys: p.keys as string[] };
   }
-  if (name === "profile.put" && get(get(params, "input"), "models") !== undefined) {
+  if (name === "profile.put" && (get(get(params, "input"), "models") !== undefined || get(get(params, "input"), "disabledModels") !== undefined)) {
     const op = ops.request(name, params)!;
     const models = get(get(params, "input"), "models");
-    if (!Array.isArray(models) || !models.every((m) => typeof m === "string")) throw CoreError.invalid(t("core-misc.params.bad_models"));
+    const disabledModels = get(get(params, "input"), "disabledModels");
+    if (models !== undefined && (!Array.isArray(models) || !models.every((m) => typeof m === "string"))) throw CoreError.invalid(t("core-misc.params.bad_models"));
+    if (disabledModels !== undefined && disabledModels !== null && (!Array.isArray(disabledModels) || !disabledModels.every((m) => typeof m === "string"))) {
+      throw CoreError.invalid(t("core-misc.params.bad_models"));
+    }
     const id = get(params, "id");
-    return { kind: "profileModels", op, id: typeof id === "string" ? id : "", models };
+    return { kind: "profileModels", op, id: typeof id === "string" ? id : "", models, disabledModels };
   }
   // What a visualization's widget kept, read (`state` undefined) or kept: kept on the device as well (station/calls.ts
   // widgetState).

@@ -12,10 +12,11 @@ D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
 cd "$D/.."
 ROOT=$PWD
-OUT=$ROOT/out/core
+OUT=${MBUI_CORE_OUT:-$ROOT/out/core}
 # (Git Bash on Windows: paths as D:/…, which both its shell and Windows' programs take)
 if [ "${OSTYPE:-}" = msys ] || [ "${OSTYPE:-}" = cygwin ]; then
   ROOT=$(cygpath -m "$ROOT")
+  OUT=$(cygpath -m "$OUT")
   SF_SRC=$(cygpath -m "$SF_SRC")
 fi
 CORE_TS=$SF_SRC/client/core-ts
@@ -24,7 +25,7 @@ CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$(cd "$TOOLS/.." && pwd)/core-target}
 export CARGO_TARGET_DIR
 # rustup's cargo (it has the iOS/Android targets), before Homebrew's.
 [ -x "$HOME/.cargo/bin/cargo" ] && export PATH=$HOME/.cargo/bin:$PATH
-mkdir -p $OUT
+mkdir -p "$OUT"
 
 # (Windows' Python is `python`)
 PY=$(command -v python3 || command -v python)
@@ -365,8 +366,8 @@ hermes() {
   local hc="$(hermesc)" key= stamp=
   ENTRY=${ENTRY:-$ROOT/core/hermes.ts}
   if key=$(hbc_key "$hc") && [ -f "$HBC_CACHE/$key.hbc" ]; then
-    cp -p "$HBC_CACHE/$key.hbc" $OUT/core.hbc && rm -f $OUT/core.hbc.stamp
-    echo "hermes: core.hbc kept as $key (HBC_CACHE), $(wc -c < $OUT/core.hbc | tr -d ' ') bytes"
+    cp -p "$HBC_CACHE/$key.hbc" "$OUT/core.hbc" && rm -f "$OUT/core.hbc.stamp"
+    echo "hermes: core.hbc kept as $key (HBC_CACHE), $(wc -c < "$OUT/core.hbc" | tr -d ' ') bytes"
     return 0
   fi
   have_deps
@@ -375,21 +376,21 @@ hermes() {
   local posthog built_at
   posthog=$(posthog_define) || { echo "hermes: STILLFAIL_POSTHOG ($STILLFAIL_POSTHOG) is no {host, key}"; return 1; }
   built_at=$(built_at_define) || return 1
-  if [ -z "$key" ] && [ -f $OUT/core.hbc ] && [ -f $OUT/core.hbc.stamp ] && [ "$(hbc_stamp "$hc" 2>/dev/null) posthog $(echo "$posthog" | $SHA) built_at $built_at" = "$(cat $OUT/core.hbc.stamp)" ]; then
+  if [ -z "$key" ] && [ -f "$OUT/core.hbc" ] && [ -f "$OUT/core.hbc.stamp" ] && [ "$(hbc_stamp "$hc" 2>/dev/null) posthog $(echo "$posthog" | $SHA) built_at $built_at" = "$(cat "$OUT/core.hbc.stamp")" ]; then
     echo "hermes: core.hbc as it was (its inputs unchanged)"
     return 0
   fi
   # never an old core.hbc after a failed step (it would hide a module gone missing)
-  rm -f $OUT/core-hermes.js $OUT/core.hbc $OUT/core.hbc.stamp
+  rm -f "$OUT/core-hermes.js" "$OUT/core.hbc" "$OUT/core.hbc.stamp"
   # what an app's modules import from npm found in the core's own node_modules
   NODE_PATH=$CORE_TS/node_modules $CORE_TS/node_modules/.bin/esbuild ${ENTRY:-$ROOT/core/hermes.ts} --bundle \
     --format=iife --platform=neutral --main-fields=module,main --conditions=hermes --target=es2020 --supported:async-await=false --supported:async-generator=false --minify --legal-comments=none \
     --alias:@core=$CORE_TS/src --alias:@stillfail=$SF_SRC --resolve-extensions=.ts,.js,.mjs \
     "--define:__STILLFAIL_POSTHOG__=$posthog" \
     "--define:__STILLFAIL_BUILT_AT__=$built_at" \
-    --outfile=$OUT/core-hermes.js --metafile=$OUT/core-hermes.meta.json --log-level=warning \
+    "--outfile=$OUT/core-hermes.js" "--metafile=$OUT/core-hermes.meta.json" --log-level=warning \
     || { echo "hermes: bundle failed"; return 1; }
-  hbc_inputs "$key" || { rm -f $OUT/core-hermes.js; return 1; }
+  hbc_inputs "$key" || { rm -f "$OUT/core-hermes.js"; return 1; }
   # Classes as functions (and `extends Error` as Babel's wrapped native super), with still.fail's Babel.
   (cd $CORE_TS && node --input-type=module -e "
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -397,16 +398,16 @@ import { transformSync } from '@babel/core';
 const f = process.argv[1];
 const out = transformSync(readFileSync(f, 'utf8'), { babelrc: false, configFile: false, compact: true, plugins: ['@babel/plugin-transform-classes'] });
 if (!out || !out.code) throw new Error('babel made nothing');
-writeFileSync(f, out.code);" $OUT/core-hermes.js) || { echo "hermes: class transform failed"; return 1; }
-  "$hc" -emit-binary -O -block-scoping -out $OUT/core.hbc $OUT/core-hermes.js \
-    || { echo "hermes: hermesc failed"; rm -f $OUT/core.hbc; return 1; }
-  { stamp=$(hbc_stamp "$hc") && echo "$stamp posthog $(echo "$posthog" | $SHA) built_at $built_at" > $OUT/core.hbc.stamp; } || rm -f $OUT/core.hbc.stamp
-  echo "hermes in $(since $t0) s: $(wc -c < $OUT/core-hermes.js | tr -d ' ') bytes of script, $(wc -c < $OUT/core.hbc | tr -d ' ') of bytecode${key:+ (kept as $key)}"
+writeFileSync(f, out.code);" "$OUT/core-hermes.js") || { echo "hermes: class transform failed"; return 1; }
+  "$hc" -emit-binary -O -block-scoping -out "$OUT/core.hbc" "$OUT/core-hermes.js" \
+    || { echo "hermes: hermesc failed"; rm -f "$OUT/core.hbc"; return 1; }
+  { stamp=$(hbc_stamp "$hc") && echo "$stamp posthog $(echo "$posthog" | $SHA) built_at $built_at" > "$OUT/core.hbc.stamp"; } || rm -f "$OUT/core.hbc.stamp"
+  echo "hermes in $(since $t0) s: $(wc -c < "$OUT/core-hermes.js" | tr -d ' ') bytes of script, $(wc -c < "$OUT/core.hbc" | tr -d ' ') of bytecode${key:+ (kept as $key)}"
   if [ -n "$key" ]; then
     local keep="${HBC_CACHE_KEEP:-8}"
     case "$keep" in ''|*[!0-9]*|0*) keep=8 ;; esac
-    mkdir -p "$HBC_CACHE" && cp -p $OUT/core.hbc "$HBC_CACHE/$key.hbc.tmp" && mv "$HBC_CACHE/$key.hbc.tmp" "$HBC_CACHE/$key.hbc"
-    ls -t "$HBC_CACHE"/*.hbc | tail -n +"$((keep + 1))" | xargs rm -f  # the newest N (default 8; CI sets HBC_CACHE_KEEP=3)
+    mkdir -p "$HBC_CACHE" && cp -p "$OUT/core.hbc" "$HBC_CACHE/$key.hbc.$$.tmp" && mv "$HBC_CACHE/$key.hbc.$$.tmp" "$HBC_CACHE/$key.hbc"
+    ls -t "$HBC_CACHE"/*.hbc 2>/dev/null | tail -n +"$((keep + 1))" | xargs rm -f  # the newest N (default 8; CI sets HBC_CACHE_KEEP=3)
   fi
 }
 

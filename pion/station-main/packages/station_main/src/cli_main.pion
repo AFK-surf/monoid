@@ -16,6 +16,7 @@ import "builders_core"
 import "host_shim"
 import "nodepath"
 import "station_cli"
+import "station_common"
 import "station_http"
 import "station_ops"
 import "station_rules_bridge"
@@ -112,18 +113,6 @@ pub fn parse_process_usage_entry(usage_json : String, fallback_rss : Int64) -> (
     _ => ()
   }
   (rss, cpu_ns)
-}
-
-fn cli_parse_shell_sync_err(raw : String) -> Option[String] {
-  match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(v) => {
-      match base_codec::json_get(v, "error") {
-        Some(base_codec::Json::Str(e)) => if e.length() > 0 { Some(e) } else { None }
-        _ => None
-      }
-    }
-    base_codec::JsonParseResult::Err(e) => Some("invalid shell reply: " + e)
-  }
 }
 
 fn cli_append_bytes(dst : Array[Byte], src : Bytes) -> Unit {
@@ -678,7 +667,7 @@ fn build_production_cli_ports(
           if code != 0 {
             return false
           }
-          let low = station_cli::cli_ascii_lower(station_cli::cli_trim(out))
+          let low = station_cli::cli_ascii_lower(station_common::trim_ascii(out))
           low == "stillfail-station" || low == "stillfail-station-w"
         }
         Err(_) => false
@@ -828,7 +817,7 @@ fn build_production_cli_ports(
         if code == 0 {
           Ok(())
         } else {
-          let detail = station_cli::cli_trim(err_out)
+          let detail = station_common::trim_ascii(err_out)
           Err(
             "archive extraction failed (exit " +
             code.to_string() +

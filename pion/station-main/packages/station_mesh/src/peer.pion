@@ -2,16 +2,8 @@
 // single-flight connection pool, and `serve_peer` request routing (mirrors `station/src/mesh/peer.ts`).
 
 import "base_codec"
+import "station_common"
 import "mesh_wire"
-
-pub let PEER_ANSWER_MS : Int64 = 30000.to_int64()
-pub let PEER_HEARD_MS : Int64 = 3000.to_int64()
-pub let PEER_CHECK_MS : Int64 = 2000.to_int64()
-pub let PEER_IDLE_MS : Int64 = 30000.to_int64()
-pub let PEER_SLOW_MS : Int64 = 10000.to_int64()
-pub let PEER_SLOW_PUT_MS : Int64 = 60000.to_int64()
-pub let PEER_STOPPED_CODE : Int = 1
-pub let PEER_FAILED_CODE : Int = 2
 
 pub fn is_rig_tell(method : String) -> Bool {
   method == "task.changed" || method == "rig.hello" || method == "rig.changed" ||
@@ -19,7 +11,7 @@ pub fn is_rig_tell(method : String) -> Bool {
 }
 
 pub fn heard_waiting(cloud : CloudRoster, method : String, ws : Option[String]) -> Bool {
-  if str_starts_with(method, "lock.") {
+  if station_common::str_has_prefix(method, "lock.") {
     return true
   }
   let target_ws = match ws {
@@ -133,6 +125,52 @@ pub fn workspace_for(
       }
     }
   }
+}
+
+/// Resolve and authorize the workspace for an outbound peer RPC to `target` (1:1 with Node
+/// `station/src/mesh/peer.ts:443-450`):
+/// - `rig.proof` (strictly WITHOUT attached body bytes) is allowed to any rig in `rigs_named(ws)`
+///   when `workspace` is explicit and `peers_current`, so security-mode vouching can fetch its
+///   owner-signed add proof before admitting it;
+/// - `lock.*` (strictly WITHOUT attached body bytes) is allowed ONLY to a control-plane listed peer
+///   in `moved_offered[ws]` (excluding self) when `workspace` is explicit and `peers_current`;
+/// - every other method must pass `workspace_for` (admitted `peers`, vouched `rigs`, or authorized outside chat).
+pub fn outbound_workspace_for(
+  cloud : CloudRoster,
+  target : String,
+  workspace : Option[String],
+  method : String,
+  outside_reaches : Option[(String, String) -> Bool] = None,
+  has_bytes : Bool = false,
+) -> Result[String, String] {
+  if !has_bytes && method == "rig.proof" && cloud.peers_current {
+    match workspace {
+      Some(ws) => {
+        if cloud.has_rig_named(ws, target) {
+          return Ok(ws)
+        }
+      }
+      None => ()
+    }
+  }
+  if !has_bytes && station_common::str_has_prefix(method, "lock.") && cloud.peers_current && target.length() > 0 && target != cloud.station_id {
+    match workspace {
+      Some(ws) => {
+        match cloud.moved_offered.get(ws) {
+          Some(offered_peers) => {
+            for i in 0..<offered_peers.length() {
+              if offered_peers[i] == target {
+                return Ok(ws)
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  workspace_for(cloud, target, workspace, outside_reaches=outside_reaches)
 }
 
 /// Build the `peers` roster JSON view for `workspace`.
@@ -253,6 +291,18 @@ pub fn encode_peer_answer_err(error : String, v2_bytes_alpn : Bool) -> Bytes {
   }
 }
 
+pub fn encode_peer_answer_timeout(error : String, v2_bytes_alpn : Bool) -> Bytes {
+  let obj = base_codec::json_obj([
+    ("error", base_codec::json_str(error)),
+    ("timeout", base_codec::json_bool(true)),
+  ])
+  if v2_bytes_alpn {
+    mesh_wire::encode_line(obj)
+  } else {
+    base_codec::json_stringify(obj).to_bytes()
+  }
+}
+
 // ── Incoming peer RPC router (mirrors `servePeer` authorization & dispatch) ──
 
 pub enum PeerRouteTarget {
@@ -319,13 +369,13 @@ pub fn route_incoming_peer(
     if cloud.is_waiting(waiting_ws) && !heard_waiting(cloud, method, Some(env.workspace)) {
       return Err(NOT_GIVEN)
     }
-    if str_starts_with(method, "lock.") {
+    if station_common::str_has_prefix(method, "lock.") {
       return Ok(PeerRouteTarget::LockSync(env.workspace))
     }
-    if str_starts_with(method, "ways.") {
+    if station_common::str_has_prefix(method, "ways.") {
       return Ok(PeerRouteTarget::WaysSync(env.workspace))
     }
-    if !local_is_rig && str_starts_with(method, "stationMarks.") {
+    if !local_is_rig && station_common::str_has_prefix(method, "stationMarks.") {
       return Ok(PeerRouteTarget::StationMarksSync(env.workspace))
     }
     if !local_is_rig && has_mesh_directory &&
@@ -362,89 +412,3 @@ pub fn route_incoming_peer(
 }
 
 // ── Single-flight peer connection pool state (zero RC cycles) ──
-
-pub struct PooledPeerConn {
-  pub conn_id : Int64
-  pub alpn : String
-  pub via_relay : Option[String]
-  pub rtt_ms : Double
-  pub closed : Bool
-}
-
-pub struct PeerPool {
-  mut conns : Map[String, PooledPeerConn]
-  mut dialing_waiters : Map[String, Int]
-}
-
-pub fn PeerPool::new() -> PeerPool {
-  PeerPool::{ conns: Map::new(), dialing_waiters: Map::new() }
-}
-
-pub fn PeerPool::get_open(self : PeerPool, peer : String) -> Option[PooledPeerConn] {
-  match self.conns.get(peer) {
-    Some(c) => if c.closed { None } else { Some(c) }
-    None => None
-  }
-}
-
-pub fn PeerPool::put(self : PeerPool, peer : String, conn : PooledPeerConn) -> Unit {
-  self.conns.set(peer, conn)
-  self.dialing_waiters.remove(peer)
-}
-
-pub fn PeerPool::drop(self : PeerPool, peer : String) -> Option[Int64] {
-  match self.conns.get(peer) {
-    Some(c) => {
-      self.conns.remove(peer)
-      Some(c.conn_id)
-    }
-    None => None
-  }
-}
-
-/// Register a waiter on a single-flight dial to `peer`. Returns `true` if caller should initiate dial.
-pub fn PeerPool::begin_dial_wait(self : PeerPool, peer : String) -> Bool {
-  match self.dialing_waiters.get(peer) {
-    Some(n) => {
-      self.dialing_waiters.set(peer, n + 1)
-      false
-    }
-    None => {
-      self.dialing_waiters.set(peer, 1)
-      true
-    }
-  }
-}
-
-/// Release a dial waiter. Returns `true` when the last waiter left (caller should cancel dial).
-pub fn PeerPool::leave_dial_wait(self : PeerPool, peer : String) -> Bool {
-  match self.dialing_waiters.get(peer) {
-    None => false
-    Some(n) => {
-      if n <= 1 {
-        self.dialing_waiters.remove(peer)
-        true
-      } else {
-        self.dialing_waiters.set(peer, n - 1)
-        false
-      }
-    }
-  }
-}
-
-pub fn PeerPool::rtts(self : PeerPool) -> Array[Rtt] {
-  let out : Array[Rtt] = []
-  let keys = self.conns.keys()
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    match self.conns.get(k) {
-      Some(c) => {
-        if !c.closed && c.rtt_ms > 0.0 {
-          out.push(Rtt::{ key: k, ms: c.rtt_ms })
-        }
-      }
-      None => ()
-    }
-  }
-  out
-}

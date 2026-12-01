@@ -123,7 +123,7 @@ test "whole_core_pre_handover_sqlite_write_guard_one_shot_hook_and_version_check
 
   // SQLite MUST NOT be open before predecessor exits.
   wc_assert(!core.store.is_primary_open(), "store must not be open in PreHandover")
-  wc_assert(store_phase_name(core.store.phase) == "pre-handover", "phase must be pre-handover")
+  wc_assert(core.store.phase is StorePhase::PreHandover, "phase must be pre-handover")
   wc_assert(core.store.require_open().is_err(), "require_open must refuse before open")
 
   // Calling check_open_guard with predecessor_gone=false MUST refuse and NOT run before_store.
@@ -174,7 +174,7 @@ test "whole_core_pre_handover_sqlite_write_guard_one_shot_hook_and_version_check
   }
   let valid_key_id = "ed25519:" + crypto::bytes_to_hex(pub_bytes)
   let owner = PeerIdentity::AuthenticatedMember(
-    station_api::Viewer::owner("owner@example.com", "ws-home"),
+    test_viewer_owner("owner@example.com", "ws-home"),
     valid_key_id,
   )
   let write_act = core.api.handle_authenticated_api_with_status(
@@ -213,7 +213,7 @@ test "whole_api_auth_server_home_correction_core_floor_and_readonly_writes" {
 
   // 2. Invalid cryptographic key id MUST be rejected with 403.
   let bad_key_peer = PeerIdentity::AuthenticatedMember(
-    station_api::Viewer::owner("owner@example.com", "ws-home"),
+    test_viewer_owner("owner@example.com", "ws-home"),
     "ed25519:not-a-valid-32-byte-hex",
   )
   wc_assert(
@@ -240,7 +240,7 @@ test "whole_api_auth_server_home_correction_core_floor_and_readonly_writes" {
 
   // 3. Spoofed `home: true` on non-home workspace `ws-collab` MUST be corrected to `home: false`!
   let spoofed_collab = PeerIdentity::AuthenticatedMember(
-    station_api::Viewer::owner("collab@example.com", "ws-collab"),
+    test_viewer_owner("collab@example.com", "ws-collab"),
     valid_key_id,
   )
   let mut observed_home = true
@@ -263,7 +263,7 @@ test "whole_api_auth_server_home_correction_core_floor_and_readonly_writes" {
 
   // 4. OLDEST_CORE floor gate (426 Upgrade Required) applies to `/api/status`!
   let owner = PeerIdentity::AuthenticatedMember(
-    station_api::Viewer::owner("owner@example.com", "ws-home"),
+    test_viewer_owner("owner@example.com", "ws-home"),
     valid_key_id,
   )
   let old_core_res = core.api.handle_authenticated_api_with_status(
@@ -279,7 +279,7 @@ test "whole_api_auth_server_home_correction_core_floor_and_readonly_writes" {
 
   // 5. Read-only viewer MUST be rejected with 403 on write routes.
   let ro_peer = PeerIdentity::AuthenticatedMember(
-    station_api::Viewer::read_only_viewer("viewer@example.com", "ws-home"),
+    test_viewer_ro("viewer@example.com", "ws-home"),
     valid_key_id,
   )
   let ro_write = core.api.handle_authenticated_api_with_status(
@@ -307,11 +307,11 @@ test "whole_api_drive_raw_binary_upload_conflict_replace_and_exact_length_read" 
   }
   let key_id = "ed25519:" + crypto::bytes_to_hex(pub_bytes)
   let home_owner = PeerIdentity::AuthenticatedMember(
-    station_api::Viewer::owner("owner@example.com", "ws-home"),
+    test_viewer_owner("owner@example.com", "ws-home"),
     key_id,
   )
   let collab_owner = PeerIdentity::AuthenticatedMember(
-    station_api::Viewer::owner("collab@example.com", "ws-collab"),
+    test_viewer_owner("collab@example.com", "ws-collab"),
     key_id,
   )
 
@@ -472,17 +472,6 @@ test "whole_api_real_station_rules_bridge_ed25519_verify_and_tamper_reject" {
     Ok(s) => s
     Err(_) => panic("ed25519_sign failed")
   }
-  let sig_hex = crypto::bytes_to_hex(sig_bytes)
-
-  wc_assert(core.api.verify_tagged_signature(key_id, sig_hex, tag, digest_hex), "valid tagged sig passes")
-  let sig_json = form::Json::Obj([
-    ("key", form::Json::Str(key_id)),
-    ("alg", form::Json::Str("Ed25519")),
-    ("sig", form::Json::Str(sig_hex)),
-  ])
-  wc_assert(core.api.verify_record_signature(sig_json, tag, record_text), "valid record sig passes")
-  wc_assert(!core.api.verify_record_signature(sig_json, tag, "{\"v\":1,\"ws\":\"ws-home\",\"action\":\"evil\"}"), "tampered text rejected")
-
   let rc = production_rig_crypto(None)
   wc_assert((rc.verify_raw)(key_id, sig_bytes, msg), "RigCrypto valid raw sig passes")
   wc_assert(!(rc.verify_raw)(key_id, sig_bytes, "tampered".to_bytes()), "RigCrypto tampered msg fails")
@@ -565,11 +554,7 @@ test "whole_core_mixed_rig_real_task_list_live_clock_expiry_and_zero_shutdown_co
 }
 
 test "whole_core_r3_bounded_sql_like_strict_snapshot_idempotent_adopt_drive_mcp_gate" {
-  // 1. Bounded SQL LIKE escaping & clause pushdown.
-  wc_assert(
-    escape_sql_like("100%_test\\A") == "100\\%\\_test\\\\a",
-    "escape_sql_like must escape %, _, \\ and lowercase ASCII",
-  )
+  // 1. Bounded SQL clause pushdown.
   let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '')", ["Alpha", "Beta_100%"], 3)
   wc_assert(like_sql.contains("instr(js_lower(COALESCE(t.title, '')), ?3) > 0"), "first js_lower instr clause bound at ?3")
   wc_assert(like_sql.contains("instr(js_lower(COALESCE(t.title, '')), ?4) > 0"), "second js_lower instr clause bound at ?4")
@@ -634,7 +619,7 @@ test "whole_core_r3_bounded_sql_like_strict_snapshot_idempotent_adopt_drive_mcp_
   core.api.read_only_handover = false
   let pub_hex = crypto::bytes_to_hex(crypto::sha256("r3-peer-key".to_bytes()))
   let home_peer = PeerIdentity::AuthenticatedMember(
-    station_api::Viewer::owner("alice@example.com", "ws-home"),
+    test_viewer_owner("alice@example.com", "ws-home"),
     "ed25519:" + pub_hex,
   )
   // Missing `total` -> 400.
@@ -883,81 +868,17 @@ test "whole_core_r4_nested_snapshot_arrays_prepared_task_job_null_and_projects_i
     _ => wc_assert(false, "expected string param 3")
   }
 
-  // 7. R7/R8/R9: Runner instance identity isolation, strict commit-order streaming UTF-8 tail
-  // coalescing across interleaved stdout/stderr without U+FFFD.
+  // 7. R7: Runner instance identity isolation.
   let inst_a = WholeAgents::runner_instance_id("claude-sess-r7", 1001, 1700000000L)
   let inst_b = WholeAgents::runner_instance_id("claude-sess-r7", 1002, 1700000005L)
   wc_assert(inst_a != inst_b, "restarted runner with new PID/startedAt must get distinct instance_id")
-  let ordered = coalesce_runner_output_chunks([
-    (inst_a, "out", 0L, 7L, "1:start".to_bytes()),
-    (inst_a, "err", 0L, 9L, "2:warning".to_bytes()),
-    (inst_a, "out", 7L, 13L, "3:done".to_bytes()),
-  ])
-  wc_assert(
-    ordered.length() == 3 && ordered[0] == "1:start" && ordered[1] == "2:warning" && ordered[2] == "3:done",
-    "interleaved complete stdout/stderr chunks must preserve exact commit order 1, 2, 3",
-  )
-  let zh_part1 = Bytes::new(2)
-  zh_part1[0] = (0xE4).to_byte()
-  zh_part1[1] = (0xB8).to_byte()
-  let zh_part2 = Bytes::new(1)
-  zh_part2[0] = (0xAD).to_byte()
-  let coalesced = coalesce_runner_output_chunks([
-    (inst_a, "out", 0L, 2L, zh_part1),
-    (inst_a, "err", 0L, 4L, "note".to_bytes()),
-    (inst_a, "out", 2L, 3L, zh_part2),
-    (inst_b, "out", 0L, 8L, "runner-b".to_bytes()),
-  ])
-  wc_assert(
-    coalesced.length() == 3 && coalesced[0] == "note" && coalesced[1] == "中" && coalesced[2] == "runner-b",
-    "interleaved split UTF-8 must emit complete stderr immediately and coalesce split stdout without U+FFFD",
-  )
-  // W17A R9 P2: offset gap `[23,38) -> [52,66)` MUST NOT stitch "中"[0..2] with "文"[2..3] into "万" (0xE4 0xB8 0x87)!
-  let wen_tail = Bytes::new(1)
-  wen_tail[0] = (0x87).to_byte()
-  let gapped = coalesce_runner_output_chunks([
-    (inst_a, "out", 23L, 38L, zh_part1),
-    (inst_a, "out", 52L, 66L, wen_tail),
-  ])
-  let gapped_joined = gapped.join("")
-  wc_assert(
-    !gapped_joined.contains("万") && gapped.length() == 2,
-    "offset gap must flush prior incomplete tail and never stitch unrelated bytes into '万'",
-  )
-  // W17A R9 P2: active runner holds back incomplete trailing 1..3B UTF-8 without emitting U+FFFD;
-  // once inactive/exited, it flushes the tail.
-  let active_map : Map[String, Bool] = Map::new()
-  active_map.set(inst_a, true)
-  let live_held = coalesce_runner_output_chunks(
-    [(inst_a, "out", 0L, 2L, zh_part1)],
-    active_instances=active_map,
-  )
-  wc_assert(
-    live_held.length() == 0,
-    "active runner must hold back valid incomplete trailing UTF-8 without emitting U+FFFD",
-  )
-  let exited_flushed = coalesce_runner_output_chunks([(inst_a, "out", 0L, 2L, zh_part1)])
-  wc_assert(
-    exited_flushed.length() == 1 && exited_flushed[0].contains("\u{FFFD}"),
-    "exited runner must flush incomplete trailing UTF-8 as U+FFFD",
-  )
 
-  // 8. Runtime switch on an idle actor (`set_actor_runtime`) updates `export_session_snapshots`
-  //    so handover exports the switched runtime rather than the stale initial runtime.
+  // 8. Runtime switch on an idle actor (`set_actor_runtime`).
   let _ = core.agents.issue_session_token("sess-rt-switch")
   let actor_sw = core.agents.hub.ensure_actor("sess-rt-switch", "claude")
   core.agents.session_runtimes.set("sess-rt-switch", "agy")
   core.agents.hub.set_actor_runtime("sess-rt-switch", "agy")
   wc_assert(actor_sw.runtime == "agy", "idle actor runtime must switch to agy")
-  let snaps_sw = core.agents.export_session_snapshots()
-  let mut found_sw = false
-  for si in 0..<snaps_sw.length() {
-    if snaps_sw[si].key == "sess-rt-switch" {
-      found_sw = true
-      wc_assert(snaps_sw[si].runtime == "agy", "exported snapshot must carry switched runtime agy")
-    }
-  }
-  wc_assert(found_sw, "sess-rt-switch must appear in exported snapshots")
 
   core.shutdown_pre_handover()
 }
@@ -1487,4 +1408,168 @@ test "WholeStore pre-handover beat_host_workload and seed_host_workload preserve
   let flushed = ws.flush_host_workload(q0 + 45000L)
   wc_assert(flushed && drained_now == q0 + 45000L, "flush_host_workload must drain remaining window to host_15m")
   wc_assert(drained_cpu_ms == 45000L && drained_mem_ms == 45000L, "cumulative CPU and memory coverage must equal full 45s")
+}
+
+test "Wave 4: WholeCore with manage_jobs=false never runs JobManager poll_followed, tick_stops, or tick_restarts" {
+  let rng = DetRng::new()
+  let clock = TestClock::{ now_ms: 2000000L }
+  let clock_fn = fn() -> Int64 { clock.now_ms }
+  let mem_fs = station_screens::MemDriveFs::new()
+  let data_dir = "/mem/w4-manage-jobs-false/data"
+  let drive_dir = "/mem/w4-manage-jobs-false/drive"
+  mem_fs.put_dir(data_dir)
+  mem_fs.put_dir(drive_dir)
+  let spawned : Array[String] = []
+  let killed : Array[Int] = []
+  let job_backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_ev : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      spawned.push(opts.program)
+      Ok(station_sys::ChildProcess::{ handle: 1L, pid: 7777 })
+    },
+    kill_handle: fn(_c : station_sys::ChildProcess, _sig : Int, _grp : Bool) -> Int {
+      killed.push(1)
+      0
+    },
+    close_handle: fn(_c : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(pid : Int, sig : Int, _grp : Bool) -> Int {
+      if sig != station_sys::SIG_PROBE {
+        killed.push(pid)
+      }
+      -3
+    },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { None },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("unit-test-w4-token-0123456789abcdef") },
+  }
+  let cfg = WholeCoreConfig::{
+    station_id: "st-w4-whole",
+    station_build: "0.1.0-test",
+    data_dir: data_dir,
+    drive_roots: [drive_dir],
+    drive_protected: [data_dir],
+    assets_dir: data_dir + "/assets",
+    runner_bin: data_dir + "/runner",
+    mcp_port: 4321,
+    home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"],
+    rig_workspaces: [],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "lock-owner-1",
+  }
+  let core = WholeCore::init_pre_handover_with_deps(
+    cfg,
+    mem_fs.fs(),
+    None,
+    mem_job_fs_port(clock_fn),
+    job_backend,
+    fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) },
+    None,
+    clock_fn,
+    held_rig=false,
+  )
+  core.manage_jobs = false
+  core.agents.config.mcp_port = 4321
+  core.agents.jobs.notify_url = "http://127.0.0.1:4321/job-notify"
+  let rec = station_jobs::JobRecord::{
+    id: "svc-w4-whole",
+    session: "s-w4",
+    name: "dev-srv",
+    command: "echo hi",
+    cwd: drive_dir,
+    port: Some(4091),
+    token: "tok-w4",
+    state: station_jobs::JobState::Exited,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: Some(1),
+    started_at: clock.now_ms - 5000L,
+    ended_at: Some(clock.now_ms - 1000L),
+    restarts: 0,
+    log_path: data_dir + "/jobs/logs/svc-w4.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(clock.now_ms - 5000L),
+    notices: [],
+    next_restart_at: Some(clock.now_ms),
+    stop_deadline_at: Some(clock.now_ms),
+  }
+  wc_assert(core.agents.jobs.load_from_store(rec), "passive load_from_store registers record")
+  core.on_tick(clock.now_ms + 10000L)
+  wc_assert(spawned.length() == 0, "manage_jobs=false must not spawn port service via tick_restarts")
+  wc_assert(killed.length() == 0, "manage_jobs=false must not escalate stops via tick_stops")
+  core.shutdown_pre_handover()
+}
+
+test "Wave 4 R2: manage_jobs=false gates remote drain_queue and on_job_stop routes stop hooks away from JobManager" {
+  let rng = DetRng::new()
+  let clock = TestClock::{ now_ms: 2100000L }
+  let clock_fn = fn() -> Int64 { clock.now_ms }
+  let mem_fs = station_screens::MemDriveFs::new()
+  let data_dir = "/mem/w4-r2-remote/data"
+  let drive_dir = "/mem/w4-r2-remote/drive"
+  mem_fs.put_dir(data_dir)
+  mem_fs.put_dir(drive_dir)
+  let spawned : Array[String] = []
+  let job_backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_ev : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      spawned.push(opts.program)
+      Ok(station_sys::ChildProcess::{ handle: 1L, pid: 8888 })
+    },
+    kill_handle: fn(_c : station_sys::ChildProcess, _sig : Int, _grp : Bool) -> Int { 0 },
+    close_handle: fn(_c : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _grp : Bool) -> Int { -3 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { None },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("unit-test-w4r2-token-0123456789abcd") },
+  }
+  let cfg = WholeCoreConfig::{
+    station_id: "st-w4-r2",
+    station_build: "0.1.0-test",
+    data_dir: data_dir,
+    drive_roots: [drive_dir],
+    drive_protected: [data_dir],
+    assets_dir: data_dir + "/assets",
+    runner_bin: data_dir + "/runner",
+    mcp_port: 4321,
+    home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"],
+    rig_workspaces: [],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "lock-owner-1",
+  }
+  let core = WholeCore::init_pre_handover_with_deps(
+    cfg,
+    mem_fs.fs(),
+    None,
+    mem_job_fs_port(clock_fn),
+    job_backend,
+    fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) },
+    None,
+    clock_fn,
+    held_rig=false,
+  )
+  core.manage_jobs = false
+  core.agents.config.mcp_port = 4321
+  // Gate matches `whole_daemon_runtime.pion`: when `manage_jobs == false`, `drain_queue` is never called.
+  if core.manage_jobs && core.agents.config.mcp_port > 0 {
+    let _ = core.remote.drain_queue(clock.now_ms)
+  }
+  wc_assert(spawned.length() == 0, "manage_jobs=false must never spawn via RemoteManager::drain_queue")
+
+  // Verify `on_job_stop` hook is registered cleanly and does not mutate JobManager state when wired.
+  let stopped_ids : Array[String] = []
+  core.api.hooks.on_job_stop = Some(fn(id : String) -> Result[Unit, String] {
+    stopped_ids.push(id)
+    Ok(())
+  })
+  match core.api.hooks.on_job_stop {
+    Some(f) => wc_assert(f("job-r2-1") is Ok(_), "on_job_stop hook forwards to #jobs")
+    None => wc_assert(false, "on_job_stop hook must be set")
+  }
+  wc_assert(stopped_ids.length() == 1 && stopped_ids[0] == "job-r2-1", "on_job_stop captured exact job id")
+  core.shutdown_pre_handover()
 }

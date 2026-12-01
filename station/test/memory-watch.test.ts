@@ -6,7 +6,21 @@ import { after, test } from "node:test";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import type { Pressure } from "../src/jobs/admit.ts";
-import { MemoryWatch, SETTLE_MS, STOP_GRACE_MS, type Unit, kmsgKill, limitOf, unitsOf } from "../src/jobs/memory.ts";
+import {
+  MemoryWatch,
+  SETTLE_MS,
+  STOP_GRACE_MS,
+  type Unit,
+  cgroupV2Path,
+  detachedOrphanCandidates,
+  detachedOrphanUnits,
+  kmsgKill,
+  limitOf,
+  parseCgroupAnon,
+  parseCgroupPids,
+  unitsOf,
+} from "../src/jobs/memory.ts";
+import { type Line, hearLines } from "../src/ops/log.ts";
 import type { ProcessInfo } from "../src/platform/index.ts";
 import { fieldOrNull, parsePs, parseTopMem, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, psiAvg10, swapUsedOf, swapoutsOf, worsePressure } from "../src/platform/text.ts";
 
@@ -443,6 +457,316 @@ test("each look puts what the agents run first for the kernel's OOM killer: thei
   try {
     await watch.look();
     assert.deepEqual(first, [[22, 23, 30, 31]]);
+  } finally {
+    await watch.close();
+  }
+});
+
+test("process detached before the first poll is discovered via session workspace cwd, gets OOM_FIRST, caches non-orphans, and stops under high pressure", async () => {
+  const scope = Effect.runSync(Scope.make());
+  scopes.push(scope);
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  let pressure: Pressure = "normal";
+  const table: ProcessInfo[] = [
+    p(1, 0, 1, 0, "systemd"),
+    p(5, 1, 5, 0.05, "stillfail-station"),
+    p(10, 5, 10, 0.5, "node"),
+    // Station helper child whose cwd happens to be inside a session workspace: must stay protected.
+    p(11, 10, 10, 0.9, "stillfail-pion"),
+    p(20, 1, 20, 0.01, "stillfail-runner"),
+    p(21, 20, 20, 0.8, "claude"),
+    // Unrelated host app over TOLD_MIN outside orphanRoots.
+    p(60, 1, 60, 4, "Xcode"),
+    // Detached batch driver reparented to systemd --user (pid 1000) before MemoryWatch ever saw it under pid 21.
+    p(1000, 1, 1000, 0.02, "systemd"),
+    p(5000, 1000, 5000, 0.05, "python3"),
+    p(5001, 5000, 5000, 0.85, "rodcell3d.py"),
+    p(5002, 5000, 5000, 0.85, "rodcell3d.py"),
+  ];
+  const cwdMap = new Map<number, string>([
+    [11, "/data/station/sessions/chat/c-1/workspace"],
+    [20, "/data/station/sessions/chat/c-1/workspace"],
+    [21, "/data/station/sessions/chat/c-1/workspace"],
+    [60, "/Users/dev/app"],
+    [1000, "/home/monoid"],
+    [5000, "/data/station/sessions/chat/c-1/workspace"],
+    [5001, "/data/station/sessions/chat/c-1/workspace"],
+    [5002, "/data/station/sessions/chat/c-1/workspace"],
+  ]);
+  const cwdCalls: number[][] = [];
+  const first: number[][] = [];
+  const told: [string | null, string][] = [];
+  const signals: [number, string][] = [];
+  const watch = new MemoryWatch({
+    clock,
+    pressure: async () => pressure,
+    table: async () => table,
+    totalBytes: () => 22 * GiB,
+    cwds: async (pids) => {
+      cwdCalls.push([...pids]);
+      return new Map(pids.flatMap((pid) => (cwdMap.has(pid) ? [[pid, cwdMap.get(pid)!] as const] : [])));
+    },
+    jobs: () => [],
+    agents: async () => [{ pid: 21, runner: 20, session: "c-1" }],
+    sessionAt: (dir) => (dir.startsWith("/data/station/sessions/chat/c-1/") || dir === "/data/station/sessions/chat/c-1/workspace" ? "c-1" : null),
+    tell: (u, text) => void told.push([u.session, text]),
+    stopJob: async () => {},
+    signal: (pid, sig) => void signals.push([pid, sig]),
+    self: 10,
+    orphanRoots: ["/data/station/sessions", "/data/station/remote"],
+    killFirst: (pids) => first.push([...pids].sort((a, b) => a - b)),
+  });
+  try {
+    await watch.look();
+    assert.deepEqual(first[0], [5000, 5001, 5002], "detached orphan subtree gets OOM_FIRST; station/runner/runtime/Xcode excluded");
+    assert.equal(cwdCalls.length, 1);
+    assert.ok(!cwdCalls[0]!.includes(11), "station child never scanned");
+    assert.ok(!cwdCalls[0]!.includes(20) && !cwdCalls[0]!.includes(21), "runner and runtime never scanned");
+
+    // Look #2 with a new worker child (5003): already remembered as orphan:5000, and Xcode/systemd --user cached as non-orphan -> 0 cwds calls.
+    table.push(p(5003, 5000, 5000, 0.85, "rodcell3d.py"));
+    await watch.look();
+    assert.equal(cwdCalls.length, 1, "no redundant cwds scan for cached non-orphans or already-remembered orphans");
+    assert.deepEqual(first[1], [5000, 5001, 5002, 5003]);
+    assert.equal(signals.length, 0, "nothing stopped while memory is normal");
+
+    // High pressure stops the detached orphan subtree immediately and notifies its session.
+    pressure = "high";
+    const look = watch.look();
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    await Effect.runPromise(clock.adjust(`${STOP_GRACE_MS} millis`));
+    await look;
+    assert.deepEqual(
+      signals.filter(([, s]) => s === "SIGTERM").map(([pid]) => pid).sort((a, b) => a - b),
+      [5000, 5001, 5002, 5003],
+    );
+    assert.deepEqual(
+      signals.filter(([, s]) => s === "SIGKILL").map(([pid]) => pid).sort((a, b) => a - b),
+      [5000, 5001, 5002, 5003],
+    );
+    assert.ok(signals.slice(0, 4).every(([, s]) => s === "SIGTERM") && signals.slice(4).every(([, s]) => s === "SIGKILL"));
+    assert.ok(told.some(([who, text]) => who === "c-1" && /stopped your command rodcell3d\.py \(pid 5000, left running after its shell ended\)/.test(text)));
+  } finally {
+    await watch.close();
+  }
+});
+
+test("detached orphan surviving a station restart (empty #remembered) is discovered on first look and stopped before running jobs under critical pressure", async () => {
+  const scope = Effect.runSync(Scope.make());
+  scopes.push(scope);
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  const table: ProcessInfo[] = [
+    p(1, 0, 1, 0, "systemd"),
+    p(10, 1, 10, 0.5, "node"),
+    // Larger active job (4 GiB) vs surviving detached orphan (1.5 GiB) left behind from before restart.
+    p(30, 1, 30, 4, "cargo"),
+    p(800, 1, 800, 1.5, "python3"),
+    // Prefix-collision path `/data/station/sessions-other` must NOT match `/data/station/sessions`.
+    p(900, 1, 900, 3, "other"),
+  ];
+  const stoppedJobs: string[] = [];
+  const signals: [number, string][] = [];
+  const told: [string | null, string][] = [];
+  const cwdMap = new Map<number, string>([
+    [800, "/data/station/sessions/chat/c-2/workspace/sub"],
+    [900, "/data/station/sessions-other/chat/x"],
+  ]);
+  const watch = new MemoryWatch({
+    clock,
+    pressure: async () => "critical",
+    table: async () => table,
+    totalBytes: () => 16 * GiB,
+    cwds: async (pids) => new Map(pids.flatMap((pid) => (cwdMap.has(pid) ? [[pid, cwdMap.get(pid)!] as const] : []))),
+    jobs: () => [{ id: "job_1", session: "c-job", pgid: 30, label: 'Job "build" (job_1)' }],
+    agents: async () => [],
+    sessionAt: (dir) => (dir.startsWith("/data/station/sessions/chat/c-2/") ? "c-2" : null),
+    tell: (u, text) => void told.push([u.job ?? u.session, text]),
+    stopJob: async (id) => void stoppedJobs.push(id),
+    signal: (pid, sig) => void signals.push([pid, sig]),
+    self: 10,
+    orphanRoots: async () => ["/data/station/sessions", "/"],
+  });
+  try {
+    const look = watch.look();
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    await Effect.runPromise(clock.adjust(`${STOP_GRACE_MS} millis`));
+    await look;
+    assert.deepEqual(stoppedJobs, [], "surviving detached orphan is stopped before active jobs");
+    assert.deepEqual(signals, [[800, "SIGTERM"], [800, "SIGKILL"]]);
+    assert.ok(told.some(([who, text]) => who === "c-2" && /command python3 \(pid 800, left running after its shell ended\)/.test(text)));
+  } finally {
+    await watch.close();
+  }
+});
+
+test("detachedOrphanCandidates and detachedOrphanUnits ignore root '/' and protect station/runner/runtime subtrees", () => {
+  const table = [
+    p(1, 0, 1, 0, "systemd"),
+    p(5, 1, 5, 0.05, "stillfail-station"),
+    p(10, 5, 10, 0.5, "node"),
+    p(11, 10, 10, 1.0, "stillfail-pion"),
+    p(20, 10, 20, 0.01, "stillfail-runner"),
+    p(21, 20, 20, 1.0, "agy"),
+    p(700, 1, 700, 1.0, "stray"),
+  ];
+  const { candidates, protectedPids } = detachedOrphanCandidates(table, [{ pid: 21, runner: 20, session: "s1" }], 10, new Set());
+  assert.deepEqual(candidates, [700]);
+  assert.ok(protectedPids.has(5) && protectedPids.has(10) && protectedPids.has(11) && protectedPids.has(20) && protectedPids.has(21));
+  const none = detachedOrphanUnits(table, protectedPids, new Map([[700, "/tmp/work"]]), ["/"], () => "s1");
+  assert.deepEqual(none, [], "filesystem root '/' is never accepted as an orphan root");
+});
+
+test("Linux cgroup v2 parsers handle valid paths, root cgroup, traversal, anon bytes, and pids", () => {
+  assert.equal(cgroupV2Path("0::/app.slice/stillfail-station.service\n"), "/app.slice/stillfail-station.service");
+  assert.equal(cgroupV2Path("12:memory:/legacy\n0::/user.slice/s.service\n"), "/user.slice/s.service");
+  assert.equal(cgroupV2Path("0::/\n"), null);
+  assert.equal(cgroupV2Path("0::/app.slice/../etc\n"), null);
+  assert.equal(cgroupV2Path("12:memory:/legacy\n"), null);
+  assert.equal(parseCgroupAnon("file 4000\nanon 6979321856\nslab 123\n"), 6979321856);
+  assert.equal(parseCgroupAnon("file 4000\nanon_thp 1024\n"), null);
+  assert.deepEqual([...parseCgroupPids("10\n21\nbad\n0\n5000\n")], [10, 21, 5000]);
+});
+
+test("pressure logs include Linux cgroup anon unattributed gap and re-log on high -> critical escalation (re-checking chdir'd processes)", async () => {
+  const scope = Effect.runSync(Scope.make());
+  scopes.push(scope);
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  let pressure: Pressure = "normal";
+  let anonGiB = 6.5;
+  let strayCwd = "/tmp/unrelated";
+  const table: ProcessInfo[] = [
+    p(10, 1, 10, 0.5, "node"),
+    p(21, 20, 20, 1.75, "claude"),
+    p(30, 1, 30, 0.75, "sh"),
+    p(400, 1, 400, 2.5, "python3"),
+    // Process outside the station cgroup must not appear in largestUnattributed.
+    p(999, 1, 999, 9.0, "outside"),
+  ];
+  const signals: [number, string][] = [];
+  const lines: Line[] = [];
+  hearLines((line) => lines.push(line));
+  const watch = new MemoryWatch({
+    clock,
+    pressure: async () => pressure,
+    table: async () => table,
+    totalBytes: () => 22 * GiB,
+    cwds: async (pids) => new Map(pids.flatMap((pid) => (pid === 400 ? [[400, strayCwd] as const] : []))),
+    jobs: () => [{ id: "job_1", session: "s1", pgid: 30, label: 'Job "audit" (job_1)' }],
+    agents: async () => [{ pid: 21, runner: 20, session: "s2" }],
+    sessionAt: (dir) => (dir.startsWith("/data/station/sessions/chat/c-3/") || dir === "/data/station/sessions/chat/c-3/workspace" ? "c-3" : null),
+    tell: () => {},
+    stopJob: async () => {},
+    signal: (pid, sig) => void signals.push([pid, sig]),
+    self: 10,
+    orphanRoots: ["/data/station/sessions"],
+    cgroup: async () => ({ anonBytes: anonGiB * GiB, pids: new Set([10, 21, 30, 400]) }),
+  });
+  try {
+    // Warm up non-orphan cache for pid 400 while normal.
+    await watch.look();
+    // normal -> high: logs snapshot with cgroup anon gap & largest unattributed processes inside cgroup.
+    pressure = "high";
+    await watch.look();
+    await watch.look(); // repeated high: must not spam
+    const pressedLogs = () => lines.filter((l) => l.message === "the memory is under pressure");
+    assert.equal(pressedLogs().length, 1);
+    const firstLog = pressedLogs()[0]!.fields;
+    assert.equal(firstLog.pressure, "high");
+    assert.equal(firstLog.cgroupAnonBytes, 6.5 * GiB);
+    assert.equal(firstLog.unitsBytes, 0.75 * GiB);
+    assert.equal(firstLog.unattributedBytes, 4.75 * GiB);
+    assert.deepEqual(firstLog.largestUnattributed, [
+      ["python3 (pid 400)", 2.5 * GiB],
+      ["claude (pid 21)", 1.75 * GiB],
+      ["node (pid 10)", 0.5 * GiB],
+    ]);
+
+    // Escalate high -> critical: re-logs snapshot AND clears #nonOrphan so chdir'd pid 400 is discovered as orphan:400.
+    strayCwd = "/data/station/sessions/chat/c-3/workspace";
+    anonGiB = 8.0;
+    pressure = "critical";
+    const critLook = watch.look();
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    await Effect.runPromise(clock.adjust(`${STOP_GRACE_MS} millis`));
+    await critLook;
+    assert.equal(pressedLogs().length, 2, "high -> critical escalation re-logs pressure snapshot");
+    const critLog = pressedLogs()[1]!.fields;
+    assert.equal(critLog.pressure, "critical");
+    assert.equal(critLog.cgroupAnonBytes, 8.0 * GiB);
+    assert.equal(critLog.unitsBytes, 3.25 * GiB);
+    assert.equal(critLog.unattributedBytes, 2.25 * GiB);
+    assert.deepEqual(critLog.largestUnattributed, [
+      ["claude (pid 21)", 1.75 * GiB],
+      ["node (pid 10)", 0.5 * GiB],
+    ]);
+    assert.deepEqual(signals, [[400, "SIGTERM"], [400, "SIGKILL"]]);
+
+    // Pid 400 exited after SIGKILL; repeated critical -> critical must not spam again.
+    table.splice(table.findIndex((x) => x.pid === 400), 1);
+    await watch.look();
+    assert.equal(pressedLogs().length, 2);
+
+    // Dropping back to normal resets so the next high logs fresh.
+    pressure = "normal";
+    await watch.look();
+    pressure = "high";
+    await watch.look();
+    assert.equal(pressedLogs().length, 3);
+  } finally {
+    hearLines(null);
+    await watch.close();
+  }
+});
+
+test("candidates whose cwd cannot be read (e.g. root WindowServer on macOS) are cached as non-orphans until pressure escalates; transient cwds failure is not cached", async () => {
+  let pressure: Pressure = "normal";
+  let failCwds = true;
+  const table: ProcessInfo[] = [
+    p(1, 0, 1, 0, "launchd"),
+    p(10, 1, 10, 0.5, "node"),
+    // Root-owned WindowServer: `lsof -d cwd` omits it from the returned map.
+    p(200, 1, 200, 1.25, "WindowServer"),
+    // User process whose cwd IS readable and outside orphanRoots.
+    p(300, 1, 300, 1.0, "Safari"),
+  ];
+  const cwdCalls: number[][] = [];
+  const watch = new MemoryWatch({
+    pressure: async () => pressure,
+    table: async () => table,
+    totalBytes: () => 32 * GiB,
+    cwds: async (pids) => {
+      cwdCalls.push([...pids].sort((a, b) => a - b));
+      if (failCwds) throw new Error("lsof transient error");
+      // Return only Safari (300); omit WindowServer (200).
+      return new Map(pids.includes(300) ? [[300, "/Users/dev"]] : []);
+    },
+    jobs: () => [],
+    agents: async () => [],
+    sessionAt: () => null,
+    tell: () => {},
+    stopJob: async () => {},
+    signal: () => {},
+    self: 10,
+    orphanRoots: ["/data/station/sessions"],
+  });
+  try {
+    // Look #1: cwds throws -> must not poison #nonOrphan.
+    await watch.look();
+    assert.deepEqual(cwdCalls, [[200, 300]]);
+
+    // Look #2: cwds succeeds returning only [300]; both 200 (unreadable) and 300 (outside roots) are cached.
+    failCwds = false;
+    await watch.look();
+    assert.deepEqual(cwdCalls, [[200, 300], [200, 300]]);
+
+    // Look #3: neither 200 nor 300 should be re-queried on idle looks.
+    await watch.look();
+    assert.equal(cwdCalls.length, 2, "unreadable root pids are not re-queried every idle look");
+
+    // Pressure escalation clears #nonOrphan so candidates are re-checked once.
+    pressure = "high";
+    await watch.look();
+    assert.deepEqual(cwdCalls, [[200, 300], [200, 300], [200, 300]]);
   } finally {
     await watch.close();
   }

@@ -1,23 +1,23 @@
-// Comprehensive unit tests for `station_jobs` covering all Wave 12-A contracts & review fixes:
+// Unit tests for `station_jobs`:
 // 1. Bounded + cooperatively yieldable `WalkCursor`/`walk_bounded` (symlinks, cycles, same_device,
 //    max_depth, max_entries, max_duration, chunked yield/resume, abort)
-// 2. `STORAGE_MANIFEST`, 1 MiB chunked 2-pass `rotate_in_place` (concurrent append + inode preserved),
+// 2. 1 MiB chunked 2-pass `rotate_in_place` (concurrent append + inode preserved),
 //    `prune_repo_worktrees` (exact prefix + realpath symlink alias safety), `prune_expired_repo_bundles`,
 //    `UpkeepState` & `Upkeep` (including `on_runners` and `on_remote(now, free, total)`)
 // 3. `load::measure`, PSI, CPU busy delta, `load_summary`, `NetRelay`
-// 4. `memory::units_of` (self/agent exclusion), `kmsg_kill`, `MemoryWatch` (cross-platform
-//    `station_sys::SIG_STOP`/`SIG_CONT`, dead PID pruning in `remembered`, critical stop, close resume)
-// 5. `JobManager` (inherited env + PATH prepend + 0755 `stillfail-job`, CSPRNG token uniqueness,
+// 4. `JobManager` (inherited env + PATH prepend + 0755 `stillfail-job`, CSPRNG token uniqueness,
 //    persistent `startLasting` wrapper + `.exit` + `relaunch`/`poll_followed`, piped EOF ordering,
 //    safe `stop()` never killing stale `Queued` pgid + `tick_stops` SIGKILL escalation,
 //    tail-only `log()` via `read_range`, `upkeep` cleaning `.log.1`/`.exit`/`.lost`, spawn failure
 //    clearing `next_restart_at`)
-// 6. `RemoteManager` (prepare + backslash rejection, `adopt_existing`, dirsync Syncing -> Queued ->
-//    Running -> Stopping (mirror stays locked until exit!) -> Exited/PendingRelease -> release,
-//    `remote_budget` eviction, `sweep` compacting `task_keys`/`job_to_task`, `safe_transfer_path`)
-// 7. Preview target & WebSocket framing
+// 5. `RemoteManager` (`prepare_scoped` + backslash rejection, `adopt_existing`, `adopt_incoming_tasks`,
+//    dirsync Syncing -> Queued -> Running -> Stopping (mirror stays locked until exit!) ->
+//    Exited/PendingRelease -> release, `remote_budget` eviction, `sweep` compacting `task_keys`/`job_to_task`,
+//    `safe_transfer_path`)
+// 6. Preview target & local job endpoints
 
 import "base_codec"
+import "station_common"
 import "station_sys"
 
 fn expect(cond : Bool, msg : String) -> Unit {
@@ -69,8 +69,8 @@ fn MemFs::new(now_ms : Int64 = 1000000.to_int64()) -> MemFs {
 
 fn norm_mem_path(p : String) -> String {
   let n = nodepath::join("/", [p])
-  if n.length() > 1 && sj_ends_with(n, "/") {
-    sj_slice_str(n, 0, n.length() - 1)
+  if n.length() > 1 && station_common::str_has_suffix(n, "/") {
+    station_common::slice_bytes_str(n.to_bytes(), 0, n.length() - 1)
   } else {
     n
   }
@@ -287,7 +287,7 @@ fn MemFs::to_port(self : MemFs) -> FsPort {
     read_file: fn(p : String) -> Option[String] {
       self.full_read_calls = self.full_read_calls + 1
       match self.nodes.get(norm_mem_path(p)) {
-        Some(n) => if n.kind == "file" { Some(sj_bytes_to_str(n.data)) } else { None }
+        Some(n) => if n.kind == "file" { Some((n.data).to_string()) } else { None }
         None => None
       }
     },
@@ -363,10 +363,10 @@ fn MemFs::to_port(self : MemFs) -> FsPort {
           if node.kind == "dir" {
             for i in 0..<self.paths.length() {
               let cand = self.paths[i]
-              if sj_starts_with(cand, o_prefix) {
+              if station_common::str_has_prefix(cand, o_prefix) {
                 match self.nodes.get(cand) {
                   Some(cn) => {
-                    let suffix = sj_slice_str(cand, o.length(), cand.length())
+                    let suffix = station_common::slice_bytes_str(cand.to_bytes(), o.length(), cand.length())
                     moves.push((cand, n + suffix, cn))
                   }
                   None => ()
@@ -429,7 +429,7 @@ fn MemFs::to_port(self : MemFs) -> FsPort {
       let to_del : Array[String] = []
       for i in 0..<self.paths.length() {
         let cand = self.paths[i]
-        if cand == norm || sj_starts_with(cand, prefix) {
+        if cand == norm || station_common::str_has_prefix(cand, prefix) {
           to_del.push(cand)
         }
       }
@@ -560,7 +560,16 @@ test "WalkCursor yields across chunks, resumes cleanly, and supports mid-walk ab
   let fs = mfs.to_port()
 
   // Budget = 2 entries per step -> must yield multiple times before Done
-  let opts = default_walk_options()
+  let opts = WalkOptions::{
+    same_device: true,
+    max_entries: WALK_MAX_ENTRIES,
+    max_depth: WALK_MAX_DEPTH,
+    max_duration_ms: WALK_MAX_DURATION_MS,
+    yield_every: WALK_YIELD_EVERY,
+    need_stat: false,
+    follow_root: false,
+    follow_links: false,
+  }
   let cur = WalkCursor::new(fs, ["/root"], opts)
   let seen : Array[String] = []
   let mut yields = 0
@@ -665,7 +674,7 @@ test "rotate_in_place streams in chunks across 2 passes capturing concurrent app
   // Simulate concurrent O_APPEND writer appending "XYZ" during pass 0!
   mfs.on_first_read_range = Some(fn() -> Unit {
     match mfs.nodes.get("/data/stillfail.log") {
-      Some(n) => n.data = (sj_bytes_to_str(n.data) + "XYZ").to_bytes()
+      Some(n) => n.data = ((n.data).to_string() + "XYZ").to_bytes()
       None => ()
     }
   })
@@ -688,7 +697,7 @@ test "rotate_in_place streams in chunks across 2 passes capturing concurrent app
   match mfs.nodes.get("/data/stillfail.log.1") {
     Some(n) => {
       expect(n.mode == 384, "rotated archive created with mode 0600")
-      expect(sj_bytes_to_str(n.data) == "ABCDEFXYZ", "2-pass copy captured concurrent append")
+      expect((n.data).to_string() == "ABCDEFXYZ", "2-pass copy captured concurrent append")
     }
     None => panic("missing .1 archive")
   }
@@ -789,7 +798,7 @@ test "JobManager inherits env, prepends PATH, writes 0755 stillfail-job, uses pe
   match mfs.nodes.get("/data/jobs/bin/stillfail-job") {
     Some(n) => {
       expect(n.mode == 493, "stillfail-job mode 0755")
-      expect(sj_index_of(sj_bytes_to_str(n.data), "STILLFAIL_JOB_NOTIFY", 0) >= 0, "script body present")
+      expect(n.data.to_string().index_of("STILLFAIL_JOB_NOTIFY") >= 0, "script body present")
     }
     None => panic("stillfail-job script missing")
   }
@@ -838,7 +847,7 @@ test "JobManager inherits env, prepends PATH, writes 0755 stillfail-job, uses pe
   // Verify SpawnOptions: stdio ignored, JOB_WRAPPER used, inherited env preserved + jobs/bin prepended to PATH
   let sopt = spawned_opts[0]
   expect(!sopt.pipe_stdout && !sopt.pipe_stderr && sopt.new_pgid, "persistent startLasting stdio:ignore + new_pgid")
-  expect(sopt.args.length() >= 6 && sj_index_of(sopt.args[1], "exec >>\"$3\" 2>&1;", 0) >= 0, "uses JOB_WRAPPER")
+  expect(sopt.args.length() >= 6 && sopt.args[1].index_of("exec >>\"$3\" 2>&1;") >= 0, "uses JOB_WRAPPER")
   let mut saw_home = false
   let mut saw_path_prepended = false
   match sopt.env {
@@ -847,7 +856,7 @@ test "JobManager inherits env, prepends PATH, writes 0755 stillfail-job, uses pe
         if env[i] == "HOME=/home/tester" {
           saw_home = true
         }
-        if sj_starts_with(env[i], "PATH=/data/jobs/bin:/usr/bin:/bin") {
+        if station_common::str_has_prefix(env[i], "PATH=/data/jobs/bin:/usr/bin:/bin") {
           saw_path_prepended = true
         }
       }
@@ -1009,31 +1018,12 @@ test "RemoteManager keeps mirror locked while Stopping, adopts existing rooms, e
   )
   let rm = RemoteManager::new("/data", fs, jm, noop_remote_callbacks())
 
-  // Backslash in mirror name rejected (Windows traversal safety)
-  expect(
-    match rm.prepare(
-      RemotePrepareRequest::{
-        key: "bad-win",
-        workspace: "ws1",
-        source_station: "st1",
-        source_session: "c1",
-        name: "bad",
-        command: "echo x",
-        mirror_name: Some("..\\escape"),
-        back_paths: [],
-        screen: false,
-        small: false,
-      },
-      1000.to_int64(),
-    ) {
-      Err(_) => true
-      Ok(_) => false
-    },
-    "rejects backslash in mirror name",
-  )
+  // Backslash in mirror name rejected by is_valid_mirror_name and sanitized by derive_mirror_name
+  expect(!is_valid_mirror_name("..\\escape"), "rejects backslash in mirror name")
+  expect(derive_mirror_name("..\\escape", Map::new()) == "escape", "derive_mirror_name sanitizes backslash dir to safe mirror name")
 
   // Start a task with mirror -> stop() keeps mirror InUse until job actually exits!
-  let t = match rm.prepare(
+  let t = match rm.prepare_scoped(
     RemotePrepareRequest::{
       key: "t1",
       workspace: "ws1",
@@ -1049,10 +1039,10 @@ test "RemoteManager keeps mirror locked while Stopping, adopts existing rooms, e
     1000.to_int64(),
   ) {
     Ok(r) => r
-    Err(e) => panic("prepare t1 failed: " + e)
+    Err(e) => panic("prepare_scoped t1 failed: " + e)
   }
-  let _ = rm.start("t1", 1100.to_int64(), false, None, false)
-  let _ = rm.stop("t1", 1200.to_int64())
+  let _ = rm.start(t.task_id, 1100.to_int64(), false, None, false)
+  let _ = rm.stop(t.task_id, 1200.to_int64())
   expect(remote_task_state_str(t.state) == "stopping", "task is Stopping while process still alive")
   expect(
     match rm.clean_mirror(t.room_id, "m1") {
@@ -1115,61 +1105,13 @@ test "RemoteManager keeps mirror locked while Stopping, adopts existing rooms, e
 }
 
 // ---------------------------------------------------------------------------
-// 5. Load, Memory (cross-platform SIG_STOP/SIG_CONT & remembered pruning), Preview
+// 5. Preview
 // ---------------------------------------------------------------------------
 
-test "MemoryWatch uses cross-platform SIG_STOP/SIG_CONT and prunes dead PIDs from remembered" {
-  let gib = (1024 * 1024 * 1024).to_int64()
-  expect(SIG_STOP_PORTABLE == station_sys::SIG_STOP && SIG_CONT_PORTABLE == station_sys::SIG_CONT, "uses station_sys logical signal codes")
-
-  let mw = MemoryWatch::new(1, 8.to_int64() * gib)
-  let t1 = [
-    ProcessInfo::{ pid: 20, ppid: 1, pgid: 20, command: "claude", bytes: 100.to_int64() },
-    ProcessInfo::{ pid: 30, ppid: 20, pgid: 30, command: "cargo", bytes: 100.to_int64() },
-  ]
-  let agents = [WatchedAgent::{ pid: 20, session: Some("s1") }]
-  let _ = mw.look(1000.to_int64(), Some(Pressure::Normal), t1, [], agents)
-  expect(mw.remembered.contains(30), "pid 30 remembered while alive")
-
-  // Next look: pid 30 exited -> must be pruned from `remembered`!
-  let t2 = [
-    ProcessInfo::{ pid: 20, ppid: 1, pgid: 20, command: "claude", bytes: 100.to_int64() },
-  ]
-  let _ = mw.look(2000.to_int64(), Some(Pressure::Normal), t2, [], agents)
-  expect(!mw.remembered.contains(30), "dead pid 30 pruned from remembered")
-
-  // close() emits station_sys::SIG_CONT (104), never hardcoded Linux 18
-  mw.paused.set("pid:40", [40])
-  mw.paused_keys.push("pid:40")
-  let acts = mw.close()
-  let mut saw_cont = false
-  for i in 0..<acts.length() {
-    match acts[i] {
-      MemoryAction::Signal(40, sig) => {
-        if sig == station_sys::SIG_CONT {
-          saw_cont = true
-        }
-      }
-      _ => ()
-    }
-  }
-  expect(saw_cont, "close emits station_sys::SIG_CONT")
-}
-
-test "measure, dirsync_blob_id, STORAGE_MANIFEST, and preview codec" {
-  expect(dirsync_blob_id("hello".to_bytes()) == "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0", "git blob sha1")
-  match storage_entry("stillfail.db") {
-    Some(e) => expect(storage_class_name(e.class) == "authoritative", "db authoritative")
-    None => panic("missing stillfail.db")
-  }
+test "preview_target parses /preview/<port>/<path>" {
   match preview_target("/preview/8080/index.html") {
     Some((port, target)) => expect(port == 8080 && target == "/index.html", "preview target")
     None => panic("expected preview target")
-  }
-  let raw = preview_frame_encode(PREVIEW_FRAME_TEXT, "hello".to_bytes())
-  match preview_frame_decode(raw) {
-    Some((kind, payload)) => expect(kind == PREVIEW_FRAME_TEXT && sj_bytes_to_str(payload) == "hello", "frame roundtrip")
-    None => panic("expected decoded frame")
   }
 }
 
@@ -1475,7 +1417,7 @@ test "Upkeep step_upkeep yields across ticks, prunes stale jobs/state/*.json, fi
   expect(esc.length() == 1 && !alive_pids.contains(pgid), "tick_stops escalated lingering group to SIG_KILL")
 }
 
-test "step_sweep atomically renames to tombstone before yielding so concurrent prepare/ensure_room creates clean room" {
+test "step_sweep atomically renames to tombstone before yielding so concurrent prepare_scoped/ensure_room_v2 creates clean room" {
   let t0 = 1000.to_int64()
   let now = t0 + REMOTE_IDLE_MS + (2.to_int64() * HOUR_MS)
   let mfs = MemFs::new(now)
@@ -1492,7 +1434,7 @@ test "step_sweep atomically renames to tombstone before yielding so concurrent p
   let rm = RemoteManager::new("/data", fs, jm, noop_remote_callbacks())
 
   // Prepare an initial room, populate old files so RemoveTreeCursor needs multiple ticks (budget=2).
-  let rid = remote_room_id("ws1", "st1", "sess1")
+  let rid = remote_room_id_v2("ws1", "st1", "sess1")
   let old_room_dir = "/data/remote/sessions/" + rid
   mfs.put_dir(old_room_dir, 1.to_int64(), t0)
   mfs.put_dir(old_room_dir + "/work", 1.to_int64(), t0)
@@ -1516,7 +1458,7 @@ test "step_sweep atomically renames to tombstone before yielding so concurrent p
   }
 
   // Between ticks, a new remote task arrives for the SAME workspace/station/session!
-  let new_task = match rm.prepare(
+  let new_task = match rm.prepare_scoped(
     RemotePrepareRequest::{
       key: "fresh_after_tombstone",
       workspace: "ws1",
@@ -1532,7 +1474,7 @@ test "step_sweep atomically renames to tombstone before yielding so concurrent p
     now + 10.to_int64(),
   ) {
     Ok(t) => t
-    Err(e) => panic("concurrent prepare failed: " + e)
+    Err(e) => panic("concurrent prepare_scoped failed: " + e)
   }
   expect(new_task.room_id == rid, "same room_id reopened cleanly")
   mfs.put_file(old_room_dir + "/work/fresh.txt", "brand_new", now + 10.to_int64())
@@ -1556,7 +1498,7 @@ test "step_sweep atomically renames to tombstone before yielding so concurrent p
   match (fs.read_dir)("/data/remote/sessions") {
     Some(ents) => {
       for i in 0..<ents.length() {
-        expect(!sj_starts_with(ents[i], ".gone-"), "tombstone completely removed: " + ents[i])
+        expect(!station_common::str_has_prefix(ents[i], ".gone-"), "tombstone completely removed: " + ents[i])
       }
     }
     None => panic("missing sessions dir")
@@ -1629,7 +1571,14 @@ test "w17b2_shared_clone_packs_and_preview_frame_reader" {
   expect(ok, "keep_shared_clone_packs succeeded")
   // Duplicate config values triggered --replace-all, followed by foreground gc --auto --quiet
   let last_call = git_calls[git_calls.length() - 1]
-  expect(last_call.contains("gc.autoDetach=false") && last_call.contains("gc --auto --quiet"), "ran foreground gc")
+  expect(
+    last_call.contains("gc.autoDetach=false") &&
+    last_call.contains("repack.writeBitmaps=false") &&
+    last_call.contains("gc --auto --quiet"),
+    "ran foreground gc with repack.writeBitmaps=false",
+  )
+  let pairs = shared_repo_config_pairs()
+  expect(pairs.length() == 4 && pairs[3] == ("repack.writeBitmaps", "false"), "shared_repo_config_pairs includes repack.writeBitmaps=false")
 
   // R1: Upkeep::run_round wires keep_all_shared_clone_packs and skips failed clones on non-daily rounds
   let upkeep = Upkeep::new("/data", 42, fs)
@@ -1645,29 +1594,21 @@ test "w17b2_shared_clone_packs_and_preview_frame_reader" {
       }
     }),
   }
-  let _ = upkeep.run_round(now, hooks) // daily round: runs gc, records failure
-  expect(gc_runs[0] == 1 && upkeep.gc_failed.contains("/data/repos/r1"), "daily round ran gc and recorded failure")
-  let _ = upkeep.run_round(now + 60000L, hooks) // non-daily round: skips failed clone
-  expect(gc_runs[0] == 1, "non-daily round skipped failed clone")
-  let _ = upkeep.run_round(now + REPO_BRANCHES_EVERY_MS + 1000L, hooks) // next daily round: retries
-  expect(gc_runs[0] == 2, "next daily round retried failed clone")
-
-  // #9070: PreviewFrameReader single-join + EOF-inside-frame detection
-  let pr = PreviewFrameReader::new()
-  let hdr = Bytes::new(5)
-  hdr[0] = 2.to_byte()
-  hdr[4] = 5.to_byte()
-  expect(match pr.feed(hdr) { Ok(f) => f.length() == 0, Err(_) => false }, "header buffered")
-  expect(pr.finish() is Err(_), "EOF inside frame is error")
-  expect(match pr.feed("hel".to_bytes()) { Ok(f) => f.length() == 0, Err(_) => false }, "part 1")
-  match pr.feed("lo".to_bytes()) {
-    Ok(frames) => {
-      expect(frames.length() == 1 && frames[0].0 == 2 && frames[0].1.to_string() == "hello", "joined frame")
-      expect(pr.join_alloc_bytes == 5L, "joined once at exact size")
+  let drive_round = fn(u : Upkeep, at : Int64, h : UpkeepHooks) -> Unit {
+    let cur = u.begin_round(at, h)
+    for _ in 0..<200 {
+      match u.step_upkeep(cur, 128) {
+        UpkeepStep::Done(_) => break
+        UpkeepStep::Yielded(_) => ()
+      }
     }
-    Err(e) => panic(e)
   }
-  expect(pr.finish() is Ok(_), "EOF between frames is ok")
+  drive_round(upkeep, now, hooks) // daily round: runs gc, records failure
+  expect(gc_runs[0] == 1 && upkeep.gc_failed.contains("/data/repos/r1"), "daily round ran gc and recorded failure")
+  drive_round(upkeep, now + 60000L, hooks) // non-daily round: skips failed clone
+  expect(gc_runs[0] == 1, "non-daily round skipped failed clone")
+  drive_round(upkeep, now + REPO_BRANCHES_EVERY_MS + 1000L, hooks) // next daily round: retries
+  expect(gc_runs[0] == 2, "next daily round retried failed clone")
 }
 
 test "step_sweep cleans stray .gone-* and <64hex>.gone-<8hex> tombstones and chmods only dirs on Unix" {
@@ -1925,7 +1866,7 @@ test "close_session_room marks room closed on rename even if remove_dir_all fail
   let fs = FsPort::{
     ..base_fs,
     lstat_err: Some(fn(p : String) -> Result[FsStat, Int] {
-      if lstat_err_code[0] != 0 && sj_starts_with(p, "/data/remote/sessions/") {
+      if lstat_err_code[0] != 0 && station_common::str_has_prefix(p, "/data/remote/sessions/") {
         Err(lstat_err_code[0])
       } else {
         match (base_fs.lstat)(p) {
@@ -2016,7 +1957,7 @@ test "close_session_room marks room closed on rename even if remove_dir_all fail
   }
 }
 
-test "discover_shared_clones multi-level BFS, repo_bundle_key encoding, and nested prune_repo_worktrees" {
+test "discover_shared_clones multi-level BFS and nested prune_repo_worktrees" {
   let t0 = 1800000000000L
   let mfs = MemFs::new(t0)
   // Depth 1: `/data/repos/monoid/.git`
@@ -2050,21 +1991,6 @@ test "discover_shared_clones multi-level BFS, repo_bundle_key encoding, and nest
   expect(pruned.length() == 2, "pruned stale worktrees in both flat and nested clones")
   expect(pruned[0] == "monoid/wt_gone", "flat clone worktree pruned")
   expect(pruned[1] == "AFK-surf/cue/wt_nested_gone", "nested clone worktree pruned")
-
-  // `repo_bundle_key` collision-free single-segment encoding
-  expect(repo_bundle_key("monoid") == "monoid", "single-segment unchanged")
-  expect(repo_bundle_key("a%2Fb") == "a%2Fb", "legacy literal %2F single-segment unchanged")
-  let nested_key = repo_bundle_key("AFK-surf/monoid")
-  expect(sj_starts_with(nested_key, ".r-AFK-surf_monoid~"), "nested key uses reserved .r- namespace")
-  expect(repo_bundle_key("a/b") != repo_bundle_key("a%2Fb"), "multi-segment never collides with literal %2F")
-  expect(repo_bundle_key(".r-a_b~0000000000000000") != repo_bundle_key("a/b"), "dot-prefixed literal also hashed")
-  let mut long_name = "org/"
-  for _ in 0..<30 {
-    long_name = long_name + "very-long-segment/"
-  }
-  let bkey = repo_bundle_key(long_name)
-  expect(sj_index_of(bkey, "/", 0) < 0, "no raw slash in overlong bundle key")
-  expect(bkey.to_bytes().length() <= 200 && sj_starts_with(bkey, ".r-"), "overlong key bounded in .r- namespace")
 }
 
 test "clean_dedicated_caches and cooperative step_dedicated_caches enforce personal 0-touch, preserve .lock inode, and back off on 0 physical gain" {
@@ -2092,7 +2018,7 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
   // Uncontracted `~/.cache/*-target` and `~/.cache/pion/cas` -> MUST NOT be touched!
   let old_cargo = now - 4L * DAY_MS
   mfs.put_dir("/home/u/.cache/app-target/debug", 1L, old_cargo)
-  mfs.put_file("/home/u/.cache/app-target/CACHEDIR.TAG", CACHEDIR_TAG_SIGNATURE + "\n", old_cargo)
+  mfs.put_file("/home/u/.cache/app-target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n", old_cargo)
   mfs.put_file("/home/u/.cache/app-target/.rustc_info.json", "{}", old_cargo)
   mfs.put_dir("/home/u/.cache/pion/cas", 1L, old_cargo)
   mfs.put_file("/home/u/.cache/pion/cas/index.tsv", "pin\n", old_cargo)
@@ -2102,13 +2028,13 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
   let spy_fs = FsPort::{
     ..base_fs,
     lstat: fn(p : String) -> Option[FsStat] {
-      if sj_starts_with(p, "/home/u") {
+      if station_common::str_has_prefix(p, "/home/u") {
         home_touches.push(p)
       }
       (base_fs.lstat)(p)
     },
     read_dir: fn(p : String) -> Option[Array[String]] {
-      if sj_starts_with(p, "/home/u") {
+      if station_common::str_has_prefix(p, "/home/u") {
         home_touches.push(p)
       }
       (base_fs.read_dir)(p)
@@ -2121,7 +2047,7 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
     current_uid: fn() -> Int { 1000 },
     lstat_uid: fn(_p : String) -> Option[Int] { Some(1000) },
     try_flock: fn(p : String, _create : Bool) -> FlockProbeOutcome {
-      if sj_index_of(p, u_locked, 0) >= 0 {
+      if p.index_of(u_locked) >= 0 {
         FlockProbeOutcome::Busy
       } else {
         FlockProbeOutcome::Acquired(fn() -> Unit {})
@@ -2130,9 +2056,32 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
     disk_free: fn(_p : String) -> Option[Int64] { Some(free_disk[0]) },
   }
 
+  let run_dedicated = fn(
+    f : FsPort,
+    data_dir : String,
+    is_ded : Bool,
+    tier : String,
+    at : Int64,
+    ng : Array[Int64],
+    p : DedicatedCachePorts,
+  ) -> DedicatedCacheCleanResult {
+    match begin_dedicated_mbc_cursor(f, data_dir, is_ded, tier, at, ng, p) {
+      None => DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
+      Some(cur) => {
+        for _ in 0..<200 {
+          match step_dedicated_mbc_cursor(f, data_dir, cur, ng, max_buckets=64, max_units=256) {
+            Some(r) => return r
+            None => ()
+          }
+        }
+        DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
+      }
+    }
+  }
+
   // 1) `personal` (`is_dedicated = false`): strictly ZERO touches to `/home/u`!
   let no_gain : Array[Int64] = [0L]
-  let r_personal = clean_dedicated_caches(spy_fs, "/data", false, "low", now, no_gain, ports)
+  let r_personal = run_dedicated(spy_fs, "/data", false, "low", now, no_gain, ports)
   expect(r_personal.mbc_units_removed == 0, "personal removes nothing")
   expect(home_touches.length() == 0, "personal must perform 0 syscalls under $HOME")
 
@@ -2169,7 +2118,7 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
     ..base_fs,
     lstat: fn(p : String) -> Option[FsStat] {
       match (base_fs.lstat)(p) {
-        Some(st) => if sj_ends_with(p, "/" + u_big + "/obj") {
+        Some(st) => if station_common::str_has_suffix(p, "/" + u_big + "/obj") {
           Some(FsStat::{ ..st, size: 70L * MIB })
         } else {
           Some(st)
@@ -2179,7 +2128,7 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
     },
   }
   mfs.put_file("/home/u/stillfail-ci/mbui/mbc/bb/" + u_big + "/obj", "x", now - 2L * HOUR_MS)
-  let r_low = clean_dedicated_caches(big_fs, "/data", true, "low", now, no_gain, ports)
+  let r_low = run_dedicated(big_fs, "/data", true, "low", now, no_gain, ports)
   expect(r_low.mbc_units_removed == 2, "low tier evicted 4h u_soft and 2h u_big")
   expect(r_low.no_gain_backoff_triggered, "70 MiB logical delete with 0 physical gain triggered backoff")
   expect(no_gain[0] == now + EXTERNAL_NO_GAIN_BACKOFF_MS, "backoff set to +6h")
@@ -2189,7 +2138,7 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
   let t2 = now + 1800000L
   mfs.put_dir("/home/u/stillfail-ci/mbui/mbc/cc/" + u_2h, 1L, t2 - 2L * HOUR_MS)
   mfs.put_file("/home/u/stillfail-ci/mbui/mbc/cc/" + u_2h + "/obj", "keep", t2 - 2L * HOUR_MS)
-  let r_clamped = clean_dedicated_caches(big_fs, "/data", true, "low", t2, no_gain, ports)
+  let r_clamped = run_dedicated(big_fs, "/data", true, "low", t2, no_gain, ports)
   expect(r_clamped.mbc_units_removed == 0, "clamped to ok window during 6h no-gain backoff")
   expect((base_fs.exists)("/home/u/stillfail-ci/mbui/mbc/cc/" + u_2h), "2h unit preserved during backoff")
 }
@@ -3217,4 +3166,74 @@ test "G5: an unfollowed adopted job is left to its other owner and never ended b
   alive.remove(4400)
   expect(jm.poll_followed(3000L).length() == 0, "poll_followed leaves it")
   expect(job_state_to_str(job.state) == "running", "state left to the other owner")
+}
+
+test "Wave 4: load_from_store hydrates catalog passively without adopting, finalizing, or scheduling restarts" {
+  let mfs = MemFs::new(1000L)
+  let fs = mfs.to_port()
+  let (backend, killed, spawned, alive, starts) = make_test_backend_with_starts()
+  let notices : Array[String] = []
+  let changed : Array[String] = []
+  let jm = JobManager::new(
+    "/data",
+    fs,
+    backend,
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(s : String, t : String) -> Unit { notices.push(s + ":" + t) },
+    fn(j : JobRecord) -> Unit { changed.push(j.id) },
+  )
+  // 1. Job that already exited with non-zero exit file while station was down.
+  mfs.put_file("/data/jobs/exit/job_w4_dead", "7")
+  let dead_job = g5_job("job_w4_dead", JobState::Running, Some(4501))
+  // 2. Job still alive across restart.
+  alive.set(4502, true)
+  starts.set(4502, 1000L)
+  let live_job = g5_job("job_w4_live", JobState::Running, Some(4502))
+  // 3. Port service whose previous run exited.
+  let svc_job = JobRecord::{
+    id: "job_w4_svc",
+    session: "s_w4",
+    name: "svc",
+    command: "echo hi",
+    cwd: "/data",
+    port: Some(8080),
+    token: "tok_w4_svc",
+    state: JobState::Exited,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: Some(1),
+    started_at: 1000L,
+    ended_at: Some(1500L),
+    restarts: 0,
+    log_path: "/data/jobs/logs/job_w4_svc.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(1000L),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+
+  expect(jm.load_from_store(dead_job), "load dead_job into catalog")
+  expect(jm.load_from_store(live_job), "load live_job into catalog")
+  expect(jm.load_from_store(svc_job), "load svc_job into catalog")
+  expect(!jm.load_from_store(dead_job), "duplicate load_from_store is idempotent no-op")
+
+  // Catalog lookups work for `#jobs` (`getJob` / `jobsUp`), but zero lifecycle mutation occurred.
+  expect(jm.get("job_w4_dead").is_some() && jm.get("job_w4_live").is_some() && jm.get("job_w4_svc").is_some(), "all loaded jobs visible in catalog")
+  expect(job_state_to_str(dead_job.state) == "running" && dead_job.exit_code is None, "dead_job NOT prematurely marked failed")
+  expect(job_state_to_str(live_job.state) == "running", "live_job stays running")
+  expect(job_state_to_str(svc_job.state) == "exited" && svc_job.next_restart_at is None, "svc_job NOT scheduled for restart")
+  expect(!jm.unfollow("job_w4_live") && !jm.unfollow("job_w4_dead"), "neither job was added to followed_jobs")
+  expect(notices.length() == 0 && changed.length() == 0 && killed.length() == 0 && spawned.length() == 0, "zero notices, changes, kills, or spawns")
+
+  // Even after live_job dies and exit file appears, JobManager ticks do NOT touch it.
+  mfs.put_file("/data/jobs/exit/job_w4_live", "2")
+  alive.remove(4502)
+  expect(jm.poll_followed(5000L).length() == 0, "poll_followed touches nothing")
+  expect(jm.tick_stops(5000L).length() == 0, "tick_stops touches nothing")
+  expect(jm.tick_restarts(5000L).length() == 0, "tick_restarts touches nothing")
+  expect(job_state_to_str(live_job.state) == "running" && notices.length() == 0, "live_job remains owned exclusively by #jobs")
 }

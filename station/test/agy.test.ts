@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
 import { ACP_STALL_MS } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
@@ -1703,7 +1703,7 @@ test("an Antigravity CLI limit that names no model passes over its model's group
   assert.equal(pool.runOn("s-argon").id, "ag1");
 });
 
-test("an Antigravity CLI account's nearly full Claude / GPT five hours does not move its Gemini sessions off it; a window due to refill counts as refilled", () => {
+test("an Antigravity CLI account's used-up Claude / GPT five hours does not move its Gemini sessions off it, and a nearly full one moves none; a window due to refill counts as refilled", () => {
   const models = ["gemini-4-carbon-medium", "claude-opus-5-5-medium"];
   const { pool, t, session } = agyPool(models);
   const hour = 60 * 60 * 1000;
@@ -1717,12 +1717,18 @@ test("an Antigravity CLI account's nearly full Claude / GPT five hours does not 
       { label: "每周 · Claude / GPT", usedPercent: 40, resetsAt: 100 * hour, minutes: 10080, scope: "3p" },
     ],
   });
-  pool.setHealth((id) => ({ check: { state: "ok", models }, quota: id === "ag1" ? quota(20, 95) : quota(20, 10) }));
+  let p5h = 95;
+  pool.setHealth((id) => ({ check: { state: "ok", models }, quota: id === "ag1" ? quota(20, p5h) : quota(20, 10) }));
   t.compacted = true;
   session("s-gemini", "gemini-4-carbon-medium");
   session("s-claude", "claude-opus-5-5-medium");
   assert.equal(pool.runOn("s-gemini").id, "ag1");
-  // Its Claude session, where that five hours does weigh, moves as before (it loses little: just compacted).
+  // Its Claude session, where that five hours does weigh, stays too: a nearly full window alone moves nothing, even
+  // when leaving loses little (just compacted).
+  assert.equal(pool.runOn("s-claude").id, "ag1");
+  // That five hours used up: the Claude session moves, the Gemini one stays.
+  p5h = 100;
+  assert.equal(pool.runOn("s-gemini").id, "ag1");
   assert.equal(pool.runOn("s-claude").id, "ag2");
 
   // Read before its five hours refilled: due by now, it is not crowded and weighs as a whole window again.
@@ -2608,6 +2614,34 @@ test("agy is given the skills that fit beside the station's tools: the session's
     const bytes = given.reduce((n, name) => n + agySkillBytes(readFileSync(join(ws, ".agent", "skills", name, "SKILL.md"), "utf8"), join(ws, ".agent", "skills", name, "SKILL.md")), 0);
     assert.ok(given.length > 10 && given.length < 149, `${given.length} given`);
     assert.ok(bytes <= AGY_SKILL_BUDGET, `${bytes} bytes`);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(shared, { recursive: true, force: true });
+  }
+});
+
+test("refreshAgySkillLinks relinks materialized .agent/skills hard links after atomic rename and prunes removed skills", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "agy-refresh-ws-"));
+  const shared = mkdtempSync(join(tmpdir(), "agy-refresh-shared-"));
+  try {
+    mkdirSync(join(shared, "alpha"), { recursive: true });
+    mkdirSync(join(shared, "beta"), { recursive: true });
+    writeFileSync(join(shared, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: v1\n---\nold body\n");
+    writeFileSync(join(shared, "beta", "SKILL.md"), "---\nname: beta\ndescription: keep\n---\n");
+    await agySkills(ws, shared);
+
+    const alphaDst = join(ws, ".agent", "skills", "alpha", "SKILL.md");
+    assert.equal(readFileSync(alphaDst, "utf8"), "---\nname: alpha\ndescription: v1\n---\nold body\n");
+
+    // Atomic rename creates a new inode, leaving the session's hard link pointing at the old version until refreshed.
+    writeFileSync(join(shared, "alpha", "SKILL.md.tmp"), "---\nname: alpha\ndescription: v2\n---\nnew body\n");
+    renameSync(join(shared, "alpha", "SKILL.md.tmp"), join(shared, "alpha", "SKILL.md"));
+    rmSync(join(shared, "beta"), { recursive: true, force: true });
+
+    await refreshAgySkillLinks(ws, shared);
+    assert.equal(readFileSync(alphaDst, "utf8"), "---\nname: alpha\ndescription: v2\n---\nnew body\n");
+    assert.equal(statSync(alphaDst).ino, statSync(join(shared, "alpha", "SKILL.md")).ino);
+    assert.equal(existsSync(join(ws, ".agent", "skills", "beta")), false);
   } finally {
     rmSync(ws, { recursive: true, force: true });
     rmSync(shared, { recursive: true, force: true });

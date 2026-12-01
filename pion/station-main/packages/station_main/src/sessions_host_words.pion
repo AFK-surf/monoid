@@ -1,0 +1,522 @@
+// Localized `node.words` notices and message formatting.
+
+import "base_codec"
+import "station_common"
+import "station_ops"
+import "station_store"
+
+fn words_with_said(words : String, said : String) -> String {
+  let raw = said.trim().replace("```", "ʼʼʼ")
+  if raw.length() == 0 {
+    words
+  } else {
+    words + "\n\n```\n" + raw + "\n```"
+  }
+}
+
+fn words_first_line(said : String) -> String {
+  let trimmed = said.trim()
+  let mut nl = -1
+  let b = trimmed.to_bytes()
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) == 10 {
+      nl = i
+      break
+    }
+  }
+  let line = if nl >= 0 { station_common::slice_bytes_str((trimmed).to_bytes(), 0, nl).trim() } else { trimmed }
+  if line.length() > 200 {
+    station_common::slice_bytes_str((line).to_bytes(), 0, 199).trim() + "…"
+  } else {
+    line
+  }
+}
+
+fn words_failure_of(msg : String) -> String {
+  station_drivers::failure_reason_to_str(
+    station_drivers::failure_of(msg, station_drivers::FailureWords::empty()),
+  )
+}
+
+fn words_failure_label(lang : station_ops::Lang, reason : String) -> String {
+  let mapped = if reason == "rate_limit" {
+    "rateLimit"
+  } else if reason == "model_unsupported" {
+    "model"
+  } else {
+    reason
+  }
+  station_ops::tr(lang, "station.failure." + mapped)
+}
+
+fn is_ascii_word_byte(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_model_limit_char(c : Int) -> Bool {
+  is_ascii_word_byte(c) || c == 46 || c == 45 || c == 32
+}
+
+/// Exclude account-level limits (`/\b(?:usage|session|weekly|daily|monthly|spend|rate|\d+[- ]hour)\b/i`),
+/// matching `station/src/agents/runtime.ts:232`.
+fn is_account_level_limit_name(name : String) -> Bool {
+  let lo = station_common::ascii_lower(name)
+  let b = lo.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    if !is_ascii_word_byte(b[i].to_int() & 0xFF) {
+      i = i + 1
+      continue
+    }
+    let start = i
+    while i < n && is_ascii_word_byte(b[i].to_int() & 0xFF) {
+      i = i + 1
+    }
+    let tok = station_common::slice_bytes_str((lo).to_bytes(), start, i)
+    if tok == "usage" || tok == "session" || tok == "weekly" || tok == "daily" || tok == "monthly" || tok == "spend" || tok == "rate" {
+      return true
+    }
+    // Match `\d+[- ]hour`
+    let mut all_digits = tok.length() > 0
+    for di in start..<i {
+      let dc = b[di].to_int() & 0xFF
+      if dc < 48 || dc > 57 {
+        all_digits = false
+        break
+      }
+    }
+    if all_digits && i + 5 <= n {
+      let sep = b[i].to_int() & 0xFF
+      if (sep == 45 || sep == 32) && station_common::slice_bytes_str((lo).to_bytes(), i + 1, i + 5) == "hour" {
+        let after = i + 5
+        if after == n || !is_ascii_word_byte(b[after].to_int() & 0xFF) {
+          return true
+        }
+      }
+    }
+  }
+  false
+}
+
+/// 1:1 port of `station/src/agents/runtime.ts:228-232`:
+/// `/\b(?:reached|hit) your ([\w.\- ]+?) limit\b/i`, excluding `ACCOUNT_LIMIT`.
+pub fn words_model_limit_of(msg : String) -> Option[String] {
+  let lo = station_common::ascii_lower(msg)
+  let lb = lo.to_bytes()
+  let n = lb.length()
+  let prefixes = ["reached your ", "hit your "]
+  for pi in 0..<prefixes.length() {
+    let pfx = prefixes[pi]
+    let plen = pfx.length()
+    let mut pos = 0
+    while pos + plen <= n {
+      let sub = station_common::slice_bytes_str((lo).to_bytes(), pos, n)
+      let rel = sub.index_of(pfx)
+      if rel < 0 {
+        break
+      }
+      let idx = pos + rel
+      let left_ok = idx == 0 || !is_ascii_word_byte(lb[idx - 1].to_int() & 0xFF)
+      if left_ok {
+        let cap_start = idx + plen
+        let mut cur = cap_start
+        while cur < n && is_model_limit_char(lb[cur].to_int() & 0xFF) {
+          // Check for non-greedy ` limit\b` starting at `cur`
+          if cur > cap_start && cur + 6 <= n && station_common::slice_bytes_str((lo).to_bytes(), cur, cur + 6) == " limit" {
+            let after = cur + 6
+            if after == n || !is_ascii_word_byte(lb[after].to_int() & 0xFF) {
+              let candidate = station_common::slice_bytes_str((msg).to_bytes(), cap_start, cur).trim()
+              if candidate.length() > 0 && !is_account_level_limit_name(candidate) {
+                return Some(candidate)
+              }
+              break
+            }
+          }
+          cur = cur + 1
+        }
+      }
+      pos = idx + 1
+    }
+  }
+  None
+}
+
+fn words_runtime_label(rt : String) -> String {
+  match station_drivers::runtime_kind_from_str(rt) {
+    Some(k) => station_drivers::runtime_label(k)
+    None => rt
+  }
+}
+
+/// Query persisted per-person/session progress reminder preferences from `progress_prefs`
+/// (1:1 with `station/src/store/store.ts:1497-1514` `progressOf`).
+pub fn query_session_progress_prefs(
+  sdb : station_store::Store,
+  session_key : String,
+  home_ws : String,
+) -> (Int, String) {
+  let def_min = 15
+  let def_str = "remind"
+  let row = match sdb.get_session(session_key) {
+    Ok(Some(r)) => r
+    _ => return (def_min, def_str)
+  }
+  let ws = match row.ws {
+    Some(w) if w.length() > 0 => w
+    _ => home_ws
+  }
+  let mut json_opt : Option[String] = None
+  let mut creator_sub : Option[String] = None
+  let mut creator_email_lower = ""
+  match sdb.db.first(
+    "SELECT sub, email_lower FROM session_creators WHERE session_key = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(cr)) => {
+      match cr.get("sub") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => creator_sub = Some(s)
+        _ => ()
+      }
+      match cr.get("email_lower") {
+        Some(base_codec::Json::Str(e)) if e.length() > 0 => creator_email_lower = e
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  match creator_sub {
+    Some(sub) => {
+      match sdb.db.first(
+        "SELECT json FROM progress_prefs WHERE ws = ?1 AND sub = ?2 LIMIT 1",
+        [base_codec::json_str(ws), base_codec::json_str(sub)],
+      ) {
+        Ok(Some(pr)) => match pr.get("json") {
+          Some(base_codec::Json::Str(j)) => json_opt = Some(j)
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    None => {
+      let of_email = if creator_email_lower.length() > 0 {
+        creator_email_lower
+      } else {
+        match row.created_by {
+          Some(cb) => station_common::ascii_lower(cb.trim())
+          None => ""
+        }
+      }
+      if of_email.length() > 0 {
+        match sdb.db.all(
+          "SELECT json FROM progress_prefs WHERE ws = ?1 AND email = ?2 LIMIT 2",
+          [base_codec::json_str(ws), base_codec::json_str(of_email)],
+        ) {
+          Ok(found) if found.length() == 1 => match found[0].get("json") {
+            Some(base_codec::Json::Str(j)) => json_opt = Some(j)
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  match json_opt {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let mins_raw = station_common::json_int_field(j, "minutes").unwrap_or(def_min)
+        let mins = if mins_raw < 5 { 5 } else if mins_raw > 1440 { 1440 } else { mins_raw }
+        let strength_raw = station_common::json_str_field(j, "strength").unwrap_or(def_str)
+        let strength = if strength_raw == "require" { "require" } else { "remind" }
+        (mins, strength)
+      }
+      _ => (def_min, def_str)
+    }
+    None => (def_min, def_str)
+  }
+}
+
+/// 1:1 port of `station/src/sessions/mb-actor.ts:1272-1297` (`#words`), covering all 27 operations,
+/// exact return types (`String` / `Bool` / `Array` / `Object` / `Null`), i18n, and unknown-key error.
+pub fn eval_node_words(
+  name : String,
+  args : Array[base_codec::Json],
+  lang : station_ops::Lang,
+  progress_minutes : Int,
+  progress_strength : String,
+) -> Result[base_codec::Json, String] {
+  if name == "GO_ON_AFTER_AUTH" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_AUTH))
+  }
+  if name == "GO_ON_AFTER_CODEX_UPDATE" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_CODEX_UPDATE))
+  }
+  if name == "GO_ON_AFTER_FAILED" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_FAILED))
+  }
+  if name == "GO_ON_AFTER_CONTINUE" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_CONTINUE))
+  }
+  if name == "GO_ON_AFTER_OVERLOADED" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_OVERLOADED))
+  }
+  if name == "GO_ON_AFTER_UNANSWERED" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_UNANSWERED))
+  }
+  if name == "GO_ON_AFTER_REFILL" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_REFILL))
+  }
+  if name == "GO_ON_AFTER_SPENT" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_SPENT))
+  }
+  if name == "NUDGE" {
+    return Ok(base_codec::json_str(station_drivers::NUDGE))
+  }
+  if name == "RESUME_AFTER_RESTART" {
+    return Ok(base_codec::json_str(station_drivers::RESUME_AFTER_RESTART))
+  }
+  if name == "TOOLS_LOST" {
+    return Ok(base_codec::json_str(station_drivers::TOOLS_LOST))
+  }
+  if name == "BACKGROUND_STOPPED_WAITING" {
+    return Ok(base_codec::json_str(station_drivers::BACKGROUND_STOPPED_WAITING))
+  }
+  if name == "nameUntitled" {
+    let to = sh_arg_str(args, 0)
+    return Ok(
+      base_codec::json_str(
+        "The chat " + to + " still has no title, and nobody is at work in it now. Give it one: chat_post with only to \"" + to + "\" and title, a few words on what it is about in the language its people use. Post nothing else, then record again the state you just ended with (chat_state, with the same done or need).",
+      ),
+    )
+  }
+  if name == "waitOver" {
+    let secs = sh_arg_int(args, 0, 0)
+    return Ok(
+      base_codec::json_str(
+        "You said you were waiting on work you started (" + secs.to_string() + " seconds), and nothing has brought you back yet. Check on it now.\n- If it is done: pick up its results and carry on. If nothing was watching it (you would have been told when it ended), start a watch the next time instead of waiting on a guessed duration.\n- If it is still running: make sure something will tell you when it ends or fails (a background command or agent, a job with watch, a loop polling CI that exits on the first failure), do whatever else you can meanwhile, and only then end the turn waiting again. If it truly cannot be watched, wait the shortest it could still take.\n- If it has stopped or is stuck: say so in the thread, and fix or restart it if you can.",
+      ),
+    )
+  }
+  if name == "silentProgress" {
+    let silent_ms = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Num(n, _) => n.to_int64()
+        _ => 0L
+      }
+    } else {
+      0L
+    }
+    let reminded_opt : Option[Int64] = if args.length() > 1 {
+      match args[1] {
+        base_codec::Json::Num(n, _) => Some(n.to_int64())
+        _ => None
+      }
+    } else {
+      None
+    }
+    let least = 5L * 60000L
+    let eff_min = if progress_minutes < 5 { 5 } else { progress_minutes }
+    let every = eff_min.to_int64() * 60000L
+    if silent_ms < least || silent_ms < every {
+      return Ok(base_codec::json_null())
+    }
+    match reminded_opt {
+      Some(r) if r < least || r < every => return Ok(base_codec::json_null())
+      _ => ()
+    }
+    let mins = (silent_ms / 60000L).to_string()
+    let txt = if progress_strength == "require" {
+      "You have not posted in the chat for " + mins + " minutes. Before you wait again or start another step, post a brief progress update with chat_post."
+    } else {
+      "You have not posted in the chat for " + mins + " minutes. If there is progress people would want to know, post a brief update with chat_post; if there is nothing new to say, go on without posting."
+    }
+    return Ok(base_codec::json_str(txt))
+  }
+  if name == "shownLimitOf" {
+    let detail_opt : Option[String] = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Str(s) => Some(s)
+        _ => None
+      }
+    } else {
+      None
+    }
+    match detail_opt {
+      Some(detail) if detail.starts_with("limit:") => {
+        let rest = station_common::slice_bytes_str((detail).to_bytes(), 6, detail.length())
+        let sep_idx = rest.index_of(": ")
+        let mname = if sep_idx >= 0 {
+          station_common::slice_bytes_str((rest).to_bytes(), 0, sep_idx)
+        } else {
+          rest
+        }
+        let model_j = if mname.length() == 0 { base_codec::json_null() } else { base_codec::json_str(mname) }
+        return Ok(base_codec::json_obj([("model", model_j)]))
+      }
+      _ => return Ok(base_codec::json_null())
+    }
+  }
+  if name == "runtimeLabel" {
+    return Ok(base_codec::json_str(words_runtime_label(sh_arg_str(args, 0))))
+  }
+  if name == "compactFailed" {
+    let (is_said, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (
+          station_common::json_str_field(args[0], "name").unwrap_or("") == "Said" || station_common::json_bool_field(args[0], "said").unwrap_or(false),
+          station_common::json_str_field(args[0], "message").unwrap_or(""),
+        )
+        base_codec::Json::Str(s) => (false, s)
+        _ => (false, "")
+      }
+    } else {
+      (false, "")
+    }
+    let why = if is_said { msg } else { words_failure_label(lang, words_failure_of(msg)) }
+    return Ok(base_codec::json_str(station_ops::tr(lang, "station.notice.compactFailed", [("why", why)])))
+  }
+  if name == "cannotStartWords" {
+    let (is_said, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (
+          station_common::json_str_field(args[0], "name").unwrap_or("") == "Said" || station_common::json_bool_field(args[0], "said").unwrap_or(false),
+          station_common::json_str_field(args[0], "message").unwrap_or(""),
+        )
+        base_codec::Json::Str(s) => (false, s)
+        _ => (false, "")
+      }
+    } else {
+      (false, "")
+    }
+    if is_said {
+      return Ok(base_codec::json_str(station_ops::tr(lang, "station.notice.cannotStartWhy", [("why", msg)])))
+    }
+    let reason = words_failure_of(msg)
+    let words = if reason == "auth" || reason == "refused" || reason == "blocked" || reason == "network" {
+      station_ops::tr(lang, "station.notice.cannotStartWhy", [("why", words_failure_label(lang, reason))])
+    } else {
+      station_ops::tr(lang, "station.notice.cannotStart")
+    }
+    return Ok(base_codec::json_str(words_with_said(words, msg)))
+  }
+  if name == "compactFailedNotice" {
+    let (reason, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (station_common::json_str_field(args[0], "reason").unwrap_or("other"), station_common::json_str_field(args[0], "message").unwrap_or(""))
+        _ => ("other", "")
+      }
+    } else {
+      ("other", "")
+    }
+    let why = if station_common::ascii_lower(msg).contains("not enough messages") {
+      station_ops::tr(lang, "station.context.tooShort")
+    } else {
+      words_failure_label(lang, reason)
+    }
+    let head = station_ops::tr(lang, "station.notice.compactFailed", [("why", why)])
+    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, msg)))
+  }
+  if name == "failureNotice" {
+    let (kind, reason, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (
+          station_common::json_str_field(args[0], "kind").unwrap_or(""),
+          station_common::json_str_field(args[0], "reason").unwrap_or("other"),
+          station_common::json_str_field(args[0], "message").unwrap_or(""),
+        )
+        _ => ("", "other", "")
+      }
+    } else {
+      ("", "other", "")
+    }
+    if kind != "failed" {
+      return Ok(base_codec::json_str(""))
+    }
+    if reason == "rate_limit" {
+      match words_model_limit_of(msg) {
+        Some(m) => {
+          let head = station_ops::tr(lang, "station.notice.modelLimit", [("model", m)])
+          return Ok(base_codec::json_str("⚠️ " + words_with_said(head, msg)))
+        }
+        None => ()
+      }
+    }
+    let key = if reason == "rate_limit" {
+      "rateLimit"
+    } else if reason == "other" {
+      "failed"
+    } else if reason == "model_unsupported" {
+      "model"
+    } else {
+      reason
+    }
+    let why = if reason == "model" || reason == "model_unsupported" || reason == "other" {
+      words_first_line(msg)
+    } else {
+      ""
+    }
+    let head = if why.length() == 0 {
+      station_ops::tr(lang, "station.notice." + key)
+    } else {
+      station_ops::tr(lang, "station.notice." + key + "Why", [("why", why)])
+    }
+    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, msg)))
+  }
+  if name == "limitShownNotice" {
+    let model_opt : Option[String] = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Str(s) if s.length() > 0 => Some(s)
+        _ => None
+      }
+    } else {
+      None
+    }
+    let said = sh_arg_str(args, 1)
+    let head = match model_opt {
+      None => station_ops::tr(lang, "station.notice.limitShownAccount")
+      Some(m) => station_ops::tr(lang, "station.notice.limitShown", [("model", m)])
+    }
+    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, said)))
+  }
+  if name == "codexStillOld" {
+    let said = sh_arg_str(args, 0)
+    let head = station_ops::tr(lang, "station.notice.codexStillOld")
+    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, said)))
+  }
+  if name == "codexTooOld" {
+    let lo = station_common::ascii_lower(sh_arg_str(args, 0))
+    let too_old = lo.contains("model requires a newer version of codex.") &&
+    lo.contains("please upgrade to the latest app or cli and try again.")
+    return Ok(base_codec::json_bool(too_old))
+  }
+  if name == "modelLimitOf" {
+    match words_model_limit_of(sh_arg_str(args, 0)) {
+      Some(m) => return Ok(base_codec::json_str(m))
+      None => return Ok(base_codec::json_null())
+    }
+  }
+  if name == "spentBefore" {
+    return Ok(
+      base_codec::json_arr([
+        base_codec::json_str("⚠️ 已达到额度或速率限制"),
+        base_codec::json_str("⚠️ Hit a usage or rate limit"),
+      ]),
+    )
+  }
+  if name == "quoted" {
+    let raw = sh_arg_str(args, 0)
+    let capped = if raw.length() > 4000 { station_common::slice_bytes_str((raw).to_bytes(), 0, 4000) } else { raw }
+    let sb = StringBuilder::new()
+    sb.write_string("> ")
+    let b = capped.to_bytes()
+    for i in 0..<b.length() {
+      let c = b[i].to_int() & 0xFF
+      sb.write_byte(b[i])
+      if c == 10 {
+        sb.write_string("> ")
+      }
+    }
+    return Ok(base_codec::json_str(sb.to_string()))
+  }
+  Err("no words named " + name)
+}

@@ -15,6 +15,7 @@ import { test } from "node:test";
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
+import { pbkdf2 } from "@noble/hashes/pbkdf2.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
   decryptCipherKey,
@@ -35,6 +36,7 @@ import {
   decryptSyncFolders,
   filterItemsByFolder,
   matchBitwardenItems,
+  loginPassword,
   normalizeBitwardenUrls,
 } from "../src/passwords/bitwarden.ts";
 import {
@@ -103,6 +105,19 @@ test("Bitwarden crypto: PBKDF2, Argon2id, HKDF-Expand, EncString type 2, and ite
   assert.equal(nativeCalled, true);
   assert.equal(argonKey.length, 32);
 
+  // PBKDF2 through the host's native runner where it has one (off Hermes' interpreter), else @noble/hashes
+  const pbkdf2Asks: { salt: string; iterations: number; length: number }[] = [];
+  const nativePbkdf2 = (pw: Uint8Array, salt: Uint8Array, iterations: number, length: number) => {
+    pbkdf2Asks.push({ salt: fromUtf8(salt), iterations, length });
+    return pbkdf2(sha256, pw, salt, { c: iterations, dkLen: length });
+  };
+  const nativeMasterKey = deriveMasterKey("correct horse battery staple", "alice@example.com", { kdf: 0, kdfIterations: 5000 }, undefined, nativePbkdf2);
+  assert.deepEqual(nativeMasterKey, masterKey);
+  assert.deepEqual(pbkdf2Asks, [{ salt: "alice@example.com", iterations: 5000, length: 32 }]);
+  // A host that cannot (null, or not 32 bytes) falls back to JS, with the same key
+  assert.deepEqual(deriveMasterKey("correct horse battery staple", "alice@example.com", { kdf: 0, kdfIterations: 5000 }, undefined, () => null), masterKey);
+  assert.deepEqual(deriveMasterKey("correct horse battery staple", "alice@example.com", { kdf: 0, kdfIterations: 5000 }, undefined, () => new Uint8Array(8)), masterKey);
+
   // Stretched master key (HKDF-Expand enc/mac)
   const stretched = stretchMasterKey(masterKey);
   assert.equal(stretched.encKey.length, 32);
@@ -145,6 +160,12 @@ test("Bitwarden crypto: PBKDF2, Argon2id, HKDF-Expand, EncString type 2, and ite
   const wrapped = wrapUserKeyWithPin(decryptedUserKey, "2468", salt, ivPin);
   assert.deepEqual(joinSymmetricKey(unwrapUserKeyWithPin(wrapped, "2468", salt)), rawUserKey);
   assert.throws(() => unwrapUserKeyWithPin(wrapped, "9999", salt), /MAC verification failed/);
+  // The PIN wrap's PBKDF2 goes through the native runner too, and either way opens the other's
+  pbkdf2Asks.length = 0;
+  const wrappedNative = wrapUserKeyWithPin(decryptedUserKey, "2468", salt, ivPin, nativePbkdf2);
+  assert.equal(wrappedNative, wrapped);
+  assert.deepEqual(joinSymmetricKey(unwrapUserKeyWithPin(wrapped, "2468", salt, nativePbkdf2)), rawUserKey);
+  assert.deepEqual(pbkdf2Asks.map((a) => a.iterations), [100_000, 100_000]);
 });
 
 test("Bitwarden URL normalization, personal-only sync decryption, and item matching", () => {
@@ -783,6 +804,70 @@ test("Bitwarden plugin enable toggle: default off, returns disabled on card, and
   core.close();
 });
 
+test("A device off the lock (no signer: a new install, or the other channel's app) is told to be approved before anyone is asked", async () => {
+  const secureStore = new Map<string, Uint8Array>();
+  const posted: string[] = [];
+  let asks = 0;
+  const { host, core, push } = await started(
+    { "GET /passwords/requests": { requests: [] } },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.sync(() => { asks += 1; });
+    },
+  );
+  stationReplies(host, (req) => {
+    if (req.method === "POST" && req.url.includes("/passwords/")) {
+      posted.push(req.url);
+      return { ok: true };
+    }
+    return undefined;
+  });
+  const ui = core.connect();
+  push("password-request", {
+    id: "pw-req-nosigner",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "Gemini API key",
+    uri: "https://aistudio.google.com",
+    kind: "token",
+    reason: "Set a Worker secret",
+    command: "wrangler secret put GOOGLE_GENERATIVE_AI_API_KEY",
+    mode: "env",
+    hosts: [],
+    box: `x25519:${hex(x25519.getPublicKey(new Uint8Array(32).fill(0x62)))}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  await host.settle();
+  assert.equal(secureStore.has(Signer.KEY), false);
+
+  const approved = await askCall(host, core, ui, 1, "password.approve", {
+    workspace: "ws",
+    request: "pw-req-nosigner",
+    provider: "typed",
+    value: "AIza-typed",
+  });
+  assert.equal(approved.error?.code, "password_no_signer");
+  // Outside safe mode the way in is the person's own approval (发送批准请求), never Settings › Security mode.
+  assert.match(approved.error?.message ?? "", /发送批准请求|send an approval request/);
+  assert.doesNotMatch(approved.error?.message ?? "", /安全模式|Security mode/);
+  assert.equal(asks, 0, "nobody is asked for a grant this device cannot sign");
+
+  const denied = await askCall(host, core, ui, 2, "password.deny", { workspace: "ws", request: "pw-req-nosigner" });
+  assert.equal(denied.error?.code, "password_no_signer");
+  assert.match(denied.error?.message ?? "", /发送批准请求|send an approval request/);
+  assert.deepEqual(posted, []);
+  assert.equal(secureStore.has(Signer.KEY), false, "a signer is never made here: only approval puts the device on the lock");
+  core.close();
+});
+
 test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent lock during sync", async () => {
   const email = "alice@example.com";
   const masterPassword = "super-secret-master-password";
@@ -1077,4 +1162,13 @@ test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent
   assert.equal(stateAfterRace.ok?.itemCount, 0);
 
   core.close();
+});
+
+test("Bitwarden sign-in: a server that says only {error} is told as it says", async () => {
+  const urls = normalizeBitwardenUrls("https://bw.example.com");
+  const host = {
+    fetch: () => Effect.succeed(jsonResponse(401, { error: "Invalid credentials" })),
+  } as unknown as Parameters<typeof loginPassword>[0];
+  const got = await Effect.runPromise(Effect.flip(loginPassword(host, urls, { email: "a@b.c", masterPasswordHash: "x", deviceId: "d", deviceName: "n" })));
+  assert.match(got.message, /Invalid credentials/);
 });

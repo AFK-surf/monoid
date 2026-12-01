@@ -374,7 +374,7 @@ test "wave17e4b R3: custom agentHome resolution, strict 3rd-attempt CAS conflict
   let (_, agents_fix, _, _, _, _) = make_mem_whole_api_fixture()
   let jfs = agents_fix.jobs.fs
   let _ = (jfs.write_file)(agents_fix.config.data_dir + "/config.json", "{\"agentHome\":\"custom-agent\"}")
-  let v_home = station_api::Viewer::owner("a@example.com", "ws-1")
+  let v_home = test_viewer_owner("a@example.com", "ws-1")
   match ro_agent_home_for_viewer(jfs, agents_fix.config.data_dir, v_home) {
     Ok(h) => if !h.ends_with("/custom-agent") { panic("expected .../custom-agent, got: " + h) }
     Err(e) => panic("ro_agent_home_for_viewer failed: " + e.message)
@@ -389,7 +389,7 @@ test "wave17e4b R4: STILLFAIL_CONFIG config_path_override drives ro_agent_home_f
   let (_, agents_fix, _, _, _, _) = make_mem_whole_api_fixture()
   let jfs = agents_fix.jobs.fs
   let _ = (jfs.write_file)("/override/custom-config.json", "{\"agentHome\":\"/opt/overridden-agent\"}")
-  let v_home = station_api::Viewer::owner("a@example.com", "ws-1")
+  let v_home = test_viewer_owner("a@example.com", "ws-1")
   match ro_agent_home_for_viewer(jfs, agents_fix.config.data_dir, v_home, config_path_override=Some("/override/custom-config.json")) {
     Ok(h) => if h != "/opt/overridden-agent" { panic("expected /opt/overridden-agent, got: " + h) }
     Err(e) => panic("ro_agent_home_for_viewer override failed: " + e.message)

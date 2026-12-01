@@ -29,6 +29,7 @@ import "station_sessions"
 import "station_store"
 import "station_sys"
 import "station_tools"
+import "station_common"
 
 pub let CROSS_CHAT_READ_AUTO_FETCH_BYTES : Int64 = 16777216L // 16 MiB
 pub let CROSS_CHAT_READ_AUTO_BUDGET_BYTES : Int64 = 67108864L // 64 MiB
@@ -45,34 +46,6 @@ pub struct ParsedChatLink {
   pub station : Option[String]
   pub session_key : String
   pub entry : Option[Int]
-}
-
-fn cs_find_sub(hay : String, needle : String) -> Int {
-  ps_find_sub(hay, needle)
-}
-
-fn cs_seg_end(s : String) -> Int {
-  ps_seg_end(s)
-}
-
-fn cs_percent_decode(s : String) -> String {
-  ps_percent_decode(s)
-}
-
-fn cs_trim_nonempty(j : base_codec::Json, key : String) -> Option[String] {
-  ps_trim_nonempty(j, key)
-}
-
-fn cs_bool(j : base_codec::Json, key : String) -> Option[Bool] {
-  ps_bool(j, key)
-}
-
-fn cs_int(j : base_codec::Json, key : String, fallback : Int) -> Int {
-  ps_int(j, key, fallback)
-}
-
-fn cs_str_array(j : base_codec::Json, key : String) -> Array[String] {
-  ps_str_array(j, key)
 }
 
 fn cs_has_ctl_or_nul(s : String) -> Bool {
@@ -93,8 +66,8 @@ pub fn cs_strip_query_if_link(raw : String) -> String {
   if !trimmed.contains("/o/") && !trimmed.contains("/chats/") && !trimmed.contains("/w/") {
     return trimmed
   }
-  let q_idx = cs_find_sub(trimmed, "?")
-  let h_idx = cs_find_sub(trimmed, "#")
+  let q_idx = trimmed.index_of("?")
+  let h_idx = trimmed.index_of("#")
   let mut end = trimmed.length()
   if q_idx >= 0 && q_idx < end {
     end = q_idx
@@ -132,22 +105,22 @@ pub fn parse_chat_link_parts(reference : String) -> Option[ParsedChatLink] {
   let mut entry_opt : Option[Int] = None
 
   // Check `/w/<ws>/s/<station>/chats/<key>`
-  let w_idx = cs_find_sub(raw, "/w/")
+  let w_idx = raw.index_of("/w/")
   if w_idx >= 0 {
     let rest = raw.slice(w_idx + 3, raw.length())
-    let s1 = cs_find_sub(rest, "/s/")
+    let s1 = rest.index_of("/s/")
     if s1 > 0 {
       let ws_seg = rest.slice(0, s1)
       let after_s = rest.slice(s1 + 3, rest.length())
-      let s2 = cs_find_sub(after_s, "/chats/")
+      let s2 = after_s.index_of("/chats/")
       if s2 > 0 {
         let st_seg = after_s.slice(0, s2)
         let after_c = after_s.slice(s2 + 7, after_s.length())
-        let k_raw = after_c.slice(0, cs_seg_end(after_c))
-        let k = cs_percent_decode(k_raw)
+        let k_raw = after_c.slice(0, ps_seg_end(after_c))
+        let k = ps_percent_decode(k_raw)
         if !ws_seg.contains("/") && !st_seg.contains("/") && ws_seg.length() > 0 && st_seg.length() > 0 && k.length() > 0 {
-          ws_opt = Some(cs_percent_decode(ws_seg))
-          st_opt = Some(cs_percent_decode(st_seg))
+          ws_opt = Some(ps_percent_decode(ws_seg))
+          st_opt = Some(ps_percent_decode(st_seg))
           key_opt = Some(k)
         }
       }
@@ -156,22 +129,22 @@ pub fn parse_chat_link_parts(reference : String) -> Option[ParsedChatLink] {
 
   // Check `/o/<ws>/<station>/<key>`
   if key_opt.is_none() {
-    let o_idx = cs_find_sub(raw, "/o/")
+    let o_idx = raw.index_of("/o/")
     if o_idx >= 0 {
       let rest = raw.slice(o_idx + 3, raw.length())
-      let s1 = cs_find_sub(rest, "/")
+      let s1 = rest.index_of("/")
       if s1 > 0 {
         let ws_seg = rest.slice(0, s1)
         let after1 = rest.slice(s1 + 1, rest.length())
-        let s2 = cs_find_sub(after1, "/")
+        let s2 = after1.index_of("/")
         if s2 > 0 {
           let st_seg = after1.slice(0, s2)
           let after2 = after1.slice(s2 + 1, after1.length())
-          let k_raw = after2.slice(0, cs_seg_end(after2))
-          let k = cs_percent_decode(k_raw)
+          let k_raw = after2.slice(0, ps_seg_end(after2))
+          let k = ps_percent_decode(k_raw)
           if ws_seg.length() > 0 && st_seg.length() > 0 && k.length() > 0 {
-            ws_opt = Some(cs_percent_decode(ws_seg))
-            st_opt = Some(cs_percent_decode(st_seg))
+            ws_opt = Some(ps_percent_decode(ws_seg))
+            st_opt = Some(ps_percent_decode(st_seg))
             key_opt = Some(k)
           }
         }
@@ -182,7 +155,7 @@ pub fn parse_chat_link_parts(reference : String) -> Option[ParsedChatLink] {
   // Check `?history=<key>&entry=<n>` (overrides session key for history links, keeping ws/station if present)
   match parse_linked_session(raw) {
     Some((lk, ent)) => {
-      if cs_find_sub(raw, "history=") >= 0 {
+      if raw.index_of("history=") >= 0 {
         key_opt = Some(lk)
         entry_opt = ent
       } else if key_opt.is_none() {
@@ -394,34 +367,20 @@ fn cs_capture_deferred_intent(
   }
   match port.defer_capture {
     None => Err("cross-station async transport is not wired on this station")
-    Some(cap) => {
-      match cap.cur_rpc_id {
-        None => Err("cross-station " + tool + " requires an active JSON-RPC request id")
-        Some(rpc_id) => {
-          cap.pending = Some(DeferredMcpIntent::{
-            conn_id: cap.cur_conn_id,
-            rpc_id: rpc_id,
-            caller_ws: caller_ws,
-            session: session,
-            tool: tool,
-            peer_id: peer_id,
-            peer_name: peer_name,
-            action: action,
-            args: args,
-            ws_root: ws_root,
-            local_rel: "",
-            local_path: "",
-            file_size: 0L,
-            remote_path: "",
-            task_key: "",
-            starter_email: "",
-            starter_name: "",
-            chat_title: None,
-            prepared_spec: None,
-          })
-          Ok(station_tools::text_reply("deferred"))
-        }
-      }
+    Some(_) => if try_capture_deferred_intent(
+      port.defer_capture,
+      caller_ws,
+      session,
+      tool,
+      peer_id,
+      peer_name,
+      action,
+      args,
+      ws_root=ws_root,
+    ) {
+      Ok(station_tools::text_reply("deferred"))
+    } else {
+      Err("cross-station " + tool + " requires an active JSON-RPC request id")
     }
   }
 }
@@ -509,15 +468,15 @@ pub fn cs_local_ancestors(st : station_store::Store, start : String) -> Array[(S
       [base_codec::json_str(cur)],
     ) {
       Ok(Some(r)) => {
-        let led_off = match ps_row_opt_i64(r, "led") {
+        let led_off = match sql_row_opt_i64(r, "led") {
           Some(v) => v == 0L
           None => false
         }
         if led_off {
           break
         }
-        let pst = ps_row_str(r, "parent_station")
-        let p = ps_row_str(r, "parent")
+        let pst = sql_row_str(r, "parent_station")
+        let p = sql_row_str(r, "parent")
         if p.length() == 0 {
           break
         }
@@ -539,7 +498,7 @@ pub fn cs_is_led_child(st : station_store::Store, session : String) -> Bool {
     "SELECT led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
     [base_codec::json_str(session)],
   ) {
-    Ok(Some(r)) => match ps_row_opt_i64(r, "led") {
+    Ok(Some(r)) => match sql_row_opt_i64(r, "led") {
       Some(v) => v != 0L
       None => true
     }
@@ -553,7 +512,7 @@ pub fn cs_handed_to_station(st : station_store::Store, session_key : String) -> 
     [base_codec::json_str(session_key)],
   ) {
     Ok(Some(r)) => {
-      let s = ps_row_str(r, "station").trim()
+      let s = sql_row_str(r, "station").trim()
       if s.length() > 0 { Some(s) } else { None }
     }
     _ => None
@@ -670,9 +629,9 @@ pub fn cs_adopt_opened_chat(
   }
   match existing {
     Some(r) => {
-      let prev_ps = ps_row_str(r, "parent_station")
-      let prev_p = ps_row_str(r, "parent")
-      let prev_led = ps_row_opt_i64(r, "led") == Some(1L)
+      let prev_ps = sql_row_str(r, "parent_station")
+      let prev_p = sql_row_str(r, "parent")
+      let prev_led = sql_row_opt_i64(r, "led") == Some(1L)
       if prev_ps == parent_station && prev_p == parent && prev_led {
         return Ok((false, None))
       }
@@ -739,15 +698,15 @@ pub fn cs_set_opened_led_false(
   }
   match existing {
     Some(r) => {
-      let prev_led = match ps_row_opt_i64(r, "led") {
+      let prev_led = match sql_row_opt_i64(r, "led") {
         Some(v) => v != 0L
         None => true
       }
       if !prev_led {
         return Ok((false, None))
       }
-      let prev_ps = ps_row_str(r, "parent_station")
-      let prev_p = ps_row_str(r, "parent")
+      let prev_ps = sql_row_str(r, "parent_station")
+      let prev_p = sql_row_str(r, "parent")
       match st.db.run(
         "UPDATE opened_chats SET led = 0 WHERE child_station = ?1 AND child = ?2",
         [base_codec::json_str(child_station), base_codec::json_str(child)],
@@ -769,22 +728,7 @@ pub fn cs_insert_lead_notice(
   text : String,
   now_ms : Int64,
 ) -> Unit {
-  let msg = station_store::NewMessage::{
-    thread: tid,
-    ts: None,
-    author_kind: "station",
-    author: "station",
-    agent_identity: None,
-    text: Some(text),
-    attachments: None,
-    quotes: None,
-    declared: None,
-    client: None,
-    card: None,
-    options: None,
-    proposal: None,
-    at: now_ms,
-  }
+  let msg = new_message(tid, "station", "station", now_ms, text=Some(text))
   match st.insert_message(msg, deliver_to=[]) {
     Ok((n, _)) => {
       let posted_ts = station_store::format_message_ts(now_ms, n)
@@ -917,45 +861,39 @@ pub fn cs_format_search_station_section(
   sb.write_string("## " + station_label)
   for gi in 0..<groups.length() {
     let g = groups[gi]
-    let kind = match ps_str(g, "kind") { Some(k) => k, None => "item" }
+    let kind = station_common::json_str_field(g, "kind").unwrap_or("item")
     sb.write_string("\n### " + kind)
-    let hits = match base_codec::json_get(g, "hits") {
-      Some(base_codec::Json::Arr(xs)) => xs
-      _ => []
-    }
+    let hits = jarr_field(g, "hits")
     for hi in 0..<hits.length() {
       let h = hits[hi]
-      let title = match ps_str(h, "title") { Some(t) if t.length() > 0 => t + ": ", _ => "" }
-      let text = match ps_str(h, "text") { Some(t) => ps_flatten_line(t, 200), None => "" }
+      let title = match station_common::json_str_field(h, "title") {
+        Some(t) if t.length() > 0 => t + ": "
+        _ => ""
+      }
+      let text = match station_common::json_str_field(h, "text") {
+        Some(t) => ps_flatten_line(t, 200)
+        None => ""
+      }
       let where_parts : Array[String] = []
-      match ps_trim_nonempty(h, "chatTitle") {
+      match jstr_nonempty(h, "chatTitle") {
         Some(ct) => where_parts.push("in \"" + ct + "\"")
         None => ()
       }
-      match ps_trim_nonempty(h, "link") {
-        Some(l) => where_parts.push(l)
-        None => ()
-      }
-      match ps_i64(h, "seq") {
+      match jstr_nonempty(h, "link") { Some(l) => where_parts.push(l), None => () }
+      match station_common::json_strict_int64_field(h, "seq") {
         Some(sq) => where_parts.push("message #" + sq.to_string())
-        None => match ps_i64(h, "n") {
+        None => match station_common::json_strict_int64_field(h, "n") {
           Some(nn) => where_parts.push("message #" + nn.to_string())
           None => ()
         }
       }
-      match ps_i64(h, "index") {
+      match station_common::json_strict_int64_field(h, "index") {
         Some(ix) => where_parts.push("history #" + ix.to_string())
         None => ()
       }
-      match ps_trim_nonempty(h, "job") {
-        Some(jb) => where_parts.push("job " + jb)
-        None => ()
-      }
-      match ps_trim_nonempty(h, "path") {
-        Some(pt) => where_parts.push(pt)
-        None => ()
-      }
-      if ps_bool(h, "archived") == Some(true) {
+      match jstr_nonempty(h, "job") { Some(jb) => where_parts.push("job " + jb), None => () }
+      match jstr_nonempty(h, "path") { Some(pt) => where_parts.push(pt), None => () }
+      if station_common::json_bool_field(h, "archived") == Some(true) {
         where_parts.push("archived")
       }
       let mut line = "\n- " + title + text
@@ -963,7 +901,7 @@ pub fn cs_format_search_station_section(
         line = line + " — " + where_parts.join(", ")
       }
       if kind == "skill" {
-        match ps_trim_nonempty(h, "skill") {
+        match jstr_nonempty(h, "skill") {
           Some(sk) => {
             let hint = base_codec::json_stringify(
               base_codec::json_obj([
@@ -978,7 +916,7 @@ pub fn cs_format_search_station_section(
       }
       sb.write_string(line)
     }
-    if ps_bool(g, "more") == Some(true) {
+    if station_common::json_bool_field(g, "more") == Some(true) {
       sb.write_string("\n- … more: ask with kinds=[\"" + kind + "\"] and a higher limit")
     }
   }
@@ -994,15 +932,15 @@ pub fn cs_format_local_chat_list_text(
   home_ws : String,
   args : base_codec::Json,
 ) -> Result[String, String] {
-  let compact = ps_bool(args, "compact") == Some(true)
+  let compact = station_common::json_bool_field(args, "compact") == Some(true)
   let max_limit = if compact { 500 } else { 100 }
-  let raw_limit = cs_int(args, "limit", if compact { 200 } else { 20 })
+  let raw_limit = jint_or(args, "limit", if compact { 200 } else { 20 })
   let limit = if raw_limit < 1 { 1 } else if raw_limit > max_limit { max_limit } else { raw_limit }
-  let raw_offset = cs_int(args, "offset", 0)
+  let raw_offset = jint_or(args, "offset", 0)
   let offset = if raw_offset < 0 { 0 } else { raw_offset }
-  let query = match ps_str(args, "query") { Some(s) => s.trim(), None => "" }
-  let model = cs_trim_nonempty(args, "model")
-  let created_by : Option[String] = match cs_trim_nonempty(args, "created_by") {
+  let query = jstr_trim(args, "query")
+  let model = jstr_nonempty(args, "model")
+  let created_by : Option[String] = match jstr_nonempty(args, "created_by") {
     Some(cb) => {
       if jscase::lower(cb) == "me" {
         let s = cs_starter_of(st, session)
@@ -1016,8 +954,8 @@ pub fn cs_format_local_chat_list_text(
     }
     None => None
   }
-  let archived = ps_bool(args, "archived")
-  let project = ps_str(args, "project")
+  let archived = station_common::json_bool_field(args, "archived")
+  let project = station_common::json_str_field(args, "project")
   let filter = station_store::ChatListFilter::{
     model: model,
     created_by: created_by,
@@ -1118,7 +1056,7 @@ pub fn mcp_handle_chat_create(
   if cs_is_led_child(st, session) {
     return station_tools::error_reply("this chat was opened by another agent, and opens none itself: ask its opener (session_send) or a person to open more")
   }
-  let for_raw = cs_trim_nonempty(args, "for")
+  let for_raw = jstr_nonempty(args, "for")
   let led = match for_raw {
     Some(f) => {
       if f == "me" {
@@ -1131,28 +1069,28 @@ pub fn mcp_handle_chat_create(
     }
     None => return station_tools::error_reply("for is required, \"me\" or \"person\"")
   }
-  let req_key = match cs_trim_nonempty(args, "key") {
+  let req_key = match jstr_nonempty(args, "key") {
     Some(k) => k
     None => return station_tools::error_reply("key is required: a name of your choosing for this chat")
   }
   if utf8_codepoint_len(req_key) > 120 {
     return station_tools::error_reply("chat_create key must be at most 120 characters")
   }
-  let text = match cs_trim_nonempty(args, "text") {
+  let text = match jstr_nonempty(args, "text") {
     Some(t) => t
     None => return station_tools::error_reply("text is required: the first message, what the new chat's agent is to do, standing on its own")
   }
   if utf8_codepoint_len(text) > CROSS_CHAT_MAX_TEXT_CHARS {
     return station_tools::error_reply("text is too long (at most 200000 characters): put the rest in a file and attach it")
   }
-  let title_opt = cs_trim_nonempty(args, "title")
+  let title_opt = jstr_nonempty(args, "title")
   match title_opt {
     Some(t) => if utf8_codepoint_len(t) > 120 {
       return station_tools::error_reply("title is too long (at most 120 characters)")
     }
     None => ()
   }
-  let runtime_arg = cs_trim_nonempty(args, "runtime")
+  let runtime_arg = jstr_nonempty(args, "runtime")
   match runtime_arg {
     Some(rt) => {
       if station_drivers::runtime_kind_from_str(rt).is_none() {
@@ -1165,9 +1103,9 @@ pub fn mcp_handle_chat_create(
     Some(rt) => rt
     None => if caller_row.runtime.length() > 0 { caller_row.runtime } else { "claude" }
   }
-  let model_opt = cs_trim_nonempty(args, "model")
-  let effort_opt = cs_trim_nonempty(args, "effort")
-  let speed_opt = cs_trim_nonempty(args, "speed")
+  let model_opt = jstr_nonempty(args, "model")
+  let effort_opt = jstr_nonempty(args, "effort")
+  let speed_opt = jstr_nonempty(args, "speed")
   match speed_opt {
     Some(sp) => {
       if sp != "standard" && sp != "fast" && sp != "ultrafast" {
@@ -1176,21 +1114,18 @@ pub fn mcp_handle_chat_create(
     }
     None => ()
   }
-  match cs_trim_nonempty(args, "preset") {
+  match jstr_nonempty(args, "preset") {
     Some(_) => return station_tools::error_reply("preset is not supported on this station yet")
     None => ()
   }
-  let fast_opt = cs_bool(args, "fast")
-  let context_opt = ps_i64(args, "context")
-  let file_paths = cs_str_array(args, "files")
+  let fast_opt = station_common::json_bool_field(args, "fast")
+  let context_opt = station_common::json_strict_int64_field(args, "context")
+  let file_paths = jstr_arr_field(args, "files")
   let sendable_files = match cs_validate_sendable_files(agents.jobs.fs, caller_row.workspace, file_paths) {
     Ok(fs) => fs
     Err(e) => return station_tools::error_reply(e)
   }
-  let station_arg = match cs_trim_nonempty(args, "station") {
-    Some(s) => s
-    None => ""
-  }
+  let station_arg = jstr_nonempty(args, "station").unwrap_or("")
   let peer_opt = if station_arg.length() > 0 {
     match cs_resolve_peer_station(agents, caller_ws, station_arg, allow_rig=false) {
       Ok(p) => p
@@ -1215,11 +1150,11 @@ pub fn mcp_handle_chat_create(
       }
       match prior {
         Some(pr) => {
-          let prev_state = ps_row_opt_str(pr, "state")
+          let prev_state = sql_row_nonempty_str(pr, "state")
           if prev_state.is_some() {
-            let prev_child = ps_row_str(pr, "child")
-            let prev_link = ps_row_opt_str(pr, "link")
-            let prev_led = match ps_row_opt_i64(pr, "led") { Some(v) => v != 0L, None => true }
+            let prev_child = sql_row_str(pr, "child")
+            let prev_link = sql_row_nonempty_str(pr, "link")
+            let prev_led = match sql_row_opt_i64(pr, "led") { Some(v) => v != 0L, None => true }
             return station_tools::text_reply(
               cs_format_opened_reply(prev_child, prev_link, prev_child, Some(peer.id), true, prev_led),
             )
@@ -1255,16 +1190,16 @@ pub fn mcp_handle_chat_create(
         ),
         ("files", base_codec::json_arr(files_json)),
       ]
-      match title_opt { Some(t) => payload_fields.push(("title", base_codec::json_str(t))), None => () }
-      match model_opt { Some(m) => payload_fields.push(("model", base_codec::json_str(m))), None => () }
-      match effort_opt { Some(e) => payload_fields.push(("effort", base_codec::json_str(e))), None => () }
-      match speed_opt { Some(s) => payload_fields.push(("speed", base_codec::json_str(s))), None => () }
+      jpush_opt_str(payload_fields, "title", title_opt)
+      jpush_opt_str(payload_fields, "model", model_opt)
+      jpush_opt_str(payload_fields, "effort", effort_opt)
+      jpush_opt_str(payload_fields, "speed", speed_opt)
       match fast_opt { Some(b) => payload_fields.push(("fast", base_codec::json_bool(b))), None => () }
       match context_opt { Some(c) => if c > 0L { payload_fields.push(("context", base_codec::json_int64(c))) }, None => () }
       match prior {
         Some(pr) => {
-          payload_fields.push(("priorChild", base_codec::json_str(ps_row_str(pr, "child"))))
-          match ps_row_opt_str(pr, "link") {
+          payload_fields.push(("priorChild", base_codec::json_str(sql_row_str(pr, "child"))))
+          match sql_row_nonempty_str(pr, "link") {
             Some(l) => payload_fields.push(("priorLink", base_codec::json_str(l)))
             None => ()
           }
@@ -1295,7 +1230,7 @@ pub fn mcp_handle_chat_create(
     [base_codec::json_str(session), base_codec::json_str(req_key)],
   ) {
     Ok(Some(existing)) => {
-      let child_key = ps_row_str(existing, "child")
+      let child_key = sql_row_str(existing, "child")
       match session_effective_ws(st, child_key, home_ws) {
         Ok(Some(cws)) => {
           if cws != caller_ws {
@@ -1305,8 +1240,8 @@ pub fn mcp_handle_chat_create(
             Ok(t) => t
             Err(e) => return station_tools::error_reply(e)
           }
-          let ex_link = ps_row_opt_str(existing, "link")
-          let ex_led = match ps_row_opt_i64(existing, "led") { Some(v) => v != 0L, None => true }
+          let ex_link = sql_row_nonempty_str(existing, "link")
+          let ex_led = match sql_row_opt_i64(existing, "led") { Some(v) => v != 0L, None => true }
           let already_said = match st.db.first(
             "SELECT 1 FROM entries WHERE thread = ?1 AND kind = 'message' AND author = ?2 LIMIT 1",
             [sql_db::int64_to_json(ex_tid), base_codec::json_str(session)],
@@ -1336,22 +1271,7 @@ pub fn mcp_handle_chat_create(
           }
           let retry_att_json = attachments_to_json(retry_attached)
           let retry_att_opt = attachments_to_opt_json_str(retry_attached)
-          let retry_msg = station_store::NewMessage::{
-            thread: ex_tid,
-            ts: None,
-            author_kind: "agent",
-            author: session,
-            agent_identity: None,
-            text: Some(retry_full_text),
-            attachments: retry_att_opt,
-            quotes: None,
-            declared: None,
-            client: None,
-            card: None,
-            options: None,
-            proposal: None,
-            at: now_ms,
-          }
+          let retry_msg = new_message(ex_tid, "agent", session, now_ms, text=Some(retry_full_text), attachments=retry_att_opt)
           match st.insert_message(retry_msg, deliver_to=[child_key]) {
             Ok((n, _)) => {
               let posted_ts = station_store::format_message_ts(now_ms, n)
@@ -1396,12 +1316,12 @@ pub fn mcp_handle_chat_create(
     Err(e) => return station_tools::error_reply("CSPRNG failed: " + e)
   }
   let child_key = ps_format_chat_session_key(raw_id)
-  let profile = match cs_trim_nonempty(args, "profile") { Some(p) => p, None => "" }
+  let profile = match jstr_nonempty(args, "profile") { Some(p) => p, None => "" }
   let max_chat_ts = match st.db.first(
     "SELECT MAX(thread_ts) AS max_ts FROM threads WHERE surface = 'chat' AND channel = 'CHAT'",
     [],
   ) {
-    Ok(Some(r)) => ps_row_str(r, "max_ts")
+    Ok(Some(r)) => sql_row_str(r, "max_ts")
     _ => ""
   }
   let chat_thread_ts = ps_next_monotonic_ts(now_ms / 1000L, (now_ms % 1000L) * 1000L, max_chat_ts)
@@ -1493,22 +1413,7 @@ pub fn mcp_handle_chat_create(
       return station_tools::error_reply("chat_create metadata failed: " + e.message)
     }
   }
-  let msg = station_store::NewMessage::{
-    thread: tid,
-    ts: None,
-    author_kind: "agent",
-    author: session,
-    agent_identity: None,
-    text: Some(full_text),
-    attachments: att_opt,
-    quotes: None,
-    declared: None,
-    client: None,
-    card: None,
-    options: None,
-    proposal: None,
-    at: now_ms,
-  }
+  let msg = new_message(tid, "agent", session, now_ms, text=Some(full_text), attachments=att_opt)
   match st.insert_message(msg, deliver_to=[child_key]) {
     Ok((n, _)) => {
       let posted_ts = station_store::format_message_ts(now_ms, n)
@@ -1551,7 +1456,10 @@ pub fn mcp_handle_chat_configure(
   args : base_codec::Json,
   now_ms : Int64,
 ) -> station_tools::ToolReply {
-  let chat_raw = match ps_str(args, "chat") { Some(s) => cs_strip_query_if_link(s), None => "" }
+  let chat_raw = match station_common::json_str_field(args, "chat") {
+    Some(s) => cs_strip_query_if_link(s)
+    None => ""
+  }
   let is_self = chat_raw.length() == 0 || jscase::lower(chat_raw) == "self"
   let has_proj = base_codec::json_get(args, "project").is_some()
   let has_tags = base_codec::json_get(args, "tags").is_some()
@@ -1572,12 +1480,9 @@ pub fn mcp_handle_chat_configure(
     return station_tools::error_reply("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately")
   }
   if has_class || has_model_or_for {
-    match cs_check_read_only_handover(agents) {
-      Some(r) => return r
-      None => ()
-    }
+    match cs_check_read_only_handover(agents) { Some(r) => return r, None => () }
   }
-  match cs_trim_nonempty(args, "preset") {
+  match jstr_nonempty(args, "preset") {
     Some(_) => return station_tools::error_reply("preset is not supported on this station yet")
     None => ()
   }
@@ -1642,7 +1547,7 @@ pub fn mcp_handle_chat_configure(
       }
       if has_class {
         let fields : Array[(String, base_codec::Json)] = [("chat", base_codec::json_str(target_chat))]
-        match ps_str(args, "project") {
+        match station_common::json_str_field(args, "project") {
           Some(p) => match station_api::normalize_project_name(p) {
             Ok(cp) => fields.push(("project", base_codec::json_str(cp)))
             Err(e) => return station_tools::error_reply(e)
@@ -1651,7 +1556,7 @@ pub fn mcp_handle_chat_configure(
         }
         match base_codec::json_get(args, "tags") {
           Some(base_codec::Json::Arr(_)) => {
-            let tgs = cs_str_array(args, "tags")
+            let tgs = jstr_arr_field(args, "tags")
             let arr : Array[base_codec::Json] = []
             for i in 0..<tgs.length() { arr.push(base_codec::json_str(tgs[i])) }
             fields.push(("tags", base_codec::json_arr(arr)))
@@ -1660,7 +1565,7 @@ pub fn mcp_handle_chat_configure(
         }
         match base_codec::json_get(args, "tags_add") {
           Some(base_codec::Json::Arr(_)) => {
-            let tgs = cs_str_array(args, "tags_add")
+            let tgs = jstr_arr_field(args, "tags_add")
             let arr : Array[base_codec::Json] = []
             for i in 0..<tgs.length() { arr.push(base_codec::json_str(tgs[i])) }
             fields.push(("tags_add", base_codec::json_arr(arr)))
@@ -1669,7 +1574,7 @@ pub fn mcp_handle_chat_configure(
         }
         match base_codec::json_get(args, "tags_remove") {
           Some(base_codec::Json::Arr(_)) => {
-            let tgs = cs_str_array(args, "tags_remove")
+            let tgs = jstr_arr_field(args, "tags_remove")
             let arr : Array[base_codec::Json] = []
             for i in 0..<tgs.length() { arr.push(base_codec::json_str(tgs[i])) }
             fields.push(("tags_remove", base_codec::json_arr(arr)))
@@ -1932,9 +1837,8 @@ pub fn mcp_handle_chat_configure(
           ]
           match tags_opt {
             Some(tgs) => {
-              let tj : Array[base_codec::Json] = []
-              for ti in 0..<tgs.length() { tj.push(base_codec::json_str(tgs[ti])) }
-              payload_kvs.push(("tags", base_codec::json_arr(tj)))
+
+              payload_kvs.push(("tags", jstr_arr(tgs)))
             }
             None => ()
           }
@@ -1968,16 +1872,14 @@ pub fn mcp_handle_chat_configure(
     let after_t = match st.get_thread(tid) { Ok(Some(t)) => t, _ => cur_thread }
     let tgs_j : Array[base_codec::Json] = []
     for i in 0..<after_t.tags.length() { tgs_j.push(base_codec::json_str(after_t.tags[i])) }
-    return station_tools::text_reply(
-      base_codec::json_stringify(
-        base_codec::json_obj([
-          ("updated", base_codec::json_bool(changed)),
-          ("thread", base_codec::json_int64(tid)),
-          ("project", match after_t.project { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
-          ("projectLocked", base_codec::json_bool(after_t.project_locked)),
-          ("tags", base_codec::json_arr(tgs_j)),
-        ]),
-      ),
+    return mcp_json_reply(
+      base_codec::json_obj([
+        ("updated", base_codec::json_bool(changed)),
+        ("thread", base_codec::json_int64(tid)),
+        ("project", match after_t.project { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
+        ("projectLocked", base_codec::json_bool(after_t.project_locked)),
+        ("tags", base_codec::json_arr(tgs_j)),
+      ]),
     )
   }
 
@@ -2065,10 +1967,10 @@ pub fn mcp_handle_chat_configure(
   }
   let before_j = describe_session_row_json(st, before_row, tid)
   if !has_model_or_for {
-    return station_tools::text_reply(base_codec::json_stringify(before_j))
+    return mcp_json_reply(before_j)
   }
 
-  let rt_opt = cs_trim_nonempty(args, "runtime")
+  let rt_opt = jstr_nonempty(args, "runtime")
   match rt_opt {
     Some(rt) => {
       if station_drivers::runtime_kind_from_str(rt).is_none() {
@@ -2081,7 +1983,7 @@ pub fn mcp_handle_chat_configure(
     }
     None => ()
   }
-  let sp_opt = ps_str(args, "speed")
+  let sp_opt = station_common::json_str_field(args, "speed")
   match sp_opt {
     Some(sp) => {
       let spt = sp.trim()
@@ -2224,16 +2126,14 @@ pub fn mcp_handle_chat_configure(
   }
   let after_row = match st.get_session(target_sess) { Ok(Some(sr)) => sr, _ => before_row }
   let after_j = describe_session_row_json(st, after_row, tid)
-  station_tools::text_reply(
-    base_codec::json_stringify(
-      base_codec::json_obj([
-        ("updated", base_codec::json_bool(updated)),
-        ("session", base_codec::json_str(target_sess)),
-        ("thread", base_codec::json_int64(tid)),
-        ("before", before_j),
-        ("after", after_j),
-      ]),
-    ),
+  mcp_json_reply(
+    base_codec::json_obj([
+      ("updated", base_codec::json_bool(updated)),
+      ("session", base_codec::json_str(target_sess)),
+      ("thread", base_codec::json_int64(tid)),
+      ("before", before_j),
+      ("after", after_j),
+    ]),
   )
 }
 
@@ -2246,17 +2146,14 @@ pub fn mcp_handle_session_send_cross(
   caller_ws : String,
   args : base_codec::Json,
 ) -> Option[station_tools::ToolReply] {
-  match cs_check_read_only_handover(agents) {
-    Some(r) => return Some(r)
-    None => ()
-  }
-  let to_raw = match cs_trim_nonempty(args, "to") {
+  match cs_check_read_only_handover(agents) { Some(r) => return Some(r), None => () }
+  let to_raw = match jstr_nonempty(args, "to") {
     Some(t) => t
     None => return Some(station_tools::error_reply("to is required"))
   }
-  let text = match cs_trim_nonempty(args, "text") {
+  let text = match jstr_nonempty(args, "text") {
     Some(t) => t
-    None => match cs_trim_nonempty(args, "message") {
+    None => match jstr_nonempty(args, "message") {
       Some(m) => m
       None => return Some(station_tools::error_reply("text is required"))
     }
@@ -2309,7 +2206,7 @@ pub fn mcp_handle_session_send_cross(
     Ok(Some(sr)) => sr.workspace
     _ => ""
   }
-  let file_paths = cs_str_array(args, "files")
+  let file_paths = jstr_arr_field(args, "files")
   let sendable = match cs_validate_sendable_files(agents.jobs.fs, caller_ws_dir, file_paths) {
     Ok(fs) => fs
     Err(e) => return Some(station_tools::error_reply(e))
@@ -2363,14 +2260,8 @@ pub fn mcp_handle_chat_read_cross(
   caller_ws : String,
   args : base_codec::Json,
 ) -> Option[station_tools::ToolReply] {
-  let chat_raw = match cs_trim_nonempty(args, "chat") {
-    Some(c) => c
-    None => return None
-  }
-  let lnk = match parse_chat_link_parts(chat_raw) {
-    Some(l) => l
-    None => return None
-  }
+  let chat_raw = match jstr_nonempty(args, "chat") { Some(c) => c, None => return None }
+  let lnk = match parse_chat_link_parts(chat_raw) { Some(l) => l, None => return None }
   match lnk.workspace {
     Some(lws) if lws != caller_ws => {
       return Some(station_tools::error_reply("access denied: target chat belongs to another workspace"))
@@ -2390,7 +2281,7 @@ pub fn mcp_handle_chat_read_cross(
     Err(e) => return Some(station_tools::error_reply(e))
   }
   // Pre-validate explicit `fetch` paths against path traversal before hitting network
-  let wanted = cs_str_array(args, "fetch")
+  let wanted = jstr_arr_field(args, "fetch")
   let wanted_json : Array[base_codec::Json] = []
   for i in 0..<wanted.length() {
     match cs_safe_remote_attachment_basename(wanted[i]) {
@@ -2398,12 +2289,12 @@ pub fn mcp_handle_chat_read_cross(
       Err(e) => return Some(station_tools::error_reply(e))
     }
   }
-  let caller_ws_dir = match st.get_session(session) {
-    Ok(Some(sr)) => sr.workspace
-    _ => ""
-  }
+  let caller_ws_dir = match st.get_session(session) { Ok(Some(sr)) => sr.workspace, _ => "" }
   let read_args : Array[(String, base_codec::Json)] = [("chat", base_codec::json_str(chat_raw))]
-  match cs_trim_nonempty(args, "before") { Some(b) => read_args.push(("before", base_codec::json_str(b))), None => () }
+  match jstr_nonempty(args, "before") {
+    Some(b) => read_args.push(("before", base_codec::json_str(b)))
+    None => ()
+  }
   match base_codec::json_get(args, "limit") { Some(l) => read_args.push(("limit", l)), None => () }
   let payload = base_codec::json_obj([
     ("args", base_codec::json_obj(read_args)),
@@ -2434,11 +2325,8 @@ pub fn mcp_handle_chat_list_cross(
   home_ws : String,
   args : base_codec::Json,
 ) -> Option[station_tools::ToolReply] {
-  let station_raw = match cs_trim_nonempty(args, "station") {
-    Some(s) => s
-    None => return None
-  }
-  let resolved_creator : Option[String] = match cs_trim_nonempty(args, "created_by") {
+  let station_raw = match jstr_nonempty(args, "station") { Some(s) => s, None => return None }
+  let resolved_creator : Option[String] = match jstr_nonempty(args, "created_by") {
     Some(cb) => {
       if jscase::lower(cb) == "me" {
         let s = cs_starter_of(st, session)
@@ -2455,7 +2343,7 @@ pub fn mcp_handle_chat_list_cross(
   let fwd_kvs : Array[(String, base_codec::Json)] = []
   match base_codec::json_get(args, "query") { Some(v) => fwd_kvs.push(("query", v)), None => () }
   match base_codec::json_get(args, "model") { Some(v) => fwd_kvs.push(("model", v)), None => () }
-  match resolved_creator { Some(c) => fwd_kvs.push(("created_by", base_codec::json_str(c))), None => () }
+  jpush_opt_str(fwd_kvs, "created_by", resolved_creator)
   match base_codec::json_get(args, "archived") { Some(v) => fwd_kvs.push(("archived", v)), None => () }
   match base_codec::json_get(args, "project") { Some(v) => fwd_kvs.push(("project", v)), None => () }
   match base_codec::json_get(args, "offset") { Some(v) => fwd_kvs.push(("offset", v)), None => () }
@@ -2516,18 +2404,12 @@ pub fn mcp_handle_chat_archive_cross(
   caller_ws : String,
   args : base_codec::Json,
 ) -> Option[station_tools::ToolReply] {
-  match cs_check_read_only_handover(agents) {
-    Some(r) => return Some(r)
-    None => ()
-  }
-  let chat_raw = match cs_trim_nonempty(args, "chat") {
+  match cs_check_read_only_handover(agents) { Some(r) => return Some(r), None => () }
+  let chat_raw = match jstr_nonempty(args, "chat") {
     Some(c) => cs_strip_query_if_link(c)
     None => return Some(station_tools::error_reply("chat is required"))
   }
-  let lnk = match parse_chat_link_parts(chat_raw) {
-    Some(l) => l
-    None => return None
-  }
+  let lnk = match parse_chat_link_parts(chat_raw) { Some(l) => l, None => return None }
   match lnk.workspace {
     Some(lws) if lws != caller_ws => {
       return Some(station_tools::error_reply("access denied: target chat belongs to another workspace"))
@@ -2569,14 +2451,8 @@ pub fn mcp_handle_session_history_cross(
   caller_ws : String,
   args : base_codec::Json,
 ) -> Option[station_tools::ToolReply] {
-  let chat_raw = match cs_trim_nonempty(args, "chat") {
-    Some(c) => c
-    None => return None
-  }
-  let lnk = match parse_chat_link_parts(chat_raw) {
-    Some(l) => l
-    None => return None
-  }
+  let chat_raw = match jstr_nonempty(args, "chat") { Some(c) => c, None => return None }
+  let lnk = match parse_chat_link_parts(chat_raw) { Some(l) => l, None => return None }
   match lnk.workspace {
     Some(lws) if lws != caller_ws => {
       return Some(station_tools::error_reply("access denied: target session belongs to another workspace"))
@@ -2615,20 +2491,18 @@ pub fn mcp_handle_session_history_cross(
   }
 }
 
-/// `skill_read` cross-station routing (strictly enforces Comma isolation before any peer lookup;
-/// returns `None` when targeting local station).
+/// `skill_read` cross-station routing (returns `None` when targeting local station).
 pub fn mcp_handle_skill_read_cross(
   agents : WholeAgents,
   session : String,
   caller_ws : String,
   args : base_codec::Json,
-  comma_managed : Bool,
 ) -> Option[station_tools::ToolReply] {
-  let name = match cs_trim_nonempty(args, "name") {
+  let name = match jstr_nonempty(args, "name") {
     Some(n) => n
     None => return Some(station_tools::error_reply("name is required: use a skill name returned by search"))
   }
-  let file = match ps_str(args, "file") {
+  let file = match station_common::json_str_field(args, "file") {
     Some(f) => {
       if f.length() == 0 {
         return Some(station_tools::error_reply("file must be a listed Markdown filename"))
@@ -2643,14 +2517,7 @@ pub fn mcp_handle_skill_read_cross(
   if !is_safe_skill_component(file) || !file.ends_with(".md") {
     return Some(station_tools::error_reply("file must be a listed Markdown filename"))
   }
-  if comma_managed {
-    if !is_builtin_skill(name) {
-      return Some(station_tools::error_reply("Skill \"" + name + "\" is unavailable in this Comma Task because Comma manages memory for this Task"))
-    }
-    // Comma-managed sessions always read builtin skills from local release assets only (never remote).
-    return None
-  }
-  let st_ref = match cs_trim_nonempty(args, "station") {
+  let st_ref = match jstr_nonempty(args, "station") {
     Some(s) => s
     None => return None
   }

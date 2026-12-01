@@ -260,8 +260,9 @@ fn profile_keys(core : Core, here : () -> Here, o : () -> Json?, p : () -> Json?
   let machine = flag(pv, "machine")
   let signs_in = kind == "subscription" || kind == "service" || flag(access, "login")
   let asked = sign_asked(pv)
+  let disabled = has(pv, "enabled") && !flag(pv, "enabled")
   let out : Array[String] = []
-  if !copy && signs_in && !machine && asked {
+  if !copy && signs_in && !machine && (if disabled { signing_in(pv) } else { asked }) {
     out.push("sign-in")
   } else if field(pv, "trouble") is Some(Object(_)) && text(field(pv, "trouble"), "action") != "login" {
     out.push("trouble")
@@ -560,10 +561,10 @@ fn profile_more_node(a : @view.View, core : Core, here : () -> Here, address : S
 }
 
 ///|
-/// Its menu, beside what opened it (`from`): renaming it (but the machine's own), turning a key's off or on, deleting
-/// it (the machine's own login: stopping it, the login stays the machine's), asked first. A copy of another station's
-/// is edited there: here only whether this station uses it (停用, 启用: `profile.put` `enabled`, kept by its station as
-/// the copy is refreshed).
+/// Its menu, beside what opened it (`from`): renaming it (but the machine's own), turning a non-machine profile off or
+/// on, deleting it (the machine's own login: stopping it, the login stays the machine's), asked first. A copy of another
+/// station's is edited there: here only whether this station uses it (停用, 启用: `profile.put` `enabled`, kept by its
+/// station as the copy is refreshed).
 fn profile_menu(core : Core, here : Here, address : String, p : Json?, token : Bool, from : @sf.Beside) -> Unit {
   let id = text(p, "id")
   let on = [("station", address), ("id", id)]
@@ -571,7 +572,7 @@ fn profile_menu(core : Core, here : Here, address : String, p : Json?, token : B
   let copy = profile_copy(p)
   let access = field(p, "access")
   let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(text(access, "kind")) && !flag(access, "login")
-  let can_disable = (keyed && has(p, "enabled")) || profile_pausable(p)
+  let can_disable = (!machine && !copy && has(p, "enabled")) || profile_pausable(p)
   let item = if machine { @sf.t("web-pages.profiles.disable") } else { @sf.t("web-pages.profiles.delete") }
   let remove = fn() {
     let (title, words) = if machine {
@@ -677,7 +678,15 @@ fn profile_menu(core : Core, here : Here, address : String, p : Json?, token : B
     }
     items.push(Some(@sf.menu_item_of(label, icon="power", disabled=is_doing(core, ["profile.put"], on), fn() {
       if enabled {
-        let words = @sf.t(if copy { "web-pages.profiles.disableCopyBody" } else { "web-pages.profiles.disableKeyBody" })
+        let words = @sf.t(
+          if copy {
+            "web-pages.profiles.disableCopyBody"
+          } else if keyed {
+            "web-pages.profiles.disableKeyBody"
+          } else {
+            "web-pages.profiles.disableProfileBody"
+          },
+        )
         confirm(@sf.t("web-pages.profiles.disableConfirm"), words, label, danger=true, facts=[(@sf.t("common.confirmFact.account"), text(p, "name"))], change)
       } else {
         change()
@@ -876,6 +885,7 @@ fn profile_sign_in_node(
             login_code_sent(core, "profile.loginCode", obj([("station", str(address)), ("id", str(id)), ("code", str(code))]), sent, refused)
           },
           open.copied,
+          runtime=fn() { text(p(), "runtime") },
           in_station=(fn() { text(s(), "name") }, fn() { is_doing(core, ["profile.loginBrowser"], on) }, fn(what) {
             @settings.act(core, what, "profile.loginBrowser", params(), then=fn(v) { (core.open_screen)(address, text(Some(v), "screen")) })
           }),
@@ -1037,6 +1047,8 @@ pub fn login_steps_node(
   sending : () -> Bool,
   send : (String, () -> Unit, (String) -> Unit) -> Unit,
   copied : @signals.Signal[Bool],
+  runtime? : () -> String = fn() { "" },
+  lead? : () -> String = fn() { "" },
   in_station? : (() -> String, () -> Bool, (String) -> Unit),
 ) -> Unit {
   let state = fn() { text(job(), "state") }
@@ -1160,6 +1172,9 @@ pub fn login_steps_node(
         let filled = fn() { provider() == "OpenCode" || provider() == "Kimi" || code() == "" }
         q.box(fn(d) {
           @sf.style_node(d, fn() { pf_device })
+          d.show(at_once=true, fn() { lead() != "" }, fn(l) {
+            @sf.words_node(l, lead, fn() { pf_words }) |> ignore
+          })
           d.show(at_once=true, fn() { code() != "" }, fn(c) {
             @sf.style_node(c, fn() { pf_device_code })
             c.box(fn(w) {
@@ -1207,6 +1222,8 @@ pub fn login_steps_node(
           @sf.words_node(d, fn() {
             if code() == "" {
               @sf.t("web-pages.profiles.deviceCodeNoteCursor")
+            } else if runtime() == "kiro" {
+              @sf.t("web-pages.profiles.deviceCodeNoteKiro")
             } else {
               match provider() {
                 "OpenCode" => @sf.t("web-pages.profiles.deviceCodeNoteOpencode")
@@ -1985,7 +2002,8 @@ fn profile_settings_node(
                           None => p()
                         }
                       }
-                      profile_models_node(v, core, address, id, now, fn() { fusion.get() }, fusion_lead)
+                      let can_filter = fn() { flag(field(@settings.station_of(core, here(), address), "overview"), "profileDisabledModels") }
+                      profile_models_node(v, core, address, id, now, can_filter, fn() { fusion.get() }, fusion_lead)
                     },
                     from=Unanchored,
                     // (as tall as what it holds up to its share, its models giving way and scrolling in themselves where
@@ -2354,8 +2372,8 @@ fn env_editor_node(k : @view.View, core : Core, address : String, id : String, p
 
 ///|
 /// All of a profile's models in node `v` (the panel profile_settings_node opens), by the core's series, each under its
-/// name where there are more than one, each with a box before it, ticked while it is starred (`pick.like`, as the
-/// model control's are: 2026-11-02 用户「这里改成也能点勾」), its id beside it under the pointer; one named by hand that
+/// name where there are more than one, each with a box before it, ticked while enabled on this profile (`profile.put`
+/// `disabledModels`, independent of other profiles), its id beside it under the pointer; one named by hand that
 /// its provider does not list taken off by its ×; one more named by hand over them, where it can be; Devin's Fusion
 /// combinations after them where the station said them (`fusion`). The profile `p` as it is now, all of it following
 /// it; where the panel has not the room for all of them, the models scroll by themselves, what is named by hand
@@ -2366,10 +2384,13 @@ fn profile_models_node(
   address : String,
   id : String,
   p : () -> Json?,
+  can_filter : () -> Bool,
   fusion : () -> Json?,
   fusion_lead : @signals.Signal[String],
 ) -> Unit {
   let named = fn() { strings(p(), "named") }
+  let disabled_models = fn() { strings(p(), "disabledModels") }
+  let copy = fn() { profile_copy(p()) }
   let name = fn(m : String) {
     match text(field(p(), "names"), m) {
       "" => m
@@ -2377,7 +2398,7 @@ fn profile_models_node(
     }
   }
   let busy = fn() { has(p(), "modelsSaving") && !(field(p(), "modelsSaving") is Some(Null)) }
-  // what is starred, as the new chat's model control of this station has it (its options, each `liked`, by spelling)
+  // what is starred, as the new chat's model control of this station has it (used when syncing Devin Fusion pairs)
   let liked = fn(m : String) {
     let options = items((core.topic)("pick", { "station": Json::string(address), "of": Json::string("new") }).get().value, "options")
     options.iter().any(fn(o) { flag(Some(o), "liked") && (text(Some(o), "model") == m || strings(Some(o), "ids").contains(m)) })
@@ -2414,9 +2435,13 @@ fn profile_models_node(
   v.box(fn(body) {
     @sf.style_node(body, fn() { pf_models_body.then(@sf.panel_words_in_node(body)) })
     body.gap(Is(@sf.panel_parts_gap_node(body))).shrink(Is(1.0)).min_height(Is(Some(0.0))) |> ignore
-    body.show(at_once=true, fn() { flag(p(), "canAddModel") }, fn(b) {
+    body.show(at_once=true, fn() { flag(p(), "canAddModel") && !copy() }, fn(b) {
       @sf.style_node(b, fn() { pf_models_add })
       add_model_node(b, core, address, id)
+    })
+    body.show(at_once=true, fn() { !copy() && !can_filter() }, fn(b) {
+      @sf.style_node(b, fn() { pf_models_add })
+      @sf.words_node(b, fn() { @sf.t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }) |> ignore
     })
     @sf.capped_node(body, fn() { pf_models_most }, fn(col) {
       @sf.style_node(col, fn() { pf_model_rows.then(pf_models_foot()) })
@@ -2429,7 +2454,7 @@ fn profile_models_node(
         })
         sb.each(fn() { s.get().1 }, fn(m) { m }, fn(row, m) {
           let m = m.untracked()
-          profile_model_row_node(row, core, address, id, p, m, name, liked, named, busy)
+          profile_model_row_node(row, core, address, id, p, m, name, disabled_models, named, copy, can_filter, busy)
         })
       })
       col.show(at_once=true, fn() { fusion() is Some(Object(_)) }, fn(f) {
@@ -2442,9 +2467,9 @@ fn profile_models_node(
 }
 
 ///|
-/// A model's row in its panel in node `row`: its box (starred), its maker's mark, its name, cut short where it has not
-/// the room, and its × where it was named by hand; its id beside it under the pointer (where it says more than its
-/// name, or its name shows cut short).
+/// A model's row in its panel in node `row`: its box (enabled on this profile), its maker's mark, its name, cut short
+/// where it has not the room, and its × where it was named by hand; its id beside it under the pointer (where it says
+/// more than its name, or its name shows cut short).
 fn profile_model_row_node(
   row : @view.View,
   core : Core,
@@ -2453,30 +2478,44 @@ fn profile_model_row_node(
   p : () -> Json?,
   m : String,
   name : (String) -> String,
-  liked : (String) -> Bool,
+  disabled_models : () -> Array[String],
   named : () -> Array[String],
+  copy : () -> Bool,
+  can_filter : () -> Bool,
   busy : () -> Bool,
 ) -> Unit {
   let tips = @sf.panel_tips_of(row)
+  let locked = fn() { busy() || copy() || !can_filter() }
   let item = row.box(fn(r) {
     @sf.style_node(r, fn() { pf_model_row.then(@sf.row_least_h()) })
     @sf.check_node(
       r,
-      fn() { liked(m) },
+      fn() { !disabled_models().contains(m) },
       fn(on) {
-        (core.call)(
-          "pick.like",
-          obj([("station", str(address)), ("of", str("new")), ("model", str(m)), ("liked", Json::boolean(on))]),
-          @sfbase.answer_unread,
+        let label = @signals.untracked(fn() { @sf.t("web-pages.profiles.enableModel", args=[("model", name(m))]) })
+        let now = @signals.untracked(disabled_models)
+        let next = if on {
+          now.filter(fn(y) { y != m })
+        } else if now.contains(m) {
+          now
+        } else {
+          now + [m]
+        }
+        @settings.act(
+          core,
+          label,
+          "profile.put",
+          obj([("station", str(address)), ("id", str(id)), ("input", obj([("disabledModels", Json::array(next.map(str)))]))]),
         )
       },
-      fn() { @sf.t("web-main.model.likeModel", args=[("model", name(m))]) },
+      fn() { @sf.t("web-pages.profiles.enableModel", args=[("model", name(m))]) },
+      disabled=locked,
     )
     let maker = @signals.untracked(fn() { text(field(field(p(), "makers"), m), "id") })
     let runtime = @signals.untracked(fn() { text(p(), "runtime") })
     @sf.maker_mark_node(r, maker, runtime, pf_chip_glyph) |> ignore
     @sf.words_node(r, fn() { name(m) }, fn() { pf_model_words }) |> ignore
-    r.show(at_once=true, fn() { strings(p(), "added").contains(m) }, fn(x) {
+    r.show(at_once=true, fn() { strings(p(), "added").contains(m) && !copy() }, fn(x) {
       @sf.icon_button_node(
         x,
         "close",
@@ -2484,11 +2523,17 @@ fn profile_model_row_node(
         fn() {
           let label = @signals.untracked(fn() { @sf.t("web-pages.profiles.removeModel", args=[("model", name(m))]) })
           let rest = @signals.untracked(named).filter(fn(y) { y != m })
+          let cur_dis = @signals.untracked(disabled_models)
+          let input = if cur_dis.contains(m) {
+            obj([("models", Json::array(rest.map(str))), ("disabledModels", Json::array(cur_dis.filter(fn(y) { y != m }).map(str)))])
+          } else {
+            obj([("models", Json::array(rest.map(str)))])
+          }
           @settings.act(
             core,
             label,
             "profile.put",
-            obj([("station", str(address)), ("id", str(id)), ("input", obj([("models", Json::array(rest.map(str)))]))]),
+            obj([("station", str(address)), ("id", str(id)), ("input", input)]),
           )
         },
         tips?,

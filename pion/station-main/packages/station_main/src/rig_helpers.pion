@@ -3,8 +3,10 @@
 import "base64"
 import "base_codec"
 import "form"
+import "lock"
 import "nodepath"
 import "station_cloud"
+import "station_common"
 import "station_jobs"
 import "station_mesh"
 import "station_ops"
@@ -35,23 +37,6 @@ pub fn parse_rig_run_args(
   }
 }
 
-/// Launcher-parity `is_rig` check on raw `cloud.json` text (`station/native/launcher/src/data.rs:202`):
-/// returns `true` iff top-level JSON is an object with an object `rig` field AND NO `removed_at` key
-/// (even `"removed_at": null` MUST return `false` to match the Rust launcher).
-fn is_hex32_lower(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let b = s.code_unit_at(i) & 0xFF
-    let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
 fn rig_self_valid_json(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Obj(_) => {
@@ -60,7 +45,7 @@ fn rig_self_valid_json(v : base_codec::Json) -> Bool {
         _ => false
       }
       let person_ok = match base_codec::json_get(v, "person") {
-        Some(base_codec::Json::Str(s)) => is_hex32_lower(s)
+        Some(base_codec::Json::Str(s)) => station_common::is_lower_hex_len(s, 64)
         _ => false
       }
       owner_ok && person_ok
@@ -224,24 +209,18 @@ pub fn build_loopback_place(cloud : station_cloud::CloudStore) -> Option[station
 }
 
 fn json_str_field(v : base_codec::Json, key : String, fallback : String = "") -> String {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => fallback
-  }
+  station_common::json_str_field(v, key).unwrap_or(fallback)
 }
 
 fn json_opt_str_field(v : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+  match station_common::json_str_field(v, key) {
+    Some(s) if s.length() > 0 => Some(s)
     _ => None
   }
 }
 
 fn json_bool_field(v : base_codec::Json, key : String, fallback : Bool = false) -> Bool {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => fallback
-  }
+  station_common::json_bool_field(v, key).unwrap_or(fallback)
 }
 
 fn json_int_field(v : base_codec::Json, key : String, fallback : Int = 0) -> Int {
@@ -331,11 +310,46 @@ fn is_safe_under(under : String) -> Bool {
   true
 }
 
-/// Convert `station_cloud::CloudStore` into the decoupled `station_mesh::CloudRoster` view.
+/// Build a live `station_rig::RigAdds` wired directly to `cloud` (zero RC cycles: `RigAdds -> CloudStore`).
+pub fn make_cloud_rig_adds(
+  cloud : station_cloud::CloudStore,
+  now_secs_fn : () -> Int64,
+  crypto : station_rig::RigCrypto,
+) -> station_rig::RigAdds {
+  station_rig::RigAdds::new(station_rig::RigAddsDeps::{
+    lock_for: fn(ws : String) -> Option[(lock::LockState, Option[String])] {
+      let now_s = (now_secs_fn)().to_double()
+      let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+      match cloud.locked(now_s, ws=ws_opt) {
+        Some(eff) => match eff.state {
+          Some(ls) => Some((ls, eff.word))
+          None => None
+        }
+        None => None
+      }
+    },
+    person_chain: fn(genesis : String) -> Option[Array[form::Json]] {
+      cloud.person_chain_by_genesis(genesis)
+    },
+    now_secs: now_secs_fn,
+    on_changed: fn() -> Unit {},
+    crypto: crypto,
+    get_persisted: None,
+    put_persisted: None,
+  })
+}
+
+/// Convert `station_cloud::CloudStore` into the decoupled `station_mesh::CloudRoster` view
+/// (1:1 with Node `station/src/cloud/state.ts` `unprotected`, `rigs`, and `rigsNamed`):
+/// - `unprotected`: control-plane listed peers excluded by the active lock (excluding self);
+/// - `rigs_named`: control-plane listed rigs (excluding self; empty when this station is a rig in the workspace);
+/// - `rigs`: in non-security mode identical to `rigs_named`; in security mode (active lock) fail-closed to
+///   only rigs vouched via `RigAdds::holds`.
 pub fn build_cloud_roster(
   cloud : station_cloud::CloudStore,
   now_secs : Double,
   peers_current : Bool,
+  rig_adds : Option[station_rig::RigAdds] = None,
 ) -> station_mesh::CloudRoster {
   let st = match cloud.state {
     Some(s) => s
@@ -352,39 +366,91 @@ pub fn build_cloud_roster(
         peers.push(station_mesh::PeerInfo::{ id: pid, name: json_str_field(m.peers[pi], "name") })
       }
     }
-    let rigs : Array[station_mesh::RigInfo] = []
-    match m.rigs {
-      Some(rs) => {
-        for ri in 0..<rs.length() {
-          rigs.push(station_mesh::RigInfo::{
-            id: rs[ri].id,
-            name: rs[ri].name,
-            workspace: m.workspace,
-          })
-        }
-      }
-      None => ()
-    }
     let ws_opt : Option[String] = if m.home { None } else { Some(m.workspace) }
-    let waiting = match cloud.locked(now_secs, ws=ws_opt) {
+    let eff_lock = cloud.locked(now_secs, ws=ws_opt)
+    let waiting = match eff_lock {
       Some(eff) => eff.waiting
       None => false
+    }
+    let unprotected : Array[station_mesh::PeerInfo] = []
+    let raw_unp = cloud.unprotected(now_secs, ws=ws_opt)
+    for ui in 0..<raw_unp.length() {
+      let uid = json_str_field(raw_unp[ui], "id")
+      if uid.length() > 0 {
+        unprotected.push(station_mesh::PeerInfo::{ id: uid, name: json_str_field(raw_unp[ui], "name") })
+      }
+    }
+    let is_rig_here = m.rig is Some(_)
+    let rigs : Array[station_mesh::RigInfo] = []
+    let rigs_named : Array[station_mesh::RigInfo] = []
+    if !is_rig_here {
+      match m.rigs {
+        Some(rs) => {
+          for ri in 0..<rs.length() {
+            let r = rs[ri]
+            if r.id.length() == 0 || r.id == st.station {
+              continue
+            }
+            let info = station_mesh::RigInfo::{
+              id: r.id,
+              name: r.name,
+              workspace: m.workspace,
+              owner: r.owner,
+              owner_email: r.owner_email,
+              owner_name: r.owner_name,
+              version: r.version,
+            }
+            rigs_named.push(info)
+            let admitted = match eff_lock {
+              None => true
+              Some(eff) => match (eff.state, rig_adds) {
+                (Some(ls), Some(adds)) => adds.holds(m.workspace, r.id, r.owner, lock_override=Some((ls, eff.word)))
+                _ => false
+              }
+            }
+            if admitted {
+              rigs.push(info)
+            }
+          }
+        }
+        None => ()
+      }
     }
     out_ms.push(station_mesh::WorkspaceMembership::{
       workspace: m.workspace,
       name: m.name,
       home: m.home,
-      is_rig_here: m.rig is Some(_),
+      is_rig_here: is_rig_here,
       waiting: waiting,
       peers: peers,
-      unprotected: [],
+      unprotected: unprotected,
       rigs: rigs,
-      rigs_named: rigs,
+      rigs_named: rigs_named,
     })
   }
   let relays = match st.stillfail_relays {
     Some(rs) => rs
     None => st.relay_urls
+  }
+  // Populate `moved_offered` per-workspace control-plane peer allowlist (`peer.ts:448-449`).
+  let moved_offered : Map[String, Array[String]] = Map::new()
+  let mo_keys = cloud.moved_offered.keys()
+  for mi in 0..<mo_keys.length() {
+    let mws = mo_keys[mi]
+    let allowed : Array[String] = []
+    for ji in 0..<st.joined.length() {
+      if st.joined[ji].workspace == mws {
+        let jpeers = st.joined[ji].peers
+        for pi in 0..<jpeers.length() {
+          let pid = json_str_field(jpeers[pi], "id")
+          if pid.length() > 0 && pid != st.station {
+            allowed.push(pid)
+          }
+        }
+        break
+      }
+    }
+    moved_offered.set(mws, allowed)
   }
   station_mesh::CloudRoster::{
     origin: st.origin,
@@ -392,7 +458,7 @@ pub fn build_cloud_roster(
     peers_current: peers_current,
     stillfail_relays: relays,
     memberships: out_ms,
-    moved_offered: Map::new(),
+    moved_offered: moved_offered,
   }
 }
 
@@ -550,41 +616,6 @@ fn task_notices_json(
     None => ()
   }
   base_codec::json_arr(out)
-}
-
-/// Convert a `station_jobs::RemoteTaskRecord` into its wire JSON representation.
-pub fn remote_task_to_json(t : station_jobs::RemoteTaskRecord) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("key", base_codec::json_str(t.key)),
-    ("name", base_codec::json_str(t.name)),
-    ("command", base_codec::json_str(t.command)),
-    ("state", base_codec::json_str(station_jobs::remote_task_state_str(t.state))),
-    ("createdAt", base_codec::json_int64(t.created_at)),
-    ("screen", base_codec::json_bool(t.screen)),
-    ("small", base_codec::json_bool(t.small)),
-    ("pendingResults", base_codec::json_bool(t.pending_results)),
-  ]
-  match t.job_id {
-    Some(jid) => fields.push(("job", base_codec::json_str(jid)))
-    None => ()
-  }
-  match t.exit_code {
-    Some(c) => fields.push(("exitCode", base_codec::json_int(c)))
-    None => ()
-  }
-  match t.started_at {
-    Some(s) => fields.push(("startedAt", base_codec::json_int64(s)))
-    None => ()
-  }
-  match t.ended_at {
-    Some(e) => fields.push(("endedAt", base_codec::json_int64(e)))
-    None => ()
-  }
-  match t.mirror_name {
-    Some(m) => fields.push(("mirror", base_codec::json_str(m)))
-    None => ()
-  }
-  base_codec::json_obj(fields)
 }
 
 /// Mirror a `station_jobs::JobRecord` into `station_store::Store` (`stillfail.db`).
@@ -769,37 +800,6 @@ pub fn default_rig_dispatch_hooks() -> RigDispatchHooks {
     close_ro_hook: None,
     unlink_under_hook: None,
   }
-}
-
-fn is_hex40(s : String) -> Bool {
-  if s.length() != 40 {
-    return false
-  }
-  for i in 0..<40 {
-    let b = s.code_unit_at(i) & 0xFF
-    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) {
-      return false
-    }
-  }
-  true
-}
-
-fn slice_bytes_helper(b : Bytes, start : Int, end : Int) -> Bytes {
-  let s = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
-  let e = if end < s { s } else if end > b.length() { b.length() } else { end }
-  let out = Bytes::new(e - s)
-  for i in 0..<(e - s) {
-    out[i] = b[s + i]
-  }
-  out
-}
-
-fn bytes_to_str_helper(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
 }
 
 /// Safe read under `root`/`rel`: uses FD-level `O_NOFOLLOW` hook in production, or `remote.fs` in pure tests.
@@ -1503,15 +1503,16 @@ pub fn dispatch_rig_peer_rpc_ext(
   }
   let method = json_str_field(env.request, "method")
   if method.starts_with("rig.") {
-    // Clear any prior write error before mutating rig grants, then check immediately after.
+    // Clear any prior write error before mutating rig grants.
+    // Every mutating `RigGrants` method now propagates `write_text` failures directly as
+    // `RefusalCode::IoError` while rolling back permissive writes and keeping tightening/revoke/
+    // release states enforced in memory — NEVER call `rig.grants.reload()` on write error, which
+    // would resurrect a just-revoked or just-released grant from disk!
     let _ = (hooks.take_grants_write_err)()
     match rig.heard(peer, form_req, ws) {
       Ok(res_form) => {
         match (hooks.take_grants_write_err)() {
-          Some(werr) => {
-            rig.grants.reload()
-            return Err("failed to persist rig grants: " + werr)
-          }
+          Some(werr) => return Err("failed to persist rig grants: " + werr)
           None => return Ok(reply_json(station_rules_bridge::form_to_base(res_form)))
         }
       }
@@ -1834,7 +1835,7 @@ pub fn dispatch_rig_peer_rpc_ext(
               base_codec::Json::Str(s) => s
               _ => return Err("invalid blob hash")
             }
-            if !is_hex40(hash) {
+            if !station_common::is_lower_hex_len(hash, 40) {
               return Err("invalid blob hash: " + hash)
             }
             let size = match tuple[1] {
@@ -1849,7 +1850,7 @@ pub fn dispatch_rig_peer_rpc_ext(
               base_codec::Json::Num(d, _) => d.to_int()
               _ => return Err("invalid blob length")
             }
-            let piece = slice_bytes_helper(raw_data, at, at + plen)
+            let piece = station_common::bytes_slice(raw_data, at, at + plen)
             at = at + plen
             let done_path = nodepath::join(remote.fs.sep, [blobs_dir, hash])
             if (remote.fs.lstat)(done_path) is Some(_) {
@@ -2024,7 +2025,7 @@ pub fn dispatch_rig_peer_rpc_ext(
                     base_codec::Json::Str(s) => s
                     _ => station_jobs::DIRSYNC_FILE_MODE
                   }
-                  if !is_hex40(hash) {
+                  if !station_common::is_lower_hex_len(hash, 40) {
                     return Err("invalid blob hash in plan")
                   }
                   match station_jobs::safe_transfer_path(remote.fs, mirror_dir, rel, false) {

@@ -41,7 +41,7 @@ import * as usage from "./usage.ts";
 import { timed } from "./timed.ts";
 import * as handover from "./handover.ts";
 import { installIncrementalUsageTotals, usageTotalsComplete } from "./usage-totals-source.ts";
-import { HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, SPEND_HOURS_READ, type HourWindow, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
+import { HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, quotaHourOf, sortQuotaHoursIfNeeded, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, speedQuarterOf, SPEND_HOURS_READ, spendHourOf, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
 import { installUsageSpan } from "./usage-span.ts";
 import { installUsageChatStats } from "./usage-chat-stats.ts";
 import { installUsage15m, installUsage15mGen, moveUsage15m } from "./usage-15m.ts";
@@ -125,9 +125,6 @@ function toDeferredFileRow(r: Record<string, unknown>, prefix = ""): DeferredFil
     uploadName: typeof uploadName === "string" && uploadName !== "" ? uploadName : safeUploadName(id, name),
   };
 }
-
-/// A profile_quota_hours row as profileHours gives it.
-const quotaHourOf = (r: Json): QuotaHour => ({ profile: r.profile, hour: r.hour, at: r.at, windows: (parsed(r.windows_json) ?? []) as HourWindow[] });
 
 /// One transcript's part for `recordUsageAll`: as `recordUsage` takes it.
 export type UsageWrite = { path: string; file: usage.UsageFile; runtime: string; calls: [usage.UsageCall, usage.UsageFor][]; options?: usage.UsageWriteOptions };
@@ -2185,6 +2182,61 @@ export class Store {
     return this.#one("SELECT profile FROM runtime_sessions WHERE session_key = ? AND id = ?", key, id)?.profile ?? null;
   }
 
+  /// All runtime sessions recorded for `key` (paginated internally, never truncated at 500).
+  allRuntimeSessions(key: string): { id: string; runtime: string | null; profile: string | null }[] {
+    return this.#all("SELECT id, runtime, profile FROM runtime_sessions WHERE session_key = ? ORDER BY at, rowid", key).map((r) => ({
+      id: String(r.id ?? ""),
+      runtime: typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : null,
+      profile: typeof r.profile === "string" && r.profile !== "" ? r.profile : null,
+    }));
+  }
+
+  /// Whether `id` is already owned by any session outside `allowedKeys` (indexed SEARCH, never COLLATE NOCASE table SCAN).
+  runtimeIdOwnedByOther(id: string, allowedKeys: ReadonlySet<string>): boolean {
+    const lower = id.toLowerCase();
+    const ids = lower === id ? [id] : [id, lower];
+    const sql1 = ids.length === 1
+      ? "SELECT key FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id = ?"
+      : "SELECT key FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id IN (?, ?)";
+    for (const r of this.#all(sql1, ...ids)) {
+      if (!allowedKeys.has(String(r.key ?? ""))) return true;
+    }
+    const sql2 = ids.length === 1
+      ? "SELECT session_key FROM runtime_sessions WHERE id = ?"
+      : "SELECT session_key FROM runtime_sessions WHERE id IN (?, ?)";
+    for (const r of this.#all(sql2, ...ids)) {
+      if (!allowedKeys.has(String(r.session_key ?? ""))) return true;
+    }
+    return false;
+  }
+
+  /// Active local sessions currently owned by this station (excluding sessions handed over to another station
+  /// whose `ws` starts with `handedWs("")` or that have a row in `handed_over`), with their runtime session ids
+  /// fetched in a single joined SQL query.
+  activeLocalSessions(): { key: string; workspace: string; runtimeIds: string[] }[] {
+    const handedPrefix = handedWs("");
+    const rows = this.#all(
+      `SELECT s.key, s.workspace, s.runtime_session_id, rs.id AS rs_id
+       FROM sessions s
+       LEFT JOIN runtime_sessions rs ON rs.session_key = s.key
+       WHERE (s.ws IS NULL OR s.ws NOT LIKE ? || '%')
+         AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key)`,
+      handedPrefix,
+    ) as { key: string; workspace: string; runtime_session_id: string | null; rs_id: string | null }[];
+    const byKey = new Map<string, { key: string; workspace: string; runtimeIds: Set<string> }>();
+    for (const r of rows) {
+      const key = String(r.key ?? "");
+      let entry = byKey.get(key);
+      if (entry === undefined) {
+        entry = { key, workspace: String(r.workspace ?? ""), runtimeIds: new Set() };
+        byKey.set(key, entry);
+      }
+      if (typeof r.runtime_session_id === "string" && r.runtime_session_id !== "") entry.runtimeIds.add(r.runtime_session_id);
+      if (typeof r.rs_id === "string" && r.rs_id !== "") entry.runtimeIds.add(r.rs_id);
+    }
+    return [...byKey.values()].map((e) => ({ key: e.key, workspace: e.workspace, runtimeIds: [...e.runtimeIds] }));
+  }
+
   // ── chats shared with other workspaces (chat_shares; xshare/) ──
 
   /// What a chat (by the session key its link names) is shared with now, if anything: the workspaces whose share did
@@ -4198,6 +4250,32 @@ export class Store {
     });
   }
 
+  /// Queues any incoming (`way: "in"`) letters already recorded on `thread` that `sessions` have not yet received
+  /// (for example proactive flat-DM notes inserted before the recipient replied), without waking actors on its own.
+  deliverUndeliveredIncomingLetters(thread: number, sessions: string[], limit = 20): number {
+    if (sessions.length === 0) return 0;
+    return this.#with((changes) => {
+      let queued = 0;
+      const incoming = this.#all(
+        "SELECT n FROM letters WHERE thread = ? AND json_extract(letter, '$.way') = 'in' ORDER BY n DESC LIMIT ?",
+        thread,
+        limit,
+      ).map((r) => r.n as number).reverse();
+      if (incoming.length === 0) return 0;
+      for (const s of sessions) {
+        let addedForSession = false;
+        for (const n of incoming) {
+          if (this.#run("INSERT OR IGNORE INTO letter_deliveries (thread, n, session) VALUES (?, ?, ?)", thread, n, s) > 0) {
+            queued++;
+            addedForSession = true;
+          }
+        }
+        if (addedForSession) changes.push({ type: "session", key: s });
+      }
+      return queued;
+    });
+  }
+
   // ── deliveries ──
 
   /// Hands a message to sessions. Those that did not have it yet.
@@ -5400,8 +5478,9 @@ export class Store {
   }
 
   /// Keeps a profile's quota (its `checkedAt` says when), and an allowance read as its hour's (profile-hours.ts): the
-  /// last reading of each hour, those PACE_HOURS before it let go in the same write.
-  setProfileQuota(profile: string, quota: Json): void {
+  /// last reading of each hour, those PACE_HOURS before it let go in the same write. Returns the written hour row, or
+  /// null when only `profile_status` was updated.
+  setProfileQuota(profile: string, quota: Json): QuotaHour | null {
     const at = checkedAt(quota);
     const windows = typeof quota === "object" && quota !== null && quota.state === "ok" && at !== null && at > 0 ? hourWindows(quota) : [];
     const status = () => this.#run(
@@ -5409,7 +5488,10 @@ export class Store {
        ON CONFLICT (profile) DO UPDATE SET quota_json = excluded.quota_json, quota_at = excluded.quota_at`,
       profile, JSON.stringify(quota), at,
     );
-    if (windows.length === 0 || at === null) return void status();
+    if (windows.length === 0 || at === null) {
+      status();
+      return null;
+    }
     // One commit, not three: each autocommit is an fsync on the main thread.
     const hour = Math.floor(at / HOUR_MS);
     this.#tx(() => {
@@ -5421,6 +5503,7 @@ export class Store {
       );
       this.#run("DELETE FROM profile_quota_hours WHERE profile = ? AND hour < ?", profile, hour - PACE_HOURS);
     });
+    return { profile, hour, at, windows };
   }
 
   /// What the profiles' allowances said and their calls spent in each of the PACE_HOURS hours up to `nowHour` (GET
@@ -5434,15 +5517,7 @@ export class Store {
 
   /// Every profile's allowances' hours from `fromHour` on, by profile and hour.
   profileQuotaHours(fromHour: number): QuotaHour[] {
-    const out = this.#all(QUOTA_HOURS_READ, fromHour).map(quotaHourOf);
-    for (let i = 1; i < out.length; i++) {
-      const a = out[i - 1]!, b = out[i]!;
-      if (a.profile > b.profile || (a.profile === b.profile && a.hour > b.hour)) {
-        out.sort((x, y) => (x.profile < y.profile ? -1 : x.profile > y.profile ? 1 : 0) || x.hour - y.hour);
-        break;
-      }
-    }
-    return out;
+    return sortQuotaHoursIfNeeded(this.#all(QUOTA_HOURS_READ, fromHour).map(quotaHourOf));
   }
 
   /// One profile's allowances' hours from `fromHour` on, by hour: what an allowance of it kept changed alone.
@@ -5452,18 +5527,12 @@ export class Store {
 
   /// The calls' spending from the hour `fromHour` on, by profile and hour (SPEND_HOURS_READ).
   profileSpendHours(fromHour: number): SpendHour[] {
-    return this.#all(SPEND_HOURS_READ, fromHour * 4).map((r): SpendHour => ({
-      hour: r.hour, profile: r.profile, runtime: r.runtime, model: r.model === "" ? null : r.model, fast: r.fast === 1, calls: r.calls,
-      input: r.input, cacheRead: r.cache_read, cacheWrite: r.cache_write, cacheWriteLong: r.cache_write_long, output: r.output,
-      genMs: r.gen_ms, genOutput: r.gen_output,
-    }));
+    return this.#all(SPEND_HOURS_READ, fromHour * 4).map(spendHourOf);
   }
 
   /// The calls' times from the quarter `fromQuarter` on, by quarter, profile and model (SPEED_QUARTERS_READ).
   profileSpeedQuarters(fromQuarter: number): SpeedQuarter[] {
-    return this.#all(SPEED_QUARTERS_READ, fromQuarter).map((r): SpeedQuarter => ({
-      quarter: r.quarter, profile: r.profile, model: r.model, genMs: r.gen_ms, genOutput: r.gen_output,
-    }));
+    return this.#all(SPEED_QUARTERS_READ, fromQuarter).map(speedQuarterOf);
   }
 
   /// A profile deleted: its hours go with it.

@@ -9,7 +9,7 @@ import "station_tools"
 import "station_whole"
 
 fn wdc_test_cloud_store(ws : String, origin : String, gw_keys : Array[String], peer_id : String) -> station_cloud::CloudStore {
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let gw_arr : Array[base_codec::Json] = []
   for i in 0..<gw_keys.length() {
     gw_arr.push(base_codec::json_str(gw_keys[i]))

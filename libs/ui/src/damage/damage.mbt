@@ -359,6 +359,9 @@ pub fn Damage::group_drop(self : Damage, id : Int) -> Unit {
 /// The frame `inst` (`count` instances, headers among them) as its units: each instance, each header, its group's room
 /// after it left out.
 fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (FixedArray[Double], Int) {
+  guard count >= 0 && count * inst_size <= inst.length() else {
+    @halt.saying("damage: units_of out of bounds")
+  }
   // (twice as many as asked where it grows, as `prev` does: not made again, all of it zeroed, for each one more)
   if self.units.length() < count * inst_size {
     self.units = FixedArray::make(count * inst_size * 2, 0.0)
@@ -369,7 +372,7 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (F
   // (each run up to a header and the header copied as one: the frame's instances moved a run at a time, not one by one)
   while k < count {
     let mut e = k
-    while e < count && kind_at(inst, e) != 13 {
+    while e < count && inst.unsafe_get(e * inst_size + 5).to_int() != 13 {
       e = e + 1
     }
     let run = if e < count { e - k + 1 } else { e - k }
@@ -377,7 +380,7 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (F
     n = n + run
     if e < count {
       self.heads_at.push((e, n - 1))
-      k = e + inst[e * inst_size + 14].to_int()
+      k = e + inst.unsafe_get(e * inst_size + 14).to_int()
     } else {
       k = e
     }
@@ -677,9 +680,12 @@ fn slot_is(kind : Int, j : Int) -> Int {
 fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Unit {
   let oa = ka * inst_size
   let ob = kb * inst_size
-  let kind = kind_at(b, kb)
+  guard ka >= 0 && kb >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
+    @halt.saying("damage: an instance past its frame")
+  }
+  let kind = b.unsafe_get(ob + 5).to_int()
   // (a header moved is a list's rows moved by it, scrolled: drawn at every frame, src/ui/frame_pace.mbt)
-  if kind_at(a, ka) != kind || kind == 12 || kind == 13 {
+  if a.unsafe_get(oa + 5).to_int() != kind || kind == 12 || kind == 13 {
     self.step_known = false
     return
   }
@@ -687,8 +693,8 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
   let mut ink = 0.0
   let mut any = false
   for j in 0..<inst_size {
-    let u = a[oa + j]
-    let v = b[ob + j]
+    let u = a.unsafe_get(oa + j)
+    let v = b.unsafe_get(ob + j)
     if u == v {
       continue
     }
@@ -716,36 +722,47 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
     return
   }
   // its rect's sides
-  let x0 = (b[ob] - a[oa]).abs()
-  let y0 = (b[ob + 1] - a[oa + 1]).abs()
-  let x1 = (b[ob] + b[ob + 2] - a[oa] - a[oa + 2]).abs()
-  let y1 = (b[ob + 1] + b[ob + 3] - a[oa + 1] - a[oa + 3]).abs()
+  let ax = a.unsafe_get(oa)
+  let ay = a.unsafe_get(oa + 1)
+  let bx = b.unsafe_get(ob)
+  let by = b.unsafe_get(ob + 1)
+  let w = b.unsafe_get(ob + 2)
+  let h = b.unsafe_get(ob + 3)
+  let x0 = (bx - ax).abs()
+  let y0 = (by - ay).abs()
+  let x1 = (bx + w - ax - a.unsafe_get(oa + 2)).abs()
+  let y1 = (by + h - ay - a.unsafe_get(oa + 3)).abs()
   far = dmax(far, dmax(dmax(x0, y0), dmax(x1, y1)))
-  // a line's ends, shares of its rect (scene.mbt), and how far from where it is turned about its farthest is
-  let (w, h) = (b[ob + 2], b[ob + 3])
-  let mut reach = 0.0
+  // a line's ends, shares of its rect (scene.mbt)
   if kind == 10 {
     for e in 0..<2 {
-      let sx = b[ob + 12 + 2 * e]
-      let sy = b[ob + 13 + 2 * e]
+      let sx = b.unsafe_get(ob + 12 + 2 * e)
+      let sy = b.unsafe_get(ob + 13 + 2 * e)
       far = dmax(
         far,
-        dmax(((sx - a[oa + 12 + 2 * e]) * w).abs(), ((sy - a[oa + 13 + 2 * e]) * h).abs()),
+        dmax(((sx - a.unsafe_get(oa + 12 + 2 * e)) * w).abs(), ((sy - a.unsafe_get(oa + 13 + 2 * e)) * h).abs()),
       )
-      let dx = b[ob] + sx * w - b[ob + 33]
-      let dy = b[ob + 1] + sy * h - b[ob + 34]
-      reach = dmax(reach, (dx * dx + dy * dy).sqrt() + b[ob + 4])
     }
-  } else {
-    let dx = dmax((b[ob] - b[ob + 33]).abs(), (b[ob] + w - b[ob + 33]).abs())
-    let dy = dmax((b[ob + 1] - b[ob + 34]).abs(), (b[ob + 1] + h - b[ob + 34]).abs())
-    reach = (dx * dx + dy * dy).sqrt()
   }
   // turned: as far round as its farthest pixel goes, the arc of its turn
   // (the short way round: a turn by the clock goes on from a whole turn to none)
-  let round = 2.0 * 3.141592653589793
-  let turn = (b[ob + 32] - a[oa + 32]).abs()
+  let turn = (b.unsafe_get(ob + 32) - a.unsafe_get(oa + 32)).abs()
   if turn > 0.0 {
+    let px = b.unsafe_get(ob + 33)
+    let py = b.unsafe_get(ob + 34)
+    let reach = if kind == 10 {
+      let sw = b.unsafe_get(ob + 4)
+      let dx0 = bx + b.unsafe_get(ob + 12) * w - px
+      let dy0 = by + b.unsafe_get(ob + 13) * h - py
+      let dx1 = bx + b.unsafe_get(ob + 14) * w - px
+      let dy1 = by + b.unsafe_get(ob + 15) * h - py
+      dmax((dx0 * dx0 + dy0 * dy0).sqrt() + sw, (dx1 * dx1 + dy1 * dy1).sqrt() + sw)
+    } else {
+      let dx = dmax((bx - px).abs(), (bx + w - px).abs())
+      let dy = dmax((by - py).abs(), (by + h - py).abs())
+      (dx * dx + dy * dy).sqrt()
+    }
+    let round = 2.0 * 3.141592653589793
     let t = turn - (turn / round).floor() * round
     far = dmax(far, dmin(t, round - t) * reach)
   }
@@ -758,8 +775,11 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
 fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
   let oa = ka * inst_size
   let ob = kb * inst_size
+  guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
+    @halt.saying("damage: an instance past its frame")
+  }
   for j in 0..<inst_size {
-    if a[oa + j] != b[ob + j] {
+    if a.unsafe_get(oa + j) != b.unsafe_get(ob + j) {
       return false
     }
   }
@@ -779,58 +799,104 @@ fn same_pieces(
   first : Int,
   n : Int,
 ) -> Bool {
-  for i in first..<(first + n) {
-    let ia = seg_a + i / 6
-    let ib = seg_b + i / 6
-    if ia >= count_a || ib >= count_b {
+  if n <= 0 {
+    return true
+  }
+  let first_grp = first / 6
+  let last_grp = (first + n - 1) / 6
+  if first < 0 ||
+    seg_a + first_grp < 0 ||
+    seg_b + first_grp < 0 ||
+    seg_a + last_grp >= count_a ||
+    seg_b + last_grp >= count_b ||
+    (seg_a + last_grp + 1) * inst_size > a.length() ||
+    (seg_b + last_grp + 1) * inst_size > b.length() {
+    return false
+  }
+  let mut grp = first_grp
+  let mut rem = first - first_grp * 6
+  for _ in 0..<n {
+    let slot_off = seg_slots.unsafe_get(rem) * 4
+    let oa = (seg_a + grp) * inst_size + slot_off
+    let ob = (seg_b + grp) * inst_size + slot_off
+    if a.unsafe_get(oa) != b.unsafe_get(ob) ||
+      a.unsafe_get(oa + 1) != b.unsafe_get(ob + 1) ||
+      a.unsafe_get(oa + 2) != b.unsafe_get(ob + 2) ||
+      a.unsafe_get(oa + 3) != b.unsafe_get(ob + 3) {
       return false
     }
-    let oa = ia * inst_size + seg_slots[i % 6] * 4
-    let ob = ib * inst_size + seg_slots[i % 6] * 4
-    for j in 0..<4 {
-      if a[oa + j] != b[ob + j] {
-        return false
-      }
+    rem = rem + 1
+    if rem == 6 {
+      rem = 0
+      grp = grp + 1
     }
   }
   true
 }
 
 ///|
-/// An instance's numbers as one (FNV-1a over their bits): equal where they are, nearly never where not (a match is
-/// checked whole: same_pair).
+/// An instance's numbers as one (4-way unrolled FNV-1a over their bits): equal where they are, nearly never where not
+/// (a match is checked whole: same_pair).
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
-  let mut h = -3750763034362895579L
   let o = k * inst_size
-  guard o + inst_size <= a.length() else { @halt.saying("damage: an instance past its frame") }
-  for j in 0..<inst_size {
-    h = (h ^ a.unsafe_get(o + j).reinterpret_as_int64()) * 1099511628211L
+  guard k >= 0 && o + inst_size <= a.length() else { @halt.saying("damage: an instance past its frame") }
+  let prime = 1099511628211L
+  let mut h0 = -3750763034362895579L
+  let mut h1 = -3750763034362895579L ^ 0x9e3779b97f4a7c15L
+  let mut h2 = -3750763034362895579L ^ 0x517cc1b727220a95L
+  let mut h3 = -3750763034362895579L ^ 0x2545f4914f6cdd1dL
+  let mut j = 0
+  while j + 3 < inst_size {
+    h0 = (h0 ^ a.unsafe_get(o + j).reinterpret_as_int64()) * prime
+    h1 = (h1 ^ a.unsafe_get(o + j + 1).reinterpret_as_int64()) * prime
+    h2 = (h2 ^ a.unsafe_get(o + j + 2).reinterpret_as_int64()) * prime
+    h3 = (h3 ^ a.unsafe_get(o + j + 3).reinterpret_as_int64()) * prime
+    j = j + 4
   }
-  h
+  while j < inst_size {
+    h0 = (h0 ^ a.unsafe_get(o + j).reinterpret_as_int64()) * prime
+    j = j + 1
+  }
+  let mut h = (h0 ^ h1) * prime
+  h = (h ^ h2) * prime
+  (h ^ h3) * prime
 }
 
 ///|
-/// Instance `k`'s hash (inst_hash) of the kept frame (`prev`: the kept one) or of this one, worked out once in it.
-fn Damage::hash_at(self : Damage, prev : Bool, inst : FixedArray[Double], k : Int) -> Int64 {
+/// Hashes of `n` consecutive instances starting at `head` of the kept frame (`prev`) or this frame, cached per stamp.
+fn Damage::hashes_of(self : Damage, prev : Bool, inst : FixedArray[Double], head : Int, n : Int) -> FixedArray[Int64] {
+  if n <= 0 {
+    return []
+  }
+  let last = head + n - 1
   let stamp = if prev { self.prev_stamp } else { self.stamp }
   if prev {
-    if k >= self.prev_at.length() {
-      self.prev_at = grown_at(self.prev_at, k)
-      self.prev_hash = grown_hash(self.prev_hash, k)
+    if last >= self.prev_at.length() {
+      self.prev_at = grown_at(self.prev_at, last)
+      self.prev_hash = grown_hash(self.prev_hash, last)
     }
-  } else if k >= self.cur_at.length() {
-    self.cur_at = grown_at(self.cur_at, k)
-    self.cur_hash = grown_hash(self.cur_hash, k)
+  } else if last >= self.cur_at.length() {
+    self.cur_at = grown_at(self.cur_at, last)
+    self.cur_hash = grown_hash(self.cur_hash, last)
   }
   let at = if prev { self.prev_at } else { self.cur_at }
   let hs = if prev { self.prev_hash } else { self.cur_hash }
-  if at[k] == stamp {
-    return hs[k]
+  let out = FixedArray::make(n, 0L)
+  for i in 0..<n {
+    let k = head + i
+    let h = if stamp >= 0 && at.unsafe_get(k) == stamp {
+      hs.unsafe_get(k)
+    } else {
+      let computed = inst_hash(inst, k)
+      if stamp >= 0 {
+        hs.unsafe_set(k, computed)
+        at.unsafe_set(k, stamp)
+      }
+      computed
+    }
+    out.unsafe_set(i, h)
   }
-  let h = inst_hash(inst, k)
-  hs[k] = h
-  at[k] = stamp
-  h
+  out
 }
 
 ///|
@@ -1020,19 +1086,30 @@ fn glass_margin(a : FixedArray[Double], k : Int) -> Double {
 /// it, frosted bubble tail its 8pt tail protrusion, the rest what its clip shows of its rect.
 fn glass_box(a : FixedArray[Double], k : Int, into : Rect) -> Unit {
   let o = k * inst_size
-  let kind = kind_at(a, k)
+  guard k >= 0 && o + inst_size <= a.length() else {
+    @halt.saying("damage: an instance past its frame")
+  }
+  let kind = a.unsafe_get(o + 5).to_int()
+  let ax = a.unsafe_get(o)
+  let ay = a.unsafe_get(o + 1)
+  let ax1 = ax + a.unsafe_get(o + 2)
+  let ay1 = ay + a.unsafe_get(o + 3)
   if kind == 6 {
     let e = glass_rim(a, o)
-    into.add(a[o] - e, a[o + 1] - e, a[o] + a[o + 2] + e, a[o + 1] + a[o + 3] + e)
-  } else if kind == 5 && a[o + 21] == 0.0 && a[o + 22] == 0.0 && a[o + 23] < -0.5 && a[o + 23] > -2.5 {
+    into.add(ax - e, ay - e, ax1 + e, ay1 + e)
+  } else if kind == 5 &&
+    a.unsafe_get(o + 21) == 0.0 &&
+    a.unsafe_get(o + 22) == 0.0 &&
+    a.unsafe_get(o + 23) < -0.5 &&
+    a.unsafe_get(o + 23) > -2.5 {
     let e = 8.0
-    into.add(a[o] - e, a[o + 1] - e, a[o] + a[o + 2] + e, a[o + 1] + a[o + 3] + e)
+    into.add(ax - e, ay - e, ax1 + e, ay1 + e)
   } else {
     into.add(
-      dmax(a[o], a[o + 16]),
-      dmax(a[o + 1], a[o + 17]),
-      dmin(a[o] + a[o + 2], a[o + 18]),
-      dmin(a[o + 1] + a[o + 3], a[o + 19]),
+      dmax(ax, a.unsafe_get(o + 16)),
+      dmax(ay, a.unsafe_get(o + 17)),
+      dmin(ax1, a.unsafe_get(o + 18)),
+      dmin(ay1, a.unsafe_get(o + 19)),
     )
   }
 }
@@ -1042,7 +1119,10 @@ fn glass_box(a : FixedArray[Double], k : Int, into : Rect) -> Unit {
 /// with what cuts it or not).
 fn reach(a : FixedArray[Double], k : Int, into : Rect, cut? : Bool = true) -> Unit {
   let o = k * inst_size
-  let kind = kind_at(a, k)
+  guard k >= 0 && o + inst_size <= a.length() else {
+    @halt.saying("damage: an instance past its frame")
+  }
+  let kind = a.unsafe_get(o + 5).to_int()
   if kind == 12 {
     return
   }
@@ -1058,26 +1138,32 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut? : Bool = true) -> Un
   }
   // a shadow's blur (the renderers' vertex grows it 3 sigma and 2 more), content_lens (kind 8) blur + refraction,
   // or a solid bubble tail (kind 0, slots 21..22 == 0, slot 23 in (-2.5, -0.5): +8pt protrusion), else its antialiased edge
-  let solid_tail = kind == 0 && a[o + 21] == 0.0 && a[o + 22] == 0.0 && a[o + 23] < -0.5 && a[o + 23] > -2.5
+  let solid_tail = kind == 0 &&
+    a.unsafe_get(o + 21) == 0.0 &&
+    a.unsafe_get(o + 22) == 0.0 &&
+    a.unsafe_get(o + 23) < -0.5 &&
+    a.unsafe_get(o + 23) > -2.5
   let grow = reach_pad +
     (if kind == 2 {
-      3.0 * a[o + 7] + 2.0
+      3.0 * a.unsafe_get(o + 7) + 2.0
     } else if kind == 8 {
-      3.0 * dmax(a[o + 7], 0.0) + dmax(a[o + 14], 0.0) + 4.0
+      3.0 * dmax(a.unsafe_get(o + 7), 0.0) + dmax(a.unsafe_get(o + 14), 0.0) + 4.0
     } else if solid_tail {
       8.0
     } else {
       0.0
     })
-  let mut x0 = a[o] - grow
-  let mut y0 = a[o + 1] - grow
-  let mut x1 = a[o] + a[o + 2] + grow
-  let mut y1 = a[o + 1] + a[o + 3] + grow
-  let turned = a[o + 32] != 0.0
+  let ax = a.unsafe_get(o)
+  let ay = a.unsafe_get(o + 1)
+  let mut x0 = ax - grow
+  let mut y0 = ay - grow
+  let mut x1 = ax + a.unsafe_get(o + 2) + grow
+  let mut y1 = ay + a.unsafe_get(o + 3) + grow
+  let turned = a.unsafe_get(o + 32) != 0.0
   if turned {
     // turned about its point: the circle through its farthest corner
-    let px = a[o + 33]
-    let py = a[o + 34]
+    let px = a.unsafe_get(o + 33)
+    let py = a.unsafe_get(o + 34)
     let dx = dmax((x0 - px).abs(), (x1 - px).abs())
     let dy = dmax((y0 - py).abs(), (y1 - py).abs())
     let rr = (dx * dx + dy * dy).sqrt()
@@ -1087,11 +1173,11 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut? : Bool = true) -> Un
     y1 = py + rr
   }
   // in its clip, where the clip is where it is drawn (not turned with it)
-  if cut && (!turned || a[o + 35] > 0.5) {
-    x0 = dmax(x0, a[o + 16] - reach_pad)
-    y0 = dmax(y0, a[o + 17] - reach_pad)
-    x1 = dmin(x1, a[o + 18] + reach_pad)
-    y1 = dmin(y1, a[o + 19] + reach_pad)
+  if cut && (!turned || a.unsafe_get(o + 35) > 0.5) {
+    x0 = dmax(x0, a.unsafe_get(o + 16) - reach_pad)
+    y0 = dmax(y0, a.unsafe_get(o + 17) - reach_pad)
+    x1 = dmin(x1, a.unsafe_get(o + 18) + reach_pad)
+    y1 = dmin(y1, a.unsafe_get(o + 19) + reach_pad)
   }
   into.add(x0, y0, x1, y1)
 }
@@ -1099,8 +1185,11 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut? : Bool = true) -> Un
 ///|
 /// Where the pieces of shapes start in `a` (`count` instances): those of kind 12 after every instance drawn.
 fn pieces_from(a : FixedArray[Double], count : Int) -> Int {
+  guard count >= 0 && count * inst_size <= a.length() else {
+    @halt.saying("damage: pieces_from out of bounds")
+  }
   let mut d = count
-  while d > 0 && kind_at(a, d - 1) == 12 {
+  while d > 0 && a.unsafe_get((d - 1) * inst_size + 5).to_int() == 12 {
     d = d - 1
   }
   d
@@ -1217,8 +1306,8 @@ fn Damage::changed(
     // of it
     let n_a = seg_old - tail - head
     let n_b = seg - tail - head
-    let ha = FixedArray::makei(n_a, fn(i) { self.hash_at(true, prev, head + i) })
-    let hb = FixedArray::makei(n_b, fn(i) { self.hash_at(false, inst, head + i) })
+    let ha = self.hashes_of(true, prev, head, n_a)
+    let hb = self.hashes_of(false, inst, head, n_b)
     let sa = ha.copy()
     let sb = hb.copy()
     sa.sort()

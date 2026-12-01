@@ -2,73 +2,7 @@
 // (`station/src/browser/tool.ts`, `service.ts`, `farview.ts::farviewHowTo`).
 
 import "base_codec"
-
-pub let BROWSER_TOOL_NAME : String = "browser"
-
-pub let BROWSER_TOOL_DESCRIPTION : String = "This chat's own browser (Chrome, or Farview where the station has it), its sign-ins this chat's alone until it is archived. action endpoint (default) starts it and says how to drive it; tabs lists its tabs; status says whether it runs; stop closes it (sign-ins stay). Skill stillfail-browser. Sign in to a site with `sign_in` on its sign-in page; a captcha or consent: give a person the tab with `screen`."
-
-pub fn browser_tool_schema_json() -> base_codec::Json {
-  base_codec::json_obj(
-    [
-      ("type", base_codec::json_str("object")),
-      (
-        "properties",
-        base_codec::json_obj(
-          [
-            (
-              "action",
-              base_codec::json_obj(
-                [
-                  ("type", base_codec::json_str("string")),
-                  (
-                    "enum",
-                    base_codec::json_arr(
-                      [
-                        base_codec::json_str("endpoint"),
-                        base_codec::json_str("tabs"),
-                        base_codec::json_str("status"),
-                        base_codec::json_str("stop"),
-                        base_codec::json_str("open"),
-                        base_codec::json_str("close"),
-                      ],
-                    ),
-                  ),
-                  ("description", base_codec::json_str("Default endpoint. open, close: Farview's.")),
-                ],
-              ),
-            ),
-            (
-              "tab",
-              base_codec::json_obj(
-                [
-                  ("type", base_codec::json_str("string")),
-                  ("description", base_codec::json_str("Farview tab id (default: first).")),
-                ],
-              ),
-            ),
-            ("url", base_codec::json_obj([("type", base_codec::json_str("string"))])),
-            (
-              "engine",
-              base_codec::json_obj(
-                [
-                  ("type", base_codec::json_str("string")),
-                  (
-                    "enum",
-                    base_codec::json_arr(
-                      [base_codec::json_str("chrome"), base_codec::json_str("farview")],
-                    ),
-                  ),
-                  ("description", base_codec::json_str("This chat's browser from now on.")),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-      ("additionalProperties", base_codec::json_bool(false)),
-    ],
-  )
-}
+import "station_common"
 
 pub struct BrowserToolArgs {
   pub action : String
@@ -179,7 +113,7 @@ pub fn how_to(s : BrowserStatus, ws : Option[String]) -> String {
       None => "If the connection drops (the browser was restarted or closed after a long idle), call browser again: the address usually stays the same."
     },
   ]
-  join_lines(lines)
+  station_common::join_strings(lines, "\n")
 }
 
 /// Guidance text for Farview `browser` action `endpoint` (`farview.ts::farviewHowTo`).
@@ -225,20 +159,7 @@ pub fn farview_how_to(config : FarviewConfig, tabs : Array[FarviewTab]) -> Strin
     "A person can see and drive each tab from their app (the `screen` tool gives the link, by the tab's id); when they act on it, it is theirs: the agent is told \"the person took the tab back\" and waits until they say it is done.",
   )
   lines.push("`browser` with engine chrome gives this chat Chrome instead (Farview's tabs end; its profile stays).")
-  join_lines(lines)
-}
-
-fn join_lines(lines : Array[String]) -> String {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < lines.length() {
-    if i > 0 {
-      sb.write_string("\n")
-    }
-    sb.write_string(lines[i])
-    i = i + 1
-  }
-  sb.to_string()
+  station_common::join_strings(lines, "\n")
 }
 
 fn chrome_tabs_text(tabs : Array[TabInfo]) -> String {
@@ -258,7 +179,7 @@ fn chrome_tabs_text(tabs : Array[TabInfo]) -> String {
     lines.push("- " + t.id + " " + title_part + t.url + att)
     i = i + 1
   }
-  join_lines(lines)
+  station_common::join_strings(lines, "\n")
 }
 
 fn farview_tabs_text(tabs : Array[FarviewTab]) -> String {
@@ -277,7 +198,7 @@ fn farview_tabs_text(tabs : Array[FarviewTab]) -> String {
     lines.push("- " + t.id + " " + title_part + t.url + " (agent port " + t.agent.to_string() + ")")
     i = i + 1
   }
-  join_lines(lines)
+  station_common::join_strings(lines, "\n")
 }
 
 /// Injectable Chrome backend port for `dispatch_browser_tool`.

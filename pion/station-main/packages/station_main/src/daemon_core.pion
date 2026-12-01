@@ -24,6 +24,7 @@ import "mesh_door"
 import "nodepath"
 import "station_cli"
 import "station_cloud"
+import "station_common"
 import "station_http"
 import "station_jobs"
 import "station_mesh"
@@ -99,7 +100,7 @@ let V2_BYTES_SLICE_BYTES : Int = 65536
 pub let MAX_ACTIVE_CONNS : Int = 512
 pub let MAX_ACTIVE_STREAMS : Int = 512
 pub let MAX_ACTIVE_PEER_HTTP_STREAMS : Int = 128
-pub let STREAM_READ_TIMEOUT_MS : Int64 = 15000L
+pub let STREAM_READ_TIMEOUT_MS : Int64 = 30000L
 pub let PEER_HTTP_IDLE_TIMEOUT_MS : Int64 = 60000L
 pub let MAX_EARLY_PEER_HTTP_BYTES : Int = 1048576
 pub let PEER_HTTP_WRITE_HIGH_WATER : Int = 1048576
@@ -182,10 +183,39 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     host_shim::stop()
   }
 
+  let env_cfg = station_sys::env_get("STILLFAIL_CONFIG")
+  let fail_invalid_json = fn(inv : station_ops::InvalidJsonFile) -> Int {
+    if parsed.launcher.linked() {
+      let _ = ops_fs.write_text(nodepath::join(sep, [run_dir, "handoff-error"]), inv.message + "\n", 384)
+    }
+    let _ = host_shim::write_stderr_line(inv.message)
+    let _ = control.failed(inv.message)
+    cleanup_early()
+    1
+  }
+
   if !parsed.launcher.linked() {
+    let held_msg = fn() -> String {
+      let i18n = station_ops::I18nState::new()
+      let cfg_path = match env_cfg {
+        Some(p) if p.length() > 0 => p
+        _ => nodepath::join(sep, [data, "config.json"])
+      }
+      match ops_fs.read_text(cfg_path) {
+        Ok(t) => match base_codec::json_parse(t) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "language") {
+            Some(base_codec::Json::Str(lang)) => { let _ = i18n.set_station_lang(Some(lang)) }
+            _ => ()
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+      i18n.tr(i18n.lang, "station.cli.held", [("dir", data)])
+    }
     match station_ops::held_by(ops_fs, data, self_pid, sep=sep) {
-      Some(other_pid) => {
-        log("another station (pid " + other_pid.to_string() + ") already holds " + data)
+      Some(_) => {
+        let _ = host_shim::write_stderr_line(held_msg())
         cleanup_early()
         return station_ops::HELD
       }
@@ -194,7 +224,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     match station_ops::try_acquire_held(data, sep=sep) {
       station_ops::HeldAcquire::Acquired(h) => held_lock = Some(h)
       station_ops::HeldAcquire::Busy => {
-        log("data directory lock is held by another process: " + data)
+        let _ = host_shim::write_stderr_line(held_msg())
         cleanup_early()
         return station_ops::HELD
       }
@@ -203,7 +233,6 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   }
 
   // Open unified `ConfigFile` (shared with `WholeCore` to eliminate dual-instance snapshot drift).
-  let env_cfg = station_sys::env_get("STILLFAIL_CONFIG")
   let config_file = match station_ops::ConfigFile::open(
     ops_fs,
     data,
@@ -212,6 +241,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     sep=sep,
   ) {
     Ok(c) => c
+    Err(station_ops::ConfigError::InvalidJson(inv)) => return fail_invalid_json(inv)
     Err(e) => {
       let msg = "failed to read config.json: " + station_ops::config_err_msg(e)
       log(msg)
@@ -221,17 +251,34 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     }
   }
   let cfg_raw = config_file.value
+  // Fail fast on unreadable `mesh/cloud.json` (1:1 with Node `main.ts` `isRig` -> `InvalidJsonFile` + `handoff-error`).
+  let cloud_path = station_cloud::state_path(data, sep=sep)
+  match ops_fs.read_text(cloud_path) {
+    Ok(raw) => match station_ops::parse_json_text(cloud_path, raw, config_file.i18n.lang, config_file.i18n.product, config_file.i18n.product.id) {
+      Ok(_) => ()
+      Err(inv) => return fail_invalid_json(inv)
+    }
+    Err(_) => ()
+  }
 
   // Open `cloud.json` and let the role validate mode compatibility.
   let shell_client = builders_core::ShellClient::new()
   // Build `CloudFs` on direct `station_sys` C11 primitives (NEVER `ShellClient::write_atomic` /
   // `shell_call_wait`, which would drain & drop in-flight `ShellMux` events on `daemon_core`'s loop!).
+  let verify_fn = Some(station_cloud::shell_verifier_of_client(shell_client))
   let cloud = station_cloud::CloudStore::open(
     data,
     make_daemon_cloud_fs(sep),
     sep=sep,
-    verify_fn=Some(station_cloud::shell_verifier_of_client(shell_client)),
+    verify_fn=verify_fn,
   )
+  let rig_adds = make_cloud_rig_adds(
+    cloud,
+    fn() -> Int64 { host_shim::wall_ms() / 1000L },
+    station_whole::production_rig_crypto(verify_fn),
+  )
+  // (room `lock reset --person` asked while the station was not running: granted as it starts, by the daemon alone)
+  let _ = cloud.apply_person_resets()
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
   match (hooks.validate_mode)(data, ops_fs, cloud, now_secs, sep) {
     Ok(_) => ()
@@ -391,6 +438,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     control: control,
     shell_client: shell_client,
     cloud: cloud,
+    rig_adds: rig_adds,
     station_key: station_key,
     prev_identity: prev_identity,
     prev_proc: prev_proc,
@@ -522,6 +570,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     config_file: config_file,
     cfg_raw: cfg_raw,
     cloud: cloud,
+    rig_adds: rig_adds,
     station_key: station_key,
     ways_store: ways_store,
     control: control,
@@ -613,6 +662,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     },
     enqueue_tell_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json) -> Unit { lp.enqueue_tell(a0, a1, a2) },
     ask_peer_rpc_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (Result[base_codec::Json, String]) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc(a0, a1, a2, a3, a4) },
+    ask_peer_rpc_outcome_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (PeerAskOutcome) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc_outcome(a0, a1, a2, a3, a4) },
     ask_peer_rpc_v2_bytes_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : PeerBytesSource, a4 : (Int, Int64) -> Int64, a5 : Int64, a6 : (Result[base_codec::Json, String]) -> Unit) -> Int64 { lp.ask_peer_rpc_v2_bytes_impl(a0, a1, a2, a3, a4, a5, a6) },
     ask_peer_rpc_v2_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (Result[base_codec::Json, String]) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc_v2(a0, a1, a2, a3, a4) },
     ask_peer_rpc_with_bytes_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : Bytes, a4 : (Result[base_codec::Json, String]) -> Unit, a5 : Int64) -> Int64 { lp.ask_peer_rpc_with_bytes(a0, a1, a2, a3, a4, a5) },
@@ -711,6 +761,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     current_health_fn: fn() -> station_ops::Health { lp.current_health_snapshot() },
     current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (lp.current_front_link(), cloud.reached) },
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
+    reconnect_presence_fn: fn(reason : String) -> Unit { lp.reconnect_presence_now(reason) },
   }
   lp.ctx_opt = Some(ctx)
 
@@ -779,7 +830,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     match cli_ops_fs.read_text(ask_path) {
       Ok(raw_ask) => {
         let _ = (cli_ops_fs.remove)(ask_path)
-        let trimmed = station_cli::cli_trim(raw_ask)
+        let trimmed = station_common::trim_ascii(raw_ask)
         let answer = match station_cli::channel_of_id(trimmed) {
           Some(ch) => {
             match station_ops::ConfigFile::open(

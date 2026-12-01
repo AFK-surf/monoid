@@ -150,9 +150,13 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         const body = input(r);
         await a.putProfile(profile, body, r.viewer, r.lang);
         const answered = ok(await view(r));
-        // Its new state is reported once known (skip external check when only priority changed).
+        // Its new state is reported once known (skip external check when only priority changed, or when only
+        // disabledModels changed on a profile with no decision capability to re-probe).
         const keys = Object.keys(body);
-        if (!(keys.length === 1 && keys[0] === "priority")) void a.check(profile).catch(() => {});
+        const skipCheck =
+          keys.length === 1 &&
+          (keys[0] === "priority" || (keys[0] === "disabledModels" && !a.hasDecisionCapability(profile)));
+        if (!skipCheck) void a.check(profile).catch(() => {});
         return answered;
       }),
     ),
@@ -162,8 +166,9 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         return ok(await view(r));
       }),
     ),
-    // Each account's last hours, as the Profile overview draws them (accounts/pace.ts): read as it is shown.
-    route("GET", /^\/*profiles\/+pace\/*$/, (r) => answer((a) => ok(a.paceResponse(r.viewer, { v: param(r, "v"), sinceRev: param(r, "sinceRev") })))),
+    // Each account's last hours, as the Profile overview draws them (accounts/pace.ts): read off the main thread when
+    // the station's readers are wired, else synchronously from the store.
+    route("GET", /^\/*profiles\/+pace\/*$/, (r) => answer(async (a) => ok(await a.paceResponseAsync(r.viewer, { v: param(r, "v"), sinceRev: param(r, "sinceRev") })))),
     route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedCheck(segment(id!), r.lang)))),
     route("GET", /^\/*profiles\/+([^/]+)\/+fusion(?:\/.*)?$/, (_r, [id]) => answer((a) => ok({ fusion: a.fusionView(segment(id!)) }))),
     route("POST", /^\/*profiles\/+([^/]+)\/+reset-quota(?:\/.*)?$/, (r, [id]) =>

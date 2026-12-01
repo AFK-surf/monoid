@@ -15,6 +15,8 @@ import "nodepath"
 import "station_replica"
 import "station_sessions"
 import "station_sys"
+import "station_common"
+import "station_jobs"
 
 pub let MEMORY_FILE_MOST : Int = 524288 // 512 KiB (`PROJECTS_INFO_MAX_BYTES`)
 pub let MEMORY_SKILL_MOST : Int = 4194304 // 4 MiB per skill
@@ -132,23 +134,9 @@ pub fn memory_followed_rel(rel : String) -> Bool {
   true
 }
 
-fn mem_ascii_lower(s : String) -> String {
-  let bs = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<bs.length() {
-    let c = bs[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32).to_byte())
-    } else {
-      sb.write_byte(bs[i])
-    }
-  }
-  sb.to_string()
-}
-
 /// 1:1 with Node `station/src/share/memory.ts` (`before(e)`): older station without `memory.*`.
 pub fn memory_is_before_error(err : String) -> Bool {
-  let low = mem_ascii_lower(err)
+  let low = station_common::ascii_lower(err)
   low.contains("unsupported peer method") ||
   low.contains("unknown memory method") ||
   low.contains("session and task key are required")
@@ -228,15 +216,12 @@ pub struct MemRec {
 }
 
 pub fn mem_rec_to_json(r : MemRec) -> base_codec::Json {
-  let prev_arr : Array[base_codec::Json] = []
-  for i in 0..<r.prev.length() {
-    prev_arr.push(base_codec::json_str(r.prev[i]))
-  }
+
   let fields : Array[(String, base_codec::Json)] = [
     ("hash", base_codec::json_str(r.hash)),
     ("at", base_codec::json_int64(r.at)),
     ("by", base_codec::json_str(r.by)),
-    ("prev", base_codec::json_arr(prev_arr)),
+    ("prev", jstr_arr(r.prev)),
     ("size", base_codec::json_int(r.size)),
     ("mode", base_codec::json_int(r.mode)),
   ]
@@ -249,18 +234,21 @@ pub fn mem_rec_to_json(r : MemRec) -> base_codec::Json {
 /// Strictly validate a `MemRec` JSON object (1:1 with `memory.ts` `recOf`, including safe-int `at`
 /// and rejecting any non-string or non-hex64 entry in `prev`).
 pub fn mem_rec_from_json(raw : base_codec::Json) -> Option[MemRec] {
-  match raw {
-    base_codec::Json::Obj(_) => ()
-    _ => return None
+  match raw { base_codec::Json::Obj(_) => (), _ => return None }
+  let hash = match station_common::json_str_field(raw, "hash") {
+    Some(v) => v
+    None => return None
   }
-  let hash = match ps_str(raw, "hash") { Some(h) => h, None => return None }
-  if hash.length() > 0 && !ps_is_hex64(hash) { return None }
-  let at = match ps_i64(raw, "at") {
+  if hash.length() > 0 && !station_jobs::is_hex64(hash) { return None }
+  let at = match station_common::json_strict_int64_field(raw, "at") {
     Some(v) => if v >= 0L && v <= MEMORY_MAX_SAFE_INT { v } else { return None }
     None => return None
   }
-  let by = match ps_str(raw, "by") { Some(b) => b, None => return None }
-  if !ps_is_hex64(by) { return None }
+  let by = match station_common::json_str_field(raw, "by") {
+    Some(v) => v
+    None => return None
+  }
+  if !station_jobs::is_hex64(by) { return None }
   let prev : Array[String] = []
   match base_codec::json_get(raw, "prev") {
     Some(base_codec::Json::Arr(items)) => {
@@ -268,7 +256,7 @@ pub fn mem_rec_from_json(raw : base_codec::Json) -> Option[MemRec] {
       for i in 0..<items.length() {
         match items[i] {
           base_codec::Json::Str(h) => {
-            if !ps_is_hex64(h) { return None }
+            if !station_jobs::is_hex64(h) { return None }
             prev.push(h)
           }
           _ => return None
@@ -277,15 +265,15 @@ pub fn mem_rec_from_json(raw : base_codec::Json) -> Option[MemRec] {
     }
     _ => return None
   }
-  let size = match ps_i64(raw, "size") {
+  let size = match station_common::json_strict_int64_field(raw, "size") {
     Some(v) => if v >= 0L && v <= MEMORY_FILE_MOST.to_int64() { v.to_int() } else { return None }
     None => return None
   }
-  let mode = match ps_i64(raw, "mode") {
+  let mode = match station_common::json_strict_int64_field(raw, "mode") {
     Some(v) => if v == 420L || v == 493L { v.to_int() } else { return None }
     None => return None
   }
-  let origin = ps_bool(raw, "origin") == Some(true)
+  let origin = station_common::json_bool_field(raw, "origin") == Some(true)
   Some(MemRec::{ hash: hash, at: at, by: by, prev: prev, size: size, mode: mode, origin: origin })
 }
 
@@ -341,7 +329,7 @@ pub struct MemKeptState {
 }
 
 fn mem_blob_exists_on_disk(cfg : MemFsConfig, ops : MemFsOps, hash : String) -> Bool {
-  if !ps_is_hex64(hash) { return false }
+  if !station_jobs::is_hex64(hash) { return false }
   let bp = nodepath::join(cfg.sep, [mem_blobs_dir_cfg(cfg), hash])
   match (ops.lstat_err)(bp) {
     Ok(raw) => {
@@ -437,7 +425,7 @@ pub fn mem_load_kept_with(
           return Err("corrupt memory state root for " + ws)
         }
       }
-      let clock = match ps_i64(parsed, "clock") {
+      let clock = match station_common::json_strict_int64_field(parsed, "clock") {
         Some(c) if c >= 0L && c <= MEMORY_MAX_SAFE_INT => c
         _ => {
           mem_backup_corrupt_copy(cfg, ops, ws, path, bytes, now_ms)
@@ -475,7 +463,7 @@ pub fn mem_load_kept_with(
         Some(base_codec::Json::Arr(items)) => {
           for i in 0..<items.length() {
             match items[i] {
-              base_codec::Json::Str(h) if ps_is_hex64(h) => owned_blobs.set(h, true)
+              base_codec::Json::Str(h) if station_jobs::is_hex64(h) => owned_blobs.set(h, true)
               _ => ()
             }
           }
@@ -580,7 +568,7 @@ pub fn mem_save_kept_with(
 }
 
 pub fn mem_keep_blob_with(cfg : MemFsConfig, ops : MemFsOps, hash : String, data : Bytes) -> Result[String, String] {
-  if hash.length() == 0 || !ps_is_hex64(hash) {
+  if hash.length() == 0 || !station_jobs::is_hex64(hash) {
     return Err("invalid blob hash")
   }
   let bdir = mem_blobs_dir_cfg(cfg)
@@ -598,7 +586,7 @@ pub fn mem_keep_blob_with(cfg : MemFsConfig, ops : MemFsOps, hash : String, data
 }
 
 pub fn mem_read_blob_with(cfg : MemFsConfig, ops : MemFsOps, hash : String) -> Option[Bytes] {
-  if !ps_is_hex64(hash) { return None }
+  if !station_jobs::is_hex64(hash) { return None }
   let bdir = mem_blobs_dir_cfg(cfg)
   match (ops.read_nofollow)(bdir, hash, 0L, MEMORY_FILE_MOST.to_int64()) {
     Some((b, sz)) => if b.length().to_int64() == sz && crypto::sha256_hex(b) == hash { Some(b) } else { None }
@@ -643,10 +631,7 @@ fn mem_history(rec : MemRec) -> Array[String] {
 }
 
 fn mem_str_in(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target { return true }
-  }
-  false
+  station_common::str_array_contains(xs, target)
 }
 
 fn mem_after_prev(rec : MemRec) -> Array[String] {
@@ -1160,7 +1145,7 @@ pub fn mem_scan_workspace_with(
   }
   let files = kept.files
   let owned_blobs = kept.owned_blobs
-  let me = if ps_is_hex64(cfg.station_id) {
+  let me = if station_jobs::is_hex64(cfg.station_id) {
     cfg.station_id
   } else {
     crypto::sha256_hex(cfg.station_id.to_bytes())
@@ -1363,15 +1348,6 @@ pub fn mem_scan_workspace_with(
       held: held,
     },
   )
-}
-
-pub fn mem_scan_workspace(
-  core : WholeCore,
-  ws : String,
-  now_ms : Int64,
-  hooks : PeerSessionHooks,
-) -> Result[MemScanResult, String] {
-  mem_scan_workspace_with(MemFsConfig::from_core(core, hooks), MemFsOps::os(), ws, now_ms)
 }
 
 pub struct MemApplyResult {
@@ -1647,7 +1623,7 @@ pub fn apply_memory_records_with(
     Ok(r) => r
     Err(e) => return Err(e)
   }
-  let me = if ps_is_hex64(cfg.station_id) {
+  let me = if station_jobs::is_hex64(cfg.station_id) {
     cfg.station_id
   } else {
     crypto::sha256_hex(cfg.station_id.to_bytes())
@@ -1935,18 +1911,6 @@ pub fn apply_memory_records_with(
   )
 }
 
-pub fn apply_memory_records(
-  core : WholeCore,
-  ws : String,
-  theirs : Array[(String, MemRec)],
-  given : Map[String, Bytes],
-  peer_names : Map[String, String],
-  now_ms : Int64,
-  hooks : PeerSessionHooks,
-) -> Result[MemApplyResult, String] {
-  apply_memory_records_with(MemFsConfig::from_core(core, hooks), MemFsOps::os(), ws, theirs, given, peer_names, now_ms)
-}
-
 /// Shared inbound `memory.get` / `memory.blobs` / `memory.put` handler using the exact same
 /// `mem_scan_workspace_with` + `apply_memory_records_with` pipeline as active outbound sync.
 pub fn handle_memory_rpc_shared_with(
@@ -1959,7 +1923,7 @@ pub fn handle_memory_rpc_shared_with(
   peer_names : Map[String, String],
   on_applied : Option[(MemApplyResult) -> Unit],
 ) -> PeerSessionRpcOutcome {
-  if !contains_ws(cfg.allowed_workspaces, ws) {
+  if !station_common::str_array_contains(cfg.allowed_workspaces, ws) {
     return PeerSessionRpcOutcome::Err("not a workspace of this station's")
   }
   if method == "memory.get" {
@@ -1989,13 +1953,13 @@ pub fn handle_memory_rpc_shared_with(
       Ok(k) => k
       Err(e) => return PeerSessionRpcOutcome::Err(e)
     }
-    let hashes = ps_str_array(req, "hashes")
+    let hashes = jstr_arr_field(req, "hashes")
     let out : Array[(String, base_codec::Json)] = []
     let mut total_bytes = 0
     let keys = kept.files.keys()
     for hi in 0..<hashes.length() {
       let h = hashes[hi]
-      if !ps_is_hex64(h) || total_bytes > MEMORY_BATCH_BYTES { continue }
+      if !station_jobs::is_hex64(h) || total_bytes > MEMORY_BATCH_BYTES { continue }
       // Strict per-ws blob isolation (P0-2): ONLY serve hashes in `ws`'s own `owned_blobs` AND referenced by `ws`'s `files`.
       if kept.owned_blobs.get(h) != Some(true) { continue }
       let mut referenced = false
@@ -2115,7 +2079,7 @@ pub fn mem_parse_get_reply(
     }
     _ => ()
   }
-  let supports = ps_str_array(reply, "supports")
+  let supports = jstr_arr_field(reply, "supports")
   let peer_supports_projects = has_projects || station_replica::peer_supports_projects_jsonl(supports)
   (arr, map, peer_supports_projects)
 }
@@ -2126,7 +2090,7 @@ pub fn mem_parse_blobs_reply(reply : base_codec::Json, given : Map[String, Bytes
     Some(base_codec::Json::Obj(entries)) => {
       for i in 0..<entries.length() {
         let (h, v) = entries[i]
-        if !ps_is_hex64(h) { continue }
+        if !station_jobs::is_hex64(h) { continue }
         match v {
           base_codec::Json::Str(b64) => {
             match base64::decode(b64) {

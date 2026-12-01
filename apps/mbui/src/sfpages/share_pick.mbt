@@ -2,16 +2,31 @@
 // profiles' batch management page (pick_stations_many), plus batch move / refresh / delete helpers.
 
 ///|
+/// How a shared account's station scope is decided in the 可用的 station dialog:
+/// - `All`: every station in the workspace, including stations added later (`allow: null`).
+/// - `Follow`: follows the workspace's auto-chat whitelist (`allowAuto: true`).
+/// - `Picked`: only the stations toggled on below (`allow: string[]`); never auto-upgrades to `All`
+///   even when every current station is on, so stations added later are not added automatically.
+/// - `Unset`: neutral undecided state (mixed batch edit, or initial share on an older station without
+///   whitelist support) before the user picks a mode or toggles a station.
+#derive(Eq)
+priv enum ShareMode {
+  Unset
+  All
+  Follow
+  Picked
+}
+
+///|
 /// What a 可用的 station dialog is choosing: the workspace's stations (ShareStation, or a station's row: `id`, `name`,
 /// `online`, `acceptAutoChats`, `tasksOnly`), the one that has the account (`own`, ticked and not to be unticked; ""
-/// where the accounts are on several stations), which others are ticked, every station as it was said with none
-/// other than `own` to tick (`future_all`), and whether it follows the whitelist (`follow`, offered where `auto_ok`).
+/// where the accounts are on several stations), which others are ticked, the explicit policy `mode`, and whether the
+/// host station supports following the whitelist (`auto_ok`).
 priv struct SharePick {
   stations : Array[Json]
   own : String
   ticked : @sf.LiveMap[String, Bool]
-  future_all : @signals.Signal[Bool]
-  follow : @signals.Signal[Bool]
+  mode : @signals.Signal[ShareMode]
   auto_ok : Bool
 }
 
@@ -23,48 +38,22 @@ fn share_on_whitelist(x : Json) -> Bool {
 }
 
 ///|
-fn SharePick::others(self : SharePick) -> Bool {
-  for i = 0; i < self.stations.length(); i = i + 1 {
-    if text(Some(self.stations[i]), "id") != self.own {
-      return true
-    }
-  }
-  false
-}
-
-///|
-/// Every station ticked (none but `own`: as said), not following the whitelist.
-fn SharePick::all(self : SharePick) -> Bool {
-  if self.follow.get() {
-    return false
-  }
-  if self.others() {
-    for i = 0; i < self.stations.length(); i = i + 1 {
-      let xid = text(Some(self.stations[i]), "id")
-      if xid != self.own && !self.ticked.get(xid).unwrap_or(false) {
-        return false
-      }
-    }
-    true
-  } else {
-    self.future_all.get()
-  }
-}
-
-///|
 /// Whether anything more than `own` is chosen: every station, the whitelist (a rule, even while it names none), or one
-/// ticked.
+/// station ticked in `Picked` mode.
 fn SharePick::any(self : SharePick) -> Bool {
-  if self.all() || self.follow.get() {
-    return true
-  }
-  for i = 0; i < self.stations.length(); i = i + 1 {
-    let xid = text(Some(self.stations[i]), "id")
-    if xid != self.own && self.ticked.get(xid).unwrap_or(false) {
-      return true
+  match self.mode.get() {
+    All | Follow => true
+    Unset => false
+    Picked => {
+      for i = 0; i < self.stations.length(); i = i + 1 {
+        let xid = text(Some(self.stations[i]), "id")
+        if xid != self.own && self.ticked.get(xid).unwrap_or(false) {
+          return true
+        }
+      }
+      false
     }
   }
-  false
 }
 
 ///|
@@ -105,67 +94,64 @@ fn SharePick::picked(self : SharePick) -> Array[String] {
 
 ///|
 /// A pick of `stations` for the account on `own`: following the whitelist (`follow`, where the station can, `auto_ok`),
-/// its rows showing the stations on it; else every station (`allowed` None, not `initial`); else those `allowed` names;
-/// a first share or neutral multi-select only `own`.
+/// its rows showing the stations on it; else `Unset` for a first share or neutral multi-select (only `own` ticked);
+/// else every station (`allowed` None -> `All`); else explicit `Picked` with those `allowed` names (never upgraded to
+/// `All` even when every current station is in `allowed`).
 fn share_pick_of(stations : Array[Json], own : String, allowed : Array[String]?, initial : Bool, follow : Bool, auto_ok : Bool) -> SharePick {
   let following = follow && auto_ok
+  let mode : ShareMode = if following {
+    Follow
+  } else if initial {
+    Unset
+  } else {
+    match allowed {
+      None => All
+      Some(_) => Picked
+    }
+  }
   let ticked : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
   for x in stations {
     let xid = text(Some(x), "id")
     ticked.put(
       xid,
-      if following {
-        xid == own || share_on_whitelist(x)
-      } else if initial {
-        xid == own
-      } else {
-        match allowed {
-          None => true
-          Some(a) => a.contains(xid)
-        }
+      match mode {
+        Follow => xid == own || share_on_whitelist(x)
+        All => true
+        Unset => xid == own
+        Picked =>
+          match allowed {
+            Some(a) => xid == own || a.contains(xid)
+            None => xid == own
+          }
       },
     )
   }
-  {
-    stations,
-    own,
-    ticked,
-    future_all: @signals.signal(!initial && !following && allowed is None),
-    follow: @signals.signal(following),
-    auto_ok,
-  }
+  { stations, own, ticked, mode: @signals.signal(mode), auto_ok }
 }
 
 ///|
-/// The dialog's choice in node `v`: 全部 station and 跟随工作区白名单 (one or the other, the rows following what is
-/// chosen), then each station, ticking one by hand choosing by hand (`own` ticked, not to be unticked, 此 station).
+/// The dialog's choice in node `v`: three explicit policies (全部 station, 跟随工作区白名单, 指定 station), then each
+/// station (`own` ticked, not to be unticked, 此 station). Toggling any station switches to 指定 station and never
+/// auto-upgrades to 全部 station, even when every current station is on.
 fn share_pick_node(v : @view.View, pick : SharePick) -> Unit {
   @sf.group_node(v, fn(g) {
-    @sf.switch_row_node(
+    @sf.choice_row_node(
       g,
       fn() { @sf.t("web-pages.profiles.share.allStations") },
-      fn() { pick.all() },
-      fn(now) {
-        pick.follow.set(false)
-        pick.future_all.set(now)
-        pick.tick_all(fn(_) { now })
+      fn() { pick.mode.get() == All },
+      press=fn() {
+        pick.mode.set(All)
+        pick.tick_all(fn(_) { true })
       },
-      note=fn() {
-        if pick.all() {
-          @sf.t("web-pages.profiles.share.futureIn")
-        } else {
-          @sf.t("web-pages.profiles.share.futureOut")
-        }
-      },
+      note=fn() { @sf.t("web-pages.profiles.share.futureIn") },
     )
-    @sf.switch_row_node(
+    @sf.choice_row_node(
       g,
       fn() { @sf.t("web-pages.profiles.share.followAuto") },
-      fn() { pick.follow.get() },
-      fn(now) {
-        pick.follow.set(now)
-        if now {
-          pick.future_all.set(false)
+      fn() { pick.mode.get() == Follow },
+      press=fn() {
+        if pick.auto_ok {
+          pick.mode.set(Follow)
           pick.tick_all(share_on_whitelist)
         }
       },
@@ -180,6 +166,13 @@ fn share_pick_node(v : @view.View, pick : SharePick) -> Unit {
       },
       disabled=fn() { !pick.auto_ok },
     )
+    @sf.choice_row_node(
+      g,
+      fn() { @sf.t("web-pages.profiles.share.pickedStations") },
+      fn() { pick.mode.get() == Picked },
+      press=fn() { pick.mode.set(Picked) },
+      note=fn() { @sf.t("web-pages.profiles.share.futureOut") },
+    )
   })
   @sf.group_node(v, fn(g) {
     g.each(fn() { pick.stations.mapi(fn(i, x) { (i, x) }) }, fn(x) { x.0 }, fn(row, x) {
@@ -192,8 +185,9 @@ fn share_pick_node(v : @view.View, pick : SharePick) -> Unit {
         fn() { self || pick.ticked.get(xid).unwrap_or(false) },
         fn(now) {
           if !self {
-            // (chosen by hand: no longer every station nor the whitelist, the others as they were)
-            pick.follow.set(false)
+            // Chosen by hand: switch to explicit Picked mode (never auto-upgrading to All),
+            // keeping the remaining stations as shown.
+            pick.mode.set(Picked)
             pick.ticked.set(xid, now)
           }
         },
@@ -218,18 +212,21 @@ fn share_pick_node(v : @view.View, pick : SharePick) -> Unit {
 /// (only theirs change: a choice made in another workspace stays), none for a first share (as it is said whole).
 fn SharePick::params(self : SharePick, address : String, id : String, own : String, shared : Bool) -> Json {
   let params = [("station", str(address)), ("id", str(id)), ("on", Json::boolean(true))]
-  if self.follow.get() {
-    params.push(("allowAuto", Json::boolean(true)))
-    return obj(params)
-  }
-  if !self.all() {
-    let allow : Array[Json] = [str(own)]
-    for s in self.picked() {
-      if s != own {
-        allow.push(str(s))
-      }
+  match self.mode.get() {
+    Follow => {
+      params.push(("allowAuto", Json::boolean(true)))
+      return obj(params)
     }
-    params.push(("allow", Json::array(allow)))
+    All => ()
+    Picked | Unset => {
+      let allow : Array[Json] = [str(own)]
+      for s in self.picked() {
+        if s != own {
+          allow.push(str(s))
+        }
+      }
+      params.push(("allow", Json::array(allow)))
+    }
   }
   if shared {
     params.push(("among", Json::array(self.stations.map(fn(x) { str(text(Some(x), "id")) }))))

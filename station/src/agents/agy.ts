@@ -43,6 +43,7 @@ import {
   type Profile,
 } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 
 type Json = any;
 
@@ -497,6 +498,7 @@ export function agyEnv(options: OpenOptions, stateDir?: string): Record<string, 
   env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
   if (options.instructions === "" || options.textOnly) env.STILLFAIL_REPO_RULES = "0";
   if (stateDir !== undefined && stateDir !== "") env.STILLFAIL_AGY_STATE_DIR = stateDir;
+  applyGitIdentityEnv(env, options.gitIdentity);
   return env;
 }
 
@@ -608,6 +610,56 @@ export function agyWithOmittedSkills(instructions: string, left: number): string
   return `${instructions}\n\nNote: ${left} additional ${noun} omitted from .agent/skills to stay within Antigravity CLI's declaration budget. Use search with kinds=["skill"] to find relevant skills and skill_read to read them in full.`;
 }
 
+async function replaceAgySkillLink(skillMd: string, dstMd: string, srcStat: Stats): Promise<void> {
+  const dstMeta = await lstat(dstMd).catch(() => null);
+  const sameInode = dstMeta !== null && !dstMeta.isSymbolicLink() && dstMeta.dev === srcStat.dev && dstMeta.ino === srcStat.ino;
+  const sameCopy = dstMeta !== null && !dstMeta.isSymbolicLink() && dstMeta.dev !== srcStat.dev && dstMeta.size === srcStat.size && Math.abs(dstMeta.mtimeMs - srcStat.mtimeMs) < 1;
+  if (sameInode || sameCopy) return;
+  const tmp = join(dirname(dstMd), `.SKILL.md.${process.pid}.${uuid()}.tmp`);
+  try {
+    await hardLink(skillMd, tmp).catch(async () => {
+      await copyFile(skillMd, tmp);
+    });
+    await rename(tmp, dstMd);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+/// Refreshes already-materialized `.agent/skills/<name>/SKILL.md` hard links before a turn without re-reading every
+/// skill file: if a shared skill was atomically replaced (`rename`), the session's hard link would otherwise stay
+/// pinned to the old inode.
+export async function refreshAgySkillLinks(cwd: string, skillsDir?: string): Promise<void> {
+  const root = join(cwd, ".agent", "skills");
+  const names = await readdir(root).catch(() => [] as string[]);
+  if (names.length === 0) return;
+  const dotAgents = join(cwd, ".agents", "skills");
+  for (const name of names) {
+    if (name.startsWith(".")) continue;
+    const target = join(root, name);
+    const targetMeta = await lstat(target).catch(() => null);
+    if (targetMeta === null || !targetMeta.isDirectory()) continue;
+    let resolved: { skillMd: string; stat: Stats } | null = null;
+    for (const base of skillsDir !== undefined ? [dotAgents, skillsDir] : [dotAgents]) {
+      try {
+        const dir = await realpath(join(base, name));
+        const skillMd = await realpath(join(dir, "SKILL.md"));
+        const st = await stat(skillMd);
+        if (st.isFile()) {
+          resolved = { skillMd, stat: st };
+          break;
+        }
+      } catch {}
+    }
+    if (resolved === null) {
+      await rm(target, { recursive: true, force: true }).catch(() => {});
+      continue;
+    }
+    await replaceAgySkillLink(resolved.skillMd, join(target, "SKILL.md"), resolved.stat).catch(() => {});
+  }
+}
+
 /// Antigravity CLI confines workspace skills to paths inside the workspace (`pinnedEvalSymlinks` skips symbolic links in
 /// `.agents/skills/` that resolve outside `cwd`, 1.5.9). Materializes each skill of `<cwd>/.agents/skills/` (the
 /// workspace's and any preset's, `sessionSkills` and `keepCopy`) and `skillsDir` into `<cwd>/.agent/skills/<name>/` as a
@@ -655,16 +707,7 @@ export async function agySkills(cwd: string, skillsDir?: string): Promise<{ kept
     const targetMeta = await lstat(target).catch(() => null);
     if (targetMeta !== null && !targetMeta.isDirectory()) await rm(target, { recursive: true, force: true });
     await mkdir(target, { recursive: true });
-    const dstMd = join(target, "SKILL.md");
-    const dstMeta = await lstat(dstMd).catch(() => null);
-    const sameInode = dstMeta !== null && !dstMeta.isSymbolicLink() && dstMeta.dev === srcStat.dev && dstMeta.ino === srcStat.ino;
-    const sameCopy = dstMeta !== null && !dstMeta.isSymbolicLink() && dstMeta.dev !== srcStat.dev && dstMeta.size === srcStat.size && Math.abs(dstMeta.mtimeMs - srcStat.mtimeMs) < 1;
-    if (!sameInode && !sameCopy) {
-      await rm(dstMd, { force: true });
-      await hardLink(skillMd, dstMd).catch(async () => {
-        await copyFile(skillMd, dstMd);
-      });
-    }
+    await replaceAgySkillLink(skillMd, join(target, "SKILL.md"), srcStat);
     const siblings = (await readdir(dir).catch(() => [] as string[])).filter((e) => e !== "SKILL.md" && !NOT_SKILL_ENTRIES.has(e));
     const keep = new Set(["SKILL.md", ...siblings]);
     for (const existing of await readdir(target).catch(() => [] as string[])) {
@@ -1056,12 +1099,17 @@ export class AgySession extends AcpSession {
   #closed = false;
   /// True once the underlying process has exited (distinct from handover/detach, which keep `#stateDir` alive).
   #exited = false;
+  /// Session workspace and shared workspace skills directory for refreshing `.agent/skills` hard links before each turn.
+  #cwd: string;
+  #skillsDir: string | undefined;
 
   constructor(driver: AgyDriver, events: Events, options: OpenOptions, stateDir: string | null = null) {
     super(driver, events, new KeptTranscript("agy", join(agyHome(options.profile.home), SESSIONS)));
     this.profileId = options.profile.id;
     this.agyDriver = driver;
     this.#stateDir = stateDir;
+    this.#cwd = options.cwd;
+    this.#skillsDir = options.skills;
   }
 
   /// Restores the per-process state directory discovered during crash recovery before `adopted()` reads it.
@@ -1322,15 +1370,31 @@ export class AgySession extends AcpSession {
     this.ending(id, answer);
   }
 
+  /// Refreshes hard-linked `.agent/skills/<name>/SKILL.md` entries before sending a turn so atomic renames to shared
+  /// skills never leave a warm Antigravity CLI session reading a stale inode.
+  override async prompt(text: string) {
+    if (!this.turn.closed && !this.turn.busy && this.#skillsDir !== undefined) {
+      await refreshAgySkillLinks(this.#cwd, this.#skillsDir).catch(() => {});
+    }
+    return super.prompt(text);
+  }
+
   /// Into the running turn: Antigravity CLI immediately resolves the superseded prompt and finishes on the new one.
   async steer(text: string) {
+    if (!this.turn.closed && this.#skillsDir !== undefined) {
+      await refreshAgySkillLinks(this.#cwd, this.#skillsDir).catch(() => {});
+    }
     return this.promptTakeover(text);
   }
 
   /// Between turns, another model or thinking level is set in the running process, read from its next turn on.
   retune(options: OpenOptions) {
     if (this.turn.closed || this.turn.busy || this.sessionId === "" || this.outlived()) return false;
-    if (options.skills !== undefined) void agySkills(options.cwd, options.skills).catch(() => {});
+    this.#cwd = options.cwd;
+    if (options.skills !== undefined) {
+      this.#skillsDir = options.skills;
+      void agySkills(options.cwd, options.skills).catch(() => {});
+    }
     const model = options.model ?? profileModel(options.profile);
     if (model === undefined) return false;
     const target = agyVariant(model, options.effort, this.availableModels, this.defaultModelId);

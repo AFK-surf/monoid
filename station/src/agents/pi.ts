@@ -30,6 +30,7 @@ import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, type PiRoute } 
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, uuid, type OpenOptions } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 
 type Json = any;
 
@@ -175,6 +176,7 @@ export class PiDriver extends OwnProcessDriver<PiSession> {
     env.STILLFAIL_PI_SETUP = JSON.stringify(setup);
     env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
     env[MCP_TOKEN_VAR] = options.mcpToken;
+    applyGitIdentityEnv(env, options.gitIdentity);
 
     const session = new PiSession(this, id, { busy: false, prompted: false, aborting: false, closed: false }, null, events);
     session.toolsUrl = options.mcpUrl;

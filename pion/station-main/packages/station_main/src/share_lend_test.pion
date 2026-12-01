@@ -8,7 +8,7 @@ fn make_test_jwt(exp_sec : Int64) -> String {
 }
 
 fn make_mem_fs_for_lend(files : Map[String, String]) -> station_jobs::FsPort {
-  let base = station_whole::mem_job_fs_port(fn() -> Int64 { 0L })
+  let base = mem_job_fs_port(fn() -> Int64 { 0L })
   station_jobs::FsPort::{
     ..base,
     read_file: fn(p : String) -> Option[String] { files.get(p) },
@@ -25,6 +25,7 @@ test "W17H: share.lend host authorization (allow, allowAuto, withheld, borrowed,
     "{\"id\":\"p-all\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-all\",\"allow\":null}}," +
     "{\"id\":\"p-bor\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-bor\",\"borrowed\":true,\"host\":\"h1\",\"workspaces\":[\"ws-home\"]}}," +
     "{\"id\":\"p-off\",\"runtime\":\"claude\",\"enabled\":false,\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-off\",\"allow\":null}}," +
+    "{\"id\":\"p-off-allow\",\"runtime\":\"claude\",\"enabled\":false,\"withheld\":[\"ws-other\"],\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-off-allow\",\"allow\":[\"peer-a\"]}}," +
     "{\"id\":\"p-api\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"key\":\"sk-1\"},\"share\":{\"id\":\"sh-api\",\"allow\":null}}" +
     "]}",
   )
@@ -62,7 +63,23 @@ test "W17H: share.lend host authorization (allow, allowAuto, withheld, borrowed,
   }
   // No onward lending of borrowed profile, no disabled profile, no non-subscription
   assert_true(share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-bor").is_err(), "no onward lending")
-  assert_true(share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-off").is_err(), "disabled profile refused")
+  match share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-off") {
+    Err(e) => assert_str_eq(e, SHARE_HOST_DISABLED)
+    Ok(_) => panic("disabled profile must be refused with SHARE_HOST_DISABLED")
+  }
+  // Disabled profile must check allow/withheld before returning SHARE_HOST_DISABLED (1:1 with Node)
+  match share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-b", "ws-home", "sh-off-allow") {
+    Err(e) => assert_str_eq(e, SHARE_NOT_FOR_IT)
+    Ok(_) => panic("unauthorized peer on disabled profile must get SHARE_NOT_FOR_IT")
+  }
+  match share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-other", "sh-off-allow") {
+    Err(e) => assert_str_eq(e, SHARE_NOT_THERE)
+    Ok(_) => panic("withheld workspace on disabled profile must get SHARE_NOT_THERE")
+  }
+  match share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-off-allow") {
+    Err(e) => assert_str_eq(e, SHARE_HOST_DISABLED)
+    Ok(_) => panic("authorized peer on disabled profile must get SHARE_HOST_DISABLED")
+  }
   match share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-api") {
     Err(e) => assert_str_eq(e, "only a subscription is lent")
     Ok(_) => panic("api-provider profile must not be lent")
@@ -186,6 +203,11 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
     disk.set(p, data.to_string())
     true
   }
+  let unlink_fn = fn(p : String) -> Bool {
+    let had = disk.get(p).is_some()
+    disk.remove(p)
+    had
+  }
 
   let lent_claude : Map[String, LentClaudeToken] = Map::new()
   let p_cl = station_drivers::Profile::{
@@ -204,7 +226,7 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
     ("token", base_codec::json_str("sk-ant-oat01-fresh")),
     ("expiresAt", base_codec::json_int64(now_ms + 3600000L)),
   ])
-  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Ok(cl_reply), lent_claude, read_fn, mkdir_fn, write_priv, "/", now_ms) {
+  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Ok(cl_reply), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms) {
     Ok(Some(t)) => assert_str_eq(t, "sk-ant-oat01-fresh")
     _ => panic("expected Some(token)")
   }
@@ -214,16 +236,26 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
     _ => panic("expected cache hit")
   }
   // Host offline fallback reuses still-valid cache
-  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Err("peer RPC share.lend to host-1 failed after retries"), lent_claude, read_fn, mkdir_fn, write_priv, "/", now_ms + 60000L) {
+  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Err("peer RPC share.lend to host-1 failed after retries"), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms + 60000L) {
     Ok(Some(t)) => assert_str_eq(t, "sk-ant-oat01-fresh")
     _ => panic("expected offline fallback to cached claude token")
   }
   // NOT_FOR_IT evicts cache and refuses
-  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Err(SHARE_NOT_FOR_IT), lent_claude, read_fn, mkdir_fn, write_priv, "/", now_ms + 60000L) {
+  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Err(SHARE_NOT_FOR_IT), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms + 60000L) {
     Err(e) => assert_true(e.contains(SHARE_NOT_FOR_IT), "NOT_FOR_IT surfaced")
     Ok(_) => panic("NOT_FOR_IT must not reuse cache")
   }
   assert_true(lent_claude.get("sh-cl").is_none(), "NOT_FOR_IT evicted cache")
+  // HOST_DISABLED evicts cache and refuses without fallback
+  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Ok(cl_reply), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms) {
+    Ok(Some(_)) => ()
+    _ => panic("re-populate claude cache")
+  }
+  match apply_share_lend_reply(p_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Err(SHARE_HOST_DISABLED), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms + 60000L) {
+    Err(e) => assert_true(e.contains(SHARE_HOST_DISABLED), "HOST_DISABLED surfaced")
+    Ok(_) => panic("HOST_DISABLED must not reuse cache")
+  }
+  assert_true(lent_claude.get("sh-cl").is_none(), "HOST_DISABLED evicted cache")
 
   // Codex borrower write & reuse
   let p_cx = station_drivers::Profile::{
@@ -244,7 +276,7 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
     ])),
     ("expiresAt", base_codec::json_int64(now_ms + 7200000L)),
   ])
-  match apply_share_lend_reply(p_cx, station_drivers::RuntimeKind::Codex, "sh-cx", Ok(cx_reply), lent_claude, read_fn, mkdir_fn, write_priv, "/", now_ms) {
+  match apply_share_lend_reply(p_cx, station_drivers::RuntimeKind::Codex, "sh-cx", Ok(cx_reply), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms) {
     Ok(None) => ()
     _ => panic("codex apply should return Ok(None)")
   }
@@ -252,6 +284,17 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
   assert_true(written_cx.contains("\"auth_mode\":\"chatgpt\""), "codex auth_mode")
   assert_true(written_cx.contains("\"refresh_token\":\"lent-by-another-station\""), "codex lent refresh_token placeholder")
   assert_true(share_lend_local_reusable(p_cx, station_drivers::RuntimeKind::Codex, lent_claude, read_fn, "/", now_ms).is_some(), "codex auth.json reused when fresh")
+  // HOST_DISABLED evicts Codex auth.json on disk so a subsequent host-offline error cannot fall back to it
+  match apply_share_lend_reply(p_cx, station_drivers::RuntimeKind::Codex, "sh-cx", Err(SHARE_HOST_DISABLED), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms + 60000L) {
+    Err(e) => assert_true(e.contains(SHARE_HOST_DISABLED), "codex HOST_DISABLED surfaced")
+    Ok(_) => panic("codex HOST_DISABLED must refuse")
+  }
+  assert_true(disk.get("/b/homes/sh-cx/auth.json").is_none(), "codex auth.json removed on HOST_DISABLED")
+  assert_true(share_lend_local_reusable(p_cx, station_drivers::RuntimeKind::Codex, lent_claude, read_fn, "/", now_ms + 60000L).is_none(), "codex not reusable after HOST_DISABLED")
+  match apply_share_lend_reply(p_cx, station_drivers::RuntimeKind::Codex, "sh-cx", Err("peer RPC share.lend to host-1 failed after retries"), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms + 120000L) {
+    Err(_) => ()
+    Ok(_) => panic("codex offline retry after HOST_DISABLED must not fall back")
+  }
 
   // Agy borrower write (token + account.json) & reuse
   let p_agy = station_drivers::Profile::{
@@ -275,7 +318,7 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
     ("stored", base_codec::json_obj([("project", base_codec::json_str("p-corp"))])),
     ("expiresAt", base_codec::json_int64(now_ms + 50L * 60000L)),
   ])
-  match apply_share_lend_reply(p_agy, station_drivers::RuntimeKind::Agy, "sh-agy", Ok(agy_reply), lent_claude, read_fn, mkdir_fn, write_priv, "/", now_ms) {
+  match apply_share_lend_reply(p_agy, station_drivers::RuntimeKind::Agy, "sh-agy", Ok(agy_reply), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms) {
     Ok(None) => ()
     _ => panic("agy apply should return Ok(None)")
   }
@@ -292,6 +335,17 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
   }
   assert_true(written_acct.contains("\"email\":\"u@corp.io\""), "agy account.json has email")
   assert_true(share_lend_local_reusable(p_agy, station_drivers::RuntimeKind::Agy, lent_claude, read_fn, "/", now_ms).is_some(), "agy token reused when fresh")
+  // HOST_DISABLED evicts Agy oauth token on disk so a subsequent host-offline error cannot fall back to it
+  match apply_share_lend_reply(p_agy, station_drivers::RuntimeKind::Agy, "sh-agy", Err(SHARE_HOST_DISABLED), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms + 60000L) {
+    Err(e) => assert_true(e.contains(SHARE_HOST_DISABLED), "agy HOST_DISABLED surfaced")
+    Ok(_) => panic("agy HOST_DISABLED must refuse")
+  }
+  assert_true(disk.get("/b/homes/sh-agy/agy/.gemini/antigravity-cli/antigravity-oauth-token").is_none(), "agy oauth token removed on HOST_DISABLED")
+  assert_true(share_lend_local_reusable(p_agy, station_drivers::RuntimeKind::Agy, lent_claude, read_fn, "/", now_ms + 60000L).is_none(), "agy not reusable after HOST_DISABLED")
+  match apply_share_lend_reply(p_agy, station_drivers::RuntimeKind::Agy, "sh-agy", Err("peer RPC share.lend to host-1 failed after retries"), lent_claude, read_fn, mkdir_fn, write_priv, unlink_fn, "/", now_ms + 120000L) {
+    Err(_) => ()
+    Ok(_) => panic("agy offline retry after HOST_DISABLED must not fall back")
+  }
 
   // P2-3: resolve_share_lend_target strictly trusts config.json profile.share_host (ignores share/state.json host override)
   disk.set("/b/share/state.json", "{\"borrowed\":{\"sh-cl\":{\"host\":\"evil-host\"}}}")

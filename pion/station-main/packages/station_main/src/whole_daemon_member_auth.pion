@@ -1,3 +1,4 @@
+import "station_common"
 // Member admission for `run_whole_daemon` (`whole_daemon.pion`): `hello` / renew replies, personal
 // lock chains, `/lock/device-keys`, and member lock and credential verification.
 
@@ -142,9 +143,8 @@ fn save_device_keys_file(
   }
 }
 
-/// Bounds matching Node `station/src/mesh/person-chains.ts` (`CHAIN_MOST = 1024`, `CHAINS_A_PERSON = 4`).
+/// Bound matching Node `station/src/mesh/person-chains.ts` (`CHAIN_MOST = 1024`; `CHAINS_A_PERSON`: peer_sync's).
 let PERSON_CHAIN_MAX_LEN : Int = 1024
-let PERSON_CHAINS_MAX_PER_SUB : Int = 4
 
 fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
   if entries.length() == 0 {
@@ -154,56 +154,6 @@ fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
     Some(form::Json::Str(s)) if s.length() > 0 => Some(s)
     _ => None
   }
-}
-
-fn is_workspace_needed_person_chain(
-  cloud : station_cloud::CloudStore,
-  pin : String,
-  sub : String,
-  now_secs : Int64,
-) -> Bool {
-  let check_ws = fn(ws_opt : Option[String]) -> Bool {
-    match cloud.chain(ws=ws_opt) {
-      Some(kl) => match kl.state {
-        Some(st) => {
-          match st.moved {
-            Some(root) if root == pin => return true
-            _ => ()
-          }
-          match st.persons.get(sub) {
-            Some(bound) if bound == pin => return true
-            _ => ()
-          }
-        }
-        None => ()
-      }
-      None => ()
-    }
-    match cloud.locked(now_secs.to_double(), ws=ws_opt) {
-      Some(eff) => match eff.state {
-        Some(st) => match st.persons.get(sub) {
-          Some(bound) if bound == pin => true
-          _ => false
-        }
-        None => false
-      }
-      None => false
-    }
-  }
-  if check_ws(None) {
-    return true
-  }
-  match cloud.state {
-    Some(st) => {
-      for i in 0..<st.joined.length() {
-        if check_ws(Some(st.joined[i].workspace)) {
-          return true
-        }
-      }
-    }
-    None => ()
-  }
-  false
 }
 
 /// Whether `cloud` currently holds any personal lock chain whose genesis names `sub`.
@@ -401,39 +351,9 @@ fn upsert_and_save_person_chain(
   }
   updated.push((pin, entries))
   let _ = found
-  // Bound non-needed roots per `sub` to `PERSON_CHAINS_MAX_PER_SUB` (evict oldest first, never workspace-bound roots).
-  match whole_person_chain_sub(entries) {
-    Some(sub) => {
-      let evictable : Array[String] = []
-      for i in 0..<updated.length() {
-        let (g, es) = updated[i]
-        if g != pin {
-          match whole_person_chain_sub(es) {
-            Some(s) if s == sub && !is_workspace_needed_person_chain(cloud, g, sub, now_secs) => evictable.push(g)
-            _ => ()
-          }
-        }
-      }
-      let total_evictable_plus_new = evictable.length() + 1
-      if total_evictable_plus_new > PERSON_CHAINS_MAX_PER_SUB {
-        let drop_n = total_evictable_plus_new - PERSON_CHAINS_MAX_PER_SUB
-        let drop_set : Map[String, Bool] = Map::new()
-        for i in 0..<drop_n {
-          drop_set.set(evictable[i], true)
-        }
-        let bounded : Array[(String, Array[form::Json])] = []
-        for i in 0..<updated.length() {
-          if !drop_set.contains(updated[i].0) {
-            bounded.push(updated[i])
-          }
-        }
-        cloud.set_person_chains(bounded)
-      } else {
-        cloud.set_person_chains(updated)
-      }
-    }
-    None => cloud.set_person_chains(updated)
-  }
+  // (none let go for it: a chain past `PERSON_CHAINS_A_PERSON` is refused as it is brought, `store_person_chain_and_save`;
+  // this one is the log a workspace binds its person by, or its root's, which never count against it)
+  cloud.set_person_chains(updated)
   match cloud.save_person_chains() {
     Ok(_) => {
       match device_keys {
@@ -470,6 +390,7 @@ fn verify_on_personal_lock(
   lock_proof : Option[String],
   hello_opt : Option[base_codec::Json],
   crypto_adapter : lock::Crypto,
+  now_secs : Double = 0.0,
   device_keys : Option[station_vault::PreRegDeviceKeys] = None,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
 ) -> Result[String, String] {
@@ -538,6 +459,7 @@ fn verify_on_personal_lock(
           chosen,
           device_keys=device_keys,
           on_device_keys_cleared=on_device_keys_cleared,
+          now_secs=now_secs.to_int64(),
         ) {
           Ok(_) => ()
           Err(e) => return Err(e)
@@ -733,6 +655,7 @@ fn bring_waiting_lock(
         entries,
         device_keys=device_keys,
         on_device_keys_cleared=on_device_keys_cleared,
+        now_secs=now_secs.to_int64(),
       ) {
         Ok(_) => any = true
         Err(_) => return false
@@ -790,6 +713,7 @@ fn verify_member_lock(
                   lock_proof,
                   hello_opt,
                   crypto_adapter,
+                  now_secs=now_secs,
                   device_keys=device_keys,
                   on_device_keys_cleared=on_device_keys_cleared,
                 ) {
@@ -812,6 +736,7 @@ fn verify_member_lock(
                   lock_proof,
                   hello_opt,
                   crypto_adapter,
+                  now_secs=now_secs,
                   device_keys=device_keys,
                   on_device_keys_cleared=on_device_keys_cleared,
                 ) {
@@ -843,6 +768,532 @@ struct VerifiedMember {
   lock_proof : Option[String]
 }
 
+let REFUSAL_PERSON_BYTES : Int = 32768
+let REFUSAL_ENTRIES_BYTES : Int = 16384
+let REFUSAL_OUT_BYTES : Int = 32768
+let REFUSAL_APPROVERS_MOST : Int = 16
+
+fn verify_endpoint_proof_hex(
+  ws : String,
+  base_hex : String,
+  endpoint : String,
+  proof_hex : String,
+) -> Bool {
+  if ws.length() == 0 || base_hex.length() != 64 || proof_hex.length() != 128 || endpoint.length() == 0 {
+    return false
+  }
+  let pub_b = match base_codec::hex_decode(base_hex) {
+    Some(b) if b.length() == 32 => b
+    _ => return false
+  }
+  let sig_b = match base_codec::hex_decode(proof_hex) {
+    Some(b) if b.length() == 64 => b
+    _ => return false
+  }
+  let msg = station_rules_bridge::endpoint_bytes(ws, endpoint)
+  crypto::ed25519_verify(pub_b, msg, sig_b)
+}
+
+enum LockGivenTo {
+  All
+  Hashes(Array[String])
+}
+
+fn lock_removal_subject(b : form::Json) -> Option[String] {
+  match form::json_field(Some(b), "kind") {
+    Some(form::Json::Str("member.remove")) => match form::json_field(Some(b), "sub") {
+      Some(form::Json::Str(s)) => Some("m|" + s)
+      _ => None
+    }
+    Some(form::Json::Str("station.remove")) => match form::json_field(Some(b), "key") {
+      Some(form::Json::Str(k)) => Some("s|" + k)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+struct LockOutOfCacheEntry {
+  word : String
+  out : Map[String, Array[String]]
+}
+
+let lock_out_of_cache : Map[String, LockOutOfCacheEntry] = Map::new()
+
+fn lock_out_of_word(
+  ws : String,
+  kl : station_cloud::KeptLock,
+  bodies_ver : Int64,
+  person_chains : Array[(String, Array[form::Json])],
+) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(ws)
+  sb.write_string("|")
+  sb.write_string(kl.entries.length().to_string())
+  if kl.entries.length() > 0 {
+    sb.write_string("@")
+    sb.write_string(form::json_stringify(kl.entries[kl.entries.length() - 1]))
+  }
+  sb.write_string("|")
+  sb.write_string(bodies_ver.to_string())
+  sb.write_string("|")
+  sb.write_string(person_chains.length().to_string())
+  for ci in 0..<person_chains.length() {
+    sb.write_string("|")
+    sb.write_string(person_chains[ci].0)
+    sb.write_string(":")
+    let pc = person_chains[ci].1
+    sb.write_string(pc.length().to_string())
+    if pc.length() > 0 {
+      sb.write_string("@")
+      sb.write_string(form::json_stringify(pc[pc.length() - 1]))
+    }
+  }
+  sb.to_string()
+}
+
+/// 1:1 port of Node `Cloud.givenTo` + `Cloud.outOf` (`station/src/cloud/state.ts:837-900`),
+/// with per-workspace memoization keyed by `(chain_len, bodies.version, person_chains)` so
+/// repeated refused-device reconnects do not re-run `lock::roster_moved` signature verification.
+fn lock_given_to(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  key : String,
+  now_secs : Double,
+) -> LockGivenTo {
+  if key.length() == 0 {
+    return LockGivenTo::Hashes([])
+  }
+  let ws_opt = lock_http_joined_ws(cloud, ws)
+  let st = match cloud.list(now_secs, ws=ws_opt) {
+    Some(eff) if !eff.waiting => match eff.state {
+      Some(s) => s
+      None => return LockGivenTo::Hashes([])
+    }
+    _ => return LockGivenTo::Hashes([])
+  }
+  if st.stations.contains(key) || st.devices.contains(key) {
+    return LockGivenTo::All
+  }
+  let dkeys = st.devices.keys()
+  for di in 0..<dkeys.length() {
+    match st.devices.get(dkeys[di]) {
+      Some(d) => match d.sign_key {
+        Some(sk) if sk == key => return LockGivenTo::All
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  let kl = match cloud.chain(ws=ws_opt) {
+    Some(l) => match l.state {
+      Some(s) if s.moved is Some(_) => l
+      _ => return LockGivenTo::Hashes([])
+    }
+    None => return LockGivenTo::Hashes([])
+  }
+  let bodies_store = cloud.bodies(ws=ws_opt)
+  let word = lock_out_of_word(ws, kl, bodies_store.version.to_int64(), cloud.person_chains)
+  match lock_out_of_cache.get(ws) {
+    Some(cached) if cached.word == word => {
+      return match cached.out.get(key) {
+        Some(hs) => LockGivenTo::Hashes(hs)
+        None => LockGivenTo::Hashes([])
+      }
+    }
+    _ => ()
+  }
+  let chains : Array[Array[form::Json]] = []
+  for ci in 0..<cloud.person_chains.length() {
+    chains.push(cloud.person_chains[ci].1)
+  }
+  let kept_entries = bodies_store.all_entries()
+  let kept_map : Map[String, form::Json] = Map::new()
+  let bodies : Array[form::Json] = []
+  for ki in 0..<kept_entries.length() {
+    let (h, b) = kept_entries[ki]
+    kept_map.set(h, b)
+    bodies.push(b)
+  }
+  let lc = station_rules_bridge::lock_crypto()
+  let base_roster = lock::roster_moved(ws, kl.entries, chains, bodies, [], lc)
+  let subjects : Map[String, Array[String]] = Map::new()
+  let seen_inf : Map[String, Bool] = Map::new()
+  for fi in 0..<base_roster.in_force.length() {
+    let h = base_roster.in_force[fi].1
+    if seen_inf.contains(h) {
+      continue
+    }
+    seen_inf.set(h, true)
+    match kept_map.get(h) {
+      Some(b) => match lock_removal_subject(b) {
+        Some(subj) => match subjects.get(subj) {
+          Some(arr) => arr.push(h)
+          None => subjects.set(subj, [h])
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  let named : Map[String, Bool] = Map::new()
+  let skeys = st.stations.keys()
+  for si in 0..<skeys.length() {
+    named.set(skeys[si], true)
+  }
+  for di in 0..<dkeys.length() {
+    match st.devices.get(dkeys[di]) {
+      Some(d) => {
+        named.set(d.id, true)
+        match d.sign_key {
+          Some(sk) => named.set(sk, true)
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let out_by_key : Map[String, Array[String]] = Map::new()
+  let subj_keys = subjects.keys()
+  for si in 0..<subj_keys.length() {
+    let subj = subj_keys[si]
+    let removals = match subjects.get(subj) {
+      Some(r) => r
+      None => continue
+    }
+    let r = lock::roster_moved(ws, kl.entries, chains, bodies, removals, lc)
+    let r_keys : Array[String] = []
+    for ri in 0..<r.stations.length() {
+      r_keys.push(r.stations[ri])
+    }
+    for mi in 0..<r.members.length() {
+      match r.members[mi].keys {
+        Some(mks) => {
+          for mki in 0..<mks.length() {
+            r_keys.push(mks[mki])
+          }
+        }
+        None => ()
+      }
+    }
+    for ci in 0..<r.carried_keys.length() {
+      r_keys.push(r.carried_keys[ci].0)
+    }
+    let told_chain : Array[String] = []
+    let told_seen : Map[String, Bool] = Map::new()
+    for ki in 0..<kept_entries.length() {
+      let (h, b) = kept_entries[ki]
+      match lock_removal_subject(b) {
+        Some(s) if s == subj => {
+          let mut cur : Option[String] = Some(h)
+          let mut steps = 0
+          while steps < 10000 {
+            let p = match cur {
+              Some(x) => x
+              None => break
+            }
+            match kept_map.get(p) {
+              Some(q) => {
+                if !told_seen.contains(p) {
+                  told_seen.set(p, true)
+                  told_chain.push(p)
+                }
+                cur = match form::json_field(Some(q), "prev") {
+                  Some(form::Json::Str(prev_h)) => Some(prev_h)
+                  _ => None
+                }
+              }
+              None => break
+            }
+            steps = steps + 1
+          }
+        }
+        _ => ()
+      }
+    }
+    for rki in 0..<r_keys.length() {
+      let rk = r_keys[rki]
+      if named.contains(rk) {
+        continue
+      }
+      let existing = match out_by_key.get(rk) {
+        Some(a) => a
+        None => []
+      }
+      let ex_set : Map[String, Bool] = Map::new()
+      for ei in 0..<existing.length() {
+        ex_set.set(existing[ei], true)
+      }
+      for ti in 0..<told_chain.length() {
+        if !ex_set.contains(told_chain[ti]) {
+          ex_set.set(told_chain[ti], true)
+          existing.push(told_chain[ti])
+        }
+      }
+      out_by_key.set(rk, existing)
+    }
+  }
+  if lock_out_of_cache.length() >= 64 {
+    lock_out_of_cache.clear()
+  }
+  lock_out_of_cache.set(ws, LockOutOfCacheEntry::{ word: word, out: out_by_key })
+  match out_by_key.get(key) {
+    Some(hs) => LockGivenTo::Hashes(hs)
+    None => LockGivenTo::Hashes([])
+  }
+}
+
+/// Build the Node-parity `refusalOf` payload fields (`lock`, `person`, `entries`, `out`, `left`)
+/// for a `LockRefusal` after the member's credential verified (`station/src/mesh/serve.ts:148-248`).
+fn build_lock_refusal_extras(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  remote_id : String,
+  lock_base : Option[String],
+  lock_proof : Option[String],
+  sub_opt : Option[String],
+  now_secs : Double,
+) -> Array[(String, base_codec::Json)] {
+  let extras : Array[(String, base_codec::Json)] = []
+  let ws_opt = lock_http_joined_ws(cloud, ws)
+  let head_f = lock_http_head_json(cloud, ws_opt)
+  extras.push(("lock", station_rules_bridge::form_to_base(head_f)))
+  let sub = match sub_opt {
+    Some(s) if s.length() > 0 => s
+    _ => return extras
+  }
+  // `person`: member's own lock chains kept here (capped at REFUSAL_PERSON_BYTES).
+  let own_chains = lock_http_own_chains(cloud, sub, ws, now_secs)
+  if own_chains.length() > 0 {
+    let chains_f : Array[form::Json] = []
+    for i in 0..<own_chains.length() {
+      let (g, es) = own_chains[i]
+      chains_f.push(form::Json::Obj([
+        ("genesis", form::Json::Str(g)),
+        ("entries", form::Json::Arr(es)),
+      ]))
+    }
+    let person_f = form::Json::Arr(chains_f)
+    if form::json_stringify(person_f).length() <= REFUSAL_PERSON_BYTES {
+      extras.push(("person", station_rules_bridge::form_to_base(person_f)))
+    }
+  }
+  // `entries`: newest tail of workspace lock entries (capped at REFUSAL_ENTRIES_BYTES).
+  let all_entries = cloud.lock_after(-1L, ws=ws_opt)
+  if all_entries.length() > 0 {
+    let rev_tail : Array[form::Json] = []
+    let mut bytes = 0
+    let mut idx = all_entries.length() - 1
+    while idx >= 0 {
+      let e = all_entries[idx]
+      let sz = form::json_stringify(e).length()
+      if bytes + sz > REFUSAL_ENTRIES_BYTES {
+        break
+      }
+      bytes = bytes + sz
+      rev_tail.push(e)
+      idx = idx - 1
+    }
+    if rev_tail.length() > 0 {
+      let tail : Array[form::Json] = []
+      let mut ti = rev_tail.length() - 1
+      while ti >= 0 {
+        tail.push(rev_tail[ti])
+        ti = ti - 1
+      }
+      extras.push(("entries", station_rules_bridge::form_to_base(form::Json::Arr(tail))))
+    }
+  }
+  // Moved-chain `out` and `left` hints (`serve.ts:186-248`).
+  let is_moved = match cloud.chain(ws=ws_opt) {
+    Some(kl) => match kl.state {
+      Some(s) => s.moved is Some(_)
+      None => false
+    }
+    None => false
+  }
+  if is_moved {
+    let ids : Array[String] = [remote_id]
+    match (lock_base, lock_proof) {
+      (Some(b), Some(p)) if verify_endpoint_proof_hex(ws, b, remote_id, p) => {
+        if b != remote_id {
+          ids.push(b)
+        }
+      }
+      _ => ()
+    }
+    // `left`: approver app device base IDs when device is not on active lock state.
+    match cloud.locked(now_secs, ws=ws_opt) {
+      Some(eff) if !eff.waiting => match eff.state {
+        Some(s) => {
+          let mut in_devs = false
+          for i in 0..<ids.length() {
+            if s.devices.contains(ids[i]) {
+              in_devs = true
+              break
+            }
+          }
+          if !in_devs {
+            let named = s.members.contains(sub)
+            let approvers : Array[base_codec::Json] = []
+            let mut apps = false
+            let dkeys = s.devices.keys()
+            for di in 0..<dkeys.length() {
+              match s.devices.get(dkeys[di]) {
+                Some(d) => {
+                  if d.kind == "app" {
+                    if d.sub == sub {
+                      apps = true
+                    }
+                    let can_approve = if named {
+                      d.sub == sub
+                    } else {
+                      match s.members.get(d.sub) {
+                        Some(m) => m.role == "owner" || m.role == "admin"
+                        None => false
+                      }
+                    }
+                    if can_approve && approvers.length() < REFUSAL_APPROVERS_MOST {
+                      approvers.push(base_codec::json_str(d.id))
+                    }
+                  }
+                }
+                None => ()
+              }
+            }
+            extras.push((
+              "left",
+              base_codec::json_obj([
+                ("approvers", base_codec::json_arr(approvers)),
+                ("apps", base_codec::json_bool(apps)),
+              ]),
+            ))
+          }
+        }
+        None => ()
+      }
+      _ => ()
+    }
+    // `out`: removal bodies & person log prefixes that took this device out (`serve.ts:212-248`).
+    let keys : Array[String] = []
+    let seen_k : Map[String, Bool] = Map::new()
+    let push_k = fn(k : String) -> Unit {
+      if k.length() > 0 && !seen_k.contains(k) {
+        seen_k.set(k, true)
+        keys.push(k)
+      }
+    }
+    for i in 0..<ids.length() {
+      push_k(ids[i])
+    }
+    match cloud.chain(ws=ws_opt) {
+      Some(kl) => match kl.state {
+        Some(cs) => {
+          for i in 0..<ids.length() {
+            match cs.devices.get(ids[i]) {
+              Some(d) => match d.sign_key {
+                Some(sk) => push_k(sk)
+                None => ()
+              }
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+    let id_set : Map[String, Bool] = Map::new()
+    for i in 0..<ids.length() {
+      id_set.set(ids[i], true)
+    }
+    for ci in 0..<cloud.person_chains.length() {
+      let (_, entries) = cloud.person_chains[ci]
+      for ei in 0..<entries.length() {
+        let e = entries[ei]
+        let k_str = station_cloud::entry_kind(e)
+        let d_obj = if k_str == "genesis" {
+          form::json_field(form::json_field(Some(e), "body"), "device")
+        } else if k_str == "device" {
+          form::json_field(Some(e), "body")
+        } else {
+          None
+        }
+        match (form::json_field(d_obj, "id"), form::json_field(d_obj, "key")) {
+          (Some(form::Json::Str(did)), Some(form::Json::Str(dk))) if id_set.contains(did) => push_k(dk)
+          _ => ()
+        }
+      }
+    }
+    let hash_set : Map[String, Bool] = Map::new()
+    let hash_list : Array[String] = []
+    let mut is_given_all = false
+    for ki in 0..<keys.length() {
+      match lock_given_to(cloud, ws, keys[ki], now_secs) {
+        LockGivenTo::All => {
+          is_given_all = true
+          break
+        }
+        LockGivenTo::Hashes(hs) => {
+          for hi in 0..<hs.length() {
+            let h = hs[hi]
+            if !hash_set.contains(h) {
+              hash_set.set(h, true)
+              hash_list.push(h)
+            }
+          }
+        }
+      }
+    }
+    if !is_given_all && hash_list.length() > 0 {
+      let kept_entries = cloud.bodies(ws=ws_opt).all_entries()
+      let kept_map : Map[String, form::Json] = Map::new()
+      for ki in 0..<kept_entries.length() {
+        kept_map.set(kept_entries[ki].0, kept_entries[ki].1)
+      }
+      let bodies_arr : Array[base_codec::Json] = []
+      for bi in 0..<hash_list.length() {
+        match kept_map.get(hash_list[bi]) {
+          Some(bv) => bodies_arr.push(station_rules_bridge::form_to_base(bv))
+          None => ()
+        }
+      }
+      let logs_arr : Array[base_codec::Json] = []
+      for ci in 0..<cloud.person_chains.length() {
+        let (genesis, entries) = cloud.person_chains[ci]
+        let mut last = -1
+        for ei in 0..<entries.length() {
+          let e = entries[ei]
+          if station_cloud::entry_kind(e) == "ws" {
+            match form::json_field(form::json_field(Some(e), "body"), "h") {
+              Some(form::Json::Str(h)) if hash_set.contains(h) => last = ei
+              _ => ()
+            }
+          }
+        }
+        if last >= 0 {
+          let pref : Array[base_codec::Json] = []
+          for pi in 0..<(last + 1) {
+            pref.push(station_rules_bridge::form_to_base(entries[pi]))
+          }
+          logs_arr.push(base_codec::json_obj([
+            ("genesis", base_codec::json_str(genesis)),
+            ("entries", base_codec::json_arr(pref)),
+          ]))
+        }
+      }
+      let out_j = base_codec::json_obj([
+        ("bodies", base_codec::json_arr(bodies_arr)),
+        ("logs", base_codec::json_arr(logs_arr)),
+      ])
+      if base_codec::json_stringify(out_j).length() <= REFUSAL_OUT_BYTES {
+        extras.push(("out", out_j))
+      }
+    }
+  }
+  extras
+}
+
 /// Cryptographically verify a cloud-signed EdDSA (Ed25519) member JWT against `CloudStore`
 /// (`grant_keys`, full memberships, `device == remote_id`, expiry, revocations, workspace lock, and personal lock).
 fn verify_member_credential(
@@ -853,6 +1304,7 @@ fn verify_member_credential(
   prior_lock : Option[(String, String)] = None,
   device_keys : Option[station_vault::PreRegDeviceKeys] = None,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
+  seen_devices : Option[SeenDevices] = None,
 ) -> Result[VerifiedMember, mesh_door::Refusal] {
   let refuse = fn(msg : String, code : Int, reason : String) -> Result[VerifiedMember, mesh_door::Refusal] {
     Err(mesh_door::Refusal::{
@@ -886,14 +1338,8 @@ fn verify_member_credential(
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => return refuse("invalid credential header json", 3, "unauthorized")
     }
-    let alg = match base_codec::json_get(head_j, "alg") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let typ = match base_codec::json_get(head_j, "typ") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let alg = station_common::json_str_field(head_j, "alg").unwrap_or("")
+    let typ = station_common::json_str_field(head_j, "typ").unwrap_or("")
     let spec = station_cloud::spec_of(cloud.provider())
     if alg != "EdDSA" || !str_in_arr(spec.credential.types, typ) {
       return refuse("not a member's credential", 3, "unauthorized")
@@ -961,10 +1407,7 @@ fn verify_member_credential(
     let mut matched_x : Option[String] = None
     for ki in 0..<jwk_arr.length() {
       let jwk = jwk_arr[ki]
-      let jkid = match base_codec::json_get(jwk, "kid") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      let jkid = station_common::json_str_field(jwk, "kid").unwrap_or("")
       let kid_ok = match kid_opt {
         None => true
         Some(want) => jkid == want
@@ -1033,12 +1476,17 @@ fn verify_member_credential(
     }
     match base_codec::json_get(h, "lock") {
       Some(lobj) => {
-        match (base_codec::json_get(lobj, "device"), base_codec::json_get(lobj, "proof")) {
-          (Some(base_codec::Json::Str(db)), Some(base_codec::Json::Str(dp))) => {
-            if db.length() == 64 && dp.length() == 128 {
-              lock_base = Some(db)
-              lock_proof_str = Some(dp)
-            }
+        let base_field = match base_codec::json_get(lobj, "device") {
+          Some(base_codec::Json::Str(db)) if db.length() == 64 => Some(db)
+          _ => match base_codec::json_get(lobj, "base") {
+            Some(base_codec::Json::Str(db)) if db.length() == 64 => Some(db)
+            _ => None
+          }
+        }
+        match (base_field, base_codec::json_get(lobj, "proof")) {
+          (Some(db), Some(base_codec::Json::Str(dp))) if dp.length() == 128 => {
+            lock_base = Some(db)
+            lock_proof_str = Some(dp)
           }
           _ => ()
         }
@@ -1079,6 +1527,7 @@ fn verify_member_credential(
       None => false
     }
   }
+  let mut verified_sub : Option[String] = None
   let res = station_mesh::admit_member_with_waiting_recovery(
     hello,
     fn(h : base_codec::Json) -> Result[station_mesh::MemberSession, (station_mesh::RefusalKind, Array[(String, base_codec::Json)])] {
@@ -1104,8 +1553,33 @@ fn verify_member_credential(
         on_device_keys_cleared=on_device_keys_cleared,
       )
     },
-    fn(_sub : String) -> Unit { () },
-    fn(_sess : station_mesh::MemberSession) -> Unit { () },
+    fn(sub : String) -> Unit {
+      verified_sub = Some(sub)
+    },
+    fn(sess : station_mesh::MemberSession) -> Unit {
+      match seen_devices {
+        Some(sd) => {
+          let verified_base : Option[String] = match last_vm {
+            Some(vm) => match (vm.lock_base, vm.lock_proof) {
+              (Some(b), Some(p)) if verify_endpoint_proof_hex(sess.workspace, b, remote_id, p) => Some(b)
+              _ => None
+            }
+            None => None
+          }
+          sd.saw(
+            now_secs.to_int64(),
+            sess.workspace,
+            sess.user_sub,
+            sess.email,
+            sess.role,
+            remote_id,
+            verified_base,
+            base_codec::json_get(hello, "lock"),
+          )
+        }
+        None => ()
+      }
+    },
     fn(sess : station_mesh::MemberSession, h : base_codec::Json) -> Result[(station_mesh::MemberSession, base_codec::Json), (station_mesh::RefusalKind, Array[(String, base_codec::Json)])] {
       let vm = match last_vm {
         Some(v) => v
@@ -1123,7 +1597,22 @@ fn verify_member_credential(
         device_keys=device_keys,
         on_device_keys_cleared=on_device_keys_cleared,
       ) {
-        Err(why) => Err((station_mesh::RefusalKind::LockRefusal(why), []))
+        Err(why) => {
+          let extras = if why == station_mesh::NOT_GIVEN_WAITING {
+            []
+          } else {
+            build_lock_refusal_extras(
+              cloud,
+              sess.workspace,
+              remote_id,
+              vm.lock_base,
+              vm.lock_proof,
+              verified_sub,
+              now_secs,
+            )
+          }
+          Err((station_mesh::RefusalKind::LockRefusal(why), extras))
+        }
         Ok(Some(lock_role)) => {
           let eff_role = if member_role_rank(lock_role) < member_role_rank(sess.role) { lock_role } else { sess.role }
           Ok((

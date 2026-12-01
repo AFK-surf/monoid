@@ -2,26 +2,15 @@
 // and station name/mark sync (`station-marks.ts`).
 
 import "base_codec"
+import "station_common"
 import "js_json"
 import "jscase"
 import "mesh_wire"
 
-pub let SYNC_RETRY_MS : Int64 = 5000.to_int64()
-pub let SYNC_RETRY_MOST_MS : Int64 = 600000.to_int64()
 pub let BODIES_OFFERED_MAX : Int = 4096
 // Bounded response payload cap (768 KiB < 1 MiB peer RPC frame limit). Node's `followPersons`
 // re-runs whenever the received prefix advances local body count, converging across rounds.
 pub let BODIES_GET_MAX_BYTES : Int = 786432
-
-pub fn next_sync_retry_ms(prev_ms : Option[Int64]) -> Int64 {
-  match prev_ms {
-    None => SYNC_RETRY_MS
-    Some(w) => {
-      let doubled = w * 2.to_int64()
-      if doubled > SYNC_RETRY_MOST_MS { SYNC_RETRY_MOST_MS } else { doubled }
-    }
-  }
-}
 
 // ── Lock sync (`lock.head`, `lock.kept`, `lock.get`, `lock.put`, `lock.offer`) ──
 
@@ -35,36 +24,6 @@ pub struct LockWriteResult {
   pub taken : Int
   pub seq : Int
   pub hash : Option[String]
-}
-
-pub struct LockDiff {
-  pub offer_to_peer : Array[LockEntryItem]
-  pub want_from_peer : Array[String]
-}
-
-pub fn compute_lock_diff(
-  mine : Array[LockEntryItem],
-  theirs_hashes : Array[String],
-) -> LockDiff {
-  let their_set : Map[String, Bool] = Map::new()
-  for i in 0..<theirs_hashes.length() {
-    their_set.set(theirs_hashes[i], true)
-  }
-  let my_set : Map[String, Bool] = Map::new()
-  let offer : Array[LockEntryItem] = []
-  for i in 0..<mine.length() {
-    my_set.set(mine[i].hash, true)
-    if !their_set.contains(mine[i].hash) {
-      offer.push(mine[i])
-    }
-  }
-  let want : Array[String] = []
-  for i in 0..<theirs_hashes.length() {
-    if !my_set.contains(theirs_hashes[i]) {
-      want.push(theirs_hashes[i])
-    }
-  }
-  LockDiff::{ offer_to_peer: offer, want_from_peer: want }
 }
 
 /// Answer all 5 workspace lock sync methods (`lock.head`, `lock.kept`, `lock.get`, `lock.put`, `lock.offer`).
@@ -679,25 +638,21 @@ pub fn mark_emoji(raw : String) -> Option[String] {
   } else {
     return None
   }
-  let cluster = str_slice_bytes(trimmed, 0, end_pos)
+  let cluster = station_common::slice_bytes_str((trimmed).to_bytes(), 0, end_pos)
   if js_json::utf16_len(cluster) > 32 {
     return None
   }
   Some(cluster)
 }
 
-fn is_lower_hex(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-}
-
 fn is_valid_glyph_icon(raw : String) -> Bool {
-  if !str_starts_with(raw, "glyph:") {
+  if !station_common::str_has_prefix(raw, "glyph:") {
     return false
   }
-  let rest = str_slice_bytes(raw, 6, raw.length())
+  let rest = station_common::slice_bytes_str((raw).to_bytes(), 6, raw.length())
   let colon = str_index_of_byte(rest, 58)
   let (name, color_opt) = if colon >= 0 {
-    (str_slice_bytes(rest, 0, colon), Some(str_slice_bytes(rest, colon + 1, rest.length())))
+    (station_common::slice_bytes_str((rest).to_bytes(), 0, colon), Some(station_common::slice_bytes_str((rest).to_bytes(), colon + 1, rest.length())))
   } else {
     (rest, None)
   }
@@ -740,10 +695,10 @@ pub fn mark_icon(raw : String) -> Option[String] {
   if is_valid_glyph_icon(raw) {
     return Some(raw)
   }
-  if raw.length() > 300 || !str_starts_with(raw, "https://") {
+  if raw.length() > 300 || !station_common::str_has_prefix(raw, "https://") {
     return None
   }
-  if str_contains(raw, "?") || str_contains(raw, "#") || str_contains(raw, "@") || str_contains(raw, "..") {
+  if station_common::str_contains(raw, "?") || station_common::str_contains(raw, "#") || station_common::str_contains(raw, "@") || station_common::str_contains(raw, "..") {
     return None
   }
   let b = raw.to_bytes()
@@ -764,13 +719,13 @@ pub fn mark_icon(raw : String) -> Option[String] {
   if slash <= 8 {
     return None
   }
-  let path = str_slice_bytes(raw, slash, raw.length())
+  let path = station_common::slice_bytes_str((raw).to_bytes(), slash, raw.length())
   // Exact prefix `/v1/icons/` (10 bytes) + 32 hex + `.` + ext
-  if !str_starts_with(path, "/v1/icons/") {
+  if !station_common::str_has_prefix(path, "/v1/icons/") {
     return None
   }
-  let file_part = str_slice_bytes(path, 10, path.length())
-  if str_contains(file_part, "/") {
+  let file_part = station_common::slice_bytes_str((path).to_bytes(), 10, path.length())
+  if station_common::str_contains(file_part, "/") {
     return None
   }
   let dot = str_index_of_byte(file_part, 46)
@@ -779,11 +734,11 @@ pub fn mark_icon(raw : String) -> Option[String] {
   }
   let fb = file_part.to_bytes()
   for i in 0..<32 {
-    if !is_lower_hex(fb[i].to_int() & 0xFF) {
+    if !station_common::is_lower_hex_byte(fb[i].to_int() & 0xFF) {
       return None
     }
   }
-  let ext = str_slice_bytes(file_part, 33, file_part.length())
+  let ext = station_common::slice_bytes_str((file_part).to_bytes(), 33, file_part.length())
   if ext == "png" || ext == "webp" || ext == "jpeg" || ext == "gif" {
     Some(raw)
   } else {
@@ -798,20 +753,6 @@ pub fn mark_record_to_json(r : MarkRecord) -> base_codec::Json {
     ("icon", base_codec::json_str(r.icon)),
     ("at", base_codec::json_int64(r.at)),
   ])
-}
-
-fn is_lower_hex64_str(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = b[i].to_int() & 0xFF
-    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
-      return false
-    }
-  }
-  true
 }
 
 pub fn mark_record_from_json(raw : base_codec::Json) -> Option[MarkRecord] {
@@ -893,19 +834,6 @@ pub fn StationMarksStore::all_records(self : StationMarksStore) -> Array[(String
   out
 }
 
-pub fn StationMarksStore::to_json(self : StationMarksStore) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = []
-  let keys = self.kept.keys()
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    match self.kept.get(k) {
-      Some(r) => fields.push((k, mark_record_to_json(r)))
-      None => ()
-    }
-  }
-  base_codec::json_obj(fields)
-}
-
 pub fn load_station_marks_from_json(
   station_id : String,
   raw_json : Option[String],
@@ -917,7 +845,7 @@ pub fn load_station_marks_from_json(
         base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
           for i in 0..<entries.length() {
             let (id, v) = entries[i]
-            if !is_lower_hex64_str(id) {
+            if !station_common::is_lower_hex_len(id, 64) {
               continue
             }
             match mark_record_from_json(v) {
@@ -997,16 +925,6 @@ pub fn StationMarksStore::change(
   Ok(rec)
 }
 
-/// Remove this station's own mark override, returning the previous record if present.
-pub fn StationMarksStore::remove_self(self : StationMarksStore) -> Option[MarkRecord] {
-  if self.station_id.length() == 0 {
-    return None
-  }
-  let prev = self.kept.get(self.station_id)
-  self.kept.remove(self.station_id)
-  prev
-}
-
 pub fn answer_marks(
   store : StationMarksStore,
   allowed_ids : Array[String],
@@ -1056,4 +974,17 @@ pub fn answer_marks(
     return Ok(base_codec::json_obj([("taken", base_codec::json_arr(taken))]))
   }
   Err("unknown stationMarks method")
+}
+
+pub fn StationMarksStore::to_json(self : StationMarksStore) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  let keys = self.kept.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.kept.get(k) {
+      Some(r) => fields.push((k, mark_record_to_json(r)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
 }

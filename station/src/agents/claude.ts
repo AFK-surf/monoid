@@ -14,7 +14,8 @@
 // - each background command and subagent is told as it starts (system/task_started, is_backgrounded; or task_updated
 //   with it later) and as it ends (task_notification, or task_updated with a final status); a subagent's own commands
 //   say owned_by_subagent. They all end with the process.
-import { link, mkdir, readdir, realpath, stat, symlink } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { link, mkdir, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { REPO_RULES_COMMAND, hookCommand, hookNode } from "./repo-rules.ts";
@@ -33,6 +34,7 @@ import { withShellCommand } from "../ops/shell-path.ts";
 import type { AgentsHost } from "./mb-agents.ts";
 import { TOOL_SERVERS, cleanEnv, unreachable, uuid, type BackgroundTask, type OpenOptions, type Profile } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 import { wall } from "../ops/fibers.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { Said, stationLang, tr } from "../ops/i18n.ts";
@@ -177,7 +179,7 @@ const RENEWED = { CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH: "1", CLAUDE_CODE_ENTRYPOINT
 /// late was waited for). Not its server-wide `alwaysLoad`: the station's tools together were 73 KB (agents/agy.ts),
 /// which its deferral rightly keeps out of every request. A subagent it starts (its Agent tool; general-purpose and
 /// Explore, same day) is listed as its parent is: the two whole in its first request (10.7 KB as the station declares
-/// them), where it had their names before, and nothing of the station's instructions, which --append-system-prompt
+/// them), where it had their names before, and nothing of the station's instructions, which --append-system-prompt-file
 /// gives the main agent alone: it is shown chat_post unsearched, untold how a chat is posted to, and its call of it
 /// is refused (`SILENT_SUBAGENTS`).
 export const CLAUDE_TOOL_LOADED = Object.freeze({ "anthropic/alwaysLoad": true });
@@ -346,8 +348,22 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     if (model !== undefined) args.push("--model", model);
     if (options.effort !== undefined) args.push("--effort", options.effort);
     // None for a session continued from a terminal: its system prompt and tools stay as they began, so its cache holds.
+    // Passed via file rather than argv so multiline instructions never hit Windows .cmd/.bat rejection or command-line limits.
     const ours = options.instructions !== "";
-    if (ours) args.push("--append-system-prompt", options.instructions);
+    if (ours) {
+      const own = join(home, "stillfail");
+      await mkdir(own, { recursive: true });
+      const instructionsFile = join(own, `${createHash("sha256").update(options.key).digest("hex").slice(0, 16)}.md`);
+      const tmp = `${instructionsFile}.${uuid()}.tmp`;
+      try {
+        await writeFile(tmp, options.instructions, { mode: 0o600 });
+        await rename(tmp, instructionsFile);
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw error;
+      }
+      args.push("--append-system-prompt-file", instructionsFile);
+    }
     args.push("--mcp-config", JSON.stringify(mcpConfig));
     if (options.textOnly) args.push("--strict-mcp-config", "--tools", "", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--no-chrome");
     if (ours) args.push("--disallowedTools", DISALLOWED.join(","));
@@ -383,6 +399,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
     // Lets the agent name its own transcript, e.g. for an independent reviewer (codex has CODEX_THREAD_ID).
     env.STILLFAIL_RUNTIME_SESSION_ID = sessionId;
+    applyGitIdentityEnv(env, options.gitIdentity);
     const localSub = !isMachine(options.profile) && !this.lent?.borrowed(options.profile) && accessKind(options.profile) === "subscription";
     if (!isMachine(options.profile)) await fileCredentialsSoon(env);
     // A machine profile runs on the machine's own login, handed over as its current token; a local subscription on its

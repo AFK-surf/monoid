@@ -173,7 +173,7 @@ test "wave17c2 DaemonRelayRanker ranks relays by RTT and retries apply_public_re
       if !o.up {
         panic("expected relay ranker outcome up=true")
       }
-      if dr.ranker.preferred_relay() != Some("https://r-fast.example/") {
+      if test_preferred_relay(dr.ranker) != Some("https://r-fast.example/") {
         panic("expected fastest relay to be preferred")
       }
     }
@@ -268,7 +268,7 @@ test "wave17c2 AsyncUpkeepRunner discovers multi-level shared clone repos, enfor
     dev: 1L,
     ino: 1L,
   }
-  let configured_git_cfg = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n\tautoDetach = false\n"
+  let configured_git_cfg = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n\tautoDetach = false\n[repack]\n\twriteBitmaps = false\n"
   let fs = station_jobs::FsPort::{
     sep: "/",
     lstat: fn(p : String) -> Option[station_jobs::FsStat] {
@@ -311,6 +311,10 @@ test "wave17c2 AsyncUpkeepRunner discovers multi-level shared clone repos, enfor
   if found_non_daily != 1 || runner.pending_count() != 1 {
     panic("expected non-daily AsyncUpkeepRunner to queue only >50-pack nested repo, got " + found_non_daily.to_string())
   }
+  let gc_args = runner.pending_cmds[0].args.join(" ")
+  if !gc_args.contains("-c repack.writeBitmaps=false") {
+    panic("expected AsyncUpkeepRunner gc args to include -c repack.writeBitmaps=false, got: " + gc_args)
+  }
   runner.clear_pending()
   // Daily pass: both `monoid` and `AFK-surf/cue` queued!
   let found_daily = runner.discover_repos(true)
@@ -320,6 +324,55 @@ test "wave17c2 AsyncUpkeepRunner discovers multi-level shared clone repos, enfor
   runner.clear_pending()
   if runner.pending_count() != 0 {
     panic("expected clear_pending to clear pending queue")
+  }
+}
+
+test "D120 repo_config_has_shared_maintenance_off requires single repack.writeBitmaps=false" {
+  let make_fs = fn(cfg : String) -> station_jobs::FsPort {
+    station_jobs::FsPort::{
+      sep: "/",
+      lstat: fn(_p : String) -> Option[station_jobs::FsStat] { None },
+      lstat_err: None,
+      stat: fn(_p : String) -> Option[station_jobs::FsStat] { None },
+      read_dir: fn(_p : String) -> Option[Array[String]] { None },
+      read_file: fn(p : String) -> Option[String] {
+        if p == "/repo/.git/config" { Some(cfg) } else { None }
+      },
+      read_bytes: fn(_p : String) -> Option[Bytes] { None },
+      read_range: fn(_p : String, _o : Int64, _l : Int64) -> Option[Bytes] { None },
+      write_file: fn(_p : String, _s : String) -> Bool { true },
+      write_bytes: fn(_p : String, _b : Bytes) -> Bool { true },
+      write_file_mode: fn(_p : String, _b : Bytes, _m : Int, _a : Bool) -> Bool { true },
+      append_file: fn(_p : String, _s : String) -> Bool { true },
+      truncate_in_place: fn(_p : String) -> Bool { true },
+      mkdir_p: fn(_p : String) -> Bool { true },
+      remove_file: fn(_p : String) -> Bool { true },
+      rmdir: fn(_p : String) -> Bool { true },
+      remove_dir_all: fn(_p : String) -> Bool { true },
+      rename: fn(_a : String, _b : String) -> Bool { true },
+      realpath: fn(p : String) -> Option[String] { Some(p) },
+      readlink: fn(_p : String) -> Option[String] { None },
+      chmod: fn(_p : String, _m : Int) -> Bool { true },
+      clone_file: None,
+      exists: fn(_p : String) -> Bool { false },
+      now_ms: fn() -> Int64 { 1000L },
+    }
+  }
+  let missing_bitmaps = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n\tautoDetach = false\n"
+  if repo_config_has_shared_maintenance_off(make_fs(missing_bitmaps), "/repo") {
+    panic("expected false when repack.writeBitmaps is missing")
+  }
+  let dup_bitmaps = missing_bitmaps + "[repack]\n\twriteBitmaps = false\n\twriteBitmaps = false\n"
+  if repo_config_has_shared_maintenance_off(make_fs(dup_bitmaps), "/repo") {
+    panic("expected false when repack.writeBitmaps is duplicated")
+  }
+  let wrong_bitmaps = missing_bitmaps + "[repack]\n\twriteBitmaps = true\n"
+  if repo_config_has_shared_maintenance_off(make_fs(wrong_bitmaps), "/repo") {
+    panic("expected false when repack.writeBitmaps is true")
+  }
+  let full_cfg = "[Maintenance]\n\tAUTO = FALSE\n[GC]\n\tauto = 0\n\tAutoDetach = false\n[Repack]\n\tWriteBitmaps = FALSE\n"
+  if !repo_config_has_shared_maintenance_off(make_fs(full_cfg), "/repo") {
+    panic("expected true when all 4 keys are present once with matching values")
   }
 }
 
@@ -412,7 +465,7 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
   cloud.set_person_chains([c_owner, c_admin, c_departed, c_other])
 
   // Real VaultStore containing a historical vault owned by departed member `u-departed`
-  let vs = station_vault::VaultStore::in_memory()
+  let vs = stub_vault_store()
   let departed_vault = form::Json::Obj([
     ("id", form::Json::Str("v-hist")),
     ("ws", form::Json::Str("ws-A")),
@@ -634,11 +687,18 @@ test "wave17c3b R2: hot handover restart rejects Windows (501) and non-launcher 
   let data_dir = "/tmp/w17c3b-daemon-test"
   let _ = mem_fs.put_text(data_dir + "/run/station.json", "{\"handoff\":1,\"pid\":4242}", 384)
 
-  // 1. Windows MUST return 501 and NEVER call send_usr2 (which calls TerminateProcess on Windows!)
-  let mut win_killed = false
-  match trigger_hot_handover_restart("win32", ops_fs, data_dir, "\\", fn(_p) { true }, fn(_p) { win_killed = true; 0 }) {
-    Err(e) => if e.status != 501 || win_killed { panic("Windows restart must return 501 without signaling") }
-    Ok(_) => panic("Windows restart must return 501")
+  // 1. Windows uses the launcher control pipe callback for verified launcher PIDs (and rejects unverified PIDs with 409).
+  let mut win_pid = 0
+  let win_data_dir = "C:\\tmp\\w17c3b-daemon-test"
+  let _ = mem_fs.put_text(win_data_dir + "\\run\\station.json", "{\"handoff\":1,\"pid\":4242}", 384)
+  match trigger_hot_handover_restart("win32", ops_fs, win_data_dir, "\\", fn(p) { p == 4242 }, fn(p) { win_pid = p; 0 }) {
+    Ok(_) => if win_pid != 4242 { panic("Windows restart must signal verified launcher PID 4242") }
+    Err(e) => panic("Windows restart must succeed via launcher pipe, got: " + e.message)
+  }
+  let mut win_wrong = false
+  match trigger_hot_handover_restart("win32", ops_fs, win_data_dir, "\\", fn(_p) { false }, fn(_p) { win_wrong = true; 0 }) {
+    Err(e) => if e.status != 409 || win_wrong { panic("Windows non-launcher PID must return 409 without signaling") }
+    Ok(_) => panic("Windows non-launcher PID must be rejected")
   }
 
   // 2. Unix non-launcher PID (PID reuse!) MUST return 409 and NEVER send SIGUSR2!

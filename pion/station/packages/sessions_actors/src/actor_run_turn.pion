@@ -319,10 +319,7 @@ pub fn ActorsGen::failed_words_k(
   e : effect::EffectError,
   k : (effect::Exit[String]) -> Unit,
 ) -> Unit {
-  let err = match asked_cause(e) {
-    Some(j) => j
-    None => base_codec::json_obj([("message", sessions_core::jstr(sessions_core::error_message(e)))])
-  }
+  let err = (asked_cause(e)).unwrap_or(base_codec::json_obj([("message", sessions_core::jstr(sessions_core::error_message(e)))]))
   self.rpc_k(a.key, "node.words", [sessions_core::jstr(how), err], fn(
     ex : effect::Exit[base_codec::Json],
   ) -> Unit {
@@ -1057,10 +1054,7 @@ pub fn ActorsGen::pending_and_format_k(
               _ => []
             }
             let text = str_or(sessions_core::str_of(sessions_core::jget(v, "text")), "")
-            let widgets = match sessions_core::jget(v, "widgets") {
-              Some(w) => w
-              None => base_codec::json_arr([])
-            }
+            let widgets = (sessions_core::jget(v, "widgets")).unwrap_or(base_codec::json_arr([]))
             k(effect::Exit::Succeeded(Some(Delivery::{ pending: pending, text: text, widgets: widgets })))
           }
           _ => k(effect::Exit::Succeeded(None))

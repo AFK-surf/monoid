@@ -24,6 +24,12 @@ priv struct PerfAux {
   ox_unplaced_val : Array[Double]
   ox_placed_epoch : Array[Int]
   ox_placed_val : Array[Double]
+  soft_min_seen : Array[Int]
+  soft_min_due : Array[Int]
+  mut room_mark_epoch : Int
+  mut room_mark_for : Int
+  room_mark_seen : Array[Int]
+  room_mark_path : Array[Int]
 }
 
 ///|
@@ -83,6 +89,12 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
         ox_unplaced_val: [],
         ox_placed_epoch: [],
         ox_placed_val: [],
+        soft_min_seen: [],
+        soft_min_due: [],
+        room_mark_epoch: 1,
+        room_mark_for: -1,
+        room_mark_seen: [],
+        room_mark_path: [],
       }
       let pair = (self, aux)
       tree_perf_auxs.val.push(pair)
@@ -115,6 +127,10 @@ fn Tree::perf_aux_clear(self : Tree) -> Unit {
     aux.ox_unplaced_val.clear()
     aux.ox_placed_epoch.clear()
     aux.ox_placed_val.clear()
+    aux.soft_min_seen.clear()
+    aux.soft_min_due.clear()
+    aux.room_mark_seen.clear()
+    aux.room_mark_path.clear()
     tree_perf_auxs.val = if arr.is_empty() { [] } else { arr.copy() }
   }
 }
@@ -135,17 +151,10 @@ fn ensure_ox_slot(epochs : Array[Int], vals : Array[Double], idx : Int) -> Unit 
 }
 
 ///|
-fn Tree::ox_invalidate(self : Tree) -> Unit {
-  match self.perf_aux_opt() {
-    Some(aux) => aux.ox_rev = aux.ox_rev + 1
-    None => ()
-  }
-}
-
-///|
 /// Run `@flex.measured_height` and invalidate `layout_mark_epoch` because `size_node -> touch`
 /// clears `dirty = false` outside `@flex.compute` without advancing `@flex.computes()`.
 fn Tree::measured_height_of(self : Tree, node : @flex.Node, width : Double) -> Double {
+  self.flush_soft_min()
   let h = @flex.measured_height(node, width)
   self.layout_marks_invalidate()
   h
@@ -154,9 +163,49 @@ fn Tree::measured_height_of(self : Tree, node : @flex.Node, width : Double) -> D
 ///|
 /// Run `@flex.measured_width` and invalidate `layout_mark_epoch` for the same reason as `measured_height_of`.
 fn Tree::measured_width_of(self : Tree, node : @flex.Node, height : Double) -> Double {
+  self.flush_soft_min()
   let w = @flex.measured_width(node, height)
   self.layout_marks_invalidate()
   w
+}
+
+///|
+/// Queue node `at` for deferred `soft_min_applied_now` before the next flex compute/measure,
+/// deduplicating repeated setter calls on the same dirty node in O(1).
+fn Tree::soft_min_queue(self : Tree, at : Int) -> Unit {
+  let aux = self.perf_aux()
+  ensure_int_slot(aux.soft_min_seen, at)
+  if aux.soft_min_seen.unsafe_get(at) == 0 {
+    aux.soft_min_seen.unsafe_set(at, 1)
+    aux.soft_min_due.push(at)
+  }
+}
+
+///|
+/// Recompute queued `soft_min` values once per dirty node right before flex layout or measurement.
+/// Pops entries and clears `soft_min_seen` before running `soft_min_applied_now` so reentrant
+/// `flush_soft_min` calls (e.g. a synchronous frame inside `on_due`) cannot read past `due` or drop
+/// newly queued slots.
+fn Tree::flush_soft_min(self : Tree) -> Unit {
+  match self.perf_aux_opt() {
+    Some(aux) => {
+      let due = aux.soft_min_due
+      if due.is_empty() {
+        return
+      }
+      let seen = aux.soft_min_seen
+      while !due.is_empty() {
+        let at = due.unsafe_pop()
+        if at >= 0 && at < seen.length() {
+          seen.unsafe_set(at, 0)
+        }
+        if at >= 0 && at < self.nodes.length() && self.nodes.unsafe_get(at).live {
+          self.soft_min_applied_now(at)
+        }
+      }
+    }
+    None => ()
+  }
 }
 
 ///|
@@ -194,7 +243,19 @@ fn Tree::layout_marks_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
       aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
+      aux.room_mark_epoch = next_epoch(aux.room_mark_epoch, aux.room_mark_seen)
       aux.ox_rev = aux.ox_rev + 1
+    }
+    None => ()
+  }
+}
+
+///|
+fn Tree::room_marks_invalidate(self : Tree) -> Unit {
+  match self.perf_aux_opt() {
+    Some(aux) => {
+      aux.room_mark_epoch = next_epoch(aux.room_mark_epoch, aux.room_mark_seen)
+      aux.room_mark_for = self.rooming
     }
     None => ()
   }
@@ -206,6 +267,7 @@ fn Tree::alone_marks_invalidate(self : Tree) -> Unit {
     Some(aux) => {
       aux.alone_epoch = next_epoch(aux.alone_epoch, aux.alone_queued_epoch)
       aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
+      aux.room_mark_epoch = next_epoch(aux.room_mark_epoch, aux.room_mark_seen)
       aux.ox_rev = aux.ox_rev + 1
     }
     None => ()
@@ -225,6 +287,7 @@ fn Tree::reparent_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
       aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
+      aux.room_mark_epoch = next_epoch(aux.room_mark_epoch, aux.room_mark_seen)
       aux.kids_seek_epoch = next_epoch(aux.kids_seek_epoch, aux.kids_seek_seen)
       aux.ox_rev = aux.ox_rev + 1
     }
@@ -239,11 +302,17 @@ fn Tree::perf_slot_recycled(self : Tree, at : Int) -> Unit {
       if at < aux.layout_mark_seen.length() {
         aux.layout_mark_seen.unsafe_set(at, 0)
       }
+      if at < aux.room_mark_seen.length() {
+        aux.room_mark_seen.unsafe_set(at, 0)
+      }
       if at < aux.alone_queued_epoch.length() {
         aux.alone_queued_epoch.unsafe_set(at, 0)
       }
       if at < aux.kids_seek_seen.length() {
         aux.kids_seek_seen.unsafe_set(at, 0)
+      }
+      if at < aux.soft_min_seen.length() {
+        aux.soft_min_seen.unsafe_set(at, 0)
       }
       aux.ox_rev = aux.ox_rev + 1
     }
@@ -454,4 +523,169 @@ fn Tree::estimate_origin_x_with_aux(self : Tree, aux : PerfAux, at : Int) -> Dou
     aux.ox_cache_flex_gen = flex_gen
   }
   self.ox_eval(aux, aux.ox_cache_epoch, at)
+}
+
+///|
+/// Revision of the tree's draw order when up to date and non-empty, or -1 when `order_due` or empty.
+pub fn Tree::order_rev(self : Tree) -> Int {
+  if self.order_due || self.order.is_empty() {
+    -1
+  } else {
+    self.work.orders
+  }
+}
+
+///|
+/// Position of live node `id` in the current draw order (`>= 0`), or -1 when `order_due`, dead, or not in `order`.
+pub fn Tree::order_pos_of(self : Tree, id : NodeId) -> Int {
+  if self.order_due || id.at < 0 || id.at >= self.nodes.length() || id.at >= self.order_of.length() {
+    return -1
+  }
+  let n = self.nodes.unsafe_get(id.at)
+  if !n.live || n.gen != id.gen {
+    return -1
+  }
+  self.order_of.unsafe_get(id.at)
+}
+
+///|
+/// Exclusive end index in `order` of the subtree rooted at draw-order position `ord`, or -1 when `order_due` or out of
+/// range.
+pub fn Tree::order_end_at(self : Tree, ord : Int) -> Int {
+  if self.order_due || ord < 0 || ord >= self.order_end.length() {
+    -1
+  } else {
+    self.order_end.unsafe_get(ord)
+  }
+}
+
+///|
+/// Bitmask flags returned by `Tree::paint_flags_of` so `Ctx::view_paint` checks liveness once per painted node and
+/// skips cold per-node getters and allocations when features are inactive.
+pub const PAINT_TURN : Int = 1
+
+///|
+pub const PAINT_GROUND_DRAWN : Int = 2
+
+///|
+pub const PAINT_ROOT_STACK : Int = 4
+
+///|
+pub const PAINT_GROWN_CUT : Int = 8
+
+///|
+pub const PAINT_LIFT : Int = 16
+
+///|
+pub const PAINT_LENS : Int = 32
+
+///|
+pub const PAINT_FADES_OR_SOFT : Int = 64
+
+///|
+pub const PAINT_STRETCH : Int = 128
+
+///|
+pub const PAINT_SECTION_SLOT : Int = 256
+
+///|
+pub const PAINT_OVER_SCRIM : Int = 512
+
+///|
+pub const PAINT_WORDS_EDGE : Int = 1024
+
+///|
+pub const PAINT_RIDES_SCROLL : Int = 2048
+
+///|
+/// Snapshot bitmask of optional paint features active on live node `id`, checked with a single liveness lookup.
+pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
+  let at = id.at
+  let nodes = self.nodes
+  if at < 0 || at >= nodes.length() {
+    return 0
+  }
+  let n = nodes.unsafe_get(at)
+  if !n.live || n.gen != id.gen {
+    return 0
+  }
+  let look = n.look
+  let mut flags = 0
+  if look.turn != 0.0 {
+    flags = flags | PAINT_TURN
+  }
+  if (!self.shown_bys.is_empty() && self.shown_bys.contains(at)) ||
+    !physical_equal(look.ground_drawn, ground_as_laid) ||
+    n.flip_in.1 != 0.0 ||
+    n.flip_across.1 != 0.0 ||
+    n.flip_round is Some(_) {
+    flags = flags | PAINT_GROUND_DRAWN
+  }
+  if n.flip_in.1 > 0.0 {
+    flags = flags | PAINT_GROWN_CUT
+  }
+  if n.lift is Some(_) {
+    flags = flags | PAINT_LIFT
+  }
+  if look.content_lens.blur > 0.05 || look.content_lens.refraction > 0.05 {
+    flags = flags | PAINT_LENS
+  }
+  if look.cut_soft ||
+    look.fades.0 > 0.0 ||
+    look.fades.1 > 0.0 ||
+    look.fades.2 > 0.0 ||
+    look.fades.3 > 0.0 {
+    flags = flags | PAINT_FADES_OR_SOFT
+  }
+  if look.stretch != 0.0 {
+    flags = flags | PAINT_STRETCH
+  }
+  if !self.section_slots.is_empty() {
+    match self.section_slots.get(at) {
+      Some((g, _, _)) if g == id.gen => flags = flags | PAINT_SECTION_SLOT
+      _ => ()
+    }
+  }
+  if n.over_scrim {
+    flags = flags | PAINT_OVER_SCRIM
+  }
+  if !self.words_edges.is_empty() {
+    match self.words_edges.get(at) {
+      Some((g, e)) if g == id.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
+      _ => ()
+    }
+  }
+  let mut p = n.parent
+  while p >= 0 && nodes.unsafe_get(p).slot {
+    p = nodes.unsafe_get(p).parent
+  }
+  if p == 0 {
+    if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+      flags = flags | PAINT_ROOT_STACK
+    }
+  } else if p > 0 {
+    let s = nodes.unsafe_get(p).parent
+    if s >= 0 && nodes.unsafe_get(s).scroll_held == p {
+      flags = flags | PAINT_RIDES_SCROLL
+    }
+  }
+  flags
+}
+
+///|
+/// Like `Tree::each_drawn_laid_or_past`, also passing each visited node's index in `order` directly without a wrapper
+/// closure or per-node `order_pos_of` lookup.
+pub fn Tree::each_drawn_laid_or_past_ord(
+  self : Tree,
+  f : (Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  draws? : (Content) -> Bool,
+  offsets? : (Content) -> Bool,
+  draws_rev? : Int = -1,
+) -> Unit {
+  self.each_drawn_in_order(
+    f,
+    drawing?=draws,
+    offsets?,
+    drawing_rev=draws_rev,
+  )
 }

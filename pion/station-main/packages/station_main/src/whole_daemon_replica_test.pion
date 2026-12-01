@@ -6,6 +6,7 @@
 // - Disjoint `event_id` (`17L << 32 .. 18L << 32`) and `MuxToken` (`5400..5401`) invariants.
 
 import "base_codec"
+import "station_common"
 import "station_cloud"
 import "station_pool"
 import "station_replica"
@@ -142,7 +143,7 @@ test "whole_daemon_replica: CloudStore full_memberships workspace and peer isola
   let peer_ok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let peer_other_ws = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let peer_revoked = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws_alpha_01", self_id, [peer_ok], mem)
   wdr_assert(replica_peer_in_workspace(cloud, peer_ok, "ws_alpha_01", 1700000000.0), "member peer admitted in own workspace")
   wdr_assert(!replica_peer_in_workspace(cloud, peer_other_ws, "ws_alpha_01", 1700000000.0), "cross-workspace peer rejected")
@@ -153,7 +154,7 @@ test "whole_daemon_replica: CloudStore full_memberships workspace and peer isola
 
 test "whole_daemon_replica: SFB1 seal -> open roundtrip and AAD tamper rejection" {
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  let enc_key = match w17e4d_hex_to_bytes32(key_hex) {
+  let enc_key = match upd_restore_hex_to_bytes32(key_hex) {
     Some(k) => k
     None => panic("invalid test key")
   }
@@ -220,7 +221,7 @@ test "whole_daemon_replica: P0-4 TS SFB1 head KAT (originTag AAD) cross-engine i
   // Exact ciphertext produced by Node `station/src/replica/crypto.ts` `seal` with
   // `origin = hmacHex(encKey, "origin:" + origin).slice(0, 32)` (s3.ts:780,602).
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  let enc_key = match w17e4d_hex_to_bytes32(key_hex) {
+  let enc_key = match upd_restore_hex_to_bytes32(key_hex) {
     Some(k) => k
     None => panic("invalid KAT key")
   }
@@ -546,7 +547,7 @@ test "whole_daemon_replica: R3 P0-1 sources_missing, P1-2 streaming S3 SFB1, P1-
 
   // P1-2: streaming SFB1 sealed_len matches Sfb1StreamSealer output byte-for-byte & roundtrips
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  let enc_key = match w17e4d_hex_to_bytes32(key_hex) {
+  let enc_key = match upd_restore_hex_to_bytes32(key_hex) {
     Some(k) => k
     None => panic("bad key")
   }
@@ -1322,7 +1323,7 @@ test "whole_daemon_replica: W3-E list-type=2 request signs Host for path-style, 
   wdr_assert(wdr_header(h1, "x-amz-content-sha256") == Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), "GET signs the empty payload")
   let mut hosts = 0
   for i in 0..<h1.length() {
-    if replica_ascii_lower(h1[i].0) == "host" {
+    if station_common::ascii_lower(h1[i].0) == "host" {
       hosts = hosts + 1
     }
   }

@@ -1,3 +1,4 @@
+import "station_common"
 // Production pure-Pion `roles:rig` daemon plugin (`stillfail-station-pion run ...`),
 // built on the shared `daemon_core` transport & lifecycle core and assembling `station_store`,
 // `station_rules_bridge`, `station_jobs`, `station_vault`, and `station_rig` aligned with
@@ -65,6 +66,13 @@ struct RigRuntimeState {
   vault_id_to_ev : Map[String, Int64]
   active_vault_ev_ids : Array[Int64]
   active_put_streams : Map[Int64, StreamPutCtx]
+  peer_http : RigPeerHttpProxy
+  rig_recheck_dirty : Array[Bool]
+  rig_load_failed : Array[Bool]
+  rig_can_migrate : Array[Bool]
+  rig_grants_store : station_rig::RigGrantsStore
+  mut next_grants_retry_ms : Int64
+  prev_rig_owners : Map[String, String]
   prev_peers_by_ws : Map[String, Array[String]]
   prev_workspaces : Array[String]
   finish_vault_run : (ActiveVaultRun) -> Unit
@@ -186,6 +194,10 @@ fn extract_zstd_sync_put(line : String, bin_opt : Option[Bytes]) -> Option[Bytes
   }
 }
 
+fn rig_daemon_accept_peer_http() -> Bool {
+  true
+}
+
 /// Entrypoint for `stillfail-station-pion run ...` (roles:rig).
 pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
   let mut state_opt : Option[RigRuntimeState] = None
@@ -194,8 +206,10 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     role_name: "rig",
     hears_outside: false,
     has_mesh_directory: false,
-    accept_peer_http: false,
+    accept_peer_http: rig_daemon_accept_peer_http(),
     accept_admin_alpn: false,
+    outside_reaches: None,
+    outside_has_peer: None,
     validate_mode: fn(
       data : String,
       ops_fs : station_ops::OpsFs,
@@ -238,10 +252,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       }
 
       let rig_enqueue_tell = fn(peer : String, ws : String, request : base_codec::Json) -> Unit {
-        let method = match base_codec::json_get(request, "method") {
-          Some(base_codec::Json::Str(m)) => m
-          _ => ""
-        }
+        let method = station_common::json_str_field(request, "method").unwrap_or("")
         if !station_mesh::is_rig_tell(method) {
           return
         }
@@ -349,27 +360,36 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         base_codec::json_obj(fields)
       }
 
+      let rig_recheck_dirty : Array[Bool] = [false]
+      let rig_load_failed : Array[Bool] = [false]
+      let rig_can_migrate : Array[Bool] = [!ctx.has_predecessor()]
+      let rig_grants_store = station_whole::open_os_rig_grants_store(data, sep=sep)
+      let rig_crypto = station_rig::default_rig_crypto()
       let rig_grants = station_rig::RigGrants::new(station_rig::GrantsDeps::{
         read_text: fn() -> Option[String] {
-          match ops_fs.read_text(grants_path) {
-            Ok(t) => Some(t)
-            Err(_) => None
+          match rig_grants_store.load_and_migrate(rig_can_migrate[0], rig_crypto.lock_crypto) {
+            Ok(text_opt) => {
+              rig_load_failed[0] = false
+              text_opt
+            }
+            Err(msg) => {
+              rig_load_failed[0] = true
+              ctx.log("failed to read grants.json (fail-closed): " + msg)
+              None
+            }
           }
         },
-        write_text: fn(text : String) -> Unit {
-          write_seq = write_seq + 1
-          match station_ops::write_private(
-            ops_fs,
-            grants_path,
-            text.to_bytes(),
-            self_pid,
-            write_seq,
-            sep=sep,
-          ) {
-            Ok(_) => last_grants_write_err = None
-            Err(_) => {
-              last_grants_write_err = Some("failed to write grants.json")
-              ctx.log("failed to persist grants.json")
+        write_text: fn(text : String) -> Result[Unit, String] {
+          match rig_grants_store.save_text(text) {
+            Ok(_) => {
+              last_grants_write_err = None
+              Ok(())
+            }
+            Err(e) => {
+              let msg = "failed to write grants.json: " + e
+              last_grants_write_err = Some(msg)
+              ctx.log(msg)
+              Err(msg)
             }
           }
         },
@@ -442,21 +462,22 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           out
         },
         ended: fn(e : station_rig::Ended) -> Unit {
+          rig_recheck_dirty[0] = true
           let payload = build_rig_changed_payload(e.workspace, Some(e))
           rig_enqueue_tell(e.station, e.workspace, payload)
         },
-        cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit {},
+        cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit {
+          rig_recheck_dirty[0] = true
+        },
         changed: fn(ws : String) -> Unit {
+          rig_recheck_dirty[0] = true
           let payload = build_rig_changed_payload(ws, None)
           let w_s = (host_shim::wall_ms() / 1000L).to_double()
           let ms = cloud.memberships(w_s)
           for mi in 0..<ms.length() {
             if ms[mi].workspace == ws {
               for pi in 0..<ms[mi].peers.length() {
-                let pid = match base_codec::json_get(ms[mi].peers[pi], "id") {
-                  Some(base_codec::Json::Str(s)) => s
-                  _ => ""
-                }
+                let pid = station_common::json_str_field(ms[mi].peers[pi], "id").unwrap_or("")
                 if pid.length() > 0 && pid != station_key.id {
                   rig_enqueue_tell(pid, ws, payload)
                 }
@@ -465,8 +486,11 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           }
         },
         held: ctx.has_predecessor(),
-        crypto: station_rig::default_rig_crypto(),
+        crypto: rig_crypto,
       })
+      if rig_load_failed[0] {
+        rig_grants.load_failed = true
+      }
 
       let cmd_log_path = nodepath::join(sep, [data, "rig", "commands.log"])
       let cmd_log = station_rig::CommandLog::new(cmd_log_path, sys_command_log_backend(jobs_fs))
@@ -488,30 +512,12 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
               None => None
             }
           },
-          on_pending_lock: fn(ws : String, hash : String) -> Unit {
-            let is_home = cloud.is_home(Some(ws))
-            if is_home {
-              if cloud.chain(ws=None) is None && cloud.pending_lock(ws=None) is None {
-                let p = station_cloud::pending_lock_path(data, sep=sep)
-                write_seq = write_seq + 1
-                let body = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(hash))]))
-                let _ = station_ops::write_private(ops_fs, p, body.to_bytes(), self_pid, write_seq, sep=sep)
-              }
-            } else if cloud.chain(ws=Some(ws)) is None && cloud.pending_lock(ws=Some(ws)) is None {
-              let p = station_cloud::joined_pending_path(data, ws, sep=sep)
-              write_seq = write_seq + 1
-              let body = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(hash))]))
-              let _ = station_ops::write_private(ops_fs, p, body.to_bytes(), self_pid, write_seq, sep=sep)
-            }
+          on_pending_lock: fn(ws : String, hash : String) -> Result[Unit, String] {
+            write_seq = write_seq + 1
+            persist_rig_pending_lock(cloud, ops_fs, data, sep, self_pid, write_seq, ws, hash)
           },
-          on_full_pending: fn(ws : String, at_s : Int64) -> Unit {
-            match cloud.state {
-              Some(st) => {
-                st.full_pending.set(ws, at_s)
-                let _ = cloud.save_state()
-              }
-              None => ()
-            }
+          on_full_pending: fn(ws : String, at_s : Int64) -> Result[Unit, String] {
+            persist_rig_full_pending(cloud, ws, at_s)
           },
           on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
             Err("rig.join requires live control-plane enrollment")
@@ -905,6 +911,13 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         vault_id_to_ev: vault_id_to_ev,
         active_vault_ev_ids: active_vault_ev_ids,
         active_put_streams: Map::new(),
+        peer_http: RigPeerHttpProxy::new(),
+        rig_recheck_dirty: rig_recheck_dirty,
+        rig_load_failed: rig_load_failed,
+        rig_can_migrate: rig_can_migrate,
+        rig_grants_store: rig_grants_store,
+        next_grants_retry_ms: 0L,
+        prev_rig_owners: snapshot_rig_owners(cloud, (host_shim::wall_ms() / 1000L).to_double()),
         prev_peers_by_ws: prev_peers_by_ws,
         prev_workspaces: prev_workspaces,
         finish_vault_run: finish_vault_run,
@@ -974,8 +987,12 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                       st.vault_grants,
                       st.load_json_fn,
                       st.dispatch_hooks,
+                      rig_adds=Some(ctx.rig_adds),
                     )
                     ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
+                    if st.peer_http.proxy_streams.length() > 0 {
+                      st.peer_http.recheck_streams(ctx, st.rig, (host_shim::wall_ms() / 1000L).to_double(), false)
+                    }
                   }
                   Err(msg) => {
                     let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
@@ -998,8 +1015,12 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                 st.vault_grants,
                 st.load_json_fn,
                 st.dispatch_hooks,
+                rig_adds=Some(ctx.rig_adds),
               )
               ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
+              if st.peer_http.proxy_streams.length() > 0 {
+                st.peer_http.recheck_streams(ctx, st.rig, (host_shim::wall_ms() / 1000L).to_double(), false)
+              }
             }
           }
         }
@@ -1033,7 +1054,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             return StreamStartAction::BufferBinary(station_jobs::REMOTE_CHUNK + 65536)
           }
           let now_ms = host_shim::wall_ms()
-          let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current)
+          let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
           match begin_streaming_file_put(roster, auth.remote_id, auth.env, st.rig, st.remote_mgr, now_ms) {
             Ok(put_ctx) => {
               st.active_put_streams.set(sid, put_ctx)
@@ -1082,15 +1103,36 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         None => ()
       }
     },
-    on_peer_http_open: fn(_ctx : DaemonCtx, _sid : Int64, _remote_id : String, _alpn : String, _is_front : Bool) -> Result[Unit, String] {
-      Err("peer_http not supported on rig")
+    on_peer_http_open: fn(ctx : DaemonCtx, sid : Int64, remote_id : String, alpn : String, is_front : Bool) -> Result[Unit, String] {
+      match state_opt {
+        Some(st) => st.peer_http.on_open(ctx, sid, remote_id, alpn, is_front)
+        None => Err("rig runtime not initialized")
+      }
     },
-    on_peer_http_data: fn(_ctx : DaemonCtx, _sid : Int64, _chunk : Bytes) -> Result[Unit, String] {
-      Err("peer_http not supported on rig")
+    on_peer_http_data: fn(ctx : DaemonCtx, sid : Int64, chunk : Bytes) -> Result[Unit, String] {
+      match state_opt {
+        Some(st) => st.peer_http.on_data(ctx, st.rig, st.door_srv.port(), sid, chunk)
+        None => Err("rig runtime not initialized")
+      }
     },
-    on_peer_http_end: fn(_ctx : DaemonCtx, _sid : Int64) -> Unit {},
-    on_peer_http_close: fn(_ctx : DaemonCtx, _sid : Int64) -> Unit {},
-    on_peer_http_writable: fn(_ctx : DaemonCtx, _sid : Int64) -> Unit {},
+    on_peer_http_end: fn(ctx : DaemonCtx, sid : Int64) -> Unit {
+      match state_opt {
+        Some(st) => st.peer_http.on_end(ctx, sid)
+        None => ()
+      }
+    },
+    on_peer_http_close: fn(ctx : DaemonCtx, sid : Int64) -> Unit {
+      match state_opt {
+        Some(st) => st.peer_http.on_close(ctx, sid)
+        None => ()
+      }
+    },
+    on_peer_http_writable: fn(ctx : DaemonCtx, sid : Int64) -> Unit {
+      match state_opt {
+        Some(st) => st.peer_http.on_writable(ctx, sid)
+        None => ()
+      }
+    },
     on_admin_conn_open: fn(_ctx : DaemonCtx, _conn_id : Int64, _remote_id : String, _is_front : Bool) -> Unit {},
     on_admin_conn_close: fn(_ctx : DaemonCtx, _conn_id : Int64) -> Unit {},
     on_alpn_line_rpc: None,
@@ -1156,7 +1198,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         None => ()
       }
     },
-    on_extra_host_event: fn(_ctx : DaemonCtx, ev : DaemonExtraEvent) -> Unit {
+    on_extra_host_event: fn(ctx : DaemonCtx, ev : DaemonExtraEvent) -> Unit {
       match state_opt {
         Some(st) => {
           match ev {
@@ -1164,7 +1206,9 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.door_srv.handle_done(tok, d, st.door_cb)
             }
-            DaemonExtraEvent::RoleDone(_, _) => ()
+            DaemonExtraEvent::RoleDone(tok, d) => {
+              st.peer_http.on_role_done(ctx, tok, d)
+            }
           }
         }
         None => ()
@@ -1210,7 +1254,12 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                     station_store::lookup_job_started_at(st.store.db, jid)
                   }),
                 )
+                st.rig_can_migrate[0] = true
                 st.rig.grants.reload()
+                if st.rig_load_failed[0] {
+                  st.rig.grants.load_failed = true
+                }
+                let _ = sync_rig_workspace_memberships(ctx.cloud, st.rig, st.prev_rig_owners, (w_now / 1000L).to_double())
               }
               ctx.mark_role_ready()
               if ctx.announce_mcp_port(dport) {
@@ -1228,6 +1277,23 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           st.rig.grants.tick()
+          if st.rig.grants.load_failed && !st.rig.grants.held() && now >= st.next_grants_retry_ms {
+            st.next_grants_retry_ms = now + 5000L
+            let lc = station_rig::default_rig_crypto().lock_crypto
+            if st.rig.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] {
+              st.rig_grants_store.load_and_migrate(st.rig_can_migrate[0], lc)
+            }) {
+              st.rig_load_failed[0] = false
+              let _ = sync_rig_workspace_memberships(ctx.cloud, st.rig, st.prev_rig_owners, (wall / 1000L).to_double())
+              ctx.log("recovered rig grants.json from prior load failure")
+            }
+          }
+          if st.rig_recheck_dirty[0] {
+            st.rig_recheck_dirty[0] = false
+            if st.peer_http.proxy_streams.length() > 0 {
+              st.peer_http.recheck_streams(ctx, st.rig, (wall / 1000L).to_double(), false)
+            }
+          }
           let _ = st.job_mgr.tick_stops(wall)
           let _ = st.job_mgr.poll_followed(wall)
           if ctx.is_role_ready() {
@@ -1294,6 +1360,8 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     on_cloud_changed: fn(ctx : DaemonCtx, w_s : Int64, w_ms : Int64, connected : Bool) -> Unit {
       match state_opt {
         Some(st) => {
+          let _ = sync_rig_workspace_memberships(ctx.cloud, st.rig, st.prev_rig_owners, w_s.to_double())
+          st.peer_http.recheck_streams(ctx, st.rig, w_s.to_double(), ctx.cloud.peers_current || ctx.cloud.removed())
           if !connected {
             if ctx.cloud.removed() {
               for wi in 0..<st.prev_workspaces.length() {
@@ -1368,9 +1436,10 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     },
     on_carried: fn(_ctx : DaemonCtx, _v : base_codec::Json) -> Unit { () },
     on_handover_start: fn(_ctx : DaemonCtx) -> Result[Unit, String] { Ok(()) },
-    on_shutdown: fn(_ctx : DaemonCtx) -> Unit {
+    on_shutdown: fn(ctx : DaemonCtx) -> Unit {
       match state_opt {
         Some(st) => {
+          st.peer_http.close_all(ctx)
           for vi in 0..<st.active_vault_ev_ids.length() {
             match st.active_vault_runs.get(st.active_vault_ev_ids[vi]) {
               Some(run) => {
@@ -1416,6 +1485,7 @@ fn handle_peer_rpc_line(
   vault_grants : station_vault::GrantStore,
   load_json_fn : () -> base_codec::Json,
   hooks : RigDispatchHooks,
+  rig_adds : Option[station_rig::RigAdds] = None,
 ) -> (Bytes, Option[StreamFilePlan]) {
   let parsed = match base_codec::json_parse(line) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -1428,7 +1498,7 @@ fn handle_peer_rpc_line(
     Err(e) => return (station_mesh::encode_peer_answer_err(e, v2_bytes), None)
   }
   let now_ms = host_shim::wall_ms()
-  let roster = build_cloud_roster(cloud, (now_ms / 1000L).to_double(), peers_current)
+  let roster = build_cloud_roster(cloud, (now_ms / 1000L).to_double(), peers_current, rig_adds=rig_adds)
   match dispatch_rig_peer_rpc_ext(
     roster,
     remote_id,

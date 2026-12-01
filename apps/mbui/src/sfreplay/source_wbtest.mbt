@@ -36,10 +36,12 @@ test "a new flow does not subscribe the previous flow's held topics" {
   @sfbase.reset()
   @core.Replay::detach()
   @core.client.reset()
+  @ui.host_let_go()
 }
 
 ///|
 test "a run from before the stations' rows: the app's rows, a station and a part read out of its stations, made once" {
+  let _ = @ui.Tester::new(fn(_) {  })
   @core.client.reset()
   let src = source()
   let r = @core.Replay::parse((
@@ -92,6 +94,7 @@ test "a run from before the stations' rows: the app's rows, a station and a part
 
 ///|
 test "a run from before the accounts' rows: the list's rows and one account read out of its accounts whole, made once, held with them" {
+  let _ = @ui.Tester::new(fn(_) {  })
   @core.client.reset()
   let src = source()
   let r = @core.Replay::parse((
@@ -139,6 +142,7 @@ test "a run from before the accounts' rows: the list's rows and one account read
 
 ///|
 test "a run from before the connects' rows: one connect and its choice's sessions read out of its connects whole, made once, held with them" {
+  let _ = @ui.Tester::new(fn(_) {  })
   @core.client.reset()
   let src = source()
   let r = @core.Replay::parse((
@@ -199,4 +203,5 @@ test "a replay keeps what its run's app kept: the lists with MBUI_HAVE_SAME, a c
   assert_true(lists > 0 && chats == 0)
   let (lists, chats) = kept([("MBUI_HAVE_SAME", "1"), ("MBUI_KEEP_CHAT", "1")])
   assert_true(lists > 0 && chats == 4)
+  let _ = @ui.Tester::new(fn(_) {  })
 }

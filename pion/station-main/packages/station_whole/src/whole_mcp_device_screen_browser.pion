@@ -42,6 +42,7 @@ import "station_screens"
 import "station_store"
 import "station_sys"
 import "station_tools"
+import "station_common"
 
 pub let SIGNIN_PENDING_SECS : Int64 = 86400L
 pub let SIGNIN_HELD_MS : Int64 = 900000L // 15 * 60_000 ms
@@ -77,7 +78,7 @@ pub fn normalize_open_browser_url(raw : String) -> Result[String, String] {
   if trimmed.length() == 0 {
     return Ok(station_browser::BLANK_PAGE)
   }
-  let lower = dsb_ascii_lower(trimmed)
+  let lower = station_common::ascii_lower(trimmed)
   if lower.starts_with("javascript:")
   || lower.starts_with("data:")
   || lower.starts_with("file:")
@@ -94,58 +95,12 @@ pub fn normalize_open_browser_url(raw : String) -> Result[String, String] {
   }
 }
 
-fn dsb_ascii_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<raw.length() {
-    let c = raw[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32) as Byte)
-    } else {
-      sb.write_byte(raw[i])
-    }
-  }
-  sb.to_string()
-}
-
-fn dsb_join(items : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<items.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(items[i])
-  }
-  sb.to_string()
-}
-
 fn dsb_arg_str(args : base_codec::Json, key : String) -> Option[String] {
   match base_codec::json_get(args, key) {
     Some(base_codec::Json::Str(s)) => {
       let t = s.trim()
       if t.length() > 0 { Some(t) } else { None }
     }
-    _ => None
-  }
-}
-
-fn dsb_arg_raw_str(args : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn dsb_arg_bool(args : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
-fn dsb_arg_num(args : base_codec::Json, key : String) -> Option[Double] {
-  match base_codec::json_get(args, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d)
     _ => None
   }
 }
@@ -208,15 +163,15 @@ pub fn patch_signin_ask_body(
 /// Build the `card_outbox` `outcome` payload for a `signin` card (`signin.ts:#outcome`).
 pub fn signin_outcome_json(body : base_codec::Json) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = []
-  match json_field_str(body, "status") {
+  match station_common::json_str_field(body, "status") {
     Some(s) => fields.push(("status", base_codec::json_str(s)))
     None => ()
   }
-  match json_field_str(body, "why") {
+  match station_common::json_str_field(body, "why") {
     Some(w) if w.length() > 0 => fields.push(("why", base_codec::json_str(w)))
     _ => ()
   }
-  match json_field_str(body, "said") {
+  match station_common::json_str_field(body, "said") {
     Some(s) if s.length() > 0 => fields.push(("said", base_codec::json_str(s)))
     _ => ()
   }
@@ -224,11 +179,11 @@ pub fn signin_outcome_json(body : base_codec::Json) -> base_codec::Json {
     Some(base_codec::Json::Bool(k)) => fields.push(("keep", base_codec::json_bool(k)))
     _ => ()
   }
-  match json_field_str(body, "save") {
+  match station_common::json_str_field(body, "save") {
     Some(sv) if sv.length() > 0 => fields.push(("save", base_codec::json_str(sv)))
     _ => ()
   }
-  match json_field_str(body, "kept") {
+  match station_common::json_str_field(body, "kept") {
     Some(kp) if kp.length() > 0 => fields.push(("kept", base_codec::json_str(kp)))
     _ => ()
   }
@@ -256,8 +211,8 @@ pub fn end_signin_asks_for_archived_session_tx(
     }
   }
   for i in 0..<rows.length() {
-    let id = match rows[i].get("id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-    let raw = match rows[i].get("body") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    let id = sql_row_str(rows[i], "id")
+    let raw = sql_row_str(rows[i], "body")
     if id.length() == 0 {
       continue
     }
@@ -274,11 +229,8 @@ pub fn end_signin_asks_for_archived_session_tx(
     }
     if updated > 0 {
       ended_ids.push(id)
-      let tid_opt : Option[Int64] = match base_codec::json_get(next_body, "thread") {
-        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-        _ => None
-      }
-      let cts_opt = json_field_str(next_body, "cardTs")
+      let tid_opt : Option[Int64] = station_common::json_int64_field(next_body, "thread")
+      let cts_opt = station_common::json_str_field(next_body, "cardTs")
       match (tid_opt, cts_opt) {
         (Some(tid), Some(cts)) if tid > 0L && cts.length() > 0 => {
           match station_store::install_card_outbox(txdb) {
@@ -331,30 +283,6 @@ pub struct DsbStorePort {
   pub vault_held_browser : (String, String, Int64) -> Option[String]
 }
 
-pub struct DsbMemStoreState {
-  pub sessions : Map[String, DsbSessionInfo]
-  pub asks : Map[String, (String, String, String)] // id -> (session, status, raw_body)
-  pub card_edits : Array[(Int64, String, String, Bool)] // (thread, card_ts, outcome_json, close)
-  pub closed_cards : Array[(Int64, String)] // (thread, card_ts)
-  pub notices : Array[(String, String)] // (session, text)
-  pub vault_held : Map[String, String] // (session + "\x00" + site) -> message
-  pub open_card_threads : Map[Int64, Bool] // thread -> has unanswered card (`CARD_OCCUPIED`)
-  pub thread_sse_events : Array[base_codec::Json] // emitted `"thread"` SSE payloads
-}
-
-pub fn DsbMemStoreState::new() -> DsbMemStoreState {
-  DsbMemStoreState::{
-    sessions: Map::new(),
-    asks: Map::new(),
-    card_edits: [],
-    closed_cards: [],
-    notices: [],
-    vault_held: Map::new(),
-    open_card_threads: Map::new(),
-    thread_sse_events: [],
-  }
-}
-
 /// Build the `"thread"` SSE payload matching `client/core-ts/src/station/sync.ts:2321-2325`
 /// (`{"id": <thread_id>, "entries": [<entry>]}`).
 pub fn signin_thread_sse_payload(tid : Int64, entry_j : base_codec::Json) -> base_codec::Json {
@@ -362,117 +290,6 @@ pub fn signin_thread_sse_payload(tid : Int64, entry_j : base_codec::Json) -> bas
     ("id", sql_db::int64_to_json(tid)),
     ("entries", base_codec::json_arr([entry_j])),
   ])
-}
-
-/// Pure in-memory `DsbStorePort` (zero SQLite FFI, zero OS FFI) wired to `agents.hub` so unit
-/// tests verify `SessionActor::enqueue_internal_notice` + `closed_cards` + unknown JSON preservation.
-pub fn DsbStorePort::in_memory(
-  mem : DsbMemStoreState,
-  agents : WholeAgents,
-) -> DsbStorePort {
-  DsbStorePort::{
-    get_session_info: fn(session : String) -> Result[Option[DsbSessionInfo], String] {
-      Ok(mem.sessions.get(session))
-    },
-    sync_ws_devices: fn(_ws : String, _devices : DevicesOsRuntime, _rig_ids : Map[String, Bool]) -> Result[Unit, String] {
-      Ok(())
-    },
-    get_signin_ask: fn(id : String) -> Result[Option[(String, String)], String] {
-      match mem.asks.get(id) {
-        Some((_, st_s, raw)) => Ok(Some((st_s, raw)))
-        None => Ok(None)
-      }
-    },
-    list_open_signin_asks: fn(session : String) -> Result[Array[(String, String)], String] {
-      let out : Array[(String, String)] = []
-      let ks = mem.asks.keys()
-      for i in 0..<ks.length() {
-        match mem.asks.get(ks[i]) {
-          Some((sess, st_s, raw)) => {
-            if sess == session && is_open_signin_status(st_s) {
-              out.push((ks[i], raw))
-            }
-          }
-          None => ()
-        }
-      }
-      Ok(out)
-    },
-    insert_signin_ask: fn(
-      id : String,
-      session : String,
-      _owner : String,
-      status : String,
-      raw_body : String,
-      tid : Int64,
-      card_ts : String,
-      text : String,
-      card_json : String,
-      now_ms : Int64,
-    ) -> Result[Unit, String] {
-      match mem.open_card_threads.get(tid) {
-        Some(true) => return Err("CARD_OCCUPIED: this thread already has an unanswered card")
-        _ => ()
-      }
-      mem.asks.set(id, (session, status, raw_body))
-      mem.open_card_threads.set(tid, true)
-      let card_parsed = match base_codec::json_parse(card_json) {
-        base_codec::JsonParseResult::Ok(j) => j
-        _ => base_codec::json_obj([])
-      }
-      let entry_j = base_codec::json_obj([
-        ("thread", sql_db::int64_to_json(tid)),
-        ("n", sql_db::int64_to_json(1L)),
-        ("kind", base_codec::json_str("message")),
-        ("ts", base_codec::json_str(card_ts)),
-        ("authorKind", base_codec::json_str("agent")),
-        ("author", base_codec::json_str(session)),
-        ("text", base_codec::json_str(text)),
-        ("card", card_parsed),
-        ("at", sql_db::int64_to_json(now_ms)),
-      ])
-      mem.thread_sse_events.push(signin_thread_sse_payload(tid, entry_j))
-      Ok(())
-    },
-    settle_signin_ask: fn(
-      id : String,
-      next_body : base_codec::Json,
-      close_card : Bool,
-      _now_ms : Int64,
-    ) -> Result[Unit, String] {
-      let next_status = match json_field_str(next_body, "status") { Some(s) => s, None => "ended" }
-      let session = match json_field_str(next_body, "session") { Some(s) => s, None => "" }
-      mem.asks.set(id, (session, next_status, base_codec::json_stringify(next_body)))
-      let tid_opt : Option[Int64] = match base_codec::json_get(next_body, "thread") {
-        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-        _ => None
-      }
-      let cts_opt = json_field_str(next_body, "cardTs")
-      match (tid_opt, cts_opt) {
-        (Some(tid), Some(cts)) if tid > 0L && cts.length() > 0 => {
-          mem.card_edits.push((tid, cts, base_codec::json_stringify(signin_outcome_json(next_body)), close_card))
-          if close_card {
-            mem.closed_cards.push((tid, cts))
-          }
-        }
-        _ => ()
-      }
-      Ok(())
-    },
-    notify_session_internal: fn(session : String, notice : String, _now_ms : Int64) -> Unit {
-      mem.notices.push((session, notice))
-      match mem.sessions.get(session) {
-        Some(si) if !si.archived => {
-          let actor = agents.hub.ensure_actor(session, si.runtime)
-          actor.enqueue_internal_notice(notice)
-        }
-        _ => ()
-      }
-    },
-    vault_held_browser: fn(session : String, site : String, _now_ms : Int64) -> Option[String] {
-      mem.vault_held.get(session + "\x00" + site)
-    },
-  }
 }
 
 /// Production SQLite `DsbStorePort` backed by `WholeStore`, `card_outbox`, `drain_card_outbox_once`,
@@ -509,8 +326,8 @@ pub fn DsbStorePort::sqlite(
       ) {
         Ok(Some(tr)) => {
           match tr.get("tid") { Some(base_codec::Json::Num(d, _)) => tid_opt = Some(d.to_int64()), _ => () }
-          let ch = match tr.get("ch") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let tts = match tr.get("tts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let ch = sql_row_str(tr, "ch")
+          let tts = sql_row_str(tr, "tts")
           if ch.length() > 0 { addr_opt = Some(ch + "/" + tts) }
         }
         _ => ()
@@ -542,8 +359,8 @@ pub fn DsbStorePort::sqlite(
         [base_codec::json_str(id)],
       ) {
         Ok(Some(r)) => {
-          let st_s = match r.get("status") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let raw = match r.get("body") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let st_s = sql_row_str(r, "status")
+          let raw = sql_row_str(r, "body")
           Ok(Some((st_s, raw)))
         }
         Ok(None) => Ok(None)
@@ -563,8 +380,8 @@ pub fn DsbStorePort::sqlite(
         Ok(rs) => {
           let out : Array[(String, String)] = []
           for i in 0..<rs.length() {
-            let id = match rs[i].get("id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-            let raw = match rs[i].get("body") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let id = sql_row_str(rs[i], "id")
+            let raw = sql_row_str(rs[i], "body")
             if id.length() > 0 { out.push((id, raw)) }
           }
           Ok(out)
@@ -589,22 +406,7 @@ pub fn DsbStorePort::sqlite(
         Err(e) => return Err(e)
       }
       let _ = ensure_signin_asks_schema(st.db)
-      let msg = station_store::NewMessage::{
-        thread: tid,
-        ts: Some(card_ts),
-        author_kind: "agent",
-        author: session,
-        agent_identity: None,
-        text: Some(text),
-        attachments: None,
-        quotes: None,
-        declared: None,
-        client: None,
-        card: Some(card_json),
-        options: None,
-        proposal: None,
-        at: now_ms,
-      }
+      let msg = new_message(tid, "agent", session, now_ms, ts=Some(card_ts), text=Some(text), card=Some(card_json))
       // Single atomic SQLite transaction: check `CARD_OCCUPIED` + insert card message + `signin_asks` row!
       let inserted_n : Int64 = match st.db.tx(fn(txdb : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
         let occupied = match txdb.first(
@@ -660,21 +462,7 @@ pub fn DsbStorePort::sqlite(
         ("card", card_parsed),
         ("at", sql_db::int64_to_json(now_ms)),
       ])
-      let ev_target = station_api::EventTarget::{
-        lang: None,
-        viewer: None,
-        device: None,
-        email: None,
-        workspace: None,
-        subs: None,
-        read_only: None,
-        managers: None,
-        vault: None,
-        sees_ws: None,
-        sees_session: Some(session),
-        sees_thread: Some(tid.to_int()),
-        sees_job: None,
-      }
+      let ev_target = station_api::EventTarget::with(sees_session=Some(session), sees_thread=Some(tid.to_int()))
       let _ = events.emit(
         "thread",
         signin_thread_sse_payload(tid, entry_j),
@@ -784,50 +572,8 @@ pub struct DeviceScreenBrowserPorts {
   pub device_fs : DeviceFsPort
 }
 
-/// Pure dependency-injected ports (zero OS/SQLite FFI) matching production defaults:
-/// all unimplemented async backends (`wake_browser_target`, `ensure_session_browser`,
-/// `step_async_signin_fill`, `computer_act`, `helper_permissions`, `phone_send_file`) are `None`.
-pub fn DeviceScreenBrowserPorts::in_memory() -> DeviceScreenBrowserPorts {
-  let seq : Array[Int] = [1]
-  DeviceScreenBrowserPorts::{
-    os_name: fn() -> String { "linux" },
-    random_hex: fn(n : Int) -> String {
-      let c = seq[0]
-      seq[0] = c + 1
-      let hex = "0123456789abcdef"
-      let sb = StringBuilder::new()
-      for i in 0..<(n * 2) {
-        let idx = (c * 7 + i * 3 + 1) % 16
-        sb.write_string(hex.slice(idx, idx + 1))
-      }
-      sb.to_string()
-    },
-    door_url: fn() -> Option[String] { Some("http://127.0.0.1:39123/mcp") },
-    screen_base_url: fn() -> Option[String] { None },
-    browser_available: fn() -> Bool { false },
-    wake_browser_target: None,
-    ensure_session_browser: None,
-    stop_session_browser: fn(_session : String) -> Bool { false },
-    async_signin_driver_available: fn() -> Bool { false },
-    has_live_session_tab: fn(_session : String, _tab : String) -> Bool { false },
-    step_async_signin_fill: None,
-    computer_act: None,
-    helper_permissions: None,
-    phone_send_file: None,
-    device_control_available: fn() -> Bool { false },
-    rig_device_approved: fn(_ws : String, _session : String, _dev_id : String) -> Bool { false },
-    device_fs: DeviceFsPort::{
-      stat_size: fn(_p : String) -> Result[Int64, String] { Err("not found") },
-      read_file: fn(_p : String) -> Result[Bytes, String] { Err("not found") },
-      write_file: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Ok(()) },
-      tmpdir: fn() -> String { "/tmp" },
-    },
-  }
-}
-
 pub fn DeviceScreenBrowserPorts::default_os() -> DeviceScreenBrowserPorts {
   DeviceScreenBrowserPorts::{
-    ..DeviceScreenBrowserPorts::in_memory(),
     os_name: station_sys::os_name,
     random_hex: fn(n : Int) -> String {
       match station_sys::random_bytes(n) {
@@ -845,6 +591,19 @@ pub fn DeviceScreenBrowserPorts::default_os() -> DeviceScreenBrowserPorts {
       }
     },
     door_url: fn() -> Option[String] { None },
+    screen_base_url: fn() -> Option[String] { None },
+    browser_available: fn() -> Bool { false },
+    wake_browser_target: None,
+    ensure_session_browser: None,
+    stop_session_browser: fn(_session : String) -> Bool { false },
+    async_signin_driver_available: fn() -> Bool { false },
+    has_live_session_tab: fn(_session : String, _tab : String) -> Bool { false },
+    step_async_signin_fill: None,
+    computer_act: None,
+    helper_permissions: None,
+    phone_send_file: None,
+    device_control_available: fn() -> Bool { false },
+    rig_device_approved: fn(_ws : String, _session : String, _dev_id : String) -> Bool { false },
     device_fs: device_fs_os(),
   }
 }
@@ -879,18 +638,6 @@ pub fn DeviceScreenBrowserRuntime::new(
     pending_fills: [],
     rig_device_ids: Map::new(),
   }
-}
-
-pub fn DeviceScreenBrowserRuntime::held_cred_count(self : DeviceScreenBrowserRuntime) -> Int {
-  self.held_creds.length()
-}
-
-pub fn DeviceScreenBrowserRuntime::has_held_cred(self : DeviceScreenBrowserRuntime, ask_id : String) -> Bool {
-  self.held_creds.contains(ask_id)
-}
-
-pub fn DeviceScreenBrowserRuntime::pending_fill_count(self : DeviceScreenBrowserRuntime) -> Int {
-  self.pending_fills.length()
 }
 
 pub fn DeviceScreenBrowserRuntime::forget_held_cred(self : DeviceScreenBrowserRuntime, ask_id : String) -> Unit {
@@ -947,32 +694,6 @@ pub fn DeviceScreenBrowserRuntime::purge_mem_for_archived_session(
   let _ = self.devices.phone_grants.release(session_key, now_ms)
 }
 
-/// Pure-DI archive helper for tests & callers without SQLite tx wrapper.
-pub fn DeviceScreenBrowserRuntime::on_session_archived_with_port(
-  self : DeviceScreenBrowserRuntime,
-  store_port : DsbStorePort,
-  session_key : String,
-  now_ms : Int64,
-) -> Int {
-  let rows = match (store_port.list_open_signin_asks)(session_key) {
-    Ok(rs) => rs
-    Err(_) => []
-  }
-  let ended_ids : Array[String] = []
-  for i in 0..<rows.length() {
-    let (id, raw) = rows[i]
-    match patch_signin_ask_body(raw, "ended", None, true, None, None) {
-      Ok(next_body) => {
-        let _ = (store_port.settle_signin_ask)(id, next_body, true, now_ms)
-        ended_ids.push(id)
-      }
-      Err(_) => ()
-    }
-  }
-  self.purge_mem_for_archived_session(session_key, ended_ids, now_ms)
-  ended_ids.length()
-}
-
 /// Clear all sensitive credentials in memory on station shutdown.
 pub fn DeviceScreenBrowserRuntime::shutdown(self : DeviceScreenBrowserRuntime) -> Unit {
   let keys = self.held_creds.keys()
@@ -995,10 +716,10 @@ pub fn DeviceScreenBrowserRuntime::open_browser_screen(
 ) -> Result[String, station_api::ApiError] {
   let resolved_url = match normalize_open_browser_url(raw_url) {
     Ok(u) => u
-    Err(key) => return Err(station_api::ApiError::new(400, station_ops::tr(lang, key)))
+    Err(key) => return Err(api_bad(station_ops::tr(lang, key)))
   }
   if !(self.ports.browser_available)() {
-    return Err(station_api::ApiError::new(503, station_ops::tr(lang, "station.screen.noBrowser")))
+    return Err(api_unavail(station_ops::tr(lang, "station.screen.noBrowser")))
   }
   let wake_fn = match self.ports.wake_browser_target {
     Some(f) => f
@@ -1064,7 +785,7 @@ pub fn DeviceScreenBrowserRuntime::open_browser_screen(
     Ok(sid) => Ok(sid)
     Err(err_key) => {
       restore_screen()
-      Err(station_api::ApiError::new(400, station_ops::tr(lang, err_key)))
+      Err(api_bad(station_ops::tr(lang, err_key)))
     }
   }
 }
@@ -1093,15 +814,12 @@ fn settle_signin_ask_tx(
   next_body : base_codec::Json,
   close_card : Bool,
 ) -> Result[Unit, String] {
-  let next_status = match json_field_str(next_body, "status") { Some(s) => s, None => "ended" }
-  let session = match json_field_str(next_body, "session") { Some(s) => s, None => "" }
+  let next_status = station_common::json_str_field(next_body, "status").unwrap_or("ended")
+  let session = station_common::json_str_field(next_body, "session").unwrap_or("")
   let body_str = base_codec::json_stringify(next_body)
   let outcome_str = base_codec::json_stringify(signin_outcome_json(next_body))
-  let tid_opt : Option[Int64] = match base_codec::json_get(next_body, "thread") {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-    _ => None
-  }
-  let cts_opt = json_field_str(next_body, "cardTs")
+  let tid_opt : Option[Int64] = station_common::json_int64_field(next_body, "thread")
+  let cts_opt = station_common::json_str_field(next_body, "cardTs")
   let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = match txdb.run(
       "UPDATE signin_asks SET status = ?1, body = ?2 WHERE id = ?3",
@@ -1151,20 +869,23 @@ fn load_and_authorize_signin_ask(
   let (_, raw_body) = match (store_port.get_signin_ask)(ask_id) {
     Ok(Some(pair)) => pair
     Ok(None) => return Err(signin_refused_err("no such sign-in"))
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(api_unavail(e))
   }
   let body_j = match base_codec::json_parse(raw_body) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => return Err(signin_refused_err("no such sign-in"))
   }
-  let session_key = match json_field_str(body_j, "session") { Some(s) => s, None => "" }
-  let owner = match json_field_str(body_j, "owner") { Some(s) => dsb_ascii_lower(s), None => "" }
-  let status = match json_field_str(body_j, "status") { Some(s) => s, None => "" }
+  let session_key = station_common::json_str_field(body_j, "session").unwrap_or("")
+  let owner = match station_common::json_str_field(body_j, "owner") {
+    Some(s) => station_common::ascii_lower(s)
+    None => ""
+  }
+  let status = station_common::json_str_field(body_j, "status").unwrap_or("")
 
   let sinfo = match (store_port.get_session_info)(session_key) {
     Ok(Some(si)) => si
     Ok(None) => return Err(signin_refused_err("no such sign-in"))
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(api_unavail(e))
   }
   if sinfo.ws != viewer_ws {
     return Err(signin_refused_err("no such sign-in"))
@@ -1179,16 +900,13 @@ fn load_and_authorize_signin_ask(
     }
     return Err(signin_refused_err("the sign-in is ended already"))
   }
-  if owner != dsb_ascii_lower(viewer_email) {
+  if owner != station_common::ascii_lower(viewer_email) {
     return Err(signin_refused_err("only the person the chat's agent works for signs it in"))
   }
   if !is_open_signin_status(status) {
     return Err(signin_refused_err("the sign-in is " + status + " already"))
   }
-  let at_sec : Int64 = match base_codec::json_get(body_j, "at") {
-    Some(base_codec::Json::Num(d, _)) => d.to_int64()
-    _ => 0L
-  }
+  let at_sec : Int64 = ji64_or(body_j, "at", 0L)
   let now_sec = now_ms / 1000L
   if status == "pending" && at_sec > 0L && at_sec + SIGNIN_PENDING_SECS < now_sec {
     rt.forget_held_cred(ask_id)
@@ -1214,15 +932,15 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
   if ask_id.length() == 0 {
     return Err(signin_refused_err("no such sign-in"))
   }
-  let viewer_email = match json_field_str(body, "_viewerEmail") { Some(s) => s, None => "" }
-  let viewer_ws = match json_field_str(body, "_viewerWorkspace") { Some(s) => s, None => "" }
+  let viewer_email = station_common::json_str_field(body, "_viewerEmail").unwrap_or("")
+  let viewer_ws = station_common::json_str_field(body, "_viewerWorkspace").unwrap_or("")
 
   // P1-2: Pre-body-parse preflight called by `routes_integrations.pion` BEFORE `json_input`.
   if op == "signins.fill.preflight" {
     if !(self.ports.async_signin_driver_available)() || self.ports.step_async_signin_fill is None {
       return Err(station_api::ApiError::new(501, "signins.fill async CDP autofill driver is not yet wired on Pion station"))
     }
-    return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    return Ok(jok_json())
   }
 
   if op != "signins.self" && op != "signins.deny" && op != "signins.fill" {
@@ -1247,34 +965,31 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  let session_key = match json_field_str(ask_j, "session") { Some(s) => s, None => "" }
-  let site = match json_field_str(ask_j, "site") { Some(s) => s, None => "" }
-  let tab = match json_field_str(ask_j, "tab") { Some(s) => s, None => "" }
-  let owner = match json_field_str(ask_j, "owner") { Some(s) => s, None => "" }
-  let cur_status = match json_field_str(ask_j, "status") { Some(s) => s, None => "" }
+  let session_key = station_common::json_str_field(ask_j, "session").unwrap_or("")
+  let site = station_common::json_str_field(ask_j, "site").unwrap_or("")
+  let tab = station_common::json_str_field(ask_j, "tab").unwrap_or("")
+  let owner = station_common::json_str_field(ask_j, "owner").unwrap_or("")
+  let cur_status = station_common::json_str_field(ask_j, "status").unwrap_or("")
 
   if op == "signins.self" {
-    let done = match base_codec::json_get(body, "done") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
+    let done = station_common::json_bool_field(body, "done").unwrap_or(false)
     if !done {
       let next_b = match patch_signin_ask_body(raw_body, "person", Some("self"), false, None, None) {
         Ok(b) => b
-        Err(e) => return Err(station_api::ApiError::new(500, e))
+        Err(e) => return Err(api_internal(e))
       }
       match (store_port.settle_signin_ask)(ask_id, next_b, false, now_ms) {
-        Ok(_) => return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-        Err(e) => return Err(station_api::ApiError::new(500, e))
+        Ok(_) => return Ok(jok_json())
+        Err(e) => return Err(api_internal(e))
       }
     }
     let next_b = match patch_signin_ask_body(raw_body, "left", None, true, None, None) {
       Ok(b) => b
-      Err(e) => return Err(station_api::ApiError::new(500, e))
+      Err(e) => return Err(api_internal(e))
     }
     match (store_port.settle_signin_ask)(ask_id, next_b, false, now_ms) {
       Ok(_) => ()
-      Err(e) => return Err(station_api::ApiError::new(500, e))
+      Err(e) => return Err(api_internal(e))
     }
     let notice = owner +
     " says they signed in to " +
@@ -1291,22 +1006,22 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
     site +
     "\", stuck: \"what is left\"}, in their language."
     (store_port.notify_session_internal)(session_key, notice, now_ms)
-    return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    return Ok(jok_json())
   }
 
   if op == "signins.deny" {
     self.forget_held_cred(ask_id)
     let next_b = match patch_signin_ask_body(raw_body, "denied", None, true, None, None) {
       Ok(b) => b
-      Err(e) => return Err(station_api::ApiError::new(500, e))
+      Err(e) => return Err(api_internal(e))
     }
     match (store_port.settle_signin_ask)(ask_id, next_b, true, now_ms) {
       Ok(_) => ()
-      Err(e) => return Err(station_api::ApiError::new(500, e))
+      Err(e) => return Err(api_internal(e))
     }
     let notice = owner + " chose not to sign in to " + site + " (" + ask_id + ")."
     (store_port.notify_session_internal)(session_key, notice, now_ms)
-    return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    return Ok(jok_json())
   }
 
   // `signins.fill` (only reached when a real non-blocking async CDP driver IS wired)
@@ -1329,10 +1044,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
   if u_opt is None && p_opt is None && c_opt is None {
     return Err(signin_refused_err("nothing to fill: give username, password or code"))
   }
-  let keep_opt : Option[Bool] = match base_codec::json_get(body, "keep") {
-    Some(base_codec::Json::Bool(k)) => Some(k)
-    _ => None
-  }
+  let keep_opt : Option[Bool] = station_common::json_bool_field(body, "keep")
 
   let held = match self.held_creds.get(ask_id) {
     Some(existing) => existing
@@ -1360,14 +1072,14 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
     Ok(b) => b
     Err(e) => {
       self.forget_held_cred(ask_id)
-      return Err(station_api::ApiError::new(500, e))
+      return Err(api_internal(e))
     }
   }
   match (store_port.settle_signin_ask)(ask_id, next_b, false, now_ms) {
     Ok(_) => ()
     Err(e) => {
       self.forget_held_cred(ask_id)
-      return Err(station_api::ApiError::new(500, e))
+      return Err(api_internal(e))
     }
   }
 
@@ -1379,7 +1091,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
     owner: owner,
     enqueued_at_ms: now_ms,
   })
-  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  Ok(jok_json())
 }
 
 /// Non-blocking tick driven by `whole_daemon.pion`'s event loop:
@@ -1553,7 +1265,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
     let (id, raw) = open_rows[i]
     match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(j) => {
-        if json_field_str(j, "site") == Some(site) {
+        if station_common::json_str_field(j, "site") == Some(site) {
           open_opt = Some((id, raw, j))
           break
         }
@@ -1562,19 +1274,16 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
     }
   }
 
-  let is_cancel = dsb_arg_bool(args, "cancel") == Some(true)
-  let is_done = dsb_arg_bool(args, "done") == Some(true)
-  let is_again = dsb_arg_bool(args, "again") == Some(true)
-  let stuck_opt = dsb_arg_raw_str(args, "stuck")
+  let is_cancel = station_common::json_bool_field(args, "cancel") == Some(true)
+  let is_done = station_common::json_bool_field(args, "done") == Some(true)
+  let is_again = station_common::json_bool_field(args, "again") == Some(true)
+  let stuck_opt = station_common::json_str_field(args, "stuck")
   let now_sec = now_ms / 1000L
 
   match open_opt {
     Some((oid, oraw, oj)) => {
-      let ostatus = match json_field_str(oj, "status") { Some(s) => s, None => "" }
-      let oat : Int64 = match base_codec::json_get(oj, "at") {
-        Some(base_codec::Json::Num(d, _)) => d.to_int64()
-        _ => 0L
-      }
+      let ostatus = station_common::json_str_field(oj, "status").unwrap_or("")
+      let oat : Int64 = ji64_or(oj, "at", 0L)
       if ostatus == "pending" && oat > 0L && oat + SIGNIN_PENDING_SECS < now_sec {
         self.forget_held_cred(oid)
         match patch_signin_ask_body(oraw, "expired", None, true, None, None) {
@@ -1588,7 +1297,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
       }
       if is_cancel {
         self.forget_held_cred(oid)
-        let oowner = match json_field_str(oj, "owner") { Some(s) => s, None => "" }
+        let oowner = station_common::json_str_field(oj, "owner").unwrap_or("")
         match patch_signin_ask_body(oraw, "withdrawn", None, true, None, None) {
           Ok(nb) => { let _ = (store_port.settle_signin_ask)(oid, nb, true, now_ms) }
           Err(e) => return station_tools::error_reply(e)
@@ -1597,7 +1306,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
       }
       if is_done {
         self.forget_held_cred(oid)
-        let oowner = match json_field_str(oj, "owner") { Some(s) => s, None => "" }
+        let oowner = station_common::json_str_field(oj, "owner").unwrap_or("")
         let keep_false = match base_codec::json_get(oj, "keep") {
           Some(base_codec::Json::Bool(false)) => true
           _ => false
@@ -1613,8 +1322,8 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
       }
       match stuck_opt {
         Some(what) => {
-          let oowner = match json_field_str(oj, "owner") { Some(s) => s, None => "" }
-          let otab = match json_field_str(oj, "tab") { Some(s) => s, None => "" }
+          let oowner = station_common::json_str_field(oj, "owner").unwrap_or("")
+          let otab = station_common::json_str_field(oj, "tab").unwrap_or("")
           let trimmed_what = what.trim()
           let clipped = if trimmed_what.length() > 500 { trimmed_what.slice(0, 500) } else { trimmed_what }
           match patch_signin_ask_body(oraw, "person", Some("agent"), false, None, Some(clipped)) {
@@ -1625,8 +1334,8 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
         }
         None => ()
       }
-      let otab = match json_field_str(oj, "tab") { Some(s) => s, None => "" }
-      let oowner = match json_field_str(oj, "owner") { Some(s) => s, None => "" }
+      let otab = station_common::json_str_field(oj, "tab").unwrap_or("")
+      let oowner = station_common::json_str_field(oj, "owner").unwrap_or("")
       if ostatus == "left" {
         return station_tools::text_reply("The sign-in to " + site + " (" + oid + ") left its sign-in page on tab " + otab + ": look whether it is signed in, then sign_in {site: \"" + site + "\", done: true, name: \"…\", about: \"…\"}, or stuck: \"what is left\".")
       }
@@ -1665,7 +1374,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
     return station_tools::error_reply("This chat is archived or gone.")
   }
   let owner = match sinfo.creator {
-    Some(c) if c.trim().length() > 0 => dsb_ascii_lower(c.trim())
+    Some(c) if c.trim().length() > 0 => station_common::ascii_lower(c.trim())
     _ => return station_tools::error_reply("No one started this chat: there is nobody to sign in.")
   }
 
@@ -1821,15 +1530,18 @@ pub fn sync_workspace_devices_from_sqlite(
   let seen_ids : Map[String, Bool] = Map::new()
   for i in 0..<rows.length() {
     let row_id = match rows[i].get("id") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
-    let body_str = match rows[i].get("body") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    let body_str = sql_row_str(rows[i], "body")
     let j = match base_codec::json_parse(body_str) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
       _ => continue
     }
-    let id = match json_field_str(j, "id") { Some(s) if s.trim().length() > 0 => s.trim(), _ => row_id }
-    let name = match json_field_str(j, "name") { Some(s) => s.trim(), None => "" }
-    let kind_s = match json_field_str(j, "kind") { Some(s) => s.trim(), None => "" }
-    let target = match json_field_str(j, "target") { Some(s) => s.trim(), None => "" }
+    let id = match station_common::json_str_field(j, "id") {
+      Some(s) if s.trim().length() > 0 => s.trim()
+      _ => row_id
+    }
+    let name = jstr_trim(j, "name")
+    let kind_s = jstr_trim(j, "kind")
+    let target = jstr_trim(j, "target")
     if id.length() == 0 || name.length() == 0 || target.length() == 0 {
       continue
     }
@@ -1839,15 +1551,15 @@ pub fn sync_workspace_devices_from_sqlite(
     }
     seen_ids.set(id, true)
     let baud : Option[Int] = match base_codec::json_get(j, "baud") { Some(base_codec::Json::Num(d, _)) => Some(d.to_int()), _ => None }
-    let model : Option[String] = match json_field_str(j, "model") { Some(s) if s.length() > 0 => Some(s), _ => None }
-    let paired : Option[Bool] = match base_codec::json_get(j, "paired") { Some(base_codec::Json::Bool(b)) => Some(b), _ => None }
+    let model : Option[String] = match station_common::json_str_field(j, "model") {
+      Some(s) if s.length() > 0 => Some(s)
+      _ => None
+    }
+    let paired : Option[Bool] = station_common::json_bool_field(j, "paired")
     let rig_in = match base_codec::json_get(j, "rig_in") {
       Some(base_codec::Json::Bool(true)) => true
       Some(base_codec::Json::Num(d, _)) if d.to_int() != 0 => true
-      _ => match base_codec::json_get(j, "rigIn") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      _ => station_common::json_bool_field(j, "rigIn").unwrap_or(false)
     }
     let rk = ws + "\x00" + id
     if rig_in {
@@ -1855,19 +1567,19 @@ pub fn sync_workspace_devices_from_sqlite(
     } else {
       rig_device_ids.remove(rk)
     }
-    let owner_sub = match json_field_str(j, "owner") {
+    let owner_sub = match station_common::json_str_field(j, "owner") {
       Some(s) if s.length() > 0 => s
-      _ => match json_field_str(j, "ownerSub") { Some(s) => s, None => "u-owner" }
+      _ => station_common::json_str_field(j, "ownerSub").unwrap_or("u-owner")
     }
-    let owner_email = match json_field_str(j, "owner_email") {
+    let owner_email = match station_common::json_str_field(j, "owner_email") {
       Some(s) if s.length() > 0 => s
-      _ => match json_field_str(j, "ownerEmail") { Some(s) => s, None => "owner@local" }
+      _ => station_common::json_str_field(j, "ownerEmail").unwrap_or("owner@local")
     }
-    let owner_name = match json_field_str(j, "owner_name") {
+    let owner_name = match station_common::json_str_field(j, "owner_name") {
       Some(s) if s.length() > 0 => s
-      _ => match json_field_str(j, "ownerName") { Some(s) => s, None => "Owner" }
+      _ => station_common::json_str_field(j, "ownerName").unwrap_or("Owner")
     }
-    let at_secs : Int64 = match base_codec::json_get(j, "at") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
+    let at_secs : Int64 = ji64_or(j, "at", 0L)
     let protocols : Option[Array[String]] = match base_codec::json_get(j, "protocols") {
       Some(base_codec::Json::Arr(xs)) => {
         let ps : Array[String] = []
@@ -1965,7 +1677,7 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
     if items.length() == 0 {
       return station_tools::text_reply("No device is attached to this workspace's station. A member can add one on the station's page in the still.fail app (添加设备). Phone lending is not yet supported on Pion station.")
     }
-    return station_tools::text_reply(base_codec::json_stringify(base_codec::json_arr(items)))
+    return mcp_json_reply(base_codec::json_arr(items))
   }
 
   if tool == "adb_devices" {
@@ -2032,24 +1744,6 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
 // ---------------------------------------------------------------------------
 // 7. `DomainHandlers.screen` (`screen`, `computer`, `permissions`)
 // ---------------------------------------------------------------------------
-
-fn dsb_url_encode_segment(s : String) -> String {
-  let b = s.to_bytes()
-  let hex = "0123456789ABCDEF".to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 126
-    if ok {
-      sb.write_byte(b[i])
-    } else {
-      sb.write_byte(37 as Byte)
-      sb.write_byte(hex[(c >> 4) & 15])
-      sb.write_byte(hex[c & 15])
-    }
-  }
-  sb.to_string()
-}
 
 fn view_where_label(v : station_screens::ViewShown) -> String {
   match v.client {
@@ -2176,7 +1870,7 @@ pub fn DeviceScreenBrowserRuntime::handle_screen_tool_with_port(
           match self.screens.get(want) {
             Some(s) if s.user_tab => return station_tools::error_reply(station_ops::tr(station_ops::Lang::En, "station.screen.userOnly"))
             _ => {
-              let avail = if all_ids.length() > 0 { dsb_join(all_ids, ", ") } else { "none" }
+              let avail = if all_ids.length() > 0 { station_common::join_strings(all_ids, ", ") } else { "none" }
               return station_tools::error_reply("no screen " + want + " on this station (it has: " + avail + ")")
             }
           }
@@ -2209,7 +1903,7 @@ pub fn DeviceScreenBrowserRuntime::handle_screen_tool_with_port(
       let ctrl_j : Array[base_codec::Json] = []
       for j in 0..<ppl.controlled_by.length() { ctrl_j.push(base_codec::json_str(ppl.controlled_by[j])) }
       let link_j = match base_opt {
-        Some(b) => base_codec::json_str(b + "/screen/" + dsb_url_encode_segment(s.id))
+        Some(b) => base_codec::json_str(b + "/screen/" + ps_percent_encode_segment(s.id))
         None => base_codec::json_null()
       }
       let fs : Array[(String, base_codec::Json)] = [
@@ -2247,7 +1941,7 @@ pub fn DeviceScreenBrowserRuntime::handle_screen_tool_with_port(
     for i in 0..<all_ws.length() {
       if !all_ws[i].user_tab { avail_ids.push(all_ws[i].id) }
     }
-    let avail_str = if avail_ids.length() > 0 { dsb_join(avail_ids, ", ") } else { "none" }
+    let avail_str = if avail_ids.length() > 0 { station_common::join_strings(avail_ids, ", ") } else { "none" }
     let screen_id = match dsb_arg_str(args, "screen") {
       Some(s) => s
       None => return station_tools::error_reply("screen is required: the id of one of this station's screens (" + avail_str + "); the `screen` tool lists them.")
@@ -2260,12 +1954,12 @@ pub fn DeviceScreenBrowserRuntime::handle_screen_tool_with_port(
     if acting {
       if action == "click" || action == "move" || action == "scroll" {
         if dsb_arg_str(args, "ref") is None {
-          if dsb_arg_num(args, "x") is None || dsb_arg_num(args, "y") is None {
+          if jnum_field(args, "x") is None || jnum_field(args, "y") is None {
             return station_tools::error_reply(action + ": the point needs numbers x and y (pixels of the latest screenshot)")
           }
         }
       }
-      if action == "type" && dsb_arg_raw_str(args, "text").unwrap_or("").length() == 0 {
+      if action == "type" && station_common::json_str_field(args, "text").unwrap_or("").length() == 0 {
         return station_tools::error_reply("type: text is required")
       }
       if action == "key" && dsb_arg_str(args, "key") is None {
@@ -2282,7 +1976,7 @@ pub fn DeviceScreenBrowserRuntime::handle_screen_tool_with_port(
       if drivers.length() > 0 {
         let verb = if drivers.length() > 1 { "are" } else { "is" }
         return station_tools::error_reply(
-          dsb_join(drivers, ", ") + " " + verb + " controlling " + screen_id + " right now, so your input was not sent: do not fight them. Wait and take a screenshot later (`screen` shows who is on it).",
+          station_common::join_strings(drivers, ", ") + " " + verb + " controlling " + screen_id + " right now, so your input was not sent: do not fight them. Wait and take a screenshot later (`screen` shows who is on it).",
         )
       }
       match src.access {

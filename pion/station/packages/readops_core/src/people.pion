@@ -3,13 +3,54 @@
 
 import "base_codec"
 import "builders_core"
+import "host_shim"
 import "js_json"
+import "jscase"
 import "sql_db"
 
 pub struct Place {
   pub id : String
   pub name : String
   pub book : String
+  pub owner : String
+}
+
+fn valid_owner_email(raw : String) -> String {
+  let email = jscase::lower(jscase::trim(raw))
+  let units = js_json::utf16_units(email)
+  let n = units.length()
+  if n == 0 || n > 200 {
+    return ""
+  }
+  let mut at = -1
+  for i in 0..<n {
+    let cp = units[i]
+    if jscase::is_space(cp) {
+      return ""
+    }
+    if cp == 0x40 {
+      if at >= 0 {
+        return ""
+      }
+      at = i
+    }
+  }
+  if at <= 0 || at >= n - 1 {
+    return ""
+  }
+  email
+}
+
+fn personal_comma_owner_email(c : js_json::JValue) -> String {
+  match str_of(jget(jget(Some(c), "comma"), "product")) {
+    Some("personal") | Some("comma") => {
+      match str_of(jget(jget(Some(c), "createdBy"), "id")) {
+        Some(raw) => valid_owner_email(raw)
+        None => ""
+      }
+    }
+    _ => ""
+  }
 }
 
 pub struct Known {
@@ -134,7 +175,7 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
               Some(s) => s
               None => ""
             }
-            out.set(ek, Place::{ id: ek, name: nm, book: "feishu" })
+            out.set(ek, Place::{ id: ek, name: nm, book: "feishu", owner: "" })
           }
           Some("slack") => {
             match str_of(jget(d, "team")) {
@@ -144,7 +185,7 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
                     Some(s) => s
                     None => ""
                   }
-                  out.set(ek, Place::{ id: t, name: nm, book: "slack" })
+                  out.set(ek, Place::{ id: t, name: nm, book: "slack", owner: "" })
                 }
               }
               None => ()
@@ -164,7 +205,7 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
               Some(s) => s
               None => ""
             }
-            out.set(ek, Place::{ id: ek, name: nm, book: "feishu" })
+            out.set(ek, Place::{ id: ek, name: nm, book: "feishu", owner: "" })
           }
           Some("slack") => {
             match str_of(jget(d, "team")) {
@@ -174,7 +215,7 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
                     Some(s) => s
                     None => ""
                   }
-                  out.set(ek, Place::{ id: t, name: nm, book: "slack" })
+                  out.set(ek, Place::{ id: t, name: nm, book: "slack", owner: "" })
                 }
               }
               None => ()
@@ -201,10 +242,12 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
               Some(s) => s
               None => ""
             }
-            out.set(id, Place::{ id: id, name: nm, book: "feishu" })
+            out.set(id, Place::{ id: id, name: nm, book: "feishu", owner: "" })
           }
-          Some("comma") => out.set(id, Place::{ id: id, name: "", book: "comma" })
-          Some("group") => out.set(id, Place::{ id: id, name: "", book: "group" })
+          Some("comma") => {
+            out.set(id, Place::{ id: id, name: "", book: "comma", owner: personal_comma_owner_email(c) })
+          }
+          Some("group") => out.set(id, Place::{ id: id, name: "", book: "group", owner: "" })
           _ => {
             let team = jget(jget(Some(c), "slack"), "team")
             match str_of(jget(team, "id")) {
@@ -214,7 +257,7 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
                     Some(s) => s
                     None => ""
                   }
-                  out.set(id, Place::{ id: t, name: nm, book: "slack" })
+                  out.set(id, Place::{ id: t, name: nm, book: "slack", owner: "" })
                 }
               }
               None => ()
@@ -374,7 +417,7 @@ pub fn Known::place(self : Known, connect : String) -> Result[Option[Place], Rea
       match str_find_byte(connect, 64) {
         Some(at) => {
           if at > 0 {
-            Ok(ps.get(str_slice_bytes(connect, 0, at)))
+            Ok(ps.get(host_shim::str_slice_bytes(connect, 0, at)))
           } else {
             Ok(None)
           }
@@ -382,6 +425,20 @@ pub fn Known::place(self : Known, connect : String) -> Result[Option[Place], Rea
         None => Ok(None)
       }
     }
+  }
+}
+
+pub fn Known::personal_comma_owner(
+  self : Known,
+  connect : String,
+) -> Result[String, ReadError] {
+  let pl = match self.place(connect) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  match pl {
+    Some(p) => Ok(p.owner)
+    None => Ok("")
   }
 }
 
@@ -486,13 +543,13 @@ pub fn Known::creator(
       ]),
     )
   }
-  if str_has_prefix(r, "slack:") {
-    let rest = str_slice_bytes(r, 6, r.to_bytes().length())
+  if r.starts_with("slack:") {
+    let rest = host_shim::str_slice_bytes(r, 6, r.to_bytes().length())
     match str_find_byte(rest, 58) {
       Some(colon) => {
         if colon > 0 && colon < rest.to_bytes().length() - 1 {
-          let connect = str_slice_bytes(rest, 0, colon)
-          let user = str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
+          let connect = host_shim::str_slice_bytes(rest, 0, colon)
+          let user = host_shim::str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
           let person = match self.person(connect, user) {
             Ok(p) => p
             Err(e) => return Err(e)
@@ -770,13 +827,13 @@ pub fn Names::name(
         Some(w) => base_codec::json_str(w)
         None => base_codec::json_null()
       }
-    } else if str_has_prefix(author, "slack:") {
-      let rest = str_slice_bytes(author, 6, author.to_bytes().length())
+    } else if author.starts_with("slack:") {
+      let rest = host_shim::str_slice_bytes(author, 6, author.to_bytes().length())
       match str_find_byte(rest, 58) {
         Some(colon) => {
           if colon > 0 && colon < rest.to_bytes().length() - 1 {
-            let connect = str_slice_bytes(rest, 0, colon)
-            let user = str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
+            let connect = host_shim::str_slice_bytes(rest, 0, colon)
+            let user = host_shim::str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
             let person = match self.known.person(connect, user) {
               Ok(p) => p
               Err(e) => return Err(e)

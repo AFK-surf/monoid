@@ -1,0 +1,2531 @@
+import "base_codec"
+import "builders_core"
+import "crypto"
+import "form"
+import "host_shim"
+import "js_json"
+import "lock"
+import "nodepath"
+import "sql_db"
+import "station_api"
+import "station_drivers"
+import "station_jobs"
+import "station_ops"
+import "station_rig"
+import "station_rules_bridge"
+import "station_screens"
+import "station_sessions"
+import "station_store"
+import "station_sys"
+import "station_tools"
+import "station_vault"
+import "station_whole"
+
+pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
+  let root_tmp = station_sys::tmpdir() + "/w17c3a-sqlite-smoke-" + host_shim::wall_ms().to_string()
+  let tmp = root_tmp + "/data"
+  let drive_home = root_tmp + "/drive-home"
+  let drive_other = root_tmp + "/drive-other"
+  let _ = station_sys::mkdir_p(tmp + "/agent/skills/demo")
+  let _ = host_shim::start(tmp, false)
+  let _ = station_sys::mkdir_p(tmp + "/agent/workspaces/ws-other")
+  let _ = station_sys::mkdir_p(drive_home)
+  let _ = station_sys::mkdir_p(drive_other)
+  let _ = station_sys::mkdir_p(tmp + "/sessions/s-main/workspace/uploads")
+  let _ = station_sys::write_file_atomic(tmp + "/config.json", "{}\n".to_bytes(), 384)
+  let _ = station_sys::write_file_atomic(tmp + "/agent/MEMORY.md", "prod-home-memory\n".to_bytes(), 420)
+  let _ = station_sys::write_file_atomic(tmp + "/agent/skills/demo/SKILL.md", "---\nname: demo\ndescription: Prod skill\n---\nBody\n".to_bytes(), 420)
+  let _ = station_sys::write_file_atomic(tmp + "/agent/workspaces/ws-other/MEMORY.md", "prod-other-memory\n".to_bytes(), 420)
+  let _ = station_sys::write_file_atomic(tmp + "/sessions/s-main/workspace/uploads/hello.txt", "0123456789abcdef".to_bytes(), 420)
+
+  let store = station_whole::WholeStore::new_pre_handover_with_sep(tmp, "/")
+  match store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => return Err("open_primary failed: " + e)
+  }
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err("require_open failed: " + e)
+  }
+  // Seed real sessions & `usage` table (matching `readops_local/src/usage.pion` schema)
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES (?1, 'chat', 'chat', ?2, 'tok-s-main', 'claude', 'default', 0, 1000, 1000, 'ws-main')",
+    [base_codec::json_str("s-main"), base_codec::json_str(tmp + "/sessions/s-main/workspace")],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert s-main failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES (?1, 'chat', 'chat', ?2, 'tok-s-other', 'claude', 'default', 0, 1000, 1000, 'ws-other')",
+    [base_codec::json_str("s-other"), base_codec::json_str(tmp + "/sessions/s-other/workspace")],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert s-other failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO usage (id, at, session, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u1', 1700000001000, 's-main', 'claude', 'opus', 100, 0, 0, 0, 50, 1)",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert usage u1 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO usage (id, at, session, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u2', 1700000002000, 's-other', 'claude', 'opus', 999, 0, 0, 0, 888, 1)",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert usage u2 failed: " + e.message)
+  }
+
+  // Stage real release-bundle skills layout under `<tmp>/station/skills/<name>.md` (matching `scripts/station-bundle.sh`)
+  // and resolve `assets_dir` via `resolve_assets_dir(Some(tmp), tmp, ...)` without any `assets_dir_override` shortcut!
+  let _ = station_sys::mkdir_p(tmp + "/station/skills/stillfail-chats")
+  let _ = station_sys::write_file_mode(tmp + "/station/skills/stillfail-chats.md", "REAL BUILTIN FLAT".to_bytes(), mode=420)
+  let _ = station_sys::write_file_mode(tmp + "/station/skills/stillfail-chats/ref.md", "REAL BUILTIN REF".to_bytes(), mode=420)
+  let resolved_smoke_assets = station_whole::resolve_assets_dir(Some(tmp), tmp, fn(p : String) -> Bool { station_sys::lstat_raw(p).is_some() })
+  if resolved_smoke_assets != tmp + "/station" {
+    return Err("resolve_assets_dir release layout mismatch: " + resolved_smoke_assets)
+  }
+
+  let agents = station_whole::WholeAgents::new(station_whole::WholeAgentsConfig::{
+    data_dir: tmp,
+    assets_dir: resolved_smoke_assets,
+    runner_bin: "/usr/bin/true",
+    mcp_port: 0,
+    home_ws: "ws-main",
+  })
+  let auth = station_whole::PeerAuthPolicy::{
+    station_id: "st-smoke",
+    station_build: "9.9.9",
+    home_workspace: "ws-main",
+    allowed_workspaces: ["ws-main", "ws-other"],
+    verify_fn: None,
+  }
+  let api = station_whole::WholeApi::new(store, agents, auth, [drive_home])
+  api.read_only_handover = false
+  api.set_workspace_drive_roots("ws-other", [drive_other])
+
+  let key_id = "ed25519:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let home_peer = station_whole::PeerIdentity::AuthenticatedMember(
+    station_api::Viewer::{ email: "a@x.com", sub: "u-a", name: "A", workspace: "ws-main", home: true, role: "owner", device: Some("d1"), lock_base: None, lock_proof: None },
+    key_id,
+  )
+  let other_peer = station_whole::PeerIdentity::AuthenticatedMember(
+    station_api::Viewer::{ email: "b@x.com", sub: "u-b", name: "B", workspace: "ws-other", home: false, role: "owner", device: Some("d2"), lock_base: None, lock_proof: None },
+    key_id,
+  )
+
+  // 1. Real `GET /memory` via `readops_local::memory` (home vs joined isolation)
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/memory", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("prod-home-memory") || s.contains("prod-other-memory") {
+        return Err("prod home /memory failed: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod home /memory unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, other_peer, "GET", "/memory", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("prod-other-memory") || s.contains("prod-home-memory") {
+        return Err("prod other /memory failed: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod other /memory unexpected action")
+  }
+
+  // 2. Real `GET /usage/calls/s-main` & cross-ws rejection `GET /usage/calls/s-other` via `readops_local::usage_calls`
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/usage/calls/s-main", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"u1\"") || s.contains("\"u2\"") {
+        return Err("prod /usage/calls/s-main failed: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod /usage/calls/s-main unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/usage/calls/s-other", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 404 { return Err("cross-ws /usage/calls/s-other must return 404, got " + r.status.to_string()) }
+    }
+    _ => return Err("cross-ws /usage/calls/s-other unexpected action")
+  }
+
+  // 3. Real raw binary `GET /sessions/s-main/files?name=hello.txt` and `/parts?name=hello.txt&offset=4&length=4`
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/sessions/s-main/files?name=hello.txt", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || r.body.to_string() != "0123456789abcdef" {
+        return Err("prod raw /sessions/s-main/files failed: status=" + r.status.to_string() + " body=" + r.body.to_string())
+      }
+    }
+    _ => return Err("prod raw /sessions/s-main/files unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/sessions/s-main/parts?name=hello.txt&offset=4&length=4", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || r.body.to_string() != "4567" {
+        return Err("prod raw /sessions/s-main/parts failed: status=" + r.status.to_string() + " body=" + r.body.to_string())
+      }
+    }
+    _ => return Err("prod raw /sessions/s-main/parts unexpected action")
+  }
+
+  // 4. P0 regression test: joined workspace (`ws-other`) MUST NOT mkdir under home's Drive root!
+  let bad_mkdir_body = ("{\"root\":\"" + drive_home + "\",\"path\":\"pwn\"}").to_bytes()
+  match api.handle_authenticated_api(store, agents, other_peer, "POST", "/drive/mkdir", [], bad_mkdir_body, 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 404 && r.status != 403 {
+        return Err("joined ws mkdir in home drive root MUST return 404/403, got " + r.status.to_string() + " " + r.body.to_string())
+      }
+    }
+    _ => return Err("joined ws mkdir unexpected action")
+  }
+  let ok_mkdir_body = ("{\"root\":\"" + drive_other + "\",\"path\":\"ok-sub\"}").to_bytes()
+  match api.handle_authenticated_api(store, agents, other_peer, "POST", "/drive/mkdir", [], ok_mkdir_body, 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 {
+        return Err("joined ws mkdir in own drive root failed: " + r.status.to_string() + " " + r.body.to_string())
+      }
+    }
+    _ => return Err("joined ws own mkdir unexpected action")
+  }
+
+  // 5. Real SQLite CRDT `stars` + atomic `PROJECTS.jsonl`
+  let star_body = "{\"stars\":{\"m1\":{\"on\":true,\"rev\":2,\"at\":100}}}".to_bytes()
+  match api.handle_authenticated_api(store, agents, home_peer, "PUT", "/stars", [], star_body, 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || !r.body.to_string().contains("\"rev\":2") {
+        return Err("prod SQLite PUT /stars failed: " + r.status.to_string() + " " + r.body.to_string())
+      }
+    }
+    _ => return Err("prod SQLite PUT /stars unexpected action")
+  }
+  let proj_body = "{\"name\":\"ProdProj\",\"note\":\"Atomic test\"}".to_bytes()
+  match api.handle_authenticated_api(store, agents, home_peer, "PUT", "/projects/info", [], proj_body, 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || !r.body.to_string().contains("Atomic test") {
+        return Err("prod PUT /projects/info failed: " + r.status.to_string() + " " + r.body.to_string())
+      }
+    }
+    _ => return Err("prod PUT /projects/info unexpected action")
+  }
+
+  // 6. B1: Real `GET /machine-sessions` (200) & `/machine-sessions/claude/nonexistent` (404, NOT 500!)
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/machine-sessions", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || !r.body.to_string().contains("\"sessions\"") {
+        return Err("prod GET /machine-sessions failed: " + r.status.to_string() + " " + r.body.to_string())
+      }
+    }
+    _ => return Err("prod GET /machine-sessions unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/machine-sessions/claude/nonexistent-id", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 404 {
+        return Err("prod GET /machine-sessions/claude/nonexistent-id must return 404, got " + r.status.to_string() + " " + r.body.to_string())
+      }
+    }
+    _ => return Err("prod GET /machine-sessions/claude/nonexistent-id unexpected action")
+  }
+
+  // Independent Node-aligned 16-byte (32-hex-char) SHA-256 helper for smoke fixtures
+  // (never calls `ro_poster_hash` / `ro_hashed_key` to build its own expected fixture!).
+  let node_sha256_32 = fn(raw : Bytes) -> String {
+    let digest = crypto::sha256(raw)
+    let hex_digits = "0123456789abcdef"
+    let sb = StringBuilder::new()
+    for i in 0..<16 {
+      let v = digest[i].to_int() & 0xFF
+      sb.write_string(hex_digits.slice((v >> 4) & 0xF, ((v >> 4) & 0xF) + 1))
+      sb.write_string(hex_digits.slice(v & 0xF, (v & 0xF) + 1))
+    }
+    sb.to_string()
+  }
+
+  // 7. N1: Archived `workspace.tar.zst` on pure sync `WholeApi` returns honest 501 (zero `host_shim::wait`),
+  //    while `plan_daemon_session_file` plans async `EdgeMuxHub` `tar.file` with `wanted: ["uploads", "packed.txt"]`.
+  let arch_room = tmp + "/sessions/s-arch"
+  let _ = station_sys::mkdir_p(arch_room)
+  let _ = station_sys::write_file_atomic(arch_room + "/workspace.tar.zst", "ZSTD-PLACEHOLDER".to_bytes(), 420)
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES (?1, 'chat', 'chat', ?2, 'tok-s-arch', 'claude', 'default', 0, 1000, 1000, 'ws-main')",
+    [base_codec::json_str("s-arch"), base_codec::json_str(arch_room + "/workspace")],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert s-arch failed: " + e.message)
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/sessions/s-arch/files?name=packed.txt", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 501 {
+        return Err("pure-sync archived tar.zst must return honest 501, got status=" + r.status.to_string())
+      }
+    }
+    _ => return Err("pure-sync archived tar.zst unexpected action")
+  }
+
+  // 8. B6: Real 32-hex-char SHA-256 poster hit on non-realpath `clean(uploads/base)`
+  let video_path = tmp + "/sessions/s-main/workspace/uploads/clip.mp4"
+  let _ = station_sys::write_file_atomic(video_path, "FAKE-MP4".to_bytes(), 420)
+  let _ = station_sys::mkdir_p(tmp + "/thumbs")
+  let poster_hex_32 = node_sha256_32(video_path.to_bytes())
+  if poster_hex_32.length() != 32 {
+    return Err("poster hash must be 32 hex chars")
+  }
+  let poster_file = tmp + "/thumbs/" + poster_hex_32 + ".poster.jpg"
+  let _ = station_sys::write_file_atomic(poster_file, "JPEG-POSTER-BYTES".to_bytes(), 420)
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/sessions/s-main/poster?name=clip.mp4", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || r.body.to_string() != "JPEG-POSTER-BYTES" {
+        return Err("prod 32-hex sha256 poster GET failed: status=" + r.status.to_string() + " body=" + r.body.to_string())
+      }
+    }
+    _ => return Err("prod 32-hex sha256 poster unexpected action")
+  }
+
+  // 9. N2: `> 8 MiB` (9 MiB) file NEVER returns `206` on sync fallback (returns honest 501; `whole_daemon` streams `200 OK`),
+  //    and `/parts` returns `200` with exact tail bytes.
+  let big_len = 9 * 1024 * 1024
+  let big_buf = Bytes::new(big_len)
+  big_buf[0] = 65.to_byte()
+  big_buf[big_len - 1] = 90.to_byte()
+  let _ = station_sys::write_file_atomic(tmp + "/sessions/s-main/workspace/uploads/big.bin", big_buf, 420)
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/sessions/s-main/files?name=big.bin", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 501 {
+        return Err("sync >8MiB /files must NOT return 206 (expected honest 501 without daemon stream), got " + r.status.to_string())
+      }
+    }
+    _ => return Err("prod >8MiB /files unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/sessions/s-main/parts?name=big.bin&offset=8388608&length=1048576", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || r.body.length() != 1048576 || (r.body[1048575].to_int() & 0xFF) != 90 {
+        return Err("prod >8MiB /parts tail mismatch: status=" + r.status.to_string() + " len=" + r.body.length().to_string())
+      }
+    }
+    _ => return Err("prod >8MiB /parts unexpected action")
+  }
+
+  // 10. B4: `board.drafts` with `:`/`.`, independently computed 32-hex-char `board-files` path,
+  //     reject empty title+files (400), and `.gone` aside move with refreshed mtime.
+  let draft_id = "new:board-1.2"
+  let file_id = "f:1.png"
+  let ws_sub_bytes = {
+    let a = "ws-main".to_bytes()
+    let b = "u-a".to_bytes()
+    let out = Bytes::new(a.length() + 1 + b.length())
+    for i in 0..<a.length() { out[i] = a[i] }
+    out[a.length()] = 0.to_byte()
+    for i in 0..<b.length() { out[a.length() + 1 + i] = b[i] }
+    out
+  }
+  let owner_h32 = node_sha256_32(ws_sub_bytes)
+  let draft_h32 = node_sha256_32(draft_id.to_bytes())
+  let file_h32 = node_sha256_32(file_id.to_bytes())
+  let owner_bf = tmp + "/board-files/" + owner_h32
+  let draft_bf = owner_bf + "/" + draft_h32
+  let _ = station_sys::mkdir_p(draft_bf)
+  let _ = station_sys::write_file_atomic(draft_bf + "/" + file_h32, "PNG!".to_bytes(), 420)
+  // Reject non-gone draft with empty title and empty files (400)
+  let empty_draft_body = "{\"drafts\":[{\"id\":\"empty-1\",\"owner\":\"u-a\",\"rev\":1,\"gone\":false,\"at\":100,\"updatedAt\":100,\"title\":\"   \",\"station\":\"st-smoke\"}]}".to_bytes()
+  match api.handle_authenticated_api(store, agents, home_peer, "PUT", "/board/drafts", [], empty_draft_body, 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 400 {
+        return Err("empty non-gone draft must return 400, got " + r.status.to_string())
+      }
+    }
+    _ => return Err("empty non-gone draft unexpected action")
+  }
+  let put_draft_body = ("{\"drafts\":[{\"id\":\"" + draft_id + "\",\"owner\":\"u-a\",\"rev\":1,\"gone\":false,\"at\":100,\"updatedAt\":100,\"title\":\"Hello\",\"station\":\"st-smoke\",\"files\":[{\"id\":\"" + file_id + "\",\"name\":\"a.png\",\"size\":4}]}]}").to_bytes()
+  match api.handle_authenticated_api(store, agents, home_peer, "PUT", "/board/drafts", [], put_draft_body, 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"files\":[\"" + file_id + "\"]") {
+        return Err("prod PUT /board/drafts failed: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod PUT /board/drafts unexpected action")
+  }
+  let gone_draft_body = ("{\"drafts\":[{\"id\":\"" + draft_id + "\",\"owner\":\"u-a\",\"rev\":2,\"gone\":true,\"updatedAt\":200}]}").to_bytes()
+  match api.handle_authenticated_api(store, agents, home_peer, "PUT", "/board/drafts", [], gone_draft_body, 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let gone_dir = owner_bf + "/.gone/" + draft_h32
+      let gone_dst = gone_dir + "/" + file_h32
+      if r.status != 200 || !(agents.jobs.fs.exists)(gone_dst) {
+        return Err("prod PUT /board/drafts gone did not move file to .gone: status=" + r.status.to_string())
+      }
+    }
+    _ => return Err("prod PUT /board/drafts gone unexpected action")
+  }
+
+  // 10b. Scoped `GET /chats?archived=1&session=...&thread=...` real SQLite contract via `readops_chats::viewer_chat_rows`
+  //      with real person + agent messages exercising `thread_state` (`said_other_n`/`said_other_known`) and `said_state_guard`.
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO threads (id, surface, channel, thread_ts, title, created_at, home, hidden_at, hidden_by) VALUES (501, 'chat', 'CHAT', '501.1', 'Archived Peek', 1000, 's-arch', 2000, 'manual')",
+    [],
+  )
+  let _ = st.db.run("INSERT OR IGNORE INTO thread_sessions (thread, session, connect, joined_at) VALUES (501, 's-arch', 'chat', 1000)", [])
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (501, 1, 'message', '501.1', 'person', 'a@x.com', 'hello archived', 1100)",
+    [],
+  )
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (501, 2, 'message', '501.2', 'agent', 's-arch', 'archived summary reply', 1200)",
+    [],
+  )
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (501, 3, 'message', '501.3', 'person', 'a@x.com', 'follow up person msg', 1300)",
+    [],
+  )
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/chats?archived=1&session=s-arch&thread=bad", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"rows\":[") || !s.contains("\"id\":\"s-arch\"") || !s.contains("\"scope\":[") || !s.contains("follow up person msg") {
+        return Err("prod scoped GET /chats?archived=1&session=s-arch failed: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats?archived=1&session=s-arch unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/chats?archived=1&thread=501", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"id\":\"s-arch\"") {
+        return Err("prod scoped GET /chats?archived=1&thread=501 failed: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats?archived=1&thread=501 unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, other_peer, "GET", "/chats?archived=1&session=s-arch", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || s != "{\"rows\":[],\"scope\":[\"s-arch\"]}" {
+        return Err("prod scoped GET /chats cross-ws session oracle/leak: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats cross-ws session unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, other_peer, "GET", "/chats?archived=1&session=s-never-existed", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || s != "{\"rows\":[],\"scope\":[\"s-never-existed\"]}" {
+        return Err("prod scoped GET /chats unknown session shape mismatch: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats unknown session unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, other_peer, "GET", "/chats?archived=1&thread=501", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"rows\":[]") || !s.contains("\"scope\":[]") || s.contains("s-arch") {
+        return Err("prod scoped GET /chats cross-ws thread leak: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats cross-ws thread unexpected action")
+  }
+
+  // 10c. Long migrated archived thread (>64 consecutive same-author messages with `said_other_known = 0`):
+  //      archived peek is decoupled from `said` state so GET returns HTTP 200 immediately (zero `SAID_PENDING`,
+  //      zero history scan, zero timeout), and cross-workspace thread requests leak neither `rows` nor `scope`.
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s-arch-long', 'chat', 'chat', ?1, 'tok-s-arch-long', 'claude', 'default', 0, 1000, 1000, 'ws-main')",
+    [base_codec::json_str(tmp + "/sessions/s-arch-long/workspace")],
+  )
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO threads (id, surface, channel, thread_ts, title, created_at, home, hidden_at, hidden_by) VALUES (502, 'chat', 'CHAT', '502.1', 'Long Same Author Archived', 1000, 's-arch-long', 2000, 'manual')",
+    [],
+  )
+  let _ = st.db.run("INSERT OR IGNORE INTO thread_sessions (thread, session, connect, joined_at) VALUES (502, 's-arch-long', 'chat', 1000)", [])
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (502, 1, 'message', '502.1', 'agent', 's-arch-long', 'earlier agent msg', 1100)",
+    [],
+  )
+  for mi in 2..<202 {
+    let ts_s = "502." + mi.to_string()
+    let txt_s = "person msg " + mi.to_string()
+    let _ = st.db.run(
+      "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (502, ?1, 'message', ?2, 'person', 'a@x.com', ?3, ?4)",
+      [base_codec::json_int(mi), base_codec::json_str(ts_s), base_codec::json_str(txt_s), base_codec::json_int64(1100L + mi.to_int64())],
+    )
+  }
+  let _ = st.db.run("UPDATE thread_state SET said_other_known = 0, said_other_n = NULL WHERE thread = 502", [])
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/chats?archived=1&session=s-arch-long", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"id\":\"s-arch-long\"") || !s.contains("person msg 201") {
+        return Err("prod long-thread archived GET /chats must return 200 immediately without SAID_PENDING: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod long-thread archived GET /chats unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, other_peer, "GET", "/chats?archived=1&thread=502", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"rows\":[]") || !s.contains("\"scope\":[]") || s.contains("s-arch-long") {
+        return Err("prod long-thread cross-ws GET /chats leaked scope/rows: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod long-thread cross-ws GET /chats unexpected action")
+  }
+
+  // 11. Wave 17D-3 real SQLite + real FS selftest (signins, projects rename/merge, feedback, utimes)
+  match run_w17d3_sqlite_selftest(root_tmp) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+
+  // 12. Wave 17J real SQLite + real FS handover reconciliation selftest (`WholeCore::open_after_predecessor_gone`)
+  match run_w17j_sqlite_selftest(root_tmp) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+
+  // 13. PR #9303 real SQLite E2E selftest:
+  //     - `POST /uploads` + `POST /uploads/parts` + `POST /threads/:id/messages` with attachments/quotes/client
+  //       emitting `"thread"` SSE via `load_thread_entry_view` matching `GET /threads/:id/entries`
+  //     - MCP `chat_post` on `STILLFAIL_SURFACE` ("chat") auto-attaching inline local PNG link & emitting SSE
+  //     - MCP `chat_post` on `slack` surface refusing `files` BEFORE mutating thread title
+  //     - SQLite `update_job_state` token guard + `list_adoptable_jobs` indexed UNION ALL +
+  //       `adopt_active_jobs` (`stopping` restored ONLY when token AND pgid both match)
+  let sse_captured : Array[(String, String)] = []
+  api.events.on_emit = Some(fn(ev : String, payload : base_codec::Json) -> Unit {
+    sse_captured.push((ev, base_codec::json_stringify(payload)))
+  })
+  agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
+    station_whole::emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
+  })
+  let s_main_tok = "tok-s-main-e2e"
+  agents.register_adopted_token("s-main", s_main_tok)
+  let png_bytes = Bytes::new(24)
+  png_bytes[0] = 0x89.to_byte()
+  png_bytes[1] = 0x50.to_byte()
+  png_bytes[2] = 0x4E.to_byte()
+  png_bytes[3] = 0x47.to_byte()
+  png_bytes[4] = 0x0D.to_byte()
+  png_bytes[5] = 0x0A.to_byte()
+  png_bytes[6] = 0x1A.to_byte()
+  png_bytes[7] = 0x0A.to_byte()
+  png_bytes[11] = 13.to_byte()
+  png_bytes[12] = 0x49.to_byte()
+  png_bytes[13] = 0x48.to_byte()
+  png_bytes[14] = 0x44.to_byte()
+  png_bytes[15] = 0x52.to_byte()
+  png_bytes[18] = 0x02.to_byte()
+  png_bytes[19] = 0x80.to_byte() // width 640
+  png_bytes[22] = 0x01.to_byte()
+  png_bytes[23] = 0xE0.to_byte() // height 480
+
+  // 13a. Real `POST /uploads?name=smoke.png`
+  let staged_path = match api.handle_authenticated_api(store, agents, home_peer, "POST", "/uploads?name=smoke.png", [], png_bytes, 1700000006000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"width\":640") || !s.contains("\"height\":480") {
+        return Err("prod POST /uploads failed: status=" + r.status.to_string() + " body=" + s)
+      }
+      match base_codec::json_parse(s) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "path") {
+          Some(base_codec::Json::Str(p)) => p
+          _ => return Err("prod POST /uploads missing path")
+        }
+        _ => return Err("prod POST /uploads invalid json")
+      }
+    }
+    _ => return Err("prod POST /uploads unexpected action")
+  }
+  // 13b. Real `POST /uploads/parts` 2-chunk assembly
+  let p1 = Bytes::new(12)
+  let p2 = Bytes::new(12)
+  for pi in 0..<12 {
+    p1[pi] = png_bytes[pi]
+    p2[pi] = png_bytes[12 + pi]
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "POST", "/uploads/parts?id=smoke_part_01&name=chunk.png&size=24&offset=0", [], p1, 1700000006001L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || !r.body.to_string().contains("\"have\":12") {
+        return Err("prod POST /uploads/parts #1 failed: " + r.status.to_string() + " " + r.body.to_string())
+      }
+    }
+    _ => return Err("prod POST /uploads/parts #1 unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "POST", "/uploads/parts?id=smoke_part_01&name=chunk.png&size=24&offset=12", [], p2, 1700000006002L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"have\":24") || !s.contains("\"width\":640") {
+        return Err("prod POST /uploads/parts #2 failed: " + r.status.to_string() + " " + s)
+      }
+    }
+    _ => return Err("prod POST /uploads/parts #2 unexpected action")
+  }
+  // 13c. Real `POST /threads/:id/messages` with attachment + quote + client -> SSE matches `GET /threads/:id/entries`
+  let chat_tid = match st.db.first("INSERT INTO threads (surface, channel, thread_ts, title, home, created_at) VALUES ('chat', 'CHAT', '1700000006.000001', 'Smoke Chat', 's-main', 1700000006000) RETURNING id", []) {
+    Ok(Some(r)) => match r.get("id") {
+      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+      _ => return Err("create smoke chat thread missing id")
+    }
+    _ => return Err("create smoke chat thread failed")
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, 's-main', 'chat', 1700000006000)",
+    [sql_db::int64_to_json(chat_tid)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert smoke chat thread_sessions failed: " + e.message)
+  }
+  let msg_body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("text", base_codec::json_str("  hello with image  ")),
+      ("client", base_codec::json_str("web-smoke")),
+      ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str(staged_path)), ("name", base_codec::json_str("smoke.png"))])])),
+      ("quotes", base_codec::json_arr([base_codec::json_obj([("author", base_codec::json_str("Bob")), ("text", base_codec::json_str("quoted"))])])),
+    ]),
+  ).to_bytes()
+  match api.handle_authenticated_api(store, agents, home_peer, "POST", "/threads/" + chat_tid.to_string() + "/messages", [], msg_body, 1700000006010L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"ts\":\"1700000006.") || !s.contains("\"deliveredTo\":1") || !s.contains("\"woken\":1") || !s.contains("\"fresh\":true") {
+        return Err("prod POST /threads/:id/messages failed: " + r.status.to_string() + " " + s)
+      }
+    }
+    _ => return Err("prod POST /threads/:id/messages unexpected action")
+  }
+  match st.db.first(
+    "SELECT COUNT(*) AS cnt FROM deliveries WHERE thread = ?1 AND session = 's-main'",
+    [sql_db::int64_to_json(chat_tid)],
+  ) {
+    Ok(Some(r)) => match r.get("cnt") {
+      Some(base_codec::Json::Num(v, _)) if v.to_int64() == 1L => ()
+      _ => return Err("prod POST /threads/:id/messages missing persisted delivery row for s-main")
+    }
+    _ => return Err("prod POST /threads/:id/messages failed querying deliveries table")
+  }
+  if agents.hub.actors.get("s-main").is_some() {
+    return Err("prod POST /threads/:id/messages must not double-post into shadow SessionHub")
+  }
+  let mut saw_human_sse = false
+  for si in 0..<sse_captured.length() {
+    let (ev, pl) = sse_captured[si]
+    if ev == "thread" && pl.contains("\"thread\":" + chat_tid.to_string()) && pl.contains("\"authorName\":\"A\"") && pl.contains("\"smoke.png\"") && pl.contains("\"client\":\"web-smoke\"") && pl.contains("\"text\":\"hello with image\"") {
+      saw_human_sse = true
+    }
+  }
+  if !saw_human_sse {
+    return Err("prod POST /threads/:id/messages SSE missing readops view fields")
+  }
+  // 13d. Real MCP `chat_post` on `chat` (`STILLFAIL_SURFACE`) with inline local PNG link & `slack` refusing `files` before title mutation
+  let inline_png = tmp + "/sessions/s-main/workspace/agent-shot.png"
+  let _ = station_sys::write_file_atomic(inline_png, png_bytes, 420)
+  let rpc_chat_post = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(1)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_post")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("CHAT/1700000006.000001")),
+              ("text", base_codec::json_str("Look: ![](" + inline_png + ")")),
+              ("kind", base_codec::json_str("all_done")),
+              ("done", base_codec::json_str("verified screenshot")),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let mcp_chat_resp = harness_handle_mcp_http(agents,
+    store,
+    "POST",
+    "/mcp",
+    Some("127.0.0.1:0"),
+    None,
+    Some("Bearer " + s_main_tok),
+    rpc_chat_post,
+    1700000006020L,
+  )
+  // Human message from step 13c is still undelivered -> `chat_post` MUST be held back (`Held as held-1`).
+  if mcp_chat_resp.status != 200 || !mcp_chat_resp.body.contains("Not posted:") || !mcp_chat_resp.body.contains("Held as held-1") {
+    return Err("prod chat_post expected held guard before delivery: status=" + mcp_chat_resp.status.to_string() + " body=" + mcp_chat_resp.body)
+  }
+  // Deliver pending human message to `s-main`, then resend verbatim via `send="held-1"`.
+  match st.delivered_there(["s-main"], 1700000006021L) {
+    Ok(_) => ()
+    Err(e) => return Err("mark delivered failed in smoke 13d: " + e.message)
+  }
+  let rpc_chat_send = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(2)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_post")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("CHAT/1700000006.000001")),
+              ("send", base_codec::json_str("held-1")),
+              ("kind", base_codec::json_str("all_done")),
+              ("done", base_codec::json_str("verified screenshot")),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let mcp_send_resp = harness_handle_mcp_http(agents,
+    store,
+    "POST",
+    "/mcp",
+    Some("127.0.0.1:0"),
+    None,
+    Some("Bearer " + s_main_tok),
+    rpc_chat_send,
+    1700000006022L,
+  )
+  if mcp_send_resp.status != 200 || mcp_send_resp.body.contains("\"isError\":true") {
+    return Err("prod chat_post send held-1 with inline png failed: status=" + mcp_send_resp.status.to_string() + " body=" + mcp_send_resp.body)
+  }
+  let mut saw_agent_sse = false
+  for si in 0..<sse_captured.length() {
+    let (ev, pl) = sse_captured[si]
+    if ev == "thread" && pl.contains("\"authorKind\":\"agent\"") && pl.contains("\"attachments\":[{") && pl.contains("\"name\":\"agent-shot.png\"") && pl.contains("\"width\":640") && pl.contains("\"authorRuntime\":\"claude\"") && pl.contains("\"ending\":\"all_done\"") {
+      saw_agent_sse = true
+    }
+  }
+  if !saw_agent_sse {
+    return Err("prod chat_post SSE missing inline attachment / authorRuntime / ending")
+  }
+  let slack_tid = match st.db.first("INSERT INTO threads (surface, channel, thread_ts, title, home, created_at) VALUES ('slack', 'C999', '1700000006.000002', 'Keep Title', 's-main', 1700000006000) RETURNING id", []) {
+    Ok(Some(r)) => match r.get("id") {
+      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+      _ => return Err("create smoke slack thread missing id")
+    }
+    _ => return Err("create smoke slack thread failed")
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, 's-main', 'slack', 1700000006000)",
+    [sql_db::int64_to_json(slack_tid)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert smoke slack thread_sessions failed: " + e.message)
+  }
+  let rpc_slack_post = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(2)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_post")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("C999/1700000006.000002")),
+              ("title", base_codec::json_str("Must Not Mutate")),
+              ("text", base_codec::json_str("hi")),
+              ("files", base_codec::json_arr([base_codec::json_str(inline_png)])),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let mcp_slack_resp = harness_handle_mcp_http(agents,
+    store,
+    "POST",
+    "/mcp",
+    Some("127.0.0.1:0"),
+    None,
+    Some("Bearer " + s_main_tok),
+    rpc_slack_post,
+    1700000006030L,
+  )
+  if mcp_slack_resp.status != 200 || !mcp_slack_resp.body.contains("\"isError\":true") {
+    return Err("prod chat_post on slack with files must return isError=true, got: " + mcp_slack_resp.body)
+  }
+  match st.db.first("SELECT title FROM threads WHERE id = ?1", [sql_db::int64_to_json(slack_tid)]) {
+    Ok(Some(r)) => match r.get("title") {
+      Some(base_codec::Json::Str(t)) => if t != "Keep Title" { return Err("failed chat_post mutated slack thread title to " + t) }
+      _ => return Err("slack thread title missing")
+    }
+    _ => return Err("slack thread lookup failed")
+  }
+  // 13d-bis. External surface `chat_post(files=[...])` via `on_external_post` (failure cleanup + success persistence)
+  // and `chat_history(fetch=[...])` via `on_platform_download` (download + edit SSE + cross-session `downloaded_files` cache + >50MB rejection).
+  let ext_ws2 = tmp + "/sessions/s-ext2/workspace"
+  let _ = station_sys::mkdir_p(ext_ws2)
+  let _ = st.insert_session(station_store::NewSession::{
+    key: "s-ext2",
+    connect: "comma-1",
+    sess_scope: "TASK/100.000002",
+    title: None,
+    created_by: Some("u1"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: ext_ws2,
+    cwd: None,
+    token: "tok-s-ext2",
+    created_at: 1700000006040L,
+    last_active_at: 1700000006040L,
+    ws: Some("ws-main"),
+    told_notes: 0L,
+  })
+  agents.register_adopted_token("s-ext2", "tok-s-ext2")
+  let comma_tid1 = match st.ensure_thread("comma:comma-1", "TASK", "100.000001", Some("Keep Comma Title"), Some("u1"), 1700000006045L, home=Some("s-main")) {
+    Ok(id) => id
+    Err(e) => return Err("ensure comma_tid1 failed: " + e.message)
+  }
+  let _ = st.join_thread(comma_tid1, "s-main", "comma-1", 1700000006045L)
+  let comma_tid2 = match st.ensure_thread("comma:comma-1", "TASK", "100.000002", Some("Comma 2"), Some("u1"), 1700000006046L, home=Some("s-ext2")) {
+    Ok(id) => id
+    Err(e) => return Err("ensure comma_tid2 failed: " + e.message)
+  }
+  let _ = st.join_thread(comma_tid2, "s-ext2", "comma-1", 1700000006046L)
+  let ext_fail : Array[Bool] = [true]
+  let ext_reqs : Array[station_whole::ExternalPostRequest] = []
+  agents.on_external_post = Some(fn(req : station_whole::ExternalPostRequest) -> Result[Option[String], String] {
+    ext_reqs.push(req)
+    if ext_fail[0] {
+      Err("Comma offline")
+    } else {
+      Ok(Some("42.000000"))
+    }
+  })
+  let rpc_comma_post = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(20)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_post")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("TASK/100.000001")),
+              ("title", base_codec::json_str("New Comma Title")),
+              ("text", base_codec::json_str("verified screenshot")),
+              ("files", base_codec::json_arr([base_codec::json_str(inline_png)])),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let ext_fail_resp = harness_handle_mcp_http(agents, store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_comma_post, 1700000006050L)
+  if !ext_fail_resp.body.contains("\"isError\":true") || !ext_fail_resp.body.contains("Comma offline") {
+    return Err("failed external chat_post did not surface error: " + ext_fail_resp.body)
+  }
+  if ext_reqs.length() != 1 || ext_reqs[0].files.length() != 1 || (agents.jobs.fs.exists)(ext_reqs[0].files[0].path) {
+    return Err("failed external chat_post must remove copied upload file")
+  }
+  match st.db.first("SELECT title FROM threads WHERE id = ?1", [sql_db::int64_to_json(comma_tid1)]) {
+    Ok(Some(r)) => match r.get("title") {
+      Some(base_codec::Json::Str(t)) => if t != "Keep Comma Title" { return Err("failed external chat_post mutated title to " + t) }
+      _ => return Err("comma_tid1 title missing")
+    }
+    _ => return Err("comma_tid1 missing")
+  }
+  ext_fail[0] = false
+  let ext_ok_resp = harness_handle_mcp_http(agents, store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_comma_post, 1700000006060L)
+  if ext_ok_resp.body.contains("\"isError\":true") || !ext_ok_resp.body.contains("42.000000") {
+    return Err("successful external chat_post missing platform ts: " + ext_ok_resp.body)
+  }
+  if ext_reqs.length() != 2 || ext_reqs[1].connect_id != "comma-1" || !(agents.jobs.fs.exists)(ext_reqs[1].files[0].path) {
+    return Err("successful external chat_post must keep upload and pass connect_id")
+  }
+  match st.db.first("SELECT ts, attachments FROM entries WHERE thread = ?1 AND kind = 'message' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(comma_tid1)]) {
+    Ok(Some(r)) => {
+      match r.get("ts") {
+        Some(base_codec::Json::Str(ts)) => if ts != "42.000000" { return Err("stored external ts mismatch: " + ts) }
+        _ => return Err("stored external ts missing")
+      }
+      match r.get("attachments") {
+        Some(base_codec::Json::Str(att)) => if !att.contains("agent-shot.png") || !att.contains("640") { return Err("stored external attachments missing filename/dims: " + att) }
+        _ => return Err("stored external attachments missing")
+      }
+    }
+    _ => return Err("stored external entry missing")
+  }
+  let ext_png_bytes = match (agents.jobs.fs.read_bytes)(inline_png) {
+    Some(b) => b
+    None => return Err("failed reading inline_png for download smoke")
+  }
+  let (cm_n1, _) = match st.insert_message(station_store::NewMessage::{
+    thread: comma_tid1,
+    ts: Some("1.000000"),
+    author_kind: "person",
+    author: "u1",
+    agent_identity: None,
+    text: Some("see attached"),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: 1700000006070L,
+  }) {
+    Ok(v) => v
+    Err(e) => return Err("insert cm_n1 failed: " + e.message)
+  }
+  let (cm_n2, _) = match st.insert_message(station_store::NewMessage::{
+    thread: comma_tid2,
+    ts: Some("1.000000"),
+    author_kind: "person",
+    author: "u1",
+    agent_identity: None,
+    text: Some("same file in session 2"),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: 1700000006075L,
+  }) {
+    Ok(v) => v
+    Err(e) => return Err("insert cm_n2 failed: " + e.message)
+  }
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 'cm-fid-1', 'image.png', ?3, 'comma:{\"task\":\"t1\",\"session\":\"s1\",\"seq\":1,\"index\":0}', 0)",
+    [sql_db::int64_to_json(comma_tid1), sql_db::int64_to_json(cm_n1), sql_db::int64_to_json(ext_png_bytes.length().to_int64())],
+  )
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 'cm-fid-big', 'huge.bin', ?3, 'comma:{\"task\":\"t1\",\"session\":\"s1\",\"seq\":1,\"index\":1}', 1)",
+    [sql_db::int64_to_json(comma_tid1), sql_db::int64_to_json(cm_n1), sql_db::int64_to_json(station_whole::MAX_AGENT_FILE_BYTES + 1L)],
+  )
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 'cm-fid-1', 'image.png', ?3, 'comma:{\"task\":\"t1\",\"session\":\"s1\",\"seq\":1,\"index\":0}', 0)",
+    [sql_db::int64_to_json(comma_tid2), sql_db::int64_to_json(cm_n2), sql_db::int64_to_json(ext_png_bytes.length().to_int64())],
+  )
+  let dl_count : Array[Int] = [0]
+  agents.on_platform_download = Some(fn(req : station_whole::PlatformDownloadRequest) -> Result[Bytes, String] {
+    dl_count[0] = dl_count[0] + 1
+    if req.connect_id != "comma-1" || req.file_id != "cm-fid-1" {
+      return Err("unexpected download req: " + req.connect_id + "/" + req.file_id)
+    }
+    Ok(ext_png_bytes)
+  })
+  let rpc_fetch1 = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(21)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_history")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("TASK/100.000001")),
+              ("fetch", base_codec::json_arr([base_codec::json_str("cm-fid-1"), base_codec::json_str("cm-fid-big")])),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let rf1 = harness_handle_mcp_http(agents, store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_fetch1, 1700000006080L)
+  if dl_count[0] != 1 || !rf1.body.contains("cm-fid-1-image.png") || !rf1.body.contains("over 50 MB") {
+    return Err("chat_history fetch 1 unexpected: count=" + dl_count[0].to_string() + " body=" + rf1.body)
+  }
+  let rpc_fetch2 = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(22)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_history")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("TASK/100.000002")),
+              ("fetch", base_codec::json_arr([base_codec::json_str("cm-fid-1")])),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let rf2 = harness_handle_mcp_http(agents, store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer tok-s-ext2"), rpc_fetch2, 1700000006085L)
+  if dl_count[0] != 1 || !rf2.body.contains(ext_ws2) || !rf2.body.contains("cm-fid-1-image.png") {
+    return Err("chat_history fetch 2 must hit downloaded_files cache: count=" + dl_count[0].to_string() + " body=" + rf2.body)
+  }
+  agents.on_external_post = None
+  agents.on_platform_download = None
+  // 13e. Real SQLite `update_job_state` token guard + `list_adoptable_jobs` indexed UNION ALL + `adopt_active_jobs` `pgid+token` guard
+  let smoke_job = station_jobs::JobRecord::{
+    id: "job_smoke_tok1",
+    session: "s-main",
+    name: "smoke-svc",
+    command: "sleep 1",
+    cwd: tmp,
+    port: Some(4399),
+    token: "tok-right-0123456789abcdef",
+    state: station_jobs::JobState::Running,
+    pgid: Some(2147483630),
+    start_time_ms: Some(1700000006000L),
+    exit_code: None,
+    started_at: 1700000006000L,
+    ended_at: None,
+    restarts: 0,
+    log_path: tmp + "/jobs/logs/job_smoke_tok1.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(1700000006000L),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  match store.persist_job(smoke_job) {
+    Ok(_) => ()
+    Err(e) => return Err("smoke persist_job failed: " + e)
+  }
+  // Wrong token MUST NOT overwrite the row
+  match station_store::update_job_state(st.db, "job_smoke_tok1", "stopped", None, None, Some(1700000006999L), token=Some("tok-wrong")) {
+    Ok(updated) => if updated { return Err("update_job_state with wrong token must not update row") }
+    Err(e) => return Err("update_job_state wrong token errored: " + e.message)
+  }
+  // Stale Pion state file with mismatched pgid MUST NOT trigger Stopping restore
+  let _ = station_sys::mkdir_p(tmp + "/jobs/state")
+  let _ = station_sys::write_file_atomic(
+    tmp + "/jobs/state/job_smoke_tok1.json",
+    "{\"id\":\"job_smoke_tok1\",\"token\":\"tok-right-0123456789abcdef\",\"state\":\"stopping\",\"pgid\":66666}".to_bytes(),
+    384,
+  )
+  // Positive `pgid+token`-matched `Stopping` state file: dead job MUST restore `Stopping` and finalize to `Stopped`!
+  let smoke_stop_job = station_jobs::JobRecord::{
+    ..smoke_job,
+    id: "job_smoke_stop_match",
+    token: "tok-stop-match-0123456789ab",
+    pgid: Some(2147483631),
+    log_path: tmp + "/jobs/logs/job_smoke_stop_match.log",
+  }
+  match store.persist_job(smoke_stop_job) {
+    Ok(_) => ()
+    Err(e) => return Err("smoke persist_job stop_match failed: " + e)
+  }
+  let _ = station_sys::write_file_atomic(
+    tmp + "/jobs/state/job_smoke_stop_match.json",
+    "{\"id\":\"job_smoke_stop_match\",\"token\":\"tok-stop-match-0123456789ab\",\"state\":\"stopping\",\"pgid\":2147483631}".to_bytes(),
+    384,
+  )
+  match station_store::list_adoptable_jobs(st.db) {
+    Ok(rows) => if rows.length() < 2 { return Err("list_adoptable_jobs indexed UNION ALL returned < 2 rows") }
+    Err(e) => return Err("list_adoptable_jobs indexed UNION ALL failed: " + e.message)
+  }
+  let _ = store.adopt_active_jobs(agents.jobs, 1700000007000L)
+  match agents.jobs.get("job_smoke_tok1") {
+    Some(adopted_j) => {
+      // Mismatched pgid (66666 != 77777) MUST NOT restore Stopping; dead port service adopts as Queued!
+      if !(adopted_j.state is station_jobs::JobState::Queued) {
+        return Err("stale state file with mismatched pgid expected Queued, got " + station_jobs::job_state_to_str(adopted_j.state))
+      }
+    }
+    None => return Err("job_smoke_tok1 was not adopted")
+  }
+  match agents.jobs.get("job_smoke_stop_match") {
+    Some(stopped_j) => {
+      // Matched token + pgid (77778 == 77778) MUST restore Stopping and finalize dead process to Stopped!
+      if !(stopped_j.state is station_jobs::JobState::Stopped) {
+        return Err("matched token+pgid stopping state file expected Stopped, got " + station_jobs::job_state_to_str(stopped_j.state))
+      }
+    }
+    None => return Err("job_smoke_stop_match was not adopted")
+  }
+
+  // 13f. Real SQLite `edit` row via `load_thread_entry_view` preserves `kind:"edit"`, `target`, `ts:null`, attachments & quotes (P1-7/P1-8)
+  match st.db.run(
+    "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, 99, 'edit', NULL, 'person', 'a@x.com', 'edited text', '[{\"name\":\"smoke.png\",\"path\":\"/tmp/x\",\"size\":24}]', '[{\"author\":\"Bob\",\"text\":\"quoted\",\"comment\":\"\"}]', 1, 1700000006500)",
+    [sql_db::int64_to_json(chat_tid)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert smoke edit entry failed: " + e.message)
+  }
+  let edit_view_s = base_codec::json_stringify(
+    station_whole::load_thread_entry_view(st, agents, tmp, chat_tid, 99L, Some(station_api::Viewer::{ email: "a@x.com", sub: "u-a", name: "A", workspace: "ws-main", home: true, role: "owner", device: Some("d1"), lock_base: None, lock_proof: None }), base_codec::json_null()),
+  )
+  if !edit_view_s.contains("\"kind\":\"edit\"") || !edit_view_s.contains("\"target\":1") || !edit_view_s.contains("\"ts\":null") || !edit_view_s.contains("\"smoke.png\"") || !edit_view_s.contains("\"quoted\"") {
+    return Err("load_thread_entry_view edit row mismatch: " + edit_view_s)
+  }
+
+  // 13g. Real SQLite R3-P1-1: `WholeCore` startup queues dead-job notices during `adopt_active_jobs`
+  //      WITHOUT waking idle actors prematurely before live-runner adoption sets `Running` + `current_turn_id`,
+  //      and skips archived sessions when `release_job_notices()` runs!
+  let r3_dir = root_tmp + "/r3-notify-core"
+  let _ = station_sys::mkdir_p(r3_dir + "/sessions/s-live/workspace")
+  let _ = station_sys::mkdir_p(r3_dir + "/sessions/s-arch-n/workspace")
+  let r3_core = station_whole::WholeCore::init_pre_handover(
+    station_whole::WholeCoreConfig::{
+      station_id: "st-r3-notify",
+      station_build: "9.9.9",
+      home_workspace: "ws-main",
+      allowed_workspaces: ["ws-main"],
+      rig_workspaces: [],
+      rig_owner_email: "a@x.com",
+      rig_owner_name: "A",
+      rig_person_lock_id: "",
+      data_dir: r3_dir,
+      assets_dir: r3_dir + "/assets",
+      runner_bin: "/usr/bin/true",
+      mcp_port: 0,
+      drive_roots: [r3_dir],
+      drive_protected: [],
+    },
+    use_mem_rig_log=true,
+  )
+  // Seed SQLite DB BEFORE `open_after_predecessor_gone` with an active session (`s-live`),
+  // an archived session (`s-arch-n`), and two dead non-port jobs so `adopt_active_jobs` emits notices.
+  match station_store::Store::open(r3_dir + "/stillfail.db") {
+    Ok(seed_st) => {
+      match seed_st.db.run(
+        "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s-live', 'chat', 'chat', ?1, 'tok-sl', 'claude', 'default', 1, 1000, 1000, 'ws-main')",
+        [base_codec::json_str(r3_dir + "/sessions/s-live/workspace")],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed s-live failed: " + e.message)
+      }
+      match seed_st.db.run(
+        "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, archived_at, ws) VALUES ('s-arch-n', 'chat', 'chat', ?1, 'tok-sa', 'claude', 'default', 0, 1000, 1000, 2000, 'ws-main')",
+        [base_codec::json_str(r3_dir + "/sessions/s-arch-n/workspace")],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed s-arch-n failed: " + e.message)
+      }
+      match station_store::insert_job(
+        seed_st.db,
+        station_store::JobRecord::{
+          id: "job_died_live",
+          session_key: "s-live",
+          name: "build",
+          command: "make",
+          cwd: r3_dir,
+          port: None,
+          token: "tok-jl",
+          state: "running",
+          pgid: Some(2147483640L),
+          exit_code: None,
+          started_at: 1000L,
+          ended_at: None,
+          restarts: 0L,
+          log: r3_dir + "/jobs/logs/job_died_live.log",
+          watch: false,
+          queued: None,
+          screen: None,
+          size: None,
+          small: None,
+          ran_at: Some(1000L),
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed job_died_live failed: " + e.message)
+      }
+      match station_store::insert_job(
+        seed_st.db,
+        station_store::JobRecord::{
+          id: "job_died_arch",
+          session_key: "s-arch-n",
+          name: "old",
+          command: "make",
+          cwd: r3_dir,
+          port: None,
+          token: "tok-ja",
+          state: "running",
+          pgid: Some(2147483641L),
+          exit_code: None,
+          started_at: 1000L,
+          ended_at: None,
+          restarts: 0L,
+          log: r3_dir + "/jobs/logs/job_died_arch.log",
+          watch: false,
+          queued: None,
+          screen: None,
+          size: None,
+          small: None,
+          ran_at: Some(1000L),
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed job_died_arch failed: " + e.message)
+      }
+      seed_st.close()
+    }
+    Err(e) => return Err("seed r3_core db failed: " + e.message)
+  }
+  // Open with NO Pion handover snapshot (Node->Pion cutover path!):
+  match r3_core.open_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, now_ms=1700000008000L) {
+    Ok(_) => ()
+    Err(e) => return Err("r3_core open_after_predecessor_gone failed: " + e)
+  }
+  // BEFORE `release_job_notices()`, `s-live` actor MUST NOT have been woken yet (`started_entries` empty)!
+  if r3_core.agents.hub.actors.contains("s-live") {
+    return Err("r3_core must NOT wake s-live actor before runner adoption + release_job_notices")
+  }
+  // Simulate `adopt_live_runner_outcome` finding an in-flight open turn on `s-live`:
+  let live_actor = r3_core.agents.hub.ensure_actor("s-live", "claude")
+  live_actor.phase = station_sessions::ActorPhase::Running
+  // Now release queued job notices (as `whole_daemon` does right before `mark_role_ready()`):
+  let delivered_n = r3_core.release_job_notices()
+  if delivered_n != 1 {
+    return Err("release_job_notices expected 1 (s-live only, s-arch-n skipped), got " + delivered_n.to_string())
+  }
+  if live_actor.started_entries.length() != 0 {
+    return Err("in-flight open turn actor must NOT have premature started_entries after release_job_notices")
+  }
+  if live_actor.pending_internal_notices.length() != 1 {
+    return Err("in-flight open turn actor must buffer dead-job notice in pending_internal_notices")
+  }
+  // Once the adopted open turn finishes (`all_done`), `on_turn_ended` pops the buffered notice into `started_entries`!
+  live_actor.record_state(station_sessions::TurnDeclared::AllDone("finished prior turn"))
+  let _ = live_actor.on_turn_ended(false, 1700000008500L)
+  if live_actor.started_entries.length() != 1 || live_actor.pending_internal_notices.length() != 0 {
+    return Err("on_turn_ended must promote buffered dead-job notice into a new turn")
+  }
+  // R5 P1-2 + P1-3 + P1-4 real OS `station_sys::read_file_strict` + `open_os_rig_grants_store` verification:
+  let r5_os_dir = r3_dir + "/r5-grants-os"
+  let r5_store = station_whole::open_os_rig_grants_store(r5_os_dir)
+  let r5_lc = station_rig::default_rig_crypto().lock_crypto
+  // 1) Missing both -> Ok(None)
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Ok(None) => ()
+    _ => return Err("r5_store missing both expected Ok(None)")
+  }
+  // 2) Directory at canonical path (`EISDIR`) -> Err (fail-closed!)
+  let r5_eisdir_store = station_whole::open_os_rig_grants_store(r3_dir + "/r5-grants-eisdir")
+  let _ = station_sys::mkdir_p(r5_eisdir_store.canonical_path)
+  match r5_eisdir_store.load_and_migrate(true, r5_lc) {
+    Err(_) => ()
+    Ok(_) => return Err("r5_store EISDIR MUST fail closed with Err")
+  }
+  // 3) Unreadable `chmod 000` file (`EACCES`) -> Err (fail-closed, file NOT deleted!)
+  let _ = station_sys::mkdir_p(r5_os_dir + "/rig")
+  let _ = station_sys::write_file_atomic(r5_store.canonical_path, "{\"v\":2}".to_bytes(), mode=0)
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Err(_) => ()
+    Ok(_) => return Err("r5_store chmod 000 EACCES MUST fail closed with Err")
+  }
+  let _ = station_sys::unlink(r5_store.canonical_path)
+  // 4) Corrupt JSON -> Err (fail-closed, file NOT deleted!)
+  let _ = station_sys::write_file_atomic(r5_store.canonical_path, "{corrupt".to_bytes(), mode=384)
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Err(_) => ()
+    Ok(_) => return Err("r5_store corrupt JSON MUST fail closed with Err")
+  }
+  if station_sys::stat_raw(r5_store.canonical_path) is None {
+    return Err("r5_store corrupt JSON MUST NOT delete canonical file")
+  }
+  // 5) Dual-file merge preserves revocations across BOTH canonical & legacy files and removes legacy after atomic write
+  let _ = station_sys::write_file_atomic(
+    r5_store.canonical_path,
+    "{\"v\":2,\"scopedRevoked\":{\"ws-a\":{\"req-a\":1899999999}},\"revoked\":{\"req-a\":1899999999}}".to_bytes(),
+    mode=384,
+  )
+  let _ = station_sys::write_file_atomic(
+    r5_store.legacy_path,
+    "{\"v\":2,\"scopedRevoked\":{\"ws-b\":{\"req-b\":1899999999}},\"revoked\":{\"req-b\":1899999999}}".to_bytes(),
+    mode=384,
+  )
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Ok(Some(merged_s)) => {
+      if !merged_s.contains("\"req-a\"") || !merged_s.contains("\"req-b\"") {
+        return Err("r5_store dual-file merge dropped a revocation")
+      }
+      if station_sys::stat_raw(r5_store.legacy_path) is Some(_) {
+        return Err("r5_store legacy file should be removed after successful merged write")
+      }
+    }
+    _ => return Err("r5_store dual-file merge expected Ok(Some)")
+  }
+  if r3_core.agents.hub.actors.contains("s-arch-n") {
+    return Err("archived session s-arch-n must NOT be woken by job notice")
+  }
+  r3_core.shutdown()
+
+  // 15. Wave A3 real SQLite + FS + MCP handler integration tests:
+  //     - Dual-workspace `slack_api`/`feishu_api` bot isolation (no cross-ws token borrow or ID leak)
+  //     - `session_history` cross-ws `CHANNEL/THREAD_TS` refusal (no session key enumeration) & cross-station link refusal
+  //     - `skill_read` path traversal / symlink / 0600 private rejection + Comma builtin-only isolation
+  //     - Concurrent `held -> send -> re-held`, card persistence -> `withdraw` -> `pending_cards` cleared + SSE `closed`,
+  //       `chat_state(need_human)` `about` own-message check, manual title lock, `to+title+kind` refusal,
+  //       `chat_leave` unjoined/already-left refusal, `feishu_api` traversal & `?x=/reactions` bypass refusal.
+  let wa3_handlers = agents.build_domain_handlers(store, 1700000009000L)
+  let wa3_reply_str = fn(r : station_tools::ToolReply) -> String {
+    if r.content.length() == 0 {
+      ""
+    } else {
+      match r.content[0] {
+        station_tools::ContentItem::Text(s) => s
+        _ => ""
+      }
+    }
+  }
+  let wa3_other_ws_dir = tmp + "/sessions/s-wsb/workspace"
+  let _ = station_sys::mkdir_p(wa3_other_ws_dir)
+  let _ = st.insert_session(station_store::NewSession::{
+    key: "s-wsb",
+    connect: "internal",
+    sess_scope: "CHAT/wsb.1",
+    title: None,
+    created_by: Some("bob@example.com"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: wa3_other_ws_dir,
+    cwd: None,
+    token: "tok-s-wsb",
+    created_at: 1700000009000L,
+    last_active_at: 1700000009000L,
+    ws: Some("ws-b"),
+    told_notes: 0L,
+  })
+  let _ = st.insert_session(station_store::NewSession::{
+    key: "s-wsb-2",
+    connect: "internal",
+    sess_scope: "CHAT/wsb.1",
+    title: None,
+    created_by: Some("bob@example.com"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: wa3_other_ws_dir,
+    cwd: None,
+    token: "tok-s-wsb-2",
+    created_at: 1700000009000L,
+    last_active_at: 1700000009000L,
+    ws: Some("ws-b"),
+    told_notes: 0L,
+  })
+  let wsb_tid = match st.ensure_thread("slack:TB", "CB1", "1700.wsb", Some("WS B Thread"), Some("bob@example.com"), 1700000009000L, home=Some("s-wsb")) {
+    Ok(id) => id
+    Err(e) => return Err("wa3 ensure wsb_tid failed: " + e.message)
+  }
+  let _ = st.join_thread(wsb_tid, "s-wsb", "slack-wsb", 1700000009000L)
+  let _ = st.join_thread(wsb_tid, "s-wsb-2", "slack-wsb", 1700000009000L)
+
+  // 15a. `session_history` cross-ws `CHANNEL/THREAD_TS` MUST refuse WITHOUT leaking `s-wsb`/`s-wsb-2`!
+  let sh_xws = (wa3_handlers.chat)("s-main", "session_history", base_codec::json_obj([("chat", base_codec::json_str("CB1/1700.wsb"))]))
+  let sh_xws_txt = wa3_reply_str(sh_xws)
+  if !sh_xws.is_error || sh_xws_txt.contains("s-wsb") || sh_xws_txt.contains("several agents") {
+    return Err("wa3 session_history cross-ws leaked session keys: " + sh_xws_txt)
+  }
+  // Cross-station `/o/<ws>/<other-station>/<key>` MUST be explicitly refused!
+  agents.this_station_id = "st-smoke-local"
+  agents.this_station_name = "smoke-box"
+  let sh_xst = (wa3_handlers.chat)(
+    "s-main",
+    "session_history",
+    base_codec::json_obj([("chat", base_codec::json_str("https://app.still.fail/o/ws-main/st-remote-99/chat:s-main"))]),
+  )
+  if !sh_xst.is_error || (!wa3_reply_str(sh_xst).contains("other stations cannot be reached") && !wa3_reply_str(sh_xst).contains("cross-station")) {
+    return Err("wa3 session_history cross-station must fail explicitly: " + wa3_reply_str(sh_xst))
+  }
+
+  // 15a-b2a. Wave B2a real-SQLite E2E: `chat_create(for="me")` idempotency, `chat_configure`
+  // (`?history=` stripping, `for="me"`/`for="person"` preserving `opened_chats.key`, cycle guard,
+  // `preset` refusal, `project_locked` guard), and `chat_archive` (self-archive refusal + idempotency).
+  let b2a_preset_err = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("me")),
+      ("key", base_codec::json_str("b2a-preset")),
+      ("text", base_codec::json_str("hello")),
+      ("preset", base_codec::json_str("architect")),
+    ]),
+  )
+  if !b2a_preset_err.is_error || !wa3_reply_str(b2a_preset_err).contains("preset") {
+    return Err("b2a chat_create preset must fail explicitly: " + wa3_reply_str(b2a_preset_err))
+  }
+  let b2a_c1 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("me")),
+      ("key", base_codec::json_str("b2a-k1")),
+      ("title", base_codec::json_str("B2a Worker")),
+      ("text", base_codec::json_str("do work")),
+    ]),
+  )
+  if b2a_c1.is_error || !wa3_reply_str(b2a_c1).contains("You lead it") {
+    return Err("b2a chat_create failed: " + wa3_reply_str(b2a_c1))
+  }
+  let b2a_c1_again = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("me")),
+      ("key", base_codec::json_str("b2a-k1")),
+      ("text", base_codec::json_str("do work")),
+    ]),
+  )
+  if b2a_c1_again.is_error || !wa3_reply_str(b2a_c1_again).contains("This key already opened") {
+    return Err("b2a chat_create idempotent hit failed: " + wa3_reply_str(b2a_c1_again))
+  }
+  let b2a_child = match st.db.first(
+    "SELECT child FROM opened_chats WHERE parent_station = '' AND parent = 's-main' AND key = 'b2a-k1' LIMIT 1",
+    [],
+  ) {
+    Ok(Some(r)) => match r.get("child") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    _ => ""
+  }
+  if b2a_child.length() == 0 {
+    return Err("b2a chat_create did not persist opened_chats row")
+  }
+  // Non-chat surface refusal (`s-main` is on Slack surface):
+  let b2a_nonchat = (wa3_handlers.chat)(
+    b2a_child,
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str("s-main")),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if !b2a_nonchat.is_error || !wa3_reply_str(b2a_nonchat).contains("only still.fail chats") {
+    return Err("b2a non-chat lead refusal failed: " + wa3_reply_str(b2a_nonchat))
+  }
+  // Open a second still.fail chat (`for="person"`), have it adopt `b2a_child`, then verify `b2a_child` cannot lead it back (cycle detection).
+  let b2a_c2 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("person")),
+      ("key", base_codec::json_str("b2a-k2")),
+      ("title", base_codec::json_str("B2a Leader 2")),
+      ("text", base_codec::json_str("peer chat")),
+    ]),
+  )
+  if b2a_c2.is_error {
+    return Err("b2a chat_create k2 failed: " + wa3_reply_str(b2a_c2))
+  }
+  let b2a_leader2 = match st.db.first(
+    "SELECT child FROM opened_chats WHERE parent_station = '' AND parent = 's-main' AND key = 'b2a-k2' LIMIT 1",
+    [],
+  ) {
+    Ok(Some(r)) => match r.get("child") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    _ => ""
+  }
+  let b2a_adopt2 = (wa3_handlers.chat)(
+    b2a_leader2,
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_child)),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if b2a_adopt2.is_error {
+    return Err("b2a adopt2 failed: " + wa3_reply_str(b2a_adopt2))
+  }
+  let b2a_cyc = (wa3_handlers.chat)(
+    b2a_child,
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_leader2)),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if !b2a_cyc.is_error || !wa3_reply_str(b2a_cyc).contains("already leads") {
+    return Err("b2a cycle detection failed: " + wa3_reply_str(b2a_cyc))
+  }
+  // `for="person"` then `for="me"` via local `/o/` link with `?history=s-main` MUST target `b2a_child` and preserve `key = 'b2a-k1'`.
+  let b2a_child_link_q = "https://app.still.fail/o/ws-main/st-smoke-local/" + b2a_child + "?history=s-main&entry=1"
+  let b2a_to_person = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_child_link_q)),
+      ("for", base_codec::json_str("person")),
+    ]),
+  )
+  if b2a_to_person.is_error || !wa3_reply_str(b2a_to_person).contains(b2a_child) {
+    return Err("b2a chat_configure for=person with ?history= failed: " + wa3_reply_str(b2a_to_person))
+  }
+  let b2a_to_me = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_child_link_q)),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if b2a_to_me.is_error {
+    return Err("b2a chat_configure for=me re-adopt failed: " + wa3_reply_str(b2a_to_me))
+  }
+  let b2a_preserved_key = match st.db.first(
+    "SELECT key, led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+    [base_codec::json_str(b2a_child)],
+  ) {
+    Ok(Some(r)) => match r.get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    _ => ""
+  }
+  if b2a_preserved_key != "b2a-k1" {
+    return Err("b2a chat_configure clobbered opened_chats.key: " + b2a_preserved_key)
+  }
+  // `chat_archive` self-archive refusal + `?history=` stripping + idempotent second archive.
+  let b2a_arch_self = (wa3_handlers.chat)(
+    b2a_child,
+    "chat_archive",
+    base_codec::json_obj([("chat", base_codec::json_str(b2a_child))]),
+  )
+  if !b2a_arch_self.is_error || !wa3_reply_str(b2a_arch_self).contains("not your own") {
+    return Err("b2a chat_archive must refuse own chat: " + wa3_reply_str(b2a_arch_self))
+  }
+  let b2a_arch_1 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_archive",
+    base_codec::json_obj([("chat", base_codec::json_str(b2a_child_link_q))]),
+  )
+  if b2a_arch_1.is_error {
+    return Err("b2a chat_archive failed: " + wa3_reply_str(b2a_arch_1))
+  }
+  let b2a_arch_2 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_archive",
+    base_codec::json_obj([("chat", base_codec::json_str(b2a_child))]),
+  )
+  if b2a_arch_2.is_error || !wa3_reply_str(b2a_arch_2).contains("Already archived") {
+    return Err("b2a chat_archive idempotent check failed: " + wa3_reply_str(b2a_arch_2))
+  }
+  // R3 P1-3: `project_locked` MUST refuse BOTH `project` and `tags` modifications!
+  let b2a_main_tid = match station_whole::session_home_or_latest_thread(st, "s-main") {
+    Ok((id, _, _, _, _)) => id
+    Err(e) => return Err("b2a s-main tid lookup failed: " + e)
+  }
+  let _ = st.update_thread_metadata(b2a_main_tid, None, Some("LockedProj"), Some(true), None)
+  let b2a_lock_p = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([("project", base_codec::json_str(""))]),
+  )
+  if !b2a_lock_p.is_error || !wa3_reply_str(b2a_lock_p).contains("locked") {
+    return Err("b2a project_locked must reject project change: " + wa3_reply_str(b2a_lock_p))
+  }
+  let b2a_lock_t = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([("tags", base_codec::json_arr([base_codec::json_str("t1")]))]),
+  )
+  if !b2a_lock_t.is_error || !wa3_reply_str(b2a_lock_t).contains("locked") {
+    return Err("b2a project_locked must reject tags change: " + wa3_reply_str(b2a_lock_t))
+  }
+  let _ = st.update_thread_metadata(b2a_main_tid, None, None, Some(false), None)
+  // R3 P1-4: Newly created empty project in `PROJECTS.jsonl` MUST be accepted by `chat_configure`!
+  let b2a_fs = agents.jobs.fs
+  let b2a_agent_home = nodepath::join(b2a_fs.sep, [agents.config.data_dir, "agent-home-b2a"])
+  agents.agent_home_override = Some(b2a_agent_home)
+  let b2a_pjsonl = match station_whole::workspace_projects_jsonl_path(b2a_agent_home, "ws-main", "ws-main", b2a_fs.sep) {
+    Ok(p) => p
+    Err(e) => return Err("b2a workspace_projects_jsonl_path failed: " + e)
+  }
+  let _ = (b2a_fs.mkdir_p)(nodepath::dirname(b2a_fs.sep, b2a_pjsonl))
+  let _ = (b2a_fs.write_file)(
+    b2a_pjsonl,
+    "{\"name\":\"FreshEmptyProj\",\"note\":\"\",\"noteAt\":0,\"refs\":[],\"refsAt\":0,\"refAts\":{},\"updatedAt\":1700000000000}\n",
+  )
+  let b2a_jsonl_ok = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([("project", base_codec::json_str("FreshEmptyProj"))]),
+  )
+  if b2a_jsonl_ok.is_error || !wa3_reply_str(b2a_jsonl_ok).contains("FreshEmptyProj") {
+    return Err("b2a PROJECTS.jsonl empty project classify failed: " + wa3_reply_str(b2a_jsonl_ok))
+  }
+  // R3 P1-6: `clearRemoteMirror` hook fires when leadership transfers away from a remote `parent_station`!
+  let mirror_cleared : Array[String] = []
+  agents.on_clear_remote_mirror = Some(fn(pst : String, mws : String, mchild : String) -> Unit {
+    mirror_cleared.push(pst + "|" + mws + "|" + mchild)
+  })
+  let _ = st.db.run(
+    "UPDATE opened_chats SET parent_station = 'st-old-leader', parent = 's-old', led = 1 WHERE child_station = '' AND child = ?1",
+    [base_codec::json_str(b2a_leader2)],
+  )
+  let b2a_takeover = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_leader2)),
+      ("for", base_codec::json_str("person")),
+    ]),
+  )
+  if b2a_takeover.is_error || mirror_cleared.length() != 1 || mirror_cleared[0] != "st-old-leader|ws-main|" + b2a_leader2 {
+    return Err("b2a clearRemoteMirror hook did not fire: " + wa3_reply_str(b2a_takeover))
+  }
+  agents.on_clear_remote_mirror = None
+
+  // 15b. Dual-workspace `slack_api` / `feishu_api` isolation, `save_files` refusal, `thread_of_message` write guard & ledger.
+  agents.on_resolve_slack_connect = Some(fn(cws : String, via : Option[String], bot : Option[String], _rt : Option[String]) -> Result[(String, String), String] {
+    let _ = via
+    if cws == "ws-b" {
+      Ok(("slack-secret-wsb", "slack:TB"))
+    } else if bot == Some("slack-secret-wsb") {
+      Err("no Slack bot \"slack-secret-wsb\" here; bot is one of: slack-main")
+    } else {
+      Ok(("slack-main", "slack:TMAIN"))
+    }
+  })
+  agents.on_slack_api = Some(fn(_cws, _s, cid, method, _p, _sf) -> Result[String, String] {
+    if method == "chat.postMessage" {
+      Ok("{\"ok\":true,\"channel\":\"C_LEDGER\",\"ts\":\"1700000099.000100\",\"cid\":\"" + cid + "\"}")
+    } else {
+      Ok("{\"ok\":true,\"cid\":\"" + cid + "\"}")
+    }
+  })
+  let sl_xws = (wa3_handlers.chat)(
+    "s-main",
+    "slack_api",
+    base_codec::json_obj([("method", base_codec::json_str("conversations.history")), ("bot", base_codec::json_str("slack-secret-wsb"))]),
+  )
+  if !sl_xws.is_error || !wa3_reply_str(sl_xws).contains("slack-main") {
+    return Err("wa3 slack_api cross-ws borrow/leak: " + wa3_reply_str(sl_xws))
+  }
+  // `save_files: true` MUST return explicit unsupported error (never silently ignored).
+  let sl_sf = (wa3_handlers.chat)(
+    "s-main",
+    "slack_api",
+    base_codec::json_obj([("method", base_codec::json_str("conversations.history")), ("save_files", base_codec::json_bool(true))]),
+  )
+  if !sl_sf.is_error || !wa3_reply_str(sl_sf).contains("save_files") {
+    return Err("wa3 slack_api save_files must return explicit error: " + wa3_reply_str(sl_sf))
+  }
+  // `chat.postMessage` writes ledger (`ensure_thread` + `join_thread` + `insert_message`), and `thread_of_message`
+  // blocks another session writing to a reply `ts` inside that thread!
+  let sl_post = (wa3_handlers.chat)(
+    "s-main",
+    "slack_api",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("chat.postMessage")),
+      ("params", base_codec::json_obj([("channel", base_codec::json_str("C_LEDGER")), ("text", base_codec::json_str("hello ledger"))])),
+    ]),
+  )
+  if sl_post.is_error {
+    return Err("wa3 slack_api chat.postMessage failed: " + wa3_reply_str(sl_post))
+  }
+  let ledger_tr = match st.thread_of_message("slack:TMAIN", "C_LEDGER", "1700000099.000100") {
+    Ok(Some(tr)) => tr
+    _ => return Err("wa3 slack_api chat.postMessage did not record thread/message in SQLite")
+  }
+  let _ = st.insert_message(
+    station_store::NewMessage::{
+      thread: ledger_tr.id,
+      ts: Some("1700000099.000200"),
+      author_kind: "agent",
+      author: "s-main",
+      agent_identity: None,
+      text: Some("reply in thread"),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: 1700000009010L,
+    },
+  )
+  // Another session in ws-main trying to react/write to reply ts `1700000099.000200` (not root thread_ts!) MUST be refused via `thread_of_message`!
+  let _ = st.insert_session(station_store::NewSession::{
+    key: "s-main-peer",
+    connect: "internal",
+    sess_scope: "CHAT/main.peer",
+    title: None,
+    created_by: Some("alice@example.com"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: tmp + "/sessions/s-main-peer/workspace",
+    cwd: None,
+    token: "tok-s-main-peer",
+    created_at: 1700000009000L,
+    last_active_at: 1700000009000L,
+    ws: Some("ws-main"),
+    told_notes: 0L,
+  })
+  let sl_reply_guard = (wa3_handlers.chat)(
+    "s-main-peer",
+    "slack_api",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("reactions.add")),
+      ("params", base_codec::json_obj([("channel", base_codec::json_str("C_LEDGER")), ("timestamp", base_codec::json_str("1700000099.000200")), ("name", base_codec::json_str("thumbsup"))])),
+    ]),
+  )
+  if !sl_reply_guard.is_error || !wa3_reply_str(sl_reply_guard).contains("another session's conversation") {
+    return Err("wa3 slack_api thread_of_message write guard failed: " + wa3_reply_str(sl_reply_guard))
+  }
+  // `feishu_api` rejects extra spaces, single-dot, TAB control char, traversal, and `?x=/reactions` bypass!
+  let fs_trav = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("GET /open-apis/im/../auth/v3/token"))]))
+  let fs_sp = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("GET /open-apis/im/v1/x /../../../auth/v3/y"))]))
+  let fs_dot = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("GET /open-apis/./auth/v3/y"))]))
+  let fs_tab = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("GET /open-apis/a\tuth/v3/y"))]))
+  let fs_q_bypass = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("POST /open-apis/im/v1/messages?x=/reactions"))]))
+  if !fs_trav.is_error || !fs_sp.is_error || !fs_dot.is_error || !fs_tab.is_error || !fs_q_bypass.is_error {
+    return Err("wa3 feishu_api must reject traversal, extra space, single dot, TAB, and ?x=/reactions bypass")
+  }
+
+  // 15c. `skill_read`: traversal `..`, symlink, `0600` private rejected; builtin fallback reads release assets
+  //      via `agents.config.assets_dir` resolved from `app = Some(tmp)` -> `<tmp>/station/skills/<name>.md` (NO `assets_dir_override`!).
+  let wa3_agent_home = tmp + "/wa3-agent-home"
+  let _ = station_sys::mkdir_p(wa3_agent_home + "/skills/team-sk")
+  let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/team-sk/SKILL.md", "team ok".to_bytes(), mode=420)
+  let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/team-sk/secret.md", "private 0600".to_bytes(), mode=384)
+  let _ = station_sys::symlink(wa3_agent_home + "/skills/team-sk/SKILL.md", wa3_agent_home + "/skills/team-sk/link.md")
+  agents.agent_home_override = Some(wa3_agent_home)
+  agents.assets_dir_override = None
+  let sk_ok = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("team-sk"))]))
+  if sk_ok.is_error || !wa3_reply_str(sk_ok).contains("team ok") {
+    return Err("wa3 skill_read team-sk failed: " + wa3_reply_str(sk_ok))
+  }
+  let sk_priv = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("team-sk")), ("file", base_codec::json_str("secret.md"))]))
+  let sk_sym = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("team-sk")), ("file", base_codec::json_str("link.md"))]))
+  let sk_dot = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("../etc"))]))
+  let sk_xst = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("team-sk")), ("station", base_codec::json_str("remote-box"))]))
+  if !sk_priv.is_error || !sk_sym.is_error || !sk_dot.is_error || !sk_xst.is_error {
+    return Err("wa3 skill_read must reject 0600, symlink, traversal, and remote station")
+  }
+  // Reading `stillfail-chats` falls back to REAL BUILTIN FLAT from release assets (+ `ref.md`).
+  let sk_builtin = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("stillfail-chats"))]))
+  let sk_builtin_ref = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("stillfail-chats")), ("file", base_codec::json_str("ref.md"))]))
+  if sk_builtin.is_error || !wa3_reply_str(sk_builtin).contains("REAL BUILTIN FLAT") || !wa3_reply_str(sk_builtin).contains("\"ref.md\"") {
+    return Err("wa3 builtin skill_read must read builtin flat assets: " + wa3_reply_str(sk_builtin))
+  }
+  if sk_builtin_ref.is_error || !wa3_reply_str(sk_builtin_ref).contains("REAL BUILTIN REF") {
+    return Err("wa3 builtin skill_read subfile failed: " + wa3_reply_str(sk_builtin_ref))
+  }
+
+  // 15d. `runnerAssignee`, card persistence -> `pending_cards` -> `withdraw` -> real `"chat-changed"` SSE with `"thread"`,
+  //      `chat_state(need_human)` rejects withdrawn, superseded, and human-answered `about`,
+  //      manual title lock, `to+title+kind` rejected, `chat_leave` unjoined & already-left rejected.
+  agents.profiles_json_fn = Some(fn() -> Array[base_codec::Json] {
+    [base_codec::json_obj([("name", base_codec::json_str("claude-runner")), ("email", base_codec::json_str("runner@bot.example"))])]
+  })
+  let cp_runner_assignee = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000006.000001")),
+      ("text", base_codec::json_str("Approve?")),
+      ("card", base_codec::json_obj([
+        ("type", base_codec::json_str("text")),
+        ("assignee", base_codec::json_str("runner@bot.example")),
+      ])),
+    ]),
+  )
+  if !cp_runner_assignee.is_error || !wa3_reply_str(cp_runner_assignee).contains("account agents run on here") {
+    return Err("wa3 runnerAssignee must reject runner profile email: " + wa3_reply_str(cp_runner_assignee))
+  }
+  // Wire `agents.on_thread_change` -> `emit_thread_change_sse` to assert real `"chat-changed"` SSE on `sse_captured`!
+  let sse_before_wd = sse_captured.length()
+  agents.on_thread_change = Some(fn(ws_c : String, tid_c : Int64, closed_opt : Option[Int64], ts_c : Int64) -> Unit {
+    station_whole::emit_thread_change_sse(api.events, ws_c, tid_c, closed_opt, ts_c)
+  })
+  let cp_card = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000006.000001")),
+      ("text", base_codec::json_str("Approve release?")),
+      ("card", base_codec::json_obj([
+        ("type", base_codec::json_str("options")),
+        ("assignee", base_codec::json_str("Alice@Example.com")),
+        ("options", base_codec::json_arr([
+          base_codec::json_obj([("label", base_codec::json_str("Ship")), ("recommended", base_codec::json_bool(true))]),
+          base_codec::json_obj([("label", base_codec::json_str("Hold"))]),
+        ])),
+      ])),
+    ]),
+  )
+  if cp_card.is_error {
+    return Err("wa3 card chat_post failed: " + wa3_reply_str(cp_card))
+  }
+  let cp_card_ts = match base_codec::json_parse(wa3_reply_str(cp_card)) {
+    Ok(j) => match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    Err(_) => ""
+  }
+  if !(match st.has_pending_card(chat_tid) { Ok(true) => true, _ => false }) {
+    return Err("wa3 card must enter pending_cards")
+  }
+  let wd_r = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([("to", base_codec::json_str("CHAT/1700000006.000001")), ("withdraw", base_codec::json_str(cp_card_ts))]),
+  )
+  let mut saw_chat_changed_sse = false
+  for si in sse_before_wd..<sse_captured.length() {
+    let (ev, pl) = sse_captured[si]
+    if ev == "chat-changed" && pl.contains("\"thread\":" + chat_tid.to_string()) {
+      saw_chat_changed_sse = true
+    }
+  }
+  if wd_r.is_error || !saw_chat_changed_sse || !(match st.has_pending_card(chat_tid) { Ok(false) => true, _ => false }) {
+    return Err("wa3 withdraw must clear pending_cards and emit event: chat-changed with thread payload")
+  }
+  // `chat_state(need_human)` with withdrawn card ts as `about` MUST be rejected!
+  let cs_closed = (wa3_handlers.chat)(
+    "s-main",
+    "chat_state",
+    base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("Please approve")), ("about", base_codec::json_str(cp_card_ts))]),
+  )
+  if !cs_closed.is_error {
+    return Err("wa3 chat_state need_human with withdrawn card about must fail")
+  }
+  // Superseded card: post card c1, then post card c2 -> c1 is no longer pending and MUST be rejected as `about`!
+  let cp_c1 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000006.000001")),
+      ("text", base_codec::json_str("Old card?")),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("text"))])),
+    ]),
+  )
+  let c1_ts = match base_codec::json_parse(wa3_reply_str(cp_c1)) {
+    Ok(j) => match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    Err(_) => ""
+  }
+  let cp_c2 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000006.000001")),
+      ("text", base_codec::json_str("New card?")),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("text"))])),
+    ]),
+  )
+  let c2_ts = match base_codec::json_parse(wa3_reply_str(cp_c2)) {
+    Ok(j) => match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    Err(_) => ""
+  }
+  let cs_superseded = (wa3_handlers.chat)(
+    "s-main",
+    "chat_state",
+    base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("Pick")), ("about", base_codec::json_str(c1_ts))]),
+  )
+  if !cs_superseded.is_error {
+    return Err("wa3 chat_state need_human with superseded card about must fail")
+  }
+  // Withdraw c2 so we can test plain-text question answered by human!
+  let _ = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([("to", base_codec::json_str("CHAT/1700000006.000001")), ("withdraw", base_codec::json_str(c2_ts))]),
+  )
+  let cp_q = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([("to", base_codec::json_str("CHAT/1700000006.000001")), ("text", base_codec::json_str("Which region?"))]),
+  )
+  let q_ts = match base_codec::json_parse(wa3_reply_str(cp_q)) {
+    Ok(j) => match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    Err(_) => ""
+  }
+  // Before human reply, plain-text question is valid `about`.
+  let cs_q_ok = (wa3_handlers.chat)(
+    "s-main",
+    "chat_state",
+    base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("Need region")), ("about", base_codec::json_str(q_ts))]),
+  )
+  if cs_q_ok.is_error {
+    return Err("wa3 chat_state need_human with open plain-text question failed: " + wa3_reply_str(cs_q_ok))
+  }
+  // After human replies, old plain-text question MUST be rejected as `about` (`ANSWER_AFTER`)!
+  let _ = st.insert_message(
+    station_store::NewMessage::{
+      thread: chat_tid,
+      ts: Some("1700000009.900000"),
+      author_kind: "person",
+      author: "alice@example.com",
+      agent_identity: None,
+      text: Some("us-east-1"),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: 1700000009900L,
+    },
+  )
+  let cs_q_answered = (wa3_handlers.chat)(
+    "s-main",
+    "chat_state",
+    base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("Need region")), ("about", base_codec::json_str(q_ts))]),
+  )
+  if !cs_q_answered.is_error {
+    return Err("wa3 chat_state need_human with human-answered plain-text question must fail")
+  }
+  // `to + title + kind` without text MUST be rejected!
+  let cp_tk = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000006.000001")),
+      ("title", base_codec::json_str("New Name")),
+      ("kind", base_codec::json_str("all_done")),
+      ("done", base_codec::json_str("merged commit abc12345")),
+    ]),
+  )
+  if !cp_tk.is_error {
+    return Err("wa3 chat_post to+title+kind without text must fail")
+  }
+  // Manual title lock: `Smoke Chat` was set on `chat_tid`, so `chat_post(to, title)` must NOT overwrite `threads.title`!
+  let _ = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([("to", base_codec::json_str("CHAT/1700000006.000001")), ("title", base_codec::json_str("Agent Attempt"))]),
+  )
+  match st.get_thread(chat_tid) {
+    Ok(Some(tr)) => if tr.title != Some("Smoke Chat") { return Err("wa3 manual title lock failed") }
+    _ => return Err("wa3 get_thread failed")
+  }
+  // `chat_leave`: succeeds once on `slack_tid`, second call fails (already left)!
+  let cl1 = (wa3_handlers.chat)("s-main", "chat_leave", base_codec::json_obj([("to", base_codec::json_str("C999/1700000006.000002"))]))
+  let cl2 = (wa3_handlers.chat)("s-main", "chat_leave", base_codec::json_obj([("to", base_codec::json_str("C999/1700000006.000002"))]))
+  if cl1.is_error || !cl2.is_error {
+    return Err("wa3 chat_leave must succeed once and refuse already-left")
+  }
+
+  // Wave A-1 P1-1: Same-workspace cross-session `chat_post`, `chat_state`, `chat_history` MUST be refused,
+  // while same-workspace `chat_read` remains allowed (read-only).
+  let wa1_b_dir = root_tmp + "/sessions/s-wa1-b"
+  let _ = (agents.jobs.fs.mkdir_p)(wa1_b_dir)
+  let _ = st.insert_session(station_store::NewSession::{
+    key: "s-wa1-b",
+    connect: "internal",
+    sess_scope: "CHAT/wa1.b",
+    title: Some("Mei Chat"),
+    created_by: Some("mei@example.com"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: wa1_b_dir,
+    cwd: None,
+    token: "tok-s-wa1-b",
+    created_at: 1700000010000L,
+    last_active_at: 1700000010000L,
+    ws: Some("ws-main"),
+    told_notes: 0L,
+  })
+  let wa1_b_tid = match st.ensure_thread("chat", "CHAT", "1700000010.000001", Some("Mei Chat"), Some("mei@example.com"), 1700000010000L, home=Some("s-wa1-b")) {
+    Ok(id) => id
+    Err(e) => return Err("wa1 ensure wa1_b_tid failed: " + e.message)
+  }
+  let _ = st.join_thread(wa1_b_tid, "s-wa1-b", "internal", 1700000010000L)
+  let cp_x = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000010.000001")),
+      ("text", base_codec::json_str("cross-session post")),
+    ]),
+  )
+  if !cp_x.is_error || !wa3_reply_str(cp_x).contains("is not a conversation of this session") {
+    return Err("wa1 P1-1 cross-session chat_post must fail: " + wa3_reply_str(cp_x))
+  }
+  let cp_title_x = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000010.000001")),
+      ("title", base_codec::json_str("Hijack")),
+    ]),
+  )
+  if !cp_title_x.is_error || !wa3_reply_str(cp_title_x).contains("is not a conversation of this session") {
+    return Err("wa1 P1-1 cross-session chat_post title must fail: " + wa3_reply_str(cp_title_x))
+  }
+  let cs_x = (wa3_handlers.chat)(
+    "s-main",
+    "chat_state",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000010.000001")),
+      ("kind", base_codec::json_str("all_done")),
+      ("done", base_codec::json_str("spoofed done commit abc12345")),
+    ]),
+  )
+  if !cs_x.is_error || !wa3_reply_str(cs_x).contains("is not a conversation of this session") {
+    return Err("wa1 P1-1 cross-session chat_state must fail: " + wa3_reply_str(cs_x))
+  }
+  let ch_x = (wa3_handlers.chat)(
+    "s-main",
+    "chat_history",
+    base_codec::json_obj([("to", base_codec::json_str("CHAT/1700000010.000001"))]),
+  )
+  if !ch_x.is_error || !wa3_reply_str(ch_x).contains("is not a conversation of this session") {
+    return Err("wa1 P1-1 cross-session chat_history must fail: " + wa3_reply_str(ch_x))
+  }
+  let cr_ok = (wa3_handlers.chat)(
+    "s-main",
+    "chat_read",
+    base_codec::json_obj([("chat", base_codec::json_str("CHAT/1700000010.000001"))]),
+  )
+  if cr_ok.is_error {
+    return Err("wa1 P1-1 same-workspace chat_read must succeed: " + wa3_reply_str(cr_ok))
+  }
+
+  let _ = (agents.jobs.fs.remove_dir_all)(root_tmp)
+  host_shim::stop()
+  Ok(())
+}
+
+pub fn run_w17d3_sqlite_selftest(root_tmp : String) -> Result[Unit, String] {
+  let d_root = root_tmp + "/w17d3"
+  let _ = station_sys::mkdir_p(d_root)
+  let store = station_whole::WholeStore::new_pre_handover_with_sep(d_root, "/")
+  match store.open_primary_after_predecessor_gone(true, fn(_d) { Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => return Err("w17d3 open_primary failed: " + e)
+  }
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err("w17d3 require_open failed: " + e)
+  }
+  let _ = st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s1', 'chat', 'chat', '/tmp/w', 'tok1', 'claude', 'default', 0, 100, 100, 'ws-main')",
+    [],
+  )
+  let _ = st.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at, home, project) VALUES (1, 'stillfail', 'CHAT', '1', 100, 's1', 'Alpha')",
+    [],
+  )
+  let _ = st.db.run("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (1, 's1', 'chat', 100)", [])
+  let _ = st.db.run("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (1, 1, 'message', 'station', 'station', '⚠️ Turn failed: CUSTOM_SENSITIVE_ENTRY_SECRET_999', 200)", [])
+  let _ = st.db.run("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, detail, profile) VALUES ('t-smoke-1', 's1', 'prompt', 150, 195, 'failed', 'network: CUSTOM_SENSITIVE_DETAIL_SECRET_888', 'default')", [])
+
+  // 1. Real SQLite `feedback.report`: strictly whitelisted structured metadata ONLY (zero raw entry/detail free text!)
+  let viewer = station_api::Viewer::{
+    email: "alice@example.com", sub: "u1", name: "Alice", workspace: "ws-main", home: true, role: "member", device: None, lock_base: None, lock_proof: None,
+  }
+  match station_whole::prepare_feedback_notice_report(store, 1, 1, viewer, "linux", "x64", "/home/alice", None) {
+    Ok((rep, _)) => {
+      let rs = base_codec::json_stringify(rep)
+      if rs.contains("CUSTOM_SENSITIVE_ENTRY_SECRET_999") || rs.contains("CUSTOM_SENSITIVE_DETAIL_SECRET_888") {
+        return Err("feedback report leaked raw free text into outbound payload")
+      }
+      if !rs.contains("\"category\":\"network\"") || !rs.contains("\"outcome\":\"failed\"") {
+        return Err("feedback report missing whitelisted structured category/outcome")
+      }
+    }
+    Err(e) => return Err("feedback prepare failed: " + e.message)
+  }
+
+  // 1b. Regression: a thread whose ONLY `thread_sessions` row belongs to another workspace with `left_at IS NOT NULL`
+  // (after `chat_leave`) MUST NOT be visible to home workspace viewers, and DB errors MUST fail-closed!
+  let _ = st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s-other', 'chat', 'chat', '/tmp/w2', 'tok2', 'claude', 'default', 0, 100, 100, 'ws-other')",
+    [],
+  )
+  let _ = st.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at, home, project) VALUES (2, 'stillfail', 'CHAT', '2', 100, 's-other', 'Beta')",
+    [],
+  )
+  let _ = st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (2, 's-other', 'chat', 100, 150)",
+    [],
+  )
+  let real_seen = station_whole::build_real_seen_store(store)
+  if station_api::thread_seen(real_seen, viewer, 2) {
+    return Err("home viewer must NOT see thread with only left_at!=NULL foreign workspace session")
+  }
+  let other_viewer = station_api::Viewer::{
+    email: "bob@example.com", sub: "u2", name: "Bob", workspace: "ws-other", home: false, role: "member", device: None, lock_base: None, lock_proof: None,
+  }
+  if !station_api::thread_seen(real_seen, other_viewer, 2) {
+    return Err("foreign workspace viewer should still see its own left_at!=NULL thread")
+  }
+  let closed_store = station_whole::WholeStore::new_pre_handover_with_sep(d_root + "/unopened", "/")
+  let closed_seen = station_whole::build_real_seen_store(closed_store)
+  if station_api::thread_seen(closed_seen, viewer, 1) {
+    return Err("thread_seen must fail-closed on store/DB error instead of falling back to home workspace")
+  }
+
+  // 2. PR #9161 P2: `station_sys::utimes_now`, `utimes_dir_children_now`, and `cleanup_stale_tar_extracts_dir`
+  let uf = d_root + "/utimes-probe"
+  let tmpd = d_root + "/tmp"
+  let _ = station_sys::mkdir_p(tmpd)
+  let tf = tmpd + "/tar-extract-smoke.bin"
+  if !station_sys::write_file_atomic(uf, "ok".to_bytes(), 420) || !utimes_now(uf) || !station_sys::utimes_dir_children_now(d_root) {
+    return Err("station_sys::utimes_dir_children_now selftest failed")
+  }
+  if !station_sys::write_file_atomic(tf, "ok".to_bytes(), 420) || station_sys::cleanup_stale_tar_extracts_dir(tmpd, 2000000000000L, 0L) != 1 {
+    return Err("station_sys::cleanup_stale_tar_extracts_dir selftest failed")
+  }
+  Ok(())
+}
+
+fn w17j_selftest_str_field(v : form::Json, key : String) -> String {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(form::Json::Str(s)) => s
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+fn w17j_selftest_num_field(v : form::Json, key : String) -> Double {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(form::Json::Num(n)) => n
+      _ => -1.0
+    }
+    _ => -1.0
+  }
+}
+
+fn w17j_selftest_obj_field(v : form::Json, key : String) -> form::Json {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(x) => x
+      None => form::Json::Null
+    }
+    _ => form::Json::Null
+  }
+}
+
+/// Real SQLite + Real FS E2E selftest for Wave 17J (`WholeCore::open_after_predecessor_gone`).
+pub fn run_w17j_sqlite_selftest(root_tmp : String) -> Result[Unit, String] {
+  let data_dir = root_tmp + "/w17j-sqlite-data"
+  let drive_dir = root_tmp + "/w17j-sqlite-drive"
+  let _ = station_sys::mkdir_p(data_dir)
+  let _ = station_sys::mkdir_p(drive_dir)
+  let _ = station_sys::write_file_atomic(data_dir + "/config.json", "{}\n".to_bytes(), 384)
+
+  let ws = "ws-w17j"
+  let peer = "peer-w17j"
+  let sess = "sess-w17j"
+  let rid = station_jobs::remote_room_id_v2(ws, peer, sess)
+  let room_dir = data_dir + "/remote/sessions/" + rid
+  let _ = station_sys::mkdir_p(room_dir + "/mirrors")
+  let _ = station_sys::mkdir_p(room_dir + "/work/job-m")
+  let _ = station_sys::write_file_atomic(room_dir + "/mirrors/job-m.json", "{\"version\":1,\"files\":{}}\n".to_bytes(), 384)
+
+  // 1. Node-format task.json (NO state, NO job_id) + SQLite `stopped` row
+  let tid_stop = station_jobs::remote_task_id(ws, peer, sess, "k-node-stop")
+  let jid_stop = "remote_" + tid_stop
+  let _ = station_sys::mkdir_p(data_dir + "/remote/incoming/" + tid_stop)
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/remote/incoming/" + tid_stop + "/task.json",
+    "{\"workspace\":\"ws-w17j\",\"station\":\"peer-w17j\",\"session\":\"sess-w17j\",\"key\":\"k-node-stop\",\"spec\":{\"name\":\"ns\",\"command\":\"echo ns\"}}\n".to_bytes(),
+    384,
+  )
+
+  // 2. Node-format task.json with `safe: true`, `mirror: "job-m"`, uncollected + SQLite `exited 0` row
+  let tid_safe = station_jobs::remote_task_id(ws, peer, sess, "k-safe-m")
+  let jid_safe = "remote_" + tid_safe
+  let _ = station_sys::mkdir_p(data_dir + "/remote/incoming/" + tid_safe)
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/remote/incoming/" + tid_safe + "/task.json",
+    "{\"workspace\":\"ws-w17j\",\"station\":\"peer-w17j\",\"session\":\"sess-w17j\",\"key\":\"k-safe-m\",\"mirror\":\"job-m\",\"safe\":true,\"spec\":{\"name\":\"sm\",\"command\":\"echo sm\",\"dir\":\"/src/job-m\"}}\n".to_bytes(),
+    384,
+  )
+
+  // 3. Zombie `running` + `pushed: "abc123"` + `small: true` (no SQLite row, no exit file)
+  let tid_z = station_jobs::remote_task_id(ws, peer, sess, "k-zrun-pushed")
+  let _ = station_sys::mkdir_p(data_dir + "/remote/incoming/" + tid_z)
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/remote/incoming/" + tid_z + "/task.json",
+    "{\"workspace\":\"ws-w17j\",\"station\":\"peer-w17j\",\"session\":\"sess-w17j\",\"key\":\"k-zrun-pushed\",\"state\":\"running\",\"pushed\":\"abc123\",\"spec\":{\"name\":\"zp\",\"command\":\"echo zp\",\"small\":true}}\n".to_bytes(),
+    384,
+  )
+
+  // Seed real SQLite `stillfail.db` with `jobs` rows before `WholeCore::open_after_predecessor_gone`
+  let seed_store = station_whole::WholeStore::new_pre_handover_with_sep(data_dir, "/")
+  match seed_store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => return Err("w17j seed store open failed: " + e)
+  }
+  match seed_store.require_open() {
+    Ok(st_db) => {
+      match st_db.db.run(
+        "INSERT OR REPLACE INTO jobs (id, session_key, name, command, cwd, token, state, exit_code, started_at, ended_at, restarts, log, watch) VALUES (?1, 'remote:ws-w17j:peer-w17j:sess-w17j', 'ns', 'echo ns', '/tmp', 'tok-ns', 'stopped', NULL, 319000, 319600, 0, '', 0)",
+        [base_codec::json_str(jid_stop)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("w17j seed jid_stop failed: " + e.message)
+      }
+      match st_db.db.run(
+        "INSERT OR REPLACE INTO jobs (id, session_key, name, command, cwd, token, state, exit_code, started_at, ended_at, restarts, log, watch) VALUES (?1, 'remote:ws-w17j:peer-w17j:sess-w17j', 'sm', 'echo sm', '/tmp', 'tok-sm', 'exited', 0, 319000, 319700, 0, '', 0)",
+        [base_codec::json_str(jid_safe)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("w17j seed jid_safe failed: " + e.message)
+      }
+    }
+    Err(e) => return Err("w17j seed require_open failed: " + e)
+  }
+  seed_store.close()
+
+  // Boot real `WholeCore` and run `open_after_predecessor_gone` against real SQLite!
+  let next_pid = [7000]
+  let fake_proc = station_jobs::ProcBackend::{
+    spawn_proc: fn(_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      next_pid[0] = next_pid[0] + 1
+      let p = next_pid[0]
+      Ok(station_sys::ChildProcess::{ handle: p.to_int64(), pid: p })
+    },
+    kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int { 0 },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { 0 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(1000L) },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("w17j-sqlite-tok-0123456789abcdef0123456789") },
+  }
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: "st-w17j-sqlite",
+    station_build: "0.1.12095",
+    data_dir: data_dir,
+    drive_roots: [drive_dir],
+    drive_protected: [data_dir],
+    assets_dir: data_dir + "/assets",
+    runner_bin: "/bin/true",
+    mcp_port: 0,
+    home_workspace: ws,
+    allowed_workspaces: [ws],
+    rig_workspaces: [],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  }
+  let core = station_whole::WholeCore::init_pre_handover(
+    cfg,
+    drive_fs=Some(station_screens::MemDriveFs::new().fs()),
+    thumb_port=None,
+    job_fs=Some(station_jobs::sys_fs()),
+    job_backend=Some(fake_proc),
+    verify_fn=None,
+    random_bytes_fn=Some(fn(n : Int) -> Result[Bytes, String] {
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = ((i + 13) & 0xFF) as Byte
+      }
+      Ok(b)
+    }),
+    clock_ms=Some(fn() -> Int64 { 320000L }),
+    use_mem_rig_log=true,
+  )
+  match core.open_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, now_ms=320000L) {
+    Ok(_) => ()
+    Err(e) => return Err("w17j open_after_predecessor_gone failed: " + e)
+  }
+
+  // Assert 1: Node-format task.json (no state/job_id) + SQLite `stopped` -> `task.get` shows `stopped` + `endedAt=319600`, `task.start` does NOT re-run
+  let g_stop = match core.handle_peer_rpc(peer, ws, "task.get", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-node-stop")),
+  ]), 320001L) {
+    Ok(v) => v
+    Err(e) => return Err("w17j sqlite task.get k-node-stop failed: " + e)
+  }
+  if w17j_selftest_str_field(w17j_selftest_obj_field(g_stop, "job"), "state") != "stopped" {
+    return Err("w17j sqlite: k-node-stop expected state=stopped")
+  }
+  if w17j_selftest_num_field(w17j_selftest_obj_field(g_stop, "job"), "endedAt") != 319600.0 {
+    return Err("w17j sqlite: k-node-stop expected endedAt=319600")
+  }
+  let st_stop = match core.handle_peer_rpc(peer, ws, "task.start", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-node-stop")),
+  ]), 320002L) {
+    Ok(v) => v
+    Err(e) => return Err("w17j sqlite task.start k-node-stop failed: " + e)
+  }
+  if w17j_selftest_str_field(w17j_selftest_obj_field(st_stop, "job"), "state") != "stopped" {
+    return Err("w17j sqlite: task.start on stopped Node task must not re-run")
+  }
+
+  // Assert 2: `safe: true` + `exited 0` + `mirror: "job-m"` -> PendingRelease until `task.collected`
+  match station_whole::refuse_mirror_busy(core.remote, ws, peer, sess, "k-other", "job-m") {
+    Ok(_) => return Err("w17j sqlite: job-m must be refused while k-safe-m is uncollected")
+    Err(_) => ()
+  }
+  match core.handle_peer_rpc(peer, ws, "task.collected", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-safe-m")),
+  ]), 320003L) {
+    Ok(_) => ()
+    Err(e) => return Err("w17j sqlite task.collected k-safe-m failed: " + e)
+  }
+  match station_whole::refuse_mirror_busy(core.remote, ws, peer, sess, "k-other", "job-m") {
+    Ok(_) => ()
+    Err(e) => return Err("w17j sqlite: job-m should be free after task.collected: " + e)
+  }
+
+  // Assert 3: Zombie `running` + `pushed` -> `failed` (NOT `exited`), non-null `job`, new `small: true` starts immediately
+  let g_z = match core.handle_peer_rpc(peer, ws, "task.get", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-zrun-pushed")),
+  ]), 320004L) {
+    Ok(v) => v
+    Err(e) => return Err("w17j sqlite task.get k-zrun-pushed failed: " + e)
+  }
+  if w17j_selftest_str_field(w17j_selftest_obj_field(g_z, "job"), "state") != "failed" {
+    return Err("w17j sqlite: k-zrun-pushed must be failed (not exited, not null)")
+  }
+  if w17j_selftest_num_field(w17j_selftest_obj_field(g_z, "job"), "endedAt") <= 0.0 {
+    return Err("w17j sqlite: k-zrun-pushed must have endedAt > 0")
+  }
+  match core.handle_peer_rpc(peer, ws, "task.prepare", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-fresh-small")),
+    ("spec", form::Json::Obj([
+      ("name", form::Json::Str("fs")),
+      ("command", form::Json::Str("echo fs")),
+      ("small", form::Json::Bool(true)),
+    ])),
+  ]), 320005L) {
+    Ok(_) => ()
+    Err(e) => return Err("w17j sqlite prepare k-fresh-small failed: " + e)
+  }
+  let st_f = match core.handle_peer_rpc(peer, ws, "task.start", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-fresh-small")),
+  ]), 320006L) {
+    Ok(v) => v
+    Err(e) => return Err("w17j sqlite start k-fresh-small failed: " + e)
+  }
+  if w17j_selftest_str_field(w17j_selftest_obj_field(st_f, "job"), "state") != "running" {
+    return Err("w17j sqlite: new small task must start immediately with state=running")
+  }
+
+  // Assert 4 (R2-P1-2): Real SQLite rig startup sequence (`relaunch` -> `adopt_from_store` -> `adopt_incoming_tasks`)
+  // with stale `jobs/state/remote_<tid>.json` (`running`, dead pgid) + SQLite `exited 0` row:
+  // wire `remote_task_job_form` MUST return `exited` + `exitCode=0` AND SQLite row MUST NOT be overwritten to `failed`!
+  let tid_rig = station_jobs::remote_task_id(ws, peer, sess, "k-rig-relaunch")
+  let jid_rig = "remote_" + tid_rig
+  let _ = station_sys::mkdir_p(data_dir + "/jobs/state")
+  let _ = station_sys::mkdir_p(data_dir + "/remote/incoming/" + tid_rig)
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/jobs/state/" + jid_rig + ".json",
+    ("{\"id\":\"" + jid_rig + "\",\"session\":\"remote:ws-w17j:peer-w17j:sess-w17j\",\"name\":\"rig\",\"command\":\"echo rig\",\"cwd\":\"" + room_dir + "/work\",\"token\":\"tok-rig\",\"state\":\"running\",\"pgid\":999999,\"started_at\":319000,\"restarts\":0,\"log_path\":\"\",\"watch\":false,\"queued\":false,\"screen\":false,\"small\":false}\n").to_bytes(),
+    384,
+  )
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/remote/incoming/" + tid_rig + "/task.json",
+    "{\"workspace\":\"ws-w17j\",\"station\":\"peer-w17j\",\"session\":\"sess-w17j\",\"key\":\"k-rig-relaunch\",\"state\":\"running\",\"spec\":{\"name\":\"rig\",\"command\":\"echo rig\"}}\n".to_bytes(),
+    384,
+  )
+  match core.store.require_open() {
+    Ok(st_db) => {
+      match st_db.db.run(
+        "INSERT OR REPLACE INTO jobs (id, session_key, name, command, cwd, token, state, exit_code, started_at, ended_at, restarts, log, watch) VALUES (?1, 'remote:ws-w17j:peer-w17j:sess-w17j', 'rig', 'echo rig', '/tmp', 'tok-rig', 'exited', 0, 319000, 319800, 0, '', 0)",
+        [base_codec::json_str(jid_rig)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("w17j sqlite seed jid_rig failed: " + e.message)
+      }
+      let db_lookup = fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+        station_store::lookup_job_status(st_db.db, jid)
+      }
+      let dead_proc = station_jobs::ProcBackend::{
+        ..fake_proc,
+        kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { -1 },
+        proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { None },
+      }
+      let rig_jm = station_jobs::JobManager::new(
+        data_dir,
+        station_jobs::sys_fs(),
+        dead_proc,
+        "",
+        fn(_s : String, _t : String) -> Unit {},
+        fn(j : station_jobs::JobRecord) -> Unit {
+          let ec_i64 = match j.exit_code {
+            Some(c) => Some(c.to_int64())
+            None => None
+          }
+          let _ = station_store::update_job_state(st_db.db, j.id, station_jobs::job_state_to_str(j.state), None, ec_i64, j.ended_at)
+        },
+      )
+      let _ = rig_jm.relaunch(320010L, lookup_job=Some(db_lookup))
+      let rig_rm = station_jobs::RemoteManager::new(data_dir, station_jobs::sys_fs(), rig_jm, station_jobs::noop_remote_callbacks())
+      let _ = rig_rm.adopt_existing(320010L)
+      let _ = rig_rm.adopt_incoming_tasks(320010L, lookup_job=Some(db_lookup))
+      match rig_rm.get_scoped(ws, peer, sess, "k-rig-relaunch") {
+        Some(rec) => {
+          let wire_j = station_whole::remote_task_job_form(rig_rm, rec)
+          if w17j_selftest_str_field(wire_j, "state") != "exited" {
+            return Err("R2-P1-2: rig wire job.state must be exited, got " + w17j_selftest_str_field(wire_j, "state"))
+          }
+          if w17j_selftest_num_field(wire_j, "exitCode") != 0.0 {
+            return Err("R2-P1-2: rig wire job.exitCode must be 0")
+          }
+        }
+        None => return Err("R2-P1-2: missing k-rig-relaunch")
+      }
+      match station_store::lookup_job_status(st_db.db, jid_rig) {
+        Ok(Some((st_s, ec_opt, _))) => {
+          if st_s != "exited" || !(match ec_opt { Some(0) => true; _ => false }) {
+            return Err("R2-P1-2: SQLite row was corrupted to state=" + st_s)
+          }
+        }
+        _ => return Err("R2-P1-2: SQLite row for jid_rig missing")
+      }
+    }
+    Err(e) => return Err("w17j sqlite require_open failed: " + e)
+  }
+
+  core.shutdown()
+  Ok(())
+}
+
+/// Real SQLite integration selftest for `WholeAgents::delete_session`:
+/// verifies `sessions.ws` (NOT `sessions.workspace` path) and `thread_sessions.thread`
+/// emit exact `(key, ws_opt)` and `(tid, ws_opt)` for both non-null `ws` and home (`NULL`) `ws`.
+pub fn run_replica_delete_sqlite_selftest() -> Result[Unit, String] {
+  let root_tmp = station_sys::tmpdir() + "/replica-del-sqlite-" + host_shim::wall_ms().to_string()
+  let tmp = root_tmp + "/data"
+  let _ = station_sys::mkdir_p(tmp)
+  let store = station_whole::WholeStore::new_pre_handover_with_sep(tmp, "/")
+  match store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => return Err("open_primary failed: " + e)
+  }
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err("require_open failed: " + e)
+  }
+  let now = 1700000000000L
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('chat:s-ws', 'chat', 'chat', '/tmp/work-dir-not-ws-id', 'tok-ws', 'claude', 'default', 0, ?1, ?1, 'ws_other_02')",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert s-ws failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('chat:s-home', 'chat', 'chat', '/tmp/home-dir-not-ws-id', 'tok-home', 'claude', 'default', 0, ?1, ?1, NULL)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert s-home failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (101, 'chat', 'CHAT', '1700000000.001', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread 101 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (102, 'chat', 'CHAT', '1700000000.002', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread 102 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (101, 'chat:s-ws', 'chat', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread_sessions 101 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (102, 'chat:s-home', 'chat', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread_sessions 102 failed: " + e.message)
+  }
+  let tid_ws = 101L
+  let tid_home = 102L
+  let agents_cfg = station_whole::WholeAgentsConfig::{
+    data_dir: tmp,
+    assets_dir: tmp + "/assets",
+    runner_bin: "/usr/bin/true",
+    mcp_port: 0,
+    home_ws: "ws_home_01",
+  }
+  let agents = station_whole::WholeAgents::new(agents_cfg)
+  let del_sessions : Array[(String, Option[String])] = []
+  let del_threads : Array[(Int64, Option[String])] = []
+  agents.on_session_deleted = Some(fn(k : String, w : Option[String]) -> Unit {
+    del_sessions.push((k, w))
+  })
+  agents.on_thread_deleted = Some(fn(tid : Int64, w : Option[String]) -> Unit {
+    del_threads.push((tid, w))
+  })
+  match agents.delete_session(store, "chat:s-ws") {
+    Ok(true) => ()
+    Ok(false) => return Err("delete_session(chat:s-ws) returned false")
+    Err(e) => return Err("delete_session(chat:s-ws) err: " + e)
+  }
+  match agents.delete_session(store, "chat:s-home") {
+    Ok(true) => ()
+    Ok(false) => return Err("delete_session(chat:s-home) returned false")
+    Err(e) => return Err("delete_session(chat:s-home) err: " + e)
+  }
+  store.close()
+  if del_sessions.length() != 2 {
+    return Err("expected 2 deleted sessions, got " + del_sessions.length().to_string())
+  }
+  if del_sessions[0].0 != "chat:s-ws" || del_sessions[0].1 != Some("ws_other_02") {
+    return Err("s-ws deleted callback had wrong ws")
+  }
+  if del_sessions[1].0 != "chat:s-home" || !(del_sessions[1].1 is None) {
+    return Err("s-home deleted callback must have None ws")
+  }
+  if del_threads.length() != 2 {
+    return Err("expected 2 deleted orphan threads, got " + del_threads.length().to_string())
+  }
+  if del_threads[0].0 != tid_ws || del_threads[0].1 != Some("ws_other_02") {
+    return Err("tid_ws deleted callback had wrong id or ws")
+  }
+  if del_threads[1].0 != tid_home || !(del_threads[1].1 is None) {
+    return Err("tid_home deleted callback must have None ws")
+  }
+  Ok(())
+}
+
+fn harness_handle_mcp_http(
+  agents : station_whole::WholeAgents,
+  whole_store : station_whole::WholeStore,
+  method : String,
+  path : String,
+  host_header : Option[String],
+  origin_header : Option[String],
+  authorization : Option[String],
+  body : String,
+  now_ms : Int64,
+) -> station_whole::McpHttpResponse {
+  match agents.handle_mcp_http_or_defer(
+    whole_store,
+    method,
+    path,
+    host_header,
+    origin_header,
+    authorization,
+    body,
+    now_ms,
+    [],
+  ) {
+    station_whole::McpHttpOrDefer::Immediate(r) => r
+    station_whole::McpHttpOrDefer::DeferredCall(_, _, _, _, _) => station_whole::McpHttpResponse::{
+      status: 500,
+      content_type: "application/json",
+      body: "{\"error\":\"unexpected deferred call\"}",
+    }
+  }
+}

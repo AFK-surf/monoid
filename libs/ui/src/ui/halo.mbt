@@ -369,6 +369,7 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Glyph? {
   if !atlas.holds(p.w, p.h) {
     return None
   }
+  text_cache.placing = true
   match
     atlas.place(key, p.w, p.h, fn(k) {
       text_cache.glyphs.remove(k)

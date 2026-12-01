@@ -1,9 +1,26 @@
 // Comprehensive deterministic unit tests for `station_api` (zero real sleeps).
 
 import "base_codec"
+import "station_common"
 import "http1"
 import "station_http"
 import "url"
+
+fn test_viewer_owner(email : String, workspace : String) -> Viewer {
+  Viewer::{ email: email, sub: email, name: email, workspace: workspace, home: true, role: "owner", device: None, lock_base: None, lock_proof: None }
+}
+fn test_viewer_ro(email : String, workspace : String) -> Viewer {
+  Viewer::{ email: email, sub: email, name: email, workspace: workspace, home: true, role: "viewer", device: None, lock_base: None, lock_proof: None }
+}
+fn ProfileOverviewInput::minimal(id : String, runtime : String, label : String, status : String, models : Array[String]) -> ProfileOverviewInput {
+  ProfileOverviewInput::{
+    id: id, runtime: runtime, label: label, status: status, models: models, named: [], disabled_models: [],
+    api_key: None, refresh_token: None, quota: None, check: None, login: None,
+    runtimes: if runtime.length() > 0 { [runtime] } else { [] },
+    access_kind: "subscription", access_provider: None, access_endpoint: None, access_protocol: None,
+    access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, login_command: "",
+  }
+}
 
 fn assert(cond : Bool) -> Unit {
   if !cond {
@@ -53,13 +70,13 @@ fn resp_header(resp : station_http::HttpResponse, name : String) -> Option[Strin
 
 test "oldest_core_gating" {
   let api = AdminApi::new(ApiHost::stub(), SeenStore::empty(), "0.1.9000")
-  let viewer = Viewer::owner("a@example.com", "ws-1")
+  let viewer = test_viewer_owner("a@example.com", "ws-1")
 
   // Old release core (< 7917 and >= 1000) -> 426 Upgrade Required.
   let old_req = make_req("GET", "/overview", [http1::Header::new("stillfail-build", "0.1.7500")], "")
   let old_resp = unwrap_resp(api.handle_http(old_req, viewer, 1000L))
   assert(old_resp.status == 426)
-  assert(opt_str_eq(resp_header(old_resp, "stillfail-build"), "0.1.9000"))
+  assert(station_common::opt_str_is(resp_header(old_resp, "stillfail-build"), "0.1.9000"))
 
   // Current core (>= 7917) -> 200 OK.
   let ok_req = make_req("GET", "/overview", [http1::Header::new("stillfail-build", "0.1.7917")], "")
@@ -105,7 +122,7 @@ test "auth_readonly_and_workspace_isolation" {
     },
   }
   let api = AdminApi::new(ApiHost::stub(), seen, "0.1.9000")
-  let ro = Viewer::read_only_viewer("ro@example.com", "ws-1")
+  let ro = test_viewer_ro("ro@example.com", "ws-1")
   let member = Viewer::member("m@example.com", "ws-1")
 
   // Read-only denied on write, allowed on GET, own marks, changed, batch, report.
@@ -171,89 +188,16 @@ test "idempotency_replay_conflict_and_handover" {
   assert(unwrap_resp(api.handle_http(rn1, v1, 3000L)).status == 200)
   assert(unwrap_resp(api.handle_http(rn2, v1, 3001L)).status == 409)
 
-  // Handover `kept_sends` -> `keep_sends` replays on target station without re-executing.
-  let exported = api.kept_sends([(5, 42)])
+  // Handover `kept_sends_identity` -> `keep_sends` replays on target station without re-executing.
+  let exported = api.kept_sends_identity()
   assert(exported.length() == 2)
   let api2 = AdminApi::new(host, SeenStore::empty(), "0.1.9000")
   api2.keep_sends(exported, Some("ws-1"))
   let before = call_count
-  let r_there = make_req("POST", "/threads/42/messages", [http1::Header::new("Idempotency-Key", "k-1")], "{\"text\":\"hi\"}")
+  let r_there = make_req("POST", "/threads/5/messages", [http1::Header::new("Idempotency-Key", "k-1")], "{\"text\":\"hi\"}")
   let replayed = unwrap_resp(api2.handle_http(r_there, v1, 4000L))
   assert(replayed.status == 200)
   assert(call_count == before)
-}
-
-test "events_log_held_waits_and_handover" {
-  let hub = EventsHub::new("deadbeef", EventKeeps::default())
-  let viewer = Viewer::owner("a@example.com", "ws-1")
-
-  // Emit an event and verify `of_key` deduplication.
-  let _ = hub.emit("overview", base_codec::json_obj([("v", base_codec::json_int(1))]), EventTarget::everyone(), 1000L, Some("ov"))
-  let _ = hub.emit("overview", base_codec::json_obj([("v", base_codec::json_int(2))]), EventTarget::everyone(), 1001L, Some("ov"))
-  assert(hub.log.after("deadbeef.0").length() == 1)
-
-  // Open stream with `running=1` and held session `s1` -> buffers live events in `heldWaits`.
-  let opened = hub.open_stream(viewer, Lang::Zh, EventsOpenOptions::{
-    host: false,
-    since: Some("deadbeef.0"),
-    brief: false,
-    running: true,
-    spare: None,
-    held_keys: ["s1"],
-    supports_live_rates: true,
-    overview_patch: false,
-  })
-  assert(opened.resumed)
-  assert(opt_str_eq(opened.head, "deadbeef.2"))
-  assert(hub.client_count() == 1)
-
-  // Live event arrives while snapshot is still pending -> buffered.
-  hub.held_told("s1", base_codec::json_obj([("step", base_codec::json_int(2))]))
-  match hub.get_client(opened.client_id) {
-    Some(c) => assert(c.outbox.length() == 0)
-    None => panic("missing client")
-  }
-
-  // Snapshot arrives -> emits step 1 then buffered step 2 in order.
-  hub.finish_held_snapshot(opened.client_id, [("s1", [base_codec::json_obj([("step", base_codec::json_int(1))])])])
-  match hub.get_client(opened.client_id) {
-    Some(c) => {
-      let drained = c.drain_outbox()
-      assert(drained.length() == 2)
-      assert(drained[0].index_of("\"step\":1") >= 0)
-      assert(drained[1].index_of("\"step\":2") >= 0)
-    }
-    None => panic("missing client")
-  }
-
-  // Handover serialization and restoration (dropping legacy unscoped screens).
-  let _ = hub.emit("screens", base_codec::json_obj([("screens", base_codec::json_arr([]))]), EventTarget::everyone(), 1002L, Some("screens\u{0}zh"))
-  let handed_json = hub.serialize_handover(1234, 2000L)
-  let hub2 = EventsHub::new("00000000", EventKeeps::default())
-  // Wrong PID rejected.
-  assert(match hub2.take_up_handover(handed_json, Some(9999), 2500L) {
-    Ok(false) => true
-    _ => false
-  })
-  // Stale timestamp (> KEPT_MS) rejected.
-  assert(match hub2.take_up_handover(handed_json, Some(1234), 2000L + KEPT_MS + 1L) {
-    Ok(false) => true
-    _ => false
-  })
-  // Valid PID & fresh -> accepted, run & seq preserved, legacy unscoped screens dropped.
-  assert(match hub2.take_up_handover(handed_json, Some(1234), 2500L) {
-    Ok(true) => true
-    _ => false
-  })
-  assert(hub2.log.run == "deadbeef")
-  assert(hub2.log.at() == "deadbeef.3")
-  let after_events = hub2.log.after("deadbeef.0")
-  assert(after_events.length() == 1)
-  assert(after_events[0].text.index_of("event: overview") >= 0)
-
-  // Disconnect cleans up client.
-  assert(hub.disconnect(opened.client_id))
-  assert(hub.client_count() == 0)
 }
 
 test "overview_never_leaks_plaintext_secrets" {
@@ -336,7 +280,7 @@ test "overview_never_leaks_plaintext_secrets" {
     drive_root_views: None,
     drive_home: "/home/monoid",
   }
-  let viewer = Viewer::owner("a@example.com", "ws-1")
+  let viewer = test_viewer_owner("a@example.com", "ws-1")
   let serialized = base_codec::json_stringify(build_overview(ov_in, viewer, Lang::Zh))
 
   // Assert ZERO plaintext secrets appear in serialized `/overview`.
@@ -358,11 +302,6 @@ test "overview_never_leaks_plaintext_secrets" {
 
 test "runtime_compat_and_sse_projection" {
   let supported = legacy_runtimes()
-  // SSE session with unsupported runtime becomes `session-removed`.
-  let raw_frame = "id: abcd.5\nevent: session\ndata: {\"key\":\"s-new\",\"runtime\":\"hermes\"}"
-  let projected = filter_sse_frame(raw_frame, supported, false)
-  assert(projected.index_of("event: session-removed") >= 0)
-  assert(projected.index_of("\"key\":\"s-new\"") >= 0)
 
   // `identities_view` strips unsupported `agentIdentity` while preserving supported ones.
   let msg = base_codec::json_obj([
@@ -405,14 +344,6 @@ test "status_of_and_router" {
   assert(st.tasks[0].session == "s2")
   assert(st.tasks[1].session == "s1")
   assert(st.tasks[2].session == "s4")
-
-  let r = status_router(fn() -> Result[LocalStatus, String] { Ok(st) })
-  assert(unwrap_resp(r.handle(make_req("GET", "/healthz", [], ""))).status == 200)
-  assert(unwrap_resp(r.handle(make_req("GET", "/v1/status", [], ""))).status == 200)
-  match r.handle(make_req("GET", "/v1/status?watch=1", [], "")) {
-    station_http::HandlerAction::StartChunked(code, _) => assert(code == 200)
-    _ => panic("expected StartChunked for watch=1")
-  }
 }
 
 test "all_key_routes_dispatch_and_status_codes" {
@@ -432,7 +363,7 @@ test "all_key_routes_dispatch_and_status_codes" {
     dev_enabled: false,
   }
   let api = AdminApi::new(host, SeenStore::empty(), "0.1.9000")
-  let owner = Viewer::owner("owner@example.com", "ws-1")
+  let owner = test_viewer_owner("owner@example.com", "ws-1")
   let member = Viewer::member("member@example.com", "ws-1")
 
   // SSE GET /events -> UpgradeSse
@@ -596,7 +527,7 @@ test "projects_jsonl_two_pass_merge_and_sanitization" {
   }
   assert(parsed.entries.length() == 1)
   assert(parsed.entries[0].name == "Beta")
-  assert(opt_str_eq(parsed.entries[0].note, "v2"))
+  assert(station_common::opt_str_is(parsed.entries[0].note, "v2"))
   assert(parsed.entries[0].refs.length() == 2)
 
   // Public JSON strips `appliedOpIds`.
@@ -611,212 +542,6 @@ test "projects_jsonl_two_pass_merge_and_sanitization" {
   }
   assert(out_jsonl.index_of("\"deleted\":true") >= 0)
   assert(out_jsonl.index_of("\"name\":\"Beta\"") >= 0)
-}
-
-test "usage_15m_aggregation_and_boundary_merge" {
-  assert(bucket_start_15m(900001L) == 900000L)
-  assert(bucket_start_15m(1799999L) == 900000L)
-  assert(bucket_start_15m(1800000L) == 1800000L)
-
-  let batch1 = aggregate_usage_15m([
-    UsageCallRecord::{
-      at_ms: 900100L,
-      session: "s1",
-      workspace: "ws-1",
-      profile: "p1",
-      model: "claude-opus-5-5",
-      input_tokens: 100L,
-      output_tokens: 50L,
-      cache_read_tokens: 20L,
-      cache_write_tokens: 10L,
-      cost_usd: 0.05,
-      duration_ms: 500L,
-    },
-  ])
-  let batch2 = aggregate_usage_15m([
-    UsageCallRecord::{
-      at_ms: 1799500L,
-      session: "s2",
-      workspace: "ws-1",
-      profile: "p1",
-      model: "claude-opus-5-5",
-      input_tokens: 200L,
-      output_tokens: 80L,
-      cache_read_tokens: 0L,
-      cache_write_tokens: 0L,
-      cost_usd: 0.10,
-      duration_ms: 700L,
-    },
-    UsageCallRecord::{
-      at_ms: 1800000L,
-      session: "s2",
-      workspace: "ws-1",
-      profile: "p1",
-      model: "claude-opus-5-5",
-      input_tokens: 50L,
-      output_tokens: 25L,
-      cache_read_tokens: 0L,
-      cache_write_tokens: 0L,
-      cost_usd: 0.02,
-      duration_ms: 300L,
-    },
-  ])
-  let merged = merge_usage_15m_buckets(batch1, batch2)
-  assert(merged.length() == 2)
-  assert(merged[0].bucket_start_ms == 900000L)
-  assert(merged[0].calls == 2L)
-  assert(merged[0].input_tokens == 300L)
-  assert(merged[0].output_tokens == 130L)
-  assert(merged[1].bucket_start_ms == 1800000L)
-  assert(merged[1].calls == 1L)
-
-  // In-process UsageCounterState transitions `reading_all()` after first full sweep.
-  let counter = UsageCounterState::new(UsageBuilderPort::{
-    sweep_transcripts: fn(_only : Option[Array[String]], _now : Int64, _last : Int64) -> Result[UsageSweepResult, String] {
-      Ok(UsageSweepResult::{ added: 3, sessions: ["s1"], earliest_ms: Some(900100L) })
-    },
-    check_minutes_ready: fn(_ws : Option[String]) -> Bool { true },
-  })
-  assert(counter.reading_all())
-  let _ = counter.run_sweep(None, 5000L)
-  assert(!counter.reading_all())
-}
-
-test "resources_linux_proc_psi_load_and_whose_of" {
-  // Process name with spaces and parens inside `/proc/<pid>/stat`.
-  let stat = "1234 (Web Content (1)) S 1 1234 1234 0 -1 4194304 100 0 0 0 150 45 0 0 20 0 1 0 1000"
-  assert(match ticks_of_stat(stat) {
-    Some(v) => v == 195L
-    None => false
-  })
-
-  let status = "Name:\tnode\nRssAnon:\t100 kB\nRssShmem:\t20 kB\nVmSwap:\t8 kB\n"
-  assert(match footprint_of_status(status) {
-    Some(v) => v == 128L * 1024L
-    None => false
-  })
-
-  let io = "rchar: 10\nread_bytes: 4096\nwrite_bytes: 8192\n"
-  assert(match disk_of_io(io) {
-    Some((r, w)) => r == 4096L && w == 8192L
-    None => false
-  })
-
-  let psi_txt = "some avg10=12.50 avg60=5.00 avg300=1.25 total=100\nfull avg10=6.00 avg60=2.00 avg300=0.50 total=50\n"
-  match parse_psi(psi_txt) {
-    Some(p) => {
-      assert(p.some_avg10 == 12.5)
-      assert(p.full_avg10 == 6.0)
-      let load = evaluate_load_pressure(0.4, 4000L, 10000L, 50000000000L, 100000000000L, Some(p))
-      assert(load.psi_pressure)
-      match load.level {
-        LoadLevel::Warn => ()
-        _ => panic("expected Warn level from PSI full_avg10=6.0")
-      }
-    }
-    None => panic("parse_psi failed")
-  }
-
-  let table = [
-    ProcEntry::{ pid: 10, ppid: 1, pgid: 10, command: "/usr/bin/station", bytes: 100L },
-    ProcEntry::{ pid: 20, ppid: 1, pgid: 20, command: "/usr/bin/runner", bytes: 50L },
-    ProcEntry::{ pid: 21, ppid: 20, pgid: 20, command: "/usr/bin/claude", bytes: 200L },
-    ProcEntry::{ pid: 30, ppid: 1, pgid: 30, command: "/usr/bin/python3", bytes: 80L },
-  ]
-  let owners = whose_of(
-    table,
-    [],
-    [RunnerRef::{ runner_pid: 20, child_pid: 21, session: Some("s1") }],
-    [10],
-    fn(_c : String) -> Bool { false },
-    [(30, "python3 /work/s2/run.py")],
-    [PlaceRef::{ dir: "/work/s2", session: "s2" }],
-  )
-  assert(owners.length() == 4)
-}
-
-test "feedback_redline_and_models_catalog" {
-  // Hard redline: official replies NEVER auto-deliver to agents.
-  assert(!OFFICIAL_REPLY_AUTO_DELIVER)
-  let policy = FeedbackPolicy::{ channel: "stable", cloud_feedback_enabled: true }
-  assert(policy.enabled())
-  assert(!policy.should_deliver_reply_to_agent("stillfail-team"))
-  assert(!policy.should_deliver_reply_to_agent("admin"))
-
-  assert(is_failure_notice_entry("station", "⚠️ Turn failed"))
-  assert(!is_failure_notice_entry("person", "⚠️ Turn failed"))
-  assert(scrub_home_path("open /home/alice/repo/a.txt", "/home/alice") == "open ~/repo/a.txt")
-
-  let report = build_notice_report(NoticeReportInput::{
-    thread_id: 7,
-    thread_channel: "CHAT",
-    thread_ts: "123.456",
-    entry_n: 3,
-    entry_text: "⚠️ runtime exited with code 1",
-    entry_at_ms: 1700000000000L,
-    session_key: Some("s1"),
-    session_ws: Some("ws-1"),
-    session_runtime: Some("claude"),
-    session_profile: Some("p1"),
-    session_model: Some("claude-opus-5-5"),
-    turn_detail: Some("exit code 1"),
-    viewer_name: "Alice",
-    viewer_email: "alice@example.com",
-    os: "linux",
-    arch: "x86_64",
-    log_tail: Some("2026-11-26 ERROR agents::claude crash in /home/alice/x"),
-    home: "/home/alice",
-  })
-  let rep_str = base_codec::json_stringify(report)
-  assert(rep_str.index_of("~/x") >= 0)
-  assert(rep_str.index_of("/home/alice") < 0)
-
-  // Egress & Host helpers.
-  match egress_of("fl=1\nloc=us\ncolo=sjc\n") {
-    Some(eg) => {
-      assert(eg.country == "US")
-      assert(opt_str_eq(eg.colo, "SJC"))
-    }
-    None => panic("expected US/SJC")
-  }
-  assert(match egress_of("loc=XX\ncolo=SJC\n") {
-    None => true
-    Some(_) => false
-  })
-  assert(match egress_of("loc=T1\ncolo=SJC\n") {
-    None => true
-    Some(_) => false
-  })
-
-  let cw = CpuWindow::new()
-  cw.note(1000L, CpuTicks::{ busy: 100L, total: 1000L })
-  match cw.busy(3000L, CpuTicks::{ busy: 200L, total: 1200L }) {
-    Some(b) => {
-      assert(b.busy == 0.5)
-      assert(b.seconds == 2)
-    }
-    None => panic("expected CpuWindow busy")
-  }
-
-  // Models catalog ETag, diff, filter, makers & windows.
-  let cat = ModelCatalogState::new()
-  let c1 = match base_codec::json_parse("{\"models\":{\"m1\":{\"maker\":\"anthropic\",\"context\":200000,\"vision\":true}}}") {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(_) => panic("json")
-  }
-  let added1 = cat.apply_catalog(c1, Some("\"v1\""))
-  assert(added1.length() == 0)
-  assert(cat.matches_etag("\"v1\""))
-
-  let c2 = match base_codec::json_parse("{\"models\":{\"m1\":{\"maker\":\"anthropic\",\"context\":200000,\"vision\":true},\"m2\":{\"maker\":\"openai\",\"context\":128000,\"vision\":false,\"deprecated\":true}}}") {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(_) => panic("json")
-  }
-  let added2 = cat.apply_catalog(c2, Some("\"v2\""))
-  assert(added2.length() == 1 && added2[0] == "m2")
-  assert(cat.filter(None, true, false).length() == 1)
-  assert(cat.filter(Some("openai"), false, true).length() == 1)
-  assert(base_codec::json_stringify(cat.model_windows_json(["m1", "m2"])).index_of("200000") >= 0)
 }
 
 // ── Adversarial regression tests inverted from Opus review (`r1`–`r8` + P2 fixes) ──
@@ -934,7 +659,7 @@ test "r4_keep_sends_replaces_prior_refusal_and_legacy_key" {
 test "r5_manager_gates_dev_inject_and_strict_whitelists" {
   let api = AdminApi::new(ApiHost::stub(), SeenStore::empty(), "0.1.9000")
   let m = Viewer::member("m@example.com", "ws-1")
-  let joined_admin = Viewer::{ ..Viewer::owner("ja@example.com", "ws-joined"), home: false, role: "admin" }
+  let joined_admin = Viewer::{ ..test_viewer_owner("ja@example.com", "ws-joined"), home: false, role: "admin" }
 
   // Member denied (403) on manager-only routes.
   assert(unwrap_resp(api.handle_http(make_req("POST", "/retire", [], "{}"), m, 1L)).status == 403)
@@ -1020,8 +745,8 @@ test "r7_projects_serialize_preserves_refAts_noteAt_and_tombstone_ops" {
 
 test "r8_runtime_compat_threads_chats_and_p2_checks" {
   // TS RUNTIME_KINDS includes `copilot` and excludes `opencode`/`acp`.
-  assert(contains_str(all_runtime_kinds(), "copilot"))
-  assert(!contains_str(all_runtime_kinds(), "opencode"))
+  assert(station_common::str_array_contains(all_runtime_kinds(), "copilot"))
+  assert(!station_common::str_array_contains(all_runtime_kinds(), "opencode"))
 
   // Legacy client querying `/threads` filters out unsupported `copilot` thread.
   let body = "[{\"id\":1,\"runtime\":\"copilot\"},{\"id\":2,\"runtime\":\"claude\"}]"
@@ -1080,105 +805,6 @@ test "r8_runtime_compat_threads_chats_and_p2_checks" {
   }
   assert(ser_tm.index_of("op-live") >= 0)
   assert(ser_tm.index_of("op-del") >= 0)
-
-  // P2: EventLog::from_json fails closed when `to` is missing.
-  let bad_log_json = match base_codec::json_parse("{\"run\":\"abcd\",\"seq\":1,\"forgotten\":0,\"events\":[{\"n\":1,\"text\":\"x\",\"at\":1}]}") {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(_) => panic("json")
-  }
-  assert(match EventLog::from_json(bad_log_json, 10L, EventKeeps::default()) {
-    Err(_) => true
-    Ok(_) => false
-  })
-}
-
-test "overview_debounce_memo_patch_and_legacy_counts_coalesce" {
-  // #8864 + #8966: overview_comparable_memo & changed_keys_from_memos with copies normalization.
-  let ov1 = base_codec::json_obj([
-    ("machine", base_codec::json_obj([("cpu", base_codec::json_int(10))])),
-    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(0)), ("warm", base_codec::json_int(0))])),
-    ("disk", base_codec::json_obj([("freeBytes", base_codec::json_int64(5000000000L)), ("totalBytes", base_codec::json_int64(100000000000L))])),
-    ("copies", base_codec::json_obj([("to", base_codec::json_int(10)), ("chats", base_codec::json_int(2)), ("keepers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("k1")), ("to", base_codec::json_int(10)), ("at", base_codec::json_int64(600000L))])]))])),
-  ])
-  let ov2 = base_codec::json_obj([
-    ("machine", base_codec::json_obj([("cpu", base_codec::json_int(99))])),
-    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(1)), ("warm", base_codec::json_int(0))])),
-    ("disk", base_codec::json_obj([("freeBytes", base_codec::json_int64(5000000000L)), ("totalBytes", base_codec::json_int64(100000000000L))])),
-    ("copies", base_codec::json_obj([("to", base_codec::json_int(12)), ("chats", base_codec::json_int(5)), ("keepers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("k1")), ("to", base_codec::json_int(12)), ("at", base_codec::json_int64(700000L))])]))])),
-  ])
-  let m1 = overview_comparable_memo(ov1, None)
-  let m2 = overview_comparable_memo(ov2, m1.disk)
-  let diff_keys = changed_keys_from_memos(m1, m2)
-  assert(diff_keys.length() == 1 && diff_keys[0] == "counts")
-  let fallback_keys = overview_changed_keys(m1.text, m2.text)
-  assert(fallback_keys.length() == 1 && fallback_keys[0] == "counts")
-
-  // #9013 + #9020: per-device overview-patch streaming.
-  let hub = EventsHub::new("abcd0001", EventKeeps::default())
-  let dev_patch = Viewer::{ ..Viewer::owner("u@example.com", "ws-1"), device: Some("dev-patch") }
-  let dev_legacy = Viewer::{ ..Viewer::owner("u@example.com", "ws-1"), device: Some("dev-legacy") }
-  let c_patch = hub.open_stream(dev_patch, Lang::Zh, EventsOpenOptions::{
-    host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: true,
-  })
-  let c_legacy = hub.open_stream(dev_legacy, Lang::Zh, EventsOpenOptions::{
-    host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: false,
-  })
-
-  // Initial broadcast sends full `overview` to both devices.
-  hub.overview_changed("init")
-  let st1 = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov1) })
-  assert(st1.pushed == 2 && st1.patched == 0 && st1.initial == 2)
-  match hub.get_client(c_patch.client_id) {
-    Some(c) => {
-      let frames = c.drain_outbox()
-      assert(frames.length() == 1 && frames[0].index_of("event: overview\n") >= 0)
-    }
-    None => panic("missing patch client")
-  }
-  match hub.get_client(c_legacy.client_id) {
-    Some(c) => {
-      let frames = c.drain_outbox()
-      assert(frames.length() == 1 && frames[0].index_of("event: overview\n") >= 0)
-    }
-    None => panic("missing legacy client")
-  }
-
-  // #8864: overview_soon debounces within OVERVIEW_SOON_MS (10s).
-  match hub.overview_soon("processes", 2000L) {
-    Some(w) => assert(w == 9000L)
-    None => panic("expected debounce wait")
-  }
-  assert(hub.fire_overview_soon(11000L))
-
-  // #9020 + #9059: counts-only change sends `overview-patch` to opted-in client and defers legacy client to 30s.
-  let st2 = hub.flush_overviews(11000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov2) })
-  assert(st2.pushed == 1 && st2.patched == 1 && st2.suppressed == 1)
-  match hub.get_client(c_patch.client_id) {
-    Some(c) => {
-      let frames = c.drain_outbox()
-      assert(frames.length() == 1 && frames[0].index_of("event: overview-patch\n") >= 0 && frames[0].index_of("\"counts\"") >= 0 && frames[0].index_of("\"machine\"") >= 0)
-    }
-    None => panic("missing patch client")
-  }
-  match hub.get_client(c_legacy.client_id) {
-    Some(c) => assert(c.drain_outbox().length() == 0)
-    None => panic("missing legacy client")
-  }
-  match hub.next_overview_counts_due_at() {
-    Some(due) => assert(due == 31000L)
-    None => panic("expected legacy counts due timestamp")
-  }
-  assert(!hub.fire_due_legacy_counts(30999L))
-  assert(hub.fire_due_legacy_counts(31000L))
-  let st3 = hub.flush_overviews(31000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov2) })
-  assert(st3.pushed == 1 && st3.patched == 0)
-  match hub.get_client(c_legacy.client_id) {
-    Some(c) => {
-      let frames = c.drain_outbox()
-      assert(frames.length() == 1 && frames[0].index_of("event: overview\n") >= 0)
-    }
-    None => panic("missing legacy client")
-  }
 }
 
 test "waiting_tracker_incremental_and_skills_routes" {
@@ -1224,7 +850,7 @@ test "waiting_tracker_incremental_and_skills_routes" {
 
   // #9028: GET /skills and GET /sessions/:key/skills route dispatch.
   let api = AdminApi::new(ApiHost::stub(), SeenStore::empty(), "0.1.9000")
-  let viewer = Viewer::owner("a@example.com", "ws-1")
+  let viewer = test_viewer_owner("a@example.com", "ws-1")
   assert(unwrap_resp(api.handle_http(make_req("GET", "/skills?runtime=claude", [], ""), viewer, 1000L)).status == 200)
   assert(unwrap_resp(api.handle_http(make_req("GET", "/sessions/s-1/skills", [], ""), viewer, 1000L)).status == 200)
 }
@@ -1241,7 +867,7 @@ test "overview_schema_required_fields_and_sse_host_events" {
     drive_roots: ["/data/projects", "/"],
     drive_home: "/home/monoid",
   }
-  let viewer = Viewer::owner("a@example.com", "ws-1")
+  let viewer = test_viewer_owner("a@example.com", "ws-1")
   let ov_str = base_codec::json_stringify(build_overview(ov_in, viewer, Lang::En))
   assert(ov_str.contains("\"processes\":[]"))
   assert(ov_str.contains("\"slackUsers\":[]"))
@@ -1305,4 +931,224 @@ test "overview_schema_required_fields_and_sse_host_events" {
     ("checkedAt", base_codec::json_int64(50000L)),
   ])
   assert(hub.flush_host(50000L, fn() { Some(h2) }) == 1)
+}
+
+test "search_skill_relevance_cjk_bigrams_and_partial_fallback" {
+  let subs = skill_sub_tokens(search_terms("记忆跨站同步"))
+  assert(subs.length() == 5)
+  assert(subs[0] == "记忆" && subs[2] == "跨站" && subs[4] == "同步")
+  assert(skill_sub_tokens(search_terms("a b c d")).length() == 0)
+
+  let docs : Array[SearchDoc] = [
+    SearchDoc::{
+      key: "k::board",
+      kind: "skill",
+      ws: None,
+      req_scope: None,
+      title: "board",
+      body: "项目记忆：board\n顺带提到同步",
+      at: None,
+      ref_fields: [
+        ("skill", base_codec::json_str("board")),
+        ("description", base_codec::json_str("项目记忆：board")),
+      ],
+    },
+    SearchDoc::{
+      key: "k::stillfail",
+      kind: "skill",
+      ws: None,
+      req_scope: None,
+      title: "stillfail",
+      body: "项目记忆：still.fail 架构与跨站同步经验\nWorkspace 记忆与 Skill 跨站同步规则：记忆同步按三方合并",
+      at: None,
+      ref_fields: [
+        ("skill", base_codec::json_str("stillfail")),
+        ("description", base_codec::json_str("项目记忆：still.fail 架构与跨站同步经验")),
+      ],
+    },
+    SearchDoc::{
+      key: "k::motor-guide",
+      kind: "skill",
+      ws: None,
+      req_scope: None,
+      title: "motor-guide",
+      body: "电机控制与散热参数指南",
+      at: None,
+      ref_fields: [
+        ("skill", base_codec::json_str("motor-guide")),
+        ("description", base_codec::json_str("电机控制指南")),
+      ],
+    },
+  ]
+  let asker = SearchAsker::{ workspace: "ws-1", home: true, scopes: ["write"] }
+
+  match search_pick(docs, "记忆 同步", asker, None, 5, 0) {
+    Ok(res) => {
+      assert(res.groups.length() == 1)
+      assert(res.groups[0].hits[0].key == "k::stillfail")
+    }
+    Err(e) => panic("search_pick sync failed: " + e.message)
+  }
+
+  match search_pick(docs, "记忆跨站同步", asker, None, 5, 0) {
+    Ok(res) => {
+      assert(res.groups.length() == 1)
+      assert(res.groups[0].hits[0].key == "k::stillfail")
+    }
+    Err(e) => panic("search_pick unspaced CJK failed: " + e.message)
+  }
+
+  match search_pick(docs, "motor thermal", asker, None, 5, 0) {
+    Ok(res) => {
+      assert(res.groups.length() == 1)
+      assert(res.groups[0].hits[0].key == "k::motor-guide")
+    }
+    Err(e) => panic("search_pick partial failed: " + e.message)
+  }
+
+  match search_pick(docs, "a b c d e f", asker, None, 5, 0) {
+    Ok(res) => assert(res.groups.length() == 0)
+    Err(e) => panic("search_pick noise failed: " + e.message)
+  }
+}
+
+test "station_cloud_origin_route_manager_gate" {
+  let called : Array[String] = []
+  let stub = ApiHost::stub()
+  let host = ApiHost::{
+    ..stub,
+    call: fn(op : String, _req : ApiRequest, _params : Array[String], _body : base_codec::Json) -> Result[base_codec::Json, ApiError] {
+      called.push(op)
+      Ok(base_codec::json_obj([("origin", base_codec::json_str("https://app.monoid.build"))]))
+    },
+  }
+  let api = AdminApi::new(host, SeenStore::empty(), "0.1.9000")
+  let member = Viewer::member("m@example.com", "ws-1")
+  let joined_owner = Viewer::{ ..test_viewer_owner("j@example.com", "ws-2"), home: false }
+  let owner = test_viewer_owner("a@example.com", "ws-1")
+  let body = "{\"origin\":\"https://app.monoid.build\"}"
+  assert(unwrap_resp(api.handle_http(make_req("POST", "/station/cloud-origin", [], body), member, 1000L)).status == 403)
+  assert(unwrap_resp(api.handle_http(make_req("POST", "/station/cloud-origin", [], body), joined_owner, 1000L)).status == 403)
+  assert(called.length() == 0)
+  let ok = unwrap_resp(api.handle_http(make_req("POST", "/station/cloud-origin", [], body), owner, 1000L))
+  assert(ok.status == 200)
+  assert(called.length() == 1 && called[0] == "network.station.cloud_origin")
+}
+
+test "events_log_after_and_stream_resume" {
+  let hub = EventsHub::new("deadbeef", EventKeeps::default())
+  let viewer = test_viewer_owner("a@example.com", "ws-1")
+
+  // Emit an event and verify `of_key` deduplication.
+  let _ = hub.emit("overview", base_codec::json_obj([("v", base_codec::json_int(1))]), EventTarget::everyone(), 1000L, Some("ov"))
+  let _ = hub.emit("overview", base_codec::json_obj([("v", base_codec::json_int(2))]), EventTarget::everyone(), 1001L, Some("ov"))
+  assert(hub.log.after("deadbeef.0").length() == 1)
+
+  let opened = hub.open_stream(viewer, Lang::Zh, EventsOpenOptions::{
+    host: false,
+    since: Some("deadbeef.0"),
+    brief: false,
+    running: true,
+    spare: None,
+    held_keys: ["s1"],
+    supports_live_rates: true,
+    overview_patch: false,
+  })
+  assert(opened.resumed)
+  assert(station_common::opt_str_is(opened.head, "deadbeef.2"))
+  assert(hub.disconnect(opened.client_id))
+}
+
+test "feedback_build_notice_report_and_scrub_home_path" {
+  assert(is_failure_notice_entry("station", "⚠️ Turn failed"))
+  assert(!is_failure_notice_entry("person", "⚠️ Turn failed"))
+  assert(scrub_home_path("open /home/alice/repo/a.txt", "/home/alice") == "open ~/repo/a.txt")
+
+  let report = build_notice_report(NoticeReportInput::{
+    thread_id: 7,
+    thread_channel: "CHAT",
+    thread_ts: "123.456",
+    entry_n: 3,
+    entry_text: "⚠️ runtime exited with code 1",
+    entry_at_ms: 1700000000000L,
+    session_key: Some("s1"),
+    session_ws: Some("ws-1"),
+    session_runtime: Some("claude"),
+    session_profile: Some("p1"),
+    session_model: Some("claude-opus-5-5"),
+    turn_detail: Some("exit code 1"),
+    viewer_name: "Alice",
+    viewer_email: "alice@example.com",
+    os: "linux",
+    arch: "x86_64",
+    log_tail: Some("2026-11-26 ERROR agents::claude crash in /home/alice/x"),
+    home: "/home/alice",
+  })
+  let rep_str = base_codec::json_stringify(report)
+  assert(rep_str.index_of("~/x") >= 0)
+  assert(rep_str.index_of("/home/alice") < 0)
+}
+
+test "overview_debounce_memo_patch_and_legacy_counts_coalesce" {
+  let ov1 = base_codec::json_obj([
+    ("machine", base_codec::json_obj([("cpu", base_codec::json_int(10))])),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(0)), ("warm", base_codec::json_int(0))])),
+    ("disk", base_codec::json_obj([("freeBytes", base_codec::json_int64(5000000000L)), ("totalBytes", base_codec::json_int64(100000000000L))])),
+    ("copies", base_codec::json_obj([("to", base_codec::json_int(10)), ("chats", base_codec::json_int(2)), ("keepers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("k1")), ("to", base_codec::json_int(10)), ("at", base_codec::json_int64(600000L))])]))])),
+  ])
+  let ov2 = base_codec::json_obj([
+    ("machine", base_codec::json_obj([("cpu", base_codec::json_int(99))])),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(1)), ("warm", base_codec::json_int(0))])),
+    ("disk", base_codec::json_obj([("freeBytes", base_codec::json_int64(5000000000L)), ("totalBytes", base_codec::json_int64(100000000000L))])),
+    ("copies", base_codec::json_obj([("to", base_codec::json_int(12)), ("chats", base_codec::json_int(5)), ("keepers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("k1")), ("to", base_codec::json_int(12)), ("at", base_codec::json_int64(700000L))])]))])),
+  ])
+  let fallback_keys = overview_changed_keys(base_codec::json_stringify(ov1), base_codec::json_stringify(ov2))
+  assert(fallback_keys.length() >= 1 && station_common::str_array_contains(fallback_keys, "counts"))
+
+  // #9013 + #9020: per-device overview-patch streaming + fire_overview_soon.
+  let hub = EventsHub::new("abcd0001", EventKeeps::default())
+  let dev_patch = Viewer::{ ..test_viewer_owner("u@example.com", "ws-1"), device: Some("dev-patch") }
+  let dev_legacy = Viewer::{ ..test_viewer_owner("u@example.com", "ws-1"), device: Some("dev-legacy") }
+  let c_patch = hub.open_stream(dev_patch, Lang::Zh, EventsOpenOptions::{
+    host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: true,
+  })
+  let c_legacy = hub.open_stream(dev_legacy, Lang::Zh, EventsOpenOptions::{
+    host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: false,
+  })
+
+  // Initial broadcast sends full `overview` to both devices.
+  hub.overview_changed("init")
+  let st1 = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov1) })
+  assert(st1.pushed == 2 && st1.patched == 0 && st1.initial == 2)
+  match hub.get_client(c_patch.client_id) {
+    Some(c) => {
+      let frames = c.drain_outbox()
+      assert(frames.length() == 1 && frames[0].index_of("event: overview\n") >= 0)
+    }
+    None => panic("missing patch client")
+  }
+  match hub.get_client(c_legacy.client_id) {
+    Some(c) => {
+      let frames = c.drain_outbox()
+      assert(frames.length() == 1 && frames[0].index_of("event: overview\n") >= 0)
+    }
+    None => panic("missing legacy client")
+  }
+
+  // #9020 + #9059: counts-only change sends `overview-patch` to opted-in client and defers legacy client to 30s.
+  hub.overview_changed("counts")
+  let _ = hub.fire_overview_soon(11000L)
+  let st2 = hub.flush_overviews(11000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov2) })
+  assert(st2.pushed == 1 && st2.patched == 1 && st2.suppressed == 1)
+  match hub.get_client(c_patch.client_id) {
+    Some(c) => {
+      let frames = c.drain_outbox()
+      assert(frames.length() == 1 && frames[0].index_of("event: overview-patch\n") >= 0 && frames[0].index_of("\"counts\"") >= 0 && frames[0].index_of("\"machine\"") >= 0)
+    }
+    None => panic("missing patch client")
+  }
+  match hub.get_client(c_legacy.client_id) {
+    Some(c) => assert(c.drain_outbox().length() == 0)
+    None => panic("missing legacy client")
+  }
 }

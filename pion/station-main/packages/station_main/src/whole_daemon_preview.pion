@@ -7,19 +7,10 @@
 // - Own station ports (MCP, launcher shown port, etc.) are always refused as defense-in-depth.
 // - Proxy targets strictly `127.0.0.1:<port>`.
 
+import "station_common"
 import "http1"
 import "station_jobs"
 import "station_whole"
-
-fn pv_ascii_lower(s : String) -> String {
-  let b = s.to_bytes()
-  let out = Bytes::new(b.length())
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    out[i] = if c >= 65 && c <= 90 { (c + 32).to_byte() } else { b[i] }
-  }
-  out.to_string()
-}
 
 /// Returns true if `s` contains CR, LF, or NUL (HTTP header/request-line injection).
 pub fn preview_has_crlf(s : String) -> Bool {
@@ -106,7 +97,7 @@ fn pv_is_framing_header(lower_name : String) -> Bool {
 pub fn filter_preview_http_req_headers(headers : Array[http1::Header]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   for i in 0..<headers.length() {
-    let kl = pv_ascii_lower(headers[i].name.trim())
+    let kl = station_common::ascii_lower(headers[i].name.trim())
     let hv = headers[i].value
     if kl.length() == 0 || pv_is_hop_header(kl) || kl == "accept-encoding" || kl.starts_with("x-stillfail-") {
       continue
@@ -126,7 +117,7 @@ pub fn filter_preview_http_req_headers(headers : Array[http1::Header]) -> Array[
 pub fn filter_preview_ws_req_headers(headers : Array[http1::Header]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   for i in 0..<headers.length() {
-    let kl = pv_ascii_lower(headers[i].name.trim())
+    let kl = station_common::ascii_lower(headers[i].name.trim())
     let hv = headers[i].value
     if preview_has_crlf(kl) || preview_has_crlf(hv) {
       continue
@@ -169,7 +160,7 @@ fn pv_rewrite_location(value : String, port : Int) -> String {
 pub fn filter_preview_http_resp_headers(headers : Array[(String, String)], port : Int) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   for i in 0..<headers.length() {
-    let kl = pv_ascii_lower(headers[i].0.trim())
+    let kl = station_common::ascii_lower(headers[i].0.trim())
     if kl.length() == 0 || pv_is_hop_header(kl) || pv_is_framing_header(kl) || preview_has_crlf(kl) || preview_has_crlf(headers[i].1) {
       continue
     }

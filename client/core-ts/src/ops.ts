@@ -93,6 +93,7 @@ export const PARAMS: Record<string, string> = {
   "move.back": "from:string module?:string item?:string all?:boolean",
   "move.stop": "",
   "station.restart": "",
+  "station.switchToMonoid": "",
   "station.resumeInterrupted": "keys?:strings",
   "station.dismissInterrupted": "keys?:strings",
   "context.setAfresh": "afreshWhenCold?:boolean afreshAbove?:number",
@@ -243,6 +244,9 @@ export const PARAMS: Record<string, string> = {
   "machineLogin.browser": "id:string",
   "machineLogin.again": "id:string",
   "machineLogin.code": "id:string",
+  "gitIdentity.list": "",
+  "gitIdentity.set": "email?:string gitName?:string gitEmail?:string",
+  "gitIdentity.delete": "email?:string",
   "workspace.create": "name?:string invite_code?:string",
   "workspace.rename": "workspace:string name?:string emoji?:string icon?:string",
   "workspace.setRelays": "workspace:string relays?:strings",
@@ -445,6 +449,9 @@ function stationOp(name: string, params: unknown): Request | null {
     // The station started again by its launcher (its routes/network.ts), managers only.
     case "station.restart":
       return op("POST", () => "/station/restart", null, OVERVIEW);
+    // Switch a legacy still.fail station's cloud origin to monoid (`app.monoid.build`), managers only.
+    case "station.switchToMonoid":
+      return op("POST", () => "/station/cloud-origin", { origin: "https://app.monoid.build" }, OVERVIEW);
     case "station.resumeInterrupted":
       return op("POST", () => "/sessions/resume-interrupted", p.has("keys") ? p.pick(["keys"]) : null, OVERVIEW);
     case "station.dismissInterrupted":
@@ -896,6 +903,15 @@ function stationOp(name: string, params: unknown): Request | null {
     // Its page opened in the station's own browser, for the person to finish it there: `{screen}`, to open.
     case "machineLogin.browser":
       return op("POST", () => `/machine-logins/${p.at("id")}/browser`, null, NONE);
+    // Per-member Git commit identity bindings on this station.
+    case "gitIdentity.list":
+      return op("GET", () => "/git-identities", null, NONE);
+    case "gitIdentity.set":
+      return op("PUT", () => "/git-identities", p.pick(["email", "gitName", "gitEmail"]), NONE);
+    case "gitIdentity.delete": {
+      const email = p.word("email");
+      return op("DELETE", () => `/git-identities${email !== null ? `?email=${encode(email)}` : ""}`, null, NONE);
+    }
     default:
       return null;
   }
@@ -1014,11 +1030,18 @@ function cloudOp(name: string, params: unknown): Request | null {
   }
 }
 
-/// A profile's change as the station takes it: the models it may use (`models`) each once, in order, however they were
+/// A profile's change as the station takes it: `models` and `disabledModels` each once, in order, however they were
 /// ticked.
 export function profileInput(input: unknown): unknown {
-  if (input === null || typeof input !== "object" || !Array.isArray((input as { models?: unknown }).models)) return input;
-  const given = (input as { models: unknown[] }).models;
-  const models = [...new Set(given.filter((m): m is string => typeof m === "string"))].sort();
-  return { ...(input as object), models };
+  if (input === null || typeof input !== "object") return input;
+  const obj = input as { models?: unknown; disabledModels?: unknown };
+  const hasModels = Array.isArray(obj.models);
+  const hasDisabled = Array.isArray(obj.disabledModels);
+  if (!hasModels && !hasDisabled) return input;
+  const norm = (xs: unknown[]) => [...new Set(xs.filter((m): m is string => typeof m === "string"))].sort();
+  return {
+    ...(input as object),
+    ...(hasModels ? { models: norm(obj.models as unknown[]) } : {}),
+    ...(hasDisabled ? { disabledModels: norm(obj.disabledModels as unknown[]) } : {}),
+  };
 }
