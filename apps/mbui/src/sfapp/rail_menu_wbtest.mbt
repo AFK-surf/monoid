@@ -164,19 +164,25 @@ test "drag workspaces to reorder, drop onto plus to hide, and restore from its m
     let (x, y, w, h) = t.query(Button, label~).unwrap().rect
     (x + w / 2.0, y + h / 2.0)
   }
-  let drag = fn(source : String, dest : (Double, Double)) {
+  let plus = @sf.t("web-main.rail.addWorkspace")
+  let hide = @sf.t("android-misc.workspace.hide")
+  let drag = fn(source : String, dest : (Double, Double)) raise {
     let (x, y) = center(source)
     t.move_to(x, y)
     t.frame()
     t.touch_at(0, x, y, t.time())
+    t.frame()
+    assert_true(t.query(Button, label=plus) is Some(_), msg="a press still offers the add menu")
     t.touch_at(1, x, y - 10.0, t.time())
     t.frame()
+    assert_true(t.query(Button, label=hide) is Some(_), msg="the hide target appears before reaching it")
     t.touch_at(1, dest.0, dest.1, t.time())
     t.frame()
+    assert_true(t.query(Button, label=hide) is Some(_), msg="the target stays visible throughout the drag")
     t.touch_at(2, dest.0, dest.1, t.time())
     t.run_for(@ui.move_most_ms)
+    assert_true(t.query(Button, label=plus) is Some(_), msg="release restores the add menu")
   }
-  let plus = @sf.t("web-main.rail.addWorkspace")
   drag("个人", center("星火工作室"))
   assert_true(center("个人").1 < center("星火工作室").1, msg="reordered")
   drag("个人", (500.0, 400.0))

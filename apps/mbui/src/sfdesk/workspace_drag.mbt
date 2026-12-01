@@ -11,7 +11,8 @@ fn workspace_drag(
   add : @view.View,
   viewport : @view.View,
   scroll : @view.Scroll,
-  hiding : @signals.Signal[Bool],
+  dragging : @signals.Signal[String],
+  over_hide : @signals.Signal[Bool],
 ) -> Unit {
   rows[id] = row
   let delta = @signals.signal((0.0, 0.0), same=fn(a, b) { a == b })
@@ -29,7 +30,7 @@ fn workspace_drag(
     let (dx, dy) = delta.get()
     if dx == 0.0 && dy == 0.0 { (0.0, 0.0) } else { (dx, dy + scroll.at(row.tree) - scroll_start.val) }
   }))
-  .alpha(By(fn() { if delta.get() == (0.0, 0.0) { 1.0 } else if hiding.get() { 0.15 } else { 0.6 } }))
+  .alpha(By(fn() { if delta.get() == (0.0, 0.0) { 1.0 } else if over_hide.get() { 0.15 } else { 0.6 } }))
   |> ignore
   row.stacked(By(fn() { if delta.get() == (0.0, 0.0) { 0 } else { 1 } }))
   .claims(fn(dx, dy) {
@@ -40,10 +41,11 @@ fn workspace_drag(
   .on_drag(fn(d) {
     match d.kind {
       Down => {
+        dragging.set(id)
         scroll_start.val = scroll.at(row.tree)
         start.val = (d.wx - claimed.val.0, d.wy - claimed.val.1)
         delta.set(claimed.val)
-        hiding.set(over_add(d.wx, d.wy))
+        over_hide.set(over_add(d.wx, d.wy))
       }
       Moved => {
         if scroll.goes() {
@@ -54,12 +56,13 @@ fn workspace_drag(
           scroll.edge_toward(speed)
         }
         delta.set((d.wx - start.val.0, d.wy - start.val.1))
-        hiding.set(over_add(d.wx, d.wy))
+        over_hide.set(over_add(d.wx, d.wy))
       }
       Up | Off => {
         scroll.edge_toward(0.0)
         delta.set((0.0, 0.0))
-        hiding.set(false)
+        dragging.set("")
+        over_hide.set(false)
         claimed.val = (0.0, 0.0)
         if d.kind == Up && inside(viewport, d.wx, d.wy) {
           if over_add(d.wx, d.wy) {
@@ -78,9 +81,10 @@ fn workspace_drag(
   })
   .owns(fn() {
     rows.remove(id)
-    if delta.untracked() != (0.0, 0.0) {
+    if dragging.untracked() == id {
+      dragging.set("")
       scroll.edge_toward(0.0)
-      hiding.set(false)
+      over_hide.set(false)
     }
   })
   |> ignore
