@@ -285,7 +285,8 @@ fn test_peer_forward_dialer_and_receiver_rig(w : World) -> Unit {
     }
 
     spawn(s, fn() -> Unit {
-      let r : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, decoy_tok) { Ok(x) => x; Err(_) => return }
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, decoy_tok)
+      let r = match opened { Ok(x) => x; Err(_) => return }
       let _ = tcp_set_nonblock(w, decoy_listen, true)
       let _ = r.add(w, decoy_listen, 1, 1)
       while true {
