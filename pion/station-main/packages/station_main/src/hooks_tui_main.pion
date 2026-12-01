@@ -293,11 +293,7 @@ pub fn resolve_claude_tui_callback_script(
 }
 
 fn hooks_bytes_to_string(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn hooks_byte_array_to_string(buf : Array[Byte]) -> String {

@@ -25,10 +25,7 @@ pub fn is_pi_runtime(kind : station_drivers::RuntimeKind) -> Bool {
 }
 
 fn str_field_or_empty(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  json_str_field(j, key)
 }
 
 /// Encodes the initial open/handshake frame for `cursor`, `copilot`, `dsh`, or `pi`.

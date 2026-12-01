@@ -2,6 +2,7 @@
 // environment sanitization for `station_drivers`.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 
 /// The runtimes a station runs, in the order they are offered.
@@ -1089,17 +1090,7 @@ pub fn env_merge(base : Array[(String, String)], overlay : Array[(String, String
 }
 
 pub fn ascii_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    if b >= 65 && b <= 90 {
-      sb.write_byte((b + 32) as Byte)
-    } else {
-      sb.write_byte(raw[i])
-    }
-  }
-  sb.to_string()
+  station_common::ascii_lower(s)
 }
 
 pub fn ascii_upper(s : String) -> String {
@@ -1117,29 +1108,11 @@ pub fn ascii_upper(s : String) -> String {
 }
 
 pub fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let a = if start < 0 { 0 } else if start > n { n } else { start }
-  let b = if end < a { a } else if end > n { n } else { end }
-  let sb = StringBuilder::new()
-  for i in a..<b {
-    sb.write_byte(raw[i])
-  }
-  sb.to_string()
+  station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
 
 pub fn str_trim(s : String) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let mut a = 0
-  while a < n && is_ascii_ws(raw[a].to_int() & 0xFF) {
-    a = a + 1
-  }
-  let mut b = n
-  while b > a && is_ascii_ws(raw[b - 1].to_int() & 0xFF) {
-    b = b - 1
-  }
-  str_slice_bytes(s, a, b)
+  station_common::trim_ascii(s)
 }
 
 pub fn is_ascii_ws(b : Int) -> Bool {
@@ -1147,32 +1120,11 @@ pub fn is_ascii_ws(b : Int) -> Bool {
 }
 
 pub fn str_starts_with(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  if sb.length() < pb.length() {
-    return false
-  }
-  for i in 0..<pb.length() {
-    if sb[i] != pb[i] {
-      return false
-    }
-  }
-  true
+  station_common::str_has_prefix(s, prefix)
 }
 
 pub fn str_ends_with(s : String, suffix : String) -> Bool {
-  let sb = s.to_bytes()
-  let eb = suffix.to_bytes()
-  if sb.length() < eb.length() {
-    return false
-  }
-  let off = sb.length() - eb.length()
-  for i in 0..<eb.length() {
-    if sb[off + i] != eb[i] {
-      return false
-    }
-  }
-  true
+  station_common::str_has_suffix(s, suffix)
 }
 
 pub fn str_index_of(s : String, needle : String, from : Int) -> Int {
