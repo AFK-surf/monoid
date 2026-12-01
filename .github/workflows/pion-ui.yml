@@ -203,7 +203,10 @@ jobs:
           if [ -n "$PID_BUILD" ]; then
             wait "$PID_BUILD" || RC_BUILD=$?
           fi
-          test "$RC_STATIC" -eq 0 && test "$RC_REGEN" -eq 0 && test "$RC_ACCESS" -eq 0 && test "$RC_BUILD" -eq 0
+          test "$RC_STATIC" -eq 0
+          test "$RC_REGEN" -eq 0
+          test "$RC_ACCESS" -eq 0
+          test "$RC_BUILD" -eq 0
 
       - name: Save pinned Pion toolchain (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.toolchain-cache.outputs.cache-hit != 'true'
@@ -244,7 +247,8 @@ jobs:
           RC_FMT=0; RC_FETCH=0
           wait "$PID_FMT" || RC_FMT=$?
           wait "$PID_FETCH" || RC_FETCH=$?
-          test "$RC_FMT" -eq 0 && test "$RC_FETCH" -eq 0
+          test "$RC_FMT" -eq 0
+          test "$RC_FETCH" -eq 0
 
       - name: Save Pion git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -312,8 +316,12 @@ jobs:
           wait "$PID_APP_B" || RC_APP_B=$?
           T2="$(date +%s)"
           echo "Phase parallel test_ui+12_core_app+wasm32: $((T2 - T1))s (step total: $((T2 - T0))s)"
-          [ -f "$RUNNER_TEMP/test_ui.json" ] && cat "$RUNNER_TEMP/test_ui.json"
-          test "$RC_WASM_UI" -eq 0 && test "$RC_APP_A" -eq 0 && test "$RC_APP_B" -eq 0
+          if [ -f "$RUNNER_TEMP/test_ui.json" ]; then
+            cat "$RUNNER_TEMP/test_ui.json"
+          fi
+          test "$RC_WASM_UI" -eq 0
+          test "$RC_APP_A" -eq 0
+          test "$RC_APP_B" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
