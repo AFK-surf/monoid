@@ -2738,3 +2738,182 @@ test "Station 设置: legacyOrigin shows 云端域名 switch row and confirm dia
   assert_true(drawn_whole(narrow, "云端域名"))
   assert_eq(narrow.audit(), [], msg="1.3x narrow: " + narrow.audit().join("; "))
 }
+
+///|
+test "Station Settings Git commit identity: lists members, edits, adds, clears, enforces roles, and hides on 404" {
+  for (w, platform) in page_cases {
+    @sfbase.reset()
+    reset()
+    @settings.reset()
+    @sffixture.fixture_reset()
+    @sf.presenters_reset()
+    @sf.set_words(@sfbase.fill)
+    let calls : Array[(String, Json)] = []
+    let store : Map[String, (String, String)] = Map([])
+    store["lin@example.com"] = ("Lin", "lin@example.com")
+    store["ana@example.com"] = ("Ana Dev", "1024+ana@users.noreply.github.com")
+    let list_json = fn() -> Json {
+      let emails : Array[String] = []
+      store.each(fn(k, _) { emails.push(k) })
+      emails.sort()
+      let members : Array[Json] = []
+      for em in emails {
+        match store.get(em) {
+          Some((gn, ge)) =>
+            members.push(
+              obj([
+                ("email", str(em)),
+                ("gitName", if gn == "" { Json::null() } else { str(gn) }),
+                ("gitEmail", if ge == "" { Json::null() } else { str(ge) }),
+                ("updatedAt", Json::number(1796000000000.0)),
+              ]),
+            )
+          None => ()
+        }
+      }
+      let me = match store.get("lin@example.com") {
+        Some((gn, ge)) => obj([("email", str("lin@example.com")), ("gitName", str(gn)), ("gitEmail", str(ge)), ("updatedAt", Json::number(1796000000000.0))])
+        None => obj([("email", str("lin@example.com")), ("gitName", Json::null()), ("gitEmail", Json::null()), ("updatedAt", Json::null())])
+      }
+      obj([("members", Json::array(members)), ("me", me)])
+    }
+    let base = @sffixture.fixture("settings")
+    let src : Source = {
+      ..base,
+      call: fn(name, params, done) {
+        if name.has_prefix("gitIdentity.") {
+          calls.push((name, params))
+        }
+        match name {
+          "gitIdentity.list" => done(Ok(list_json()))
+          "gitIdentity.set" => {
+            let em = text(Some(params), "email").to_lower()
+            let gn = text(Some(params), "gitName")
+            let ge = text(Some(params), "gitEmail")
+            store[em] = (gn, ge)
+            done(Ok(obj([("member", obj([("email", str(em)), ("gitName", str(gn)), ("gitEmail", str(ge))]))])))
+          }
+          "gitIdentity.delete" => {
+            let em = text(Some(params), "email").to_lower()
+            store.remove(em)
+            done(Ok(obj([("email", str(em)), ("removed", Json::boolean(true))])))
+          }
+          _ => (base.call)(name, params, done)
+        }
+      },
+    }
+    let core = @sfbase.settings_core(src, rig_workspace)
+    let here_fn = fn() {
+      let h = @settings.here_of(core, rig_workspace.id, rig_workspace.name)
+      { ..h, email: "lin@example.com" }
+    }
+    let t = station_part_tester(fn(p) {
+      station_git_identity_node(p, core, here_fn, "ws1/st1", true, fn() { true })
+    }, w~, h=900.0, platform~)
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("Git 提交身份") is Some(_), msg="section title: \{w}")
+    assert_true(t.find("添加成员") is Some(_), msg="manager add button: \{w}")
+    assert_true(t.find("Lin") is Some(_), msg="me name shown: \{w}")
+    assert_true(t.find("Ana Dev") is Some(_), msg="other member shown: \{w}")
+    assert_true(t.find("我") is Some(_), msg="me badge shown: \{w}")
+    assert_true(t.find("已生效") is Some(_), msg="active status shown: \{w}")
+    assert_eq(t.audit(), [], msg="git identity list audit: \{w} " + t.audit().join("; "))
+    assert_eq(t.corner_faults(), [], msg="git identity list corners: \{w} " + t.corner_faults().join("; "))
+    assert_eq(t.contrast_faults(), [], msg="git identity list contrast: \{w} " + t.contrast_faults().join("; "))
+
+    // Click own row to open edit dialog, verify light & dark contrast/audit, save updated values
+    t.click(Link, label="Lin")
+    presented_in(t)
+    assert_true(t.find("设置 Git 提交身份") is Some(_), msg="edit dialog title: \{w}")
+    assert_true(t.find("清除") is Some(_), msg="clear button in edit dialog: \{w}")
+    assert_eq(t.audit(), [], msg="edit dialog audit: \{w} " + t.audit().join("; "))
+    assert_eq(t.corner_faults(), [], msg="edit dialog corners: \{w} " + t.corner_faults().join("; "))
+    assert_eq(t.contrast_faults(), [], msg="edit dialog light contrast: \{w} " + t.contrast_faults().join("; "))
+    t.click(Button, label="保存")
+    presented_in(t)
+    assert_true(calls.iter().any(fn(c) { c.0 == "gitIdentity.set" && text(Some(c.1), "email") == "lin@example.com" }), msg="set called: \{w}")
+
+    // Open add dialog in dark mode and verify zero contrast / audit faults, plus validation on empty submit
+    @sf.set_dark(Some(true))
+    t.draw()
+    t.click(Button, label="添加成员")
+    presented_in(t)
+    assert_true(t.find("添加成员 Git 提交身份") is Some(_), msg="add dialog title: \{w}")
+    t.click(Button, label="保存")
+    t.draw()
+    assert_true(t.find("请输入有效的成员邮箱") is Some(_), msg="validates member email: \{w}")
+    let dark_audit = t.audit()
+    let dark_corners = t.corner_faults()
+    let dark_contrast = t.contrast_faults()
+    t.key_named("esc") |> ignore
+    presented_in(t)
+    @sf.set_dark(None)
+    t.draw()
+    assert_eq(dark_audit, [], msg="add dialog dark audit: \{w} " + dark_audit.join("; "))
+    assert_eq(dark_corners, [], msg="add dialog dark corners: \{w} " + dark_corners.join("; "))
+    assert_eq(dark_contrast, [], msg="add dialog dark contrast: \{w} " + dark_contrast.join("; "))
+
+    // Open Ana Dev row and clear via confirm dialog
+    t.click(Link, label="Ana Dev")
+    presented_in(t)
+    t.click(Button, label="清除")
+    presented_in(t)
+    assert_true(t.find("清除 Git 提交身份") is Some(_) && t.find("ana@example.com") is Some(_), msg="confirm shown: \{w}")
+    let confirm_clears = t.all(Button, label="清除")
+    let (cx, cy, cw, ch) = confirm_clears[confirm_clears.length() - 1].rect
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    presented_in(t)
+    assert_true(calls.iter().any(fn(c) { c.0 == "gitIdentity.delete" && text(Some(c.1), "email") == "ana@example.com" }), msg="delete called: \{w}")
+    assert_true(t.find("Ana Dev") is None, msg="Ana Dev removed after clear: \{w}")
+
+    // Regular member: can edit self, cannot see Add button or edit others
+    git_identity_reset()
+    store["ana@example.com"] = ("Ana Dev", "1024+ana@users.noreply.github.com")
+    let src_member : Source = {
+      ..src,
+      topic_read: fn(name, params) {
+        let r = (src.topic_read)(name, params)
+        if name == "workspace" {
+          match r.value {
+            Some(Object(m)) => {
+              let copy = m.copy()
+              copy["role"] = str("member")
+              { ..r, value: Some(Json::object(copy)) }
+            }
+            _ => r
+          }
+        } else {
+          r
+        }
+      },
+    }
+    let core_member = @sfbase.settings_core(src_member, rig_workspace)
+    let t_mem = station_part_tester(fn(p) {
+      station_git_identity_node(p, core_member, here_fn, "ws1/st1", false, fn() { true })
+    }, w~, h=900.0, platform~)
+    t_mem.run_for(@ui.move_most_ms)
+    assert_true(t_mem.find("添加成员") is None, msg="regular member hides Add: \{w}")
+    assert_eq(t_mem.all(Link, label="Lin").length(), 1, msg="regular member can edit own row: \{w}")
+    assert_eq(t_mem.all(Link, label="Ana Dev").length(), 0, msg="regular member cannot edit others: \{w}")
+    assert_eq(t_mem.audit(), [], msg="regular member audit: \{w}")
+
+    // Older station returning 404 hides the section cleanly
+    git_identity_reset()
+    let src_404 : Source = {
+      ..base,
+      call: fn(name, params, done) {
+        if name == "gitIdentity.list" {
+          done(Err(obj([("status", Json::number(404.0)), ("message", str("Not Found"))])))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+    let core_404 = @sfbase.settings_core(src_404, rig_workspace)
+    let t_404 = station_part_tester(fn(p) {
+      station_git_identity_node(p, core_404, here_fn, "ws1/st1", true, fn() { true })
+    }, w~, h=500.0, platform~)
+    t_404.run_for(@ui.move_most_ms)
+    assert_true(t_404.find("Git 提交身份") is None, msg="404 hides section cleanly: \{w}")
+  }
+}

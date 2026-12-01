@@ -350,6 +350,8 @@ fn station_view_node(
         station_system_node(b, core, address, station_narrowed(s, ["agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats"]), manager, fn() {
           flag(top(), "online")
         })
+      "gitIdentity" =>
+        station_git_identity_node(b, core, here, address, manager, fn() { flag(top(), "online") })
       "logins" => station_logins_node(b, core, address, fn() { flag(top(), "online") })
       "permissions" =>
         station_permissions_node(b, core, address, station_overview_of(s, "permissions"), fn() { flag(top(), "online") })
@@ -526,6 +528,9 @@ fn station_settings_keys(s : Json?, manager : Bool, workspaces_on : Bool) -> Arr
   let has_search = search is Some(Object(_)) && text(search, "files") == "spotlight"
   if has_env || has_search || field(o, "diagnostics") is Some(Object(_)) || field(o, "elevation") is Some(Object(_)) || field(o, "screenService") is Some(Object(_)) || field(o, "autoChats") is Some(Object(_)) {
     out.push("system")
+  }
+  if online {
+    out.push("gitIdentity")
   }
   if manager && workspaces_on {
     out.push("workspaces")

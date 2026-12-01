@@ -642,9 +642,64 @@ let fx_connect_auto : Map[String, Bool] = Map([])
 
 ///|
 /// The made-up settings as a run starts (reset): none changed, no sheet or scroll to put up.
+///|
+// kept across runs: fixture per-member Git commit identities (`gitIdentity.list/set/delete`); fixture_reset resets it
+let fx_git_identities : Map[String, (String, String)] = {
+  "lin@example.com": ("Lin", "lin@example.com"),
+  "ana@example.com": ("Ana Dev", "1024+ana@users.noreply.github.com"),
+}
+
+///|
+fn fx_git_identities_reset() -> Unit {
+  fx_git_identities.clear()
+  fx_git_identities["lin@example.com"] = ("Lin", "lin@example.com")
+  fx_git_identities["ana@example.com"] = ("Ana Dev", "1024+ana@users.noreply.github.com")
+}
+
+///|
+fn fx_git_identities_json() -> Json {
+  let emails : Array[String] = []
+  fx_git_identities.each(fn(k, _) { emails.push(k) })
+  emails.sort()
+  let members : Array[Json] = []
+  for em in emails {
+    match fx_git_identities.get(em) {
+      Some((gn, ge)) =>
+        members.push(
+          obj([
+            ("email", str(em)),
+            ("gitName", if gn == "" { Json::null() } else { str(gn) }),
+            ("gitEmail", if ge == "" { Json::null() } else { str(ge) }),
+            ("updatedAt", Json::number(1796000000000.0)),
+          ]),
+        )
+      None => ()
+    }
+  }
+  let me = match fx_git_identities.get("lin@example.com") {
+    Some((gn, ge)) =>
+      obj([
+        ("email", str("lin@example.com")),
+        ("gitName", if gn == "" { Json::null() } else { str(gn) }),
+        ("gitEmail", if ge == "" { Json::null() } else { str(ge) }),
+        ("updatedAt", Json::number(1796000000000.0)),
+      ])
+    None =>
+      obj([
+        ("email", str("lin@example.com")),
+        ("gitName", Json::null()),
+        ("gitEmail", Json::null()),
+        ("updatedAt", Json::null()),
+      ])
+  }
+  obj([("members", Json::array(members)), ("me", me)])
+}
+
+///|
 fn fixture_reset() -> Unit {
   fx_progress.val = (10.0, "require")
   fx.names.clear()
+  fx_git_identities_reset()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
   rigs_fixture_reset()
@@ -5771,6 +5826,49 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     "software.check" | "software.update" | "software.channel" | "search.setPersonal" | "permissions.request" =>
       Some(Ok(obj([])))
     "agentEnv.form.open" | "agentEnv.form.edit" | "agentEnv.form.drop" | "agentEnv.form.save" => Some(Ok(obj([])))
+    "gitIdentity.list" => Some(Ok(fx_git_identities_json()))
+    "gitIdentity.set" => {
+      let em = match text(p, "email").trim(chars=" \t\r\n").to_owned().to_lower() {
+        "" => "lin@example.com"
+        s => s
+      }
+      let prev = fx_git_identities.get(em).unwrap_or(("", ""))
+      let gn = match field(p, "gitName") {
+        Some(String(s)) => s.trim(chars=" \t\r\n").to_owned()
+        Some(Null) => ""
+        _ => prev.0
+      }
+      let ge = match field(p, "gitEmail") {
+        Some(String(s)) => s.trim(chars=" \t\r\n").to_owned()
+        Some(Null) => ""
+        _ => prev.1
+      }
+      fx_git_identities[em] = (gn, ge)
+      Some(
+        Ok(
+          obj([
+            (
+              "member",
+              obj([
+                ("email", str(em)),
+                ("gitName", if gn == "" { Json::null() } else { str(gn) }),
+                ("gitEmail", if ge == "" { Json::null() } else { str(ge) }),
+                ("updatedAt", Json::number(1796000001000.0)),
+              ]),
+            ),
+          ]),
+        ),
+      )
+    }
+    "gitIdentity.delete" => {
+      let em = match text(p, "email").trim(chars=" \t\r\n").to_owned().to_lower() {
+        "" => "lin@example.com"
+        s => s
+      }
+      let removed = fx_git_identities.contains(em)
+      fx_git_identities.remove(em)
+      Some(Ok(obj([("email", str(em)), ("removed", Json::boolean(removed))])))
+    }
     // ChatGPT 团队's models named by hand, one taken off
     "profile.put" if text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(Array(_)) => {
       let named = items(field(p, "input"), "models").filter_map(fn(m) { if m is String(m) { Some(m) } else { None } })
