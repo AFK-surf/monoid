@@ -64,7 +64,7 @@ type Station = { data: string; config: ConfigFile; sharing: Sharing; lent: strin
 const made: Sharing[] = [];
 after(() => Promise.all(made.map((s) => s.close())));
 
-function station(cloud: FakeCloud, id: string, others: () => Map<string, Station>, profiles: any[] = [], codexRenewRunning: (id: string) => Promise<boolean> = async () => false, extra: { copilotExchange?: typeof profileFetch; profileAdded?: (id: string) => void; profileChanged?: (id: string, reset: boolean) => Promise<void>; quotaReset?: (id: string) => Promise<void>; machineEmail?: (runtime: string) => string | null; profileGone?: (id: string) => Promise<void>; itself?: (station: string) => boolean; agyRenew?: (home: string) => Promise<void>; clock?: any; recheck?: () => void; accountKey?: (id: string) => string; accountCap?: (id: string) => number | undefined; accountProtection?: (id: string) => boolean; localActiveForAccount?: (key: string) => number; onSlotFreed?: () => void } = {}): Station {
+function station(cloud: FakeCloud, id: string, others: () => Map<string, Station>, profiles: any[] = [], codexRenewRunning: (id: string) => Promise<boolean> = async () => false, extra: { copilotExchange?: typeof profileFetch; profileAdded?: (id: string) => void; profileChanged?: (id: string, reset: boolean) => Promise<void>; quotaReset?: (id: string) => Promise<void>; machineEmail?: (runtime: string) => string | null; profileGone?: (id: string) => Promise<void>; itself?: (station: string) => boolean; agyRenew?: (home: string) => Promise<void>; clock?: any; recheck?: (host?: string) => void; accountKey?: (id: string) => string; accountCap?: (id: string) => number | undefined; accountProtection?: (id: string) => boolean; localActiveForAccount?: (key: string) => number; onSlotFreed?: () => void } = {}): Station {
   const data = mkdtempSync(join(tmpdir(), "share-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles }));
   const config = new ConfigFile(data);
@@ -1788,6 +1788,57 @@ test("lend failure on unreachable host throws ShareNotLent, notifies borrowUnava
   assert.equal(slotAsks, 0, "skips RPC timeout while host is already unreachable");
 
   await a.sharing.close();
+  await b.sharing.close();
+});
+
+test("FB-98: any answer from a host that had not answered rechecks what is borrowed from it, once, naming that host", async () => {
+  const cloud = new FakeCloud();
+  const time = testClock();
+  const all = new Map<string, Station>();
+  const rechecked: (string | undefined)[] = [];
+  let changes = 0;
+  const a = station(cloud, A, () => all, [SUB]);
+  const b = station(cloud, B, () => all, [], undefined, { clock: time.clock, recheck: (host?: string) => rechecked.push(host), changed: () => { changes++; } } as any);
+  all.set(A, a).set(B, b);
+  await a.sharing.shareProfile("max", true, null);
+  await settle(a, b);
+  const borrowed = b.config.raw().profiles[0];
+  assert.ok(borrowed?.share?.borrowed === true);
+
+  const flap = async (answer: () => Promise<unknown>, what: string) => {
+    all.delete(A);
+    await assert.rejects(() => b.sharing.status(borrowed));
+    assert.equal(b.sharing.isHostUnreachable(borrowed), true);
+    all.set(A, a);
+    rechecked.length = 0;
+    const before = changes;
+    await answer();
+    assert.equal(b.sharing.isHostUnreachable(borrowed), false, `${what} clears unreachable`);
+    assert.deepEqual(rechecked, [A], `${what} rechecks the host's borrowed accounts`);
+    assert.ok(changes > before, `${what} tells the overview`);
+    // Already reachable: no further recheck.
+    await answer();
+    assert.deepEqual(rechecked, [A], `${what} again rechecks nothing more`);
+  };
+  await flap(() => b.sharing.status(borrowed), "share.status");
+  await flap(() => b.sharing.lendClaude(borrowed), "share.lend");
+  await a.sharing.close();
+  await b.sharing.close();
+});
+
+test("FB-98: retries after a host that did not answer back off to 5 minutes at most", async () => {
+  const cloud = new FakeCloud();
+  const time = testClock();
+  const all = new Map<string, Station>();
+  const b = station(cloud, B, () => all, [], undefined, { clock: time.clock });
+  all.set(B, b);
+  const s = b.sharing as any;
+  for (let i = 0; i < 12; i++) {
+    s.scheduleRetry();
+    s.retry?.();
+    s.retry = null;
+  }
+  assert.equal(s.retryMs, 5 * 60_000);
   await b.sharing.close();
 });
 
