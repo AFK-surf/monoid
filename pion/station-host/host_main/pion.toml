@@ -3,6 +3,11 @@ name = "host_main"
 version = "0.1.0"
 
 [dependencies]
+station_store = { path = "../../station-main/packages/station_store" }
+sql_db = { path = "../../station/packages/sql_db" }
+net = { workspace = true }
+crypto = { workspace = true }
+proc = { workspace = true }
 host_runtime = { path = "../host_runtime" }
 host_http = { path = "../host_http" }
 sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
@@ -10,5 +15,5 @@ json = { workspace = true }
 http = { workspace = true }
 
 [link.linux]
-c_sources = ["native/lifecycle.c", "native/admin_http.c", "../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c", "../../station/packages/sqlite_ffi/native/station_sqlite.c"]
 libs = ["sqlite3", "pthread", "curl"]

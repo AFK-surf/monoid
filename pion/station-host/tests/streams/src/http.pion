@@ -1,3 +1,4 @@
+import "json"
 import "host_http"
 import "host_runtime"
 
@@ -73,4 +74,63 @@ fn no_authority(w : World) -> Unit {
   match result { Err(e) => debug_assert(e == "cannot determine listener port",e); Ok(_) => debug_assert(false,"accepted invalid TCP listener") }
   debug_assert(ready.recv() == Some(false),"failed startup")
   box.release(w)
+}
+
+fn open_request(w : World, port : Int, method : String, path : String, headers : String) -> Int {
+  let fd = tcp_connect(w, "127.0.0.1", port)
+  let text = method + " " + path + " HTTP/1.1\r\nHost: localhost:" + port.to_string() + "\r\n" + headers + "\r\n"
+  debug_assert(tcp_write(w,fd,text) == text.length(),"write request")
+  fd
+}
+
+fn body_contract(w : World) -> Unit {
+  let fd = tcp_listen(w,"127.0.0.1",0)
+  let port = tcp_local_port(w,fd)
+  let token = host_runtime::CancelToken::new()
+  let ready : Channel[Bool] = Channel::new(1)
+  let created : Result[host_runtime::Mailbox[host_http::Publication],String] = host_runtime::Mailbox::new(1)
+  let inbox = match created { Ok(b) => b; Err(e) => { debug_assert(false,e); return } }
+  let closed = AtomicInt::new(0)
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let routes = host_http::Routes::new()
+      for method in ["GET","POST","PUT","PATCH","DELETE","OPTIONS"] {
+        routes.add(method,"/items",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+          debug_assert(req.raw_path == "/items?q=a+b%2Fc" && req.path == "/items" && req.query == "q=a+b%2Fc" && req.params.get("q") == Some("a b/c"),"query")
+          host_http::Handler::Json(fn(j : json::JsonValue) -> host_http::Reply { host_http::Reply::{status:200,body:json::stringify(j)} })
+        }))
+      }
+      routes.add("POST","/stream",host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Stream(host_http::BodyStream::{status:200,chunk:fn(b : Bytes) -> String { b.to_string() },finish:fn() -> String { "finished" },close:fn() -> Unit { closed.store(1) }})
+      }))
+      let res = host_http::serve_routes(w,None,token,fd,host_http::Door::Admin,inbox,fn() -> String { "" },ready,routes)
+      debug_assert(res.is_ok(),"server exited")
+    })
+    debug_assert(ready.recv() == Some(true),"HTTP ready")
+    let path = "/items?q=a+b%2Fc"
+    let buf = StringBuilder()
+    for i in 0..<5000 { buf.write_string("abcd") }
+    let body = "\"" + buf.to_string() + "\""
+    for method in ["GET","POST","PUT","PATCH","DELETE","OPTIONS"] {
+      let client = open_request(w,port,method,path,"Content-Length: " + body.length().to_string() + "\r\n")
+      debug_assert(tcp_write(w,client,body) == body.length(),"body written")
+      debug_assert(read_until(w,client,body).ends_with(body),"JSON round trip")
+      tcp_close(w,client)
+    }
+    let too_big = open_request(w,port,"POST",path,"Content-Length: 1048577\r\n")
+    let _ = read_until(w,too_big,"413")
+    tcp_close(w,too_big)
+    let stream = open_request(w,port,"POST","/stream","Transfer-Encoding: chunked\r\n")
+    let _ = read_until(w,stream,"\r\n\r\n")
+    debug_assert(tcp_write(w,stream,"5\r\nhello\r\n") == 10,"chunk written")
+    debug_assert(read_until(w,stream,"hello") == "hello","early response without request EOF")
+    let _ = tcp_write(w,stream,"0\r\n\r\n")
+    let _ = read_until(w,stream,"finished")
+    tcp_close(w,stream)
+    host_runtime::cancel(token)
+  })
+  debug_assert(closed.load() == 1,"stream cleanup")
+  inbox.stop()
+  inbox.release(w)
+  tcp_close(w,fd)
 }

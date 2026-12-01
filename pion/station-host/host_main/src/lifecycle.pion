@@ -1,0 +1,152 @@
+import "host_http"
+import "net"
+import "host_runtime"
+import "json"
+
+enum Control { Signal; ChannelReady; Directory; Previous }
+
+fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
+  let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
+  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, events)
+  r.close(w)
+  res
+}
+
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
+  if !r.add(w,watch,Directory,net::EV_READ) || !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
+  let pid = getpid().to_string()
+  let a = tcp_local_port(w, api).to_string()
+  let m = tcp_local_port(w, mcp).to_string()
+  fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
+  fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
+  fs_write_atomic_bytes(dir + "/health.json", health(w,pid,ver).to_bytes())?
+  fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
+  if control.fd >= 0 {
+    if control.announce(w,ver).is_err() { return Ok(()) }
+    let lines = "{\"serving\":\"admin\",\"port\":" + a + "}\n{\"serving\":\"mcp\",\"port\":" + m + "}\n"
+    if tcp_write(w, control.fd, lines) != lines.length() { return Ok(()) }
+  }
+  if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return Err("events actor exited") }
+  answer_requests(w,data,dir)
+  let mut next_heartbeat = clock_monotonic_us() + 1000000L
+  while true {
+    let left = next_heartbeat - clock_monotonic_us()
+    if left <= 0L {
+      let update = health(w, pid,ver)
+      fs_write_atomic_bytes(dir + "/health.json", update.to_bytes())?
+      if !events.send(host_http::Publication::{name: "health", data: update}) { return Err("events actor exited") }
+      if control.fd >= 0 { let ping = "{\"heartbeat\":true}\n"; if tcp_write(w,control.fd,ping) != ping.length() { return Ok(()) } }
+      next_heartbeat = clock_monotonic_us() + 1000000L
+      continue
+    }
+    for event in r.wait(w, ((left + 999L) / 1000L).to_int())? {
+      match event {
+        Cancelled => return Ok(())
+        Source(Signal, _) => return Ok(())
+        Source(ChannelReady, _) => if !control.read(w)? { return Ok(()) }
+        Source(Directory, _) => { host_clear_watch(watch); answer_requests(w,data,dir) }
+        Source(Previous, _) => ()
+        Timeout => ()
+      }
+    }
+  }
+  Ok(())
+}
+
+extern "C" fn host_watch_dir(path : Ptr) -> Int
+extern "C" fn host_clear_watch(fd : Int) -> Unit
+extern "C" fn host_owner_fd(pid : Int) -> Int
+
+struct Launcher {
+  fd : Int
+  mut pending : String
+  mut ready : Bool
+  mut carried : json::JsonValue
+}
+
+fn Launcher::announce(self : Launcher, w : World, ver : String) -> Result[Unit,String] {
+  if self.ready { return Ok(()) }
+  self.say(w,"{\"ready\":true,\"version\":\"" + ver + "\"}")?
+  self.ready = true
+  Ok(())
+}
+
+fn Launcher::say(self : Launcher, w : World, text : String) -> Result[Unit,String] {
+  let line = text + "\n"
+  if self.fd >= 0 && tcp_write(w,self.fd,line) != line.length() { Err("launcher disconnected") } else { Ok(()) }
+}
+
+fn Launcher::read(self : Launcher, w : World) -> Result[Bool,String] {
+  let chunk = tcp_read(w,self.fd,8192)
+  if chunk == "" { return Ok(false) }
+  let lines = (self.pending + chunk).split("\n")
+  self.pending = lines[lines.length()-1]
+  if self.pending.length() > 8388608 { return Err("oversized launcher message") }
+  for i in 0..<lines.length()-1 {
+    if lines[i] == "" { continue }
+    let m = json::parse(lines[i])?
+    match string_field(m,"op") {
+      "stop" => return Ok(false)
+      "handover" => {
+        self.say(w,json::stringify(obj([json::field("carry",self.carried)])))?
+        return Ok(false)
+      }
+      "drain" => self.say(w,"{\"drained\":\"idle\"}")?
+      "carried" => match field_value(m,"carried") {
+        JObj(fs) => self.carried = obj(fs)
+        _ => return Err("invalid handover data")
+      }
+      _ => ()
+    }
+  }
+  Ok(true)
+}
+
+fn owner(w : World, path : String) -> Int {
+  let m = read_object(w,path).unwrap_or(obj([]))
+  let pid = json::as_int(field_value(m,"pid")).unwrap_or(0L)
+  if pid > 0L && pid <= 2147483647L && kill(pid.to_int(),0) == 0 { pid.to_int() } else { 0 }
+}
+
+fn try_acquire(w : World, dir : String, standalone : Bool) -> Int {
+  let lock = host_run_lock(dir.as_cstr())
+  if lock < 0 { return lock }
+  if owner(w,dir + "/hub.json") > 0 || (standalone && owner(w,dir + "/station.json") > 0) { tcp_close(w,lock); return -2 }
+  lock
+}
+
+fn acquire(w : World, dir : String, ver : String, control : Launcher, signals : Int, watch : Int) -> Result[Int,String] {
+  let standalone = control.fd < 0
+  let lock = try_acquire(w,dir,standalone)
+  if lock == -1 { return Err("cannot lock run directory") }
+  if lock >= 0 || standalone { return Ok(lock) }
+  let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w,host_runtime::CancelToken::new())?
+  if control.announce(w,ver).is_err() { r.close(w); return Ok(-3) }
+  let result = wait_for_owner(w,dir,control,signals,watch,r)
+  r.close(w)
+  result
+}
+
+fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control]) -> Result[Int,String] {
+  if !r.add(w,signals,Signal,net::EV_READ) || !r.add(w,watch,Directory,net::EV_READ) || !r.add(w,control.fd,ChannelReady,net::EV_READ) { return Err("cannot watch previous station") }
+  control.say(w,"{\"taking\":true}")?
+  while true {
+    let old = host_owner_fd(owner(w,dir + "/hub.json"))
+    if old >= 0 && !r.add(w,old,Previous,net::EV_READ) { tcp_close(w,old); return Err("cannot watch owner pid") }
+    let lock = try_acquire(w,dir,false)
+    let batch = if lock == -2 { r.wait(w,5000) } else { Ok([]) }
+    if old >= 0 { r.remove(w,old); tcp_close(w,old) }
+    if lock == -1 { return Err("cannot lock run directory") }
+    if lock >= 0 { return Ok(lock) }
+    for event in batch? {
+      match event {
+        Source(ChannelReady,_) => if !control.read(w)? { return Ok(-3) }
+        Source(Signal,_) => return Ok(-3)
+        Source(Directory,_) => host_clear_watch(watch)
+        Timeout => control.say(w,"{\"taking\":true}")?
+        _ => ()
+      }
+    }
+  }
+  Err("takeover ended")
+}

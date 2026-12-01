@@ -63,31 +63,36 @@ fn flush(w : World, dest : Stream, source : Stream) -> Bool {
 enum Side { Left; Right }
 
 // Borrow two connected nonblocking streams for the copy. The caller closes both.
-pub fn io_copy_duplex(w : World, token : CancelToken, left : Stream, right : Stream, timeout_ms : Int) -> Result[Unit, String] {
+pub fn io_copy_duplex(w : World, token : CancelToken, left : Stream, right : Stream, idle_timeout_ms : Int) -> Result[Unit, String] {
   let reactor : Reactor[Side] = Reactor::open(w, token)?
-  let result = copy_loop(w, reactor, left, right, timeout_ms)
+  let result = copy_loop(w, reactor, left, right, idle_timeout_ms)
   reactor.close(w)
   result
 }
 
-fn copy_loop(w : World, reactor : Reactor[Side], left : Stream, right : Stream, timeout_ms : Int) -> Result[Unit, String] {
+fn copy_loop(w : World, reactor : Reactor[Side], left : Stream, right : Stream, idle_timeout_ms : Int) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, left.fd, true) || !tcp_set_nonblock(w, right.fd, true) ||
-  !reactor.add(w, left.fd, Left, net::EV_READ) || !reactor.add(w, right.fd, Right, net::EV_READ) {
+  !reactor.add(w, left.fd, Left, net::interest(!right.paused, left.pending() > 0)) || !reactor.add(w, right.fd, Right, net::interest(!left.paused, right.pending() > 0)) {
     return Err("cannot watch streams")
   }
-  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut deadline = clock_monotonic_us() + idle_timeout_ms.to_int64() * 1000L
   while !left.finished || !right.finished {
     let remaining = deadline - clock_monotonic_us()
-    if remaining <= 0L { return Err("copy timed out") }
-    let batch = reactor.wait(w, ((remaining + 999L) / 1000L).to_int())?
+    if idle_timeout_ms > 0 && remaining <= 0L { return Err("copy timed out") }
+    let batch = reactor.wait(w, if idle_timeout_ms <= 0 { -1 } else { ((remaining + 999L) / 1000L).to_int() })?
     for ready in batch {
       match ready {
         Cancelled => return Err("copy cancelled")
         Timeout => return Err("copy timed out")
         Source(side, mask) => {
           let (source, dest) = match side { Left => (left, right); Right => (right, left) }
+          let before = dest.pending()
+          let queued = source.pending()
+          let was_eof = source.eof
           if (mask & (net::EV_READ | net::EV_ERR)) != 0 && !receive(w, source, dest) { return Err("stream read failed") }
+          let received = dest.pending() != before || source.eof != was_eof
           if !flush(w, source, dest) || !flush(w, dest, source) { return Err("stream write failed") }
+          if received || source.pending() < queued || dest.pending() < before { deadline = clock_monotonic_us() + idle_timeout_ms.to_int64() * 1000L }
         }
       }
     }
