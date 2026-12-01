@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b289ed131](https://github.com/AFK-surf/monoid/commit/b289ed1313eadf616df2d77f5caf561ac7e5c33f) chore(station-pion): add the size ratchet and stat | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 | [2153b35c3](https://github.com/AFK-surf/monoid/commit/2153b35c3147f0f80012d5b752245cba5af0bec7) feat(pion-app): Wave 4B upgrade invar@ba17b288 + p | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 | [dc383588d](https://github.com/AFK-surf/monoid/commit/dc383588d28e955c47124d90f863f41db353436c) fix(station-pion): close Wave A-1 rig auth, sessio | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.85 | 132.92 |
 | [8b6164c02](https://github.com/AFK-surf/monoid/commit/8b6164c02aa1f13356e4d59cfcdf05ef1fe074cb) perf(ci): speed up desktop-build and desktop-win c | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.85 | 132.92 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [873abe6c9](https://github.com/AFK-surf/monoid/commit/873abe6c94739164937f71fb6b79324a8760f358) fix(station): probe a profile's decision models on | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [ad32595d6](https://github.com/AFK-surf/monoid/commit/ad32595d63f6df5979fd6a0a7ade3858a60fb1c3) fix(station): detect agy third-party quota reached | 3.02 | 4.14 | 17.61 | 40.04 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
-| [5652a0db5](https://github.com/AFK-surf/monoid/commit/5652a0db5a4a7287b30dc19b5a3bfc7baeb8f74c) perf(ui): promote visible Windows paint glyphs and | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b289ed131](https://github.com/AFK-surf/monoid/commit/b289ed1313eadf616df2d77f5caf561ac7e5c33f) chore(station-pion): add the size ratchet and stat | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 59.74 |
 | [2153b35c3](https://github.com/AFK-surf/monoid/commit/2153b35c3147f0f80012d5b752245cba5af0bec7) feat(pion-app): Wave 4B upgrade invar@ba17b288 + p | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.77 |
 | [dc383588d](https://github.com/AFK-surf/monoid/commit/dc383588d28e955c47124d90f863f41db353436c) fix(station-pion): close Wave A-1 rig auth, sessio | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.98 |
 | [8b6164c02](https://github.com/AFK-surf/monoid/commit/8b6164c02aa1f13356e4d59cfcdf05ef1fe074cb) perf(ci): speed up desktop-build and desktop-win c | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.85 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [873abe6c9](https://github.com/AFK-surf/monoid/commit/873abe6c94739164937f71fb6b79324a8760f358) fix(station): probe a profile's decision models on | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.08 |
 | [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
 | [ad32595d6](https://github.com/AFK-surf/monoid/commit/ad32595d63f6df5979fd6a0a7ade3858a60fb1c3) fix(station): detect agy third-party quota reached | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.15 |
-| [5652a0db5](https://github.com/AFK-surf/monoid/commit/5652a0db5a4a7287b30dc19b5a3bfc7baeb8f74c) perf(ui): promote visible Windows paint glyphs and | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
