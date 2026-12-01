@@ -81,6 +81,8 @@ const notMineAs = (sub: string) => `personal-elsewhere-not-mine-${hex(utf8(sub))
 /// How many of those are kept, the oldest let go past it: many times what one read tells (CANDIDATE_ROOTS_MAX), so
 /// that a station saying ever new geneses of its own wears out none dismissed within a thousand.
 const NOT_MINE_MAX = 1024;
+/// The roots the last press of 这不是我的 added (`rejectElsewhere`), what its undo takes out again (`undoElsewhere`).
+const notMineLastAs = (sub: string) => `personal-elsewhere-not-mine-last-${hex(utf8(sub))}`;
 const CANDIDATE_ROOTS_MAX = 32;
 const CANDIDATE_CACHE_MAX = 64;
 
@@ -290,7 +292,7 @@ export class EarlyReads {
   readonly #reads = new Map<string, Effect.Effect<Uint8Array | null>>();
 
   constructor(host: Host, runner: Runner, subs: readonly string[]) {
-    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
+    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), notMineLastAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
     for (const key of keys) this.#reads.set(key, Fiber.join(runner.fork(Effect.orElseSucceed(host.storageGet(key), () => null))));
   }
 
@@ -496,6 +498,8 @@ export class PersonalLock {
   readonly #rejectedTofu = new Map<string, Set<string>>();
   /// Of each person, the geneses told of the person said are not theirs (`rejectElsewhere`, `notMineAs`).
   readonly #notMine = new Map<string, Set<string>>();
+  /// Of each person, the roots the last press of 这不是我的 added (`notMineLastAs`): what its undo takes out again.
+  readonly #notMineLast = new Map<string, string[]>();
   /// Active in-flight TOFU batch-setup WAL per account (never holds committed or retired roots).
   readonly #tofuWal = new Map<string, TofuWal>();
   /// Unconfirmed local recovery-word keep records per account, decoupled from lock roots & WALs.
@@ -585,8 +589,8 @@ export class PersonalLock {
         // (read together, not one after another: at a start each waits its turn on the host's disk behind whatever else is
         // read or written then, and the vaults' pages and cards wait on all of them; core.start `own_lock_ms`)
         const read = (key: string) => this.#read(key);
-        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept] = yield* Effect.all(
-          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub))],
+        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept, notMineLastKept] = yield* Effect.all(
+          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub)), read(notMineLastAs(sub))],
           { concurrency: "unbounded" },
         );
         // (another refresh of this person read and took them meanwhile, and may have taken newer since: what was read here
@@ -655,6 +659,8 @@ export class PersonalLock {
           }
           const notMine = parseJson(notMineKept) as unknown;
           if (Array.isArray(notMine)) this.#notMine.set(sub, new Set(notMine.filter((r): r is string => typeof r === "string").slice(-NOT_MINE_MAX)));
+          const notMineLast = parseJson(notMineLastKept) as unknown;
+          if (Array.isArray(notMineLast)) this.#notMineLast.set(sub, notMineLast.filter((r): r is string => typeof r === "string").slice(0, CANDIDATE_ROOTS_MAX));
           const recKeepRaw = parseJson(recKeepKept) as unknown;
           const loadedKeeps: TofuRecoveryKeep[] = (Array.isArray(recKeepRaw) ? recKeepRaw : recKeepRaw ? [recKeepRaw] : [])
             .filter(
@@ -893,9 +899,36 @@ export class PersonalLock {
         kept.add(r);
       }
       while (kept.size > NOT_MINE_MAX) kept.delete(kept.values().next().value!);
+      // (what this press added, its undo's: each told now, so none was on the list before)
+      yield* Effect.mapError(this.#write(notMineLastAs(sub), utf8(JSON.stringify(take))), asCoreError);
+      this.#notMineLast.set(sub, take);
       this.#notMine.set(sub, kept);
       yield* Effect.mapError(this.#write(notMineAs(sub), utf8(JSON.stringify([...kept]))), asCoreError);
       this.#env.changed();
+    });
+  }
+
+  /// Whether the last press of 这不是我的 can be undone (`undoElsewhere`): the way back on this device where it was a
+  /// mistake (the vaults' `elsewhereUndoText`).
+  elsewhereUndoable(sub: string): boolean {
+    return (this.#notMineLast.get(sub)?.length ?? 0) > 0;
+  }
+
+  /// 撤销 of the last 这不是我的: exactly the roots that press added are taken off the list (`#notMine`), so the notice
+  /// and its 发送批准请求 work again for them; any dismissed before it stay so. Their stations are read again at once,
+  /// as the last read left those roots out (`#othersIn`). Nothing else changes, and nobody is asked.
+  undoElsewhere(sub: string): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const last = this.#notMineLast.get(sub) ?? [];
+      if (last.length === 0) return;
+      const kept = new Set(this.#notMine.get(sub) ?? []);
+      for (const r of last) kept.delete(r);
+      this.#notMine.set(sub, kept);
+      yield* Effect.mapError(this.#write(notMineAs(sub), utf8(JSON.stringify([...kept]))), asCoreError);
+      this.#notMineLast.delete(sub);
+      yield* Effect.mapError(this.#write(notMineLastAs(sub), null), asCoreError);
+      this.#env.changed();
+      this.#env.runner.fork(Effect.ignore(this.refresh(sub), { log: "Unhandled", message: "personal lock read after an undo" }));
     });
   }
 
@@ -2928,8 +2961,12 @@ export class PersonalLock {
   }
 
   /// Who may let this device in: the devices on the lock the cloud has, as it says.
+  /// A chain seen whose genesis the person said is not theirs (这不是我的, `#notMine`) stays what the stations were heard
+  /// to keep (`#seenBeside`), but none of its devices is dialled: the lock pinned is gone by instead.
   approvers(sub: string): Device[] {
-    const entries = this.#seen.get(sub) ?? this.#pinned.get(sub) ?? [];
+    const seen = this.#seen.get(sub);
+    const mine = seen !== undefined && seen.length > 0 && !(this.#notMine.get(sub)?.has(rootOf(seen)) ?? false) ? seen : undefined;
+    const entries = mine ?? this.#pinned.get(sub) ?? [];
     const myKey = this.#keyOf(sub);
     return [...(checkChain(entries, sub)?.devices.values() ?? [])].filter((d) => d.key !== myKey);
   }

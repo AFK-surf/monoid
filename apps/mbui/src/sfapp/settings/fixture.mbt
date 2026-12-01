@@ -87,6 +87,8 @@ priv struct SettingsFixture {
   mut vault_told_again : Bool
   /// …some said not to be theirs already (`elsewhereSetup`)
   mut vault_told_setup : Bool
+  /// …the last 这不是我的 to be undone (`elsewhereUndoText`)
+  mut vault_undo : Bool
   /// first-time personal vault TOFU fixture mode: "" none, "setup" device A preview with candidates, "confirm" device B
   /// confirmation card, "confirm-multi" device B competing-roots fail-closed, "done" unlocked with lock code
   mut vault_tofu : String
@@ -275,6 +277,7 @@ let fx : SettingsFixture = {
   vault_told: false,
   vault_told_again: false,
   vault_told_setup: false,
+  vault_undo: false,
   vault_tofu: "",
   vault_workspace: "",
   vault_workspace_members: ["u1", "u2", "u3"],
@@ -722,6 +725,7 @@ fn fixture_reset() -> Unit {
   fx.vault_told = false
   fx.vault_told_again = false
   fx.vault_told_setup = false
+  fx.vault_undo = false
   fx.vault_tofu = ""
   fx.vault_workspace = ""
   fx.vault_workspace_members.clear()
@@ -5031,13 +5035,14 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ..(if fx.vault_told {
             [
               ("elsewhereText", str(fx_told_words)),
-              ("elsewhereNoteText", str("如果选错了：在那组设备中的一台上，从它的这张卡片发送批准请求，再输入这台设备上显示的安全码")),
+              ("elsewhereNoteText", str("选错了也没关系：之后可以在这一页选「撤销」，这些设备会重新出现在这里")),
               ("elsewhereRoots", Json::array([str("ab".repeat(32))])),
             ] +
             (if fx.vault_told_setup { [("elsewhereSetup", Json::boolean(true))] } else { [] })
           } else {
             []
           }),
+          ..(if fx.vault_undo { [("elsewhereUndoText", str("你已将另一组设备标为不是你的。如果选错了，选「撤销」，它们会重新出现在这里"))] } else { [] }),
           ("canCreateWorkspace", Json::boolean(fx.vault_workspace == "create")),
           ("plainLeft", Json::number(fx.plain_left.to_double())),
           (
@@ -5586,6 +5591,14 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     "adb.personalNotMine" if fx.vault_told && items(Some(params), "roots").map(fn(r) { if r is String(s) { Some(s) } else { None } }).contains(Some("ab".repeat(32))) => {
       fx.vault_told = fx.vault_told_again
       fx.vault_told_setup = true
+      fx.vault_undo = true
+      fx_changed()
+      Some(Ok(Json::null()))
+    }
+    // (撤销: those devices told of again)
+    "adb.personalNotMineUndo" if fx.vault_undo => {
+      fx.vault_told = true
+      fx.vault_undo = false
       fx_changed()
       Some(Ok(Json::null()))
     }

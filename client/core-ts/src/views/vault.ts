@@ -3523,6 +3523,8 @@ export function vaultsView(inner: Inner, ws: string): J {
     ...(elsewhereText !== null ? { elsewhereText, elsewhereNoteText: t("core-misc.personal.elsewhereNotMineNote"), elsewhereRoots } : {}),
     // (told of more after some were said not to be theirs: 开启 offered beside the notice, never held back by a station
     // saying ever new geneses of its own)
+    // (the last 这不是我的 to be undone here, where it was a mistake)
+    ...(!safe && sub !== null && typeof personalLock.elsewhereUndoable === "function" && personalLock.elsewhereUndoable(sub) ? { elsewhereUndoText: t("core-misc.personal.elsewhereUndoText") } : {}),
     ...(elsewhereText !== null && typeof personalLock.dismissedElsewhere === "function" && personalLock.dismissedElsewhere(sub!) ? { elsewhereSetup: true } : {}),
     ...(setupPending !== undefined ? { setupPending } : {}),
     ...(tofuCand !== null ? {

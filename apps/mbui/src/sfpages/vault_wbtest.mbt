@@ -262,7 +262,7 @@ test "密钥 with no safe mode: 开启, what is left to encrypt, this device app
     ("settings-vault-own-replaced", ["你的受信任设备被重新设置过", "是我做的，继续"], ["去安全设置"]),
     // (on their own lock, their stations keeping other trusted devices of theirs: told so over 开启, 发送批准请求 there;
     // asked, the code one of those shows, typed in on the card)
-    ("settings-vault-own-told", [vault_told_words, "发送批准请求", "这不是我的", "如果选错了：在那组设备中的一台上，从它的这张卡片发送批准请求，再输入这台设备上显示的安全码"], ["去安全设置", "密钥库未开启", "开启密钥库"]),
+    ("settings-vault-own-told", [vault_told_words, "发送批准请求", "这不是我的", "选错了也没关系：之后可以在这一页选「撤销」，这些设备会重新出现在这里"], ["去安全设置", "密钥库未开启", "开启密钥库"]),
     ("settings-vault-own-told-code", [vault_told_words, "看「林的 MacBook Pro · still.fail 桌面版」上显示的安全码", vault_unverified_words, "14:05 前有效"], ["去安全设置", "开启密钥库"]),
   ]
   for size in sizes {
@@ -808,7 +808,7 @@ test "told again after 这不是我的: the note on its own card, 开启's card 
     t.run_for(@ui.move_most_ms)
     let at = "\{w}x\{h}"
     let line = fn(prefix : String) { t.words().filter(fn(x) { x.0.has_prefix(prefix) }).get(0).unwrap() }
-    let note = line("如果选错了")
+    let note = line("选错了也没关系")
     let off = line("密钥库未开启")
     let (_, by, _, bh) = t.query(Button, label="这不是我的").unwrap().rect
     assert_true(note.2 + note.4 <= by, msg="\{at}: the note above its card's buttons, \{note.2 + note.4} over \{by}")
@@ -817,6 +817,25 @@ test "told again after 这不是我的: the note on its own card, 开启's card 
     let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt:37") })
     assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
   }
+}
+
+///|
+/// 这不是我的 pressed by mistake: its card says so with 撤销, and 撤销 brings the notice and its 发送批准请求 back on this
+/// device; nothing the audit finds but the `apart` faults main has of edge_node.mbt:37.
+test "这不是我的 by mistake: 撤销 on its card brings the notice and its request back" {
+  let t = setting_tester(Vault, 390.0, platform=2, mode="settings-vault-own-told")
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="这不是我的")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is None)
+  assert_true(t.find("你已将另一组设备标为不是你的") is Some(_))
+  t.click(Button, label="撤销")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(vault_told_words) is Some(_), msg="told again")
+  assert_true(t.query(Button, label="发送批准请求") is Some(_))
+  assert_true(t.find("你已将另一组设备标为不是你的") is None)
+  let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt:37") })
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
 }
 
 ///|

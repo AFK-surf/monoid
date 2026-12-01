@@ -930,6 +930,12 @@ export class Adb {
           // On its person's own lock already, their stations keeping another beside it (the vaults' `elsewhereText`): it
           // asks to join that one, for this person alone (views/pair.ts `personalBegin`'s `elsewhere`), dialling the
           // devices of the read that decided so: this one's, or, where it ran past the call's wait, the latest.
+          // Asked from the notice, this device no longer on its own lock as the read on the press found (`replaced`,
+          // `outside`): that request ends here, and the page is to be looked at again; never an ordinary hello in its
+          // place, which says this device's name and keys before any code.
+          if (call.elsewhere === true && this.#env.personal.standing(sub) !== "member") {
+            return yield* Effect.fail(new CoreError("personal_elsewhere_changed", t("core-misc.personal.elsewhereChanged")));
+          }
           if (this.#env.personal.standing(sub) === "member" && !others.includes(sub)) {
             const told = this.#env.personal.elsewhereDevices(sub, read ?? undefined);
             if (told.length > 0) return yield* this.#env.pair.begin([sub], told);
@@ -958,6 +964,9 @@ export class Adb {
       // The devices told of (the vaults' `elsewhereText`) not theirs, the person says (这不是我的): never told again.
       case "personalNotMine":
         return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.rejectElsewhere(sub, call.roots), null));
+      // 撤销 of the last 这不是我的: those devices told of again.
+      case "personalNotMineUndo":
+        return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.undoElsewhere(sub), null));
       case "personalForget":
         return this.#of(call.sub, (sub) => this.#env.personal.forget(sub, t("core-misc.personal.reason.forget")));
       case "personalRestart":

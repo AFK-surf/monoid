@@ -62,6 +62,8 @@ function stations() {
         }),
       answered: () => true,
       keeper: (c: readonly Entry[]) => from.get(c),
+      // (each station's own word, every one of them one that may keep the lock: views/lock.ts `personalStations` `words`)
+      words: () => ({ required: [...kept.keys()], said: new Map([...kept].map(([name, cs]) => [name, cs] as const)) }),
       bring: (_sub: string, _chain: Entry[]) => Effect.succeed(1),
     },
   };
@@ -454,6 +456,77 @@ test("a station saying a new genesis after one was said not to be theirs: told a
     await d.runner.run(d.lock.refresh(SUB));
     assert.equal(d.lock.elsewhereRoots(SUB).length, 1, "the new one told");
     assert.equal(d.lock.dismissedElsewhere(SUB), true, "and a first vault offered beside it");
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("the stations keeping only a lock this device said is not theirs: `replaced` as they say, but none of its devices asked to approve", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    await d.runner.run(d.lock.refresh(SUB));
+    const mine = d.lock.approvers(SUB).map((x) => x.id);
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    // (every station now keeps A alone)
+    w.st.kept.set("st2", [w.a]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.standing(SUB), "replaced", "what the stations say is kept as evidence");
+    assert.deepEqual(d.lock.approvers(SUB).map((x) => x.id), mine, "whom it dials: the lock pinned's devices, never the dismissed one's");
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("撤销 of 这不是我的: exactly the roots that press added are told again, one dismissed before stays dismissed, and 发送批准请求 dials them", async () => {
+  const { st, d } = await onB();
+  try {
+    const before = await forged(1);
+    st.kept.set("st9", [before]);
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    // (a second press, of what is told after: the one to undo)
+    const x = device("x");
+    await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+    const a = x.lock.pinnedOf(SUB) as Entry[];
+    st.kept.set("st1", [a]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.deepEqual(d.lock.elsewhereRoots(SUB), [entryHash(a[0]!)]);
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    assert.equal(d.lock.elsewhere(SUB), null);
+    assert.equal(d.lock.elsewhereUndoable(SUB), true);
+    await d.runner.run(d.lock.undoElsewhere(SUB));
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.deepEqual(d.lock.elsewhereRoots(SUB), [entryHash(a[0]!)], "A told again; the one dismissed before not");
+    assert.equal(d.lock.elsewhereUndoable(SUB), false, "nothing more to undo");
+    const j = adbOn(d);
+    await j.runner.run(j.adb.run({ kind: "personalJoin", sub: SUB, elsewhere: true }));
+    assert.deepEqual(j.begun, [[[SUB], [x.id]]], "its request dials A's devices again");
+    j.runner.shutdown();
+    // (through the call too, and kept on the device: a lock made anew reads the list without A)
+    const again = new PersonalLock({ host: d.host, runner: d.runner, cloud: d.cloud.call, device: () => Effect.succeed(d.id), label: () => "d", changed: () => {}, stations: st.env });
+    await d.runner.run(again.refresh(SUB));
+    assert.deepEqual(again.elsewhereRoots(SUB), [entryHash(a[0]!)]);
+    x.runner.shutdown();
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("the card's request with this device no longer on its own lock as the press reads it: it ends, saying to look again, and nothing is dialled", async () => {
+  const w = await twoLocks();
+  const { d } = w;
+  try {
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.notEqual(d.lock.elsewhere(SUB), null);
+    // (every station keeping A alone by the press: the read on it finds this device `replaced`)
+    w.st.kept.set("st2", [w.a]);
+    const j = adbOn(d);
+    const r = await j.runner.run(Effect.result(j.adb.run({ kind: "personalJoin", sub: SUB, elsewhere: true })));
+    assert.equal(d.lock.standing(SUB), "replaced");
+    assert.equal(r._tag === "Failure" ? r.failure.code : "begun", "personal_elsewhere_changed");
+    assert.deepEqual(j.begun, [], "no hello at all, ordinary or not");
+    j.runner.shutdown();
   } finally {
     d.runner.shutdown();
   }

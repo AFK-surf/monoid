@@ -1479,6 +1479,7 @@ fn vault_first_node(
     "tofu-confirm" => vault_tofu_confirm_node(b, core, here, view)
     "personal-lock" => vault_personal_node(b, core, here)
     "elsewhere" => vault_elsewhere_node(b, core, here, view)
+    "elsewhere-undo" => vault_elsewhere_undo_node(b, core, here, view)
     "confirm-signer" => vault_confirm_node(b, core, ws, view)
     // (what it waits for, in the core's words, nothing to press: it comes by itself)
     "lock-waiting" =>
@@ -1516,14 +1517,41 @@ fn vault_personal_node(b : @view.View, core : Core, here : () -> Here) -> Unit {
 /// the library, or in the place of 开启 ("off"), which would make a vault the stations do not go by; never over what
 /// this device is to do first. Once some told of were said not to be theirs (`elsewhereSetup`), 开启 comes back under
 /// the card as the lesser way ("off-beside"): a station saying ever new geneses of its own never holds a vault back.
+/// The last 这不是我的 to be undone (`elsewhereUndoText`): its card ("elsewhere-undo") after the notice's, or first.
 fn vault_told_keys(v : Json?, keys : Array[String], library : Bool) -> Array[String] {
-  if text(v, "elsewhereText") == "" || !flag(v, "canSign") || !(library || keys.contains("off")) {
-    keys
-  } else if flag(v, "elsewhereSetup") {
-    ["elsewhere"] + keys.map(fn(k) { if k == "off" { "off-beside" } else { k } })
-  } else {
-    ["elsewhere"] + keys.filter(fn(k) { k != "off" })
+  if !flag(v, "canSign") || !(library || keys.contains("off")) {
+    return keys
   }
+  let undo = if text(v, "elsewhereUndoText") != "" { ["elsewhere-undo"] } else { [] }
+  if text(v, "elsewhereText") == "" {
+    undo + keys
+  } else if flag(v, "elsewhereSetup") {
+    ["elsewhere"] + undo + keys.map(fn(k) { if k == "off" { "off-beside" } else { k } })
+  } else {
+    ["elsewhere"] + undo + keys.filter(fn(k) { k != "off" })
+  }
+}
+
+///|
+/// The last 这不是我的 on this device, the core's words for it (`elsewhereUndoText`), with 撤销 at its foot
+/// (`adb.personalNotMineUndo`): those devices told of again, the way back where it was a mistake.
+fn vault_elsewhere_undo_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read) -> Unit {
+  let words = @signals.computed(fn(_) { text(view().value, "elsewhereUndoText") })
+  let undo = fn() { @sf.t("core-misc.personal.elsewhereUndo") }
+  @sf.page_card_node(b, footed=true, fn(k) {
+    @sf.card_lines_node(k, fn() { "" }, words=fn() { words.get() })
+    @sf.card_foot_node(k, fn(f) {
+      @sf.button_node(
+        f,
+        undo,
+        fn() { @settings.act(core, @signals.untracked(undo), "adb.personalNotMineUndo", obj([("sub", str(@signals.untracked(here).sub))])) },
+        tone=Plain,
+        busy=fn() { is_doing(core, ["adb.personalNotMineUndo"], []) },
+        card_words=true,
+      )
+      |> ignore
+    })
+  })
 }
 
 ///|

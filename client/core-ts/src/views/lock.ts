@@ -2646,7 +2646,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         // beside what the others kept, so a chain told only in a refusal is taken now. Each station's own, as it last
         // told: one asked again only as the lock moves on (refused here at once) is not taken to say what another told.
         const toldOf = refusedChains.get(inner)?.get(sub);
-        const theirs = [...refusedNow].flatMap((id) => toldOf?.get(id) ?? []);
+        // (each with the station that told it, as an answer's chains are: `keeper`, so two stations refusing count apart)
+        const theirs = [...refusedNow].flatMap((id) => (toldOf?.get(id) ?? []).map((c) => (keeperOf.set(c, id), c)));
         const told = refused && theirs.length > 0 ? theirs : undefined;
         if (ok.length === 0) return told ?? null;
         const kept = ok.flatMap((r) => {

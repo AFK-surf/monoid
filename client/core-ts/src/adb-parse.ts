@@ -38,6 +38,8 @@ export type AdbCall =
   | { kind: "personalForget"; sub: string }
   /// `roots`: the geneses the card it was pressed on showed (the vaults' `elsewhereRoots`): only those turned down.
   | { kind: "personalNotMine"; sub: string; roots: string[] }
+  /// 撤销 of the last 这不是我的 (the vaults' `elsewhereUndoText`).
+  | { kind: "personalNotMineUndo"; sub: string }
   | { kind: "personalRestart"; sub: string }
   /// The grants made before they were signed, signed now at one go (the person asked once).
   | { kind: "personalConfirm" }
@@ -90,6 +92,8 @@ export function parseAdb(name: string, params: unknown): AdbCall | null {
       return { kind: "personalPendingDismiss", sub: text("sub"), id: text("id") };
     case "adb.personalForget":
       return { kind: "personalForget", sub: text("sub") };
+    case "adb.personalNotMineUndo":
+      return { kind: "personalNotMineUndo", sub: text("sub") };
     case "adb.personalNotMine":
       return { kind: "personalNotMine", sub: text("sub"), roots: (arr(get(params, "roots")) ?? []).filter((r): r is string => typeof r === "string" && /^[0-9a-f]{64}$/.test(r)).slice(0, 64) };
     case "adb.personalRestart":

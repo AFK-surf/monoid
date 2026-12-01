@@ -1676,6 +1676,7 @@ pub let said_paths : Map[String, Array[String]] = {
     "thisDeviceText",
     "elsewhereText",
     "elsewhereNoteText",
+    "elsewhereUndoText",
     "tofuCandidate.initiatorLabel",
   ],
   "workspaceMarks": [

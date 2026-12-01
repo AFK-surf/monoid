@@ -511,3 +511,20 @@ test("a read of the person's own lock hears each station that refuses this devic
   assert.deepEqual(await run(own.read("s1")), [ofA]);
   st.say.refuse = false;
 });
+
+// Both stations refusing this device, each telling the chains it keeps: what the read gives says which station told
+// each (`keeper`), as an answer's chains do, so a lock told of elsewhere is counted once by each station that keeps it
+// and one station's many geneses do not push out another's (personal-lock.ts `#othersIn`).
+test("two stations refusing this device: each chain their refusals told is known by the station that told it", async () => {
+  const { inner, st, run, asleep } = await setUp(true);
+  const own = personalStations(inner);
+  const ofA = [{ v: 1, ws: "person:s1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { told: "a" } }] as unknown as Entry[];
+  const ofS = [{ v: 1, ws: "person:s1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { told: "s" } }] as unknown as Entry[];
+  hooks.lockRefused!(inner, "ws", A, st.head(), { person: [{ entries: ofA }] });
+  hooks.lockRefused!(inner, "ws", S, st.head(), { person: [{ entries: ofS }] });
+  asleep.now = false;
+  st.say.refuse = true;
+  const read = (await run(own.read("s1")))!;
+  st.say.refuse = false;
+  assert.deepEqual(read.map((c) => own.keeper?.(c)).sort(), [A, S].sort());
+});
