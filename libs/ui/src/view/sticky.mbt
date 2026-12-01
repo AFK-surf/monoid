@@ -291,8 +291,51 @@ fn Tree::sticky_offset_for(
 }
 
 ///|
+/// Resolve `(room_ord, holder_ord, extra)` for a `View::sticky` node at draw-order index `i`, shared by both
+/// `Tree::sticky_dy_at` (used by `drawn_one`) and `Tree::sticky_dy_plain_arrays` (used by `each_drawn_in_order`).
+fn Tree::sticky_plain_room(self : Tree, i : Int) -> (Int, Int, Double)? {
+  let h = self.order_holder.unsafe_get(i)
+  guard h >= 0 else { return None }
+  let mut j = h
+  let mut extra = 0.0
+  let mut told = false
+  while j >= 0 {
+    let jat = self.order.unsafe_get(j)
+    if !told {
+      match self.sticky_extra.get(jat) {
+        Some((g, e)) if g == self.nodes.unsafe_get(jat).gen => {
+          extra = e
+          told = true
+        }
+        _ => ()
+      }
+    }
+    if self.nodes.unsafe_get(jat).scroll_off is Some(_) {
+      break
+    }
+    j = self.order_holder.unsafe_get(j)
+  }
+  guard j >= 0 else { return None }
+  let room = self.order_holder.unsafe_get(j)
+  guard room >= 0 else { return None }
+  Some((room, h, extra))
+}
+
+///|
+/// Resolve the draw-order index of a `View::sticky_section` node's scroll container (`-1` if absent), shared by
+/// `Tree::sticky_dy_at` and `Tree::sticky_dy_section_arrays`.
+fn Tree::sticky_section_room_ord(self : Tree, at : Int) -> Int {
+  match self.section_slot_of(at) {
+    Some((_, held_at, _)) if held_at >= 0 && held_at < self.order_of.length() => self.order_of.unsafe_get(held_at)
+    _ => -1
+  }
+}
+
+///|
 /// How far down node `n` (at `i` in the order) is drawn off where it is laid out by `View::sticky` or
 /// `View::sticky_section`, using the unified `Tree::sticky_offset_for` resolver.
+/// Kept in sync with `sticky_dy_plain_arrays` / `sticky_dy_section_arrays` via `sticky_plain_room` /
+/// `sticky_section_room_ord`.
 fn Tree::sticky_dy_at(
   self : Tree,
   i : Int,
@@ -304,39 +347,60 @@ fn Tree::sticky_dy_at(
   ws : (Int) -> Double,
 ) -> Double {
   if !self.stickies.is_empty() && self.stickies.contains(at) {
-    let h = self.order_holder[i]
-    guard h >= 0 else { return 0.0 }
-    let mut j = h
-    let mut extra = 0.0
-    let mut told = false
-    while j >= 0 {
-      let jat = self.order[j]
-      if !told {
-        match self.sticky_extra.get(jat) {
-          Some((g, e)) if g == self.nodes[jat].gen => {
-            extra = e
-            told = true
-          }
-          _ => ()
-        }
-      }
-      if self.nodes[jat].scroll_off is Some(_) {
-        break
-      }
-      j = self.order_holder[j]
-    }
-    guard j >= 0 && self.order_holder[j] >= 0 else { return 0.0 }
-    let room = self.order_holder[j]
-    let held = self.nodes[self.order[h]]
+    guard self.sticky_plain_room(i) is Some((room, h, extra)) else { return 0.0 }
+    let held = self.nodes.unsafe_get(self.order.unsafe_get(h))
     return self.sticky_offset_for(at, n, y, s, wy(room), ws(room), wy(h), ws(h), held.lh, extra, with_drawn_off=true)
   }
   if !self.section_stickies.is_empty() && self.section_stickies.contains(at) {
-    let room_s = match self.section_slot_of(at) {
-      Some((_, held_at, _)) if held_at >= 0 && held_at < self.order_of.length() && self.order_of[held_at] >= 0 =>
-        ws(self.order_of[held_at])
-      _ => s
-    }
+    let room_ord = self.sticky_section_room_ord(at)
+    let room_s = if room_ord >= 0 { ws(room_ord) } else { s }
     return self.sticky_offset_for(at, n, y, s, 0.0, room_s, 0.0, room_s, 0.0, 0.0, with_drawn_off=true)
   }
   0.0
+}
+
+///|
+/// Zero-closure fast path for `View::sticky` inside `Tree::each_drawn_in_order`, reading directly from `wy`/`ws`.
+/// Caller must verify `self.stickies.contains(at)`. Shares room resolution with `Tree::sticky_dy_at`.
+fn Tree::sticky_dy_plain_arrays(
+  self : Tree,
+  i : Int,
+  at : Int,
+  n : Node,
+  y : Double,
+  s : Double,
+  wy : FixedArray[Double],
+  ws : FixedArray[Double],
+) -> Double {
+  guard self.sticky_plain_room(i) is Some((room, h, extra)) else { return 0.0 }
+  let held = self.nodes.unsafe_get(self.order.unsafe_get(h))
+  self.sticky_offset_for(
+    at,
+    n,
+    y,
+    s,
+    wy.unsafe_get(room),
+    ws.unsafe_get(room),
+    wy.unsafe_get(h),
+    ws.unsafe_get(h),
+    held.lh,
+    extra,
+    with_drawn_off=true,
+  )
+}
+
+///|
+/// Zero-closure fast path for `View::sticky_section` inside `Tree::each_drawn_in_order`, reading directly from `ws`.
+/// Caller must verify `self.section_stickies.contains(at)`. Shares room lookup with `Tree::sticky_dy_at`.
+fn Tree::sticky_dy_section_arrays(
+  self : Tree,
+  at : Int,
+  n : Node,
+  y : Double,
+  s : Double,
+  ws : FixedArray[Double],
+) -> Double {
+  let room_ord = self.sticky_section_room_ord(at)
+  let room_s = if room_ord >= 0 { ws.unsafe_get(room_ord) } else { s }
+  self.sticky_offset_for(at, n, y, s, 0.0, room_s, 0.0, room_s, 0.0, 0.0, with_drawn_off=true)
 }
