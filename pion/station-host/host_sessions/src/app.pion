@@ -47,8 +47,8 @@ fn SessionEngine::close(self : SessionEngine) -> Unit {
   host_shim::stop()
 }
 
-fn SessionEngine::wait(self : SessionEngine) -> Option[host_shim::HostEvent] {
+fn SessionEngine::wait(self : SessionEngine, warm_delay : Int64) -> Option[host_shim::HostEvent] {
   let rt = self.app.host.rt
   let delay = match rt.next_timer() { Some(at) => { let left = at - rt.now(); if left < 0L { 0L } else { left } }; None => -1L }
-  host_shim::wait(delay)
+  host_shim::wait(if warm_delay>=0L && (delay<0L || warm_delay<delay) { warm_delay } else { delay })
 }

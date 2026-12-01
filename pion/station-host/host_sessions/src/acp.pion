@@ -1,5 +1,6 @@
 import "base_codec"
 import "pieces"
+import "host_runtime"
 import "proc"
 import "station_drivers"
 
@@ -8,7 +9,14 @@ fn acp_call(w : World, child : proc::Child, id : Int, method : String, params : 
   write_line(w,child,frame.to_json()+"\n")
 }
 
-fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput) -> Result[Unit,String] {
+fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
+  let state = agy_state(spec,input)?
+  let result = acp_exchange(w,child,spec,prompt,input,stop,state)
+  state.close(w)
+  result
+}
+
+fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, state : AgyState) -> Result[Unit,String] {
   let content = UserInput::from_json(prompt)?
   let params = base_codec::json_obj([("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([]))])
   acp_call(w,child,1,"initialize",params)?
@@ -23,6 +31,12 @@ fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunch
   let mcp = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("http")),("name",base_codec::json_str("stillfail")),("url",base_codec::json_str(input.mcp_url)),("headers",base_codec::json_arr([base_codec::json_obj([("name",base_codec::json_str("Authorization")),("value",base_codec::json_str("Bearer "+input.credential))])]))])])
   let requests = [("cwd",cwd),("mcpServers",mcp)]
   while true {
+    if state.fd>=0 && host_agy_changed(state.fd)>0 {
+      let before = stall.background_count
+      state.sync(clock_now_ms(w))
+      stall.background_count = state.tracker.background().length()
+      if before != stall.background_count { let _ = stall.arm_stall(clock_monotonic_us()/1000L) }
+    }
     if stall.tick(clock_monotonic_us()/1000L).is_some() { return Err("agent stalled while waiting for model output") }
     let err = proc::child_read_stderr_timeout(w,child,65536,0)?
     match proc::child_read_stdout_timeout(w,child,16384,match err { Data(_) => 0; _ => 100 })? {
@@ -70,7 +84,10 @@ fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunch
           } else if stage == 2 || stage == 3 {
             if stage == 2 {
               session = optional(field(res,"sessionId")).unwrap_or(session)
-              if session == "" || session.contains("/") || session.contains("\\") { return Err("invalid ACP session id") }
+              if !station_drivers::is_valid_agy_session_id(session) { return Err("invalid ACP session id") }
+              state.tracker.session_id = session
+              state.sync(clock_now_ms(w))
+              stall.background_count = state.tracker.background().length()
               if !input.report(Request::RuntimeId(input.key,input.turn,session)) { return Err("station stopped") }
               if input.model != "" && field(prop(res,"models"),"currentModelId") != input.model {
                 stage = 3
@@ -79,11 +96,12 @@ fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunch
               }
             }
             stage = 4
-            let blocks = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(content.message.content))])])
+            let blocks = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(prompt_text(content.message)))])])
             acp_call(w,child,stage,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(session)),("prompt",blocks)]))?
+            if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
           } else {
             stall.on_turn_ended()
-            if field(res,"stopReason") == "end_turn" { return Ok(()) }
+            if field(res,"stopReason") == "end_turn" { return state.wait_idle(w,input,stop,child.pid) }
             return Err("agent interrupted the ACP turn")
           }
         }

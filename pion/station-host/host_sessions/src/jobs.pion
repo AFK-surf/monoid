@@ -3,6 +3,7 @@ import "base_codec"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "readops_core"
 
 fn i64_opt(n : Option[Int]) -> Option[Int64] { match n { Some(v) => Some(v.to_int64()); None => None } }
 
@@ -15,22 +16,75 @@ fn saved_job(j : station_jobs::JobRecord) -> station_store::JobRecord {
   }
 }
 
-fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db) -> station_jobs::JobManager {
+// Child exits arrive through the native event queue. Only adopted processes,
+// stop deadlines and service restarts need a clock between those events.
+struct JobSchedule {
+  adopted : Map[String,Bool]
+  mut next_check : Int64
+  mut through : Int64
+}
+
+fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now : Int64, warm : Int64) -> Int64 {
+  if self.adopted.length()==0 && self.through<0L { return warm }
+  if now>=self.next_check {
+    if self.adopted.length()>0 {
+      for id in jobs.poll_followed(now) { let _=self.adopted.remove(id) }
+    }
+    let _=jobs.tick_stops(now)
+    let _=jobs.tick_restarts(now)
+    self.next_check=now+1000L
+    if now>=self.through { self.through = -1L }
+  }
+  if self.adopted.length()==0 && self.through<0L { return warm }
+  let left = self.next_check-now
+  if warm<0L || left<warm { left } else { warm }
+}
+
+fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule) -> station_jobs::JobManager {
   let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",fn(_ : String,_ : String) -> Unit {},fn(_ : station_jobs::JobRecord) -> Unit {})
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let stop_due = j.stop_deadline_at.unwrap_or(-1L)
+    let restart_due = j.next_restart_at.unwrap_or(-1L)
+    let group_due = j.ended_at.unwrap_or(-station_jobs::JOB_STOP_GRACE_MS-1L)+station_jobs::JOB_STOP_GRACE_MS
+    for deadline in [stop_due,restart_due,group_due] {
+      if deadline>schedule.through { schedule.through=deadline }
+    }
     let saved = saved_job(j)
     match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token)) { Err(e) => io_eprintln(w,e.message); _ => () }
   }
   let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
+  for id in report.adopted { schedule.adopted.set(id,true) }
   if report.adopted.length() > 0 { io_eprintln(w,"jobs: the jobs of before taken up") }
   jobs
+}
+
+fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRecord) -> base_codec::Json {
+  let json = job.to_json()
+  if job.port.is_none() { return json }
+  let fields = match json { Obj(items) => items; _ => return json }
+  let cloud = match disk_json(w,data+"/mesh/cloud.json") { Ok(c) => c; _ => return json }
+  let station = field(cloud,"station")
+  let origin = match field(cloud,"origin") {
+    "https://app.youdid.wtf" => "https://app.still.fail"
+    "https://app.monoid.zone" => "https://app.monoid.build"
+    other => other
+  }
+  let workspace = match db.first("SELECT ws FROM sessions WHERE key=?",[base_codec::json_str(job.session)]) {
+    Ok(Some(row)) => optional(text_column(row,"ws")).unwrap_or(field(cloud,"workspace"))
+    _ => ""
+  }
+  let link = if station!="" && workspace!="" && origin!="" && matches_null(prop(cloud,"removed_at")) {
+    base_codec::json_str(origin+"/o/"+readops_core::encode_uri_component(workspace)+"/"+readops_core::encode_uri_component(station)+"/"+readops_core::encode_uri_component(job.session)+"?service="+readops_core::encode_uri_component(job.id))
+  } else { base_codec::json_null() }
+  base_codec::json_obj_set(fields,"link",link)
+  base_codec::json_obj(fields)
 }
 
 fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, session : String, tool : String, args : base_codec::Json) -> base_codec::Json {
   let now = clock_now_ms(w)
   if tool == "job_list" {
     let list : Array[base_codec::Json] = []
-    for j in jobs.list(Some(session)) { list.push(j.to_json()) }
+    for j in jobs.list(Some(session)) { list.push(job_view(w,db,jobs.data_dir,j)) }
     return text_result(base_codec::json_stringify(base_codec::json_arr(list)),false)
   }
   if tool == "job_start" {
@@ -46,7 +100,7 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, session
     let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
     match station_store::insert_job(db,saved_job(job)) {
       Err(e) => { let _ = jobs.stop(job.id,now,true); return text_result(e.message,true) }
-      Ok(_) => return text_result(base_codec::json_stringify(job.to_json()),false)
+      Ok(_) => return text_result(base_codec::json_stringify(job_view(w,db,jobs.data_dir,job)),false)
     }
   }
   let id = field(args,"id")
@@ -55,7 +109,7 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, session
     let lines = match prop(args,"lines") { Num(n,_) if n > 0.0 && n <= 1000.0 => n.to_int(); Null => 50; _ => return text_result("invalid log length",true) }
     match jobs.log(job.id,lines) { Ok(log) => text_result(log,false); Err(e) => text_result(e,true) }
   } else {
-    match jobs.stop(job.id,now,true) { Ok(j) => text_result(base_codec::json_stringify(j.to_json()),false); Err(e) => text_result(e,true) }
+    match jobs.stop(job.id,now,true) { Ok(j) => text_result(base_codec::json_stringify(job_view(w,db,jobs.data_dir,j)),false); Err(e) => text_result(e,true) }
   }
 }
 
@@ -67,6 +121,7 @@ fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth 
   let result = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let row = match t.first("SELECT j.id,j.watch,j.session_key,th.id AS thread FROM jobs j JOIN sessions s ON s.key=j.session_key JOIN threads th ON th.home=s.key WHERE j.token=? AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(token)])? { Some(r) => r; None => return Err(reject("job no longer active")) }
     let _ = t.run("INSERT INTO job_notices(job_id,at,text) VALUES(?,?,?)",[sql_db::row_val(row,"id"),sql_db::int64_to_json(now),base_codec::json_str(text)])?
+    let _ = t.run("DELETE FROM job_notices WHERE job_id=?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id=?1 ORDER BY at DESC,rowid DESC LIMIT ?2)",[sql_db::row_val(row,"id"),base_codec::json_int(station_store::JOB_NOTICES_KEEP)])?
     let watch = match sql_db::row_val(row,"watch") { Num(v,_) => v != 0.0; _ => false }
     if watch {
       let thread = match sql_db::row_val(row,"thread") { Num(n,_) => n.to_int64(); _ => return Err(reject("missing job thread")) }

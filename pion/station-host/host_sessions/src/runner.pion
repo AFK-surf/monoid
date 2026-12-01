@@ -7,6 +7,7 @@ import "host_http"
 import "pieces"
 import "parse_claude"
 import "js_json"
+import "crypto"
 
 struct RunnerInput {
   compact : Bool
@@ -29,8 +30,14 @@ fn RunnerInput::report(self : RunnerInput, event : Request) -> Bool {
   true
 }
 
+fn prompt_text(message : UserContent) -> String {
+  let text = StringBuilder::new()
+  for part in message.content { if part.kind=="text" { text.write_string(part.text) } }
+  text.to_string()
+}
+
 fn user_line(text : String) -> String {
-  UserInput::{kind:"user",message:UserContent::{role:"user",content:text}}.to_json()+"\n"
+  UserInput::{kind:"user",message:UserContent::{role:"user",content:[TextContent::{kind:"text",text:text}]}}.to_json()+"\n"
 }
 
 extern "C" fn kill(pid : Int, sig : Int) -> Int
@@ -66,7 +73,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
           }
         }
       })
-      let result = if ready.recv() == Some(true) { match spec.runtime { Agy => acp_turn(w,child,spec,prompt,input); _ => stream_turn(w,child,prompt,input,env) } } else { Err("cannot watch agent cancellation") }
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env) } } else { Err("cannot watch agent cancellation") }
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })
@@ -80,39 +87,68 @@ fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,Stri
   Ok(())
 }
 
-fn stream_turn(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String]) -> Result[Unit,String] {
-  write_line(w,child,prompt)?
+enum AgentOutput { Out(Bytes); ErrorStream(Bytes); Closed; Idle }
+
+fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String]) -> Result[Unit,String] {
+  let read = fn() -> Result[AgentOutput,String] {
+    match proc::child_read_stderr_timeout(w,child,65536,0)? {
+      Data(bytes) => return Ok(ErrorStream(bytes))
+      _ => ()
+    }
+    match proc::child_read_stdout_timeout(w,child,8192,50)? {
+      Data(bytes) => Ok(Out(bytes))
+      Timeout => Ok(Idle)
+      Eof => match proc::child_read_stderr_timeout(w,child,65536,0)? { Data(bytes) => Ok(ErrorStream(bytes)); _ => Ok(Closed) }
+    }
+  }
+  let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN")}
+  stream_turn(w,prompt,input,credential,fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read)
+}
+
+struct ActiveCredential { mut token : Option[String] }
+
+fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String]) -> Result[Unit,String] {
+  write(prompt)?
+  if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   let parts = pieces::Pieces::new()
   let live = parse_claude::Live::new()
-  let mut nudged = false
-  let mut token = env.get("CLAUDE_CODE_OAUTH_TOKEN")
+  let max_nudges = match disk_json(w,input.data+"/config.json") {
+    Ok(cfg) => match prop(cfg,"maxNudges") { Num(n,_) if n>=0.0 && n<=100.0 => n.to_int(); _ => 2 }
+    _ => 2
+  }
+  let mut nudges = 0
+  let mut first_answer = ""
   let mut refused = false
   let mut limited = false
   while true {
-    match input.inbox.receive() { Some(line) => write_line(w,child,line)?; None => () }
-    let err = proc::child_read_stderr_timeout(w,child,65536,0)?
-    match err { Data(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }; _ => () }
-    let wait = match err { Data(_) => 0; _ => 50 }
-    match proc::child_read_stdout_timeout(w,child,8192,wait)? {
-      Data(bytes) => {
+    match input.inbox.receive() { Some(line) => { write(line)?; if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") } }; None => () }
+    match read()? {
+      ErrorStream(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
+      Out(bytes) => {
         for line in parts.lines(bytes) {
           if line.length() > 1048576 { return Err("oversized agent frame") }
           let raw = line.to_string()
           let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => continue }
           let kind = field(frame,"type")
+          if kind == "rate_limit_event" {
+            match (credential.token, RateLimitInfo::from_json_value(prop(frame,"rate_limit_info"))) {
+              (Some(t),Ok(info)) => { let _ = input.report(Request::Usage(input.key,input.turn,crypto::sha256_hex(t.to_bytes()),info.to_json())) }
+              _ => ()
+            }
+          }
           if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
             let id = field(frame,"request_id")
-            let response = if token.is_some() {
+            let response = if credential.token.is_some() {
               let got = match setup_token(w,input.profile_home) {
                 Ok(value) => value
                 Err(_) => None
               }
-              if got.is_some() && got != token { token = got; got } else { None }
+              if got.is_some() && got != credential.token { credential.token = got; got } else { None }
             } else { None }
             refused = response.is_none()
             let result = RenewedToken::{access_token:response,reason:if refused { Some("refresh_failed") } else { None }}
             let answer = ControlFrame::{kind:"control_response",response:ControlReply::{subtype:"success",request_id:id,response:result}}
-            write_line(w,child,answer.to_json()+"\n")?
+            write(answer.to_json()+"\n")?
             continue
           }
           if kind == "system" && field(frame,"subtype") == "init" {
@@ -125,7 +161,8 @@ fn stream_turn(w : World, child : proc::Child, prompt : String, input : RunnerIn
           match js_json::parse(raw) {
             Ok(parsed) => {
               for ev in live.feed(parsed,fn() -> Double { clock_now_ms(w).to_double() }) {
-                let event = js_json::stringify(ev)
+                let raw_event = js_json::stringify(ev)
+                let event = match credential.token { Some(t) if t!="" => raw_event.replace(t,"[redacted]"); _ => raw_event }
                 if !input.events.send(host_http::Publication::{name:"live",data:"{\"session\":"+base_codec::json_stringify(base_codec::json_str(input.key))+",\"event\":"+event+"}"}) { return Err("station stopped") }
               }
             }
@@ -138,22 +175,29 @@ fn stream_turn(w : World, child : proc::Child, prompt : String, input : RunnerIn
             if refused { return Err("Failed to authenticate") }
             match prop(frame,"is_error") { Bool(true) => return Err(parse_claude::classify_result(field(frame,"result"))); _ => () }
             if field(frame,"subtype") != "success" { return Err("agent reported an unsuccessful turn") }
-            if !nudged && !input.compact {
+            if !input.compact {
+              if first_answer == "" { first_answer = field(frame,"result") }
               let done : Channel[Bool] = Channel::new(1)
               if !input.report(Request::Declared(input.key,input.turn,done)) { return Err("station stopped") }
-              if done.recv() == Some(false) { nudged = true; write_line(w,child,user_line("End the turn with chat_state or chat_post and a state."))?; continue }
+              if done.recv() == Some(false) {
+                if nudges < max_nudges {
+                  nudges = nudges+1
+                  write(user_line("End the turn with chat_state or chat_post and a state."))?
+                  continue
+                }
+                if first_answer.trim() != "" {
+                  let text = match credential.token { Some(t) if t!="" => first_answer.replace(t,"[redacted]"); _ => first_answer }
+                  let _ = input.report(Request::Fallback(input.key,input.turn,text))
+                }
+              }
             }
             return Ok(())
           }
         }
         if parts.size > 1048576 { return Err("oversized agent frame") }
       }
-      Timeout => ()
-      Eof => {
-        match proc::child_read_stderr_timeout(w,child,65536,0)? {
-          Data(bytes) => if bytes.to_string().contains("rate_limit_error") { limited = true }
-          _ => ()
-        }
+      Idle => ()
+      Closed => {
         if limited { return Err("⚠️ agent 进程意外退出 (rate_limit_error)") }
         return Err("agent disconnected before the turn ended")
       }

@@ -1,0 +1,98 @@
+import "base_codec"
+import "host_runtime"
+import "net"
+import "pieces"
+import "proc"
+
+extern "C" fn host_runner_connect(path : Ptr, pid : Int) -> Int
+extern "C" fn host_runner_write(fd : Int, line : Ptr, length : Int64) -> Int
+
+extern "C" fn host_runner_exit_handle(fd : Int) -> Int
+extern "C" fn host_runner_wait_exit(handle : Int) -> Unit
+
+struct RunnerSocket {
+  exit_handle : Int
+  fd : Int
+  reactor : host_runtime::Reactor[Int]
+  parts : pieces::Pieces
+  queue : Array[AgentOutput]
+  mut out : Int64
+  mut err : Int64
+}
+
+fn RunnerSocket::send(self : RunnerSocket, line : String) -> Result[Unit,String] {
+  if host_runner_write(self.fd,line.as_cstr(),line.to_bytes().length().to_int64()) < 0 { Err("runner connection closed") } else { Ok(()) }
+}
+
+fn runner_attach(w : World, child : proc::Child, stop : host_runtime::CancelToken) -> Result[RunnerSocket,String] {
+  let parts = pieces::Pieces::new()
+  let until = clock_monotonic_us()+30000000L
+  while clock_monotonic_us() < until {
+    match proc::child_read_stdout_timeout(w,child,8192,100)? {
+      Timeout => ()
+      Eof => return Err("runner closed before ready")
+      Data(bytes) => {
+        for line in parts.lines(bytes) {
+          let ready = match base_codec::json_parse(line.to_string()) { Ok(f) => f; _ => continue }
+          if !(prop(ready,"ready") is Bool(true)) { continue }
+          let pid = match prop(ready,"runner") { Num(n,_) if n>1.0 => n.to_int(); _ => return Err("invalid ready frame") }
+          let fd = host_runner_connect(field(ready,"socket").as_cstr(),pid)
+          if fd < 0 { return Err("cannot connect to agent runner") }
+          let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+          let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,fd); return Err(e) } }
+          let link = RunnerSocket::{exit_handle:host_runner_exit_handle(fd),fd:fd,reactor:reactor,parts:pieces::Pieces::new(),queue:[],out:0L,err:0L}
+          if !reactor.add(w,fd,1,net::EV_READ) || link.send("{\"op\":\"attach\"}\n").is_err() { link.close(w); return Err("cannot attach to agent runner") }
+          return Ok(link)
+        }
+        if parts.size > 1048576 { return Err("oversized runner ready frame") }
+      }
+    }
+  }
+  Err("runner did not start")
+}
+
+fn RunnerSocket::frame(self : RunnerSocket, raw : Bytes) -> Result[Unit,String] {
+  let frame = RunnerFrame::from_json(raw.to_string())?
+  if frame.op == "exit" { self.queue.push(Closed); return Ok(()) }
+  if frame.op != "out" { return Ok(()) }
+  let bytes = match base_codec::base64_decode_strict(frame.data.unwrap_or("")) { Some(b) => b; None => return Err("invalid runner output") }
+  let at = frame.at.unwrap_or(-1L)
+  if at<0L { return Err("invalid runner offset") }
+  let end = at+bytes.length().to_int64()
+  match frame.stream {
+    Some("out") => { self.out=end; self.queue.push(Out(bytes)) }
+    Some("err") => { self.err=end; self.queue.push(ErrorStream(bytes)) }
+    _ => return Err("unknown runner stream")
+  }
+  self.send(RunnerAck::{op:"ack",out:self.out,err:self.err}.to_json()+"\n")
+}
+
+fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,String] {
+  while self.queue.length() == 0 {
+    for ev in self.reactor.wait(w,50)? {
+      match ev {
+        Cancelled => return Err("agent stopped")
+        Timeout => return Ok(Idle)
+        Source(_,_) => {
+          let buf = StringBuilder::new()
+          let n = tcp_read_nb(w,self.fd,buf,65536)
+          if n==net::IO_AGAIN { continue }
+          if n<=0 { return Ok(Closed) }
+          for line in self.parts.lines(buf.to_string().to_bytes()) { self.frame(line)? }
+          if self.parts.size>1048576 { return Err("oversized runner frame") }
+        }
+      }
+    }
+  }
+  let first=self.queue[0]
+  for i in 1..<self.queue.length() { self.queue[i-1]=self.queue[i] }
+  let _=self.queue.pop()
+  Ok(first)
+}
+
+fn RunnerSocket::close(self : RunnerSocket, w : World) -> Unit {
+  let _ = self.send("{\"op\":\"signal\",\"signal\":\"KILL\",\"group\":true}\n{\"op\":\"done\"}\n")
+  self.reactor.close(w)
+  host_runner_wait_exit(self.exit_handle)
+  tcp_close(w,self.fd)
+}

@@ -17,10 +17,16 @@ pub enum Command {
 }
 
 pub enum Request {
+  Serving
   Http(Command, Channel[host_http::Reply])
   RuntimeId(String,String,String)
+  Usage(String,String,String,String)
+  Fallback(String,String,String)
   Notice(String,String,String)
+  WarmClosed(String,String)
   AccountClosed(String)
+  Written(String,String)
+  Background(String,String)
   Read(String,String)
   Declared(String,String,Channel[Bool])
   Ended(String,String,Option[String])

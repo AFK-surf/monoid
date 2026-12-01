@@ -5,7 +5,7 @@ import "base_codec"
 pub fn UserContent::to_json_value(self : UserContent) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
   _fields.push(("role", base_codec::json_str(self.role)))
-  _fields.push(("content", base_codec::json_str(self.content)))
+  _fields.push(("content", { let _arr0 : Array[base_codec::Json] = []; for _i0 in 0..<self.content.length() { _arr0.push(self.content[_i0].to_json_value()) }; base_codec::json_arr(_arr0) }))
   base_codec::json_obj(_fields)
 }
 
@@ -29,7 +29,7 @@ fn UserContent::_from_json_at(v : base_codec::Json, path : String) -> Result[Use
   let f_content = match base_codec::json_obj_get(_fs, "content") {
     None => return Err(path + "." + "content" + ": missing required field")
     Some(_raw) =>
-    match _cg_str(_raw, path + "." + "content") {
+    match match _cg_arr(_raw, path + "." + "content") { Err(_ae0) => Err(_ae0); Ok(_xs0) => { let _out0 = []; let mut _aerr = ""; for _i0 in 0..<_xs0.length() { match TextContent::_from_json_at(_xs0[_i0], path + "." + "content" + "[" + _i0.to_string() + "]") { Ok(_it0) => _out0.push(_it0); Err(_ae0) => { _aerr = _ae0; break } } }; if _aerr.length() > 0 { Err(_aerr) } else { Ok(_out0) } } } {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }

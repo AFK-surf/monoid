@@ -3,6 +3,7 @@ name = "host_sessions"
 version = "0.1.0"
 
 [dependencies]
+crypto = { workspace = true }
 base_codec = { path = "../../base/packages/base_codec" }
 host_http = { path = "../host_http" }
 host_runtime = { path = "../host_runtime" }
@@ -10,6 +11,7 @@ json = { workspace = true }
 net = { workspace = true }
 sql_db = { path = "../../station/packages/sql_db" }
 station_store = { path = "../../station-main/packages/station_store" }
+readops_core = { path = "../../station/packages/readops_core" }
 reader_sessions = { path = "../../station/packages/reader_sessions" }
 sessions_core = { path = "../../station/packages/sessions_core" }
 effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.0", subdir = "packages/effect" }
@@ -19,6 +21,8 @@ station_tools = { path = "../../station-main/packages/station_tools" }
 
 station_drivers = { path = "../../station-main/packages/station_drivers" }
 proc = { workspace = true }
+station_sessions = { path = "../../station-main/packages/station_sessions" }
+parse_codex = { path = "../../station/packages/parse_codex" }
 parse_claude = { path = "../../station/packages/parse_claude" }
 js_json = { path = "../../station/packages/js_json" }
 pieces = { path = "../../station/packages/pieces" }
@@ -26,5 +30,5 @@ station_jobs = { path = "../../station-main/packages/station_jobs" }
 station_sys = { path = "../../station-main/packages/station_sys" }
 
 [link.linux]
-c_sources = ["../../station-main/packages/station_sys/native/station_sys.c", "../../station/packages/host_shim/native/station_host.c"]
+c_sources = ["native/runner_socket.c", "../../station-main/packages/station_sys/native/station_sys.c", "../../station/packages/host_shim/native/station_host.c"]
 libs = ["stillfail_shell", "pthread", "dl", "m"]

@@ -42,8 +42,9 @@ fn message(w : World, db : sql_db::Db, id : String, body : String) -> host_http:
 
 fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64) -> Result[base_codec::Json,sql_db::SqlError] {
   let metadata = base_codec::json_obj([("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",base_codec::json_null())])
-  let row = db.first("INSERT INTO letters (thread,n,ts,author_kind,author,text,at,letter) SELECT ?1,COALESCE(MAX(n),0)+1,printf('%d.%06d',?2/1000,(?2%1000)*1000),'agent',?3,?4,?2,?5 FROM letters WHERE thread=?1 RETURNING n",
-    [thread,sql_db::int64_to_json(now),base_codec::json_str(sender),base_codec::json_str(text),base_codec::json_str(base_codec::json_stringify(metadata))])?
+  let count = match db.first("SELECT COALESCE(MAX(n),0)+1 next FROM letters WHERE thread=?",[thread])? { Some(r) => row_id(r,"next")?; None => 1L }
+  let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7) RETURNING n",
+    [thread,sql_db::int64_to_json(count),base_codec::json_str(station_store::format_message_ts(now,count)),base_codec::json_str(sender),base_codec::json_str(text),sql_db::int64_to_json(now),base_codec::json_str(base_codec::json_stringify(metadata))])?
   match row { Some(r) => Ok(sql_db::row_val(r,"n")); None => Err(reject("letter was not stored")) }
 }
 

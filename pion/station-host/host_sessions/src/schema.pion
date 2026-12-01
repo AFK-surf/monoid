@@ -57,7 +57,7 @@ pub struct Letter {
 // @json
 pub struct UserContent {
   pub role : String
-  pub content : String
+  pub content : Array[TextContent]
 }
 
 // @json
@@ -118,4 +118,70 @@ pub struct CodexRequest {
   pub id : Option[Int]
   pub method : String
   pub params : base_codec::Json
+}
+
+// @json
+pub struct RunnerWrite {
+  pub op : String
+  pub data : String
+}
+
+// @json
+pub struct RunnerAck {
+  pub op : String
+  pub out : Int64
+  pub err : Int64
+}
+
+// @json
+pub struct RunnerFrame {
+  pub op : String
+  pub stream : Option[String]
+  pub at : Option[Int64]
+  pub data : Option[String]
+}
+
+// @json(rename_all = "camelCase")
+pub struct UsageWindow {
+  pub utilization : Option[Double]
+  pub resets_at : Option[Double]
+  pub status : Option[String]
+}
+
+// @json(rename_all = "camelCase")
+pub struct RateLimitInfo {
+  pub rate_limit_type : Option[String]
+  pub utilization : Option[Double]
+  pub resets_at : Option[Double]
+  pub status : Option[String]
+  pub is_using_overage : Option[Bool]
+  pub overage_status : Option[String]
+  pub overage_disabled_reason : Option[String]
+  pub unified_windows : Option[base_codec::Json]
+}
+
+// @json(rename_all = "camelCase")
+pub struct QuotaWindow {
+  pub label : String
+  pub minutes : Int
+  pub resets_at : Option[Int64]
+  pub used_percent : Int
+}
+
+// @json(rename_all = "camelCase")
+pub struct ProfileReading {
+  pub state : String
+  pub windows : Array[QuotaWindow]
+  pub detail : Option[String]
+  pub checked_at : Int64
+  pub seen_at : Int64
+  // @json(omit_none = true)
+  pub extra_usage : Option[Bool]
+}
+
+// @json
+pub struct AgyStopReport {
+  // @json(rename = "fullyIdle")
+  pub fully_idle : Bool
+  pub at : Option[Int64]
 }

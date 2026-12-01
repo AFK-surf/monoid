@@ -1,4 +1,6 @@
 import "base_codec"
+import "parse_codex"
+import "js_json"
 import "host_runtime"
 import "pieces"
 import "proc"
@@ -18,6 +20,9 @@ struct AccountRunner {
 
 struct ThreadTurn {
   request : CodexTurn
+  mut turn_id : String
+  mut cancel_at : Int64
+  mut interrupt_sent : Bool
   mut thread_id : String
   mut restarting : Bool
   mut fresh : Bool
@@ -55,13 +60,19 @@ fn codex_prompt(w : World, child : proc::Child, state : CodexState, turn : Threa
   let input = turn.request.input
   let original = UserInput::from_json(turn.request.prompt)?
   let preface = if turn.fresh { "This is a new conversation. Read session_history with chat "+input.key+" for its earlier context.\n" } else { "" }
-  let text = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(preface+original.message.content))])
+  let text = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(preface+prompt_text(original.message)))])
   let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([text]))])
-  codex_send(w,child,state,"turn/start",params,Answer::Started(turn))
+  codex_send(w,child,state,"turn/start",params,Answer::Started(turn))?
+  if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+  Ok(())
 }
 
 fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String]) -> Unit {
   let input = turn.request.input
+  for id in state.pending.keys() {
+    let req = match state.pending[id] { Open(t) => t; Release(t) => t; Started(t) => t }
+    if req.request.input.turn == input.turn { let _ = state.pending.remove(id) }
+  }
   let _ = state.turns.remove(input.key)
   input.inbox.stop()
   let _ = input.report(Request::Ended(input.key,input.turn,why))
@@ -75,7 +86,8 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
     let final_turn = prop(params,"turn")
     for key in state.turns.keys() {
       let turn = state.turns[key]
-      if turn.thread_id != tid { continue }
+      if turn.thread_id != tid || (turn.turn_id!="" && turn.turn_id!=field(final_turn,"id") && field(final_turn,"id")!="") { continue }
+      if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); break }
       if field(final_turn,"status") == "completed" {
         let _ = state.refused.remove(key)
         codex_finish(state,turn,None)
@@ -83,7 +95,9 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
         let message = field(prop(final_turn,"error"),"message")
         let bare = match base_codec::json_parse(message) { Ok(j) => field(j,"detail") == "Bad Request"; _ => false }
         if bare { state.refused.set(key,if turn.restarting { 2 } else { 1 }) }
-        codex_finish(state,turn,Some(if bare { "{\"detail\":\"Bad Request\"}" } else { "Codex turn failed" }))
+        let info = match js_json::parse(base_codec::json_stringify(prop(prop(final_turn,"error"),"codexErrorInfo"))) { Ok(j) => Some(j); _ => None }
+        let reason = parse_codex::classify_error(info,message)
+        codex_finish(state,turn,Some(if reason=="model_unsupported" { reason } else if bare { "{\"detail\":\"Bad Request\"}" } else { "Codex turn failed" }))
       }
       break
     }
@@ -105,11 +119,13 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
   let _ = state.pending.remove(id)
   match answer {
     Release(turn) => {
+      if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
       let _ = state.loaded.remove(turn.request.input.key)
       if turn.fresh { turn.thread_id = "" }
       codex_open(w,child,state,turn)
     }
     Open(turn) => {
+      if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
       let tid = field(prop(prop(frame,"result"),"thread"),"id")
       if tid == "" { codex_finish(state,turn,Some("Codex could not open its thread")); return Ok(()) }
       turn.thread_id = tid
@@ -120,7 +136,11 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
       codex_prompt(w,child,state,turn)
     }
     Started(turn) => {
-      if !matches_null(prop(frame,"error")) { codex_finish(state,turn,Some("Codex refused to start the turn")) }
+      turn.turn_id=field(prop(prop(frame,"result"),"turn"),"id")
+      if !matches_null(prop(frame,"error")) {
+        let reason = parse_codex::classify_error(None,field(prop(frame,"error"),"message"))
+        codex_finish(state,turn,Some(if reason=="model_unsupported" { reason } else { "Codex refused to start the turn" }))
+      }
       Ok(())
     }
   }
@@ -144,7 +164,7 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
             let input = t.input
             let key = input.key
             let strikes = state.refused.get(key).unwrap_or(0)
-            let turn = ThreadTurn::{request:t,thread_id:input.resume,restarting:strikes>0,fresh:strikes>=2}
+            let turn = ThreadTurn::{request:t,turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:input.resume,restarting:strikes>0,fresh:strikes>=2}
             state.turns.set(key,turn)
             if host_runtime::cancelled(t.stop) { codex_finish(state,turn,Some("agent stopped")) }
             else if strikes>0 && state.loaded.contains(key) { codex_send(w,child,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id))]),Answer::Release(turn))? }
@@ -152,6 +172,24 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
             else { codex_open(w,child,state,turn)? }
           }
           None => ()
+        }
+      }
+      for key in state.turns.keys() {
+        let turn = state.turns[key]
+        if !host_runtime::cancelled(turn.request.stop) { continue }
+        let now = clock_monotonic_us()
+        if turn.cancel_at<0L { turn.cancel_at=now }
+        if turn.turn_id!="" && !turn.interrupt_sent {
+          let params=base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("turnId",base_codec::json_str(turn.turn_id))])
+          let id=state.next_id
+          state.next_id=id+1
+          write_line(w,child,CodexRequest::{id:Some(id),method:"turn/interrupt",params:params}.to_json()+"\n")?
+          turn.interrupt_sent=true
+        }
+        if now-turn.cancel_at>=5000000L {
+          let _=state.loaded.remove(key)
+          codex_finish(state,turn,Some("agent stopped"))
+          if state.turns.length()==0 { return Err("Codex did not acknowledge cancellation") }
         }
       }
       let err = proc::child_read_stderr_timeout(w,child,65536,0)?

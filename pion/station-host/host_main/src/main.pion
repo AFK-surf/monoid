@@ -78,7 +78,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
         let status = host_status_listener(path.as_cstr())
         let reader = env_get(w,"STILLFAIL_MB_READER").unwrap_or(opt(args,"--app").unwrap_or(".") + "/station/stillfail-reader")
         let served = if status < 0 { Err("cannot open status socket") } else {
-          serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader)
+          serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,opt(args,"--app").unwrap_or(".")+"/station")
         }
         if status >= 0 { tcp_close(w,status); let _ = fs_remove(w,path) }
         for name in ["ports.json","mcp.json","hub.json","health.json"] { let _ = fs_remove(w,dir + "/" + name) }
@@ -105,7 +105,7 @@ fn decimal_fd(s : String) -> Int {
   if n < 3 { -1 } else { n }
 }
 
-fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String) -> Result[Unit, String] {
+fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String) -> Result[Unit, String] {
   let history = dir + "/admin-events.json"
   if host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) < 0 { return Err("cannot move admin event history") }
   open_schema(w,data + "/stillfail.db")?
@@ -130,7 +130,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   let session_events = boxes[0]
   scope(w, fn(owners : Scope) -> Unit {
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -157,6 +157,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
         let mut ok = true
         for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
         if ok {
+          if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
           match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader) {
             Err(e) => { io_eprintln(w, e); failed.store(1) }
             Ok(_) => ()

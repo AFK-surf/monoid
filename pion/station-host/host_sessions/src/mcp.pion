@@ -20,8 +20,8 @@ fn mcp(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : Turn
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return unauthorized }
-  let session = match db.first("SELECT key FROM sessions WHERE token=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(token)]) {
-    Ok(Some(row)) => match sql_db::row_val(row,"key") { Str(s) => s; _ => return unauthorized }
+  let (session,workspace) = match db.first("SELECT key,ws FROM sessions WHERE token=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(token)]) {
+    Ok(Some(row)) => match sql_db::row_val(row,"key") { Str(s) => (s,optional(text_column(row,"ws"))); _ => return unauthorized }
     Ok(None) => return unauthorized
     Err(e) => return reply(500,e.message)
   }
@@ -51,7 +51,8 @@ fn mcp(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : Turn
     "tools/call" => match ToolCall::from_json_value(params) {
       Err(e) => return failure(id,-32602,e)
       Ok(c) => {
-        let ctx = station_tools::CallContext::{session:session,unbound_reason:if home_workspace(w,owner.data).is_none() { Some(station_tools::UNBOUND_REFUSAL) } else { None }}
+        if c.name=="session_send" || c.name=="chat_create" { owner.inbox_changed=true }
+        let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None }}
         match station_tools::check_call_guard(ctx,c.name,false,c.arguments.unwrap_or(base_codec::json_null())) {
           Some(why) => text_result(why,true)
           None => match c.name {
