@@ -682,7 +682,7 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
 }
 
 test "wave17c3b R2: hot handover restart rejects Windows (501) and non-launcher PIDs (409), and prunes expired seen_members" {
-  let mem_fs = station_ops::MemFs::new()
+  let mem_fs = MemFs::new()
   let ops_fs = mem_fs.ops()
   let data_dir = "/tmp/w17c3b-daemon-test"
   let _ = mem_fs.put_text(data_dir + "/run/station.json", "{\"handoff\":1,\"pid\":4242}", 384)

@@ -1394,7 +1394,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
   let agents = WholeAgents::new_with_deps(agents_cfg, job_fs, job_backend, rng)
   let eff_cfg_fs = match config_fs {
     Some(f) => f
-    None => station_ops::MemFs::new().ops()
+    None => MemFs::new().ops()
   }
   let (cfg_opt, cfg_err) = match station_ops::ConfigFile::open(eff_cfg_fs, config.data_dir, sep="/") {
     Ok(c) => {

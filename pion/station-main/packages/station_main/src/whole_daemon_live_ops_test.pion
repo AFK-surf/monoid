@@ -218,7 +218,7 @@ test "wave17d2 r4: updates.check feed URL uses station_cli::feed_url, live_versi
     panic("live_version_newer parity check failed")
   }
   // Executable probe rejects directories and non-executable files (0644), accepts 0755 files
-  let mfs = station_ops::MemFs::new()
+  let mfs = MemFs::new()
   let _ = mfs.put_text("/bin/not-exec", "hi", 420) // 0644
   let _ = mfs.put_text("/bin/is-exec", "#!/bin/sh", 493) // 0755
   let _ = (mfs.ops().mkdir_p)("/bin/a-dir")
@@ -278,7 +278,7 @@ test "wave17d2 r4: downgraded member rejected before idempotency replay" {
 }
 
 test "wave17d2 r6: updates.check binds beta channel without updateChannel and drops stale cross-channel completion" {
-  let mfs = station_ops::MemFs::new()
+  let mfs = MemFs::new()
   let _ = mfs.put_text("/app/BUILD", "11999\n", 420)
   let _ = mfs.put_text("/app/CHANNEL", "beta\n", 420)
   let raw_cfg = base_codec::json_obj([]) // no explicit `updateChannel`

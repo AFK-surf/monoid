@@ -416,7 +416,7 @@ test "daemon_core: PresenceWsGuard isolates stale socket events and stale in-fli
 }
 
 test "daemon_core: write_presence_atomic writes temp file and atomically renames to run/presence.json" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let fs = mem.ops()
   let _ = (fs.mkdir_p)("/d/run")
   let body = "{\"online\":true,\"at\":1700000000,\"error\":null}\n"

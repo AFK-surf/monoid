@@ -24,7 +24,7 @@ import "station_common"
 fn make_w17c3a_r2_fixture(
   fs_override : Option[station_jobs::FsPort] = None,
   ro_override : Option[ReadOpsPort] = None,
-) -> (WholeApi, WholeApiRuntimePort, WholeApiRuntimeHooks, station_jobs::FsPort, station_screens::MemDriveFs) {
+) -> (WholeApi, WholeApiRuntimePort, WholeApiRuntimeHooks, station_jobs::FsPort, MemDriveFs) {
   let seen = station_api::SeenStore::{
     session_exists: fn(k : String) -> Bool { k == "s-main" || k == "s-other" },
     session_ws: fn(k : String) -> Option[Option[String]] {
@@ -37,7 +37,7 @@ fn make_w17c3a_r2_fixture(
     job_session: fn(_id : String) -> Option[String] { None },
     handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
   }
-  let mem_fs = station_ops::MemFs::new()
+  let mem_fs = MemFs::new()
   let _ = mem_fs.put_text("/tmp/w17c3a/config.json", "{}", 384)
   let cfg_file = match station_ops::ConfigFile::open(mem_fs.ops(), "/tmp/w17c3a", sep="/") {
     Ok(c) => c
@@ -73,7 +73,7 @@ fn make_w17c3a_r2_fixture(
     allowed_workspaces: ["ws-main", "ws-other"],
     verify_fn: None,
   }
-  let dfs = station_screens::MemDriveFs::new()
+  let dfs = MemDriveFs::new()
   let _ = (dfs.fs().mkdir_p)("/tmp/w17c3a/drive-home")
   let _ = (dfs.fs().mkdir_p)("/tmp/w17c3a/drive-other")
   let home_drive = station_screens::Drive::new(
@@ -639,7 +639,7 @@ test "w17g2: /admin/api routes through WholeApi with read-only changed/* and cro
     allowed_workspaces: ["ws-main", "ws-other"],
     verify_fn: None,
   }
-  let drive = station_screens::Drive::new(station_screens::MemDriveFs::new().fs(), [], [], false, "/tmp/trash", station_screens::TrashKind::Freedesktop)
+  let drive = station_screens::Drive::new(MemDriveFs::new().fs(), [], [], false, "/tmp/trash", station_screens::TrashKind::Freedesktop)
   let api = WholeApi::new_with_ports(
     auth_policy,
     drive,

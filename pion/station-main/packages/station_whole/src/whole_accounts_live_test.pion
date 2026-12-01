@@ -1138,7 +1138,7 @@ test "wave17e4c: borrowed profile 409, role gates 403, overview cache role parti
 
   // R6: `build_overview_with_counts` reuses `station_drivers::profile_runtimes`, filters `disabled_runtimes`,
   // and unions explicit `config.models` with cached/probed `profile_quotas[pid].models` (or `[]` when unset).
-  let cfg_fs = station_ops::MemFs::new()
+  let cfg_fs = MemFs::new()
   let _ = cfg_fs.put_text(
     "/cfg/config.json",
     "{\"profiles\":[{\"id\":\"p-ogo\",\"name\":\"OpenCode Go\",\"runtime\":\"claude\",\"access\":{\"kind\":\"opencode-go\"},\"models\":[\"cfg-model-1\"]},{\"id\":\"p-all-dis\",\"name\":\"All Dis\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}",
@@ -1245,7 +1245,7 @@ test "sample_host_json_from_parts emits full Host schema with cache and cpuBusy 
 
 test "tier models: the overview lists a Free subscription's tier models once each, without its Pro ones or stale allowance models" {
   let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
-  let cfg_fs = station_ops::MemFs::new()
+  let cfg_fs = MemFs::new()
   let _ = cfg_fs.put_text(
     "/cfg/config.json",
     "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"model\":\"gpt-6.2-astra\",\"models\":[\"gpt-6-luna\",\"gpt-6.2-astra\",\"openai/gpt-6-luna\"]}]}",
@@ -1293,7 +1293,7 @@ test "tier models: the overview lists a Free subscription's tier models once eac
 
 test "whole_api overview keeps disabled quota.models out of enabled models" {
   let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
-  let cfg_fs = station_ops::MemFs::new()
+  let cfg_fs = MemFs::new()
   let _ = cfg_fs.put_text(
     "/cfg/config.json",
     "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-luna\"],\"disabledModels\":[\"gpt-6.2-astra\"]}]}",

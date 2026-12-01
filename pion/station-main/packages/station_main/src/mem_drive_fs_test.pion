@@ -1,0 +1,402 @@
+// In-memory test double for `station_screens::DriveFs`.
+
+import "station_ops"
+import "station_screens"
+
+fn mem_drive_has_byte(s : String, b : Int) -> Bool {
+  for i in 0..<s.length() {
+    if (s.code_unit_at(i) & 0xFF) == b {
+      return true
+    }
+  }
+  false
+}
+
+/// Deterministic in-memory test double for `DriveFs` (with byte-read/sync probes and sparse >2 GiB
+/// logical file support). Production wiring supplies native `pread`/`pwrite`/`fsync` over `DriveFs`.
+pub struct MemDriveEntry {
+  pub path : String
+  pub mut data : Bytes
+  pub mut logical_size : Int64
+  pub mut reported_size : Option[Int64]
+  pub patches : Array[(Int64, Bytes)]
+  pub mut ino : Int64
+  pub mut mtime_ms : Int64
+  pub mut mode : Int
+  pub mut is_dir : Bool
+  pub mut symlink_target : Option[String]
+}
+
+pub struct MemDriveFs {
+  pub entries : Array[MemDriveEntry]
+  pub mut next_ino : Int64
+  pub mut clock_ms : Int64
+  pub mut total_bytes_read : Int64
+  pub mut part_bytes_read : Int64
+  pub mut sync_calls : Int
+  pub remove_fail_paths : Array[String]
+}
+
+pub fn MemDriveFs::new() -> MemDriveFs {
+  MemDriveFs::{
+    entries: [],
+    next_ino: 100.to_int64(),
+    clock_ms: 1700000.to_int64() * 1000000.to_int64(),
+    total_bytes_read: 0.to_int64(),
+    part_bytes_read: 0.to_int64(),
+    sync_calls: 0,
+    remove_fail_paths: [],
+  }
+}
+
+fn mem_drive_norm(p : String) -> String {
+  if p.length() >= 2 && (p.code_unit_at(1) & 0xFF) == 58 {
+    nodepath::join("\\", [p])
+  } else {
+    nodepath::join("/", [p])
+  }
+}
+
+pub fn MemDriveFs::find_idx(self : MemDriveFs, path : String) -> Int {
+  let p = mem_drive_norm(path)
+  for i in 0..<self.entries.length() {
+    if self.entries[i].path == p {
+      return i
+    }
+  }
+  -1
+}
+
+pub fn MemDriveFs::put_file(self : MemDriveFs, path : String, data : Bytes, mode : Int = 420) -> Unit {
+  let p = mem_drive_norm(path)
+  self.clock_ms = self.clock_ms + 1.to_int64()
+  let idx = self.find_idx(p)
+  if idx >= 0 {
+    self.entries[idx].data = data
+    self.entries[idx].logical_size = data.length().to_int64()
+    self.entries[idx].reported_size = None
+    while self.entries[idx].patches.length() > 0 { let _ = self.entries[idx].patches.pop() }
+    self.entries[idx].mtime_ms = self.clock_ms
+    self.entries[idx].mode = mode
+    self.entries[idx].is_dir = false
+    self.entries[idx].symlink_target = None
+    return
+  }
+  self.next_ino = self.next_ino + 1.to_int64()
+  self.entries.push(MemDriveEntry::{
+    path: p,
+    data: data,
+    logical_size: data.length().to_int64(),
+    reported_size: None,
+    patches: [],
+    ino: self.next_ino,
+    mtime_ms: self.clock_ms,
+    mode: mode,
+    is_dir: false,
+    symlink_target: None,
+  })
+}
+
+pub fn MemDriveFs::put_text(self : MemDriveFs, path : String, text : String, mode : Int = 420) -> Unit {
+  self.put_file(path, text.to_bytes(), mode)
+}
+
+pub fn MemDriveFs::put_dir(self : MemDriveFs, path : String) -> Unit {
+  let p = mem_drive_norm(path)
+  if self.find_idx(p) >= 0 { return }
+  self.next_ino = self.next_ino + 1.to_int64()
+  self.entries.push(MemDriveEntry::{
+    path: p,
+    data: Bytes::new(0),
+    logical_size: 0.to_int64(),
+    reported_size: None,
+    patches: [],
+    ino: self.next_ino,
+    mtime_ms: self.clock_ms,
+    mode: 493,
+    is_dir: true,
+    symlink_target: None,
+  })
+}
+
+fn mem_read_entry_range(e : MemDriveEntry, offset : Int64, length : Int) -> Bytes {
+  if offset < 0.to_int64() || length <= 0 || offset >= e.logical_size {
+    return Bytes::new(0)
+  }
+  let avail64 = e.logical_size - offset
+  let take = if avail64 < length.to_int64() { avail64.to_int() } else { length }
+  let out = Bytes::new(take)
+  if e.data.length() > 0 && offset < e.data.length().to_int64() {
+    let start = offset.to_int()
+    let max_copy = e.data.length() - start
+    let n = if take < max_copy { take } else { max_copy }
+    for i in 0..<n { out[i] = e.data[start + i] }
+  }
+  // Apply sparse patches overlapping `[offset, offset + take)`
+  let end64 = offset + take.to_int64()
+  for p_idx in 0..<e.patches.length() {
+    let (poff, pdata) = e.patches[p_idx]
+    let pend = poff + pdata.length().to_int64()
+    if pend <= offset || poff >= end64 { continue }
+    let lo = if poff > offset { poff } else { offset }
+    let hi = if pend < end64 { pend } else { end64 }
+    let count = (hi - lo).to_int()
+    let dst_off = (lo - offset).to_int()
+    let src_off = (lo - poff).to_int()
+    for i in 0..<count {
+      out[dst_off + i] = pdata[src_off + i]
+    }
+  }
+  out
+}
+
+fn mem_resolve_target(self : MemDriveFs, path : String) -> Result[Int, station_ops::FsErr] {
+  let mut cur = mem_drive_norm(path)
+  let mut hops = 0
+  while hops < 40 {
+    let idx = self.find_idx(cur)
+    if idx < 0 { return Err(station_ops::FsErr::NotFound) }
+    match self.entries[idx].symlink_target {
+      Some(t) => {
+        cur = if t.starts_with("/") { mem_drive_norm(t) } else { mem_drive_norm(nodepath::dirname("/", cur) + "/" + t) }
+        hops = hops + 1
+      }
+      None => return Ok(idx)
+    }
+  }
+  Err(station_ops::FsErr::NotFound)
+}
+
+pub fn MemDriveFs::fs(self : MemDriveFs) -> station_screens::DriveFs {
+  station_screens::DriveFs::{
+    read_range: fn(path : String, offset : Int64, length : Int) -> Result[(Bytes, Int64, Int64), station_ops::FsErr] {
+      let idx = match mem_resolve_target(self, path) {
+        Ok(i) => i
+        Err(e) => return Err(e)
+      }
+      let e = self.entries[idx]
+      if e.is_dir { return Err(station_ops::FsErr::Other("EISDIR")) }
+      let bytes = mem_read_entry_range(e, offset, length)
+      self.total_bytes_read = self.total_bytes_read + bytes.length().to_int64()
+      if is_upload_part_name(nodepath::basename("/", e.path)) {
+        self.part_bytes_read = self.part_bytes_read + bytes.length().to_int64()
+      }
+      Ok((bytes, e.logical_size, e.mtime_ms))
+    },
+    write_at: fn(
+      path : String,
+      offset : Int64,
+      data : Bytes,
+      create : Bool,
+      at_least : Option[Int64],
+      truncate_to : Option[Int64],
+      sync : Bool,
+    ) -> Result[(Int64, Bool), station_ops::FsErr] {
+      let p = mem_drive_norm(path)
+      let mut idx = self.find_idx(p)
+      if idx < 0 {
+        if !create { return Err(station_ops::FsErr::NotFound) }
+        self.put_file(p, Bytes::new(0), 420)
+        idx = self.find_idx(p)
+      } else if create {
+        self.entries[idx].data = Bytes::new(0)
+        self.entries[idx].logical_size = 0.to_int64()
+        while self.entries[idx].patches.length() > 0 { let _ = self.entries[idx].patches.pop() }
+      }
+      let e = self.entries[idx]
+      match at_least {
+        Some(min_sz) => {
+          if e.logical_size < min_sz {
+            return Ok((e.logical_size, true))
+          }
+        }
+        None => ()
+      }
+      let end_off = offset + data.length().to_int64()
+      if end_off <= (16 * 1024 * 1024).to_int64() && e.patches.length() == 0 {
+        let end_i = end_off.to_int()
+        let cur_len = e.data.length()
+        if end_i > cur_len {
+          let grown = Bytes::new(end_i)
+          for i in 0..<cur_len { grown[i] = e.data[i] }
+          e.data = grown
+        }
+        let off_i = offset.to_int()
+        for i in 0..<data.length() { e.data[off_i + i] = data[i] }
+        if end_off > e.logical_size { e.logical_size = end_off }
+      } else {
+        e.patches.push((offset, data))
+        if end_off > e.logical_size { e.logical_size = end_off }
+      }
+      match truncate_to {
+        Some(ts) => {
+          e.logical_size = ts
+          if e.patches.length() == 0 && ts < e.data.length().to_int64() {
+            e.data = station_common::bytes_slice(e.data, 0, ts.to_int())
+          }
+        }
+        None => ()
+      }
+      self.clock_ms = self.clock_ms + 1.to_int64()
+      e.mtime_ms = self.clock_ms
+      if sync { self.sync_calls = self.sync_calls + 1 }
+      Ok((e.logical_size, false))
+    },
+    truncate: fn(path : String, size : Int64) -> Result[Unit, station_ops::FsErr] {
+      let idx = self.find_idx(path)
+      if idx < 0 { return Err(station_ops::FsErr::NotFound) }
+      let e = self.entries[idx]
+      e.logical_size = size
+      if e.patches.length() == 0 && size < e.data.length().to_int64() {
+        e.data = station_common::bytes_slice(e.data, 0, size.to_int())
+      }
+      Ok(())
+    },
+    sync_file: fn(path : String) -> Result[Unit, station_ops::FsErr] {
+      if self.find_idx(path) < 0 { return Err(station_ops::FsErr::NotFound) }
+      self.sync_calls = self.sync_calls + 1
+      Ok(())
+    },
+    read_bytes: fn(path : String) -> Result[Bytes, station_ops::FsErr] {
+      let idx = match mem_resolve_target(self, path) {
+        Ok(i) => i
+        Err(e) => return Err(e)
+      }
+      let e = self.entries[idx]
+      let bytes = mem_read_entry_range(e, 0.to_int64(), e.logical_size.to_int())
+      self.total_bytes_read = self.total_bytes_read + bytes.length().to_int64()
+      if is_upload_part_name(nodepath::basename("/", e.path)) {
+        self.part_bytes_read = self.part_bytes_read + bytes.length().to_int64()
+      }
+      Ok(bytes)
+    },
+    write_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      self.put_file(path, data, mode)
+      Ok(())
+    },
+    stat: fn(path : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      let idx = match mem_resolve_target(self, path) {
+        Ok(i) => i
+        Err(e) => return Err(e)
+      }
+      let e = self.entries[idx]
+      let sz = match e.reported_size {
+        Some(rs) => rs
+        None => e.logical_size
+      }
+      Ok(station_ops::FileMeta::{
+        size: sz,
+        mtime_ms: e.mtime_ms,
+        mtime_exact: e.mtime_ms.to_string(),
+        ino: e.ino,
+        mode: e.mode,
+        is_dir: e.is_dir,
+        is_file: !e.is_dir,
+        is_link: false,
+      })
+    },
+    lstat: fn(path : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      let idx = self.find_idx(path)
+      if idx < 0 { return Err(station_ops::FsErr::NotFound) }
+      let e = self.entries[idx]
+      let is_l = !(e.symlink_target is None)
+      let sz = match e.reported_size {
+        Some(rs) => rs
+        None => e.logical_size
+      }
+      Ok(station_ops::FileMeta::{
+        size: sz,
+        mtime_ms: e.mtime_ms,
+        mtime_exact: e.mtime_ms.to_string(),
+        ino: e.ino,
+        mode: e.mode,
+        is_dir: e.is_dir,
+        is_file: !e.is_dir && !is_l,
+        is_link: is_l,
+      })
+    },
+    realpath: fn(path : String) -> Result[String, station_ops::FsErr] {
+      let idx = match mem_resolve_target(self, path) {
+        Ok(i) => i
+        Err(e) => return Err(e)
+      }
+      Ok(self.entries[idx].path)
+    },
+    mkdir_p: fn(path : String) -> Result[Unit, station_ops::FsErr] {
+      self.put_dir(path)
+      Ok(())
+    },
+    rename: fn(from : String, to : String) -> Result[Unit, station_ops::FsErr] {
+      let fi = self.find_idx(from)
+      if fi < 0 { return Err(station_ops::FsErr::NotFound) }
+      let ti = self.find_idx(to)
+      let src = self.entries[fi]
+      let moved = MemDriveEntry::{
+        path: mem_drive_norm(to),
+        data: src.data,
+        logical_size: src.logical_size,
+        reported_size: src.reported_size,
+        patches: src.patches,
+        ino: src.ino,
+        mtime_ms: src.mtime_ms,
+        mode: src.mode,
+        is_dir: src.is_dir,
+        symlink_target: src.symlink_target,
+      }
+      let kept : Array[MemDriveEntry] = []
+      for i in 0..<self.entries.length() {
+        if i != fi && i != ti { kept.push(self.entries[i]) }
+      }
+      kept.push(moved)
+      while self.entries.length() > 0 { let _ = self.entries.pop() }
+      for i in 0..<kept.length() { self.entries.push(kept[i]) }
+      Ok(())
+    },
+    remove: fn(path : String) -> Result[Unit, station_ops::FsErr] {
+      let p = mem_drive_norm(path)
+      if array_has_str(self.remove_fail_paths, p) {
+        return Err(station_ops::FsErr::PermissionDenied("EPERM: simulated remove failure"))
+      }
+      let idx = self.find_idx(p)
+      if idx < 0 { return Err(station_ops::FsErr::NotFound) }
+      let kept : Array[MemDriveEntry] = []
+      for i in 0..<self.entries.length() {
+        if i != idx { kept.push(self.entries[i]) }
+      }
+      while self.entries.length() > 0 { let _ = self.entries.pop() }
+      for i in 0..<kept.length() { self.entries.push(kept[i]) }
+      Ok(())
+    },
+    readdir: fn(path : String) -> Result[Array[String], station_ops::FsErr] {
+      let dir = mem_drive_norm(path)
+      let is_w = dir.length() >= 2 && (dir.code_unit_at(1) & 0xFF) == 58
+      let sep = if is_w { "\\" } else { "/" }
+      let prefix = if dir == "/" || dir.ends_with(sep) { dir } else { dir + sep }
+      let out : Array[String] = []
+      for i in 0..<self.entries.length() {
+        let ep = self.entries[i].path
+        if ep.starts_with(prefix) && ep.length() > prefix.length() {
+          let rest = station_ops::ops_slice_str(ep, prefix.length(), ep.length())
+          if !mem_drive_has_byte(rest, 47) && !mem_drive_has_byte(rest, 92) {
+            out.push(rest)
+          }
+        }
+      }
+      Ok(out)
+    },
+    clone_file: None,
+  }
+}
+
+fn is_upload_part_name(path : String) -> Bool {
+  path.ends_with(".part") || path.contains(".part.")
+}
+
+fn array_has_str(arr : Array[String], s : String) -> Bool {
+  for i in 0..<arr.length() {
+    if arr[i] == s {
+      return true
+    }
+  }
+  false
+}
