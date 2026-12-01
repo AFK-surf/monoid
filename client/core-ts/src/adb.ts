@@ -126,7 +126,7 @@ export type AdbEnv = {
   stationsOf?: (sub: string) => string[];
   /// The accounts signed in here: each has a lock of its own.
   subs: () => { sub: string; email: string }[];
-  pair: { begin(subs: string[], elsewhere?: readonly PersonalDevice[]): Effect.Effect<unknown, CoreError>; code(typed: string): Effect.Effect<unknown, CoreError>; cancel(): void; state(sub: string): J };
+  pair: { begin(subs: string[], elsewhere?: readonly PersonalDevice[]): Effect.Effect<unknown, CoreError>; code(typed: string): Effect.Effect<unknown, CoreError>; cancel(): void; state(sub: string): J; dialled?(sub: string): readonly PersonalDevice[]; unverified?(sub: string): boolean };
 };
 
 function head(): RequestHead {
@@ -1360,8 +1360,11 @@ export class Adb {
     const personal = this.#env.subs().map(({ sub, email }) => {
       const view = this.#env.personal.view(sub);
       const pair = this.#env.pair.state(sub);
-      const approvers = view.standing === "outside" ? personalApprovers(this.#env.personal.approvers(sub), pair) : [];
-      return { ...view, email, pair, approvers };
+      // (whom a try dials, as it began, and whether they are the stations' word alone: views/pair.ts `Trying`'s
+      // `unverified`; with no try, as this device would ask now)
+      const approvers = view.standing === "outside" ? personalApprovers(this.#env.pair.dialled?.(sub) ?? this.#env.personal.approvers(sub), pair) : [];
+      const unverified = approvers.length > 0 && this.#env.pair.unverified?.(sub) === true;
+      return { ...view, email, pair, approvers, ...(unverified ? { approversUnverifiedText: t("core-misc.personal.elsewhereUnverified") } : {}) };
     });
     const toConfirm = this.#allGrants().filter((g) => this.#toConfirm(g)).length;
     return { ...first.value(), on: this.#on, grants: this.grants(), wanted: this.wanted(), known: this.#known, lends, screens, personal, toConfirm };

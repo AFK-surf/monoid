@@ -1289,3 +1289,54 @@ test "安全: tooOld unprotected station shows tooOld warning without offering �
     assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
   }
 }
+
+///|
+/// 等待批准页 dialling devices of several geneses its person's stations keep, none pinned (the core's
+/// `pair.approversUnverifiedText`): their names said to be the stations' word alone while it looks and while a code
+/// shows, as the personal code step says it; nothing said where the core says nothing.
+test "等待批准页: devices named by the stations alone are said unverified while finding, on the code step and once none answered" {
+  let words = "这些设备名称来自 station，尚未核实：只输入你面前那台设备上显示的安全码"
+  for (w, platform) in page_cases {
+    for state in ["finding", "code", "none", "plain"] {
+      let t = setting_tester(Security, w, platform~, mode="lock-upgrade", over=fn(base) {
+        {
+          ..base,
+          topic_read: fn(name, params) {
+            let r = (base.topic_read)(name, params)
+            if name == "lock" {
+              let pair : Json = {
+                "state": Json::string(if state == "plain" { "finding" } else { state }),
+                "approvers": Json::array([
+                  {
+                    "id": Json::string("dev1"),
+                    "kind": Json::string("computer"),
+                    "nameText": Json::string("Lin 的 MacBook"),
+                    "showing": Json::boolean(state == "code"),
+                  },
+                ]),
+              }
+              let pair = match pair {
+                Object(m) if state != "plain" => {
+                  let copy = m.copy()
+                  copy["approversUnverifiedText"] = Json::string(words)
+                  Json::object(copy)
+                }
+                _ => pair
+              }
+              let me : Json = { "waiting": Json::boolean(true), "unsigned": Json::boolean(false), "pair": pair }
+              { ..r, value: Some({ "available": Json::boolean(true), "locked": Json::boolean(true), "me": me }) }
+            } else {
+              r
+            }
+          },
+        }
+      })
+      t.run_for(@ui.move_most_ms)
+      let at = "\{w} platform \{platform} \{state}"
+      assert_true(drawn_whole(t, "Lin 的 MacBook"), msg=at)
+      assert_eq(t.find(words) is Some(_), state != "plain", msg=at)
+      let faults = t.audit()
+      assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    }
+  }
+}
