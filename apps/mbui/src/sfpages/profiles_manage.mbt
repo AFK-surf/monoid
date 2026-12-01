@@ -2131,7 +2131,10 @@ fn pm_narrow_row_block(
           @sf.words_node(wbox, why_text, fn() { pm_narrow_why_words }) |> ignore
         })
         // Line 3: group-aligned compact quota micro-capsules flush-left under the provider mark.
-        col.show(at_once=true, show_chips, fn(qbox) {
+        // A station can go offline between quota updates. Keep one chip row per reusable account
+        // block so its next online update reuses the chips with the block's current account.
+        col.pick_kept(show_chips, at_once=true, keeps=true, keeps_max=1, keep_if=fn(on) { on }, fn(qbox, has_quota) {
+          guard has_quota else { return }
           qbox
           .padding(Is((0.0, 5.0, 6.0, 0.0)))
           .width_share(Is(1.0))
