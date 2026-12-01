@@ -411,7 +411,7 @@ fn profile_head_node(
     // its new name shows while it is saved
     busy=fn() { is_doing(core, ["profile.put"], on) },
     tags=fn(t) {
-      profile_station_tag_node(t, s, p, entry, stint, narrow~)
+      profile_station_tag_node(t, s, p, entry, stint, narrow~, open_station=fn(addr) { (core.push)(Station(addr)) })
       if !narrow { runtime_tags_node(t, p) }
     },
     lines=fn() { [facts()] },
@@ -441,6 +441,7 @@ fn profile_station_tag_node(
   entry : () -> Json?,
   stint : () -> Int,
   narrow~ : Bool,
+  open_station~ : (String) -> Unit,
 ) -> Unit {
   let st_id_c = @signals.computed(
     fn(_) -> ProfileHeadStation {
@@ -464,12 +465,20 @@ fn profile_station_tag_node(
       Inline, faint=fn() { st_off_c.get() }, stint~,
     )
   }
+  let tag = fn(row : @view.View) {
+    let name = fn() { st_id_c.get().name }
+    @sf.button_while_node(row, fn() {
+      let addr = st_id_c.get().addr
+      addr.contains("/") && !addr.has_prefix("/") && !addr.has_suffix("/")
+    }, name, fn(_) { open_station(st_id_c.untracked().addr) }, in_row=true, fn(item, _) {
+      @sf.tag_node(item, name, cuts=true, lead=mark)
+      if !narrow { item.max_width(Is(Some(120.0))) |> ignore }
+    })
+  }
   if narrow {
     t.show(fn() { st_id_c.get().name != "" }, fn(row) {
       @sf.style_node(row, fn() { pf_tags })
-      row.box(mark) |> ignore
-      @sf.words_node(row, fn() { st_id_c.get().name }, fn() { pf_tags_lead })
-      .shrink(Is(1.0)).min_width(Is(Some(0.0))).cuts(Is(true)).allow_ellipsis(Is(true)) |> ignore
+      tag(row)
     })
     return
   }
@@ -496,16 +505,7 @@ fn profile_station_tag_node(
     @sf.style_node(row, fn() { pf_tags })
     row.wraps(Is(Some(pf_tags_line_gap))) |> ignore
     @sf.words_node(row, fn() { @sf.t("web-pages.profiles.stationLabel") }, fn() { pf_tags_lead }) |> ignore
-    row.box(fn(item) {
-      @sf.tag_node(
-        item,
-        fn() { st_id_c.get().name },
-        cuts=true,
-        lead=mark,
-      )
-      item.max_width(Is(Some(120.0))).min_width(Is(Some(0.0))) |> ignore
-    })
-    |> ignore
+    tag(row)
     row.show(at_once=true, fn() { host_name_c.get() != "" }, fn(from) {
       @sf.words_node(
         from,

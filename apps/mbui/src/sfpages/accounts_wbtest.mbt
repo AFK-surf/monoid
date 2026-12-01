@@ -3876,6 +3876,9 @@ test "profile detail header shows attached station tag and keeps 所在 station 
     assert_eq(t.first_line_faults(), [], msg="\{at}: first_line_faults")
     assert_eq(t.line_start_faults(), [], msg="\{at}: line_start_faults")
     assert_eq(t.audit(), [], msg="\{at}: audit")
+    t.click(Button, label="Willow")
+    t.run_for(@ui.move_most_ms)
+    assert_true(app.nav.top() == Setting(Station("ws1/st1")), msg="\{at}: station tag opens its details")
   }
   // Borrowed copy (`share.role == "user"`): header shows both current station and borrowed-from host note.
   let t_copy = setting_tester(Profile("ws1/st1", "bx"), 1280.0, mode="settings-profile-copy")
@@ -3895,10 +3898,11 @@ test "profile station header fits a long station name at 320pt and large text" {
   @sf.set_words(@sfbase.fill)
   let t = @ui.Tester::new(fn(_) {  }, w=320.0, h=480.0, platform=2)
   @ui.set_view_app(fn(root) {
-    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true)
+    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true, open_station=fn(_) { abort("unavailable station opened") })
   }, theme=@sf.ui_theme_now)
   t.set_font_scale(1.3)
   t.draw()
+  assert_true(t.query(Button, label=station_name) is None, msg="a station without an address is a plain tag")
   assert_true(t.find(host_name) is None, msg="the phone shows the source in its Station section")
   let boxes = t.words().filter(fn(x) { x.0 == station_name })
   assert_eq(boxes.length(), 1)
