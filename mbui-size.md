@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [97e0cd7bb](https://github.com/AFK-surf/monoid/commit/97e0cd7bb5cf77deaaca7a20c0ba9a3e1cfbbc9e) fix(replica): close carry/restore/export path esca | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.26 | 72.01 | 121.91 | 131.85 |
 | [649c39201](https://github.com/AFK-surf/monoid/commit/649c39201916ae7abc05a2a334bff05ebb22d251) fix(station): pass Claude instructions via file an | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.26 | 72.01 | 121.91 | 131.85 |
 | [39f790b20](https://github.com/AFK-surf/monoid/commit/39f790b208202f83a056be2cd15c7cafad35d8d1) refactor(station-main): collapse station_rig persi | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.26 | 72.01 | 121.91 | 131.85 |
 | [e2c52ef51](https://github.com/AFK-surf/monoid/commit/e2c52ef5169d9c619eed0640e61edff035bea21a) fix(core): hold `replaced` back while a station th | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.67 | 137.08 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9000453b4](https://github.com/AFK-surf/monoid/commit/9000453b420eb860dc13b2b9c6268eab97ddabb0) fix(pion-station): enforce fail-closed RigAdds vou | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.64 | 126.47 |
 | [2bfa81686](https://github.com/AFK-surf/monoid/commit/2bfa8168671c1e48da4d0c9856bc7a9dff87afec) ci(mbui): speed up mbui-ci macos job below 5-minut | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.64 | 126.47 |
 | [3dce3926e](https://github.com/AFK-surf/monoid/commit/3dce3926e57b6f61cf3c25f3e0ec4d640ef2ab01) fix(station): isolate tailRead line and coalesce i | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.54 | 126.47 |
-| [ac9c27073](https://github.com/AFK-surf/monoid/commit/ac9c27073e8795cb4425565514f9cdbb2df9a5cd) feat(station,core,mbui,cloud): add switch-to-monoi | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.54 | 126.47 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [97e0cd7bb](https://github.com/AFK-surf/monoid/commit/97e0cd7bb5cf77deaaca7a20c0ba9a3e1cfbbc9e) fix(replica): close carry/restore/export path esca | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59 |
 | [649c39201](https://github.com/AFK-surf/monoid/commit/649c39201916ae7abc05a2a334bff05ebb22d251) fix(station): pass Claude instructions via file an | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.11 |
 | [39f790b20](https://github.com/AFK-surf/monoid/commit/39f790b208202f83a056be2cd15c7cafad35d8d1) refactor(station-main): collapse station_rig persi | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.2 |
 | [e2c52ef51](https://github.com/AFK-surf/monoid/commit/e2c52ef5169d9c619eed0640e61edff035bea21a) fix(core): hold `replaced` back while a station th | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.13 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9000453b4](https://github.com/AFK-surf/monoid/commit/9000453b420eb860dc13b2b9c6268eab97ddabb0) fix(pion-station): enforce fail-closed RigAdds vou | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.07 |
 | [2bfa81686](https://github.com/AFK-surf/monoid/commit/2bfa8168671c1e48da4d0c9856bc7a9dff87afec) ci(mbui): speed up mbui-ci macos job below 5-minut | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.89 |
 | [3dce3926e](https://github.com/AFK-surf/monoid/commit/3dce3926e57b6f61cf3c25f3e0ec4d640ef2ab01) fix(station): isolate tailRead line and coalesce i | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.13 |
-| [ac9c27073](https://github.com/AFK-surf/monoid/commit/ac9c27073e8795cb4425565514f9cdbb2df9a5cd) feat(station,core,mbui,cloud): add switch-to-monoi | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.97 |
