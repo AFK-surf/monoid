@@ -731,6 +731,8 @@ pub enum PeerIdentity {
   AuthenticatedMember(station_api::Viewer, String)
   /// `(station_id, workspace, is_home)`.
   AuthenticatedStation(String, String, Bool)
+  /// Loopback-only owner identity for `STILLFAIL_LOCAL_ADMIN=1` on the agents' door (never from mesh peers).
+  LocalOwner(station_api::Viewer)
 }
 
 /// Authorization & cryptographic verification policy for `WholeApi`.
@@ -766,15 +768,7 @@ pub fn PeerAuthPolicy::set_home_workspace(self : PeerAuthPolicy, ws : String) ->
 }
 
 fn ws_allowed(allowed : Array[String], ws : String) -> Bool {
-  if ws.length() == 0 {
-    return false
-  }
-  for i in 0..<allowed.length() {
-    if allowed[i] == ws {
-      return true
-    }
-  }
-  false
+  ws.length() > 0 && station_common::str_array_contains(allowed, ws)
 }
 
 /// Strip optional `/admin/api` or `/api` prefix so `/admin/api/status`, `/admin/api/chats`,
@@ -2443,6 +2437,7 @@ fn WholeApi::authenticate_peer(
 ) -> Result[station_api::Viewer, station_http::HttpResponse] {
   match peer {
     PeerIdentity::Unknown => Err(station_api::json_error(403, "unauthenticated peer rejected"))
+    PeerIdentity::LocalOwner(viewer) => Ok(station_api::Viewer::{ ..viewer, home: true })
     PeerIdentity::AuthenticatedMember(viewer, key_id) => {
       if viewer.email.length() == 0 || viewer.workspace.length() == 0 {
         return Err(station_api::json_error(403, "incomplete member identity"))
