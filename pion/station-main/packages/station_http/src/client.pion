@@ -54,21 +54,6 @@ pub fn FetchOptions::get(url : String) -> FetchOptions {
   }
 }
 
-pub fn FetchOptions::post(url : String, body : Bytes) -> FetchOptions {
-  FetchOptions::{
-    method: "POST",
-    url: url,
-    headers: [],
-    body: Some(body),
-    timeout_ms: None,
-    stall_ms: None,
-    redirect: "manual",
-    proxy: None,
-    ca_pem: None,
-    entry: None,
-  }
-}
-
 /// Decoded HTTP response from `client/shell` `fetch`.
 pub struct FetchResponse {
   pub status : Int
@@ -116,18 +101,6 @@ pub struct WsOpenOptions {
   pub entry : Option[(String, Int)]
   pub binary : Bool
   pub control : Bool
-}
-
-pub fn WsOpenOptions::new(url : String) -> WsOpenOptions {
-  WsOpenOptions::{
-    url: url,
-    headers: [],
-    protocols: [],
-    timeout_ms: None,
-    entry: None,
-    binary: true,
-    control: true,
-  }
 }
 
 /// Decoded event from `client/shell` `ws.next`.

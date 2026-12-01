@@ -239,8 +239,8 @@ test "crypto_bridge: valid_key_id, endpoint_proof, tagged_sig_valid, record_sig_
   assert_true(endpoint_proof("ws_test_1", vec_owner_pub, "ep_abc", vec_ep_proof))
   assert_true(!endpoint_proof("ws_test_1", vec_owner_pub, "ep_wrong", vec_ep_proof))
 
-  assert_true(tagged_sig_valid(owner_id, vec_tag_sig, "stillfail-lock-bind/1", vec_tag_digest))
-  assert_true(!tagged_sig_valid(owner_id, vec_tag_sig, "other-tag/1", vec_tag_digest))
+  assert_true(tagged_sig_valid_with(owner_id, vec_tag_sig, "stillfail-lock-bind/1", vec_tag_digest, None))
+  assert_true(!tagged_sig_valid_with(owner_id, vec_tag_sig, "other-tag/1", vec_tag_digest, None))
 
   // Vault record_sig_valid
   let seed = match crypto::hex_to_bytes(vec_owner_seed) {
@@ -259,51 +259,11 @@ test "crypto_bridge: valid_key_id, endpoint_proof, tagged_sig_valid, record_sig_
     ("alg", form::Json::Str("Ed25519")),
     ("sig", form::Json::Str(sig_hex)),
   ])
-  assert_true(record_sig_valid(sig_json, "stillfail-vault/1", record_text))
-  assert_true(!record_sig_valid(sig_json, "stillfail-vault-item/1", record_text))
+  assert_true(record_sig_valid_with(sig_json, "stillfail-vault/1", record_text, None))
+  assert_true(!record_sig_valid_with(sig_json, "stillfail-vault-item/1", record_text, None))
 }
 
-test "lossless form::Json <-> js_json::JValue and base_codec::Json round-trip" {
-  // Construct JValue with: key order (z before a), safe max/min ints, emoji surrogate pair (😀 = D83D DE00),
-  // lone high surrogate (D800), lone low surrogate (DC00), and embedded NUL (0).
-  let tricky_units : Array[Int] = [0x61, 0x0000, 0xD83D, 0xDE00, 0xD800, 0x4E2D, 0xDC00, 0x62]
-  let orig = js_json::JValue::Obj([
-    (js_json::utf16_units("z_key"), js_json::JValue::Num(9007199254740991.0)),
-    (js_json::utf16_units("a_key"), js_json::JValue::Num(-9007199254740991.0)),
-    (js_json::utf16_units("surrogates"), js_json::JValue::Str(tricky_units)),
-    (js_json::utf16_units("arr"), js_json::JValue::Arr([js_json::JValue::Bool(true), js_json::JValue::Null])),
-  ])
-  let as_form = jvalue_to_form(orig)
-  let back = form_to_jvalue(as_form)
-  match back {
-    js_json::JValue::Obj(entries) => {
-      assert_true(entries.length() == 4)
-      // Key order preserved: z_key first, a_key second
-      assert_true(utf16_units_to_wtf8(entries[0].0) == "z_key")
-      assert_true(utf16_units_to_wtf8(entries[1].0) == "a_key")
-      match entries[0].1 {
-        js_json::JValue::Num(n) => assert_true(n == 9007199254740991.0)
-        _ => assert_true(false)
-      }
-      match entries[1].1 {
-        js_json::JValue::Num(n) => assert_true(n == -9007199254740991.0)
-        _ => assert_true(false)
-      }
-      match entries[2].1 {
-        js_json::JValue::Str(u) => {
-          assert_true(u.length() == tricky_units.length())
-          let mut i = 0
-          while i < tricky_units.length() {
-            assert_true(u[i] == tricky_units[i])
-            i = i + 1
-          }
-        }
-        _ => assert_true(false)
-      }
-    }
-    _ => assert_true(false)
-  }
-
+test "lossless form::Json <-> base_codec::Json round-trip" {
   // form::Json <-> base_codec::Json preserves key order and safe integer repr
   let f_obj = form::Json::Obj([
     ("b", form::Json::Num(42.0)),

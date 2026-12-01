@@ -178,19 +178,6 @@ pub fn PreviousProcess::poll(
   }
 }
 
-/// True when sessions may be taken up (either actually exited OR `PREVIOUS_LIMIT_MS` elapsed).
-pub fn PreviousProcess::is_gone(
-  self : PreviousProcess,
-  now_ms : Int64,
-  is_alive : (Int) -> Bool = is_pid_alive,
-) -> Bool {
-  match self.poll(now_ms, is_alive) {
-    PreviousStatus::Waiting => false
-    PreviousStatus::GoneTimedOut => true
-    PreviousStatus::Exited => true
-  }
-}
-
 /// Evaluate rig handover barrier: returns `PreviousStatus::Exited` when safe to take over,
 /// `PreviousStatus::Waiting` while within `limit_ms`, or `PreviousStatus::GoneTimedOut` when
 /// the previous process failed to exit in time (callers MUST fail loudly instead of overwriting `hub.json`).

@@ -1513,56 +1513,7 @@ pub fn Store::live_profile_of(
   }
 }
 
-/// O(1) borrowed-profile witness tracker (`station/src/move/station.ts` `#usesMayEnd`, `#9025`):
-/// maintains one known live witness session key per borrowed profile, skipping `pending`-only updates
-/// and self-healing witnesses via O(1) `live_profile_of` PK seeks.
-pub struct BorrowedProfileTracker {
-  witness : Map[String, Option[String]]
-  witness_pids : Array[String]
-  dirty_keys : Array[String]
-}
-
-pub fn BorrowedProfileTracker::new() -> BorrowedProfileTracker {
-  BorrowedProfileTracker::{ witness: Map::new(), witness_pids: [], dirty_keys: [] }
-}
-
-pub fn BorrowedProfileTracker::note_change(
-  self : BorrowedProfileTracker,
-  change_type : String,
-  session_key : String,
-  is_pending_only : Bool,
-) -> Unit {
-  if change_type == "session" && is_pending_only {
-    return ()
-  }
-  if change_type == "session" || change_type == "sessionRemoved" || change_type == "moved" {
-    let mut exists = false
-    for i in 0..<self.dirty_keys.length() {
-      if self.dirty_keys[i] == session_key {
-        exists = true
-        break
-      }
-    }
-    if !exists {
-      self.dirty_keys.push(session_key)
-    }
-  }
-}
-
-pub fn BorrowedProfileTracker::witness_of(self : BorrowedProfileTracker, pid : String) -> Option[String] {
-  match self.witness.get(pid) {
-    Some(w) => w
-    None => None
-  }
-}
-
 // ── Pending Handed tokens for stop-before-turn-start (`#8915`) ──
-
-pub struct HandedToken {
-  pub thread : Int64
-  pub n : Int64
-  pub apart : Bool
-}
 
 pub let HAS_PENDING_MESSAGE_SQL : String =
 "SELECT 1 FROM deliveries d INDEXED BY deliveries_pending " +

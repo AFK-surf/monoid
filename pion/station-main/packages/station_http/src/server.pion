@@ -35,10 +35,6 @@ pub fn ServerCallbacks::new(on_request : (HttpRequest) -> HandlerAction) -> Serv
   }
 }
 
-pub fn ServerCallbacks::from_router(router : Router) -> ServerCallbacks {
-  ServerCallbacks::new(fn(req : HttpRequest) -> HandlerAction { router.handle(req) })
-}
-
 enum ConnMode {
   ReadingHead
   ReadingFixedBody(http1::Request, Bytes, Int64, Array[Bytes], Int)
@@ -244,14 +240,6 @@ pub fn HttpServer::is_listening(self : HttpServer) -> Bool {
   self.listening
 }
 
-pub fn HttpServer::is_listen_pending(self : HttpServer) -> Bool {
-  self.listen_pending
-}
-
-pub fn HttpServer::is_closing(self : HttpServer) -> Bool {
-  self.closing
-}
-
 pub fn HttpServer::port(self : HttpServer) -> Int {
   self.listen_port
 }
@@ -275,14 +263,6 @@ pub fn HttpServer::abort_response(self : HttpServer, conn_id : Int, gen : Int64,
 
 pub fn HttpServer::active_connections(self : HttpServer) -> Int {
   self.conns.length()
-}
-
-pub fn HttpServer::total_accepted(self : HttpServer) -> Int64 {
-  self.total_accepted
-}
-
-pub fn HttpServer::total_requests(self : HttpServer) -> Int64 {
-  self.total_requests
 }
 
 fn HttpServer::has_pending_rx(self : HttpServer, conn_id : Int) -> Bool {
@@ -361,10 +341,6 @@ pub fn HttpServer::listen_loopback(self : HttpServer, port : Int) -> Unit {
 
 pub fn HttpServer::listen_fd(self : HttpServer, fd : Int) -> Unit {
   self.listen(ListenSource::InheritedFd(fd))
-}
-
-pub fn HttpServer::listen_unix(self : HttpServer, path : String) -> Unit {
-  self.listen(ListenSource::UnixPath(path))
 }
 
 fn HttpServer::start_accept(self : HttpServer, lid : Int) -> Unit {
@@ -499,18 +475,6 @@ fn HttpServer::close_listener_handle(self : HttpServer) -> Unit {
   }
 }
 
-/// Gracefully stop accepting new connections and immediately close all active connections.
-pub fn HttpServer::close(self : HttpServer) -> Unit {
-  self.closing = true
-  self.close_listener_handle()
-  let ids = self.conns.keys()
-  let mut i = 0
-  while i < ids.length() {
-    self.close_conn_silent(ids[i])
-    i = i + 1
-  }
-}
-
 /// Close with callbacks so active SSE/WS subscribers receive disconnect notifications.
 pub fn HttpServer::close_with_callbacks(self : HttpServer, callbacks : ServerCallbacks) -> Unit {
   self.closing = true
@@ -571,17 +535,6 @@ pub fn HttpServer::sweep_idle(
     wi = wi + 1
   }
   expired_http.length() + expired_ws.length()
-}
-
-fn has_header_named(headers : Array[http1::Header], name : String) -> Bool {
-  let mut i = 0
-  while i < headers.length() {
-    if ascii_eq_ci(headers[i].name, name) {
-      return true
-    }
-    i = i + 1
-  }
-  false
 }
 
 fn is_nonneg_decimal_ascii(s : String) -> Bool {
@@ -1577,34 +1530,6 @@ pub fn HttpServer::ws_send_binary(self : HttpServer, conn_id : Int, data : Bytes
   }
 }
 
-/// Send a WebSocket ping frame (payload <= 125 bytes) on an upgraded connection.
-pub fn HttpServer::ws_send_ping(
-  self : HttpServer,
-  conn_id : Int,
-  payload : Bytes,
-) -> Result[Bool, String] {
-  let frame = match encode_ws_ping(payload) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  let conn = match self.conns.get(conn_id) {
-    Some(c) => c
-    None => return Ok(false)
-  }
-  match conn.mode {
-    ConnMode::WebSocket(_) => {
-      if !self.enqueue_write(conn, frame) {
-        conn.mode = ConnMode::Closing
-        conn.close_after_flush = true
-        self.enqueue_pending_close(conn_id)
-        return Ok(false)
-      }
-      Ok(true)
-    }
-    _ => Ok(false)
-  }
-}
-
 /// Initiate RFC 6455 closing handshake: validates code/reason, rejects further `ws_send_*`,
 /// flushes the Close frame, and waits up to 5s for the peer's Close reply before closing TCP.
 pub fn HttpServer::ws_close(
@@ -1982,38 +1907,4 @@ pub fn HttpServer::tick(self : HttpServer, callbacks : ServerCallbacks) -> Bool 
   }
   let swept = self.sweep_idle(now, callbacks)
   progressed || swept > 0
-}
-
-/// Run one event-loop tick on the underlying `ShellMux`, dispatching HTTP/SSE/WS events,
-/// draining pipelined RX continuations, firing transient `tcp.accept` backoff retries,
-/// and sweeping idle keep-alive / WS closing-handshake timeouts.
-/// Note: `step` is intended for dedicated-mux callers; shared-mux event loops should use `next_wake_ms` + `tick`.
-/// Caller contract: `wait_ms` MUST be `<= self.limits.idle_timeout_ms` so idle sweeps run on time.
-pub fn HttpServer::step(
-  self : HttpServer,
-  wait_ms : Int64,
-  callbacks : ServerCallbacks,
-) -> Bool {
-  let mut progressed = self.tick(callbacks)
-  let mut eff_wait = wait_ms
-  match self.next_wake_ms() {
-    Some(w) => {
-      if w < eff_wait {
-        eff_wait = if w < 0L { 0L } else { w }
-      }
-    }
-    None => ()
-  }
-  let mux_progressed = self.mux.step(
-    eff_wait,
-    fn(_line : String) -> Unit {},
-    fn() -> Unit {},
-    fn(tok : builders_core::MuxToken, done : host_shim::ShellDone) -> Unit {
-      let _ = self.handle_done(tok, done, callbacks)
-    },
-  )
-  if self.tick(callbacks) {
-    progressed = true
-  }
-  progressed || mux_progressed
 }

@@ -189,11 +189,4 @@ test "w17b2_schema_indexes_and_sql_constants" {
   expect(str_contains(LIVE_PROFILE_OF_SESSION_SQL, "WHERE s.key = ?1"), "LIVE_PROFILE_OF_SESSION O(1)")
   expect(str_contains(PENDING_HANDED_MESSAGES_SQL, "deliveries_pending"), "PENDING_HANDED_MESSAGES indexed")
   expect(str_contains(PENDING_HANDED_LETTERS_SQL, "letter_deliveries_pending"), "PENDING_HANDED_LETTERS indexed")
-
-  let tracker = BorrowedProfileTracker::new()
-  // Pending-only session update is ignored (#9025)
-  tracker.note_change("session", "s1", true)
-  expect(tracker.witness_of("p1") is None, "initial witness is None")
-  let tok = HandedToken::{ thread: 1L, n: 2L, apart: false }
-  expect(tok.thread == 1L && tok.n == 2L && !tok.apart, "HandedToken fields")
 }

@@ -66,14 +66,6 @@ pub fn AcceptLoop::register_alpn(self : AcceptLoop, alpn : String, handler_tag :
   self.routes.set(alpn, handler_tag)
 }
 
-pub fn AcceptLoop::active_count(self : AcceptLoop) -> Int {
-  self.active.length()
-}
-
-pub fn AcceptLoop::last_relay_reach_ms(self : AcceptLoop) -> Option[Int64] {
-  self.last_relay_reach_ms
-}
-
 pub fn AcceptLoop::on_accepted(self : AcceptLoop, meta : ConnMeta) -> AcceptAction {
   if self.shutting_down {
     return AcceptAction::Reject(
@@ -147,32 +139,6 @@ pub fn AcceptLoop::on_served(self : AcceptLoop, conn_id : Int64) -> Option[Close
       }
     }
   }
-}
-
-/// Begin shutdown and return close directives for all remaining active connections.
-pub fn AcceptLoop::shutdown(self : AcceptLoop) -> Array[CloseDirective] {
-  self.shutting_down = true
-  let out : Array[CloseDirective] = []
-  let keys = self.active.keys()
-  for i in 0..<keys.length() {
-    let cid = keys[i]
-    match self.active.get(cid) {
-      Some(ac) => {
-        if !ac.handler_closed {
-          out.push(
-            CloseDirective::{
-              conn_id: cid,
-              code: 0,
-              reason: self.config.closing_reason,
-            },
-          )
-        }
-      }
-      None => ()
-    }
-  }
-  self.active = Map::new()
-  out
 }
 
 // ── Zero-payload packet storm detector (mirrors `station/src/mesh/storms.ts`) ──

@@ -494,38 +494,3 @@ pub fn shared_repo_config_pairs() -> Array[(String, String)] {
 /// Hard upper bound on distinct profiles tried for `model_unsupported` within a single turn
 /// (1:1 with `station/src/sessions/accounts.ts` `MODEL_UNSUPPORTED_TRIED_MOST`).
 pub let MODEL_UNSUPPORTED_TRIED_MOST : Int = 16
-
-/// Picks the next eligible profile id for a same-turn `model_unsupported` failover:
-/// - Returns `None` when the session is pinned (`pinned == true`) or the per-turn retry cap
-///   (`MODEL_UNSUPPORTED_TRIED_MOST`) has been reached.
-/// - Excludes `current_profile` and every profile already in `tried`, preventing retry loops.
-/// - Picks the first eligible candidate id in `eligible_ids` not excluded.
-pub fn pick_model_unsupported_fallback(
-  eligible_ids : Array[String],
-  current_profile : String,
-  tried : Array[String],
-  pinned : Bool,
-) -> Option[String] {
-  if pinned {
-    return None
-  }
-  let excluded : Map[String, Bool] = Map::new()
-  for i in 0..<tried.length() {
-    if tried[i].length() > 0 {
-      excluded.set(tried[i], true)
-    }
-  }
-  if current_profile.length() > 0 {
-    excluded.set(current_profile, true)
-  }
-  if excluded.length() > MODEL_UNSUPPORTED_TRIED_MOST {
-    return None
-  }
-  for i in 0..<eligible_ids.length() {
-    let cid = eligible_ids[i]
-    if cid.length() > 0 && excluded.get(cid) is None {
-      return Some(cid)
-    }
-  }
-  None
-}

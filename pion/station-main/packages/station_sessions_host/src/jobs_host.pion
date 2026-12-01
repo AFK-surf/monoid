@@ -209,17 +209,6 @@ pub fn JobsHost::track_running(self : JobsHost, id : String, pgid : Int) -> Unit
   }
 }
 
-pub fn JobsHost::is_running(self : JobsHost, id : String) -> Bool {
-  match self.running.get(id) {
-    Some(_) => true
-    None => false
-  }
-}
-
-pub fn JobsHost::running_count(self : JobsHost) -> Int {
-  self.running.keys().length()
-}
-
 /// Return a snapshot of all currently tracked running jobs (for `grace` and `endLeftBehind` pgid protection).
 pub fn JobsHost::running_snapshot(self : JobsHost) -> Array[RunningJob] {
   let out : Array[RunningJob] = []
@@ -231,22 +220,6 @@ pub fn JobsHost::running_snapshot(self : JobsHost) -> Array[RunningJob] {
     }
   }
   out
-}
-
-/// Return `true` iff any currently tracked running job owns process group `pgid` (`jobs.ts:826` `leftBehind`).
-pub fn JobsHost::has_running_pgid(self : JobsHost, pgid : Int) -> Bool {
-  let keys = self.running.keys()
-  for i in 0..<keys.length() {
-    match self.running.get(keys[i]) {
-      Some(r) => {
-        if r.pgid == pgid {
-          return true
-        }
-      }
-      None => ()
-    }
-  }
-  false
 }
 
 pub fn JobsHost::on_db_epoch_changed(self : JobsHost) -> Unit {

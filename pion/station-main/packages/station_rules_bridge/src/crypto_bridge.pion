@@ -52,20 +52,6 @@ fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
   out
 }
 
-fn bytes_eq(a : Bytes, b : Bytes) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  let mut i = 0
-  while i < a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-    i = i + 1
-  }
-  true
-}
-
 fn bytes_prefix_eq(buf : Bytes, expected : Bytes) -> Bool {
   if buf.length() < expected.length() {
     return false
@@ -86,10 +72,6 @@ fn bytes_to_string_raw(b : Bytes) -> String {
 
 pub fn sha256_bytes(data : Bytes) -> Bytes {
   crypto::sha256(data)
-}
-
-pub fn sha256_hex_bytes(data : Bytes) -> String {
-  crypto::sha256_hex(data)
 }
 
 pub fn sha256_hex_str(s : String) -> String {
@@ -378,16 +360,6 @@ pub fn sig_valid_with(
   }
 }
 
-pub fn sig_valid(
-  sig : form::Json,
-  hash : String,
-  origins : Array[String],
-  rp_id : String,
-  passkey : Bool,
-) -> Bool {
-  sig_valid_with(sig, hash, origins, rp_id, passkey, None)
-}
-
 /// Whether a device's base key (`base`, 64-hex Ed25519) proves `endpoint` in workspace `ws`.
 pub fn endpoint_proof_with(
   ws : String,
@@ -428,10 +400,6 @@ pub fn tagged_sig_valid_with(
     Some(msg) => signature_ok_with(key, sig_bytes, msg, verify_fn, der=false)
     None => false
   }
-}
-
-pub fn tagged_sig_valid(key : String, sig_hex : String, tag : String, digest_hex : String) -> Bool {
-  tagged_sig_valid_with(key, sig_hex, tag, digest_hex, None)
 }
 
 /// Whether `sig` is its key's valid signature over `"<tag>\0"` || `sha256(text)` (vault records).
@@ -481,10 +449,6 @@ pub fn record_sig_valid_with(
   signature_ok_with(key_id, sig_bytes, msg, verify_fn, der=false)
 }
 
-pub fn record_sig_valid(sig : form::Json, tag : String, text : String) -> Bool {
-  record_sig_valid_with(sig, tag, text, None)
-}
-
 // ── Native `lock::Crypto` and `vault::Crypto` providers ──
 
 pub fn lock_crypto_with(
@@ -519,18 +483,10 @@ pub fn vault_crypto_with(
   }
 }
 
-pub fn vault_crypto() -> vault::Crypto {
-  vault_crypto_with(None)
-}
-
 // ── High-level lock & form wrappers (1:1 with `shared/lock.ts` and `lock-form.ts`) ──
 
 pub fn canonical(v : form::Json) -> Result[String, String] {
   form::canonical(v)
-}
-
-pub fn entry_text(e : form::Json) -> Result[String, String] {
-  form::entry_text(e)
 }
 
 pub fn entry_hash(e : form::Json) -> Result[String, lock::LockError] {
@@ -727,15 +683,4 @@ pub fn state4_moved(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> lock::State4 {
   lock::state4_moved(ws, chain, chains, bodies, now, lock_crypto_with(verify_fn))
-}
-
-pub fn roster_moved(
-  ws : String,
-  chain : Array[form::Json],
-  chains : Array[Array[form::Json]],
-  bodies : Array[form::Json],
-  without : Array[String] = [],
-  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
-) -> lock::Roster {
-  lock::roster_moved(ws, chain, chains, bodies, without, lock_crypto_with(verify_fn))
 }
