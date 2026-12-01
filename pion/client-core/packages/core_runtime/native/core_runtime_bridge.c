@@ -3,7 +3,11 @@
 // wiring native event-driven wake (`mb_core_register_wake` / `mb_core_wake`),
 // and forwarding screen/media callbacks directly in pure C without touching the Pion heap.
 
+#ifdef _MSC_VER
+#include "win_pthread.h" // pion/base/packages/shell/native: no <pthread.h> or clock_gettime in the MSVC runtime
+#else
 #include <pthread.h>
+#endif
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -628,10 +632,18 @@ int64_t pion_core_wall_now_ms(void) {
 int32_t pion_core_utc_offset_min(int64_t ms) {
     time_t sec = (time_t)(ms / 1000LL);
     struct tm lt;
+#ifdef _WIN32
+    // No `tm_gmtoff`: the local broken-down time read back as UTC is `sec` plus the offset (DST included).
+    if (localtime_s(&lt, &sec) != 0) {
+        return 0;
+    }
+    return (int32_t)((_mkgmtime(&lt) - sec) / 60);
+#else
     if (localtime_r(&sec, &lt) == NULL) {
         return 0;
     }
     return (int32_t)(lt.tm_gmtoff / 60L);
+#endif
 }
 
 // Exported by `packages/core_runtime/src/core_runtime.pion` (`pub extern "C" fn`; Pion `Int` is `int32_t`).

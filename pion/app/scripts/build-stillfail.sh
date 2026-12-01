@@ -12,12 +12,17 @@
 #   PIONC              Path to pionc binary (default: pionc on PATH or ~/.pion/bin/pionc)
 #   STILLFAIL_SHELL_DIR Directory containing prebuilt libstillfail_shell.{a,so,lib}
 #   BUILD_MODE         --release (default) or --dev
+#   PIONC_JOBS         pionc --jobs (default: pionc's own)
 set -eu
+# shellcheck disable=SC2086 # BUILD_MODE carries pionc flags
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
 BUILD_MODE="${BUILD_MODE:---release}"
+if [ -n "${PIONC_JOBS:-}" ]; then
+  BUILD_MODE="$BUILD_MODE --jobs $PIONC_JOBS"
+fi
 
 usage() {
   echo "usage: $0 <macos|ios-sim|ios|linux|windows|android|web> [out_path]" >&2
@@ -66,7 +71,7 @@ case "$PLATFORM" in
     mkdir -p "$(dirname "$OUT")"
     SHELL_DIR="$(resolve_shell_dir shell-apple "$SHELL_TARGET")"
     LIBRARY_PATH="$SHELL_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-      "$PIONC_BIN" build "$BUILD_MODE" "$APP_DIR/packages/stillfail_host" \
+      "$PIONC_BIN" build $BUILD_MODE "$APP_DIR/packages/stillfail_host" \
       -l stillfail_shell \
       -o "$OUT"
     echo "Built pure-Pion macOS client: $OUT"
@@ -85,7 +90,7 @@ case "$PLATFORM" in
     OUT="${OUT_ARG:-$DEFAULT_OUT}"
     mkdir -p "$(dirname "$OUT")"
     SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
-    "$PIONC_BIN" build "$BUILD_MODE" \
+    "$PIONC_BIN" build $BUILD_MODE \
       --target "$PION_TARGET" \
       --sysroot "$SDK_PATH" \
       --emit-staticlib "$OUT" \
@@ -104,7 +109,7 @@ case "$PLATFORM" in
     mkdir -p "$(dirname "$OUT")"
     SHELL_DIR="$(resolve_shell_dir shell "$SHELL_TARGET")"
     LIBRARY_PATH="$SHELL_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-      "$PIONC_BIN" build "$BUILD_MODE" "$APP_DIR/packages/stillfail_host" \
+      "$PIONC_BIN" build $BUILD_MODE "$APP_DIR/packages/stillfail_host" \
       -l stillfail_shell \
       -o "$OUT"
     echo "Built pure-Pion Linux client: $OUT (run with LD_LIBRARY_PATH=$SHELL_DIR)"
@@ -113,7 +118,9 @@ case "$PLATFORM" in
   windows)
     OUT="${OUT_ARG:-$OUT_ROOT/libstillfail_win_x64.a}"
     mkdir -p "$(dirname "$OUT")"
-    "$PIONC_BIN" build "$BUILD_MODE" \
+    # invar's Windows host is MSVC-ABI C++ (WRL, WebView2): compile everything with clang for x86_64-pc-windows-msvc
+    # (MinGW gcc lacks those headers) after invar's packages/host/tools/fetch-webview2.sh.
+    CC="${CC:-clang}" CXX="${CXX:-clang++}" "$PIONC_BIN" build $BUILD_MODE \
       --target amd64_win \
       --emit-staticlib "$OUT" \
       "$APP_DIR/packages/stillfail_host"
@@ -128,12 +135,14 @@ case "$PLATFORM" in
       SYSROOT_ARGS="--sysroot $ANDROID_NDK_SYSROOT"
     fi
     # shellcheck disable=SC2086
-    "$PIONC_BIN" build "$BUILD_MODE" \
+    # invar's android_host.c starts the app through `invar_main` (`Java_dev_invar_Native_start`).
+    "$PIONC_BIN" build $BUILD_MODE \
       --target android_arm64 \
+      --entry-symbol invar_main \
       $SYSROOT_ARGS \
       --emit-staticlib "$OUT" \
       "$APP_DIR/packages/stillfail_host"
-    echo "Built pure-Pion Android arm64 staticlib: $OUT (link with libstillfail_shell.so in Android JNI build)"
+    echo "Built pure-Pion Android arm64 staticlib: $OUT (link into the JNI library with libpionrt, libstillfail_shell.so and -Wl,-Bsymbolic: scripts/check-native-host.sh android)"
     ;;
 
   web)
@@ -142,7 +151,7 @@ case "$PLATFORM" in
     # (pion/app/web), and packages/stillfail_web built to wasm32.
     OUT="${OUT_ARG:-$OUT_ROOT/web}"
     mkdir -p "$OUT"
-    "$PIONC_BIN" build "$BUILD_MODE" \
+    "$PIONC_BIN" build $BUILD_MODE \
       --target wasm32 \
       "$APP_DIR/packages/stillfail_web" \
       -o "$OUT/stillfail_web.wasm"
