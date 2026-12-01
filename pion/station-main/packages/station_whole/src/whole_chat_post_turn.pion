@@ -82,7 +82,7 @@ fn deliver_job_notice_to_session(
 }
 
 fn chat_post_receipt(internal : Bool, address : String, tid : Int64, n : Int64, ts : String, session : String, kind : Option[String], args : base_codec::Json) -> String {
-  if !internal {
+  if !internal || kind.is_none() {
     let fields = [
       ("thread", base_codec::json_int64(tid)),
       ("n", base_codec::json_int64(n)),
