@@ -81,8 +81,8 @@ pub fn surface_here(surface : String, connects : Map[String, String]) -> String 
     return surface
   }
   let b = surface.to_bytes()
-  let prefix = slice_bytes(b, 0, at + 1)
-  let id = slice_bytes(b, at + 1, b.length())
+  let prefix = station_common::slice_bytes_str(b, 0, at + 1)
+  let id = station_common::slice_bytes_str(b, at + 1, b.length())
   match connects.get(id) {
     Some(mapped) => prefix + mapped
     None => surface
@@ -105,8 +105,8 @@ pub fn bump_ts(ts : String) -> String {
   if i == n {
     return ts + "1"
   }
-  let prefix = slice_bytes(b, 0, i)
-  let digits = slice_bytes(b, i, n)
+  let prefix = station_common::slice_bytes_str(b, 0, i)
+  let digits = station_common::slice_bytes_str(b, i, n)
   let db = digits.to_bytes()
   let out = Bytes::new(db.length())
   let mut carry = 1
@@ -123,9 +123,9 @@ pub fn bump_ts(ts : String) -> String {
     k = k - 1
   }
   if carry > 0 {
-    prefix + "1" + slice_bytes(out, 0, out.length())
+    prefix + "1" + station_common::slice_bytes_str(out, 0, out.length())
   } else {
-    prefix + slice_bytes(out, 0, out.length())
+    prefix + station_common::slice_bytes_str(out, 0, out.length())
   }
 }
 
@@ -134,7 +134,7 @@ pub fn moved_path(path : String, from_data : String, to_data : String) -> String
   if from_data.length() == 0 || from_data == to_data {
     return path
   }
-  let f = if str_has_suffix(from_data, "/") {
+  let f = if station_common::str_has_suffix(from_data, "/") {
     str_slice_bytes(from_data, 0, from_data.to_bytes().length() - 1)
   } else {
     from_data
@@ -143,9 +143,9 @@ pub fn moved_path(path : String, from_data : String, to_data : String) -> String
     return to_data
   }
   let f_slash = f + "/"
-  if str_has_prefix(path, f_slash) {
+  if path.starts_with(f_slash) {
     let rest = str_slice_bytes(path, f_slash.to_bytes().length(), path.to_bytes().length())
-    let base = if str_has_suffix(to_data, "/") { to_data } else { to_data + "/" }
+    let base = if station_common::str_has_suffix(to_data, "/") { to_data } else { to_data + "/" }
     return base + rest
   }
   path

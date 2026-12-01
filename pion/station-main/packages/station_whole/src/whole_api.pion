@@ -30,16 +30,6 @@ import "station_store"
 import "station_sys"
 import "station_common"
 
-pub fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
-  match lang {
-    station_api::Lang::Zh => station_ops::Lang::Zh
-    station_api::Lang::ZhTw => station_ops::Lang::ZhTw
-    station_api::Lang::En => station_ops::Lang::En
-    station_api::Lang::Ja => station_ops::Lang::Ja
-    station_api::Lang::Ko => station_ops::Lang::Ko
-  }
-}
-
 fn config_error_to_api_error(e : station_ops::ConfigError) -> station_api::ApiError {
   match e {
     station_ops::ConfigError::InvalidJson(inv) => api_bad(inv.message)
@@ -415,6 +405,7 @@ pub fn build_overview_with_counts(
   disk_total_bytes : Option[Int64] = None,
   path_sep : String = "/",
   os_name : String = "",
+  connect_status_of : Option[(String) -> Option[(String, Option[String])]] = None,
 ) -> base_codec::Json {
   let raw_cfg = read_config_raw(cfg_opt)
   let raw_profiles = jarr_field(raw_cfg, "profiles")
@@ -575,7 +566,7 @@ pub fn build_overview_with_counts(
     }),
     reached: true,
     built_at: base_in.built_at,
-    connects: base_in.connects,
+    connects: build_connect_overview_inputs(raw_cfg, viewer, home_ws_str, connect_status_of),
     profiles: profile_inputs,
     mcp_servers: mcp_servers_in,
     backup_s3: base_in.backup_s3,
@@ -681,6 +672,7 @@ fn build_whole_overview(
     disk_total_bytes=disk_parsed.total,
     path_sep=path_sep,
     os_name=os_name,
+    connect_status_of=hooks.connect_status_of,
   )
   let ov_out = match hooks.copies_restoring_json {
     Some(f) => match f(viewer.workspace) {

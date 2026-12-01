@@ -1,0 +1,151 @@
+// Unit tests for shared `DeviceTools`, `BgSyncState` / `ModelCatalogStore`, and `#jobs` store helpers.
+
+import "base_codec"
+import "station_cloud"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn assert(cond : Bool) -> Unit {
+  if !cond {
+    abort("assertion failed")
+  }
+}
+
+fn make_test_cloud(provider : Option[station_cloud::Provider], workspace : String, gateway : Option[String]) -> station_cloud::CloudStore {
+  let mem_fs = MemCloudFs::new()
+  let prov_field = match provider {
+    Some(station_cloud::Provider::Comma) => "\"provider\":\"comma\","
+    Some(station_cloud::Provider::Stillfail) => "\"provider\":\"stillfail\","
+    None => ""
+  }
+  let gw_field = match gateway {
+    Some(g) => "\"gateway_keys\":[\"" + g + "\"],"
+    None => ""
+  }
+  let cloud_json = "{" + prov_field + gw_field + "\"origin\":\"https://app.still.fail\",\"workspace\":\"" + workspace + "\",\"workspace_name\":\"Home\",\"station\":\"st-1\",\"name\":\"st-1\",\"relay_url\":\"https://relay.example.com\",\"relay_urls\":[],\"grant_keys\":{},\"revocations\":[],\"peers\":[],\"joined\":[]}"
+  mem_fs.files.set("/mem/mesh/cloud.json", cloud_json)
+  station_cloud::CloudStore::open("/mem", mem_fs.as_fs())
+}
+
+test "DeviceTools: admission shared between presence and ALPN" {
+  let cloud = make_test_cloud(Some(station_cloud::Provider::Comma), "w1", Some("gw-1"))
+  let cfg_full = base_codec::json_obj([("tools", base_codec::json_obj([("access", base_codec::json_str("full"))]))])
+  let cfg_read = base_codec::json_obj([("tools", base_codec::json_obj([("access", base_codec::json_str("read"))]))])
+  let req_list = base_codec::json_obj([
+    ("op", base_codec::json_str("process.list")),
+    ("context", base_codec::json_obj([("workspace", base_codec::json_str("w1"))])),
+    ("args", base_codec::json_obj([])),
+  ])
+  let req_start = base_codec::json_obj([
+    ("op", base_codec::json_str("process.start")),
+    ("context", base_codec::json_obj([("workspace", base_codec::json_str("w1"))])),
+    ("args", base_codec::json_obj([("command", base_codec::json_str("echo hi"))])),
+  ])
+  // Presence (no remote_id) allows process.list under read and process.start under full.
+  assert(validate_device_tools_admission(cloud, cfg_read, req_list, None) is Ok(_))
+  assert(validate_device_tools_admission(cloud, cfg_read, req_start, None) is Err(_))
+  assert(validate_device_tools_admission(cloud, cfg_full, req_start, None) is Ok(_))
+  // ALPN checks gateway_keys.
+  assert(validate_device_tools_admission(cloud, cfg_full, req_list, Some("gw-1")) is Ok(_))
+  assert(validate_device_tools_admission(cloud, cfg_full, req_list, Some("gw-bad")) is Err(_))
+}
+
+test "DeviceTools: EventDomain::DeviceTools is registered and disjoint" {
+  let base = event_domain_base(EventDomain::DeviceTools)
+  assert(base == (27L << 32))
+  assert(event_domain_name(EventDomain::DeviceTools) == "device_tools")
+  assert(encode_event_id(EventDomain::DeviceTools, 1L) == Ok(base + 1L))
+}
+
+test "BgSyncState: cloud_supports_model_catalog gates on stillfail provider" {
+  let sf = make_test_cloud(Some(station_cloud::Provider::Stillfail), "w1", None)
+  let sf_default = make_test_cloud(None, "w1", None)
+  let comma = make_test_cloud(Some(station_cloud::Provider::Comma), "w1", None)
+  assert(cloud_supports_model_catalog(sf))
+  assert(cloud_supports_model_catalog(sf_default))
+  assert(!cloud_supports_model_catalog(comma))
+}
+
+test "BgSyncState: apply_model_catalog_json populates ModelCatalogStore" {
+  let store = station_drivers::ModelCatalogStore::new()
+  let models_j = base_codec::json_obj([
+    (
+      "claude-opus-5-5",
+      base_codec::json_obj([
+        ("name", base_codec::json_str("Claude Opus 5.5")),
+        ("maker", base_codec::json_str("anthropic")),
+        ("reasoning", base_codec::json_bool(true)),
+        ("efforts", base_codec::json_arr([base_codec::json_str("low"), base_codec::json_str("high")])),
+        ("context", base_codec::json_int(200000)),
+        ("output", base_codec::json_int(32000)),
+        ("cost", base_codec::json_obj([("input", base_codec::json_num(15.0)), ("output", base_codec::json_num(75.0))])),
+      ]),
+    ),
+  ])
+  let n = apply_model_catalog_json(store, models_j)
+  assert(n == 1)
+  match store.facts("claude-opus-5-5") {
+    Some(f) => {
+      assert(f.name == Some("Claude Opus 5.5"))
+      assert(f.maker == Some("anthropic"))
+      assert(f.efforts.length() == 2)
+      assert(f.context == Some(200000))
+      match f.cost {
+        Some(c) => {
+          assert(c.input == 15.0)
+          assert(c.output == 75.0)
+        }
+        None => assert(false)
+      }
+    }
+    None => assert(false)
+  }
+}
+
+fn make_test_job(id : String, port : Option[Int], state : station_jobs::JobState, started_at : Int64) -> station_jobs::JobRecord {
+  station_jobs::JobRecord::{
+    id: id,
+    session: "chat:c1",
+    name: id,
+    command: "sleep 1",
+    cwd: "/tmp",
+    port: port,
+    token: "tok-" + id,
+    state: state,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: started_at,
+    ended_at: None,
+    restarts: 0,
+    log_path: "/tmp/" + id + ".log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(started_at),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+}
+
+test "jobs store helpers: find_job_at_port includes exited services and append_job_notice_bounded caps at JOB_NOTICES_KEEP" {
+  let j_stopped = make_test_job("j-stopped", Some(8080), station_jobs::JobState::Stopped, 300L)
+  let j_exited = make_test_job("j-exited", Some(8080), station_jobs::JobState::Exited, 200L)
+  let j_running = make_test_job("j-running", Some(8080), station_jobs::JobState::Running, 100L)
+  match find_job_at_port([j_stopped, j_exited, j_running], 8080) {
+    Some(best) => assert(best.id == "j-exited")
+    None => assert(false)
+  }
+  assert(find_job_at_port([j_stopped], 8080) is None)
+  let rec = make_test_job("j-n", None, station_jobs::JobState::Running, 100L)
+  for i in 0..<(station_store::JOB_NOTICES_KEEP + 10) {
+    append_job_notice_bounded(rec, i.to_int64(), "n-" + i.to_string())
+  }
+  assert(rec.notices.length() == station_store::JOB_NOTICES_KEEP)
+  assert(rec.notices[0].text == "n-10")
+  assert(rec.notices[rec.notices.length() - 1].text == "n-59")
+}

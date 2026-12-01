@@ -512,16 +512,7 @@ pub fn remote_task_id(
 
 /// Returns `true` iff `s` is a 64-char lowercase hex string (`remote_target.mbt:444`).
 pub fn is_hex64(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let b = s.code_unit_at(i) & 0xFF
-    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) {
-      return false
-    }
-  }
-  true
+  station_common::is_lower_hex_len(s, 64)
 }
 
 pub fn derive_mirror_name(dir : String, claimed : Map[String, String]) -> String {

@@ -198,6 +198,9 @@ fn WholeDaemonRuntime::start_threads(self : WholeDaemonRuntime, s : Scope) -> Un
   let interactive = read_threads_wanted()
   match self.state_opt {
     Some(st) => {
+      st.core.api.hooks.connect_status_of = Some(fn(cid : String) -> Option[(String, Option[String])] {
+        st.connects.status_pair(cid)
+      })
       let db_path = st.core.store.db_path
       let data_dir = st.core.agents.config.data_dir
       let sep = st.core.agents.jobs.fs.sep
@@ -628,7 +631,7 @@ fn WholeDaemonRuntime::on_loop_step(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         if st.mcp_srv.is_listening() && st.sessions_host.is_ready() {
           let mport = st.mcp_srv.port()
           st.core.agents.config.mcp_port = mport
-          st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/job-notify"
+          st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/jobs/notify"
           ctx.mark_role_ready()
           if ctx.announce_mcp_port(mport) {
             st.mcp_announced = true
