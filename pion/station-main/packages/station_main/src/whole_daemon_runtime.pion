@@ -331,21 +331,12 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         replica_daemon_on_cloud_changed(st, host_shim::now_ms())
         return
       }
-      if st.sessions_host.handle_sys_event(ctx, st, ev_id, sev) {
-        return
-      }
-      if handle_peer_inbound_sys_event(ctx, st, ev_id, sev) {
-        return
-      }
-      if st.memory_sync.handle_sys_event(ev_id, sev, st.core.config.home_workspace, host_shim::now_ms()) {
-        return
-      }
-      if upd_restore_handle_sys_event(ctx, st, ev_id, sev) {
-        return
-      }
-      if replica_daemon_handle_sys_event(ctx, st, ev_id, sev) {
-        return
-      }
+      if st.remote_dedup.handle_sys_event(ev_id, sev, st.core.remote, fn() -> Bool { station_ops::is_disk_low(ctx.data) }, fn(m : String) -> Unit { ctx.log(m) }) { return }
+      if st.sessions_host.handle_sys_event(ctx, st, ev_id, sev) { return }
+      if handle_peer_inbound_sys_event(ctx, st, ev_id, sev) { return }
+      if st.memory_sync.handle_sys_event(ev_id, sev, st.core.config.home_workspace, host_shim::now_ms()) { return }
+      if upd_restore_handle_sys_event(ctx, st, ev_id, sev) { return }
+      if replica_daemon_handle_sys_event(ctx, st, ev_id, sev) { return }
       match sev {
         station_sys::SysEvent::FsyncDone(rc) => {
           if on_mcp_fsync_done(st.mcp_srv, st.mcp_cb, st.mcp_pending, st.core.agents.jobs.fs, ev_id, rc) {
@@ -712,13 +703,13 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
           }
         }),
         fn(w_ms : Int64, low_disk : Bool, disk_total : Int64) -> Unit {
+          if low_disk { st.remote_dedup.cancel_all() }
           let _ = st.core.agents.jobs.upkeep(w_ms)
           let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total), disk_still_low=if low_disk { Some(fn() -> Bool { station_ops::is_disk_low(ctx.data) }) } else { None })
         },
-        on_runners=Some(fn(w_ms : Int64) -> Unit {
-          sweep_whole_runners_os(ctx, st, w_ms)
-        }),
+        on_runners=Some(fn(w_ms : Int64) -> Unit { sweep_whole_runners_os(ctx, st, w_ms) }),
       )
+      st.remote_dedup.on_sweep_or_pressure(st.core.remote, now, wall, false, fn() -> Bool { station_ops::is_disk_low(ctx.data) })
       flush_status_watchers(ctx, st, now)
       // Enforce hard monotonic deadlines on all in-flight `WaitingAsyncOp` and `WaitingLinkPreview` streams.
       let async_sids = st.admin_streams.keys()
@@ -1111,6 +1102,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
   match self.state_opt {
     Some(st) => {
       if st.core.ready && !st.handover_exported { events_handover_export(ctx, st.core) }
+      st.remote_dedup.shutdown()
       st.secret_runs.shutdown(ctx.mux_role)
       st.memory_sync.shutdown(MemoryRpcTransport::from_daemon(ctx))
       st.peer_inbound.shutdown()

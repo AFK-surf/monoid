@@ -1,0 +1,158 @@
+// Deterministic unit tests for `RemoteDedupController` and `RemoteManager::quiet_dedup_roots_by_workspace`
+// (zero C FFI dependency: injectable `RemoteDedupHooks` + in-memory `FsPort`).
+
+import "station_jobs"
+import "station_sys"
+
+fn make_dedup_mem_fs() -> station_jobs::FsPort {
+  let dirs : Map[String, Bool] = Map::new()
+  let files : Map[String, String] = Map::new()
+  let base = test_noop_fs()
+  station_jobs::FsPort::{
+    sep: "/",
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      if dirs.contains(p) {
+        Some(station_jobs::FsStat::{ kind: "dir", size: 0L, executable: true, mode: 493, mtime_ms: 1000L, dev: 1L, ino: 1L })
+      } else if files.contains(p) {
+        Some(station_jobs::FsStat::{ kind: "file", size: 16L, executable: false, mode: 420, mtime_ms: 1000L, dev: 1L, ino: 2L })
+      } else {
+        None
+      }
+    },
+    lstat_err: base.lstat_err,
+    stat: base.stat,
+    read_dir: base.read_dir,
+    read_file: fn(p : String) -> Option[String] { files.get(p) },
+    read_bytes: base.read_bytes,
+    read_range: base.read_range,
+    write_file: fn(p : String, s : String) -> Bool { files.set(p, s); true },
+    write_bytes: base.write_bytes,
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, _a : Bool) -> Bool {
+      files.set(p, bytes_to_str_local(b, b.length()))
+      true
+    },
+    append_file: base.append_file,
+    truncate_in_place: base.truncate_in_place,
+    rename: fn(a : String, b : String) -> Bool {
+      match files.get(a) {
+        Some(v) => { files.set(b, v); files.remove(a) }
+        None => ()
+      }
+      true
+    },
+    remove_file: fn(p : String) -> Bool { files.remove(p); true },
+    rmdir: base.rmdir,
+    remove_dir_all: base.remove_dir_all,
+    mkdir_p: fn(p : String) -> Bool { dirs.set(p, true); true },
+    readlink: base.readlink,
+    realpath: base.realpath,
+    chmod: base.chmod,
+    clone_file: None,
+    exists: fn(p : String) -> Bool { dirs.contains(p) || files.contains(p) },
+    now_ms: base.now_ms,
+  }
+}
+
+fn make_dedup_test_env() -> (station_jobs::RemoteManager, Array[(Int64, String)], Array[String], RemoteDedupController) {
+  let fs = make_dedup_mem_fs()
+  let jobs = station_jobs::JobManager::new(
+    "/data",
+    fs,
+    test_noop_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let rm = station_jobs::RemoteManager::new("/data", fs, jobs, station_jobs::noop_remote_callbacks())
+  let launched : Array[(Int64, String)] = []
+  let cancelled : Array[String] = []
+  let ctrl = RemoteDedupController::new(RemoteDedupHooks::{
+    run_async: fn(ev : Int64, req : String) -> Bool {
+      launched.push((ev, req))
+      true
+    },
+    cancel: fn(key : String) -> Int {
+      cancelled.push(key)
+      1
+    },
+  })
+  (rm, launched, cancelled, ctrl)
+}
+
+fn seed_idle_mirror(rm : station_jobs::RemoteManager, ws : String, peer : String, sess : String, key : String, dir : String, at_ms : Int64) -> Unit {
+  let req = station_jobs::RemotePrepareRequest::{
+    key: key,
+    workspace: ws,
+    source_station: peer,
+    source_session: sess,
+    name: key,
+    command: "echo ok",
+    mirror_name: Some(dir),
+    back_paths: [],
+    screen: false,
+    small: false,
+  }
+  let _ = rm.prepare_scoped(req, at_ms)
+}
+
+test "RemoteDedupController enforces quiet window, hard low disk preemption, RPC preemption, sticky unsupported, and multi-round convergence" {
+  let (rm, launched, cancelled, ctrl) = make_dedup_test_env()
+  let t0 = 1000000L
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k1", "/src/repo-a", t0)
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k2", "/src/repo-b", t0)
+
+  // Before 5-minute quiet window: nothing launched.
+  ctrl.on_sweep_or_pressure(rm, 100L, t0 + 60000L, false, fn() -> Bool { false })
+  assert(launched.length() == 0)
+
+  // After 5-minute quiet window: launches workspace batch with both roots.
+  let t_quiet = t0 + station_jobs::DEDUP_QUIET_MS + 1000L
+  ctrl.on_sweep_or_pressure(rm, 200L, t_quiet, false, fn() -> Bool { false })
+  assert(launched.length() == 1)
+  assert(ctrl.inflight_ws == Some("ws-a"))
+
+  // Foreground task.start RPC for ws-a immediately cancels ws:ws-a without blocking.
+  ctrl.preempt_for_rpc_line("{\"workspace\":\"ws-a\",\"request\":{\"method\":\"task.start\"}}")
+  assert(cancelled.length() == 1 && cancelled[0] == "ws:ws-a")
+
+  // Hard low disk immediately cancels all in-flight dedup (absolute priority for #9655 deletion).
+  ctrl.on_sweep_or_pressure(rm, 300L, t_quiet, true, fn() -> Bool { true })
+  assert(cancelled.length() == 2 && cancelled[1] == "")
+
+  // Simulate cancelled completion event: does not continue next round.
+  let logs : Array[String] = []
+  let handled = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":true,\"done\":false,\"cancelled\":true,\"extentsDedupedFiles\":0,\"extentsDedupedBytes\":0,\"matchedBytes\":0,\"skippedDiffers\":0}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(handled)
+  assert(ctrl.inflight_ws is None)
+  assert(launched.length() == 1)
+
+  // Multi-round convergence when done=false and station remains quiet & not low-disk.
+  ctrl.on_sweep_or_pressure(rm, 400000L, t_quiet + 400000L, false, fn() -> Bool { false })
+  assert(launched.length() == 2)
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":true,\"done\":false,\"cancelled\":false,\"extentsDedupedFiles\":1,\"extentsDedupedBytes\":65536,\"matchedBytes\":65536,\"skippedDiffers\":0}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(launched.length() == 3)
+
+  // Unsupported response (e.g. APFS / ext4) sticks `unsupported = true` and suppresses future scans.
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":false,\"reason\":\"apfs-inplace-unsupported\",\"done\":true}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(ctrl.unsupported)
+  ctrl.on_sweep_or_pressure(rm, 900000L, t_quiet + 900000L, false, fn() -> Bool { false })
+  assert(launched.length() == 3)
+}

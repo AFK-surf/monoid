@@ -642,6 +642,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     managed_mcp: managed_mcp,
     upkeep: upkeep,
     storage_upkeep: storage_upkeep,
+    remote_dedup: RemoteDedupController::new(sys_remote_dedup_hooks()),
     connect_meta: connect_meta,
     remote_connects: remote_connects,
     remote_connects_path: remote_connects_path,

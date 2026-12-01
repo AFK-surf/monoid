@@ -14,6 +14,7 @@ pub let IDLE_MS : Double = 14.0 * 24.0 * 3600.0 * 1000.0
 pub let GIVE_UP_MS : Double = 600000.0
 pub let MIRROR_IDLE_MS : Double = 24.0 * 3600.0 * 1000.0
 pub let MIRROR_RECENT_MS : Double = 3600000.0
+pub let DEDUP_QUIET_MS : Double = 300000.0
 pub let SYNC_ANSWER_MS : Double = 40000.0
 pub let SYNC_KEPT_MS : Double = 600000.0
 pub let CLEAN_ANSWER_MS : Double = 1000.0
@@ -127,6 +128,8 @@ pub struct RemoteState {
   pub mut indexing : Option[IndexingRun]
   pub mut root : String
   pub mut stopped : Bool
+  pub mut dedup_unsupported : Bool
+  pub mut dedup_running : Bool
   pub mut next_gen : Int64
   pub json_text : (base_codec::Json) -> String
 }
@@ -166,6 +169,8 @@ pub fn RemoteState::new_with_json_text(json_text : (base_codec::Json) -> String)
     indexing: None,
     root: "",
     stopped: false,
+    dedup_unsupported: false,
+    dedup_running: false,
     next_gen: 0.to_int64(),
     json_text: json_text,
   }
@@ -1267,38 +1272,13 @@ pub fn RemoteCtx::remote_called_k(
     return
   }
   if method == "attached" {
-    self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.resume_k(fn(ex : effect::Exit[Unit]) -> Unit {
-        match ex {
-          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-          _ => fk(effect::Exit::Succeeded(()))
-        }
-      })
-    })
-    self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.push_missed_k(fn(ex : effect::Exit[Unit]) -> Unit {
-        match ex {
-          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-          _ => fk(effect::Exit::Succeeded(()))
-        }
-      })
-    })
-    self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.resume_closing_k(fn(ex : effect::Exit[Unit]) -> Unit {
-        match ex {
-          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-          _ => fk(effect::Exit::Succeeded(()))
-        }
-      })
-    })
-    self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.move_prepared_k(fn(ex : effect::Exit[Unit]) -> Unit {
-        match ex {
-          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-          _ => fk(effect::Exit::Succeeded(()))
-        }
-      })
-    })
+    let ignore_err = fn(work : ((effect::Exit[Unit]) -> Unit) -> Unit) -> Unit {
+      self.spawn_work(fn(fk) { work(fn(ex) { match ex { effect::Exit::Interrupted => fk(effect::Exit::Interrupted); _ => fk(effect::Exit::Succeeded(())) } }) })
+    }
+    ignore_err(fn(fk) { self.resume_k(fk) })
+    ignore_err(fn(fk) { self.push_missed_k(fk) })
+    ignore_err(fn(fk) { self.resume_closing_k(fk) })
+    ignore_err(fn(fk) { self.move_prepared_k(fk) })
     self.sweep_hourly()
     k(effect::Exit::Succeeded(base_codec::json_null()))
     return
@@ -1368,6 +1348,9 @@ pub fn RemoteCtx::remote_called_k(
     let request = arg_at(args, 2)
     let req_method = sessions_core::text_of(request, "method")
     let room_peer = room_peer_of(peer, request)
+    if self.state.dedup_running && (req_method == "task.start" || req_method == "sync.begin" || req_method == "file.put" || req_method == "task.clean") {
+      self.spawn_work(fn(fk) { self.cancel_dedup_k(workspace, false, fk) })
+    }
     if req_method == "task.clean" {
       self.clean_request_k(workspace, peer, request, k)
     } else if is_read_method(req_method) {
@@ -1439,6 +1422,7 @@ pub fn RemoteCtx::remote_called_k(
   }
   if method == "close" {
     self.state.stopped = true
+    if self.state.dedup_running { self.spawn_work(fn(fk) { self.cancel_dedup_k("", true, fk) }) }
     k(effect::Exit::Succeeded(base_codec::json_null()))
     return
   }

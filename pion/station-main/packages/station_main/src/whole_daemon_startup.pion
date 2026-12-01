@@ -139,6 +139,7 @@ struct WholeRuntimeState {
   managed_mcp : station_whole::ManagedMcpRuntime
   upkeep : AsyncUpkeepRunner
   storage_upkeep : DaemonStorageUpkeep
+  remote_dedup : RemoteDedupController
   connect_meta : Map[String, ConnectMeta]
   remote_connects : Map[String, RemoteConnectRecord]
   remote_connects_path : String

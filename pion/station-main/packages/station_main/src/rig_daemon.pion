@@ -54,6 +54,7 @@ struct RigRuntimeState {
   job_mgr : station_jobs::JobManager
   remote_mgr : station_jobs::RemoteManager
   storage_upkeep : DaemonStorageUpkeep
+  remote_dedup : RemoteDedupController
   incoming_vault : station_vault::IncomingRegistry
   vault_grants : station_vault::GrantStore
   rig : station_rig::Rig
@@ -878,18 +879,14 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       }
 
       let now0 = host_shim::now_ms()
-      let storage_upkeep = DaemonStorageUpkeep::new(
-        ctx.data,
-        host_shim::pid(),
-        job_mgr.fs,
-        station_jobs::sys_dedicated_cache_ports(),
-        now0,
-      )
+      let storage_upkeep = DaemonStorageUpkeep::new(ctx.data, host_shim::pid(), job_mgr.fs, station_jobs::sys_dedicated_cache_ports(), now0)
+      let remote_dedup = RemoteDedupController::new(sys_remote_dedup_hooks())
       state_opt = Some(RigRuntimeState::{
         store: store,
         job_mgr: job_mgr,
         remote_mgr: remote_mgr,
         storage_upkeep: storage_upkeep,
+        remote_dedup: remote_dedup,
         incoming_vault: incoming_vault,
         vault_grants: vault_grants,
         rig: rig,
@@ -960,6 +957,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       let remote_id = auth.remote_id
       match state_opt {
         Some(st) => {
+          st.remote_dedup.preempt_for_rpc_line(line)
           match extract_zstd_sync_put(line, bin_opt) {
             Some(zbytes) => {
               ctx.unpack_zstd_async(sid, zbytes, station_jobs::DIRSYNC_RAW_MAX, fn(res : Result[Bytes, String]) -> Unit {
@@ -1146,9 +1144,10 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     on_pool_event: fn(_ev_id : Int64) -> Unit { () },
     start_threads: fn(_s : Scope) -> Unit { () },
     stop_threads: fn() -> Unit { () },
-    on_sys_event: fn(_ctx : DaemonCtx, ev_id : Int64, sev : station_sys::SysEvent) -> Unit {
+    on_sys_event: fn(ctx : DaemonCtx, ev_id : Int64, sev : station_sys::SysEvent) -> Unit {
       match state_opt {
         Some(st) => {
+          if st.remote_dedup.handle_sys_event(ev_id, sev, st.remote_mgr, fn() -> Bool { station_ops::is_disk_low(ctx.data) }, fn(m : String) -> Unit { ctx.log(m) }) { return }
           if st.active_vault_runs.contains(ev_id) {
             match st.active_vault_runs.get(ev_id) {
               Some(run) => {
@@ -1315,24 +1314,18 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             fn(msg : String) -> Unit { ctx.log(msg) },
             None,
             fn(w_ms : Int64, low_disk : Bool, disk_total : Int64) -> Unit {
+              if low_disk { st.remote_dedup.cancel_all() }
               let _ = st.job_mgr.upkeep(w_ms)
               let _ = st.remote_mgr.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total), disk_still_low=if low_disk { Some(fn() -> Bool { station_ops::is_disk_low(ctx.data) }) } else { None })
             },
-            on_runners=Some(fn(w_ms : Int64) -> Unit {
-              if ctx.is_role_ready() {
-                let _ = sweep_dead_runner_files_only(ctx, w_ms)
-              }
-            }),
+            on_runners=Some(fn(w_ms : Int64) -> Unit { if ctx.is_role_ready() { let _ = sweep_dead_runner_files_only(ctx, w_ms) } }),
           )
-
           // Periodic upkeep (10m).
           if now >= st.next_upkeep_ms {
             let _ = st.job_mgr.upkeep(wall)
-            let dt_opt = match station_ops::disk_space(ctx.data) {
-              Some(ds) => Some(ds.total)
-              None => None
-            }
+            let dt_opt = match station_ops::disk_space(ctx.data) { Some(ds) => Some(ds.total); None => None }
             let _ = st.remote_mgr.sweep(wall, low_disk=false, disk_total=dt_opt)
+            st.remote_dedup.on_sweep_or_pressure(st.remote_mgr, now, wall, false, fn() -> Bool { station_ops::is_disk_low(ctx.data) })
             // timer: periodic jobs and remote upkeep (10m)
             st.next_upkeep_ms = now + UPKEEP_EVERY_MS
           }
@@ -1430,6 +1423,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     on_shutdown: fn(ctx : DaemonCtx) -> Unit {
       match state_opt {
         Some(st) => {
+          st.remote_dedup.shutdown()
           st.peer_http.close_all(ctx)
           for vi in 0..<st.active_vault_ev_ids.length() {
             match st.active_vault_runs.get(st.active_vault_ev_ids[vi]) {

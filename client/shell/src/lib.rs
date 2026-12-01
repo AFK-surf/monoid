@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 mod adb;
 mod crypto;
+mod dedup;
 mod ffi;
 mod fs_ops;
 #[cfg(feature = "station")]
@@ -449,6 +450,12 @@ impl Inner {
         if op == "fetch.cancel" {
             let pending = self.fetches.lock().unwrap().remove(&id_of(a)?);
             return Ok(json!(pending.is_some_and(|cancel| cancel.send(()).is_ok())));
+        }
+        if op == "fs.dedup" {
+            return dedup::run_json(a);
+        }
+        if op == "fs.dedup_cancel" {
+            return dedup::cancel_json(a);
         }
         if let Some(value) = self.run_fs_sync(op, a)? {
             return Ok(value);

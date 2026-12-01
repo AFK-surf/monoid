@@ -38,6 +38,8 @@ priv struct RemoteState {
   mut indexing : @effect.Deferred[Unit]?
   mut root : String
   mut stopped : Bool
+  mut dedup_unsupported : Bool
+  mut dedup_running : Bool
 }
 
 ///|
@@ -60,6 +62,8 @@ fn RemoteState::new() -> RemoteState {
     indexing: None,
     root: "",
     stopped: false,
+    dedup_unsupported: false,
+    dedup_running: false,
   }
 }
 
@@ -77,6 +81,9 @@ let mirror_idle_ms : Double = 24.0 * 3600.0 * 1000.0
 
 ///|
 let mirror_recent_ms : Double = 3600000.0
+
+///|
+let dedup_quiet_ms : Double = 300000.0
 
 ///|
 let sync_answer_ms : Double = 40000.0
@@ -273,6 +280,9 @@ async fn Actors::remote_called(self : Actors, method : String, args : Array[Json
       let request = arg(2)
       let method = text_of(request, "method")
       let room_peer = room_peer_of(peer, request)
+      if self.remote.dedup_running && (method == "task.start" || method == "sync.begin" || method == "file.put" || method == "task.clean") {
+        self.spawn(() => self.cancel_dedup(workspace~))
+      }
       if method == "task.clean" {
         self.clean_request(workspace, peer, request)
       } else if reads.contains(method) {
@@ -307,6 +317,9 @@ async fn Actors::remote_called(self : Actors, method : String, args : Array[Json
     "tool" => self.tool(str_of(Some(arg(0))).unwrap_or(""), str_of(Some(arg(1))).unwrap_or(""), arg(2))
     "close" => {
       self.remote.stopped = true
+      if self.remote.dedup_running {
+        self.spawn(() => self.cancel_dedup(all=true))
+      }
       Json::null()
     }
     _ => raise Asked({ "message": jstr("no remote method \{method}") })
