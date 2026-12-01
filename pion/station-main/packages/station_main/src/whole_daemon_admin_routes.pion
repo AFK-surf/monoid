@@ -818,6 +818,12 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
   let later_sid = astream.sid
   astream.mode = AdminStreamMode::WaitingRead
   self.read_sid = later_sid
+  st.core.api.read_offload.set_request_wanted(Some(fn() -> Bool {
+    later_sid != 0L && match st.admin_streams.get(later_sid) {
+      Some(a) => match a.mode { AdminStreamMode::WaitingRead => true, _ => false }
+      None => false
+    }
+  }))
   let action = st.core.handle_peer_http(
     peer_id,
     head.method,
