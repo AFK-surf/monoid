@@ -86,9 +86,22 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Install host development headers
         run: |
-          if ! pkg-config --exists libcurl sqlite3 openssl; then
-            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-            sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev
+          pkgs=""
+          pkg-config --exists libcurl || pkgs="$pkgs libcurl4-openssl-dev"
+          pkg-config --exists sqlite3 || pkgs="$pkgs libsqlite3-dev"
+          pkg-config --exists openssl || pkgs="$pkgs libssl-dev"
+          if [ -n "$pkgs" ]; then
+            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+              apt_parts="$(mktemp -d)"
+              trap 'rm -rf "$apt_parts"' EXIT
+              ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/ubuntu.sources"
+              sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 \
+                -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" \
+                -o APT::Get::List-Cleanup=0 update -qq
+            else
+              sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+            fi
+            sudo apt-get install -y --no-install-recommends $pkgs
           fi
       - name: Restore pinned host compiler
         uses: actions/cache@v4
