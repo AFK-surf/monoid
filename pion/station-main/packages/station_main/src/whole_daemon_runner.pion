@@ -1324,31 +1324,45 @@ pub fn prepare_runtime_prespawn_files_with(
     }
     Ok(())
   }
+  let check_resume = fn(sessions_dir : String, label : String) -> Result[Unit, String] {
+    match resume {
+      Some(r) if r.length() > 0 => {
+        if !is_safe_resume_id(r) {
+          return Err("invalid " + label + " id: " + r)
+        }
+        if !is_file_fn(nodepath::join(sep, [sessions_dir, r + ".jsonl"])) {
+          return Err("no " + label + " " + r)
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
   match kind {
+    station_drivers::RuntimeKind::Claude => {
+      if ph.length() > 0 && instructions.length() > 0 {
+        let _ = mkdir_p_fn(nodepath::join(sep, [ph, "stillfail"]))
+        let inst_path = station_drivers::claude_instructions_file_path(ph, session_key, sep)
+        if !write_atomic_0600_fn(inst_path, instructions.to_bytes()) {
+          return Err("failed to write Claude instructions file: " + inst_path)
+        }
+      }
+    }
     station_drivers::RuntimeKind::Devin => {
       if ph.length() > 0 {
         let dhome = nodepath::join(sep, [ph, "devin"])
         let sessions_dir = nodepath::join(sep, [dhome, "sessions"])
         let _ = mkdir_p_fn(nodepath::join(sep, [sessions_dir, "store"]))
-        match resume {
-          Some(r) if r.length() > 0 => {
-            if !is_safe_resume_id(r) {
-              return Err("invalid Devin session id: " + r)
-            }
-            let f = nodepath::join(sep, [sessions_dir, r + ".jsonl"])
-            if !is_file_fn(f) {
-              return Err("no Devin session " + r)
-            }
-          }
-          _ => ()
+        match check_resume(sessions_dir, "Devin session") {
+          Err(e) => return Err(e)
+          Ok(_) => ()
         }
         let cfg_path = nodepath::join(sep, [dhome, "config.json"])
         let cfg_body = "{\"read_config_from\":{\"cursor\":false,\"windsurf\":false,\"claude\":false,\"opencode\":false,\"zed\":false,\"copilot\":false,\"cloud\":false},\"auto_update\":false,\"typewriter\":false}\n"
         if !write_atomic_0600_fn(cfg_path, cfg_body.to_bytes()) {
           return Err("failed to write devin config.json")
         }
-        let plan = station_drivers::plan_devin_rules_folder(ph, session_key, instructions, skills, sep)
-        return apply_rules_plan(plan)
+        return apply_rules_plan(station_drivers::plan_devin_rules_folder(ph, session_key, instructions, skills, sep))
       }
     }
     station_drivers::RuntimeKind::Agy => {
@@ -1356,17 +1370,9 @@ pub fn prepare_runtime_prespawn_files_with(
         let sessions_dir = nodepath::join(sep, [ph, "agy", "sessions"])
         let _ = mkdir_p_fn(sessions_dir)
         let _ = mkdir_p_fn(nodepath::join(sep, [ph, "agy", ".gemini"]))
-        match resume {
-          Some(r) if r.length() > 0 => {
-            if !is_safe_resume_id(r) {
-              return Err("invalid Antigravity conversation id: " + r)
-            }
-            let f = nodepath::join(sep, [sessions_dir, r + ".jsonl"])
-            if !is_file_fn(f) {
-              return Err("no Antigravity conversation " + r)
-            }
-          }
-          _ => ()
+        match check_resume(sessions_dir, "Antigravity conversation") {
+          Err(e) => return Err(e)
+          Ok(_) => ()
         }
       }
     }
@@ -1379,8 +1385,7 @@ pub fn prepare_runtime_prespawn_files_with(
             if !station_drivers::is_valid_hermes_session_id(r) {
               return Err("invalid Hermes session id")
             }
-            let f = nodepath::join(sep, [sessions_dir, r + ".jsonl"])
-            if !is_file_fn(f) {
+            if !is_file_fn(nodepath::join(sep, [sessions_dir, r + ".jsonl"])) {
               return Err("no Hermes session " + r)
             }
           }
@@ -1393,20 +1398,11 @@ pub fn prepare_runtime_prespawn_files_with(
         let sessions_dir = nodepath::join(sep, [ph, "kiro", "sessions"])
         let _ = mkdir_p_fn(sessions_dir)
         let _ = mkdir_p_fn(nodepath::join(sep, [ph, "kiro", "data"]))
-        match resume {
-          Some(r) if r.length() > 0 => {
-            if !is_safe_resume_id(r) {
-              return Err("invalid Kiro session id: " + r)
-            }
-            let f = nodepath::join(sep, [sessions_dir, r + ".jsonl"])
-            if !is_file_fn(f) {
-              return Err("no Kiro session " + r)
-            }
-          }
-          _ => ()
+        match check_resume(sessions_dir, "Kiro session") {
+          Err(e) => return Err(e)
+          Ok(_) => ()
         }
-        let plan = station_drivers::plan_kiro_steering_folder(ph, session_key, instructions, skills, sep)
-        return apply_rules_plan(plan)
+        return apply_rules_plan(station_drivers::plan_kiro_steering_folder(ph, session_key, instructions, skills, sep))
       }
     }
     _ => ()

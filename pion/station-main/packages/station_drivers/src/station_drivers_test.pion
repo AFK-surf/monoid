@@ -2146,3 +2146,41 @@ test "pick_profile prefers reachable host over host_unreachable and falls back w
     Err(e) => expect(false, "unexpected error: " + e)
   }
 }
+
+test "claude passes multiline instructions via --append-system-prompt-file and records instructionsFile" {
+  let p_cl = make_profile("p-cl", Some(RuntimeKind::Claude), "/homes/cl", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let multiline = OpenOptions::{
+    ..test_opts("chat:d121", p_cl, "/ws/d121", "http://127.0.0.1:9000/mcp", "tok-1"),
+    instructions: "line 1\nline 2\r\nline 3",
+  }
+  let expected = claude_instructions_file_path("/homes/cl", "chat:d121", "/")
+  let s = match build_claude_launch(multiline) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(arr_contains_str(s.args, "--append-system-prompt-file"), "passes --append-system-prompt-file")
+  expect(arr_contains_str(s.args, expected), "passes deterministic instructions file path")
+  expect(!arr_contains_str(s.args, "--append-system-prompt"), "does not pass inline --append-system-prompt")
+  for i in 0..<s.args.length() {
+    expect(!str_contains(s.args[i], "\n") && !str_contains(s.args[i], "\r"), "claude argv has no CR/LF")
+  }
+  let meta = match s.opening_meta_json {
+    Some(m) => m
+    None => ""
+  }
+  expect(str_contains(meta, "\"instructionsFile\"") && str_contains(meta, expected), "opening_meta_json records instructionsFile")
+
+  let s_tui = match build_claude_launch(OpenOptions::{ ..multiline, tui: true }) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(arr_contains_str(s_tui.args, "--append-system-prompt-file") && arr_contains_str(s_tui.args, expected), "claude TUI passes --append-system-prompt-file")
+
+  let empty = OpenOptions::{ ..multiline, instructions: "" }
+  let s_empty = match build_claude_launch(empty) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(!arr_contains_str(s_empty.args, "--append-system-prompt-file") && !arr_contains_str(s_empty.args, "--append-system-prompt"), "empty instructions omit flag")
+  expect(opt_str_eq(s_empty.opening_meta_json, None), "empty instructions omit opening_meta_json")
+}
