@@ -802,3 +802,25 @@ test "beside skips scales marked moves_besides=false on anchor and ancestors whi
   t.frame(400.0, 300.0) |> ignore
   assert_eq(at(), Some((100.0, 126.0)), msg="default moves_besides=true scale is still followed")
 }
+
+///|
+test "a fading margin item releases its space before it leaves the tree" {
+  let first = @signals.signal(true)
+  let ids : Array[@view.NodeId] = []
+  let tree = @view.Tree::new(fn(root) {
+    let item = fn(cell : @view.View, top : Double) {
+      ids.push(cell.id())
+      cell.over(Is(true)).width(Is(Some(80.0))).height(Is(Some(40.0)))
+      .in_margin(root, gap=8.0, fn() { Some((root, fn(_, _) { Some((0.0, top, 1.0, 1.0)) })) })
+      |> ignore
+    }
+    root.show(at_once=true, leave=100.0, fn() { first.get() }, fn(cell) { item(cell, 10.0) })
+    root.box(fn(cell) { item(cell, 20.0) }) |> ignore
+  }, time=fn() { 0.0 })
+  tree.frame(400.0, 300.0) |> ignore
+  assert_eq(tree.drawn_of(ids[1]).unwrap().y, 58.0)
+  tree.event(10.0, fn() { first.set(false) })
+  tree.frame(400.0, 300.0) |> ignore
+  assert_true(tree.leaving(ids[0]))
+  assert_eq(tree.drawn_of(ids[1]).unwrap().y, 20.0)
+}
