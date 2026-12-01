@@ -30,6 +30,7 @@ priv struct PerfAux {
   mut room_mark_for : Int
   room_mark_seen : Array[Int]
   room_mark_path : Array[Int]
+  paint_map_bits : Array[Int]
 }
 
 ///|
@@ -95,6 +96,7 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
         room_mark_for: -1,
         room_mark_seen: [],
         room_mark_path: [],
+        paint_map_bits: [],
       }
       let pair = (self, aux)
       tree_perf_auxs.val.push(pair)
@@ -131,6 +133,7 @@ fn Tree::perf_aux_clear(self : Tree) -> Unit {
     aux.soft_min_due.clear()
     aux.room_mark_seen.clear()
     aux.room_mark_path.clear()
+    aux.paint_map_bits.clear()
     tree_perf_auxs.val = if arr.is_empty() { [] } else { arr.copy() }
   }
 }
@@ -313,6 +316,9 @@ fn Tree::perf_slot_recycled(self : Tree, at : Int) -> Unit {
       }
       if at < aux.soft_min_seen.length() {
         aux.soft_min_seen.unsafe_set(at, 0)
+      }
+      if at < aux.paint_map_bits.length() {
+        aux.paint_map_bits.unsafe_set(at, 0)
       }
       aux.ox_rev = aux.ox_rev + 1
     }
@@ -598,6 +604,47 @@ pub const PAINT_WORDS_EDGE : Int = 1024
 pub const PAINT_RIDES_SCROLL : Int = 2048
 
 ///|
+const PAINT_MAP_SHOWN_BY : Int = 1
+
+///|
+const PAINT_MAP_SECTION_SLOT : Int = 2
+
+///|
+const PAINT_MAP_WORDS_EDGE : Int = 4
+
+///|
+fn Tree::paint_map_set(self : Tree, at : Int, bit : Int) -> Unit {
+  if at < 0 {
+    return
+  }
+  let aux = self.perf_aux()
+  ensure_int_slot(aux.paint_map_bits, at)
+  aux.paint_map_bits.unsafe_set(at, aux.paint_map_bits.unsafe_get(at) | bit)
+}
+
+///|
+fn Tree::paint_map_clear(self : Tree, at : Int, bit : Int) -> Unit {
+  match self.perf_aux_opt() {
+    Some(aux) if at >= 0 && at < aux.paint_map_bits.length() => {
+      let cur = aux.paint_map_bits.unsafe_get(at)
+      if (cur & bit) != 0 {
+        aux.paint_map_bits.unsafe_set(at, cur ^ bit)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn Tree::paint_map_has(self : Tree, at : Int, bit : Int) -> Bool {
+  match self.perf_aux_opt() {
+    Some(aux) if at >= 0 && at < aux.paint_map_bits.length() =>
+      (aux.paint_map_bits.unsafe_get(at) & bit) != 0
+    _ => false
+  }
+}
+
+///|
 /// Snapshot bitmask of optional paint features active on live node `id`, checked with a single liveness lookup.
 pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
   let at = id.at
@@ -609,12 +656,16 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
   if !n.live || n.gen != id.gen {
     return 0
   }
+  let map_bits = match self.perf_aux_opt() {
+    Some(aux) if at < aux.paint_map_bits.length() => aux.paint_map_bits.unsafe_get(at)
+    _ => 0
+  }
   let look = n.look
   let mut flags = 0
   if look.turn != 0.0 {
     flags = flags | PAINT_TURN
   }
-  if (!self.shown_bys.is_empty() && self.shown_bys.contains(at)) ||
+  if ((map_bits & PAINT_MAP_SHOWN_BY) != 0 && self.shown_bys.contains(at)) ||
     !physical_equal(look.ground_drawn, ground_as_laid) ||
     n.flip_in.1 != 0.0 ||
     n.flip_across.1 != 0.0 ||
@@ -640,7 +691,7 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
   if look.stretch != 0.0 {
     flags = flags | PAINT_STRETCH
   }
-  if !self.section_slots.is_empty() {
+  if (map_bits & PAINT_MAP_SECTION_SLOT) != 0 {
     match self.section_slots.get(at) {
       Some((g, _, _)) if g == id.gen => flags = flags | PAINT_SECTION_SLOT
       _ => ()
@@ -649,7 +700,7 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
   if n.over_scrim {
     flags = flags | PAINT_OVER_SCRIM
   }
-  if !self.words_edges.is_empty() {
+  if (map_bits & PAINT_MAP_WORDS_EDGE) != 0 {
     match self.words_edges.get(at) {
       Some((g, e)) if g == id.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
       _ => ()

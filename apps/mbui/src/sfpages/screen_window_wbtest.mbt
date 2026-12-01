@@ -258,3 +258,286 @@ test "on the Mac's video layer, popped from the screen's page: the layer goes to
   assert_eq(there.val, 1)
   assert_eq(r.cancelled, [])
 }
+
+///|
+test "departing non-lone stage keeps its own fitted rect and never mutates standalone window zoom" {
+  // Window 0 has a smaller stage (640x400) while Window 1 opens much larger (1400x900).
+  let r = screen_rig(w=640.0, h=400.0, platform=3, in_tab=true)
+  r.t.set_window_opens(true)
+  r.t.set_windows_in_process(true)
+  r.t.set_window_beside_size(1, 1400.0, 900.0)
+  r.live(others=[])
+  let src = r.sess().src
+  @ui.set_window_tree(
+    fn(wid, _) {
+      fn(root) {
+        @sfbase.lone_page.val = @sfbase.window_here_page(wid)
+        @sfbase.lone_shown.val.set(@sfbase.lone_page.val)
+        @ui.set_tree_theme(@sf.ui_theme_now)
+        let shown = @sfbase.lone_shown.val
+        root.pick(at_once=true, fn() {
+          match shown.get() {
+            Some(Screen(at)) => Some(at)
+            _ => None
+          }
+        }, fn(p, at) {
+          p.grow(Is(1.0)).min_height(Is(Some(0.0))) |> ignore
+          match at {
+            Some(at) =>
+              screen_node(p, src, at, fn() { @sf.no_frame }, on_close=fn() {
+                p.at_moment(p.logic_at(), fn() { @ui.window_close_here(wid) }) |> ignore
+              })
+            None => ()
+          }
+        })
+      }
+    },
+    around=fn(c) {
+      @sf.begin(c) |> ignore
+      c.with_theme(@sf.ui_theme(), fn() { @ui.old_views_here(c) })
+    },
+  )
+  let key = screen_key("ws-1/st-1", "browser:tab-1")
+  let u = screen_ui(key)
+  let rect0_before = u.shown_at(r.t.time())
+  assert_true(rect0_before.w > 0.0 && rect0_before.w <= 640.0 + 0.5, msg="before pop-out: \{Repr(rect0_before)}")
+  let stream_rect_in = fn(dl : String) -> (Double, Double)? {
+    let lines = dl.split("\n").to_array()
+    let mut n = ""
+    for line in lines {
+      let parts = line.split(" ").to_array()
+      if parts.length() > 3 && parts[0] == "image" && line.contains("stream 1280x720") {
+        n = parts[1].to_owned()
+      }
+    }
+    if n == "" {
+      return None
+    }
+    let num = fn(s : StringView) -> Double {
+      match (try Some(@json.parse(s.to_owned())) catch { _ => None }) {
+        Some(Number(d, ..)) => d
+        _ => -1.0
+      }
+    }
+    for line in lines {
+      let parts = line.split(" ").to_array()
+      if parts.length() > 21 && parts[0] == "i" && parts[6] == "4" && parts[21].to_owned() == n {
+        return Some((num(parts[3]), num(parts[4])))
+      }
+    }
+    None
+  }
+  let (w0, h0) = match stream_rect_in(window_drawn(r, 0)) {
+    Some(sz) => sz
+    None => fail("Window 0 did not draw stream before handoff")
+  }
+  assert_true(
+    (w0 - rect0_before.w).abs() < 1.0 && (h0 - rect0_before.h).abs() < 1.0,
+    msg="before pop-out drawn=(\{w0}, \{h0}), expected=\{Repr(rect0_before)}",
+  )
+  // Open standalone window WITHOUT unmounting Window 0 (simulates departing side-panel animation).
+  assert_true(
+    @sfbase.open_window(Screen({ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })),
+  )
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw()
+  r.t.in_window(wid, fn() { r.t.draw() })
+  r.t.draw()
+  // Window 1 updated shared u.box_w/u.box_h/u.zoom to Window 1's 1400x900 stage.
+  assert_true(u.box_w.get() > 1300.0, msg="Window 1 box_w=\{u.box_w.get()}")
+  let (w1, _h1) = match stream_rect_in(window_drawn(r, wid)) {
+    Some(sz) => sz
+    None => fail("Window 1 did not draw stream after handoff")
+  }
+  assert_true(w1 > 1300.0, msg="Window 1 drawn stream width=\{w1}")
+  // Window 0's departing stream image must keep its frozen pre-handoff drawn size.
+  let (w0_after, h0_after) = match stream_rect_in(window_drawn(r, 0)) {
+    Some(sz) => sz
+    None => fail("Window 0 did not draw frozen stream after handoff")
+  }
+  assert_true(
+    (w0_after - w0).abs() < 1.0 && (h0_after - h0).abs() < 1.0,
+    msg="Window 0 departing stage must keep pre-handoff size (\{w0}, \{h0}), got (\{w0_after}, \{h0_after})",
+  )
+  // Resizing Window 0 while handed off must NOT overwrite Window 1's zoom/box.
+  r.t.resize(520.0, 360.0)
+  r.t.draw()
+  assert_true(u.box_w.get() > 1300.0, msg="Window 0 resize clobbered Window 1 box_w=\{u.box_w.get()}")
+}
+
+///|
+test "remote_workbench_node popping out its only screen via 控制中心 releases Window 0 immediately with zero reconnect" {
+  @sfbase.reset()
+  reset()
+  @sf.presenters_reset()
+  @sf.set_words(@sfbase.fill)
+  @sf.set_dark(Some(false))
+  let calls : Array[(String, Json)] = []
+  let views : Array[((Json, Bytes?) -> Unit, (Result[Json, Json]) -> Unit)] = []
+  let cancelled : Array[Int] = []
+  let screens_val : Json = {
+    "known": true,
+    "confirmed": true,
+    "outdated": false,
+    "browser": false,
+    "control": true,
+    "screens": [{ "id": "display:0", "kind": "desktop", "title": "桌面", "width": 2560, "height": 1600 }],
+  }
+  let stations_val : Json = [{ "station": "ws-1/st-1", "name": "Studio", "online": true }]
+  let base = @sfbase.made_source(
+    topic=fn(name, _) {
+      match name {
+        "prefs" => Some(Json::object({}))
+        "screens" => Some(screens_val)
+        "terminals" => Some({ "known": true, "confirmed": true, "outdated": false, "open": false, "terminals": [] })
+        "stations" => Some(stations_val)
+        "stationNet" => Some(Json::null())
+        _ => None
+      }
+    },
+    call=fn(name, params, done) {
+      calls.push((name, params))
+      done(Ok(Json::null()))
+    },
+  )
+  let terms_val : Json = { "known": true, "confirmed": true, "outdated": false, "open": false, "terminals": [] }
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      match name {
+        "screens" => { value: Some(screens_val), error: None, version: 1 }
+        "terminals" => { value: Some(terms_val), error: None, version: 1 }
+        "stations" => { value: Some(stations_val), error: None, version: 1 }
+        _ => (base.topic_read)(name, params)
+      }
+    },
+    stream: fn(name, params, _bytes, on_value, on_end) {
+      calls.push((name, params))
+      if name == "screen.view" {
+        views.push((on_value, on_end))
+        views.length()
+      } else {
+        0
+      }
+    },
+    cancel: fn(id) { cancelled.push(id) },
+  }
+  let tips_at : Ref[@view.View?] = Ref(None)
+  let tips = @sf.TipLayer::new(fn() { tips_at.val })
+  let t = @ui.Tester::new(
+    fn(c) {
+      @sf.begin(c) |> ignore
+      c.with_theme(@sf.ui_theme(), fn() { @ui.old_views_here(c) })
+    },
+    tree=fn(root) {
+      @ui.set_tree_theme(@sf.ui_theme_now)
+      root.row(Is(true)) |> ignore
+      root.box(fn(side) {
+        side.width(Is(Some(240.0))) |> ignore
+        remote_list_node(side, src, fn() { "ws-1" }, @sf.ListAt::Side, tips, top=fn() { 0.0 }, foot=fn() { 0.0 })
+      })
+      |> ignore
+      root.box(fn(main) {
+        main.grow(Is(1.0)).min_width(Is(Some(0.0))).min_height(Is(Some(0.0))) |> ignore
+        remote_workbench_node(main, src, fn() { "ws-1" }, tips)
+      })
+      |> ignore
+      @ui.old(root, fn(c) { @sf.presented(c) }).over(Is(true)) |> @ui.old_takes_own |> ignore
+      @sf.presented_nodes(root)
+      @sfbase.toasts_node(root, fn() { @sf.toast_bottom }) |> ignore
+      tips_at.val = Some(root.box(fn(l) { l.over(Is(true)) |> ignore }))
+    },
+    w=960.0,
+    h=640.0,
+    platform=3,
+  )
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 1440.0, 900.0)
+  @ui.set_window_tree(
+    fn(wid, _) {
+      fn(root) {
+        @sfbase.lone_page.val = @sfbase.window_here_page(wid)
+        @sfbase.lone_shown.val.set(@sfbase.lone_page.val)
+        @ui.set_tree_theme(@sf.ui_theme_now)
+        let shown = @sfbase.lone_shown.val
+        root.pick(at_once=true, fn() {
+          match shown.get() {
+            Some(Screen(at)) => Some(at)
+            _ => None
+          }
+        }, fn(p, at) {
+          p.grow(Is(1.0)).min_height(Is(Some(0.0))) |> ignore
+          match at {
+            Some(at) =>
+              screen_node(p, src, at, fn() { @sf.no_frame }, on_close=fn() {
+                p.at_moment(p.logic_at(), fn() { @ui.window_close_here(wid) }) |> ignore
+              })
+            None => ()
+          }
+        })
+        @sf.presented_nodes(root)
+        @sfbase.toasts_node(root, fn() { @sf.toast_bottom }) |> ignore
+      }
+    },
+    around=fn(c) {
+      @sf.begin(c) |> ignore
+      c.with_theme(@sf.ui_theme(), fn() { @ui.old_views_here(c) })
+    },
+  )
+  t.draw()
+  t.run_for(@sf.later_ms)
+  assert_eq(views.length(), 1, msg="workbench opened screen.view once")
+  (views[0].0)(
+    {
+      "state": {
+        "phase": "live",
+        "title": "桌面",
+        "kind": "desktop",
+        "may": true,
+        "control": true,
+        "controlling": true,
+        "line": "控制",
+        "codec": "jpeg",
+        "width": 2560,
+        "height": 1600,
+      },
+    },
+    None,
+  )
+  t.draw()
+  (views[0].0)({ "config": { "codec": "jpeg", "width": 2560, "height": 1600 } }, None)
+  (views[0].0)({ "frame": { "key": true, "ts": 1000.0 } }, Some(b"\xFF\xD8\xFF\xE0jpeg"))
+  t.draw()
+  let sid = t.stream_ids()[0]
+  t.stream_shows(sid, 1000.0, 2560, 1600)
+  t.draw()
+  assert_true(t.drawlist().contains("stream 2560x1600"), msg="Window 0 initially shows the live screen")
+  // Pop out via 控制中心 -> 在新窗口打开 (exact user flow in Screenshot 1).
+  t.click(Button, label=tr("web-pages.screen.panel"))
+  t.run_for(@sf.later_ms)
+  t.tap_text("在新窗口打开")
+  t.run_for(@sf.later_ms)
+  assert_eq(t.windows_beside().length(), 1, msg="standalone window opened")
+  let wid = t.windows_beside()[0].0
+  // Window 0 MUST NOT show the screen any more (no duplicate stream, no magnified 1/4 picture).
+  assert_false(t.drawlist().contains("stream 2560x1600"), msg="Window 0 must release popped-out screen")
+  assert_true(t.find(tr("web-pages.screen.windowOpen")) is Some(_), msg="Window 0 shows standalone-window note")
+  // Window 1 shows the screen immediately with zero reconnect / zero cancel.
+  let dl1 = Ref("")
+  t.in_window(wid, fn() { dl1.val = t.drawlist() })
+  assert_true(dl1.val.contains("stream 2560x1600"), msg="Window 1 shows the live screen")
+  assert_eq(views.length(), 1, msg="zero reconnects on pop-out")
+  assert_eq(cancelled, [], msg="zero cancels on pop-out")
+  // Clicking the screen row in Window 0's sidebar fronts Window 1 instead of duplicating.
+  t.click(Link, label="桌面")
+  t.draw()
+  assert_eq(t.window_ids_fronted(), [wid], msg="sidebar click fronts Window 1")
+  assert_false(t.drawlist().contains("stream 2560x1600"), msg="sidebar click must not duplicate screen in Window 0")
+  // Closing Window 1 cleanly releases its session and lets Window 0 resume the screen.
+  t.close_window_beside(wid)
+  t.run_for(@sf.later_ms)
+  assert_eq(t.windows_beside(), [])
+  assert_eq(cancelled.length(), 1, msg="closing Window 1 cancels its handed-off session")
+  assert_eq(views.length(), 2, msg="Window 0 cleanly opens a fresh view after Window 1 closes")
+}

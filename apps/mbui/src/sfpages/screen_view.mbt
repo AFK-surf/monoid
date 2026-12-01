@@ -313,6 +313,15 @@ priv enum ScreenLook {
 }
 
 ///|
+/// Whether this non-standalone screen page has already been handed off to a standalone window of this run: while it
+/// departs (e.g. a closing side panel), it must not mutate the standalone window's shared `ScreenUi` zoom/bounds or
+/// push stale stage updates.
+fn ScreenPage::handed_to_window(self : ScreenPage) -> Bool {
+  !self.lone &&
+  @signals.untracked(fn() { @sfbase.window_has_screen(self.s.station, self.s.screen) })
+}
+
+///|
 /// The viewer of `at.screen` on `at.station` (screen_pane_node, which says the rest).
 #callsite(autofill(loc))
 pub fn screen_node(
@@ -371,8 +380,13 @@ pub fn screen_pane_node(
     }
     let s = screen_sess(src, station, screen)
     let u = screen_ui(key)
-    u.in_tab = in_tab
-    u.at = Some(at)
+    let lone = on_close is Some(_) && !in_tab
+    let handed_now = !lone &&
+      @signals.untracked(fn() { @sfbase.window_has_screen(station, screen) })
+    if !handed_now {
+      u.in_tab = in_tab
+      u.at = Some(at)
+    }
     // its 关闭: closed through the shell, the page it is; the window back as it was where its 全屏 filled the screen
     let close = fn() {
       screen_panels_close(u)
@@ -385,8 +399,9 @@ pub fn screen_pane_node(
         None => @sfbase.close_page(Screen(at)) |> ignore
       }
     }
-    u.close_page = close
-    let lone = on_close is Some(_) && !in_tab
+    if !handed_now {
+      u.close_page = close
+    }
     root.grow(Is(1.0)).min_height(Is(Some(0.0))).min_width(Is(Some(0.0))).clips(Is(true)) |> ignore
     // (its ground under all of it, a box of its own: the page's, 全屏 the theater's dark)
     root.box(fn(g) {
@@ -701,6 +716,9 @@ fn screen_life_node(root : @view.View, pg : ScreenPage, src : Source, at : Scree
   }
   let pending : Ref[() -> Unit] = Ref(fn() {  })
   let apply = fn() {
+    if pg.handed_to_window() {
+      return
+    }
     let (shown, bw, bh, phase) = @signals.untracked(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now()) })
     s.own_stream()
     let scale = root.pixel_scale()
@@ -1048,7 +1066,7 @@ fn screen_native_acts(root : @view.View, pg : ScreenPage, alive : () -> Bool) ->
           let (w, h) = root.window()
           let from = screen_native_anchor(w, h)
           screen_panel_toggle(u, "center", fn() {
-            @sf.panel_nodes(@sf.t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.close, done) }, from~, side=screen_panel_side(), focus=false)
+            @sf.panel_nodes(@sf.t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.close, done, on_window=pg.on_window) }, from~, side=screen_panel_side(), focus=false)
           })
         }, active=center_on)
       }

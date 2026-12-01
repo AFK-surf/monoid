@@ -332,26 +332,91 @@ fn local_owner_identity(ctx : DaemonCtx, core : station_whole::WholeCore) -> sta
   })
 }
 
+/// Guard `HandlerAction::Defer` against a `RouteLater::start` that invokes its `later_to`
+/// callback synchronously before the outer HTTP handler returns `Defer`.
+fn local_admin_defer_guard(
+  dispatch : ((station_http::HttpResponse) -> Unit) -> station_http::HandlerAction,
+  deliver_async : (station_http::HttpResponse) -> Unit,
+) -> station_http::HandlerAction {
+  let deferred_cell : Array[Bool] = [false]
+  let sync_resp_cell : Array[Option[station_http::HttpResponse]] = [None]
+  let action = dispatch(fn(later_resp : station_http::HttpResponse) -> Unit {
+    if !deferred_cell[0] {
+      sync_resp_cell[0] = Some(later_resp)
+      return
+    }
+    deliver_async(later_resp)
+  })
+  match action {
+    station_http::HandlerAction::Defer => match sync_resp_cell[0] {
+      Some(resp) => station_http::HandlerAction::Respond(resp)
+      None => {
+        deferred_cell[0] = true
+        station_http::HandlerAction::Defer
+      }
+    }
+    other => other
+  }
+}
+
 fn WholeDaemonRuntime::handle_local_admin_http(
   self : WholeDaemonRuntime,
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   req : station_http::HttpRequest,
   sub_target : String,
+  allow_defer : Bool = true,
 ) -> station_http::HandlerAction {
   if !core.ready {
     return station_http::HandlerAction::Respond(station_api::json_error(503, "station is not ready"))
   }
-  let action = core.handle_peer_http(
-    local_owner_identity(ctx, core),
-    req.method,
-    sub_target,
-    req.headers,
-    req.body,
-    host_shim::wall_ms(),
-    later_to=None,
-  )
+  let local_id = local_owner_identity(ctx, core)
+  if self.state_opt is Some(st) && local_id is station_whole::PeerIdentity::LocalOwner(viewer) {
+    if self.local_profile_check(ctx, st, viewer, req, sub_target) is Some(action) { return action }
+  }
+  match self.state_opt {
+    Some(st) => match dispatch_local_rig_admin_http(ctx, st, local_id, req, sub_target, host_shim::wall_ms()) {
+      Some(act) => return act
+      None => ()
+    }
+    None => ()
+  }
+  let action = match (allow_defer, self.state_opt) {
+    (true, Some(st)) => match st.mcp_srv.connection_generation(req.conn_id) {
+      Some(gen) => {
+        let cid = req.conn_id
+        local_admin_defer_guard(
+          fn(on_later : (station_http::HttpResponse) -> Unit) -> station_http::HandlerAction {
+            core.api.read_offload.set_request_wanted(Some(fn() -> Bool {
+              st.mcp_srv.connection_generation(cid) == Some(gen)
+            }))
+            core.handle_peer_http(
+              local_id,
+              req.method,
+              sub_target,
+              req.headers,
+              req.body,
+              host_shim::wall_ms(),
+              later_to=Some(on_later),
+            )
+          },
+          fn(later_resp : station_http::HttpResponse) -> Unit {
+            if st.mcp_srv.connection_generation(cid) == Some(gen) {
+              let _ = st.mcp_srv.respond_with_callbacks(
+                cid,
+                station_http::HandlerAction::Respond(later_resp),
+                st.mcp_cb,
+              )
+            }
+          },
+        )
+      }
+      None => core.handle_peer_http(local_id, req.method, sub_target, req.headers, req.body, host_shim::wall_ms(), later_to=None)
+    }
+    _ => core.handle_peer_http(local_id, req.method, sub_target, req.headers, req.body, host_shim::wall_ms(), later_to=None)
+  }
   match action {
+    station_http::HandlerAction::Defer => station_http::HandlerAction::Defer
     station_http::HandlerAction::Respond(resp) => {
       if resp.status >= 200 && resp.status < 300 {
         match self.state_opt {
@@ -364,22 +429,62 @@ fn WholeDaemonRuntime::handle_local_admin_http(
       }
       station_http::HandlerAction::Respond(resp)
     }
-    station_http::HandlerAction::UpgradeSse(_) => match core.api.events.take_last_opened() {
-      Some(opened) => {
-        let body_sb = StringBuilder::new()
-        for fi in 0..<opened.initial_frames.length() { body_sb.write_string(opened.initial_frames[fi]) }
-        station_http::HandlerAction::Respond(station_http::HttpResponse::{
-          status: 200,
-          reason: "OK",
-          headers: opened.headers,
-          body: body_sb.to_string().to_bytes(),
-          chunked: false,
-          close_after: true,
-        })
+    station_http::HandlerAction::UpgradeSse(headers) => match (self.state_opt, core.api.events.take_last_opened()) {
+      (Some(st), Some(opened)) => {
+        st.local_events.set(req.conn_id, (opened.client_id, host_shim::now_ms()))
+        match core.api.events.get_client(opened.client_id) {
+          Some(client) => {
+            for frame in opened.initial_frames { client.push_raw(frame) }
+          }
+          None => ()
+        }
+        station_http::HandlerAction::StartChunked(200, headers)
       }
-      None => station_http::HandlerAction::Respond(station_api::json_error(500, "events subscription missing"))
+      _ => station_http::HandlerAction::Respond(station_api::json_error(500, "events subscription missing"))
     }
     _ => station_http::HandlerAction::Respond(station_api::json_error(501, "unsupported local admin action"))
+  }
+}
+
+fn disconnect_local_events(st : WholeRuntimeState, conn : Int) -> Unit {
+  match st.local_events.get(conn) {
+    Some((id, _)) => {
+      st.local_events.remove(conn)
+      let _ = st.core.api.events.disconnect(id)
+    }
+    None => ()
+  }
+}
+
+fn flush_local_events(st : WholeRuntimeState, now : Int64) -> Unit {
+  for conn in st.local_events.keys() {
+    match st.local_events.get(conn) {
+      Some((id, last)) => match st.core.api.events.get_client(id) {
+        Some(client) => {
+          let frames = client.drain_outbox()
+          if frames.length() == 0 && now - last >= 15000L {
+            frames.push(": ping\n\n")
+          }
+          if frames.length() > 0 {
+            st.local_events.set(conn, (id, now))
+            for frame in frames {
+              if !st.mcp_srv.send_chunk(conn, frame.to_bytes()) {
+                disconnect_local_events(st, conn)
+                if st.mcp_srv.connection_generation(conn) is Some(gen) {
+                  st.mcp_srv.abort_response(conn, gen, st.mcp_cb)
+                }
+                break
+              }
+            }
+          }
+        }
+        None => {
+          st.local_events.remove(conn)
+          let _ = st.mcp_srv.finish_chunked_with_callbacks(conn, [], st.mcp_cb)
+        }
+      }
+      None => ()
+    }
   }
 }
 
@@ -399,7 +504,7 @@ fn WholeDaemonRuntime::handle_local_parts_http(
   if req.path.starts_with("/parts/overview/") {
     let field = req.path.slice(16, req.path.length())
     let ov_req = station_http::HttpRequest::{ ..req, method: "GET", body: Bytes::new(0) }
-    match self.handle_local_admin_http(ctx, core, ov_req, "/overview") {
+    match self.handle_local_admin_http(ctx, core, ov_req, "/overview", allow_defer=false) {
       station_http::HandlerAction::Respond(resp) => {
         if resp.status != 200 {
           return station_http::HandlerAction::Respond(resp)
@@ -460,6 +565,9 @@ fn WholeDaemonRuntime::handle_mcp_http(
   secret_runs : SecretRunManager,
   req : station_http::HttpRequest,
 ) -> station_http::HandlerAction {
+  if req.method == "GET" && req.path == "/health" {
+    return station_http::HandlerAction::Respond(station_api::json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  }
   if req.method == "GET" && req.path == "/healthz" {
     return station_http::HandlerAction::Respond(station_http::HttpResponse::text(200, "ok"))
   }
@@ -950,5 +1058,5 @@ fn WholeDaemonRuntime::handle_mcp_http(
     let rep = core.agents.jobs.handle_screen(auth, req.body_text(), host_shim::wall_ms())
     return station_http::HandlerAction::Respond(station_http::HttpResponse::json(rep.status, base_codec::json_stringify(rep.body)))
   }
-  station_http::HandlerAction::Respond(station_http::HttpResponse::text(404, "not found"))
+  station_http::HandlerAction::Respond(station_api::json_error(404, "not found"))
 }

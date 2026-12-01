@@ -50,7 +50,7 @@ fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : D
                 Some(resp) => {
                   astream.mode = AdminStreamMode::Done
                   if sid < 0L {
-                    st.admin_streams.remove(sid)
+                    finish_detached_admin(st, sid, resp)
                   } else {
                     self.send_admin_resp_and_finish(ctx, sid, resp)
                   }

@@ -517,20 +517,11 @@ fn extract_str_pairs(v : Option[base_codec::Json]) -> Array[(String, String)] {
 }
 
 fn normalize_server_entry(entry : base_codec::Json) -> ManagedServerConfig {
-  let enabled = match base_codec::json_get(entry, "enabled") {
-    Some(base_codec::Json::Bool(false)) => false
-    _ => true
-  }
-  let shared = match base_codec::json_get(entry, "shared") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let enabled = station_common::json_bool_field(entry, "enabled").unwrap_or(true)
+  let shared = station_common::json_bool_field(entry, "shared").unwrap_or(false)
   match base_codec::json_get(entry, "type") {
     Some(base_codec::Json::Str(t)) if t == "http" || t == "sse" => {
-      let url = match base_codec::json_get(entry, "url") {
-        Some(base_codec::Json::Str(u)) => u
-        _ => ""
-      }
+      let url = station_common::json_str_field(entry, "url").unwrap_or("")
       ManagedServerConfig::{
         transport: if t == "http" { ManagedTransport::Http } else { ManagedTransport::Sse },
         command: "",
@@ -543,10 +534,7 @@ fn normalize_server_entry(entry : base_codec::Json) -> ManagedServerConfig {
       }
     }
     _ => {
-      let cmd = match base_codec::json_get(entry, "command") {
-        Some(base_codec::Json::Str(c)) => c
-        _ => ""
-      }
+      let cmd = station_common::json_str_field(entry, "command").unwrap_or("")
       let args : Array[String] = []
       match base_codec::json_get(entry, "args") {
         Some(base_codec::Json::Arr(arr)) => {
@@ -1046,20 +1034,14 @@ pub fn exported_tool_names(server : String, tools : Array[String]) -> Array[(Str
   for i in 0..<tools.length() {
     let candidate = server + "__" + sanitize_tool_segment(tools[i])
     raw_by_tool.push(candidate)
-    let prev = match counts.get(candidate) {
-      Some(n) => n
-      None => 0
-    }
+    let prev = counts.get(candidate).unwrap_or(0)
     counts.set(candidate, prev + 1)
   }
   let out : Array[(String, String)] = []
   for i in 0..<tools.length() {
     let tool = tools[i]
     let candidate = raw_by_tool[i]
-    let cnt = match counts.get(candidate) {
-      Some(n) => n
-      None => 0
-    }
+    let cnt = counts.get(candidate).unwrap_or(0)
     if candidate.length() <= MAX_TOOL_NAME_LEN && cnt == 1 {
       out.push((tool, candidate))
     } else {
@@ -1275,10 +1257,7 @@ fn format_server_summary(
     mcp_say(if is_update { "update" } else { "register" }, [("name", name), ("transport", transport)]),
   ]
   if transport == "stdio" {
-    let cmd = match base_codec::json_get(raw, "command") {
-      Some(base_codec::Json::Str(c)) => c
-      _ => ""
-    }
+    let cmd = station_common::json_str_field(raw, "command").unwrap_or("")
     let cmd_line = StringBuilder::new()
     cmd_line.write_string(cmd)
     match base_codec::json_get(raw, "args") {
@@ -1306,10 +1285,7 @@ fn format_server_summary(
       lines.push(mcp_say("env", [("keys", station_common::join_strings(keys, ", "))]))
     }
   } else {
-    let url = match base_codec::json_get(raw, "url") {
-      Some(base_codec::Json::Str(u)) => u
-      _ => ""
-    }
+    let url = station_common::json_str_field(raw, "url").unwrap_or("")
     lines.push(mcp_say("url", [("url", url)]))
     let hdr_pairs = extract_str_pairs(base_codec::json_get(raw, "headers"))
     if hdr_pairs.length() > 0 {
@@ -1591,10 +1567,7 @@ fn ManagedMcpAsks::post_ask(
   let kept : Array[McpAsk] = []
   for i in 0..<self.asks.length() {
     let x = self.asks[i]
-    let is_old_same = x.session == session && match x.state {
-      McpAskState::Asked => true
-      _ => false
-    }
+    let is_old_same = x.session == session && (x.state is McpAskState::Asked)
     if !is_old_same {
       kept.push(x)
     }

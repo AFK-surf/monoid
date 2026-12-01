@@ -208,10 +208,7 @@ pub fn probe_rescue_response_len(buf : Bytes) -> Result[Option[Int], String] {
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(e) => return Err("invalid rescue response JSON: " + e)
   }
-  let body_len = match parse_rescue_body_len(parsed) {
-    Ok(bl) => bl
-    Err(e) => return Err(e)
-  }
+  let body_len = parse_rescue_body_len(parsed)?
   Ok(Some(4 + hlen + body_len))
 }
 
@@ -237,17 +234,11 @@ pub fn decode_rescue_response(raw : Bytes) -> Result[(RescueResponseHead, Bytes)
     Some(base_codec::Json::Bool(b)) => b
     _ => return Err("rescue response header missing boolean ok")
   }
-  let body_len = match parse_rescue_body_len(parsed) {
-    Ok(bl) => bl
-    Err(e) => return Err(e)
-  }
+  let body_len = parse_rescue_body_len(parsed)?
   if raw.length() < 4 + hlen + body_len {
     return Err("truncated rescue response body")
   }
-  let err_opt = match base_codec::json_get(parsed, "error") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
+  let err_opt = station_common::json_str_field(parsed, "error")
   let res_opt = base_codec::json_get(parsed, "result")
   let body = if body_len > 0 { raw.slice(4 + hlen, 4 + hlen + body_len) } else { Bytes::new(0) }
   Ok((RescueResponseHead::{ ok: ok, result: res_opt, error: err_opt, body_len: body_len }, body))
@@ -331,10 +322,7 @@ fn rw_with_reason(fields : Array[(String, base_codec::Json)], reason : String) -
 /// Validate `station_rescue` MCP tool arguments and build the corresponding `stillfail/rescue/1` request.
 pub fn parse_rescue_tool_args(args : base_codec::Json) -> Result[ParsedRescueToolCall, String] {
   let action = rw_str_trim(args, "action")
-  let raw_timeout = match rw_opt_i64(args, "timeout_ms") {
-    Some(t) => t
-    None => RESCUE_DEFAULT_TIMEOUT_MS
-  }
+  let raw_timeout = rw_opt_i64(args, "timeout_ms").unwrap_or(RESCUE_DEFAULT_TIMEOUT_MS)
   let timeout_ms = if raw_timeout < 500L {
     500L
   } else if raw_timeout > RESCUE_MAX_TIMEOUT_MS {
@@ -342,10 +330,7 @@ pub fn parse_rescue_tool_args(args : base_codec::Json) -> Result[ParsedRescueToo
   } else {
     raw_timeout
   }
-  let force = match base_codec::json_get(args, "force") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let force = station_common::json_bool_field(args, "force").unwrap_or(false)
   let reason = station_common::truncate_utf8(rw_str_trim(args, "reason"), 512)
   if force && reason.length() == 0 {
     return Err("reason is required when force is true on station_rescue (recorded in rescue audit log)")
@@ -358,10 +343,7 @@ pub fn parse_rescue_tool_args(args : base_codec::Json) -> Result[ParsedRescueToo
     return Ok(ParsedRescueToolCall::{ action: action, op: "diag", args: rw_with_reason([], reason), body: Bytes::new(0), timeout_ms: timeout_ms, force: force, reason: reason, allow_downgrade: false })
   }
   if action == "exec" {
-    let cmd = match base_codec::json_get(args, "command") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let cmd = station_common::json_str_field(args, "command").unwrap_or("")
     if cmd.trim().length() == 0 {
       return Err("command is required for station_rescue exec")
     }
@@ -444,10 +426,7 @@ pub fn parse_rescue_tool_args(args : base_codec::Json) -> Result[ParsedRescueToo
     return Ok(ParsedRescueToolCall::{ action: action, op: "control.kill_front", args: rw_with_reason([], reason), body: Bytes::new(0), timeout_ms: timeout_ms, force: force, reason: reason, allow_downgrade: false })
   }
   if action == "upgrade_rescue" {
-    let allow_downgrade = match base_codec::json_get(args, "allow_downgrade") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
+    let allow_downgrade = station_common::json_bool_field(args, "allow_downgrade").unwrap_or(false)
     let upg_timeout = match rw_opt_i64(args, "timeout_ms") {
       Some(_) => timeout_ms
       None => 60000L

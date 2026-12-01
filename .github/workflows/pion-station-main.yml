@@ -41,10 +41,17 @@ on:
       - "station/native/launcher/**"
       - "station/test/sessions-host-ops.json"
       - "station/test/w10-0-station-pion-guards.test.ts"
+      - "station/test/mb-harness.ts"
+      - "station/test/mb-admin-cli.test.ts"
+      - "station/test/mb-fault-lock-and-mesh.test.ts"
+      - "station/test/mb-fault-net-and-backpressure.test.ts"
+      - "station/side/login-peer-e2e.ts"
+      - "station/side/multi-workspace-lock-e2e.ts"
       - "scripts/native.ts"
       - "scripts/check.sh"
       - "scripts/mesh-base.ts"
       - "scripts/ci-timeouts.py"
+      - "scripts/pion-station-e2e-gate.mjs"
       - ".github/workflows/pion-station-main.yml"
       - ".github/actions/pion-cas/**"
   schedule:
@@ -402,6 +409,8 @@ jobs:
     if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    outputs:
+      pion_bin_artifact: ${{ steps.pion-bin-meta.outputs.name }}
     steps:
       - name: Record job start time
         run: |
@@ -572,6 +581,18 @@ jobs:
           echo "$harness_out"
           printf '%s\n' "$harness_out" | grep -q '"ok":true'
 
+      - id: pion-bin-meta
+        name: Record stillfail-station-pion artifact name
+        run: echo "name=stillfail-station-pion-linux-x64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload stillfail-station-pion binary for real-binary E2E gate
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pion-bin-meta.outputs.name }}
+          path: ${{ runner.temp }}/stillfail-station-pion-linux-x64
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Save Pion CAS & git checkouts (linux-x64)
         if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -605,6 +626,54 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::build-linux-x64 took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-station-real-e2e-linux:
+    needs: [build-linux-x64]
+    if: ${{ !cancelled() && needs.build-linux-x64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup
+        with:
+          pnpm-save: 'false'
+
+      - name: Download compiled stillfail-station-pion (linux-x64)
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-linux-x64.outputs.pion_bin_artifact }}
+          path: ${{ runner.temp }}/pion-bin
+
+      - name: Install station, cloud, and core-ts dependencies
+        run: |
+          chmod +x "$RUNNER_TEMP/pion-bin/stillfail-station-pion-linux-x64"
+          pnpm --dir station install --frozen-lockfile --prefer-offline > /dev/null
+          pnpm --dir cloud install --frozen-lockfile --prefer-offline > /dev/null
+          pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline > /dev/null
+
+      - name: Run real-binary Pion station E2E gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/with-timeout.sh @$((JOB_END - 5)) node scripts/pion-station-e2e-gate.mjs --bin "$RUNNER_TEMP/pion-bin/stillfail-station-pion-linux-x64"
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-station-real-e2e-linux took ${ELAPSED}s (> 60s budget)"
           fi
 
   build-linux-arm64:

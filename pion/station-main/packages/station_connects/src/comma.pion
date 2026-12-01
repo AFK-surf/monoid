@@ -960,10 +960,7 @@ pub fn CommaConnector::handle_frame(
         }
         let requester = json_str_or(start, "requester")
         let parsed_memory = comma_parse_task_memory(start)
-        let answered = match json_safe_count_field(params, "answered") {
-          Some(v) => v
-          None => 0.to_int64()
-        }
+        let answered = json_safe_count_field(params, "answered").unwrap_or(0.to_int64())
         // Align with `comma/surface.ts:812`: if task already exists and is not left,
         // return it as-is without mutating its `answered` watermark.
         let tts = match self.tasks.get(task) {
@@ -1054,10 +1051,7 @@ pub fn CommaConnector::handle_frame(
           return CommaStep::NoOp
         }
         let answered_opt = json_safe_count_field(params, "answered")
-        let answered_param = match answered_opt {
-          Some(v) => v
-          None => 0.to_int64()
-        }
+        let answered_param = answered_opt.unwrap_or(0.to_int64())
         let answered = if answered_param > t.answered { answered_param } else { t.answered }
         let through_opt = json_safe_count_field(params, "through")
         let my_session = self.connect_id + ":" + COMMA_TASK_CHANNEL + "/" + t.thread_ts
@@ -1288,10 +1282,7 @@ pub fn CommaConnector::handle_frame(
             } else {
               let f = entry.files[idx64.to_int()]
               let total = f.bytes.length()
-              let off64 = match offset_opt {
-                Some(v) => v
-                None => 0.to_int64()
-              }
+              let off64 = offset_opt.unwrap_or(0.to_int64())
               let start = if off64 > total.to_int64() { total } else { off64.to_int() }
               let rem = total - start
               let take = if rem > COMMA_FILE_PART_BYTES { COMMA_FILE_PART_BYTES } else { rem }
@@ -1326,10 +1317,7 @@ pub fn CommaConnector::handle_frame(
           self.respond_error(transport, id, "task.read is not something this station does in this workspace")
           return CommaStep::NoOp
         }
-        let after = match json_safe_count_field(params, "after") {
-          Some(v) => v
-          None => 0.to_int64()
-        }
+        let after = json_safe_count_field(params, "after").unwrap_or(0.to_int64())
         let limit = match json_safe_count_field(params, "limit") {
           Some(v) => {
             if v <= 0.to_int64() {
@@ -1609,14 +1597,8 @@ pub fn comma_parse_file_url(url : String) -> Option[CommaFileLoc] {
   }
   let task = json_str_or(parsed, "task")
   let session = json_str_or(parsed, "session")
-  let seq = match json_safe_count_field(parsed, "seq") {
-    Some(v) => v
-    None => return None
-  }
-  let idx = match json_safe_count_field(parsed, "index") {
-    Some(v) => v
-    None => return None
-  }
+  let seq = json_safe_count_field(parsed, "seq")?
+  let idx = json_safe_count_field(parsed, "index")?
   if task == "" || session == "" {
     return None
   }
@@ -2237,10 +2219,7 @@ pub fn comma_held_from(res : base_codec::Json) -> Option[CommaIndexHeld] {
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => return None
   }
-  let through = match json_safe_count_field(res, "through") {
-    Some(v) => v
-    None => 0.to_int64()
-  }
+  let through = json_safe_count_field(res, "through").unwrap_or(0.to_int64())
   Some(CommaIndexHeld::{ epoch: epoch_opt, through: through })
 }
 

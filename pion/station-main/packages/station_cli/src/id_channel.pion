@@ -45,10 +45,7 @@ pub fn channel_of(
     }
     _ => ()
   }
-  match release_channel(fs, app, sep=sep) {
-    Some(ch) => ch
-    None => "stable"
-  }
+  release_channel(fs, app, sep=sep).unwrap_or("stable")
 }
 
 /// `stillfail-station id [--data DIR] [--json]`
@@ -196,10 +193,7 @@ pub fn run_channel_command(
   as_json : Bool,
   ports : CliPorts,
 ) -> CliResult {
-  let app = match station_ops::flag(args, "--app") {
-    Some(a) => a
-    None => ""
-  }
+  let app = station_ops::flag(args, "--app").unwrap_or("")
   let pos = channel_positionals(args)
   let mut cmd_idx = -1
   let mut i = 0

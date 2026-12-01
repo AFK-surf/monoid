@@ -151,7 +151,7 @@ fn bar_said_again() -> Unit {
 /// that part is told anew.
 fn bar_moment(n : @view.View, p : BarPart, until : Double) -> Double {
   bar_part_said(p)
-  n.drawn_while(fn(t) { t < until })
+  n.drawn_until(until)
 }
 
 ///|
@@ -249,7 +249,7 @@ fn bar_tint_until(id : String) -> Double {
 /// How lit the place of tint `id` is at moment `t` (its glide's, bar_tell's; none told yet: not).
 fn bar_tint_at(id : String, t : Double) -> Double {
   match bar.tints.get(id) {
-    Some(g) => g.at(t).0
+    Some(g) => g.value_at(t)
     None => 0.0
   }
 }
@@ -415,7 +415,7 @@ fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> 
       let vis = if bar_nav_gesturing() {
         app.nav.root_progress(fn() { app.nav.slide_moment(holder) })
       } else {
-        bar.vis.at(bar_moment(holder, Vis, bar.vis.end())).0
+        bar.vis.value_at(bar_moment(holder, Vis, bar.vis.end()))
       }
       vis * @sf.sheet_foot_alpha(holder)
     }),
@@ -428,7 +428,7 @@ fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> 
       let v = if bar_nav_gesturing() {
         app.nav.root_progress(fn() { t })
       } else {
-        bar.vis.at(t).0
+        bar.vis.value_at(t)
       }
       (0.0, (1.0 - v) * bar_drop)
     },
@@ -514,7 +514,7 @@ fn bar_action_icons(d : @view.View) -> Unit {
   // (how it is drawn, as faint and as large, at node `n`'s moment: coming in, going out, or not there: None)
   let look = fn(n : @view.View, face : String) -> (Double, Double)? {
     bar_part_said(Icon) |> ignore
-    let v = bar.icon_swap.at(bar_moment(n, Icon, bar.icon_swap.end())).0
+    let v = bar.icon_swap.value_at(bar_moment(n, Icon, bar.icon_swap.end()))
     if face == m_face.val {
       let ms = v * 300.0
       if ms < 300.0 {
@@ -736,7 +736,7 @@ let ball_box_h : Double = 110.0
 /// measured from fast drag (`a = 1.144 -> d = 0.762`, slope `1.65`) and brake rebound (`a = 0.881 -> d = 1.151`, slope `1.27`).
 fn bar_ball_at(t : Double) -> BallAt {
   let m = bar
-  let (x, _) = m.ball_x.at(t)
+  let x = m.ball_x.value_at(t)
   let flex = m.flex_at(t)
   let (sx, sy) = if flex >= 0.0 {
     (1.0 + flex, dmax(0.74, 1.0 - 1.65 * flex))
@@ -747,8 +747,8 @@ fn bar_ball_at(t : Double) -> BallAt {
     cx: x,
     sx,
     sy,
-    alpha: m.ball_alpha.at(t).0,
-    scale: m.ball_scale.at(t).0,
+    alpha: m.ball_alpha.value_at(t),
+    scale: m.ball_scale.value_at(t),
     held: m.lift_at(t),
     drag_held: if bar_lens_on.val { m.ball_held_at(t) } else { 0.0 },
     k: m.k_at(t),
@@ -1464,7 +1464,7 @@ fn bar_places_node(
               0.0
             } else {
               let id = "bar:" + bar_more_key()
-              bar_tint_at(id, n.drawn_while(fn(now) { now < bar_tint_until(id) }))
+              bar_tint_at(id, n.drawn_until(bar_tint_until(id)))
             }
           },
           fn() { tr("android-misc.bar.more", args=[("name", bar_said_of(bar_more_key()))]) },

@@ -2211,7 +2211,7 @@ pub fn run_w17j_sqlite_selftest(root_tmp : String) -> Result[Unit, String] {
   }
   let core = station_whole::WholeCore::init_pre_handover(
     cfg,
-    drive_fs=Some(station_screens::MemDriveFs::new().fs()),
+    drive_fs=Some(harness_noop_drive_fs()),
     thumb_port=None,
     job_fs=Some(station_jobs::sys_fs()),
     job_backend=Some(fake_proc),
@@ -2527,5 +2527,24 @@ fn harness_handle_mcp_http(
       content_type: "application/json",
       body: "{\"error\":\"unexpected deferred call\"}",
     }
+  }
+}
+
+fn harness_noop_drive_fs() -> station_screens::DriveFs {
+  station_screens::DriveFs::{
+    read_range: fn(_p : String, _o : Int64, _l : Int) -> Result[(Bytes, Int64, Int64), station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    write_at: fn(_p : String, _o : Int64, _d : Bytes, _c : Bool, _a : Option[Int64], _t : Option[Int64], _s : Bool) -> Result[(Int64, Bool), station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    truncate: fn(_p : String, _s : Int64) -> Result[Unit, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    sync_file: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    read_bytes: fn(_p : String) -> Result[Bytes, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    write_bytes: fn(_p : String, _d : Bytes, _m : Int) -> Result[Unit, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) },
+    mkdir_p: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    rename: fn(_a : String, _b : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    remove: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] { Ok([]) },
+    clone_file: None,
   }
 }

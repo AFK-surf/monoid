@@ -1499,21 +1499,6 @@ pub let LIVE_WITNESSES_ON_PROFILES_SQL : String =
 pub let LIVE_PROFILE_OF_SESSION_SQL : String =
 "SELECT s.profile AS profile FROM sessions s WHERE s.key = ?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) LIMIT 1"
 
-/// Profile id of `key` when currently live (unarchived and not handed away), or `None` (`#9025`).
-pub fn Store::live_profile_of(
-  self : Store,
-  key : String,
-) -> Result[Option[String], sql_db::SqlError] {
-  match self.db.first(LIVE_PROFILE_OF_SESSION_SQL, [base_codec::json_str(key)]) {
-    Ok(Some(r)) => match row_str_opt(r, "profile") {
-      Some(p) => if p.length() > 0 { Ok(Some(p)) } else { Ok(None) }
-      None => Ok(None)
-    }
-    Ok(None) => Ok(None)
-    Err(e) => Err(e)
-  }
-}
-
 /// O(1) borrowed-profile witness tracker (`station/src/move/station.ts` `#usesMayEnd`, `#9025`):
 /// maintains one known live witness session key per borrowed profile, skipping `pending`-only updates
 /// and self-healing witnesses via O(1) `live_profile_of` PK seeks.

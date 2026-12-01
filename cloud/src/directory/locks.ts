@@ -3,7 +3,9 @@ import { apply, asEntry, entryHash, genesis, keepLockAt, LockAppendRefused, shor
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail } from "./types";
+import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
+
+const CONFLICT_CODES = new Set(["lock_exists", "lock_fork", "lock_does_not_follow"]);
 
 /** How long a device's `last_seen` may lag behind its last credential (`recordDevice`), in seconds. */
 const DEVICE_SEEN_WINDOW = 3600;
@@ -193,10 +195,72 @@ export class DirectoryLocks {
     return this.lockHead(workspace);
   }
 
-  /** A member's device brings entries (its own signer's, or what a station had more: `keep`, what a station took). */
-  async appendLock(sub: string, workspace: string, entries: unknown, keep = false): Promise<{ head: LockHead | null }> {
+  /**
+   * Coordinates workspace lock entries. On 409 conflicts (`lock_exists`, `lock_fork`, `lock_does_not_follow`),
+   * returns `{ refused, status, head, entries }` for 1-RTT client convergence.
+   */
+  async appendLock(
+    sub: string,
+    workspace: string,
+    entries: unknown,
+    keep = false,
+  ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace);
-    return { head: await this.appendLockInternal(workspace, entries, keep) };
+    try {
+      return { head: await this.appendLockInternal(workspace, entries, keep) };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      if (CONFLICT_CODES.has(code)) {
+        return { refused: code, status: 409, head: this.lockHead(workspace), entries: this.lockAfter(workspace, -1) };
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Sends a stateless `person_lock` wakeup hint to every station in workspaces where `sub` is a member (and, when
+   * `notifyAccount` is true, to primary-mode `/v1/events` sockets for `sub`). Holds no secondary head table in
+   * Directory: stations read the authoritative chain directly from `Account` DO via `person_lock.get`.
+   */
+  personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {
+    if (notifyAccount && sockets.where(this.#db.env) === "primary") {
+      this.#host.sendPrimaryAccount(sub, { type: "personal_lock", head });
+    }
+    const stations = this.#db
+      .rows(
+        "SELECT DISTINCT s.station FROM station_members s JOIN members m ON m.workspace = s.workspace WHERE m.sub = ?",
+        sub,
+      )
+      .map((r) => r.station as string);
+    if (stations.length === 0) return;
+    const frame = JSON.stringify({ type: "person_lock", sub });
+    for (const station of stations) {
+      this.#host.deliver("station", station, { frames: [frame] });
+      for (const ws of this.#host.presence(station)) {
+        try {
+          ws.send(frame);
+        } catch {
+          // Closing already; station syncs on reconnect.
+        }
+      }
+    }
+  }
+
+  /** Whether `station` is enrolled in a workspace (or specifically `workspace`) where `sub` is a member. */
+  stationSeesSub(station: string, sub: string, workspace?: string): boolean {
+    if (workspace !== undefined) {
+      return !!this.#db.one(
+        "SELECT 1 AS x FROM station_members s JOIN members m ON m.workspace = s.workspace WHERE s.station = ? AND s.workspace = ? AND m.sub = ?",
+        station,
+        workspace,
+        sub,
+      );
+    }
+    return !!this.#db.one(
+      "SELECT 1 AS x FROM station_members s JOIN members m ON m.workspace = s.workspace WHERE s.station = ? AND m.sub = ?",
+      station,
+      sub,
+    );
   }
 
   /** The owner lets the kept lock go (its signers lost: each station is reset on its own machine). */

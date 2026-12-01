@@ -458,6 +458,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     prev_proc: prev_proc,
     handover_done: prev_pid_opt is None,
     handover_failed: false,
+    carry_sent: false,
     fail_stop_exit_code: None,
     async_handover_pending: false,
     stopping: false,
@@ -648,7 +649,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       match outcome.carry_failed_msg {
         Some(msg) => {
           lp.log("handover start failed: " + msg)
-          let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+          if !lp.carry_sent {
+            lp.carry_sent = true
+            let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+          }
           let _ = control.failed("handover start failed: " + msg)
         }
         None => ()
@@ -660,7 +664,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
     },
     carry_fn: fn(v : base_codec::Json) -> Unit {
-      let _ = control.carry(v)
+      if !lp.carry_sent {
+        lp.carry_sent = true
+        let _ = control.carry(v)
+      }
     },
     loopback_port_fn: fn() -> Int { lp.loopback_bound_port },
     shown_loopback_port_fn: fn() -> Int { lp.loopback_shown_port },
@@ -830,7 +837,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     match outcome.carry_failed_msg {
       Some(msg) => {
         lp.log("handover start failed: " + msg)
-        let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+        if !lp.carry_sent {
+          lp.carry_sent = true
+          let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+        }
         let _ = control.failed("handover start failed: " + msg)
       }
       None => ()

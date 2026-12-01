@@ -698,10 +698,7 @@ pub fn EdgeMuxHub::fetch_bounded_stream(
     conn_build_http_args_json(method_name, url, headers, eff_timeout),
     body,
   )
-  let open_done = match self.await_call(open_cid, eff_timeout, cancel_on_timeout=true) {
-    Ok(d) => d
-    Err(e) => return Err(e)
-  }
+  let open_done = self.await_call(open_cid, eff_timeout, cancel_on_timeout=true)?
   let head = match station_http::decode_stream_open_done(open_done) {
     Ok(h) => h
     Err(e) => return Err(e.message)
@@ -999,10 +996,7 @@ pub fn ConnectMuxBridge::ws_send(
   handle : Int64,
   frame : station_connects::WsFrame,
 ) -> Result[Unit, String] {
-  let cid = match self.ws_send_async(handle, frame, discard=false) {
-    Ok(id) => id
-    Err(e) => return Err(e)
-  }
+  let cid = self.ws_send_async(handle, frame, discard=false)?
   if cid == 0L {
     return Ok(())
   }
@@ -1276,10 +1270,7 @@ pub fn ConnectsOsRuntime::comma_send_index_page(
   method : String,
   page : station_connects::CommaIndexPage,
 ) -> Result[String, String] {
-  match self.check_writable() {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = self.check_writable()?
   match self.connectors.get(connect_id) {
     Some(ConnectorEntry::Comma(c)) => match c.send_index_page(self.bridge.transport(async_ws_writes=true), method, page) {
       Ok(req_id) => {
@@ -2695,10 +2686,7 @@ pub fn ConnectsOsRuntime::send_message(
   card : Option[base_codec::Json] = None,
   await_comma_post : Bool = false,
 ) -> Result[String, String] {
-  match self.check_writable() {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = self.check_writable()?
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
     None => return Err("unknown connect_id: " + connect_id)
@@ -2844,10 +2832,7 @@ pub fn ConnectsOsRuntime::edit_message(
   ts : String,
   markdown : String,
 ) -> Result[Bool, String] {
-  match self.check_writable() {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = self.check_writable()?
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
     None => return Err("unknown connect_id: " + connect_id)
@@ -2868,10 +2853,7 @@ pub fn ConnectsOsRuntime::close_card(
   text : String,
   end_words : String,
 ) -> Result[Unit, String] {
-  match self.check_writable() {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = self.check_writable()?
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
     None => return Err("unknown connect_id: " + connect_id)
@@ -2893,10 +2875,7 @@ pub fn ConnectsOsRuntime::update_working(
   page_url : Option[String],
   now_ms : Int64,
 ) -> Result[Unit, String] {
-  match self.check_writable() {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = self.check_writable()?
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
     None => return Err("unknown connect_id: " + connect_id)
@@ -2925,10 +2904,7 @@ pub fn ConnectsOsRuntime::update_stands_at(
   words : Option[String],
   lang : String = "en",
 ) -> Result[Unit, String] {
-  match self.check_writable() {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = self.check_writable()?
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
     None => return Err("unknown connect_id: " + connect_id)
@@ -3012,18 +2988,9 @@ fn ConnectsOsRuntime::download_file_inner(
       let parts : Array[Bytes] = []
       let mut have = 0L
       while have < file.size {
-        let req_id = match c.send_file_chunk_req(tr, loc, have) {
-          Ok(rid) => rid
-          Err(e) => return Err(e)
-        }
-        let res = match self.comma_await_ask(connect_id, req_id, station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS) {
-          Ok(v) => v
-          Err(e) => return Err(e)
-        }
-        let chunk = match station_connects::comma_parse_file_chunk_response(res, have, file.name, file.size) {
-          Ok(b) => b
-          Err(e) => return Err(e)
-        }
+        let req_id = c.send_file_chunk_req(tr, loc, have)?
+        let res = self.comma_await_ask(connect_id, req_id, station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS)?
+        let chunk = station_connects::comma_parse_file_chunk_response(res, have, file.name, file.size)?
         parts.push(chunk)
         have = have + chunk.length().to_int64()
       }

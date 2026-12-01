@@ -42,10 +42,7 @@ pub fn validate_link_preview_url(raw_url : String) -> Result[ParsedAuthorityUrl,
   if u.length() == 0 || u.to_bytes().length() > LINK_PREVIEW_MAX_URL_LEN {
     return Err("an http(s) url is required")
   }
-  let parsed = match parse_strict_url(u) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let parsed = parse_strict_url(u)?
   if parsed.scheme != "http" && parsed.scheme != "https" {
     return Err("an http(s) url is required")
   }

@@ -360,15 +360,21 @@ fn tab_beside(
   if @sfbase.tab_window_front(r, tab) is Some(_) {
     return
   }
-  // (over the whole window and not in the panel yet: put there under it, only to go there, lone)
-  if full && !now.0.contains(tab) {
+  // (over the whole window and not live in the panel yet: put there under it, only to go there, lone)
+  let in_panel = now.0.contains(tab) && tab_is_live(r, tab)
+  if full && !in_panel {
     side_under(src, r, "open", tab)
     @sfbase.tab_full_open(r, tab, lone=true)
     return
   }
-  side_change_from(src, r, "open", Some(tab), now)
+  let keep_lone = full &&
+    @signals.untracked(fn() { @sfbase.tab_full_is(r.station, r.session, tab) }) &&
+    @sfbase.tab_full_lone()
+  if !keep_lone {
+    side_change_from(src, r, "open", Some(tab), now)
+  }
   if full {
-    @sfbase.tab_full_open(r, tab)
+    @sfbase.tab_full_open(r, tab, lone=keep_lone)
   }
 }
 

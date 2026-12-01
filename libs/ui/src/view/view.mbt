@@ -37,10 +37,23 @@ pub(all) enum Live[T] {
 
 ///|
 /// Who a node is: its index and its making there (an index made again is another node).
-#derive(Eq, Hash, Debug)
+#derive(Eq, Debug)
 pub(all) struct NodeId {
   at : Int
   gen : Int
+}
+
+///|
+pub impl Hash for NodeId with hash_combine(self, hasher) { // det-ok(builtin-hash): deterministic integer key for insertion-ordered Map/Set[NodeId] (avoids Hasher::new per lookup)
+  hasher.combine_int(self.at)
+  hasher.combine_int(self.gen)
+}
+
+///|
+pub impl Hash for NodeId with hash(self) { // det-ok(builtin-hash): deterministic seed-free integer mix for insertion-ordered Map/Set[NodeId] keys (avoids Hasher::new per lookup)
+  let mut h = (self.at * 0x9e3779b1) ^ (self.gen * 0x85ebca6b)
+  h = (h ^ (h.reinterpret_as_uint() >> 16).reinterpret_as_int()) * 0x45d9f3b
+  h ^ (h.reinterpret_as_uint() >> 16).reinterpret_as_int()
 }
 
 ///|
@@ -2696,9 +2709,9 @@ fn View::owning(self : View, f : () -> Unit) -> Unit {
   @signals.pop_owner(saved_owner)
   if lazy_idx >= 0 {
     owner_trees[lazy_idx] = None
-    owner_trees.pop() |> ignore
-    owner_ats.pop() |> ignore
-    owner_gens.pop() |> ignore
+    owner_trees.unsafe_pop() |> ignore
+    owner_ats.unsafe_pop() |> ignore
+    owner_gens.unsafe_pop() |> ignore
   }
 }
 
@@ -2737,9 +2750,9 @@ fn View::owning_make(self : View, make : (View) -> Unit) -> Unit {
   @signals.pop_owner(saved_owner)
   if lazy_idx >= 0 {
     owner_trees[lazy_idx] = None
-    owner_trees.pop() |> ignore
-    owner_ats.pop() |> ignore
-    owner_gens.pop() |> ignore
+    owner_trees.unsafe_pop() |> ignore
+    owner_ats.unsafe_pop() |> ignore
+    owner_gens.unsafe_pop() |> ignore
   }
 }
 
@@ -2818,6 +2831,18 @@ pub fn View::goes_now(self : View, goes : (Double) -> Bool) -> Bool {
 pub fn View::drawn_while(self : View, goes : (Double) -> Bool) -> Double {
   if self.goes_now(goes) {
     // (the clock followed, read so: what a way that goes is drawn by, not a read of the time of a binding's own)
+    self.tree.clock_read_now = true
+    self.tree.clock.get()
+  } else {
+    @double.infinity
+  }
+}
+
+///|
+/// The moment what is drawn is drawn at while the logic's moment is before `until` (`View::drawn_while(fn(t) { t < until })`
+/// without allocating a predicate closure), followed; once at or past `until`, +inf, the clock no longer followed.
+pub fn View::drawn_until(self : View, until : Double) -> Double {
+  if self.tree.logic_said() < until {
     self.tree.clock_read_now = true
     self.tree.clock.get()
   } else {
@@ -3276,16 +3301,30 @@ fn Tree::clock_to(self : Tree, ms : Double, beat? : Bool = false) -> Unit {
   if beat {
     self.beat.set(ms)
   }
-  if self.drawn_marks.length() > 0 {
-    let keep = []
-    for m in self.drawn_marks {
+  let marks = self.drawn_marks
+  let old_len = marks.length()
+  if old_len > 0 {
+    let mut w = 0
+    for i in 0..<old_len {
+      let m = marks.unsafe_get(i)
       if self.alive_id(m.0) && m.2.watched() {
-        keep.push(m)
+        if w != i {
+          marks.unsafe_set(w, m)
+        }
+        w = w + 1
       }
     }
-    self.drawn_marks.clear()
-    self.drawn_marks.append(keep)
-    for m in keep {
+    if w < old_len {
+      if w == 0 {
+        marks.clear()
+        marks.shrink_to_fit()
+      } else {
+        marks.truncate(w)
+        marks.release_unused(placeholder=marks.unsafe_get(0))
+      }
+    }
+    for i in 0..<w {
+      let m = marks.unsafe_get(i)
       m.2.set(ms >= m.1)
     }
   }
@@ -3302,12 +3341,21 @@ fn Tree::clock_to(self : Tree, ms : Double, beat? : Bool = false) -> Unit {
 pub fn View::drawn_past(self : View, t : Double) -> Bool {
   guard self.live() is Some(_) else { return false }
   let id = self.id()
-  let cell = match self.tree.drawn_marks.iter().find_first(fn(m) { m.0 == id && m.1 == t }) {
-    Some(m) => m.2
+  let marks = self.tree.drawn_marks
+  let mut found : @signals.Signal[Bool]? = None
+  for i in 0..<marks.length() {
+    let m = marks.unsafe_get(i)
+    if m.0 == id && m.1 == t {
+      found = Some(m.2)
+      break
+    }
+  }
+  let cell = match found {
+    Some(c) => c
     None => {
       let now = self.tree.clock.untracked()
       let c = @signals.signal(now >= t, same=fn(a, b) { a == b })
-      self.tree.drawn_marks.push((id, t, c))
+      marks.push((id, t, c))
       c
     }
   }
@@ -4358,7 +4406,7 @@ fn[T] Tree::queued(
       Some(sc) => {
         transition_depth.val -= 1
         for _ in sc {
-          transition_scopes.pop() |> ignore
+          transition_scopes.unsafe_pop() |> ignore
         }
       }
       None => ()
@@ -4460,6 +4508,16 @@ fn[T : Eq] Tree::structured(
 }
 
 ///|
+priv struct StructuredState {
+  mut live : Bool
+  mut has_last : Bool
+  mut last : Int
+  mut moved : Array[Int]?
+  mut watch : @signals.Watch?
+  mut queued : Bool
+}
+
+///|
 /// Tree::structured's work, of what is read counted by its changes
 fn Tree::structured_by(
   self : Tree,
@@ -4468,14 +4526,18 @@ fn Tree::structured_by(
   at_start~ : Bool,
   draws~ : Bool,
 ) -> () -> Unit {
-  let live = Ref(true)
-  let last : Ref[Int?] = Ref(None)
-  // (the transitions told as what it reads was marked, kept for its next run whenever that comes: transition.mbt)
-  let moved : Ref[Array[Int]] = Ref([])
-  // (the watch reads anew as it is told; let go as it stops)
-  let watch : Ref[@signals.Watch?] = Ref(None)
+  let st : StructuredState = {
+    live: true,
+    has_last: false,
+    last: 0,
+    // (the transitions told as what it reads was marked, kept for its next run whenever that comes: transition.mbt)
+    moved: None,
+    // (the watch reads anew as it is told; let go as it stops)
+    watch: None,
+    queued: false,
+  }
   let w = @signals.watch(fn() {
-    guard live.val && watch.val is Some(w) else { return }
+    guard st.live && st.watch is Some(w) else { return }
     // (the tree let go, or being so (Tree::dispose: what its nodes' going writes tells the watches of those not let go
     // yet): nothing more made in it. What one made then was held by a node already gone, so never let go, its
     // bindings told on by what outlives the tree (an app's state) and read against nodes that are no more)
@@ -4486,18 +4548,22 @@ fn Tree::structured_by(
     // of the same moment the change is committed at)
     self.at_cause(fn() {
       // (still bound once what was due by then is settled: one let go then reads nothing more, follows nothing again)
-      guard live.val else { return false }
+      guard st.live else { return false }
       let v = w.read(read)
       // (what this read was marked within is its own, whether it changes what is made or not: never left for a later run)
-      let scopes = moved.val
-      moved.val = []
-      if last.val != Some(v) {
-        last.val = Some(v)
-        if live.val {
+      let scopes = st.moved
+      st.moved = None
+      if !st.has_last || st.last != v {
+        st.has_last = true
+        st.last = v
+        if st.live {
           self.structure_done(fn() {
             let was = answered.val
             answered.val = was || quiet
-            transition_again(scopes, fn() { then(v) })
+            match scopes {
+              Some(s) => transition_again(s, fn() { then(v) })
+              None => then(v)
+            }
             answered.val = was
           })
         }
@@ -4507,22 +4573,22 @@ fn Tree::structured_by(
       }
     })
   })
-  watch.val = Some(w)
+  st.watch = Some(w)
   // (settled as the answer that marked it ends, quietly: answering.mbt. Read anew and done now, its watch's own run
   // after finding it as it is, nothing to do)
-  let queued = Ref(false)
   let settle = fn() {
-    queued.val = false
-    guard live.val && watch.val is Some(w) else { return }
+    st.queued = false
+    guard st.live && st.watch is Some(w) else { return }
     guard !self.gone else { return }
     self.at_cause(fn() {
-      guard live.val else { return false }
+      guard st.live else { return false }
       let v = w.read(read)
       // (settled as an answer: what it was marked within is done with)
-      moved.val = []
-      if last.val != Some(v) {
-        last.val = Some(v)
-        if live.val {
+      st.moved = None
+      if !st.has_last || st.last != v {
+        st.has_last = true
+        st.last = v
+        if st.live {
           self.structure_done(fn() {
             let was = answered.val
             answered.val = true
@@ -4542,24 +4608,29 @@ fn Tree::structured_by(
       if answer_held.val.is_empty() {
         self.answer_unsettled = true
       }
-      if !queued.val {
-        queued.val = true
+      if !st.queued {
+        st.queued = true
         answer_marked.push((self, settle))
       }
     }
     // (marked inside a transition: its next run is that transition's, run when it may)
     let told = transition_marked()
     if !told.is_empty() {
-      moved.val = moved.val + told
+      st.moved = match st.moved {
+        Some(m) => Some(m + told)
+        None => Some(told)
+      }
     } else if !self.standing && !self.laying {
       self.unsettled_clean = false
     }
   })
   let v = w.read(read)
-  last.val = Some(v)
+  st.has_last = true
+  st.last = v
   let stop = fn() {
-    live.val = false
-    watch.val = None
+    st.live = false
+    st.watch = None
+    st.moved = None
     w.stop()
   }
   if !at_start {
@@ -7540,7 +7611,7 @@ pub fn Tree::ground_drawn_of(self : Tree, id : NodeId) -> GroundShape {
   if self.alive_id(id) {
     let n = self.nodes.unsafe_get(id.at)
     // (by how tall the one it follows shows, given it where it is drawn: View::shown_by)
-    let g = if self.shown_bys.is_empty() {
+    let g = if !self.paint_map_has(id.at, PAINT_MAP_SHOWN_BY) {
       n.look.ground_drawn
     } else {
       match self.shown_bys.get(id.at) {
@@ -11174,7 +11245,7 @@ fn View::let_go(self : View) -> Unit {
     n.kids.clear()
     self.tree.letting.push(self.at)
     k.let_go()
-    self.tree.letting.pop() |> ignore
+    self.tree.letting.unsafe_pop() |> ignore
   } else if !n.kids.is_empty() {
     let base = let_go_kids_at.length()
     for k in n.kids {
@@ -11189,7 +11260,7 @@ fn View::let_go(self : View) -> Unit {
       let h : View = { tree: self.tree, at: let_go_kids_at.unsafe_get(i), gen: let_go_kids_gen.unsafe_get(i) }
       h.let_go()
     }
-    self.tree.letting.pop() |> ignore
+    self.tree.letting.unsafe_pop() |> ignore
     let_go_kids_at.truncate(base)
     let_go_kids_gen.truncate(base)
   }
@@ -17663,25 +17734,31 @@ fn Tree::each_drawn_in_order(
   let rg = self.rows_grid
   // (what flies: a container's old copy draws what it holds fainter than itself, Tree::held_a)
   let flying = self.flights.length() > 0
+  let order = self.order
+  let order_holder = self.order_holder
+  let order_end = self.order_end
+  let has_stickies = !self.stickies.is_empty()
+  let has_sec_stickies = !self.section_stickies.is_empty()
+  let has_reveals = !self.reveals.is_empty()
   let mut rows_at = -1
   let mut i = 0
   while i < len {
     // (the tree let go of from inside `f`: nothing more of it walked, as it went before)
-    if i >= self.order.length() {
+    if i >= order.length() {
       break
     }
     // (each read and written unchecked: `i` within the order (above), the order's three arrays as long as it, each
     // node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
-    let at = self.order.unsafe_get(i)
+    let at = order.unsafe_get(i)
     let n = self.nodes.unsafe_get(at)
-    let h = self.order_holder.unsafe_get(i)
+    let h = order_holder.unsafe_get(i)
     // (left out: it and all it holds, the order's run of them passed over at once)
     if n.out || (inputs_only && n.inputs_in == 0) {
-      i = self.order_end.unsafe_get(i)
+      i = order_end.unsafe_get(i)
       continue
     }
-    if passing && h > 0 && nd.unsafe_get(i) >= self.order_end.unsafe_get(i) {
-      i = self.order_end.unsafe_get(i)
+    if passing && h > 0 && nd.unsafe_get(i) >= order_end.unsafe_get(i) {
+      i = order_end.unsafe_get(i)
       continue
     }
     // (where it is in what holds it, drawn as big as that is; its own scale about its point: its origin drawn in as far
@@ -17692,15 +17769,20 @@ fn Tree::each_drawn_in_order(
     let mut oy = n.look.drawn_off.1
     // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
     // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
-    if g > 0.0 && !n.look.drawn_exact && (ox != 0.0 || oy != 0.0) {
+    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
     // (numbers each its own, no tuple of them made for each node)
-    let mut x = n.lx + ox + (1.0 - n.ls) * n.lpx
-    let mut y = n.ly + oy + (1.0 - n.ls) * n.lpy
-    let mut a = n.la
     let mut s = n.ls
+    let mut x = n.lx + ox
+    let mut y = n.ly + oy
+    if s != 1.0 {
+      let d = 1.0 - s
+      x = x + d * n.lpx
+      y = y + d * n.lpy
+    }
+    let mut a = n.la
     // (and were nothing grown or shrunk nor drawn off: its words set on the pixels there, then drawn off by whole
     // pixels, as an old view's are painted where they are laid out and then moved by its look)
     let mut lx = n.lx
@@ -17782,13 +17864,13 @@ fn Tree::each_drawn_in_order(
       None => if n.share_stays && self.stays_hidden(n) { a = 0.0 }
     }
     // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
-    if !self.stickies.is_empty() && self.stickies.contains(at) {
+    if has_stickies && self.stickies.contains(at) {
       let dy = self.sticky_dy_plain_arrays(i, at, n, y, s, wy, ws)
       if dy != 0.0 {
         y = y + dy
         ly = ly + dy
       }
-    } else if !self.section_stickies.is_empty() && self.section_stickies.contains(at) {
+    } else if has_sec_stickies && self.section_stickies.contains(at) {
       let dy = self.sticky_dy_section_arrays(at, n, y, s, ws)
       if dy != 0.0 {
         y = y + dy
@@ -17797,7 +17879,7 @@ fn Tree::each_drawn_in_order(
     }
     // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
     // and all it holds, as the paint draws none of it: View::spatial_reveal)
-    if !self.reveals.is_empty() && self.reveal_waits(at, n.gen) {
+    if has_reveals && self.reveal_waits(at, n.gen) {
       a = 0.0
     }
     wx.unsafe_set(i, x)
@@ -17809,7 +17891,7 @@ fn Tree::each_drawn_in_order(
     match n.content {
       Some(c) => if f(i, c, x, y, a, s, lx, ly) {
         // (what it holds drawn by `f` as it was: passed over, as one left out is)
-        i = self.order_end.unsafe_get(i)
+        i = order_end.unsafe_get(i)
         continue
       }
       None => ()

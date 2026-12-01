@@ -1,0 +1,280 @@
+// End-to-end Miniflare tests for Cloud lock & safe-mode linear coordination:
+// - Personal lock strict linear CAS (`cas: true`, `409 lock_exists` / `lock_conflict` returning `{ head, entries }`),
+//   explicit `replace` (never reverted by delayed stale appends on the old root), `/v1/events` `personal_lock` push,
+//   stateless station presence `person_lock` wakeup hint (including idempotent retry healing), and authoritative
+//   `person_lock.get` directly from Account DO with workspace-membership authorization.
+// - Workspace lock `409` CAS conflict payload (`{ error, head, entries }`) and strict separation of `disable` vs new
+//   `genesis` (rejecting single-batch `[disable, new_genesis]` so disable signatures are never bypassed and
+//   `lock_turned_off` archives the complete verified disabled chain).
+import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import test from "node:test";
+import { entryHash, signedBytes, type Entry } from "../../shared/lock.ts";
+import type { PersonalEntry } from "../src/personal-lock.ts";
+import { harness } from "./harness.ts";
+import { signer } from "./lock-signer.ts";
+
+type Harness = Awaited<ReturnType<typeof harness>>;
+const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
+
+function edKey() {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const raw = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  return { id: `ed25519:${raw.toString("hex")}`, privateKey };
+}
+
+function pEntry(sub: string, by: ReturnType<typeof edKey>, seq: number, prev: string | null, kind: string, body: unknown): PersonalEntry {
+  const e = { v: 1 as const, ws: `person:${sub}`, seq, prev, at: 1000 + seq, kind, body };
+  const hash = entryHash(e as unknown as Entry);
+  return { ...e, sig: { key: by.id, alg: "Ed25519", sig: sign(null, signedBytes(hash), by.privateKey).toString("hex") } };
+}
+
+const pHash = (e: PersonalEntry) => entryHash(e as unknown as Entry);
+const pDevice = (k: ReturnType<typeof edKey>, id = "ab".repeat(32)) => ({ key: k.id, id, label: "Mac" });
+
+async function stationKey() {
+  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const id = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+  const signStr = async (message: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(message)));
+  return { id, sign: signStr };
+}
+
+async function openEvents(h: Harness, token: string) {
+  const response = await h.fetch("/v1/events", { headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${token}` } });
+  assert.equal(response.status, 101);
+  const ws = response.webSocket!;
+  ws.accept();
+  const got: any[] = [];
+  ws.addEventListener("message", (event) => {
+    if (event.data === "pong") return;
+    got.push(JSON.parse(event.data as string));
+  });
+  return {
+    ws,
+    async take(): Promise<any[]> {
+      await h.settled();
+      await h.heard(ws);
+      return got.splice(0);
+    },
+  };
+}
+
+async function enrollAndConnectStation(h: Harness, asMember: ReturnType<Harness["as"]>, wsId: string, name: string) {
+  const st = await stationKey();
+  const enrollment = (await (await asMember("POST", `/v1/workspaces/${wsId}/enrollments`, { name })).json()) as { token: string };
+  const enrolled = await h.fetch("/v1/stations/enroll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      token: enrollment.token,
+      station: st.id,
+      signature: await st.sign(`stillfail-station-enroll-v1:${h.origin}:${enrollment.token}:${st.id}`),
+      version: "0.1.0",
+    }),
+  });
+  assert.equal(enrolled.status, 200);
+  const ts = h.now();
+  const res = await h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": st.id,
+      "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await st.sign(`stillfail-station-connect-v1:${h.origin}:${st.id}:${ts}`),
+    },
+  });
+  assert.equal(res.status, 101);
+  const socket = res.webSocket!;
+  const frames: any[] = [];
+  let waiting: { is: (f: any) => boolean; resolve: (f: any) => void } | null = null;
+  socket.addEventListener("message", (event) => {
+    if (event.data === "pong") return;
+    const f = JSON.parse(event.data as string);
+    if (waiting?.is(f)) {
+      waiting.resolve(f);
+      waiting = null;
+    } else if (!waiting) frames.push(f);
+  });
+  socket.accept();
+  const next = (is: (f: any) => boolean) => {
+    const idx = frames.findIndex(is);
+    if (idx >= 0) return Promise.resolve(frames.splice(0, idx + 1).at(-1));
+    frames.length = 0;
+    return new Promise<any>((resolve) => (waiting = { is, resolve }));
+  };
+  await next((f) => f.type === "state");
+  return {
+    id: st.id,
+    socket,
+    next,
+    async drain(): Promise<any[]> {
+      await h.settled();
+      await h.heard(socket);
+      return frames.splice(0);
+    },
+  };
+}
+
+test("personal lock CAS prevents silent second genesis, pushes stateless wakeups (with idempotent retry healing), enforces station isolation, and refuses stale old-root appends", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const bobTok = await h.login("bob");
+    const alice = h.as(aliceTok);
+    const bob = h.as(bobTok);
+    const aliceSub = aliceTok.subject;
+
+    // Alice owns ws1; Bob owns ws2 (Alice is NOT a member of ws2).
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "AliceWS" })).json()) as any).id as string;
+    const ws2 = ((await (await bob("POST", "/v1/workspaces", { name: "BobWS" })).json()) as any).id as string;
+    const st1 = await enrollAndConnectStation(h, alice, ws1, "st1");
+    const st2 = await enrollAndConnectStation(h, bob, ws2, "st2");
+    const aliceEvents = await openEvents(h, aliceTok.access_token);
+    await aliceEvents.take();
+    await st1.drain();
+    await st2.drain();
+
+    assert.deepEqual(await (await alice("GET", "/v1/me/personal-lock")).json(), { head: null, entries: [] });
+
+    const k1 = edKey(), k2 = edKey(), k3 = edKey(), k4 = edKey();
+    const g1 = pEntry(aliceSub, k1, 0, null, "genesis", { sub: aliceSub, device: pDevice(k1, "11".repeat(32)) });
+    const g1Hash = pHash(g1);
+
+    // Create genesis A with cas: true.
+    const created = await alice("POST", "/v1/me/personal-lock", { entries: [g1], cas: true });
+    assert.equal(created.status, 200);
+    const createdBody = (await created.json()) as any;
+    assert.deepEqual(createdBody.head, { seq: 0, hash: g1Hash, genesis: g1Hash });
+    assert.equal(createdBody.entries.length, 1);
+
+    // Alice's /v1/events receives personal_lock; st1 receives stateless { type: "person_lock", sub }; st2 receives NOTHING.
+    const devEvents = await aliceEvents.take();
+    assert.ok(devEvents.some((e) => e.type === "personal_lock" && e.head?.hash === g1Hash), "device gets personal_lock event");
+    const st1Frames = await st1.drain();
+    assert.ok(st1Frames.some((f) => f.type === "person_lock" && f.sub === aliceSub && !("head" in f)), "member station gets stateless person_lock wakeup");
+    const st2Frames = await st2.drain();
+    assert.equal(st2Frames.filter((f) => f.type === "person_lock").length, 0, "unrelated workspace station gets no person_lock");
+
+    // Idempotent `cas: true` retry heals a dropped station wakeup without duplicating /v1/events;
+    // routine non-CAS mirror retries do NOT amplify station wakeups.
+    const mirrorRetry = await alice("POST", "/v1/me/personal-lock", { entries: [g1] });
+    assert.equal(mirrorRetry.status, 200);
+    assert.equal((await st1.drain()).filter((f) => f.type === "person_lock").length, 0, "non-CAS mirror retry does not amplify wakeups");
+
+    const retry = await alice("POST", "/v1/me/personal-lock", { entries: [g1], cas: true });
+    assert.equal(retry.status, 200);
+    assert.equal((await aliceEvents.take()).filter((e) => e.type === "personal_lock").length, 0, "idempotent retry does not duplicate /v1/events");
+    const st1Retry = await st1.drain();
+    assert.ok(st1Retry.some((f) => f.type === "person_lock" && f.sub === aliceSub), "idempotent cas retry re-emits stateless station wakeup");
+
+    // Concurrent second genesis B is refused with 409 lock_exists + current chain A.
+    const g2 = pEntry(aliceSub, k2, 0, null, "genesis", { sub: aliceSub, device: pDevice(k2, "22".repeat(32)) });
+    const conflictGenesis = await alice("POST", "/v1/me/personal-lock", { entries: [g2], cas: true });
+    assert.equal(conflictGenesis.status, 409);
+    const conflictGenesisBody = (await conflictGenesis.json()) as any;
+    assert.equal(conflictGenesisBody.error, "lock_exists");
+    assert.deepEqual(conflictGenesisBody.head, { seq: 0, hash: g1Hash, genesis: g1Hash });
+    assert.deepEqual(conflictGenesisBody.entries, [g1]);
+
+    // Append seq=1 on genesis A.
+    const e1 = pEntry(aliceSub, k1, 1, g1Hash, "device", pDevice(k2, "22".repeat(32)));
+    const e1Hash = pHash(e1);
+    const appended = await alice("POST", "/v1/me/personal-lock", { entries: [e1], cas: true });
+    assert.equal(appended.status, 200);
+    assert.deepEqual(((await appended.json()) as any).head, { seq: 1, hash: e1Hash, genesis: g1Hash });
+
+    // Stale fork at seq=1 fails with 409 lock_conflict + latest chain [g1, e1].
+    const fork1 = pEntry(aliceSub, k1, 1, g1Hash, "device", pDevice(k3, "33".repeat(32)));
+    const forkRes = await alice("POST", "/v1/me/personal-lock", { entries: [fork1], cas: true });
+    assert.equal(forkRes.status, 409);
+    const forkBody = (await forkRes.json()) as any;
+    assert.equal(forkBody.error, "lock_conflict");
+    assert.deepEqual(forkBody.head, { seq: 1, hash: e1Hash, genesis: g1Hash });
+    assert.equal(forkBody.entries.length, 2);
+
+    // Station presence: authoritative person_lock.get reads Account DO directly (incremental on matching genesis, full on mismatch).
+    st1.socket.send(JSON.stringify({ type: "person_lock.get", sub: aliceSub, genesis: g1Hash, after: 0 }));
+    const deltaFrame = await st1.next((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    assert.deepEqual(deltaFrame.entries, [e1], "incremental slice after seq=0");
+    assert.deepEqual(deltaFrame.head, { seq: 1, hash: e1Hash, genesis: g1Hash });
+
+    st1.socket.send(JSON.stringify({ type: "person_lock.get", sub: aliceSub, genesis: "ff".repeat(32), after: 5 }));
+    const fullFrame = await st1.next((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    assert.deepEqual(fullFrame.entries, [g1, e1], "genesis mismatch returns full chain");
+
+    st2.socket.send(JSON.stringify({ type: "person_lock.get", sub: aliceSub }));
+    assert.equal((await st2.drain()).filter((f) => f.type === "person_lock").length, 0, "non-member station cannot read personal lock");
+
+    // Explicit replace with matching current genesis succeeds and pushes new head.
+    const replaced = await alice("POST", "/v1/me/personal-lock", { entries: [g2], cas: true, replace: g1Hash });
+    assert.equal(replaced.status, 200);
+    const g2Hash = pHash(g2);
+    assert.deepEqual(((await replaced.json()) as any).head, { seq: 0, hash: g2Hash, genesis: g2Hash });
+    const afterReplace = await aliceEvents.take();
+    assert.ok(afterReplace.some((e) => e.type === "personal_lock" && e.head?.genesis === g2Hash));
+    await st1.drain();
+
+    // Delayed/stale signed append from an old device on replaced root g1 is refused (409 lock_conflict with g2) and
+    // NEVER flips the active chain back to g1.
+    const staleOldAppend = pEntry(aliceSub, k1, 2, e1Hash, "device", pDevice(k4, "44".repeat(32)));
+    const staleRes = await alice("POST", "/v1/me/personal-lock", { entries: [staleOldAppend], cas: true });
+    assert.equal(staleRes.status, 409);
+    const staleJson = (await staleRes.json()) as any;
+    assert.equal(staleJson.error, "lock_conflict");
+    assert.equal(staleJson.head.genesis, g2Hash);
+    assert.deepEqual(staleJson.entries, [g2]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("workspace lock returns 409 conflict chain and refuses single-batch disable+genesis so disable signatures and archive stay verified", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "WS1" })).json()) as any).id as string;
+
+    const owner = signer("alice");
+    const stranger = signer("mallory");
+    const g = await owner.genesis(ws1);
+    const gHash = entryHash(g as unknown as Entry);
+    const e1 = await owner.entry(ws1, g, "member", { sub: "bob", email: "bob@example.test", role: "member" });
+    const competing = await owner.entry(ws1, g, "member", { sub: "carol", email: "carol@example.test", role: "member" });
+
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g, e1] })).status, 200);
+
+    // Competing fork without keep returns 409 lock_fork + current { head, entries }.
+    const forkRes = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing] });
+    assert.equal(forkRes.status, 409);
+    const forkBody = (await forkRes.json()) as any;
+    assert.equal(forkBody.error, "lock_fork");
+    assert.equal(forkBody.head.seq, 1);
+    assert.equal(forkBody.entries.length, 2);
+
+    // Single-batch [forged_disable, new_genesis] MUST be refused (never bypasses disable verification!).
+    const owner2 = signer("alice");
+    const forgedDisable = await stranger.entry(ws1, e1, "disable", {});
+    const g2 = await owner2.genesis(ws1);
+    assert.notEqual(entryHash(g2 as unknown as Entry), gHash, "g2 must be a distinct genesis");
+    const badBatch = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [forgedDisable, g2] });
+    assert.equal(badBatch.status, 409);
+    assert.equal(((await badBatch.json()) as any).error, "lock_exists");
+
+    // Even a validly signed [disable, new_genesis] in ONE batch is refused so the disabled chain is persisted & archived first.
+    const validDisable = await owner.entry(ws1, e1, "disable", {});
+    const combinedBatch = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [validDisable, g2] });
+    assert.equal(combinedBatch.status, 409);
+    assert.equal(((await combinedBatch.json()) as any).error, "lock_exists");
+
+    // Committing disable first, then new genesis in a second atomic write succeeds and archives the full disabled chain.
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [validDisable] })).status, 200);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g2] })).status, 200);
+    const dir = await h.object("DIRECTORY", "primary");
+    const exported = await dir.moveExport() as { lock_turned_off: { workspace: string; genesis: string; seq: number; entry: string }[] };
+    const archived = exported.lock_turned_off.filter((r) => r.workspace === ws1 && r.genesis === gHash).sort((a, b) => a.seq - b.seq);
+    assert.equal(archived.length, 3, "archived chain includes genesis, e1, and verified disable");
+    assert.equal((JSON.parse(archived[2]!.entry) as Entry).kind, "disable");
+  } finally {
+    await h.close();
+  }
+});

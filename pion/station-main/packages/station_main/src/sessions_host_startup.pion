@@ -542,6 +542,8 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
                   st.core.config.home_workspace,
                   self.data_dir,
                   self.sep,
+                  host_workspaces=pshare_current_host_workspaces(ctx),
+                  revoked_borrowed=Some(st.copilot.revoked_borrowed),
                 ) {
                   Ok(pol) => (s, r, rk, pol)
                   Err(e) => {
