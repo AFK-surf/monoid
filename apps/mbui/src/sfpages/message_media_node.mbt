@@ -355,12 +355,16 @@ fn image_coming_node(
         if known {
           let part = fn() {
             match how_far() {
-              Some((n, Some(total))) => dmin(1.0, n / total)
+              Some((n, Some(total))) => dmax(0.0, dmin(1.0, n / total))
               _ => 0.0
             }
           }
           @sf.media_ring_node(q, part) |> ignore
-          @sf.words_node(q, fn() { "\{(part() * 100.0).floor().to_int()}%" }, fn() { coming_words }) |> ignore
+          q.box(fn(w) {
+            @sf.style_node(w, fn() { @ui.style(min_w=Fixed(@sf.media_badge_percent_min_w(w)), align=AEnd) }, in_row=true)
+            @sf.words_node(w, fn() { "\{(part() * 100.0).floor().to_int()}%" }, fn() { coming_words }) |> ignore
+          })
+          |> ignore
         } else {
           // Keep the transparent full-circle ring line so `spinner_node`'s `turn(drawn=true)` pivots about the
           // full ring bbox center while the visible translucent track is drawn bead-free via the SDF circle edge.

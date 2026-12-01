@@ -4250,3 +4250,239 @@ test "w1-a2: model_unsupported retries in-turn with original prompt, steers pend
   assert_run(s.actors.current.gen.counters.active == 0, "active == 0")
   assert_run_rt_clean(s.actors.host.rt)
 }
+
+test "d123: on_turn_ended auth_retry stops after one force-recheck on same profile even if canAuthRetry stays true" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "claude")
+  a.agent = Some(Agent::{ generation: 1, handle: 10 })
+  a.profile = sessions_core::jstr("prof-stuck")
+  a.turn = Some(Turn::{
+    id: "turn-d123-1",
+    declared: None,
+    auth_retried: false,
+    codex_retried: false,
+    passive: false,
+    by: turn_for_nobody(),
+    asked_before: None,
+    started_at: 1000.0,
+    first_live_at: None,
+    tools_count: 0,
+    last_tool_at: 1000.0,
+    wait_watch: false,
+    last_live_at: 1000.0,
+    open_tools: [],
+  })
+  let mut next_gen = 1
+  let recheck_forces : Array[Bool] = []
+  let mut can_retry_calls = 0
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.hasPending" || f == "agent.busy" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "deps.recheck" {
+      if args.length() > 1 {
+        match args[1] {
+          base_codec::Json::Bool(b) => recheck_forces.push(b)
+          _ => ()
+        }
+      }
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "deps.canAuthRetry" {
+      can_retry_calls = can_retry_calls + 1
+      return Some(Ok(sessions_core::jbool(true)))
+    }
+    if f == "node.words" || f == "node.prompt" {
+      return Some(Ok(sessions_core::jstr("GO_ON")))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr("GO_ON")), ("told", base_codec::json_null())])))
+    }
+    if f == "node.open" {
+      next_gen = next_gen + 1
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(10 + next_gen)),
+            ("generation", sessions_core::jint(next_gen)),
+            ("runtime", sessions_core::jstr("claude")),
+            ("profile", sessions_core::jstr("prof-stuck")),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-d123-" + next_gen.to_string())))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  // Failure 1 on prof-stuck -> force=false recheck + retry 1
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":1,\"now\":2000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"401\"}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(recheck_forces.length() == 1 && !recheck_forces[0] && can_retry_calls == 1, "1st refusal rechecks with force=false and asks canAuthRetry")
+  assert_run(a.auth_tried.length() == 1 && a.auth_forced.length() == 0 && a.auth_retries == 1, "after 1st retry")
+  assert_run(is_some(a.turn), "retry 1 started")
+
+  // Failure 2 on prof-stuck -> force=true recheck + retry 2
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":2,\"now\":3000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"401\"}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(recheck_forces.length() == 2 && !recheck_forces[0] && recheck_forces[1] && can_retry_calls == 2, "2nd refusal rechecks with force=true and asks canAuthRetry")
+  assert_run(a.auth_tried.length() == 1 && a.auth_forced.length() == 1 && a.auth_retries == 2, "after 2nd retry")
+  assert_run(is_some(a.turn), "retry 2 started")
+
+  // Failure 3 on prof-stuck -> circuit breaker stops immediately without recheck or canAuthRetry
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":3,\"now\":4000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"401\"}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(recheck_forces.length() == 2 && !recheck_forces[0] && recheck_forces[1] && can_retry_calls == 2, "3rd refusal must skip recheck and canAuthRetry")
+  assert_run(!is_some(a.turn), "must stop retrying and wait for user")
+  assert_run(a.auth_tried.length() == 0 && a.auth_forced.length() == 0 && a.auth_retries == 0, "auth retry state cleared")
+  assert_run_rt_clean(s.actors.host.rt)
+}
+
+test "d123: open_over stops after one force-recheck on same profile even if canAuthRetry stays true" {
+  let s = r2_new()
+  let mut open_calls = 0
+  let recheck_forces : Array[Bool] = []
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.busy" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(open_calls == 0)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("pending", base_codec::json_arr([base_codec::json_obj([("handed", sessions_core::jstr("m1")), ("surface", sessions_core::jstr("stillfail"))])])),
+            ("text", sessions_core::jstr("hi")),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "deps.recheck" {
+      if args.length() > 1 {
+        match args[1] {
+          base_codec::Json::Bool(b) => recheck_forces.push(b)
+          _ => ()
+        }
+      }
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "deps.canAuthRetry" {
+      return Some(Ok(sessions_core::jbool(true)))
+    }
+    if f == "node.open" {
+      open_calls = open_calls + 1
+      return Some(
+        Err(
+          base_codec::json_obj([
+            ("auth", sessions_core::jbool(true)),
+            ("authProfile", sessions_core::jstr("prof-stuck")),
+            ("message", sessions_core::jstr("401 unauthorized")),
+          ]),
+        ),
+      )
+    }
+    if f == "node.t" {
+      return Some(Ok(sessions_core::jstr("failed")))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
+  s.drive(responder)
+  let a = get_actor(s.actors, "s1")
+  assert_run(open_calls == 3, "open_over tries initial + force=false + force=true then stops")
+  assert_run(recheck_forces.length() == 2 && !recheck_forces[0] && recheck_forces[1], "recheck force sequence must be [false, true]")
+  assert_run(!is_some(a.turn), "turn must not start after open_over circuit break")
+  assert_run(a.auth_tried.length() == 0 && a.auth_forced.length() == 0 && a.auth_retries == 0, "auth retry state cleared on open_over circuit break")
+  assert_run_rt_clean(s.actors.host.rt)
+}
+
+test "d123: multi-profile auth failover chain p1 -> p2 -> p3 still succeeds" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "claude")
+  a.agent = Some(Agent::{ generation: 1, handle: 20 })
+  a.profile = sessions_core::jstr("p1")
+  a.turn = Some(Turn::{
+    id: "turn-chain-1",
+    declared: None,
+    auth_retried: false,
+    codex_retried: false,
+    passive: false,
+    by: turn_for_nobody(),
+    asked_before: None,
+    started_at: 1000.0,
+    first_live_at: None,
+    tools_count: 0,
+    last_tool_at: 1000.0,
+    wait_watch: false,
+    last_live_at: 1000.0,
+    open_tools: [],
+  })
+  let mut next_gen = 1
+  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.hasPending" || f == "agent.busy" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "deps.canAuthRetry" {
+      return Some(Ok(sessions_core::jbool(true)))
+    }
+    if f == "node.words" || f == "node.prompt" {
+      return Some(Ok(sessions_core::jstr("GO_ON")))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr("GO_ON")), ("told", base_codec::json_null())])))
+    }
+    if f == "node.open" {
+      next_gen = next_gen + 1
+      let prof = if next_gen == 2 { "p2" } else { "p3" }
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(20 + next_gen)),
+            ("generation", sessions_core::jint(next_gen)),
+            ("runtime", sessions_core::jstr("claude")),
+            ("profile", sessions_core::jstr(prof)),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-chain-" + next_gen.to_string())))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  // p1 fails -> opens on p2
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":1,\"now\":2000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"401\"}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(a.auth_tried.length() == 1 && a.auth_tried[0] == "p1" && a.auth_retries == 1, "switched p1 -> p2")
+
+  // p2 fails -> opens on p3
+  s.actors.heard(
+    "{\"actor\":\"s1\",\"generation\":2,\"now\":3000,\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"401\"}}}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(a.auth_tried.length() == 2 && a.auth_tried[1] == "p2" && a.auth_forced.length() == 0 && a.auth_retries == 2, "switched p2 -> p3")
+  assert_run(is_some(a.turn), "turn running on p3")
+  assert_run_rt_clean(s.actors.host.rt)
+}

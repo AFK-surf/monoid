@@ -124,6 +124,8 @@ priv struct Actor {
   /// profiles this turn's chain of `auth_retry` turns was refused on (FB-44): each rechecked and passed over, so a pool
   /// with several revoked logins goes on to a good one; emptied when a turn begins anew or ends otherwise
   mut auth_tried : Array[String]
+  mut auth_forced : Array[String]
+  mut auth_retries : Int
   /// profiles this turn's chain of `model_retry` turns was rejected on with `model_unsupported`: bounded by
   /// `AUTH_TRIED_MOST` so stale model caches never loop back to the same profile
   mut model_unsupported_tried : Array[String]
@@ -413,6 +415,8 @@ fn Actors::actor(self : Actors, key : String, runtime : String) -> Actor {
         starting_turn: false,
         queued_retry: None,
         auth_tried: [],
+        auth_forced: [],
+        auth_retries: 0,
         model_unsupported_tried: [],
         codex_update: None,
         codex_next: 0,

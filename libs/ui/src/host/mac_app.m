@@ -1497,6 +1497,61 @@ static BOOL frame_buttons_centred(id self, SEL s) {
 @end
 @implementation MBWindow
 - (BOOL)canBecomeKeyWindow { return self.styleMask == NSWindowStyleMaskBorderless || [super canBecomeKeyWindow]; }
+- (void)sendEvent:(NSEvent *)e {
+  NSEventType t = e.type;
+  if (t == NSEventTypeMouseMoved || t == NSEventTypeMouseEntered || t == NSEventTypeMouseExited ||
+      t == NSEventTypeCursorUpdate) {
+    int wid = win_of(self);
+    MBView *v = wid >= 0 ? win_slots[@(wid)].view : nil;
+    if (v) {
+      int back = win_active;
+      win_use(wid);
+      if (t == NSEventTypeMouseExited) {
+        if (e.trackingArea && e.trackingArea.owner == v) mb_views_clear_hover(e);
+        win_use(back);
+        [super sendEvent:e];
+        return;
+      }
+      NSPoint q = [v convertPoint:e.locationInWindow fromView:nil];
+      NSView *frame = self.contentView.superview;
+      NSView *hit = frame ? [frame hitTest:e.locationInWindow] : v;
+      BOOL on_canvas_or_page = (hit == v || mb_views_owns_view(hit));
+      int through = mb_views_pass_through(q.x, q.y);
+      int in_page = mb_views_point_in_page(q.x, q.y);
+      if (t == NSEventTypeMouseMoved) {
+        if (!on_canvas_or_page) {
+          mb_views_clear_hover(e);
+        } else {
+          mb_views_sync_hover(q.x, q.y, e);
+          if (in_page && !through && NSPointInRect(q, v.bounds) && hit == v) {
+            win_use(back);
+            [v mouseMoved:e];
+            return;
+          }
+        }
+      } else {
+        NSTrackingArea *ta = e.trackingArea;
+        if (ta && mb_views_page_tracking(ta)) {
+          if (!on_canvas_or_page) {
+            mb_views_clear_hover(e);
+            win_use(back);
+            return;
+          }
+          if (!through) {
+            mb_views_sync_hover(q.x, q.y, e);
+            win_use(back);
+            return;
+          }
+          if (t == NSEventTypeMouseEntered) {
+            mb_views_sync_hover(q.x, q.y, e);
+          }
+        }
+      }
+      win_use(back);
+    }
+  }
+  [super sendEvent:e];
+}
 // A scripted run's window keeps the size it was given (MBUI_WIN) on a screen shorter than it (a virtual machine's):
 // AppKit would shrink it to the screen, and the run's page would not be the one its test replays (a 390×844 phone's).
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
@@ -1967,6 +2022,7 @@ static int win_open(NSString *what) {
     [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:w queue:nil
                                                                             usingBlock:^(NSNotification *n) {
                                                                               NSWindow *ww = weak_win;
+                                                                              if (ww) mb_views_set_window_visible(wid, ww.isVisible && !ww.isMiniaturized ? 1 : 0);
                                                                               if ([n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
                                                                                   (ww.occlusionState & NSWindowOcclusionStateVisible) != 0)
                                                                                 clear_stale_sleep_if_active(ww);
@@ -2197,6 +2253,7 @@ static void bring_back(void) {
   if (!w) return;
   if (w.isMiniaturized) [w deminiaturize:nil];
   [w makeKeyAndOrderFront:nil];
+  mb_views_set_window_visible(0, 1);
   [NSApp activateIgnoringOtherApps:YES];
   if (put_away_at) {
     say_shown(put_away_at);
@@ -2221,12 +2278,14 @@ static void bring_back(void) {
   if (window_run()) return YES;
   if (in_bundle()) {
     [w orderOut:nil];
+    mb_views_set_window_visible(0, 0);
     if (!put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
     tell_state();
     return NO;
   }
   if (win_slots.count > 1) {
     [w orderOut:nil];
+    mb_views_set_window_visible(0, 0);
     tell_state();
     return NO;
   }
@@ -2969,6 +3028,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                        NSWindowDidChangeOcclusionStateNotification ]) {
       [[NSNotificationCenter defaultCenter] addObserverForName:name object:w queue:nil
                                                     usingBlock:^(NSNotification *n) {
+                                                      mb_views_set_window_visible(0, w.isVisible && !w.isMiniaturized ? 1 : 0);
                                                       if ([n.name isEqualToString:NSWindowDidBecomeKeyNotification] ||
                                                           [n.name isEqualToString:NSWindowDidResignKeyNotification])
                                                         window_modifiers(0, [n.name isEqualToString:NSWindowDidBecomeKeyNotification]);
@@ -2984,9 +3044,15 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                                       object:nil queue:nil
                                                   usingBlock:^(NSNotification *n) { screen_changed(nil); }];
-    for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification ]) {
+    for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
+                                       NSApplicationDidHideNotification, NSApplicationDidUnhideNotification ]) {
       [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil
                                                     usingBlock:^(NSNotification *n) {
+                                                      if ([name isEqualToString:NSApplicationDidHideNotification])
+                                                        mb_views_set_app_hidden(1);
+                                                      else if ([name isEqualToString:NSApplicationDidUnhideNotification] ||
+                                                               [name isEqualToString:NSApplicationDidBecomeActiveNotification])
+                                                        mb_views_set_app_hidden(0);
                                                       if ([name isEqualToString:NSApplicationDidBecomeActiveNotification])
                                                         clear_stale_sleep_if_active(nil);
                                                       tell_state();
