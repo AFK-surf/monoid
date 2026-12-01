@@ -4,7 +4,7 @@ import "host_vault"
 import "sql_db"
 import "station_sys"
 
-fn vault_command(w : World,workers : Scope,door : host_vault::VaultDoor,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : Channel[host_http::Reply]) -> Result[Unit,String] {
+fn vault_command(w : World,workers : Scope,door : host_vault::VaultDoor,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending) -> Result[Unit,String] {
   let home = home_workspace(w,data).unwrap_or("")
   let ws = workspace.unwrap_or(home)
   if name == "secret_list" {
@@ -44,7 +44,7 @@ fn vault_command(w : World,workers : Scope,door : host_vault::VaultDoor,rooms : 
   Ok(())
 }
 
-fn send_vault_result(rid : String,value : Result[String,String],done : Channel[host_http::Reply]) -> Unit {
+fn send_vault_result(rid : String,value : Result[String,String],done : host_http::Pending) -> Unit {
   let body = match value { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
   let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
   let _ = done.send(reply(200,rpc.to_json()))

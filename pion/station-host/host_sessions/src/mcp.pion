@@ -19,7 +19,7 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, done : host_http::Pending) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -51,7 +51,7 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
           tools.push(station_tools::declared_json(station_tools::ToolDecl::{..decl,description:"Search this workspace on this station for chats, messages, agent history, jobs, skills, memory and profiles."},None))
           continue
         }
-        if ((decl.name == "secret_run" || decl.name == "secret_list") && vault.is_some()) || decl.name == "skill_read" || (decl.name == "workspace_limit" && upkeep.is_some()) || (decl.name == "station_list" && plane.is_some()) || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
+        if ((decl.name == "secret_run" || decl.name == "secret_list") && vault.is_some()) || decl.name == "skill_read" || (decl.name == "workspace_limit" && upkeep.is_some()) || ((decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward") && plane.is_some()) || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
       }
       base_codec::json_obj([("tools",base_codec::json_arr(tools))])
     }
@@ -89,14 +89,7 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
               match result {
                 Err(e) => text_result(e,true)
                 Ok(pending) => {
-                  let rid=base_codec::json_stringify(id)
-                  spawn(workers,fn() -> Unit {
-                    let found=pending.recv().unwrap_or(Err("upkeep stopped"))
-                    let body=match found { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
-                    let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
-                    let _=done.send(reply(200,rpc.to_json()))
-                  })
-                  return None
+                  if !waits.submit(Wait::{pending:pending,id:base_codec::json_stringify(id),done:done}) { text_result("the station is busy searching; ask again shortly",true) } else { return None }
                 }
               }
             }
@@ -115,13 +108,31 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
               Some(p) => {
                 let name=field(c.arguments.unwrap_or(base_codec::json_null()),"station")
                 let rid=base_codec::json_stringify(id)
-                spawn(workers,fn() -> Unit {
-                  let body=match p.list(workspace,name) { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
+                let _=p.list_to(workspace,name,remoting.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+                  let body=match r { Ok(a) => text_result(a.result,false); Err(e) => text_result(e,true) }
                   let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
                   let _=done.send(reply(200,rpc.to_json()))
-                })
+                }))
                 return None
               }
+            }
+            "peer_forward" => {
+              let rid=base_codec::json_stringify(id)
+              remoting.forward(session,workspace,c.arguments.unwrap_or(base_codec::json_obj([])),fn(r : Result[String,String]) -> Unit {
+                let body=match r { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
+                let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
+                let _=done.send(reply(200,rpc.to_json()))
+              })
+              return None
+            }
+            "station_task" | "station_file" => {
+              let rid=base_codec::json_stringify(id)
+              remoting.tool(c.name,session,c.arguments.unwrap_or(base_codec::json_obj([])),fn(r : Result[base_codec::Json,String]) -> Unit {
+                let body=match r { Ok(v) => text_result(base_codec::json_stringify(v),false); Err(e) => text_result(e,true) }
+                let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
+                let _=done.send(reply(200,rpc.to_json()))
+              })
+              return None
             }
             "chat_configure" => {
               let args = c.arguments.unwrap_or(base_codec::json_null())
