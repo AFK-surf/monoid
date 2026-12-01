@@ -1,6 +1,11 @@
 // Test-only in-memory `station_jobs::FsPort` for `station_main` unit tests.
 
 import "base_codec"
+import "station_tools"
+import "station_rig"
+import "station_mesh"
+import "station_api"
+import "station_cloud"
 import "sql_db"
 import "station_jobs"
 import "station_vault"
@@ -232,5 +237,83 @@ fn stub_vault_store() -> station_vault::VaultStore {
   match station_vault::VaultStore::new_with_port(port) {
     Ok(s) => s
     Err(e) => panic("stub_vault_store failed: " + e)
+  }
+}
+
+struct MemCloudFs {
+  files : Map[String, String]
+}
+
+fn MemCloudFs::new() -> MemCloudFs {
+  MemCloudFs::{ files: Map::new() }
+}
+
+fn MemCloudFs::as_fs(self : MemCloudFs) -> station_cloud::CloudFs {
+  station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(self.files.get(p)) },
+    write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
+      self.files.set(p, text)
+      Ok(())
+    },
+    remove_file: fn(p : String) -> Result[Unit, String] {
+      self.files.remove(p)
+      Ok(())
+    },
+    rename_file: fn(from : String, to : String) -> Result[Unit, String] {
+      match self.files.get(from) {
+        Some(v) => {
+          self.files.remove(from)
+          self.files.set(to, v)
+          Ok(())
+        }
+        None => Err("ENOENT: " + from)
+      }
+    },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { self.files.contains(p) },
+  }
+}
+
+fn test_viewer_owner(email : String, workspace : String) -> station_api::Viewer {
+  station_api::Viewer::{ email: email, sub: email, name: email, workspace: workspace, home: true, role: "owner", device: None, lock_base: None, lock_proof: None }
+}
+
+fn test_member_check_hooks_default() -> station_mesh::MemberCheckHooks {
+  station_mesh::MemberCheckHooks::{
+    is_station_removed: fn(_ws : String) -> Bool { false },
+    is_credential_revoked: fn(_s : station_mesh::MemberSession) -> Bool { false },
+    is_lock_confirmed: fn(_s : station_mesh::MemberSession, _remote : String) -> Bool { true },
+  }
+}
+
+fn test_mcp_handle(
+  srv : station_tools::McpServer,
+  http_method : String,
+  authorization : Option[String],
+  body : String,
+  host : station_tools::ToolsHost,
+) -> station_tools::HttpReply {
+  match srv.handle_or_defer(http_method, authorization, body, host, []) {
+    station_tools::McpResolveResult::Immediate(r) => r
+    station_tools::McpResolveResult::DeferredCall(_, _, _, _, _) => panic("unexpected deferred call")
+  }
+}
+
+fn test_rig_freeze_peer(rig : station_rig::Rig, ws : String, peer : String) -> Unit {
+  rig.freeze.peers.set(ws + "\u{0000}" + peer, true)
+}
+
+fn test_rig_unfreeze_peer(rig : station_rig::Rig, ws : String, peer : String) -> Unit {
+  rig.freeze.peers.remove(ws + "\u{0000}" + peer)
+}
+
+fn test_cloud_set_plane_lists(store : station_cloud::CloudStore, peers : Array[base_codec::Json], gateways : Option[Array[String]]) -> Unit {
+  store.commit_home_roster(None, Some(peers), gateways, 0.0)
+}
+
+fn test_preferred_relay(r : station_mesh::RelayRanker) -> Option[String] {
+  match r.preferred {
+    Some((u, _)) => Some(u)
+    None => None
   }
 }

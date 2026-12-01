@@ -112,10 +112,6 @@ pub fn md5(data : Bytes) -> Bytes {
   out
 }
 
-pub fn md5_hex(data : Bytes) -> String {
-  base64::hex_encode(md5(data))
-}
-
 pub fn md5_base64(data : Bytes) -> String {
   base64::encode(md5(data))
 }

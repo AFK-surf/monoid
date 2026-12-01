@@ -1,6 +1,7 @@
 // Search matching, excerpting, ranking, visibility, and pagination (`station/src/search/*`).
 
 import "base_codec"
+import "station_common"
 import "jscase"
 
 pub let SEARCH_MAX_QUERY_UTF16 : Int = 200
@@ -14,10 +15,6 @@ pub fn people_search_kinds() -> Array[String] {
   ["chat", "message", "job", "file"]
 }
 
-pub fn all_search_kinds() -> Array[String] {
-  ["chat", "message", "history", "job", "skill", "memory", "profile", "file"]
-}
-
 /// Split query on Unicode whitespace, lowercase via `jscase::lower`, deduplicate, cap at 8 terms.
 pub fn search_terms(query : String) -> Array[String] {
   let trimmed = jscase::trim_white(query)
@@ -29,7 +26,7 @@ pub fn search_terms(query : String) -> Array[String] {
   let mut i = 0
   while i < parts.length() && out.length() < SEARCH_MAX_TERMS {
     let w = jscase::lower(parts[i])
-    if w.length() > 0 && !contains_str(out, w) {
+    if w.length() > 0 && !station_common::str_array_contains(out, w) {
       out.push(w)
     }
     i = i + 1
@@ -91,7 +88,7 @@ fn utf8_next_cp(b : Bytes, i : Int) -> (Int, Int) {
 }
 
 fn push_sub_token(out : Array[String], tok : String) -> Unit {
-  if tok.length() > 0 && out.length() < SKILL_MAX_SUBTOKENS && !contains_str(out, tok) {
+  if tok.length() > 0 && out.length() < SKILL_MAX_SUBTOKENS && !station_common::str_array_contains(out, tok) {
     out.push(tok)
   }
 }
@@ -372,7 +369,7 @@ pub fn skill_excerpt_words(words : Array[String], sub_tokens : Array[String]) ->
   }
   let mut j = 0
   while j < sub_tokens.length() {
-    if !contains_str(out, sub_tokens[j]) {
+    if !station_common::str_array_contains(out, sub_tokens[j]) {
       out.push(sub_tokens[j])
     }
     j = j + 1
@@ -455,19 +452,6 @@ fn clamp_utf8_boundary_down(s : String, idx : Int) -> Int {
   i
 }
 
-fn clamp_utf8_boundary_up(s : String, idx : Int) -> Int {
-  let b = s.to_bytes()
-  let n = b.length()
-  let mut i = idx
-  if i < 0 {
-    i = 0
-  }
-  while i < n && ((b[i].to_int() & 0xC0) == 0x80) {
-    i = i + 1
-  }
-  i
-}
-
 pub struct SearchDoc {
   pub key : String
   pub kind : String
@@ -504,7 +488,7 @@ pub fn doc_visible(doc : SearchDoc, asker : SearchAsker) -> Bool {
   }
   match doc.req_scope {
     None => true
-    Some(sc) => contains_str(asker.scopes, sc)
+    Some(sc) => station_common::str_array_contains(asker.scopes, sc)
   }
 }
 
@@ -650,7 +634,7 @@ pub fn search_pick(
     let d = docs[di]
     let kind_ok = match kinds {
       None => true
-      Some(ks) => ks.length() == 0 || contains_str(ks, d.kind)
+      Some(ks) => ks.length() == 0 || station_common::str_array_contains(ks, d.kind)
     }
     if kind_ok && doc_visible(d, asker) {
       let mut matched = false

@@ -1,3 +1,14 @@
+import "crypto"
+
+fn parse_encryption_key(hex : String) -> Result[Bytes, String] {
+  if !is_hex64(hex) {
+    return Err("encryptionKey must be a 64-character lowercase hex string")
+  }
+  match crypto::hex_to_bytes(hex) {
+    Some(b) => if b.length() == 32 { Ok(b) } else { Err("SFB1 key must be 32 bytes") }
+    None => Err("encryptionKey must be a 64-character lowercase hex string")
+  }
+}
 // Tests for `s3_known.pion` (S3 `Known`: `ListObjectsV2` pages into what a target holds) and the XML entity
 // decoding it relies on (`s3.ts` `unescapeXml`).
 
