@@ -1,3 +1,4 @@
+import "host_native"
 import "host_mesh"
 import "json"
 import "station_cloud"
@@ -14,20 +15,6 @@ fn post_cloud(url : String, body : String) -> Result[(Int,String),String] {
   ptr_free(info)
   ptr_free(answer)
   Ok((status,text))
-}
-
-fn cloud_files(w : World) -> station_cloud::CloudFs {
-  station_cloud::CloudFs::{
-    read_text:fn(path : String) -> Result[Option[String],String] {
-      if !fs_exists(w,path) { return Ok(None) }
-      Ok(Some(fs_read(w,path)?))
-    },
-    write_private_text:fn(path : String,text : String) -> Result[Unit,String] { fs_write_atomic_bytes(path,text.to_bytes()) },
-    remove_file:fn(path : String) -> Result[Unit,String] { if fs_remove(w,path) || !fs_exists(w,path) { Ok(()) } else { Err("cannot remove " + path) } },
-    rename_file:fn(src : String,dest : String) -> Result[Unit,String] { if fs_rename(w,src,dest) { Ok(()) } else { Err("cannot rename " + src) } },
-    mkdir_p:fn(path : String) -> Result[Unit,String] { if fs_mkdir_p(w,path) { Ok(()) } else { Err("cannot create " + path) } },
-    exists:fn(path : String) -> Bool { fs_exists(w,path) }
-  }
 }
 
 fn enroll(w : World,args : Array[String],data : String) -> Result[String,String] {
@@ -53,7 +40,7 @@ fn enroll(w : World,args : Array[String],data : String) -> Result[String,String]
   let provider = opt(args,"--provider").unwrap_or("stillfail")
   if provider!="comma" && provider!="stillfail" { return Err("unknown control plane provider") }
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
-  let fs = cloud_files(w)
+  let fs = host_native::cloud_files(w)
   let state = station_cloud::read_state(data,fs)?
   let active = match state { Some(s) => s.workspace!="" && s.removed_at.is_none(); None => false }
   let stay = args.contains("--stay") && !args.contains("--join") && active
