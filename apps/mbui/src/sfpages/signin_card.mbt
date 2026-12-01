@@ -1,7 +1,9 @@
 // An agent's ask to sign in to a site, in place of its post's words ( 登录态, "Signing in from a
 // card"; station vault/signin.ts): the one card a sign-in takes. Its person signs in from it with their own password
 // manager, asked here as a page's login is filled from the remote screen (screen_fill.mbt: 1Password's command-line
-// tool, which asks them itself, or the system's autofill service), and what it gives goes to the station
+// tool, which asks them itself, or the system's autofill service), or from the Bitwarden plugin where it is on and
+// connected on this device (`password.signinFill`: the core matches, reads and sends the login itself, so none of it
+// comes here), and what it gives goes to the station
 // (`signin.fill`), which types it into the chat's tab step by step and sends it; nothing of it is kept here, logged or
 // shown. A code the page asks that the password manager did not give is typed on the card; where only the person can go
 // on (a captcha, a code by mail), the card opens the tab's screen, and they say when they signed in. Signed in, kept in
@@ -11,10 +13,12 @@
 
 ///|
 /// What the password manager is asked of for a sign-in's card, between frames: the run of `op` under way, the logins to
-/// pick from (signals: what is made once of the card follows them), and what was had of the one picked.
+/// pick from (signals: what is made once of the card follows them), whose they are (`source`: "" 1Password's,
+/// "bitwarden" the plugin's, picked by its item's id), and what was had of the one picked.
 priv struct SignInRun {
   run : @signals.Signal[@hostapi.OpRun?]
   choices : @signals.Signal[Array[@hostapi.PasswordLogin]]
+  mut source : String
   mut picked : String
   mut vault : String
   mut username : String
@@ -27,7 +31,8 @@ let signin_runs : @sf.LiveMap[String, SignInRun] = @sf.LiveMap::new()
 
 ///|
 /// Where each card's asking is (by its id): "" nothing asked, listing / getting / otp (1Password asked), auto (the
-/// system's autofill service offers its logins), choosing (logins to pick from), sending / denying (to the station),
+/// system's autofill service offers its logins), bitwarden (the Bitwarden plugin asked), choosing (logins to pick from),
+/// sending / denying (to the station),
 /// said (why it did not fill: `signin_notes`).
 let signin_steps : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 
@@ -67,7 +72,7 @@ fn signin_run(id : String) -> SignInRun {
   match signin_runs.get(id) {
     Some(r) => r
     None => {
-      let r = { run: @signals.signal_ref(None), choices: @signals.signal([]), picked: "", vault: "", username: "", password: "" }
+      let r = { run: @signals.signal_ref(None), choices: @signals.signal([]), source: "", picked: "", vault: "", username: "", password: "" }
       signin_runs[id] = r
       r
     }
@@ -144,10 +149,63 @@ fn signin_op(_core : @settings.Core, _station : String, ask : SignInAsk, args : 
 /// One of the site's logins picked (or the only one): its account, password and any TOTP asked in one call.
 fn signin_pick(core : @settings.Core, station : String, ask : SignInAsk, l : @hostapi.PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
+  if r.source == "bitwarden" {
+    signin_bitwarden(core, station, ask, item=l.id)
+    return
+  }
   r.choices.set([])
   r.picked = l.id
   r.vault = l.vault
   signin_op(core, station, ask, op_item_get_args(l, fields=false), "getting")
+}
+
+///|
+/// Whether the Bitwarden plugin is on and connected on this device for `station`'s workspace (the core's `passwords`
+/// view, read where the plugin can be: not on the web): its button is offered only then, never sending a person to a
+/// plugin they do not use.
+fn signin_bitwarden_on(core : @settings.Core, station : String) -> Bool {
+  if @ui.platform() == 4 || !(@sfbase.passwords_plugin_enabled.val)() {
+    return false
+  }
+  let view = (core.topic)("passwords", { "workspace": @settings.str(@settings.workspace_of(station)) }).get().value
+  @settings.flag(view, "enabled") && @settings.flag(view, "connected")
+}
+
+///|
+/// 用 Bitwarden 登录 pressed (or one of its logins picked, `item`): the core matches the site's logins in the plugin;
+/// more than one, their names come to be picked; one, the core asks the person's presence and sends its account,
+/// password and code to the station itself. Locked with biometrics, the core unlocks it first; else it says where.
+fn signin_bitwarden(core : @settings.Core, station : String, ask : SignInAsk, item? : String = "") -> Unit {
+  signin_stop(ask.id)
+  signin_steps[ask.id] = "bitwarden"
+  let params : Array[(String, Json)] = [
+    ("workspace", @settings.str(@settings.workspace_of(station))),
+    ("station", @settings.str(station)),
+    ("id", @settings.str(ask.id)),
+    ("site", @settings.str(ask.site)),
+    ("keep", Json::boolean(signin_keep.get(ask.id).unwrap_or(true))),
+  ]
+  if item != "" {
+    params.push(("itemId", @settings.str(item)))
+  }
+  (core.call)("password.signinFill", @settings.obj(params), fn(r) {
+    match r {
+      Err(e) => signin_said(ask.id, @settings.error_text(e))
+      Ok(v) => {
+        let found = @settings.items(Some(v), "choices").map(fn(c) {
+          ({ id: @settings.text(Some(c), "id"), title: @settings.text(Some(c), "name"), username: @settings.text(Some(c), "username"), vault: "" } : @hostapi.PasswordLogin)
+        })
+        if found.is_empty() {
+          signin_steps.remove(ask.id)
+        } else {
+          let run = signin_run(ask.id)
+          run.source = "bitwarden"
+          run.choices.set(found)
+          signin_steps[ask.id] = "choosing"
+        }
+      }
+    }
+  })
 }
 
 ///|

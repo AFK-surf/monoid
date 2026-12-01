@@ -42,6 +42,9 @@ export type BitwardenItem = {
   readonly folderId?: string;
   readonly username?: string;
   readonly password?: string;
+  /// A login's one-time code's secret as Bitwarden keeps it (base32 or `otpauth://`): what a sign-in card's code is
+  /// made of (passwords/totp.ts).
+  readonly totp?: string;
   readonly uris: string[];
   readonly sshPrivateKey?: string;
   readonly sshPublicKey?: string;
@@ -437,6 +440,7 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
     if (cipherType === 1 && isObject(raw.login)) {
       const username = safeDecryptField(raw.login.username, itemKey);
       const password = safeDecryptField(raw.login.password, itemKey);
+      const totp = safeDecryptField(raw.login.totp, itemKey);
       const uris: string[] = [];
       if (Array.isArray(raw.login.uris)) {
         for (const u of raw.login.uris) {
@@ -455,6 +459,7 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
         ...(folderId ? { folderId } : {}),
         ...(username ? { username } : {}),
         password,
+        ...(totp ? { totp } : {}),
         uris,
       });
       continue;

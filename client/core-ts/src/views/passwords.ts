@@ -14,6 +14,10 @@
 // - Station keeps no listing and no copy; the approving device matches the item in Bitwarden, seals `PasswordSecret`
 //   to `request.box` with `PASSWORD_SEAL_INFO`, signs `PasswordGrant` under `stillfail-password-grant/1` with the
 //   device's lock `Signer`, and posts to `POST /passwords/grants`.
+// - A site's sign-in card (station/src/vault/signin.ts 登录态) may be answered from Bitwarden too
+//   (`password.signinFill`): the logins whose URIs match its site, picked on the card where there are more than one,
+//   their account, password and one-time code (passwords/totp.ts) sent to the station's `/browser/sign-ins/<id>/fill`
+//   from here, after the person's presence, so none of it passes through the app's UI.
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
 import { handlers } from "../core/execute.ts";
@@ -66,6 +70,7 @@ import {
   sealPasswordSecret,
   signPasswordObject,
 } from "../passwords/crypto.ts";
+import { totpCode } from "../passwords/totp.ts";
 import { type CorePasswordProvider, type PasswordProviderId, type ProviderMatchQuery } from "../passwords/provider.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -1203,6 +1208,54 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (m.unlocked) armLockTimer(inner);
         notifyChanged(inner, ws);
         return { request: r.id, provider: providerId, matchedName, exp: grant.exp };
+      }
+
+      // A site's sign-in card answered from Bitwarden (`{station, id, site, itemId?, keep?}`): the logins whose URIs
+      // match the site; more than one and none picked, their names to pick from (`{choices}`, nothing secret); else the
+      // one's account, password and one-time code sent to the station, which types them into the chat's tab.
+      case "signinFill": {
+        const station = typeof p.station === "string" ? p.station : "";
+        const id = typeof p.id === "string" ? p.id.trim() : "";
+        const site = typeof p.site === "string" ? p.site.trim() : "";
+        if (station === "" || id === "" || site === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
+        const m0 = mem(inner);
+        if (!m0.enabled) return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+        if (!m0.config) return yield* fail("password_disconnected", t("core-views.passwords.signinConnect"));
+        // (locked: a biometric unlock is asked now, the person having pressed for it; a PIN or the master password is
+        // typed where the plugin is)
+        if (!bitwardenProvider(m0).isUnlocked()) {
+          if (m0.config.unlockMethod !== "biometric") return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+          yield* runCall(inner, { ...call, name: "unlock", params: {} }, ctx);
+        }
+        const m = mem(inner);
+        if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        const logins = matchBitwardenItems(visibleItems(m), { uri: site }).filter((it) => it.cipherType === 1 && !!it.password);
+        if (logins.length === 0) {
+          if (isConfiguredFolderMissing(m)) {
+            return yield* fail("password_folder_missing", t("core-views.passwords.folderMissing", { folder: m.config.folderName!.trim() }));
+          }
+          if (m.config.folderName?.trim() && matchBitwardenItems(m.items, { uri: site }).some((it) => it.cipherType === 1)) {
+            return yield* fail("password_outside_folder", t("core-views.passwords.outsideFolder", { folder: m.config.folderName!.trim() }));
+          }
+          return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
+        }
+        const itemId = typeof p.itemId === "string" ? p.itemId : "";
+        const item = itemId !== "" ? logins.find((it) => it.id === itemId) : logins.length === 1 ? logins[0] : undefined;
+        if (!item) {
+          if (itemId !== "") return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
+          return { choices: logins.slice(0, 10).map((it) => ({ id: it.id, name: it.name, username: it.username ?? "" })) };
+        }
+        yield* askPerson(inner, t("core-views.passwords.signinReason", { name: item.name, host: site }), "password_refused");
+        const code = item.totp ? totpCode(item.totp, nowS(inner)) : null;
+        const body: Record<string, unknown> = {
+          ...(item.username ? { username: item.username } : {}),
+          password: item.password!,
+          ...(code ? { code } : {}),
+          ...(typeof p.keep === "boolean" ? { keep: p.keep } : {}),
+        };
+        yield* askStation(inner, station, "POST", `/browser/sign-ins/${encodeURIComponent(id)}/fill`, body, ctx);
+        if (m.unlocked) armLockTimer(inner);
+        return { filled: true, name: item.name };
       }
 
       case "deny": {

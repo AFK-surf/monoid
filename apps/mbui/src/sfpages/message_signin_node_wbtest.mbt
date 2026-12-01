@@ -530,3 +530,79 @@ test "cancelling a sign-in card stops 1Password, disables buttons while in fligh
   assert_true(card_has(t2, "agent 已撤回登录 github.com"))
   card_audit(t2, "withdrawn outcome", 0)
 }
+
+///|
+/// chat-signin's source with the Bitwarden plugin on and connected on this device (its `passwords` view), each
+/// `password.signinFill` answered by `answer` (every call kept in `calls`, none other answered).
+fn signin_bitwarden_src(calls : Array[(String, Json)], answer : (Json) -> Result[Json, Json]) -> Source {
+  let base = @sffixture.fixture("chat-signin")
+  {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "passwords" {
+        { value: Some({ "available": true, "enabled": true, "connected": true }), error: None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "password.signinFill" {
+        done(answer(params))
+      }
+    },
+  }
+}
+
+///|
+test "a sign-in from Bitwarden, made once as nodes: offered only where the plugin is on; its logins of the site to pick, the one picked filled by the core (nothing secret through the app); a refusal said on the card" {
+  // (the plugin off or not set up here: no Bitwarden button, nobody sent to a plugin they do not use)
+  let off = card_new(760.0, card_src("chat-signin"), fn() { signin_post_with() }, begun=signin_host(NoManager))
+  off.run_for(@ui.move_most_ms)
+  assert_true(off.find("用 Bitwarden 登录") is None)
+  for w in [760.0, 390.0] {
+    let calls : Array[(String, Json)] = []
+    let t = card_new(
+      w,
+      signin_bitwarden_src(calls, fn(p) {
+        if @settings.text(Some(p), "itemId") == "" {
+          Ok({
+            "choices": [
+              { "id": "b1", "name": "GitHub", "username": "lin" },
+              { "id": "b2", "name": "GitHub 工作", "username": "lin-work" },
+            ],
+          })
+        } else {
+          Ok({ "filled": true, "name": "GitHub 工作" })
+        }
+      }),
+      fn() { signin_post_with() },
+      begun=signin_host(NoManager),
+    )
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("用 Bitwarden 登录") is Some(_), msg="at \{w}")
+    card_audit(t, "Bitwarden at \{w}", 0)
+    signin_press(t, "用 Bitwarden 登录")
+    card_audit(t, "Bitwarden's logins at \{w}", 0)
+    signin_press(t, "GitHub 工作 · lin-work")
+    let asked = calls.filter(fn(c) { c.0 == "password.signinFill" })
+    assert_eq(asked.length(), 2, msg="at \{w}")
+    assert_eq(@settings.text(Some(asked[0].1), "site"), "github.com")
+    assert_eq(@settings.text(Some(asked[0].1), "station"), @settings.text(Some(asked[1].1), "station"))
+    assert_eq(@settings.text(Some(asked[1].1), "itemId"), "b2")
+    // (the core sends the login to the station itself: the app never calls signin.fill with it)
+    assert_true(calls.iter().all(fn(c) { c.0 != "signin.fill" }), msg=signin_asked(calls).join(" | "))
+  }
+  // A refusal (locked with a PIN, no login for the site…): what the core says, on the card
+  let calls : Array[(String, Json)] = []
+  let t = card_new(
+    760.0,
+    signin_bitwarden_src(calls, fn(_) { Err({ "code": "password_locked", "message": "请先在「设置 › 插件 › Bitwarden」解锁，再用它登录。" }) }),
+    fn() { signin_post_with() },
+    begun=signin_host(NoManager),
+  )
+  t.run_for(@ui.move_most_ms)
+  signin_press(t, "用 Bitwarden 登录")
+  assert_true(card_has(t, "请先在「设置 › 插件 › Bitwarden」解锁，再用它登录。"))
+  card_audit(t, "Bitwarden refused", 0)
+}

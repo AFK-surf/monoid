@@ -46,6 +46,7 @@ import {
   sealPasswordSecret,
 } from "../src/passwords/crypto.ts";
 import { canonical, Signer } from "../src/lock.ts";
+import { totpCode } from "../src/passwords/totp.ts";
 import { base64, fromBase64, fromUtf8, hex, utf8 } from "../src/util.ts";
 import { Effect } from "effect";
 import { jsonResponse } from "../src/testing.ts";
@@ -1171,4 +1172,119 @@ test("Bitwarden sign-in: a server that says only {error} is told as it says", as
   } as unknown as Parameters<typeof loginPassword>[0];
   const got = await Effect.runPromise(Effect.flip(loginPassword(host, urls, { email: "a@b.c", masterPasswordHash: "x", deviceId: "d", deviceName: "n" })));
   assert.match(got.message, /Invalid credentials/);
+});
+
+test("TOTP codes: RFC 6238 vectors, otpauth URIs, and what is not read", () => {
+  // RFC 6238 Appendix B (SHA1 seed "12345678901234567890", 8 digits)
+  const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+  assert.equal(totpCode(`otpauth://totp/x?secret=${seed}&digits=8`, 59), "94287082");
+  assert.equal(totpCode(`otpauth://totp/x?secret=${seed}&digits=8`, 1111111109), "07081804");
+  assert.equal(totpCode(`otpauth://totp/x?secret=${seed}&digits=8`, 20000000000), "65353130");
+  // SHA256 seed (32 bytes) and SHA512 seed (64 bytes) from the same appendix
+  const s256 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA";
+  assert.equal(totpCode(`otpauth://totp/x?secret=${s256}&digits=8&algorithm=SHA256`, 59), "46119246");
+  const s512 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA";
+  assert.equal(totpCode(`otpauth://totp/x?secret=${s512}&digits=8&algorithm=SHA512`, 59), "90693936");
+  // A bare base32 secret: 6 digits, 30 s, SHA1 (lower case and spaces as people paste them)
+  assert.equal(totpCode(seed.toLowerCase().replace(/(.{4})/g, "$1 "), 59), "287082");
+  assert.equal(totpCode("steam://ABCDEF", 59), null);
+  assert.equal(totpCode("otpauth://hotp/x?secret=GEZDGNBV", 59), null);
+  assert.equal(totpCode("not base32!", 59), null);
+  assert.equal(totpCode("", 59), null);
+});
+
+test("Bitwarden answers a site's sign-in card: choices without secrets, the login filled from the core with its code, refusals that say what to do", async () => {
+  const email = "carol@example.com";
+  const masterPassword = "carol-master";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const expectedHash = deriveMasterPasswordHash(masterKey, masterPassword);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 7 + 3) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretchMasterKey(masterKey), new Uint8Array(16).fill(0x01));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x02));
+  const totpSeed = "JBSWY3DPEHPK3PXP";
+  const sync = {
+    profile: { email, key: protectedKey },
+    ciphers: [
+      { id: "ex-1", type: 1, organizationId: null, deletedDate: null, name: enc("Example work"), login: { username: enc("carol@work"), password: enc("pw-work"), totp: enc(totpSeed), uris: [{ uri: enc("https://example.com/login") }] } },
+      { id: "ex-2", type: 1, organizationId: null, deletedDate: null, name: enc("Example home"), login: { username: enc("carol@home"), password: enc("pw-home"), uris: [{ uri: enc("https://www.example.com") }] } },
+      { id: "other", type: 1, organizationId: null, deletedDate: null, name: enc("Other"), login: { username: enc("c"), password: enc("pw-other"), uris: [{ uri: enc("https://other.test") }] } },
+    ],
+  };
+  const secureStore = new Map<string, Uint8Array>();
+  let biometricAsks = 0;
+  const fills: { url: string; body: Record<string, unknown> }[] = [];
+  const { host, core } = await started({ "GET /passwords/requests": { requests: [] } }, 0, undefined, ({ host: h }) => {
+    h.appKeys = true;
+    h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+    h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+    h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+    h.secureAsk = () => Effect.sync(() => { biometricAsks += 1; });
+  });
+  await Effect.runPromise(Signer.make(host));
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw.test.local/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
+    if (req.url.startsWith("https://bw.test.local/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes(encodeURIComponent(expectedHash))) return Promise.resolve(jsonResponse(400, { error_description: "invalid username or password" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "a", refresh_token: "r", expires_in: 3600, Key: protectedKey, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw.test.local/api/sync")) return Promise.resolve(jsonResponse(200, sync));
+    return undefined;
+  });
+  stationReplies(host, (req) => {
+    if (req.method === "POST" && req.url.includes("/browser/sign-ins/")) {
+      fills.push({ url: req.url, body: JSON.parse(fromUtf8(req.body ?? new Uint8Array())) });
+      return { ok: true };
+    }
+    return undefined;
+  });
+  const ui = core.connect();
+  const ask = (id: number, params: Record<string, unknown>) => askCall(host, core, ui, id, "password.signinFill", { workspace: "ws", station: "ws/st", id: "si-1", ...params });
+
+  // The plugin off: refused as the card's other answers are (the card offers Bitwarden only where it is on)
+  assert.equal((await ask(9, { site: "example.com" })).error?.code, "password_disabled");
+  assert.equal((await askCall(host, core, ui, 8, "password.setEnabled", { workspace: "ws", enabled: true })).ok !== undefined, true);
+  // Not connected yet: says where to connect it
+  const unconnected = await ask(10, { site: "example.com" });
+  assert.equal(unconnected.error?.code, "password_disconnected");
+  assert.match(unconnected.error?.message ?? "", /Plugins|插件/);
+
+  const connected = await askCall(host, core, ui, 11, "password.connect", { workspace: "ws", serverUrl: "https://bw.test.local", email, masterPassword, unlockMethod: "pin", pin: "2468", timeoutMinutes: 5 });
+  assert.equal(connected.ok?.status, "connected");
+
+  // Two logins for the site: their names to pick from, nothing secret, nothing sent
+  const choosing = await ask(12, { site: "example.com" });
+  const choices = choosing.ok?.choices as { id: string; name: string; username: string }[];
+  assert.deepEqual(choices.map((c) => c.id).sort(), ["ex-1", "ex-2"]);
+  assert.equal(JSON.stringify(choosing.ok).includes("pw-"), false);
+  assert.equal(fills.length, 0);
+
+  // One picked: the person asked once, its account, password and the code of now sent to the sign-in's fill
+  const before = biometricAsks;
+  const filled = await ask(13, { site: "example.com", itemId: "ex-1", keep: false });
+  assert.equal(filled.ok?.filled, true);
+  assert.equal(filled.ok?.name, "Example work");
+  assert.equal(JSON.stringify(filled.ok).includes("pw-work"), false);
+  assert.equal(biometricAsks, before + 1);
+  assert.equal(fills.length, 1);
+  assert.ok(fills[0]!.url.endsWith("/browser/sign-ins/si-1/fill"));
+  assert.deepEqual(fills[0]!.body, { username: "carol@work", password: "pw-work", code: totpCode(totpSeed, Math.floor(host.nowMs() / 1000)), keep: false });
+
+  // An item not of this site is never filled, even when named
+  const elsewhere = await ask(14, { site: "example.com", itemId: "other" });
+  assert.equal(elsewhere.error?.code, "password_no_match");
+  // No login for the site: says so, naming it
+  const none = await ask(15, { site: "nothing.test" });
+  assert.equal(none.error?.code, "password_no_match");
+  assert.match(none.error?.message ?? "", /nothing\.test/);
+  assert.equal(fills.length, 1);
+
+  // Locked with a PIN: says to unlock where the plugin is (a PIN is not typed on the card)
+  await askCall(host, core, ui, 16, "password.lock", { workspace: "ws" });
+  const locked = await ask(17, { site: "other.test" });
+  assert.equal(locked.error?.code, "password_locked");
+  assert.equal(fills.length, 1);
 });

@@ -146,8 +146,9 @@ priv enum SignInButtons {
   Person
   /// the password manager's logins of the site to pick from
   Choosing
-  /// waiting: the password manager (where there is one here), on the screen, and whether to keep it
-  Asking(Bool)
+  /// waiting: the password manager (where there is one here), the Bitwarden plugin (where it is on and connected), on
+  /// the screen, and whether to keep it
+  Asking(Bool, Bool)
 }
 
 ///|
@@ -226,6 +227,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
           "said" => signin_notes.get(a.id).unwrap_or("")
           "auto" => @sf.t("android-misc.screen.fill.autoPick", args=[("host", a.site)])
           "choosing" => @sf.t("android-misc.screen.fill.pick", args=[("host", a.site)])
+          "bitwarden" => @sf.t("android-misc.signin.bitwardenAsking")
           // (1Password can take a while, a request of its to its servers slow: what it waits for said, and the
           // screen still there to sign in on instead)
           "listing" | "getting" | "otp" => @sf.t("android-misc.screen.fill.asking")
@@ -243,7 +245,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
         if step() == "choosing" {
           Choosing
         } else {
-          SignInButtons::Asking(signin_manager())
+          SignInButtons::Asking(signin_manager(), signin_bitwarden_on(core, station))
         }
     }
   }
@@ -371,23 +373,41 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
                   busy_end,
                 ),
               ]
-            Asking(manager) => {
+            Asking(manager, bitwarden) => {
               let asking = fn() {
                 match step() {
                   "listing" | "getting" | "otp" | "sending" => true
                   _ => false
                 }
               }
+              let asking_bitwarden = fn() { step() == "bitwarden" }
+              let out : Array[(@view.View, Bool) -> Unit] = []
+              // (Bitwarden first where it is on: the plugin the person set up here; the others beside it)
+              if bitwarden {
+                out.push(
+                  button(
+                    fn() { @sf.t("android-misc.signin.withBitwarden") },
+                    fn() { signin_bitwarden(core, station, now()) },
+                    Primary,
+                    asking_bitwarden,
+                    fn() { asking() || asking_bitwarden() || denying() },
+                  ),
+                )
+              }
               if manager {
-                [
+                out.push(
                   button(
                     fn() { @sf.t(if @hostapi.passwords() { "android-misc.signin.withOp" } else { "android-misc.signin.withAuto" }) },
                     fn() { signin_start(core, station, now()) },
-                    Primary,
+                    if bitwarden { Plain } else { Primary },
                     asking,
-                    fn() { asking() || denying() },
+                    fn() { asking() || asking_bitwarden() || denying() },
                   ),
-                  // (while 1Password is asked too: it is let go of then)
+                )
+              }
+              if manager || bitwarden {
+                // (while 1Password is asked too: it is let go of then)
+                out.push(
                   button(
                     fn() { @sf.t("android-misc.signin.onScreen") },
                     fn() {
@@ -398,14 +418,15 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
                     never,
                     busy_end,
                   ),
-                ]
+                )
               } else {
-                [button(fn() { @sf.t("android-misc.signin.onScreen") }, fn() { signin_self(core, station, now(), false) }, Primary, never, denying)]
+                out.push(button(fn() { @sf.t("android-misc.signin.onScreen") }, fn() { signin_self(core, station, now(), false) }, Primary, never, denying))
               }
+              out
             }
           }
           let has_keep = match kind {
-            Choosing | Asking(_) => true
+            Choosing | Asking(_, _) => true
             _ => false
           }
           if !has_keep {
