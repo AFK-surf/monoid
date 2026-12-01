@@ -291,3 +291,57 @@ test "戳一下 open beside the words picked with the mouse, the list too narrow
   assert_true(moved > py + 20.0, msg="the chat scrolled: \{py} to \{moved}")
   assert_true(t.find("轻量模型结合当前对话上下文") is Some(_), msg="the answer stays open")
 }
+
+///|
+fn check_poke_line(pieced : Bool) -> Unit raise {
+  new_run()
+  @sf.presenters_reset()
+  let base = fixture("chat")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      let snap = base.topic(name, params).get().snapshot()
+      guard name == "chat" && snap.value is Some(v) else { return snap }
+      let text = "## 任务设置\n\n先准备训练数据。\n\n检查随机化参数。\n\n打开目录 `factory/` 查看配置。"
+      let fields = [("text", Json::string(text))]
+      if pieced {
+        let md : Json = [
+          ["p", [[3, 7]]], ["p", [[9, 17]]], ["p", [[19, 27]]],
+          ["p", [[29, 34], ["code", { "content": [35, 43] }], [44, 50]]],
+        ]
+        fields.push(("md", md))
+      }
+      { ..snap, value: Some(with_chat_message(v, 8.0, fields)) }
+    },
+  }
+  open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.check_looks(false)
+  t.run_for(@ui.move_most_ms)
+  exp_set(t, src, ["selectionIntent"], true)
+  let (x, y, w, h) = quote_nodes_words(t, "factory/")
+  t.drag(x + 1.0, y + h / 2.0, x + w - 1.0, y + h / 2.0)
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="戳一下")
+  t.run_for(@ui.move_most_ms)
+  let check_line = fn() raise {
+    guard t.run_rects("factory/") is [(x, y, _, h), ..] &&
+      t.words().filter(fn(w) { w.0 == "戳一下" }).last() is Some(head) else { fail("missing passage or card") }
+    assert_true(head.1 > x && (head.2 - y).abs() < h, msg="card title at \{head.2}, selected line at \{y}")
+  }
+  check_line()
+  t.wheel(x, y, -64.0)
+  t.run_for(@ui.move_most_ms)
+  check_line()
+}
+
+
+///|
+test "Poke aligns the margin card with a later line after the margin opens" {
+  check_poke_line(false)
+}
+
+///|
+test "Poke on inline code in a later Markdown slice keeps its margin card beside that slice" {
+  check_poke_line(true)
+}

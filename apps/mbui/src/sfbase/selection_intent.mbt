@@ -205,6 +205,8 @@ pub(all) struct IntentNote {
   row : String
   /// where its words stand in their message's text (-1 not found): its note's place among the message's
   at : Int
+  /// Slice, child path to the picked paragraph, and character offset within it.
+  anchor : (Int, Array[Int], Int)
   /// what the paragraph its words begin in shows before them (WordsPicked's `first_before`): lit there alone, not
   /// where the same words are again; None, where they are lit
   before : String?
@@ -280,6 +282,7 @@ pub fn intent_note_ask(
   row : String,
   at : Int,
   before : String?,
+  anchor : (Int, Array[Int], Int),
   station : String,
   thread : Double,
   selection : String,
@@ -296,6 +299,7 @@ pub fn intent_note_ask(
     row,
     at,
     before,
+    anchor,
     station,
     thread,
     selection,

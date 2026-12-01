@@ -2307,11 +2307,11 @@ fn chat_body_row(
     // (the words each 戳一下 of it was asked of lit as they are kept, all of them, its notes beside them in the margin at
     // its right: intent_note_lits, as what its words' nodes mark of what they are in (md_lits), intent_notes_node; made
     // so only in a chat with notes)
+    p.lends(intent_note_row, (p, slice)) |> ignore
     if with_notes {
       p.lends(@sf.md_lits, fn() { intent_note_lits(notes_of, whole_key()) }) |> ignore
       let note_room = fn() { intent_note_room(notes_of, (here.width)()) }
       p.padding(By(fn() { (0.0, 0.0, note_room(), 0.0) })) |> ignore
-      intent_notes_node(p, src, notes_of, fn() { if slice() > 0 { "" } else { whole_key() } }, note_room, top, stick_top?)
     }
     let m0 = match @signals.untracked(entry) {
       Said(m) => m
@@ -2482,6 +2482,9 @@ fn chat_body_row(
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
       KFeedback => frame(fn(b) { chat_feedback_node(b, src, here, to, feedback_report) })
+    }
+    if with_notes {
+      intent_notes_node(p, src, notes_of, whole_key, slice, top)
     }
   })
 }

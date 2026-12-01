@@ -365,26 +365,72 @@ fn intent_note_lits(draft : String, row : String) -> Array[(String, Int64, Strin
 }
 
 ///|
-/// In the room at row `p`'s right (intent_note_room's), its notes, `top` down as its words are, one under another: each
-/// 戳一下 of words of its message, its answer as it comes. `stick_top`: held under the pane's top as a long message
-/// scrolls past, pushed up by its foot, as the row's picture is (message_others_node's), so that its head and keys are
-/// never under the chat's bar while the words it is of are in sight.
+let intent_note_row : @view.Lent[(@view.View, () -> Int)] = @view.Lent::new()
+
+///|
+/// Keep the paragraph's path within its slice. Opening the margin rebuilds the row.
+fn intent_note_anchor(p : @ui.WordsPicked) -> (Int, Array[Int], Int) {
+  guard @ui.view_tree() is Some(tree) && tree.view_of(p.ends_in) is Some(words) &&
+    words.lent(intent_note_row) is Some((row, slice)) else { return (0, [], 0) }
+  let path : Array[Int] = []
+  let mut child = words
+  while child.id() != row.id() {
+    guard child.parent() is Some(parent) &&
+      parent.kids().search_by(fn(v) { v.id() == child.id() }) is Some(i) else { return (slice(), [], 0) }
+    path.push(i)
+    child = parent
+  }
+  (slice(), path.rev(), if p.ends_at_start { p.first_at } else { (p.last_at - 1).max(0) })
+}
+
+///|
+/// Distance from the card's normal stack position to the selected line after text reflow.
+fn intent_note_shift(row : @view.View, cell : @view.View, note : @sfbase.IntentNote) -> Double {
+  let (_, path, at) = note.anchor
+  guard !path.is_empty() else { return 0.0 }
+  let mut words = row
+  for i in path {
+    guard words.kids().get(i) is Some(child) else { return 0.0 }
+    words = child
+  }
+  let (w, h) = words.laid_size()
+  guard @ui.runs_piece(words, at, at + 1)(w, h) is Some(line) &&
+    row.tree.laid_origin(words.id()) is Some((_, y)) &&
+    row.tree.laid_origin(cell.id()) is Some((_, stacked)) else { return 0.0 }
+  y + line.1 - stacked
+}
+
+///|
 fn intent_notes_node(
   p : @view.View,
   src : Source,
   draft : String,
   row : () -> String,
-  room : () -> Double,
+  slice : () -> Int,
   top : () -> Double,
-  stick_top? : () -> Double,
 ) -> Unit {
-  p.show(fn() { room() > 0.0 && !@sfbase.intent_notes_on(draft, row()).is_empty() }, at_once=true, fn(o) {
+  let notes = fn() { @sfbase.intent_notes_on(draft, row()).filter(fn(n) { n.anchor.0 == slice() }) }
+  p.show(fn() { !notes().is_empty() }, at_once=true, fn(o) {
     o.over_at(By(fn() { (None, Some(top()), Some(intent_note_edge), None) })) |> ignore
-    if stick_top is Some(at) {
-      o.sticky(By(fn() { Some(at()) })) |> ignore
-    }
     @sf.style_node(o, fn() { intent_notes_column })
-    o.each(fn() { @sfbase.intent_notes_on(draft, row()) }, fn(n) { n.id }, fn(cell, n) { intent_note_card(cell, src, fn() { n.get() }) })
+    let cells : Map[Int, @view.View] = Map([])
+    o.each(notes, fn(n) { n.id }, fn(cell, n) {
+      let id = n.get().id
+      cells[id] = cell
+      cell.owns(fn() { cells.remove(id) }) |> ignore
+      cell.moved_by(fn(_, _, _) {
+        // Each later card keeps at least the natural stack gap below the preceding card.
+        let mut dy = 0.0
+        for note in notes() {
+          if cells.get(note.id) is Some(c) {
+            dy = @sf.dmax(dy, intent_note_shift(p, c, note))
+          }
+          if note.id == id { break }
+        }
+        (0.0, dy)
+      }, fn(_, _) { 0.0 }) |> ignore
+      intent_note_card(cell, src, fn() { n.get() })
+    })
   })
 }
 

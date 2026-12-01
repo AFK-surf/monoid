@@ -117,7 +117,7 @@ fn chat_intent_of(
       // (which of the times its words are in the message was picked: by what its paragraph shows before them)
       let before = if whole { None } else { Some(p.first_before) }
       let at = chat_pick_at(m.text, p.first_before, text)
-      @sfbase.intent_note_ask(src, draft, p.of[0], at, before, r.station, thread, text, m.ts, author) |> ignore
+      @sfbase.intent_note_ask(src, draft, p.of[0], at, before, intent_note_anchor(p), r.station, thread, text, m.ts, author) |> ignore
     } else {
       open_selection_intent(src, r, thread, draft, text, m.ts, author, role, from~)
     }
