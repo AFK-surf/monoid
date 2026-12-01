@@ -360,3 +360,31 @@ test("elasticMemoryReader skips fetch off a station VM and caches the last good 
   assert.deepEqual(elasticMemory(base, await vm()), base);
   assert.equal(cmdlineReads, 1);
 });
+
+test("Windows' findCommand finds commands that already carry a PATHEXT extension and bare names alike", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "win-find-cmd-"));
+  try {
+    const ps = join(dir, "powershell.exe");
+    const codex = join(dir, "codex.cmd");
+    const py = join(dir, "python3.12.exe");
+    writeFileSync(ps, "");
+    writeFileSync(codex, "");
+    writeFileSync(py, "");
+
+    const env = { Path: dir, pathext: ".COM;.EXE;.BAT;.CMD" };
+    assert.equal(windows.findCommand("powershell.exe", env)?.onPath, ps);
+    assert.equal((await windows.findCommandSoon("powershell.exe", env))?.onPath, ps);
+    assert.equal(windows.findCommand("powershell", env)?.onPath, ps);
+    assert.equal((await windows.findCommandSoon("powershell", env))?.onPath, ps);
+    assert.equal(windows.findCommand("codex.cmd", env)?.onPath, codex);
+    assert.equal((await windows.findCommandSoon("codex.cmd", env))?.onPath, codex);
+    assert.equal(windows.findCommand("codex", env)?.onPath, codex);
+    assert.equal((await windows.findCommandSoon("codex", env))?.onPath, codex);
+    assert.equal(windows.findCommand("python3.12", env)?.onPath, py);
+    assert.equal((await windows.findCommandSoon("python3.12", env))?.onPath, py);
+    assert.equal(windows.findCommand("missing.exe", env), null);
+    assert.equal(await windows.findCommandSoon("missing.exe", env), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
