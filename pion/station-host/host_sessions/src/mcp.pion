@@ -32,7 +32,7 @@ fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[
     }
     let is_vault = decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use" || decl.name == "secret_save" || decl.name == "secret_describe" || decl.name == "secret_delete" || decl.name == "secret_cancel"
     let is_plane = decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward" || decl.name == "relays"
-    let is_core = decl.name == "skill_read" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "archive_policy" || decl.name == "project_manage" || decl.name == "feishu_api" || decl.name == "slack_api" || decl.name == "login" || decl.name == "screen" || decl.name == "computer"
+    let is_core = decl.name == "skill_read" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "archive_policy"
     if (is_vault && vault.is_some()) || (decl.name == "workspace_limit" && upkeep.is_some()) || (is_plane && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || is_core {
       decls.push(decl)
     }
@@ -207,8 +207,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               Err(e) => text_result(e,true)
               Ok(letter) => send_letter(w,db,session,letter)
             }
-            "feishu_api" | "slack_api" => text_result("no matching " + call_name + " connect configured on this station", true)
-            "archive_policy" => mcp_archive_policy(w, owner.data, coerced)
+            "archive_policy" => mcp_archive_policy(w, db, owner.data, session, workspace, coerced)
             _ => match call_devices_or_connects_tool(w,workers,stop,db,owner.data,session,workspace,id,call_name,coerced,devices,connects,done) {
               Some(Some(res)) => res
               Some(None) => return None

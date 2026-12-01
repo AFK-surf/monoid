@@ -17,8 +17,8 @@ pub enum Command {
   JobLog(String, Int)
   ListChats
   PutArchiving(String)
-  PutDecisionPolicy(String)
-  GetOverview
+  PutDecisionPolicy(Option[String], String)
+  GetOverview(Option[String])
   DeleteSession(String)
   Mcp(String, String)
   Open(String)
@@ -132,11 +132,13 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.add("PUT","/admin-api/archiving",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::Text(fn(text : String) -> host_http::Reply { call(box, Command::PutArchiving(text)) })
     }))
-    routes.add("PUT","/admin-api/automatic-decisions/policy",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(text : String) -> host_http::Reply { call(box, Command::PutDecisionPolicy(text)) })
+    routes.add("PUT","/admin-api/automatic-decisions/policy",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let ws = req.params.get("ws")
+      host_http::Handler::Text(fn(text : String) -> host_http::Reply { call(box, Command::PutDecisionPolicy(ws, text)) })
     }))
-    routes.get("/admin-api/overview",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Respond(call(box, Command::GetOverview))
+    routes.get("/admin-api/overview",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let ws = req.params.get("ws")
+      host_http::Handler::Respond(call(box, Command::GetOverview(ws)))
     }))
   }
 }

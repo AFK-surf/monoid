@@ -1,8 +1,11 @@
 import "host_runtime"
 
 extern "C" fn upkeep_stat(path : Ptr, dev : Ptr, mtime : Ptr) -> Int
+extern "C" fn upkeep_file_size(path : Ptr) -> Int64
 extern "C" fn upkeep_real(path : Ptr, length : Ptr) -> Ptr
 extern "C" fn upkeep_disk_space(path : Ptr, free_out : Ptr, total_out : Ptr) -> Int
+
+fn file_size(path : String) -> Int64 { upkeep_file_size(path.as_cstr()) }
 
 pub fn disk_space(path : String) -> Option[(Int64, Int64)] {
   let f = ptr_alloc(8L)

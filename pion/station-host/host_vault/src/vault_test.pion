@@ -41,3 +41,35 @@ test "a request waiting is shown only to whom decides it: a secret to keep or a 
   debug_assert(!decides(req([("vault", base_codec::json_str("plain"))]), alice, Map::new(), db), "a plain one with no owner: nobody")
   db.close()
 }
+
+test "secret_save persists into vault_requests, is visible to owner, and secret_cancel withdraws or errors" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@example.com',NULL)", [])
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s2','w1','tok2','bob@example.com',NULL)", [])
+  let caller = Caller::{ token: "tok1", workspace: "w1" }
+  let other_caller = Caller::{ token: "tok2", workspace: "w1" }
+  let args = base_codec::json_obj([
+    ("kind", text("token")),
+    ("name", text("API_KEY")),
+    ("about", text("deploy token")),
+    ("reason", text("need key")),
+  ])
+  let (req_id, owner, body_obj) = match persist_card_request(db, caller, "w1", "save", 1700000000000L, "plain", "", "", args) {
+    Ok(v) => v
+    Err(e) => panic("persist_card_request failed: " + e)
+  }
+  debug_assert(req_id.starts_with("r_") && owner == "alice@example.com", "generated r_ id and resolved session owner")
+  // Owner sees it via decides(); another member does not
+  let alice = Member::{ sub: "alice", email: "alice@example.com", workspace: "w1", role: "owner", device: "d", lock_base: None, lock_proof: None }
+  let bob = Member::{ sub: "bob", email: "bob@example.com", workspace: "w1", role: "member", device: "d", lock_base: None, lock_proof: None }
+  debug_assert(decides(body_obj, alice, Map::new(), db), "owner sees pending save request")
+  debug_assert(!decides(body_obj, bob, Map::new(), db), "non-owner does not see pending save request")
+  // Another session cannot cancel s1's request; missing request returns Err
+  debug_assert(cancel_request_in_db(db, other_caller, "w1", req_id).is_err(), "other session cannot cancel request")
+  debug_assert(cancel_request_in_db(db, caller, "w1", "r_missing").is_err(), "missing request returns Err")
+  // Owner session cancels once (Ok), second cancel fails (Err)
+  debug_assert(cancel_request_in_db(db, caller, "w1", req_id).is_ok(), "valid cancel succeeds")
+  debug_assert(cancel_request_in_db(db, caller, "w1", req_id).is_err(), "second cancel returns Err")
+  db.close()
+}

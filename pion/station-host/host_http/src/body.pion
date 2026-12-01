@@ -86,9 +86,17 @@ fn body_chunk(c : Client, b : Body, data : Bytes) -> Bool {
 fn body_done(c : Client, b : Body, answers : host_runtime::Mailbox[Answered], serial : Int64) -> Unit {
   c.body = None
   match b.handler {
-    Later(f) => match json::parse(b.buf.to_string()) {
-      Ok(j) => { c.held = serial; f(j, Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None}) }
-      Err(_) => reply(c,"400 Bad Request","invalid JSON\n")
+    Later(f) => {
+      let raw = b.buf.to_string()
+      if raw.trim() == "" {
+        c.held = serial
+        f(json::JsonValue::JNull, Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None})
+      } else {
+        match json::parse(raw) {
+          Ok(j) => { c.held = serial; f(j, Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None}) }
+          Err(_) => reply(c,"400 Bad Request","invalid JSON\n")
+        }
+      }
     }
     Text(f) => { let r = f(b.buf.to_string()); reply(c,r.status.to_string(),r.body) }
     Json(f) => {

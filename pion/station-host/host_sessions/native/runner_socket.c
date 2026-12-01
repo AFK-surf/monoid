@@ -81,9 +81,37 @@ int host_agy_changed(int fd) {
     return changed;
 }
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/wait.h>
+
+static void close_inherited_fds_from_3(void) {
+#ifdef __APPLE__
+    DIR *d = opendir("/dev/fd");
+#else
+    DIR *d = opendir("/proc/self/fd");
+#endif
+    if (d != NULL) {
+        int dfd = dirfd(d);
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+            char *end = NULL;
+            long fd = strtol(ent->d_name, &end, 10);
+            if (end && *end == '\0' && fd >= 3 && fd != dfd && fd <= 2147483647L) {
+                close((int)fd);
+            }
+        }
+        closedir(d);
+        return;
+    }
+    long maxfd = sysconf(_SC_OPEN_MAX);
+    if (maxfd < 0) maxfd = 4096;
+    if (maxfd > 65536) maxfd = 65536;
+    for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
+}
 
 int host_awake_spawn(int use_systemd) {
     pid_t pid = fork();
@@ -100,9 +128,7 @@ int host_awake_spawn(int use_systemd) {
             dup2(devnull, 2);
             if (devnull > 2) close(devnull);
         }
-        long maxfd = sysconf(_SC_OPEN_MAX);
-        if (maxfd < 0 || maxfd > 4096) maxfd = 1024;
-        for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
+        close_inherited_fds_from_3();
         if (use_systemd) {
             char *argv[] = { "systemd-inhibit", "--what=idle", "--who=still.fail", "--why=agents", "--mode=block", "sleep", "86400", NULL };
             execvp("systemd-inhibit", argv);

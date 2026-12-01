@@ -255,8 +255,17 @@ pub fn pack_session_history(w : World, data : String, key : String) -> Result[Un
   res
 }
 
-fn delete_session(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Result[Unit, String] {
+fn delete_session(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Result[String, String] {
   if owner.rooms.held(key) { return Err("workspace maintenance in progress") }
+  if !owner.rooms.start(key, true) {
+    return Err("workspace maintenance in progress")
+  }
+  let res = delete_session_locked(w, db, jobs, owner, key)
+  owner.rooms.end(key)
+  res
+}
+
+fn delete_session_locked(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Result[String, String] {
   let row = match db.first("SELECT runtime, profile, workspace, cwd FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Err("unknown session " + key)
@@ -276,6 +285,20 @@ fn delete_session(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, o
   let places : Array[String] = []
   if ws != "" { places.push(ws) }
   if cwd != "" && cwd != ws { places.push(cwd) }
+
+  // Check exclusivity BEFORE deleting the DB row so other sessions' workspace/cwd
+  // and other sessions' active jobs referencing this room are detected.
+  let mut room_exclusive = exclusive_paths(db, key)
+  if room_exclusive && ws != "" {
+    let real_ws = station_sys::realpath(ws).unwrap_or(ws)
+    for j in jobs.list() {
+      if j.session == key { continue }
+      if same_room(j.cwd, real_ws) && (station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() || j.stop_deadline_at.is_some()) {
+        room_exclusive = false
+        break
+      }
+    }
+  }
 
   let real_data = station_sys::realpath(owner.data).unwrap_or(owner.data)
   let sources = collect_session_sources(db, key, rt, prof)
@@ -307,15 +330,26 @@ fn delete_session(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, o
   for f in exclusive_files { remove_if_inside_data(w, f, real_data, false) }
   for d in exclusive_dirs { remove_if_inside_data(w, d, real_data, true) }
 
+  if !room_exclusive {
+    return Ok("shared_kept")
+  }
   match session_room_under_data(owner.data, ws) {
     Some(room) => {
+      let ws_dir = room + "/workspace"
+      let canonical_ok = match station_sys::realpath(ws) {
+        Some(real_ws) => real_ws == ws_dir
+        None => !fs_exists(w, ws_dir)
+      }
+      if !canonical_ok { return Ok("shared_kept") }
       let room_paths = [room]
       let raw_room = del_dirname(ws)
       if raw_room != room { room_paths.push(raw_room) }
       remove_room_worktrees(w, owner.data, room_paths)
-      let _ = del_run_cmd(w, ["rm", "-rf", "--one-file-system", "--", room])
+      if !del_run_cmd(w, ["rm", "-rf", "--one-file-system", "--", room]) {
+        return Err("failed to remove session room " + room)
+      }
+      Ok("deleted")
     }
-    None => ()
+    None => Ok("deleted")
   }
-  Ok(())
 }

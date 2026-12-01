@@ -29,7 +29,25 @@ void *host_cli_http(const char *url, const char *bearer, const char *body, int32
   CURL *c = curl_easy_init();
   if (!c) return NULL;
   struct curl_slist *h = NULL;
-  if (*bearer && !(h = curl_slist_append(NULL, bearer))) goto done;
+  if (*bearer) {
+    const char *cur = bearer;
+    while (*cur) {
+      const char *nl = strchr(cur, '\n');
+      size_t seglen = nl ? (size_t)(nl - cur) : strlen(cur);
+      if (seglen > 0) {
+        char *line = malloc(seglen + 1);
+        if (!line) goto done;
+        memcpy(line, cur, seglen);
+        line[seglen] = '\0';
+        struct curl_slist *next = curl_slist_append(h, line);
+        free(line);
+        if (!next) goto done;
+        h = next;
+      }
+      if (!nl) break;
+      cur = nl + 1;
+    }
+  }
   struct curl_slist *headers = curl_slist_append(h, "Content-Type: application/json");
   if (!headers) goto done;
   h = headers;
@@ -120,40 +138,76 @@ int64_t host_uptime_sec(void) {
   return 0;
 }
 
-int host_fd_set_blocking(int fd) {
+int host_fd_set_nonblocking(int fd) {
   int flags = fcntl(fd, F_GETFL, 0);
   if (flags < 0) return -1;
-  return fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+  return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
-int host_fd_write_all(int fd, const void *buf, int len) {
+// Non-blocking, cancel-aware write. Returns 0 on success, -3 if cancelled, -2 on timeout, -1 on error.
+int host_fd_write_cancellable(int fd, const void *buf, int len, int cancel_fd, int timeout_ms) {
   const char *p = (const char *)buf;
   int left = len;
   while (left > 0) {
-    ssize_t n = send(fd, p, (size_t)left, MSG_NOSIGNAL);
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        struct pollfd pf = { .fd = fd, .events = POLLOUT };
-        if (poll(&pf, 1, 5000) <= 0) return -1;
-        continue;
-      }
-      return -1;
+    ssize_t n = send(fd, p, (size_t)left, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (n > 0) {
+      p += n;
+      left -= (int)n;
+      continue;
     }
-    if (n == 0) return -1;
-    p += n;
-    left -= (int)n;
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      struct pollfd pfs[2];
+      pfs[0].fd = fd;
+      pfs[0].events = POLLOUT;
+      int nfds = 1;
+      if (cancel_fd >= 0) {
+        pfs[1].fd = cancel_fd;
+        pfs[1].events = POLLIN;
+        nfds = 2;
+      }
+      int pr = poll(pfs, (nfds_t)nfds, timeout_ms);
+      if (pr < 0) {
+        if (errno == EINTR) continue;
+        return -1;
+      }
+      if (pr == 0) return -2;
+      if (nfds == 2 && (pfs[1].revents & (POLLIN | POLLHUP | POLLERR))) return -3;
+      if (pfs[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+      continue;
+    }
+    return -1;
   }
   return 0;
 }
 
-int host_fd_read_exact(int fd, void *buf, int cap, int timeout_ms) {
-  struct pollfd pf = { .fd = fd, .events = POLLIN };
-  int pr = poll(&pf, 1, timeout_ms);
-  if (pr <= 0) return pr == 0 ? -2 : -1;
-  ssize_t n = recv(fd, buf, (size_t)cap, 0);
-  if (n < 0) return (errno == EINTR) ? -2 : -1;
-  return (int)n;
+// Non-blocking, cancel-aware read. Returns >0 bytes, 0 EOF, -3 cancelled, -2 timeout, -1 error.
+int host_fd_read_cancellable(int fd, void *buf, int cap, int cancel_fd, int timeout_ms) {
+  for (;;) {
+    struct pollfd pfs[2];
+    pfs[0].fd = fd;
+    pfs[0].events = POLLIN;
+    int nfds = 1;
+    if (cancel_fd >= 0) {
+      pfs[1].fd = cancel_fd;
+      pfs[1].events = POLLIN;
+      nfds = 2;
+    }
+    int pr = poll(pfs, (nfds_t)nfds, timeout_ms);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    if (pr == 0) return -2;
+    if (nfds == 2 && (pfs[1].revents & (POLLIN | POLLHUP | POLLERR))) return -3;
+    ssize_t n = recv(fd, buf, (size_t)cap, MSG_DONTWAIT);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
+      return -1;
+    }
+    return (int)n;
+  }
 }
 
 int host_fd_pump(int upstream_fd, int client_fd, int cancel_fd) {
@@ -190,9 +244,10 @@ int host_fd_pump(int upstream_fd, int client_fd, int cancel_fd) {
       if (pn == 0 || (pn < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return 0;
     }
     if (pfs[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-      ssize_t n = recv(upstream_fd, buf, sizeof(buf), 0);
+      ssize_t n = recv(upstream_fd, buf, sizeof(buf), MSG_DONTWAIT);
+      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
       if (n <= 0) return n == 0 ? 0 : -1;
-      if (host_fd_write_all(client_fd, buf, (int)n) < 0) return 0;
+      if (host_fd_write_cancellable(client_fd, buf, (int)n, cancel_fd, 5000) < 0) return 0;
     }
   }
 }

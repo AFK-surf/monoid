@@ -107,7 +107,7 @@ fn save_profile_check(data : String, id : String, check : base_codec::Json, now 
 fn check_anthropic_profile(w : World, key : String) -> (String, Array[String]) {
   let base = env_get(w, "STILLFAIL_ANTHROPIC_API").unwrap_or("https://api.anthropic.com")
   let url = base + "/v1/models"
-  let hdr = "x-api-key: " + key
+  let hdr = "x-api-key: " + key + "\nanthropic-version: 2023-06-01"
   let len = ptr_alloc(4L)
   let code = ptr_alloc(4L)
   ptr_write_i32(len, 0L, 0)
@@ -268,34 +268,14 @@ fn validate_config_put(cfg : base_codec::Json) -> Result[Unit, String] {
   Ok(())
 }
 
-fn read_skill_file_local(w : World, data : String, name : String, file : String) -> Result[String, String] {
-  let fname = if file == "" { "SKILL.md" } else { file }
-  let dir = data + "/agent/skills/" + name
-  if !fs_exists(w, dir) { return Err("No skill \"" + name + "\" in this workspace on this station") }
-  let content = match fs_read(w, dir + "/" + fname) {
-    Ok(s) => s
-    Err(_) => return Err("No file \"" + fname + "\" in skill \"" + name + "\"")
-  }
-  let entries = fs_list_dir(w, dir)
-  entries.sort()
-  let avail = StringBuilder()
-  let mut first = true
-  for e in entries {
-    if e.ends_with(".md") {
-      if !first { avail.write_string(", ") }
-      first = false
-      avail.write_string("\"" + e + "\"")
-    }
-  }
-  Ok("Skill \"" + name + "\", file \"" + fname + "\"\nAvailable files: " + avail.to_string() + "\n\n" + content)
-}
-
 fn register_admin_parts(
   w : World,
   routes : host_http::Routes,
   data : String,
+  assets : String,
   sessions : host_runtime::Mailbox[host_sessions::Request],
   stop : host_runtime::CancelToken,
+  pool : AdminPool,
   local_admin : Bool,
   parts : Bool,
 ) -> Unit {
@@ -425,40 +405,8 @@ fn register_admin_parts(
 
   routes.pattern("POST", "/parts/route/profiles/:id/check", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let id = http::url_decode(req.path.split("/")[4].replace("+", "%2B"))
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      let mut found : Option[base_codec::Json] = None
-      match parts_read_json(w, data + "/config.json") {
-        Some(cfg) => match base_codec::json_get(cfg, "profiles") {
-          Some(Arr(ps)) => {
-            for p in ps {
-              if station_common::json_str_field(p, "id") == Some(id) { found = Some(p); break }
-            }
-          }
-          _ => ()
-        }
-        None => ()
-      }
-      let profile = match found { Some(p) => p; None => return parts_err(404, "unknown profile") }
-      let access = base_codec::json_get(profile, "access").unwrap_or(base_codec::json_null())
-      let kind = station_common::json_str_field(access, "kind").unwrap_or("")
-      let provider = station_common::json_str_field(access, "provider").unwrap_or("")
-      let (state, models) = if kind == "anthropic-api" {
-        check_anthropic_profile(w, station_common::json_str_field(access, "key").unwrap_or(""))
-      } else if kind == "api-provider" && provider == "google-vertex" {
-        check_vertex_agy_profile(w, data, profile)
-      } else {
-        ("ok", [])
-      }
-      let now = clock_now_ms(w)
-      let marr : Array[base_codec::Json] = []
-      for m in models { marr.push(base_codec::json_str(m)) }
-      let res = base_codec::json_obj([
-        ("state", base_codec::json_str(state)),
-        ("models", base_codec::json_arr(marr)),
-        ("checkedAt", base_codec::json_int64(now)),
-      ])
-      save_profile_check(data, id, res, now)
-      parts_json_ok(res)
+    host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
+      submit_or_503(pool, AdminTask::CheckProfile(id, done), done)
     })
   }))
 
@@ -469,7 +417,9 @@ fn register_admin_parts(
         Err(e) => return parts_err(400, e)
         Ok(_) => ()
       }
-      let _ = station_sys::write_file_atomic(data + "/config.json", (base_codec::json_stringify(parsed) + "\n").to_bytes())
+      if !station_sys::write_file_atomic(data + "/config.json", (base_codec::json_stringify(parsed) + "\n").to_bytes()) {
+        return parts_err(500, "cannot write config.json")
+      }
       parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     })
   }))
@@ -581,17 +531,30 @@ fn register_admin_parts(
         }
       }
       let now = clock_now_ms(w)
-      let sid = "chat:c-" + station_sys::random_hex(8).unwrap_or(now.to_string())
-      let tok = station_sys::random_hex(16).unwrap_or("tok-" + now.to_string())
+      let sid_rand = match station_sys::random_hex(8) {
+        Ok(s) => s
+        Err(e) => return parts_err(500, "cannot generate session id: " + e)
+      }
+      let tok = match station_sys::random_hex(16) {
+        Ok(s) => s
+        Err(e) => return parts_err(500, "cannot generate session token: " + e)
+      }
+      let sid = "chat:c-" + sid_rand
       let ws_dir = data + "/sessions/chat/" + sid.slice(5, sid.length()) + "/workspace"
-      let _ = fs_mkdir_p(w, ws_dir)
+      if !fs_mkdir_p(w, ws_dir) {
+        return parts_err(500, "cannot create session workspace")
+      }
       match sql_db::Db::attach(data + "/stillfail.db") {
         Ok(db) => {
-          let _ = db.run(
+          let ins = db.run(
             "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,workspace,token,created_at,last_active_at) VALUES(?1,'ember',?1,'',?2,?3,?4,?5,?6,?7,?8,?8)",
             [base_codec::json_str(sid), base_codec::json_str(created_by), base_codec::json_str(runtime), base_codec::json_str(pid), base_codec::json_str(model), base_codec::json_str(ws_dir), base_codec::json_str(tok), base_codec::json_int64(now)],
           )
           db.close()
+          match ins {
+            Ok(_) => ()
+            Err(e) => return parts_err(500, e.message)
+          }
         }
         Err(e) => return parts_err(500, e.message)
       }
@@ -653,9 +616,13 @@ fn register_admin_parts(
       let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
       let name = station_common::json_str_field(j, "name").unwrap_or("")
       let file = station_common::json_str_field(j, "file").unwrap_or("SKILL.md")
-      match read_skill_file_local(w, data, name, file) {
+      let ws_opt = match station_common::json_str_field(j, "workspace") {
+        Some(s) if s != "" => Some(s)
+        _ => None
+      }
+      match host_sessions::read_local_skill(w, data, assets, ws_opt, name, file) {
         Ok(text) => parts_json_ok(base_codec::json_obj([("text", base_codec::json_str(text))]))
-        Err(e) => parts_err(404, e)
+        Err(e) => parts_err(if e.contains("invalid") || e.contains("Markdown") { 400 } else { 404 }, e)
       }
     })
   }))
@@ -751,11 +718,12 @@ fn register_admin_parts(
   routes.add("POST", "/parts/ask/searchDeps.readSkill", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
       let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 2 => xs; _ => return parts_err(400, "invalid args") }
+      let ws_opt = match arr[0] { Str(s) if s != "" => Some(s); _ => None }
       let name = match arr[1] { Str(s) => s; _ => "" }
       let file = if arr.length() >= 3 { match arr[2] { Str(s) => s; _ => "SKILL.md" } } else { "SKILL.md" }
-      match read_skill_file_local(w, data, name, file) {
+      match host_sessions::read_local_skill(w, data, assets, ws_opt, name, file) {
         Ok(text) => parts_json_ok(base_codec::json_str(text))
-        Err(e) => parts_err(404, e)
+        Err(e) => parts_err(if e.contains("invalid") || e.contains("Markdown") { 400 } else { 404 }, e)
       }
     })
   }))

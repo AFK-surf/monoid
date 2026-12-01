@@ -105,8 +105,8 @@ fn host_sample_json(w : World, data : String) -> base_codec::Json {
   let load_arr = [base_codec::json_num(load_avg[0]), base_codec::json_num(load_avg[1]), base_codec::json_num(load_avg[2])]
   base_codec::json_obj([
     ("hostname", base_codec::json_str(hostname)),
-    ("os", base_codec::json_str("linux")),
-    ("arch", base_codec::json_str("x64")),
+    ("os", base_codec::json_str(station_sys::os_name())),
+    ("arch", base_codec::json_str(station_sys::arch_name())),
     ("cpus", base_codec::json_int(cpus)),
     ("cpuModel", base_codec::json_str(cpu_model)),
     ("load", base_codec::json_num(load1)),

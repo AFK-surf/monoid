@@ -67,3 +67,192 @@ pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : Strin
     Err(e) => Err(grant_error(e))
   }
 }
+
+// Persist secret_save / secret_describe / secret_delete as real vault_requests rows
+// so member approval (`GET /vault/requests`) and `secret_cancel` operate on the same ledger.
+pub fn VaultDoor::request_card(
+  self : VaultDoor,
+  w : World,
+  caller : Caller,
+  home : String,
+  op : String,
+  args : base_codec::Json,
+) -> Result[(String, String, base_codec::Json), String] {
+  let db = match sql_db::Db::attach(self.actor.path) {
+    Ok(d) => d
+    Err(_) => return Err("vault storage unavailable")
+  }
+  let res = self.request_card_in_db(w, db, caller, home, op, args)
+  db.close()
+  res
+}
+
+fn VaultDoor::request_card_in_db(
+  self : VaultDoor,
+  w : World,
+  db : sql_db::Db,
+  caller : Caller,
+  home : String,
+  op : String,
+  args : base_codec::Json,
+) -> Result[(String, String, base_codec::Json), String] {
+  let _ = ensure_vault_use_index_schema(db)
+  let now_ms = clock_now_ms(w)
+  let mut resolved_vault = "plain"
+  let mut resolved_item = ""
+  let mut resolved_owner = field(args, "person").trim()
+  if op == "describe" || op == "delete" {
+    let wanted = field(args, "item").trim()
+    if wanted == "" { return Err("item is required: its id or name from secret_list") }
+    let shown = match base_codec::json_parse(self.list(w, caller, home, resolved_owner)?) {
+      Ok(v) => v
+      Err(_) => base_codec::json_null()
+    }
+    let mut found = base_codec::json_null()
+    match base_codec::json_get(shown, "secrets") {
+      Some(Arr(items)) => {
+        for x in items { if field(x, "item") == wanted || field(x, "name") == wanted { found = x; break } }
+      }
+      _ => ()
+    }
+    if found is Null {
+      return Err("No secret named \"" + wanted + "\" may be asked for here: secret_list lists those that may.")
+    }
+    resolved_item = field(found, "item")
+    resolved_vault = match field(found, "vault") { "" => "plain"; v => v }
+    let item_owner = field(found, "owner").trim()
+    if item_owner != "" { resolved_owner = item_owner }
+  }
+  persist_card_request(db, caller, home, op, now_ms, resolved_vault, resolved_item, resolved_owner, args)
+}
+
+fn persist_card_request(
+  db : sql_db::Db,
+  caller : Caller,
+  home : String,
+  op : String,
+  now_ms : Int64,
+  resolved_vault : String,
+  resolved_item : String,
+  resolved_owner : String,
+  args : base_codec::Json,
+) -> Result[(String, String, base_codec::Json), String] {
+  let _ = ensure_vault_use_index_schema(db)
+  let now = now_ms / 1000L
+  let req_id = "r_" + ulid(now_ms)
+  let done = db.tx_err(fn(tx : sql_db::Db) -> Result[(String, String, base_codec::Json), GrantError] {
+    let session = authenticate(tx, caller, home)?
+    let ws = caller.workspace
+    let mut owner = resolved_owner
+    if owner == "" {
+      match tx.first("SELECT COALESCE(created_by, '') AS created_by FROM sessions WHERE key=?1 LIMIT 1", [text(session)]) {
+        Ok(Some(r)) => owner = row_text(r, "created_by").trim()
+        _ => ()
+      }
+    }
+    if op == "save" {
+      let kind = field(args, "kind").trim()
+      let item_name = field(args, "name").trim()
+      let about = field(args, "about").trim()
+      let reason = field(args, "reason").trim()
+      if kind == "" || item_name == "" { return Err(Refused(400, "kind and name are required")) }
+      let body_obj = base_codec::json_obj([
+        ("id", text(req_id)),
+        ("ws", text(ws)),
+        ("session", text(session)),
+        ("chat", text(session)),
+        ("vault", text("plain")),
+        ("owner", text(owner)),
+        ("save", base_codec::json_bool(true)),
+        ("op", text("save")),
+        ("kind", text(kind)),
+        ("name", text(item_name)),
+        ("about", text(about)),
+        ("reason", text(reason)),
+        ("at", base_codec::json_int64(now)),
+        ("status", text("pending")),
+      ])
+      let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
+      match write_request(tx, sql, [text(ws), text(req_id), text(session), text(base_codec::json_stringify(body_obj))]) {
+        Ok(1) => return Ok((req_id, owner, body_obj))
+        Ok(_) => return Err(Refused(409, "request already exists"))
+        Err(_) => return Err(Storage)
+      }
+    }
+    if op == "describe" || op == "delete" {
+      let reason = field(args, "reason").trim()
+      if reason == "" { return Err(Refused(400, "reason is required")) }
+      let fields : Array[(String, base_codec::Json)] = [
+        ("id", text(req_id)),
+        ("ws", text(ws)),
+        ("session", text(session)),
+        ("chat", text(session)),
+        ("vault", text(resolved_vault)),
+        ("owner", text(owner)),
+        ("item", text(resolved_item)),
+        ("op", text(op)),
+        ("reason", text(reason)),
+        ("at", base_codec::json_int64(now)),
+        ("status", text("pending")),
+      ]
+      if op == "describe" {
+        let new_name = field(args, "name").trim()
+        let new_about = field(args, "about").trim()
+        if new_name != "" { fields.push(("name", text(new_name))) }
+        if new_about != "" { fields.push(("about", text(new_about))) }
+      }
+      let body_obj = base_codec::json_obj(fields)
+      let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
+      match write_request(tx, sql, [text(ws), text(req_id), text(session), text(base_codec::json_stringify(body_obj))]) {
+        Ok(1) => return Ok((req_id, owner, body_obj))
+        Ok(_) => return Err(Refused(409, "request already exists"))
+        Err(_) => return Err(Storage)
+      }
+    }
+    Err(Refused(400, "unsupported vault request op: " + op))
+  }, storage)
+  match done {
+    Ok(v) => Ok(v)
+    Err(e) => Err(grant_error(e))
+  }
+}
+
+pub fn VaultDoor::cancel_request(
+  self : VaultDoor,
+  caller : Caller,
+  home : String,
+  request_id : String,
+) -> Result[String, String] {
+  let db = match sql_db::Db::attach(self.actor.path) {
+    Ok(d) => d
+    Err(_) => return Err("vault storage unavailable")
+  }
+  let res = cancel_request_in_db(db, caller, home, request_id)
+  db.close()
+  res
+}
+
+fn cancel_request_in_db(
+  db : sql_db::Db,
+  caller : Caller,
+  home : String,
+  request_id : String,
+) -> Result[String, String] {
+  let rid = request_id.trim()
+  if rid == "" { return Err("request is required: the pending request id (r_...) to cancel") }
+  let _ = ensure_vault_use_index_schema(db)
+  let done = db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
+    let session = authenticate(tx, caller, home)?
+    let ws = caller.workspace
+    let sql = "UPDATE vault_requests SET status='withdrawn' WHERE ws=?1 AND id=?2 AND session=?3 AND status='pending'"
+    match write_request(tx, sql, [text(ws), text(rid), text(session)]) {
+      Ok(1) => Ok("Request " + rid + " withdrawn.")
+      Ok(_) => Err(Refused(404, "No pending request \"" + rid + "\" for this chat."))
+      Err(_) => Err(Storage)
+    }
+  }, storage)
+  match done {
+    Ok(msg) => Ok(msg)
+    Err(e) => Err(grant_error(e))
+  }
+}

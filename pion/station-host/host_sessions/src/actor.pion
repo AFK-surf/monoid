@@ -86,7 +86,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           Some(Serving) => {
             remoting.start()
-            expire_archived_workspaces(w, db, data, clock_now_ms(w))
+            expire_archived_workspaces(w, db, jobs, owner, data, clock_now_ms(w))
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
           Some(Http(command,done)) => {
@@ -171,10 +171,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               JobLog(id,lines) => admin_job_log(jobs,id,lines)
               ListChats => admin_list_chats(w,db,jobs)
               PutArchiving(body) => admin_put_archiving(w,data,body)
-              PutDecisionPolicy(body) => admin_put_decision_policy(w,data,body)
-              GetOverview => admin_get_overview(w,data)
+              PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)
+              GetOverview(ws) => admin_get_overview(w,db,data,ws)
               DeleteSession(key) => match delete_session(w,db,jobs,owner,key) {
-                Ok(_) => reply(200,"{\"ok\":true}")
+                Ok(outcome) => reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
                 Err(e) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
               }
               JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)

@@ -336,18 +336,20 @@ fn read_json_object_strict(w : World, path : String) -> StrictJson {
   }
 }
 
-fn agent_homes_list(w : World, data : String) -> Array[String] {
+fn agent_homes_list(w : World, data : String) -> Option[Array[String]] {
   let homes : Array[String] = []
   let mut base = data + "/agent"
-  match fs_read(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(cfg) => match station_common::json_str_field(cfg, "agentHome") {
-        Some(ah) if ah.trim() != "" => base = ah.trim()
-        _ => ()
+  let cfg_path = data + "/config.json"
+  match read_json_object_strict(w, cfg_path) {
+    Bad => return None
+    Missing => ()
+    Valid(cfg) => match station_common::json_str_field(cfg, "agentHome") {
+      Some(ah) if ah.trim() != "" => {
+        let trimmed = ah.trim()
+        base = if trimmed.starts_with("/") { trimmed } else { data + "/" + trimmed }
       }
       _ => ()
     }
-    Err(_) => ()
   }
   homes.push(base)
   let ws_dir = base + "/workspaces"
@@ -358,7 +360,7 @@ fn agent_homes_list(w : World, data : String) -> Array[String] {
       if stat(p).kind == 1 { homes.push(p) }
     }
   }
-  homes
+  Some(homes)
 }
 
 struct RepoCand {
@@ -380,8 +382,8 @@ fn dirname_posix(path : String) -> String {
 
 pub fn relieve_repos_now(w : World, t : host_runtime::CancelToken, db : sql_db::Db, data : String, now : Int64, low_bytes : Int64) -> Result[Array[String], String] {
   match disk_space(data) {
-    Some((free, _)) if free >= low_bytes => return Ok([])
-    _ => ()
+    Some((free, _)) if free < low_bytes => ()
+    _ => return Ok([])
   }
   let _ = prune_repo_worktrees_all(w, t, data)?
   let root = match real(data) { Some(p) => p; None => return Ok([]) }
@@ -394,7 +396,8 @@ pub fn relieve_repos_now(w : World, t : host_runtime::CancelToken, db : sql_db::
     match real(p) { Some(r) if r != p => refs.push(r); _ => () }
   }
 
-  for home in agent_homes_list(w, data) {
+  let homes = match agent_homes_list(w, data) { Some(h) => h; None => return Ok([]) }
+  for home in homes {
     match read_json_object_strict(w, home + "/presets.json") {
       Bad => return Ok([])
       Missing => continue
@@ -500,8 +503,8 @@ pub fn relieve_repos_now(w : World, t : host_runtime::CancelToken, db : sql_db::
   for cand in cands {
     if host_runtime::cancelled(t) { return Err("relieve repos cancelled") }
     match disk_space(data) {
-      Some((free, _)) if free >= low_bytes => break
-      _ => ()
+      Some((free, _)) if free < low_bytes => ()
+      _ => break
     }
     let remotes_raw = match git(w, t, cand.clone.path, ["remote"]) { Ok(s) => s; Err(_) => continue }
     let remotes : Array[String] = []
@@ -544,9 +547,10 @@ pub fn relieve_repos_now(w : World, t : host_runtime::CancelToken, db : sql_db::
       _ => continue
     }
     match disk_space(data) {
-      Some((free, _)) if free >= low_bytes => break
-      _ => ()
+      Some((free, _)) if free < low_bytes => ()
+      _ => break
     }
+    if real(cand.clone.path) != Some(cand.clone.path) || !within(cand.clone.path, real_repos) { continue }
     match command(w, t, ["rm", "-rf", "--one-file-system", "--", cand.clone.path], 60000) {
       Ok(_) => {
         let mut cur = dirname_posix(cand.clone.path)

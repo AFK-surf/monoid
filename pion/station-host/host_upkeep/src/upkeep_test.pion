@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_sys"
 import "upkeep_routes_wire"
 
 test "memory pressure respects available memory and PSI boundaries" {
@@ -32,4 +33,43 @@ test "protocol keeps delivery sequence precision and rejects a wrong query type"
     Err(e) => panic(e)
   }
   debug_assert(upkeep_routes_wire::SearchQuery::from_json("{\"query\":3}").is_err(),"query type")
+}
+
+extern "C" fn unlink(path : Ptr) -> Int
+
+test "file_size pre-stat reports regular file size and rejects symlinks/dirs" {
+  let base = "/tmp/host-upkeep-fsize-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(base), "mkdir")
+  let p = base + "/small.txt"
+  debug_assert(station_sys::write_file_atomic(p, "hello".to_bytes()), "write small")
+  debug_assert(file_size(p) == 5L, "regular file size is 5")
+  debug_assert(file_size(base) == -1L, "dir returns -1")
+  let link = base + "/link.txt"
+  debug_assert(station_sys::symlink(p, link), "symlink")
+  debug_assert(file_size(link) == -1L, "symlink returns -1 (lstat)")
+  debug_assert(!safe_entry_name("..") && !safe_entry_name(".") && !safe_entry_name("a/b"), "unsafe entry names rejected")
+  debug_assert(safe_entry_name("person1"), "valid entry name")
+  let _ = unlink(link.as_cstr())
+  let _ = unlink(p.as_cstr())
+  let _ = rmdir(base.as_cstr())
+}
+
+test "is_protected_path blocks station data directory and symlink targets into it" {
+  let base = "/tmp/host-upkeep-protect-" + clock_monotonic_us().to_string()
+  let data = base + "/data"
+  let other = base + "/other"
+  debug_assert(station_sys::mkdir_p(data) && station_sys::mkdir_p(other), "dirs")
+  debug_assert(station_sys::write_file_atomic(data + "/secret.txt", "top-secret".to_bytes()), "secret")
+  let link = other + "/escape.txt"
+  debug_assert(station_sys::symlink(data + "/secret.txt", link), "symlink into data")
+  let protect = [data]
+  match real(data) { Some(r) if r != data => protect.push(r); _ => () }
+  debug_assert(is_protected_path(data + "/secret.txt", protect), "direct path under data is protected")
+  debug_assert(is_protected_path(link, protect), "symlink into data is protected")
+  debug_assert(!is_protected_path(other, protect), "sibling dir is allowed")
+  let _ = unlink(link.as_cstr())
+  let _ = unlink((data + "/secret.txt").as_cstr())
+  let _ = rmdir(data.as_cstr())
+  let _ = rmdir(other.as_cstr())
+  let _ = rmdir(base.as_cstr())
 }

@@ -25,18 +25,28 @@ fn contains_all_words(haystack_lower : String, words : Array[String]) -> Bool {
   true
 }
 
-fn drive_roots_from_config(w : World, data : String) -> Array[String] {
+fn drive_roots_for_viewer(w : World, data : String, viewer : UpkeepViewer) -> Array[String] {
   let roots : Array[String] = []
   match fs_read(w, data + "/config.json") {
     Ok(text) => match base_codec::json_parse(text) {
       Ok(cfg) => match base_codec::json_get(cfg, "drive") {
-        Some(drv) => match base_codec::json_get(drv, "roots") {
-          Some(Arr(xs)) => {
-            for x in xs {
-              match x { Str(p) if p != "" => roots.push(p); _ => () }
+        Some(drv) => {
+          let list = if viewer.home {
+            base_codec::json_get(drv, "roots")
+          } else {
+            match base_codec::json_get(drv, "workspaces") {
+              Some(ws_map) => base_codec::json_get(ws_map, viewer.workspace)
+              None => None
             }
           }
-          _ => ()
+          match list {
+            Some(Arr(xs)) => {
+              for x in xs {
+                match x { Str(p) if p.starts_with("/") => roots.push(p); _ => () }
+              }
+            }
+            _ => ()
+          }
         }
         None => ()
       }
@@ -47,9 +57,48 @@ fn drive_roots_from_config(w : World, data : String) -> Array[String] {
   roots
 }
 
-fn walk_files_for_search(w : World, dir : String, words : Array[String], limit : Int, depth : Int, visited : Array[Int], hits : Array[base_codec::Json], stop : host_runtime::CancelToken) -> Unit {
+fn protected_search_dirs(w : World, data : String) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(p : String) -> Unit {
+    if p == "" { return }
+    if !out.contains(p) { out.push(p) }
+    match real(p) { Some(r) if r != "" && !out.contains(r) => out.push(r); _ => () }
+  }
+  add(data)
+  match fs_read(w, data + "/config.json") {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(cfg) => match station_common::json_str_field(cfg, "agentHome") {
+        Some(ah) if ah.trim() != "" => {
+          let a = ah.trim()
+          add(if a.starts_with("/") { a } else { data + "/" + a })
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn is_protected_path(p : String, protect : Array[String]) -> Bool {
+  for d in protect {
+    if within(p, d) { return true }
+  }
+  match real(p) {
+    Some(rp) => {
+      for d in protect {
+        if within(rp, d) { return true }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn walk_files_for_search(w : World, dir : String, protect : Array[String], words : Array[String], limit : Int, depth : Int, visited : Array[Int], hits : Array[base_codec::Json], stop : host_runtime::CancelToken) -> Unit {
   if depth > 6 || hits.length() >= limit || visited[0] >= 4000 || host_runtime::cancelled(stop) { return }
-  if stat(dir).kind != 1 { return }
+  if stat(dir).kind != 1 || is_protected_path(dir, protect) { return }
   let entries = fs_list_dir(w, dir)
   entries.sort()
   for entry in entries {
@@ -57,18 +106,22 @@ fn walk_files_for_search(w : World, dir : String, words : Array[String], limit :
     if entry.starts_with(".") || entry == "node_modules" || entry == "target" || entry == ".git" { continue }
     visited[0] = visited[0] + 1
     let p = dir + "/" + entry
+    if is_protected_path(p, protect) { continue }
     let st = stat(p)
     if st.kind == 1 {
-      walk_files_for_search(w, p, words, limit, depth + 1, visited, hits, stop)
+      walk_files_for_search(w, p, protect, words, limit, depth + 1, visited, hits, stop)
     } else if st.kind == 2 {
       let name_lower = station_common::ascii_lower(entry)
       let mut matched = contains_all_words(name_lower, words)
       if !matched && is_text_ext(entry) {
-        match fs_read(w, p) {
-          Ok(text) if text.length() <= 1048576 => {
-            if contains_all_words(station_common::ascii_lower(text), words) { matched = true }
+        let sz = file_size(p)
+        if sz >= 0L && sz <= 1048576L {
+          match fs_read(w, p) {
+            Ok(text) => {
+              if contains_all_words(station_common::ascii_lower(text), words) { matched = true }
+            }
+            _ => ()
           }
-          _ => ()
         }
       }
       if matched {
@@ -85,19 +138,22 @@ fn walk_files_for_search(w : World, dir : String, words : Array[String], limit :
 fn search_files_group(w : World, data : String, viewer : UpkeepViewer, words : Array[String], limit : Int, stop : host_runtime::CancelToken) -> Result[Option[base_codec::Json], String] {
   let scopes = viewer.scopes.to_array()
   let can_write = scopes.contains("write")
+  let pinned = drive_roots_for_viewer(w, data, viewer)
   let roots : Array[String] = if can_write {
     match env_get(w, "HOME") {
       Some(h) if h != "" => [h]
-      _ => drive_roots_from_config(w, data)
+      _ => pinned
     }
   } else {
-    drive_roots_from_config(w, data)
+    if pinned.length() == 0 { return Ok(None) }
+    pinned
   }
+  let protect = protected_search_dirs(w, data)
   let hits : Array[base_codec::Json] = []
   let visited = [0]
   for r in roots {
     if hits.length() >= limit { break }
-    walk_files_for_search(w, r, words, limit, 0, visited, hits, stop)
+    walk_files_for_search(w, r, protect, words, limit, 0, visited, hits, stop)
   }
   if hits.length() == 0 { return Ok(None) }
   Ok(Some(base_codec::json_obj([

@@ -96,33 +96,75 @@ fn default_policy_json() -> (String, Array[base_codec::Json]) {
   )
 }
 
-fn read_decision_policy(w : World, data : String) -> (String, Array[base_codec::Json]) {
-  let path = data + "/automatic-decisions-policy.json"
-  match fs_read(w, path) {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(j) => {
-        let ptext = field(j, "policy")
-        let opts = match base_codec::json_get(j, "options") {
-          Some(Arr(xs)) if xs.length() > 0 => xs
-          _ => default_policy_json().1
-        }
-        (if ptext != "" { ptext } else { default_policy_json().0 }, opts)
-      }
-      _ => default_policy_json()
+fn ensure_archive_policy_table(db : sql_db::Db) -> Unit {
+  let _ = db.run(
+    "CREATE TABLE IF NOT EXISTS archive_policy (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, policy TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL, ws TEXT)",
+    [],
+  )
+}
+
+fn policy_ws_key(w : World, data : String, ws : Option[String]) -> Option[String] {
+  let home = home_workspace(w, data)
+  match ws {
+    None => None
+    Some("") => None
+    Some(s) => match home {
+      Some(h) if h == s => None
+      _ => Some(s)
     }
-    Err(_) => default_policy_json()
   }
 }
 
-fn save_decision_policy(data : String, text : String, options : Array[base_codec::Json]) -> Bool {
-  let obj = base_codec::json_obj([
+fn read_decision_policy(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> (String, Array[base_codec::Json]) {
+  ensure_archive_policy_table(db)
+  let key = policy_ws_key(w, data, ws)
+  let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  match db.first("SELECT policy FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [ws_param]) {
+    Ok(Some(row)) => {
+      let raw = text_column(row, "policy")
+      match base_codec::json_parse(raw) {
+        Ok(j) => {
+          let ptext = field(j, "policy")
+          let opts = match base_codec::json_get(j, "options") {
+            Some(Arr(xs)) if xs.length() > 0 => xs
+            _ => default_policy_json().1
+          }
+          return (if ptext != "" { ptext } else { default_policy_json().0 }, opts)
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  default_policy_json()
+}
+
+fn save_decision_policy(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  ws : Option[String],
+  text : String,
+  options : Array[base_codec::Json],
+  author : base_codec::Json,
+  summary : String,
+) -> Bool {
+  ensure_archive_policy_table(db)
+  let key = policy_ws_key(w, data, ws)
+  let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let policy_json = base_codec::json_stringify(base_codec::json_obj([
     ("policy", base_codec::json_str(text)),
     ("options", base_codec::json_arr(options)),
-  ])
-  station_sys::write_file_atomic(
-    data + "/automatic-decisions-policy.json",
-    (base_codec::json_stringify(obj) + "\n").to_bytes(),
-  )
+  ]))
+  let author_json = base_codec::json_stringify(author)
+  let now = clock_now_ms(w)
+  match db.run(
+    "INSERT INTO archive_policy(at, policy, author, summary, ws) VALUES(?1, ?2, ?3, ?4, ?5)",
+    [base_codec::json_int64(now), base_codec::json_str(policy_json), base_codec::json_str(author_json), base_codec::json_str(summary), ws_param],
+  ) {
+    Ok(_) => true
+    Err(_) => false
+  }
 }
 
 fn validate_policy_options(raw : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
@@ -144,7 +186,7 @@ fn validate_policy_options(raw : Array[base_codec::Json]) -> Result[Array[base_c
   Ok(out)
 }
 
-fn admin_put_decision_policy(w : World, data : String, body : String) -> host_http::Reply {
+fn admin_put_decision_policy(w : World, db : sql_db::Db, data : String, ws : Option[String], body : String) -> host_http::Reply {
   let j = match base_codec::json_parse(body) {
     Ok(Obj(fs)) => base_codec::json_obj(fs)
     _ => return reply(400, "{\"error\":\"invalid JSON\"}")
@@ -159,10 +201,10 @@ fn admin_put_decision_policy(w : World, data : String, body : String) -> host_ht
     Ok(o) => o
     Err(e) => return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }
-  if !save_decision_policy(data, policy, opts) {
+  let author = base_codec::json_obj([("kind", base_codec::json_str("person")), ("email", base_codec::json_str("local-admin"))])
+  if !save_decision_policy(w, db, data, ws, policy, opts, author, "policy updated") {
     return reply(500, "{\"error\":\"cannot save policy\"}")
   }
-  let _ = w
   reply(200, base_codec::json_stringify(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
     ("policy", base_codec::json_obj([
@@ -185,9 +227,9 @@ fn is_rig_station(w : World, data : String) -> Bool {
   }
 }
 
-fn admin_get_overview(w : World, data : String) -> host_http::Reply {
+fn admin_get_overview(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> host_http::Reply {
   if is_rig_station(w, data) { return reply(404, "unknown path\n") }
-  let (ptext, popts) = read_decision_policy(w, data)
+  let (ptext, popts) = read_decision_policy(w, db, data, ws)
   let body = base_codec::json_obj([
     ("archiving", read_archiving_json(w, data)),
     ("automaticDecisions", base_codec::json_obj([
@@ -200,8 +242,8 @@ fn admin_get_overview(w : World, data : String) -> host_http::Reply {
   reply(200, base_codec::json_stringify(body))
 }
 
-fn mcp_archive_policy(w : World, data : String, args : base_codec::Json) -> base_codec::Json {
-  let (cur_text, cur_opts) = read_decision_policy(w, data)
+fn mcp_archive_policy(w : World, db : sql_db::Db, data : String, session : String, workspace : Option[String], args : base_codec::Json) -> base_codec::Json {
+  let (cur_text, cur_opts) = read_decision_policy(w, db, data, workspace)
   let new_text_opt = match base_codec::json_get(args, "policy") {
     Some(Str(s)) => Some(s.trim())
     Some(Null) | None => None
@@ -231,13 +273,14 @@ fn mcp_archive_policy(w : World, data : String, args : base_codec::Json) -> base
   if next_text == cur_text && same_opts {
     return text_result("Nothing changed: the policy is already so.", false)
   }
-  if !save_decision_policy(data, next_text, next_opts) {
+  let author = base_codec::json_obj([("kind", base_codec::json_str("agent")), ("session", base_codec::json_str(session))])
+  if !save_decision_policy(w, db, data, workspace, next_text, next_opts, author, "policy updated") {
     return text_result("cannot save archive policy", true)
   }
   text_result("Saved (" + next_opts.length().to_string() + " options).", false)
 }
 
-fn expire_archived_workspaces(w : World, db : sql_db::Db, data : String, now : Int64) -> Unit {
+fn expire_archived_workspaces(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, data : String, now : Int64) -> Unit {
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let days = match base_codec::json_get(cfg, "archivedWorkspaceDays") {
     Some(Num(d, _)) if d > 0.0 => d
@@ -245,28 +288,45 @@ fn expire_archived_workspaces(w : World, db : sql_db::Db, data : String, now : I
   }
   let cutoff = now - (days * 86400000.0).to_int64()
   let rows = match db.all(
-    "SELECT key, workspace FROM sessions WHERE archived_at IS NOT NULL AND archived_at <= ? ORDER BY archived_at ASC LIMIT 64",
+    "SELECT key, workspace, archived_at FROM sessions WHERE archived_at IS NOT NULL AND archived_at <= ? ORDER BY archived_at ASC LIMIT 64",
     [base_codec::json_int64(cutoff)],
   ) {
     Ok(rs) => rs
     Err(_) => return
   }
   for r in rows {
+    let key = text_column(r, "key")
     let ws = text_column(r, "workspace")
-    match session_room_under_data(data, ws) {
-      Some(room) => {
-        let ws_dir = room + "/workspace"
-        if fs_exists(w, ws_dir) {
-          for entry in fs_list_dir(w, ws_dir) {
-            let target = ws_dir + "/" + entry
-            let _ = del_run_cmd(w, ["rm", "-rf", "--one-file-system", "--", target])
+    let archived_at = match sql_db::row_val(r, "archived_at") { Num(v, _) => v.to_int64(); _ => -1L }
+    if key == "" || archived_at < 0L { continue }
+    if !lease_room(db, jobs, owner, key, archived_at, true) { continue }
+    if exclusive_paths(db, key) {
+      match session_room_under_data(data, ws) {
+        Some(room) => {
+          let ws_dir = room + "/workspace"
+          let canonical_ok = match station_sys::realpath(ws) {
+            Some(real_ws) => real_ws == ws_dir
+            None => !fs_exists(w, ws_dir)
+          }
+          if canonical_ok {
+            if fs_exists(w, ws_dir) {
+              for entry in fs_list_dir(w, ws_dir) {
+                let target = ws_dir + "/" + entry
+                if !del_run_cmd(w, ["rm", "-rf", "--one-file-system", "--", target]) {
+                  io_eprintln(w, "expire_archived_workspaces: failed to remove " + target)
+                }
+              }
+            }
+            let archive = room + "/workspace.tar.zst"
+            if fs_exists(w, archive) && !fs_remove(w, archive) {
+              io_eprintln(w, "expire_archived_workspaces: failed to remove " + archive)
+            }
           }
         }
-        let archive = room + "/workspace.tar.zst"
-        if fs_exists(w, archive) { let _ = fs_remove(w, archive) }
+        None => ()
       }
-      None => ()
     }
+    owner.rooms.end(key)
   }
 }
 

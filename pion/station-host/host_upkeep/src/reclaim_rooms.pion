@@ -397,26 +397,42 @@ fn clean_orphan_marks(w : World, dir : String) -> Unit {
   }
 }
 
+fn safe_entry_name(name : String) -> Bool {
+  name != "" && name != "." && name != ".." && !name.contains("/") && !name.contains("\x00")
+}
+
 fn clean_gone_board_files(w : World, t : host_runtime::CancelToken, dir : String, max_age : Int64, now : Int64) -> Unit {
   if stat(dir).kind != 1 { return }
-  for person in fs_list_dir(w, dir) {
-    let aside = dir + "/" + person + "/.gone"
-    if stat(aside).kind != 1 { continue }
+  let root = match real(dir) { Some(r) => r; None => return }
+  for person in fs_list_dir(w, root) {
+    if !safe_entry_name(person) { continue }
+    let pdir = root + "/" + person
+    // Step-by-step lstat + realpath check: refuse symlinked person/.gone/draft dirs.
+    if stat(pdir).kind != 1 || real(pdir) != Some(pdir) || !within(pdir, root) { continue }
+    let aside = pdir + "/.gone"
+    if stat(aside).kind != 1 || real(aside) != Some(aside) || !within(aside, pdir) { continue }
     for draft in fs_list_dir(w, aside) {
+      if !safe_entry_name(draft) { continue }
       let ddir = aside + "/" + draft
-      if stat(ddir).kind != 1 { continue }
+      if stat(ddir).kind != 1 || real(ddir) != Some(ddir) || !within(ddir, aside) { continue }
       let files = fs_list_dir(w, ddir)
       let mut left = files.length()
       for f in files {
+        if !safe_entry_name(f) { continue }
         let fp = ddir + "/" + f
         let st = stat(fp)
         if st.kind <= 0 || now - st.mtime < max_age { continue }
-        if st.kind == 1 {
-          let _ = command(w, t, ["rm", "-rf", "--one-file-system", "--", fp], 15000)
+        let removed = if st.kind == 1 {
+          if real(fp) == Some(fp) && within(fp, ddir) {
+            command(w, t, ["rm", "-rf", "--one-file-system", "--", fp], 15000).is_ok()
+          } else {
+            false
+          }
         } else {
-          let _ = fs_remove(w, fp)
+          // Regular file (kind 2) or symlink itself (kind 3): unlink without following.
+          fs_remove(w, fp)
         }
-        left -= 1
+        if removed { left -= 1 }
       }
       if left <= 0 { let _ = rmdir(ddir.as_cstr()) }
     }

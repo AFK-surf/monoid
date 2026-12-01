@@ -72,53 +72,37 @@ fn with_upkeep_db[T](data : String, f : (sql_db::Db) -> Result[T, String]) -> Re
   res
 }
 
+fn submit_or_503(pool : AdminPool, task : AdminTask, done : host_http::Pending) -> Unit {
+  if !pool.submit(task) {
+    let _ = done.send(upkeep_err(503, "admin upkeep workers busy"))
+  }
+}
+
 fn register_admin_upkeep(
   w : World,
   routes : host_http::Routes,
   data : String,
   sessions : host_runtime::Mailbox[host_sessions::Request],
   upkeep : host_upkeep::UpkeepHandle,
-  stop : host_runtime::CancelToken,
+  pool : AdminPool,
 ) -> Unit {
-  let make_owner = fn() -> host_upkeep::SessionMaintenance {
-    host_sessions::session_maintenance_for_box(w, data, sessions)
-  }
-
   routes.add("POST", "/parts/ask/upkeep", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let now = arg_i64(body, 0, clock_now_ms(w))
-      let _ = host_sessions::ask_job_upkeep(sessions)
-      match host_upkeep::run_upkeep_pass(w, stop, data, now, upkeep.state_lock) {
-        Ok(v) => upkeep_json_ok(v)
-        Err(e) => upkeep_err(500, e)
-      }
+      submit_or_503(pool, AdminTask::UpkeepPass(now, done), done)
     })
   }))
 
   routes.add("POST", "/parts/ask/upkeep.pruneRepoWorktrees", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      match host_upkeep::prune_repo_worktrees_all(w, stop, data) {
-        Ok(items) => {
-          let arr : Array[base_codec::Json] = []
-          for s in items { arr.push(base_codec::json_str(s)) }
-          upkeep_json_ok(base_codec::json_arr(arr))
-        }
-        Err(e) => upkeep_err(500, e)
-      }
+    host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
+      submit_or_503(pool, AdminTask::PruneRepoWorktrees(done), done)
     })
   }))
 
   routes.add("POST", "/parts/ask/upkeep.pruneRepoBranches", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let now = arg_i64(body, 0, clock_now_ms(w))
-      match host_upkeep::prune_repo_branches_all(w, stop, data, now) {
-        Ok(items) => {
-          let arr : Array[base_codec::Json] = []
-          for item in items { arr.push(item.to_json_value()) }
-          upkeep_json_ok(base_codec::json_arr(arr))
-        }
-        Err(e) => upkeep_err(500, e)
-      }
+      submit_or_503(pool, AdminTask::PruneRepoBranches(now, done), done)
     })
   }))
 
@@ -133,125 +117,59 @@ fn register_admin_upkeep(
   }))
 
   routes.add("POST", "/parts/ask/upkeep.relieveRepos", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let now = arg_i64(body, 0, clock_now_ms(w))
       let low = arg_i64(body, 1, 20L * 1073741824L)
-      match with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Array[String], String] {
-        host_upkeep::relieve_repos_now(w, stop, db, data, now, low)
-      }) {
-        Ok(items) => {
-          let arr : Array[base_codec::Json] = []
-          for s in items { arr.push(base_codec::json_str(s)) }
-          upkeep_json_ok(base_codec::json_arr(arr))
-        }
-        Err(e) => upkeep_err(500, e)
-      }
+      submit_or_503(pool, AdminTask::RelieveRepos(now, low, done), done)
     })
   }))
 
   routes.add("POST", "/parts/ask/upkeep.pruneOrphanRooms", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let now = arg_i64(body, 0, clock_now_ms(w))
-      match with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Array[String], String] {
-        host_upkeep::prune_orphan_rooms_now(w, stop, db, data, now)
-      }) {
-        Ok(items) => {
-          let arr : Array[base_codec::Json] = []
-          for s in items { arr.push(base_codec::json_str(s)) }
-          upkeep_json_ok(base_codec::json_arr(arr))
-        }
-        Err(e) => upkeep_err(500, e)
-      }
+      submit_or_503(pool, AdminTask::PruneOrphanRooms(now, done), done)
     })
   }))
 
   routes.add("POST", "/parts/ask/upkeep.relieveOrphanTranscripts", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let now = arg_i64(body, 0, clock_now_ms(w))
       let low = arg_i64(body, 1, 20L * 1073741824L)
       let full = arg_bool(body, 2, false)
-      match with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Array[String], String] {
-        host_upkeep::relieve_orphan_transcripts_now(w, stop, db, data, now, low, full)
-      }) {
-        Ok(items) => {
-          let arr : Array[base_codec::Json] = []
-          for s in items { arr.push(base_codec::json_str(s)) }
-          upkeep_json_ok(base_codec::json_arr(arr))
-        }
-        Err(e) => upkeep_err(500, e)
-      }
+      submit_or_503(pool, AdminTask::RelieveOrphanTranscripts(now, low, full, done), done)
     })
   }))
 
   routes.add("POST", "/parts/ask/hub.packUnfinishedArchived", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let now = arg_i64(body, 0, clock_now_ms(w))
       let limit = arg_i64(body, 1, 16L).to_int()
-      let ttl = archived_workspace_ttl_ms(w, data)
-      let low = if ttl > 0L { now - ttl } else { -1L }
-      let owner = make_owner()
-      match with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Int, String] {
-        let (cur_at, cur_key) = upkeep.archive_cursor.lock()
-        let cad = host_upkeep::ArchiveCadence::from_cursor(upkeep.started_ms, cur_at, cur_key)
-        let res = cad.pack_unfinished_archived_limit(w, stop, db, data, low, limit, owner)
-        let next_cur = cad.cursor()
-        upkeep.archive_cursor.set(next_cur)
-        upkeep.archive_cursor.unlock()
-        res
-      }) {
-        Ok(n) => upkeep_json_ok(base_codec::json_int(n))
-        Err(e) => upkeep_err(500, e)
-      }
+      submit_or_503(pool, AdminTask::PackUnfinishedArchived(now, limit, done), done)
     })
   }))
 
   routes.add("POST", "/parts/ask/hub.cleanIdleRebuildable", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let now = arg_i64(body, 0, clock_now_ms(w))
       let idle_ms = arg_i64(body, 1, 86400000L)
       let limit = arg_i64(body, 2, 16L).to_int()
-      let owner = make_owner()
-      match with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Int, String] {
-        host_upkeep::clean_idle_custom(w, stop, db, data, now, idle_ms, limit, owner, upkeep.state_lock, None)
-      }) {
-        Ok(n) => upkeep_json_ok(base_codec::json_int(n))
-        Err(e) => upkeep_err(500, e)
-      }
+      submit_or_503(pool, AdminTask::CleanIdleRebuildable(now, idle_ms, limit, None, done), done)
     })
   }))
 
   routes.add("POST", "/parts/ask/hub.relieveIdleRebuildable", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let now = arg_i64(body, 0, clock_now_ms(w))
       let low = arg_i64(body, 1, 20L * 1073741824L)
       let limit = arg_i64(body, 2, 64L).to_int()
-      let owner = make_owner()
-      match with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Int, String] {
-        host_upkeep::clean_idle_custom(w, stop, db, data, now, 3600000L, limit, owner, upkeep.state_lock, Some(low))
-      }) {
-        Ok(n) => upkeep_json_ok(base_codec::json_int(n))
-        Err(e) => upkeep_err(500, e)
-      }
+      submit_or_503(pool, AdminTask::CleanIdleRebuildable(now, 3600000L, limit, Some(low), done), done)
     })
   }))
 
   routes.add("POST", "/parts/ask/hub.runArchiveUpkeepIfDue", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let now = arg_i64(body, 0, clock_now_ms(w))
-      let ttl = archived_workspace_ttl_ms(w, data)
-      let owner = make_owner()
-      match with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Bool, String] {
-        let (cur_at, cur_key) = upkeep.archive_cursor.lock()
-        let cad = host_upkeep::ArchiveCadence::from_cursor(upkeep.started_ms, cur_at, cur_key)
-        let res = cad.run_archive_upkeep_if_due_locked(w, stop, db, data, now, ttl, owner, upkeep.state_lock)
-        let next_cur = cad.cursor()
-        upkeep.archive_cursor.set(next_cur)
-        upkeep.archive_cursor.unlock()
-        res
-      }) {
-        Ok(ran) => upkeep_json_ok(base_codec::json_bool(ran))
-        Err(e) => upkeep_err(500, e)
-      }
+      submit_or_503(pool, AdminTask::RunArchiveUpkeepIfDue(now, done), done)
     })
   }))
 

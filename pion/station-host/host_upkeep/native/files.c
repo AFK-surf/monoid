@@ -14,6 +14,11 @@ int upkeep_stat(const char *p, int64_t *dev, int64_t *mtime) {
     if (S_ISREG(s.st_mode)) return 2;
     return 3;
 }
+int64_t upkeep_file_size(const char *p) {
+    struct stat s;
+    if (lstat(p, &s) != 0 || !S_ISREG(s.st_mode)) return -1;
+    return (int64_t)s.st_size;
+}
 char *upkeep_real(const char *path, int *length) {
     char *s = realpath(path,NULL);
     if (s) *length = (int)strlen(s);
