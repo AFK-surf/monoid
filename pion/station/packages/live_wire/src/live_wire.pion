@@ -22,6 +22,55 @@ pub fn u16_eq(a : Array[Int], b : Array[Int]) -> Bool {
   true
 }
 
+pub fn u16_concat(a : Array[Int], b : Array[Int]) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<a.length() {
+    out.push(a[i])
+  }
+  for i in 0..<b.length() {
+    out.push(b[i])
+  }
+  out
+}
+
+pub fn u16_join(parts : Array[Array[Int]], sep : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<parts.length() {
+    if i > 0 {
+      out.push(sep)
+    }
+    let p = parts[i]
+    for j in 0..<p.length() {
+      out.push(p[j])
+    }
+  }
+  out
+}
+
+pub fn u16_contains(list : Array[Array[Int]], item : Array[Int]) -> Bool {
+  for i in 0..<list.length() {
+    if u16_eq(list[i], item) {
+      return true
+    }
+  }
+  false
+}
+
+pub fn u16_remove_first(list : Array[Array[Int]], item : Array[Int]) -> Bool {
+  for i in 0..<list.length() {
+    if u16_eq(list[i], item) {
+      let mut j = i
+      while j + 1 < list.length() {
+        list[j] = list[j + 1]
+        j = j + 1
+      }
+      let _ = list.pop()
+      return true
+    }
+  }
+  false
+}
+
 pub fn obj(fields : Array[(String, js_json::JValue)]) -> js_json::JValue {
   let out : Array[(Array[Int], js_json::JValue)] = []
   for i in 0..<fields.length() {
@@ -335,14 +384,6 @@ pub fn str_or_js_with(v : Option[js_json::JValue], fmt_num : (Double) -> String)
   }
 }
 
-pub fn str_or_js(v : Option[js_json::JValue]) -> String {
-  match v {
-    None => ""
-    Some(js_json::JValue::Null) => ""
-    Some(x) => js_json::js_string(x)
-  }
-}
-
 pub fn content_text(content : Option[js_json::JValue], allow_str : Bool = true) -> String {
   match content {
     Some(js_json::JValue::Str(u)) => if allow_str { js_json::sanitize_str(u) } else { "" }
@@ -580,13 +621,5 @@ pub fn str_or_js_u16_with(
     None => []
     Some(js_json::JValue::Null) => []
     Some(x) => js_json::js_string_u16_with(x, fmt_num)
-  }
-}
-
-pub fn str_or_js_u16(v : Option[js_json::JValue]) -> Array[Int] {
-  match v {
-    None => []
-    Some(js_json::JValue::Null) => []
-    Some(x) => js_json::js_string_u16(x)
   }
 }

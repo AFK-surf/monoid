@@ -73,7 +73,7 @@ fn page_letter_current(db : sql_db::Db) -> Result[Bool, builders_core::StepError
   for i in 0..<names.length() {
     match db.sqlite_master_sql("trigger", names[i]) {
       Ok(Some(sql)) => {
-        if !str_contains(sql, PAGE_LETTER_MARK) {
+        if !sql.contains(PAGE_LETTER_MARK) {
           return Ok(false)
         }
       }

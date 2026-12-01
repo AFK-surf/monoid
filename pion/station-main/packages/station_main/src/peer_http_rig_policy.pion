@@ -15,15 +15,6 @@ import "station_rig"
 import "station_sys"
 import "websocket"
 
-fn str_in_ws_list(list : Array[String], ws : String) -> Bool {
-  for i in 0..<list.length() {
-    if list[i] == ws {
-      return true
-    }
-  }
-  false
-}
-
 /// `HttpLocalPolicy.allowed` for a mixed-mode whole station (`station/src/mesh/mesh.ts:348`).
 /// Full workspaces return `None`; rig workspaces (dynamically determined by `cloud.rig_in(ws)`
 /// so `rig.full` takes effect immediately without restart) enforce `Rig::station_refusal(peer, ws)`

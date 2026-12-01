@@ -107,11 +107,6 @@ fn matcher_matches_with_lower(m : WordMatcher, text : String, lower : Option[Str
   }
 }
 
-fn matcher_matches(m : WordMatcher, text : String) -> Bool {
-  let (hit, _) = matcher_matches_with_lower(m, text, None)
-  hit
-}
-
 /// Keep the exact trailing `max_units` UTF-16 code units of `units` (matching `history.mbt:235`
 /// `view.view(start_offset=view.length() - overlap)` — when an astral character straddles the boundary,
 /// the trailing low surrogate `0xDC00..0xDFFF` is preserved so the overlap is exactly `max_units` units).
@@ -179,9 +174,9 @@ fn history_text(e : Entry) -> Option[String] {
       Some(t) => t
       None => ""
     }
-    let tool = if str_has_prefix(raw_tool, "mcp__stillfail__") {
+    let tool = if raw_tool.starts_with("mcp__stillfail__") {
       str_slice_bytes(raw_tool, 16, raw_tool.to_bytes().length())
-    } else if str_has_prefix(raw_tool, "mcp__ember__") {
+    } else if raw_tool.starts_with("mcp__ember__") {
       str_slice_bytes(raw_tool, 12, raw_tool.to_bytes().length())
     } else {
       raw_tool
@@ -394,8 +389,8 @@ fn hist_load_profiles(data : String, sep : String, client : builders_core::Shell
       None => continue
     }
     let hu = js_json::utf16_units(home)
-    let absolute = str_has_prefix(home, "/") ||
-    (sep == "\\" && (str_has_prefix(home, "\\") || (hu.length() >= 2 && hu[1] == 58)))
+    let absolute = home.starts_with("/") ||
+    (sep == "\\" && (home.starts_with("\\") || (hu.length() >= 2 && hu[1] == 58)))
     out.push((id, if absolute { home } else { nodepath::join(sep, [data, home]) }))
   }
   out
@@ -1213,7 +1208,7 @@ fn dispatch_search_line(
   cancelled : Map[String, Bool],
   active : Array[ActiveQuery],
 ) -> Unit {
-  if line.length() == 0 || builders_core::has_lone_surrogate(line) {
+  if line.length() == 0 || host_shim::has_lone_surrogate(line) {
     return
   }
   // Use `sql_db::parse_json` so `id` formats numbers identically to MoonBit `id.stringify()`

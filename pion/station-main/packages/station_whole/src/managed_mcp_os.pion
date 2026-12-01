@@ -16,6 +16,7 @@ import "station_drivers"
 import "station_http"
 import "station_sys"
 import "station_tools"
+import "station_common"
 
 /// Disjoint `station_sys` event_id segment for Managed MCP stdio child processes (`[16 << 32, 17 << 32)`).
 pub let MANAGED_MCP_EVENT_BASE : Int64 = 68719476736L
@@ -241,7 +242,7 @@ pub fn resolve_sse_endpoint_url(base_url : String, raw_endpoint : String) -> Res
   if ep.length() == 0 {
     return Err("empty SSE endpoint")
   }
-  let ep_l = admin_ascii_lower(ep)
+  let ep_l = station_common::ascii_lower(ep)
   if ep_l.starts_with("http://") || ep_l.starts_with("https://") {
     return Ok(ep)
   }
@@ -319,10 +320,7 @@ pub fn parse_upstream_tools_result(result : base_codec::Json) -> (Array[Upstream
           Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s
           _ => continue
         }
-        let desc = match base_codec::json_get(item, "description") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        let desc = station_common::json_str_field(item, "description").unwrap_or("")
         let schema = normalize_tool_schema(base_codec::json_get(item, "inputSchema"))
         tools.push(UpstreamTool::{ name: name, description: desc, input_schema: schema })
       }
@@ -355,10 +353,7 @@ pub fn parse_upstream_call_result(result : base_codec::Json) -> station_tools::T
       items.push(station_tools::ContentItem::Text(txt))
     }
   }
-  let is_err = match base_codec::json_get(result, "isError") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let is_err = station_common::json_bool_field(result, "isError").unwrap_or(false)
   let truncated = station_tools::truncate_content(items, station_tools::MAX_RESULT_BYTES)
   station_tools::ToolReply::{ content: truncated, is_error: is_err, ends_turn: false }
 }
@@ -383,9 +378,9 @@ fn concat_byte_chunks(chunks : Array[Bytes], total : Int) -> Bytes {
 }
 
 fn header_get_ci(headers : Array[(String, String)], name : String) -> Option[String] {
-  let target = admin_ascii_lower(name)
+  let target = station_common::ascii_lower(name)
   for i in 0..<headers.length() {
-    if admin_ascii_lower(headers[i].0) == target {
+    if station_common::ascii_lower(headers[i].0) == target {
       return Some(headers[i].1)
     }
   }
@@ -415,7 +410,7 @@ fn build_jsonrpc_notify(method_name : String, params : base_codec::Json) -> Stri
 }
 
 fn env_get_either_case(env : Array[(String, String)], upper_name : String) -> Option[String] {
-  let lower_name = admin_ascii_lower(upper_name)
+  let lower_name = station_common::ascii_lower(upper_name)
   let mut low_val : Option[String] = None
   for i in 0..<env.length() {
     let (k, v) = env[i]
@@ -434,7 +429,7 @@ fn env_get_either_case(env : Array[(String, String)], upper_name : String) -> Op
 
 fn extract_url_host_port_lower(url : String) -> (String, String) {
   let t = url.trim()
-  let lower_t = admin_ascii_lower(t)
+  let lower_t = station_common::ascii_lower(t)
   let default_port = if lower_t.starts_with("https://") {
     "443"
   } else if lower_t.starts_with("http://") {
@@ -481,7 +476,7 @@ fn extract_url_host_port_lower(url : String) -> (String, String) {
       }
     }
     if rb > 0 {
-      let host = admin_ascii_lower(auth.slice(1, rb))
+      let host = station_common::ascii_lower(auth.slice(1, rb))
       let port = if rb + 2 <= auth.length() && auth.code_unit_at(rb + 1) == 58 {
         let p = auth.slice(rb + 2, auth.length()).trim()
         if p.length() > 0 { p } else { default_port }
@@ -500,12 +495,12 @@ fn extract_url_host_port_lower(url : String) -> (String, String) {
     }
   }
   if colon >= 0 {
-    let host = admin_ascii_lower(auth.slice(0, colon))
+    let host = station_common::ascii_lower(auth.slice(0, colon))
     let p = auth.slice(colon + 1, auth.length()).trim()
     let port = if p.length() > 0 { p } else { default_port }
     (host, port)
   } else {
-    (admin_ascii_lower(auth), default_port)
+    (station_common::ascii_lower(auth), default_port)
   }
 }
 
@@ -528,7 +523,7 @@ fn host_matches_no_proxy(host : String, port : String, no_proxy_raw : String) ->
   }
   let parts = no_proxy_raw.split(",")
   for i in 0..<parts.length() {
-    let entry = admin_ascii_lower(parts[i].trim())
+    let entry = station_common::ascii_lower(parts[i].trim())
     if entry.length() == 0 {
       continue
     }
@@ -597,7 +592,7 @@ fn host_matches_no_proxy(host : String, port : String, no_proxy_raw : String) ->
 /// Resolve outbound proxy for a remote MCP `https://` URL from `agentEnv` (`HTTPS_PROXY` -> `ALL_PROXY`,
 /// honoring `NO_PROXY` + loopback exclusion; 1:1 with Node `profileFetch` / `proxyAgent(keepLocal(agentEnv()))`).
 pub fn resolve_mcp_proxy(url : String, agent_env : Array[(String, String)]) -> Option[String] {
-  if !admin_ascii_lower(url.trim()).starts_with("https://") {
+  if !station_common::ascii_lower(url.trim()).starts_with("https://") {
     return None
   }
   let proxy_opt = match env_get_either_case(agent_env, "HTTPS_PROXY") {
@@ -609,10 +604,7 @@ pub fn resolve_mcp_proxy(url : String, agent_env : Array[(String, String)]) -> O
     None => return None
   }
   let (host, port) = extract_url_host_port_lower(url)
-  let no_proxy = match env_get_either_case(agent_env, "NO_PROXY") {
-    Some(np) => np
-    None => ""
-  }
+  let no_proxy = env_get_either_case(agent_env, "NO_PROXY").unwrap_or("")
   if host_matches_no_proxy(host, port, no_proxy) {
     return None
   }
@@ -1242,10 +1234,7 @@ fn ManagedMcpRuntime::send_remote_post(
   timeout_ms : Int64,
 ) -> Int64 {
   let url = match s.cfg.transport {
-    station_tools::ManagedTransport::Sse => match s.sse_endpoint {
-      Some(ep) => ep
-      None => s.cfg.url
-    }
+    station_tools::ManagedTransport::Sse => s.sse_endpoint.unwrap_or(s.cfg.url)
     _ => s.cfg.url
   }
   let args = build_mcp_stream_open_args(
@@ -1460,13 +1449,6 @@ fn ManagedMcpRuntime::connect_server(self : ManagedMcpRuntime, s : ManagedServer
   }
 }
 
-fn ManagedMcpRuntime::restart_server(self : ManagedMcpRuntime, s : ManagedServerState, now_ms : Int64) -> Unit {
-  self.teardown_server(s, now_ms, true)
-  if self.running && !self.closed && s.cfg.enabled {
-    self.connect_server(s, now_ms)
-  }
-}
-
 fn ManagedMcpRuntime::handle_jsonrpc_message(
   self : ManagedMcpRuntime,
   s : ManagedServerState,
@@ -1505,10 +1487,7 @@ fn ManagedMcpRuntime::handle_jsonrpc_message(
       _ => Some(base_codec::json_stringify(err_v))
     }
   }
-  let result_val = match base_codec::json_get(msg, "result") {
-    Some(r) => r
-    None => base_codec::json_null()
-  }
+  let result_val = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_null())
 
   // 1. Handshake / tools-list phase
   match s.phase {
@@ -2091,7 +2070,7 @@ fn ManagedMcpRuntime::finish_http_handshake_body(
     self.on_unexpected_failure(s, gen, em, now_ms)
     return
   }
-  if admin_ascii_lower(s.handshake_ct).contains("text/event-stream") {
+  if station_common::ascii_lower(s.handshake_ct).contains("text/event-stream") {
     match s.handshake_sse.feed(full) {
       Err(e) => {
         if is_refresh {
@@ -2141,7 +2120,7 @@ fn ManagedMcpRuntime::finish_http_call_body(
     self.settle_call(call, station_tools::error_reply(clip_err_str(em, 500)))
     return
   }
-  if admin_ascii_lower(call.http_ct).contains("text/event-stream") {
+  if station_common::ascii_lower(call.http_ct).contains("text/event-stream") {
     let mut matched : Option[base_codec::Json] = None
     let mut saw_list_changed = false
     let process_sse_data = fn(raw_data : String) -> Unit {
@@ -2775,8 +2754,4 @@ pub fn ManagedMcpRuntime::drain_kills_with_hub(
   }
   self.delete_mux_calls.clear()
   finalized
-}
-
-pub fn ManagedMcpRuntime::active_count(self : ManagedMcpRuntime) -> Int {
-  self.servers.length() + self.pending_calls.length() + self.pending_kills.length() + self.delete_mux_calls.length()
 }

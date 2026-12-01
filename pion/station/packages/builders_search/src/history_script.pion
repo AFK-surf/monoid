@@ -154,7 +154,7 @@ fn strip_wrapping(rest : String) -> String {
 }
 
 fn hex_value(h : String) -> Option[Int] {
-  let body = if str_has_prefix(h, "+") { str_slice_bytes(h, 1, h.to_bytes().length()) } else { h }
+  let body = if h.starts_with("+") { str_slice_bytes(h, 1, h.to_bytes().length()) } else { h }
   let raw = body.to_bytes()
   if raw.length() == 0 {
     return None
@@ -399,15 +399,15 @@ fn LitCursor::read_value(self : LitCursor) -> Option[js_json::JValue] {
   } else {
     let end = if self.pos + 64 < self.src.length() { self.pos + 64 } else { self.src.length() }
     let rest = join_pts(self.src, self.pos, end)
-    if str_has_prefix(rest, "true") {
+    if rest.starts_with("true") {
       self.pos = self.pos + 4
       return Some(js_json::JValue::Bool(true))
     }
-    if str_has_prefix(rest, "false") {
+    if rest.starts_with("false") {
       self.pos = self.pos + 5
       return Some(js_json::JValue::Bool(false))
     }
-    if str_has_prefix(rest, "null") {
+    if rest.starts_with("null") {
       self.pos = self.pos + 4
       return Some(js_json::JValue::Null)
     }

@@ -49,13 +49,6 @@ fn is_json_null(v : base_codec::Json) -> Bool {
   }
 }
 
-fn is_json_true_val(v : base_codec::Json) -> Bool {
-  match v {
-    base_codec::Json::Bool(true) => true
-    _ => false
-  }
-}
-
 fn is_json_false_val(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Bool(false) => true

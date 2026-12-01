@@ -113,25 +113,6 @@ fn w17f1_make_core(
   )
 }
 
-test "w17f1: resolve_station_version prefers BUILD then package.json then 0.1.0" {
-  let mfs = station_ops::MemFs::new()
-  let _ = mfs.put_text("/app1/BUILD", "12040\n", 420)
-  let _ = mfs.put_text("/app1/package.json", "{\"version\":\"0.1.9999\"}\n", 420)
-  if resolve_station_version(mfs.ops(), Some("/app1")) != "0.1.12040" {
-    panic("expected 0.1.12040 from BUILD")
-  }
-  let _ = mfs.put_text("/app2/package.json", "{\"version\":\"0.1.12041\"}\n", 420)
-  if resolve_station_version(mfs.ops(), Some("/app2")) != "0.1.12041" {
-    panic("expected 0.1.12041 from package.json")
-  }
-  if resolve_station_version(mfs.ops(), Some("/missing")) != "0.1.0" {
-    panic("expected 0.1.0 fallback for missing app")
-  }
-  if resolve_station_version(mfs.ops(), None) != "0.1.0" {
-    panic("expected 0.1.0 fallback for None")
-  }
-}
-
 test "w17f1: CachedLoadSampler normalizes os/arch, caches within TTL, computes cpuBusy delta" {
   let calls = [0]
   let now_ref = [100000L]

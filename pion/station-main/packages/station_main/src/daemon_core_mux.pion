@@ -293,12 +293,6 @@ pub fn make_tagged_mux(tag : Int64, slot : MuxSlot) -> builders_core::ShellMux {
   make_tagged_mux_on(builders_core::MuxTransport::host(), tag, slot)
 }
 
-/// Create a `ShellMux` bound to `MUX_TAG_ROLE` (tag 3) for role-owned async work
-/// (e.g. `image.thumb`, connects, browser, or inherited MCP fd in `whole_daemon`).
-pub fn make_role_mux(slot : MuxSlot) -> builders_core::ShellMux {
-  make_tagged_mux(MUX_TAG_ROLE, slot)
-}
-
 pub struct DaemonRunArgs {
   pub app : Option[String]
   pub data : String

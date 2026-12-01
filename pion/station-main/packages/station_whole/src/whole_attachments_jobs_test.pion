@@ -50,7 +50,7 @@ fn make_test_png(w : Int, h : Int) -> Bytes {
 }
 
 test "probe_image_dimensions_png_gif_jpeg_webp" {
-  match probe_image_dimensions(make_test_png(640, 480)) {
+  match station_sessions::parse_image_size(make_test_png(640, 480)) {
     Some((w, h)) => waj_assert(w == 640 && h == 480, "png dims")
     None => waj_assert(false, "png must parse")
   }
@@ -66,7 +66,7 @@ test "probe_image_dimensions_png_gif_jpeg_webp" {
   gif[7] = 0x01 as Byte
   gif[8] = 0xC8 as Byte
   gif[9] = 0x00 as Byte
-  match probe_image_dimensions(gif) {
+  match station_sessions::parse_image_size(gif) {
     Some((w, h)) => waj_assert(w == 320 && h == 200, "gif dims")
     None => waj_assert(false, "gif must parse")
   }
@@ -83,7 +83,7 @@ test "probe_image_dimensions_png_gif_jpeg_webp" {
   jpg[8] = 0x00 as Byte
   jpg[9] = 0x04 as Byte
   jpg[10] = 0x00 as Byte
-  match probe_image_dimensions(jpg) {
+  match station_sessions::parse_image_size(jpg) {
     Some((w, h)) => waj_assert(w == 1024 && h == 768, "jpeg dims")
     None => waj_assert(false, "jpeg must parse")
   }
@@ -108,11 +108,11 @@ test "probe_image_dimensions_png_gif_jpeg_webp" {
   webp[27] = 0x37 as Byte
   webp[28] = 0x04 as Byte
   webp[29] = 0x00 as Byte
-  match probe_image_dimensions(webp) {
+  match station_sessions::parse_image_size(webp) {
     Some((w, h)) => waj_assert(w == 1920 && h == 1080, "webp vp8x dims")
     None => waj_assert(false, "webp vp8x must parse")
   }
-  waj_assert(probe_image_dimensions("plain text".to_bytes()) is None, "non-image returns None")
+  waj_assert(station_sessions::parse_image_size("plain text".to_bytes()) is None, "non-image returns None")
 }
 
 test "build_thread_entry_json_and_emit_sse_includes_thread_ts_attachments_quotes_client" {

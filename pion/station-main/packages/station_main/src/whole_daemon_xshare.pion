@@ -1,5 +1,6 @@
 // Cross-workspace share (`xshare`) host reconciliation and peer RPC handlers.
 
+import "station_common"
 import "base_codec"
 import "host_shim"
 import "nodepath"
@@ -18,7 +19,7 @@ pub fn xshare_unwrap_peer_result(raw : base_codec::Json) -> base_codec::Json {
 }
 
 fn xshare_is_refusal(err_msg : String) -> Bool {
-  let low = upd_restore_ascii_lower(err_msg)
+  let low = station_common::ascii_lower(err_msg)
   low.contains("shares no chat")
   || low.contains("not open to other workspaces")
   || low.contains("refused")

@@ -200,13 +200,6 @@ pub fn acp_inject_takeover(kind : station_drivers::RuntimeKind) -> Option[Bool] 
   }
 }
 
-fn is_claude_kind(kind : station_drivers::RuntimeKind) -> Bool {
-  match kind {
-    station_drivers::RuntimeKind::Claude => true
-    _ => false
-  }
-}
-
 /// Whether `kind` is Codex app-server JSON-RPC.
 pub fn is_codex_runtime(kind : station_drivers::RuntimeKind) -> Bool {
   match kind {
@@ -393,20 +386,6 @@ pub fn server_session_workspace_dir(
   sep : String,
 ) -> String {
   station_whole::server_session_workspace_dir(data_dir, ws, session_key, sep)
-}
-
-/// Production OS `realpath` wrapper backed by `station_sys::realpath_err`, preserving real
-/// POSIX/Windows error semantics (`ENOENT` -> `FsErr::NotFound`, `EACCES`/`EPERM` -> `PermissionDenied`,
-/// `ELOOP`/`ENOTDIR`/IO -> `FsErr::Other`) instead of going through `client/shell` `fs.realpath`
-/// which collapses all errors to `null`.
-pub fn sys_realpath_checked(path : String) -> Result[String, station_ops::FsErr] {
-  match station_sys::realpath_err(path) {
-    Ok(resolved) => Ok(resolved)
-    Err(-2) => Err(station_ops::FsErr::NotFound)
-    Err(-3) => Err(station_ops::FsErr::PermissionDenied("EACCES"))
-    Err(-5) => Err(station_ops::FsErr::Other("ELOOP"))
-    Err(code) => Err(station_ops::FsErr::Other("realpath_err:" + code.to_string()))
-  }
 }
 
 /// Pure canonical cross-workspace collision check for a pre-existing legacy `row.workspace`:
@@ -2739,44 +2718,6 @@ pub fn resolve_authorized_profile(
   Ok(station_drivers::Profile::default(safe_id, Some(runtime_kind), fallback_home))
 }
 
-/// R9 P1-3: Strictly verifies `info.runner_pid` identity FIRST via `is_runner_live_strict`
-/// (returning immediately with zero signals if unverified/dead), then hard-kills the verified
-/// strict group leader (`info.pid > 1 && info.pgid == info.pid`, start time within 5s) with
-/// `SIGKILL` (`group=true`), followed by `SIGKILL` on `info.runner_pid`.
-fn safe_kill_runner_info(info : station_drivers::RunnerInfo) -> Unit {
-  if info.runner_pid <= 1 {
-    return
-  }
-  let alive = station_sys::proc_kill(info.runner_pid, 0, false) == 0
-  if !alive {
-    return
-  }
-  let os_start = station_sys::proc_start_time_ms(info.runner_pid)
-  if !station_drivers::is_runner_live_strict(info, true, os_start) {
-    return
-  }
-  if info.pid > 1
-  && info.pgid == info.pid
-  && station_sys::is_child_pgroup_leader(info.pid, info.runner_pid, info.pgid) {
-    if station_sys::proc_kill(info.pid, 0, false) == 0 {
-      match station_sys::proc_start_time_ms(info.pid) {
-        Some(child_start) => {
-          let diff = if child_start >= info.started_at {
-            child_start - info.started_at
-          } else {
-            info.started_at - child_start
-          }
-          if diff <= station_drivers::STRICT_KILL_SLACK_MS {
-            let _ = station_sys::proc_kill(info.pgid, station_sys::SIG_KILL, true)
-          }
-        }
-        None => ()
-      }
-    }
-  }
-  let _ = station_sys::proc_kill(info.runner_pid, station_sys::SIG_KILL, false)
-}
-
 /// Unified live session authorization & path policy (Abstraction 1: single entry point shared by
 /// both fresh spawns and existing live runner reuse).
 pub struct SessionLaunchPolicy {
@@ -3193,58 +3134,6 @@ pub fn build_enveloped_prompt_for_session(
 
 /// Queries SQLite for a session's persisted `runtime_session_id` (for `--resume` / `session/load` / `thread/resume`).
 
-pub fn can_sweep_runners(
-  core_ready : Bool,
-  core_shut_down : Bool,
-  primary_open : Bool,
-  role_ready : Bool,
-) -> Bool {
-  core_ready && !core_shut_down && primary_open && role_ready
-}
-
-/// Pure, testable two-phase orphan termination step (1:1 with Node `endOrphan` + `endRunner`):
-/// - 1st pass for exact `(id, runner_pid, started_at)`: records `iid` in `orphan_term_seen` and
-///   attempts verified socket `TERM + done` (when `sock_path` non-empty). On `NOT_SUBMITTED` /
-///   `PEER_MISMATCH` (runner may already be in `finish()` with `.sock` unlinked), grants one
-///   grace round instead of immediate SIGKILL.
-/// - 2nd pass (still alive in a later sweep round): escalates via `safe_kill_fn(info)` so
-///   TERM-ignoring agents converge instead of hanging for 24 h.
-/// Returns true ONLY when `confirmed_dead_fn` confirms the runner PID is dead (so files are
-/// never unlinked under a live process).
-pub fn end_orphan_runner_step_with(
-  orphan_term_seen : Map[String, Int64],
-  info : station_drivers::RunnerInfo,
-  wall_ms : Int64,
-  sock_path : String,
-  is_live_strict_fn : (station_drivers::RunnerInfo) -> Bool,
-  send_verified_fn : (String, Int, Bytes, Int) -> Int,
-  safe_kill_fn : (station_drivers::RunnerInfo) -> Unit,
-  confirmed_dead_fn : (Int, Int64) -> Bool,
-) -> Bool {
-  if !is_live_strict_fn(info) {
-    return false
-  }
-  let iid = station_whole::WholeAgents::runner_instance_id(info.id, info.runner_pid, info.started_at)
-  match orphan_term_seen.get(iid) {
-    Some(_) => {
-      // Survived a full grace round after TERM/done attempt -> escalate via strict identity-checked SIGKILL.
-      safe_kill_fn(info)
-    }
-    None => {
-      orphan_term_seen.set(iid, wall_ms)
-      if sock_path.length() > 0 {
-        let payload = (station_drivers::encode_runner_signal("TERM", true) + station_drivers::encode_runner_done()).to_bytes()
-        let _ = send_verified_fn(sock_path, info.runner_pid, payload, 200)
-      }
-    }
-  }
-  let dead = confirmed_dead_fn(info.runner_pid, info.started_at)
-  if dead {
-    orphan_term_seen.remove(iid)
-  }
-  dead
-}
-
 /// Pure, testable runner-directory sweep matching Node `station/src/agents/runner.ts::sweepRunners`
 /// and `station/src/sessions/hub.ts::endOrphan`:
 /// - Never unlinks files for any `id` where `owns_runner_fn(id)` is true (prevents millisecond
@@ -3403,3 +3292,17 @@ pub fn sweep_dead_runner_files_only(ctx : DaemonCtx, wall_ms : Int64) -> Array[S
 /// leftover files and gracefully ends live orphan agent runners older than `station_drivers::RUNNER_LEFT_MS`
 /// (5 min) that no active, draining, or stop-marked session owns, escalating to `safe_kill_runner_info`
 /// on the next round if an orphan ignores TERM.
+
+/// Production OS `realpath` wrapper backed by `station_sys::realpath_err`, preserving real
+/// POSIX/Windows error semantics (`ENOENT` -> `FsErr::NotFound`, `EACCES`/`EPERM` -> `PermissionDenied`,
+/// `ELOOP`/`ENOTDIR`/IO -> `FsErr::Other`) instead of going through `client/shell` `fs.realpath`
+/// which collapses all errors to `null`.
+pub fn sys_realpath_checked(path : String) -> Result[String, station_ops::FsErr] {
+  match station_sys::realpath_err(path) {
+    Ok(resolved) => Ok(resolved)
+    Err(-2) => Err(station_ops::FsErr::NotFound)
+    Err(-3) => Err(station_ops::FsErr::PermissionDenied("EACCES"))
+    Err(-5) => Err(station_ops::FsErr::Other("ELOOP"))
+    Err(code) => Err(station_ops::FsErr::Other("realpath_err:" + code.to_string()))
+  }
+}

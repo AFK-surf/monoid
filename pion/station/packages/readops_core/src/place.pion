@@ -54,7 +54,7 @@ fn clean_path(env : PlaceEnv, path : String) -> String {
     return "/" + join_strings(out, "/")
   }
   let n = nodepath::join(env.sep, [if path == "" { "\\" } else { path }])
-  if n.length() > 3 && str_has_suffix(n, "\\") {
+  if n.length() > 3 && n.ends_with("\\") {
     str_slice_bytes(n, 0, n.to_bytes().length() - 1)
   } else {
     n
@@ -87,12 +87,12 @@ fn clean_posix(env : PlaceEnv, path : String) -> String {
 
 fn within_dir(env : PlaceEnv, path : String, dir : String) -> Bool {
   if !env.win() {
-    return dir == "/" || path == dir || str_has_prefix(path, dir + "/")
+    return dir == "/" || path == dir || path.starts_with(dir + "/")
   }
   let p = jscase::lower(path)
   let d = jscase::lower(dir)
-  let pref = if str_has_suffix(d, "\\") || str_has_suffix(d, "/") { d } else { d + "\\" }
-  p == d || str_has_prefix(p, pref)
+  let pref = if d.ends_with("\\") || d.ends_with("/") { d } else { d + "\\" }
+  p == d || p.starts_with(pref)
 }
 
 fn place_name(env : PlaceEnv, path : String) -> String {
@@ -161,7 +161,7 @@ fn mounts(env : PlaceEnv) -> Array[String] {
   let lines = str_split_byte(out, 10)
   for i in 0..<lines.length() {
     let line = lines[i]
-    if !str_has_suffix(line, ")") {
+    if !line.ends_with(")") {
       continue
     }
     let open = match str_rev_find_byte(line, 40) {
@@ -173,7 +173,7 @@ fn mounts(env : PlaceEnv) -> Array[String] {
       continue
     }
     let inner = str_slice_bytes(line, open + 1, lb.length() - 1)
-    if str_contains_sub(inner, ")") {
+    if inner.contains(")") {
       continue
     }
     let s = match str_find_sub(line, " on /") {
@@ -184,7 +184,7 @@ fn mounts(env : PlaceEnv) -> Array[String] {
       continue
     }
     let at = str_slice_bytes(line, s + 4, open - 1)
-    if at == "/" || at == "/dev" || str_has_prefix(at, "/System/Volumes/") {
+    if at == "/" || at == "/dev" || at.starts_with("/System/Volumes/") {
       continue
     }
     found.push(at)
@@ -218,16 +218,16 @@ pub fn Protected::new(sep : String, homedir : String, mount_list : Array[String]
 pub fn protected_known(prot : Protected, lower : String) -> Option[String] {
   for i in 0..<prot.homes.length() {
     let (top, low, pref) = prot.homes[i]
-    if lower == low || str_has_prefix(lower, pref) {
+    if lower == low || lower.starts_with(pref) {
       return Some(top)
     }
   }
   let mut best : Option[String] = None
   let mut best_len = 0
-  if !str_has_prefix(lower, "/volumes/") {
+  if !lower.starts_with("/volumes/") {
     for i in 0..<prot.mounts.length() {
       let (top, low, pref) = prot.mounts[i]
-      if (lower == low || str_has_prefix(lower, pref)) && top.length() > best_len {
+      if (lower == low || lower.starts_with(pref)) && top.length() > best_len {
         best = Some(top)
         best_len = top.length()
       }
@@ -247,7 +247,7 @@ fn protected_place_with(env : PlaceEnv, prot : Protected, path : String) -> Opti
     None => ()
   }
   let lb = lower.to_bytes()
-  if !str_has_prefix(lower, "/volumes/") || lb.length() <= 9 || (lb[9].to_int() & 0xFF) == 47 {
+  if !lower.starts_with("/volumes/") || lb.length() <= 9 || (lb[9].to_int() & 0xFF) == 47 {
     return None
   }
   let parts = str_split_byte(path, 47)
@@ -334,7 +334,7 @@ fn follow(env : PlaceEnv, path : String) -> Result[String, Option[String]] {
       Ok(base_codec::Json::Str(t)) => t
       _ => return Err(None)
     }
-    if str_has_prefix(target, "/") {
+    if target.starts_with("/") {
       done = []
     }
     pending = concat_strings(split_nonempty_parts(target), pending)
@@ -461,7 +461,7 @@ fn look_repos(env : PlaceEnv, repos : Array[String], dir : String, depth : Int) 
         if pair.length() == 2 {
           match (pair[0], pair[1]) {
             (base_codec::Json::Str(name), base_codec::Json::Str("dir")) => {
-              if !str_has_prefix(name, ".") && name != "node_modules" {
+              if !name.starts_with(".") && name != "node_modules" {
                 look_repos(env, repos, nodepath::join(env.sep, [dir, name]), depth - 1)
               }
             }
@@ -666,7 +666,7 @@ pub fn session_place(
     Some(base_codec::Json::Null) => ""
     Some(_) => return Err(refused(500, "given.trim is not a function"))
   }
-  if asked == "" || str_contains_sub(asked, "\u{0}") {
+  if asked == "" || asked.contains("\u{0}") {
     return Err(refused(404, word("notFound")))
   }
   let cwd : Option[String] = match field(row, "cwd") {
@@ -681,7 +681,7 @@ pub fn session_place(
     Some(c) => c
     None => workspace
   }
-  let tilde = str_has_prefix(asked, "~/") && env.home != ""
+  let tilde = asked.starts_with("~/") && env.home != ""
   let relative = !tilde && !place_is_abs(env, asked)
   let full = if tilde {
     nodepath::join(state.sep, [env.home, str_slice_bytes(asked, 2, asked.to_bytes().length())])
@@ -782,22 +782,4 @@ pub fn session_place(
       ("contentType", base_codec::json_str(place_mime(env, path))),
     ]),
   )
-}
-
-pub fn real_outside_of(
-  state : ReaderState,
-  path : String,
-  home : String,
-  mac : Bool,
-) -> Option[String] {
-  let env = PlaceEnv::{
-    client: state.client,
-    cache: state.place_cache,
-    sep: "/",
-    home: home,
-    homedir: home,
-    mac: mac,
-    now: 0.0,
-  }
-  real_outside(env, path)
 }

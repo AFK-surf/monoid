@@ -242,8 +242,8 @@ fn edits_ready_now(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
     Ok(None) => ""
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
-  let legacy = str_contains(view, "legacy_edit_meta")
-  let old_index = legacy && str_contains(view, "INDEXED BY entries_target")
+  let legacy = view.contains("legacy_edit_meta")
+  let old_index = legacy && view.contains("INDEXED BY entries_target")
   if old_index {
     let has_old = match has_old_edit_index(db) {
       Ok(b) => b
@@ -280,8 +280,8 @@ fn needs_repair(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
     Ok(None) => ""
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
-  let view_broken = if str_contains(view, "legacy_edit_meta") {
-    if str_contains(view, "INDEXED BY entries_target") {
+  let view_broken = if view.contains("legacy_edit_meta") {
+    if view.contains("INDEXED BY entries_target") {
       let has_old = match has_old_edit_index(db) {
         Ok(b) => b
         Err(e) => return Err(e)
@@ -305,7 +305,7 @@ fn needs_repair(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
     Ok(None) => return Ok(false)
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
-  let gated = str_contains(add, "widget_source_before_gate")
+  let gated = add.contains("widget_source_before_gate")
   let gate = match db.has_schema("view", "widget_source_before_gate") {
     Ok(b) => b
     Err(e) => return Err(builders_core::StepError::Sql(e))
@@ -332,14 +332,14 @@ fn needs_repair(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
     None => false
   }
   let run_mismatch = match run {
-    Some(r) => legacy && (str_contains(r, "INDEXED BY entries_target") != old_index)
+    Some(r) => legacy && (r.contains("INDEXED BY entries_target") != old_index)
     None => false
   }
   Ok(
     gated != legacy ||
     gate != legacy ||
     has_run != legacy ||
-    (!gated && str_contains(add, "FROM entries x INDEXED BY entries_target")) ||
+    (!gated && add.contains("FROM entries x INDEXED BY entries_target")) ||
     run_mismatch,
   )
 }
@@ -1467,8 +1467,8 @@ pub fn merged_needs_repair(db : sql_db::Db) -> Result[Bool, builders_core::StepE
     Ok(None) => ""
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
-  if str_contains(view, "legacy_edit_meta") {
-    if str_contains(view, "INDEXED BY entries_target") {
+  if view.contains("legacy_edit_meta") {
+    if view.contains("INDEXED BY entries_target") {
       match has_old_edit_index(db) {
         Ok(b) => Ok(!b)
         Err(e) => Err(e)

@@ -253,7 +253,7 @@ fn md_unmarked(line : String) -> String {
 
 fn md_says(line : String) -> Bool {
   let t = memory::js_trim(line)
-  t != "" && !memory::str_has_prefix(memory::js_trim_start(line), "#") && t != "---"
+  t != "" && !memory::js_trim_start(line).starts_with("#") && t != "---"
 }
 
 fn md_is_thematic_break(line : String) -> Bool {

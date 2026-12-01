@@ -419,7 +419,7 @@ pub fn watching(
   let running = match db.all(primary_sql, list) {
     Ok(rs) => rs
     Err(e) => {
-      if readops_core::str_contains_sub(e.message, "no such table: active_watch_jobs") {
+      if e.message.contains("no such table: active_watch_jobs") {
         let fb_sql = if has_sessions { readops_core::RUNNING_OF_SQL } else { readops_core::JOBS_RUNNING_SQL }
         match db.all(fb_sql, list) {
           Ok(rs2) => rs2
@@ -1045,7 +1045,7 @@ pub fn answers_since(
           let recent = match sp_db.all(readops_core::CLOSED_TIME_SAMPLE_SQL, [since, readops_core::ids_json(sc_threads)]) {
             Ok(rs) => Some(rs)
             Err(e) => {
-              if readops_core::str_contains_sub(e.message, "no such index: closed_cards_at") {
+              if e.message.contains("no such index: closed_cards_at") {
                 None
               } else {
                 return Err(readops_core::map_sql_err(e))
@@ -1232,7 +1232,7 @@ pub fn answers_since(
       let said = match collect_said() {
         Ok(s) => s
         Err(e) => {
-          if native_people && readops_core::str_contains_sub(readops_core::read_error_message(e), "no such index: entries_people_since") {
+          if native_people && readops_core::read_error_message(e).contains("no such index: entries_people_since") {
             return Err(people_pending(sc_threads))
           }
           return Err(e)
@@ -1312,7 +1312,7 @@ pub fn answers_since(
               let got = match sp_db.all(readops_core::CLOSED_CARDS_INDEXED_SQL, [t, since]) {
                 Ok(rs) => rs
                 Err(e) => {
-                  if readops_core::str_contains_sub(e.message, "no such index: closed_cards_thread_at") {
+                  if e.message.contains("no such index: closed_cards_thread_at") {
                     return Err(readops_core::refused(503, CLOSED_CARDS_PENDING + sql_db::stringify_json(base_codec::json_arr(sc_threads))))
                   }
                   return Err(readops_core::map_sql_err(e))

@@ -149,7 +149,7 @@ fn injected(text : String) -> Bool {
   for i in 0..<tags.length() {
     let tag = tags[i]
     let pref = "<" + tag
-    if !readops_core::str_has_prefix(t, pref) {
+    if !t.starts_with(pref) {
       continue
     }
     let after = readops_core::str_slice_bytes(t, pref.to_bytes().length(), t.to_bytes().length())
@@ -177,7 +177,7 @@ fn not_said(text : String) -> Bool {
     "This session is being continued from a previous conversation",
   ]
   for i in 0..<prefixes.length() {
-    if readops_core::str_has_prefix(t, prefixes[i]) {
+    if t.starts_with(prefixes[i]) {
       return true
     }
   }
@@ -213,10 +213,10 @@ fn str_rev_find_sub(haystack : String, needle : String) -> Option[Int] {
 /// machine.ts `typed`: what the person typed in a part of a Codex user message.
 fn typed(text : String) -> Option[String] {
   let t = white_trim_start(text)
-  if readops_core::str_has_prefix(t, "# AGENTS.md instructions") {
+  if t.starts_with("# AGENTS.md instructions") {
     return None
   }
-  if !readops_core::str_has_prefix(t, "#") {
+  if !t.starts_with("#") {
     return Some(text)
   }
   let marks : Array[String] = ["## My request for Codex:", "## My request:"]
@@ -236,7 +236,7 @@ fn typed(text : String) -> Option[String] {
 /// machine.ts `wrapped`: context Codex adds as a person's message, one tag around all of it.
 fn wrapped(text : String) -> Bool {
   let t = white_trim(text)
-  if !readops_core::str_has_prefix(t, "<") {
+  if !t.starts_with("<") {
     return false
   }
   let rest = readops_core::str_slice_bytes(t, 1, t.to_bytes().length())
@@ -256,7 +256,7 @@ fn wrapped(text : String) -> Bool {
       return false
     }
   }
-  readops_core::str_has_suffix(t, "</" + name + ">")
+  t.ends_with("</" + name + ">")
 }
 
 fn texts_of(content : Option[js_json::JValue]) -> Array[String] {
@@ -446,7 +446,7 @@ fn agy_log(sep : String, db : String) -> String {
 
 fn agy_id(name : String) -> Bool {
   let b = name.to_bytes()
-  if b.length() != 39 || !readops_core::str_has_suffix(name, ".db") { return false }
+  if b.length() != 39 || !name.ends_with(".db") { return false }
   for i in 0..<36 {
     let c = b[i].to_int() & 255
     if i == 8 || i == 13 || i == 18 || i == 23 {
@@ -628,7 +628,7 @@ fn rollouts_in(
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-    } else if readops_core::str_has_prefix(name, "rollout-") && opt_str_is(extension(name), "jsonl") {
+    } else if name.starts_with("rollout-") && opt_str_is(extension(name), "jsonl") {
       out.push(path)
     }
   }
@@ -637,7 +637,7 @@ fn rollouts_in(
 
 fn rollout_of(sep : String, path : String, id : String) -> Bool {
   let name = nodepath::basename(sep, path)
-  readops_core::str_has_suffix(name, "-" + id + ".jsonl") || readops_core::str_contains_sub(name, "-" + id + "_")
+  name.ends_with("-" + id + ".jsonl") || name.contains("-" + id + "_")
 }
 
 fn tail_records(
@@ -672,13 +672,13 @@ fn tail_records(
   let lines : Array[String] = []
   for i in 0..<raw_lines.length() {
     let l = raw_lines[i]
-    if readops_core::str_has_suffix(l, "\r") {
+    if l.ends_with("\r") {
       lines.push(readops_core::str_slice_bytes(l, 0, l.to_bytes().length() - 1))
     } else {
       lines.push(l)
     }
   }
-  if (readops_core::str_has_suffix(whole, "\n") || whole == "") && lines.length() > 0 {
+  if (whole.ends_with("\n") || whole == "") && lines.length() > 0 {
     let _ = lines.pop()
   }
   let out : Array[js_json::JValue] = []
@@ -874,7 +874,7 @@ fn read_session(
     }
     match readops_core::str_of(m) {
       Some(name) => {
-        if !readops_core::str_has_prefix(name, "<") {
+        if !name.starts_with("<") {
           model = Some(name)
           break
         }
@@ -1256,7 +1256,7 @@ pub fn said_limit(v : Option[base_codec::Json]) -> Int {
     }
     _ => return 200
   }
-  let digits = if readops_core::str_has_prefix(text, "+") {
+  let digits = if text.starts_with("+") {
     readops_core::str_slice_bytes(text, 1, text.to_bytes().length())
   } else {
     text

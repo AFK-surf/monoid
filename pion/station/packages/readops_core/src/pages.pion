@@ -101,8 +101,8 @@ pub fn text_keys(rows : Array[Map[String, base_codec::Json]]) -> Array[String] {
 }
 
 pub fn compare_int_text(a : String, b : String) -> Int {
-  let neg_a = str_has_prefix(a, "-")
-  let neg_b = str_has_prefix(b, "-")
+  let neg_a = a.starts_with("-")
+  let neg_b = b.starts_with("-")
   if neg_a != neg_b {
     return if neg_a { -1 } else { 1 }
   }

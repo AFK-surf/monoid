@@ -19,6 +19,7 @@
 //   clears all tables, and emits zero fake `ownReplayed`/`replayed` success frames.
 
 import "base64"
+import "host_shim"
 import "base_codec"
 import "builders_core"
 import "effect"
@@ -629,7 +630,7 @@ fn decode_utf8_lossy_bytes(b : Bytes) -> String {
   for i in 0..<n {
     arr.push(b[i])
   }
-  builders_core::decode_utf8_lossy_arr(arr)
+  host_shim::decode_utf8_lossy_arr(arr)
 }
 
 fn copy_bytes_slice(src : Bytes, from : Int, len : Int) -> Bytes {
@@ -660,17 +661,6 @@ fn concat_bytes(parts : Array[Bytes]) -> Bytes {
       out[off + k] = p[k]
     }
     off = off + plen
-  }
-  out
-}
-
-fn u16_concat(a : Array[Int], b : Array[Int]) -> Array[Int] {
-  let out : Array[Int] = []
-  for i in 0..<a.length() {
-    out.push(a[i])
-  }
-  for i in 0..<b.length() {
-    out.push(b[i])
   }
   out
 }
@@ -2097,7 +2087,7 @@ fn merge_into(out : Array[js_json::JValue], events : Array[js_json::JValue]) -> 
                     ("kind", live_wire::jstr("delta")),
                     ("id", id_v),
                     ("field", field_v),
-                    ("text", live_wire::jstr_u16(u16_concat(ta, tb))),
+                    ("text", live_wire::jstr_u16(live_wire::u16_concat(ta, tb))),
                   ]),
                 )
                 continue

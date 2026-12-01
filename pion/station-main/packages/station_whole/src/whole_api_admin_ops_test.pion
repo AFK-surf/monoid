@@ -15,6 +15,7 @@ import "station_api"
 import "station_jobs"
 import "station_ops"
 import "station_tools"
+import "station_common"
 
 fn w3b_member(ws : String) -> station_api::Viewer {
   make_test_viewer("member@example.com", "u-member", ws, ws == "ws-main", "member")
@@ -177,7 +178,7 @@ test "wave17c3b R2: Accounts profiles put/delete validation & skills.share id pr
     Ok(b) => match base_codec::json_parse(b.to_string()) {
       base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "sharedSkills") {
         Some(ss) => match base_codec::json_get(ss, "good-skill") {
-          Some(gs) => match json_field_str(gs, "id") { Some(id) if id.length() > 0 => id, _ => panic("missing skill share id") }
+          Some(gs) => match station_common::json_str_field(gs, "id") { Some(id) if id.length() > 0 => id, _ => panic("missing skill share id") }
           None => panic("missing good-skill")
         }
         None => panic("missing sharedSkills")
@@ -195,7 +196,7 @@ test "wave17c3b R2: Accounts profiles put/delete validation & skills.share id pr
     Ok(b) => match base_codec::json_parse(b.to_string()) {
       base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "sharedSkills") {
         Some(ss) => match base_codec::json_get(ss, "good-skill") {
-          Some(gs) => if json_field_str(gs, "id") != Some(first_id) { panic("skills.share overwrote existing id!") }
+          Some(gs) => if station_common::json_str_field(gs, "id") != Some(first_id) { panic("skills.share overwrote existing id!") }
           None => panic("missing good-skill")
         }
         None => panic("missing sharedSkills")
@@ -285,7 +286,7 @@ test "wave17c3b R2: copies.settings.put 2 real PUTs preserve S3 secrets and CSPR
       let s = base_codec::json_stringify(res)
       if s.contains("super-secret-s3-key-999") { panic("copies.settings.put leaked secretAccessKey") }
       match base_codec::json_get(res, "generatedKeys") {
-        Some(gk) => match json_field_str(gk, "r2-main") {
+        Some(gk) => match station_common::json_str_field(gk, "r2-main") {
           Some(k) if k.length() == 64 && k != "0000000000000000000000000000000000000000000000000000000000000000" => k
           _ => panic("invalid generated encryptionKey")
         }

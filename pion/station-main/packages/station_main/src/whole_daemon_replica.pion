@@ -17,6 +17,7 @@
 //   `station_replica::S3KnownListing`) at start, after a failure and when the target changes, so a restarted
 //   station sends only the batches and files the bucket lacks; a listing that fails sends everything (fail-safe).
 
+import "station_common"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -838,10 +839,6 @@ pub fn ReplicaPlannedQueue::from_wire(wire : String) -> Result[ReplicaPlannedQue
   )
 }
 
-pub fn ReplicaPlannedQueue::is_done(self : ReplicaPlannedQueue) -> Bool {
-  self.emitted >= self.total_items || self.cursor >= self.items_wire.length()
-}
-
 /// Pop the next planned item in O(1) without eagerly parsing the remaining queue.
 pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[ReplicaPlannedItem] {
   let n = self.items_wire.length()
@@ -950,13 +947,6 @@ pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[Repl
     }
   }
   None
-}
-
-fn replica_stat_file_size_os(path : String) -> Option[Int64] {
-  match station_sys::lstat_raw(path) {
-    Some(raw_st) => upd_restore_parse_lstat_file_size(raw_st)
-    None => None
-  }
 }
 
 fn replica_resolve_and_stat_item(
@@ -2075,20 +2065,6 @@ pub fn ReplicaDaemonRunner::complete_target_ok(
   }
 }
 
-fn replica_ascii_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let out = Bytes::new(raw.length())
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int()
-    if b >= 65 && b <= 90 {
-      out[i] = (b + 32).to_byte()
-    } else {
-      out[i] = raw[i]
-    }
-  }
-  out.to_string()
-}
-
 fn replica_parse_uint(s : String) -> Option[Int] {
   if s.length() == 0 {
     return None
@@ -2107,7 +2083,7 @@ fn replica_parse_uint(s : String) -> Option[Int] {
 /// Classify whether a peer upload error means the keeper is unreachable/timed out (should trigger
 /// rendezvous fallback), vs an explicit semantic refusal / head conflict (must NOT mark offline).
 pub fn replica_is_peer_offline_error(err : String) -> Bool {
-  let lo = replica_ascii_lower(err)
+  let lo = station_common::ascii_lower(err)
   if lo.contains("refused") || lo.contains("conflict") || lo.contains("invalid") || lo.contains("not here yet") || lo.contains("mismatch") {
     return false
   }
@@ -2892,7 +2868,7 @@ pub fn build_s3_put_http1_head(
   let ks = station_replica::sort_strings(headers.keys())
   for i in 0..<ks.length() {
     let k = ks[i]
-    let lo = replica_ascii_lower(k)
+    let lo = station_common::ascii_lower(k)
     if lo == "content-length" || lo == "connection" || lo == "host" {
       continue
     }
@@ -3432,7 +3408,7 @@ pub fn replica_s3_list_request(
   let pairs : Array[(String, String)] = [("host", s3_url_authority(signed.url))]
   let ks = station_replica::sort_strings(signed.headers.keys())
   for i in 0..<ks.length() {
-    if replica_ascii_lower(ks[i]) == "host" {
+    if station_common::ascii_lower(ks[i]) == "host" {
       continue
     }
     match signed.headers.get(ks[i]) {
@@ -4569,4 +4545,11 @@ pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit 
   }
   st.replica_runner.active_s3_lists.clear()
   st.replica_runner.active_peer_jobs.clear()
+}
+
+fn replica_stat_file_size_os(path : String) -> Option[Int64] {
+  match station_sys::lstat_raw(path) {
+    Some(raw_st) => upd_restore_parse_lstat_file_size(raw_st)
+    None => None
+  }
 }

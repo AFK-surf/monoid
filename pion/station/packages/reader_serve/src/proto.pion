@@ -2,6 +2,7 @@
 // for `--data <dir> --serve <socket>` (1:1 port of `station/mb/src/reader/serve.mbt`).
 
 import "base_codec"
+import "host_shim"
 import "builders_core"
 import "js_json"
 import "jscase"
@@ -42,7 +43,7 @@ fn proto_bytes_contains(hay : Bytes, needle : Bytes) -> Bool {
 /// Strict JSON parser matching MoonBit `@json.parse`: rejects unpaired UTF-16 surrogates
 /// (`\ud800`..`\udfff`) instead of silently substituting U+FFFD.
 pub fn parse_json_strict(text : String) -> base_codec::JsonParseResult {
-  if builders_core::has_lone_surrogate(text) {
+  if host_shim::has_lone_surrogate(text) {
     return base_codec::JsonParseResult::Err("lone surrogate")
   }
   sql_db::parse_json(text)

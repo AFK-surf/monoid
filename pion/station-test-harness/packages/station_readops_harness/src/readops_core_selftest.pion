@@ -3,6 +3,7 @@
 // `builders_core::cards_ready`, `builders_stateful::letters_ready_token`, `builders_legacy::EditKey`).
 // Invoked by `stillfail-pion --smoke-readops <temp-dir>` in `build-linux` CI.
 
+import "readops_core"
 import "base_codec"
 import "builders_core"
 import "builders_legacy"
@@ -10,7 +11,7 @@ import "builders_recent"
 import "builders_stateful"
 import "sql_db"
 
-pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
+pub fn run_readops_core_selftest(temp_dir : String) -> Result[Int, String] {
   let db_path = temp_dir + "/readops_core_selftest.db"
   let db = match sql_db::Db::create(db_path) {
     Ok(d) => d
@@ -93,8 +94,8 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
 
   // 3. Test sql_db::Db::read_snapshot_err (Ok path + Err path + autocommit restored)
   let snap_ok = db.read_snapshot_err(
-    map_sql_err,
-    fn() -> Result[Int, ReadError] { Ok(42) },
+    readops_core::map_sql_err,
+    fn() -> Result[Int, readops_core::ReadError] { Ok(42) },
   )
   match snap_ok {
     Ok(42) => {
@@ -109,12 +110,12 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
       return Err("read_snapshot_err Ok path failed")
     }
   }
-  let snap_err : Result[Int, ReadError] = db.read_snapshot_err(
-    map_sql_err,
-    fn() -> Result[Int, ReadError] { Err(refused(418, "teapot")) },
+  let snap_err : Result[Int, readops_core::ReadError] = db.read_snapshot_err(
+    readops_core::map_sql_err,
+    fn() -> Result[Int, readops_core::ReadError] { Err(readops_core::refused(418, "teapot")) },
   )
   match snap_err {
-    Err(ReadError::Refused(418, "teapot")) => {
+    Err(readops_core::ReadError::Refused(418, "teapot")) => {
       if !db.autocommit() {
         db.close()
         return Err("read_snapshot_err left transaction open on Err")
@@ -148,7 +149,7 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
       return Err("cards_ready expected Ok(true)")
     }
   }
-  match pending_card_number(db, base_codec::json_int(10)) {
+  match readops_core::pending_card_number(db, base_codec::json_int(10)) {
     Ok(base_codec::Json::Num(n, _)) => {
       if n != 1.0 {
         db.close()
@@ -203,7 +204,7 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
   }
 
   // 8. Test readops_core L0 ops: latest_messages, widget_state, mesh_control_read, card_message_page
-  match latest_messages(
+  match readops_core::latest_messages(
     db,
     base_codec::json_obj([
       ("thread", base_codec::json_int(10)),
@@ -223,7 +224,7 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
     }
     Err(e) => {
       db.close()
-      return Err("latest_messages failed: " + read_error_message(e))
+      return Err("latest_messages failed: " + readops_core::read_error_message(e))
     }
   }
 
@@ -234,7 +235,7 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
       return Err("seed widget_states failed: " + e.message)
     }
   }
-  match widget_state(
+  match readops_core::widget_state(
     db,
     base_codec::json_obj([
       ("key", base_codec::json_str("s1")),
@@ -250,7 +251,7 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
     }
     Err(e) => {
       db.close()
-      return Err("widget_state failed: " + read_error_message(e))
+      return Err("widget_state failed: " + readops_core::read_error_message(e))
     }
   }
 
@@ -261,7 +262,7 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
       return Err("seed mesh_announcements failed: " + e.message)
     }
   }
-  match mesh_control_read(
+  match readops_core::mesh_control_read(
     db,
     base_codec::json_obj([
       ("kind", base_codec::json_str("announcements")),
@@ -282,7 +283,7 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
     }
   }
 
-  match card_message_page(
+  match readops_core::card_message_page(
     db,
     base_codec::json_obj([
       ("thread", base_codec::json_int(10)),
@@ -298,7 +299,7 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
     }
     Err(e) => {
       db.close()
-      return Err("card_message_page failed: " + read_error_message(e))
+      return Err("card_message_page failed: " + readops_core::read_error_message(e))
     }
   }
 

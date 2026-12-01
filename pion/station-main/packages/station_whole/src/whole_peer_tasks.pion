@@ -14,46 +14,10 @@ import "station_screens"
 import "station_sessions"
 import "station_store"
 import "station_sys"
+import "station_common"
 
 pub let DESCRIBE_LOAD_CACHE_MS : Int64 = 10000L
 pub let WHOLE_TASK_GETS_MAX : Int = 200
-
-/// Resolve station version from `<app>/BUILD` (`0.1.<n>`), falling back to `<app>/package.json`
-/// `"version"`, else `"0.1.0"`. Matches `station/src/ops/version.ts`.
-pub fn resolve_station_version(
-  fs : station_ops::OpsFs,
-  app : Option[String],
-  sep : String = "/",
-) -> String {
-  match app {
-    Some(app_dir) => {
-      if app_dir.length() > 0 {
-        match station_ops::station_version(fs, app_dir, sep=sep) {
-          Some(v) => return v
-          None => ()
-        }
-        let pkg_path = nodepath::join(sep, [app_dir, "package.json"])
-        match fs.read_text(pkg_path) {
-          Ok(raw) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "version") {
-              Some(base_codec::Json::Str(v)) => {
-                let tv = v.trim()
-                if tv.length() > 0 {
-                  return tv
-                }
-              }
-              _ => ()
-            }
-            _ => ()
-          }
-          Err(_) => ()
-        }
-      }
-    }
-    None => ()
-  }
-  "0.1.0"
-}
 
 /// Non-blocking 10-second cached machine load sampler (`station/src/jobs/load.ts` + `api/host.ts`).
 /// Never spawns child processes on the event loop; reads fast OS counters via `station_sys` and
@@ -147,10 +111,7 @@ pub fn CachedLoadSampler::sample(
 /// Extract `acceptAutoChats` boolean from `WholeCore`'s loaded `ConfigFile` (default `false`).
 pub fn config_accept_auto_chats(core : WholeCore) -> Bool {
   match core.config_file {
-    Some(cfg) => match base_codec::json_get(cfg.raw(), "acceptAutoChats") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
+    Some(cfg) => station_common::json_bool_field(cfg.raw(), "acceptAutoChats").unwrap_or(false)
     None => false
   }
 }
@@ -467,15 +428,9 @@ pub fn handle_whole_core_task_rpc(
       Ok(s) => s
       Err(e) => return Some(Err(e))
     }
-    let key = match require_peer_key_form(params) {
-      Ok(k) => k
-      Err(e) => return Some(Err(e))
-    }
+    let key = match require_peer_key_form(params) { Ok(k) => k, Err(e) => return Some(Err(e)) }
     let spec = match params {
-      form::Json::Obj(entries) => match form::json_obj_get(entries, "spec") {
-        Some(s) => s
-        None => params
-      }
+      form::Json::Obj(entries) => form::json_obj_get(entries, "spec").unwrap_or(params)
       _ => params
     }
     let sandbox_req = match form_opt_str(params, "sandbox") {
@@ -485,14 +440,8 @@ pub fn handle_whole_core_task_rpc(
     if sandbox_req is Some(_) {
       return Some(Err("sandboxes are not supported on this station"))
     }
-    let name = match form_opt_str(spec, "name") {
-      Some(n) => n
-      None => key
-    }
-    let command = match form_param_str(spec, "command") {
-      Some(c) => c
-      None => ""
-    }
+    let name = form_opt_str(spec, "name").unwrap_or(key)
+    let command = form_param_str(spec, "command").unwrap_or("")
     let mirror = match form_opt_str(spec, "dir") {
       Some(d) => Some(d)
       None => form_opt_str(spec, "mirror")

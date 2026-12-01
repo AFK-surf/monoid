@@ -1,0 +1,489 @@
+// Handover driver snapshots, kept-sends files, claimed handover reads, and runner PID verification.
+
+import "base_codec"
+import "station_api"
+import "station_common"
+import "station_sessions_host"
+import "station_sys"
+import "station_whole"
+
+pub fn decode_handover_driver_snapshot(
+  sa : base_codec::Json,
+  runtime_str : String,
+) -> DecodedDriverSnapshot {
+  let sa_rt = (match station_common::json_str_field(sa, "runtime") { Some(v) => v, None => "" })
+  let is_cx = runtime_str == "codex" || sa_rt == "codex"
+  if is_cx {
+    let tid_raw = (match station_common::json_str_field(sa, "threadId") { Some(v) => v, None => "" })
+    let rsid = if tid_raw.length() > 0 { tid_raw } else { (match station_common::json_str_field(sa, "id") { Some(v) => v, None => "" }) }
+    let mut wanted_runner = ""
+    let mut host_key = ""
+    let mut next_id = 1
+    let mut ready = true
+    let mut signature = ""
+    let mut keep = 0L
+    let mut draining = false
+    match base_codec::json_get(sa, "host") {
+      Some(base_codec::Json::Obj(hentries)) => {
+        let hj = base_codec::Json::Obj(hentries)
+        wanted_runner = (match station_common::json_str_field(hj, "runner") { Some(v) => v, None => "" })
+        host_key = (match station_common::json_str_field(hj, "key") { Some(v) => v, None => "" })
+        next_id = (match station_common::json_int_field(hj, "nextId") { Some(v) => v, None => 1 })
+        if next_id < 1 {
+          next_id = 1
+        }
+        ready = (match station_common::json_bool_field(hj, "ready") { Some(v) => v, None => true })
+        signature = (match station_common::json_str_field(hj, "signature") { Some(v) => v, None => "" })
+        keep = (match station_common::json_int64_field(hj, "keep") { Some(v) => v, None => 0L })
+        draining = (match station_common::json_bool_field(hj, "draining") { Some(v) => v, None => false })
+      }
+      _ => ()
+    }
+    if wanted_runner.length() == 0 {
+      wanted_runner = (match station_common::json_str_field(sa, "runner") { Some(v) => v, None => "" })
+    }
+    let profile = (match station_common::json_str_field(sa, "profile") { Some(v) => v, None => "" })
+    let busy = (match station_common::json_bool_field(sa, "busy") { Some(v) => v, None => false })
+    let codex_turn_id : Option[String] = match base_codec::json_get(sa, "turnId") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => None
+    }
+    let live = match base_codec::json_get(sa, "live") {
+      Some(base_codec::Json::Obj(lentries)) => base_codec::Json::Obj(lentries)
+      _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+    }
+    let turn = match base_codec::json_get(sa, "turn") {
+      Some(base_codec::Json::Obj(tentries)) => base_codec::Json::Obj(tentries)
+      _ => {
+        base_codec::json_obj([
+          ("busy", base_codec::json_bool(busy)),
+          ("aborting", base_codec::json_bool(false)),
+          ("authFailure", base_codec::json_null()),
+        ])
+      }
+    }
+    return DecodedDriverSnapshot::{
+      wanted_runner: wanted_runner,
+      runtime_sid: rsid,
+      init_turn: turn,
+      init_live: live,
+      codex_profile: profile,
+      codex_host_key: if host_key.length() > 0 { host_key } else { profile },
+      codex_turn_id: codex_turn_id,
+      codex_busy: busy,
+      codex_next_id: next_id,
+      codex_ready: ready,
+      codex_signature: signature,
+      codex_keep: keep,
+      codex_draining: draining,
+    }
+  }
+  let wanted_runner = (match station_common::json_str_field(sa, "runner") { Some(v) => v, None => "" })
+  let rsid = (match station_common::json_str_field(sa, "id") { Some(v) => v, None => "" })
+  let turn = match base_codec::json_get(sa, "turn") {
+    Some(tv) => tv
+    None => base_codec::json_null()
+  }
+  let live = match base_codec::json_get(sa, "live") {
+    Some(lv) => lv
+    None => base_codec::json_null()
+  }
+  DecodedDriverSnapshot::{
+    wanted_runner: wanted_runner,
+    runtime_sid: rsid,
+    init_turn: turn,
+    init_live: live,
+    codex_profile: "",
+    codex_host_key: "",
+    codex_turn_id: None,
+    codex_busy: false,
+    codex_next_id: 1,
+    codex_ready: false,
+    codex_signature: "",
+    codex_keep: 0L,
+    codex_draining: false,
+  }
+}
+
+/// Export a standard Node-compatible `CodexSnapshot` from a real `CodexSharedHost` + `CodexThreadEntry`:
+/// - All sessions sharing the same `CodexSharedHost` export the EXACT same `host` object (`runner`, `key`,
+///   `signature`, monotonic `nextId`, `ready`, `keep`, optional `draining`).
+/// - Each session exports its own `threadId`, Codex runtime `turnId` (NEVER the station actor turn ID!),
+///   `busy`, `live` (from frozen worker `threads[threadId]` when available), and `profile`.
+pub fn build_codex_handover_driver_snapshot(
+  snap_j : base_codec::Json,
+  host : CodexSharedHost,
+  entry : CodexThreadEntry,
+  frozen_opt : Option[base_codec::Json],
+) -> base_codec::Json {
+  let default_live = match entry.live {
+    base_codec::Json::Obj(_) => entry.live
+    _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+  }
+  let live_j = match frozen_opt {
+    Some(fj) => match base_codec::json_get(fj, "threads") {
+      Some(base_codec::Json::Obj(th_entries)) => {
+        let th_map = base_codec::Json::Obj(th_entries)
+        if entry.thread_id.length() > 0 {
+          match base_codec::json_get(th_map, entry.thread_id) {
+            Some(base_codec::Json::Obj(lv_entries)) => base_codec::Json::Obj(lv_entries)
+            _ => default_live
+          }
+        } else {
+          default_live
+        }
+      }
+      _ => default_live
+    }
+    None => default_live
+  }
+  let host_fields : Array[(String, base_codec::Json)] = [
+    ("runner", base_codec::json_str(host.runner_id)),
+    ("signature", base_codec::json_str(host.signature)),
+    ("nextId", base_codec::json_int(host.next_id)),
+    ("ready", base_codec::json_bool(host.ready)),
+    ("key", base_codec::json_str(host.host_key)),
+    ("keep", base_codec::json_int64(host.keep)),
+  ]
+  if host.draining {
+    host_fields.push(("draining", base_codec::json_bool(true)))
+  }
+  let turn_id_j = match entry.runtime_turn_id {
+    Some(tid) if tid.length() > 0 => base_codec::json_str(tid)
+    _ => base_codec::json_null()
+  }
+  let driver_agent = base_codec::json_obj([
+    ("runtime", base_codec::json_str("codex")),
+    ("threadId", base_codec::json_str(entry.thread_id)),
+    ("profile", base_codec::json_str(host.profile_id)),
+    ("busy", base_codec::json_bool(entry.busy)),
+    ("turnId", turn_id_j),
+    ("live", live_j),
+    ("host", base_codec::json_obj(host_fields)),
+  ])
+  match snap_j {
+    base_codec::Json::Obj(entries) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut replaced = false
+      for i in 0..<entries.length() {
+        let (k, v) = entries[i]
+        if k == "agent" {
+          out.push(("agent", driver_agent))
+          replaced = true
+        } else {
+          out.push((k, v))
+        }
+      }
+      if !replaced {
+        out.push(("agent", driver_agent))
+      }
+      base_codec::json_obj(out)
+    }
+    _ => snap_j
+  }
+}
+
+/// Translate worker's local numeric `snap.agent` handle into a cross-engine Node-compatible driver
+/// snapshot object:
+/// - For Codex: Node `CodexSnapshot` (`{ runtime: "codex", threadId, profile, busy, turnId, live, host }`),
+///   reading per-thread live state from the worker's frozen `threads` map (`agents.pion:853`).
+/// - For other runtimes: `{ runtime, id, runner, turn, live }`.
+/// Returns `null` when no agent is held.
+pub fn build_handover_driver_snapshot(
+  snap_j : base_codec::Json,
+  rm_opt : Option[RegisteredRunnerMeta],
+  runtime_sid : String,
+  frozen_opt : Option[base_codec::Json],
+) -> base_codec::Json {
+  let has_worker_agent = match base_codec::json_get(snap_j, "agent") {
+    Some(base_codec::Json::Num(_, _)) => true
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+  let driver_agent = match (has_worker_agent, rm_opt) {
+    (true, Some(rm)) => {
+      let (has_turn, turn_id_j) = match base_codec::json_get(snap_j, "turn") {
+        Some(base_codec::Json::Obj(tentries)) => {
+          let tj = base_codec::Json::Obj(tentries)
+          let tid_j = match base_codec::json_get(tj, "id") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => base_codec::json_str(s)
+            _ => base_codec::json_null()
+          }
+          (true, tid_j)
+        }
+        _ => (false, base_codec::json_null())
+      }
+      if rm.runtime == "codex" {
+        let default_live = base_codec::json_obj([
+          ("open", base_codec::json_arr([])),
+          ("phase", base_codec::json_null()),
+        ])
+        let live_j = match frozen_opt {
+          Some(fj) => match base_codec::json_get(fj, "threads") {
+            Some(base_codec::Json::Obj(th_entries)) => {
+              let th_map = base_codec::Json::Obj(th_entries)
+              if runtime_sid.length() > 0 {
+                match base_codec::json_get(th_map, runtime_sid) {
+                  Some(base_codec::Json::Obj(lv_entries)) => base_codec::Json::Obj(lv_entries)
+                  _ => default_live
+                }
+              } else {
+                default_live
+              }
+            }
+            _ => match base_codec::json_get(fj, "live") {
+              Some(base_codec::Json::Obj(lv_entries)) => base_codec::Json::Obj(lv_entries)
+              _ => default_live
+            }
+          }
+          None => default_live
+        }
+        let host_j = base_codec::json_obj([
+          ("runner", base_codec::json_str(rm.runner_id)),
+          ("signature", base_codec::json_str("")),
+          ("nextId", base_codec::json_int(1)),
+          ("ready", base_codec::json_bool(true)),
+          ("key", base_codec::json_str(rm.profile_id)),
+        ])
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("codex")),
+          ("threadId", base_codec::json_str(runtime_sid)),
+          ("profile", base_codec::json_str(rm.profile_id)),
+          ("busy", base_codec::json_bool(has_turn)),
+          ("turnId", turn_id_j),
+          ("live", live_j),
+          ("host", host_j),
+        ])
+      } else {
+        let turn_j = match frozen_opt {
+          Some(fj) => match base_codec::json_get(fj, "turn") {
+            Some(base_codec::Json::Obj(entries)) => base_codec::Json::Obj(entries)
+            _ => base_codec::json_obj([
+              ("busy", base_codec::json_bool(has_turn)),
+              ("aborting", base_codec::json_bool(false)),
+              ("authFailure", base_codec::json_null()),
+            ])
+          }
+          None => base_codec::json_obj([
+            ("busy", base_codec::json_bool(has_turn)),
+            ("aborting", base_codec::json_bool(false)),
+            ("authFailure", base_codec::json_null()),
+          ])
+        }
+        let live_j = match frozen_opt {
+          Some(fj) => match base_codec::json_get(fj, "live") {
+            Some(lv) => lv
+            None => base_codec::json_null()
+          }
+          None => base_codec::json_null()
+        }
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str(rm.runtime)),
+          ("id", base_codec::json_str(runtime_sid)),
+          ("runner", base_codec::json_str(rm.runner_id)),
+          ("turn", turn_j),
+          ("live", live_j),
+        ])
+      }
+    }
+    _ => base_codec::json_null()
+  }
+  match snap_j {
+    base_codec::Json::Obj(entries) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut replaced = false
+      for i in 0..<entries.length() {
+        let (k, v) = entries[i]
+        if k == "agent" {
+          out.push(("agent", driver_agent))
+          replaced = true
+        } else {
+          out.push((k, v))
+        }
+      }
+      if !replaced {
+        out.push(("agent", driver_agent))
+      }
+      base_codec::json_obj(out)
+    }
+    _ => snap_j
+  }
+}
+
+/// Remove a runner registration ONLY if the stored instance `proc_n` matches (prevents a late-exiting
+/// old runner from deleting a newer successor runner's registration!).
+pub fn remove_runner_if_proc_n_matches(
+  reg : Map[String, RegisteredRunnerMeta],
+  actor_key : String,
+  proc_n : Int,
+) -> Bool {
+  match reg.get(actor_key) {
+    Some(meta) if meta.proc_n == proc_n => {
+      let _ = reg.remove(actor_key)
+      true
+    }
+    _ => false
+  }
+}
+
+/// The handed-over idempotent sends (`keptSends`) also stand in their own small file, `<data>/run/kept-sends.json`
+/// (`{"keptSends": [...]}`, `hub.ts` `keptSendsFile`), published before `handover.json`, so a successor that sets
+/// an oversized or unreadable snapshot aside still answers a retried keyed write with its first answer.
+pub let KEPT_SENDS_FILE : String = "kept-sends.json"
+
+/// The most of `kept-sends.json` a successor reads (8 MiB): records are short, and one over is ignored, not loaded.
+pub let KEPT_SENDS_MAX_BYTES : Int64 = 8388608L
+
+/// Publish `kept` (`kept_send_to_json` records) as `<run_dir>/kept-sends.json`: written whole to a temporary file in
+/// `run_dir`, synced, and renamed over it (dirfd-anchored, no symlink followed); nothing to keep removes a stale one.
+pub fn publish_kept_sends_file(run_dir : String, kept : Array[base_codec::Json]) -> Result[Unit, String] {
+  if kept.length() == 0 {
+    return match station_sys::unlink_under_nofollow(run_dir, KEPT_SENDS_FILE) {
+      Ok(_) | Err(-2) => Ok(())
+      Err(rc) => Err("failed to remove stale " + KEPT_SENDS_FILE + " (" + rc.to_string() + ")")
+    }
+  }
+  let raw = base_codec::json_stringify(base_codec::json_obj([("keptSends", base_codec::json_arr(kept))]))
+  match station_sys::write_atomic_under_nofollow(run_dir, KEPT_SENDS_FILE, raw.to_bytes()) {
+    Ok(_) => Ok(())
+    Err(rc) => Err("failed to publish " + KEPT_SENDS_FILE + " (" + rc.to_string() + ")")
+  }
+}
+
+/// Take up `<run_dir>/kept-sends.json` (read at most `cap` bytes through one `O_NOFOLLOW` open, then removed): its
+/// `keptSends` records, `[]` when there is none. A file over `cap` or not JSON is removed and reported (`Err`);
+/// an I/O error leaves it (`Err`). Run first at takeover, before the snapshot is read, decoded or set aside.
+pub fn take_up_kept_sends_file(run_dir : String, cap : Int64) -> Result[Array[base_codec::Json], String] {
+  let raw = match station_sys::read_file_under_nofollow_capped(run_dir, KEPT_SENDS_FILE, cap) {
+    Ok(b) => b.to_string()
+    Err(-2) => return Ok([])
+    Err(-6) => {
+      let _ = station_sys::unlink_under_nofollow(run_dir, KEPT_SENDS_FILE)
+      return Err(KEPT_SENDS_FILE + " over " + cap.to_string() + " bytes; ignored")
+    }
+    Err(rc) => return Err("failed reading " + KEPT_SENDS_FILE + " (" + rc.to_string() + ")")
+  }
+  let _ = station_sys::unlink_under_nofollow(run_dir, KEPT_SENDS_FILE)
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "keptSends") {
+      Some(base_codec::Json::Arr(xs)) => Ok(xs)
+      _ => Err(KEPT_SENDS_FILE + " has no keptSends array; ignored")
+    }
+    base_codec::JsonParseResult::Err(e) => Err(KEPT_SENDS_FILE + " does not parse (" + e + "); ignored")
+  }
+}
+
+/// Restore handed-over `keptSends` records into the admin API's idempotency cache (`keep_sends` keeps an answer
+/// already there, so the file's and the snapshot's copies of one record merge). Returns how many were restored.
+pub fn restore_kept_sends(admin : station_api::AdminApi, records : Array[base_codec::Json]) -> Int {
+  let restored : Array[station_api::KeptSend] = []
+  for ki in 0..<records.length() {
+    match station_whole::kept_send_from_json(records[ki]) {
+      Ok(ks) => restored.push(ks)
+      Err(_) => ()
+    }
+  }
+  if restored.length() > 0 {
+    admin.keep_sends(restored, None)
+  }
+  restored.length()
+}
+
+/// What reading a claimed handover snapshot capped at `cap` bytes came to.
+pub enum ClaimedHandoverRead {
+  Decoded(Result[station_sessions_host::HandoverFile, String])
+  Oversized
+  Gone
+  NotRegular
+  IoError(Int)
+}
+
+/// Read the claimed snapshot `claimed_rel` under `run_dir` (one dirfd-anchored `O_NOFOLLOW` open, `fstat` `S_ISREG`
+/// and `<= cap`, `pread` on the same fd) and decode it.
+pub fn read_claimed_handover(run_dir : String, claimed_rel : String, cap : Int64) -> ClaimedHandoverRead {
+  match station_sys::read_file_under_nofollow_capped(run_dir, claimed_rel, cap) {
+    Ok(raw_bytes) => ClaimedHandoverRead::Decoded(station_sessions_host::decode_handover_json(raw_bytes.to_string()))
+    Err(-2) => ClaimedHandoverRead::Gone
+    Err(-5) => ClaimedHandoverRead::NotRegular
+    Err(-6) => ClaimedHandoverRead::Oversized
+    Err(rc) => ClaimedHandoverRead::IoError(rc)
+  }
+}
+
+/// Exact per-target OS birth-time verification (Astra P1-2):
+/// - Rejects `target_pid <= 1`, `target_pid == self_pid`, or `target_pid == self_pgid`.
+/// - Fail-closed when `recorded_os_start_ms` is `None` or current OS start time is unreadable.
+/// - Requires EXACT equality (`cur_ms == rec_ms`), with ZERO 60s slack window!
+pub fn pid_matches_exact_os_start(
+  target_pid : Int,
+  recorded_os_start_ms : Option[Int64],
+  self_pid : Int,
+  self_pgid : Int,
+  kill_probe_fn : (Int) -> Int,
+  start_time_fn : (Int) -> Option[Int64],
+) -> Bool {
+  if target_pid <= 1 || target_pid == self_pid || (self_pgid > 1 && target_pid == self_pgid) {
+    return false
+  }
+  let rec_ms = match recorded_os_start_ms {
+    Some(t) if t > 0L => t
+    _ => return false
+  }
+  if kill_probe_fn(target_pid) != 0 {
+    return false
+  }
+  match start_time_fn(target_pid) {
+    Some(actual_ms) => actual_ms == rec_ms
+    None => false
+  }
+}
+
+/// Matches Node `runner.ts::liveRunner` (`STARTED_SLACK_MS = 60_000`) plus strict self-PID/PGID guard
+/// (used ONLY for disk runner discovery where only `RunnerInfo.started_at` wall clock is on disk).
+pub fn runner_pid_verified_for_signal(
+  runner_pid : Int,
+  started_at_ms : Int64,
+  self_pid : Int,
+  self_pgid : Int,
+  kill_probe_fn : (Int) -> Int,
+  start_time_fn : (Int) -> Option[Int64],
+) -> Bool {
+  if runner_pid <= 1 || runner_pid == self_pid || (self_pgid > 1 && runner_pid == self_pgid) {
+    return false
+  }
+  if started_at_ms <= 0L {
+    return false
+  }
+  if kill_probe_fn(runner_pid) != 0 {
+    return false
+  }
+  // Fail-closed: missing/unreadable OS birth time MUST return false; enforce two-sided birth window.
+  match start_time_fn(runner_pid) {
+    Some(actual_ms) => actual_ms >= started_at_ms - 5000L && actual_ms <= started_at_ms + 60000L
+    None => false
+  }
+}
+
+/// The OS birth time to keep for a child or group of a runner being taken on: only when that number is alive, is not
+/// this station's own, and was born within the runner record's `started_at` window (`runner_pid_verified_for_signal`);
+/// otherwise `None` (fail-closed: a later stop skips that target), never the birth of whatever holds the number now.
+pub fn verified_adopted_os_start_ms(
+  pid : Int,
+  started_at_ms : Int64,
+  self_pid : Int,
+  self_pgid : Int,
+  kill_probe_fn : (Int) -> Int,
+  start_time_fn : (Int) -> Option[Int64],
+) -> Option[Int64] {
+  if pid <= 1 || pid == self_pid || (self_pgid > 1 && pid == self_pgid) || started_at_ms <= 0L {
+    return None
+  }
+  if kill_probe_fn(pid) != 0 {
+    return None
+  }
+  // One read of the birth: what is checked against the window is what is kept.
+  match start_time_fn(pid) {
+    Some(t) if t >= started_at_ms - 5000L && t <= started_at_ms + 60000L => Some(t)
+    _ => None
+  }
+}

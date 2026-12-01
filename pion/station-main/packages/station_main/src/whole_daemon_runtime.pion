@@ -468,9 +468,6 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
       if st.upkeep.handle_sys_event(ev_id, sev) {
         return
       }
-      if st.terminals.handle_sys_event(ev_id, sev, now_sys) {
-        return
-      }
       if st.claude_probes.handle_sys_event(ev_id, sev) {
         live_claude_probes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
         return
@@ -669,7 +666,6 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       }
       let _ = st.devices.tick_expiry(now, wall)
       let _ = st.devices.adb_runner.tick(now)
-      let _ = st.terminals.tick(now)
       let _ = st.logins.tick(now)
       if st.accounts_logins.tick(now) {
         st.core.api.events.overview_changed("profiles")
@@ -1047,8 +1043,6 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       st.dsb.shutdown()
       st.browser.stop_all()
       let _ = st.browser.drain_kills_with_hub(max_ms=500L)
-      st.terminals.stop_all()
-      let _ = st.terminals.drain_kills_with_hub(ctx.edge_hub, max_ms=500L)
       shutdown_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_pending)
       st.logins.stop_all(host_shim::now_ms())
       let _ = st.logins.drain_kills_with_hub(ctx.edge_hub, max_ms=500L)

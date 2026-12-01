@@ -76,30 +76,30 @@ pub fn chat_title(
     },
   )
   if name != "" {
-    if readops_core::str_has_prefix(surface, "feishu:") || readops_core::str_has_prefix(surface, "group:") {
+    if surface.starts_with("feishu:") || surface.starts_with("group:") {
       return name
     } else {
       return "#" + name
     }
   }
-  if readops_core::str_has_prefix(text("channel"), "D") {
+  if (text("channel")).starts_with("D") {
     return direct
   }
   untitled
 }
 
-struct Own {
-  email : String
-  slack : Array[String]
-  reads : Map[String, base_codec::Json]
-  dismissed : Map[String, Bool]
-  kept : Map[String, Bool]
-  hidden : Map[String, Bool]
-  muted : Map[String, Bool]
-  pins : Map[String, base_codec::Json]
+pub struct Own {
+  pub email : String
+  pub slack : Array[String]
+  pub reads : Map[String, base_codec::Json]
+  pub dismissed : Map[String, Bool]
+  pub kept : Map[String, Bool]
+  pub hidden : Map[String, Bool]
+  pub muted : Map[String, Bool]
+  pub pins : Map[String, base_codec::Json]
 }
 
-fn row_for(shared : base_codec::Json, own : Own, words : base_codec::Json) -> base_codec::Json {
+pub fn row_for(shared : base_codec::Json, own : Own, words : base_codec::Json) -> base_codec::Json {
   match shared {
     base_codec::Json::Obj(_) => ()
     _ => return shared
