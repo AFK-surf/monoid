@@ -1204,6 +1204,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         // the disable entry itself is being mirrored and must not race DELETE)
         if (was?.head && was.cloudOnly !== true && HEX64.test(was.head.genesis)) {
           letPinnedGo(inner, ws);
+          clearUncertainOpen(inner, ws, was.head.genesis);
           keepResetGenesis(inner, ws, was.head.genesis);
           if (!off && get(view(inner, ws), "role") === "owner") {
             inner.runner.fork(Effect.ignore(inner.provider.request(sub, "DELETE", `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}`, null, null)));
@@ -4232,17 +4233,34 @@ function classifyLockHead(v: unknown): { kind: "empty" } | { kind: "head"; head:
     ? { kind: "head", head: h }
     : { kind: "unknown" };
 }
-/// Tracks geneses committed by `open()` that had an uncertain/timed-out station POST, persisted beside `lockServes`
-/// so a same-second replay of the exact same genesis can NEVER earn automatic cleanup DELETE permission.
+/// Tracks geneses committed by `open()` that have an in-flight, interrupted, or uncertain/timed-out station POST,
+/// persisted durably beside `lockServes` BEFORE sending any station POST so neither direct cleanup nor 409-retry can
+/// auto-DELETE a genesis whose station POST outcome is not proven terminally refused.
 function isUncertainOpen(inner: Inner, ws: string, genesis: string): boolean {
   const u = get(inner.data.record(SERVES, ws), "uncertainOpens");
   return Array.isArray(u) && u.includes(genesis);
 }
 function markUncertainOpen(inner: Inner, ws: string, genesis: string): void {
-  if (isUncertainOpen(inner, ws, genesis)) return;
   const r = inner.data.record(SERVES, ws);
-  const prev = Array.isArray(get(r, "uncertainOpens")) ? (get(r, "uncertainOpens") as unknown[]).filter((x): x is string => typeof x === "string") : [];
-  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), uncertainOpens: [...prev.slice(-15), genesis] });
+  const obj = isObject(r) ? r : {};
+  const prev = Array.isArray(obj.uncertainOpens) ? (obj.uncertainOpens as unknown[]).filter((x): x is string => typeof x === "string") : [];
+  const reset = resetGenesisHeld(inner, ws);
+  const dropReset = reset !== null && reset.genesis === genesis;
+  if (prev.includes(genesis) && !dropReset) return;
+  const nextUncertain = prev.includes(genesis) ? prev : [...prev.slice(-63), genesis];
+  const next: Record<string, unknown> = { ...obj, uncertainOpens: nextUncertain };
+  // Atomically invalidate any prior cleanup credential for the same genesis before re-posting to stations.
+  if (dropReset) delete next.resetGenesis;
+  inner.data.put(SERVES, ws, next);
+}
+function clearUncertainOpen(inner: Inner, ws: string, genesis: string): void {
+  const r = inner.data.record(SERVES, ws);
+  if (!isObject(r) || !Array.isArray(r.uncertainOpens) || !r.uncertainOpens.includes(genesis)) return;
+  const nextUncertain = (r.uncertainOpens as unknown[]).filter((x): x is string => typeof x === "string" && x !== genesis);
+  const next: Record<string, unknown> = { ...r };
+  if (nextUncertain.length > 0) next.uncertainOpens = nextUncertain;
+  else delete next.uncertainOpens;
+  inner.data.put(SERVES, ws, next);
 }
 /// Genesis hash (and optional exact head hash for unconfirmed seq-0 `open()` cleanups) of a workspace lock that THIS
 /// device is authorized to conditionally DELETE on `409 lock_exists` once all named stations explicitly report `head: null`.
@@ -4255,6 +4273,7 @@ function resetGenesisHeld(inner: Inner, ws: string): { genesis: string; head?: s
   return null;
 }
 function keepResetGenesis(inner: Inner, ws: string, genesis: string, head?: string): void {
+  if (isUncertainOpen(inner, ws, genesis)) return;
   const cur = resetGenesisHeld(inner, ws);
   if (cur !== null && cur.genesis === genesis && cur.head === head) return;
   const r = inner.data.record(SERVES, ws);
@@ -4265,6 +4284,15 @@ function clearResetGenesis(inner: Inner, ws: string): void {
   if (!isObject(r) || r.resetGenesis === undefined) return;
   const { resetGenesis: _, ...rest } = r;
   inner.data.put(SERVES, ws, rest);
+}
+/// Unified eligibility predicate for 409-retry cleanup DELETE: requires a matching `resetGenesis` credential AND
+/// proof that `cloudHead.genesis` is NOT marked uncertain in `uncertainOpens`.
+function canRetryResetDelete(inner: Inner, ws: string, cloudHead: Head): { genesis: string; head?: string } | null {
+  if (isUncertainOpen(inner, ws, cloudHead.genesis)) return null;
+  const resetRec = resetGenesisHeld(inner, ws);
+  if (resetRec === null || resetRec.genesis !== cloudHead.genesis) return null;
+  if (resetRec.head !== undefined && resetRec.head !== cloudHead.hash) return null;
+  return resetRec;
 }
 /// Whether a removal of the root's person said here names the root's log (lock-statements.ts `cancelsOf`): only where
 /// every station the state in force names said `rootout` (a reader from before reads it as nothing, so one of them
@@ -5235,11 +5263,9 @@ export class Lock {
         // (verified station reset or own unconfirmed seq-0 `open()`), optional `head` still matches Cloud's current head,
         // and every named station explicitly answers `head: null`. Never auto-delete or auto-adopt any other genesis.
         const remReset = yield* remaining();
-        const resetRec = resetGenesisHeld(inner, self.ws);
+        const resetRec = canRetryResetDelete(inner, self.ws, cloudHead);
         if (
           resetRec !== null
-          && resetRec.genesis === cloudHead.genesis
-          && (resetRec.head === undefined || resetRec.head === cloudHead.hash)
           && remReset > 1_000
           && (yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.head !== undefined ? cloudHead.genesis : undefined))
         ) {
@@ -5349,6 +5375,12 @@ export class Lock {
           // immediately even when an excluded online station answers `head: null`.
           yield* self.#taken(head, [genesis], true);
         } else {
+          const wasUncertainBefore = isUncertainOpen(inner, self.ws, head.genesis);
+          // Durably persist `uncertainOpens` (and atomically invalidate any prior `resetGenesis` for this same genesis)
+          // BEFORE sending any station POST, so a crash/restart mid-POST OR a timed-out POST permanently blocks
+          // automatic cleanup DELETE (both direct and 409-retry) for `head.genesis`.
+          markUncertainOpen(inner, self.ws, head.genesis);
+          yield* Effect.mapError(inner.data.writtenDurableForWorkspace(self.ws), (e) => new CoreError("storage", e.message));
           const isDefiniteRefusal = (e: CoreError) =>
             e.code === "lock_refused"
             || e.code === "lock_station"
@@ -5378,6 +5410,7 @@ export class Lock {
           );
           const pinnedIds = targetIds.filter((_, i) => outcomes[i] === "pinned");
           if (pinnedIds.length > 0) {
+            if (!wasUncertainBefore && outcomes.every((o) => o !== "uncertain")) clearUncertainOpen(inner, self.ws, head.genesis);
             keepPinned(inner, self.ws, head.genesis, pinnedIds);
             yield* self.#taken(head, [genesis], false);
           } else {
@@ -5407,13 +5440,16 @@ export class Lock {
               }
             }
             if (confirmedAfter.length > 0) {
+              if (!wasUncertainBefore && outcomes.every((o) => o !== "uncertain")) clearUncertainOpen(inner, self.ws, head.genesis);
               keepPinned(inner, self.ws, head.genesis, confirmedAfter);
               yield* self.#taken(head, [genesis], false);
             } else {
               const allDefiniteRefusal = outcomes.every((o) => o === "refused");
-              if (allDefiniteRefusal && !isUncertainOpen(inner, self.ws, head.genesis) && probes.every((x) => x.kind === "empty" || x.kind === "other")) {
-                // Atomically clean up ONLY our exact seq-0 genesis (`genesis` + `head`), so if another device already
-                // advanced the chain past seq 0, Cloud rejects DELETE with 409 and preserves the chain.
+              if (!wasUncertainBefore && allDefiniteRefusal && probes.every((x) => x.kind === "empty" || x.kind === "other")) {
+                // Every target station deterministically refused and probes confirmed none holds `head.genesis`:
+                // clear the pre-POST uncertain mark and atomically delete ONLY our exact seq-0 genesis (`genesis` + `head`),
+                // so if another device already advanced the chain past seq 0, Cloud rejects DELETE with 409.
+                clearUncertainOpen(inner, self.ws, head.genesis);
                 const del = yield* Effect.result(
                   Effect.timeoutOption(
                     self.#cloud("DELETE", `/lock?genesis=${encodeURIComponent(head.genesis)}&head=${encodeURIComponent(head.hash)}`),
@@ -5422,12 +5458,14 @@ export class Lock {
                 );
                 const delOk = del._tag === "Success" && del.success._tag === "Some";
                 const delConflict = del._tag === "Failure" && (del.failure.status === 409 || del.failure.code === "lock_exists");
-                if (!delOk && !delConflict) keepResetGenesis(inner, self.ws, head.genesis, head.hash);
+                if (!delOk && !delConflict) {
+                  keepResetGenesis(inner, self.ws, head.genesis, head.hash);
+                  yield* Effect.ignore(inner.data.writtenDurableForWorkspace(self.ws));
+                }
                 return yield* Effect.fail(new CoreError("lock_station_refused", "no station accepted the new workspace lock"));
               }
-              // Never authorize automatic DELETE after an uncertain/timed-out POST (and mark this genesis uncertain so
-              // even a same-second idempotent replay of the exact same genesis cannot earn cleanup DELETE permission).
-              if (outcomes.some((o) => o === "uncertain")) markUncertainOpen(inner, self.ws, head.genesis);
+              // `head.genesis` remains durably marked in `uncertainOpens` (and any prior `resetGenesis` for it was
+              // already cleared before posting to stations), blocking both direct and 409-retry automatic DELETE.
               return yield* Effect.fail(new CoreError("lock_station_offline", "no station confirmed the new workspace lock"));
             }
           }

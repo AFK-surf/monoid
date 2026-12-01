@@ -1231,6 +1231,95 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   assert.equal(deletes3, 3, "retry cleared previously failed G1 DELETE (even with persistent otherHead) and cleaned up refused G2");
   assert.equal(r3.cloud.chains.has("ws"), false, "Cloud ends clean after persistent otherHead cleanup retry");
 
+  // --- 3b. Astra R11 P1: definite refusal + DELETE 503 (saves resetGenesis) -> same-second replay uncertain POST -> new genesis 409 MUST send 0 DELETEs and preserve G ---
+  const r3b = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
+  const inner3b = r3b.core.inner;
+  let postMode3b: "refuse" | "timeout" = "refuse";
+  let deletes3b = 0;
+  let postSawResetCleared = false;
+  inner3b.stations.requests.call = (addr, method, path) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+      if (method === "POST") {
+        if (postMode3b === "timeout") {
+          const rec = inner3b.data.record("lockServes", "ws") as { resetGenesis?: unknown; uncertainOpens?: string[] } | undefined;
+          postSawResetCleared = rec?.resetGenesis === undefined && Array.isArray(rec?.uncertainOpens) && rec.uncertainOpens.length > 0;
+          return Effect.fail(new CoreError("network", "station post timed out"));
+        }
+        return Effect.fail(new CoreError("lock_refused", "refused", 409));
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r3b.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes3b++;
+      return new Status(503, { error: "unavailable" });
+    }
+    return r3b.cloud.reply(req);
+  });
+  // Step 1: definite refusal + cleanup DELETE 503 -> saves prior cleanup credential `resetGenesis(G, G)`
+  await assert.rejects(r3b.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_refused");
+  assert.equal(deletes3b, 1, "initial definite refusal attempted cleanup DELETE once");
+  assert.equal(r3b.cloud.chains.get("ws")?.length, 1, "503 left G on Cloud");
+  const g3b = entryHash(r3b.cloud.chains.get("ws")![0]!);
+  // Step 2: same-second replay of G -> prior `resetGenesis` MUST be cleared and `uncertainOpens` persisted BEFORE POST -> POST times out!
+  postMode3b = "timeout";
+  await assert.rejects(r3b.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_offline");
+  assert.equal(postSawResetCleared, true, "prior resetGenesis invalidated and uncertainOpens persisted BEFORE station POST");
+  assert.equal(deletes3b, 1, "uncertain replay MUST send 0 additional DELETEs");
+  assert.equal(entryHash(r3b.cloud.chains.get("ws")![0]!), g3b, "Cloud still holds G after uncertain replay");
+  // Step 3: next second with new genesis G2 -> 409 lock_exists -> 409 retry branch MUST send 0 DELETEs and preserve G!
+  await r3b.host.time.pass(2_000);
+  await assert.rejects(r3b.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
+  assert.equal(deletes3b, 1, "409 retry after uncertain same-genesis replay MUST send 0 DELETEs");
+  assert.equal(entryHash(r3b.cloud.chains.get("ws")![0]!), g3b, "Cloud preserves G across new-genesis 409");
+
+  // --- 3c. Astra R11 pre-POST durability: interrupted/crashed mid-POST -> same-second replay refused -> new genesis 409 => 0 DELETEs ---
+  const r3c = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
+  const inner3c = r3c.core.inner;
+  let postMode3c: "interrupt" | "refuse" = "interrupt";
+  let deletes3c = 0;
+  let prePostMarked3c = false;
+  inner3c.stations.requests.call = (addr, method, path) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+      if (method === "POST") {
+        if (postMode3c === "interrupt") {
+          const rec = inner3c.data.record("lockServes", "ws") as { uncertainOpens?: string[] } | undefined;
+          prePostMarked3c = Array.isArray(rec?.uncertainOpens) && rec.uncertainOpens.length > 0;
+          return Effect.interrupt;
+        }
+        return Effect.fail(new CoreError("lock_refused", "refused", 409));
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r3c.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes3c++;
+      r3c.cloud.chains.delete("ws");
+      return { ok: true };
+    }
+    return r3c.cloud.reply(req);
+  });
+  await assert.rejects(r3c.ask("lock.open", { workspace: "ws" }));
+  assert.equal(prePostMarked3c, true, "uncertainOpens persisted BEFORE sending station POST");
+  assert.equal(deletes3c, 0, "interrupted POST sends 0 DELETEs");
+  const g3c = entryHash(r3c.cloud.chains.get("ws")![0]!);
+  // Same-second replay now receives terminal refusal + head: null -> MUST still refuse cleanup DELETE because G was already uncertain before!
+  postMode3c = "refuse";
+  await assert.rejects(r3c.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_offline");
+  assert.equal(deletes3c, 0, "same-second replay after mid-POST interrupt MUST send 0 DELETEs");
+  assert.equal(entryHash(r3c.cloud.chains.get("ws")![0]!), g3c, "Cloud preserves G after mid-POST interrupt + replay");
+  // New genesis 409 -> still 0 DELETEs!
+  await r3c.host.time.pass(2_000);
+  await assert.rejects(r3c.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
+  assert.equal(deletes3c, 0, "new genesis 409 after mid-POST interrupt MUST send 0 DELETEs");
+  assert.equal(entryHash(r3c.cloud.chains.get("ws")![0]!), g3c, "Cloud preserves G");
+
   // --- 4. Astra R9 P1 #2 (readLockOnce missing `head`) + P2 #4 (open() stations[].pinned return shape on direct ACK & lost-ACK GET recovery) ---
   const r5 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
   const inner5 = r5.core.inner;
