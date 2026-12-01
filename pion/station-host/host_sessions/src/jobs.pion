@@ -1,0 +1,79 @@
+import "host_http"
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+fn i64_opt(n : Option[Int]) -> Option[Int64] { match n { Some(v) => Some(v.to_int64()); None => None } }
+
+fn saved_job(j : station_jobs::JobRecord) -> station_store::JobRecord {
+  station_store::JobRecord::{
+    id:j.id,session_key:j.session,name:j.name,command:j.command,cwd:j.cwd,port:i64_opt(j.port),token:j.token,
+    state:station_jobs::job_state_to_store_str(j.state,j.port.is_some()),pgid:i64_opt(j.pgid),
+    exit_code:i64_opt(j.exit_code),started_at:j.started_at,ended_at:j.ended_at,restarts:j.restarts.to_int64(),
+    log:j.log_path,watch:j.watch,queued:None,screen:None,size:None,small:None,ran_at:j.ran_at
+  }
+}
+
+fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db) -> station_jobs::JobManager {
+  let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",fn(_ : String,_ : String) -> Unit {},fn(_ : station_jobs::JobRecord) -> Unit {})
+  jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let saved = saved_job(j)
+    match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token)) { Err(e) => io_eprintln(w,e.message); _ => () }
+  }
+  let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
+  if report.adopted.length() > 0 { io_eprintln(w,"jobs: the jobs of before taken up") }
+  jobs
+}
+
+fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, session : String, tool : String, args : base_codec::Json) -> base_codec::Json {
+  let now = clock_now_ms(w)
+  if tool == "job_list" {
+    let list : Array[base_codec::Json] = []
+    for j in jobs.list(Some(session)) { list.push(j.to_json()) }
+    return text_result(base_codec::json_stringify(base_codec::json_arr(list)),false)
+  }
+  if tool == "job_start" {
+    let command = field(args,"command")
+    if command.trim() == "" { return text_result("job needs a command",true) }
+    let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
+      Ok(Some(r)) => r
+      _ => return text_result("unknown session",true)
+    }
+    let port = match prop(args,"port") { Null => None; Num(n,_) if sql_db::double_is_i64_integer(n) && n >= 1.0 && n <= 65535.0 => Some(n.to_int()); _ => return text_result("invalid preview port",true) }
+    let watch = match prop(args,"watch") { Bool(v) => v; Null => false; _ => return text_result("watch must be boolean",true) }
+    let req = station_jobs::JobStartRequest::{session:session,name:field(args,"name"),command:command,cwd:text_column(row,"workspace"),port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
+    let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
+    match station_store::insert_job(db,saved_job(job)) {
+      Err(e) => { let _ = jobs.stop(job.id,now,true); return text_result(e.message,true) }
+      Ok(_) => return text_result(base_codec::json_stringify(job.to_json()),false)
+    }
+  }
+  let id = field(args,"id")
+  let job = match jobs.get(id) { Some(j) if j.session == session => j; _ => return text_result("unknown job",true) }
+  if tool == "job_log" {
+    let lines = match prop(args,"lines") { Num(n,_) if n > 0.0 && n <= 1000.0 => n.to_int(); Null => 50; _ => return text_result("invalid log length",true) }
+    match jobs.log(job.id,lines) { Ok(log) => text_result(log,false); Err(e) => text_result(e,true) }
+  } else {
+    match jobs.stop(job.id,now,true) { Ok(j) => text_result(base_codec::json_stringify(j.to_json()),false); Err(e) => text_result(e,true) }
+  }
+}
+
+fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, text : String) -> host_http::Reply {
+  let now = clock_now_ms(w)
+  let answer = jobs.handle_notify(auth,text.to_bytes(),now)
+  if answer.status != 200 { return reply(answer.status,base_codec::json_stringify(answer.body)) }
+  let token = auth.slice(7,auth.length())
+  let result = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let row = match t.first("SELECT j.id,j.watch,j.session_key,th.id AS thread FROM jobs j JOIN sessions s ON s.key=j.session_key JOIN threads th ON th.home=s.key WHERE j.token=? AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(token)])? { Some(r) => r; None => return Err(reject("job no longer active")) }
+    let _ = t.run("INSERT INTO job_notices(job_id,at,text) VALUES(?,?,?)",[sql_db::row_val(row,"id"),sql_db::int64_to_json(now),base_codec::json_str(text)])?
+    let watch = match sql_db::row_val(row,"watch") { Num(v,_) => v != 0.0; _ => false }
+    if watch {
+      let thread = match sql_db::row_val(row,"thread") { Num(n,_) => n.to_int64(); _ => return Err(reject("missing job thread")) }
+      let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
+      let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[text_column(row,"session_key")])?
+    }
+    Ok(())
+  })
+  match result { Ok(_) => reply(200,base_codec::json_stringify(answer.body)); Err(e) => reply(409,e.message) }
+}

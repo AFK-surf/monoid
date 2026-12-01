@@ -1,0 +1,82 @@
+import "host_http"
+import "host_runtime"
+import "http"
+import "json"
+
+pub enum Command {
+  Mcp(String, String)
+  Open(String)
+  Entries(String)
+  CloseCard(String,String)
+  Settings(String,String)
+  JobNotify(String,String)
+  Compact(String)
+  Evict(String)
+  Archive(String)
+  Message(String, String)
+}
+
+pub enum Request {
+  Http(Command, Channel[host_http::Reply])
+  RuntimeId(String,String,String)
+  Notice(String,String,String)
+  AccountClosed(String)
+  Read(String,String)
+  Declared(String,String,Channel[Bool])
+  Ended(String,String,Option[String])
+}
+
+fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
+  let done : Channel[host_http::Reply] = Channel::new(1)
+  if box.send(Request::Http(command,done)) {
+    wake()
+    match done.recv() { Some(r) => return r; None => () }
+  }
+  host_http::Reply::{status:503, body:"station is stopping"}
+}
+
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool) -> Unit {
+  routes.add("POST","/mcp",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+      call(box,Command::Mcp(auth,json::stringify(body)))
+    })
+  }))
+  routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::Text(fn(text : String) -> host_http::Reply { call(box,Command::JobNotify(auth,text)) })
+  }))
+  if local_admin {
+    routes.add("POST","/admin-api/sessions",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::Open(json::stringify(body))) })
+    }))
+    routes.pattern("GET","/admin-api/threads/:id/entries",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      host_http::Handler::Respond(call(box,Command::Entries(req.path.split("/")[3])))
+    }))
+    routes.get("/admin-api/events",host_http::Route::SessionEvents)
+    routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box,Command::Compact(key)) })
+    }))
+    routes.pattern("POST","/admin-api/sessions/:key/evict",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      return host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box,Command::Evict(key)) })
+    }))
+    routes.pattern("POST","/admin-api/sessions/:key/settings",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::Settings(key,json::stringify(body))) })
+    }))
+    routes.pattern("POST","/admin-api/sessions/:key/archive",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box, Command::Archive(key)) })
+    }))
+    routes.pattern("PUT","/admin-api/threads/:id/closed-card",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = req.path.split("/")[3]
+      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::CloseCard(id,json::stringify(body))) })
+    }))
+    routes.pattern("POST","/admin-api/threads/:id/messages",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = req.path.split("/")[3]
+      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box, Command::Message(id,json::stringify(body))) })
+    }))
+  }
+}

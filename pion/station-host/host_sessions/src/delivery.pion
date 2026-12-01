@@ -1,0 +1,78 @@
+import "base_codec"
+import "host_http"
+import "sql_db"
+import "station_store"
+
+fn text_column(row : Map[String,base_codec::Json], key : String) -> String {
+  match sql_db::row_val(row,key) { Str(s) => s; _ => "" }
+}
+
+fn reject(message : String) -> sql_db::SqlError { sql_db::sql_error(-1,message) }
+
+fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[base_codec::Json]) -> Result[Array[String],sql_db::SqlError] {
+  let members = db.all("SELECT s.key,s.ws,s.archived_by FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL",[thread])?
+  let keys : Array[String] = []
+  for member in members {
+    if text_column(member,"archived_by") == "manual" { return Err(reject("that chat was archived by hand")) }
+    match workspace {
+      Some(ws) => if base_codec::json_stringify(ws) != base_codec::json_stringify(sql_db::row_val(member,"ws")) { return Err(reject("unknown chat")) }
+      None => ()
+    }
+    keys.push(text_column(member,"key"))
+  }
+  if keys.length() == 0 { return Err(reject("no agent takes part in that chat")) }
+  Ok(keys)
+}
+
+fn message(w : World, db : sql_db::Db, id : String, body : String) -> host_http::Reply {
+  let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
+  let text = match base_codec::json_parse(body) { Ok(v) => field(v,"text").trim(); _ => "" }
+  if text == "" { return reply(400,"a message needs text") }
+  let result = db.tx(fn(t : sql_db::Db) -> Result[Int64,sql_db::SqlError] {
+    let tid = sql_db::int64_to_json(thread)
+    let row = match t.first("SELECT hidden_by,created_by FROM threads WHERE id=?1",[tid])? { Some(r) => r; None => return Err(reject("unknown thread")) }
+    if text_column(row,"hidden_by") == "manual" { return Err(reject("that chat was archived by hand")) }
+    let targets = recipients(t,tid,None)?
+    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:"local",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
+    let (n,_) = station_store::insert_message_in_tx(t,msg,deliver_to=targets)?
+    Ok(n)
+  })
+  match result { Ok(n) => reply(200,base_codec::json_stringify(base_codec::json_obj([("n",sql_db::int64_to_json(n))]))); Err(e) => reply(if e.code == -1 { 409 } else { 500 },e.message) }
+}
+
+fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64) -> Result[base_codec::Json,sql_db::SqlError] {
+  let metadata = base_codec::json_obj([("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",base_codec::json_null())])
+  let row = db.first("INSERT INTO letters (thread,n,ts,author_kind,author,text,at,letter) SELECT ?1,COALESCE(MAX(n),0)+1,printf('%d.%06d',?2/1000,(?2%1000)*1000),'agent',?3,?4,?2,?5 FROM letters WHERE thread=?1 RETURNING n",
+    [thread,sql_db::int64_to_json(now),base_codec::json_str(sender),base_codec::json_str(text),base_codec::json_str(base_codec::json_stringify(metadata))])?
+  match row { Some(r) => Ok(sql_db::row_val(r,"n")); None => Err(reject("letter was not stored")) }
+}
+
+fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter) -> base_codec::Json {
+  if sender == request.to { return text_result("use chat_post for your own conversation",true) }
+  let text = request.text.trim()
+  if text == "" { return text_result("a letter needs text",true) }
+  let result = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let from = base_codec::json_str(sender)
+    let to = base_codec::json_str(request.to)
+    let row = match t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title,src.ws,COALESCE(src.title,src.key) sender_title FROM sessions src JOIN sessions s ON s.key=?2 AND s.ws IS src.ws JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE src.key=?1 AND src.archived_at IS NULL ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[from,to])? {
+      Some(r) => r
+      None => return Err(reject("unknown chat"))
+    }
+    if text_column(row,"hidden_by") == "manual" || text_column(row,"archived_by") == "manual" { return Err(reject("that chat was archived by hand")) }
+    let tid = sql_db::row_val(row,"id")
+    let targets = recipients(t,tid,Some(sql_db::row_val(row,"ws")))?
+    for key in targets { if key == sender { return Err(reject("use chat_post for your own conversation")) } }
+    let now = clock_now_ms(w)
+    let title = text_column(row,"sender_title")
+    let n = append_letter(t,tid,sender,"From " + title + " (" + sender + ")\n\n" + text,"in",title,now)?
+    for key in targets {
+      let _ = t.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[tid,n,base_codec::json_str(key)])?
+    }
+    match t.first("SELECT id FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1",[from])? {
+      Some(own) => { let _ = append_letter(t,sql_db::row_val(own,"id"),sender,text,"out",text_column(row,"title"),now)? }
+      None => ()
+    }
+    Ok(())
+  })
+  match result { Ok(_) => text_result("Sent to " + request.to + ".",false); Err(e) => text_result(e.message,true) }
+}

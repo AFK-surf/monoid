@@ -1,0 +1,121 @@
+import "base_codec"
+
+// @json
+pub struct RpcRequest {
+  pub jsonrpc : String
+  pub id : Option[base_codec::Json]
+  pub method : String
+  pub params : Option[base_codec::Json]
+}
+
+// @json
+pub struct ToolCall {
+  pub name : String
+  pub arguments : Option[base_codec::Json]
+}
+
+// @json
+pub struct RpcResult {
+  pub jsonrpc : String
+  pub id : base_codec::Json
+  pub result : base_codec::Json
+}
+
+// @json
+pub struct RpcError {
+  pub code : Int
+  pub message : String
+}
+
+// @json
+pub struct RpcFailure {
+  pub jsonrpc : String
+  pub id : base_codec::Json
+  pub error : RpcError
+}
+
+// @json
+pub struct TextContent {
+  // @json(rename = "type")
+  pub kind : String
+  pub text : String
+}
+
+// @json(rename_all = "camelCase")
+pub struct ToolResult {
+  pub content : Array[TextContent]
+  // @json(omit_none = true)
+  pub is_error : Option[Bool]
+}
+
+// @json
+pub struct Letter {
+  pub to : String
+  pub text : String
+}
+
+// @json
+pub struct UserContent {
+  pub role : String
+  pub content : String
+}
+
+// @json
+pub struct UserInput {
+  // @json(rename = "type")
+  pub kind : String
+  pub message : UserContent
+}
+
+// @json
+pub struct RenewedToken {
+  // @json(rename = "accessToken")
+  pub access_token : Option[String]
+  // @json(omit_none = true)
+  pub reason : Option[String]
+}
+
+// @json
+pub struct ControlReply {
+  pub subtype : String
+  pub request_id : String
+  pub response : RenewedToken
+}
+
+// @json
+pub struct ControlFrame {
+  // @json(rename = "type")
+  pub kind : String
+  pub response : ControlReply
+}
+
+// @json
+pub struct CardOption {
+  pub label : String
+  // @json(omit_none = true)
+  pub action : Option[String]
+  // @json(omit_none = true)
+  pub detail : Option[String]
+  // @json(omit_none = true)
+  pub recommended : Option[Bool]
+}
+
+// @json
+pub struct ConversationCard {
+  // @json(rename = "type")
+  pub kind : String
+  // @json(omit_none = true)
+  pub assignee : Option[String]
+  // @json(omit_none = true)
+  pub placeholder : Option[String]
+  // @json(omit_none = true)
+  pub options : Option[Array[CardOption]]
+}
+
+// @json
+pub struct CodexRequest {
+  // @json(omit_none = true)
+  pub id : Option[Int]
+  pub method : String
+  pub params : base_codec::Json
+}

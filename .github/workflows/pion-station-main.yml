@@ -89,6 +89,7 @@ jobs:
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
       - name: Check, test and build the Linux host
         env:
+          GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
@@ -100,6 +101,9 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          node scripts/native.ts ensure shell-station:linux-x64
+          export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
+          PIONC="$compiler" python3 pion/station-host/host_sessions/codecs.py check
           pionc fmt --check pion/station-host
           pionc check --json pion/station-host
           pionc test --json pion/station-host

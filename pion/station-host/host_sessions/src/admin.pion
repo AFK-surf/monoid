@@ -1,0 +1,27 @@
+import "base_codec"
+import "host_http"
+import "sql_db"
+
+fn open_local(w : World, db : sql_db::Db, data : String, body : String) -> host_http::Reply {
+  let args = match base_codec::json_parse(body) { Ok(j) => j; _ => return reply(400,"invalid session") }
+  let runtime = field(args,"runtime")
+  let id = field(args,"profile")
+  let profile = match profile_config(w,data,id,runtime) { Ok(p) => p; Err(e) => return reply(400,e) }
+  let model = match optional(field(args,"model")) { Some(m) => base_codec::json_str(m); None => match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }
+  let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
+    new_chat(w,t,data,field(args,"title"),base_codec::json_str("local"),base_codec::json_str(runtime),base_codec::json_str(id),model,prop(args,"effort"),base_codec::json_null(),clock_now_ms(w))
+  })
+  match opened { Ok(pair) => { let (key,tid) = pair; reply(200,base_codec::json_stringify(base_codec::json_obj([("key",base_codec::json_str(key)),("thread",base_codec::json_obj([("id",sql_db::int64_to_json(tid))]))]))) }; Err(e) => reply(500,e.message) }
+}
+
+fn entries(db : sql_db::Db, thread : String) -> host_http::Reply {
+  let id = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => sql_db::int64_to_json(n); _ => return reply(400,"invalid thread") }
+  let xs = match db.all("SELECT * FROM (SELECT n,kind,ts,author,author_kind AS authorKind,text FROM entries WHERE thread=? ORDER BY n DESC LIMIT 100) ORDER BY n",[id]) { Ok(rows) => rows; Err(e) => return reply(500,e.message) }
+  let items : Array[base_codec::Json] = []
+  for row in xs {
+    let fields : Array[(String,base_codec::Json)] = []
+    for key in ["n","kind","ts","author","authorKind","text"] { fields.push((key,sql_db::row_val(row,key))) }
+    items.push(base_codec::json_obj(fields))
+  }
+  reply(200,base_codec::json_stringify(base_codec::json_obj([("entries",base_codec::json_arr(items))])))
+}

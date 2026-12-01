@@ -1,0 +1,97 @@
+import "base_codec"
+import "pieces"
+import "proc"
+import "station_drivers"
+
+fn acp_call(w : World, child : proc::Child, id : Int, method : String, params : base_codec::Json) -> Result[Unit,String] {
+  let frame = RpcRequest::{jsonrpc:"2.0",id:Some(base_codec::json_int(id)),method:method,params:Some(params)}
+  write_line(w,child,frame.to_json()+"\n")
+}
+
+fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput) -> Result[Unit,String] {
+  let content = UserInput::from_json(prompt)?
+  let params = base_codec::json_obj([("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([]))])
+  acp_call(w,child,1,"initialize",params)?
+  let parts = pieces::Pieces::new()
+  let stall = station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Agy)
+  stall.stop.busy = true
+  let _ = stall.arm_stall(clock_monotonic_us()/1000L)
+  let mut session = input.resume
+  let mut stage = 1
+  let mut retried = false
+  let cwd = base_codec::json_str(spec.cwd)
+  let mcp = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("http")),("name",base_codec::json_str("stillfail")),("url",base_codec::json_str(input.mcp_url)),("headers",base_codec::json_arr([base_codec::json_obj([("name",base_codec::json_str("Authorization")),("value",base_codec::json_str("Bearer "+input.credential))])]))])])
+  let requests = [("cwd",cwd),("mcpServers",mcp)]
+  while true {
+    if stall.tick(clock_monotonic_us()/1000L).is_some() { return Err("agent stalled while waiting for model output") }
+    let err = proc::child_read_stderr_timeout(w,child,65536,0)?
+    match proc::child_read_stdout_timeout(w,child,16384,match err { Data(_) => 0; _ => 100 })? {
+      Data(bytes) => {
+        for raw in parts.lines(bytes) {
+          let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; _ => continue }
+          let now = clock_monotonic_us()/1000L
+          let _ = stall.arm_stall(now)
+          let method = field(frame,"method")
+          if method != "" {
+            if method == "session/update" {
+              let update = prop(prop(frame,"params"),"update")
+              let call = field(update,"toolCallId")
+              let event = field(update,"sessionUpdate")
+              if event == "tool_call" && call != "" { stall.open_calls.push(call) }
+              if event == "tool_call_update" && (field(update,"status") == "completed" || field(update,"status") == "failed") {
+                for i in 0..<stall.open_calls.length() { if stall.open_calls[i] == call { stall.open_calls[i] = stall.open_calls[stall.open_calls.length()-1]; let _ = stall.open_calls.pop(); break } }
+              }
+              let _ = stall.arm_stall(now)
+            } else if !matches_null(prop(frame,"id")) {
+              let denied = RpcFailure::{jsonrpc:"2.0",id:prop(frame,"id"),error:RpcError::{code:-32601,message:"unsupported client method"}}
+              write_line(w,child,denied.to_json()+"\n")?
+            }
+            continue
+          }
+          match prop(frame,"id") { Num(n,_) if n.to_int() == stage => (); _ => continue }
+          if !matches_null(prop(frame,"error")) {
+            if stage == 2 && session != "" && !retried && field(prop(frame,"error"),"message").contains("conversation not found") {
+              retried = true
+              session = ""
+              acp_call(w,child,stage,"session/new",base_codec::json_obj(requests))?
+              continue
+            }
+            return Err("agent refused the ACP request")
+          }
+          let res = prop(frame,"result")
+          if stage == 1 {
+            let dir = station_drivers::agy_gemini_dir(input.profile_home,"/")+"/antigravity-cli/conversations/"
+            if session.contains("/") || session.contains("\\") || !fs_exists(w,dir+session+".db") { session = "" }
+            stage = 2
+            if session == "" { acp_call(w,child,stage,"session/new",base_codec::json_obj(requests))? } else {
+              let load = [("cwd",cwd),("mcpServers",mcp),("sessionId",base_codec::json_str(session))]
+              acp_call(w,child,stage,"session/load",base_codec::json_obj(load))?
+            }
+          } else if stage == 2 || stage == 3 {
+            if stage == 2 {
+              session = optional(field(res,"sessionId")).unwrap_or(session)
+              if session == "" || session.contains("/") || session.contains("\\") { return Err("invalid ACP session id") }
+              if !input.report(Request::RuntimeId(input.key,input.turn,session)) { return Err("station stopped") }
+              if input.model != "" && field(prop(res,"models"),"currentModelId") != input.model {
+                stage = 3
+                acp_call(w,child,stage,"session/set_model",base_codec::json_obj([("modelId",base_codec::json_str(input.model)),("sessionId",base_codec::json_str(session))]))?
+                continue
+              }
+            }
+            stage = 4
+            let blocks = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(content.message.content))])])
+            acp_call(w,child,stage,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(session)),("prompt",blocks)]))?
+          } else {
+            stall.on_turn_ended()
+            if field(res,"stopReason") == "end_turn" { return Ok(()) }
+            return Err("agent interrupted the ACP turn")
+          }
+        }
+        if parts.size>1048576 { return Err("oversized ACP frame") }
+      }
+      Eof => return Err("ACP agent disconnected")
+      Timeout => ()
+    }
+  }
+  Err("agent stopped")
+}

@@ -1,5 +1,6 @@
 import "net"
 import "host_http"
+import "host_sessions"
 import "host_runtime"
 import "sqlite_ffi"
 import "json"
@@ -120,31 +121,54 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   let token = host_runtime::CancelToken::new()
   let failed = AtomicInt::new(0)
   let ready : Channel[Bool] = Channel::new(3)
-  scope(w, fn(s : Scope) -> Unit {
-    for i in 0..<3 {
-      let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
-      let box = boxes[i]
-      let carry = if i == 1 { Some(history) } else { None }
-      spawn(s, fn() -> Unit {
-        let report = fn() -> String {
-          station_status(w,db,data,ver)
-        }
-        let result = host_http::serve(w, carry, token, fd, door, box, report, ready)
-        match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
-        box.stop()
-
-      })
-    }
-    let mut ok = true
-    for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
-    if ok {
-      match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader) {
-        Err(e) => { io_eprintln(w, e); failed.store(1) }
+  let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::new(128)
+  let sessions = match opened { Ok(b) => b; Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) } }
+  let session_stop = host_runtime::CancelToken::new()
+  let session_ready : Channel[Bool] = Channel::new(1)
+  let local_admin = env_get(w,"STILLFAIL_LOCAL_ADMIN") == Some("1")
+  let admin_events = boxes[1]
+  let session_events = boxes[0]
+  scope(w, fn(owners : Scope) -> Unit {
+    spawn(owners, fn() -> Unit {
+      match host_sessions::run(w,data,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop) {
+        Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
+      sessions.stop()
+    })
+    if session_ready.recv() == Some(true) {
+      scope(w, fn(s : Scope) -> Unit {
+        for i in 0..<3 {
+          let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
+          let box = boxes[i]
+          let carry = if i == 1 { Some(history) } else { None }
+          spawn(s, fn() -> Unit {
+            let report = fn() -> String {
+              station_status(w,db,data,ver)
+            }
+            let routes = host_http::Routes::new()
+            if i == 0 { host_sessions::register(routes,sessions,local_admin) }
+            let result = host_http::serve_routes(w,carry,token,fd,door,box,report,ready,routes)
+            match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
+            box.stop()
+
+          })
+        }
+        let mut ok = true
+        for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
+        if ok {
+          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader) {
+            Err(e) => { io_eprintln(w, e); failed.store(1) }
+            Ok(_) => ()
+          }
+        } else { failed.store(1) }
+        host_runtime::cancel(token)
+      })
     } else { failed.store(1) }
-    host_runtime::cancel(token)
+    host_runtime::cancel(session_stop)
+    host_sessions::wake()
   })
+  sessions.release(w)
   for b in boxes { b.release(w) }
   let _ = db.close()
   if failed.load() != 0 { Err("station actor failed") } else { Ok(()) }

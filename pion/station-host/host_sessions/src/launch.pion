@@ -1,0 +1,104 @@
+import "base_codec"
+import "station_drivers"
+
+import "station_sys"
+
+fn station_environment() -> Array[(String,String)] {
+  let entries : Array[(String,String)] = []
+  for entry in station_sys::env_all() {
+    let split = entry.index_of("=")
+    if split > 0 { entries.push((entry.slice(0,split),entry.slice(split+1,entry.length()))) }
+  }
+  entries
+}
+
+fn disk_json(w : World, path : String) -> Result[base_codec::Json,String] {
+  let text = match fs_read(w,path) { Ok(t) => t; Err(_) => return Err("cannot read station configuration") }
+  match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(_) => Err("invalid station configuration") }
+}
+
+fn prop(j : base_codec::Json, name : String) -> base_codec::Json {
+  base_codec::json_get(j,name).unwrap_or(base_codec::json_null())
+}
+
+fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
+
+fn profile_config(w : World, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
+  let cfg = disk_json(w,data + "/config.json")?
+  let entries = match prop(cfg,"profiles") { Arr(a) => a; _ => return Err("missing station profiles") }
+  for j in entries {
+    if field(j,"id") != id { continue }
+    if field(j,"runtime") != runtime { return Err("session profile has a different runtime") }
+    match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
+    // Borrowed profiles need a current lease from their owner.
+    if prop(prop(j,"share"),"borrowed") is Bool(true) || field(prop(j,"share"),"role") == "borrowed" { return Err("borrowed session needs an account lease") }
+    let access = prop(j,"access")
+    let home = field(j,"home")
+    if home == "" { return Err("session profile has no home") }
+    let dir = if home.starts_with("/") { home } else { data + "/" + home }
+    let base = station_drivers::Profile::default(id,station_drivers::runtime_kind_from_str(runtime),dir)
+    let env : Array[(String,String)] = []
+    match prop(j,"env") {
+      Obj(entries) => { for pair in entries { let (key,value) = pair; match value { Str(s) => env.push((key,s)); _ => return Err("invalid profile environment") } } }
+      _ => ()
+    }
+    let withheld : Array[String] = []
+    match prop(j,"withheld") {
+      Arr(ws) => { for value in ws { match value { Str(name) => withheld.push(name); _ => return Err("invalid withheld workspace") } } }
+      Null => ()
+      _ => return Err("invalid withheld workspaces")
+    }
+    return Ok(station_drivers::Profile::{..base,withheld:withheld,access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),model:optional(field(j,"model")),env:env})
+  }
+  Err("unknown session profile")
+}
+
+fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[String],String] {
+  if !station_drivers::access_kind_eq(profile.access_kind,station_drivers::AccessKind::Subscription) { return Ok(None) }
+  setup_token(w,profile.home)
+}
+
+fn setup_token(w : World, home : String) -> Result[Option[String],String] {
+  let path = home + "/.credentials.json"
+  if !fs_exists(w,path) { return Ok(None) }
+  let login = prop(disk_json(w,path)?,"claudeAiOauth")
+  if field(login,"refreshToken") != "" { return Ok(None) }
+  match prop(login,"scopes") {
+    Arr(scopes) => {
+      let mut inference = false
+      for item in scopes { match item { Str(s) if s == "user:profile" => return Ok(None); Str(s) if s == "user:inference" => inference = true; _ => () } }
+      if !inference { return Ok(None) }
+    }
+    _ => return Ok(None)
+  }
+  match prop(login,"expiresAt") { Num(n,_) if n > clock_now_ms(w).to_double() => (); _ => return Err("session credential expired") }
+  match optional(field(login,"accessToken")) { Some(token) => Ok(Some(token)); None => Err("missing session credential") }
+}
+
+fn plan(w : World, data : String, port : Int, row : Map[String,base_codec::Json]) -> Result[station_drivers::DriverLaunchSpec,String] {
+  let runtime = text_column(row,"runtime")
+  let profile = profile_config(w,data,text_column(row,"profile"),runtime)?
+  let home = home_workspace(w,data)
+  if home.is_none() { return Err("station has no workspace") }
+  if !station_drivers::allowed_in(profile,optional(text_column(row,"ws")),home) { return Err("profile unavailable in this workspace") }
+  let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
+  let external = if runtime == "claude" { claude_token(w,profile)? } else { None }
+  let cwd = optional(text_column(row,"cwd")).unwrap_or(text_column(row,"workspace"))
+  let opts = station_drivers::OpenOptions::new(text_column(row,"key"),profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
+  let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
+  station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,data_dir:data,station_env:station_environment(),model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:optional(text_column(row,"runtime_session_id")),external_token:external})
+}
+
+fn new_id(_ : World) -> String {
+  match station_sys::random_bytes(16) {
+    Ok(raw) if raw.length() == 16 => station_drivers::uuid_v4_from_bytes(raw)
+    _ => ""
+  }
+}
+
+fn home_workspace(w : World, data : String) -> Option[String] {
+  match disk_json(w,data+"/mesh/cloud.json") {
+    Ok(cloud) if matches_null(prop(cloud,"removed_at")) => optional(field(cloud,"workspace"))
+    _ => None
+  }
+}

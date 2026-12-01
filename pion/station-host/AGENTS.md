@@ -20,6 +20,9 @@ Use the Pion revision pinned for `std/net` in `pion.lock`. Install the
 development headers for libcurl, SQLite, and OpenSSL. From the repository root:
 
 ```sh
+node scripts/native.ts ensure shell-station:linux-x64
+export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
+python3 pion/station-host/host_sessions/codecs.py check
 pionc fmt --check pion/station-host
 pionc check --json pion/station-host
 pionc test --json pion/station-host

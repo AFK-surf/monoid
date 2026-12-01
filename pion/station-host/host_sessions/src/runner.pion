@@ -1,0 +1,163 @@
+import "base_codec"
+import "host_runtime"
+import "proc"
+import "station_drivers"
+import "net"
+import "host_http"
+import "pieces"
+import "parse_claude"
+import "js_json"
+
+struct RunnerInput {
+  compact : Bool
+  resume : String
+  mcp_url : String
+  credential : String
+  profile_home : String
+  model : String
+  data : String
+  key : String
+  turn : String
+  inbox : host_runtime::Mailbox[String]
+  sessions : host_runtime::Mailbox[Request]
+  events : host_runtime::Mailbox[host_http::Publication]
+}
+
+fn RunnerInput::report(self : RunnerInput, event : Request) -> Bool {
+  if !self.sessions.send(event) { return false }
+  wake()
+  true
+}
+
+fn user_line(text : String) -> String {
+  UserInput::{kind:"user",message:UserContent::{role:"user",content:text}}.to_json()+"\n"
+}
+
+extern "C" fn kill(pid : Int, sig : Int) -> Int
+
+fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput) -> Result[Unit,String] {
+  let argv = [spec.program]
+  for arg in spec.args { argv.push(arg) }
+  let env : Map[String,String] = Map::new()
+  for entry in spec.env { let (key,value) = entry; env.set(key,value) }
+  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:spec.cwd,env_set:env,clear_env:true}
+  host_runtime::with_child(w,argv,options,fn(child : proc::Child) -> Result[Unit,String] {
+    let finished = host_runtime::CancelToken::new()
+    let fd = host_runtime::subscribe(stop)
+    if fd < 0 { return Err("cannot register runner stop") }
+    let pgid = child.pid
+    let ready : Channel[Bool] = Channel::new(1)
+    let outcome : Channel[Result[Unit,String]] = Channel::new(1)
+    scope(w,fn(s : Scope) -> Unit {
+      // The owner keeps the leader unreaped until this watcher has joined.
+      // A stop breaks even a blocking input write to a child that wedged.
+      spawn(s,fn() -> Unit {
+        let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,finished)
+        match opened {
+          Err(_) => { let _ = ready.send(false) }
+          Ok(r) => {
+            let ok = r.add(w,fd,1,net::EV_READ)
+            let _ = ready.send(ok)
+            if ok {
+              let _ = r.wait(w,-1)
+              let _ = kill(-pgid,9)
+            }
+            r.close(w)
+          }
+        }
+      })
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy => acp_turn(w,child,spec,prompt,input); _ => stream_turn(w,child,prompt,input,env) } } else { Err("cannot watch agent cancellation") }
+      let _ = outcome.send(result)
+      host_runtime::cancel(finished)
+    })
+    host_runtime::unsubscribe(w,stop,fd)
+    outcome.recv().unwrap_or(Err("agent stopped"))
+  })
+}
+
+fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,String] {
+  if proc::child_write_stdin_str(w,child,line)? != line.length() { return Err("agent input closed") }
+  Ok(())
+}
+
+fn stream_turn(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String]) -> Result[Unit,String] {
+  write_line(w,child,prompt)?
+  let parts = pieces::Pieces::new()
+  let live = parse_claude::Live::new()
+  let mut nudged = false
+  let mut token = env.get("CLAUDE_CODE_OAUTH_TOKEN")
+  let mut refused = false
+  let mut limited = false
+  while true {
+    match input.inbox.receive() { Some(line) => write_line(w,child,line)?; None => () }
+    let err = proc::child_read_stderr_timeout(w,child,65536,0)?
+    match err { Data(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }; _ => () }
+    let wait = match err { Data(_) => 0; _ => 50 }
+    match proc::child_read_stdout_timeout(w,child,8192,wait)? {
+      Data(bytes) => {
+        for line in parts.lines(bytes) {
+          if line.length() > 1048576 { return Err("oversized agent frame") }
+          let raw = line.to_string()
+          let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => continue }
+          let kind = field(frame,"type")
+          if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
+            let id = field(frame,"request_id")
+            let response = if token.is_some() {
+              let got = match setup_token(w,input.profile_home) {
+                Ok(value) => value
+                Err(_) => None
+              }
+              if got.is_some() && got != token { token = got; got } else { None }
+            } else { None }
+            refused = response.is_none()
+            let result = RenewedToken::{access_token:response,reason:if refused { Some("refresh_failed") } else { None }}
+            let answer = ControlFrame::{kind:"control_response",response:ControlReply::{subtype:"success",request_id:id,response:result}}
+            write_line(w,child,answer.to_json()+"\n")?
+            continue
+          }
+          if kind == "system" && field(frame,"subtype") == "init" {
+            let id = field(frame,"session_id")
+            if station_drivers::is_valid_uuid_v4(id) { let _ = input.report(Request::RuntimeId(input.key,input.turn,id)) }
+          }
+          if kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
+            if !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
+          }
+          match js_json::parse(raw) {
+            Ok(parsed) => {
+              for ev in live.feed(parsed,fn() -> Double { clock_now_ms(w).to_double() }) {
+                let event = js_json::stringify(ev)
+                if !input.events.send(host_http::Publication::{name:"live",data:"{\"session\":"+base_codec::json_stringify(base_codec::json_str(input.key))+",\"event\":"+event+"}"}) { return Err("station stopped") }
+              }
+            }
+            _ => ()
+          }
+          if input.compact && kind == "system" && field(frame,"subtype") == "compact_boundary" {
+            let _ = input.report(Request::Notice(input.key,input.turn,"会话上下文已压缩"))
+          }
+          if kind == "result" {
+            if refused { return Err("Failed to authenticate") }
+            match prop(frame,"is_error") { Bool(true) => return Err(parse_claude::classify_result(field(frame,"result"))); _ => () }
+            if field(frame,"subtype") != "success" { return Err("agent reported an unsuccessful turn") }
+            if !nudged && !input.compact {
+              let done : Channel[Bool] = Channel::new(1)
+              if !input.report(Request::Declared(input.key,input.turn,done)) { return Err("station stopped") }
+              if done.recv() == Some(false) { nudged = true; write_line(w,child,user_line("End the turn with chat_state or chat_post and a state."))?; continue }
+            }
+            return Ok(())
+          }
+        }
+        if parts.size > 1048576 { return Err("oversized agent frame") }
+      }
+      Timeout => ()
+      Eof => {
+        match proc::child_read_stderr_timeout(w,child,65536,0)? {
+          Data(bytes) => if bytes.to_string().contains("rate_limit_error") { limited = true }
+          _ => ()
+        }
+        if limited { return Err("⚠️ agent 进程意外退出 (rate_limit_error)") }
+        return Err("agent disconnected before the turn ended")
+      }
+    }
+  }
+  Err("agent stopped")
+}
