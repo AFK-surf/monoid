@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cebda566b](https://github.com/AFK-surf/monoid/commit/cebda566b8cd15cc4786352c03f325fa41f65476) fix(launcher): use unbiased uptime clock on Window | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [ef70a1a96](https://github.com/AFK-surf/monoid/commit/ef70a1a9653605284f90b743eeead2ab0cb60b4d) refactor(pion-station): Stage 1 collapse --session | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [cefd2a7d6](https://github.com/AFK-surf/monoid/commit/cefd2a7d6d8a1fc0233b3758f30f9e857fd9a553) ci: split shared Pion git cache, deduplicate Zig c | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [d34c45a2a](https://github.com/AFK-surf/monoid/commit/d34c45a2ac3f61924f79ae8f4725025151a88ece) refactor(station-pion): prune dead code and adopt  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b47b57dae](https://github.com/AFK-surf/monoid/commit/b47b57daecd23b8779f398e07366ef55fcf774d1) docs(releases): 0.1.12189 stable notes (#9504) | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 | [a38630df0](https://github.com/AFK-surf/monoid/commit/a38630df00e03c62ae529002d85176367091ae4a) fix(station): let a Kiro session's effort be chose | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 | [c49ea2a01](https://github.com/AFK-surf/monoid/commit/c49ea2a01be02f57de97006645c5b462afa46603) perf(cloud): warm feedback fixes/releases on relea | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.92 | 121.39 | 151.78 |
-| [f49382545](https://github.com/AFK-surf/monoid/commit/f49382545239e8c5c2b4855360497916efd1e57b) fix(ui): start an atlas frame on every drawn frame | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.91 | 116 | 151.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cebda566b](https://github.com/AFK-surf/monoid/commit/cebda566b8cd15cc4786352c03f325fa41f65476) fix(launcher): use unbiased uptime clock on Window | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.13 |
 | [ef70a1a96](https://github.com/AFK-surf/monoid/commit/ef70a1a9653605284f90b743eeead2ab0cb60b4d) refactor(pion-station): Stage 1 collapse --session | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.98 |
 | [cefd2a7d6](https://github.com/AFK-surf/monoid/commit/cefd2a7d6d8a1fc0233b3758f30f9e857fd9a553) ci: split shared Pion git cache, deduplicate Zig c | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.15 |
 | [d34c45a2a](https://github.com/AFK-surf/monoid/commit/d34c45a2ac3f61924f79ae8f4725025151a88ece) refactor(station-pion): prune dead code and adopt  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.02 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b47b57dae](https://github.com/AFK-surf/monoid/commit/b47b57daecd23b8779f398e07366ef55fcf774d1) docs(releases): 0.1.12189 stable notes (#9504) | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59 |
 | [a38630df0](https://github.com/AFK-surf/monoid/commit/a38630df00e03c62ae529002d85176367091ae4a) fix(station): let a Kiro session's effort be chose | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.07 |
 | [c49ea2a01](https://github.com/AFK-surf/monoid/commit/c49ea2a01be02f57de97006645c5b462afa46603) perf(cloud): warm feedback fixes/releases on relea | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 58.95 |
-| [f49382545](https://github.com/AFK-surf/monoid/commit/f49382545239e8c5c2b4855360497916efd1e57b) fix(ui): start an atlas frame on every drawn frame | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 58.56 |
