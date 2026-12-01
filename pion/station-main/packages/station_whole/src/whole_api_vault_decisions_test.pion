@@ -10,6 +10,8 @@ import "lock"
 import "station_api"
 import "station_rules_bridge"
 import "station_vault"
+import "station_common"
+import "station_sessions"
 
 fn vd_test_seed(salt : Int) -> Bytes {
   let b = Bytes::new(32)
@@ -288,7 +290,7 @@ test "wave17d1: encrypted vault.grants.post & vault.denials.post full crypto, au
   // 7. Valid grant succeeds -> 200, GrantStore active, box dropped, card_outcome queued, notice sent, no secret leak
   match (api.admin.host.call)("vault.grants.post", make_test_api_req_as("POST", "/vault/grants", alice), [], valid_grant) {
     Ok(res) => {
-      if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+      if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
       if base_codec::json_stringify(res).contains("sk_live_super_secret_123") { panic("secret leaked in response") }
     }
     Err(e) => panic("valid vault.grants.post failed: " + e.message)
@@ -335,7 +337,7 @@ test "wave17d1: encrypted vault.grants.post & vault.denials.post full crypto, au
     Err(e) => panic(e)
   }
   match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", alice), [], alice_deny) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true for deny") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true for deny") }
     Err(e) => panic("valid vault.denials.post failed: " + e.message)
   }
   // Replay deny -> 409
@@ -464,7 +466,7 @@ test "wave17d1: encrypted vault.saves.post, vault.described.post, vault.removed.
     [],
     base_codec::json_obj([("request", base_codec::json_str(save_rid)), ("vault", base_codec::json_str(vid))]),
   ) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
     Err(e) => panic("valid vault.saves.post failed: " + e.message)
   }
 
@@ -537,7 +539,7 @@ test "wave17d1: encrypted vault.saves.post, vault.described.post, vault.removed.
     [],
     base_codec::json_obj([("request", base_codec::json_str(desc_rid))]),
   ) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
     Err(e) => panic("valid vault.described.post failed: " + e.message)
   }
 
@@ -593,7 +595,7 @@ test "wave17d1: encrypted vault.saves.post, vault.described.post, vault.removed.
     [],
     base_codec::json_obj([("request", base_codec::json_str(rem_rid))]),
   ) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
     Err(e) => panic("valid vault.removed.post failed: " + e.message)
   }
 
@@ -656,7 +658,7 @@ test "wave17d1: encrypted vault.saves.post, vault.described.post, vault.removed.
     Err(e) => panic(e)
   }
   match (api.admin.host.call)("vault.browses.post", make_test_api_req_as("POST", "/vault/browses", alice), [], alice_browse) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
     Err(e) => panic("valid vault.browses.post failed: " + e.message)
   }
   // Cross-workspace grant using that newly persisted cross-listing!
@@ -720,7 +722,7 @@ test "wave17d1: encrypted vault.saves.post, vault.described.post, vault.removed.
     Err(e) => panic(e)
   }
   match (api.admin.host.call)("vault.grants.post", make_test_api_req_as("POST", "/vault/grants", alice), [], x_grant) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true for cross-grant") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true for cross-grant") }
     Err(e) => panic("cross-workspace vault.grants.post failed: " + e.message)
   }
   if !store.vault_grants.is_active(x_rid, now_sec) {
@@ -776,7 +778,7 @@ test "wave17d1: all 5 plain vault decisions (saves, grants, described, removed, 
   }
   // Alice approves -> 200, item created, persisted grant has NO secret, GrantStore active
   match (api.admin.host.call)("vault.plain.saves.post", make_test_api_req_as("POST", "/vault/plain/saves", alice), [], save_body) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
     Err(e) => panic("plain.saves failed: " + e.message)
   }
   if !store.vault_grants.is_active(save_rid, now_sec) {
@@ -815,7 +817,7 @@ test "wave17d1: all 5 plain vault decisions (saves, grants, described, removed, 
     ("timeout", base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int(1800))])),
   ])
   match (api.admin.host.call)("vault.plain.grants.post", make_test_api_req_as("POST", "/vault/plain/grants", alice), [], grant_body) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
     Err(e) => panic("plain.grants failed: " + e.message)
   }
   if !store.vault_grants.is_active(grant_rid, now_sec) {
@@ -857,12 +859,12 @@ test "wave17d1: all 5 plain vault decisions (saves, grants, described, removed, 
     [],
     base_codec::json_obj([("request", base_codec::json_str(desc_rid))]),
   ) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
     Err(e) => panic("plain.described failed: " + e.message)
   }
   match (port.vault_plain.get_item)(ws, item_id) {
     Ok(Some(it)) => {
-      if json_field_str(it, "name") != Some("Stripe Staging") { panic("plain item name not updated") }
+      if station_common::json_str_field(it, "name") != Some("Stripe Staging") { panic("plain item name not updated") }
     }
     _ => panic("missing updated plain item")
   }
@@ -886,7 +888,7 @@ test "wave17d1: all 5 plain vault decisions (saves, grants, described, removed, 
     [],
     base_codec::json_obj([("request", base_codec::json_str(deny_rid))]),
   ) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
     Err(e) => panic("plain.denials failed: " + e.message)
   }
 
@@ -915,12 +917,12 @@ test "wave17d1: all 5 plain vault decisions (saves, grants, described, removed, 
     [],
     base_codec::json_obj([("request", base_codec::json_str(rem_rid))]),
   ) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true") }
     Err(e) => panic("plain.removed under lock failed: " + e.message)
   }
   match (port.vault_plain.get_item)(ws, item_id) {
     Ok(Some(it)) => {
-      if json_field_bool(it, "deleted") != Some(true) { panic("expected plain item deleted:true") }
+      if station_common::json_bool_field(it, "deleted") != Some(true) { panic("expected plain item deleted:true") }
     }
     _ => panic("missing tombstone plain item")
   }
@@ -1289,7 +1291,7 @@ test "personal-lock mode allows owner/member untrusted app device to deny pendin
     Ok(_) => panic("save deny signed by another member lock key must fail")
   }
   match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", alice), [], home_save_deny) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true for untrusted personal-lock save deny") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true for untrusted personal-lock save deny") }
     Err(e) => panic("untrusted personal-lock save deny failed: " + e.message)
   }
 
@@ -1366,7 +1368,7 @@ test "personal-lock mode allows owner/member untrusted app device to deny pendin
     Ok(_) => panic("use deny signed by non-member lock key must fail")
   }
   match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", alice), [], home_use_deny) {
-    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true for untrusted personal-lock use deny") }
+    Ok(res) => if station_common::json_bool_field(res, "ok") != Some(true) { panic("expected ok:true for untrusted personal-lock use deny") }
     Err(e) => panic("untrusted personal-lock use deny failed: " + e.message)
   }
 

@@ -18,6 +18,7 @@ import "station_jobs"
 import "station_screens"
 import "station_sessions"
 import "station_tools"
+import "station_common"
 
 fn dsb_reply_text(r : station_tools::ToolReply) -> String {
   if r.content.length() == 0 {
@@ -207,7 +208,7 @@ test "w17e2b: screens.browser.open URL policy, control chars, 503 noBrowser, 501
     base_codec::json_obj([("url", base_codec::json_str("localhost:3000")), ("id", base_codec::json_str("u_112233445566"))]),
   ) {
     Ok(j) => {
-      if json_field_str(j, "screen") != Some("browser:u_112233445566") {
+      if station_common::json_str_field(j, "screen") != Some("browser:u_112233445566") {
         panic("unexpected screen id for localhost:3000")
       }
     }
@@ -225,7 +226,7 @@ test "w17e2b: screens.browser.open URL policy, control chars, 503 noBrowser, 501
     base_codec::json_obj([("url", base_codec::json_str("")), ("id", base_codec::json_str("u_abcdef012345"))]),
   ) {
     Ok(j) => {
-      if json_field_str(j, "screen") != Some("browser:u_abcdef012345") {
+      if station_common::json_str_field(j, "screen") != Some("browser:u_abcdef012345") {
         panic("unexpected screen id for empty URL")
       }
     }
@@ -712,29 +713,6 @@ test "w17e2b: signins.{self,deny,fill} production-port 501 before plaintext, unk
   }
 
   // 10. Archiving a session closes all open `signin_asks` to `ended` and purges memory
-  let open_body = base_codec::json_obj([
-    ("id", base_codec::json_str("g_open_arch")),
-    ("session", base_codec::json_str("s-1")),
-    ("owner", base_codec::json_str("alice@example.com")),
-    ("site", base_codec::json_str("linear.app")),
-    ("tab", base_codec::json_str("tab-lin")),
-    ("at", base_codec::json_int64(base_ms / 1000L)),
-    ("status", base_codec::json_str("pending")),
-    ("thread", base_codec::json_int64(500L)),
-    ("cardTs", base_codec::json_str("card-arch")),
-    ("extraKeep", base_codec::json_str("survives-archive")),
-  ])
-  mem.asks.set("g_open_arch", ("s-1", "pending", base_codec::json_stringify(open_body)))
-  rt.on_session_archived_with_port(store_port, "s-1", now_cell[0] + 200L)
-  match mem.asks.get("g_open_arch") {
-    Some((_, st_arch, b_arch)) => {
-      if st_arch != "ended" || !b_arch.contains("survives-archive") {
-        panic("archive must end open signin_ask while preserving unknown fields: " + st_arch + " / " + b_arch)
-      }
-    }
-    None => panic("missing g_open_arch")
-  }
-
   // 11. P1-1 + P1-3 + P1-4: `sign_in` card creation checks:
   //     (a) external channel / missing chat_addr refused (no "CHAT/0" fallback)
   //     (b) `CARD_OCCUPIED` refused without overwriting

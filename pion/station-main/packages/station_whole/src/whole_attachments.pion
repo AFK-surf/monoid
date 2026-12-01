@@ -16,6 +16,7 @@ import "station_ops"
 import "station_screens"
 import "station_sessions"
 import "station_store"
+import "station_common"
 
 pub let MAX_HUB_ATTACHMENTS : Int = 20
 pub let MAX_AGENT_FILES : Int = 10
@@ -123,10 +124,7 @@ pub fn build_thread_entry_json(
   fields.push(
     (
       "target",
-      match target {
-        Some(tn) => base_codec::json_int64(tn)
-        None => base_codec::json_null()
-      },
+      jopt_i64(target),
     ),
   )
   fields.push(("ts", ts_json))
@@ -135,10 +133,7 @@ pub fn build_thread_entry_json(
   fields.push(
     (
       "text",
-      match text {
-        Some(t) => base_codec::json_str(t)
-        None => base_codec::json_null()
-      },
+      jopt_str(text),
     ),
   )
   fields.push(("attachments", attachments))
@@ -146,10 +141,7 @@ pub fn build_thread_entry_json(
   fields.push(
     (
       "declared",
-      match declared {
-        Some(d) => base_codec::json_str(d)
-        None => base_codec::json_null()
-      },
+      jopt_str(declared),
     ),
   )
   match client {
@@ -179,24 +171,11 @@ pub fn emit_thread_message_sse(
   entry_json : base_codec::Json,
   now_ms : Int64,
 ) -> Unit {
-  let ev_payload = base_codec::json_obj([
-    ("id", base_codec::json_int64(tid)),
-    ("entries", base_codec::json_arr([entry_json])),
-  ])
+  let ev_payload = base_codec::json_obj([("id", base_codec::json_int64(tid)), ("entries", base_codec::json_arr([entry_json]))])
   let ev_target = station_api::EventTarget::{
-    lang: None,
-    viewer: None,
-    device: None,
-    email: None,
+    ..station_api::EventTarget::everyone(),
     workspace: Some(ws),
-    subs: None,
-    read_only: None,
-    managers: None,
-    vault: None,
     sees_ws: Some(Some(ws)),
-    sees_session: None,
-    sees_thread: None,
-    sees_job: None,
   }
   // Never coalesce incremental `"thread"` message frames by thread ID so consecutive
   // messages replay individually (`station/src/api/events.ts:1152`).
@@ -213,19 +192,8 @@ pub fn emit_thread_change_sse(
   now_ms : Int64,
 ) -> Unit {
   let ev_target = station_api::EventTarget::{
-    lang: None,
-    viewer: None,
-    device: None,
-    email: None,
-    workspace: None,
-    subs: None,
-    read_only: None,
-    managers: None,
-    vault: None,
-    sees_ws: None,
-    sees_session: None,
+    ..station_api::EventTarget::everyone(),
     sees_thread: Some(tid.to_int()),
-    sees_job: None,
   }
   let _ = events.emit(
     "chat-changed",
@@ -240,17 +208,6 @@ pub fn emit_thread_change_sse(
 // String / UTF-8 / path helpers
 // ---------------------------------------------------------------------------
 
-fn att_bytes_slice_str(b : Bytes, start : Int, end_idx : Int) -> String {
-  if start >= end_idx || start < 0 || end_idx > b.length() {
-    return ""
-  }
-  let out = Bytes::new(end_idx - start)
-  for i in start..<end_idx {
-    out[i - start] = b[i]
-  }
-  out.to_string()
-}
-
 fn att_truncate_chars(s : String, max_chars : Int) -> String {
   if max_chars <= 0 {
     return ""
@@ -262,17 +219,13 @@ fn att_truncate_chars(s : String, max_chars : Int) -> String {
     let lead = b[i].to_int() & 0xFF
     if (lead & 0xC0) != 0x80 {
       if count == max_chars {
-        return att_bytes_slice_str(b, 0, i)
+        return station_common::slice_bytes_str(b, 0, i)
       }
       count = count + 1
     }
     i = i + 1
   }
   s
-}
-
-fn att_is_ascii_digit(ch : Int) -> Bool {
-  ch >= 48 && ch <= 57
 }
 
 fn att_strip_trailing_sep(p : String, sep : String) -> String {
@@ -316,7 +269,7 @@ fn att_truncate_utf8_bytes(s : String, max_bytes : Int) -> String {
   while cut > 0 && ((b[cut].to_int() & 0xC0) == 0x80) {
     cut = cut - 1
   }
-  att_bytes_slice_str(b, 0, cut)
+  station_common::slice_bytes_str(b, 0, cut)
 }
 
 fn att_safe_upload_basename(raw_name : String) -> String {
@@ -361,7 +314,7 @@ fn att_is_valid_ts(s : String) -> Bool {
         return false
       }
       dot = i
-    } else if !att_is_ascii_digit(c) {
+    } else if !station_common::is_ascii_digit(c) {
       return false
     }
   }
@@ -468,13 +421,9 @@ pub fn parse_quotes_from_json(given : Option[base_codec::Json]) -> Array[base_co
   out
 }
 
-pub fn probe_image_dimensions(b : Bytes) -> Option[(Int, Int)] {
-  station_sessions::parse_image_size(b)
-}
-
 fn probe_file_dimensions(fs : station_jobs::FsPort, path : String) -> Option[(Int, Int)] {
   match (fs.read_range)(path, 0L, 65536L) {
-    Some(head) => probe_image_dimensions(head)
+    Some(head) => station_sessions::parse_image_size(head)
     None => None
   }
 }
@@ -586,7 +535,7 @@ pub fn save_staged_upload(
   if !(fs.write_file_mode)(dest_path, data, 384, false) {
     return Err((500, "failed to save upload"))
   }
-  let (w_opt, h_opt) = match probe_image_dimensions(data) {
+  let (w_opt, h_opt) = match station_sessions::parse_image_size(data) {
     Some((w, h)) => (Some(w), Some(h))
     None => (None, None)
   }
@@ -623,21 +572,6 @@ fn att_is_valid_upload_part_id(id : String) -> Bool {
   for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF
     let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
-fn att_is_valid_sha256_hex(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != 64 {
-    return false
-  }
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
     if !ok {
       return false
     }
@@ -684,7 +618,7 @@ pub fn save_staged_upload_part(
     return Err((413, "upload part too large"))
   }
   match sha256_opt {
-    Some(sh) => if !att_is_valid_sha256_hex(sh) { return Err((400, "invalid sha256")) }
+    Some(sh) => if !station_jobs::is_hex64(sh) { return Err((400, "invalid sha256")) }
     None => ()
   }
   match parts_state.assembled.get(id) {
@@ -810,10 +744,7 @@ pub fn resolve_hub_message_attachments(
   let out : Array[AttachmentItem] = []
   for i in 0..<limit {
     let item = arr[i]
-    let raw_path = match base_codec::json_get(item, "path") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let raw_path = station_common::json_str_field(item, "path").unwrap_or("")
     let mut path = att_clean_path(raw_path, sep)
     if path.length() == 0 {
       return Err("attachment file was not uploaded to this station")
@@ -992,7 +923,7 @@ pub fn attach_agent_files(
         if !(fs.write_file_mode)(dest_path, bytes, 384, false) {
           return Err("failed to copy attachment: " + given)
         }
-        match probe_image_dimensions(bytes) {
+        match station_sessions::parse_image_size(bytes) {
           Some((w, h)) => {
             w_opt = Some(w)
             h_opt = Some(h)

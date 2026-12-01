@@ -202,6 +202,21 @@ test "Wave B3b R5: Comma index ask timeout cleans comma_index_asks, resets infli
   }
 }
 
+pub fn ConnectsCallbacks::noop() -> ConnectsCallbacks {
+  ConnectsCallbacks::{
+    on_event: fn(_cid : String, _p : station_connects::ConnectPlatform, _ev : station_connects::ChatEvent, on_done : (Bool) -> Unit) -> Unit {
+      on_done(false)
+    },
+    on_card_answer: fn(_cid : String, _ans : station_connects::FeishuCardAnswer, on_done : (Bool) -> Unit) -> Unit {
+      on_done(false)
+    },
+    on_interactive: fn(_cid : String, _eid : String, _payload : base_codec::Json, on_done : (Bool) -> Unit) -> Unit {
+      on_done(false)
+    },
+    on_disconnect: fn(_cid : String, _reason : String) -> Unit {},
+  }
+}
+
 test "ConnectsOsRuntime::comma_task_memory defaults omitted/offline Comma Tasks to Some(\"\") and returns None for non-Comma sessions" {
   let mem = station_ops::MemFs::new()
   let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})

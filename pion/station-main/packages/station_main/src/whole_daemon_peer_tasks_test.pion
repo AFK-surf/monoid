@@ -61,7 +61,7 @@ fn w17f1_daemon_test_core(
     rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   }
   let drive_fs = station_screens::MemDriveFs::new().fs()
-  station_whole::WholeCore::init_pre_handover_with_deps(
+  test_init_pre_handover_with_deps(
     cfg,
     drive_fs,
     None,
