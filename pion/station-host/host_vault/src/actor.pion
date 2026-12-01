@@ -40,10 +40,17 @@ fn write_indexes(path : String, queue : Channel[Prepare], ready : Channel[Bool])
   let installed = ensure_vault_use_index_schema(db).is_ok()
   let _ = ready.send(installed)
   if installed {
+    let mut checked_triggers = false
     while true {
       let req = match queue.recv() {
         None => break
         Some(req) => req
+      }
+      if !checked_triggers {
+        match db.tx(upgrade_lookup_triggers) {
+          Ok(_) => checked_triggers = true
+          Err(e) => { let _ = req.done.send(sql_db::is_busy(e)); continue }
+        }
       }
       let step = builders_vault::backfill_use_preparation(db, base_codec::json_str(req.ws))
       let retryable = match step {

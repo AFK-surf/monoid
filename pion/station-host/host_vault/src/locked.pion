@@ -180,7 +180,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
         return Err(Refused(403, "a vault member must sign this grant"))
       }
       let checked = verify_grant(g, r, box, item, now)?
-      match tx.run("UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
+      match write_request(tx, "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
         Ok(1) => Ok(checked)
         _ => Err(Storage)
       }

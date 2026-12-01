@@ -61,6 +61,29 @@ pub fn VaultActor::release_locked(self : VaultActor, caller : Caller, home : Str
   })
 }
 
+// The member door supplies the verified workspace lock and viewer. The vault
+// membership comes from the current vault row, even if its item has gone.
+pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String, lock : vault::LockView, id : String) -> Result[Bool, GrantError] {
+  if !valid_workspace(ws) || lock.ws != ws || !lock.members.contains(viewer) {
+    return Err(Refused(403, "workspace membership required"))
+  }
+  with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Bool, GrantError] {
+    let key = held_key(ws, id)
+    let lease = match entries.get(key) { Some(Granted(g, _, _)) => g; _ => return Ok(false) }
+    let row = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(lease.vault)]) {
+      Ok(Some(r)) => r
+      Ok(None) => return Err(Refused(403, "vault membership required"))
+      Err(_) => return Err(Storage)
+    }
+    let body = from_row(row, "body")?
+    if base_codec::json_get(body, "deleted") is Some(Bool(true)) || !arr(body, "members").contains(viewer) {
+      return Err(Refused(403, "vault membership required"))
+    }
+    entries.remove(key)
+    Ok(true)
+  })
+}
+
 // Member denial applies only to a pending use request. The same signed denial
 // cannot withdraw a grant that has already won the transaction.
 pub fn VaultActor::deny_locked(self : VaultActor, ws : String, viewer : String, lock : vault::LockView, d : base_codec::Json) -> Result[Unit, GrantError] {
@@ -81,7 +104,7 @@ pub fn VaultActor::deny_locked(self : VaultActor, ws : String, viewer : String, 
       if !lock.members.contains(viewer) || !members.contains(viewer) || !signer_allowed(lock, members, d, "stillfail-vault-deny/1") {
         return Err(Refused(403, "a vault member must sign this denial"))
       }
-      match tx.run("UPDATE vault_requests SET status='denied',body=json_set(body,'$.status','denied') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
+      match write_request(tx, "UPDATE vault_requests SET status='denied',body=json_set(body,'$.status','denied') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
         Ok(1) => Ok(())
         _ => Err(Storage)
       }

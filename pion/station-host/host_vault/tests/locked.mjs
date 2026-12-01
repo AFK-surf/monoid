@@ -32,8 +32,8 @@ try {
     seen.push(request);
   }
   assert.equal((await ended)[0], 0);
-  assert.equal(seen.length, 4);
-  console.log("Node-signed fixed, idle, one-use and denied grants passed");
+  assert.equal(seen.length, 5);
+  console.log("Node-signed fixed, idle, one-use, denied and member-revoked grants passed");
 } finally {
   child.stdin.end();
   if (child.exitCode === null && child.signalCode === null) child.kill();

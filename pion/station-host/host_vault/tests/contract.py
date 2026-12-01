@@ -45,6 +45,24 @@ def seed(path, key, rsa):
             db.execute("INSERT INTO vault_plain VALUES('team',?,?,1,?)", (item, body["owner"], json.dumps(body)))
 
 
+def install_node_lookup_triggers(db):
+    # Keep the Node handover fixture even after Node itself upgrades the triggers.
+    for name, event, previous in (("add", "INSERT", "NEW"), ("change", "UPDATE", "OLD")):
+        db.execute(f"DROP TRIGGER vault_use_lookup_{name}")
+        db.execute(f"""CREATE TRIGGER vault_use_lookup_{name} AFTER {event} ON vault_requests BEGIN
+            DELETE FROM vault_use_lookup WHERE ws = {previous}.ws AND id = {previous}.id;
+            INSERT OR REPLACE INTO vault_use_lookup
+              SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at')
+              WHERE NEW.status IN ('granted', 'denied') AND json_extract(NEW.body, '$.save') IS NULL;
+            END;""")
+
+
+def guarded_lookups(db):
+    return db.execute("""SELECT count(*) FROM sqlite_schema WHERE type='trigger'
+                         AND name IN ('vault_use_lookup_add','vault_use_lookup_change')
+                         AND instr(sql,'json_valid') > 0""").fetchone()[0]
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="vault-host-") as tmp:
         root = Path(tmp)
@@ -63,15 +81,20 @@ def main():
             items = [r["item"] for r in json.loads(read_all(client))["uses"]]
             assert len(items) == 73 and items.count("duplicate-key") == 1 and items.count("old-use") == 72
         with sqlite3.connect(db) as writer:
+            with writer:
+                install_node_lookup_triggers(writer)
+            assert guarded_lookups(writer) == 0
             writer.execute("BEGIN IMMEDIATE")
             with host(binary, db, root, "history", "hot") as (client, _, _):
                 client.sendall(b"GET /vault/uses HTTP/1.1\r\nHost: localhost\r\n\r\n")
                 assert read_head(client).startswith(b"HTTP/1.1 200 ")
                 assert len(json.loads(read_all(client))["uses"]) == 73
+            assert guarded_lookups(writer) == 0
             writer.rollback()
         subprocess.run([binary, db], cwd=root, check=True, timeout=30)
         print("SQLite history, archived tokens and concurrent grant lifecycle passed")
         with sqlite3.connect(db) as sql:
+            assert guarded_lookups(sql) == 2
             sql.execute("INSERT INTO vaults VALUES('team','shared',0,?)", (json.dumps({"members": ["alice"]}),))
             sql.execute("INSERT INTO vault_items VALUES('team','shared','api',0,?)",
                         (json.dumps({"listing": {"kind": "token", "modes": ["env"], "hosts": []}}),))

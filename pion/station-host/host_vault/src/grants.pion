@@ -141,7 +141,7 @@ fn insert_request(tx : sql_db::Db, ws : String, session : String, vault_id : Str
   let sql = "INSERT INTO vault_requests(ws,id,session,status,body) SELECT ?1,?2,?3,'pending',?4 " +
   "WHERE NOT EXISTS (SELECT 1 FROM vault_grants WHERE ws=?1 AND id=?2) ON CONFLICT(ws,id) DO NOTHING"
   let body = base_codec::json_stringify(base_codec::json_obj(fields))
-  match tx.run(sql, [text(ws), text(q.id), text(session), text(body)]) {
+  match write_request(tx, sql, [text(ws), text(q.id), text(session), text(body)]) {
     Ok(1) => Ok(())
     Ok(_) => Err(Refused(409, "request already exists"))
     Err(_) => Err(Storage)
@@ -198,7 +198,7 @@ pub fn decide_plain(db : sql_db::Db, ws : String, home : String, member_email : 
       _ => true
     }
     let status = if approved { "granted" } else { "denied" }
-    match tx.run("UPDATE vault_requests SET status=?,body=json_set(body,'$.status',?) WHERE ws=? AND id=? AND status='pending'", [text(status), text(status), text(ws), text(id)]) {
+    match write_request(tx, "UPDATE vault_requests SET status=?,body=json_set(body,'$.status',?) WHERE ws=? AND id=? AND status='pending'", [text(status), text(status), text(ws), text(id)]) {
       Ok(1) => ()
       _ => return Err(Storage)
     }
