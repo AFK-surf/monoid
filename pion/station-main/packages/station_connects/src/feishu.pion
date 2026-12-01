@@ -635,10 +635,10 @@ pub fn feishu_rewrite_at_tags(md : String) -> String {
   while pos < n {
     let idx = str_index_of(md, needle, pos)
     if idx < 0 {
-      sb.write_string(str_slice(md, pos, n))
+      sb.write_string(station_common::slice_bytes_str((md).to_bytes(), pos, n))
       break
     }
-    sb.write_string(str_slice(md, pos, idx))
+    sb.write_string(station_common::slice_bytes_str((md).to_bytes(), pos, idx))
     let mut j = idx + nlen
     let quote = if j < n && ((raw[j].to_int() & 0xFF) == 34 || (raw[j].to_int() & 0xFF) == 39) {
       let q = raw[j].to_int() & 0xFF
@@ -661,7 +661,7 @@ pub fn feishu_rewrite_at_tags(md : String) -> String {
     }
     if id_end > id_start && j < n && (raw[j].to_int() & 0xFF) == 62 {
       sb.write_string("<at user_id=\"")
-      sb.write_string(str_slice(md, id_start, id_end))
+      sb.write_string(station_common::slice_bytes_str((md).to_bytes(), id_start, id_end))
       sb.write_string("\">")
       pos = j + 1
     } else {
@@ -719,22 +719,22 @@ pub fn feishu_parse_resource_url(url : String) -> Option[FeishuResource] {
   if !station_common::str_has_prefix(url, "feishu:") {
     return None
   }
-  let rest = str_slice(url, 7, url.to_bytes().length())
+  let rest = station_common::slice_bytes_str((url).to_bytes(), 7, url.to_bytes().length())
   let c1 = str_index_of(rest, ":", 0)
   if c1 <= 0 {
     return None
   }
-  let kind = str_slice(rest, 0, c1)
+  let kind = station_common::slice_bytes_str((rest).to_bytes(), 0, c1)
   if kind != "image" && kind != "file" {
     return None
   }
-  let rest2 = str_slice(rest, c1 + 1, rest.to_bytes().length())
+  let rest2 = station_common::slice_bytes_str((rest).to_bytes(), c1 + 1, rest.to_bytes().length())
   let c2 = str_index_of(rest2, ":", 0)
   if c2 <= 0 {
     return None
   }
-  let msg = str_slice(rest2, 0, c2)
-  let key = str_slice(rest2, c2 + 1, rest2.to_bytes().length())
+  let msg = station_common::slice_bytes_str((rest2).to_bytes(), 0, c2)
+  let key = station_common::slice_bytes_str((rest2).to_bytes(), c2 + 1, rest2.to_bytes().length())
   if msg == "" || key == "" {
     return None
   }
@@ -993,7 +993,7 @@ pub fn feishu_parse_message(
                   let lang = station_common::ascii_lower(json_str_or(el, "language"))
                   let raw_code = json_str_or(el, "text")
                   let code = if station_common::str_has_suffix(raw_code, "\n") {
-                    str_slice(raw_code, 0, raw_code.to_bytes().length() - 1)
+                    station_common::slice_bytes_str((raw_code).to_bytes(), 0, raw_code.to_bytes().length() - 1)
                   } else {
                     raw_code
                   }
@@ -1337,7 +1337,7 @@ fn parse_service_id_from_url(url : String) -> Int {
   let start = idx + key.to_bytes().length()
   let amp = str_index_of(url, "&", start)
   let end = if amp < 0 { url.to_bytes().length() } else { amp }
-  match base_codec::parse_int64_str(str_slice(url, start, end)) {
+  match base_codec::parse_int64_str(station_common::slice_bytes_str((url).to_bytes(), start, end)) {
     Some(v) => v.to_int()
     None => 0
   }

@@ -1,13 +1,10 @@
-// The station's one copy of small byte, string and JSON helpers. A package that needs one imports it from here
-// rather than writing its own (pion/station-main/AGENTS.md, Anti-bloat rules). Strings are handled as UTF-8 bytes:
-// only ASCII is folded, trimmed or classified, so any other byte passes through unchanged.
+// The station's one copy of small byte, string and JSON helpers (pion/station-main/AGENTS.md, Anti-bloat rules).
+// Strings are handled as UTF-8 bytes: only ASCII is folded, trimmed or classified; other bytes pass through unchanged.
 
 import "base_codec"
 
 /// Whether `b` (a byte as `Int`) is `0`..`9`.
-pub fn is_ascii_digit(b : Int) -> Bool {
-  b >= 0x30 && b <= 0x39
-}
+pub fn is_ascii_digit(b : Int) -> Bool { b >= 0x30 && b <= 0x39 }
 
 /// Whether `b` is an ASCII letter or digit.
 pub fn is_ascii_alnum(b : Int) -> Bool {
@@ -16,15 +13,10 @@ pub fn is_ascii_alnum(b : Int) -> Bool {
 
 /// The value of hex digit `b` (either case), or `-1`.
 pub fn hex_val(b : Int) -> Int {
-  if is_ascii_digit(b) {
-    b - 0x30
-  } else if b >= 0x41 && b <= 0x46 {
-    b - 0x41 + 10
-  } else if b >= 0x61 && b <= 0x66 {
-    b - 0x61 + 10
-  } else {
-    -1
-  }
+  if is_ascii_digit(b) { b - 0x30 }
+  else if b >= 0x41 && b <= 0x46 { b - 0x41 + 10 }
+  else if b >= 0x61 && b <= 0x66 { b - 0x61 + 10 }
+  else { -1 }
 }
 
 fn is_ascii_space(b : Int) -> Bool {
@@ -35,16 +27,11 @@ fn is_ascii_space(b : Int) -> Bool {
 pub fn bytes_slice(b : Bytes, start : Int, end : Int) -> Bytes {
   let lo = if start < 0 { 0 } else { start }
   let hi = if end > b.length() { b.length() } else { end }
-  if lo >= hi {
-    return Bytes::new(0)
-  }
-  b.slice(lo, hi)
+  if lo >= hi { Bytes::new(0) } else { b.slice(lo, hi) }
 }
 
 /// `b[start, end)` (clamped as `bytes_slice`) as a `String`, bytes kept as they are.
-pub fn slice_bytes_str(b : Bytes, start : Int, end : Int) -> String {
-  bytes_slice(b, start, end).to_string()
-}
+pub fn slice_bytes_str(b : Bytes, start : Int, end : Int) -> String { bytes_slice(b, start, end).to_string() }
 
 /// `s` with ASCII `A`..`Z` lowered; other bytes unchanged.
 pub fn ascii_lower(s : String) -> String {
@@ -52,11 +39,7 @@ pub fn ascii_lower(s : String) -> String {
   let sb = StringBuilder::with_capacity(raw.length())
   for i in 0..<raw.length() {
     let c = raw[i].to_int() & 0xFF
-    if c >= 0x41 && c <= 0x5A {
-      sb.write_byte((c + 32).to_byte())
-    } else {
-      sb.write_byte(raw[i])
-    }
+    sb.write_byte(if c >= 0x41 && c <= 0x5A { (c + 32).to_byte() } else { raw[i] })
   }
   sb.to_string()
 }
@@ -66,32 +49,19 @@ pub fn trim_ascii(s : String) -> String {
   let raw = s.to_bytes()
   let mut lo = 0
   let mut hi = raw.length()
-  while lo < hi && is_ascii_space(raw[lo].to_int() & 0xFF) {
-    lo = lo + 1
-  }
-  while hi > lo && is_ascii_space(raw[hi - 1].to_int() & 0xFF) {
-    hi = hi - 1
-  }
-  if lo == 0 && hi == raw.length() {
-    return s
-  }
-  slice_bytes_str(raw, lo, hi)
+  while lo < hi && is_ascii_space(raw[lo].to_int() & 0xFF) { lo = lo + 1 }
+  while hi > lo && is_ascii_space(raw[hi - 1].to_int() & 0xFF) { hi = hi - 1 }
+  if lo == 0 && hi == raw.length() { s } else { slice_bytes_str(raw, lo, hi) }
 }
 
 /// Whether `needle` occurs in `hay` (always for an empty `needle`).
-pub fn str_contains(hay : String, needle : String) -> Bool {
-  needle == "" || hay.contains(needle)
-}
+pub fn str_contains(hay : String, needle : String) -> Bool { needle == "" || hay.contains(needle) }
 
 /// Whether `s` starts with `prefix`.
-pub fn str_has_prefix(s : String, prefix : String) -> Bool {
-  prefix == "" || s.starts_with(prefix)
-}
+pub fn str_has_prefix(s : String, prefix : String) -> Bool { prefix == "" || s.starts_with(prefix) }
 
 /// Whether `s` ends with `suffix`.
-pub fn str_has_suffix(s : String, suffix : String) -> Bool {
-  suffix == "" || s.ends_with(suffix)
-}
+pub fn str_has_suffix(s : String, suffix : String) -> Bool { suffix == "" || s.ends_with(suffix) }
 
 /// Whether two optional strings are both absent or both present and equal.
 pub fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
@@ -114,32 +84,20 @@ pub fn opt_str_is(a : Option[String], b : String) -> Bool {
 pub fn join_strings(parts : Array[String], sep : String) -> String {
   let sb = StringBuilder::new()
   for i in 0..<parts.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
+    if i > 0 { sb.write_string(sep) }
     sb.write_string(parts[i])
   }
   sb.to_string()
 }
 
-/// ECMA-262 `encodeURIComponent` over `s`'s UTF-8 bytes: ASCII letters, digits and `-_.!~*'()` are kept, every other
-/// byte becomes `%XX` (upper-case hex).
+/// ECMA-262 `encodeURIComponent` over `s`'s UTF-8 bytes: ASCII letters, digits and `-_.!~*'()` kept, others `%XX`.
 pub fn encode_uri_component(s : String) -> String {
   let raw = s.to_bytes()
   let hex = "0123456789ABCDEF".to_bytes()
   let sb = StringBuilder::with_capacity(raw.length())
   for i in 0..<raw.length() {
     let c = raw[i].to_int() & 0xFF
-    let kept = is_ascii_alnum(c) ||
-    c == 0x2D ||
-    c == 0x5F ||
-    c == 0x2E ||
-    c == 0x21 ||
-    c == 0x7E ||
-    c == 0x2A ||
-    c == 0x27 ||
-    c == 0x28 ||
-    c == 0x29
+    let kept = is_ascii_alnum(c) || c == 0x2D || c == 0x5F || c == 0x2E || c == 0x21 || c == 0x7E || c == 0x2A || c == 0x27 || c == 0x28 || c == 0x29
     if kept {
       sb.write_byte(raw[i])
     } else {
@@ -167,16 +125,11 @@ pub fn json_bool_field(obj : base_codec::Json, key : String) -> Option[Bool] {
   }
 }
 
-// Whether `raw` is a plain decimal integer: `-`? then digits.
 fn is_plain_integer(raw : String) -> Bool {
   let start = if raw.starts_with("-") { 1 } else { 0 }
-  if start >= raw.length() {
-    return false
-  }
+  if start >= raw.length() { return false }
   for i in start..<raw.length() {
-    if !is_ascii_digit(raw.code_unit_at(i)) {
-      return false
-    }
+    if !is_ascii_digit(raw.code_unit_at(i)) { return false }
   }
   true
 }
@@ -185,36 +138,23 @@ fn json_int64_impl(obj : base_codec::Json, key : String, strict : Bool) -> Optio
   match base_codec::json_get(obj, key) {
     Some(base_codec::Json::Num(d, raw)) =>
     if is_plain_integer(raw) {
-      // (base_codec::parse_int64_str wraps past 19 digits or Int64's ends: those are refused first)
       let neg = raw.starts_with("-")
       let digits = if neg { raw.slice(1, raw.length()) } else { raw }
       let most = if neg { "9223372036854775808" } else { "9223372036854775807" }
-      if digits.length() > 19 || (digits.length() == 19 && digits > most) {
-        None
-      } else {
-        base_codec::parse_int64_str(raw)
-      }
+      if digits.length() > 19 || (digits.length() == 19 && digits > most) { None } else { base_codec::parse_int64_str(raw) }
     } else if d.is_finite() && d >= -9223372036854775808.0 && d < 9223372036854775808.0 {
       let n = d.to_int64()
       if !strict || n.to_double() == d { Some(n) } else { None }
-    } else {
-      None
-    }
+    } else { None }
     _ => None
   }
 }
 
-/// Field `key` of object `obj` when it is a number that fits Int64: exact from its source text when that is a plain
-/// integer (beyond 2^53 too), else its `Double` truncated. Out of range or not finite: `None`.
-pub fn json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
-  json_int64_impl(obj, key, false)
-}
+/// Field `key` of object `obj` when it is a number that fits `Int64` (exact for plain integers, else truncated `Double`).
+pub fn json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] { json_int64_impl(obj, key, false) }
 
-/// Field `key` of object `obj` when it is an exact integer that fits `Int64`
-/// (rejecting non-integer floats, NaN/Inf, and out-of-range values).
-pub fn json_strict_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
-  json_int64_impl(obj, key, true)
-}
+/// Field `key` of object `obj` when it is an exact integer that fits `Int64` (rejects floats, NaN/Inf, out-of-range).
+pub fn json_strict_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] { json_int64_impl(obj, key, true) }
 
 /// Split `s` on every occurrence of single-byte delimiter `delim` (ASCII `0..=127`).
 pub fn split_by_byte(s : String, delim : Int) -> Array[String] {
@@ -235,20 +175,13 @@ pub fn split_by_byte(s : String, delim : Int) -> Array[String] {
 /// Field `key` of object `obj` when it is a number that fits `Int` (32 bits), as `json_int64_field` reads it.
 pub fn json_int_field(obj : base_codec::Json, key : String) -> Option[Int] {
   match json_int64_field(obj, key) {
-    Some(v) =>
-    if v >= -2147483648L && v <= 2147483647L {
-      Some(v.to_int())
-    } else {
-      None
-    }
+    Some(v) => if v >= -2147483648L && v <= 2147483647L { Some(v.to_int()) } else { None }
     None => None
   }
 }
 
 /// Whether `b` is a lowercase ASCII hex digit (`0`..`9` or `a`..`f`).
-pub fn is_lower_hex_byte(b : Int) -> Bool {
-  is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)
-}
+pub fn is_lower_hex_byte(b : Int) -> Bool { is_ascii_digit(b) || (b >= 0x61 && b <= 0x66) }
 
 /// Whether `s` consists only of lowercase ASCII hex digits (and has `expected_len` bytes when `expected_len >= 0`).
 pub fn is_lower_hex_len(s : String, expected_len : Int) -> Bool {

@@ -1830,3 +1830,21 @@ test "comma_peer_from_frame distinguishes CFT vs personal Comma and updates Comm
   debug_assert(opt_str_eq(c.peer_info.tenant_name, Some("Acme Org")), "connector stored tenant_name")
   debug_assert(opt_str_eq(c.peer_info.group_name, Some("Core Swarm")), "connector stored group_name")
 }
+
+test "split_for_slack splits at paragraph boundaries" {
+  let parts = split_for_slack("para1\n\npara2\n\npara3", 10)
+  debug_assert(parts.length() == 3 && parts[0] == "para1" && parts[2] == "para3", "split at paragraphs")
+}
+
+test "InboundDedupe: re-inserted key after TTL is not wiped by old order eviction" {
+  let dedupe = InboundDedupe::new(2, i64(1000))
+  debug_assert(!dedupe.is_duplicate("k1", i64(100)), "k1 fresh at 100")
+  dedupe.remember("k1", i64(100))
+  debug_assert(!dedupe.is_duplicate("k2", i64(500)), "k2 fresh at 500")
+  dedupe.remember("k2", i64(500))
+  // k1 expires at 1100; re-remember k1 at 1200 (order now has old k1, k2, new k1 -> prune drops old k1)
+  debug_assert(!dedupe.is_duplicate("k1", i64(1200)), "k1 expired at 1200")
+  dedupe.remember("k1", i64(1200))
+  // k1 MUST still be deduplicated at 1300!
+  debug_assert(dedupe.is_duplicate("k1", i64(1300)), "new k1 must not be wiped by old entry eviction")
+}

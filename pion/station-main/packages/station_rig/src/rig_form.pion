@@ -23,6 +23,14 @@ pub struct Timeout {
   pub seconds : Int64
 }
 
+///| Until when a grant signed at `at` holds at the latest: a fixed one its length, an idle one 30 days.
+pub fn latest(at : Int64, timeout : Timeout) -> Int64 {
+  match timeout.kind {
+    TimeoutKind::Fixed => at + timeout.seconds
+    TimeoutKind::Idle => at + timeout_max
+  }
+}
+
 pub fn timeout_default() -> Timeout {
   Timeout::{ kind: TimeoutKind::Idle, seconds: 3600.to_int64() }
 }

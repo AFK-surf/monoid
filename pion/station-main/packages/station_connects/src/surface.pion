@@ -21,6 +21,7 @@ pub let MAX_BACKOFF_MS : Int64 = 60000.to_int64()
 // String / byte utilities (pure Pion, zero external regex dependency)
 // ---------------------------------------------------------------------------
 
+/// Compat export retained for `station_main` callers; `station_connects` calls `station_common::slice_bytes_str` directly.
 pub fn str_slice(s : String, start : Int, end : Int) -> String {
   station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
@@ -62,10 +63,10 @@ pub fn str_replace_all(s : String, needle : String, replacement : String) -> Str
   while pos <= n {
     let idx = str_index_of(s, needle, pos)
     if idx < 0 {
-      sb.write_string(str_slice(s, pos, n))
+      sb.write_string(station_common::slice_bytes_str((s).to_bytes(), pos, n))
       break
     }
-    sb.write_string(str_slice(s, pos, idx))
+    sb.write_string(station_common::slice_bytes_str((s).to_bytes(), pos, idx))
     sb.write_string(replacement)
     pos = idx + nlen
   }
@@ -82,7 +83,7 @@ pub fn str_trim_end(s : String) -> String {
   while b > 0 && is_ascii_ws(raw[b - 1].to_int() & 0xFF) {
     b = b - 1
   }
-  str_slice(s, 0, b)
+  station_common::slice_bytes_str((s).to_bytes(), 0, b)
 }
 
 pub fn str_split(s : String, sep : String) -> Array[String] {
@@ -97,10 +98,10 @@ pub fn str_split(s : String, sep : String) -> Array[String] {
   while true {
     let idx = str_index_of(s, sep, pos)
     if idx < 0 {
-      out.push(str_slice(s, pos, n))
+      out.push(station_common::slice_bytes_str((s).to_bytes(), pos, n))
       break
     }
-    out.push(str_slice(s, pos, idx))
+    out.push(station_common::slice_bytes_str((s).to_bytes(), pos, idx))
     pos = idx + slen
   }
   out
@@ -472,7 +473,7 @@ pub fn utf8_code_points(s : String) -> Array[String] {
       4
     }
     let end = if i + step > n { n } else { i + step }
-    out.push(str_slice(s, i, end))
+    out.push(station_common::slice_bytes_str((s).to_bytes(), i, end))
     i = end
   }
   out

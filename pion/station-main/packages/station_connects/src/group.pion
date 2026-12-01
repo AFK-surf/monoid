@@ -474,8 +474,8 @@ pub fn SseLines::feed(self : SseLines, chunk : String) -> Array[SseEvent] {
     if end < 0 {
       break
     }
-    let block = str_slice(self.carry, 0, end)
-    self.carry = str_slice(self.carry, end + 2, self.carry.to_bytes().length())
+    let block = station_common::slice_bytes_str((self.carry).to_bytes(), 0, end)
+    self.carry = station_common::slice_bytes_str((self.carry).to_bytes(), end + 2, self.carry.to_bytes().length())
     let mut ev = ""
     let data_lines : Array[String] = []
     let mut ev_id : Option[String] = None
@@ -489,10 +489,10 @@ pub fn SseLines::feed(self : SseLines, chunk : String) -> Array[SseEvent] {
       let (field, fval) = if colon < 0 {
         (line, "")
       } else {
-        let f = str_slice(line, 0, colon)
-        let raw_v = str_slice(line, colon + 1, line.to_bytes().length())
+        let f = station_common::slice_bytes_str((line).to_bytes(), 0, colon)
+        let raw_v = station_common::slice_bytes_str((line).to_bytes(), colon + 1, line.to_bytes().length())
         let v = if station_common::str_has_prefix(raw_v, " ") {
-          str_slice(raw_v, 1, raw_v.to_bytes().length())
+          station_common::slice_bytes_str((raw_v).to_bytes(), 1, raw_v.to_bytes().length())
         } else {
           raw_v
         }
@@ -1336,8 +1336,8 @@ pub fn GroupConnector::download_file(
   if slash <= 0 {
     return Err("the anchor does not give its contents")
   }
-  let space = str_slice(raw_url, 0, slash)
-  let sha = str_slice(raw_url, slash + 1, raw_url.to_bytes().length())
+  let space = station_common::slice_bytes_str((raw_url).to_bytes(), 0, slash)
+  let sha = station_common::slice_bytes_str((raw_url).to_bytes(), slash + 1, raw_url.to_bytes().length())
   if space == "" || sha == "" {
     return Err("the anchor does not give its contents")
   }

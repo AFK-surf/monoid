@@ -1034,3 +1034,121 @@ test "station_cloud_origin_route_manager_gate" {
   assert(ok.status == 200)
   assert(called.length() == 1 && called[0] == "network.station.cloud_origin")
 }
+
+test "events_log_after_and_stream_resume" {
+  let hub = EventsHub::new("deadbeef", EventKeeps::default())
+  let viewer = test_viewer_owner("a@example.com", "ws-1")
+
+  // Emit an event and verify `of_key` deduplication.
+  let _ = hub.emit("overview", base_codec::json_obj([("v", base_codec::json_int(1))]), EventTarget::everyone(), 1000L, Some("ov"))
+  let _ = hub.emit("overview", base_codec::json_obj([("v", base_codec::json_int(2))]), EventTarget::everyone(), 1001L, Some("ov"))
+  assert(hub.log.after("deadbeef.0").length() == 1)
+
+  let opened = hub.open_stream(viewer, Lang::Zh, EventsOpenOptions::{
+    host: false,
+    since: Some("deadbeef.0"),
+    brief: false,
+    running: true,
+    spare: None,
+    held_keys: ["s1"],
+    supports_live_rates: true,
+    overview_patch: false,
+  })
+  assert(opened.resumed)
+  assert(station_common::opt_str_is(opened.head, "deadbeef.2"))
+  assert(hub.disconnect(opened.client_id))
+}
+
+test "feedback_build_notice_report_and_scrub_home_path" {
+  assert(is_failure_notice_entry("station", "⚠️ Turn failed"))
+  assert(!is_failure_notice_entry("person", "⚠️ Turn failed"))
+  assert(scrub_home_path("open /home/alice/repo/a.txt", "/home/alice") == "open ~/repo/a.txt")
+
+  let report = build_notice_report(NoticeReportInput::{
+    thread_id: 7,
+    thread_channel: "CHAT",
+    thread_ts: "123.456",
+    entry_n: 3,
+    entry_text: "⚠️ runtime exited with code 1",
+    entry_at_ms: 1700000000000L,
+    session_key: Some("s1"),
+    session_ws: Some("ws-1"),
+    session_runtime: Some("claude"),
+    session_profile: Some("p1"),
+    session_model: Some("claude-opus-5-5"),
+    turn_detail: Some("exit code 1"),
+    viewer_name: "Alice",
+    viewer_email: "alice@example.com",
+    os: "linux",
+    arch: "x86_64",
+    log_tail: Some("2026-11-26 ERROR agents::claude crash in /home/alice/x"),
+    home: "/home/alice",
+  })
+  let rep_str = base_codec::json_stringify(report)
+  assert(rep_str.index_of("~/x") >= 0)
+  assert(rep_str.index_of("/home/alice") < 0)
+}
+
+test "overview_debounce_memo_patch_and_legacy_counts_coalesce" {
+  let ov1 = base_codec::json_obj([
+    ("machine", base_codec::json_obj([("cpu", base_codec::json_int(10))])),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(0)), ("warm", base_codec::json_int(0))])),
+    ("disk", base_codec::json_obj([("freeBytes", base_codec::json_int64(5000000000L)), ("totalBytes", base_codec::json_int64(100000000000L))])),
+    ("copies", base_codec::json_obj([("to", base_codec::json_int(10)), ("chats", base_codec::json_int(2)), ("keepers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("k1")), ("to", base_codec::json_int(10)), ("at", base_codec::json_int64(600000L))])]))])),
+  ])
+  let ov2 = base_codec::json_obj([
+    ("machine", base_codec::json_obj([("cpu", base_codec::json_int(99))])),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(1)), ("warm", base_codec::json_int(0))])),
+    ("disk", base_codec::json_obj([("freeBytes", base_codec::json_int64(5000000000L)), ("totalBytes", base_codec::json_int64(100000000000L))])),
+    ("copies", base_codec::json_obj([("to", base_codec::json_int(12)), ("chats", base_codec::json_int(5)), ("keepers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("k1")), ("to", base_codec::json_int(12)), ("at", base_codec::json_int64(700000L))])]))])),
+  ])
+  let fallback_keys = overview_changed_keys(base_codec::json_stringify(ov1), base_codec::json_stringify(ov2))
+  assert(fallback_keys.length() >= 1 && station_common::str_array_contains(fallback_keys, "counts"))
+
+  // #9013 + #9020: per-device overview-patch streaming + fire_overview_soon.
+  let hub = EventsHub::new("abcd0001", EventKeeps::default())
+  let dev_patch = Viewer::{ ..test_viewer_owner("u@example.com", "ws-1"), device: Some("dev-patch") }
+  let dev_legacy = Viewer::{ ..test_viewer_owner("u@example.com", "ws-1"), device: Some("dev-legacy") }
+  let c_patch = hub.open_stream(dev_patch, Lang::Zh, EventsOpenOptions::{
+    host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: true,
+  })
+  let c_legacy = hub.open_stream(dev_legacy, Lang::Zh, EventsOpenOptions::{
+    host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: false,
+  })
+
+  // Initial broadcast sends full `overview` to both devices.
+  hub.overview_changed("init")
+  let st1 = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov1) })
+  assert(st1.pushed == 2 && st1.patched == 0 && st1.initial == 2)
+  match hub.get_client(c_patch.client_id) {
+    Some(c) => {
+      let frames = c.drain_outbox()
+      assert(frames.length() == 1 && frames[0].index_of("event: overview\n") >= 0)
+    }
+    None => panic("missing patch client")
+  }
+  match hub.get_client(c_legacy.client_id) {
+    Some(c) => {
+      let frames = c.drain_outbox()
+      assert(frames.length() == 1 && frames[0].index_of("event: overview\n") >= 0)
+    }
+    None => panic("missing legacy client")
+  }
+
+  // #9020 + #9059: counts-only change sends `overview-patch` to opted-in client and defers legacy client to 30s.
+  hub.overview_changed("counts")
+  let _ = hub.fire_overview_soon(11000L)
+  let st2 = hub.flush_overviews(11000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov2) })
+  assert(st2.pushed == 1 && st2.patched == 1 && st2.suppressed == 1)
+  match hub.get_client(c_patch.client_id) {
+    Some(c) => {
+      let frames = c.drain_outbox()
+      assert(frames.length() == 1 && frames[0].index_of("event: overview-patch\n") >= 0 && frames[0].index_of("\"counts\"") >= 0 && frames[0].index_of("\"machine\"") >= 0)
+    }
+    None => panic("missing patch client")
+  }
+  match hub.get_client(c_legacy.client_id) {
+    Some(c) => assert(c.drain_outbox().length() == 0)
+    None => panic("missing legacy client")
+  }
+}

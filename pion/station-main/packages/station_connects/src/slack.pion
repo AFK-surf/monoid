@@ -31,7 +31,7 @@ fn trim_trailing_slash(base : String) -> String {
   while end > 0 && (raw[end - 1].to_int() & 0xFF) == 47 {
     end = end - 1
   }
-  str_slice(base, 0, end)
+  station_common::slice_bytes_str((base).to_bytes(), 0, end)
 }
 
 pub fn slack_api_request(
@@ -1216,11 +1216,11 @@ fn slack_parse_url_origin(raw : String) -> Option[(String, String, String)] {
   if scheme_idx <= 0 {
     return None
   }
-  let scheme = station_common::ascii_lower(str_slice(u, 0, scheme_idx))
+  let scheme = station_common::ascii_lower(station_common::slice_bytes_str((u).to_bytes(), 0, scheme_idx))
   if scheme != "http" && scheme != "https" {
     return None
   }
-  let rest = str_slice(u, scheme_idx + 3, u.to_bytes().length())
+  let rest = station_common::slice_bytes_str((u).to_bytes(), scheme_idx + 3, u.to_bytes().length())
   let rb = rest.to_bytes()
   let mut auth_end = rb.length()
   for i in 0..<rb.length() {
@@ -1233,12 +1233,12 @@ fn slack_parse_url_origin(raw : String) -> Option[(String, String, String)] {
   if auth_end <= 0 {
     return None
   }
-  let authority = station_common::ascii_lower(str_slice(rest, 0, auth_end))
+  let authority = station_common::ascii_lower(station_common::slice_bytes_str((rest).to_bytes(), 0, auth_end))
   if station_common::str_contains(authority, "@") {
     return None
   }
   let colon = str_index_of(authority, ":", 0)
-  let host = if colon >= 0 { str_slice(authority, 0, colon) } else { authority }
+  let host = if colon >= 0 { station_common::slice_bytes_str((authority).to_bytes(), 0, colon) } else { authority }
   if host == "" {
     return None
   }

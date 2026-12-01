@@ -49,8 +49,8 @@ pub fn comma_connect_url(
   let trimmed = station_common::trim_ascii(server)
   let scheme_idx = str_index_of(trimmed, "://", 0)
   let (ws_scheme, authority_and_rest) = if scheme_idx >= 0 {
-    let scheme = station_common::ascii_lower(str_slice(trimmed, 0, scheme_idx))
-    let rest = str_slice(trimmed, scheme_idx + 3, trimmed.to_bytes().length())
+    let scheme = station_common::ascii_lower(station_common::slice_bytes_str((trimmed).to_bytes(), 0, scheme_idx))
+    let rest = station_common::slice_bytes_str((trimmed).to_bytes(), scheme_idx + 3, trimmed.to_bytes().length())
     (if scheme == "http" { "ws://" } else { "wss://" }, rest)
   } else {
     ("wss://", trimmed)
@@ -65,7 +65,7 @@ pub fn comma_connect_url(
       break
     }
   }
-  let origin = ws_scheme + str_slice(authority_and_rest, 0, host_end)
+  let origin = ws_scheme + station_common::slice_bytes_str((authority_and_rest).to_bytes(), 0, host_end)
   let params : Array[(String, String)] = [("name", name)]
   match workspace {
     Some(w) => {
@@ -1602,7 +1602,7 @@ pub fn comma_parse_file_url(url : String) -> Option[CommaFileLoc] {
   if !station_common::str_has_prefix(url, "comma:") {
     return None
   }
-  let raw_json = str_slice(url, 6, url.to_bytes().length())
+  let raw_json = station_common::slice_bytes_str((url).to_bytes(), 6, url.to_bytes().length())
   let parsed = match base_codec::json_parse(raw_json) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return None
@@ -2150,11 +2150,11 @@ pub fn comma_chat_of(ref_str : String) -> Option[CommaChatRef] {
   }
   let at = str_index_of(s, "@", 0)
   let (num_str, st_opt) = if at >= 0 {
-    let st = str_slice(s, at + 1, s.to_bytes().length())
+    let st = station_common::slice_bytes_str((s).to_bytes(), at + 1, s.to_bytes().length())
     if st == "" {
       return None
     }
-    (str_slice(s, 0, at), Some(st))
+    (station_common::slice_bytes_str((s).to_bytes(), 0, at), Some(st))
   } else {
     (s, None)
   }

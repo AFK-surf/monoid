@@ -265,7 +265,6 @@ pub fn opt_bool_true(v : Option[Bool]) -> Bool {
   }
 }
 
-/// Whether `Option[String]` equals `expected`.
 /// Percent-decode `%XX` bytes and `+` as space (`station/src/api/request.ts` `percentDecode`).
 pub fn percent_decode(s : String) -> String {
   let raw = s.to_bytes()

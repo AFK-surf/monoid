@@ -2,12 +2,6 @@
 
 import "crypto"
 
-fn latest(at : Int64, timeout : Timeout) -> Int64 {
-  match timeout.kind {
-    TimeoutKind::Fixed => at + timeout.seconds
-    TimeoutKind::Idle => at + timeout_max
-  }
-}
 fn FreezeTable::freeze_workspace(self : FreezeTable, ws : String) -> Unit {
   self.workspaces.set(ws, true)
 }
@@ -3418,4 +3412,170 @@ test "r10_p2_2_device_floor_at_zero_blocks_reattach_at_zero" {
     Ok(_) => panic("reloaded reattach at=0 MUST NOT succeed")
   }
   assert_true(reloaded.device(ws, stmt(1L, false), None) is Ok(_), "reattach at=1 MUST succeed")
+}
+
+test "CommandLog: append, COMMAND_MAX truncation, tail read, workspace filter" {
+  let fs = MemLogFs::new()
+  let clog = CommandLog::new("/data/rig/commands.log", fs.backend())
+
+  // Truncation at COMMAND_MAX (2000)
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < 2500 {
+    sb.write_byte(0x61.to_byte())
+    i = i + 1
+  }
+  let big_cmd = sb.to_string()
+  clog.add(Command::{
+    at: 100.to_int64(),
+    workspace: Some("ws1"),
+    station: "st1",
+    session: "s1",
+    key: "k0",
+    name: "big",
+    command: big_cmd,
+    kind: CommandKind::Task,
+  })
+  let raw_first = match fs.get_string("/data/rig/commands.log") {
+    Some(s) => s
+    None => panic("log file missing")
+  }
+  assert_true(raw_first.length() < 2300, "command truncated to <= 2000 chars")
+
+  clog.add(Command::{
+    at: 200.to_int64(),
+    workspace: None,
+    station: "st1",
+    session: "s1",
+    key: "k1",
+    name: "legacy",
+    command: "echo legacy",
+    kind: CommandKind::Task,
+  })
+  clog.add(Command::{
+    at: 300.to_int64(),
+    workspace: Some("ws1"),
+    station: "st1",
+    session: "s1",
+    key: "k2",
+    name: "ws1-cmd",
+    command: "cargo test",
+    kind: CommandKind::Secret,
+  })
+  clog.add(Command::{
+    at: 400.to_int64(),
+    workspace: Some("ws2"),
+    station: "st2",
+    session: "s2",
+    key: "k3",
+    name: "ws2-cmd",
+    command: "adb shell",
+    kind: CommandKind::Device,
+  })
+
+  // Without workspace filter: newest first
+  let all = clog.last(10, None, false)
+  assert_true(all.length() >= 2, "at least 2 recent entries in tail")
+  assert_str_eq(all[0].key, "k3", "newest first k3")
+  assert_str_eq(all[1].key, "k2", "second newest k2")
+
+  // Workspace filter
+  let ws1_only = clog.last(10, Some("ws1"), false)
+  assert_true(ws1_only.length() >= 1 && ws1_only[0].key == "k2", "ws1 newest entry is k2")
+
+  // Verify include_legacy includes workspace=None k1
+  let ws1_legacy = clog.last(10, Some("ws1"), true)
+  assert_true(ws1_legacy.length() >= 2 && ws1_legacy[0].key == "k2" && ws1_legacy[1].key == "k1", "ws1 + legacy entry")
+}
+
+fn request_status_eq(a : RequestStatus, b : RequestStatus) -> Bool {
+  request_status_str(a) == request_status_str(b)
+}
+
+test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> archive" {
+  let ws = "work"
+  let rig_target = RigTarget::{ id: hex_repeat("aa", 32), name: "build-box", owner: "pat", owner_email: "Pat@Example.com" }
+  let self_st = hex_repeat("bb", 32)
+  let now_box : Array[Int64] = [1800000000.to_int64() * 1000.to_int64()]
+  let archived : Map[String, Bool] = Map::new()
+  let notified : Array[String] = []
+  let released : Array[(String, Bool)] = []
+  let id_seq : Array[Int] = [0]
+  let rig_mode : Array[Int] = [0] // 0 = away, 1 = online, 2 = refuses
+
+  let reqs = RigRequests::new(RequestsDeps::{
+    self_station: fn() -> String { self_st },
+    now_ms: fn() -> Int64 { now_box[0] },
+    session_archived: fn(s : String) -> Bool { archived.contains(s) },
+    session_chat: fn(s : String) -> Option[String] { Some("CHAT/" + s) },
+    session_starter: fn(_s : String) -> Option[String] { Some("lee@example.com") },
+    chat_title: fn(s : String, _c : String) -> Option[String] { Some("chat " + s) },
+    next_id: fn() -> String {
+      id_seq[0] = id_seq[0] + 1
+      "r" + id_seq[0].to_string()
+    },
+    bring: fn(_r : RigRequest) -> Result[Int64, BringError] {
+      if rig_mode[0] == 0 {
+        Err(BringError::Unavailable("peer unavailable"))
+      } else if rig_mode[0] == 2 {
+        Err(BringError::Refused("key not on lock"))
+      } else {
+        Ok(now_box[0] / 1000.to_int64() + 3600.to_int64())
+      }
+    },
+    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {
+      let is_rev = match rev { Some(_) => true; None => false }
+      released.push((r.id, is_rev))
+    },
+    notify: fn(_s : String, text : String) -> Unit { notified.push(text) },
+    told: fn(_r : RigRequest) -> Unit {},
+  })
+
+  let r1 = match reqs.ask("s1", rig_target, ws, "run tests", None, None) {
+    Ok(r) => r
+    Err(e) => panic("ask failed: " + e)
+  }
+  assert_str_eq(r1.id, "r1", "first id r1")
+  assert_str_eq(r1.owner_email, "pat@example.com", "owner_email lowercased")
+  // Deduplication while open
+  let r1_dup = match reqs.ask("s1", rig_target, ws, "again", None, None) {
+    Ok(r) => r
+    Err(e) => panic("dup ask failed: " + e)
+  }
+  assert_str_eq(r1_dup.id, "r1", "duplicate ask returns same request")
+
+  // Non-owner cannot decide
+  let owner_key = make_key(40)
+  let now_s = now_box[0] / 1000.to_int64()
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600.to_int64() }
+  let g1 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", "r1", t, now_s, latest(now_s, t), None), owner_key)
+  assert_true(is_some(reqs.decide("lee", "r1", ws, Some(g1), None)), "non-owner rejected")
+
+  // Owner approves while rig is away -> granted, delivered=false, told_away=true
+  assert_true(is_none(reqs.decide("pat", "r1", ws, Some(g1), None)), "owner approve ok")
+  let got1 = match reqs.get("r1") { Some(x) => x; None => panic("missing r1") }
+  assert_true(request_status_eq(got1.status, RequestStatus::Granted), "status granted")
+  assert_true(!got1.delivered, "not yet delivered")
+  let notified_before = notified.length()
+  reqs.deliver("r1")
+  assert_int_eq(notified.length(), notified_before, "away not notified twice")
+
+  // Rig comes online -> deliver succeeds
+  rig_mode[0] = 1
+  reqs.deliver("r1")
+  assert_true(got1.delivered, "now delivered")
+
+  // Owner revokes r1
+  let rev1 = sign_rig_stmt(Kind::Revoke, make_revoke_body("pat", ws, rig_target.id, "r1", now_s), owner_key)
+  assert_true(is_none(reqs.revoke("pat", "r1", ws, Some(rev1), None)), "revoke ok")
+  assert_true(request_status_eq(got1.status, RequestStatus::Ended), "status ended after revoke")
+  assert_int_eq(released.length(), 1, "release_remote called")
+  assert_true(released[0].1, "marked as revoke")
+
+  // Rig refuses grant -> Denied
+  let r2 = match reqs.ask("s2", rig_target, ws, "build", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let g2 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s2", r2.id, t, now_s, latest(now_s, t), None), owner_key)
+  rig_mode[0] = 2
+  assert_true(is_none(reqs.decide("pat", r2.id, ws, Some(g2), None)), "decide runs deliver")
+  assert_true(request_status_eq(r2.status, RequestStatus::Denied), "rig refusal transitions to denied")
 }

@@ -1110,3 +1110,85 @@ test "P1-1 as_head rejects non-integer floats and out-of-safe-range numbers for 
     _ => assert(false)
   }
 }
+
+test "pace adaptive rate limiting" {
+  assert(bytes_per_second(8.0) == 1000000.0)
+  assert(bytes_per_second(0.0) == 0.0)
+  let pace = Pace::new()
+  // Unpaced returns 0 wait.
+  assert(pace.take_wait_ms(65536, 0.0, 1000.0, []) == 0.0)
+  // Baseline RTT = 20ms, then spike to 120ms (delay = 100ms > TARGET_MS=60ms) -> backs off.
+  let r1 = pace.rate(1000000.0, 1000.0, [RttSample::{ key: "p1", ms: 20.0 }])
+  let r2 = pace.rate(1000000.0, 1300.0, [RttSample::{ key: "p1", ms: 120.0 }])
+  assert(r2 < r1)
+  // RTT returns to 20ms (delay = 0ms < TARGET_MS) -> recovers upward.
+  let r3 = pace.rate(1000000.0, 1600.0, [RttSample::{ key: "p1", ms: 20.0 }])
+  assert(r3 > r2)
+}
+
+test "move_kept KeptLog::from_jsonl LentLog and HandoffCache" {
+  let log = KeptLog::new()
+  let l1 = log.set("a", "{\"x\":1}")
+  let l2 = log.set("b", "{\"x\":2}")
+  let replayed = KeptLog::from_jsonl(l1 + l2 + "{\"k\":\"truncated")
+  assert(replayed.has("a") && replayed.has("b"))
+  assert(replayed.get("a") == Some("{\"x\":1}"))
+  assert(replayed.compact_jsonl().length() > 0)
+
+  let lent = LentLog::new()
+  let _ = lent
+
+  let hc = HandoffCache::new()
+  hc.put(
+    "ws1",
+    test_station_a,
+    "k1",
+    HandedOff::{
+      session: "sess-1",
+      thread: 1,
+      title: "t",
+      kept_by: "st-a",
+      until: 1000L,
+    },
+  )
+  assert(hc.get("ws1", test_station_a, "k1").is_some())
+}
+
+test "share_memory merge_memory_3way portable_name is_private_mode and ShallowWatchSet" {
+  match merge_memory_3way("a\nb\nc\n", "a\nb1\nc\n", "a\nb\nc1\n") {
+    Some(m) => assert(m == "a\nb1\nc1\n")
+    None => assert(false)
+  }
+  assert(is_private_mode(0x180)) // 0o600
+  assert(!is_private_mode(0x1A4)) // 0o644
+  assert(portable_name("MEMORY.md"))
+  assert(!portable_name("CON.txt"))
+  assert(memory_station_tag("pvg-office-1").length() > 0)
+  assert(memory_alike("hello\n", "hello\n"))
+  assert(peer_supports_projects_jsonl(["PROJECTS.jsonl"]))
+  assert(!peer_supports_projects_jsonl(["other"]))
+  let ws = ShallowWatchSet::new()
+  let _ = ws
+}
+
+test "share_profiles AllowAutoTracker SlotHostCoordinator and SlotBorrowerState" {
+  let tracker = AllowAutoTracker::new()
+  let host = SlotHostCoordinator::new("ep-1")
+  assert(host.prune_expired(1000L).length() == 0)
+  assert(!host.release(test_station_b, "sh1", "sess-1"))
+  let borrower = SlotBorrowerState::new()
+  let _ = (tracker, borrower)
+}
+
+test "head_to_bytes nothing_held and newer_progress" {
+  let nh = nothing_held()
+  assert(nh.gens.length() == 0)
+  let files : Map[String, Int64] = Map::new()
+  let h = make_head("lz0abc12-deadbeef", 10L, 1000L, [], files, None, false)
+  let raw = head_to_bytes(h)
+  assert(raw.length() > 0)
+  let p1 = ProgressPrefs::{ minutes: 5, strength: "remind", rev: 1, at: 100L }
+  let p2 = ProgressPrefs::{ minutes: 10, strength: "require", rev: 2, at: 200L }
+  let best = newer_progress(p1, p2)
+  assert(best.rev == 2 && best.minutes == 10)
+}

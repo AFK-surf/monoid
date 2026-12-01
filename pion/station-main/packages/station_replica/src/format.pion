@@ -251,15 +251,8 @@ fn parse_file_map(v : base_codec::Json) -> Option[Map[String, Int64]] {
 }
 
 /// Validates and decodes a `Head` from JSON; returns `None` if malformed or newer than `replica_version`.
-fn json_safe_int_field(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(n, _)) => if js_json::is_safe_integer(n) { Some(n.to_int64()) } else { None }
-    _ => None
-  }
-}
-
 pub fn as_head(v : base_codec::Json) -> Option[Head] {
-  let ver64 = match station_common::json_int64_field(v, "v") {
+  let ver64 = match station_common::json_strict_int64_field(v, "v") {
     Some(n) => n
     None => return None
   }
@@ -279,8 +272,8 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
     Some(s) => if is_gen(s) { s } else { return None }
     None => return None
   }
-  let to = match json_safe_int_field(v, "to") {
-    Some(n) => n
+  let to = match station_common::json_strict_int64_field(v, "to") {
+    Some(n) => if n >= -9007199254740991L && n <= 9007199254740991L { n } else { return None }
     None => return None
   }
   let batches : Array[String] = []
@@ -329,8 +322,8 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
           Some(s) => s
           None => return None
         }
-        let f = match json_safe_int_field(xs[i], "from") {
-          Some(n) => n
+        let f = match station_common::json_strict_int64_field(xs[i], "from") {
+          Some(n) => if n >= -9007199254740991L && n <= 9007199254740991L { n } else { return None }
           None => return None
         }
         runs.push(RunEntry::{ run: r, from: f })
