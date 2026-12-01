@@ -246,6 +246,8 @@ extern "C" fn sts_file_fsync_publish_noreplace_async(
 ) -> Int
 extern "C" fn sts_fsync_cancel(event_id : Int64) -> Int
 extern "C" fn sts_fsync_slot_active(event_id : Int64) -> Int
+extern "C" fn sts_sys_fs_hooks() -> Ptr
+extern "C" fn sts_fs_register_sys_hooks(hooks : Ptr) -> Unit
 extern "C" fn sts_exec_replace(program : Ptr, argv_nul : Ptr, argv_len : Int64) -> Int
 extern "C" fn sts_utimes_dir_children_now(dir_path : Ptr) -> Int
 extern "C" fn sts_cleanup_stale_tar_extracts_dir(tmp_dir : Ptr, now_ms : Int64, min_age_ms : Int64) -> Int
@@ -1441,15 +1443,13 @@ pub fn file_rw_close(handle : Int64) -> Bool {
   sts_file_rw_close(handle) != 0
 }
 
-/// Take ownership of an open writable handle, run `fsync`/`FlushFileBuffers` + close on a bounded
-/// detached worker thread, and emit `SysEvent::FsyncDone(rc)` (`rc == 0` ok) on `event_id`.
+/// Async `fsync`+close on writable handle; emits `SysEvent::FsyncDone(rc)` on `event_id`.
 pub fn file_fsync_close_async(event_id : Int64, handle : Int64) -> Bool {
+  sts_fs_register_sys_hooks(sts_sys_fs_hooks())
   sts_file_fsync_close_async(event_id, handle) != 0
 }
 
-/// Take ownership of an open writable `.part` handle, run `fsync` + identity-verified atomic
-/// no-replace publish (`part_rel` -> `dst_rel` under `root`) + close on a bounded detached worker thread,
-/// and emit `SysEvent::FsyncDone(rc)` (`0` ok, `-7` EEXIST, `-5` symlink/replaced staging, `-1` IO error).
+/// Async `fsync`+identity-verified atomic no-replace publish (`part_rel` -> `dst_rel` under `root`).
 pub fn file_fsync_publish_noreplace_async(
   event_id : Int64,
   handle : Int64,
@@ -1457,6 +1457,7 @@ pub fn file_fsync_publish_noreplace_async(
   part_rel : String,
   dst_rel : String,
 ) -> Bool {
+  sts_fs_register_sys_hooks(sts_sys_fs_hooks())
   let ok = sts_file_fsync_publish_noreplace_async(
     event_id,
     handle,
@@ -1470,7 +1471,7 @@ pub fn file_fsync_publish_noreplace_async(
   ok != 0
 }
 
-/// Atomically cancel an in-flight `file_fsync_publish_noreplace_async` task before it publishes.
+/// Cancel an in-flight `file_fsync_publish_noreplace_async` task before it publishes.
 pub fn fsync_cancel(event_id : Int64) -> Bool {
   sts_fsync_cancel(event_id) != 0
 }
@@ -1480,8 +1481,7 @@ pub fn fsync_slot_active(event_id : Int64) -> Bool {
   sts_fsync_slot_active(event_id) != 0
 }
 
-/// Exclusively create a new regular file under `root` (`O_CREAT|O_EXCL|O_NOFOLLOW` / `CREATE_NEW`),
-/// walking parents with `O_DIRECTORY|O_NOFOLLOW`. Returns `Err(-7)` on `EEXIST`, `Err(-5)` on symlink/escape.
+/// Exclusively create a regular file under `root` (`-7` EEXIST, `-5` symlink/escape).
 pub fn create_excl_under_nofollow(root : String, rel : String, mode : Int = 384) -> Result[Unit, Int] {
   let rc = sts_create_excl_under_nofollow(root.as_cstr(), rel.as_cstr(), mode)
   let _ = root.length()
