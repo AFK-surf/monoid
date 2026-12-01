@@ -5050,7 +5050,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             []
           }),
           ..(if fx.vault_undo {
-            [("elsewhereUndoText", str("你已将另一组设备标为不是你的。选「撤销」可以取消这个标记；如果它们是你的设备，之后可以在这一页向它们发送批准请求，这台设备被重新设置过时则在「安全」里发送")), ("elsewhereUndoBatch", Json::number(1.0))]
+            [("elsewhereUndoText", str("你已将另一组设备标为不是你的。选「撤销」可以取消这个标记；这一页若显示「是我做的，继续」，要先选它")), ("elsewhereUndoBatch", Json::number(1.0))]
           } else {
             []
           }),

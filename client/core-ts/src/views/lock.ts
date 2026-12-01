@@ -2568,9 +2568,6 @@ function personShownOf(inner: Inner) {
 
 
 export function personalStations(inner: Inner): NonNullable<PersonalEnv["stations"]> {
-  // (the station each answer, and so each chain read, came from: `keeper`, how many stations keep a lock told of)
-  const answerOf = new WeakMap<object, string>();
-  const keeperOf = new WeakMap<readonly Entry[], string>();
   const heardOf = (sub: string): Set<string> => {
     let m = answeredOf.get(inner);
     if (m === undefined) answeredOf.set(inner, (m = new Map()));
@@ -2623,7 +2620,6 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         }
         last.set(at.toString(), has);
         for (const h of has) shown.add(h);
-        if (isObject(answer)) answerOf.set(answer, at.toString());
       });
       const ask = (at: StationAddr) => {
         const noted = Effect.sync(() => {
@@ -2670,22 +2666,13 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         // beside what the others kept, so a chain told only in a refusal is taken now. Each station's own, as it last
         // told: one asked again only as the lock moves on (refused here at once) is not taken to say what another told.
         const toldOf = refusedChains.get(inner)?.get(sub);
-        // (each with the station that told it, as an answer's chains are: `keeper`, so two stations refusing count apart)
-        const theirs = [...refusedNow].flatMap((id) => (toldOf?.get(id) ?? []).map((c) => (keeperOf.set(c, id), c)));
+        const theirs = [...refusedNow].flatMap((id) => toldOf?.get(id) ?? []);
         const told = refused && theirs.length > 0 ? theirs : undefined;
         if (ok.length === 0) return told ?? null;
-        const kept = ok.flatMap((r) => {
-          const by = isObject(r.success) ? answerOf.get(r.success) : undefined;
-          return arr(get(r.success, "chains")).map((c) => {
-            const entries = arr(get(c, "entries")) as Entry[];
-            if (by !== undefined) keeperOf.set(entries, by);
-            return entries;
-          });
-        });
+        const kept = ok.flatMap((r) => arr(get(r.success, "chains")).map((c) => arr(get(c, "entries")) as Entry[]));
         return told === undefined ? kept : [...kept, ...told];
       });
     },
-    keeper: (chain) => keeperOf.get(chain),
     answered,
     freshAnswered: (sub) => freshAnsweredOf.get(inner)?.get(sub) === true,
     reachedAnswered: (sub) => reachedAnsweredOf.get(inner)?.get(sub) === true,

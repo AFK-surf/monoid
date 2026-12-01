@@ -42,11 +42,14 @@ function cloud() {
 }
 
 /// The person's stations, by name: what each keeps (`kept`, any chains, as a station that took them), all answering.
-/// Each read gives every chain anew (as JSON over the wire does), and says which station it came from (`keeper`).
+/// Each read gives every chain anew (as JSON over the wire does), and each station's word is what it said at the last
+/// read (`words`, views/lock.ts `personalStations`: every one of them one that may keep the lock). `late`: the answer
+/// of an older read landing now, after newer words, given by the read and put in no station's word (views/lock.ts
+/// `said` drops it), once.
 function stations() {
   const kept = new Map<string, Entry[][]>();
-  const from = new WeakMap<readonly Entry[], string>();
-  const say = { read: 0 };
+  let said = new Map<string, Entry[][]>();
+  const say = { read: 0, late: null as Entry[][] | null };
   return {
     kept,
     say,
@@ -54,16 +57,16 @@ function stations() {
       read: (_sub: string, _at?: string) =>
         Effect.sync(() => {
           say.read++;
-          return [...kept].flatMap(([name, cs]) => cs.map((c) => {
-            const copy = JSON.parse(JSON.stringify(c)) as Entry[];
-            from.set(copy, name);
-            return copy;
-          }));
+          if (say.late !== null) {
+            const late = say.late;
+            say.late = null;
+            return late;
+          }
+          said = new Map([...kept].map(([name, cs]) => [name, cs.map((c) => JSON.parse(JSON.stringify(c)) as Entry[])] as const));
+          return [...said.values()].flat();
         }),
       answered: () => true,
-      keeper: (c: readonly Entry[]) => from.get(c),
-      // (each station's own word, every one of them one that may keep the lock: views/lock.ts `personalStations` `words`)
-      words: () => ({ required: [...kept.keys()], said: new Map([...kept].map(([name, cs]) => [name, cs] as const)) }),
+      words: () => ({ required: [...kept.keys()], said: said as ReadonlyMap<string, readonly Entry[][]> }),
       bring: (_sub: string, _chain: Entry[]) => Effect.succeed(1),
     },
   };
@@ -150,6 +153,9 @@ test("a lock of another genesis the stations keep beside the one pinned is told 
 test("the same chains read again: the lock told of is not checked nor folded again, no rules called", async () => {
   const w = await twoLocks();
   const { d } = w;
+  // (no station's word kept: the read's chains, fresh arrays each read as over the wire, are what is told of; and
+  // `#seenBeside`, which checks each station's word on every read, is not what this counts)
+  (w.st.env as { words?: unknown }).words = undefined;
   try {
     await d.runner.run(d.lock.refresh(SUB));
     assert.notEqual(d.lock.elsewhere(SUB), null);
@@ -636,6 +642,45 @@ test("press, undo, press again: the old card's 撤销 never matches the new pres
     await d.runner.run(again.refresh(SUB));
     await d.runner.run(again.rejectElsewhere(SUB, again.elsewhereRoots(SUB)));
     assert.ok(again.elsewhereUndoable(SUB)! > second, "a third press numbered past both");
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("an older full read landing after a newer word: what the card tells of goes by each station's latest word, never the late answer", async () => {
+  const { st, d } = await onB();
+  try {
+    const fake = await forged(1);
+    const x = device("x");
+    await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+    const a = x.lock.pinnedOf(SUB) as Entry[];
+    // (a full read begun when st9 still kept the forged one, its answer late)
+    const late = [...st.kept.values()].flat().concat([fake]);
+    st.kept.set("st1", [a]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.deepEqual(d.lock.elsewhereRoots(SUB), [entryHash(a[0]!)]);
+    st.say.late = late.map((c) => JSON.parse(JSON.stringify(c)) as Entry[]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.deepEqual(d.lock.elsewhereRoots(SUB), [entryHash(a[0]!)], "the forged one in the late answer is not told");
+    x.runner.shutdown();
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("a station telling A in one workspace and C in another: both told, that station counted once for each", async () => {
+  const { st, d } = await onB();
+  try {
+    const x = device("x");
+    await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+    const a = x.lock.pinnedOf(SUB) as Entry[];
+    const c = await forged(3);
+    // (its word: all its addresses' together, views/lock.ts `personalStations` `words`)
+    st.kept.set("st1", [a, c]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.deepEqual(new Set(d.lock.elsewhereRoots(SUB)), new Set([entryHash(a[0]!), entryHash(c[0]!)]));
+    assert.ok(d.lock.elsewhereDevices(SUB).some((dev) => dev.id === x.id), "A's devices among whom it dials");
+    x.runner.shutdown();
   } finally {
     d.runner.shutdown();
   }

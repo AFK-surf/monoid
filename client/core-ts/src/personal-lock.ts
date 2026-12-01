@@ -375,9 +375,6 @@ export type PersonalEnv = {
     answered?: (sub: string) => boolean;
     /// Whether every recent station answered during the most recent fresh read of `sub`'s personal lock.
     freshAnswered?: (sub: string) => boolean;
-    /// The station a chain `read` gave came from (its address), none where it is not known: how many stations keep a
-    /// lock of another genesis, each counted once (`#othersIn`).
-    keeper?: (chain: readonly Entry[]) => string | undefined;
     /// The workspaces of `sub`'s with a station that may keep the lock that this device does not ask now (it reaches
     /// only the workspaces in view, `otherWorkspaces` off), by name: what no read of it heard.
     unasked?: (sub: string) => string[];
@@ -439,7 +436,14 @@ function rootOf(c: readonly Entry[]): string {
 type NotMineBatch = { readonly n: number; readonly added: readonly string[]; readonly evicted: readonly string[] };
 
 /// The head of a chain (its length and last entry's hash): one chain to its end, as each entry commits to those before.
-const headOf = (c: readonly Entry[]) => `${c.length}:${entryHash(c[c.length - 1]!)}`;
+const headOf = (c: readonly Entry[]) => {
+  try {
+    return `${c.length}:${entryHash(c[c.length - 1]!)}`;
+  } catch {
+    // (no entry: no lock of anyone's, never one that holds)
+    return `${c.length}:?`;
+  }
+};
 
 /// What an entry of a person's own lock is about, for one that lost its place (src/lock-keep.ts `againOf`): the device
 /// (its key) of `device` and `device.remove`, the web page (its id) of `web` and `web.remove`; a genesis has none, and
@@ -809,12 +813,13 @@ export class PersonalLock {
     return read;
   }
 
-  /// The locks of other geneses the stations keep beside the one pinned here (`chains`, a read of them all): each of
-  /// their chains that holds folded by fork choice (as `#collectTofuCandidates` does), so a station behind on one (from
-  /// before a device was taken off it) does not bring that device back. None this device left behind (`#left`) or
-  /// turned down (`rejectTofu`). At most CANDIDATE_ROOTS_MAX: those that more stations keep first, then each station's
-  /// in turn (`keeper`: the station a chain came from), so one station's many self-signed geneses do not push out the
-  /// one another station keeps. Each station counts a genesis once, however many chains of it it says, and the length
+  /// The locks of other geneses the stations keep beside the one pinned here, as each station's own latest word says
+  /// (`stations.words`: what each address of it said last, by its number, all its workspaces' together; a read's
+  /// `chains` only where no station keeps words): each of their chains that holds folded by fork choice (as
+  /// `#collectTofuCandidates` does), so a station behind on one (from before a device was taken off it) does not bring
+  /// that device back. None this device left behind (`#left`) or turned down (`rejectTofu`, `#notMine`). At most
+  /// CANDIDATE_ROOTS_MAX: those that more stations keep first, then each station's in turn, so one station's many
+  /// self-signed geneses do not push out the one another station keeps. Each station counts a genesis once, however many chains of it it says, and the length
   /// of a chain (anyone's to make) ranks nothing. The same chains of a genesis as the last read folded are not checked
   /// or folded again (`#othersFolded`). What it finds is only told (`elsewhere`).
   #othersIn(sub: string, chains: readonly Entry[][]): readonly (readonly Entry[])[] {
@@ -825,14 +830,15 @@ export class PersonalLock {
     }
     const root = entryHash(pinned[0]!);
     const rejected = this.#rejectedTofu.get(sub);
-    const keeper = this.#env.stations?.keeper;
+    // (by station: an answer landing after a newer word of the same address says nothing, views/lock.ts `said`)
+    const words = this.#env.stations?.words?.(sub);
+    const told: (readonly [string, readonly Entry[][]])[] = words !== undefined ? [...words.said] : [["", chains]];
     const byRoot = new Map<string, Entry[][]>();
     const kept = new Map<string, { roots: string[]; has: Set<string> }>();
-    for (const c of chains) {
+    for (const [k, cs] of told) for (const c of cs) {
       if (c.length === 0 || this.#isLeft(sub, c)) continue;
-      const g = entryHash(c[0]!);
-      if (g === root || (rejected?.has(g) ?? false) || (this.#notMine.get(sub)?.has(g) ?? false)) continue;
-      const k = keeper?.(c) ?? "";
+      const g = rootOf(c);
+      if (g === "" || g === root || (rejected?.has(g) ?? false) || (this.#notMine.get(sub)?.has(g) ?? false)) continue;
       let by = kept.get(k);
       if (by === undefined) kept.set(k, (by = { roots: [], has: new Set() }));
       if (!by.has.has(g)) {
