@@ -1,6 +1,8 @@
-// Real dual-engine production switch, UseIndex hot-switch (#known preservation), UTF-16LE BLOB &
-// JS JSON edge-case 0-diff parity, vault-use-ambiguity coverage, SQLITE_BUSY / error contract, and
-// static SQLite lexical transaction guard tests for `builders_vault` (`--builder vault-uses`).
+// `builders_vault` (`--builder vault-uses`) on the station's reader, held to MoonBit's answers
+// (fixtures/golden/builders-vault.json, pion-golden.ts), each scenario also run twice on fresh copies (a twin run) and
+// the two compared: the file-backed UseIndex keeping #known across idle releases, UTF-16LE BLOBs, JS numbers,
+// duplicate keys, ambiguity, pending/members/rebox and request-line errors, SQLITE_BUSY and SQL errors with recovery;
+// and the static SQLite transaction guard.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -17,10 +19,9 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
-import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest, resolveReaderSelection } from "../src/read/mb-reader.ts";
-import { readerModeEnvKey, type ReaderSelectConfig } from "../src/read/reader-select.ts";
+import { pionBinary, resetReaderSelectionStateForTest, resolveReaderSelection } from "../src/read/mb-reader.ts";
+import { type ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { initializeVaultMembers } from "../src/vault/member-index.ts";
 import { initializePendingIndex } from "../src/vault/pending-index.ts";
 import { initializeReboxIndex } from "../src/vault/rebox-index.ts";
@@ -30,7 +31,10 @@ import {
   tryReadUses,
   UseIndex,
 } from "../src/vault/use-index.ts";
+import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+
+const GOLDEN = golden("builders-vault");
 
 const ASK_TIMEOUT_MS = 30_000;
 
@@ -58,24 +62,6 @@ function makeRecordingWrapper(dir: string, name: string, realBin: string, logFil
   writeFileSync(wrapper, sh, "utf8");
   chmodSync(wrapper, 0o755);
   return wrapper;
-}
-
-function makeLegacyPionStub(dir: string, name: string, logFile: string): string {
-  const stub = join(dir, name);
-  const sh = [
-    "#!/bin/sh",
-    `printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}`,
-    'if [ "${1:-}" = "--version" ]; then',
-    '  printf "stillfail-pion 0.0.1-legacy (linux-x64)\\n"',
-    "  exit 0",
-    "fi",
-    'echo "legacy stub does not support vault-uses $*" >&2',
-    "exit 2",
-    "",
-  ].join("\n");
-  writeFileSync(stub, sh, "utf8");
-  chmodSync(stub, 0o755);
-  return stub;
 }
 
 function readSpawns(logFile: string): string[] {
@@ -106,23 +92,17 @@ async function withEnv<T>(overrides: Record<string, string | undefined>, fn: () 
   }
 }
 
-function resolveBinaries(t: { skip: (msg: string) => void }): { realMb: string; realPion: string } | null {
-  const realMb = pionBinary();
+function resolveBinaries(t: { skip: (msg: string) => void }): { realPion: string } | null {
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
   if (explicitPion) {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  return { realMb: resolve(realMb), realPion: resolve(realPion!) };
+  return { realPion: resolve(realPion!) };
 }
 
 type Waiter = {
@@ -382,22 +362,17 @@ function snapshotVaultTables(db: DatabaseSync): string[] {
   return out;
 }
 
-test("builders_vault: file-backed UseIndex hot-switches MB <-> Pion after idle release, preserves #known, and falls back on legacy Pion", { skip: skipPosix }, async (t) => {
+test("builders_vault: file-backed UseIndex on the station's reader keeps #known across its idle release, and answers as MoonBit", { skip: skipPosix }, async (t) => {
   const bins = resolveBinaries(t);
   if (bins === null) return;
 
-  const dir = freshDir("vault-hot-switch-");
-  const mbLog = join(dir, "mb.log");
+  const dir = freshDir("vault-idle-");
   const pionLog = join(dir, "pion.log");
-  const legacyLog = join(dir, "legacy.log");
-  const mbWrap = makeRecordingWrapper(dir, "mb-wrap.sh", bins.realMb, mbLog);
   const pionWrap = makeRecordingWrapper(dir, "pion-wrap.sh", bins.realPion, pionLog);
-  const legacyStub = makeLegacyPionStub(dir, "legacy-pion.sh", legacyLog);
 
   const dbPath = join(dir, "stillfail.db");
   const db = seedRichVaultDb(dbPath);
 
-  let modeCfg: ReaderSelectConfig = { readers: { "vault-uses": "mb" } };
   let idleCallback: (() => void) | null = null;
   let idleWaiter: PromiseWithResolvers<() => void> | null = null;
   const fakeAfter = (_ms: number, f: () => void) => {
@@ -417,39 +392,20 @@ test("builders_vault: file-backed UseIndex hot-switches MB <-> Pion after idle r
     return idleWaiter.promise;
   };
 
-  await withEnv(
-    {
-      STILLFAIL_MB_READER: mbWrap,
-      STILLFAIL_PION_READER: pionWrap,
-      STILLFAIL_READER_ENGINE: undefined,
-      [readerModeEnvKey("vault-uses")]: undefined,
-    },
-    async () => {
-      // Pre-warm capability probe so Pion is ready once selected.
-      const supported = await probePionSupportedModes(pionWrap);
-      assert.ok(supported?.has("vault-uses"), "real stillfail-pion must advertise vault-uses in --version modes:");
-
-      const index = new UseIndex(db, {
-        readers: () => modeCfg,
-        after: fakeAfter,
-      });
+  try {
+    await withEnv({ STILLFAIL_PION_READER: pionWrap }, async () => {
+      const index = new UseIndex(db, { after: fakeAfter });
       try {
-        // 1. Default / config="mb": spawns real MB binary and completes background uses + rebox.
-        const pageMb = await index.read("w", "v", null, 5);
-        assert.equal(pageMb.length, 5);
+        // 1. The station's reader spawned; background uses + rebox complete.
+        const page1 = await index.read("w", "v", null, 5);
+        assert.equal(page1.length, 5);
+        GOLDEN.check("UseIndex: first page", page1, "the first page as MoonBit's");
         await index.preparePending("w", true, true);
 
         // Wait deterministically (no sleep/polling) until background work (uses + rebox) settles and arms idle timer.
         await awaitIdle();
         assert.notEqual(idleCallback, null, "UseIndex must become idle once background uses + rebox complete");
-        assert.ok(readSpawns(mbLog).some((l) => l.includes("--builder vault-uses")), "MB binary must have been spawned");
-        assert.equal(
-          readSpawns(pionLog).filter((l) => l.includes("--builder vault-uses")).length,
-          0,
-          "Pion must NOT spawn while config selects mb",
-        );
-
-        // Verify background backfill completed in DB.
+        assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder vault-uses")), "the station's reader must have been spawned");
         assert.equal(
           (db.prepare("SELECT done FROM vault_use_backfill_all WHERE id = 1").get() as { done: number }).done,
           1,
@@ -459,128 +415,44 @@ test("builders_vault: file-backed UseIndex hot-switches MB <-> Pion after idle r
           1,
         );
 
-        // 2. Release idle worker (via trimIdle), tamper DB done flags back to 0 to prove
-        //    `#known` prevents rescanning completed background batches on the new engine!
-        const trimmed1 = index.trimIdle();
-        assert.equal(trimmed1, 1, "trimIdle must release idle MB worker");
+        // 2. Release the idle worker (trimIdle), tamper DB done flags back to 0 to prove `#known` prevents rescanning
+        //    completed background batches on the next process.
+        assert.equal(index.trimIdle(), 1, "trimIdle must release the idle worker");
         assert.equal(index.running, false);
-
         db.exec("UPDATE vault_use_backfill_all SET after_ws = NULL, done = 0 WHERE id = 1");
         db.exec("UPDATE vault_rebox_backfill SET after_ws = NULL, after_id = NULL, done = 0 WHERE id = 1");
 
-        // 3. Hot-switch config to Pion -> next read spawns real Pion binary and returns identical page.
-        clearSpawns(mbLog);
+        // 3. The next read spawns the reader again and returns the identical page.
         clearSpawns(pionLog);
-        modeCfg = { readers: { "vault-uses": "pion" } };
-        assert.equal(
-          resolveReaderSelection("vault-uses", { config: () => modeCfg }).engine,
-          "pion",
-          "config.readers['vault-uses']='pion' must resolve to pion after capability probe",
-        );
-        const pagePion = await index.read("w", "v", null, 5);
-        assert.deepEqual(pagePion, pageMb, "Pion page after hot-switch must match MB page");
-        // Wait until the newly spawned Pion MbUseReader settles to idle before asserting #known prevented rescanning.
+        const page2 = await index.read("w", "v", null, 5);
+        assert.deepEqual(page2, page1, "the page after the idle release must match the first");
         await awaitIdle();
-        assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder vault-uses")), "Pion binary must have been spawned");
-        assert.equal(readSpawns(mbLog).length, 0, "MB must NOT spawn while config selects pion");
-
-        // Verify #known prevented rescanning uses & rebox (the tampered 0 flags stayed 0 even after Pion went idle!).
+        assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder vault-uses")), "the reader must have been spawned again");
         assert.equal(
           (db.prepare("SELECT done FROM vault_use_backfill_all WHERE id = 1").get() as { done: number }).done,
           0,
-          "#known must prevent Pion from rescanning already-settled uses backfill",
+          "#known must prevent rescanning already-settled uses backfill",
         );
         assert.equal(
           (db.prepare("SELECT done FROM vault_rebox_backfill WHERE id = 1").get() as { done: number }).done,
           0,
-          "#known must prevent Pion from rescanning already-settled rebox backfill",
+          "#known must prevent rescanning already-settled rebox backfill",
         );
 
-        // 4. Release idle Pion worker and hot-switch back to MB.
-        const trimmed2 = index.trimIdle();
-        assert.equal(trimmed2, 1, "trimIdle must release idle Pion worker");
+        // 4. Released again, a lone-surrogate vault id reads its one item.
+        assert.equal(index.trimIdle(), 1, "trimIdle must release the idle worker");
         assert.equal(index.running, false);
-
-        clearSpawns(mbLog);
         clearSpawns(pionLog);
-        modeCfg = { readers: { "vault-uses": "mb" } };
-        const pageBackMb = await index.read("w", "\ud800", null, 10);
+        const pageLone = await index.read("w", "\ud800", null, 10);
         await awaitIdle();
-        assert.equal(pageBackMb.length, 1);
-        assert.equal((JSON.parse(pageBackMb[0]!) as { item: string }).item, "e07");
-        assert.ok(readSpawns(mbLog).some((l) => l.includes("--builder vault-uses")), "MB must spawn after switching back");
-        assert.equal(readSpawns(pionLog).length, 0, "Pion must NOT spawn after switching back to mb");
+        assert.equal(pageLone.length, 1);
+        assert.equal((JSON.parse(pageLone[0]!) as { item: string }).item, "e07");
+        assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder vault-uses")), "the reader must spawn after its release");
       } finally {
         await index.close();
       }
-    },
-  );
-
-  // 4b. Pre-warmed STILLFAIL_READER_VAULT_USES=pion env switch spawns real Pion binary (never MB).
-  await withEnv(
-    {
-      STILLFAIL_MB_READER: mbWrap,
-      STILLFAIL_PION_READER: pionWrap,
-      [readerModeEnvKey("vault-uses")]: "pion",
-    },
-    async () => {
-      clearSpawns(mbLog);
-      clearSpawns(pionLog);
-      const supported = await probePionSupportedModes(pionWrap);
-      assert.ok(supported?.has("vault-uses"));
-      assert.equal(
-        resolveReaderSelection("vault-uses").engine,
-        "pion",
-        "STILLFAIL_READER_VAULT_USES=pion must resolve to engine='pion' after probe",
-      );
-      const envIndex = new UseIndex(db, { after: fakeAfter });
-      try {
-        const pageEnv = await envIndex.read("w", "\ud800", null, 10);
-        assert.equal(pageEnv.length, 1);
-        assert.equal((JSON.parse(pageEnv[0]!) as { item: string }).item, "e07");
-        assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder vault-uses")), "env switch must spawn Pion");
-        assert.equal(readSpawns(mbLog).length, 0, "env switch must NOT spawn MB");
-      } finally {
-        await envIndex.close();
-      }
-    },
-  );
-
-  // 5. Legacy Pion binary without `modes:` falls back safely to MB with deduped warning.
-  const heard: Line[] = [];
-  hearLines((line) => heard.push(line));
-  try {
-    await withEnv(
-      {
-        STILLFAIL_MB_READER: mbWrap,
-        STILLFAIL_PION_READER: legacyStub,
-        [readerModeEnvKey("vault-uses")]: "pion",
-      },
-      async () => {
-        clearSpawns(mbLog);
-        clearSpawns(legacyLog);
-        await probePionSupportedModes(legacyStub);
-        const index = new UseIndex(db, { after: fakeAfter });
-        try {
-          const page = await index.read("w", "v", null, 3);
-          assert.equal(page.length, 3);
-          assert.ok(readSpawns(mbLog).some((l) => l.includes("--builder vault-uses")), "must fall back to MB");
-          assert.equal(
-            readSpawns(legacyLog).filter((l) => l.includes("--builder vault-uses")).length,
-            0,
-            "legacy Pion stub must never be spawned for vault-uses",
-          );
-          assert.ok(
-            heard.some((l) => l.message.includes("pion-binary-unsupported-mode") || JSON.stringify(l).includes("pion-binary-unsupported-mode")),
-            "fallback must log pion-binary-unsupported-mode",
-          );
-        } finally {
-          await index.close();
-        }
-      },
-    );
+    });
   } finally {
-    hearLines(null);
     db.close();
   }
 });
@@ -590,16 +462,16 @@ test("builders_vault: dual-process 0-diff parity on UTF-16LE BLOBs, JS numbers, 
   if (bins === null) return;
 
   const dir = freshDir("vault-parity-");
-  const mbPath = join(dir, "mb.db");
+  const twinPath = join(dir, "twin.db");
   const pionPath = join(dir, "pion.db");
-  const mbDb = seedRichVaultDb(mbPath);
+  const twinDb = seedRichVaultDb(twinPath);
   const pionDb = seedRichVaultDb(pionPath);
-  const mbProc = new VaultProc(bins.realMb, mbPath);
+  const twinProc = new VaultProc(bins.realPion, twinPath);
   const pionProc = new VaultProc(bins.realPion, pionPath);
 
   try {
     // 1. Empty lines silently skipped before a valid request.
-    mbProc.writeRawNoReply("\n\n");
+    twinProc.writeRawNoReply("\n\n");
     pionProc.writeRawNoReply("\n\n");
 
     // 2. Ready before preparation -> {"unready": true} for both use reads and arbitrary string `kind` pending.
@@ -608,10 +480,11 @@ test("builders_vault: dual-process 0-diff parity on UTF-16LE BLOBs, JS numbers, 
       { kind: "custom-pending-kind", id: 2, ws: "w", members: true, audit: true },
     ]) {
       const [mRes, pRes] = await Promise.all([
-        mbProc.ask({ op: "ready", q }),
+        twinProc.ask({ op: "ready", q }),
         pionProc.ask({ op: "ready", q }),
       ]);
       assert.deepStrictEqual(pRes, { unready: true });
+      GOLDEN.check("response", pRes, "response");
       assert.deepStrictEqual(pRes, mRes);
     }
 
@@ -620,11 +493,13 @@ test("builders_vault: dual-process 0-diff parity on UTF-16LE BLOBs, JS numbers, 
     let steps = 0;
     for (let done = false; !done && steps < 30; steps++) {
       const [mRes, pRes] = await Promise.all([
-        mbProc.ask({ op: "prepare", q: useQ }),
+        twinProc.ask({ op: "prepare", q: useQ }),
         pionProc.ask({ op: "prepare", q: useQ }),
       ]);
+      GOLDEN.check(`prepare uses step ${steps}`, pRes, `prepare uses step ${steps}`);
       assert.deepStrictEqual(pRes, mRes, `prepare uses step ${steps}`);
-      assert.deepStrictEqual(snapshotVaultTables(pionDb), snapshotVaultTables(mbDb), `tables after prepare uses step ${steps}`);
+      GOLDEN.check(`tables after prepare uses step ${steps}`, snapshotVaultTables(pionDb), `tables after prepare uses step ${steps}`);
+      assert.deepStrictEqual(snapshotVaultTables(pionDb), snapshotVaultTables(twinDb), `tables after prepare uses step ${steps}`);
       done = mRes.complete === true;
     }
     assert.ok(steps >= 3, `expected multi-batch prepare, got ${steps}`);
@@ -647,11 +522,12 @@ test("builders_vault: dual-process 0-diff parity on UTF-16LE BLOBs, JS numbers, 
     ];
     for (const q of edgeReads) {
       const [mRes, pRes] = await Promise.all([
-        mbProc.ask({ op: "ready", q }),
+        twinProc.ask({ op: "ready", q }),
         pionProc.ask({ op: "ready", q }),
       ]);
+      GOLDEN.check(`ready ${JSON.stringify(q)}`, pRes, `ready ${JSON.stringify(q)}`);
       assert.deepStrictEqual(pRes, mRes, `ready ${JSON.stringify(q)}`);
-      assert.deepStrictEqual((pRes.answered as { bodies: string[] }).bodies, tryReadUses(mbDb, q), `tryReadUses ${JSON.stringify(q)}`);
+      assert.deepStrictEqual((pRes.answered as { bodies: string[] }).bodies, tryReadUses(twinDb, q), `tryReadUses ${JSON.stringify(q)}`);
     }
 
     // 5. Pending preparation with arbitrary string `kind`, members=true, audit=true, plus `uses` and `rebox`.
@@ -663,9 +539,11 @@ test("builders_vault: dual-process 0-diff parity on UTF-16LE BLOBs, JS numbers, 
       let k = 0;
       for (let done = false; !done && k < 30; k++) {
         const payload = q ? { op, q } : { op };
-        const [mRes, pRes] = await Promise.all([mbProc.ask(payload), pionProc.ask(payload)]);
+        const [mRes, pRes] = await Promise.all([twinProc.ask(payload), pionProc.ask(payload)]);
+        GOLDEN.check(`${op} step ${k}`, pRes, `${op} step ${k}`);
         assert.deepStrictEqual(pRes, mRes, `${op} step ${k}`);
-        assert.deepStrictEqual(snapshotVaultTables(pionDb), snapshotVaultTables(mbDb), `tables after ${op} step ${k}`);
+        GOLDEN.check(`tables after ${op} step ${k}`, snapshotVaultTables(pionDb), `tables after ${op} step ${k}`);
+        assert.deepStrictEqual(snapshotVaultTables(pionDb), snapshotVaultTables(twinDb), `tables after ${op} step ${k}`);
         done = op === "prepare" ? mRes.complete === true : mRes.done === true;
       }
       assert.ok(k >= 2, `${op} should take multiple steps, got ${k}`);
@@ -674,8 +552,9 @@ test("builders_vault: dual-process 0-diff parity on UTF-16LE BLOBs, JS numbers, 
     // 6. Ready for pending after preparation -> {"answered":{"id":31,"ready":true}} (any string kind).
     {
       const q = { kind: "any-string", id: 31, ws: "w", members: true, audit: true };
-      const [mRes, pRes] = await Promise.all([mbProc.ask({ op: "ready", q }), pionProc.ask({ op: "ready", q })]);
+      const [mRes, pRes] = await Promise.all([twinProc.ask({ op: "ready", q }), pionProc.ask({ op: "ready", q })]);
       assert.deepStrictEqual(pRes, { answered: { id: 31, ready: true } });
+      GOLDEN.check("response", pRes, "response");
       assert.deepStrictEqual(pRes, mRes);
     }
 
@@ -684,39 +563,42 @@ test("builders_vault: dual-process 0-diff parity on UTF-16LE BLOBs, JS numbers, 
     //    unknown op, and corrupted DB body JSON (`JSON.parse: ` prefix).
     {
       const badLine = Buffer.from('{"op":"🚀",bad}', "utf8"); // emoji = 2 UTF-16 code units -> offset 11
-      const [mRes, pRes] = await Promise.all([mbProc.askRaw(badLine), pionProc.askRaw(badLine)]);
+      const [mRes, pRes] = await Promise.all([twinProc.askRaw(badLine), pionProc.askRaw(badLine)]);
       assert.deepStrictEqual(Object.keys(pRes), ["error"], "unreadable request error must have no id");
       assert.strictEqual(pRes.error, "unreadable request: unexpected input at 11");
-      assert.deepStrictEqual(pRes, mRes, "unreadable request error must match MB byte-for-byte");
+      GOLDEN.check("unreadable request error must match the twin byte-for-byte", pRes, "unreadable request error must match the twin byte-for-byte");
+      assert.deepStrictEqual(pRes, mRes, "unreadable request error must match the twin byte-for-byte");
     }
     for (const rawReq of [
       Buffer.concat([Buffer.from('{"op":"ready","q":{"id":1,"ws":"w","vault":"'), Buffer.from([0xff, 0xfe]), Buffer.from('","owner":null,"limit":5}}')]),
       Buffer.from('{"op":"no-such-op"}', "utf8"),
     ]) {
-      const [mRes, pRes] = await Promise.all([mbProc.askRaw(rawReq), pionProc.askRaw(rawReq)]);
+      const [mRes, pRes] = await Promise.all([twinProc.askRaw(rawReq), pionProc.askRaw(rawReq)]);
+      GOLDEN.check(`raw request parity: ${rawReq.toString("hex")}`, pRes, `raw request parity: ${rawReq.toString("hex")}`);
       assert.deepStrictEqual(pRes, mRes, `raw request parity: ${rawReq.toString("hex")}`);
     }
 
     // Corrupted body marked dirty in vault_use_ambiguous_v2 -> both return exact {"error": "JSON.parse: unexpected input at 14"} with NO id.
-    for (const db of [mbDb, pionDb]) {
+    for (const db of [twinDb, pionDb]) {
       db.exec("DROP TRIGGER IF EXISTS vault_use_lookup_add");
       db.prepare("INSERT INTO vault_requests VALUES ('w', 'bad-json', 's', 'granted', '{\"vault\":\"🚀\",oops}')").run();
       db.prepare("INSERT OR REPLACE INTO vault_use_ambiguous_v2 (ws, id, dirty, is_use) VALUES ('w', 'bad-json', 1, 0)").run();
     }
     {
       const [mRes, pRes] = await Promise.all([
-        mbProc.ask({ op: "prepare", q: { id: 99, ws: "w", vault: "v", owner: null, limit: 5 } }),
+        twinProc.ask({ op: "prepare", q: { id: 99, ws: "w", vault: "v", owner: null, limit: 5 } }),
         pionProc.ask({ op: "prepare", q: { id: 99, ws: "w", vault: "v", owner: null, limit: 5 } }),
       ]);
       assert.deepStrictEqual(Object.keys(pRes), ["error"], "JSON.parse error must have no id");
       assert.strictEqual(pRes.error, "JSON.parse: unexpected input at 14");
-      assert.deepStrictEqual(pRes, mRes, "JSON.parse error must match MB byte-for-byte");
+      GOLDEN.check("JSON.parse error must match the twin byte-for-byte", pRes, "JSON.parse error must match the twin byte-for-byte");
+      assert.deepStrictEqual(pRes, mRes, "JSON.parse error must match the twin byte-for-byte");
     }
 
-    await Promise.all([mbProc.end(), pionProc.end()]);
+    await Promise.all([twinProc.end(), pionProc.end()]);
   } finally {
-    await Promise.all([mbProc.kill(), pionProc.kill()]);
-    mbDb.close();
+    await Promise.all([twinProc.kill(), pionProc.kill()]);
+    twinDb.close();
     pionDb.close();
   }
 });
@@ -726,34 +608,35 @@ test("builders_vault: SQLITE_BUSY returns {busy:true} (no id) and ordinary SQL e
   if (bins === null) return;
 
   const dir = freshDir("vault-busy-");
-  const mbPath = join(dir, "mb.db");
+  const twinPath = join(dir, "twin.db");
   const pionPath = join(dir, "pion.db");
-  const mbDb = seedRichVaultDb(mbPath);
+  const twinDb = seedRichVaultDb(twinPath);
   const pionDb = seedRichVaultDb(pionPath);
-  const mbLocker = new DatabaseSync(mbPath);
+  const twinLocker = new DatabaseSync(twinPath);
   const pionLocker = new DatabaseSync(pionPath);
-  const mbProc = new VaultProc(bins.realMb, mbPath);
+  const twinProc = new VaultProc(bins.realPion, twinPath);
   const pionProc = new VaultProc(bins.realPion, pionPath);
 
   try {
     // 1. Hold write lock on both DBs -> prepare / rebox / uses must return {"busy": true} (no id).
-    mbLocker.exec("BEGIN IMMEDIATE");
+    twinLocker.exec("BEGIN IMMEDIATE");
     pionLocker.exec("BEGIN IMMEDIATE");
     for (const payload of [
       { op: "prepare", q: { id: 42, ws: "w", vault: "v", owner: null, limit: 5 } },
       { op: "rebox" },
       { op: "uses" },
     ]) {
-      const [mRes, pRes] = await Promise.all([mbProc.ask(payload), pionProc.ask(payload)]);
+      const [mRes, pRes] = await Promise.all([twinProc.ask(payload), pionProc.ask(payload)]);
       assert.deepStrictEqual(Object.keys(pRes), ["busy"], "busy reply must have only key 'busy' (no id)");
       assert.deepStrictEqual(pRes, { busy: true });
+      GOLDEN.check("response", pRes, "response");
       assert.deepStrictEqual(pRes, mRes);
     }
-    mbLocker.exec("ROLLBACK");
+    twinLocker.exec("ROLLBACK");
     pionLocker.exec("ROLLBACK");
 
     // 2. After releasing lock, ordinary SQL error via trigger -> {"error": "repair failure"} (no id), rolled back cleanly.
-    for (const db of [mbDb, pionDb]) {
+    for (const db of [twinDb, pionDb]) {
       // Advance backfill + audit so next prepare step hits repair_ambiguous.
       while (!backfillUsePreparation(db, "w")) {}
       db.prepare("UPDATE vault_use_ambiguous_v2 SET dirty = 1 WHERE ws = 'w' AND id = 'w-e02'").run();
@@ -761,30 +644,33 @@ test("builders_vault: SQLITE_BUSY returns {busy:true} (no id) and ordinary SQL e
     }
     {
       const payload = { op: "prepare", q: { id: 55, ws: "w", vault: "v", owner: null, limit: 5 } };
-      const [mRes, pRes] = await Promise.all([mbProc.ask(payload), pionProc.ask(payload)]);
+      const [mRes, pRes] = await Promise.all([twinProc.ask(payload), pionProc.ask(payload)]);
       assert.deepStrictEqual(Object.keys(pRes), ["error"], "SQL error reply must have only key 'error' (no id)");
       assert.deepStrictEqual(pRes, { error: "repair failure" });
+      GOLDEN.check("response", pRes, "response");
       assert.deepStrictEqual(pRes, mRes);
     }
 
     // Drop trigger and recover cleanly to 0-diff.
-    for (const db of [mbDb, pionDb]) db.exec("DROP TRIGGER fail_repair");
+    for (const db of [twinDb, pionDb]) db.exec("DROP TRIGGER fail_repair");
     {
       const payload = { op: "prepare", q: { id: 56, ws: "w", vault: "v", owner: null, limit: 5 } };
-      const [mRes, pRes] = await Promise.all([mbProc.ask(payload), pionProc.ask(payload)]);
+      const [mRes, pRes] = await Promise.all([twinProc.ask(payload), pionProc.ask(payload)]);
       assert.equal(pRes.complete, true);
+      GOLDEN.check("response", pRes, "response");
       assert.deepStrictEqual(pRes, mRes);
-      assert.deepStrictEqual(snapshotVaultTables(pionDb), snapshotVaultTables(mbDb));
+      GOLDEN.check("tables", snapshotVaultTables(pionDb));
+      assert.deepStrictEqual(snapshotVaultTables(pionDb), snapshotVaultTables(twinDb));
     }
 
-    await Promise.all([mbProc.end(), pionProc.end()]);
+    await Promise.all([twinProc.end(), pionProc.end()]);
   } finally {
-    await Promise.all([mbProc.kill(), pionProc.kill()]);
-    try { mbLocker.exec("ROLLBACK"); } catch {}
+    await Promise.all([twinProc.kill(), pionProc.kill()]);
+    try { twinLocker.exec("ROLLBACK"); } catch {}
     try { pionLocker.exec("ROLLBACK"); } catch {}
-    mbLocker.close();
+    twinLocker.close();
     pionLocker.close();
-    mbDb.close();
+    twinDb.close();
     pionDb.close();
   }
 });

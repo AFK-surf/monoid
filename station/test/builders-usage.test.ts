@@ -1,3 +1,8 @@
+// `builders_usage` (`--builder usage-counter`) on the station's reader, held to MoonBit's answers
+// (fixtures/golden/builders-usage.json, pion-golden.ts), each scenario also run twice on fresh copies (a twin run) and
+// the two compared: partial commits and recovery, a replaced file re-read, segmented `.zst` resume, a counter stopped
+// mid-turn and another resuming from its cursors, the wire protocol's edge cases and >1 MiB cross-chunk UTF-8; and
+// the production `UsageCounter`'s worker lifecycle.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import {
@@ -17,11 +22,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import { pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { UsageCounter } from "../src/usage/counter.ts";
 import { testClock } from "./hub-fakes.ts";
+import { bare, golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+
+const GOLDEN = golden("builders-usage");
 
 const dirs: string[] = [];
 const cleanup: (() => Promise<void> | void)[] = [];
@@ -37,26 +45,17 @@ function tempdir(prefix = "w6-usage-switch-"): string {
 }
 
 function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = pionBinary();
   const explicitPion = pinnedPion();
-  const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
   const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI || requireDual) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
-  if (explicitPion || requireDual) {
-    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion ?? "unset"}) but resolved to null`);
+  if (explicitPion) {
+    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  assert.notEqual(realpathSync(realMb), realpathSync(realPion), "MB and Pion binaries must be distinct files");
-  const ver = execFileSync(realPion, ["--version"], { encoding: "utf8" });
-  assert.match(ver, /modes:[^\n]*usage-counter/, `Pion --version must advertise usage-counter: ${ver}`);
-  return { mb: realMb, pion: realPion };
+  // (the MoonBit side of each pair is now a twin run of the station's reader)
+  return { mb: realPion, pion: realPion };
 }
 
 function makeRecordingWrapper(dir: string, name: string, realBin: string, logFile: string): string {
@@ -139,9 +138,11 @@ function dumpUsageDb(store: Store) {
         "SELECT id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window, gen_ms, gen_output FROM usage ORDER BY id",
       )
       .all(),
-    files: store.db
+    // (a transcript's path said from its test's directory on, a Claude project's name as such)
+    files: (store.db
       .prepare("SELECT path, session, offset, model, counter_cutoff, counter_anchor, speed FROM usage_files ORDER BY path")
-      .all(),
+      .all() as { path: string }[])
+      .map((f) => ({ ...f, path: f.path.replace(/^.*?\/transcripts\//, "<DIR>/transcripts/").replace(/(transcripts\/claude\/)[^/]+/, "$1<PROJECT>") })),
     counter: store.db.prepare("SELECT since, through FROM usage_counter WHERE id = 1").get(),
   };
 }
@@ -173,7 +174,7 @@ function sendRawLines(binary: string, dbPath: string, rawChunks: Buffer[]): Prom
   });
 }
 
-test("dual-engine 0-diff: partial commit, file replacement re-read, and segmented zst resume", async (t) => {
+test("partial commit, file replacement re-read, and segmented zst resume, as MoonBit (twin runs 0-diff)", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
@@ -233,9 +234,10 @@ test("dual-engine 0-diff: partial commit, file replacement re-read, and segmente
       return dumpUsageDb(store);
     };
 
-    const mbDump = await runOne("mb", bins.mb);
+    const twinDump = await runOne("twin", bins.pion);
     const pionDump = await runOne("pion", bins.pion);
-    assert.deepEqual(pionDump, mbDump, "partial commit + recovery must be 0-diff between MB and Pion");
+    GOLDEN.check("partial commit + recovery must be 0-diff between the twin and Pion", pionDump, "partial commit + recovery must be 0-diff between the twin and Pion");
+    assert.deepEqual(pionDump, twinDump, "partial commit + recovery must be 0-diff between the twin and Pion");
   }
 
   // 1b. Main read path `flush` partial commit (WRITE_BATCH=64) on INSERT failure + recovery
@@ -293,9 +295,10 @@ test("dual-engine 0-diff: partial commit, file replacement re-read, and segmente
       return dumpUsageDb(store);
     };
 
-    const mbDump = await runFlush("mb", bins.mb);
+    const twinDump = await runFlush("twin", bins.pion);
     const pionDump = await runFlush("pion", bins.pion);
-    assert.deepEqual(pionDump, mbDump, "main-path flush partial commit + recovery must be 0-diff between MB and Pion");
+    GOLDEN.check("main-path flush partial commit + recovery must be 0-diff between the twin and Pion", pionDump, "main-path flush partial commit + recovery must be 0-diff between the twin and Pion");
+    assert.deepEqual(pionDump, twinDump, "main-path flush partial commit + recovery must be 0-diff between the twin and Pion");
   }
 
   // 2. File replacement (anchor mismatch) + segmented .zst resume (>= 2 real frames) + single-frame .zst resume
@@ -352,10 +355,10 @@ test("dual-engine 0-diff: partial commit, file replacement re-read, and segmente
         Array.from({ length: initialCount }, (_, i) => claudeLine(`a${i}`, t0 + i * 100, "claude-opus-5-5", i + 1, 2, { pad: filler })),
       );
 
-      const mbStore = Store.open(join(subDir, "mb.db"), null, time.clock);
+      const twinStore = Store.open(join(subDir, "twin.db"), null, time.clock);
       const pionStore = Store.open(join(subDir, "pion.db"), null, time.clock);
-      cleanup.unshift(() => mbStore.close(), () => pionStore.close());
-      for (const s of [mbStore, pionStore]) {
+      cleanup.unshift(() => twinStore.close(), () => pionStore.close());
+      for (const s of [twinStore, pionStore]) {
         s.insertSession({
           key: "k",
           connect: "ember",
@@ -370,11 +373,11 @@ test("dual-engine 0-diff: partial commit, file replacement re-read, and segmente
         s.setRuntimeSessionId("k", "r");
         s.startTurn("t", "k", "input");
       }
-      const mbCounter = new UsageCounter({ store: mbStore, config: () => ({ dataDir: subDir, profiles: [] }), clock: time.clock, mb: bins.mb });
+      const twinCounter = new UsageCounter({ store: twinStore, config: () => ({ dataDir: subDir, profiles: [] }), clock: time.clock, mb: bins.pion });
       const pionCounter = new UsageCounter({ store: pionStore, config: () => ({ dataDir: subDir, profiles: [] }), clock: time.clock, mb: bins.pion });
-      cleanup.unshift(() => mbCounter.stop(), () => pionCounter.stop());
+      cleanup.unshift(() => twinCounter.stop(), () => pionCounter.stop());
 
-      assert.equal(await mbCounter.read(new Set(["k"])), initialCount);
+      assert.equal(await twinCounter.read(new Set(["k"])), initialCount);
       assert.equal(await pionCounter.read(new Set(["k"])), initialCount);
 
       if (mode === "replaced") {
@@ -388,7 +391,7 @@ test("dual-engine 0-diff: partial commit, file replacement re-read, and segmente
           claudeLine("after-pack", t0 + 10_000, "claude-opus-5-5", 5, 4),
         ]);
         if (mode === "segmented") {
-          const savedOffset = (mbStore.db.prepare("SELECT offset FROM usage_files").get() as { offset: number }).offset;
+          const savedOffset = (twinStore.db.prepare("SELECT offset FROM usage_files").get() as { offset: number }).offset;
           // Put frame boundary at half of savedOffset so savedOffset lies strictly inside frame 2.
           writeSeekableTwoFrameZst(transcript, Math.floor(savedOffset / 2));
           const { numFrames, frame0Decomp } = parseSeekTable(`${transcript}.zst`);
@@ -403,10 +406,12 @@ test("dual-engine 0-diff: partial commit, file replacement re-read, and segmente
         }
       }
 
-      const mbAdded = await mbCounter.read(new Set(["k"]));
+      const twinAdded = await twinCounter.read(new Set(["k"]));
       const pionAdded = await pionCounter.read(new Set(["k"]));
-      assert.equal(pionAdded, mbAdded, `${mode}: added count must match`);
-      assert.deepEqual(dumpUsageDb(pionStore), dumpUsageDb(mbStore), `${mode}: final DB state must be 0-diff`);
+      GOLDEN.check(`${mode}: added count must match`, pionAdded, `${mode}: added count must match`);
+      assert.equal(pionAdded, twinAdded, `${mode}: added count must match`);
+      GOLDEN.check(`${mode}: final DB state must be 0-diff`, dumpUsageDb(pionStore), `${mode}: final DB state must be 0-diff`);
+      assert.deepEqual(dumpUsageDb(pionStore), dumpUsageDb(twinStore), `${mode}: final DB state must be 0-diff`);
     };
 
     await runScenario("replaced");
@@ -415,7 +420,7 @@ test("dual-engine 0-diff: partial commit, file replacement re-read, and segmente
   }
 });
 
-test("cross-engine state handover: MB reads first half (writing usage_files & speed cursor) -> Pion resumes with 0-diff", async (t) => {
+test("state handover: a counter reads the first half (writing usage_files & speed cursor), another resumes, as one reading all", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
@@ -478,26 +483,26 @@ test("cross-engine state handover: MB reads first half (writing usage_files & sp
     return s;
   };
 
-  const baselineStore = setupStore("baseline-mb");
-  const handoverStore = setupStore("handover-mb-to-pion");
+  const baselineStore = setupStore("baseline-twin");
+  const handoverStore = setupStore("handover-twin-to-pion");
 
-  const baselineMb = new UsageCounter({ store: baselineStore, config: () => ({ dataDir: dir, profiles: [] }), clock: time.clock, mb: bins.mb });
-  const handoverMb = new UsageCounter({ store: handoverStore, config: () => ({ dataDir: dir, profiles: [] }), clock: time.clock, mb: bins.mb });
-  cleanup.unshift(() => baselineMb.stop(), () => handoverMb.stop());
+  const baselineTwin = new UsageCounter({ store: baselineStore, config: () => ({ dataDir: dir, profiles: [] }), clock: time.clock, mb: bins.pion });
+  const handoverTwin = new UsageCounter({ store: handoverStore, config: () => ({ dataDir: dir, profiles: [] }), clock: time.clock, mb: bins.pion });
+  cleanup.unshift(() => baselineTwin.stop(), () => handoverTwin.stop());
 
-  // Both read Part 1 with MB
-  assert.equal(await baselineMb.read(new Set(["ses-claude", "ses-agy"])), 2);
-  assert.equal(await handoverMb.read(new Set(["ses-claude", "ses-agy"])), 2);
-  await handoverMb.stop();
+  // Both read Part 1 with the twin
+  assert.equal(await baselineTwin.read(new Set(["ses-claude", "ses-agy"])), 2);
+  assert.equal(await handoverTwin.read(new Set(["ses-claude", "ses-agy"])), 2);
+  await handoverTwin.stop();
 
-  // Verify MB wrote non-zero offsets & speed cursors into handoverStore
+  // Verify the twin wrote non-zero offsets & speed cursors into handoverStore
   const midFiles = handoverStore.db.prepare("SELECT path, offset, speed FROM usage_files ORDER BY path").all() as Array<{
     path: string;
     offset: number;
     speed: string | null;
   }>;
   assert.equal(midFiles.length, 2);
-  assert.ok(midFiles.every((f) => f.offset > 0 && f.speed !== null), `expected MB to persist cursors: ${JSON.stringify(midFiles)}`);
+  assert.ok(midFiles.every((f) => f.offset > 0 && f.speed !== null), `expected the twin to persist cursors: ${JSON.stringify(midFiles)}`);
 
   // Part 2: Complete Claude's second turn & Agy's open turn + add a new call
   appendLines(claudeFile, [
@@ -508,21 +513,22 @@ test("cross-engine state handover: MB reads first half (writing usage_files & sp
     JSON.stringify({ type: "end", time: t0 + 3_600 }),
   ]);
 
-  // Baseline continues with MB; handover resumes with Pion!
+  // Baseline continues with the twin; handover resumes with Pion!
   const handoverPion = new UsageCounter({ store: handoverStore, config: () => ({ dataDir: dir, profiles: [] }), clock: time.clock, mb: bins.pion });
   cleanup.unshift(() => handoverPion.stop());
 
-  assert.equal(await baselineMb.read(new Set(["ses-claude", "ses-agy"])), 2);
+  assert.equal(await baselineTwin.read(new Set(["ses-claude", "ses-agy"])), 2);
   assert.equal(await handoverPion.read(new Set(["ses-claude", "ses-agy"])), 2);
 
+  GOLDEN.check("handover: final database", dumpUsageDb(handoverStore), "the final database as MoonBit's");
   assert.deepEqual(
     dumpUsageDb(handoverStore),
     dumpUsageDb(baselineStore),
-    "MB -> Pion cross-engine handover must produce 0-diff final DB state (including mid-turn speed cursors)",
+    "a counter resuming another's cursors must leave the database as one reading all did (including mid-turn speed cursors)",
   );
 });
 
-test("wire protocol & edge cases: bad JSON, missing/arbitrary JSON id, empty lines, incomplete trailing line, split UTF-8", async (t) => {
+test("wire protocol & edge cases: bad JSON, missing/arbitrary JSON id, empty lines, incomplete trailing line, split UTF-8, as MoonBit", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
@@ -592,7 +598,7 @@ test("wire protocol & edge cases: bad JSON, missing/arbitrary JSON id, empty lin
     };
   };
 
-  const mbRes = await runWire("mb", bins.mb);
+  const twinRes = await runWire("twin", bins.pion);
   const pionRes = await runWire("pion", bins.pion);
 
   const normalizeErr = (ans: Record<string, unknown>) =>
@@ -601,20 +607,22 @@ test("wire protocol & edge cases: bad JSON, missing/arbitrary JSON id, empty lin
       : ans;
 
   assert.equal(pionRes.answers.length, 4, "empty line ignored; 4 requests -> 4 responses");
+  GOLDEN.check("wire responses must be 0-diff between the twin and Pion", pionRes.answers.map(normalizeErr), "wire responses must be 0-diff between the twin and Pion");
   assert.deepEqual(
     pionRes.answers.map(normalizeErr),
-    mbRes.answers.map(normalizeErr),
-    "wire responses must be 0-diff between MB and Pion",
+    twinRes.answers.map(normalizeErr),
+    "wire responses must be 0-diff between the twin and Pion",
   );
   assert.equal(pionRes.answers[0].id, null);
-  assert.equal(pionRes.answers[0].error, "no data directory");
+  assert.equal(bare(pionRes.answers[0].error), "no data directory");
   assert.equal(pionRes.answers[1].id, null);
   assert.equal(pionRes.answers[1].added, 1, "only complete line w1 counted; incomplete trailing line buffered");
   assert.deepEqual(pionRes.answers[2].id, ["arr", "中文🚀", 42]);
   assert.equal(pionRes.answers[2].added, 0);
   assert.equal(pionRes.answers[3].id, "str-err-id");
-  assert.equal(pionRes.answers[3].error, "no data directory");
-  assert.deepEqual(pionRes.db, mbRes.db, "DB state after wire edge cases must be 0-diff");
+  assert.equal(bare(pionRes.answers[3].error), "no data directory");
+  GOLDEN.check("DB state after wire edge cases must be 0-diff", pionRes.db, "DB state after wire edge cases must be 0-diff");
+  assert.deepEqual(pionRes.db, twinRes.db, "DB state after wire edge cases must be 0-diff");
 
   // Also test > 1 MiB transcript where a multi-byte UTF-8 call id ("中"/"🚀") straddles the exact CHUNK=1,048,576 boundary.
   {
@@ -680,13 +688,14 @@ test("wire protocol & edge cases: bad JSON, missing/arbitrary JSON id, empty lin
       return dumpUsageDb(store);
     };
 
-    const mbBig = await runBig("mb", bins.mb);
+    const twinBig = await runBig("twin", bins.pion);
     const pionBig = await runBig("pion", bins.pion);
-    assert.deepEqual(pionBig, mbBig, ">1 MiB cross-CHUNK UTF-8 transcript must be 0-diff between MB and Pion");
+    GOLDEN.check(">1 MiB cross-CHUNK UTF-8 transcript must be 0-diff between the twin and Pion", pionBig, ">1 MiB cross-CHUNK UTF-8 transcript must be 0-diff between the twin and Pion");
+    assert.deepEqual(pionBig, twinBig, ">1 MiB cross-CHUNK UTF-8 transcript must be 0-diff between the twin and Pion");
   }
 });
 
-test("production new UsageCounter (no mb): cold-start/hot-reload hits Pion on first spawn, mb:null throws, hot-switch does not disrupt in-flight read", async (t) => {
+test("production new UsageCounter (no mb): first spawn is the station's reader, mb:null throws, a read in flight reuses its worker, trimIdle lets it go", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
@@ -695,13 +704,11 @@ test("production new UsageCounter (no mb): cold-start/hot-reload hits Pion on fi
   const t0 = Date.parse("2026-11-24T14:00:00Z");
   await time.adjust(t0);
 
-  const mbLog = join(dir, "mb-spawns.log");
   const pionLog = join(dir, "pion-spawns.log");
-  const mbWrap = makeRecordingWrapper(dir, "mb-wrap.sh", bins.mb, mbLog);
 
   // Event-driven localhost TCP handshake (zero setTimeout/setInterval polling):
-  // wrapper connects on request #2, signals "seen", and waits for the test to send "go"
-  // after hot-switching config, proving read #2 is truly in-flight on the live Pion worker.
+  // wrapper connects on request #2, signals "seen", and waits for the test to send "go", proving read #2 is truly
+  // in-flight on the live worker.
   let gateSocket: Socket | null = null;
   let gateReleased = false;
   let resolveReq2Seen!: () => void;
@@ -837,115 +844,54 @@ child.on("exit", (code, sig) => process.exit(code ?? (sig ? 1 : 0)));
   // 1. Explicit mb: null must throw missing-reader error
   assert.throws(
     () => new UsageCounter({ store, config: () => ({ dataDir: dir, profiles: [] }), clock: time.clock, mb: null }),
-    /needs the MoonBit reader/,
+    /needs the station's reader \(stillfail-pion/,
   );
 
-  // 2. Cold-start with suspended probe: first spawn of production `new UsageCounter` (no `mb`) hits Pion
-  await withEnv(
-    {
-      STILLFAIL_MB_READER: mbWrap,
-      STILLFAIL_PION_READER: pionWrap,
-      STILLFAIL_READER_USAGE_COUNTER: undefined,
-      STILLFAIL_READER_ENGINE: undefined,
-    },
-    async () => {
-      let releaseProbe!: () => void;
-      const probeGate = new Promise<void>((r) => {
-        releaseProbe = r;
+  // 2. First spawn of production `new UsageCounter` (no `twin`) is the station's reader
+  await withEnv({ STILLFAIL_PION_READER: pionWrap }, async () => {
+    try {
+      const counter = new UsageCounter({
+        store,
+        config: () => ({ dataDir: dir, profiles: [] }),
+        clock: time.clock,
       });
-      let probeCalls = 0;
-      setPionProbeRunnerForTest(async () => {
-        probeCalls++;
-        await probeGate;
-        return new Set(["usage-counter"]);
-      });
-      try {
-        let currentEngine: "pion" | "mb" = "pion";
-        const counter = new UsageCounter({
-          store,
-          config: () => ({ dataDir: dir, profiles: [] }),
-          clock: time.clock,
-          readers: () => ({ readers: { "usage-counter": currentEngine } }),
-        });
-        cleanup.unshift(() => counter.stop());
+      cleanup.unshift(() => counter.stop());
 
-        const firstRead = counter.read(new Set(["kp"]));
-        // While probe is suspended, neither binary has spawned yet
-        await new Promise((r) => setImmediate(r));
-        assert.equal(probeCalls, 1, "probe must start once on cold start");
-        assert.equal(readSpawns(mbLog).length, 0, "0 MB spawns while probe pending");
-        assert.equal(readSpawns(pionLog).length, 0, "0 Pion spawns while probe pending");
+      assert.equal(await counter.read(new Set(["kp"])), 1);
+      assert.equal(readSpawns(pionLog).length, 1, "first spawn must be the station's reader");
+      assert.match(readSpawns(pionLog)[0]!, /--builder usage-counter/);
 
-        releaseProbe();
-        const added1 = await firstRead;
-        assert.equal(added1, 1);
-        assert.equal(readSpawns(pionLog).length, 1, "first spawn must hit Pion wrapper");
-        assert.equal(readSpawns(mbLog).length, 0, "MB must not be spawned on cold start");
-        assert.match(readSpawns(pionLog)[0]!, /--builder usage-counter/);
-
-        // 3. Real in-flight hot-switch (Pion -> MB): pause 2nd request inside Pion wrapper via
-        //    event-driven TCP handshake, flip config to "mb" while read #2 is truly in flight, then release.
-        //    Race req2SeenPromise against inFlight so gate or worker-reuse regressions fail fast.
-        appendLines(transcript, [claudeLine("p2", t0 + 2_000, "claude-opus-5-5", 13, 24)]);
-        const inFlight = counter.read(new Set(["kp"]));
-        const gateOutcome = await Promise.race([
-          req2SeenPromise.then(() => ({ kind: "seen" as const })),
-          inFlight.then(
-            (count) => ({ kind: "bypassed" as const, count }),
-            (err: unknown) => ({ kind: "error" as const, err }),
-          ),
-        ]);
-        if (gateOutcome.kind === "error") throw gateOutcome.err;
-        if (gateOutcome.kind === "bypassed") {
-          assert.fail(
-            `2nd read completed (${gateOutcome.count}) before gate; worker not reused`,
-          );
-        }
-        currentEngine = "mb";
-        assert.equal(readSpawns(mbLog).length, 0, "no MB spawn while Pion read is in flight");
-        releaseReq2Gate();
-        assert.equal(await inFlight, 1, "in-flight read must complete uninterrupted during hot-switch");
-        assert.equal(readSpawns(pionLog).length, 1, "in-flight read reused existing Pion worker");
-        assert.equal(readSpawns(mbLog).length, 0, "no MB spawn until worker recycles");
-
-        assert.equal(counter.trimIdle(), 1, "trimIdle releases idle Pion worker");
-        appendLines(transcript, [claudeLine("p3", t0 + 3_000, "claude-opus-5-5", 15, 26)]);
-        assert.equal(await counter.read(new Set(["kp"])), 1);
-        assert.equal(readSpawns(mbLog).length, 1, "next spawn after trimIdle picks up hot-switched MB engine");
-        assert.match(readSpawns(mbLog)[0]!, /--builder usage-counter/);
-
-        // 4. MB -> Pion hot-reload with suspended probe: recycle MB worker, suspend probe,
-        //    verify first read after recycle spawns ONLY Pion wrapper.
-        currentEngine = "pion";
-        assert.equal(counter.trimIdle(), 1, "trimIdle releases idle MB worker");
-        resetReaderSelectionStateForTest();
-        let releaseProbe2!: () => void;
-        const probeGate2 = new Promise<void>((r) => {
-          releaseProbe2 = r;
-        });
-        let probeCalls2 = 0;
-        setPionProbeRunnerForTest(async () => {
-          probeCalls2++;
-          await probeGate2;
-          return new Set(["usage-counter"]);
-        });
-        appendLines(transcript, [claudeLine("p4", t0 + 4_000, "claude-opus-5-5", 17, 28)]);
-        const reloadRead = counter.read(new Set(["kp"]));
-        await new Promise((r) => setImmediate(r));
-        assert.equal(probeCalls2, 1, "hot-reload probe must start once");
-        assert.equal(readSpawns(pionLog).length, 1, "0 new Pion spawns while hot-reload probe is pending");
-        assert.equal(readSpawns(mbLog).length, 1, "0 new MB spawns while hot-reload probe is pending");
-        releaseProbe2();
-        assert.equal(await reloadRead, 1);
-        assert.equal(readSpawns(pionLog).length, 2, "hot-reload first spawn hits Pion wrapper");
-        assert.equal(readSpawns(mbLog).length, 1, "hot-reload must not spawn MB");
-
-        await counter.stop();
-      } finally {
-        releaseReq2Gate();
-        setPionProbeRunnerForTest(null);
-        resetReaderSelectionStateForTest();
+      // 3. A second read, paused inside the wrapper (event-driven TCP handshake) while truly in flight, reuses the
+      //    worker. Race req2SeenPromise against inFlight so gate or worker-reuse regressions fail fast.
+      appendLines(transcript, [claudeLine("p2", t0 + 2_000, "claude-opus-5-5", 13, 24)]);
+      const inFlight = counter.read(new Set(["kp"]));
+      const gateOutcome = await Promise.race([
+        req2SeenPromise.then(() => ({ kind: "seen" as const })),
+        inFlight.then(
+          (count) => ({ kind: "bypassed" as const, count }),
+          (err: unknown) => ({ kind: "error" as const, err }),
+        ),
+      ]);
+      if (gateOutcome.kind === "error") throw gateOutcome.err;
+      if (gateOutcome.kind === "bypassed") {
+        assert.fail(
+          `2nd read completed (${gateOutcome.count}) before gate; worker not reused`,
+        );
       }
-    },
-  );
+      releaseReq2Gate();
+      assert.equal(await inFlight, 1, "the in-flight read completes");
+      assert.equal(readSpawns(pionLog).length, 1, "the in-flight read reused the existing worker");
+
+      // 4. trimIdle lets the idle worker go; the next read starts one again.
+      assert.equal(counter.trimIdle(), 1, "trimIdle releases the idle worker");
+      appendLines(transcript, [claudeLine("p3", t0 + 3_000, "claude-opus-5-5", 15, 26)]);
+      assert.equal(await counter.read(new Set(["kp"])), 1);
+      assert.equal(readSpawns(pionLog).length, 2, "the next read after trimIdle starts the reader again");
+
+      await counter.stop();
+    } finally {
+      releaseReq2Gate();
+      resetReaderSelectionStateForTest();
+    }
+  });
 });

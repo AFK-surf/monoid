@@ -1,14 +1,9 @@
-// Real dual-engine production switch tests for all 10 `builders_core` SQLite builders:
-//   archive-marks, session-bindings, session-counts, signin-save, post-blocks,
-//   usage-retire, widget-sources, card-posts, closed-cards, people-since.
-//
-// Invariants verified WITHOUT ever passing an explicit `binary` override to any production builder:
-// 1. Default `mb` genuinely spawns the real MoonBit `stillfail-reader` binary (never `stillfail-pion`).
-// 2. Switching via `STILLFAIL_READER_<MODE>=pion` or `config.readers` (once the non-blocking
-//    `--version` capability probe resolves) genuinely spawns the real `stillfail-pion` binary
-//    and produces 0-diff SQLite table/cursor/schema state against the MoonBit run.
-// 3. When an older `stillfail-pion` binary on disk omits `modes:` from `--version`, all 10 SQLite
-//    modes safely fall back to MoonBit without hanging or looping and log `pion-binary-unsupported-mode`.
+// All 10 `builders_core` SQLite builders (archive-marks, session-bindings, session-counts, signin-save, post-blocks,
+// usage-retire, widget-sources, card-posts, closed-cards, people-since) run by the station's production builder
+// classes on `stillfail-pion`, never given a binary: each spawns the station's reader with its `--builder` mode and
+// leaves the database as MoonBit's did (fixtures/golden/builders-core.json, pion-golden.ts); and the edge cases the
+// two engines were held 0-diff on (usage-retire large floats, post-blocks Int64 saturation, 9-mode dispatch
+// boundaries), held to MoonBit's answers.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,12 +12,11 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { Effect } from "effect";
-import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
 import { ArchiveMarkBuilder } from "../src/read/archive-mark-builder.ts";
 import { CardPostsBuilder, ClosedCardsBuilder, PeopleSinceBuilder } from "../src/read/card-posts-builder.ts";
-import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
-import { type ReaderMode, readerModeEnvKey, type ReaderSelectConfig } from "../src/read/reader-select.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import type { ReaderMode, ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { SessionBindingsBuilder } from "../src/read/session-bindings-builder.ts";
 import { WidgetSourcesBuilder } from "../src/read/widget-sources-builder.ts";
 import { PostBlockBuilder } from "../src/sessions/post-block-builder.ts";
@@ -39,7 +33,10 @@ import { installSessionCounts } from "./reference/backfill/session-counts.ts";
 import { installSigninSaveIndex } from "./reference/backfill/signin-save-index.ts";
 import { stopUsageIndexes } from "./reference/backfill/usage-retire.ts";
 import { installWidgetSources } from "./reference/backfill/widget-sources.ts";
+import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+
+const GOLDEN = golden("builders-core");
 
 const tempDirs: string[] = [];
 after(() => {
@@ -65,24 +62,6 @@ function makeRecordingWrapper(dir: string, name: string, realBin: string, logFil
   writeFileSync(wrapper, sh, "utf8");
   chmodSync(wrapper, 0o755);
   return wrapper;
-}
-
-function makeLegacyPionStub(dir: string, name: string, logFile: string): string {
-  const stub = join(dir, name);
-  const sh = [
-    "#!/bin/sh",
-    `printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}`,
-    'if [ "${1:-}" = "--version" ]; then',
-    '  printf "stillfail-pion 0.0.1-legacy (linux-x64)\\n"',
-    "  exit 0",
-    "fi",
-    'echo "legacy stub does not support SQLite builder $*" >&2',
-    "exit 2",
-    "",
-  ].join("\n");
-  writeFileSync(stub, sh, "utf8");
-  chmodSync(stub, 0o755);
-  return stub;
 }
 
 function readSpawns(logFile: string): string[] {
@@ -517,136 +496,44 @@ function buildFixtures(dir: string): Fixture[] {
   ];
 }
 
-test("all 10 builders_core modes: real MB default, real Pion switch (env + config.readers) with 0-diff, and legacy stub fallback", { skip: skipPosix }, async (t) => {
-  const realMb = pionBinary();
+/// The station's reader given to this run, or a skip (a run given one that is not there fails: pion-pinned.ts).
+function realReader(t: { skip: (msg: string) => void }): string | null {
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return;
-  }
   if (explicitPion) {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
-    return;
+    return null;
   }
+  return realPion;
+}
+
+test("all 10 builders_core modes: the production builders spawn the station's reader and leave the database as MoonBit did", { skip: skipPosix }, async (t) => {
+  const realPion = realReader(t);
+  if (realPion === null) return;
 
   const dir = freshDir();
-  const mbLog = join(dir, "mb-spawns.log");
   const pionLog = join(dir, "pion-spawns.log");
-  const legacyLog = join(dir, "legacy-pion-spawns.log");
-  const mbWrap = makeRecordingWrapper(dir, "wrap-mb", resolve(realMb), mbLog);
-  const pionWrap = makeRecordingWrapper(dir, "wrap-pion", resolve(realPion!), pionLog);
-  const legacyStub = makeLegacyPionStub(dir, "stub-legacy-pion", legacyLog);
+  const pionWrap = makeRecordingWrapper(dir, "wrap-pion", resolve(realPion), pionLog);
 
   const fixtures = buildFixtures(dir);
   assert.equal(fixtures.length, CORE_MODES.length);
 
-  // Clear any per-mode env overrides so tests are isolated.
-  const cleanEnv: Record<string, string | undefined> = {
-    STILLFAIL_MB_READER: mbWrap,
-    STILLFAIL_PION_READER: pionWrap,
-    STILLFAIL_READER_ENGINE: undefined,
-  };
-  for (const mode of CORE_MODES) cleanEnv[readerModeEnvKey(mode)] = undefined;
-
-  for (let idx = 0; idx < fixtures.length; idx++) {
-    const f = fixtures[idx]!;
-    const useConfig = idx % 2 === 1;
-
-    // 1. Default `mb`: must spawn MB wrapper and NEVER Pion wrapper.
-    clearSpawns(mbLog);
+  for (const f of fixtures) {
     clearSpawns(pionLog);
-    const mbDb = join(dir, `${f.mode}-mb.db`);
-    copyFileSync(f.seedPath, mbDb);
-    await withEnv(cleanEnv, async () => {
-      await f.run(mbDb, join(dir, `${f.mode}-mb-arch`));
+    const db = join(dir, `${f.mode}.db`);
+    copyFileSync(f.seedPath, db);
+    await withEnv({ STILLFAIL_PION_READER: pionWrap }, async () => {
+      await f.run(db, join(dir, `${f.mode}-arch`));
     });
-    const mbSpawns = readSpawns(mbLog);
-    const pionSpawnsOnDefault = readSpawns(pionLog);
+    const spawns = readSpawns(pionLog);
     assert.ok(
-      mbSpawns.some((line) => line.includes(`--builder ${f.mode}`)),
-      `${f.mode}: default mb must spawn MB reader with --builder ${f.mode}, got ${JSON.stringify(mbSpawns)}`,
+      spawns.some((line) => line.includes(`--builder ${f.mode}`)),
+      `${f.mode}: the production builder must spawn the station's reader with --builder ${f.mode}, got ${JSON.stringify(spawns)}`,
     );
-    assert.equal(
-      pionSpawnsOnDefault.length,
-      0,
-      `${f.mode}: default mb must never spawn Pion binary, got ${JSON.stringify(pionSpawnsOnDefault)}`,
-    );
-    const mbSnap = f.snapshot(mbDb);
-
-    // 2. Switch to Pion via env (`STILLFAIL_READER_<MODE>=pion`) or `config.readers` after async `--version` probe.
-    clearSpawns(mbLog);
-    clearSpawns(pionLog);
-    const pionDb = join(dir, `${f.mode}-pion.db`);
-    copyFileSync(f.seedPath, pionDb);
-    const envForPion: Record<string, string | undefined> = { ...cleanEnv };
-    if (!useConfig) envForPion[readerModeEnvKey(f.mode)] = "pion";
-    const readersCfg: (() => ReaderSelectConfig) | undefined = useConfig
-      ? () => ({ readers: { [f.mode]: "pion" } })
-      : undefined;
-
-    await withEnv(envForPion, async () => {
-      const supported = await probePionSupportedModes(pionWrap);
-      assert.ok(supported !== null && supported.has(f.mode), `${f.mode}: probed stillfail-pion must advertise ${f.mode}`);
-      clearSpawns(pionLog); // clear the `--version` probe line so we assert the real `--builder` spawn below
-      await f.run(pionDb, join(dir, `${f.mode}-pion-arch`), readersCfg);
-    });
-    const mbSpawnsOnPion = readSpawns(mbLog);
-    const pionSpawns = readSpawns(pionLog);
-    assert.equal(
-      mbSpawnsOnPion.length,
-      0,
-      `${f.mode}: pion switch must NOT spawn MB reader, got ${JSON.stringify(mbSpawnsOnPion)}`,
-    );
-    assert.ok(
-      pionSpawns.some((line) => line.includes(`--builder ${f.mode}`)),
-      `${f.mode}: pion switch must spawn real stillfail-pion with --builder ${f.mode}, got ${JSON.stringify(pionSpawns)}`,
-    );
-    assert.equal(f.snapshot(pionDb), mbSnap, `${f.mode}: Pion DB snapshot must match MB 0-diff`);
-  }
-
-  // 3. Legacy Pion binary on disk (omits `modes:` in `--version`): all 10 SQLite modes safely fall back to MB.
-  const logs: Line[] = [];
-  hearLines((l) => logs.push(l));
-  try {
-    await withEnv({
-      ...cleanEnv,
-      STILLFAIL_PION_READER: legacyStub,
-      STILLFAIL_READER_ENGINE: "pion",
-    }, async () => {
-      const supported = await probePionSupportedModes(legacyStub);
-      assert.ok(supported !== null, "legacy stub --version probe must succeed");
-      for (const mode of CORE_MODES) {
-        assert.equal(supported.has(mode), false, `legacy stub must not advertise ${mode}`);
-      }
-      clearSpawns(legacyLog);
-      for (const f of fixtures) {
-        clearSpawns(mbLog);
-        const fbDb = join(dir, `${f.mode}-fallback.db`);
-        copyFileSync(f.seedPath, fbDb);
-        await f.run(fbDb, join(dir, `${f.mode}-fb-arch`));
-        const mbSpawns = readSpawns(mbLog);
-        assert.ok(
-          mbSpawns.some((line) => line.includes(`--builder ${f.mode}`)),
-          `${f.mode}: legacy stub must fall back cleanly to MB reader`,
-        );
-      }
-      assert.equal(
-        readSpawns(legacyLog).length,
-        0,
-        "legacy stub must never be spawned for any unsupported SQLite builder mode",
-      );
-    });
-    const unsupportedWarns = logs.filter(
-      (l) => l.level === "WARN" && l.message === "reader engine fallback" && l.fields.reason === "pion-binary-unsupported-mode",
-    );
-    assert.equal(unsupportedWarns.length, CORE_MODES.length, `expected 1 deduped fallback warn per mode, got ${unsupportedWarns.length}`);
-  } finally {
-    hearLines(null);
+    GOLDEN.check(`${f.mode}: database`, f.snapshot(db), `${f.mode}: DB snapshot must match MoonBit's 0-diff`);
   }
 });
 
@@ -697,22 +584,9 @@ async function runBuilderLines(
   });
 }
 
-test("dual-engine 0-diff regressions: usage-retire large finite float, post-blocks Int64 saturation, and 9-mode dispatch boundaries", async (t) => {
-  const realMb = pionBinary();
-  const explicitPion = pinnedPion();
-  const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return;
-  }
-  if (explicitPion) {
-    assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
-  } else if (realPion === null) {
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
-    return;
-  }
+test("regressions held to MoonBit's answers: usage-retire large finite float, post-blocks Int64 saturation, and 9-mode dispatch boundaries", async (t) => {
+  const realPion = realReader(t);
+  if (realPion === null) return;
 
   const dir = freshDir("builders-core-reg-");
 
@@ -731,18 +605,15 @@ test("dual-engine 0-diff regressions: usage-retire large finite float, post-bloc
         UPDATE usage_15m_meta SET since = 2e30 WHERE id = 1;
       `);
     });
-    const mbDb = join(dir, "usage-large-mb.db");
     const pionDb = join(dir, "usage-large-pion.db");
-    copyFileSync(seed, mbDb);
     copyFileSync(seed, pionDb);
 
     // Step 1: must return {done:false}, set since=1e30, rollup_counted=1; Step 2: {done:true}, since=null.
-    const mbStep1 = await runBuilderLines(realMb, "usage-retire", mbDb, ["{}"]);
     const pionStep1 = await runBuilderLines(realPion!, "usage-retire", pionDb, ["{}"]);
     assert.deepStrictEqual(pionStep1, [{ done: false }]);
-    assert.deepStrictEqual(pionStep1, mbStep1, "usage-retire large float batch 1 response");
+    GOLDEN.check("usage-retire large float: batch 1", pionStep1, "usage-retire large float batch 1 response");
 
-    for (const [label, p] of [["mb", mbDb], ["pion", pionDb]] as const) {
+    for (const [label, p] of [["pion", pionDb]] as const) {
       const db = new DatabaseSync(p);
       try {
         const meta = db.prepare("SELECT since FROM usage_15m_meta WHERE id = 1").get() as { since: number | null };
@@ -752,10 +623,9 @@ test("dual-engine 0-diff regressions: usage-retire large finite float, post-bloc
       } finally { db.close(); }
     }
 
-    const mbStep2 = await runBuilderLines(realMb, "usage-retire", mbDb, ["{}"]);
     const pionStep2 = await runBuilderLines(realPion!, "usage-retire", pionDb, ["{}"]);
     assert.deepStrictEqual(pionStep2, [{ done: true }]);
-    assert.deepStrictEqual(pionStep2, mbStep2, "usage-retire large float batch 2 response");
+    GOLDEN.check("usage-retire large float: batch 2", pionStep2, "usage-retire large float batch 2 response");
   }
 
   // 2. Astra P2-1: post-blocks Int64 upper-bound saturation & no-repr binding (`9223372036854775808` and `1e400`).
@@ -767,18 +637,15 @@ test("dual-engine 0-diff regressions: usage-retire large finite float, post-bloc
         .run(9223372036854775807n);
       db.exec("DELETE FROM post_blocks; DELETE FROM post_blocks_coverage;");
     });
-    const mbDb = join(dir, "pb-sat-mb.db");
     const pionDb = join(dir, "pb-sat-pion.db");
-    copyFileSync(seed, mbDb);
     copyFileSync(seed, pionDb);
 
     const asks = [
       '{"thread":9223372036854775808,"after":1}',
       '{"thread":1e400,"after":1}',
     ];
-    const mbRes = await runBuilderLines(realMb, "post-blocks", mbDb, asks);
     const pionRes = await runBuilderLines(realPion!, "post-blocks", pionDb, asks);
-    assert.deepStrictEqual(pionRes, mbRes, "post-blocks saturated thread responses must match MB 0-diff");
+    GOLDEN.check("post-blocks saturated thread: responses", pionRes, "post-blocks saturated thread responses must match MB 0-diff");
 
     const snap = (p: string) => {
       const db = new DatabaseSync(p);
@@ -789,7 +656,7 @@ test("dual-engine 0-diff regressions: usage-retire large finite float, post-bloc
         return JSON.stringify({ blocks, cov });
       } finally { db.close(); }
     };
-    assert.equal(snap(pionDb), snap(mbDb), "post-blocks saturated thread DB state must match MB 0-diff");
+    GOLDEN.check("post-blocks saturated thread: database", snap(pionDb), "post-blocks saturated thread DB state must match MB 0-diff");
   }
 
   // 3. Opus P2-1: Table-driven 9-mode dispatch protocol boundaries (dual-engine 0-diff).
@@ -809,13 +676,10 @@ test("dual-engine 0-diff regressions: usage-retire large finite float, post-bloc
     ];
     for (const c of cases) {
       const f = byMode.get(c.mode)!;
-      const mbDb = join(dir, `proto-${c.mode}-mb.db`);
       const pionDb = join(dir, `proto-${c.mode}-pion.db`);
-      copyFileSync(f.seedPath, mbDb);
       copyFileSync(f.seedPath, pionDb);
-      const mbOut = await runBuilderLines(realMb, c.mode, mbDb, c.asks);
       const pionOut = await runBuilderLines(realPion!, c.mode, pionDb, c.asks);
-      assert.deepStrictEqual(pionOut, mbOut, `${c.mode} protocol boundary responses must match MB 0-diff`);
+      GOLDEN.check(`${c.mode}: protocol boundaries`, pionOut, `${c.mode} protocol boundary responses must match MB 0-diff`);
     }
   }
 });

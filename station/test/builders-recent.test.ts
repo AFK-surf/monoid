@@ -1,7 +1,7 @@
-// Real dual-engine production switch, 4-scope parity, invalid-scope & lone-surrogate rejection,
-// version/missing-table secondary check, nested savepoint partial rollback, cross-scope fair
-// round-robin rotation, >64 fanout, SIGKILL restart, and static transaction guard tests for
-// `builders_recent` (`--builder recent-chat`).
+// `builders_recent` (`--builder recent-chat`) on the station's reader: the production RecentChatBuilder for all scope
+// shapes, invalid scopes and versions, Int64 >2^53 ids, fair round-robin with concurrent writes, >64 fanout and a
+// SIGKILL restart, each held to MoonBit's answers (fixtures/golden/builders-recent.json, pion-golden.ts); nested
+// savepoints (`--smoke-sql-db`); and the static transaction guard.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
@@ -20,17 +20,18 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
-import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { RecentChatBuilder, type RecentChatScope } from "../src/read/recent-chat-builder.ts";
-import { readerModeEnvKey, type ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { recentChatIds } from "../src/store/chat-list.ts";
 import { Store } from "../src/store/store.ts";
 import { readPreparedRecentHome } from "./reference/chat-list/chat-list-home-overlap.ts";
 import { readGlobalRecentChatIndex } from "./reference/chat-list/chat-list-index.ts";
 import { readPreparedRecentWorkspace } from "./reference/chat-list/chat-list-scope-rows.ts";
+import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+
+const GOLDEN = golden("builders-recent");
 
 const ASK_TIMEOUT_MS = 30_000;
 const MB_FAIL_PREFIX = /^\S+:\d+:\d+-\d+:\d+@\S+ FAILED: /;
@@ -59,24 +60,6 @@ function makeRecordingWrapper(dir: string, name: string, realBin: string, logFil
   writeFileSync(wrapper, sh, "utf8");
   chmodSync(wrapper, 0o755);
   return wrapper;
-}
-
-function makeLegacyPionStub(dir: string, name: string, logFile: string): string {
-  const stub = join(dir, name);
-  const sh = [
-    "#!/bin/sh",
-    `printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}`,
-    'if [ "${1:-}" = "--version" ]; then',
-    '  printf "stillfail-pion 0.0.1-legacy (linux-x64)\\n"',
-    "  exit 0",
-    "fi",
-    'echo "legacy stub does not support SQLite builder $*" >&2',
-    "exit 2",
-    "",
-  ].join("\n");
-  writeFileSync(stub, sh, "utf8");
-  chmodSync(stub, 0o755);
-  return stub;
 }
 
 function readSpawns(logFile: string): string[] {
@@ -114,23 +97,17 @@ function normalizeErr(res: Record<string, unknown>): Record<string, unknown> {
   return res;
 }
 
-function resolveBinaries(t: { skip: (msg: string) => void }): { realMb: string; realPion: string } | null {
-  const realMb = pionBinary();
+function resolveBinaries(t: { skip: (msg: string) => void }): { realPion: string } | null {
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
   if (explicitPion) {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  return { realMb: resolve(realMb), realPion: resolve(realPion!) };
+  return { realPion: resolve(realPion!) };
 }
 
 type Waiter = {
@@ -331,17 +308,13 @@ function readPage(db: DatabaseSync, { ws, home }: RecentChatScope) {
       : readPreparedRecentWorkspace(db, ws, 400);
 }
 
-test("builders_recent: real MB default, real Pion switch (env + config.readers) via RecentChatBuilder for all 4 scope shapes, and legacy stub fallback", { skip: skipPosix }, async (t) => {
+test("builders_recent: the production RecentChatBuilder runs the station's reader for all scope shapes and leaves the database as MoonBit did", { skip: skipPosix }, async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
 
   const dir = freshDir();
-  const mbLog = join(dir, "mb-spawns.log");
   const pionLog = join(dir, "pion-spawns.log");
-  const legacyLog = join(dir, "legacy-pion-spawns.log");
-  const mbWrap = makeRecordingWrapper(dir, "wrap-mb", bins.realMb, mbLog);
   const pionWrap = makeRecordingWrapper(dir, "wrap-pion", bins.realPion, pionLog);
-  const legacyStub = makeLegacyPionStub(dir, "stub-legacy-pion", legacyLog);
 
   const { seedPath } = makeRecentSeed(dir, "switch", 12);
 
@@ -353,66 +326,22 @@ test("builders_recent: real MB default, real Pion switch (env + config.readers) 
     { ws: "A", home: "A" },
   ];
 
-  const cleanEnv: Record<string, string | undefined> = {
-    STILLFAIL_MB_READER: mbWrap,
-    STILLFAIL_PION_READER: pionWrap,
-    STILLFAIL_READER_ENGINE: undefined,
-    [readerModeEnvKey("recent-chat")]: undefined,
-  };
-
-  async function runProduction(dbPath: string, cfg?: () => ReaderSelectConfig): Promise<void> {
-    const builder = new RecentChatBuilder(dbPath, cfg ? { readers: cfg } : {});
+  clearSpawns(pionLog);
+  const pionDb = join(dir, "pion.db");
+  copyFileSync(seedPath, pionDb);
+  await withEnv({ STILLFAIL_PION_READER: pionWrap }, async () => {
+    const builder = new RecentChatBuilder(pionDb, {});
     try {
-      for (const scope of allScopes) {
-        await builder.readyScope(scope);
-      }
+      for (const scope of allScopes) await builder.readyScope(scope);
     } finally {
       await builder.close();
     }
-  }
-
-  // 1. Default `mb`: spawns MB reader only, never Pion.
-  clearSpawns(mbLog);
-  clearSpawns(pionLog);
-  const mbDb = join(dir, "default-mb.db");
-  copyFileSync(seedPath, mbDb);
-  await withEnv(cleanEnv, () => runProduction(mbDb));
-  assert.ok(readSpawns(mbLog).some((l) => l.includes("--builder recent-chat")), "default mb must spawn MB reader");
-  assert.equal(readSpawns(pionLog).length, 0, "default mb must not spawn Pion");
-  const mbSnap = snapshotRecent(mbDb);
-
-  // 2a. Switch via STILLFAIL_READER_RECENT_CHAT=pion.
-  clearSpawns(mbLog);
-  clearSpawns(pionLog);
-  const pionEnvDb = join(dir, "pion-env.db");
-  copyFileSync(seedPath, pionEnvDb);
-  await withEnv({ ...cleanEnv, [readerModeEnvKey("recent-chat")]: "pion" }, async () => {
-    const supported = await probePionSupportedModes(pionWrap);
-    assert.ok(supported !== null && supported.has("recent-chat"), "stillfail-pion must advertise recent-chat");
-    clearSpawns(pionLog);
-    await runProduction(pionEnvDb);
   });
-  assert.equal(readSpawns(mbLog).length, 0, "pion env switch must not spawn MB");
-  assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder recent-chat")), "pion env switch must spawn Pion");
-  assert.equal(snapshotRecent(pionEnvDb), mbSnap, "pion env switch sqlite_master + tables 0-diff against MB");
-
-  // 2b. Switch via config.readers["recent-chat"] = "pion".
-  clearSpawns(mbLog);
-  clearSpawns(pionLog);
-  const pionCfgDb = join(dir, "pion-cfg.db");
-  copyFileSync(seedPath, pionCfgDb);
-  await withEnv(cleanEnv, async () => {
-    const supported = await probePionSupportedModes(pionWrap);
-    assert.ok(supported !== null && supported.has("recent-chat"));
-    clearSpawns(pionLog);
-    await runProduction(pionCfgDb, () => ({ readers: { "recent-chat": "pion" } }));
-  });
-  assert.equal(readSpawns(mbLog).length, 0, "pion config switch must not spawn MB");
-  assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder recent-chat")), "pion config switch must spawn Pion");
-  assert.equal(snapshotRecent(pionCfgDb), mbSnap, "pion config switch sqlite_master + tables 0-diff against MB");
+  assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder recent-chat")), "the station's reader must be spawned");
+  GOLDEN.check("RecentChatBuilder: database", snapshotRecent(pionDb), "sqlite_master + tables 0-diff against MB");
 
   // Verify prepared pages match recentChatIds for all 5 scope shapes.
-  const verifyDb = new DatabaseSync(pionCfgDb);
+  const verifyDb = new DatabaseSync(pionDb);
   try {
     for (const scope of allScopes) {
       assert.deepStrictEqual(
@@ -424,46 +353,17 @@ test("builders_recent: real MB default, real Pion switch (env + config.readers) 
   } finally {
     verifyDb.close();
   }
-
-  // 3. Legacy Pion stub omitting `modes:` -> safe fallback to MB + 1 deduped warn.
-  const logs: Line[] = [];
-  hearLines((l) => logs.push(l));
-  try {
-    await withEnv(
-      { ...cleanEnv, STILLFAIL_PION_READER: legacyStub, STILLFAIL_READER_ENGINE: "pion" },
-      async () => {
-        const supported = await probePionSupportedModes(legacyStub);
-        assert.ok(supported !== null && !supported.has("recent-chat"));
-        clearSpawns(legacyLog);
-        clearSpawns(mbLog);
-        const fbDb = join(dir, "legacy-fb.db");
-        copyFileSync(seedPath, fbDb);
-        await runProduction(fbDb);
-        assert.ok(readSpawns(mbLog).some((l) => l.includes("--builder recent-chat")), "legacy stub must fall back to MB");
-        assert.equal(readSpawns(legacyLog).length, 0, "legacy stub must never be spawned for unsupported mode");
-      },
-    );
-    const warns = logs.filter(
-      (l) => l.level === "WARN" && l.message === "reader engine fallback" && l.fields.reason === "pion-binary-unsupported-mode",
-    );
-    assert.deepStrictEqual(warns.map((w) => w.fields.mode), ["recent-chat"]);
-  } finally {
-    hearLines(null);
-  }
 });
 
-test("builders_recent: invalid scope (missing, non-string, malformed JSON, lone surrogate, wrong arity/type) & version/missing-table secondary check 0-diff against MB", async (t) => {
+test("builders_recent: invalid scope (missing, non-string, malformed JSON, lone surrogate, wrong arity/type) & version/missing-table secondary check as MoonBit", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
   const dir = freshDir("builders-recent-invalid-");
   const { seedPath } = makeRecentSeed(dir, "inv", 4);
 
-  const mbDb = join(dir, "inv-mb.db");
   const pionDb = join(dir, "inv-pion.db");
-  copyFileSync(seedPath, mbDb);
   copyFileSync(seedPath, pionDb);
 
-  const mbProc = new BuilderProc(bins.realMb, mbDb);
   const pionProc = new BuilderProc(bins.realPion, pionDb);
   try {
     // 1. Missing or non-string scope -> "invalid recent chat preparation request"
@@ -475,12 +375,12 @@ test("builders_recent: invalid scope (missing, non-string, malformed JSON, lone 
       '{"scope":true}',
       "not-json",
     ]) {
-      const [m, p] = await Promise.all([mbProc.askDetailed(rawLine), pionProc.askDetailed(rawLine)]);
-      assert.deepStrictEqual(p.raw, m.raw, `raw mismatch for ${rawLine}`);
+      const p = await pionProc.askDetailed(rawLine);
+      GOLDEN.check(`invalid request ${rawLine}`, p.raw, `raw mismatch for ${rawLine}`);
       assert.deepStrictEqual(p.raw, { done: false, error: "invalid recent chat preparation request" });
     }
 
-    // 2. Invalid inner scope string -> exact "invalid recent chat scope" with NO `FAILED:` prefix on either engine!
+    // 2. Invalid inner scope string -> exact "invalid recent chat scope" with NO `FAILED:` prefix!
     const badScopes = [
       "",
       "{bad",
@@ -499,8 +399,8 @@ test("builders_recent: invalid scope (missing, non-string, malformed JSON, lone 
     ];
     for (const badScope of badScopes) {
       const req = JSON.stringify({ scope: badScope });
-      const [m, p] = await Promise.all([mbProc.askDetailed(req), pionProc.askDetailed(req)]);
-      assert.deepStrictEqual(p.raw, m.raw, `raw mismatch for bad scope ${badScope}`);
+      const p = await pionProc.askDetailed(req);
+      GOLDEN.check(`bad scope ${badScope}`, p.raw, `raw mismatch for bad scope ${badScope}`);
       assert.deepStrictEqual(p.raw, { done: false, error: "invalid recent chat scope" });
       assert.equal(String(p.raw.error).includes("FAILED:"), false, "must have no FAILED: prefix");
     }
@@ -509,17 +409,16 @@ test("builders_recent: invalid scope (missing, non-string, malformed JSON, lone 
     const emojiReq = JSON.stringify({ scope: '["\\uD83D\\uDE80",null]' });
     let emojiDone = false;
     for (let step = 0; step < 30; step++) {
-      const [m, p] = await Promise.all([mbProc.ask(emojiReq), pionProc.ask(emojiReq)]);
-      assert.equal(m.error, undefined, `MB valid surrogate scope step ${step} error: ${JSON.stringify(m)}`);
-      assert.equal(p.error, undefined, `Pion valid surrogate scope step ${step} error: ${JSON.stringify(p)}`);
-      assert.deepStrictEqual(p, m, `valid surrogate scope step ${step}`);
-      if (m.done === true) {
+      const p = await pionProc.ask(emojiReq);
+      assert.equal(p.error, undefined, `valid surrogate scope step ${step} error: ${JSON.stringify(p)}`);
+      GOLDEN.check(`valid surrogate scope step ${step}`, p, `valid surrogate scope step ${step}`);
+      if (p.done === true) {
         emojiDone = true;
         break;
       }
     }
     assert.equal(emojiDone, true, "valid surrogate scope must converge to done=true");
-    for (const [label, dbPath] of [["mb", mbDb], ["pion", pionDb]] as const) {
+    for (const [label, dbPath] of [["pion", pionDb]] as const) {
       const db = new DatabaseSync(dbPath);
       try {
         const row = db.prepare(
@@ -534,18 +433,16 @@ test("builders_recent: invalid scope (missing, non-string, malformed JSON, lone 
         db.close();
       }
     }
-    assert.equal(snapshotRecent(pionDb), snapshotRecent(mbDb), "valid surrogate scope 0-diff");
+    GOLDEN.check("valid surrogate scope: database", snapshotRecent(pionDb), "valid surrogate scope 0-diff");
   } finally {
-    await Promise.all([mbProc.end(), pionProc.end()]);
+    await pionProc.end();
   }
 
   // 4. Incompatible version (version = 2) and component-without-versions-table (triggers `no such table: recent_chat_versions` secondary check).
   for (const scenario of ["wrong-version", "missing-versions-table"] as const) {
-    const sMb = join(dir, `${scenario}-mb.db`);
     const sPion = join(dir, `${scenario}-pion.db`);
-    copyFileSync(seedPath, sMb);
     copyFileSync(seedPath, sPion);
-    for (const p of [sMb, sPion]) {
+    for (const p of [sPion]) {
       const db = new DatabaseSync(p);
       try {
         if (scenario === "wrong-version") {
@@ -560,18 +457,17 @@ test("builders_recent: invalid scope (missing, non-string, malformed JSON, lone 
         db.close();
       }
     }
-    const mp = new BuilderProc(bins.realMb, sMb);
     const pp = new BuilderProc(bins.realPion, sPion);
     try {
       const req = JSON.stringify({ scope: "[null,null]" });
-      const [m, p] = await Promise.all([mp.ask(req), pp.ask(req)]);
-      assert.deepStrictEqual(p, m, `${scenario}: error must match MB`);
+      const p = await pp.ask(req);
+      GOLDEN.check(`${scenario}: error`, p, `${scenario}: error must match MB`);
       assert.deepStrictEqual(p, {
         done: false,
         error: "recent chat global index has an incompatible or missing version",
       });
     } finally {
-      await Promise.all([mp.end(), pp.end()]);
+      await pp.end();
     }
   }
 });
@@ -608,7 +504,7 @@ test("builders_recent: nested savepoint_err partial rollback preserves outer tx 
   assert.ok(parsed.suite?.includes("builders_recent"), `expected builders_recent in smoke-sql-db suite, got ${out}`);
 });
 
-test("builders_recent: Int64 >2^53 thread IDs stay distinct, ordered, and 0-diff against MB", async (t) => {
+test("builders_recent: Int64 >2^53 thread IDs stay distinct and ordered, as MoonBit", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
   const dir = freshDir("builders-recent-i64-");
@@ -639,12 +535,9 @@ test("builders_recent: Int64 >2^53 thread IDs stay distinct, ordered, and 0-diff
     store.close();
   }
 
-  const mbDb = join(dir, "i64-mb.db");
   const pionDb = join(dir, "i64-pion.db");
-  copyFileSync(seedPath, mbDb);
   copyFileSync(seedPath, pionDb);
 
-  const mbProc = new BuilderProc(bins.realMb, mbDb);
   const pionProc = new BuilderProc(bins.realPion, pionDb);
   try {
     for (const scope of [
@@ -655,9 +548,9 @@ test("builders_recent: Int64 >2^53 thread IDs stay distinct, ordered, and 0-diff
       const req = JSON.stringify({ scope: JSON.stringify([scope.ws, scope.home]) });
       let done = false;
       for (let step = 0; step < 30; step++) {
-        const [m, p] = await Promise.all([mbProc.ask(req), pionProc.ask(req)]);
-        assert.deepStrictEqual(p, m, `i64 scope ${JSON.stringify(scope)} step ${step}`);
-        if (m.done === true) {
+        const p = await pionProc.ask(req);
+        GOLDEN.check(`i64 scope ${JSON.stringify(scope)} step ${step}`, p, `i64 scope ${JSON.stringify(scope)} step ${step}`);
+        if (p.done === true) {
           done = true;
           break;
         }
@@ -665,7 +558,7 @@ test("builders_recent: Int64 >2^53 thread IDs stay distinct, ordered, and 0-diff
       assert.equal(done, true, `i64 scope ${JSON.stringify(scope)} must converge`);
     }
   } finally {
-    await Promise.all([mbProc.end(), pionProc.end()]);
+    await pionProc.end();
   }
 
   const readExact = (dbPath: string) => {
@@ -693,9 +586,8 @@ test("builders_recent: Int64 >2^53 thread IDs stay distinct, ordered, and 0-diff
     }
   };
 
-  const mbExact = readExact(mbDb);
   const pionExact = readExact(pionDb);
-  assert.deepStrictEqual(pionExact, mbExact, "Int64 >2^53 exact CAST(... AS TEXT) state 0-diff");
+  GOLDEN.check("i64: exact state", pionExact, "Int64 >2^53 exact CAST(... AS TEXT) state 0-diff");
   assert.deepStrictEqual(
     pionExact.globalRows.map((r) => r.tid),
     ["9007199254740994", "9007199254740993", "9007199254740992"],
@@ -716,15 +608,13 @@ test("builders_recent: Int64 >2^53 thread IDs stay distinct, ordered, and 0-diff
   assert.equal(pionExact.homeMeta[0]?.through, "9007199254740994");
 });
 
-test("builders_recent: cross-scope fair round-robin rotation (including w:A vs h:A), concurrent writes, >64 fanout, and SIGKILL restart while unfinished 0-diff against MB", async (t) => {
+test("builders_recent: cross-scope fair round-robin rotation (including w:A vs h:A), concurrent writes, >64 fanout, and SIGKILL restart while unfinished as MoonBit", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
   const dir = freshDir("builders-recent-fair-");
   const { seedPath, threads, wide } = makeRecentSeed(dir, "fair", 70);
 
-  const mbDb = join(dir, "fair-mb.db");
   const pionDb = join(dir, "fair-pion.db");
-  copyFileSync(seedPath, mbDb);
   copyFileSync(seedPath, pionDb);
 
   const scopes: RecentChatScope[] = [
@@ -734,7 +624,6 @@ test("builders_recent: cross-scope fair round-robin rotation (including w:A vs h
     { ws: "A", home: "A" },
   ];
 
-  let mbProc = new BuilderProc(bins.realMb, mbDb);
   let pionProc = new BuilderProc(bins.realPion, pionDb);
   try {
     let killed = false;
@@ -742,7 +631,7 @@ test("builders_recent: cross-scope fair round-robin rotation (including w:A vs h
     for (let round = 0; open.length > 0 && round < 400; round++) {
       // Interleave concurrent writes on both DBs between rounds.
       if (round === 2 || round === 5) {
-        for (const p of [mbDb, pionDb]) {
+        for (const p of [pionDb]) {
           const ext = new DatabaseSync(p);
           try {
             if (round === 2) {
@@ -761,26 +650,25 @@ test("builders_recent: cross-scope fair round-robin rotation (including w:A vs h
       const next: RecentChatScope[] = [];
       for (const scope of open) {
         const req = JSON.stringify({ scope: JSON.stringify([scope.ws, scope.home]) });
-        const [m, p] = await Promise.all([mbProc.ask(req), pionProc.ask(req)]);
-        assert.deepStrictEqual(p, m, `round ${round} scope ${JSON.stringify(scope)}`);
-        if (m.done !== true) next.push(scope);
+        const p = await pionProc.ask(req);
+        GOLDEN.check(`fair round ${round} scope ${JSON.stringify(scope)}`, p, `round ${round} scope ${JSON.stringify(scope)}`);
+        if (p.done !== true) next.push(scope);
       }
-      assert.equal(snapshotRecent(pionDb), snapshotRecent(mbDb), `tables 0-diff after round ${round}`);
+      GOLDEN.check(`fair round ${round}: database`, snapshotRecent(pionDb), `tables 0-diff after round ${round}`);
       open = next;
 
       // SIGKILL + restart after round 3 while unfinished scopes still remain.
       if (round === 3 && !killed && open.length > 0) {
         killed = true;
-        await Promise.all([mbProc.sigkill(), pionProc.sigkill()]);
-        mbProc = new BuilderProc(bins.realMb, mbDb);
+        await pionProc.sigkill();
         pionProc = new BuilderProc(bins.realPion, pionDb);
       }
     }
     assert.equal(open.length, 0, "all scopes must converge to done=true");
     assert.equal(killed, true, "SIGKILL restart must have exercised while unfinished");
 
-    // Verify >64 connections triggered scan_rowids = 1 on both engines.
-    for (const [label, p] of [["mb", mbDb], ["pion", pionDb]] as const) {
+    // Verify >64 connections triggered scan_rowids = 1.
+    for (const [label, p] of [["pion", pionDb]] as const) {
       const db = new DatabaseSync(p);
       try {
         const rows = db.prepare("SELECT ws, scan_rowids FROM recent_scope_tracked WHERE kind = 1 ORDER BY ws").all();
@@ -802,15 +690,15 @@ test("builders_recent: cross-scope fair round-robin rotation (including w:A vs h
       const left: RecentChatScope[] = [];
       for (const scope of pendingWide) {
         const req = JSON.stringify({ scope: JSON.stringify([scope.ws, scope.home]) });
-        const [m, p] = await Promise.all([mbProc.ask(req), pionProc.ask(req)]);
-        assert.deepStrictEqual(p, m, `wide settle r=${r} scope=${JSON.stringify(scope)}`);
-        if (m.done !== true) left.push(scope);
+        const p = await pionProc.ask(req);
+        GOLDEN.check(`wide settle r=${r} scope=${JSON.stringify(scope)}`, p);
+        if (p.done !== true) left.push(scope);
       }
       pendingWide = left;
     }
     assert.equal(pendingWide.length, 0);
 
-    for (const p of [mbDb, pionDb]) {
+    for (const p of [pionDb]) {
       const ext = new DatabaseSync(p);
       try {
         ext.prepare("INSERT INTO entries (thread,n,kind,author_kind,author,text,at) VALUES (?,1,'message','person','ann@x','wide-msg',8888)").run(wide);
@@ -825,16 +713,16 @@ test("builders_recent: cross-scope fair round-robin rotation (including w:A vs h
       const left: RecentChatScope[] = [];
       for (const scope of dispatchOpen) {
         const req = JSON.stringify({ scope: JSON.stringify([scope.ws, scope.home]) });
-        const [m, p] = await Promise.all([mbProc.ask(req), pionProc.ask(req)]);
-        assert.deepStrictEqual(p, m, `wide dispatch r=${r} scope=${JSON.stringify(scope)}`);
-        if (m.done !== true) left.push(scope);
+        const p = await pionProc.ask(req);
+        GOLDEN.check(`wide dispatch r=${r} scope=${JSON.stringify(scope)}`, p);
+        if (p.done !== true) left.push(scope);
       }
       dispatchOpen = left;
     }
     assert.equal(dispatchOpen.length, 0);
-    assert.equal(snapshotRecent(pionDb), snapshotRecent(mbDb), ">64 fanout dispatch 0-diff");
+    GOLDEN.check("wide dispatch: database", snapshotRecent(pionDb), ">64 fanout dispatch 0-diff");
   } finally {
-    await Promise.all([mbProc.end(), pionProc.end()]);
+    await pionProc.end();
   }
 });
 

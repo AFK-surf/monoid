@@ -1,6 +1,7 @@
-// Real dual-engine production switch tests, stateful search-scope turn-rotation/restart parity,
-// and SQLite lexical static transaction guard for `pion/station/packages/builders_index`
-// (`session-up-jobs`, `workspace-up-jobs`, `outflow-chats`, `search-scope`, `session-list`).
+// `pion/station/packages/builders_index` (`session-up-jobs`, `workspace-up-jobs`, `outflow-chats`, `search-scope`,
+// `session-list`): the production builder classes on the station's reader, stateful search-scope turn rotation and
+// restart, Int64 edges, session-list's short-circuit, each held to MoonBit's answers (fixtures/golden/builders-index.json,
+// pion-golden.ts), and the SQLite lexical static transaction guard.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -10,7 +11,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -19,11 +19,10 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
 import { OutflowChatIndex } from "../src/read/chat-index-builder.ts";
 import { findRawTxControlViolations } from "./pion-sqlite-tx-scanner.ts";
-import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { SessionListBuilder } from "../src/read/session-list-builder.ts";
 import { JobNameFirstBuilder, SessionUpJobsBuilder } from "../src/read/session-up-jobs-builder.ts";
 import { WorkspaceUpJobsBuilder } from "../src/read/workspace-up-jobs-builder.ts";
@@ -33,7 +32,10 @@ import { outflowChatIndexReady } from "./reference/backfill/outflow-index.ts";
 import { installSessionListIndex, sessionListReady } from "./reference/backfill/session-list-index.ts";
 import { installSessionUpJobs, sessionUpJobsReady, sessionUpJobsStep } from "./reference/backfill/session-up-jobs.ts";
 import { installWorkspaceUpJobs, workspaceUpJobsReady } from "./reference/backfill/workspace-up-jobs.ts";
+import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+
+const GOLDEN = golden("builders-index");
 
 const tempDirs: string[] = [];
 after(() => {
@@ -87,23 +89,6 @@ function makeRecordingWrapper(dir: string, name: string, tag: string, realBin: s
   return shPath;
 }
 
-function makeOldVersionStub(dir: string, name: string, logPath: string): string {
-  const shPath = join(dir, name);
-  const body = [
-    "#!/bin/sh",
-    `printf 'old-stub\\t%s\\n' "$*" >> ${JSON.stringify(logPath)}`,
-    'if [ "$1" = "--version" ]; then',
-    '  printf "stillfail-pion 0.1.0 linux-x64\\n"',
-    "  exit 0",
-    "fi",
-    "exit 99",
-    "",
-  ].join("\n");
-  writeFileSync(shPath, body, "utf8");
-  chmodSync(shPath, 0o755);
-  return shPath;
-}
-
 function readSpawnLog(logPath: string): string[] {
   if (!existsSync(logPath)) return [];
   return readFileSync(logPath, "utf8")
@@ -111,27 +96,15 @@ function readSpawnLog(logPath: string): string[] {
     .filter((l) => l.length > 0);
 }
 
-function resolveRealBinaries(): { mbBin: string; pionBin: string } | { skip: string } {
+function resolveReader(): { pionBin: string } | { skip: string } {
   const explicitPion = pinnedPion();
   const pionBin = pionBinary();
-  const mbBin = pionBinary();
-  if (explicitPion) {
-    assert.ok(pionBin !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
-    assert.ok(mbBin !== null, "STILLFAIL_PION_READER is set so real MoonBit stillfail-reader must also be available");
-    assert.notEqual(
-      realpathSync(pionBin),
-      realpathSync(mbBin),
-      "real dual-engine switch test requires distinct MB and Pion binaries",
-    );
-    return { mbBin: resolve(mbBin), pionBin: resolve(pionBin) };
+  if (explicitPion) assert.ok(pionBin !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
+  if (pionBin === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
+    return { skip: "stillfail-pion not present in this environment" };
   }
-  if (pionBin === null || mbBin === null) {
-    return { skip: "real both stillfail-reader and stillfail-pion binaries not present in this environment" };
-  }
-  if (realpathSync(pionBin) === realpathSync(mbBin)) {
-    return { skip: "MB and Pion resolved to the same binary" };
-  }
-  return { mbBin: resolve(mbBin), pionBin: resolve(pionBin) };
+  return { pionBin: resolve(pionBin) };
 }
 
 // ── Seed DB builders + full state snapshots for 0-diff verification ──
@@ -450,66 +423,36 @@ class LineProc {
 
 // ── Test 1: All 6 production builder classes switch MB <-> Pion with real binaries (no explicit binary override) ──
 
-test("all 6 production index/job builder classes switch cleanly between real MB and real Pion with 0-diff DB state", { skip: skipPosix }, async (t) => {
-  const bins = resolveRealBinaries();
+test("all 6 production index/job builder classes run the station's reader and leave the database as MoonBit did", { skip: skipPosix }, async (t) => {
+  const bins = resolveReader();
   if ("skip" in bins) {
     t.skip(bins.skip);
     return;
   }
 
-  const dir = freshDir("builders-index-prod-switch-");
+  const dir = freshDir("builders-index-prod-");
   const logPath = join(dir, "spawns.log");
-  const mbWrap = makeRecordingWrapper(dir, "wrap-mb", "mb", bins.mbBin, logPath);
   const pionWrap = makeRecordingWrapper(dir, "wrap-pion", "pion", bins.pionBin, logPath);
-  const oldStub = makeOldVersionStub(dir, "old-pion-stub", logPath);
-
-  resetReaderSelectionStateForTest();
-  const probed = await probePionSupportedModes(pionWrap);
-  assert.ok(probed !== null, "real stillfail-pion --version capability probe must succeed");
-  for (const mode of ["session-up-jobs", "workspace-up-jobs", "outflow-chats", "search-scope", "session-list"]) {
-    assert.ok(probed.has(mode), `expected stillfail-pion --version modes: to include ${mode}`);
-  }
-
-  const baseEnv = {
-    STILLFAIL_MB_READER: mbWrap,
-    STILLFAIL_PION_READER: pionWrap,
-    STILLFAIL_READER_ENGINE: undefined,
-    STILLFAIL_READER_SESSION_UP_JOBS: undefined,
-    STILLFAIL_READER_WORKSPACE_UP_JOBS: undefined,
-    STILLFAIL_READER_OUTFLOW_CHATS: undefined,
-    STILLFAIL_READER_SEARCH_SCOPE: undefined,
-    STILLFAIL_READER_SESSION_LIST: undefined,
-  };
-
+  const env = { STILLFAIL_PION_READER: pionWrap };
   const clearLog = () => writeFileSync(logPath, "", "utf8");
+  const spawned = (mode: string) => {
+    const spawns = readSpawnLog(logPath);
+    assert.ok(spawns.some((l) => l.startsWith(`pion\t--builder\t${mode}\t`)), `expected a ${mode} spawn of the station's reader, got ${JSON.stringify(spawns)}`);
+  };
+  resetReaderSelectionStateForTest();
 
-  // 1. SessionUpJobsBuilder: default mb vs STILLFAIL_READER_SESSION_UP_JOBS=pion
+  // 1. SessionUpJobsBuilder
   {
     const seed = createSessionUpJobsSeed(dir);
-    const mbDb = join(dir, "suj-mb.db");
     const pionDb = join(dir, "suj-pion.db");
-    copyFileSync(seed, mbDb);
     copyFileSync(seed, pionDb);
-
     clearLog();
-    await withEnv(baseEnv, async () => {
-      const b = new SessionUpJobsBuilder(mbDb, {});
-      try { await b.ready(["long", "short", "none"]); } finally { await b.close(); }
-    });
-    const mbSpawns = readSpawnLog(logPath);
-    assert.ok(mbSpawns.some((l) => l.startsWith("mb\t--builder\tsession-up-jobs\t")), `expected mb spawn, got ${JSON.stringify(mbSpawns)}`);
-    assert.ok(!mbSpawns.some((l) => l.startsWith("pion\t")), `unexpected pion spawn on default mb: ${JSON.stringify(mbSpawns)}`);
-
-    clearLog();
-    await withEnv({ ...baseEnv, STILLFAIL_READER_SESSION_UP_JOBS: "pion" }, async () => {
+    await withEnv(env, async () => {
       const b = new SessionUpJobsBuilder(pionDb, {});
       try { await b.ready(["long", "short", "none"]); } finally { await b.close(); }
     });
-    const pionSpawns = readSpawnLog(logPath);
-    assert.ok(pionSpawns.some((l) => l.startsWith("pion\t--builder\tsession-up-jobs\t")), `expected pion spawn, got ${JSON.stringify(pionSpawns)}`);
-    assert.ok(!pionSpawns.some((l) => l.startsWith("mb\t")), `unexpected mb spawn on pion env: ${JSON.stringify(pionSpawns)}`);
-
-    assert.equal(snapshotSessionUpJobs(pionDb), snapshotSessionUpJobs(mbDb), "SessionUpJobsBuilder MB vs Pion 0-diff");
+    spawned("session-up-jobs");
+    GOLDEN.check("SessionUpJobsBuilder: database", snapshotSessionUpJobs(pionDb), "SessionUpJobsBuilder MB vs Pion 0-diff");
     const verifyDb = new DatabaseSync(pionDb);
     try {
       assert.equal(sessionUpJobsReady(verifyDb, "long"), true);
@@ -519,35 +462,27 @@ test("all 6 production index/job builder classes switch cleanly between real MB 
     }
   }
 
-  // 2. JobNameFirstBuilder: default mb vs config.readers["session-up-jobs"]="pion"
+  // 2. JobNameFirstBuilder
   {
     const { seedPath, thread } = createJobNameFirstSeed(dir);
-    const mbDb = join(dir, "jnf-mb.db");
     const pionDb = join(dir, "jnf-pion.db");
-    copyFileSync(seedPath, mbDb);
     copyFileSync(seedPath, pionDb);
     const key = JSON.stringify(["long", thread]);
+    const run = async (asked: string) => {
+      await withEnv(env, async () => {
+        const b = new JobNameFirstBuilder(pionDb, {});
+        try { await b.ready([asked]); } finally { await b.close(); }
+      });
+    };
 
     clearLog();
-    await withEnv(baseEnv, async () => {
-      const b = new JobNameFirstBuilder(mbDb, {});
-      try { await b.ready([key]); } finally { await b.close(); }
-    });
-    assert.ok(readSpawnLog(logPath).some((l) => l.startsWith("mb\t--builder\tsession-up-jobs\t")));
+    await run(key);
+    spawned("session-up-jobs");
+    GOLDEN.check("JobNameFirstBuilder: database", snapshotJobNameFirst(pionDb), "JobNameFirstBuilder MB vs Pion 0-diff");
 
-    clearLog();
-    await withEnv(baseEnv, async () => {
-      const b = new JobNameFirstBuilder(pionDb, { readers: () => ({ readers: { "session-up-jobs": "pion" } }) });
-      try { await b.ready([key]); } finally { await b.close(); }
-    });
-    const pionSpawns = readSpawnLog(logPath);
-    assert.ok(pionSpawns.some((l) => l.startsWith("pion\t--builder\tsession-up-jobs\t")), `expected pion spawn via config.readers, got ${JSON.stringify(pionSpawns)}`);
-    assert.ok(!pionSpawns.some((l) => l.startsWith("mb\t")));
-    assert.equal(snapshotJobNameFirst(pionDb), snapshotJobNameFirst(mbDb), "JobNameFirstBuilder MB vs Pion 0-diff");
-
-    // 2b. restart=1 with a newly joined earlier member -> both engines re-scan and converge 0-diff.
-    for (const dbPath of [mbDb, pionDb]) {
-      const db = new DatabaseSync(dbPath);
+    // 2b. restart=1 with a newly joined earlier member -> re-scans and converges as MoonBit did.
+    {
+      const db = new DatabaseSync(pionDb);
       try {
         db.prepare("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (?, 'aaa-earliest', 'ember', 1)").run(thread);
         db.exec("UPDATE job_name_first SET restart = 1, ready = 0 WHERE owner = 'long'");
@@ -555,15 +490,8 @@ test("all 6 production index/job builder classes switch cleanly between real MB 
         db.close();
       }
     }
-    await withEnv(baseEnv, async () => {
-      const b = new JobNameFirstBuilder(mbDb, {});
-      try { await b.ready([key]); } finally { await b.close(); }
-    });
-    await withEnv({ ...baseEnv, STILLFAIL_READER_SESSION_UP_JOBS: "pion" }, async () => {
-      const b = new JobNameFirstBuilder(pionDb, {});
-      try { await b.ready([key]); } finally { await b.close(); }
-    });
-    assert.equal(snapshotJobNameFirst(pionDb), snapshotJobNameFirst(mbDb), "JobNameFirstBuilder restart=1 MB vs Pion 0-diff");
+    await run(key);
+    GOLDEN.check("JobNameFirstBuilder: database after restart=1", snapshotJobNameFirst(pionDb), "JobNameFirstBuilder restart=1 MB vs Pion 0-diff");
     {
       const db = new DatabaseSync(pionDb);
       try {
@@ -576,8 +504,8 @@ test("all 6 production index/job builder classes switch cleanly between real MB 
 
     // 2c. Existing owner asked for a different thread (`same = 0`) while `ready = 0` -> completes immediately
     // without overwriting row or flipping `ready` to 1 (discriminating against removing the `same` guard).
-    for (const dbPath of [mbDb, pionDb]) {
-      const db = new DatabaseSync(dbPath);
+    {
+      const db = new DatabaseSync(pionDb);
       try {
         db.exec("UPDATE job_name_first SET ready = 0 WHERE owner = 'long'");
       } finally {
@@ -586,16 +514,9 @@ test("all 6 production index/job builder classes switch cleanly between real MB 
     }
     const otherKey = JSON.stringify(["long", thread + 999]);
     const beforeSame0 = snapshotJobNameFirst(pionDb);
-    await withEnv(baseEnv, async () => {
-      const b = new JobNameFirstBuilder(mbDb, {});
-      try { await b.ready([otherKey]); } finally { await b.close(); }
-    });
-    await withEnv({ ...baseEnv, STILLFAIL_READER_SESSION_UP_JOBS: "pion" }, async () => {
-      const b = new JobNameFirstBuilder(pionDb, {});
-      try { await b.ready([otherKey]); } finally { await b.close(); }
-    });
+    await run(otherKey);
     assert.equal(snapshotJobNameFirst(pionDb), beforeSame0, "same=0 must leave existing job_name_first row unchanged");
-    assert.equal(snapshotJobNameFirst(pionDb), snapshotJobNameFirst(mbDb), "JobNameFirstBuilder same=0 MB vs Pion 0-diff");
+    GOLDEN.check("JobNameFirstBuilder: database after same=0", snapshotJobNameFirst(pionDb), "JobNameFirstBuilder same=0 MB vs Pion 0-diff");
     {
       const db = new DatabaseSync(pionDb);
       try {
@@ -607,155 +528,73 @@ test("all 6 production index/job builder classes switch cleanly between real MB 
     }
   }
 
-  // 3. WorkspaceUpJobsBuilder: default mb vs STILLFAIL_READER_WORKSPACE_UP_JOBS=pion
+  // 3. WorkspaceUpJobsBuilder
   {
     const seed = createWorkspaceUpJobsSeed(dir);
-    const mbDb = join(dir, "wuj-mb.db");
     const pionDb = join(dir, "wuj-pion.db");
-    copyFileSync(seed, mbDb);
     copyFileSync(seed, pionDb);
-
     clearLog();
-    await withEnv(baseEnv, async () => {
-      const b = new WorkspaceUpJobsBuilder(mbDb, {});
-      try { await b.ready(["all"]); } finally { await b.close(); }
-    });
-    assert.ok(readSpawnLog(logPath).some((l) => l.startsWith("mb\t--builder\tworkspace-up-jobs\t")));
-
-    clearLog();
-    await withEnv({ ...baseEnv, STILLFAIL_READER_WORKSPACE_UP_JOBS: "pion" }, async () => {
+    await withEnv(env, async () => {
       const b = new WorkspaceUpJobsBuilder(pionDb, {});
       try { await b.ready(["all"]); } finally { await b.close(); }
     });
-    const pionSpawns = readSpawnLog(logPath);
-    assert.ok(pionSpawns.some((l) => l.startsWith("pion\t--builder\tworkspace-up-jobs\t")));
-    assert.ok(!pionSpawns.some((l) => l.startsWith("mb\t")));
-    assert.equal(snapshotWorkspaceUpJobs(pionDb), snapshotWorkspaceUpJobs(mbDb), "WorkspaceUpJobsBuilder MB vs Pion 0-diff");
+    spawned("workspace-up-jobs");
+    GOLDEN.check("WorkspaceUpJobsBuilder: database", snapshotWorkspaceUpJobs(pionDb), "WorkspaceUpJobsBuilder MB vs Pion 0-diff");
     const verifyDb = new DatabaseSync(pionDb);
     try { assert.equal(workspaceUpJobsReady(verifyDb), true); } finally { verifyDb.close(); }
   }
 
-  // 4. OutflowChatIndex: default mb vs STILLFAIL_READER_OUTFLOW_CHATS=pion
+  // 4. OutflowChatIndex
   {
     const seed = createOutflowSeed(dir);
-    const mbDb = join(dir, "outflow-mb.db");
     const pionDb = join(dir, "outflow-pion.db");
-    copyFileSync(seed, mbDb);
     copyFileSync(seed, pionDb);
-
     clearLog();
-    await withEnv(baseEnv, async () => {
-      const idx = new OutflowChatIndex(mbDb, {});
-      try { await idx.ready({ workspace: "A", home: true }); } finally { await idx.close(); }
-    });
-    assert.ok(readSpawnLog(logPath).some((l) => l.startsWith("mb\t--builder\toutflow-chats\t")));
-
-    clearLog();
-    await withEnv({ ...baseEnv, STILLFAIL_READER_OUTFLOW_CHATS: "pion" }, async () => {
+    await withEnv(env, async () => {
       const idx = new OutflowChatIndex(pionDb, {});
       try { await idx.ready({ workspace: "A", home: true }); } finally { await idx.close(); }
     });
-    const pionSpawns = readSpawnLog(logPath);
-    assert.ok(pionSpawns.some((l) => l.startsWith("pion\t--builder\toutflow-chats\t")));
-    assert.ok(!pionSpawns.some((l) => l.startsWith("mb\t")));
-    assert.equal(snapshotOutflow(pionDb), snapshotOutflow(mbDb), "OutflowChatIndex MB vs Pion 0-diff");
+    spawned("outflow-chats");
+    GOLDEN.check("OutflowChatIndex: database", snapshotOutflow(pionDb), "OutflowChatIndex MB vs Pion 0-diff");
     const verifyDb = new DatabaseSync(pionDb);
     try { assert.equal(outflowChatIndexReady(verifyDb, { workspace: "A", home: true }), true); } finally { verifyDb.close(); }
   }
 
-  // 5. SearchScopeBuilder: default mb vs STILLFAIL_READER_SEARCH_SCOPE=pion
+  // 5. SearchScopeBuilder
   {
     const { seedPath } = createSearchScopeSeed(dir);
-    const mbDb = join(dir, "ss-mb.db");
     const pionDb = join(dir, "ss-pion.db");
-    copyFileSync(seedPath, mbDb);
     copyFileSync(seedPath, pionDb);
-
     clearLog();
-    await withEnv(baseEnv, async () => {
-      const b = new SearchScopeBuilder(mbDb, {});
-      try { await b.prepare(); } finally { await b.close(); }
-    });
-    assert.ok(readSpawnLog(logPath).some((l) => l.startsWith("mb\t--builder\tsearch-scope\t")));
-
-    clearLog();
-    await withEnv({ ...baseEnv, STILLFAIL_READER_SEARCH_SCOPE: "pion" }, async () => {
+    await withEnv(env, async () => {
       const b = new SearchScopeBuilder(pionDb, {});
       try { await b.prepare(); } finally { await b.close(); }
     });
-    const pionSpawns = readSpawnLog(logPath);
-    assert.ok(pionSpawns.some((l) => l.startsWith("pion\t--builder\tsearch-scope\t")));
-    assert.ok(!pionSpawns.some((l) => l.startsWith("mb\t")));
-    assert.equal(snapshotSearchScope(pionDb), snapshotSearchScope(mbDb), "SearchScopeBuilder MB vs Pion 0-diff");
+    spawned("search-scope");
+    GOLDEN.check("SearchScopeBuilder: database", snapshotSearchScope(pionDb), "SearchScopeBuilder MB vs Pion 0-diff");
   }
 
-  // 6. SessionListBuilder: default mb vs STILLFAIL_READER_SESSION_LIST=pion (readySearch covers step && audit)
+  // 6. SessionListBuilder (readySearch covers step && audit)
   {
     const seed = createSessionListSeed(dir);
-    const mbDb = join(dir, "sl-mb.db");
     const pionDb = join(dir, "sl-pion.db");
-    copyFileSync(seed, mbDb);
     copyFileSync(seed, pionDb);
-
     clearLog();
-    await withEnv(baseEnv, async () => {
-      const b = new SessionListBuilder(mbDb, {});
-      try { await b.readySearch(); } finally { await b.close(); }
-    });
-    assert.ok(readSpawnLog(logPath).some((l) => l.startsWith("mb\t--builder\tsession-list\t")));
-
-    clearLog();
-    await withEnv({ ...baseEnv, STILLFAIL_READER_SESSION_LIST: "pion" }, async () => {
+    await withEnv(env, async () => {
       const b = new SessionListBuilder(pionDb, {});
       try { await b.readySearch(); } finally { await b.close(); }
     });
-    const pionSpawns = readSpawnLog(logPath);
-    assert.ok(pionSpawns.some((l) => l.startsWith("pion\t--builder\tsession-list\t")));
-    assert.ok(!pionSpawns.some((l) => l.startsWith("mb\t")));
-    assert.equal(snapshotSessionList(pionDb), snapshotSessionList(mbDb), "SessionListBuilder MB vs Pion 0-diff");
+    spawned("session-list");
+    GOLDEN.check("SessionListBuilder: database", snapshotSessionList(pionDb), "SessionListBuilder MB vs Pion 0-diff");
     const verifyDb = new DatabaseSync(pionDb);
     try { assert.equal(sessionListReady(verifyDb), true); } finally { verifyDb.close(); }
-  }
-
-  // 7. Old Pion binary without `modes:` safely falls back to MB with `pion-binary-unsupported-mode`
-  {
-    const seed = join(dir, "seed-session-list.db");
-    const fallbackDb = join(dir, "sl-fallback.db");
-    copyFileSync(seed, fallbackDb);
-
-    resetReaderSelectionStateForTest();
-    const oldModes = await probePionSupportedModes(oldStub);
-    assert.ok(oldModes !== null && !oldModes.has("session-list"));
-
-    const logs: Line[] = [];
-    hearLines((l) => logs.push(l));
-    clearLog();
-    try {
-      await withEnv({
-        ...baseEnv,
-        STILLFAIL_PION_READER: oldStub,
-        STILLFAIL_READER_SESSION_LIST: "pion",
-      }, async () => {
-        const b = new SessionListBuilder(fallbackDb, {});
-        try { await b.readyIndex(); } finally { await b.close(); }
-      });
-    } finally {
-      hearLines(null);
-    }
-    const spawns = readSpawnLog(logPath);
-    assert.ok(spawns.some((l) => l.startsWith("mb\t--builder\tsession-list\t")), "expected fallback to MB on old Pion stub");
-    assert.ok(!spawns.some((l) => l.startsWith("old-stub\t--builder\t")), "old stub must not be spawned for unsupported mode");
-    assert.ok(
-      logs.some((l) => l.message === "reader engine fallback" && l.fields.reason === "pion-binary-unsupported-mode"),
-      "expected pion-binary-unsupported-mode warning",
-    );
   }
 });
 
 // ── Test 2: search-scope stateful turn rotation + mid-run kill & restart 0-diff parity ──
 
-test("search-scope: per-batch stateful turn rotation and mid-run process kill+restart match real MB 0-diff", { skip: skipPosix }, async (t) => {
-  const bins = resolveRealBinaries();
+test("search-scope: per-batch stateful turn rotation and mid-run process kill+restart, step by step as MoonBit", { skip: skipPosix }, async (t) => {
+  const bins = resolveReader();
   if ("skip" in bins) {
     t.skip(bins.skip);
     return;
@@ -763,9 +602,7 @@ test("search-scope: per-batch stateful turn rotation and mid-run process kill+re
 
   const dir = freshDir("search-scope-stateful-");
   const { seedPath, threads, key } = createSearchScopeSeed(dir);
-  const mbPath = join(dir, "mb.db");
   const pionPath = join(dir, "pion.db");
-  copyFileSync(seedPath, mbPath);
   copyFileSync(seedPath, pionPath);
 
   const mutate = (dbPath: string, at: number) => {
@@ -783,7 +620,6 @@ test("search-scope: per-batch stateful turn rotation and mid-run process kill+re
     }
   };
 
-  let mbProc = new LineProc(bins.mbBin, ["--builder", "search-scope", "--db", mbPath]);
   let pionProc = new LineProc(bins.pionBin, ["--builder", "search-scope", "--db", pionPath]);
   let restarted = false;
 
@@ -791,34 +627,29 @@ test("search-scope: per-batch stateful turn rotation and mid-run process kill+re
     let steps = 0;
     let finalDone = false;
     for (let i = 0; i < 300; i++) {
-      const [mbRes, pionRes] = await Promise.all([
-        mbProc.ask({ scope: "all" }),
-        pionProc.ask({ scope: "all" }),
-      ]);
-      assert.equal(mbRes.error, undefined);
+      const pionRes = await pionProc.ask({ scope: "all" });
       assert.equal(pionRes.error, undefined);
-      assert.deepStrictEqual(pionRes, mbRes, `step ${i} response parity`);
-      assert.equal(snapshotSearchScope(pionPath), snapshotSearchScope(mbPath), `step ${i} DB state 0-diff`);
+      GOLDEN.check(`search-scope step ${i}: response`, pionRes, `step ${i} response parity`);
+      GOLDEN.check(`search-scope step ${i}: database`, snapshotSearchScope(pionPath), `step ${i} DB state 0-diff`);
       steps++;
-      finalDone = mbRes.done;
+      finalDone = pionRes.done;
 
-      mutate(mbPath, i);
       mutate(pionPath, i);
 
-      // Mid-run crash/restart after step 7 (while still in progress) to verify both restart with turn=0 and converge 0-diff.
-      if (i === 7 && !mbRes.done) {
-        await Promise.all([mbProc.kill(), pionProc.kill()]);
-        mbProc = new LineProc(bins.mbBin, ["--builder", "search-scope", "--db", mbPath]);
+      // Mid-run crash/restart after step 7 (while still in progress) to verify it restarts with turn=0 and converges.
+      if (i === 7 && !pionRes.done) {
+        await pionProc.kill();
         pionProc = new LineProc(bins.pionBin, ["--builder", "search-scope", "--db", pionPath]);
         restarted = true;
       }
 
-      if (mbRes.done && i > 10) break;
+      if (pionRes.done && i > 10) break;
     }
+    GOLDEN.check("search-scope: steps", steps);
     assert.ok(restarted, "must have exercised mid-run kill+restart before completion");
     assert.ok(steps > 10, `expected >10 batches, got ${steps}`);
     assert.equal(finalDone, true, "search-scope must converge to done=true");
-    for (const [label, dbPath] of [["mb", mbPath], ["pion", pionPath]] as const) {
+    for (const [label, dbPath] of [["pion", pionPath]] as const) {
       const db = new DatabaseSync(dbPath);
       try {
         const meta = db.prepare("SELECT threads_done, members_done FROM search_scope_meta WHERE id = 1").get() as {
@@ -835,14 +666,14 @@ test("search-scope: per-batch stateful turn rotation and mid-run process kill+re
       }
     }
   } finally {
-    await Promise.all([mbProc.close().catch(() => {}), pionProc.close().catch(() => {})]);
+    await pionProc.close().catch(() => {});
   }
 });
 
 // ── Test 2b: job_name_first_step Int64 upper-bound saturation & REAL binding parity with MB ──
 
-test("session-up-jobs job_name_first: Int64 upper-bound & overflow numbers (INT64_MAX, 2^63, 1e400) match real MB typeof(thread) and best", { skip: skipPosix }, async (t) => {
-  const bins = resolveRealBinaries();
+test("session-up-jobs job_name_first: Int64 upper-bound & overflow numbers (INT64_MAX, 2^63, 1e400) as MoonBit: typeof(thread) and best", { skip: skipPosix }, async (t) => {
+  const bins = resolveReader();
   if ("skip" in bins) {
     t.skip(bins.skip);
     return;
@@ -866,9 +697,7 @@ test("session-up-jobs job_name_first: Int64 upper-bound & overflow numbers (INT6
       store.close();
     }
 
-    const mbPath = join(dir, `mb-${rawNum}.db`);
     const pionPath = join(dir, `pion-${rawNum}.db`);
-    copyFileSync(seedPath, mbPath);
     copyFileSync(seedPath, pionPath);
 
     const askRaw = async (bin: string, dbPath: string): Promise<{ done: boolean; error?: string }> => {
@@ -888,9 +717,8 @@ test("session-up-jobs job_name_first: Int64 upper-bound & overflow numbers (INT6
       return JSON.parse(out) as { done: boolean; error?: string };
     };
 
-    const mbRes = await askRaw(bins.mbBin, mbPath);
     const pionRes = await askRaw(bins.pionBin, pionPath);
-    assert.deepStrictEqual(pionRes, mbRes, `raw first=${rawNum}: response parity`);
+    GOLDEN.check(`job_name_first first=${rawNum}: response`, pionRes, `raw first=${rawNum}: response parity`);
 
     const inspect = (dbPath: string) => {
       const db = new DatabaseSync(dbPath);
@@ -900,16 +728,15 @@ test("session-up-jobs job_name_first: Int64 upper-bound & overflow numbers (INT6
         db.close();
       }
     };
-    const mbRow = inspect(mbPath);
     const pionRow = inspect(pionPath);
-    assert.deepStrictEqual(pionRow, mbRow, `raw first=${rawNum}: typeof(thread), thread, and best must match MB 0-diff`);
+    GOLDEN.check(`job_name_first first=${rawNum}: row`, pionRow, `raw first=${rawNum}: typeof(thread), thread, and best must match MB 0-diff`);
   }
 });
 
 // ── Test 3: session-list short-circuit `step && audit` discriminating check ──
 
 test("session-list: scope='search' short-circuits audit until session_list_step finishes (discriminating trigger test)", { skip: skipPosix }, async (t) => {
-  const bins = resolveRealBinaries();
+  const bins = resolveReader();
   if ("skip" in bins) {
     t.skip(bins.skip);
     return;
@@ -949,20 +776,15 @@ test("session-list: scope='search' short-circuits audit until session_list_step 
     store.close();
   }
 
-  const mbPath = join(dir, "mb.db");
   const pionPath = join(dir, "pion.db");
-  copyFileSync(seedPath, mbPath);
   copyFileSync(seedPath, pionPath);
 
-  const mbProc = new LineProc(bins.mbBin, ["--builder", "session-list", "--db", mbPath]);
   const pionProc = new LineProc(bins.pionBin, ["--builder", "session-list", "--db", pionPath]);
-  const mbPrefix = /^\S+:\d+:\d+-\d+:\d+@\S+ FAILED: /;
   try {
-    // Request 1: writes 256 rows and returns { done: false } with NO error on both MB and Pion.
-    const [mb1, pion1] = await Promise.all([mbProc.ask({ scope: "search" }), pionProc.ask({ scope: "search" })]);
-    assert.deepStrictEqual(mb1, { done: false });
+    // Request 1: writes 256 rows and returns { done: false } with NO error.
+    const pion1 = await pionProc.ask({ scope: "search" });
     assert.deepStrictEqual(pion1, { done: false });
-    for (const [label, dbPath] of [["mb", mbPath], ["pion", pionPath]] as const) {
+    for (const [label, dbPath] of [["pion", pionPath]] as const) {
       const db = new DatabaseSync(dbPath);
       try {
         const rowCnt = (db.prepare("SELECT COUNT(*) AS n FROM session_list_rows").get() as { n: number }).n;
@@ -974,18 +796,16 @@ test("session-list: scope='search' short-circuits audit until session_list_step 
       }
     }
 
-    // Request 2: NOW sees missing marker error on both MB and Pion.
-    const [mb2, pion2] = await Promise.all([mbProc.ask({ scope: "search" }), pionProc.ask({ scope: "search" })]);
-    assert.equal(mb2.done, false);
+    // Request 2: NOW sees the missing marker error.
+    const pion2 = await pionProc.ask({ scope: "search" });
     assert.equal(pion2.done, false);
-    assert.equal(pion2.error, mb2.error?.replace(mbPrefix, ""));
     assert.equal(pion2.error, "session list index version marker is missing");
 
     // Invalid request returns exact protocol error.
     const bad = await pionProc.ask({ scope: "nope" });
     assert.deepStrictEqual(bad, { done: false, error: "invalid session list preparation request" });
   } finally {
-    await Promise.all([mbProc.close(), pionProc.close()]);
+    await pionProc.close();
   }
 });
 

@@ -1,7 +1,7 @@
-// Real dual-engine production switch, Fallback repair loop, 6-site session-backfill DI wiring,
-// all-20-kinds 0-diff, cross-engine CJK/emoji UTF-16 login_card_meta.offset hot-swap resume,
-// and static transaction guard tests for `builders_legacy` (W5-C):
-//   legacy-edits, legacy-said, session-backfill (all 20 kinds).
+// `builders_legacy` (legacy-edits, legacy-said, session-backfill's 20 kinds) on the station's reader: the Fallback
+// repair loop, the 6 production session-backfill spawn sites, all 20 kinds and edge requests, chat-share's lone
+// surrogates and overflow, a CJK/emoji login_card_meta.offset resumed across processes mid-card, each held to
+// MoonBit's answers (fixtures/golden/builders-legacy.json, pion-golden.ts); and the static transaction guard.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -21,11 +21,10 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ProcessJobsBuilder } from "../src/jobs/process-jobs-builder.ts";
-import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
-import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
-import { type ReaderMode, readerModeEnvKey, type ReaderSelectConfig } from "../src/read/reader-select.ts";
+import type { ReaderMode, ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { SandboxNameBuilder } from "../src/sessions/sandbox-name-builder.ts";
 import { SessionDirectoryBuilder } from "../src/sessions/session-directory-builder.ts";
 import { buildWorkspaceActivity } from "../src/sessions/workspace-activity-builder.ts";
@@ -41,11 +40,11 @@ import { installDecisionTimeIndex } from "./reference/backfill/legacy-decision-t
 import { installLegacyLoginCards } from "./reference/backfill/legacy-login-cards.ts";
 import { installLegacySaid } from "./reference/backfill/legacy-said-build.ts";
 import { installPageLetterIndex } from "./reference/backfill/page-letter-index.ts";
+import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
-const LEGACY_MODES: readonly ReaderMode[] = ["legacy-edits", "legacy-said", "session-backfill"];
+const GOLDEN = golden("builders-legacy");
 const ASK_TIMEOUT_MS = 30_000;
-const MB_FAIL_PREFIX = /^\S+:\d+:\d+-\d+:\d+@\S+ FAILED: /;
 
 const tempDirs: string[] = [];
 after(() => {
@@ -71,24 +70,6 @@ function makeRecordingWrapper(dir: string, name: string, realBin: string, logFil
   writeFileSync(wrapper, sh, "utf8");
   chmodSync(wrapper, 0o755);
   return wrapper;
-}
-
-function makeLegacyPionStub(dir: string, name: string, logFile: string): string {
-  const stub = join(dir, name);
-  const sh = [
-    "#!/bin/sh",
-    `printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}`,
-    'if [ "${1:-}" = "--version" ]; then',
-    '  printf "stillfail-pion 0.0.1-legacy (linux-x64)\\n"',
-    "  exit 0",
-    "fi",
-    'echo "legacy stub does not support SQLite builder $*" >&2',
-    "exit 2",
-    "",
-  ].join("\n");
-  writeFileSync(stub, sh, "utf8");
-  chmodSync(stub, 0o755);
-  return stub;
 }
 
 function readSpawns(logFile: string): string[] {
@@ -119,6 +100,9 @@ async function withEnv<T>(overrides: Record<string, string | undefined>, fn: () 
   }
 }
 
+/// MoonBit's `fail()` puts its source place before what (its goldens were taken from it): left out.
+const MB_FAIL_PREFIX = /^\S+:\d+:\d+-\d+:\d+@\S+ FAILED: /;
+
 function normalizeErr(res: Record<string, unknown>): Record<string, unknown> {
   if (typeof res.error === "string") {
     return { ...res, error: res.error.replace(MB_FAIL_PREFIX, "") };
@@ -126,23 +110,17 @@ function normalizeErr(res: Record<string, unknown>): Record<string, unknown> {
   return res;
 }
 
-function resolveBinaries(t: { skip: (msg: string) => void }): { realMb: string; realPion: string } | null {
-  const realMb = pionBinary();
+function resolveBinaries(t: { skip: (msg: string) => void }): { realPion: string } | null {
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
   if (explicitPion) {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  return { realMb: resolve(realMb), realPion: resolve(realPion!) };
+  return { realPion: resolve(realPion!) };
 }
 
 type Waiter = {
@@ -274,7 +252,8 @@ function snapshotAllTables(dbPath: string, skipTables: ReadonlySet<string> = new
     const data: Record<string, string[]> = {};
     for (const tbl of tables) {
       if (skipTables.has(tbl)) continue;
-      data[tbl] = (db.prepare(`SELECT * FROM "${tbl}"`).all() as object[]).map((r) => JSON.stringify(r)).sort();
+      // (a store's random epoch, made as it was opened, said as such)
+      data[tbl] = (db.prepare(`SELECT * FROM "${tbl}"`).all() as object[]).map((r) => JSON.stringify(r).replace(/"epoch":"[0-9a-f]{32}"/g, '"epoch":"<random>"')).sort();
     }
     return JSON.stringify({ master, data });
   } finally {
@@ -284,17 +263,13 @@ function snapshotAllTables(dbPath: string, skipTables: ReadonlySet<string> = new
 
 // ── Test 1: legacy-edits Fallback -> permit release -> writer repair() -> retry loop + legacy-said/session-backfill no-fallback ──
 
-test("legacy-edits Fallback -> permit release -> writer repair() -> retry succeeds on Pion; legacy-said and session-backfill never emit fallback", { skip: skipPosix }, async (t) => {
+test("legacy-edits Fallback -> permit release -> writer repair() -> retry succeeds; legacy-said and session-backfill never emit fallback", { skip: skipPosix }, async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
 
   const dir = freshDir("legacy-fallback-");
-  const mbLog = join(dir, "mb-spawns.log");
   const pionLog = join(dir, "pion-spawns.log");
-  const legacyLog = join(dir, "legacy-pion-spawns.log");
-  const mbWrap = makeRecordingWrapper(dir, "wrap-mb", bins.realMb, mbLog);
   const pionWrap = makeRecordingWrapper(dir, "wrap-pion", bins.realPion, pionLog);
-  const legacyStub = makeLegacyPionStub(dir, "stub-legacy-pion", legacyLog);
 
   const dataDir = join(dir, "data");
   mkdirSync(dataDir, { recursive: true });
@@ -323,18 +298,7 @@ test("legacy-edits Fallback -> permit release -> writer repair() -> retry succee
       repairMergedEditLookup(store.db);
     };
 
-    const envPion: Record<string, string | undefined> = {
-      STILLFAIL_MB_READER: mbWrap,
-      STILLFAIL_PION_READER: pionWrap,
-      STILLFAIL_READER_ENGINE: undefined,
-      [readerModeEnvKey("legacy-edits")]: "pion",
-      [readerModeEnvKey("legacy-said")]: "pion",
-    };
-
-    await withEnv(envPion, async () => {
-      const supported = await probePionSupportedModes(pionWrap);
-      assert.ok(supported !== null && supported.has("legacy-edits") && supported.has("legacy-said") && supported.has("session-backfill"));
-      clearSpawns(mbLog);
+    await withEnv({ STILLFAIL_PION_READER: pionWrap }, async () => {
       clearSpawns(pionLog);
 
       const readers = new Readers(dataDir, 1, undefined, 1, {
@@ -352,9 +316,7 @@ test("legacy-edits Fallback -> permit release -> writer repair() -> retry succee
         readers.close();
       }
 
-      const mbSpawns = readSpawns(mbLog);
       const pionSpawns = readSpawns(pionLog);
-      assert.equal(mbSpawns.length, 0, `expected 0 MB spawns, got ${JSON.stringify(mbSpawns)}`);
       assert.ok(pionSpawns.some((l) => l.includes("--builder legacy-edits")), "must spawn Pion legacy-edits");
       assert.ok(pionSpawns.some((l) => l.includes("--builder legacy-said")), "must spawn Pion legacy-said");
     });
@@ -386,38 +348,6 @@ test("legacy-edits Fallback -> permit release -> writer repair() -> retry succee
       await Promise.all([editsProc.end(), saidProc.end(), backfillProc.end()]);
     }
 
-    // Legacy Pion stub fallback test
-    const logs: Line[] = [];
-    hearLines((l) => logs.push(l));
-    try {
-      await withEnv(
-        {
-          STILLFAIL_MB_READER: mbWrap,
-          STILLFAIL_PION_READER: legacyStub,
-          STILLFAIL_READER_ENGINE: "pion",
-        },
-        async () => {
-          const supported = await probePionSupportedModes(legacyStub);
-          assert.ok(supported !== null);
-          for (const m of LEGACY_MODES) assert.equal(supported.has(m), false);
-          clearSpawns(mbLog);
-          clearSpawns(legacyLog);
-          const readers = new Readers(dataDir, 1, undefined, 1, { priority: store.backfillPriority });
-          readers.repairEdits = repairEdits;
-          try {
-            await readers.prepareLegacyEdits();
-            await readers.prepareLegacySaid();
-          } finally {
-            readers.close();
-          }
-          assert.equal(readSpawns(legacyLog).length, 0, "legacy stub must not be spawned");
-          assert.ok(readSpawns(mbLog).some((l) => l.includes("--builder legacy-edits")));
-          assert.ok(readSpawns(mbLog).some((l) => l.includes("--builder legacy-said")));
-        },
-      );
-    } finally {
-      hearLines(null);
-    }
   } finally {
     store.close();
   }
@@ -425,30 +355,18 @@ test("legacy-edits Fallback -> permit release -> writer repair() -> retry succee
 
 // ── Test 2: All 6 production `session-backfill` TS spawn sites switch to Pion ──
 
-test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion when enabled", { skip: skipPosix }, async (t) => {
+test("all 6 production session-backfill TS spawn sites spawn the station's stillfail-pion", { skip: skipPosix }, async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
 
   const dir = freshDir("session-backfill-6sites-");
-  const mbLog = join(dir, "mb-spawns.log");
   const pionLog = join(dir, "pion-spawns.log");
-  const mbWrap = makeRecordingWrapper(dir, "wrap-mb", bins.realMb, mbLog);
   const pionWrap = makeRecordingWrapper(dir, "wrap-pion", bins.realPion, pionLog);
 
-  const envPion: Record<string, string | undefined> = {
-    STILLFAIL_MB_READER: mbWrap,
-    STILLFAIL_PION_READER: pionWrap,
-    STILLFAIL_READER_ENGINE: undefined,
-    [readerModeEnvKey("session-backfill")]: "pion",
-  };
-
-  await withEnv(envPion, async () => {
-    const supported = await probePionSupportedModes(pionWrap);
-    assert.ok(supported !== null && supported.has("session-backfill"));
+  await withEnv({ STILLFAIL_PION_READER: pionWrap }, async () => {
 
     // Site 1: buildWorkspaceActivity (sessions/workspace-activity-builder.ts)
     {
-      clearSpawns(mbLog);
       clearSpawns(pionLog);
       const sub = join(dir, "site1");
       mkdirSync(sub, { recursive: true });
@@ -463,7 +381,6 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
         } finally {
           await handle.close();
         }
-        assert.equal(readSpawns(mbLog).length, 0, "site1: no MB spawn");
         assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder session-backfill")), "site1: spawned Pion");
       } finally {
         store.close();
@@ -472,7 +389,6 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
 
     // Site 2: SessionDirectoryBuilder (sessions/session-directory-builder.ts)
     {
-      clearSpawns(mbLog);
       clearSpawns(pionLog);
       const sub = join(dir, "site2");
       mkdirSync(sub, { recursive: true });
@@ -486,7 +402,6 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
         } finally {
           await builder.close();
         }
-        assert.equal(readSpawns(mbLog).length, 0, "site2: no MB spawn");
         assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder session-backfill")), "site2: spawned Pion");
       } finally {
         store.close();
@@ -495,7 +410,6 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
 
     // Site 3: SandboxNameBuilder (sessions/sandbox-name-builder.ts)
     {
-      clearSpawns(mbLog);
       clearSpawns(pionLog);
       const sub = join(dir, "site3");
       mkdirSync(sub, { recursive: true });
@@ -509,7 +423,6 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
         } finally {
           await builder.close();
         }
-        assert.equal(readSpawns(mbLog).length, 0, "site3: no MB spawn");
         assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder session-backfill")), "site3: spawned Pion");
       } finally {
         store.close();
@@ -518,7 +431,6 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
 
     // Site 4: ProcessJobsBuilder (jobs/process-jobs-builder.ts)
     {
-      clearSpawns(mbLog);
       clearSpawns(pionLog);
       const sub = join(dir, "site4");
       mkdirSync(sub, { recursive: true });
@@ -538,7 +450,6 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
         } finally {
           await builder.close();
         }
-        assert.equal(readSpawns(mbLog).length, 0, "site4: no MB spawn");
         assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder session-backfill")), "site4: spawned Pion");
       } finally {
         store.close();
@@ -547,7 +458,6 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
 
     // Site 5: ChatShareIndexBuilder (xshare/index-builder.ts)
     {
-      clearSpawns(mbLog);
       clearSpawns(pionLog);
       const sub = join(dir, "site5");
       mkdirSync(sub, { recursive: true });
@@ -569,26 +479,15 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
         } finally {
           await builder.close();
         }
-        assert.equal(readSpawns(mbLog).length, 0, "site5: no MB spawn");
         assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder session-backfill")), "site5: spawned Pion");
       } finally {
         store.close();
       }
     }
 
-    // Site 6: buildLegacySaid (store/legacy-said-builder.ts) — verify injected `cfg` alone switches to Pion
-    // with both STILLFAIL_READER_SESSION_BACKFILL and STILLFAIL_READER_ENGINE cleared.
-    await withEnv(
+    // Site 6: buildLegacySaid (store/legacy-said-builder.ts), given a readers config (read by nothing now)
+    {
       {
-        STILLFAIL_MB_READER: mbWrap,
-        STILLFAIL_PION_READER: pionWrap,
-        STILLFAIL_READER_ENGINE: undefined,
-        [readerModeEnvKey("session-backfill")]: undefined,
-      },
-      async () => {
-        const supportedCfg = await probePionSupportedModes(pionWrap);
-        assert.ok(supportedCfg !== null && supportedCfg.has("session-backfill"));
-        clearSpawns(mbLog);
         clearSpawns(pionLog);
         const sub = join(dir, "site6");
         mkdirSync(sub, { recursive: true });
@@ -604,13 +503,12 @@ test("all 6 production session-backfill TS spawn sites spawn real stillfail-pion
           } finally {
             await handle.close();
           }
-          assert.equal(readSpawns(mbLog).length, 0, "site6: cfg-only switch must not spawn MB");
-          assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder session-backfill")), "site6: cfg-only switch must spawn Pion");
+          assert.ok(readSpawns(pionLog).some((l) => l.includes("--builder session-backfill")), "site6: spawned Pion");
         } finally {
           store.close();
         }
-      },
-    );
+      }
+    }
   });
 });
 
@@ -740,7 +638,7 @@ function seedAll20KindsDb(path: string, archiveDir: string): void {
   }
 }
 
-test("all 20 session-backfill kinds + unknown/default/empty lines match MB 0-diff", async (t) => {
+test("all 20 session-backfill kinds + unknown/default/empty lines as MoonBit answered them", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
 
@@ -748,12 +646,9 @@ test("all 20 session-backfill kinds + unknown/default/empty lines match MB 0-dif
   const seedPath = join(dir, "seed.db");
   seedAll20KindsDb(seedPath, join(dir, "seed-archive"));
 
-  const mbPath = join(dir, "mb.db");
   const pionPath = join(dir, "pion.db");
-  copyFileSync(seedPath, mbPath);
   copyFileSync(seedPath, pionPath);
 
-  const mbProc = new BuilderProc(bins.realMb, "session-backfill", mbPath);
   const pionProc = new BuilderProc(bins.realPion, "session-backfill", pionPath);
 
   const ALL_20_KINDS = [
@@ -782,88 +677,62 @@ test("all 20 session-backfill kinds + unknown/default/empty lines match MB 0-dif
   const tBefore = Date.now();
   try {
     // Empty line silently skipped, bad JSON / missing kind / non-string kind route to activity, unknown string errors.
-    mbProc.writeRaw("\n");
     pionProc.writeRaw("\n");
     for (const edge of ['{"kind":"bogus-kind"}', '{"kind":123}', '{}', 'not-json']) {
-      const [mbR, pionR] = await Promise.all([mbProc.ask(edge), pionProc.ask(edge)]);
-      assert.deepStrictEqual(pionR, mbR, `edge request ${edge} must match MB 0-diff`);
+      const pionR = await pionProc.ask(edge);
+      GOLDEN.check(`all 20 kinds: edge ${edge}`, pionR, `edge request ${edge} must match MB 0-diff`);
     }
 
     for (const kind of ALL_20_KINDS) {
       const req = JSON.stringify({ kind });
       let done = false;
       for (let step = 0; step < 30 && !done; step++) {
-        const [mbR, pionR] = await Promise.all([mbProc.ask(req), pionProc.ask(req)]);
-        assert.deepStrictEqual(pionR, mbR, `kind=${kind} step=${step} reply 0-diff`);
+        const pionR = await pionProc.ask(req);
+        GOLDEN.check(`all 20 kinds: ${kind} step ${step}`, pionR, `kind=${kind} step=${step} reply 0-diff`);
         assert.equal(pionR.error, undefined, `kind=${kind} step=${step} no error`);
         assert.equal(pionR.fallback, undefined, `kind=${kind} step=${step} no fallback`);
-        done = mbR.done === true;
+        done = pionR.done === true;
       }
       assert.equal(done, true, `kind=${kind} must converge to done=true`);
     }
   } finally {
-    await Promise.all([mbProc.end(), pionProc.end()]);
+    await pionProc.end();
   }
   const tAfter = Date.now();
 
-  // Compare all tables except `thread_sessions` (whose `joined_at` uses wall clock for conversation-backfill).
-  assert.equal(
+  // All tables but `thread_sessions` (whose `joined_at` uses the wall clock for conversation-backfill) as MoonBit left them.
+  GOLDEN.check(
+    "all 20 kinds: tables but thread_sessions",
     snapshotAllTables(pionPath, new Set(["thread_sessions"])),
-    snapshotAllTables(mbPath, new Set(["thread_sessions"])),
     "all 20 kinds full SQLite tables + sqlite_master must match MB 0-diff",
   );
 
-  // Verify `thread_sessions` content 0-diff + deterministic wall-clock range [tBefore - 1000, tAfter + 1000] for conversation-backfill.
-  const readThreadSessions = (p: string) => {
-    const db = new DatabaseSync(p);
-    try {
-      return db.prepare("SELECT thread, session, connect, joined_at, left_at FROM thread_sessions ORDER BY thread, session").all() as {
-        thread: number;
-        session: string;
-        connect: string;
-        joined_at: number;
-        left_at: number | null;
-      }[];
-    } finally {
-      db.close();
-    }
-  };
-  const mbTs = readThreadSessions(mbPath);
-  const pionTs = readThreadSessions(pionPath);
-  assert.equal(pionTs.length, mbTs.length, "thread_sessions row count must match");
-  // Explicitly verify that conversation-backfill genuinely merged `bot2:C99:1700000.1` into the
-  // anchor's home thread (`connect = 'chat'`) in BOTH DBs and populated `joined_at` in wall range.
-  const mbHomeBot2 = mbTs.filter((r) => r.session === "bot2:C99:1700000.1" && r.connect === "chat");
+  // `thread_sessions` as MoonBit left it, but the `joined_at` conversation-backfill stamps on the wall clock: in the
+  // window the backfill ran in.
+  const db = new DatabaseSync(pionPath);
+  let pionTs: { thread: number; session: string; connect: string; joined_at: number; left_at: number | null }[];
+  try {
+    pionTs = db.prepare("SELECT thread, session, connect, joined_at, left_at FROM thread_sessions ORDER BY thread, session").all() as typeof pionTs;
+  } finally {
+    db.close();
+  }
+  // Conversation-backfill genuinely merged `bot2:C99:1700000.1` into the anchor's home thread (`connect = 'chat'`).
   const pionHomeBot2 = pionTs.filter((r) => r.session === "bot2:C99:1700000.1" && r.connect === "chat");
-  assert.equal(mbHomeBot2.length, 1, "MB must insert unique home thread_sessions row for merged bot2");
   assert.equal(pionHomeBot2.length, 1, "Pion must insert unique home thread_sessions row for merged bot2");
-  assert.equal(pionHomeBot2[0]!.thread, mbHomeBot2[0]!.thread, "merged bot2 home thread id must match");
+  GOLDEN.check(
+    "all 20 kinds: thread_sessions",
+    pionTs.map((r) => (r.session === "bot2:C99:1700000.1" && r.connect === "chat" ? { ...r, joined_at: "<wall>" } : { ...r })),
+    "thread_sessions as MoonBit's, but the merged row's wall-clock joined_at",
+  );
   assert.ok(
     pionHomeBot2[0]!.joined_at >= tBefore - 1000 && pionHomeBot2[0]!.joined_at <= tAfter + 1000,
     `Pion joined_at ${pionHomeBot2[0]!.joined_at} must fall in wall window [${tBefore - 1000}, ${tAfter + 1000}]`,
   );
-  // Note: MB `main.mbt:1060` passes `@host.now()` (CLOCK_MONOTONIC ms), whereas Pion passes
-  // `host_shim::wall_ms()` (UTC epoch ms, matching TS `conversations.ts`); verify MB wrote a positive timestamp.
-  assert.ok(
-    Number.isSafeInteger(mbHomeBot2[0]!.joined_at) && mbHomeBot2[0]!.joined_at > 0,
-    `MB joined_at ${mbHomeBot2[0]!.joined_at} must be a positive integer timestamp`,
-  );
-  for (let i = 0; i < mbTs.length; i++) {
-    const m = mbTs[i]!;
-    const p = pionTs[i]!;
-    assert.equal(p.thread, m.thread);
-    assert.equal(p.session, m.session);
-    assert.equal(p.connect, m.connect);
-    assert.equal(p.left_at, m.left_at);
-    if (!(p.session === "bot2:C99:1700000.1" && p.connect === "chat")) {
-      assert.equal(p.joined_at, m.joined_at);
-    }
-  }
 });
 
 // ── Test 3b: chat-share lone UTF-16 surrogate & 1e400 overflow dual-engine 0-diff ──
 
-test("chat-share lone UTF-16 surrogate escapes and 1e400 overflow match MB 0-diff", async (t) => {
+test("chat-share lone UTF-16 surrogate escapes and 1e400 overflow as MoonBit", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
 
@@ -885,25 +754,19 @@ test("chat-share lone UTF-16 surrogate escapes and 1e400 overflow match MB 0-dif
     store.close();
   }
 
-  const mbPath = join(dir, "mb.db");
   const pionPath = join(dir, "pion.db");
-  copyFileSync(seedPath, mbPath);
   copyFileSync(seedPath, pionPath);
 
-  const mbProc = new BuilderProc(bins.realMb, "session-backfill", mbPath);
   const pionProc = new BuilderProc(bins.realPion, "session-backfill", pionPath);
   try {
-    const [mbR, pionR] = await Promise.all([
-      mbProc.ask('{"kind":"chat-share"}'),
-      pionProc.ask('{"kind":"chat-share"}'),
-    ]);
-    assert.deepStrictEqual(pionR, mbR, "chat-share reply 0-diff");
+    const pionR = await pionProc.ask('{"kind":"chat-share"}');
+    GOLDEN.check("chat-share: reply", pionR, "chat-share reply 0-diff");
     assert.equal(pionR.done, true);
   } finally {
-    await Promise.all([mbProc.end(), pionProc.end()]);
+    await pionProc.end();
   }
 
-  for (const [label, p] of [["mb", mbPath], ["pion", pionPath]] as const) {
+  for (const [label, p] of [["pion", pionPath]] as const) {
     const db = new DatabaseSync(p);
     try {
       const targets = (
@@ -926,12 +789,12 @@ test("chat-share lone UTF-16 surrogate escapes and 1e400 overflow match MB 0-dif
       db.close();
     }
   }
-  assert.equal(snapshotAllTables(pionPath), snapshotAllTables(mbPath), "chat-share lone surrogate & 1e400 tables 0-diff");
+  GOLDEN.check("chat-share: tables", snapshotAllTables(pionPath), "chat-share lone surrogate & 1e400 tables 0-diff");
 });
 
 // ── Test 4: CJK/emoji UTF-16 login_card_meta.offset cross-engine hot-swap resume (MB -> Pion -> MB) ──
 
-test("CJK/emoji login_card_meta.offset cross-engine hot-swap (MB -> Pion -> MB) produces 0-diff vs all-MB and all-Pion", async (t) => {
+test("CJK/emoji login_card_meta.offset resumed across three processes mid-card leaves what one process does, as MoonBit", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
 
@@ -964,10 +827,8 @@ test("CJK/emoji login_card_meta.offset cross-engine hot-swap (MB -> Pion -> MB) 
     store.close();
   }
 
-  const allMb = join(dir, "all-mb.db");
   const allPion = join(dir, "all-pion.db");
   const mixed = join(dir, "mixed.db");
-  copyFileSync(seedPath, allMb);
   copyFileSync(seedPath, allPion);
   copyFileSync(seedPath, mixed);
 
@@ -986,15 +847,14 @@ test("CJK/emoji login_card_meta.offset cross-engine hot-swap (MB -> Pion -> MB) 
     }
   };
 
-  await runAll(bins.realMb, allMb);
   await runAll(bins.realPion, allPion);
 
-  // Hot-swap mid-card: step 1 on MB -> check offset -> step 2 on Pion -> check offset -> finish on MB.
+  // Mid-card, a process a batch: step 1 -> check offset -> step 2 in a new process -> check offset -> finish in a third.
   {
-    const p1 = new BuilderProc(bins.realMb, "session-backfill", mixed);
+    const p1 = new BuilderProc(bins.realPion, "session-backfill", mixed);
     try {
       const r1 = await p1.ask('{"kind":"legacy-login"}');
-      assert.equal(r1.done, false, "batch 1 (MB) must pause mid-card after 64 tokens");
+      assert.equal(r1.done, false, "batch 1 must pause mid-card after 64 tokens");
     } finally {
       await p1.end();
     }
@@ -1006,7 +866,7 @@ test("CJK/emoji login_card_meta.offset cross-engine hot-swap (MB -> Pion -> MB) 
     const p2 = new BuilderProc(bins.realPion, "session-backfill", mixed);
     try {
       const r2 = await p2.ask('{"kind":"legacy-login"}');
-      assert.equal(r2.done, false, "batch 2 (Pion) must resume at UTF-16 offset and pause after 128 tokens");
+      assert.equal(r2.done, false, "batch 2 must resume at UTF-16 offset and pause after 128 tokens");
     } finally {
       await p2.end();
     }
@@ -1015,23 +875,23 @@ test("CJK/emoji login_card_meta.offset cross-engine hot-swap (MB -> Pion -> MB) 
     db2.close();
     assert.ok(typeof off2 === "number" && off2 > off1!, `expected UTF-16 offset to advance (${off1} -> ${off2})`);
 
-    const p3 = new BuilderProc(bins.realMb, "session-backfill", mixed);
+    const p3 = new BuilderProc(bins.realPion, "session-backfill", mixed);
     try {
       const r3 = await p3.ask('{"kind":"legacy-login"}');
-      assert.equal(r3.done, true, "batch 3 (MB) must finish remaining 22 tokens cleanly");
+      assert.equal(r3.done, true, "batch 3 must finish remaining 22 tokens cleanly");
     } finally {
       await p3.end();
     }
   }
 
-  const snapMb = snapshotAllTables(allMb);
-  assert.equal(snapshotAllTables(allPion), snapMb, "all-Pion login_card_keys + meta must match all-MB 0-diff");
-  assert.equal(snapshotAllTables(mixed), snapMb, "MB->Pion->MB hot-swap must match all-MB 0-diff (0 lost, 0 corrupted)");
+  const snapOne = snapshotAllTables(allPion);
+  GOLDEN.check("login offset: tables", snapOne, "login_card_keys + meta must match MoonBit's 0-diff");
+  assert.equal(snapshotAllTables(mixed), snapOne, "resumed across processes must match one process's 0-diff (0 lost, 0 corrupted)");
 
   const checkDb = new DatabaseSync(mixed);
   try {
     const cnt = (checkDb.prepare("SELECT COUNT(*) AS n FROM login_card_keys").get() as { n: number }).n;
-    assert.equal(cnt, 150, "all 150 login tokens must be extracted across CJK/emoji hot-swap");
+    assert.equal(cnt, 150, "all 150 login tokens must be extracted across CJK/emoji resumes");
   } finally {
     checkDb.close();
   }

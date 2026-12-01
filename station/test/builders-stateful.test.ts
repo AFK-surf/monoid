@@ -1,24 +1,15 @@
-// Real dual-engine production switch, stateful trigger/schema-change, SIGKILL restart,
-// Int64 saturation, SQLITE_BUSY, and static transaction guard tests for `builders_stateful`:
-//   archive-last, page-letters.
-//
-// Invariants verified WITHOUT ever passing an explicit `binary` override to any production builder:
-// 1. Default `mb` genuinely spawns the real MoonBit `stillfail-reader` binary (never `stillfail-pion`).
-// 2. Switching via `STILLFAIL_READER_ARCHIVE_LAST=pion` or `config.readers["page-letters"]="pion"`
-//    (once the non-blocking `--version` capability probe resolves) genuinely spawns the real
-//    `stillfail-pion` binary through `Readers.prepareArchiveLast` / `Readers.preparePageLetters`
-//    and produces 0-diff SQLite tables + `sqlite_master` (including trigger DDL) against MoonBit.
-// 3. A legacy `stillfail-pion` binary omitting `modes:` from `--version` safely falls back to MB
-//    and logs one deduped `pion-binary-unsupported-mode` warning per mode.
-// 4. Within one long-lived builder process, an external trigger drop/tamper (bumping
-//    `PRAGMA schema_version`) invalidates the cached install state, triggers automatic reinstall
-//    with a new epoch, and keeps full tables + `sqlite_master` 0-diff against MoonBit.
-// 5. Mid-flight `SIGKILL` during multi-batch execution followed by process restart resumes cleanly
-//    to `done === true` with 0-diff tables + `sqlite_master`.
-// 6. Int64 upper-bound saturation (`9223372036854775808`, `1e400`), invalid/duplicate-key requests,
-//    and deterministic `SQLITE_BUSY` held-lock recovery match MoonBit 0-diff.
-// 7. Single-pass SQLite lexical transaction guard scans `builders_stateful/src/*.pion` with zero
-//    violations and catches real in-memory mutations (`tx_db.exec("COMMIT")`) on both files.
+// `builders_stateful` (archive-last, page-letters) on the station's reader, held to MoonBit's answers
+// (fixtures/golden/builders-stateful.json, pion-golden.ts), each scenario also run twice on fresh copies (a twin run)
+// and the two compared:
+// 1. `Readers.prepareArchiveLast` / `Readers.preparePageLetters` spawn the station's reader and leave the tables and
+//    `sqlite_master` (trigger DDL included) as MoonBit did.
+// 2. Within one long-lived builder process, an external trigger drop/tamper (bumping `PRAGMA schema_version`)
+//    invalidates the cached install state, triggers automatic reinstall with a new epoch.
+// 3. Mid-flight `SIGKILL` during multi-batch execution followed by process restart resumes cleanly to `done === true`.
+// 4. Int64 upper-bound saturation (`9223372036854775808`, `1e400`), invalid/duplicate-key requests, and deterministic
+//    `SQLITE_BUSY` held-lock recovery.
+// 5. Single-pass SQLite lexical transaction guard scans `builders_stateful/src/*.pion` with zero violations and catches
+//    real in-memory mutations (`tx_db.exec("COMMIT")`) on both files.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -37,13 +28,15 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
-import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
-import { type ReaderMode, readerModeEnvKey, type ReaderSelectConfig } from "../src/read/reader-select.ts";
+import { type ReaderMode, type ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { Store } from "../src/store/store.ts";
+import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+
+const GOLDEN = golden("builders-stateful");
 
 const STATEFUL_MODES: readonly ReaderMode[] = ["archive-last", "page-letters"];
 const ASK_TIMEOUT_MS = 30_000;
@@ -74,24 +67,6 @@ function makeRecordingWrapper(dir: string, name: string, realBin: string, logFil
   writeFileSync(wrapper, sh, "utf8");
   chmodSync(wrapper, 0o755);
   return wrapper;
-}
-
-function makeLegacyPionStub(dir: string, name: string, logFile: string): string {
-  const stub = join(dir, name);
-  const sh = [
-    "#!/bin/sh",
-    `printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}`,
-    'if [ "${1:-}" = "--version" ]; then',
-    '  printf "stillfail-pion 0.0.1-legacy (linux-x64)\\n"',
-    "  exit 0",
-    "fi",
-    'echo "legacy stub does not support SQLite builder $*" >&2',
-    "exit 2",
-    "",
-  ].join("\n");
-  writeFileSync(stub, sh, "utf8");
-  chmodSync(stub, 0o755);
-  return stub;
 }
 
 function readSpawns(logFile: string): string[] {
@@ -129,23 +104,17 @@ function normalizeErr(res: Record<string, unknown>): Record<string, unknown> {
   return res;
 }
 
-function resolveBinaries(t: { skip: (msg: string) => void }): { realMb: string; realPion: string } | null {
-  const realMb = pionBinary();
+function resolveBinaries(t: { skip: (msg: string) => void }): { realPion: string } | null {
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
   if (explicitPion) {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  return { realMb: resolve(realMb), realPion: resolve(realPion!) };
+  return { realPion: resolve(realPion!) };
 }
 
 type Waiter = {
@@ -420,34 +389,21 @@ function snapshotPageLetters(dbPath: string): string {
   }
 }
 
-test("builders_stateful: real MB default, real Pion switch (env + config.readers) via Readers with 0-diff, and legacy stub fallback", { skip: skipPosix }, async (t) => {
+test("builders_stateful: Readers run the station's reader for archive-last and page-letters and leave the database as MoonBit did", { skip: skipPosix }, async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
 
   const dir = freshDir();
-  const mbLog = join(dir, "mb-spawns.log");
   const pionLog = join(dir, "pion-spawns.log");
-  const legacyLog = join(dir, "legacy-pion-spawns.log");
-  const mbWrap = makeRecordingWrapper(dir, "wrap-mb", bins.realMb, mbLog);
   const pionWrap = makeRecordingWrapper(dir, "wrap-pion", bins.realPion, pionLog);
-  const legacyStub = makeLegacyPionStub(dir, "stub-legacy-pion", legacyLog);
 
   const archiveSeed = makeArchiveLastSeed(dir, "switch-al");
   const lettersSeed = makePageLettersSeed(dir, "switch-pl");
 
-  const cleanEnv: Record<string, string | undefined> = {
-    STILLFAIL_MB_READER: mbWrap,
-    STILLFAIL_PION_READER: pionWrap,
-    STILLFAIL_READER_ENGINE: undefined,
-    [readerModeEnvKey("archive-last")]: undefined,
-    [readerModeEnvKey("page-letters")]: undefined,
-  };
-
   type ModeCase = {
     readonly mode: ReaderMode;
     readonly seedPath: string;
-    readonly useConfig: boolean;
-    readonly run: (dataDir: string, cfg?: () => ReaderSelectConfig) => Promise<void>;
+    readonly run: (dataDir: string) => Promise<void>;
     readonly snap: (dbPath: string) => string;
   };
 
@@ -455,9 +411,8 @@ test("builders_stateful: real MB default, real Pion switch (env + config.readers
     {
       mode: "archive-last",
       seedPath: archiveSeed.seedPath,
-      useConfig: false, // via STILLFAIL_READER_ARCHIVE_LAST=pion
-      run: async (dataDir, cfg) => {
-        const readers = new Readers(dataDir, 1, undefined, 1, cfg ? { readers: cfg } : {});
+      run: async (dataDir) => {
+        const readers = new Readers(dataDir, 1, undefined, 1, {});
         try {
           await readers.prepareArchiveLast(archiveSeed.threads);
         } finally {
@@ -469,9 +424,8 @@ test("builders_stateful: real MB default, real Pion switch (env + config.readers
     {
       mode: "page-letters",
       seedPath: lettersSeed.seedPath,
-      useConfig: true, // via config.readers["page-letters"] = "pion"
-      run: async (dataDir, cfg) => {
-        const readers = new Readers(dataDir, 1, undefined, 1, cfg ? { readers: cfg } : {});
+      run: async (dataDir) => {
+        const readers = new Readers(dataDir, 1, undefined, 1, {});
         try {
           await readers.preparePageLetters(lettersSeed.threads);
         } finally {
@@ -483,94 +437,18 @@ test("builders_stateful: real MB default, real Pion switch (env + config.readers
   ];
 
   for (const c of cases) {
-    // 1. Default `mb`: spawns MB reader only, never Pion.
-    clearSpawns(mbLog);
-    clearSpawns(pionLog);
-    const mbDir = join(dir, `${c.mode}-mb`);
-    mkdirSync(mbDir, { recursive: true });
-    const mbDb = join(mbDir, "stillfail.db");
-    copyFileSync(c.seedPath, mbDb);
-    await withEnv(cleanEnv, () => c.run(mbDir));
-    const mbSpawns = readSpawns(mbLog);
-    const pionSpawnsDefault = readSpawns(pionLog);
-    assert.ok(
-      mbSpawns.some((l) => l.includes(`--builder ${c.mode}`)),
-      `${c.mode}: default mb must spawn MB reader, got ${JSON.stringify(mbSpawns)}`,
-    );
-    assert.equal(pionSpawnsDefault.length, 0, `${c.mode}: default mb must not spawn Pion`);
-    const mbSnap = c.snap(mbDb);
-
-    // 2. Switch to Pion via env (`STILLFAIL_READER_ARCHIVE_LAST=pion`) or `config.readers["page-letters"]="pion"`.
-    clearSpawns(mbLog);
     clearSpawns(pionLog);
     const pionDir = join(dir, `${c.mode}-pion`);
     mkdirSync(pionDir, { recursive: true });
     const pionDb = join(pionDir, "stillfail.db");
     copyFileSync(c.seedPath, pionDb);
-    const envForPion: Record<string, string | undefined> = { ...cleanEnv };
-    if (!c.useConfig) envForPion[readerModeEnvKey(c.mode)] = "pion";
-    const cfgForPion: (() => ReaderSelectConfig) | undefined = c.useConfig
-      ? () => ({ readers: { [c.mode]: "pion" } })
-      : undefined;
-
-    await withEnv(envForPion, async () => {
-      const supported = await probePionSupportedModes(pionWrap);
-      assert.ok(supported !== null && supported.has(c.mode), `${c.mode}: probed stillfail-pion must advertise ${c.mode}`);
-      clearSpawns(pionLog);
-      await c.run(pionDir, cfgForPion);
-    });
-    const mbSpawnsPion = readSpawns(mbLog);
+    await withEnv({ STILLFAIL_PION_READER: pionWrap }, () => c.run(pionDir));
     const pionSpawns = readSpawns(pionLog);
-    assert.equal(mbSpawnsPion.length, 0, `${c.mode}: pion switch must NOT spawn MB reader, got ${JSON.stringify(mbSpawnsPion)}`);
     assert.ok(
       pionSpawns.some((l) => l.includes(`--builder ${c.mode}`)),
-      `${c.mode}: pion switch must spawn real stillfail-pion, got ${JSON.stringify(pionSpawns)}`,
+      `${c.mode}: the station's reader must be spawned, got ${JSON.stringify(pionSpawns)}`,
     );
-    assert.equal(c.snap(pionDb), mbSnap, `${c.mode}: Pion tables + sqlite_master must match MB 0-diff`);
-  }
-
-  // 3. Legacy Pion stub omitting `modes:` -> safe fallback to MB + deduped `pion-binary-unsupported-mode`.
-  const logs: Line[] = [];
-  hearLines((l) => logs.push(l));
-  try {
-    await withEnv(
-      {
-        ...cleanEnv,
-        STILLFAIL_PION_READER: legacyStub,
-        STILLFAIL_READER_ENGINE: "pion",
-      },
-      async () => {
-        const supported = await probePionSupportedModes(legacyStub);
-        assert.ok(supported !== null, "legacy stub --version probe must succeed");
-        for (const mode of STATEFUL_MODES) {
-          assert.equal(supported.has(mode), false, `legacy stub must not advertise ${mode}`);
-        }
-        clearSpawns(legacyLog);
-        for (const c of cases) {
-          clearSpawns(mbLog);
-          const fbDir = join(dir, `${c.mode}-fb`);
-          mkdirSync(fbDir, { recursive: true });
-          copyFileSync(c.seedPath, join(fbDir, "stillfail.db"));
-          await c.run(fbDir);
-          const mbSpawns = readSpawns(mbLog);
-          assert.ok(
-            mbSpawns.some((l) => l.includes(`--builder ${c.mode}`)),
-            `${c.mode}: legacy stub must fall back to MB reader`,
-          );
-        }
-        assert.equal(readSpawns(legacyLog).length, 0, "legacy stub must never be spawned for unsupported modes");
-      },
-    );
-    const warns = logs.filter(
-      (l) => l.level === "WARN" && l.message === "reader engine fallback" && l.fields.reason === "pion-binary-unsupported-mode",
-    );
-    assert.deepStrictEqual(
-      warns.map((w) => w.fields.mode).sort(),
-      [...STATEFUL_MODES].sort(),
-      `expected exactly 1 deduped fallback warn per mode, got ${JSON.stringify(warns.map((w) => w.fields.mode))}`,
-    );
-  } finally {
-    hearLines(null);
+    GOLDEN.check(`${c.mode}: database`, c.snap(pionDb), `${c.mode}: Pion tables + sqlite_master must match the twin 0-diff`);
   }
 });
 
@@ -620,16 +498,17 @@ function readPageLetterGarbageTokens(dbPath: string, thread: number): string[] {
 }
 
 async function runUntilDonePair(
-  mbProc: BuilderProc,
+  twinProc: BuilderProc,
   pionProc: BuilderProc,
   thread: number,
   label: string,
 ): Promise<void> {
   const ask = JSON.stringify({ thread });
   for (let step = 0; step < 20; step++) {
-    const [mbRes, pionRes] = await Promise.all([mbProc.ask(ask), pionProc.ask(ask)]);
-    assert.deepStrictEqual(pionRes, mbRes, `${label} step ${step}`);
-    if (mbRes.done === true) return;
+    const [twinRes, pionRes] = await Promise.all([twinProc.ask(ask), pionProc.ask(ask)]);
+    GOLDEN.check(`${label} step ${step}`, pionRes, `${label} step ${step}`);
+    assert.deepStrictEqual(pionRes, twinRes, `${label} step ${step}`);
+    if (twinRes.done === true) return;
   }
   assert.fail(`${label}: did not converge to done=true within 20 steps`);
 }
@@ -640,7 +519,7 @@ test("builders_stateful: cold install 0-diff and 3 independent reinstall scenari
   const dir = freshDir("builders-stateful-schema-");
 
   // 0. Cold install 0-diff: drop every archive_last_* and page_letter_* table/index/trigger before
-  //    running MB and Pion cold so full DDL creation is verified against sqlite_master 0-diff.
+  //    running the twin and Pion cold so full DDL creation is verified against sqlite_master 0-diff.
   {
     const alSeed = makeArchiveLastSeed(dir, "cold-al");
     const plSeed = makePageLettersSeed(dir, "cold-pl");
@@ -654,30 +533,32 @@ test("builders_stateful: cold install 0-diff and 3 independent reinstall scenari
       }
     }
 
-    const alMb = join(dir, "cold-al-mb.db");
+    const alTwin = join(dir, "cold-al-twin.db");
     const alPion = join(dir, "cold-al-pion.db");
-    copyFileSync(alSeed.seedPath, alMb);
+    copyFileSync(alSeed.seedPath, alTwin);
     copyFileSync(alSeed.seedPath, alPion);
-    const alMbProc = new BuilderProc(bins.realMb, "archive-last", alMb);
+    const alTwinProc = new BuilderProc(bins.realPion, "archive-last", alTwin);
     const alPionProc = new BuilderProc(bins.realPion, "archive-last", alPion);
     try {
-      await runUntilDonePair(alMbProc, alPionProc, alSeed.threads[0]!, "cold archive-last");
-      assert.equal(snapshotArchiveLast(alPion), snapshotArchiveLast(alMb), "cold archive-last sqlite_master + tables 0-diff");
+      await runUntilDonePair(alTwinProc, alPionProc, alSeed.threads[0]!, "cold archive-last");
+      GOLDEN.check("cold archive-last sqlite_master + tables 0-diff", snapshotArchiveLast(alPion), "cold archive-last sqlite_master + tables 0-diff");
+      assert.equal(snapshotArchiveLast(alPion), snapshotArchiveLast(alTwin), "cold archive-last sqlite_master + tables 0-diff");
     } finally {
-      await Promise.all([alMbProc.end(), alPionProc.end()]);
+      await Promise.all([alTwinProc.end(), alPionProc.end()]);
     }
 
-    const plMb = join(dir, "cold-pl-mb.db");
+    const plTwin = join(dir, "cold-pl-twin.db");
     const plPion = join(dir, "cold-pl-pion.db");
-    copyFileSync(plSeed.seedPath, plMb);
+    copyFileSync(plSeed.seedPath, plTwin);
     copyFileSync(plSeed.seedPath, plPion);
-    const plMbProc = new BuilderProc(bins.realMb, "page-letters", plMb);
+    const plTwinProc = new BuilderProc(bins.realPion, "page-letters", plTwin);
     const plPionProc = new BuilderProc(bins.realPion, "page-letters", plPion);
     try {
-      await runUntilDonePair(plMbProc, plPionProc, plSeed.threads[0]!, "cold page-letters");
-      assert.equal(snapshotPageLetters(plPion), snapshotPageLetters(plMb), "cold page-letters sqlite_master + tables 0-diff");
+      await runUntilDonePair(plTwinProc, plPionProc, plSeed.threads[0]!, "cold page-letters");
+      GOLDEN.check("cold page-letters sqlite_master + tables 0-diff", snapshotPageLetters(plPion), "cold page-letters sqlite_master + tables 0-diff");
+      assert.equal(snapshotPageLetters(plPion), snapshotPageLetters(plTwin), "cold page-letters sqlite_master + tables 0-diff");
     } finally {
-      await Promise.all([plMbProc.end(), plPionProc.end()]);
+      await Promise.all([plTwinProc.end(), plPionProc.end()]);
     }
   }
 
@@ -687,19 +568,19 @@ test("builders_stateful: cold install 0-diff and 3 independent reinstall scenari
     // archive-last
     {
       const { seedPath, threads } = makeArchiveLastSeed(dir, `reinstall-al-${scenario}`);
-      const mbDb = join(dir, `reinstall-al-${scenario}-mb.db`);
+      const twinDb = join(dir, `reinstall-al-${scenario}-twin.db`);
       const pionDb = join(dir, `reinstall-al-${scenario}-pion.db`);
-      copyFileSync(seedPath, mbDb);
+      copyFileSync(seedPath, twinDb);
       copyFileSync(seedPath, pionDb);
 
-      const mbProc = new BuilderProc(bins.realMb, "archive-last", mbDb);
+      const twinProc = new BuilderProc(bins.realPion, "archive-last", twinDb);
       const pionProc = new BuilderProc(bins.realPion, "archive-last", pionDb);
       try {
-        await runUntilDonePair(mbProc, pionProc, threads[0]!, `archive-last ${scenario} initial`);
-        const mbEpochBefore = readArchiveLastEpoch(mbDb);
+        await runUntilDonePair(twinProc, pionProc, threads[0]!, `archive-last ${scenario} initial`);
+        const twinEpochBefore = readArchiveLastEpoch(twinDb);
         const pionEpochBefore = readArchiveLastEpoch(pionDb);
 
-        for (const p of [mbDb, pionDb]) {
+        for (const p of [twinDb, pionDb]) {
           const ext = new DatabaseSync(p);
           try {
             if (scenario === "drop-one") {
@@ -713,36 +594,37 @@ test("builders_stateful: cold install 0-diff and 3 independent reinstall scenari
           }
         }
 
-        await runUntilDonePair(mbProc, pionProc, threads[1]!, `archive-last ${scenario} thread 1`);
-        assert.notEqual(readArchiveLastEpoch(mbDb), mbEpochBefore, `MB archive-last must rotate epoch (${scenario})`);
+        await runUntilDonePair(twinProc, pionProc, threads[1]!, `archive-last ${scenario} thread 1`);
+        assert.notEqual(readArchiveLastEpoch(twinDb), twinEpochBefore, `the twin archive-last must rotate epoch (${scenario})`);
         assert.notEqual(readArchiveLastEpoch(pionDb), pionEpochBefore, `Pion archive-last must rotate epoch (${scenario})`);
-        await runUntilDonePair(mbProc, pionProc, threads[0]!, `archive-last ${scenario} thread 0 re-run`);
+        await runUntilDonePair(twinProc, pionProc, threads[0]!, `archive-last ${scenario} thread 0 re-run`);
+        GOLDEN.check(`archive-last (${scenario}) tables + sqlite_master 0-diff`, snapshotArchiveLast(pionDb), `archive-last (${scenario}) tables + sqlite_master 0-diff`);
         assert.equal(
           snapshotArchiveLast(pionDb),
-          snapshotArchiveLast(mbDb),
+          snapshotArchiveLast(twinDb),
           `archive-last (${scenario}) tables + sqlite_master 0-diff`,
         );
       } finally {
-        await Promise.all([mbProc.end(), pionProc.end()]);
+        await Promise.all([twinProc.end(), pionProc.end()]);
       }
     }
 
     // page-letters (with exact oldToken identity assertions in page_letter_garbage)
     {
       const { seedPath, threads } = makePageLettersSeed(dir, `reinstall-pl-${scenario}`);
-      const mbDb = join(dir, `reinstall-pl-${scenario}-mb.db`);
+      const twinDb = join(dir, `reinstall-pl-${scenario}-twin.db`);
       const pionDb = join(dir, `reinstall-pl-${scenario}-pion.db`);
-      copyFileSync(seedPath, mbDb);
+      copyFileSync(seedPath, twinDb);
       copyFileSync(seedPath, pionDb);
 
-      const mbProc = new BuilderProc(bins.realMb, "page-letters", mbDb);
+      const twinProc = new BuilderProc(bins.realPion, "page-letters", twinDb);
       const pionProc = new BuilderProc(bins.realPion, "page-letters", pionDb);
       try {
-        await runUntilDonePair(mbProc, pionProc, threads[0]!, `page-letters ${scenario} initial`);
-        const mbOldToken = readPageLetterToken(mbDb, threads[0]!);
+        await runUntilDonePair(twinProc, pionProc, threads[0]!, `page-letters ${scenario} initial`);
+        const twinOldToken = readPageLetterToken(twinDb, threads[0]!);
         const pionOldToken = readPageLetterToken(pionDb, threads[0]!);
 
-        for (const p of [mbDb, pionDb]) {
+        for (const p of [twinDb, pionDb]) {
           const ext = new DatabaseSync(p);
           try {
             if (scenario === "drop-one") {
@@ -756,11 +638,11 @@ test("builders_stateful: cold install 0-diff and 3 independent reinstall scenari
           }
         }
 
-        await runUntilDonePair(mbProc, pionProc, threads[1]!, `page-letters ${scenario} thread 1`);
-        await runUntilDonePair(mbProc, pionProc, threads[0]!, `page-letters ${scenario} thread 0 re-run`);
+        await runUntilDonePair(twinProc, pionProc, threads[1]!, `page-letters ${scenario} thread 1`);
+        await runUntilDonePair(twinProc, pionProc, threads[0]!, `page-letters ${scenario} thread 0 re-run`);
 
         for (const [label, p, oldToken] of [
-          ["mb", mbDb, mbOldToken],
+          ["twin", twinDb, twinOldToken],
           ["pion", pionDb, pionOldToken],
         ] as const) {
           const db = new DatabaseSync(p);
@@ -784,13 +666,14 @@ test("builders_stateful: cold install 0-diff and 3 independent reinstall scenari
             `${label} (${scenario}): activeToken must not appear in page_letter_garbage`,
           );
         }
+        GOLDEN.check(`page-letters (${scenario}) tables + sqlite_master 0-diff`, snapshotPageLetters(pionDb), `page-letters (${scenario}) tables + sqlite_master 0-diff`);
         assert.equal(
           snapshotPageLetters(pionDb),
-          snapshotPageLetters(mbDb),
+          snapshotPageLetters(twinDb),
           `page-letters (${scenario}) tables + sqlite_master 0-diff`,
         );
       } finally {
-        await Promise.all([mbProc.end(), pionProc.end()]);
+        await Promise.all([twinProc.end(), pionProc.end()]);
       }
     }
   }
@@ -800,19 +683,19 @@ test("builders_stateful: cold install 0-diff and 3 independent reinstall scenari
   //     rotate epoch, and converge to {done:true} with 0-diff.
   {
     const { seedPath, threads } = makeArchiveLastSeed(dir, "reinstall-al-missing-meta");
-    const mbDb = join(dir, "reinstall-al-missing-meta-mb.db");
+    const twinDb = join(dir, "reinstall-al-missing-meta-twin.db");
     const pionDb = join(dir, "reinstall-al-missing-meta-pion.db");
-    copyFileSync(seedPath, mbDb);
+    copyFileSync(seedPath, twinDb);
     copyFileSync(seedPath, pionDb);
 
-    const mbProc = new BuilderProc(bins.realMb, "archive-last", mbDb);
+    const twinProc = new BuilderProc(bins.realPion, "archive-last", twinDb);
     const pionProc = new BuilderProc(bins.realPion, "archive-last", pionDb);
     try {
-      await runUntilDonePair(mbProc, pionProc, threads[0]!, "missing-meta initial");
-      const mbEpochBefore = readArchiveLastEpoch(mbDb);
+      await runUntilDonePair(twinProc, pionProc, threads[0]!, "missing-meta initial");
+      const twinEpochBefore = readArchiveLastEpoch(twinDb);
       const pionEpochBefore = readArchiveLastEpoch(pionDb);
 
-      for (const p of [mbDb, pionDb]) {
+      for (const p of [twinDb, pionDb]) {
         const ext = new DatabaseSync(p);
         try {
           const svBefore = (ext.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version;
@@ -826,22 +709,24 @@ test("builders_stateful: cold install 0-diff and 3 independent reinstall scenari
 
       // First ask hits cached schema_version -> sees meta missing -> clears cache & returns {done:false}.
       const askThread2 = JSON.stringify({ thread: threads[2] }); // short thread (3 edits) would finish in 1 step if meta existed
-      const [mbFirst, pionFirst] = await Promise.all([mbProc.ask(askThread2), pionProc.ask(askThread2)]);
+      const [twinFirst, pionFirst] = await Promise.all([twinProc.ask(askThread2), pionProc.ask(askThread2)]);
       assert.deepStrictEqual(pionFirst, { done: false }, "Pion must return {done:false} when archive_last_meta is deleted");
-      assert.deepStrictEqual(pionFirst, mbFirst, "missing-meta 1st response must match MB 0-diff");
+      GOLDEN.check("missing-meta 1st response must match the twin 0-diff", pionFirst, "missing-meta 1st response must match the twin 0-diff");
+      assert.deepStrictEqual(pionFirst, twinFirst, "missing-meta 1st response must match the twin 0-diff");
 
       // Subsequent ask reinstalls meta with a rotated epoch and finishes thread 2.
-      await runUntilDonePair(mbProc, pionProc, threads[2]!, "missing-meta recover thread 2");
-      assert.notEqual(readArchiveLastEpoch(mbDb), mbEpochBefore, "MB must rotate epoch after missing-meta recovery");
+      await runUntilDonePair(twinProc, pionProc, threads[2]!, "missing-meta recover thread 2");
+      assert.notEqual(readArchiveLastEpoch(twinDb), twinEpochBefore, "the twin must rotate epoch after missing-meta recovery");
       assert.notEqual(readArchiveLastEpoch(pionDb), pionEpochBefore, "Pion must rotate epoch after missing-meta recovery");
-      await runUntilDonePair(mbProc, pionProc, threads[0]!, "missing-meta re-run thread 0");
+      await runUntilDonePair(twinProc, pionProc, threads[0]!, "missing-meta re-run thread 0");
+      GOLDEN.check("archive-last missing-meta recovery tables + sqlite_master 0-diff", snapshotArchiveLast(pionDb), "archive-last missing-meta recovery tables + sqlite_master 0-diff");
       assert.equal(
         snapshotArchiveLast(pionDb),
-        snapshotArchiveLast(mbDb),
+        snapshotArchiveLast(twinDb),
         "archive-last missing-meta recovery tables + sqlite_master 0-diff",
       );
     } finally {
-      await Promise.all([mbProc.end(), pionProc.end()]);
+      await Promise.all([twinProc.end(), pionProc.end()]);
     }
   }
 });
@@ -872,21 +757,22 @@ test("builders_stateful: page-letters dirty_overflow exact 64 vs 65 threshold on
           store.close();
         }
       }
-      const mbDb = join(dir, `dirty-scan-${dirtyCount}-mb.db`);
+      const twinDb = join(dir, `dirty-scan-${dirtyCount}-twin.db`);
       const pionDb = join(dir, `dirty-scan-${dirtyCount}-pion.db`);
-      copyFileSync(seedPath, mbDb);
+      copyFileSync(seedPath, twinDb);
       copyFileSync(seedPath, pionDb);
 
-      const mbProc = new BuilderProc(bins.realMb, "page-letters", mbDb);
+      const twinProc = new BuilderProc(bins.realPion, "page-letters", twinDb);
       const pionProc = new BuilderProc(bins.realPion, "page-letters", pionDb);
       try {
         const ask = JSON.stringify({ thread: threadId });
-        const [m1, p1] = await Promise.all([mbProc.ask(ask), pionProc.ask(ask)]);
+        const [m1, p1] = await Promise.all([twinProc.ask(ask), pionProc.ask(ask)]);
         assert.deepStrictEqual(p1, { done: false });
+        GOLDEN.check("SIGKILL before: response", p1);
         assert.deepStrictEqual(p1, m1);
 
         // Inject exactly 64 or 65 dirty rows for the active scope token before batch 2 completes the scan.
-        for (const p of [mbDb, pionDb]) {
+        for (const p of [twinDb, pionDb]) {
           const tok = readPageLetterToken(p, threadId);
           const ext = new DatabaseSync(p);
           try {
@@ -899,16 +785,18 @@ test("builders_stateful: page-letters dirty_overflow exact 64 vs 65 threshold on
           }
         }
 
-        const [m2, p2] = await Promise.all([mbProc.ask(ask), pionProc.ask(ask)]);
+        const [m2, p2] = await Promise.all([twinProc.ask(ask), pionProc.ask(ask)]);
         assert.deepStrictEqual(
           p2,
           { done: dirtyCount === 64 },
           `scan-completion exit with ${dirtyCount} dirty rows must return done=${dirtyCount === 64}`,
         );
-        assert.deepStrictEqual(p2, m2, `scan-completion exit (${dirtyCount}) must match MB 0-diff`);
-        assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(mbDb), `scan-completion (${dirtyCount}) DB 0-diff`);
+        GOLDEN.check(`scan-completion exit (${dirtyCount}) must match the twin 0-diff`, p2, `scan-completion exit (${dirtyCount}) must match the twin 0-diff`);
+        assert.deepStrictEqual(p2, m2, `scan-completion exit (${dirtyCount}) must match the twin 0-diff`);
+        GOLDEN.check(`scan-completion (${dirtyCount}) DB 0-diff`, snapshotPageLetters(pionDb), `scan-completion (${dirtyCount}) DB 0-diff`);
+        assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(twinDb), `scan-completion (${dirtyCount}) DB 0-diff`);
       } finally {
-        await Promise.all([mbProc.end(), pionProc.end()]);
+        await Promise.all([twinProc.end(), pionProc.end()]);
       }
     }
 
@@ -928,22 +816,23 @@ test("builders_stateful: page-letters dirty_overflow exact 64 vs 65 threshold on
           store.close();
         }
       }
-      const mbDb = join(dir, `dirty-rec-${dirtyCount}-mb.db`);
+      const twinDb = join(dir, `dirty-rec-${dirtyCount}-twin.db`);
       const pionDb = join(dir, `dirty-rec-${dirtyCount}-pion.db`);
-      copyFileSync(seedPath, mbDb);
+      copyFileSync(seedPath, twinDb);
       copyFileSync(seedPath, pionDb);
 
-      const mbProc = new BuilderProc(bins.realMb, "page-letters", mbDb);
+      const twinProc = new BuilderProc(bins.realPion, "page-letters", twinDb);
       const pionProc = new BuilderProc(bins.realPion, "page-letters", pionDb);
       try {
         const ask = JSON.stringify({ thread: threadId });
-        const [m1, p1] = await Promise.all([mbProc.ask(ask), pionProc.ask(ask)]);
+        const [m1, p1] = await Promise.all([twinProc.ask(ask), pionProc.ask(ask)]);
         assert.deepStrictEqual(p1, { done: true });
+        GOLDEN.check("SIGKILL before: response", p1);
         assert.deepStrictEqual(p1, m1);
 
         // Insert 64 + dirtyCount dirty keys so one 64-key reconcile batch leaves exactly dirtyCount (64 or 65) remaining.
         const totalDirty = 64 + dirtyCount;
-        for (const p of [mbDb, pionDb]) {
+        for (const p of [twinDb, pionDb]) {
           const tok = readPageLetterToken(p, threadId);
           const ext = new DatabaseSync(p);
           try {
@@ -956,16 +845,18 @@ test("builders_stateful: page-letters dirty_overflow exact 64 vs 65 threshold on
           }
         }
 
-        const [m2, p2] = await Promise.all([mbProc.ask(ask), pionProc.ask(ask)]);
+        const [m2, p2] = await Promise.all([twinProc.ask(ask), pionProc.ask(ask)]);
         assert.deepStrictEqual(
           p2,
           { done: dirtyCount === 64 },
           `reconcile exit leaving ${dirtyCount} dirty rows must return done=${dirtyCount === 64}`,
         );
-        assert.deepStrictEqual(p2, m2, `reconcile exit (${dirtyCount}) must match MB 0-diff`);
-        assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(mbDb), `reconcile (${dirtyCount}) DB 0-diff`);
+        GOLDEN.check(`reconcile exit (${dirtyCount}) must match the twin 0-diff`, p2, `reconcile exit (${dirtyCount}) must match the twin 0-diff`);
+        assert.deepStrictEqual(p2, m2, `reconcile exit (${dirtyCount}) must match the twin 0-diff`);
+        GOLDEN.check(`reconcile (${dirtyCount}) DB 0-diff`, snapshotPageLetters(pionDb), `reconcile (${dirtyCount}) DB 0-diff`);
+        assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(twinDb), `reconcile (${dirtyCount}) DB 0-diff`);
       } finally {
-        await Promise.all([mbProc.end(), pionProc.end()]);
+        await Promise.all([twinProc.end(), pionProc.end()]);
       }
     }
   }
@@ -979,31 +870,33 @@ test("builders_stateful: SIGKILL between batches and restart resumes cleanly wit
   // 1. archive-last: 260-edit thread needs 5 batches; SIGKILL after 2 batches, restart, finish to done=true.
   {
     const { seedPath, threads } = makeArchiveLastSeed(dir, "kill-al");
-    const mbDb = join(dir, "kill-al-mb.db");
+    const twinDb = join(dir, "kill-al-twin.db");
     const pionDb = join(dir, "kill-al-pion.db");
-    copyFileSync(seedPath, mbDb);
+    copyFileSync(seedPath, twinDb);
     copyFileSync(seedPath, pionDb);
 
     const ask = JSON.stringify({ thread: threads[0] });
-    const mb1 = new BuilderProc(bins.realMb, "archive-last", mbDb);
+    const twin1 = new BuilderProc(bins.realPion, "archive-last", twinDb);
     const pion1 = new BuilderProc(bins.realPion, "archive-last", pionDb);
     try {
       for (let i = 0; i < 2; i++) {
-        const [m, p] = await Promise.all([mb1.ask(ask), pion1.ask(ask)]);
+        const [m, p] = await Promise.all([twin1.ask(ask), pion1.ask(ask)]);
         assert.deepStrictEqual(p, { done: false });
+        GOLDEN.check("SIGKILL before: response", p);
         assert.deepStrictEqual(p, m);
       }
-      await Promise.all([mb1.sigkill(), pion1.sigkill()]);
+      await Promise.all([twin1.sigkill(), pion1.sigkill()]);
     } finally {
-      await Promise.all([mb1.cleanup(), pion1.cleanup()]);
+      await Promise.all([twin1.cleanup(), pion1.cleanup()]);
     }
 
-    const mb2 = new BuilderProc(bins.realMb, "archive-last", mbDb);
+    const twin2 = new BuilderProc(bins.realPion, "archive-last", twinDb);
     const pion2 = new BuilderProc(bins.realPion, "archive-last", pionDb);
     try {
       let finished = false;
       for (let i = 0; i < 20; i++) {
-        const [m, p] = await Promise.all([mb2.ask(ask), pion2.ask(ask)]);
+        const [m, p] = await Promise.all([twin2.ask(ask), pion2.ask(ask)]);
+        GOLDEN.check(`archive-last post-SIGKILL step ${i}`, p, `archive-last post-SIGKILL step ${i}`);
         assert.deepStrictEqual(p, m, `archive-last post-SIGKILL step ${i}`);
         if (m.done === true) {
           finished = true;
@@ -1011,9 +904,10 @@ test("builders_stateful: SIGKILL between batches and restart resumes cleanly wit
         }
       }
       assert.equal(finished, true, "archive-last must finish after SIGKILL restart");
-      assert.equal(snapshotArchiveLast(pionDb), snapshotArchiveLast(mbDb), "archive-last post-SIGKILL 0-diff");
+      GOLDEN.check("archive-last post-SIGKILL 0-diff", snapshotArchiveLast(pionDb), "archive-last post-SIGKILL 0-diff");
+      assert.equal(snapshotArchiveLast(pionDb), snapshotArchiveLast(twinDb), "archive-last post-SIGKILL 0-diff");
     } finally {
-      await Promise.all([mb2.end(), pion2.end()]);
+      await Promise.all([twin2.end(), pion2.end()]);
     }
   }
 
@@ -1021,31 +915,33 @@ test("builders_stateful: SIGKILL between batches and restart resumes cleanly wit
   for (const dropIndex of [false, true]) {
     const label = dropIndex ? "kill-pl-noindex" : "kill-pl-idx";
     const { seedPath, threads } = makePageLettersSeed(dir, label, dropIndex);
-    const mbDb = join(dir, `${label}-mb.db`);
+    const twinDb = join(dir, `${label}-twin.db`);
     const pionDb = join(dir, `${label}-pion.db`);
-    copyFileSync(seedPath, mbDb);
+    copyFileSync(seedPath, twinDb);
     copyFileSync(seedPath, pionDb);
 
     const ask = JSON.stringify({ thread: threads[0] });
-    const mb1 = new BuilderProc(bins.realMb, "page-letters", mbDb);
+    const twin1 = new BuilderProc(bins.realPion, "page-letters", twinDb);
     const pion1 = new BuilderProc(bins.realPion, "page-letters", pionDb);
     try {
       for (let i = 0; i < 2; i++) {
-        const [m, p] = await Promise.all([mb1.ask(ask), pion1.ask(ask)]);
+        const [m, p] = await Promise.all([twin1.ask(ask), pion1.ask(ask)]);
         assert.deepStrictEqual(p, { done: false });
+        GOLDEN.check("SIGKILL before: response", p);
         assert.deepStrictEqual(p, m);
       }
-      await Promise.all([mb1.sigkill(), pion1.sigkill()]);
+      await Promise.all([twin1.sigkill(), pion1.sigkill()]);
     } finally {
-      await Promise.all([mb1.cleanup(), pion1.cleanup()]);
+      await Promise.all([twin1.cleanup(), pion1.cleanup()]);
     }
 
-    const mb2 = new BuilderProc(bins.realMb, "page-letters", mbDb);
+    const twin2 = new BuilderProc(bins.realPion, "page-letters", twinDb);
     const pion2 = new BuilderProc(bins.realPion, "page-letters", pionDb);
     try {
       let finished = false;
       for (let i = 0; i < 20; i++) {
-        const [m, p] = await Promise.all([mb2.ask(ask), pion2.ask(ask)]);
+        const [m, p] = await Promise.all([twin2.ask(ask), pion2.ask(ask)]);
+        GOLDEN.check(`${label} post-SIGKILL step ${i}`, p, `${label} post-SIGKILL step ${i}`);
         assert.deepStrictEqual(p, m, `${label} post-SIGKILL step ${i}`);
         if (m.done === true) {
           finished = true;
@@ -1053,9 +949,10 @@ test("builders_stateful: SIGKILL between batches and restart resumes cleanly wit
         }
       }
       assert.equal(finished, true, `${label} must finish after SIGKILL restart`);
-      assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(mbDb), `${label} post-SIGKILL 0-diff`);
+      GOLDEN.check(`${label} post-SIGKILL 0-diff`, snapshotPageLetters(pionDb), `${label} post-SIGKILL 0-diff`);
+      assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(twinDb), `${label} post-SIGKILL 0-diff`);
     } finally {
-      await Promise.all([mb2.end(), pion2.end()]);
+      await Promise.all([twin2.end(), pion2.end()]);
     }
   }
 });
@@ -1092,12 +989,12 @@ test("builders_stateful: Int64 saturation (2^63, 1e400, -2^63-1, -1e400), fracti
       }
     }
 
-    const mbDb = join(dir, `edge-${mode}-mb.db`);
+    const twinDb = join(dir, `edge-${mode}-twin.db`);
     const pionDb = join(dir, `edge-${mode}-pion.db`);
-    copyFileSync(seedPath, mbDb);
+    copyFileSync(seedPath, twinDb);
     copyFileSync(seedPath, pionDb);
 
-    const mbProc = new BuilderProc(bins.realMb, mode, mbDb);
+    const twinProc = new BuilderProc(bins.realPion, mode, twinDb);
     const pionProc = new BuilderProc(bins.realPion, mode, pionDb);
     try {
       // 1. Int64 upper/lower saturation + fractional truncation (1.9 -> 1) + invalid/duplicate asks.
@@ -1113,12 +1010,14 @@ test("builders_stateful: Int64 saturation (2^63, 1e400, -2^63-1, -1e400), fracti
         '{"thread":1,"thread":"bad"}',
       ];
       for (const ask of asks) {
-        const [m, p] = await Promise.all([mbProc.ask(ask), pionProc.ask(ask)]);
-        assert.deepStrictEqual(p, m, `${mode}: ask=${ask} response must match MB 0-diff`);
+        const [m, p] = await Promise.all([twinProc.ask(ask), pionProc.ask(ask)]);
+        GOLDEN.check(`${mode}: ask=${ask} response must match the twin 0-diff`, p, `${mode}: ask=${ask} response must match the twin 0-diff`);
+        assert.deepStrictEqual(p, m, `${mode}: ask=${ask} response must match the twin 0-diff`);
       }
 
       if (mode === "archive-last") {
-        assert.equal(snapshotArchiveLast(pionDb), snapshotArchiveLast(mbDb), "archive-last saturation/truncation DB 0-diff");
+        GOLDEN.check("archive-last saturation/truncation DB 0-diff", snapshotArchiveLast(pionDb), "archive-last saturation/truncation DB 0-diff");
+        assert.equal(snapshotArchiveLast(pionDb), snapshotArchiveLast(twinDb), "archive-last saturation/truncation DB 0-diff");
         const db = new DatabaseSync(pionDb);
         try {
           const minRow = db.prepare(
@@ -1139,7 +1038,8 @@ test("builders_stateful: Int64 saturation (2^63, 1e400, -2^63-1, -1e400), fracti
           db.close();
         }
       } else {
-        assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(mbDb), "page-letters saturation/truncation DB 0-diff");
+        GOLDEN.check("page-letters saturation/truncation DB 0-diff", snapshotPageLetters(pionDb), "page-letters saturation/truncation DB 0-diff");
+        assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(twinDb), "page-letters saturation/truncation DB 0-diff");
         const db = new DatabaseSync(pionDb);
         try {
           const matchedThreads = (
@@ -1159,35 +1059,39 @@ test("builders_stateful: Int64 saturation (2^63, 1e400, -2^63-1, -1e400), fracti
       }
 
       // 2. Deterministic SQLITE_BUSY: hold BEGIN IMMEDIATE on external connections, send valid ask for busyThread,
-      // assert both MB and Pion return `{"done":false}` with no error, then release and verify recovery.
-      const mbLock = new DatabaseSync(mbDb);
+      // assert both the twin and Pion return `{"done":false}` with no error, then release and verify recovery.
+      const twinLock = new DatabaseSync(twinDb);
       const pionLock = new DatabaseSync(pionDb);
       const busyAsk = JSON.stringify({ thread: busyThread });
       try {
-        mbLock.exec("BEGIN IMMEDIATE");
+        twinLock.exec("BEGIN IMMEDIATE");
         pionLock.exec("BEGIN IMMEDIATE");
-        const [mbBusy, pionBusy] = await Promise.all([mbProc.ask(busyAsk), pionProc.ask(busyAsk)]);
+        const [twinBusy, pionBusy] = await Promise.all([twinProc.ask(busyAsk), pionProc.ask(busyAsk)]);
         assert.deepStrictEqual(pionBusy, { done: false }, `${mode}: Pion must return retryable busy {done:false}`);
-        assert.deepStrictEqual(pionBusy, mbBusy, `${mode}: busy response must match MB 0-diff`);
+        GOLDEN.check(`${mode}: busy response must match the twin 0-diff`, pionBusy, `${mode}: busy response must match the twin 0-diff`);
+        assert.deepStrictEqual(pionBusy, twinBusy, `${mode}: busy response must match the twin 0-diff`);
       } finally {
-        mbLock.exec("ROLLBACK");
+        twinLock.exec("ROLLBACK");
         pionLock.exec("ROLLBACK");
-        mbLock.close();
+        twinLock.close();
         pionLock.close();
       }
 
       // After releasing the lock, the same builder processes must recover and finish cleanly.
-      const [mbAfter, pionAfter] = await Promise.all([mbProc.ask(busyAsk), pionProc.ask(busyAsk)]);
+      const [twinAfter, pionAfter] = await Promise.all([twinProc.ask(busyAsk), pionProc.ask(busyAsk)]);
       assert.deepStrictEqual(pionAfter, { done: true }, `${mode}: Pion must recover to done=true after lock release`);
-      assert.deepStrictEqual(pionAfter, mbAfter, `${mode}: recovery response must match MB 0-diff`);
+      GOLDEN.check(`${mode}: recovery response must match the twin 0-diff`, pionAfter, `${mode}: recovery response must match the twin 0-diff`);
+      assert.deepStrictEqual(pionAfter, twinAfter, `${mode}: recovery response must match the twin 0-diff`);
 
       if (mode === "archive-last") {
-        assert.equal(snapshotArchiveLast(pionDb), snapshotArchiveLast(mbDb), "archive-last post-busy 0-diff");
+        GOLDEN.check("archive-last post-busy 0-diff", snapshotArchiveLast(pionDb), "archive-last post-busy 0-diff");
+        assert.equal(snapshotArchiveLast(pionDb), snapshotArchiveLast(twinDb), "archive-last post-busy 0-diff");
       } else {
-        assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(mbDb), "page-letters post-busy 0-diff");
+        GOLDEN.check("page-letters post-busy 0-diff", snapshotPageLetters(pionDb), "page-letters post-busy 0-diff");
+        assert.equal(snapshotPageLetters(pionDb), snapshotPageLetters(twinDb), "page-letters post-busy 0-diff");
       }
     } finally {
-      await Promise.all([mbProc.end(), pionProc.end()]);
+      await Promise.all([twinProc.end(), pionProc.end()]);
     }
   }
 });

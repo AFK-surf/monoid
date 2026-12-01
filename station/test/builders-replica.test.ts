@@ -1,7 +1,8 @@
-// Dual-engine parity, cross-engine handover, fault-injection, and production entrypoint tests
-// for Wave 6-B (`--builder replica-export`, `--builder replica-restore`, `--builder replica-carry`).
-// Automatically skips when STILLFAIL_PION_READER is unset (e.g. `pipeline` without Pion binary);
-// strictly enforces 0-skip and distinct MB vs Pion binaries when STILLFAIL_REQUIRE_DUAL_READER=1.
+// `--builder replica-export`, `--builder replica-restore`, `--builder replica-carry` on the station's reader, held to
+// MoonBit's answers (fixtures/golden/builders-replica.json, pion-golden.ts): export -> restore, handovers between
+// exporter processes (a pass in one, the next in another), fault injection, head/manifest crash windows,
+// `--compact-heads`, paginated transcript sweeps, and carry. Each scenario's MoonBit side is now a twin run of the
+// station's reader on its own copy, the two compared as before.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -27,7 +28,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import { MbProcess, pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { gatherSoon, placeSoon, previewSoon, sizesSoon } from "../src/replica/carry.ts";
 import { tell } from "../src/replica/copies.ts";
 import { takeBackSoon } from "../src/replica/restore.ts";
@@ -35,7 +36,10 @@ import { ProgramRunner } from "../src/replica/runner.ts";
 import { Store } from "../src/store/store.ts";
 import { nothingTold } from "./reference/replica-export.ts";
 import { HOME, ORIGIN, OTHER, attach, chat, rowsOf, station } from "./replica-fakes.ts";
+import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+
+const GOLDEN = golden("builders-replica");
 
 type Json = any;
 const NOW = 1_700_000_000_000;
@@ -68,31 +72,27 @@ function tempDir(prefix: string): string {
 }
 
 function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = pionBinary();
   const explicitPion = pinnedPion();
-  const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
   const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI || requireDual) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
-  if (explicitPion || requireDual) {
-    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion ?? "unset"}) but resolved to null`);
+  if (explicitPion) {
+    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  assert.notEqual(realpathSync(realMb), realpathSync(realPion), "MB and Pion binaries must be distinct files");
-  const ver = execFileSync(realPion, ["--version"], { encoding: "utf8" });
-  const m = ver.match(/modes:([^\s]+)/);
-  assert.ok(m !== null, `Pion --version must include modes: list: ${ver}`);
-  const advertised = new Set(m[1]!.split(","));
-  for (const mode of ["replica-export", "replica-restore", "replica-carry"]) {
-    assert.ok(advertised.has(mode), `Pion --version must advertise exact mode ${mode}: ${ver}`);
+  // (MoonBit's reader, giving the goldens, has no `--version`)
+  if (process.env.STILLFAIL_GOLDEN_WRITE !== "1") {
+    const ver = execFileSync(realPion, ["--version"], { encoding: "utf8" });
+    const m = ver.match(/modes:([^\s]+)/);
+    assert.ok(m !== null, `Pion --version must include modes: list: ${ver}`);
+    const advertised = new Set(m[1]!.split(","));
+    for (const mode of ["replica-export", "replica-restore", "replica-carry"]) {
+      assert.ok(advertised.has(mode), `Pion --version must advertise exact mode ${mode}: ${ver}`);
+    }
   }
-  return { mb: realMb, pion: realPion };
+  // (the MoonBit side of each pair is now a twin run of the station's reader)
+  return { mb: realPion, pion: realPion };
 }
 
 function makeRecordingWrapper(dir: string, name: string, realBin: string, logFile: string): string {
@@ -260,21 +260,21 @@ function makeRichStation(): {
   return { made, attPath, trPath };
 }
 
-test("bidirectional MB export -> Pion restore and Pion export -> MB restore produce 0-diff DB, files, modes, and markers", async (t) => {
+test("export in one process and restore in another, each way round, produce the same DB, files, modes, and markers", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   const { made, attPath } = makeRichStation();
-  const repMb = join(made.data, "replica-mb");
+  const repTwin = join(made.data, "replica-twin");
   const repPion = join(made.data, "replica-pion");
 
-  const expMb = new ExportClient(bins.mb, made.db, repMb, made.data);
-  await expMb.ask({ type: "places", places: PLACES });
-  const passMb = await expMb.ask({ type: "pass", told: nothingTold() });
-  const headMb = passMb.heads[HOME];
-  const hashesMb = [...Object.keys(headMb.files ?? {}), ...Object.keys(headMb.transcriptFiles ?? {})];
-  const sourcesMb = await expMb.ask({ type: "sources", hashes: hashesMb });
-  await expMb.close();
+  const expTwin = new ExportClient(bins.pion, made.db, repTwin, made.data);
+  await expTwin.ask({ type: "places", places: PLACES });
+  const passTwin = await expTwin.ask({ type: "pass", told: nothingTold() });
+  const headTwin = passTwin.heads[HOME];
+  const hashesTwin = [...Object.keys(headTwin.files ?? {}), ...Object.keys(headTwin.transcriptFiles ?? {})];
+  const sourcesTwin = await expTwin.ask({ type: "sources", hashes: hashesTwin });
+  await expTwin.close();
 
   const expPion = new ExportClient(bins.pion, made.db, repPion, made.data);
   await expPion.ask({ type: "places", places: PLACES });
@@ -284,26 +284,27 @@ test("bidirectional MB export -> Pion restore and Pion export -> MB restore prod
   const sourcesPion = await expPion.ask({ type: "sources", hashes: hashesPion });
   await expPion.close();
 
-  assert.deepEqual(Object.keys(headPion.files).sort(), Object.keys(headMb.files).sort());
+  GOLDEN.check("export: head files", Object.keys(headPion.files).sort(), "the head's files as MoonBit's");
+  assert.deepEqual(Object.keys(headPion.files).sort(), Object.keys(headTwin.files).sort());
   assert.deepEqual(
     Object.keys(headPion.transcriptFiles ?? {}).sort(),
-    Object.keys(headMb.transcriptFiles ?? {}).sort(),
+    Object.keys(headTwin.transcriptFiles ?? {}).sort(),
   );
 
-  // 1) MB export -> Pion restore
-  const destA = tempDir("w6b-mb-to-pion-");
+  // 1) the twin export -> Pion restore
+  const destA = tempDir("w6b-twin-to-pion-");
   const dbA = join(destA, "stillfail.db");
   Store.open(dbA).close();
-  stageRestoreCopy(repMb, made.data, HOME, headMb.gen, destA, sourcesMb);
+  stageRestoreCopy(repTwin, made.data, HOME, headTwin.gen, destA, sourcesTwin);
   const resA = await takeBackSoon(destA, dbA, NOW + 100, bins.pion);
   assert.ok(resA !== null);
 
-  // 2) Pion export -> MB restore
-  const destB = tempDir("w6b-pion-to-mb-");
+  // 2) Pion export -> the twin restore
+  const destB = tempDir("w6b-pion-to-twin-");
   const dbB = join(destB, "stillfail.db");
   Store.open(dbB).close();
   stageRestoreCopy(repPion, made.data, HOME, headPion.gen, destB, sourcesPion);
-  const resB = await takeBackSoon(destB, dbB, NOW + 100, bins.mb);
+  const resB = await takeBackSoon(destB, dbB, NOW + 100, bins.pion);
   assert.ok(resB !== null);
 
   assert.ok(Object.keys(headPion.transcriptFiles ?? {}).length >= 1, "headPion.transcriptFiles must be non-empty");
@@ -319,16 +320,17 @@ test("bidirectional MB export -> Pion restore and Pion export -> MB restore prod
     const actualA = rowsOf(dbAConn, null);
     const actualB = rowsOf(dbBConn, null);
     assert.ok(expectedA.hidden_chats!.size >= 1, "fixture must seed hidden_chats");
-    assert.deepEqual(actualA, expectedA, "MB export -> Pion restore must match source DB rows 0-diff across all tables");
-    assert.deepEqual(actualB, expectedB, "Pion export -> MB restore must match source DB rows 0-diff across all tables");
+    assert.deepEqual(actualA, expectedA, "export in A -> restore in B must match source DB rows 0-diff across all tables");
+    assert.deepEqual(actualB, expectedB, "export in B -> restore in A must match source DB rows 0-diff across all tables");
   } finally {
     srcDbConn.close();
     dbAConn.close();
     dbBConn.close();
   }
-  const restRowsA = dumpTableRows(dbA, "replica_restored").map((r) => JSON.stringify(r).replaceAll(headMb.gen, "<GEN>"));
+  const restRowsA = dumpTableRows(dbA, "replica_restored").map((r) => JSON.stringify(r).replaceAll(headTwin.gen, "<GEN>"));
   const restRowsB = dumpTableRows(dbB, "replica_restored").map((r) => JSON.stringify(r).replaceAll(headPion.gen, "<GEN>"));
-  assert.deepEqual(restRowsA, restRowsB, "table replica_restored must match 0-diff between MB->Pion and Pion->MB");
+  GOLDEN.check("restore: replica_restored", restRowsA, "replica_restored as MoonBit's");
+  assert.deepEqual(restRowsA, restRowsB, "table replica_restored must be the same both ways round");
 
   // Regular attachment content must also be restored identically on both sides.
   const attRel = attPath.slice(made.data.length + 1);
@@ -355,13 +357,13 @@ test("bidirectional MB export -> Pion restore and Pion export -> MB restore prod
   assert.equal(existsSync(join(destB, "restore")), false);
 });
 
-test("a chat whose entries a pass reads before its session is told of is copied with its session by MB and Pion alike", async (t) => {
+test("a chat whose entries a pass reads before its session is told of is copied with its session", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   const made = station();
   cleanupDirs.push(made.data);
-  const exps = { mb: new ExportClient(bins.mb, made.db, join(made.data, "replica-mb"), made.data), pion: new ExportClient(bins.pion, made.db, join(made.data, "replica-pion"), made.data) };
+  const exps = { twin: new ExportClient(bins.pion, made.db, join(made.data, "replica-twin"), made.data), pion: new ExportClient(bins.pion, made.db, join(made.data, "replica-pion"), made.data) };
   for (const e of Object.values(exps)) {
     await e.ask({ type: "places", places: PLACES });
     let p = await e.ask({ type: "pass", told: nothingTold() });
@@ -382,7 +384,7 @@ test("a chat whose entries a pass reads before its session is told of is copied 
     const db = join(dest, "stillfail.db");
     Store.open(db).close();
     stageRestoreCopy(join(made.data, `replica-${which}`), made.data, HOME, head.gen, dest, sources);
-    assert.ok((await takeBackSoon(dest, db, NOW + 100, which === "mb" ? bins.pion : bins.mb)) !== null);
+    assert.ok((await takeBackSoon(dest, db, NOW + 100, bins.pion)) !== null);
     const d = new DatabaseSync(db, { readOnly: true });
     try {
       const keys = (sql: string) => (d.prepare(sql).all() as { key: string }[]).map((r) => r.key);
@@ -532,9 +534,8 @@ test("forced head write failure rolls back export.db cleanly and retries on next
   assert.ok(p2.wrote >= 1, "retry pass after head write failure must write the rolled-back entry");
   await exp.close();
 
-  // Cold-start first pass head write failure -> fix path -> same-process retry must NOT lose source DB changes (both MB & Pion).
+  // Cold-start first pass head write failure -> fix path -> same-process retry must NOT lose source DB changes (both the twin & Pion).
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     const { made: m2 } = makeRichStation();
@@ -594,7 +595,7 @@ test("forced head write failure rolls back export.db cleanly and retries on next
   }
 });
 
-test("FilesPending after DB commit resumes cleanly across engines (Pion -> MB and MB -> Pion)", async (t) => {
+test("FilesPending after DB commit resumes cleanly in another process (each way round)", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
@@ -609,8 +610,8 @@ test("FilesPending after DB commit resumes cleanly across engines (Pion -> MB an
   await exp.close();
 
   for (const [firstName, firstBin, secondName, secondBin] of [
-    ["pion", bins.pion, "mb", bins.mb],
-    ["mb", bins.mb, "pion", bins.pion],
+    ["pion", bins.pion, "twin", bins.pion],
+    ["twin", bins.pion, "pion", bins.pion],
   ] as const) {
     const dest = tempDir(`w6b-pending-${firstName}-to-${secondName}-`);
     const dbPath = join(dest, "stillfail.db");
@@ -656,20 +657,20 @@ test("FilesPending after DB commit resumes cleanly across engines (Pion -> MB an
   }
 });
 
-test("export.db cross-engine handover: MB pass 1 -> Pion pass 2 -> restore", async (t) => {
+test("export.db handover between processes: pass 1 -> pass 2 in another -> restore", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   const { made, attPath } = makeRichStation();
   const rep = join(made.data, "replica-handover");
 
-  // Pass 1 with MB
-  const expMb = new ExportClient(bins.mb, made.db, rep, made.data);
-  await expMb.ask({ type: "places", places: PLACES });
-  const p1 = await expMb.ask({ type: "pass", told: nothingTold() });
+  // Pass 1 with the twin
+  const expTwin = new ExportClient(bins.pion, made.db, rep, made.data);
+  await expTwin.ask({ type: "places", places: PLACES });
+  const p1 = await expTwin.ask({ type: "pass", told: nothingTold() });
   assert.ok(p1.wrote >= 1);
   const gen1 = p1.heads[HOME].gen as string;
-  await expMb.close();
+  await expTwin.close();
 
   // Append new entry and run Pass 2 with Pion on the SAME export.db
   const told2 = nothingTold();
@@ -682,23 +683,23 @@ test("export.db cross-engine handover: MB pass 1 -> Pion pass 2 -> restore", asy
   await expPion.ask({ type: "places", places: PLACES });
   const p2 = await expPion.ask({ type: "pass", told: told2 });
   assert.ok(p2.wrote >= 1);
-  assert.equal(p2.heads[HOME].gen, gen1, "Pion must continue MB's generation in export.db");
+  assert.equal(p2.heads[HOME].gen, gen1, "the second process must continue the first's generation in export.db");
   const hashes = [...Object.keys(p2.heads[HOME].files ?? {}), ...Object.keys(p2.heads[HOME].transcriptFiles ?? {})];
   const sources = await expPion.ask({ type: "sources", hashes });
   await expPion.close();
 
-  // Restore into fresh DB with MB and verify both messages exist
+  // Restore into fresh DB with the twin and verify both messages exist
   const dest = tempDir("w6b-exp-handover-dest-");
   const destDb = join(dest, "stillfail.db");
   Store.open(destDb).close();
   stageRestoreCopy(rep, made.data, HOME, gen1, dest, sources);
-  await takeBackSoon(dest, destDb, NOW + 6000, bins.mb);
+  await takeBackSoon(dest, destDb, NOW + 6000, bins.pion);
   const entries = dumpTableRows(destDb, "entries");
   assert.ok(entries.some((e) => JSON.stringify(e).includes("handover-msg-from-pion")));
   assert.ok(entries.some((e) => JSON.stringify(e).includes("with attachment")));
 });
 
-test("mixed-engine carry move: MB gather + Pion place and Pion gather + MB place", async (t) => {
+test("carry move: gather in one process and place in another, each way round", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
@@ -710,18 +711,20 @@ test("mixed-engine carry move: MB gather + Pion place and Pion gather + MB place
   utimesSync(join(wsA, "alpha.txt"), 1_700_000_222.5, 1_700_000_222.5);
   symlinkSync("alpha.txt", join(wsA, "alpha-link"));
 
-  // Check preview & sizes 0-diff between MB and Pion
-  const prevMb = await previewSoon(src.data, src.db, HOME, true, { readers: { "replica-carry": "mb" } });
+  // Check preview & sizes 0-diff between the twin and Pion
+  const prevTwin = await previewSoon(src.data, src.db, HOME, true, { readers: { "replica-carry": "pion" } });
   const prevPion = await previewSoon(src.data, src.db, HOME, true, { readers: { "replica-carry": "pion" } });
-  assert.deepEqual(prevPion, prevMb);
+  GOLDEN.check("carry: preview", prevPion);
+  assert.deepEqual(prevPion, prevTwin);
 
-  const szMb = await sizesSoon(src.data, src.db, ["chat:a"], { most: 1000 }, { readers: { "replica-carry": "mb" } });
+  const szTwin = await sizesSoon(src.data, src.db, ["chat:a"], { most: 1000 }, { readers: { "replica-carry": "pion" } });
   const szPion = await sizesSoon(src.data, src.db, ["chat:a"], { most: 1000 }, { readers: { "replica-carry": "pion" } });
-  assert.deepEqual(szPion, szMb);
+  GOLDEN.check("carry: sizes", szPion);
+  assert.deepEqual(szPion, szTwin);
 
   for (const [gName, pName] of [
-    ["mb", "pion"],
-    ["pion", "mb"],
+    ["twin", "pion"],
+    ["pion", "twin"],
   ] as const) {
     const scratch = tempDir(`w6b-carry-scratch-${gName}-${pName}-`);
     const gathered = await gatherSoon(src.data, src.db, HOME, true, scratch, undefined, null, ["chat:a"], {
@@ -754,112 +757,13 @@ test("mixed-engine carry move: MB gather + Pion place and Pion gather + MB place
   }
 });
 
-test("production entrypoints (ProgramRunner, takeBackSoon, carry) cold-start with pending probe hit Pion wrapper on first spawn", async (t) => {
-  const bins = resolveDualBinaries(t);
-  if (!bins) return;
-
-  const wrapDir = tempDir("w6b-wrappers-");
-  const mbLog = join(wrapDir, "mb.log");
-  const pionLog = join(wrapDir, "pion.log");
-  const mbWrap = makeRecordingWrapper(wrapDir, "mb-wrap.sh", bins.mb, mbLog);
-  const pionWrap = makeRecordingWrapper(wrapDir, "pion-wrap.sh", bins.pion, pionLog);
-
-  await withEnv(
-    {
-      STILLFAIL_MB_READER: mbWrap,
-      STILLFAIL_PION_READER: pionWrap,
-      STILLFAIL_READER_ENGINE: undefined,
-      STILLFAIL_READER_REPLICA_EXPORT: undefined,
-      STILLFAIL_READER_REPLICA_RESTORE: undefined,
-      STILLFAIL_READER_REPLICA_CARRY: undefined,
-    },
-    async () => {
-      // Controllable pending probe so we prove production entrypoints await cold-start probe instead of falling back to MB.
-      let releaseProbe!: (modes: Set<string>) => void;
-      const probePromise = new Promise<Set<string>>((resolve) => {
-        releaseProbe = resolve;
-      });
-      setPionProbeRunnerForTest(() => probePromise);
-
-      try {
-        const { made, attPath } = makeRichStation();
-        const repDir = join(made.data, "replica-prod");
-        const runner = new ProgramRunner({
-          db: made.db,
-          replica: repDir,
-          dataDir: made.data,
-          origin: ORIGIN,
-          readers: () => ({ readers: { "replica-export": "pion" } }),
-        });
-
-        // Start export pass while probe is still pending -> must NOT fall back to MB!
-        const passP = (async () => {
-          await runner.places(PLACES);
-          return runner.pass(nothingTold());
-        })();
-        const prevP = previewSoon(made.data, made.db, HOME, true, {
-          readers: { "replica-carry": "pion" },
-        });
-
-        await Promise.resolve();
-        assert.equal(countBuilderSpawns(mbLog, "replica-export"), 0, "ProgramRunner must wait on pending probe, not spawn MB");
-        assert.equal(countBuilderSpawns(mbLog, "replica-carry"), 0, "carry must wait on pending probe, not spawn MB");
-
-        // Release probe advertising the 3 replica modes
-        releaseProbe(new Set(["footprint", "packed", "memory", "live-locator", "replica-export", "replica-restore", "replica-carry"]));
-
-        const [passed, prev] = await Promise.all([passP, prevP]);
-        assert.ok(passed.wrote >= 1);
-        assert.ok(prev.chats >= 1);
-        assert.equal(countBuilderSpawns(pionLog, "replica-export"), 1, "ProgramRunner first spawn must hit Pion wrapper");
-        assert.equal(countBuilderSpawns(mbLog, "replica-export"), 0);
-        assert.equal(countBuilderSpawns(pionLog, "replica-carry"), 1, "carry first spawn must hit Pion wrapper");
-        assert.equal(countBuilderSpawns(mbLog, "replica-carry"), 0);
-
-        const head = passed.heads[HOME];
-        const hashes = [...Object.keys(head.files ?? {}), ...Object.keys(head.transcriptFiles ?? {})];
-        const sources = await runner.sources(hashes);
-        await runner.close();
-
-        // takeBackSoon with independent reset + pending probe -> must wait on probe & hit Pion wrapper on first spawn!
-        resetReaderSelectionStateForTest();
-        let releaseRestoreProbe!: (modes: Set<string>) => void;
-        const restoreProbePromise = new Promise<Set<string>>((resolve) => {
-          releaseRestoreProbe = resolve;
-        });
-        setPionProbeRunnerForTest(() => restoreProbePromise);
-
-        const dest = tempDir("w6b-prod-restore-");
-        const destDb = join(dest, "stillfail.db");
-        Store.open(destDb).close();
-        stageRestoreCopy(repDir, made.data, HOME, head.gen, dest, sources);
-        const restoreP = takeBackSoon(dest, destDb, NOW + 900, undefined, {
-          readers: { readers: { "replica-restore": "pion" } },
-        });
-        await Promise.resolve();
-        assert.equal(countBuilderSpawns(mbLog, "replica-restore"), 0, "takeBackSoon must wait on pending probe, not spawn MB");
-        assert.equal(countBuilderSpawns(pionLog, "replica-restore"), 0, "takeBackSoon must not spawn before probe resolves");
-
-        releaseRestoreProbe(new Set(["footprint", "packed", "memory", "live-locator", "replica-export", "replica-restore", "replica-carry"]));
-        const restored = await restoreP;
-        assert.ok(restored !== null);
-        assert.equal(countBuilderSpawns(pionLog, "replica-restore"), 1, "takeBackSoon must hit Pion wrapper");
-        assert.equal(countBuilderSpawns(mbLog, "replica-restore"), 0);
-      } finally {
-        setPionProbeRunnerForTest(null);
-      }
-    },
-  );
-});
-
-test("corrupted, unreadable, missing, schema-invalid, stale, empty-array, or gap head.json aborts pass and preserves all historical batches (MB + Pion)", async (t) => {
+test("corrupted, unreadable, missing, schema-invalid, stale, empty-array, or gap head.json aborts pass and preserves all historical batches", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   const isNonRoot = typeof process.getuid === "function" && process.getuid() !== 0;
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     const made = station();
@@ -959,7 +863,7 @@ test("corrupted, unreadable, missing, schema-invalid, stale, empty-array, or gap
   }
 });
 
-test("CLI numeric flag parity: Int and Double lexical edge cases match MB 1:1", async (t) => {
+test("CLI numeric flags: Int and Double lexical edge cases as MoonBit 1:1", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
@@ -1025,10 +929,12 @@ test("CLI numeric flag parity: Int and Double lexical edge cases match MB 1:1", 
     ["0__0", false],
     ["4294967296", false],
   ] as const) {
-    const mbRes = await runExportFlag(bins.mb, val);
+    const twinRes = await runExportFlag(bins.pion, val);
     const pionRes = await runExportFlag(bins.pion, val);
-    assert.equal(pionRes.more, mbRes.more, `--batch-bytes ${val}: more must match MB`);
-    assert.equal(pionRes.entriesCursor, mbRes.entriesCursor, `--batch-bytes ${val}: entries cursor must match MB`);
+    GOLDEN.check(`--batch-bytes ${val}: more must match the twin`, pionRes.more, `--batch-bytes ${val}: more must match the twin`);
+    assert.equal(pionRes.more, twinRes.more, `--batch-bytes ${val}: more must match the twin`);
+    GOLDEN.check(`--batch-bytes ${val}: entries cursor must match the twin`, pionRes.entriesCursor, `--batch-bytes ${val}: entries cursor must match the twin`);
+    assert.equal(pionRes.entriesCursor, twinRes.entriesCursor, `--batch-bytes ${val}: entries cursor must match the twin`);
     assert.equal(pionRes.more, wantMore, `--batch-bytes ${val}: expected more=${wantMore}`);
     if (wantMore) {
       assert.equal(pionRes.entriesCursor, "0", `--batch-bytes ${val}: most=0 must leave entries cursor at 0`);
@@ -1056,7 +962,6 @@ test("CLI numeric flag parity: Int and Double lexical edge cases match MB 1:1", 
     ["NaN", null],
   ] as const) {
     for (const [label, bin] of [
-      ["mb", bins.mb],
       ["pion", bins.pion],
     ] as const) {
       const dest = tempDir(`w6b-now-${label}-`);
@@ -1075,12 +980,11 @@ test("CLI numeric flag parity: Int and Double lexical edge cases match MB 1:1", 
   }
 });
 
-test("legacy upgrade without head_state: legacy-good reuses gen, legacy-stale preserves old log/ and rebuilds new gen (MB + Pion)", async (t) => {
+test("legacy upgrade without head_state: legacy-good reuses gen, legacy-stale preserves old log/ and rebuilds new gen", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     for (const mode of ["legacy-good", "legacy-stale"] as const) {
@@ -1161,12 +1065,11 @@ test("legacy upgrade without head_state: legacy-good reuses gen, legacy-stale pr
   }
 });
 
-test("legacy empty-fold upgrade (to=N, batches=[]) and post-empty-fold upgrade ([N+1-...]) succeed without head_state (MB + Pion)", async (t) => {
+test("legacy empty-fold upgrade (to=N, batches=[]) and post-empty-fold upgrade ([N+1-...]) succeed without head_state", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     const made = station();
@@ -1238,12 +1141,11 @@ test("legacy empty-fold upgrade (to=N, batches=[]) and post-empty-fold upgrade (
   }
 });
 
-test("empty-fold committed head ignores unpublished crash-window orphan batch (from=N+1) and cleans it up (MB + Pion)", async (t) => {
+test("empty-fold committed head ignores unpublished crash-window orphan batch (from=N+1) and cleans it up", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     const made = station();
@@ -1291,12 +1193,11 @@ test("empty-fold committed head ignores unpublished crash-window orphan batch (f
   }
 });
 
-test("whole-fold-to-empty followed by export.db rollback retries cleanly in same process and after restart (MB + Pion)", async (t) => {
+test("whole-fold-to-empty followed by export.db rollback retries cleanly in same process and after restart", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     for (const mode of ["same-process", "restart"] as const) {
@@ -1390,12 +1291,11 @@ test("whole-fold-to-empty followed by export.db rollback retries cleanly in same
   }
 });
 
-test("whole-fold empty head written but old batch unlink failed rebuilds cleanly into new generation (MB + Pion)", async (t) => {
+test("whole-fold empty head written but old batch unlink failed rebuilds cleanly into new generation", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     const made = station();
@@ -1459,12 +1359,11 @@ test("whole-fold empty head written but old batch unlink failed rebuilds cleanly
   }
 });
 
-test("legacy upgrade with missing referenced batch file rebuilds into new generation and restores all sessions (MB + Pion)", async (t) => {
+test("legacy upgrade with missing referenced batch file rebuilds into new generation and restores all sessions", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     const made = station();
@@ -1526,12 +1425,11 @@ test("legacy upgrade with missing referenced batch file rebuilds into new genera
   }
 });
 
-test("healthy legacy upgrade persists head_state:<ws> immediately even on idle wrote=0 pass (MB + Pion)", async (t) => {
+test("healthy legacy upgrade persists head_state:<ws> immediately even on idle wrote=0 pass", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     const made = station();
@@ -1585,13 +1483,13 @@ function makeTranscriptSeedStation() {
   return made;
 }
 
-test("manifest restore rejects missing root, corrupted root, and missing leaf before touching target DB (MB + Pion)", async (t) => {
+test("manifest restore rejects missing root, corrupted root, and missing leaf before touching target DB", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   const made = makeTranscriptSeedStation();
   const rep = join(made.data, "replica-manifest-restore-src");
-  const exp = new ExportClient(bins.mb, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
+  const exp = new ExportClient(bins.pion, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
   await exp.ask({ type: "places", places: PLACES });
   let p = await exp.ask({ type: "pass", told: nothingTold() });
   while (p.more) p = await exp.ask({ type: "pass", told: nothingTold() });
@@ -1621,7 +1519,6 @@ test("manifest restore rejects missing root, corrupted root, and missing leaf be
   };
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     // Control group: intact manifest succeeds on both engines.
@@ -1676,13 +1573,13 @@ test("manifest restore rejects missing root, corrupted root, and missing leaf be
   }
 });
 
-test("--compact-heads dual-engine parity: identical root hash, compact IPC head, inline disk head.json, and non-compact omission (MB + Pion)", async (t) => {
+test("--compact-heads: identical root hash, compact IPC head, inline disk head.json, and non-compact omission", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   const made = makeTranscriptSeedStation();
 
-  // 1. With --compact-heads: MB vs Pion must produce identical transcriptManifest root hash.
+  // 1. With --compact-heads: the twin vs Pion must produce identical transcriptManifest root hash.
   const runCompact = async (label: string, bin: string) => {
     const rep = join(made.data, `replica-compact-${label}`);
     const exp = new ExportClient(bin, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
@@ -1695,16 +1592,18 @@ test("--compact-heads dual-engine parity: identical root hash, compact IPC head,
     return { rep, ipcHead, diskHead };
   };
 
-  const mbC = await runCompact("mb", bins.mb);
+  const twinC = await runCompact("twin", bins.pion);
   const pionC = await runCompact("pion", bins.pion);
 
-  assert.equal(mbC.ipcHead.transcriptFiles, undefined, "MB compact IPC head must omit inline transcriptFiles");
+  assert.equal(twinC.ipcHead.transcriptFiles, undefined, "the twin compact IPC head must omit inline transcriptFiles");
   assert.equal(pionC.ipcHead.transcriptFiles, undefined, "Pion compact IPC head must omit inline transcriptFiles");
-  assert.match(String(mbC.ipcHead.transcriptManifest), /^[0-9a-f]{64}$/);
-  assert.equal(pionC.ipcHead.transcriptManifest, mbC.ipcHead.transcriptManifest, "Pion and MB transcriptManifest root hashes must match exactly");
+  assert.match(String(twinC.ipcHead.transcriptManifest), /^[0-9a-f]{64}$/);
+  GOLDEN.check("Pion and the twin transcriptManifest root hashes must match exactly", pionC.ipcHead.transcriptManifest, "Pion and the twin transcriptManifest root hashes must match exactly");
+  GOLDEN.check("compact heads: transcriptManifest root", pionC.ipcHead.transcriptManifest, "the root hash as MoonBit's");
+  assert.equal(pionC.ipcHead.transcriptManifest, twinC.ipcHead.transcriptManifest, "Pion and the twin transcriptManifest root hashes must match exactly");
 
   for (const [label, res] of [
-    ["mb", mbC],
+    ["twin", twinC],
     ["pion", pionC],
   ] as const) {
     assert.equal(res.diskHead.transcriptManifest, undefined, `${label}: disk head.json must NOT carry transcriptManifest`);
@@ -1725,11 +1624,12 @@ test("--compact-heads dual-engine parity: identical root hash, compact IPC head,
       assert.equal(leafParsed.v, 1);
     }
   }
-  assert.deepEqual(pionC.diskHead.transcriptFiles, mbC.diskHead.transcriptFiles, "disk head.json transcriptFiles must match between MB and Pion");
+  GOLDEN.check("disk head.json transcriptFiles must match between the twin and Pion", pionC.diskHead.transcriptFiles, "disk head.json transcriptFiles must match between the twin and Pion");
+  GOLDEN.check("compact heads: disk transcriptFiles", pionC.diskHead.transcriptFiles, "disk head.json transcriptFiles as MoonBit's");
+  assert.deepEqual(pionC.diskHead.transcriptFiles, twinC.diskHead.transcriptFiles, "disk head.json transcriptFiles must match between the twin and Pion");
 
-  // 2. Without --compact-heads: neither MB nor Pion emits transcriptManifest.
+  // 2. Without --compact-heads: neither the twin nor Pion emits transcriptManifest.
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     const rep = join(made.data, `replica-plain-${label}`);
@@ -1747,12 +1647,11 @@ test("--compact-heads dual-engine parity: identical root hash, compact IPC head,
   }
 });
 
-test("hot head_cache detects equal-size preserved-mtime head.json tampering (atomic replace & in-place) identically to cold restart (MB + Pion)", async (t) => {
+test("hot head_cache detects equal-size preserved-mtime head.json tampering (atomic replace & in-place) identically to cold restart", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [label, bin] of [
-    ["mb", bins.mb],
     ["pion", bins.pion],
   ] as const) {
     for (const mode of ["atomic-replace", "in-place"] as const) {
@@ -1795,13 +1694,13 @@ test("hot head_cache detects equal-size preserved-mtime head.json tampering (ato
   }
 });
 
-test("dual-exporter A -> B -> A --compact-heads handover refreshes manifest_cache to B's latest root and restores byte-identically (MB->Pion->MB & Pion->MB->Pion)", async (t) => {
+test("dual-exporter A -> B -> A --compact-heads handover refreshes manifest_cache to B's latest root and restores byte-identically (A->B->A across exporter processes, each way round)", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [labelA, binA, labelB, binB] of [
-    ["mb", bins.mb, "pion", bins.pion],
-    ["pion", bins.pion, "mb", bins.mb],
+    ["twin", bins.pion, "pion", bins.pion],
+    ["pion", bins.pion, "twin", bins.pion],
   ] as const) {
     const made = makeTranscriptSeedStation();
     const trFile = join(made.data, "homes", "p1", "agy", ".gemini", "antigravity-cli", "brain", "cid-manifest", "notes.md");
@@ -1934,13 +1833,13 @@ function makeFourTranscriptStation(prefix: string) {
   return { made, trDir, names, payloads };
 }
 
-test("dual-exporter cross-gen paginated transcript sweep handover (newGenerations) restores 4/4 files byte-identically (MB->Pion->MB & Pion->MB->Pion)", async (t) => {
+test("dual-exporter cross-gen paginated transcript sweep handover (newGenerations) restores 4/4 files byte-identically (A->B->A across exporter processes, each way round)", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [labelA, binA, labelB, binB] of [
-    ["mb", bins.mb, "pion", bins.pion],
-    ["pion", bins.pion, "mb", bins.mb],
+    ["twin", bins.pion, "pion", bins.pion],
+    ["pion", bins.pion, "twin", bins.pion],
   ] as const) {
     const { made, names, payloads } = makeFourTranscriptStation(`xgen-${labelA}-${labelB}`);
     const rep = join(made.data, `replica-xgen-sweep-${labelA}-${labelB}`);
@@ -2018,13 +1917,13 @@ test("dual-exporter cross-gen paginated transcript sweep handover (newGeneration
   }
 });
 
-test("dual-exporter same-gen paginated transcript sweep handover restores all 4/4 updated files byte-identically (MB->Pion->MB & Pion->MB->Pion)", async (t) => {
+test("dual-exporter same-gen paginated transcript sweep handover restores all 4/4 updated files byte-identically (A->B->A across exporter processes, each way round)", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [labelA, binA, labelB, binB] of [
-    ["mb", bins.mb, "pion", bins.pion],
-    ["pion", bins.pion, "mb", bins.mb],
+    ["twin", bins.pion, "pion", bins.pion],
+    ["pion", bins.pion, "twin", bins.pion],
   ] as const) {
     const { made, trDir, names } = makeFourTranscriptStation(`sgen-v1-${labelA}-${labelB}`);
     const rep = join(made.data, `replica-sgen-sweep-${labelA}-${labelB}`);
@@ -2112,13 +2011,13 @@ test("dual-exporter same-gen paginated transcript sweep handover restores all 4/
   }
 });
 
-test("dual-exporter multi-workspace (w, z) paginated sweep handover resets z cursor when B only advances w (MB->Pion->MB & Pion->MB->Pion)", async (t) => {
+test("dual-exporter multi-workspace (w, z) paginated sweep handover resets z cursor when B only advances w (A->B->A across exporter processes, each way round)", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
   for (const [labelA, binA, labelB, binB] of [
-    ["mb", bins.mb, "pion", bins.pion],
-    ["pion", bins.pion, "mb", bins.mb],
+    ["twin", bins.pion, "pion", bins.pion],
+    ["pion", bins.pion, "twin", bins.pion],
   ] as const) {
     const made = station();
     cleanupDirs.push(made.data);

@@ -1,72 +1,28 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test } from "node:test";
-import { MbProcess, pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest, resolveReaderSelection } from "../src/read/mb-reader.ts";
-import { LiveLocator } from "../src/sessions/live-locator.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
+import { bare, golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
-function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = pionBinary();
-  const explicitPion = pinnedPion();
-  const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
-  const realPion = pionBinary();
+// `stillfail-pion --builder live-locator`'s protocol, its wire output held to MoonBit's (fixtures/golden/builders-locate.json).
+const GOLDEN = golden("builders-locate");
 
-  if (realMb === null) {
-    if (process.env.CI || requireDual) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
-  if (explicitPion || requireDual) {
-    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion ?? "unset"}) but resolved to null`);
+function resolvePion(t: { skip: (msg: string) => void }): string | null {
+  const explicitPion = pinnedPion();
+  const realPion = pionBinary();
+  if (explicitPion) {
+    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  assert.notEqual(realpathSync(realMb), realpathSync(realPion), "MB and Pion binaries must be distinct files");
-  const ver = execFileSync(realPion, ["--version"], { encoding: "utf8" });
-  assert.match(ver, /modes:[^\n]*live-locator/, `Pion --version must advertise live-locator: ${ver}`);
-  return { mb: realMb, pion: realPion };
-}
-
-function makeRecordingWrapper(dir: string, name: string, realBin: string, logFile: string): string {
-  const wrapper = join(dir, name);
-  const sh = [
-    "#!/bin/sh",
-    `printf '%s %s\\n' "$$" "$*" >> ${JSON.stringify(logFile)}`,
-    `exec ${JSON.stringify(realBin)} "$@"`,
-    "",
-  ].join("\n");
-  writeFileSync(wrapper, sh, "utf8");
-  chmodSync(wrapper, 0o755);
-  return wrapper;
-}
-
-function readSpawns(logFile: string): string[] {
-  if (!existsSync(logFile)) return [];
-  return readFileSync(logFile, "utf8").split("\n").map((s) => s.trim()).filter(Boolean);
-}
-
-async function withEnv<T>(overrides: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
-  const saved = new Map<string, string | undefined>();
-  for (const [k, v] of Object.entries(overrides)) {
-    saved.set(k, process.env[k]);
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  resetReaderSelectionStateForTest();
-  try {
-    return await fn();
-  } finally {
-    for (const [k, v] of saved) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    resetReaderSelectionStateForTest();
-  }
+  return realPion;
 }
 
 function makeFixture() {
@@ -175,10 +131,9 @@ class MessageQueue {
   }
 }
 
-test("live-locator Pion protocol: interleaved A/B ACK, accepted:false retry, cancel A while B finishes, unknown cancel, error phase, multi-batch snapshot isolation, Codex hints 0-diff", async (t) => {
-  const bins = resolveDualBinaries(t);
-  if (!bins) return;
-  const { mb, pion } = bins;
+test("live-locator protocol: interleaved A/B ACK, accepted:false retry, cancel A while B finishes, unknown cancel, error phase, multi-batch snapshot isolation, Codex hints as MoonBit", async (t) => {
+  const pion = resolvePion(t);
+  if (!pion) return;
   const fx = makeFixture();
   const proc = new MbProcess(pion, ["--builder", "live-locator", "--db", fx.dbPath, "--data", fx.dir, "--sep", sep]);
   const q = new MessageQueue();
@@ -322,9 +277,9 @@ test("live-locator Pion protocol: interleaved A/B ACK, accepted:false retry, can
     const err20 = await q.next();
     assert.equal(err20.type, "error");
     assert.equal(err20.id, 20);
-    assert.equal(err20.error, "expected transcript location hints");
+    assert.equal(bare(err20.error), "expected transcript location hints");
 
-    // 6. Dual-binary 0-diff parity vs MB on:
+    // 6. Wire output as MoonBit's on:
     //    (a) normal claude session,
     //    (b) Codex session with empty `said:[["x",[]]]`, duplicate id replacement, and missing `seen` key!
     const runWire = async (bin: string, key: string, hintsPayload: Record<string, unknown>) => {
@@ -341,17 +296,15 @@ test("live-locator Pion protocol: interleaved A/B ACK, accepted:false retry, can
           else if (msg.type === "batch") p.postMessage({ type: "accepted", id: 1, accepted: true });
           else break;
         }
-        return out;
+        // (the fixture's own directory said as such, and as Claude's project slug names it)
+        return JSON.parse(JSON.stringify(out).replaceAll(fx.dir, "<DIR>").replaceAll(fx.dir.replace(/[^a-zA-Z0-9]/g, "-"), "<DIR-SLUG>"));
       } finally {
         await p.terminate();
       }
     };
 
-    const [mbA, pionA] = await Promise.all([
-      runWire(mb, "ses-a", { elsewhere: [], rollouts: [], said: [] }),
-      runWire(pion, "ses-a", { elsewhere: [], rollouts: [], said: [] }),
-    ]);
-    assert.deepEqual(pionA, mbA, "Pion live-locator wire output must match MB 0-diff on claude");
+    const pionA = await runWire(pion, "ses-a", { elsewhere: [], rollouts: [], said: [] });
+    GOLDEN.check("wire: claude", pionA, "Pion live-locator wire output must match MB 0-diff on claude");
 
     const codexHints = {
       elsewhere: [],
@@ -362,124 +315,11 @@ test("live-locator Pion protocol: interleaved A/B ACK, accepted:false retry, can
         ["dup", [["/d2", { suffix: ".jsonl", seen: false }], ["/d3", { suffix: ".jsonl" }]]],
       ],
     };
-    const [mbCodex, pionCodex] = await Promise.all([
-      runWire(mb, "ses-codex", codexHints),
-      runWire(pion, "ses-codex", codexHints),
-    ]);
-    assert.deepEqual(pionCodex, mbCodex, "Pion live-locator wire output must match MB 0-diff on Codex hints with empty said:[[\"x\",[]]], duplicate id, and missing seen");
+    const pionCodex = await runWire(pion, "ses-codex", codexHints);
+    GOLDEN.check("wire: codex hints", pionCodex, "Pion live-locator wire output must match MB 0-diff on Codex hints with empty said:[[\"x\",[]]], duplicate id, and missing seen");
   } finally {
     await proc.terminate();
     fx.store.close();
     rmSync(fx.dir, { recursive: true, force: true });
   }
-});
-
-test("production LiveLocator switches cleanly between real MB and real Pion wrappers via ReaderConfig and rejects shadow", async (t) => {
-  const bins = resolveDualBinaries(t);
-  if (!bins) return;
-  const { mb, pion } = bins;
-  const fx = makeFixture();
-  const mbLog = join(fx.dir, "mb-spawns.log");
-  const pionLog = join(fx.dir, "pion-spawns.log");
-  const mbWrap = makeRecordingWrapper(fx.dir, "mb-wrap.sh", mb, mbLog);
-  const pionWrap = makeRecordingWrapper(fx.dir, "pion-wrap.sh", pion, pionLog);
-
-  await withEnv({ STILLFAIL_MB_READER: mbWrap, STILLFAIL_PION_READER: pionWrap }, async () => {
-    let modeCfg: "mb" | "pion" | "shadow" = "mb";
-    const profiles = [{ id: "p1", home: fx.profHome }];
-    const locator = new LiveLocator(
-      fx.dir,
-      (k) => fx.store.getSession(k),
-      () => profiles,
-      undefined,
-      undefined,
-      () => ({ readers: { "live-locator": modeCfg } }),
-    );
-    try {
-      // 1. Default / mb + TRUE IN-FLIGHT hot-switch:
-      //    Start locate #1 on real MB, hold the first `{ type: "hints" }` ACK reply to MB mid-flight
-      //    (proving locate #1 is still active and has NOT received `done`), flip `modeCfg = "pion"`,
-      //    release the held ACK, verify locate #1 completes cleanly on the old MB worker (0 Pion spawns),
-      //    then trimIdle() and issue locate #2 -> verify locate #2 spawns Pion wrapper!
-      assert.equal(resolveReaderSelection("live-locator", { config: { readers: { "live-locator": "mb" } } }).primaryBinary, mbWrap);
-      const inFlightLocator = new LiveLocator(
-        fx.dir,
-        (k) => fx.store.getSession(k),
-        () => profiles,
-        undefined,
-        undefined,
-        () => ({ readers: { "live-locator": modeCfg } }),
-      );
-      const origPost = MbProcess.prototype.postMessage;
-      let releaseHintsAck: (() => void) | null = null;
-      const hintsAckHeld = new Promise<void>((res) => {
-        let held = false;
-        MbProcess.prototype.postMessage = function (this: MbProcess, msg: unknown) {
-          if (!held && typeof msg === "object" && msg !== null && (msg as { type?: string }).type === "hints") {
-            held = true;
-            MbProcess.prototype.postMessage = origPost;
-            const self = this;
-            releaseHintsAck = () => origPost.call(self, msg);
-            res();
-            return;
-          }
-          return origPost.call(this, msg);
-        };
-      });
-      try {
-        let locate1Settled = false;
-        const locate1P = inFlightLocator.locate("ses-a").then((v) => {
-          locate1Settled = true;
-          return v;
-        });
-        await Promise.race([
-          hintsAckHeld,
-          locate1P.then(() => {
-            throw new Error("locate #1 settled before hints ACK was intercepted");
-          }),
-        ]);
-        assert.equal(locate1Settled, false, "locate #1 must still be in-flight at hints ACK (not done)");
-        assert.equal(readSpawns(mbLog).filter((l) => l.includes("--builder live-locator")).length, 1, "MB wrapper must be running for locate #1");
-        assert.equal(readSpawns(pionLog).length, 0, "0 Pion spawns before hot-reload");
-
-        // Hot-reload config to pion while locate #1 is paused mid-flight!
-        modeCfg = "pion";
-        releaseHintsAck!();
-        const resMb = await locate1P;
-        assert.ok(resMb !== null && resMb.paths.length === 2);
-        assert.equal(readSpawns(pionLog).length, 0, "in-flight locate #1 must finish on old MB worker without spawning/probing Pion");
-
-        // 2. Shadow forbidden -> falls back to mb
-        const shadowSel = resolveReaderSelection("live-locator", { config: { readers: { "live-locator": "shadow" } } });
-        assert.equal(shadowSel.engine, "mb");
-        assert.equal(shadowSel.selection.reason, "shadow-forbidden");
-
-        // 3. After trimming idle MB worker, locate #2 probes Pion wrapper (`--version`) AND spawns Pion wrapper (`--builder live-locator`)!
-        assert.equal(inFlightLocator.trimIdle(), 1);
-        const resPion = await inFlightLocator.locate("ses-a");
-        assert.deepEqual(resPion, resMb);
-        const pionSpawns = readSpawns(pionLog);
-        assert.ok(pionSpawns.some((l) => l.includes("--version")), `expected Pion --version probe, got: ${JSON.stringify(pionSpawns)}`);
-        assert.equal(
-          pionSpawns.filter((l) => l.includes("--builder live-locator")).length,
-          1,
-          `expected production LiveLocator to actually spawn Pion --builder live-locator, got: ${JSON.stringify(pionSpawns)}`,
-        );
-        assert.equal(
-          readSpawns(mbLog).filter((l) => l.includes("--builder live-locator")).length,
-          1,
-          "MB wrapper must NOT be spawned again after switching to pion",
-        );
-        const modes = await probePionSupportedModes(pionWrap);
-        assert.ok(modes?.has("live-locator"));
-      } finally {
-        MbProcess.prototype.postMessage = origPost;
-        await inFlightLocator.close();
-      }
-    } finally {
-      await locator.close();
-      fx.store.close();
-      rmSync(fx.dir, { recursive: true, force: true });
-    }
-  });
 });

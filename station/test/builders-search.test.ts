@@ -1,3 +1,7 @@
+// `builders_search` (`--builder search`) on the station's reader: deterministic no-sleep concurrency and cancel, the
+// wire protocol's edge cases, packed `.zst` history, `transcript-marks/<sha1>.json` written by one of the reader's
+// paths and resumed by the other (raw partial UTF-8 bytes), and the production `Search` on it, each held to MoonBit's
+// answers (fixtures/golden/builders-search.json, pion-golden.ts).
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -6,37 +10,27 @@ import { open as openAsync, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
-import { MbProcess, pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
-import type { ReaderSelectConfig } from "../src/read/reader-select.ts";
+import { MbProcess, pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Search } from "../src/search/search.ts";
 import { packFile } from "../src/sessions/archive.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
-function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = pionBinary();
-  const explicitPion = pinnedPion();
-  const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
-  const realPion = pionBinary();
+const GOLDEN = golden("builders-search");
 
-  if (realMb === null) {
-    if (process.env.CI || requireDual) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
-  if (explicitPion || requireDual) {
-    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion ?? "unset"}) but resolved to null`);
+function resolveDualBinaries(t: { skip: (msg: string) => void }): { pion: string } | null {
+  const explicitPion = pinnedPion();
+  const realPion = pionBinary();
+  if (explicitPion) {
+    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  assert.notEqual(realpathSync(realMb), realpathSync(realPion), "MB and Pion binaries must be distinct files");
-  const ver = execFileSync(realPion, ["--version"], { encoding: "utf8" });
-  const m = ver.match(/modes:([^\n\r]+)/);
-  const modes = m ? m[1]!.split(",").map((s) => s.trim()).filter(Boolean) : [];
-  assert.ok(modes.includes("search"), `Pion --version modes list must include exact token "search": ${ver}`);
-  return { mb: realMb, pion: realPion };
+  return { pion: realPion };
 }
 
 function makeRecordingWrapper(dir: string, name: string, realBin: string, logFile: string): string {
@@ -476,7 +470,7 @@ test("deterministic no-sleep concurrency: fast query B overtakes slow A; POSIX F
   }
 });
 
-test("protocol & wire 0-diff vs real MB: unknown/finished cancel silent, distinguishable 1 vs 1.0 vs string id, lone-surrogate query, same-chunk cancel, message & history lone-surrogate excerpt", async (t) => {
+test("protocol & wire as MoonBit: unknown/finished cancel silent, distinguishable 1 vs 1.0 vs string id, lone-surrogate query, same-chunk cancel, message & history lone-surrogate excerpt", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
   const fx = makeFixture();
@@ -563,8 +557,7 @@ test("protocol & wire 0-diff vs real MB: unknown/finished cancel silent, disting
     });
 
   try {
-    const [mbRaw, pionRaw] = [await runSharedScenario(bins.mb), await runSharedScenario(bins.pion)];
-    const mbNorm = normalize(mbRaw);
+    const pionRaw = await runSharedScenario(bins.pion);
     const pionNorm = normalize(pionRaw);
 
     // Explicitly verify distinguishable targets for 1.0 (cancelled), 1 (ProfileBetaHit), and "1" (ProfileAlphaHit)
@@ -580,7 +573,7 @@ test("protocol & wire 0-diff vs real MB: unknown/finished cancel silent, disting
 
     // Full 0-diff against real MB (preserving exact per-step reply structure)
     const byKey = (arr: any[]) => [...arr].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    assert.deepEqual(byKey(pionNorm), byKey(mbNorm), "Pion and MB must produce 0-diff responses across all protocol/wire cases");
+    GOLDEN.check("protocol & wire: responses", byKey(pionNorm), "Pion must answer as MoonBit across all protocol/wire cases");
 
     // E. Pion-side UTF-16 lone-surrogate preservation on BOTH message excerpt cut AND history transcript JSON escapes:
     //    `js_json::stringify_line` cleanly escapes lone surrogates as `\ud800`/`\ude00` (matching JS JSON.stringify),
@@ -639,22 +632,19 @@ test("protocol & wire 0-diff vs real MB: unknown/finished cancel silent, disting
   }
 });
 
-test("cross-engine .zst parity, bidirectional SHA-1 transcript-marks interop (MB<->Pion with raw partial UTF-8 bytes), and live hot-reload new Search (MB -> Pion)", async (t) => {
+test("packed .zst history and the production Search on the station's reader as MoonBit, and transcript-marks written by the data reader resumed by --smoke-history-marks and back (raw partial UTF-8 bytes)", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
   const fx = makeFixture();
   const wrapDir = mkdtempSync(join(tmpdir(), "w6-search-wrap-"));
-  const mbLog = join(wrapDir, "mb.log");
   const pionLog = join(wrapDir, "pion.log");
-  const mbWrap = makeRecordingWrapper(wrapDir, "mb-wrap.sh", bins.mb, mbLog);
   const pionWrap = makeRecordingWrapper(wrapDir, "pion-wrap.sh", bins.pion, pionLog);
 
   try {
-    // 1. Pack h-a transcript to .zst -> direct MB vs Pion history search 0-diff parity
+    // 1. Pack h-a transcript to .zst -> history search as MoonBit's
     await packFile(join(fx.dir, "transcripts", "claude", "-w-h-a", "ha1.jsonl"));
     const asker = { workspace: "W1", home: true, scopes: [] };
     const askerA = { workspace: "WA", home: false, scopes: [] };
-    const mbProc = new MbProcess(bins.mb, ["--builder", "search", "--db", fx.dbPath, "--data", fx.dir, "--sep", sep]);
     const pionProc = new MbProcess(bins.pion, ["--builder", "search", "--db", fx.dbPath, "--data", fx.dir, "--sep", sep]);
     const askOne = (proc: MbProcess, query: string) =>
       new Promise<any>((resolve) => {
@@ -667,15 +657,33 @@ test("cross-engine .zst parity, bidirectional SHA-1 transcript-marks interop (MB
         proc.postMessage({ type: "query", id: 1, query, asker: askerA, kinds: ["history"] });
       });
     try {
-      const [mbA, pionA] = await Promise.all([askOne(mbProc, "alphaonlytoken"), askOne(pionProc, "alphaonlytoken")]);
-      assert.deepEqual(pionA, mbA, "packed .zst history search must be 0-diff between MB and Pion");
+      const pionA = await askOne(pionProc, "alphaonlytoken");
+      GOLDEN.check("packed .zst history search", pionA, "packed .zst history search must answer as MoonBit's");
       assert.equal(pionA.groups.length, 1);
       assert.equal(pionA.groups[0].hits.length, 1);
     } finally {
-      await Promise.all([mbProc.terminate(), pionProc.terminate()]);
+      await pionProc.terminate();
     }
 
-    // 2. Bidirectional real SHA-1 `transcript-marks/<sha1>.json` cross-engine interop (MB <-> Pion):
+    // 2. The production `new Search` runs the station's reader: one spawn, its answers as MoonBit's.
+    await withEnv({ STILLFAIL_PION_READER: pionWrap }, async () => {
+      const searchSpawns = (logFile: string) => readSpawns(logFile).filter((l) => /--builder search(?:\s|$)/.test(l));
+      const search = new Search({ data: fx.dir, backfill: {} });
+      try {
+        const r1 = await search.query("FastProfileHit", asker, { kinds: ["profile"] });
+        assert.equal(r1.groups.length, 1);
+        assert.equal(r1.groups[0]!.kind, "profile");
+        const r2 = await search.query("slowneedle", asker, { kinds: ["message"] });
+        assert.equal(r2.groups.length, 1);
+        assert.equal(r2.groups[0]!.kind, "message");
+        assert.equal(searchSpawns(pionLog).length, 1, "the station's reader is spawned once for both queries");
+        GOLDEN.check("Search: answers", JSON.parse(JSON.stringify([r1, r2]).replaceAll(fx.dir, "<DIR>")), "the production Search answers as MoonBit's");
+      } finally {
+        await search.stop();
+      }
+    });
+    // 3. Bidirectional real SHA-1 `transcript-marks/<sha1>.json` interop between the data reader (`--data`) and
+    //    `--smoke-history-marks`:
     //    Includes an incomplete multi-byte UTF-8 char (€ = E2 82 AC split after E2 82) in a half-written JSONL line,
     //    and tampers with line 1 (preserving byte length) so any engine that ignores marks and re-scans from 0 FAILS!
     const marksDir = join(fx.dir, "transcript-marks");
@@ -720,19 +728,20 @@ test("cross-engine .zst parity, bidirectional SHA-1 transcript-marks interop (MB
       writeFileSync(mSessPath, tampered);
     };
 
-    // 2a. MB writes mark -> tamper line 1 & append rest -> Pion resumes from MB's <sha1>.json!
+    // 3a. The data reader writes the mark -> tamper line 1 & append rest -> --smoke-history-marks resumes from it!
     rmSync(marksDir, { recursive: true, force: true });
     writeInitialTranscript();
-    const mbReader1 = readersOf(fx.dir, bins.mb);
+    const dataReader1 = readersOf(fx.dir, bins.pion);
     try {
-      const st1 = JSON.parse(await mbReader1.read("transcriptState", { key: "h-marks" }, "en"));
+      const st1 = JSON.parse(await dataReader1.read("transcriptState", { key: "h-marks" }, "en"));
       assert.equal(st1.states[0].count, 1);
     } finally {
-      mbReader1.close();
+      dataReader1.close();
     }
-    assert.ok(existsSync(expectedMarkFile), `MB must write mark at exact SHA-1 path ${expectedMarkFile}`);
-    const mbWrittenMark = JSON.parse(readFileSync(expectedMarkFile, "utf8"));
-    assert.equal(mbWrittenMark.state.partial, halfPart1.toString("base64"), "MB mark partial must be raw base64 of incomplete UTF-8 bytes");
+    assert.ok(existsSync(expectedMarkFile), `the data reader must write mark at exact SHA-1 path ${expectedMarkFile}`);
+    const dataWrittenMark = JSON.parse(readFileSync(expectedMarkFile, "utf8"));
+    assert.equal(dataWrittenMark.state.partial, halfPart1.toString("base64"), "mark partial must be raw base64 of incomplete UTF-8 bytes");
+    GOLDEN.check("transcript mark", JSON.parse(JSON.stringify(dataWrittenMark).replaceAll(fx.dir, "<DIR>")), "the mark as MoonBit wrote it");
 
     tamperLine1AndAppend();
     const pionResumed = JSON.parse(
@@ -741,13 +750,14 @@ test("cross-engine .zst parity, bidirectional SHA-1 transcript-marks interop (MB
       }),
     );
     assert.equal(pionResumed.markFile, expectedMarkFile);
-    assert.equal(pionResumed.count, 3, "Pion must resume from MB mark (count=3 including tampered line 1; ignoring mark would give 2)");
+    assert.equal(pionResumed.count, 3, "must resume from the data reader's mark (count=3 including tampered line 1; ignoring mark would give 2)");
     assert.ok(
       pionResumed.tailEntries.some((e: any) => typeof e.text === "string" && e.text.includes("price €100")),
-      `Pion must reassemble split UTF-8 € from MB base64 partial: ${JSON.stringify(pionResumed.tailEntries)}`,
+      `must reassemble split UTF-8 € from the base64 partial: ${JSON.stringify(pionResumed.tailEntries)}`,
     );
 
-    // 2b. Pion writes mark -> verify exact SHA-1 file & schema parity -> tamper line 1 & append rest -> MB resumes from Pion's <sha1>.json!
+    // 3b. --smoke-history-marks writes the mark -> the same file and schema -> tamper line 1 & append rest -> the data
+    //     reader resumes from it!
     rmSync(marksDir, { recursive: true, force: true });
     writeInitialTranscript();
     const pionInitial = JSON.parse(
@@ -756,86 +766,24 @@ test("cross-engine .zst parity, bidirectional SHA-1 transcript-marks interop (MB
       }),
     );
     assert.equal(pionInitial.count, 1);
-    assert.ok(existsSync(expectedMarkFile), `Pion must write mark at exact SHA-1 path ${expectedMarkFile}`);
+    assert.ok(existsSync(expectedMarkFile), `--smoke-history-marks must write mark at exact SHA-1 path ${expectedMarkFile}`);
     const pionWrittenMark = JSON.parse(readFileSync(expectedMarkFile, "utf8"));
-    assert.deepEqual(pionWrittenMark, mbWrittenMark, "Pion and MB transcript-marks/<sha1>.json must be byte/schema identical");
+    assert.deepEqual(pionWrittenMark, dataWrittenMark, "both paths' transcript-marks/<sha1>.json must be byte/schema identical");
 
     tamperLine1AndAppend();
-    const mbReader2 = readersOf(fx.dir, bins.mb);
+    const dataReader2 = readersOf(fx.dir, bins.pion);
     try {
-      const st2 = JSON.parse(await mbReader2.read("transcriptState", { key: "h-marks" }, "en"));
-      assert.equal(st2.states[0].count, 3, "MB must resume from Pion mark (count=3 including tampered line 1; ignoring mark would give 2)");
-      const tl2 = JSON.parse(await mbReader2.read("timeline", { key: "h-marks", from: "0", to: "10" }, "en"));
+      const st2 = JSON.parse(await dataReader2.read("transcriptState", { key: "h-marks" }, "en"));
+      assert.equal(st2.states[0].count, 3, "the data reader must resume from the mark (count=3 including tampered line 1; ignoring mark would give 2)");
+      const tl2 = JSON.parse(await dataReader2.read("timeline", { key: "h-marks", from: "0", to: "10" }, "en"));
       assert.ok(
         tl2.entries.some((e: any) => typeof e.text === "string" && e.text.includes("price €100")),
-        `MB must reassemble split UTF-8 € from Pion base64 partial: ${JSON.stringify(tl2.entries)}`,
+        `the data reader must reassemble split UTF-8 € from the base64 partial: ${JSON.stringify(tl2.entries)}`,
       );
     } finally {
-      mbReader2.close();
+      dataReader2.close();
     }
 
-    // 3. Real hot-reload on production `new Search`: start on MB -> in-flight query finishes on MB ->
-    //    flip liveConfig to "pion" + trimIdle + hanging probe -> first post-reload spawn hits Pion wrapper!
-    await withEnv(
-      {
-        STILLFAIL_MB_READER: mbWrap,
-        STILLFAIL_PION_READER: pionWrap,
-        STILLFAIL_READER_SEARCH: undefined,
-        STILLFAIL_READER_ENGINE: undefined,
-      },
-      async () => {
-        const searchSpawns = (logFile: string) =>
-          readSpawns(logFile).filter((l) => /--builder search(?:\s|$)/.test(l));
-        let liveConfig: ReaderSelectConfig = { readers: { search: "mb" } };
-        const search = new Search({ data: fx.dir, backfill: { readers: () => liveConfig } });
-        try {
-          // 3a. Initial query hits real MB wrapper (0 Pion spawns)
-          const r1 = await search.query("FastProfileHit", asker, { kinds: ["profile"] });
-          assert.equal(r1.groups.length, 1);
-          assert.equal(searchSpawns(mbLog).length, 1, "initial query must spawn MB wrapper");
-          assert.equal(searchSpawns(pionLog).length, 0, "0 Pion spawns while configured as mb");
-
-          // 3b. Flip liveConfig to "pion" while an in-flight query is running on MB -> completes on existing MB worker
-          const inFlight = search.query("slowneedle", asker, { kinds: ["message"] });
-          liveConfig = { readers: { search: "pion" } };
-          const r2 = await inFlight;
-          assert.equal(r2.groups.length, 1);
-          assert.equal(r2.groups[0]!.kind, "message");
-          assert.equal(searchSpawns(mbLog).length, 1, "in-flight query stays on existing MB worker");
-          assert.equal(searchSpawns(pionLog).length, 0, "no Pion spawn during in-flight MB query");
-
-          // 3c. Trim idle MB worker, install hanging Pion probe, issue query #3 -> first post-reload spawn hits Pion!
-          assert.equal(search.trimIdle(), 1, "trimIdle must release idle MB search worker");
-          let releaseProbe!: () => void;
-          let probeCalls = 0;
-          setPionProbeRunnerForTest((bin) => {
-            probeCalls++;
-            return new Promise<ReadonlySet<string> | null>((resolve) => {
-              releaseProbe = () => {
-                const ver = execFileSync(bin, ["--version"], { encoding: "utf8" });
-                const m = ver.match(/modes:([^\n\r]+)/);
-                resolve(m ? new Set(m[1]!.split(",").map((s) => s.trim()).filter(Boolean)) : null);
-              };
-            });
-          });
-
-          const pendingPion = search.query("FastProfileHit", asker, { kinds: ["profile"] });
-          await Promise.resolve();
-          assert.equal(probeCalls, 1, "hanging Pion probe should be triggered once after hot-reload");
-          assert.equal(searchSpawns(mbLog).length, 1, "MB must NOT respawn while Pion probe is pending");
-
-          releaseProbe();
-          const r3 = await pendingPion;
-          assert.equal(r3.groups.length, 1);
-          assert.equal(r3.groups[0]!.kind, "profile");
-          assert.equal(searchSpawns(pionLog).length, 1, "post-reload query must spawn Pion wrapper");
-          assert.equal(searchSpawns(mbLog).length, 1, "MB must NOT spawn again after switch to Pion");
-        } finally {
-          setPionProbeRunnerForTest(null);
-          await search.stop();
-        }
-      },
-    );
   } finally {
     fx.close();
     rmSync(wrapDir, { recursive: true, force: true });

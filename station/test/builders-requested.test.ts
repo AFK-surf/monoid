@@ -1,7 +1,7 @@
-// Real dual-engine production switch, Permit interleaving, cross-token guard safety,
-// usage-check startup failure & numeric id repr, cc-index dual-lane & latest priority,
-// error-message parity, and static transaction guard tests for `builders_requested`:
-//   turn-counts, said, cc-index, usage-check.
+// `builders_requested` (turn-counts, said, cc-index, usage-check) on the station's reader, held to MoonBit's answers
+// (fixtures/golden/builders-requested.json, pion-golden.ts), each scenario also run twice on fresh copies (a twin run)
+// and the two compared: the production builders, Permit interleaving and cross-token delete safety, cc-index's lanes,
+// usage-check's startup and id echo, invalid requests' errors; and the static SQLite transaction guard.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -20,18 +20,20 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
 import { CcIndexBuilder } from "../src/read/cc-index-builder.ts";
-import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
-import { type ReaderMode, readerModeEnvKey, type ReaderSelectConfig } from "../src/read/reader-select.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { type ReaderMode, type ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { SaidBuilder } from "../src/read/said-builder.ts";
 import { TurnBuilder } from "../src/read/turn-builder.ts";
 import { addSessionTurns } from "../src/store/schema.ts";
 import { Store } from "../src/store/store.ts";
 import { MinuteReader } from "../src/usage/minute-reader.ts";
 import { installCcIndex } from "./reference/backfill/cc-thread-index.ts";
+import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+
+const GOLDEN = golden("builders-requested");
 
 const REQUESTED_MODES: readonly ReaderMode[] = ["turn-counts", "said", "cc-index", "usage-check"];
 const LINE_TIMEOUT_MS = 20_000;
@@ -63,24 +65,6 @@ function makeRecordingWrapper(dir: string, name: string, realBin: string, logFil
   return wrapper;
 }
 
-function makeLegacyPionStub(dir: string, name: string, logFile: string): string {
-  const stub = join(dir, name);
-  const sh = [
-    "#!/bin/sh",
-    `printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}`,
-    'if [ "${1:-}" = "--version" ]; then',
-    '  printf "stillfail-pion 0.0.1-legacy (linux-x64)\\n"',
-    "  exit 0",
-    "fi",
-    'echo "legacy stub does not support SQLite builder $*" >&2',
-    "exit 2",
-    "",
-  ].join("\n");
-  writeFileSync(stub, sh, "utf8");
-  chmodSync(stub, 0o755);
-  return stub;
-}
-
 function readSpawns(logFile: string): string[] {
   if (!existsSync(logFile)) return [];
   return readFileSync(logFile, "utf8").split("\n").map((s) => s.trim()).filter(Boolean);
@@ -109,23 +93,17 @@ async function withEnv<T>(overrides: Record<string, string | undefined>, fn: () 
   }
 }
 
-function resolveBinaries(t: { skip: (msg: string) => void }): { realMb: string; realPion: string } | null {
-  const realMb = pionBinary();
+function resolveBinaries(t: { skip: (msg: string) => void }): { realPion: string } | null {
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
   if (explicitPion) {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  return { realMb: resolve(realMb), realPion: resolve(realPion!) };
+  return { realPion: resolve(realPion!) };
 }
 
 class RawLineProc {
@@ -394,17 +372,13 @@ function snapshotCc(dbPath: string): string {
 
 // ── Test 1: Production TS switch (default MB, env/config Pion switch, 0-diff, legacy fallback) ──
 
-test("builders_requested: real MB default, real Pion switch (env + config.readers) with 0-diff, and legacy stub fallback", { skip: skipPosix }, async (t) => {
+test("builders_requested: the production builders run the station's reader and answer as MoonBit did", { skip: skipPosix }, async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
 
   const dir = freshDir();
-  const mbLog = join(dir, "mb-spawns.log");
   const pionLog = join(dir, "pion-spawns.log");
-  const legacyLog = join(dir, "legacy-pion-spawns.log");
-  const mbWrap = makeRecordingWrapper(dir, "wrap-mb", bins.realMb, mbLog);
   const pionWrap = makeRecordingWrapper(dir, "wrap-pion", bins.realPion, pionLog);
-  const legacyStub = makeLegacyPionStub(dir, "stub-legacy-pion", legacyLog);
 
   const turnsSeed = makeTurnCountsSeed(dir, "switch");
   const saidSeed = makeSaidSeed(dir, "switch");
@@ -415,20 +389,9 @@ test("builders_requested: real MB default, real Pion switch (env + config.reader
     "UPDATE remote_run_progress SET done = 0; INSERT INTO usage_chat_dirty_scope(session, kind, ws) VALUES ('s', 2, 'A')",
   );
 
-  const cleanEnv: Record<string, string | undefined> = {
-    STILLFAIL_MB_READER: mbWrap,
-    STILLFAIL_PION_READER: pionWrap,
-    STILLFAIL_READER_ENGINE: undefined,
-    [readerModeEnvKey("turn-counts")]: undefined,
-    [readerModeEnvKey("said")]: undefined,
-    [readerModeEnvKey("cc-index")]: undefined,
-    [readerModeEnvKey("usage-check")]: undefined,
-  };
-
   type ModeCase = {
     readonly mode: ReaderMode;
     readonly seedPath: string;
-    readonly useConfig: boolean;
     readonly run: (dbPath: string, cfg?: () => ReaderSelectConfig) => Promise<string>;
   };
 
@@ -436,7 +399,6 @@ test("builders_requested: real MB default, real Pion switch (env + config.reader
     {
       mode: "turn-counts",
       seedPath: turnsSeed,
-      useConfig: false, // STILLFAIL_READER_TURN_COUNTS=pion
       run: async (dbPath, cfg) => {
         const priority = new SharedArrayBuffer(8);
         const builder = new TurnBuilder(dbPath, { priority, readers: cfg });
@@ -452,7 +414,6 @@ test("builders_requested: real MB default, real Pion switch (env + config.reader
     {
       mode: "said",
       seedPath: saidSeed.path,
-      useConfig: true, // config.readers.said = "pion"
       run: async (dbPath, cfg) => {
         const priority = new SharedArrayBuffer(8);
         const builder = new SaidBuilder(dbPath, { priority, readers: cfg });
@@ -468,7 +429,6 @@ test("builders_requested: real MB default, real Pion switch (env + config.reader
     {
       mode: "cc-index",
       seedPath: ccSeed,
-      useConfig: false, // STILLFAIL_READER_CC_INDEX=pion
       run: async (dbPath, cfg) => {
         const builder = new CcIndexBuilder(dbPath, { readers: cfg });
         try {
@@ -484,7 +444,6 @@ test("builders_requested: real MB default, real Pion switch (env + config.reader
     {
       mode: "usage-check",
       seedPath: usageSeed,
-      useConfig: true, // config.readers["usage-check"] = "pion"
       run: async (dbPath, cfg) => {
         const reader = new MinuteReader(dbPath, { readers: cfg });
         try {
@@ -503,88 +462,20 @@ test("builders_requested: real MB default, real Pion switch (env + config.reader
   ];
 
   for (const c of cases) {
-    // 1. Default `mb` spawns MB reader only.
-    clearSpawns(mbLog);
-    clearSpawns(pionLog);
-    const mbDb = join(dir, `${c.mode}-mb.db`);
-    copyFileSync(c.seedPath, mbDb);
-    const mbOut = await withEnv(cleanEnv, () => c.run(mbDb));
-    assert.ok(
-      readSpawns(mbLog).some((l) => l.includes(`--builder ${c.mode}`)),
-      `${c.mode}: default mb must spawn MB reader`,
-    );
-    assert.equal(readSpawns(pionLog).length, 0, `${c.mode}: default mb must not spawn Pion`);
-
-    // 2. Switch to Pion via env or config.readers.
-    clearSpawns(mbLog);
     clearSpawns(pionLog);
     const pionDb = join(dir, `${c.mode}-pion.db`);
     copyFileSync(c.seedPath, pionDb);
-    const envForPion: Record<string, string | undefined> = { ...cleanEnv };
-    if (!c.useConfig) envForPion[readerModeEnvKey(c.mode)] = "pion";
-    const cfgForPion: (() => ReaderSelectConfig) | undefined = c.useConfig
-      ? () => ({ readers: { [c.mode]: "pion" } })
-      : undefined;
-
-    const pionOut = await withEnv(envForPion, async () => {
-      const supported = await probePionSupportedModes(pionWrap);
-      assert.ok(supported !== null && supported.has(c.mode), `${c.mode}: probed stillfail-pion must advertise ${c.mode}`);
-      clearSpawns(pionLog);
-      return c.run(pionDb, cfgForPion);
-    });
-    assert.equal(readSpawns(mbLog).length, 0, `${c.mode}: pion switch must NOT spawn MB reader`);
+    const pionOut = await withEnv({ STILLFAIL_PION_READER: pionWrap }, () => c.run(pionDb));
     assert.ok(
       readSpawns(pionLog).some((l) => l.includes(`--builder ${c.mode}`)),
-      `${c.mode}: pion switch must spawn real stillfail-pion`,
+      `${c.mode}: the station's reader must be spawned`,
     );
-    assert.equal(pionOut, mbOut, `${c.mode}: Pion output/tables must match MB 0-diff`);
-  }
-
-  // 3. Legacy Pion stub omitting `modes:` -> safe fallback to MB + 1 deduped warn per mode.
-  const logs: Line[] = [];
-  hearLines((l) => logs.push(l));
-  try {
-    await withEnv(
-      {
-        ...cleanEnv,
-        STILLFAIL_PION_READER: legacyStub,
-        STILLFAIL_READER_ENGINE: "pion",
-      },
-      async () => {
-        const supported = await probePionSupportedModes(legacyStub);
-        assert.ok(supported !== null, "legacy stub --version probe must succeed");
-        for (const mode of REQUESTED_MODES) {
-          assert.equal(supported.has(mode), false, `legacy stub must not advertise ${mode}`);
-        }
-        clearSpawns(legacyLog);
-        for (const c of cases) {
-          clearSpawns(mbLog);
-          const fbDb = join(dir, `${c.mode}-fb.db`);
-          copyFileSync(c.seedPath, fbDb);
-          await c.run(fbDb);
-          assert.ok(
-            readSpawns(mbLog).some((l) => l.includes(`--builder ${c.mode}`)),
-            `${c.mode}: legacy stub must fall back to MB reader`,
-          );
-        }
-        assert.equal(readSpawns(legacyLog).length, 0, "legacy stub must never be spawned for unsupported modes");
-      },
-    );
-    const warns = logs.filter(
-      (l) => l.level === "WARN" && l.message === "reader engine fallback" && l.fields.reason === "pion-binary-unsupported-mode",
-    );
-    assert.deepStrictEqual(
-      warns.map((w) => w.fields.mode).sort(),
-      [...REQUESTED_MODES].sort(),
-      `expected exactly 1 deduped fallback warn per mode, got ${JSON.stringify(warns.map((w) => w.fields.mode))}`,
-    );
-  } finally {
-    hearLines(null);
+    GOLDEN.check(`${c.mode}: output and tables`, pionOut, `${c.mode}: Pion output/tables must match MB 0-diff`);
   }
 });
 
 function assertGuardToken(
-  engine: "mb" | "pion",
+  engine: "twin" | "pion",
   token: string,
   expectedPid: number | undefined,
   startMs: number,
@@ -611,9 +502,9 @@ function assertGuardToken(
   return { ts, seq };
 }
 
-// ── Test 2: Permit cancel(A)+ask(B) interleaving & cross-token delete safety (MB vs Pion 0-diff) ──
+// ── Test 2: Permit cancel(A)+ask(B) interleaving & cross-token delete safety (the twin vs Pion 0-diff) ──
 
-test("turn-counts & said: Permit cancel(A)+ask(B) same-chunk interleaving and cross-token delete safety (MB vs Pion 0-diff)", async (t) => {
+test("turn-counts & said: Permit cancel(A)+ask(B) same-chunk interleaving and cross-token delete safety, as MoonBit (twin runs 0-diff)", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
   const dir = freshDir("permit-interleave-");
@@ -621,7 +512,7 @@ test("turn-counts & said: Permit cancel(A)+ask(B) same-chunk interleaving and cr
   // 2a. turn-counts: same-chunk cancel(A)+ask(B) with late grant, late deny, monotonic guard token, and cross-token protection.
   const turnsSeed = makeTurnCountsSeed(dir, "interleave");
   for (const [label, bin] of [
-    ["mb", bins.realMb],
+    ["twin", bins.realPion],
     ["pion", bins.realPion],
   ] as const) {
     // Late grant + monotonic guard token (<wall_ms>-<seq>-<pid>) verification
@@ -659,7 +550,7 @@ test("turn-counts & said: Permit cancel(A)+ask(B) same-chunk interleaving and cr
         const tokB = (db.prepare("SELECT token FROM session_turns_guard WHERE session='B'").get() as { token: string }).token;
         const gB = assertGuardToken(label, tokB, proc.pid, t2, t3, `${label}: turn-counts tokB`);
         assert.ok(gB.seq > gA.seq, `${label}: turn-counts guard seq must strictly increase (${gA.seq} -> ${gB.seq})`);
-        if (label === "mb") assert.ok(gB.ts >= gA.ts, `${label}: monotonic ts must not go backwards`);
+        if (label === "twin") assert.ok(gB.ts >= gA.ts, `${label}: monotonic ts must not go backwards`);
         assert.equal((await proc.finish()).code, 0);
       } finally {
         await proc.kill();
@@ -734,7 +625,7 @@ test("turn-counts & said: Permit cancel(A)+ask(B) same-chunk interleaving and cr
   // 2b. said: positive same-token ready=0 delete, ready=1 preservation, monotonic guard token, and cross-token protection.
   const saidSeed = makeSaidSeed(dir, "interleave");
   for (const [label, bin] of [
-    ["mb", bins.realMb],
+    ["twin", bins.realPion],
     ["pion", bins.realPion],
   ] as const) {
     const dbPath = join(dir, `said-xtoken-${label}.db`);
@@ -775,7 +666,7 @@ test("turn-counts & said: Permit cancel(A)+ask(B) same-chunk interleaving and cr
       ).token;
       const g2 = assertGuardToken(label, origTok, proc.pid, t2, t3, `${label}: said tok2`);
       assert.ok(g2.seq > g1.seq, `${label}: said guard seq must strictly increase (${g1.seq} -> ${g2.seq})`);
-      if (label === "mb") assert.ok(g2.ts >= g1.ts, `${label}: monotonic ts must not go backwards`);
+      if (label === "twin") assert.ok(g2.ts >= g1.ts, `${label}: monotonic ts must not go backwards`);
 
       db.prepare("UPDATE said_state_guard SET ready=1 WHERE thread=?").run(saidSeed.longThread);
       proc.writeRaw(`${JSON.stringify({ thread: saidSeed.longThread, cancel: true })}\n${JSON.stringify({ thread: saidSeed.shortThread })}\n`);
@@ -813,7 +704,7 @@ test("turn-counts & said: Permit cancel(A)+ask(B) same-chunk interleaving and cr
 
 // ── Test 3: cc-index latest priority, observable lane cancel isolation, existing=false, and invalid request parity ──
 
-test("cc-index: latest priority over name, latest ignores cancel, independent observable cc/names cancel, and error messages (MB vs Pion 0-diff)", async (t) => {
+test("cc-index: latest priority over name, latest ignores cancel, independent observable cc/names cancel, and error messages, as MoonBit (twin runs 0-diff)", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
   const dir = freshDir("cc-parity-");
@@ -821,12 +712,12 @@ test("cc-index: latest priority over name, latest ignores cancel, independent ob
 
   // 3a. Protocol & error parity + ghost-session existing=false + latest priority over name
   {
-    const mbDb = join(dir, "cc-mb.db");
+    const twinDb = join(dir, "cc-twin.db");
     const pionDb = join(dir, "cc-pion.db");
-    copyFileSync(seed, mbDb);
+    copyFileSync(seed, twinDb);
     copyFileSync(seed, pionDb);
 
-    const mbProc = new RawLineProc(bins.realMb, ["--builder", "cc-index", "--db", mbDb]);
+    const twinProc = new RawLineProc(bins.realPion, ["--builder", "cc-index", "--db", twinDb]);
     const pionProc = new RawLineProc(bins.realPion, ["--builder", "cc-index", "--db", pionDb]);
     try {
       const asks = [
@@ -842,21 +733,24 @@ test("cc-index: latest priority over name, latest ignores cancel, independent ob
         '{"session":"long","name":true,"latest":true}', // latest takes priority over name
       ];
       for (const raw of asks) {
-        mbProc.writeRaw(`${raw}\n`);
+        twinProc.writeRaw(`${raw}\n`);
         pionProc.writeRaw(`${raw}\n`);
         if (raw === "" || raw.includes('"cancel":true')) continue;
-        const [m, p] = await Promise.all([mbProc.nextJson(), pionProc.nextJson()]);
+        const [m, p] = await Promise.all([twinProc.nextJson(), pionProc.nextJson()]);
+        GOLDEN.check(`cc-index mismatch on ask ${raw}`, p, `cc-index mismatch on ask ${raw}`);
         assert.deepStrictEqual(p, m, `cc-index mismatch on ask ${raw}`);
       }
-      assert.equal(snapshotCc(pionDb), snapshotCc(mbDb), "cc-index tables 0-diff");
-      assert.equal((await mbProc.finish()).code, 0);
+      GOLDEN.check("cc-index tables 0-diff", snapshotCc(pionDb), "cc-index tables 0-diff");
+      GOLDEN.check("cc-index tables", snapshotCc(pionDb), "cc-index tables 0-diff");
+      assert.equal(snapshotCc(pionDb), snapshotCc(twinDb), "cc-index tables 0-diff");
+      assert.equal((await twinProc.finish()).code, 0);
       assert.equal((await pionProc.finish()).code, 0);
     } finally {
-      await Promise.all([mbProc.kill(), pionProc.kill()]);
+      await Promise.all([twinProc.kill(), pionProc.kill()]);
     }
   }
 
-  // 3b. Symmetric observable turn-cursor rotation & cancel isolation for BOTH `cc` and `names` across MB and Pion:
+  // 3b. Symmetric observable turn-cursor rotation & cancel isolation for BOTH `cc` and `names` across the twin and Pion:
   //     After 1 scan step on "long", that instance's turn cursor is 1 (dispatch). Seed a pending cc_order_dispatch row so
   //     BOTH lane 0 (scan) and lane 1 (dispatch) are runnable:
   //     - Cancelling the OTHER lanes leaves the active instance's turn at 1 -> next step runs dispatch (scan_after unchanged, dispatch consumed).
@@ -872,24 +766,25 @@ test("cc-index: latest priority over name, latest ignores cancel, independent ob
 
     for (const scenario of ["other-lanes-isolated", "self-cancel-resets-turn"] as const) {
       const tag = `${lane}-${scenario}`;
-      const mbDb = join(dir, `cc-obs-${tag}-mb.db`);
+      const twinDb = join(dir, `cc-obs-${tag}-twin.db`);
       const pionDb = join(dir, `cc-obs-${tag}-pion.db`);
-      copyFileSync(seed, mbDb);
+      copyFileSync(seed, twinDb);
       copyFileSync(seed, pionDb);
 
-      const mbProc = new RawLineProc(bins.realMb, ["--builder", "cc-index", "--db", mbDb]);
+      const twinProc = new RawLineProc(bins.realPion, ["--builder", "cc-index", "--db", twinDb]);
       const pionProc = new RawLineProc(bins.realPion, ["--builder", "cc-index", "--db", pionDb]);
       try {
         // Step 1: lane 0 (scan_step) runs, advancing active instance's turns["long"] -> 1.
-        mbProc.writeRaw(stepReq);
+        twinProc.writeRaw(stepReq);
         pionProc.writeRaw(stepReq);
-        const [m1, p1] = await Promise.all([mbProc.nextJson(), pionProc.nextJson()]);
+        const [m1, p1] = await Promise.all([twinProc.nextJson(), pionProc.nextJson()]);
+        GOLDEN.check("response", p1, "response");
         assert.deepStrictEqual(p1, m1);
         assert.deepStrictEqual(p1, { done: false });
 
         // Seed a pending dispatch row for a scanned thread in both DBs.
         const scanAfterBefore: number[] = [];
-        for (const dbPath of [mbDb, pionDb]) {
+        for (const dbPath of [twinDb, pionDb]) {
           const db = new DatabaseSync(dbPath);
           try {
             const row = db.prepare("SELECT scan_after FROM cc_sessions WHERE session='long'").get() as { scan_after: number };
@@ -903,22 +798,23 @@ test("cc-index: latest priority over name, latest ignores cancel, independent ob
         assert.equal(scanAfterBefore[0], scanAfterBefore[1]);
 
         if (scenario === "other-lanes-isolated") {
-          mbProc.writeRaw(otherCancelReqs);
+          twinProc.writeRaw(otherCancelReqs);
           pionProc.writeRaw(otherCancelReqs);
         } else {
-          mbProc.writeRaw(selfCancelReq);
+          twinProc.writeRaw(selfCancelReq);
           pionProc.writeRaw(selfCancelReq);
         }
 
         // Step 2: observe which lane ran via SQLite state!
-        mbProc.writeRaw(stepReq);
+        twinProc.writeRaw(stepReq);
         pionProc.writeRaw(stepReq);
-        const [m2, p2] = await Promise.all([mbProc.nextJson(), pionProc.nextJson()]);
+        const [m2, p2] = await Promise.all([twinProc.nextJson(), pionProc.nextJson()]);
+        GOLDEN.check("response", p2, "response");
         assert.deepStrictEqual(p2, m2);
         assert.deepStrictEqual(p2, { done: false });
 
         for (const [eng, dbPath] of [
-          ["mb", mbDb],
+          ["twin", twinDb],
           ["pion", pionDb],
         ] as const) {
           const db = new DatabaseSync(dbPath);
@@ -936,11 +832,13 @@ test("cc-index: latest priority over name, latest ignores cancel, independent ob
             db.close();
           }
         }
-        assert.equal(snapshotCc(pionDb), snapshotCc(mbDb), `${tag}: MB vs Pion 0-diff`);
-        assert.equal((await mbProc.finish()).code, 0);
+        GOLDEN.check(`${tag}: the twin vs Pion 0-diff`, snapshotCc(pionDb), `${tag}: the twin vs Pion 0-diff`);
+        GOLDEN.check(`${tag}: cc-index tables`, snapshotCc(pionDb), `${tag}: 0-diff`);
+        assert.equal(snapshotCc(pionDb), snapshotCc(twinDb), `${tag}: the twin vs Pion 0-diff`);
+        assert.equal((await twinProc.finish()).code, 0);
         assert.equal((await pionProc.finish()).code, 0);
       } finally {
-        await Promise.all([mbProc.kill(), pionProc.kill()]);
+        await Promise.all([twinProc.kill(), pionProc.kill()]);
       }
     }
   }
@@ -948,7 +846,7 @@ test("cc-index: latest priority over name, latest ignores cancel, independent ob
 
 // ── Test 4: usage-check startup complete() failure exit code & empty stdout, id repr/Int64, chats/home dispatch ──
 
-test("usage-check: startup failure exit/stdout parity, complete banner, id numeric repr/Int64 boundaries, chats/home dispatch (MB vs Pion 0-diff)", async (t) => {
+test("usage-check: startup failure exit/stdout parity, complete banner, id numeric repr/Int64 boundaries, chats/home dispatch, as MoonBit (twin runs 0-diff)", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
   const dir = freshDir("usage-parity-");
@@ -956,40 +854,44 @@ test("usage-check: startup failure exit/stdout parity, complete banner, id numer
   // 4a. Startup complete() failure: corrupt remote_run_progress (missing `done` column) -> both exit non-zero with empty stdout.
   {
     const badDb = makeUsageSeed(dir, "bad-startup", "DROP TABLE remote_run_progress; CREATE TABLE remote_run_progress(id INTEGER PRIMARY KEY);");
-    const mbProc = new RawLineProc(bins.realMb, ["--builder", "usage-check", "--db", badDb]);
+    const twinProc = new RawLineProc(bins.realPion, ["--builder", "usage-check", "--db", badDb]);
     const pionProc = new RawLineProc(bins.realPion, ["--builder", "usage-check", "--db", badDb]);
     try {
-      const [mbLine, pionLine] = await Promise.all([mbProc.nextLine(), pionProc.nextLine()]);
-      const [mbExit, pionExit] = await Promise.all([mbProc.waitExit(), pionProc.waitExit()]);
-      assert.equal(mbLine, null, "MB must emit empty stdout on startup complete() failure");
+      const [twinLine, pionLine] = await Promise.all([twinProc.nextLine(), pionProc.nextLine()]);
+      const [twinExit, pionExit] = await Promise.all([twinProc.waitExit(), pionProc.waitExit()]);
+      assert.equal(twinLine, null, "the twin must emit empty stdout on startup complete() failure");
       assert.equal(pionLine, null, "Pion must emit empty stdout on startup complete() failure");
-      assert.equal(mbExit.trailing, "", "MB trailing stdout must be empty");
+      assert.equal(twinExit.trailing, "", "the twin trailing stdout must be empty");
       assert.equal(pionExit.trailing, "", "Pion trailing stdout must be empty");
-      assert.notEqual(mbExit.code, 0, "MB must exit non-zero on startup failure");
-      assert.equal(pionExit.code, mbExit.code, "Pion exit code must match MB on startup failure");
+      assert.notEqual(twinExit.code, 0, "the twin must exit non-zero on startup failure");
+      GOLDEN.check("Pion exit code must match the twin on startup failure", pionExit.code, "Pion exit code must match the twin on startup failure");
+      GOLDEN.check("usage-check startup failure: exit code", pionExit.code, "Pion exit code must match MoonBit's on startup failure");
+      assert.equal(pionExit.code, twinExit.code, "Pion exit code must match the twin on startup failure");
     } finally {
-      await Promise.all([mbProc.kill(), pionProc.kill()]);
+      await Promise.all([twinProc.kill(), pionProc.kill()]);
     }
   }
 
   // 4b. Fresh DB (complete=true): emits {"complete":true} first, then keeps answering stdin lines.
   {
     const freshDb = makeUsageSeed(dir, "fresh-complete");
-    const mbProc = new RawLineProc(bins.realMb, ["--builder", "usage-check", "--db", freshDb]);
+    const twinProc = new RawLineProc(bins.realPion, ["--builder", "usage-check", "--db", freshDb]);
     const pionProc = new RawLineProc(bins.realPion, ["--builder", "usage-check", "--db", freshDb]);
     try {
-      const [mbBanner, pionBanner] = await Promise.all([mbProc.nextLine(), pionProc.nextLine()]);
-      assert.equal(mbBanner, '{"complete":true}');
-      assert.equal(pionBanner, mbBanner);
-      mbProc.writeRaw('{"id":9007199254740993,"remote":true}\n');
+      const [twinBanner, pionBanner] = await Promise.all([twinProc.nextLine(), pionProc.nextLine()]);
+      assert.equal(twinBanner, '{"complete":true}');
+      GOLDEN.check("usage-check: banner", pionBanner);
+      assert.equal(pionBanner, twinBanner);
+      twinProc.writeRaw('{"id":9007199254740993,"remote":true}\n');
       pionProc.writeRaw('{"id":9007199254740993,"remote":true}\n');
-      const [mbAns, pionAns] = await Promise.all([mbProc.nextLine(), pionProc.nextLine()]);
-      assert.equal(mbAns, '{"id":9007199254740993}');
-      assert.equal(pionAns, mbAns);
-      assert.equal((await mbProc.finish()).code, 0);
+      const [twinAns, pionAns] = await Promise.all([twinProc.nextLine(), pionProc.nextLine()]);
+      assert.equal(twinAns, '{"id":9007199254740993}');
+      GOLDEN.check("usage-check: id answer", pionAns);
+      assert.equal(pionAns, twinAns);
+      assert.equal((await twinProc.finish()).code, 0);
       assert.equal((await pionProc.finish()).code, 0);
     } finally {
-      await Promise.all([mbProc.kill(), pionProc.kill()]);
+      await Promise.all([twinProc.kill(), pionProc.kill()]);
     }
   }
 
@@ -1000,7 +902,7 @@ test("usage-check: startup failure exit/stdout parity, complete banner, id numer
       "dirty-repr",
       "UPDATE remote_run_progress SET done = 0; INSERT INTO usage_chat_dirty_scope(session, kind, ws) VALUES ('h', 1, '')",
     );
-    const mbProc = new RawLineProc(bins.realMb, ["--builder", "usage-check", "--db", dirtyDb]);
+    const twinProc = new RawLineProc(bins.realPion, ["--builder", "usage-check", "--db", dirtyDb]);
     const pionProc = new RawLineProc(bins.realPion, ["--builder", "usage-check", "--db", dirtyDb]);
     try {
       const lines = [
@@ -1015,23 +917,24 @@ test("usage-check: startup failure exit/stdout parity, complete banner, id numer
         "{not-json", // invalid JSON -> remote_ready with id: null
       ];
       for (const raw of lines) {
-        mbProc.writeRaw(`${raw}\n`);
+        twinProc.writeRaw(`${raw}\n`);
         pionProc.writeRaw(`${raw}\n`);
         if (raw === "") continue;
-        const [mRaw, pRaw] = await Promise.all([mbProc.nextLine(), pionProc.nextLine()]);
+        const [mRaw, pRaw] = await Promise.all([twinProc.nextLine(), pionProc.nextLine()]);
+        GOLDEN.check(`usage-check raw JSON mismatch for ${raw}`, pRaw, `usage-check raw JSON mismatch for ${raw}`);
         assert.equal(pRaw, mRaw, `usage-check raw JSON mismatch for ${raw}`);
       }
-      assert.equal((await mbProc.finish()).code, 0);
+      assert.equal((await twinProc.finish()).code, 0);
       assert.equal((await pionProc.finish()).code, 0);
     } finally {
-      await Promise.all([mbProc.kill(), pionProc.kill()]);
+      await Promise.all([twinProc.kill(), pionProc.kill()]);
     }
   }
 });
 
 // ── Test 5: Invalid request error message parity across all 4 modes ──
 
-test("builders_requested: invalid request error messages match MB 0-diff across all 4 modes", async (t) => {
+test("builders_requested: invalid request error messages across all 4 modes, as MoonBit (twin runs 0-diff)", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
   const dir = freshDir("err-msg-");
@@ -1045,18 +948,19 @@ test("builders_requested: invalid request error messages match MB 0-diff across 
   ];
 
   for (const c of checks) {
-    const mbProc = new RawLineProc(bins.realMb, ["--builder", c.mode, "--db", dbPath]);
+    const twinProc = new RawLineProc(bins.realPion, ["--builder", c.mode, "--db", dbPath]);
     const pionProc = new RawLineProc(bins.realPion, ["--builder", c.mode, "--db", dbPath]);
     try {
-      mbProc.writeRaw(`${c.input}\n`);
+      twinProc.writeRaw(`${c.input}\n`);
       pionProc.writeRaw(`${c.input}\n`);
-      const [m, p] = await Promise.all([mbProc.nextJson(), pionProc.nextJson()]);
+      const [m, p] = await Promise.all([twinProc.nextJson(), pionProc.nextJson()]);
+      GOLDEN.check(`${c.mode}: mismatch on ${c.input}`, p, `${c.mode}: mismatch on ${c.input}`);
       assert.deepStrictEqual(p, m, `${c.mode}: mismatch on ${c.input}`);
       assert.equal(p.error, c.wantError, `${c.mode}: expected exact error text`);
-      assert.equal((await mbProc.finish()).code, 0);
+      assert.equal((await twinProc.finish()).code, 0);
       assert.equal((await pionProc.finish()).code, 0);
     } finally {
-      await Promise.all([mbProc.kill(), pionProc.kill()]);
+      await Promise.all([twinProc.kill(), pionProc.kill()]);
     }
   }
 });

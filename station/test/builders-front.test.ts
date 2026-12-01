@@ -1,44 +1,34 @@
-// Wave 7 Sub-Wave 7.1 (`W7-A`) dual-engine MB vs Pion E2E parity suite for `--builder forward` and `--builder mesh`.
-// Zero `setTimeout` sleeps: 100% event/Promise driven.
-// Asserts `realpathSync(mbBin) !== realpathSync(pionBin)` and `--version` advertises `forward` and `mesh`.
+// `stillfail-pion --builder forward` and `--builder mesh` (the launcher's front) end to end, each held to the same
+// contract MoonBit's front was. Zero `setTimeout` sleeps: 100% event/Promise driven. `--version` advertises both.
 
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { Front, withFront } from "../src/mesh/front.ts";
 import type { Endpoint, Mesh, Stream } from "../src/mesh/native.ts";
-import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest, resolveReaderSelection } from "../src/read/mb-reader.ts";
-import { READER_MODES, readerModeEnvKey, resolveReaderEngine } from "../src/read/reader-select.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
-function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = pionBinary();
+function resolvePion(t: { skip: (msg: string) => void }): string | null {
   const explicitPion = pinnedPion();
-  const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
   const realPion = pionBinary();
-
-  if (realMb === null) {
-    if (process.env.CI || requireDual) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return null;
-  }
-  if (explicitPion || requireDual) {
-    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion ?? "unset"}) but resolved to null`);
+  if (explicitPion) {
+    assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI");
     t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
-  assert.notEqual(realpathSync(realMb), realpathSync(realPion), "MB and Pion binaries must be distinct files");
   const ver = execFileSync(realPion, ["--version"], { encoding: "utf8" });
   assert.match(ver, /modes:[^\n]*\bforward\b/, `Pion --version must advertise forward: ${ver}`);
   assert.match(ver, /modes:[^\n]*\bmesh\b/, `Pion --version must advertise mesh: ${ver}`);
-  return { mb: realMb, pion: realPion };
+  return realPion;
 }
 
 const dirs: string[] = [];
@@ -555,86 +545,14 @@ async function runMeshParity(bin: string, label: string) {
   }
 }
 
-test("W7-A dual-engine forward parity: MB vs Pion (pipe, half-close, unreachable->recovered target, --listen-fd)", { timeout: 60_000 }, async (t) => {
-  const bins = resolveDualBinaries(t);
-  if (!bins) return;
-  await runForwardParity(bins.mb);
-  await runForwardParity(bins.pion);
+test("forward: pipe, half-close, unreachable->recovered target, --listen-fd", { timeout: 60_000 }, async (t) => {
+  const pion = resolvePion(t);
+  if (!pion) return;
+  await runForwardParity(pion);
 });
 
-test("W7-A dual-engine mesh parity: MB vs Pion (bind, ALPN, wrong-key, lone-surrogate, dscp 10.0, EOF part, rebind, fixed_port, routing, giveUp, stdin EOF)", { timeout: 60_000 }, async (t) => {
-  const bins = resolveDualBinaries(t);
-  if (!bins) return;
-  await runMeshParity(bins.mb, "mb");
-  await runMeshParity(bins.pion, "pion");
-});
-
-test("READER_MODES mesh resolves to Pion with STILLFAIL_READER_MESH while forward remains unwired", async (t) => {
-  const bins = resolveDualBinaries(t);
-  if (!bins) return;
-  resetReaderSelectionStateForTest();
-  assert.equal(READER_MODES.forward.pionImplemented, false);
-  assert.equal(READER_MODES.mesh.pionImplemented, true);
-  assert.equal(readerModeEnvKey("forward"), "STILLFAIL_READER_FORWARD");
-  assert.equal(readerModeEnvKey("mesh"), "STILLFAIL_READER_MESH");
-
-  const supported = await probePionSupportedModes(bins.pion);
-  assert.ok(supported !== null, "Pion --version capability probe must succeed");
-  assert.equal(supported.has("forward"), true);
-  assert.equal(supported.has("mesh"), true);
-
-  // Default (no env or config) stays on MB.
-  const defMesh = resolveReaderSelection("mesh", { config: undefined, env: {} });
-  assert.equal(defMesh.engine, "mb");
-  assert.equal(defMesh.primaryBinary, bins.mb);
-  assert.equal(defMesh.selection.fallback, false);
-
-  // forward has no production spawner so pionImplemented stays false (falls back to MB).
-  const envForward = resolveReaderSelection("forward", {
-    config: undefined,
-    env: { STILLFAIL_READER_FORWARD: "pion" },
-  });
-  assert.equal(envForward.engine, "mb");
-  assert.equal(envForward.primaryBinary, bins.mb);
-  assert.equal(envForward.selection.fallback, true);
-  assert.equal(envForward.selection.reason, "pion-mode-unimplemented");
-
-  // Explicit STILLFAIL_READER_MESH selects Pion for mesh.
-  const envMesh = resolveReaderSelection("mesh", {
-    config: undefined,
-    env: { STILLFAIL_READER_MESH: "pion" },
-  });
-  assert.equal(envMesh.engine, "pion");
-  assert.equal(envMesh.primaryBinary, bins.pion);
-  assert.equal(envMesh.selection.source, "env");
-  assert.equal(envMesh.selection.fallback, false);
-
-  // config.readers.mesh selects Pion, and STILLFAIL_READER_MESH=mb rolls back over config.
-  const cfgMesh = resolveReaderSelection("mesh", {
-    config: { readers: { mesh: "pion" } },
-    env: {},
-  });
-  assert.equal(cfgMesh.engine, "pion");
-  assert.equal(cfgMesh.primaryBinary, bins.pion);
-  assert.equal(cfgMesh.selection.source, "config");
-
-  const rollbackMesh = resolveReaderSelection("mesh", {
-    config: { readers: { mesh: "pion" } },
-    env: { STILLFAIL_READER_MESH: "mb" },
-  });
-  assert.equal(rollbackMesh.engine, "mb");
-  assert.equal(rollbackMesh.primaryBinary, bins.mb);
-  assert.equal(rollbackMesh.selection.source, "env");
-
-  // Shadow remains forbidden for network-binding forward & mesh modes.
-  for (const mode of ["forward", "mesh"] as const) {
-    const shadow = resolveReaderEngine(mode, {
-      config: { readers: { [mode]: "shadow" } },
-      env: {},
-      hasPionBinary: true,
-    });
-    assert.equal(shadow.engine, "mb");
-    assert.equal(shadow.fallback, true);
-    assert.equal(shadow.reason, "shadow-forbidden");
-  }
+test("mesh front: bind, ALPN, wrong-key, lone-surrogate, dscp 10.0, EOF part, rebind, fixed_port, routing, giveUp, stdin EOF", { timeout: 60_000 }, async (t) => {
+  const pion = resolvePion(t);
+  if (!pion) return;
+  await runMeshParity(pion, "pion");
 });
