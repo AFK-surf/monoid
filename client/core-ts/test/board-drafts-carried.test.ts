@@ -15,7 +15,7 @@ import { handlers } from "../src/core/execute.ts";
 import { CoreError } from "../src/error.ts";
 import { isGoneDraft } from "../src/board-drafts.ts";
 import { type BoardDraftViews, draftKey, heldOf, install } from "../src/views/board-drafts.ts";
-import { startHarness } from "./mb-harness.ts";
+import { startHarness } from "./harness.ts";
 
 const WS = "ws";
 const ME = { sub: "s1", email: "a@x.com", name: "阿一" };

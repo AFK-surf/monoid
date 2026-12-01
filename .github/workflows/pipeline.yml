@@ -39,10 +39,11 @@ env:
   # budget with reader/pion-reader, and neither desktop-build nor check-mac waits on them.
   BRANCH_MAC_SHELL_STATION: shell-apple-station:darwin-arm64
   BRANCH_MAC_STATION_PION: station-pion:darwin-arm64
-  # The tests' MoonBit program (every package's harness, kept out of the reader: station/mb/src/reader_harness), which
-  # only check-station runs, built beside natives in a job of its own (natives-harness), never in natives' list: there
-  # it would hold every job that waits for the readers, and a branch missing only reader:linux-x64 off ubuntu-24.04.
-  BRANCH_HARNESS: reader-harness:linux-x64
+  # The tests' programs: MoonBit's (every package's harness, kept out of the reader: station/mb/src/reader_harness),
+  # which only check-station runs, and Pion's stand-in station (pion/station-test-harness), which only check-core runs,
+  # built beside natives in a job of their own (natives-harness), never in natives' list: there they would hold every
+  # job that waits for the readers, and a branch missing only reader:linux-x64 off ubuntu-24.04.
+  BRANCH_HARNESS: reader-harness:linux-x64 pion-harness:linux-x64
 jobs:
   plan:
     # Trusted repository pushes only. Never add pull_request or pull_request_target here:
@@ -144,9 +145,9 @@ jobs:
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all_linux=$(non_apple)
-            missing=$(printf '%s\n' $all_linux | grep -vE '^(pion-)?reader:win32-x64$|^station-pion:win32-x64$|^reader-harness:' || true)
+            missing=$(printf '%s\n' $all_linux | grep -vE '^(pion-)?reader:win32-x64$|^station-pion:win32-x64$|^(reader|pion)-harness:' || true)
             missing_win=$(printf '%s\n' $all_linux | grep -E '^(pion-)?reader:win32-x64$|^station-pion:win32-x64$' || true)
-            missing_harness=$(printf '%s\n' $all_linux | grep '^reader-harness:' || true)
+            missing_harness=$(printf '%s\n' $all_linux | grep -E '^(reader|pion)-harness:' || true)
             all_mac=$(apple)
             missing_mac=$(printf '%s\n' $all_mac | grep -vE '^(pion-)?reader:darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' || true)
             missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^(pion-)?reader:darwin-arm64$' || true)
@@ -167,8 +168,11 @@ jobs:
             fi
             if grep -qE '^station_tests=true$' "$RUNNER_TEMP/plan"; then missing_want="$missing_want pion-reader:linux-x64"; fi
             missing=$(pick $missing_want)
-            if grep -qE '^(station_tests|core_tests|side_core)=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS)
-            else missing_harness=""; fi
+            # (MoonBit's for the station's tests, Pion's for the core's)
+            harness_want=""
+            if grep -qE '^station_tests=true$' "$RUNNER_TEMP/plan"; then harness_want="reader-harness:linux-x64"; fi
+            if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then harness_want="$harness_want pion-harness:linux-x64"; fi
+            missing_harness=$(pick $harness_want)
             if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then missing_mac=$(pick $BRANCH_MAC_NATIVES)
             else missing_mac=""; fi
             if grep -qE '^(check_mac|station)=true$' "$RUNNER_TEMP/plan"; then missing_mac_reader=$(pick $BRANCH_MAC_READER)
@@ -559,13 +563,13 @@ jobs:
         with: { tools: mbc }
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ env.PARTS }}" }
-      - if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')
+      - if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:') || contains(env.PARTS, 'pion-harness:')
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
       - id: pion-cas
-        if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')
+        if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:') || contains(env.PARTS, 'pion-harness:')
         uses: ./.github/actions/pion-cas
         with: { slot: "natives-${{ env.TARGET }}" }
       - uses: actions/cache@v4

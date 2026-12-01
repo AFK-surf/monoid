@@ -1,6 +1,6 @@
 // A workspace's rigs (src/rigs.ts, a station that only runs tasks): what the stations say of them merged into the `rigs` topic; a rig added
 // by a command that names its person's own lock; and what that person signs here (a chat's grant, one taken back,
-// 免批准) taken by the rig itself (station/mb/src/rigs_mode/grants.mbt via stillfail-reader-harness), which checks it against the lock it pinned.
+// 免批准) taken by the rig itself (pion/station-main/packages/station_rig/src/grants.pion via stillfail-pion-harness), which checks it against the lock it pinned.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +19,7 @@ import { Runner } from "../src/runtime.ts";
 import { StationAddr } from "../src/station/addr.ts";
 import { FakeHost } from "../src/testing.ts";
 import { sha256 } from "../src/util.ts";
-import { startHarness } from "./mb-harness.ts";
+import { startHarness } from "./harness.ts";
 
 const harness = startHarness("harness-rigs");
 after(() => harness.close());

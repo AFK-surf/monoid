@@ -30,7 +30,7 @@ import { handOver, handOverState, held, inForceOf, lockView, pendingHeld, read }
 import { serveTrusted, tryOne } from "../src/views/pair.ts";
 import { pipe } from "./lock-rig.ts";
 import { jsonResponse } from "../src/testing.ts";
-import { MbLockStation } from "./mb-lock-station.ts";
+import { LockStation } from "./lock-station.ts";
 import { stationLater } from "./station-fixture.ts";
 import { type Opts, T0, admitted, asTheChain, d4Core, d4Station, hello, movedAt, onLog, setUp, silent, takeChain } from "./lock-handover-world.ts";
 
@@ -204,7 +204,7 @@ test("a member the chain named with only a web page, after the move: their first
 
 /// The workspace's stations meeting: each given what the other keeps of the chain (as another keeper's, so the fork
 /// choice decides), of the person logs and of the bodies.
-async function meet(a: MbLockStation, b: MbLockStation) {
+async function meet(a: LockStation, b: LockStation) {
   for (const [x, y] of [[a, b], [b, a]] as const) for (const [g, es] of await x.personChainsEvery()) await y.personChainsKeep(g, es, "ws");
   const ka = await a.lockKept(null), kb = await b.lockKept(null);
   await a.keepLock(kb, null, true);
@@ -259,7 +259,7 @@ for (const wins of ["bob", "this device"] as const) {
         assert.equal(res.ok && res.viewer.role, role, `${sub}'s device let in`);
       }
     }
-    const mine = async (c: MbLockStation) => (await c.lockKept(null)).filter((e) => e.kind === "moved" && e.sig.key === w.signer.id).length;
+    const mine = async (c: LockStation) => (await c.lockKept(null)).filter((e) => e.kind === "moved" && e.sig.key === w.signer.id).length;
     assert.deepEqual([await mine(a), await mine(b)], [1, 1], "this device's moved signed once");
     assert.ok(!pendingHeld(w.inner, "ws").some((x) => x.entry.kind === "moved"), "no moved pending here");
     silent(w);

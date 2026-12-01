@@ -1,9 +1,10 @@
-// Shared JSON-RPC client for the MoonBit `harness-lock` builder (`station/mb/src/reader_harness/cloud_lock.mbt`).
-// Zero `station/src/` imports: drives real `@cloud_lock.Cloud`, `@cloud_lock.DeviceBuilds`, and `@gate.Keeper` over
-// `./mb-harness.ts`, passing the test clock's current `nowMs` on every RPC so virtual time stays in lockstep.
+// Shared JSON-RPC client for the stand-in station's `harness-lock` (`./harness.ts`: MoonBit's
+// station/mb/src/reader_harness/cloud_lock.mbt, or Pion's pion/station-test-harness/packages/station_core_harness/src/
+// lock.pion). Zero `station/src/` imports: drives a station's real lock keeping, its `/lock` routes and member
+// admission, passing the test clock's current `nowMs` on every RPC so virtual time stays in lockstep.
 import { after } from "node:test";
 import type { Entry as StationEntry, LockState } from "../../../shared/lock.ts";
-import { type HarnessClient, startHarness } from "./mb-harness.ts";
+import { type HarnessClient, startHarness } from "./harness.ts";
 
 let shared: HarnessClient | null = null;
 
@@ -74,7 +75,7 @@ export interface BringableLog {
   readonly app?: { base: { hex: string } };
 }
 
-export class MbLockStation {
+export class LockStation {
   readonly handle: number;
   readonly data: string;
   private readonly clock: () => number;
@@ -85,9 +86,9 @@ export class MbLockStation {
     this.clock = clock;
   }
 
-  static async create(data: string, state: Record<string, unknown>, clock: () => number): Promise<MbLockStation> {
+  static async create(data: string, state: Record<string, unknown>, clock: () => number): Promise<LockStation> {
     const out = await lockHarness().call<{ handle: number }>("create", { data, state, nowMs: clock() });
-    return new MbLockStation(out.handle, data, clock);
+    return new LockStation(out.handle, data, clock);
   }
 
   private call<T = any>(op: string, params: Record<string, unknown> = {}): Promise<T> {

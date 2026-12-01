@@ -22,7 +22,7 @@ import { OTHERS_WAIT_MS, PresetViews, carryAll, install, likedKey, presetProject
 import { overview } from "./station-fixture.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
-import { startHarness } from "./mb-harness.ts";
+import { startHarness } from "./harness.ts";
 
 const WS = "ws";
 const ME = { sub: "s1", email: "a@x.com", name: "阿一" };
@@ -85,7 +85,7 @@ function served(handlePromise: Promise<number>, told: string[] | null, viewer: V
 }
 
 /// A station of today, on its own code: its presets in a folder of its own, its stars in memory,
-/// and its per-user `/preset-projects` (served by Node Station; frozen `reader-harness` predates it).
+/// and its per-user `/preset-projects` (played here: the stand-in station answers no route of it).
 function station(id: string): Rig {
   const home = mkdtempSync(join(tmpdir(), "prc-home-"));
   const repos = mkdtempSync(join(tmpdir(), "prc-repos-"));

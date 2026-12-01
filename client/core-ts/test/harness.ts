@@ -1,5 +1,8 @@
-// Line-delimited JSON-RPC client for the MoonBit test harness (`stillfail-reader-harness`, `--builder harness-*`).
-// Zero `station/` imports: resolves the binary from STILLFAIL_MB_HARNESS or station/mb/_build/ and fails loudly if absent.
+// Line-delimited JSON-RPC client for the core tests' stand-in station (`--builder harness-*`): the Pion
+// `stillfail-pion-harness` (pion/station-test-harness/packages/station_core_harness) for `harness-rigs`, and the
+// station's own Node code in this process (./node-station.ts) for `harness-lock` and `harness-core-routes`, each
+// answering the same ops. Resolves the Pion binary from STILLFAIL_PION_HARNESS or its build directory and fails loudly
+// if absent.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +10,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { onFlush } from "../src/testing.ts";
+import { nodeStation } from "./node-station.ts";
 
 const HOST_TARGET: Record<string, string> = {
   "darwin-arm64": "darwin-arm64",
@@ -16,15 +20,15 @@ const HOST_TARGET: Record<string, string> = {
 };
 
 export function harnessBinary(): string {
-  const fromEnv = process.env.STILLFAIL_MB_HARNESS;
+  const fromEnv = process.env.STILLFAIL_PION_HARNESS;
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
   const suffix = HOST_TARGET[`${process.platform}-${process.arch}`];
   const local = suffix
-    ? fileURLToPath(new URL(`../../../station/mb/_build/stillfail-reader-harness-${suffix}`, import.meta.url))
+    ? fileURLToPath(new URL(`../../../pion/station-test-harness/_build/stillfail-pion-harness-${suffix}`, import.meta.url))
     : undefined;
   if (local && existsSync(local)) return local;
   throw new Error(
-    "stillfail-reader-harness binary not found; build it with `bash station/mb/build.sh --harness` or run via `node scripts/native.ts run reader-harness -- ...`",
+    "stillfail-pion-harness binary not found; build it with `bash pion/station-test-harness/build.sh --core` or run via `node scripts/native.ts run pion-harness -- ...`",
   );
 }
 
@@ -34,8 +38,10 @@ export interface HarnessClient {
 }
 
 export function startHarness(builder: string): HarnessClient {
+  const here = nodeStation(builder);
+  if (here !== null) return inProcess(builder, here);
   const binary = harnessBinary();
-  const shellDir = mkdtempSync(join(tmpdir(), "core-mb-harness-"));
+  const shellDir = mkdtempSync(join(tmpdir(), "core-harness-"));
   const child = spawn(binary, ["--builder", builder, "--shell-dir", shellDir], {
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -134,6 +140,29 @@ export function startHarness(builder: string): HarnessClient {
       } finally {
         rmSync(shellDir, { recursive: true, force: true });
       }
+    },
+  };
+}
+
+/// A stand-in answered in this process: each call settles as a line's answer would, tracked for `flush` the same way.
+function inProcess(builder: string, answer: (op: string, params: Record<string, unknown>) => Promise<unknown>): HarnessClient {
+  let closed = false;
+  const pending = new Set<Promise<unknown>>();
+  const offFlush = onFlush(() => {
+    if (pending.size === 0) return Promise.resolve(false);
+    return Promise.allSettled([...pending]).then(() => true);
+  });
+  return {
+    call<T = any>(op: string, params: Record<string, unknown> = {}): Promise<T> {
+      if (closed) return Promise.reject(new Error(`harness (${builder}) already closed`));
+      const p = Promise.resolve().then(() => answer(op, params));
+      pending.add(p);
+      void p.then(() => pending.delete(p), () => pending.delete(p));
+      return p as Promise<T>;
+    },
+    async close(): Promise<void> {
+      closed = true;
+      offFlush();
     },
   };
 }

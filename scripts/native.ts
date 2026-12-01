@@ -241,6 +241,14 @@ const STATION_PION_INPUTS = [
   ":(exclude,glob)pion/base/packages/base_codec/**/AGENTS.md",
   ":(exclude,glob)pion/base/packages/base_codec/**/README.md",
 ];
+/// The core tests' stand-in station in Pion (`stillfail-pion-harness`): the full station's packages it drives and its own.
+const PION_HARNESS_INPUTS = [
+  ...STATION_PION_INPUTS,
+  "pion/station-test-harness/build.sh",
+  "pion/station-test-harness/pion.toml",
+  "pion/station-test-harness/pion.lock",
+  "pion/station-test-harness/packages/station_core_harness",
+];
 const readerRecipe = (t: Target) => ({ moon: "native release", shell: t === "darwin-arm64" ? key("shell-apple", t) : key("shell-station", t) });
 type Target = "darwin-arm64" | "linux-x64" | "linux-arm64" | "win32-x64" | "wasm32" | "android-arm64" | "ios-arm64" | "ios-sim-arm64";
 type Part = {
@@ -637,6 +645,29 @@ const PARTS: Record<string, Part> = {
       const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
       for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "ZIG_BIN"]) delete env[k];
       run("bash", [join(ROOT, "pion/station-main/scripts/build.sh"), t, join(out, exe("stillfail-station-pion")(t))], { env });
+    },
+  },
+  // The core tests' stand-in station in Pion (pion/station-test-harness/packages/station_core_harness, `--builder
+  // harness-*`): the station's own Pion code driven over line JSON by client/core-ts/test/harness.ts, built as
+  // station-pion is (build.sh --core), for this machine's tests and CI's check-core alone.
+  "pion-harness": {
+    files: (t) => [exe("stillfail-pion-harness")(t)],
+    targets: ["darwin-arm64", "linux-x64"],
+    publish: ["linux-x64"],
+    env: "STILLFAIL_PION_HARNESS",
+    rust: false,
+    inputs: PION_HARNESS_INPUTS,
+    recipe: (t) => ({ pionHarness: "native release", shell: t === "darwin-arm64" ? key("shell-apple-station", t) : key("shell-station", t) }),
+    build(t, out) {
+      const mac = osPlatform() === "darwin" && osArch() === "arm64";
+      const linux = osPlatform() === "linux" && osArch() === "x64";
+      if (!mac && !(linux && t !== "darwin-arm64")) {
+        throw new Error(`the pion harness for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
+      }
+      const shell = ensure(t === "darwin-arm64" ? "shell-apple-station" : "shell-station", t);
+      const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
+      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "ZIG_BIN"]) delete env[k];
+      run("bash", [join(ROOT, "pion/station-test-harness/build.sh"), "--core", t, join(out, exe("stillfail-pion-harness")(t))], { env });
     },
   },
   // The tests' program beside it (station/mb/src/reader_harness: every package's harness, `--builder harness-*`, which
@@ -2392,8 +2423,8 @@ async function main(argv: string[]) {
       mkdirSync(join(work, "natives"), { recursive: true });
       let any = false;
       try {
-        // (not the tests' program, reader-harness: only check-station runs it, from the release)
-        const parts = ours().filter(([p]) => p !== "reader-harness").map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
+        // (not the tests' programs, reader-harness and pion-harness: only check-station and check-core run them, from the release)
+        const parts = ours().filter(([p]) => p !== "reader-harness" && p !== "pion-harness").map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
         // (the store asked 8 at a time, and the release once for all it lacks, by its API: each asked in turn, a HEAD
         // a part for the release, was ~45 s of the job, 44669202703)
         const stored = await inTurn(parts, 8, ({ name }) => inStore(name));
