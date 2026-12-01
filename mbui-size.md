@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d6c145c13](https://github.com/AFK-surf/monoid/commit/d6c145c133acf3d76ac109ad9d72189b0881d96e) fix(ui): keep the full stop width before CJK and s | 3.05 | 4.19 | 17.81 | 40.45 | 63.12 | 35.55 | 72.32 | 123.23 | 140.43 |
 | [0e9be4ed6](https://github.com/AFK-surf/monoid/commit/0e9be4ed60986fd3e8708374bb175f96586dec53) feat(mbui): choose visible workspaces in account s | 3.05 | 4.19 | 17.81 | 40.45 | 63.12 | 35.55 | 72.32 | 123.23 | 140.43 |
 | [7d2f085b7](https://github.com/AFK-surf/monoid/commit/7d2f085b72b900924f196f3155153c167f0696a1) perf(station): bound each slow SSE stream to a sin | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [f0e3e313d](https://github.com/AFK-surf/monoid/commit/f0e3e313d4e4d99329859ee366c3f4ccf1a89b08) feat(pion): Wave 5B-2 sync invar@6f031dd454 + pion | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e78a2a367](https://github.com/AFK-surf/monoid/commit/e78a2a367905a10c6694aea722351983082be79a) feat(client,mbui): sign in to a site from Bitwarde | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
 | [440a3a060](https://github.com/AFK-surf/monoid/commit/440a3a0608f07732931a2884526bd474fda3e162) perf(station): stream usageWorkload rows and push  | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
 | [206d6b884](https://github.com/AFK-surf/monoid/commit/206d6b8849a8f54d73202c04ed0a5ab4367269a9) docs(releases): 0.1.12319 stable notes (#9675) | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.36 | 72.16 | 122.01 | 123.19 |
-| [54cfe60b0](https://github.com/AFK-surf/monoid/commit/54cfe60b038ebb54b3e728824910830d8de7cbe3) ci(pion-station): decouple station-host job from M | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.36 | 72.16 | 122.01 | 123.19 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d6c145c13](https://github.com/AFK-surf/monoid/commit/d6c145c133acf3d76ac109ad9d72189b0881d96e) fix(ui): keep the full stop width before CJK and s | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.08 |
 | [0e9be4ed6](https://github.com/AFK-surf/monoid/commit/0e9be4ed60986fd3e8708374bb175f96586dec53) feat(mbui): choose visible workspaces in account s | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.95 |
 | [7d2f085b7](https://github.com/AFK-surf/monoid/commit/7d2f085b72b900924f196f3155153c167f0696a1) perf(station): bound each slow SSE stream to a sin | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.02 |
 | [f0e3e313d](https://github.com/AFK-surf/monoid/commit/f0e3e313d4e4d99329859ee366c3f4ccf1a89b08) feat(pion): Wave 5B-2 sync invar@6f031dd454 + pion | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.98 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e78a2a367](https://github.com/AFK-surf/monoid/commit/e78a2a367905a10c6694aea722351983082be79a) feat(client,mbui): sign in to a site from Bitwarde | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.29 |
 | [440a3a060](https://github.com/AFK-surf/monoid/commit/440a3a0608f07732931a2884526bd474fda3e162) perf(station): stream usageWorkload rows and push  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.9 |
 | [206d6b884](https://github.com/AFK-surf/monoid/commit/206d6b8849a8f54d73202c04ed0a5ab4367269a9) docs(releases): 0.1.12319 stable notes (#9675) | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.18 |
-| [54cfe60b0](https://github.com/AFK-surf/monoid/commit/54cfe60b038ebb54b3e728824910830d8de7cbe3) ci(pion-station): decouple station-host job from M | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.02 |
