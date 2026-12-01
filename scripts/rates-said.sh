@@ -19,11 +19,17 @@ jobs=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --pagi
 tests=""
 while IFS=$'\t' read -r id name; do
   [ -n "$id" ] || continue
-  t=$(gh run view -R "$repo" --job "$id" --log 2>/dev/null | cut -f3- | sed 's/\x1b\[[0-9;]*m//g' |
+  t=$(gh api "repos/$repo/actions/jobs/$id/logs" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' |
     grep -aoE '\] test [^ ]+\.mbt:[0-9]+ \([^)]*\)( failed)?|test [^ ]+_(wb)?test\.mbt[^ ]* .*failed' | sed 's/^\] test //' | sort -u | head -20)
   tests+="$name"$'\n'"${t:-  (no test named: see the job log)}"$'\n'
 done <<< "$jobs"
 files=$(printf '%s\n' "$tests" | grep -oE '[A-Za-z0-9_]+_(wb)?test\.mbt' | sort -u)
+file_dirs=""
+for f in $files; do
+  dir=$(git ls-files "*/$f" 2>/dev/null | head -1 | xargs -r dirname)
+  [ -n "$dir" ] && file_dirs+="$dir"$'\n'
+done
+file_dirs=$(printf '%s' "$file_dirs" | sort -u)
 {
   echo "### $wf failed on main at ${GITHUB_SHA:0:9}: mend it forward"
   echo
@@ -35,27 +41,55 @@ files=$(printf '%s\n' "$tests" | grep -oE '[A-Za-z0-9_]+_(wb)?test\.mbt' | sort 
   else
   echo "What merged since its last run that went through (${last:0:9}):"
   echo
-  commits=$(gh api "repos/$repo/compare/$last...$GITHUB_SHA" --jq '.commits[] | "\(.sha)\t\(.commit.message | split("\n")[0])"')
+  # Inspect commit history locally via a treeless shallow fetch (0 GitHub REST API calls instead of 1 /compare + up to
+  # 250 /commits/<sha> calls per run, which exhausted the repo's 1,000 req/hr GITHUB_TOKEN installation REST quota when
+  # main stayed red across hundreds of commits).
+  if ! git merge-base --is-ancestor "$last" "$GITHUB_SHA" 2>/dev/null; then
+    git fetch --no-tags --filter=blob:none --depth=251 origin "$GITHUB_SHA" >/dev/null 2>&1 || true
+  fi
+  if git merge-base --is-ancestor "$last" "$GITHUB_SHA" 2>/dev/null; then
+    log_range="$last..$GITHUB_SHA"
+  else
+    log_range="$GITHUB_SHA"
+    echo "(showing the newest 250 commits; ${last:0:9} is more than 250 commits behind)"
+    echo
+  fi
   likely=""
   rest=""
-  while IFS=$'\t' read -r sha subject; do
-    [ -n "$sha" ] || continue
-    changed=$(gh api "repos/$repo/commits/$sha" --jq '.files[].filename' 2>/dev/null)
-    hit=""
+  cur_sha=""
+  cur_subject=""
+  cur_changed=""
+  flush_commit() {
+    [ -n "$cur_sha" ] || return 0
+    local hit="" path="" f="" dir="" line=""
     for f in $files; do
       # (the failing test's file itself, or another file of its package's directory)
-      path=$(printf '%s\n' "$changed" | grep -m1 "/$f\$")
+      path=$(printf '%s' "$cur_changed" | grep -m1 "/$f\$")
       [ -n "$path" ] && { hit="touched $f"; break; }
     done
     if [ -z "$hit" ]; then
-      for f in $files; do
-        dir=$(git ls-files "*/$f" 2>/dev/null | head -1 | xargs -r dirname)
-        [ -n "$dir" ] && printf '%s\n' "$changed" | grep -q "^$dir/" && { hit="changed $dir"; break; }
-      done
+      while IFS= read -r dir; do
+        [ -n "$dir" ] || continue
+        printf '%s' "$cur_changed" | grep -q "^$dir/" && { hit="changed $dir"; break; }
+      done <<< "$file_dirs"
     fi
-    line="- ${sha:0:9} $subject"
+    line="- ${cur_sha:0:9} $cur_subject"
     if [ -n "$hit" ]; then likely+="$line (likeliest: $hit)"$'\n'; else rest+="$line"$'\n'; fi
-  done <<< "$commits"
+  }
+  while IFS= read -r entry; do
+    case "$entry" in
+      __RATES_COMMIT__$'\t'*)
+        flush_commit
+        entry="${entry#__RATES_COMMIT__$'\t'}"
+        cur_sha="${entry%%$'\t'*}"
+        cur_subject="${entry#*$'\t'}"
+        cur_changed="" ;;
+      "") ;;
+      *)
+        cur_changed+="$entry"$'\n' ;;
+    esac
+  done < <(git log -n 250 --first-parent -m --name-only --format='__RATES_COMMIT__%x09%H%x09%s' "$log_range" 2>/dev/null)
+  flush_commit
   printf '%s%s' "$likely" "$rest"
   fi
 } >> "$GITHUB_STEP_SUMMARY"
