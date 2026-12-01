@@ -292,8 +292,9 @@ export async function setUp(o: Opts = {}) {
     const prompts = await r.watch({ topic: "lockPrompts" });
     const [trusted, phone] = await pipe();
     const id = log.app.base.hex;
+    const email = inForceOf(inner, "ws").f.members.get(sub)?.email ?? o.view?.find((m) => m.sub === sub)?.email;
     inner.runner.fork(serveTrusted(inner, id, base.hex, trusted));
-    const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [{ ws: "ws", credential: g.credential("ws", id, sub) }], kind: "app", label: `${sub}'s app`, sign_key: log.app.signer.id, log: log.entries }), phone.next()));
+    const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [{ ws: "ws", credential: g.credential("ws", id, sub, undefined, undefined, email ? { email } : undefined) }], kind: "app", label: `${sub}'s app`, sign_key: log.app.signer.id, log: log.entries }), phone.next()));
     const answer = first.ok as { t: string };
     if (answer.t !== "code") return { answer, done: null };
     const code = ((await prompts()).pairing as { device: string; code: string }[]).find((p) => p.device === id)!.code;

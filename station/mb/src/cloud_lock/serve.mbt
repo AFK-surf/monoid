@@ -78,25 +78,52 @@ pub fn left_of(cloud : Cloud, ws : String?, device : String, hello : Json?, sub 
   if ids.iter().any(id => s.devices.contains(id)) {
     return None
   }
-  let named = s.members.contains(sub)
-  let approvers = s.devices
-    .values()
-    .filter(d => {
-      d.kind == "app" &&
-      (if named {
-        d.sub == sub
-      } else {
-        match s.members.get(d.sub) {
-          Some(m) => m.role == "owner" || m.role == "admin"
-          None => false
-        }
-      })
-    })
-    .map(d => d.id)
-    .take(approvers_most)
-    .collect()
   let apps = s.devices.values().any(d => d.kind == "app" && d.sub == sub)
-  Some(jobj([("approvers", jstrs(approvers)), ("apps", Json::boolean(apps))]))
+  let own_only = s.members.contains(sub) && (s.persons.contains(sub) || apps)
+  let approvers = if own_only {
+    s.devices
+      .values()
+      .filter(d => d.kind == "app" && d.sub == sub)
+      .map(d => d.id)
+      .take(approvers_most)
+      .collect()
+  } else {
+    let need_owner = match s.members.get(sub) {
+      Some(m) => m.role == "owner"
+      None => false
+    }
+    let owners : Array[String] = []
+    let admins : Array[String] = []
+    for d in s.devices.values() {
+      if d.kind != "app" {
+        continue
+      }
+      match s.members.get(d.sub) {
+        Some(m) if m.role == "owner" => if owners.length() < approvers_most { owners.push(d.id) }
+        Some(m) if !need_owner && m.role == "admin" => if admins.length() < approvers_most { admins.push(d.id) }
+        _ => ()
+      }
+    }
+    if need_owner {
+      owners
+    } else {
+      let half = approvers_most / 2
+      let admin_reserve = if admins.length() < half { admins.length() } else { half }
+      let owner_slots = if owners.length() < approvers_most - admin_reserve { owners.length() } else { approvers_most - admin_reserve }
+      let out : Array[String] = []
+      for i = 0; i < owner_slots; i = i + 1 {
+        out.push(owners[i])
+      }
+      for id in admins {
+        if out.length() >= approvers_most {
+          break
+        }
+        out.push(id)
+      }
+      out
+    }
+  }
+  Some(jobj([("approvers", jstrs(approvers)), ("apps", Json::boolean(apps)), ("first", Json::boolean(s.members.contains(sub) && !own_only)), ("v", Json::number(2.0))]))
 }
 
 ///|

@@ -268,24 +268,49 @@ pub async fn left_of(k : Keeper, ws : String?, device : String, hello : Json, su
   if ids.iter().any(id => s.devices.contains(id)) {
     return None
   }
-  let named = s.members.contains(sub)
-  let approvers = []
-  for _, d in s.devices {
-    if approvers.length() >= approvers_most {
-      break
+  let apps = s.devices.values().any(d => d.kind == "app" && d.sub == sub)
+  let own_only = s.members.contains(sub) && (s.persons.contains(sub) || apps)
+  let approvers : Array[Json] = []
+  if own_only {
+    for _, d in s.devices {
+      if approvers.length() >= approvers_most {
+        break
+      }
+      if d.kind == "app" && d.sub == sub {
+        approvers.push(Json::string(d.id))
+      }
     }
-    if d.kind == "app" &&
-      (if named {
-        d.sub == sub
-      } else {
-        let r = s.members.get(d.sub).unwrap_or("")
-        r == "owner" || r == "admin"
-      }) {
-      approvers.push(Json::string(d.id))
+  } else {
+    let need_owner = s.members.get(sub).unwrap_or("") == "owner"
+    let owners : Array[Json] = []
+    let admins : Array[Json] = []
+    for _, d in s.devices {
+      if d.kind != "app" {
+        continue
+      }
+      let r = s.members.get(d.sub).unwrap_or("")
+      if r == "owner" && owners.length() < approvers_most {
+        owners.push(Json::string(d.id))
+      } else if !need_owner && r == "admin" && admins.length() < approvers_most {
+        admins.push(Json::string(d.id))
+      }
+    }
+    let half = approvers_most / 2
+    let admin_reserve = if need_owner { 0 } else if admins.length() < half { admins.length() } else { half }
+    let owner_slots = if owners.length() < approvers_most - admin_reserve { owners.length() } else { approvers_most - admin_reserve }
+    for i = 0; i < owner_slots; i = i + 1 {
+      approvers.push(owners[i])
+    }
+    if !need_owner {
+      for id in admins {
+        if approvers.length() >= approvers_most {
+          break
+        }
+        approvers.push(id)
+      }
     }
   }
-  let apps = s.devices.values().any(d => d.kind == "app" && d.sub == sub)
-  Some({ "approvers": Json::array(approvers), "apps": Json::boolean(apps) })
+  Some({ "approvers": Json::array(approvers), "apps": Json::boolean(apps), "first": Json::boolean(s.members.contains(sub) && !own_only), "v": Json::number(2.0) })
 }
 
 ///|
