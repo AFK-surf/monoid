@@ -208,7 +208,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     net.retry=now+30000L
     match self.client.store.state {
       Some(state) if state.station==self.client.key.id && state.workspace!="" && state.removed_at.is_none() => {
-        let bind=mesh_door::direct_iroh_bind(self.client.key.seed,[station_mesh::PEER_BYTES_ALPN,station_mesh::PEER_HTTP_ALPN],state.relay_urls,
+        let bind=mesh_door::direct_iroh_bind(self.client.key.seed,[station_mesh::PEER_BYTES_ALPN,station_mesh::PEER_HTTP_ALPN,station_mesh::ALPN],state.relay_urls,
           env_get(w,"STILLFAIL_NO_DISCOVERY")!=Some("1"),false,"bbr",bind_addr=env_get(w,"STILLFAIL_MESH_BIND_ADDR"))
         net.binding=self.issue(bind)
       }
@@ -231,6 +231,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     self.end_exchange(q,Err("peer request timed out"))
   }
   self.forwards_tick(now)
+  self.members_tick(now,clock_now_ms(w)/1000L)
   self.front_tick(now)
   for token in net.waiting.keys() {
     let q=net.waiting[token]
@@ -345,13 +346,14 @@ fn Plane::reply(self : Plane,q : Exchange,head : Bytes,body : Option[Bytes]) -> 
 fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit {
   let n=self.net
   let id=self.conn_value(handle,"remoteId")
+  let alpn=self.conn_value(handle,"alpn")
+  if alpn==hex_of(station_mesh::ALPN) || alpn==station_mesh::ALPN { self.member_accepted(handle,id); return }
   let mut allowed=false
   for m in self.client.store.full_memberships(secs.to_double()) { if eligible(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break } }
   if !allowed || n.busy()>=MAX_EXCHANGES {
     let _=self.issue(mesh_door::direct_conn_close(handle,1,"peer unavailable"))
     return
   }
-  let alpn=self.conn_value(handle,"alpn")
   if alpn==hex_of(station_mesh::PEER_HTTP_ALPN) { self.serve_forwarded(handle,id,now); return }
   let q=exchange_for(id,"",Bytes::new(0),None,None,None,handle,AcceptStream,now+ANSWER_MS)
   self.exchange(q,AcceptStream,mesh_door::direct_conn_accept_bi(handle))
@@ -372,6 +374,14 @@ fn Plane::mesh_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if d.id==n.binding {
     n.binding=0L
     n.endpoint=handle
+    // (said as the Node station says it, mesh.ts: where a device on this machine dials it)
+    if handle>=0L {
+      let sockets=match base_codec::json_get(value,"sockets") {
+        Some(Arr(a)) => base_codec::json_arr(a)
+        _ => base_codec::json_get(decoded(host_shim::shell_sync("iroh.sockets",base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_int64(handle))])))),"value").unwrap_or(base_codec::json_arr([]))
+      }
+      self.said.push("mesh listening station="+self.client.key.id+" sockets="+base_codec::json_stringify(sockets))
+    }
     n.retry=now+30000L
     return true
   }
@@ -386,7 +396,7 @@ fn Plane::mesh_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.accepted(handle,now,secs)
     return true
   }
-  let q=match n.active.get(d.id) { Some(q) => q; None => return self.forward_completed(d,now,secs) }
+  let q=match n.active.get(d.id) { Some(q) => q; None => return self.member_completed(d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs) }
   let _=n.active.remove(d.id)
   if q.stage is Connect { q.connection=handle }
   if q.stage is AcceptStream && (d.error!="" || handle<0L) {

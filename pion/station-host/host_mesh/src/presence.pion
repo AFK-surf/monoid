@@ -17,11 +17,17 @@ pub enum PlaneMessage {
   Answered(Int64,Result[PeerAnswer,String])
   Roster(Option[String],Reply)
   Forward(String,Reply)
+  Members(Channel[MemberAsk],Int64)
+  Told(Int64,Int,String,String)
 }
 
-pub struct PlaneInbox { pub input : Channel[PlaneMessage] }
+pub struct PlaneInbox {
+  pub input : Channel[PlaneMessage]
+  // The port of the plane's loopback gateway for the agents' door's /peer requests (0: none yet).
+  gate : AtomicInt
+}
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256)} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0)} }
 
 // `station_list`'s row of station `name` (all of the workspace's when empty), told how it answered `describe`.
 pub fn PlaneInbox::list_to(self : PlaneInbox, ws : Option[String], name : String, to : Reply) -> Bool {
@@ -91,6 +97,8 @@ struct Plane {
   // The launcher's mesh front, when it keeps the endpoint (`STILLFAIL_MESH_FRONT`).
   front : Option[FrontLink]
   forwards : Forwards
+  members : Members
+  gate : Gate
   inbox : PlaneInbox
   client : station_cloud::PresenceClient
   version : String
@@ -102,6 +110,8 @@ struct Plane {
   mut queued : Array[String]
   mut next : Int64
   mut last : String
+  // Lines for the station's log, said by its loop.
+  said : Array[String]
 }
 
 fn Plane::call(self : Plane,op : String,fields : Array[(String,base_codec::Json)]) -> Int64 {
@@ -207,10 +217,11 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
 
 pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:""}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[]}
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
   p.front_start()
+  p.gate_start()
   while true {
     let now=clock_monotonic_us()/1000L
     let secs=clock_now_ms(w)/1000L
@@ -229,8 +240,10 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       match (fs.write_private_text)(path,status) { Ok(_) => p.last=status; Err(e) => io_eprintln(w,e) }
     }
     p.front_drain()
+    for line in p.said { io_eprintln(w,line) }
+    p.said.clear()
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
-    match inbox.input.recv_timeout(if delay<=0L { 1L } else if (p.net.busy()>0 || p.forwards.calls.length()>0) && delay>250L { 250L } else if delay>1000L { 1000L } else { delay }) {
+    match inbox.input.recv_timeout(if delay<=0L { 1L } else if (p.net.busy()>0 || p.forwards.calls.length()>0 || p.members.doors.length()>0) && delay>250L { 250L } else if delay>1000L { 1000L } else { delay }) {
       Ok(None) => break
       Err(_) => ()
       Ok(Some(Completion(id,error,json,raw))) => {
@@ -245,6 +258,8 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(Some(Answered(token,result))) => p.answered(token,result)
       Ok(Some(Forward(request,to))) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
+      Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))
+      Ok(Some(Told(token,status,kind,body))) => p.member_told(token,status,kind,body)
     }
   }
   for id in p.net.active.keys() { p.end_exchange(p.net.active[id],Err("station stopping")) }

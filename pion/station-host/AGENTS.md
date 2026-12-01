@@ -16,6 +16,11 @@ dispatch on TCP. Report readiness only after the advertised resource exists.
 An HTTP door is one actor: a handler that waits on another actor (`/mcp`)
 answers through `Handler::Later`, never by blocking it.
 
+Members' devices reach the station only through host_mesh's member door: a business package serves the
+`MemberAsk`s it is handed (host_sessions: chats, the vault's routes) for the `Viewer` they carry, within that
+viewer's workspace. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
+run on host_sessions' fixed pools (`WaitPool`), refused once full, never a thread a call.
+
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
 station_file) through station_sessions_host's hosts; their asks are answered in
 host_sessions over host_mesh and the station's `JobManager` records.

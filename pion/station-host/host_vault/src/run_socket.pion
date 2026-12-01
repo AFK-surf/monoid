@@ -9,20 +9,20 @@ extern "C" fn vault_ssh_listener(path : Ptr) -> Int
 extern "C" fn rmdir(path : Ptr) -> Int
 extern "C" fn strlen(path : Ptr) -> Int64
 
-fn VaultDoor::socket_command(self : VaultDoor,w : World,caller : Caller,home : String,grant : RunGrant,cmd : String,cwd : String,variable : String,env : Map[String,String],end : Int64) -> Result[String,String] {
+fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : String,cwd : String,variable : String,env : Map[String,String],end : Int64,keep : Keep) -> Result[Ran,String] {
   let dir = private_directory()?
   let fd = if grant.mode == "ssh" { vault_ssh_listener((dir + "/agent.sock").as_cstr()) } else { tcp_listen(w,"127.0.0.1",0) }
   if fd < 0 { let _ = rmdir(dir.as_cstr()); return Err("cannot open the grant listener") }
   let stop = host_runtime::CancelToken::new()
   let ready : Channel[Result[String,String]] = Channel::new(1)
-  let result : Channel[Result[String,String]] = Channel::new(1)
+  let result : Channel[Result[Ran,String]] = Channel::new(1)
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
       let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
       match reactor {
         Err(e) => { let _ = ready.send(Err(e)) }
         Ok(r) => {
-          let active = fn() -> Bool { self.active(w,caller,home,grant) }
+          let active = fn() -> Bool { self.keeps(w,keep,grant) }
           if !r.add(w,fd,0,net::EV_READ) { let _ = ready.send(Err("cannot monitor grant listener")) }
           else if grant.mode == "ssh" {
             match station_vault::parse_ssh_private_key(grant.secret) {
@@ -96,7 +96,7 @@ fn private_directory() -> Result[String,String] {
   Ok(dir)
 }
 
-fn file_command(w : World,grant : RunGrant,cmd : String,cwd : String,variable : String,env : Map[String,String],end : Int64,stop : host_runtime::CancelToken) -> Result[String,String] {
+fn file_command(w : World,grant : RunGrant,cmd : String,cwd : String,variable : String,env : Map[String,String],end : Int64,stop : host_runtime::CancelToken) -> Result[Ran,String] {
   let bytes = match base_codec::base64_decode(grant.secret) { Some(b) => b; None => return Err("invalid approved file") }
   let n = grant.filename.trim()
   let name = if n == "" || n == "." || n == ".." || n.contains("/") || n.contains("\\") || n.contains("\x00") { "secret" } else { n }

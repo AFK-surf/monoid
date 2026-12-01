@@ -1,0 +1,67 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "http"
+import "sql_db"
+import "station_jobs"
+
+// Members' requests over the mesh (`stillfail/admin/1`, the admin API of serve.ts `answerRequest`), checked there and
+// handed here with who asked: what they may do in their workspace, as the station's local admin routes do it.
+
+// A chat of the viewer's workspace (sessions of none are the home's).
+fn in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, key : String) -> Bool {
+  let home = if viewer.home { viewer.workspace } else { "" }
+  match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(viewer.workspace)]) { Ok(Some(_)) => true; _ => false }
+}
+
+// A thread of a chat of the viewer's workspace.
+fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
+  let n = match sql_db::parse_int64_strict(id) { Some(n) if n > 0L => n; _ => return false }
+  let home = if viewer.home { viewer.workspace } else { "" }
+  match db.first("SELECT 1 FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 AND COALESCE(s.ws,?2)=?3 LIMIT 1",[sql_db::int64_to_json(n),base_codec::json_str(home),base_codec::json_str(viewer.workspace)]) { Ok(Some(_)) => true; _ => false }
+}
+
+fn said(status : Int, error : String) -> host_http::Reply {
+  reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(error))])))
+}
+
+// None: answered later, by the grants' pool.
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, grants : WaitPool, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+  let viewer = ask.viewer
+  let at = ask.path.index_of("?")
+  let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
+  // (a read-only member changes nothing here, the vault included: admin.ts `readOnlyMay`)
+  if ask.method != "GET" && ask.method != "HEAD" && ask.viewer.read_only() { return Some(said(403,"read-only members cannot change this station")) }
+  if path.starts_with("/vault/") {
+    let job = Grant(Member(ask,path.slice(6,path.length()),if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }))
+    return if grants.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
+  }
+  Some(member_route(w,s,engine,db,jobs,owner,ask,path))
+}
+
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, ask : host_mesh::MemberAsk, path : String) -> host_http::Reply {
+  let viewer = ask.viewer
+  let parts = path.split("/")
+  let n = parts.length()
+  let key = if n >= 3 && parts[1] == "sessions" { http::url_decode(parts[2].replace("+","%2B")) } else { "" }
+  let thread = if n >= 3 && parts[1] == "threads" { parts[2] } else { "" }
+  if key != "" && !in_workspace(db,viewer,key) { return said(404,"no such chat in this workspace") }
+  if thread != "" && !thread_in_workspace(db,viewer,thread) { return said(404,"no such thread in this workspace") }
+  let author = if viewer.email != "" { viewer.email } else { viewer.sub }
+  match (ask.method,n) {
+    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace))
+    ("POST",4) if key != "" && parts[3] == "archive" => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
+    ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
+    ("POST",4) if key != "" && parts[3] == "settings" => match configure(w,db,key,None,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
+    ("GET",4) if thread != "" && parts[3] == "entries" => entries(db,thread)
+    ("POST",4) if thread != "" && parts[3] == "messages" => message(w,db,thread,ask.body,author)
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body)
+    ("GET",3) if parts[1] == "tools" && parts[2] == "access" => {
+      // (how far the control plane's device tools may go here, tools.ts: config.json `tools.access`)
+      let cfg = disk_json(w,owner.data+"/config.json").unwrap_or(base_codec::json_null())
+      let access = match field(prop(cfg,"tools"),"access") { "read" => "read"; "full" => "full"; _ => "off" }
+      reply(200,base_codec::json_stringify(base_codec::json_obj([("access",base_codec::json_str(access)),("levels",base_codec::json_arr([base_codec::json_str("off"),base_codec::json_str("read"),base_codec::json_str("full")]))])))
+    }
+    _ => said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
+  }
+}

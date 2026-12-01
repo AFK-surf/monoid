@@ -14,26 +14,6 @@ fn workspace_station(plane : Option[host_mesh::PlaneInbox],workspace : Option[St
   match prop(row,"here") { Bool(true) => Ok(""); _ => match optional(field(row,"id")) { Some(id) => Ok(id); None => Err("station not found") } }
 }
 
-fn workspace_tool(w : World,workers : Scope,name : String,data : String,assets : String,session : String,workspace : Option[String],plane : Option[host_mesh::PlaneInbox],upkeep : Option[host_upkeep::UpkeepHandle],id : base_codec::Json,args : base_codec::Json,done : host_http::Pending) -> Unit {
-  let rid = base_codec::json_stringify(id)
-  let raw = base_codec::json_stringify(args)
-  spawn(workers,fn() -> Unit {
-    let params = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
-    let home = home_workspace(w,data)
-    let result = match workspace_station(plane,workspace,field(params,"station")) {
-      Err(e) => Err(e)
-      Ok(station) => if name == "skill_read" {
-        if station == "" { local_skill(w,data,assets,home,workspace,params) } else { Err("remote skill reader unavailable") }
-      } else {
-        match upkeep { Some(h) => h.limits.limit(w,session,workspace.unwrap_or(home.unwrap_or("")),station,params); None => Err("workspace limits unavailable") }
-      }
-    }
-    let body = match result { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
-    let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
-    let _ = done.send(reply(200,rpc.to_json()))
-  })
-}
-
 fn measure_working(w : World,db : sql_db::Db,limits : host_upkeep::WorkspaceWatch,now : Int64,stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let working = fn(session : String) -> Bool {
     match db.first("SELECT 1 FROM sessions WHERE key=? AND running=1 AND archived_at IS NULL",[base_codec::json_str(session)]) { Ok(Some(_)) => true; _ => false }

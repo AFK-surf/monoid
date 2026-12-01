@@ -357,7 +357,7 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   }
   let ok=base_codec::json_get(said,"ok").unwrap_or(base_codec::json_null())
   match asked.op {
-    "bind" => self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(0L))]),None)
+    "bind" => self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(0L)),("sockets",base_codec::json_get(ok,"sockets").unwrap_or(base_codec::json_arr([])))]),None)
     "accept" | "connect" => {
       let conn=station_common::json_int64_field(ok,"conn").unwrap_or(-1L)
       if conn<0L { self.deliver(asked.serial,"the front's endpoint ended",base_codec::json_obj([]),None); return }

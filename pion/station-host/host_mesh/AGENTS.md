@@ -31,6 +31,16 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
 - `src/front_link.pion` speaks the launcher's mesh front (`STILLFAIL_MESH_FRONT`, station/src/mesh/front.ts) in
   place of the shell's iroh, connection and stream calls. Its answers are queued and given after the call that
   made them returns (`front_drain`): the plane registers a call only once `issue` returned its id.
+- `src/member.pion` is the member door (`stillfail/admin/1`, station/src/mesh/serve.ts): `mesh_door::DoorConn` runs the
+  hello, renewals and one request a stream; `credential_member` checks the credential as credential.ts `verifyMember`
+  does, `lock::admit` the device where the workspace's lock is pinned (a member bound to a personal lock is refused
+  until personal locks are kept here). Admitted requests go to the part registered with `PlaneInbox::members` as a
+  `MemberAsk` carrying the `Viewer`; never trust a header or body for who asks. The plane answers itself what its
+  store holds: `GET/POST /lock` and `GET /workspaces`, `POST /workspaces/join` (`src/member_lock.pion`, the
+  control plane's redemption fetched through the shell, never blocking the plane).
+- `src/peer_door.pion` is the agents' door's `/peer/<station>/<port>/…` (tools/http.ts): the door's thread sends the
+  request through the plane's loopback gateway, which carries it as a forwarded connection (`tcp: true`), one request
+  a connection; the gateway takes only a door's JSON line, so a web page's request is refused there too.
 - `src/file_transfer.pion` implements off-actor streaming `FileStore` with authenticated caller
   identity, per-`(workspace, session_id)` root isolation, `O_NOFOLLOW` path walks (zero symlink
   escape), bounded staging quota, and offset `pread`/`pwrite` I/O.

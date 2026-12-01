@@ -30,9 +30,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[]}
   let counter = UsageCounter::new()
   let started = clock_now_ms(w)
-  let waits = WaitPool::new()
+  let waits = WaitPool::new(4,16)
+  // (a grant's command may run an hour: these are kept apart from the short waits above)
+  let grants = WaitPool::new(8,8)
+  let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new())}); None => None }
+  remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
   scope(w,fn(s : Scope) -> Unit {
-    waits.start(s)
+    waits.start(w,s,None)
+    grants.start(w,s,runs)
     spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
     counter.changed("")
     match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
@@ -47,7 +52,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let due = remoting.delay(remote_now())
       match engine.wait(schedule.delay(jobs,clock_now_ms(w),if due>=0L && (warm<0L || due<warm) { due } else { warm })) {
         None => ()
-        Some(Sys(id, _)) if id == MESH_WAKE => remoting.drain()
+        Some(Sys(id, _)) if id == MESH_WAKE => {
+          remoting.drain(w)
+          while true {
+            let ask = match remoting.members_in.try_recv() { Ok(Some(a)) => a; _ => break }
+            let r = match member_request(w,s,engine,db,jobs,owner,grants,ask) { Some(r) => r; None => continue }
+            ask.answer(r.status,"application/json",r.body)
+            for key in owner.archived { remoting.archived(key) }
+            owner.archived.clear()
+            if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+          }
+        }
         Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()
         Some(Sys(id, bytes)) if id != 1L => {
           match station_sys::decode_sys_event(bytes) { Some(ev) => { let _ = jobs.handle_sys_event(id,ev,clock_now_ms(w)) }; _ => () }
@@ -61,7 +76,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Http(command,done)) => {
             owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
             let r = match command {
-              Mcp(auth,body) => match mcp(w,s,stop,db,jobs,owner,auth,body,plane,upkeep,vault,remoting,waits,devices,connects,done) { Some(r) => r; None => continue }
+              Mcp(auth,body) => match mcp(w,s,stop,db,jobs,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,devices,connects,done) { Some(r) => r; None => continue }
               JobUpkeep => {
                 let result = jobs.upkeep(clock_now_ms(w))
                 reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -74,14 +89,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 reply(200,"{}")
               }
               Archive(key) => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => reply(409,e.message) }
-              Open(body) => open_local(w,db,owner,body)
+              Open(body) => open_local(w,db,owner,body,"local",None)
               Entries(id) => entries(db,id)
               CloseCard(id,body) => close_card(w,db,id,body)
               Settings(key,body) => match base_codec::json_parse(body) {
                 Ok(args) => match configure(w,db,key,None,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
                 _ => reply(400,"invalid settings")
               }
-              Message(id,body) => message(w,db,id,body)
+              Message(id,body) => message(w,db,id,body,"local")
             }
             let _ = done.send(r)
             for key in owner.archived { remoting.archived(key) }
@@ -136,6 +151,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     remoting.close()
     waits.stop()
+    grants.stop()
     for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].stop) }
     host_runtime::cancel(stop)
     counter.wake.close()

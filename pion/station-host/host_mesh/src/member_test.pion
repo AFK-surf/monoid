@@ -1,0 +1,63 @@
+import "base_codec"
+import "crypto"
+import "station_cloud"
+
+// The member door's credential check against forged, foreign and stale credentials (credential.ts `verifyMember`).
+
+fn seed_of(b : Int) -> Bytes {
+  let s = Bytes::new(32)
+  for i in 0..<32 { s[i] = (b + i) as Byte }
+  s
+}
+
+fn credential_by(seed : Bytes, kid : String, claims : Array[(String, base_codec::Json)]) -> String {
+  let head = base_codec::base64url_encode(base_codec::json_stringify(base_codec::json_obj([("alg", base_codec::json_str("EdDSA")), ("typ", base_codec::json_str("stillfail-member+jwt")), ("kid", base_codec::json_str(kid))])).to_bytes())
+  let body = base_codec::base64url_encode(base_codec::json_stringify(base_codec::json_obj(claims)).to_bytes())
+  let sig = match crypto::ed25519_sign(seed, (head + "." + body).to_bytes()) { Ok(s) => s; Err(_) => Bytes::new(64) }
+  head + "." + body + "." + base_codec::base64url_encode(sig)
+}
+
+fn membership(ws : String, revoked : Array[station_cloud::Revocation]) -> station_cloud::Membership {
+  station_cloud::Membership::{ workspace: ws, workspace_name: ws, workspace_emoji: None, workspace_icon: None, name: "here", peers: [], revocations: revoked, locked: false, rigs: None, ways: None, rig: None, home: ws == "w1" }
+}
+
+test "member credentials: forged, another key's, another workspace's, another device's, expired and revoked ones refused" {
+  let grant = seed_of(1)
+  let stranger = seed_of(77)
+  let x = base_codec::base64url_encode(match crypto::ed25519_public_key(grant) { Ok(p) => p; Err(_) => Bytes::new(32) })
+  let keys = base_codec::json_obj([("keys", base_codec::json_arr([base_codec::json_obj([("kid", base_codec::json_str("k1")), ("x", base_codec::json_str(x))])]))])
+  let accepted = station_cloud::spec_of(station_cloud::Provider::Stillfail).credential
+  let now = 1800000000L
+  let device = "d0d0"
+  let claims = fn(ws : String, dev : String, exp : Int64, role : String) -> Array[(String, base_codec::Json)] {
+    [("iss", base_codec::json_str("stillfail-cloud")), ("sub", base_codec::json_str("alice")), ("email", base_codec::json_str("alice@example.com")), ("ws", base_codec::json_str(ws)), ("device", base_codec::json_str(dev)), ("role", base_codec::json_str(role)), ("sid", base_codec::json_str("s1")), ("iat", base_codec::json_int64(now - 10L)), ("exp", base_codec::json_int64(exp))]
+  }
+  let check = fn(cred : String, ms : Array[station_cloud::Membership], dev : String) -> Result[(Viewer, String, Int64, Int64, String), (String, String)] {
+    credential_member(base_codec::json_obj([("credential", base_codec::json_str(cred))]), accepted, ms, Some("w1"), fn(_ : String, _ : Bool) -> base_codec::Json { keys }, dev, now)
+  }
+  let mine = [membership("w1", [])]
+  match check(credential_by(grant, "k1", claims("w1", device, now + 3600L, "member")), mine, device) {
+    Ok((v, named, _, _, _)) => debug_assert(v.workspace == "w1" && v.home && named == "member" && !v.read_only(), "a good credential")
+    Err((why, _)) => panic("a good credential refused: " + why)
+  }
+  let refused = fn(cred : String, ms : Array[station_cloud::Membership], dev : String, want : String) -> Unit {
+    match check(cred, ms, dev) {
+      Ok(_) => panic("admitted: " + want)
+      Err((why, reason)) => debug_assert(why.contains(want) && reason == "credential_refused", want + " / " + why)
+    }
+  }
+  refused(credential_by(stranger, "k1", claims("w1", device, now + 3600L, "owner")), mine, device, "signature invalid")
+  refused(credential_by(grant, "k9", claims("w1", device, now + 3600L, "owner")), mine, device, "unknown credential key")
+  // (one of another workspace, though signed by the same key, never lets a device into this station's)
+  refused(credential_by(grant, "k1", claims("w2", device, now + 3600L, "owner")), mine, device, "another workspace")
+  refused(credential_by(grant, "k1", claims("w1", "other", now + 3600L, "owner")), mine, device, "another device")
+  refused(credential_by(grant, "k1", claims("w1", device, now + 3600L, "owner")), mine, "", "another device")
+  refused(credential_by(grant, "k1", claims("w1", device, now - 1L, "owner")), mine, device, "expired")
+  refused(credential_by(grant, "k1", claims("w1", device, now + 3600L, "root")), mine, device, "not a member's credential")
+  refused(credential_by(grant, "k1", claims("w1", device, now + 3600L, "owner")), [membership("w1", [station_cloud::Revocation::{ kind: "sid", id: "s1", at: now }])], device, "revoked")
+  refused("a.b", mine, device, "malformed")
+  // a body changed after signing (role raised) no longer verifies
+  let good = credential_by(grant, "k1", claims("w1", device, now + 3600L, "viewer")).split(".")
+  let raised = base_codec::base64url_encode(base_codec::json_stringify(base_codec::json_obj(claims("w1", device, now + 3600L, "owner"))).to_bytes())
+  refused(good[0] + "." + raised + "." + good[2], mine, device, "signature invalid")
+}

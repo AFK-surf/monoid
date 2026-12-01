@@ -180,6 +180,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             let routes = host_http::Routes::new()
             if i == 0 {
               host_sessions::register(routes,sessions,local_admin)
+              host_mesh::register_peer_door(routes,plane)
               if parts {
                 host_sessions::register_upkeep(routes,sessions)
                 register_memory(w,routes,exporter_pid,upkeep.memory)
