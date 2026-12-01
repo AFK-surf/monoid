@@ -6,7 +6,8 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { join } from "node:path";
 import { claudeCodeOf, deviceCode, kiroChose, kiroLinked, type LoginJob, LoginManager, type LoginState, parse, stripAnsi, VERIFY_WAIT_MS } from "../src/accounts/login.ts";
 import { Accounts } from "../src/accounts/index.ts";
-import { kiroAccountFile, kiroData, KiroDriver, kiroMethodNoted, kiroMethodOf, kiroNotedIn, kiroWhoami, noteKiroAccount } from "../src/agents/kiro.ts";
+import { checkProfile, loginCommand } from "../src/accounts/profiles.ts";
+import { kiroAccountFile, kiroData, KiroDriver, kiroHome, kiroMacAuthHome, kiroMethodNoted, kiroMethodOf, kiroNotedIn, kiroWhoami, noteKiroAccount } from "../src/agents/kiro.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
 import { MachineLogins } from "../src/accounts/machine.ts";
@@ -753,5 +754,180 @@ test("a Kiro sign-in under way is never put back by recovery, account check, or 
   } finally {
     await accounts.close();
     store.close();
+  }
+});
+
+test("macOS Kiro keeps multiple accounts isolated across login, checkProfile, and loginCommand even when kiro-cli ignores XDG_DATA_HOME", { skip: NO_TERMINAL || WINDOWS }, async () => {
+  const dir = temp("kiro-macos-multi");
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const realHome = join(dir, "real-home");
+  const globalDir = join(realHome, "Library", "Application Support", "kiro-cli");
+  mkdirSync(globalDir, { recursive: true });
+  writeFileSync(join(globalDir, "data.sqlite3"), JSON.stringify({ accountType: "SocialGoogle", email: "global@example.com" }));
+
+  const approve1 = join(dir, "approve-1");
+  const approve2 = join(dir, "approve-2");
+  // Fake macOS kiro-cli: ignores XDG_DATA_HOME & KIRO_DATA_DIR completely, reading/writing ONLY
+  // `$HOME/Library/Application Support/kiro-cli/data.sqlite3` just like real macOS kiro-cli 3.7.1.
+  const macFakeKiro = (approveFile: string, email: string) => `#!/usr/bin/env node
+    const fs = require("node:fs"), path = require("node:path");
+    const args = process.argv.slice(2);
+    const dbDir = path.join(process.env.HOME || "", "Library", "Application Support", "kiro-cli");
+    const dbPath = path.join(dbDir, "data.sqlite3");
+    if (args[0] === "whoami") {
+      if (!fs.existsSync(dbPath)) { process.stdout.write(JSON.stringify({ account: null }) + "\\n"); process.exit(0); }
+      process.stdout.write(fs.readFileSync(dbPath, "utf8") + "\\n");
+      process.exit(0);
+    }
+    if (args[0] === "chat" && args.includes("--list-models")) {
+      process.stdout.write(JSON.stringify({ models: [{ model_id: "claude-opus-5.5" }], default_model: "auto" }) + "\\n");
+      process.exit(0);
+    }
+    if (args[0] === "login") {
+      if (fs.existsSync(dbPath)) {
+        process.stderr.write("error: Already logged in, please logout with kiro-cli logout first\\n");
+        process.exit(1);
+      }
+      process.stdout.write("? Select login method ›\\n❯ Use for Free with Builder ID\\n  Use with Google\\n  Use with GitHub\\n");
+      let buf = "", chosen = 0;
+      const names = ["AWS Builder ID", "Google", "GitHub"];
+      const types = ["BuilderId", "SocialGoogle", "SocialGithub"];
+      const urls = ["https://view.awsapps.com/start/#/device?user_code=AAAA-1111", "https://app.kiro.dev/account/device?user_code=BBBB-2222&login_provider=Google", "https://app.kiro.dev/account/device?user_code=CCCC-3333&login_provider=Github"];
+      const done = () => {
+        process.stdout.write("✔ Select login method · Use with " + names[chosen] + "\\n" + urls[chosen] + "\\nCode: BBBB-2222\\n");
+        const poll = setInterval(() => {
+          if (!fs.existsSync(${JSON.stringify(approveFile)})) return;
+          clearInterval(poll);
+          fs.mkdirSync(dbDir, { recursive: true });
+          fs.writeFileSync(dbPath, JSON.stringify({ accountType: types[chosen], email: ${JSON.stringify(email)} }));
+          process.exit(0);
+        }, 25);
+      };
+      if (process.stdin.isTTY) process.stdin.setRawMode(true);
+      process.stdin.resume();
+      process.stdin.on("data", (d) => {
+        buf += d.toString("utf8");
+        while (buf.includes("\\x1b[B")) { chosen = Math.min(2, chosen + 1); buf = buf.replace("\\x1b[B", ""); }
+        if (buf.includes("\\r") || buf.includes("\\n")) { process.stdin.pause(); done(); }
+      });
+    }
+  `;
+  const cli1 = join(dir, "kiro-1");
+  const cli2 = join(dir, "kiro-2");
+  script(cli1, macFakeKiro(approve1, "first@gmail.com"));
+  script(cli2, macFakeKiro(approve2, "second@gmail.com"));
+  // Also install a `kiro-cli` on PATH for checkProfile (`statusOf`).
+  script(join(binDir, "kiro-cli"), macFakeKiro(approve1, "first@gmail.com"));
+
+  const h1 = join(dir, "homes", "k1");
+  const h2 = join(dir, "homes", "k2");
+  const baseEnv = { ...process.env, HOME: realHome, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+
+  const logins1 = new LoginManager(join(dir, "d1"), { claude: "claude", codex: "codex", kiro: exe(cli1) }, () => baseEnv);
+  const logins2 = new LoginManager(join(dir, "d2"), { claude: "claude", codex: "codex", kiro: exe(cli2) }, () => baseEnv);
+  const wait = (mgr: LoginManager, id: string, state: LoginState) =>
+    upon((wake) => mgr.changes(wake), () => (mgr.get(id)?.state === state ? mgr.get(id)! : undefined), `${id} ${state}`);
+  try {
+    // Sign in account 1 (Google) — never collides with realHome's global@example.com.
+    await logins1.start({ id: "k1", runtime: "kiro", home: h1, kiro: "google", os: "macos" }, "en");
+    await wait(logins1, "k1", "needs_approval");
+    writeFileSync(approve1, "ok");
+    await wait(logins1, "k1", "done");
+
+    // Sign in account 2 (Google) — never collides with account 1 or realHome.
+    await logins2.start({ id: "k2", runtime: "kiro", home: h2, kiro: "google", os: "macos" }, "en");
+    await wait(logins2, "k2", "needs_approval");
+    writeFileSync(approve2, "ok");
+    await wait(logins2, "k2", "done");
+
+    // Both DBs landed in their own canonical `<home>/kiro/data/kiro-cli/data.sqlite3` via the relative symlink.
+    assert.equal(JSON.parse(readFileSync(join(kiroData(h1), "kiro-cli", "data.sqlite3"), "utf8")).email, "first@gmail.com");
+    assert.equal(JSON.parse(readFileSync(join(kiroData(h2), "kiro-cli", "data.sqlite3"), "utf8")).email, "second@gmail.com");
+    assert.equal(JSON.parse(readFileSync(join(globalDir, "data.sqlite3"), "utf8")).email, "global@example.com");
+
+    // checkProfile isolates both profiles on macOS without leaking realHome's global account.
+    const c1 = await checkProfile({ runtime: "kiro", kind: "subscription", key: "", via: {}, home: h1, env: baseEnv, machine: false, lang: "en", os: "macos" });
+    const c2 = await checkProfile({ runtime: "kiro", kind: "subscription", key: "", via: {}, home: h2, env: baseEnv, machine: false, lang: "en", os: "macos" });
+    const cEmpty = await checkProfile({ runtime: "kiro", kind: "subscription", key: "", via: {}, home: join(dir, "homes", "empty"), env: baseEnv, machine: false, lang: "en", os: "macos" });
+    assert.equal(c1.state, "ok");
+    assert.ok(c1.detail.includes("first@gmail.com"), c1.detail);
+    assert.equal(c2.state, "ok");
+    assert.ok(c2.detail.includes("second@gmail.com"), c2.detail);
+    assert.equal(cEmpty.state, "login");
+
+    // Pre-isolation legacy macOS profile (has account.json, no mac-home, no isolated DB) keeps reading realHome's
+    // shared DB so existing Mac profiles do not sign out on upgrade; cancelling a re-login removes the freshly-created
+    // empty mac-home so the legacy login stays intact, while completing re-login migrates it to isolated storage.
+    const hLegacy = join(dir, "homes", "legacy");
+    await noteKiroAccount(hLegacy, { email: "global@example.com", method: "google" });
+    const cLegacy = await checkProfile({ runtime: "kiro", kind: "subscription", key: "", via: {}, home: hLegacy, env: baseEnv, machine: false, lang: "en", os: "macos" });
+    assert.equal(cLegacy.state, "ok");
+    assert.ok(cLegacy.detail.includes("global@example.com"), cLegacy.detail);
+    assert.equal(existsSync(kiroMacAuthHome(hLegacy)), false);
+
+    // Start re-login on the legacy profile, then cancel before approval: freshly-created mac-home must be cleaned up.
+    const approveLegacy = join(dir, "approve-legacy");
+    const cliLegacy = join(dir, "kiro-legacy");
+    script(cliLegacy, macFakeKiro(approveLegacy, "migrated@gmail.com"));
+    const loginsLegacy = new LoginManager(join(dir, "d-legacy"), { claude: "claude", codex: "codex", kiro: exe(cliLegacy) }, () => baseEnv);
+    try {
+      await loginsLegacy.start({ id: "legacy", runtime: "kiro", home: hLegacy, kiro: "google", os: "macos" }, "en");
+      await wait(loginsLegacy, "legacy", "needs_approval");
+      assert.equal(existsSync(kiroMacAuthHome(hLegacy)), true);
+      loginsLegacy.cancel("legacy");
+      await loginsLegacy.close();
+    } finally {
+      await loginsLegacy.close();
+    }
+    assert.equal(existsSync(kiroMacAuthHome(hLegacy)), false);
+    const cLegacyAfterCancel = await checkProfile({ runtime: "kiro", kind: "subscription", key: "", via: {}, home: hLegacy, env: baseEnv, machine: false, lang: "en", os: "macos" });
+    assert.equal(cLegacyAfterCancel.state, "ok");
+    assert.ok(cLegacyAfterCancel.detail.includes("global@example.com"), cLegacyAfterCancel.detail);
+
+    // Explicit profile.env.HOME is honored by checkProfile without overriding HOME or creating mac-home.
+    const customProfileHome = join(dir, "homes", "custom-env-profile");
+    const customMacHome = join(dir, "custom-home-override");
+    mkdirSync(join(customMacHome, "Library", "Application Support", "kiro-cli"), { recursive: true });
+    writeFileSync(join(customMacHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), JSON.stringify({ accountType: "SocialGoogle", email: "custom@gmail.com" }));
+    const cCustom = await checkProfile({
+      runtime: "kiro",
+      kind: "subscription",
+      key: "",
+      via: {},
+      home: customProfileHome,
+      profile: { id: "k-custom", name: "k-custom", runtime: "kiro", runtimes: ["kiro"], models: [], named: [], backgroundOnMessage: false, access: { kind: "subscription" }, home: customProfileHome, env: { HOME: customMacHome }, maxConcurrentSessions: 1 },
+      env: baseEnv,
+      machine: false,
+      lang: "en",
+      os: "macos",
+    });
+    assert.equal(cCustom.state, "ok");
+    assert.ok(cCustom.detail.includes("custom@gmail.com"), cCustom.detail);
+    assert.equal(existsSync(kiroMacAuthHome(customProfileHome)), false);
+
+    // If prepareKiroMacAuthHome fails (e.g. a regular file blocks `<home>/kiro/mac-home`), login fails cleanly
+    // without spawning `kiro-cli` or falling back to the user's real `$HOME`.
+    const blockedHome = join(dir, "homes", "mac-prep-blocked");
+    mkdirSync(kiroHome(blockedHome), { recursive: true });
+    writeFileSync(kiroMacAuthHome(blockedHome), "not-a-directory");
+    const realHomeBefore = existsSync(join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"))
+      ? readFileSync(join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), "utf8")
+      : "";
+    const prepFailJob = await logins1.start(
+      { id: "k-prep-fail", runtime: "kiro", home: blockedHome, os: "macos", kiro: "google" },
+      "en",
+    );
+    assert.equal(prepFailJob.state, "failed");
+    assert.ok((prepFailJob.error ?? "").length > 0);
+    assert.equal(readFileSync(join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), "utf8"), realHomeBefore);
+    assert.equal(existsSync(join(kiroData(blockedHome), "kiro-cli", "data.sqlite3")), false);
+
+    // loginCommand switches between HOME=... on macOS and XDG_DATA_HOME=... on Linux.
+    assert.equal(loginCommand("kiro", h1, false, "macos"), `HOME=${kiroMacAuthHome(h1)} KIRO_HOME=${kiroHome(h1)} kiro-cli login --use-device-flow`);
+    assert.equal(loginCommand("kiro", h1, false, "linux"), `XDG_DATA_HOME=${kiroData(h1)} KIRO_HOME=${kiroHome(h1)} kiro-cli login --use-device-flow`);
+  } finally {
+    logins1.close();
+    logins2.close();
   }
 });

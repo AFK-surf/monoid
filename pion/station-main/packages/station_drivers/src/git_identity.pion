@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "jscase"
+import "station_common"
 
 pub struct SessionGitIdentity {
   pub email : String
@@ -32,14 +33,7 @@ fn str_index_of_byte(s : String, needle : Int) -> Int {
 }
 
 fn git_slice_bytes(s : String, start : Int, end : Int) -> String {
-  let b = s.to_bytes()
-  let lo = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
-  let hi = if end < lo { lo } else if end > b.length() { b.length() } else { end }
-  let sb = StringBuilder::new()
-  for i in lo..<hi {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
 
 fn parse_nonneg_int(s : String) -> Int {

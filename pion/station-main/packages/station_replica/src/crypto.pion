@@ -25,20 +25,7 @@ pub struct Sfb1Context {
 }
 
 fn concat_bytes(parts : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  for i in 0..<parts.length() {
-    total = total + parts[i].length()
-  }
-  let out = Bytes::new(total)
-  let mut off = 0
-  for i in 0..<parts.length() {
-    let p = parts[i]
-    for j in 0..<p.length() {
-      out[off + j] = p[j]
-    }
-    off = off + p.length()
-  }
-  out
+  station_common::bytes_concat_all(parts)
 }
 
 fn u32_be_bytes(v : Int) -> Bytes {
