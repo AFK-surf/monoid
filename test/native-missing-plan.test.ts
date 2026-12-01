@@ -251,3 +251,49 @@ while IFS= read -r changed; do decide; echo "$changed $station"; done`;
     "sfb1-interop.mjs test script must be excluded from station-pion inputs",
   );
 });
+
+test("missing of a few parts asks GraphQL once, no REST listing, and lists the release where GraphQL cannot say", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "native-missing-graphql-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const have = `shell-station-linux-x64-${key("shell-station", "linux-x64")}.tar.gz`;
+  const asked = join(dir, "asked");
+  const run = (scenario: string) => {
+    const preload = join(dir, `${scenario}.mjs`);
+    writeFileSync(preload, `
+      import { appendFileSync } from 'node:fs';
+      const scenario = ${JSON.stringify(scenario)}, have = ${JSON.stringify(have)};
+      globalThis.fetch = async (at, init = {}) => {
+        const url = new URL(at);
+        appendFileSync(${JSON.stringify(asked)}, url.hostname + url.pathname + '\\n');
+        if (url.hostname === 'app.still.fail') return new Response('', { status: 404 });
+        if (url.hostname === 'api.github.com' && url.pathname === '/graphql') {
+          if (scenario === 'graphql-error') return Response.json({ errors: [{ message: 'no' }] });
+          const { query } = JSON.parse(init.body);
+          const release = {};
+          for (const m of query.matchAll(/(a\\d+): releaseAssets\\(first: 1, name: ("[^"]*")\\)/g)) {
+            const name = JSON.parse(m[2]);
+            release[m[1]] = { nodes: name === have ? [{ name }] : [] };
+          }
+          return Response.json({ data: { repository: { release } } });
+        }
+        if (url.hostname === 'api.github.com' && url.pathname.endsWith('/releases/tags/native-artifacts')) return Response.json({ id: 7, assets: [] });
+        if (url.hostname === 'api.github.com' && url.pathname.endsWith('/releases/7/assets')) return Response.json([{ id: 1, name: have, created_at: '2026-12-01T00:00:00Z' }]);
+        throw new Error('unexpected request ' + at);
+      };
+    `);
+    rmSync(asked, { force: true });
+    const out = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "missing", "shell-station:linux-x64", "shell-station:linux-arm64"], {
+      cwd: root, encoding: "utf8", env: { ...process.env, GH_TOKEN: "native-test-token", GITHUB_TOKEN: "", STILLFAIL_NATIVE_RETRY_MS: "0",
+        STILLFAIL_NATIVE_REPO: "AFK-surf/monoid", STILLFAIL_NATIVE_RELEASE: "native-artifacts", STILLFAIL_NATIVE_GITHUB_API: "https://api.github.com",
+        STILLFAIL_NATIVE_STORE: "https://app.still.fail/releases/natives", STILLFAIL_DIRECT_DNS: "" },
+    });
+    assert.equal(out.status, 0, out.stderr);
+    return { said: out.stdout.trim().split("\n"), asked: readFileSync(asked, "utf8").split("\n").filter(Boolean) };
+  };
+  const graphql = run("graphql");
+  assert.deepEqual(graphql.said, ["shell-station:linux-arm64"]);
+  assert.deepEqual(graphql.asked.filter((a) => a.startsWith("api.github.com")), ["api.github.com/graphql"]);
+  const fallback = run("graphql-error");
+  assert.deepEqual(fallback.said, ["shell-station:linux-arm64"]);
+  assert.ok(fallback.asked.some((a) => a.endsWith("/releases/7/assets")), fallback.asked.join("\n"));
+});

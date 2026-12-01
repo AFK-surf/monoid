@@ -2018,6 +2018,40 @@ async function prune(keep: number, only?: Set<string>): Promise<void> {
     console.log(!done.error && done.status === 0 ? `deleted ${a.name}` : `${a.name} not deleted (${why}): the next prune deletes it`);
   }
 }
+/// The most parts `missing` asks of GraphQL (releaseHas): a wait's few. More (plan's lists) list the release, in one
+/// request or a few, once a push.
+const RELEASE_HAS_MOST = 8;
+/// Which of `names` the release has, asked in one GraphQL request (`releaseAssets(name:)`, an exact name), or null
+/// where it cannot say (no token, more names than one request asks, an error): the caller lists the release instead.
+/// GraphQL has a quota of its own, apart from REST's: the waits of pion-station(-main) asked `missing` of a part or
+/// three every 5 s for minutes, each a release listed in 7 REST requests, and spent the repository's REST quota for
+/// the hour, every main pipeline's plan then failing to list the release (2026-12-01, 721d0b51 to 9a369d55).
+export async function releaseHas(names: string[]): Promise<Map<string, boolean> | null> {
+  const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+  const [owner, name] = REPO.split("/");
+  if (!token || !owner || !name || names.length === 0 || names.length > RELEASE_HAS_MOST) return null;
+  const fields = names.map((n, i) => `a${i}: releaseAssets(first: 1, name: ${JSON.stringify(n)}) { nodes { name } }`).join(" ");
+  const query = `query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { ${fields} } } }`;
+  try {
+    const { value } = await fetchRetry(`${GITHUB_API}/graphql`, () => ({
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ query, variables: { owner, name, tag: RELEASE } }),
+      signal: AbortSignal.timeout(30_000),
+    }), (r) => r.json() as Promise<{ data?: { repository?: { release?: Record<string, { nodes?: { name?: string }[] } | null> | null } | null }; errors?: unknown[] }>);
+    const release = value?.data?.repository?.release;
+    if (!value || (value.errors?.length ?? 0) > 0 || !release) return null;
+    const has = new Map<string, boolean>();
+    for (let i = 0; i < names.length; i++) {
+      const nodes = release[`a${i}`]?.nodes;
+      if (!Array.isArray(nodes)) return null;
+      has.set(names[i]!, nodes.some((a) => a.name === names[i]));
+    }
+    return has;
+  } catch {
+    return null;
+  }
+}
 async function published(): Promise<Set<string> | null> {
   // Paginated /releases/<id>/assets via fetch (with gh fallback), since /releases/tags/<tag> truncates inline assets.
   const assets = await listReleaseAssets();
@@ -2177,10 +2211,13 @@ async function main(argv: string[]) {
         return;
       }
       const wanted = missingWanted(args);
-      const remote = (await published()) ?? fail("the release's assets could not be listed");
+      const names = wanted.map(([p, t]) => asset(p, t, key(p, t)));
+      const named = !args.some((a) => a.startsWith("--"));
+      const has = named ? await releaseHas(names) : null;
+      const remote = has ? null : (await published()) ?? fail("the release's assets could not be listed");
       // (one the release pruned, KEEP of its group, but the store keeps (store-sync): not missing. The store asked only
       // of those the release lacks, side by side)
-      const lacking = wanted.filter(([p, t]) => !remote.has(asset(p, t, key(p, t))));
+      const lacking = wanted.filter((_, i) => !(has ? has.get(names[i]!) : remote!.has(names[i]!)));
       const stored = await Promise.all(lacking.map(([p, t]) => inStore(asset(p, t, key(p, t)))));
       lacking.forEach(([p, t], i) => { if (!stored[i]) console.log(`${p}:${t}`); });
       return;
