@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Sharded Pion package test runner with strict `pionc` `-2` batch-token protocol
-and exact-signature known-upstream-red verification.
+"""Sharded Pion package test runner with strict `pionc` `-2` batch-token protocol,
+compiler `testmeta` index verification, and exact ordered-line known-upstream-red matching.
 
 Protocol (mirrors `AFK-surf/pion` `compiler/src/cli/main.pion` `drv_exec_test_batch`):
   - Invokes `<testbin> -2 <tok> <idx_0> ... <idx_{K-1}>` with a unique per-batch
@@ -14,15 +14,18 @@ Protocol (mirrors `AFK-surf/pion` `compiler/src/cli/main.pion` `drv_exec_test_ba
     and `ended_with_tok` is True.
 
 Hardening guarantees:
+  - Parses `[targets]` in `pion.toml` to exclude non-native `.pion` files during
+    discovery, AND cross-checks the discovered ordered test list against the
+    compiled `testmeta` file produced by `pionc` (exiting 2 on any mismatch).
   - Fails loudly (exit 2) if `pkg_dir` or `pion.toml` is missing, the package has
     0 tests, filters match 0 tests, the requested shard has 0 tests, or any entry
     in `--known-fail-file` does not exist in the unsharded filtered test set.
-  - `--known-fail-file` is a JSON object mapping exact test names to expected
-    failure signatures (`required_substrings`, optional `expected_fail_lines`,
-    `allow_signal: false`). A known-fail test is ONLY excused when it exits
-    non-zero without a fatal signal/premature exit AND matches EVERY required
-    substring AND has no extra unexpected `fail:` lines; any crash or changed
-    failure reason fails CI loudly (exit 1).
+  - `--known-fail-file` is a JSON object mapping exact test names to
+    `{"expected_lines": [...]}`. Matching runs against the FULL untruncated
+    failure output (stripping ONLY the leading `pion panic at <file>:<line>: `
+    prefix) and requires exact ordered list equality `actual_lines == expected_lines`,
+    so any crash, signal, fixture error, or geometric regression (e.g. `346×8` vs
+    `346×80`) fails CI loudly (exit 1).
   - Any allowlisted test that now passes emits a `::notice::` so the allowlist
     can be tightened.
 """
@@ -41,16 +44,43 @@ import time
 
 
 TEST_RE = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"\s*\{', re.M)
+PANIC_PREFIX_RE = re.compile(r"^pion panic at [^\n:]+:\d+:\s*")
+
+
+def parse_non_native_src_files(pkg_dir: str) -> set[str]:
+    """Return `src/<fn>` filenames excluded from `native` by `[targets]` in `pion.toml`."""
+    toml_path = os.path.join(pkg_dir, "pion.toml")
+    text = open(toml_path, encoding="utf-8").read()
+    m = re.search(r"^\[targets\]\s*\n([\s\S]*?)(?=^\[|\Z)", text, re.M)
+    if not m:
+        return set()
+    excluded: set[str] = set()
+    for line in m.group(1).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line or "=" not in line:
+            continue
+        k_raw, v_raw = line.split("=", 1)
+        k = k_raw.strip().strip('"').strip("'")
+        targets = re.findall(r'"([^"]+)"', v_raw)
+        if targets and "native" not in targets:
+            if k.startswith("src/"):
+                excluded.add(k[len("src/"):])
+            else:
+                excluded.add(k)
+    return excluded
 
 
 def discover_tests(pkg_dir: str) -> list[tuple[int, str, str]]:
     if not os.path.isdir(pkg_dir) or not os.path.isfile(os.path.join(pkg_dir, "pion.toml")):
         sys.stderr.write(f"FAIL: missing Pion package or pion.toml in {pkg_dir}\n")
         sys.exit(2)
+    excluded = parse_non_native_src_files(pkg_dir)
     out: list[tuple[int, str, str]] = []
     idx = 0
     for path in sorted(glob.glob(os.path.join(pkg_dir, "src", "*.pion"))):
         fn = os.path.basename(path)
+        if fn in excluded:
+            continue
         text = open(path, encoding="utf-8").read()
         for m in TEST_RE.finditer(text):
             raw = m.group(1)
@@ -61,6 +91,32 @@ def discover_tests(pkg_dir: str) -> list[tuple[int, str, str]]:
             out.append((idx, fn, name))
             idx += 1
     return out
+
+
+def unescape_testmeta_line(s: str) -> str:
+    """Exact port of `drv_testmeta_unescape` from `AFK-surf/pion` `main.pion`."""
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt == "\\":
+                out.append("\\")
+            elif nxt == "n":
+                out.append("\n")
+            elif nxt == "r":
+                out.append("\r")
+            elif nxt == "t":
+                out.append("\t")
+            else:
+                out.append(ch + nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def parse_batch_tokens(out: str, tok: str) -> tuple[int, bool, str]:
@@ -107,42 +163,49 @@ def load_known_fails(path: str | None) -> dict[str, dict]:
         sys.exit(2)
     out: dict[str, dict] = {}
     for name, spec in raw["tests"].items():
-        if not isinstance(spec, dict) or not isinstance(spec.get("required_substrings"), list) or not spec["required_substrings"]:
+        exp = spec.get("expected_lines") if isinstance(spec, dict) else None
+        if not isinstance(exp, list) or not exp or not all(isinstance(x, str) and x.strip() for x in exp):
             sys.stderr.write(
-                f"FAIL: known-fail entry {name!r} in {path} must define non-empty 'required_substrings'\n"
+                f"FAIL: known-fail entry {name!r} in {path} must define non-empty string list 'expected_lines'\n"
             )
             sys.exit(2)
-        out[name] = spec
+        out[name] = {"expected_lines": [x.strip() for x in exp]}
     return out
 
 
-def match_known_fail(spec: dict, returncode: int, detail: str) -> tuple[bool, str]:
-    """Verify a failure matches the exact verified upstream assertion signature."""
+def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[bool, str]:
+    """Verify the FULL untruncated failure matches the exact ordered expected lines."""
     if returncode == 0:
         return False, "premature exit(0) (not an expected assertion panic)"
     # Pion `panic(...)` terminates via `abort()` (SIGABRT = -6) after printing `pion panic at ...`.
-    if returncode < 0 and not (returncode == -6 and "pion panic at " in detail):
+    if returncode < 0 and not (returncode == -6 and full_detail.startswith("pion panic at ")):
         return False, f"terminated by signal {-returncode} (crash, not expected Pion panic assertion)"
-    for sub in spec["required_substrings"]:
-        if sub not in detail:
-            return False, f"missing expected assertion substring: {sub!r}"
-    non_empty_lines = [ln.strip() for ln in detail.splitlines() if ln.strip()]
-    exp_output_lines = spec.get("expected_output_lines")
-    if exp_output_lines is not None and len(non_empty_lines) != exp_output_lines:
+    body = PANIC_PREFIX_RE.sub("", full_detail, count=1)
+    actual_lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    expected_lines = spec["expected_lines"]
+    if actual_lines != expected_lines:
         return (
             False,
-            f"expected {exp_output_lines} non-empty failure line(s), got {len(non_empty_lines)}: {non_empty_lines}",
+            f"exact assertion mismatch:\n  expected ({len(expected_lines)} lines): {expected_lines}\n  actual   ({len(actual_lines)} lines): {actual_lines}",
         )
     return True, ""
 
 
-def build_and_find_testbin(pionc: str, pkg_dir: str, tmp_dir: str, fallback_filter: str) -> str:
-    """Link `<pkg_dir>`'s testbin into an isolated `testbin/` dir while sharing CAS `obj`/`sig`/`ccver`."""
+def build_and_find_testbin(
+    pionc: str,
+    pkg_dir: str,
+    tmp_dir: str,
+    all_tests: list[tuple[int, str, str]],
+) -> str:
+    """Link `<pkg_dir>`'s testbin into an isolated `testbin/`+`testmeta/` dir while sharing CAS `obj`/`sig`/`ccver`,
+    and cross-check the compiler's `testmeta` ordered test list against `all_tests`."""
     cas_dir = os.environ.get("PION_CACHE_DIR") or os.path.expanduser("~/.cache/pion/cas")
     os.makedirs(cas_dir, exist_ok=True)
     iso_cas = os.path.join(tmp_dir, "cas")
     tb_dir = os.path.join(iso_cas, "testbin")
+    tm_dir = os.path.join(iso_cas, "testmeta")
     os.makedirs(tb_dir, exist_ok=True)
+    os.makedirs(tm_dir, exist_ok=True)
     for sub in ("obj", "sig", "ccver", "ssa", "bin", "pins"):
         real_sub = os.path.join(cas_dir, sub)
         os.makedirs(real_sub, exist_ok=True)
@@ -166,7 +229,7 @@ def build_and_find_testbin(pionc: str, pkg_dir: str, tmp_dir: str, fallback_filt
     if not bins:
         # `pionc test` skipped linking when 0 tests matched; link once using a real test name.
         r_link = subprocess.run(
-            [pionc, "test", "--release", "--filter", fallback_filter, pkg_dir],
+            [pionc, "test", "--release", "--filter", all_tests[0][2], pkg_dir],
             capture_output=True,
             text=True,
             env=env,
@@ -183,6 +246,34 @@ def build_and_find_testbin(pionc: str, pkg_dir: str, tmp_dir: str, fallback_filt
             sys.exit(2)
     if len(bins) != 1:
         sys.stderr.write(f"FAIL: expected 1 compiled testbin in {tb_dir}, found {len(bins)}: {bins}\n")
+        sys.exit(2)
+
+    # Cross-check compiler `testmeta` ordered test list against source-discovered `all_tests`.
+    bin_base = os.path.basename(bins[0])
+    meta_files = [p for p in glob.glob(os.path.join(tm_dir, "*")) if os.path.isfile(p)]
+    matched_meta: list[str] | None = None
+    for mp in meta_files:
+        raw_lines = open(mp, encoding="utf-8").read().splitlines()
+        if raw_lines and raw_lines[0].strip() == bin_base:
+            matched_meta = [unescape_testmeta_line(ln) for ln in raw_lines[1:]]
+            break
+    if matched_meta is None:
+        sys.stderr.write(
+            f"FAIL: compiler testmeta for testbin {bin_base!r} not found in {tm_dir} (files={meta_files})\n"
+        )
+        sys.exit(2)
+    discovered_names = [name for _, _, name in all_tests]
+    if discovered_names != matched_meta:
+        sys.stderr.write(
+            f"FAIL: test index order mismatch between discover_tests ({len(discovered_names)}) "
+            f"and compiler testmeta ({len(matched_meta)}) for {pkg_dir}\n"
+        )
+        for i in range(max(len(discovered_names), len(matched_meta))):
+            d = discovered_names[i] if i < len(discovered_names) else "<EOF>"
+            m = matched_meta[i] if i < len(matched_meta) else "<EOF>"
+            if d != m:
+                sys.stderr.write(f"  first diff at idx {i}: discovered={d!r} vs testmeta={m!r}\n")
+                break
         sys.exit(2)
     return bins[0]
 
@@ -209,10 +300,10 @@ def run_chunk(testbin: str, chunk: list[tuple[int, str]]) -> list[tuple[str, boo
             stdout_s = clean_out.strip()
             if r2.returncode == 0:
                 extra = f"premature exit(0): expected 2 completion tokens ending stdout, got count={cnt} ended={ended}"
-                detail = "\n".join(x for x in (extra, stderr_s, stdout_s) if x)[-2000:]
+                full_detail = "\n".join(x for x in (extra, stderr_s, stdout_s) if x)
             else:
-                detail = "\n".join(x for x in (stderr_s, stdout_s) if x)[-2000:]
-            out.append((name, False, r2.returncode, detail))
+                full_detail = "\n".join(x for x in (stderr_s, stdout_s) if x)
+            out.append((name, False, r2.returncode, full_detail))
     return out
 
 
@@ -279,7 +370,7 @@ def main() -> int:
 
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
-        testbin = build_and_find_testbin(pionc, args.pkg_dir, tmp_dir, all_tests[0][2])
+        testbin = build_and_find_testbin(pionc, args.pkg_dir, tmp_dir, all_tests)
         chunks = [shard_tests[i : i + args.chunk_size] for i in range(0, len(shard_tests), args.chunk_size)]
         results: list[tuple[str, bool, int, str]] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
@@ -291,25 +382,25 @@ def main() -> int:
     expected_failed = 0
     unexpected_failed: list[tuple[str, str]] = []
     unexpected_passed: list[str] = []
-    for name, ok, rc, detail in results:
+    for name, ok, rc, full_detail in results:
         if ok:
             passed += 1
             if name in known_fails:
                 unexpected_passed.append(name)
         else:
             if name in known_fails:
-                matched, why = match_known_fail(known_fails[name], rc, detail)
+                matched, why = match_known_fail(known_fails[name], rc, full_detail)
                 if matched:
                     expected_failed += 1
                 else:
                     unexpected_failed.append(
                         (
                             name,
-                            f"[KNOWN-FAIL SIGNATURE MISMATCH: {why}]\nexit={rc}\n{detail}",
+                            f"[KNOWN-FAIL SIGNATURE MISMATCH: {why}]\nexit={rc}\n{full_detail[-2000:]}",
                         )
                     )
             else:
-                unexpected_failed.append((name, f"exit={rc}\n{detail}"))
+                unexpected_failed.append((name, f"exit={rc}\n{full_detail[-2000:]}"))
 
     print(
         f"Shard {k}/{n} done in {elapsed:.1f}s: "

@@ -1,0 +1,62 @@
+// Window-sharded dark-theme contrast sweep mirroring `apps/mbui/src/sfapp/contrast_wbtest.mbt`.
+// Splits the 5 non-`-win` `corner_windows` across 5 independent tests so nightly CI completes
+// each shard well within the 5-minute job limit while enforcing 100% identical `(win, mode)`
+// coverage (failing loudly if upstream adds or removes a non-`-win` window in `corner_windows`).
+
+import "mbt_compat"
+
+fn run_contrast_window_shard(shard_idx : Int) -> Unit {
+  let non_win : Array[(String, Double, Double, Int, String)] = []
+  for win in corner_windows {
+    if !mbt_compat::str_has_suffix(win.0, "-win") {
+      non_win.push(win)
+    }
+  }
+  if non_win.length() != 5 {
+    panic(
+      "contrast_sharded_test expects 5 non-`-win` corner_windows, found " +
+      non_win.length().to_string() +
+      "; update contrast_sharded_test.pion and pion-app-nightly.yml",
+    )
+  }
+  let win = non_win[shard_idx]
+  let wrong : Array[String] = []
+  for mode in corner_modes {
+    match contrast_wrong(
+      "\{win.0}-dark \{mode}",
+      screen_in(
+        mode,
+        win,
+        "zh",
+        dark=true,
+        loc="src/sfapp/contrast_wbtest.mbt:29:53-29:90@stillfail",
+      ).contrast_faults(),
+    ) {
+      Some(w) => wrong.push(w)
+      Option::None => ()
+    }
+  }
+  if wrong.length() > 0 {
+    mbt_compat::fail(wrong.join("\n"), "contrast_sharded_test.pion")
+  }
+}
+
+test "contrast shard 0/5 (phone dark)" {
+  run_contrast_window_shard(0)
+}
+
+test "contrast shard 1/5 (touch dark)" {
+  run_contrast_window_shard(1)
+}
+
+test "contrast shard 2/5 (desk dark)" {
+  run_contrast_window_shard(2)
+}
+
+test "contrast shard 3/5 (tablet dark)" {
+  run_contrast_window_shard(3)
+}
+
+test "contrast shard 4/5 (wide dark)" {
+  run_contrast_window_shard(4)
+}

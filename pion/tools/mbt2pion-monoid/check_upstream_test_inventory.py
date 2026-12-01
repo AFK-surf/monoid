@@ -2,12 +2,14 @@
 """Audit 100% upstream MoonBit test inventory coverage in `pion/ui` + `pion/app`.
 
 Enumerates every `test "..."` across `apps/mbui/src/**/*.mbt` and
-`libs/ui/src/controls/**/*.mbt` by `(mapped_pion_pkg, test_name, multiplicity)`,
-separates JS-only (`targets: ["js"]`) tests against `upstream_js_only_tests.json`,
-and fails loudly if ANY native-applicable upstream test is missing from the
-corresponding `pion/ui/packages/*` or `pion/app/packages/*` package.
+`libs/ui/src/controls/**/*.mbt` by `(mapped_pion_pkgs, test_name, multiplicity)`,
+validates that EVERY file in `upstream_js_only_tests.json` is STILL declared
+exclusively JS-only (`targets: { "<file>": [ "js" ] }`) in its package's
+`moon.pkg`, and fails loudly if ANY native-applicable upstream test is missing
+from `pion/ui/packages/*` or `pion/app/packages/*`.
 """
 from __future__ import annotations
+import argparse
 import collections
 import json
 import os
@@ -16,6 +18,8 @@ import sys
 
 
 TEST_RE = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"\s*\{', re.M)
+TARGETS_BLOCK_RE = re.compile(r'\btargets\s*:\s*\{([^}]*)\}', re.S)
+TARGET_ENTRY_RE = re.compile(r'"([^"]+)"\s*:\s*\[([^\]]*)\]')
 SRC_TO_PION_PKGS = {
     "libs/ui/src/controls": ("pion/ui/packages/sf", "pion/ui/packages/sf_test"),
     "apps/mbui/src/core": ("pion/app/packages/core",),
@@ -48,14 +52,49 @@ def extract_tests(path: str) -> list[str]:
     return out
 
 
+def parse_moon_pkg_targets(moon_pkg_path: str) -> dict[str, list[str]]:
+    if not os.path.isfile(moon_pkg_path):
+        return {}
+    text = open(moon_pkg_path, encoding="utf-8").read()
+    m = TARGETS_BLOCK_RE.search(text)
+    if not m:
+        return {}
+    out: dict[str, list[str]] = {}
+    for em in TARGET_ENTRY_RE.finditer(m.group(1)):
+        fn = em.group(1)
+        tlist = re.findall(r'"([^"]+)"', em.group(2))
+        out[fn] = tlist
+    return out
+
+
 def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo-root", default=None, help="Override repository root (used by self-tests)")
+    args = ap.parse_args()
+
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    repo_root = os.path.abspath(os.path.join(script_dir, "..", "..", ".."))
-    js_manifest_path = os.path.join(script_dir, "upstream_js_only_tests.json")
+    repo_root = os.path.abspath(args.repo_root) if args.repo_root else os.path.abspath(os.path.join(script_dir, "..", "..", ".."))
+    js_manifest_path = os.path.join(repo_root, "pion/tools/mbt2pion-monoid/upstream_js_only_tests.json")
     js_manifest = json.load(open(js_manifest_path, encoding="utf-8"))
     js_allowed = collections.Counter(
         (entry["source_file"], entry["name"]) for entry in js_manifest["tests"]
     )
+
+    errors: list[str] = []
+
+    # Verify every exempted JS-only file is STILL declared strictly `["js"]` in its `moon.pkg`.
+    js_source_files = sorted({entry["source_file"] for entry in js_manifest["tests"]})
+    for rel_file in js_source_files:
+        pkg_dir = os.path.dirname(rel_file)
+        fn = os.path.basename(rel_file)
+        moon_pkg = os.path.join(repo_root, pkg_dir, "moon.pkg")
+        targets_map = parse_moon_pkg_targets(moon_pkg)
+        declared = targets_map.get(fn)
+        if declared != ["js"]:
+            errors.append(
+                f"JS-only exemption invalid for {rel_file}: {pkg_dir}/moon.pkg declares targets={declared!r} "
+                f"(expected strictly ['js']); migrate its tests to Pion or update manifest"
+            )
 
     upstream_total = 0
     upstream_js_seen: collections.Counter[tuple[str, str]] = collections.Counter()
@@ -87,7 +126,6 @@ def main() -> int:
                     else:
                         upstream_native_by_target[pion_pkgs][name] += 1
 
-    errors: list[str] = []
     for d, cnt in sorted(unmapped_dirs.items()):
         errors.append(f"unmapped upstream directory with {cnt} test(s): {d}")
     for key, cnt in sorted(js_allowed.items()):

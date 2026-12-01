@@ -1,8 +1,8 @@
 # Full sharded Pion Wave 4C test sweep (sfreplay_flows 93, sfapp_realsize 60,
-# sfapp normal 3,719, sfapp contrast 1, sfapp corners 9, sfapp switches_still 320 with
-# exact-signature 8-item upstream-red verification). Runs daily on schedule and on
-# workflow_dispatch so heavy sweeps do not block PR push latency while ensuring zero
-# silent regressions.
+# sfapp normal 3,719, sfapp contrast 5 window shards covering 100% of contrast_wbtest,
+# sfapp corners 9, sfapp switches_still 320 with exact-line 8-item upstream-red
+# verification). Runs daily on schedule and on workflow_dispatch so heavy sweeps do
+# not block PR push latency while ensuring zero silent regressions.
 name: pion-app-nightly
 
 on:
@@ -276,11 +276,16 @@ jobs:
             --shard "${{ matrix.shard }}/8" \
             --exclude-file-substr switches_still \
             --exclude-file-substr corners_wbtest \
-            --exclude-file-substr contrast_wbtest
+            --exclude-file-substr contrast_wbtest \
+            --exclude-file-substr contrast_sharded_test
 
   sfapp-contrast:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -352,14 +357,14 @@ jobs:
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp contrast_wbtest sweep (all screens, dark theme)
+      - name: Run sfapp contrast window shard ${{ matrix.shard }}/5 (all non-win screens, dark theme)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"
           "$PIONC" fetch pion/app >/dev/null
           python3 pion/tools/mbt2pion-monoid/ci_run_sharded_tests.py pion/app/packages/sfapp \
-            --shard 1/1 \
-            --include-file-substr contrast_wbtest \
+            --shard "${{ matrix.shard }}/5" \
+            --include-file-substr contrast_sharded_test \
             --chunk-size 1 \
             --jobs 1
 
@@ -456,7 +461,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -528,13 +533,13 @@ jobs:
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp switches_still shard ${{ matrix.shard }}/16 (enforcing exact 8-item upstream-red signatures)
+      - name: Run sfapp switches_still shard ${{ matrix.shard }}/32 (enforcing exact 8-item upstream-red signatures)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"
           "$PIONC" fetch pion/app >/dev/null
           python3 pion/tools/mbt2pion-monoid/ci_run_sharded_tests.py pion/app/packages/sfapp \
-            --shard "${{ matrix.shard }}/16" \
+            --shard "${{ matrix.shard }}/32" \
             --include-file-substr switches_still \
             --chunk-size 1 \
             --known-fail-file pion/tools/mbt2pion-monoid/switches_known_upstream_red.json
