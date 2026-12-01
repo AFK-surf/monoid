@@ -3,6 +3,8 @@
 pub val struct Readiness {
   balance : Int
   closing : Bool
+  // The wake descriptor is closed: nothing signals or drains it again.
+  released : Bool
 }
 
 pub struct Mailbox[T] {
@@ -15,7 +17,7 @@ pub struct Mailbox[T] {
 pub fn[T] Mailbox::new(capacity : Int) -> Result[Mailbox[T], String] {
   if capacity < 1 { return Err("empty mailbox") }
   let wake = Wake::open()?
-  Ok(Mailbox::{ fd: wake.reader, wake: wake, queue: Channel::new(capacity), ready: Mutex::new(Readiness::{ balance: 0, closing: false }) })
+  Ok(Mailbox::{ fd: wake.reader, wake: wake, queue: Channel::new(capacity), ready: Mutex::new(Readiness::{ balance: 0, closing: false, released: false }) })
 }
 
 // Called under the readiness lock. A direct receiver can consume a message
@@ -23,9 +25,9 @@ pub fn[T] Mailbox::new(capacity : Int) -> Result[Mailbox[T], String] {
 fn[T] Mailbox::set_ready(self : Mailbox[T], old : Readiness, balance : Int, closing : Bool) -> Unit {
   let before = old.balance > 0 || old.closing
   let after = balance > 0 || closing
-  if before && !after { self.wake.drain() }
-  if !before && after { self.wake.signal() }
-  self.ready.set(Readiness::{ balance: balance, closing: closing })
+  if !old.released && before && !after { self.wake.drain() }
+  if !old.released && !before && after { self.wake.signal() }
+  self.ready.set(Readiness::{ balance: balance, closing: closing, released: old.released })
   self.ready.unlock()
 }
 
@@ -69,4 +71,11 @@ pub fn[T] Mailbox::stop(self : Mailbox[T]) -> Unit {
   self.set_ready(old, old.balance, true)
 }
 
-pub fn[T] Mailbox::release(self : Mailbox[T], w : World) -> Unit { self.wake.close(w) }
+// Closes the wake descriptor under the readiness lock, so a sender still holding the mailbox never writes to a
+// descriptor closed (or reused) meanwhile.
+pub fn[T] Mailbox::release(self : Mailbox[T], w : World) -> Unit {
+  let old = self.ready.lock()
+  if !old.released { self.wake.close(w) }
+  self.ready.set(Readiness::{ balance: old.balance, closing: old.closing, released: true })
+  self.ready.unlock()
+}

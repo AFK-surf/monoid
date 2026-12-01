@@ -43,6 +43,8 @@ struct TurnOwner {
   box : host_runtime::Mailbox[Request]
   data : String
   port : Int
+  // Sessions archived since the station last let go of what was theirs (forwards).
+  archived : Array[String]
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
