@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [11f57fe6c](https://github.com/AFK-surf/monoid/commit/11f57fe6c7cf4a5ca7b94f3b61c74789e215548a) feat(station): run vault, mesh and upkeep in the f | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [b52f7695e](https://github.com/AFK-surf/monoid/commit/b52f7695e11d5a058a0b66a39eb29e6d14e59843) fix(screens): keep a reopened view's frames going  | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [ffcdde224](https://github.com/AFK-surf/monoid/commit/ffcdde224122e7be4445d1716250122e8a07a094) feat(pion,ci): Wave 5A — bump invar@d41bb4d7 & pio | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [85e4dcae3](https://github.com/AFK-surf/monoid/commit/85e4dcae339d4ca429b0f8bf912524b974e3b4da) fix(station): keep borrowed accounts usable on slo | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [8c61818dc](https://github.com/AFK-surf/monoid/commit/8c61818dc0df6dfc40bf929bc53d75d8a6ab32be) fix(cloud,ci): bind all dev.ts listeners before RE | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.34 | 72.16 | 122.18 | 133.44 |
 | [c1b5ee041](https://github.com/AFK-surf/monoid/commit/c1b5ee04158d31ab780c4a8891d2a1ed8733ba8a) perf(ui,mbui): eliminate exp/bar/ByNode allocation | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.33 | 72.14 | 117.7 | 118.41 |
 | [246190508](https://github.com/AFK-surf/monoid/commit/2461905084f315ab1330e11fc0865a110287f2b0) fix(mbui): release popped-out remote screens from  | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.33 | 72.14 | 117.7 | 118.41 |
-| [77b1e86a0](https://github.com/AFK-surf/monoid/commit/77b1e86a0db1596b5acce5c0407434c294ee1f00) fix(mbui): keep wide new-chat composer footer cont | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 121.69 | 135.09 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [11f57fe6c](https://github.com/AFK-surf/monoid/commit/11f57fe6c7cf4a5ca7b94f3b61c74789e215548a) feat(station): run vault, mesh and upkeep in the f | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 59.11 |
 | [b52f7695e](https://github.com/AFK-surf/monoid/commit/b52f7695e11d5a058a0b66a39eb29e6d14e59843) fix(screens): keep a reopened view's frames going  | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.95 |
 | [ffcdde224](https://github.com/AFK-surf/monoid/commit/ffcdde224122e7be4445d1716250122e8a07a094) feat(pion,ci): Wave 5A — bump invar@d41bb4d7 & pio | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.98 |
 | [85e4dcae3](https://github.com/AFK-surf/monoid/commit/85e4dcae339d4ca429b0f8bf912524b974e3b4da) fix(station): keep borrowed accounts usable on slo | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.9 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [8c61818dc](https://github.com/AFK-surf/monoid/commit/8c61818dc0df6dfc40bf929bc53d75d8a6ab32be) fix(cloud,ci): bind all dev.ts listeners before RE | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
 | [c1b5ee041](https://github.com/AFK-surf/monoid/commit/c1b5ee04158d31ab780c4a8891d2a1ed8733ba8a) perf(ui,mbui): eliminate exp/bar/ByNode allocation | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.15 |
 | [246190508](https://github.com/AFK-surf/monoid/commit/2461905084f315ab1330e11fc0865a110287f2b0) fix(mbui): release popped-out remote screens from  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.41 |
-| [77b1e86a0](https://github.com/AFK-surf/monoid/commit/77b1e86a0db1596b5acce5c0407434c294ee1f00) fix(mbui): keep wide new-chat composer footer cont | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
