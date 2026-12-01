@@ -386,6 +386,8 @@ const picked = (v: J, keys: readonly string[]): J => {
 function profileRowsOf(shown: J): J {
   const profiles = arr(get(shown, "profiles")).map((p) => {
     const row = picked(p, PROFILE_ROW_FIELDS);
+    if (Array.isArray(row.workspaces) && row.workspaces.length === 0) delete row.workspaces;
+    if (Array.isArray(row.withheld) && row.withheld.length === 0) delete row.withheld;
     if (isObject(row.trouble)) row.trouble = picked(row.trouble, ["title", "action"]);
     if (isObject(row.quota)) {
       const q = picked(row.quota, ROW_QUOTA_FIELDS);
@@ -394,11 +396,14 @@ function profileRowsOf(shown: J): J {
     }
     return row;
   });
-  // (whether a share of it can follow the workspace's whitelist, and whether it is on that whitelist, said only where
-  // so: every station's rows are read for the list and its overview, and these are false on most)
+  // (whether a share of it can follow the workspace's whitelist, whether it is on that whitelist, and whether it
+  // supports per-workspace `profileWithheld`, said only where it changes what the list merges: every station's rows
+  // are read for the list and its overview, and most stations have no withheld borrowed copies)
+  const needsProfileWithheld = get(shown, "profileWithheld") === true &&
+    profiles.some((p) => isObject(p.share) && p.share.role === "user" && p.serves !== true);
   return {
     profiles, sharing: get(shown, "sharing") ?? null,
-    ...(get(shown, "profileWithheld") === true ? { profileWithheld: true } : {}),
+    ...(needsProfileWithheld ? { profileWithheld: true } : {}),
     ...(get(shown, "shareAllowAuto") === true ? { shareAllowAuto: true } : {}),
     ...(get(get(shown, "autoChats"), "enabled") === true ? { autoChats: { enabled: true } } : {}),
     mesh: isObject(get(shown, "mesh")) ? { reached: get(shown, "mesh").reached ?? null } : null,
