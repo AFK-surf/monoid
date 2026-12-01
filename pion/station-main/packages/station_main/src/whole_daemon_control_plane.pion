@@ -66,17 +66,32 @@ fn cp_is_enabled_now(ctx : DaemonCtx, st : WholeRuntimeState, wall_ms : Int64) -
   ctx.cloud.locked((wall_ms / 1000L).to_double(), ws=None).is_none()
 }
 
-fn cp_ensure_channel_tables(cp : ControlPlaneState, db : sql_db::Db) -> Result[Unit, String] {
+fn cp_ensure_channel_tables(cp : ControlPlaneState, db : sql_db::Db, log_fn~ : Option[(String) -> Unit] = None) -> Result[Unit, String] {
   if cp.channel_tables_ready { return Ok(()) }
   match db.exec(station_connects::CLOUD_CHANNEL_SCHEMA_SQL) {
     Ok(_) => {
       for i in 0..<station_connects::CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS.length() {
-        let _ = db.exec(station_connects::CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[i])
+        let sql = station_connects::CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[i]
+        match db.exec(sql) {
+          Ok(_) => ()
+          Err(e) => {
+            // `ALTER TABLE ... ADD COLUMN` fails with duplicate column on fresh/migrated DBs; all other DDL (index/trigger) must succeed.
+            if !sql.starts_with("ALTER TABLE ") {
+              let msg = "cloud_channel migration failed (" + sql.slice(0, if sql.length() > 48 { 48 } else { sql.length() }) + "): " + e.message
+              match log_fn { Some(f) => f(msg), None => () }
+              return Err(msg)
+            }
+          }
+        }
       }
       cp.channel_tables_ready = true
       Ok(())
     }
-    Err(e) => Err("cloud_channel schema init failed: " + e.message)
+    Err(e) => {
+      let msg = "cloud_channel schema init failed: " + e.message
+      match log_fn { Some(f) => f(msg), None => () }
+      Err(msg)
+    }
   }
 }
 
@@ -541,7 +556,10 @@ fn control_plane_wire_mcp(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   if mp.opt_in_enabled() && station_cloud::spec_of(ctx.cloud.provider()).control_plane {
     cp_load_persisted_mcp(st.control_plane)
     match st.core.store.require_open() {
-      Ok(st_db) => { let _ = cp_ensure_channel_tables(st.control_plane, st_db.db) }
+      Ok(st_db) => match cp_ensure_channel_tables(st.control_plane, st_db.db, log_fn=Some(fn(m : String) -> Unit { ctx.log(m) })) {
+        Ok(_) => ()
+        Err(_) => ()
+      }
       Err(_) => ()
     }
   }

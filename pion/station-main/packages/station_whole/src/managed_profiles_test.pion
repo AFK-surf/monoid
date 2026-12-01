@@ -45,12 +45,11 @@ test "managed_profiles: apply, 0600 credential materialization, rotation detecti
   mp_t_assert(mp.is_active(), "active after apply")
   mp_t_assert(mp.applied_revision == 1L, "rev 1")
   mp_t_assert(files.contains("/tmp/st/managed-profiles.json"), "persisted managed-profiles.json")
-  // Verify fingerprint-isolated home paths and exact native schemas expected by `whole_daemon_live_ops.pion`
-  let claude_home1 = mp_profile_home("/tmp/st", "/", "p-claude", mp.cred_fingerprints.get("p-claude").unwrap_or(""))
-  let codex_home1 = mp_profile_home("/tmp/st", "/", "p-codex", mp.cred_fingerprints.get("p-codex").unwrap_or(""))
-  let agy_home1 = mp_profile_home("/tmp/st", "/", "p-agy", mp.cred_fingerprints.get("p-agy").unwrap_or(""))
-  let files_home1 = mp_profile_home("/tmp/st", "/", "p-files", mp.cred_fingerprints.get("p-files").unwrap_or(""))
-  mp_t_assert(claude_home1.starts_with("/tmp/st/homes/p-claude-") && claude_home1.length() > "/tmp/st/homes/p-claude-".length(), "fingerprint-isolated claude home")
+  // Verify fixed `<data>/homes/<safe_id>` paths and exact native schemas expected by `whole_daemon_live_ops.pion`
+  let claude_home1 = "/tmp/st/homes/p-claude"
+  let codex_home1 = "/tmp/st/homes/p-codex"
+  let agy_home1 = "/tmp/st/homes/p-agy"
+  let files_home1 = "/tmp/st/homes/p-files"
   let claude_raw = match files.get(claude_home1 + "/.credentials.json") { Some(s) => s, None => panic("missing claude .credentials.json") }
   let claude_j = mp_t_json(claude_raw)
   let claude_oa = match base_codec::json_get(claude_j, "claudeAiOauth") { Some(o) => o, None => panic("missing claudeAiOauth") }
@@ -137,9 +136,11 @@ test "managed_profiles: apply, 0600 credential materialization, rotation detecti
   mp_t_assert(rot_restart.length() == 0, "restarted station keeps persisted fingerprint")
   mp_t_assert(files.get(claude_home1 + "/.credentials.json") == Some("{\"claudeAiOauth\":{\"accessToken\":\"cli-refreshed-tok\"}}"), "restarted station preserves CLI-refreshed creds")
 
-  // SIGKILL-safe single-point commit: rotate P1 while managed-profiles.json write fails (read-only disk / crash),
-  // then reload into a brand-new ManagedProfiles instance -> old revision & old isolated dir MUST remain 100% intact!
-  let old_p1_disk = files.get(claude_home1 + "/.credentials.json").unwrap_or("")
+  // Simulate CLI session state file under fixed home (must survive credential rotation for `--resume`)
+  let session_state_path = claude_home1 + "/projects/session-1.jsonl"
+  files.set(session_state_path, "{\"sessionId\":\"sid-1\"}\n")
+
+  // Commit failure does not advance revision; next sync retries idempotently because fingerprint didn't commit
   mp.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] {
     if path.ends_with("managed-profiles.json") { return Err("disk full") }
     files.set(path, data.to_string())
@@ -153,10 +154,9 @@ test "managed_profiles: apply, 0600 credential materialization, rotation detecti
   let mp_after_crash = ManagedProfiles::new("/tmp/st")
   mp_after_crash.read_file_fn = Some(fn(path : String) -> Option[String] { files.get(path) })
   mp_after_crash.init_from_config(base_codec::json_obj([]), Some("1"))
-  mp_t_assert(mp_after_crash.applied_revision == 2L, "after SIGKILL restart, revision is still 2")
+  mp_t_assert(mp_after_crash.applied_revision == 2L, "after crash restart, revision is still 2")
   let crashed_parsed = parse_profiles_from_config(mp_after_crash.merge_into_config(base_codec::json_obj([])), "/tmp/st", "/")
-  mp_t_assert(crashed_parsed.length() == 1 && crashed_parsed[0].home == claude_home1, "after SIGKILL restart, home still points to old <id>-<old_fp8>")
-  mp_t_assert(files.get(crashed_parsed[0].home + "/.credentials.json") == Some(old_p1_disk), "after SIGKILL restart, old isolated dir still has OLD_P1")
+  mp_t_assert(crashed_parsed.length() == 1 && crashed_parsed[0].home == claude_home1, "after crash restart, fixed home is preserved")
 
   // P1-6: Disabling local opt-in on restart ignores persisted managed-profiles.json and suppresses merge/status
   let mp_opt_off = ManagedProfiles::new("/tmp/st")
@@ -171,17 +171,20 @@ test "managed_profiles: apply, 0600 credential materialization, rotation detecti
 
   mp.write_file_fn = Some(fn(path : String, data : Bytes) -> Result[Unit, String] { files.set(path, data.to_string()); Ok(()) })
 
-  // Rotating token at rev 3 moves to new isolated dir `<id>-<new_fp8>` and cleans up old dir
+  // Rotating token at rev 3 keeps fixed `profile.home` unchanged, preserves `projects/session-1.jsonl`,
+  // and atomically updates `.credentials.json` to `tok-2`
   let frame3 = mp_t_json(
     "{\"type\":\"managed_profiles\",\"revision\":3,\"profiles\":[" +
     "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"oauth\",\"access_token\":\"tok-2\"}}]}",
   )
   let rot3 = match mp.apply_frame(frame3) { Ok(r) => r, Err(e) => panic(e) }
   mp_t_assert(rot3.length() == 1 && rot3[0] == "p-claude", "rot3 detected p-claude")
-  let claude_home3 = mp_profile_home("/tmp/st", "/", "p-claude", mp.cred_fingerprints.get("p-claude").unwrap_or(""))
-  mp_t_assert(claude_home3 != claude_home1, "rotated profile moved to new isolated dir")
-  mp_t_assert(files.contains(claude_home3 + "/.credentials.json"), "new isolated dir has new creds")
-  mp_t_assert(!files.contains(claude_home1 + "/.credentials.json"), "old isolated dir cleaned up after commit")
+  let parsed3 = parse_profiles_from_config(mp.merge_into_config(base_codec::json_obj([])), "/tmp/st", "/")
+  mp_t_assert(parsed3.length() == 1 && parsed3[0].home == claude_home1, "fixed home unchanged across credential rotation")
+  mp_t_assert(files.get(session_state_path) == Some("{\"sessionId\":\"sid-1\"}\n"), "CLI session state preserved across rotation")
+  let rot_cred_j = mp_t_json(files.get(claude_home1 + "/.credentials.json").unwrap_or(""))
+  let rot_oa = match base_codec::json_get(rot_cred_j, "claudeAiOauth") { Some(o) => o, None => panic("missing rotated claudeAiOauth") }
+  mp_t_assert(station_common::json_str_field(rot_oa, "accessToken") == Some("tok-2"), "rotated credential updated to tok-2")
 
   // Stale revision rejected
   match mp.apply_frame(frame1) {

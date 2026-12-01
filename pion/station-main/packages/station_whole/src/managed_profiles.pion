@@ -84,10 +84,8 @@ fn mp_safe_segment(raw : String) -> String {
   if s.length() == 0 || s == "." || s == ".." { "managed" } else { s }
 }
 
-fn mp_profile_home(data_dir : String, sep : String, id : String, fp : String) -> String {
-  let seg = mp_safe_segment(id)
-  let dir_name = if fp.length() >= 8 { seg + "-" + fp.slice(0, 8) } else { seg }
-  nodepath::join(sep, [data_dir, "homes", dir_name])
+fn mp_profile_home(data_dir : String, sep : String, id : String) -> String {
+  nodepath::join(sep, [data_dir, "homes", mp_safe_segment(id)])
 }
 
 fn mp_is_safe_rel_path(rel : String) -> Bool {
@@ -148,12 +146,12 @@ fn mp_redact_access(rt : String, access : base_codec::Json) -> base_codec::Json 
 }
 
 /// Normalize a cloud profile entry, ALWAYS ignoring any cloud-supplied `home` path
-/// and pinning `home` to the fingerprint-isolated `<data_dir>/homes/<safe_id>-<fp8>`.
+/// and pinning `home` to the fixed `<data_dir>/homes/<safe_id>` so CLI `--resume`
+/// session state survives credential rotation.
 fn mp_normalize_entry(
   raw : base_codec::Json,
   data_dir : String,
   sep : String,
-  home_override~ : Option[String] = None,
   redact~ : Bool = true,
 ) -> Option[(String, base_codec::Json)] {
   let id = station_common::json_str_field(raw, "id").unwrap_or("").trim()
@@ -177,9 +175,8 @@ fn mp_normalize_entry(
       out.push((k, v))
     }
   }
-  let pinned_home = match home_override { Some(h) => h, None => mp_profile_home(data_dir, sep, id, "") }
   out.push(("managed", base_codec::json_bool(true)))
-  out.push(("home", base_codec::json_str(pinned_home)))
+  out.push(("home", base_codec::json_str(mp_profile_home(data_dir, sep, id))))
   if !has_direct_quota && rt == "agy" && norm_kind == "subscription" {
     out.push(("directQuota", base_codec::json_bool(true)))
   }
@@ -258,8 +255,9 @@ fn mp_plan_credentials(entry : base_codec::Json) -> Result[(Array[(String, Strin
   Ok((rel_files, crypto::sha256_hex(fp_sb.to_string().to_bytes())))
 }
 
-fn mp_cleanup_profile_dir(self : ManagedProfiles, id : String, home : String) -> Unit {
+fn mp_cleanup_removed_profile(self : ManagedProfiles, id : String) -> Unit {
   let unlink_fn = match self.unlink_under_fn { Some(f) => f, None => return }
+  let home = mp_profile_home(self.data_dir, self.sep, id)
   let rels = [".credentials.json", "auth.json", "agy/.gemini/antigravity-cli/antigravity-oauth-token"]
   for i in 0..<rels.length() { unlink_fn(home, rels[i]) }
   match self.cred_files.get(id) {
@@ -270,11 +268,6 @@ fn mp_cleanup_profile_dir(self : ManagedProfiles, id : String, home : String) ->
     }
     None => ()
   }
-}
-
-fn mp_cleanup_staged_files(self : ManagedProfiles, staged : Array[(String, String)]) -> Unit {
-  let unlink_fn = match self.unlink_under_fn { Some(f) => f, None => return }
-  for i in 0..<staged.length() { unlink_fn(staged[i].0, staged[i].1) }
 }
 
 pub fn ManagedProfiles::init_flags(self : ManagedProfiles, cfg_raw : base_codec::Json, env_val : Option[String]) -> Unit {
@@ -323,10 +316,7 @@ pub fn ManagedProfiles::init_from_config(self : ManagedProfiles, cfg_raw : base_
           Some(base_codec::Json::Arr(arr)) => {
             let next : Array[base_codec::Json] = []
             for i in 0..<arr.length() {
-              let pid = station_common::json_str_field(arr[i], "id").unwrap_or("").trim()
-              let fp = self.cred_fingerprints.get(pid).unwrap_or("")
-              let h = mp_profile_home(self.data_dir, self.sep, pid, fp)
-              match mp_normalize_entry(arr[i], self.data_dir, self.sep, home_override=Some(h), redact=true) {
+              match mp_normalize_entry(arr[i], self.data_dir, self.sep, redact=true) {
                 Some((_, n)) => next.push(n)
                 None => ()
               }
@@ -343,11 +333,11 @@ pub fn ManagedProfiles::init_from_config(self : ManagedProfiles, cfg_raw : base_
   }
 }
 
-/// Apply a `managed_profiles` WS frame with SIGKILL-safe single-point commit:
-/// - New/rotated credentials are written ONLY into a fresh fingerprint-isolated directory
-///   `<data_dir>/homes/<id>-<fp8>`; existing directories are never overwritten in place.
-/// - Atomic `rename` of `managed-profiles.json` is the sole commit point.
-/// - On commit success, replaced/removed old directories are cleaned up best-effort via `unlink_under_fn`.
+/// Apply a `managed_profiles` WS frame into each profile's fixed `<data_dir>/homes/<safe_id>`:
+/// - Writes 0600 credential files via atomic rename ONLY when `fp != prev_fp`, preserving
+///   CLI-refreshed tokens and all non-credential session files (`projects/`, `sessions/`).
+/// - Persists `managed-profiles.json` atomically as the commit point (idempotent retry on failure).
+/// - Cleans up credential files for removed profiles via `unlink_under_fn`.
 pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::Json) -> Result[Array[String], String] {
   let rev = match station_common::json_int64_field(frame, "revision") {
     Some(r) if r >= 0L => r
@@ -375,15 +365,13 @@ pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::
   let next_fps : Map[String, String] = Map::new()
   let next_cfiles : Map[String, Array[String]] = Map::new()
   let seen : Map[String, Bool] = Map::new()
-  let staged_new_files : Array[(String, String)] = []
-  let old_dirs_to_clean : Array[(String, String)] = []
   for i in 0..<arr.length() {
     let (id, raw_norm) = match mp_normalize_entry(arr[i], self.data_dir, self.sep, redact=false) { Some(p) => p, None => continue }
+    let (_, redacted) = match mp_normalize_entry(arr[i], self.data_dir, self.sep, redact=true) { Some(p) => p, None => continue }
     seen.set(id, true)
     let (rel_files, fp) = match mp_plan_credentials(raw_norm) {
       Ok(plan) => plan
       Err(e) => {
-        mp_cleanup_staged_files(self, staged_new_files)
         self.errors.set(id, e)
         self.last_error = Some(e)
         return Err(e)
@@ -392,8 +380,6 @@ pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::
     let prev_fp = self.cred_fingerprints.get(id).unwrap_or("")
     let eff_fp = if fp.length() > 0 { fp } else { prev_fp }
     if eff_fp.length() > 0 { next_fps.set(id, eff_fp) }
-    let target_home = mp_profile_home(self.data_dir, self.sep, id, eff_fp)
-    let (_, redacted) = match mp_normalize_entry(arr[i], self.data_dir, self.sep, home_override=Some(target_home), redact=true) { Some(p) => p, None => continue }
     let rel_list : Array[String] = []
     for fi in 0..<rel_files.length() { rel_list.push(rel_files[fi].0) }
     if rel_list.length() > 0 {
@@ -401,24 +387,19 @@ pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::
     } else {
       match self.cred_files.get(id) { Some(old) => next_cfiles.set(id, old), None => () }
     }
-    // One-shot handover into fresh immutable dir `<id>-<fp8>`: never touches old `<id>-<old_fp8>`
     if fp.length() > 0 && fp != prev_fp {
+      let home = mp_profile_home(self.data_dir, self.sep, id)
       for fi in 0..<rel_files.length() {
-        let rel = rel_files[fi].0
-        let fpath = nodepath::join(self.sep, [target_home, rel])
+        let fpath = nodepath::join(self.sep, [home, rel_files[fi].0])
         match mp_write_0600(self, fpath, rel_files[fi].1.to_bytes()) {
-          Ok(_) => staged_new_files.push((target_home, rel))
+          Ok(_) => ()
           Err(e) => {
-            mp_cleanup_staged_files(self, staged_new_files)
             let msg = "failed to write managed credential " + fpath + ": " + e
             self.errors.set(id, msg)
             self.last_error = Some(msg)
             return Err(msg)
           }
         }
-      }
-      if prev_fp.length() > 0 {
-        old_dirs_to_clean.push((id, mp_profile_home(self.data_dir, self.sep, id, prev_fp)))
       }
       rotated.push(id)
     }
@@ -444,23 +425,18 @@ pub fn ManagedProfiles::apply_frame(self : ManagedProfiles, frame : base_codec::
   match mp_write_0600(self, self.state_file_path(), (base_codec::json_stringify(persist_doc) + "\n").to_bytes()) {
     Ok(_) => ()
     Err(e) => {
-      mp_cleanup_staged_files(self, staged_new_files)
       self.last_error = Some(e)
       return Err(e)
     }
   }
-  // Commit succeeded: best-effort clean up replaced & removed old credential dirs, then swap memory state
+  // Commit succeeded: clean up credentials of removed profiles only, then swap memory state
   let old_ids = self.managed_ids()
   for i in 0..<old_ids.length() {
     if !seen.contains(old_ids[i]) {
-      let old_fp = self.cred_fingerprints.get(old_ids[i]).unwrap_or("")
-      mp_cleanup_profile_dir(self, old_ids[i], mp_profile_home(self.data_dir, self.sep, old_ids[i], old_fp))
+      mp_cleanup_removed_profile(self, old_ids[i])
       self.errors.remove(old_ids[i])
       self.rate_limit_until.remove(old_ids[i])
     }
-  }
-  for i in 0..<old_dirs_to_clean.length() {
-    mp_cleanup_profile_dir(self, old_dirs_to_clean[i].0, old_dirs_to_clean[i].1)
   }
   self.cred_fingerprints.clear()
   for i in 0..<fk.length() { self.cred_fingerprints.set(fk[i], next_fps.get(fk[i]).unwrap_or("")) }
