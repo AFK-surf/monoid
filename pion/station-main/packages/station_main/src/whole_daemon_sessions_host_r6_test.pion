@@ -26,14 +26,17 @@ fn r6_wire() -> R6Wire {
 }
 
 fn r6_bridge(wire : R6Wire) -> (WholeSessionsHostBridge, station_sessions_host::SessionsHostBundle) {
+  let post_fn = fn(msg : base_codec::Json) -> Bool {
+    let line = base_codec::json_stringify(msg)
+    if (wire.refuse)(line) {
+      return false
+    }
+    wire.lines.push(line)
+    true
+  }
   let tr = station_sessions_host::WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      if (wire.refuse)(line) {
-        return false
-      }
-      wire.lines.push(line)
-      true
-    },
+    post_actor: post_fn,
+    post_agent: post_fn,
     set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },

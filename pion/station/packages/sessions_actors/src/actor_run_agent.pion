@@ -86,17 +86,11 @@ fn opt_str_is(v : Option[String], expected : String) -> Bool {
 }
 
 fn str_or(v : Option[String], fallback : String) -> String {
-  match v {
-    Some(s) => s
-    None => fallback
-  }
+  (v).unwrap_or(fallback)
 }
 
 fn num_or(v : Option[Double], fallback : Double) -> Double {
-  match v {
-    Some(n) => n
-    None => fallback
-  }
+  (v).unwrap_or(fallback)
 }
 
 fn parse_double_or_zero(s : String) -> Double {
@@ -465,10 +459,7 @@ pub fn ActorsGen::open_over_k(
                     return
                   }
                   let already = array_contains_str(a.auth_tried, id)
-                  let err_msg = match sessions_core::jget(j, "message") {
-                    Some(v) => v
-                    None => sessions_core::jstr("")
-                  }
+                  let err_msg = (sessions_core::jget(j, "message")).unwrap_or(sessions_core::jstr(""))
                   self.deps_k(
                     a,
                     "recheck",
@@ -504,10 +495,7 @@ pub fn ActorsGen::open_over_k(
                                       ("profile", sessions_core::jstr(id)),
                                       (
                                         "error",
-                                        match sessions_core::jget(j, "message") {
-                                          Some(m) => m
-                                          None => sessions_core::jstr("")
-                                        },
+                                        (sessions_core::jget(j, "message")).unwrap_or(sessions_core::jstr("")),
                                       ),
                                     ],
                                   )
@@ -867,14 +855,8 @@ pub fn ActorsGen::catch_up_k(
                             base_codec::Json::Obj(_) => {
                               a.running_identity = identity
                               self.mirror(a)
-                              let model_v = match sessions_core::jget(identity, "model") {
-                                Some(v) => v
-                                None => sessions_core::jstr("")
-                              }
-                              let effort_v = match sessions_core::jget(identity, "effort") {
-                                Some(v) => v
-                                None => sessions_core::jstr("")
-                              }
+                              let model_v = (sessions_core::jget(identity, "model")).unwrap_or(sessions_core::jstr(""))
+                              let effort_v = (sessions_core::jget(identity, "effort")).unwrap_or(sessions_core::jstr(""))
                               self.log(a, "info", "session process takes the change in place", [
                                 ("model", model_v),
                                 ("effort", effort_v),

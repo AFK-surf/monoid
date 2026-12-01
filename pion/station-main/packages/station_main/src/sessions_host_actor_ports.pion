@@ -37,10 +37,7 @@ fn build_actor_dispatch_ports(
         let key = sh_arg_str(args, 0, actor_key)
         match sdb.get_session(key) {
           Ok(Some(row)) => {
-            let ws_str = match row.ws {
-              Some(w) => w
-              None => ""
-            }
+            let ws_str = row.ws.unwrap_or("")
             reply(
               Ok(
                 base_codec::json_obj([
@@ -376,7 +373,7 @@ fn build_actor_dispatch_ports(
         // Align 1:1 with `mb-actor.ts:1086-1104`: keep previous turn's ask unless a card closed since `before.endedAt`.
         let turn_id = sh_arg_str(args, 0)
         let before = if args.length() > 1 { args[1] } else { base_codec::json_null() }
-        let since = (match station_common::json_int64_field(before, "endedAt") { Some(v) => v, None => -1L })
+        let since = station_common::json_int64_field(before, "endedAt").unwrap_or(-1L)
         if since < 0L {
           reply(Ok(base_codec::json_bool(false)))
           return
@@ -399,9 +396,9 @@ fn build_actor_dispatch_ports(
                 _ => ()
               }
             }
-            let need_s = (match station_common::json_str_field(before, "need") { Some(v) => v, None => "" })
+            let need_s = station_common::json_str_field(before, "need").unwrap_or("")
             let about_ts = match base_codec::json_get(before, "about") {
-              Some(ab) => (match station_common::json_str_field(ab, "ts") { Some(v) => v, None => "" })
+              Some(ab) => station_common::json_str_field(ab, "ts").unwrap_or("")
               None => ""
             }
             if turn_id.length() > 0 {

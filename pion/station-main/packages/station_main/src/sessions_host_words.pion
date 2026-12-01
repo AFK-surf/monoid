@@ -224,9 +224,9 @@ pub fn query_session_progress_prefs(
   match json_opt {
     Some(raw) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(j) => {
-        let mins_raw = (match station_common::json_int_field(j, "minutes") { Some(v) => v, None => def_min })
+        let mins_raw = station_common::json_int_field(j, "minutes").unwrap_or(def_min)
         let mins = if mins_raw < 5 { 5 } else if mins_raw > 1440 { 1440 } else { mins_raw }
-        let strength_raw = (match station_common::json_str_field(j, "strength") { Some(v) => v, None => def_str })
+        let strength_raw = station_common::json_str_field(j, "strength").unwrap_or(def_str)
         let strength = if strength_raw == "require" { "require" } else { "remind" }
         (mins, strength)
       }
@@ -363,8 +363,8 @@ pub fn eval_node_words(
     let (is_said, msg) = if args.length() > 0 {
       match args[0] {
         base_codec::Json::Obj(_) => (
-          (match station_common::json_str_field(args[0], "name") { Some(v) => v, None => "" }) == "Said" || (match station_common::json_bool_field(args[0], "said") { Some(v) => v, None => false }),
-          (match station_common::json_str_field(args[0], "message") { Some(v) => v, None => "" }),
+          station_common::json_str_field(args[0], "name").unwrap_or("") == "Said" || station_common::json_bool_field(args[0], "said").unwrap_or(false),
+          station_common::json_str_field(args[0], "message").unwrap_or(""),
         )
         base_codec::Json::Str(s) => (false, s)
         _ => (false, "")
@@ -379,8 +379,8 @@ pub fn eval_node_words(
     let (is_said, msg) = if args.length() > 0 {
       match args[0] {
         base_codec::Json::Obj(_) => (
-          (match station_common::json_str_field(args[0], "name") { Some(v) => v, None => "" }) == "Said" || (match station_common::json_bool_field(args[0], "said") { Some(v) => v, None => false }),
-          (match station_common::json_str_field(args[0], "message") { Some(v) => v, None => "" }),
+          station_common::json_str_field(args[0], "name").unwrap_or("") == "Said" || station_common::json_bool_field(args[0], "said").unwrap_or(false),
+          station_common::json_str_field(args[0], "message").unwrap_or(""),
         )
         base_codec::Json::Str(s) => (false, s)
         _ => (false, "")
@@ -402,7 +402,7 @@ pub fn eval_node_words(
   if name == "compactFailedNotice" {
     let (reason, msg) = if args.length() > 0 {
       match args[0] {
-        base_codec::Json::Obj(_) => ((match station_common::json_str_field(args[0], "reason") { Some(v) => v, None => "other" }), (match station_common::json_str_field(args[0], "message") { Some(v) => v, None => "" }))
+        base_codec::Json::Obj(_) => (station_common::json_str_field(args[0], "reason").unwrap_or("other"), station_common::json_str_field(args[0], "message").unwrap_or(""))
         _ => ("other", "")
       }
     } else {
@@ -420,9 +420,9 @@ pub fn eval_node_words(
     let (kind, reason, msg) = if args.length() > 0 {
       match args[0] {
         base_codec::Json::Obj(_) => (
-          (match station_common::json_str_field(args[0], "kind") { Some(v) => v, None => "" }),
-          (match station_common::json_str_field(args[0], "reason") { Some(v) => v, None => "other" }),
-          (match station_common::json_str_field(args[0], "message") { Some(v) => v, None => "" }),
+          station_common::json_str_field(args[0], "kind").unwrap_or(""),
+          station_common::json_str_field(args[0], "reason").unwrap_or("other"),
+          station_common::json_str_field(args[0], "message").unwrap_or(""),
         )
         _ => ("", "other", "")
       }

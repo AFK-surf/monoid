@@ -12,32 +12,6 @@ fn expect(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn encode_mixed_frame(head : base_codec::Json, body : Bytes) -> Bytes {
-  let entries : Array[(String, base_codec::Json)] = []
-  match head {
-    base_codec::Json::Obj(kvs) => {
-      for i in 0..<kvs.length() {
-        let (k, v) = kvs[i]
-        if k != "bytes" {
-          entries.push((k, v))
-        }
-      }
-    }
-    _ => ()
-  }
-  entries.push(("bytes", base_codec::json_int(body.length())))
-  let line = base_codec::json_stringify(base_codec::Json::Obj(entries)) + "\n"
-  let hb = line.to_bytes()
-  let out = Bytes::new(hb.length() + body.length())
-  for i in 0..<hb.length() {
-    out[i] = hb[i]
-  }
-  for i in 0..<body.length() {
-    out[hb.length() + i] = body[i]
-  }
-  out
-}
-
 fn test_store_provider(_gen : sessions_core::HubGen) -> Option[sessions_actors::StoreDb] {
   None
 }
@@ -74,12 +48,12 @@ fn InProcessMemTransport::start(self : InProcessMemTransport) -> Unit {
 
 fn InProcessMemTransport::advance_now(self : InProcessMemTransport, delta_ms : Int64) -> Unit {
   self.mem.advance_now(delta_ms)
-  self.inner.drain_stdout()
+  self.inner.drain()
 }
 
-fn InProcessMemTransport::inject_raw_stdout(self : InProcessMemTransport, bytes : Bytes) -> Unit {
-  self.inner.sink.push_bytes(bytes)
-  self.inner.drain_stdout()
+fn InProcessMemTransport::inject_frame(self : InProcessMemTransport, head : base_codec::Json, body : Option[Bytes]) -> Unit {
+  self.inner.pending_out.push(SaidFrame::{ head: head, body: body })
+  self.inner.drain()
 }
 
 fn InProcessMemTransport::as_transport(self : InProcessMemTransport) -> WorkerTransport {
@@ -95,11 +69,14 @@ fn InProcessMemTransport::kill(self : InProcessMemTransport) -> Unit {
 }
 
 // ---------------------------------------------------------------------------
-// 2. `Said` Mixed Binary Frame Parser Tests
+// 2. Direct In-Process Frame Delivery Tests (zero JSON line framing)
 // ---------------------------------------------------------------------------
 
-test "SaidParser: mixed binary frames with arbitrary chunking, multi-byte UTF-8, embedded CRLF/LF, and bytes=0" {
-  let f1 = "{\"ready\":true,\"note\":\"line\\u2028sep\\u2029ok\"}\n".to_bytes()
+test "InProcessSessionsTransport: direct binary frames preserve multi-byte UTF-8, embedded CRLF/LF, NUL, and empty body" {
+  let mem_tr = InProcessMemTransport::new()
+  let frames : Array[SaidFrame] = []
+  let tr = mem_tr.as_transport()
+  (tr.set_on_frame)(fn(fr : SaidFrame) -> Unit { frames.push(fr) })
   let utf8_part = "你好世界\nsecond\r\n🚀end".to_bytes()
   let bin_body = Bytes::new(utf8_part.length() + 3)
   for i in 0..<utf8_part.length() {
@@ -108,67 +85,30 @@ test "SaidParser: mixed binary frames with arbitrary chunking, multi-byte UTF-8,
   bin_body[utf8_part.length()] = 0 as Byte
   bin_body[utf8_part.length() + 1] = 10 as Byte
   bin_body[utf8_part.length() + 2] = 255 as Byte
-  let f2 = encode_mixed_frame(
-    base_codec::json_obj([
-      ("lines", base_codec::json_int(7)),
-      ("to", base_codec::json_int(42)),
-    ]),
-    bin_body,
-  )
-  let f3 = encode_mixed_frame(
-    base_codec::json_obj([("lines", base_codec::json_int(8))]),
-    Bytes::new(0),
-  )
-  let f4 = "\n\nnot-json-garbage\n{\"quiet\":true,\"active\":0,\"seen\":5}\n".to_bytes()
 
-  let total = f1.length() + f2.length() + f3.length() + f4.length()
-  let stream = Bytes::new(total)
-  let mut off = 0
-  let parts = [f1, f2, f3, f4]
-  for p in 0..<parts.length() {
-    let b = parts[p]
-    for i in 0..<b.length() {
-      stream[off] = b[i]
-      off = off + 1
-    }
-  }
+  mem_tr.inner.host.say_direct(base_codec::json_obj([("ready", base_codec::json_bool(true))]), None)
+  mem_tr.inner.host.say_direct(
+    base_codec::json_obj([("lines", base_codec::json_int(7)), ("to", base_codec::json_int(42))]),
+    Some(bin_body),
+  )
+  mem_tr.inner.host.say_direct(base_codec::json_obj([("lines", base_codec::json_int(8))]), Some(Bytes::new(0)))
+  mem_tr.inner.drain()
 
-  let chunk_sizes = [1, 2, 3, 7, 13, 64, total]
-  for cs_idx in 0..<chunk_sizes.length() {
-    let cs = chunk_sizes[cs_idx]
-    let parser = SaidParser::new()
-    let frames : Array[SaidFrame] = []
-    let mut pos = 0
-    while pos < total {
-      let rem = total - pos
-      let take = if rem < cs { rem } else { cs }
-      let chunk = Bytes::new(take)
-      for i in 0..<take {
-        chunk[i] = stream[pos + i]
+  expect(frames.length() == 3, "expected 3 direct frames")
+  match frames[1].body {
+    Some(b) => {
+      expect(b.length() == bin_body.length(), "frame 1 exact byte length")
+      for i in 0..<bin_body.length() {
+        expect(b[i] == bin_body[i], "frame 1 byte mismatch")
       }
-      parser.push(chunk, fn(fr : SaidFrame) -> Unit {
-        frames.push(fr)
-      })
-      pos = pos + take
     }
-    expect(parser.head is None, "chunk=" + cs.to_string() + ": parser returned to line mode")
-    expect(parser.carry_size == 0, "chunk=" + cs.to_string() + ": zero leftover bytes")
-    expect(parser.malformed_count == 1, "chunk=" + cs.to_string() + ": 1 malformed line skipped")
-    expect(frames.length() == 4, "chunk=" + cs.to_string() + ": expected 4 frames")
-    match frames[1].body {
-      Some(b) => {
-        expect(b.length() == bin_body.length(), "frame 1 exact byte length")
-        for i in 0..<bin_body.length() {
-          expect(b[i] == bin_body[i], "frame 1 byte mismatch")
-        }
-      }
-      None => panic("frame 1 missing binary body")
-    }
-    match frames[2].body {
-      Some(b) => expect(b.length() == 0, "frame 2 empty body")
-      None => panic("frame 2 missing empty body")
-    }
+    None => panic("frame 1 missing binary body")
   }
+  match frames[2].body {
+    Some(b) => expect(b.length() == 0, "frame 2 empty body")
+    None => panic("frame 2 missing empty body")
+  }
+  mem_tr.close()
 }
 
 // ---------------------------------------------------------------------------
@@ -179,8 +119,12 @@ test "SaidParser: mixed binary frames with arbitrary chunking, multi-byte UTF-8,
 test "P0: async callback ports keep answering > 0 across async I/O and enforce once-only reply idempotency" {
   let posted : Array[String] = []
   let tr = WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      posted.push(line)
+    post_actor: fn(m : base_codec::Json) -> Bool {
+      posted.push(base_codec::json_stringify(m))
+      true
+    },
+    post_agent: fn(m : base_codec::Json) -> Bool {
+      posted.push(base_codec::json_stringify(m))
       true
     },
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
@@ -233,8 +177,12 @@ test "P1-2 & P2: async StateWriteBusy timed retry, immediate 503 on 30s deadline
   let mut now_ms : Int64 = 1000L
   let posted : Array[String] = []
   let tr = WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      posted.push(line)
+    post_actor: fn(m : base_codec::Json) -> Bool {
+      posted.push(base_codec::json_stringify(m))
+      true
+    },
+    post_agent: fn(m : base_codec::Json) -> Bool {
+      posted.push(base_codec::json_stringify(m))
       true
     },
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
@@ -429,20 +377,17 @@ test "P0 & P2: AgentsHost in_turn serializes async heard + detach, freeze([]) no
   let _ = agents.attach(proc)
 
   // Inject lines #1 (to=10, batch=1) and lines #2 (to=20, batch=2), then call detach_process
-  let mk_lines = fn(to_val : Int, batch_val : Int) -> Bytes {
-    encode_mixed_frame(
-      base_codec::json_obj([
-        ("lines", base_codec::json_int(proc.n)),
-        ("events", base_codec::json_arr([])),
-        ("turn", base_codec::json_null()),
-        ("to", base_codec::json_int(to_val)),
-        ("batch", base_codec::json_int(batch_val)),
-      ]),
-      Bytes::new(0),
-    )
+  let mk_lines = fn(to_val : Int, batch_val : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("lines", base_codec::json_int(proc.n)),
+      ("events", base_codec::json_arr([])),
+      ("turn", base_codec::json_null()),
+      ("to", base_codec::json_int(to_val)),
+      ("batch", base_codec::json_int(batch_val)),
+    ])
   }
-  mem_tr.inject_raw_stdout(mk_lines(10, 1))
-  mem_tr.inject_raw_stdout(mk_lines(20, 2))
+  mem_tr.inject_frame(mk_lines(10, 1), Some(Bytes::new(0)))
+  mem_tr.inject_frame(mk_lines(20, 2), Some(Bytes::new(0)))
   agents.detach_process(proc)
 
   // Only lines #1 has started; lines #2 and detach are queued behind #1!
@@ -475,7 +420,8 @@ test "P0 & P2: AgentsHost in_turn serializes async heard + detach, freeze([]) no
 
   // P2: Worker exit settles genuinely pending `ownReplay` / `freeze` / `codexReplayed`
   let silent_tr = WorkerTransport::{
-    post_line: fn(_line : String) -> Bool { true },
+    post_actor: fn(_m : base_codec::Json) -> Bool { true },
+    post_agent: fn(_m : base_codec::Json) -> Bool { true },
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
@@ -661,7 +607,8 @@ test "R2 P1 & P2: stateForTurn direct return cleans up without 503, outcomes cap
   let mut now_ms : Int64 = 10000L
   let mut frame_cb : Option[(SaidFrame) -> Unit] = None
   let transport = WorkerTransport::{
-    post_line: fn(_l : String) -> Bool { true },
+    post_actor: fn(_m : base_codec::Json) -> Bool { true },
+    post_agent: fn(_m : base_codec::Json) -> Bool { true },
     set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb = Some(cb) },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
@@ -1080,7 +1027,8 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
   let mut crash_err = ""
   let mut exit_cb_ref : Option[(Int) -> Unit] = None
   let dummy_tr = WorkerTransport::{
-    post_line: fn(_l : String) -> Bool { true },
+    post_actor: fn(_m : base_codec::Json) -> Bool { true },
+    post_agent: fn(_m : base_codec::Json) -> Bool { true },
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(cb : (Int) -> Unit) -> Unit { exit_cb_ref = Some(cb) },
     is_closed: fn() -> Bool { false },
@@ -1256,7 +1204,8 @@ test "W2-B2 RemoteHost & SessionsHostBundle: real reader_sessions #remote E2E, P
   // cancels queued `syncPut` bulk ops, and rejects in-flight `#remote` calls!
   let mut exit_cb : Option[(Int) -> Unit] = None
   let dummy_tr = WorkerTransport::{
-    post_line: fn(_l : String) -> Bool { true },
+    post_actor: fn(_m : base_codec::Json) -> Bool { true },
+    post_agent: fn(_m : base_codec::Json) -> Bool { true },
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(cb : (Int) -> Unit) -> Unit { exit_cb = Some(cb) },
     is_closed: fn() -> Bool { false },
@@ -1537,8 +1486,12 @@ test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate
   let sent_lines : Array[String] = []
   let mut frame_cb : Option[(SaidFrame) -> Unit] = None
   let transport = WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      sent_lines.push(line)
+    post_actor: fn(m : base_codec::Json) -> Bool {
+      sent_lines.push(base_codec::json_stringify(m))
+      true
+    },
+    post_agent: fn(m : base_codec::Json) -> Bool {
+      sent_lines.push(base_codec::json_stringify(m))
       true
     },
     set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb = Some(cb) },
@@ -1820,7 +1773,8 @@ test "W2-B2 R1 P1 (PROBE B & C): RemoteBulkQueue cancel/timeout advances head, 6
   // 65 concurrent `node.workspaceSize` calls NEVER fail with backpressure;
   // AND `node.treeBytes` + `node.bringBack` run concurrently even while `syncPut` holds `bulk_queue`!
   let dummy_tr = WorkerTransport::{
-    post_line: fn(_l : String) -> Bool { true },
+    post_actor: fn(_m : base_codec::Json) -> Bool { true },
+    post_agent: fn(_m : base_codec::Json) -> Bool { true },
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
@@ -1920,7 +1874,8 @@ test "W2-B2 R1 P1 (PROBE B & C): RemoteBulkQueue cancel/timeout advances head, 6
 
 test "W2-B2 R1 P2 (PROBE D + grace pgid + usedAsked/usedHeld + close listeners + db epoch rotation)" {
   let dummy_tr = WorkerTransport::{
-    post_line: fn(_l : String) -> Bool { true },
+    post_actor: fn(_m : base_codec::Json) -> Bool { true },
+    post_agent: fn(_m : base_codec::Json) -> Bool { true },
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
@@ -2075,7 +2030,8 @@ test "W2-B2 R2 regressions (PROBE G default bulk timeout, PROBE I handle Err on 
   // PROBE I: In-flight `RemoteHost::handle` / `handle_peer_request` MUST return `Err` (never `Ok(null)`)
   // when `ActorsHost::close()` is called!
   let dummy_tr = WorkerTransport::{
-    post_line: fn(_l : String) -> Bool { true },
+    post_actor: fn(_m : base_codec::Json) -> Bool { true },
+    post_agent: fn(_m : base_codec::Json) -> Bool { true },
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
@@ -2151,31 +2107,28 @@ test "W2-B2 R2 regressions (PROBE G default bulk timeout, PROBE I handle Err on 
 test "in-process synchronous re-entrancy: actor_state_for_turn cleans up state_write_records immediately on sync return" {
   let mut now_ms = 10000L
   let frame_cbs : Array[(SaidFrame) -> Unit] = []
-  let tr = WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      // Simulate synchronous in-process reply to `stateForTurn` BEFORE `call_actor` returns!
-      match base_codec::json_parse(line) {
-        base_codec::JsonParseResult::Ok(j) => {
-          if station_common::json_str_field(j, "method") == Some("stateForTurn") {
-            match station_common::json_int_field(j, "call") {
-              Some(cid) => {
-                let reply = base_codec::json_obj([
-                  ("active", base_codec::json_int(0)),
-                  ("returned", base_codec::json_int(cid)),
-                  ("value", base_codec::json_bool(false)),
-                ])
-                if frame_cbs.length() > 0 {
-                  (frame_cbs[0])(SaidFrame::{ head: reply, body: None })
-                }
-              }
-              None => ()
-            }
+  let post_fn = fn(j : base_codec::Json) -> Bool {
+    // Simulate synchronous in-process reply to `stateForTurn` BEFORE `call_actor` returns!
+    if station_common::json_str_field(j, "method") == Some("stateForTurn") {
+      match station_common::json_int_field(j, "call") {
+        Some(cid) => {
+          let reply = base_codec::json_obj([
+            ("active", base_codec::json_int(0)),
+            ("returned", base_codec::json_int(cid)),
+            ("value", base_codec::json_bool(false)),
+          ])
+          if frame_cbs.length() > 0 {
+            (frame_cbs[0])(SaidFrame::{ head: reply, body: None })
           }
         }
-        _ => ()
+        None => ()
       }
-      true
-    },
+    }
+    true
+  }
+  let tr = WorkerTransport::{
+    post_actor: post_fn,
+    post_agent: fn(_m : base_codec::Json) -> Bool { true },
     set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit {
       frame_cbs.clear()
       frame_cbs.push(cb)
@@ -2205,7 +2158,7 @@ test "in-process synchronous re-entrancy: actor_state_for_turn cleans up state_w
   expect(expired.length() == 0 && http_statuses.length() == 0, "zero late 503 after 30s deadline")
 }
 
-test "in-process defect fail-stop: host.flags.failed during drain_stdout closes app and triggers on_fail_stop(70)" {
+test "in-process defect fail-stop: host.flags.failed during drain closes app and triggers on_fail_stop(70)" {
   let mem_tr = InProcessMemTransport::new()
   let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.mem.now })
   actors.attach_transport()
@@ -2215,22 +2168,28 @@ test "in-process defect fail-stop: host.flags.failed during drain_stdout closes 
   expect(!mem_tr.inner.closed, "transport open before defect")
   // Inject runtime defect flag (as `rt.on_defect` does on unhandled effect defect) and pump.
   mem_tr.inner.host.flags.failed = true
-  mem_tr.inner.drain_stdout()
+  mem_tr.inner.drain()
   expect(mem_tr.inner.closed, "transport closed on defect")
   expect(fail_codes.length() == 1 && fail_codes[0] == 70, "on_fail_stop(70) triggered once on defect")
 }
 
-test "in-process drain_stdout: 512-round limit logs warning and exits cleanly without infinite loop" {
+test "in-process drain: 512-round limit logs warning and exits cleanly without infinite loop" {
   let mem_tr = InProcessMemTransport::new()
   let frames_seen : Array[Int] = [0]
   let tr = mem_tr.as_transport()
   (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit {
     frames_seen[0] = frames_seen[0] + 1
-    // Keep injecting another line on every frame to hit the 512-round cap.
-    mem_tr.inner.sink.push_line("{\"ping\":" + frames_seen[0].to_string() + "}")
+    // Keep injecting another frame on every callback to hit the 512-round cap.
+    mem_tr.inner.pending_out.push(SaidFrame::{
+      head: base_codec::json_obj([("ping", base_codec::json_int(frames_seen[0]))]),
+      body: None,
+    })
   })
-  mem_tr.inner.sink.push_line("{\"ping\":0}")
-  mem_tr.inner.drain_stdout()
+  mem_tr.inner.pending_out.push(SaidFrame::{
+    head: base_codec::json_obj([("ping", base_codec::json_int(0))]),
+    body: None,
+  })
+  mem_tr.inner.drain()
   expect(frames_seen[0] == 512, "stopped at exactly 512 rounds, got " + frames_seen[0].to_string())
   let mut saw_warn = false
   for i in 0..<mem_tr.mem.stderr_lines.length() {

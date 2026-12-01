@@ -121,6 +121,8 @@ pub struct HostTransport {
   /// `false` in production (`HostTransport::live()`) so spurious/EINTR/24h-cap empty
   /// wakeups NEVER exit the loop; `true` in `MemHostTransport` so exhausted tests terminate.
   pub stop_on_empty_wait : Bool
+  /// Optional in-process direct frame sink bypassing stdout JSON-line & binary-length framing.
+  pub on_direct_frame : Option[(base_codec::Json, Option[Bytes]) -> Unit]
 }
 
 pub fn HostTransport::live() -> HostTransport {
@@ -139,6 +141,7 @@ pub fn HostTransport::live() -> HostTransport {
     attach_db: sql_db::Db::attach,
     close_db: fn(db : sql_db::Db) -> Unit { db.close() },
     stop_on_empty_wait: false,
+    on_direct_frame: None,
   }
 }
 
@@ -287,6 +290,7 @@ pub fn MemHostTransport::transport(self : MemHostTransport) -> HostTransport {
       self.db_close_count = self.db_close_count + 1
     },
     stop_on_empty_wait: self.stop_on_empty_wait,
+    on_direct_frame: None,
   }
 }
 
@@ -414,7 +418,44 @@ pub fn SessionHost::alloc_id(self : SessionHost) -> Int {
 }
 
 pub fn SessionHost::say(self : SessionHost, text : String) -> Unit {
-  let _ = (self.transport.write_stdout_line)(text)
+  match self.transport.on_direct_frame {
+    Some(cb) => match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => cb(j, None)
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => {
+      let _ = (self.transport.write_stdout_line)(text)
+    }
+  }
+}
+
+pub fn SessionHost::say_direct(self : SessionHost, head : base_codec::Json, body : Option[Bytes]) -> Unit {
+  match self.transport.on_direct_frame {
+    Some(cb) => cb(head, body)
+    None => {
+      let _ = (self.transport.write_stdout_line)(base_codec::json_stringify(builders_core::normalize_json(head)))
+      match body {
+        Some(b) if b.length() > 0 => self.out(b)
+        _ => ()
+      }
+    }
+  }
+}
+
+pub fn SessionHost::say_agent_frame(self : SessionHost, head_line : String, body : Option[Bytes]) -> Unit {
+  match self.transport.on_direct_frame {
+    Some(cb) => match base_codec::json_parse(head_line) {
+      base_codec::JsonParseResult::Ok(j) => cb(j, body)
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => {
+      self.say_bytes(head_line.to_bytes())
+      match body {
+        Some(b) if b.length() > 0 => self.out(b)
+        _ => ()
+      }
+    }
+  }
 }
 
 pub fn SessionHost::say_bytes(self : SessionHost, bytes : Bytes) -> Unit {
@@ -804,10 +845,7 @@ pub fn SessionHost::dispatch_event(self : SessionHost, ev : host_shim::HostEvent
           } else {
             match builders_core::decode_shell_done(done) {
               Ok((j_opt, b_opt)) => {
-                let j = match j_opt {
-                  Some(v) => v
-                  None => base_codec::json_null()
-                }
+                let j = (j_opt).unwrap_or(base_codec::json_null())
                 waiter.slot.settled = Some(j)
                 let _ = waiter.done.succeed((j, b_opt))
               }

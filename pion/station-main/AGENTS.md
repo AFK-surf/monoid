@@ -118,7 +118,7 @@ Device reads over `stillfail/admin/1` go to the read workers (`packages/station_
 
 In-process sessions host driving `reader_sessions::SessionsApp` directly inside `stillfail-station-pion` (no `stillfail-pion --sessions` child process). It is the default and only runtime path for sessions (fail-fast on `STILLFAIL_PION_SESSIONS_HOST=0`), mounted through `packages/station_main/src/sessions_host_*.pion` in `packages/station_main/src/whole_daemon.pion` with `EventDomain::SessionsWorker` (slot 24, runner spawns), `SessionsLiveWatch` (slot 25), `SessionsJobs` (slot 26), and `MuxToken::Tagged 5390` (`SESSIONS_APP_TOK_SHELL`) on `ctx.mux_role`.
 
-- Transport: `InProcessSessionsTransport` (in-process `reader_sessions::SessionsApp` over `EdgeMuxHub` `shell_call`, `host_shim` clocks/sync, and `sql_db::Db::attach`) with LF-only `SaidParser` mixed binary framing and re-entrancy-safe `drain_stdout`.
+- Transport: `InProcessSessionsTransport` (in-process `reader_sessions::SessionsApp` over `EdgeMuxHub` `shell_call`, `host_shim` clocks/sync, and `sql_db::Db::attach`) with direct `on_direct_frame` / `heard_json` / `told_agent_json` in-process delivery (zero JSON line framing or `SaidParser`) and re-entrancy-safe `drain`.
 - Hosts, all async and callback-replied:
   - `ActorsHost`/`ActorShell`/`ProgramShell` (`actors_types.pion`, `actors_host.pion`, `actors_rpc.pion`); `AgentsHost`/`HostedProcess` with FIFO `in_turn`.
   - `#live`: `LiveHost`/`LiveFsWatchHub`.

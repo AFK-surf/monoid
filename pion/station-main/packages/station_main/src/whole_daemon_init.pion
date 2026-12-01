@@ -776,8 +776,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       None => return false
     }
     let at_idx = station_connects::str_index_of(cid, "@", 0)
-    let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
-    let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+    let cb = cid.to_bytes()
+    let raw_id = if at_idx > 0 { station_common::slice_bytes_str(cb, 0, at_idx) } else { cid }
+    let raw_origin = if at_idx > 0 { station_common::slice_bytes_str(cb, at_idx + 1, cb.length()) } else { rec.station }
     let ws_for = match connect_meta.get(cid) {
       Some(m) => m.ws
       None => core.config.home_workspace
@@ -954,7 +955,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
                           err_sb.write_string(s)
                           err_bytes = err_bytes + s.to_bytes().length()
                         } else {
-                          err_sb.write_string(station_connects::str_slice(s, 0, rem))
+                          err_sb.write_string(station_common::slice_bytes_str(s.to_bytes(), 0, rem))
                           err_bytes = err_cap
                         }
                       }

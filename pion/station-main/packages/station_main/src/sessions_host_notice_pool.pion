@@ -199,10 +199,7 @@ pub fn reconcile_unclaimed_or_dead_claimed_handover(
     let name = run_entries[i]
     if name == "handover.json" {
       had_canonical = true
-      let mt = match mtime_ms(name) {
-        Some(v) => v
-        None => -1L
-      }
+      let mt = mtime_ms(name).unwrap_or(-1L)
       if best_name.length() == 0 || handover_candidate_ranks_newer(
         name,
         true,
@@ -226,14 +223,8 @@ pub fn reconcile_unclaimed_or_dead_claimed_handover(
         Some((pid, start_ms_opt)) => {
           if !is_claim_alive(pid, start_ms_opt) {
             dead_claims.push(name)
-            let mt = match mtime_ms(name) {
-              Some(v) => v
-              None => -1L
-            }
-            let st_ms = match start_ms_opt {
-              Some(v) => v
-              None => -1L
-            }
+            let mt = mtime_ms(name).unwrap_or(-1L)
+            let st_ms = start_ms_opt.unwrap_or(-1L)
             if best_name.length() == 0 || handover_candidate_ranks_newer(
               name,
               false,
@@ -310,8 +301,8 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
     if raw_arg.starts_with("{") {
       match base_codec::json_parse(raw_arg) {
         base_codec::JsonParseResult::Ok(j) => {
-          let root = (match station_common::json_str_field(j, "root") { Some(v) => v, None => "" })
-          let rel = (match station_common::json_str_field(j, "rel") { Some(v) => v, None => "" })
+          let root = station_common::json_str_field(j, "root").unwrap_or("")
+          let rel = station_common::json_str_field(j, "rel").unwrap_or("")
           if root.length() > 0 && rel.length() > 0 {
             match station_sys::unlink_under_nofollow(root, rel) {
               Ok(_) | Err(-2) => return Some(station_pool::Done::{ id: job.id, ok: true, body: "ok" })
@@ -342,10 +333,10 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, e))
     }
-    let root = (match station_common::json_str_field(parsed, "root") { Some(v) => v, None => "" })
-    let rel = (match station_common::json_str_field(parsed, "rel") { Some(v) => v, None => "" })
-    let offset = (match station_common::json_int64_field(parsed, "offset") { Some(v) => v, None => 0L })
-    let whole = (match station_common::json_bool_field(parsed, "whole") { Some(v) => v, None => false })
+    let root = station_common::json_str_field(parsed, "root").unwrap_or("")
+    let rel = station_common::json_str_field(parsed, "rel").unwrap_or("")
+    let offset = station_common::json_int64_field(parsed, "offset").unwrap_or(0L)
+    let whole = station_common::json_bool_field(parsed, "whole").unwrap_or(false)
     match read_local_file_get_chunk_under(root, rel, offset, whole=whole) {
       Ok(j) => return Some(station_pool::Done::{ id: job.id, ok: true, body: base_codec::json_stringify(j) })
       Err(e) => return Some(station_pool::Done::failed(job.id, e))
@@ -360,8 +351,8 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, "invalid read args: " + e))
     }
-    let root = (match station_common::json_str_field(parsed, "root") { Some(v) => v, None => "" })
-    let rel = (match station_common::json_str_field(parsed, "rel") { Some(v) => v, None => "" })
+    let root = station_common::json_str_field(parsed, "root").unwrap_or("")
+    let rel = station_common::json_str_field(parsed, "rel").unwrap_or("")
     if root.length() == 0 || rel.length() == 0 {
       return Some(station_pool::Done::failed(job.id, "missing root/rel for packed file read"))
     }
@@ -384,9 +375,9 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, e))
     }
-    let path = (match station_common::json_str_field(parsed, "path") { Some(v) => v, None => "" })
-    let sep = (match station_common::json_str_field(parsed, "sep") { Some(v) => v, None => "/" })
-    let limit = (match station_common::json_int64_field(parsed, "limit") { Some(v) => v, None => 0L })
+    let path = station_common::json_str_field(parsed, "path").unwrap_or("")
+    let sep = station_common::json_str_field(parsed, "sep").unwrap_or("/")
+    let limit = station_common::json_int64_field(parsed, "limit").unwrap_or(0L)
     let (bytes, present, complete) = measure_tree_bytes_bounded(path, sep, limit)
     let body = base_codec::json_stringify(
       base_codec::json_obj([
@@ -409,9 +400,9 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
     // `root` MUST be the trusted session workspace root; `rel` carries the full relative path
     // (`station-back/<portable_key>/<rel>`) so `write_atomic_under_nofollow` walks EVERY mutable
     // component via dirfd `mkdirat` + `openat(O_DIRECTORY | O_NOFOLLOW)` with zero TOCTOU!
-    let root = (match station_common::json_str_field(parsed, "root") { Some(v) => v, None => "" })
-    let rel = (match station_common::json_str_field(parsed, "rel") { Some(v) => v, None => "" })
-    let b64 = (match station_common::json_str_field(parsed, "b64") { Some(v) => v, None => "" })
+    let root = station_common::json_str_field(parsed, "root").unwrap_or("")
+    let rel = station_common::json_str_field(parsed, "rel").unwrap_or("")
+    let b64 = station_common::json_str_field(parsed, "b64").unwrap_or("")
     if root.length() == 0 || rel.length() == 0 {
       return Some(station_pool::Done::failed(job.id, "empty root or rel"))
     }
@@ -572,16 +563,16 @@ fn parse_configured_sandboxes_from_config(cfg_raw : base_codec::Json) -> Array[s
     Some(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
         let item = items[i]
-        let name = (match station_common::json_str_field(item, "name") { Some(v) => v, None => "" })
+        let name = station_common::json_str_field(item, "name").unwrap_or("")
         if name.length() == 0 {
           continue
         }
-        let kind_s = (match station_common::json_str_field(item, "kind") { Some(v) => v, None => "" })
-        if kind_s == "colab" || (match station_common::json_bool_field(item, "isColab") { Some(v) => v, None => false }) {
-          let gpu = (match station_common::json_str_field(item, "gpu") { Some(v) => v, None => "G4" })
+        let kind_s = station_common::json_str_field(item, "kind").unwrap_or("")
+        if kind_s == "colab" || station_common::json_bool_field(item, "isColab").unwrap_or(false) {
+          let gpu = station_common::json_str_field(item, "gpu").unwrap_or("G4")
           out.push(station_drivers::Sandbox::{ name: name, kind: station_drivers::SandboxKind::Colab(gpu) })
         } else {
-          let target = (match station_common::json_str_field(item, "target") { Some(v) => v, None => "" })
+          let target = station_common::json_str_field(item, "target").unwrap_or("")
           let size_opt = match base_codec::json_get(item, "size") {
             Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
             _ => None

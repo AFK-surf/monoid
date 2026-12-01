@@ -69,10 +69,7 @@ pub fn jget(v : base_codec::Json, key : String) -> Option[base_codec::Json] {
 }
 
 pub fn field_of(v : base_codec::Json, key : String) -> base_codec::Json {
-  match jget(v, key) {
-    Some(found) => found
-    None => base_codec::json_null()
-  }
+  (jget(v, key)).unwrap_or(base_codec::json_null())
 }
 
 pub fn text_of(v : base_codec::Json, key : String) -> String {

@@ -623,7 +623,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
               Some(rid_key) => {
                 let err_opt : Option[String] = match base_codec::json_get(j, "error") {
                   Some(base_codec::Json::Null) | None => None
-                  Some(ev) => Some((match station_common::json_str_field(ev, "message") { Some(v) => v, None => base_codec::json_stringify(ev) }))
+                  Some(ev) => Some(station_common::json_str_field(ev, "message").unwrap_or(base_codec::json_stringify(ev)))
                 }
                 if rid_key == h.init_rpc_id && h.init_rpc_id.length() > 0 {
                   match h.init_state {
@@ -655,14 +655,14 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
                           match base_codec::json_get(j, "result") {
                             Some(res) => {
                               match base_codec::json_get(res, "thread") {
-                                Some(t) => assigned_tid = (match station_common::json_str_field(t, "id") { Some(v) => v, None => "" })
+                                Some(t) => assigned_tid = station_common::json_str_field(t, "id").unwrap_or("")
                                 None => ()
                               }
                               if assigned_tid.length() == 0 {
-                                assigned_tid = (match station_common::json_str_field(res, "threadId") { Some(v) => v, None => "" })
+                                assigned_tid = station_common::json_str_field(res, "threadId").unwrap_or("")
                               }
                               if assigned_tid.length() == 0 {
-                                assigned_tid = (match station_common::json_str_field(res, "id") { Some(v) => v, None => "" })
+                                assigned_tid = station_common::json_str_field(res, "id").unwrap_or("")
                               }
                             }
                             None => ()
@@ -683,8 +683,8 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
                             None => match base_codec::json_get(j, "result") {
                               Some(res) => {
                                 let rtid = match base_codec::json_get(res, "turn") {
-                                  Some(tv) => (match station_common::json_str_field(tv, "id") { Some(v) => v, None => "" })
-                                  None => (match station_common::json_str_field(res, "turnId") { Some(v) => v, None => "" })
+                                  Some(tv) => station_common::json_str_field(tv, "id").unwrap_or("")
+                                  None => station_common::json_str_field(res, "turnId").unwrap_or("")
                                 }
                                 if rtid.length() > 0 {
                                   entry.runtime_turn_id = Some(rtid)
@@ -704,14 +704,14 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
               }
               None => {
                 // JSON-RPC notifications: track real Codex runtime `turnId` and `busy` per thread.
-                let method = (match station_common::json_str_field(j, "method") { Some(v) => v, None => "" })
+                let method = station_common::json_str_field(j, "method").unwrap_or("")
                 if method == "turn/started" || method == "codex/event/task_started" {
                   match base_codec::json_get(j, "params") {
                     Some(pr) => {
-                      let th_id = (match station_common::json_str_field(pr, "threadId") { Some(v) => v, None => "" })
+                      let th_id = station_common::json_str_field(pr, "threadId").unwrap_or("")
                       let rtid = match base_codec::json_get(pr, "turn") {
-                        Some(tv) => (match station_common::json_str_field(tv, "id") { Some(v) => v, None => "" })
-                        None => (match station_common::json_str_field(pr, "turnId") { Some(v) => v, None => "" })
+                        Some(tv) => station_common::json_str_field(tv, "id").unwrap_or("")
+                        None => station_common::json_str_field(pr, "turnId").unwrap_or("")
                       }
                       if th_id.length() > 0 {
                         match h.threads.get(th_id) {
@@ -730,7 +730,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
                 } else if method == "turn/completed" || method == "codex/event/task_complete" {
                   match base_codec::json_get(j, "params") {
                     Some(pr) => {
-                      let th_id = (match station_common::json_str_field(pr, "threadId") { Some(v) => v, None => "" })
+                      let th_id = station_common::json_str_field(pr, "threadId").unwrap_or("")
                       if th_id.length() > 0 {
                         match h.threads.get(th_id) {
                           Some(entry) => {
@@ -763,7 +763,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
           // in `held` so a `turnEnded` never unpins `turn_from` or moves shared `keep` past its unsettled batch.
           let held = routing.failed.copy()
           for ti in 0..<batch.threads.length() {
-            let tid = (match station_common::json_str_field(batch.threads[ti], "thread") { Some(v) => v, None => "" })
+            let tid = station_common::json_str_field(batch.threads[ti], "thread").unwrap_or("")
             if tid.length() == 0 || held.contains(tid) {
               continue
             }
@@ -940,7 +940,7 @@ pub fn dispatch_codex_thread_batches(
     let th = threads[ti]
     match base_codec::json_get(th, "batch") {
       Some(base_codec::Json::Num(bn, _)) => {
-        let th_id = (match station_common::json_str_field(th, "thread") { Some(v) => v, None => "" })
+        let th_id = station_common::json_str_field(th, "thread").unwrap_or("")
         match route_fn(th_id, bn.to_int()) {
           Some(true) => routed_any = true
           Some(false) => failed = true
@@ -954,4 +954,134 @@ pub fn dispatch_codex_thread_batches(
     return Err("routed thread batch delivery failed")
   }
   Ok(routed_any)
+}
+
+/// Look up the owning `CodexSharedHost` and `CodexThreadEntry` for `actor_key`.
+pub fn WholeSessionsHostBridge::lookup_codex_host_and_thread(
+  self : WholeSessionsHostBridge,
+  actor_key : String,
+) -> Option[(CodexSharedHost, CodexThreadEntry)] {
+  match self.codex_actor_host.get(actor_key) {
+    Some((host_key, is_draining, runner_id)) => {
+      let host_opt = if is_draining {
+        self.codex_draining_hosts.get(runner_id)
+      } else {
+        self.codex_hosts.get(host_key)
+      }
+      match host_opt {
+        Some(host) => match host.threads_by_actor.get(actor_key) {
+          Some(tid) => match host.threads.get(tid) {
+            Some(entry) => Some((host, entry))
+            None => None
+          }
+          None => None
+        }
+        None => None
+      }
+    }
+    None => None
+  }
+}
+
+/// A shared Codex host kept in memory still serves: its runner is the very process adopted (exact OS birth time) and
+/// its socket is still there.
+pub fn codex_host_alive_os(self_pid : Int, h : CodexSharedHost) -> Bool {
+  pid_matches_exact_os_start(
+    h.runner_pid,
+    h.runner_os_start_ms,
+    self_pid,
+    station_sys::getpgrp(),
+    fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
+    station_sys::proc_start_time_ms,
+  ) &&
+  station_sys::lstat_raw(h.socket) is Some(_)
+}
+
+/// THE one way cold recovery, hot takeover and a normal `node.open` get a profile's existing shared Codex host
+/// (`profile_id` from the DB launch policy only, never a snapshot's `host.key`):
+/// 1. the host already registered in memory for the profile (`codex_hosts`, or `codex_draining_hosts` by runner when
+///    `draining`) when `alive_fn` says it still serves (and it is `wanted_runner_id`'s, when one is wanted) — so the
+///    second session of a profile always reuses the host the first one just claimed instead of finding its runner
+///    excluded by `claimed_runner_ids`; a dead one is unregistered;
+/// 2. only then a live unclaimed runner on disk (`select_fn`), adopted and registered once.
+/// `Ok(None)`: no host to reuse (a normal open spawns one; recovery degrades the session).
+pub fn WholeSessionsHostBridge::acquire_existing_codex_host_with(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  wanted_runner_id : String,
+  disk_runners_fn : () -> Array[station_drivers::RunnerInfo],
+  alive_fn : (CodexSharedHost) -> Bool,
+  select_fn : (Array[station_drivers::RunnerInfo], String, String, Map[String, Bool]) -> Option[station_drivers::RunnerInfo],
+  birth_fn : (Int) -> Option[Int64],
+  wall_fn : () -> Int64,
+  draining : Bool = false,
+  signature : String = "",
+  next_id : Int = 1,
+  ready : Bool = true,
+  keep : Int64 = 0L,
+  self_pgid : Int = 0,
+  now_fn : Option[() -> Int64] = None,
+) -> Result[Option[CodexSharedHost], station_sessions_host::RpcError] {
+  if profile_id.length() == 0 {
+    return Err(station_sessions_host::RpcError::simple("codex host needs a launch policy profile"))
+  }
+  let mem = if draining {
+    self.codex_draining_hosts.get(wanted_runner_id)
+  } else {
+    self.codex_hosts.get(profile_id)
+  }
+  match mem {
+    Some(h) => {
+      if h.profile_id != profile_id {
+        return Err(station_sessions_host::RpcError::simple("shared codex host " + h.runner_id + " serves another profile"))
+      }
+      if alive_fn(h) {
+        if wanted_runner_id.length() > 0 && h.runner_id != wanted_runner_id {
+          return Err(
+            station_sessions_host::RpcError::simple(
+              "profile " + profile_id + "'s live codex host runs " + h.runner_id + ", not " + wanted_runner_id,
+            ),
+          )
+        }
+        return Ok(Some(h))
+      }
+      let _ = self.pending_dispose_timers.remove(h.proc_n)
+      let _ = self.active_disposes.remove(h.proc_n)
+      if !self.runner_id_still_owned_by_other(h.runner_id, h.proc_n) {
+        let _ = self.claimed_runner_ids.remove(h.runner_id)
+      }
+      if draining {
+        let _ = self.codex_draining_hosts.remove(h.runner_id)
+      } else {
+        let _ = self.codex_hosts.remove(profile_id)
+      }
+    }
+    None => ()
+  }
+  match select_fn(disk_runners_fn(), profile_id, wanted_runner_id, self.claimed_runner_ids) {
+    Some(dr) => match self.adopt_or_create_codex_shared_host_with(
+      birth_fn,
+      wall_fn,
+      profile_id,
+      profile_id,
+      dr.id,
+      dr.socket,
+      dr.pid,
+      dr.runner_pid,
+      dr.pgid,
+      dr.started_at,
+      signature=signature,
+      next_id=next_id,
+      ready=ready,
+      keep=keep,
+      draining=draining,
+      fresh_init=false,
+      self_pgid=self_pgid,
+      now_fn=now_fn,
+    ) {
+      Ok(h) => Ok(Some(h))
+      Err(e) => Err(e)
+    }
+    None => Ok(None)
+  }
 }
