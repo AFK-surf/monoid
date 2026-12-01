@@ -1,7 +1,7 @@
 // What a session's actor is and asks of the station: its types (what a turn declares, a snapshot handed to the next
 // station, what it needs of the store, a chat surface and the hub), and the station's side of what it does that is not
 // the program's yet (formatting what the agent is handed, its prompt, opening its runtime session, the station's
-// notices). The actor itself runs in the MoonBit program (mb/src/reader/actor_run.mbt), the hub holding a shell of
+// notices). The actor itself runs in the reader (stillfail-pion), the hub holding a shell of
 // each (mb-actor.ts) that answers it with these.
 import { presetCopyOf, presetInstructions } from "./presets.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
@@ -98,7 +98,7 @@ export type SessionStore = {
   postsAfter(key: string, messages: readonly { thread: number; n: number }[]): (string | null)[];
   cardEndedByMessage(thread: number, n: number): [MessageRow, any] | null;
   pendingCard(thread: number): [MessageRow, any] | null;
-  /// What a turn that said no state asked (actor_run.mbt `on_turn_ended`, mb-actor.ts `cardAsks`, `keepAsk`): the
+  /// What a turn that said no state asked (stillfail-pion `on_turn_ended`, mb-actor.ts `cardAsks`, `keepAsk`): the
   /// session's recent threads, an agent's question there, and whether a card there was closed since (ms).
   recentSessionThreads(session: string): { threads: { thread: { id: number } }[] };
   askingMessage(thread: number, about: number | null, during: [number, number]): [MessageRow, MessageRow[]] | null;
@@ -230,7 +230,7 @@ export type SessionDeps = {
   backgroundOnMessage(key: string): boolean;
   /// Where the runtime's live steps go, for whoever watches the session (and that it went on in a new runtime session).
   live?: { event(key: string, event: LiveEvent): void; turnEnded(key: string): Promise<void> | void; moved?(key: string): void };
-  /// Records an internal trace span emitted by the MoonBit `--sessions` program (`agent.open`, `turn.run`).
+  /// Records an internal trace span emitted by the reader's `--sessions` program (`agent.open`, `turn.run`).
   emitTrace?(payload: unknown): void;
   /// What it is told when it goes on on `to` in a new runtime session rather than take up `id` (last run on `was`, when
   /// the store does not know); null: it takes it up (sessions/afresh.ts).
@@ -340,7 +340,7 @@ const defaultPlaces = () => (places ??= new Places());
 /// The most of the agent's last words shown in its place.
 export const FALLBACK_MOST = 4000;
 
-/// A session's actor as the hub holds it: run by the MoonBit program (mb-actor.ts `MbActor`).
+/// A session's actor as the hub holds it: run by the reader (mb-actor.ts `MbActor`).
 export type Actor = MbActor;
 
 // ── what the actor asks of the station (mb-actor.ts answers the program with these) ────────────────────────────
@@ -481,7 +481,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     throw abortedBy(how.signal);
   }
   // (a login found over as it opens is said as the profile it is of, for the program to go on on another: mb-actor.ts
-  // `errorOf`, actor_run.mbt `open_over`)
+  // `errorOf` `open_over`)
   try {
     const row = store.getSession(key);
     if (!row) throw new Error(`session ${key} disappeared`);

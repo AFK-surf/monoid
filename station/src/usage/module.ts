@@ -85,7 +85,7 @@ function tryStopUsageIndexes(store: StationStore): boolean {
 }
 
 /// An older station reads and writes the old statistics during handover. Stop their writers only after it actually
-/// exits, then free them and take in the calls from before the quarters (store/usage-15m.ts). `binary`: the MoonBit
+/// exits, then free them and take in the calls from before the quarters (store/usage-15m.ts). `binary`: the reader's
 /// program, a test's own where it gives one. True once all of it is done.
 export function retireAfterPrevious(store: StationStore, exited: Promise<void>, binary?: string, readers?: () => ReaderSelectConfig) {
   let stopped = false;
@@ -101,7 +101,7 @@ export function retireAfterPrevious(store: StationStore, exited: Promise<void>, 
       if (usageIndexesLeft(store.db) || usage15mSince(store.db) !== null) log.warn("usage", "the usage retirement requires a file-backed store");
       return true;
     }
-    // (by the MoonBit builder, station/mb's src/usagefill: a step at a time, the permit taken for each)
+    // (by the reader's builder, stillfail-pion: a step at a time, the permit taken for each)
     yield* retireByProgram(store, { mode: "usage-retire", options: { binary, config: readers, logAt: "readers" } }, path);
     return true;
   }).pipe(Effect.catch((error) => Effect.sync(() => {
@@ -110,7 +110,7 @@ export function retireAfterPrevious(store: StationStore, exited: Promise<void>, 
   })));
 }
 
-/// The usage retirement by the MoonBit program (`--builder usage-retire`): the retired statistics freed, then the old
+/// The usage retirement by the reader (`--builder usage-retire`): the retired statistics freed, then the old
 /// calls taken in, newest first, with at most about a tenth of the time going to them; pages open read again once old
 /// days came in. Owned by `acquireUseRelease` so interrupting the fiber on shutdown terminates and reaps the child
 /// process before the scope closes.

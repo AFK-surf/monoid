@@ -1,4 +1,4 @@
-// The MoonBit builders of a large old store's per-chat lookups (station/mb, src/lookups) prepare them as
+// The reader's builders of a large old store's per-chat lookups (stillfail-pion) prepare them as
 // `closedCardsStep` and `peopleSinceStep` do: the same schema, and for the same chats, batch by batch, the same answers
 // and the same tables, with the station writing meanwhile; a small store gets the same native index.
 import assert from "node:assert/strict";
@@ -64,7 +64,7 @@ function tables(store: Store, k: Kind): string {
 }
 
 for (const k of kinds) for (const small of [false, true]) {
-  test(`the MoonBit builder prepares ${k.role} as the TypeScript does${small ? " (a small store: the native index)" : ""}`, async () => {
+  test(`the reader's builder prepares ${k.role} as the TypeScript does${small ? " (a small store: the native index)" : ""}`, async () => {
     assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(small), mb = old(small);
     const builder = new MbProcess(binary!, ["--builder", k.role, "--db", mb.path]);

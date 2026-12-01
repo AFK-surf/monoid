@@ -1,4 +1,4 @@
-// A chat's text with U+2028 or U+2029 in it, read by the MoonBit reader as the worker reads it. The program's answer
+// A chat's text with U+2028 or U+2029 in it, read by the reader as the worker reads it. The program's answer
 // is its head line and then its text's bytes, as many as the head says (mb-reader.ts `Said`): the text is never in a
 // line, and a line ends at its newline alone. Before (2026-11-14), the answer was a line read by node:readline, which
 // ends a line at either separator too: one that held one was cut in two and that read was never answered.
@@ -42,7 +42,7 @@ async function programAnswer(binary: string, data: string, ask: object): Promise
   return answer;
 }
 
-test("a chat's text with a line or paragraph separator is read by the MoonBit reader as by the worker", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("a chat's text with a line or paragraph separator is read by the reader as by the worker", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-line-separators-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const thread = store.openThread("ember", "CHAT", "c", "Line separated", null).id;

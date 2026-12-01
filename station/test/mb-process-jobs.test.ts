@@ -1,4 +1,4 @@
-// The MoonBit session backfill makes the running-process-jobs lookup and brings an older store's running jobs across
+// The reader's session backfill makes the running-process-jobs lookup and brings an older store's running jobs across
 // as `installProcessJobs` and `processJobsStep` do: the same schema, answers and rows, batch by batch, with jobs
 // written meanwhile, and the walk started over when the schema changes between batches.
 import assert from "node:assert/strict";
@@ -52,7 +52,7 @@ function tables(store: Store): string {
     db.prepare("SELECT version, complete, CAST(cursor AS TEXT) AS cursor, CAST(end_rowid AS TEXT) AS end_rowid FROM process_job_meta").all()]);
 }
 
-test("the MoonBit session backfill makes and fills the process jobs lookup as the TypeScript does", async () => {
+test("the reader's session backfill makes and fills the process jobs lookup as the TypeScript does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "session-backfill", "--db", mb.path]);

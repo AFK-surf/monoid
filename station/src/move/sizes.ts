@@ -1,5 +1,5 @@
 // What a move would send of each chat, in bytes, known before it starts (move/AGENTS.md): each session's room and
-// transcripts sized by the move's own gathering walk (carry.ts `sizesSoon`, the MoonBit program's: the same rules,
+// transcripts sized by the move's own gathering walk (carry.ts `sizesSoon`, the reader's: the same rules,
 // so the same files), kept a line a session (`move/sizes.log`, kept.ts `KeptLog`) against the session as it was then
 // (`stamp`: its last activity, archived or not, its last job and where that stands). A plan read tells what it read of
 // the chats (`seen`): a session whose stamp differs from its line's, or with none, is measured again by one pass in the

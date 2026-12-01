@@ -85,7 +85,7 @@ export class SigninSaveBuilder {
       return;
     }
     if (this.#worker === null) {
-      // (by the MoonBit builder, station/mb's src/signin: `MbBackfill`)
+      // (by the reader's builder, stillfail-pion: `MbBackfill`)
       let worker: MbBackfill;
       try {
         worker = new MbBackfill({ mode: "signin-save", options: { binary: this.#binary, config: this.#options.readers, logAt: "readers" } }, ["--builder", "signin-save", "--db", this.#path], this.#options.priority, 20);

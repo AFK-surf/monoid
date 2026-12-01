@@ -1,6 +1,6 @@
 // Black-box contract tests for `--builder footprint` against any reader binary.
 //
-// By default this runs against the shipped MoonBit `stillfail-reader` (`pionBinary()`).
+// By default this runs against the station's reader `stillfail-pion` (`pionBinary()`).
 // Set `STILLFAIL_READER_CANDIDATE=/path/to/stillfail-pion` to verify a candidate binary
 // with zero edits to this suite. Never silently skips when the binary is missing.
 //

@@ -4,13 +4,13 @@
 //
 // The files are the Rust's, byte for byte in format, so either station restores what the other packed: a workspace is
 // `workspace.tar.zst` in its room (a GNU tar as the tar crate writes it, zstd level 3 with a checksum), a transcript
-// `<file>.jsonl.zst` beside where it was (since 2026-11 in segments with a table, made and read back by the MoonBit program,
+// `<file>.jsonl.zst` beside where it was (since 2026-11 in segments with a table, made and read back by the reader,
 // sessions/packed-mb.ts, as station/test/reference/packed.ts reads them); the same temporaries (`.writing`, `.restoring`, `workspace.retiring`,
 // `workspace.restored-old`), the same `archive.lock` and `<file>.jsonl.archive-lock`, the same `workspace-locks.json`
 // and the git worktree `locked` files with the same marker.
 //
 // None of their bytes are on the station's thread or in its heap: a transcript is put away and written back by the
-// MoonBit program (sessions/packed-mb.ts, `--builder packed`), and so is a workspace, whose tar the shell writes and reads
+// reader program (sessions/packed-mb.ts, `--builder packed`), and so is a workspace, whose tar the shell writes and reads
 // a block at a time (client/shell `tar.pack`, `tar.unpack`, `tar.file`: what this file did before is
 // station/test/reference/workspace-archive.ts, which station/test/mb-packed.test.ts holds them to). This keeps the locks,
 // the worktrees' and the renames that put what the program made in place.

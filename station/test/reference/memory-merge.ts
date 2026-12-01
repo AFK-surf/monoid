@@ -1,4 +1,4 @@
-// The TypeScript the station merged the agents' memory with before it moved to the MoonBit program (station/mb
+// The TypeScript the station merged the agents' memory with before it moved to the reader (stillfail-pion
 // src/memory, reader `--builder memory`: station/src/share/memory-mb.ts), kept for the tests to compare the program
 // with (test/mb-memory-merge.test.ts): this file's functions as share/memory-merge.ts had them, and what of
 // share/memory.ts moved with them (`decide`, the files read by `#read`, as `readMemory`).

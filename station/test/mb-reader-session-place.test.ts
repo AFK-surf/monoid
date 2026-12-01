@@ -1,4 +1,4 @@
-// A file a session's message names, read by the MoonBit reader (station/mb src/readops/place.mbt; read/pool.ts MOVED)
+// A file a session's message names, read by the reader (stillfail-pion; read/pool.ts MOVED)
 // as the worker reads it (read/sessions.ts `sessionPlace`), on the same directories: absolute, under the working
 // directory, `~/`, found by the end of its path in a repository there (`...` and `…` for any directories, a directory
 // of one, the shortest of several) or in the station's clones (the one last fetched), through links (into the session's
@@ -23,7 +23,7 @@ const repo = (dir: string, files: string[]) => {
   execFileSync("git", ["-C", dir, "add", "-A"]);
 };
 
-test("the MoonBit reader finds a file a session names as the worker does", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the reader finds a file a session names as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-session-place-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ agentHome: "agents-home" }));

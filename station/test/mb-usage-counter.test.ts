@@ -1,4 +1,4 @@
-// The usage counter's reads by the MoonBit program (station/mb src/usagecount, reader `--builder usage-counter`;
+// The usage counter's reads by the reader (stillfail-pion, reader `--builder usage-counter`;
 // src/usage/counter-mb.ts) against the TypeScript reads it replaced (test/usage-counter-reference.ts): the same scenarios
 // on two stores of the same transcripts, one read by the reference, one by the program, and every usage table of both compared row by row, each value as SQLite keeps
 // it (quote(): 1 is not 1.0 is not '1'). Then the program's own life: started at its first read, let go when trimmed,

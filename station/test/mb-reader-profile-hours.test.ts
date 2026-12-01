@@ -1,5 +1,5 @@
 // Profile pace hours read off the main thread by the readers (read/pool.ts `profileHours`, `internalProfileHours`:
-// station/mb src/readops/profile_hours.mbt, pion/station readops_core profile_hours.pion) compared with the store's
+// stillfail-pion, pion/station readops_core profile_hours.pion) compared with the store's
 // own synchronous reads (store/profile-hours.ts `readProfileHours`, Store.profileHours) and the reference worker.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -15,7 +15,7 @@ import { REFERENCE, readersOf } from "./reference.ts";
 const mb = pionBinary();
 const pion = pionBinary();
 
-test("the readers read profile quota hours, spend hours, and speed quarters identically to the store", { skip: mb === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the readers read profile quota hours, spend hours, and speed quarters identically to the store", { skip: mb === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-profile-hours-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const H = 498_900;

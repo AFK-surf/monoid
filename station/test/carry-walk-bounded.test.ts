@@ -1,4 +1,4 @@
-// What a chat's gathering (the MoonBit program's, carry.ts / station/mb src/replica/carry.mbt) asks of the disk: what
+// What a chat's gathering (the reader's, carry.ts / stillfail-pion) asks of the disk: what
 // main's walk asked (a directory's listing, a file's lstat and hash), and for what is made again of any name only where
 // a directory's own listing shows the sign of it (a `Build`, a `CACHEDIR.TAG`) and near the room's top
 // (footprint-reference.ts ANY_NAME_DEPTH): an ordinary directory costs no look more than main's (drill 35's first pass of a 500 MB
@@ -15,7 +15,7 @@ import { Store } from "../src/store/store.ts";
 import { HOME, chat, dataDir } from "./replica-fakes.ts";
 
 type Json = any;
-const skip = pionBinary() === null ? "the station's MoonBit program is not built here" : false;
+const skip = pionBinary() === null ? "the station's reader is not built here" : false;
 
 /// Every file a gathering's lists name.
 function listedOf(g: Gathered): CarriedFile[] {

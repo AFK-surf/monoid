@@ -1,4 +1,4 @@
-// The TypeScript reads the station answered before its reader moved to the MoonBit program, kept for the tests
+// The TypeScript reads the station answered before its reader moved to the reader, kept for the tests
 // to compare the program with; what the station itself still runs of it is station/src/read/sessions.ts's.
 //
 // Sessions and threads as the pages read them, ported from the Rust station's admin/views.rs (`summary`, `sessions`, `session`,
@@ -204,7 +204,7 @@ function threadJson(t: ThreadRow): Json {
   return v;
 }
 
-/// threadviews.mbt `thread_keys`: its home alone, else its sessions.
+/// stillfail-pion `thread_keys`: its home alone, else its sessions.
 function threadKeys(t: ThreadSummary): string[] {
   if (typeof t.thread.home === "string" && t.thread.home !== "") return [t.thread.home];
   const out: string[] = [];

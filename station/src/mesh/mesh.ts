@@ -231,7 +231,7 @@ export const MeshLive = Layer.effectDiscard(
       // (and the members' devices seen, read before the first hello, not as it comes)
       seenDevicesOf(cloud.state);
       const members: Members = { ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
-      // The reads the MoonBit program answers itself (served.ts), where the front keeps the endpoint and the program is
+      // The reads the reader answers itself (served.ts), where the front keeps the endpoint and the program is
       // here: the front hands it their streams, and this process only who each connection's member is.
       const route = endpoint.route?.bind(endpoint);
       // (no admin API: a test's mesh alone)

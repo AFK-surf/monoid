@@ -120,7 +120,7 @@ test("remote failures, old stations and ambiguous station names are explicit", a
   await assert.rejects(read.run("s", { name: "mbui", station: "same" }), /ambiguous/);
 });
 
-test("skill_read and skill.read read the catalog through the MoonBit readers, as the reference reads it", { skip: pionBinary() === null ? "the MoonBit program is not built here" : false }, async (t) => {
+test("skill_read and skill.read read the catalog through the readers, as the reference reads it", { skip: pionBinary() === null ? "the reader is not built here" : false }, async (t) => {
   const data = fixture(t);
   // (the readers open the station's database, as on a station)
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

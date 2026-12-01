@@ -1,4 +1,4 @@
-// What a station keeps running with nothing asked of it, where the MoonBit program is there: no reader thread at all
+// What a station keeps running with nothing asked of it, where the reader is there: no reader thread at all
 // (read/pool.ts: the program answers every read, a card's queued pages too, and one of its readers is kept), and none
 // of the programs a search, a live transcript's lookup, the vault's uses and the usage checker start: each goes once
 // nothing has been asked of it for its IDLE_MS (fired here by the test) or at once (`trimIdle`, Readers' too), and the
@@ -25,7 +25,7 @@ import { initializeReboxIndex } from "../src/vault/rebox-index.ts";
 import { initializeUseIndex, UseIndex } from "../src/vault/use-index.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program is not built here" : false;
+const skip = binary === null ? "the reader is not built here" : false;
 const IDLE_MS = 60_000;
 
 /// Timers of the test's: `fire(ms)` fires those of `ms` armed and not called off; how many it fired.
@@ -72,7 +72,7 @@ const lines = (readers: Readers) => {
   return { asked: r.asked.slots.length, told: r.told.slots.length, pages: r.pages.slots.length, log: r.log.slots.length, moved: r.moved.slots.length, slots: r.moved.slots };
 };
 
-test("with the MoonBit program no reader thread is started: warmed, read, a card's pages and the log checkpointed; one reader kept", { skip }, async () => {
+test("with the reader no reader thread is started: warmed, read, a card's pages and the log checkpointed; one reader kept", { skip }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-idle-readers-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const t = timers();

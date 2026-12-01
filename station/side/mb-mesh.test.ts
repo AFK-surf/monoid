@@ -1,4 +1,4 @@
-// The station's endpoint kept by the MoonBit front (station/mb's src/front/mesh.mbt, station/src/mesh/front.ts) against
+// The station's endpoint kept by the reader's front (stillfail-pion, station/src/mesh/front.ts) against
 // the addon's own: the same scenario run on each, a device's endpoint (the addon's) dialing the station, and what each
 // side saw compared, step for step: who connected and on what, a stream's bytes both ways, its end, a reset and its
 // code, what a stream's end is acknowledged with, a stream one way, why a connection went. Then what only the front

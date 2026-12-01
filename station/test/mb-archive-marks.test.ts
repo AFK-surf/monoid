@@ -1,4 +1,4 @@
-// The MoonBit builder of the archive marks (station/mb, src/marks) prepares them as `archiveMarksStep` does: the same
+// The reader's builder of the archive marks (stillfail-pion) prepares them as `archiveMarksStep` does: the same
 // old pins and kept chats, batch by batch, give the same answers and the same tables.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -39,7 +39,7 @@ function tables(store: Store): string {
   ].join("\n");
 }
 
-test("the MoonBit builder prepares the archive marks batch by batch as archiveMarksStep does", async () => {
+test("the reader's builder prepares the archive marks batch by batch as archiveMarksStep does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "archive-marks", "--db", mb.path]);
@@ -95,7 +95,7 @@ test("a batch asked while the station writes waits its turn, and what it was ask
   }
 });
 
-test("a MoonBit builder that stopped is started again and finishes the request", { skip: process.platform === "win32" }, async () => {
+test("a reader's builder that stopped is started again and finishes the request", { skip: process.platform === "win32" }, async () => {
   assert.notEqual(binary, null);
   const f = old(), program = join(f.dir, "builder.sh"), marker = join(f.dir, "exited");
   // the first process ends at once, as one the system stopped; the next is the builder

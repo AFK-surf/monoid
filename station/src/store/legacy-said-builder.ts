@@ -29,7 +29,7 @@ type StartLookupWorker = (binary: string, args: string[], priority: SharedArrayB
 
 /// Keep an old store readable during handover. One builder takes turns preparing its missing entry lookups, so one
 /// steadily changing lookup cannot starve another and their transactions still yield to foreground writes. By the
-/// MoonBit builder (station/mb, src/legacy; `MbBackfill`; `binary`: the program, a test's own where it gives one).
+/// builder (stillfail-pion; `MbBackfill`; `binary`: the program, a test's own where it gives one).
 /// A test can give `startWorker` to decide when each batch answers without starting a process.
 function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kind[], binary?: string,
   startWorker?: StartLookupWorker,

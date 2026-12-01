@@ -1,4 +1,4 @@
-// The jobs' ends read by the readers (read/pool.ts `jobsEnds`, `internalJobsEnds`: station/mb src/readops/jobs_ends.mbt,
+// The jobs' ends read by the readers (read/pool.ts `jobsEnds`, `internalJobsEnds`: stillfail-pion,
 // pion/station readops_core jobs_ends.pion) as the station's own writer reads them (store/job-ends.ts `readJobsEnds`,
 // Store.jobsEnds) and the reader thread of before: byte for byte, on a store whose job_ends holds every job and on one
 // still being copied (answered by jobs), with an end that is a number and one that is none, an id the store has not, an
@@ -16,7 +16,7 @@ import { REFERENCE, readersOf } from "./reference.ts";
 const mb = pionBinary();
 const pion = pionBinary();
 
-test("the readers read the jobs' ends as the store does, from job_ends once it holds every job and from jobs before", { skip: mb === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the readers read the jobs' ends as the store does, from job_ends once it holds every job and from jobs before", { skip: mb === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-jobs-ends-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const T = 1_795_580_000_000;

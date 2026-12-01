@@ -1,4 +1,4 @@
-// Bounded reads for the new `agy` startup timing backfill path (usagecount/counter.mbt `recent_timing_candidates`
+// Bounded reads for the new `agy` startup timing backfill path (usagecount/stillfail-pion `recent_timing_candidates`
 // -> `agy_only_sessions`, test/usage-counter-reference.ts `recentTimingCandidates` -> `agyOnlySessions`):
 // - Only this new `agy` startup path is bounded via `turns_ended` (LIMIT 256, no `OFFSET`); legacy `UNTIMED_SESSIONS`
 //   for `claude`/`codex` `speed IS NULL` is preserved as-is and not widened.

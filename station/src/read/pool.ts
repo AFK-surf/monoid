@@ -1,4 +1,4 @@
-// The readers: processes of the MoonBit program (read/mb-reader.ts, `--data`), each with its own read-only connection,
+// The readers: processes of the reader (read/mb-reader.ts, `--data`), each with its own read-only connection,
 // in lines that share none of them: the store's log written into the database (`log`), the pages of sessions'
 // histories (`pages`), and every other read (`moved`), what devices ask and what the station tells alike. Among them,
 // bulk reads leave room for chat reads. None of these reads holds up writes. They are started when reads come and let
@@ -78,7 +78,7 @@ type Asked = {
   reject: (error: Error) => void;
 };
 
-/// A read's answer: its text, or its bytes as the MoonBit reader gave them (never decoded where they are only passed on:
+/// A read's answer: its text, or its bytes as the reader gave them (never decoded where they are only passed on:
 /// `readBytes`).
 type Text = string | Buffer;
 type InFlightRead = { promise: Promise<Text>; controller: AbortController; waiters: number };
@@ -93,7 +93,7 @@ type Line = { told: boolean; size: number; room: boolean; slots: Slot[]; waiting
 const HOMES = 4096;
 /// How long after the store changes its log is written into the database (`checkpointSoon`): at most this often.
 const CHECKPOINT_MS = 2_000;
-/// Writing the store's log into the database (main.mbt `checkpoint`) is no read and waits for no one: it has a reader
+/// Writing the store's log into the database (stillfail-pion `checkpoint`) is no read and waits for no one: it has a reader
 /// of its own (`log`). In line behind reads, a checkpoint may wait as the log grows until the main connection writes it
 /// at its next commit (store.ts WAL_PAGES); on a device reader it can hold up interactive reads while reaching disk.
 const CHECKPOINT = "checkpoint";
@@ -136,15 +136,15 @@ function filling(op: string, args: unknown): boolean {
 /// of every Claude and Codex project there, 14 s on a station, 2026-11-03), each of the files on the disk rather than the
 /// database.
 const PAGES = new Set(["timeline", "machineSessions"]);
-/// A session's history, read by the MoonBit reader (station/mb src/history's transcripts.mbt) where its program is
+/// A session's history, read by the reader (stillfail-pion) where its program is
 /// there, on the pages' readers still: both its pages and where its reading stands (`transcriptState`, its live view's
 /// start), so that each reads on from what the reader it was read in last keeps (`homes`). Live tail reads (`tailRead`)
 /// run on their own `tail` line so they are never queued behind slow history scans.
 const HISTORY = new Set(["timeline", "transcriptState"]);
-/// The reads the MoonBit reader answers itself (station/mb src/readops), on readers of their own (`moved`): with HISTORY
+/// The reads the reader answers itself (stillfail-pion), on readers of their own (`moved`): with HISTORY
 /// and the checkpoint, every read there is.
 const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "sessionPlace", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"]);
-/// The reads of this machine's own Claude Code and Codex sessions: the MoonBit reader is told where they are kept, from
+/// The reads of this machine's own Claude Code and Codex sessions: the reader is told where they are kept, from
 /// this process's environment (read/machine.ts `roots`).
 const MACHINE = new Set(["machineSessions", "machineSession"]);
 /// A file a session's message names (read/sessions.ts `sessionPlace`): the program is given what only this process
@@ -157,7 +157,7 @@ const placeOf = (args: unknown) => {
     now: wall.now(),
   };
 };
-/// The reads that go by the time of day (a share used lately, a card answered lately): the MoonBit reader's clock is no
+/// The reads that go by the time of day (a share used lately, a card answered lately): the reader's clock is no
 /// wall's, so it is given the time as the read is asked. A device's reads are given no words: what a station would
 /// say there (a chat with no name, the local page and its admin, a refusal) the client says in its own language (the
 /// owner, 2026-11-09; core-ts chat-row.ts `worded`, entries.ts `authorNameOf`). Only what the station says itself is
@@ -189,7 +189,7 @@ export class Readers {
   private told: Line;
   /// The store's log written into the database (CHECKPOINT), by a reader of its own.
   private log: Line;
-  /// The reads the MoonBit reader answers (MOVED), for devices and streams alike.
+  /// The reads the reader answers (MOVED), for devices and streams alike.
   private moved: Line;
   /// The reader each session's history was last read in (`timeline`).
   private homes = new Map<string, Slot>();
@@ -242,7 +242,7 @@ export class Readers {
   /// When set, `start()` ALWAYS spawns `#explicitBinary` and never auto-selects.
   #explicitOverride = false;
   #explicitBinary: string | null = null;
-  /// The MoonBit/Pion reader's program (read/mb-reader.ts); `null` where a test's reference answers instead (`reference`).
+  /// The reader's program (read/mb-reader.ts); `null` where a test's reference answers instead (`reference`).
   /// In auto-selection mode, returns a stable non-null identity `"auto"` with zero disk probes on the main thread.
   get mbReader(): string | null {
     if (this.#explicitOverride) return this.#explicitBinary;
@@ -449,7 +449,7 @@ export class Readers {
     return this.answer(op, args, lang, options).then((text) => typeof text === "string" ? text : text.toString());
   }
 
-  /// A read's answer as bytes, for what only passes it on (a device's request): the MoonBit reader's as it gave them.
+  /// A read's answer as bytes, for what only passes it on (a device's request): the reader's as it gave them.
   readBytes(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal } = {}): Promise<Buffer> {
     return this.answer(op, args, lang, options).then((text) => typeof text === "string" ? Buffer.from(text) : text);
   }
@@ -587,7 +587,7 @@ export class Readers {
   /// Prepare only the requested chats' last messages in bounded slices for the archive and notices.
   prepareArchiveLast(threads: readonly number[], signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
-    // (by the MoonBit builder, station/mb's src/archivelast)
+    // (by the reader's builder, stillfail-pion)
     const path = join(this.data, "stillfail.db");
     this.archiveLast ??= new RequestedBuilder(this.backfill, { select: { mode: "archive-last", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "archive-last", "--db", path] },
       "thread", "archive last message", (thread, cancel) => ({ thread, archiveLast: true, cancel }));
@@ -597,7 +597,7 @@ export class Readers {
   /// Share the bounded old-edit preparation between notices, and leave a cancelled request unattended.
   prepareLegacyEdits(signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
-    // (by the MoonBit builder, station/mb's src/legacy; a store whose merged view must be switched first repaired by
+    // (by the reader's builder, stillfail-pion; a store whose merged view must be switched first repaired by
     // the station's writer, `repairEdits`, and asked again)
     const path = join(this.data, "stillfail.db");
     this.legacyEdits ??= new RequestedBuilder(this.backfill, { select: { mode: "legacy-edits", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "legacy-edits", "--db", path],
@@ -638,7 +638,7 @@ export class Readers {
   /// Share the initial old-message scan between pages waiting for it.
   prepareLegacySaid(signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
-    // (by the MoonBit builder, station/mb's src/legacy)
+    // (by the reader's builder, stillfail-pion)
     const path = join(this.data, "stillfail.db");
     this.legacySaid ??= new RequestedBuilder(this.backfill, { select: { mode: "legacy-said", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "legacy-said", "--db", path] },
       "thread", "legacy said", (thread, cancel) => ({ thread, legacySaid: true, cancel }));
@@ -656,7 +656,7 @@ export class Readers {
   /// Prepare only the requested old chats' letter-message keys, sharing progress and handover with other readers.
   preparePageLetters(threads: readonly number[], signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
-    // (by the MoonBit builder, station/mb's src/letters)
+    // (by the reader's builder, stillfail-pion)
     const path = join(this.data, "stillfail.db");
     this.pageLetters ??= new RequestedBuilder(this.backfill, { select: { mode: "page-letters", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "page-letters", "--db", path] },
       "thread", "old page letters", (thread, cancel) => ({ thread, pageLetters: true, cancel }));
@@ -1034,7 +1034,7 @@ export class Readers {
     asked.ask.names = [...this.names];
     asked.ask.processes = [...this.processes()];
     asked.ask.clientKeys = [...this.clientKeys()];
-    // (the MoonBit reader's prices are the catalog's as well: read/usage.ts `price`)
+    // (the reader's prices are the catalog's as well: read/usage.ts `price`)
     const current = catalog();
     if (slot.catalogVersion !== current.version) {
       asked.ask.catalog = current.models;
@@ -1043,7 +1043,7 @@ export class Readers {
     slot.worker.postMessage(asked.ask);
   }
 
-  /// The store changed: what its log (the WAL) holds is written into the database shortly, by a reader (main.mbt
+  /// The store changed: what its log (the WAL) holds is written into the database shortly, by a reader (stillfail-pion
   /// `checkpoint`), one at a time, at most once a CHECKPOINT_MS. The main thread does not (store.ts): there it held
   /// every device while it reached the disk.
   checkpointSoon() {
@@ -1095,7 +1095,7 @@ export class Readers {
     return trimmed;
   }
 
-  /// The log written into the database waiting a while for the readers, and its file cut (main.mbt `checkpoint`'s
+  /// The log written into the database waiting a while for the readers, and its file cut (stillfail-pion `checkpoint`'s
   /// `hard`): it grew past its bound (ops/storage.ts `walCheckpoint`). What SQLite answered.
   async checkpointHard(): Promise<unknown> {
     return JSON.parse(await this.read(CHECKPOINT, { hard: true }, "en"));

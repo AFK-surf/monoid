@@ -1,4 +1,4 @@
-// station_task's `dir` (station/mb src/reader/dirsync_source.mbt, dirsync.mbt): a source session's directory mirrored
+// station_task's `dir` (stillfail-pion): a source session's directory mirrored
 // on another station before each start, only what changed sent, over the real station transport (mesh/peer.ts, its
 // 1 MiB messages) between endpoints connected in memory; then what a task brings back and the patch of what it changed.
 import assert from "node:assert/strict";

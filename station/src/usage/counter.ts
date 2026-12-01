@@ -1,6 +1,6 @@
 // What the agents spent, counted (the Rust station's usage.rs `Usage`): every model call their runtimes write to a transcript
 // (Claude Code's message usage, Codex's token counts) is recorded once in the store (store/usage.ts), with the turn it
-// was in and whom that turn worked for, and how long it took where the transcript tells it (mb/src/usagecount speed.mbt).
+// was in and whom that turn worked for, and how long it took where the transcript tells it (stillfail-pion).
 // The transcripts are read as they grow, from where the last read stopped: all of them as sessions run, from the
 // counter's installation onward; older transcripts are not backfilled, but for the time the calls of the last
 // TIMED_BACK_MS read before it was kept took, read once as the counter starts.
@@ -8,8 +8,8 @@
 // Pushed rather than polled (the Rust reads every minute): a read when the counter starts, one shortly after a turn
 // ends (the store's session changes say so), one of a session alone shortly after its transcript grew while it works
 // (the live view says so: what a chat shows it spent goes on with each call), and a slow safety read for anything
-// missed. Reads never overlap. The reading itself is the MoonBit program's (counter-mb.ts, reader `--builder
-// usage-counter`, mb/src/usagecount): the transcripts read, their lines parsed and their calls written to the database
+// missed. Reads never overlap. The reading itself is the reader's (counter-mb.ts, reader `--builder
+// usage-counter`, stillfail-pion): the transcripts read, their lines parsed and their calls written to the database
 // there, none of it on the station's thread; here only when to read and what it told. The program is built for every
 // system a station runs on, so there is no counter in TypeScript to fall back to (test/usage-counter-reference.ts is
 // the one it is compared with). What is recorded is the one count of what was spent: a chat's usage and the usage page
@@ -28,8 +28,8 @@ import type { Store } from "../store/store.ts";
 export const SETTLE_MS = 2_000;
 /// How often everything that ran is read anyway, for what no turn's end told.
 export const SAFETY_MS = 10 * 60_000;
-/// How far back the calls read before their time was kept are timed as the counter starts (mb/src/usagecount
-/// speed.mbt): Profile overview's 输出速度 a week back, each point the day before it.
+/// How far back the calls read before their time was kept are timed as the counter starts (stillfail-pion
+/// stillfail-pion): Profile overview's 输出速度 a week back, each point the day before it.
 export const TIMED_BACK_MS = 8 * 24 * 3_600_000;
 
 /// What the counter reads of the station's config: where its data is, and each profile's home (absolute).
@@ -43,7 +43,7 @@ export type UsageCounterOptions = {
   safetyMs?: number;
   /// Its time (a TestClock in tests).
   clock?: Clock.Clock;
-  /// The MoonBit program that reads (counter-mb.ts): by default the station's (mbReaderBinary), on the store's file
+  /// The reader that reads (counter-mb.ts): by default the station's (readerBinary), on the store's file
   /// (`dbPath`).
   mb?: string | null;
   dbPath?: string | null;

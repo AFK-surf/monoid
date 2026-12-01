@@ -1,5 +1,5 @@
-// The reads a device asks that the MoonBit program answers itself, not this process (station/mb's reader `--serve`,
-// `serve.mbt`): the front hands it each request stream of a route given here (front.ts `route`, client/shell
+// The reads a device asks that the reader answers itself, not this process (stillfail-pion `--serve`,
+// `stillfail-pion`): the front hands it each request stream of a route given here (front.ts `route`, client/shell
 // `conn.hand`), and it answers as serve.ts and the admin API would, its read in its own snapshot of the database. What
 // only this process knows it is told: who each connection's member is, as serve.ts let them in (`viewer`, null once the
 // connection is gone or no longer let in), people's names, the words of each language and the floors. It tells this
@@ -17,7 +17,7 @@ import { RUNTIME_KINDS } from "../agents/runtime.ts";
 import { READS_PENDING } from "../read/pool.ts";
 import { LAST_KNOWN } from "../store/store.ts";
 
-/// The routes answered there (api/routes/chats.ts, sessions.ts), every one a read moved to MoonBit; `*` a segment.
+/// The routes answered there (api/routes/chats.ts, sessions.ts), every one a read moved to the reader; `*` a segment.
 export const SERVED_ROUTES = [
   "GET /admin/api/chats",
   "GET /admin/api/sessions", "GET /admin/api/sessions/*", "GET /admin/api/sessions/*/timeline",

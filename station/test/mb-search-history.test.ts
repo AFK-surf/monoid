@@ -1,4 +1,4 @@
-// The execution histories searched by the MoonBit program (station/mb, src/history) as search/worker.ts searches them:
+// The execution histories searched by the reader (stillfail-pion) as search/worker.ts searches them:
 // transcripts of every runtime (Claude Code's queued prompts, commands, side chains and posts; Codex's injected context,
 // typed requests, code-mode scripts and their outputs; DeepSeek Harness's versions and times; Grok Build's queries and
 // MCP calls; Cursor's, Devin's, Hermes' and Antigravity's), plain and put away, with odd lines (CRLF, a byte order mark,
@@ -90,7 +90,7 @@ const askers: Asker[] = [{ workspace: "W1", home: true, scopes: [] }, { workspac
 const queries = ["deploy", "DEPLOY \"now\"", "äbc", "deploy é", "stdout", "script", "nothing"];
 const pages = [{}, { limit: 3 }, { limit: 2, offset: 3 }, { limit: 200 }];
 
-test("the MoonBit program searches the execution histories as the worker does", { skip: binary === null ? "the MoonBit program is not built here" : false, timeout: 300_000 }, async () => {
+test("the reader searches the execution histories as the worker does", { skip: binary === null ? "the reader is not built here" : false, timeout: 300_000 }, async () => {
   const f = await station();
   const worker = new Search({ data: f.data, reference: (data) => new Worker(new URL("./reference/search-worker.ts", import.meta.url), { workerData: { data }, resourceLimits: { maxOldGenerationSizeMb: 384 } }) }), program = new Search({ data: f.data });
   worker.start(); program.start();

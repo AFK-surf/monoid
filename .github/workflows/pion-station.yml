@@ -99,17 +99,6 @@ on:
       - "station/test/actor-afresh-source.test.ts"
       - "station/test/actor-card-state-reader.test.ts"
       - "station/test/autoarchive-last-bounded.test.ts"
-      - "station/test/builders-core-pion-switch.test.ts"
-      - "station/test/builders-index-pion-switch.test.ts"
-      - "station/test/builders-legacy-pion-switch.test.ts"
-      - "station/test/builders-locate-pion-switch.test.ts"
-      - "station/test/builders-recent-pion-switch.test.ts"
-      - "station/test/builders-replica-pion-switch.test.ts"
-      - "station/test/builders-requested-pion-switch.test.ts"
-      - "station/test/builders-search-pion-switch.test.ts"
-      - "station/test/builders-stateful-pion-switch.test.ts"
-      - "station/test/builders-usage-pion-switch.test.ts"
-      - "station/test/builders-vault-pion-switch.test.ts"
       - "station/test/carry-reference.ts"
       - "station/test/carry-walk-bounded.test.ts"
       - "station/test/chat-handover.test.ts"
@@ -122,13 +111,11 @@ on:
       - "station/test/claude.test.ts"
       - "station/test/codex.test.ts"
       - "station/test/cursor.test.ts"
-      - "station/test/dirsync-cross-engine.test.ts"
       - "station/test/dirsync.test.ts"
       - "station/test/dsh.test.ts"
       - "station/test/fb39-warm-auth-concurrency.test.ts"
       - "station/test/fb44-auth-failover.test.ts"
       - "station/test/footprint-mounts.ts"
-      - "station/test/footprint-pion-switch.test.ts"
       - "station/test/footprint-reference.ts"
       - "station/test/handover-undeclared-end.test.ts"
       - "station/test/hub-codex-bad-request.test.ts"
@@ -177,7 +164,6 @@ on:
       - "station/test/remote-task-list-bounded.test.ts"
       - "station/test/remote-task-workspace.test.ts"
       - "station/test/replica-chat-bounded.test.ts"
-      - "station/test/replica-chat-pion-switch.test.ts"
       - "station/test/replica-fakes.ts"
       - "station/test/replica-manifest.test.ts"
       - "station/test/replica-retire.test.ts"
@@ -213,9 +199,7 @@ on:
       - "station/test/mb-usage-retire.test.ts"
       - "station/test/mb-vault-uses.test.ts"
       - "station/test/mb-widget-sources.test.ts"
-      - "station/test/memory-pion-switch.test.ts"
       - "station/test/memory-program.ts"
-      - "station/test/packed-pion-switch.test.ts"
       - "station/test/pion-sqlite-tx-scanner.ts"
       - "station/test/reader-config-select.test.ts"
       - "station/test/reader-contract-builders.test.ts"
@@ -224,19 +208,12 @@ on:
       - "station/test/reader-contract-packed.test.ts"
       - "station/test/reader-contract-select.test.ts"
       - "station/test/reader-contract-stdio.test.ts"
-      - "station/test/reader-data-pion-switch.test.ts"
-      - "station/test/reader-serve-pion-switch.test.ts"
-      - "station/test/reader-sessions-pion-switch.test.ts"
       - "station/test/remote-windows-paths.test.ts"
       - "station/test/served-programs.test.ts"
-      - "station/test/sessions-foundation.test.ts"
       - "station/test/usage-counter-reference.ts"
       - "station/test/usage-counter.test.ts"
       - "station/test/usage-timing-bounded.test.ts"
       - "station/test/vault-use-ambiguity.test.ts"
-      - "station/test/w5-foundation.test.ts"
-      - "station/test/w6-selection-coldstart.test.ts"
-      - "station/test/w7-foundation.test.ts"
       - "station/test/reference/backfill/archive-last.ts"
       - "station/test/reference/backfill/archive-mark-index.ts"
       - "station/test/reference/backfill/archive-policy-index.ts"
@@ -1060,23 +1037,19 @@ jobs:
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           node --test station/test/reader-contract-select.test.ts station/test/reader-config-select.test.ts
 
           STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-footprint.test.ts
           STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-footprint.test.ts
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test station/test/footprint-pion-switch.test.ts
 
           STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-memory.test.ts
           STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-memory-merge.test.ts
           STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-share-skills.test.ts
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test station/test/memory-pion-switch.test.ts
 
           STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-packed.test.ts
           STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-packed.test.ts
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test station/test/packed-pion-switch.test.ts
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1109,17 +1082,15 @@ jobs:
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
           chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
-      - name: Run Wave 4 SQLite builder contracts, mb-* compatibility, and dual-engine switch gates
+      - name: Run Wave 4 SQLite builder contracts and mb-* suites on Pion
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           STILLFAIL_PION_READER="$BIN_PION" node -e 'import { resolve } from "node:path"; import { readerBinary } from "./station/src/read/mb-reader.ts"; const got = readerBinary(); const want = resolve(process.env.STILLFAIL_PION_READER); if (got !== want) { console.error("readerBinary mismatch:", { got, want }); process.exit(1); }'
 
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_READER_CANDIDATE="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test station/test/reader-contract-builders.test.ts
+          STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-builders.test.ts
 
           STILLFAIL_PION_READER="$BIN_PION" node --test \
             station/test/mb-archive-marks.test.ts \
@@ -1138,11 +1109,6 @@ jobs:
             station/test/mb-archive-last.test.ts \
             station/test/mb-page-letters.test.ts \
             station/test/autoarchive-last-bounded.test.ts
-
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test \
-            station/test/builders-core-pion-switch.test.ts \
-            station/test/builders-index-pion-switch.test.ts \
-            station/test/builders-stateful-pion-switch.test.ts
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1179,11 +1145,7 @@ jobs:
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
-
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
-            node --test station/test/w5-foundation.test.ts
 
           STILLFAIL_PION_READER="$BIN_PION" node --test \
             station/test/mb-turn-counts.test.ts \
@@ -1199,13 +1161,6 @@ jobs:
             station/test/mb-sandbox-names.test.ts \
             station/test/mb-session-backfill.test.ts \
             station/test/mb-recent-chat.test.ts
-
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
-            STILLFAIL_PION_READOPS_HARNESS="$RUNNER_TEMP/bins/stillfail-station-readops-harness-linux-x64" node --test \
-            station/test/builders-requested-pion-switch.test.ts \
-            station/test/builders-vault-pion-switch.test.ts \
-            station/test/builders-legacy-pion-switch.test.ts \
-            station/test/builders-recent-pion-switch.test.ts
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1238,11 +1193,10 @@ jobs:
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
           chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
-      - name: Run Wave 6 live-locator and search gates (Pion forced + idle subsets + dual-engine switches)
+      - name: Run Wave 6 live-locator and search gates (Pion + idle subsets)
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           echo "BIN_PION=$BIN_PION"
@@ -1263,18 +1217,6 @@ jobs:
           printf '%s\n' "$SRCH_OUT"
           grep -qE '^# tests ([2-9]|[1-9][0-9]+)$' <<<"$SRCH_OUT"
           grep -qE '^# skipped 0$' <<<"$SRCH_OUT"
-
-          SW_LOC_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap station/test/builders-locate-pion-switch.test.ts)"
-          printf '%s\n' "$SW_LOC_OUT"
-          grep -qE '^# tests [1-9][0-9]*$' <<<"$SW_LOC_OUT"
-          grep -qE '^# skipped 0$' <<<"$SW_LOC_OUT"
-
-          SW_SRCH_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap station/test/builders-search-pion-switch.test.ts)"
-          printf '%s\n' "$SW_SRCH_OUT"
-          grep -qE '^# tests [1-9][0-9]*$' <<<"$SW_SRCH_OUT"
-          grep -qE '^# skipped 0$' <<<"$SW_SRCH_OUT"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1311,7 +1253,6 @@ jobs:
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           echo "BIN_PION=$BIN_PION"
@@ -1336,10 +1277,6 @@ jobs:
             grep -qE '^# skipped 0$' <<<"$out"
           }
 
-          COLD_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap station/test/w6-selection-coldstart.test.ts)"
-          check_tap_strict "w6-selection-coldstart.test.ts" "$COLD_OUT"
-
           MB_USAGE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
             node --test --test-reporter=tap station/test/mb-usage-counter.test.ts)"
           check_tap_strict "mb-usage-counter.test.ts" "$MB_USAGE_OUT"
@@ -1355,10 +1292,6 @@ jobs:
           check_tap_strict "usage-counter.test.ts" "$USAGE_OUT"
           grep -qE '^# tests 46$' <<<"$USAGE_OUT"
           grep -qE '^# pass 46$' <<<"$USAGE_OUT"
-
-          SW_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap station/test/builders-usage-pion-switch.test.ts)"
-          check_tap_strict "builders-usage-pion-switch.test.ts" "$SW_OUT"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1391,11 +1324,10 @@ jobs:
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
           chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
-      - name: Run Wave 6 replica gates (Pion forced 6 suites + dual-engine switch)
+      - name: Run Wave 6 replica gates on Pion
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           echo "BIN_PION=$BIN_PION"
@@ -1427,7 +1359,7 @@ jobs:
             grep -qE '^# skipped 0$' <<<"$out"
           }
 
-          # Wrap BIN_PION to prove replica-carry spawns genuinely executed Pion (never silently fell back to MB).
+          # Wrap BIN_PION to prove replica-carry spawns genuinely executed Pion .
           RETIRE_LOG="$RUNNER_TEMP/retire-pion-spawns.log"
           RETIRE_PION_WRAP="$RUNNER_TEMP/retire-pion-wrap.sh"
           rm -f "$RETIRE_LOG"
@@ -1438,7 +1370,7 @@ jobs:
           EOF
           chmod +x "$RETIRE_PION_WRAP"
 
-          # Wrap BIN_PION to prove readChatSoon's spawns genuinely executed Pion (never a hard-coded MB binary).
+          # Wrap BIN_PION to prove readChatSoon's spawns genuinely executed Pion (never another binary).
           CHAT_LOG="$RUNNER_TEMP/chat-pion-spawns.log"
           CHAT_PION_WRAP="$RUNNER_TEMP/chat-pion-wrap.sh"
           rm -f "$CHAT_LOG"
@@ -1452,7 +1384,7 @@ jobs:
           (
             set -euo pipefail
             run_tap_suite "Pion replica-carry in Retire suite: station/test/replica-retire.test.ts" \
-              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$RETIRE_PION_WRAP" STILLFAIL_READER_ENGINE=pion \
+              env STILLFAIL_PION_READER="$RETIRE_PION_WRAP" \
               node --test --test-reporter=tap station/test/replica-retire.test.ts
             CARRY_SPAWNS="$(grep -c -- '--builder replica-carry' "$RETIRE_LOG" || true)"
             echo "replica-retire Pion replica-carry spawns: $CARRY_SPAWNS"
@@ -1462,11 +1394,8 @@ jobs:
 
           (
             set -euo pipefail
-            run_tap_suite "Dual-engine switch suite: station/test/builders-replica-pion-switch.test.ts" \
-              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-              node --test --test-reporter=tap station/test/builders-replica-pion-switch.test.ts
-            run_tap_suite "Dual-engine security suite: station/test/replica-path-escape-security.test.ts" \
-              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+            run_tap_suite "Pion security suite: station/test/replica-path-escape-security.test.ts" \
+              env STILLFAIL_PION_READER="$BIN_PION" \
               node --test --test-reporter=tap station/test/replica-path-escape-security.test.ts
           ) > "$LOG_DIR/lane-2.log" 2>&1 &
           pid2=$!
@@ -1489,11 +1418,8 @@ jobs:
             run_tap_suite "Forced Pion suite: station/test/replica-transcript.test.ts" \
               env STILLFAIL_PION_READER="$BIN_PION" \
               node --test --test-reporter=tap station/test/replica-transcript.test.ts
-            run_tap_suite "Dual-engine 0-diff suite: station/test/replica-chat-pion-switch.test.ts" \
-              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-              node --test --test-reporter=tap station/test/replica-chat-pion-switch.test.ts
             run_tap_suite "Pion replica-chat through the reader selection: station/test/replica-chat-bounded.test.ts" \
-              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$CHAT_PION_WRAP" STILLFAIL_READER_REPLICA_CHAT=pion \
+              env STILLFAIL_PION_READER="$CHAT_PION_WRAP" STILLFAIL_READER_REPLICA_CHAT=pion \
               node --test --test-reporter=tap station/test/replica-chat-bounded.test.ts
             CHAT_SPAWNS="$(grep -c -- '--builder replica-chat' "$CHAT_LOG" || true)"
             echo "replica-chat-bounded Pion replica-chat spawns: $CHAT_SPAWNS"
@@ -1549,11 +1475,10 @@ jobs:
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
           chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
-      - name: Run Wave 7 front gate (W7-A forced Pion + dual-engine switch + foundation strict TAP)
+      - name: Run Wave 7 front gate (W7-A on Pion, strict TAP)
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           VER_OUT="$("$BIN_PION" --version)"
@@ -1580,26 +1505,12 @@ jobs:
             grep -qE '^# todo 0$' <<<"$out"
           }
 
-          if ! OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
-            node --test --test-reporter=tap station/test/w7-foundation.test.ts 2>&1)"; then
-            printf '%s\n' "$OUT"
-            exit 1
-          fi
-          check_tap_strict "w7-foundation.test.ts" "$OUT"
-
           if ! FRONT_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
             node --test --test-reporter=tap station/test/front-alpns.test.ts station/test/front-bind-race.test.ts 2>&1)"; then
             printf '%s\n' "$FRONT_OUT"
             exit 1
           fi
           check_tap_strict "front-alpns + front-bind-race (forced Pion)" "$FRONT_OUT"
-
-          if ! SW_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap station/test/builders-front-pion-switch.test.ts 2>&1)"; then
-            printf '%s\n' "$SW_OUT"
-            exit 1
-          fi
-          check_tap_strict "builders-front-pion-switch.test.ts" "$SW_OUT"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1636,7 +1547,6 @@ jobs:
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           VER_OUT="$("$BIN_PION" --version)"
@@ -1725,11 +1635,10 @@ jobs:
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
           chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
-      - name: Run Wave 7 data-2 gate (remaining 11 mb-reader-* suites forced Pion + dual-engine switch/foundation/tail)
+      - name: Run Wave 7 data-2 gate (remaining mb-reader-* suites and read-tail on Pion)
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           check_tap_strict() {
@@ -1766,16 +1675,12 @@ jobs:
           fi
           check_tap_strict "gate-w7-data-2 forced Pion suites" "$DATA2_OUT"
 
-          if ! DUAL_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap \
-            station/test/w7-foundation.test.ts \
-            station/test/reader-contract-select.test.ts \
-            station/test/reader-data-pion-switch.test.ts \
-            station/test/read-tail.test.ts 2>&1)"; then
-            printf '%s\n' "$DUAL_OUT"
+          if ! TAIL_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
+            node --test --test-reporter=tap station/test/read-tail.test.ts 2>&1)"; then
+            printf '%s\n' "$TAIL_OUT"
             exit 1
           fi
-          check_tap_strict "gate-w7-data-2 dual-engine suites" "$DUAL_OUT"
+          check_tap_strict "gate-w7-data-2 read-tail" "$TAIL_OUT"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1822,13 +1727,12 @@ jobs:
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
           chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
-      - name: Run Wave 7 serve gate (W7-G serve mode + served-programs + dual-engine Unix-socket & real mesh.node Served switch strict TAP)
+      - name: Run Wave 7 serve gate (W7-G serve mode + served-programs strict TAP)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           VER_OUT="$("$BIN_PION" --version)"
@@ -1854,11 +1758,9 @@ jobs:
           }
 
           if ! OUT="$(node scripts/native.ts run mesh -- env \
-            STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+            STILLFAIL_PION_READER="$BIN_PION" \
             node --test --test-reporter=tap \
-            station/test/w7-foundation.test.ts \
-            station/test/served-programs.test.ts \
-            station/test/reader-serve-pion-switch.test.ts 2>&1)"; then
+            station/test/served-programs.test.ts 2>&1)"; then
             printf '%s\n' "$OUT"
             exit 1
           fi
@@ -1895,11 +1797,10 @@ jobs:
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
           chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
-      - name: Run Wave 8 W8-F foundation gate (advertised sessions + dual-reader strict TAP + contracts)
+      - name: Run Wave 8 W8-F foundation gate (sessions contracts strict TAP)
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           VER_OUT="$("$BIN_PION" --version)"
@@ -1925,9 +1826,8 @@ jobs:
             grep -qE '^# todo 0$' <<<"$out"
           }
 
-          if ! OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+          if ! OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
             node --test --test-reporter=tap \
-            station/test/sessions-foundation.test.ts \
             station/test/mb-reader-contracts.test.ts 2>&1)"; then
             printf '%s\n' "$OUT"
             exit 1
@@ -1990,7 +1890,6 @@ jobs:
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           check_tap_strict() {
@@ -2086,13 +1985,12 @@ jobs:
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
           chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
-      - name: Run Wave 8 sessions-2 gate (6 runtimes + agents + zero-spawn + dual-engine parity)
+      - name: Run Wave 8 sessions-2 gate (6 runtimes + agents + zero-spawn)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           check_tap_strict() {
@@ -2113,8 +2011,7 @@ jobs:
           }
 
           if ! OUT="$(node scripts/native.ts run mesh runner archive-rs -- env \
-            STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
-            STILLFAIL_READER_ENGINE=pion STILLFAIL_REQUIRE_PION_SESSIONS=1 STILLFAIL_REQUIRE_DUAL_READER=1 \
+            STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap \
             station/test/claude.test.ts \
             station/test/codex.test.ts \
@@ -2127,7 +2024,6 @@ jobs:
             station/test/mb-agents-end.test.ts \
             station/test/mb-agents-leave.test.ts \
             station/test/mb-agents-closed.test.ts \
-            station/test/reader-sessions-pion-switch.test.ts \
             station/test/settle.test.ts \
             station/test/mb-active-jobs.test.ts \
             station/test/live-locate-hints.test.ts \
@@ -2195,7 +2091,6 @@ jobs:
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-          BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
           check_tap_strict() {
@@ -2236,16 +2131,6 @@ jobs:
             exit 1
           fi
           check_tap_strict "gate-w8-sessions-3 suites" "$OUT"
-
-          if ! CROSS_OUT="$(node scripts/native.ts run mesh runner archive-rs -- env \
-            STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
-            STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap \
-            station/test/dirsync-cross-engine.test.ts 2>&1)"; then
-            printf '%s\n' "$CROSS_OUT"
-            exit 1
-          fi
-          check_tap_strict "gate-w8-sessions-3 dirsync cross-engine" "$CROSS_OUT"
 
       - name: Warn if job exceeded 60s budget
         if: always()

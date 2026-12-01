@@ -1,4 +1,4 @@
-// A session's history read by the MoonBit reader (station/mb src/history's transcripts.mbt, src/readops/timeline.mbt;
+// A session's history read by the reader (stillfail-pion;
 // read/pool.ts HISTORY) as the worker reads it, on the same transcripts: `timeline` (pages before, after, between, in
 // brief, in both languages, with every kind of number) and `transcriptState`; of a long Claude Code transcript with a
 // line still being written, a history across a runtime change into Codex's code mode, one put away in segments, one put
@@ -74,7 +74,7 @@ function packInSegments(path: string, lines: string[], segments: number) {
 
 const put = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 
-test("the MoonBit reader reads a session's history as the worker does", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the reader reads a session's history as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-timeline-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "own", home: "homes/own" }] }));

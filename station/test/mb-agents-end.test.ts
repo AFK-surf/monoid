@@ -1,4 +1,4 @@
-// How a process the MoonBit program reads (mb-agents.ts, mb agents.mbt) is told ended: its last words on stderr kept
+// How a process the reader reads (mb-agents.ts, stillfail-pion) is told ended: its last words on stderr kept
 // where it wrote no newline after them (a runtime that would not start says why on one line and exits), what was held
 // of a step's words told before a runner gone with no end said (killed, the machine short of memory), and a handover's
 // hold that the program's end does not leave waiting. The runner here is a fake on a Unix socket, as

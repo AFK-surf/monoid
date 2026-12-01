@@ -1,4 +1,4 @@
-// What the station finds for a search: looked for by the MoonBit program (station/mb, src/search; `--builder search`),
+// What the station finds for a search: looked for by the reader (stillfail-pion; `--builder search`),
 // built for every system the station runs on, in the station's data as it is then. A prepared candidate scope avoids
 // unrelated chats; their contents are read as asked. The program is started by the first search and let go once none
 // has been asked for IDLE_MS (or at once when the station is short of memory: `trimIdle`): kept from the station's

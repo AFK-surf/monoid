@@ -1,5 +1,5 @@
-// The sessions' actors run in the MoonBit program (station/mb's reader `--sessions`, mb/src/reader/actors.mbt and
-// actor_run.mbt): each session's state and its serial queue are there. This is what the hub holds of each (`MbActor`):
+// The sessions' actors run in the reader (stillfail-pion `--sessions`, stillfail-pion and
+// stillfail-pion): each session's state and its serial queue are there. This is what the hub holds of each (`MbActor`):
 // what it is asked it says to the program (`call`, answered `returned`), with its runtime session's events as they come
 // (`event`); what the program asks of the station it answers (`rpc`): the store, the hub's deps, its runtime sessions
 // (kept here by a number, `handle`), its chats, and the words and formats of what agents are told (actor.ts's
@@ -30,7 +30,7 @@ type Json = any;
 /// Every line between the station and the program, written to stderr (looking at what a session did).
 const TRACE = process.env.STILLFAIL_ACTORS_TRACE === "1";
 
-/// What the program last told of an actor (actors.mbt `mirror`).
+/// What the program last told of an actor (stillfail-pion `mirror`).
 type Mirror = {
   queued: number;
   seen: number;
@@ -114,7 +114,7 @@ export class ActorsProgram {
     this.#proc.use(this.#user);
     programs.add(this);
     endAll();
-    // Where the station's database is, for what of the store an actor reads and writes itself (actor_store.mbt); one in
+    // Where the station's database is, for what of the store an actor reads and writes itself; one in
     // memory (a test's) is this process's alone, asked as the rest is. Said first: the program's actors begin here.
     const main = store === null ? undefined : (store.db.prepare("PRAGMA database_list").all() as { name: string; file: string }[]).find((d) => d.name === "main");
     this.post({ db: main !== undefined && main.file !== "" ? main.file : null });
@@ -585,10 +585,10 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     runtime,
     // (what it is, for the program to tell apart a peer's refusal from a request that did not get through: bus.ts)
     kind: (error as Error)?.constructor?.name ?? "Error",
-    // (given up, and why: the program's own `openAbort`, actor_run.mbt `open_abort_reason`)
+    // (given up, and why: the program's own `openAbort` `open_abort_reason`)
     ...(error instanceof OpenAborted ? { openAbort: error.why } : {}),
     // (a login over, and on which profile where known: the program goes on on another profile, as after a turn
-    // refused, actor_run.mbt `open_over`)
+    // refused `open_over`)
     ...(error instanceof RenewRefused || error instanceof ShareNotLent ? { auth: true, ...(error.profileId ? { authProfile: error.profileId } : {}) } : {}),
     ...cap,
   };
@@ -900,8 +900,8 @@ export class MbActor {
 
   // ── its runtime sessions' events ─────────────────────────────────────────────────────────────────────────────
 
-  /// Its runtime session's process, read in this program, gives the actor its events there (agents.mbt `tell`,
-  /// actors.mbt `routed`): each batch of them is had here first (`#event`), then said taken.
+  /// Its runtime session's process, read in this program, gives the actor its events there (stillfail-pion `tell`,
+  /// stillfail-pion `routed`): each batch of them is had here first (`#event`), then said taken.
   #route(session: AgentSession, generation: number) {
     const s = session as AgentSession & { route?: (router: Router | null) => void };
     s.route?.({ program: this.#program.program, took: (batch) => this.#took(batch, s, generation) });
@@ -1066,7 +1066,7 @@ export class MbActor {
       case "words": return this.#words(args[0], args.slice(1));
       case "uuid": return crypto.randomUUID();
       // A turn that ended with no state on a card it posted (since `started`), still waiting: it ends need_human on it
-      // (store/card-kinds.ts; actor_run.mbt `on_turn_ended`). Whether it does.
+      // (store/card-kinds.ts; stillfail-pion `on_turn_ended`). Whether it does.
       case "cardAsks": {
         const [id, started] = args as [string, number | null];
         let found: MessageRow | null = null;
@@ -1185,7 +1185,7 @@ export class MbActor {
       // (not even to list them: its MCP connection failed as it opened, 2026-11-19 with the station out of file
       // handles), is one that lost them: why, else null. Not a Codex app-server's, shared by sessions and opened before.
       // How many requests the station's tools have heard on the session's token: one that lost them, heard more by its
-      // turn's end, reached them again (actor_run.mbt `tools_lost_heard`).
+      // turn's end, reached them again (stillfail-pion `tools_lost_heard`).
       case "toolsHeard": return deps.toolsHeard?.(this.key) ?? null;
       case "toolsUnheard": {
         if (deps.toolsHeard === undefined) return null;

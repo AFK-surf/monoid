@@ -404,7 +404,7 @@ export class Admin {
   /// Each kept slot's answer, as it settled (a slot's promise cannot be looked into).
   readonly #settled = new WeakMap<Slot, Kept>();
 
-  /// A person's message the MoonBit program writes (mesh/served.ts `say`): as `once` keeps a keyed write's answer,
+  /// A person's message the reader writes (mesh/served.ts `say`): as `once` keeps a keyed write's answer,
   /// asked before it is written (`kept`: the first one's answer, given again), with the timestamp it is written at
   /// (the hub's, one clock for every message) and what to settle the key with once answered; refused as POST
   /// /threads/:id/messages refuses (routes/hub.ts: the station starting, or moving away from the asker's workspace).
@@ -450,7 +450,7 @@ export class Admin {
     };
   }
 
-  /// A person's message the MoonBit program wrote (`row`, as the entries table has it): told the store's followers
+  /// A person's message the reader wrote (`row`, as the entries table has it): told the store's followers
   /// as the store's own write is told, and delivered to the chat's sessions as `say` delivers it (sessions/lifecycle.ts).
   saidElsewhere(thread: number, n: number, text: string, row: Record<string, unknown>) {
     const agents = typeof this.deps.agents === "function" ? this.deps.agents() : this.deps.agents;

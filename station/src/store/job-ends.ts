@@ -2,7 +2,7 @@
 // for up to 500 jobs at once, and reading those rows from cold pages held the station's thread for seconds. Without
 // building an index over an old store in one long write: a store of more jobs than BATCH installs the table and its
 // writers empty, and the session backfill copies the jobs it had in bounded steps off the station's thread
-// (`job-ends`: station/mb/src/legacy `job_ends_step`, pion/station builders_legacy, legacy-said-builder.ts).
+// (`job-ends`: stillfail-pion `job_ends_step`, pion/station builders_legacy, legacy-said-builder.ts).
 import type { DatabaseSync } from "node:sqlite";
 
 export const VERSION = 1;

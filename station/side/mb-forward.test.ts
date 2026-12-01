@@ -1,4 +1,4 @@
-// The MoonBit program serving a listening socket by carrying each connection to a port of this machine (station/mb's
+// The reader serving a listening socket by carrying each connection to a port of this machine (stillfail-pion's
 // src/front `forward`, through the shell's `tcp.listen`, `tcp.accept`, `tcp.open` asked as it waits for none of them):
 // many connections at once, a megabyte each way on each, each side's end carried as it comes, and one whose other end
 // is not there closed. Real sockets and a real process: the side run's.

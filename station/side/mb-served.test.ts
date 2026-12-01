@@ -1,4 +1,4 @@
-// The requests the MoonBit program answers itself (station/src/mesh/served.ts, station/mb's reader `--serve`): a
+// The requests the reader answers itself (station/src/mesh/served.ts, stillfail-pion `--serve`): a
 // device's stream asking a route given to the front (front.ts `route`, client/shell `conn.hand`) goes to the program,
 // which answers it as the admin API does; every other stream comes to Node as before, in the order the device opened
 // them, the one taken by the program not waited for. Real processes and sockets: the side run's.
@@ -65,7 +65,7 @@ function diffAt(a: unknown, b: unknown, at = ""): string | null {
 
 const addrOf = (e: Endpoint) => ({ id: e.id(), ips: e.sockets().filter((s) => /^\d/.test(s)).map((s) => s.replace(/^0\.0\.0\.0/, "127.0.0.1")) });
 
-test("a routed request is answered by the MoonBit program as the admin API answers it; the rest come to Node in order", { skip, timeout: 60_000 }, async (t) => {
+test("a routed request is answered by the reader as the admin API answers it; the rest come to Node in order", { skip, timeout: 60_000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "mbsv-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const data = join(dir, "data");

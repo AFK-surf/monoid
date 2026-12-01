@@ -1,4 +1,4 @@
-// The memory's MoonBit program (station/mb src/memory, `--builder memory`) asked as the reference's functions are
+// The memory's reader program (stillfail-pion, `--builder memory`) asked as the reference's functions are
 // called (test/reference/memory-merge.ts), so that a test gives both the same and compares what they say. Content goes
 // as hex both ways.
 import { mkdtempSync, rmSync } from "node:fs";
@@ -50,7 +50,7 @@ export const mb = {
   stationTag: async (name: string): Promise<string> => (await memoryProgram().ask("tags", { names: [name] })).tags[0],
 };
 
-/// What the program decides of `mine` and `theirs` (decide.mbt), the contents given it as a peer brings them and its
+/// What the program decides of `mine` and `theirs`, the contents given it as a peer brings them and its
 /// blobs in `blobs`: as the reference's `decide` says it, the merged content read back from blobs/.
 export async function decideMb(path: string, mine: Rec | undefined, theirs: Rec, contents: Map<string, Buffer>, nameOf: (s: string) => string, blobs: string): Promise<Json> {
   const given: Record<string, string> = {};

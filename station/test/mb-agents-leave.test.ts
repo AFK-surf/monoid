@@ -1,4 +1,4 @@
-// A station letting go of a process the MoonBit program reads (mb-agents.ts `detach`): where a runner's socket has no
+// A station letting go of a process the reader reads (mb-agents.ts `detach`): where a runner's socket has no
 // one-way close (a Windows pipe, `platform.runnerSaysLeave`) the program asks it to close (`leave`) after what it wrote
 // before, and the next takes it up from there. The runner here is a fake that never closes on a one-way close, as a
 // pipe's cannot see one: let go without `leave`, it would keep the connection.

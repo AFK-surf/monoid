@@ -1,5 +1,5 @@
-// The MoonBit program's gathering and placing of a retired station's files (`--builder replica-carry`, station/mb's
-// src/replica/carry.mbt, started by src/replica/carry.ts) held to the worker thread's from before (carry-reference.ts)
+// The reader's gathering and placing of a retired station's files (`--builder replica-carry`, stillfail-pion's
+// src/replica/stillfail-pion, started by src/replica/carry.ts) held to the worker thread's from before (carry-reference.ts)
 // on the same station: the same lists byte for byte, the same index and answers (a checkout with its own repository and
 // one inside it, a linked worktree with commits no remote has, one of a clone in the room whose fetch writes in its
 // .git, links, what a build makes again, transcripts of each

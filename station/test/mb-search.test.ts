@@ -1,4 +1,4 @@
-// The search by the MoonBit program (station/mb, src/search; search/search.ts) finds what search/worker.ts finds: on
+// The search by the reader (stillfail-pion; search/search.ts) finds what search/worker.ts finds: on
 // the same station (its own chats and Slack threads named every way, messages with files, agents' identities with and
 // without their runtime, archived and hidden chats, jobs of many sessions, memory and skills of the home workspace and a
 // joined one, profiles), for each asker, kind, page and word (cased beyond ASCII too), before and after the candidate
@@ -101,7 +101,7 @@ async function all(search: Search) {
   return out;
 }
 
-test("the MoonBit search finds what the worker finds", { skip: binary === null ? "the MoonBit program is not built here" : false, timeout: 300_000 }, async () => {
+test("the reader's search finds what the worker finds", { skip: binary === null ? "the reader is not built here" : false, timeout: 300_000 }, async () => {
   const f = station();
   const worker = new Search({ data: f.data, reference: (data) => new Worker(new URL("./reference/search-worker.ts", import.meta.url), { workerData: { data }, resourceLimits: { maxOldGenerationSizeMb: 384 } }) }), program = new Search({ data: f.data });
   worker.start(); program.start();

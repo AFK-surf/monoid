@@ -1,5 +1,5 @@
 // What of a list a client does not hold as it is (`changed`: POST /changed/chats, /changed/sessions, /changed/threads)
-// by the MoonBit reader (station/mb src/readops/changed.mbt; read/pool.ts MOVED) as the worker reads it, on the same
+// by the reader (stillfail-pion; read/pool.ts MOVED) as the worker reads it, on the same
 // database: each list as clients of every set of runtimes see it (sessions and chats' agents of a runtime one does not
 // have left out), its rows held as they are, held as they were, held under another key's digest, held as no string,
 // not held, and held by ids no list has; and the client shapes' runtime-bearing fields being the ones the program
@@ -39,7 +39,7 @@ test("the client shapes name a runtime where the program looks for one", () => {
   assert.deepEqual(found.sort(), ["RowAgent.runtime", "Session.runtime"]);
 });
 
-test("the MoonBit reader reads what of a list changed as the worker does", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("the reader reads what of a list changed as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-changed-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const session = (key: string, runtime: string, at: number) =>
@@ -126,7 +126,7 @@ test("the MoonBit reader reads what of a list changed as the worker does", { ski
   }
 });
 
-test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filter scoped threads and whole pins by viewer workspace", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filter scoped threads and whole pins by viewer workspace", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-marks-perm-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const session = (key: string, ws: string | null, at: number) =>

@@ -1,4 +1,4 @@
-// The MoonBit session backfill makes and fills the sessions' directory lookup (`installSessionDirectories`,
+// The reader's session backfill makes and fills the sessions' directory lookup (`installSessionDirectories`,
 // `sessionDirectoriesStep`) and the chat shares' deadlines (`installChatShareIndex`, `chatShareIndexStep`) as the
 // TypeScript does: the same schema, answers and rows, batch by batch, with sessions and shares written meanwhile,
 // shares JavaScript would not read exactly kept uncertain as it keeps them.
@@ -82,7 +82,7 @@ const kinds = [
 ] as const;
 
 for (const [kind, step, prefixes] of kinds) {
-  test(`the MoonBit session backfill makes and fills the ${kind} lookup as the TypeScript does`, async () => {
+  test(`the reader's session backfill makes and fills the ${kind} lookup as the TypeScript does`, async () => {
     assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(), mb = old();
     const builder = new MbProcess(binary!, ["--builder", "session-backfill", "--db", mb.path]);

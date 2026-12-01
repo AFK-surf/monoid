@@ -1,4 +1,4 @@
-// The MoonBit builder of the session list's index (station/mb, src/sessions) copies the old sessions as
+// The reader's builder of the session list's index (stillfail-pion) copies the old sessions as
 // `sessionListStep` does, and visits them again for search as `auditSessionListStep` does: the same sessions, batch by
 // batch, give the same answers and the same tables.
 import assert from "node:assert/strict";
@@ -43,7 +43,7 @@ function tables(store: Store): string {
   ].join("\n");
 }
 
-test("the MoonBit builder copies the old sessions, then visits them for search, as the TypeScript steps do", async () => {
+test("the reader's builder copies the old sessions, then visits them for search, as the TypeScript steps do", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "session-list", "--db", mb.path]);

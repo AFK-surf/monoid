@@ -9,8 +9,8 @@
 // Antigravity CLI conversation the CLI keeps in a profile's home there (`cliKept`): the station's transcript alone does
 // not take it up.
 //
-// The gathering, the placing and the preview are the MoonBit program's (`--builder replica-carry`, station/mb's
-// src/replica/carry.mbt), a process of its own each, so none of their walking, hashing, git or linking is on the main
+// The gathering, the placing and the preview are the reader's (`--builder replica-carry`, stillfail-pion's
+// stillfail-pion), a process of its own each, so none of their walking, hashing, git or linking is on the main
 // thread; a cancel ends it at once. The program is built for every system a station runs on: there is no gathering in
 // TypeScript to fall back to (the one it replaced, station/test/carry-reference.ts, is the tests' only, which the
 // program is compared with: station/test/mb-replica-carry.test.ts).
@@ -189,7 +189,7 @@ export const listFile = (scratch: string, key: string) => join(scratch, "lists",
 const OWN_SKILLS = [...BUILTIN_SKILLS, FEEDBACK_SKILL, ...RETIRED_SKILLS];
 
 /// One ask of the program (`--builder replica-carry`): its answer, or its error; ended at once where `signal` says (a
-/// cancel: "called off"). `binary`: the program (mbReaderBinary unless a test says). Settled only once the program has
+/// cancel: "called off"). `binary`: the program (readerBinary unless a test says). Settled only once the program has
 /// ended (it ends as it answers; a cancel kills it): what asked never goes on while it still runs (a test file's end
 /// found one so on Linux, setup-env.mjs's leftover, and failed the file).
 const MISSING_CARRY_BINARY_ERROR = "the station's reader (stillfail-pion) is not here: its files cannot be gathered or placed";

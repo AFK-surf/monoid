@@ -1,4 +1,4 @@
-// The MoonBit builder of the agents' post markers (station/mb, src/posts) marks an older store's requested chat suffix
+// The reader's builder of the agents' post markers (stillfail-pion) marks an older store's requested chat suffix
 // as `postBlocksStep` does: the same answers, markers and coverage, step by step, with messages written meanwhile.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -39,7 +39,7 @@ function tables(store: Store): string {
     store.db.prepare("SELECT * FROM post_blocks_coverage ORDER BY thread").all()]);
 }
 
-test("the MoonBit builder marks requested chat suffixes as postBlocksStep does", async () => {
+test("the reader's builder marks requested chat suffixes as postBlocksStep does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "post-blocks", "--db", mb.path]);

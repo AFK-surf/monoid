@@ -41,7 +41,7 @@ import { testClock } from "./hub-fakes.ts";
 const sid = (ch: string) => ch.repeat(64);
 
 const binary = pionBinary();
-const skipMb = binary === null ? "the MoonBit program is not built here" : false;
+const skipMb = binary === null ? "the reader is not built here" : false;
 const closing: (() => Promise<void> | void)[] = [];
 after(async () => {
   for (const fn of closing.splice(0)) await fn();

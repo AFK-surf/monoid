@@ -13,7 +13,7 @@ type Kind = "activity" | "recovery" | "awake" | "active-jobs";
 
 /// One builder prepares the lookups after handover, in bounded batches. Workspace activity is prepared first so its
 /// existing callers are not held up by restart and awake preparation. Every cursor can resume after interruption. By
-/// the MoonBit builder (station/mb, src/activity; `MbBackfill`; `binary`: the program, a test's own where it gives one).
+/// the reader's builder (stillfail-pion; `MbBackfill`; `binary`: the program, a test's own where it gives one).
 export function buildWorkspaceActivity(store: Store, previous: Promise<void>, binary?: string, readers?: () => ReaderSelectConfig): {
   ready: Promise<boolean>; activeJobsReady: Promise<boolean>; close: () => Promise<void>;
 } {

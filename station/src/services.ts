@@ -114,7 +114,7 @@ export class Up extends Context.Service<Up, SubscriptionRef.SubscriptionRef<bool
   static readonly layer = Layer.effect(Up, SubscriptionRef.make(false));
 }
 
-/// The readers (the MoonBit program's processes) answering the admin API's reads.
+/// The readers (the reader's processes) answering the admin API's reads.
 export class Readers extends Context.Service<Readers, ReaderPool>()("stillfail/Readers") {
   static readonly layer = Layer.effect(
     Readers,
@@ -568,7 +568,7 @@ export class MeshNative extends Context.Service<MeshNative, Mesh>()("stillfail/M
   static readonly layer = Layer.effect(MeshNative, Effect.sync(() => {
     const mesh = loadMesh();
     if (mesh.verify) verifyWith((alg, key, signature, message) => mesh.verify!(alg, key, signature, message));
-    // The endpoint kept by the MoonBit front where the launcher started one (mesh/front.ts), across handovers.
+    // The endpoint kept by the reader's front where the launcher started one (mesh/front.ts), across handovers.
     const front = process.env.STILLFAIL_MESH_FRONT;
     return front ? withFront(mesh, front) : withRelays(mesh);
   }));

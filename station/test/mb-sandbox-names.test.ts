@@ -1,4 +1,4 @@
-// The MoonBit session backfill names sandboxes as agents/sandbox-name.ts does (a hash of each session's key) and keeps
+// The reader's session backfill names sandboxes as agents/sandbox-name.ts does (a hash of each session's key) and keeps
 // their reverse lookup as `enableSandboxIndex`, `disableSandboxIndex` and `sandboxIndexStep` do: the same schema,
 // answers and rows, batch by batch, for keys of every kind, with sessions written meanwhile and the lookup switched off
 // and on again.
@@ -48,7 +48,7 @@ function tables(store: Store): string {
     db.prepare("SELECT version, enabled, phase, cursor, prune, end_session, end_prune FROM sandbox_name_meta").all()]);
 }
 
-test("the MoonBit session backfill names sandboxes and keeps their lookup as the TypeScript does", async () => {
+test("the reader's session backfill names sandboxes and keeps their lookup as the TypeScript does", async () => {
   assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "session-backfill", "--db", mb.path]);

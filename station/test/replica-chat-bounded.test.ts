@@ -17,10 +17,10 @@ import { pinnedPion } from "./pion-pinned.ts";
 
 const binary = pionBinary();
 /// Asked for Pion (`STILLFAIL_READER_REPLICA_CHAT` or `STILLFAIL_READER_ENGINE`), the readings go through the reader
-/// selection (no binary given), so they are the Pion program's; else the MoonBit program's.
+/// selection (no binary given), so they are the Pion program's; else the reader's.
 const viaSelection = (process.env.STILLFAIL_READER_REPLICA_CHAT ?? process.env.STILLFAIL_READER_ENGINE)?.trim() === "pion";
 const chosen = viaSelection ? undefined : binary ?? undefined;
-/// (each asks only for the program it reads with: Pion's alone where it is asked for, a MoonBit one missing then too)
+/// (each asks only for the program it reads with: Pion's alone where it is asked for, a one missing then too)
 const skip = viaSelection
   ? pionBinary() === null
     ? "Pion asked for, but no stillfail-pion is built here (STILLFAIL_PION_READER)"

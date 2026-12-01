@@ -1,4 +1,4 @@
-// Transcripts put away, put away again and written back by the MoonBit program (station/mb src/packed, reader
+// Transcripts put away, put away again and written back by the reader (stillfail-pion, reader
 // `--builder packed`), for sessions/archive.ts: a transcript cut into its segments, compressed, read back and compared
 // with what it was by the shell (client/shell `zstd.segments`, `zstd.check`), none of its bytes on the station's thread
 // or in its heap (a 150 MB transcript was held there 16 MiB at a time, with its copy and its compressed copy). So is a
@@ -139,7 +139,7 @@ export class PackedProgram {
   /// Whether a program runs now.
   get running(): boolean { return this.#process !== null; }
 
-  /// What the program answers `op` with `args` (mb/src/packed answer.mbt); its `error` thrown.
+  /// What the program answers `op` with `args` (stillfail-pion); its `error` thrown.
   ask<A = Json>(op: string, args: Record<string, unknown>): Promise<A> {
     if (this.#closed) return Promise.reject(new PackedProgramStopped("station stopping"));
     return new Promise((resolve, reject) => {

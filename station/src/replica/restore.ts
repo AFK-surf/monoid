@@ -62,7 +62,7 @@ export class NotEmpty extends Error {
 }
 export const outcomeFile = (data: string) => join(data, "replica", "restored.json");
 
-/// The restore put in off the main thread, where one waits (null: none did), by the MoonBit program (station/mb's
+/// The restore put in off the main thread, where one waits (null: none did), by the reader (stillfail-pion's
 /// src/replica, `--builder replica-restore`; `given`: a test's own), which does what `takeBack` did
 /// (test/reference/replica-restore.ts, which the tests hold it to).
 export async function takeBackSoon(

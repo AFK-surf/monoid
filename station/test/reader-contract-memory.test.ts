@@ -1,14 +1,14 @@
 // Black-box contract tests for `--builder memory` against any reader binary, spoken to over its stdio alone.
 //
-// By default this runs against the shipped MoonBit `stillfail-reader` (`pionBinary()`). Set
+// By default this runs against the station's reader `stillfail-pion` (`pionBinary()`). Set
 // `STILLFAIL_READER_CANDIDATE=/path/to/stillfail-pion` to verify a candidate binary with zero edits to this suite: a
 // candidate named but empty, missing or not executable fails every test, never skips. With no candidate named and no
 // reader built, the tests skip saying so, except under CI (`CI` set), where they fail.
 //
-// The protocol (station/mb/src/memory/answer.mbt, station/src/share/memory-mb.ts): a line of JSON an ask `{id, op, …}`,
+// The protocol (stillfail-pion, station/src/share/memory-mb.ts): a line of JSON an ask `{id, op, …}`,
 // answered by one line `{id, …}` or `{id, error}`, in order; an empty line is passed over; a line that is no JSON
 // object is answered `{id: null, error}`. Content goes as hex both ways (what is no UTF-8 arrives as it is), a shared
-// skill's files as base64. Every op of answer.mbt is asked here (`scan`, `decide`, `have`, `hash`, `asides`,
+// skill's files as base64. Every op of stillfail-pion is asked here (`scan`, `decide`, `have`, `hash`, `asides`,
 // `alikeKept`, `tags`, `skillRead`, `skillWrite`, `skillConflict`, `isText`, `matches`, `merge3`, `union`, `alike`,
 // `conflictPath`), each answer held to the TypeScript it replaced (test/reference/memory-merge.ts,
 // test/reference/share-skills.ts) or to the contract's own fixed output, with the arguments the station sends

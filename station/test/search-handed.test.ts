@@ -1,4 +1,4 @@
-// The station's search (the MoonBit program's, #6381: search/search.ts) leaves out the chats it handed to another
+// The station's search (the reader's, #6381: search/search.ts) leaves out the chats it handed to another
 // station: it reads a chat's workspace off its sessions' rows, which say `handed:<ws>` once it went (store `handOff`),
 // so no asker sees it, before and after the candidate scopes and the session list are prepared. The reference walk
 // (test/reference/search-sources.ts, what the program's answers are compared with) is held to the same.
@@ -62,7 +62,7 @@ async function holds(find: (asker: Asker, kind: string) => Hit[] | Promise<Hit[]
 }
 
 test("the station's search leaves out the chats it handed to another station: their chats, messages, jobs and histories",
-  { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+  { skip: binary === null ? "the reader is not built here" : false }, async () => {
     const f = station();
     try {
       const read = makeStore(f.writer.db, f.data);

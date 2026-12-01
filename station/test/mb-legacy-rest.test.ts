@@ -1,4 +1,4 @@
-// The MoonBit session backfill keeps an older store's agent-message times (`legacyAgentMaintenanceStep`) and login
+// The reader's session backfill keeps an older store's agent-message times (`legacyAgentMaintenanceStep`) and login
 // cards (`legacyLoginCardsMaintenanceStep`) and reclaims orphaned page-letter scopes (`pageLetterGcStep`) as the
 // TypeScript does: the same answers and tables, batch by batch, with an older writer changing entries meanwhile.
 import assert from "node:assert/strict";
@@ -72,7 +72,7 @@ const kinds = [
 ] as const;
 
 for (const [kind, step, prefixes] of kinds) {
-  test(`the MoonBit session backfill does ${kind} as the TypeScript does`, async () => {
+  test(`the reader's session backfill does ${kind} as the TypeScript does`, async () => {
     assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(), mb = old();
     const builder = new MbProcess(binary!, ["--builder", "session-backfill", "--db", mb.path]);
