@@ -55,14 +55,6 @@ fn member_lock_head_json(
   }
 }
 
-fn str_arr_json_local(items : Array[String]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<items.length() {
-    out.push(base_codec::json_str(items[i]))
-  }
-  base_codec::json_arr(out)
-}
-
 /// Build the `stillfail/admin/1` control-stream hello reply aligned 1:1 with `station/src/mesh/serve.ts:829`.
 pub fn build_member_hello_reply(
   cloud : station_cloud::CloudStore,
@@ -72,25 +64,18 @@ pub fn build_member_hello_reply(
   sockets : Array[String],
   ifaces : Array[station_mesh::NetIfaceAddr],
 ) -> base_codec::Json {
-  let station_name = resolve_member_station_name(cloud, station_id, sess.workspace, now_secs)
-  let fields : Array[(String, base_codec::Json)] = [
-    ("ok", base_codec::json_bool(true)),
-    ("station", base_codec::json_str(station_name)),
-    ("workspace", base_codec::json_str(sess.workspace)),
-    ("role", base_codec::json_str(sess.role)),
-    ("expires_at", base_codec::json_int64(sess.expires_unix)),
-  ]
-  match member_lock_head_json(cloud, sess.workspace) {
-    Some(head_j) => fields.push(("lock", head_j))
-    None => ()
+  // (the renewal's answer, and where the device may dial this station straight)
+  let fields = match build_member_renew_reply(cloud, station_id, sess, now_secs) {
+    base_codec::Json::Obj(fs) => fs
+    _ => []
   }
   let lan = station_mesh::lan_addrs(sockets, ifaces)
   if lan.length() > 0 {
-    fields.push(("lan", str_arr_json_local(lan)))
+    fields.push(("lan", station_common::json_str_arr(lan)))
   }
   let tailnet = station_mesh::tailnet_addrs(sockets, ifaces)
   if tailnet.length() > 0 {
-    fields.push(("tailnet", str_arr_json_local(tailnet)))
+    fields.push(("tailnet", station_common::json_str_arr(tailnet)))
   }
   base_codec::json_obj(fields)
 }
@@ -146,7 +131,7 @@ fn save_device_keys_file(
 /// Bound matching Node `station/src/mesh/person-chains.ts` (`CHAIN_MOST = 1024`; `CHAINS_A_PERSON`: peer_sync's).
 let PERSON_CHAIN_MAX_LEN : Int = 1024
 
-fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
+pub fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
   if entries.length() == 0 {
     return None
   }
@@ -330,7 +315,7 @@ fn handle_whole_lock_device_keys_durable(
 /// Transactionally upsert `(pin, entries)` into `CloudStore::person_chains` (enforcing per-`sub` root bounds while
 /// preserving workspace-bound roots) and persist to disk. Rolls back in-memory state and returns `Err` if `save_person_chains()` fails.
 /// When `device_keys` is supplied, automatically prunes pre-registration records for that account once persisted.
-fn upsert_and_save_person_chain(
+pub fn upsert_and_save_person_chain(
   cloud : station_cloud::CloudStore,
   pin : String,
   entries : Array[form::Json],
@@ -758,14 +743,14 @@ fn member_role_rank(r : String) -> Int {
   if r == "owner" { 3 } else if r == "admin" { 2 } else if r == "member" { 1 } else { 0 }
 }
 
-struct VerifiedMember {
-  session : station_mesh::MemberSession
-  name : String
-  iat : Int64
-  sid_claim : String
-  cred_role : String
-  lock_base : Option[String]
-  lock_proof : Option[String]
+pub struct VerifiedMember {
+  pub session : station_mesh::MemberSession
+  pub name : String
+  pub iat : Int64
+  pub sid_claim : String
+  pub cred_role : String
+  pub lock_base : Option[String]
+  pub lock_proof : Option[String]
 }
 
 let REFUSAL_PERSON_BYTES : Int = 32768
@@ -1514,6 +1499,20 @@ fn verify_member_credential(
     })
   }
 
+  admit_in_lock(cloud, hello, remote_id, now_secs, verify_cred_step, device_keys, on_device_keys_cleared, seen_devices)
+}
+
+/// A hello whose credential `verify_cred_step` took, let into the workspace's lock (serve.ts `inLockBringing`).
+pub fn admit_in_lock(
+  cloud : station_cloud::CloudStore,
+  hello : base_codec::Json,
+  remote_id : String,
+  now_secs : Double,
+  verify_cred_step : (base_codec::Json) -> Result[VerifiedMember, mesh_door::Refusal],
+  device_keys : Option[station_vault::PreRegDeviceKeys],
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool],
+  seen_devices : Option[SeenDevices],
+) -> Result[VerifiedMember, mesh_door::Refusal] {
   let mut last_vm : Option[VerifiedMember] = None
   let mut cred_refusal : Option[mesh_door::Refusal] = None
   let is_waiting_ws = fn(w : String) -> Bool {
@@ -1635,7 +1634,7 @@ fn verify_member_credential(
     Ok((final_sess, _)) => {
       let vm = match last_vm {
         Some(v) => v
-        None => return refuse("missing verified member", 3, "unauthorized")
+        None => return Err(mesh_door::Refusal::{ line: base_codec::json_obj([("error", base_codec::json_str("missing verified member"))]), code: 3, reason: "unauthorized", error: "missing verified member" })
       }
       Ok(VerifiedMember::{
         session: final_sess,

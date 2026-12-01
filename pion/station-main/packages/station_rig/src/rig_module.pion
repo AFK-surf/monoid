@@ -334,7 +334,7 @@ pub fn Rig::guard_request(
   Ok(())
 }
 
-fn view_to_json(v : RigView, meta : Option[RigOwnerMeta], has_proof : Bool) -> form::Json {
+pub fn view_to_json(v : RigView, meta : Option[RigOwnerMeta], has_proof : Bool) -> form::Json {
   let grants_arr : Array[form::Json] = []
   let mut i = 0
   while i < v.grants.length() {
