@@ -22,7 +22,22 @@ import {
 } from "../src/jobs/memory.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import type { ProcessInfo } from "../src/platform/index.ts";
-import { fieldOrNull, parsePs, parseTopMem, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, psiAvg10, swapUsedOf, swapoutsOf, worsePressure } from "../src/platform/text.ts";
+import { platform } from "../src/platform/index.ts";
+import {
+  fieldOrNull,
+  parseProcStat,
+  parsePs,
+  parseTopMem,
+  pressureOfAvailable,
+  pressureOfLevel,
+  pressureOfMemoryPsi,
+  pressureOfSwap,
+  pressureOfSwaplessAnon,
+  psiAvg10,
+  swapUsedOf,
+  swapoutsOf,
+  worsePressure,
+} from "../src/platform/text.ts";
 
 const GiB = 1024 ** 3;
 const p = (pid: number, ppid: number, pgid: number, gib: number, command = "node"): ProcessInfo => ({ pid, ppid, pgid, bytes: gib * GiB, command });
@@ -94,6 +109,79 @@ test("Linux /proc/pressure/memory (PSI) catches reclaim thrashing that MemAvaila
   // Unknown available/total still honors PSI thresholds; missing PSI falls back cleanly to MemAvailable.
   assert.equal(pressureOfMemoryPsi(psi(20), null, null), "critical");
   assert.equal(worsePressure(pressureOfAvailable(2 * GiB, 24 * GiB), pressureOfMemoryPsi(null, 2 * GiB, 24 * GiB)), "high");
+});
+
+test("PSI `some` catches the station's own thread stuck in reclaim while `full` stays low (many cores)", () => {
+  const psi = (full: number, some: number) =>
+    `some avg10=${some.toFixed(2)} avg60=5.00 avg300=2.00 total=1000\nfull avg10=${full.toFixed(2)} avg60=4.00 avg300=1.00 total=500\n`;
+  // Tight (8% available): some alone decides once full is low.
+  assert.equal(pressureOfMemoryPsi(psi(1, 29), 2 * GiB, 24 * GiB), "normal");
+  assert.equal(pressureOfMemoryPsi(psi(1, 30), 2 * GiB, 24 * GiB), "high");
+  assert.equal(pressureOfMemoryPsi(psi(1, 60), 2 * GiB, 24 * GiB), "critical");
+  // The worse of full and some.
+  assert.equal(pressureOfMemoryPsi(psi(22, 31), 2 * GiB, 24 * GiB), "critical");
+  assert.equal(pressureOfMemoryPsi(psi(12, 61), 2 * GiB, 24 * GiB), "critical");
+  assert.equal(pressureOfMemoryPsi(psi(12, 10), 2 * GiB, 24 * GiB), "high");
+  // Plenty available: some says nothing; only severe full does.
+  assert.equal(pressureOfMemoryPsi(psi(1, 60), 8 * GiB, 24 * GiB), "normal");
+  assert.equal(pressureOfMemoryPsi(psi(50, 1), 8 * GiB, 24 * GiB), "critical");
+  // Only one line there: that line decides; neither: unknown.
+  assert.equal(pressureOfMemoryPsi("some avg10=65.00 avg60=1.00 avg300=1.00 total=1\n", null, null), "critical");
+  assert.equal(pressureOfMemoryPsi("full avg10=12.00 avg60=1.00 avg300=1.00 total=1\n", null, null), "high");
+  assert.equal(pressureOfMemoryPsi("", null, null), null);
+});
+
+test("a swapless Linux machine is pressed by memory nothing can page out (AnonPages + Shmem), whatever MemAvailable says", () => {
+  // In /proc/meminfo's kB, as memoryPressure passes them.
+  const kB = (gib: number) => Math.round((gib * GiB) / 1024);
+  const total = 100;
+  assert.equal(pressureOfSwaplessAnon(79, 0, 0, total), "normal");
+  assert.equal(pressureOfSwaplessAnon(80, 0, 0, total), "high");
+  assert.equal(pressureOfSwaplessAnon(87, 0, 0, total), "high");
+  assert.equal(pressureOfSwaplessAnon(88, 0, 0, total), "critical");
+  // Shmem is not in AnonPages: the two add up.
+  assert.equal(pressureOfSwaplessAnon(70, 10, 0, total), "high");
+  assert.equal(pressureOfSwaplessAnon(78, 10, 0, total), "critical");
+  assert.equal(pressureOfSwaplessAnon(79, null, 0, total), "normal");
+  // The machine that froze: 21.01 GiB, no swap, 2.00 GiB Shmem.
+  assert.equal(pressureOfSwaplessAnon(kB(16.06), kB(2.0), 0, kB(21.01)), "high");
+  assert.equal(pressureOfSwaplessAnon(kB(16.57), kB(2.0), 0, kB(21.01)), "critical");
+  // With swap, or a field missing or malformed: nothing to say.
+  assert.equal(pressureOfSwaplessAnon(95, 0, 1, total), null);
+  assert.equal(pressureOfSwaplessAnon(95, 0, null, total), null);
+  assert.equal(pressureOfSwaplessAnon(null, 0, 0, total), null);
+  assert.equal(pressureOfSwaplessAnon(-1, 0, 0, total), null);
+  assert.equal(pressureOfSwaplessAnon(95, 0, 0, null), null);
+  assert.equal(pressureOfSwaplessAnon(95, 0, 0, 0), null);
+  // Read off /proc/meminfo the way memoryPressure reads it.
+  const info = `MemTotal:       ${kB(21.01)} kB\nMemAvailable:   ${kB(2.5)} kB\nAnonPages:      ${kB(16.57)} kB\nShmem:          ${kB(2.0)} kB\nSwapTotal:             0 kB\n`;
+  assert.equal(pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), fieldOrNull(info, "MemTotal")), "critical");
+  assert.equal(pressureOfAvailable(fieldOrNull(info, "MemAvailable"), fieldOrNull(info, "MemTotal")), "normal");
+});
+
+test("a /proc/<pid>/stat line reads as ps would say its process", () => {
+  const rest = (ppid: number, pgid: number, rss: string) =>
+    `S ${ppid} ${pgid} ${pgid} 0 -1 4194560 1000 0 0 0 10 5 0 0 20 0 12 0 123456 987654321 ${rss} 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0`;
+  assert.deepEqual(parseProcStat(`4242 (node) ${rest(4200, 4242, "2560")}\n`, 4096), { pid: 4242, ppid: 4200, pgid: 4242, bytes: 2560 * 4096, command: "node" });
+  // A name with spaces and parentheses of its own: the last ")" ends it.
+  assert.deepEqual(parseProcStat(`77 (Web Content (2)) ${rest(1, 70, "10")}`, 16384), { pid: 77, ppid: 1, pgid: 70, bytes: 10 * 16384, command: "Web Content (2)" });
+  assert.deepEqual(parseProcStat(`78 (a) b\nc) ${rest(1, 78, "1")}`, 4096)?.command, "a) b\nc");
+  // Cut short, malformed, or a negative rss: none.
+  assert.equal(parseProcStat("4242 (node) S 4200 4242", 4096), null);
+  assert.equal(parseProcStat(`4242 node ${rest(4200, 4242, "1")}`, 4096), null);
+  assert.equal(parseProcStat(`x (node) ${rest(4200, 4242, "1")}`, 4096), null);
+  assert.equal(parseProcStat(`4242 (node) ${rest(4200, 4242, "-1")}`, 4096), null);
+  assert.equal(parseProcStat(`4242 (node) ${rest(4200, 4242, "1")}`, 0), null);
+  assert.equal(parseProcStat("", 4096), null);
+});
+
+test("the process table holds this process with its memory", { skip: process.platform === "win32" ? "no process table on Windows" : false }, async () => {
+  const table = await platform.processTable(false);
+  assert.ok(table !== null && table.length > 1);
+  const self = table.find((p) => p.pid === process.pid);
+  assert.ok(self !== undefined, "this process is in it");
+  assert.equal(self.ppid, process.ppid);
+  assert.ok(self.bytes > 0);
 });
 
 test("what the machines say reads", () => {
@@ -371,6 +459,40 @@ test("about to run out, the largest is stopped and its agent told why; the next 
   await r.watch.look();
   assert.deepEqual(r.stoppedJobs, ["job_1"]);
   assert.ok(r.told.some(([who, text]) => who === "job_1" && /stopped your Job "build"/.test(text)));
+});
+
+test("a watch started looks at once, not a round later: a station started again after a freeze stops what still eats the memory", async () => {
+  const r = rig();
+  r.state.table = tables.some(9);
+  r.state.pressure = "critical";
+  r.watch.start();
+  try {
+    await Effect.runPromise(r.clock.adjust("0 millis"));
+    // In-process promises only (the rig's table, pressure, signals): let them run, never waiting on time.
+    for (let i = 0; i < 100 && r.signals.length === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(r.state.exact, [true], "one look, the memory read exactly");
+    assert.deepEqual(r.signals.slice(0, 2), [[22, "SIGTERM"], [23, "SIGTERM"]]);
+  } finally {
+    await r.watch.close();
+  }
+});
+
+test("a look asked for while one runs is that one: nothing is told or stopped twice", async () => {
+  const r = rig();
+  r.state.table = tables.some(9);
+  r.state.pressure = "high";
+  const first = r.watch.look();
+  const second = r.watch.look();
+  assert.equal(first, second);
+  assert.equal(await first, "high");
+  assert.equal(await second, "high");
+  assert.deepEqual(r.state.exact, [true]);
+  const told = r.told.length;
+  assert.ok(told > 0);
+  // Once it is done, the next look is a look of its own.
+  await r.watch.look();
+  assert.deepEqual(r.state.exact, [true, true]);
+  assert.equal(r.told.length, told, "told once while the pressure lasts");
 });
 
 test("the kernel's log says whom its OOM killer killed, and when", () => {

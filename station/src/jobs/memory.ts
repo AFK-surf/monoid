@@ -20,8 +20,8 @@
 //   is gone they go on (SIGCONT), the earliest first, one a look. What is paused is written down (`savePaused`) so a
 //   station that ends or restarts meanwhile lets them go on (close, `resumeSaved`).
 //
-// Looked at every WATCH_MS, every PRESSED_MS under pressure, when the memory is read exactly (macOS: the processes'
-// footprint, which counts what is compressed or swapped out, where resident memory does not).
+// Looked at once on start, then every WATCH_MS, every PRESSED_MS under pressure, when the memory is read exactly
+// (macOS: the processes' footprint, which counts what is compressed or swapped out, where resident memory does not).
 //
 // What the kernel kills for memory itself (Linux's OOM killer, which can come before this watch sees any pressure: a
 // hypervisor out of memory for the guest, a cgroup's limit) is heard as the kernel logs it (/dev/kmsg, `kernelKills`):
@@ -401,6 +401,7 @@ export class MemoryWatch {
   #seen = new Map<number, Unit>();
   #seenBefore = new Map<number, Unit>();
   #unhear: () => void = () => {};
+  #inFlight: Promise<Pressure | null> | null = null;
 
   constructor(options: MemoryOptions) {
     this.#o = options;
@@ -419,7 +420,8 @@ export class MemoryWatch {
     return this.#resolvedOrphanRoots;
   }
 
-  /// Looks every WATCH_MS (PRESSED_MS under pressure) until closed.
+  /// Looks at once, then every WATCH_MS (PRESSED_MS under pressure) until closed: a station started again after one
+  /// froze finds what still eats the memory without waiting a round.
   start(): void {
     this.#unhear = this.#o.kills?.((kill) => void this.killed(kill)) ?? (() => {});
     const next = (ms: number) =>
@@ -431,7 +433,7 @@ export class MemoryWatch {
           next(pressure === "high" || pressure === "critical" ? PRESSED_MS : WATCH_MS);
         }
       });
-    next(WATCH_MS);
+    next(0);
   }
 
   /// Lets go on what a station before this one paused and wrote down (it ended or restarted meanwhile).
@@ -450,8 +452,15 @@ export class MemoryWatch {
     return this.#fibers.close();
   }
 
-  /// One look: what the system says of its memory, the units, who is told, what is stopped.
-  async look(): Promise<Pressure | null> {
+  /// One look: what the system says of its memory, the units, who is told, what is stopped. A look asked for while one
+  /// runs is that one: two at once would tell and stop twice.
+  look(): Promise<Pressure | null> {
+    return (this.#inFlight ??= this.#look().finally(() => {
+      this.#inFlight = null;
+    }));
+  }
+
+  async #look(): Promise<Pressure | null> {
     const pressure = await this.#o.pressure().catch(() => null);
     const pressed = pressure === "high" || pressure === "critical";
     const escalated = pressed && (this.#pressedLevel === null || (pressure === "critical" && this.#pressedLevel !== "critical"));

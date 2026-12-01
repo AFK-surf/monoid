@@ -8,9 +8,9 @@ import { access, chmod, copyFile, lstat, readFile, readdir, readlink, realpath, 
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
-import type { Env, Found, Host, HostSample, Platform } from "./index.ts";
+import type { Env, Found, Host, HostSample, Platform, ProcessInfo } from "./index.ts";
 import { holder, osCpuTicks } from "./processes.ts";
-import { elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isMonoidStationVm, parseF64, parseLsof, parseMounts, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
+import { elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isMonoidStationVm, parseF64, parseLsof, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
 
 const MACOS = process.platform === "darwin";
 /// Names in the order people read them (numbers by value, case aside), as the drive sorts them.
@@ -228,6 +228,40 @@ export function elasticMemoryReader(
 }
 
 const readElasticMemory = elasticMemoryReader();
+
+/// How long /proc, `ps` or `top` may take for the process table: a machine thrashing in reclaim can leave a read or a
+/// fork+exec stuck in `D` state, and the memory watch waits on the table before its next look.
+const PROCESS_TABLE_TIMEOUT_MS = 10_000;
+const PROC_STAT_BATCH = 64;
+let pageSizeFound: Promise<number> | null = null;
+const pageSize = () =>
+  (pageSizeFound ??= run("getconf", ["PAGESIZE"], { encoding: "utf8", timeout: 2000 })
+    .then((r) => parseU64(trim(r.stdout)) ?? 0)
+    .catch(() => 0)
+    .then((n) => (n > 0 ? n : 4096)));
+
+/// The process table from /proc itself (Linux): no child to start, so nothing to hang on while the machine thrashes.
+/// A process gone or hidden meanwhile is left out; null where /proc cannot be read or lists none (then `ps`).
+async function linuxProcessTable(): Promise<ProcessInfo[] | null> {
+  let names: string[];
+  try {
+    names = await readdir("/proc");
+  } catch {
+    return null;
+  }
+  const pids = names.filter((n) => /^[0-9]+$/.test(n));
+  if (pids.length === 0) return null;
+  const size = await pageSize();
+  const out: ProcessInfo[] = [];
+  for (let i = 0; i < pids.length; i += PROC_STAT_BATCH) {
+    const read = await Promise.all(pids.slice(i, i + PROC_STAT_BATCH).map((pid) => readFile(`/proc/${pid}/stat`, "utf8").catch(() => null)));
+    for (const stat of read) {
+      const p = stat === null ? null : parseProcStat(stat, size);
+      if (p !== null) out.push(p);
+    }
+  }
+  return out.length === 0 ? null : out;
+}
 
 const host: Host = {
   /// On macOS the CPUs' user, system, idle and nice time (os.cpus, from the same counters as Mach's
@@ -781,25 +815,37 @@ export const unix: Platform = {
         readFile("/proc/meminfo", "utf8"),
         readFile("/proc/pressure/memory", "utf8").catch(() => null),
       ]);
+      // Every field in kB, as /proc/meminfo writes them: compared as they are.
       const available = fieldOrNull(info, "MemAvailable");
       const total = fieldOrNull(info, "MemTotal");
-      return worsePressure(pressureOfAvailable(available, total), pressureOfMemoryPsi(psi, available, total));
+      const swapless = pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), total);
+      return worsePressure(worsePressure(pressureOfAvailable(available, total), pressureOfMemoryPsi(psi, available, total)), swapless);
     } catch {
       return null;
     }
   },
   async processTable(exact) {
-    let table;
-    try {
-      table = parsePs((await run("ps", ["-axo", "pid=,ppid=,pgid=,rss=,comm="], { maxBuffer: 16 << 20 })).stdout);
-    } catch {
-      return null;
+    let table: ProcessInfo[] | null = null;
+    if (!MACOS) {
+      try {
+        table = await wall.within(PROCESS_TABLE_TIMEOUT_MS, linuxProcessTable(), "/proc did not answer");
+      } catch {
+        // Stuck reading /proc: ps reads the same files.
+        return null;
+      }
+    }
+    if (table === null) {
+      try {
+        table = parsePs((await run("ps", ["-axo", "pid=,ppid=,pgid=,rss=,comm="], { maxBuffer: 16 << 20, timeout: PROCESS_TABLE_TIMEOUT_MS })).stdout);
+      } catch {
+        return null;
+      }
     }
     // macOS: resident memory leaves out what is compressed or swapped out, which is most of a process that grew past
     // the memory there is; top's MEM is its footprint, as Activity Monitor says it.
     if (exact && MACOS) {
       try {
-        const mem = parseTopMem((await run("top", ["-l", "1", "-stats", "pid,mem", "-n", "100000"], { maxBuffer: 16 << 20 })).stdout);
+        const mem = parseTopMem((await run("top", ["-l", "1", "-stats", "pid,mem", "-n", "100000"], { maxBuffer: 16 << 20, timeout: PROCESS_TABLE_TIMEOUT_MS })).stdout);
         for (const p of table) p.bytes = mem.get(p.pid) ?? p.bytes;
       } catch {}
     }
