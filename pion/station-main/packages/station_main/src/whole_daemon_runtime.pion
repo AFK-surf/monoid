@@ -198,6 +198,9 @@ fn WholeDaemonRuntime::start_threads(self : WholeDaemonRuntime, s : Scope) -> Un
   let interactive = read_threads_wanted()
   match self.state_opt {
     Some(st) => {
+      st.core.api.hooks.connect_status_of = Some(fn(cid : String) -> Option[(String, Option[String])] {
+        st.connects.status_pair(cid)
+      })
       let db_path = st.core.store.db_path
       let data_dir = st.core.agents.config.data_dir
       let sep = st.core.agents.jobs.fs.sep
@@ -681,9 +684,6 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, now)
       let _ = st.browser.tick(now)
       let _ = st.dsb.tick(st.core.store, st.core.agents, st.core.api.events, st.core.api.hooks, wall)
-      if st.core.api.hooks.connect_status_of is None {
-        st.core.api.hooks.connect_status_of = Some(fn(cid : String) -> Option[(String, Option[String])] { st.connects.status_pair(cid) })
-      }
       let _ = st.connects.tick(now)
       // `#8886`: poll `PeerChangeNotifier` and `CommaUnreadRetry` due retries.
       let comma_due = st.connects.comma_poll_unread_due(wall)

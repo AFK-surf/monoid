@@ -1537,8 +1537,10 @@ fn load_connects_from_config(
     }
     get_str(parent, k)
   }
-  let env_slack_api = match station_sys::env_get("STILLFAIL_SLACK_API") { Some(u) => u.trim(), None => "" }
-  let env_feishu_api = match station_sys::env_get("STILLFAIL_FEISHU_API") { Some(u) => u.trim(), None => "" }
+  let env_slack_api = match station_sys::env_get("STILLFAIL_SLACK_API") {
+    Some(u) => if u.trim().length() > 0 { u.trim() } else { "" }
+    None => ""
+  }
   for i in 0..<items.length() {
     let it = items[i]
     let enabled = match base_codec::json_get(it, "enabled") {
@@ -1682,7 +1684,7 @@ fn load_connects_from_config(
         station_connects::FeishuDomain::Feishu
       }
       let cfg_base = get_nested_str(it, sub, "baseUrl")
-      let base_opt : Option[String] = if cfg_base.length() > 0 { Some(cfg_base) } else if env_feishu_api.length() > 0 { Some(env_feishu_api) } else { None }
+      let base_opt : Option[String] = resolve_feishu_base_url(cfg_base)
       if app_id.length() > 0 && app_sec.length() > 0 {
         match connects.register_feishu(cid, app_id, app_sec, domain=dom, base_url=base_opt) {
           Ok(_) => {

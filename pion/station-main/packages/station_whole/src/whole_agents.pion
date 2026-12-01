@@ -243,7 +243,7 @@ pub fn WholeAgents::new_with_deps(
   backend : station_jobs::ProcBackend,
   rng : (Int) -> Result[Bytes, String],
 ) -> WholeAgents {
-  let notify_url = "http://127.0.0.1:" + config.mcp_port.to_string() + "/job-notify"
+  let notify_url = "http://127.0.0.1:" + config.mcp_port.to_string() + "/jobs/notify"
   let jobs = station_jobs::JobManager::new(
     config.data_dir,
     fs,

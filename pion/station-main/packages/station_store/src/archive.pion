@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "sql_db"
+import "station_common"
 import "station_conv"
 
 pub struct ArchiveOutcome {
@@ -367,7 +368,7 @@ pub fn parse_archive_jsonl(text : String) -> Result[Array[ArchiveEntry], String]
     }
     let line_end = if end > start && (b[end - 1].to_int() & 0xFF) == 13 { end - 1 } else { end }
     if line_end > start {
-      let line = slice_bytes(b, start, line_end)
+      let line = station_common::slice_bytes_str(b, start, line_end)
       match sql_db::parse_json(line) {
         base_codec::JsonParseResult::Ok(j) => {
           match archive_entry_from_json(j) {

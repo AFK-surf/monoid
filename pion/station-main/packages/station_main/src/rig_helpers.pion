@@ -23,19 +23,40 @@ pub struct RigRunArgs {
   pub launcher : station_ops::LauncherArgs
 }
 
-pub fn parse_rig_run_args(argv : Array[String], env_data : Option[String], home : String, sep : String = "/") -> Result[RigRunArgs, String] {
-  match parse_daemon_run_args(argv, env_data, home, sep=sep) { Ok(a) => Ok(RigRunArgs::{ app: a.app, data: a.data, port: a.port, launcher: a.launcher }), Err(e) => Err(e) }
+/// Parse `stillfail-station-pion run [--app DIR] [--port N] [--data DIR] [--control-fd N] [--launcher-*]`
+/// arguments into a normalized `RigRunArgs`.
+pub fn parse_rig_run_args(
+  argv : Array[String],
+  env_data : Option[String],
+  home : String,
+  sep : String = "/",
+) -> Result[RigRunArgs, String] {
+  match parse_daemon_run_args(argv, env_data, home, sep=sep) {
+    Ok(a) => Ok(RigRunArgs::{ app: a.app, data: a.data, port: a.port, launcher: a.launcher })
+    Err(e) => Err(e)
+  }
 }
+
 fn rig_self_valid_json(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Obj(_) => {
-      let owner_ok = match station_common::json_str_field(v, "owner") { Some(s) => s.length() > 0, None => false }
-      let person_ok = match station_common::json_str_field(v, "person") { Some(s) => station_common::is_lower_hex_len(s, 64), None => false }
+      let owner_ok = match base_codec::json_get(v, "owner") {
+        Some(base_codec::Json::Str(s)) => s.length() > 0
+        _ => false
+      }
+      let person_ok = match base_codec::json_get(v, "person") {
+        Some(base_codec::Json::Str(s)) => station_common::is_lower_hex_len(s, 64)
+        _ => false
+      }
       owner_ok && person_ok
     }
     _ => false
   }
 }
+
+/// 1:1 parity with `station/native/launcher/src/data.rs::is_rig` and TS `isRig`:
+/// enrolled (`workspace` non-empty string), `removed_at` key absent (even `null` disqualifies),
+/// home `rig` is valid `RigSelf`, and every `joined` item with a non-empty `workspace` has valid `RigSelf`.
 pub fn is_rig_raw_cloud_json(raw : String) -> Bool {
   match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
@@ -44,16 +65,34 @@ pub fn is_rig_raw_cloud_json(raw : String) -> Bool {
       let mut joined_rig = true
       for i in 0..<fields.length() {
         let (k, v) = fields[i]
-        if k == "removed_at" { return false }
-        if k == "workspace" { match v { base_codec::Json::Str(s) if s.length() > 0 => enrolled = true, _ => () } }
-        else if k == "rig" { home_rig = rig_self_valid_json(v) }
-        else if k == "joined" {
+        if k == "removed_at" {
+          return false
+        }
+        if k == "workspace" {
+          match v {
+            base_codec::Json::Str(s) => if s.length() > 0 { enrolled = true }
+            _ => ()
+          }
+        } else if k == "rig" {
+          home_rig = rig_self_valid_json(v)
+        } else if k == "joined" {
           match v {
             base_codec::Json::Arr(items) => {
               for ji in 0..<items.length() {
                 let it = items[ji]
-                let has_ws = match station_common::json_str_field(it, "workspace") { Some(ws) => ws.length() > 0, None => false }
-                if has_ws && !(match base_codec::json_get(it, "rig") { Some(rv) => rig_self_valid_json(rv), None => false }) { joined_rig = false }
+                let has_ws = match base_codec::json_get(it, "workspace") {
+                  Some(base_codec::Json::Str(ws)) => ws.length() > 0
+                  _ => false
+                }
+                if has_ws {
+                  let item_rig_ok = match base_codec::json_get(it, "rig") {
+                    Some(rv) => rig_self_valid_json(rv)
+                    None => false
+                  }
+                  if !item_rig_ok {
+                    joined_rig = false
+                  }
+                }
               }
             }
             _ => ()
@@ -65,17 +104,40 @@ pub fn is_rig_raw_cloud_json(raw : String) -> Bool {
     _ => false
   }
 }
-pub fn owner_of(workspace : String, station : String, session : String) -> String { "remote:" + workspace + ":" + station + ":" + session }
+
+/// `remote:<workspace>:<station>:<session>` job owner key (`station/src/rig/main.ts:44`).
+pub fn owner_of(workspace : String, station : String, session : String) -> String {
+  "remote:" + workspace + ":" + station + ":" + session
+}
+
+/// Parse `remote:<workspace>:<station>:<session>` back into `RunningChat`, preserving colons in `<session>`.
 pub fn parse_owner(session_key : String) -> Option[station_rig::RunningChat] {
-  if !session_key.starts_with("remote:") { return None }
+  if !session_key.starts_with("remote:") {
+    return None
+  }
   let rest = session_key.slice(7, session_key.length())
   let mut c1 = -1
-  for i in 0..<rest.length() { if (rest.code_unit_at(i) & 0xFF) == 58 { c1 = i; break } }
-  if c1 < 0 { return None }
+  for i in 0..<rest.length() {
+    if (rest.code_unit_at(i) & 0xFF) == 58 {
+      c1 = i
+      break
+    }
+  }
+  if c1 < 0 {
+    return None
+  }
   let mut c2 = -1
-  for i in (c1 + 1)..<rest.length() { if (rest.code_unit_at(i) & 0xFF) == 58 { c2 = i; break } }
-  if c2 < 0 { return None }
-  let (ws, st) = (rest.slice(0, c1), rest.slice(c1 + 1, c2))
+  for i in (c1 + 1)..<rest.length() {
+    if (rest.code_unit_at(i) & 0xFF) == 58 {
+      c2 = i
+      break
+    }
+  }
+  if c2 < 0 {
+    return None
+  }
+  let ws = rest.slice(0, c1)
+  let st = rest.slice(c1 + 1, c2)
   let sess = rest.slice(c2 + 1, rest.length())
   Some(station_rig::RunningChat::{ workspace: ws, station: st, session: sess })
 }
@@ -146,15 +208,52 @@ pub fn build_loopback_place(cloud : station_cloud::CloudStore) -> Option[station
   }
 }
 
-fn json_str_field(v : base_codec::Json, key : String, fallback : String = "") -> String { station_common::json_str_field(v, key).unwrap_or(fallback) }
-fn json_opt_str_field(v : base_codec::Json, key : String) -> Option[String] { match station_common::json_str_field(v, key) { Some(s) if s.length() > 0 => Some(s), _ => None } }
-fn json_bool_field(v : base_codec::Json, key : String, fallback : Bool = false) -> Bool { station_common::json_bool_field(v, key).unwrap_or(fallback) }
-fn json_int_field(v : base_codec::Json, key : String, fallback : Int = 0) -> Int { station_common::json_int_field(v, key).unwrap_or(fallback) }
-fn json_int64_field(v : base_codec::Json, key : String, fallback : Int64 = 0L) -> Int64 { match base_codec::json_get(v, key) { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => fallback } }
+fn json_str_field(v : base_codec::Json, key : String, fallback : String = "") -> String {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => fallback
+  }
+}
+
+fn json_opt_str_field(v : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+}
+
+fn json_bool_field(v : base_codec::Json, key : String, fallback : Bool = false) -> Bool {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => fallback
+  }
+}
+
+fn json_int_field(v : base_codec::Json, key : String, fallback : Int = 0) -> Int {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Num(d, _)) => d.to_int()
+    _ => fallback
+  }
+}
+
+fn json_int64_field(v : base_codec::Json, key : String, fallback : Int64 = 0L) -> Int64 {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Num(d, _)) => d.to_int64()
+    _ => fallback
+  }
+}
+
 fn json_str_array_field(v : base_codec::Json, key : String) -> Array[String] {
   let out : Array[String] = []
   match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Arr(arr)) => { for i in 0..<arr.length() { match arr[i] { base_codec::Json::Str(s) => out.push(s), _ => () } } }
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        match arr[i] {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => ()
+        }
+      }
+    }
     _ => ()
   }
   out

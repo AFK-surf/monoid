@@ -610,7 +610,8 @@ pub fn wire_daemon_mcp_remote_system(
     forward_close: fn(_sess : String, port : Int) -> Result[station_whole::McpPeerForwardEntry, String] {
       Err("no forwarded port " + port.to_string() + " for this session")
     },
-    workspace_limit_enabled: true,
+    // Zero fake success: no orphan workspace-limits files until WorkspaceWatch is ported.
+    workspace_limit_enabled: false,
     logins: Some(station_whole::McpLoginsPort::from_os_runtime(logins)),
     login_link: fn(_sess : String, _id : String) -> Option[String] { None },
     remote_login: None,

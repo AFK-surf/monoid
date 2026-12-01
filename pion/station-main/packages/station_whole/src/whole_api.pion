@@ -31,10 +31,21 @@ import "station_sys"
 import "station_common"
 
 pub fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
-  match lang { station_api::Lang::Zh => station_ops::Lang::Zh, station_api::Lang::ZhTw => station_ops::Lang::ZhTw, station_api::Lang::En => station_ops::Lang::En, station_api::Lang::Ja => station_ops::Lang::Ja, station_api::Lang::Ko => station_ops::Lang::Ko }
+  match lang {
+    station_api::Lang::Zh => station_ops::Lang::Zh
+    station_api::Lang::ZhTw => station_ops::Lang::ZhTw
+    station_api::Lang::En => station_ops::Lang::En
+    station_api::Lang::Ja => station_ops::Lang::Ja
+    station_api::Lang::Ko => station_ops::Lang::Ko
+  }
 }
+
 fn config_error_to_api_error(e : station_ops::ConfigError) -> station_api::ApiError {
-  match e { station_ops::ConfigError::InvalidJson(inv) => api_bad(inv.message), station_ops::ConfigError::CheckFailed(msg) => api_bad(msg), station_ops::ConfigError::Io(fs_err) => api_internal(station_ops::fs_err_msg(fs_err)) }
+  match e {
+    station_ops::ConfigError::InvalidJson(inv) => api_bad(inv.message)
+    station_ops::ConfigError::CheckFailed(msg) => api_bad(msg)
+    station_ops::ConfigError::Io(fs_err) => api_internal(station_ops::fs_err_msg(fs_err))
+  }
 }
 
 /// Shared production handler for `PUT /runtimes` (`accounts.runtimes.put`, `56d3d84e5b` #8793):

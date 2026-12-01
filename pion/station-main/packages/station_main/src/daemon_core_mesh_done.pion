@@ -125,10 +125,15 @@ fn DaemonLoop::on_mesh_tagged_done(self : DaemonLoop, owner_id : Int, kind : Int
     self.on_front_http_finish_done(owner_id, kind, tag, d)
   } else if kind == FRONT_TOK_STREAM_WRITE {
     self.on_front_stream_write_done(owner_id, kind, tag, d)
-  } else if kind == station_http::CLIENT_TOK_WS_OPEN { self.on_presence_ws_open_done(owner_id, kind, tag, d)
-  } else if kind == station_http::CLIENT_TOK_WS_NEXT { self.on_presence_ws_next_done(owner_id, kind, tag, d)
-  } else if kind == BG_TOK_CATALOG_FETCH { self.bg_sync.on_catalog_fetch_done(self.mux_mesh, self.cloud, self.data, self.sep, d)
-  } else if kind == BG_TOK_RELEASE_FETCH { self.bg_sync.on_release_fetch_done() }
+  } else if kind == station_http::CLIENT_TOK_WS_OPEN {
+    self.on_presence_ws_open_done(owner_id, kind, tag, d)
+  } else if kind == station_http::CLIENT_TOK_WS_NEXT {
+    self.on_presence_ws_next_done(owner_id, kind, tag, d)
+  } else if kind == BG_TOK_CATALOG_FETCH {
+    self.bg_sync.on_catalog_fetch_done(self.ctx(), self.mux_mesh, self.cloud, self.data, self.sep, d)
+  } else if kind == BG_TOK_RELEASE_FETCH {
+    self.bg_sync.on_release_fetch_done(self.ctx(), d)
+  }
 }
 
 fn DaemonLoop::on_mesh_bind_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {

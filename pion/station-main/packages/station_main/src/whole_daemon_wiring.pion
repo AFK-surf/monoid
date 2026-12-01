@@ -942,6 +942,8 @@ pub fn wire_whole_core_runtime_hooks(
     }
   })
 
+  wire_bg_sync_callbacks(ctx, core)
+
   // Wave 17E-4D: `updates.install` (station), `updates.wait`, `copies.restore`, and `xshare.hosts.put`
   // are wired live in `whole_daemon_updates.pion`, `whole_daemon_copies_restore.pion`, and `whole_daemon_xshare.pion`.
   // Wave 17E-4A: Managed MCP runtime wiring (`mcpServers.reloadAll/One`, live views, `mcp_servers` tool & cards).

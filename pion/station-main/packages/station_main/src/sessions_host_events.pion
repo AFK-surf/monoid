@@ -632,18 +632,45 @@ pub fn WholeSessionsHostBridge::on_mcp_conn_closed(self : WholeSessionsHostBridg
   }
 }
 
-fn service_preview_link_for(ctx : DaemonCtx, st : WholeRuntimeState, sess_key : String, job_id : String) -> Option[String] {
-  let cs = match ctx.cloud.state { Some(s) => s, None => return None }
-  if cs.origin.length() == 0 || cs.workspace.length() == 0 || cs.station.length() == 0 { return None }
-  let pub_origin = if cs.origin == "https://app.youdid.wtf" { "https://app.still.fail" } else if cs.origin == "https://app.monoid.zone" { "https://app.monoid.build" } else { cs.origin }
-  let ws = match st.core.store.require_open() { Ok(sdb) => match station_whole::session_effective_ws(sdb, sess_key, cs.workspace) { Ok(Some(w)) if w.length() > 0 => w, _ => cs.workspace }, Err(_) => cs.workspace }
-  Some(pub_origin + "/o/" + ws + "/" + cs.station + "/" + station_common::encode_uri_component(sess_key) + "?service=" + station_common::encode_uri_component(job_id))
+/// Build a service preview link reusing `WholeAgents::chat_link_fn` (`<page>?service=<id>`),
+/// matching `station/src/sessions/agents.ts:421-424`.
+fn service_preview_link_for(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  sess_key : String,
+  job_id : String,
+) -> Option[String] {
+  let link_fn = match st.core.agents.chat_link_fn {
+    Some(f) => f
+    None => return None
+  }
+  let home_ws = match ctx.cloud.state {
+    Some(cs) => cs.workspace
+    None => st.core.config.home_workspace
+  }
+  let ws = match st.core.store.require_open() {
+    Ok(sdb) => match station_whole::session_effective_ws(sdb, sess_key, home_ws) {
+      Ok(Some(w)) if w.length() > 0 => w
+      _ => home_ws
+    }
+    Err(_) => home_ws
+  }
+  let page = link_fn(ws, sess_key)
+  if page.length() == 0 {
+    return None
+  }
+  Some(page + "?service=" + station_common::encode_uri_component(job_id))
 }
+
 fn attach_job_link(v : base_codec::Json, link_opt : Option[String]) -> base_codec::Json {
   match (v, link_opt) {
     (base_codec::Json::Obj(kvs), Some(link)) => {
       let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<kvs.length() { if kvs[i].0 != "link" { out.push(kvs[i]) } }
+      for i in 0..<kvs.length() {
+        if kvs[i].0 != "link" {
+          out.push(kvs[i])
+        }
+      }
       out.push(("link", base_codec::json_str(link)))
       base_codec::json_obj(out)
     }
@@ -861,7 +888,12 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
           Ok(v) => {
             let out_v = if port_opt is Some(_) {
               let jid = station_common::json_str_field(v, "id").unwrap_or("")
-              attach_job_link(v, if jid.length() > 0 { service_preview_link_for(ctx, st, sess_key, jid) } else { None })
+              let link_opt = if jid.length() > 0 {
+                service_preview_link_for(ctx, st, sess_key, jid)
+              } else {
+                None
+              }
+              attach_job_link(v, link_opt)
             } else {
               v
             }
@@ -885,11 +917,14 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
         row_j
       }
       let pgid_val = j.pgid.unwrap_or(0)
-      let alive = pgid_val > 0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid_val, 0, false))
+      let alive = pgid_val > 0 &&
+      !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid_val, 0, false))
       let with_extra = match with_link {
         base_codec::Json::Obj(kvs) => {
           let out : Array[(String, base_codec::Json)] = []
-          for ki in 0..<kvs.length() { out.push(kvs[ki]) }
+          for ki in 0..<kvs.length() {
+            out.push(kvs[ki])
+          }
           out.push(("trackedByWorker", base_codec::json_bool(b.jobs.running.contains(j.id))))
           if j.port is Some(_) {
             out.push(("ready", base_codec::json_bool(job_state_to_str(j.state) == "running" && alive)))

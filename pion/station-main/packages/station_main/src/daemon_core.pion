@@ -513,7 +513,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     loop_lag_window_start_ms: 0L,
     next_heartbeat_ms: 0L,
     next_tick_ms: 0L,
-    device_tools: PresenceDeviceTools::new(),
+    device_tools: DeviceTools::new(data, sep=sep),
     bg_sync: BgSyncState::new(),
     hooks: hooks,
   }
@@ -726,6 +726,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (lp.current_front_link(), cloud.reached) },
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
     reconnect_presence_fn: fn(reason : String) -> Unit { lp.reconnect_presence_now(reason) },
+    device_tools: lp.device_tools,
+    on_bg_release_feed: None,
+    on_bg_model_catalog: None,
   }
   lp.ctx_opt = Some(ctx)
 
