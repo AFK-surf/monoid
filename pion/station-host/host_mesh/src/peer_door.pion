@@ -77,7 +77,14 @@ pub fn register_peer_door(routes : host_http::Routes, inbox : PlaneInbox) -> Uni
     let upgrade = station_common::ascii_lower(req.head.header("upgrade").unwrap_or("")) != ""
     let head = StringBuilder::new()
     head.write_string(req.head.method + " " + t.path + " HTTP/1.1\r\nhost: 127.0.0.1:" + t.port.to_string() + "\r\n")
-    for h in req.head.headers { if !hop(h.name) || (upgrade && station_common::ascii_lower(h.name) == "connection") { head.write_string(h.name + ": " + h.value + "\r\n") } }
+    // (and those its Connection header names: they are the door's hop too, but an upgrade's own)
+    let named : Array[String] = []
+    for t in req.head.header("connection").unwrap_or("").split(",") { named.push(station_common::ascii_lower(t.trim())) }
+    for h in req.head.headers {
+      let n = station_common::ascii_lower(h.name)
+      let kept = if upgrade && (n == "connection" || n == "upgrade") { true } else { !hop(h.name) && !named.contains(n) }
+      if kept { head.write_string(h.name + ": " + h.value + "\r\n") }
+    }
     if !upgrade { head.write_string("connection: close\r\n") }
     head.write_string("\r\n")
     let request = head.to_string()
@@ -98,6 +105,17 @@ fn read_some(w : World, r : host_runtime::Reactor[Int], fd : Int, most : Int, ms
   ""
 }
 
+// All of `text` written, however short the socket's writes (false: it is gone).
+fn write_all(w : World, fd : Int, text : String) -> Bool {
+  let mut rest = text
+  while rest.length() > 0 {
+    let n = tcp_write(w, fd, rest)
+    if n <= 0 { return false }
+    rest = rest.slice(n, rest.length())
+  }
+  true
+}
+
 fn read_line(w : World, r : host_runtime::Reactor[Int], fd : Int) -> String {
   let sb = StringBuilder::new()
   while sb.to_string().length() < GATE_LINE_MOST {
@@ -112,30 +130,31 @@ fn read_line(w : World, r : host_runtime::Reactor[Int], fd : Int) -> String {
 // (a request with a body or an upgrade is carried as it is from the start: its answer may come before its end).
 fn relay(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken, port : Int, line : String, request : String, bodiless : Bool, under : String) -> Unit {
   let gw = tcp_connect(w, "127.0.0.1", port)
-  if gw < 0 { let _ = tcp_write(w, fd, plain("503 Service Unavailable", "this station's way to the others is gone; try again shortly")); return }
+  if gw < 0 { let _ = write_all(w, fd, plain("503 Service Unavailable", "this station's way to the others is gone; try again shortly")); return }
   let reactor : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let r = match reactor { Ok(r) => r; Err(_) => { tcp_close(w, gw); return } }
   if !r.add(w, gw, 0, net::EV_READ) { r.close(w); tcp_close(w, gw); return }
-  let _ = tcp_write(w, gw, line)
+  let _ = write_all(w, gw, line)
   let said = read_line(w, r, gw)
   if said != "ok" {
     let why = if said.starts_with("no ") { said.slice(3, said.length()) } else { "the other station could not be reached" }
-    let _ = tcp_write(w, fd, plain("502 Bad Gateway", why))
+    let _ = write_all(w, fd, plain("502 Bad Gateway", why))
     r.close(w)
     tcp_close(w, gw)
     return
   }
-  let _ = tcp_write(w, gw, request + initial.to_string())
+  if !write_all(w, gw, request + initial.to_string()) { r.close(w); tcp_close(w, gw); return }
   if bodiless {
     let got = StringBuilder::new()
     while true {
       let chunk = read_some(w, r, gw, 16384, PEER_IDLE_MS)
-      if chunk == "" { break }
+      // (its end before the head's: what came, as it came)
+      if chunk == "" { let _ = write_all(w, fd, got.to_string()); break }
       got.write_string(chunk)
       let text = got.to_string()
       let end = text.index_of("\r\n\r\n")
       if end >= 0 || text.length() >= HEAD_MOST {
-        let _ = tcp_write(w, fd, if end >= 0 { kept_under(text.slice(0, end + 4), under) + text.slice(end + 4, text.length()) } else { text })
+        let _ = write_all(w, fd, if end >= 0 { kept_under(text.slice(0, end + 4), under) + text.slice(end + 4, text.length()) } else { text })
         break
       }
     }

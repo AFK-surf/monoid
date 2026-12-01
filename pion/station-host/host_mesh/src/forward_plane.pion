@@ -416,6 +416,7 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
       let port=station_common::json_int_field(head,"port").unwrap_or(0)
       if eligible(self.client.store,ws,s.peer,secs).is_none() { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
       if !station_common::json_bool_field(head,"tcp").unwrap_or(false) || port<1 || port>65535 { self.refuse_served(s,400,"only forwarded TCP connections are served here"); return }
+      match self.reserved(port) { Some(why) => { self.refuse_served(s,403,why); return }; None => () }
       if station_common::json_bool_field(head,"probe").unwrap_or(false) {
         s.stage=SEnd
         self.fwd_issue(Serving(s),mesh_door::direct_istream_write(s.stream,head_line(status_line(200))))
@@ -433,6 +434,20 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
     SAnswer => self.pump(s.tcp,s.stream,s.conn,0,s.frame.body(),served=true)
     _ => ()
   }
+}
+
+// Why a port here is none another station's programs reach (peer-http.ts): the station's own (its doors would carry
+// the request on to a third), or one it forwards from another station.
+fn Plane::reserved(self : Plane, port : Int) -> Option[String] {
+  let own=self.own.copy()
+  own.push(self.inbox.gate.load())
+  reserved_port(port,own,self.forwards.by_local.contains(port))
+}
+
+fn reserved_port(port : Int, own : Array[Int], forwarded : Bool) -> Option[String] {
+  if own.contains(port) { return Some("port "+port.to_string()+" is the station's own there, not a service's") }
+  if forwarded { return Some("port "+port.to_string()+" there is a port that station forwards from another (peer_forward), not a service's: reach that one directly") }
+  None
 }
 
 fn Plane::refuse_served(self : Plane, s : Served, status : Int, why : String) -> Unit {

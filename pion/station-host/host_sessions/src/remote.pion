@@ -195,6 +195,7 @@ fn Remoting::tool(self : Remoting, name : String, session : String, args : base_
 
 // A session archived: its forwards closed.
 fn Remoting::archived(self : Remoting, session : String) -> Unit {
+  match self.vault { Some((runs,_)) => runs.archived(session); None => () }
   match self.plane {
     Some(p) => { let _ = p.forward_to(base_codec::json_obj([("session",base_codec::json_str(session)),("archived",base_codec::json_bool(true))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
     None => ()

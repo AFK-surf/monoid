@@ -17,6 +17,8 @@ import "station_mesh"
 
 // A request's head and body at most.
 let MEMBER_BODY : Int = 16777216
+// What all members' requests not read whole may hold at once.
+let MEMBERS_BUFFERED : Int = 67108864
 let ASKED_MS : Int64 = 120000L
 
 // Who a member's request is from, as the credential and the lock let them in (credential.ts `Viewer`).
@@ -102,12 +104,15 @@ struct Members {
   doors : Map[Int64,Door]
   calls : Map[Int64,MemberCall]
   frames : Map[Int64,Frame]
+  // Each request stream's connection, and the bytes all requests not read whole hold.
+  frame_conns : Map[Int64,Int64]
+  mut buffered : Int
   asked : Map[Int64,MemberAsked]
   joins : Map[Int64,Joining]
   mut sink : Option[(Channel[MemberAsk],Int64)]
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),asked:Map::new(),joins:Map::new(),sink:None} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),sink:None} }
 
 fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
   let id = self.issue(call)
@@ -196,8 +201,17 @@ fn rank(role : String) -> Int { match role { "owner" => 3; "admin" => 2; "member
 // With the workspace's lock pinned here, the member is let in only on a device the lock names, with the lower of the
 // lock's role and the credential's (serve.ts `inLock`); without one, as the credential says.
 fn Plane::lock_role(self : Plane, viewer : Viewer, named : String, secs : Int64) -> Result[String,(String,String)] {
-  let store = self.client.store
-  let locked = match store.locked(secs.to_double(),ws=if viewer.home { None } else { Some(viewer.workspace) }) { Some(l) => l; None => return Ok(named) }
+  lock_role_in(self.client.store,viewer,named,secs)
+}
+
+fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : String, secs : Int64) -> Result[String,(String,String)] {
+  let ws = if viewer.home { None } else { Some(viewer.workspace) }
+  let locked = match store.locked(secs.to_double(),ws=ws) {
+    Some(l) => l
+    // (a lock named to pin and not here yet: nobody is let in by the control plane's word meanwhile; a joined
+    // workspace's is no membership until then, station_cloud `left_out`)
+    None => if store.pending_lock(ws=ws).is_some() { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) } else { return Ok(named) }
+  }
   if locked.waiting { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) }
   let state = match locked.state { Some(s) => s; None => return Err(("this station's workspace lock is broken; run `stillfail lock reset` on it","lock_unconfirmed")) }
   match lock::admit(state,viewer.sub,viewer.device,viewer.lock_base,viewer.lock_proof,secs.to_double(),mesh_lock_crypto()) {
@@ -268,7 +282,7 @@ fn Plane::member_actions(self : Plane, door : Door, actions : Array[mesh_door::D
       ResetControl(code) => door.queue.push(mesh_door::direct_istream_reset(door.control,code))
       Opened => self.member_issue(door.conn,NextAsk,mesh_door::direct_conn_accept_bi(door.conn))
       Ended => ()
-      ResetStream(sid,code) => { let _ = self.members.frames.remove(sid); let _ = self.issue(mesh_door::direct_istream_reset(sid,code)) }
+      ResetStream(sid,code) => { self.drop_frame(sid); let _ = self.issue(mesh_door::direct_istream_reset(sid,code)) }
       FinishStream(sid) => { let _ = self.issue(mesh_door::direct_istream_finish(sid)) }
       CloseConn(code,reason) => { self.member_close(door,code,reason); return }
     }
@@ -290,6 +304,7 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   if !self.members.doors.contains(door.conn) { return }
   let _ = self.members.doors.remove(door.conn)
   for token in self.members.asked.keys() { if self.members.asked[token].conn == door.conn { let _ = self.members.asked.remove(token) } }
+  for sid in self.members.frame_conns.keys() { if self.members.frame_conns[sid] == door.conn { self.drop_frame(sid) } }
   self.member_issue(door.conn,Closing,mesh_door::direct_conn_close(door.conn,code,reason))
 }
 
@@ -308,7 +323,7 @@ fn Plane::member_completed(self : Plane, d : host_shim::ShellDone, now : Int64, 
     }
     CredentialRead => {
       let actions = match d.bytes {
-        Some(b) if d.error == "" => door.state.feed_control(b,now,fn(hello : base_codec::Json) -> mesh_door::AdmitResult {
+        Some(b) if d.error == "" => door.state.feed_control(b,clock_now_ms_host(),fn(hello : base_codec::Json) -> mesh_door::AdmitResult {
           match self.member_line(door,hello,true,secs) { Ok(l) => mesh_door::AdmitResult::Admitted(l,Some(door.exp*1000L)); Err(r) => mesh_door::AdmitResult::Refused(r) }
         },fn(line : base_codec::Json) -> mesh_door::RenewOutcome {
           match self.member_line(door,line,false,secs) { Ok(l) => mesh_door::RenewOutcome::Reply(l,Some(door.exp*1000L)); Err(r) => mesh_door::RenewOutcome::SoftError(r.error) }
@@ -329,17 +344,24 @@ fn Plane::member_completed(self : Plane, d : host_shim::ShellDone, now : Int64, 
       if !self.members.doors.contains(door.conn) { return true }
       if allowed {
         self.members.frames.set(handle,Frame::new())
+        self.members.frame_conns.set(handle,door.conn)
         self.member_issue(door.conn,AskRead(handle),mesh_door::direct_istream_read(handle))
       }
       self.member_issue(door.conn,NextAsk,mesh_door::direct_conn_accept_bi(door.conn))
     }
     AskRead(sid) => {
       let frame = match self.members.frames.get(sid) { Some(f) => f; None => return true }
-      if d.error != "" { let _ = self.members.frames.remove(sid); door.state.finish_request_stream(sid); return true }
+      if d.error != "" { self.drop_frame(sid); door.state.finish_request_stream(sid); return true }
       match d.bytes {
         Some(b) => {
+          let before = frame.size
           let fed = frame.feed(b)
-          if fed.is_err() || frame.size > MEMBER_BODY { self.member_reply(door,sid,413,"application/json","{\"error\":\"request too large\"}"); return true }
+          self.members.buffered += frame.size - before
+          if fed.is_err() || frame.size > MEMBER_BODY || self.members.buffered > MEMBERS_BUFFERED {
+            self.drop_frame(sid)
+            self.member_reply(door,sid,413,"application/json","{\"error\":\"request too large, or too many large ones at once: send it again shortly\"}")
+            return true
+          }
           self.member_issue(door.conn,AskRead(sid),mesh_door::direct_istream_read(sid))
         }
         None => self.member_ask(door,sid,frame,now)
@@ -352,12 +374,23 @@ fn Plane::member_completed(self : Plane, d : host_shim::ShellDone, now : Int64, 
 }
 
 // A request read whole: handed to the part that serves them, with who asked (serve.ts `answerRequest`).
-fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now : Int64) -> Unit {
+fn Plane::drop_frame(self : Plane, sid : Int64) -> Unit {
+  match self.members.frames.get(sid) { Some(f) => { self.members.buffered -= f.size; if self.members.buffered < 0 { self.members.buffered = 0 } }; None => () }
   let _ = self.members.frames.remove(sid)
+  let _ = self.members.frame_conns.remove(sid)
+}
+
+fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now : Int64) -> Unit {
+  self.drop_frame(sid)
   let head = match frame.head { Some(h) => h; None => { self.member_reply(door,sid,400,"application/json","{\"error\":\"no request head\"}"); return } }
   let method = station_common::json_str_field(head,"method").unwrap_or("GET")
   let path = station_common::json_str_field(head,"path").unwrap_or("")
   if !path.starts_with("/admin/api/") || path.contains("..") { self.member_reply(door,sid,404,"application/json","{\"error\":\"not found\"}"); return }
+  // (who asks as they are now: revoked, expired, taken off the lock or their role lowered since the stream opened)
+  match self.member_gone(door,clock_now_ms_host()/1000L) {
+    mesh_door::StreamGuardVerdict::Close(code,reason) => { self.member_reply(door,sid,403,"application/json","{\"error\":\"" + reason + "\"}"); self.member_close(door,code,reason); return }
+    mesh_door::StreamGuardVerdict::Allow => ()
+  }
   let viewer = match door.viewer { Some(v) => v; None => { self.member_reply(door,sid,401,"application/json","{\"error\":\"no credential\"}"); return } }
   let api = path.slice(10,path.length())
   if api == "/lock" || api.starts_with("/lock?") {
@@ -409,3 +442,12 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
 }
 
 fn clock_now_ms_host() -> Int64 { host_shim::wall_ms() }
+
+// The cloud's state or a lock changed: each door's member as they are now, the gone ones closed (serve.ts `gone`).
+fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
+  for conn in self.members.doors.keys() {
+    let door = match self.members.doors.get(conn) { Some(d) => d; None => continue }
+    if door.viewer.is_none() { continue }
+    match self.member_gone(door,secs) { mesh_door::StreamGuardVerdict::Close(code,reason) => self.member_close(door,code,reason); _ => () }
+  }
+}

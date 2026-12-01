@@ -33,10 +33,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let waits = WaitPool::new(4,16)
   // (a grant's command may run an hour: these are kept apart from the short waits above)
   let grants = WaitPool::new(8,8)
-  let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new())}); None => None }
+  let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stopped:AtomicInt::new(0)}); None => None }
   remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
   scope(w,fn(s : Scope) -> Unit {
-    waits.start(w,s,None)
+    waits.start(w,s,runs)
     grants.start(w,s,runs)
     spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
     counter.changed("")
@@ -56,7 +56,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.drain(w)
           while true {
             let ask = match remoting.members_in.try_recv() { Ok(Some(a)) => a; _ => break }
-            let r = match member_request(w,s,engine,db,jobs,owner,grants,ask) { Some(r) => r; None => continue }
+            let r = match member_request(w,s,engine,db,jobs,owner,waits,ask) { Some(r) => r; None => continue }
             ask.answer(r.status,"application/json",r.body)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
@@ -91,7 +91,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Archive(key) => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => reply(409,e.message) }
               Open(body) => open_local(w,db,owner,body,"local",None)
               Entries(id) => entries(db,id)
-              CloseCard(id,body) => close_card(w,db,id,body)
+              CloseCard(id,body) => close_card(w,db,id,body,"local")
               Settings(key,body) => match base_codec::json_parse(body) {
                 Ok(args) => match configure(w,db,key,None,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
                 _ => reply(400,"invalid settings")
@@ -150,6 +150,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
     }
     remoting.close()
+    match runs { Some(r) => r.stop(); None => () }
     waits.stop()
     grants.stop()
     for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].stop) }

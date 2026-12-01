@@ -25,8 +25,8 @@ fn said(status : Int, error : String) -> host_http::Reply {
   reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(error))])))
 }
 
-// None: answered later, by the grants' pool.
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, grants : WaitPool, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+// None: answered later, by `pool` (the short waits', never the grants' commands').
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   let viewer = ask.viewer
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
@@ -34,7 +34,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if ask.method != "GET" && ask.method != "HEAD" && ask.viewer.read_only() { return Some(said(403,"read-only members cannot change this station")) }
   if path.starts_with("/vault/") {
     let job = Grant(Member(ask,path.slice(6,path.length()),if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }))
-    return if grants.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
+    return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
   Some(member_route(w,s,engine,db,jobs,owner,ask,path))
 }
@@ -55,7 +55,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "settings" => match configure(w,db,key,None,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
     ("GET",4) if thread != "" && parts[3] == "entries" => entries(db,thread)
     ("POST",4) if thread != "" && parts[3] == "messages" => message(w,db,thread,ask.body,author)
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body)
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author)
     ("GET",3) if parts[1] == "tools" && parts[2] == "access" => {
       // (how far the control plane's device tools may go here, tools.ts: config.json `tools.access`)
       let cfg = disk_json(w,owner.data+"/config.json").unwrap_or(base_codec::json_null())

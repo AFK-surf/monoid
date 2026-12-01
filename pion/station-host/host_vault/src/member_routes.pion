@@ -104,14 +104,12 @@ fn station_cloud_home(w : World, data : String) -> Option[String] {
   store.home()
 }
 
-// The requests still waiting that `m` may decide: of a vault they are a member of, or of their own plain library's
-// items (secrets.ts `pending`).
+// The requests still waiting that `m` decides (secrets.ts `pending`).
 fn VaultDoor::requests(self : VaultDoor, w : World, db : sql_db::Db, m : Member) -> (Int, String) {
   let rows = match db.all("SELECT body FROM vault_requests WHERE ws=? AND status='pending' ORDER BY id LIMIT 500", [text(m.workspace)]) {
     Ok(r) => r
     Err(_) => return said(500, "vault_error", "vault storage unavailable")
   }
-  let email = jscase::lower(m.email)
   let members : Map[String, Bool] = Map::new()
   let out : Array[base_codec::Json] = []
   let now = clock_now_ms(w) / 1000L
@@ -119,21 +117,28 @@ fn VaultDoor::requests(self : VaultDoor, w : World, db : sql_db::Db, m : Member)
     let r = match base_codec::json_parse(row_text(row, "body")) { Ok(v) => v; Err(_) => continue }
     // (24 hours undecided: let go)
     match base_codec::json_get(r, "at") { Some(Num(at, _)) if at.to_int64() + 86400L <= now => continue; _ => () }
-    let v = field(r, "vault")
-    let may = if v == "plain" { jscase::lower(field(r, "owner")) == email } else {
-      match members.get(v) {
-        Some(b) => b
-        None => {
-          let b = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(m.workspace), text(v)]) {
-            Ok(Some(vr)) => match base_codec::json_parse(row_text(vr, "body")) { Ok(vb) => arr(vb, "members").contains(m.sub); Err(_) => false }
-            _ => false
-          }
-          members.set(v, b)
-          b
-        }
-      }
-    }
-    if may { out.push(r) }
+    if decides(r, m, members, db) { out.push(r) }
   }
   (200, base_codec::json_stringify(base_codec::json_obj([("requests", base_codec::json_arr(out))])))
+}
+
+// Whether `m` decides request `r` (secrets.ts `#decides`): the plain library's, a secret to keep, a sign-in to read
+// or one of another workspace is its owner's alone; any other a member of its vault's.
+fn decides(r : base_codec::Json, m : Member, members : Map[String, Bool], db : sql_db::Db) -> Bool {
+  let v = field(r, "vault")
+  let said = fn(k : String) -> Bool { match base_codec::json_get(r, k) { None | Some(Null) | Some(Bool(false)) => false; _ => true } }
+  if v == "plain" || said("save") || said("browse") || said("cross") {
+    return field(r, "owner") != "" && jscase::lower(field(r, "owner")) == jscase::lower(m.email)
+  }
+  match members.get(v) {
+    Some(b) => b
+    None => {
+      let b = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(m.workspace), text(v)]) {
+        Ok(Some(vr)) => match base_codec::json_parse(row_text(vr, "body")) { Ok(vb) => arr(vb, "members").contains(m.sub); Err(_) => false }
+        _ => false
+      }
+      members.set(v, b)
+      b
+    }
+  }
 }

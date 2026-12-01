@@ -165,6 +165,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
+      let _ = plane.own_ports([tcp_local_port(w,mcp),tcp_local_port(w,api)])
       spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {

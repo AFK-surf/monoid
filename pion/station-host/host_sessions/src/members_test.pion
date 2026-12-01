@@ -39,9 +39,35 @@ test "commands other stations send: one that is not a command refused, an end to
   let grant = match host_vault::RunGrant::incoming("r_1", "env", [], base_codec::json_obj([("kind", base_codec::json_str("token")), ("fields", base_codec::json_obj([("value", base_codec::json_str("v"))]))])) { Ok(g) => g; Err(e) => panic(e) }
   let away : Mutex[Map[String, Away]] = Mutex::new(Map::new())
   let held = away.lock()
-  held.set("x_A", Away::{ station: "beta", done: Channel::new(1), remote: host_vault::Remote::{ station: "beta", name: "beta", request: "{}", timed: false, caller: host_vault::Caller::{ token: "t", workspace: "w1" }, home: "w1", grant: grant } })
+  held.set("x_A", Away::{ station: "beta", ws: "w1", session: "s1", done: Channel::new(1), remote: host_vault::Remote::{ station: "beta", name: "beta", request: "{}", timed: false, caller: host_vault::Caller::{ token: "t", workspace: "w1" }, home: "w1", grant: grant } })
   away.unlock()
-  debug_assert(taken_from(away, "x_A", "gamma", true).is_none(), "another station cannot end it")
-  debug_assert(taken_from(away, "x_A", "beta", false).is_some(), "its used asked")
-  debug_assert(taken_from(away, "x_A", "beta", true).is_some() && taken_from(away, "x_A", "beta", true).is_none(), "ended once")
+  debug_assert(taken_from(away, "x_A", "gamma", "w1", true).is_none(), "another station cannot end it")
+  debug_assert(taken_from(away, "x_A", "beta", "w2", true).is_none(), "nor the same station in another workspace")
+  debug_assert(taken_from(away, "x_A", "beta", "w1", false).is_some(), "its used asked")
+  debug_assert(taken_from(away, "x_A", "beta", "w1", true).is_some() && taken_from(away, "x_A", "beta", "w1", true).is_none(), "ended once")
+  debug_assert(sent_key("w1", "beta", "x_A") != sent_key("w2", "beta", "x_A") && sent_key("w1", "beta", "x_A") != sent_key("w1", "gamma", "x_A"), "a command sent here is its workspace's and station's")
+  // A grant taken back stays taken back: a later renewal gives it no time again.
+  let until = Mutex::new(1900000000L)
+  revoke(until)
+  let v = until.lock()
+  if v > 0L { until.set(2000000000L) }
+  until.unlock()
+  debug_assert(until.lock() == 0L, "revoked for good")
+  until.unlock()
+}
+
+test "a station stopping tells a command waiting for another station's end at once" {
+  let grant = match host_vault::RunGrant::incoming("r_1", "env", [], base_codec::json_obj([("kind", base_codec::json_str("token")), ("fields", base_codec::json_obj([("value", base_codec::json_str("v"))]))])) { Ok(g) => g; Err(e) => panic(e) }
+  let away : Mutex[Map[String, Away]] = Mutex::new(Map::new())
+  let done : Channel[String] = Channel::new(1)
+  let held = away.lock()
+  held.set("x_B", Away::{ station: "beta", ws: "w1", session: "s1", done: done, remote: host_vault::Remote::{ station: "beta", name: "beta", request: "{}", timed: false, caller: host_vault::Caller::{ token: "t", workspace: "w1" }, home: "w1", grant: grant } })
+  away.unlock()
+  close_all(away)
+  let started = clock_monotonic_us()
+  // (what VaultRuns::elsewhere waits on: closed, it answers at once, not at the command's hour and two minutes)
+  debug_assert(done.recv_timeout(60000L) is Ok(None), "the waiting command told the station stops")
+  debug_assert(away.lock().length() == 0, "none left waiting")
+  away.unlock()
+  debug_assert(clock_monotonic_us() - started < 500000L, "at once, not at its hour's end")
 }

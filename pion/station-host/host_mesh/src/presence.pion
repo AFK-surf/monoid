@@ -19,12 +19,22 @@ pub enum PlaneMessage {
   Forward(String,Reply)
   Members(Channel[MemberAsk],Int64)
   Told(Int64,Int,String,String)
+  // The station's own loopback ports (its doors), never reached by other stations' programs.
+  Own(String)
 }
 
 pub struct PlaneInbox {
   pub input : Channel[PlaneMessage]
   // The port of the plane's loopback gateway for the agents' door's /peer requests (0: none yet).
   gate : AtomicInt
+}
+
+// The station's own loopback ports: other stations' programs never reach them through this one.
+pub fn PlaneInbox::own_ports(self : PlaneInbox, ports : Array[Int]) -> Bool {
+  let said : Array[String]=[]
+  for p in ports { said.push(p.to_string()) }
+  let message=PlaneMessage::Own(said.join(","))
+  self.input.send(move message)
 }
 
 pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0)} }
@@ -99,6 +109,7 @@ struct Plane {
   forwards : Forwards
   members : Members
   gate : Gate
+  mut own : Array[Int]
   inbox : PlaneInbox
   client : station_cloud::PresenceClient
   version : String
@@ -205,6 +216,8 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
       Ok(Closed(code,why)) => { self.disconnect(code,why,now,secs); return }
       Ok(Text(frame)) => {
         let applied=self.client.on_text_frame(frame,secs)
+        // (a revocation, a role or a membership the frame changed: members' doors as they are now)
+        if frame!="pong" { self.members_changed(secs) }
         for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
         if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
         self.send_next(id)
@@ -217,7 +230,7 @@ fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int
 
 pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[]}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[]}
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
   p.front_start()
@@ -226,13 +239,15 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
     let now=clock_monotonic_us()/1000L
     let secs=clock_now_ms(w)/1000L
     if store.reload_state_if_changed() {
+      p.members_changed(secs)
       if p.opening!=0L { p.stale_open=true }
       if p.client.ws_handle.is_some() { p.disconnect(None,"membership changed",now,secs) }
       store.reached=false
       store.peers_current=false
       p.next=now
     }
-    let _=store.reload_lock_if_changed(secs.to_double())
+    let relocked=store.reload_lock_if_changed(secs.to_double())
+    if relocked { p.members_changed(secs) }
     p.mesh_tick(w,now)
     p.tick(now,secs)
     let status=p.client.last_presence_json
@@ -260,6 +275,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))
       Ok(Some(Told(token,status,kind,body))) => p.member_told(token,status,kind,body)
+      Ok(Some(Own(ports))) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.own=all }
     }
   }
   for id in p.net.active.keys() { p.end_exchange(p.net.active[id],Err("station stopping")) }

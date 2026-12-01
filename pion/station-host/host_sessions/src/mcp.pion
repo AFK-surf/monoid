@@ -99,7 +99,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             "secret_list" | "secret_use" | "secret_run" => {
               if vault.is_none() { return Some(failure(id,-32601,"vault unavailable")) }
               let args = c.arguments.unwrap_or(base_codec::json_null())
-              let result = vault_command(w,grants,owner.rooms,c.name,db,owner.data,session,token,workspace,args,id,done)
+              let result = vault_command(w,waits,grants,owner.rooms,c.name,db,owner.data,session,token,workspace,args,id,done)
               match result { Ok(_) => return None; Err(e) => text_result(e,true) }
             }
             "workspace_limit" | "skill_read" => {
