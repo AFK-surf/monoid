@@ -306,7 +306,11 @@ test "daemon_core: authorize_peer_http_conn enforces role toggle and fail-closed
   }
   match authorize_peer_http_conn(roster, "known-peer", false, role_name="rig") {
     Err((code, _)) => assert_true(code == 1, "disabled accept_peer_http closes with code 1")
-    Ok(_) => panic("rig must reject PEER_HTTP_ALPN")
+    Ok(_) => panic("disabled accept_peer_http must reject PEER_HTTP_ALPN")
+  }
+  match authorize_peer_http_conn(roster, "known-peer", true, role_name="rig") {
+    Ok(ws) => assert_str_eq(ws, "ws-1")
+    Err((_, msg)) => panic("pure rig with accept_peer_http=true must admit known workspace peer: " + msg)
   }
   match authorize_peer_http_conn(roster, "", true, role_name="whole") {
     Err((code, _)) => assert_true(code == 3, "empty remote_id rejected with code 3")
@@ -521,7 +525,7 @@ test "daemon_core: compute_front_attached and compute_iter_loop_lag" {
 }
 
 test "daemon_core: extract_probe_targets handles real cloud peers without online field and prioritizes live peers" {
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let cloud_json = "{\"origin\":\"https://app.example.com\",\"workspace\":\"ws-home\",\"workspace_name\":\"Home\",\"station\":\"self-id\",\"name\":\"self\",\"relay_url\":\"https://relay.example.com\",\"relay_urls\":[],\"grant_keys\":{},\"revocations\":[],\"peers\":[{\"id\":\"self-id\",\"name\":\"self\",\"version\":\"0.1.12184\"},{\"id\":\"peer-cold\",\"name\":\"box-a\",\"version\":\"0.1.12184\"},{\"id\":\"peer-live\",\"name\":\"box-b\",\"version\":\"0.1.12184\"},{\"id\":\"peer-off\",\"name\":\"box-off\",\"version\":\"0.1.12184\",\"online\":false}],\"joined\":[{\"workspace\":\"ws-guest\",\"workspace_name\":\"Guest\",\"name\":\"self\",\"peers\":[{\"id\":\"guest-peer\",\"name\":\"guest\",\"version\":\"0.1.12184\"}],\"revocations\":[]}]}"
   mem_fs.files.set("/mem/mesh/cloud.json", cloud_json)
   let cloud = station_cloud::CloudStore::open("/mem", mem_fs.as_fs())

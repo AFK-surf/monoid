@@ -1,6 +1,7 @@
 // `stillfail/admin/1` early-stream queue, admin/proxy stream state, admin head encoding and upstream
 // HTTP/WebSocket head parsing for `run_whole_daemon` (`whole_daemon.pion`).
 
+import "station_common"
 import "base_codec"
 import "http1"
 import "mesh_wire"
@@ -83,16 +84,6 @@ struct AdminReqHead {
   path : String
   headers : Array[http1::Header]
   expected_cl : Option[Int64]
-}
-
-fn wd_ascii_lower(s : String) -> String {
-  let b = s.to_bytes()
-  let out = Bytes::new(b.length())
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    out[i] = if c >= 65 && c <= 90 { (c + 32).to_byte() } else { b[i] }
-  }
-  out.to_string()
 }
 
 fn wd_encode_header_pairs(hdrs : Array[(String, String)]) -> base_codec::Json {
@@ -494,6 +485,7 @@ struct ProxyStreamState {
   remote_id : String
   is_front : Bool
   mut ws : Option[String]
+  mut device_scope : Option[(String, String)]
   mut mode : ProxyStreamMode
   mut rx_buf : Bytes
   mut local_sock : Int64

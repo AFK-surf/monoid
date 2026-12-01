@@ -78,7 +78,7 @@ fn list_threads(
       match db.all(selected + and_ + scope_sql, vis_args) {
         Ok(rs) => rs
         Err(e) => {
-          if readops_core::str_contains_sub(e.message, "no such column: visible_session.ws") {
+          if e.message.contains("no such column: visible_session.ws") {
             if !home {
               return Ok([])
             }
@@ -787,7 +787,7 @@ fn jobs_now(
       r
     }
     Err(e) => {
-      if readops_core::str_contains_sub(readops_core::read_error_message(e), "no such table: session_up_job_meta") {
+      if readops_core::read_error_message(e).contains("no such table: session_up_job_meta") {
         false
       } else {
         return Err(e)

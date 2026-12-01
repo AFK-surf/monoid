@@ -1,0 +1,875 @@
+// `WholeDaemonRuntime` member admin request routing (`stillfail/admin/1`, `whole_daemon_runtime.pion`): Drive,
+// session files, stops, live ops, link previews, reports and the `WholeCore` peer HTTP API.
+
+import "station_common"
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "http1"
+import "station_api"
+import "station_cloud"
+import "station_http"
+import "station_ops"
+import "station_sys"
+import "station_whole"
+
+fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, astream : AdminStreamState, head : AdminReqHead, body : Bytes) -> Unit {
+  let now_w = host_shim::wall_ms()
+  let peer_id = self.member_identity_for_conn(st, astream.conn_id, astream.remote_id)
+  let norm_raw = station_whole::normalize_api_path(head.path)
+  let (norm_path, _, norm_query) = station_http::parse_request_target(norm_raw)
+
+  // Backpressured streaming `GET /drive/read` (gated by `OLDEST_CORE`).
+  if head.method == "GET" && norm_path == "/drive/read" {
+    match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+      Some(old_resp) => {
+        self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+        astream.mode = AdminStreamMode::Done
+        return
+      }
+      None => ()
+    }
+    match peer_id {
+      station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+        let req_len = match norm_query.get("length") {
+          Some(s) => match base_codec::parse_int64_str(s) {
+            Some(n) => n
+            None => 65536L
+          }
+          None => match norm_query.get("len") {
+            Some(s) => match base_codec::parse_int64_str(s) {
+              Some(n) => n
+              None => 65536L
+            }
+            None => 65536L
+          }
+        }
+        if req_len > WHOLE_DRIVE_READ_CHUNK.to_int64() {
+          let root = match resolve_drive_root_for_ws(st.core, v.workspace, norm_query.get("root")) {
+            Ok(r) => r
+            Err(msg) => {
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, msg))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+          }
+          let rel = match norm_query.get("path") {
+            Some(p) => if p.length() > 0 { p } else {
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "path is required"))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+            None => {
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "path is required"))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+          }
+          let start_off = match norm_query.get("offset") {
+            Some(s) => match base_codec::parse_int64_str(s) {
+              Some(n) => n
+              None => 0L
+            }
+            None => 0L
+          }
+          let ws_drive = st.core.api.drive_for_workspace(v.workspace)
+          match ws_drive.read(root, rel, start_off, WHOLE_DRIVE_READ_CHUNK, false) {
+            Err(de) => {
+              self.send_admin_resp_and_finish(ctx, astream.sid, drive_err_http_resp(de))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+            Ok((first_bytes, total_sz, mtime, mime)) => {
+              let avail_total = if total_sz - start_off < req_len {
+                if total_sz > start_off { total_sz - start_off } else { 0L }
+              } else {
+                req_len
+              }
+              let ct = if mime.length() > 0 { mime } else { "application/octet-stream" }
+              let hdrs : Array[http1::Header] = [
+                http1::Header::new("content-type", ct),
+                http1::Header::new("content-length", avail_total.to_string()),
+                http1::Header::new("stillfail-total", total_sz.to_string()),
+                http1::Header::new("stillfail-mtime", mtime.to_string()),
+                http1::Header::new(station_api::BUILD_HEADER, st.core.config.station_build),
+              ]
+              ctx.write_peer_http_chunk(astream.sid, encode_admin_head_line(200, hdrs, Some(avail_total)))
+              let first_len = if first_bytes.length().to_int64() > avail_total {
+                avail_total.to_int()
+              } else {
+                first_bytes.length()
+              }
+              if first_len > 0 {
+                let piece = if first_len == first_bytes.length() {
+                  first_bytes
+                } else {
+                  slice_bytes_local(first_bytes, 0, first_len)
+                }
+                ctx.write_peer_http_chunk(astream.sid, piece)
+              }
+              let rem = avail_total - first_len.to_int64()
+              if rem <= 0L {
+                ctx.finish_peer_http(astream.sid)
+                astream.mode = AdminStreamMode::Done
+              } else {
+                astream.mode = AdminStreamMode::DriveDownloading(DriveDownloadStreamState::{
+                  workspace: v.workspace,
+                  root: root,
+                  rel: rel,
+                  cur_offset: start_off + first_len.to_int64(),
+                  remaining: rem,
+                })
+              }
+              return
+            }
+          }
+        }
+      }
+      _ => {
+        self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+        astream.mode = AdminStreamMode::Done
+        return
+      }
+    }
+  }
+
+  // Backpressured 64 KiB `200 OK` streaming for > 8 MiB `GET /sessions/:key/(files|open?raw=1)`
+  // and async `EdgeMuxHub` `tar.file` extraction for archived `workspace.tar.zst` uploads.
+  if head.method == "GET" && norm_path.starts_with("/sessions/") {
+    match st.core.api.session_plan_fn {
+      Some(plan_fn) => {
+        match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+          Some(old_resp) => {
+            self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+            astream.mode = AdminStreamMode::Done
+            return
+          }
+          None => ()
+        }
+        match peer_id {
+          station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+            let (s_path, s_qraw, s_q) = station_http::parse_request_target(norm_raw)
+            let probe_req = station_http::HttpRequest::{
+              conn_id: 0,
+              method: head.method,
+              raw_target: norm_raw,
+              path: s_path,
+              query_raw: s_qraw,
+              query: s_q,
+              version: http1::Version::Http11,
+              headers: head.headers,
+              body: Bytes::new(0),
+              peer: "",
+              raw_head: Bytes::new(0),
+            }
+            match plan_fn(probe_req, v, astream.sid) {
+              station_whole::SessionFilePlan::NotMatched => ()
+              station_whole::SessionFilePlan::ImmediateError(resp) => {
+                self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+                astream.mode = AdminStreamMode::Done
+                return
+              }
+              station_whole::SessionFilePlan::StreamFile(spec) => {
+                self.start_session_file_stream(ctx, st, astream, spec)
+                return
+              }
+              station_whole::SessionFilePlan::ExtractArchive(spec) => {
+                astream.mode = AdminStreamMode::WaitingArchiveExtract(spec)
+                let wanted_j : Array[base_codec::Json] = []
+                for wi in 0..<spec.wanted.length() {
+                  wanted_j.push(base_codec::json_str(spec.wanted[wi]))
+                }
+                let tar_args = base_codec::json_obj([
+                  ("path", base_codec::json_str(spec.archive_path)),
+                  ("wanted", base_codec::json_arr(wanted_j)),
+                  ("out", base_codec::json_str(spec.out_path)),
+                ])
+                let _ = ctx.mux_role.call_async_raw(
+                  builders_core::MuxToken::Tagged(0, SESSION_TOK_TAR_FILE, astream.sid),
+                  "tar.file",
+                  base_codec::json_stringify(tar_args),
+                  None,
+                )
+                return
+              }
+              station_whole::SessionFilePlan::FetchDeferred(spec) => {
+                start_deferred_session_download(
+                  ctx,
+                  st,
+                  astream,
+                  spec,
+                  probe_req,
+                  v,
+                  fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) },
+                  fn(a0 : DaemonCtx, a1 : WholeRuntimeState, a2 : AdminStreamState, a3 : station_whole::SessionFileStreamSpec) -> Unit { self.start_session_file_stream(a0, a1, a2, a3) },
+                )
+                return
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+
+  // Security mode: Member HTTP `POST /rigs/:id/add` (1:1 with Node `rigs/module.ts:576-593`).
+  match extract_rig_add_http_id(head.method, norm_path) {
+    Some(rig_id) => {
+      match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+        Some(old_resp) => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        None => ()
+      }
+      match peer_id {
+        station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+          let now_s = (now_w / 1000L).to_double()
+          let outbox_opt : Option[RigOutboxPort] = if st.core.store.require_open() is Ok(_) {
+            Some(wire_rig_outbox_sqlite_core(st.core))
+          } else {
+            None
+          }
+          let resp = handle_rig_add_http_with(
+            ctx.cloud,
+            ctx.rig_adds,
+            Some(st.rig_meet_tracker),
+            ctx.station_key.id,
+            v.workspace,
+            v.sub,
+            v.role,
+            rig_id,
+            body,
+            now_s,
+            fn(peer : String, ws : String, rpc_req : base_codec::Json) -> Unit {
+              let _ = ctx.ask_peer_rpc(peer, ws, rpc_req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
+            },
+            outbox=outbox_opt,
+            ask_outbox_fn=Some(fn(peer : String, ws : String, rpc_req : base_codec::Json, on_done : (RigOutboxSendResult) -> Unit) -> Unit {
+              let kind = rig_outbox_kind_from_req(rpc_req)
+              let _ = ctx.ask_peer_rpc_outcome(peer, ws, rpc_req, fn(o : PeerAskOutcome) -> Unit {
+                on_done(peer_outcome_to_rig_outbox_result(kind, o))
+              })
+            }),
+          )
+          if resp.status == 200 {
+            rig_meet_look(st.rig_meet_tracker, ctx, now_s)
+          }
+          self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        _ => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+      }
+    }
+    None => ()
+  }
+
+  // P1-4: Direct authenticated `POST /sessions/<key>/stop` interception (avoids whole_api.pion 501).
+  match extract_session_stop_key(head.method, norm_path) {
+    Some(stop_skey) => {
+      match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+        Some(old_resp) => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        None => ()
+      }
+      match peer_id {
+        station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+          let can_write = v.role == "owner" || v.role == "admin" || v.role == "member"
+          if !can_write {
+            self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only member cannot stop session"))
+            astream.mode = AdminStreamMode::Done
+            return
+          }
+          let st_db = match st.core.store.require_open() {
+            Ok(s) => s
+            Err(_) => {
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(503, "store not ready"))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+          }
+          match st_db.get_session(stop_skey) {
+            Ok(Some(srow)) => {
+              if !session_belongs_to_ws(srow.ws, v.workspace, st.core.config.home_workspace) {
+                self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "no such session"))
+                astream.mode = AdminStreamMode::Done
+                return
+              }
+              if !st.sessions_host.is_active() {
+                self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(503, "sessions host not ready or handing over"))
+                astream.mode = AdminStreamMode::Done
+                return
+              }
+              let stopped = st.sessions_host.stop_session(ctx, st, stop_skey)
+              let body_s = base_codec::json_stringify(
+                base_codec::json_obj([("ok", base_codec::json_bool(true)), ("stopped", base_codec::json_bool(stopped))]),
+              )
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_http::HttpResponse::json(200, body_s))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+            _ => {
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "no such session"))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+          }
+        }
+        _ => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+      }
+    }
+    None => ()
+  }
+
+  // Wave 17D-2 R6: Non-blocking async interception for network-bound live ops
+  // (`updates.check`, `copies.s3.test`, `accounts.profiles.createKeyed`).
+  // Enforces unified `OLDEST_CORE`, `read_only_handover` write barrier, manager role, and `AdminApi` idempotency BEFORE async I/O.
+  match peer_id {
+    station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+      let mut req_lang = station_api::Lang::En
+      for hi in 0..<head.headers.length() {
+        if station_http::ascii_eq_ci(head.headers[hi].name, "stillfail-lang") ||
+        station_http::ascii_eq_ci(head.headers[hi].name, "accept-language") {
+          let lv = head.headers[hi].value.trim()
+          if lv != "" && lv != "*" {
+            req_lang = station_api::lang_of(lv)
+          }
+        }
+      }
+      if head.method == "GET" && norm_path == "/workspaces" {
+        match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+          Some(old_resp) => {
+            astream.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+            return
+          }
+          None => ()
+        }
+        let view_j = workspaces_view_json(ctx, v, (now_w / 1000L).to_double())
+        astream.mode = AdminStreamMode::Done
+        self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_ok(view_j))
+        return
+      }
+      if norm_path == "/lock"
+      || norm_path == "/lock/entries"
+      || norm_path == "/lock/person"
+      || norm_path == "/lock/bodies"
+      || norm_path == "/lock/logs"
+      || norm_path == "/lock/heads"
+      || norm_path == "/lock/given"
+      || norm_path == "/lock/devices"
+      || norm_path == "/ways"
+      || norm_path == "/station-marks"
+      || norm_path == "/station-mark" {
+        match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+          Some(old_resp) => {
+            astream.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+            return
+          }
+          None => ()
+        }
+        let (_, raw_q, _) = station_http::parse_request_target(station_whole::normalize_api_path(head.path))
+        match try_dispatch_whole_lock_ways_marks(ctx, st, head.method, norm_path, raw_q, body, v, now_w) {
+          Some(resp) => {
+            astream.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+            return
+          }
+          None => ()
+        }
+      }
+      if norm_path == "/lock/device-keys" {
+        match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+          Some(old_resp) => {
+            astream.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+            return
+          }
+          None => ()
+        }
+        let resp = handle_whole_lock_device_keys_durable(
+          ctx.cloud,
+          st.device_keys,
+          ctx.ops_fs,
+          st.device_keys_path,
+          ctx.self_pid,
+          ctx.sep,
+          head.method,
+          body,
+          v,
+          now_w / 1000L,
+          st.core.api.read_only_handover,
+        )
+        astream.mode = AdminStreamMode::Done
+        self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+        return
+      }
+      let is_project_write_route = head.method == "POST"
+      && (norm_path == "/projects/rename" || norm_path == "/projects/merge")
+      let is_live_async_route = is_project_write_route
+      || (head.method == "POST"
+        && (norm_path == "/updates/check"
+          || norm_path == "/updates"
+          || norm_path == "/copies/s3/test"
+          || norm_path == "/profiles"
+          || norm_path == "/profiles/claude-token"
+          || norm_path == "/workspaces/join"))
+      let accounts_async_route = if head.method == "POST" {
+        parse_async_accounts_profile_route(norm_path)
+      } else {
+        None
+      }
+      if is_live_async_route || accounts_async_route.is_some() {
+        match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+          Some(old_resp) => {
+            self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+            astream.mode = AdminStreamMode::Done
+            return
+          }
+          None => ()
+        }
+        if st.core.api.read_only_handover {
+          astream.mode = AdminStreamMode::Done
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "station is in read-only handover mode"))
+          return
+        }
+        // Authorization MUST run BEFORE idempotency claim/replay so a downgraded member
+        // can never replay a cached 200 admin response with a prior Idempotency-Key!
+        // `quota` and the two token sign-ins: any member who is not read-only (as Node), not only managers.
+        let is_quota_only = match accounts_async_route {
+          Some((_, sub)) => sub == "quota" || sub == "login-token"
+          None => false
+        } || norm_path == "/profiles/claude-token"
+        if is_quota_only {
+          if v.is_read_only() {
+            let quota = match accounts_async_route {
+              Some((_, sub)) => sub == "quota"
+              None => false
+            }
+            // (a token sign-in refused as Node's admin refuses any change by a viewer)
+            let said = if quota { "read-only member cannot refresh profile quota" } else { "read-only members cannot change this station" }
+            astream.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, said))
+            return
+          }
+        } else if is_project_write_route {
+          if v.role == "read-only" || v.role == "readonly" || v.role == "viewer" {
+            astream.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only members cannot rename or merge projects"))
+            return
+          }
+        } else if !v.manages_station() {
+          astream.mode = AdminStreamMode::Done
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "only workspace owners and admins can perform this action"))
+          return
+        }
+        let idem_claim : Option[(String, String)] = match st.core.api.admin.claim_async_idempotency(
+          v,
+          head.method,
+          norm_path,
+          head.headers,
+          now_w,
+        ) {
+          station_api::AsyncIdemClaim::NotKeyed => None
+          station_api::AsyncIdemClaim::Claimed(sk, ik) => Some((sk, ik))
+          station_api::AsyncIdemClaim::Replay(cached_resp) => {
+            // Set Done BEFORE send_admin_resp_and_finish so >64 KiB backpressured SendingBody is preserved!
+            astream.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, astream.sid, cached_resp)
+            return
+          }
+          station_api::AsyncIdemClaim::Conflict(conf_resp) => {
+            astream.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, astream.sid, conf_resp)
+            return
+          }
+        }
+        if norm_path == "/workspaces/join" {
+          match start_durable_workspace_join(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim) {
+            Ok(async_st) => {
+              astream.mode = AdminStreamMode::WaitingAsyncOp(async_st)
+              return
+            }
+            Err(resp) => {
+              match idem_claim {
+                Some((sk, _)) => st.core.api.admin.abort_async_idempotency(sk)
+                None => ()
+              }
+              astream.mode = AdminStreamMode::Done
+              self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+              return
+            }
+          }
+        }
+        if norm_path == "/projects/rename" || norm_path == "/projects/merge" {
+          let mut raw_ik : Option[String] = None
+          for hi in 0..<head.headers.length() {
+            if station_http::ascii_eq_ci(head.headers[hi].name, "idempotency-key") {
+              raw_ik = Some(head.headers[hi].value)
+              break
+            }
+          }
+          match start_durable_project_rename_or_merge(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim, raw_ik, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) }) {
+            Ok(async_st) => {
+              astream.mode = AdminStreamMode::WaitingAsyncOp(async_st)
+              return
+            }
+            Err(resp) => {
+              astream.mode = AdminStreamMode::Done
+              self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+              return
+            }
+          }
+        }
+        let intercepted = if accounts_async_route.is_some() {
+          try_intercept_async_accounts_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, head.headers, body, v, req_lang, idem_claim)
+        } else {
+          try_intercept_async_admin_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim)
+        }
+        match intercepted {
+          Some(Ok(async_st)) => {
+            astream.mode = AdminStreamMode::WaitingAsyncOp(async_st)
+            return
+          }
+          Some(Err(resp)) => {
+            match idem_claim {
+              Some((sk, ik)) => st.core.api.admin.complete_async_idempotency(sk, ik, v, head.method, norm_path, resp, now_w)
+              None => ()
+            }
+            astream.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+            return
+          }
+          None => {
+            match idem_claim {
+              Some((sk, _)) => st.core.api.admin.abort_async_idempotency(sk)
+              None => ()
+            }
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+
+  // Wave 17D-3: Non-blocking async `GET /link-preview?url=` (all-IP DNS + `entry` pinning + multi-hop redirect check + hard monotonic deadline, zero `host_shim::wait`).
+  if head.method == "GET" && norm_path == "/link-preview" {
+    match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+      Some(old_resp) => {
+        self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+        astream.mode = AdminStreamMode::Done
+        return
+      }
+      None => ()
+    }
+    match peer_id {
+      station_whole::PeerIdentity::AuthenticatedMember(_, _) => {
+        let (_, _, lp_q) = station_http::parse_request_target(norm_raw)
+        let raw_url = match lp_q.get("url") {
+          Some(u) => u.trim()
+          None => ""
+        }
+        let low_u = station_common::ascii_lower(raw_url)
+        if (!low_u.starts_with("http://") && !low_u.starts_with("https://")) || raw_url.to_bytes().length() > station_whole::LINK_PREVIEW_MAX_URL_LEN {
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "an http(s) url is required"))
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        // Bound concurrent link-preview DNS/HTTP tasks to protect daemon resources.
+        let mut active_lp = 0
+        let asids = st.admin_streams.keys()
+        for ai in 0..<asids.length() {
+          match st.admin_streams.get(asids[ai]) {
+            Some(s) => match s.mode {
+              AdminStreamMode::WaitingLinkPreview(_) => active_lp = active_lp + 1
+              _ => ()
+            }
+            None => ()
+          }
+        }
+        if active_lp >= 16 {
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        // Fail-closed if an outbound HTTP/HTTPS/ALL proxy is configured in the environment:
+        // `client/shell` reqwest client inherits env proxies which would bypass `EntryResolver` IP pinning!
+        if station_whole::link_preview_proxy_blocked(fn(k : String) -> Option[String] { station_sys::env_get(k) }) {
+          self.send_admin_resp_and_finish(
+            ctx,
+            astream.sid,
+            station_api::json_error(503, "link preview is disabled when an outbound HTTP/HTTPS/ALL proxy is configured"),
+          )
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        match station_whole::validate_link_preview_url(raw_url) {
+          Err(_) => {
+            self.send_admin_resp_and_finish(ctx, astream.sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
+            astream.mode = AdminStreamMode::Done
+            return
+          }
+          Ok(parsed) => {
+            let port = match parsed.port {
+              Some(p) => p
+              None => if parsed.scheme == "https" { 443 } else { 80 }
+            }
+            let ev_id = st.next_dns_ev_id
+            st.next_dns_ev_id = ev_id + 1L
+            let lp_state = LinkPreviewAsyncState::{
+              hop: 0,
+              url: raw_url,
+              target_port: port,
+              dns_ev_id: ev_id,
+              call_id: 0L,
+              stream_id: 0,
+              content_type: "",
+              body_buf: Bytes::new(0),
+              head_tail: "",
+              // timer: single monotonic deadline across DNS + redirects + body read (6s)
+              deadline_ms: host_shim::now_ms() + station_whole::LINK_PREVIEW_TIMEOUT_MS,
+            }
+            astream.mode = AdminStreamMode::WaitingLinkPreview(lp_state)
+            st.dns_streams.set(ev_id, astream.sid)
+            if !station_sys::resolve_host_all_async(ev_id, parsed.host) {
+              st.dns_streams.remove(ev_id)
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
+              astream.mode = AdminStreamMode::Done
+            }
+            return
+          }
+        }
+      }
+      _ => {
+        self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+        astream.mode = AdminStreamMode::Done
+        return
+      }
+    }
+  }
+
+  // Wave 17D-3: Non-blocking async `POST /threads/:id/report` (workspace gate BEFORE any DB/log read, `"fetch"` op + `[[k,v]]` headers, zero `host_shim::wait`).
+  if head.method == "POST" && norm_path.starts_with("/threads/") && norm_path.ends_with("/report") {
+    let trimmed_r = norm_path.slice(9, norm_path.length() - 7)
+    if trimmed_r.length() > 0 && !trimmed_r.contains("/") {
+      match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+        Some(old_resp) => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        None => ()
+      }
+      match peer_id {
+        station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+          // Single bounded uint parse (prevents 64-bit wraparound like "18446744073709551617" -> 1 bypassing `elsewhere`),
+          // followed immediately by fail-closed `thread_seen` workspace visibility check BEFORE touching DB.
+          let tid = match station_api::parse_uint_str(trimmed_r) {
+            Some(n) if n >= 1 => n
+            _ => {
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "invalid thread id"))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+          }
+          if !station_api::thread_seen(st.core.api.admin.seen_store, v, tid) {
+            self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "unknown thread " + trimmed_r))
+            astream.mode = AdminStreamMode::Done
+            return
+          }
+          let body_j = match base_codec::json_parse(body.to_string()) {
+            base_codec::JsonParseResult::Ok(j) => j
+            _ => {
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "invalid JSON"))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+          }
+          let entry_n = match base_codec::json_get(body_j, "n") {
+            Some(base_codec::Json::Num(d, _)) if d >= 1.0 && d <= 2147483647.0 && d.to_int().to_double() == d => d.to_int()
+            _ => {
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "n must be a positive integer"))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+          }
+          // Enforce provider feedback spec + real installed CHANNEL gate BEFORE any DB read
+          // (1:1 with `station/src/updates/versions.ts:48-64`: config `updateChannel` ?? `<app>/CHANNEL` ?? `"stable"`).
+          let provider_fb = match ctx.cloud.provider() {
+            station_cloud::Provider::Stillfail => station_cloud::stillfail_spec().feedback
+            station_cloud::Provider::Comma => station_cloud::comma_spec().feedback
+          }
+          let installed_ch : Option[String] = match ctx.args.app {
+            Some(app_dir) if app_dir.length() > 0 => station_ops::station_channel(ctx.ops_fs, app_dir, ctx.sep)
+            _ => None
+          }
+          let upd_ch = station_whole::resolve_feedback_channel(live_config_raw(st.core, ctx.cfg_raw), installed_ch)
+          if !provider_fb || upd_ch != "stable" {
+            self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "feedback reporting is only enabled on stable still.fail stations"))
+            astream.mode = AdminStreamMode::Done
+            return
+          }
+          // Submit strictly whitelisted scrubbed structured diagnostic metadata (no synchronous main-loop `stillfail.log` read or unverified free-text logs).
+          match station_whole::prepare_feedback_notice_report(
+            st.core.store,
+            tid,
+            entry_n,
+            v,
+            station_sys::os_name(),
+            station_sys::arch_name(),
+            station_sys::homedir(),
+            None,
+          ) {
+            Err(e) => {
+              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(e.status, e.message))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+            Ok((report_j, _)) => {
+              if ctx.cloud.removed() {
+                self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(502, "this station was removed from its workspace"))
+                astream.mode = AdminStreamMode::Done
+                return
+              }
+              let (origin, st_id) = match ctx.cloud.state {
+                Some(cs) if cs.origin.length() > 0 && cs.station.length() > 0 => (cs.origin, cs.station)
+                _ => {
+                  self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(502, "station is not enrolled with cloud"))
+                  astream.mode = AdminStreamMode::Done
+                  return
+                }
+              }
+              let payload_str = base_codec::json_stringify(report_j)
+              // Cloud `cloud/src/tracing.ts:190-196` verifies Unix SECONDS (matching Node `nowSecs()`).
+              let hdrs = match station_cloud::signed_post_headers(
+                origin,
+                st_id,
+                "stillfail-station-feedback-v1",
+                payload_str,
+                host_shim::wall_ms() / 1000L,
+                ctx.station_key,
+              ) {
+                Ok(h) => h
+                Err(e) => {
+                  self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(502, "feedback signing failed: " + e))
+                  astream.mode = AdminStreamMode::Done
+                  return
+                }
+              }
+              let fetch_args = base_codec::json_obj([
+                ("url", base_codec::json_str(origin + "/v1/feedback")),
+                ("method", base_codec::json_str("POST")),
+                ("headers", wd_encode_header_pairs(hdrs)),
+                ("timeoutMs", base_codec::json_int(15000)),
+              ])
+              let fb_cid = ctx.mux_role.call_async_raw(
+                builders_core::MuxToken::Tagged(0, FEEDBACK_TOK_POST, astream.sid),
+                "fetch",
+                base_codec::json_stringify(fetch_args),
+                Some(payload_str.to_bytes()),
+              )
+              astream.mode = AdminStreamMode::WaitingFeedbackReport(fb_cid)
+              return
+            }
+          }
+        }
+        _ => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+      }
+    }
+  }
+
+  let later_sid = astream.sid
+  astream.mode = AdminStreamMode::WaitingRead
+  self.read_sid = later_sid
+  let action = st.core.handle_peer_http(
+    peer_id,
+    head.method,
+    head.path,
+    head.headers,
+    body,
+    now_w,
+    later_to=Some(fn(later_resp : station_http::HttpResponse) -> Unit {
+      match st.admin_streams.get(later_sid) {
+        Some(waiting) => match waiting.mode {
+          AdminStreamMode::WaitingRead => {
+            waiting.mode = AdminStreamMode::Done
+            self.send_admin_resp_and_finish(ctx, later_sid, later_resp)
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }),
+  )
+  self.read_sid = 0L
+  match action {
+    station_http::HandlerAction::Defer => return
+    station_http::HandlerAction::Respond(resp) => {
+      if resp.status >= 200 && resp.status < 300 {
+        match extract_session_stop_key(head.method, head.path) {
+          Some(stop_skey) => {
+            let _ = st.sessions_host.stop_session(ctx, st, stop_skey)
+          }
+          None => {
+            st.sessions_host.on_admin_http_success(ctx, st, head.method, head.path, resp.body)
+          }
+        }
+      }
+      astream.mode = AdminStreamMode::Done
+      self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+    }
+    station_http::HandlerAction::UpgradeSse(extra_headers) => {
+      match st.core.api.events.take_last_opened() {
+        Some(opened) => {
+          let hdrs : Array[http1::Header] = []
+          for hi in 0..<opened.headers.length() {
+            hdrs.push(opened.headers[hi])
+          }
+          let mut has_build = false
+          for hi in 0..<extra_headers.length() {
+            if station_http::ascii_eq_ci(extra_headers[hi].name, station_api::BUILD_HEADER) {
+              has_build = true
+            }
+          }
+          if !has_build {
+            hdrs.push(http1::Header::new(station_api::BUILD_HEADER, st.core.config.station_build))
+          }
+          ctx.write_peer_http_chunk(astream.sid, encode_admin_head_line(200, hdrs, None))
+          for fi in 0..<opened.initial_frames.length() {
+            ctx.write_peer_http_chunk(astream.sid, opened.initial_frames[fi].to_bytes())
+          }
+          astream.last_sse_ping_ms = host_shim::now_ms()
+          astream.mode = AdminStreamMode::SseStreaming(opened.client_id)
+        }
+        None => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(500, "events subscription missing"))
+          astream.mode = AdminStreamMode::Done
+        }
+      }
+    }
+    _ => {
+      self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(501, "unsupported handler action"))
+      astream.mode = AdminStreamMode::Done
+    }
+  }
+}

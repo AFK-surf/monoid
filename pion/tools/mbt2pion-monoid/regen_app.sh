@@ -1,8 +1,8 @@
 #!/bin/sh
-# Deterministic Wave 3A+3B+4A regeneration, fast `--check-inputs` anti-drift gate, and byte-exact `--check`
+# Deterministic Wave 3A+3B+4A+4B regeneration, fast `--check-inputs` anti-drift gate, and byte-exact `--check`
 # for pure-Pion `pion/app/packages/*` directly from `apps/mbui/src/*` (excluding raw font/Hermes-mermaid blobs
 # served via `sfbase/src/assets.pion` + `sfapp_assets_native`), including migrated upstream tests for
-# `{core,sfcore,settings,sfbase,sfgraphic,sffixture,sfreplay}`.
+# `{core,sfcore,settings,sfbase,sfgraphic,sffixture,sfreplay,sfapp_pages_test}`.
 #
 # Usage:
 #   sh pion/tools/mbt2pion-monoid/regen_app.sh --check-inputs [--warn-upstream-drift]
@@ -158,6 +158,7 @@ APP_SPECS = [
         True,
         ["emit_native.mbt", "trace_native.mbt", "emit_wasm.mbt", "trace_wasm.mbt", "trace_files.c"],
     ),
+    ("stillfail/sfapp_pages_test", "apps/mbui/src/sfapp_pages_test", "pion/app/packages/sfapp_pages_test/src", set(), True, []),
 ]
 
 def sha256_file(path):
@@ -572,6 +573,17 @@ pub fn read_trace(_name : String) -> String? { None }
 """,
         ),
     },
+    {
+        "key": "stillfail/sfapp_pages_test",
+        "pkg_name": "sfapp_pages_test",
+        "src_rel": "apps/mbui/src/sfapp_pages_test",
+        "dst_pkg_rel": "pion/app/packages/sfapp_pages_test",
+        "skip": set(),
+        "with_tests": True,
+        "manual_upstream": [],
+        "stub_file": None,
+        "extra_wired_deps": ["sf_assets_native", "sfapp_assets_native"],
+    },
 ]
 
 def sha256_file(path):
@@ -783,7 +795,7 @@ for k in ui_topo:
         mbt2pion,
         "--src", prepare_ui_src(k),
         "--out", os.path.join(dst, "src"),
-        "--src-prefix", f"ui/src/{k.split('/', 1)[1]}",
+        "--src-prefix", f"src/{k.split('/', 1)[1]}@ui",
         "--target", "native",
         "--mode", "audit",
         "--pionc", pionc,
@@ -862,7 +874,7 @@ wired_extra_pkgs = {"sf_assets_native": wired_sf_assets_dir}
 
 generated_by_pkg = {}
 
-print(f"=== [2/3] Transpiling & verifying {len(APP_SPECS)} Wave 3A+3B+4A app packages ===", flush=True)
+print(f"=== [2/3] Transpiling & verifying {len(APP_SPECS)} Wave 3A+3B+4A+4B app packages ===", flush=True)
 for spec in APP_SPECS:
     key = spec["key"]
     pkg_name = spec["pkg_name"]
@@ -895,7 +907,7 @@ for spec in APP_SPECS:
         mbt2pion,
         "--src", stage_src,
         "--out", s1_src,
-        "--src-prefix", f"stillfail/src/{spec['src_rel'].split('apps/mbui/src/', 1)[1]}",
+        "--src-prefix", f"src/{spec['src_rel'].split('apps/mbui/src/', 1)[1]}@stillfail",
         "--target", "native",
         "--mode", "audit",
         "--mbt2pion-commit", m2p_commit,
@@ -1130,5 +1142,5 @@ else:
         for fn in gen_files:
             shutil.copy2(os.path.join(gen_src, fn), os.path.join(dst_src, fn))
     open(stamp_path, "w").write(expected_stamp)
-    print(f"OK: regenerated {total_gen} Wave 3A+3B+4A files + app_generated.sha256 (0 diags)")
+    print(f"OK: regenerated {total_gen} Wave 3A+3B+4A+4B files + app_generated.sha256 (0 diags)")
 PY

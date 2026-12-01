@@ -258,6 +258,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.offline_note == b.offline_note &&
   a.updating == b.updating &&
   a.moving == b.moving &&
+  a.move_failed == b.move_failed &&
   a.cache_cold == b.cache_cold &&
   a.state == b.state &&
   a.state_ask == b.state_ask &&

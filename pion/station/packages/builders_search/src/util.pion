@@ -4,35 +4,6 @@ import "base_codec"
 import "js_json"
 import "sql_db"
 
-fn str_has_prefix(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  if pb.length() > sb.length() {
-    return false
-  }
-  for i in 0..<pb.length() {
-    if sb[i] != pb[i] {
-      return false
-    }
-  }
-  true
-}
-
-fn str_has_suffix(s : String, suffix : String) -> Bool {
-  let sb = s.to_bytes()
-  let tb = suffix.to_bytes()
-  if tb.length() > sb.length() {
-    return false
-  }
-  let off = sb.length() - tb.length()
-  for i in 0..<tb.length() {
-    if sb[off + i] != tb[i] {
-      return false
-    }
-  }
-  true
-}
-
 fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
   let b = s.to_bytes()
   let n = b.length()

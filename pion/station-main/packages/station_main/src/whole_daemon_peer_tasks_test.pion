@@ -61,7 +61,7 @@ fn w17f1_daemon_test_core(
     rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   }
   let drive_fs = station_screens::MemDriveFs::new().fs()
-  station_whole::WholeCore::init_pre_handover_with_deps(
+  test_init_pre_handover_with_deps(
     cfg,
     drive_fs,
     None,
@@ -81,7 +81,7 @@ fn w17f1_daemon_test_core(
 }
 
 fn w17f1_d_mem_fs_with_dirs(now_fn : () -> Int64) -> station_jobs::FsPort {
-  let base = station_whole::mem_job_fs_port(now_fn)
+  let base = mem_job_fs_port(now_fn)
   let dirs : Map[String, Bool] = Map::new()
   let dir_stat = fn() -> station_jobs::FsStat {
     station_jobs::FsStat::{

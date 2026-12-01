@@ -279,7 +279,9 @@ fn several_tester(platform : Int, digits : Double, row? : String = "", left? : I
       }
     },
   }
-  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform~)
+  // (as tall as ChatGPT's row stays above the window's foot where the narrowest sidebar puts each chip of the Claude rows
+  // on a line of its own)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform~)
   t.tabular_wider(digits)
   app.nav.replace(Place("profiles"))
   t.run_for(@ui.move_most_ms)
@@ -388,7 +390,7 @@ test "a list of five accounts' allowances: every row's chips start where its mar
       let (starts, heights, words, text_x, gaps) = several_rows(t)
       let at = "\{platform} \{digits} \{side}"
       // (a) the rows with a leading 5h window (claude1, claude2, claude5, ChatGPT) start at the mark's left edge;
-      // claude3 and claude4 omit 5h and leave an aligned empty slot so their first capsule (周) aligns in column 2.
+      // claude3 and claude4 omit 5h and show its dashed slot so their first capsule (周) aligns in column 2.
       let shown = starts.filter_map(fn(s) { s })
       assert_eq(shown.length(), 6, msg="\{at}: \{Repr(starts)}")
       // (the mark's left edge: the text is the mark and the row's gap, S2, in from it)
@@ -431,7 +433,12 @@ test "a list of five accounts' allowances: every row's chips start where its mar
           assert_eq(starts[idx], seen[i].0[idx], msg="\{at}: row \{idx} start")
         }
         assert_eq(starts[2], starts[3], msg="\{at}: claude3/claude4 alignment")
-        assert_true(heights[0] == heights[1] && heights[2] == heights[3], msg="\{at}: rows \{Repr(heights)}")
+        // (claude3/claude4's missing 5h a dashed slot as wide and high as the column's chips: where the narrowest
+        // sidebar puts each chip on a line of its own, theirs as tall as the rows with all three)
+        assert_true(
+          heights[0] == heights[1] && heights[2] == heights[3] && heights[0] == heights[2],
+          msg="\{at}: rows \{Repr(heights)}",
+        )
       }
     }
   }
@@ -472,7 +479,7 @@ test "allowance layout is chosen per provider: a four-window vendor does not shr
   assert_false(row_in_line("agy@example.com", "备用 key", ["Gemini", "Claude / GPT"]))
   assert_eq(t.squeeze_faults(), [])
   // At the narrowest sidebar width, Claude's three-window rows wrap onto two lines (including two-window claude3
-  // keeping its aligned empty 5h slot), while ChatGPT's two-window row still keeps its marks beside its figures
+  // keeping its aligned dashed 5h slot), while ChatGPT's two-window row still keeps its marks beside its figures
   // on one line.
   @sfdesk.wide.side_w.set(@sfdesk.side_min)
   t.draw()

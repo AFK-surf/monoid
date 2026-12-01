@@ -27,6 +27,7 @@ import "station_store"
 import "station_sys"
 import "station_vault"
 import "vault"
+import "station_common"
 
 pub let VAULT_TAG_DENY : String = "stillfail-vault-deny/1"
 pub let VAULT_TAG_BROWSE : String = "stillfail-vault-browse/1"
@@ -241,247 +242,6 @@ pub struct VaultDecisionsPort {
   pub list_card_outcomes : () -> Array[(Int64, String, String)]
 }
 
-fn vd_k2(a : String, b : String) -> String {
-  a + "\x00" + b
-}
-
-fn vd_k3(a : String, b : String, c : String) -> String {
-  a + "\x00" + b + "\x00" + c
-}
-
-pub fn VaultDecisionsPort::in_memory(vault_plain : VaultPlainStorePort) -> VaultDecisionsPort {
-  let requests : Map[String, VaultRequestRow] = Map::new()
-  let ended_sessions : Map[String, Bool] = Map::new()
-  let boxes : Map[String, Bytes] = Map::new()
-  let unsaved : Map[String, Map[String, String]] = Map::new()
-  let cross_listings : Map[String, base_codec::Json] = Map::new()
-  let persisted_grants : Map[String, base_codec::Json] = Map::new()
-  let audits : Array[(String, base_codec::Json)] = []
-  let card_outcomes : Array[(Int64, String, String)] = []
-
-  VaultDecisionsPort::{
-    get_request: fn(ws : String, id : String) -> Result[Option[VaultRequestRow], station_api::ApiError] {
-      Ok(requests.get(vd_k2(ws, id)))
-    },
-    is_session_ended: fn(session : String) -> Result[Bool, station_api::ApiError] {
-      Ok(ended_sessions.contains(session))
-    },
-    get_box_priv: fn(req_id : String) -> Option[Bytes] {
-      boxes.get(req_id)
-    },
-    set_box_priv: fn(req_id : String, priv : Bytes) -> Unit {
-      boxes.set(req_id, priv)
-    },
-    drop_box_priv: fn(req_id : String) -> Unit {
-      boxes.remove(req_id)
-    },
-    get_unsaved_fields: fn(req_id : String) -> Option[Map[String, String]] {
-      unsaved.get(req_id)
-    },
-    set_unsaved_fields: fn(req_id : String, fields : Map[String, String]) -> Unit {
-      unsaved.set(req_id, fields)
-    },
-    drop_unsaved_fields: fn(req_id : String) -> Unit {
-      unsaved.remove(req_id)
-    },
-    get_cross_listing: fn(ws : String, session : String, item : String) -> Result[Option[(base_codec::Json, String)], station_api::ApiError] {
-      match cross_listings.get(vd_k3(ws, session, item)) {
-        Some(j) => Ok(Some((j, base_codec::json_stringify(j))))
-        None => Ok(None)
-      }
-    },
-    get_plain_item_snapshot: fn(ws : String, id : String) -> Result[Option[(base_codec::Json, String)], station_api::ApiError] {
-      match (vault_plain.get_item)(ws, id) {
-        Ok(Some(item)) => Ok(Some((item, base_codec::json_stringify(item))))
-        Ok(None) => Ok(None)
-        Err(e) => Err(e)
-      }
-    },
-    settle_request_tx: fn(
-      ws : String,
-      id : String,
-      expected_raw : String,
-      next_status : String,
-      next_body : base_codec::Json,
-      outcome_json : base_codec::Json,
-      thread_opt : Option[Int64],
-      card_ts_opt : Option[String],
-      audit_kind : String,
-      audit_detail : String,
-      now_sec : Int64,
-      effect : VaultSettleEffect,
-    ) -> Result[Bool, station_api::ApiError] {
-      let rk = vd_k2(ws, id)
-      let cur = match requests.get(rk) {
-        Some(r) => r
-        None => return Ok(false)
-      }
-      if cur.status != "pending" || cur.raw_body != expected_raw {
-        return Ok(false)
-      }
-      if next_status == "granted" && ended_sessions.contains(cur.session) {
-        return Err(vault_err_json(409, "vault_refused", "the request is expired"))
-      }
-      match effect {
-        VaultSettleEffect::NoEffect => ()
-        VaultSettleEffect::CheckVaultAndItem(_, _, _, _) => ()
-        VaultSettleEffect::CheckVaultAndRemovedItem(_, _, _, _) => ()
-        VaultSettleEffect::CheckCrossListing(sess, item_id, exp_raw) => {
-          match cross_listings.get(vd_k3(ws, sess, item_id)) {
-            Some(entry) => {
-              if base_codec::json_stringify(entry) != exp_raw {
-                return Err(vault_err_json(409, "vault_refused", "the cross-workspace secret is no longer listed for this chat"))
-              }
-            }
-            None => return Err(vault_err_json(409, "vault_refused", "the cross-workspace secret is no longer listed for this chat"))
-          }
-        }
-        VaultSettleEffect::PutCrossListings(sess, entries, _at) => {
-          for i in 0..<entries.length() {
-            let (item_id, entry_j) = entries[i]
-            cross_listings.set(vd_k3(ws, sess, item_id), entry_j)
-          }
-        }
-        VaultSettleEffect::PutPlainGrant(item_id, exp_body, owner, item_lasts_opt, g_scope, _sess, grant_body) => {
-          match (vault_plain.get_item)(ws, item_id) {
-            Ok(Some(cur_item)) => {
-              if base_codec::json_stringify(cur_item) != exp_body {
-                return Err(vault_err_json(409, "vault_refused", "the item changed; try again"))
-              }
-            }
-            Ok(None) => return Err(vault_err_json(409, "vault_refused", "the item changed; try again"))
-            Err(e) => return Err(e)
-          }
-          let owner_lasts = match (vault_plain.get_lasts)(ws, owner) {
-            Ok(Some((l, _))) => Some(l)
-            Ok(None) => None
-            Err(e) => return Err(e)
-          }
-          let eff_lasts = match item_lasts_opt { Some(l) => Some(l), None => owner_lasts }
-          if !vd_allows_scope(eff_lasts, g_scope) {
-            let l_str = match eff_lasts { Some(s) => s, None => "chat" }
-            return Err(vault_err_json(409, "vault_refused", "the item is granted for " + l_str + " at most"))
-          }
-          persisted_grants.set(vd_k2(ws, id), grant_body)
-        }
-        VaultSettleEffect::PutPlainItemAndGrant(item_id, owner, ver, next_item, _sess, grant_body_opt, auto_scope_opt) => {
-          match (vault_plain.get_item)(ws, item_id) {
-            Ok(Some(_)) => return Err(vault_err_json(409, "vault_refused", "the item is there already"))
-            Ok(None) => ()
-            Err(e) => return Err(e)
-          }
-          match auto_scope_opt {
-            Some(ascope) => {
-              let owner_lasts = match (vault_plain.get_lasts)(ws, owner) {
-                Ok(Some((l, _))) => Some(l)
-                Ok(None) => None
-                Err(e) => return Err(e)
-              }
-              if !vd_allows_scope(owner_lasts, ascope) {
-                return Err(vault_err_json(409, "vault_refused", "plain lasts policy changed; try again"))
-              }
-            }
-            None => ()
-          }
-          match (vault_plain.put_item)(ws, item_id, owner, ver, next_item) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-          match grant_body_opt {
-            Some(gb) => persisted_grants.set(vd_k2(ws, id), gb)
-            None => ()
-          }
-        }
-        VaultSettleEffect::UpdatePlainItemCas(item_id, exp_body, owner, ver, next_item) => {
-          match (vault_plain.get_item)(ws, item_id) {
-            Ok(Some(cur_item)) => {
-              if base_codec::json_stringify(cur_item) != exp_body {
-                return Err(vault_err_json(409, "vault_refused", "the item changed; try again"))
-              }
-            }
-            Ok(None) => return Err(vault_err_json(409, "vault_refused", "the item changed; try again"))
-            Err(e) => return Err(e)
-          }
-          match (vault_plain.put_item)(ws, item_id, owner, ver, next_item) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-        }
-      }
-      let next_raw = base_codec::json_stringify(next_body)
-      let updated = VaultRequestRow::{
-        ws: cur.ws,
-        id: cur.id,
-        session: cur.session,
-        status: next_status,
-        body: next_body,
-        raw_body: next_raw,
-        thread: cur.thread,
-        card_ts: cur.card_ts,
-      }
-      requests.set(rk, updated)
-      (vault_plain.seed_request_for_test)(ws, id, cur.session, next_status, next_body)
-      let vid = match json_field_str(next_body, "vault") { Some(s) => s, None => "" }
-      let iid = match json_field_str(next_body, "item") { Some(s) => s, None => "" }
-      audits.push((
-        ws,
-        base_codec::json_obj([
-          ("ws", base_codec::json_str(ws)),
-          ("at", base_codec::json_int64(now_sec)),
-          ("request", base_codec::json_str(id)),
-          ("vault", base_codec::json_str(vid)),
-          ("item", base_codec::json_str(iid)),
-          ("session", base_codec::json_str(cur.session)),
-          ("kind", base_codec::json_str(audit_kind)),
-          ("detail", base_codec::json_str(audit_detail)),
-        ]),
-      ))
-      match (cur.thread, cur.card_ts) {
-        (Some(tid), Some(cts)) => card_outcomes.push((tid, cts, base_codec::json_stringify(outcome_json)))
-        _ => ()
-      }
-      Ok(true)
-    },
-    seed_request: fn(row : VaultRequestRow) -> Result[Unit, station_api::ApiError] {
-      requests.set(vd_k2(row.ws, row.id), row)
-      (vault_plain.seed_request_for_test)(row.ws, row.id, row.session, row.status, row.body)
-      Ok(())
-    },
-    mark_session_ended_for_test: fn(session : String) -> Unit {
-      ended_sessions.set(session, true)
-    },
-    list_persisted_grants: fn(ws : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let out : Array[base_codec::Json] = []
-      let ks = persisted_grants.keys()
-      for i in 0..<ks.length() {
-        if ks[i].starts_with(ws + "\x00") {
-          match persisted_grants.get(ks[i]) {
-            Some(g) => out.push(g)
-            None => ()
-          }
-        }
-      }
-      Ok(out)
-    },
-    list_audit: fn(ws : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let out : Array[base_codec::Json] = []
-      for i in 0..<audits.length() {
-        if audits[i].0 == ws {
-          out.push(audits[i].1)
-        }
-      }
-      Ok(out)
-    },
-    list_card_outcomes: fn() -> Array[(Int64, String, String)] {
-      let out : Array[(Int64, String, String)] = []
-      for i in 0..<card_outcomes.length() {
-        out.push(card_outcomes[i])
-      }
-      out
-    },
-  }
-}
-
 pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecisionsPort {
   // Share the process-wide `vault_boxes` and `vault_unsaved` maps directly on `WholeStore`
   // so MCP `secret_*` tools, Admin HTTP approval decisions, archive cleanup, and handover
@@ -491,7 +251,10 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
 
   VaultDecisionsPort::{
     get_request: fn(ws : String, id : String) -> Result[Option[VaultRequestRow], station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(station_api::ApiError::new(503, e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.first(
         "SELECT session, status, body, thread, card_ts FROM vault_requests WHERE ws = ?1 AND id = ?2",
@@ -525,18 +288,18 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           }))
         }
         Ok(None) => Ok(None)
-        Err(e) => Err(station_api::ApiError::new(500, e.message))
+        Err(e) => Err(api_internal(e.message))
       }
     },
     is_session_ended: fn(session : String) -> Result[Bool, station_api::ApiError] {
       let st = match whole_store.require_open() {
         Ok(s) => s
-        Err(e) => return Err(station_api::ApiError::new(503, e))
+        Err(e) => return Err(api_unavail(e))
       }
       match st.get_session(session) {
         Ok(Some(row)) => Ok(row.archived_at.is_some())
         Ok(None) => Ok(true)
-        Err(e) => Err(station_api::ApiError::new(500, e.message))
+        Err(e) => Err(api_internal(e.message))
       }
     },
     get_box_priv: fn(req_id : String) -> Option[Bytes] {
@@ -558,7 +321,10 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
       unsaved.remove(req_id)
     },
     get_cross_listing: fn(ws : String, session : String, item : String) -> Result[Option[(base_codec::Json, String)], station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(station_api::ApiError::new(503, e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.first(
         "SELECT body FROM vault_cross_listings WHERE ws = ?1 AND session = ?2 AND item = ?3",
@@ -572,11 +338,14 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           _ => Ok(None)
         }
         Ok(None) => Ok(None)
-        Err(e) => Err(station_api::ApiError::new(500, e.message))
+        Err(e) => Err(api_internal(e.message))
       }
     },
     get_plain_item_snapshot: fn(ws : String, id : String) -> Result[Option[(base_codec::Json, String)], station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(station_api::ApiError::new(503, e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.first(
         "SELECT body FROM vault_plain WHERE ws = ?1 AND id = ?2",
@@ -590,7 +359,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           _ => Ok(None)
         }
         Ok(None) => Ok(None)
-        Err(e) => Err(station_api::ApiError::new(500, e.message))
+        Err(e) => Err(api_internal(e.message))
       }
     },
     settle_request_tx: fn(
@@ -607,12 +376,15 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
       now_sec : Int64,
       effect : VaultSettleEffect,
     ) -> Result[Bool, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(station_api::ApiError::new(503, e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       let next_raw = base_codec::json_stringify(next_body)
-      let sess = match json_field_str(next_body, "session") { Some(s) => s, None => "" }
-      let vid = match json_field_str(next_body, "vault") { Some(s) => s, None => "" }
-      let iid = match json_field_str(next_body, "item") { Some(s) => s, None => "" }
+      let sess = station_common::json_str_field(next_body, "session").unwrap_or("")
+      let vid = station_common::json_str_field(next_body, "vault").unwrap_or("")
+      let iid = station_common::json_str_field(next_body, "item").unwrap_or("")
       let mut refused_msg : Option[String] = None
       let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
         // 1. Re-verify pending row + exact body inside write tx AND read fresh `(thread, card_ts)`
@@ -942,12 +714,15 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
         Ok(b) => Ok(b)
         Err(e) => match refused_msg {
           Some(msg) => Err(vault_err_json(409, "vault_refused", msg))
-          None => Err(station_api::ApiError::new(500, e.message))
+          None => Err(api_internal(e.message))
         }
       }
     },
     seed_request: fn(row : VaultRequestRow) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(station_api::ApiError::new(503, e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       let t_json = match row.thread { Some(t) => sql_db::int64_to_json(t), None => base_codec::json_null() }
       let c_json = match row.card_ts { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }
@@ -964,12 +739,15 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
         ],
       ) {
         Ok(_) => Ok(())
-        Err(e) => Err(station_api::ApiError::new(500, e.message))
+        Err(e) => Err(api_internal(e.message))
       }
     },
     mark_session_ended_for_test: fn(_s : String) -> Unit { () },
     list_persisted_grants: fn(ws : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(station_api::ApiError::new(503, e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.all("SELECT body FROM vault_grants WHERE ws = ?1 ORDER BY id", [base_codec::json_str(ws)]) {
         Ok(rows) => {
@@ -985,11 +763,14 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           }
           Ok(out)
         }
-        Err(e) => Err(station_api::ApiError::new(500, e.message))
+        Err(e) => Err(api_internal(e.message))
       }
     },
     list_audit: fn(ws : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(station_api::ApiError::new(503, e)) }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.all("SELECT ws, at, request, vault, item, session, kind, detail FROM vault_audit WHERE ws = ?1 ORDER BY rowid", [base_codec::json_str(ws)]) {
         Ok(rows) => {
@@ -1009,7 +790,7 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           }
           Ok(out)
         }
-        Err(e) => Err(station_api::ApiError::new(500, e.message))
+        Err(e) => Err(api_internal(e.message))
       }
     },
     list_card_outcomes: fn() -> Array[(Int64, String, String)] { [] },
@@ -1092,15 +873,6 @@ fn vd_form_str_arr(j : form::Json, key : String) -> Array[String] {
   out
 }
 
-fn vd_has_str(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target {
-      return true
-    }
-  }
-  false
-}
-
 fn vd_safe_int64(j : base_codec::Json, key : String) -> Option[Int64] {
   match base_codec::json_get(j, key) {
     Some(base_codec::Json::Num(d, _)) => {
@@ -1112,12 +884,12 @@ fn vd_safe_int64(j : base_codec::Json, key : String) -> Option[Int64] {
 }
 
 fn vd_host_allowed(host : String, patterns : Array[String]) -> Bool {
-  let mut h = admin_ascii_lower(host)
+  let mut h = station_common::ascii_lower(host)
   if h.ends_with(".") {
     h = h.slice(0, h.length() - 1)
   }
   for i in 0..<patterns.length() {
-    let p = admin_ascii_lower(patterns[i])
+    let p = station_common::ascii_lower(patterns[i])
     if p.starts_with("*.") {
       let suffix = p.slice(1, p.length())
       if h.ends_with(suffix) && h.length() > suffix.length() {
@@ -1133,7 +905,7 @@ fn vd_host_allowed(host : String, patterns : Array[String]) -> Bool {
 fn vd_hosts_subset_ok(grant_hosts : Array[String], listing_hosts : Array[String]) -> Bool {
   for i in 0..<grant_hosts.length() {
     let h = grant_hosts[i]
-    let ok = vd_has_str(listing_hosts, h) || (!h.starts_with("*.") && vd_host_allowed(h, listing_hosts))
+    let ok = str_arr_contains(listing_hosts, h) || (!h.starts_with("*.") && vd_host_allowed(h, listing_hosts))
     if !ok {
       return false
     }
@@ -1178,15 +950,12 @@ fn vd_is_valid_env_var(s : String) -> Bool {
 
 /// 1:1 with `station/src/vault/crypto.ts` `listingOk`.
 fn vd_validate_listing(l : base_codec::Json) -> Option[String] {
-  match l {
-    base_codec::Json::Obj(_) => ()
-    _ => return Some("a listing is an object")
-  }
-  match json_field_str(l, "name") {
+  match l { base_codec::Json::Obj(_) => (), _ => return Some("a listing is an object") }
+  match station_common::json_str_field(l, "name") {
     Some(n) if n.trim().length() > 0 && n.length() <= 200 => ()
     _ => return Some("a listing names the item")
   }
-  let kind = match json_field_str(l, "kind") {
+  let kind = match station_common::json_str_field(l, "kind") {
     Some(k) if k == "token" || k == "ssh_key" || k == "login" || k == "file" || k == "browser" => k
     _ => return Some("a listing's kind is token, ssh_key, login, file or browser")
   }
@@ -1200,7 +969,7 @@ fn vd_validate_listing(l : base_codec::Json) -> Option[String] {
       return Some("a listing's modes are proxy, ssh, env, file or browser")
     }
   }
-  let has_file = vd_has_str(modes, "file")
+  let has_file = str_arr_contains(modes, "file")
   if has_file != (kind == "file") || (kind == "file" && modes.length() > 1) {
     return Some("a file is given as a file, and only a file is")
   }
@@ -1213,7 +982,7 @@ fn vd_validate_listing(l : base_codec::Json) -> Option[String] {
       return Some("a listing's hosts are host names")
     }
   }
-  if vd_has_str(modes, "proxy") && hosts.length() == 0 {
+  if str_arr_contains(modes, "proxy") && hosts.length() == 0 {
     return Some("given through the proxy, it names its hosts")
   }
   match vault::browser_listing_ok(kind, modes, hosts) {
@@ -1297,12 +1066,12 @@ fn vd_fields_map_to_json(m : Map[String, String]) -> base_codec::Json {
 }
 
 fn vd_parse_vault_secret(j : base_codec::Json) -> Option[station_vault::VaultSecret] {
-  match j {
-    base_codec::Json::Obj(_) => ()
-    _ => return None
+  match j { base_codec::Json::Obj(_) => (), _ => return None }
+  let kind = match station_common::json_str_field(j, "kind") {
+    Some(v) => v
+    None => return None
   }
-  let kind = match json_field_str(j, "kind") { Some(s) => s, None => return None }
-  let name = match json_field_str(j, "name") { Some(s) => s, None => "" }
+  let name = match station_common::json_str_field(j, "name") { Some(s) => s, None => "" }
   let fields : Map[String, String] = Map::new()
   match base_codec::json_get(j, "fields") {
     Some(base_codec::Json::Obj(fs)) => {
@@ -1335,7 +1104,7 @@ fn vd_validate_timeout_obj(
       if g_scope == "once" {
         return Err("invalid grant timeout")
       }
-      let tkind = match json_field_str(t, "kind") {
+      let tkind = match station_common::json_str_field(t, "kind") {
         Some(k) if k == "idle" || k == "fixed" => k
         _ => return Err("invalid grant timeout")
       }
@@ -1359,7 +1128,7 @@ fn vd_validate_timeout_obj(
 
 fn vd_lock_member_email(l : lock::LockState, sub : String) -> Option[String] {
   match l.members.get(sub) {
-    Some(m) => Some(admin_ascii_lower(m.email))
+    Some(m) => Some(station_common::ascii_lower(m.email))
     None => None
   }
 }
@@ -1368,24 +1137,6 @@ fn vd_sig_key_of(obj : form::Json) -> String {
   match form::json_field(form::json_field(Some(obj), "sig"), "key") {
     Some(form::Json::Str(k)) => k
     _ => ""
-  }
-}
-
-/// Verify an item stored in `VaultStore` is still cryptographically signed by a current member
-/// of `vault_members` under `TAG_ITEM`.
-fn vd_verify_stored_item_sig(
-  lv : vault::LockView,
-  vault_members : Array[String],
-  item_form : form::Json,
-  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
-) -> Bool {
-  if !station_vault::record_signed_ok(item_form, station_vault::TAG_ITEM, verify_fn=verify_fn) {
-    return false
-  }
-  let sig_key = vd_sig_key_of(item_form)
-  match vault::signer_of(lv, sig_key) {
-    Some((sub, _)) => vd_has_str(vault_members, sub)
-    None => false
   }
 }
 
@@ -1398,48 +1149,36 @@ fn vd_emit_request_event(
   req_body : base_codec::Json,
   now_ms : Int64,
 ) -> Unit {
-  let ws = match json_field_str(req_body, "ws") { Some(s) => s, None => return }
-  let id = match json_field_str(req_body, "id") { Some(s) => s, None => return }
-  let vid = match json_field_str(req_body, "vault") { Some(s) => s, None => "" }
+  let ws = match station_common::json_str_field(req_body, "ws") {
+    Some(v) => v
+    None => return
+  }
+  let id = match station_common::json_str_field(req_body, "id") {
+    Some(v) => v
+    None => return
+  }
+  let vid = station_common::json_str_field(req_body, "vault").unwrap_or("")
   let is_owner_only = vid == "plain" ||
   json_is_truthy(req_body, "save") ||
   json_is_non_null(req_body, "browse") ||
   json_is_non_null(req_body, "cross")
   let ev_target = if !is_owner_only {
     station_api::EventTarget::{
-      lang: None,
-      viewer: None,
-      device: None,
-      email: None,
+      ..station_api::EventTarget::everyone(),
       workspace: Some(ws),
-      subs: None,
-      read_only: None,
-      managers: None,
       vault: Some(vid),
       sees_ws: Some(Some(ws)),
-      sees_session: None,
-      sees_thread: None,
-      sees_job: None,
     }
   } else {
-    let owner_em = match json_field_str(req_body, "owner") {
-      Some(o) if o.length() > 0 => admin_ascii_lower(o)
+    let owner_em = match station_common::json_str_field(req_body, "owner") {
+      Some(o) if o.length() > 0 => station_common::ascii_lower(o)
       _ => return
     }
     station_api::EventTarget::{
-      lang: None,
-      viewer: None,
-      device: None,
+      ..station_api::EventTarget::everyone(),
       email: Some(owner_em),
       workspace: Some(ws),
-      subs: None,
-      read_only: None,
-      managers: None,
-      vault: None,
       sees_ws: Some(Some(ws)),
-      sees_session: None,
-      sees_thread: None,
-      sees_job: None,
     }
   }
   let _ = events.emit("vault-request", req_body, ev_target, now_ms, Some("vault-request\x00" + id))
@@ -1450,24 +1189,18 @@ fn vd_emit_plain_event(
   item : base_codec::Json,
   now_ms : Int64,
 ) -> Unit {
-  let ws = match json_field_str(item, "ws") { Some(s) => s, None => return }
-  let id = match json_field_str(item, "id") { Some(s) => s, None => return }
-  let owner = match json_field_str(item, "owner") { Some(s) => admin_ascii_lower(s), None => return }
+  let ws = match station_common::json_str_field(item, "ws") { Some(s) => s, None => return }
+  let id = match station_common::json_str_field(item, "id") { Some(s) => s, None => return }
+  let owner = match station_common::json_str_field(item, "owner") {
+    Some(s) => station_common::ascii_lower(s)
+    None => return
+  }
   let shown = plain_item_shown(item)
   let ev_target = station_api::EventTarget::{
-    lang: None,
-    viewer: None,
-    device: None,
+    ..station_api::EventTarget::everyone(),
     email: Some(owner),
     workspace: Some(ws),
-    subs: None,
-    read_only: None,
-    managers: None,
-    vault: None,
     sees_ws: Some(Some(ws)),
-    sees_session: None,
-    sees_thread: None,
-    sees_job: None,
   }
   let _ = events.emit("vault-plain", shown, ev_target, now_ms, Some("vault-plain\x00" + id))
 }
@@ -1485,17 +1218,6 @@ fn vd_notify_session(
   }
 }
 
-fn vd_join_strs(xs : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<xs.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(xs[i])
-  }
-  sb.to_string()
-}
-
 /// Format agent-facing decision notice 1:1 with Node `station/src/vault/secrets.ts`:
 /// `#said`, `#saidSave`, `#saidBrowse` (with browse listing summary JSON), `#saidDescribe`, `#saidRemove`.
 fn vd_format_decision_notice(
@@ -1504,18 +1226,21 @@ fn vd_format_decision_notice(
   grant_rec_opt : Option[station_vault::GrantRecord] = None,
   browse_items : Option[Array[(String, base_codec::Json)]] = None,
 ) -> String {
-  let id = match json_field_str(req_body, "id") { Some(s) => s, None => "" }
-  let item_id = match json_field_str(req_body, "item") { Some(s) => s, None => "" }
-  let whose = match json_field_str(req_body, "owner") { Some(o) if o.length() > 0 => o, _ => "the person" }
+  let id = match station_common::json_str_field(req_body, "id") { Some(s) => s, None => "" }
+  let item_id = station_common::json_str_field(req_body, "item").unwrap_or("")
+  let whose = match station_common::json_str_field(req_body, "owner") {
+    Some(o) if o.length() > 0 => o
+    _ => "the person"
+  }
   if json_is_truthy(req_body, "save") {
     let save_j = match base_codec::json_get(req_body, "save") { Some(s) => s, None => base_codec::json_obj([]) }
-    let name = match json_field_str(save_j, "name") { Some(n) => n, None => item_id }
-    let env_opt = json_field_str(save_j, "env")
+    let name = station_common::json_str_field(save_j, "name").unwrap_or(item_id)
+    let env_opt = station_common::json_str_field(save_j, "env")
     if status == "granted" {
       let use_str = match grant_rec_opt {
         Some(g) => {
           let how = match g.mode {
-            station_vault::DeliveryMode::Proxy => "through the proxy to " + vd_join_strs(g.hosts, ", ")
+            station_vault::DeliveryMode::Proxy => "through the proxy to " + station_common::join_strings(g.hosts, ", ")
             station_vault::DeliveryMode::Ssh => "by ssh-agent"
             station_vault::DeliveryMode::File => "as a file"
             _ => "in the environment"
@@ -1547,14 +1272,14 @@ fn vd_format_decision_notice(
           ("item", base_codec::json_str(citem)),
           ("name", match base_codec::json_get(lj, "name") { Some(v) => v, None => base_codec::json_str("") }),
         ]
-        match json_field_str(lj, "about") {
+        match station_common::json_str_field(lj, "about") {
           Some(ab) if ab.length() > 0 => fs.push(("about", base_codec::json_str(ab)))
           _ => ()
         }
         fs.push(("kind", match base_codec::json_get(lj, "kind") { Some(v) => v, None => base_codec::json_str("token") }))
         fs.push(("modes", match base_codec::json_get(lj, "modes") { Some(v) => v, None => base_codec::json_arr([]) }))
         fs.push(("hosts", match base_codec::json_get(lj, "hosts") { Some(v) => v, None => base_codec::json_arr([]) }))
-        match json_field_str(lj, "env") {
+        match station_common::json_str_field(lj, "env") {
           Some(ev) if ev.length() > 0 => fs.push(("env", base_codec::json_str(ev)))
           _ => ()
         }
@@ -1567,8 +1292,8 @@ fn vd_format_decision_notice(
     }
   } else if json_is_non_null(req_body, "describe") {
     let d = match base_codec::json_get(req_body, "describe") { Some(x) => x, None => base_codec::json_obj([]) }
-    let name = match json_field_str(d, "name") { Some(n) => n, None => item_id }
-    let about = match json_field_str(d, "about") { Some(a) => a, None => "" }
+    let name = station_common::json_str_field(d, "name").unwrap_or(item_id)
+    let about = match station_common::json_str_field(d, "about") { Some(a) => a, None => "" }
     if status == "granted" {
       "Changed: the item " + item_id + " is 「" + name + "」 now" + (if about.length() > 0 { ", described as: " + about } else { ", with no description" }) + "."
     } else if status == "denied" {
@@ -1578,7 +1303,7 @@ fn vd_format_decision_notice(
     }
   } else if json_is_non_null(req_body, "remove") {
     let rm = match base_codec::json_get(req_body, "remove") { Some(x) => x, None => base_codec::json_obj([]) }
-    let name = match json_field_str(rm, "name") { Some(n) => n, None => item_id }
+    let name = station_common::json_str_field(rm, "name").unwrap_or(item_id)
     if status == "granted" {
       "Deleted: 「" + name + "」 (" + item_id + ") is no longer in the vault."
     } else if status == "denied" {
@@ -1686,23 +1411,23 @@ fn vd_prepare_encrypted_grant(
   if vd_safe_int64(grant_json, "v") != Some(1L) {
     return Err(vault_err_json(409, "vault_refused", "a grant is {v: 1, ...}"))
   }
-  let r_ws = match json_field_str(req_body, "ws") { Some(s) => s, None => "" }
-  let r_id = match json_field_str(req_body, "id") { Some(s) => s, None => "" }
-  let r_vault = match json_field_str(req_body, "vault") { Some(s) => s, None => "" }
-  let r_item = match json_field_str(req_body, "item") { Some(s) => s, None => "" }
-  let r_mode = match json_field_str(req_body, "mode") { Some(s) => s, None => "" }
-  let r_session = match json_field_str(req_body, "session") { Some(s) => s, None => "" }
+  let r_ws = match station_common::json_str_field(req_body, "ws") { Some(s) => s, None => "" }
+  let r_id = match station_common::json_str_field(req_body, "id") { Some(s) => s, None => "" }
+  let r_vault = station_common::json_str_field(req_body, "vault").unwrap_or("")
+  let r_item = station_common::json_str_field(req_body, "item").unwrap_or("")
+  let r_mode = station_common::json_str_field(req_body, "mode").unwrap_or("")
+  let r_session = station_common::json_str_field(req_body, "session").unwrap_or("")
 
-  if json_field_str(grant_json, "ws") != Some(r_ws) ||
-  json_field_str(grant_json, "request") != Some(r_id) ||
-  json_field_str(grant_json, "vault") != Some(r_vault) ||
-  json_field_str(grant_json, "item") != Some(r_item) ||
-  json_field_str(grant_json, "mode") != Some(r_mode) {
+  if station_common::json_str_field(grant_json, "ws") != Some(r_ws) ||
+  station_common::json_str_field(grant_json, "request") != Some(r_id) ||
+  station_common::json_str_field(grant_json, "vault") != Some(r_vault) ||
+  station_common::json_str_field(grant_json, "item") != Some(r_item) ||
+  station_common::json_str_field(grant_json, "mode") != Some(r_mode) {
     return Err(vault_err_json(409, "vault_refused", "the grant is not for this request as asked"))
   }
   match cross_source_ws {
     Some(src_ws) => {
-      if json_field_str(grant_json, "sourceWs") != Some(src_ws) {
+      if station_common::json_str_field(grant_json, "sourceWs") != Some(src_ws) {
         return Err(vault_err_json(409, "vault_refused", "the grant's source workspace does not match the request"))
       }
     }
@@ -1712,10 +1437,10 @@ fn vd_prepare_encrypted_grant(
   if r_mode == "browser" {
     return Err(station_api::ApiError::new(501, "browser sign-in delivery is not yet wired on Pion station (Wave 17E)"))
   }
-  if !vd_has_str(listing_modes, r_mode) {
+  if !str_arr_contains(listing_modes, r_mode) {
     return Err(vault_err_json(409, "vault_refused", "the item is not given by " + r_mode))
   }
-  let g_scope = match json_field_str(grant_json, "scope") {
+  let g_scope = match station_common::json_str_field(grant_json, "scope") {
     Some(s) if is_valid_plain_scope(s) => s
     _ => return Err(vault_err_json(409, "vault_refused", "scope is once, hour or chat"))
   }
@@ -1748,7 +1473,7 @@ fn vd_prepare_encrypted_grant(
     Ok(t) => t
     Err(msg) => return Err(vault_err_json(409, "vault_refused", msg))
   }
-  let item_lasts = json_field_str(listing_json, "lasts")
+  let item_lasts = station_common::json_str_field(listing_json, "lasts")
   let eff_lasts = match item_lasts { Some(l) => Some(l), None => vault_lasts }
   if !vd_allows_scope(eff_lasts, g_scope) {
     let l_str = match eff_lasts { Some(s) => s, None => "chat" }
@@ -1790,7 +1515,7 @@ fn vd_prepare_encrypted_grant(
   }
   match allowed_signers {
     Some(ms) => {
-      if !vd_has_str(ms, signer_sub) {
+      if !str_arr_contains(ms, signer_sub) {
         return Err(vault_err_json(409, "vault_refused", "a grant is signed by a vault member's device in the lock"))
       }
     }
@@ -1805,8 +1530,8 @@ fn vd_prepare_encrypted_grant(
     Some(b) => b
     None => return Err(vault_err_json(409, "vault_refused", "this station no longer holds the request's box (it restarted): ask again"))
   }
-  let sealed_s = match json_field_str(grant_json, "secret") {
-    Some(s) => s
+  let sealed_s = match station_common::json_str_field(grant_json, "secret") {
+    Some(v) => v
     None => return Err(vault_err_json(409, "vault_refused", "the grant's secret does not open"))
   }
   let plain_bytes = match vault_open_seal(box_priv, sealed_s, vault_grant_context(r_ws, r_id)) {
@@ -1833,7 +1558,7 @@ fn vd_prepare_encrypted_grant(
     Some((tkind, secs)) if tkind == "idle" => secs
     _ => 0L
   }
-  let env_var = json_field_str(listing_json, "env")
+  let env_var = station_common::json_str_field(listing_json, "env")
   let rec = station_vault::GrantRecord::{
     id: r_id,
     session: r_session,
@@ -1898,7 +1623,7 @@ pub fn dispatch_vault_decisions_op(
   }
 
   let ws = req.viewer.workspace
-  let owner = admin_ascii_lower(req.viewer.email)
+  let owner = station_common::ascii_lower(req.viewer.email)
   let now_sec = now_ms / 1000L
   let vd = port.vault_decisions
   let vp = port.vault_plain
@@ -1917,7 +1642,7 @@ pub fn dispatch_vault_decisions_op(
     }
     let vstore = match whole_store.require_vault_store() {
       Ok(vs) => vs
-      Err(e) => return Some(Err(station_api::ApiError::new(503, e)))
+      Err(e) => return Some(Err(api_unavail(e)))
     }
     let lv = station_vault::lock_view_of(l)
     let verify_fn = auth_policy.verify_fn
@@ -1926,69 +1651,75 @@ pub fn dispatch_vault_decisions_op(
     // 1. `vault.grants.post` (POST /vault/grants)
     // -----------------------------------------------------------------------
     if op == "vault.grants.post" {
-      let req_id = match json_field_str(body, "request") {
+      let req_id = match station_common::json_str_field(body, "request") {
         Some(s) if s.length() > 0 => s
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request")))
+        _ => return vd_refused("no such request")
       }
       let row = match (vd.get_request)(ws, req_id) {
         Ok(Some(r)) => r
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request")))
+        Ok(None) => return vd_refused("no such request")
         Err(e) => return Some(Err(e))
       }
       if json_is_truthy(row.body, "save") {
-        return Some(Err(vault_err_json(409, "vault_refused", "a secret to keep is approved by POST vault/saves")))
+        return vd_refused("a secret to keep is approved by POST vault/saves")
       }
       if json_is_non_null(row.body, "browse") {
-        return Some(Err(vault_err_json(409, "vault_refused", "a browse request is approved by POST vault/browses")))
+        return vd_refused("a browse request is approved by POST vault/browses")
       }
       if json_is_non_null(row.body, "describe") {
-        return Some(Err(vault_err_json(409, "vault_refused", "a request to rename an item grants nothing: it is approved by POST vault/described")))
+        return vd_refused("a request to rename an item grants nothing: it is approved by POST vault/described")
       }
       if json_is_non_null(row.body, "remove") {
-        return Some(Err(vault_err_json(409, "vault_refused", "a request to delete an item grants nothing: it is approved by POST vault/removed")))
+        return vd_refused("a request to delete an item grants nothing: it is approved by POST vault/removed")
       }
-      if json_field_str(row.body, "vault") == Some("plain") {
-        return Some(Err(vault_err_json(409, "vault_refused", "plain-library requests are approved by POST vault/plain/grants")))
+      if station_common::json_str_field(row.body, "vault") == Some("plain") {
+        return vd_refused("plain-library requests are approved by POST vault/plain/grants")
       }
       if row.status != "pending" {
-        return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+        return vd_refused("the request is " + row.status)
       }
 
       if json_is_non_null(row.body, "cross") {
         // Cross-workspace personal secret grant
-        let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+        let r_owner = match station_common::json_str_field(row.body, "owner") {
+          Some(o) => station_common::ascii_lower(o)
+          None => ""
+        }
         if vd_lock_member_email(l, req.viewer.sub) != Some(r_owner) {
-          return Some(Err(vault_err_json(409, "vault_refused", "only the owner decides cross-workspace secret requests")))
+          return vd_refused("only the owner decides cross-workspace secret requests")
         }
         match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
           Some(err) => return Some(Err(err))
           None => ()
         }
-        let r_item = match json_field_str(row.body, "item") { Some(s) => s, None => "" }
-        let r_vault = match json_field_str(row.body, "vault") { Some(s) => s, None => "" }
+        let r_item = station_common::json_str_field(row.body, "item").unwrap_or("")
+        let r_vault = station_common::json_str_field(row.body, "vault").unwrap_or("")
         let cross_ws = match base_codec::json_get(row.body, "cross") {
-          Some(c) => match json_field_str(c, "workspace") { Some(s) => s, None => "" }
+          Some(c) => station_common::json_str_field(c, "workspace").unwrap_or("")
           None => ""
         }
         let (entry, entry_raw) = match (vd.get_cross_listing)(ws, row.session, r_item) {
           Ok(Some(e)) => e
-          Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "the cross-workspace secret is no longer listed for this chat")))
+          Ok(None) => return vd_refused("the cross-workspace secret is no longer listed for this chat")
           Err(e) => return Some(Err(e))
         }
-        let entry_owner = match json_field_str(entry, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
-        if entry_owner != r_owner || json_field_str(entry, "sourceWs") != Some(cross_ws) || json_field_str(entry, "vault") != Some(r_vault) {
-          return Some(Err(vault_err_json(409, "vault_refused", "the cross-workspace secret is no longer listed for this chat")))
+        let entry_owner = match station_common::json_str_field(entry, "owner") {
+          Some(o) => station_common::ascii_lower(o)
+          None => ""
+        }
+        if entry_owner != r_owner || station_common::json_str_field(entry, "sourceWs") != Some(cross_ws) || station_common::json_str_field(entry, "vault") != Some(r_vault) {
+          return vd_refused("the cross-workspace secret is no longer listed for this chat")
         }
         let entry_listing = match base_codec::json_get(entry, "listing") {
           Some(lj) => lj
-          None => return Some(Err(vault_err_json(409, "vault_refused", "the cross-workspace secret is no longer listed for this chat")))
+          None => return vd_refused("the cross-workspace secret is no longer listed for this chat")
         }
         let (grant_rec, g_scope, timeout_out) = match vd_prepare_encrypted_grant(
           l,
           row.body,
           body,
           entry_listing,
-          json_field_str(entry, "vaultLasts"),
+          station_common::json_str_field(entry, "vaultLasts"),
           None,
           Some(req.viewer.sub),
           Some(cross_ws),
@@ -2026,7 +1757,7 @@ pub fn dispatch_vault_decisions_op(
             whole_store.vault_held_meta.set(req_id, (next_body, body, None))
             vd_emit_request_event(events, next_body, now_ms)
             vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted", grant_rec_opt=Some(grant_rec)))
-            return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+            return Some(Ok(jok_json()))
           }
           Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
           Err(e) => return Some(Err(e))
@@ -2034,36 +1765,36 @@ pub fn dispatch_vault_decisions_op(
       }
 
       // Standard encrypted vault grant
-      let r_vault = match json_field_str(row.body, "vault") { Some(s) => s, None => "" }
-      let r_item = match json_field_str(row.body, "item") { Some(s) => s, None => "" }
+      let r_vault = station_common::json_str_field(row.body, "vault").unwrap_or("")
+      let r_item = station_common::json_str_field(row.body, "item").unwrap_or("")
       let v_snap = match vstore.vault_snapshot(ws, r_vault) {
         Ok(Some(s)) => s
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "the request's vault or item is gone")))
-        Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
+        Ok(None) => return vd_refused("the request's vault or item is gone")
+        Err(e) => return Some(Err(api_internal(e)))
       }
       let i_snap = match vstore.item_snapshot(ws, r_vault, r_item) {
         Ok(Some(s)) => s
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "the request's vault or item is gone")))
-        Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
+        Ok(None) => return vd_refused("the request's vault or item is gone")
+        Err(e) => return Some(Err(api_internal(e)))
       }
       let v_members = vd_form_str_arr(v_snap.value, "members")
-      if !vd_has_str(v_members, req.viewer.sub) {
-        return Some(Err(vault_err_json(409, "vault_refused", "only the vault's members decide its requests")))
+      if !str_arr_contains(v_members, req.viewer.sub) {
+        return vd_refused("only the vault's members decide its requests")
       }
       match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
         Some(err) => return Some(Err(err))
         None => ()
       }
       let item_base = station_rules_bridge::form_to_base(i_snap.value)
-      if json_field_bool(item_base, "deleted") == Some(true) {
-        return Some(Err(vault_err_json(409, "vault_refused", "the item is not one agents may ask for")))
+      if station_common::json_bool_field(item_base, "deleted") == Some(true) {
+        return vd_refused("the item is not one agents may ask for")
       }
       let item_listing = match base_codec::json_get(item_base, "listing") {
         Some(lj) => lj
-        None => return Some(Err(vault_err_json(409, "vault_refused", "the item is not one agents may ask for")))
+        None => return vd_refused("the item is not one agents may ask for")
       }
       let vault_base = station_rules_bridge::form_to_base(v_snap.value)
-      let vault_lasts = json_field_str(vault_base, "lasts")
+      let vault_lasts = station_common::json_str_field(vault_base, "lasts")
       let (grant_rec, g_scope, timeout_out) = match vd_prepare_encrypted_grant(
         l,
         row.body,
@@ -2107,7 +1838,7 @@ pub fn dispatch_vault_decisions_op(
           whole_store.vault_held_meta.set(req_id, (next_body, body, None))
           vd_emit_request_event(events, next_body, now_ms)
           vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted", grant_rec_opt=Some(grant_rec)))
-          return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+          return Some(Ok(jok_json()))
         }
         Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
         Err(e) => return Some(Err(e))
@@ -2118,20 +1849,20 @@ pub fn dispatch_vault_decisions_op(
     // 2. `vault.denials.post` (POST /vault/denials)
     // -----------------------------------------------------------------------
     if op == "vault.denials.post" {
-      let req_id = match json_field_str(body, "request") {
+      let req_id = match station_common::json_str_field(body, "request") {
         Some(s) if s.length() > 0 => s
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request")))
+        _ => return vd_refused("no such request")
       }
       let row = match (vd.get_request)(ws, req_id) {
         Ok(Some(r)) => r
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request")))
+        Ok(None) => return vd_refused("no such request")
         Err(e) => return Some(Err(e))
       }
-      if json_field_str(row.body, "vault") == Some("plain") {
-        return Some(Err(vault_err_json(409, "vault_refused", "plain-library requests are denied by POST vault/plain/denials")))
+      if station_common::json_str_field(row.body, "vault") == Some("plain") {
+        return vd_refused("plain-library requests are denied by POST vault/plain/denials")
       }
-      if vd_safe_int64(body, "v") != Some(1L) || json_field_str(body, "ws") != Some(l.ws) {
-        return Some(Err(vault_err_json(409, "vault_refused", "a refusal is {v: 1, ws, request, at, sig} of this workspace")))
+      if vd_safe_int64(body, "v") != Some(1L) || station_common::json_str_field(body, "ws") != Some(l.ws) {
+        return vd_refused("a refusal is {v: 1, ws, request, at, sig} of this workspace")
       }
       let d_form = station_rules_bridge::base_to_form(body)
       let sig_key = vd_sig_key_of(d_form)
@@ -2144,48 +1875,51 @@ pub fn dispatch_vault_decisions_op(
         // allow the owner's authenticated session to refuse a save/browse/cross request from any
         // of their signed-in app devices (even before this device joins their personal lock), while
         // still verifying the refusal signature and rejecting another member's lock key.
-        let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+        let r_owner = match station_common::json_str_field(row.body, "owner") {
+          Some(o) => station_common::ascii_lower(o)
+          None => ""
+        }
         if l.genesis == "" {
           if r_owner.length() == 0 || owner != r_owner {
-            return Some(Err(vault_err_json(409, "vault_refused", "only the person it is kept for decides it")))
+            return vd_refused("only the person it is kept for decides it")
           }
           match signer_opt {
-            Some((by_sub, _)) if by_sub != req.viewer.sub => return Some(Err(vault_err_json(409, "vault_refused", "a refusal is signed by one of their devices in the lock")))
+            Some((by_sub, _)) if by_sub != req.viewer.sub => return vd_refused("a refusal is signed by one of their devices in the lock")
             _ => ()
           }
         } else {
           if r_owner.length() == 0 || vd_lock_member_email(l, req.viewer.sub) != Some(r_owner) {
-            return Some(Err(vault_err_json(409, "vault_refused", "only the person it is kept for decides it")))
+            return vd_refused("only the person it is kept for decides it")
           }
           match signer_opt {
             Some((by_sub, _)) if by_sub == req.viewer.sub => ()
-            _ => return Some(Err(vault_err_json(409, "vault_refused", "a refusal is signed by one of their devices in the lock")))
+            _ => return vd_refused("a refusal is signed by one of their devices in the lock")
           }
         }
       } else {
-        let r_vault = match json_field_str(row.body, "vault") { Some(s) => s, None => "" }
+        let r_vault = station_common::json_str_field(row.body, "vault").unwrap_or("")
         let v_opt = match vstore.vault(ws, r_vault) {
           Ok(v) => v
-          Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
+          Err(e) => return Some(Err(api_internal(e)))
         }
         let v_members = match v_opt {
           Some(v) => vd_form_str_arr(v, "members")
-          None => return Some(Err(vault_err_json(409, "vault_refused", "only the vault's members decide its requests")))
+          None => return vd_refused("only the vault's members decide its requests")
         }
-        if !vd_has_str(v_members, req.viewer.sub) {
-          return Some(Err(vault_err_json(409, "vault_refused", "only the vault's members decide its requests")))
+        if !str_arr_contains(v_members, req.viewer.sub) {
+          return vd_refused("only the vault's members decide its requests")
         }
         match signer_opt {
-          Some((by_sub, _)) if vd_has_str(v_members, by_sub) => ()
+          Some((by_sub, _)) if str_arr_contains(v_members, by_sub) => ()
           None if l.genesis == "" => ()
-          _ => return Some(Err(vault_err_json(409, "vault_refused", "a refusal is signed by a vault member's device in the lock")))
+          _ => return vd_refused("a refusal is signed by a vault member's device in the lock")
         }
       }
       if !station_vault::record_signed_ok(d_form, VAULT_TAG_DENY, verify_fn=verify_fn) {
-        return Some(Err(vault_err_json(409, "vault_refused", "the refusal's signature is invalid")))
+        return vd_refused("the refusal's signature is invalid")
       }
       if row.status != "pending" {
-        return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+        return vd_refused("the request is " + row.status)
       }
       let next_body = json_obj_set(row.body, "status", Some(base_codec::json_str("denied")))
       let outcome = base_codec::json_obj([("status", base_codec::json_str("denied"))])
@@ -2209,7 +1943,7 @@ pub fn dispatch_vault_decisions_op(
           let _ = whole_store.vault_grants.revoke(req_id)
           vd_emit_request_event(events, next_body, now_ms)
           vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "denied"))
-          return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+          return Some(Ok(jok_json()))
         }
         Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
         Err(e) => return Some(Err(e))
@@ -2224,57 +1958,63 @@ pub fn dispatch_vault_decisions_op(
     // here so device-key rotation never rejects an already-committed item.
     // -----------------------------------------------------------------------
     if op == "vault.saves.post" {
-      let req_id = match json_field_str(body, "request") {
+      let req_id = match station_common::json_str_field(body, "request") {
         Some(s) if s.length() > 0 => s
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request to keep a secret in a vault")))
+        _ => return vd_refused("no such request to keep a secret in a vault")
       }
       let row = match (vd.get_request)(ws, req_id) {
         Ok(Some(r)) => r
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request to keep a secret in a vault")))
+        Ok(None) => return vd_refused("no such request to keep a secret in a vault")
         Err(e) => return Some(Err(e))
       }
-      if !json_is_truthy(row.body, "save") || json_field_str(row.body, "vault") == Some("plain") {
-        return Some(Err(vault_err_json(409, "vault_refused", "no such request to keep a secret in a vault")))
+      if !json_is_truthy(row.body, "save") || station_common::json_str_field(row.body, "vault") == Some("plain") {
+        return vd_refused("no such request to keep a secret in a vault")
       }
-      let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+      let r_owner = match station_common::json_str_field(row.body, "owner") {
+        Some(o) => station_common::ascii_lower(o)
+        None => ""
+      }
       if vd_lock_member_email(l, req.viewer.sub) != Some(r_owner) {
-        return Some(Err(vault_err_json(409, "vault_refused", "only the person it is kept for decides it")))
+        return vd_refused("only the person it is kept for decides it")
       }
       if row.status != "pending" {
-        return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+        return vd_refused("the request is " + row.status)
       }
       match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
         Some(err) => return Some(Err(err))
         None => ()
       }
-      let target_vault_id = match json_field_str(body, "vault") {
+      let target_vault_id = match station_common::json_str_field(body, "vault") {
         Some(s) if s.length() > 0 => s
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "no such vault of theirs here")))
+        _ => return vd_refused("no such vault of theirs here")
       }
       let v_snap = match vstore.vault_snapshot(ws, target_vault_id) {
         Ok(Some(s)) => s
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such vault of theirs here")))
-        Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
+        Ok(None) => return vd_refused("no such vault of theirs here")
+        Err(e) => return Some(Err(api_internal(e)))
       }
       let v_members = vd_form_str_arr(v_snap.value, "members")
-      if !vd_has_str(v_members, req.viewer.sub) {
-        return Some(Err(vault_err_json(409, "vault_refused", "no such vault of theirs here")))
+      if !str_arr_contains(v_members, req.viewer.sub) {
+        return vd_refused("no such vault of theirs here")
       }
-      let r_item = match json_field_str(row.body, "item") { Some(s) => s, None => "" }
+      let r_item = station_common::json_str_field(row.body, "item").unwrap_or("")
       let i_snap = match vstore.item_snapshot(ws, target_vault_id, r_item) {
         Ok(Some(s)) => s
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "the item is not in that vault here: bring its copy first")))
-        Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
+        Ok(None) => return vd_refused("the item is not in that vault here: bring its copy first")
+        Err(e) => return Some(Err(api_internal(e)))
       }
       let item_base = station_rules_bridge::form_to_base(i_snap.value)
       let save_name = match base_codec::json_get(row.body, "save") {
-        Some(s) => json_field_str(s, "name")
+        Some(s) => station_common::json_str_field(s, "name")
         None => None
       }
       let item_listing_opt = base_codec::json_get(item_base, "listing")
-      let item_listing_name = match item_listing_opt { Some(lj) => json_field_str(lj, "name"), None => None }
-      if json_field_bool(item_base, "deleted") == Some(true) || item_listing_name != save_name {
-        return Some(Err(vault_err_json(409, "vault_refused", "the item is not in that vault here: bring its copy first")))
+      let item_listing_name = match item_listing_opt {
+        Some(lj) => station_common::json_str_field(lj, "name")
+        None => None
+      }
+      if station_common::json_bool_field(item_base, "deleted") == Some(true) || item_listing_name != save_name {
+        return vd_refused("the item is not in that vault here: bring its copy first")
       }
       // Optional grant bundled with save (kept all the same if grant doesn't hold, 1:1 secrets.ts:2228)
       let mut bundled_grant : Option[station_vault::GrantRecord] = None
@@ -2284,7 +2024,7 @@ pub fn dispatch_vault_decisions_op(
           match item_listing_opt {
             Some(lj) => {
               let req_with_vault = json_obj_set(row.body, "vault", Some(base_codec::json_str(target_vault_id)))
-              let vault_lasts = json_field_str(station_rules_bridge::form_to_base(v_snap.value), "lasts")
+              let vault_lasts = station_common::json_str_field(station_rules_bridge::form_to_base(v_snap.value), "lasts")
               match vd_prepare_encrypted_grant(
                 l,
                 req_with_vault,
@@ -2345,7 +2085,7 @@ pub fn dispatch_vault_decisions_op(
           }
           vd_emit_request_event(events, next_body, now_ms)
           vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted", grant_rec_opt=bundled_grant))
-          return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+          return Some(Ok(jok_json()))
         }
         Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
         Err(e) => return Some(Err(e))
@@ -2357,57 +2097,57 @@ pub fn dispatch_vault_decisions_op(
     // Two-phase confirmation protocol: updated listing is already committed via `PUT /vault/items`.
     // -----------------------------------------------------------------------
     if op == "vault.described.post" {
-      let req_id = match json_field_str(body, "request") {
+      let req_id = match station_common::json_str_field(body, "request") {
         Some(s) if s.length() > 0 => s
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request to rename an item of a vault")))
+        _ => return vd_refused("no such request to rename an item of a vault")
       }
       let row = match (vd.get_request)(ws, req_id) {
         Ok(Some(r)) => r
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request to rename an item of a vault")))
+        Ok(None) => return vd_refused("no such request to rename an item of a vault")
         Err(e) => return Some(Err(e))
       }
       let want = match base_codec::json_get(row.body, "describe") {
         Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request to rename an item of a vault")))
+        _ => return vd_refused("no such request to rename an item of a vault")
       }
-      let r_vault = match json_field_str(row.body, "vault") { Some(s) => s, None => "" }
+      let r_vault = station_common::json_str_field(row.body, "vault").unwrap_or("")
       if r_vault == "plain" {
-        return Some(Err(vault_err_json(409, "vault_refused", "no such request to rename an item of a vault")))
+        return vd_refused("no such request to rename an item of a vault")
       }
       if row.status != "pending" {
-        return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+        return vd_refused("the request is " + row.status)
       }
       let v_snap = match vstore.vault_snapshot(ws, r_vault) {
         Ok(Some(s)) => s
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "only the vault's members decide its requests")))
-        Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
+        Ok(None) => return vd_refused("only the vault's members decide its requests")
+        Err(e) => return Some(Err(api_internal(e)))
       }
       let v_members = vd_form_str_arr(v_snap.value, "members")
-      if !vd_has_str(v_members, req.viewer.sub) {
-        return Some(Err(vault_err_json(409, "vault_refused", "only the vault's members decide its requests")))
+      if !str_arr_contains(v_members, req.viewer.sub) {
+        return vd_refused("only the vault's members decide its requests")
       }
       match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
         Some(err) => return Some(Err(err))
         None => ()
       }
-      let r_item = match json_field_str(row.body, "item") { Some(s) => s, None => "" }
+      let r_item = station_common::json_str_field(row.body, "item").unwrap_or("")
       let i_snap = match vstore.item_snapshot(ws, r_vault, r_item) {
         Ok(Some(s)) => s
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "the item does not say so here: bring its copy first")))
-        Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
+        Ok(None) => return vd_refused("the item does not say so here: bring its copy first")
+        Err(e) => return Some(Err(api_internal(e)))
       }
       let item_base = station_rules_bridge::form_to_base(i_snap.value)
-      let want_name = match json_field_str(want, "name") { Some(s) => s, None => "" }
-      let want_about = match json_field_str(want, "about") { Some(s) => s, None => "" }
+      let want_name = station_common::json_str_field(want, "name").unwrap_or("")
+      let want_about = station_common::json_str_field(want, "about").unwrap_or("")
       let cur_listing = match base_codec::json_get(item_base, "listing") {
         Some(lj) => lj
-        None => return Some(Err(vault_err_json(409, "vault_refused", "the item does not say so here: bring its copy first")))
+        None => return vd_refused("the item does not say so here: bring its copy first")
       }
-      let cur_about = match json_field_str(cur_listing, "about") { Some(s) => s, None => "" }
-      if json_field_bool(item_base, "deleted") == Some(true) ||
-      json_field_str(cur_listing, "name") != Some(want_name) ||
+      let cur_about = station_common::json_str_field(cur_listing, "about").unwrap_or("")
+      if station_common::json_bool_field(item_base, "deleted") == Some(true) ||
+      station_common::json_str_field(cur_listing, "name") != Some(want_name) ||
       cur_about != want_about {
-        return Some(Err(vault_err_json(409, "vault_refused", "the item does not say so here: bring its copy first")))
+        return vd_refused("the item does not say so here: bring its copy first")
       }
       let next_body = json_obj_set(row.body, "status", Some(base_codec::json_str("granted")))
       let outcome = base_codec::json_obj([("status", base_codec::json_str("granted"))])
@@ -2428,7 +2168,7 @@ pub fn dispatch_vault_decisions_op(
         Ok(true) => {
           vd_emit_request_event(events, next_body, now_ms)
           vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted"))
-          return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+          return Some(Ok(jok_json()))
         }
         Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
         Err(e) => return Some(Err(e))
@@ -2441,48 +2181,48 @@ pub fn dispatch_vault_decisions_op(
     // and we atomically re-verify vault + tombstoned/absent item inside the settlement write tx.
     // -----------------------------------------------------------------------
     if op == "vault.removed.post" {
-      let req_id = match json_field_str(body, "request") {
+      let req_id = match station_common::json_str_field(body, "request") {
         Some(s) if s.length() > 0 => s
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request to delete an item of a vault")))
+        _ => return vd_refused("no such request to delete an item of a vault")
       }
       let row = match (vd.get_request)(ws, req_id) {
         Ok(Some(r)) => r
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request to delete an item of a vault")))
+        Ok(None) => return vd_refused("no such request to delete an item of a vault")
         Err(e) => return Some(Err(e))
       }
       if !json_is_non_null(row.body, "remove") {
-        return Some(Err(vault_err_json(409, "vault_refused", "no such request to delete an item of a vault")))
+        return vd_refused("no such request to delete an item of a vault")
       }
-      let r_vault = match json_field_str(row.body, "vault") { Some(s) => s, None => "" }
+      let r_vault = station_common::json_str_field(row.body, "vault").unwrap_or("")
       if r_vault == "plain" {
-        return Some(Err(vault_err_json(409, "vault_refused", "no such request to delete an item of a vault")))
+        return vd_refused("no such request to delete an item of a vault")
       }
       if row.status != "pending" {
-        return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+        return vd_refused("the request is " + row.status)
       }
       let v_snap = match vstore.vault_snapshot(ws, r_vault) {
         Ok(Some(s)) => s
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "only the vault's members decide its requests")))
-        Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
+        Ok(None) => return vd_refused("only the vault's members decide its requests")
+        Err(e) => return Some(Err(api_internal(e)))
       }
       let v_members = vd_form_str_arr(v_snap.value, "members")
-      if !vd_has_str(v_members, req.viewer.sub) {
-        return Some(Err(vault_err_json(409, "vault_refused", "only the vault's members decide its requests")))
+      if !str_arr_contains(v_members, req.viewer.sub) {
+        return vd_refused("only the vault's members decide its requests")
       }
       match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
         Some(err) => return Some(Err(err))
         None => ()
       }
-      let r_item = match json_field_str(row.body, "item") { Some(s) => s, None => "" }
+      let r_item = station_common::json_str_field(row.body, "item").unwrap_or("")
       let i_snap_opt = match vstore.item_snapshot(ws, r_vault, r_item) {
         Ok(s) => s
-        Err(e) => return Some(Err(station_api::ApiError::new(500, e)))
+        Err(e) => return Some(Err(api_internal(e)))
       }
       let exp_item_body_opt : Option[String] = match i_snap_opt {
         Some(i_snap) => {
           let item_base = station_rules_bridge::form_to_base(i_snap.value)
-          if json_field_bool(item_base, "deleted") != Some(true) {
-            return Some(Err(vault_err_json(409, "vault_refused", "the item is not deleted here: bring its copy first")))
+          if station_common::json_bool_field(item_base, "deleted") != Some(true) {
+            return vd_refused("the item is not deleted here: bring its copy first")
           }
           Some(i_snap.body)
         }
@@ -2507,7 +2247,7 @@ pub fn dispatch_vault_decisions_op(
         Ok(true) => {
           vd_emit_request_event(events, next_body, now_ms)
           vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted"))
-          return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+          return Some(Ok(jok_json()))
         }
         Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
         Err(e) => return Some(Err(e))
@@ -2519,45 +2259,48 @@ pub fn dispatch_vault_decisions_op(
     // -----------------------------------------------------------------------
     if op == "vault.browses.post" {
       if vd_safe_int64(body, "v") != Some(1L) {
-        return Some(Err(vault_err_json(409, "vault_refused", "a browse answer is {v: 1, ws, request, items, at, sig}")))
+        return vd_refused("a browse answer is {v: 1, ws, request, items, at, sig}")
       }
-      let a_ws = match json_field_str(body, "ws") {
-        Some(s) => s
-        None => return Some(Err(vault_err_json(409, "vault_refused", "a browse answer is {v: 1, ws, request, items, at, sig}")))
+      let a_ws = match station_common::json_str_field(body, "ws") {
+        Some(v) => v
+        None => return vd_refused("a browse answer is {v: 1, ws, request, items, at, sig}")
       }
-      let req_id = match json_field_str(body, "request") {
+      let req_id = match station_common::json_str_field(body, "request") {
         Some(s) if s.length() > 0 => s
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "a browse answer is {v: 1, ws, request, items, at, sig}")))
+        _ => return vd_refused("a browse answer is {v: 1, ws, request, items, at, sig}")
       }
       let row = match (vd.get_request)(ws, req_id) {
         Ok(Some(r)) => r
-        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such cross-workspace browse request")))
+        Ok(None) => return vd_refused("no such cross-workspace browse request")
         Err(e) => return Some(Err(e))
       }
-      if !json_is_non_null(row.body, "browse") || json_field_str(row.body, "ws") != Some(a_ws) {
-        return Some(Err(vault_err_json(409, "vault_refused", "no such cross-workspace browse request")))
+      if !json_is_non_null(row.body, "browse") || station_common::json_str_field(row.body, "ws") != Some(a_ws) {
+        return vd_refused("no such cross-workspace browse request")
       }
       if row.status != "pending" {
-        return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+        return vd_refused("the request is " + row.status)
       }
       let raw_items = match base_codec::json_get(body, "items") {
         Some(base_codec::Json::Arr(xs)) if xs.length() >= 1 && xs.length() <= 500 => xs
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "items must contain 1 to 500 cross-workspace listings")))
+        _ => return vd_refused("items must contain 1 to 500 cross-workspace listings")
       }
       match vd_safe_int64(body, "at") {
         Some(_) => ()
-        None => return Some(Err(vault_err_json(409, "vault_refused", "at is unix seconds")))
+        None => return vd_refused("at is unix seconds")
       }
       // Cryptographic owner & signature check (fail-closed, 409 `vault_refused` 1:1 Node `vault-requests.ts:73`)
       let a_form = station_rules_bridge::base_to_form(body)
       let sig_key = vd_sig_key_of(a_form)
-      let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+      let r_owner = match station_common::json_str_field(row.body, "owner") {
+        Some(o) => station_common::ascii_lower(o)
+        None => ""
+      }
       match vault::signer_of(lv, sig_key) {
         Some((by_sub, _)) if by_sub == req.viewer.sub && vd_lock_member_email(l, req.viewer.sub) == Some(r_owner) => ()
-        _ => return Some(Err(vault_err_json(409, "vault_refused", "only the owner's device in the lock may answer a browse request")))
+        _ => return vd_refused("only the owner's device in the lock may answer a browse request")
       }
       if !station_vault::record_signed_ok(a_form, VAULT_TAG_BROWSE, verify_fn=verify_fn) {
-        return Some(Err(vault_err_json(409, "vault_refused", "the browse answer's signature is invalid")))
+        return vd_refused("the browse answer's signature is invalid")
       }
       match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
         Some(err) => return Some(Err(err))
@@ -2569,41 +2312,38 @@ pub fn dispatch_vault_decisions_op(
         let e = raw_items[i]
         match e {
           base_codec::Json::Obj(_) => ()
-          _ => return Some(Err(vault_err_json(409, "vault_refused", "each cross-workspace listing must be an object")))
+          _ => return vd_refused("each cross-workspace listing must be an object")
         }
-        let src_ws = match json_field_str(e, "sourceWs") {
+        let src_ws = match station_common::json_str_field(e, "sourceWs") {
           Some(s) if s.trim().length() > 0 && s != ws => s
-          _ => return Some(Err(vault_err_json(409, "vault_refused", "sourceWs must name another workspace")))
+          _ => return vd_refused("sourceWs must name another workspace")
         }
-        match json_field_str(e, "sourceWsName") {
+        match station_common::json_str_field(e, "sourceWsName") {
           Some(s) if s.trim().length() > 0 => ()
-          _ => return Some(Err(vault_err_json(409, "vault_refused", "sourceWsName is required")))
+          _ => return vd_refused("sourceWsName is required")
         }
-        match json_field_str(e, "vault") {
+        match station_common::json_str_field(e, "vault") {
           Some(s) if s.trim().length() > 0 => ()
-          _ => return Some(Err(vault_err_json(409, "vault_refused", "vault is required")))
+          _ => return vd_refused("vault is required")
         }
-        match json_field_str(e, "vaultName") {
+        match station_common::json_str_field(e, "vaultName") {
           Some(s) if s.trim().length() > 0 => ()
-          _ => return Some(Err(vault_err_json(409, "vault_refused", "vaultName is required")))
+          _ => return vd_refused("vaultName is required")
         }
-        let item_id = match json_field_str(e, "item") {
+        let item_id = match station_common::json_str_field(e, "item") {
           Some(s) if s.trim().length() > 0 => s
-          _ => return Some(Err(vault_err_json(409, "vault_refused", "item is required")))
+          _ => return vd_refused("item is required")
         }
         match base_codec::json_get(e, "vaultLasts") {
           None | Some(base_codec::Json::Null) => ()
           Some(base_codec::Json::Str(vl)) if is_valid_plain_scope(vl) => ()
-          _ => return Some(Err(vault_err_json(409, "vault_refused", "vaultLasts must be once, hour or chat")))
+          _ => return vd_refused("vaultLasts must be once, hour or chat")
         }
         let lj = match base_codec::json_get(e, "listing") {
           Some(x) => x
-          None => return Some(Err(vault_err_json(409, "vault_refused", "a listing is an object")))
+          None => return vd_refused("a listing is an object")
         }
-        match vd_validate_listing(lj) {
-          Some(why) => return Some(Err(vault_err_json(409, "vault_refused", why)))
-          None => ()
-        }
+        match vd_validate_listing(lj) { Some(why) => return vd_refused(why), None => () }
         ws_seen.set(src_ws, true)
         let stored_e = if r_owner.length() > 0 { json_obj_set(e, "owner", Some(base_codec::json_str(r_owner))) } else { e }
         checked.push((item_id, stored_e))
@@ -2643,7 +2383,7 @@ pub fn dispatch_vault_decisions_op(
         Ok(true) => {
           vd_emit_request_event(events, next_body, now_ms)
           vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted", browse_items=Some(checked)))
-          return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+          return Some(Ok(jok_json()))
         }
         Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
         Err(e) => return Some(Err(e))
@@ -2659,89 +2399,98 @@ pub fn dispatch_vault_decisions_op(
   // 7. `vault.plain.grants.post` (POST /vault/plain/grants)
   // -------------------------------------------------------------------------
   if op == "vault.plain.grants.post" {
-    let req_id = match json_field_str(body, "request") {
+    let req_id = match station_common::json_str_field(body, "request") {
       Some(s) if s.length() > 0 => s
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request of the plain library")))
+      _ => return vd_refused("no such request of the plain library")
     }
     let row = match (vd.get_request)(ws, req_id) {
       Ok(Some(r)) => r
-      Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request of the plain library")))
+      Ok(None) => return vd_refused("no such request of the plain library")
       Err(e) => return Some(Err(e))
     }
-    if json_field_str(row.body, "vault") != Some("plain") {
-      return Some(Err(vault_err_json(409, "vault_refused", "no such request of the plain library")))
+    if station_common::json_str_field(row.body, "vault") != Some("plain") {
+      return vd_refused("no such request of the plain library")
     }
     if json_is_truthy(row.body, "save") {
-      return Some(Err(vault_err_json(409, "vault_refused", "a secret to keep is approved by POST vault/plain/saves")))
+      return vd_refused("a secret to keep is approved by POST vault/plain/saves")
     }
     if json_is_non_null(row.body, "describe") {
-      return Some(Err(vault_err_json(409, "vault_refused", "a request to rename an item grants nothing: it is approved by POST vault/plain/described")))
+      return vd_refused("a request to rename an item grants nothing: it is approved by POST vault/plain/described")
     }
     if json_is_non_null(row.body, "remove") {
-      return Some(Err(vault_err_json(409, "vault_refused", "a request to delete an item grants nothing: it is approved by POST vault/plain/removed")))
+      return vd_refused("a request to delete an item grants nothing: it is approved by POST vault/plain/removed")
     }
     if row.status != "pending" {
-      return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+      return vd_refused("the request is " + row.status)
     }
-    let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+    let r_owner = match station_common::json_str_field(row.body, "owner") {
+      Some(o) => station_common::ascii_lower(o)
+      None => ""
+    }
     if r_owner != owner {
-      return Some(Err(vault_err_json(409, "vault_refused", "only the item's owner decides its requests")))
+      return vd_refused("only the item's owner decides its requests")
     }
     if lock_state.is_some() {
-      return Some(Err(vault_err_json(409, "vault_refused", "plain-library secrets are moved into the encrypted vault, not given out")))
+      return vd_refused("plain-library secrets are moved into the encrypted vault, not given out")
     }
     match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
       Some(err) => return Some(Err(err))
       None => ()
     }
-    let r_item = match json_field_str(row.body, "item") { Some(s) => s, None => "" }
-    let r_mode = match json_field_str(row.body, "mode") { Some(s) => s, None => "" }
+    let r_item = station_common::json_str_field(row.body, "item").unwrap_or("")
+    let r_mode = station_common::json_str_field(row.body, "mode").unwrap_or("")
     let (item_j, item_raw) = match (vd.get_plain_item_snapshot)(ws, r_item) {
       Ok(Some(p)) => p
-      Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "the item is gone, or not one agents may ask for")))
+      Ok(None) => return vd_refused("the item is gone, or not one agents may ask for")
       Err(e) => return Some(Err(e))
     }
-    let item_owner = match json_field_str(item_j, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
-    let item_listing = match base_codec::json_get(item_j, "listing") {
-      Some(lj) if item_owner == owner && json_field_bool(item_j, "deleted") != Some(true) => lj
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "the item is gone, or not one agents may ask for")))
+    let item_owner = match station_common::json_str_field(item_j, "owner") {
+      Some(o) => station_common::ascii_lower(o)
+      None => ""
     }
-    let g_scope = match json_field_str(body, "scope") {
+    let item_listing = match base_codec::json_get(item_j, "listing") {
+      Some(lj) if item_owner == owner && station_common::json_bool_field(item_j, "deleted") != Some(true) => lj
+      _ => return vd_refused("the item is gone, or not one agents may ask for")
+    }
+    let g_scope = match station_common::json_str_field(body, "scope") {
       Some(s) if is_valid_plain_scope(s) => s
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "scope is once, hour or chat")))
+      _ => return vd_refused("scope is once, hour or chat")
     }
     let max_sec = match vd_scope_lasts_sec(g_scope) {
       Some(ms) => ms
-      None => return Some(Err(vault_err_json(409, "vault_refused", "scope is once, hour or chat")))
+      None => return vd_refused("scope is once, hour or chat")
     }
     let req_has_timeout = json_is_non_null(row.body, "timeout")
     let d_timeout_opt = base_codec::json_get(body, "timeout")
     if req_has_timeout && g_scope != "once" && (d_timeout_opt is None || d_timeout_opt is Some(base_codec::Json::Null)) {
-      return Some(Err(vault_err_json(409, "vault_refused", "this request needs an approval with its timeout; update the app")))
+      return vd_refused("this request needs an approval with its timeout; update the app")
     }
     let parsed_timeout = match vd_validate_timeout_obj(d_timeout_opt, g_scope, max_sec, None) {
       Ok(t) => t
-      Err(msg) => return Some(Err(vault_err_json(409, "vault_refused", msg)))
+      Err(msg) => return vd_refused(msg)
     }
     let owner_lasts = match (vp.get_lasts)(ws, owner) {
       Ok(Some((l, _))) => Some(l)
       Ok(None) => None
       Err(e) => return Some(Err(e))
     }
-    let eff_lasts = match json_field_str(item_listing, "lasts") { Some(l) => Some(l), None => owner_lasts }
+    let eff_lasts = match station_common::json_str_field(item_listing, "lasts") {
+      Some(l) => Some(l)
+      None => owner_lasts
+    }
     if !vd_allows_scope(eff_lasts, g_scope) {
       let l_str = match eff_lasts { Some(s) => s, None => "chat" }
-      return Some(Err(vault_err_json(409, "vault_refused", "the item is granted for " + l_str + " at most")))
+      return vd_refused("the item is granted for " + l_str + " at most")
     }
     let listing_modes = match vd_str_arr(item_listing, "modes") { Some(ms) => ms, None => [] }
     if r_mode == "browse" {
-      return Some(Err(vault_err_json(409, "vault_refused", "browse requests cannot be granted")))
+      return vd_refused("browse requests cannot be granted")
     }
     if r_mode == "browser" {
       return Some(Err(station_api::ApiError::new(501, "browser sign-in delivery is not yet wired on Pion station (Wave 17E)")))
     }
-    if !vd_has_str(listing_modes, r_mode) {
-      return Some(Err(vault_err_json(409, "vault_refused", "the item is not given by " + r_mode)))
+    if !str_arr_contains(listing_modes, r_mode) {
+      return vd_refused("the item is not given by " + r_mode)
     }
     let listing_hosts = match vd_str_arr(item_listing, "hosts") { Some(hs) => hs, None => [] }
     let grant_hosts = if vd_hosted(r_mode) {
@@ -2750,25 +2499,25 @@ pub fn dispatch_vault_decisions_op(
       []
     }
     if !vd_hosts_subset_ok(grant_hosts, listing_hosts) {
-      return Some(Err(vault_err_json(409, "vault_refused", "the hosts are not all the item's")))
+      return vd_refused("the hosts are not all the item's")
     }
     if r_mode == "proxy" && grant_hosts.length() == 0 {
-      return Some(Err(vault_err_json(409, "vault_refused", "given through the proxy, it names its hosts")))
+      return vd_refused("given through the proxy, it names its hosts")
     }
     if r_mode == "browser" && grant_hosts.length() == 0 {
-      return Some(Err(vault_err_json(409, "vault_refused", "a sign-in's grant names its sites")))
+      return vd_refused("a sign-in's grant names its sites")
     }
     let secret = match vd_parse_vault_secret(item_j) {
       Some(s) => s
-      None => return Some(Err(vault_err_json(409, "vault_refused", "the item has no value to use")))
+      None => return vd_refused("the item has no value to use")
     }
     let dmode = match station_vault::DeliveryMode::parse(r_mode) {
       Some(m) => m
-      None => return Some(Err(vault_err_json(409, "vault_refused", "unsupported delivery mode")))
+      None => return vd_refused("unsupported delivery mode")
     }
     let gscope = match station_vault::GrantScope::parse(g_scope) {
       Some(s) => s
-      None => return Some(Err(vault_err_json(409, "vault_refused", "scope is once, hour or chat")))
+      None => return vd_refused("scope is once, hour or chat")
     }
     let exp_sec = match parsed_timeout {
       Some((_, secs)) => now_sec + secs
@@ -2787,7 +2536,7 @@ pub fn dispatch_vault_decisions_op(
       ("vault", base_codec::json_str("plain")),
       ("item", base_codec::json_str(r_item)),
       ("mode", base_codec::json_str(r_mode)),
-      ("hosts", json_str_array(grant_hosts)),
+      ("hosts", jstr_arr(grant_hosts)),
       ("scope", base_codec::json_str(g_scope)),
       ("exp", base_codec::json_int64(exp_sec)),
       ("at", base_codec::json_int64(now_sec)),
@@ -2815,7 +2564,7 @@ pub fn dispatch_vault_decisions_op(
       mode: dmode,
       grant_scope: gscope,
       hosts: grant_hosts,
-      env_var: json_field_str(item_listing, "env"),
+      env_var: station_common::json_str_field(item_listing, "env"),
       secret: secret,
       expires_sec: exp_sec,
       idle_sec: idle_sec,
@@ -2825,7 +2574,7 @@ pub fn dispatch_vault_decisions_op(
     // P1-3: Validate `GrantRecord` BEFORE SQLite commit so post-commit memory publication cannot fail.
     match station_vault::GrantStore::validate_grant(grant_rec, now_sec) {
       Ok(_) => ()
-      Err(msg) => return Some(Err(vault_err_json(409, "vault_refused", msg)))
+      Err(msg) => return vd_refused(msg)
     }
     match (vd.settle_request_tx)(
       ws,
@@ -2839,14 +2588,14 @@ pub fn dispatch_vault_decisions_op(
       "granted",
       "",
       now_sec,
-      VaultSettleEffect::PutPlainGrant(r_item, item_raw, owner, json_field_str(item_listing, "lasts"), g_scope, row.session, persisted_grant_body),
+      VaultSettleEffect::PutPlainGrant(r_item, item_raw, owner, station_common::json_str_field(item_listing, "lasts"), g_scope, row.session, persisted_grant_body),
     ) {
       Ok(true) => {
         let _ = whole_store.register_vault_grant(grant_rec, now_sec)
         whole_store.vault_held_meta.set(req_id, (next_body, base_codec::json_obj(grant_meta_fs), None))
         vd_emit_request_event(events, next_body, now_ms)
         vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted", grant_rec_opt=Some(grant_rec)))
-        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+        return Some(Ok(jok_json()))
       }
       Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
       Err(e) => return Some(Err(e))
@@ -2857,24 +2606,27 @@ pub fn dispatch_vault_decisions_op(
   // 8. `vault.plain.denials.post` (POST /vault/plain/denials)
   // -------------------------------------------------------------------------
   if op == "vault.plain.denials.post" {
-    let req_id = match json_field_str(body, "request") {
+    let req_id = match station_common::json_str_field(body, "request") {
       Some(s) if s.length() > 0 => s
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request of the plain library")))
+      _ => return vd_refused("no such request of the plain library")
     }
     let row = match (vd.get_request)(ws, req_id) {
       Ok(Some(r)) => r
-      Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request of the plain library")))
+      Ok(None) => return vd_refused("no such request of the plain library")
       Err(e) => return Some(Err(e))
     }
-    if json_field_str(row.body, "vault") != Some("plain") {
-      return Some(Err(vault_err_json(409, "vault_refused", "no such request of the plain library")))
+    if station_common::json_str_field(row.body, "vault") != Some("plain") {
+      return vd_refused("no such request of the plain library")
     }
-    let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+    let r_owner = match station_common::json_str_field(row.body, "owner") {
+      Some(o) => station_common::ascii_lower(o)
+      None => ""
+    }
     if r_owner != owner {
-      return Some(Err(vault_err_json(409, "vault_refused", "only the item's owner decides its requests")))
+      return vd_refused("only the item's owner decides its requests")
     }
     if row.status != "pending" {
-      return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+      return vd_refused("the request is " + row.status)
     }
     let next_body = json_obj_set(row.body, "status", Some(base_codec::json_str("denied")))
     let outcome = base_codec::json_obj([("status", base_codec::json_str("denied"))])
@@ -2897,7 +2649,7 @@ pub fn dispatch_vault_decisions_op(
         let _ = whole_store.vault_grants.revoke(req_id)
         vd_emit_request_event(events, next_body, now_ms)
         vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "denied"))
-        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+        return Some(Ok(jok_json()))
       }
       Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
       Err(e) => return Some(Err(e))
@@ -2908,47 +2660,50 @@ pub fn dispatch_vault_decisions_op(
   // 9. `vault.plain.saves.post` (POST /vault/plain/saves)
   // -------------------------------------------------------------------------
   if op == "vault.plain.saves.post" {
-    let req_id = match json_field_str(body, "request") {
+    let req_id = match station_common::json_str_field(body, "request") {
       Some(s) if s.length() > 0 => s
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request to keep a secret")))
+      _ => return vd_refused("no such request to keep a secret")
     }
     let row = match (vd.get_request)(ws, req_id) {
       Ok(Some(r)) => r
-      Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request to keep a secret")))
+      Ok(None) => return vd_refused("no such request to keep a secret")
       Err(e) => return Some(Err(e))
     }
     let save_obj = match base_codec::json_get(row.body, "save") {
       Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request to keep a secret")))
+      _ => return vd_refused("no such request to keep a secret")
     }
-    if json_field_str(row.body, "vault") != Some("plain") {
-      return Some(Err(vault_err_json(409, "vault_refused", "no such request to keep a secret")))
+    if station_common::json_str_field(row.body, "vault") != Some("plain") {
+      return vd_refused("no such request to keep a secret")
     }
-    let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+    let r_owner = match station_common::json_str_field(row.body, "owner") {
+      Some(o) => station_common::ascii_lower(o)
+      None => ""
+    }
     if r_owner != owner {
-      return Some(Err(vault_err_json(409, "vault_refused", "only the person it is kept for decides it")))
+      return vd_refused("only the person it is kept for decides it")
     }
     if lock_state.is_some() {
-      return Some(Err(vault_err_json(409, "vault_refused", "secrets now go into the encrypted vault")))
+      return vd_refused("secrets now go into the encrypted vault")
     }
     if row.status != "pending" {
-      return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+      return vd_refused("the request is " + row.status)
     }
     match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
       Some(err) => return Some(Err(err))
       None => ()
     }
-    let kind = match json_field_str(save_obj, "kind") { Some(s) => s, None => "" }
-    let name = match json_field_str(save_obj, "name") { Some(s) => s, None => "" }
+    let kind = station_common::json_str_field(save_obj, "kind").unwrap_or("")
+    let name = station_common::json_str_field(save_obj, "name").unwrap_or("")
     let modes = match vd_str_arr(save_obj, "modes") { Some(ms) => ms, None => [] }
     let hosts = match vd_str_arr(save_obj, "hosts") { Some(hs) => hs, None => [] }
-    let about = match json_field_str(save_obj, "about") { Some(s) => s, None => "" }
-    let env_opt = json_field_str(save_obj, "env")
-    let is_typed = json_field_bool(save_obj, "typed") == Some(true)
+    let about = station_common::json_str_field(save_obj, "about").unwrap_or("")
+    let env_opt = station_common::json_str_field(save_obj, "env")
+    let is_typed = station_common::json_bool_field(save_obj, "typed") == Some(true)
     let fields_map = if is_typed {
       match vd_validate_typed_fields(kind, base_codec::json_get(body, "fields")) {
         Some(m) => m
-        None => return Some(Err(vault_err_json(409, "vault_refused", "this secret is typed in on its card, and sent with its fields")))
+        None => return vd_refused("this secret is typed in on its card, and sent with its fields")
       }
     } else {
       match (vd.get_unsaved_fields)(req_id) {
@@ -2956,12 +2711,12 @@ pub fn dispatch_vault_decisions_op(
         None => return Some(Err(vault_err_json(409, "vault_refused", "the secret is gone (the station restarted): the agent asks again")))
       }
     }
-    let item_id = match json_field_str(row.body, "item") { Some(s) => s, None => "" }
+    let item_id = station_common::json_str_field(row.body, "item").unwrap_or("")
     let listing_fs : Array[(String, base_codec::Json)] = [
       ("name", base_codec::json_str(name)),
       ("kind", base_codec::json_str(kind)),
-      ("modes", json_str_array(modes)),
-      ("hosts", json_str_array(hosts)),
+      ("modes", jstr_arr(modes)),
+      ("hosts", jstr_arr(hosts)),
     ]
     match env_opt { Some(e) if e.length() > 0 => listing_fs.push(("env", base_codec::json_str(e))), _ => () }
     if about.length() > 0 {
@@ -2980,12 +2735,12 @@ pub fn dispatch_vault_decisions_op(
       ("at", base_codec::json_int64(now_sec)),
     ])
     match (vd.get_plain_item_snapshot)(ws, item_id) {
-      Ok(Some(_)) => return Some(Err(vault_err_json(409, "vault_refused", "the item is there already")))
+      Ok(Some(_)) => return vd_refused("the item is there already")
       Ok(None) => ()
       Err(e) => return Some(Err(e))
     }
     match validate_plain_item(None, next_item, owner) {
-      Some(why) => return Some(Err(vault_err_json(409, "vault_refused", why)))
+      Some(why) => return vd_refused(why)
       None => ()
     }
     let owner_lasts = match (vp.get_lasts)(ws, owner) {
@@ -3005,7 +2760,7 @@ pub fn dispatch_vault_decisions_op(
       ("vault", base_codec::json_str("plain")),
       ("item", base_codec::json_str(item_id)),
       ("mode", base_codec::json_str(first_mode)),
-      ("hosts", json_str_array(grant_hosts)),
+      ("hosts", jstr_arr(grant_hosts)),
       ("scope", base_codec::json_str(auto_scope)),
       ("exp", base_codec::json_int64(exp_sec)),
       ("at", base_codec::json_int64(now_sec)),
@@ -3088,7 +2843,7 @@ pub fn dispatch_vault_decisions_op(
         vd_emit_plain_event(events, next_item, now_ms)
         vd_emit_request_event(events, next_body, now_ms)
         vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted", grant_rec_opt=prepped_grant))
-        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+        return Some(Ok(jok_json()))
       }
       Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
       Err(e) => return Some(Err(e))
@@ -3099,49 +2854,52 @@ pub fn dispatch_vault_decisions_op(
   // 10. `vault.plain.described.post` (POST /vault/plain/described)
   // -------------------------------------------------------------------------
   if op == "vault.plain.described.post" {
-    let req_id = match json_field_str(body, "request") {
+    let req_id = match station_common::json_str_field(body, "request") {
       Some(s) if s.length() > 0 => s
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request to rename an item of the plain library")))
+      _ => return vd_refused("no such request to rename an item of the plain library")
     }
     let row = match (vd.get_request)(ws, req_id) {
       Ok(Some(r)) => r
-      Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request to rename an item of the plain library")))
+      Ok(None) => return vd_refused("no such request to rename an item of the plain library")
       Err(e) => return Some(Err(e))
     }
     let want = match base_codec::json_get(row.body, "describe") {
       Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request to rename an item of the plain library")))
+      _ => return vd_refused("no such request to rename an item of the plain library")
     }
-    if json_field_str(row.body, "vault") != Some("plain") {
-      return Some(Err(vault_err_json(409, "vault_refused", "no such request to rename an item of the plain library")))
+    if station_common::json_str_field(row.body, "vault") != Some("plain") {
+      return vd_refused("no such request to rename an item of the plain library")
     }
-    let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+    let r_owner = match station_common::json_str_field(row.body, "owner") {
+      Some(o) => station_common::ascii_lower(o)
+      None => ""
+    }
     if r_owner != owner {
-      return Some(Err(vault_err_json(409, "vault_refused", "only the item's owner decides its requests")))
+      return vd_refused("only the item's owner decides its requests")
     }
     if lock_state.is_some() {
-      return Some(Err(vault_err_json(409, "vault_refused", "the item is in the encrypted vault, changed by the app")))
+      return vd_refused("the item is in the encrypted vault, changed by the app")
     }
     if row.status != "pending" {
-      return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+      return vd_refused("the request is " + row.status)
     }
     match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
       Some(err) => return Some(Err(err))
       None => ()
     }
-    let item_id = match json_field_str(row.body, "item") { Some(s) => s, None => "" }
+    let item_id = station_common::json_str_field(row.body, "item").unwrap_or("")
     let (prev, prev_raw) = match (vd.get_plain_item_snapshot)(ws, item_id) {
       Ok(Some(p)) => p
-      Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "the item is gone, or not one agents may ask for")))
+      Ok(None) => return vd_refused("the item is gone, or not one agents may ask for")
       Err(e) => return Some(Err(e))
     }
     let prev_listing = match base_codec::json_get(prev, "listing") {
-      Some(lj) if json_field_str(prev, "owner") == Some(owner) && json_field_bool(prev, "deleted") != Some(true) => lj
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "the item is gone, or not one agents may ask for")))
+      Some(lj) if station_common::json_str_field(prev, "owner") == Some(owner) && station_common::json_bool_field(prev, "deleted") != Some(true) => lj
+      _ => return vd_refused("the item is gone, or not one agents may ask for")
     }
-    let want_name = match json_field_str(want, "name") { Some(s) => s, None => "" }
-    let want_about = match json_field_str(want, "about") { Some(s) => s, None => "" }
-    let next_ver = match admin_json_num_field(prev, "version") { Some(d) => d.to_int() + 1, None => 1 }
+    let want_name = station_common::json_str_field(want, "name").unwrap_or("")
+    let want_about = station_common::json_str_field(want, "about").unwrap_or("")
+    let next_ver = match jnum_field(prev, "version") { Some(d) => d.to_int() + 1, None => 1 }
     let next_listing = json_obj_set(
       json_obj_set(prev_listing, "name", Some(base_codec::json_str(want_name))),
       "about",
@@ -3165,7 +2923,7 @@ pub fn dispatch_vault_decisions_op(
       Some(base_codec::json_int64(now_sec)),
     )
     match validate_plain_item(Some(prev), next_item, owner) {
-      Some(why) => return Some(Err(vault_err_json(409, "vault_refused", why)))
+      Some(why) => return vd_refused(why)
       None => ()
     }
     let next_body = json_obj_set(row.body, "status", Some(base_codec::json_str("granted")))
@@ -3188,7 +2946,7 @@ pub fn dispatch_vault_decisions_op(
         vd_emit_plain_event(events, next_item, now_ms)
         vd_emit_request_event(events, next_body, now_ms)
         vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted"))
-        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+        return Some(Ok(jok_json()))
       }
       Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
       Err(e) => return Some(Err(e))
@@ -3199,40 +2957,43 @@ pub fn dispatch_vault_decisions_op(
   // 11. `vault.plain.removed.post` (POST /vault/plain/removed)
   // -------------------------------------------------------------------------
   if op == "vault.plain.removed.post" {
-    let req_id = match json_field_str(body, "request") {
+    let req_id = match station_common::json_str_field(body, "request") {
       Some(s) if s.length() > 0 => s
-      _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request to delete an item of the plain library")))
+      _ => return vd_refused("no such request to delete an item of the plain library")
     }
     let row = match (vd.get_request)(ws, req_id) {
       Ok(Some(r)) => r
-      Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request to delete an item of the plain library")))
+      Ok(None) => return vd_refused("no such request to delete an item of the plain library")
       Err(e) => return Some(Err(e))
     }
-    if !json_is_non_null(row.body, "remove") || json_field_str(row.body, "vault") != Some("plain") {
-      return Some(Err(vault_err_json(409, "vault_refused", "no such request to delete an item of the plain library")))
+    if !json_is_non_null(row.body, "remove") || station_common::json_str_field(row.body, "vault") != Some("plain") {
+      return vd_refused("no such request to delete an item of the plain library")
     }
-    let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+    let r_owner = match station_common::json_str_field(row.body, "owner") {
+      Some(o) => station_common::ascii_lower(o)
+      None => ""
+    }
     if r_owner != owner {
-      return Some(Err(vault_err_json(409, "vault_refused", "only the item's owner decides its requests")))
+      return vd_refused("only the item's owner decides its requests")
     }
     if row.status != "pending" {
-      return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+      return vd_refused("the request is " + row.status)
     }
     match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
       Some(err) => return Some(Err(err))
       None => ()
     }
-    let item_id = match json_field_str(row.body, "item") { Some(s) => s, None => "" }
+    let item_id = station_common::json_str_field(row.body, "item").unwrap_or("")
     let (prev, prev_raw) = match (vd.get_plain_item_snapshot)(ws, item_id) {
       Ok(Some(p)) => p
-      Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "the item is gone already")))
+      Ok(None) => return vd_refused("the item is gone already")
       Err(e) => return Some(Err(e))
     }
-    if json_field_str(prev, "owner") != Some(owner) || json_field_bool(prev, "deleted") == Some(true) {
-      return Some(Err(vault_err_json(409, "vault_refused", "the item is gone already")))
+    if station_common::json_str_field(prev, "owner") != Some(owner) || station_common::json_bool_field(prev, "deleted") == Some(true) {
+      return vd_refused("the item is gone already")
     }
-    let next_ver = match admin_json_num_field(prev, "version") { Some(d) => d.to_int() + 1, None => 1 }
-    let kind = match json_field_str(prev, "kind") { Some(k) => k, None => "token" }
+    let next_ver = match jnum_field(prev, "version") { Some(d) => d.to_int() + 1, None => 1 }
+    let kind = station_common::json_str_field(prev, "kind").unwrap_or("token")
     let next_item = base_codec::json_obj([
       ("ws", base_codec::json_str(ws)),
       ("id", base_codec::json_str(item_id)),
@@ -3246,7 +3007,7 @@ pub fn dispatch_vault_decisions_op(
       ("deleted", base_codec::json_bool(true)),
     ])
     match validate_plain_item(Some(prev), next_item, owner) {
-      Some(why) => return Some(Err(vault_err_json(409, "vault_refused", why)))
+      Some(why) => return vd_refused(why)
       None => ()
     }
     let next_body = json_obj_set(row.body, "status", Some(base_codec::json_str("granted")))
@@ -3269,7 +3030,7 @@ pub fn dispatch_vault_decisions_op(
         vd_emit_plain_event(events, next_item, now_ms)
         vd_emit_request_event(events, next_body, now_ms)
         vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "granted"))
-        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+        return Some(Ok(jok_json()))
       }
       Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
       Err(e) => return Some(Err(e))
@@ -3279,462 +3040,6 @@ pub fn dispatch_vault_decisions_op(
   None
 }
 
-// ---------------------------------------------------------------------------
-// Real SQLite End-to-End Smoke Test (called by `--smoke-vault-sqlite`)
-// ---------------------------------------------------------------------------
-
-pub fn run_vault_decisions_sqlite_selftest() -> Result[Unit, String] {
-  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-  let tmp_dir = nodepath::join(
-    sep,
-    [station_sys::tmpdir(), "stillfail-vault-dec-smoke-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()],
-  )
-  let _ = station_sys::mkdir_mode(tmp_dir, 448)
-  let ws = "ws_smoke_dec"
-  let now_ms = 1700000000000L
-  let now_sec = now_ms / 1000L
-  let store = WholeStore::new_pre_handover_with_sep(tmp_dir, sep)
-  match store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
-    Ok(_) => ()
-    Err(e) => return Err("open_primary failed: " + e)
-  }
-  let st = match store.require_open() {
-    Ok(s) => s
-    Err(e) => {
-      store.close()
-      return Err("require_open failed: " + e)
-    }
-  }
-  // Ensure schema & verify new `vault_requests` indexes exist in `sqlite_master`
-  match ensure_vault_plain_schema(st.db) {
-    Ok(_) => ()
-    Err(e) => {
-      store.close()
-      return Err("ensure_vault_plain_schema failed: " + e.message)
-    }
-  }
-  match st.db.first(
-    "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'index' AND name IN ('vault_requests_ws_status_id', 'vault_requests_ws_owner', 'vault_requests_ws_vault')",
-    [],
-  ) {
-    Ok(Some(row)) => match row.get("cnt") {
-      Some(base_codec::Json::Num(n, _)) if n.to_int() == 3 => ()
-      _ => {
-        store.close()
-        return Err("missing vault_requests indexes in sqlite_master")
-      }
-    }
-    _ => {
-      store.close()
-      return Err("failed querying sqlite_master for vault_requests indexes")
-    }
-  }
-  // Create a live session row so `is_session_ended` sees an active chat
-  match st.db.run(
-    "INSERT INTO sessions (key, connect, scope, runtime, profile, model, workspace, token, cwd, ws, created_at, last_active_at) VALUES ('s-smoke', 'chat', 'chat', 'claude', 'default', 'opus', '/tmp', 'tok-smoke', '/tmp', ?1, ?2, ?2)",
-    [base_codec::json_str(ws), sql_db::int64_to_json(now_ms)],
-  ) {
-    Ok(_) => ()
-    Err(e) => {
-      store.close()
-      return Err("insert session failed: " + e.message)
-    }
-  }
-
-  let vp = VaultPlainStorePort::production(store)
-  let vd = VaultDecisionsPort::production(store)
-  let events = station_api::EventsHub::new("st-smoke", station_api::EventKeeps::default())
-  let hooks = WholeApiRuntimeHooks::new()
-  hooks.read_only_handover_cell[0] = false
-  let notices : Array[String] = []
-  hooks.on_vault_decision_notify = Some(fn(_sess : String, msg : String) -> Unit { notices.push(msg) })
-  let mut port = WholeApiRuntimePort::in_memory()
-  port = WholeApiRuntimePort::{
-    os_name: port.os_name,
-    random_hex: port.random_hex,
-    random_hex_checked: port.random_hex_checked,
-    machine_stats: port.machine_stats,
-    process_usage: port.process_usage,
-    running_on_runtime: port.running_on_runtime,
-    changed_threads: port.changed_threads,
-    changed_sessions: port.changed_sessions,
-    thread_letters: port.thread_letters,
-    session_exists_info: port.session_exists_info,
-    project_rename: port.project_rename,
-    handed_stations: port.handed_stations,
-    create_thread_session: port.create_thread_session,
-    archive_session: port.archive_session,
-    unarchive_session: port.unarchive_session,
-    update_session_field: port.update_session_field,
-    archive_thread: port.archive_thread,
-    set_thread_title: port.set_thread_title,
-    read_adopted_output: port.read_adopted_output,
-    get_stars: port.get_stars,
-    put_stars: port.put_stars,
-    get_progress: port.get_progress,
-    put_progress: port.put_progress,
-    get_preset_projects: port.get_preset_projects,
-    put_preset_projects: port.put_preset_projects,
-    get_board_drafts: port.get_board_drafts,
-    put_board_drafts: port.put_board_drafts,
-    get_widget_state: port.get_widget_state,
-    put_widget_state: port.put_widget_state,
-    put_archive_policy: port.put_archive_policy,
-    get_entry_card: port.get_entry_card,
-    close_card_atomic: port.close_card_atomic,
-    enqueue_password_card_outcome: port.enqueue_password_card_outcome,
-    set_read: port.set_read,
-    set_chat_hidden: port.set_chat_hidden,
-    set_chat_muted: port.set_chat_muted,
-    set_chat_kept: port.set_chat_kept,
-    entry_dismissable: port.entry_dismissable,
-    dismiss_card: port.dismiss_card,
-    set_pin: port.set_pin,
-    add_session_to_thread: port.add_session_to_thread,
-    thread_surface: port.thread_surface,
-    vault_plain: vp,
-    readops: port.readops,
-    vault_decisions: vd,
-    accounts_store: port.accounts_store,
-  }
-  let auth_policy = PeerAuthPolicy::{
-    station_id: "st-smoke",
-    station_build: "9.9.9",
-    home_workspace: ws,
-    allowed_workspaces: [ws],
-    verify_fn: None,
-  }
-  let alice = station_api::Viewer::{
-    email: "alice@example.com",
-    sub: "u-alice",
-    name: "Alice",
-    workspace: ws,
-    home: true,
-    role: "owner",
-    device: Some("dev-alice"),
-    lock_base: None,
-    lock_proof: None,
-  }
-  let mk_req = fn(path : String) -> station_api::ApiRequest {
-    let (norm_path, norm_query_raw, norm_query) = station_http::parse_request_target(path)
-    let http_req = station_http::HttpRequest::{
-      conn_id: 0,
-      method: "POST",
-      raw_target: path,
-      path: norm_path,
-      query_raw: norm_query_raw,
-      query: norm_query,
-      version: http1::Version::Http11,
-      headers: [],
-      body: Bytes::new(0),
-      peer: "",
-      raw_head: Bytes::new(0),
-    }
-    station_api::ApiRequest::from_http(http_req, alice)
-  }
-
-  // 1. Plain Vault Save + Grant + Describe + Remove on real SQLite
-  let item_id = "i_01ARZ3NDEKTSV4RRFFQ69G5FAV"
-  let save_req_id = "r_01ARZ3NDEKTSV4RRFFQ69G5SV1"
-  let save_req_body = base_codec::json_obj([
-    ("id", base_codec::json_str(save_req_id)),
-    ("ws", base_codec::json_str(ws)),
-    ("vault", base_codec::json_str("plain")),
-    ("item", base_codec::json_str(item_id)),
-    ("session", base_codec::json_str("s-smoke")),
-    ("mode", base_codec::json_str("proxy")),
-    ("reason", base_codec::json_str("save stripe key")),
-    ("box", base_codec::json_str("")),
-    ("at", base_codec::json_int64(now_sec)),
-    ("status", base_codec::json_str("pending")),
-    ("owner", base_codec::json_str("alice@example.com")),
-    (
-      "save",
-      base_codec::json_obj([
-        ("kind", base_codec::json_str("token")),
-        ("name", base_codec::json_str("Stripe Key")),
-        ("modes", base_codec::json_arr([base_codec::json_str("proxy")])),
-        ("hosts", base_codec::json_arr([base_codec::json_str("api.stripe.com")])),
-        ("typed", base_codec::json_bool(true)),
-      ]),
-    ),
-  ])
-  let _ = (vd.seed_request)(VaultRequestRow::{
-    ws: ws,
-    id: save_req_id,
-    session: "s-smoke",
-    status: "pending",
-    body: save_req_body,
-    raw_body: base_codec::json_stringify(save_req_body),
-    thread: Some(1L),
-    card_ts: Some("1700.001"),
-  })
-  let save_decision = base_codec::json_obj([
-    ("request", base_codec::json_str(save_req_id)),
-    ("fields", base_codec::json_obj([("value", base_codec::json_str("sk_live_smoke_secret_999"))])),
-  ])
-  match dispatch_vault_decisions_op("vault.plain.saves.post", mk_req("/vault/plain/saves"), save_decision, store, auth_policy, events, hooks, port, now_ms) {
-    Some(Ok(_)) => ()
-    Some(Err(e)) => {
-      store.close()
-      return Err("smoke plain.saves failed: " + e.message)
-    }
-    None => {
-      store.close()
-      return Err("smoke plain.saves returned None")
-    }
-  }
-  // Verify replay returns 409
-  match dispatch_vault_decisions_op("vault.plain.saves.post", mk_req("/vault/plain/saves"), save_decision, store, auth_policy, events, hooks, port, now_ms) {
-    Some(Err(e)) if e.status == 409 => ()
-    _ => {
-      store.close()
-      return Err("smoke plain.saves replay must return 409")
-    }
-  }
-  // Verify `vault_grants` row persisted in SQLite WITHOUT secret value, and `GrantStore` holds active grant!
-  match (vd.list_persisted_grants)(ws) {
-    Ok(gs) if gs.length() == 1 => {
-      if base_codec::json_stringify(gs[0]).contains("sk_live_smoke_secret_999") {
-        store.close()
-        return Err("SECURITY VIOLATION: secret value leaked into vault_grants SQLite row")
-      }
-    }
-    _ => {
-      store.close()
-      return Err("expected 1 persisted grant in vault_grants")
-    }
-  }
-  if !store.vault_grants.is_active(save_req_id, now_sec) {
-    store.close()
-    return Err("expected GrantStore to hold active grant after plain save")
-  }
-  // Verify `card_outbox` has enqueued outcome for thread 1, ts 1700.001
-  match station_store::card_outcome_heads(st.db, "0", limit=16) {
-    Ok(heads) if heads.length() == 1 && heads[0].ts == "1700.001" => ()
-    _ => {
-      store.close()
-      return Err("expected 1 card_outbox head for settled vault save")
-    }
-  }
-
-  // 2. Encrypted Vault Grant on real SQLite with real Ed25519 + X25519/HKDF/ChaCha20-Poly1305 seal!
-  let seed = Bytes::new(32)
-  for i in 0..<32 {
-    seed[i] = ((i * 11 + 7) & 0xFF).to_byte()
-  }
-  let kp = match crypto::Ed25519KeyPair::from_seed(seed) {
-    Ok(k) => k
-    Err(_) => {
-      store.close()
-      return Err("ed25519 keygen failed")
-    }
-  }
-  let pub_hex = crypto::bytes_to_hex(kp.public_key())
-  let sign_key = "ed25519:" + pub_hex
-  let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
-  members.set("u-alice", lock::Member::{ sub: "u-alice", email: "alice@example.com", role: "owner" })
-  let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
-  devices.set(
-    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    lock::Device::{
-      id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      sub: "u-alice",
-      kind: "app",
-      label: "Alice Mac",
-      sign_key: Some(sign_key),
-      endpoints: Some(["ep-1"]),
-      exp: None,
-      by: None,
-      own: true,
-    },
-  )
-  let lock_state = lock::LockState::{
-    ws: ws,
-    seq: 1.0,
-    head: "h1",
-    genesis: "g1",
-    origins: [],
-    rp_id: "",
-    cloud_keys: form::Json::Null,
-    members: members,
-    devices: devices,
-    sign_keys: form::OrderedMap::new(),
-    passkeys: form::OrderedMap::new(),
-    signed: form::OrderedMap::new(),
-    stations: form::OrderedMap::new(),
-    gateways: form::OrderedMap::new(),
-    persons: form::OrderedMap::new(),
-    disabled: false,
-    moved: None,
-  }
-  hooks.lock_of = Some(fn(_w : String) -> Option[lock::LockState] { Some(lock_state) })
-
-  let vstore = match store.require_vault_store() {
-    Ok(vs) => vs
-    Err(e) => {
-      store.close()
-      return Err("require_vault_store failed: " + e)
-    }
-  }
-  let vid = "v_01ARZ3NDEKTSV4RRFFQ69G5VA1"
-  let v_form = match station_vault::sign_record_ed25519(
-    seed,
-    pub_hex,
-    [
-      ("v", form::Json::Num(1.0)),
-      ("ws", form::Json::Str(ws)),
-      ("id", form::Json::Str(vid)),
-      ("seq", form::Json::Num(0.0)),
-      ("owner", form::Json::Str("u-alice")),
-      ("name", form::Json::Str("Personal")),
-      ("members", form::Json::Arr([form::Json::Str("u-alice")])),
-      ("epoch", form::Json::Num(0.0)),
-      ("keys", form::Json::Arr([])),
-      ("at", form::Json::Num(now_sec.to_double())),
-    ],
-    station_vault::TAG_VAULT,
-  ) {
-    Ok(v) => v
-    Err(e) => {
-      store.close()
-      return Err(e)
-    }
-  }
-  let _ = vstore.put_vault(v_form)
-  let v_body = match vstore.vault_snapshot(ws, vid) {
-    Ok(Some(s)) => s.body
-    _ => {
-      store.close()
-      return Err("missing vault snapshot after put_vault")
-    }
-  }
-  let enc_item_id = "i_01ARZ3NDEKTSV4RRFFQ69G5EN1"
-  let enc_item_form = match station_vault::sign_record_ed25519(
-    seed,
-    pub_hex,
-    [
-      ("v", form::Json::Num(1.0)),
-      ("ws", form::Json::Str(ws)),
-      ("vault", form::Json::Str(vid)),
-      ("id", form::Json::Str(enc_item_id)),
-      ("version", form::Json::Num(0.0)),
-      ("epoch", form::Json::Num(0.0)),
-      ("ct", form::Json::Str("AAAA")),
-      (
-        "listing",
-        form::Json::Obj([
-          ("name", form::Json::Str("GH Token")),
-          ("kind", form::Json::Str("token")),
-          ("modes", form::Json::Arr([form::Json::Str("proxy")])),
-          ("hosts", form::Json::Arr([form::Json::Str("api.github.com")])),
-        ]),
-      ),
-      ("at", form::Json::Num(now_sec.to_double())),
-    ],
-    station_vault::TAG_ITEM,
-  ) {
-    Ok(it) => it
-    Err(e) => {
-      store.close()
-      return Err(e)
-    }
-  }
-  let _ = vstore.put_item_if(enc_item_form, v_body, None)
-
-  let box_priv = Bytes::new(32)
-  let eph_priv = Bytes::new(32)
-  for i in 0..<32 {
-    box_priv[i] = ((i * 5 + 13) & 0xFF).to_byte()
-    eph_priv[i] = ((i * 9 + 29) & 0xFF).to_byte()
-  }
-  let box_pub = match vault_box_public(box_priv) {
-    Ok(p) => p
-    Err(e) => {
-      store.close()
-      return Err(e)
-    }
-  }
-  let enc_req_id = "r_01ARZ3NDEKTSV4RRFFQ69G5GR1"
-  (vd.set_box_priv)(enc_req_id, box_priv)
-  let enc_req_body = base_codec::json_obj([
-    ("id", base_codec::json_str(enc_req_id)),
-    ("ws", base_codec::json_str(ws)),
-    ("vault", base_codec::json_str(vid)),
-    ("item", base_codec::json_str(enc_item_id)),
-    ("session", base_codec::json_str("s-smoke")),
-    ("mode", base_codec::json_str("proxy")),
-    ("reason", base_codec::json_str("call github")),
-    ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])),
-    ("box", base_codec::json_str(box_pub)),
-    ("at", base_codec::json_int64(now_sec)),
-    ("status", base_codec::json_str("pending")),
-  ])
-  let _ = (vd.seed_request)(VaultRequestRow::{
-    ws: ws,
-    id: enc_req_id,
-    session: "s-smoke",
-    status: "pending",
-    body: enc_req_body,
-    raw_body: base_codec::json_stringify(enc_req_body),
-    thread: Some(1L),
-    card_ts: Some("1700.002"),
-  })
-  let secret_plain = "{\"kind\":\"token\",\"name\":\"GH Token\",\"fields\":{\"value\":\"ghp_smoke_enc_secret_42\"}}"
-  let sealed = match vault_seal_with(box_pub, secret_plain.to_bytes(), vault_grant_context(ws, enc_req_id), eph_priv) {
-    Ok(s) => s
-    Err(e) => {
-      store.close()
-      return Err(e)
-    }
-  }
-  let signed_grant = match station_vault::sign_record_ed25519(
-    seed,
-    pub_hex,
-    [
-      ("v", form::Json::Num(1.0)),
-      ("ws", form::Json::Str(ws)),
-      ("request", form::Json::Str(enc_req_id)),
-      ("vault", form::Json::Str(vid)),
-      ("item", form::Json::Str(enc_item_id)),
-      ("mode", form::Json::Str("proxy")),
-      ("hosts", form::Json::Arr([form::Json::Str("api.github.com")])),
-      ("scope", form::Json::Str("hour")),
-      ("exp", form::Json::Num((now_sec + 3600L).to_double())),
-      ("secret", form::Json::Str(sealed)),
-      ("at", form::Json::Num(now_sec.to_double())),
-    ],
-    station_vault::TAG_GRANT,
-  ) {
-    Ok(g) => station_rules_bridge::form_to_base(g)
-    Err(e) => {
-      store.close()
-      return Err(e)
-    }
-  }
-  match dispatch_vault_decisions_op("vault.grants.post", mk_req("/vault/grants"), signed_grant, store, auth_policy, events, hooks, port, now_ms) {
-    Some(Ok(_)) => ()
-    Some(Err(e)) => {
-      store.close()
-      return Err("smoke vault.grants failed: " + e.message)
-    }
-    None => {
-      store.close()
-      return Err("smoke vault.grants returned None")
-    }
-  }
-  if !store.vault_grants.is_active(enc_req_id, now_sec) {
-    store.close()
-    return Err("expected GrantStore to hold active encrypted grant")
-  }
-  if notices.length() < 2 {
-    store.close()
-    return Err("expected session decision notices to fire")
-  }
-  store.close()
-  let _ = station_sys::unlink(nodepath::join(sep, [tmp_dir, "stillfail.db"]))
-  let _ = station_sys::unlink(nodepath::join(sep, [tmp_dir, "stillfail.db-wal"]))
-  let _ = station_sys::unlink(nodepath::join(sep, [tmp_dir, "stillfail.db-shm"]))
-  let _ = station_sys::rmdir(tmp_dir)
-  Ok(())
+fn vd_refused(msg : String) -> Option[Result[base_codec::Json, station_api::ApiError]] {
+  Some(Err(vault_err_json(409, "vault_refused", msg)))
 }

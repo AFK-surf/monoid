@@ -14,8 +14,25 @@ Standalone sibling Pion workspace (`pion.toml`) for the full Pion station binary
 - No polling timer without a `timer:` reason on the line or the line before it.
 - Business code spawns child processes through the `station_sys` process-spawning primitive and never invokes `"proc.run"` directly. Mark any required blocking `shell_sync*` / `shell_call_wait` call with `sync:` and a reason.
 - No raw SQLite transaction SQL (`BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/`RELEASE`) outside `pion/station/packages/sql_db/`.
-- Every listener stays local (`"127.0.0.1"`, `"::1"`, `"localhost"`, `unix_listen`, `tcp_listen_fd`, or `{ "fd": ... }`), and no tunnel names appear in station code. The one exemption: `pion/station-main/packages/station_whole/src/devices_os.pion` binds an ephemeral port-0 UDP socket (`udp_bind(..., "0.0.0.0", 0)`) for outbound LAN mDNS discovery and closes it on timeout.
+- Every listener stays local (`"127.0.0.1"`, `"::1"`, `"localhost"`, `unix_listen`, `tcp_listen_fd`, or `{ "fd": ... }`), and no tunnel names appear in station code.
 - The mesh base packages (`mesh_wire`, `mesh_door`, `mesh_accept`) import no station-domain packages and do not mention `still.fail` in code.
+
+### Anti-bloat rules
+
+The Pion station is being cut down to at most 200k lines; nothing may grow it back. `scripts/pion-station-hygiene.mjs` (run by `scripts/check.sh`) holds the production (non-`_test`) `.pion`/`.c`/`.h` files of `pion/station-main/` and `pion/station/` to `size-ratchet.json`:
+
+- No file over 1,200 lines. Files listed in `oversized` may only shrink; split by concern, never into `_part2`-style halves.
+- Each workspace's production `.pion` and native (`.c`, `.h`) line totals never rise, so moving code between them gains nothing.
+- No file named for a wave, patch or part (`w7_…`, `w17…`, `wave_…`, `…_patch`, `…_part2`, `…_extra.pion`): name it for what it does. Listed ones may only be deleted.
+- No `selftest`, `smoke_`, `in_memory` or `mem_*port` fn in production code; tests and fakes go in `*_test.pion`. Listed counts may only fall.
+- After shrinking, run `node scripts/pion-station-hygiene.mjs --update-ratchet`, which lowers numbers and refuses to raise them. `scripts/check.sh` also refuses a `size-ratchet.json` with any number raised or entry added against the commit the change starts from (`--base`).
+
+Review and PR rules:
+
+- Small byte, string and JSON helpers (`ascii_lower`, `trim_ascii`, `str_contains`, `json_str_field`, …) come from `packages/station_common` (at most 280 production lines). Never write a private copy; delete the copies you touch.
+- Keep native code minimal. Put new platform IO in `client/shell` (Rust) and reach it through the shell before writing a large C11 file.
+- During the cut-down, a refactor PR deletes more lines than it adds. Any other PR adds at most 1,000 net lines to one subsystem.
+- Review treats bloat, duplicated helpers, and old code left beside its replacement as P0 blockers. After 4 review rounds that still find new P0/P1s, stop and change the design rather than patch again.
 
 ## Packages
 
@@ -45,13 +62,13 @@ Cross-platform C11 system primitives plus a Pion wrapper (`packages/station_sys/
 ### Transport, store and platform
 
 - `packages/station_http`: async HTTP/1.1 + chunked SSE + RFC 6455 WebSocket server (`HttpServer`, `SseStream`, `WsConn`, `Router`, `Middleware`) and async clients (`HttpClient`, `WsClient`) over `builders_core::ShellMux` / `SerialOutbox` and pinned `pion-packages/{http1,websocket,url,mime,sse}`. Zero RC cycles. Listeners are strictly local: loopback `127.0.0.1`, launcher-inherited fd, Unix domain socket.
-- `packages/station_ops`: `config.json` reload and `handoff-error`; files, paths and places; held lock; build-time generated `i18n` catalog (`scripts/gen-i18n.mjs`); version, log and log-export scrubbing; launcher control channel state machine; health/forewarn/pressure/awake/own/previous/restart; platform helpers; loopback `/healthz` + `/admin` redirect; native `shell-path` / `places`.
-- `packages/station_store`: forward-only SQLite primary writer and idempotent schema migration core over `sql_db` / `station_conv`: `schema`, `store`, `conversations`, `archive`, `card_outbox` (`rig` CHECK widening + `AFTER DELETE` done trigger), `jobs_store`, `handover`, `timed`, native SQLite `selftest`.
+- `packages/station_ops`: `config.json` reload and `handoff-error`; files and paths; held lock; build-time generated `i18n` catalog (`scripts/gen-i18n.mjs`); version; launcher control channel state machine; `health`/`awake`/`disk`/`previous`/`restart`; platform helpers; loopback `/healthz` + `/admin` redirect.
+- `packages/station_store`: forward-only SQLite primary writer and idempotent schema migration core over `sql_db` / `station_conv`: `schema`, `store`, `conversations`, `archive`, `card_outbox` (`rig` CHECK widening + `AFTER DELETE` done trigger), `jobs_store`, `handover`, `timed` (SQLite integration harnesses live in `pion/station-test-harness/`).
 - `packages/station_rules_bridge`: native `libcrux` adapters for `lock::Crypto` and `vault::Crypto` (Ed25519, WebAuthn DER P-256, `rig-form`), and a lossless WTF-8↔UTF-16 `form::Json`↔`js_json::JValue` bridge over `pion/rules/packages/*`.
-- `packages/station_cloud`: cloud control-plane client: `key`, `state`, `provider`, `transport` (uses `race: true`), bounded `presence` WS, `log_keep`, `lock_bodies`, `notify`, `signed`, `vault_lock`, `joinWorkspace`.
+- `packages/station_cloud`: cloud control-plane client: `key`, `state`, `provider`, bounded `presence` WS, `log_keep`, `lock_bodies`, `signed`, `vault_lock`, `joinWorkspace`.
 - `packages/mesh_wire`, `packages/mesh_door`, `packages/mesh_accept`: isolated mesh base (no station-domain imports, enforced by `scripts/mesh-base.ts`): length-framed stream wire codecs, Unix `front.sock` / direct iroh door protocol, stream acceptance.
-- `packages/station_mesh`: station mesh runtime: `alpns`, `bus`, `enrollment_scope`, `lan` UDP discovery, `peer`, `peer_http`, `relays` (Ed25519 interop), `serve`, `sync`, `ways`.
-- `packages/station_jobs`: background `jobs`; remote station tasks, mirrors and file chunks (`remote`); directory walk and mirror sync (`walk`); machine load and pressure (`load`); memory/disk upkeep (`memory`, `upkeep`); portable `station_sys` process-group stop/cont, `readlink`/`realpath`, CSPRNG.
+- `packages/station_mesh`: station mesh runtime: `alpns`, `enrollment_scope`, `lan` UDP discovery, `peer`, `peer_http`, `relays` (Ed25519 interop), `serve`, `sync`, `ways`.
+- `packages/station_jobs`: background `jobs` (lifecycle, persistence, notify/screen/preview endpoints); remote station tasks, mirrors, adoption and sweep (`remote`); directory walk and mirror sync (`walk`); machine load and pressure (`load`); disk/cache/repo upkeep (`upkeep`); portable `station_sys` process-group stop/cont, `readlink`/`realpath`, CSPRNG.
 
 ### Station domains
 
@@ -70,11 +87,11 @@ Cross-platform C11 system primitives plus a Pion wrapper (`packages/station_sys/
   - Group Ed25519 IM.
 - `packages/station_replica`: chat replica backup/restore (`SFB1` binary framing, rendezvous placement, lazy transcript streaming), station-to-station `move` handover, workspace `share` (memory/skills/presets 3-way merge via `pion/station/packages/memory`).
 - `packages/station_devices`: interactive CLI `logins` VT100 flow, member `terminals` (`native/runner --pty` adoption, exclusive driver), `adb` device door/tunneling, AirPlay / Android TV `devices` pairing and control.
-- `packages/station_sessions`: session hub, turn actor state machine (`all_done`/`need_human`/`waiting`, FIFO steer queue), answer cards, archival/cold storage, local/peer attachments, workspace orchestration.
-- `packages/station_api`: station HTTP/SSE API routes: `admin`, `events`, `overview`, `routes`, `search`, `usage`, `resources`, `projects` (CRDT merge), `runtime_compat` (core floor, runtime filtering).
-- `packages/station_browser`: per-chat Chrome/Farview launcher, CDP client, WebSocket proxy, full `tldts@7.5.4` PSL and `url_policy`, origin-locked vault sign-in autofill, WebAuthn gate isolation.
+- `packages/station_sessions`: session hub (`hub`), turn actor state machine (`actor`: `all_done`/`need_human`/`waiting`, FIFO steer queue), archive policy (`archive`), image-size/path helpers (`files_links`), model-tier/fallback selection (`config_models`), skill discovery and invocation parsing (`skills`, `skill_invocations`).
+- `packages/station_api`: station HTTP/SSE API routes: `admin`, `events`, `overview`, `routes`, `search`, `projects` (CRDT merge), `runtime_compat` (core floor, runtime filtering).
+- `packages/station_browser`: per-chat Chrome/Farview launcher, CDP client, bidirectional CDP `Gate` (`cdp_gate.pion`) and WebSocket proxy, full `tldts@7.5.4` PSL and `url_policy`, site/passkey validation helpers.
 - `packages/station_drivers`: the 11 coding-agent runtime drivers, `instructions`, `migrations`, `providers`, `accounts` with workspace profile isolation, `runner` adoption. Production wiring must inject an OS CSPRNG `next_uuid` through `OpenOptions::new`.
-- `packages/station_screens`: remote screen streaming/control (`screens`: helper/simulator/tab/display frames and input) and streaming station `drive` (range reads, chunked uploads, ZIP/ZIP64 export, conflict-safe placement). Production wiring must supply a real `pread`/`pwrite`/`fsync` `DriveFs` adapter that passes the byte-count probes: `read <= len`, `.part` reads = 0, sync before rename.
+- `packages/station_screens`: `ScreenHub` view/drive session coordination (`screen_hub.pion`, `sources.pion`), streaming station `drive` (range reads, chunked uploads, conflict-safe placement), and transfer state tracking (`transfers.pion`). Production wiring must supply a real `pread`/`pwrite`/`fsync` `DriveFs` adapter that passes the byte-count probes: `read <= len`, `.part` reads = 0, sync before rename.
 
 ### `packages/station_pool`
 
@@ -99,35 +116,35 @@ Device reads over `stillfail/admin/1` go to the read workers (`packages/station_
 
 ### `packages/station_sessions_host`
 
-Standalone `--sessions` worker host driving `reader_sessions::SessionsApp`. It is the default and only runtime path for sessions (fail-fast on `STILLFAIL_PION_SESSIONS_HOST=0`), mounted through `packages/station_main/src/whole_daemon_sessions_host.pion` in `packages/station_main/src/whole_daemon.pion` with `EventDomain::SessionsWorker` (slot 24), `SessionsLiveWatch` (slot 25) and `SessionsJobs` (slot 26).
+In-process sessions host driving `reader_sessions::SessionsApp` directly inside `stillfail-station-pion` (no `stillfail-pion --sessions` child process). It is the default and only runtime path for sessions (fail-fast on `STILLFAIL_PION_SESSIONS_HOST=0`), mounted through `packages/station_main/src/sessions_host_*.pion` in `packages/station_main/src/whole_daemon.pion` with `EventDomain::SessionsWorker` (slot 24, runner spawns), `SessionsLiveWatch` (slot 25), `SessionsJobs` (slot 26), and `MuxToken::Tagged 5390` (`SESSIONS_APP_TOK_SHELL`) on `ctx.mux_role`.
 
-- Transport: `SessionsWorkerTransport` with `ProcessWorkerTransport` and `InProcessMemTransport`; LF-only `SaidParser` mixed binary framing; `STDIN_BEHIND` 8 MiB / `STDIN_MOST` 64 MiB backpressure plus `pump_outbox`.
+- Transport: `InProcessSessionsTransport` (in-process `reader_sessions::SessionsApp` over `EdgeMuxHub` `shell_call`, `host_shim` clocks/sync, and `sql_db::Db::attach`) with LF-only `SaidParser` mixed binary framing and re-entrancy-safe `drain_stdout`.
 - Hosts, all async and callback-replied:
-  - `ActorsHost`/`ActorShell`/`ProgramShell`; `AgentsHost`/`HostedProcess` with FIFO `in_turn`.
+  - `ActorsHost`/`ActorShell`/`ProgramShell` (`actors_types.pion`, `actors_host.pion`, `actors_rpc.pion`); `AgentsHost`/`HostedProcess` with FIFO `in_turn`.
   - `#live`: `LiveHost`/`LiveFsWatchHub`.
   - `#jobs`: `JobsHost` with generation-guarded `running` tracking, `running` removed at once on `store.jobEnded`, and `grace`/`endLeftBehind` running snapshots.
-  - `#remote`: `RemoteHost` with `handle_peer_request` (`landed` stripping, async sandbox gate, host-counter `<landing>/<pid>/<counter>.zst` landing that is `O_NOFOLLOW`, `0600`, `PACKED`-capped, async, cleaned up in `finally`; `inBytes`/`outBytes`).
+  - `#remote`: `RemoteHost` (`remote_landing.pion`, `remote_host.pion`) with `handle_peer_request` (`landed` stripping, async sandbox gate, host-counter `<landing>/<pid>/<counter>.zst` landing that is `O_NOFOLLOW`, `0600`, `PACKED`-capped, async, cleaned up in `finally`; `inBytes`/`outBytes`).
 - Barriers and queues: `asking` plus `writing`/`wrote` `when_written` barriers; `syncPut`-only `RemoteBulkQueue` with opt-in tick timeout and active-cancel head advancement; non-blocking coalesced `workspaceSize`; `usedAsked`/`usedHeld` cache guard.
 - Paths: `PlacesPort` maps `Gone`/`NotADirectory`; `portable_component` plus OS-aware, per-file `bringBack` validation; `SessionsHostBundle`.
 - `{"db"}` epoch-rotation cleanup; async 30 s `/mcp` `StateWriteBusy` deadline with commit-boundary idempotency.
-- Startup and `SIGUSR2` handover are pure event-loop async state machines (zero nested `pump_one`), with full pre-landing peer auth, `station_pool` bulk `land_sync_put_async` and `sync_put` reads, and fail-stop exit `70`.
+- Startup and `SIGUSR2` handover are pure event-loop async state machines (zero nested `pump_one`), with full pre-landing peer auth and `station_pool` bulk `land_sync_put_async` and `sync_put` reads.
 - Handover state lives in `<data>/run/handover.json`; the legacy `whole-handover.json` / `adopted-runners.db` are migrated safely.
-- The op whitelist is checked against `station/test/sessions-host-ops.json`.
 
 ### `packages/station_whole`
 
 Production OS adapter layer and transport-independent full-station business core.
 
-- `packages/station_whole/src/drive_fs_os.pion`: real `pread`/`pwrite`/`fsync` `DriveFs` over `station_sys`, with a byte/sequence probe wrapper.
+- `packages/station_whole/src/drive_fs_os.pion`: real `pread`/`pwrite`/`fsync` `DriveFs` over `station_sys`.
 - `packages/station_whole/src/drivers_os.pion`: OS CSPRNG UUID v4, real `getuid`/`geteuid`/`STILLFAIL_NODE`, 10 CLI runtimes via `OpenOptions`, ACP framing and MCP declarations.
 - `packages/station_whole/src/thumb_os.pion`: non-blocking `ShellMux` async and sync adapters for `client/shell` `image.thumb`.
 - `packages/station_whole/src/connects_os.pion`:
   - single-owner `MuxTransport`-driven `EdgeMuxHub`: disjoint `1<<44` call-ID space, `as_mux_transport()` bidirectional zero-loss `ShellMux` bridge, zero-drop `ShellDone`/`Sys`/`Stdin` routing, bounded deferred queues that report overflow;
   - streaming `stream.open`/`stream.read` body caps, `ws_next_inflight` deduplication, Group SSE reconnect that keeps UTF-8 intact across chunks;
   - `ConnectsOsRuntime` for Slack/Feishu/Comma/Group.
-- `packages/station_whole/src/replica_os.pion`: raw binary `station_sys` local target; generation-bound AAD SFB1 chunked streaming backup/restore with staging and symlink-free atomic cutover; `wall_ms` SigV4 S3 transport and XML `DeleteObjects` error handling; `ReplicaOsRuntime` (`before_store`/`take_back_soon` failure-locked gate, fail-closed `kept.jsonl`); `ShareOsSync`.
-- `packages/station_whole/src/browser_os.pion`: strict URL/CDP parser and full IPv4/IPv6/localhost CIDR private-network policy wired into `Gate`/`BrowserProxyOsAdapter`; `BrowserOsManager` process-group lifecycle with `ProcExit` reclamation and `SIGTERM` grace; `(session, context_id)` gates; `SignInFormPort` autofill bridge.
-- `packages/station_whole/src/devices_os.pion`: `station_sys` PTY `TerminalsOsRuntime` with `scroll_max_bytes` and exit cleanup; immediate-stdin `LoginsOsRuntime`; event-driven `AdbOsRunner` that swallows nothing, with stdout/stderr byte caps and a monotonic `event_id`; `DevicesOsRuntime`.
+- `packages/station_whole/src/replica_os.pion`: atomic binary I/O over `station_sys`, safe relative path validation, and `ReplicaOsRuntime` (`open` fail-closed on corrupt `kept.jsonl`, `before_store`/`take_back_soon`/`after_store` failure-locked gate).
+- `packages/station_whole/src/browser_os.pion`: strict URL parser and full IPv4/IPv6/localhost CIDR private-network policy; `BrowserOsManager` process-group lifecycle with `ProcExit` reclamation and `SIGTERM` grace.
+- `packages/station_whole/src/devices_os.pion`: immediate-stdin `LoginsOsRuntime`; event-driven `AdbOsRunner` with stdout/stderr byte caps; `DevicesOsRuntime` (`reach_device_os`, AirPlay/Android TV HTTP & control, `tick_expiry`).
+- `packages/station_whole/src/whole_helpers.pion`: internal JSON/SQL/ApiError/`NewMessage` helpers shared across `station_whole` (reusing `station_common` directly for byte/string/JSON primitives).
 - `packages/station_whole/src/managed_mcp_os.pion`: non-blocking `ManagedMcpRuntime`:
   - stdio JSON-RPC 2.0 over `station_sys` in `[16<<32, 17<<32)` with `station_drivers::clean_env` + `agentEnv`;
   - Streamable HTTP and legacy HTTP+SSE over `ctx.mux_role` `5300..5309`;
@@ -144,7 +161,7 @@ Production OS adapter layer and transport-independent full-station business core
   - `DomainHandlers.remote`: `station_list`, `station_task`, `station_file`, `station_use`, `peer_forward`, `workspace_limit`.
   - `DomainHandlers.system`: `station_version`, `login`, `relays`, `archive_policy`, `station_move`, `station_retire`, `feedback_send`, `feedback_reply`.
   - `DomainHandlers.vault`: the 8 `secret_*` tools.
-  - Domain handlers route through `McpServer::handle` with non-blocking `DeferredMcpCapture`/`McpPendingTable` + `HandlerAction::Defer`. Sub-actions not yet ported return an error, never a fake success.
+  - Domain handlers route through `McpServer::handle_or_defer` with non-blocking `DeferredMcpCapture`/`McpPendingTable` + `HandlerAction::Defer`. Sub-actions not yet ported return an error, never a fake success.
 - `packages/station_whole/src/whole_api.pion`: peer-authenticated `AdminApi` gateway.
   - Rejects `Unknown` and unauthorized peers; computes `viewer.home` on the server; applies the `OLDEST_CORE` floor on every route.
   - Workspace-scoped SQLite `status`/`chats`/`projects`/SQL-bounded `search`/`jobs`/`overview` (workspace-scoped Drive roots); `"thread"` SSE events on `POST /threads/:id/messages`.
@@ -153,10 +170,11 @@ Production OS adapter layer and transport-independent full-station business core
 - `packages/station_whole/src/whole_core.pion`: unified `WholeCore` facade.
   - Live clock (`host_shim::wall_ms`); atomic `open_after_predecessor_gone` plus a single `ready` gate (`/mcp` answers `503` before ready).
   - `RemoteManager`-backed `MixedRig` isolation with top-level rig payload passthrough and wire-aligned `task.*`/`session.size`.
-  - Unbounded `export_handover`; `shutdown()` drains `active_object_count()` to `0`.
+  - `shutdown()` drains `active_object_count()` to `0`.
 - `packages/station_whole/src/whole_accounts_live.pion`:
   - Accounts quota/reset/pace: `profile_quota_hours` + indexed `usage_15m × usage_scope_totals` with real `readops_local::price`, `speedHours`/`speedQuarters`, incremental cache, CSPRNG boot epoch, 16-scope LRU, `station_drivers::allowed_in`.
   - Non-blocking `AccountsLoginManager` (`event_id` interval `[14<<32, 15<<32)`): `station_sys::proc_spawn` keeps proxy/CA env and a `no-browser` stand-in, assembles output as UTF-8 byte buffers, verifies credentials after login, and keeps views role-safe with redacted errors.
+  - Kiro's sign-in runs in a `station_sys` PTY (only there does `kiro-cli login` ask how to sign in): the manager answers its menu with the way noted in `<home>/kiro/account.json`, fails a sign-in that takes another way, sets `kiro/data/kiro-cli/data.sqlite3*` aside while it runs, puts it back unless the sign-in is done, and puts any left set aside by an ended station back on startup (`on_predecessor_gone`) and session open when no sign-in is under way.
   - `agy`/`devin`/device-flow logins and the Codex app-server reset answer `501`.
 - `packages/station_whole/src/whole_claude_probe.pion`: tells a `claude setup-token` login's allowance with a one-turn `claude -p` probe (`ClaudeTokenQuotas` gate and outcome; non-blocking `ClaudeProbeRunner` in `[23<<32, 24<<32)`).
 
@@ -170,23 +188,42 @@ The `stillfail-station-pion` entrypoint.
 
 - The default station engine stays `"node"`. `"engine": "pion"` opts in to pure Rig stations (`roles:rig`) and full Whole stations (`roles:whole`).
 - `run` routes with `is_rig_raw_cloud_json`, aligned 1:1 with `station/native/launcher/src/data.rs` `is_rig` and TS `isRig`: rig-only stations run `packages/station_main/src/rig_daemon.pion`; every other station, unenrolled and whole ones included, runs `packages/station_main/src/whole_daemon.pion`. `--whole-daemon` / `STILLFAIL_PION_WHOLE_DAEMON=1` stay accepted for backward compatibility.
-- Whole stations run sessions/actors/jobs/remote/live only through `station_sessions_host` (`packages/station_main/src/whole_daemon_sessions_host.pion` drives the `stillfail-pion --sessions` worker). Thin wire drivers for the 11 runtimes and `stillfail-runner` spawn/command/env helpers live in `packages/station_main/src/whole_daemon_runner.pion`.
+- Whole stations run sessions/actors/jobs/remote/live in-process through `station_sessions_host` (`packages/station_main/src/sessions_host_bridge.pion` and sibling `sessions_host_*.pion` modules drive `reader_sessions::SessionsApp` directly). Thin wire drivers for the 11 runtimes and `stillfail-runner` spawn/command/env helpers live in `packages/station_main/src/whole_daemon_runner.pion`.
 
 #### `daemon_core`: transport and lifecycle
 
-`packages/station_main/src/daemon_core.pion` holds the constants and `run_daemon`. Its helpers are split by concern into `packages/station_main/src/daemon_core_mux.pion` (front client, `ShellMux` tags, run args), `packages/station_main/src/daemon_core_peer_wire.pion` (peer state, outbound tell queue, frame codecs), `packages/station_main/src/daemon_core_lifecycle.pion` (readiness gates, presence guard, handover RPC queue, peer admission) and `packages/station_main/src/daemon_core_ctx.pion` (`DaemonCtx`, `DaemonRoleHooks`).
+`packages/station_main/src/daemon_core.pion` holds the constants and `run_daemon`, which builds `DaemonLoop` and wires `DaemonCtx` and the launcher callbacks onto its methods. `DaemonLoop` methods are split by concern:
+
+- `packages/station_main/src/daemon_core_loop.pion`: the state, ways and rescue trust, health, presence and probes, handover takeover, and the main loop's per-iteration steps;
+- `packages/station_main/src/daemon_core_outbound.pion`: outbound tells and asks, rescue dials, v2 bytes uploads, fetches;
+- `packages/station_main/src/daemon_core_peer_http.pion`: peer RPC replies, `PEER_HTTP_ALPN` streams, admitted RPC and stream dispatch;
+- `packages/station_main/src/daemon_core_front.pion` and `packages/station_main/src/daemon_core_front_ctrl.pion`: the shared mesh front;
+- `packages/station_main/src/daemon_core_mesh_done.pion`: direct mesh, rescue, v2 bytes and presence WebSocket completions.
+
+Its helpers are split by concern into `packages/station_main/src/daemon_core_mux.pion` (front client, `ShellMux` tags, run args), `packages/station_main/src/daemon_core_peer_wire.pion` (peer state, outbound tell queue, frame codecs), `packages/station_main/src/daemon_core_lifecycle.pion` (readiness gates, presence guard, handover RPC queue, peer admission) and `packages/station_main/src/daemon_core_ctx.pion` (`DaemonCtx`, `DaemonRoleHooks`).
 
 - One process-wide `station_whole::EdgeMuxHub::from_host()` is the only `host_shim::wait` owner. It drives `mux_loopback`/`mux_door`/`mux_mesh`/`mux_role` through `edge_hub.as_mux_transport()` and is exposed as `edge_hub` on `DaemonCtx`.
 - Each loop drains `edge_hub.drain_deferred_sys()` into `DaemonRoleHooks::on_sys_event`, so `ShellMux` never swallows `HostEvent::Sys`.
+- `DaemonLoop` and `WholeDaemonRuntime` never hold a closure field. Callbacks capture the struct and call its methods, because Pion RC does not collect a struct -> closure -> struct cycle.
 
 #### `whole_daemon`: the full station
 
-`packages/station_main/src/whole_daemon.pion` holds the constants and `run_whole_daemon`. Its helpers are split by concern into `packages/station_main/src/whole_daemon_admin_proxy.pion`, `packages/station_main/src/whole_daemon_connects.pion`, `packages/station_main/src/whole_daemon_member_auth.pion`, `packages/station_main/src/whole_daemon_devices_drive.pion`, `packages/station_main/src/whole_daemon_startup.pion`, `packages/station_main/src/whole_daemon_live_runners.pion` and `packages/station_main/src/whole_daemon_mesh_directory.pion`.
+`packages/station_main/src/whole_daemon.pion` holds the constants and `run_whole_daemon`, which builds `WholeDaemonRuntime` and hands its methods to `run_daemon` as `DaemonRoleHooks`. `WholeDaemonRuntime` methods are split by concern:
+
+- `packages/station_main/src/whole_daemon_runtime.pion`: the state, threads, system events, ticks, cloud changes, handover and shutdown;
+- `packages/station_main/src/whole_daemon_init.pion`: `on_init` and `on_predecessor_gone`;
+- `packages/station_main/src/whole_daemon_peer_rpc.pion`: peer RPCs and peer RPC streams;
+- `packages/station_main/src/whole_daemon_admin_door.pion` and `packages/station_main/src/whole_daemon_admin_routes.pion`: the `stillfail/admin/1` door and its request routing;
+- `packages/station_main/src/whole_daemon_mcp_door.pion`: the loopback `/mcp` door;
+- `packages/station_main/src/whole_daemon_port_forward.pion`: the `stillfail/http/1` port forward;
+- `packages/station_main/src/whole_daemon_role_done.pion`: `mux_role` completions.
+
+Its helpers are split by concern into `packages/station_main/src/whole_daemon_admin_proxy.pion`, `packages/station_main/src/whole_daemon_connects.pion`, `packages/station_main/src/whole_daemon_member_auth.pion`, `packages/station_main/src/whole_daemon_devices_drive.pion`, `packages/station_main/src/whole_daemon_startup.pion`, `packages/station_main/src/whole_daemon_live_runners.pion` and `packages/station_main/src/whole_daemon_mesh_directory.pion`.
 
 It mounts `station_whole::WholeCore` and the 4 edge OS adapters:
 
 - `ReplicaOsRuntime`: when `<data>/restore/ready.json` exists, `before_store` runs `--internal-replica-restore` (resolved through `resolve_self_executable_with`), using `ensure_restore_target_schema` with orphan-WAL protection. `builders_replica::take_back` alone owns `<data>/restore/` and `<data>/replica/restored.json`. Any spawn, exit or timeout error is logged and fails open, so a restore error never bricks startup (1:1 with Node `main.ts:238-240`).
-- `DevicesOsRuntime` + `TerminalsOsRuntime` + `LoginsOsRuntime`: `on_sys_event`, `on_tick` with split `(mono_ms, wall_ms)` expiry, `on_shutdown`. `stillfail/http/1` `device:` tunnels:
+- `DevicesOsRuntime` + `LoginsOsRuntime`: `on_sys_event`, `on_tick` with split `(mono_ms, wall_ms)` expiry, `on_shutdown`. `stillfail/http/1` `device:` tunnels:
   - live SQLite `devices` queries; a miss or cross-workspace device is a single `404`; `rig_in` is `403`;
   - a pure-C11, zero-FD literal IP/localhost parser blocks `127.0.0.0/8`, `0.0.0.0`, `::1`, `::`, `::ffff:127.0.0.0/104`, `::ffff:0.0.0.0`, `2130706433`, `0x7f000001`, `0177.0.0.1`, `localhost`;
   - hostnames resolve on the detached async DNS worker `sts_resolve_host_for_tunnel_async`, which emits `STS_EV_DNS_RESOLVED` (`60`); `tcp` dials the resolved IP; `adb` goes to `127.0.0.1:5037`; `serial`/`airplay`/`android_tv` answer `501`.
@@ -202,6 +239,9 @@ Event-id bases stay disjoint: `1<<32..11<<32`, `14<<32` (`[14<<32, 15<<32)` for 
 
 Further whole-daemon guarantees:
 
+- `#jobs` processes (`node.spawn`) run under `station_jobs::lasting_job_args`, so the job's shell appends to its log and writes its exit file. Never pipe a POSIX job's output through the station: the pipe thread and the waiter thread race, and output after `ProcExit` is lost. Piped jobs (Windows) end after `ProcExit` and both pipe EOFs, or 2 s after `ProcExit` when a descendant keeps a pipe open.
+- `#jobs` is the sole job lifecycle owner in `whole_daemon`: `WholeCore::open_after_predecessor_gone` is called with `adopt_jobs=false` (hydrating persisted rows into the catalog passively without `JobManager` adopting, following, finalizing, signaling, or restarting them, and `WholeDaemonRuntime` never runs `JobManager::poll_followed`/`handle_sys_event`). Across a restart (`node.follow`), the bridge checks once a second for a followed job's exit file or leader gone, preserving both `followed_jobs` and hosted job exit notices whenever `bundle` is detached (`None`) and reporting `exited` once `bundle` is attached.
+- On shutdown, `InProcessSessionsTransport::close` / `WholeSessionsHostBridge::shutdown` synchronously closes the in-process `SessionsApp` (releasing `stillfail.db`), and `replica_daemon_shutdown` waits boundedly for replica child processes to exit before closing handles, while leaving lasting `#jobs` detached and preserving handover runner semantics.
 - Pre-handover SQLite write barrier. After takeover the `mcpFd`/loopback bind is deferred and the MCP port is announced only when `can_announce_mcp_port` (`handover_done && role_ready && ready_sent`); `/mcp` still answers 503 before ready as defense in depth.
 - In `on_cloud_changed`, live `PEER_HTTP_ALPN` peer revocation tears active tunnels down with `CLOSE_REMOVED` (`4004`).
 - `stillfail/http/1` (`PEER_HTTP_ALPN`) station-to-station local port forward:

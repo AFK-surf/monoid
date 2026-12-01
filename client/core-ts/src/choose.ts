@@ -239,6 +239,14 @@ function boundChoice(pm: J, base: J): J {
 const wholeWindow = (option: J): string =>
   typeof get(option, "contextWindow") === "number" ? t("core-logic.choose.context.whole_of", { window: format.compactNumber(option.contextWindow) }) : t("core-logic.choose.context.whole");
 
+/// Whether `runtime` is installed on a station according to its overview's `updates` list.
+/// Older stations or unloaded overviews that omit the entry are treated as installed.
+function runtimeInstalled(overview: J, runtime: string | null | undefined): boolean {
+  if (typeof runtime !== "string" || runtime === "") return true;
+  const entry = arr(get(overview, "updates")).find((u) => get(u, "id") === runtime);
+  return entry === undefined || get(entry, "installed") !== false;
+}
+
 function optionOf(options: J[], m: string | null): J {
   if (m === null || m === "") return undefined;
   const direct = options.find((o) => o.model === m) ?? options.find((o) => arr(o.ids).some((i) => i === m));
@@ -615,14 +623,16 @@ export class Choose implements Owner {
   #runsBound(addr: string, pm: J): boolean {
     const entry = optionOf(this.#onStation(addr)[0], text(get(pm, "model")));
     if (entry === undefined) return false;
+    const overview = this.#env.store.get({ topic: "overview", station: addr });
     const rt = text(get(pm, "runtime"));
-    if (pm.tui === true && ((rt !== null && rt !== "claude") || !arr(entry.runtimes).includes("claude") || get(this.#env.store.get({ topic: "overview", station: addr }), "claudeTui") !== true)) return false;
+    if (pm.tui === true && ((rt !== null && rt !== "claude") || !arr(entry.runtimes).includes("claude") || get(overview, "claudeTui") !== true)) return false;
     if (pm.speed === "ultrafast") {
-      const overview = this.#env.store.get({ topic: "overview", station: addr });
       const allowed = normProfiles(pm.profiles) ?? (typeof pm.profile === "string" && pm.profile !== "" ? [pm.profile] : null);
       if ((rt !== null && rt !== "codex") || !offersUltrafast(overview, pm.model, arr(get(entry.accounts, "codex")), allowed)) return false;
     }
-    return rt === null || arr(entry.runtimes).includes(rt);
+    const runtimes = arr(entry.runtimes);
+    if (rt !== null) return runtimes.includes(rt) && runtimeInstalled(overview, rt);
+    return runtimes.length === 0 || runtimes.some((r) => typeof r === "string" && runtimeInstalled(overview, r));
   }
 
   #keepChoice(scope: string, id: string, choice: J, key = `ws:${scope}:station:${id}`): void {
@@ -697,6 +707,31 @@ export class Choose implements Owner {
     return sorted[0];
   }
 
+  /// Pick the best allowlisted station in automatic assignment mode. If the initially picked station explicitly
+  /// reports the resolved runtime as not installed (`overview.updates`: `{ id, installed: false }`), prefer an
+  /// allowlisted station that has that runtime installed (falling back to the initial pick if none does).
+  #pickAuto(allowlisted: J[], scope: string, pm: J | null): J | undefined {
+    const station = this.#pickBest(allowlisted, scope, pm);
+    if (station === undefined || typeof station.station !== "string" || typeof station.id !== "string") return station;
+    const addr = station.station;
+    const raw: J = this.#env.store.get({ topic: "overview", station: addr });
+    const updates = arr(get(raw, "updates"));
+    if (updates.length === 0 || !updates.some((u) => get(u, "installed") === false)) return station;
+    const shownProfiles = this.#profilesShown(addr);
+    if (!Array.isArray(shownProfiles)) return station;
+    const served = servingIn(raw, scope, station.joined === true);
+    const options = models(served, this.#env.now());
+    const r = resolve(options, this.#choice(scope, station.id), get(raw, "accountSubsets") === true);
+    const wanted = typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : null;
+    if (wanted === null || runtimeInstalled(raw, wanted)) return station;
+    const installedPool = allowlisted.filter((s) => {
+      if (typeof s.station !== "string" || s.station === addr) return false;
+      const ov = this.#env.store.get({ topic: "overview", station: s.station });
+      return runtimeInstalled(ov, wanted);
+    });
+    return this.#pickBest(installedPool, scope, pm) ?? station;
+  }
+
   /// Whether `scope`'s new chats are currently load-balanced across the workspace's allowlisted stations.
   #isAutoMode(scope: string, online: J[], picked = this.#pickedOne(scope)): boolean {
     const binds = picked === undefined ? null : presetBinds(picked.p);
@@ -769,19 +804,40 @@ export class Choose implements Owner {
       view.presetStations = binds !== null && binds.stations !== null;
       return view;
     }
-    const id = typeof station.id === "string" ? station.id : "";
-    const name = typeof station.name === "string" ? station.name : "";
-    const addr = typeof station.station === "string" ? station.station : "";
+    let id = typeof station.id === "string" ? station.id : "";
+    let name = typeof station.name === "string" ? station.name : "";
+    let addr = typeof station.station === "string" ? station.station : "";
     // The stations are held as a list has them (StationRow; the page is sent what it names them by, NewChatStation);
     // what it runs is worked out from the one it starts on alone: its overview's profiles as its page has them (none
     // while its overview is not read or not readable here; never its page, which its machine's every reading makes
     // again), the models it serves this workspace (not every station's, by the minute).
-    const shownProfiles = this.#profilesShown(addr);
-    const overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
-    const raw: J = this.#env.store.get({ topic: "overview", station: addr });
-    const served = servingIn(raw, scope, station.joined === true);
-    const options = overview !== null ? models(served, this.#env.now()) : [];
-    const r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
+    let shownProfiles = this.#profilesShown(addr);
+    let overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
+    let raw: J = this.#env.store.get({ topic: "overview", station: addr });
+    let served = servingIn(raw, scope, station.joined === true);
+    let options = overview !== null ? models(served, this.#env.now()) : [];
+    let r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
+    if (autoMode && typeof r.runtime === "string" && r.runtime !== "" && !runtimeInstalled(raw, r.runtime)) {
+      const wanted = r.runtime;
+      const installedPool = allowlisted.filter((s) => {
+        if (typeof s.station !== "string" || s.station === addr) return false;
+        const ov = this.#env.store.get({ topic: "overview", station: s.station });
+        return runtimeInstalled(ov, wanted);
+      });
+      const alt = this.#pickBest(installedPool, scope, binds?.model ?? null);
+      if (alt !== undefined) {
+        station = alt;
+        id = typeof station.id === "string" ? station.id : "";
+        name = typeof station.name === "string" ? station.name : "";
+        addr = typeof station.station === "string" ? station.station : "";
+        shownProfiles = this.#profilesShown(addr);
+        overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
+        raw = this.#env.store.get({ topic: "overview", station: addr });
+        served = servingIn(raw, scope, station.joined === true);
+        options = overview !== null ? models(served, this.#env.now()) : [];
+        r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
+      }
+    }
     view.frequent = frequentCombos(arr(this.#record(`ws:${scope}:frequent`)), options, r, null, false,
       (id) => offersUltrafast(raw, id, arr(get(get(optionOf(options, id), "accounts"), "codex"))), get(raw, "claudeTui") === true);
     // A station this workspace joined runs its chats on the profiles open to it: with some, but
@@ -1099,7 +1155,7 @@ export class Choose implements Owner {
     const online = found[0];
     const picked = this.#pickedOne(scope);
     const current = this.#isAutoMode(scope, online, picked)
-      ? this.#pickBest(this.#allowlisted(online), scope, picked === undefined ? null : presetBinds(picked.p).model)
+      ? this.#pickAuto(this.#allowlisted(online), scope, picked === undefined ? null : presetBinds(picked.p).model)
       : (this.#held(scope) ?? online[0]);
     if (current === undefined) throw CoreError.invalid(t(this.#isAutoMode(scope, online, picked) ? "core-logic.choose.error.auto_empty" : "core-logic.choose.error.none_online"));
     return typeof current.id === "string" ? current.id : "";

@@ -58,9 +58,33 @@ fn open_chat_move(src : Source, item : ChatItem, from~ : @sf.Beside) -> Unit {
 }
 
 ///|
+/// Retries moving `(station, session)` to `to` (`name`) from the inline failure card, replacing any prior watcher.
+fn chat_move_retry(src : Source, station : String, session : String, to : String, name : String, prev_at : Double) -> Unit {
+  act(
+    src,
+    @sf.t("web-pages.stations.move.menu"),
+    "",
+    "move.start",
+    Json::object({
+      "station": Json::string(station),
+      "to": Json::string(to),
+      "module": Json::string("chats"),
+      "item": Json::string(session),
+      "withNeeds": Json::boolean(true),
+    }),
+    done=@sf.t("web-main.chat.moveStarted", args=[("station", name)]),
+    ok=fn(_) { @sfbase.chat_move_watch(src, station, session, prev_at) },
+  )
+}
+
+///|
 /// Chat `item` moved to station `to` (`name`, as people call it): asked of its station with what it needs
 /// (`withNeeds`), said as begun (the station answers as it begins), or why not.
 fn chat_move_to(src : Source, item : ChatItem, to : String, name : String) -> Unit {
+  let prev_at = match item.move_failed {
+    Some((_, _, _, at)) => at
+    None => 0.0
+  }
   act(
     src,
     @sf.t("web-pages.stations.move.menu"),
@@ -74,5 +98,6 @@ fn chat_move_to(src : Source, item : ChatItem, to : String, name : String) -> Un
       "withNeeds": Json::boolean(true),
     }),
     done=@sf.t("web-main.chat.moveStarted", args=[("station", name)]),
+    ok=fn(_) { @sfbase.chat_move_watch(src, item.station, item.session, prev_at) },
   )
 }

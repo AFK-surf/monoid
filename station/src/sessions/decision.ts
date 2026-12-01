@@ -373,6 +373,9 @@ export function decisionPriority(model: string): number {
 /// By priority, then name (as Rust sorts `(u8, &str)`).
 export const byDecisionPriority = (a: string, b: string) => decisionPriority(a) - decisionPriority(b) || (a < b ? -1 : a > b ? 1 : 0);
 
+/// How many of a profile's models, the first by `byDecisionPriority`, a discovery tries at most.
+export const DECISION_TRIED = 8;
+
 /// Probes which of a profile's models answer a decision with real probabilities (synthetic evidence only; no
 /// conversation, tools or agent). `check` is the profile's check: its listed models are the first candidates.
 export async function discover(profile: Profile, check: { state: string; models?: string[] | null }, clock: Clock.Clock = liveClock): Promise<Capability> {
@@ -406,7 +409,7 @@ export async function discover(profile: Profile, check: { state: string; models?
   const until = clock.currentTimeMillisUnsafe() + 25_000;
   const evidence = { user: "What is 2 + 2?", proposedPost: "4", done: "Answered the arithmetic question" };
   const probe = (async () => {
-    for (const model of models.slice(0, 8)) {
+    for (const model of models.slice(0, DECISION_TRIED)) {
       if (clock.currentTimeMillisUnsafe() >= until) return;
       const config = transport(c, model);
       try {

@@ -8,6 +8,10 @@ import "form"
 import "lock"
 import "sql_db"
 
+fn VaultStore::in_memory() -> VaultStore {
+  VaultStore::{ db: None, mem: Some(MemVaultData::new()), ver: 0L }
+}
+
 struct TestSigner {
   seed : Bytes
   pub_hex : String

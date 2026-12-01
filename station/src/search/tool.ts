@@ -16,14 +16,15 @@ const SHOWN = 5;
 const TEXT_CHARS = 200;
 
 const KINDS = ["chat", "message", "history", "job", "skill", "memory", "profile", "file"];
+/// Kinds kept level across every station of a workspace (`share/memory.ts`): searched on this station alone unless
+/// the caller names another station explicitly, avoiding duplicate hits and slow peer waits.
+const SYNCED_KINDS = new Set(["skill", "memory"]);
 
 export type SearchDeps = {
   search: Search;
   readSkill(workspace: string | undefined, name: string, file: string): Promise<string> | string;
   /// The workspace a session's chat is in (null: the station's home one) and whether that is the station's home one.
   workspaceOf(session: string): { workspace: string; home: boolean } | null;
-  /// Whether `session` uses Comma-managed memory (`task.invite` `start.memory`), hiding Monoid local memory & team skills.
-  commaMemoryManaged?(session: string): boolean;
   /// A chat's link (`…/o/<workspace>/<station>/<key>`), the one to give people.
   link(session: string): string | undefined;
   /// The other stations of the workspace, by id and name.
@@ -100,12 +101,7 @@ export function searchTools(deps: SearchDeps): Tool[] {
         if (query === "") throw new Error("query is required");
         if (query.length > 200) throw new Error("a search is at most 200 characters");
         const asked = Array.isArray(args.kinds) ? args.kinds.filter((k): k is string => typeof k === "string") : [];
-        const rawKinds = asked.length > 0 ? asked : KINDS;
-        const commaManaged = deps.commaMemoryManaged?.(session) === true;
-        const kinds = commaManaged ? rawKinds.filter((k) => k !== "memory" && k !== "skill") : rawKinds;
-        if (commaManaged && kinds.length === 0) {
-          return "This Comma Task uses Comma memory; local workspace memory and skills are not searched.";
-        }
+        const kinds = asked.length > 0 ? asked : KINDS;
         const limit = Math.max(1, Math.min(typeof args.limit === "number" ? Math.floor(args.limit) : SHOWN, 50));
         const place = deps.workspaceOf(session);
         if (place === null) throw new Error("unknown session");
@@ -117,7 +113,12 @@ export function searchTools(deps: SearchDeps): Tool[] {
           // In no workspace's mesh yet: this station alone.
         }
         if (!stations.some((s) => s.here)) stations.unshift({ id: "", name: "this station", here: true });
-        const chosen = only === "" ? stations : stations.filter((s) => s.id.toLowerCase() === only || s.name.toLowerCase() === only);
+        const remoteKinds = only === "" ? kinds.filter((k) => !SYNCED_KINDS.has(k)) : kinds;
+        const chosen = only !== ""
+          ? stations.filter((s) => s.id.toLowerCase() === only || s.name.toLowerCase() === only)
+          : remoteKinds.length === 0
+            ? stations.filter((s) => s.here)
+            : stations;
         if (chosen.length === 0) throw new Error(`no station ${JSON.stringify(args.station)} in this workspace`);
         const parts = await Promise.all(
           chosen.map(async (s) => {
@@ -127,7 +128,7 @@ export function searchTools(deps: SearchDeps): Tool[] {
                 const found = await deps.search.query(query, { ...place, scopes: ["write"] }, { kinds, limit });
                 return said(name, linked(found.groups, deps.link), s.id || s.name);
               }
-              const answer = await wall.within(WAIT_MS, deps.ask(s.id, { method: SEARCH, session, workspace: place.workspace, query, kinds, limit }), `did not answer within ${WAIT_MS / 1000} s`);
+              const answer = await wall.within(WAIT_MS, deps.ask(s.id, { method: SEARCH, session, workspace: place.workspace, query, kinds: remoteKinds, limit }), `did not answer within ${WAIT_MS / 1000} s`);
               return said(name, Array.isArray(answer?.groups) ? answer.groups : [], s.id);
             } catch (error) {
               return `## ${name}\nNot searched: ${(error as Error).message}`;

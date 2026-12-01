@@ -1,0 +1,156 @@
+// Wave A-4 P0/P1 regression tests (red-test-first).
+
+import "station_ops"
+
+fn wa4_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    abort("wave_a4_p0_test failed: " + msg)
+  }
+}
+
+test "wave_a4_p0_1_windows_runner_exe_resolution" {
+  // P0-1: unified platform binary name helper appends `.exe` on Windows only (idempotent).
+  wa4_assert(platform_exe_name("stillfail-runner", "win32") == "stillfail-runner.exe", "win32 appends .exe")
+  wa4_assert(platform_exe_name("stillfail-runner.exe", "win32") == "stillfail-runner.exe", "win32 keeps .exe")
+  wa4_assert(platform_exe_name("stillfail-runner.EXE", "win32") == "stillfail-runner.EXE", "win32 keeps .EXE")
+  wa4_assert(platform_exe_name("stillfail-runner", "linux") == "stillfail-runner", "linux unchanged")
+  wa4_assert(platform_exe_name("stillfail-runner", "darwin") == "stillfail-runner", "darwin unchanged")
+
+  let app_dir = "C:\\Users\\lin\\.stillfail\\app"
+  let expected_exe = "C:\\Users\\lin\\.stillfail\\app\\station\\stillfail-runner.exe"
+  wa4_assert(
+    resolve_startup_runner_bin(None, Some(app_dir), "\\", "win32") == expected_exe,
+    "startup runner_bin includes .exe on win32",
+  )
+  wa4_assert(
+    resolve_startup_runner_bin(Some("   "), Some(app_dir), "\\", "win32") == expected_exe,
+    "blank STILLFAIL_RUNNER falls back to .exe on win32",
+  )
+  wa4_assert(
+    resolve_startup_runner_bin(None, Some("/opt/stillfail/app"), "/", "linux") == "/opt/stillfail/app/station/stillfail-runner",
+    "startup runner_bin has no .exe on linux",
+  )
+
+  // Release-only directory on Windows (not on PATH): resolves both configured without `.exe` and with `.exe`.
+  let configured_without_exe = "C:\\Users\\lin\\.stillfail\\app\\station\\stillfail-runner"
+  let resolved_without = resolve_live_runner_bin_with(
+    configured_without_exe,
+    "\\",
+    "win32",
+    fn(_k : String) -> Option[String] { None },
+    fn(p : String) -> Bool { p == expected_exe },
+  )
+  wa4_assert(resolved_without == Some(expected_exe), "resolve_live_runner_bin_with resolves .exe on win32")
+
+  let resolved_with = resolve_live_runner_bin_with(
+    expected_exe,
+    "\\",
+    "win32",
+    fn(_k : String) -> Option[String] { None },
+    fn(p : String) -> Bool { p == expected_exe },
+  )
+  wa4_assert(resolved_with == Some(expected_exe), "resolve_live_runner_bin_with accepts explicit .exe")
+
+  let resolved_env = resolve_live_runner_bin_with(
+    "",
+    "\\",
+    "win32",
+    fn(k : String) -> Option[String] {
+      if k == "STILLFAIL_RUNNER" { Some(configured_without_exe) } else { None }
+    },
+    fn(p : String) -> Bool { p == expected_exe },
+  )
+  wa4_assert(resolved_env == Some(expected_exe), "STILLFAIL_RUNNER without .exe resolves .exe on win32")
+}
+
+test "wave_a4_p1_1_pion_handover_reconciles_canonical_and_dead_claim" {
+  // Reproduces P1-1: when canonical `handover.json` and a dead-PID `handover.claimed-<pid>.json`
+  // coexist, Pion must reconcile deterministically instead of returning Err and refusing startup.
+  match reconcile_unclaimed_or_dead_claimed_handover(
+    ["handover.json", "handover.claimed-99999-1700000000000.json"],
+    fn(_p : Int, _st : Option[Int64]) -> Bool { false },
+    fn(_n : String) -> Option[Int64] { None },
+  ) {
+    Some(d) => wa4_assert(d.winner == "handover.json", "canonical should win on tie/default")
+    None => wa4_assert(false, "expected winner, got None")
+  }
+}
+
+test "wave_a4_p1_2_windows_post_restart_uses_launcher_pipe" {
+  // Reproduces P1-2: Windows `POST /restart` previously returned 501 instead of sending handover
+  // over the Windows launcher control pipe.
+  let mem_fs = station_ops::MemFs::new()
+  let ops_fs = mem_fs.ops()
+  let data_dir = "C:\\Users\\lin\\.stillfail"
+  let _ = mem_fs.put_text(data_dir + "\\run\\station.json", "{\"pid\":4242,\"handoff\":1}", 384)
+  let mut asked_pid = 0
+  match trigger_hot_handover_restart(
+    "win32",
+    ops_fs,
+    data_dir,
+    "\\",
+    fn(p : Int) -> Bool { p == 4242 },
+    fn(p : Int) -> Int {
+      asked_pid = p
+      0
+    },
+  ) {
+    Ok(_) => wa4_assert(asked_pid == 4242, "expected Windows handover to signal launcher PID 4242")
+    Err(e) => wa4_assert(false, "Windows POST /restart must succeed via launcher pipe, got " + e.status.to_string() + ": " + e.message)
+  }
+}
+
+test "wave_a4_p1_2_job_signal_propagates_kill_error" {
+  // P1-2: job process-group signal propagates non-ESRCH kill errors instead of silently returning Ok.
+  wa4_assert(signal_job_pgid_with(1234, "SIGTERM", fn(_p, _s, _g) { 0 }) is Ok(_), "rc=0 succeeds")
+  wa4_assert(signal_job_pgid_with(1234, "SIGTERM", fn(_p, _s, _g) { -3 }) is Ok(_), "ESRCH (-3) treated as already gone")
+  wa4_assert(signal_job_pgid_with(1234, "SIGTERM", fn(_p, _s, _g) { -1 }) is Err(_), "real failure (-1) must propagate Err")
+}
+
+test "wave_a4_p1_1_windows_launcher_image_path_matches_exact_launcher_exe_only" {
+  // P1-1: matches stillfail-station.exe / stillfail-station-w.exe case-insensitively and rejects
+  // stillfail-station-pion.exe, stillfail-rescue.exe, and directory-name spoofing.
+  wa4_assert(
+    is_windows_launcher_image_path("C:\\Users\\lin\\.stillfail\\app\\mesh\\target\\release\\stillfail-station.exe"),
+    "exact stillfail-station.exe matches",
+  )
+  wa4_assert(
+    is_windows_launcher_image_path("C:\\Users\\lin\\.stillfail\\app\\mesh\\target\\release\\STILLFAIL-STATION-W.EXE"),
+    "case-insensitive stillfail-station-w.exe matches",
+  )
+  wa4_assert(
+    !is_windows_launcher_image_path("C:\\Users\\lin\\.stillfail\\app\\station\\stillfail-station-pion.exe"),
+    "stillfail-station-pion.exe must NOT match launcher",
+  )
+  wa4_assert(
+    !is_windows_launcher_image_path("C:\\Users\\lin\\.stillfail\\rescue\\stillfail-rescue.exe"),
+    "stillfail-rescue.exe must NOT match launcher",
+  )
+  wa4_assert(
+    !is_windows_launcher_image_path("C:\\stillfail-station\\cmd.exe"),
+    "directory name must NOT match launcher",
+  )
+  wa4_assert(!is_windows_launcher_image_path(""), "empty path must NOT match launcher")
+}
+
+test "wave_a4_p2_10_reconcile_dead_claim_winner_cleans_older_canonical_handover" {
+  // P2-10: when a dead claim has newer mtime than canonical handover.json, the dead claim wins
+  // and canonical handover.json is listed in superseded_dead_claims for cleanup.
+  let dead = "handover.claimed-99999-1700000000000.json"
+  match reconcile_unclaimed_or_dead_claimed_handover(
+    ["handover.json", dead],
+    fn(_p : Int, _st : Option[Int64]) -> Bool { false },
+    fn(n : String) -> Option[Int64] {
+      if n == dead { Some(2000L) } else { Some(1000L) }
+    },
+  ) {
+    Some(d) => {
+      wa4_assert(d.winner == dead, "newer dead claim should win")
+      wa4_assert(
+        d.superseded_dead_claims.length() == 1 && d.superseded_dead_claims[0] == "handover.json",
+        "older canonical handover.json must be cleaned up when dead claim wins",
+      )
+    }
+    None => wa4_assert(false, "expected discovery result")
+  }
+}

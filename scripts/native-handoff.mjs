@@ -6,6 +6,7 @@ import { Resolver } from "node:dns/promises";
 import { createReadStream, realpathSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -22,6 +23,7 @@ const redirects = [301, 302, 303, 307, 308];
 
 const log = (line) => process.stderr.write("native-handoff: " + line + "\n");
 const reason = (error) => (error?.message ?? String(error)) + (error?.cause?.message ? " (" + error.cause.message + ")" : "");
+const isRedirectError = (error) => Boolean(error?.redirect) || error?.cause?.message === "unexpected redirect";
 
 /** The DNS server STILLFAIL_DIRECT_DNS names for release and R2 requests, or "" for the machine's routing. */
 function directDns(url) {
@@ -135,7 +137,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
       if (response.status >= 500) preferredRoutes.delete(routeKey);
       return response;
     } catch (error) {
-      if (init.signal?.aborted) throw error;
+      if (isRedirectError(error) || init.signal?.aborted) throw error;
       preferredRoutes.delete(routeKey);
       triedUsual = true;
       lastError = error;
@@ -174,6 +176,9 @@ const getTimeoutsMs = [20_000, 30_000, 45_000, 60_000];
 // instead of aborting healthy streams at 20 s and 30 s (#45632883823, #8703).
 const directGetTimeoutsMs = [60_000, 60_000, 90_000];
 const writeTimeoutsMs = [60_000, 60_000, 60_000];
+const r2UploadTimeoutsMs = [35_000, 35_000, 35_000];
+// Presigned R2 PUT URLs expire after 120 s (NATIVE_UPLOAD_TTL_SECONDS): stop retrying before expiry.
+const r2UploadDeadlineMs = 95_000;
 const knownTargets = [
   "ios-sim-arm64", "android-arm64", "darwin-arm64", "darwin-x64",
   "linux-arm64", "linux-x64", "win32-arm64", "win32-x64", "ios-arm64", "wasm32",
@@ -288,23 +293,59 @@ async function requestUpload(bytes, token) {
   }
 }
 
-async function uploadToR2(upload, key, bytes) {
+export async function uploadToR2(upload, key, bytes, policy = {}) {
   let url;
   try { url = new URL(upload); } catch { throw new Error("Invalid R2 upload URL"); }
   if (url.protocol !== "https:" || !r2Host.test(url.hostname) || url.port || url.username || url.password || url.hash ||
       url.pathname !== "/stillfail-releases/staged/ci-natives/" + key || !url.searchParams.has("X-Amz-Signature")) {
     throw new Error("Invalid R2 upload URL");
   }
-  let response;
-  try {
-    response = await fetchHandoff(url, { method: "PUT", headers: { "content-length": String(bytes.byteLength), "if-none-match": "*" },
-      body: bytes, redirect: "error", signal: AbortSignal.timeout(40_000) });
-  } catch {
-    throw new Error("The direct R2 upload did not respond");
+  const direct = directDns(url);
+  const timeouts = policy.timeoutsMs?.length ? policy.timeoutsMs : r2UploadTimeoutsMs;
+  const maxAttempts = timeouts.length;
+  const backoffMs = policy.backoffMs ?? ((attempt) => attempt * 1000);
+  const fetcher = policy.fetcher ?? fetchHandoff;
+  const now = policy.now ?? Date.now;
+  const deadline = now() + (policy.deadlineMs ?? r2UploadDeadlineMs);
+  for (let attempt = 1; ; attempt++) {
+    const remaining = deadline - now();
+    const timeoutMs = Math.min(timeouts[Math.min(attempt - 1, timeouts.length - 1)], Math.max(1, remaining));
+    let response;
+    try {
+      response = await fetcher(
+        url,
+        {
+          method: "PUT",
+          headers: { "content-length": String(bytes.byteLength), "if-none-match": "*" },
+          body: bytes,
+          redirect: "error",
+          signal: AbortSignal.timeout(timeoutMs),
+        },
+        direct ? { routeMs: Math.min(timeoutMs, 15_000), usualMs: timeoutMs } : undefined,
+      );
+    } catch (error) {
+      const redirected = isRedirectError(error);
+      if (direct && !redirected) preferredRoutes.delete(direct + "\0" + url.origin);
+      const delay = backoffMs(attempt);
+      if (redirected || attempt >= maxAttempts || now() + delay >= deadline) {
+        throw new Error("The direct R2 upload did not respond");
+      }
+      log("PUT R2 object attempt " + attempt + " failed (did not respond); again in " + (delay / 1000) + " s");
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      continue;
+    }
+    await response.body?.cancel().catch(() => {});
+    // Each URL names a fresh, immutable object. A retry can find the preceding route's completed write.
+    if (response.ok || response.status === 412) return;
+    const retryable = response.status === 429 || response.status >= 500;
+    if (direct && retryable) preferredRoutes.delete(direct + "\0" + url.origin);
+    const delay = backoffMs(attempt);
+    if (!retryable || attempt >= maxAttempts || now() + delay >= deadline) {
+      throw new Error("R2 upload returned HTTP " + response.status);
+    }
+    log("PUT R2 object attempt " + attempt + " failed (HTTP " + response.status + "); again in " + (delay / 1000) + " s");
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
-  await response.body?.cancel().catch(() => {});
-  // Each URL names a fresh, immutable object. A retry can find the preceding route's completed write.
-  if (!response.ok && response.status !== 412) throw new Error("R2 upload returned HTTP " + response.status);
 }
 
 async function put(dir, manifest) {
@@ -356,11 +397,19 @@ function receiptLocation(key) {
     : { endpoint, receipt: key };
 }
 
+/** Default native cache directory (matching scripts/native.ts); explicit STILLFAIL_NATIVE_CACHE="" disables it. */
+export function defaultNativeCache(platform = process.platform, env = process.env, home = homedir()) {
+  if (env.STILLFAIL_NATIVE_CACHE !== undefined) return env.STILLFAIL_NATIVE_CACHE;
+  if (platform === "darwin") return join(home, "Library/Caches/stillfail-native");
+  if (platform === "win32") return join(env.LOCALAPPDATA || join(home, "AppData/Local"), "stillfail-native");
+  return join(env.XDG_CACHE_HOME || join(home, ".cache"), "stillfail-native");
+}
+
 export async function restore(dir, sha, options = {}) {
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("Missing source commit for native artifacts");
   const allowed = resolveTargets(options.targets, options.host);
   const excludedParts = resolvePartSet(options.excludeParts);
-  const cacheDir = options.cacheDir !== undefined ? String(options.cacheDir) : (process.env.STILLFAIL_NATIVE_CACHE ?? "");
+  const cacheDir = options.cacheDir !== undefined ? String(options.cacheDir) : defaultNativeCache();
   const rawConcurrency = options.concurrency ?? 4;
   const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : 4;
   const policy = {
@@ -379,10 +428,10 @@ export async function restore(dir, sha, options = {}) {
       if (allowed && meta && !allowed.has(meta.target)) continue;
       if (excludedParts && meta && excludedParts.has(meta.part)) continue;
       if (restored.has(name)) continue;
-      // When STILLFAIL_NATIVE_CACHE is set (shared NVMe across ci-1 runners), scripts/native.ts checks the cache before
-      // STILLFAIL_NATIVE_INBOX. Skip re-downloading via R2 if the entry is already complete and unlocked: touch .access
-      // first (so a concurrent trimCache sees fresh mtime before deleting), then verify no .lock is held and manifest
-      // is still present.
+      // scripts/native.ts checks the local native cache ($STILLFAIL_NATIVE_CACHE on ci-1, or the OS default cache
+      // such as ~/Library/Caches/stillfail-native on Mini1) before STILLFAIL_NATIVE_INBOX. Skip re-downloading via R2
+      // if the entry is already complete and unlocked: touch .access first (so a concurrent trimCache sees fresh mtime
+      // before deleting), then verify no .lock is held and manifest is still present.
       if (cacheDir && meta) {
         const entryDir = join(cacheDir, meta.part, `${meta.target}-${meta.key}`);
         const cachedManifest = join(entryDir, "manifest.json");

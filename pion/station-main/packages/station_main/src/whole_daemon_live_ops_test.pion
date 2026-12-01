@@ -20,7 +20,7 @@ import "station_ops"
 import "station_whole"
 
 test "wave17d2 r3: workspaces.join prepares /v1/stations/join with locks:true and preserves original workspace" {
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cfs = mem.as_fs()
   let data = "/tmp/w17d2-join-test"
   let seed = Bytes::new(32)
@@ -93,7 +93,7 @@ test "wave17d2 r3: AdminApi async idempotency claim, in-flight 409 conflict, and
   let host = station_api::ApiHost::stub()
   let seen = station_api::SeenStore::empty()
   let admin = station_api::AdminApi::new(host, seen, "9999")
-  let viewer = station_api::Viewer::owner("alice@example.com", "ws-1")
+  let viewer = test_viewer_owner("alice@example.com", "ws-1")
   let hdrs = [http1::Header::{ name: "Idempotency-Key", value: "idem-async-1" }]
 
   // 1. First claim succeeds
@@ -199,7 +199,7 @@ test "wave17d2 r4: profile logins manager is completely isolated from machine lo
 }
 
 test "wave17d2 r4: updates.check feed URL uses station_cli::feed_url, live_version_newer, and executable probe" {
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cfs = mem.as_fs()
   mem.files.set(station_cloud::state_path("/tmp/w17d2-feed"), "{\"origin\":\"https://api.still.fail\",\"workspace\":\"ws-1\",\"name\":\"Box\",\"peers\":[],\"joined\":[]}")
   let st_opt = match station_cloud::read_state("/tmp/w17d2-feed", cfs) {
@@ -257,7 +257,7 @@ test "wave17d2 r4: downgraded member rejected before idempotency replay" {
   let host = station_api::ApiHost::stub()
   let seen = station_api::SeenStore::empty()
   let admin = station_api::AdminApi::new(host, seen, "9999")
-  let owner = station_api::Viewer::owner("alice@example.com", "ws-1")
+  let owner = test_viewer_owner("alice@example.com", "ws-1")
   let downgraded_member = station_api::Viewer::member("alice@example.com", "ws-1")
   let hdrs = [http1::Header::{ name: "Idempotency-Key", value: "idem-downgrade-1" }]
 
@@ -381,7 +381,7 @@ test "wave17e4b: durable join constants, CloudStore::reload, PeerAuthPolicy::set
     panic("JOIN_TOK_HTTP_OPEN/READ outside allocated 5310..5319 range")
   }
   // Verify CloudStore::reload picks up newly joined workspace written to cloud.json
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cfs = mem.as_fs()
   let data = "/tmp/w17e4b-reload-test"
   mem.files.set(station_cloud::state_path(data), "{\"origin\":\"https://api.still.fail\",\"workspace\":\"ws-home\",\"workspaceName\":\"Home\",\"name\":\"Box\",\"peers\":[],\"joined\":[]}")
@@ -432,7 +432,7 @@ test "wave17e4b: durable join constants, CloudStore::reload, PeerAuthPolicy::set
     join_id: 77L,
     waiter_sid: Some(999L),
     conn_id: 1L,
-    viewer: station_api::Viewer::owner("alice@example.com", "ws-home"),
+    viewer: test_viewer_owner("alice@example.com", "ws-home"),
     lang: station_api::Lang::En,
     method_name: "POST",
     norm_path: "/workspaces/join",
@@ -609,8 +609,10 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
       next_at_ms: 1000L,
       created_at_ms: 1000L,
       max_retry_ms: 15000L,
-      on_ask_done: None,
+      on_ask: None,
+      strict_outcome: false,
       use_v2_bytes: false,
+      has_bytes: false,
     },
     OutboundTell::{
       ask_id: 2L,
@@ -623,8 +625,10 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
       next_at_ms: 1000L,
       created_at_ms: 1000L,
       max_retry_ms: TELL_RETRY_MAX_MS,
-      on_ask_done: None,
+      on_ask: None,
+      strict_outcome: false,
       use_v2_bytes: false,
+      has_bytes: false,
     },
   ]
   let expired = expire_queued_outbound_tells(q, 16000L)

@@ -2,6 +2,7 @@
 // Transcript line parsing for all runtimes (claude, codex, dsh, grok, pi, cursor, devin, hermes, agy).
 
 import "base_codec"
+import "host_shim"
 import "builders_core"
 import "js_json"
 import "sql_db"
@@ -137,7 +138,7 @@ pub fn jvalue_to_json_lossy(v : js_json::JValue) -> base_codec::Json {
 }
 
 pub fn parse_line(line : String) -> Option[base_codec::Json] {
-  if !builders_core::has_lone_surrogate(line) {
+  if !host_shim::has_lone_surrogate(line) {
     match sql_db::parse_json(line) {
       base_codec::JsonParseResult::Ok(j) => return Some(j)
       base_codec::JsonParseResult::Err(_) => ()

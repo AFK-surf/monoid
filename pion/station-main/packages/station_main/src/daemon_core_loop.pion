@@ -1,0 +1,1503 @@
+// `DaemonLoop` (`run_daemon`'s state) and its core methods: effective ways and rescue trust, health and presence,
+// peer and relay probes, handover takeover, and the main event loop split into its per-iteration steps. The other
+// methods live by concern in `daemon_core_outbound.pion`, `daemon_core_peer_http.pion`, `daemon_core_front.pion`,
+// `daemon_core_front_ctrl.pion` and `daemon_core_mesh_done.pion`.
+
+import "base_codec"
+import "builders_core"
+import "front_wire"
+import "host_shim"
+import "mesh_door"
+import "nodepath"
+import "station_cli"
+import "station_cloud"
+import "station_http"
+import "station_jobs"
+import "station_mesh"
+import "station_ops"
+import "station_rig"
+import "station_sys"
+import "station_whole"
+
+/// `run_daemon` state: lifecycle flags, mesh/front/outbound bookkeeping and the handles the loop drives.
+/// No field is a closure. The callbacks `run_daemon` registers (`DaemonCtx` functions, `control` handlers, the config
+/// listener, `ShellMux` and fetch callbacks) are thin wrappers that capture this one `DaemonLoop` where the closures
+/// they replace captured its locals, so the reference graph and its teardown (`control.close()`, the shutdown drains,
+/// `peer_probe_live`/`relay_probe_live`) stay as they were. `loopback_cb` is passed to `run_main_loop`, never stored.
+struct DaemonLoop {
+  sep : String
+  parsed : DaemonRunArgs
+  data : String
+  run_dir : String
+  ops_fs : station_ops::OpsFs
+  self_pid : Int
+  control : station_ops::LauncherChannel
+  shell_client : builders_core::ShellClient
+  cloud : station_cloud::CloudStore
+  rig_adds : station_rig::RigAdds
+  station_key : station_cloud::StationKey
+  prev_identity : Option[station_ops::PreviousIdentity]
+  prev_proc : station_ops::PreviousProcess
+  mut handover_done : Bool
+  mut handover_failed : Bool
+  mut fail_stop_exit_code : Option[Int]
+  mut async_handover_pending : Bool
+  mut stopping : Bool
+  mut handover_stopping : Bool
+  mut ready_sent : Bool
+  mut mcp_announce_refused_logged : Bool
+  mut role_ready : Bool
+  mut loopback_announced : Bool
+  mut loopback_bound_port : Int
+  mut loopback_shown_port : Int
+  mut hub_written : Bool
+  mut handover_warned : Bool
+  mut mesh_bound : Bool
+  mut mesh_binding : Bool
+  mut mesh_bind_retries : Int
+  mut next_mesh_bind_ms : Int64
+  mut next_accept_retry_ms : Int64
+  station_version : String
+  mut mesh_ep_id : Option[Int64]
+  mut mesh_sockets : Array[String]
+  active_conns : Map[Int64, ActivePeerConn]
+  active_streams : Map[Int64, ActivePeerStream]
+  active_peer_http_streams : Map[Int64, ActivePeerHttpStream]
+  pending_peer_http_open_ids : Array[Int64]
+  stream_ids_list : Array[Int64]
+  pending_zstd_tasks : Map[Int64, PendingZstdTask]
+  pending_file_streams : Map[Int64, PendingFileStream]
+  pending_handover_rpcs : Array[PendingHandoverRpc]
+  outbound_queue : Array[OutboundTell]
+  active_outbounds : Map[Int64, ActiveOutbound]
+  peer_out_pool : PeerOutboundPool
+  mut next_outbound_id : Int64
+  mut peer_ips : Map[String, Array[String]]
+  ways_store : station_mesh::WaysStore
+  mut bound_relays : Array[String]
+  rescue_peer_cache : station_cloud::RescuePeerCache
+  mut rescue_trust_due_ms : Int64
+  front_sock_opt : Option[String]
+  mut front_streams_path : String
+  mut front_stream_srv_id : Option[Int64]
+  mut front_ctrl_id : Option[Int64]
+  mut front_ctrl_rx : Bytes
+  mut front_ctrl : TypedFrontClient
+  front_ask_kind : Map[Int64, String]
+  front_ask_oid : Map[Int64, Int64]
+  front_conns : Map[Int64, ActivePeerConn]
+  front_streams : Map[Int64, FrontStreamState]
+  pending_front_by_conn : Map[Int64, Array[Int64]]
+  front_out_by_stream : Map[Int64, Int64]
+  front_out_by_sock : Map[Int64, Int64]
+  front_early_out_socks : Map[Int64, (Int64, Int64)]
+  front_cancelled_out_streams : Map[Int64, Int64]
+  edge_hub : station_whole::EdgeMuxHub
+  hub_transport : builders_core::MuxTransport
+  slot_loopback : MuxSlot
+  slot_door : MuxSlot
+  slot_mesh : MuxSlot
+  slot_role : MuxSlot
+  mux_loopback : builders_core::ShellMux
+  mux_door : builders_core::ShellMux
+  mux_mesh : builders_core::ShellMux
+  mux_role : builders_core::ShellMux
+  mut bound_relay_entries : Array[(String, String)]
+  mut next_ask_id : Int64
+  rescue_dials : RescueDialManager
+  v2_bytes_uploads : Map[Int64, ActiveV2BytesUpload]
+  v2_bytes_by_front_stream : Map[Int64, Int64]
+  v2_bytes_by_front_sock : Map[Int64, Int64]
+  v2_bytes_seq : Array[Int64]
+  rescue_fetches : Map[Int64, (Int64, (Result[(Int, Bytes), String]) -> Unit)]
+  rescue_fetch_seq : Array[Int64]
+  mut ctx_opt : Option[DaemonCtx]
+  mut ways_write_seq : Int
+  presence : station_cloud::PresenceClient
+  net_relay : station_jobs::NetRelay
+  mut held_max_ms : Int64
+  loop_lag_hist : station_ops::LoopLagHistogram
+  mut last_loop_lag : Option[station_ops::LoopLag]
+  mut last_peer_probe : Option[station_ops::PeerProbe]
+  mut daemon_start_ms : Int64
+  cli_ops_fs : station_ops::OpsFs
+  loopback_srv : station_http::HttpServer
+  mut discovery : Bool
+  mut dht : Bool
+  mut bind_addr : Option[String]
+  mut cong : String
+  ws_client : station_http::WsClient
+  ws_guard : PresenceWsGuard
+  mut next_ws_connect_ms : Int64
+  mut next_ws_ping_ms : Int64
+  mut lapse_due_ms : Int64
+  mut lapse_rosters_before : Int
+  mut last_health_front : station_ops::FrontLink
+  mut last_health_front_attached : Bool
+  mut last_health_online : Bool
+  mut last_written_presence_json : String
+  mut peer_probe_inflight : Bool
+  mut last_peer_probe_ms : Int64
+  mut peer_probe_cursor : Int
+  mut peer_probe_live : Bool
+  mut next_relay_ping_ms : Int64
+  mut relay_ping_fetch_id : Int64
+  mut relay_ping_inflight : Bool
+  mut relay_probe_live : Bool
+  mut loop_lag_window_start_ms : Int64
+  mut next_heartbeat_ms : Int64
+  mut next_tick_ms : Int64
+  hooks : DaemonRoleHooks
+}
+
+fn DaemonLoop::ctx(self : DaemonLoop) -> DaemonCtx {
+  match self.ctx_opt {
+    Some(c) => c
+    None => panic("DaemonLoop::ctx before DaemonCtx was built")
+  }
+}
+
+fn DaemonLoop::log(self : DaemonLoop, msg : String) -> Unit {
+  let hooks = self.hooks
+  let _ = host_shim::write_stderr_line("[" + hooks.role_name + "] " + msg)
+}
+
+fn DaemonLoop::current_effective_ways(self : DaemonLoop, w_s : Double) -> (station_mesh::CloudRoster, station_mesh::WaysStore, Array[String]) {
+  let cloud = self.cloud
+  let ways_store = self.ways_store
+  let fallback : Array[String] = match cloud.state {
+    Some(s) => match s.stillfail_relays {
+      Some(rs) => rs
+      None => if s.relay_url.length() > 0 { [s.relay_url] } else { s.relay_urls }
+    }
+    None => []
+  }
+  let ms = cloud.memberships(w_s)
+  let cloud_ways : Array[(String, Array[String], Array[String])] = []
+  for mi in 0..<ms.length() {
+    let m = ms[mi]
+    match m.ways {
+      Some(ws_said) => cloud_ways.push((m.workspace, ws_said.relays, ws_said.off))
+      None => cloud_ways.push((m.workspace, [], []))
+    }
+  }
+  let eff_ways = effective_ways_store(ways_store, fallback, cloud_ways)
+  let roster = build_cloud_roster(cloud, w_s, cloud.peers_current, rig_adds=Some(self.rig_adds))
+  (roster, eff_ways, fallback)
+}
+
+fn DaemonLoop::current_bind_relays(self : DaemonLoop) -> Array[String] {
+  let w_s = (host_shim::wall_ms() / 1000L).to_double()
+  let (roster, eff_ways, fallback) = self.current_effective_ways(w_s)
+  resolve_bind_relays(roster, eff_ways, fallback)
+}
+
+fn DaemonLoop::current_peer_dial_addr(self : DaemonLoop, peer : String, ws : Option[String]) -> station_mesh::StationDialAddr {
+  let w_s = (host_shim::wall_ms() / 1000L).to_double()
+  let (roster, eff_ways, fallback) = self.current_effective_ways(w_s)
+  let wanted = resolve_bind_relays(roster, eff_ways, fallback)
+  resolve_peer_dial_addr(roster, eff_ways, peer, ws, wanted)
+}
+
+fn DaemonLoop::sync_rescue_trust_now(self : DaemonLoop) -> Unit {
+  let sep = self.sep
+  let data = self.data
+  let cloud = self.cloud
+  let station_key = self.station_key
+  self.rescue_trust_due_ms = 0L
+  let w_ms = host_shim::wall_ms()
+  let w_s = (w_ms / 1000L).to_double()
+  let (roster, eff_ways, _fallback) = self.current_effective_ways(w_s)
+  let _ = rescue_sync_trust_now(data, sep, cloud, station_key.id, roster, eff_ways, w_s, w_ms)
+}
+
+fn DaemonLoop::schedule_rescue_trust_sync(self : DaemonLoop) -> Unit {
+  // timer: debounce rescue trust.json writes on bursty cloud/ways changes
+  self.rescue_trust_due_ms = host_shim::now_ms() + RESCUE_TRUST_DEBOUNCE_MS
+}
+
+fn DaemonLoop::record_rescue_describe(self : DaemonLoop, peer_id : String, name : String, ws : String, described : base_codec::Json) -> Unit {
+  let sep = self.sep
+  let data = self.data
+  let cloud = self.cloud
+  let rescue_peer_cache = self.rescue_peer_cache
+  let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
+  let addr = self.current_peer_dial_addr(peer_id, ws_opt)
+  let w_ms = host_shim::wall_ms()
+  let mut resolved_name = name
+  if resolved_name.length() == 0 {
+    let ms = cloud.memberships((w_ms / 1000L).to_double())
+    for mi in 0..<ms.length() {
+      let peers = ms[mi].peers
+      for pi in 0..<peers.length() {
+        match base_codec::json_get(peers[pi], "id") {
+          Some(base_codec::Json::Str(pid)) => {
+            if pid == peer_id {
+              match base_codec::json_get(peers[pi], "name") {
+                Some(base_codec::Json::Str(pn)) => if pn.length() > 0 { resolved_name = pn }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      if resolved_name.length() > 0 {
+        break
+      }
+    }
+  }
+  if rescue_peer_cache.record_from_describe(peer_id, resolved_name, described, addr.relays, addr.disabled_relays, w_ms) {
+    let _ = rescue_save_peer_cache(data, sep, rescue_peer_cache)
+  }
+}
+
+fn DaemonLoop::current_front_link(self : DaemonLoop) -> station_ops::FrontLink {
+  let front_sock_opt = self.front_sock_opt
+  compute_front_link(front_sock_opt is Some(_), self.front_ctrl_id is Some(_) && self.mesh_bound)
+}
+
+fn DaemonLoop::current_front_attached(self : DaemonLoop) -> Bool {
+  let front_sock_opt = self.front_sock_opt
+  compute_front_attached(front_sock_opt is Some(_), self.front_ctrl_id is Some(_), self.mesh_bound)
+}
+
+fn DaemonLoop::current_health_snapshot(self : DaemonLoop) -> station_ops::Health {
+  let self_pid = self.self_pid
+  let cloud = self.cloud
+  let fds_raw = host_shim::open_fd_count()
+  let open_fds = if fds_raw >= 0 { Some(fds_raw) } else { None }
+  let rss_raw = host_shim::rss_bytes()
+  let rss_bytes = if rss_raw >= 0L { Some(rss_raw) } else { None }
+  let front = self.current_front_link()
+  let front_attached = self.current_front_attached()
+  let mesh_reachable = station_ops::compute_mesh_reachable(front, front_attached, false, self.last_peer_probe)
+  station_ops::Health::{
+    pid: self_pid,
+    updated_at: host_shim::wall_ms(),
+    held_max_ms: self.held_max_ms,
+    front: front,
+    presence_online: cloud.reached,
+    front_attached: Some(front_attached),
+    mesh_reachable: Some(mesh_reachable),
+    loop_lag: self.last_loop_lag,
+    peer_probe: self.last_peer_probe,
+    relay_conflict: false,
+    open_fds: open_fds,
+    rss_bytes: rss_bytes,
+  }
+}
+
+fn DaemonLoop::answer_daemon_heap(self : DaemonLoop) -> Unit {
+  let sep = self.sep
+  let data = self.data
+  let self_pid = self.self_pid
+  let active_conns = self.active_conns
+  let active_streams = self.active_streams
+  let active_peer_http_streams = self.active_peer_http_streams
+  let front_conns = self.front_conns
+  let front_streams = self.front_streams
+  let daemon_start_ms = self.daemon_start_ms
+  let cli_ops_fs = self.cli_ops_fs
+  let hooks = self.hooks
+  let heap_ports = station_cli::CliPorts::{
+    fs: cli_ops_fs,
+    cloud_fs: station_cli::cloud_fs_from_ops(cli_ops_fs, sep=sep),
+    key_fs: station_cli::key_fs_from_ops(
+      cli_ops_fs,
+      fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) },
+      sep=sep,
+    ),
+    http: fn(_req : station_cli::CliHttpRequest) -> Result[station_cli::CliHttpResponse, String] {
+      Err("http unused in daemon heap handler")
+    },
+    now_ms: host_shim::wall_ms,
+    pid_alive: fn(_p : Int) -> Bool { false },
+    is_launcher: fn(_p : Int) -> Bool { false },
+    ask_launcher_hup: fn(_p : Int) -> Result[Unit, String] { Err("unused") },
+    wait_for_file: fn(_p : String, _ms : Int64) -> Option[String] { None },
+    touch_file: fn(_p : String, _ms : Int64) -> Unit {},
+    sleep_ms: fn(_ms : Int64) -> Unit {},
+    self_pid: self_pid,
+    platform_os: station_ops::detect_os(),
+    arch: station_sys::arch_name(),
+    sep: sep,
+    default_app: "",
+    verify_fn: None,
+    random_hex: fn(n : Int) -> String {
+      match station_sys::random_hex(n) {
+        Ok(h) => h
+        Err(e) => panic("OS CSPRNG failed: " + e)
+      }
+    },
+    tmpdir: station_sys::tmpdir(),
+    copy_dir: None,
+    extract_archive: None,
+    remove_tree: None,
+    mkdir_exclusive: None,
+    symlink_dir: None,
+    heap_stats: Some(fn() -> station_cli::HeapDiagSnapshot {
+      let usage_json = station_sys::process_usage_json([self_pid])
+      let (rss, cpu_ns) = parse_process_usage_entry(usage_json, host_shim::rss_bytes())
+      let up = host_shim::now_ms() - daemon_start_ms
+      let core_objs = (
+        active_conns.length() +
+        active_streams.length() +
+        active_peer_http_streams.length() +
+        front_conns.length() +
+        front_streams.length()
+      ).to_int64()
+      let obj_count = (hooks.heap_objects_count)() + core_objs
+      station_cli::HeapDiagSnapshot::{
+        pid: self_pid,
+        rss_bytes: rss,
+        open_fds: host_shim::open_fd_count(),
+        cpu_ns: cpu_ns,
+        uptime_ms: if up < 0L { 0L } else { up },
+        objects: obj_count,
+      }
+    }),
+    caller_cwd: ".",
+    run_git: None,
+    same_cloneable_volume: None,
+    clone_file: None,
+    clone_tree: None,
+    is_executable: None,
+  }
+  let _ = station_cli::answer_heap_request(data, heap_ports)
+}
+
+fn DaemonLoop::write_health_if_allowed(self : DaemonLoop) -> Unit {
+  let sep = self.sep
+  let data = self.data
+  let ops_fs = self.ops_fs
+  if !should_write_health(self.handover_done, self.stopping) {
+    return
+  }
+  let h = self.current_health_snapshot()
+  self.last_health_front = h.front
+  self.last_health_front_attached = match h.front_attached {
+    Some(v) => v
+    None => false
+  }
+  self.last_health_online = h.presence_online
+  let _ = station_ops::write_health(ops_fs, data, h, sep=sep)
+}
+
+fn DaemonLoop::peer_probe_step(self : DaemonLoop, targets : Array[station_ops::ProbeTarget], idx : Int, last_err : String) -> Unit {
+  if self.stopping || !should_write_health(self.handover_done, self.stopping) {
+    self.peer_probe_inflight = false
+    return
+  }
+  if idx >= targets.length() {
+    self.peer_probe_inflight = false
+    if targets.length() > 0 {
+      let last_t = targets[targets.length() - 1]
+      let err_s = if last_err.length() > 160 { last_err.slice(0, 160) } else { last_err }
+      self.last_peer_probe = Some(station_ops::PeerProbe::{
+        ok: false,
+        checked_at: host_shim::wall_ms(),
+        peer: Some(last_t.id),
+        rtt_ms: None,
+        error: Some(if err_s.length() > 0 { err_s } else { "peer describe failed" }),
+      })
+      self.write_health_if_allowed()
+    }
+    return
+  }
+  let target = targets[idx]
+  let t0 = host_shim::now_ms()
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("describe")),
+    ("workspace", base_codec::json_str(target.workspace)),
+  ])
+  let _ = self.ask_peer_rpc(
+    target.id,
+    target.workspace,
+    req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      if self.stopping {
+        self.peer_probe_inflight = false
+        return
+      }
+      match res {
+        Ok(_) => {
+          let rtt = host_shim::now_ms() - t0
+          self.peer_probe_inflight = false
+          self.last_peer_probe = Some(station_ops::PeerProbe::{
+            ok: true,
+            checked_at: host_shim::wall_ms(),
+            peer: Some(target.id),
+            rtt_ms: Some(if rtt > 0L { rtt } else { 0L }),
+            error: None,
+          })
+          self.write_health_if_allowed()
+        }
+        Err(msg) => {
+          if self.peer_probe_live {
+            self.peer_probe_step(targets, idx + 1, msg)
+          } else {
+            self.peer_probe_inflight = false
+          }
+        }
+      }
+    },
+    station_ops::PEER_PROBE_TIMEOUT_MS,
+  )
+}
+
+fn DaemonLoop::trigger_peer_probe(self : DaemonLoop, now_ms : Int64, wall_ms : Int64) -> Unit {
+  let cloud = self.cloud
+  let peer_out_pool = self.peer_out_pool
+  if self.stopping || self.peer_probe_inflight || !should_write_health(self.handover_done, self.stopping) || !self.current_front_attached() {
+    return
+  }
+  if self.last_peer_probe_ms > 0L && now_ms - self.last_peer_probe_ms < station_ops::PEER_PROBE_MIN_INTERVAL_MS {
+    return
+  }
+  let self_id = match cloud.state {
+    Some(s) => s.station
+    None => ""
+  }
+  let live_peers : Map[String, Bool] = Map::new()
+  let pooled_keys = peer_out_pool.peer_out_conns.keys()
+  for ki in 0..<pooled_keys.length() {
+    let k = pooled_keys[ki]
+    let pid = if k.ends_with("|v2") { k.slice(0, k.length() - 3) } else { k }
+    if pid.length() > 0 {
+      live_peers.set(pid, true)
+    }
+  }
+  let candidates = extract_probe_targets(cloud, (wall_ms / 1000L).to_double(), live_peers=live_peers)
+  let (targets, total_unique) = station_ops::pick_probe_targets(candidates, self_id, self.peer_probe_cursor, 2)
+  if targets.length() == 0 {
+    self.last_peer_probe_ms = now_ms
+    return
+  }
+  self.peer_probe_inflight = true
+  self.last_peer_probe_ms = now_ms
+  self.peer_probe_cursor = if total_unique > 0 { (self.peer_probe_cursor + 1) % total_unique } else { 0 }
+  if self.peer_probe_live {
+    self.peer_probe_step(targets, 0, "")
+  } else {
+    self.peer_probe_inflight = false
+  }
+}
+
+fn DaemonLoop::write_presence_status_if_changed(self : DaemonLoop) -> Unit {
+  let sep = self.sep
+  let data = self.data
+  let ops_fs = self.ops_fs
+  let self_pid = self.self_pid
+  let presence = self.presence
+  if !should_write_health(self.handover_done, self.stopping) {
+    return
+  }
+  let body = presence.last_presence_json
+  if body.length() > 0 && body != self.last_written_presence_json {
+    self.last_written_presence_json = body
+    let _ = write_presence_atomic(ops_fs, data, self_pid, body, sep=sep)
+  }
+}
+
+fn DaemonLoop::schedule_presence_lapse(self : DaemonLoop, now_ms : Int64) -> Unit {
+  let cloud = self.cloud
+  if self.lapse_due_ms == 0L {
+    // timer: presence roster grace window before marking reached=false
+    self.lapse_due_ms = now_ms + station_cloud::ROSTER_GRACE_MS
+    self.lapse_rosters_before = cloud.rosters_said
+  }
+}
+
+fn DaemonLoop::relay_probe_step(self : DaemonLoop, relays : Array[String], idx : Int, attempt : Int) -> Unit {
+  let net_relay = self.net_relay
+  if self.stopping || !net_relay.on || idx >= relays.length() {
+    self.relay_ping_inflight = false
+    self.relay_ping_fetch_id = 0L
+    // timer: periodic relay RTT ping interval (30s)
+    self.next_relay_ping_ms = host_shim::now_ms() + 30000L
+    return
+  }
+  let advance_next = fn() -> Unit {
+    if self.relay_probe_live {
+      if attempt < 1 {
+        self.relay_probe_step(relays, idx, attempt + 1)
+      } else {
+        self.relay_probe_step(relays, idx + 1, 0)
+      }
+    }
+  }
+  let bare = station_mesh::bare_relay_url(relays[idx])
+  if bare.length() == 0 {
+    if self.relay_probe_live {
+      self.relay_probe_step(relays, idx + 1, 0)
+    }
+    return
+  }
+  let ping_url = bare + "/ping"
+  self.relay_ping_fetch_id = self.fetch_url_once_impl(
+    ping_url,
+    10000L,
+    fn(r1 : Result[(Int, Bytes), String]) -> Unit {
+      if self.stopping || !net_relay.on {
+        self.relay_ping_inflight = false
+        self.relay_ping_fetch_id = 0L
+        return
+      }
+      match r1 {
+        Ok((st1, _)) => {
+          if st1 >= 200 && st1 < 300 {
+            let t0 = host_shim::now_ms()
+            self.relay_ping_fetch_id = self.fetch_url_once_impl(
+              ping_url,
+              10000L,
+              fn(r2 : Result[(Int, Bytes), String]) -> Unit {
+                if self.stopping || !net_relay.on {
+                  self.relay_ping_inflight = false
+                  self.relay_ping_fetch_id = 0L
+                  return
+                }
+                match r2 {
+                  Ok((st2, _)) => {
+                    if st2 >= 200 && st2 < 300 {
+                      let rtt = host_shim::now_ms() - t0
+                      if net_relay.on && !self.stopping {
+                        net_relay.pinged(bare, if rtt > 0L { rtt.to_int() } else { 0 })
+                      }
+                      self.relay_ping_inflight = false
+                      self.relay_ping_fetch_id = 0L
+                      // timer: periodic relay RTT ping interval (30s)
+                      self.next_relay_ping_ms = host_shim::now_ms() + 30000L
+                      return
+                    }
+                  }
+                  Err(_) => ()
+                }
+                advance_next()
+              },
+            )
+            return
+          }
+        }
+        Err(_) => ()
+      }
+      advance_next()
+    },
+  )
+}
+
+// Handover takeover once previous process exited: write `hub.json`, notify role, bind deferred mesh.
+
+fn DaemonLoop::begin_handover_takeover(self : DaemonLoop) -> Bool {
+  let sep = self.sep
+  let run_dir = self.run_dir
+  let ops_fs = self.ops_fs
+  let self_pid = self.self_pid
+  let control = self.control
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  if !self.hub_written {
+    let hub_path = nodepath::join(sep, [run_dir, "hub.json"])
+    let hub_body = format_hub_json_with_start(
+      self_pid,
+      station_sys::proc_start_time_ms(self_pid),
+      proc_start_ticks=station_sys::proc_start_ticks(self_pid),
+      boot_id=station_sys::boot_id(),
+    )
+    match ops_fs.write_text(hub_path, hub_body, 420) {
+      Ok(_) => self.hub_written = true
+      Err(_) => {
+        let msg = "failed to write hub.json"
+        self.log(msg)
+        let _ = control.failed(msg)
+        return false
+      }
+    }
+  }
+  let _ = control.taking()
+  if !(hooks.on_predecessor_gone)(ctx) {
+    return false
+  }
+  if !self.mesh_bound && !self.mesh_binding && self.next_mesh_bind_ms == 0L {
+    self.start_mesh_bind()
+  }
+  self.write_health_if_allowed()
+  self.write_presence_status_if_changed()
+  true
+}
+
+fn DaemonLoop::run_main_loop(
+  self : DaemonLoop,
+  daemon_scope : Scope,
+  loopback_cb : station_http::ServerCallbacks,
+) -> Unit {
+  let edge_hub = self.edge_hub
+  let hub_transport = self.hub_transport
+  let slot_loopback = self.slot_loopback
+  let slot_door = self.slot_door
+  let slot_mesh = self.slot_mesh
+  let slot_role = self.slot_role
+  let mux_loopback = self.mux_loopback
+  let mux_door = self.mux_door
+  let mux_mesh = self.mux_mesh
+  let mux_role = self.mux_role
+  let loop_lag_hist = self.loop_lag_hist
+  let loopback_srv = self.loopback_srv
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  (hooks.start_threads)(daemon_scope)
+  while !self.stopping {
+    let now = host_shim::now_ms()
+    let wall = host_shim::wall_ms()
+
+    if self.loop_handover_barrier(now) {
+      continue
+    }
+
+    self.loop_retry_listeners(now)
+    (hooks.on_loop_step)(ctx, now, wall)
+    if self.rescue_trust_due_ms > 0L && now >= self.rescue_trust_due_ms {
+      self.sync_rescue_trust_now()
+    }
+
+    // Dispatch due outbound peer tells through the single-flight outbound connection pool.
+    // Interactive RPCs (`on_ask_done is Some(_)`) are popped ahead of background `tell_peer` entries.
+    self.loop_dispatch_outbound(now)
+    self.loop_presence_and_health(now, wall)
+    if now >= self.next_tick_ms {
+      self.loop_tick(now, wall)
+    }
+
+    let _ = loopback_srv.tick(loopback_cb)
+
+    // Unified single-owner `EdgeMuxHub` event pump (sole `host_shim::wait` owner).
+    // Drain all deferred `HostEvent::Sys` events each turn so `ShellMux` never swallows PTY/proc/control events.
+    let dispatch_sys_event = fn(ev_id : Int64, payload : Bytes) -> Bool {
+      self.dispatch_sys_event(ev_id, payload)
+    }
+    let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
+    let mut next_ev = (hub_transport.wait)(0L)
+    let iter_work1_ms = host_shim::now_ms() - now
+    let mut wakeup_overrun_ms : Int64 = 0L
+    let mut iter_work2_start = host_shim::now_ms()
+    if next_ev is None && edge_hub.deferred_sys_count() == 0 {
+      let wait_start = host_shim::now_ms()
+      // timer: unified EdgeMuxHub event loop wait slice (50ms)
+      let _ = edge_hub.pump_one(50L)
+      let wait_end = host_shim::now_ms()
+      let wait_elapsed = wait_end - wait_start
+      if wait_elapsed > 50L {
+        wakeup_overrun_ms = wait_elapsed - 50L
+      }
+      iter_work2_start = wait_end
+      let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
+      next_ev = (hub_transport.wait)(0L)
+    }
+    let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
+    match next_ev {
+      None => ()
+      Some(host_shim::HostEvent::Sys(ev_id, payload)) => {
+        let _ = dispatch_sys_event(ev_id, payload)
+      }
+      Some(host_shim::HostEvent::ShellDone(done)) => {
+        let (orig_id, mux_tag) = decode_mux_id(done.id)
+        let unwrapped = host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
+          id: orig_id,
+          error: done.error,
+          json: done.json,
+          bytes: done.bytes,
+        })
+        if mux_tag == MUX_TAG_LOOPBACK {
+          slot_loopback.next_ev = Some(unwrapped)
+          let _ = mux_loopback.step(
+            0L,
+            fn(_l : String) -> Unit {},
+            fn() -> Unit {},
+            fn(tok, d) {
+              let _ = loopback_srv.handle_done(tok, d, loopback_cb)
+            },
+          )
+        } else if mux_tag == MUX_TAG_DOOR {
+          slot_door.next_ev = Some(unwrapped)
+          let _ = mux_door.step(
+            0L,
+            fn(_l : String) -> Unit {},
+            fn() -> Unit {},
+            fn(tok, d) {
+              (hooks.on_extra_host_event)(ctx, DaemonExtraEvent::DoorDone(tok, d))
+            },
+          )
+        } else if mux_tag == MUX_TAG_ROLE {
+          slot_role.next_ev = Some(unwrapped)
+          let _ = mux_role.step(
+            0L,
+            fn(_l : String) -> Unit {},
+            fn() -> Unit {},
+            fn(tok, d) {
+              (hooks.on_extra_host_event)(ctx, DaemonExtraEvent::RoleDone(tok, d))
+            },
+          )
+        } else if mux_tag == MUX_TAG_MESH {
+          slot_mesh.next_ev = Some(unwrapped)
+          let _ = mux_mesh.step(
+            0L,
+            fn(_l : String) -> Unit {},
+            fn() -> Unit {},
+            fn(tok : builders_core::MuxToken, d : host_shim::ShellDone) -> Unit {
+              match tok {
+                builders_core::MuxToken::Tagged(owner_id, kind, tag) => {
+                  self.on_mesh_tagged_done(owner_id, kind, tag, d)
+                }
+                _ => ()
+              }
+            },
+          )
+        }
+      }
+      _ => ()
+    }
+    let iter_work2_ms = host_shim::now_ms() - iter_work2_start
+    let iter_held = (if iter_work1_ms > 0L { iter_work1_ms } else { 0L })
+    + (if iter_work2_ms > 0L { iter_work2_ms } else { 0L })
+    if iter_held > self.held_max_ms {
+      self.held_max_ms = iter_held
+    }
+    loop_lag_hist.record(compute_iter_loop_lag(iter_work1_ms, wakeup_overrun_ms, iter_work2_ms))
+  }
+  // Break closure cycle on shutdown for deterministic RC reclamation.
+  self.peer_probe_live = false
+  // The loop has ended: stop the role's threads (cancel their work, close their queues) so the scope joins them.
+  (hooks.stop_threads)()
+}
+
+fn DaemonLoop::loop_handover_barrier(self : DaemonLoop, now : Int64) -> Bool {
+  let prev_identity = self.prev_identity
+  let prev_proc = self.prev_proc
+  // Check handover barrier if still waiting for previous process.
+  // On `GoneTimedOut` (40s), log a warning once and KEEP WAITING while `prior_pid` is still alive
+  // so we never overwrite `hub.json`, open the DB writer, or double-own jobs while the old daemon runs.
+  if !self.handover_done {
+    let check_prev = fn(_p : Int) -> Bool {
+      match prev_identity {
+        Some(id) => station_ops::is_same_predecessor_alive(id)
+        None => false
+      }
+    }
+    match prev_proc.rig_barrier(now, check_prev) {
+      station_ops::PreviousStatus::Waiting => ()
+      station_ops::PreviousStatus::Exited => {
+        self.handover_done = true
+        if !self.begin_handover_takeover() {
+          self.handover_failed = true
+          self.stopping = true
+          return true
+        }
+        self.sync_rescue_trust_now()
+      }
+      station_ops::PreviousStatus::GoneTimedOut => {
+        if !self.handover_warned {
+          self.handover_warned = true
+          self.log("previous process still alive past 40s handover wait; keeping ownership barrier until it exits")
+        }
+      }
+    }
+  }
+  false
+}
+
+fn DaemonLoop::loop_retry_listeners(self : DaemonLoop, now : Int64) -> Unit {
+  let sep = self.sep
+  let parsed = self.parsed
+  let run_dir = self.run_dir
+  let ops_fs = self.ops_fs
+  let control = self.control
+  let station_version = self.station_version
+  let mux_mesh = self.mux_mesh
+  let loopback_srv = self.loopback_srv
+  // Retry mesh bind with backoff if previous process held the fixed UDP port briefly.
+  if !self.mesh_bound && !self.mesh_binding && self.next_mesh_bind_ms > 0L && now >= self.next_mesh_bind_ms {
+    self.next_mesh_bind_ms = 0L
+    self.start_mesh_bind()
+  }
+
+  // Retry iroh.accept if a transient accept error backed off.
+  if self.next_accept_retry_ms > 0L && now >= self.next_accept_retry_ms {
+    self.next_accept_retry_ms = 0L
+    match self.mesh_ep_id {
+      Some(ep) => call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT, ep, mesh_door::direct_iroh_accept(ep))
+      None => ()
+    }
+  }
+
+  // Announce loopback port + `control.ready` immediately once loopback listens (never block `ready` on `previous.gone`!).
+  if !self.loopback_announced && loopback_srv.is_listening() {
+    self.loopback_announced = true
+    let port = loopback_srv.port()
+    self.loopback_bound_port = port
+    let shown = match parsed.launcher.ports {
+      Some(lp) => lp.admin
+      None => port
+    }
+    self.loopback_shown_port = shown
+    let _ = ops_fs.write_text(nodepath::join(sep, [run_dir, "ports.json"]), format_ports_json(shown), 420)
+    let _ = control.serving("admin", port)
+    if !self.ready_sent {
+      self.ready_sent = true
+      let _ = control.ready(station_version)
+    }
+    self.log("loopback listening on 127.0.0.1:" + port.to_string())
+  }
+
+  // Role fast per-iteration step (e.g. door_srv announcement & tick).
+}
+
+fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
+  let outbound_queue = self.outbound_queue
+  let active_outbounds = self.active_outbounds
+  let peer_out_pool = self.peer_out_pool
+  let mux_mesh = self.mux_mesh
+  if (self.mesh_ep_id is Some(_) || (self.front_ctrl_id is Some(_) && self.mesh_bound))
+  && outbound_queue.length() > 0
+  && active_outbounds.length() < MAX_ACTIVE_OUTBOUNDS
+  {
+    let slots = MAX_ACTIVE_OUTBOUNDS - active_outbounds.length()
+    let due = pop_due_outbound_tells(outbound_queue, now, slots)
+    let is_front_out = self.mesh_ep_id is None
+    for qi in 0..<due.length() {
+      let tell = due[qi]
+      // Gate 2 (dispatch / retry): re-verify live roster & RigAdds before dialing or opening a stream.
+      match self.authorize_outbound_now(tell.peer, tell.ws, tell.method, tell.has_bytes) {
+        Ok(_) => ()
+        Err(msg) => {
+          match tell.on_ask {
+            Some(cb) => cb(PeerAskOutcome::Transport(msg))
+            None => ()
+          }
+          continue
+        }
+      }
+      self.next_outbound_id = self.next_outbound_id + 1L
+      let oid = self.next_outbound_id
+      let out_alpn = select_outbound_alpn(tell.use_v2_bytes)
+      let pool_key = if tell.use_v2_bytes { tell.peer + "|v2" } else { tell.peer }
+      let ob = ActiveOutbound::{
+        id: oid,
+        ask_id: tell.ask_id,
+        peer: tell.peer,
+        pool_key: pool_key,
+        ws: tell.ws,
+        method: tell.method,
+        ref_id: tell.ref_id,
+        payload: tell.payload,
+        attempts: tell.attempts,
+        created_at_ms: tell.created_at_ms,
+        started_at_ms: now,
+        max_retry_ms: tell.max_retry_ms,
+        use_v2_bytes: tell.use_v2_bytes,
+        has_bytes: tell.has_bytes,
+        strict_outcome: tell.strict_outcome,
+        alpn: out_alpn,
+        conn_id: None,
+        stream_id: None,
+        sock_id: None,
+        reply_buf: Bytes::new(0),
+        sent: false,
+        cancelled: false,
+        on_ask: tell.on_ask,
+      }
+      active_outbounds.set(oid, ob)
+      match peer_out_pool.dispatch_outbound(pool_key, oid, is_front_out, now) {
+        OutboundDispatchAction::ReuseConn(pooled) => {
+          ob.conn_id = Some(pooled.conn_id)
+          ob.alpn = pooled.alpn
+          if is_front_out {
+            let _ = self.front_send_ask(front_wire::open_bi_ask(base_codec::json_int64(pooled.conn_id)), "out_open", oid)
+          } else {
+            call_envelope(mux_mesh, 0, MESH_TOK_OUT_OPEN_BI, oid, mesh_door::direct_conn_open_bi(pooled.conn_id))
+          }
+        }
+        OutboundDispatchAction::JoinedDial(_) => ()
+        OutboundDispatchAction::StartDial(dial_id) => {
+          let ips = match self.peer_ips.get(tell.peer) {
+            Some(list) => list
+            None => []
+          }
+          let dial_addr = self.current_peer_dial_addr(tell.peer, tell.ws)
+          match self.mesh_ep_id {
+            Some(ep) => {
+              let call_id = call_envelope_id(
+                mux_mesh,
+                0,
+                MESH_TOK_OUT_CONNECT,
+                dial_id,
+                mesh_door::direct_iroh_connect(
+                  ep,
+                  tell.peer,
+                  out_alpn,
+                  [],
+                  dial_addr.relays,
+                  ips=ips,
+                  disabled_relays=dial_addr.disabled_relays,
+                ),
+              )
+              peer_out_pool.set_dial_direct_call_id(dial_id, call_id)
+            }
+            None => {
+              let req_id = self.front_send_ask(
+                build_front_connect_ask(tell.peer, dial_addr.relays, dial_addr.disabled_relays, ips, out_alpn, []),
+                "out_connect",
+                dial_id,
+              )
+              if req_id > 0L {
+                peer_out_pool.set_dial_front_req_id(dial_id, req_id)
+              } else {
+                let failed_oids = peer_out_pool.on_dial_failed(dial_id)
+                for fi in 0..<failed_oids.length() {
+                  let foid = failed_oids[fi]
+                  match active_outbounds.get(foid) {
+                    Some(fob) => {
+                      active_outbounds.remove(foid)
+                      self.requeue_outbound(fob)
+                    }
+                    None => ()
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Connect presence WebSocket if origin is set and disconnected.
+}
+
+fn DaemonLoop::loop_presence_and_health(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
+  let parsed = self.parsed
+  let control = self.control
+  let cloud = self.cloud
+  let station_version = self.station_version
+  let presence = self.presence
+  let net_relay = self.net_relay
+  let loop_lag_hist = self.loop_lag_hist
+  let ws_client = self.ws_client
+  let ws_guard = self.ws_guard
+  let has_origin = match cloud.state {
+    Some(s) => s.origin.length() > 0 && !cloud.removed()
+    None => false
+  }
+  if has_origin && ws_guard.can_start_connect() && now >= self.next_ws_connect_ms {
+    let now_s = wall / 1000L
+    match presence.prepare_connect(station_version, now_s, now) {
+      Ok((ws_url, ws_headers, _prov)) => {
+        let _ = ws_guard.begin_open()
+        let ws_opts = station_http::WsOpenOptions::{
+          url: ws_url,
+          headers: ws_headers,
+          protocols: [],
+          timeout_ms: Some(station_cloud::CONNECT_TIMEOUT_MS.to_int64()),
+          entry: None,
+          binary: false,
+          control: true,
+        }
+        let _ = ws_client.open_async(1, ws_opts)
+      }
+      Err(_) => {
+        // timer: presence connect retry backoff
+        self.next_ws_connect_ms = now + 5000L
+      }
+    }
+  }
+
+  // Periodic launcher heartbeat (`--launcher-heartbeat`) + `<data>/run/health.json` (10s window).
+  if now >= self.next_heartbeat_ms {
+    if parsed.launcher.heartbeats {
+      let _ = control.heartbeat()
+    }
+    self.last_loop_lag = Some(loop_lag_hist.snapshot(now - self.loop_lag_window_start_ms))
+    self.write_health_if_allowed()
+    self.held_max_ms = 0L
+    loop_lag_hist.reset()
+    self.loop_lag_window_start_ms = now
+    if self.current_front_attached()
+    && (self.last_peer_probe_ms == 0L || now - self.last_peer_probe_ms >= station_ops::PEER_PROBE_HEARTBEAT_MS)
+    {
+      // timer: low-frequency mesh peer describe heartbeat (5m)
+      self.trigger_peer_probe(now, wall)
+    }
+    // timer: launcher heartbeat and health.json interval (10s)
+    self.next_heartbeat_ms = now + 10000L
+  }
+
+  // Immediately refresh `health.json` when `front` link, attachment, or `presence_online` changes.
+  if should_write_health(self.handover_done, self.stopping) {
+    let cur_front = self.current_front_link()
+    let cur_front_attached = self.current_front_attached()
+    let front_changed = station_ops::front_link_str(cur_front) != station_ops::front_link_str(self.last_health_front)
+    || cur_front_attached != self.last_health_front_attached
+    let online_changed = cloud.reached != self.last_health_online
+    if online_changed || front_changed {
+      let became_online = cloud.reached && !self.last_health_online
+      self.write_health_if_allowed()
+      if front_changed && cur_front_attached {
+        self.trigger_peer_probe(now, wall)
+      } else if became_online {
+        let need_probe = match self.last_peer_probe {
+          None => true
+          Some(p) => !p.ok
+        }
+        if need_probe {
+          self.trigger_peer_probe(now, wall)
+        }
+      }
+    }
+  }
+
+  // Attach/detach `NetRelay` with mesh state and run periodic non-blocking relay `/ping` probe.
+  if self.mesh_bound && self.bound_relays.length() > 0 {
+    let home_bare = station_mesh::bare_relay_url(self.bound_relays[0])
+    let home_opt = if home_bare.length() > 0 { Some(home_bare) } else { None }
+    if !net_relay.on {
+      net_relay.attach(home_opt)
+    } else {
+      net_relay.home = home_opt
+    }
+    if !self.relay_ping_inflight && now >= self.next_relay_ping_ms && self.relay_probe_live {
+      self.relay_ping_inflight = true
+      let snap_relays : Array[String] = []
+      for ri in 0..<self.bound_relays.length() {
+        snap_relays.push(self.bound_relays[ri])
+      }
+      self.relay_probe_step(snap_relays, 0, 0)
+    }
+  } else if !self.mesh_bound && net_relay.on {
+    net_relay.detach()
+  }
+
+  // Periodic 100ms tick: role tick, outbound tell timeout, handover RPC cap, stream timeouts, presence ping.
+}
+
+fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
+  let active_streams = self.active_streams
+  let active_peer_http_streams = self.active_peer_http_streams
+  let stream_ids_list = self.stream_ids_list
+  let pending_handover_rpcs = self.pending_handover_rpcs
+  let outbound_queue = self.outbound_queue
+  let active_outbounds = self.active_outbounds
+  let peer_out_pool = self.peer_out_pool
+  let front_streams = self.front_streams
+  let front_early_out_socks = self.front_early_out_socks
+  let front_cancelled_out_streams = self.front_cancelled_out_streams
+  let mux_mesh = self.mux_mesh
+  let rescue_dials = self.rescue_dials
+  let v2_bytes_uploads = self.v2_bytes_uploads
+  let presence = self.presence
+  let ws_client = self.ws_client
+  let ws_guard = self.ws_guard
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  (hooks.on_tick)(ctx, now, wall)
+
+  let expired_rescues = rescue_dials.sweep_expired(now)
+  let v2b_keys = v2_bytes_uploads.keys()
+  for vi in 0..<v2b_keys.length() {
+    let uid = v2b_keys[vi]
+    match v2_bytes_uploads.get(uid) {
+      Some(u) => {
+        if now >= u.deadline_ms {
+          self.finish_v2_bytes_err(uid, "peer v2 bytes RPC timed out")
+        } else if u.waiting_pace && now >= u.next_send_ms {
+          self.pump_v2_bytes_write(uid, u, now)
+        }
+      }
+      None => ()
+    }
+  }
+  for ri in 0..<expired_rescues.length() {
+    let (rd, rcl) = expired_rescues[ri]
+    self.apply_rescue_dial_cleanup(rcl)
+    (rd.on_done)(Err("rescue request timed out"))
+  }
+
+  // Enforce 30s slot timeout and per-RPC finite `max_retry_ms` deadline on in-flight outbound tells.
+  let ob_keys = active_outbounds.keys()
+  for oi in 0..<ob_keys.length() {
+    let oid = ob_keys[oi]
+    match active_outbounds.get(oid) {
+      Some(ob) => {
+        let eff_max = if ob.max_retry_ms > 0L { ob.max_retry_ms } else { TELL_RETRY_MAX_MS }
+        let slot_expired = now - ob.started_at_ms >= TELL_SLOT_TIMEOUT_MS
+        if slot_expired || now - ob.created_at_ms >= eff_max {
+          match classify_outbound_timeout(ob.conn_id, ob.stream_id, slot_expired) {
+            OutboundTimeoutAction::LeaveDial => {
+              // Still waiting on a single-flight dial: leave it and cancel handshake if last waiter.
+              match peer_out_pool.leave_dial(ob.pool_key, oid) {
+                Some(target) => self.cancel_dial_target(target)
+                None => ()
+              }
+              active_outbounds.remove(oid)
+            }
+            OutboundTimeoutAction::EvictStarvedConn(cid) => {
+              // `openBi` never returned within slot timeout (MAX_STREAMS starvation): evict & close pooled conn.
+              if self.mesh_ep_id is Some(_) {
+                active_outbounds.remove(oid)
+                self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "openBi timeout")
+              } else if self.front_ctrl_id is Some(_) {
+                match ob.sock_id {
+                  Some(sid) => front_streams.remove(sid)
+                  None => ()
+                }
+                self.front_close_cancelled_outbound(oid, ob, ob.stream_id, ob.sock_id)
+                self.evict_and_close_pooled_conn(ob.pool_key, cid, true, "openBi timeout")
+              } else {
+                active_outbounds.remove(oid)
+              }
+            }
+            OutboundTimeoutAction::ResetStreamOnly(_cid, sid_opt) => {
+              // Single RPC timed out on an already-opened stream: reset ONLY this stream, preserve shared pooled conn!
+              if self.mesh_ep_id is Some(_) {
+                match sid_opt {
+                  Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                  None => ()
+                }
+                active_outbounds.remove(oid)
+              } else if self.front_ctrl_id is Some(_) {
+                match ob.sock_id {
+                  Some(sid) => front_streams.remove(sid)
+                  None => ()
+                }
+                self.front_close_cancelled_outbound(oid, ob, sid_opt, ob.sock_id)
+              } else {
+                active_outbounds.remove(oid)
+              }
+            }
+          }
+          self.requeue_outbound(ob)
+        }
+      }
+      None => ()
+    }
+  }
+
+  // Sweep idle pooled outbound connections (180s without traffic and no active RPCs).
+  let idle_conns = peer_out_pool.sweep_idle_conns(now, PEER_OUT_CONN_IDLE_MS, fn(cid : Int64) -> Bool {
+    let aks = active_outbounds.keys()
+    for ai in 0..<aks.length() {
+      match active_outbounds.get(aks[ai]) {
+        Some(ob) => {
+          match ob.conn_id {
+            Some(ocid) => if ocid == cid { return true }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+    false
+  })
+  for ici in 0..<idle_conns.length() {
+    let ic = idle_conns[ici]
+    if ic.is_front {
+      let _ = self.front_send_ask(front_wire::conn_close_int(ic.conn_id, 0, "idle"), "out_close", 0L)
+    } else {
+      call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, ic.conn_id, mesh_door::direct_conn_close(ic.conn_id, 0, "idle"))
+    }
+  }
+
+  // Expire queued outbound tells whose finite `max_retry_ms` deadline elapsed even while mesh is unavailable.
+  let expired_q = expire_queued_outbound_tells(outbound_queue, now)
+  for eqi in 0..<expired_q.length() {
+    let et = expired_q[eqi]
+    let tmsg = "peer RPC " + et.method + " to " + et.peer + " timed out"
+    match et.on_ask {
+      Some(cb) => cb(PeerAskOutcome::Transport(tmsg))
+      None => ()
+    }
+  }
+
+  // Bounded 30s sweep for late-cancelled front streams and orphan early outbound sockets.
+  let fcs_ks = front_cancelled_out_streams.keys()
+  for fi in 0..<fcs_ks.length() {
+    let fsid = fcs_ks[fi]
+    match front_cancelled_out_streams.get(fsid) {
+      Some(ts) => if now - ts >= 30000L { front_cancelled_out_streams.remove(fsid) }
+      None => ()
+    }
+  }
+  let eos_ks = front_early_out_socks.keys()
+  for ei in 0..<eos_ks.length() {
+    let fsid = eos_ks[ei]
+    match front_early_out_socks.get(fsid) {
+      Some((esock, ts)) => {
+        if now - ts >= 30000L {
+          front_early_out_socks.remove(fsid)
+          front_streams.remove(esock)
+          self.front_close_sock(esock)
+        }
+      }
+      None => ()
+    }
+  }
+
+  // Enforce 40s wait cap on queued startup-handover RPCs so slow/stuck predecessors never leak streams forever.
+  let expired_ho = expire_handover_rpcs(pending_handover_rpcs, now)
+  for hi in 0..<expired_ho.length() {
+    let item = expired_ho[hi]
+    let err_b = station_mesh::encode_peer_answer_err(hooks.role_name + " handover timed out", item.v2_bytes)
+    self.write_peer_reply_to_stream(item.sid, err_b, None, item.v2_bytes, item.is_front)
+  }
+
+  // Enforce 15s idle inbound front stream read timeout (including streams queued awaiting `accept`).
+  let f_keys = front_streams.keys()
+  for fi in 0..<f_keys.length() {
+    let fsid = f_keys[fi]
+    if active_peer_http_streams.contains(fsid) {
+      continue
+    }
+    match front_streams.get(fsid) {
+      Some(fs) => {
+        if fs.kind != 1 && !fs.rpc_dispatched && now - fs.last_activity_ms >= STREAM_READ_TIMEOUT_MS {
+          if fs.streaming_active {
+            (hooks.on_stream_abort)(ctx, fsid)
+          }
+          front_streams.remove(fsid)
+          if fs.conn_id >= 0L && self.front_ctrl_id is Some(_) {
+            let _ = self.front_send_ask(front_wire::conn_close_int(fs.conn_id, 0, "stream timeout"), "out_close", 0L)
+          }
+          let _ = mux_mesh.call_async_raw(
+            builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, fsid),
+            "tcp.close",
+            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(fsid))])),
+            None,
+          )
+        }
+      }
+      None => ()
+    }
+  }
+
+  // Enforce 15s idle inbound direct peer stream read timeout.
+  let kept_streams : Array[Int64] = []
+  for si in 0..<stream_ids_list.length() {
+    let sid = stream_ids_list[si]
+    match active_streams.get(sid) {
+      Some(st) => {
+        if now - st.last_activity_ms >= STREAM_READ_TIMEOUT_MS {
+          if st.streaming_active {
+            (hooks.on_stream_abort)(ctx, sid)
+          }
+          active_streams.remove(sid)
+          let err_b = station_mesh::encode_peer_answer_timeout("peer request timed out", st.v2_bytes)
+          call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, err_b))
+        } else {
+          kept_streams.push(sid)
+        }
+      }
+      None => ()
+    }
+  }
+  stream_ids_list.clear()
+  for si in 0..<kept_streams.length() {
+    stream_ids_list.push(kept_streams[si])
+  }
+
+  // Enforce idle timeout on non-exempt full-duplex streams (authenticated `stillfail/admin/1`
+  // control streams are exempt and governed by `ServeEndpoint::poll_member_deadlines`).
+  let eff_idle_ms : Int64 = match station_sys::env_get("STILLFAIL_PEER_HTTP_IDLE_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) {
+      Some(n) => if n >= 500L { n } else { PEER_HTTP_IDLE_TIMEOUT_MS }
+      None => PEER_HTTP_IDLE_TIMEOUT_MS
+    }
+    None => PEER_HTTP_IDLE_TIMEOUT_MS
+  }
+  let ph_keys = active_peer_http_streams.keys()
+  for phi in 0..<ph_keys.length() {
+    let ph_sid = ph_keys[phi]
+    match active_peer_http_streams.get(ph_sid) {
+      Some(st) => {
+        if !st.idle_exempt && now - st.last_activity_ms >= eff_idle_ms {
+          self.close_peer_http_internal(ph_sid, true)
+        }
+      }
+      None => ()
+    }
+  }
+
+  if self.lapse_due_ms > 0L && now >= self.lapse_due_ms {
+    self.lapse_due_ms = 0L
+    presence.lapse(self.lapse_rosters_before)
+  }
+
+  match ws_guard.handle {
+    Some(wid) => {
+      if now >= self.next_ws_ping_ms {
+        let w_s = wall / 1000L
+        match presence.on_ping_tick(w_s) {
+          Ok(frames) => {
+            for fi in 0..<frames.length() {
+              let _ = ws_client.send_text_async(wid, frames[fi])
+            }
+            // timer: presence WebSocket keepalive ping
+            self.next_ws_ping_ms = now + station_cloud::PING_MS
+          }
+          Err(reason) => {
+            self.log("presence ping timeout: " + reason)
+            let _ = ws_guard.invalidate()
+            let _ = ws_client.close_async(wid)
+            let phase = presence.on_close(None, reason, w_s, now)
+            self.write_presence_status_if_changed()
+            self.schedule_presence_lapse(now)
+            self.evict_revoked_outbound_conns(w_s.to_double())
+            (hooks.on_cloud_changed)(ctx, w_s, wall, false)
+            let delay = match phase {
+              station_cloud::PresencePhase::BackingOff(ms) => ms
+              _ => 3000L
+            }
+            // timer: presence reconnect backoff
+            self.next_ws_connect_ms = now + delay
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  // timer: core/role tick (100ms)
+  self.next_tick_ms = now + 100L
+}
+
+fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : Bytes) -> Bool {
+  let control = self.control
+  let cloud = self.cloud
+  let presence = self.presence
+  let ws_client = self.ws_client
+  let ws_guard = self.ws_guard
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  match decode_event_id(ev_id) {
+    Ok((EventDomain::Pool, _)) => {
+      (hooks.on_pool_event)(ev_id)
+      return true
+    }
+    Ok((EventDomain::CoreControl, local_id)) => {
+      match station_sys::decode_sys_event(payload) {
+        Some(sev) => {
+          if local_id == CORE_EV_CTRL_LOCAL || local_id == CORE_EV_SIG_LOCAL {
+            control.feed_sys_event(sev)
+          } else if local_id == CORE_EV_RUN_WATCH_LOCAL {
+            self.answer_daemon_heap()
+          } else if local_id == CORE_EV_MESH_WATCH_LOCAL {
+            let reload_kind = match sev {
+              station_sys::SysEvent::FsChange(kind, name) => {
+                // `lock reset --person` at the machine: room for a person's chain granted by this process (`apply_person_resets`);
+                // an event naming no file, or several lost, may be it too
+                let overflow = match kind {
+                  station_sys::FsChangeKind::Overflow => true
+                  _ => false
+                }
+                if name == "person-reset.json" || name.length() == 0 || overflow {
+                  let _ = cloud.apply_person_resets()
+                }
+                classify_mesh_watch_file(kind, name)
+              }
+              _ => MeshWatchReload::Ignore
+            }
+            match reload_kind {
+              MeshWatchReload::Ignore => ()
+              _ => {
+                let w_ms = host_shim::wall_ms()
+                let w_s = w_ms / 1000L
+                let now_m = host_shim::now_ms()
+                let prev_id = cloud_connection_identity(cloud.state)
+                let cloud_changed = match reload_kind {
+                  MeshWatchReload::CloudOnly => cloud.reload_state_if_changed()
+                  MeshWatchReload::Both => cloud.reload_state_if_changed()
+                  _ => false
+                }
+                let lock_changed = match reload_kind {
+                  MeshWatchReload::LockOnly => cloud.reload_lock_if_changed(w_s.to_double())
+                  MeshWatchReload::Both => cloud.reload_lock_if_changed(w_s.to_double())
+                  _ => false
+                }
+                if cloud_changed || lock_changed {
+                  let next_id = cloud_connection_identity(cloud.state)
+                  let (next_origin, _, _, next_removed) = next_id
+                  if cloud.peers_current {
+                    self.peer_ips = extract_peer_ips(cloud, w_s.to_double())
+                  }
+                  self.sync_mesh_relays()
+                  if next_removed {
+                    match ws_guard.invalidate() {
+                      Some(wid) => {
+                        let _ = ws_client.close_async(wid)
+                      }
+                      None => ()
+                    }
+                    self.lapse_due_ms = 0L
+                    presence.mark_removed(w_s)
+                    self.write_presence_status_if_changed()
+                    self.write_health_if_allowed()
+                    self.sync_rescue_trust_now()
+                  } else {
+                    self.schedule_rescue_trust_sync()
+                    if cloud_changed && next_id != prev_id {
+                      match ws_guard.invalidate() {
+                        Some(wid) => {
+                          let _ = ws_client.close_async(wid)
+                          let _ = presence.on_close(None, "cloud.json reloaded", w_s, now_m)
+                          self.write_presence_status_if_changed()
+                        }
+                        None => ()
+                      }
+                      if next_origin.length() > 0 {
+                        self.next_ws_connect_ms = now_m
+                      }
+                      self.write_health_if_allowed()
+                    }
+                  }
+                  self.evict_revoked_outbound_conns(w_s.to_double())
+                  (hooks.on_cloud_changed)(ctx, w_s, w_ms, ws_guard.handle is Some(_))
+                }
+              }
+            }
+          } else {
+            (hooks.on_sys_event)(ctx, ev_id, sev)
+          }
+        }
+        None => ()
+      }
+      return true
+    }
+    _ => {
+      match station_sys::decode_sys_event(payload) {
+        Some(sev) => (hooks.on_sys_event)(ctx, ev_id, sev)
+        None => ()
+      }
+      return true
+    }
+  }
+}
+
+fn DaemonLoop::reconnect_presence_now(self : DaemonLoop, reason : String) -> Unit {
+  let w_ms = host_shim::wall_ms()
+  let w_s = w_ms / 1000L
+  let now_m = host_shim::now_ms()
+  let ctx = self.ctx()
+  match self.ws_guard.invalidate() {
+    Some(wid) => {
+      let _ = self.ws_client.close_async(wid)
+      let _ = self.presence.on_close(None, reason, w_s, now_m)
+      self.write_presence_status_if_changed()
+    }
+    None => ()
+  }
+  let has_origin = match self.cloud.state {
+    Some(s) => s.origin.length() > 0 && !self.cloud.removed()
+    None => false
+  }
+  if has_origin {
+    self.next_ws_connect_ms = now_m
+  }
+  self.write_health_if_allowed()
+  (self.hooks.on_cloud_changed)(ctx, w_s, w_ms, self.ws_guard.handle is Some(_))
+}

@@ -48,6 +48,13 @@ priv struct Run {
   /// what owns what is made now (an effect, a scope): what is reading where something is, else this (Solid's Owner
   /// apart from its Listener: `untracked` stops following reads, never owning)
   mut owner : ReactiveNode?
+  /// optional lazy owner materialized on first demand by `owner_maker(owner_arg)` (view nodes with no owned scopes/effects)
+  mut owner_maker : ((Int) -> ReactiveNode?)?
+  mut owner_arg : Int
+  /// saved outer owner frames for `push_owner` / `push_lazy_owner` / `pop_owner`
+  owner_stack : Array[ReactiveNode?]
+  owner_maker_stack : Array[((Int) -> ReactiveNode?)?]
+  owner_arg_stack : Array[Int]
   queued : Array[ReactiveNode?]
   /// how deep in flushes, and what is to be done once the outermost is over (after_flush): not this library's
   /// algorithm, a hook beside it for what reads where a change left things once all it told is told
@@ -74,6 +81,11 @@ let run : Run = {
   active_sub: None,
   untracked_depth: 0,
   owner: None,
+  owner_maker: None,
+  owner_arg: -1,
+  owner_stack: [],
+  owner_maker_stack: [],
+  owner_arg_stack: [],
   queued: [],
   flushing: 0,
   afters: [],
@@ -257,11 +269,89 @@ pub fn set_active_sub(sub : ReactiveNode?) -> ReactiveNode? {
 }
 
 ///|
+/// Materialize and return `run.owner`, invoking `run.owner_maker` at most once if a lazy owner is installed.
+fn current_owner() -> ReactiveNode? {
+  match run.owner {
+    Some(o) => Some(o)
+    None =>
+      match run.owner_maker {
+        Some(maker) => {
+          let arg = run.owner_arg
+          run.owner_maker = None
+          run.owner_arg = -1
+          let o = maker(arg)
+          run.owner = o
+          o
+        }
+        None => None
+      }
+  }
+}
+
+///|
 /// What owns what is made now where nothing is reading (an effect or a scope made in `untracked`): set; the one before.
 pub fn set_owner(owner : ReactiveNode?) -> ReactiveNode? {
-  let prev = run.owner
+  let prev = current_owner()
   run.owner = owner
+  run.owner_maker = None
+  run.owner_arg = -1
   prev
+}
+
+///|
+/// Create an unattached scope node without allocating wrapper closures.
+pub fn scope_new() -> ReactiveNode {
+  ReactiveNode::new(MUTABLE, ScopeNode)
+}
+
+///|
+/// Stop a scope node created with `scope_new`.
+pub fn scope_stop(e : ReactiveNode) -> Unit {
+  effect_scope_oper(e)
+}
+
+///|
+/// Push the current owner state and install `owner` without materializing any outer lazy owner.
+pub fn push_owner(owner : ReactiveNode?) -> Int {
+  let depth = run.owner_stack.length()
+  run.owner_stack.push(run.owner)
+  run.owner_maker_stack.push(run.owner_maker)
+  run.owner_arg_stack.push(run.owner_arg)
+  run.owner = owner
+  run.owner_maker = None
+  run.owner_arg = -1
+  depth
+}
+
+///|
+/// Push the current owner state and install a lazy owner materialized on first demand by `maker(arg)`.
+pub fn push_lazy_owner(maker : (Int) -> ReactiveNode?, arg : Int) -> Int {
+  let depth = run.owner_stack.length()
+  run.owner_stack.push(run.owner)
+  run.owner_maker_stack.push(run.owner_maker)
+  run.owner_arg_stack.push(run.owner_arg)
+  run.owner = None
+  run.owner_maker = Some(maker)
+  run.owner_arg = arg
+  depth
+}
+
+///|
+/// Restore the owner state saved at `depth` by `push_owner` or `push_lazy_owner`.
+pub fn pop_owner(depth : Int) -> Unit {
+  let idx = run.owner_stack.length() - 1
+  guard idx == depth && idx >= 0 else {
+    @halt.saying("mismatched push_owner/pop_owner")
+  }
+  run.owner = run.owner_stack[idx]
+  run.owner_maker = run.owner_maker_stack[idx]
+  run.owner_arg = run.owner_arg_stack[idx]
+  // Clear slots before popping so native RC releases any captured ReactiveNode/closure immediately.
+  run.owner_stack[idx] = None
+  run.owner_maker_stack[idx] = None
+  run.owner_stack.pop() |> ignore
+  run.owner_maker_stack.pop() |> ignore
+  run.owner_arg_stack.pop() |> ignore
 }
 
 ///|
@@ -269,7 +359,7 @@ pub fn set_owner(owner : ReactiveNode?) -> ReactiveNode? {
 fn owner_now() -> ReactiveNode? {
   match run.active_sub {
     Some(s) => Some(s)
-    None => run.owner
+    None => current_owner()
   }
 }
 
@@ -554,7 +644,7 @@ fn effect_of(f : () -> (() -> Unit)?, loc : SourceLoc) -> () -> Unit {
     _ => ()
   }
   let prev_sub = set_active_sub(Some(e))
-  let prev_owner = set_owner(Some(e))
+  let saved_owner = push_owner(Some(e))
   match parent {
     Some(p) => {
       link(e, p, 0)
@@ -566,7 +656,7 @@ fn effect_of(f : () -> (() -> Unit)?, loc : SourceLoc) -> () -> Unit {
   e.cleanup = f()
   run.run_depth -= 1
   run.active_sub = prev_sub
-  run.owner = prev_owner
+  pop_owner(saved_owner)
   if (e.flags & WATCHING) != 0 {
     e.flags = e.flags & (RECURSED_CHECK | RECURSED | DIRTY | PENDING).lnot()
   } else {
@@ -581,7 +671,7 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   let e = ReactiveNode::new(MUTABLE, ScopeNode)
   let parent = owner_now()
   let prev_sub = set_active_sub(Some(e))
-  let prev_owner = set_owner(Some(e))
+  let saved_owner = push_owner(Some(e))
   match parent {
     Some(p) => {
       link(e, p, 0)
@@ -591,7 +681,7 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   }
   f()
   run.active_sub = prev_sub
-  run.owner = prev_owner
+  pop_owner(saved_owner)
   fn() { effect_scope_oper(e) }
 }
 
@@ -733,7 +823,7 @@ fn run_effect(e : ReactiveNode) -> Unit {
     e.deps_tail = None
     e.flags = WATCHING | RECURSED_CHECK
     let prev_sub = set_active_sub(Some(e))
-    let prev_owner = set_owner(Some(e))
+    let saved_owner = push_owner(Some(e))
     run.cycle += 1
     run.run_depth += 1
     if e.kind is EffectNode {
@@ -742,7 +832,7 @@ fn run_effect(e : ReactiveNode) -> Unit {
     }
     run.run_depth -= 1
     run.active_sub = prev_sub
-    run.owner = prev_owner
+    pop_owner(saved_owner)
     if (e.flags & WATCHING) != 0 {
       e.flags = e.flags & (RECURSED_CHECK | RECURSED | DIRTY | PENDING).lnot()
     } else {
@@ -1358,7 +1448,7 @@ pub fn watch(changed : () -> Unit) -> Watch {
   let node = ReactiveNode::new(NONE, WatchNode, own=WatchOwned(own))
   // (made where an owner is set (set_owner: a scope that is not reading, an old view's): that owner's, let go with it;
   // not what is reading's, whose reading anew would let it go)
-  match run.owner {
+  match current_owner() {
     Some(p) => {
       link(node, p, 0)
       p.flags = p.flags | HAS_CHILD_EFFECT

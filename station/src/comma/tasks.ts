@@ -116,7 +116,8 @@ export class CommaTasks {
     return Object.values(this.kept[connect] ?? {}).find((t) => t.threadTs === threadTs) ?? null;
   }
 
-  /// Comma-managed memory for a session key (`<connect>:TASK:<threadTs>`), or null when not managed by Comma.
+  /// Comma-managed memory for a session key (`<connect>:TASK:<threadTs>`), or null for non-Comma sessions.
+  /// Every Comma Task enters read-only overlay mode even when `task.invite` omitted `start.memory`.
   memoryBySession(key: string): TaskMemory | null {
     const marker = `:${TASK_CHANNEL}:`;
     const idx = key.indexOf(marker);
@@ -124,7 +125,7 @@ export class CommaTasks {
     const connect = key.slice(0, idx);
     const threadTs = key.slice(idx + marker.length);
     if (threadTs === "") return null;
-    return validTaskMemory(this.byThread(connect, threadTs)?.start.memory);
+    return validTaskMemory(this.byThread(connect, threadTs)?.start.memory) ?? { mode: "comma", content: "" };
   }
 
   /// The connect's Tasks it still takes part in (not left).

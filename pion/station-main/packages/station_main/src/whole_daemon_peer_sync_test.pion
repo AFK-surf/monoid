@@ -35,7 +35,7 @@ fn ps_make_cloud(
   ws : String,
   self_id : String,
   peer_ids : Array[String],
-  mem : station_cloud::MemCloudFs,
+  mem : MemCloudFs,
 ) -> station_cloud::CloudStore {
   let cs = station_cloud::CloudStore::open("/tmp/ps-test", mem.as_fs())
   let peers_json : Array[base_codec::Json] = []
@@ -528,7 +528,7 @@ test "peer_sync: stationMarks.get / stationMarks.put enforces workspace roster a
   let self_k = ps_make_key(10)
   let peer_k = ps_make_key(11)
   let outsider_k = ps_make_key(12)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
   let store = station_mesh::StationMarksStore::new(self_k.id)
   let mut persisted = 0
@@ -588,7 +588,7 @@ test "peer_sync: unlocked workspace lock returns seq:-1 and person/bodies sync w
   let self_k = ps_make_key(20)
   let peer_k = ps_make_key(21)
   let dev_k = ps_make_key(22)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
 
   // Unlocked workspace: `lock.head` and `lock.kept` MUST return `seq: -1` (matching Node `lock-sync.ts`).
@@ -689,7 +689,7 @@ test "peer_sync: meshRelays.exchange / revoke and meshScopes.exchange verify Ed2
   let peer_k = ps_make_key(31)
   let relay_k = ps_make_key(32)
   let neighbor_k = ps_make_key(33)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
   let store = ps_mem_dir_store()
   let scope_id = station_mesh::workspace_scope("https://app.still.fail", "ws-1")
@@ -818,7 +818,7 @@ test "peer_sync: pinned workspace lock answers head/kept/get/offer with active c
   let self_k = ps_make_key(40)
   let peer_k = ps_make_key(41)
   let owner_k = ps_make_key(42)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
 
   let gen = ps_sign_ws_genesis(owner_k, "ws-1", self_k.id)
@@ -877,7 +877,7 @@ test "peer_sync_r2: home lock revocation immediately drops peer from roster and 
   let self_k = ps_make_key(50)
   let peer_k = ps_make_key(51)
   let owner_k = ps_make_key(52)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-home", self_k.id, [peer_k.id], mem)
 
   // Before lock revocation, `parse_and_authenticate_peer_line` routes all 4 sync families for `peer_k`.
@@ -925,7 +925,7 @@ test "peer_sync_r2: personal lock heard isolation, as_entry check, and CHAINS_A_
   let self_k = ps_make_key(60)
   let peer_k = ps_make_key(61)
   let dev_k = ps_make_key(62)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-a", self_k.id, [peer_k.id], mem)
 
   // Put valid person genesis in `ws-a`.
@@ -1014,11 +1014,15 @@ test "peer_sync_r2: personal lock heard isolation, as_entry check, and CHAINS_A_
     Err(e) => panic("ws-b kept failed: " + e)
   }
 
-  // Test `CHAINS_A_PERSON = 4` eviction: 5 independent chains for `u-evict` keeps newest 4.
-  for ci in 0..<5 {
+  // `CHAINS_A_PERSON = 8`: a 9th chain of `u-evict` is refused (`PERSON_FULL`), none of the 8 kept let go for it.
+  let mut first_evict = ""
+  for ci in 0..<9 {
     let dk = ps_make_key(100 + ci)
     let ge = ps_sign_person_genesis(dk, "u-evict")
-    match handle_whole_peer_lock_sync(
+    if ci == 0 {
+      first_evict = station_cloud::hash_of_entry(ge)
+    }
+    let put = handle_whole_peer_lock_sync(
       cloud,
       None,
       "ws-a",
@@ -1028,9 +1032,10 @@ test "peer_sync_r2: personal lock heard isolation, as_entry check, and CHAINS_A_
         ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(ge)])),
       ]),
       1700000000.0,
-    ) {
-      Ok(_) => ()
-      Err(e) => panic("evict put failed: " + e)
+    )
+    match put {
+      Ok(_) => ps_assert(ci < PERSON_CHAINS_A_PERSON, "a chain past CHAINS_A_PERSON must be refused")
+      Err(e) => ps_assert(ci >= PERSON_CHAINS_A_PERSON && e.contains(PERSON_FULL), "a chain within CHAINS_A_PERSON must be taken: " + e)
     }
   }
   let mut evict_count = 0
@@ -1040,13 +1045,35 @@ test "peer_sync_r2: personal lock heard isolation, as_entry check, and CHAINS_A_
       _ => ()
     }
   }
-  ps_assert(evict_count == 4, "CHAINS_A_PERSON must evict down to 4 chains")
+  ps_assert(evict_count == PERSON_CHAINS_A_PERSON, "CHAINS_A_PERSON chains kept, no more")
+  ps_assert(find_kept_person_chain(cloud, first_evict) is Some(_), "the first chain kept must never be let go for a newer one")
+  // Room granted (`lock reset --person`): a chain a peer brings uses it as a device's would; none left, refused again.
+  cloud.set_person_room("u-evict", 1)
+  for ci in 0..<2 {
+    let ge = ps_sign_person_genesis(ps_make_key(140 + ci), "u-evict")
+    let put = handle_whole_peer_lock_sync(
+      cloud,
+      None,
+      "ws-a",
+      peer_k.id,
+      base_codec::json_obj([
+        ("method", base_codec::json_str("lock.person.put")),
+        ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(ge)])),
+      ]),
+      1700000000.0,
+    )
+    match put {
+      Ok(_) => ps_assert(ci == 0, "only the room granted is used")
+      Err(e) => ps_assert(ci == 1 && e.contains(PERSON_FULL), "past the room: refused " + e)
+    }
+  }
+  ps_assert(cloud.person_room_of("u-evict") == 0, "the room used by the peer's chain")
 }
 
 test "peer_sync_r2: ways/marks rollback on persist error, safe-int at, partial-batch marks, and hex64 reload" {
   let self_k = ps_make_key(70)
   let peer_k = ps_make_key(71)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
   let ways = station_mesh::WaysStore::new(self_k.id, ["https://relay.still.fail"])
 
@@ -1181,7 +1208,7 @@ test "peer_sync_r2: meshRelays.revoke idempotency and overlapping station+relay 
   let self_k = ps_make_key(80)
   let peer_k = ps_make_key(81)
   let neighbor_k = ps_make_key(82)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
   let store = ps_mem_dir_store()
   let scope_id = station_mesh::workspace_scope("https://app.still.fail", "ws-1")
@@ -1274,7 +1301,7 @@ test "peer_sync_r2: moved workspace protects wsTag log from eviction and lock_bo
   let dev2_k = ps_make_key(93)
   let root_k = ps_make_key(94)
   let old_log_k = ps_make_key(95)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-mv", self_k.id, [peer_k.id], mem)
 
   // Pin workspace lock, add second device, then remove it -> `st.sign_keys` retains historical entry
@@ -1433,7 +1460,7 @@ test "peer_sync_r2: moved workspace protects wsTag log from eviction and lock_bo
   }
   ps_assert(cloud.needs(1700000070.0).contains(old_g), "moved workspace needs must include wsTag log")
 
-  // Push 5 MORE chains for `u-member`: `old_g` MUST NOT be evicted despite CHAINS_A_PERSON=4!
+  // Push 5 MORE chains for `u-member`: `old_g` (a log the workspace needs) is kept, and counts against no cap.
   for ci in 0..<5 {
     let dk = ps_make_key(120 + ci)
     let ge = ps_sign_person_genesis(dk, "u-member")
@@ -1452,7 +1479,7 @@ test "peer_sync_r2: moved workspace protects wsTag log from eviction and lock_bo
       Err(e) => panic("extra u-member chain put failed: " + e)
     }
   }
-  ps_assert(find_kept_person_chain(cloud, old_g) is Some(_), "wsTag-needed log must survive CHAINS_A_PERSON eviction")
+  ps_assert(find_kept_person_chain(cloud, old_g) is Some(_), "wsTag-needed log must stay kept")
 }
 
 test "peer_sync_r3: same-hash forged-sig person entry never expands heard, home switch clears plane_peers, and bodies.get enforces byte cap" {
@@ -1461,7 +1488,7 @@ test "peer_sync_r3: same-hash forged-sig person entry never expands heard, home 
   let self_k = ps_make_key(140)
   let peer_k = ps_make_key(141)
   let dev_k = ps_make_key(142)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-orig", self_k.id, [peer_k.id], mem)
 
   let gen = ps_sign_person_genesis(dev_k, "u-sig")
@@ -1546,7 +1573,7 @@ test "peer_sync_r3: same-hash forged-sig person entry never expands heard, home 
 
   // 2. Codex P1-2: Home workspace switch via `reload()` must clear stale `plane_peers` & reset `peers_current`.
   let old_peer_json = base_codec::json_obj([("id", base_codec::json_str(peer_k.id)), ("name", base_codec::json_str("old-peer"))])
-  cloud.set_plane_lists([old_peer_json], Some(["gw-old"]))
+  test_cloud_set_plane_lists(cloud, [old_peer_json], Some(["gw-old"]))
   ps_assert(cloud.peers_current, "peers_current starts true")
   // Same-workspace reload preserves `peers_current`.
   let same_state_json = base_codec::json_stringify(
@@ -1629,7 +1656,7 @@ test "peer_sync_r4: presence state frame atomic home switch and locked wrong_hom
   }
 
   // Case A: Unlocked station receives presence `state` frame switching home from `ws-old` -> `ws-new`.
-  let mem_a = station_cloud::MemCloudFs::new()
+  let mem_a = MemCloudFs::new()
   let cloud_a = ps_make_cloud("ws-old", self_k.id, [old_peer_k.id], mem_a)
   let frame_switch = base_codec::json_obj([
     ("type", base_codec::json_str("state")),
@@ -1668,7 +1695,7 @@ test "peer_sync_r4: presence state frame atomic home switch and locked wrong_hom
   }
 
   // Case B: Locked station refuses foreign home (`wrong_home`) in presence `state` frame and retains `ws-locked`.
-  let mem_b = station_cloud::MemCloudFs::new()
+  let mem_b = MemCloudFs::new()
   let cloud_b = ps_make_cloud("ws-locked", self_k.id, [old_peer_k.id], mem_b)
   let gen_b = ps_sign_ws_genesis(owner_k, "ws-locked", self_k.id)
   let gen_b_h = station_cloud::hash_of_entry(gen_b)
@@ -1727,7 +1754,7 @@ test "peer_sync: meshScopes.exchange skips upsert_announcements on duplicate or 
   let self_k = ps_make_key(41)
   let peer_k = ps_make_key(42)
   let neighbor_k = ps_make_key(43)
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
   let scope_id = station_mesh::workspace_scope("https://app.still.fail", "ws-1")
   let base_store = ps_mem_dir_store()

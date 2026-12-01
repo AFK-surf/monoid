@@ -398,7 +398,7 @@ pub fn run_recent_selftest() -> Result[Unit, String] {
       let inner = put_source(tx_db, text("W2"), text("2"), text("s2"))
       match inner {
         Err(builders_core::StepError::Sql(e)) => {
-          if !str_contains(e.message, "boom") {
+          if !e.message.contains("boom") {
             return Err(builders_core::StepError::App("unexpected inner sql error: " + e.message))
           }
         }

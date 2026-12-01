@@ -12,6 +12,7 @@
 //   and checks `js_json::is_safe_integer(u) && js_json::is_safe_integer(u + IDLE_MS)`.
 
 import "base_codec"
+import "host_shim"
 import "builders_core"
 import "crypto"
 import "js_json"
@@ -863,7 +864,7 @@ pub fn parse_share_values(shared : String, at_opt : Option[Double]) -> Option[Ar
     return None
   }
   // 1:1 align with MB `@json.parse` (intentionally differs from JS `JSON.parse`).
-  if builders_core::has_lone_surrogate(shared) {
+  if host_shim::has_lone_surrogate(shared) {
     return Some([])
   }
   let parsed = match js_json::parse(shared) {

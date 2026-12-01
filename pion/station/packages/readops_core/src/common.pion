@@ -2,6 +2,7 @@
 // `ReadSignals` for the acyclic 5-package `readops` DAG (`readops_core`).
 
 import "base_codec"
+import "host_shim"
 import "builders_core"
 import "builders_search"
 import "builders_usage"
@@ -266,7 +267,7 @@ pub fn ending_of(d : String) -> String {
 pub fn parsed_thread_links(v : base_codec::Json) -> Option[base_codec::Json] {
   match v {
     base_codec::Json::Str(s) => {
-      if s == "" || builders_core::has_lone_surrogate(s) {
+      if s == "" || host_shim::has_lone_surrogate(s) {
         return None
       }
       match sql_db::parse_json(s) {
@@ -313,7 +314,7 @@ fn is_nan_or_inf(d : Double) -> Bool {
 pub fn parsed_thread_tags(v : base_codec::Json) -> Option[base_codec::Json] {
   let raw = match v {
     base_codec::Json::Str(s) => {
-      if s == "" || builders_core::has_lone_surrogate(s) {
+      if s == "" || host_shim::has_lone_surrogate(s) {
         return None
       }
       match sql_db::parse_json(s) {
@@ -353,7 +354,7 @@ pub fn parsed_thread_tags(v : base_codec::Json) -> Option[base_codec::Json] {
 pub fn parsed_proposal(v : base_codec::Json) -> Option[base_codec::Json] {
   let obj = match v {
     base_codec::Json::Str(s) => {
-      if s == "" || builders_core::has_lone_surrogate(s) {
+      if s == "" || host_shim::has_lone_surrogate(s) {
         return None
       }
       match sql_db::parse_json(s) {
@@ -553,35 +554,6 @@ pub fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
   sb.to_string()
 }
 
-pub fn str_has_prefix(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  if pb.length() > sb.length() {
-    return false
-  }
-  for i in 0..<pb.length() {
-    if sb[i] != pb[i] {
-      return false
-    }
-  }
-  true
-}
-
-pub fn str_has_suffix(s : String, suffix : String) -> Bool {
-  let sb = s.to_bytes()
-  let xb = suffix.to_bytes()
-  if xb.length() > sb.length() {
-    return false
-  }
-  let off = sb.length() - xb.length()
-  for i in 0..<xb.length() {
-    if sb[off + i] != xb[i] {
-      return false
-    }
-  }
-  true
-}
-
 pub fn str_find_sub(haystack : String, needle : String) -> Option[Int] {
   let h = haystack.to_bytes()
   let n = needle.to_bytes()
@@ -605,13 +577,6 @@ pub fn str_find_sub(haystack : String, needle : String) -> Option[Int] {
     }
   }
   None
-}
-
-pub fn str_contains_sub(haystack : String, needle : String) -> Bool {
-  match str_find_sub(haystack, needle) {
-    Some(_) => true
-    None => false
-  }
 }
 
 pub fn str_split_byte(s : String, sep : Int) -> Array[String] {

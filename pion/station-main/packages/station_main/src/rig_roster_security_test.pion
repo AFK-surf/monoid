@@ -1,0 +1,2666 @@
+// Adversarial & deterministic security tests for Wave 4 security-mode rig vouching,
+// `build_cloud_roster`, `CloudStore::unprotected`, `rigsWaiting` owner metadata,
+// self station ID exclusion, and `rig.proof` outbound routing exception.
+// All test personas use strictly fictional example.com identities.
+
+import "base_codec"
+import "station_common"
+import "crypto"
+import "form"
+import "lock"
+import "station_cloud"
+import "station_mesh"
+import "station_rig"
+import "station_rules_bridge"
+import "station_store"
+
+fn rsec_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("rig_roster_security_test failed: " + msg)
+  }
+}
+
+fn rsec_hex_repeat(byte_hex : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < count {
+    sb.write_string(byte_hex)
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+struct RsecKey {
+  seed : Bytes
+  pub_hex : String
+  id : String
+}
+
+fn rsec_make_key(tag : Int) -> RsecKey {
+  let seed = Bytes::new(32)
+  let mut i = 0
+  while i < 32 {
+    seed[i] = ((tag * 41 + i * 17 + 11) & 0xFF).to_byte()
+    i = i + 1
+  }
+  let pk = match crypto::ed25519_public_key(seed) {
+    Ok(b) => b
+    Err(_) => panic("ed25519_public_key failed")
+  }
+  let hex = crypto::bytes_to_hex(pk)
+  RsecKey::{ seed: seed, pub_hex: hex, id: "ed25519:" + hex }
+}
+
+fn rsec_sign_bytes_hex(k : RsecKey, msg : Bytes) -> String {
+  match crypto::ed25519_sign(k.seed, msg) {
+    Ok(sig) => crypto::bytes_to_hex(sig)
+    Err(_) => panic("ed25519_sign failed")
+  }
+}
+
+fn rsec_sign_lock_entry(entry_no_sig : form::Json, by : RsecKey, lc : lock::Crypto) -> form::Json {
+  let h = match lock::entry_hash(entry_no_sig, lc) {
+    Ok(x) => x
+    Err(e) => panic("entry_hash failed: " + lock::error_msg(e))
+  }
+  let hbytes = match crypto::hex_to_bytes(h) {
+    Some(b) => b
+    None => panic("bad hex hash")
+  }
+  let prefix = "stillfail-lock/1 sig\u{0000}".to_bytes()
+  let msg = Bytes::new(prefix.length() + hbytes.length())
+  let mut i = 0
+  while i < prefix.length() {
+    msg[i] = prefix[i]
+    i = i + 1
+  }
+  let mut j = 0
+  while j < hbytes.length() {
+    msg[prefix.length() + j] = hbytes[j]
+    j = j + 1
+  }
+  let sig_hex = rsec_sign_bytes_hex(by, msg)
+  let sig_obj = form::Json::Obj([
+    ("key", form::Json::Str(by.id)),
+    ("alg", form::Json::Str("Ed25519")),
+    ("sig", form::Json::Str(sig_hex)),
+  ])
+  match entry_no_sig {
+    form::Json::Obj(entries) => {
+      let out : Array[(String, form::Json)] = []
+      for k in 0..<entries.length() {
+        out.push(entries[k])
+      }
+      out.push(("sig", sig_obj))
+      form::Json::Obj(out)
+    }
+    _ => panic("entry must be object")
+  }
+}
+
+fn rsec_sign_add(ws : String, rig_id : String, sub : String, at : Int64, by : RsecKey) -> form::Json {
+  let body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str(sub)),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let msg = match station_rig::signed_bytes(station_rig::Kind::Add, body) {
+    Ok(b) => b
+    Err(e) => panic("signed_bytes failed: " + e)
+  }
+  let sig_hex = rsec_sign_bytes_hex(by, msg)
+  form::Json::Obj([
+    ("body", body),
+    (
+      "sig",
+      form::Json::Obj([
+        ("key", form::Json::Str(by.id)),
+        ("sig", form::Json::Str(sig_hex)),
+      ]),
+    ),
+  ])
+}
+
+fn rsec_make_genesis_entry(
+  ws : String,
+  owner_sub : String,
+  owner_email : String,
+  owner_key : RsecKey,
+  owner_base : RsecKey,
+  member_sub : String,
+  member_email : String,
+  member_key : RsecKey,
+  member_base : RsecKey,
+  stations : Array[(String, String)],
+  lc : lock::Crypto,
+) -> form::Json {
+  let st_arr : Array[form::Json] = []
+  for i in 0..<stations.length() {
+    st_arr.push(
+      form::Json::Obj([
+        ("key", form::Json::Str(stations[i].0)),
+        ("name", form::Json::Str(stations[i].1)),
+      ]),
+    )
+  }
+  let gen_no_sig = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1000.0)),
+    ("kind", form::Json::Str("genesis")),
+    (
+      "body",
+      form::Json::Obj([
+        ("owner", form::Json::Str(owner_sub)),
+        ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+        ("rp_id", form::Json::Str("app.still.fail")),
+        ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+        (
+          "members",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("sub", form::Json::Str(owner_sub)),
+              ("email", form::Json::Str(owner_email)),
+              ("role", form::Json::Str("owner")),
+            ]),
+            form::Json::Obj([
+              ("sub", form::Json::Str(member_sub)),
+              ("email", form::Json::Str(member_email)),
+              ("role", form::Json::Str("member")),
+            ]),
+          ]),
+        ),
+        (
+          "devices",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("id", form::Json::Str(owner_base.pub_hex)),
+              ("sub", form::Json::Str(owner_sub)),
+              ("kind", form::Json::Str("app")),
+              ("label", form::Json::Str("owner-app")),
+              ("sign_key", form::Json::Str(owner_key.id)),
+            ]),
+            form::Json::Obj([
+              ("id", form::Json::Str(member_base.pub_hex)),
+              ("sub", form::Json::Str(member_sub)),
+              ("kind", form::Json::Str("app")),
+              ("label", form::Json::Str("member-app")),
+              ("sign_key", form::Json::Str(member_key.id)),
+            ]),
+          ]),
+        ),
+        ("passkeys", form::Json::Arr([])),
+        ("stations", form::Json::Arr(st_arr)),
+        ("gateways", form::Json::Arr([])),
+      ]),
+    ),
+  ])
+  rsec_sign_lock_entry(gen_no_sig, owner_key, lc)
+}
+
+fn rsec_peer_json(id : String, name : String) -> base_codec::Json {
+  base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(name))])
+}
+
+fn rsec_make_cloud_state(
+  self_id : String,
+  ws : String,
+  peers : Array[base_codec::Json],
+  rigs : Array[station_cloud::Rig],
+  joined : Array[station_cloud::Joined] = [],
+  self_rig : Option[station_cloud::RigSelf] = None,
+) -> station_cloud::CloudState {
+  station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: self_id,
+    workspace: ws,
+    workspace_name: "Example WS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "self-box",
+    relay_url: "https://relay.example.com",
+    relay_urls: ["https://relay.example.com"],
+    stillfail_relays: Some(["https://relay.example.com"]),
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([]))]),
+    peers: peers,
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: joined,
+    rigs: rigs,
+    ways: None,
+    rig: self_rig,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  }
+}
+
+test "security mode rig vouching: unvouched rig fails closed, rig.proof allowed, RigAdds::take admits" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-sec-1"
+  let self_id = rsec_hex_repeat("11", 32)
+  let peer_ok_id = rsec_hex_repeat("22", 32)
+  let peer_unp_id = rsec_hex_repeat("33", 32)
+  let rig_id = rsec_hex_repeat("aa", 32)
+  let lin_key = rsec_make_key(10)
+  let lin_base = rsec_make_key(110)
+  let alex_key = rsec_make_key(20)
+  let alex_base = rsec_make_key(120)
+
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/sec-rig-test"
+  let rig_entry = station_cloud::Rig::{
+    id: rig_id,
+    name: "gpu-rig-1",
+    owner: "u-alex",
+    owner_email: "alex@example.com",
+    owner_name: "Alex",
+    version: Some("0.9.1"),
+  }
+  // Control plane lists self, locked peer, unprotected peer, and both a real rig + self-id spoof in rigs.
+  let self_spoof_rig = station_cloud::Rig::{
+    id: self_id,
+    name: "self-box",
+    owner: "u-lin",
+    owner_email: "lin@example.com",
+    owner_name: "Lin",
+    version: None,
+  }
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok"), rsec_peer_json(peer_unp_id, "peer-unp")],
+    [rig_entry, self_spoof_rig],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 2000L
+  let now_s : Double = 2000.0
+
+  // Pin workspace lock containing ONLY self_id and peer_ok_id (leaving peer_unp_id unprotected).
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box"), (peer_ok_id, "peer-ok")],
+    lc,
+  )
+  let take_res = cloud.take_lock([gen], Some(now_s))
+  rsec_assert(take_res is Ok(_), "take_lock genesis must succeed")
+  cloud.commit_home_roster(
+    Some(ws),
+    Some([
+      rsec_peer_json(self_id, "self-box"),
+      rsec_peer_json(peer_ok_id, "peer-ok"),
+      rsec_peer_json(peer_unp_id, "peer-unp"),
+    ]),
+    None,
+    now_s,
+  )
+
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+
+  // 1. Even with rig_adds=None, security mode MUST fail closed (never admit unvouched rigs).
+  let roster_no_adds = build_cloud_roster(cloud, now_s, true)
+  match roster_no_adds.membership(ws) {
+    Some(m) => {
+      rsec_assert(m.rigs.length() == 0, "rig_adds=None in security mode must admit 0 rigs")
+      rsec_assert(m.rigs_named.length() == 1 && m.rigs_named[0].id == rig_id, "rigs_named keeps non-self rig only")
+      rsec_assert(m.unprotected.length() == 1 && m.unprotected[0].id == peer_unp_id, "unprotected lists peer_unp_id only")
+    }
+    None => rsec_assert(false, "expected home membership")
+  }
+
+  // 2. With live RigAdds before vouching: unvouched rig stays out of m.rigs, appears in rigsWaiting with owner metadata.
+  let roster_before = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds))
+  rsec_assert(roster_before.rig_of(rig_id, None) is None, "unvouched rig must not resolve in rig_of")
+  rsec_assert(roster_before.rig_of(rig_id, Some(ws)) is None, "unvouched rig must not resolve in rig_of(ws)")
+  rsec_assert(
+    station_mesh::outbound_workspace_for(roster_before, rig_id, Some(ws), "task.start") is Err(_),
+    "unvouched rig refused for task.start",
+  )
+  rsec_assert(
+    station_mesh::outbound_workspace_for(roster_before, rig_id, Some(ws), "file.put") is Err(_),
+    "unvouched rig refused for file.put",
+  )
+  rsec_assert(
+    station_mesh::outbound_workspace_for(roster_before, rig_id, Some(ws), "rig.proof") == Ok(ws),
+    "unvouched rig allowed ONLY for rig.proof with explicit ws",
+  )
+  // Inbound RPC from unvouched rig must also be refused (not even rig tells admitted).
+  let rig_tell_env = station_mesh::PeerRequestEnvelope::{
+    workspace: ws,
+    request: base_codec::json_obj([("method", base_codec::json_str("rig.changed"))]),
+    has_bytes: false,
+  }
+  rsec_assert(
+    station_mesh::route_incoming_peer(roster_before, rig_id, rig_tell_env, false, false) is Err(_),
+    "unvouched rig must be refused on inbound rig.changed",
+  )
+  // Local peers JSON puts unvouched rig ONLY in rigsWaiting with owner/owner_email/owner_name.
+  let peers_before = remote_local_peers_json_for_roster(roster_before, ws)
+  rsec_assert(base_codec::json_get(peers_before, "rigs") is None, "peers JSON must omit rigs when none vouched")
+  match base_codec::json_get(peers_before, "rigsWaiting") {
+    Some(base_codec::Json::Arr(arr)) => {
+      rsec_assert(arr.length() == 1, "rigsWaiting has 1 entry")
+      rsec_assert((match station_common::json_str_field(arr[0], "id") { Some(v) => v, None => "" }) == rig_id, "rigsWaiting.id")
+      rsec_assert((match station_common::json_str_field(arr[0], "owner") { Some(v) => v, None => "" }) == "u-alex", "rigsWaiting.owner")
+      rsec_assert((match station_common::json_str_field(arr[0], "owner_email") { Some(v) => v, None => "" }) == "alex@example.com", "rigsWaiting.owner_email")
+      rsec_assert((match station_common::json_str_field(arr[0], "owner_name") { Some(v) => v, None => "" }) == "Alex", "rigsWaiting.owner_name")
+      rsec_assert((match station_common::json_str_field(arr[0], "version") { Some(v) => v, None => "" }) == "0.9.1", "rigsWaiting.version")
+    }
+    _ => rsec_assert(false, "expected rigsWaiting array")
+  }
+
+  // 3. Adversarial: wrong signer (Lin trying to vouch Alex's rig) is rejected; rig remains unvouched.
+  let forged_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, lin_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", forged_add) is Some(_), "wrong signer add must be rejected")
+  let roster_after_forged = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds))
+  rsec_assert(roster_after_forged.rig_of(rig_id, Some(ws)) is None, "rig remains unvouched after forged add")
+
+  // 4. Valid owner-signed AddBody via RigAdds::take admits rig immediately into m.rigs and clears rigsWaiting.
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "valid owner add must be accepted")
+  let roster_after = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds))
+  match roster_after.rig_of(rig_id, Some(ws)) {
+    Some(info) => {
+      rsec_assert(info.id == rig_id && info.owner == "u-alex" && info.owner_email == "alex@example.com", "vouched rig metadata")
+    }
+    None => rsec_assert(false, "vouched rig must resolve in rig_of")
+  }
+  rsec_assert(
+    station_mesh::outbound_workspace_for(roster_after, rig_id, Some(ws), "task.start") == Ok(ws),
+    "vouched rig allowed for task.start",
+  )
+  let peers_after = remote_local_peers_json_for_roster(roster_after, ws)
+  rsec_assert(base_codec::json_get(peers_after, "rigsWaiting") is None, "rigsWaiting absent once vouched")
+  match base_codec::json_get(peers_after, "rigs") {
+    Some(base_codec::Json::Arr(arr)) => {
+      rsec_assert(arr.length() == 1 && (match station_common::json_str_field(arr[0], "id") { Some(v) => v, None => "" }) == rig_id, "vouched rig appears in rigs")
+      rsec_assert((match station_common::json_str_field(arr[0], "owner_email") { Some(v) => v, None => "" }) == "alex@example.com", "vouched rig carries owner_email")
+    }
+    _ => rsec_assert(false, "expected rigs array after vouching")
+  }
+}
+
+test "non-security mode, self-id exclusion, is_rig_here exclusion, and joined unprotected calculation" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws_home = "ws-open-home"
+  let ws_joined = "ws-locked-joined"
+  let self_id = rsec_hex_repeat("44", 32)
+  let rig_a = rsec_hex_repeat("bb", 32)
+  let joined_ok = rsec_hex_repeat("55", 32)
+  let joined_unp = rsec_hex_repeat("66", 32)
+  let lin_key = rsec_make_key(30)
+  let lin_base = rsec_make_key(130)
+  let sam_key = rsec_make_key(40)
+  let sam_base = rsec_make_key(140)
+
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/open-and-joined-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws_home,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_a,
+        name: "open-rig",
+        owner: "u-lin",
+        owner_email: "lin@example.com",
+        owner_name: "Lin",
+        version: None,
+      },
+      station_cloud::Rig::{
+        id: self_id,
+        name: "self-box",
+        owner: "u-lin",
+        owner_email: "lin@example.com",
+        owner_name: "Lin",
+        version: None,
+      },
+    ],
+    joined=[
+      station_cloud::Joined::{
+        workspace: ws_joined,
+        workspace_name: "Joined Locked WS",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "self-box",
+        peers: [
+          rsec_peer_json(self_id, "self-box"),
+          rsec_peer_json(joined_ok, "joined-ok"),
+          rsec_peer_json(joined_unp, "joined-unp"),
+        ],
+        revocations: [],
+        locked: true,
+        rigs: Some([
+          station_cloud::Rig::{
+            id: self_id,
+            name: "self-box",
+            owner: "u-sam",
+            owner_email: "sam@example.com",
+            owner_name: "Sam",
+            version: None,
+          },
+        ]),
+        ways: None,
+        rig: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_s : Double = 2000.0
+
+  // 1. Unlocked home workspace: non-self rig admitted without RigAdds, self excluded, unprotected empty.
+  let r_open = build_cloud_roster(cloud, now_s, true)
+  match r_open.membership(ws_home) {
+    Some(m) => {
+      rsec_assert(m.rigs.length() == 1 && m.rigs[0].id == rig_a, "unlocked home admits non-self rig")
+      rsec_assert(m.rigs_named.length() == 1 && m.rigs_named[0].id == rig_a, "unlocked home excludes self from rigs_named")
+      rsec_assert(m.unprotected.length() == 0, "unlocked home has empty unprotected")
+    }
+    None => rsec_assert(false, "expected unlocked home membership")
+  }
+
+  // 2. Pin lock on joined workspace: joined unprotected lists joined_unp only (excludes self and joined_ok).
+  let j_gen = rsec_make_genesis_entry(
+    ws_joined,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-sam",
+    "sam@example.com",
+    sam_key,
+    sam_base,
+    [(self_id, "self-box"), (joined_ok, "joined-ok")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([j_gen], Some(now_s), ws=Some(ws_joined)) is Ok(_), "take_lock on joined ws succeeds")
+  let r_joined = build_cloud_roster(cloud, now_s, true)
+  match r_joined.membership(ws_joined) {
+    Some(jm) => {
+      rsec_assert(jm.unprotected.length() == 1 && jm.unprotected[0].id == joined_unp, "joined unprotected lists joined_unp only")
+      rsec_assert(jm.rigs.length() == 0 && jm.rigs_named.length() == 0, "joined self-id rig excluded")
+    }
+    None => rsec_assert(false, "expected locked joined membership")
+  }
+
+  // 3. Station acting as a rig in home workspace (is_rig_here == true): rigs and rigs_named MUST both be empty.
+  let mem_fs2 = MemCloudFs::new()
+  let fs2 = mem_fs2.as_fs()
+  let data2 = "/data/rig-self-test"
+  let cs2 = rsec_make_cloud_state(
+    self_id,
+    ws_home,
+    [rsec_peer_json(joined_ok, "peer")],
+    [
+      station_cloud::Rig::{
+        id: rig_a,
+        name: "other-rig",
+        owner: "u-lin",
+        owner_email: "lin@example.com",
+        owner_name: "Lin",
+        version: None,
+      },
+    ],
+    self_rig=Some(station_cloud::RigSelf::{
+      owner: "u-lin",
+      owner_email: "lin@example.com",
+      owner_name: "Lin",
+      person: rsec_hex_repeat("77", 32),
+    }),
+  )
+  let _ = station_cloud::write_state(data2, cs2, fs2)
+  let cloud2 = station_cloud::CloudStore::open(data2, fs2)
+  let r_self_rig = build_cloud_roster(cloud2, now_s, true)
+  match r_self_rig.membership(ws_home) {
+    Some(m2) => {
+      rsec_assert(m2.is_rig_here, "is_rig_here is true")
+      rsec_assert(m2.rigs.length() == 0 && m2.rigs_named.length() == 0, "rig station lists no rigs or rigs_named")
+    }
+    None => rsec_assert(false, "expected rig membership")
+  }
+}
+
+fn rsec_make_next_entry(
+  ws : String,
+  seq : Int,
+  prev_hash : String,
+  at : Double,
+  kind : String,
+  body : form::Json,
+  by : RsecKey,
+  lc : lock::Crypto,
+) -> form::Json {
+  let no_sig = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", form::Json::Str(prev_hash)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+  ])
+  rsec_sign_lock_entry(no_sig, by, lc)
+}
+
+test "R2 P1-1: SQLite rig_adds persistence survives restart and 3 production vouching entrypoints" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r2-p1-1"
+  let self_id = rsec_hex_repeat("11", 32)
+  let peer_ok_id = rsec_hex_repeat("22", 32)
+  let peer_unp_id = rsec_hex_repeat("33", 32)
+  let rig_meet_id = rsec_hex_repeat("aa", 32)
+  let rig_rpc_id = rsec_hex_repeat("bb", 32)
+  let rig_http_id = rsec_hex_repeat("cc", 32)
+  let lin_key = rsec_make_key(50)
+  let lin_base = rsec_make_key(150)
+  let alex_key = rsec_make_key(60)
+  let alex_base = rsec_make_key(160)
+
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r2-p1-1-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok"), rsec_peer_json(peer_unp_id, "peer-unp")],
+    [
+      station_cloud::Rig::{
+        id: rig_meet_id,
+        name: "rig-meet",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+      station_cloud::Rig::{
+        id: rig_rpc_id,
+        name: "rig-rpc",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+      station_cloud::Rig::{
+        id: rig_http_id,
+        name: "rig-http",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 3000L
+  let now_s : Double = 3000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box"), (peer_ok_id, "peer-ok")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  cloud.commit_home_roster(
+    Some(ws),
+    Some([
+      rsec_peer_json(self_id, "self-box"),
+      rsec_peer_json(peer_ok_id, "peer-ok"),
+      rsec_peer_json(peer_unp_id, "peer-unp"),
+    ]),
+    None,
+    now_s,
+  )
+
+  // Backing JSON-row persistence table (mirrors `rig_adds (ws, rig, body)` in SQLite; real SQLite DDL/upsert
+  // is verified in `station_store/src/selftest.pion` where `libsqlite_ffi.a` is linked).
+  let persisted_rows : Map[String, String] = Map::new()
+  let mut fail_writes = false
+  let attach_backing = fn(a : station_rig::RigAdds) -> Unit {
+    let _ = a.set_persistence(
+      fn(w : String, r : String) -> Result[Option[form::Json], String] {
+        match persisted_rows.get(w + "\u{0000}" + r) {
+          Some(raw) => match form::parse_json(raw) {
+            Ok(j) => Ok(Some(j))
+            Err(e) => Err(e)
+          }
+          None => Ok(None)
+        }
+      },
+      fn(w : String, r : String, signed : form::Json) -> Result[Unit, String] {
+        if fail_writes {
+          return Err("disk full")
+        }
+        persisted_rows.set(w + "\u{0000}" + r, form::json_stringify(signed))
+        Ok(())
+      },
+    )
+  }
+  let adds1 = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  attach_backing(adds1)
+
+  // Write failure must fail closed and NOT mutate RAM.
+  fail_writes = true
+  let probe_add = rsec_sign_add(ws, rig_meet_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds1.take(ws, rig_meet_id, "u-alex", probe_add) is Some(_), "persistence write error must fail closed")
+  rsec_assert(!adds1.holds(ws, rig_meet_id, "u-alex"), "RAM must not be mutated when persistence fails")
+  fail_writes = false
+
+  // Entrypoint 1: `rig_meet_look_with` (`rig.proof` -> `RigAdds::take`)
+  // First attempt fails transiently for rig_meet_id; second attempt returns valid proof.
+  let tracker = RigMeetTracker::new()
+  let mut meet_calls = 0
+  rig_meet_look_with(
+    tracker,
+    cloud,
+    adds1,
+    now_s,
+    fn(_peer : String, _w : String, _req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      meet_calls = meet_calls + 1
+      on_done(Err("peer offline"))
+    },
+    fn() -> Double { now_s },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(meet_calls == 3, "first meet pass probes all 3 unvouched rigs")
+  rsec_assert(!adds1.holds(ws, rig_meet_id, "u-alex"), "still unvouched after transient error")
+
+  let valid_meet_add = rsec_sign_add(ws, rig_meet_id, "u-alex", now_i, alex_key)
+  let mut saw_rig_proof_method = false
+  rig_meet_look_with(
+    tracker,
+    cloud,
+    adds1,
+    now_s,
+    fn(peer : String, _w : String, req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      if (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" }) == "rig.proof" {
+        saw_rig_proof_method = true
+      }
+      if peer == rig_meet_id {
+        let add_b = station_rules_bridge::form_to_base(valid_meet_add)
+        on_done(Ok(base_codec::json_obj([("add", add_b)])))
+      } else {
+        on_done(Ok(base_codec::json_obj([("add", base_codec::json_null())])))
+      }
+    },
+    fn() -> Double { now_s },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(saw_rig_proof_method, "meet sent rig.proof RPC")
+  rsec_assert(adds1.holds(ws, rig_meet_id, "u-alex"), "rig_meet_id vouched via rig.proof")
+
+  // Cross-restart recovery: create a brand-new RigAdds with empty RAM backed by the same persisted rows.
+  let adds2 = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  attach_backing(adds2)
+  rsec_assert(adds2.holds(ws, rig_meet_id, "u-alex"), "persisted rig_adds row survives restart into fresh RigAdds")
+  let roster_restarted = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds2))
+  rsec_assert(roster_restarted.rig_of(rig_meet_id, Some(ws)) is Some(_), "restarted roster admits persisted rig")
+  rsec_assert(roster_restarted.rig_of(rig_rpc_id, Some(ws)) is None, "unvouched rig_rpc_id still excluded after restart")
+
+  // Entrypoint 2: Inbound Peer RPC `rig.add`
+  let forged_rpc_add = rsec_sign_add(ws, rig_rpc_id, "u-alex", now_i, lin_key)
+  let forged_rpc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("rig.add")),
+    ("rig", base_codec::json_str(rig_rpc_id)),
+    ("signed", station_rules_bridge::form_to_base(forged_rpc_add)),
+  ])
+  rsec_assert(
+    handle_rig_add_peer_rpc_with(cloud, adds2, Some(tracker), ws, forged_rpc_req, now_s) is Err(_),
+    "inbound rig.add rejects forged signer",
+  )
+  let valid_rpc_add = rsec_sign_add(ws, rig_rpc_id, "u-alex", now_i, alex_key)
+  let valid_rpc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("rig.add")),
+    ("rig", base_codec::json_str(rig_rpc_id)),
+    ("signed", station_rules_bridge::form_to_base(valid_rpc_add)),
+  ])
+  match handle_rig_add_peer_rpc_with(cloud, adds2, Some(tracker), ws, valid_rpc_req, now_s) {
+    Ok(_) => rsec_assert(adds2.holds(ws, rig_rpc_id, "u-alex"), "inbound rig.add admits rig_rpc_id")
+    Err(e) => rsec_assert(false, "valid inbound rig.add failed: " + e)
+  }
+
+  // Entrypoint 3: Member HTTP `POST /rigs/:id/add`
+  rsec_assert(extract_rig_add_http_id("POST", "/rigs/" + rig_http_id + "/add") == Some(rig_http_id), "extract valid /rigs/:id/add")
+  rsec_assert(extract_rig_add_http_id("GET", "/rigs/" + rig_http_id + "/add") is None, "reject GET")
+  rsec_assert(extract_rig_add_http_id("POST", "/rigs/short/add") is None, "reject non-64-hex id")
+
+  let huge_body = Bytes::new(RIG_SIGNED_MAX + 1)
+  let resp_413 = handle_rig_add_http_with(
+    cloud,
+    adds2,
+    Some(tracker),
+    self_id,
+    ws,
+    "u-alex",
+    "member",
+    rig_http_id,
+    huge_body,
+    now_s,
+    fn(_p : String, _w : String, _r : base_codec::Json) -> Unit { () },
+  )
+  rsec_assert(resp_413.status == 413, "oversized POST /rigs/:id/add returns 413")
+
+  let valid_http_add = rsec_sign_add(ws, rig_http_id, "u-alex", now_i, alex_key)
+  let http_body = base_codec::json_stringify(
+    base_codec::json_obj([("signed", station_rules_bridge::form_to_base(valid_http_add))]),
+  ).to_bytes()
+  let resp_403 = handle_rig_add_http_with(
+    cloud,
+    adds2,
+    Some(tracker),
+    self_id,
+    ws,
+    "u-lin",
+    "owner",
+    rig_http_id,
+    http_body,
+    now_s,
+    fn(_p : String, _w : String, _r : base_codec::Json) -> Unit { () },
+  )
+  rsec_assert(resp_403.status == 403, "non-owner POST /rigs/:id/add returns 403")
+
+  let sent_targets : Array[(String, String)] = []
+  let resp_200 = handle_rig_add_http_with(
+    cloud,
+    adds2,
+    Some(tracker),
+    self_id,
+    ws,
+    "u-alex",
+    "member",
+    rig_http_id,
+    http_body,
+    now_s,
+    fn(peer : String, _w : String, req : base_codec::Json) -> Unit {
+      sent_targets.push((peer, (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" })))
+    },
+  )
+  rsec_assert(resp_200.status == 200, "owner POST /rigs/:id/add returns 200")
+  rsec_assert(adds2.holds(ws, rig_http_id, "u-alex"), "HTTP POST /rigs/:id/add admits rig_http_id")
+  let mut saw_rig_added = false
+  let mut saw_peer_bcast = false
+  let mut saw_unp_or_self = false
+  for i in 0..<sent_targets.length() {
+    let (p, m) = sent_targets[i]
+    if p == rig_http_id && m == "rig.added" {
+      saw_rig_added = true
+    } else if p == peer_ok_id && m == "rig.add" {
+      saw_peer_bcast = true
+    } else if p == self_id || p == peer_unp_id {
+      saw_unp_or_self = true
+    }
+  }
+  rsec_assert(saw_rig_added, "HTTP add forwards rig.added to rig")
+  rsec_assert(saw_peer_bcast, "HTTP add broadcasts rig.add to admitted peer")
+  rsec_assert(!saw_unp_or_self, "HTTP add never broadcasts to self or unprotected peer")
+}
+
+test "R2 P1-3: revocation invalidation, moved EffectiveLock.word cache key, negative cache bound, tampered Ed25519 sig" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r2-p1-3"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("dd", 32)
+  let lin_key = rsec_make_key(70)
+  let lin_base = rsec_make_key(170)
+  let alex_key = rsec_make_key(80)
+  let alex_base = rsec_make_key(180)
+
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r2-p1-3-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-rev",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 4000L
+  let now_s : Double = 4000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  let gen_hash = match lock::entry_hash(gen, lc) {
+    Ok(h) => h
+    Err(e) => panic("gen_hash failed: " + lock::error_msg(e))
+  }
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+
+  // 1. Negative cache boundedness (Astra P2-3): 50 queries for unstored rigs leave checked_len == 0.
+  for i in 0..<50 {
+    rsec_assert(!adds.holds(ws, "nonexistent-rig-" + i.to_string(), "u-alex"), "unstored rig returns false")
+  }
+  rsec_assert(adds.checked_len() == 0, "negative lookups on unstored rigs must not grow checked cache")
+
+  // 2. Valid key ID with 1-byte tampered Ed25519 signature MUST be rejected.
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  let tampered_add = match valid_add {
+    form::Json::Obj(entries) => {
+      let mut body_j : form::Json = form::Json::Null
+      let mut sig_hex = ""
+      for i in 0..<entries.length() {
+        if entries[i].0 == "body" {
+          body_j = entries[i].1
+        } else if entries[i].0 == "sig" {
+          match entries[i].1 {
+            form::Json::Obj(se) => {
+              for j in 0..<se.length() {
+                if se[j].0 == "sig" {
+                  match se[j].1 {
+                    form::Json::Str(s) => sig_hex = s
+                    _ => ()
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      let first_ch = if sig_hex.starts_with("a") { "b" } else { "a" }
+      let bad_sig = first_ch + sig_hex.slice(1, sig_hex.length())
+      form::Json::Obj([
+        ("body", body_j),
+        ("sig", form::Json::Obj([("key", form::Json::Str(alex_key.id)), ("sig", form::Json::Str(bad_sig))])),
+      ])
+    }
+    _ => panic("expected obj")
+  }
+  rsec_assert(adds.take(ws, rig_id, "u-alex", tampered_add) is Some(_), "1-byte tampered Ed25519 sig must be rejected")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex"), "rig stays unvouched after tampered sig")
+
+  // 3. Valid add succeeds, then member revocation immediately invalidates holds() and roster.
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "valid add accepted")
+  rsec_assert(adds.holds(ws, rig_id, "u-alex"), "holds true before revocation")
+  let eff_before = match cloud.locked(now_s) {
+    Some(e) => e
+    None => panic("expected locked before")
+  }
+  let ls_before = match eff_before.state {
+    Some(s) => s
+    None => panic("expected state before")
+  }
+  rsec_assert(eff_before.word is Some(_), "EffectiveLock.word populated")
+
+  // Revoke u-alex from workspace lock
+  let rem_entry = rsec_make_next_entry(
+    ws,
+    1,
+    gen_hash,
+    now_s + 10.0,
+    "member.remove",
+    form::Json::Obj([("sub", form::Json::Str("u-alex"))]),
+    lin_key,
+    lc,
+  )
+  rsec_assert(cloud.take_lock([rem_entry], Some(now_s + 20.0)) is Ok(_), "take_lock member.remove")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex"), "member revocation immediately invalidates RigAdds::holds")
+  let roster_revoked = build_cloud_roster(cloud, now_s + 20.0, true, rig_adds=Some(adds))
+  rsec_assert(roster_revoked.rig_of(rig_id, Some(ws)) is None, "revoked owner rig removed from m.rigs")
+
+  // 4. `lock_override` with changed `EffectiveLock.word` or `word=None` invalidates/bypasses cache
+  // even if the underlying lock state head did not change (moved lock dev.sign_key / body update).
+  let ls_after = match cloud.locked(now_s + 20.0) {
+    Some(e) => match e.state {
+      Some(s) => s
+      None => panic("expected state after")
+    }
+    None => panic("expected locked after")
+  }
+  rsec_assert(adds.holds(ws, rig_id, "u-alex", lock_override=Some((ls_before, Some("word-v1")))), "cached true under word-v1")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex", lock_override=Some((ls_after, Some("word-v2")))), "word-v2 invalidates cache immediately")
+  rsec_assert(adds.holds(ws, rig_id, "u-alex", lock_override=Some((ls_before, Some("word-v1")))), "re-cache true under word-v1")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex", lock_override=Some((ls_after, None))), "word=None bypasses cache and verifies live")
+}
+
+test "R2 P1-2 & P2-4: live outbound auth revocation 0-byte gate and CloudStore::unprotected startup guard" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r2-p1-2"
+  let self_id = rsec_hex_repeat("11", 32)
+  let peer_ok_id = rsec_hex_repeat("22", 32)
+  let peer_unp_id = rsec_hex_repeat("33", 32)
+  let rig_id = rsec_hex_repeat("ee", 32)
+  let lin_key = rsec_make_key(90)
+  let lin_base = rsec_make_key(190)
+  let alex_key = rsec_make_key(95)
+  let alex_base = rsec_make_key(195)
+
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r2-p1-2-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok"), rsec_peer_json(peer_unp_id, "peer-unp")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-gate",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_s : Double = 5000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box"), (peer_ok_id, "peer-ok")],
+    lc,
+  )
+  let gen_hash = match lock::entry_hash(gen, lc) {
+    Ok(h) => h
+    Err(e) => panic("gen_hash failed: " + lock::error_msg(e))
+  }
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+
+  // P2-4 startup guard: before `commit_home_roster` / `set_plane_lists` delivers a fresh plane list,
+  // `cloud.unprotected(now_s, ws=Some(ws))` MUST return [] even though `take_lock` ran `refilter`.
+  rsec_assert(cloud.unprotected(now_s, ws=Some(ws)).length() == 0, "unprotected must stay empty before plane list arrives")
+
+  cloud.commit_home_roster(
+    Some(ws),
+    Some([
+      rsec_peer_json(self_id, "self-box"),
+      rsec_peer_json(peer_ok_id, "peer-ok"),
+      rsec_peer_json(peer_unp_id, "peer-unp"),
+    ]),
+    None,
+    now_s,
+  )
+  rsec_assert(cloud.unprotected(now_s, ws=Some(ws)).length() == 1, "unprotected populated after plane list arrives")
+
+  // P1-2 live outbound auth gate: peer_ok_id allowed before revocation, refused with UNPROTECTED after station.remove.
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { 5000L }, rc)
+  let roster_before = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds))
+  rsec_assert(
+    authorize_daemon_outbound(roster_before, peer_ok_id, Some(ws), "task.start", false) == Ok(ws),
+    "Gate 1: locked peer authorized before revocation",
+  )
+  rsec_assert(
+    authorize_daemon_outbound(roster_before, rig_id, Some(ws), "rig.proof", false) == Ok(ws),
+    "Gate 1: unvouched rig allowed for rig.proof without bytes",
+  )
+  rsec_assert(
+    authorize_daemon_outbound(roster_before, rig_id, Some(ws), "rig.proof", true) is Err(_),
+    "Gate 1: unvouched rig refused for rig.proof with has_bytes=true",
+  )
+  rsec_assert(
+    authorize_daemon_outbound(roster_before, rig_id, Some(ws), "task.start", false) is Err(_),
+    "Gate 1: unvouched rig refused for task.start",
+  )
+
+  // Revoke peer_ok_id from lock while RPC/bytes is queued -> Gate 2 / Gate 3 re-check refuses (0 bytes written).
+  let st_rem = rsec_make_next_entry(
+    ws,
+    1,
+    gen_hash,
+    now_s + 10.0,
+    "station.remove",
+    form::Json::Obj([("key", form::Json::Str(peer_ok_id))]),
+    lin_key,
+    lc,
+  )
+  rsec_assert(cloud.take_lock([st_rem], Some(now_s + 20.0)) is Ok(_), "take_lock station.remove")
+  let roster_after = build_cloud_roster(cloud, now_s + 20.0, true, rig_adds=Some(adds))
+  match authorize_daemon_outbound(roster_after, peer_ok_id, Some(ws), "task.start", false) {
+    Err(e) => rsec_assert(e == station_mesh::UNPROTECTED, "Gate 2/3: revoked peer refused with UNPROTECTED")
+    Ok(_) => rsec_assert(false, "revoked peer must not be authorized")
+  }
+  match authorize_daemon_outbound(roster_after, peer_ok_id, Some(ws), "sync.put", true) {
+    Err(e) => rsec_assert(e == station_mesh::UNPROTECTED, "Gate 3: revoked peer refused for binary sync.put")
+    Ok(_) => rsec_assert(false, "revoked peer must not be authorized for binary upload")
+  }
+}
+
+test "R3 P1-1: xshare_state_reaches 3 positive + 3 negative cases and pool keeps legitimate xshare peers" {
+  let state = base_codec::json_obj([
+    (
+      "hosts",
+      base_codec::json_obj([
+        ("ws-own/st-host-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-host-1"))])),
+      ]),
+    ),
+    (
+      "borrowed",
+      base_codec::json_obj([
+        (
+          "ws-own/st-bor-1/chat-1",
+          base_codec::json_obj([
+            ("station", base_codec::json_str("st-bor-1")),
+            ("workspace", base_codec::json_str("ws-bor-1")),
+          ]),
+        ),
+      ]),
+    ),
+    (
+      "guests",
+      base_codec::json_obj([
+        (
+          "ws-guest-1",
+          base_codec::json_obj([
+            ("stations", base_codec::json_obj([("st-guest-1", base_codec::json_obj([]))])),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+
+  // 3 positive cases (hosts, borrowed, guests[ws].stations)
+  rsec_assert(xshare_state_reaches(state, "st-host-1", "ws-host-1"), "hosts exact match")
+  rsec_assert(xshare_state_reaches(state, "st-bor-1", "ws-bor-1"), "borrowed exact match")
+  rsec_assert(xshare_state_reaches(state, "st-guest-1", "ws-guest-1"), "guests[ws].stations exact match")
+
+  // 3+ negative cases (substring spoof, wrong workspace, empty state)
+  rsec_assert(!xshare_state_reaches(state, "st-host", "ws-host-1"), "reject station substring spoof")
+  rsec_assert(!xshare_state_reaches(state, "st-host-1", "ws-host"), "reject workspace substring spoof")
+  rsec_assert(!xshare_state_reaches(state, "st-host-1", "ws-bor-1"), "reject wrong workspace for host")
+  rsec_assert(!xshare_state_reaches(state, "st-bor-1", "ws-guest-1"), "reject wrong workspace for borrowed")
+  rsec_assert(!xshare_state_reaches(state, "st-guest-1", "ws-host-1"), "reject wrong workspace for guest")
+  rsec_assert(!xshare_state_reaches(base_codec::json_obj([]), "st-host-1", "ws-host-1"), "reject empty state")
+
+  // Pool retention: legitimate xshare peers are NOT evicted on cloud updates, unknown peer IS evicted
+  let roster = station_mesh::CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: "st-self",
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [],
+    moved_offered: Map::new(),
+  }
+  let has_xshare = Some(fn(p : String) -> Bool { xshare_state_has_peer(state, p) })
+  rsec_assert(should_keep_pooled_peer(roster, "st-host-1", outside_has_peer=has_xshare), "keep xshare host conn")
+  rsec_assert(should_keep_pooled_peer(roster, "st-bor-1", outside_has_peer=has_xshare), "keep xshare borrowed conn")
+  rsec_assert(should_keep_pooled_peer(roster, "st-guest-1", outside_has_peer=has_xshare), "keep xshare guest conn")
+  rsec_assert(!should_keep_pooled_peer(roster, "st-revoked", outside_has_peer=has_xshare), "evict non-xshare revoked conn")
+}
+
+test "R3 P1-2: pump_v2_bytes_step_with re-authorizes every body chunk on direct and front paths (0 body bytes after revocation)" {
+  let payload = Bytes::new(4096)
+  for i in 0..<4096 {
+    payload[i] = (65 + (i % 26)).to_byte()
+  }
+
+  // 1. Direct path (`is_front = false`)
+  let mut direct_allowed = true
+  let mut direct_header_writes = 0
+  let mut direct_body_bytes = 0
+  let mut direct_aborted : Option[String] = None
+  let u_direct = ActiveV2BytesUpload::{
+    id: 1L,
+    peer: "peer-target",
+    ws: Some("ws-1"),
+    method: "sync.put",
+    header: "HDR\n".to_bytes(),
+    source: PeerBytesSource::InMemory(payload),
+    ro_file: None,
+    offset: 0L,
+    header_sent: false,
+    eof_sent: false,
+    waiting_pace: false,
+    next_send_ms: 0L,
+    is_front: false,
+    conn_id: Some(10L),
+    stream_id: Some(11L),
+    sock_id: None,
+    reply_buf: Bytes::new(0),
+    timeout_ms: 5000L,
+    deadline_ms: 5000L,
+    pace_wait_fn: fn(_n : Int, _t : Int64) -> Int64 { 0L },
+    on_done: fn(_r : Result[base_codec::Json, String]) -> Unit { () },
+  }
+  let direct_auth = fn(_p : String, _w : Option[String], _m : String, _b : Bool) -> Result[String, String] {
+    if direct_allowed { Ok("ws-1") } else { Err(station_mesh::UNPROTECTED) }
+  }
+  // Pump 1: sends header while authorized
+  pump_v2_bytes_step_with(
+    u_direct,
+    1000L,
+    direct_auth,
+    fn(_sk : Int64, _c : Bytes) -> Unit { rsec_assert(false, "direct must not write front") },
+    fn(_sid : Int64, c : Bytes) -> Unit {
+      if direct_header_writes == 0 { direct_header_writes = 1 } else { direct_body_bytes = direct_body_bytes + c.length() }
+    },
+    fn(_sk : Int64) -> Unit { () },
+    fn(_sid : Int64) -> Unit { () },
+    fn(e : String) -> Unit { direct_aborted = Some(e) },
+  )
+  rsec_assert(u_direct.header_sent && direct_header_writes == 1 && direct_body_bytes == 0, "direct header sent")
+  // Revoke authorization BEFORE body chunk pump
+  direct_allowed = false
+  pump_v2_bytes_step_with(
+    u_direct,
+    1010L,
+    direct_auth,
+    fn(_sk : Int64, _c : Bytes) -> Unit { rsec_assert(false, "direct must not write front") },
+    fn(_sid : Int64, c : Bytes) -> Unit { direct_body_bytes = direct_body_bytes + c.length() },
+    fn(_sk : Int64) -> Unit { () },
+    fn(_sid : Int64) -> Unit { () },
+    fn(e : String) -> Unit { direct_aborted = Some(e) },
+  )
+  rsec_assert(direct_body_bytes == 0 && u_direct.offset == 0L, "direct: 0 body bytes written after revocation")
+  rsec_assert(direct_aborted == Some(station_mesh::UNPROTECTED), "direct: aborted with UNPROTECTED")
+
+  // 2. Front path (`is_front = true`)
+  let mut front_allowed = true
+  let mut front_header_writes = 0
+  let mut front_body_bytes = 0
+  let mut front_aborted : Option[String] = None
+  let u_front = ActiveV2BytesUpload::{
+    id: 2L,
+    peer: "peer-target",
+    ws: Some("ws-1"),
+    method: "sync.put",
+    header: "HDR\n".to_bytes(),
+    source: PeerBytesSource::InMemory(payload),
+    ro_file: None,
+    offset: 0L,
+    header_sent: false,
+    eof_sent: false,
+    waiting_pace: false,
+    next_send_ms: 0L,
+    is_front: true,
+    conn_id: Some(20L),
+    stream_id: Some(21L),
+    sock_id: Some(22L),
+    reply_buf: Bytes::new(0),
+    timeout_ms: 5000L,
+    deadline_ms: 5000L,
+    pace_wait_fn: fn(_n : Int, _t : Int64) -> Int64 { 0L },
+    on_done: fn(_r : Result[base_codec::Json, String]) -> Unit { () },
+  }
+  let front_auth = fn(_p : String, _w : Option[String], _m : String, _b : Bool) -> Result[String, String] {
+    if front_allowed { Ok("ws-1") } else { Err(station_mesh::UNPROTECTED) }
+  }
+  pump_v2_bytes_step_with(
+    u_front,
+    1000L,
+    front_auth,
+    fn(_sk : Int64, c : Bytes) -> Unit {
+      if front_header_writes == 0 { front_header_writes = 1 } else { front_body_bytes = front_body_bytes + c.length() }
+    },
+    fn(_sid : Int64, _c : Bytes) -> Unit { rsec_assert(false, "front must not write direct") },
+    fn(_sk : Int64) -> Unit { () },
+    fn(_sid : Int64) -> Unit { () },
+    fn(e : String) -> Unit { front_aborted = Some(e) },
+  )
+  rsec_assert(u_front.header_sent && front_header_writes == 1 && front_body_bytes == 0, "front header sent")
+  front_allowed = false
+  pump_v2_bytes_step_with(
+    u_front,
+    1010L,
+    front_auth,
+    fn(_sk : Int64, c : Bytes) -> Unit { front_body_bytes = front_body_bytes + c.length() },
+    fn(_sid : Int64, _c : Bytes) -> Unit { rsec_assert(false, "front must not write direct") },
+    fn(_sk : Int64) -> Unit { () },
+    fn(_sid : Int64) -> Unit { () },
+    fn(e : String) -> Unit { front_aborted = Some(e) },
+  )
+  rsec_assert(front_body_bytes == 0 && u_front.offset == 0L, "front: 0 body bytes written after revocation")
+  rsec_assert(front_aborted == Some(station_mesh::UNPROTECTED), "front: aborted with UNPROTECTED")
+}
+
+test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & iterative pump, bounded negative cache" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r3-p2"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("aa", 32)
+  let lin_key = rsec_make_key(210)
+  let lin_base = rsec_make_key(211)
+  let alex_key = rsec_make_key(220)
+  let alex_base = rsec_make_key(221)
+
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r3-p2-test"
+  // Include 1 real rig + 80 extra rigs to test iterative synchronous-failure pump without recursion
+  let rigs : Array[station_cloud::Rig] = [
+    station_cloud::Rig::{
+      id: rig_id,
+      name: "rig-outbox",
+      owner: "u-alex",
+      owner_email: "alex@example.com",
+      owner_name: "Alex",
+      version: None,
+    },
+  ]
+  for i in 0..<80 {
+    let suffix = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let rid = rsec_hex_repeat("ab", 31) + suffix
+    rigs.push(station_cloud::Rig::{
+      id: rid,
+      name: "rig-bulk-" + suffix,
+      owner: "u-alex",
+      owner_email: "alex@example.com",
+      owner_name: "Alex",
+      version: None,
+    })
+  }
+  let cs = rsec_make_cloud_state(self_id, ws, [rsec_peer_json(self_id, "self-box")], rigs)
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 6000L
+  let now_s : Double = 6000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  let gen_hash = match lock::entry_hash(gen, lc) {
+    Ok(h) => h
+    Err(e) => panic("gen_hash failed: " + lock::error_msg(e))
+  }
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  cloud.commit_home_roster(Some(ws), Some([rsec_peer_json(self_id, "self-box")]), None, now_s)
+
+  // P2-4: Bounded negative cache avoids repeated SQLite reads AND caps memory at <= 256
+  let mut db_reads = 0
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let _ = adds.set_persistence(
+    fn(_w : String, _r : String) -> Result[Option[form::Json], String] {
+      db_reads = db_reads + 1
+      Ok(None)
+    },
+    fn(_w : String, _r : String, _v : form::Json) -> Result[Unit, String] { Ok(()) },
+  )
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex"), "first miss")
+  let reads_after_first = db_reads
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex"), "second miss hits negative cache")
+  rsec_assert(db_reads == reads_after_first, "negative cache avoids duplicate SQLite read")
+  for i in 0..<300 {
+    let _ = adds.holds(ws, "fake-rig-" + i.to_string(), "u-alex")
+  }
+  rsec_assert(adds.missing_len() <= 256, "negative cache strictly bounded at <= 256")
+  rsec_assert(adds.missing_order_len() <= 256, "missing_order strictly bounded at <= 256")
+
+  // P2-3: Iterative `rig_meet_pump_with` handles 81 synchronous failures cleanly without stack overflow
+  let tracker = RigMeetTracker::new()
+  let mut sync_fail_count = 0
+  rig_meet_look_with(
+    tracker,
+    cloud,
+    adds,
+    now_s,
+    fn(_p : String, _w : String, _req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      sync_fail_count = sync_fail_count + 1
+      on_done(Err("offline"))
+    },
+    fn() -> Double { now_s },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(sync_fail_count == 81, "all 81 rigs probed iteratively on synchronous errors")
+
+  // P2-1: `POST /rigs/:id/add` persists `rig.added` to `rig_outbox`, survives offline + restart, deletes on delivery
+  let outbox_rows : Array[station_store::RigOutboxRow] = []
+  let mut next_n : Int64 = 1L
+  let ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(w : String, r : String, _add_body : String, kind : String, body : String) -> Result[Unit, String] {
+      outbox_rows.push(station_store::RigOutboxRow::{ n: next_n, ws: w, rig: r, kind: kind, body: body })
+      next_n = next_n + 1L
+      Ok(())
+    },
+    enqueue: fn(w : String, r : String, kind : String, body : String) -> Result[Unit, String] {
+      outbox_rows.push(station_store::RigOutboxRow::{ n: next_n, ws: w, rig: r, kind: kind, body: body })
+      next_n = next_n + 1L
+      Ok(())
+    },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<outbox_rows.length() {
+        if outbox_rows[i].ws == w && outbox_rows[i].rig == r {
+          return Ok(Some(outbox_rows[i]))
+        }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<outbox_rows.length() {
+        if outbox_rows[i].n != n { kept.push(outbox_rows[i]) }
+      }
+      outbox_rows.clear()
+      for i in 0..<kept.length() { outbox_rows.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(_after_ws : String, _after_rig : String, _limit : Int) -> Result[Array[(String, String)], String] {
+      let out : Array[(String, String)] = []
+      for i in 0..<outbox_rows.length() {
+        out.push((outbox_rows[i].ws, outbox_rows[i].rig))
+      }
+      Ok(out)
+    },
+  }
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  let http_body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("signed", station_rules_bridge::form_to_base(valid_add)),
+      ("pin", base_codec::json_str("pin-hash-1")),
+    ]),
+  ).to_bytes()
+  let resp = handle_rig_add_http_with(
+    cloud,
+    adds,
+    Some(tracker),
+    self_id,
+    ws,
+    "u-alex",
+    "member",
+    rig_id,
+    http_body,
+    now_s,
+    fn(_p : String, _w : String, _r : base_codec::Json) -> Unit { () },
+    outbox=Some(ob),
+    ask_outbox_fn=Some(fn(_p : String, _w : String, _r : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
+      cb(RigOutboxSendResult::TransientError("rig offline"))
+    }),
+  )
+  rsec_assert(resp.status == 200, "POST /rigs/:id/add succeeds while rig offline")
+  rsec_assert(outbox_rows.length() == 1 && outbox_rows[0].kind == "added", "rig.added persisted in rig_outbox when rig offline")
+
+  // Simulate restart with fresh tracker -> flush delivers `rig.added` with `pin` and clears outbox row
+  let tracker_restarted = RigMeetTracker::new()
+  let mut delivered_pin = ""
+  rig_outbox_flush_all_with(
+    tracker_restarted,
+    cloud,
+    adds,
+    ob,
+    fn() -> Double { now_s },
+    fn(peer : String, _w : String, req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
+      if peer == rig_id && (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" }) == "rig.added" {
+        delivered_pin = (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" })
+        cb(RigOutboxSendResult::Ack)
+      } else {
+        cb(RigOutboxSendResult::TransientError("unexpected"))
+      }
+    },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(delivered_pin == "pin-hash-1", "restarted flush delivered rig.added with pin")
+  rsec_assert(outbox_rows.length() == 0, "outbox row deleted after delivery success")
+
+  // P2-2: 512 KiB limit on both HTTP and inbound peer RPC `rig.add`
+  rsec_assert(RIG_SIGNED_MAX == 524288, "RIG_SIGNED_MAX aligned to 512 KiB")
+  let big_pad = rsec_hex_repeat("aa", 262150) // > 524288 bytes
+  let big_rpc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("rig.add")),
+    ("rig", base_codec::json_str(rig_id)),
+    ("signed", base_codec::json_obj([("pad", base_codec::json_str(big_pad))])),
+  ])
+  match handle_rig_add_peer_rpc_with(cloud, adds, Some(tracker_restarted), ws, big_rpc_req, now_s) {
+    Err(e) => rsec_assert(e == "too large", "inbound rig.add enforces 512 KiB cap")
+    Ok(_) => rsec_assert(false, "inbound rig.add must reject > 512 KiB")
+  }
+
+  // P2-3: After lock changes and `holds` flips false, `meet` re-probes rig_id (never permanently skipped)
+  let rem_entry = rsec_make_next_entry(
+    ws,
+    1,
+    gen_hash,
+    now_s + 10.0,
+    "member.remove",
+    form::Json::Obj([("sub", form::Json::Str("u-alex"))]),
+    lin_key,
+    lc,
+  )
+  rsec_assert(cloud.take_lock([rem_entry], Some(now_s + 20.0)) is Ok(_), "remove u-alex")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex"), "holds flips false after lock change")
+  let mut reprobed_rig = false
+  rig_meet_look_with(
+    tracker_restarted,
+    cloud,
+    adds,
+    now_s + 20.0,
+    fn(peer : String, _w : String, _req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      if peer == rig_id { reprobed_rig = true }
+      cb(Ok(base_codec::json_obj([("add", base_codec::json_null())])))
+    },
+    fn() -> Double { now_s + 20.0 },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(reprobed_rig, "meet re-probes rig_id after lock change flips holds to false")
+}
+
+test "R4 closing items: atomic tx rollback, 3-state outbox + delete-err stop + cursor rotation, transient SQL err + missing_order bound, xshare hostKey + Gate 1 xshare.list + rig.proof 512KiB" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r4"
+  let self_id = rsec_hex_repeat("11", 32)
+  let peer_ok_id = rsec_hex_repeat("22", 32)
+  let rig_id = rsec_hex_repeat("cc", 32)
+  let lin_key = rsec_make_key(230)
+  let lin_base = rsec_make_key(231)
+  let alex_key = rsec_make_key(240)
+  let alex_base = rsec_make_key(241)
+
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r4-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-r4",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 7000L
+  let now_s : Double = 7000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box"), (peer_ok_id, "peer-ok")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  cloud.commit_home_roster(
+    Some(ws),
+    Some([rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok")]),
+    None,
+    now_s,
+  )
+
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  let http_body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("signed", station_rules_bridge::form_to_base(valid_add)),
+      ("pin", base_codec::json_str("pin-bad")),
+    ]),
+  ).to_bytes()
+
+  // Item 1: Atomic `put_add_and_enqueue` failure returns HTTP 500, does NOT mutate RAM, and does NOT broadcast!
+  let mut bcast_count = 0
+  let failing_ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w : String, _r : String, _ab : String, _k : String, _ob : String) -> Result[Unit, String] {
+      Err("rig_outbox write failed")
+    },
+    enqueue: fn(_w : String, _r : String, _k : String, _b : String) -> Result[Unit, String] { Err("unused") },
+    peek: fn(_w : String, _r : String) -> Result[Option[station_store::RigOutboxRow], String] { Ok(None) },
+    remove: fn(_n : Int64) -> Result[Unit, String] { Ok(()) },
+    list_targets: fn(_aw : String, _ar : String, _l : Int) -> Result[Array[(String, String)], String] { Ok([]) },
+  }
+  let resp_fail = handle_rig_add_http_with(
+    cloud,
+    adds,
+    None,
+    self_id,
+    ws,
+    "u-alex",
+    "member",
+    rig_id,
+    http_body,
+    now_s,
+    fn(_p : String, _w : String, _r : base_codec::Json) -> Unit { bcast_count = bcast_count + 1 },
+    outbox=Some(failing_ob),
+  )
+  rsec_assert(resp_fail.status == 500, "atomic outbox enqueue failure returns HTTP 500")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex"), "RAM not mutated on atomic tx failure")
+  rsec_assert(bcast_count == 0, "no peer broadcast on atomic tx failure")
+
+  // Item 3: Transient SQLite error in `get_persisted` MUST NOT populate `missing`; recovery admits rig!
+  // Also `set_persistence` reports flush errors instead of swallowing them.
+  let mut sql_busy = true
+  let adds_sql = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let _ = adds_sql.set_persistence(
+    fn(_w : String, _r : String) -> Result[Option[form::Json], String] {
+      if sql_busy { Err("SQLITE_BUSY") } else { Ok(Some(valid_add)) }
+    },
+    fn(_w : String, _r : String, _v : form::Json) -> Result[Unit, String] { Ok(()) },
+  )
+  rsec_assert(!adds_sql.holds(ws, rig_id, "u-alex"), "fails closed during SQLITE_BUSY")
+  rsec_assert(adds_sql.missing_len() == 0 && adds_sql.missing_order_len() == 0, "transient SQL err must not populate missing cache")
+  sql_busy = false
+  rsec_assert(adds_sql.holds(ws, rig_id, "u-alex"), "recovers immediately once SQLite succeeds")
+  // Test `set_persistence` flush error reporting when RAM already holds `valid_add`
+  let flush_errs = adds_sql.set_persistence(
+    fn(_w : String, _r : String) -> Result[Option[form::Json], String] { Ok(None) },
+    fn(_w : String, _r : String, _v : form::Json) -> Result[Unit, String] { Err("disk readonly") },
+  )
+  rsec_assert(flush_errs.length() == 1, "set_persistence returns flush errors instead of swallowing")
+  // Test `missing_order` stays synchronized with `missing` when `take` removes a missing key
+  let adds_ord = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let _ = adds_ord.set_persistence(
+    fn(_w : String, _r : String) -> Result[Option[form::Json], String] { Ok(None) },
+    fn(_w : String, _r : String, _v : form::Json) -> Result[Unit, String] { Ok(()) },
+  )
+  rsec_assert(!adds_ord.holds(ws, rig_id, "u-alex"), "confirmed None populates missing")
+  rsec_assert(adds_ord.missing_len() == 1 && adds_ord.missing_order_len() == 1, "missing and missing_order both 1")
+  rsec_assert(adds_ord.take(ws, rig_id, "u-alex", valid_add) is None, "take succeeds")
+  rsec_assert(adds_ord.missing_len() == 0 && adds_ord.missing_order_len() == 0, "take removes key from both missing and missing_order")
+
+  // Item 2: 3-state `rig_outbox` flush:
+  // (a) PermanentReject on row 1 deletes row 1 and advances FIFO to row 2 (corrected pin) -> delivered!
+  let rows : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 1L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"bad\"}" },
+    station_store::RigOutboxRow::{ n: 2L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"good\"}" },
+  ]
+  let mut fail_delete = false
+  let ob2 = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w : String, _r : String, _ab : String, _k : String, _ob : String) -> Result[Unit, String] { Ok(()) },
+    enqueue: fn(_w : String, _r : String, _k : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows.length() {
+        if rows[i].ws == w && rows[i].rig == r { return Ok(Some(rows[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      if fail_delete { return Err("sqlite lock") }
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows.length() {
+        if rows[i].n != n { kept.push(rows[i]) }
+      }
+      rows.clear()
+      for i in 0..<kept.length() { rows.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(after_ws : String, after_rig : String, limit : Int) -> Result[Array[(String, String)], String] {
+      let out : Array[(String, String)] = []
+      for i in 0..<rows.length() {
+        let rw = rows[i].ws
+        let rr = rows[i].rig
+        if after_ws.length() == 0 && after_rig.length() == 0 || rw > after_ws || (rw == after_ws && rr > after_rig) {
+          out.push((rw, rr))
+          if out.length() >= limit { break }
+        }
+      }
+      Ok(out)
+    },
+  }
+  let tracker2 = RigMeetTracker::new()
+  let mut good_pin_delivered = false
+  rig_outbox_flush_one_with(
+    tracker2,
+    cloud,
+    adds_ord,
+    ob2,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p : String, _w : String, req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
+      let pin = (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" })
+      if pin == "bad" {
+        cb(RigOutboxSendResult::PermanentReject("pin rejected by rig"))
+      } else if pin == "good" {
+        good_pin_delivered = true
+        cb(RigOutboxSendResult::Ack)
+      } else {
+        cb(RigOutboxSendResult::TransientError("unknown"))
+      }
+    },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(good_pin_delivered && rows.length() == 0, "PermanentReject drops bad head row and delivers corrected row 2")
+
+  // (b) Ack + local delete failure MUST stop flush immediately (never resend in a loop)
+  rows.push(station_store::RigOutboxRow::{ n: 3L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"once\"}" })
+  fail_delete = true
+  let mut send_attempts = 0
+  rig_outbox_flush_one_with(
+    tracker2,
+    cloud,
+    adds_ord,
+    ob2,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p : String, _w : String, _req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
+      send_attempts = send_attempts + 1
+      cb(RigOutboxSendResult::Ack)
+    },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(send_attempts == 1 && rows.length() == 1, "local delete error after Ack stops pump immediately without resending")
+
+  // (c) Keyset cursor rotation across > scan_limit pairs (never starves the last pair)
+  let all_pairs : Array[(String, String)] = [
+    ("ws-a", "rig-1"),
+    ("ws-a", "rig-2"),
+    ("ws-a", "rig-3"),
+    ("ws-b", "rig-1"),
+    ("ws-b", "rig-2"),
+  ]
+  let visited : Array[String] = []
+  let ob_cursor = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w : String, _r : String, _ab : String, _k : String, _ob : String) -> Result[Unit, String] { Ok(()) },
+    enqueue: fn(_w : String, _r : String, _k : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      visited.push(w + "/" + r)
+      Ok(None)
+    },
+    remove: fn(_n : Int64) -> Result[Unit, String] { Ok(()) },
+    list_targets: fn(after_ws : String, after_rig : String, limit : Int) -> Result[Array[(String, String)], String] {
+      let out : Array[(String, String)] = []
+      for i in 0..<all_pairs.length() {
+        let (pw, pr) = all_pairs[i]
+        if (after_ws.length() == 0 && after_rig.length() == 0) || pw > after_ws || (pw == after_ws && pr > after_rig) {
+          out.push((pw, pr))
+          if out.length() >= limit { break }
+        }
+      }
+      Ok(out)
+    },
+  }
+  let tracker_cur = RigMeetTracker::new()
+  rig_outbox_flush_all_with(tracker_cur, cloud, adds_ord, ob_cursor, fn() -> Double { now_s }, fn(_p, _w, _r, _cb) { () }, fn(_m) { () }, scan_limit=2)
+  rig_outbox_flush_all_with(tracker_cur, cloud, adds_ord, ob_cursor, fn() -> Double { now_s }, fn(_p, _w, _r, _cb) { () }, fn(_m) { () }, scan_limit=2)
+  rig_outbox_flush_all_with(tracker_cur, cloud, adds_ord, ob_cursor, fn() -> Double { now_s }, fn(_p, _w, _r, _cb) { () }, fn(_m) { () }, scan_limit=2)
+  rsec_assert(visited.length() == 5 && visited[4] == "ws-b/rig-2", "rotating keyset cursor reaches all pairs beyond scan_limit")
+
+  // Item 4: `xshare_host_station_of` uses key ONLY (ignores value.station spoof) + Gate 1 `xshare.list` + `rig.proof` 512 KiB cap
+  let spoof_state = base_codec::json_obj([
+    (
+      "hosts",
+      base_codec::json_obj([
+        (
+          "ws-own/st-real",
+          base_codec::json_obj([
+            ("station", base_codec::json_str("st-spoof")),
+            ("workspace", base_codec::json_str("ws-ext")),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  rsec_assert(xshare_state_reaches(spoof_state, "st-real", "ws-ext"), "hosts key identity admitted")
+  rsec_assert(!xshare_state_reaches(spoof_state, "st-spoof", "ws-ext"), "hosts value.station spoof rejected")
+  let roster_r4 = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds_ord))
+  let out_fn = Some(fn(p : String, w : String) -> Bool { xshare_state_reaches(spoof_state, p, w) })
+  rsec_assert(
+    authorize_daemon_outbound(roster_r4, "st-real", Some("ws-ext"), "xshare.list", false, outside_reaches=out_fn) == Ok("ws-ext"),
+    "Gate 1 authorizes cross-workspace xshare.list for real host",
+  )
+  rsec_assert(
+    authorize_daemon_outbound(roster_r4, "st-spoof", Some("ws-ext"), "xshare.list", false, outside_reaches=out_fn) is Err(_),
+    "Gate 1 rejects cross-workspace xshare.list for spoofed value.station",
+  )
+
+  // `rig.proof` returning > 512 KiB `add` JSON is refused without admitting the rig
+  let adds_cap = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let tracker_cap = RigMeetTracker::new()
+  let huge_pad = rsec_hex_repeat("ff", 262150) // > 524288 bytes
+  let mut logged_too_large = false
+  rig_meet_look_with(
+    tracker_cap,
+    cloud,
+    adds_cap,
+    now_s,
+    fn(_p : String, _w : String, _r : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      cb(Ok(base_codec::json_obj([("add", base_codec::json_obj([("pad", base_codec::json_str(huge_pad))]))])))
+    },
+    fn() -> Double { now_s },
+    fn(msg : String) -> Unit {
+      if msg.contains("too large") { logged_too_large = true }
+    },
+  )
+  rsec_assert(logged_too_large && !adds_cap.holds(ws, rig_id, "u-alex"), "rig.proof enforces 512 KiB RIG_SIGNED_MAX")
+}
+
+test "R5 RED-1 & RED-2: direct/front real wire refusal settles immediately without retry, queue-full never evicts outbox ask, flushing_outbox unlocks" {
+  // 1. Real wire refusal {"error":"the pin names no lock"} through the production direct/front
+  //    `settle_outbound_reply` -> `peer_outcome_to_rig_outbox_result` -> `rig_outbox_flush_one_with` pipeline!
+  let (retry_refused, _, out_refused) = settle_outbound_reply(
+    "rig.added",
+    true,
+    false,
+    "{\"error\":\"the pin names no lock\"}",
+  )
+  rsec_assert(!retry_refused, "RED-1: direct/front must NOT retry peer JSON error reply on RPC ask")
+  match out_refused {
+    Some(PeerAskOutcome::Refused(msg)) => rsec_assert(msg == "the pin names no lock", "RED-1: exact Refused reason preserved")
+    _ => rsec_assert(false, "RED-1: expected PeerAskOutcome::Refused")
+  }
+  // Transport error (stream_err=true) STILL retries as expected
+  let (retry_stream_err, _, out_stream_err) = settle_outbound_reply("rig.added", true, true, "")
+  rsec_assert(retry_stream_err && out_stream_err is None, "stream error still triggers retry")
+
+  // Wire the real `settle_outbound_reply` + `peer_outcome_to_rig_outbox_result` into `rig_outbox_flush_one_with`:
+  // Row 1 gets real wire reply `{"error":"the pin names no lock"}` -> evicted; Row 2 gets `{"result":{"ok":true}}` -> delivered!
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r5"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("cc", 32)
+  let lin_key = rsec_make_key(250)
+  let lin_base = rsec_make_key(251)
+  let alex_key = rsec_make_key(252)
+  let alex_base = rsec_make_key(253)
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r5-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-r5",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 8000L
+  let now_s : Double = 8000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "vouch rig")
+
+  let rows : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 1L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"stale\"}" },
+    station_store::RigOutboxRow::{ n: 2L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"fixed\"}" },
+  ]
+  let ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w, _r, _ab, _k, _ob) { Ok(()) },
+    enqueue: fn(_w, _r, _k, _b) { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows.length() {
+        if rows[i].ws == w && rows[i].rig == r { return Ok(Some(rows[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows.length() {
+        if rows[i].n != n { kept.push(rows[i]) }
+      }
+      rows.clear()
+      for i in 0..<kept.length() { rows.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(_aw, _ar, _l) { Ok([]) },
+  }
+  let tracker = RigMeetTracker::new()
+  let mut delivered_fixed = false
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p : String, _w : String, req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
+      let wire_reply = if (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" }) == "stale" {
+        "{\"error\":\"the pin names no lock\"}"
+      } else {
+        delivered_fixed = true
+        "{\"result\":{\"ok\":true}}"
+      }
+      // Exercise the exact production direct/front settlement path!
+      let (retry, _, outcome_opt) = settle_outbound_reply("rig.added", true, false, wire_reply)
+      rsec_assert(!retry, "wire reply must not retry")
+      match outcome_opt {
+        Some(o) => cb(peer_outcome_to_rig_outbox_result(rig_outbox_kind_from_req(req), o))
+        None => rsec_assert(false, "expected settled outcome")
+      }
+    },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(delivered_fixed && rows.length() == 0, "RED-1: real wire refusal popped stale row and delivered corrected pin")
+
+  // 2. RED-2: Single `on_ask` prevents queue-full silent eviction of outbox ask, and queue-full failure unlocks `flushing_outbox`
+  let q : Array[OutboundTell] = []
+  let outbox_entry = OutboundTell::{
+    ask_id: 1L,
+    peer: rig_id,
+    ws: Some(ws),
+    method: "rig.added",
+    ref_id: "",
+    payload: Bytes::new(0),
+    attempts: 0,
+    next_at_ms: 1000L,
+    created_at_ms: 1000L,
+    max_retry_ms: 5000L,
+    on_ask: Some(fn(_o : PeerAskOutcome) -> Unit { () }),
+    strict_outcome: true,
+    use_v2_bytes: false,
+    has_bytes: false,
+  }
+  rsec_assert(enqueue_outbound_tell(q, outbox_entry, max_total=2), "enqueue outbox ask")
+  let ask2 = OutboundTell::{
+    ask_id: 2L,
+    peer: "peer-2",
+    ws: Some(ws),
+    method: "describe",
+    ref_id: "",
+    payload: Bytes::new(0),
+    attempts: 0,
+    next_at_ms: 1000L,
+    created_at_ms: 1001L,
+    max_retry_ms: 5000L,
+    on_ask: Some(fn(_o : PeerAskOutcome) -> Unit { () }),
+    strict_outcome: true,
+    use_v2_bytes: false,
+    has_bytes: false,
+  }
+  rsec_assert(enqueue_outbound_tell(q, ask2, max_total=2), "enqueue ask 2")
+  let ask3 = OutboundTell::{
+    ask_id: 3L,
+    peer: "peer-3",
+    ws: Some(ws),
+    method: "describe",
+    ref_id: "",
+    payload: Bytes::new(0),
+    attempts: 0,
+    next_at_ms: 1000L,
+    created_at_ms: 1002L,
+    max_retry_ms: 5000L,
+    on_ask: Some(fn(_o : PeerAskOutcome) -> Unit { () }),
+    strict_outcome: true,
+    use_v2_bytes: false,
+    has_bytes: false,
+  }
+  rsec_assert(!enqueue_outbound_tell(q, ask3, max_total=2), "RED-2: full interactive queue rejects ask3 without evicting outbox ask")
+  rsec_assert(q.length() == 2 && q[0].ask_id == 1L, "RED-2: outbox ask remains intact in queue")
+
+  // Verify queue-full Transport callback unlocks `flushing_outbox` so next flush enters cleanly
+  rows.push(station_store::RigOutboxRow::{ n: 3L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"after-full\"}" })
+  let mut second_flush_ran = false
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, req, cb) { cb(peer_outcome_to_rig_outbox_result(rig_outbox_kind_from_req(req), PeerAskOutcome::Transport("outbound peer queue full"))) },
+    fn(_m) { () },
+  )
+  rsec_assert(rows.length() == 1, "row retained after queue-full transport failure")
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, _r, cb) {
+      second_flush_ran = true
+      cb(RigOutboxSendResult::Ack)
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(second_flush_ran && rows.length() == 0, "RED-2: flushing_outbox unlocked after queue-full failure and next flush succeeded")
+}
+
+test "R6 RED: encode_peer_answer_timeout retries/retains outbox, bare null never Acks, error edge cases Refused" {
+  // 1. Production `station_mesh::encode_peer_answer_timeout` MUST classify as Transport (should_retry=true), NOT Refused!
+  let timeout_wire = station_mesh::encode_peer_answer_timeout("peer request timed out", false).to_string()
+  let (retry_to, _, out_to) = settle_outbound_reply("rig.added", true, false, timeout_wire)
+  rsec_assert(retry_to && out_to is None, "R6-1: encode_peer_answer_timeout must trigger retry (Transport), not Refused")
+  match parse_peer_ask_outcome(timeout_wire) {
+    PeerAskOutcome::Transport(_) => ()
+    _ => rsec_assert(false, "R6-1: parse_peer_ask_outcome(encode_peer_answer_timeout) must return Transport")
+  }
+  // Legacy Node timeout format without `"timeout": true` also returns Transport
+  match parse_peer_ask_outcome("{\"error\":\"peer request timed out\"}") {
+    PeerAskOutcome::Transport(_) => ()
+    _ => rsec_assert(false, "R6-1: legacy peer request timed out must return Transport")
+  }
+
+  // 2. Empty string `"error"` -> Refused; non-string `"error"` (e.g. 123) -> Transport (malformed, never deletes outbox!)
+  match parse_peer_ask_outcome("{\"error\":\"\"}") {
+    PeerAskOutcome::Refused(_) => ()
+    _ => rsec_assert(false, "R6-4: empty error string must return Refused")
+  }
+  match parse_peer_ask_outcome("{\"error\":123}") {
+    PeerAskOutcome::Transport(_) => ()
+    _ => rsec_assert(false, "R7: non-string error field must return Transport (malformed)")
+  }
+  let (retry_malformed_err, _, out_malformed_err) = settle_outbound_reply("rig.added", true, false, "{\"error\":123}")
+  rsec_assert(retry_malformed_err && out_malformed_err is None, "R7: malformed non-string error triggers retry (Transport)")
+
+  // 3. Strict Ack whitelist: ONLY `{"ok": true}` or `{"result": {"ok": true}}` (Obj with ok==true) maps to Ack;
+  //    `{}`, `{"result": {}}`, bare `"true"`, bare `"null"` ALL map to TransientError!
+  let non_ack_wires = ["null", "true", "{}", "{\"result\":{}}"]
+  for i in 0..<non_ack_wires.length() {
+    let w = non_ack_wires[i]
+    let (_, _, o_opt) = settle_outbound_reply("rig.added", true, false, w)
+    match o_opt {
+      Some(o) => match peer_outcome_to_rig_outbox_result("added", o) {
+        RigOutboxSendResult::TransientError(_) => ()
+        _ => rsec_assert(false, "R7: " + w + " must map to TransientError, never Ack")
+      }
+      None => ()
+    }
+  }
+  let ack_wires = ["{\"ok\":true}", "{\"ok\":true,\"result\":{\"ok\":true}}", "{\"result\":{\"ok\":true}}"]
+  for i in 0..<ack_wires.length() {
+    let w = ack_wires[i]
+    let (retry_ok, _, o_opt) = settle_outbound_reply("rig.added", true, false, w)
+    rsec_assert(!retry_ok, "R7: " + w + " must not retry")
+    match o_opt {
+      Some(o) => match peer_outcome_to_rig_outbox_result("added", o) {
+        RigOutboxSendResult::Ack => ()
+        _ => rsec_assert(false, "R7: " + w + " must map to Ack")
+      }
+      None => rsec_assert(false, "R7: expected settled ok for " + w)
+    }
+  }
+
+  // 4. End-to-end through `rig_outbox_flush_one_with`:
+  //    timeout wire retains row; bare null retains row; real business refusal deletes stale row and delivers corrected pin.
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r6"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("cc", 32)
+  let lin_key = rsec_make_key(260)
+  let lin_base = rsec_make_key(261)
+  let alex_key = rsec_make_key(262)
+  let alex_base = rsec_make_key(263)
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r6-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-r6",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 9000L
+  let now_s : Double = 9000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "vouch rig")
+
+  let rows : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 1L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"stale\"}" },
+    station_store::RigOutboxRow::{ n: 2L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"good\"}" },
+  ]
+  let ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w, _r, _ab, _k, _ob) { Ok(()) },
+    enqueue: fn(_w, _r, _k, _b) { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows.length() {
+        if rows[i].ws == w && rows[i].rig == r { return Ok(Some(rows[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows.length() {
+        if rows[i].n != n { kept.push(rows[i]) }
+      }
+      rows.clear()
+      for i in 0..<kept.length() { rows.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(_aw, _ar, _l) { Ok([]) },
+  }
+  let tracker = RigMeetTracker::new()
+
+  // Pass A: encode_peer_answer_timeout -> Transport -> row 1 MUST stay in outbox!
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, req, cb) {
+      cb(peer_outcome_to_rig_outbox_result(rig_outbox_kind_from_req(req), parse_peer_ask_outcome(timeout_wire)))
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(rows.length() == 2 && rows[0].n == 1L, "R6-1: timeout answer retains outbox row 1")
+
+  // Pass B: bare "null" -> TransientError -> row 1 MUST stay in outbox!
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, req, cb) {
+      cb(peer_outcome_to_rig_outbox_result(rig_outbox_kind_from_req(req), parse_peer_ask_outcome("null")))
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(rows.length() == 2 && rows[0].n == 1L, "R6-2: bare null retains outbox row 1")
+
+  // Pass C: real business refusal {"error":"the pin names no lock"} -> Refused pops row 1, row 2 Acked!
+  let mut delivered_good = false
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, req, cb) {
+      let wire = if (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" }) == "stale" {
+        "{\"error\":\"the pin names no lock\"}"
+      } else {
+        delivered_good = true
+        "{\"result\":{\"ok\":true}}"
+      }
+      let (retry, _, o_opt) = settle_outbound_reply("rig.added", true, false, wire)
+      rsec_assert(!retry, "R6-3: business refusal and ack do not retry")
+      match o_opt {
+        Some(o) => cb(peer_outcome_to_rig_outbox_result(rig_outbox_kind_from_req(req), o))
+        None => rsec_assert(false, "expected settled outcome")
+      }
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(delivered_good && rows.length() == 0, "R6-3: business refusal popped row 1 and delivered corrected pin")
+}
+
+test "R8 RED: legacy release->added outbox drains on {released:true} and malformed {ok:{ok:true}} retains head" {
+  // 1. Malformed `{"ok": {"ok": true}}` MUST return Transport (not unwrap inner `{"ok": true}` into Ok)!
+  match parse_peer_ask_outcome("{\"ok\":{\"ok\":true}}") {
+    PeerAskOutcome::Transport(_) => ()
+    _ => rsec_assert(false, "R8-2: malformed non-bool ok reply must return Transport, not unwrap inner value")
+  }
+  let (retry_nested, _, out_nested) = settle_outbound_reply("rig.added", true, false, "{\"ok\":{\"ok\":true}}")
+  rsec_assert(retry_nested && out_nested is None, "R8-2: malformed {ok:{ok:true}} must trigger retry (Transport)")
+
+  // 2. End-to-end through `rig_outbox_flush_one_with`:
+  //    a) `added` receiving `{"ok": {"ok": true}}` MUST retain head row;
+  //    b) legacy Node `release -> added` queue receiving `{"released": true}` (and `{"result":{"released":false}}`)
+  //       MUST dequeue `release` and deliver subsequent `added`.
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r8"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("dd", 32)
+  let lin_key = rsec_make_key(270)
+  let lin_base = rsec_make_key(271)
+  let alex_key = rsec_make_key(272)
+  let alex_base = rsec_make_key(273)
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r8-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-r8",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 9500L
+  let now_s : Double = 9500.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "vouch rig")
+
+  // Test 2a: `added` receiving `{"ok": {"ok": true}}` retains head row
+  let rows_bad : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 1L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"keep-me\"}" },
+  ]
+  let ob_bad = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w, _r, _ab, _k, _ob) { Ok(()) },
+    enqueue: fn(_w, _r, _k, _b) { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows_bad.length() {
+        if rows_bad[i].ws == w && rows_bad[i].rig == r { return Ok(Some(rows_bad[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows_bad.length() {
+        if rows_bad[i].n != n { kept.push(rows_bad[i]) }
+      }
+      rows_bad.clear()
+      for i in 0..<kept.length() { rows_bad.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(_aw, _ar, _l) { Ok([]) },
+  }
+  let tracker = RigMeetTracker::new()
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob_bad,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, req, cb) {
+      cb(peer_outcome_to_rig_outbox_result(rig_outbox_kind_from_req(req), parse_peer_ask_outcome("{\"ok\":{\"ok\":true}}")))
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(rows_bad.length() == 1 && rows_bad[0].n == 1L, "R8-2: added receiving {ok:{ok:true}} must retain head row")
+
+  // Verify kind-specific Ack rules directly:
+  // - `release` accepts both `{"released": true}` and `{"released": false}`, rejects `{"ok": true}` and `{}`;
+  // - `added` rejects `{"released": true}`;
+  // - unknown kind always returns `TransientError`.
+  match peer_outcome_to_rig_outbox_result("release", parse_peer_ask_outcome("{\"released\":true}")) {
+    RigOutboxSendResult::Ack => ()
+    _ => rsec_assert(false, "R8-1: release + {released:true} must Ack")
+  }
+  match peer_outcome_to_rig_outbox_result("release", parse_peer_ask_outcome("{\"released\":false}")) {
+    RigOutboxSendResult::Ack => ()
+    _ => rsec_assert(false, "R8-1: release + {released:false} must Ack")
+  }
+  match peer_outcome_to_rig_outbox_result("release", parse_peer_ask_outcome("{\"ok\":true}")) {
+    RigOutboxSendResult::TransientError(_) => ()
+    _ => rsec_assert(false, "R8-1: release + {ok:true} must NOT Ack")
+  }
+  match peer_outcome_to_rig_outbox_result("added", parse_peer_ask_outcome("{\"released\":true}")) {
+    RigOutboxSendResult::TransientError(_) => ()
+    _ => rsec_assert(false, "R8-1: added + {released:true} must NOT Ack")
+  }
+  match peer_outcome_to_rig_outbox_result("unknown", parse_peer_ask_outcome("{\"ok\":true}")) {
+    RigOutboxSendResult::PermanentReject(_) => ()
+    _ => rsec_assert(false, "R9-1: unknown kind receiving Ok must PermanentReject to avoid wedging FIFO")
+  }
+
+  // Test 2b: legacy `release -> added` queue receiving real `{"released": true}` dequeues release and delivers added
+  let rows_rel : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 10L, ws: ws, rig: rig_id, kind: "release", body: "{}" },
+    station_store::RigOutboxRow::{ n: 11L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"after-release\"}" },
+  ]
+  let ob_rel = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w, _r, _ab, _k, _ob) { Ok(()) },
+    enqueue: fn(_w, _r, _k, _b) { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows_rel.length() {
+        if rows_rel[i].ws == w && rows_rel[i].rig == r { return Ok(Some(rows_rel[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows_rel.length() {
+        if rows_rel[i].n != n { kept.push(rows_rel[i]) }
+      }
+      rows_rel.clear()
+      for i in 0..<kept.length() { rows_rel.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(_aw, _ar, _l) { Ok([]) },
+  }
+  let mut saw_release = false
+  let mut delivered_after_release = false
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob_rel,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, req, cb) {
+      let m = (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" })
+      let wire = if m == "rig.release" {
+        saw_release = true
+        "{\"result\":{\"released\":true}}"
+      } else {
+        delivered_after_release = (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" }) == "after-release"
+        "{\"result\":{\"ok\":true}}"
+      }
+      let (retry, _, o_opt) = settle_outbound_reply(m, true, false, wire)
+      rsec_assert(!retry, "R8-1: release and added replies must not retry")
+      match o_opt {
+        Some(o) => cb(peer_outcome_to_rig_outbox_result(rig_outbox_kind_from_req(req), o))
+        None => rsec_assert(false, "R8-1: expected settled outcome for " + m)
+      }
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(saw_release && delivered_after_release && rows_rel.length() == 0, "R8-1: release dequeued on {released:true} and subsequent added delivered")
+}
+
+test "R9 RED: all 5 Node rig_outbox kinds + unknown kind + malformed/timeout/refusal table and FIFO drain" {
+  let timeout_wire = station_mesh::encode_peer_answer_timeout("peer request timed out", false).to_string()
+
+  // 1. Table-driven checks for the 4 `{ok: true}` kinds: added, revoke, settings, device
+  let ok_kinds : Array[String] = ["added", "revoke", "settings", "device"]
+  let ok_acks : Array[String] = [
+    "{\"ok\":true}",
+    "{\"result\":{\"ok\":true}}",
+    "{\"ok\":true,\"result\":{\"ok\":true}}",
+  ]
+  let ok_transients : Array[String] = [
+    "{}",
+    "{\"result\":{}}",
+    "{\"ok\":false}",
+    "{\"ok\":{\"ok\":true}}",
+    "{\"error\":123}",
+    "{\"released\":true}",
+    "{\"released\":false}",
+    "null",
+    "true",
+    timeout_wire,
+  ]
+  for ki in 0..<ok_kinds.length() {
+    let k = ok_kinds[ki]
+    for ai in 0..<ok_acks.length() {
+      match peer_outcome_to_rig_outbox_result(k, parse_peer_ask_outcome(ok_acks[ai])) {
+        RigOutboxSendResult::Ack => ()
+        _ => rsec_assert(false, "R9-table: kind=" + k + " wire=" + ok_acks[ai] + " must Ack")
+      }
+    }
+    for ti in 0..<ok_transients.length() {
+      match peer_outcome_to_rig_outbox_result(k, parse_peer_ask_outcome(ok_transients[ti])) {
+        RigOutboxSendResult::TransientError(_) => ()
+        _ => rsec_assert(false, "R9-table: kind=" + k + " wire=" + ok_transients[ti] + " must TransientError")
+      }
+    }
+    match peer_outcome_to_rig_outbox_result(k, parse_peer_ask_outcome("{\"error\":\"business refusal\"}")) {
+      RigOutboxSendResult::PermanentReject(_) => ()
+      _ => rsec_assert(false, "R9-table: kind=" + k + " business refusal must PermanentReject")
+    }
+  }
+
+  // 2. Table-driven checks for `release` (`{released: Bool}`)
+  let rel_acks : Array[String] = [
+    "{\"released\":true}",
+    "{\"released\":false}",
+    "{\"result\":{\"released\":true}}",
+    "{\"result\":{\"released\":false}}",
+  ]
+  let rel_transients : Array[String] = [
+    "{}",
+    "{\"result\":{}}",
+    "{\"ok\":true}",
+    "{\"ok\":{\"ok\":true}}",
+    "{\"error\":123}",
+    "{\"released\":\"yes\"}",
+    "null",
+    "true",
+    timeout_wire,
+  ]
+  for ai in 0..<rel_acks.length() {
+    match peer_outcome_to_rig_outbox_result("release", parse_peer_ask_outcome(rel_acks[ai])) {
+      RigOutboxSendResult::Ack => ()
+      _ => rsec_assert(false, "R9-table: release wire=" + rel_acks[ai] + " must Ack")
+    }
+  }
+  for ti in 0..<rel_transients.length() {
+    match peer_outcome_to_rig_outbox_result("release", parse_peer_ask_outcome(rel_transients[ti])) {
+      RigOutboxSendResult::TransientError(_) => ()
+      _ => rsec_assert(false, "R9-table: release wire=" + rel_transients[ti] + " must TransientError")
+    }
+  }
+  match peer_outcome_to_rig_outbox_result("release", parse_peer_ask_outcome("{\"error\":\"grant gone\"}")) {
+    RigOutboxSendResult::PermanentReject(_) => ()
+    _ => rsec_assert(false, "R9-table: release business refusal must PermanentReject")
+  }
+
+  // 3. Unknown kind: Ok(_) and Refused(_) -> PermanentReject (never wedges FIFO); Transport -> TransientError
+  let unk_drops : Array[String] = [
+    "{\"ok\":true}",
+    "{}",
+    "null",
+    "{\"error\":\"unknown method\"}",
+  ]
+  for ui in 0..<unk_drops.length() {
+    match peer_outcome_to_rig_outbox_result("unknown_legacy", parse_peer_ask_outcome(unk_drops[ui])) {
+      RigOutboxSendResult::PermanentReject(_) => ()
+      _ => rsec_assert(false, "R9-table: unknown kind wire=" + unk_drops[ui] + " must PermanentReject")
+    }
+  }
+  let unk_transients : Array[String] = [
+    "{\"ok\":{\"ok\":true}}",
+    "{\"error\":123}",
+    timeout_wire,
+  ]
+  for ti in 0..<unk_transients.length() {
+    match peer_outcome_to_rig_outbox_result("unknown_legacy", parse_peer_ask_outcome(unk_transients[ti])) {
+      RigOutboxSendResult::TransientError(_) => ()
+      _ => rsec_assert(false, "R9-table: unknown kind transport wire=" + unk_transients[ti] + " must TransientError")
+    }
+  }
+
+  // 4. Generic RPC isolation: parse_peer_ask_reply keeps legacy `{"ok":{...}}` unpack, while parse_peer_ask_outcome rejects it
+  match parse_peer_ask_reply("{\"ok\":{\"legacy\":true}}") {
+    Ok(v) => match base_codec::json_get(v, "legacy") {
+      Some(base_codec::Json::Bool(true)) => ()
+      _ => rsec_assert(false, "R9-2: parse_peer_ask_reply must keep legacy ok object unpack")
+    }
+    Err(e) => rsec_assert(false, "R9-2: parse_peer_ask_reply must not break legacy ok object: " + e)
+  }
+  match parse_peer_ask_outcome("{\"ok\":{\"ok\":true}}") {
+    PeerAskOutcome::Transport(e) => rsec_assert(e == "malformed peer ok reply", "R9-2: parse_peer_ask_outcome must reject non-bool ok")
+    _ => rsec_assert(false, "R9-2: parse_peer_ask_outcome must return Transport for non-bool ok")
+  }
+
+  // 5. End-to-end FIFO drain across all 5 kinds + unknown kind before `added`
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r9"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("ee", 32)
+  let lin_key = rsec_make_key(280)
+  let lin_base = rsec_make_key(281)
+  let alex_key = rsec_make_key(282)
+  let alex_base = rsec_make_key(283)
+  let mem_fs = MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r9-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-r9",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 9600L
+  let now_s : Double = 9600.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "vouch rig")
+
+  let rows : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 1L, ws: ws, rig: rig_id, kind: "settings", body: "{}" },
+    station_store::RigOutboxRow::{ n: 2L, ws: ws, rig: rig_id, kind: "revoke", body: "{}" },
+    station_store::RigOutboxRow::{ n: 3L, ws: ws, rig: rig_id, kind: "device", body: "{}" },
+    station_store::RigOutboxRow::{ n: 4L, ws: ws, rig: rig_id, kind: "release", body: "{}" },
+    station_store::RigOutboxRow::{ n: 5L, ws: ws, rig: rig_id, kind: "unknown_legacy", body: "{}" },
+    station_store::RigOutboxRow::{ n: 6L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"final-added\"}" },
+  ]
+  let ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w, _r, _ab, _k, _ob) { Ok(()) },
+    enqueue: fn(_w, _r, _k, _b) { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows.length() {
+        if rows[i].ws == w && rows[i].rig == r { return Ok(Some(rows[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows.length() {
+        if rows[i].n != n { kept.push(rows[i]) }
+      }
+      rows.clear()
+      for i in 0..<kept.length() { rows.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(_aw, _ar, _l) { Ok([]) },
+  }
+  let seen_methods : Array[String] = []
+  let warn_logs : Array[String] = []
+  let tracker = RigMeetTracker::new()
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, req, cb) {
+      let m = (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" })
+      seen_methods.push(m)
+      let wire = if m == "rig.release" {
+        "{\"result\":{\"released\":false}}"
+      } else {
+        "{\"result\":{\"ok\":true}}"
+      }
+      let (retry, _, o_opt) = settle_outbound_reply(m, true, false, wire)
+      rsec_assert(!retry, "R9-fifo: reply must not retry for " + m)
+      match o_opt {
+        Some(o) => cb(peer_outcome_to_rig_outbox_result(rig_outbox_kind_from_req(req), o))
+        None => rsec_assert(false, "R9-fifo: expected settled outcome for " + m)
+      }
+    },
+    fn(msg) { warn_logs.push(msg) },
+  )
+  rsec_assert(rows.length() == 0, "R9-fifo: all 5 known kinds + unknown kind must drain so added is never wedged")
+  rsec_assert(seen_methods.length() == 6 && seen_methods[0] == "rig.settings" && seen_methods[1] == "rig.revoke" && seen_methods[2] == "rig.device" && seen_methods[3] == "rig.release" && seen_methods[4] == "rig.unknown_legacy" && seen_methods[5] == "rig.added", "R9-fifo: exact FIFO order across all 5 kinds + unknown")
+  let mut saw_unknown_warn = false
+  for i in 0..<warn_logs.length() {
+    if warn_logs[i].contains("unknown_legacy") { saw_unknown_warn = true }
+  }
+  rsec_assert(saw_unknown_warn, "R9-fifo: unknown kind drop must emit warn log")
+}
+
+test "R10 RED: generic ask_peer_rpc settles legacy {ok:{...}} and {ok:true} via settle_outbound_reply while strict rig_outbox stays Transport" {
+  // 1. parse_peer_ask_reply("{\"ok\":true}") returns Bool(true) (1:1 with merge-base `Some(v) => Ok(v)`)
+  match parse_peer_ask_reply("{\"ok\":true}") {
+    Ok(base_codec::Json::Bool(true)) => ()
+    _ => rsec_assert(false, "R10-2: parse_peer_ask_reply({ok:true}) must return Bool(true)")
+  }
+  // 2. Generic ask_peer_rpc (`strict_outcome=false`) through direct/front shared `settle_outbound_reply`
+  //    delivers `{"ok":{"legacy":true}}` as the inner object and `{"ok":true}` as Bool(true) without retrying.
+  let (retry_legacy, _, out_legacy) = settle_outbound_reply(
+    "describe",
+    true,
+    false,
+    "{\"ok\":{\"legacy\":true}}",
+    strict_outcome=false,
+  )
+  rsec_assert(!retry_legacy, "R10-1: generic ask_peer_rpc must not retry on legacy {ok:{legacy:true}}")
+  match out_legacy {
+    Some(PeerAskOutcome::Ok(v)) => match base_codec::json_get(v, "legacy") {
+      Some(base_codec::Json::Bool(true)) => ()
+      _ => rsec_assert(false, "R10-1: generic ask_peer_rpc must unwrap legacy ok object")
+    }
+    _ => rsec_assert(false, "R10-1: generic ask_peer_rpc must settle Ok for {ok:{legacy:true}}")
+  }
+  let (retry_ok_bool, _, out_ok_bool) = settle_outbound_reply(
+    "describe",
+    true,
+    false,
+    "{\"ok\":true}",
+    strict_outcome=false,
+  )
+  rsec_assert(!retry_ok_bool, "R10-2: generic ask_peer_rpc must not retry on {ok:true}")
+  match out_ok_bool {
+    Some(PeerAskOutcome::Ok(base_codec::Json::Bool(true))) => ()
+    _ => rsec_assert(false, "R10-2: generic ask_peer_rpc must unwrap {ok:true} to Bool(true)")
+  }
+  // 3. Strict `ask_peer_rpc_outcome` / `rig_outbox` (`strict_outcome=true`) still treats `{"ok":{"ok":true}}`
+  //    as Transport (retrying / retaining queue head) and preserves top-level `{"ok":true}` object for Ack.
+  let (retry_strict_bad, _, out_strict_bad) = settle_outbound_reply(
+    "rig.added",
+    true,
+    false,
+    "{\"ok\":{\"ok\":true}}",
+    strict_outcome=true,
+  )
+  rsec_assert(retry_strict_bad && out_strict_bad is None, "R10-3: strict rig_outbox must retry on malformed {ok:{ok:true}}")
+  let (retry_strict_ok, _, out_strict_ok) = settle_outbound_reply(
+    "rig.added",
+    true,
+    false,
+    "{\"ok\":true}",
+    strict_outcome=true,
+  )
+  rsec_assert(!retry_strict_ok, "R10-3: strict rig_outbox must not retry on {ok:true}")
+  match out_strict_ok {
+    Some(o) => match peer_outcome_to_rig_outbox_result("added", o) {
+      RigOutboxSendResult::Ack => ()
+      _ => rsec_assert(false, "R10-3: strict rig_outbox {ok:true} must Ack")
+    }
+    None => rsec_assert(false, "R10-3: strict rig_outbox {ok:true} must settle")
+  }
+}

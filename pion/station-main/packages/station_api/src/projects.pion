@@ -2,6 +2,7 @@
 // validation, canonical serialization, and HTTP sanitization (`station/src/projects/info.ts`).
 
 import "base_codec"
+import "station_common"
 
 pub let PROJECTS_INFO_FILE : String = "PROJECTS.jsonl"
 pub let MAX_PROJECT_NOTE : Int = 2000
@@ -55,13 +56,11 @@ pub fn normalize_project_name(raw : String) -> Result[String, String] {
     return Err("project name must be at most 80 characters")
   }
   let b = s.to_bytes()
-  let mut i = 0
-  while i < b.length() {
+  for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF
     if c <= 0x1F || c == 0x7F || c == 0x2C {
       return Err("project name must not contain control characters or commas")
     }
-    i = i + 1
   }
   Ok(s)
 }
@@ -78,7 +77,7 @@ pub fn normalize_project_note(raw : Option[String], strict : Bool) -> Result[Opt
         if strict {
           return Err("note must be at most 2000 characters")
         }
-        return Ok(Some(utf16_truncate(trimmed, MAX_PROJECT_NOTE)))
+        return Ok(Some(station_common::truncate_utf16(trimmed, MAX_PROJECT_NOTE)))
       }
       Ok(Some(trimmed))
     }
@@ -101,7 +100,7 @@ pub fn normalize_project_refs(raw : Array[String], strict : Bool) -> Result[Arra
       i = i + 1
       continue
     }
-    if !contains_str(out, r) {
+    if !station_common::str_array_contains(out, r) {
       if out.length() >= MAX_PROJECT_REFS {
         if strict {
           return Err("at most 32 refs are allowed")
@@ -391,7 +390,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
         continue
       }
     }
-    let name = match json_str_field(parsed, "name") {
+    let name = match station_common::json_str_field(parsed, "name") {
       Some(raw_name) => {
         match normalize_project_name(raw_name) {
           Err(msg) => {
@@ -424,15 +423,15 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
         continue
       }
     }
-    let updated_at = json_int64_field(parsed, "updatedAt")
-    let note_at = json_int64_field(parsed, "noteAt")
-    let refs_at = json_int64_field(parsed, "refsAt")
-    let deleted_at = json_int64_field(parsed, "deletedAt")
-    let note_cleared_at = json_int64_field(parsed, "noteClearedAt")
-    let refs_cleared_at = json_int64_field(parsed, "refsClearedAt")
+    let updated_at = station_common::json_int64_field(parsed, "updatedAt")
+    let note_at = station_common::json_int64_field(parsed, "noteAt")
+    let refs_at = station_common::json_int64_field(parsed, "refsAt")
+    let deleted_at = station_common::json_int64_field(parsed, "deletedAt")
+    let note_cleared_at = station_common::json_int64_field(parsed, "noteClearedAt")
+    let refs_cleared_at = station_common::json_int64_field(parsed, "refsClearedAt")
     let applied_op_ids = dedup_op_ids(parse_string_array_field(parsed, "appliedOpIds"))
 
-    if opt_bool_true(json_bool_field(parsed, "deleted")) {
+    if opt_bool_true(station_common::json_bool_field(parsed, "deleted")) {
       let del_at = match updated_at {
         Some(u) => u
         None => 0L
@@ -448,7 +447,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
       Some(da) => update_max_watermark(tombstones, name, da)
       None => ()
     }
-    let note = match normalize_project_note(json_str_field(parsed, "note"), false) {
+    let note = match normalize_project_note(station_common::json_str_field(parsed, "note"), false) {
       Ok(n) => n
       Err(_) => None
     }
@@ -477,7 +476,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
         let mut ri = 0
         while ri < refs.length() {
           let r = refs[ri]
-          match json_int64_field(ra_obj, r) {
+          match station_common::json_int64_field(ra_obj, r) {
             Some(v) => ref_ats.push((r, v))
             None => {
               match eff_refs_at {
@@ -738,7 +737,7 @@ fn cap_op_ids(ops : Array[String], keep_op_ids : Option[Array[String]]) -> Array
       let mut i = 0
       while i < dedup.length() {
         let id = dedup[i]
-        if contains_str(keep, id) || id.starts_with("proposal:") {
+        if station_common::str_array_contains(keep, id) || id.starts_with("proposal:") {
           pinned.push(id)
         } else {
           rest.push(id)
@@ -773,14 +772,14 @@ pub fn serialize_projects_jsonl_with_keep(
   let names : Array[String] = []
   let mut i = 0
   while i < parsed.entries.length() {
-    if !contains_str(names, parsed.entries[i].name) {
+    if !station_common::str_array_contains(names, parsed.entries[i].name) {
       names.push(parsed.entries[i].name)
     }
     i = i + 1
   }
   let mut ti = 0
   while ti < parsed.tombstones.length() {
-    if !contains_str(names, parsed.tombstones[ti].0) {
+    if !station_common::str_array_contains(names, parsed.tombstones[ti].0) {
       names.push(parsed.tombstones[ti].0)
     }
     ti = ti + 1
@@ -1160,14 +1159,14 @@ pub fn rename_project_info_doc(
     Some(oid) => {
       let mut ei = 0
       while ei < parsed.entries.length() {
-        if contains_str(parsed.entries[ei].applied_op_ids, oid) {
+        if station_common::str_array_contains(parsed.entries[ei].applied_op_ids, oid) {
           return Ok(RenameProjectInfoResult::{ doc: parsed, changed: false, already_applied: true })
         }
         ei = ei + 1
       }
       let mut ti = 0
       while ti < parsed.tombstone_op_ids.length() {
-        if contains_str(parsed.tombstone_op_ids[ti].1, oid) {
+        if station_common::str_array_contains(parsed.tombstone_op_ids[ti].1, oid) {
           return Ok(RenameProjectInfoResult::{ doc: parsed, changed: false, already_applied: true })
         }
         ti = ti + 1
@@ -1325,7 +1324,7 @@ pub fn rename_project_info_doc(
             } else {
               let joined = dn + "\n" + sn
               if utf16_len(joined) > MAX_PROJECT_NOTE {
-                Some(utf16_truncate(joined, MAX_PROJECT_NOTE))
+                Some(station_common::truncate_utf16(joined, MAX_PROJECT_NOTE))
               } else {
                 Some(joined)
               }
@@ -1459,10 +1458,10 @@ pub fn prune_applied_op_ids_doc(
   while i < op_ids.length() {
     let s = op_ids[i].trim()
     let pinned = match keep_op_ids {
-      Some(ks) => contains_str(ks, s)
+      Some(ks) => station_common::str_array_contains(ks, s)
       None => false
     }
-    if s.length() > 0 && !pinned && !contains_str(drop, s) {
+    if s.length() > 0 && !pinned && !station_common::str_array_contains(drop, s) {
       drop.push(s)
     }
     i = i + 1
@@ -1478,7 +1477,7 @@ pub fn prune_applied_op_ids_doc(
     let kept : Array[String] = []
     let mut oi = 0
     while oi < e.applied_op_ids.length() {
-      if !contains_str(drop, e.applied_op_ids[oi]) {
+      if !station_common::str_array_contains(drop, e.applied_op_ids[oi]) {
         kept.push(e.applied_op_ids[oi])
       }
       oi = oi + 1
@@ -1509,7 +1508,7 @@ pub fn prune_applied_op_ids_doc(
     let kept : Array[String] = []
     let mut oi = 0
     while oi < cur.length() {
-      if !contains_str(drop, cur[oi]) {
+      if !station_common::str_array_contains(drop, cur[oi]) {
         kept.push(cur[oi])
       }
       oi = oi + 1

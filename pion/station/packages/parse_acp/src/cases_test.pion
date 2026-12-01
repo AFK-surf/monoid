@@ -440,3 +440,23 @@ test "parse_acp: kiro_update names the station's tools as the station does" {
     }
   }
 }
+
+test "parse_acp: a Kiro session's config options changed are Node's to read" {
+  let options = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[]}}}"
+  let chunk = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\"}}}"
+  let metadata = "{\"jsonrpc\":\"2.0\",\"method\":\"_kiro.dev/metadata\",\"params\":{\"sessionId\":\"s\"}}"
+  if !kiro_tunes(Some(parsed_acp(options))) || kiro_tunes(Some(parsed_acp(chunk))) || kiro_tunes(Some(parsed_acp(metadata))) {
+    panic("kiro_tunes: only its config options changed are Node's to read")
+  }
+  let kiro = Session::new("kiro", true)
+  if !kiro.line_with(parsed_acp(options), fn() { 0.0 }, acp_fmt_num).node {
+    panic("a Kiro session's config options changed were not given to Node")
+  }
+  if kiro.line_with(parsed_acp(chunk), fn() { 0.0 }, acp_fmt_num).node || kiro.line_with(parsed_acp(metadata), fn() { 0.0 }, acp_fmt_num).node {
+    panic("a Kiro session's step or other notice was given to Node")
+  }
+  let agy = Session::new("agy", true)
+  if agy.line_with(parsed_acp(options), fn() { 0.0 }, acp_fmt_num).node {
+    panic("another runtime's update was given to Node")
+  }
+}

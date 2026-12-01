@@ -3,9 +3,21 @@
 // 1:1 with `station/src/cloud/presence.ts` (zero dependency on `station_http` server).
 
 import "base_codec"
+import "station_common"
 import "form"
 import "nodepath"
 import "station_rules_bridge"
+
+/// Convert `http://` -> `ws://` and `https://` -> `wss://`.
+pub fn http_to_ws_origin(origin : String) -> String {
+  if origin.starts_with("https://") {
+    "wss://" + origin.slice(8, origin.length())
+  } else if origin.starts_with("http://") {
+    "ws://" + origin.slice(7, origin.length())
+  } else {
+    origin
+  }
+}
 
 pub let PING_MS : Int64 = 30000.to_int64()
 pub let CLOSE_REMOVED : Int = 4004
@@ -48,17 +60,6 @@ pub fn ReplacedTracker::ended(self : ReplacedTracker, code : Option[Int], held :
     return Some(true)
   }
   None
-}
-
-/// Record that the current socket answered its first heartbeat ping.
-/// Returns `Some(false)` if a previous conflict just cleared.
-pub fn ReplacedTracker::steady(self : ReplacedTracker) -> Option[Bool] {
-  self.in_a_row = 0
-  if !self.conflict {
-    return None
-  }
-  self.conflict = false
-  Some(false)
 }
 
 // ── Reconnect backoff state machine ──
@@ -573,36 +574,6 @@ fn parse_revocations_all_valid(j : Option[base_codec::Json]) -> Option[Array[Rev
   }
 }
 
-/// Replay the last `state` frame if `cloud.json` now has local `RigSelf` for any workspace
-/// that was skipped because the plane listed it as rig-mode before `RigSelf` was written.
-pub fn replay_skipped_rig_frame(store : CloudStore, now_secs : Int64) -> Option[ApplyFrameResult] {
-  if store.skipped_rig_ws.length() == 0 {
-    return None
-  }
-  let frame = match store.skipped_rig_frame {
-    Some(f) => f
-    None => return None
-  }
-  let mut ready = false
-  let mut i = 0
-  while i < store.skipped_rig_ws.length() {
-    match store.rig_in(store.skipped_rig_ws[i]) {
-      Some(_) => {
-        ready = true
-        break
-      }
-      None => ()
-    }
-    i = i + 1
-  }
-  if !ready {
-    return None
-  }
-  store.skipped_rig_ws = []
-  store.skipped_rig_frame = None
-  Some(apply_frame(store, frame, now_secs))
-}
-
 // ── Frame application (`apply_frame`, 1:1 with `presence.ts`) ──
 
 pub struct ApplyFrameResult {
@@ -1002,7 +973,7 @@ pub fn apply_frame(
             None => {
               match (st.rig_pending.get(st.workspace), listed_rig) {
                 (Some(pend), Some(owner)) => {
-                  if owner == pend.rig.owner && !str_array_contains(st.rig_due, st.workspace) {
+                  if owner == pend.rig.owner && !station_common::str_array_contains(st.rig_due, st.workspace) {
                     st.rig_due.push(st.workspace)
                   }
                 }
@@ -1035,7 +1006,7 @@ pub fn apply_frame(
               None => {
                 match (st.rig_pending.get(j.workspace), listed_rig) {
                   (Some(pend), Some(owner)) => {
-                    if owner == pend.rig.owner && !str_array_contains(st.rig_due, j.workspace) {
+                    if owner == pend.rig.owner && !station_common::str_array_contains(st.rig_due, j.workspace) {
                       st.rig_due.push(j.workspace)
                     }
                   }
@@ -1125,9 +1096,6 @@ pub fn apply_frame(
     } else {
       store.skipped_rig_ws = []
       store.skipped_rig_frame = None
-    }
-    if cleared_rig_ws.length() > 0 && store.rig_memberships(now_f).length() == 0 {
-      let _ = (store.fs.remove_file)(rig_grants_path(store.data, sep=store.sep))
     }
     if !wrong_home {
       sync_lock(store, base_codec::json_get(body, "lock"), None, now_f, out)
@@ -1510,4 +1478,13 @@ pub fn PresenceClient::on_close(
   let delay = self.backoff.on_disconnect(now_ms, self.replaced.conflict)
   self.phase = PresencePhase::BackingOff(delay)
   self.phase
+}
+
+pub fn ReplacedTracker::steady(self : ReplacedTracker) -> Option[Bool] {
+  self.in_a_row = 0
+  if !self.conflict {
+    return None
+  }
+  self.conflict = false
+  Some(false)
 }

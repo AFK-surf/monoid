@@ -448,10 +448,27 @@ pub fn Style::reset(self : Style) -> Unit {
   self.stretch_past_max = false
   self.min_held = false
   self.wrap_least = false
+  self.content_share = 0.0 / 0.0
+  self.come_from = 0.0 / 0.0
+  self.come_to = 0.0 / 0.0
+  self.come_at = 0.0 / 0.0
+  self.come_now = 0.0 / 0.0
+  self.come_ends = 0.0 / 0.0
+  self.come_k = 1.0
+  self.come_v = 0.0
+  self.come_goal = 0.0 / 0.0
+  self.come_whole = 0.0 / 0.0
+  self.come_plan = 0.0 / 0.0
+  self.come_turn = None
+  self.come_group = None
+  self.come_fill = false
+  self.come_across = false
+  self.come_spec = None
+  self.come_foot = false
+  self.come_grid = 0.0
   self.gone_empty = false
   self.structural = false
-  self.come_fill = false
-  self.come_turn = None
+  self.rows_grid = 0.0
   self.ver = self.ver + 1
   self.basis_v = 0.0
   self.basis_k = LEN_AUTO
@@ -1202,6 +1219,11 @@ pub(all) struct Node {
 let no_pre : Array[Double] = []
 
 ///|
+/// What a node's size cache starts as before its first cached measure (never written:
+/// replaced by a FixedArray when the first entry is stored).
+let no_cache : FixedArray[Double] = []
+
+///|
 pub fn Node::new() -> Node {
   {
     style: Style::new(),
@@ -1213,7 +1235,7 @@ pub fn Node::new() -> Node {
     width: 0.0,
     height: 0.0,
     line: 0,
-    cache: [],
+    cache: no_cache,
     cache_n: 0,
     cache_gen: -1,
     box_cbw: 0.0,
@@ -1237,6 +1259,47 @@ pub fn Node::new() -> Node {
     first_baseline: undef,
     first_line_mid: undef,
   }
+}
+
+///|
+/// Back to defaults for a node reused from a pool, preserving already-allocated
+/// `style`, `children`, `cache`, `box_memo`, and `pre` buffers.
+pub fn Node::reset(self : Node) -> Unit {
+  self.style.reset()
+  if !self.children.is_empty() {
+    self.children_cut(0)
+  }
+  self.holds_gone = false
+  self.measure = None
+  self.left = 0.0
+  self.top = 0.0
+  self.width = 0.0
+  self.height = 0.0
+  self.line = 0
+  self.cache_n = 0
+  self.cache_gen = -1
+  self.box_cbw = 0.0
+  self.box_cbh = 0.0
+  match self.box_memo {
+    Some(b) => b.laid_grid = undef
+    None => ()
+  }
+  self.box_ver = -1
+  self.dirty = true
+  self.p_ok = false
+  self.room = false
+  self.p_kw = 0.0
+  self.p_kh = 0.0
+  self.p_cbw = 0.0
+  self.p_cbh = 0.0
+  self.p_w = 0.0
+  self.p_h = 0.0
+  self.laid_gen = -1
+  self.hidden_gen = -1
+  self.pre_gen = -1
+  self.skip_gen = -1
+  self.first_baseline = undef
+  self.first_line_mid = undef
 }
 
 ///|

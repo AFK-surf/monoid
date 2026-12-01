@@ -47,6 +47,8 @@ function stations() {
       read: (_sub: string, _at?: string) => Effect.sync(() => say.chains.map((c) => [...c])),
       // (every one of them answers each read)
       answered: (_sub: string) => true,
+      // (what it answers is its word, views/lock.ts `personalStations` `words`)
+      words: (_sub: string) => ({ required: ["st"], said: new Map([["st", say.chains]]) }),
       bring: (_sub: string, chain: Entry[]) =>
         Effect.suspend(() => {
           if (say.follow) say.chains = [chain];

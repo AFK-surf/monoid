@@ -8,6 +8,7 @@
 // own file on real files and SQLite is `smoke_sessions_host_r8_kept_sends` (`--smoke-sessions-host-sqlite`).
 
 import "base_codec"
+import "station_common"
 import "station_drivers"
 import "station_sessions_host"
 
@@ -45,7 +46,7 @@ test "w3-a2-r8: a codex open answers a fresh per-open generation its batches and
   // The worker's `actor_run_agent` reads these two (a missing generation was 0, never `is_current`).
   let gen1 = r8_int(opened, "generation")
   r8_assert(gen1 > 0, "open answers positive generation")
-  r8_assert(sh_json_str(opened, "runtime") == "codex", "open answers runtime codex")
+  r8_assert((match station_common::json_str_field(opened, "runtime") { Some(v) => v, None => "" }) == "codex", "open answers runtime codex")
   // A routed batch carries that same generation, and so does the compensating turnEnded of a refused one.
   b.agents.on_frame(r6_lines_frame(host.proc_n, 100L, "thr-1", r6_thread_events("turn/started", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\"}}", 40L, 100L), 1))
   let gen_field = "\"generation\":" + gen1.to_string()
@@ -630,8 +631,8 @@ test "w3-a2-r11: disposing one WaitInit codex handle never tears down shared hos
   }
   let handle_a = r8_int(open_a, "handle")
   let handle_b = r8_int(open_b, "handle")
-  r8_assert(sh_json_str(open_a, "profile") == "prof-wait", "node.open returns profile for codex handle A")
-  r8_assert(sh_json_str(open_b, "profile") == "prof-wait", "node.open returns profile for codex handle B")
+  r8_assert((match station_common::json_str_field(open_a, "profile") { Some(v) => v, None => "" }) == "prof-wait", "node.open returns profile for codex handle A")
+  r8_assert((match station_common::json_str_field(open_b, "profile") { Some(v) => v, None => "" }) == "prof-wait", "node.open returns profile for codex handle B")
   r8_assert(host.mounted_generations.length() == 2, "both WaitInit handles tracked in mounted_generations")
   r8_assert(host.threads.length() == 0 && host.pending_thread_opens.length() == 0, "neither has thread_id or open RPC yet")
   // Dispose A while host is still in WaitInit: shared host MUST NOT be torn down because B is still mounted!
@@ -1457,4 +1458,594 @@ test "dispose R2: delayed sweep after clock pause measures KILL and end waits fr
   r8_assert(bridge.sweep_dispose_timers(done_fire + RUNNER_DISPOSE_END_WAIT_MS - 1L) == 0, "end wait measured from done_fire")
   r8_assert(bridge.sweep_dispose_timers(done_fire + RUNNER_DISPOSE_END_WAIT_MS) == 1, "settles at done_fire + RUNNER_DISPOSE_END_WAIT_MS")
   r8_assert(settled[0] == 1 && !bridge.claimed_runner_ids.contains("claude-pause"), "settled cleanly during freeze")
+}
+
+test "Wave 4 P0: hosting_for_runtime covers all 11 runtimes 1:1 with Node drivers" {
+  let c = hosting_for_runtime(station_drivers::RuntimeKind::Claude)
+  r8_assert(c.kind == "claude" && c.flavor is None && !c.kept, "claude hosting")
+  let cx = hosting_for_runtime(station_drivers::RuntimeKind::Codex)
+  r8_assert(cx.kind == "codex" && cx.flavor is None && !cx.kept, "codex hosting")
+  let dsh = hosting_for_runtime(station_drivers::RuntimeKind::Dsh)
+  r8_assert(dsh.kind == "dsh" && dsh.flavor is None && !dsh.kept, "dsh hosting")
+  let cur = hosting_for_runtime(station_drivers::RuntimeKind::Cursor)
+  r8_assert(cur.kind == "cursor" && cur.flavor is None && !cur.kept, "cursor hosting")
+  // Copilot MUST reuse "cursor" hosting (copilot.ts:178), never "copilot"!
+  let cop = hosting_for_runtime(station_drivers::RuntimeKind::Copilot)
+  r8_assert(cop.kind == "cursor" && cop.flavor is None && !cop.kept, "copilot reuses cursor hosting")
+  let pi = hosting_for_runtime(station_drivers::RuntimeKind::Pi)
+  r8_assert(pi.kind == "pi" && pi.flavor is None && !pi.kept, "pi hosting")
+  let agy = hosting_for_runtime(station_drivers::RuntimeKind::Agy)
+  r8_assert(agy.kind == "acp" && agy.flavor == Some("agy") && agy.kept, "agy acp hosting")
+  let grok = hosting_for_runtime(station_drivers::RuntimeKind::Grok)
+  r8_assert(grok.kind == "acp" && grok.flavor == Some("grok") && !grok.kept, "grok acp hosting")
+  let dev = hosting_for_runtime(station_drivers::RuntimeKind::Devin)
+  r8_assert(dev.kind == "acp" && dev.flavor == Some("devin") && dev.kept, "devin acp hosting")
+  let herm = hosting_for_runtime(station_drivers::RuntimeKind::Hermes)
+  r8_assert(herm.kind == "acp" && herm.flavor == Some("hermes") && herm.kept, "hermes acp hosting")
+  let kiro = hosting_for_runtime(station_drivers::RuntimeKind::Kiro)
+  r8_assert(kiro.kind == "acp" && kiro.flavor == Some("kiro") && kiro.kept, "kiro acp hosting")
+  r8_assert(RUNTIME_HANDSHAKE_ANSWER_MS == 120000L, "handshake answer timeout matches Node ANSWER_MS 120s")
+  r8_assert(acp_inject_takeover(station_drivers::RuntimeKind::Agy) == Some(true), "agy steer is takeover")
+  r8_assert(acp_inject_takeover(station_drivers::RuntimeKind::Devin) == Some(false), "devin steer is promptInto")
+  r8_assert(acp_inject_takeover(station_drivers::RuntimeKind::Hermes) is None, "hermes steer unsupported")
+  r8_assert(acp_inject_takeover(station_drivers::RuntimeKind::Kiro) is None, "kiro steer unsupported")
+}
+
+test "Wave 4 P0: ACP permission auto-grant, -32601 refusal, kept transcript path, and direct-open codecs for dsh/cursor/copilot/pi" {
+  // 1. session/request_permission with allow_once -> selected
+  let req_allow = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/request_permission\",\"params\":{\"options\":[{\"kind\":\"reject_once\",\"optionId\":\"r1\"},{\"kind\":\"allow_once\",\"optionId\":\"a1\"}]}}"
+  match handle_acp_runtime_request_line(req_allow) {
+    Some(reply) => {
+      r8_assert(reply.contains("\"id\":7"), "preserves numeric id")
+      r8_assert(reply.contains("\"outcome\":\"selected\"") && reply.contains("\"optionId\":\"a1\""), "selects allow_once")
+    }
+    None => panic("expected permission reply")
+  }
+  // 2. session/request_permission without allow_once -> cancelled
+  let req_cancel = "{\"jsonrpc\":\"2.0\",\"id\":\"p2\",\"method\":\"session/request_permission\",\"params\":{\"options\":[{\"kind\":\"allow_always\",\"optionId\":\"aa\"}]}}"
+  match handle_acp_runtime_request_line(req_cancel) {
+    Some(reply) => r8_assert(reply.contains("\"id\":\"p2\"") && reply.contains("\"outcome\":\"cancelled\""), "cancels when no allow_once")
+    None => panic("expected cancelled reply")
+  }
+  // 3. Unknown method with id -> -32601
+  let req_unk = "{\"jsonrpc\":\"2.0\",\"id\":\"u1\",\"method\":\"session/ask_human\",\"params\":{}}"
+  match handle_acp_runtime_request_line(req_unk) {
+    Some(reply) => r8_assert(reply.contains("-32601") && reply.contains("session/ask_human is not supported"), "rejects unknown method with -32601")
+    None => panic("expected -32601 error reply")
+  }
+  // 4. Notification (no id) and response (no method) -> None
+  r8_assert(handle_acp_runtime_request_line("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{}}") is None, "notification ignored")
+  r8_assert(handle_acp_runtime_request_line("{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{}}") is None, "response ignored")
+
+  // 5. KeptTranscript path & traversal guard
+  r8_assert(acp_kept_transcript_path("/data/homes/p1", "agy", "sid-123", "/") == Some("/data/homes/p1/agy/sessions/sid-123.jsonl"), "valid kept transcript path")
+  r8_assert(acp_kept_transcript_path("/data/homes/p1", "agy", "../escape", "/") is None, "rejects traversal sid")
+  r8_assert(acp_kept_transcript_path("/data/homes/p1", "agy", "a/b", "/") is None, "rejects slash sid")
+  let kline = format_acp_kept_transcript_line(base_codec::json_obj([("type", base_codec::json_str("user")), ("text", base_codec::json_str("hi"))]), 1700000L)
+  r8_assert(kline.contains("\"time\":1700000") && kline.contains("\"type\":\"user\""), "kept line has time + payload")
+
+  // 6. Direct-open request & response codecs for dsh / cursor / copilot / pi
+  for rt in [station_drivers::RuntimeKind::Dsh, station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Copilot] {
+    match build_direct_open_frame(rt, Some("{\"cwd\":\"/tmp/ws\",\"mcpUrl\":\"http://127.0.0.1:9/mcp\"}")) {
+      Ok(frame) => r8_assert(frame.contains("\"id\":\"open\"") && frame.contains("\"op\":\"open\"") && frame.contains("\"cwd\":\"/tmp/ws\""), "direct open frame")
+      Err(e) => panic("direct open build failed: " + e)
+    }
+    match parse_direct_open_response_line(rt, "{\"id\":\"open\",\"session\":\"sess-42\"}") {
+      Some(Ok("sess-42")) => ()
+      _ => panic("expected Ok(sess-42)")
+    }
+    match parse_direct_open_response_line(rt, "{\"id\":\"open\",\"error\":\"boom\"}") {
+      Some(Err("boom")) => ()
+      _ => panic("expected Err(boom)")
+    }
+    match parse_direct_open_response_line(rt, "{\"id\":\"open\"}") {
+      Some(Err(_)) => ()
+      _ => panic("missing session must fail")
+    }
+  }
+  match build_direct_open_frame(station_drivers::RuntimeKind::Pi, None) {
+    Ok(frame) => r8_assert(frame.contains("\"id\":\"open\"") && frame.contains("\"type\":\"get_state\""), "pi get_state frame")
+    Err(e) => panic("pi build failed: " + e)
+  }
+  match parse_direct_open_response_line(station_drivers::RuntimeKind::Pi, "{\"id\":\"open\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{}}") {
+    Some(Ok("")) => ()
+    _ => panic("expected pi get_state Ok")
+  }
+  match parse_direct_open_response_line(station_drivers::RuntimeKind::Pi, "{\"id\":\"open\",\"type\":\"response\",\"command\":\"get_state\",\"success\":false,\"error\":\"ext failed\"}") {
+    Some(Err("ext failed")) => ()
+    _ => panic("expected pi get_state Err")
+  }
+
+  // 7. Grok _meta, Devin authenticate & additionalDirectories, auth response parsing
+  let grok_init = build_acp_init_frame(kind=station_drivers::RuntimeKind::Grok, opening_meta_json=Some("{\"rules\":\"be nice\"}"))
+  r8_assert(grok_init.contains("\"_meta\":{\"rules\":\"be nice\"}"), "grok init carries _meta")
+  let dev_open = build_acp_open_frame(station_drivers::RuntimeKind::Devin, "/tmp/w", "", "", base_codec::json_arr([]), rules_dir=Some("/tmp/rules"))
+  r8_assert(dev_open.contains("\"additionalDirectories\":[\"/tmp/rules\"]"), "devin open carries additionalDirectories")
+  let dev_auth = build_acp_authenticate_frame("sk-devin-1")
+  r8_assert(dev_auth.contains("\"id\":\"auth\"") && dev_auth.contains("\"method\":\"authenticate\"") && dev_auth.contains("\"api_key\":\"sk-devin-1\""), "devin authenticate frame")
+  match parse_handshake_response_line("{\"jsonrpc\":\"2.0\",\"id\":\"auth\",\"result\":{}}", false) {
+    Some(("auth", Ok(""))) => ()
+    _ => panic("expected auth Ok")
+  }
+}
+
+test "Wave 4 P0: legacy Node sessions/chat/c-.../workspace preserved by verify_legacy_session_workspace + resolve_session_launch_policy while cross-ws collision stays fail-closed" {
+  let legacy_ws = "/data/sessions/chat/c-legacy123/workspace"
+  let other_ws = "/data/sessions/chat/c-other999/workspace"
+  let fake_rp = fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) }
+  let base_ops = station_ops::MemFs::new().ops()
+  let fake_ops = station_ops::OpsFs::{
+    ..base_ops,
+    lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      if p == legacy_ws || p == other_ws {
+        Ok(station_ops::FileMeta::{ is_file: false, is_dir: true, is_link: false, size: 0L, mtime_ms: 0L, mtime_exact: "", ino: 0L, mode: 493 })
+      } else {
+        Err(station_ops::FsErr::NotFound)
+      }
+    },
+    realpath: fake_rp,
+  }
+  // 1. Disjoint legacy Node workspace is verified and preserved as policy.cwd!
+  let verified = verify_legacy_session_workspace_against(fake_ops, legacy_ws, "/data", [other_ws], "/", realpath_fn=Some(fake_rp))
+  r8_assert(verified == Some(legacy_ws), "legacy Node chat workspace verified")
+  let cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-agy")),
+          ("runtime", base_codec::json_str("agy")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("/data/homes/p-agy")),
+        ]),
+      ]),
+    ),
+  ])
+  let row = station_store::SessionRow::{
+    key: "chat:c-legacy123",
+    connect: "web",
+    sess_scope: "",
+    title: None,
+    created_by: None,
+    runtime: "agy",
+    profile: "p-agy",
+    model: None,
+    effort: None,
+    workspace: legacy_ws,
+    cwd: None,
+    token: "tok",
+    running: false,
+    created_at: 1000L,
+    last_active_at: 1000L,
+    archived_at: None,
+    archived_by: None,
+    shown_at: None,
+    ws: Some("ws-home"),
+    conv: None,
+  }
+  match resolve_session_launch_policy(cfg, fake_rp, row, station_drivers::RuntimeKind::Agy, "ws-home", "/data", "/", verified_legacy_ws=verified) {
+    Ok(pol) => r8_assert(pol.cwd == legacy_ws, "policy.cwd preserves verified legacy Node workspace")
+    Err(e) => panic("expected Ok policy for legacy ws: " + e)
+  }
+  // 2. Cross-workspace collision MUST fail-closed (`None`), falling back to isolated hashed workspace!
+  let collided = verify_legacy_session_workspace_against(fake_ops, legacy_ws, "/data", [legacy_ws], "/", realpath_fn=Some(fake_rp))
+  r8_assert(collided is None, "cross-workspace collision rejected fail-closed")
+  match resolve_session_launch_policy(cfg, fake_rp, row, station_drivers::RuntimeKind::Agy, "ws-home", "/data", "/", verified_legacy_ws=collided) {
+    Ok(pol) => r8_assert(pol.cwd != legacy_ws && pol.cwd.contains("/sessions/s-"), "collided legacy ws falls back to hashed server ws")
+    Err(e) => panic("unexpected err: " + e)
+  }
+}
+
+test "Wave 4 R2 P1-7: unrelated external EACCES does not reject valid legacy workspace" {
+  let legacy_ws = "/data/sessions/chat/c-legacy-r2/workspace"
+  let fake_rp = fn(p : String) -> Result[String, station_ops::FsErr] {
+    if p == "/root/unreadable-other-ws" {
+      Err(station_ops::FsErr::PermissionDenied("EACCES"))
+    } else if p == "/data/sessions/locked/ws-b" {
+      Err(station_ops::FsErr::PermissionDenied("EACCES"))
+    } else {
+      Ok(p)
+    }
+  }
+  let base_ops = station_ops::MemFs::new().ops()
+  let fake_ops = station_ops::OpsFs::{
+    ..base_ops,
+    lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      if p == legacy_ws {
+        Ok(station_ops::FileMeta::{ is_file: false, is_dir: true, is_link: false, size: 0L, mtime_ms: 0L, mtime_exact: "", ino: 0L, mode: 493 })
+      } else {
+        Err(station_ops::FsErr::NotFound)
+      }
+    },
+    realpath: fake_rp,
+  }
+  // Unrelated external path with EACCES must NOT break valid legacy workspace
+  let ok_res = verify_legacy_session_workspace_against(fake_ops, legacy_ws, "/data", ["/root/unreadable-other-ws"], "/", realpath_fn=Some(fake_rp))
+  r8_assert(ok_res == Some(legacy_ws), "unrelated external EACCES must not reject valid legacy workspace")
+  // In-sessions EACCES must still stay fail-closed
+  let fail_res = verify_legacy_session_workspace_against(fake_ops, legacy_ws, "/data", ["/data/sessions/locked/ws-b"], "/", realpath_fn=Some(fake_rp))
+  r8_assert(fail_res is None, "in-sessions EACCES must stay fail-closed")
+  // Short-circuit: modern hashed workspace or non-sessions path returns false (zero SQL, zero realpath)
+  let modern_ws = server_session_workspace_dir("/data", "ws-home", "chat:c-1", "/")
+  r8_assert(!should_check_legacy_session_workspace(modern_ws, "/data", "ws-home", "chat:c-1", "/"), "modern workspace short-circuits")
+  r8_assert(!should_check_legacy_session_workspace("/tmp/external-cwd", "/data", "ws-home", "chat:c-1", "/"), "non-sessions path short-circuits")
+  r8_assert(should_check_legacy_session_workspace(legacy_ws, "/data", "ws-home", "chat:c-1", "/"), "legacy sessions/chat workspace proceeds to check")
+}
+
+test "Wave 4 R2 P0-1: Cursor, Devin, Kiro prespawn use plan_*_rules_folder (writing .mdc/.md, deleting AGENTS.md, linking skills)" {
+  let written : Map[String, String] = Map::new()
+  let unlinked : Array[String] = []
+  let linked : Array[(String, String)] = []
+  let prof = station_drivers::Profile::default("p1", None, "/homes/p1")
+  let dummy_spec = fn(k : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
+    station_drivers::DriverLaunchSpec::{
+      runtime: k,
+      program: "mock",
+      args: [],
+      env: [],
+      cwd: "/ws",
+      bridge_script: None,
+      mcp_config_json: None,
+      settings_json: None,
+      setup_json: None,
+      patch_yaml: None,
+      opening_meta_json: None,
+      rules_dir: None,
+      silent_subagents_enabled: false,
+      pty_mode: false,
+    }
+  }
+  let run_pre = fn(k : station_drivers::RuntimeKind, key : String) -> Result[Unit, String] {
+    prepare_runtime_prespawn_files_with(
+      k,
+      prof,
+      key,
+      None,
+      "SYS_INSTR",
+      Some("/ws/skills"),
+      dummy_spec(k),
+      "/",
+      fn(_p : String) -> Bool { true },
+      fn(_p : String) -> Bool { true },
+      fn(_h : String, _r : String) -> Bool { true },
+      fn(p : String) -> Bool { p == "/ws/skills" },
+      fn(p : String, b : Bytes) -> Bool {
+        written.set(p, b.to_string())
+        true
+      },
+      fn(p : String) -> Bool {
+        unlinked.push(p)
+        true
+      },
+      fn(src : String, dst : String) -> Bool {
+        linked.push((src, dst))
+        true
+      },
+      fn(_w : String) -> Unit { () },
+    )
+  }
+  match run_pre(station_drivers::RuntimeKind::Cursor, "chat:c-cur") {
+    Ok(_) => ()
+    Err(e) => panic("cursor prespawn failed: " + e)
+  }
+  let cplan = station_drivers::plan_cursor_rules_folder("/homes/p1", "chat:c-cur", "SYS_INSTR", Some("/ws/skills"), "/")
+  match written.get(cplan.rule_file_path) {
+    Some(txt) => r8_assert(txt.contains("alwaysApply: true") && txt.contains("SYS_INSTR"), "cursor writes .cursor/rules/stillfail.mdc")
+    None => panic("missing cursor rule file")
+  }
+  r8_assert(unlinked.contains(cplan.remove_agents_md_path), "cursor deletes old AGENTS.md")
+  match run_pre(station_drivers::RuntimeKind::Devin, "chat:c-dev") {
+    Ok(_) => ()
+    Err(e) => panic("devin prespawn failed: " + e)
+  }
+  let dplan = station_drivers::plan_devin_rules_folder("/homes/p1", "chat:c-dev", "SYS_INSTR", Some("/ws/skills"), "/")
+  match written.get(dplan.rule_file_path) {
+    Some(txt) => r8_assert(txt.contains("trigger: always_on") && txt.contains("mcp__stillfail__chat_post"), "devin writes .devin/rules/stillfail.md with devinRules")
+    None => panic("missing devin rule file")
+  }
+  r8_assert(unlinked.contains(dplan.remove_agents_md_path), "devin deletes old AGENTS.md")
+  r8_assert(written.get("/homes/p1/devin/config.json") is Some(_), "devin writes config.json")
+  r8_assert(linked.length() >= 2, "cursor and devin link skills dir")
+  match run_pre(station_drivers::RuntimeKind::Kiro, "chat:c-kiro") {
+    Ok(_) => ()
+    Err(e) => panic("kiro prespawn failed: " + e)
+  }
+  let kplan = station_drivers::plan_kiro_steering_folder("/homes/p1", "chat:c-kiro", "SYS_INSTR", Some("/ws/skills"), "/")
+  r8_assert(written.get(kplan.rule_file_path) is Some(_), "kiro writes steering/stillfail.md")
+  r8_assert(stat_raw_has_type(Some("file|42|1000"), "file"), "stat_raw_has_type accepts pipe file format")
+  r8_assert(stat_raw_has_type(Some("dir|0|1000"), "dir"), "stat_raw_has_type accepts pipe dir format")
+  r8_assert(stat_raw_has_type(Some("{\"type\":\"file\"}"), "file"), "stat_raw_has_type accepts json format")
+  match build_direct_open_frame(station_drivers::RuntimeKind::Cursor, Some("{\"cwd\":\"/ws\"}")) {
+    Ok(f) => r8_assert(f == encode_bridge_open_for_runtime(station_drivers::RuntimeKind::Cursor, Some("{\"cwd\":\"/ws\"}")), "build_direct_open_frame unified with encode_bridge_open_for_runtime")
+    Err(e) => panic("unexpected err: " + e)
+  }
+}
+
+test "Wave 4 R2 P0-2: missing kept transcript fails pre-spawn for Devin/Kiro/Hermes/Agy and gates resume fallback" {
+  let prof = station_drivers::Profile::default("p1", None, "/homes/p1")
+  let dummy_spec = fn(k : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
+    station_drivers::DriverLaunchSpec::{
+      runtime: k,
+      program: "mock",
+      args: [],
+      env: [],
+      cwd: "/ws",
+      bridge_script: None,
+      mcp_config_json: None,
+      settings_json: None,
+      setup_json: None,
+      patch_yaml: None,
+      opening_meta_json: None,
+      rules_dir: None,
+      silent_subagents_enabled: false,
+      pty_mode: false,
+    }
+  }
+  let check_missing = fn(k : station_drivers::RuntimeKind, want_sub : String) -> Unit {
+    match prepare_runtime_prespawn_files_with(
+      k,
+      prof,
+      "chat:c-res",
+      Some("sid-missing"),
+      "INSTR",
+      None,
+      dummy_spec(k),
+      "/",
+      fn(_p : String) -> Bool { true },
+      fn(_p : String) -> Bool { false },
+      fn(_h : String, _r : String) -> Bool { false },
+      fn(_p : String) -> Bool { false },
+      fn(_p : String, _b : Bytes) -> Bool { true },
+      fn(_p : String) -> Bool { true },
+      fn(_s : String, _d : String) -> Bool { true },
+      fn(_w : String) -> Unit { () },
+    ) {
+      Err(e) => {
+        r8_assert(e.contains(want_sub), "expected missing session error containing " + want_sub + ", got: " + e)
+        r8_assert(!station_drivers::is_non_session_open_error(e), "missing session error must trigger fresh fallback")
+      }
+      Ok(_) => panic("expected missing kept transcript to fail pre-spawn for " + want_sub)
+    }
+  }
+  check_missing(station_drivers::RuntimeKind::Devin, "no Devin session sid-missing")
+  check_missing(station_drivers::RuntimeKind::Kiro, "no Kiro session sid-missing")
+  check_missing(station_drivers::RuntimeKind::Hermes, "no Hermes session sid-missing")
+  check_missing(station_drivers::RuntimeKind::Agy, "no Antigravity conversation sid-missing")
+  r8_assert(station_drivers::is_non_session_open_error("Antigravity CLI could not load its model catalog: connection failed"), "AgyNoCatalog must NOT clear runtime_session_id")
+  r8_assert(station_drivers::is_non_session_open_error("runtime handshake timed out"), "timeout must NOT clear runtime_session_id")
+}
+
+test "Wave 4 R2 P0-3: Hermes prompt and steer wrap text with hermes_prompt_text <stillfail-context>" {
+  let p = encode_runtime_prompt(station_drivers::RuntimeKind::Hermes, "hello world", "h-sid", 1, instructions="STATION_RULES")
+  r8_assert(p.contains("<stillfail-context>") && p.contains("STATION_RULES") && p.contains("hello world"), "Hermes prompt wraps with <stillfail-context>")
+  let s = encode_runtime_steer(station_drivers::RuntimeKind::Hermes, "follow up", "h-sid", 2, instructions="STATION_RULES")
+  r8_assert(s.contains("<stillfail-context>") && s.contains("STATION_RULES") && s.contains("follow up"), "Hermes steer wraps with <stillfail-context>")
+  let agy_p = encode_runtime_prompt(station_drivers::RuntimeKind::Agy, "hello world", "a-sid", 1, instructions="STATION_RULES")
+  r8_assert(!agy_p.contains("<stillfail-context>") && agy_p.contains("hello world"), "non-Hermes ACP prompt stays raw text")
+}
+
+test "Wave 4 R2 P1-1: compute_handover_drain_deadline_ms stays bounded to 8s floor (R3 P1-3: handshakes fail fast on freeze)" {
+  let now = 10000L
+  r8_assert(compute_handover_drain_deadline_ms(now, 8000L, [], []) == 18000L, "empty uses 8s floor")
+  r8_assert(compute_handover_drain_deadline_ms(now, 8000L, [], [now + 120000L]) == 18000L, "120s handshake does not extend handover past 8s")
+  r8_assert(compute_handover_drain_deadline_ms(now, 8000L, [now + 8000L], [now + 600000L]) == 18000L, "600s Hermes handshake does not extend handover past 8s")
+}
+
+test "Wave 4 R2 P1-2: ACP usage extraction (Agy/Kiro/Devin), cutShort end line, and Hermes hermesHome header" {
+  let ans = base_codec::json_obj([
+    (
+      "result",
+      base_codec::json_obj([
+        (
+          "usage",
+          base_codec::json_obj([
+            ("inputTokens", base_codec::json_int(1200)),
+            ("cachedReadTokens", base_codec::json_int(300)),
+            ("cachedWriteTokens", base_codec::json_int(50)),
+            ("outputTokens", base_codec::json_int(400)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  match extract_acp_turn_usage(ans) {
+    Some(u) => {
+      let s = base_codec::json_stringify(u)
+      r8_assert(s.contains("\"inputTokens\":1200") && s.contains("\"cacheReadTokens\":300") && s.contains("\"outputTokens\":400"), "extract_acp_turn_usage maps Cursor/KeptTranscript names")
+    }
+    None => panic("expected usage")
+  }
+  let dev_upd = base_codec::json_obj([
+    (
+      "_meta",
+      base_codec::json_obj([
+        ("cognition.ai/inputTokens", base_codec::json_int(1000)),
+        ("cognition.ai/cachedReadTokens", base_codec::json_int(400)),
+        ("cognition.ai/outputTokens", base_codec::json_int(250)),
+      ]),
+    ),
+  ])
+  let ds = base_codec::json_stringify(extract_devin_usage_counts(dev_upd))
+  r8_assert(ds.contains("\"inputTokens\":600") && ds.contains("\"cacheReadTokens\":400") && ds.contains("\"outputTokens\":250"), "Devin subtracts cachedReadTokens from inputTokens")
+  let end_cancel = base_codec::json_stringify(build_acp_cut_short_end_line(true, ""))
+  r8_assert(end_cancel.contains("\"type\":\"end\"") && end_cancel.contains("\"status\":\"cancelled\""), "cutShort cancelled end line")
+  let end_err = base_codec::json_stringify(build_acp_cut_short_end_line(false, "segfault"))
+  r8_assert(end_err.contains("\"status\":\"error\"") && end_err.contains("segfault"), "cutShort error end line")
+  let h_hdr = base_codec::json_stringify(build_acp_session_header_line(station_drivers::RuntimeKind::Hermes, "h-1", "/ws", hermes_home=Some("/homes/p1/hermes")))
+  r8_assert(h_hdr.contains("\"hermesHome\":\"/homes/p1/hermes\""), "Hermes session header includes hermesHome")
+}
+
+test "Wave 4 R2 P1-3: Hermes 600s initialize timeout and version >= 0.21.7 check" {
+  r8_assert(runtime_init_timeout_ms(station_drivers::RuntimeKind::Hermes) == 600000L, "Hermes init timeout is 600s")
+  r8_assert(runtime_init_timeout_ms(station_drivers::RuntimeKind::Agy) == 120000L, "Agy init timeout is 120s")
+  let mk = fn(v : String) -> base_codec::Json {
+    base_codec::json_obj([("agentInfo", base_codec::json_obj([("version", base_codec::json_str(v))]))])
+  }
+  r8_assert(check_hermes_agent_version(mk("0.21.6")) is Err(_), "0.21.6 rejected")
+  r8_assert(check_hermes_agent_version(mk("0.20.9")) is Err(_), "0.20.9 rejected")
+  r8_assert(check_hermes_agent_version(base_codec::json_obj([])) is Err(_), "missing version rejected")
+  r8_assert(check_hermes_agent_version(mk("0.21.7")) is Ok(_), "0.21.7 accepted")
+  r8_assert(check_hermes_agent_version(mk("v0.22.0-beta.1")) is Ok(_), "v0.22.0-beta.1 accepted")
+  r8_assert(check_hermes_agent_version(mk("1.0.0")) is Ok(_), "1.0.0 accepted")
+}
+
+test "Wave 4 R2 P1-4: WaitReady agy_variant + AgyNoCatalog, Kiro thoughtLevels, and JSON-RPC ready reply parsing" {
+  // Missing catalog -> AgyNoCatalog error
+  match resolve_agy_ready_model(Some("gemini-4-neon"), Some("high"), base_codec::json_obj([])) {
+    Err(e) => r8_assert(e == "Antigravity CLI could not load its model catalog: connection failed", "empty catalog yields AgyNoCatalog")
+    Ok(_) => panic("expected AgyNoCatalog on empty catalog")
+  }
+  // Populated catalog -> agy_variant picks variant
+  let open_res = base_codec::json_obj([
+    (
+      "models",
+      base_codec::json_obj([
+        ("currentModelId", base_codec::json_str("gemini-4-neon-medium")),
+        (
+          "availableModels",
+          base_codec::json_arr([
+            base_codec::json_obj([("modelId", base_codec::json_str("gemini-4-neon-low"))]),
+            base_codec::json_obj([("modelId", base_codec::json_str("gemini-4-neon-medium"))]),
+            base_codec::json_obj([("modelId", base_codec::json_str("gemini-4-neon-high"))]),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  match resolve_agy_ready_model(Some("gemini-4-neon"), Some("high"), open_res) {
+    Ok(Some(target)) => r8_assert(target == "gemini-4-neon-high", "agy_variant selects high variant")
+    _ => panic("expected gemini-4-neon-high")
+  }
+  match resolve_agy_ready_model(Some("gemini-4-neon"), Some("medium"), open_res) {
+    Ok(None) => ()
+    _ => panic("already on currentModelId skips redundant set_model")
+  }
+  // Kiro thoughtLevels parsing
+  let kiro_res = base_codec::json_obj([
+    (
+      "configOptions",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("thought_level")),
+          (
+            "options",
+            base_codec::json_arr([
+              base_codec::json_obj([("value", base_codec::json_str("low"))]),
+              base_codec::json_obj([("value", base_codec::json_str("high"))]),
+            ]),
+          ),
+        ]),
+      ]),
+    ),
+  ])
+  let lvls = parse_kiro_thought_levels(kiro_res)
+  r8_assert(lvls.length() == 2 && lvls[0] == "low" && lvls[1] == "high", "parse_kiro_thought_levels extracts values")
+  // parse_jsonrpc_response_line handles ready replies and ignores requests
+  match parse_jsonrpc_response_line("{\"jsonrpc\":\"2.0\",\"id\":\"model:u1\",\"result\":{}}") {
+    Some(("model:u1", Ok(_))) => ()
+    _ => panic("expected model:u1 Ok")
+  }
+  match parse_jsonrpc_response_line("{\"jsonrpc\":\"2.0\",\"id\":\"config:u2\",\"error\":{\"message\":\"invalid mode\"}}") {
+    Some(("config:u2", Err(m))) => r8_assert(m == "invalid mode", "ready error message extracted")
+    _ => panic("expected config:u2 Err")
+  }
+  r8_assert(parse_jsonrpc_response_line("{\"jsonrpc\":\"2.0\",\"id\":\"r1\",\"method\":\"session/request_permission\"}") is None, "requests ignored by response parser")
+}
+
+test "Wave 4 R2 P1-5: ACP prompt/steer/set_model carry explicit UUID request IDs" {
+  let p = encode_runtime_prompt(station_drivers::RuntimeKind::Agy, "hi", "s1", 1, req_id=Some("prompt:550e8400-e29b-41d4-a716-446655440000"))
+  r8_assert(p.contains("\"id\":\"prompt:550e8400-e29b-41d4-a716-446655440000\""), "prompt carries UUID id")
+  let st = encode_runtime_steer(station_drivers::RuntimeKind::Devin, "hi", "s1", 2, req_id=Some("steer:550e8400-e29b-41d4-a716-446655440001"))
+  r8_assert(st.contains("\"id\":\"steer:550e8400-e29b-41d4-a716-446655440001\""), "steer carries UUID id")
+  let sm = build_acp_set_model_frame_with_id("model:550e8400-e29b-41d4-a716-446655440002", "s1", "m1")
+  r8_assert(sm.contains("\"id\":\"model:550e8400-e29b-41d4-a716-446655440002\""), "set_model carries UUID id")
+}
+
+test "Wave 4 R2 P1-6 & P2: ACP steer guard rejects idle/aborting and adopted acpOpened requires non-empty session id" {
+  r8_assert(!can_acp_steer(false, false, false), "idle steer rejected")
+  r8_assert(!can_acp_steer(false, true, true), "aborting steer rejected")
+  r8_assert(!can_acp_steer(true, true, false), "disposed steer rejected")
+  r8_assert(can_acp_steer(false, true, false), "busy non-aborting steer allowed")
+  r8_assert(!should_post_adopted_acp_opened(""), "adopted empty rsid must not post acpOpened")
+  r8_assert(should_post_adopted_acp_opened("sid-99"), "adopted open rsid posts acpOpened")
+}
+
+test "Wave 4 R3 P1-3: handover drain never blocks for 602s (bounded to 8s spawn window) and fail_all_pending_handshakes drains immediately" {
+  let now = 10000L
+  let dl = compute_handover_drain_deadline_ms(now, 8000L, [], [now + 600000L])
+  r8_assert(dl <= now + 8000L, "handover drain must not block for 602s; got " + (dl - now).to_string() + "ms")
+  let bridge = WholeSessionsHostBridge::new("/tmp/r3-ho", "/", "linux", 100)
+  let cancelled : Array[String] = []
+  bridge.pending_handshake_cancels.set(1, ("chat:a", 11, fn(w : String) -> Unit { cancelled.push("a:" + w) }))
+  bridge.pending_handshake_cancels.set(2, ("chat:b", 22, fn(w : String) -> Unit { cancelled.push("b:" + w) }))
+  bridge.pending_handshakes.set(1, PendingHandshake::{ deadline_ms: now + 600000L, on_timeout: fn() -> Unit { () } })
+  bridge.pending_handshakes.set(2, PendingHandshake::{ deadline_ms: now + 120000L, on_timeout: fn() -> Unit { () } })
+  let n = bridge.fail_all_pending_handshakes("handover freezing")
+  r8_assert(n == 2, "fail_all_pending_handshakes fails both in-flight handshakes")
+  r8_assert(bridge.pending_handshakes.length() == 0 && bridge.pending_handshake_cancels.length() == 0, "all handshake maps drained")
+  r8_assert(cancelled.length() == 2 && cancelled[0].contains("handover freezing"), "cancel callbacks invoked with handover freezing")
+}
+
+test "Wave 4 R3 P0: cancel_pending_handshake cancels matching (actor_key, open_call_id) and clamp_handshake_stage_deadline_ms converges total budget" {
+  let bridge = WholeSessionsHostBridge::new("/tmp/r3-p0", "/", "linux", 100)
+  let fired : Array[String] = []
+  bridge.pending_handshake_cancels.set(10, ("chat:c-1", 42, fn(w : String) -> Unit { fired.push("c1-42:" + w) }))
+  bridge.pending_handshake_cancels.set(11, ("chat:c-1", 43, fn(w : String) -> Unit { fired.push("c1-43:" + w) }))
+  bridge.pending_handshake_cancels.set(12, ("chat:c-2", 42, fn(w : String) -> Unit { fired.push("c2-42:" + w) }))
+  bridge.pending_handshakes.set(10, PendingHandshake::{ deadline_ms: 99999L, on_timeout: fn() -> Unit { () } })
+  bridge.pending_handshakes.set(11, PendingHandshake::{ deadline_ms: 99999L, on_timeout: fn() -> Unit { () } })
+  bridge.pending_handshakes.set(12, PendingHandshake::{ deadline_ms: 99999L, on_timeout: fn() -> Unit { () } })
+  // Non-positive cancel_id cancels nothing
+  r8_assert(!bridge.cancel_pending_handshake("chat:c-1", 0), "non-positive cancel_id must be ignored")
+  // Exact (actor_key, open_call_id) cancels ONLY gen 10, leaving gen 11 and gen 12 intact
+  r8_assert(bridge.cancel_pending_handshake("chat:c-1", 42), "matching handshake cancelled")
+  r8_assert(fired.length() == 1 && fired[0] == "c1-42:open cancelled", "only matching handshake callback fired")
+  r8_assert(bridge.pending_handshakes.length() == 2 && bridge.pending_handshake_cancels.length() == 2, "non-matching handshakes untouched")
+  // Total open deadline convergence: multi-stage handshake never exceeds handshake_started_ms + total_cap_ms
+  r8_assert(clamp_handshake_stage_deadline_ms(90000L, 120000L, 10000L, 120000L) == 130000L, "clamped to start + 120s total cap")
+  r8_assert(clamp_handshake_stage_deadline_ms(10000L, 120000L, 10000L, 600000L) == 130000L, "stage deadline honored when below total cap")
+}
+
+test "Wave 4 R3 P1-1: should_fallback_resume_to_fresh blocks retry on actor closed, open cancelled, runner exit/close, and missing actor" {
+  // Genuine session/load failure on live actor -> fallback allowed
+  r8_assert(should_fallback_resume_to_fresh("sid-old", "session not found", false, false, true), "session not found falls back")
+  r8_assert(should_fallback_resume_to_fresh("sid-old", "no Devin session sid-old", false, false, true), "missing kept transcript falls back")
+  // Actor closed / open cancelled / handover / runner crash / missing actor -> MUST NOT fallback (no orphan runner, rsid preserved)
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "actor closed", false, false, true), "actor closed never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "open cancelled", false, false, true), "open cancelled never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "handover freezing", false, false, true), "handover freezing never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "runner exited during handshake", false, false, true), "runner exited never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "runner closed during handshake", false, false, true), "runner closed never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "session not found", false, false, false), "missing/closed actor never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "session not found", true, false, true), "handover_freezing never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "Antigravity CLI could not load its model catalog: connection failed", false, false, true), "AgyNoCatalog never falls back")
+}
+
+test "Wave 4 R3 P1-2 & P2: legacy_ws_rows_within_cap fails closed at cap and resolve_effective_model falls back to profile.model" {
+  r8_assert(legacy_ws_rows_within_cap(0), "0 rows within cap")
+  r8_assert(legacy_ws_rows_within_cap(1000), "1000 rows within cap")
+  r8_assert(!legacy_ws_rows_within_cap(1001), "1001 rows fails closed (exceeded cap)")
+  r8_assert(resolve_effective_model(Some("gemini-4-neon"), Some("default-m")) == Some("gemini-4-neon"), "row.model takes precedence")
+  r8_assert(resolve_effective_model(None, Some("default-m")) == Some("default-m"), "profile.model fallback when row.model is None")
+  r8_assert(resolve_effective_model(Some("   "), Some("default-m")) == Some("default-m"), "profile.model fallback when row.model is blank")
+  r8_assert(resolve_effective_model(None, None) is None, "None when both absent")
+}
+
+test "Wave 4 R5 P1: handover_freezing rejects late ready spawns only for ACP and open-handshake runtimes (never Claude/Codex)" {
+  // Non-handshake runtimes MUST continue attaching into handover snapshot during freeze
+  r8_assert(!should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Claude), "Claude not rejected on handover freeze")
+  r8_assert(!should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Codex), "Codex not rejected on handover freeze")
+  // ACP and open-handshake runtimes MUST be rejected so they never start a new handshake during freeze
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Agy), "Agy rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Devin), "Devin rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Hermes), "Hermes rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Kiro), "Kiro rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Grok), "Grok rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Dsh), "Dsh rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Cursor), "Cursor rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Copilot), "Copilot rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Pi), "Pi rejected on handover freeze")
+  // When not freezing, no runtime is rejected
+  r8_assert(!should_reject_ready_spawn_on_handover_freeze(false, station_drivers::RuntimeKind::Agy), "Agy allowed when not freezing")
+  r8_assert(!should_reject_ready_spawn_on_handover_freeze(false, station_drivers::RuntimeKind::Pi), "Pi allowed when not freezing")
 }

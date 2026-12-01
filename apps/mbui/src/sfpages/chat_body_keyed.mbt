@@ -298,6 +298,13 @@ fn chat_body_ends(
         None => ()
       }
     }
+    if v.moving is None {
+      match v.move_failed {
+        Some((to_id, to_name, err, at)) =>
+          put_tail(Entry::MoveFailed(to_id, to_name, err, at))
+        None => ()
+      }
+    }
     if v.archived {
       put_tail(Entry::Archived)
     }

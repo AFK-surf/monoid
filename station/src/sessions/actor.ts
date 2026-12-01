@@ -4,7 +4,7 @@
 // notices). The actor itself runs in the MoonBit program (mb/src/reader/actor_run.mbt), the hub holding a shell of
 // each (mb-actor.ts) that answers it with these.
 import { presetCopyOf, presetInstructions } from "./presets.ts";
-import { RenewRefused } from "../accounts/console.ts";
+import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
 import { markNotice } from "./chat.ts";
 import { sessionSkills } from "./agent-home.ts";
 import { extractSlashInvocations, formatSkillInvocations, type ResolvedSkill } from "./skills.ts";
@@ -14,6 +14,7 @@ import { sessionTmpDir } from "./footprint.ts";
 import { Clock } from "effect";
 import type { MbActor } from "./mb-actor.ts";
 import type { AgentDriver, AgentSession, BackgroundTask, FailureReason, LiveEvent, OpenOptions, Profile, RuntimeEvent, TurnOutcome } from "../agents/runtime.ts";
+import type { SessionGitIdentity } from "../ops/git-identity.ts";
 import { type CommaMemory, afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
 import { hasUntold, latest as latestNote, nextTold, untold } from "../agents/migrations.ts";
 import { unreadableDirAsync, unreadableDirMessage } from "../ops/files.ts";
@@ -219,6 +220,8 @@ export type SessionDeps = {
   homeWorkspace?(): string | null;
   /// The email of who started the session on a platform (Slack, Feishu), where the platform shares it.
   starterEmail?(key: string): Promise<string | null>;
+  /// Per-member Git commit identity resolved for a member email (null: use station default).
+  gitIdentity?(person: string): SessionGitIdentity | null | Promise<SessionGitIdentity | null>;
   /// Compact (<= 1 KB) workspace projects/tags delta header for normal message delivery when first seen or changed.
   untoldProjects?(key: string): Promise<{ text: string; markTold: () => void } | null>;
   maxNudges(): number;
@@ -558,7 +561,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     return { ...told, session: agent, generation, identity: { runtime, model: row.model ?? null, effort: row.effort ?? null }, profile: profile.id };
   } catch (error) {
     deps.releaseClaim?.(key);
-    if (error instanceof RenewRefused && error.profileId === null) error.profileId = profile.id;
+    if ((error instanceof RenewRefused || error instanceof ShareNotLent) && error.profileId === null) error.profileId = profile.id;
     throw error;
   }
 }
@@ -775,10 +778,10 @@ function agentName(deps: SessionDeps, key: string, thread: number): string {
 /// own (`personOf`).
 export async function linkSkills(row: any, deps: Pick<SessionDeps, "memoryPath" | "ownName" | "commaMemory">, person = ""): Promise<string> {
   const commaManaged = (deps.commaMemory?.(row.key) ?? null) !== null;
-  const memory = commaManaged ? Promise.resolve("") : readMemory(deps.memoryPath(row.key), deps.ownName?.() ?? "", person);
+  const memory = readMemory(deps.memoryPath(row.key), deps.ownName?.() ?? "", commaManaged ? "" : person);
   if (!row.cwd) {
     try {
-      await sessionSkills(row.workspace, join(dirname(deps.memoryPath(row.key)), "skills"), commaManaged ? { onlyBuiltin: true } : undefined);
+      await sessionSkills(row.workspace, join(dirname(deps.memoryPath(row.key)), "skills"));
     } catch (error) {
       log.warn("session", "its workspace's skills not linked where it runs", { session: row.key, error: (error as Error).message });
     }
@@ -801,14 +804,15 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
 }
 
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "ownName" | "moveOn" | "projectsOn" | "commaMemory">, memory: string, person = ""): Promise<OpenOptions> {
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
-  const skills = row.cwd ? undefined : cm !== null ? join(row.workspace, ".agents", "skills") : join(dirname(deps.memoryPath(row.key)), "skills");
+  const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
   // The model as this profile spells it (openai/gpt-6-astra on a router for gpt-6-astra).
   const model = row.model ? (profile.spelling?.(row.model) ?? row.model) : undefined;
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
   const preset = row.cwd ? null : await presetCopyOf(row.workspace);
+  const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person) : null;
   return {
     key: row.key,
     profile,
@@ -825,6 +829,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     mcpToken: row.token,
     mcpUrl: deps.mcpUrl(),
     route: row.key,
+    ...(gitIdentity !== null ? { gitIdentity } : {}),
   };
 }
 

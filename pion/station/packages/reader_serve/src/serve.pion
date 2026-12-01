@@ -13,7 +13,7 @@ import "reader_data"
 import "readops_core"
 import "sql_db"
 
-let SERVE_ACCEPT_RETRY_MS : Int64 = 100.to_int64()
+pub let SERVE_ACCEPT_RETRY_MS : Int64 = 100.to_int64()
 
 // MuxToken::Tagged(owner_id, kind, extra) kinds:
 let TOK_LISTEN : Int = 1
@@ -212,34 +212,6 @@ fn opt_is_json_str(v : Option[base_codec::Json], want : String) -> Bool {
   }
 }
 
-fn str_contains(hay : String, needle : String) -> Bool {
-  let hb = hay.to_bytes()
-  let nb = needle.to_bytes()
-  let hn = hb.length()
-  let nn = nb.length()
-  if nn == 0 {
-    return true
-  }
-  if nn > hn {
-    return false
-  }
-  let mut i = 0
-  while i + nn <= hn {
-    let mut ok = true
-    for j in 0..<nn {
-      if hb[i + j] != nb[j] {
-        ok = false
-        break
-      }
-    }
-    if ok {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 fn hdr_get(headers : Array[(String, base_codec::Json)], key : String) -> Option[base_codec::Json] {
   let mut found : Option[base_codec::Json] = None
   for i in 0..<headers.length() {
@@ -429,10 +401,6 @@ pub fn ServeRunner::exit_code(self : ServeRunner) -> Int {
 
 pub fn ServeRunner::active_streams(self : ServeRunner) -> Int {
   self.streams.length()
-}
-
-pub fn ServeRunner::pending_reqs(self : ServeRunner) -> Int {
-  self.req_to_stream.length()
 }
 
 pub fn ServeRunner::start(self : ServeRunner) -> Unit {

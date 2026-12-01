@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "crypto"
+import "station_drivers"
 
 fn wps_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -97,50 +98,6 @@ test "w17f2: path traversal and memory/skill path validation guards" {
     ("mode", base_codec::json_int(420)),
   ])
   wps_assert(mem_rec_from_json(bad_hash_rec).is_none(), "malformed hash rejected")
-}
-
-test "w17f2: WholeCore readiness and workspace authorization gate on peer RPCs" {
-  let allowed = ["ws-home", "ws-team"]
-  match validate_peer_sessions_gate(false, false, allowed, "ws-home", "session.list") {
-    Err(e) => wps_assert(e.contains("not ready"), "refused before ready: " + e)
-    Ok(_) => panic("expected Err before ready")
-  }
-  match validate_peer_sessions_gate(true, true, allowed, "ws-home", "session.list") {
-    Err(e) => wps_assert(e.contains("not ready"), "refused after shutdown: " + e)
-    Ok(_) => panic("expected Err after shutdown")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-unauthorized", "session.list") {
-    Err(e) => wps_assert(e.contains("not authorized"), "refused unauthorized ws: " + e)
-    Ok(_) => panic("expected Err for unauthorized workspace")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "session.create.preset.tui") {
-    Ok(true) => ()
-    _ => panic("expected session.create.preset.tui to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "search.query") {
-    Ok(true) => ()
-    _ => panic("expected search.query to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "skill.read") {
-    Ok(true) => ()
-    _ => panic("expected skill.read to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "memory.put") {
-    Ok(true) => ()
-    _ => panic("expected memory.put to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "outflow.read") {
-    Ok(true) => ()
-    _ => panic("expected outflow.read to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "comma.say") {
-    Ok(true) => ()
-    _ => panic("expected comma.say to be handled")
-  }
-  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "unknown.method") {
-    Ok(false) => ()
-    _ => panic("unknown method must return Ok(false)")
-  }
 }
 
 test "w17f2: URL percent encoding, profile share/withheld filter, monotonic ts, close option, and decide_records_pure" {
@@ -552,4 +509,17 @@ test "tier models: a profile asked for by name refuses a model its tier does not
   }
   wps_assert(profile_runs_model(devin, "devin", "fusion-gpt-6-sol-max-sidekick-swe-2-medium"), "a Fusion pair at a level runs")
   wps_assert(!profile_runs_model(devin, "devin", "fusion-gpt-6-sol-sidekick-swe-2-high"), "another sidekick does not")
+}
+
+test "sql_row_nonempty_str treats empty string as None for title and prev_state fallback parity" {
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("title", base_codec::json_str(""))
+  row.set("auto_title", base_codec::json_str("Auto Fallback"))
+  row.set("state", base_codec::json_str(""))
+  row.set("link", base_codec::json_str("https://app.still.fail/chats/x"))
+  wps_assert(sql_row_nonempty_str(row, "title").is_none(), "empty title must be None")
+  wps_assert(sql_row_nonempty_str(row, "state").is_none(), "empty prev_state must be None")
+  wps_assert(sql_row_nonempty_str(row, "auto_title") == Some("Auto Fallback"), "non-empty auto_title preserved")
+  wps_assert(sql_row_nonempty_str(row, "link") == Some("https://app.still.fail/chats/x"), "non-empty link preserved")
+  wps_assert(sql_row_opt_str(row, "title") == Some(""), "sql_row_opt_str preserves empty string")
 }

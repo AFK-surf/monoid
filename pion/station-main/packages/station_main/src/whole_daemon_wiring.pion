@@ -7,6 +7,7 @@
 // 5. `AsyncUpkeepRunner` (non-blocking `station_sys::proc_spawn` `git gc --auto` pack upkeep
 //    with disjoint `9 << 32` `event_id` base and 30-minute per-repo deadline — NEVER blocks loop!)
 
+import "station_common"
 import "base64"
 import "base_codec"
 import "form"
@@ -615,26 +616,24 @@ pub fn resolve_vault_chains_for_ws(
   }
 }
 
-/// Trigger a real `SIGUSR2` hot handover restart via launcher discovery (`station_ops::plan_page_restart`).
-/// - Windows: NEVER calls `proc_kill` (which runs `TerminateProcess` and kills the launcher); returns honest 501.
-/// - Unix: verifies launcher PID identity via `is_launcher` (`stillfail-station` process check, never bare `kill(pid, 0)`).
+/// Trigger a real hot handover restart via launcher discovery (`station_ops::plan_page_restart`).
+/// - Unix: verifies launcher PID identity via `is_launcher` (`stillfail-station` parent check) and sends `SIGUSR2`.
+/// - Windows: verifies launcher PID identity via `is_launcher` and sends `{"op":"handover"}` on `\\.\pipe\stillfail-launcher-<pid>`.
 pub fn trigger_hot_handover_restart(
   os_name : String,
   ops_fs : station_ops::OpsFs,
   data_dir : String,
   sep : String,
   is_launcher : (Int) -> Bool,
-  send_usr2 : (Int) -> Int,
+  send_handover : (Int) -> Int,
 ) -> Result[Unit, station_api::ApiError] {
-  if os_name == "win32" {
-    return Err(station_api::ApiError::new(501, "network.station.restart is not yet implemented on Windows Pion station"))
-  }
   match station_ops::plan_page_restart(ops_fs, data_dir, false, is_launcher, sep=sep) {
     station_ops::RestartAction::Handover(pid) => {
-      if send_usr2(pid) == 0 {
+      if send_handover(pid) == 0 {
         Ok(())
       } else {
-        Err(station_api::ApiError::new(500, "failed to signal launcher PID " + pid.to_string() + " with SIGUSR2"))
+        let how = if os_name == "win32" { "control pipe" } else { "SIGUSR2" }
+        Err(station_api::ApiError::new(500, "failed to signal launcher PID " + pid.to_string() + " via " + how))
       }
     }
     station_ops::RestartAction::RestartFrontAfter(_) => Ok(())
@@ -642,18 +641,19 @@ pub fn trigger_hot_handover_restart(
   }
 }
 
-fn is_unix_launcher_pid(pid : Int) -> Bool {
-  // Kernel-backed proof that `pid` is this daemon's live direct parent launcher (rules out stale
-  // `station.json` PIDs and PID reuse) AND its cmdline/executable contains `stillfail-station`.
-  if pid <= 1 || pid != station_sys::proc_ppid() {
+pub fn is_windows_launcher_image_path(path : String) -> Bool {
+  if path.length() == 0 {
     return false
   }
-  // Zero-wait synchronous check via `station_sys::proc_cmdline` (Linux `/proc/<pid>/cmdline`,
-  // macOS `proc_pidpath`): never spawns a child or calls `host_shim::wait`.
-  match station_sys::proc_cmdline(pid) {
-    Some(cmd) => cmd.contains("stillfail-station")
-    None => false
+  let mut start = 0
+  for i in 0..<path.length() {
+    let c = path.code_unit_at(i)
+    if c == 92 || c == 47 {
+      start = i + 1
+    }
   }
+  let base = station_common::ascii_lower(path.slice(start, path.length()))
+  base == "stillfail-station.exe" || base == "stillfail-station-w.exe"
 }
 
 fn login_view_to_json(raw_item : station_devices::LoginView, read_only : Bool) -> base_codec::Json {
@@ -765,18 +765,45 @@ pub fn wire_whole_core_runtime_hooks(
     resolve_vault_chains_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
   })
   core.api.hooks.on_restart = Some(fn() -> Result[Unit, station_api::ApiError] {
-    trigger_hot_handover_restart(
-      station_sys::os_name(),
-      ctx.ops_fs,
-      ctx.data,
-      ctx.sep,
-      is_unix_launcher_pid,
-      fn(pid : Int) -> Int { station_sys::proc_kill(pid, station_sys::SIG_USR2, false) },
-    )
+    let os = station_sys::os_name()
+    if os == "win32" {
+      trigger_hot_handover_restart(
+        os,
+        ctx.ops_fs,
+        ctx.data,
+        ctx.sep,
+        is_windows_launcher_pid,
+        fn(pid : Int) -> Int { station_sys::win_ask_launcher(pid, "handover") },
+      )
+    } else {
+      trigger_hot_handover_restart(
+        os,
+        ctx.ops_fs,
+        ctx.data,
+        ctx.sep,
+        is_unix_launcher_pid,
+        fn(pid : Int) -> Int { station_sys::proc_kill(pid, station_sys::SIG_USR2, false) },
+      )
+    }
+  })
+  core.api.hooks.on_cloud_origin = Some(fn(target : String, ops_lang : station_ops::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+    match ctx.cloud.switch_to_monoid_origin(target) {
+      Ok(changed) => {
+        if changed {
+          let _ = ctx.config_file.i18n.set_station_cloud(Some(station_cloud::MONOID_ORIGIN))
+          ctx.reconnect_presence("cloud origin changed")
+        }
+        Ok(base_codec::json_obj([("origin", base_codec::json_str(station_cloud::MONOID_ORIGIN))]))
+      }
+      Err((400, msg)) => Err(station_api::ApiError::new(400, msg))
+      Err((409, _)) => Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.cloudOrigin.cannot")))
+      Err((code, msg)) => Err(station_api::ApiError::new(code, msg))
+    }
   })
   core.api.hooks.on_session_retry = None
   core.api.hooks.on_session_compact = None
   core.api.hooks.on_session_evict = None
+  core.api.hooks.on_job_stop = None
   core.api.hooks.on_session_warm = None
   core.api.hooks.on_session_reassign = None
   core.api.hooks.on_session_cancel_retry = None
@@ -916,7 +943,7 @@ pub fn wire_whole_core_runtime_hooks(
   })
 
   // Wave 17E-4D: `updates.install` (station), `updates.wait`, `copies.restore`, and `xshare.hosts.put`
-  // are wired live in `whole_daemon.pion` / `whole_daemon_w17e4d.pion`.
+  // are wired live in `whole_daemon_updates.pion`, `whole_daemon_copies_restore.pion`, and `whole_daemon_xshare.pion`.
   // Wave 17E-4A: Managed MCP runtime wiring (`mcpServers.reloadAll/One`, live views, `mcp_servers` tool & cards).
   // Remaining deferred Wave 17E ops (runtime installs/Codex repair, `workspaces.join`,
   // `accounts.profiles.{login*,pace,quota,resetQuota}`) remain honest 501 (hooks stay `None`).
@@ -1050,7 +1077,16 @@ pub fn wire_whole_core_runtime_hooks(
           _ => ()
         }
       }
-      let job = accounts_logins.start(id, rt, home_dir, email_opt, ctx.sep, host_shim::now_ms(), host_shim::wall_ms(), ops_lang)
+      // A Kiro account signs in again the way it is signed in, as noted in its home (another way is another account).
+      let kiro : Option[String] = if rt == "kiro" {
+        match station_sys::read_file_strict_capped(nodepath::join(ctx.sep, [home_dir, "kiro", "account.json"]), 65536L) {
+          Ok(b) => Some(station_whole::kiro_noted_method(b.to_string()))
+          Err(_) => Some("builder-id")
+        }
+      } else {
+        None
+      }
+      let job = accounts_logins.start(id, rt, home_dir, email_opt, ctx.sep, host_shim::now_ms(), host_shim::wall_ms(), ops_lang, kiro=kiro)
       core.api.events.overview_changed("profiles")
       return Ok(base_codec::json_obj([("job", job.to_json(viewer.manages_station()))]))
     }
@@ -1237,42 +1273,6 @@ pub fn wire_whole_core_runtime_hooks(
 // 3. Admin SSE Outbox Flush (`flush_overviews` + `vault` / `vault-box` / `thread`)
 // ---------------------------------------------------------------------------
 
-/// Drain any queued SSE frames (including incremental `overview` patches produced by
-/// `WholeCore::on_tick`'s `flush_overviews` and live `vault` / `vault-box` / `thread` events)
-/// to every active `AdminStreamMode::SseStreaming(cid)` stream.
-pub fn flush_admin_sse_clients(
-  ctx : DaemonCtx,
-  core : station_whole::WholeCore,
-  admin_streams : Map[Int64, AdminStreamState],
-) -> Int {
-  let mut flushed = 0
-  let sids = admin_streams.keys()
-  for i in 0..<sids.length() {
-    let sid = sids[i]
-    match admin_streams.get(sid) {
-      Some(astream) => match astream.mode {
-        AdminStreamMode::SseStreaming(cid) => {
-          match core.api.events.get_client(cid) {
-            Some(client) => {
-              let frames = client.drain_outbox()
-              for fi in 0..<frames.length() {
-                if frames[fi].length() > 0 {
-                  ctx.write_peer_http_chunk(sid, frames[fi].to_bytes())
-                  flushed = flushed + 1
-                }
-              }
-            }
-            None => ()
-          }
-        }
-        _ => ()
-      }
-      None => ()
-    }
-  }
-  flushed
-}
-
 // ---------------------------------------------------------------------------
 // 4. `DaemonRelayRanker` (`station_mesh::RelayRanker` periodic RTT ranking)
 // ---------------------------------------------------------------------------
@@ -1409,20 +1409,6 @@ pub fn has_active_cloning_dir(fs : station_jobs::FsPort, data_dir : String, wall
   }
 }
 
-fn wiring_ascii_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<raw.length() {
-    let c = raw[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32) as Byte)
-    } else {
-      sb.write_byte(c as Byte)
-    }
-  }
-  sb.to_string()
-}
-
 fn repo_config_has_shared_maintenance_off(fs : station_jobs::FsPort, repo_path : String) -> Bool {
   let cfg_path = nodepath::join(fs.sep, [repo_path, ".git", "config"])
   let text = match (fs.read_file)(cfg_path) {
@@ -1443,13 +1429,13 @@ fn repo_config_has_shared_maintenance_off(fs : station_jobs::FsPort, repo_path :
       continue
     }
     if raw.starts_with("[") && raw.ends_with("]") {
-      section = wiring_ascii_lower(raw.slice(1, raw.length() - 1).trim())
+      section = station_common::ascii_lower(raw.slice(1, raw.length() - 1).trim())
       continue
     }
     let eq = raw.index_of("=")
     if eq > 0 {
-      let key = wiring_ascii_lower(raw.slice(0, eq).trim())
-      let v = wiring_ascii_lower(raw.slice(eq + 1, raw.length()).trim())
+      let key = station_common::ascii_lower(raw.slice(0, eq).trim())
+      let v = station_common::ascii_lower(raw.slice(eq + 1, raw.length()).trim())
       if section == "maintenance" && key == "auto" {
         maint_auto = Some(v)
         maint_count = maint_count + 1
@@ -1847,5 +1833,29 @@ pub fn DaemonStorageUpkeep::tick(
     }
     // timer: local machine disk pressure sampling
     self.next_disk_ms = now_ms + station_ops::disk_every(tier)
+  }
+}
+
+fn is_windows_launcher_pid(pid : Int) -> Bool {
+  if pid <= 0 {
+    return false
+  }
+  match station_sys::proc_cmdline(pid) {
+    Some(image_path) => is_windows_launcher_image_path(image_path)
+    None => false
+  }
+}
+
+fn is_unix_launcher_pid(pid : Int) -> Bool {
+  // Kernel-backed proof that `pid` is this daemon's live direct parent launcher (rules out stale
+  // `station.json` PIDs and PID reuse) AND its cmdline/executable contains `stillfail-station`.
+  if pid <= 1 || pid != station_sys::proc_ppid() {
+    return false
+  }
+  // Zero-wait synchronous check via `station_sys::proc_cmdline` (Linux `/proc/<pid>/cmdline`,
+  // macOS `proc_pidpath`): never spawns a child or calls `host_shim::wait`.
+  match station_sys::proc_cmdline(pid) {
+    Some(cmd) => cmd.contains("stillfail-station")
+    None => false
   }
 }

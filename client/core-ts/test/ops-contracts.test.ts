@@ -84,3 +84,14 @@ test("software.uninstall sends POST /updates/uninstall with the runtime's id", (
   const op = request("software.uninstall", { station: "w/s", id: "claude" });
   assert.deepEqual([op?.method, op?.path, op?.body], ["POST", "/updates/uninstall", { id: "claude" }]);
 });
+
+test("gitIdentity operations map to /git-identities endpoints and query strings", () => {
+  assert.deepEqual(
+    [request("gitIdentity.list", { station: "w/s" })?.method, request("gitIdentity.list", { station: "w/s" })?.path],
+    ["GET", "/git-identities"],
+  );
+  const set = request("gitIdentity.set", { station: "w/s", email: "a@b.com", gitName: "Alice", gitEmail: "alice@b.com" });
+  assert.deepEqual([set?.method, set?.path, set?.body], ["PUT", "/git-identities", { email: "a@b.com", gitName: "Alice", gitEmail: "alice@b.com" }]);
+  const del = request("gitIdentity.delete", { station: "w/s", email: "a@b.com" });
+  assert.deepEqual([del?.method, del?.path, del?.body], ["DELETE", "/git-identities?email=a%40b.com", null]);
+});

@@ -1222,6 +1222,13 @@ fn Pool::grow(self : Pool) -> Unit {
 }
 
 ///|
+/// Shared immutable empty arrays for `layout_flex` / `fit_flow` non-fitting and non-animating paths (never mutated).
+let empty_doubles : Array[Double] = []
+
+///|
+let empty_bools : Array[Bool] = []
+
+///|
 /// The box of a node that has none yet.
 let no_box : Box = box_of(Style::new(), undef, undef)
 
@@ -1389,11 +1396,11 @@ fn layout_flex(
   // a row that leaves out what it has not the room for (Style's `drop`), as it is in this room
   let all = flow
   let (flow, fit_fixed, fit_no_shrink) = if s.one_of && row {
-    (first_fit(flow, if known(avail_main) { avail_main } else { 1.0e9 }, cb_w, cb_h), [], [])
+    (first_fit(flow, if known(avail_main) { avail_main } else { 1.0e9 }, cb_w, cb_h), empty_doubles, empty_bools)
   } else if s.fits && row && known(avail_main) {
     fit_flow(flow, avail_main, gap_main, cb_w, cb_h)
   } else {
-    (flow, [], [])
+    (flow, empty_doubles, empty_bools)
   }
   let init_flow_len = flow.length()
   let init_spill_gen = spill_gen.val
@@ -1760,7 +1767,7 @@ fn layout_flex(
         }
       }
     }
-    let gap_before : Array[Double] = if comes { Array::make(count, gap_main) } else { [] }
+    let gap_before : Array[Double] = if comes { Array::make(count, gap_main) } else { empty_doubles }
     // lines
     let lines = pool.lines
     let wrap = s.wrap != NoWrap
@@ -2610,7 +2617,7 @@ fn fit_flow(
     }
   }
   if !any_work {
-    return (flow, [], [])
+    return (flow, empty_doubles, empty_bools)
   }
   let items : Array[FitItem] = []
   let flow_to_item = Array::make(flow.length(), -1)

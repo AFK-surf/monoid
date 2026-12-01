@@ -416,3 +416,199 @@ test "whole_replica_rpc: adversarial isolation, path traversal, symlinks, corrup
   wrpc_assert(handle_whole_retire_rpc(st, origin_a, ws_a, rdrop_req, None, in_ws, false, 3002L) is ReplicaRpcReply::JsonOk(_), "retire.drop ok")
   let _ = gen
 }
+
+// Test-only in-memory ReplicaFs (moved from whole_replica_rpc.pion)
+
+pub struct MemReplicaFs {
+  pub files : Map[String, Bytes]
+  pub dirs : Map[String, Bool]
+  pub symlinks : Map[String, String]
+  pub mut seq : Int
+}
+
+pub fn MemReplicaFs::new() -> MemReplicaFs {
+  MemReplicaFs::{ files: Map::new(), dirs: Map::new(), symlinks: Map::new(), seq: 0 }
+}
+
+fn mem_norm_path(p : String) -> String {
+  if p.length() > 1 && p.ends_with("/") {
+    p.slice(0, p.length() - 1)
+  } else {
+    p
+  }
+}
+
+fn mem_ensure_parents(m : MemReplicaFs, path : String) -> Unit {
+  let mut cur = nodepath::dirname("/", mem_norm_path(path))
+  while cur.length() > 0 && cur != "/" && cur != "." {
+    if m.dirs.contains(cur) {
+      break
+    }
+    m.dirs.set(cur, true)
+    let next = nodepath::dirname("/", cur)
+    if next == cur {
+      break
+    }
+    cur = next
+  }
+}
+
+fn mem_is_dir(m : MemReplicaFs, dir : String) -> Bool {
+  let d = mem_norm_path(dir)
+  if m.dirs.contains(d) {
+    return true
+  }
+  let prefix = d + "/"
+  let fks = m.files.keys()
+  for i in 0..<fks.length() {
+    if fks[i].starts_with(prefix) {
+      return true
+    }
+  }
+  let sks = m.symlinks.keys()
+  for i in 0..<sks.length() {
+    if sks[i].starts_with(prefix) {
+      return true
+    }
+  }
+  false
+}
+
+pub fn MemReplicaFs::as_fs(self : MemReplicaFs) -> ReplicaRpcFs {
+  ReplicaRpcFs::{
+    read_dir: fn(dir : String) -> Option[Array[String]] {
+      let d = mem_norm_path(dir)
+      if !mem_is_dir(self, d) {
+        return None
+      }
+      let prefix = d + "/"
+      let seen : Map[String, Bool] = Map::new()
+      let collect = fn(keys : Array[String]) -> Unit {
+        for i in 0..<keys.length() {
+          let k = keys[i]
+          if k.starts_with(prefix) {
+            let rest = k.slice(prefix.length(), k.length())
+            let parts = rest.split("/")
+            if parts.length() > 0 && parts[0].length() > 0 {
+              seen.set(parts[0], true)
+            }
+          }
+        }
+      }
+      collect(self.files.keys())
+      collect(self.dirs.keys())
+      collect(self.symlinks.keys())
+      Some(station_replica::sort_strings(seen.keys()))
+    },
+    lstat_raw_err: fn(path : String) -> Result[String, Int] {
+      let p = mem_norm_path(path)
+      if self.symlinks.contains(p) {
+        return Ok("link|0|0")
+      }
+      match self.files.get(p) {
+        Some(b) => return Ok("file|" + b.length().to_string() + "|0")
+        None => ()
+      }
+      if mem_is_dir(self, p) {
+        return Ok("dir|0|0")
+      }
+      Err(-2)
+    },
+    read_binary: fn(path : String) -> Result[Bytes, String] {
+      let p = mem_norm_path(path)
+      match self.files.get(p) {
+        Some(b) => Ok(b)
+        None => Err("ENOENT: " + p)
+      }
+    },
+    write_atomic: fn(path : String, data : Bytes) -> Result[Unit, String] {
+      let p = mem_norm_path(path)
+      mem_ensure_parents(self, p)
+      self.files.set(p, data)
+      Ok(())
+    },
+    write_at: fn(path : String, off : Int64, chunk : Bytes, create : Bool) -> Result[Unit, String] {
+      let p = mem_norm_path(path)
+      mem_ensure_parents(self, p)
+      let prev = if create && off == 0L {
+        Bytes::new(0)
+      } else {
+        match self.files.get(p) {
+          Some(b) => b
+          None => Bytes::new(0)
+        }
+      }
+      let out = Bytes::new(prev.length() + chunk.length())
+      for i in 0..<prev.length() {
+        out[i] = prev[i]
+      }
+      for i in 0..<chunk.length() {
+        out[prev.length() + i] = chunk[i]
+      }
+      self.files.set(p, out)
+      Ok(())
+    },
+    sync_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    rename: fn(a : String, b : String) -> Bool {
+      let pa = mem_norm_path(a)
+      let pb = mem_norm_path(b)
+      match self.files.get(pa) {
+        Some(data) => {
+          self.files.remove(pa)
+          mem_ensure_parents(self, pb)
+          self.files.set(pb, data)
+          true
+        }
+        None => false
+      }
+    },
+    unlink: fn(path : String) -> Bool {
+      let p = mem_norm_path(path)
+      if self.files.contains(p) {
+        self.files.remove(p)
+        true
+      } else {
+        false
+      }
+    },
+    mkdir_p: fn(path : String) -> Bool {
+      let p = mem_norm_path(path)
+      mem_ensure_parents(self, p)
+      self.dirs.set(p, true)
+      true
+    },
+    remove_tree: fn(path : String) -> Unit {
+      let p = mem_norm_path(path)
+      let prefix = p + "/"
+      let fks = self.files.keys()
+      for i in 0..<fks.length() {
+        if fks[i] == p || fks[i].starts_with(prefix) {
+          self.files.remove(fks[i])
+        }
+      }
+      let dks = self.dirs.keys()
+      for i in 0..<dks.length() {
+        if dks[i] == p || dks[i].starts_with(prefix) {
+          self.dirs.remove(dks[i])
+        }
+      }
+    },
+    open_ro_nofollow: fn(root : String, rel : String) -> Result[Option[station_sys::ReadOnlyFile], Int] {
+      let p = mem_norm_path(nodepath::join("/", [root, rel]))
+      if self.symlinks.contains(p) {
+        return Err(-5)
+      }
+      if self.files.contains(p) {
+        Ok(None)
+      } else {
+        Err(-2)
+      }
+    },
+    random_hex: fn(_n : Int) -> Result[String, String] {
+      self.seq = self.seq + 1
+      Ok("memtmp" + self.seq.to_string())
+    },
+    disk_free: fn(_p : String) -> Option[Int64] { Some(107374182400L) },
+    clones_at: fn(_p : String) -> Bool { true },
+  }
+}

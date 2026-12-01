@@ -6,17 +6,6 @@ import "jscase"
 import "live_wire"
 import "parse_claude"
 
-fn u16_concat(a : Array[Int], b : Array[Int]) -> Array[Int] {
-  let out : Array[Int] = []
-  for i in 0..<a.length() {
-    out.push(a[i])
-  }
-  for i in 0..<b.length() {
-    out.push(b[i])
-  }
-  out
-}
-
 fn u16_slice(u : Array[Int], start : Int, end : Int) -> Array[Int] {
   let out : Array[Int] = []
   let s = if start < 0 { 0 } else { start }
@@ -94,44 +83,6 @@ fn u16_last_line(u : Array[Int]) -> Array[Int] {
   }
 }
 
-fn u16_join(parts : Array[Array[Int]], sep : Int) -> Array[Int] {
-  let out : Array[Int] = []
-  for i in 0..<parts.length() {
-    if i > 0 {
-      out.push(sep)
-    }
-    let p = parts[i]
-    for j in 0..<p.length() {
-      out.push(p[j])
-    }
-  }
-  out
-}
-
-fn u16_contains(list : Array[Array[Int]], item : Array[Int]) -> Bool {
-  for i in 0..<list.length() {
-    if live_wire::u16_eq(list[i], item) {
-      return true
-    }
-  }
-  false
-}
-
-fn u16_remove_first(list : Array[Array[Int]], item : Array[Int]) -> Bool {
-  for i in 0..<list.length() {
-    if live_wire::u16_eq(list[i], item) {
-      let mut j = i
-      while j + 1 < list.length() {
-        list[j] = list[j + 1]
-        j = j + 1
-      }
-      let _ = list.pop()
-      return true
-    }
-  }
-  false
-}
-
 fn u16_is_text(v : Option[js_json::JValue], target : Array[Int]) -> Bool {
   match v {
     Some(js_json::JValue::Str(u)) => live_wire::u16_eq(u, target)
@@ -182,7 +133,7 @@ pub fn acp_call(name : Array[Int], input : js_json::JValue) -> (Array[Int], js_j
     match live_wire::str_u16(live_wire::field(Some(input), "tool_name")) {
       Some(t) => {
         return (
-          u16_concat(js_json::utf16_units("mcp__"), t),
+          live_wire::u16_concat(js_json::utf16_units("mcp__"), t),
           live_wire::or_else(live_wire::field(Some(input), "tool_input"), js_json::JValue::Obj([])),
         )
       }
@@ -271,7 +222,7 @@ pub fn Live::of_state(state : Option[js_json::JValue]) -> Live {
       for i in 0..<ids.length() {
         match ids[i] {
           js_json::JValue::Str(s) => {
-            if !u16_contains(live.open, s) {
+            if !live_wire::u16_contains(live.open, s) {
               live.open.push(s)
             }
           }
@@ -286,7 +237,7 @@ pub fn Live::of_state(state : Option[js_json::JValue]) -> Live {
       for i in 0..<ids.length() {
         match ids[i] {
           js_json::JValue::Str(s) => {
-            if u16_contains(live.open, s) && !u16_contains(live.background, s) {
+            if live_wire::u16_contains(live.open, s) && !live_wire::u16_contains(live.background, s) {
               live.background.push(s)
             }
           }
@@ -345,15 +296,15 @@ fn Live::to_phase(self : Live, next : String, out : Array[js_json::JValue]) -> U
 }
 
 fn Live::close(self : Live, id : Array[Int]) -> Unit {
-  let _ = u16_remove_first(self.open, id)
-  let _ = u16_remove_first(self.background, id)
+  let _ = live_wire::u16_remove_first(self.open, id)
+  let _ = live_wire::u16_remove_first(self.background, id)
 }
 
 fn Live::background_open(self : Live) -> Unit {
   let call_prefix = js_json::utf16_units("call:")
   for i in 0..<self.open.length() {
     let id = self.open[i]
-    if live_wire::u16_has_prefix(id, call_prefix) && !u16_contains(self.background, id) {
+    if live_wire::u16_has_prefix(id, call_prefix) && !live_wire::u16_contains(self.background, id) {
       self.background.push(id)
     }
   }
@@ -431,10 +382,10 @@ pub fn Live::feed_with(
       Some(u) => u
       None => return out
     }
-    let id = u16_concat(js_json::utf16_units("call:"), call)
+    let id = live_wire::u16_concat(js_json::utf16_units("call:"), call)
     self.end_said(out)
     self.to_phase("working", out)
-    if !u16_contains(self.open, id) {
+    if !live_wire::u16_contains(self.open, id) {
       self.open.push(id)
       let (name, input) = acp_named(update)
       let inp_u16 = parse_claude::chars_u16(
@@ -447,8 +398,8 @@ pub fn Live::feed_with(
   } else if kind == "tool_call_update" {
     match live_wire::non_empty_u16(live_wire::field(update, "toolCallId")) {
       Some(call) => {
-        let id = u16_concat(js_json::utf16_units("call:"), call)
-        if u16_contains(self.open, id) {
+        let id = live_wire::u16_concat(js_json::utf16_units("call:"), call)
+        if live_wire::u16_contains(self.open, id) {
           self.result(id, update, out)
         }
       }
@@ -485,7 +436,7 @@ fn Live::result(
     }
     _ => ()
   }
-  let output = u16_join(parts, 0x0A)
+  let output = live_wire::u16_join(parts, 0x0A)
   if output.length() > 0 {
     out.push(live_wire::delta_u16(id, "output", parse_claude::chars_u16(output, live_wire::INPUT_MOST)))
   }
@@ -495,7 +446,7 @@ fn Live::result(
   let mut has_fg_call = false
   for i in 0..<self.open.length() {
     let o = self.open[i]
-    if live_wire::u16_has_prefix(o, call_prefix) && !u16_contains(self.background, o) {
+    if live_wire::u16_has_prefix(o, call_prefix) && !live_wire::u16_contains(self.background, o) {
       has_fg_call = true
       break
     }
@@ -528,7 +479,7 @@ pub fn agy_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] {
       let prefix = js_json::utf16_units("Run mcp_stillfail_")
       if live_wire::u16_has_prefix(title, prefix) {
         let rest = u16_slice(title, prefix.length(), title.length())
-        let renamed = u16_concat(js_json::utf16_units("mcp__stillfail__"), rest)
+        let renamed = live_wire::u16_concat(js_json::utf16_units("mcp__stillfail__"), rest)
         return Some(with_field(u, "title", live_wire::jstr_u16(renamed)))
       }
       update
@@ -547,13 +498,21 @@ pub fn kiro_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] 
       let prefix = js_json::utf16_units("Running: @stillfail/")
       if live_wire::u16_has_prefix(title, prefix) {
         let rest = u16_slice(title, prefix.length(), title.length())
-        let renamed = u16_concat(js_json::utf16_units("mcp__stillfail__"), rest)
+        let renamed = live_wire::u16_concat(js_json::utf16_units("mcp__stillfail__"), rest)
         return Some(with_field(u, "title", live_wire::jstr_u16(renamed)))
       }
       update
     }
     _ => update
   }
+}
+
+/// kiro.ts `KiroSession.heard`: whether a notification of Kiro CLI's says its config options changed
+/// (`config_option_update`: its model, its effort), which Node reads.
+pub fn kiro_tunes(message : Option[js_json::JValue]) -> Bool {
+  let update = live_wire::field(live_wire::field(message, "params"), "update")
+  live_wire::is_str(live_wire::field(message, "method"), "session/update") &&
+  live_wire::is_str(live_wire::field(update, "sessionUpdate"), "config_option_update")
 }
 
 /// hermes.ts `hermesUpdate`: Hermes' title is `<tool>: <its input>`, scoped MCP tool renamed.
@@ -582,7 +541,7 @@ pub fn hermes_update(update : Option[js_json::JValue]) -> Option[js_json::JValue
         name[scoped.length() + 8] == 0x5F &&
         name[scoped.length() + 9] == 0x5F {
           let rest = u16_slice(name, scoped.length() + 10, name.length())
-          name = u16_concat(js_json::utf16_units("mcp__stillfail__"), rest)
+          name = live_wire::u16_concat(js_json::utf16_units("mcp__stillfail__"), rest)
         }
       }
       Some(with_field(u, "title", live_wire::jstr_u16(name)))
@@ -637,7 +596,7 @@ pub fn notice_failure(said : String) -> Option[String] {
   if lower.starts_with("⚠ verification required") {
     return Some("auth")
   }
-  if lower.starts_with("⚠ individual quota reached") {
+  if lower.starts_with("⚠ individual quota reached") || lower.starts_with("⚠ third-party quota reached") {
     return Some(classify("agy", last))
   }
   if u[0] != 0x26A0 || text.contains("\n") {
@@ -672,16 +631,16 @@ fn error_text_u16_with(error : js_json::JValue, fmt_num : (Double) -> String) ->
   }
   let sep = js_json::utf16_units(": ")
   let data_u16 : Array[Int] = match live_wire::field(e, "data") {
-    Some(js_json::JValue::Str(d)) => u16_concat(sep, d)
+    Some(js_json::JValue::Str(d)) => live_wire::u16_concat(sep, d)
     d => {
       match (live_wire::str_u16(live_wire::field(d, "message")), live_wire::str_u16(live_wire::field(d, "details"))) {
-        (Some(m), _) => u16_concat(sep, m)
-        (None, Some(m)) => u16_concat(sep, m)
+        (Some(m), _) => live_wire::u16_concat(sep, m)
+        (None, Some(m)) => live_wire::u16_concat(sep, m)
         _ => []
       }
     }
   }
-  u16_concat(text_u16, data_u16)
+  live_wire::u16_concat(text_u16, data_u16)
 }
 
 /// Pure-Pion `acp_outcome` with custom number formatter.
@@ -768,7 +727,7 @@ pub fn Turn::of_json(v : Option[js_json::JValue]) -> Turn {
       for i in 0..<ids.length() {
         match ids[i] {
           js_json::JValue::Str(s) => {
-            if !u16_contains(steering, s) {
+            if !live_wire::u16_contains(steering, s) {
               steering.push(s)
             }
           }
@@ -1111,7 +1070,7 @@ pub fn Session::line_with(
   let meth = live_wire::field(m, "method")
   if live_wire::is_str(meth, "session/update") {
     self.update_with(live_wire::field(m, "params"), now, events, fmt_num)
-    return Said::{ events: events, node: false }
+    return Said::{ events: events, node: self.flavor == "kiro" && kiro_tunes(m) }
   }
   match meth {
     Some(_) => {
@@ -1129,7 +1088,7 @@ pub fn Session::line_with(
     Some(a) => a
     None => return Said::{ events: events, node: true }
   }
-  if u16_remove_first(self.turn.steering, answered) {
+  if live_wire::u16_remove_first(self.turn.steering, answered) {
     if self.turn.busy {
       self.live.background_open()
     }
@@ -1348,13 +1307,13 @@ fn Session::track_with(
     }
     _ => ()
   }
-  Some((id, call, is_failed, u16_join(parts, 0x0A)))
+  Some((id, call, is_failed, live_wire::u16_join(parts, 0x0A)))
 }
 
 fn Session::heard_said(self : Session, update : Option[js_json::JValue]) -> Unit {
   if live_wire::is_str(live_wire::field(update, "sessionUpdate"), "agent_message_chunk") {
     match live_wire::str_u16(live_wire::field(live_wire::field(update, "content"), "text")) {
-      Some(t) => self.said_last = u16_concat(self.said_last, t)
+      Some(t) => self.said_last = live_wire::u16_concat(self.said_last, t)
       None => ()
     }
   } else if turn_step(update) {
@@ -1387,7 +1346,7 @@ fn Session::take(
       None => ()
     }
     match self.said {
-      Some((was, prev)) => self.said = Some((was, u16_concat(prev, text)))
+      Some((was, prev)) => self.said = Some((was, live_wire::u16_concat(prev, text)))
       None => self.said = Some((t, text))
     }
     return
@@ -1473,9 +1432,9 @@ fn under_parent(
     Some(u) => u
     None => []
   }
-  let id = u16_concat(
-    u16_concat(js_json::utf16_units("sub:"), child),
-    u16_concat([0x3A], ev_id),
+  let id = live_wire::u16_concat(
+    live_wire::u16_concat(js_json::utf16_units("sub:"), child),
+    live_wire::u16_concat([0x3A], ev_id),
   )
   let e = with_field(event, "id", live_wire::jstr_u16(id))
   if kind != "start" {
@@ -1709,7 +1668,7 @@ pub fn Session::injected(
   if take_over {
     match self.turn.owner {
       Some(o) => {
-        if !u16_contains(self.turn.steering, o) {
+        if !live_wire::u16_contains(self.turn.steering, o) {
           self.turn.steering.push(o)
         }
       }
@@ -1717,7 +1676,7 @@ pub fn Session::injected(
     }
     self.turn.owner = Some(id)
   } else {
-    if !u16_contains(self.turn.steering, id) {
+    if !live_wire::u16_contains(self.turn.steering, id) {
       self.turn.steering.push(id)
     }
   }

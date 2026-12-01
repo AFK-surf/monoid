@@ -468,6 +468,52 @@ test("cursor_is_a_plan_alone_last_of_the_makers_and_runs_on_variables_by_hand_wh
   assert.ok(!flows.value(topic).groups.flatMap((g: J) => g.providers).some((p: J) => p.runtime === "cursor"));
 });
 
+test("kiro_asks_which_way_its_account_is_signed_in_to_and_signs_in_that_way", () => {
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  s.set(overview, { ok: { apiProviders: [{ id: "openai" }], updates: [{ id: "station" }, { id: "kiro", name: "Kiro", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "kiro" });
+  let view = flows.value(topic);
+  assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
+  // Its account is its plan, signed in to one of three ways: the same email another way is another account, so it asks.
+  assert.deepEqual([view.step, view.method, view.signIn, view.title], ["method", null, null, "连接 Kiro"]);
+  assert.deepEqual(view.choices, [
+    { id: "kiro-google", title: "Google 账号", hint: "用 Google 账号登录的 Kiro 账号" },
+    { id: "kiro-github", title: "GitHub 账号", hint: "用 GitHub 账号登录的 Kiro 账号" },
+    { id: "kiro-builder-id", title: "AWS Builder ID", hint: "用 AWS Builder ID 登录的 Kiro 账号。和同邮箱的 Google 登录不是同一个账号" },
+  ]);
+  for (const [method, provider] of [["kiro-google", "Google"], ["kiro-github", "GitHub"], ["kiro-builder-id", "AWS Builder ID"]]) {
+    flows.change(topic, 1, "edit", { method });
+    view = flows.value(topic);
+    assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
+    assert.deepEqual([view.step, view.method, view.title, view.signIn, view.install, view.usesLine], ["connect", method, "连接 Kiro", { runtime: "kiro", access: method, provider }, undefined, "添加后可用于：Kiro"]);
+    assert.throws(() => flows.begin(topic, 1));
+    // Back from it is back to its ways, then to the picker.
+    flows.change(topic, 1, "edit", { back: true });
+    assert.equal(flows.value(topic).step, "method");
+  }
+  // The plan alone names no way: asked still, never signed in to whichever its command would choose.
+  flows.change(topic, 1, "edit", { method: "plan" });
+  assert.deepEqual([flows.value(topic).step, flows.value(topic).signIn], ["method", null]);
+  flows.change(topic, 1, "edit", { back: true });
+  assert.equal(flows.value(topic).step, "pick");
+  // A station without it installs it first, whichever the way.
+  s.set(overview, { ok: { apiProviders: [], updates: [{ id: "station" }, { id: "kiro", name: "Kiro" }] } });
+  flows.change(topic, 1, "edit", { provider: "kiro" });
+  flows.change(topic, 1, "edit", { method: "kiro-google" });
+  view = flows.value(topic);
+  assert.deepEqual([view.step, view.signIn, view.install?.state], ["connect", null, "missing"]);
+  // Its variables by hand, as before.
+  flows.change(topic, 1, "edit", { provider: "env-kiro" });
+  assert.deepEqual(flows.begin(topic, 1), { runtime: "kiro", access: { kind: "env" } });
+  flows.finish(topic, 1, null);
+  // Another tile takes none of its ways.
+  s.set(overview, { ok: { apiProviders: [{ id: "openai" }], updates: [{ id: "station" }] } });
+  flows.change(topic, 1, "edit", { provider: "openai" });
+  flows.change(topic, 1, "edit", { method: "kiro-google" });
+  assert.equal(flows.value(topic).signIn, null);
+});
+
 test("devin_is_a_plan_alone_after_cursor_signed_in_with_a_code_and_runs_on_variables_by_hand_where_the_station_runs_it", () => {
   const { s, flows, topic } = flow();
   flows.change(topic, 1, "open", {});

@@ -528,3 +528,53 @@ test "connects_node: unified card hairlines fade smoothly on mouse hover and tou
   assert_eq(sl_sep_alpha_at(tf, fseps[0].0), rest_alpha, msg="touch release restores A|B")
   assert_eq(sl_sep_alpha_at(tf, fseps[1].0), rest_alpha, msg="touch release restores B|C")
 }
+
+///|
+test "connects_node: 390pt narrow row keeps primary name untruncated before truncating long team" {
+  let cft_item : Json = {
+    "station": "ws1/s1",
+    "stationName": "Willow",
+    "connect": {
+      "id": "c-cft",
+      "kind": "comma",
+      "name": "Comma for Teams",
+      "team": "Acme Org / Core Swarm",
+      "presence": "online",
+      "statusText": "在线",
+      "sessions": 3,
+      "runtimeText": "Claude Code",
+      "modelName": "Opus 5.5",
+      "bind": { "runtime": "claude", "model": "claude-opus-5-5" },
+      "modeShort": "多会话",
+      "modeText": "每个 thread 一个会话",
+    },
+  }
+  let avatar_long : Json = {
+    "station": "ws1/s1",
+    "stationName": "Willow",
+    "connect": {
+      "id": "c-avatar-long",
+      "kind": "slack",
+      "botImage": "https://app.still.fail/avatars/backend.webp",
+      "name": "Super-Long-Deployment-Monitor-Bot",
+      "team": "Acme Engineering Workspace",
+      "presence": "online",
+      "statusText": "在线",
+      "sessions": 12,
+      "runtimeText": "Claude Code",
+      "modelName": "Opus 5.5",
+      "bind": { "runtime": "claude", "model": "claude-opus-5-5" },
+      "modeShort": "多会话",
+      "modeText": "每个 thread 一个会话",
+    },
+  }
+  let t = cn_compact_tester([cft_item], w=390.0, h=844.0, platform=2)
+  assert_eq(t.audit(), [], msg="390pt CFT row audit failed")
+  let words = t.words().map(fn(w) { w.0 })
+  assert_true(
+    words.contains("Comma for Teams"),
+    msg="expected full primary title 'Comma for Teams' on 390pt, got " + words.join(" | "),
+  )
+  let t_av = cn_compact_tester([avatar_long], w=320.0, h=640.0, platform=2)
+  assert_eq(t_av.audit(), [], msg="320pt avatar+long-name row audit failed")
+}

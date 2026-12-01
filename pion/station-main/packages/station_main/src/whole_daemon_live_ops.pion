@@ -446,11 +446,11 @@ fn start_async_http_stream(
   tok_read : Int = LIVE_OP_TOK_HTTP_READ,
 ) -> AsyncAdminHttpState {
   let eff_tok_open = match op {
-    AsyncAdminOpKind::UpdatesInstall(_, _, _) => W17E4D_TOK_UPDATE_FEED_OPEN
+    AsyncAdminOpKind::UpdatesInstall(_, _, _) => UPD_RESTORE_TOK_UPDATE_FEED_OPEN
     _ => tok_open
   }
   let eff_tok_read = match op {
-    AsyncAdminOpKind::UpdatesInstall(_, _, _) => W17E4D_TOK_UPDATE_FEED_READ
+    AsyncAdminOpKind::UpdatesInstall(_, _, _) => UPD_RESTORE_TOK_UPDATE_FEED_READ
     _ => tok_read
   }
   let call_id = ctx.mux_role.call_async_raw(
@@ -1600,36 +1600,6 @@ fn live_unwait_claude_probe(st : WholeRuntimeState, pid : String, sid : Int64) -
   }
 }
 
-/// What `claude -p` told of its account's allowance as a turn on profile `pid` ran (its `rate_limit_event`'s
-/// `rate_limit_info`): the allowance of a local login that cannot ask it (`claude setup-token`'s), kept as read now
-/// (Node `claudeRateLimit`). Any other login's is asked as ever, and a borrowed one's is its host's.
-pub fn live_claude_rate_limit(ctx : DaemonCtx, st : WholeRuntimeState, pid : String, info : base_codec::Json) -> Unit {
-  let entry = match live_find_profile_by_id(ctx.config_file.raw(), pid) {
-    Some(e) => e
-    None => return
-  }
-  let creds = fn() -> Option[String] {
-    live_read_cred_file_capped(nodepath::join(ctx.sep, [live_profile_home_path(ctx, entry, pid), ".credentials.json"]))
-  }
-  if !station_whole::claude_rate_limit_told_here(entry, creds) {
-    return
-  }
-  let generation = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
-  let told_by = st.claude_tokens.told_by(pid)
-  let now_w = host_shim::wall_ms()
-  let told = match station_whole::claude_rate_limit_kept(info, station_whole::load_profile_quota_sql(st.core.store, pid), told_by == generation, now_w) {
-    Some(q) => q
-    None => return
-  }
-  // (a newer sequence: a read of it still on its way answers with this one, live_can_apply_quota_seq; a probe on its
-  // way is not kept over it, `ClaudeTokenQuotas::told`)
-  let req_seq = live_next_quota_seq(st, pid)
-  match live_save_quota_or_err(st, pid, told, now_w, req_seq) {
-    Ok(_) => st.claude_tokens.told(pid, generation)
-    Err(_) => ()
-  }
-}
-
 /// Start the non-blocking token check of `POST /profiles/claude-token` (`give_to == None`) or
 /// `POST /profiles/:id/login-token` (`Some(entry)`): everything that needs no network is refused first.
 fn live_start_claude_token_check(
@@ -2195,8 +2165,8 @@ pub fn try_intercept_async_admin_op(
       _ => return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.updates.codexRepairUnavailable"))))
     }
     if st.core.updates.station.updating.is_some()
-    || st.w17e4d.rollback_job.is_some()
-    || st.w17e4d.following_update_at.is_some() {
+    || st.updates_restore.rollback_job.is_some()
+    || st.updates_restore.following_update_at.is_some() {
       return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.updates.alreadyUpdating"))))
     }
     for i in 0..<st.core.updates.runtimes.length() {
@@ -2213,7 +2183,7 @@ pub fn try_intercept_async_admin_op(
     }
     let lang_code = lang.installer_code()
     // Pre-check bundled installer BEFORE any network download (1:1 with Node `release.ts:168-169`).
-    if w17e4d_bundled_installer_path(ctx.ops_fs, ctx.args.app, lang_code, ctx.sep).is_none() {
+    if upd_restore_bundled_installer_path(ctx.ops_fs, ctx.args.app, lang_code, ctx.sep).is_none() {
       return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.updates.noInstaller"))))
     }
     if st.core.updates.station.version is None {
@@ -2225,7 +2195,7 @@ pub fn try_intercept_async_admin_op(
       }
     }
     let ch = resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
-    let base_url = match w17e4d_release_base_url(station_sys::env_get("STILLFAIL_RELEASE_URL"), ctx.cloud.state) {
+    let base_url = match upd_restore_release_base_url(station_sys::env_get("STILLFAIL_RELEASE_URL"), ctx.cloud.state) {
       Some(b) => b
       None => return Some(Err(station_api::json_error(404, "station is not enrolled in a release feed")))
     }
@@ -2697,9 +2667,9 @@ fn complete_async_admin_op(
               base_codec::JsonParseResult::Ok(feed_j) => {
                 match station_cli::verify_feed(feed_j, live_trusted_release_keys(), verify_fn=st.core.api.auth_policy.verify_fn) {
                   Ok(rel) => {
-                    match w17e4d_release_base_url(station_sys::env_get("STILLFAIL_RELEASE_URL"), ctx.cloud.state) {
-                      Some(base_u) => w17e4d_reconcile_wait_and_auto(ctx, st, Some((req_ch, base_u, rel)))
-                      None => w17e4d_reconcile_wait_and_auto(ctx, st, None)
+                    match upd_restore_release_base_url(station_sys::env_get("STILLFAIL_RELEASE_URL"), ctx.cloud.state) {
+                      Some(base_u) => upd_restore_reconcile_wait_and_auto(ctx, st, Some((req_ch, base_u, rel)))
+                      None => upd_restore_reconcile_wait_and_auto(ctx, st, None)
                     }
                   }
                   Err(_) => ()
@@ -2777,7 +2747,7 @@ fn complete_async_admin_op(
         Some(app_dir) => station_cli::read_override(ctx.ops_fs, app_dir, sep=ctx.sep)
         None => None
       }
-      match w17e4d_check_update_allowed(rel, cur_build, req_ch, installed_ch, ov_meta, is_rollback) {
+      match upd_restore_check_update_allowed(rel, cur_build, req_ch, installed_ch, ov_meta, is_rollback) {
         Ok(_) => ()
         Err(msg) => {
           st.core.updates.station.updating = None
@@ -2793,7 +2763,7 @@ fn complete_async_admin_op(
         }
       }
       let lang_code = state.lang.installer_code()
-      let installer_src = match w17e4d_bundled_installer_path(ctx.ops_fs, ctx.args.app, lang_code, ctx.sep) {
+      let installer_src = match upd_restore_bundled_installer_path(ctx.ops_fs, ctx.args.app, lang_code, ctx.sep) {
         Some(p) => p
         None => {
           st.core.updates.station.updating = None
@@ -2801,11 +2771,11 @@ fn complete_async_admin_op(
         }
       }
       if is_rollback {
-        let archive_url = w17e4d_archive_url(base_url, req_ch, rel, build, plat, true)
-        let held_left = w17e4d_hold_auto_for_rollback(ctx, st.core.updates.station.version)
+        let archive_url = upd_restore_archive_url(base_url, req_ch, rel, build, plat, true)
+        let held_left = upd_restore_hold_auto_for_rollback(ctx, st.core.updates.station.version)
         match start_rollback_archive_job(ctx, st, rel, build, req_ch, base_url, archive_url, installer_src, lang_code, held_left) {
           Err(msg) => {
-            w17e4d_restore_held_auto(ctx, held_left)
+            upd_restore_restore_held_auto(ctx, held_left)
             st.core.updates.station.updating = None
             return Some(finish_idem_claim(st, state, station_api::json_error(500, msg)))
           }
@@ -2818,7 +2788,7 @@ fn complete_async_admin_op(
         }
       } else {
         // Forward update: launch detached `<data>/run/install.sh` directly (1:1 with Node `updates.ts:1598`).
-        match w17e4d_launch_detached_installer(ctx, st, installer_src, rel, build, req_ch, base_url, lang_code, None) {
+        match upd_restore_launch_detached_installer(ctx, st, installer_src, rel, build, req_ch, base_url, lang_code, None) {
           Err(msg) => {
             st.core.updates.station.updating = None
             return Some(finish_idem_claim(st, state, station_api::json_error(500, msg)))
@@ -3480,14 +3450,17 @@ fn complete_async_admin_op(
         if outcome == "reset" || (outcome == "alreadyRedeemed" && quota_ok_and_all_under_100) {
           let blocked = station_whole::find_quota_blocked_sessions_sql(st.core.store, profile_id)
           for bi in 0..<blocked.length() {
-            let (skey, srt) = blocked[bi]
-            match st.core.agents.hub.actors.get(skey) {
-              Some(a) if a.is_busy() => continue
-              _ => ()
+            let (skey, _srt) = blocked[bi]
+            if st.sessions_host.is_session_busy(skey) {
+              continue
             }
-            let eff_rt = if srt.length() > 0 { srt } else { rt }
-            let actor = st.core.agents.hub.ensure_actor(skey, eff_rt)
-            actor.enqueue_internal_notice(station_drivers::GO_ON_AFTER_REFILL)
+            st.sessions_host.notify_session(
+              ctx,
+              st,
+              skey,
+              station_drivers::GO_ON_AFTER_REFILL,
+              fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { match r { Err(e) => ctx.log("[sessions-host] quota refill notify_session failed: " + e.message), Ok(_) => () } },
+            )
             match st.core.api.hooks.on_session_changed {
               Some(f) => f(skey)
               None => ()

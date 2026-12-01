@@ -316,6 +316,14 @@ pub fn kiro_update(update : J?) -> J? {
 }
 
 ///|
+/// kiro.ts `KiroSession.heard`: whether a notification of Kiro CLI's says its config options changed
+/// (`config_option_update`: its model, its effort), which Node reads.
+pub fn kiro_tunes(message : J?) -> Bool {
+  is_str(field(message, "method"), "session/update") &&
+  is_str(field(field(field(message, "params"), "update"), "sessionUpdate"), "config_option_update")
+}
+
+///|
 /// hermes.ts `hermesUpdate`: Hermes' title is `<tool>: <its input>`, named by the tool alone, an editor's scoped name of
 /// the station's tools (mcp__editor_stillfail_<8 hex>__) as theirs.
 pub fn hermes_update(update : J?) -> J? {
@@ -393,7 +401,8 @@ pub fn notice_failure(said : String) -> String? {
   if lower.has_prefix("\u{26a0} verification required") {
     return Some("auth")
   }
-  if lower.has_prefix("\u{26a0} individual quota reached") {
+  if lower.has_prefix("\u{26a0} individual quota reached") ||
+    lower.has_prefix("\u{26a0} third-party quota reached") {
     // (agy.ts `AGY_QUOTA_REACHED`: its spent quota, even after the turn's own text)
     return Some(classify("agy", last))
   }
@@ -730,7 +739,7 @@ pub fn Session::line(self : Session, message : J, now : () -> Double) -> Said {
   let meth = field(m, "method")
   if is_str(meth, "session/update") {
     self.update(field(m, "params"), now, events)
-    return { events, node: false }
+    return { events, node: self.flavor == "kiro" && kiro_tunes(m) }
   }
   if meth is Some(_) {
     // (a permission asked or another request of its own: Node answers it)

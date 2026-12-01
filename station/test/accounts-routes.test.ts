@@ -2541,3 +2541,71 @@ test("sharedAdded checks newly borrowed keyed and subscription profiles without 
     await t.close();
   }
 });
+
+test("what a profile can decide with is probed once for its key, not on every check or start", async () => {
+  let probes = 0;
+  let checked: { state: string; models: string[] | null } = { state: "ok", models: ["deepseek-v4-flash", "deepseek-v4-pro"] };
+  const discover: AccountsDeps["discover"] = async (profile, check) => {
+    probes++;
+    if (check.state === "failed") return { state: "unavailable", detail: "", reason: "signed_out", model: null, provider: null, models: [], fingerprint: fingerprint(profile) };
+    return { state: "ready", detail: "", reason: "found", model: "deepseek-v4-flash", provider: "chat_logprobs", models: ["deepseek-v4-flash"], fingerprint: fingerprint(profile) };
+  };
+  const check: AccountsDeps["check"] = async () => ({ state: checked.state, detail: "fake", models: checked.models === null ? null : [...checked.models], checkedAt: Date.now() });
+  const store = Store.open(":memory:", null);
+  const t = await rig({ store, discover, check });
+  let again: Awaited<ReturnType<typeof rig>> | undefined;
+  try {
+    await t.accounts.check("cc");
+    await t.accounts.check("cc");
+    assert.equal(probes, 1, "checked again with the same key: what was found is kept");
+    assert.equal(t.view("cc")!.check.decision.state, "ready");
+    checked = { state: "ok", models: null };
+    await t.accounts.check("cc");
+    assert.equal(probes, 1, "a list not read this time keeps it");
+    checked = { state: "ok", models: ["deepseek-v4-pro"] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 2, "the provider lists other models: probed again");
+    // An aggregator's list: past the models a discovery tries, what it adds or drops changes nothing.
+    const flash = Array.from({ length: 8 }, (_, i) => `flash-${i}`);
+    checked = { state: "ok", models: ["deepseek-v4-pro", ...flash] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 3, "the models tried first changed: probed again");
+    checked = { state: "ok", models: ["deepseek-v4-pro", ...flash, "flash-0", "glm-5-thinking"] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 3, "one added past them, and a duplicate, are not");
+    checked = { state: "ok", models: ["deepseek-v4-pro"] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 4);
+    assert.equal((await t.call("POST", "/automatic-decisions/refresh"))[0], 200);
+    assert.equal(probes, 6, "a manager asking probes every profile again");
+    checked = { state: "failed", models: null };
+    await t.accounts.check("cc");
+    assert.equal(probes, 7);
+    assert.equal(t.view("cc")!.check.decision.reason, "signed_out");
+    checked = { state: "ok", models: ["deepseek-v4-pro"] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 8, "working again: probed again");
+    assert.equal(t.view("cc")!.check.decision.state, "ready");
+    // One kept from before `reason` (a sign-out's, maybe) is found again once.
+    const old = store.profileStatus().get("cc")!.check as any;
+    const { reason: _reason, ...noReason } = old.decision;
+    store.setProfileCheck("cc", { ...old, decision: noReason });
+    await t.close();
+    // Started again on the same data: what the last run found stands.
+    again = await rig({ data: t.data, store, discover, check });
+    await again.accounts.check("cx");
+    assert.equal(probes, 8, "a start does not probe again");
+    await again.accounts.check("cc");
+    assert.equal(probes, 9, "one from before reason is probed again");
+    await again.accounts.check("cc");
+    assert.equal(probes, 9, "and not after that");
+    // An edited profile is checked by the route in the background, and probed again there once.
+    await again.call("PUT", "/profiles/cc", { models: ["other"] });
+    await until(() => probes === 10 && again!.view("cc")?.check?.decision?.state === "ready", "the edited profile probed again and kept");
+    await again.accounts.check("cc");
+    assert.equal(probes, 10);
+  } finally {
+    await again?.close();
+    await t.close();
+  }
+});

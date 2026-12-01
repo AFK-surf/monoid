@@ -152,6 +152,7 @@ type Asked = {
 /// A read's answer: its text, or its bytes as the MoonBit reader gave them (never decoded where they are only passed on:
 /// `readBytes`).
 type Text = string | Buffer;
+type InFlightRead = { promise: Promise<Text>; controller: AbortController; waiters: number };
 
 /// A line of reads and the readers that answer it, at most `size` of them, the first read first. `room`: bulk reads leave
 /// one of them for a chat read (what devices ask).
@@ -167,6 +168,9 @@ const CHECKPOINT_MS = 2_000;
 /// of its own (`log`). In line behind reads, a checkpoint may wait as the log grows until the main connection writes it
 /// at its next commit (store.ts WAL_PAGES); on a device reader it can hold up interactive reads while reaching disk.
 const CHECKPOINT = "checkpoint";
+/// Live transcript tail reads (`sessions/live.ts`, stateless ~1–7 ms reads): kept on their own line (`tail`) so slow
+/// `timeline` pages and cold `transcriptState` scans on `pages` never head-of-line block them.
+const TAIL_READ = "tailRead";
 const cancelled = () => new HttpError(503, "read cancelled");
 /// The scoped reads on the path to showing a chat, and those a device's lists are made of, each of a few rows and the
 /// statistics kept of them (the sidebar, a session's detail and summary, a chat's latest messages). Other page reads,
@@ -205,11 +209,9 @@ function filling(op: string, args: unknown): boolean {
 const PAGES = new Set(["timeline", "machineSessions"]);
 /// A session's history, read by the MoonBit reader (station/mb src/history's transcripts.mbt) where its program is
 /// there, on the pages' readers still: both its pages and where its reading stands (`transcriptState`, its live view's
-/// start), so that each reads on from what the reader it was read in last keeps (`homes`); and what a watched transcript
-/// gains (`tailRead`, sessions/live.ts), a file read as theirs are: on the readers of the database's reads, one bulk
-/// slot among every bulk read, 34 of them queued up to 5 s at once on a busy station and the reads behind them too
-/// (mm2, 2026-11-23).
-const HISTORY = new Set(["timeline", "transcriptState", "tailRead"]);
+/// start), so that each reads on from what the reader it was read in last keeps (`homes`). Live tail reads (`tailRead`)
+/// run on their own `tail` line so they are never queued behind slow history scans.
+const HISTORY = new Set(["timeline", "transcriptState"]);
 /// The reads the MoonBit reader answers itself (station/mb src/readops), on readers of their own (`moved`): with HISTORY
 /// and the checkpoint, every read there is.
 const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "sessionPlace", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds"]);
@@ -253,6 +255,8 @@ export class Readers {
   /// (read/transcripts.ts), megabytes of a long transcript, seconds from a disk short of memory; in line with what
   /// devices ask, the sidebar and a chat opened waited 20 s and more behind them on a station (2026-11-03).
   private pages: Line;
+  /// Live transcript tail reads (`TAIL_READ`), isolated from `pages` so slow `timeline`/`transcriptState` never block them.
+  private readonly tail: Line;
   private told: Line;
   /// The store's log written into the database (CHECKPOINT), by a reader of its own.
   private log: Line;
@@ -293,7 +297,11 @@ export class Readers {
   private again = false;
   /// Concurrent `openJobs` reads for the same `(workspace, home, chats, lang)` share one reader execution; cleared on
   /// every store write (`checkpointSoon`) so reads after a write never join an earlier snapshot.
-  private inFlightOpenJobs = new Map<string, { promise: Promise<Text>; controller: AbortController; waiters: number }>();
+  private inFlightOpenJobs = new Map<string, InFlightRead>();
+  /// Concurrent `timeline` reads for the same `(background, key, before, limit, from, to, after, brief, lang)` share
+  /// one reader execution; not cleared on `checkpointSoon()` because transcripts live on disk and entries are removed
+  /// once settled.
+  private inFlightTimeline = new Map<string, InFlightRead>();
   /// The station's data directory, whose database they read.
   readonly data: string;
   /// What answers in a program's place: a test's reference (test/reference.ts).
@@ -338,6 +346,8 @@ export class Readers {
     this.asked = { told: false, size, room: true, slots: [], waiting: [] };
     // Two: one a background page (a history brought on, a stretch filled) may hold, one left for a page someone waits on.
     this.pages = { told: false, size: 2, room: false, slots: [], waiting: [] };
+    // Two lazy, idle-reclaimed slots: an occasional slow tailRead must not stall other active live streams.
+    this.tail = { told: true, size: 2, room: false, slots: [], waiting: [] };
     this.told = { told: true, size: tellers, room: false, slots: [], waiting: [] };
     this.log = { told: true, size: 1, room: false, slots: [], waiting: [] };
     this.moved = { told: false, size, room: true, slots: [], waiting: [] };
@@ -370,7 +380,7 @@ export class Readers {
   /// In-flight slots finish cleanly; once idle they will be retired on the next pump before serving new reads.
   retireMismatchedIdle(targetLine?: Line): number {
     if (this.closed || this.#explicitOverride || this.reference !== undefined) return 0;
-    const lines = targetLine !== undefined ? [targetLine] : [this.asked, this.told, this.pages, this.log, this.moved];
+    const lines = targetLine !== undefined ? [targetLine] : [this.asked, this.told, this.pages, this.tail, this.log, this.moved];
     if (!lines.some((line) => line.slots.some((s) => s.held === null && !s.retiring))) return 0;
     const config = typeof this.backfill.readers === "function" ? this.backfill.readers() : this.backfill.readers;
     // Optimistically pass `hasPionBinary: true` to stay disk-free here; if the Pion binary is
@@ -467,7 +477,7 @@ export class Readers {
         const ms = wall.now() - (slot.spawnedAt ?? begun);
         const engine = slotEngine();
         const ready = answer.ready !== null && typeof answer.ready === "object" ? (answer.ready as Record<string, unknown>) : null;
-        if (ms >= 1_000) log.warn("readers", "a reader started slowly", { ...(engine !== null ? { engine } : {}), mode: "data", ms, line: line === this.asked ? "asked" : line === this.pages ? "pages" : line === this.log ? "log" : line === this.moved ? "moved" : "told", ...(ready ?? {}) });
+        if (ms >= 1_000) log.warn("readers", "a reader started slowly", { ...(engine !== null ? { engine } : {}), mode: "data", ms, line: line === this.asked ? "asked" : line === this.pages ? "pages" : line === this.tail ? "tail" : line === this.log ? "log" : line === this.moved ? "moved" : "told", ...(ready ?? {}) });
         return;
       }
       // An abandoned read may finish while its reader is being stopped. Do not give that reader another read until it exits.
@@ -601,42 +611,28 @@ export class Readers {
     if (op === "recentChatList") return this.recentChatRead(args, lang, told, signal);
     if (op === "sessions") return this.sessionListRead(args, lang, told, background, signal);
     if (op === "openJobs" && !told && !background) return this.openJobsRead(args, lang, signal);
-    return this.saidRead(op, args, lang, told, background || filling(op, args), signal);
+    const bg = background || filling(op, args);
+    if (op === "timeline" && !told) return this.timelineRead(args, lang, bg, signal);
+    return this.saidRead(op, args, lang, told, bg, signal);
   }
 
-  private openJobsRead(args: unknown, lang: Ask["lang"], signal?: AbortSignal): Promise<Text> {
+  private coalesce(inFlight: Map<string, InFlightRead>, key: string, run: (signal: AbortSignal) => Promise<Text>, signal?: AbortSignal): Promise<Text> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
     if (signal?.aborted) return Promise.reject(cancelled());
-    const a = args !== null && typeof args === "object" ? (args as { viewer?: unknown; chats?: unknown }) : null;
-    const rawViewer = a?.viewer;
-    if (rawViewer === null || rawViewer === undefined || typeof rawViewer !== "object" || Array.isArray(rawViewer)) {
-      return this.saidRead("openJobs", args, lang, false, false, signal);
-    }
-    const viewer = rawViewer as { workspace?: unknown; home?: unknown };
-    if (viewer.workspace !== undefined && viewer.workspace !== null && typeof viewer.workspace !== "string") {
-      return this.saidRead("openJobs", args, lang, false, false, signal);
-    }
-    if (viewer.home !== undefined && typeof viewer.home !== "boolean") {
-      return this.saidRead("openJobs", args, lang, false, false, signal);
-    }
-    const chats = a!.chats !== false;
-    const wsKey = typeof viewer.workspace === "string" ? `s:${viewer.workspace}` : "n";
-    const home = viewer.home !== false;
-    const key = `${chats ? "1" : "0"}\0${home ? "1" : "0"}\0${chats ? installerLang(lang) : ""}\0${wsKey}`;
-    let entry = this.inFlightOpenJobs.get(key);
+    let entry = inFlight.get(key);
     if (entry === undefined) {
       const controller = new AbortController();
-      const created: { promise: Promise<Text>; controller: AbortController; waiters: number } = {
+      const created: InFlightRead = {
         promise: null!,
         controller,
         waiters: 0,
       };
-      const promise = this.saidRead("openJobs", args, lang, false, false, controller.signal).finally(() => {
-        if (this.inFlightOpenJobs.get(key) === created) this.inFlightOpenJobs.delete(key);
+      const promise = run(controller.signal).finally(() => {
+        if (inFlight.get(key) === created) inFlight.delete(key);
       });
       promise.catch(() => {});
       created.promise = promise;
-      this.inFlightOpenJobs.set(key, created);
+      inFlight.set(key, created);
       entry = created;
     }
     entry.waiters++;
@@ -648,7 +644,7 @@ export class Readers {
         settled = true;
         shared.waiters--;
         if (shared.waiters === 0) {
-          if (this.inFlightOpenJobs.get(key) === shared) this.inFlightOpenJobs.delete(key);
+          if (inFlight.get(key) === shared) inFlight.delete(key);
           shared.controller.abort();
         }
         reject(cancelled());
@@ -671,6 +667,64 @@ export class Readers {
         },
       );
     });
+  }
+
+  private openJobsRead(args: unknown, lang: Ask["lang"], signal?: AbortSignal): Promise<Text> {
+    if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
+    if (signal?.aborted) return Promise.reject(cancelled());
+    const a = args !== null && typeof args === "object" ? (args as { viewer?: unknown; chats?: unknown }) : null;
+    const rawViewer = a?.viewer;
+    if (rawViewer === null || rawViewer === undefined || typeof rawViewer !== "object" || Array.isArray(rawViewer)) {
+      return this.saidRead("openJobs", args, lang, false, false, signal);
+    }
+    const viewer = rawViewer as { workspace?: unknown; home?: unknown };
+    if (viewer.workspace !== undefined && viewer.workspace !== null && typeof viewer.workspace !== "string") {
+      return this.saidRead("openJobs", args, lang, false, false, signal);
+    }
+    if (viewer.home !== undefined && typeof viewer.home !== "boolean") {
+      return this.saidRead("openJobs", args, lang, false, false, signal);
+    }
+    const chats = a!.chats !== false;
+    const wsKey = typeof viewer.workspace === "string" ? `s:${viewer.workspace}` : "n";
+    const home = viewer.home !== false;
+    const key = `${chats ? "1" : "0"}\0${home ? "1" : "0"}\0${chats ? installerLang(lang) : ""}\0${wsKey}`;
+    return this.coalesce(this.inFlightOpenJobs, key, (sharedSignal) => this.saidRead("openJobs", args, lang, false, false, sharedSignal), signal);
+  }
+
+  private timelineRead(args: unknown, lang: Ask["lang"], background: boolean, signal?: AbortSignal): Promise<Text> {
+    if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
+    if (signal?.aborted) return Promise.reject(cancelled());
+    if (args === null || typeof args !== "object" || Array.isArray(args)) {
+      return this.saidRead("timeline", args, lang, false, background, signal);
+    }
+    const a = args as { key?: unknown; before?: unknown; limit?: unknown; from?: unknown; to?: unknown; after?: unknown; brief?: unknown; lang?: unknown };
+    const isOptStr = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
+    if (
+      typeof a.key !== "string" ||
+      !isOptStr(a.before) ||
+      !isOptStr(a.limit) ||
+      !isOptStr(a.from) ||
+      !isOptStr(a.to) ||
+      !isOptStr(a.after) ||
+      !isOptStr(a.brief) ||
+      !isOptStr(a.lang)
+    ) {
+      return this.saidRead("timeline", args, lang, false, background, signal);
+    }
+    const opt = (v: string | undefined) => (v === undefined ? "u" : `s:${v}`);
+    const resolvedLang = typeof a.lang === "string" ? installerLang(langOf(a.lang)) : installerLang(lang);
+    const key = JSON.stringify([
+      background ? "1" : "0",
+      a.key,
+      opt(a.before),
+      opt(a.limit),
+      opt(a.from),
+      opt(a.to),
+      opt(a.after),
+      opt(a.brief),
+      resolvedLang,
+    ]);
+    return this.coalesce(this.inFlightTimeline, key, (sharedSignal) => this.saidRead("timeline", args, lang, false, background, sharedSignal), signal);
   }
 
   /// Prepare the same old-chat boundary for a sidebar read or the auto-archive check; concurrent requests share work.
@@ -1012,16 +1066,17 @@ export class Readers {
   private enqueue(op: string, args: unknown, lang: Ask["lang"], told: boolean, first = false, background = false, signal?: AbortSignal): Promise<Text> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
     if (signal?.aborted) return Promise.reject(cancelled());
+    const tail = op === TAIL_READ;
     const history = this.mbReader !== null && HISTORY.has(op);
-    if (this.mbReader !== null && op !== CHECKPOINT && !history && !MOVED.has(op)) return Promise.reject(new HttpError(500, `no read ${op}`));
-    // (a test's reference: on the lines of before, what is told on its own, the pages', the rest)
-    const line = op === CHECKPOINT ? this.log : history ? this.pages : this.mbReader !== null ? this.moved : told ? this.told : PAGES.has(op) ? this.pages : this.asked;
+    if (this.mbReader !== null && op !== CHECKPOINT && !tail && !history && !MOVED.has(op)) return Promise.reject(new HttpError(500, `no read ${op}`));
+    // (a test's reference: on the lines of before, what is told on its own, the pages', the tail's, the rest)
+    const line = op === CHECKPOINT ? this.log : tail ? this.tail : history ? this.pages : this.mbReader !== null ? this.moved : told ? this.told : PAGES.has(op) ? this.pages : this.asked;
     // A session's history read where it was read before: that reader keeps where its reading stands in memory, another
     // reads it from disk (read/transcripts.ts).
     const session = (op === "timeline" || op === "transcriptState") && typeof (args as { key?: unknown })?.key === "string" ? (args as { key: string }).key : null;
     const home = session !== null ? this.homes.get(session) : undefined;
     const argLang = (args as { lang?: unknown })?.lang;
-    const given = history ? args
+    const given = history || tail ? args
       : line !== this.moved ? args
       : MACHINE.has(op) ? { ...(args as object), ...(typeof argLang === "string" ? { lang: installerLang(langOf(argLang)) } : {}), roots: machineRoots() }
       : op === "sessionPlace" ? placeOf(args)
@@ -1159,7 +1214,7 @@ export class Readers {
   trimIdle(): number {
     if (this.closed) return 0;
     let trimmed = 0;
-    for (const line of this.mbReader !== null ? [this.asked, this.told, this.pages, this.log, this.moved] : [this.pages, this.log, this.moved]) {
+    for (const line of this.mbReader !== null ? [this.asked, this.told, this.pages, this.tail, this.log, this.moved] : [this.pages, this.tail, this.log, this.moved]) {
       if (line.waiting.length > 0) continue;
       for (const slot of line.slots.filter((s) => s.held === null && !s.retiring)) {
         slot.idle?.();
@@ -1191,12 +1246,13 @@ export class Readers {
 
   /// Each running reader's JS heap in use, in bytes (for the memory log).
   heaps(): Promise<number[]> {
-    return Promise.all([...this.asked.slots, ...this.told.slots, ...this.log.slots, ...this.pages.slots, ...this.moved.slots].map((s) => s.worker.getHeapStatistics().then((h) => h.used_heap_size, () => 0)));
+    return Promise.all([...this.asked.slots, ...this.told.slots, ...this.log.slots, ...this.pages.slots, ...this.tail.slots, ...this.moved.slots].map((s) => s.worker.getHeapStatistics().then((h) => h.used_heap_size, () => 0)));
   }
 
   close() {
     this.closed = true;
     this.inFlightOpenJobs.clear();
+    this.inFlightTimeline.clear();
     if (this.minutes !== null) void this.minutes.close();
     if (this.outflowChats !== null) void this.outflowChats.close();
     if (this.said !== null) void this.said.close();
@@ -1218,7 +1274,7 @@ export class Readers {
     if (this.closedCards !== null) void this.closedCards.close();
     if (this.peopleSince !== null) void this.peopleSince.close();
     if (this.ccIndex !== null) void this.ccIndex.close();
-    for (const line of [this.asked, this.told, this.log, this.pages, this.moved]) {
+    for (const line of [this.asked, this.told, this.log, this.pages, this.tail, this.moved]) {
       for (const asked of line.waiting.splice(0)) asked.reject(new HttpError(502, "station stopping"));
       for (const { worker } of line.slots) void worker.terminate();
     }

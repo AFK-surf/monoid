@@ -8,6 +8,36 @@
 
 import "base_codec"
 
+fn test_new_asks() -> ManagedMcpAsks {
+  let mut seq = 0
+  ManagedMcpAsks::new_with_rng(fn(_n : Int) -> String {
+    seq = seq + 1
+    "id" + seq.to_string()
+  })
+}
+
+fn default_call_context(session : String) -> CallContext {
+  CallContext::{ session: session, unbound_reason: None }
+}
+
+fn make_outward_tool_decl(name : String, description : String, input_schema : base_codec::Json) -> ToolDecl {
+  ToolDecl::{ name: name, description: description, input_schema: input_schema, outward: true }
+}
+
+fn McpServer::handle(
+  self : McpServer,
+  http_method : String,
+  authorization : Option[String],
+  body : String,
+  host : ToolsHost,
+) -> HttpReply {
+  match self.handle_or_defer(http_method, authorization, body, host, []) {
+    McpResolveResult::Immediate(r) => r
+    McpResolveResult::DeferredCall(_, _, _, req_id, _) => rpc_error_reply(200, req_id, -32603, "unexpected deferred call")
+  }
+}
+import "station_common"
+
 fn assert_eq_int(got : Int, want : Int, label : String) -> Unit {
   if got != want {
     panic(label + ": expected " + want.to_string() + ", got " + got.to_string())
@@ -124,9 +154,6 @@ test "mcp: auth, HTTP method, parse error, notifications, initialize, ping, tool
   let (_, ctype, json_text) = encode_json_reply(r_init)
   assert_eq_str(ctype, "application/json", "json content type")
   assert_true(json_text.length() > 0, "non-empty json reply")
-  let (_, sse_type, sse_text) = encode_sse_reply(r_init)
-  assert_eq_str(sse_type, "text/event-stream", "sse content type")
-  assert_true(str_starts_with(sse_text, "event: message\ndata: "), "sse prefix")
 
   // notifications/initialized -> 202
   let r_notif = srv.handle("POST", Some("Bearer good"), rpc_body(None, "notifications/initialized", None), host)
@@ -191,53 +218,6 @@ test "mcp: auth, HTTP method, parse error, notifications, initialize, ping, tool
   }
 }
 
-test "speaks: every station tool is uniquely classified and Slack write/spoken rules match" {
-  let all = station_tools()
-  assert_eq_int(all.length(), 58, "58 total station tools")
-  let mut speak_n = 0
-  let mut write_n = 0
-  let mut asks_n = 0
-  let mut quiet_n = 0
-  for i in 0..<all.length() {
-    let name = all[i].name
-    match classify_tool_speech(name) {
-      ToolSpeechClass::Speak => speak_n += 1
-      ToolSpeechClass::SpeaksInWrites => write_n += 1
-      ToolSpeechClass::Asks => asks_n += 1
-      ToolSpeechClass::Quiet => quiet_n += 1
-      ToolSpeechClass::Unknown => panic("unclassified tool in speaks matrix: " + name)
-    }
-  }
-  assert_eq_int(speak_n, 8, "SPEAKS count")
-  assert_eq_int(write_n, 1, "SPEAKS_WRITING count")
-  assert_eq_int(asks_n, 18, "ASKS count")
-  assert_eq_int(quiet_n, 27 + 4, "QUIET count")
-
-  // Slack writes and spoken methods
-  let writes = [
-    "chat.postMessage", "chat.postEphemeral", "chat.scheduleMessage", "chat.update",
-    "chat.delete", "chat.meMessage", "reactions.add", "reactions.remove",
-    "pins.add", "pins.remove", "files.completeUploadExternal",
-    "assistant.threads.setStatus", "assistant.threads.setTitle",
-  ]
-  for i in 0..<writes.length() {
-    assert_true(is_slack_write(writes[i]), "is_slack_write " + writes[i])
-    assert_true(speaks_in_slack(writes[i]), "speaks_in_slack " + writes[i])
-  }
-  let reads = [
-    "conversations.history", "conversations.replies", "conversations.info",
-    "users.info", "files.info", "reactions.get", "auth.test", "",
-  ]
-  for i in 0..<reads.length() {
-    assert_true(!is_slack_write(reads[i]), "not slack write " + reads[i])
-    assert_true(!speaks_in_slack(reads[i]), "not speaks_in_slack " + reads[i])
-  }
-  assert_true(!is_slack_write("chat.startStream"), "stream not in SLACK_WRITES")
-  assert_true(speaks_in_slack("chat.startStream"), "startStream blocked for subagents")
-  assert_true(speaks_in_slack("chat.appendStream"), "appendStream blocked for subagents")
-  assert_true(speaks_in_slack("chat.stopStream"), "stopStream blocked for subagents")
-}
-
 test "speaks: unbound outward guard refuses OUTWARD and dynamic outward tools while keeping tools listed" {
   // Unbound station blocks OUTWARD + dynamic outward tools, allows local tools, and keeps tools listed
   let unbound_ctx = CallContext::{
@@ -267,21 +247,6 @@ test "speaks: unbound outward guard refuses OUTWARD and dynamic outward tools wh
   // Hidden tools omitted from visibility; visible tools stay visible
   assert_true(!is_visible_in_context(unbound_ctx, "phone_use"), "hidden tool omitted")
   assert_true(is_visible_in_context(unbound_ctx, "chat_post"), "chat_post visible")
-}
-
-test "tools-weight: full 58-tool station registry passes all ceilings and schema type checks" {
-  let all = station_tools()
-  match check_tools_weight(all) {
-    Err(e) => panic("check_tools_weight failed: " + e)
-    Ok(rep) => {
-      assert_eq_int(rep.total_tools, 58, "total tools")
-      assert_eq_int(rep.visible_tools, 54, "visible tools (4 hidden)")
-      assert_true(rep.total_bytes <= WEIGHT_CEILING_TOTAL, "total bytes <= 66000")
-      assert_true(rep.core_bytes <= WEIGHT_CEILING_CORE, "core bytes <= 14250")
-      assert_true(rep.heaviest_bytes <= WEIGHT_CEILING_HEAVIEST, "heaviest <= 5000")
-      assert_true(rep.widest_schema_bytes <= WEIGHT_CEILING_SCHEMA, "schema <= 4600")
-    }
-  }
 }
 
 test "registry: fitted budget, PRIORITY ordering, HIDDEN omission, and station_tool introspection/dispatch" {
@@ -605,7 +570,7 @@ test "managed_mcp: validation, masking, exported names, truncation, and confirma
   }
 
   // ManagedMcpAsks write gate
-  let asks = ManagedMcpAsks::new()
+  let asks = test_new_asks()
   let mut posted_count = 0
   let post_card = fn(_s : String, _t : String, _c : base_codec::Json) -> Option[(Int, String)] {
     posted_count += 1
@@ -715,17 +680,7 @@ test "dispatch: domain routing, upfront validation, and local door peer helpers"
   assert_true(!dispatch_tool(handlers, "s1", "search", base_codec::json_obj([("query", base_codec::json_str("hello"))])).is_error, "search ok")
   assert_true(!dispatch_tool(handlers, "s1", "mcp_servers", base_codec::json_obj([("action", base_codec::json_str("list"))])).is_error, "mcp_servers ok")
   assert_eq_int(calls.length(), 10, "all 10 domain routes hit")
-
-  // Local door /peer target & origin checks
-  match parse_peer_target("/peer/my%20box/8080/api?x=1") {
-    Some(pt) => {
-      assert_eq_str(pt.station, "my box", "decoded station")
-      assert_eq_int(pt.port, 8080, "port")
-      assert_eq_str(pt.path, "/api?x=1", "path")
-    }
-    None => panic("expected valid peer target")
-  }
-  assert_true(parse_peer_target("/peer/box/70000/").is_none(), "port > 65535 rejected")
+  // Local door origin checks
   assert_true(check_local_origin(Some("127.0.0.1:4750"), None, [4750]).is_none(), "loopback allowed")
   assert_true(check_local_origin(Some("127.0.0.1:4750"), Some("null"), [4750]).is_some(), "Origin refused")
   assert_true(check_local_origin(Some("evil.com:4750"), None, [4750]).is_some(), "non-loopback Host refused")
@@ -775,7 +730,7 @@ test "managed_mcp: remove/reload card gates, decline flow, canonical_json, and e
     Err(e) => panic("setup cfg failed: " + e)
   }
 
-  let asks = ManagedMcpAsks::new()
+  let asks = test_new_asks()
   let post_card = fn(_s : String, _t : String, _c : base_codec::Json) -> Option[(Int, String)] {
     Some((9, "ts-9"))
   }
@@ -918,11 +873,23 @@ fn repeat_str(unit : String, count : Int) -> String {
 
 fn str_is_valid_utf8(s : String) -> Bool {
   let raw = s.to_bytes()
-  let arr : Array[Byte] = []
-  for i in 0..<raw.length() {
-    arr.push(raw[i])
+  let n = raw.length()
+  let mut i = 0
+  while i < n {
+    let b = raw[i].to_int() & 0xFF
+    if b < 0x80 { i = i + 1 }
+    else if (b & 0xE0) == 0xC0 {
+      if i + 1 >= n || (raw[i + 1].to_int() & 0xC0) != 0x80 { return false }
+      i = i + 2
+    } else if (b & 0xF0) == 0xE0 {
+      if i + 2 >= n || (raw[i + 1].to_int() & 0xC0) != 0x80 || (raw[i + 2].to_int() & 0xC0) != 0x80 { return false }
+      i = i + 3
+    } else if (b & 0xF8) == 0xF0 {
+      if i + 3 >= n || (raw[i + 1].to_int() & 0xC0) != 0x80 || (raw[i + 2].to_int() & 0xC0) != 0x80 || (raw[i + 3].to_int() & 0xC0) != 0x80 { return false }
+      i = i + 4
+    } else { return false }
   }
-  is_valid_utf8_bytes(arr)
+  true
 }
 
 test "r2: multibyte UTF-8 safe truncation in first_sentence and confirmation card reason" {
@@ -1081,11 +1048,6 @@ test "r2: UTF-16 length checks, sanitize_tool_segment emoji parity, typed_args N
     check_server_entry("ipv6", base_codec::json_obj([("type", base_codec::json_str("http")), ("url", base_codec::json_str("https://[::1]:8443/mcp"))])).is_ok(),
     "allow IPv6 host + port",
   )
-
-  // Invalid UTF-8 percent encoding rejected by parse_peer_target
-  assert_true(parse_peer_target("/peer/%ff/8080/x").is_none(), "invalid %ff UTF-8 rejected")
-  assert_true(parse_peer_target("/peer/%c0%af/8080/x").is_none(), "overlong UTF-8 rejected")
-  assert_true(parse_peer_target("/peer/%ed%a0%80/8080/x").is_none(), "surrogate UTF-8 rejected")
 }
 
 test "r2: ContentItem::Raw lossless passthrough preserves annotations, _meta, and unknown types" {

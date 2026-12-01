@@ -225,7 +225,7 @@ fn title_of(row : Map[String, base_codec::Json], first_text : Option[String]) ->
       return joined
     }
   }
-  if str_has_prefix(given("channel"), "D") {
+  if (given("channel")).starts_with("D") {
     return "私信"
   }
   "新对话"
@@ -399,7 +399,7 @@ fn is_workspace_id(name : String) -> Bool {
 }
 
 fn front_field(text : String, key : String) -> Option[String] {
-  if !str_has_prefix(text, "---\n") {
+  if !text.starts_with("---\n") {
     return None
   }
   let body = str_slice_bytes(text, 4, text.to_bytes().length())
@@ -413,7 +413,7 @@ fn front_field(text : String, key : String) -> Option[String] {
   let plen = prefix.to_bytes().length()
   for i in 0..<lines.length() {
     let line = str_strip_cr(lines[i])
-    if str_has_prefix(line, prefix) {
+    if line.starts_with(prefix) {
       let v = jscase::trim(str_slice_bytes(line, plen, line.to_bytes().length()))
       let vb = v.to_bytes()
       let mut s = 0
@@ -445,11 +445,11 @@ fn compare_bytes_str(a : String, b : String) -> Int {
 
 fn rust_join(sep : String, a : String, b : String) -> String {
   let bb = b.to_bytes()
-  let absolute = str_has_prefix(b, "/") ||
-  (sep == "\\" && (str_has_prefix(b, "\\") || (bb.length() >= 2 && (bb[1].to_int() & 0xFF) == 58)))
+  let absolute = b.starts_with("/") ||
+  (sep == "\\" && (b.starts_with("\\") || (bb.length() >= 2 && (bb[1].to_int() & 0xFF) == 58)))
   if absolute {
     b
-  } else if a == "" || str_has_suffix(a, "/") || (sep == "\\" && str_has_suffix(a, "\\")) {
+  } else if a == "" || a.ends_with("/") || (sep == "\\" && a.ends_with("\\")) {
     a + b
   } else {
     a + sep + b
@@ -570,7 +570,7 @@ fn memory_docs(
     let names : Array[String] = []
     for j in 0..<sub_entries.length() {
       let n = sub_entries[j]
-      if str_has_suffix(n, ".md") && n != "SKILL.md" && !str_has_prefix(n, "SKILL.conflict-") {
+      if n.ends_with(".md") && n != "SKILL.md" && !n.starts_with("SKILL.conflict-") {
         names.push(n)
       }
     }
@@ -587,7 +587,7 @@ fn memory_docs(
       SkillRec::{
         name: name,
         description: description,
-        project: str_has_prefix(description, "项目记忆："),
+        project: description.starts_with("项目记忆："),
         builtin: builtin,
         text: skill_text,
         files: files,

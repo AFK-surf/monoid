@@ -130,6 +130,7 @@ fn make_opts(
     hermes_header_line: None,
     model_context: None,
     model_output: None,
+    git_identity: None,
   }
 }
 
@@ -810,20 +811,22 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
   expect(str_starts_with(istanbul, "_"), "İstanbul lowercased & hashed: " + istanbul)
 }
 
-test "review P1: migrations 121-199 verbatim and session_instructions full template" {
+test "review P1: migrations 121-201 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 79, "all 79 notes 121..199 present")
+  expect(notes.length() == 81, "all 81 notes 121..201 present")
   expect(str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
   expect(notes[72].0 == 193 && notes[72].1 == "station_tool called with no name lists every tool it reaches (with what each does): call it so first when its description names no tools.", "note 193 verbatim")
   expect(notes[73].0 == 194 && notes[73].1 == "chat_post takes reply_to in a Feishu conversation: the ts of a message there to post under, in its thread, so a group is not interrupted; left out, the post goes where the conversation is. Choose where each post belongs.", "note 194 verbatim")
   expect(notes[74].0 == 195 && notes[74].1 == "When choosing a specific model with chat_create, pass both its full model ID and its runtime, because passing only model uses the opening chat's runtime.", "note 195 verbatim")
-  expect(notes[notes.length() - 4].0 == 196 && str_contains(notes[notes.length() - 4].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
-  expect(notes[notes.length() - 3].0 == 197 && str_contains(notes[notes.length() - 3].1, "Unfetched files"), "note 197 present")
-  expect(notes[notes.length() - 2].0 == 198 && str_contains(notes[notes.length() - 2].1, "station_rescue"), "note 198 present")
-  expect(notes[notes.length() - 1].0 == 199 && str_contains(notes[notes.length() - 1].1, "password_use"), "note 199 present")
-  expect(latest_told(true) == 199, "latest_told(true) == 199")
+  expect(notes[notes.length() - 6].0 == 196 && str_contains(notes[notes.length() - 6].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
+  expect(notes[notes.length() - 5].0 == 197 && str_contains(notes[notes.length() - 5].1, "Unfetched files"), "note 197 present")
+  expect(notes[notes.length() - 4].0 == 198 && str_contains(notes[notes.length() - 4].1, "station_rescue"), "note 198 present")
+  expect(notes[notes.length() - 3].0 == 199 && str_contains(notes[notes.length() - 3].1, "password_use"), "note 199 present")
+  expect(notes[notes.length() - 2].0 == 200 && str_contains(notes[notes.length() - 2].1, "proactive Feishu direct message"), "note 200 present")
+  expect(notes[notes.length() - 1].0 == 201 && str_contains(notes[notes.length() - 1].1, "git_identity"), "note 201 present")
+  expect(latest_told(true) == 201, "latest_told(true) == 201")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -977,40 +980,81 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
-  // Comma memory takeover suppresses Monoid MEMORY.md, four-layer rules, and PROJECTS_BLOCK
+  // Comma memory overlay: layers <comma-memory> after read-only host <memory>, omits four-layer write rules and PROJECTS_BLOCK,
+  // and matches TS station/src/agents/instructions.ts byte-for-byte across non-empty, empty, and normal modes.
+  let host_mem = "HOST_RULE\n\n<station-memory station=\"gt1\" path=\"/mem/skills/machines/gt1.md\">\nSTATION_FACT\n</station-memory>"
   let out_cm = session_instructions(
     "/ws/3",
     None,
     "/repos",
     "/mem/MEMORY.md",
-    "LOCAL_SECRET_MEMORY",
-    "",
+    host_mem,
+    "Site note.",
     "gt1",
     true,
     true,
     "alice@example.com",
     comma_memory=Some("Comma Router fact"),
   )
-  expect(str_contains(out_cm, "<comma-memory>\nComma Router fact\n</comma-memory>"), "comma memory injected")
-  expect(str_contains(out_cm, "managed by Comma, not this station"), "comma memory guidance present")
-  expect(!str_contains(out_cm, "LOCAL_SECRET_MEMORY"), "local memory suppressed")
-  expect(!str_contains(out_cm, "Route memory into four layers"), "four-layer rules omitted")
+  let host_idx = str_index_of(out_cm, "<memory path=\"/mem/MEMORY.md\">\n" + host_mem + "\n</memory>", 0)
+  let comma_idx = str_index_of(out_cm, "<comma-memory>\nComma Router fact\n</comma-memory>", 0)
+  expect(host_idx >= 0, "host memory retained in Comma Task")
+  expect(comma_idx > host_idx, "comma memory layered after host memory")
+  expect(str_contains(out_cm, "strictly read-only in a Comma Task"), "comma read-only guidance present")
+  expect(!str_contains(out_cm, "Route memory into four layers"), "four-layer write rules omitted")
   expect(!str_contains(out_cm, "project_manage"), "projects block omitted")
+  let len_cm = out_cm.to_bytes().length()
+  let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
+  expect(len_cm == 7882, "out_cm byte length must match TS 7882, got " + len_cm.to_string())
+  expect(
+    sha_cm == "194c4d310a12a566adc379291e632b5332bf8413620773ba3a88bb44f61cd1b4",
+    "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
+  )
+
   let out_cm_empty = session_instructions(
     "/ws/3",
     None,
     "/repos",
     "/mem/MEMORY.md",
-    "LOCAL_SECRET_MEMORY",
-    "",
+    host_mem,
+    "Site note.",
     "gt1",
     true,
     true,
     "alice@example.com",
     comma_memory=Some(""),
   )
-  expect(!str_contains(out_cm_empty, "<comma-memory>"), "empty comma memory omits tag")
-  expect(!str_contains(out_cm_empty, "LOCAL_SECRET_MEMORY"), "empty comma memory still suppresses local memory")
+  expect(str_contains(out_cm_empty, "<memory path=\"/mem/MEMORY.md\">\n" + host_mem + "\n</memory>"), "empty comma memory retains host memory")
+  expect(!str_contains(out_cm_empty, "\n\n<comma-memory>\n") && !str_contains(out_cm_empty, "</comma-memory>"), "empty comma memory omits tag")
+  expect(str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
+  let len_cm_empty = out_cm_empty.to_bytes().length()
+  let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
+  expect(len_cm_empty == 7832, "out_cm_empty byte length must match TS 7832, got " + len_cm_empty.to_string())
+  expect(
+    sha_cm_empty == "5c28bada47cddfc95fee34da3573e5633108919084077c3339a303042b9331eb",
+    "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
+  )
+
+  let out_norm = session_instructions(
+    "/ws/3",
+    None,
+    "/repos",
+    "/mem/MEMORY.md",
+    host_mem,
+    "Site note.",
+    "gt1",
+    true,
+    true,
+    "alice@example.com",
+    comma_memory=None,
+  )
+  let len_norm = out_norm.to_bytes().length()
+  let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
+  expect(len_norm == 9837, "out_norm byte length must match TS 9837, got " + len_norm.to_string())
+  expect(
+    sha_norm == "00e08f5199428d598aefd900618b410266aa949e3da2edbabdb17c58746120cf",
+    "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
+  )
 
   // P2-2: build_hermes_launch wires session_hermes_home on resume
   let p_hm = make_profile(
@@ -1835,6 +1879,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       checked_at: 100L,
     }),
     spent: false,
+    host_unreachable: false,
   }
   expect(profile_usable(over_health, 1000L), "100% window with usable overage credits is usable")
   let copilot_health = ProfileHealth::{
@@ -2041,4 +2086,63 @@ test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota g
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w95], 2000L, None), 3000L, cooldown), "newer 95% poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w100_past], 2000L, None), 6000L, cooldown), "past resets_at with newer poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w99], 2000L, None), spent_at + cooldown + 1L, cooldown), "cooldown expiry clears spent")
+}
+
+test "pick_profile prefers reachable host over host_unreachable and falls back when all hosts are unreachable" {
+  let down = Profile::{
+    ..Profile::default("host-down", Some(RuntimeKind::Claude), "/tmp/down"),
+    access_kind: AccessKind::Subscription,
+    models: ["claude-opus-5-5"],
+    borrowed: true,
+    share_host: Some("st-down"),
+  }
+  let up = Profile::{
+    ..Profile::default("host-up", Some(RuntimeKind::Claude), "/tmp/up"),
+    access_kind: AccessKind::Subscription,
+    models: ["claude-opus-5-5"],
+    borrowed: true,
+    share_host: Some("st-up"),
+  }
+  let w0 = QuotaWindow::{ label: "5h", used_percent: 0, resets_at: None, minutes: Some(300), model_scope: None }
+  let w50 = QuotaWindow::{ label: "5h", used_percent: 50, resets_at: None, minutes: Some(300), model_scope: None }
+  let h_down = ProfileHealth::{ ..ProfileHealth::ok([w0]), host_unreachable: true }
+  let h_up = ProfileHealth::ok([w50])
+  let signals_prefer = PoolSignals::{
+    health_fn: fn(id : String) -> ProfileHealth { if id == "host-down" { h_down } else { h_up } },
+    load_fn: fn(_id : String) -> Int { 0 },
+    local_active_fn: fn(_id : String) -> Int { 0 },
+    remote_active_fn: fn(_id : String) -> Int { 0 },
+    last_picked_fn: fn(_id : String) -> Int64 { 0L },
+    now_ms: 1000L,
+    max_sessions_fn: fn(_id : String) -> Option[Int] { None },
+  }
+  match pick_profile([down, up], Some("claude-opus-5-5"), signals_prefer, true) {
+    Ok(chosen) => expect(chosen.id == "host-up", "skips host_unreachable profile in favor of reachable host")
+    Err(e) => expect(false, "unexpected error: " + e)
+  }
+
+  let h_up_unavail = ProfileHealth::{
+    check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 0L }),
+    quota: Some(ProfileQuota::{ state: "unavailable", windows: [], scoped: [], resets: [], credits: None, extra_usage: None, detail: None, checked_at: 0L }),
+    spent: false,
+    host_unreachable: false,
+  }
+  let signals_reach = PoolSignals::{
+    ..signals_prefer,
+    health_fn: fn(id : String) -> ProfileHealth { if id == "host-down" { h_down } else { h_up_unavail } },
+  }
+  match pick_profile([down, up], Some("claude-opus-5-5"), signals_reach, true) {
+    Ok(chosen) => expect(chosen.id == "host-up", "reachable host with unavailable quota still beats host_unreachable")
+    Err(e) => expect(false, "unexpected error: " + e)
+  }
+
+  let h_up_down = ProfileHealth::{ ..h_up, host_unreachable: true }
+  let signals_all_down = PoolSignals::{
+    ..signals_prefer,
+    health_fn: fn(id : String) -> ProfileHealth { if id == "host-down" { h_down } else { h_up_down } },
+  }
+  match pick_profile([down, up], Some("claude-opus-5-5"), signals_all_down, true) {
+    Ok(chosen) => expect(chosen.id == "host-down", "falls back when all profiles are host_unreachable")
+    Err(e) => expect(false, "unexpected error: " + e)
+  }
 }

@@ -29,7 +29,7 @@ fn installed(db : sql_db::Db, part : String) -> Result[Bool, builders_core::Step
   let marker = match one(db, VERSION_QUERY, ask_params) {
     Ok(m) => m
     Err(builders_core::StepError::Sql(e)) => {
-      if !str_contains(e.message, "no such table: recent_chat_versions") {
+      if !e.message.contains("no such table: recent_chat_versions") {
         return Err(builders_core::StepError::Sql(e))
       }
       let found = match one(db, TABLES_QUERY, [text(comp)]) {

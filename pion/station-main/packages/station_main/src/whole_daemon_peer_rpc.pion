@@ -1,0 +1,799 @@
+// `WholeDaemonRuntime` station-to-station peer RPCs and peer RPC streams (`whole_daemon_runtime.pion`).
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "station_cloud"
+import "station_connects"
+import "station_http"
+import "station_jobs"
+import "station_mesh"
+import "station_ops"
+import "station_rules_bridge"
+import "station_whole"
+
+fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, line : String, bin_opt : Option[Bytes], auth : PeerAuthInfo, v2_bytes : Bool, is_front : Bool) -> Unit {
+  match self.state_opt {
+    Some(st) => {
+      let req = auth.env.request
+      let method = match base_codec::json_get(req, "method") {
+        Some(base_codec::Json::Str(m)) => m
+        _ => ""
+      }
+      let ws = auth.env.workspace
+      let is_outside = match auth.route {
+        station_mesh::PeerRouteTarget::BusOutside(_) => true
+        _ => false
+      }
+      if is_outside {
+        if method == "describe" || method.starts_with("xshare.") {
+          match xshare_handle_peer_rpc(ctx, st, auth.remote_id, ws, req, true) {
+            XsharePeerRpcOutcome::Reply(res_j) => {
+              let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+              ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+            }
+            XsharePeerRpcOutcome::Refused(msg) => {
+              let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+              ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+            }
+            XsharePeerRpcOutcome::TransientUnavailable(_) => {
+              // Close stream without an application-level `{"error":...}` so Node `peer.ts`
+              // sees a retryable transport EOF rather than `Refused` (which would wipe `borrowed`).
+              ctx.reply_peer_rpc(sid, Bytes::new(0), None, v2_bytes, is_front)
+            }
+          }
+        } else {
+          let err_b = station_mesh::encode_peer_answer_err(
+            method + " is not open to other workspaces: only reading and writing in the chats shared with them",
+            v2_bytes,
+          )
+          ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+        }
+        return
+      }
+      if method.starts_with("xshare.") {
+        match xshare_handle_peer_rpc(ctx, st, auth.remote_id, ws, req, false) {
+          XsharePeerRpcOutcome::Reply(res_j) => {
+            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          XsharePeerRpcOutcome::Refused(msg) => {
+            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+          XsharePeerRpcOutcome::TransientUnavailable(_) => {
+            ctx.reply_peer_rpc(sid, Bytes::new(0), None, v2_bytes, is_front)
+          }
+        }
+        return
+      }
+      let now_w = host_shim::wall_ms()
+      let now_secs_sync = (now_w / 1000L).to_double()
+
+      // Peer sync routes authenticated by `station_mesh::route_incoming_peer`:
+      // `lock.*`, `ways.*`, `stationMarks.*`, and `meshScopes.*`/`meshRelays.*`.
+      match auth.route {
+        station_mesh::PeerRouteTarget::LockSync(sync_ws) => {
+          let verify_cb = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
+          match handle_whole_peer_lock_sync(ctx.cloud, verify_cb, sync_ws, auth.remote_id, req, now_secs_sync) {
+            Ok(res_j) => {
+              let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+              ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+            }
+            Err(msg) => {
+              let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+              ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+            }
+          }
+          return
+        }
+        station_mesh::PeerRouteTarget::WaysSync(sync_ws) => {
+          match handle_whole_peer_ways_sync(ctx.ways_store, fn() -> Result[Unit, String] { ctx.persist_ways() }, sync_ws, req) {
+            Ok(res_j) => {
+              let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+              ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+            }
+            Err(msg) => {
+              let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+              ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+            }
+          }
+          return
+        }
+        station_mesh::PeerRouteTarget::StationMarksSync(sync_ws) => {
+          let persist_marks = fn() -> Result[Unit, String] {
+            st.marks_write_seq = st.marks_write_seq + 1
+            let marks_path = nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])
+            let body = base_codec::json_stringify(st.station_marks.to_json())
+            match station_ops::write_private(ctx.ops_fs, marks_path, body.to_bytes(), ctx.self_pid, st.marks_write_seq, sep=ctx.sep) {
+              Ok(_) => Ok(())
+              Err(e) => {
+                let msg = station_ops::fs_err_msg(e)
+                ctx.log("station-marks.json not written: " + msg)
+                Err("station-marks.json not written: " + msg)
+              }
+            }
+          }
+          match handle_whole_peer_station_marks_sync(st.station_marks, ctx.cloud, ctx.station_key.id, persist_marks, sync_ws, req, now_secs_sync) {
+            Ok(res_j) => {
+              let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+              ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+            }
+            Err(msg) => {
+              let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+              ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+            }
+          }
+          return
+        }
+        station_mesh::PeerRouteTarget::MeshDirectory(sync_ws) => {
+          match st.core.store.require_open() {
+            Ok(st_db) => {
+              match handle_whole_peer_mesh_directory_sync(st_db.db, ctx.cloud, ctx.station_key, sync_ws, auth.remote_id, req, now_secs_sync) {
+                Ok(res_j) => {
+                  let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+                  ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+                }
+                Err(msg) => {
+                  let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+                  ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+                }
+              }
+            }
+            Err(e) => {
+              let err_b = station_mesh::encode_peer_answer_err("mesh directory unavailable: " + e, v2_bytes)
+              ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+            }
+          }
+          return
+        }
+        _ => ()
+      }
+
+      if method.starts_with("replica.") {
+        handle_daemon_replica_rpc(ctx, st, sid, bin_opt, auth, v2_bytes, is_front)
+        return
+      }
+      if method.starts_with("retire.") {
+        handle_daemon_retire_rpc(ctx, st, sid, bin_opt, auth, v2_bytes, is_front)
+        return
+      }
+      if method == "share.changed" {
+        // The share protocol retains responsibility for accepting moves and updating profiles.
+        // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
+        let changed_id = json_str_field(req, "id")
+        st.copilot.forget(auth.remote_id, changed_id)
+      }
+      if method == "share.autoChats" || method == "share.copilotInvalidate" {
+        if method == "share.autoChats" {
+          st.copilot.auto_peers.set(auth.remote_id, json_bool_field(req, "acceptAutoChats") && !json_bool_field(req, "tasksOnly"))
+          copilot_recheck_recipients(ctx, st)
+        } else { st.copilot.forget(auth.remote_id, json_str_field(req, "id")) }
+        let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])
+        ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(answer, false, v2_bytes), None, v2_bytes, is_front)
+        return
+      }
+      if method == "share.copilotLease" {
+        copilot_host_lease(ctx, st, auth, sid, v2_bytes, is_front)
+        return
+      }
+      if method == "rig.add" {
+        match handle_rig_add_peer_rpc_with(ctx.cloud, ctx.rig_adds, Some(st.rig_meet_tracker), ws, req, now_secs_sync) {
+          Ok(res_j) => {
+            rig_meet_look(st.rig_meet_tracker, ctx, now_secs_sync)
+            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          Err(msg) => {
+            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+        }
+        return
+      }
+      if method == "share.lend" {
+        share_lend_host_handle(ctx, st, auth, sid, v2_bytes, is_front)
+        return
+      }
+
+      // Roster station HTTP-over-RPC: strictly read-only `AuthenticatedStation` (`role: "viewer"`).
+      // NEVER trusts self-asserted email/role headers; write routes (e.g. `POST /sessions`) MUST return `403`.
+      if method == "http" {
+        let http_method = match base_codec::json_get(req, "httpMethod") {
+          Some(base_codec::Json::Str(m)) => m
+          _ => "GET"
+        }
+        let path = match base_codec::json_get(req, "path") {
+          Some(base_codec::Json::Str(p)) => p
+          _ => "/status"
+        }
+        let hdrs = parse_admin_headers(base_codec::json_get(req, "headers"))
+        let body_bytes = match bin_opt {
+          Some(b) => b
+          None => match base_codec::json_get(req, "body") {
+            Some(base_codec::Json::Str(s)) => s.to_bytes()
+            _ => Bytes::new(0)
+          }
+        }
+        let station_peer_id = station_whole::PeerIdentity::AuthenticatedStation(auth.remote_id, ws, false)
+        match st.core.handle_peer_http(station_peer_id, http_method, path, hdrs, body_bytes, now_w) {
+          station_http::HandlerAction::Respond(resp) => {
+            if resp.status >= 200 && resp.status < 300 {
+              match extract_session_stop_key(http_method, path) {
+                Some(stop_skey) => {
+                  let _ = st.sessions_host.stop_session(ctx, st, stop_skey)
+                }
+                None => ()
+              }
+            }
+            let rh_arr : Array[base_codec::Json] = []
+            for hi in 0..<resp.headers.length() {
+              rh_arr.push(
+                base_codec::json_arr([
+                  base_codec::json_str(resp.headers[hi].name),
+                  base_codec::json_str(resp.headers[hi].value),
+                ]),
+              )
+            }
+            let res_j = base_codec::json_obj([
+              ("status", base_codec::json_int(resp.status)),
+              ("headers", base_codec::json_arr(rh_arr)),
+              ("body", base_codec::json_str(resp.body.to_string())),
+            ])
+            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          _ => {
+            let err_b = station_mesh::encode_peer_answer_err("streaming route requires stillfail/admin/1", v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+        }
+        return
+      }
+
+      // Wave 17E-4B: peer RPCs `projects.names` & `thread.classify` (rename/merge).
+      if method == "projects.names" {
+        match handle_peer_projects_names(ctx, st, ws, req) {
+          Ok(res_j) => {
+            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          Err(msg) => {
+            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+        }
+        return
+      }
+      if method == "thread.classify" {
+        let res = if base_codec::json_get(req, "rename").is_some() {
+          handle_peer_thread_classify_rename(ctx, st, ws, req)
+        } else {
+          handle_peer_thread_classify(ctx, st, ws, req)
+        }
+        match res {
+          Ok(res_j) => {
+            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          Err(msg) => {
+            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+        }
+        return
+      }
+
+      // Streaming Drive read over `PEER_BYTES_ALPN` (`method: "drive.read"`).
+      if method == "drive.read" {
+        let root = match resolve_drive_root_for_ws(
+          st.core,
+          ws,
+          match base_codec::json_get(req, "root") { Some(base_codec::Json::Str(s)) => Some(s), _ => None },
+        ) {
+          Ok(r) => r
+          Err(msg) => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(msg, v2_bytes), None, v2_bytes, is_front)
+            return
+          }
+        }
+        let rel = match base_codec::json_get(req, "path") {
+          Some(base_codec::Json::Str(p)) => p
+          _ => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("path is required", v2_bytes), None, v2_bytes, is_front)
+            return
+          }
+        }
+        let offset = match base_codec::json_get(req, "offset") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        let length = match base_codec::json_get(req, "length") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int()
+          _ => WHOLE_DRIVE_READ_CHUNK
+        }
+        let ws_drive = st.core.api.drive_for_workspace(ws)
+        match ws_drive.read(root, rel, offset, length, false) {
+          Ok((bytes, total, mtime, mime)) => {
+            let meta = base_codec::json_obj([
+              ("total", base_codec::json_int64(total)),
+              ("mtime", base_codec::json_int64(mtime)),
+              ("mime", base_codec::json_str(mime)),
+              ("size", base_codec::json_int(bytes.length())),
+            ])
+            if v2_bytes {
+              let hdr = station_mesh::encode_peer_answer_ok(meta, true, true)
+              ctx.reply_peer_rpc(sid, concat_bytes_local(hdr, bytes), None, true, is_front)
+            } else {
+              ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(meta, false, false), None, false, is_front)
+            }
+          }
+          Err(de) => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(de.message, v2_bytes), None, v2_bytes, is_front)
+          }
+        }
+        return
+      }
+
+      // Cross-station external connect event delivery (`connect.event`, 1:1 with TS `workspace.ts:348-375 taken()`).
+      if method == "connect.event" {
+        let validation = validate_connect_event(
+          req,
+          ws,
+          ctx.station_key.id,
+          fn(id : String) -> Bool { st.connects.has_connect(id) },
+          fn(id : String) -> Option[String] {
+            match st.connect_meta.get(id) {
+              Some(m) => Some(m.ws)
+              None => None
+            }
+          },
+        )
+        let ev_json = match base_codec::json_get(req, "event") {
+          Some(e) => e
+          None => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("event is required", v2_bytes), None, v2_bytes, is_front)
+            return
+          }
+        }
+        match validation {
+          ConnectEventValidation::Reject(err_msg) => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(err_msg, v2_bytes), None, v2_bytes, is_front)
+            return
+          }
+          ConnectEventValidation::DeliverKept(local_cid) => {
+            match parse_wire_chat_event(ev_json) {
+              Some(chat_ev) => {
+                let ok = handle_connect_inbound_event(
+                  st.core,
+                  st.connects,
+                  st.connect_meta,
+                  local_cid,
+                  chat_ev,
+                  now_w,
+                  on_stop_session=fn(skey : String) -> Unit {
+                    let _ = st.sessions_host.stop_session(ctx, st, skey)
+                  },
+                  on_login_code=fn(lid : String, code : String) -> Unit {
+                    let _ = st.logins.send_input(lid, Some(code), None)
+                  },
+                  on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+                    st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                  }),
+                )
+                if ok {
+                  let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
+                  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
+                } else {
+                  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("connect.event delivery refused", v2_bytes), None, v2_bytes, is_front)
+                }
+              }
+              None => {
+                ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("invalid connect.event payload", v2_bytes), None, v2_bytes, is_front)
+              }
+            }
+            return
+          }
+          ConnectEventValidation::LearnAndDeliver(remote_cid, desc) => {
+            // Security (P0-1): Validate event payload, workspace ownership, AND prevent another peer
+            // from silently hijacking an existing `RemoteConnectRecord.station` before downstream passes!
+            match st.connect_meta.get(remote_cid) {
+              Some(existing_meta) => {
+                if existing_meta.ws != ws {
+                  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("connect workspace mismatch", v2_bytes), None, v2_bytes, is_front)
+                  return
+                }
+              }
+              None => ()
+            }
+            match st.remote_connects.get(remote_cid) {
+              Some(existing_rec) => {
+                if existing_rec.station != auth.remote_id {
+                  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("connect origin station mismatch", v2_bytes), None, v2_bytes, is_front)
+                  return
+                }
+              }
+              None => ()
+            }
+            match parse_wire_chat_event(ev_json) {
+              Some(chat_ev) => {
+                let (ev_ch, ev_tts) = match chat_ev {
+                  station_connects::ChatEvent::Message(m) => (m.channel, m.thread_ts)
+                  station_connects::ChatEvent::OwnNotice(m) => (m.channel, m.thread_ts)
+                  station_connects::ChatEvent::Changed(c, t, _, _) => (c, t)
+                  station_connects::ChatEvent::Stop(c, t, _, _) => (c, t)
+                  station_connects::ChatEvent::LoginCode(c, t, _, _, _) => (c, t)
+                }
+                // R6 Invariant 4: Query local SQLite `handed_over` directly (1:1 with Node
+                // `hub.ts:801` `movedTo`, zero stale in-memory cache).
+                let moved_opt : Option[String] = match st.core.store.require_open() {
+                  Ok(st_db) => {
+                    let desc_kind = match base_codec::json_get(desc, "kind") {
+                      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { "slack" }
+                      _ => "slack"
+                    }
+                    let desc_surf = surface_for_described(desc_kind, desc, remote_cid)
+                    query_thread_moved_to(st_db, desc_surf, remote_cid, ev_ch, ev_tts, ws, st.core.config.home_workspace)
+                  }
+                  Err(_) => None
+                }
+                match moved_opt {
+                  Some(moved) => {
+                    if moved != ctx.station_key.id {
+                      let fwd_req = base_codec::json_obj([
+                        ("method", base_codec::json_str("connect.event")),
+                        ("workspace", base_codec::json_str(ws)),
+                        (
+                          "connect",
+                          match base_codec::json_get(req, "connect") {
+                            Some(c) => c
+                            None => base_codec::json_null()
+                          },
+                        ),
+                        ("described", desc),
+                        ("event", ev_json),
+                      ])
+                      ask_connect_event_with_retry(ctx, moved, ws, fwd_req, ev_json, fn(res : Result[base_codec::Json, String]) -> Unit {
+                        match res {
+                          Ok(ans) => {
+                            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(ans, false, v2_bytes), None, v2_bytes, is_front)
+                          }
+                          Err(e) => {
+                            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("movedTo forward failed: " + e, v2_bytes), None, v2_bytes, is_front)
+                          }
+                        }
+                      })
+                      return
+                    }
+                  }
+                  None => ()
+                }
+                let prev_meta_opt = st.connect_meta.get(remote_cid)
+                st.connect_meta.set(remote_cid, connect_meta_from_described(remote_cid, desc, ws))
+                let ok = handle_connect_inbound_event(
+                  st.core,
+                  st.connects,
+                  st.connect_meta,
+                  remote_cid,
+                  chat_ev,
+                  now_w,
+                  on_stop_session=fn(skey : String) -> Unit {
+                    let _ = st.sessions_host.stop_session(ctx, st, skey)
+                  },
+                  on_login_code=fn(lid : String, code : String) -> Unit {
+                    let _ = st.logins.send_input(lid, Some(code), None)
+                  },
+                  on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+                    st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                  }),
+                )
+                if ok {
+                  let rec = RemoteConnectRecord::{ station: auth.remote_id, described: desc }
+                  st.remote_connects.set(remote_cid, rec)
+                  save_remote_connects_file(
+                    ctx.ops_fs,
+                    st.remote_connects_path,
+                    st.remote_connects,
+                    ctx.self_pid,
+                    ctx.sep,
+                  )
+                  let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
+                  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
+                } else {
+                  match prev_meta_opt {
+                    Some(pm) => st.connect_meta.set(remote_cid, pm)
+                    None => st.connect_meta.remove(remote_cid)
+                  }
+                  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("connect.event delivery refused", v2_bytes), None, v2_bytes, is_front)
+                }
+              }
+              None => {
+                ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("invalid connect.event payload", v2_bytes), None, v2_bytes, is_front)
+              }
+            }
+            return
+          }
+        }
+      }
+
+      // Cross-station Comma attachment read (`comma.read_file`, #9001).
+      if method == station_connects::COMMA_PEER_READ_FILE {
+        let rf = match base_codec::json_get(req, "readFile") {
+          Some(r) => r
+          None => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("no such file request", v2_bytes), None, v2_bytes, is_front)
+            return
+          }
+        }
+        let tid = match base_codec::json_get(rf, "thread") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        let seq = match base_codec::json_get(rf, "seq") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        let fname = match base_codec::json_get(rf, "file") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let offset = match base_codec::json_get(rf, "offset") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        match router_read_file_local(st.core, ws, tid, seq, fname, offset) {
+          Ok(res_j) => ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
+          Err(msg) => ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(msg, v2_bytes), None, v2_bytes, is_front)
+        }
+        return
+      }
+
+      // Cross-station Comma change notice (`comma.changed`, #8886): trigger `PeerChangeNotifier`
+      // and `CommaUnreadRetry` rebuild cycle for local Comma connectors in this workspace.
+      if method == station_connects::COMMA_PEER_CHANGED {
+        st.comma_notifier.nudge(now_w)
+        comma_mark_index_dirty(st)
+        let cids = st.connects.comma_ids()
+        for ci in 0..<cids.length() {
+          let cid = cids[ci]
+          st.connects.comma_on_fresh_event(cid)
+          let _ = st.connects.comma_on_build_result(cid, 0, false, now_w)
+        }
+        let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
+        ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
+        return
+      }
+
+      // Remote `station_task` completion push (`task.changed`): fetch status and notify originating session.
+      if method == "task.changed" {
+        let _ = handle_inbound_task_changed(ctx, st.core, st.remote_outbox, auth.remote_id, ws, req, now_w)
+        let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
+        ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
+        return
+      }
+
+      // Wave 17F-1: Full-station & mixed-rig read-only `describe` / `devices.list` with live role check.
+      if method == "describe" || method == "devices.list" {
+        let now_secs = (now_w / 1000L).to_double()
+        let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
+        match dispatch_whole_peer_readonly_rpc(st.core, ws, auth.remote_id, method, now_w, live_role_fn=live_role) {
+          Ok(res_base) => {
+            let final_res = if method == "describe" {
+              rescue_attach_describe_binding(ctx.data, ctx.sep, ctx.station_key, res_base)
+            } else {
+              res_base
+            }
+            let reply_b = station_mesh::encode_peer_answer_ok(final_res, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          Err(msg) => {
+            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+        }
+        return
+      }
+
+      // Wave 17F-1: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
+      if is_whole_peer_task_method(method) {
+        let _ = st.sessions_host.handle_authorized_peer_remote_rpc(
+          ctx,
+          st,
+          sid,
+          ws,
+          auth.remote_id,
+          method,
+          req,
+          bin_opt,
+          v2_bytes,
+          is_front,
+        )
+        return
+      }
+
+      // Wave 17F-2: Full-station inbound peer RPCs (`session.*`, `search.query`, `skill.read`,
+      // `memory.*`, `vault.*`, `connect.*`, `comma.{read,say}` / `outflow.read`, `login.*`).
+      if handle_daemon_peer_sessions_rpc(ctx, st, sid, auth, bin_opt, v2_bytes, is_front, now_w) {
+        return
+      }
+
+      // Standard `WholeCore::handle_peer_rpc` (full-station `describe`, `devices.list` + isolated `MixedRig` RPCs).
+      let params_form = station_rules_bridge::base_to_form(req)
+      match st.core.handle_peer_rpc(auth.remote_id, ws, method, params_form, now_w) {
+        Ok(res_form) => {
+          if method.starts_with("rig.") {
+            self.recheck_live_proxy_streams(ctx, st, (now_w / 1000L).to_double(), false)
+          }
+          let res_base = station_rules_bridge::form_to_base(res_form)
+          let reply_b = station_mesh::encode_peer_answer_ok(res_base, false, v2_bytes)
+          ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+        }
+        Err(msg) => {
+          let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+          ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, _line : String, auth : PeerAuthInfo, _v2_bytes : Bool) -> StreamStartAction {
+  match self.state_opt {
+    Some(st) => {
+      if !ctx.is_role_ready() {
+        return StreamStartAction::Reject("station handover in progress")
+      }
+      let req = auth.env.request
+      let method = match base_codec::json_get(req, "method") {
+        Some(base_codec::Json::Str(m)) => m
+        _ => ""
+      }
+      if method == "drive.upload" {
+        let root = match resolve_drive_root_for_ws(
+          st.core,
+          auth.env.workspace,
+          match base_codec::json_get(req, "root") { Some(base_codec::Json::Str(s)) => Some(s), _ => None },
+        ) {
+          Ok(r) => r
+          Err(msg) => return StreamStartAction::Reject(msg)
+        }
+        let rel = match base_codec::json_get(req, "path") {
+          Some(base_codec::Json::Str(p)) => if p.length() > 0 { p } else { return StreamStartAction::Reject("path is required") }
+          _ => return StreamStartAction::Reject("path is required")
+        }
+        let up_id = match base_codec::json_get(req, "id") {
+          Some(base_codec::Json::Str(u)) => if u.length() > 0 { u } else { return StreamStartAction::Reject("id is required") }
+          _ => return StreamStartAction::Reject("id is required")
+        }
+        let offset = match base_codec::json_get(req, "offset") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        let total = match base_codec::json_get(req, "total") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => return StreamStartAction::Reject("total is required")
+        }
+        let replace = match base_codec::json_get(req, "replace") {
+          Some(base_codec::Json::Bool(b)) => b
+          _ => false
+        }
+        st.drive_rpc_puts.set(
+          sid,
+          WholeDriveRpcPutState::{
+            workspace: auth.env.workspace,
+            root: root,
+            rel: rel,
+            upload_id: up_id,
+            total: total,
+            replace: replace,
+            cur_offset: offset,
+            last_entry: None,
+          },
+        )
+        return StreamStartAction::Streaming
+      }
+      match replica_daemon_on_stream_start(ctx, st, sid, auth) {
+        Some(act) => return act
+        None => ()
+      }
+      if method == "sync.put" || method == "file.put" {
+        return StreamStartAction::BufferBinary(station_jobs::DIRSYNC_PACKED_MAX + 65536)
+      }
+      StreamStartAction::BufferBinary(station_jobs::REMOTE_CHUNK + 65536)
+    }
+    None => StreamStartAction::Reject("whole runtime not initialized")
+  }
+}
+
+fn WholeDaemonRuntime::on_stream_chunk(self : WholeDaemonRuntime, _ctx : DaemonCtx, sid : Int64, chunk : Bytes) -> Result[Unit, String] {
+  match self.state_opt {
+    Some(st) => {
+      match st.drive_rpc_puts.get(sid) {
+        Some(up) => {
+          if chunk.length() == 0 {
+            return Ok(())
+          }
+          let ws_drive = st.core.api.drive_for_workspace(up.workspace)
+          match ws_drive.upload(
+            up.root,
+            up.rel,
+            up.upload_id,
+            up.cur_offset,
+            up.total,
+            chunk,
+            up.replace,
+            false,
+            host_shim::wall_ms(),
+          ) {
+            Ok(res) => {
+              up.cur_offset = res.have
+              up.last_entry = res.entry
+              Ok(())
+            }
+            Err(de) => Err(de.message)
+          }
+        }
+        None => match replica_daemon_on_stream_chunk(st, sid, chunk) {
+          Some(r) => r
+          None => match st.rig_put_streams.get(sid) {
+            Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk, hooks=whole_peer_os_dispatch_hooks())
+            None => Err("streaming upload state missing")
+          }
+        }
+      }
+    }
+    None => Err("whole runtime not initialized")
+  }
+}
+
+fn WholeDaemonRuntime::on_stream_end(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, _remote_id : String, v2_bytes : Bool, is_front : Bool) -> Unit {
+  match self.state_opt {
+    Some(st) => {
+      match st.drive_rpc_puts.get(sid) {
+        Some(up) => {
+          st.drive_rpc_puts.remove(sid)
+          let entry_j = match up.last_entry {
+            Some(e) => drive_entry_json_local(e)
+            None => base_codec::json_null()
+          }
+          let res_j = base_codec::json_obj([
+            ("have", base_codec::json_int64(up.cur_offset)),
+            ("entry", entry_j),
+          ])
+          ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
+          return
+        }
+        None => ()
+      }
+      if replica_daemon_on_stream_end(ctx, st, sid, v2_bytes, is_front) {
+        return
+      }
+      match st.rig_put_streams.get(sid) {
+        Some((put_st, target_rel)) => {
+          st.rig_put_streams.remove(sid)
+          finalize_whole_streaming_put(ctx, st.core, sid, put_st, target_rel, v2_bytes, is_front)
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+fn WholeDaemonRuntime::on_stream_abort(self : WholeDaemonRuntime, _ctx : DaemonCtx, sid : Int64) -> Unit {
+  match self.state_opt {
+    Some(st) => {
+      st.drive_rpc_puts.remove(sid)
+      replica_daemon_on_stream_abort(st, sid)
+      match st.rig_put_streams.get(sid) {
+        Some((put_st, _)) => {
+          cleanup_whole_streaming_put(st.core.remote.fs, put_st, hooks=whole_peer_os_dispatch_hooks())
+          st.rig_put_streams.remove(sid)
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}

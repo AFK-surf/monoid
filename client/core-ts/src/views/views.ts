@@ -2235,8 +2235,14 @@ export class Views implements Owner {
       if (Array.isArray(v.outbox)) v.outbox = looks.outboxHeld(v.outbox);
     }
     // Going to another station now (its overview's `move.chats`): its composer shut, saying where, till it is there.
-    const moving = looks.movingOf(get(get(overview, "move"), "chats"), [...(session === null ? [] : [session]), ...arr(v.agents).map((a) => str(get(get(a, "session"), "key")) ?? "")], (id) => this.stationName(`${ofAddress(station)}/${id}`));
+    const moveKeys = [...(session === null ? [] : [session]), ...arr(v.agents).map((a) => str(get(get(a, "session"), "key")) ?? "")];
+    const moving = looks.movingOf(get(get(overview, "move"), "chats"), moveKeys, (id) => this.stationName(`${ofAddress(station)}/${id}`));
     if (moving !== null) v.moving = moving;
+    else {
+      const dismissed = this.local.moveFailedDismissed(station);
+      const moveFailed = looks.moveFailedOf(get(get(overview, "move"), "failed"), moveKeys, (id) => this.stationName(`${ofAddress(station)}/${id}`), (k) => dismissed.get(k) ?? 0);
+      if (moveFailed !== null) v.moveFailed = moveFailed;
+    }
     // Its agent's prompt cache over: said over the composer, computed again as the next one's is over.
     const context = get(overview, "context");
     const above = get(context, "afreshAbove");
@@ -2995,6 +3001,8 @@ export class Views implements Owner {
         const failed = this.local.failedOutboxes(s.address);
         // (and the chats made here whose first words are on their way: #unsentRow)
         const going = this.local.goingFirsts(s.address);
+        const movePart = get(part, "move");
+        const moveDismissed = this.local.moveFailedDismissed(s.address);
         // What a row is made with besides its record: a row whose record and these are as they were is the one made
         // before (rule 7: the list redoes only the rows that changed). Not its station's link: what that makes of a row
         // goes once for the station (`stations`, stationOn), not on each of its rows. Nor what only its whole row
@@ -3031,7 +3039,7 @@ export class Views implements Owner {
           }
           Object.freeze(standIn);
           let shownRow: J;
-          unmade.set(standIn, () => (shownRow ??= this.#unsentRow(s.address, whole, failed, whole, going)));
+          unmade.set(standIn, () => (shownRow ??= this.#unsentRow(s.address, whole, failed, whole, going, movePart, moveDismissed)));
           return standIn;
         };
         // (the key its rows are kept by beside their records: none for a list of the watched, whose rows are made)
@@ -3064,7 +3072,7 @@ export class Views implements Owner {
             this.#rowsMade.set(shown, { sig: k.sig, list: sig, row: k.row });
             return true;
           };
-          if (kept !== undefined && holds(kept)) return kept.row === null ? null : this.#unsentRow(s.address, kept.row, failed, shown, going);
+          if (kept !== undefined && holds(kept)) return kept.row === null ? null : this.#unsentRow(s.address, kept.row, failed, shown, going, movePart, moveDismissed);
           const row = (): J => {
             // (kept beside its record under the key in force, where it was read or kept this run; else made, and kept)
             const keeps = key !== null && shown === raw && this.#keepable(s.address, raw);
@@ -3085,7 +3093,7 @@ export class Views implements Owner {
           };
           if (!keepable || get(shown, "pending") === true) {
             const made = row();
-            return made === null ? null : this.#unsentRow(s.address, made, failed, shown, going);
+            return made === null ? null : this.#unsentRow(s.address, made, failed, shown, going, movePart, moveDismissed);
           }
           // Kept, its row is made as something shows it (`unmade`): until then a stand-in, the list not showing it
           // decided as its row would (#chatRow: watching, one nobody watches).
@@ -3101,7 +3109,7 @@ export class Views implements Owner {
           unmade.set(standIn, () => {
             if (shownRow === undefined) {
               const again = this.#rowsMade.get(shown);
-              shownRow = this.#unsentRow(s.address, again !== undefined && holds(again) && again.row !== null ? again.row : row(), failed, shown, going);
+              shownRow = this.#unsentRow(s.address, again !== undefined && holds(again) && again.row !== null ? again.row : row(), failed, shown, going, movePart, moveDismissed);
             }
             return shownRow;
           });
@@ -3111,7 +3119,22 @@ export class Views implements Owner {
         // asked for, archived or changed from here; its failed messages and what rows are made with as they were): then
         // only the records between the same ones at both ends are made again, so a chat that changed costs its row
         // (each change of one made all of a station's 1400 again, 2026-11-08).
-        const failedKey = JSON.stringify([[...failed].map(([thread, m]) => [thread, get(m, "id"), get(m, "text")]), [...going]]);
+        const moveFailedList = get(movePart, "failed");
+        let moveFailedKey: unknown = null;
+        if (Array.isArray(moveFailedList) && moveFailedList.length > 0) {
+          const failedSessions = new Set<string>();
+          for (const item of moveFailedList) {
+            for (const sess of arr(get(item, "sessions"))) if (typeof sess === "string" && sess !== "") failedSessions.add(sess);
+          }
+          const relevantMoving = arr(get(movePart, "chats")).filter((c) => arr(get(c, "sessions")).some((k) => typeof k === "string" && failedSessions.has(k)));
+          const relevantDismissed: [string, number][] = [];
+          for (const sess of failedSessions) {
+            const at = moveDismissed.get(sess);
+            if (at !== undefined) relevantDismissed.push([sess, at]);
+          }
+          moveFailedKey = [moveFailedList, relevantMoving, relevantDismissed];
+        }
+        const failedKey = JSON.stringify([[...failed].map(([thread, m]) => [thread, get(m, "id"), get(m, "text")]), [...going], moveFailedKey]);
         const quiet = head === null && asked.length === 0 && this.local.rowsQuiet(s.address);
         let made: (J | null)[];
         if (quiet && was !== undefined && was.sig === sig && was.failedKey === failedKey) {
@@ -4107,24 +4130,43 @@ export class Views implements Owner {
   /// goingFirsts) while its station lists it with its agent seated and no turn begun (`record`'s agents): at work
   /// (进行中), not ended (待收口) till its turn runs. Only those: a chat seated and asked nothing that was not made here
   /// (a connect's, waiting for a person's first message) stays as its record says.
-  #unsentRow(station: string, row: J, failed?: Map<number, J>, record?: J, going?: ReadonlySet<number>): J {
+  #unsentRow(station: string, row: J, failed?: Map<number, J>, record?: J, going?: ReadonlySet<number>, movePart?: J, moveDismissed?: ReadonlyMap<string, number>): J {
+    const withMove = (base: J): J => this.#moveFailedRow(station, base, movePart, moveDismissed);
     const thread = typeof row.thread === "number" ? row.thread : null;
     const key = row.pending === true && typeof row.clientKey === "string" ? row.clientKey : null;
     const unsent = failed !== undefined && thread !== null && key === null ? failed.get(thread) : this.local.unsent(station, thread, key);
     if (unsent === undefined) {
-      if (row.stage !== undefined || thread === null || key !== null || record === undefined) return row;
-      if (!(going ?? this.local.goingFirsts(station)).has(thread) || !noTurnBegun(record)) return row;
+      if (row.stage !== undefined || thread === null || key !== null || record === undefined) return withMove(row);
+      if (!(going ?? this.local.goingFirsts(station)).has(thread) || !noTurnBegun(record)) return withMove(row);
       const { archiveRead: _archiveRead, ...rest } = row;
       const atWork: J = { ...rest, stage: "run" };
       deepFreeze(atWork);
       const pinned = pinnedAt.get(row);
       if (pinned !== undefined) pinnedAt.set(atWork, pinned);
-      return atWork;
+      return withMove(atWork);
     }
     const text = format.cleanText(format.plainText(str(unsent.text) ?? ""));
     const { stateAbout: _stateAbout, stateLead: _stateLead, stateLeadText: _stateLeadText, stateRest: _stateRest, ...rest } = row;
     // (it needs the viewer: chat-stage.ts needsViewer)
     const marked: J = { ...rest, tone: "alert", unsent: true, stage: "wait", stateText: t("core-views.unsent", { text: text === "" ? t("core-views.file") : text }) };
+    deepFreeze(marked);
+    const pinned = pinnedAt.get(row);
+    if (pinned !== undefined) pinnedAt.set(marked, pinned);
+    return withMove(marked);
+  }
+
+  #moveFailedRow(station: string, row: J, movePart?: J, moveDismissed?: ReadonlyMap<string, number>): J {
+    const move = movePart !== undefined ? movePart : get(this.#core.data.overviewPart(station), "move");
+    const failed = get(move, "failed");
+    if (!Array.isArray(failed) || failed.length === 0) return row;
+    const session = str(row.session);
+    if (session === null || session === "") return row;
+    const named = (id: string) => this.stationName(`${ofAddress(station)}/${id}`);
+    if (looks.movingOf(get(move, "chats"), [session], named) !== null) return row;
+    const dismissed = moveDismissed ?? this.local.moveFailedDismissed(station);
+    const mf = looks.moveFailedOf(failed, [session], named, (k) => dismissed.get(k) ?? 0);
+    if (mf === null) return row;
+    const marked: J = { ...row, moveFailed: mf };
     deepFreeze(marked);
     const pinned = pinnedAt.get(row);
     if (pinned !== undefined) pinnedAt.set(marked, pinned);
@@ -4474,6 +4516,12 @@ export class Views implements Owner {
       if (row) return item;
       const serving = overview !== undefined ? servingIn(overview, scope, s.joined === true) : overview;
       item.link = this.link(s.address);
+      // Legacy still.fail control plane origin eligible to switch to monoid (`station.switchToMonoid`), home detail view only.
+      const mesh = get(overview, "mesh");
+      const meshOrigin = str(get(mesh, "origin"))?.replace(/\/+$/, "") ?? null;
+      if (!s.joined && str(get(mesh, "state")) !== "removed" && (meshOrigin === "https://app.still.fail" || meshOrigin === "https://app.youdid.wtf" || meshOrigin === "https://ember.3720.org")) {
+        item.legacyOrigin = meshOrigin;
+      }
       // What this workspace's chats run on: the profiles open to it.
       item.runtimes = runtimes(serving);
       Object.assign(item, stationProfileSummary(shown, s, byId));

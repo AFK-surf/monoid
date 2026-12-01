@@ -20,7 +20,7 @@ fn assert_0rtt(cond : Bool, msg : String) -> Unit {
 }
 
 fn make_test_cloud_store(ws : String, ws_station_name : String, state_station_name : String) -> station_cloud::CloudStore {
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cs = station_cloud::CloudStore::open("/tmp/test-w17g1", mem.as_fs())
   cs.state = Some(station_cloud::CloudState::{
     provider: None,
@@ -152,8 +152,8 @@ test "w17g1: 0-RTT early request streams buffer while AwaitingHello and replay F
   assert_0rtt(bytes_to_str_local(replayed[1].buf, replayed[1].buf.length()) == "{\"method\":\"POST\",\"path\":\"/admin/api/status\"}\n{\"ping\":1}", "102 head+body intact")
 
   let roster = make_test_roster("ws-home")
-  let a101 = srv.accept_member_stream(10L, 101L, roster, 1000L, station_mesh::MemberCheckHooks::default())
-  let a102 = srv.accept_member_stream(10L, 102L, roster, 1000L, station_mesh::MemberCheckHooks::default())
+  let a101 = srv.accept_member_stream(10L, 101L, roster, 1000L, test_member_check_hooks_default())
+  let a102 = srv.accept_member_stream(10L, 102L, roster, 1000L, test_member_check_hooks_default())
   assert_0rtt(a101.length() == 0, "101 accepted cleanly")
   assert_0rtt(a102.length() == 0, "102 accepted cleanly")
 }

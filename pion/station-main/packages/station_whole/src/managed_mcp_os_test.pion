@@ -663,7 +663,7 @@ test "w17e4a: Legacy SSE URL resolution, UTF-8 & per-event 4 MiB cap, no idle st
 
 test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before close, 409 cardEndedAfter, 403 replay)" {
   // 1. Direct ManagedMcpAsks role & workspace checks (R1 preserved)
-  let asks = station_tools::ManagedMcpAsks::new()
+  let asks = test_new_mcp_asks()
   let mut posted_tid = 0
   let mut posted_ts = ""
   let mut posted_card_direct = base_codec::json_null()

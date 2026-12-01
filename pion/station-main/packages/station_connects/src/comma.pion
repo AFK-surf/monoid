@@ -4,6 +4,7 @@
 // `task.hello`, `task.posted_file` verification, and `question` card support).
 
 import "base_codec"
+import "station_common"
 import "crypto"
 
 pub let COMMA_TASK_CHANNEL : String = "TASK"
@@ -11,7 +12,6 @@ pub let COMMA_PING_MS : Int64 = 15000.to_int64()
 pub let COMMA_STALE_MS : Int64 = 45000.to_int64()
 pub let COMMA_FILE_PART_BYTES : Int = 262144
 pub let COMMA_READ_FILE_MAX_BYTES : Int64 = 52428800.to_int64()
-pub let COMMA_MAX_INBOUND_FILE_BYTES : Int64 = 52428800.to_int64()
 pub let COMMA_POST_FILES_MAX : Int = 20
 pub let COMMA_TASKS_VERSION : Int = 2
 pub let COMMA_MEMORY_MAX_BYTES : Int = 16384
@@ -27,7 +27,6 @@ pub let COMMA_PEER_SAY : String = "comma.say"
 pub let COMMA_PEER_READ : String = "outflow.read"
 pub let COMMA_MAX_WORKSPACE_STATIONS : Int = 100
 pub let COMMA_OWNER_ACTIVE_BUCKET_MS : Int64 = 30000.to_int64()
-pub let COMMA_MAX_PEER_ACTIVE_SKEW_MS : Int64 = 300000.to_int64()
 pub let COMMA_MAX_ACTIVE_VIEWERS : Int = 32
 pub let COMMA_INDEX_PAGE_ROWS : Int = 200
 pub let COMMA_INDEX_PAGE_BYTES : Int = 61440
@@ -47,11 +46,11 @@ pub fn comma_connect_url(
   os : String = "linux",
   arch : String = "x64",
 ) -> String {
-  let trimmed = str_trim(server)
+  let trimmed = station_common::trim_ascii(server)
   let scheme_idx = str_index_of(trimmed, "://", 0)
   let (ws_scheme, authority_and_rest) = if scheme_idx >= 0 {
-    let scheme = str_to_lower_ascii(str_slice(trimmed, 0, scheme_idx))
-    let rest = str_slice(trimmed, scheme_idx + 3, trimmed.to_bytes().length())
+    let scheme = station_common::ascii_lower(station_common::slice_bytes_str((trimmed).to_bytes(), 0, scheme_idx))
+    let rest = station_common::slice_bytes_str((trimmed).to_bytes(), scheme_idx + 3, trimmed.to_bytes().length())
     (if scheme == "http" { "ws://" } else { "wss://" }, rest)
   } else {
     ("wss://", trimmed)
@@ -66,7 +65,7 @@ pub fn comma_connect_url(
       break
     }
   }
-  let origin = ws_scheme + str_slice(authority_and_rest, 0, host_end)
+  let origin = ws_scheme + station_common::slice_bytes_str((authority_and_rest).to_bytes(), 0, host_end)
   let params : Array[(String, String)] = [("name", name)]
   match workspace {
     Some(w) => {
@@ -159,7 +158,7 @@ pub fn comma_question_of(
   card : base_codec::Json,
   prompt : String,
 ) -> Option[base_codec::Json] {
-  if json_str_field(card, "type") != "options" {
+  if json_str_or(card, "type") != "options" {
     return None
   }
   let raw_opts = match base_codec::json_get(card, "options") {
@@ -168,7 +167,7 @@ pub fn comma_question_of(
   }
   let valid : Array[base_codec::Json] = []
   for i in 0..<raw_opts.length() {
-    let lbl = str_trim(json_str_field(raw_opts[i], "label"))
+    let lbl = station_common::trim_ascii(json_str_or(raw_opts[i], "label"))
     if lbl != "" {
       valid.push(raw_opts[i])
     }
@@ -180,7 +179,7 @@ pub fn comma_question_of(
   let fallback_sb = StringBuilder::new()
   for i in 0..<valid.length() {
     let o = valid[i]
-    let lbl = str_trim(json_str_field(o, "label"))
+    let lbl = station_common::trim_ascii(json_str_or(o, "label"))
     if i > 0 {
       fallback_sb.write_string(" / ")
     }
@@ -189,16 +188,16 @@ pub fn comma_question_of(
       ("id", base_codec::json_str("o" + (i + 1).to_string())),
       ("label", base_codec::json_str(cut_cps(lbl, 100))),
     ]
-    let detail = str_trim(json_str_field(o, "detail"))
+    let detail = station_common::trim_ascii(json_str_or(o, "detail"))
     if detail != "" {
       cfields.push(("description", base_codec::json_str(cut_cps(detail, 300))))
     }
-    if json_bool_field(o, "recommended") {
+    if json_bool_or(o, "recommended") {
       cfields.push(("recommended", base_codec::json_bool(true)))
     }
     choices.push(base_codec::json_obj(cfields))
   }
-  let p_trim = str_trim(prompt)
+  let p_trim = station_common::trim_ascii(prompt)
   let final_prompt = cut_cps(if p_trim != "" { p_trim } else { fallback_sb.to_string() }, 600)
   Some(
     base_codec::json_obj([
@@ -225,50 +224,17 @@ pub struct CommaTaskState {
   pub mut last_failure : Option[String]
 }
 
-fn comma_truncate_utf8(s : String, max_bytes : Int) -> String {
-  let raw = s.to_bytes()
-  if raw.length() <= max_bytes {
-    return s
-  }
-  if max_bytes <= 0 {
-    return ""
-  }
-  let mut i = 0
-  let mut end = 0
-  let n = raw.length()
-  while i < n {
-    let b = raw[i].to_int() & 0xFF
-    let step = if b < 0x80 {
-      1
-    } else if (b & 0xE0) == 0xC0 {
-      2
-    } else if (b & 0xF0) == 0xE0 {
-      3
-    } else if (b & 0xF8) == 0xF0 {
-      4
-    } else {
-      1
-    }
-    if i + step > max_bytes || i + step > n {
-      break
-    }
-    i = i + step
-    end = i
-  }
-  str_slice(s, 0, end)
-}
-
 /// Validates `start.memory` from Comma `task.invite`: `{ mode: "comma", content?: string }`.
 pub fn comma_parse_task_memory(start : base_codec::Json) -> Option[String] {
   let mem = match base_codec::json_get(start, "memory") {
     Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
     _ => return None
   }
-  if json_str_field(mem, "mode") != "comma" {
+  if json_str_or(mem, "mode") != "comma" {
     return None
   }
-  let content = str_trim(json_str_field(mem, "content"))
-  Some(comma_truncate_utf8(content, COMMA_MEMORY_MAX_BYTES))
+  let content = station_common::trim_ascii(json_str_or(mem, "content"))
+  Some(station_common::truncate_utf8(content, COMMA_MEMORY_MAX_BYTES))
 }
 
 struct PostedEntry {
@@ -417,7 +383,7 @@ pub fn comma_workspace_meta_to_json(meta : CommaWorkspaceMeta) -> base_codec::Js
 
 /// Validates and normalizes an email for Comma (`trimmed lowercase`, `a@b`, `<= 200`, no `:`).
 pub fn comma_valid_requester_email(raw : String) -> Option[String] {
-  let email = str_to_lower_ascii(str_trim(raw))
+  let email = station_common::ascii_lower(station_common::trim_ascii(raw))
   let bs = email.to_bytes()
   if bs.length() == 0 || bs.length() > 200 {
     return None
@@ -465,7 +431,7 @@ pub fn comma_build_capabilities(cfg : CommaCapabilitiesConfig) -> base_codec::Js
     ("execution_boundary", base_codec::json_str("stillfail-connect")),
     ("runtime_probe", base_codec::json_bool(false)),
     ("tasks", base_codec::json_int(COMMA_TASKS_VERSION)),
-    ("comma_memory", base_codec::json_int(1)),
+    ("comma_memory", base_codec::json_int(2)),
     ("task_models", base_codec::json_obj(model_fields)),
   ]
   if cfg.stats_index {
@@ -516,6 +482,60 @@ pub fn comma_build_metadata_frame(name : String, cfg : CommaCapabilitiesConfig) 
   ])
 }
 
+pub struct CommaPeerInfo {
+  pub product : Option[String]
+  pub tenant_name : Option[String]
+  pub group_name : Option[String]
+}
+
+pub fn CommaPeerInfo::empty() -> CommaPeerInfo {
+  CommaPeerInfo::{ product: None, tenant_name: None, group_name: None }
+}
+
+fn comma_opt_nonempty(s : String) -> Option[String] {
+  let t = station_common::trim_ascii(s)
+  if t.length() > 0 { Some(t) } else { None }
+}
+
+pub fn comma_product_of(raw : String) -> Option[String] {
+  if raw == "cft" {
+    Some("cft")
+  } else if raw == "personal" || raw == "comma" {
+    Some("personal")
+  } else {
+    None
+  }
+}
+
+/// Infers `cft` vs `personal` from Salix's `connected` frame: prefers explicit `product`,
+/// falling back to `owner_user_id` for older Salix servers (non-empty string => personal, null => cft).
+pub fn comma_product_from_frame(j : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(j, "product") {
+    Some(base_codec::Json::Str(s)) => {
+      match comma_product_of(s) {
+        Some(p) => return Some(p)
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(j, "owner_user_id") {
+    Some(base_codec::Json::Str(s)) => {
+      if station_common::trim_ascii(s).length() > 0 { Some("personal") } else { None }
+    }
+    Some(base_codec::Json::Null) => Some("cft")
+    _ => None
+  }
+}
+
+pub fn comma_peer_from_frame(j : base_codec::Json) -> CommaPeerInfo {
+  CommaPeerInfo::{
+    product: comma_product_from_frame(j),
+    tenant_name: comma_opt_nonempty(json_str_or(j, "tenant_name")),
+    group_name: comma_opt_nonempty(json_str_or(j, "group_name")),
+  }
+}
+
 pub struct CommaConnector {
   pub connect_id : String
   pub server : String
@@ -532,6 +552,7 @@ pub struct CommaConnector {
   pub mut supports_task_read : Bool
   pub mut supports_task_say : Bool
   pub mut caps_config : CommaCapabilitiesConfig
+  pub mut peer_info : CommaPeerInfo
   mut last_metadata_json : Option[String]
   mut tasks : Map[String, CommaTaskState]
   mut task_order : Array[String]
@@ -569,6 +590,7 @@ pub fn CommaConnector::new(
     supports_task_read: true,
     supports_task_say: true,
     caps_config: CommaCapabilitiesConfig::default(),
+    peer_info: CommaPeerInfo::empty(),
     last_metadata_json: None,
     tasks: Map::new(),
     task_order: [],
@@ -633,10 +655,6 @@ pub fn CommaConnector::connect(
   }
 }
 
-pub fn CommaConnector::get_task(self : CommaConnector, task : String) -> Option[CommaTaskState] {
-  self.tasks.get(task)
-}
-
 pub fn CommaConnector::task_by_thread(
   self : CommaConnector,
   thread_ts : String,
@@ -647,32 +665,13 @@ pub fn CommaConnector::task_by_thread(
   }
 }
 
-pub fn CommaConnector::task_memory(
-  self : CommaConnector,
-  thread_ts : String,
-) -> Option[String] {
-  match self.task_by_thread(thread_ts) {
-    Some(t) => t.comma_memory
-    None => None
+pub fn CommaConnector::task_memory(self : CommaConnector, thread_ts : String) -> Option[String] {
+  if thread_ts == "" {
+    return None
   }
-}
-
-pub fn CommaConnector::set_task_runtime_status(
-  self : CommaConnector,
-  task : String,
-  running : Bool,
-  pending : Int,
-  for_ms : Option[Int64] = None,
-  last_failure : Option[String] = None,
-) -> Unit {
-  match self.tasks.get(task) {
-    Some(t) => {
-      t.running = running
-      t.pending = pending
-      t.for_ms = for_ms
-      t.last_failure = last_failure
-    }
-    None => {}
+  match self.task_by_thread(thread_ts) {
+    Some(t) => Some(t.comma_memory.unwrap_or(""))
+    None => Some("")
   }
 }
 
@@ -697,10 +696,6 @@ pub fn CommaConnector::register_posted_files(
 
 pub fn CommaConnector::clear_posted_files(self : CommaConnector, post_key : String) -> Unit {
   self.posted_files.remove(post_key)
-}
-
-pub fn CommaConnector::posted_file_count(self : CommaConnector) -> Int {
-  self.posted_files.length()
 }
 
 fn comma_send_json(
@@ -847,9 +842,31 @@ pub fn CommaConnector::handle_frame(
         base_codec::JsonParseResult::Ok(v) => v
         base_codec::JsonParseResult::Err(_) => return CommaStep::NoOp
       }
-      let ftype = json_str_field(j, "type")
+      let ftype = json_str_or(j, "type")
       if ftype == "connected" {
-        let device_id = json_str_field(j, "device_id")
+        let device_id = json_str_or(j, "device_id")
+        let learned = comma_peer_from_frame(j)
+        let switched = match (learned.product, self.peer_info.product) {
+          (Some(a), Some(b)) => a != b
+          _ => false
+        }
+        let next_product = match learned.product {
+          Some(p) => Some(p)
+          None => self.peer_info.product
+        }
+        let next_tenant = match learned.tenant_name {
+          Some(t) => Some(t)
+          None => if switched { None } else { self.peer_info.tenant_name }
+        }
+        let next_group = match learned.group_name {
+          Some(g) => Some(g)
+          None => if switched { None } else { self.peer_info.group_name }
+        }
+        self.peer_info = CommaPeerInfo::{
+          product: next_product,
+          tenant_name: next_tenant,
+          group_name: next_group,
+        }
         let _ = self.send_metadata(transport, force=true)
         comma_send_json(self, transport, comma_build_hello(self))
         return CommaStep::Connected(device_id)
@@ -875,7 +892,7 @@ pub fn CommaConnector::handle_frame(
         return CommaStep::Closed(None)
       }
       if ftype == "response" {
-        let id = json_str_field(j, "id")
+        let id = json_str_or(j, "id")
         let _ = self.settle_ask(id)
         let res = match base_codec::json_get(j, "result") {
           Some(r) => r
@@ -884,24 +901,24 @@ pub fn CommaConnector::handle_frame(
         return CommaStep::Response(id, res)
       }
       if ftype == "error" {
-        let id = json_str_field(j, "id")
+        let id = json_str_or(j, "id")
         let _ = self.settle_ask(id)
-        let err = json_str_field(j, "error")
+        let err = json_str_or(j, "error")
         return CommaStep::ErrorResponse(id, if err != "" { err } else { "Comma refused it" })
       }
       if ftype != "request" {
         return CommaStep::NoOp
       }
 
-      let id = json_str_field(j, "id")
-      let method = json_str_field(j, "method")
+      let id = json_str_or(j, "id")
+      let method = json_str_or(j, "method")
       let params = match base_codec::json_get(j, "params") {
         Some(p) => p
         None => base_codec::json_obj([])
       }
 
       if method == "task.invite" {
-        let task = str_trim(json_str_field(params, "task"))
+        let task = station_common::trim_ascii(json_str_or(params, "task"))
         if task == "" {
           comma_send_json(
             self,
@@ -929,7 +946,7 @@ pub fn CommaConnector::handle_frame(
             return CommaStep::NoOp
           }
         }
-        if json_bool_field(params, "replace") {
+        if json_bool_or(params, "replace") {
           comma_send_json(
             self,
             transport,
@@ -941,7 +958,7 @@ pub fn CommaConnector::handle_frame(
           )
           return CommaStep::NoOp
         }
-        let requester = json_str_field(start, "requester")
+        let requester = json_str_or(start, "requester")
         let parsed_memory = comma_parse_task_memory(start)
         let answered = match json_safe_count_field(params, "answered") {
           Some(v) => v
@@ -1002,7 +1019,7 @@ pub fn CommaConnector::handle_frame(
       }
 
       if method == "task.put" {
-        let task = str_trim(json_str_field(params, "task"))
+        let task = station_common::trim_ascii(json_str_or(params, "task"))
         let t = match self.tasks.get(task) {
           Some(st) => st
           None => {
@@ -1073,12 +1090,12 @@ pub fn CommaConnector::handle_frame(
         let batch_seen : Map[String, Bool] = Map::new()
         for i in 0..<sorted_msgs.length() {
           let (seq, m) = sorted_msgs[i]
-          let said = json_str_field(m, "text")
+          let said = json_str_or(m, "text")
           let author = match base_codec::json_get(m, "author") {
             Some(a) => a
             None => base_codec::json_obj([])
           }
-          let author_session = json_str_field(author, "session")
+          let author_session = json_str_or(author, "session")
           if author_session != "" {
             if author_session == my_session && is_notice(said) {
               events.push(
@@ -1118,13 +1135,13 @@ pub fn CommaConnector::handle_frame(
                   Some(v) => v
                   None => continue
                 }
-                let fname = json_str_field(f, "name")
+                let fname = json_str_or(f, "name")
                 let fsize = match json_safe_count_field(f, "size") {
                   Some(v) => v
                   None => continue
                 }
                 if fname != "" {
-                  let mid = json_str_field(m, "id")
+                  let mid = json_str_or(m, "id")
                   let loc_fields : Array[(String, base_codec::Json)] = [
                     ("task", base_codec::json_str(task)),
                     ("session", base_codec::json_str(my_session)),
@@ -1155,8 +1172,8 @@ pub fn CommaConnector::handle_frame(
           }
           batch_seen.set(dedupe_key, true)
           dedupe_keys.push(dedupe_key)
-          let kind = json_str_field(author, "kind")
-          let aid = json_str_field(author, "id")
+          let kind = json_str_or(author, "kind")
+          let aid = json_str_or(author, "id")
           let raw_id = if aid != "" { aid } else { "comma" }
           let user = if kind == "person" { raw_id } else { "agent:" + raw_id }
           events.push(
@@ -1190,7 +1207,7 @@ pub fn CommaConnector::handle_frame(
       }
 
       if method == "task.leave" {
-        let task = str_trim(json_str_field(params, "task"))
+        let task = station_common::trim_ascii(json_str_or(params, "task"))
         let _ = self.leave_task(task)
         comma_send_json(
           self,
@@ -1205,7 +1222,7 @@ pub fn CommaConnector::handle_frame(
       }
 
       if method == "task.status" {
-        let task = str_trim(json_str_field(params, "task"))
+        let task = station_common::trim_ascii(json_str_or(params, "task"))
         let res = match self.tasks.get(task) {
           Some(t) => {
             if t.left {
@@ -1258,8 +1275,8 @@ pub fn CommaConnector::handle_frame(
       }
 
       if method == "task.posted_file" {
-        let key = str_trim(json_str_field(params, "key"))
-        let req_task = str_trim(json_str_field(params, "task"))
+        let key = station_common::trim_ascii(json_str_or(params, "key"))
+        let req_task = station_common::trim_ascii(json_str_or(params, "task"))
         let idx_opt = json_safe_count_field(params, "index")
         let offset_opt = json_safe_count_field(params, "offset")
         let res = match (self.posted_files.get(key), idx_opt) {
@@ -1325,7 +1342,7 @@ pub fn CommaConnector::handle_frame(
           }
           None => 100
         }
-        let task = str_trim(json_str_field(params, "task"))
+        let task = station_common::trim_ascii(json_str_or(params, "task"))
         return CommaStep::TaskRead(
           CommaReadReq::{
             req_id: id,
@@ -1341,7 +1358,7 @@ pub fn CommaConnector::handle_frame(
           self.respond_error(transport, id, "task.say is not something this station does in this workspace")
           return CommaStep::NoOp
         }
-        let said = str_trim(json_str_field(params, "text"))
+        let said = station_common::trim_ascii(json_str_or(params, "text"))
         if said == "" {
           self.respond_error(transport, id, "text is required")
           return CommaStep::NoOp
@@ -1362,8 +1379,8 @@ pub fn CommaConnector::handle_frame(
             }
           }
         }
-        let req_name = str_trim(json_str_field(params, "requester_name"))
-        let req_fallback = str_trim(json_str_field(params, "requester"))
+        let req_name = station_common::trim_ascii(json_str_or(params, "requester_name"))
+        let req_fallback = station_common::trim_ascii(json_str_or(params, "requester"))
         let who = if req_name != "" {
           req_name
         } else if req_fallback != "" {
@@ -1371,10 +1388,10 @@ pub fn CommaConnector::handle_frame(
         } else {
           "Router"
         }
-        let requester_email = comma_valid_requester_email(json_str_field(params, "requester_email"))
-        let task = str_trim(json_str_field(params, "task"))
-        let key = str_trim(json_str_field(params, "key"))
-        let close_card = json_bool_field(params, "close_card")
+        let requester_email = comma_valid_requester_email(json_str_or(params, "requester_email"))
+        let task = station_common::trim_ascii(json_str_or(params, "task"))
+        let key = station_common::trim_ascii(json_str_or(params, "key"))
+        let close_card = json_bool_or(params, "close_card")
         return CommaStep::TaskSay(
           CommaSayReq::{
             req_id: id,
@@ -1431,8 +1448,8 @@ pub fn CommaConnector::handle_frame(
             return CommaStep::NoOp
           }
         }
-        let file = json_str_field(params, "file")
-        if str_trim(file) == "" {
+        let file = json_str_or(params, "file")
+        if station_common::trim_ascii(file) == "" {
           comma_send_json(
             self,
             transport,
@@ -1462,7 +1479,7 @@ pub fn CommaConnector::handle_frame(
             }
           }
         }
-        let task = json_str_field(params, "task")
+        let task = json_str_or(params, "task")
         return CommaStep::TaskReadFile(
           CommaReadFileReq::{
             req_id: id,
@@ -1582,16 +1599,16 @@ pub struct CommaFileLoc {
 }
 
 pub fn comma_parse_file_url(url : String) -> Option[CommaFileLoc] {
-  if !str_starts_with(url, "comma:") {
+  if !station_common::str_has_prefix(url, "comma:") {
     return None
   }
-  let raw_json = str_slice(url, 6, url.to_bytes().length())
+  let raw_json = station_common::slice_bytes_str((url).to_bytes(), 6, url.to_bytes().length())
   let parsed = match base_codec::json_parse(raw_json) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return None
   }
-  let task = json_str_field(parsed, "task")
-  let session = json_str_field(parsed, "session")
+  let task = json_str_or(parsed, "task")
+  let session = json_str_or(parsed, "session")
   let seq = match json_safe_count_field(parsed, "seq") {
     Some(v) => v
     None => return None
@@ -1603,7 +1620,7 @@ pub fn comma_parse_file_url(url : String) -> Option[CommaFileLoc] {
   if task == "" || session == "" {
     return None
   }
-  let mid_raw = json_str_field(parsed, "id")
+  let mid_raw = json_str_or(parsed, "id")
   let mid_opt = if mid_raw != "" { Some(mid_raw) } else { None }
   Some(CommaFileLoc::{ task: task, session: session, seq: seq, id: mid_opt, index: idx })
 }
@@ -1651,7 +1668,7 @@ pub fn comma_parse_file_chunk_response(
   file_name : String,
   file_size : Int64,
 ) -> Result[Bytes, String] {
-  let missing = json_str_field(res, "missing")
+  let missing = json_str_or(res, "missing")
   if missing != "" {
     return Err(missing)
   }
@@ -1739,10 +1756,6 @@ pub fn CommaConnector::close_asks(self : CommaConnector) -> Array[CommaPendingAs
   self.ask_post_keys.clear()
   self.posted_files.clear()
   out
-}
-
-pub fn CommaConnector::pending_ask_count(self : CommaConnector) -> Int {
-  self.pending_asks.length()
 }
 
 /// Returns and removes any asks whose timeout expired at `now_ms`.
@@ -1961,33 +1974,6 @@ pub fn PeerChangeNotifier::poll_due(
   out
 }
 
-pub fn PeerChangeNotifier::schedule_retry(
-  self : PeerChangeNotifier,
-  workspace : String,
-  targets : Option[Array[String]],
-  attempt : Int,
-  generation : Int64,
-  now_ms : Int64,
-) -> Bool {
-  if self.closed || generation != self.generation {
-    return false
-  }
-  if attempt < 0 || attempt >= self.retry_ms.length() {
-    return false
-  }
-  let delay = self.retry_ms[attempt]
-  self.retries.set(
-    workspace,
-    PeerChangeRetryEntry::{
-      generation: generation,
-      targets: targets,
-      attempt: attempt + 1,
-      due_ms: now_ms + delay,
-    },
-  )
-  true
-}
-
 pub fn PeerChangeNotifier::close(self : PeerChangeNotifier) -> Unit {
   if self.closed {
     return
@@ -1996,10 +1982,6 @@ pub fn PeerChangeNotifier::close(self : PeerChangeNotifier) -> Unit {
   self.generation = self.generation + 1.to_int64()
   self.settle_due_ms = None
   self.retries.clear()
-}
-
-pub fn PeerChangeNotifier::pending_retry_count(self : PeerChangeNotifier) -> Int {
-  self.retries.length()
 }
 
 /// Bounded exponential backoff retry for unread workspace peers in `CommaStats`
@@ -2032,12 +2014,6 @@ pub fn CommaUnreadRetry::new(
     next_retry_ms: None,
     closed: false,
   }
-}
-
-/// Whether a Comma index build triggered by `fast` (chat/read/nudge, 1s) vs full
-/// (startup/usage/hourly, 60s/1h) should query 31-day `outflowUsage`.
-pub fn comma_build_includes_usage(fast : Bool) -> Bool {
-  !fast
 }
 
 pub fn CommaUnreadRetry::on_fresh_event(self : CommaUnreadRetry) -> Unit {
@@ -2168,17 +2144,17 @@ pub fn comma_chat_ref(thread : Int64, station : Option[String] = None) -> String
 
 /// Parses `<thread>` or `<thread>@<station>` (strictly positive integer thread id).
 pub fn comma_chat_of(ref_str : String) -> Option[CommaChatRef] {
-  let s = str_trim(ref_str)
+  let s = station_common::trim_ascii(ref_str)
   if s == "" {
     return None
   }
   let at = str_index_of(s, "@", 0)
   let (num_str, st_opt) = if at >= 0 {
-    let st = str_slice(s, at + 1, s.to_bytes().length())
+    let st = station_common::slice_bytes_str((s).to_bytes(), at + 1, s.to_bytes().length())
     if st == "" {
       return None
     }
-    (str_slice(s, 0, at), Some(st))
+    (station_common::slice_bytes_str((s).to_bytes(), 0, at), Some(st))
   } else {
     (s, None)
   }
@@ -2198,15 +2174,8 @@ pub fn comma_chat_of(ref_str : String) -> Option[CommaChatRef] {
   }
 }
 
-pub fn comma_connect_scope(station_id : Option[String], connect_id : String) -> String {
-  match station_id {
-    Some(sid) => if sid != "" { sid + "/" + connect_id } else { connect_id }
-    None => connect_id
-  }
-}
-
 pub fn comma_connect_matches(entry : String, connect_id : String, station_id : Option[String] = None) -> Bool {
-  if str_contains(entry, "/") {
+  if station_common::str_contains(entry, "/") {
     match station_id {
       Some(sid) => sid != "" && entry == sid + "/" + connect_id
       None => false
@@ -2275,35 +2244,6 @@ pub fn comma_held_from(res : base_codec::Json) -> Option[CommaIndexHeld] {
   Some(CommaIndexHeld::{ epoch: epoch_opt, through: through })
 }
 
-pub fn comma_stats_wire(row : CommaIndexRow) -> Option[base_codec::Json] {
-  let key = "sf1:" + crypto::sha256_hex(row.key.to_bytes())
-  if row.removed {
-    return Some(
-      base_codec::json_obj([
-        ("key", base_codec::json_str(key)),
-        ("source", base_codec::json_str(row.source)),
-        ("kind", base_codec::json_str(row.kind)),
-        ("rev", base_codec::json_int64(row.rev)),
-        ("removed", base_codec::json_bool(true)),
-      ]),
-    )
-  }
-  match base_codec::json_parse(row.json) {
-    base_codec::JsonParseResult::Ok(parsed) => {
-      Some(
-        base_codec::json_obj([
-          ("key", base_codec::json_str(key)),
-          ("source", base_codec::json_str(row.source)),
-          ("kind", base_codec::json_str(row.kind)),
-          ("rev", base_codec::json_int64(row.rev)),
-          ("row", parsed),
-        ]),
-      )
-    }
-    base_codec::JsonParseResult::Err(_) => None
-  }
-}
-
 fn comma_is_valid_card_kind(k : String) -> Bool {
   k == "options"
   || k == "text"
@@ -2332,8 +2272,8 @@ pub fn comma_task_wire(
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return None
   }
-  let attn = json_str_field(t, "attention")
-  let card = json_str_field(t, "card")
+  let attn = json_str_or(t, "attention")
+  let card = json_str_or(t, "card")
   let labels : Array[base_codec::Json] = []
   if attn == "need" && comma_is_valid_card_kind(card) {
     labels.push(base_codec::json_str("card:" + card))
@@ -2351,17 +2291,17 @@ pub fn comma_task_wire(
           }
           matched
         }
-        _ => json_bool_field(t, "router")
+        _ => json_bool_or(t, "router")
       }
     }
-    None => json_bool_field(t, "router")
+    None => json_bool_or(t, "router")
   }
   let fields : Array[(String, base_codec::Json)] = [
     ("thread", base_codec::json_str(row.key)),
     ("rev", base_codec::json_int64(row.rev)),
     ("task", match base_codec::json_get(t, "task") { Some(v) => v, None => base_codec::json_str(row.key) }),
-    ("title", base_codec::json_str(json_str_field(t, "title"))),
-    ("status", base_codec::json_str(json_str_field(t, "status"))),
+    ("title", base_codec::json_str(json_str_or(t, "title"))),
+    ("status", base_codec::json_str(json_str_or(t, "status"))),
     ("created_by", match base_codec::json_get(t, "created_by") { Some(v) => v, None => base_codec::json_null() }),
     ("created_at", match base_codec::json_get(t, "created_at") { Some(v) => v, None => base_codec::json_int(0) }),
     ("last_activity_at", match base_codec::json_get(t, "last_activity_at") { Some(v) => v, None => base_codec::json_int(0) }),
@@ -2381,7 +2321,7 @@ pub fn comma_task_wire(
     }
   }
   match base_codec::json_get(t, "url") {
-    Some(base_codec::Json::Str(u)) => if str_starts_with(u, "https://") { fields.push(("url", base_codec::json_str(u))) }
+    Some(base_codec::Json::Str(u)) => if station_common::str_has_prefix(u, "https://") { fields.push(("url", base_codec::json_str(u))) }
     _ => ()
   }
   if router {
@@ -2569,7 +2509,7 @@ pub fn CommaOwnerActivity::record_local(
     None => return false
   }
   let norm = match viewer {
-    Some(v) => str_to_lower_ascii(str_trim(v))
+    Some(v) => station_common::ascii_lower(station_common::trim_ascii(v))
     None => ""
   }
   let mut moved = false
@@ -2595,70 +2535,9 @@ pub fn CommaOwnerActivity::record_local(
   moved
 }
 
-pub fn CommaOwnerActivity::merge_peer(
-  self : CommaOwnerActivity,
-  raw : base_codec::Json,
-  now_ms : Int64,
-) -> Bool {
-  match raw {
-    base_codec::Json::Obj(_) => ()
-    _ => return false
-  }
-  let max_allowed = if now_ms > 0.to_int64() { Some(now_ms + COMMA_MAX_PEER_ACTIVE_SKEW_MS) } else { None }
-  let accept = fn(v : Option[Int64]) -> Option[Int64] {
-    match comma_quantize_owner_active_at(v) {
-      Some(b) => match max_allowed {
-        Some(lim) => if b > lim { None } else { Some(b) }
-        None => Some(b)
-      }
-      None => None
-    }
-  }
-  let mut moved = false
-  let mut has_by_viewer = false
-  match base_codec::json_get(raw, "byViewer") {
-    Some(base_codec::Json::Obj(entries)) => {
-      has_by_viewer = true
-      let cap = if entries.length() > COMMA_MAX_ACTIVE_VIEWERS { COMMA_MAX_ACTIVE_VIEWERS } else { entries.length() }
-      for i in 0..<cap {
-        let (rk, rv) = entries[i]
-        let viewer = str_to_lower_ascii(str_trim(rk))
-        if viewer == "" { continue }
-        match accept(json_safe_count(rv)) {
-          Some(b) => {
-            if comma_set_bounded_max(self.merged_by_viewer, viewer, b) { moved = true }
-            match self.merged_latest_at {
-              Some(prev) => if b > prev { self.merged_latest_at = Some(b); moved = true }
-              None => { self.merged_latest_at = Some(b); moved = true }
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  match accept(json_safe_count_field(raw, "at")) {
-    Some(b) => {
-      if !has_by_viewer {
-        match self.unattributed_active_at {
-          Some(prev) => if b > prev { self.unattributed_active_at = Some(b); moved = true }
-          None => { self.unattributed_active_at = Some(b); moved = true }
-        }
-      }
-      match self.merged_latest_at {
-        Some(prev) => if b > prev { self.merged_latest_at = Some(b); moved = true }
-        None => { self.merged_latest_at = Some(b); moved = true }
-      }
-    }
-    None => ()
-  }
-  moved
-}
-
 pub fn CommaOwnerActivity::get(self : CommaOwnerActivity, owner : Option[String]) -> Option[Int64] {
   let norm = match owner {
-    Some(o) => str_to_lower_ascii(str_trim(o))
+    Some(o) => station_common::ascii_lower(station_common::trim_ascii(o))
     None => ""
   }
   if norm == "" {
@@ -2724,7 +2603,7 @@ pub fn comma_validate_outflow_messages_page(
     Some(base_codec::Json::Bool(b)) => Some(b)
     _ => return Err("that station's message answer is incomplete")
   }
-  let msgs_only = json_bool_field(got, "messagesOnly")
+  let msgs_only = json_bool_or(got, "messagesOnly")
   let more = match more_opt {
     Some(b) => b
     None => {
@@ -2748,7 +2627,7 @@ pub fn comma_validate_outflow_messages_page(
     if n <= prev || n > last {
       return Err("that station's message answer is incomplete")
     }
-    let kind = json_str_field(entry, "kind")
+    let kind = json_str_or(entry, "kind")
     if msgs_only && kind != "message" {
       return Err("that station's message answer is incomplete")
     }
@@ -2938,5 +2817,34 @@ pub fn CommaIndexSyncState::on_answer(
       self.resetting = false
       CommaIndexSyncAction::CaughtUp
     }
+  }
+}
+
+pub fn comma_stats_wire(row : CommaIndexRow) -> Option[base_codec::Json] {
+  let key = "sf1:" + crypto::sha256_hex(row.key.to_bytes())
+  if row.removed {
+    return Some(
+      base_codec::json_obj([
+        ("key", base_codec::json_str(key)),
+        ("source", base_codec::json_str(row.source)),
+        ("kind", base_codec::json_str(row.kind)),
+        ("rev", base_codec::json_int64(row.rev)),
+        ("removed", base_codec::json_bool(true)),
+      ]),
+    )
+  }
+  match base_codec::json_parse(row.json) {
+    base_codec::JsonParseResult::Ok(parsed) => {
+      Some(
+        base_codec::json_obj([
+          ("key", base_codec::json_str(key)),
+          ("source", base_codec::json_str(row.source)),
+          ("kind", base_codec::json_str(row.kind)),
+          ("rev", base_codec::json_int64(row.rev)),
+          ("row", parsed),
+        ]),
+      )
+    }
+    base_codec::JsonParseResult::Err(_) => None
   }
 }

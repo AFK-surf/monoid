@@ -439,3 +439,63 @@ test("a slow answer is said with what it was and its error; a copy's batch only 
     await Promise.all([source.close(), target.close()]);
   }
 });
+
+test("server-side request-head read timeout is a transport timeout, not Refused (both marked and legacy)", async () => {
+  for (const wire of [{ error: "peer request timed out", timeout: true }, { error: "peer request timed out" }] as const) {
+    const mesh = memoryMesh();
+    const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+    const [source, target] = await Promise.all([bind(), bind()]);
+    void (async () => {
+      for (;;) {
+        const conn = await target.accept();
+        if (!conn) return;
+        void (async () => {
+          const stream = await conn.acceptBi();
+          if (!stream) return;
+          await stream.write(Buffer.from(JSON.stringify(wire) + "\n"));
+          await stream.finish();
+        })().catch(() => {});
+      }
+    })();
+    const port = target.sockets()[0]!.split(":").at(-1);
+    const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id, ips: [`127.0.0.1:${port}`] }));
+    try {
+      await assert.rejects(
+        call(target.id(), "ws", { method: "handover.lacking", hashes: [], files: [] }),
+        (e: unknown) => e instanceof Error && !(e instanceof Refused) && e.message === "peer request timed out",
+        `server timeout (${JSON.stringify(wire)}) must not be wrapped as Refused`,
+      );
+    } finally {
+      call.close?.();
+      await Promise.all([source.close(), target.close()]);
+    }
+  }
+  // End-to-end servePeer head read timeout emits { error: "peer request timed out", timeout: true }.
+  {
+    const mesh = memoryMesh();
+    const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+    const [source, target] = await Promise.all([bind(), bind()]);
+    const targetCloud = cloudOf(target.id(), [source.id()]);
+    void (async () => {
+      for (;;) {
+        const conn = await target.accept();
+        if (!conn) return;
+        void servePeer(conn, targetCloud, { handle: async () => ({ ok: true }) } as any, undefined, { headReadMs: 30 }).catch(() => {});
+      }
+    })();
+    const port = target.sockets()[0]!.split(":").at(-1);
+    const conn = await source.connect({ id: target.id(), ips: [`127.0.0.1:${port}`] }, PEER_BYTES_ALPN, [PEER_ALPN]);
+    try {
+      const stream = await conn.openBi();
+      // Write a partial head line without newline so servePeer's head read times out.
+      await stream.write(Buffer.from('{"workspace":"ws"'));
+      const reply = await stream.read();
+      assert.ok(reply !== null);
+      const parsed = JSON.parse(reply.toString("utf8").trim());
+      assert.deepEqual(parsed, { error: "peer request timed out", timeout: true });
+    } finally {
+      conn.close(0, "done");
+      await Promise.all([source.close(), target.close()]);
+    }
+  }
+});

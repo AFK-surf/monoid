@@ -19,6 +19,7 @@
 //   clears all tables, and emits zero fake `ownReplayed`/`replayed` success frames.
 
 import "base64"
+import "host_shim"
 import "base_codec"
 import "builders_core"
 import "effect"
@@ -629,7 +630,7 @@ fn decode_utf8_lossy_bytes(b : Bytes) -> String {
   for i in 0..<n {
     arr.push(b[i])
   }
-  builders_core::decode_utf8_lossy_arr(arr)
+  host_shim::decode_utf8_lossy_arr(arr)
 }
 
 fn copy_bytes_slice(src : Bytes, from : Int, len : Int) -> Bytes {
@@ -660,17 +661,6 @@ fn concat_bytes(parts : Array[Bytes]) -> Bytes {
       out[off + k] = p[k]
     }
     off = off + plen
-  }
-  out
-}
-
-fn u16_concat(a : Array[Int], b : Array[Int]) -> Array[Int] {
-  let out : Array[Int] = []
-  for i in 0..<a.length() {
-    out.push(a[i])
-  }
-  for i in 0..<b.length() {
-    out.push(b[i])
   }
   out
 }
@@ -770,13 +760,36 @@ pub fn Agents::told(self : Agents, line : String) -> Unit {
   }
   match (jval_num(said, "attach"), jval_str(said, "socket")) {
     (Some(n), Some(socket)) => {
-      let kind = match jval_str(said, "kind") {
-        Some("codex") => "codex"
-        Some("dsh") => "dsh"
-        Some("cursor") => "cursor"
-        Some("acp") => "acp"
-        Some("pi") => "pi"
-        _ => "claude"
+      let kind = match said.get("kind") {
+        None | Some(js_json::JValue::Null) => "claude"
+        Some(_) => match jval_str(said, "kind") {
+          Some("claude") => "claude"
+          Some("codex") => "codex"
+          Some("dsh") => "dsh"
+          Some("cursor") => "cursor"
+          Some("acp") => "acp"
+          Some("pi") => "pi"
+          Some(other) => {
+            let err_msg = "unknown agent kind: " + other
+            st.host.note(err_msg)
+            let closed_msg = live_wire::obj([
+              ("closed", js_json::JValue::Num(n)),
+              ("stderr", js_json::JValue::Str(js_json::utf16_units(err_msg))),
+            ])
+            st.host.say(js_json::stringify_with_num(closed_msg, st.fmt_num))
+            return
+          }
+          None => {
+            let err_msg = "invalid agent kind: expected string"
+            st.host.note(err_msg)
+            let closed_msg = live_wire::obj([
+              ("closed", js_json::JValue::Num(n)),
+              ("stderr", js_json::JValue::Str(js_json::utf16_units(err_msg))),
+            ])
+            st.host.say(js_json::stringify_with_num(closed_msg, st.fmt_num))
+            return
+          }
+        }
       }
       let turn = if kind == "claude" {
         turn_of(said.get("turn"))
@@ -2074,7 +2087,7 @@ fn merge_into(out : Array[js_json::JValue], events : Array[js_json::JValue]) -> 
                     ("kind", live_wire::jstr("delta")),
                     ("id", id_v),
                     ("field", field_v),
-                    ("text", live_wire::jstr_u16(u16_concat(ta, tb))),
+                    ("text", live_wire::jstr_u16(live_wire::u16_concat(ta, tb))),
                   ]),
                 )
                 continue

@@ -285,6 +285,7 @@ pub struct OpenOptions {
   pub hermes_header_line : Option[String]
   pub model_context : Option[Int]
   pub model_output : Option[Int]
+  pub git_identity : Option[SessionGitIdentity]
 }
 
 /// Format 16 bytes as an RFC 4122 UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).
@@ -390,6 +391,7 @@ pub fn OpenOptions::new(
     hermes_header_line: None,
     model_context: None,
     model_output: None,
+    git_identity: None,
   }
 }
 

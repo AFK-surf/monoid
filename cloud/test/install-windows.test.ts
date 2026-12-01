@@ -64,10 +64,20 @@ test("what the installer and the uninstaller stop is every program a Windows rel
   // holds its .exe open, and the swap or the removal fails.
   const names = (script: string) => [...script.match(/\$ours = \{[^\n]*-and \$_\.Name -in ([^}]*) \}/)![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
   const installer = names(windowsInstallScript("https://ember.test"));
-  assert.deepEqual(installer, ["node.exe", "stillfail-station.exe", "stillfail-station-w.exe", "stillfail-reader.exe", "stillfail-pion.exe"]);
-  // bin/stillfail.ps1's `uninstall` stops the same (apps/mbui/src/host/station_uninstall.h carries it word for word,
-  // apps/mbui/scripts/station_uninstall_test.c holds them the same).
-  assert.deepEqual(names(readFileSync(new URL("../../bin/stillfail.ps1", import.meta.url), "utf8")), installer);
+  assert.deepEqual(installer, [
+    "node.exe",
+    "stillfail-station.exe",
+    "stillfail-station-w.exe",
+    "stillfail-reader.exe",
+    "stillfail-pion.exe",
+    "stillfail-station-pion.exe",
+  ]);
+  // bin/stillfail.ps1's `uninstall` stops the same plus stillfail-rescue.exe (apps/mbui/src/host/station_uninstall.h
+  // carries it word for word, apps/mbui/scripts/station_uninstall_test.c holds them the same).
+  assert.deepEqual(names(readFileSync(new URL("../../bin/stillfail.ps1", import.meta.url), "utf8")), [
+    ...installer,
+    "stillfail-rescue.exe",
+  ]);
 });
 
 test("the Windows installer checks for Git Bash and warns when missing (FB-54)", () => {

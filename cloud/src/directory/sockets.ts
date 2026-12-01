@@ -9,6 +9,8 @@ import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, 
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
+const STALE_LIVE_BATCH = 64;
+
 export class DirectorySockets {
   #db: DirectoryDb;
   #host: DirectoryHost;
@@ -21,6 +23,8 @@ export class DirectorySockets {
   #soon: Promise<void> | null = null;
   /** Hints sent once, kept in no outbox (#deliverEphemeral): under way now. */
   readonly #ephemeral = new Set<Promise<void>>();
+  /** Stale `live` rows found by #deliverEphemeral, deleted together in one transaction instead of holding every answer behind one write per offline object. */
+  #staleLive: { kind: "account" | "station"; key: string; gen: number }[] = [];
 
   constructor(db: DirectoryDb, host: DirectoryHost, meshEvents: MeshRelayEvents) {
     this.#db = db;
@@ -84,24 +88,39 @@ export class DirectorySockets {
     }
   }
 
+  #flushStaleLive(): void {
+    if (this.#staleLive.length === 0) return;
+    const batch = this.#staleLive.splice(0);
+    this.#db.ctx.storage.transactionSync(() => {
+      for (const { kind, key, gen } of batch) {
+        this.#db.run("DELETE FROM live WHERE kind = ? AND key = ? AND gen <= ?", kind, key, gen);
+      }
+    });
+  }
+
   /**
    * Sends an object holding a socket `frames` once, never through the outbox: a failure is not tried again (what it
    * says is read again as the socket reconnects). Each outbox delivery is a write and a delete, and a release told to
    * every object wrote and deleted a row each, holding every answer of this object behind them.
    */
-  #deliverEphemeral(kind: "account" | "station", key: string, frames: string[]): void {
-    const row = this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key);
-    if (!row) return;
-    const gen = row.gen as number;
+  #deliverEphemeral(kind: "account" | "station", key: string, frames: string[], knownGen?: number): void {
+    const gen = knownGen ?? (this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key)?.gen as number | undefined);
+    if (gen === undefined) return;
     const p: Promise<void> = this.#host.send(kind, key, { frames }).then(
       (said) => {
         // It holds no socket: out of `live`, unless one opened since (a newer gen).
-        if (!said.live) this.#db.run("DELETE FROM live WHERE kind = ? AND key = ? AND gen <= ?", kind, key, gen);
+        if (!said.live) {
+          this.#staleLive.push({ kind, key, gen });
+          if (this.#staleLive.length >= STALE_LIVE_BATCH) this.#flushStaleLive();
+        }
       },
       () => {
         // Not tried again: the next hint, or its reconnect, makes up for it.
       },
-    ).finally(() => this.#ephemeral.delete(p));
+    ).finally(() => {
+      this.#ephemeral.delete(p);
+      if (this.#ephemeral.size === 0) this.#flushStaleLive();
+    });
     this.#ephemeral.add(p);
   }
 
@@ -232,10 +251,10 @@ export class DirectorySockets {
         // Closing already; it reads what it needs as it connects again.
       }
     }
-    for (const r of this.#db.rows("SELECT kind, key FROM live")) {
+    for (const r of this.#db.rows("SELECT kind, key, gen FROM live")) {
       const frame = r.kind === "station" ? frames[1] : frames[0];
       if (frame === null) continue;
-      if (how.ephemeral) this.#deliverEphemeral(r.kind as "account" | "station", r.key as string, [frame]);
+      if (how.ephemeral) this.#deliverEphemeral(r.kind as "account" | "station", r.key as string, [frame], r.gen as number);
       else this.deliver(r.kind as "account" | "station", r.key as string, { frames: [frame] });
     }
   }

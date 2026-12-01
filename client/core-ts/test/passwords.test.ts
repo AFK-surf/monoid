@@ -15,6 +15,7 @@ import { test } from "node:test";
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
+import { pbkdf2 } from "@noble/hashes/pbkdf2.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
   decryptCipherKey,
@@ -35,6 +36,7 @@ import {
   decryptSyncFolders,
   filterItemsByFolder,
   matchBitwardenItems,
+  loginPassword,
   normalizeBitwardenUrls,
 } from "../src/passwords/bitwarden.ts";
 import {
@@ -103,6 +105,19 @@ test("Bitwarden crypto: PBKDF2, Argon2id, HKDF-Expand, EncString type 2, and ite
   assert.equal(nativeCalled, true);
   assert.equal(argonKey.length, 32);
 
+  // PBKDF2 through the host's native runner where it has one (off Hermes' interpreter), else @noble/hashes
+  const pbkdf2Asks: { salt: string; iterations: number; length: number }[] = [];
+  const nativePbkdf2 = (pw: Uint8Array, salt: Uint8Array, iterations: number, length: number) => {
+    pbkdf2Asks.push({ salt: fromUtf8(salt), iterations, length });
+    return pbkdf2(sha256, pw, salt, { c: iterations, dkLen: length });
+  };
+  const nativeMasterKey = deriveMasterKey("correct horse battery staple", "alice@example.com", { kdf: 0, kdfIterations: 5000 }, undefined, nativePbkdf2);
+  assert.deepEqual(nativeMasterKey, masterKey);
+  assert.deepEqual(pbkdf2Asks, [{ salt: "alice@example.com", iterations: 5000, length: 32 }]);
+  // A host that cannot (null, or not 32 bytes) falls back to JS, with the same key
+  assert.deepEqual(deriveMasterKey("correct horse battery staple", "alice@example.com", { kdf: 0, kdfIterations: 5000 }, undefined, () => null), masterKey);
+  assert.deepEqual(deriveMasterKey("correct horse battery staple", "alice@example.com", { kdf: 0, kdfIterations: 5000 }, undefined, () => new Uint8Array(8)), masterKey);
+
   // Stretched master key (HKDF-Expand enc/mac)
   const stretched = stretchMasterKey(masterKey);
   assert.equal(stretched.encKey.length, 32);
@@ -145,6 +160,12 @@ test("Bitwarden crypto: PBKDF2, Argon2id, HKDF-Expand, EncString type 2, and ite
   const wrapped = wrapUserKeyWithPin(decryptedUserKey, "2468", salt, ivPin);
   assert.deepEqual(joinSymmetricKey(unwrapUserKeyWithPin(wrapped, "2468", salt)), rawUserKey);
   assert.throws(() => unwrapUserKeyWithPin(wrapped, "9999", salt), /MAC verification failed/);
+  // The PIN wrap's PBKDF2 goes through the native runner too, and either way opens the other's
+  pbkdf2Asks.length = 0;
+  const wrappedNative = wrapUserKeyWithPin(decryptedUserKey, "2468", salt, ivPin, nativePbkdf2);
+  assert.equal(wrappedNative, wrapped);
+  assert.deepEqual(joinSymmetricKey(unwrapUserKeyWithPin(wrapped, "2468", salt, nativePbkdf2)), rawUserKey);
+  assert.deepEqual(pbkdf2Asks.map((a) => a.iterations), [100_000, 100_000]);
 });
 
 test("Bitwarden URL normalization, personal-only sync decryption, and item matching", () => {
@@ -1077,4 +1098,13 @@ test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent
   assert.equal(stateAfterRace.ok?.itemCount, 0);
 
   core.close();
+});
+
+test("Bitwarden sign-in: a server that says only {error} is told as it says", async () => {
+  const urls = normalizeBitwardenUrls("https://bw.example.com");
+  const host = {
+    fetch: () => Effect.succeed(jsonResponse(401, { error: "Invalid credentials" })),
+  } as unknown as Parameters<typeof loginPassword>[0];
+  const got = await Effect.runPromise(Effect.flip(loginPassword(host, urls, { email: "a@b.c", masterPasswordHash: "x", deviceId: "d", deviceName: "n" })));
+  assert.match(got.message, /Invalid credentials/);
 });

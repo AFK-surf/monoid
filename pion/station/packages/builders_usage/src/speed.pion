@@ -58,20 +58,6 @@ pub fn is_timed_runtime(runtime : String) -> Bool {
   runtime == "claude" || runtime == "codex" || runtime == "agy"
 }
 
-fn str_has_prefix(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  if sb.length() < pb.length() {
-    return false
-  }
-  for i in 0..<pb.length() {
-    if sb[i] != pb[i] {
-      return false
-    }
-  }
-  true
-}
-
 fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
   if start >= end {
     return ""
@@ -93,7 +79,7 @@ pub fn needs_timing(runtime : String, speed : Option[String]) -> Bool {
   } else if runtime == "agy" {
     match speed {
       None => true
-      Some(t) => !str_has_prefix(t, AGY_SPEED_PREFIX)
+      Some(t) => !t.starts_with(AGY_SPEED_PREFIX)
     }
   } else {
     false
@@ -453,7 +439,7 @@ pub fn speed_of(text : Option[String]) -> Speed {
     Some(v) => v
     None => return no_speed()
   }
-  if str_has_prefix(t, AGY_SPEED_PREFIX) {
+  if t.starts_with(AGY_SPEED_PREFIX) {
     if js_json::utf8_bytes(t).length() > AGY_MAX_SPEED_BYTES {
       return Speed::{
         since: None,

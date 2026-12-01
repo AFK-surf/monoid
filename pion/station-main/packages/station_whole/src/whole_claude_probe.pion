@@ -13,6 +13,7 @@ import "nodepath"
 import "station_jobs"
 import "station_ops"
 import "station_sys"
+import "station_common"
 
 /// Disjoint `station_sys` `event_id` range `[23 << 32, 24 << 32)` for allowance probes.
 pub let CLAUDE_PROBE_EVENT_BASE : Int64 = 23L << 32
@@ -105,18 +106,6 @@ fn claude_probe_line_told(line : String) -> Option[base_codec::Json] {
   }
 }
 
-/// The first `rate_limit_event`'s `rate_limit_info` of a run's stream-json lines; none where none says one.
-pub fn claude_probe_told(stdout : String) -> Option[base_codec::Json] {
-  let lines = stdout.split("\n")
-  for i in 0..<lines.length() {
-    match claude_probe_line_told(lines[i]) {
-      Some(info) => return Some(info)
-      None => ()
-    }
-  }
-  None
-}
-
 /// What one probe came to: the frame's `rate_limit_info`; Claude Code ran and said none (`Silent`); it did not end in
 /// time (`Timeout`); or it failed (`Failed`: not started, or ended in an error, which may be its login refused).
 pub enum ClaudeProbe {
@@ -145,10 +134,7 @@ pub fn ClaudeTokenQuotas::new() -> ClaudeTokenQuotas {
 }
 
 fn ClaudeTokenQuotas::count_of(self : ClaudeTokenQuotas, id : String) -> Int64 {
-  match self.told_count.get(id) {
-    Some(n) => n
-    None => 0L
-  }
+  self.told_count.get(id).unwrap_or(0L)
 }
 
 /// Whether a probe of profile `id` is on its way.
@@ -164,19 +150,16 @@ pub fn ClaudeTokenQuotas::reading(
   generation : Int64,
   stored : Option[base_codec::Json],
 ) -> Option[base_codec::Json] {
-  let by = match self.told_by.get(id) {
-    Some(g) => g
-    None => 0L
-  }
+  let by = self.told_by.get(id).unwrap_or(0L)
   match stored {
-    Some(q) if json_field_str(q, "state") == Some("ok") && by == generation => Some(q)
+    Some(q) if station_common::json_str_field(q, "state") == Some("ok") && by == generation => Some(q)
     _ => None
   }
 }
 
 fn claude_quota_restricted(stored : Option[base_codec::Json]) -> Bool {
   match stored {
-    Some(q) => json_field_bool(q, "restricted") == Some(true)
+    Some(q) => station_common::json_bool_field(q, "restricted") == Some(true)
     None => false
   }
 }
@@ -249,14 +232,8 @@ pub fn ClaudeTokenQuotas::probe_due(
       None => true
     }
     Some(reading) => {
-      let checked = match claude_quota_number(reading, "checkedAt") {
-        Some(c) => c
-        None => 0L
-      }
-      let last = match probed_at {
-        Some(at) if at > checked => at
-        _ => checked
-      }
+      let checked = claude_quota_number(reading, "checkedAt").unwrap_or(0L)
+      let last = match probed_at { Some(at) if at > checked => at, _ => checked }
       if now_ms - last < CLAUDE_PROBE_EVERY_MS {
         return false
       }
@@ -283,10 +260,7 @@ pub fn ClaudeTokenQuotas::told(self : ClaudeTokenQuotas, id : String, generation
 
 /// The login generation profile `id`'s allowance was last told of (0 where none is known, as after a restart).
 pub fn ClaudeTokenQuotas::told_by(self : ClaudeTokenQuotas, id : String) -> Int64 {
-  match self.told_by.get(id) {
-    Some(g) => g
-    None => 0L
-  }
+  self.told_by.get(id).unwrap_or(0L)
 }
 
 /// What a probe that ended leaves.
@@ -343,7 +317,7 @@ pub fn claude_token_not_told(
   lang : station_ops::Lang,
 ) -> Option[base_codec::Json] {
   match stored {
-    Some(q) if json_field_str(q, "state") == Some("unsupported") || json_field_bool(q, "restricted") == Some(true) => None
+    Some(q) if station_common::json_str_field(q, "state") == Some("unsupported") || station_common::json_bool_field(q, "restricted") == Some(true) => None
     _ => Some(make_quota_json("unsupported", [], Some(station_ops::tr(lang, "station.quota.claudeTokenUnsupported")), now_ms))
   }
 }
@@ -427,10 +401,6 @@ pub fn ClaudeProbeRunner::new(backend : ClaudeProbeBackend, timeout_ms : Int64 =
 
 pub fn ClaudeProbeRunner::production() -> ClaudeProbeRunner {
   ClaudeProbeRunner::new(ClaudeProbeBackend::production())
-}
-
-pub fn ClaudeProbeRunner::running_count(self : ClaudeProbeRunner) -> Int {
-  self.running.keys().length()
 }
 
 /// Run the probe of profile `profile` (its login's config directory `home`, its `token`) at `now_mono_ms`: false where

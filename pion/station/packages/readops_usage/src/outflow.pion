@@ -552,7 +552,7 @@ fn outflow_person_with(
   cache : TeamsCache,
   ref_str : String,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
-  if readops_core::str_has_prefix(ref_str, "slack:") {
+  if ref_str.starts_with("slack:") {
     let rest = readops_core::str_slice_bytes(ref_str, 6, ref_str.to_bytes().length())
     let rest_len = rest.to_bytes().length()
     match readops_core::str_find_byte(rest, 58) {

@@ -2,6 +2,7 @@
 // 1:1 with `station/src/cli.ts` (`enroll`, `staysIn`, `isRig`, `redeem`) and `station/src/main.ts`.
 
 import "base_codec"
+import "station_common"
 import "station_cloud"
 import "station_ops"
 import "station_rules_bridge"
@@ -12,35 +13,6 @@ pub fn stays_in(data : String, ports : CliPorts) -> Bool {
     Ok(Some(st)) => st.workspace != "" && match st.removed_at {
       Some(_) => false
       None => true
-    }
-    _ => false
-  }
-}
-
-/// Whether this machine is rig-only now (in at least one workspace and every workspace is tasks-only).
-pub fn is_rig_only(data : String, ports : CliPorts) -> Bool {
-  match station_cloud::read_state(data, ports.cloud_fs, sep=ports.sep) {
-    Ok(Some(st)) => {
-      if st.workspace == "" {
-        return false
-      }
-      match st.removed_at {
-        Some(_) => return false
-        None => ()
-      }
-      match st.rig {
-        None => return false
-        Some(_) => ()
-      }
-      let mut i = 0
-      while i < st.joined.length() {
-        match st.joined[i].rig {
-          None => return false
-          Some(_) => ()
-        }
-        i = i + 1
-      }
-      true
     }
     _ => false
   }
@@ -469,7 +441,7 @@ pub fn run_enroll_command(
           }
           None => ()
         }
-        CliResult::ok(cli_join(lines, "\n") + "\n")
+        CliResult::ok(station_common::join_strings(lines, "\n") + "\n")
       }
       Err(e) => {
         let prefix = if stay {
@@ -541,7 +513,7 @@ pub fn run_enroll_command(
           }
           None => ()
         }
-        CliResult::ok(cli_join(lines, "\n") + "\n")
+        CliResult::ok(station_common::join_strings(lines, "\n") + "\n")
       }
       Err(e) => CliResult::err(1, "Error: " + e + "\n")
     }

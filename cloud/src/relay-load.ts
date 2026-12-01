@@ -130,12 +130,19 @@ export async function receiveLoad(request: Request, env: Env): Promise<Response>
  */
 export async function sampleOwnRelay(env: Env): Promise<string[]> {
   if (!env.RELAY || env.RELAY_URL) return [];
-  const text = await env.RELAY.getByName("primary").metrics().catch(() => null);
+  let text: string | null = null;
+  let scrapeError: string | null = null;
+  try {
+    text = await env.RELAY.getByName("primary").metrics();
+  } catch (e) {
+    // A scrape timeout/RPC error is not evidence the container stopped (its `metrics()` returns null when not running).
+    scrapeError = ((e instanceof Error ? e.message : String(e)).trim() || "metrics_failed").slice(0, 200);
+  }
   const url = ownRelay(env);
   const loads = env.RELAY_LOAD.getByName("primary");
   const load = text === null ? null : relayLoad(text);
   const minute = load === null ? null : await loads.record(url, load);
-  const budget = env.RELAY_BUDGET ? await budgetStanding(env.RELAY_BUDGET.getByName("primary"), text !== null) : null;
+  const budget = env.RELAY_BUDGET ? await budgetStanding(env.RELAY_BUDGET.getByName("primary"), text !== null || scrapeError !== null) : null;
   const sampled = await loads.today(url);
   const limitBytes = budget?.limitBytes ?? LIMITS.bytesPerDay;
   const limitFrames = budget?.limitFrames ?? LIMITS.framesPerDay;
@@ -156,8 +163,7 @@ export async function sampleOwnRelay(env: Env): Promise<string[]> {
   ];
   await relayToTelemetry(env, url, {
     ...(minute ?? {}),
-    running: text !== null,
-    open,
+    ...(scrapeError !== null ? { scrape_error: scrapeError } : { running: text !== null, open }),
     today_bytes: today.bytes,
     today_frames: today.frames,
     limit_bytes: limitBytes,

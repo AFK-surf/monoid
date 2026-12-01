@@ -32,7 +32,7 @@ async function workspace(h: Harness) {
 }
 
 /** Sends a report as the station, signed (with another tag, or as the test channel, when a test says). */
-async function send(h: Harness, station: Station, report: unknown, options: { tag?: string; channel?: string; path?: string } = {}) {
+async function send(h: Harness, station: Station, report: unknown, options: { tag?: string; channel?: string; path?: string; headers?: Record<string, string> } = {}) {
   const body = JSON.stringify(report);
   const ts = h.now();
   const digest = createHash("sha256").update(body).digest("hex");
@@ -41,6 +41,7 @@ async function send(h: Harness, station: Station, report: unknown, options: { ta
     "x-stillfail-station": station.id,
     "x-stillfail-ts": String(ts),
     "x-stillfail-signature": await station.sign(`${options.tag ?? "stillfail-station-feedback-v1"}:${h.origin}:${station.id}:${ts}:${digest}`),
+    ...options.headers,
   };
   if (options.channel) headers["x-stillfail-channel"] = options.channel;
   return h.fetch(options.path ?? "/v1/feedback", { method: "POST", headers, body });
@@ -1520,6 +1521,110 @@ test("read directly (no cache), the changelog's span says so", async () => {
     assert.equal(answer.status, 200);
     assert.deepEqual(answer.notes, { "stillfail.changelog.source": "direct", "stillfail.changelog.channel": "beta" });
     assert.deepEqual([answer.waits, answer.puts], [0, []]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("POST /v1/releases/out prewarms fixes, released versions, and Directory markFixed with zero extra R2 reads on POST /v1/feedback/fixed, and emits stage span notes", async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
+  const spans: any[] = [];
+  const waiting = new Set<() => void>();
+  const h = await harness({
+    changelogCacheSeconds: 30,
+    statusRepoId: "42",
+    push: () => ({ status: 200, body: JSON.stringify({ keys: [jwk] }) }),
+    telemetry: async (request) => {
+      const body = JSON.parse(await request.text()) as any;
+      for (const rs of body.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const s of ss.spans ?? []) spans.push(s);
+        }
+      }
+      for (const wake of waiting) wake();
+      return new Response("{}", { status: 200 });
+    },
+  });
+  try {
+    const { station } = await workspace(h);
+    assert.equal((await send(h, station, report({ key: "warm-beta" }), { channel: "beta" })).status, 201);
+    assert.equal((await send(h, station, report({ key: "warm-stable" }), { channel: "stable" })).status, 201);
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await bucket.put(
+      "changelog.json",
+      JSON.stringify([{ version: 1410, commit: "c", at: 10, text: ["warm fix"], fixes: [1, 2], parts: ["station"] }]),
+    );
+    await bucket.put("station-beta.json", JSON.stringify({ build: 1410 }));
+    await bucket.put("station.json", JSON.stringify({ build: 1410 }));
+
+    // Reset bucket call log before release broadcast.
+    await h.fetch("/__test/bucket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) });
+
+    const oidcToken = await new SignJWT({
+      repository: "o/r",
+      repository_id: "42",
+      workflow_ref: "o/r/.github/workflows/pipeline.yml@refs/heads/main",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "actions" })
+      .setIssuer("https://token.actions.githubusercontent.com")
+      .setAudience(h.origin)
+      .setIssuedAt()
+      .setExpirationTime("10 years")
+      .sign(privateKey);
+    assert.equal((await h.fetch("/v1/releases/out", { method: "POST", headers: { authorization: `Bearer ${oidcToken}` } })).status, 200);
+
+    // Directory.markFixed was already prewarmed by /v1/releases/out before any station called /v1/feedback/fixed.
+    const dir = (await h.object("DIRECTORY", "primary")) as unknown as { fixedUntold(station: string): Promise<{ number: number; version: number }[]> };
+    assert.deepEqual(
+      (await dir.fixedUntold(station.id)).map((r) => [r.number, r.version]),
+      [[1, 1410], [2, 1410]],
+    );
+
+    // Drain R2 calls made during /v1/releases/out prewarm.
+    const warmCalls = ((await (await h.fetch("/__test/bucket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) })).json()) as any).calls as string[];
+    assert.ok(warmCalls.includes("get changelog.json"));
+
+    // Subsequent POST /v1/feedback/fixed (both beta and stable reports) hits warm #fixesCache and #releasedCache with 0 R2 reads.
+    const trace = "1234567890abcdef1234567890abcdef";
+    const response = await send(
+      h,
+      station,
+      { told: [] },
+      {
+        path: "/v1/feedback/fixed",
+        tag: "stillfail-station-feedback-fixed-v1",
+        headers: { traceparent: `00-${trace}-00f067aa0ba902b7-01` },
+      },
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-stillfail-span"), null);
+    const body = (await response.json()) as any;
+    assert.deepEqual(
+      body.fixed.map((f: any) => [f.number, f.version, f.released.station]),
+      [[1, 1410, 1410], [2, 1410, 1410]],
+    );
+
+    const fixedCalls = ((await (await h.fetch("/__test/bucket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) })).json()) as any).calls as string[];
+    assert.deepEqual(fixedCalls, []);
+
+    // Wait for the traced cloud.http span and assert stage timing notes.
+    const span = await (async () => {
+      for (;;) {
+        const found = spans.find((s) => s.traceId === trace);
+        if (found) return found;
+        await new Promise<void>((resolve) => {
+          const wake = () => (waiting.delete(wake), resolve());
+          waiting.add(wake);
+        });
+      }
+    })();
+    const attrs = Object.fromEntries(span.attributes.map((a: any) => [a.key, a.value.stringValue ?? Number(a.value.intValue)]));
+    assert.equal(attrs["stillfail.fixed.reports"], 2);
+    for (const key of ["stillfail.fixed.auth_ms", "stillfail.fixed.fixes_ms", "stillfail.fixed.dir_ms", "stillfail.fixed.released_ms"]) {
+      assert.equal(typeof attrs[key], "number", `missing numeric span note ${key}`);
+      assert.ok(attrs[key] >= 0, `negative span note ${key}`);
+    }
   } finally {
     await h.close();
   }

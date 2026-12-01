@@ -1,7 +1,7 @@
 # `stillfail-rescue` Initiator Direct-Dial Fallback — Security Threat Model & Design
 
 > Status: Wave 1.5 (`W1-C2`, R2) · Baseline: `AFK-surf/monoid` `origin/main` (post-`W1-C1` #9376 & `W2-A'` #9388)  
-> Scope: `station/native/rescue` (Rust), `station/src/rescue/{trust,client}.ts` + `station/src/jobs/remote.ts` (Node), `pion/station-main/packages/{station_cloud/src/rescue_trust.pion,station_main/src/{daemon_rescue,daemon_rescue_dial,daemon_core,whole_daemon_mcp_rs}.pion}` (Pion)
+> Scope: `station/native/rescue` (Rust), `station/src/rescue/{trust,client}.ts` + `station/src/jobs/remote.ts` (Node), `pion/station-main/packages/{station_cloud/src/rescue_trust.pion,station_main/src/{daemon_rescue,daemon_rescue_dial,daemon_core_outbound,daemon_core_front_ctrl,daemon_core_mesh_done,whole_daemon_mcp_rs}.pion}` (Pion)
 
 ## 1. Purpose & Non-Goals
 
@@ -36,7 +36,7 @@ When relays are unreachable, partitioned, or severely degraded while the target 
    - Old stations ignore unknown `rescueDirect*`/`rescueBindV2Sig` fields and verify `v1` seamlessly. New stations verify `v1` (fail-closed) and, when `v2` fields are present, verify `v2` signature + `nowMs <= expiryMs` + candidate filter on `describe` ingest, on `peers.json` reload (`load(nowMs)` / `from_json(raw, now_ms)`), and again at dial resolution time (`resolveRescueTarget` / `resolve_verified_rescue_target`, which accepts direct candidates **exclusively** from verified `binding v2`). Invalid or expired `v2` fields drop `directAddrs` cleanly while preserving `v1` relay rescue.
 4. **End-to-End Mutual QUIC / TLS 1.3 Authentication**:
    - Every rescue connection uses iroh QUIC/TLS 1.3 with ALPN `stillfail/rescue/1`, cryptographically verifying that the responder possesses the Ed25519 private key for `verified_rescue_id`.
-   - **Defense-in-depth pre-`openBi` identity check**: Both Node (`dialRescueOnce`) and Pion (`daemon_core.pion` on BOTH front `rescue_connect` via `verify_front_rescue_connect_reply` and native direct `iroh.connect` via synchronous `shell_sync_json("conn.remoteId", ...)` + `verify_direct_rescue_before_open_bi`) verify `remoteId == verified_rescue_id` **before** opening any bidirectional stream, closing with code `403` (`"rescue-id-mismatch"`) on mismatch.
+   - **Defense-in-depth pre-`openBi` identity check**: Both Node (`dialRescueOnce`) and Pion (BOTH front `rescue_connect` via `verify_front_rescue_connect_reply` in `daemon_core_front_ctrl.pion` and native direct `iroh.connect` in `DaemonLoop::on_rescue_connect_done` (`daemon_core_mesh_done.pion`) via synchronous `shell_sync_json("conn.remoteId", ...)` + `verify_direct_rescue_before_open_bi`) verify `remoteId == verified_rescue_id` **before** opening any bidirectional stream, closing with code `403` (`"rescue-id-mismatch"`) on mismatch.
    - On the responder (`station/native/rescue/src/mesh.rs`), `TrustStore::admit(&remote_id)` is checked on connection accept **and re-checked on every incoming stream**, refusing self, `rig: true` workspaces, and unauthorized peers regardless of transport path.
 
 ---
@@ -80,8 +80,8 @@ When relays are unreachable, partitioned, or severely degraded while the target 
 | # | Invariant | Enforced In |
 |---|---|---|
 | I1 | Direct hints come only from `stillfail-rescue`'s own `<data>/rescue/direct_addrs.json`, signed under Ed25519 `binding v2` with 24h expiry, verified on ingest/reload/resolve. | `identity.rs`, `trust.ts`, `rescue_trust.pion`, `daemon_rescue.pion` |
-| I2 | Every dial authenticates `EndpointId == verified rescueId` via iroh QUIC/TLS 1.3 AND enforces pre-`openBi` `remoteId` equality (`403` close on mismatch) in both Node and Pion (front + direct). | `client.ts`, `daemon_rescue_dial.pion`, `daemon_core.pion` |
-| I3 | Single concurrent `connect()` preserves 100% of `W1-C1` `connectMs` budget, preserves `meshScope`/`disabledRelays`, uses monotonic deadlines, and closes late-arriving connections. | `client.ts`, `daemon_core.pion` |
+| I2 | Every dial authenticates `EndpointId == verified rescueId` via iroh QUIC/TLS 1.3 AND enforces pre-`openBi` `remoteId` equality (`403` close on mismatch) in both Node and Pion (front + direct). | `client.ts`, `daemon_rescue_dial.pion`, `daemon_core_front_ctrl.pion`, `daemon_core_mesh_done.pion` |
+| I3 | Single concurrent `connect()` preserves 100% of `W1-C1` `connectMs` budget, preserves `meshScope`/`disabledRelays`, uses monotonic deadlines, and closes late-arriving connections. | `client.ts`, `daemon_core_outbound.pion` (`DaemonLoop::dial_rescue_once_impl`), `daemon_core_mesh_done.pion` |
 | I4 | Identical Rust/Node/Pion filter blocks all metadata, unspecified, loopback (default), NAT64, 6to4, Teredo, site-local, IPv4-mapped/compat/translated IPv6, embedded dotted IPv6, fake-IP, multicast/broadcast, hostnames, and ports `< 1024`, applying filter->dedupe->truncate(4). | `direct.rs`, `trust.ts`, `rescue_trust.pion` |
 | I5 | Responder enforces `TrustStore::admit` on connect + every stream and logs `path` via `chosen_way` (`"direct" \| "relay" \| "unknown"`) with zero secrets. | `mesh.rs`, `audit.rs` |
 | I6 | Zero changes to `station/native/mesh/src/lib.rs` and zero new listening ports; `binding v1` stations remain 100% backward-compatible. | Repo diff |
