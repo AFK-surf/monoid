@@ -6,6 +6,10 @@ import {
 }
 
 // Values
+pub fn is_station_shim(Array[String]) -> Bool
+
+pub fn run_station_shim(Array[String]) -> Int32
+
 pub async fn serve_reads(@host.Host, Reader, String) -> Unit
 
 pub async fn serve_sessions(@host.Host, String) -> Unit
