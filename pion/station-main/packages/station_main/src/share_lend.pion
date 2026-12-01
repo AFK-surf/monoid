@@ -329,12 +329,9 @@ pub fn share_lend_authorize_host(
     if json_str_field(share, "id") != id {
       continue
     }
-    // Never onward-lend a borrowed profile or a disabled profile.
+    // Never onward-lend a borrowed profile.
     if json_bool_field(share, "borrowed") {
       return Err(SHARE_NOT_SHARED)
-    }
-    if !json_bool_field(p, "enabled", true) {
-      return Err(SHARE_HOST_DISABLED)
     }
     // Check `allow` / `allowAuto` (1:1 with Node `mayUse` / `autoAllow`).
     let allow = base_codec::json_get(share, "allow")
@@ -367,6 +364,10 @@ pub fn share_lend_authorize_host(
     // Check workspace scope (`withheld`).
     if ws != home_ws && copilot_list_has(base_codec::json_get(p, "withheld"), ws) {
       return Err(SHARE_NOT_THERE)
+    }
+    // Refuse disabled profiles only after permission/workspace checks (1:1 with Node).
+    if !json_bool_field(p, "enabled", true) {
+      return Err(SHARE_HOST_DISABLED)
     }
     // Only subscriptions are lent.
     let access_kind = match base_codec::json_get(p, "access") {
@@ -688,9 +689,7 @@ pub fn share_lend_local_reusable(
   }
 }
 
-/// Apply the result of a `share.lend` peer RPC on the borrower side.
-/// Writes Codex `auth.json` and Agy token/account files atomically with mode `0600` (`write_private_fn`).
-/// Falls back to a still-valid cached/on-disk credential only when `!is_share_login_over && !is_share_not_ours && rejected == ""`.
+/// Apply a borrower `share.lend` reply (writes 0600 Codex/Agy files; evicts on login-over/not-ours/host-disabled).
 pub fn apply_share_lend_reply(
   profile : station_drivers::Profile,
   rt_kind : station_drivers::RuntimeKind,
@@ -700,6 +699,7 @@ pub fn apply_share_lend_reply(
   read_file : (String) -> Option[String],
   mkdir_p_fn : (String) -> Bool,
   write_private_fn : (String, Bytes) -> Bool,
+  unlink_fn : (String) -> Bool,
   sep : String,
   now_ms : Int64,
   rejected : String = "",
@@ -759,17 +759,15 @@ pub fn apply_share_lend_reply(
       _ => Ok(None)
     }
     Err(e) => {
-      if is_share_login_over(e) {
+      let hard = if is_share_login_over(e) { "auth: borrowed subscription sign-in expired on host (" + e + ")" } else if is_share_not_ours(e) { "auth: this station is no longer allowed to borrow this subscription (" + e + ")" } else if is_share_host_disabled(e) { "auth: borrowed subscription is disabled on host (" + e + ")" } else { "" }
+      if hard.length() > 0 {
         lent_claude.remove(profile.id)
-        return Err("auth: borrowed subscription sign-in expired on host (" + e + ")")
-      }
-      if is_share_not_ours(e) {
-        lent_claude.remove(profile.id)
-        return Err("auth: this station is no longer allowed to borrow this subscription (" + e + ")")
-      }
-      if is_share_host_disabled(e) {
-        lent_claude.remove(profile.id)
-        return Err("auth: borrowed subscription is disabled on host (" + e + ")")
+        match rt_kind {
+          station_drivers::RuntimeKind::Codex => { let _ = unlink_fn(nodepath::join(sep, [profile.home, "auth.json"])) }
+          station_drivers::RuntimeKind::Agy => { let _ = unlink_fn(agy_token_path(profile.home, sep)) }
+          _ => ()
+        }
+        return Err(hard)
       }
       // Host unreachable or transient error: fall back to still-valid cached/on-disk credential if not rejected.
       match share_lend_local_reusable(profile, rt_kind, lent_claude, read_file, sep, now_ms, rejected=rejected) {

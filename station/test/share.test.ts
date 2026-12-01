@@ -1808,3 +1808,51 @@ test("disabled hosted subscription refuses share.lend and share.slotClaim withou
   await a.sharing.close();
   await b.sharing.close();
 });
+
+test("HOST_DISABLED evicts borrowed Codex and Agy logins on disk so a later offline retry cannot reuse them", async () => {
+  const cloud = new FakeCloud();
+  const all = new Map<string, Station>();
+  const CODEX = { id: "plus", name: "ChatGPT Plus", runtime: "codex", access: { kind: "subscription" }, home: "homes/plus", env: {} };
+  const AGY = { id: "gem", name: "Google AI Pro", runtime: "agy", access: { kind: "subscription" }, home: "homes/gem", env: {} };
+  const a = station(cloud, A, () => all, [CODEX, AGY]);
+  const b = station(cloud, B, () => all);
+  all.set(A, a).set(B, b);
+
+  const jwt = (claims: object) => ["{}", JSON.stringify(claims), "s"].map((p) => Buffer.from(p).toString("base64url")).join(".");
+  mkdirSync(join(a.data, "homes", "plus"), { recursive: true });
+  writeFileSync(join(a.data, "homes", "plus", "auth.json"), JSON.stringify({ tokens: { id_token: "id", access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 2 * 86400 }), account_id: "acct", refresh_token: "r" } }));
+  const agyHostHome = join(a.data, "homes", "gem");
+  mkdirSync(join(agyHostHome, "agy", ".gemini", "antigravity-cli"), { recursive: true });
+  writeFileSync(agyToken(agyHostHome), JSON.stringify({ token: { access_token: "agy-live", token_type: "Bearer", refresh_token: "r", expiry: new Date(Date.now() + 57 * 60_000).toISOString(), expires_in: 3599 }, auth_method: "consumer", id_token_email: "lin@example.com" }));
+
+  await a.sharing.shareProfile("plus", true, null);
+  await a.sharing.shareProfile("gem", true, null);
+  await settle(a, b);
+  const cxCopy = b.config.raw().profiles.find((p: any) => p.runtime === "codex");
+  const agyCopy = b.config.raw().profiles.find((p: any) => p.runtime === "agy");
+  const cxHome = join(b.data, cxCopy.home);
+  const agyHome = join(b.data, agyCopy.home);
+
+  // Borrow both while enabled -> files written on B's disk.
+  await b.sharing.lendCodex({ ...cxCopy, home: cxHome }, false);
+  await b.sharing.lendAgy({ ...agyCopy, home: agyHome }, false);
+  assert.equal(existsSync(join(cxHome, "auth.json")), true);
+  assert.equal(existsSync(agyToken(agyHome)), true);
+
+  // Host disables both profiles in config.json without reconcile reaching B yet.
+  a.config.update((raw) => {
+    for (const p of raw.profiles) p.enabled = false;
+  });
+  await assert.rejects(() => b.sharing.lendCodex({ ...cxCopy, home: cxHome }, false), /未能借出/);
+  await assert.rejects(() => b.sharing.lendAgy({ ...agyCopy, home: agyHome }, false), /未能借出/);
+  assert.equal(existsSync(join(cxHome, "auth.json")), false, "HOST_DISABLED must remove borrowed Codex auth.json");
+  assert.equal(existsSync(agyToken(agyHome)), false, "HOST_DISABLED must remove borrowed Agy oauth token");
+
+  // Host then goes offline before reconcile pushes hostOff: transient failures must not fall back to the removed files.
+  all.delete(A);
+  await assert.rejects(() => b.sharing.lendCodex({ ...cxCopy, home: cxHome }, false), /未能借出/);
+  await assert.rejects(() => b.sharing.lendAgy({ ...agyCopy, home: agyHome }, false), /未能借出/);
+
+  await a.sharing.close();
+  await b.sharing.close();
+});

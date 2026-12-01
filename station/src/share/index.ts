@@ -2510,14 +2510,18 @@ export class Sharing {
       this.unreachable.delete(host);
     } catch (e) {
       if (loginOver(e)) throw this.overThere(profile, e);
-      // Left out by who may use it (notOurs) or disabled on its host (hostDisabled): as lendClaude.
+      // Left out by who may use it (notOurs) or disabled on its host (hostDisabled): nothing lent before is reused,
+      // and the on-disk login is removed so a later transient failure cannot fall back to it.
       const ours = !notOurs(e) && !hostDisabled(e);
       if (ours) {
         this.unreachable.set(host, this.time.now());
         this.scheduleRetry();
-      } else this.askAgain(profile.share.id);
+      } else {
+        await rm(join(home, "auth.json"), { force: true }).catch(() => {});
+        this.askAgain(profile.share.id);
+      }
       this.deps.changed();
-      const kept = await keptCodexExpiry(join(home, "auth.json"));
+      const kept = ours ? await keptCodexExpiry(join(home, "auth.json")) : 0;
       if (ours && !rejected && kept - this.time.now() >= KEEP_LENT_MS) {
         log.warn("share", "the host did not lend a new login; the one lent before is used", { profile: profile.id, error: (e as Error).message });
         return kept;
@@ -2549,12 +2553,15 @@ export class Sharing {
       this.unreachable.delete(host);
     } catch (e) {
       if (loginOver(e)) throw this.overThere(profile, e);
-      // Left out by who may use it (notOurs) or disabled on its host (hostDisabled): as lendClaude.
+      // Left out by who may use it (notOurs) or disabled on its host (hostDisabled): as lendCodex.
       const ours = !notOurs(e) && !hostDisabled(e);
       if (ours) {
         this.unreachable.set(host, this.time.now());
         this.scheduleRetry();
-      } else this.askAgain(profile.share.id);
+      } else {
+        await rm(file, { force: true }).catch(() => {});
+        this.askAgain(profile.share.id);
+      }
       this.deps.changed();
       const until = ours ? await kept() : 0;
       if (ours && !rejected && until - this.time.now() >= KEEP_AGY_MS) {
