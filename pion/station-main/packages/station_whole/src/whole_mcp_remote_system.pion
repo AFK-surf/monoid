@@ -1110,23 +1110,7 @@ fn format_station_peer_json(
     let owner_label = if p.owner_email.length() > 0 { p.owner_email } else { p.owner_name }
     fields.push(("owner", base_codec::json_str(owner_label)))
     fields.push(("access", base_codec::json_str(if p.rig_open { "open" } else { "approval" })))
-    let access_arr : Array[base_codec::Json] = []
-    match port.rig_requests {
-      Some(reqs) => {
-        let granted = reqs.granted_for_rig(p.id, caller_ws)
-        for gi in 0..<granted.length() {
-          match granted[gi].status {
-            station_rig::RequestStatus::Granted => {
-              let label = if granted[gi].title.length() > 0 { granted[gi].title } else { granted[gi].chat }
-              access_arr.push(base_codec::json_str(label))
-            }
-            _ => ()
-          }
-        }
-      }
-      None => ()
-    }
-    fields.push(("hasAccess", base_codec::json_arr(access_arr)))
+    fields.push(("hasAccess", rig_peer_has_access_json(port, p.id, caller_ws)))
     fields.push(("thisChat", base_codec::json_str(rig_this_chat_status(port, p, session, caller_ws))))
   }
   if detailed {
@@ -1353,27 +1337,10 @@ pub fn handle_remote_domain_tool(
       out_fields.push(("sandboxes", base_codec::json_arr(sb_arr)))
     }
     let out_json = base_codec::json_obj(out_fields)
-    let mut has_remote_full = false
-    for i in 0..<stations.length() {
-      let p = stations[i]
-      if p.workspace == caller_ws && !p.is_self && p.mode != "tasks" && p.unprotected_why is None {
-        has_remote_full = true
-        break
-      }
+    match maybe_defer_station_list_all(port, stations, caller_ws, session, out_json) {
+      Some(rep) => return rep
+      None => return mcp_json_reply(out_json)
     }
-    if has_remote_full {
-      match port.defer_capture {
-        Some(cap) => match cap.cur_rpc_id {
-          Some(rid) => {
-            cap.pending = Some(DeferredMcpIntent::{ conn_id: cap.cur_conn_id, rpc_id: rid, caller_ws: caller_ws, session: session, tool: "station_list_all", peer_id: "", peer_name: "", action: "describe", args: out_json, ws_root: "", local_rel: "", local_path: "", file_size: 0L, remote_path: "", task_key: "", starter_email: "", starter_name: "", chat_title: None, prepared_spec: None })
-            return station_tools::text_reply("deferred")
-          }
-          None => ()
-        }
-        None => ()
-      }
-    }
-    return mcp_json_reply(out_json)
   }
 
   if tool == "station_task" {

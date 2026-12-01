@@ -1035,7 +1035,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           }
           rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
           rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
-          match st.core.store.require_open() { Ok(sdb) => ensure_rig_requests_schema(sdb.db); Err(_) => () }
+          match st.core.store.require_open() { Ok(sdb) => station_whole::ensure_rig_requests_schema(sdb.db); Err(_) => () }
           // Put back any Kiro sign-in left set aside by a station that ended mid-sign-in once the predecessor is gone.
           st.accounts_logins.restore_kiro_profiles(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
           match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {

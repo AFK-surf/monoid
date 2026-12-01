@@ -1202,9 +1202,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           match ev {
-            DaemonExtraEvent::SysEvent(ev_id, sev) => {
-              rig_proxy_on_dns_done(st.peer_http, ProxyIo::from_daemon(ctx), ev_id, sev)
-            }
+            DaemonExtraEvent::SysEvent(ev_id, sev) => rig_proxy_on_dns_done(st.peer_http, ProxyIo::from_daemon(ctx), ev_id, sev)
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.door_srv.handle_done(tok, d, st.door_cb)
             }

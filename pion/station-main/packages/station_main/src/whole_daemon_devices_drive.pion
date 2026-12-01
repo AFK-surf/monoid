@@ -674,3 +674,25 @@ fn rig_proxy_on_dns_done(proxy : RigPeerHttpProxy, io : ProxyIo, ev_id : Int64, 
     _ => ()
   }
 }
+
+fn ProxyIo::from_daemon(ctx : DaemonCtx) -> ProxyIo {
+  ProxyIo::{
+    mux_role: ctx.mux_role,
+    write_peer_http_chunk: fn(sid : Int64, b : Bytes) -> Unit { ctx.write_peer_http_chunk(sid, b) },
+    finish_peer_http: fn(sid : Int64) -> Unit { ctx.finish_peer_http(sid) },
+    close_peer_http: fn(sid : Int64) -> Unit { ctx.close_peer_http(sid) },
+    set_peer_http_read_paused: fn(sid : Int64, p : Bool) -> Unit { ctx.set_peer_http_read_paused(sid, p) },
+    is_peer_http_write_paused: fn(sid : Int64) -> Bool { ctx.is_peer_http_write_paused(sid) },
+    peer_http_write_queued_bytes: fn(sid : Int64) -> Int { ctx.peer_http_write_queued_bytes(sid) },
+    stream_conn_id: fn(sid : Int64) -> Int64 { ctx.stream_conn_id(sid) },
+    close_mesh_conn: fn(cid : Int64, is_f : Bool, code : Int, r : String) -> Unit { ctx.close_mesh_conn(cid, is_f, code, r) },
+    random_bytes: fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) },
+    resolve_host: fn(host : String, reject_lo : Bool) -> station_sys::TunnelResolveResult {
+      station_sys::resolve_host_for_tunnel(host, reject_lo)
+    },
+    resolve_host_async: fn(ev_id : Int64, host : String, reject_lo : Bool) -> Bool {
+      station_sys::resolve_host_for_tunnel_async(ev_id, host, reject_lo)
+    },
+    log: fn(s : String) -> Unit { ctx.log(s) },
+  }
+}
