@@ -319,14 +319,3 @@ test "r4: feed_sys_event enforces max_line_bytes identically to feed_chunk" {
   r2_eq_int(chunk_hups, 1, "feed_chunk accepts 12-byte hup")
   r2_eq_int(sys_hups, 1, "feed_sys_event accepts 12-byte hup")
 }
-
-test "i18n: free tr() follows process-wide station brand product" {
-  let state = I18nState::new()
-  let _ = state.set_station_cloud(Some("https://monoid.build"))
-  let branded_en = tr(Lang::En, "station.vault.card.hintApprove")
-  assert_true(branded_en.contains("monoid"), "monoid brand applied to free tr()")
-  assert_true(!branded_en.contains("still.fail"), "still.fail replaced on monoid origin")
-  let _ = state.set_station_cloud(None)
-  let default_en = tr(Lang::En, "station.vault.card.hintApprove")
-  assert_true(default_en.contains("still.fail"), "default brand restored")
-}

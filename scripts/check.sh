@@ -504,8 +504,15 @@ if part ts; then
   # falls) in station/src; a person's words go through tr() and the catalog (scripts/station-words.ts).
   if touches '^station/src/|^scripts/station-words\.(ts|allow)$'; then
     case "$mode" in
-      commit) words_args="--base HEAD" ;;
+      commit) words_args="--base $against" ;;
       push|full) words_args="$range" ;;
+      all)
+        if git rev-parse --verify origin/main >/dev/null 2>&1; then
+          words_args="origin/main..HEAD"
+        else
+          words_args=""
+        fi
+        ;;
       *) words_args="" ;;
     esac
     # shellcheck disable=SC2086

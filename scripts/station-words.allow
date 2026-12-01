@@ -1,7 +1,8 @@
 # Chinese (or Japanese, Korean) string literal lines of station/src that are not a person's words (scripts/station-words.ts):
 # what an agent is told or reads, what is matched on input, data kept on disk, marks other parts read. This list only
 # falls: `node scripts/station-words.ts --update` takes out what the code no longer says. A person's words go through
-# tr(lang, "station.…") and client/i18n/catalog/<lang>/station.json, never in here.
+# tr(lang, "station.…") and client/i18n/catalog/<lang>/station.json, never in here. For new non-user-facing literals
+# (agent instructions, tool schemas, input regexes), mark the line with `// non-ui: <reason>` instead of adding here.
 station/src/accounts/agy-quota.ts: "${} 小时"
 station/src/accounts/agy-quota.ts: "1 天"
 station/src/accounts/agy-quota.ts: "5 小时"
@@ -70,8 +71,6 @@ station/src/cloud/state.ts: "that station is in this workspace but not protected
 station/src/devices/tool.ts: "No device is attached to this workspace's stations, and no phone is lent to this station. A member adds one on a station's page in the still.fail app (添加设备); a person lends their Android phone by turning on 共享调试 in the app on it."
 station/src/feedback/notice.ts: "Reported from a failure notice in a chat (its 上报), by a person who takes it for a problem in still.fail."
 station/src/feishu/parse.ts: "/^(新会话|新对话|new session|\\/new)$/"
-station/src/move/scheduler.ts: "、"
-station/src/move/scheduler.ts: "、"
 station/src/ops/command-output.ts: "/(\\?|:|>|\\)|\\]|＞|：|？)\\s*$/"
 station/src/ops/command-output.ts: "/[:：?？]$/"
 station/src/ops/command-output.ts: "/password|passphrase|token|secret|密码/"
@@ -79,10 +78,7 @@ station/src/ops/storage.ts: "taken away here, its data kept (stillfail uninstall
 station/src/ops/storage.ts: "the files of people's drafts of 待派发 (sessions/board-drafts.ts; those of a draft started or deleted, .gone, a day more, held by Upkeep)"
 station/src/ops/telemetry.ts: "「"
 station/src/ops/telemetry.ts: "」"
-station/src/passwords/passwords.ts: "请求使用密码管理器条目「${}」：${}"
-station/src/replica/handover.ts: "、"
 station/src/replica/retire-asks.ts: "Taking the retired station out of the workspace is a person's own step in the still.fail app: the retired station's page (设置 → Stations → it) offers 移出工作区 once it is done."
-station/src/replica/retire-asks.ts: "、"
 station/src/rigs/module.ts: "The station ${} takes every chat of this workspace with no grant (免批准 is on): use it as any station, by its name, with station_task, station_file, peer_forward and secret_use's station."
 station/src/rigs/module.ts: "open to every chat of the workspace (免批准): device_use gives it at once"
 station/src/rigs/module.ts: "open to every chat of the workspace (免批准): use it as a station, by its name"

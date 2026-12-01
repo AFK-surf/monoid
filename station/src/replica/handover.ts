@@ -1111,7 +1111,7 @@ export class Handover {
     const db = join(d.data, "stillfail.db");
     const g: Gathered = await this.#work.gather(d.data, db, o.ws, false, scratch(d.data, o.id), undefined, null, o.keys).catch((e) => Promise.reject(carryWords(e)));
     // (a file of its room this station cannot read: the chat does not go, rather than go without it)
-    if ((g.unreadableCount ?? 0) > 0) throw new Said(why("cannotRead", { path: (g.unreadable ?? []).join("、"), count: g.unreadableCount }));
+    if ((g.unreadableCount ?? 0) > 0) throw new Said(why("cannotRead", { path: (g.unreadable ?? []).join(tr(stationLang(), "station.list.join")), count: g.unreadableCount }));
     const floor = floorOf(typeof begun?.total === "number" ? begun.total : null);
     // (what it adds there, held before it is placed: what that station lacks of it, a twentieth more for what placing
     // makes; what it has in place already, a room left there before, is not sent and adds nothing)

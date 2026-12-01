@@ -337,7 +337,7 @@ export class RetireAsks {
   }
 }
 
-const listed = (xs: { name: string }[]) => xs.map((x) => x.name).join(stationLang() === "en" || stationLang() === "ko" ? ", " : "、");
+const listed = (xs: { name: string }[]) => xs.map((x) => x.name).join(tr(stationLang(), "station.list.join"));
 
 /// Card one's words (the station's, in its language): what would move and what would not, from the preview.
 function startCard(name: string, toName: string, r: Json): string {

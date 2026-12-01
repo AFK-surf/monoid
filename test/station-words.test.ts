@@ -1,46 +1,70 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decodeUnicodeEscapes, literalsOf, resolveBase } from "../scripts/station-words.ts";
+import { decodeUnicodeEscapes, listOf, literalsOf, resolveBase, run } from "../scripts/station-words.ts";
 
-test("literalsOf ignores comments and finds string, template, and regex literals", () => {
-  const src = `
-    // 中文注释
-    /* 多行
-       中文注释 */
-    const a = "hello";
-    const b = "中文";
-    const c = '日本語';
-    const d = \`line one
-    line with 한국어
-    line three\`;
-    const e = /测试/;
-  `;
-  assert.deepEqual(literalsOf(src), ["中文", "日本語", "    line with 한국어", "/测试/"]);
+function isolatedGitEnv(): NodeJS.ProcessEnv {
+  const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+  return {
+    ...base,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+}
+
+function initTempGit(dir: string) {
+  const env = isolatedGitEnv();
+  const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: dir, env, encoding: "utf8" }).trim();
+  git("init", "-b", "main");
+  return git;
+}
+
+test("literalsOf ignores comments (LF, CRLF, CR) and finds string, template, and regex literals", () => {
+  const src = [
+    "// 中文注释",
+    "/* 多行\n       中文注释 */",
+    'const a = "hello";',
+    'const b = "中文";',
+    "const c = '日本語';",
+    "const d = `line one\n    line with 한국어\n    line three`;",
+    "const e = /测试/;",
+    "// CR-only comment\rconst f = \"行尾\";",
+  ].join("\n");
+  assert.deepEqual(literalsOf(src), ["中文", "日本語", "    line with 한국어", "/测试/", "行尾"]);
 });
 
-test("literalsOf tracks keywords and statement parens before regex literals", () => {
+test("literalsOf tracks keywords, statement parens, and division accurately", () => {
   const src = `
-    function f(x: string, cond: boolean, obj: { return: number }) {
-      const n = (1 + 2) / 3;
-      const m = obj.return / 2;
+    export default /默认/;
+    export default /a'b/; // 中文注释 must not be swallowed
+    async function f(x: string, cond: boolean, obj: { return: number }, xs: AsyncIterable<string>) {
+      const n = (1 + 2) / 3; // "除号后注释一"
+      const m = obj.return / 2; // "除号后注释二"
+      const of = 10;
+      const k = of / 2; // "变量of除法"
       if (cond) /foo'bar/.test(x); // 中文注释 must stay a comment
       if (cond) /条件/.test(x);
+      for await (const item of xs) /异步/.test(item);
+      if (x instanceof /实例/) return /返回/.test(x);
       switch (x) {
         case /分支/: break;
       }
-      if (cond) return /返回/.test(x);
+      if (cond) return /返回二/.test(x);
       else /否则/.test(x);
       return typeof /类型/ === "object";
     }
   `;
-  assert.deepEqual(literalsOf(src), ["/条件/", "/分支/", "/返回/", "/否则/", "/类型/"]);
+  assert.deepEqual(literalsOf(src), ["/默认/", "/条件/", "/异步/", "/实例/", "/返回/", "/分支/", "/返回二/", "/否则/", "/类型/"]);
 });
 
-test("literalsOf catches Unicode escapes, non-BMP CJK, compat, Jamo, Bopomofo, halfwidth Katakana, and CJK punctuation", () => {
+test("literalsOf catches Unicode escapes, non-BMP CJK, compat, Jamo, Bopomofo, halfwidth Katakana, and CJK symbols", () => {
   const src = [
     `const a = "\\u4e2d\\u6587";`,
     `const b = "\\u{20000}";`,
@@ -52,7 +76,11 @@ test("literalsOf catches Unicode escapes, non-BMP CJK, compat, Jamo, Bopomofo, h
     `const h = "\u3105";`,
     `const i = "ｱ";`,
     `const j = "「」";`,
-    `const k = "hello … → · — “”";`,
+    `const k = "\u3000";`,
+    `const l = "ー";`,
+    `const m = "㈱";`,
+    `const n = "Ａ";`,
+    `const o = "hello … → · — “”";`,
   ].join("\n");
   assert.deepEqual(literalsOf(src), [
     "\\u4e2d\\u6587",
@@ -64,28 +92,42 @@ test("literalsOf catches Unicode escapes, non-BMP CJK, compat, Jamo, Bopomofo, h
     "\u3105",
     "ｱ",
     "「」",
+    "\u3000",
+    "ー",
+    "㈱",
+    "Ａ",
   ]);
   assert.equal(decodeUnicodeEscapes("\\\\u4e2d"), "\\\\u4e2d");
   assert.equal(decodeUnicodeEscapes("\\u4e2d"), "中");
   assert.equal(decodeUnicodeEscapes("\\u{20BB7}"), "𠮷");
 });
 
-test("literalsOf handles CRLF line continuations and nested template expressions", () => {
-  const src = 'const a = "hello\\\r\n中文";\r\nconst b = `ok ${`内嵌`} done`;\r\n';
-  assert.deepEqual(literalsOf(src), ["中文", "内嵌"]);
+test("literalsOf honors // non-ui: <reason> escape hatch and rejects empty reason", () => {
+  const src = `
+    const ok1 = "待处理"; // non-ui: agent prompt naming UI button
+    // non-ui: input matcher for Chinese command
+    const ok2 = /^新对话$/;
+    const bad1 = "未标记";
+    const bad2 = "空理由"; // non-ui:
+  `;
+  assert.deepEqual(literalsOf(src), ["未标记", "空理由"]);
 });
 
-test("resolveBase handles --base and computes merge-base for diverged ranges", () => {
+test("literalsOf handles CRLF line continuations, nested templates, and CRLF allowlist", () => {
+  const src = 'const a = "hello\\\r\n中文";\r\nconst b = `ok ${`内嵌`} done`;\r\n';
+  assert.deepEqual(literalsOf(src), ["中文", "内嵌"]);
+  assert.deepEqual(listOf("# header\r\nstation/src/a.ts: \"中\"\r\n\r\n"), ['station/src/a.ts: "中"']);
+});
+
+test("resolveBase handles --base validation and computes merge-base for diverged ranges", () => {
   assert.equal(resolveBase(["--base", "HEAD"]), "HEAD");
   assert.equal(resolveBase([]), null);
+  assert.throws(() => resolveBase(["--base"]), /requires a git ref/);
+  assert.throws(() => resolveBase(["--base", "--update"]), /requires a git ref/);
 
-  const dir = mkdtempSync(join(tmpdir(), "station-words-test-"));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+  const dir = mkdtempSync(join(tmpdir(), "station-words-base-"));
   try {
-    git("init", "-b", "main");
-    git("config", "user.email", "test@example.com");
-    git("config", "user.name", "Test");
+    const git = initTempGit(dir);
     writeFileSync(join(dir, "a.txt"), "base\n");
     git("add", "a.txt");
     git("commit", "-m", "base");
@@ -104,6 +146,51 @@ test("resolveBase handles --base and computes merge-base for diverged ranges", (
     git("checkout", "feature");
     assert.equal(resolveBase(["main..HEAD"], dir), baseCommit);
     assert.equal(resolveBase(["main...HEAD"], dir), baseCommit);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run enforces duplicate counts, --update shrinking, shrink-only baseline, and invalid base errors", () => {
+  const dir = mkdtempSync(join(tmpdir(), "station-words-run-"));
+  try {
+    const git = initTempGit(dir);
+    mkdirSync(join(dir, "station/src"), { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "station/src/a.ts"), 'export const x = "甲";\nexport const y = "甲";\n');
+
+    // Missing allowlist fails cleanly instead of throwing.
+    assert.equal(run([], dir).code, 1);
+
+    // --init writes both duplicate occurrences.
+    assert.equal(run(["--init"], dir).code, 0);
+    assert.equal(listOf(readFileSync(join(dir, "scripts/station-words.allow"), "utf8")).length, 2);
+
+    git("add", "-A");
+    git("commit", "-m", "init");
+
+    // Clean check against HEAD passes.
+    assert.equal(run(["--base", "HEAD"], dir).code, 0);
+
+    // Unreadable baseline commit fails loudly.
+    assert.equal(run(["--base", "nonexistent-ref-xyz"], dir).code, 1);
+
+    // Adding a third duplicate fails without allowlist, and adding to allowlist fails against HEAD.
+    writeFileSync(join(dir, "station/src/a.ts"), 'export const x = "甲";\nexport const y = "甲";\nexport const z = "甲";\n');
+    assert.equal(run(["--base", "HEAD"], dir).code, 1);
+    const curAllow = readFileSync(join(dir, "scripts/station-words.allow"), "utf8");
+    writeFileSync(join(dir, "scripts/station-words.allow"), curAllow + 'station/src/a.ts: "甲"\n');
+    const anew = run(["--base", "HEAD"], dir);
+    assert.equal(anew.code, 1);
+    assert.match(anew.stderr, /is listed anew/);
+
+    // Removing one occurrence requires --update, which shrinks the list and passes.
+    writeFileSync(join(dir, "scripts/station-words.allow"), curAllow);
+    writeFileSync(join(dir, "station/src/a.ts"), 'export const x = "甲";\n');
+    assert.equal(run(["--base", "HEAD"], dir).code, 1);
+    assert.equal(run(["--update"], dir).code, 0);
+    assert.equal(listOf(readFileSync(join(dir, "scripts/station-words.allow"), "utf8")).length, 1);
+    assert.equal(run(["--base", "HEAD"], dir).code, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
