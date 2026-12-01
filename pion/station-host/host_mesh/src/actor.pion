@@ -520,7 +520,8 @@ pub fn run_mesh_actor(
   handle : MeshHandle,
   ready : Channel[Bool],
 ) -> Result[Unit, String] {
-  let reactor : host_runtime::Reactor[ActorSource] = match host_runtime::Reactor::open(w, handle.token) {
+  let opened : Result[host_runtime::Reactor[ActorSource], String] = host_runtime::Reactor::open(w, handle.token)
+  let reactor = match opened {
     Ok(r) => r
     Err(e) => {
       let _ = ready.send(false)
