@@ -195,7 +195,10 @@ test "composer /: skills answered after 正在读取 show whole rows at once, ne
   // line of words)
   t.run_for(@motion.pop_ms / 4.0)
   let soon = tops()
-  let thin = t.glyph_clips().filter(fn(g) { g.0.1 > 360.0 && g.0.1 < 700.0 && g.0.0 > 380.0 && g.1.3 - g.1.1 < 24.0 })
+  let (px, py, pw, ph) = t.get(Dialog, label="调用 Skill").rect
+  let thin = t
+    .glyph_clips()
+    .filter(fn(g) { g.0.0 >= px && g.0.0 < px + pw && g.0.1 >= py && g.0.1 < py + ph && g.1.3 - g.1.1 < 24.0 })
   assert_eq(thin.length(), 0, msg="glyphs cut to slivers as the answer lands")
   t.run_for(@ui.move_most_ms)
   let rest = tops()
