@@ -512,7 +512,7 @@ test "大屏 Place(\"remote\") 在新窗口打开: workbench switches away from 
   t.set_window_beside_size(1, 1440.0, 900.0)
   t.run_for(first_page_ms + @ui.move_most_ms)
   assert_true(app.nav.top() == Place("remote"))
-  // Initial default front is Willow's display (`display:0`), shown without being saved in remote_tabs_raw yet.
+  // Initial default front is Willow's display (`desktop`), shown without being saved in remote_tabs_raw yet.
   assert_eq(remote_front_now(src), "", msg="default first row not yet in remote_tabs_raw")
   assert_true(t.query(Button, label=@sf.t("web-pages.screen.panel")) is Some(_))
   // Pop out the default first screen via 控制中心 -> 在新窗口打开.
@@ -522,7 +522,7 @@ test "大屏 Place(\"remote\") 在新窗口打开: workbench switches away from 
   t.run_for(@ui.move_most_ms)
   assert_eq(t.windows_beside().length(), 1, msg="standalone window opened for Willow's display")
   let wid = t.windows_beside()[0].0
-  // Window 0 switched away from `display:0` to the next confirmed row (iPhone 17 Pro simulator), never duplicating.
+  // Window 0 switched away from `desktop` to the next confirmed row (iPhone 17 Pro simulator), never duplicating.
   assert_true(t.query(Button, label="主屏幕") is Some(_), msg="Window 0 moved to next non-windowed row (iPhone 17 Pro)")
   // Clicking Willow's display row in Window 0's sidebar fronts Window 1 and keeps Window 0 on iPhone 17 Pro.
   let desktop_rows = t.all(Link, label="桌面")
@@ -532,10 +532,16 @@ test "大屏 Place(\"remote\") 在新窗口打开: workbench switches away from 
   assert_eq(t.window_ids_fronted(), [wid], msg="sidebar click fronts standalone window")
   assert_eq(@sfbase.toast_words(), @sf.t("web-pages.screen.windowOpen"))
   assert_true(t.query(Button, label="主屏幕") is Some(_), msg="Window 0 did not reopen popped-out display")
-  // Stepping to previous/next remote row skips the standalone-windowed display.
+  // Stepping backward from iPhone 17 Pro skips the popped-out display and wraps to the last confirmed row (Maple's term-m1).
   @sfpages.remote_row_step(src, "ws1", -1)
   t.draw()
-  assert_true(t.query(Button, label="主屏幕") is None || remote_front_now(src) != "s:ws1/st1\u{1}display:0", msg="step skips standalone-windowed display")
+  assert_eq(remote_front_now(src), "terminal term-m1", msg="step -1 skips standalone-windowed display")
+  assert_eq(remote_front_station(src), "ws1/st2", msg="step -1 wraps to Maple's last row")
+  // Stepping forward from the last confirmed row skips the popped-out display and returns to iPhone 17 Pro.
+  @sfpages.remote_row_step(src, "ws1", 1)
+  t.draw()
+  assert_eq(remote_front_now(src), "screen sim:iphone", msg="step +1 skips standalone-windowed display")
+  assert_eq(remote_front_station(src), "ws1/st1", msg="step +1 returns to Willow's iPhone 17 Pro")
   // Closing Window 1 clears standalone ownership cleanly.
   t.close_window_beside(wid)
   t.run_for(@ui.move_most_ms)

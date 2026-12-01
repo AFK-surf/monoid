@@ -1108,8 +1108,10 @@ pub fn remote_has_screen(src : Source, station : String, screen : String) -> Boo
   if front is Some((_, t)) && matches(t) {
     return true
   }
-  let (tabs, _) = @signals.untracked(fn() { @sfbase.remote_tabs_raw(src, w.id) })
-  tabs.any(fn(k) { @sfbase.remote_tab_parse(k) is Some(t) && !remote_tab_in_window(t) && matches(t) })
+  @signals.untracked(fn() {
+    let (tabs, _) = @sfbase.remote_tabs_raw(src, w.id)
+    tabs.any(fn(k) { @sfbase.remote_tab_parse(k) is Some(t) && matches(t) && !remote_tab_in_window(t) })
+  })
 }
 
 ///|

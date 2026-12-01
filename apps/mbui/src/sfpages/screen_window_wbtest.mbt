@@ -302,14 +302,39 @@ test "departing non-lone stage keeps its own fitted rect and never mutates stand
   let rect0_before = u.shown_at(r.t.time())
   assert_true(rect0_before.w > 0.0 && rect0_before.w <= 640.0 + 0.5, msg="before pop-out: \{Repr(rect0_before)}")
   let stream_rect_in = fn(dl : String) -> (Double, Double)? {
-    for line in dl.split("\n") {
-      if line.contains("stream 1280x720") {
-        return Some((0.0, 0.0))
+    let lines = dl.split("\n").to_array()
+    let mut n = ""
+    for line in lines {
+      let parts = line.split(" ").to_array()
+      if parts.length() > 3 && parts[0] == "image" && line.contains("stream 1280x720") {
+        n = parts[1].to_owned()
+      }
+    }
+    if n == "" {
+      return None
+    }
+    let num = fn(s : StringView) -> Double {
+      match (try Some(@json.parse(s.to_owned())) catch { _ => None }) {
+        Some(Number(d, ..)) => d
+        _ => -1.0
+      }
+    }
+    for line in lines {
+      let parts = line.split(" ").to_array()
+      if parts.length() > 21 && parts[0] == "i" && parts[6] == "4" && parts[21].to_owned() == n {
+        return Some((num(parts[3]), num(parts[4])))
       }
     }
     None
   }
-  assert_true(stream_rect_in(window_drawn(r, 0)) is Some(_))
+  let (w0, h0) = match stream_rect_in(window_drawn(r, 0)) {
+    Some(sz) => sz
+    None => fail("Window 0 did not draw stream before handoff")
+  }
+  assert_true(
+    (w0 - rect0_before.w).abs() < 1.0 && (h0 - rect0_before.h).abs() < 1.0,
+    msg="before pop-out drawn=(\{w0}, \{h0}), expected=\{Repr(rect0_before)}",
+  )
   // Open standalone window WITHOUT unmounting Window 0 (simulates departing side-panel animation).
   assert_true(
     @sfbase.open_window(Screen({ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })),
@@ -320,11 +345,19 @@ test "departing non-lone stage keeps its own fitted rect and never mutates stand
   r.t.draw()
   // Window 1 updated shared u.box_w/u.box_h/u.zoom to Window 1's 1400x900 stage.
   assert_true(u.box_w.get() > 1300.0, msg="Window 1 box_w=\{u.box_w.get()}")
-  // Window 0's departing stream image must NOT blow up to Window 1's ~1400px width.
-  let dl0 = window_drawn(r, 0)
-  assert_false(
-    dl0.contains("1400x") || dl0.contains("1399x") || dl0.contains("1398x"),
-    msg="Window 0 departing stage must keep its pre-handoff rect, got:\n\{dl0}",
+  let (w1, _h1) = match stream_rect_in(window_drawn(r, wid)) {
+    Some(sz) => sz
+    None => fail("Window 1 did not draw stream after handoff")
+  }
+  assert_true(w1 > 1300.0, msg="Window 1 drawn stream width=\{w1}")
+  // Window 0's departing stream image must keep its frozen pre-handoff drawn size.
+  let (w0_after, h0_after) = match stream_rect_in(window_drawn(r, 0)) {
+    Some(sz) => sz
+    None => fail("Window 0 did not draw frozen stream after handoff")
+  }
+  assert_true(
+    (w0_after - w0).abs() < 1.0 && (h0_after - h0).abs() < 1.0,
+    msg="Window 0 departing stage must keep pre-handoff size (\{w0}, \{h0}), got (\{w0_after}, \{h0_after})",
   )
   // Resizing Window 0 while handed off must NOT overwrite Window 1's zoom/box.
   r.t.resize(520.0, 360.0)
