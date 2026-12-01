@@ -38,21 +38,21 @@ Review and PR rules:
 
 ### `packages/station_sys`
 
-Cross-platform C11 system primitives plus a Pion wrapper (`packages/station_sys/src/station_sys.pion`) over `host_shim`'s event queue. Native sources: `packages/station_sys/native/station_sys.h`, `packages/station_sys/native/station_sys.c`, `packages/station_sys/native/station_js_lower.h`, `packages/station_sys/native/station_sqlite_ext.c`, test `packages/station_sys/native/station_sys_test.c`.
+Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/station_sys/src/station_sys.pion`) over `host_shim`'s event queue. Native C sources: `packages/station_sys/native/station_sys.h`, `packages/station_sys/native/station_sys.c`, `packages/station_sys/native/station_js_lower.h`, `packages/station_sys/native/station_sqlite_ext.c`, test `packages/station_sys/native/station_sys_test.c`. Filesystem, nofollow walker, `flock`, atomic write, CoW clone, streaming RO/RW handles, and async fsync/publish primitives live in Rust `client/shell/src/station_fs.rs` (tests in `client/shell/src/station_fs_tests.rs`).
 
 - `sts_js_lower_utf8` and deterministic SQLite `js_lower(x)` auto-extension registration.
 - Non-recursive, single-file `fs.watch` (`FsChangeKind::Rename`, `Change`, `Overflow`, `Error`). macOS watches by path (CoreServices `FSEvents`), Linux by inode (`inotify`), Windows with `ReadDirectoryChangesW`.
 - Async child process manager:
   - `PROC_EXPLICIT_ENV`; `ChildProcess::kill` signals through the handle, with no PID-reuse window.
   - Windows `STS_PROC_NEW_PGID` and `sts_pty_spawn` create processes `CREATE_SUSPENDED`, assign a Job Object without `KILL_ON_JOB_CLOSE` before `ResumeThread` (fail-closed), and end the whole process tree non-blockingly with `TerminateJobObject`.
-- Launcher control fd (> 4) / named pipe, signals, `flock`/`LockFileEx` + `unlink`, `sts_mkdir_mode`, `sts_symlink`, `sts_is_dir_symlink`, `sts_getcwd`, `sts_read_file_strict`, `sts_write_file_atomic`, `peer_process`, `process_usage`, PTY/ConPTY, machine/OS/PSI/network interfaces.
+- Launcher control fd (> 4) / named pipe, signals, `peer_process`, `process_usage`, PTY/ConPTY, machine/OS/PSI/network interfaces (C11 in `station_sys.c`).
 - UDP `dgram`: `udp_bind`, `udp_send_to`, `udp_send_once`; `ERR_HOSTUNREACH` = `-113`, `ERR_NETUNREACH` = `-101`.
-- Positioned file I/O and error-preserving fs metadata: `sts_read_range_meta`, `sts_file_open_ro`/`sts_file_pread`/`sts_file_close` (one read-only streaming handle, tear-free across atomic renames), `sts_write_at`, `sts_sync_file`, `sts_stat_err`, `sts_lstat_err`, `sts_realpath_err`, `sts_mkdir_exclusive`, `sts_getuid`, `sts_geteuid`.
+- Filesystem, `flock`/`LockFileEx`, atomic write, positioned file I/O, streaming RO/RW handles + async fsync/publish, and error-preserving fs metadata (`client/shell/src/station_fs.rs`): `sts_mkdir_mode`, `sts_symlink`, `sts_is_dir_symlink`, `sts_getcwd`, `sts_read_file_strict`, `sts_write_file_atomic`, `sts_read_range_meta`, `sts_file_open_ro`/`sts_open_ro_under_nofollow`/`sts_file_pread`/`sts_file_close` (one read-only streaming handle, tear-free across atomic renames), `sts_create_excl_open_under_nofollow`/`sts_file_pwrite`/`sts_file_rw_close`/`sts_file_fsync_close_async`/`sts_file_fsync_publish_noreplace_async`/`sts_fsync_cancel`/`sts_fsync_slot_active`, `sts_write_at`, `sts_sync_file`, `sts_stat_err`, `sts_lstat_err`, `sts_realpath_err`, `sts_mkdir_exclusive`, `sts_getuid`, `sts_geteuid`.
   - POSIX: `O_NONBLOCK` + `S_ISREG` guard against FIFOs, `O_NOFOLLOW` on `.part` writes.
   - Windows: `FILE_TYPE_DISK` + `FILE_FLAG_OPEN_REPARSE_POINT` + `FileAttributeTagInfo` reject name-surrogate reparse points (`ReparseTag & 0x20000000`) on every write/sync path, while OneDrive/Dedup files stay allowed.
   - Directory reads return `-4` (`EISDIR`) on POSIX and Windows.
   - Error codes: `-1` IO, `-2` ENOENT, `-3` EACCES, `-4` EISDIR, `-5` non-regular/symlink/name-surrogate reparse point, `-6` overflow/EINVAL, `-7` EEXIST, `-8` unsupported/cross-volume.
-- Copy-on-write clones: `sts_clones_at`, `sts_same_cloneable_volume`, `sts_clone_file`, `sts_clone_file_only`, `sts_clone_tree` (APFS `clonefile`; Linux `FICLONE` plus recursive tree clone; on Windows `sts_clone_file` uses `CopyFileW` and rejects name-surrogate reparse points, while `sts_clone_file_only`/`sts_clone_tree` return `-8`).
+- Copy-on-write clones (`client/shell/src/station_fs.rs`): `sts_clones_at`, `sts_same_cloneable_volume`, `sts_clone_file`, `sts_clone_file_only`, `sts_clone_tree` (APFS `clonefile`; Linux `FICLONE` plus recursive tree clone; on Windows `sts_clone_file` uses `CopyFileW` and rejects name-surrogate reparse points, while `sts_clone_file_only`/`sts_clone_tree` return `-8`).
 - Bounded-queue close contract:
   - `sts_proc_close` / `sts_pty_close` / `sts_udp_close` detach teardown and return at once, even when `sth_push_sys_bounded` is full.
   - Each reader thread parked in `sth_push_sys_bounded` may still surface at most one in-flight data frame for the closed `event_id`, plus frames queued before the close. Callers must discard frames for closed `event_id`s.
