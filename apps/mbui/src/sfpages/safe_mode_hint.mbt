@@ -253,26 +253,34 @@ fn safe_mode_banner_card_node(
     }
   }
   let on_open_security = fn() { (core.push)(Security) }
-  safe_mode_strip_node(
-    parent,
-    block,
-    fn() { safe_mode_banner_body(block()) },
-    on_protect,
-    on_update,
-    on_open_station,
-    on_open_security,
-    busy,
-    on_station_page~,
-  )
+  parent.box(fn(room) {
+    @sf.style_node(room, fn() { sm_banner_room })
+    safe_mode_strip_node(
+      room,
+      block,
+      fn() { safe_mode_banner_body(block()) },
+      on_protect,
+      on_update,
+      on_open_station,
+      on_open_security,
+      busy,
+      on_station_page~,
+    )
+  })
+  |> ignore
 }
 
 ///|
 // kept across runs: a value (no field of it changes)
-let sm_strip : @ui.Style = @ui.css("row w=Full px=S3 py=S2 gap=S2_5 radius=Xl bg=A(Warn,O10) align=ACenter")
+let sm_banner_room : @ui.Style = @ui.css("w=Full pb=S5")
 
 ///|
 // kept across runs: a value (no field of it changes)
-let sm_strip_compact : @ui.Style = @ui.css("row w=Full px=S2_5 py=S1_5 gap=S2 radius=Xl bg=A(Warn,O10) align=ACenter")
+let sm_strip : @ui.Style = @ui.css("row w=Full px=S3_5 py=S2_5 gap=S3 radius=Xl bg=A(Warn,O10) align=ACenter")
+
+///|
+// kept across runs: a value (no field of it changes)
+let sm_strip_compact : @ui.Style = @ui.css("row w=Full px=S3 py=S2 gap=S2 radius=Xl bg=A(Warn,O10) align=ACenter")
 
 ///|
 // kept across runs: a value (no field of it changes)

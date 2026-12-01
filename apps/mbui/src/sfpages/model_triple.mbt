@@ -3542,7 +3542,7 @@ let triple_borrow : @ui.Style = @ui.css("w=Full px=S2_5 py=S1_5")
 
 ///|
 // kept across runs: a value (no field of it changes)
-let triple_safe_mode_wrap : @ui.Style = @ui.css("w=Full px=S1_5 pt=S1_5")
+let triple_safe_mode_wrap : @ui.Style = @ui.css("w=Full px=S1_5 pt=S1_5 pb=S1")
 
 ///|
 // kept across runs: a value (no field of it changes)
