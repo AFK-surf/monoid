@@ -3567,6 +3567,151 @@ test "new profile Kiro method step renders Google, GitHub, and AWS Builder ID wi
 }
 
 ///|
+test "account sharing settings annotate unprotected target stations, allow 1-click in-place protect in picker dialog, and clear once protected" {
+  let unprotected_on : @signals.Signal[Bool] = @signals.signal(true)
+  let rpcs : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 900.0, platform=0, h=1400.0, over=fn(base) {
+    let s = with_share_auto(base)
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let r = (s.topic_read)(name, params)
+        if name == "profile" {
+          match r.value {
+            Some(Object(m)) => {
+              let copy = m.copy()
+              let sts = items(r.value, "stations").map(fn(st) {
+                match st {
+                  Object(sm) if text(Some(st), "id") != "st1" => {
+                    let sc = sm.copy()
+                    if unprotected_on.get() {
+                      sc["unprotected"] = Json::boolean(true)
+                      sc["canProtect"] = Json::boolean(true)
+                    } else {
+                      sc.remove("unprotected") |> ignore
+                      sc.remove("canProtect") |> ignore
+                    }
+                    Json::object(sc)
+                  }
+                  _ => st
+                }
+              })
+              copy["stations"] = Json::array(sts)
+              { ..r, value: Some(Json::object(copy)), version: r.version + (if unprotected_on.get() { 1 } else { 2 }) }
+            }
+            _ => r
+          }
+        } else {
+          r
+        }
+      },
+      call: fn(name, params, done) {
+        rpcs.push((name, params))
+        if name == "lock.joinStation" {
+          done(Ok(Json::object({})))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  // On account detail page, 可用的 station row notes that unprotected target station can't receive shares
+  assert_true(t.find("未受保护，暂无法接收分享") is Some(_), msg="detail row notes unprotected target station")
+  assert_eq(t.audit(), [], msg="detail page audit: " + t.audit().join("; "))
+
+  // Open 可用的 station dialog -> target station row shows 1-click 保护 button; clicking it protects in place
+  t.click(Link, label="可用的 station")
+  presented_in(t)
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.share.stationUnprotected")) is Some(_),
+    msg="pick_stations marks unprotected target station",
+  )
+  assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is Some(_), msg="pick_stations shows 1-click protect button")
+  assert_eq(t.audit(), [], msg="pick_stations dialog audit: " + t.audit().join("; "))
+  t.click(Button, label=@sf.t("web-pages.security.join"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(rpcs.iter().any(fn(c) { c.0 == "lock.joinStation" }), msg="1-click protect called lock.joinStation inside share dialog")
+  assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is None, msg="protect button disappears in place once protected")
+  assert_eq(t.audit(), [], msg="pick_stations post-protect audit: " + t.audit().join("; "))
+  t.click(Button, label="取消")
+  t.run_for(@motion.presence_out_ms)
+
+  // Once target station is protected, detail row warning disappears
+  unprotected_on.set(false)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("未受保护，暂无法接收分享") is None, msg="warning clears once target station is protected")
+}
+
+///|
+test "unprotected host flags protected target stations (not unprotected siblings) and lets owner protect host in place" {
+  let rpcs : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 900.0, platform=0, h=1400.0, over=fn(base) {
+    let three : Array[Json] = [
+      { "id": "st1", "name": "Willow", "online": true, "unprotected": true, "canProtect": true },
+      { "id": "st2", "name": "Maple", "online": true },
+      { "id": "st3", "name": "Birch", "online": true, "unprotected": true },
+    ]
+    let s = with_share_stations(with_share_auto(base), three)
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let r = (s.topic_read)(name, params)
+        if name == "station" {
+          match r.value {
+            Some(Object(m)) => {
+              let copy = m.copy()
+              copy["unprotected"] = Json::boolean(true)
+              { ..r, value: Some(Json::object(copy)), version: r.version + 1 }
+            }
+            _ => r
+          }
+        } else {
+          r
+        }
+      },
+      call: fn(name, params, done) {
+        rpcs.push((name, params))
+        if name == "lock.joinStation" {
+          done(Ok(Json::object({})))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  // On account detail page: Maple (protected) is flagged as mismatch, Birch (unprotected) is NOT flagged
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.share.stationsHostUnprotectedNote", args=[("stations", "Maple")])) is Some(_),
+    msg="unprotected host flags protected Maple only (not unprotected Birch)",
+  )
+  assert_true(t.find(@sf.t("web-pages.profiles.share.hostUnprotectedNote")) is Some(_), msg="switch note explains host is unprotected")
+  assert_eq(t.audit(), [], msg="unprotected host detail audit: " + t.audit().join("; "))
+
+  // Open 可用的 station dialog: Maple has stationHostUnprotected note (no protect button), Birch has no unprotected warning, Willow (host) has 1-click 保护
+  t.click(Link, label="可用的 station")
+  presented_in(t)
+  assert_true(t.find(@sf.t("web-pages.profiles.share.hostUnprotectedNote")) is Some(_), msg="dialog top note shown for unprotected host")
+  assert_true(t.find(@sf.t("web-pages.profiles.share.stationHostUnprotected")) is Some(_), msg="protected target Maple shows host-unprotected mismatch note")
+  assert_true(t.find(@sf.t("web-pages.profiles.share.stationUnprotected")) is None, msg="unprotected sibling Birch must not be flagged as blocked")
+  assert_eq(t.all(Button).filter(fn(b) { b.label == @sf.t("web-pages.security.join") }).length(), 1, msg="only unprotected host Willow offers 1-click protect")
+  assert_eq(t.audit(), [], msg="unprotected host dialog audit: " + t.audit().join("; "))
+
+  // Protect host Willow in place -> dialog host warning disappears (only 1 instance left on background detail page), Maple clears mismatch, Birch now flips to unprotected mismatch!
+  let host_notes_before = t.words().filter(fn(w) { w.0.contains(@sf.t("web-pages.profiles.share.hostUnprotectedNote")) }).length()
+  assert_eq(host_notes_before, 2, msg="host warning shown on detail page and inside dialog")
+  t.click(Button, label=@sf.t("web-pages.security.join"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(rpcs.iter().any(fn(c) { c.0 == "lock.joinStation" && text(Some(c.1), "station") == "st1" }), msg="protected host st1 in place")
+  let host_notes_after = t.words().filter(fn(w) { w.0.contains(@sf.t("web-pages.profiles.share.hostUnprotectedNote")) }).length()
+  assert_eq(host_notes_after, 1, msg="dialog host warning clears in place")
+  assert_true(t.find(@sf.t("web-pages.profiles.share.stationHostUnprotected")) is None, msg="Maple mismatch clears once host is protected")
+  assert_true(t.find(@sf.t("web-pages.profiles.share.stationUnprotected")) is Some(_), msg="Birch now shows unprotected target mismatch")
+  assert_eq(t.audit(), [], msg="post-host-protect dialog audit: " + t.audit().join("; "))
+}
+
+///|
 test "profile available models panel toggles per-profile disabledModels instead of global pick.like" {
   let calls : Array[(String, Json)] = []
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
@@ -3774,5 +3919,18 @@ test "borrowed copy on profileWithheld station toggles withheld per workspace wi
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
   assert_true(t.find("此 workspace 已停用") is Some(_))
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "a withheld home workspace keeps its switch when the other workspace only runs tasks" {
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces-off-home-only")
+  assert_true(t.find("此 workspace 已停用") is Some(_))
+  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
+  assert_true(t.find("个人") is None)
+  t.click(Switch, label="星火工作室")
+  t.frame()
+  assert_true(t.find("此 workspace 已停用") is None)
+  assert_true(t.find("Workspace") is None)
   assert_eq(t.audit(), [])
 }

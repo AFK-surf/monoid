@@ -214,6 +214,23 @@ test "wave17d2 r3: accounts.profiles (real overview with new profile, ignore nam
   }
 }
 
+test "profile quota remains available when a workspace withholds a shared copy" {
+  let (_, _, api, _, mem_fs, _) = make_mem_whole_api_fixture()
+  let seed = "{\"profiles\":[{\"id\":\"borrowed\",\"access\":{\"kind\":\"env\"},\"share\":{\"borrowed\":true,\"workspaces\":[\"ws-home\"]},\"withheld\":[\"ws-home\"]}]}"
+  let _ = (mem_fs.ops().write_bytes)("/tmp/w17c2-api-test/config.json", Bytes::from_string(seed))
+  let path = "/profiles/borrowed/quota"
+  let owner = make_test_api_req_as("POST", path, w17d2_owner("ws-home"))
+  match (api.admin.host.call)("accounts.profiles.quota", owner, ["borrowed"], base_codec::json_obj([])) {
+    Ok(v) => if station_common::json_str_field(v, "state") != Some("unsupported") { panic("expected env quota status") }
+    Err(e) => panic("locally withheld profile quota failed: " + e.message)
+  }
+  let outside = make_test_api_req_as("POST", path, w17d2_owner("ws-other"))
+  match (api.admin.host.call)("accounts.profiles.quota", outside, ["borrowed"], base_codec::json_obj([])) {
+    Err(e) => if e.status != 404 { panic("expected 404 outside the host share") }
+    Ok(_) => panic("profile quota outside the host share")
+  }
+}
+
 test "wave17d2 r3: copies.s3.test (default forcePathStyle=true, full target binding incl. path case & forcePathStyle) + 4 withdrawn 501s" {
   let (_, _, api, _, mem_fs, hooks) = make_mem_whole_api_fixture()
   let owner = w17d2_owner("ws-main")

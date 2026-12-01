@@ -146,17 +146,6 @@ pub fn TransfersManager::new(rng : (Int) -> Bytes, part_size : Int = MAX_READ) -
   TransfersManager::{ transfers: [], stop_ids: [], part_size: part_size, rng: rng }
 }
 
-pub fn TransfersManager::is_cancelled(self : TransfersManager, id : String) -> Bool {
-  if array_has_str(self.stop_ids, id) { return true }
-  match self.get(id) {
-    Some(t) => match t.state {
-      TransferState::Cancelled => true
-      _ => false
-    }
-    None => true
-  }
-}
-
 pub fn TransfersManager::start(
   self : TransfersManager,
   by : String,
@@ -203,16 +192,6 @@ pub fn TransfersManager::get(self : TransfersManager, id : String) -> Option[Tra
     if self.transfers[i].id == id { return Some(self.transfers[i]) }
   }
   None
-}
-
-pub fn TransfersManager::list(self : TransfersManager, by : String) -> Array[Transfer] {
-  let out : Array[Transfer] = []
-  let mut i = self.transfers.length() - 1
-  while i >= 0 {
-    if self.transfers[i].by == by { out.push(self.transfers[i]) }
-    i = i - 1
-  }
-  out
 }
 
 pub fn TransfersManager::cancel(self : TransfersManager, by : String, id : String, now : Int64) -> Result[Transfer, DriveError] {

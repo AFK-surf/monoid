@@ -68,86 +68,6 @@ pub struct JobsHostPorts {
   pub on_end_group : (Int) -> Unit
 }
 
-pub fn JobsHostPorts::noop() -> JobsHostPorts {
-  JobsHostPorts::{
-    store_call: fn(
-      _op : String,
-      _args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    append: fn(_path : String, _text : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    end_left_behind: fn(
-      _pgid : Int,
-      _job_id : String,
-      _running : Array[RunningJob],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    follow: fn(_job_id : String, _pgid : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    grace: fn(
-      _job_id : String,
-      _pgid : Option[Int],
-      _running : Array[RunningJob],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    input_idle: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    is_dir: fn(_path : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_bool(true)))
-    },
-    keep_claims: fn(_claims : base_codec::Json, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    lost: fn(_job_id : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_bool(false)))
-    },
-    new_job: fn(_args : Array[base_codec::Json], reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    notify: fn(_session : String, _text : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    pid_alive: fn(_pid : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_bool(false)))
-    },
-    pressure: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    read_exit: fn(_job_id : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    recorded_groups: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_arr([])))
-    },
-    signal: fn(_pgid : Int, _sig : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    spawn_job: fn(
-      _job_id : String,
-      _restarted : Bool,
-      _extra : base_codec::Json,
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_int(0)))
-    },
-    tail: fn(_path : String, _lines : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_str("")))
-    },
-    on_log: fn(_level : String, _msg : String, _fields : base_codec::Json) -> Unit { () },
-    on_end_group: fn(_pgid : Int) -> Unit { () },
-  }
-}
-
 pub struct JobsHost {
   actors : ActorsHost
   pub ports : JobsHostPorts
@@ -209,17 +129,6 @@ pub fn JobsHost::track_running(self : JobsHost, id : String, pgid : Int) -> Unit
   }
 }
 
-pub fn JobsHost::is_running(self : JobsHost, id : String) -> Bool {
-  match self.running.get(id) {
-    Some(_) => true
-    None => false
-  }
-}
-
-pub fn JobsHost::running_count(self : JobsHost) -> Int {
-  self.running.keys().length()
-}
-
 /// Return a snapshot of all currently tracked running jobs (for `grace` and `endLeftBehind` pgid protection).
 pub fn JobsHost::running_snapshot(self : JobsHost) -> Array[RunningJob] {
   let out : Array[RunningJob] = []
@@ -231,22 +140,6 @@ pub fn JobsHost::running_snapshot(self : JobsHost) -> Array[RunningJob] {
     }
   }
   out
-}
-
-/// Return `true` iff any currently tracked running job owns process group `pgid` (`jobs.ts:826` `leftBehind`).
-pub fn JobsHost::has_running_pgid(self : JobsHost, pgid : Int) -> Bool {
-  let keys = self.running.keys()
-  for i in 0..<keys.length() {
-    match self.running.get(keys[i]) {
-      Some(r) => {
-        if r.pgid == pgid {
-          return true
-        }
-      }
-      None => ()
-    }
-  }
-  false
 }
 
 pub fn JobsHost::on_db_epoch_changed(self : JobsHost) -> Unit {

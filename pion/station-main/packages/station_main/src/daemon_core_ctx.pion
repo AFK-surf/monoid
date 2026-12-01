@@ -495,13 +495,6 @@ fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Boo
   }
 }
 
-/// Structured parser for a peer RPC wire reply line (strict path for `rig_outbox` / outbound outcome
-/// classification): rejects non-boolean top-level `"ok"` (e.g. `{"ok": {"ok": true}}`) as
-/// `PeerAskOutcome::Transport("malformed peer ok reply")` rather than unwrapping the inner value.
-pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
-  parse_peer_ask_outcome_inner(reply_str, false)
-}
-
 /// Parse a peer RPC reply line per Node `station/src/mesh/peer.ts:499-509` and Pion
 /// `station_mesh/src/peer.pion:231-244`: unpack `"result"` first (falling back to legacy `"ok"`
 /// unwrap if present), return `Err(msg)` whenever `"error"` is a non-empty string, and when

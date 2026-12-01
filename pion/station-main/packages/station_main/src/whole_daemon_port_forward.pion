@@ -16,7 +16,7 @@ import "station_sys"
 import "websocket"
 
 fn whole_proxy_view(st : WholeRuntimeState) -> RigPeerHttpProxy {
-  RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }
+  RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock, dns_streams: st.dns_streams, next_dns_ev_id: st.next_dns_ev_id }
 }
 
 fn WholeDaemonRuntime::send_proxy_refusal_and_finish(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, status : Int, text : String) -> Unit {
@@ -282,7 +282,6 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
               conn_id: conn_id,
               remote_id: remote_id,
               alpn: station_mesh::ALPN,
-              via: if is_front { "front" } else { "direct" },
               accepted_ms: host_shim::wall_ms(),
             })
             let fresh = AdminConnState::{

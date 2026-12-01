@@ -1436,30 +1436,6 @@ pub fn enabled_external_connects_in_config(cfg_raw : base_codec::Json) -> Array[
   out
 }
 
-/// Pure classifier for `<data>/remote-connects.json`: returns `Some(reason)` whenever the file
-/// has any remote connect entries (`keys.length() > 0`) or is unreadable/corrupt (fail-safe).
-pub fn remote_connects_file_needs_node(
-  raw_opt : Option[String],
-  read_failed : Bool,
-) -> Option[String] {
-  if read_failed {
-    return Some("remote-connects.json(unreadable)")
-  }
-  match raw_opt {
-    None => None
-    Some(raw) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
-        if entries.length() > 0 {
-          Some("remote-connects:" + entries.length().to_string())
-        } else {
-          None
-        }
-      }
-      _ => Some("remote-connects.json(corrupt)")
-    }
-  }
-}
-
 pub enum ConnectInboundDecision {
   IgnoreAndAck
   RefuseNoAck

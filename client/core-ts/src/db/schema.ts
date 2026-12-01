@@ -294,7 +294,7 @@ export const overviewFormerlyOf = (j: string) => `CASE WHEN json_type(${j}, '$.c
 /// after a workspace was switched to on 小屏, in Hermes on a Mac Studio, 2026-11-12).
 export const overviewProfiledOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
     THEN json((SELECT json_group_object(o.key, ${j} -> o.fullkey) FROM json_each(${j}) AS o
-      WHERE o.key IN ('profiles', 'sharing', 'shareAllowAuto', 'autoChats', 'mesh', 'machineLogins')))
+      WHERE o.key IN ('profiles', 'sharing', 'shareAllowAuto', 'autoChats', 'mesh', 'machineLogins', 'profileWithheld')))
     END`;
 
 /// The station's own software of an overview, the JSON `j` (its `updates`' entry of id `station`), as SQL: what the
@@ -310,7 +310,7 @@ export const overviewSoftwareOf = (j: string) => `(SELECT json_object('version',
 
 /// The fields of an overview the workspace's profiles read (overviewProfiledOf), for where they are made of an overview
 /// in the core (one shown with what is being done to it here: data.ts overviewProfiled).
-export const OVERVIEW_PROFILED = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"] as const;
+export const OVERVIEW_PROFILED = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileWithheld"] as const;
 
 /// What the connects' list and a connect's page read of a station's overview, the JSON `j` (views.ts connectsPartOf,
 /// #connectOf), as SQL: its `connects` and `slackApps` (each `[]` where not a list), whether it has a profile

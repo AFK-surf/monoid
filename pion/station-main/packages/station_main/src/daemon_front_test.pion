@@ -720,3 +720,64 @@ test "daemon_front: TypedFrontClient error propagation, meshScopes cap, disconne
     "setRelayEntries wire format",
   )
 }
+
+// Test-only EventDomain disjointness verifier moved out of `event_domain.pion`.
+
+fn all_event_domains() -> Array[EventDomain] {
+  [
+    EventDomain::CoreControl,
+    EventDomain::Jobs,
+    EventDomain::Browser,
+    EventDomain::Terminals,
+    EventDomain::Logins,
+    EventDomain::Adb,
+    EventDomain::ReplicaRestore,
+    EventDomain::DnsResolve,
+    EventDomain::LiveRunner,
+    EventDomain::Upkeep,
+    EventDomain::Mdns,
+    EventDomain::SecretRun,
+    EventDomain::McpFsync,
+    EventDomain::ProjectsWs,
+    EventDomain::AccountsLive,
+    EventDomain::UpdatesRestore,
+    EventDomain::ManagedMcp,
+    EventDomain::ReplicaRunner,
+    EventDomain::PeerVault,
+    EventDomain::MemoryWatch,
+    EventDomain::Pool,
+    EventDomain::DirsyncGit,
+    EventDomain::DirsyncFsync,
+    EventDomain::ClaudeProbe,
+    EventDomain::SessionsWorker,
+    EventDomain::SessionsLiveWatch,
+    EventDomain::SessionsJobs,
+    EventDomain::DeviceTools,
+  ]
+}
+
+fn verify_event_domains_disjoint() -> Result[Unit, String] {
+  let domains = all_event_domains()
+  for i in 0..<domains.length() {
+    let di = domains[i]
+    let bi = event_domain_base(di)
+    let ei = event_domain_end(di)
+    if bi < 0L || ei <= bi || ei - bi != EVENT_DOMAIN_STRIDE {
+      return Err("invalid event domain interval for " + event_domain_name(di))
+    }
+    for j in (i + 1)..<domains.length() {
+      let dj = domains[j]
+      let bj = event_domain_base(dj)
+      let ej = event_domain_end(dj)
+      if !(ei <= bj || ej <= bi) {
+        return Err(
+          "overlapping event domains: " +
+          event_domain_name(di) +
+          " and " +
+          event_domain_name(dj),
+        )
+      }
+    }
+  }
+  Ok(())
+}

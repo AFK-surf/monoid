@@ -427,6 +427,12 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["percent", opt("i64"), { client: opt("I54"), doc: "Under way, how much of it is in (0–100) where the station says." }],
     ["canUpdate", "bool", { doc: "Its press updates it now (it is up and not under way)." }],
   ], { doc: "A station of `stationUpdates`." }),
+  SafeModeBlock: struct([
+    ["reason", "String", { doc: "Why safe mode pauses cross-station sharing and remote tasks for this station: `unprotected` or `tooOld` (update required before protecting)." }],
+    ["canManage", "bool", { doc: "Whether the viewer is a workspace owner who can open Settings › Security to protect it." }],
+    ["canProtect", opt("bool"), { doc: "Whether the viewer can protect this station directly from this device (owner on a signing device, and station is not too old). Omitted when false." }],
+    ["canUpdate", opt("bool"), { doc: "With `tooOld` and `canManage`: whether this station is online and supports one-click remote update (`software.update`). Omitted when false." }],
+  ], { doc: "Present when the workspace is in safe mode and this station is not protected by the lock, so cross-station account sharing and remote tasks are paused. Absent when protected or when safe mode is off." }),
   StationView: struct([
     ["station", "String"],
     ["id", "String"],
@@ -443,6 +449,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["problems", vec("StationProblem"), { doc: "What may be wrong with it, worst first: silent though up (no host reading for 15 s), down for a\nsecurity mode (why), away (red once it has been online, else amber: never connected). None while all is well." }],
     ["unprotected", opt("bool"), { doc: "The workspace is in safe mode and its lock does not name this station (views/lock.ts `stationsGuard`). Absent when protected or when safe mode is off." }],
     ["protect", opt("bool"), { doc: "The workspace is in safe mode and its lock does not name it (views/lock.ts `stationsGuard`), and\nthe viewer could protect it from here (an owner on a device that signs): its 保护 (`lock.joinStation`)." }],
+    ["safeModeBlock", opt("SafeModeBlock"), { doc: "Unified safe-mode sharing/remote-task block state for an unprotected station (`unprotected` or `tooOld`, plus viewer capability). Absent when protected or when safe mode is off." }],
     ["version", opt("String")],
     ["link", "Link"],
     ["runtimes", vec("RuntimeModels")],
@@ -475,6 +482,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["problems", vec("StationProblem"), { doc: "As StationView's." }],
     ["unprotected", opt("bool"), { doc: "As StationView's." }],
     ["protect", opt("bool"), { doc: "As StationView's." }],
+    ["safeModeBlock", opt("SafeModeBlock"), { doc: "As StationView's." }],
     ["lastSeen", opt("i64"), { client: opt("I54"), doc: "Seconds, from still.fail cloud." }],
     ["version", opt("String")],
     ["way", opt("StationWay"), { doc: "As StationView's." }],

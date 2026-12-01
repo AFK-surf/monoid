@@ -2600,10 +2600,10 @@ fn kind_requested(kinds : Array[String], want : String) -> Bool {
   false
 }
 
-/// Production profile visibility in workspace `ws` (1:1 with `station/src/sessions/config.ts:243` `allowedIn`):
-/// - Borrowed profiles (`share.borrowed == true` with `share.workspaces` array): only in listed workspaces.
-/// - Local profiles: always visible in `home_ws`; in other joined workspaces unless listed in `withheld`.
+/// Search uses the same workspace scope as session selection.
 pub fn profile_visible_in_ws(p : base_codec::Json, ws : String, home_ws : String) -> Bool {
+  let at = if ws.length() > 0 { ws } else { home_ws }
+  if at.length() == 0 { return true }
   match base_codec::json_get(p, "share") {
     Some(sh) => {
       if station_common::json_bool_field(sh, "borrowed") == Some(true) {
@@ -2612,7 +2612,7 @@ pub fn profile_visible_in_ws(p : base_codec::Json, ws : String, home_ws : String
             let mut in_shared = false
             for i in 0..<wss.length() {
               match wss[i] {
-                base_codec::Json::Str(w) => if w == ws { in_shared = true; break }
+                base_codec::Json::Str(w) => if w == at { in_shared = true; break }
                 _ => ()
               }
             }
@@ -2627,8 +2627,7 @@ pub fn profile_visible_in_ws(p : base_codec::Json, ws : String, home_ws : String
     }
     None => ()
   }
-  if ws.length() == 0 { return true }
-  !station_common::json_str_list(p, "withheld").contains(ws)
+  !station_common::json_str_list(p, "withheld").contains(at)
 }
 
 fn whole_search_local(

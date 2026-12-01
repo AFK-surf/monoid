@@ -23,19 +23,6 @@ pub struct Ending {
   pub line : base_codec::Json
 }
 
-pub fn Ending::new(
-  message : String,
-  code : Int,
-  reason : String,
-  line : Option[base_codec::Json] = None,
-) -> Ending {
-  let reply = match line {
-    Some(l) => l
-    None => base_codec::json_obj([("error", base_codec::json_str(message))])
-  }
-  Ending::{ message: message, code: code, reason: reason, line: reply }
-}
-
 pub enum AdmitResult {
   Admitted(base_codec::Json, Option[Int64])
   Refused(Refusal)
@@ -69,12 +56,6 @@ pub enum DoorAction {
   ResetStream(Int64, Int)
   FinishStream(Int64)
   CloseConn(Int, String)
-  DispatchRequest(Int64, mesh_wire::Asked)
-}
-
-struct PendingReqStream {
-  reader : mesh_wire::LineStreamReader
-  mut head_dispatched : Bool
 }
 
 /// Pure state machine for one mesh door connection (control stream + N request streams).
@@ -95,7 +76,7 @@ pub struct DoorConn {
   mut ended_emitted : Bool
   mut next_expiry_ms : Option[Int64]
   control : mesh_wire::LineStreamReader
-  mut streams : Map[Int64, PendingReqStream]
+  mut streams : Map[Int64, Bool]
 }
 
 pub fn DoorConn::new(
@@ -131,26 +112,11 @@ pub fn DoorConn::is_open(self : DoorConn) -> Bool {
   }
 }
 
-pub fn DoorConn::is_refused_or_ending(self : DoorConn) -> Bool {
-  match self.phase {
-    DoorPhase::RefusedPendingClose(_, _, _, _) | DoorPhase::EndingPendingClose(_, _, _, _) => true
-    _ => false
-  }
-}
-
 pub fn DoorConn::is_closed(self : DoorConn) -> Bool {
   match self.phase {
     DoorPhase::Closed => true
     _ => false
   }
-}
-
-pub fn DoorConn::next_expiry_ms(self : DoorConn) -> Option[Int64] {
-  self.next_expiry_ms
-}
-
-pub fn DoorConn::inflight_count(self : DoorConn) -> Int {
-  self.streams.length()
 }
 
 fn DoorConn::emit_ended_once(self : DoorConn, actions : Array[DoorAction]) -> Unit {
@@ -285,31 +251,6 @@ pub fn DoorConn::eof_control(self : DoorConn) -> Array[DoorAction] {
   actions
 }
 
-/// Evaluate `gone_check` (e.g. on cloud/lock state change or expiry timer).
-/// If `Close(code, reason)`, closes the connection immediately and emits `Ended` + `CloseConn`.
-pub fn DoorConn::check_gone(
-  self : DoorConn,
-  gone_check : () -> StreamGuardVerdict,
-) -> Array[DoorAction] {
-  let actions : Array[DoorAction] = []
-  match self.phase {
-    DoorPhase::Open => {
-      match gone_check() {
-        StreamGuardVerdict::Allow => ()
-        StreamGuardVerdict::Close(code, reason) => {
-          self.phase = DoorPhase::Closed
-          self.control_closed = true
-          self.streams = Map::new()
-          self.emit_ended_once(actions)
-          actions.push(DoorAction::CloseConn(code, reason))
-        }
-      }
-    }
-    _ => ()
-  }
-  actions
-}
-
 /// Accept a new request stream on this door connection, running mandatory per-stream `gone_check`
 /// (matching `door.ts` `said.stream()` returning null when revoked/expired/removed).
 pub fn DoorConn::accept_request_stream(
@@ -341,79 +282,10 @@ pub fn DoorConn::accept_request_stream(
         }
         None => ()
       }
-      self.streams.set(
-        stream_id,
-        PendingReqStream::{
-          reader: mesh_wire::LineStreamReader::new(max_line=self.max_head),
-          head_dispatched: false,
-        },
-      )
+      self.streams.set(stream_id, true)
     }
     _ => {
       actions.push(DoorAction::ResetStream(stream_id, 0))
-    }
-  }
-  actions
-}
-
-/// Feed incoming bytes for a request stream. Once its JSON head line arrives, emits `DispatchRequest`.
-pub fn DoorConn::feed_request_bytes(
-  self : DoorConn,
-  stream_id : Int64,
-  chunk : Bytes,
-  wall_ms : Int64,
-  mono_ms : Int64,
-) -> Array[DoorAction] {
-  let actions : Array[DoorAction] = []
-  match self.streams.get(stream_id) {
-    None => ()
-    Some(st) => {
-      if st.head_dispatched {
-        return actions
-      }
-      st.reader.feed(chunk)
-      match st.reader.try_line() {
-        Ok(Some(head)) => {
-          st.head_dispatched = true
-          let carry = st.reader.take_carry()
-          let asked = mesh_wire::Asked::{
-            head: head,
-            carry: carry,
-            accepted_wall_ms: wall_ms,
-            accepted_mono_ms: mono_ms,
-          }
-          actions.push(DoorAction::DispatchRequest(stream_id, asked))
-        }
-        Ok(None) => ()
-        Err(_) => {
-          self.streams.remove(stream_id)
-          actions.push(DoorAction::ResetStream(stream_id, 0))
-        }
-      }
-    }
-  }
-  actions
-}
-
-/// Signal EOF on a request stream (clean finish if nothing asked, reset if mid-line).
-pub fn DoorConn::eof_request_stream(self : DoorConn, stream_id : Int64) -> Array[DoorAction] {
-  let actions : Array[DoorAction] = []
-  match self.streams.get(stream_id) {
-    None => ()
-    Some(st) => {
-      if !st.head_dispatched {
-        st.reader.mark_eof()
-        match st.reader.try_line() {
-          Ok(None) => {
-            self.streams.remove(stream_id)
-            actions.push(DoorAction::FinishStream(stream_id))
-          }
-          _ => {
-            self.streams.remove(stream_id)
-            actions.push(DoorAction::ResetStream(stream_id, 0))
-          }
-        }
-      }
     }
   }
   actions
@@ -532,22 +404,6 @@ pub fn direct_iroh_bind(
     op: "iroh.bind",
     args: base_codec::json_obj(fields),
     bytes: Some(secret_key),
-  }
-}
-
-pub fn direct_iroh_id(endpoint_id : Int64) -> ShellEnvelope {
-  ShellEnvelope::{
-    op: "iroh.endpointId",
-    args: base_codec::json_obj([("id", base_codec::json_int64(endpoint_id))]),
-    bytes: None,
-  }
-}
-
-pub fn direct_iroh_sockets(endpoint_id : Int64) -> ShellEnvelope {
-  ShellEnvelope::{
-    op: "iroh.sockets",
-    args: base_codec::json_obj([("id", base_codec::json_int64(endpoint_id))]),
-    bytes: None,
   }
 }
 

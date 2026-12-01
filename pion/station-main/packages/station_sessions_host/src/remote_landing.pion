@@ -248,17 +248,6 @@ pub fn land_sync_put_with(
   land_sync_put_chunks_with(fs, landing_dir, id, [payload], max_bytes)
 }
 
-/// Production `land_sync_put_chunks` over `SyncLandingFs::live`.
-pub fn land_sync_put_chunks(
-  landing_dir : String,
-  id : String,
-  chunks : Array[Bytes],
-  max_bytes : Int = DIRSYNC_PACKED_MAX,
-  sep : String = "/",
-) -> Result[String, String] {
-  land_sync_put_chunks_with(SyncLandingFs::live(sep), landing_dir, id, chunks, max_bytes)
-}
-
 /// Clean up stale per-pid landing directories under `<landing_root>` whose owning PID is no longer
 /// alive (`station/src/jobs/remote.ts:287` `tidyLanding`). Returns number of removed entries.
 pub fn tidy_landing_entries(
@@ -527,14 +516,6 @@ pub enum PlaceError {
 /// without raw blocking `stat` on macOS protected folders.
 pub struct PlacesPort {
   pub check_directory : (String, (Result[Unit, PlaceError]) -> Unit) -> Unit
-}
-
-pub fn PlacesPort::noop() -> PlacesPort {
-  PlacesPort::{
-    check_directory: fn(_path : String, reply : (Result[Unit, PlaceError]) -> Unit) -> Unit {
-      reply(Ok(()))
-    },
-  }
 }
 
 // ---------------------------------------------------------------------------

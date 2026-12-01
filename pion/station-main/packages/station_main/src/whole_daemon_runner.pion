@@ -347,38 +347,6 @@ pub fn canonicalize_with_existing_ancestor(
   Err("path depth limit exceeded: " + target)
 }
 
-/// Resolves and validates a session CWD against path traversal and workspace root containment.
-pub fn resolve_safe_session_cwd(
-  row_cwd : Option[String],
-  row_workspace : String,
-  data_dir : String,
-  sep : String,
-) -> Result[String, String] {
-  match row_cwd {
-    Some(c) => {
-      let trimmed = c.trim()
-      if trimmed.length() > 0 {
-        if path_has_parent_traversal(trimmed) {
-          return Err("session cwd contains path traversal")
-        }
-        if !nodepath::is_absolute(sep, trimmed) {
-          return Err("session cwd must be an absolute path")
-        }
-        return Ok(trimmed)
-      }
-    }
-    None => ()
-  }
-  let ws_dir = row_workspace.trim()
-  if ws_dir.length() > 0 {
-    if !is_path_within_root(ws_dir, data_dir, sep) {
-      return Err("session workspace escapes station data_dir")
-    }
-    return Ok(ws_dir)
-  }
-  Ok(data_dir)
-}
-
 /// Computes the server-owned collision-free default session workspace directory strictly from `(data_dir, ws, skey)`.
 pub fn server_session_workspace_dir(
   data_dir : String,
@@ -682,27 +650,6 @@ pub fn resolve_canonical_session_cwd(
   }
 }
 
-/// Pure newline-boundary ACK calculation (Abstraction 2):
-/// Returns `Some(nl_end_pos)` ONLY when `payload` contains at least one `\n` byte beyond `prev_acked`,
-/// ensuring neither fresh nor adopted runners ever ACK a partial JSON line across `SIGUSR2` handovers.
-pub fn compute_newline_acked_end(at : Int64, payload : Bytes, prev_acked : Int64) -> Option[Int64] {
-  let mut last_nl = -1
-  for i in 0..<payload.length() {
-    if (payload[i].to_int() & 0xFF) == 10 {
-      last_nl = i
-    }
-  }
-  if last_nl < 0 {
-    return None
-  }
-  let nl_end = at + (last_nl + 1).to_int64()
-  if nl_end > prev_acked {
-    Some(nl_end)
-  } else {
-    None
-  }
-}
-
 /// Escapes XML attribute values for `<message ...>` envelopes.
 fn escape_xml_attr(s : String) -> String {
   s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
@@ -770,24 +717,6 @@ pub fn query_thread_moved_to(
       _ => None
     }
     _ => None
-  }
-}
-
-/// Formats a prompt with an optional `<skill-invocation>` wrapper (1:1 with TS skill delivery).
-pub fn format_prompt_with_skill(
-  text : String,
-  skill_name : Option[String],
-  skill_body : Option[String],
-) -> String {
-  match (skill_name, skill_body) {
-    (Some(name), Some(body)) => {
-      if name.length() > 0 && body.length() > 0 {
-        "<skill-invocation name=\"" + name + "\">\n" + body + "\n</skill-invocation>\n\n" + text
-      } else {
-        text
-      }
-    }
-    _ => text
   }
 }
 
@@ -1236,10 +1165,6 @@ pub fn read_devin_api_key(profile_home : String, sep : String) -> Option[String]
 
 /// Pure dependency-injected pre-spawn filesystem preparation for all 11 runtimes (1:1 with Node
 /// `dsh.ts`, `cursor.ts`, `copilot.ts`, `pi.ts`, `devin.ts`, `hermes.ts`, `kiro.ts`, `agy.ts`).
-/// Delegates `cursor`/`copilot`/`dsh`/`pi` directly to `prepare_bridge_runtime_files_with`,
-/// uses `station_drivers::plan_devin_rules_folder` + `plan_kiro_steering_folder` for Devin/Kiro
-/// (deleting stale `AGENTS.md` and linking `skills`), and verifies kept-transcript existence on
-/// `resume` for `agy`/`devin`/`kiro`/`hermes`.
 pub fn prepare_runtime_prespawn_files_with(
   kind : station_drivers::RuntimeKind,
   profile : station_drivers::Profile,
@@ -1257,6 +1182,9 @@ pub fn prepare_runtime_prespawn_files_with(
   unlink_fn : (String) -> Bool,
   link_dir_fn : (String, String) -> Bool,
   warn_fn : (String) -> Unit,
+  os_name~ : String = "",
+  real_home~ : String = "",
+  kiro_mac_fs~ : Option[KiroMacFs] = None,
 ) -> Result[Unit, String] {
   let ph = profile.home.trim()
   if ph.length() > 0 {
@@ -1379,6 +1307,13 @@ pub fn prepare_runtime_prespawn_files_with(
           Err(e) => return Err(e)
           Ok(_) => ()
         }
+        match kiro_mac_fs {
+          Some(kmfs) => match prepare_kiro_mac_home_for_spec(kmfs, profile, spec, sep, os_name, real_home) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
+          None => ()
+        }
         return apply_rules_plan(station_drivers::plan_kiro_steering_folder(ph, session_key, instructions, skills, sep))
       }
     }
@@ -1400,27 +1335,10 @@ pub fn prepare_runtime_prespawn_files(
   warn_fn : (String) -> Unit,
 ) -> Result[Unit, String] {
   if is_bridge_runtime(kind) {
-    return prepare_bridge_runtime_files(
-      kind,
-      profile,
-      session_key,
-      resume,
-      instructions,
-      skills,
-      spec,
-      sep,
-      warn_fn,
-    )
+    return prepare_bridge_runtime_files(kind, profile, session_key, resume, instructions, skills, spec, sep, warn_fn)
   }
   prepare_runtime_prespawn_files_with(
-    kind,
-    profile,
-    session_key,
-    resume,
-    instructions,
-    skills,
-    spec,
-    sep,
+    kind, profile, session_key, resume, instructions, skills, spec, sep,
     fn(p : String) -> Bool { station_sys::mkdir_p(p) },
     fn(p : String) -> Bool { stat_raw_has_type(station_sys::lstat_raw(p), "file") },
     fn(_home : String, _r : String) -> Bool { false },
@@ -1429,6 +1347,9 @@ pub fn prepare_runtime_prespawn_files(
     fn(p : String) -> Bool { station_sys::unlink(p) },
     fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=true) },
     warn_fn,
+    os_name=station_sys::os_name(),
+    real_home=station_sys::homedir(),
+    kiro_mac_fs=Some(KiroMacFs::production()),
   )
 }
 
@@ -1572,44 +1493,6 @@ pub fn build_acp_set_model_frame_with_id(req_id : String, session_id : String, m
     base_codec::json_obj([
       ("sessionId", base_codec::json_str(session_id)),
       ("modelId", base_codec::json_str(model)),
-    ]),
-  ) + "\n"
-}
-
-/// Builds ACP `session/set_model` request frame.
-pub fn build_acp_set_model_frame(session_id : String, model : String) -> String {
-  build_acp_set_model_frame_with_id("set_model", session_id, model)
-}
-
-/// Builds Kiro CLI's `_kiro.dev/commands/options` request frame for its `effort` command (kiro.ts `kiroEffortAsked`):
-/// its answer lists the current model's effort levels, the one in use marked `[active]`.
-pub fn build_kiro_effort_options_frame(session_id : String) -> String {
-  station_drivers::acp_rpc_frame(
-    "effort_options",
-    "_kiro.dev/commands/options",
-    base_codec::json_obj([
-      ("sessionId", base_codec::json_str(session_id)),
-      ("command", base_codec::json_str("effort")),
-    ]),
-  ) + "\n"
-}
-
-/// Builds Kiro CLI's `_kiro.dev/commands/execute` request frame that sets the effort of a running session (kiro.ts
-/// `kiroEffortSet`): `command` is an object naming the command and its `args.value`, the one shape Kiro CLI parses.
-/// Sent only for a level the options frame's answer lists.
-pub fn build_kiro_effort_frame(session_id : String, effort : String) -> String {
-  station_drivers::acp_rpc_frame(
-    "effort",
-    "_kiro.dev/commands/execute",
-    base_codec::json_obj([
-      ("sessionId", base_codec::json_str(session_id)),
-      (
-        "command",
-        base_codec::json_obj([
-          ("command", base_codec::json_str("effort")),
-          ("args", base_codec::json_obj([("value", base_codec::json_str(effort))])),
-        ]),
-      ),
     ]),
   ) + "\n"
 }

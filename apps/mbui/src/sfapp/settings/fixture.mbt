@@ -58,6 +58,7 @@ priv struct SettingsFixture {
   mut profile_disabled_models : Bool
   /// Whether the station advertises `profileWithheld` and has 2 full workspaces (settings-profile-workspaces*).
   mut profile_withheld : Bool
+  mut profile_joined_tasks : Bool
   /// …and its subscription's allowance is what its turns told, when they were last seen (quota `seenAt`;
   /// settings-claude-token-seen)
   mut claude_token_seen : Bool
@@ -275,6 +276,7 @@ let fx : SettingsFixture = {
   claude_token: false,
   profile_disabled_models: true,
   profile_withheld: false,
+  profile_joined_tasks: false,
   claude_token_seen: false,
   claude_token_unread: false,
   new_key: false,
@@ -729,6 +731,7 @@ fn fixture_reset() -> Unit {
   fx.claude_token = false
   fx.profile_disabled_models = true
   fx.profile_withheld = false
+  fx.profile_joined_tasks = false
   fx.claude_token_seen = false
   fx.claude_token_unread = false
   fx.new_key = false
@@ -1339,8 +1342,9 @@ pub fn fixture_page(mode : String) -> String {
       fx.profile_withheld = true
       up("", "settings/profile/ws1/st1/cc", 0)
     }
-    "settings-profile-workspaces-off" => {
+    "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" => {
       fx.profile_withheld = true
+      fx.profile_joined_tasks = m == "settings-profile-workspaces-off-home-only"
       fx.profiles_withheld["cc"] = ["ws1"]
       up("", "settings/profile/ws1/st1/cc", 0)
     }
@@ -1708,7 +1712,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
-    "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
       "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-colab" => "profile:ws1/st1#colab"
@@ -4753,8 +4757,8 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
                 ("workspace", str("ws2")),
                 ("home", Json::boolean(false)),
                 ("name", str("个人")),
-                ("mode", str(if fx.profile_withheld { "full" } else { "tasks" })),
-                ("line", str(if fx.profile_withheld { "加入的 workspace" } else { "加入的 workspace · 只执行任务" })),
+                ("mode", str(if fx.profile_withheld && !fx.profile_joined_tasks { "full" } else { "tasks" })),
+                ("line", str(if fx.profile_withheld && !fx.profile_joined_tasks { "加入的 workspace" } else { "加入的 workspace · 只执行任务" })),
               ]),
             ],
           ),

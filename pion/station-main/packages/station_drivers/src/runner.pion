@@ -1,3 +1,4 @@
+import "station_common"
 // Runner protocol encoders, IDs, strict liveness check, single-shot restart adoption,
 // no-keychain stub, sandbox (`l4es` + `colab` 3-VM lease pool & `reapColab`),
 // and `agenthome` single-flight coordinator.
@@ -30,7 +31,7 @@ pub struct RunnerInfo {
 }
 
 pub fn is_terminal_runner(id : String) -> Bool {
-  str_starts_with(id, TERMINAL_RUNNER)
+  station_common::str_has_prefix(id, TERMINAL_RUNNER)
 }
 
 pub fn runners_dir(data : String, sep : String) -> String {
@@ -104,11 +105,11 @@ pub fn encode_runner_attach() -> String {
 }
 
 pub fn encode_runner_signal(signal : String, group : Bool) -> String {
-  json_stringify(
-    json_obj([
-      ("op", json_str("signal")),
-      ("signal", json_str(signal)),
-      ("group", json_bool(group)),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("op", base_codec::json_str("signal")),
+      ("signal", base_codec::json_str(signal)),
+      ("group", base_codec::json_bool(group)),
     ]),
   ) + "\n"
 }
@@ -133,25 +134,14 @@ pub fn RunnerAdoptionMachine::new(runners : Array[RunnerInfo]) -> RunnerAdoption
 }
 
 pub fn RunnerAdoptionMachine::adopt_once(self : RunnerAdoptionMachine, id : String) -> Result[Unit, String] {
-  if !arr_contains_str(self.live_ids, id) {
+  if !station_common::str_array_contains(self.live_ids, id) {
     return Err("runner not live: " + id)
   }
-  if arr_contains_str(self.adopted_ids, id) {
+  if station_common::str_array_contains(self.adopted_ids, id) {
     return Err("runner already adopted: " + id)
   }
   self.adopted_ids.push(id)
   Ok(())
-}
-
-pub fn RunnerAdoptionMachine::orphan_agent_runners(self : RunnerAdoptionMachine) -> Array[String] {
-  let out : Array[String] = []
-  for i in 0..<self.live_ids.length() {
-    let id = self.live_ids[i]
-    if !is_terminal_runner(id) && !arr_contains_str(self.adopted_ids, id) {
-      out.push(id)
-    }
-  }
-  out
 }
 
 // ---------------------------------------------------------------------------
@@ -245,23 +235,6 @@ pub fn default_colab_sandboxes() -> Array[Sandbox] {
   ]
 }
 
-pub fn parse_remote_sandbox(station : String) -> Option[(String, String)] {
-  if !str_starts_with(station, SANDBOX_PREFIX) {
-    return None
-  }
-  let rest = str_slice_bytes(station, SANDBOX_PREFIX.to_bytes().length(), station.to_bytes().length())
-  let colon = str_index_of(rest, ":", 0)
-  if colon <= 0 || colon == rest.to_bytes().length() - 1 {
-    return None
-  }
-  let host_id = str_slice_bytes(rest, 0, colon)
-  let name = str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
-  if str_contains(name, ":") || name == "" {
-    return None
-  }
-  Some((host_id, name))
-}
-
 /// Auto-expose `colab-g4`, `colab-l4`, `colab-t4` when `colab_account_count > 0`
 /// and no explicit `kind: "colab"` entry exists (skipping names taken by l4es).
 pub fn effective_sandboxes(configured : Array[Sandbox], colab_account_count : Int) -> Array[Sandbox] {
@@ -270,7 +243,7 @@ pub fn effective_sandboxes(configured : Array[Sandbox], colab_account_count : In
   let out : Array[Sandbox] = []
   for i in 0..<configured.length() {
     out.push(configured[i])
-    taken.push(ascii_lower(configured[i].name))
+    taken.push(station_common::ascii_lower(configured[i].name))
     if is_colab_sandbox(configured[i]) {
       has_colab = true
     }
@@ -280,7 +253,7 @@ pub fn effective_sandboxes(configured : Array[Sandbox], colab_account_count : In
   }
   let defaults = default_colab_sandboxes()
   for i in 0..<defaults.length() {
-    if !arr_contains_str(taken, ascii_lower(defaults[i].name)) {
+    if !station_common::str_array_contains(taken, station_common::ascii_lower(defaults[i].name)) {
       out.push(defaults[i])
     }
   }
@@ -297,13 +270,13 @@ pub fn allowed_in(p : Profile, ws : Option[String], home : Option[String]) -> Bo
   }
   if p.borrowed {
     match at {
-      Some(a) => if !arr_contains_str(p.share_workspaces, a) { return false }
+      Some(a) => if !station_common::str_array_contains(p.share_workspaces, a) { return false }
       None => ()
     }
   }
   match at {
     None => true
-    Some(a) => !arr_contains_str(p.withheld, a)
+    Some(a) => !station_common::str_array_contains(p.withheld, a)
   }
 }
 
@@ -322,13 +295,13 @@ pub fn profile_serves_workspace(p : Profile, workspace : Option[String], home_wo
   }
   if p.borrowed {
     match ws {
-      Some(w) => if !arr_contains_str(p.share_workspaces, w) { return false }
+      Some(w) => if !station_common::str_array_contains(p.share_workspaces, w) { return false }
       None => ()
     }
   }
   match ws {
     None => true
-    Some(w) => !arr_contains_str(p.withheld, w)
+    Some(w) => !station_common::str_array_contains(p.withheld, w)
   }
 }
 
@@ -367,27 +340,6 @@ pub fn colab_accounts_for(
   for i in 0..<profiles.length() {
     let p = profiles[i]
     if !is_colab_profile(p) || !p.enabled || !profile_serves_workspace(p, workspace, home_workspace) {
-      continue
-    }
-    let auth_file = nodepath::join(sep, [p.home, COLAB_AUTH_FILE])
-    if has_file(auth_file) {
-      out.push(ColabAccount::{ id: p.id, auth_file: auth_file })
-    }
-  }
-  sort_colab_accounts(out)
-}
-
-/// All Colab accounts on disk (IGNORING `enabled` and `withheld`), sorted by id, so `reapColab`
-/// still stops VMs held by later-disabled or withheld profiles!
-pub fn all_colab_accounts(
-  profiles : Array[Profile],
-  has_file : (String) -> Bool,
-  sep : String,
-) -> Array[ColabAccount] {
-  let out : Array[ColabAccount] = []
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
-    if !is_colab_profile(p) {
       continue
     }
     let auth_file = nodepath::join(sep, [p.home, COLAB_AUTH_FILE])
@@ -453,28 +405,6 @@ pub struct ReapColabCommand {
   pub args : Array[String]
 }
 
-/// Plan `reapColab` invocation: runs whenever there is ANY Colab account (even disabled)
-/// OR `<data>/colab/vms` directory exists on disk.
-pub fn plan_reap_colab(
-  data : String,
-  all_accounts : Array[ColabAccount],
-  has_vms_dir : Bool,
-  node_exec : String,
-  colab_script : String,
-  sep : String,
-) -> Option[ReapColabCommand] {
-  if all_accounts.length() == 0 && !has_vms_dir {
-    return None
-  }
-  let pool = nodepath::join(sep, [data, "colab"])
-  let acc_json : Array[base_codec::Json] = []
-  for i in 0..<all_accounts.length() {
-    acc_json.push(json_obj([("id", json_str(all_accounts[i].id)), ("authFile", json_str(all_accounts[i].auth_file))]))
-  }
-  let payload = json_stringify(json_obj([("pool", json_str(pool)), ("accounts", json_arr(acc_json))]))
-  Some(ReapColabCommand::{ program: node_exec, args: [colab_script, "reap", payload] })
-}
-
 // ---------------------------------------------------------------------------
 // AgentHome single-flight coordinator (`station/src/agenthome/module.ts`)
 // ---------------------------------------------------------------------------
@@ -497,30 +427,6 @@ pub fn AgentHomeCoordinator::new(channel : String, plane_feedback : Bool, site_s
     feedback_enabled: channel == "stable" && plane_feedback,
     site_skills: site_skills,
   }
-}
-
-/// Trigger a round (returns true if a round should start immediately, false if coalesced or closed).
-pub fn AgentHomeCoordinator::request_round(self : AgentHomeCoordinator) -> Bool {
-  if self.closed {
-    return false
-  }
-  if self.running {
-    self.again = true
-    return false
-  }
-  self.running = true
-  true
-}
-
-/// Mark current round finished; returns true if another coalesced round should start now.
-pub fn AgentHomeCoordinator::finish_round(self : AgentHomeCoordinator) -> Bool {
-  self.completed_rounds = self.completed_rounds + 1
-  if !self.closed && self.again {
-    self.again = false
-    return true
-  }
-  self.running = false
-  false
 }
 
 pub fn AgentHomeCoordinator::close(self : AgentHomeCoordinator) -> Unit {

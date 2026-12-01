@@ -20,7 +20,7 @@ import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
 import { agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
-import { type KiroMethod, kiroAccountFile, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
+import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel } from "../agents/runtime.ts";
 import type { Clock } from "effect";
 import { createHash, randomBytes } from "node:crypto";
@@ -1035,11 +1035,16 @@ export class Accounts {
   /// sessions go on on another profile of their runtime, or stop when there is none.
   async deleteProfile(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
     this.own(id, lang);
+    const gone = this.profile(id);
     await this.save(viewer, `delete profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
       if (!list.some((p) => p?.id === id)) throw new Error(`unknown profile ${id}`);
       raw.profiles = list.filter((p) => p?.id !== id);
     });
+    if (gone?.runtime === "kiro") {
+      const home = joinPath(this.deps.data, gone.home);
+      void rm(kiroMacSessionHome(this.deps.data, home), { recursive: true, force: true }).catch(() => {});
+    }
     this.deps.store.forgetProfileHours(id);
     this.#applyQuotaMutation({ kind: "delete", profile: id });
     this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a deleted profile failed", { profile: id, error: (error as Error).message }));

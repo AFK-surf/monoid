@@ -141,75 +141,6 @@ pub struct RemoteHostPorts {
   pub on_used_ready : () -> Unit
 }
 
-pub fn RemoteHostPorts::noop() -> RemoteHostPorts {
-  RemoteHostPorts::{
-    store_call: fn(
-      _op : String,
-      _args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    node_call: fn(
-      _op : String,
-      _args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    sync_packing: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_str("")))
-    },
-    sync_put: fn(
-      _station : String,
-      _req : base_codec::Json,
-      _path : String,
-      _send_bytes : Bool,
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_obj([])))
-    },
-    tree_bytes: fn(_path : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_int(0)))
-    },
-    workspace_size: fn(_path : String, _limit : Int64, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(
-        Ok(
-          base_codec::json_obj([
-            ("present", base_codec::json_bool(true)),
-            ("pending", base_codec::json_bool(false)),
-            ("bytes", base_codec::json_int(0)),
-            ("complete", base_codec::json_bool(true)),
-          ]),
-        ),
-      )
-    },
-    bring_back: fn(_entry : base_codec::Json, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_obj([])))
-    },
-    sandboxes_for: fn(_ws : String, reply : (Array[SandboxInfo]) -> Unit) -> Unit { reply([]) },
-    land_sync_put_async: fn(
-      landing_dir : String,
-      stem : String,
-      payload : Bytes,
-      max_bytes : Int,
-      reply : (Result[String, String]) -> Unit,
-    ) -> Unit {
-      if payload.length() > max_bytes {
-        reply(Err("sync.put payload exceeds PACKED limit"))
-      } else {
-        reply(Ok(landing_dir + "/" + stem + ".zst"))
-      }
-    },
-    unlink_landed_async: fn(_path : String, done : () -> Unit) -> Unit { done() },
-    is_symlink: fn(_path : String) -> Bool { false },
-    on_log: fn(_level : String, _msg : String, _fields : base_codec::Json) -> Unit { () },
-    on_trace: fn(_payload : base_codec::Json) -> Unit { () },
-    on_used: fn(_path : String, _rec : base_codec::Json) -> Unit { () },
-    on_used_ready: fn() -> Unit { () },
-  }
-}
-
 pub struct RemoteHost {
   actors : ActorsHost
   pub ports : RemoteHostPorts
@@ -330,10 +261,6 @@ pub fn RemoteHost::put_out_bytes(self : RemoteHost, data : Bytes) -> Int {
   id
 }
 
-pub fn RemoteHost::active_landed_count(self : RemoteHost) -> Int {
-  self.active_landed.keys().length()
-}
-
 /// Returns `true` while any `writing` manifest barrier is active for `path_or_mirror`.
 pub fn RemoteHost::is_writing(self : RemoteHost, path_or_mirror : String) -> Bool {
   match self.writing_barriers.get(path_or_mirror) {
@@ -348,25 +275,6 @@ pub fn RemoteHost::is_asking(self : RemoteHost, path : String) -> Bool {
     Some(n) => n > 0
     None => false
   }
-}
-
-pub fn RemoteHost::pending_written_waiters(self : RemoteHost) -> Int {
-  let keys = self.written_waiters.keys()
-  let mut total = 0
-  for i in 0..<keys.length() {
-    match self.written_waiters.get(keys[i]) {
-      Some(arr) => total = total + arr.length()
-      None => ()
-    }
-  }
-  let akeys = self.asking_waiters.keys()
-  for i in 0..<akeys.length() {
-    match self.asking_waiters.get(akeys[i]) {
-      Some(arr) => total = total + arr.length()
-      None => ()
-    }
-  }
-  total
 }
 
 /// Public async barrier waiter (`remote.ts:247` `written(path)`):
@@ -818,23 +726,6 @@ pub fn RemoteHost::changed_there(
   on_done : (Result[base_codec::Json, String]) -> Unit,
 ) -> Unit {
   let _ = self.call_remote("changed", [base_codec::json_str(workspace), request], on_done)
-}
-
-/// 7b. Convenience wrapper over `handle_peer_request` for JSON-only peer requests (still strips
-/// `landed` and enforces the sandbox gate).
-pub fn RemoteHost::handle(
-  self : RemoteHost,
-  workspace : String,
-  peer : String,
-  request : base_codec::Json,
-  on_done : (Result[base_codec::Json, String]) -> Unit,
-) -> Unit {
-  self.handle_peer_request(workspace, peer, request, None, fn(res : Result[HandleResult, RpcError]) -> Unit {
-    match res {
-      Ok(hr) => on_done(Ok(hr.response))
-      Err(e) => on_done(Err(e.message))
-    }
-  })
 }
 
 /// 14. `start(root)`

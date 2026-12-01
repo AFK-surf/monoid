@@ -15,8 +15,19 @@ const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof 
 const KEYED = new Set(["opencode-go", "anthropic-api", "api-provider"]);
 
 /// A station of the workspace as the entries name it: `acceptAutoChats`, `tasksOnly` whether it is on the workspace's
-/// whitelist (a share following it reaches it).
-export type ShareStation = { id: string; station: string; name: string; online: boolean; allowed: boolean; acceptAutoChats: boolean; tasksOnly: boolean };
+/// whitelist (a share following it reaches it); `unprotected` / `tooOld` when safe mode blocks sharing with it.
+export type ShareStation = {
+  id: string;
+  station: string;
+  name: string;
+  online: boolean;
+  allowed: boolean;
+  acceptAutoChats: boolean;
+  tasksOnly: boolean;
+  unprotected?: true;
+  tooOld?: true;
+  canProtect?: true;
+};
 
 /// Whether a station is on the workspace's whitelist as its overview says it (`autoChats`, not one only running
 /// tasks), as the station hosting a share following it goes by (station share/index.ts `autoAllow`).
@@ -144,12 +155,14 @@ export function workspaceProfiles(stations: J[]): J {
     // and link, preferring a local copy where equally well; one broken copy must not make the whole station look broken.
     const byStation = new Map<string, { i: number; rank: number }>();
     for (const [i, m] of members.entries()) {
-      if (!servesHere[i]) continue;
-      const share = list[i]![1].share;
+      const [station, profile] = list[i]!;
+      const locallyWithheld = m.role === "user" && station.overview?.profileWithheld === true && !servesHere[i];
+      if (!servesHere[i] && !locallyWithheld) continue;
+      const share = profile.share;
       const authoritative = m.role === "user" ? shares.get(String(share.id)) : undefined;
-      if (m.role === "user" && ((authoritative && !authoritative.serves) || !allowed(authoritative?.share ?? share, m.stationId))) continue;
+      if (m.role === "user" && ((authoritative && !authoritative.serves && !locallyWithheld) || !allowed(authoritative?.share ?? share, m.stationId))) continue;
       const trouble = troubled(i) || m.checkTone === "red" || m.checkTone === "amber";
-      const rank = m.usable ? (trouble ? 2 : 3) : (m.online ? 1 : 0);
+      const rank = locallyWithheld ? -1 : m.usable ? (trouble ? 2 : 3) : (m.online ? 1 : 0);
       const before = byStation.get(m.stationId);
       if (!before || rank > before.rank || (rank === before.rank && owns(m) && !owns(members[before.i]))) byStation.set(m.stationId, { i, rank });
     }
@@ -159,7 +172,7 @@ export function workspaceProfiles(stations: J[]): J {
       const sourceName = m.role === "user" ? name(String(profile.share.host)) : "";
       return {
         station: m.station, stationId: m.stationId, stationName: m.stationName, profileId: m.profileId,
-        online: m.online, usable: m.usable, sourceName, state: stateOf(true, sourceName, profile, null).state,
+        online: m.online, usable: m.usable, sourceName, state: stateOf(servesHere[i]!, sourceName, profile, null, servesHere[i]).state,
       };
     });
     // Permission can arrive before a station's profile does (or while the station is away). Keep that place, but do
@@ -171,13 +184,24 @@ export function workspaceProfiles(stations: J[]): J {
       if (!source) continue;
       const share = source.share;
       const online = station.online === true;
-      // A copy goes from its host to it only while both know the workspace's stations from still.fail cloud: either
-      // cut off from it, the copy does not come, and the row says which one rather than waiting on.
+      // A copy goes from its host to it only while both know the workspace's stations from still.fail cloud and both
+      // are on the same side of safe mode: if one is unprotected and the other protected, sharing between them stops.
+      const targetUnprotected = station.unprotected === true;
+      const hostStation = byId.get(String(share.host));
+      const hostUnprotected = hostStation?.unprotected === true;
+      const safeModeMismatch = id !== String(share.host) && targetUnprotected !== hostUnprotected;
       const cutOff = [id, String(share.host)].find((at) => byId.get(at)?.overview?.mesh?.reached === false);
       places.push({
         station: String(station.station), stationId: id, stationName: String(station.name), profileId: "",
         online, usable: false, sourceName: id === String(share.host) ? "" : name(String(share.host)),
-        state: !online ? null
+        state: safeModeMismatch
+          ? {
+              text: targetUnprotected
+                ? t(station.tooOld === true ? "core-views.profiles.unprotectedTooOld" : "core-views.profiles.unprotected")
+                : t("core-views.profiles.hostUnprotected", { station: name(String(share.host)) }),
+              tone: "amber",
+            }
+          : !online ? null
           : cutOff === id ? { text: t("core-views.profiles.cutOff"), tone: "amber" }
           : cutOff !== undefined ? { text: t("core-views.profiles.hostCutOff", { station: name(cutOff) }), tone: "amber" }
           : { text: t(isObject(station.overview) ? "core-views.profiles.waitSync" : "core-views.profiles.reading"), tone: "neutral" },
@@ -249,6 +273,9 @@ export function workspaceProfiles(stations: J[]): J {
           id: String(x.id), station: String(x.station), name: String(x.name), online: x.online === true,
           allowed: share !== null ? allowed(share, String(x.id)) : allow === null || allow.includes(String(x.id)) || String(x.id) === host,
           acceptAutoChats: x.overview?.autoChats?.enabled === true, tasksOnly: x.mode === "tasks",
+          ...(x.unprotected === true ? { unprotected: true } : {}),
+          ...(x.tooOld === true ? { tooOld: true } : {}),
+          ...(x.canProtect === true ? { canProtect: true } : {}),
         }),
       ),
       editable,

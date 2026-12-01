@@ -909,29 +909,6 @@ pub fn handle_whole_lock_person_with_meta(
   (station_http::HttpResponse::json(status, form::json_stringify(form::Json::Obj(fields))), cleared_dk, meta)
 }
 
-pub fn handle_whole_lock_person_full(
-  cloud : station_cloud::CloudStore,
-  device_keys : station_vault::PreRegDeviceKeys,
-  method : String,
-  body : Bytes,
-  v : station_api::Viewer,
-  read_only_handover : Bool,
-  now_secs : Int64 = 0L,
-  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
-) -> (station_http::HttpResponse, Bool) {
-  let (resp, cleared_dk, _) = handle_whole_lock_person_with_meta(
-    cloud,
-    device_keys,
-    method,
-    body,
-    v,
-    read_only_handover,
-    now_secs=now_secs,
-    on_device_keys_cleared=on_device_keys_cleared,
-  )
-  (resp, cleared_dk)
-}
-
 /// Handle `GET`/`POST /lock/bodies` (1:1 with `serve.ts:574-589`).
 pub fn handle_whole_lock_bodies(
   cloud : station_cloud::CloudStore,

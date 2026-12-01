@@ -40,6 +40,7 @@ struct DaemonLoop {
   prev_proc : station_ops::PreviousProcess
   mut handover_done : Bool
   mut handover_failed : Bool
+  mut carry_sent : Bool
   mut fail_stop_exit_code : Option[Int]
   mut async_handover_pending : Bool
   mut stopping : Bool

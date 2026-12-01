@@ -1802,7 +1802,13 @@ fn profile_station_rows_node(
           )
         }
       },
-      note=fn() { @sf.t("web-pages.profiles.share.switchNote") },
+      note=fn() {
+        if flag(s(), "unprotected") || field(s(), "safeModeBlock") is Some(Object(_)) {
+          @sf.t("web-pages.profiles.share.hostUnprotectedNote")
+        } else {
+          @sf.t("web-pages.profiles.share.switchNote")
+        }
+      },
       busy=sharing,
     )
   })
@@ -1823,7 +1829,39 @@ fn profile_station_rows_node(
             auto_ok=@signals.untracked(auto_ok),
           )
         },
-        note=fn() { @sf.t("web-pages.profiles.share.stationsNote") },
+        note=fn() {
+          let host_unprotected = flag(s(), "unprotected") || field(s(), "safeModeBlock") is Some(Object(_))
+          let blocked_names = stations()
+            .filter(fn(x) {
+              let xv = Some(x)
+              let xid = text(xv, "id")
+              let target_unprotected = flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_))
+              if xid == sid() || target_unprotected == host_unprotected {
+                return false
+              }
+              if follows() {
+                share_on_whitelist(x)
+              } else {
+                match allowed() {
+                  None => true
+                  Some(a) => a.contains(xid)
+                }
+              }
+            })
+            .map(fn(x) { text(Some(x), "name") })
+          if blocked_names.length() > 0 {
+            @sf.t(
+              if host_unprotected {
+                "web-pages.profiles.share.stationsHostUnprotectedNote"
+              } else {
+                "web-pages.profiles.share.stationsUnprotectedNote"
+              },
+              args=[("stations", blocked_names.join(@sf.t("web-main.list.separator")))],
+            )
+          } else {
+            @sf.t("web-pages.profiles.share.stationsNote")
+          }
+        },
         value=fn() {
           if follows() {
             return @sf.t("web-pages.profiles.share.followAuto")
@@ -2214,17 +2252,18 @@ fn profile_workspaces_section_node(
     }
     if supports_withheld() {
       let full = items(m, "workspaces").filter(fn(w) { text(Some(w), "mode") != "tasks" })
-      if profile_copy(p()) {
-        let eligible = match field(field(p(), "share"), "workspaces") {
-          Some(Array(_)) => {
-            let allow = strings(field(p(), "share"), "workspaces")
-            full.filter(fn(w) { allow.contains(text(Some(w), "workspace")) })
-          }
-          _ => full
-        }
-        if eligible.length() > 1 || eligible.iter().any(fn(w) { !flag(Some(w), "home") }) { eligible } else { [] }
-      } else if full.length() > 1 || full.iter().any(fn(w) { !flag(Some(w), "home") }) {
+      let share = field(p(), "share")
+      let eligible = if profile_copy(p()) && field(share, "workspaces") is Some(Array(_)) {
+        let allow = strings(share, "workspaces")
+        full.filter(fn(w) { allow.contains(text(Some(w), "workspace")) })
+      } else {
         full
+      }
+      let withheld = strings(p(), "withheld")
+      if eligible.length() > 1 || eligible.iter().any(fn(w) {
+        !flag(Some(w), "home") || withheld.contains(text(Some(w), "workspace"))
+      }) {
+        eligible
       } else {
         []
       }

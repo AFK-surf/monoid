@@ -34,7 +34,7 @@ if (args[0] === 'chat' && args.includes('--list-models')) {
   process.exit(0);
 }
 if (args[0] !== 'acp') process.exit(2);
-if (dump) appendFileSync(dump, JSON.stringify({ args, kiroHome: process.env.KIRO_HOME ?? null, dataDir: process.env.KIRO_DATA_DIR ?? null }) + '\n');
+if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, kiroHome: process.env.KIRO_HOME ?? null, dataDir: process.env.KIRO_DATA_DIR ?? null }) + '\n');
 const optioned = process.env.FAKE_KIRO_SHAPE === 'options';
 const commands = !process.env.FAKE_KIRO_NO_COMMANDS;
 const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
