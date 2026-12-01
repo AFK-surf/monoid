@@ -1,7 +1,5 @@
-// 1:1 port of `station/src/platform/{index,unix,windows,processes}.ts`:
-// Cross-platform OS detection, `backgrounded` (`taskpolicy -b` / `ionice`+`nice` / `nice`),
-// `lowered`, `grouped`, `flushing`, PATH helpers, platform path operations, process tree,
-// and Windows shim/winget/registry PATH helpers.
+// 1:1 port of `station/src/platform/{index,unix,windows}.ts`:
+// Cross-platform OS detection and platform path helpers (`platform_path_join`, drive prefix checks).
 
 import "nodepath"
 import "station_common"
@@ -39,13 +37,6 @@ pub fn platform_build_os(os : PlatformOs) -> Option[String] {
 // ---------------------------------------------------------------------------
 // Background / lowered / grouped / flushing wrappers
 // ---------------------------------------------------------------------------
-
-pub enum BackgroundWrapper {
-  Taskpolicy
-  Ionice(String, String)
-  Nice(String)
-  None
-}
 
 // ---------------------------------------------------------------------------
 // Platform path semantics (Unix vs Windows)

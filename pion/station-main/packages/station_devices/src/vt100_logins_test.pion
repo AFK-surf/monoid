@@ -209,3 +209,48 @@ test "regression: vt100 caps CSI S scroll DoS, IL/DL resets cursor_x, DECSC trac
   t2.write("\u{1b}8")
   t_assert(t2.screen().cursor_y == 1, "DECRC restores absolute line after scroll")
 }
+
+test "regression: LoginsManager enforces cross-workspace sees() 404 isolation" {
+  let pages = LoginPages::new(true)
+  let mgr = LoginsManager::new(Some(pages))
+  let starter = LoginStarter::{
+    by: LoginPerson::{ email: "dev@example.com", name: "Dev" },
+    workspace: Some("ws-alpha"),
+    chat: Some("CHAT/1"),
+    chat_title: Some("Login"),
+  }
+  let view = match mgr.start("gh auth login --web", starter, None, false, 1000.to_int64()) {
+    Ok(v) => v
+    Err(_) => {
+      t_assert(false, "start failed")
+      return
+    }
+  }
+  match mgr.get_run(view.id) {
+    Some(r) => r.output("Open https://github.com/login/device\r\n")
+    None => t_assert(false, "missing run")
+  }
+  let same_ws = Some(InWorkspace::{ workspace: "ws-alpha", home: true })
+  let other_ws = Some(InWorkspace::{ workspace: "ws-beta", home: false })
+
+  t_assert(mgr.get_for(view.id, same_ws) is Some(_), "same ws sees login")
+  t_assert(mgr.get_for(view.id, other_ws) is None, "other ws cannot see login")
+  t_assert(mgr.screen_for_viewer(view.id, other_ws) is None, "other ws cannot read screen")
+
+  match mgr.input_for(view.id, Some("x"), None, other_ws) {
+    Err(e) => t_assert(e.status == 404, "other ws input -> 404")
+    Ok(_) => t_assert(false, "other ws input must fail")
+  }
+  match mgr.paste_for(view.id, true, other_ws) {
+    Err(e) => t_assert(e.status == 404, "other ws paste -> 404")
+    Ok(_) => t_assert(false, "other ws paste must fail")
+  }
+  match mgr.answer_for(view.id, "code", None, other_ws) {
+    Err(e) => t_assert(e.status == 404, "other ws answer -> 404")
+    Ok(_) => t_assert(false, "other ws answer must fail")
+  }
+  match mgr.cancel_for(view.id, None, other_ws, 2000.to_int64()) {
+    Err(e) => t_assert(e.status == 404, "other ws cancel -> 404")
+    Ok(_) => t_assert(false, "other ws cancel must fail")
+  }
+}

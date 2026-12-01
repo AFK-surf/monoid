@@ -292,6 +292,64 @@ pub fn BrowserProxy::on_client_text(
   actions
 }
 
+/// Forward a text frame from Chrome upstream through `Gate::wants` / `Gate::from_chrome`.
+pub fn BrowserProxy::on_upstream_text(
+  self : BrowserProxy,
+  conn_id : Int,
+  text : String,
+) -> Array[ProxyAction] {
+  let conn = match self.conns.get(conn_id) {
+    Some(c) => c
+    None => return []
+  }
+  if !conn.open {
+    return []
+  }
+  if text.to_bytes().length() > self.max_payload {
+    return self.close_pair(conn_id, 1009, "Message Too Big")
+  }
+  if conn.gate.wants(text) {
+    let passed = conn.gate.from_chrome(text)
+    let actions : Array[ProxyAction] = []
+    let mut i = 0
+    while i < passed.up.length() {
+      actions.push(ProxyAction::SendToUpstreamText(conn_id, passed.up[i]))
+      i = i + 1
+    }
+    let mut j = 0
+    while j < passed.down.length() {
+      actions.push(ProxyAction::SendToClientText(conn_id, passed.down[j]))
+      j = j + 1
+    }
+    return actions
+  }
+  [ProxyAction::SendToClientText(conn_id, text)]
+}
+
+/// Forward a binary frame from Chrome upstream directly to the client.
+pub fn BrowserProxy::on_upstream_binary(
+  self : BrowserProxy,
+  conn_id : Int,
+  data : Bytes,
+) -> Array[ProxyAction] {
+  let conn = match self.conns.get(conn_id) {
+    Some(c) => c
+    None => return []
+  }
+  if !conn.open {
+    return []
+  }
+  if data.length() > self.max_payload {
+    return self.close_pair(conn_id, 1009, "Message Too Big")
+  }
+  [ProxyAction::SendToClientBinary(conn_id, data)]
+}
+
+/// Handle upstream disconnect/error: tear down the pair cleanly.
+pub fn BrowserProxy::on_upstream_closed(self : BrowserProxy, conn_id : Int) -> Array[ProxyAction] {
+  self.close_pair(conn_id, 1000, "")
+}
+
 fn BrowserProxy::close_pair(
   self : BrowserProxy,
   conn_id : Int,

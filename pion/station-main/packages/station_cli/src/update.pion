@@ -1,5 +1,5 @@
 // `update` subcommand: feed fetch + Ed25519 verification, delta download/apply,
-// rollback (`plan_back` / `take_archive`), `--apply-delta`, and `--replace-*`.
+// `--apply-delta`, and `--replace-*`.
 // 1:1 with `station/src/updates/{command,release,replace}.ts`.
 
 import "base_codec"
@@ -308,7 +308,7 @@ fn fetch_feed_json(channel : String, base : String, ports : CliPorts) -> Result[
           return Err(url + ": " + resp.status.to_string())
         } else {
           match resp.header("content-length") {
-            Some(cl) => match parse_nonneg_i64(cli_trim(cl)) {
+            Some(cl) => match parse_nonneg_i64(station_common::trim_ascii(cl)) {
               Some(n) => if n > MAX_FEED_BYTES { return Err(url + ": feed exceeds maximum size") }
               None => ()
             }
@@ -439,7 +439,7 @@ fn download_verified(
           return Err(url + ": " + resp.status.to_string())
         } else {
           match resp.header("content-length") {
-            Some(cl) => match parse_nonneg_i64(cli_trim(cl)) {
+            Some(cl) => match parse_nonneg_i64(station_common::trim_ascii(cl)) {
               Some(n) => if n != expected_size {
                 return Err("the " + what + " is " + cl + " bytes, the feed says " + expected_size.to_string())
               }
@@ -604,7 +604,7 @@ pub fn prepare_replace(
     Some(ov) => ov.base_commit
     None => match ports.fs.read_text(nodepath::join(ports.sep, [app, "VERSION"])) {
       Ok(t) => {
-        let tr = cli_trim(t)
+        let tr = station_common::trim_ascii(t)
         if tr != "" { Some(tr) } else { None }
       }
       Err(_) => None
@@ -688,7 +688,7 @@ pub fn prepare_replace(
     let stage_node = nodepath::join(ports.sep, [stage, "node"])
     if ports.fs.exists(stage_nv) && !ports.fs.exists(stage_node) {
       let node_ver = match ports.fs.read_text(stage_nv) {
-        Ok(t) => cli_trim(t)
+        Ok(t) => station_common::trim_ascii(t)
         Err(_) => ""
       }
       let node_dir = nodepath::join(ports.sep, [data, "node", "v" + node_ver])
@@ -780,7 +780,7 @@ pub fn prepare_replace(
     replaced_at: (ports.now_ms)(),
     note: match note {
       Some(n) => {
-        let t = cli_trim(n)
+        let t = station_common::trim_ascii(n)
         if t != "" { Some(t) } else { None }
       }
       None => None
@@ -856,7 +856,7 @@ pub fn set_wait_config(
           match (ports.wait_for_file)(ans_path, 2000L) {
             Some(text) => {
               let _ = (ports.fs.remove)(ans_path)
-              let t = cli_trim(text)
+              let t = station_common::trim_ascii(text)
               if t.starts_with("ok") {
                 return Ok(())
               }

@@ -30,11 +30,6 @@ pub fn invalid_json_file(
   InvalidJsonFile::{ path: path, message: msg, handoff_error: true }
 }
 
-pub enum JsonFileError {
-  InvalidJson(InvalidJsonFile)
-  Io(FsErr)
-}
-
 /// Strictly parse `text` as JSON, refusing syntax errors with `InvalidJsonFile`
 /// (never echoing any part of `text`).
 pub fn parse_json_text(

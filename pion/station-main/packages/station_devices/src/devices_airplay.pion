@@ -381,11 +381,6 @@ pub fn airplay_credentials_to_json(creds : Array[(String, String)]) -> String {
 
 // ── AirPlay Candidate Discovery & Worker NDJSON RPC (`types.ts`, `worker.ts`) ──
 
-pub enum AirPlayWorkerReply {
-  Ok(Int, base_codec::Json)
-  Err(Int, AirPlayError)
-}
-
 // ── AirPlay In-Process HTTP Control Route Dispatcher (`airplay/server.ts`) ──
 
 fn airplay_http_err(err : AirPlayError) -> DeviceHttpResponse {

@@ -1,13 +1,4 @@
-// Unified screen source contracts, clipboard/cursor/region/resolution/window codecs,
-// platform input state machines (macOS, Windows, Linux/X11, iOS Simulator, Android scrcpy),
-// Linux virtual gamepad & virtual microphone state machines, and Windows ScreenService state machine.
-
-import "base_codec"
-import "station_ops"
-
-// ---------------------------------------------------------------------------
-// Core codecs, regions, clipboard, cursor, windows, resolution, access
-// ---------------------------------------------------------------------------
+// Core screen source types (`ClipType`, `ScreenAccess`, `ScreenKind`) shared by `ScreenHub`.
 
 pub enum ClipType {
   Text
@@ -19,11 +10,6 @@ pub fn clip_type_name(t : ClipType) -> String {
     ClipType::Text => "text"
     ClipType::Png => "png"
   }
-}
-
-pub enum ClipPayload {
-  Text(String)
-  Png(Bytes)
 }
 
 pub struct ScreenAccess {
@@ -62,58 +48,6 @@ pub fn screen_kind_name(k : ScreenKind) -> String {
   }
 }
 
-// ---------------------------------------------------------------------------
-// ScreenInput & Gamepad
-// ---------------------------------------------------------------------------
-
-pub enum PointerKind {
-  Down
-  Up
-  Move
-}
-
-pub enum KeyKind {
-  Down
-  Up
-}
-
-pub struct GamepadState {
-  pub index : Int
-  pub connected : Bool
-  pub buttons : Int
-  pub lx : Double
-  pub ly : Double
-  pub rx : Double
-  pub ry : Double
-  pub lt : Double
-  pub rt : Double
-}
-
-pub enum ScreenInput {
-  Pointer(PointerKind, Double, Double, Int, Option[Double], Option[Double], Bool)
-  Wheel(Double, Double, Double, Double)
-  Key(KeyKind, String, String, Int)
-  Text(String)
-  Pose(String)
-  Device(String)
-  Button(Int, Int, Bool)
-  Gamepad(GamepadState)
-  GamepadMode(Bool)
-}
-
-// ---------------------------------------------------------------------------
-// macOS Input (`station/src/screens/mac-input.ts`)
-// ---------------------------------------------------------------------------
-
-pub enum MacOp {
-  Mouse(String, Double, Double, Int, Int, Int, Int, Option[Double], Option[Double], Bool)
-  Gamepad(GamepadState)
-  GamepadMode(Bool)
-  Scroll(Double, Double, Double, Double, Int)
-  Key(Int, Bool, Int)
-  Text(String)
-}
-
 fn array_has_str(arr : Array[String], s : String) -> Bool {
   for i in 0..<arr.length() {
     if arr[i] == s {
@@ -128,71 +62,3 @@ fn array_add_str(arr : Array[String], s : String) -> Unit {
     arr.push(s)
   }
 }
-
-// ---------------------------------------------------------------------------
-// Windows Input (`station/src/screens/win-input.ts`)
-// ---------------------------------------------------------------------------
-
-pub enum WinOp {
-  Mouse(String, Double, Double, Int, Option[Double], Option[Double], Bool)
-  Gamepad(GamepadState)
-  GamepadMode(Bool)
-  Wheel(Double, Double, Int, Int)
-  Key(Int, Bool, Int, Bool)
-  Text(String)
-}
-
-// ---------------------------------------------------------------------------
-// Linux / X11 Input (`station/src/screens/linux-input.ts` & `x11-desktop.ts`)
-// ---------------------------------------------------------------------------
-
-pub enum LinuxOp {
-  Mouse(String, Double, Double, Int, Option[Double], Option[Double], Bool)
-  Wheel(Double, Double, Int, Int)
-  Key(Int, Bool)
-  Text(String)
-}
-
-// ---------------------------------------------------------------------------
-// iOS Simulator Input (`station/src/screens/sim-input.ts`)
-// ---------------------------------------------------------------------------
-
-pub enum SimTouchKind {
-  Begin
-  Move
-  End
-}
-
-pub enum SimOp {
-  Touch(SimTouchKind, Double, Double, Int)
-  Scroll(Double, Double, Double, Double)
-  Key(String, Int)
-  Button(String)
-  Paste(String)
-  Pose(String)
-  Rotate
-  MemoryWarning
-  Hid(Int, Int, Bool)
-}
-
-// ---------------------------------------------------------------------------
-// Android scrcpy Input & H.264 Annex-B -> avcC / AVCC (`station/src/screens/android.ts`)
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Linux Virtual Gamepad & Virtual Mic State Machines
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Windows ScreenService state machine (`station/src/screens/service.ts`)
-// ---------------------------------------------------------------------------
-
-pub enum ServiceChangeError {
-  Busy
-  NotAdmin
-  NotAvailable
-}
-
-// ---------------------------------------------------------------------------
-// Single-join streamed HelperView frame reader (`station/src/screens/desktop.ts`, `#8986`)
-// ---------------------------------------------------------------------------

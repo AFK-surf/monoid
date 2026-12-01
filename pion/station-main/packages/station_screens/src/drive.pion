@@ -206,29 +206,6 @@ pub fn MemDriveFs::put_dir(self : MemDriveFs, path : String) -> Unit {
   })
 }
 
-pub fn MemDriveFs::put_symlink(self : MemDriveFs, path : String, target : String) -> Unit {
-  let p = mem_drive_norm(path)
-  let idx = self.find_idx(p)
-  if idx >= 0 {
-    self.entries[idx].symlink_target = Some(target)
-    self.entries[idx].is_dir = false
-    return
-  }
-  self.next_ino = self.next_ino + 1.to_int64()
-  self.entries.push(MemDriveEntry::{
-    path: p,
-    data: Bytes::new(0),
-    logical_size: 0.to_int64(),
-    reported_size: None,
-    patches: [],
-    ino: self.next_ino,
-    mtime_ms: self.clock_ms,
-    mode: 511,
-    is_dir: false,
-    symlink_target: Some(target),
-  })
-}
-
 fn mem_read_entry_range(e : MemDriveEntry, offset : Int64, length : Int) -> Bytes {
   if offset < 0.to_int64() || length <= 0 || offset >= e.logical_size {
     return Bytes::new(0)
@@ -342,7 +319,7 @@ pub fn MemDriveFs::fs(self : MemDriveFs) -> DriveFs {
         Some(ts) => {
           e.logical_size = ts
           if e.patches.length() == 0 && ts < e.data.length().to_int64() {
-            e.data = station_ops::ops_slice_bytes(e.data, 0, ts.to_int())
+            e.data = station_common::bytes_slice(e.data, 0, ts.to_int())
           }
         }
         None => ()
@@ -358,7 +335,7 @@ pub fn MemDriveFs::fs(self : MemDriveFs) -> DriveFs {
       let e = self.entries[idx]
       e.logical_size = size
       if e.patches.length() == 0 && size < e.data.length().to_int64() {
-        e.data = station_ops::ops_slice_bytes(e.data, 0, size.to_int())
+        e.data = station_common::bytes_slice(e.data, 0, size.to_int())
       }
       Ok(())
     },

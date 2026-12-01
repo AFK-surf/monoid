@@ -67,3 +67,73 @@ test "DeviceCredentialStore AES-256-GCM + HKDF-SHA256 seal/open and AAD tamper r
     Ok(_) => t_assert(false, "short GCM tag must fail")
   }
 }
+
+test "DeviceRegistry validation, permissions, and workspace isolation" {
+  t_assert(device_requires_approval(DeviceAccessPolicy::WholeStationOpen, false) == false, "device_requires_approval(DeviceAccessPolicy::WholeStationOpen, false) == false")
+  t_assert(device_requires_approval(DeviceAccessPolicy::RigApprovalRequired, false) == true, "device_requires_approval(DeviceAccessPolicy::RigApprovalRequired, false) == true")
+  t_assert(device_requires_approval(DeviceAccessPolicy::RigApprovalRequired, true) == false, "device_requires_approval(DeviceAccessPolicy::RigApprovalRequired, true) == false")
+  t_assert(device_requires_approval(DeviceAccessPolicy::PhoneApprovalRequired, true) == true, "device_requires_approval(DeviceAccessPolicy::PhoneApprovalRequired, true) == true")
+
+  let reg = DeviceRegistry::new()
+  let tcp_ok = DeviceSpec::{
+    id: "0123456789abcdef",
+    name: "Lab Router",
+    kind: DeviceKind::Tcp,
+    target: "192.168.1.1:22",
+    baud: None,
+    model: None,
+    protocols: None,
+    paired: None,
+  }
+  t_assert(reg.add("ws1", "u1", "a@b.com", "A", tcp_ok, 100.to_int64()) is Ok(_) == true, "reg.add('ws1', 'u1', 'a@b.com', 'A', tcp_ok, 100.to_int64()) is Ok(_) == true")
+  // Duplicate case-insensitive name rejected
+  let dup = DeviceSpec::{
+    id: "fedcba9876543210",
+    name: "lab router",
+    kind: DeviceKind::Tcp,
+    target: "192.168.1.2:22",
+    baud: None,
+    model: None,
+    protocols: None,
+    paired: None,
+  }
+  t_assert(reg.add("ws1", "u1", "a@b.com", "A", dup, 101.to_int64()) is Err(_) == true, "reg.add('ws1', 'u1', 'a@b.com', 'A', dup, 101.to_int64()) is Err(_) == true")
+  // Duplicate device ID across a DIFFERENT workspace rejected (prevents credential overwrite/delete)
+  let dup_id_other_ws = DeviceSpec::{
+    id: "0123456789abcdef",
+    name: "Other WS Device",
+    kind: DeviceKind::Tcp,
+    target: "192.168.1.3:22",
+    baud: None,
+    model: None,
+    protocols: None,
+    paired: None,
+  }
+  t_assert(reg.add("ws2", "u2", "b@b.com", "B", dup_id_other_ws, 102.to_int64()) is Err(_) == true, "cross-workspace duplicate device id rejected")
+  let gen_id = reg.generate_id("seed-x", 103.to_int64())
+  t_assert(is_valid_device_id(gen_id) && gen_id != "0123456789abcdef", "generate_id returns unique 16-hex id")
+  // Invalid port (>65535) rejected
+  let bad_port = DeviceSpec::{
+    id: "1111222233334444",
+    name: "Bad",
+    kind: DeviceKind::Tcp,
+    target: "10.0.0.1:70000",
+    baud: None,
+    model: None,
+    protocols: None,
+    paired: None,
+  }
+  t_assert(device_refusal(bad_port) is Some(_) == true, "device_refusal(bad_port) is Some(_) == true")
+  // Serial target validation
+  let ser_ok = DeviceSpec::{
+    id: "aaaa1111bbbb2222",
+    name: "ESP32",
+    kind: DeviceKind::Serial,
+    target: "/dev/ttyUSB0",
+    baud: Some(115200),
+    model: None,
+    protocols: None,
+    paired: None,
+  }
+  t_assert(t_opt_str(device_refusal(ser_ok), None), "opt_eq")
+}

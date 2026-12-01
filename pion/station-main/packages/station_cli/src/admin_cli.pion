@@ -68,7 +68,7 @@ pub fn is_no_proxy(hostname : String, no_proxy : Option[String]) -> Bool {
     let at_end = i == np.length()
     let is_comma = !at_end && (np.code_unit_at(i) & 0xFF) == 44
     if at_end || is_comma {
-      let entry = cli_ascii_lower(cli_trim(station_ops::ops_slice_str(np, start, i)))
+      let entry = cli_ascii_lower(station_common::trim_ascii(station_ops::ops_slice_str(np, start, i)))
       if entry != "" {
         if entry == "*" {
           return true
@@ -126,7 +126,7 @@ pub fn load_ca_pem(fs : station_ops::OpsFs, env : Map[String, String]) -> Option
   let add_if = fn(v : Option[String]) -> Unit {
     match v {
       Some(s) => {
-        let t = cli_trim(s)
+        let t = station_common::trim_ascii(s)
         if t != "" {
           let mut seen = false
           let mut i = 0
@@ -445,7 +445,7 @@ pub fn run_admin_cli(
       Err(e) => return Err((1, e))
     }
     let text = resp.body_text()
-    let data : base_codec::Json = if cli_trim(text) != "" {
+    let data : base_codec::Json = if station_common::trim_ascii(text) != "" {
       match base_codec::json_parse(text) {
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(_) => base_codec::json_obj([("raw", base_codec::json_str(text))])

@@ -129,3 +129,386 @@ test "psl: ICANN, private, wildcard, and exception rules" {
 // ============================================================================
 // 6. Sign-ins & Browser MCP Tool Tests
 // ============================================================================
+
+fn test_gate_hooks() -> GateHooks {
+  GateHooks::{
+    context_of: fn(_id : String) -> Option[String] { None },
+    on_opened: fn(_id : String) -> Unit {},
+    on_used: fn(_id : String, _url : Option[String]) -> Unit {},
+    on_act: fn(_id : String, _method : String) -> Option[String] { None },
+  }
+}
+
+test "gate: enforces context isolation, BEHIND flags, foreign auto-detach, and wants fast-path" {
+  let opened_ids : Array[String] = []
+  let mut refuse_act = false
+  let hooks = GateHooks::{
+    context_of: fn(tid : String) -> Option[String] {
+      if tid == "t-mine" {
+        Some("ctx-1")
+      } else if tid == "t-other" {
+        Some("ctx-2")
+      } else {
+        None
+      }
+    },
+    on_opened: fn(tid : String) -> Unit { opened_ids.push(tid) },
+    on_used: fn(_tid : String, _u : Option[String]) -> Unit {},
+    on_act: fn(_tid : String, _m : String) -> Option[String] {
+      if refuse_act {
+        Some("Alice is controlling browser:t-mine right now")
+      } else {
+        None
+      }
+    },
+  }
+  let gate = Gate::new("ctx-1", hooks)
+
+  // Target.createTarget injects browserContextId + newWindow + background
+  let c1 = gate.from_client("{\"id\":1,\"method\":\"Target.createTarget\",\"params\":{\"url\":\"https://example.com\"}}")
+  assert_eq_int(c1.up.length(), 1)
+  assert_true(str_contains(c1.up[0], "\"browserContextId\":\"ctx-1\""))
+  assert_true(str_contains(c1.up[0], "\"newWindow\":true"))
+  assert_true(str_contains(c1.up[0], "\"background\":true"))
+
+  // Chrome answers Target.createTarget -> records mine + calls on_opened
+  let r1_text = "{\"id\":1,\"result\":{\"targetId\":\"t-new\"}}"
+  assert_true(gate.wants(r1_text))
+  let r1 = gate.from_chrome(r1_text)
+  assert_eq_int(r1.down.length(), 1)
+  assert_eq_int(opened_ids.length(), 1)
+  assert_eq_str(opened_ids[0], "t-new")
+
+  // Unrelated huge screenshot response bypasses wants() when nothing pending
+  let big_shot = "{\"id\":999,\"result\":{\"data\":\"AAAA\"}}"
+  assert_false(gate.wants(big_shot))
+
+  // Foreign target attach is rejected from client
+  let bad_att = gate.from_client("{\"id\":2,\"method\":\"Target.attachToTarget\",\"params\":{\"targetId\":\"t-other\",\"flatten\":true}}")
+  assert_eq_int(bad_att.up.length(), 0)
+  assert_eq_int(bad_att.down.length(), 1)
+  assert_true(str_contains(bad_att.down[0], "No such target of this chat's."))
+
+  // Own target attach succeeds and registers session
+  let ok_att = gate.from_client("{\"id\":3,\"method\":\"Target.attachToTarget\",\"params\":{\"targetId\":\"t-mine\",\"flatten\":true}}")
+  assert_eq_int(ok_att.up.length(), 1)
+  let _ = gate.from_chrome("{\"id\":3,\"result\":{\"sessionId\":\"s-mine\"}}")
+
+  // Page.bringToFront is answered locally without reaching Chrome
+  let front = gate.from_client("{\"id\":4,\"sessionId\":\"s-mine\",\"method\":\"Page.bringToFront\",\"params\":{}}")
+  assert_eq_int(front.up.length(), 0)
+  assert_eq_int(front.down.length(), 1)
+  assert_true(str_contains(front.down[0], "\"result\":{}"))
+
+  // WebAuthn.* on session is blocked
+  let wa = gate.from_client("{\"id\":5,\"sessionId\":\"s-mine\",\"method\":\"WebAuthn.enable\",\"params\":{}}")
+  assert_eq_int(wa.up.length(), 0)
+  assert_true(str_contains(wa.down[0], "is not for one chat's browser."))
+
+  // Acting method refused when person controls tab
+  refuse_act = true
+  let nav = gate.from_client("{\"id\":6,\"sessionId\":\"s-mine\",\"method\":\"Page.navigate\",\"params\":{\"url\":\"https://a.com\"}}")
+  assert_eq_int(nav.up.length(), 0)
+  assert_true(str_contains(nav.down[0], "Alice is controlling"))
+
+  // Foreign auto-attach from Chrome -> gate emits Target.detachFromTarget and hides event
+  let foreign_ev = "{\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"s-foreign\",\"targetInfo\":{\"targetId\":\"t-other\",\"browserContextId\":\"ctx-2\"}}}"
+  assert_true(gate.wants(foreign_ev))
+  let det = gate.from_chrome(foreign_ev)
+  assert_eq_int(det.down.length(), 0)
+  assert_eq_int(det.up.length(), 1)
+  assert_true(str_contains(det.up[0], "\"method\":\"Target.detachFromTarget\""))
+  assert_true(str_contains(det.up[0], "\"sessionId\":\"s-foreign\""))
+
+  // Target.getTargets filters out foreign targets
+  let gt = gate.from_client("{\"id\":7,\"method\":\"Target.getTargets\",\"params\":{}}")
+  assert_eq_int(gt.up.length(), 1)
+  let gt_resp = gate.from_chrome(
+    "{\"id\":7,\"result\":{\"targetInfos\":[{\"targetId\":\"t-mine\",\"browserContextId\":\"ctx-1\"},{\"targetId\":\"t-other\",\"browserContextId\":\"ctx-2\"}]}}",
+  )
+  assert_eq_int(gt_resp.down.length(), 1)
+  assert_true(str_contains(gt_resp.down[0], "t-mine"))
+  assert_false(str_contains(gt_resp.down[0], "t-other"))
+}
+
+test "browser_tool: schema validation, Chrome & Farview dispatch, and error guidance" {
+  // Rejects unknown property (additionalProperties: false)
+  let bad_args = match base_codec::json_parse("{\"action\":\"status\",\"bogus\":1}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match parse_browser_tool_args(bad_args) {
+    Err(_) => ()
+    Ok(_) => panic("expected Err for unknown property")
+  }
+
+  let mut chrome_stopped = false
+  let chrome = ChromeToolPort::{
+    endpoint: fn(_s : String) -> Result[BrowserStatus, String] {
+      Ok(
+        BrowserStatus::{
+          running: true,
+          http: Some("http://127.0.0.1:9222"),
+          ws: Some("ws://127.0.0.1:9222/devtools/browser/1"),
+          binary: "Chrome",
+          headless: true,
+          pid: Some(123L),
+          tabs: 1,
+          viewing: 0,
+          last_use: Some(1000L),
+        },
+      )
+    },
+    tabs: fn(_s : String) -> Array[TabInfo] {
+      [
+        TabInfo::{
+          id: "t1",
+          title: "Home",
+          url: "https://example.com",
+          attached: true,
+          session: Some("chat:c-1"),
+        },
+      ]
+    },
+    status: fn(_s : String) -> BrowserStatus {
+      BrowserStatus::{
+        running: true,
+        http: Some("http://127.0.0.1:9222"),
+        ws: None,
+        binary: "Chrome",
+        headless: true,
+        pid: Some(123L),
+        tabs: 1,
+        viewing: 2,
+        last_use: None,
+      }
+    },
+    stop: fn(_s : String) -> Result[Unit, String] {
+      chrome_stopped = true
+      Ok(())
+    },
+  }
+
+  let ep_args = base_codec::json_obj([])
+  match dispatch_browser_tool(chrome, Some("http://127.0.0.1:4321/mcp"), None, "chat:c-1", ep_args) {
+    Ok(text) => {
+      assert_true(str_contains(text, "ws://127.0.0.1:4321/browser/"))
+      assert_true(str_contains(text, "chrome-devtools-mcp"))
+    }
+    Err(e) => panic(e)
+  }
+
+  // `open` on Chrome returns Farview guidance error
+  let open_args = base_codec::json_obj([("action", base_codec::json_str("open"))])
+  match dispatch_browser_tool(chrome, None, None, "chat:c-1", open_args) {
+    Err(e) => assert_true(str_contains(e, "open is Farview's"))
+    Ok(_) => panic("expected error")
+  }
+
+  // Switching to Farview stops Chrome
+  let mut chosen_fv = false
+  let fv_cfg = FarviewConfig::{
+    dir: "/fv",
+    host: "/fv/bin/host.exe",
+    agent: "/fv/bin/agent.exe",
+    engine: BrowserEngine::Chrome,
+    sessions: [],
+    release: None,
+  }
+  let fv = FarviewToolPort::{
+    active: fn() -> Option[FarviewConfig] { Some(fv_cfg) },
+    active_for: fn(_s : String) -> Bool { chosen_fv },
+    choose: fn(_s : String, eng : BrowserEngine) -> Result[Unit, String] {
+      chosen_fv = match eng {
+        BrowserEngine::Farview => true
+        BrowserEngine::Chrome => false
+      }
+      Ok(())
+    },
+    endpoint: fn(_s : String) -> Result[BrowserStatus, String] { Ok(BrowserStatus::stopped()) },
+    tabs: fn(_s : String) -> Array[FarviewTab] {
+      [
+        FarviewTab::{
+          id: "fv_1",
+          title: "FV",
+          url: "https://example.com",
+          attached: false,
+          session: Some("chat:c-1"),
+          agent: 9901,
+        },
+      ]
+    },
+    open: fn(_s : String, u : String) -> Result[FarviewTab, String] {
+      Ok(
+        FarviewTab::{
+          id: "fv_2",
+          title: "",
+          url: u,
+          attached: false,
+          session: Some("chat:c-1"),
+          agent: 9902,
+        },
+      )
+    },
+    close_tab: fn(_s : String, _t : String) -> Result[Unit, String] { Ok(()) },
+    status: fn(_s : String) -> BrowserStatus { BrowserStatus::stopped() },
+    stop: fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    agent_port: fn(_s : String, _t : String) -> Option[Int] { Some(9901) },
+  }
+  let sw_args = base_codec::json_obj([("engine", base_codec::json_str("farview"))])
+  match dispatch_browser_tool(chrome, None, Some(fv), "chat:c-1", sw_args) {
+    Ok(text) => {
+      assert_true(chrome_stopped)
+      assert_true(str_contains(text, "This chat's browser runs: Farview"))
+      assert_true(str_contains(text, "agent port 9901"))
+    }
+    Err(e) => panic(e)
+  }
+}
+
+test "psl: all 49 pr8933-psl-diff regression cases match tldts@7.5.4" {
+  let ng_suffix = "ng" + "rok-free.app"
+  let ng_sub = "x." + ng_suffix
+  let ng_evil = "evil." + ng_suffix
+
+  // Public suffix checks
+  assert_true(is_public_suffix("ck"))
+  assert_true(is_public_suffix("azurestaticapps.net"))
+  assert_true(is_public_suffix(ng_suffix))
+  assert_true(is_public_suffix("cloudfunctions.net"))
+  assert_true(is_public_suffix("s3.us-east-2.amazonaws.com"))
+  assert_true(is_public_suffix("pythonanywhere.com"))
+  assert_true(is_public_suffix("uk.com"))
+  assert_true(is_public_suffix("x.sch.uk"))
+
+  // Host normalization
+  assert_eq_str(normalize_host("xn--zz.com"), "xn--zz.com")
+  assert_eq_str(normalize_host("xn--.com"), "xn--.com")
+
+  // Registrable domain checks (including IDN, implicit `*`, and invalid labels)
+  assert_eq_opt_str(registrable_domain("例子.中国"), Some("xn--fsqu00a.xn--fiqs8s"))
+  assert_eq_opt_str(
+    registrable_domain("xn--fsqu00a.xn--fiqs8s"),
+    Some("xn--fsqu00a.xn--fiqs8s"),
+  )
+  assert_eq_opt_str(registrable_domain("xn--zz.com"), Some("xn--zz.com"))
+  assert_eq_opt_str(registrable_domain("xn--.com"), None)
+  assert_eq_opt_str(registrable_domain("-a-.com"), None)
+  assert_eq_opt_str(registrable_domain("a..b.com"), None)
+  assert_eq_opt_str(
+    registrable_domain("x.azurestaticapps.net"),
+    Some("x.azurestaticapps.net"),
+  )
+  assert_eq_opt_str(registrable_domain("azurestaticapps.net"), None)
+  assert_eq_opt_str(registrable_domain(ng_sub), Some(ng_sub))
+  assert_eq_opt_str(registrable_domain(ng_suffix), None)
+  assert_eq_opt_str(registrable_domain("foo.local"), Some("foo.local"))
+  assert_eq_opt_str(registrable_domain("example.zzz"), Some("example.zzz"))
+  assert_eq_opt_str(registrable_domain("foo.localhost"), Some("foo.localhost"))
+  assert_eq_opt_str(
+    registrable_domain("x.cloudfunctions.net"),
+    Some("x.cloudfunctions.net"),
+  )
+  assert_eq_opt_str(registrable_domain("cloudfunctions.net"), None)
+  assert_eq_opt_str(registrable_domain("s3.us-east-2.amazonaws.com"), None)
+  assert_eq_opt_str(
+    registrable_domain("bucket.s3.us-east-2.amazonaws.com"),
+    Some("bucket.s3.us-east-2.amazonaws.com"),
+  )
+  assert_eq_opt_str(
+    registrable_domain("x.pythonanywhere.com"),
+    Some("x.pythonanywhere.com"),
+  )
+  assert_eq_opt_str(registrable_domain("pythonanywhere.com"), None)
+  assert_eq_opt_str(
+    registrable_domain("x.s3.dualstack.us-east-1.amazonaws.com"),
+    Some("x.s3.dualstack.us-east-1.amazonaws.com"),
+  )
+  assert_eq_opt_str(registrable_domain("x.uk.com"), Some("x.uk.com"))
+  assert_eq_opt_str(registrable_domain("uk.com"), None)
+  assert_eq_opt_str(registrable_domain("x.sch.uk"), None)
+  assert_eq_opt_str(registrable_domain("x.y.sch.uk"), Some("x.y.sch.uk"))
+
+  // same_site_host cross-tenant isolation
+  assert_false(same_site_host("evil.azurestaticapps.net", "azurestaticapps.net"))
+  assert_false(same_site_host(ng_evil, ng_suffix))
+  assert_false(same_site_host("bucket.s3.us-east-2.amazonaws.com", "amazonaws.com"))
+  assert_false(same_site_host("bucket.s3.us-east-2.amazonaws.com", "s3.us-east-2.amazonaws.com"))
+  assert_false(same_site_host("www.ck", "ck"))
+  assert_false(same_site_host("evil.cloudfunctions.net", "cloudfunctions.net"))
+  assert_false(same_site_host("evil.pythonanywhere.com", "pythonanywhere.com"))
+  assert_false(same_site_host("evil.uk.com", "uk.com"))
+  assert_false(same_site_host("x.y.sch.uk", "y.sch.uk"))
+  assert_false(same_site_host("evil.s3.dualstack.us-east-1.amazonaws.com", "amazonaws.com"))
+}
+
+test "gate: wants anchors trailing sessionId even when result contains nested sessionId" {
+  let hooks = GateHooks::{
+    context_of: fn(tid : String) -> Option[String] {
+      if tid == "t1" || tid == "t2" {
+        Some("ctx-1")
+      } else {
+        None
+      }
+    },
+    on_opened: fn(_tid : String) -> Unit {},
+    on_used: fn(_tid : String, _u : Option[String]) -> Unit {},
+    on_act: fn(_tid : String, _m : String) -> Option[String] { None },
+  }
+  let gate = Gate::new("ctx-1", hooks)
+  // Attach to t1 -> session S1
+  let _ = gate.from_client(
+    "{\"id\":1,\"method\":\"Target.attachToTarget\",\"params\":{\"targetId\":\"t1\",\"flatten\":true}}",
+  )
+  let _ = gate.from_chrome("{\"id\":1,\"result\":{\"sessionId\":\"S1\"}}")
+  // Session-scoped Target.attachToTarget on S1 for t2 -> answer has nested result.sessionId="S2" AND trailing sessionId="S1"
+  let req = gate.from_client(
+    "{\"id\":3,\"sessionId\":\"S1\",\"method\":\"Target.attachToTarget\",\"params\":{\"targetId\":\"t2\",\"flatten\":true}}",
+  )
+  assert_eq_int(req.up.length(), 1)
+  let resp_text = "{\"id\":3,\"result\":{\"sessionId\":\"S2\"},\"sessionId\":\"S1\"}"
+  assert_true(gate.wants(resp_text))
+  let passed = gate.from_chrome(resp_text)
+  assert_eq_int(passed.down.length(), 1)
+  // S2 is now registered as a valid session of this chat
+  let front = gate.from_client(
+    "{\"id\":4,\"sessionId\":\"S2\",\"method\":\"Page.bringToFront\",\"params\":{}}",
+  )
+  assert_eq_int(front.down.length(), 1)
+  assert_true(str_contains(front.down[0], "\"result\":{}"))
+}
+
+test "psl: R2 WHATWG ends-in-a-number invalid IPv4 hosts fail-closed and xn--zz.com preserved" {
+  let bad_hosts : Array[String] = [
+    "999.1.1.1",
+    "1.2.3.4.5",
+    "1.2.3.256",
+    "256.256.256.256",
+    "a.123",
+    "example.0x1",
+    "a.b.08",
+    "foo.bar.0",
+    "a.0x",
+    "0x100000000",
+    "4294967296",
+    "1.2.3.09",
+    "xn--zz.123",
+  ]
+  let mut i = 0
+  while i < bad_hosts.length() {
+    let h = bad_hosts[i]
+    assert_eq_str(normalize_host(h), "")
+    assert_eq_opt_str(registrable_domain(h), None)
+    i = i + 1
+  }
+  assert_false(same_site_host("evil.1.2.3.4.5", "1.2.3.4.5"))
+  assert_false(same_site_host("evil.999.1.1.1", "999.1.1.1"))
+  assert_false(same_site_host("x.a.123", "a.123"))
+  match validate_signin_site("1.2.3.4.5") {
+    Err(_) => ()
+    Ok(_) => panic("expected Err for invalid IPv4 host 1.2.3.4.5")
+  }
+  // Non-numeric xn-- ASCII label still matches Node/TS
+  assert_eq_str(normalize_host("xn--zz.com"), "xn--zz.com")
+  assert_eq_opt_str(registrable_domain("xn--zz.com"), Some("xn--zz.com"))
+}

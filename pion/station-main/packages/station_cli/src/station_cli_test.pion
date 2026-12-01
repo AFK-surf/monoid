@@ -383,7 +383,7 @@ test "id: generates key on unregistered dir and reuses on registered dir" {
 
   let r1 = dispatch_cli(["id", "--data", "/d1"], env, ports)
   assert_eq(r1.exit_code, 0)
-  let id1 = cli_trim(r1.stdout)
+  let id1 = station_common::trim_ascii(r1.stdout)
   assert_eq(id1.length(), 64)
   assert_true(station_rules_bridge::is_hex32(id1))
 

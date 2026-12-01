@@ -10,6 +10,7 @@
 //   bounded process registry (`MAX_PROCESSES = 32`, `PROCESS_KEEP = 4 MiB`).
 
 import "base_codec"
+import "station_ops"
 import "station_common"
 import "crypto"
 
@@ -571,8 +572,8 @@ pub fn open_device_credentials(
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(_) => return Err("corrupt device credentials envelope")
   }
-  let v_ok = match station_common::json_int_field(j, "v") {
-    Some(1) => true
+  let v_ok = match base_codec::json_get(j, "v") {
+    Some(base_codec::Json::Num(d, _)) => d == 1.0
     _ => false
   }
   if !v_ok {
@@ -907,7 +908,7 @@ pub fn parse_device_http_request(raw : Bytes) -> Result[ParsedDeviceHttpRequest,
     return Err("incomplete HTTP/1.1 request headers")
   }
   let head_str = station_common::slice_bytes_str(raw, 0, header_end)
-  let lines = split_by_byte(head_str, 0x0A)
+  let lines = station_ops::split_by_byte(head_str, 0x0A)
   if lines.length() == 0 {
     return Err("empty HTTP request line")
   }

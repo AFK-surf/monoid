@@ -413,13 +413,6 @@ pub fn cli_json_str(j : Option[base_codec::Json], fallback : String) -> String {
   }
 }
 
-pub fn cli_json_opt_str(j : Option[base_codec::Json]) -> Option[String] {
-  match j {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
 pub fn cli_json_bool(j : Option[base_codec::Json], fallback : Bool) -> Bool {
   match j {
     Some(base_codec::Json::Bool(b)) => b

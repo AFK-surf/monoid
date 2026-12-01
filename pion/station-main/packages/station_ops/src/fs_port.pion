@@ -99,13 +99,6 @@ pub fn ops_bytes_to_str(b : Bytes) -> String {
   sb.to_string()
 }
 
-pub fn ops_slice_bytes(b : Bytes, start : Int, len : Int) -> Bytes {
-  if len <= 0 || start < 0 {
-    return Bytes::new(0)
-  }
-  station_common::bytes_slice(b, start, start + len)
-}
-
 pub fn ops_slice_str(s : String, start : Int, end : Int) -> String {
   station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
@@ -655,7 +648,7 @@ pub fn MemFs::ops(self : MemFs) -> OpsFs {
       let next = if target <= 0 {
         Bytes::new(0)
       } else if target < cur.length() {
-        ops_slice_bytes(cur, 0, target)
+        station_common::bytes_slice(cur, 0, target)
       } else {
         cur
       }
@@ -701,7 +694,7 @@ pub fn MemFs::ops(self : MemFs) -> OpsFs {
       let n = cur.length()
       let keep_i = keep.to_int()
       let start = if keep_i >= n { 0 } else if keep_i <= 0 { n } else { n - keep_i }
-      let tail = ops_slice_bytes(cur, start, n - start)
+      let tail = station_common::bytes_slice(cur, start, n)
       let backup = path + ".1"
       let _ = self.put_file(backup, tail, 384)
       // Re-find in case put_file appended; preserve original inode on active file!

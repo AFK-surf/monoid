@@ -135,3 +135,222 @@ test "prepare_local_links: workspace paths, file: URLs, <file:///...> autolink, 
     Err(_) => assert_true(false)
   }
 }
+
+fn mem_put_symlink(fs : MemDriveFs, path : String, target : String) -> Unit {
+  let norm = mem_drive_norm(path)
+  let idx = fs.find_idx(norm)
+  fs.clock_ms = fs.clock_ms + 1.to_int64()
+  if idx >= 0 {
+    fs.entries[idx].symlink_target = Some(target)
+    fs.entries[idx].is_dir = false
+    fs.entries[idx].mtime_ms = fs.clock_ms
+  } else {
+    let ino = fs.next_ino
+    fs.next_ino = fs.next_ino + 1.to_int64()
+    fs.entries.push(MemDriveEntry::{
+      path: norm,
+      data: Bytes::new(0),
+      logical_size: 0.to_int64(),
+      reported_size: None,
+      patches: [],
+      ino: ino,
+      mtime_ms: fs.clock_ms,
+      mode: 511,
+      is_dir: false,
+      symlink_target: Some(target),
+    })
+  }
+}
+
+fn mem_put_sparse_file(fs : MemDriveFs, path : String, logical_size : Int64, patches : Array[(Int64, Bytes)]) -> Unit {
+  let norm = mem_drive_norm(path)
+  fs.clock_ms = fs.clock_ms + 1.to_int64()
+  let ino = fs.next_ino
+  fs.next_ino = fs.next_ino + 1.to_int64()
+  fs.entries.push(MemDriveEntry::{
+    path: norm,
+    data: Bytes::new(0),
+    logical_size: logical_size,
+    reported_size: None,
+    patches: patches,
+    ino: ino,
+    mtime_ms: fs.clock_ms,
+    mode: 420,
+    is_dir: false,
+    symlink_target: None,
+  })
+}
+
+test "screen_hub: cross-workspace isolation, open_as_agent guards, and bounded events" {
+  let hub = ScreenHub::new()
+  hub.add(RegisteredSource::desktop("desktop", "Shared Host", 1920, 1080))
+  let tab_a = RegisteredSource::{
+    id: "browser:t1",
+    kind: ScreenKind::Browser,
+    title: "WS-A Login",
+    width: 1280,
+    height: 800,
+    access: None,
+    clipboard: [],
+    reveal: false,
+    peek: true,
+    farview: false,
+    closable: true,
+    user_tab: false,
+    sleeping: false,
+    site: Some("example.com"),
+    address: Some("https://example.com/login"),
+    open_url: true,
+    debug_install_folder: None,
+    poses: false,
+    model: None,
+    opened_by: Some("s1"),
+    since: None,
+    workspace: Some("ws-a"),
+  }
+  let user_tab = RegisteredSource::{
+    id: "browser:u_0123456789ab",
+    kind: ScreenKind::Browser,
+    title: "User Personal Tab",
+    width: 1280,
+    height: 800,
+    access: None,
+    clipboard: [],
+    reveal: false,
+    peek: true,
+    farview: false,
+    closable: true,
+    user_tab: true,
+    sleeping: false,
+    site: Some("mail.example.com"),
+    address: None,
+    open_url: true,
+    debug_install_folder: None,
+    poses: false,
+    model: None,
+    opened_by: None,
+    since: None,
+    workspace: None,
+  }
+  hub.add(tab_a)
+  hub.add(user_tab)
+
+  assert_eq(hub.list_for_workspace(Some("ws-a")).length(), 3)
+  assert_eq(hub.list_for_workspace(Some("ws-b")).length(), 2)
+  assert_true(hub.get_for_workspace("browser:t1", Some("ws-b")) is None)
+  assert_true(!(hub.get_for_workspace("browser:t1", Some("ws-a")) is None))
+
+  // Bounded events queue stays capped at HUB_EVENTS_MAX
+  for i in 0..<(HUB_EVENTS_MAX + 10) {
+    let vid = hub.join("desktop", JoinParams::human("U", true, "d-" + i.to_string(), false), (i + 1).to_int64())
+    let _ = hub.end_view("desktop", vid, "admin")
+  }
+  assert_eq(hub.events.length(), HUB_EVENTS_MAX)
+}
+
+fn test_drive_code_name(c : DriveCode) -> String {
+  match c {
+    DriveCode::PathEscape => "path_escape"
+    DriveCode::Protected => "protected"
+    _ => "other"
+  }
+}
+
+test "drive: path traversal, Windows separators, symlink escape, and protected data refused" {
+  let mem = MemDriveFs::new()
+  mem.put_dir("/root")
+  mem.put_dir("/root/sub")
+  mem.put_dir("/secret")
+  mem.put_dir("/station-data")
+  mem.put_text("/root/hello.txt", "hi")
+  mem.put_text("/secret/key.txt", "topsecret")
+  mem.put_text("/station-data/config.json", "{}")
+  mem_put_symlink(mem, "/root/escape", "/secret/key.txt")
+  mem_put_symlink(mem, "/root/to-station", "/station-data/config.json")
+
+  let drv = Drive::new(mem.fs(), ["/root"], ["/station-data"], false, "/home/u", TrashKind::Freedesktop)
+
+  match drv.place("/root", "../secret/key.txt", false) {
+    Err(e) => assert_eq(test_drive_code_name(e.code), "path_escape")
+    Ok(_) => assert_true(false)
+  }
+  match drv.place("/root", "a\u{0000}b", false) {
+    Err(e) => assert_eq(test_drive_code_name(e.code), "path_escape")
+    Ok(_) => assert_true(false)
+  }
+  match drv.place("/root", "escape", false) {
+    Err(e) => assert_eq(test_drive_code_name(e.code), "path_escape")
+    Ok(_) => assert_true(false)
+  }
+  match drv.place("/root", "to-station", true) {
+    Err(e) => assert_eq(test_drive_code_name(e.code), "protected")
+    Ok(_) => assert_true(false)
+  }
+  let win_drv = Drive::new(mem.fs(), ["C:\\Users\\u\\docs"], [], true, "C:\\Users\\u", TrashKind::None)
+  match win_drv.place("C:\\Users\\u\\docs", "a\\b", false) {
+    Err(e) => assert_eq(test_drive_code_name(e.code), "path_escape")
+    Ok(_) => assert_true(false)
+  }
+  match win_drv.place("C:\\Users\\u\\docs", "foo:bar", false) {
+    Err(e) => assert_eq(test_drive_code_name(e.code), "path_escape")
+    Ok(_) => assert_true(false)
+  }
+}
+
+test "adversarial P1-1 & P1-2 & P2-6: range-only read (3 MiB -> <=16B), zero-read pwrite+sync upload, >2GiB 64-bit offsets" {
+  let mem = MemDriveFs::new()
+  mem.put_dir("/root")
+  // P1-1: 3 MiB file, read 16 bytes at offset 1_000_000 -> underlying bytes read MUST be <= 16B
+  let three_mib = (3 * 1024 * 1024).to_int64()
+  mem_put_sparse_file(mem, "/root/big.bin", three_mib, [(1_000_000.to_int64(), "0123456789abcdef".to_bytes())])
+  let drv = Drive::new(mem.fs(), ["/root"], [], false, "/home/u", TrashKind::Freedesktop)
+  match drv.read("/root", "big.bin", 1_000_000.to_int64(), 16, false) {
+    Ok((bytes, total, _, _)) => {
+      assert_eq(bytes.length(), 16)
+      assert_eq(station_ops::ops_bytes_to_str(bytes), "0123456789abcdef")
+      assert_eq(total, three_mib)
+      assert_true(mem.total_bytes_read <= 16.to_int64())
+    }
+    Err(_) => assert_true(false)
+  }
+
+  // P1-2: 4 x 1 KiB chunked upload -> ZERO reads of `.part` AND sync_file called before rename
+  let chunk = Bytes::new(1024)
+  for i in 0..<1024 { chunk[i] = 65 as Byte }
+  mem.part_bytes_read = 0.to_int64()
+  mem.sync_calls = 0
+  let total_4k = 4096.to_int64()
+  for k in 0..<4 {
+    let off = (k * 1024).to_int64()
+    match drv.upload("/root", "fourk.bin", "u4k", off, total_4k, chunk, false, false, (1000 + k).to_int64()) {
+      Ok(r) => {
+        assert_eq(r.have, off + 1024.to_int64())
+        if k < 3 { assert_true(r.entry is None) } else { assert_true(!(r.entry is None)) }
+      }
+      Err(_) => assert_true(false)
+    }
+  }
+  assert_eq(mem.part_bytes_read, 0.to_int64())
+  assert_true(mem.sync_calls >= 1)
+
+  // P2-6: 4.5 GiB (> 2 GiB / 4 GiB) Int64 offsets never truncate to 32-bit Int
+  let four_half_gib = 4608.to_int64() * 1024.to_int64() * 1024.to_int64()
+  let high_off = four_half_gib - 16.to_int64()
+  mem_put_sparse_file(mem, "/root/huge.bin", four_half_gib, [(high_off, "HIGH64BITOFFSET!".to_bytes())])
+  match drv.read("/root", "huge.bin", high_off, 16, false) {
+    Ok((bytes, total, _, _)) => {
+      assert_eq(total, four_half_gib)
+      assert_eq(station_ops::ops_bytes_to_str(bytes), "HIGH64BITOFFSET!")
+    }
+    Err(_) => assert_true(false)
+  }
+  // Upload at 4.5 GiB offset: pre-seed `.part` logical size to `high_off` and upload final 16 bytes
+  mem_put_sparse_file(mem, "/root/.stillfail-up-uhuge.part", high_off, [])
+  match drv.upload("/root", "huge_out.bin", "uhuge", high_off, four_half_gib, "FINAL16BYTES64!!".to_bytes(), false, false, 2000.to_int64()) {
+    Ok(r) => {
+      assert_eq(r.have, four_half_gib)
+      assert_true(!(r.entry is None))
+    }
+    Err(_) => assert_true(false)
+  }
+}

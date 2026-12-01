@@ -437,10 +437,4 @@ pub fn PhoneGrants::held(self : PhoneGrants, session : String, now_ms : Int64) -
 
 // ── phone_send staging & fetch framing (`station/src/adb/send.ts`) ──
 
-pub enum PhoneFetchLine {
-  Done(String)
-  Progress(Int64)
-  Failed(String, Int64, Bool)
-}
-
 // ── ADB tool formatting (`station/src/adb/tool.ts`) ──

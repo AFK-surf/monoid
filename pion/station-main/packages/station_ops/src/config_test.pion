@@ -1,0 +1,14 @@
+import "base_codec"
+
+test "parse_json_text refuses malformed JSON with InvalidJsonFile without leaking content" {
+  let secret = "sk-super-secret-value-1234567890"
+  match parse_json_text("/tmp/data/config.json", "{\"token\": \"" + secret, Lang::En) {
+    Ok(_) => panic("expected InvalidJsonFile")
+    Err(inv) => {
+      assert_eq_str(inv.path, "/tmp/data/config.json", "invalid json path")
+      assert_true(inv.handoff_error, "handoff_error flag")
+      assert_true(!inv.message.contains(secret), "must never include file contents in error")
+      assert_true(inv.message.contains("/tmp/data/config.json"), "error mentions path")
+    }
+  }
+}

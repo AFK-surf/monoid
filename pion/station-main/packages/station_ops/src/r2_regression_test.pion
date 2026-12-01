@@ -1,0 +1,320 @@
+import "base_codec"
+import "station_sys"
+
+fn assert_eq_str(got : String, want : String, label : String) -> Unit {
+  if got != want {
+    panic(label + ": got=" + got + " want=" + want)
+  }
+}
+
+fn r2_eq_int(got : Int, want : Int, label : String) -> Unit {
+  if got != want {
+    panic(label + ": got=" + got.to_string() + " want=" + want.to_string())
+  }
+}
+
+fn r2_eq_i64(got : Int64, want : Int64, label : String) -> Unit {
+  if got != want {
+    panic(label + ": got=" + got.to_string() + " want=" + want.to_string())
+  }
+}
+
+fn mem_put_text_with_mtime(
+  mem : MemFs,
+  path : String,
+  text : String,
+  mtime_ms : Int64,
+  mtime_exact : String,
+) -> Int64 {
+  let _ = mem.put_text(path, text)
+  let idx = mem.find_idx(path)
+  if idx >= 0 {
+    mem.entries[idx].mtime_ms = mtime_ms
+    mem.entries[idx].mtime_exact = mtime_exact
+    mem.entries[idx].ino
+  } else {
+    0L
+  }
+}
+
+fn feed_chunk(ch : LauncherChannel, chunk : String) -> Array[LauncherIn] {
+  if ch.closed {
+    return []
+  }
+  let out : Array[LauncherIn] = []
+  let combined = ch.carry_buf + chunk
+  let lines = split_by_byte(combined, 10)
+  ch.carry_buf = lines[lines.length() - 1]
+  for i in 0..<(lines.length() - 1) {
+    let line = lines[i]
+    if line.length() > ch.max_line_bytes {
+      out.push(LauncherIn::Invalid(ch.max_line_bytes))
+    } else {
+      match parse_launcher_line(line) {
+        Some(ev) => out.push(ev)
+        None => ()
+      }
+    }
+    ch.feed_sys_event(station_sys::SysEvent::CtrlLine(line))
+  }
+  out
+}
+
+fn launcher_with_warn(args : LauncherArgs, logged : Array[String], max_bytes : Int) -> LauncherChannel {
+  let ch = LauncherChannel::new(args, max_bytes)
+  ch.default_invalid_warn = Some(fn(len : Int) -> Unit {
+    logged.push("unreadable line from the launcher length=" + len.to_string())
+  })
+  ch
+}
+
+test "r2: launcher carried:null, signals, closed feed_chunk, line cap, EOF discard, renew, default warn" {
+  // 1. carried: null -> {}
+  match parse_launcher_line("{\"op\":\"carried\",\"carried\":null}") {
+    Some(LauncherIn::Carried(base_codec::Json::Obj(fields))) => r2_eq_int(fields.length(), 0, "carried null -> {}")
+    _ => assert_true(false, "expected Carried({})")
+  }
+
+  // 2. Signals: unlinked fires stop on SIGTERM/SIGINT; linked ignores all 5
+  let unlinked = LauncherChannel::new(parse_launcher_args([]))
+  let mut unlinked_stops = 0
+  unlinked.on("stop", fn() -> Unit { unlinked_stops = unlinked_stops + 1 })
+  assert_true(unlinked.handle_signal(station_sys::SIG_TERM), "unlinked SIGTERM")
+  assert_true(unlinked.handle_signal(station_sys::SIG_INT), "unlinked SIGINT")
+  assert_true(!unlinked.handle_signal(station_sys::SIG_HUP), "unlinked ignores SIGHUP")
+  r2_eq_int(unlinked_stops, 2, "unlinked stop count")
+
+  let linked_args = parse_launcher_args(["--launcher-fds", "3,4,5"])
+  let linked = LauncherChannel::new(linked_args)
+  let mut linked_stops = 0
+  linked.on("stop", fn() -> Unit { linked_stops = linked_stops + 1 })
+  assert_true(!linked.handle_signal(station_sys::SIG_TERM), "linked ignores SIGTERM")
+  assert_true(!linked.handle_signal(station_sys::SIG_INT), "linked ignores SIGINT")
+  assert_true(!linked.handle_signal(station_sys::SIG_HUP), "linked ignores SIGHUP")
+  assert_true(!linked.handle_signal(station_sys::SIG_USR1), "linked ignores SIGUSR1")
+  assert_true(!linked.handle_signal(station_sys::SIG_USR2), "linked ignores SIGUSR2")
+  r2_eq_int(linked_stops, 0, "linked stop count")
+
+  // 3. renew(None, None) clears old writer
+  let mut writes = 0
+  linked.write_fn = Some(fn(_s : String) -> Bool {
+    writes = writes + 1
+    true
+  })
+  assert_true(linked.ready("0.1.0"), "write before renew")
+  r2_eq_int(writes, 1, "writes before renew")
+  linked.renew(None, None)
+  assert_true(!linked.ready("0.1.0"), "write after renew(None)")
+  r2_eq_int(writes, 1, "writes unchanged after renew(None)")
+
+  // 4. max_line_bytes overflow + default logger warn on Invalid
+  let logged : Array[String] = []
+  let capped = launcher_with_warn(linked_args, logged, 16)
+  let evs = feed_chunk(capped, "012345678901234567890123456789\n{\"op\":\"hup\"}\n")
+  r2_eq_int(evs.length(), 2, "overflow + hup")
+  match evs[0] {
+    LauncherIn::Invalid(16) => ()
+    _ => assert_true(false, "expected Invalid(16)")
+  }
+  match evs[1] {
+    LauncherIn::Hup => ()
+    _ => assert_true(false, "expected Hup")
+  }
+  r2_eq_int(logged.length(), 1, "default warn logged")
+  assert_true(logged[0].contains("unreadable line from the launcher"), "warn msg")
+  assert_true(logged[0].contains("length=16"), "warn length")
+
+  // 5. EOF discards unterminated partial frame and suppresses further feed_chunk
+  let _ = feed_chunk(capped, "{\"op\":\"hand")
+  assert_true(capped.carry_buf.length() > 0, "partial buffered")
+  capped.handle_eof()
+  assert_eq_str(capped.carry_buf, "", "eof clears carry_buf")
+  assert_true(capped.closed, "eof marks closed")
+  let after_close = feed_chunk(capped, "{\"op\":\"hup\"}\n")
+  r2_eq_int(after_close.length(), 0, "closed ignores feed_chunk")
+}
+
+test "r2: product_of strips userinfo before host:port" {
+  let p = product_of("https://user:pass@app.monoid.build:443/chat")
+  assert_eq_str(p.id, "monoid", "userinfo monoid.build")
+  let p1 = product_of("https://user:pass@dev.monoid.zone:8443/chat")
+  assert_eq_str(p1.id, "monoid", "userinfo monoid.zone")
+  let p2 = product_of("https://alice:s3cr3t@example.com:8443/")
+  assert_eq_str(p2.id, "stillfail", "userinfo stillfail")
+}
+
+test "r2: previous.pion treats POSIX EPERM (-1) as alive and Windows -1 as dead" {
+  // POSIX
+  assert_true(is_pid_alive_rc(0, false), "posix rc 0 alive")
+  assert_true(is_pid_alive_rc(-1, false), "posix rc -1 EPERM alive")
+  assert_true(!is_pid_alive_rc(-3, false), "posix rc -3 ESRCH dead")
+  // Windows (station_sys.c:1720-1727: 0 = alive/ACCESS_DENIED, -1 = dead/not found)
+  assert_true(is_pid_alive_rc(0, true), "win rc 0 alive")
+  assert_true(!is_pid_alive_rc(-1, true), "win rc -1 dead")
+  assert_true(!is_pid_alive_rc(-3, true), "win rc -3 dead")
+}
+
+test "r2: classify_shell_err case-insensitive and Windows error strings" {
+  match classify_shell_err("The system cannot find the file specified. (os error 2)") {
+    FsErr::NotFound => ()
+    _ => assert_true(false, "win os error 2 -> NotFound")
+  }
+  match classify_shell_err("Access is denied. (os error 5)") {
+    FsErr::PermissionDenied(_) => ()
+    _ => assert_true(false, "win os error 5 -> PermissionDenied")
+  }
+  let busy = classify_shell_err("The process cannot access the file because it is being used by another process. (os error 32)")
+  match busy {
+    FsErr::Busy(_) => ()
+    _ => assert_true(false, "win os error 32 -> Busy")
+  }
+  assert_true(fs_err_is_transient_rename(busy), "win os error 32 transient")
+  match classify_shell_err("Device or resource busy") {
+    FsErr::Busy(_) => ()
+    _ => assert_true(false, "resource busy -> Busy")
+  }
+  assert_true(fs_err_is_transient_rename(FsErr::Other("Windows sharing violation")), "sharing violation transient")
+}
+
+test "r2: held.pion locks run/station.lock and release is idempotent without unlink" {
+  assert_eq_str(held_lock_path("/data", "/"), "/data/run/station.lock", "lock path")
+  let mut unlock_calls = 0
+  let lk = HeldLock::{
+    path: "/data/run/station.lock",
+    released: false,
+    unlock_fn: fn() -> Bool {
+      unlock_calls = unlock_calls + 1
+      true
+    },
+  }
+  assert_true(lk.release(), "first release")
+  assert_true(lk.release(), "second release idempotent")
+  r2_eq_int(unlock_calls, 1, "unlock called once")
+}
+
+test "r2: config.pion does not skip concurrent external edit right after update" {
+  let mem = MemFs::new()
+  let fs = mem.ops()
+  let _ = mem.put_text("/data/config.json", "{\"a\":1}\n")
+  let cfg = match ConfigFile::open(fs, "/data") {
+    Ok(c) => c
+    Err(_) => {
+      assert_true(false, "open config")
+      return
+    }
+  }
+  let _ = cfg.update(fn(_cur : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj([("a", base_codec::json_int(2))])
+  })
+  // Simulate a concurrent external write before the next reload.
+  let _ = mem.put_text("/data/config.json", "{\"a\":99}\n")
+  match cfg.reload_now() {
+    Ok(_) => ()
+    Err(_) => assert_true(false, "reload ok")
+  }
+  match base_codec::json_get(cfg.value, "a") {
+    Some(base_codec::Json::Num(d, _)) => r2_eq_int(d.to_int(), 99, "external edit picked up")
+    _ => assert_true(false, "field a present")
+  }
+}
+
+test "r2: loopback strips CR/LF/control chars from query and Location" {
+  let place = LoopbackPlace::{
+    origin: "https://app.still.fail",
+    workspace: "ws1",
+    workspace_name: "Team",
+    station: "st1",
+    removed_at: None,
+  }
+  let reply = loopback_answer(
+    "/admin/chats/c1",
+    Some("a=1\r\nSet-Cookie: evil=1"),
+    true,
+    Some(place),
+    Lang::En,
+  )
+  r2_eq_int(reply.status, 302, "status 302")
+  let mut loc = ""
+  for i in 0..<reply.headers.length() {
+    let (k, v) = reply.headers[i]
+    if k == "location" {
+      loc = v
+    }
+  }
+  assert_true(!loc.contains("\r"), "no CR in location")
+  assert_true(!loc.contains("\n"), "no LF in location")
+  assert_true(loc.starts_with("https://app.still.fail/w/ws1/s/st1/chats/c1?a=1"), "location prefix")
+}
+
+test "r2: json_file defaults to current station_lang and non-empty program" {
+  let _ = set_station_lang(Some("en"))
+  match parse_json_text("/data/config.json", "{bad") {
+    Err(inv) => {
+      assert_true(inv.message.contains("stillfail"), "default program non-empty")
+      assert_true(!inv.message.contains("{bad"), "no content leak")
+    }
+    Ok(_) => assert_true(false, "expected InvalidJsonFile")
+  }
+  let _ = set_station_lang(Some("zh"))
+}
+
+test "r3: config.pion detects sub-millisecond mtime change on same inode and equal length" {
+  let mem = MemFs::new()
+  let fs = mem.ops()
+  let base_ms = 1795711.to_int64() * 1000000.to_int64() + 123.to_int64()
+  let ino1 = mem_put_text_with_mtime(mem, "/data/config.json", "{\"a\":1}\n", base_ms, "1795711000123.0")
+  let cfg = match ConfigFile::open(fs, "/data") {
+    Ok(c) => c
+    Err(_) => {
+      assert_true(false, "open sub-ms config")
+      return
+    }
+  }
+  // Same inode, exact same byte length (8 bytes), same integer mtime_ms, only +0.8 ms fraction differs.
+  let ino2 = mem_put_text_with_mtime(mem, "/data/config.json", "{\"a\":2}\n", base_ms, "1795711000123.8")
+  r2_eq_i64(ino2, ino1, "same inode")
+  match cfg.reload_now() {
+    Ok(_) => ()
+    Err(_) => assert_true(false, "sub-ms reload ok")
+  }
+  match base_codec::json_get(cfg.value, "a") {
+    Some(base_codec::Json::Num(d, _)) => r2_eq_int(d.to_int(), 2, "sub-ms edit reloaded")
+    _ => assert_true(false, "field a present")
+  }
+}
+
+test "r4: feed_sys_event enforces max_line_bytes identically to feed_chunk" {
+  let args = parse_launcher_args(["--launcher-fds", "3,4,5"])
+  // Explicit per-instance cap of 12 bytes (smaller than C layer's 16 MiB hard cap).
+  let chunk_logs : Array[String] = []
+  let sys_logs : Array[String] = []
+  let ch_chunk = launcher_with_warn(args, chunk_logs, 12)
+  let ch_sys = launcher_with_warn(args, sys_logs, 12)
+
+  let mut chunk_handovers = 0
+  let mut sys_handovers = 0
+  let mut chunk_hups = 0
+  let mut sys_hups = 0
+  ch_chunk.on("handover", fn() -> Unit { chunk_handovers = chunk_handovers + 1 })
+  ch_sys.on("handover", fn() -> Unit { sys_handovers = sys_handovers + 1 })
+  ch_chunk.on("hup", fn() -> Unit { chunk_hups = chunk_hups + 1 })
+  ch_sys.on("hup", fn() -> Unit { sys_hups = sys_hups + 1 })
+
+  // 17 bytes (> 12): rejected as Invalid(12), command NOT executed, default warn logged.
+  let over = "{\"op\":\"handover\"}"
+  let _ = feed_chunk(ch_chunk, over + "\n")
+  ch_sys.feed_sys_event(station_sys::SysEvent::CtrlLine(over))
+  r2_eq_int(chunk_handovers, 0, "feed_chunk drops oversized handover")
+  r2_eq_int(sys_handovers, 0, "feed_sys_event drops oversized handover")
+  r2_eq_int(chunk_logs.length(), 1, "feed_chunk warns once")
+  r2_eq_int(sys_logs.length(), 1, "feed_sys_event warns once")
+  assert_true(chunk_logs[0].contains("length=12"), "feed_chunk warn length=12")
+  assert_true(sys_logs[0].contains("length=12"), "feed_sys_event warn length=12")
+
+  // 12 bytes (<= 12): accepted and dispatched identically on both paths.
+  let ok_line = "{\"op\":\"hup\"}"
+  let _ = feed_chunk(ch_chunk, ok_line + "\n")
+  ch_sys.feed_sys_event(station_sys::SysEvent::CtrlLine(ok_line))
+  r2_eq_int(chunk_hups, 1, "feed_chunk accepts 12-byte hup")
+  r2_eq_int(sys_hups, 1, "feed_sys_event accepts 12-byte hup")
+}

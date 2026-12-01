@@ -369,7 +369,7 @@ fn wt_parse_configured_filter_drivers(raw : String) -> Map[String, Bool] {
   let lines = cli_split_lines(raw)
   let mut i = 0
   while i < lines.length() {
-    let line = cli_trim(lines[i])
+    let line = station_common::trim_ascii(lines[i])
     if line.length() > 0 {
       let mut sp = 0
       while sp < line.length() && !wt_is_ws(line.code_unit_at(sp) & 0xFF) {
@@ -475,7 +475,7 @@ fn wt_git_config_get(ports : CliPorts, repo : String, key : String) -> Result[Op
 fn wt_git_var_path(ports : CliPorts, repo : String, name : String) -> Result[String, String] {
   match wt_exec_git(ports, repo, ["var", name]) {
     Ok(res) => if res.exit_code == 0 {
-      Ok(cli_trim(station_ops::ops_bytes_to_str(res.stdout)))
+      Ok(station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout)))
     } else {
       Err("git var failed")
     }
@@ -660,7 +660,7 @@ fn wt_run_preflight(
 
   let common_git_dir = match wt_exec_git(ports, repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
     Ok(res) => if res.exit_code == 0 {
-      cli_trim(station_ops::ops_bytes_to_str(res.stdout))
+      station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
     } else {
       return None
     }
@@ -677,7 +677,7 @@ fn wt_run_preflight(
     extra_env=wt_no_lazy_env(),
   ) {
     Ok(res) => if res.exit_code == 0 {
-      cli_trim(station_ops::ops_bytes_to_str(res.stdout))
+      station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
     } else {
       return None
     }
@@ -888,8 +888,8 @@ fn wt_parse_meta(meta_text : String) -> Option[(String, String)] {
   match base_codec::json_parse(meta_text) {
     base_codec::JsonParseResult::Ok(j) => {
       let commit_key = "com" + "mit"
-      let oid_opt = cli_json_opt_str(base_codec::json_get(j, commit_key))
-      let fp_opt = cli_json_opt_str(base_codec::json_get(j, "checkoutFingerprint"))
+      let oid_opt = station_common::json_str_field(j, commit_key)
+      let fp_opt = station_common::json_str_field(j, "checkoutFingerprint")
       match (oid_opt, fp_opt) {
         (Some(oid), Some(fp)) => if wt_is_hex40(oid) && wt_is_hex64(fp) { Some((oid, fp)) } else { None }
         _ => None
@@ -1003,7 +1003,7 @@ fn wt_diff_touches_gitattributes(
 fn wt_default_base_commit(ports : CliPorts, repo : String) -> Option[String] {
   match wt_exec_git(ports, repo, ["rev-parse", "--verify", "origin/HEAD^{commit}"], extra_env=wt_no_lazy_env()) {
     Ok(res) => if res.exit_code == 0 {
-      let oid = cli_trim(station_ops::ops_bytes_to_str(res.stdout))
+      let oid = station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
       if wt_is_hex40(oid) {
         return Some(oid)
       }
@@ -1012,7 +1012,7 @@ fn wt_default_base_commit(ports : CliPorts, repo : String) -> Option[String] {
   }
   match wt_exec_git(ports, repo, ["rev-parse", "--verify", "HEAD^{commit}"], extra_env=wt_no_lazy_env()) {
     Ok(res) => if res.exit_code == 0 {
-      let oid = cli_trim(station_ops::ops_bytes_to_str(res.stdout))
+      let oid = station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
       if wt_is_hex40(oid) {
         return Some(oid)
       }
@@ -1291,7 +1291,7 @@ fn wt_branch_commit_oid(ports : CliPorts, repo : String, branch_name : String) -
     extra_env=wt_no_lazy_env(),
   ) {
     Ok(res) => if res.exit_code == 0 {
-      let oid = cli_trim(station_ops::ops_bytes_to_str(res.stdout))
+      let oid = station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
       if wt_is_hex40(oid) { Some(oid) } else { None }
     } else {
       None
@@ -1337,7 +1337,7 @@ fn wt_guess_remote_commit_oid(ports : CliPorts, repo : String, branch_name : Str
   }
   match wt_exec_git(ports, repo, ["config", "--type=bool", "--get", "worktree.guessRemote"]) {
     Ok(res) => {
-      if res.exit_code == 0 && cli_trim(station_ops::ops_bytes_to_str(res.stdout)) == "false" {
+      if res.exit_code == 0 && station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout)) == "false" {
         return WtRemoteGuess::NoneFound
       }
       if res.exit_code != 0 && res.exit_code != 1 {
@@ -1359,7 +1359,7 @@ fn wt_guess_remote_commit_oid(ports : CliPorts, repo : String, branch_name : Str
         extra_env=wt_no_lazy_env(),
       ) {
         Ok(res) => if res.exit_code == 0 {
-          let oid = cli_trim(station_ops::ops_bytes_to_str(res.stdout))
+          let oid = station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
           if wt_is_hex40(oid) { WtRemoteGuess::Unique(oid) } else { WtRemoteGuess::Ambiguous }
         } else {
           WtRemoteGuess::NoneFound
@@ -1382,7 +1382,7 @@ fn wt_guess_remote_commit_oid(ports : CliPorts, repo : String, branch_name : Str
   let non_empty : Array[String] = []
   let mut i = 0
   while i < raw_lines.length() {
-    let tr = cli_trim(raw_lines[i])
+    let tr = station_common::trim_ascii(raw_lines[i])
     if tr.length() > 0 {
       non_empty.push(tr)
     }
@@ -1407,7 +1407,7 @@ fn wt_guess_remote_commit_oid(ports : CliPorts, repo : String, branch_name : Str
     extra_env=wt_no_lazy_env(),
   ) {
     Ok(peeled) => if peeled.exit_code == 0 {
-      let oid = cli_trim(station_ops::ops_bytes_to_str(peeled.stdout))
+      let oid = station_common::trim_ascii(station_ops::ops_bytes_to_str(peeled.stdout))
       if wt_is_hex40(oid) { WtRemoteGuess::Unique(oid) } else { WtRemoteGuess::Ambiguous }
     } else {
       WtRemoteGuess::Ambiguous
@@ -1435,7 +1435,7 @@ fn wt_resolve_checkout_target(
       extra_env=wt_no_lazy_env(),
     ) {
       Ok(res) => if res.exit_code == 0 {
-        let oid = cli_trim(station_ops::ops_bytes_to_str(res.stdout))
+        let oid = station_common::trim_ascii(station_ops::ops_bytes_to_str(res.stdout))
         if wt_is_hex40(oid) {
           return Some((oid, Some(commitish)))
         }
@@ -1661,7 +1661,7 @@ pub fn run_worktree_cow_detailed(
   match fp.mode {
     WorktreeAddMode::Checkout => match checkout_candidate_new_branch {
       Some(cand_nb) => match wt_exec_git(ports, fp.abs_path, ["symbolic-ref", "-q", "HEAD"]) {
-        Ok(sr) => if sr.exit_code == 0 && cli_trim(station_ops::ops_bytes_to_str(sr.stdout)) == "refs/heads/" + cand_nb {
+        Ok(sr) => if sr.exit_code == 0 && station_common::trim_ascii(station_ops::ops_bytes_to_str(sr.stdout)) == "refs/heads/" + cand_nb {
           new_branch_for_rollback = Some(cand_nb)
         }
         Err(_) => ()
@@ -1684,7 +1684,7 @@ pub fn run_worktree_cow_detailed(
         extra_env=wt_no_lazy_env(),
       ) {
         Ok(r) => if r.exit_code == 0 {
-          let s = cli_trim(station_ops::ops_bytes_to_str(r.stdout))
+          let s = station_common::trim_ascii(station_ops::ops_bytes_to_str(r.stdout))
           if wt_is_hex40(s) { Some(s) } else { None }
         } else {
           None
@@ -1745,7 +1745,7 @@ pub fn run_worktree_cow_detailed(
 
   let wt_git_dir = match wt_exec_git(ports, fp.abs_path, ["rev-parse", "--absolute-git-dir"]) {
     Ok(r) => if r.exit_code == 0 {
-      cli_trim(station_ops::ops_bytes_to_str(r.stdout))
+      station_common::trim_ascii(station_ops::ops_bytes_to_str(r.stdout))
     } else {
       let _ = wt_rollback_worktree_and_new_branch(
         ports,
@@ -1875,7 +1875,7 @@ pub fn run_worktree_cow_detailed(
       ["rev-parse", "--verify", "HEAD^{commit}"],
       extra_env=wt_no_lazy_env(),
     ) {
-      Ok(r) => r.exit_code == 0 && cli_trim(station_ops::ops_bytes_to_str(r.stdout)) == pre.commit_oid
+      Ok(r) => r.exit_code == 0 && station_common::trim_ascii(station_ops::ops_bytes_to_str(r.stdout)) == pre.commit_oid
       Err(_) => false
     }
     if still_expected {

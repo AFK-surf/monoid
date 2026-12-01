@@ -1,3 +1,4 @@
+import "station_common"
 // 1:1 port of `station/src/ops/files.ts`:
 // Data directory resolution, CLI flags/positionals, private atomic 0600 writes with rename retry,
 // coalescing `PrivateFile`, `now_secs`, and unreadable directory messages.
@@ -166,4 +167,19 @@ pub fn write_private(
       Err(e)
     }
   }
+}
+
+pub fn split_by_byte(s : String, delim : Int) -> Array[String] {
+  let raw = s.to_bytes()
+  let out : Array[String] = []
+  let mut start = 0
+  let n = raw.length()
+  for i in 0..<n {
+    if (raw[i].to_int() & 0xFF) == delim {
+      out.push(station_common::slice_bytes_str(raw, start, i))
+      start = i + 1
+    }
+  }
+  out.push(station_common::slice_bytes_str(raw, start, n))
+  out
 }
