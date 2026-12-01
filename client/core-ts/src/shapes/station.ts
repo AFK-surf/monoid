@@ -481,7 +481,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["unprotected", opt("bool"), { doc: "As StationView's." }],
     ["protect", opt("bool"), { doc: "As StationView's." }],
     ["safeModeBlock", opt("SafeModeBlock"), { doc: "As StationView's." }],
-    ["lastSeen", opt("i64"), { client: opt("I54"), doc: "Seconds, from still.fail cloud." }],
+    ["lastSeen", opt("i64"), { client: opt("I54"), doc: "Last online time in seconds. When offline, includes confirmed contact on this device." }],
     ["version", opt("String")],
     ["way", opt("StationWay"), { doc: "As StationView's." }],
     ["joined", "bool", { default: true, doc: "As StationView's." }],

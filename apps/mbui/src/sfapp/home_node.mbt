@@ -438,6 +438,7 @@ fn home_top_bar_node(
             .min_width(Is(Some(0.0)))
             |> ignore
             @sf.bar_pill_key_press_node(s)
+            @sfpages.workspace_pull_node(s, src)
             // (the fixture's home-sheet: opened by it as the app starts, beside it wherever it is laid out)
             if home_sheet_at_start.val {
               home_sheet_at_start.val = false

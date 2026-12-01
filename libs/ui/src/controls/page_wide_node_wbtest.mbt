@@ -135,3 +135,30 @@ test "a wide panel's list card holds a one-line setting's control out of its cor
   t.draw()
   assert_eq(t.corner_faults(), [])
 }
+
+///|
+test "wide card pieces meet on a fractional pixel grid" {
+  let t = @ui.Tester::new(fn(c) { begin(c) |> ignore }, w=900.0, h=600.0, scale=2.5)
+  t.set_rows_on_pixels(true)
+  @ui.set_view_app(fn(root) {
+    page_node(root, fn() { "Station" }, fn() { ["a", "b", "c"] }, fn(room, key) {
+      let piece = match key {
+        "a" => CardTop
+        "b" => CardBetween
+        _ => CardFoot
+      }
+      room.grow(Is(1.0)) |> ignore
+      card_piece_node(room, fn() { piece }, wide_group=true, fn(card) {
+        card.box(fn(row) { row.height(Is(Some(42.25))) |> ignore }) |> ignore
+      })
+    }, on_back=fn() {  }, width=fn() { 900.0 })
+  })
+  t.draw()
+  let card = @ui.tree_theme().color(Card)
+  let pieces = @ui.view_tree().unwrap().drawn().filter(fn(d) { !d.hosted && d.ground == card })
+  assert_eq(pieces.length(), 3)
+  for i in 1..<pieces.length() {
+    let gap = pieces[i].y - (pieces[i - 1].y + pieces[i - 1].h)
+    assert_true(gap.abs() < 0.001, msg="gap of \{gap} points before row \{i}")
+  }
+}

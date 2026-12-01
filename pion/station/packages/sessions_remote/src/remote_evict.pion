@@ -24,33 +24,9 @@ fn RemoteCtx::relieve_low_k(self : RemoteCtx, k : (effect::Exit[Bool]) -> Unit) 
   self.rnode_k("diskLow", [sessions_core::jstr(self.state.root)], fn(dex) { relieve_bind_k(dex, k, fn(v) { k(effect::Exit::Succeeded(sessions_core::truthy(v))) }) })
 }
 
-fn RemoteCtx::relieve_room_busy_k(self : RemoteCtx, workspace : String, station : String, session : String, room_dir : String, k : (effect::Exit[Bool]) -> Unit) -> Unit {
-  self.tasks_of_k(workspace, station, session, fn(tex) {
-    relieve_bind_k(tex, k, fn(tasks) {
-      let mut busy = false
-      for_each_k(tasks, fn(_i, t, tk) {
-        if busy { tk(effect::Exit::Succeeded(())); return }
-        self.rstore_k("getJob", [sessions_core::jstr(self.job_of_task(t.dir))], fn(jex) {
-          relieve_bind_k(jex, tk, fn(job) {
-            let st = match sessions_core::field_of(job, "state") { base_codec::Json::Str(s) => s; _ => "" }
-            let has_job = match job { base_codec::Json::Null => false; _ => true }
-            if st == "running" || (has_job && sessions_core::truthy(sessions_core::field_of(t.meta, "safe")) && !sessions_core::truthy(sessions_core::field_of(t.meta, "collected"))) { busy = true }
-            tk(effect::Exit::Succeeded(()))
-          })
-        })
-      }, fn(fex) {
-        relieve_bind_k(fex, k, fn(_) {
-          if busy { k(effect::Exit::Succeeded(true)); return }
-          self.readdir_names_k(self.rjoin([room_dir, "sync"]), fn(sex) { relieve_bind_k(sex, k, fn(names) { k(effect::Exit::Succeeded(names.length() > 0)) }) })
-        })
-      })
-    })
-  })
-}
-
 fn RemoteCtx::relieve_drop_room_k(self : RemoteCtx, room : RoomUse, workspace : String, station : String, session : String, now : Double, recent_ms : Double, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.in_lane_k(room.dir, fn(lk) {
-    self.relieve_room_busy_k(workspace, station, session, room.dir, fn(bex) {
+    self.room_has_exclusive_lease_k(workspace, station, session, now, fn(bex) {
       relieve_bind_k(bex, lk, fn(busy) {
         if busy { lk(effect::Exit::Succeeded(())); return }
         self.rnode_k("closeRoom", [sessions_core::jstr(room.dir), base_codec::json_arr([]), sessions_core::jnum(now - recent_ms)], fn(cex) {
