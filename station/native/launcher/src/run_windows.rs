@@ -208,7 +208,7 @@ impl Os for System {
     type Node = Node;
 
     fn now(&self) -> Instant {
-        self.clock.now_from_ticks(query_unbiased_ticks().unwrap_or(0))
+        self.clock.now_or_fallback(query_unbiased_ticks(), Instant::now())
     }
 
     fn spawn(&mut self) -> io::Result<Node> {

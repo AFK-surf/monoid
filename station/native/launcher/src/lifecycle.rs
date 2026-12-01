@@ -109,6 +109,8 @@ pub struct UnbiasedClock {
     origin_instant: Instant,
     origin_ticks_100ns: u64,
     last_ticks_100ns: Cell<u64>,
+    last_returned: Cell<Instant>,
+    last_fallback_ref: Cell<Instant>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -118,6 +120,8 @@ impl UnbiasedClock {
             origin_instant,
             origin_ticks_100ns,
             last_ticks_100ns: Cell::new(origin_ticks_100ns),
+            last_returned: Cell::new(origin_instant),
+            last_fallback_ref: Cell::new(origin_instant),
         }
     }
 
@@ -130,7 +134,27 @@ impl UnbiasedClock {
         let delta = ticks.saturating_sub(self.origin_ticks_100ns);
         let secs = delta / 10_000_000;
         let nanos = ((delta % 10_000_000) * 100) as u32;
-        self.origin_instant + Duration::new(secs, nanos)
+        let candidate = self.origin_instant + Duration::new(secs, nanos);
+        let monotonic = candidate.max(self.last_returned.get());
+        self.last_returned.set(monotonic);
+        monotonic
+    }
+
+    /// Reads the unbiased clock when `ticks_100ns` is `Some`, or fails open onto `fallback`
+    /// deltas when the OS counter is unavailable (`None`) so the clock never freezes permanently.
+    /// Strict monotonicity is preserved across both modes and transitions between them.
+    pub fn now_or_fallback(&self, ticks_100ns: Option<u64>, fallback: Instant) -> Instant {
+        let result = match ticks_100ns {
+            Some(ticks) => self.now_from_ticks(ticks),
+            None => {
+                let delta = fallback.saturating_duration_since(self.last_fallback_ref.get());
+                let next = self.last_returned.get() + delta;
+                self.last_returned.set(next);
+                next
+            }
+        };
+        self.last_fallback_ref.set(fallback.max(self.last_fallback_ref.get()));
+        result
     }
 }
 
@@ -312,6 +336,8 @@ pub struct Node<P> {
     heartbeats: bool,
     /// When it last said so (or took over, or was taken up).
     heartbeat_at: Option<Instant>,
+    /// Whether `note_wake()` already granted one post-wake heartbeat extension since the last real heartbeat.
+    wake_extended: bool,
     /// Killed for saying nothing.
     hung: bool,
     /// Whether this Node was started linked to a running front (`STILLFAIL_MESH_FRONT`).
@@ -590,6 +616,7 @@ impl<O: Os> Lifecycle<O> {
             given_up: false,
             heartbeats: false,
             heartbeat_at: None,
+            wake_extended: false,
             hung: false,
             linked_front,
             kill_by: None,
@@ -720,6 +747,7 @@ impl<O: Os> Lifecycle<O> {
         // Held to its word from now on (how long taking over took is `take`'s).
         if node.heartbeats {
             node.heartbeat_at = Some(self.os.now());
+            node.wake_extended = false;
         }
         log::info(&format!("Node {} has taken over", node.process.pid()));
         self.failures = 0;
@@ -781,6 +809,7 @@ impl<O: Os> Lifecycle<O> {
             given_up: false,
             heartbeats,
             heartbeat_at: heartbeats.then_some(now),
+            wake_extended: false,
             hung: false,
             linked_front,
             kill_by: None,
@@ -1056,6 +1085,7 @@ impl<O: Os> Lifecycle<O> {
             if let Some(node) = self.node_mut(slot) {
                 node.heartbeats = true;
                 node.heartbeat_at = Some(now);
+                node.wake_extended = false;
             }
         } else if message["taking"] == true {
             let by = self.os.now() + self.times.take;
@@ -1351,16 +1381,19 @@ impl<O: Os> Lifecycle<O> {
         node.heartbeat_at.map(|at| at + self.times.heartbeat)
     }
 
-    /// Refreshes the serving Node's heartbeat window after a detected system wake or OS/VM freeze
-    /// so a healthy Node is not killed before its first post-wake heartbeat arrives. Never revives
-    /// a Node already marked hung or given up, and never extends kill, stop, or handover deadlines.
+    /// Refreshes the serving Node's heartbeat window at most once per real heartbeat after a
+    /// detected system wake or OS/VM freeze so a healthy Node is not killed before its first
+    /// post-wake heartbeat arrives, while repeated host stalls cannot extend a genuinely hung Node
+    /// indefinitely. Never revives a Node already marked hung or given up, and never extends kill,
+    /// stop, or handover deadlines.
     pub fn note_wake(&mut self) -> bool {
         let now = self.os.now();
         let Some(node) = self.current.as_mut() else {
             return false;
         };
-        if node.taken && !node.hung && !node.given_up && node.heartbeat_at.is_some() {
+        if node.taken && !node.hung && !node.given_up && node.heartbeat_at.is_some() && !node.wake_extended {
             node.heartbeat_at = Some(now);
+            node.wake_extended = true;
             return true;
         }
         false
@@ -4241,5 +4274,69 @@ mod tests {
         given_up.pass(s(5));
         assert!(!given_up.note_wake(), "must not revive a given_up Node");
         assert_eq!(given_up.next_due(), gu_due, "must not extend kill_by");
+    }
+
+    #[test]
+    fn note_wake_caps_extension_to_once_until_real_heartbeat_arrives() {
+        // Without a real heartbeat in between, repeated wakes/stalls cannot keep extending the deadline.
+        let mut hung = station("wake-cap-hung", false);
+        let node = hung.last();
+        hung.said(Slot::Current, heartbeat());
+        hung.up(Slot::Current, "0.1.0", 5000);
+
+        hung.pass(s(80));
+        assert!(hung.note_wake(), "first wake refreshes heartbeat window");
+        let due_after_first = hung.heartbeat_by();
+        assert!(due_after_first.is_some());
+
+        hung.pass(s(50));
+        assert!(!hung.note_wake(), "second wake without a real heartbeat must be rejected");
+        assert_eq!(hung.heartbeat_by(), due_after_first, "heartbeat_by must not be pushed back");
+
+        hung.pass(s(40) - MS);
+        assert!(hung.os.killed.is_empty());
+        hung.pass(MS);
+        assert_eq!(hung.os.killed, [node]);
+        let events = hung.events();
+        assert!(events.iter().any(|e| e["kind"] == "node_hung_killed" && e["pid"] == node));
+
+        // Receiving a real heartbeat clears wake_extended so a subsequent sleep/wake gets grace again.
+        let mut healthy = station("wake-cap-reset", false);
+        healthy.said(Slot::Current, heartbeat());
+        healthy.up(Slot::Current, "0.1.0", 5000);
+
+        healthy.pass(s(80));
+        assert!(healthy.note_wake());
+        assert!(!healthy.note_wake(), "capped before real heartbeat arrives");
+
+        healthy.pass(s(5));
+        healthy.said(Slot::Current, heartbeat());
+        healthy.pass(s(80));
+        assert!(healthy.note_wake(), "real heartbeat must reset wake_extended for the next wake");
+        assert!(healthy.os.killed.is_empty());
+    }
+
+    #[test]
+    fn unbiased_clock_fallback_advances_monotonically_when_ticks_unavailable() {
+        let origin = Instant::now();
+        let origin_ticks = 50_000_000u64; // 5 s
+        let clock = UnbiasedClock::new(origin, origin_ticks);
+
+        // Normal Some(ticks): advances by 5 s.
+        assert_eq!(clock.now_or_fallback(Some(origin_ticks + 50_000_000), origin + s(5)), origin + s(5));
+
+        // API fails (None): fails open using fallback deltas so the clock never freezes.
+        assert_eq!(clock.now_or_fallback(None, origin + s(8)), origin + s(8));
+        assert_eq!(clock.now_or_fallback(None, origin + s(12)), origin + s(12));
+
+        // Non-advancing or backward fallback neither rewinds nor double-counts the next delta.
+        assert_eq!(clock.now_or_fallback(None, origin + s(10)), origin + s(12));
+        assert_eq!(clock.now_or_fallback(None, origin + s(12)), origin + s(12));
+
+        // API recovers with ticks behind last_returned (+10 s < +12 s): stays strictly monotonic.
+        assert_eq!(clock.now_or_fallback(Some(origin_ticks + 100_000_000), origin + s(13)), origin + s(12));
+
+        // Once ticks catch up past +12 s (+15 s): resumes advancing smoothly.
+        assert_eq!(clock.now_or_fallback(Some(origin_ticks + 150_000_000), origin + s(15)), origin + s(15));
     }
 }
