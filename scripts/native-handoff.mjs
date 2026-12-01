@@ -352,22 +352,29 @@ async function put(dir, manifest) {
   const files = await readdir(dir);
   if (!files.length) return;
   let direct = process.env.STILLFAIL_NATIVE_DIRECT_R2 === "1";
-  let token = await oidcToken(direct ? monoidOrigin : origin);
-  let tokenRefresh = null;
+  // Keep OIDC tokens and in-flight refreshes isolated per audience so a late direct-route refresh
+  // can never overwrite the origin-route token after fallbackToOrigin() flips direct to false.
+  const tokens = {
+    direct: direct ? await oidcToken(monoidOrigin) : null,
+    origin: direct ? null : await oidcToken(origin),
+  };
+  const refreshes = { direct: null, origin: null };
   let fallbackInit = null;
   const rawConcurrency = Number(process.env.STILLFAIL_NATIVE_PUT_CONCURRENCY ?? 4);
   const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.min(8, Math.floor(rawConcurrency))) : 4;
 
-  const refreshToken = async (failedToken, retry) => {
-    if (token !== failedToken) return token;
-    if (!tokenRefresh) {
-      tokenRefresh = (async () => {
+  const refreshToken = async (route, failedToken, retry) => {
+    if (tokens[route] !== failedToken) return tokens[route];
+    if (!refreshes[route]) {
+      const targetOrigin = route === "direct" ? monoidOrigin : origin;
+      refreshes[route] = (async () => {
         await new Promise((resolve) => setTimeout(resolve, 2000 * (retry + 1)));
-        token = await oidcToken(direct ? monoidOrigin : origin);
-        return token;
-      })().finally(() => { tokenRefresh = null; });
+        const fresh = await oidcToken(targetOrigin);
+        tokens[route] = fresh;
+        return fresh;
+      })().finally(() => { refreshes[route] = null; });
     }
-    return tokenRefresh;
+    return refreshes[route];
   };
 
   const fallbackToOrigin = async () => {
@@ -376,8 +383,7 @@ async function put(dir, manifest) {
       fallbackInit = (async () => {
         if (!direct) return;
         log("monoid has no direct R2 upload configured; using the still.fail upload endpoint");
-        const nextToken = await oidcToken(origin);
-        token = nextToken;
+        tokens.origin = await oidcToken(origin);
         direct = false;
       })().finally(() => { fallbackInit = null; });
     }
@@ -387,23 +393,33 @@ async function put(dir, manifest) {
   const uploadChunk = async (bytes) => {
     let part;
     let usedDirect = direct;
+    let sentRoute = "origin";
+    let sentToken = null;
     for (let retry = 0; ; retry++) {
       if (fallbackInit) await fallbackInit;
-      const attemptToken = token;
       usedDirect = direct;
       try {
-        part = usedDirect ? await requestUpload(bytes, attemptToken) : null;
+        if (usedDirect) {
+          sentRoute = "direct";
+          sentToken = tokens.direct;
+          part = await requestUpload(bytes, sentToken);
+        } else {
+          part = null;
+        }
         if (!part) {
           if (usedDirect) {
             await fallbackToOrigin();
             usedDirect = false;
           }
-          part = await transfer(endpoint, { method: "PUT", headers: { authorization: "Bearer " + token }, body: bytes }, (r) => r.json());
+          sentRoute = "origin";
+          sentToken = tokens.origin;
+          part = await transfer(endpoint, { method: "PUT", headers: { authorization: "Bearer " + sentToken }, body: bytes }, (r) => r.json());
         }
         break;
       } catch (error) {
         if (error?.status !== 401 || retry === 2) throw error;
-        await refreshToken(attemptToken, retry);
+        if (sentRoute === "direct" && !direct) continue;
+        await refreshToken(sentRoute, sentToken, retry);
       }
     }
     if (receipt.exec(part.receipt)?.[1] !== process.env.GITHUB_SHA) throw new Error("Invalid native upload receipt");

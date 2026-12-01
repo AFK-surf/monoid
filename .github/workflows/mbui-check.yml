@@ -522,9 +522,12 @@ jobs:
             exit 0
           fi
           budget=$(( left < 60 ? left : 60 ))
-          if bash scripts/with-timeout.sh "$budget" bash scripts/mbui-artifact-handoff.sh put "$part" "$dir" "$GITHUB_SHA"; then
-            echo "manifest=$(tr -d '\n' < "$dir/natives.r2.json")" >> "$GITHUB_OUTPUT"
+          manifest_out="$RUNNER_TEMP/handoff-manifest-$part.json"
+          rm -f "$manifest_out"
+          if bash scripts/with-timeout.sh "$budget" bash scripts/mbui-artifact-handoff.sh put "$part" "$dir" "$GITHUB_SHA" --manifest-out "$manifest_out" && [ -s "$manifest_out" ]; then
+            echo "manifest=$(tr -d '\n' < "$manifest_out")" >> "$GITHUB_OUTPUT"
           else
+            rm -f "$manifest_out"
             echo "::warning::mbui-artifact-handoff put failed or timed out for $part; falling back to Actions artifact upload"
           fi
       - if: steps.tests.outcome == 'success' && env.GROUP == 'build' && env.PART == 'app' && steps.handoff.outputs.manifest == ''

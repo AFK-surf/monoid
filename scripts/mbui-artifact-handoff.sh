@@ -2,10 +2,11 @@
 # Stage or restore an mbui-check test-binary directory through Cloudflare R2 (scripts/native-handoff.mjs).
 #
 # Producer:
-#   bash scripts/mbui-artifact-handoff.sh put <part> <dir> <commit>
-#   Packs <dir> (when non-empty) into mbui-<slug>-<24hex>.tar.gz in a temporary staging directory, uploads it via
-#   native-handoff.mjs put, and replaces <dir> with natives.r2.json (JSON receipt manifest) only after staging succeeds
-#   (so a failure or timeout leaves <dir> untouched for fallback artifact upload).
+#   bash scripts/mbui-artifact-handoff.sh put <part> <dir> <commit> [--manifest-out <path>]
+#   Packs <dir> (when non-empty) into mbui-<slug>-<24hex>.tar.gz in a temporary staging directory and uploads it via
+#   native-handoff.mjs put. With --manifest-out <path>, atomically writes natives.r2.json to <path> and leaves <dir>
+#   read-only and untouched (so a failure or timeout at any point leaves <dir> intact for fallback artifact upload).
+#   Without --manifest-out, replaces <dir> with natives.r2.json only after staging succeeds.
 #
 # Consumer (every runner):
 #   [MBUI_HANDOFF_MANIFEST='[...]'] bash scripts/mbui-artifact-handoff.sh get <dir> <commit>
@@ -19,9 +20,17 @@ op="${1:-}"
 
 case "$op" in
   put)
-    part="${2:?usage: mbui-artifact-handoff.sh put <part> <dir> <commit>}"
-    dir="${3:?usage: mbui-artifact-handoff.sh put <part> <dir> <commit>}"
-    commit="${4:?usage: mbui-artifact-handoff.sh put <part> <dir> <commit>}"
+    part="${2:?usage: mbui-artifact-handoff.sh put <part> <dir> <commit> [--manifest-out <path>]}"
+    dir="${3:?usage: mbui-artifact-handoff.sh put <part> <dir> <commit> [--manifest-out <path>]}"
+    commit="${4:?usage: mbui-artifact-handoff.sh put <part> <dir> <commit> [--manifest-out <path>]}"
+    manifest_out=""
+    if [ "${5:-}" = "--manifest-out" ]; then
+      manifest_out="${6:?--manifest-out requires a path}"
+      [ "$#" -eq 6 ] || { echo "mbui-artifact-handoff: unexpected arguments" >&2; exit 1; }
+    elif [ "$#" -gt 4 ]; then
+      echo "mbui-artifact-handoff: unexpected arguments: ${5:-}" >&2
+      exit 1
+    fi
     if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
       echo "mbui-artifact-handoff: invalid commit sha: $commit" >&2
       exit 1
@@ -36,7 +45,8 @@ case "$op" in
     fi
     archive="mbui-${slug}-${commit:0:24}.tar.gz"
     stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mbui-handoff-stage.XXXXXX")"
-    trap 'rm -rf "$stage"' EXIT INT TERM
+    manifest_tmp=""
+    trap 'rm -rf "$stage" ${manifest_tmp:+"$manifest_tmp"}' EXIT INT TERM
     if command -v pigz >/dev/null 2>&1; then
       tar -cf - -C "$dir" . | pigz -1 > "$stage/$archive"
     else
@@ -47,9 +57,18 @@ case "$op" in
       echo "mbui-artifact-handoff: native-handoff.mjs did not write natives.r2.json" >&2
       exit 1
     fi
-    rm -rf "$dir"
-    mkdir -p "$dir"
-    mv "$stage/natives.r2.json" "$dir/natives.r2.json"
+    if [ -n "$manifest_out" ]; then
+      manifest_dir="$(dirname "$manifest_out")"
+      mkdir -p "$manifest_dir"
+      manifest_tmp="$(mktemp "$manifest_dir/.mbui-handoff-manifest.XXXXXX")"
+      cp "$stage/natives.r2.json" "$manifest_tmp"
+      mv -f "$manifest_tmp" "$manifest_out"
+      manifest_tmp=""
+    else
+      rm -rf "$dir"
+      mkdir -p "$dir"
+      mv "$stage/natives.r2.json" "$dir/natives.r2.json"
+    fi
     ;;
   get)
     dir="${2:?usage: mbui-artifact-handoff.sh get <dir> <commit>}"
