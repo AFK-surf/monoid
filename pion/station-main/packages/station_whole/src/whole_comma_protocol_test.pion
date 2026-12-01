@@ -53,7 +53,7 @@ test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields fro
   )
   let frame = station_connects::comma_build_metadata_frame("box-1", caps)
   let s = base_codec::json_stringify(frame)
-  if !s.contains("\"comma_memory\":1") || !s.contains("\"stats_index\":1") || !s.contains("\"task_index\":1") || !s.contains("\"task_say_cas\":1") || !s.contains("\"task_read_file\":1") {
+  if !s.contains("\"comma_memory\":2") || !s.contains("\"stats_index\":1") || !s.contains("\"task_index\":1") || !s.contains("\"task_say_cas\":1") || !s.contains("\"task_read_file\":1") {
     panic("missing expected capability fields: " + s)
   }
   if !s.contains("\"claude-opus-4\"") || !s.contains("\"gpt-5\"") {

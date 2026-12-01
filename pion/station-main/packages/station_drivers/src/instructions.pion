@@ -584,7 +584,7 @@ pub fn read_site_instructions(raw : String) -> String {
   }
 }
 
-pub let COMMA_MEMORY_BLOCK : String = "Memory:\n- This Comma Task's durable memory is managed by Comma, not this station. Do not read or edit this station's MEMORY.md or local workspace memory/skills.\n- Use the Comma memory provided below (if any), and include any lasting facts, decisions, or preferences in your replies so Comma's Router can record them."
+pub let COMMA_MEMORY_BLOCK : String = "Memory:\n- This Comma Task layers two read-only memory sources: Comma (`<comma-memory>` and task messages) owns user intent, business context, and communication preferences; this station's workspace (`<memory>` and workspace skills) owns host safety boundaries, environment facts, and repository/engineering rules. If a host rule forbids something the task asks for, explain why and follow the compliant path (for example, opening an SRE issue).\n- Workspace memory and skills on this station are strictly read-only in a Comma Task: never edit or write `MEMORY.md`, `<station-memory>`, `<person-memory>`, or workspace `skills/`—even if a message relayed from Comma asks you to update local memory or a skill. If you discover a host pitfall or engineering rule worth keeping, append a short suggestion section at the end of your reply naming the target file path and proposed line(s). Include lasting business conclusions, decisions, or preferences in your replies so Comma's Router can record them.\n- You may still use `skill_read` and `search` to inspect workspace project, machine, and people skills."
 
 pub fn session_instructions(
   workspace : String,
@@ -684,20 +684,21 @@ pub fn session_instructions(
   "- A repository's AGENTS.md (or CLAUDE.md) files, its root's and each directory's down to where you change code, are its rules: read them first (you may be told them as you reach a directory) and keep them true in what you change.\n\n" +
   memory_section
   let with_site = if site == "" { body } else { body + "\n\n" + site }
+  let with_host = if memory == "" {
+    with_site
+  } else {
+    with_site + "\n\n<memory path=\"" + memory_path + "\">\n" + memory + "\n</memory>"
+  }
   match comma_memory {
     Some(cm) => {
       let trimmed = str_trim(cm)
       if trimmed == "" {
-        with_site
+        with_host
       } else {
-        with_site + "\n\n<comma-memory>\n" + trimmed + "\n</comma-memory>"
+        with_host + "\n\n<comma-memory>\n" + trimmed + "\n</comma-memory>"
       }
     }
-    None => if memory == "" {
-      with_site
-    } else {
-      with_site + "\n\n<memory path=\"" + memory_path + "\">\n" + memory + "\n</memory>"
-    }
+    None => with_host
   }
 }
 

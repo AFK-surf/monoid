@@ -1609,7 +1609,7 @@ test "Wave B3b: Comma metadata capabilities, OwnerActivity, stats.index/task.ind
   match mock.ws_sent[0] {
     WsFrame::Text(s) => {
       debug_assert(str_contains(s, "\"type\":\"metadata\""), "metadata frame sent first")
-      debug_assert(str_contains(s, "\"comma_memory\":1"), "comma_memory advertised")
+      debug_assert(str_contains(s, "\"comma_memory\":2"), "comma_memory advertised")
       debug_assert(str_contains(s, "\"stats_index\":1"), "stats_index advertised")
       debug_assert(str_contains(s, "\"task_index\":1"), "task_index advertised")
       debug_assert(str_contains(s, "\"task_models\":"), "task_models advertised")
