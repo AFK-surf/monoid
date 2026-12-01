@@ -170,11 +170,109 @@ fn signin_pick(core : @settings.Core, station : String, ask : SignInAsk, l : @ho
 }
 
 ///|
+/// Whether `s` is a canonical ASCII origin (`http://` or `https://` + lower-case LDH labels or canonical IPv4 +
+/// optional non-default port 1..65535): anything else (Unicode/IDNA, percent-encoding, IPv6, bare host, path) is not
+/// offered Bitwarden on the card.
+fn is_canonical_ascii_origin(s : String) -> Bool {
+  let (scheme, rest) = if s.has_prefix("https://") {
+    ("https", s.exact_view(start=8).to_owned())
+  } else if s.has_prefix("http://") {
+    ("http", s.exact_view(start=7).to_owned())
+  } else {
+    return false
+  }
+  if rest == "" {
+    return false
+  }
+  let (host, port) = match rest.find(":") {
+    Some(i) => (rest.exact_view(end=i).to_owned(), rest.exact_view(start=i + 1).to_owned())
+    None => (rest, "")
+  }
+  if port != "" {
+    if port.length() > 5 {
+      return false
+    }
+    let mut n = 0
+    for idx, ch in port {
+      if ch < '0' || ch > '9' {
+        return false
+      }
+      if idx == 0 && ch == '0' {
+        return false
+      }
+      n = n * 10 + (ch.to_int() - '0'.to_int())
+    }
+    if n < 1 || n > 65535 {
+      return false
+    }
+    if (scheme == "http" && n == 80) || (scheme == "https" && n == 443) {
+      return false
+    }
+  }
+  if host == "" || host.length() > 253 {
+    return false
+  }
+  let labels = host.split(".").map(fn(p) { p.to_owned() }).to_array()
+  if labels.is_empty() {
+    return false
+  }
+  // Check canonical IPv4 (4 decimal octets 0..255, no leading zeros)
+  let mut all_numeric_ipv4 = labels.length() == 4
+  if all_numeric_ipv4 {
+    for lbl in labels {
+      if lbl == "" || lbl.length() > 3 {
+        all_numeric_ipv4 = false
+        break
+      }
+      let mut v = 0
+      for idx, ch in lbl {
+        if ch < '0' || ch > '9' || (idx == 0 && lbl.length() > 1 && ch == '0') {
+          all_numeric_ipv4 = false
+          break
+        }
+        v = v * 10 + (ch.to_int() - '0'.to_int())
+      }
+      if !all_numeric_ipv4 || v > 255 {
+        all_numeric_ipv4 = false
+        break
+      }
+    }
+  }
+  if all_numeric_ipv4 {
+    return true
+  }
+  // Reject all-numeric last label (e.g. IPv4 shorthand `127.1`)
+  let last = labels[labels.length() - 1]
+  let mut last_all_digits = last != ""
+  for ch in last {
+    if ch < '0' || ch > '9' {
+      last_all_digits = false
+      break
+    }
+  }
+  if last_all_digits {
+    return false
+  }
+  for lbl in labels {
+    if lbl == "" || lbl.length() > 63 {
+      return false
+    }
+    for idx, ch in lbl {
+      let is_alnum = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+      if !is_alnum && !(ch == '-' && idx > 0 && idx < lbl.length() - 1) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
 /// Whether the Bitwarden plugin is on and connected on this device for `station`'s workspace (the core's `passwords`
-/// view, read where the plugin can be: not on the web, and not on Farview where Bitwarden autofill is refused): its
-/// button is offered only then, never sending a person to a plugin they do not use or a browser that refuses it.
+/// view, read where the plugin can be: not on the web, not on Farview or older cards missing `farview`, and only for a
+/// canonical ASCII origin): its button is offered only then.
 fn signin_bitwarden_on(core : @settings.Core, station : String, ask : SignInAsk) -> Bool {
-  if ask.farview || @ui.platform() == 4 || !(@sfbase.passwords_plugin_enabled.val)() {
+  if ask.farview || !is_canonical_ascii_origin(ask.site) || @ui.platform() == 4 || !(@sfbase.passwords_plugin_enabled.val)() {
     return false
   }
   let view = (core.topic)("passwords", { "workspace": @settings.str(@settings.workspace_of(station)) }).get().value
@@ -198,13 +296,12 @@ fn signin_bitwarden(
 ) -> Unit {
   signin_stop(ask.id)
   signin_steps[ask.id] = "bitwarden"
-  let target = if ask.host != "" { ask.host } else { ask.site }
   let params : Array[(String, Json)] = [
     ("workspace", @settings.str(@settings.workspace_of(station))),
     ("station", @settings.str(station)),
     ("session", @settings.str(session)),
     ("id", @settings.str(ask.id)),
-    ("site", @settings.str(target)),
+    ("site", @settings.str(ask.site)),
     ("keep", Json::boolean(signin_keep.get(ask.id).unwrap_or(true))),
   ]
   if item != "" {

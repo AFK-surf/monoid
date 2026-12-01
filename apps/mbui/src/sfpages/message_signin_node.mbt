@@ -23,8 +23,7 @@ priv struct SigninChoiceKey {
 let signin_ask_none : SignInAsk = {
   id: "",
   site: "",
-  host: "",
-  farview: false,
+  farview: true,
   reason: "",
   screen: "",
   status: "",

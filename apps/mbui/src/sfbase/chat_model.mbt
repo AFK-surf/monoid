@@ -206,7 +206,6 @@ pub(all) struct RigAsk {
 pub(all) struct SignInAsk {
   id : String
   site : String
-  host : String
   farview : Bool
   reason : String
   screen : String
@@ -667,10 +666,10 @@ pub fn message_of(m : Json) -> Message {
               Some({
                 id: text(a, "id"),
                 site: text(a, "site"),
-                host: text(a, "host"),
+                // Missing `farview` on older pending cards is treated as not offered (true).
                 farview: match field(a, "farview") {
-                  Some(True) => true
-                  _ => false
+                  Some(False) => false
+                  _ => true
                 },
                 reason: text(a, "reason"),
                 screen: text(a, "screen"),

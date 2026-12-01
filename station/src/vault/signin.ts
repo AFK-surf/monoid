@@ -39,8 +39,8 @@ const OPEN: Status[] = ["pending", "filling", "code", "person", "left"];
 
 export type SignInAsk = {
   id: string; session: string; chat: string; owner: string; site: string; tab: string; reason: string; at: number; status: Status;
-  /// Exact `hostname[:port]` of the tab when asked (preserves `www.` and non-default ports for Host matching).
-  host?: string;
+  /// Exact tab origin (`scheme://host[:port]`) as Chrome reported it when asked; used verbatim as the single card target.
+  origin?: string;
   /// Whether the chat's browser is Farview (Bitwarden autofill is hidden and refused there).
   farview?: boolean;
   /// Given to the person: why (signin-form.ts Driven's, or `agent`: the agent said what is left, `said`).
@@ -131,12 +131,11 @@ const hostOf = (url: string): string => {
     return "";
   }
 };
-const tabHostOf = (url: string): string => {
+const tabOriginOf = (url: string): string => {
   try {
     const u = new URL(url);
-    const h = u.hostname.toLowerCase().replace(/\.+$/, "");
-    if (h === "") return "";
-    return u.port !== "" ? `${h}:${u.port}` : h;
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    return u.origin;
   } catch {
     return "";
   }
@@ -312,13 +311,13 @@ export class SignIns {
     if (this.#starter(session) !== owner || this.#bySession(session).some((x) => x.site === site && OPEN.includes(x.status)))
       return this.ask(session, a, signal);
     if (!form.username && !form.password && !form.code) throw new Refused(`Tab ${tab.id} (${tab.url}) shows no sign-in form: go to ${site}'s sign-in page there (its "Sign in" link), then call sign_in.`);
-    const tabHost = tabHostOf(tab.url);
+    const origin = tabOriginOf(tab.url);
     const farview = this.#d.browser.isFarview?.(session) === true;
     const x: SignInAsk = {
       id: this.#d.id?.() ?? `g_${this.#d.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
       session, chat: threadAddress(thread.thread.channel, thread.thread.threadTs), owner, site, tab: tab.id, reason, at: this.#secs(), status: "pending",
-      ...(tabHost !== "" && tabHost !== site ? { host: tabHost } : {}),
-      ...(farview ? { farview: true } : {}),
+      ...(origin !== "" ? { origin } : {}),
+      farview,
     };
     this.#save(x);
     const posted = await this.#post(session, thread, x);
@@ -345,7 +344,8 @@ export class SignIns {
   async #post(session: string, thread: SessionThread, x: SignInAsk, requireEmpty = false, signal?: AbortSignal): Promise<string | null> {
     const stillfail = thread.thread.surface === STILLFAIL_SURFACE;
     const link = this.#d.screenLink(x.tab);
-    const text = [`要登录 ${x.site}：${x.reason}`, ...(stillfail ? [] : [link !== null ? `请在 still.fail 中打开此画面登录，登录后在此回复：\n${link}` : "请在 still.fail 客户端里登录。"])].join("\n\n");
+    const target = x.origin || x.site;
+    const text = [`要登录 ${target}：${x.reason}`, ...(stillfail ? [] : [link !== null ? `请在 still.fail 中打开此画面登录，登录后在此回复：\n${link}` : "请在 still.fail 客户端里登录。"])].join("\n\n");
     const card = stillfail
       ? {
           type: "options",
@@ -354,9 +354,8 @@ export class SignIns {
           // The ask as the app draws it (its screen: the tab's), its state added as it goes (#restate).
           signin: {
             id: x.id,
-            site: x.site,
-            ...(x.host && x.host !== x.site ? { host: x.host } : {}),
-            ...(x.farview ? { farview: true } : {}),
+            site: target,
+            farview: x.farview === true,
             reason: x.reason,
             screen: `browser:${x.tab}`,
           },
@@ -440,8 +439,8 @@ export class SignIns {
     let held: Held;
     if (login !== undefined) {
       if (this.#d.browser.isFarview?.(x.session) === true) return FARVIEW_UNSUPPORTED;
-      const expected = x.host ?? x.site;
-      if (login.site !== expected && login.site !== x.site) return `the sign-in is for ${expected}, not ${login.site}`;
+      if (!x.origin) return "the sign-in has no exact origin to fill";
+      if (login.site !== x.origin) return `the sign-in is for ${x.origin}, not ${login.site}`;
       if (given.password === undefined) return "a password manager's login gives its password";
       this.#forget(id);
       held = { values: given, used: new Set<FormField>(), drop: () => {}, rule: login.rule };
@@ -482,7 +481,8 @@ export class SignIns {
   }
 
   async #drive(x: SignInAsk, held: Held) {
-    const driven = await this.#d.browser.drive(x.session, x.tab, x.site, held.values, held.used, held.rule);
+    const target = held.rule !== undefined ? (x.origin ?? "") : x.site;
+    const driven = await this.#d.browser.drive(x.session, x.tab, target, held.values, held.used, held.rule);
     const now = this.get(x.id);
     if (now === null || now.status !== "filling") return;
     this.#hold(x.id, held);

@@ -32,6 +32,40 @@ const normal = (host: string) => host.trim().toLowerCase().replace(/\.+$/, "");
 /// `localhost`).
 const domainOf = (host: string): string => getDomain(host, PSL) ?? host;
 
+const LDH_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const IPV4_RE = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
+
+/// Whether `host` is a canonical ASCII hostname: either a canonical IPv4 literal (4 decimal octets 0..255 with no
+/// leading zeros) or lower-case LDH labels (no Unicode/IDNA, percent-encoding, IPv6, uppercase, or trailing dot).
+export function isCanonicalAsciiHost(host: string): boolean {
+  if (host === "" || host.length > 253) return false;
+  if (IPV4_RE.test(host)) {
+    return host.split(".").every((o) => Number(o) <= 255);
+  }
+  const labels = host.split(".");
+  if (/^\d+$/.test(labels[labels.length - 1]!)) return false;
+  return labels.every((label) => LDH_LABEL.test(label));
+}
+
+/// Parse a card's exact target origin (`scheme://host[:port]`): only `http` or `https`, canonical ASCII host
+/// (lower-case LDH labels or IPv4 literal), and optional non-default port `1..65535` (no path, query, fragment,
+/// userinfo, Unicode, percent-encoding, or IPv6). Returns `null` for anything else.
+export function parseCanonicalOrigin(raw: string): { scheme: "http" | "https"; hostname: string; port: string; hostPort: string; origin: string } | null {
+  const m = /^(https?):\/\/([^/:?#\\]+)(?::([1-9]\d{0,4}))?$/.exec(raw);
+  if (!m) return null;
+  const scheme = m[1] as "http" | "https";
+  const hostname = m[2]!;
+  const port = m[3] ?? "";
+  if (!isCanonicalAsciiHost(hostname)) return null;
+  if (port !== "") {
+    const n = Number(port);
+    if (n < 1 || n > 65535) return null;
+    if ((scheme === "http" && n === 80) || (scheme === "https" && n === 443)) return null;
+  }
+  const hostPort = port !== "" ? `${hostname}:${port}` : hostname;
+  return { scheme, hostname, port, hostPort, origin: `${scheme}://${hostPort}` };
+}
+
 /// Parse an http(s) URI (or bare `host[:port][/...]`) into normalized hostname and `host[:port]`.
 /// Scheme-less URIs are prefixed with `http://` (matching Bitwarden's `Utils.getHost`) so explicit `:443` is kept.
 function parseWebUri(raw: string): { hostname: string; hostPort: string } | null {
@@ -53,29 +87,29 @@ function parseWebUri(raw: string): { hostname: string; hostPort: string } | null
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return null;
   const hostname = normal(u.hostname);
-  if (hostname === "") return null;
+  if (!isCanonicalAsciiHost(hostname)) return null;
   const hostPort = u.port !== "" ? `${hostname}:${u.port}` : hostname;
   return { hostname, hostPort };
 }
 
-/// The host of `uri` as Bitwarden reads one; null where it names no web host.
+/// The host of `uri` as Bitwarden reads one; null where it names no canonical web host.
 export function hostOf(uri: string): string | null {
   return parseWebUri(uri)?.hostname ?? null;
 }
 
-/// Whether `r` (already resolved to Base domain 0 or Host 1) matches the card's `site`.
-/// - Host (1): login's host (and port, when present) must equal the card's host exactly (never a subdomain).
+/// Whether `r` (already resolved to Base domain 0 or Host 1) matches the card's exact canonical origin `site`.
+/// - Host (1): login's host (and port, when present) must equal the card's host[:port] exactly.
 /// - Base domain (0): same registrable domain with private suffixes (`allowPrivateDomains: true`), honoring
-///   Bitwarden's `DomainMatchBlacklist` (e.g. `script.google.com` is excluded even against `script.google.com`).
+///   Bitwarden's `DomainMatchBlacklist` on the target host (e.g. `script.google.com` on `google.com`).
 export function ruleMayFill(r: SentRule, site: string): boolean {
-  const target = parseWebUri(site);
+  const target = parseCanonicalOrigin(site);
   const login = parseWebUri(r.uri);
   if (target === null || login === null) return false;
   if (r.match === 1) return login.hostPort === target.hostPort;
   const dTarget = domainOf(target.hostname);
   const dLogin = domainOf(login.hostname);
   if (dTarget !== dLogin) return false;
-  return !isBitwardenDomainExcluded(dTarget, target.hostname, login.hostname);
+  return !isBitwardenDomainExcluded(dTarget, target.hostname);
 }
 
 /// Return the first URI rule matching `site` under Base domain (0) or Host (1), or `null` if none matches.

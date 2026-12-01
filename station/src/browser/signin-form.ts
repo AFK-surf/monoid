@@ -96,10 +96,19 @@ export const BUTTON_SCRIPT = `(() => {
 })()`;
 
 /// Whether the page at `url` may take a sign-in to `site` (and, given a matched login `rule`, that login): a secure
-/// address on the site, by the address the browser has.
+/// address on the site, by the address the browser has. When `rule` is given (`fill-for`), `site` is the card's exact
+/// origin and the tab's origin at fill time must equal it verbatim.
 export function onSite(url: string, site: string, rule?: LoginRule): boolean {
-  if (!isSecureAutofillUrl(url) || !sameSiteHost(hostOf(url), site)) return false;
-  return rule === undefined || loginMatches(url, rule);
+  if (!isSecureAutofillUrl(url)) return false;
+  if (rule !== undefined) {
+    try {
+      if (new URL(url).origin !== site) return false;
+    } catch {
+      return false;
+    }
+    return loginMatches(url, rule);
+  }
+  return sameSiteHost(hostOf(url), site);
 }
 
 /// A tab's sign-in form as it is filled (a Chrome tab's: TabForm; a chat's Farview tab's: farview-form.ts).

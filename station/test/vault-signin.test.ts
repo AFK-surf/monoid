@@ -301,9 +301,9 @@ test("none kept: a card on the chat's tab on the site, refused without one or wi
   const said = await w.signIns.ask("s1", { site: "https://github.com/login", reason: "看 PR" });
   assert.match(said, /card in your chat/);
   assert.equal(w.cards.length, 1);
-  assert.equal(w.cards[0]!.text, "要登录 github.com：看 PR");
+  assert.equal(w.cards[0]!.text, "要登录 https://github.com：看 PR");
   assert.equal(w.cards[0]!.card.assignee, "pat@example.com");
-  assert.deepEqual(w.cards[0]!.card.signin, { id: "g1", site: "github.com", reason: "看 PR", screen: "browser:T1" });
+  assert.deepEqual(w.cards[0]!.card.signin, { id: "g1", site: "https://github.com", farview: false, reason: "看 PR", screen: "browser:T1" });
   // asked again meanwhile: the same one
   assert.match(await w.signIns.ask("s1", { site: "github.com", reason: "again" }), /waits for pat@example.com/);
   assert.equal(w.cards.length, 1);
@@ -441,17 +441,21 @@ test("withdrawn by the agent via sign_in {site, cancel: true}: closes the card w
   db.close();
 });
 
-test("a password manager's login (fill-for): for the card's own site, single matched rule, record replaced whole; refused on Farview", async () => {
+test("a password manager's login (fill-for): one exact tab origin end to end, single matched rule, record replaced whole; refused on Farview", async () => {
   const w = world();
   await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
+  assert.equal(w.cards[0]?.card?.signin?.site, "https://github.com");
+  assert.equal(w.cards[0]?.card?.signin?.farview, false);
+  assert.equal("host" in (w.cards[0]?.card?.signin ?? {}), false);
   const rule: LoginRule = { uri: "https://github.com/login", match: 1 };
   const pat = { username: "pat", password: "pw" };
-  // the card's own host, exactly
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "gist.github.com", rule })!, /for github.com, not gist.github.com/);
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" }, { site: "github.com", rule })!, /gives its password/);
+  // the card's own exact origin only (neither bare host nor sibling subdomain accepted)
+  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "github.com", rule })!, /for https:\/\/github\.com, not github\.com/);
+  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "https://gist.github.com", rule })!, /for https:\/\/github\.com, not https:\/\/gist\.github\.com/);
+  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" }, { site: "https://github.com", rule })!, /gives its password/);
   assert.equal(w.driven.length, 0);
   w.answers.push({ state: "code" });
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "github.com", rule }), null);
+  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "https://github.com", rule }), null);
   await tick();
   assert.deepEqual(w.rules, [rule]);
   // a login of its own after it: refused; a code typed on the card goes on under the same rule
@@ -464,7 +468,7 @@ test("a password manager's login (fill-for): for the card's own site, single mat
   // another login replaces the whole record: its values alone, nothing taken as typed, its rule
   const other: LoginRule = { uri: "github.com", match: 0 };
   w.answers.push({ state: "left" });
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { password: "pw2" }, { site: "github.com", rule: other }), null);
+  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { password: "pw2" }, { site: "https://github.com", rule: other }), null);
   await tick();
   assert.deepEqual(w.driven[2], { values: { password: "pw2" }, used: [] });
   assert.deepEqual(w.rules[2], other);
@@ -473,21 +477,21 @@ test("a password manager's login (fill-for): for the card's own site, single mat
   const fv = world({ isFarview: true });
   await fv.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
   assert.equal(fv.cards[0]?.card?.signin?.farview, true);
-  const why = fv.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "github.com", rule });
+  const why = fv.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "https://github.com", rule });
   assert.equal(why, FARVIEW_UNSUPPORTED);
   assert.match(why!, /Chrome/);
   assert.match(why!, /screen/);
   assert.equal(fv.driven.length, 0);
 
-  // Host cards preserve www. and non-default ports from the tab URL for exact Host matching
+  // Card carries one exact origin preserving www. and non-default ports from the tab URL
   const ww = world();
   ww.setTabs([{ id: "T1", url: "https://www.github.com:8443/login" }]);
   await ww.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
-  assert.equal(ww.cards[0]?.card?.signin?.site, "github.com");
-  assert.equal(ww.cards[0]?.card?.signin?.host, "www.github.com:8443");
+  assert.equal(ww.cards[0]?.card?.signin?.site, "https://www.github.com:8443");
+  assert.equal("host" in (ww.cards[0]?.card?.signin ?? {}), false);
   ww.answers.push({ state: "left" });
   const hostRule: LoginRule = { uri: "https://www.github.com:8443/login", match: 1 };
-  assert.equal(ww.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "www.github.com:8443", rule: hostRule }), null);
+  assert.equal(ww.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "https://www.github.com:8443", rule: hostRule }), null);
   await tick();
   assert.deepEqual(ww.rules, [hostRule]);
 });
@@ -496,7 +500,7 @@ test("a filled-by-login sign-in whose login was let go takes no code without it"
   const w = world();
   await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
   w.answers.push({ state: "code" });
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { password: "pw" }, { site: "github.com", rule: { uri: "github.com", match: 0 } }), null);
+  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { password: "pw" }, { site: "https://github.com", rule: { uri: "github.com", match: 0 } }), null);
   await tick();
   for (const f of w.timers.splice(0)) f();
   assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" })!, /no longer held/);
@@ -509,10 +513,11 @@ test("a login's rule decides the page under Base domain (0) and Host (1) only, w
   assert.equal(m("https://mallory.github.io/", "https://alice.github.io", 0), false);
   assert.equal(m("https://alice.github.io/app", "alice.github.io", 0), true);
   assert.equal(m("https://GitHub.com./", "github.com", 0), true);
-  // Bitwarden DomainMatchBlacklist: script.google.com is excluded from google.com Base domain matching, even against itself
+  // Bitwarden DomainMatchBlacklist: only target host is checked (script.google.com target is excluded; google.com target is not)
   assert.equal(m("https://script.google.com/home", "https://google.com", 0), false);
   assert.equal(m("https://script.google.com/home", "https://accounts.google.com", 0), false);
   assert.equal(m("https://script.google.com/home", "https://script.google.com/home", 0), false);
+  assert.equal(m("https://google.com/login", "https://script.google.com/home", 0), true);
   assert.equal(m("https://script.google.com/home", "https://script.google.com/home", 1), true);
   // Host (1): exact host and port
   assert.equal(m("https://xn--bcher-kva.example/", "https://bücher.example", 1), true);
@@ -534,7 +539,7 @@ test("a login's rule decides the page under Base domain (0) and Host (1) only, w
   assert.equal(loginRuleOf({ uri: "androidapp://com.github", match: 0 }), null);
 });
 
-test("a tab's form decides on its address read once just before typing, by the login's rule, and types nothing before", async () => {
+test("a tab's form decides on its address read once just before typing, by exact origin + rule, and stops on sibling-subdomain navigation", async () => {
   const sent: { method: string; params: any }[] = [];
   let url = "https://github.com/login";
   const cdp = {
@@ -550,15 +555,15 @@ test("a tab's form decides on its address read once just before typing, by the l
   } as any;
   const form = new TabForm(cdp, "S", "T");
   assert.equal(await form.type("password", "pw"), false, "nothing typed before the page is decided");
-  assert.equal(await form.on("github.com", { uri: "https://gist.github.com/login", match: 1 }), false);
-  assert.equal(await form.on("github.com", { uri: "https://github.com/login", match: 1 }), true);
+  assert.equal(await form.on("https://github.com", { uri: "https://gist.github.com/login", match: 1 }), false);
+  assert.equal(await form.on("https://github.com", { uri: "https://github.com/login", match: 1 }), true);
   sent.length = 0;
   assert.equal(await form.type("password", "pw"), true);
   // the origin decided on carried into the page's own check, no second read of the address
   assert.equal(sent.filter((s) => s.method === "Target.getTargetInfo").length, 0);
   assert.ok(sent.find((s) => s.method === "Runtime.evaluate")!.params.expression.endsWith(`"https://github.com", true)`));
-  // a page the rule does not let the login into takes nothing
+  // a sibling subdomain navigation between confirm and fill stops even with Base domain (0) rule
   url = "https://gist.github.com/login";
-  const got = await drive(form, "github.com", { password: "pw" }, new Set(), async () => {}, { uri: "https://github.com/login", match: 1 });
-  assert.deepEqual(got, { state: "person", why: "elsewhere" });
+  const sibling = await drive(form, "https://github.com", { password: "pw" }, new Set(), async () => {}, { uri: "https://github.com/login", match: 0 });
+  assert.deepEqual(sibling, { state: "person", why: "elsewhere" });
 });

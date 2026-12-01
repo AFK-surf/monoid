@@ -2216,6 +2216,10 @@ pub fn rig_post(mine : Bool, device? : Bool = false) -> Json {
 /// person's; -done: signed in, its keeping waiting for this device; -kept: kept).
 pub fn signin_post(mode : String) -> Json {
   let ask : Map[String, Json] = { "id": "g-1", "site": "github.com", "reason": "查看 PR #512 的 Actions 日志", "screen": "browser:T1" }
+  if mode.has_prefix("chat-signin-bitwarden") {
+    ask["site"] = Json::string("https://github.com")
+    ask["farview"] = Json::boolean(false)
+  }
   match mode {
     "chat-signin-code" => ask["status"] = Json::string("code")
     "chat-signin-person" => {

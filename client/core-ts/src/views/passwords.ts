@@ -72,7 +72,7 @@ import {
   signPasswordObject,
 } from "../passwords/crypto.ts";
 import { totpCode } from "../passwords/totp.ts";
-import { DEFAULT_MATCH, type Match, type SentRule, matchSiteUri, uriMatchOf } from "../passwords/site-match.ts";
+import { DEFAULT_MATCH, type Match, type SentRule, matchSiteUri, parseCanonicalOrigin, uriMatchOf } from "../passwords/site-match.ts";
 import { type CorePasswordProvider, type PasswordProviderId, type ProviderMatchQuery } from "../passwords/provider.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -1260,8 +1260,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const given = typeof p.station === "string" ? p.station : "";
         const session = typeof p.session === "string" ? p.session : "";
         const id = typeof p.id === "string" ? p.id.trim() : "";
-        const site = typeof p.site === "string" ? p.site.trim().toLowerCase() : "";
-        if (given === "" || id === "" || site === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
+        const site = typeof p.site === "string" ? p.site : "";
+        if (given === "" || id === "" || parseCanonicalOrigin(site) === null) return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
         const station = (session !== "" ? inner.data.chatNow(given, { session })?.station : undefined) ?? given;
         const stationName = stationNameOf(inner, station);
         const m0 = mem(inner);

@@ -59,7 +59,7 @@ export function ruleMatches(r: LoginRule, page: URL): boolean {
   const dl = domainOf(lh);
   const dp = domainOf(ph);
   if (dl === "" || dl !== dp) return false;
-  return !isBitwardenDomainExcluded(dp, ph, lh);
+  return !isBitwardenDomainExcluded(dp, ph);
 }
 
 /// Whether `rule` lets its login be typed into the page at `url`.
