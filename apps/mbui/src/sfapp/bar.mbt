@@ -227,6 +227,8 @@ fn spr(start : Double, tension : Double, friction : Double, what : String, rest?
 
 ///|
 /// Where it is at `t` and how fast, by the way it is on (none told: where it was put).
+// read by bar_*_wbtest alone (production hot paths use `Spr::value_at`)
+#warnings("-unused_value")
 fn Spr::at(self : Spr, t : Double) -> (Double, Double) {
   match self.path {
     Some(p) => p.at(t)
@@ -285,7 +287,10 @@ fn Spr::end(self : Spr) -> Double {
 /// Where it is at `t` (ms, the frames' clock), by the way it is on (Spr::at): for where it is at the moment a cause
 /// tells it anew.
 fn Spr::value_at(self : Spr, t : Double) -> Double {
-  self.at(t).0
+  match self.path {
+    Some(p) => p.pos_at(t)
+    None => self.x
+  }
 }
 
 ///|
@@ -337,6 +342,16 @@ fn Glide::at(self : Glide, t : Double) -> (Double, Double) {
     (self.target, 0.0)
   } else {
     self.spec.value_at(t - self.start, self.dur, self.from, self.target, self.v0)
+  }
+}
+
+///|
+/// Where it is at `t` (position-only counterpart of `Glide::at`, without velocity computation or tuple allocation).
+fn Glide::value_at(self : Glide, t : Double) -> Double {
+  if t >= self.start + self.dur {
+    self.target
+  } else {
+    self.spec.pos_at(t - self.start, self.dur, self.from, self.target, self.v0)
   }
 }
 
@@ -535,6 +550,23 @@ fn bar_flex_state_at(w : @motion.Way, fire_at : Double, at : Double) -> (Double,
 }
 
 ///|
+/// Position-only counterpart of `bar_flex_state_at` (no velocity computation or tuple allocation).
+fn bar_flex_pos_at(w : @motion.Way, fire_at : Double, at : Double) -> Double {
+  if fire_at < 0.0 || at < fire_at {
+    0.0
+  } else {
+    let x = w.value_at(at)
+    let tau = at - fire_at
+    if tau >= bar_flex_onset_ms {
+      x
+    } else {
+      let u = tau / bar_flex_onset_ms
+      u * u * (3.0 - 2.0 * u) * x
+    }
+  }
+}
+
+///|
 /// Moves any active residual oscillation on delayed channel `w` into the zero-delay `flex_decay` channel so
 /// re-scheduling `w` with a new `delay` never freezes ongoing decay, then schedules the new delayed impulse from `0`.
 fn BarModel::schedule_delayed_flex(
@@ -650,8 +682,8 @@ fn BarModel::held_at(self : BarModel, t : Double) -> Double {
 /// (`u > 0`: horizontal stretch + vertical flatten; `u < 0`: horizontal narrow + vertical bulge).
 fn BarModel::flex_at(self : BarModel, t : Double) -> Double {
   let drag_u = bar_tanh(self.flex_drag.value_at(t) / 0.17) * 0.17
-  let launch_x = bar_flex_state_at(self.flex_launch, self.flex_launch_fire_at, t).0
-  let brake_x = bar_flex_state_at(self.flex_brake, self.flex_brake_fire_at, t).0
+  let launch_x = bar_flex_pos_at(self.flex_launch, self.flex_launch_fire_at, t)
+  let brake_x = bar_flex_pos_at(self.flex_brake, self.flex_brake_fire_at, t)
   dclamp(
     launch_x +
     brake_x +
@@ -815,15 +847,10 @@ fn bar_reset() -> Unit {
 /// set out. Only for a test's end, before its assert_idle (idle is after all it said has ended); never a point a test
 /// waits for midway: there a test asks the end of the one path it looks at, not of the whole bar.
 fn BarModel::rest(self : BarModel) -> Double {
-  let mut e = -1.0
-  for s in [self.k, self.ball_x] {
-    e = dmax(e, s.end())
-  }
-  let gs = [self.vis, self.ball_alpha, self.ball_scale, self.icon_swap]
+  let mut e = dmax(-1.0, dmax(self.k.end(), self.ball_x.end()))
+  e = dmax(e, dmax(self.vis.end(), self.ball_alpha.end()))
+  e = dmax(e, dmax(self.ball_scale.end(), self.icon_swap.end()))
   for _, g in self.tints {
-    gs.push(g)
-  }
-  for g in gs {
     e = dmax(e, g.end())
   }
   e = dmax(e, dmax(self.ball_held_ends_at(), self.tap_lens_ends_at()))
@@ -845,9 +872,8 @@ pub fn bar_rest() -> Double {
 ///|
 /// Everything where it is going, at once (the first frame; reduced motion).
 fn BarModel::jump(self : BarModel) -> Unit {
-  for s in [self.k, self.ball_x] {
-    s.put(s.to)
-  }
+  self.k.put(self.k.to)
+  self.ball_x.put(self.ball_x.to)
   if self.ball_held_active {
     self.ball_held_up.put(1.0)
     self.ball_held_dn.put(0.0)
@@ -868,9 +894,10 @@ fn BarModel::jump(self : BarModel) -> Unit {
   self.flex_launch_fire_at = -1.0
   self.flex_brake_fire_at = -1.0
   self.tap_pending_key = ""
-  for g in [self.vis, self.ball_alpha, self.ball_scale, self.icon_swap] {
-    g.snap(g.target)
-  }
+  self.vis.snap(self.vis.target)
+  self.ball_alpha.snap(self.ball_alpha.target)
+  self.ball_scale.snap(self.ball_scale.target)
+  self.icon_swap.snap(self.icon_swap.target)
   for _, g in self.tints {
     g.snap(g.target)
   }
@@ -1695,7 +1722,7 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
   }
   // shown or not
   let p_now = if shown && app.nav.root_shows() { app.nav.root_progress(fn() { at }) } else { 0.0 }
-  if shown && m.vis.target < 0.5 && m.vis.at(at).0 <= 0.01 && p_now > 0.01 && p_now < 0.99 {
+  if shown && m.vis.target < 0.5 && m.vis.value_at(at) <= 0.01 && p_now > 0.01 && p_now < 0.99 {
     // Handing off from a swipe-back gesture (the bar gone all the way down): on smoothly from its live progress
     m.vis.snap(p_now)
     m.vis.go_by(1.0, @motion.moved(points=bar_drop * (1.0 - p_now)), at~)

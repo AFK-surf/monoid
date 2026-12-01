@@ -420,7 +420,7 @@ pub fn Spec::value_at(
 ///|
 /// Position-only counterpart of `Spec::value_at` (returns `.0` without tuple allocation or velocity evaluation).
 /// Keep all branches and arithmetic in sync with `Spec::value_at` above.
-fn Spec::pos_at(
+pub fn Spec::pos_at(
   self : Spec,
   ms : Double,
   dur : Double,
@@ -468,8 +468,7 @@ fn Spec::pos_at(
         let (y, _) = @flex.come_way(0.0, v / 1000.0 * u, (to - from) * u, t - delay, along?)
         from + y / u
       } else {
-        let (x, _) = @ui.move_path(from - to, v / 1000.0, t - delay, moved_ms(per, over, from, to))
-        to + x
+        to + @flex.move_pos_at(from - to, v / 1000.0, t - delay, moved_ms(per, over, from, to))
       }
     }
     Snap(_) => from
