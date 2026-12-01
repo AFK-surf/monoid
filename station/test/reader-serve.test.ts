@@ -1,10 +1,11 @@
-// Dual-engine MB vs Pion `--data <dir> --serve <socket>` Unix-socket parity, concurrency,
-// zstd streaming, write-lock contention, synthetic wall clock, and real `Served` + `front`
-// engine selection verification (zero `setTimeout` sleeps).
+// `stillfail-pion --data <dir> --serve <socket>` over its Unix socket, held to what it answered when MoonBit's answered
+// the same (fixtures/reader-serve/golden.json): framing, viewer gating, local reads, batch, Refused pending, zstd
+// streaming, marks, say, relay, synthetic wall clock and write-lock contention; and the real `Served` + `front` on it
+// (zero `setTimeout` sleeps).
 
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -15,33 +16,25 @@ import { RUNTIME_KINDS } from "../src/agents/runtime.ts";
 import { withFront } from "../src/mesh/front.ts";
 import { loadMesh, type Endpoint, type Stream } from "../src/mesh/native.ts";
 import { SERVED_ROUTES, Served } from "../src/mesh/served.ts";
+import { fileURLToPath } from "node:url";
 import { MbProcess, pionBinary, resetReaderSelectionStateForTest, resolveReaderSelectionAsync } from "../src/read/mb-reader.ts";
 import { READS_PENDING } from "../src/read/pool.ts";
 import { Store, newMessage, LAST_KNOWN } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 
-const REQUIRE_DUAL = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
+const GOLDEN = fileURLToPath(new URL("./fixtures/reader-serve/golden.json", import.meta.url));
 const PIPE_END = 0xfffffffe;
 const PIPE_FAILED = 0xfffffffd;
 const PIPE_MOST = 1048576;
 
-function resolveDualBinaries(): { mb: string; pion: string } | null {
-  const mb = pionBinary();
+/// The station's reader, or none given here (skipped; CI fails).
+function resolvePion(): string | null {
   const pion = pionBinary();
-  if (!mb || !pion) {
-    if (REQUIRE_DUAL) {
-      assert.fail(`STILLFAIL_REQUIRE_DUAL_READER=1 requires both binaries (mb=${mb}, pion=${pion})`);
-    }
+  if (!pion) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI (native.ts run pion-reader)");
     return null;
   }
-  const mbReal = realpathSync(mb);
-  const pionReal = realpathSync(pion);
-  assert.notEqual(
-    mbReal,
-    pionReal,
-    `MB and Pion binaries must be distinct executables (both resolved to ${mbReal})`,
-  );
-  return { mb: mbReal, pion: pionReal };
+  return realpathSync(pion);
 }
 
 function be32(n: number): Buffer {
@@ -379,10 +372,10 @@ const BASE_HEADERS = {
   "stillfail-lang": "en",
 };
 
-test("Dual-engine MB vs Pion `--serve`: framing, viewer gating, local reads, batch, Refused pending, zstd, marks, say, relay, wall clock, and write-lock contention", async (t) => {
-  const bins = resolveDualBinaries();
-  if (!bins) {
-    t.skip("dual reader binaries unavailable");
+test("`--serve` as its golden answers: framing, viewer gating, local reads, batch, Refused pending, zstd, marks, say, relay, wall clock, and write-lock contention", async (t) => {
+  const pionBin = resolvePion();
+  if (!pionBin) {
+    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -404,9 +397,17 @@ test("Dual-engine MB vs Pion `--serve`: framing, viewer gating, local reads, bat
   const root = mkdtempSync(join(tmpdir(), "w7g-serve-parity-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const baseData = join(root, "base");
+  // (the fixture's rows are stamped with the time it was built: those times are said as such in what is compared)
+  const builtFrom = Date.now();
   const fix = buildFixture(baseData);
+  const builtTo = Date.now();
+  const unstamped = (v: unknown): unknown =>
+    typeof v === "number" && v >= builtFrom && v <= builtTo ? "<built>"
+    : Array.isArray(v) ? v.map(unstamped)
+    : v !== null && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unstamped(x)]))
+    : v;
   // Prepare read-index tables once on baseData (same as production pool) so local reads answer directly
-  const prepPool = readersOf(baseData, bins.mb);
+  const prepPool = readersOf(baseData, pionBin);
   try {
     await prepPool.read("sessions", { connect: null, archived: false, lang: "en", viewer: BASE_VIEWER }, "en").catch(() => {});
     await prepPool.read("threads", { viewer: BASE_VIEWER, session: null, lang: "en" }, "en").catch(() => {});
@@ -434,8 +435,8 @@ test("Dual-engine MB vs Pion `--serve`: framing, viewer gating, local reads, bat
         assert.equal(probe.head.status, 404);
       };
       // Deterministic stdin-to-socket + stdout fence: a fresh conn ID cannot be answered until its viewer line
-      // (and therefore every earlier stdin line) has been processed. Omitting `stillfail-build` causes both MB
-      // (`serve.mbt:410`) and Pion (`serve.pion:1170`) to emit `{"build":{"conn":cid,"build":null}}` on stdout,
+      // (and therefore every earlier stdin line) has been processed. Omitting `stillfail-build` causes the program
+      // (`serve.pion:1170`) to emit `{"build":{"conn":cid,"build":null}}` on stdout,
       // so awaiting that `build` line also drains every prior stdout message (`changes`/`titled`) deterministically.
       let fenceConn = 1000;
       const flushStdin = async () => {
@@ -758,7 +759,7 @@ test("Dual-engine MB vs Pion `--serve`: framing, viewer gating, local reads, bat
       assert.equal(dismissMark.head.status, 200);
 
       // Legacy non-agent entry with card = NULL and `options` containing an unpaired UTF-16 surrogate:
-      // both MB (`serve.mbt:1400`) and Pion (`parsed_column` -> `parse_json_strict`) must return 404 without inserting into `dismissed`.
+      // the program (`parsed_column` -> `parse_json_strict`) must return 404 without inserting into `dismissed`.
       const dismissLoneOpt = (await srv.request(
         20,
         { method: "PUT", path: `/admin/api/threads/${fix.thread}/dismissed`, headers: BASE_HEADERS },
@@ -902,15 +903,15 @@ test("Dual-engine MB vs Pion `--serve`: framing, viewer gating, local reads, bat
     }
   };
 
-  const mbOut = await runSuiteOn("mb", bins.mb);
-  const pionOut = await runSuiteOn("pion", bins.pion);
-  assert.deepEqual(pionOut, mbOut, "Pion --serve must match MoonBit --serve byte/JSON-for-JSON");
+  const pionOut = unstamped(await runSuiteOn("pion", pionBin));
+  // (as JSON says it: what the harness left undefined is not there)
+  assert.deepEqual(JSON.parse(JSON.stringify(pionOut)), JSON.parse(readFileSync(GOLDEN, "utf8")), "--serve answers as its golden ones, JSON for JSON");
 });
 
-test("Real Served integration: STILLFAIL_READER_SERVE=pion spawns BIN_PION (verified via MbProcess.live()) and answers requests", async (t) => {
-  const bins = resolveDualBinaries();
-  if (!bins) {
-    t.skip("dual reader binaries unavailable");
+test("Real Served integration: spawns the station's stillfail-pion --serve (verified via MbProcess.live()) and answers requests, over the mesh front too", async (t) => {
+  const pionBin = resolvePion();
+  if (!pionBin) {
+    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -933,12 +934,7 @@ test("Real Served integration: STILLFAIL_READER_SERVE=pion spawns BIN_PION (veri
   const dataDir = join(dir, "data");
   buildFixture(dataDir);
 
-  const prevEnv = {
-    STILLFAIL_READER_SERVE: process.env.STILLFAIL_READER_SERVE,
-    STILLFAIL_READER_ENGINE: process.env.STILLFAIL_READER_ENGINE,
-    STILLFAIL_MB_READER: process.env.STILLFAIL_MB_READER,
-    STILLFAIL_PION_READER: process.env.STILLFAIL_PION_READER,
-  };
+  const prevEnv = { STILLFAIL_PION_READER: process.env.STILLFAIL_PION_READER };
   t.after(() => {
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
@@ -947,22 +943,12 @@ test("Real Served integration: STILLFAIL_READER_SERVE=pion spawns BIN_PION (veri
     resetReaderSelectionStateForTest();
   });
 
-  // 1. Verify default (no override) selects MB, and STILLFAIL_READER_SERVE=pion selects Pion
-  delete process.env.STILLFAIL_READER_SERVE;
-  delete process.env.STILLFAIL_READER_ENGINE;
-  process.env.STILLFAIL_MB_READER = bins.mb;
-  process.env.STILLFAIL_PION_READER = bins.pion;
-  resetReaderSelectionStateForTest();
-
-  const defaultSel = await resolveReaderSelectionAsync("serve");
-  assert.equal(defaultSel.engine, "mb");
-  assert.equal(realpathSync(defaultSel.primaryBinary), bins.mb);
-
-  process.env.STILLFAIL_READER_SERVE = "pion";
+  // 1. `serve` resolves to the station's reader
+  process.env.STILLFAIL_PION_READER = pionBin;
   resetReaderSelectionStateForTest();
   const pionSel = await resolveReaderSelectionAsync("serve");
   assert.equal(pionSel.engine, "pion");
-  assert.equal(realpathSync(pionSel.primaryBinary), bins.pion);
+  assert.equal(realpathSync(pionSel.primaryBinary), pionBin);
 
   // 2. Start real `Served` using `pionSel.primaryBinary` (verified via MbProcess.live())
   const fallbackHits: string[] = [];
@@ -989,14 +975,14 @@ test("Real Served integration: STILLFAIL_READER_SERVE=pion spawns BIN_PION (veri
   const paths = await served.start();
   assert.equal(paths.length, 2);
 
-  // Assert via MbProcess.live() that every `--serve` process is genuinely BIN_PION!
+  // Every `--serve` process is the station's reader, by MbProcess.live()
   const liveServe = MbProcess.live().filter((p) => p.args.includes("--serve") && p.args.includes(dataDir));
   assert.equal(liveServe.length, 2, "expected 2 live --serve processes");
   for (const proc of liveServe) {
     assert.equal(
       realpathSync(proc.binary),
-      bins.pion,
-      `expected live --serve binary to be BIN_PION (${bins.pion}), got ${proc.binary}`,
+      pionBin,
+      `expected live --serve binary to be the station's reader (${pionBin}), got ${proc.binary}`,
     );
   }
 
@@ -1035,19 +1021,19 @@ test("Real Served integration: STILLFAIL_READER_SERVE=pion spawns BIN_PION (veri
   assert.deepEqual(JSON.parse(fallbackRes.text), { fallback: true });
   assert.deepEqual(fallbackHits, ["/admin/api/chats"]);
 
-  // 4. Verify end-to-end iroh -> front -> Pion --serve (mandatory when STILLFAIL_REQUIRE_DUAL_READER=1)
+  // 4. End to end iroh -> front -> --serve (required where the run was given the mesh addon: native.ts run mesh)
   let meshNative: ReturnType<typeof loadMesh> | null = null;
   try {
     meshNative = loadMesh();
   } catch (err) {
-    if (REQUIRE_DUAL) {
-      assert.fail(`STILLFAIL_REQUIRE_DUAL_READER=1 requires native mesh.node addon: ${(err as Error).message}`);
+    if (process.env.STILLFAIL_MESH_NATIVE) {
+      assert.fail(`STILLFAIL_MESH_NATIVE given, but the mesh addon does not load: ${(err as Error).message}`);
     }
     meshNative = null;
   }
   if (meshNative) {
     const frontSock = join(dir, "front.sock");
-    frontProc = new MbProcess(bins.pion, ["--builder", "mesh", "--socket", frontSock, "--shell-dir", join(dir, "shell")]);
+    frontProc = new MbProcess(pionBin, ["--builder", "mesh", "--socket", frontSock, "--shell-dir", join(dir, "shell")]);
     await new Promise<void>((resolve, reject) => {
       frontProc!.once("message", (m: { listening?: string }) =>
         m.listening === frontSock ? resolve() : reject(new Error(JSON.stringify(m))),

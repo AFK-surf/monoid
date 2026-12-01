@@ -1,5 +1,6 @@
-// Dual-engine MB vs Pion `--data <dir>` parity, pool/OwnReader switching, concurrency,
-// and mixed-mode LiveHub (--data=pion + --sessions=mb) verification (zero setTimeout sleeps).
+// `stillfail-pion --data <dir>` against the TypeScript reference reader (test/reference-worker.ts): every op's answer,
+// the up-jobs signals, wire framing, the price table kept across an error, the transcript cache; checkpoints under
+// contention; and the pool and OwnReader on the real program (zero setTimeout sleeps).
 
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -20,33 +21,68 @@ import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import { MbProcess, pionBinary, resetReaderSelectionStateForTest, resolveReaderSelectionAsync, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
+import type { Worker } from "node:worker_threads";
+import { type Answer, MbProcess, pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
-import type { ReaderSelectConfig } from "../src/read/reader-select.ts";
-import { LiveHub, OwnReader } from "../src/sessions/live.ts";
+import { OwnReader } from "../src/sessions/live.ts";
 import { Store } from "../src/store/store.ts";
 import { installOutflowChatIndex, outflowChatIndexStep } from "./reference/backfill/outflow-index.ts";
 import { installRecentChatIndex, stepRecentChatIndex } from "./reference/chat-list/chat-list-index.ts";
+import { REFERENCE } from "./reference.ts";
 
-const REQUIRE_DUAL = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
-
-function resolveDualBinaries(): { mb: string; pion: string } | null {
-  const mb = pionBinary();
+/// The station's reader, or none given here (skipped; CI fails).
+function resolvePion(t: { skip: (msg: string) => void }): string | null {
   const pion = pionBinary();
-  if (!mb || !pion) {
-    if (REQUIRE_DUAL) {
-      assert.fail(`STILLFAIL_REQUIRE_DUAL_READER=1 requires both binaries (mb=${mb}, pion=${pion})`);
-    }
+  if (!pion) {
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI (native.ts run pion-reader)");
+    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
     return null;
   }
-  const mbReal = realpathSync(mb);
-  const pionReal = realpathSync(pion);
-  assert.notEqual(
-    mbReal,
-    pionReal,
-    `MB and Pion binaries must be distinct executables (both resolved to ${mbReal})`,
-  );
-  return { mb: mbReal, pion: pionReal };
+  return realpathSync(pion);
+}
+
+type Asked = { headRaw: string; head: Record<string, unknown>; body: string | null };
+
+/// The TypeScript reference reader on its own copy of the data, asked as the program is: its answer as the program's
+/// frame head and body (`text`, else `body`), the head's `status`/`error`/`prepare*` where it says them.
+class ReferenceClient {
+  readonly #worker: Worker;
+  readonly #waiting = new Map<unknown, (answer: Answer) => void>();
+  readonly #ready: Promise<unknown>;
+
+  constructor(dataDir: string) {
+    this.#worker = REFERENCE(dataDir);
+    let readyNow!: (ready: unknown) => void;
+    this.#ready = new Promise((resolve) => { readyNow = resolve; });
+    this.#worker.on("message", (said: Answer | { ready: unknown }) => {
+      if ("ready" in said) return readyNow(said);
+      const waiter = this.#waiting.get(said.id);
+      this.#waiting.delete(said.id);
+      waiter?.(said);
+    });
+  }
+
+  ready(): Promise<unknown> {
+    return this.#ready;
+  }
+
+  async ask(obj: Record<string, unknown>): Promise<Asked> {
+    const answer = await new Promise<Answer>((resolve) => {
+      this.#waiting.set(obj.id, resolve);
+      this.#worker.postMessage(obj);
+    });
+    const head: Record<string, unknown> = { id: answer.id };
+    if (answer.status !== undefined) head.status = answer.status;
+    if (answer.error !== undefined) head.error = answer.error;
+    if (answer.prepareUpJobs !== undefined) head.prepareUpJobs = answer.prepareUpJobs;
+    if (answer.prepareWorkspaceUpJobs !== undefined) head.prepareWorkspaceUpJobs = answer.prepareWorkspaceUpJobs;
+    const body = answer.text !== undefined ? answer.text : answer.body !== undefined ? answer.body.toString("utf8") : null;
+    return { headRaw: JSON.stringify(head), head, body };
+  }
+
+  async close(): Promise<void> {
+    await this.#worker.terminate();
+  }
 }
 
 /** Raw stdio framed client for direct wire-level parity (header bytes, U+2028/U+2029, lone surrogate). */
@@ -302,9 +338,8 @@ function buildStationFixture(root: string): {
     ] as never,
   );
 
-  // Seed decision_checks for raw-wire policyChecks parity: numeric key order ["10","2","1"]
-  // and created_at = 9007199254740993 (> 2^53). (Lone-surrogate key "\ud800" vs "\ufffd" is
-  // tested separately on Pion below because MB's stdout UTF-8 encoder rejects unescaped surrogates.)
+  // Seed decision_checks for raw-wire policyChecks: numeric key order ["10","2","1"] and created_at =
+  // 9007199254740993 (> 2^53). (A lone-surrogate key "\ud800" vs "\ufffd" is added and read below.)
   db.exec(`CREATE INDEX IF NOT EXISTS decision_checks_lately ON decision_checks (created_at, id)`);
   db.exec(`CREATE INDEX IF NOT EXISTS decision_checks_session ON decision_checks (session, id)`);
   const insDec = db.prepare(
@@ -347,30 +382,35 @@ function buildStationFixture(root: string): {
   };
 }
 
-test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame ids + catalog + TranscriptCache parity", async (t) => {
-  const bins = resolveDualBinaries();
-  if (!bins) return;
+test("all 56 ops (with args.viewer) against the reference + raw policyChecks + numeric/separator frame ids + catalog + TranscriptCache", async (t) => {
+  const pionBin = resolvePion(t);
+  if (!pionBin) return;
 
   const root = mkdtempSync(join(tmpdir(), "w7f-54ops-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const fx = buildStationFixture(root);
-  const mbDir = join(root, "mb-copy");
+  const refDir = join(root, "ref-copy");
   const pionDir = join(root, "pion-copy");
-  cpSync(fx.dataDir, mbDir, { recursive: true, preserveTimestamps: true });
+  cpSync(fx.dataDir, refDir, { recursive: true, preserveTimestamps: true });
   cpSync(fx.dataDir, pionDir, { recursive: true, preserveTimestamps: true });
 
-  const mb = new RawDataClient(bins.mb, mbDir);
-  const pion = new RawDataClient(bins.pion, pionDir);
+  const ref = new ReferenceClient(refDir);
+  const pion = new RawDataClient(pionBin, pionDir);
   t.after(async () => {
-    await Promise.all([mb.close(), pion.close()]);
+    await Promise.all([ref.close(), pion.close()]);
   });
 
-  const mbReady = await mb.ready();
-  const pionReady = await pion.ready();
-  assert.deepEqual(pionReady, mbReady, "ready handshake mismatch");
+  const refReady = (await ref.ready()) as { ready: Record<string, unknown> };
+  const pionReady = (await pion.ready()) as { ready: Record<string, unknown> };
+  assert.deepEqual(Object.keys(pionReady), ["ready"], "ready handshake");
+  assert.deepEqual(Object.keys(pionReady.ready).sort(), Object.keys(refReady.ready).sort(), "ready handshake fields");
+  for (const v of Object.values(pionReady.ready)) assert.equal(typeof v, "number", `ready handshake: ${JSON.stringify(pionReady)}`);
 
   const now = 1795580000000;
+  const POLICY_CHECKS =
+    '{"checked":3,"failed":0,"options":{"10":{"count":1,"chats":[{"session":"dc-10","at":9007199254740993,"recommended":true}]},' +
+    '"2":{"count":1,"chats":[{"session":"dc-2","at":400,"recommended":false}]},"1":{"count":1,"chats":[{"session":"dc-1","at":300,"recommended":true}]}}}';
   const baseAsk = {
     lang: "en",
     now,
@@ -386,7 +426,7 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     { label: "job", op: "job", args: { id: fx.jobId } },
     { label: "jobLog", op: "jobLog", args: { id: fx.jobId, lines: "10" } },
     { label: "historyPendingCard", op: "historyPendingCard", args: { thread: fx.threadId } },
-    { label: "statePendingCard", op: "statePendingCard", args: { thread: fx.threadId } },
+    { label: "statePendingCard", op: "statePendingCard", args: { threads: [fx.threadId] } },
     { label: "deliveryCardState", op: "deliveryCardState", args: { thread: fx.threadId, n: 2 } },
     { label: "reviewPendingCard", op: "reviewPendingCard", args: { thread: fx.threadId } },
     {
@@ -397,7 +437,7 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     { label: "pendingDeliveries", op: "pendingDeliveries", args: { key: fx.sessionKey } },
     { label: "latestMessages", op: "latestMessages", args: { thread: fx.threadId, limit: 10 } },
     { label: "chatHistoryMessages", op: "chatHistoryMessages", args: { thread: fx.threadId, limit: 10 } },
-    { label: "openedChatSaid", op: "openedChatSaid", args: { thread: fx.threadId } },
+    { label: "openedChatSaid", op: "openedChatSaid", args: { thread: fx.threadId, author: fx.sessionKey, agentOnly: false } },
     { label: "widgetState", op: "widgetState", args: { key: fx.sessionKey, path: "" } },
     { label: "transcriptFile", op: "transcriptFile", args: { key: fx.sessionKey } },
     { label: "memory", op: "memory", args: {} },
@@ -407,7 +447,7 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
       op: "machineSession",
       args: { lang: "en", runtime: "claude", id: "rt-alpha" },
     },
-    { label: "sessionsAtWork", op: "sessionsAtWork", args: { keys: [fx.sessionKey] } },
+    { label: "sessionsAtWork", op: "sessionsAtWork", args: { processes: [fx.sessionKey] } },
     { label: "policyChecks", op: "policyChecks", args: { since: 0, viewer: fx.viewer } },
     { label: "recentConnectPeople", op: "recentConnectPeople", args: { connect: "c1", limit: 10 } },
     { label: "usageTurns", op: "usageTurns", args: { session: fx.sessionKey, from: 0, until: now } },
@@ -446,10 +486,14 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
       nonEmptyList: true,
     },
     { label: "thread", op: "thread", args: { id: String(fx.threadId), viewer: fx.viewer } },
-    { label: "turnNotices", op: "turnNotices", args: { keys: [fx.sessionKey], viewer: fx.viewer } },
-    { label: "saidNotices", op: "saidNotices", args: { keys: [fx.sessionKey], viewer: fx.viewer } },
+    { label: "turnNotices", op: "turnNotices", args: { key: fx.sessionKey, since: 0, ended: null, lang: "en", now } },
+    {
+      label: "saidNotices",
+      op: "saidNotices",
+      args: { thread: fx.threadId, entries: [{ n: 1, kind: "message", authorKind: "person", author: "alice@example.com", text: "hello", at: 1795579950000 }], since: 0, lang: "en", now },
+    },
     { label: "chats", op: "chats", args: { viewer: fx.viewer, archived: false }, nonEmptyList: true },
-    { label: "chatRows", op: "chatRows", args: { ids: [fx.sessionKey], viewer: fx.viewer } },
+    { label: "chatRows", op: "chatRows", args: { viewer: fx.viewer, sessions: [fx.sessionKey], threads: [fx.threadId], archived: false } },
     { label: "outflowChats", op: "outflowChats", args: { viewer: fx.viewer } },
     { label: "openJobs", op: "openJobs", args: { viewer: fx.viewer } },
     { label: "resourceChats", op: "resourceChats", args: { kind: "device", id: "dev-1", viewer: fx.viewer } },
@@ -459,8 +503,8 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     { label: "transcriptState", op: "transcriptState", args: { key: fx.sessionKey } },
     { label: "tailRead", op: "tailRead", args: { runtime: "claude", state: { path: fx.transcriptPath } } },
     { label: "sessionPlace", op: "sessionPlace", args: { key: fx.sessionKey, viewer: fx.viewer } },
-    { label: "internalCardEditPage", op: "internalCardEditPage", args: { thread: fx.threadId, target: 1 } },
-    { label: "internalCardMessagePage", op: "internalCardMessagePage", args: { thread: fx.threadId, target: 1 } },
+    { label: "internalCardEditPage", op: "internalCardEditPage", args: { thread: fx.threadId, target: "1", before: null } },
+    { label: "internalCardMessagePage", op: "internalCardMessagePage", args: { thread: fx.threadId, target: "1", before: null } },
     {
       label: "internalMeshControl",
       op: "internalMeshControl",
@@ -508,9 +552,9 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     let pr: { headRaw: string; head: Record<string, unknown>; body: string | null };
     if (c.op === "tailRead") {
       [mr, pr] = await Promise.all([
-        mb.ask({
+        ref.ask({
           ...payload,
-          args: { runtime: "claude", state: { path: join(mbDir, fx.transcriptRel) } },
+          args: { runtime: "claude", state: { path: join(refDir, fx.transcriptRel) } },
         }),
         pion.ask({
           ...payload,
@@ -519,11 +563,11 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
       ]);
     } else if (c.op === "machineSessions" || c.op === "machineSession") {
       [mr, pr] = await Promise.all([
-        mb.ask({
+        ref.ask({
           ...payload,
           args: {
             ...payload.args,
-            roots: { claude: join(mbDir, ".claude", "projects"), codex: join(mbDir, "codex-home") },
+            roots: { claude: join(refDir, ".claude", "projects"), codex: join(refDir, "codex-home") },
           },
         }),
         pion.ask({
@@ -536,9 +580,9 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
       ]);
     } else if (c.op === "sessionPlace") {
       [mr, pr] = await Promise.all([
-        mb.ask({
+        ref.ask({
           ...payload,
-          args: { ...payload.args, path: join(mbDir, "memory", "MEMORY.md") },
+          args: { ...payload.args, path: join(refDir, "memory", "MEMORY.md") },
         }),
         pion.ask({
           ...payload,
@@ -546,17 +590,45 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
         }),
       ]);
     } else {
-      [mr, pr] = await Promise.all([mb.ask(payload), pion.ask(payload)]);
+      [mr, pr] = await Promise.all([ref.ask(payload), pion.ask(payload)]);
     }
     assert.equal(pr.head.id, id, `${c.label}: id mismatch`);
-    assert.equal(mr.head.status, undefined, `${c.label}: MB unexpected status ${mr.headRaw}`);
     assert.equal(pr.head.status, undefined, `${c.label}: Pion unexpected status ${pr.headRaw}`);
     assert.notEqual(pr.body, null, `${c.label}: expected framed body`);
-    assert.notEqual(mr.body, null, `${c.label}: expected MB framed body`);
 
-    // Raw-byte wire parity for policyChecks (numeric key order ["10","2","1"] and at=9007199254740993)
+    // What the reference cannot answer, held to fixed values instead: a machine's own sessions under roots given (the
+    // reference reads only the machine's), and the mesh's control lines (not a read of the reference's).
+    if (c.op === "machineSessions" || c.op === "machineSession") {
+      const one = { runtime: "claude", id: "rt-alpha", cwd: "/w/alpha", title: null, first: "hello agent", model: "claude-opus-4-6", size: 328, session: "s-alpha" };
+      const got = JSON.parse(pr.body!);
+      const listed = c.op === "machineSessions" ? got.sessions : [got.session];
+      for (const x of listed) {
+        assert.equal(typeof x.updatedAt, "number", `${c.label}: updatedAt, the transcript's mtime`);
+        delete x.updatedAt;
+      }
+      if (c.op === "machineSessions") assert.deepEqual(got, { sessions: [one] }, c.label);
+      else {
+        assert.deepEqual(got, {
+          session: one,
+          total: 2,
+          said: [{ person: true, text: "hello agent", at: 1795564800000 }, { person: false, text: "hello person", at: 1795564800000 }],
+        }, c.label);
+      }
+      continue;
+    }
+    if (c.op === "internalMeshControl") {
+      assert.equal(pr.body, '[{"body":"{\\"a\\":1}","signature":"sig-a"}]', c.label);
+      continue;
+    }
+    if (c.op !== "policyChecks") {
+      assert.equal(mr.head.status, undefined, `${c.label}: reference unexpected status ${mr.headRaw}`);
+      assert.notEqual(mr.body, null, `${c.label}: expected reference body`);
+    }
+
+    // Raw wire bytes for policyChecks (numeric key order ["10","2","1"] and at=9007199254740993, which the
+    // reference's JavaScript numbers cannot carry)
     if (c.op === "policyChecks") {
-      assert.equal(pr.body, mr.body, "policyChecks raw wire body mismatch");
+      assert.equal(pr.body, POLICY_CHECKS, "policyChecks raw wire body");
       const i10 = pr.body!.indexOf('"10":');
       const i2 = pr.body!.indexOf('"2":');
       const i1 = pr.body!.indexOf('"1":');
@@ -581,9 +653,28 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
       continue;
     }
 
-    const norm = (s: string) => JSON.parse(s.replaceAll(mbDir, "<DIR>").replaceAll(pionDir, "<DIR>"));
+    const norm = (s: string) => JSON.parse(s.replaceAll(refDir, "<DIR>").replaceAll(pionDir, "<DIR>"));
     const pVal = norm(pr.body!);
     const mVal = norm(mr.body!);
+    // What the reference does not say yet, held to fixed values and then left out of the comparison: a chat row's
+    // `projectLocked` (the fixture's chat is in a locked project), and when a notice was made (`at`: the read's `now`,
+    // where the reference takes its own clock).
+    const rowsOf = (v: any): any[] => (Array.isArray(v) ? v : Array.isArray(v?.rows) ? v.rows : []);
+    if (["sharedOf", "sharedChats", "chats", "chatRows"].includes(c.op) || (c.op === "changed" && ["chats", "sharedChats"].includes((c.args as any).op))) {
+      const rows = rowsOf(pVal);
+      assert.ok(rows.length > 0, `${c.label}: rows`);
+      for (const row of rows) {
+        assert.equal(row.projectLocked, true, `${c.label}: projectLocked`);
+        delete row.projectLocked;
+      }
+    }
+    if (c.op === "turnNotices" || c.op === "saidNotices") {
+      const notices: any[] = c.op === "turnNotices" ? pVal.notices : pVal;
+      const refNotices: any[] = c.op === "turnNotices" ? mVal.notices : mVal;
+      if (c.op === "turnNotices") assert.ok(notices.length > 0, `${c.label}: some notice`);
+      for (const n of notices) assert.equal(n.at, now, `${c.label}: at is the read's now`);
+      for (const n of refNotices) n.at = now;
+    }
     assert.deepEqual(pVal, mVal, `${c.label}: body mismatch`);
     if (c.op === "internalJobsEnds") {
       assert.equal(pr.body, mr.body, `${c.label}: bytes differ`);
@@ -610,63 +701,78 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     }
   }
 
-  // Explicit error status assertions (400 / 404 / 500 / 400 + invalid changed)
-  const errCases: Array<{ label: string; ask: Record<string, unknown>; expectedStatus: number }> = [
+  // Explicit error statuses and words (400 / 404 / 500 / 400 + invalid changed): the reference's where it reads the
+  // ask (`byReference`), else fixed (what the wire refuses before any read, and a `changed` of a list it does not page).
+  const errCases: Array<{ label: string; ask: Record<string, unknown>; expectedStatus: number; expectedError: string; byReference: boolean }> = [
     {
       label: "Refused 400 (entries bad paging)",
       ask: { id: 201, op: "entries", args: { thread: String(fx.threadId), params: { after: "nope" }, viewer: fx.viewer } },
       expectedStatus: 400,
+      expectedError: "after must be an integer",
+      byReference: true,
     },
     {
       label: "Refused 404 (session missing)",
       ask: { id: 202, op: "session", args: { key: "no-such-session", viewer: fx.viewer } },
       expectedStatus: 404,
+      expectedError: "unknown session no-such-session",
+      byReference: true,
     },
     {
       label: "500 unknown op",
       ask: { id: 203, op: "noSuchOp", args: {} },
       expectedStatus: 500,
+      expectedError: "no read noSuchOp",
+      byReference: true,
     },
     {
       label: "400 missing op",
       ask: { id: 204, args: {} },
       expectedStatus: 400,
+      expectedError: "no op",
+      byReference: false,
     },
     {
       label: "changed(invalid op) 500",
       ask: { id: 205, op: "changed", args: { op: "threadList", args: {}, held: {} } },
       expectedStatus: 500,
+      expectedError: "no read threadList",
+      byReference: false,
     },
     {
       label: "changed(non-string op) 500",
       ask: { id: 206, op: "changed", args: { op: 123, args: {}, held: {} } },
       expectedStatus: 500,
+      expectedError: "ops[a.op] is not a function",
+      byReference: true,
     },
   ];
   for (const ec of errCases) {
-    const [mr, pr] = await Promise.all([mb.ask({ ...baseAsk, ...ec.ask }), pion.ask({ ...baseAsk, ...ec.ask })]);
-    assert.equal(mr.head.status, ec.expectedStatus, `${ec.label}: MB status mismatch`);
+    const [mr, pr] = await Promise.all([ref.ask({ ...baseAsk, ...ec.ask }), pion.ask({ ...baseAsk, ...ec.ask })]);
     assert.equal(pr.head.status, ec.expectedStatus, `${ec.label}: Pion status mismatch`);
+    assert.equal(pr.head.error, ec.expectedError, `${ec.label}: Pion error words`);
     assert.equal(pr.body, null, `${ec.label}: unexpected body on error`);
-    const stripMbLoc = (e: unknown) =>
-      typeof e === "string" ? e.replace(/^src\/[^\s]+ FAILED:\s*/, "") : e;
-    assert.equal(stripMbLoc(pr.head.error), stripMbLoc(mr.head.error), `${ec.label}: error message mismatch`);
+    if (ec.byReference) {
+      assert.equal(mr.head.status, ec.expectedStatus, `${ec.label}: reference status mismatch`);
+      assert.equal(pr.head.error, mr.head.error, `${ec.label}: error message mismatch`);
+    }
   }
 
-  // Raw frame header parity for numeric IDs (0.00001, 100000000000000000000, 1e-7) and U+2028/U+2029 string id
+  // Raw frame headers for numeric IDs (0.00001, 100000000000000000000, 1e-7) and a U+2028/U+2029 string id: each
+  // id said back as JSON says it, `bytes` last, the body the reference's.
+  const threadListBody = (await ref.ask({ ...baseAsk, id: 298, op: "threadList", args: {} })).body!;
   for (const rawId of ["0.00001", "100000000000000000000", "1e-7", '"id-\\u2028-\\u2029-end"']) {
     const rawAsk = `{"id":${rawId},"op":"threadList","args":{}}`;
-    const [mRes, pRes] = await Promise.all([mb.askRaw(rawAsk), pion.askRaw(rawAsk)]);
-    assert.equal(pRes.headRaw, mRes.headRaw, `raw header mismatch for id=${rawId}`);
-    assert.equal(pRes.body, mRes.body, `raw body mismatch for id=${rawId}`);
+    const pRes = await pion.askRaw(rawAsk);
+    assert.equal(pRes.headRaw, `{"id":${rawId},"bytes":${Buffer.byteLength(pRes.body!)}}`, `raw header for id=${rawId}: the id as asked`);
+    assert.deepEqual(JSON.parse(pRes.body!), JSON.parse(threadListBody), `raw body for id=${rawId}`);
     assert.equal(Object.keys(pRes.head).at(-1), "bytes", `bytes must be last for id=${rawId}`);
     assert.ok(!pRes.headRaw.includes("\u2028") && !pRes.headRaw.includes("\u2029"));
   }
 
-  // Lone surrogate escape in incoming ask line MUST be rejected with 400 by both engines.
+  // Lone surrogate escape in incoming ask line MUST be rejected with 400.
   const loneAsk = '{"id":299,"op":"threadList","x":"\\ud800"}';
-  const [mLone, pLone] = await Promise.all([mb.askRaw(loneAsk), pion.askRaw(loneAsk)]);
-  assert.equal(mLone.head.status, 400);
+  const pLone = await pion.askRaw(loneAsk);
   assert.equal(pLone.head.status, 400);
   assert.equal(pLone.head.id, null);
   assert.equal(pLone.body, null);
@@ -675,7 +781,7 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
   // 1) Read default usage cost (without custom catalog).
   const usageArgs = { from: now - 86400000, to: now, tz: 0, viewer: fx.viewer };
   const [mDefaultUsage, pDefaultUsage] = await Promise.all([
-    mb.ask({ ...baseAsk, id: 300, op: "usage", args: usageArgs }),
+    ref.ask({ ...baseAsk, id: 300, op: "usage", args: usageArgs }),
     pion.ask({ ...baseAsk, id: 300, op: "usage", args: usageArgs }),
   ]);
   const defaultCost = (JSON.parse(pDefaultUsage.body!) as { rows?: Array<{ cost?: number }> }).rows?.[0]?.cost;
@@ -689,7 +795,7 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
   // 2) Send a custom price table on an ERRORING op (404 session).
   const customCatalog = { "claude-opus-4-6": { cost: { input: 123, output: 456, cacheRead: 10 } } };
   const [mErrCat, pErrCat] = await Promise.all([
-    mb.ask({
+    ref.ask({
       ...baseAsk,
       id: 301,
       op: "session",
@@ -709,7 +815,7 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
 
   // 3) Follow-up `usage` WITHOUT catalog field: cost MUST reflect customCatalog (123 + 456 = 579 != defaultCost).
   const [mCustomUsage, pCustomUsage] = await Promise.all([
-    mb.ask({ ...baseAsk, id: 302, op: "usage", args: usageArgs }),
+    ref.ask({ ...baseAsk, id: 302, op: "usage", args: usageArgs }),
     pion.ask({ ...baseAsk, id: 302, op: "usage", args: usageArgs }),
   ]);
   const pCustomCost = (JSON.parse(pCustomUsage.body!) as { rows?: Array<{ cost?: number }> }).rows?.[0]?.cost;
@@ -721,7 +827,7 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
   // Positive `TranscriptCache` reuse via `timeline` (NOT tailRead) across initial, append, truncate, and .zst compression
   const tlArgs = { key: fx.sessionKey, from: "0", to: "100", viewer: fx.viewer };
   const [mInitTl, pInitTl] = await Promise.all([
-    mb.ask({ ...baseAsk, id: 400, op: "timeline", args: tlArgs }),
+    ref.ask({ ...baseAsk, id: 400, op: "timeline", args: tlArgs }),
     pion.ask({ ...baseAsk, id: 400, op: "timeline", args: tlArgs }),
   ]);
   const pInitEntries = (JSON.parse(pInitTl.body!) as { entries: Array<{ text?: string }> }).entries;
@@ -735,10 +841,10 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
       timestamp: at2,
       message: { id: "m2", content: [{ type: "text", text: "appended turn" }] },
     }) + "\n";
-  appendFileSync(join(mbDir, fx.transcriptRel), extraLine);
+  appendFileSync(join(refDir, fx.transcriptRel), extraLine);
   appendFileSync(join(pionDir, fx.transcriptRel), extraLine);
   const [mAppTl, pAppTl] = await Promise.all([
-    mb.ask({ ...baseAsk, id: 401, op: "timeline", args: tlArgs }),
+    ref.ask({ ...baseAsk, id: 401, op: "timeline", args: tlArgs }),
     pion.ask({ ...baseAsk, id: 401, op: "timeline", args: tlArgs }),
   ]);
   assert.deepEqual(JSON.parse(pAppTl.body!), JSON.parse(mAppTl.body!), "timeline parity after append");
@@ -750,10 +856,10 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
   // Truncate/rewrite shorter
   const shortLine =
     JSON.stringify({ type: "user", timestamp: at2, message: { role: "user", content: "rewritten shorter" } }) + "\n";
-  writeFileSync(join(mbDir, fx.transcriptRel), shortLine);
+  writeFileSync(join(refDir, fx.transcriptRel), shortLine);
   writeFileSync(join(pionDir, fx.transcriptRel), shortLine);
   const [mTruncTl, pTruncTl] = await Promise.all([
-    mb.ask({ ...baseAsk, id: 402, op: "timeline", args: tlArgs }),
+    ref.ask({ ...baseAsk, id: 402, op: "timeline", args: tlArgs }),
     pion.ask({ ...baseAsk, id: 402, op: "timeline", args: tlArgs }),
   ]);
   assert.deepEqual(JSON.parse(pTruncTl.body!), JSON.parse(mTruncTl.body!), "timeline parity after truncate");
@@ -766,12 +872,12 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
   const zstLine =
     JSON.stringify({ type: "user", timestamp: at2, message: { role: "user", content: "compressed zst turn" } }) + "\n";
   const zstBytes = zstdCompressSync(Buffer.from(zstLine, "utf8"));
-  for (const dir of [mbDir, pionDir]) {
+  for (const dir of [refDir, pionDir]) {
     unlinkSync(join(dir, fx.transcriptRel));
     writeFileSync(join(dir, fx.transcriptRel) + ".zst", zstBytes);
   }
   const [mZstTl, pZstTl] = await Promise.all([
-    mb.ask({ ...baseAsk, id: 403, op: "timeline", args: tlArgs }),
+    ref.ask({ ...baseAsk, id: 403, op: "timeline", args: tlArgs }),
     pion.ask({ ...baseAsk, id: 403, op: "timeline", args: tlArgs }),
   ]);
   assert.deepEqual(JSON.parse(pZstTl.body!), JSON.parse(mZstTl.body!), "timeline parity after zst rewrite");
@@ -782,19 +888,19 @@ test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame
 });
 
 test("positive prepareWorkspaceUpJobs and prepareUpJobs emission, reset on next read, and non-leak on error", async (t) => {
-  const bins = resolveDualBinaries();
-  if (!bins) return;
+  const pionBin = resolvePion(t);
+  if (!pionBin) return;
 
   const root = mkdtempSync(join(tmpdir(), "w7f-signals-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const fx = buildStationFixture(root);
-  const mbDir = join(root, "mb");
+  const refDir = join(root, "ref");
   const pionDir = join(root, "pion");
-  cpSync(fx.dataDir, mbDir, { recursive: true, preserveTimestamps: true });
+  cpSync(fx.dataDir, refDir, { recursive: true, preserveTimestamps: true });
   cpSync(fx.dataDir, pionDir, { recursive: true, preserveTimestamps: true });
 
-  for (const dir of [mbDir, pionDir]) {
+  for (const dir of [refDir, pionDir]) {
     const db = new DatabaseSync(join(dir, "stillfail.db"));
     // 1) Set workspace_up_meta ready=0 -> openJobs MUST emit prepareWorkspaceUpJobs: true
     db.exec(`
@@ -825,59 +931,59 @@ test("positive prepareWorkspaceUpJobs and prepareUpJobs emission, reset on next 
     db.close();
   }
 
-  const mb = new RawDataClient(bins.mb, mbDir);
-  const pion = new RawDataClient(bins.pion, pionDir);
+  const ref = new ReferenceClient(refDir);
+  const pion = new RawDataClient(pionBin, pionDir);
   t.after(async () => {
-    await Promise.all([mb.close(), pion.close()]);
+    await Promise.all([ref.close(), pion.close()]);
   });
-  await Promise.all([mb.ready(), pion.ready()]);
+  await Promise.all([ref.ready(), pion.ready()]);
 
   const base = { lang: "en", now: 1795580000000, names: [], processes: [], clientKeys: [] };
 
-  // A. openJobs -> prepareWorkspaceUpJobs === true on BOTH engines
+  // A. openJobs -> prepareWorkspaceUpJobs === true, as the reference
   const [mOpen, pOpen] = await Promise.all([
-    mb.ask({ ...base, id: 1, op: "openJobs", args: { viewer: fx.viewer } }),
+    ref.ask({ ...base, id: 1, op: "openJobs", args: { viewer: fx.viewer } }),
     pion.ask({ ...base, id: 1, op: "openJobs", args: { viewer: fx.viewer } }),
   ]);
-  assert.equal(mOpen.head.prepareWorkspaceUpJobs, true, "MB openJobs must emit prepareWorkspaceUpJobs=true");
+  assert.equal(mOpen.head.prepareWorkspaceUpJobs, true, "the reference's openJobs emits prepareWorkspaceUpJobs=true");
   assert.equal(pOpen.head.prepareWorkspaceUpJobs, true, "Pion openJobs must emit prepareWorkspaceUpJobs=true");
 
   // Follow-up ok & error reads MUST NOT retain prepareWorkspaceUpJobs
   const [mAfterOpenOk, pAfterOpenOk] = await Promise.all([
-    mb.ask({ ...base, id: 2, op: "threadList", args: {} }),
+    ref.ask({ ...base, id: 2, op: "threadList", args: {} }),
     pion.ask({ ...base, id: 2, op: "threadList", args: {} }),
   ]);
   assert.equal(mAfterOpenOk.head.prepareWorkspaceUpJobs, undefined);
   assert.equal(pAfterOpenOk.head.prepareWorkspaceUpJobs, undefined);
 
   const [mAfterOpenErr, pAfterOpenErr] = await Promise.all([
-    mb.ask({ ...base, id: 3, op: "session", args: { key: "missing-s", viewer: fx.viewer } }),
+    ref.ask({ ...base, id: 3, op: "session", args: { key: "missing-s", viewer: fx.viewer } }),
     pion.ask({ ...base, id: 3, op: "session", args: { key: "missing-s", viewer: fx.viewer } }),
   ]);
   assert.equal(mAfterOpenErr.head.status, 404);
   assert.equal(pAfterOpenErr.head.status, 404);
   assert.equal(pAfterOpenErr.head.prepareWorkspaceUpJobs, undefined);
 
-  // B. session(jobs="now") with 51 jobs -> prepareUpJobs === fx.sessionKey on BOTH engines
+  // B. session(jobs="now") with 51 jobs -> prepareUpJobs === fx.sessionKey, as the reference
   const [mSess, pSess] = await Promise.all([
-    mb.ask({ ...base, id: 4, op: "session", args: { key: fx.sessionKey, jobs: "now", viewer: fx.viewer } }),
+    ref.ask({ ...base, id: 4, op: "session", args: { key: fx.sessionKey, jobs: "now", viewer: fx.viewer } }),
     pion.ask({ ...base, id: 4, op: "session", args: { key: fx.sessionKey, jobs: "now", viewer: fx.viewer } }),
   ]);
-  assert.equal(mSess.head.status, undefined, `MB session failed: ${mSess.headRaw}`);
+  assert.equal(mSess.head.status, undefined, `reference session failed: ${mSess.headRaw}`);
   assert.equal(pSess.head.status, undefined, `Pion session failed: ${pSess.headRaw}`);
-  assert.equal(mSess.head.prepareUpJobs, fx.sessionKey, "MB session must emit prepareUpJobs");
+  assert.equal(mSess.head.prepareUpJobs, fx.sessionKey, "the reference's session emits prepareUpJobs");
   assert.equal(pSess.head.prepareUpJobs, fx.sessionKey, "Pion session must emit prepareUpJobs");
 
   // Follow-up ok & error reads MUST NOT retain prepareUpJobs
   const [mAfterSessOk, pAfterSessOk] = await Promise.all([
-    mb.ask({ ...base, id: 5, op: "threadList", args: {} }),
+    ref.ask({ ...base, id: 5, op: "threadList", args: {} }),
     pion.ask({ ...base, id: 5, op: "threadList", args: {} }),
   ]);
   assert.equal(mAfterSessOk.head.prepareUpJobs, undefined);
   assert.equal(pAfterSessOk.head.prepareUpJobs, undefined);
 
   const [mAfterSessErr, pAfterSessErr] = await Promise.all([
-    mb.ask({ ...base, id: 6, op: "session", args: { key: "missing-s2", viewer: fx.viewer } }),
+    ref.ask({ ...base, id: 6, op: "session", args: { key: "missing-s2", viewer: fx.viewer } }),
     pion.ask({ ...base, id: 6, op: "session", args: { key: "missing-s2", viewer: fx.viewer } }),
   ]);
   assert.equal(mAfterSessErr.head.status, 404);
@@ -886,8 +992,8 @@ test("positive prepareWorkspaceUpJobs and prepareUpJobs emission, reset on next 
 });
 
 test("wire checkpoint(hard) busy=1 contention, post-unlock PASSIVE completion, and external commit visibility", async (t) => {
-  const bins = resolveDualBinaries();
-  if (!bins) return;
+  const pionBin = resolvePion(t);
+  if (!pionBin) return;
 
   const root = mkdtempSync(join(tmpdir(), "w7f-contention-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -897,7 +1003,7 @@ test("wire checkpoint(hard) busy=1 contention, post-unlock PASSIVE completion, a
   cpSync(fx.dataDir, pionDir, { recursive: true, preserveTimestamps: true });
   const dbPath = join(pionDir, "stillfail.db");
 
-  const pion = new RawDataClient(bins.pion, pionDir);
+  const pion = new RawDataClient(pionBin, pionDir);
   t.after(() => pion.close());
   await pion.ready();
 
@@ -945,172 +1051,62 @@ test("wire checkpoint(hard) busy=1 contention, post-unlock PASSIVE completion, a
   assert.equal(afterCount, beforeCount + 1, "subsequent read snapshot must see committed concurrent write");
 });
 
-test("Readers pool & OwnReader cold-start, cooldown, explicit override, hot-reload with LiveProgram.binary", async (t) => {
-  const bins = resolveDualBinaries();
-  if (!bins) return;
+test("Readers pool and OwnReader on the real program: LiveProgram.binary, an explicit override's own process, and OwnReader starting anew once idle", async (t) => {
+  const pionBin = resolvePion(t);
+  if (!pionBin) return;
 
-  const root = mkdtempSync(join(tmpdir(), "w7f-pool-switch-"));
+  const root = mkdtempSync(join(tmpdir(), "w7f-pool-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const fx = buildStationFixture(root);
-
-  let cfg: ReaderSelectConfig = { readers: { data: "pion" } };
   resetReaderSelectionStateForTest();
   t.after(() => resetReaderSelectionStateForTest());
 
-  // 1. Cold-start Pion via Readers pool -> LiveProgram.binary === bins.pion
-  const readers = new Readers(fx.dataDir, 1, undefined, 1, { readers: () => cfg });
-  t.after(() => readers.close());
+  // 1. The pool starts the station's reader -> LiveProgram.binary is it
+  const readers = new Readers(fx.dataDir, 1);
   const r1 = JSON.parse(await readers.read("threadList", {}, "en"));
-  assert.ok(Array.isArray(r1));
+  assert.ok(Array.isArray(r1) && r1.length > 0);
   const live1 = MbProcess.live().filter((p) => p.args.includes(fx.dataDir));
   assert.ok(live1.length >= 1, "expected at least one live data reader");
-  assert.equal(realpathSync(live1[0]!.binary), bins.pion, "cold-start data reader must execute Pion binary");
-
-  // 2. Hot-reload config from pion -> mb -> new spawn uses bins.mb
-  cfg = { readers: { data: "mb" } };
-  readers.retireMismatchedIdle();
-  const r2 = JSON.parse(await readers.read("threadList", {}, "en"));
-  assert.deepEqual(r2, r1);
-  const live2 = MbProcess.live().filter((p) => p.args.includes(fx.dataDir) && realpathSync(p.binary) === bins.mb);
-  assert.ok(live2.length >= 1, "hot-reloaded data reader must execute MB binary");
-  const prevMbPids = new Set(live2.map((p) => p.pid));
+  assert.equal(realpathSync(live1[0]!.binary), pionBin, "the data reader runs the station's program");
+  const prevPids = new Set(live1.map((p) => p.pid));
   readers.close();
 
-  // 3. Explicit mbReader override always wins over config=pion (assert fresh MB PID, not leftover from step 2)
-  cfg = { readers: { data: "pion" } };
-  const explicit = new Readers(fx.dataDir, 1, undefined, 1, { readers: () => cfg });
-  explicit.mbReader = bins.mb;
+  // 2. An explicit mbReader starts a process of its own, reading the same
+  const wrapped = join(root, "explicit-pion.sh");
+  writeFileSync(wrapped, `#!/bin/sh\nexec '${pionBin.replace(/'/g, "'\\''")}' "$@"\n`, "utf8");
+  chmodSync(wrapped, 0o755);
+  const explicit = Object.assign(new Readers(fx.dataDir, 1), { mbReader: wrapped });
   t.after(() => explicit.close());
-  const r3 = JSON.parse(await explicit.read("threadList", {}, "en"));
-  assert.deepEqual(r3, r1);
-  const live3 = MbProcess.live().filter(
-    (p) => p.args.includes(fx.dataDir) && realpathSync(p.binary) === bins.mb && !prevMbPids.has(p.pid),
-  );
-  assert.ok(live3.length >= 1, "explicit mbReader override must spawn a fresh MB binary");
+  const r2 = JSON.parse(await explicit.read("threadList", {}, "en"));
+  assert.deepEqual(r2, r1);
+  const live2 = MbProcess.live().filter((p) => p.args.includes(fx.dataDir) && p.binary === wrapped && !prevPids.has(p.pid));
+  assert.ok(live2.length >= 1, "the explicit mbReader spawns a fresh process of its binary");
+  explicit.close();
 
-  // 4. Cooldown fallback when Pion probe fails -> falls back to MB cleanly
-  resetReaderSelectionStateForTest();
-  setPionProbeRunnerForTest(async () => null);
-  try {
-    const sel = await resolveReaderSelectionAsync("data", { config: { readers: { data: "pion" } } });
-    assert.equal(sel.engine, "mb");
-    assert.equal(sel.selection.fallback, true);
-  } finally {
-    setPionProbeRunnerForTest(null);
-    resetReaderSelectionStateForTest();
-  }
-
-  // 5. OwnReader (standalone tailRead) hot-switches on the SAME instance from BIN_PION to BIN_MB
-  //    (verified via thin exec-logging wrappers around the real binaries)
+  // 3. OwnReader (standalone tailRead) lets its process go once nothing is asked, and starts anew for the next
+  //    (verified via a thin exec-logging wrapper around the real binary)
   const spawnLog = join(root, "own-reader-spawns.log");
-  const makeWrapper = (name: string, targetBin: string): string => {
-    const p = join(root, name);
-    const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-    writeFileSync(
-      p,
-      `#!/bin/sh\nif [ "$1" != "--version" ]; then\n  printf '%s\\t%s\\n' ${q(targetBin)} "$*" >> ${q(spawnLog)}\nfi\nexec ${q(targetBin)} "$@"\n`,
-      "utf8",
-    );
-    chmodSync(p, 0o755);
-    return p;
-  };
-  const wrapPion = makeWrapper("wrap-pion.sh", bins.pion);
-  const wrapMb = makeWrapper("wrap-mb.sh", bins.mb);
+  const q = (x: string) => `'${x.replace(/'/g, "'\\''")}'`;
+  const wrapPion = join(root, "wrap-pion.sh");
+  writeFileSync(wrapPion, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${q(spawnLog)}\nexec ${q(pionBin)} "$@"\n`, "utf8");
+  chmodSync(wrapPion, 0o755);
   const prevPionEnv = process.env.STILLFAIL_PION_READER;
-  const prevMbEnv = process.env.STILLFAIL_MB_READER;
   process.env.STILLFAIL_PION_READER = wrapPion;
-  process.env.STILLFAIL_MB_READER = wrapMb;
   resetReaderSelectionStateForTest();
   try {
-    let ownCfg: { readers: { data: "pion" | "mb" } } = { readers: { data: "pion" } };
-    const own = new OwnReader(() => ownCfg);
+    const own = new OwnReader();
     t.after(() => own.close());
-    const tPion = await own.tailRead("claude", { path: fx.transcriptPath });
-    assert.ok(Array.isArray(tPion.entries) && tPion.entries.length >= 2);
-
-    // OwnReader terminates its worker once idle; mutating config hot-switches the next tailRead to MB.
-    ownCfg = { readers: { data: "mb" } };
-    const tMb = await own.tailRead("claude", { path: fx.transcriptPath });
-    assert.deepEqual(tMb, tPion);
+    const first = await own.tailRead("claude", { path: fx.transcriptPath });
+    assert.ok(Array.isArray(first.entries) && first.entries.length >= 2);
+    const again = await own.tailRead("claude", { path: fx.transcriptPath });
+    assert.deepEqual(again, first);
     await own.close();
-
     const lines = readFileSync(spawnLog, "utf8").trim().split("\n").filter(Boolean);
     assert.equal(lines.length, 2, `expected exactly 2 OwnReader spawns, got: ${JSON.stringify(lines)}`);
-    assert.ok(lines[0]!.startsWith(`${bins.pion}\t`), `1st OwnReader spawn must exec BIN_PION, got: ${lines[0]}`);
-    assert.ok(lines[1]!.startsWith(`${bins.mb}\t`), `2nd OwnReader spawn must exec BIN_MB, got: ${lines[1]}`);
+    for (const line of lines) assert.ok(line.startsWith("--data "), `an OwnReader spawn is a data reader: ${line}`);
   } finally {
     if (prevPionEnv === undefined) delete process.env.STILLFAIL_PION_READER;
     else process.env.STILLFAIL_PION_READER = prevPionEnv;
-    if (prevMbEnv === undefined) delete process.env.STILLFAIL_MB_READER;
-    else process.env.STILLFAIL_MB_READER = prevMbEnv;
     resetReaderSelectionStateForTest();
   }
-});
-
-test("mixed-mode LiveHub: un-overridden Readers({ data: pion }) runs BIN_PION alongside real MB --sessions (BIN_MB)", async (t) => {
-  const bins = resolveDualBinaries();
-  if (!bins) return;
-
-  const root = mkdtempSync(join(tmpdir(), "w7f-mixed-mode-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const fx = buildStationFixture(root);
-
-  resetReaderSelectionStateForTest();
-  t.after(() => resetReaderSelectionStateForTest());
-
-  // Un-overridden Readers with data="pion" (never setting mbReader!)
-  const readers = new Readers(fx.dataDir, 1, undefined, 1, { readers: () => ({ readers: { data: "pion" } }) });
-  t.after(() => readers.close());
-
-  // Real MB --sessions process started with exact production flags (`station/src/agents/mb-program.ts:29`)
-  // (sessions left to its default: neither its own variable nor this run's STILLFAIL_READER_ENGINE moves it)
-  const sessionsSel = await resolveReaderSelectionAsync("sessions", {
-    config: { readers: { data: "pion" } },
-    env: { ...process.env, STILLFAIL_READER_SESSIONS: undefined, STILLFAIL_READER_ENGINE: undefined },
-  });
-  assert.equal(sessionsSel.engine, "mb", "sessions mode must remain on MB in Wave 7");
-  assert.equal(realpathSync(sessionsSel.primaryBinary), bins.mb, "sessions selection must resolve to BIN_MB");
-
-  const sessionsProc = spawn(sessionsSel.primaryBinary, ["--sessions", "1", "--data", fx.dataDir, "--sep", sep], {
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  t.after(async () => {
-    sessionsProc.stdin.end();
-    await new Promise<void>((resolve) => {
-      if (sessionsProc.exitCode !== null) return resolve();
-      sessionsProc.once("exit", () => resolve());
-    });
-  });
-
-  // Exact handshake assertion: `--sessions 1` emits `{"ready":true}` (distinct from `--data`'s `{"ready":{"loadedMs":...}}`)
-  const sessionsReady = await new Promise<string>((resolve, reject) => {
-    let buf = "";
-    sessionsProc.stdout.on("data", (c: Buffer) => {
-      buf += c.toString("utf8");
-      const nl = buf.indexOf("\n");
-      if (nl >= 0) resolve(buf.slice(0, nl));
-    });
-    sessionsProc.once("exit", (code) => reject(new Error(`--sessions exited early: ${code}`)));
-  });
-  assert.deepEqual(JSON.parse(sessionsReady), { ready: true }, `unexpected --sessions handshake: ${sessionsReady}`);
-
-  // LiveHub delegates tailRead to un-overridden Pion Readers pool while MB --sessions is live
-  const hub = new LiveHub(() => ({ runtime: "claude", paths: [fx.transcriptPath], current: true }));
-  hub.tailRead = async (runtime, state) =>
-    JSON.parse(await readers.read("tailRead", { runtime, state }, "en", { told: true }));
-  t.after(() => hub.close());
-
-  const seen: unknown[] = [];
-  hub.subscribe("s-alpha", 0, null, (m) => {
-    if (m.type === "timeline") seen.push(...m.entries);
-  });
-  await hub.idle();
-  await hub.turnEnded("s-alpha");
-  assert.ok(seen.length >= 2, `expected timeline entries from LiveHub via Pion Readers, got ${seen.length}`);
-
-  // Prove `--data` actually executed BIN_PION (not BIN_MB) while `--sessions` executed BIN_MB
-  const live = MbProcess.live().filter((p) => p.args.includes(fx.dataDir));
-  assert.ok(live.length >= 1, "expected live Readers program");
-  assert.equal(realpathSync(live[0]!.binary), bins.pion, "--data must have executed BIN_PION");
-  assert.equal(realpathSync(sessionsSel.primaryBinary), bins.mb, "--sessions must have executed BIN_MB");
 });

@@ -1,9 +1,5 @@
-// Tests for `sessions/packed-mb.ts` engine switching and real Pion binary E2E contracts:
-// - `mb` default (non-vacuous proof that `pionBinary()` is never probed or cached on default `mb`)
-// - `pion` switch (`STILLFAIL_READER_PACKED=pion` and `STILLFAIL_READER_ENGINE=pion`) for both `PackedProgram` and `runPackedOnce`
-// - explicit `options.binary` always takes precedence over env engine selection
-// - missing Pion binary falls back safely to `mb` with deduped `pion-binary-missing` warning
-// - `shadow` is strictly refused (`allowShadow: false`) and falls back safely to `mb` with `shadow-forbidden` warning
+// Tests for `sessions/packed-mb.ts` on `stillfail-pion --builder packed`:
+// - the station's reader found (a missing one not kept missed), explicit `options.binary` always first
 // - malformed JSON / non-object frames from child stdout are isolated with zero uncaughtException/unhandledRejection
 // - real `STILLFAIL_PION_READER` binary E2E: table, pack/restore, >16 MiB lines, workspace pack/unpack,
 //   and real mid-flight `workspace.pack` AbortSignal cancellation after output file begins writing
@@ -12,7 +8,6 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { PackAborted, PackedProgram, runPackedOnce } from "../src/sessions/packed-mb.ts";
@@ -86,148 +81,44 @@ rl.on("line", (line) => {
 });
 `;
 
-test("mb default (zero pionBinary probe), pion switch, explicit binary override, missing-binary fallback, and shadow refusal", { skip: skipPosixStubs }, async () => {
+test("PackedProgram and runPackedOnce run the station's reader: none here fails naming it, one put there is found, and an explicit binary always wins", { skip: skipPosixStubs }, async () => {
   const dir = freshDir();
-  const mbStub = makeStubBinary(dir, "stub-mb", tagResponderBody("mb"));
-  const pionStub = makeStubBinary(dir, "stub-pion", tagResponderBody("pion"));
+  const stationStub = makeStubBinary(dir, "stub-pion", tagResponderBody("pion"));
   const explicitStub = makeStubBinary(dir, "stub-explicit", tagResponderBody("explicit"));
-  const missingBin = join(dir, "no-such-stillfail-pion");
   const deferredPionPath = join(dir, "deferred-pion");
 
-  const logs: Line[] = [];
-  hearLines((l) => logs.push(l));
-  try {
-    // 1. Non-vacuous proof that default `mb` never calls `pionBinary()`:
-    //    `pionBinary()` caches negative explicit path lookups (`explicit:<path> -> null`).
-    //    Point `STILLFAIL_PION_READER` at `deferredPionPath` BEFORE it exists on disk, run default `mb`,
-    //    then create `deferredPionPath` and switch to `pion`: if default `mb` had probed `pionBinary()`,
-    //    the negative cache entry would force a fallback to `mb` instead of routing to `deferred-pion`.
-    logs.length = 0;
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: deferredPionPath,
-      STILLFAIL_READER_PACKED: undefined,
-      STILLFAIL_READER_ENGINE: undefined,
-    }, async () => {
-      const p = new PackedProgram();
-      try {
-        assert.equal((await p.ask<{ tag: string }>("table", {})).tag, "mb");
-      } finally {
-        await p.close();
-      }
-      assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "mb");
-    });
-    assert.equal(logs.filter((l) => l.message === "reader engine fallback").length, 0);
-
-    // Create the previously-absent binary now; `pion` mode must find and run it (proving no negative cache entry was recorded).
+  // 1. Not there yet: both fail naming the reader, and the miss is not kept.
+  await withEnv({ STILLFAIL_PION_READER: deferredPionPath }, async () => {
+    const p = new PackedProgram();
+    try {
+      await assert.rejects(p.ask<{ tag: string }>("table", {}), /stillfail-pion\) is not built here/);
+    } finally {
+      await p.close();
+    }
+    await assert.rejects(runPackedOnce<{ tag: string }>("table", {}), /stillfail-pion\) is not built here/);
     const createdDeferred = makeStubBinary(dir, "deferred-pion", tagResponderBody("deferred-pion"));
     assert.equal(createdDeferred, deferredPionPath);
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: deferredPionPath,
-      STILLFAIL_READER_PACKED: "pion",
-      STILLFAIL_READER_ENGINE: undefined,
-    }, async () => {
-      assert.equal(pionBinary(), deferredPionPath);
-      assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "deferred-pion");
-    });
+    assert.equal(pionBinary(), deferredPionPath);
+    assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "deferred-pion");
+  });
 
-    // Default `mb` also stays on `mb` when a valid Pion binary is already available.
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: pionStub,
-      STILLFAIL_READER_PACKED: undefined,
-      STILLFAIL_READER_ENGINE: undefined,
-    }, async () => {
-      assert.equal(pionBinary(), pionStub);
-      const p = new PackedProgram();
-      try {
-        assert.equal((await p.ask<{ tag: string }>("table", {})).tag, "mb");
-      } finally {
-        await p.close();
-      }
-      assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "mb");
-    });
-
-    // 2. STILLFAIL_READER_PACKED=pion routes both PackedProgram and runPackedOnce to Pion.
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: pionStub,
-      STILLFAIL_READER_PACKED: "pion",
-      STILLFAIL_READER_ENGINE: undefined,
-    }, async () => {
-      const p = new PackedProgram();
-      try {
-        assert.equal((await p.ask<{ tag: string }>("table", {})).tag, "pion");
-      } finally {
-        await p.close();
-      }
-      assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "pion");
-    });
-
-    // 3. STILLFAIL_READER_ENGINE=pion routes both PackedProgram and runPackedOnce to Pion; explicit options.binary wins.
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: pionStub,
-      STILLFAIL_READER_PACKED: undefined,
-      STILLFAIL_READER_ENGINE: "pion",
-    }, async () => {
-      const p = new PackedProgram();
-      try {
-        assert.equal((await p.ask<{ tag: string }>("table", {})).tag, "pion");
-      } finally {
-        await p.close();
-      }
-      assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "pion");
-      const explicitP = new PackedProgram({ binary: explicitStub });
-      try {
-        assert.equal((await explicitP.ask<{ tag: string }>("table", {})).tag, "explicit");
-      } finally {
-        await explicitP.close();
-      }
-      assert.equal((await runPackedOnce<{ tag: string }>("table", {}, { binary: explicitStub })).tag, "explicit");
-    });
-
-    // 4. Missing Pion binary falls back safely to `mb` and logs deduped `pion-binary-missing` warning.
-    logs.length = 0;
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: missingBin,
-      STILLFAIL_READER_PACKED: "pion",
-      STILLFAIL_READER_ENGINE: undefined,
-    }, async () => {
-      assert.equal(pionBinary(), null);
-      assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "mb");
-      assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "mb");
-    });
-    const missingWarns = logs.filter(
-      (l) => l.level === "WARN" && l.at === "archive" && l.message === "reader engine fallback" && l.fields.reason === "pion-binary-missing",
-    );
-    assert.equal(missingWarns.length, 1, "expected exactly one deduped pion-binary-missing fallback warning");
-
-    // 5. `shadow` is strictly refused (`allowShadow: false`) and falls back safely to `mb`.
-    logs.length = 0;
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: pionStub,
-      STILLFAIL_READER_PACKED: "shadow",
-      STILLFAIL_READER_ENGINE: undefined,
-    }, async () => {
-      const p = new PackedProgram();
-      try {
-        assert.equal((await p.ask<{ tag: string }>("table", {})).tag, "mb");
-      } finally {
-        await p.close();
-      }
-      assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "mb");
-    });
-    const shadowWarns = logs.filter(
-      (l) => l.level === "WARN" && l.at === "archive" && l.message === "reader engine fallback" && l.fields.reason === "shadow-forbidden",
-    );
-    assert.equal(shadowWarns.length, 1, "expected exactly one deduped shadow-forbidden fallback warning");
-  } finally {
-    hearLines(null);
-  }
+  // 2. The station's reader runs both; an explicit options.binary wins over it.
+  await withEnv({ STILLFAIL_PION_READER: stationStub }, async () => {
+    const p = new PackedProgram();
+    try {
+      assert.equal((await p.ask<{ tag: string }>("table", {})).tag, "pion");
+    } finally {
+      await p.close();
+    }
+    assert.equal((await runPackedOnce<{ tag: string }>("table", {})).tag, "pion");
+    const explicitP = new PackedProgram({ binary: explicitStub });
+    try {
+      assert.equal((await explicitP.ask<{ tag: string }>("table", {})).tag, "explicit");
+    } finally {
+      await explicitP.close();
+    }
+    assert.equal((await runPackedOnce<{ tag: string }>("table", {}, { binary: explicitStub })).tag, "explicit");
+  });
 });
 
 test("malformed JSON and non-object stdout frames are isolated without uncaughtException or unhandledRejection", { skip: skipPosixStubs }, async () => {
@@ -260,7 +151,7 @@ test("malformed JSON and non-object stdout frames are isolated without uncaughtE
   }
 });
 
-test("real STILLFAIL_PION_READER binary E2E: ops, >16 MiB lines, and real mid-flight workspace.pack abort", async (t) => {
+test("stillfail-pion E2E: ops against the TS seek table, >16 MiB lines, and real mid-flight workspace.pack abort", async (t) => {
   const explicitEnv = pinnedPion();
   const realPion = pionBinary();
   if (explicitEnv) {
@@ -283,11 +174,7 @@ test("real STILLFAIL_PION_READER binary E2E: ops, >16 MiB lines, and real mid-fl
   const dest = join(dir, "dest");
   mkdirSync(dest);
 
-  await withEnv({
-    STILLFAIL_PION_READER: realPion,
-    STILLFAIL_READER_PACKED: "pion",
-    STILLFAIL_READER_ENGINE: undefined,
-  }, async () => {
+  await withEnv({ STILLFAIL_PION_READER: realPion }, async () => {
     const p = new PackedProgram({ shellDir: join(dir, "shell") });
     try {
       const tbl = await p.ask<{ table: string }>("table", { frames: [[10, 20], [30, 40]] });

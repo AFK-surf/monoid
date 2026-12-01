@@ -1,9 +1,5 @@
-// Tests for `share/memory-mb.ts` engine switching and real Pion `--builder memory` E2E:
-// - `mb` default (zero main-thread statSync / zero fallback warn even if STILLFAIL_PION_READER is missing)
-// - `pion` switch (`STILLFAIL_READER_MEMORY=pion` and `STILLFAIL_READER_ENGINE=pion`)
-// - `shadow` strictly refused for `memory` (`allowShadow: false`), both per-mode and global env, with deduplicated warn
-// - invalid engine value and missing Pion binary fallback to `mb` with deduplicated warning
-// - explicit `options.binary` always respected regardless of env
+// Tests for `share/memory-mb.ts` on `stillfail-pion --builder memory`:
+// - the station's reader found (and a missing one not kept missed), explicit `options.binary` always respected
 // - malformed stdout JSON / non-object / unmatched id / non-string error isolation
 // - real `STILLFAIL_PION_READER` binary end-to-end: tags, merge3, scan, decide, skillWrite/skillRead,
 //   trimIdle auto-restart, >16 MiB (17 MiB) valid request, lone surrogate rejection, and skillWrite safety hardening
@@ -95,181 +91,48 @@ rl.on("line", (line) => {
 });
 `;
 
-test("mb default, pion switch, shadow refusal, invalid value, deduplicated fallback warn, and explicit binary override", { skip: skipWinStubs }, async () => {
+test("MemoryProgram runs the station's reader: none here fails the ask naming it, one put there is found, and an explicit binary always wins", { skip: skipWinStubs }, async () => {
   const dir = freshDir();
   const shellDir = freshDir("memory-shell-");
-  const mbStub = makeStubBinary(dir, "stub-mb", tagResponderBody("from-mb"));
-  const pionStub = makeStubBinary(dir, "stub-pion", tagResponderBody("from-pion"));
+  const stationStub = makeStubBinary(dir, "stub-pion", tagResponderBody("from-pion"));
   const explicitStub = makeStubBinary(dir, "stub-explicit", tagResponderBody("from-explicit"));
-  const missingBin = join(dir, "no-such-stillfail-pion");
   const deferredPionPath = join(dir, "deferred-pion");
 
-  const logs: Line[] = [];
-  hearLines((l) => logs.push(l));
-  try {
-    // 1. Non-vacuous proof that default `mb` never calls `pionBinary()`:
-    //    `pionBinary()` caches negative explicit path lookups (`explicit:<path> -> null`).
-    //    Point `STILLFAIL_PION_READER` at `deferredPionPath` BEFORE it exists on disk, run default `mb`,
-    //    then create `deferredPionPath` and switch to `pion`: if default `mb` had probed `pionBinary()`,
-    //    the negative cache entry would force a fallback to `mb` instead of routing to `deferred-pion`.
-    logs.length = 0;
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: deferredPionPath,
-      STILLFAIL_READER_MEMORY: undefined,
-      STILLFAIL_READER_ENGINE: undefined,
-    }, async () => {
-      const p = new MemoryProgram(shellDir);
-      try {
-        assert.deepEqual((await p.ask("tags", { names: ["x"] })).tags, ["from-mb"]);
-        assert.deepEqual((await p.ask("tags", { names: [123n] as unknown as string[] })).tags, ["from-mb"]);
-      } finally {
-        await p.close();
-      }
-    });
-    assert.equal(
-      logs.filter((l) => l.at === "memory" && l.message === "reader engine fallback").length,
-      0,
-      "default mb must not probe pionBinary or emit fallback warnings",
-    );
-
-    // Create the previously-absent binary now; `pion` mode must find and run it (proving no negative cache entry was recorded).
+  // 1. Not there yet: the ask fails naming the reader, and the miss is not kept.
+  await withEnv({ STILLFAIL_PION_READER: deferredPionPath }, async () => {
+    const p = new MemoryProgram(shellDir);
+    try {
+      await assert.rejects(p.ask("tags", { names: ["x"] }), /stillfail-pion\) is not built here/);
+    } finally {
+      await p.close();
+    }
     const createdDeferred = makeStubBinary(dir, "deferred-pion", tagResponderBody("from-deferred-pion"));
     assert.equal(createdDeferred, deferredPionPath);
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: deferredPionPath,
-      STILLFAIL_READER_MEMORY: "pion",
-      STILLFAIL_READER_ENGINE: undefined,
-    }, async () => {
-      assert.equal(pionBinary(), deferredPionPath);
-      const p = new MemoryProgram(shellDir);
-      try {
-        assert.deepEqual((await p.ask("tags", { names: ["x"] })).tags, ["from-deferred-pion"]);
-      } finally {
-        await p.close();
-      }
-    });
-
-    // 2. STILLFAIL_READER_MEMORY=pion routes to Pion binary.
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: pionStub,
-      STILLFAIL_READER_MEMORY: "pion",
-      STILLFAIL_READER_ENGINE: undefined,
-    }, async () => {
-      const p = new MemoryProgram(shellDir);
-      try {
-        assert.deepEqual((await p.ask("tags", { names: ["x"] })).tags, ["from-pion"]);
-      } finally {
-        await p.close();
-      }
-    });
-
-    // 3. STILLFAIL_READER_ENGINE=pion also routes memory to Pion binary.
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: pionStub,
-      STILLFAIL_READER_MEMORY: undefined,
-      STILLFAIL_READER_ENGINE: "pion",
-    }, async () => {
-      const p = new MemoryProgram(shellDir);
-      try {
-        assert.deepEqual((await p.ask("tags", { names: ["x"] })).tags, ["from-pion"]);
-      } finally {
-        await p.close();
-      }
-    });
-
-    // 4. shadow is strictly forbidden for memory (both per-mode & global env) -> falls back to mb, deduplicated warn === 1.
-    logs.length = 0;
-    for (const envPair of [
-      { STILLFAIL_READER_MEMORY: "shadow", STILLFAIL_READER_ENGINE: undefined },
-      { STILLFAIL_READER_MEMORY: undefined, STILLFAIL_READER_ENGINE: "shadow" },
-    ]) {
-      await withEnv({
-        STILLFAIL_MB_READER: mbStub,
-        STILLFAIL_PION_READER: pionStub,
-        ...envPair,
-      }, async () => {
-        const p = new MemoryProgram(shellDir);
-        try {
-          assert.deepEqual((await p.ask("tags", { names: ["x"] })).tags, ["from-mb"]);
-        } finally {
-          await p.close();
-        }
-      });
+    assert.equal(pionBinary(), deferredPionPath);
+    const p2 = new MemoryProgram(shellDir);
+    try {
+      assert.deepEqual((await p2.ask("tags", { names: ["x"] })).tags, ["from-deferred-pion"]);
+      assert.deepEqual((await p2.ask("tags", { names: [123n] as unknown as string[] })).tags, ["from-deferred-pion"]);
+    } finally {
+      await p2.close();
     }
-    assert.equal(
-      logs.filter((l) => l.level === "WARN" && l.at === "memory" && l.message === "reader engine fallback" && l.fields.reason === "shadow-forbidden").length,
-      1,
-      "expected exactly 1 deduplicated shadow-forbidden fallback warning across two triggers",
-    );
+  });
 
-    // 5. Invalid engine value falls back to mb with deduplicated warning.
-    logs.length = 0;
-    for (let i = 0; i < 2; i++) {
-      await withEnv({
-        STILLFAIL_MB_READER: mbStub,
-        STILLFAIL_PION_READER: pionStub,
-        STILLFAIL_READER_MEMORY: "bogus-engine",
-        STILLFAIL_READER_ENGINE: undefined,
-      }, async () => {
-        const p = new MemoryProgram(shellDir);
-        try {
-          assert.deepEqual((await p.ask("tags", { names: ["x"] })).tags, ["from-mb"]);
-        } finally {
-          await p.close();
-        }
-      });
+  // 2. The station's reader runs it; an explicit options.binary wins over it.
+  await withEnv({ STILLFAIL_PION_READER: stationStub }, async () => {
+    const p = new MemoryProgram(shellDir);
+    try {
+      assert.deepEqual((await p.ask("tags", { names: ["x"] })).tags, ["from-pion"]);
+    } finally {
+      await p.close();
     }
-    assert.equal(
-      logs.filter((l) => l.level === "WARN" && l.at === "memory" && l.message === "reader engine fallback" && l.fields.reason === "invalid-value").length,
-      1,
-      "expected exactly 1 deduplicated invalid-value fallback warning",
-    );
-
-    // 6. Missing Pion binary safely falls back to mb and deduplicates warning across repeated starts.
-    logs.length = 0;
-    for (let i = 0; i < 2; i++) {
-      await withEnv({
-        STILLFAIL_MB_READER: mbStub,
-        STILLFAIL_PION_READER: missingBin,
-        STILLFAIL_READER_MEMORY: "pion",
-        STILLFAIL_READER_ENGINE: undefined,
-      }, async () => {
-        assert.equal(pionBinary(), null);
-        const p = new MemoryProgram(shellDir);
-        try {
-          assert.deepEqual((await p.ask("tags", { names: ["x"] })).tags, ["from-mb"]);
-        } finally {
-          await p.close();
-        }
-      });
+    const e = new MemoryProgram(shellDir, { binary: explicitStub });
+    try {
+      assert.deepEqual((await e.ask("tags", { names: ["x"] })).tags, ["from-explicit"]);
+    } finally {
+      await e.close();
     }
-    assert.equal(
-      logs.filter((l) => l.level === "WARN" && l.at === "memory" && l.message === "reader engine fallback" && l.fields.reason === "pion-binary-missing").length,
-      1,
-      "expected exactly 1 deduplicated pion-binary-missing fallback warning",
-    );
-
-    // 7. Explicit options.binary is always respected even when STILLFAIL_READER_MEMORY=pion.
-    await withEnv({
-      STILLFAIL_MB_READER: mbStub,
-      STILLFAIL_PION_READER: pionStub,
-      STILLFAIL_READER_MEMORY: "pion",
-      STILLFAIL_READER_ENGINE: "pion",
-    }, async () => {
-      const p = new MemoryProgram(shellDir, { binary: explicitStub });
-      try {
-        assert.deepEqual((await p.ask("tags", { names: ["x"] })).tags, ["from-explicit"]);
-      } finally {
-        await p.close();
-      }
-    });
-  } finally {
-    hearLines(null);
-  }
+  });
 });
 
 test("memory-mb isolates malformed JSON lines, non-object JSON frames, unmatched ids, and non-string errors", { skip: skipWinStubs }, async () => {
@@ -315,7 +178,7 @@ test("memory-mb isolates malformed JSON lines, non-object JSON frames, unmatched
   }
 });
 
-test("real STILLFAIL_PION_READER binary end-to-end pion mode: ops, >16 MiB line, skillWrite safety, and idle restart", async (t) => {
+test("stillfail-pion end-to-end: ops against the TS merge reference, >16 MiB line, skillWrite safety, and idle restart", async (t) => {
   const explicitEnv = pinnedPion();
   const realPion = pionBinary();
   if (explicitEnv) {
@@ -337,11 +200,7 @@ test("real STILLFAIL_PION_READER binary end-to-end pion mode: ops, >16 MiB line,
   const hex = (s: string | Buffer) => (typeof s === "string" ? Buffer.from(s, "utf8") : s).toString("hex");
   const b64 = (s: string | Buffer) => Buffer.from(s).toString("base64");
 
-  await withEnv({
-    STILLFAIL_PION_READER: realPion!,
-    STILLFAIL_READER_MEMORY: "pion",
-    STILLFAIL_READER_ENGINE: undefined,
-  }, async () => {
+  await withEnv({ STILLFAIL_PION_READER: realPion! }, async () => {
     const p = new MemoryProgram(shellDir);
     try {
       // 1. tags (including BigInt serialization compatibility) & merge3

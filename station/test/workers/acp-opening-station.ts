@@ -1,14 +1,13 @@
-// Run by w9-cross-engine-handover.test.ts in a process of its own: a station whose sessions' program is in the engine
-// it is given, left by its test with an ACP (Grok Build) process opening a session it had before (initialize answered
+// Run by sessions-handover.test.ts in a process of its own: a station, left by its test with an ACP (Grok Build) process opening a session it had before (initialize answered
 // and taken, session/load held), and then killed (SIGKILL), as a station crashes: no snapshot, nothing let go of, and
 // nothing of it left in the test's own process (its sessions' program, `AgentsHost`). Says on stdout, as one JSON line,
 // the session's key, its runner and its sessions' programs once it stands so, and waits to be killed.
-// argv: <data> <dump> <mb|pion>
+// argv: <data> <dump>
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GrokDriver } from "../../src/agents/grok.ts";
-import { registerSessionsReaderConfig, setSessionsSpawnObserverForTest } from "../../src/agents/mb-program.ts";
+import { setSessionsSpawnObserverForTest } from "../../src/agents/mb-program.ts";
 import { ackedOffset, findRunner, outFile, runnerId } from "../../src/agents/process.ts";
 import { hubConfig } from "../../src/sessions/config.ts";
 import { Hub } from "../../src/sessions/hub.ts";
@@ -19,17 +18,16 @@ import { chatTools } from "../../src/tools/chat.ts";
 import { openAgentsDoor } from "../../src/tools/http.ts";
 import { McpEndpoint } from "../../src/tools/mcp.ts";
 
-const [data, dump, engine] = process.argv.slice(2) as [string, string, "mb" | "pion"];
-/// The sessions' programs it spawned, by pid: of which engine, from which binary, a fallback or not, ready or not.
-const programs = new Map<number, { pid: number; engine: string; binary: string; fallback: boolean; ready: boolean }>();
+const [data, dump] = process.argv.slice(2) as [string, string];
+/// The sessions' programs it spawned, by pid: of which engine, from which binary, ready or not.
+const programs = new Map<number, { pid: number; engine: string; binary: string; ready: boolean }>();
 setSessionsSpawnObserverForTest((event) => {
   if (event.pid === null) return;
   const had = programs.get(event.pid);
-  if (!event.ready) programs.set(event.pid, { pid: event.pid, engine: event.engine, binary: event.binary, fallback: event.fallback, ready: had?.ready ?? false });
+  if (!event.ready) programs.set(event.pid, { pid: event.pid, engine: event.engine, binary: event.binary, ready: had?.ready ?? false });
   else if (had) had.ready = true;
-  else programs.set(event.pid, { pid: event.pid, engine: event.engine, binary: event.binary, fallback: event.fallback, ready: true });
+  else programs.set(event.pid, { pid: event.pid, engine: event.engine, binary: event.binary, ready: true });
 });
-registerSessionsReaderConfig(data, () => ({ readers: { sessions: engine } }));
 
 /// Real processes: looked at every 25 ms, giving up past `limitMs` (shorter than the parent's 30 s wait so a single
 /// stuck step fails inside this worker and names `what`).

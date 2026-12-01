@@ -1,435 +1,17 @@
-// Wave 5 Sub-Wave 5.1 Foundation gate tests (`W5-0`):
-// 1. All 10 `Permit` frame-interleaving boundary cases against real MoonBit `stillfail-reader --builder turn-counts`
-//    with explicit ordered stdout frame assertions.
-// 2. Zero-exception static SQLite lexical transaction guard across ALL `.pion` files in `pion/station/packages/`
-//    (only `sql_db.pion` is permitted to contain raw transaction SQL; `builder_loop.pion` and all `builders_*`
-//    packages must have zero violations).
+// Static guards over `pion/station/packages` (the reader program's source), each with counter-examples proving it
+// catches what it forbids:
+// - raw transaction SQL (`BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/`RELEASE`) anywhere in a SQLite-linked package but
+//   `sql_db.pion` (and the `sqlite_ffi` smoke helper);
+// - blocking shell operations and raw `host_shim` wait/call in `front`, `readops_*`, `reader_*` and `sessions_*`.
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { join, relative, resolve } from "node:path";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { pionBinary } from "../src/read/mb-reader.ts";
-import { addSessionTurns } from "../src/store/schema.ts";
-import { Store } from "../src/store/store.ts";
+import * as sharedScanner from "./pion-sqlite-tx-scanner.ts";
 
-const LINE_TIMEOUT_MS = 15_000;
-
-const tempDirs: string[] = [];
-after(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
-});
-
-function freshDir(prefix = "w5-foundation-"): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function forgetCounts(db: DatabaseSync): void {
-  db.exec(`
-    DROP TRIGGER IF EXISTS session_turns_add;
-    DROP TRIGGER IF EXISTS session_turns_drop;
-    DROP TRIGGER IF EXISTS session_turns_before_insert;
-    DROP TRIGGER IF EXISTS session_turns_move;
-    DROP TABLE IF EXISTS session_turns_guard;
-    DROP TABLE session_turns
-  `);
-}
-
-function seedTurnCountsDb(dir: string, label: string): { path: string; store: Store } {
-  const path = join(dir, `${label}.db`);
-  const store = Store.open(path, join(dir, `${label}-archive`));
-  for (const key of ["A", "B", "C", "empty"]) {
-    store.insertSession({
-      key,
-      connect: "ember",
-      runtime: "claude",
-      profile: "cc",
-      workspace: `/w/${key}`,
-      token: key,
-      createdAt: 1,
-      lastActiveAt: 1,
-    });
-  }
-  const put = store.db.prepare("INSERT INTO turns(rowid,id,session_key,kind,started_at) VALUES (?, ?, ?, 'input', ?)");
-  store.db.exec("BEGIN");
-  for (let n = 0; n < 300; n++) put.run(n + 1, `a-${n}`, "A", n + 1);
-  for (let n = 0; n < 5; n++) put.run(n + 1000, `b-${n}`, "B", n + 1);
-  for (let n = 0; n < 3; n++) put.run(n + 2000, `c-${n}`, "C", n + 1);
-  store.db.exec("COMMIT");
-  forgetCounts(store.db);
-  addSessionTurns(store.db);
-  store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  return { path, store };
-}
-
-function guardCount(db: DatabaseSync, session: string): number {
-  return (db.prepare("SELECT count(*) AS n FROM session_turns_guard WHERE session = ?").get(session) as { n: number }).n;
-}
-
-class RawLineProc {
-  readonly #child: ChildProcess;
-  readonly #lines: string[] = [];
-  readonly #waiters: Array<{ resolve: (line: string | null) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }> = [];
-  #carry: Buffer = Buffer.alloc(0);
-  #stderr = "";
-  #closed = false;
-  readonly #exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
-
-  constructor(binary: string, args: string[]) {
-    const child = spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    this.#child = child;
-    child.stdin!.on("error", () => {});
-    child.stderr!.on("data", (c: Buffer) => { this.#stderr += c.toString("utf8"); });
-    child.stdout!.on("data", (c: Buffer) => {
-      this.#carry = this.#carry.length === 0 ? c : Buffer.concat([this.#carry, c]);
-      for (let nl = this.#carry.indexOf(0x0a); nl >= 0; nl = this.#carry.indexOf(0x0a)) {
-        const line = this.#carry.subarray(0, nl).toString("utf8");
-        this.#carry = this.#carry.subarray(nl + 1);
-        const w = this.#waiters.shift();
-        if (w) {
-          clearTimeout(w.timer);
-          w.resolve(line);
-        } else {
-          this.#lines.push(line);
-        }
-      }
-    });
-    this.#exitPromise = new Promise((done) => {
-      child.on("close", (code, signal) => {
-        this.#closed = true;
-        for (const w of this.#waiters.splice(0)) {
-          clearTimeout(w.timer);
-          w.resolve(null);
-        }
-        done({ code, signal });
-      });
-    });
-  }
-
-  writeRaw(data: string | Buffer): void {
-    this.#child.stdin!.write(data);
-  }
-
-  endStdin(): void {
-    this.#child.stdin!.end();
-  }
-
-  nextLine(): Promise<string | null> {
-    if (this.#lines.length > 0) return Promise.resolve(this.#lines.shift()!);
-    if (this.#closed) return Promise.resolve(null);
-    return new Promise((resolveLine, rejectLine) => {
-      const timer = setTimeout(() => {
-        rejectLine(new Error(`timed out waiting for stdout line; stderr=${this.#stderr}`));
-      }, LINE_TIMEOUT_MS);
-      this.#waiters.push({ resolve: resolveLine, reject: rejectLine, timer });
-    });
-  }
-
-  async nextJson(): Promise<Record<string, unknown>> {
-    const line = await this.nextLine();
-    assert.notEqual(line, null, `expected JSON line, got EOF; stderr=${this.#stderr}`);
-    return JSON.parse(line!) as Record<string, unknown>;
-  }
-
-  async finish(): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-    this.#child.stdin!.end();
-    const res = await this.#exitPromise;
-    assert.equal(this.#lines.length, 0, `unexpected trailing stdout lines: ${JSON.stringify(this.#lines)}`);
-    assert.equal(this.#carry.length, 0, `unexpected trailing stdout bytes: ${this.#carry.toString("utf8")}`);
-    return res;
-  }
-
-  async kill(): Promise<void> {
-    if (this.#child.exitCode === null && this.#child.signalCode === null) this.#child.kill("SIGKILL");
-    await this.#exitPromise;
-  }
-}
-
-/// Helper: start an active scan on session A (creates a guard row in `session_turns_guard` and returns done=false).
-async function startActiveScanA(proc: RawLineProc, db: DatabaseSync): Promise<void> {
-  proc.writeRaw('{"session":"A"}\n');
-  assert.deepStrictEqual(await proc.nextJson(), { take: true });
-  proc.writeRaw('{"permit":true}\n');
-  assert.deepStrictEqual(await proc.nextJson(), { done: false });
-  assert.equal(guardCount(db, "A"), 1, "active scan on A must hold a guard row");
-}
-
-test("Permit interleaving boundaries (10 cases) against real MB stillfail-reader --builder turn-counts", async (t) => {
-  const realMb = pionBinary();
-  if (realMb === null) {
-    if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return;
-  }
-  const dir = freshDir("permit-mb-");
-
-  // Case 1: cancel(A) + ask(B) in same chunk + late grant -> A guard deleted, {"give":true}, then ONLY B answered.
-  {
-    const { path, store } = seedTurnCountsDb(dir, "case1");
-    const proc = new RawLineProc(realMb, ["--builder", "turn-counts", "--db", path]);
-    try {
-      await startActiveScanA(proc, store.db);
-      // Send cancel(A) and ask(B) together in one chunk before permit reply arrives.
-      proc.writeRaw('{"session":"A","cancel":true}\n{"session":"B"}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { take: true }, "case1: cancel(A) asks permit");
-      // Late grant for cancel(A)
-      proc.writeRaw('{"permit":true}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { give: true }, "case1: cancel(A) releases permit");
-      assert.equal(guardCount(store.db, "A"), 0, "case1: A guard must be deleted");
-      // Next frame is B asking for permit (no extra frame for cancel(A))
-      assert.deepStrictEqual(await proc.nextJson(), { take: true }, "case1: deferred B asks permit");
-      proc.writeRaw('{"permit":true}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { done: false }, "case1: B step 1");
-      const exit = await proc.finish();
-      assert.equal(exit.code, 0);
-    } finally {
-      await proc.kill();
-      store.close();
-    }
-  }
-
-  // Case 2: cancel(A) + ask(B) in same chunk + late deny -> A guard NOT deleted, NO {"give":true}, then B answered.
-  {
-    const { path, store } = seedTurnCountsDb(dir, "case2");
-    const proc = new RawLineProc(realMb, ["--builder", "turn-counts", "--db", path]);
-    try {
-      await startActiveScanA(proc, store.db);
-      proc.writeRaw('{"session":"A","cancel":true}\n{"session":"empty"}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { take: true }, "case2: cancel(A) asks permit");
-      proc.writeRaw('{"permit":false}\n');
-      // No {"give":true}; empty session needs no write and answers immediately.
-      assert.deepStrictEqual(await proc.nextJson(), { done: true }, "case2: deferred empty answered without give");
-      assert.equal(guardCount(store.db, "A"), 1, "case2: A guard must remain when denied");
-      const exit = await proc.finish();
-      assert.equal(exit.code, 0);
-    } finally {
-      await proc.kill();
-      store.close();
-    }
-  }
-
-  // Case 3: empty line "", malformed JSON "{bad", foreign object {"foo":1}, {"permit":"bad"},
-  //         and lone-surrogate permit {"permit":true,"note":"\uD800"} while stdin stays open ->
-  //         each consumes once and immediately rejects without hanging, followed by a valid request answered cleanly.
-  //         Also verify 3-way fresh-scan guard creation: plain {"permit":true} -> guard=1,
-  //         lone surrogate {"permit":true,"note":"\uD800"} -> guard=0, valid pair {"permit":true,"note":"\uD83D\uDE80"} -> guard=1.
-  for (const badReply of ["", "{bad", '{"foo":1}', '{"permit":"bad"}', '{"permit":true,"note":"\\uD800"}']) {
-    const { path, store } = seedTurnCountsDb(dir, `case3-${badReply.replace(/[^a-z0-9]/gi, "_")}`);
-    const proc = new RawLineProc(realMb, ["--builder", "turn-counts", "--db", path]);
-    try {
-      await startActiveScanA(proc, store.db);
-      proc.writeRaw('{"session":"A","cancel":true}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { take: true });
-      proc.writeRaw(`${badReply}\n{"session":"empty"}\n`);
-      // Immediately rejects permit without closing stdin, emits no give and no extra error frame, then answers empty.
-      assert.deepStrictEqual(
-        await proc.nextJson(),
-        { done: true },
-        `case3(${JSON.stringify(badReply)}): rejected immediately and next ask answered cleanly`,
-      );
-      assert.equal(guardCount(store.db, "A"), 1, `case3(${JSON.stringify(badReply)}): guard untouched`);
-      const exit = await proc.finish();
-      assert.equal(exit.code, 0);
-    } finally {
-      await proc.kill();
-      store.close();
-    }
-  }
-  for (const [label, reply, wantGuards] of [
-    ["plain", '{"permit":true}', 1],
-    ["lone-surrogate", '{"permit":true,"note":"\\uD800"}', 0],
-    ["valid-surrogate-pair", '{"permit":true,"note":"\\uD83D\\uDE80"}', 1],
-  ] as const) {
-    const { path, store } = seedTurnCountsDb(dir, `case3-surrogate-${label}`);
-    const proc = new RawLineProc(realMb, ["--builder", "turn-counts", "--db", path]);
-    try {
-      proc.writeRaw('{"session":"A"}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { take: true });
-      proc.writeRaw(`${reply}\n`);
-      assert.deepStrictEqual(await proc.nextJson(), { done: false });
-      assert.equal(guardCount(store.db, "A"), wantGuards, `case3(${label}): expected guard count ${wantGuards}`);
-      const exit = await proc.finish();
-      assert.equal(exit.code, 0);
-    } finally {
-      await proc.kill();
-      store.close();
-    }
-  }
-
-  // Case 4: mode-keyed invalid request ({"session":null}) interleaved after cancel(A) while waiting for permit ->
-  //         deferred into FIFO, late {"permit":true} still grants & deletes A guard, then main loop replies invalid.
-  {
-    const { path, store } = seedTurnCountsDb(dir, "case4");
-    const proc = new RawLineProc(realMb, ["--builder", "turn-counts", "--db", path]);
-    try {
-      await startActiveScanA(proc, store.db);
-      proc.writeRaw('{"session":"A","cancel":true}\n{"session":null}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { take: true });
-      proc.writeRaw('{"permit":true}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { give: true }, "case4: cancel(A) gives permit");
-      assert.equal(guardCount(store.db, "A"), 0, "case4: A guard deleted");
-      const invalid = await proc.nextJson();
-      assert.equal(invalid.done, false);
-      assert.equal(invalid.error, "invalid old turn counts preparation request");
-      const exit = await proc.finish();
-      assert.equal(exit.code, 0);
-    } finally {
-      await proc.kill();
-      store.close();
-    }
-  }
-
-  // Case 5: cancel(A) + complete ask(B) + EOF without permit reply -> take denied, no give, B drained and answered
-  //         (B needs write -> take() returns false due to eof without emitting {"take":true}, emits {"done":false}).
-  {
-    const { path, store } = seedTurnCountsDb(dir, "case5");
-    const proc = new RawLineProc(realMb, ["--builder", "turn-counts", "--db", path]);
-    try {
-      await startActiveScanA(proc, store.db);
-      proc.writeRaw('{"session":"A","cancel":true}\n{"session":"B"}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { take: true }, "case5: cancel(A) asks permit");
-      proc.endStdin();
-      // EOF denies cancel(A) without emitting give; main loop drains deferred B; B's take() sees eof=true and returns false immediately.
-      assert.deepStrictEqual(await proc.nextJson(), { done: false }, "case5: deferred B drained after EOF");
-      assert.equal(await proc.nextLine(), null, "case5: clean EOF after draining B");
-      const exit = await proc.finish();
-      assert.equal(exit.code, 0);
-    } finally {
-      await proc.kill();
-      store.close();
-    }
-  }
-
-  // Cases 7, 8, 9, 10 (Note: repeat take while holding is verified in Pion `builders_core_test.pion`,
-  // since MB `turns.step` calls `may_write` at most once per step):
-  // - Case 7: cancel with no active scan -> emits nothing (no take, no response)
-  // - Case 8: cancel with active scan -> emits no business answer (only take + give)
-  // - Case 9: same chunk {"permit":true}\n<ask(empty)>\n -> permit consumed, empty processed
-  // - Case 10: cross-chunk line assembly + EOF trailing half-line discarded
-  {
-    const { path, store } = seedTurnCountsDb(dir, "case7_10");
-    const proc = new RawLineProc(realMb, ["--builder", "turn-counts", "--db", path]);
-    try {
-      // Case 7: cancel with no active scan -> no take, no output; followed by empty ask -> only {"done":true}
-      proc.writeRaw('{"session":"nonexistent","cancel":true}\n{"session":"empty"}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { done: true }, "case7: cancel without scan emits nothing");
-
-      // Case 8 + 9: start A, cancel A, reply permit+ask(empty) in SAME chunk
-      await startActiveScanA(proc, store.db);
-      proc.writeRaw('{"session":"A","cancel":true}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { take: true });
-      proc.writeRaw('{"permit":true}\n{"session":"empty"}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { give: true }, "case8/9: cancel gives permit, no business reply");
-      assert.deepStrictEqual(await proc.nextJson(), { done: true }, "case9: ask in same chunk after permit answered");
-
-      // Case 10: cross-chunk line assembly + trailing half-line at EOF discarded
-      proc.writeRaw('{"ses');
-      proc.writeRaw('sion":"empty"}\n{"session":"half-line-no-nl"');
-      assert.deepStrictEqual(await proc.nextJson(), { done: true }, "case10: cross-chunk line assembled");
-      proc.endStdin();
-      assert.equal(await proc.nextLine(), null, "case10: trailing half-line discarded on EOF");
-      const exit = await proc.finish();
-      assert.equal(exit.code, 0);
-    } finally {
-      await proc.kill();
-      store.close();
-    }
-  }
-});
-
-function seedSaidDb(dir: string, label: string): { path: string; store: Store; longThread: number; readyThread: number } {
-  const path = join(dir, `${label}.db`);
-  const store = Store.open(path, join(dir, `${label}-archive`));
-  store.insertSession({
-    key: "s0",
-    connect: "ember",
-    runtime: "claude",
-    profile: "cc",
-    workspace: "/w/s0",
-    token: "s0",
-    createdAt: 1,
-    lastActiveAt: 1,
-  });
-  const longThread = store.openThread("ember", "CHAT", `${label}-long`, null, null).id;
-  const readyThread = store.openThread("ember", "CHAT", `${label}-ready`, null, null).id;
-  store.joinThread(longThread, "s0", "ember");
-  store.joinThread(readyThread, "s0", "ember");
-  const put = store.db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,ts,at) VALUES (?,?,'message',?,?,?,?)");
-  store.db.exec("BEGIN");
-  put.run(longThread, 1, "agent", "s0", "first-long", 1);
-  for (let n = 2; n <= 300; n++) put.run(longThread, n, "person", "me", `l-${n}`, n);
-  put.run(readyThread, 1, "agent", "s0", "first-ready", 1);
-  store.db.exec("COMMIT");
-  store.db.prepare("UPDATE thread_state SET said_other_known=0 WHERE thread=?").run(longThread);
-  store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  return { path, store, longThread, readyThread };
-}
-
-test("Permit classification on real MB stillfail-reader --builder said (empty/malformed/foreign immediate reject + mode-keyed null deferred)", async (t) => {
-  const realMb = pionBinary();
-  if (realMb === null) {
-    if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
-    t.skip("stillfail-reader not built here");
-    return;
-  }
-  const dir = freshDir("permit-said-mb-");
-
-  // 1. Empty line, bad JSON, foreign object {"foo":1} while stdin stays open -> immediate reject, no extra frame, readyThread answered.
-  for (const badReply of ["", "{bad", '{"foo":1}']) {
-    const { path, store, longThread, readyThread } = seedSaidDb(dir, `said-bad-${badReply.replace(/[^a-z0-9]/gi, "_")}`);
-    const proc = new RawLineProc(realMb, ["--builder", "said", "--db", path]);
-    try {
-      proc.writeRaw(`${JSON.stringify({ thread: longThread })}\n`);
-      assert.deepStrictEqual(await proc.nextJson(), { take: true });
-      proc.writeRaw('{"permit":true}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { done: false });
-
-      proc.writeRaw(`${JSON.stringify({ thread: longThread, cancel: true })}\n`);
-      assert.deepStrictEqual(await proc.nextJson(), { take: true });
-      proc.writeRaw(`${badReply}\n${JSON.stringify({ thread: readyThread })}\n`);
-      assert.deepStrictEqual(
-        await proc.nextJson(),
-        { done: true },
-        `said(${JSON.stringify(badReply)}): rejected immediately and readyThread answered cleanly`,
-      );
-      const exit = await proc.finish();
-      assert.equal(exit.code, 0);
-    } finally {
-      await proc.kill();
-      store.close();
-    }
-  }
-
-  // 2. Mode-keyed invalid request {"thread":null} interleaved after cancel -> deferred, permit still grants, main loop replies invalid.
-  {
-    const { path, store, longThread } = seedSaidDb(dir, "said-deferred-null");
-    const proc = new RawLineProc(realMb, ["--builder", "said", "--db", path]);
-    try {
-      proc.writeRaw(`${JSON.stringify({ thread: longThread })}\n`);
-      assert.deepStrictEqual(await proc.nextJson(), { take: true });
-      proc.writeRaw('{"permit":true}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { done: false });
-
-      proc.writeRaw(`${JSON.stringify({ thread: longThread, cancel: true })}\n{"thread":null}\n`);
-      assert.deepStrictEqual(await proc.nextJson(), { take: true });
-      proc.writeRaw('{"permit":true}\n');
-      assert.deepStrictEqual(await proc.nextJson(), { give: true }, "said: cancel gives permit");
-      const invalid = await proc.nextJson();
-      assert.equal(invalid.done, false);
-      assert.equal(invalid.error, "invalid sidebar said state preparation request");
-      const exit = await proc.finish();
-      assert.equal(exit.code, 0);
-    } finally {
-      await proc.kill();
-      store.close();
-    }
-  }
-});
+const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
 // ── Zero-exception static SQLite lexical transaction guard (only `sql_db.pion` allowed) ──
 
@@ -933,5 +515,227 @@ test("recursive zero-exception static SQLite transaction guard across ALL SQLite
       const hits = findRawTxControlViolations("builder_loop.pion", mutated);
       assert.equal(hits.length, 1, `in-body mutation ${stmt} in ${label} (builder_loop.pion) must be detected`);
     }
+  }
+});
+
+/// Strip `//` and `/* ... */` comments from Pion source while respecting `"..."` string literals
+/// (so URLs like `"https://example.com"` inside strings never truncate the rest of the line).
+function stripPionCommentsLexical(source: string): string {
+  let out = "";
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i]!;
+    if (ch === '"') {
+      // Blank string literal contents (preserving quotes & newlines) so test titles/URLs
+      // neither truncate comments nor false-positive on identifier guards like `\bshell_sync\b`.
+      out += '"';
+      i++;
+      while (i < n) {
+        const c = source[i]!;
+        i++;
+        if (c === "\\" && i < n) {
+          if (source[i] === "\n") out += "\n";
+          i++;
+          continue;
+        }
+        if (c === "\n") out += "\n";
+        if (c === '"') {
+          out += '"';
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      while (i < n && source[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n") out += "\n";
+        i++;
+      }
+      if (i < n) i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function walkPionFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkPionFiles(full));
+    else if (entry.name.endsWith(".pion")) out.push(full);
+  }
+  return out;
+}
+
+function findForbiddenShellCalls(source: string, opts: { exemptHostTransportLive?: boolean } = {}): string[] {
+  const forbidden = [
+    /\bshell_call_wait\b/,
+    /\bshell_call_wait_with\b/,
+    /\bshell_sync\b/,
+    /\bread_bytes_range\b/,
+    /\bwrite_atomic\b/,
+    /\bhost_shim::wait\b/,
+    /\bhost_shim::shell_call\b/,
+    /\bbuilders_usage::(?:unpacked|read_from|packed_from|parts_of|anchor_at|first_line)\b/,
+  ];
+  const hostLiveExemptions = new Set([
+    "pub shell_sync : (String, String) -> String",
+    "wait: host_shim::wait,",
+    "shell_call: host_shim::shell_call,",
+    "shell_sync: host_shim::shell_sync,",
+    "shell_sync: fn(op : String, json : String) -> String {",
+    "pub fn SessionHost::shell_sync(",
+    "let raw = (self.transport.shell_sync)(op, base_codec::json_stringify(builders_core::normalize_json(args)))",
+  ]);
+  const stripped = stripPionCommentsLexical(source);
+  const hits: string[] = [];
+  const lines = stripped.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (opts.exemptHostTransportLive && hostLiveExemptions.has(line.trim())) continue;
+    for (const pat of forbidden) {
+      if (pat.test(line)) hits.push(`line ${i + 1}: ${pat}`);
+    }
+  }
+  return hits;
+}
+
+test("Static guard: recursive lexical scan forbids blocking shell ops & raw host_shim wait/call in front/readops_*/reader_*/sessions_*", () => {
+  // Lexical counter-example self-tests:
+  assert.ok(
+    findForbiddenShellCalls('let u = "https://example.com"; shell_call_wait(x)').length === 1,
+    "URL string literal before forbidden call must NOT hide the call",
+  );
+  assert.equal(findForbiddenShellCalls("// shell_call_wait(x)\n/* host_shim::wait(0) */\nlet ok = 1").length, 0);
+  assert.ok(findForbiddenShellCalls("let _ = shell_call_wait_with(c, op, j, None)").length === 1);
+  assert.ok(findForbiddenShellCalls("let _ = client.shell_sync(op, j)").length === 1);
+  assert.ok(findForbiddenShellCalls("let _ = SessionHost::shell_sync(host, op, j)").length === 1);
+  assert.ok(findForbiddenShellCalls("let _ = (self.transport.shell_sync)(op, j)").length === 1);
+  assert.ok(findForbiddenShellCalls("let _ = host_shim::wait(10)").length === 1);
+  assert.ok(findForbiddenShellCalls("let _ = host_shim::shell_call(id, op, j, None)").length === 1);
+  assert.ok(findForbiddenShellCalls("let _ = builders_usage::unpacked(sh, p)").length === 1);
+  assert.ok(findForbiddenShellCalls("let _ = builders_usage::read_from(sh, p, 0)").length === 1);
+
+  const pkgRoot = join(REPO_ROOT, "pion", "station", "packages");
+  const guardedPkgs = readdirSync(pkgRoot).filter(
+    (name) => name === "front" || name.startsWith("readops_") || name.startsWith("reader_") || name.startsWith("sessions_"),
+  );
+  assert.ok(guardedPkgs.includes("front"));
+  assert.ok(guardedPkgs.includes("readops_core"));
+  assert.ok(guardedPkgs.includes("reader_data"));
+  assert.ok(guardedPkgs.includes("reader_serve"));
+  assert.ok(guardedPkgs.includes("reader_sessions"));
+  assert.ok(guardedPkgs.includes("sessions_core"));
+  assert.ok(guardedPkgs.includes("sessions_actors"));
+  assert.ok(guardedPkgs.includes("sessions_jobs_live"));
+  assert.ok(guardedPkgs.includes("sessions_remote"));
+  assert.ok(guardedPkgs.includes("sessions_agents"));
+
+  // Negative mutation self-tests on real sessions_agents source (method, associated-fn, and fn-value call):
+  const agentsReal = readFileSync(join(pkgRoot, "sessions_agents", "src", "agents.pion"), "utf8");
+  assert.ok(
+    findForbiddenShellCalls(agentsReal + "\nlet _ = host.shell_sync(\"fs.meta\", j)\n").length >= 1,
+    "mutated sessions_agents source with .shell_sync( must be caught",
+  );
+  assert.ok(
+    findForbiddenShellCalls(agentsReal + "\nlet _ = SessionHost::shell_sync(host, \"fs.meta\", j)\n").length >= 1,
+    "mutated sessions_agents source with SessionHost::shell_sync( must be caught",
+  );
+  assert.ok(
+    findForbiddenShellCalls(agentsReal + "\nlet _ = (self.transport.shell_sync)(\"fs.meta\", j)\n").length >= 1,
+    "mutated sessions_agents source with (self.transport.shell_sync)( must be caught",
+  );
+
+  for (const pkg of guardedPkgs) {
+    const files = walkPionFiles(join(pkgRoot, pkg, "src"));
+    for (const fullPath of files) {
+      const rel = relative(pkgRoot, fullPath).replace(/\\/g, "/");
+      // `sessions_core/src/host.pion` is still scanned; only the 3 exact function-pointer bindings
+      // inside `HostTransport::live()` (`wait`, `shell_call`, `shell_sync`) are exempted.
+      const hits = findForbiddenShellCalls(readFileSync(fullPath, "utf8"), {
+        exemptHostTransportLive: rel === "sessions_core/src/host.pion",
+      });
+      assert.deepStrictEqual(hits, [], `Forbidden shell call in ${rel}`);
+    }
+  }
+});
+
+test("pion-sqlite-tx-scanner catches concatenated, interpolated and identifier tx SQL, throws on a missing dir, and finds none in sessions_actors", () => {
+  const concatHits = sharedScanner.findRawTxControlViolations("concat.pion", 'let _ = tx_db.exec("ROLL" + "BACK")');
+  assert.equal(concatHits.length, 1, `expected concatenated ROLLBACK violation, got: ${concatHits.join("; ")}`);
+  const multilineHits = sharedScanner.findRawTxControlViolations("multiline.pion", 'let _ = tx_db.exec("COM" +\n  "MIT")');
+  assert.equal(multilineHits.length, 1, `expected multiline COMMIT violation, got: ${multilineHits.join("; ")}`);
+  assert.equal(
+    sharedScanner.findRawTxControlViolations("method.pion", 'if method == "release" || method == "savepoint" { () }').length,
+    0,
+    "standalone release/savepoint method names without a following identifier must not false-positive",
+  );
+  for (const op of ["SAVEPOINT", "RELEASE"]) {
+    const source = `let _ = db.exec("${op} " + name)`;
+    assert.equal(
+      sharedScanner.findRawTxControlViolations("dynamic.pion", source).length,
+      1,
+      `dynamic ${op} concatenation must be caught`,
+    );
+  }
+  assert.equal(
+    sharedScanner.findRawTxControlViolations("interp.pion", 'let _ = db.exec("RELEASE \\{n}")').length,
+    1,
+    "RELEASE with Pion string interpolation must be caught",
+  );
+  assert.equal(
+    sharedScanner.findRawTxControlViolations("assign.pion", 'let op = "RELEASE"').length,
+    1,
+    "uppercase RELEASE assignment must be caught",
+  );
+  assert.equal(
+    sharedScanner.findRawTxControlViolations("multiline_rel.pion", 'let _ = db.exec("RELEASE"\n  + sp)').length,
+    1,
+    "multiline RELEASE + sp concatenation must be caught",
+  );
+  assert.equal(
+    sharedScanner.findRawTxControlViolations("sp1.pion", 'let _ = db.exec("RELEASE sp1")').length,
+    1,
+    "RELEASE <ident> must be caught",
+  );
+  assert.equal(
+    sharedScanner.findRawTxControlViolations("sp2.pion", 'let _ = db.exec("RELEASE \\"sp1\\"")').length,
+    1,
+    "RELEASE with double-quoted identifier must be caught",
+  );
+  assert.equal(
+    sharedScanner.findRawTxControlViolations("sp3.pion", 'let _ = db.exec("RELEASE [sp1]")').length,
+    1,
+    "RELEASE with bracketed identifier must be caught",
+  );
+  assert.equal(
+    sharedScanner.findRawTxControlViolations("sp4.pion", 'let _ = db.exec("SAVEPOINT sp1")').length,
+    1,
+    "SAVEPOINT <ident> must be caught",
+  );
+  assert.throws(
+    () => sharedScanner.scanPionDirForRawTxControl(join(tmpdir(), "definitely-nonexistent-pion-dir-w8-0")),
+    /does not exist/,
+  );
+
+  // The real `sessions_actors/src` scanned, and a mutation of a real copied file caught.
+  const actorsSrcDir = resolve(fileURLToPath(new URL("../../pion/station/packages/sessions_actors/src", import.meta.url)));
+  assert.deepEqual(sharedScanner.scanPionDirForRawTxControl(actorsSrcDir), []);
+  const mutDir = mkdtempSync(join(tmpdir(), "sf-w8-tx-mut-"));
+  const realStore = readFileSync(join(actorsSrcDir, "actor_store.pion"), "utf8");
+  writeFileSync(join(mutDir, "actor_store.pion"), realStore + '\nlet _ = db.exec("BEGIN IMMEDIATE")\n', "utf8");
+  try {
+    assert.ok(sharedScanner.scanPionDirForRawTxControl(mutDir).length >= 1, "mutated actor_store.pion with raw BEGIN IMMEDIATE must be caught");
+  } finally {
+    rmSync(mutDir, { recursive: true, force: true });
   }
 });

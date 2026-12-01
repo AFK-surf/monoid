@@ -1,35 +1,26 @@
-// Wave 8 W8-0 Foundation tests (100% event/promise-driven, zero `setTimeout` polling):
-// - `config.readers.sessions` selection & `STILLFAIL_READER_SESSIONS` > `config` > `STILLFAIL_READER_ENGINE` > `mb`
-// - MB + Pion dual-install cold-start pending buffering (`post`, `hold`, single spawn, ready telemetry)
-// - Pion-only cold-start (`pionBinary() === null`)
-// - Old Pion without `sessions` in `--version` `modes:` falls back to MB and records fallback exactly once
-// - `STILLFAIL_REQUIRE_PION_SESSIONS=1` refuses both sync fallback and async cold-probe old capability set (0 MB spawns, `user.exited(1)`)
-// - Concurrent two users on same `data` (actor+agent sharing vs dual-actor hub isolation with two distinct ready PIDs)
-// - `release()` during pending probe aborts cleanly with 0 spawned processes
-// - Real built `stillfail-pion --sessions 1 --data <tmp>` walking skeleton handshake (`ready`, `db:null`, `quiet`, EOF 0)
-// - Shared `pion-sqlite-tx-scanner.ts` concatenated raw-tx SQL detection & missing-directory throw
+// The `--sessions` program (`stillfail-pion --sessions`) and the station's side of it (100% event/promise-driven,
+// zero `setTimeout` polling):
+// - its handshake (`ready`, `{db:null}` answered `quiet`, EOF 0);
+// - `SessionsProgram`: one process per data dir for actors and agents, a second actors hub isolated, `kill()`;
+// - `ActorsProgram` / `AgentsHost`: cleanup RPCs to retired actors, deliveries settled across replacement and
+//   snapshots, steers, and session IDs that never collide across restarts.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   SessionsProgram,
   type ProgramUser,
   type SessionsSpawnEvent,
-  registerSessionsReaderConfig,
   sessionsBinaryAvailable,
   setSessionsSpawnObserverForTest,
 } from "../src/agents/mb-program.ts";
-import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest, setMbReaderBinaryOverrideForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
-import { setReaderModeImplementedForTest } from "../src/read/reader-select.ts";
-import { readerTelemetry } from "../src/read/reader-telemetry.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { ActorsProgram } from "../src/sessions/mb-actor.ts";
-import { findRawTxControlViolations, scanPionDirForRawTxControl } from "./pion-sqlite-tx-scanner.ts";
 
 const tempDirs: string[] = [];
 function makeTmp(prefix: string): string {
@@ -129,117 +120,17 @@ function createSpawnTracker() {
   };
 }
 
-test("W8-0: pion-sqlite-tx-scanner catches concatenated raw tx SQL and throws on missing dir", () => {
-  const concatHits = findRawTxControlViolations("concat.pion", 'let _ = tx_db.exec("ROLL" + "BACK")');
-  assert.equal(concatHits.length, 1, `expected concatenated ROLLBACK violation, got: ${concatHits.join("; ")}`);
-  const multilineHits = findRawTxControlViolations("multiline.pion", 'let _ = tx_db.exec("COM" +\n  "MIT")');
-  assert.equal(multilineHits.length, 1, `expected multiline COMMIT violation, got: ${multilineHits.join("; ")}`);
-  assert.equal(
-    findRawTxControlViolations("method.pion", 'if method == "release" || method == "savepoint" { () }').length,
-    0,
-    "standalone release/savepoint method names without a following identifier must not false-positive",
-  );
-  for (const op of ["SAVEPOINT", "RELEASE"]) {
-    const source = `let _ = db.exec("${op} " + name)`;
-    assert.equal(
-      findRawTxControlViolations("dynamic.pion", source).length,
-      1,
-      `dynamic ${op} concatenation must be caught`,
-    );
-  }
-  assert.equal(
-    findRawTxControlViolations("interp.pion", 'let _ = db.exec("RELEASE \\{n}")').length,
-    1,
-    "RELEASE with Pion string interpolation must be caught",
-  );
-  assert.equal(
-    findRawTxControlViolations("assign.pion", 'let op = "RELEASE"').length,
-    1,
-    "uppercase RELEASE assignment must be caught",
-  );
-  assert.equal(
-    findRawTxControlViolations("multiline_rel.pion", 'let _ = db.exec("RELEASE"\n  + sp)').length,
-    1,
-    "multiline RELEASE + sp concatenation must be caught",
-  );
-  assert.equal(
-    findRawTxControlViolations("sp1.pion", 'let _ = db.exec("RELEASE sp1")').length,
-    1,
-    "RELEASE <ident> must be caught",
-  );
-  assert.equal(
-    findRawTxControlViolations("sp2.pion", 'let _ = db.exec("RELEASE \\"sp1\\"")').length,
-    1,
-    "RELEASE with double-quoted identifier must be caught",
-  );
-  assert.equal(
-    findRawTxControlViolations("sp3.pion", 'let _ = db.exec("RELEASE [sp1]")').length,
-    1,
-    "RELEASE with bracketed identifier must be caught",
-  );
-  assert.equal(
-    findRawTxControlViolations("sp4.pion", 'let _ = db.exec("SAVEPOINT sp1")').length,
-    1,
-    "SAVEPOINT <ident> must be caught",
-  );
-  assert.throws(
-    () => scanPionDirForRawTxControl(join(tmpdir(), "definitely-nonexistent-pion-dir-w8-0")),
-    /does not exist/,
-  );
-
-  // W8-F: scan real `sessions_actors/src` + negative mutation check on a real copied file.
-  const actorsSrcDir = resolve(fileURLToPath(new URL("../../pion/station/packages/sessions_actors/src", import.meta.url)));
-  assert.deepEqual(scanPionDirForRawTxControl(actorsSrcDir), []);
-  const mutDir = makeTmp("sf-w8-tx-mut-");
-  const realStore = readFileSync(join(actorsSrcDir, "actor_store.pion"), "utf8");
-  writeFileSync(join(mutDir, "actor_store.pion"), realStore + '\nlet _ = db.exec("BEGIN IMMEDIATE")\n', "utf8");
-  assert.ok(scanPionDirForRawTxControl(mutDir).length >= 1, "mutated actor_store.pion with raw BEGIN IMMEDIATE must be caught");
-});
-
-test("W8-0: STILLFAIL_REQUIRE_PION_SESSIONS=1 throws when Pion is unimplemented, fallback, or missing", () => {
-  resetReaderSelectionStateForTest();
-  const data = makeTmp("sf-w8-req-");
-  assert.throws(
-    () => SessionsProgram.of(data, true, { env: { STILLFAIL_REQUIRE_PION_SESSIONS: "1", STILLFAIL_READER_SESSIONS: "pion" }, pionImplemented: false }),
-    /STILLFAIL_REQUIRE_PION_SESSIONS=1/,
-  );
-  assert.throws(
-    () => SessionsProgram.of(data, true, { env: { STILLFAIL_REQUIRE_PION_SESSIONS: "1", STILLFAIL_READER_SESSIONS: "mb" }, pionImplemented: true }),
-    /STILLFAIL_REQUIRE_PION_SESSIONS=1/,
-  );
-  const prevPionEnv = process.env.STILLFAIL_PION_READER;
-  try {
-    process.env.STILLFAIL_PION_READER = join(data, "does-not-exist-pion");
-    resetReaderSelectionStateForTest();
-    assert.throws(
-      () => SessionsProgram.of(data, true, { env: { STILLFAIL_REQUIRE_PION_SESSIONS: "1", STILLFAIL_READER_SESSIONS: "pion" }, pionImplemented: true }),
-      /STILLFAIL_REQUIRE_PION_SESSIONS=1/,
-    );
-  } finally {
-    if (prevPionEnv === undefined) delete process.env.STILLFAIL_PION_READER;
-    else process.env.STILLFAIL_PION_READER = prevPionEnv;
-    resetReaderSelectionStateForTest();
-  }
-});
-
-const requireDualReader = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
-
 function requirePionOrSkip(t: { skip(msg?: string): void }): string | null {
   const pion = pionBinary();
   if (pion === null) {
-    if (requireDualReader) {
-      assert.fail("STILLFAIL_REQUIRE_DUAL_READER=1 requires stillfail-pion binary (STILLFAIL_PION_READER)");
-    }
-    t.skip("stillfail-pion binary not built");
+    if (process.env.CI) assert.fail("stillfail-pion is required in CI (native.ts run pion-reader)");
+    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
     return null;
-  }
-  if (requireDualReader && pionBinary() === null) {
-    assert.fail("STILLFAIL_REQUIRE_DUAL_READER=1 requires MoonBit stillfail-reader binary (STILLFAIL_MB_READER)");
   }
   return pion;
 }
 
-test("W8-0: real stillfail-pion --sessions walking skeleton handshake (ready, db:null zero stderr, quiet, EOF 0)", async (t) => {
+test("stillfail-pion --sessions handshake: ready, {db:null} answered quiet with no stderr, EOF ends 0", async (t) => {
   const pion = requirePionOrSkip(t);
   if (pion === null) return;
   const data = makeTmp("sf-w8-skel-");
@@ -267,106 +158,32 @@ test("W8-0: real stillfail-pion --sessions walking skeleton handshake (ready, db
   assert.equal(stderr, "");
 });
 
-test("W8-0: config.readers.sessions, env precedence, pending cold starts, dual-hub isolation, and require-pion async refusal", async (t) => {
+test("SessionsProgram on stillfail-pion: actors and agents of a data dir share one process, a second actors hub has its own, and kill() tells only the users still there when it ends", async (t) => {
   const pion = requirePionOrSkip(t);
   if (pion === null) return;
-
-  const restoreImpl = setReaderModeImplementedForTest("sessions", true);
   try {
-    // 1. MB+Pion dual-install pending cold start via config.readers.sessions
+    // 1. A first user's post is answered by one started program, its spawn and ready seen once each.
     resetReaderSelectionStateForTest();
-    readerTelemetry.resetForTest();
     const tracker1 = createSpawnTracker();
-
-    let resolveProbe1!: (modes: ReadonlySet<string> | null) => void;
-    setPionProbeRunnerForTest(() => new Promise((r) => { resolveProbe1 = r; }));
-
-    const data1 = makeTmp("sf-w8-dual-");
-    const unregister1 = registerSessionsReaderConfig(data1, () => ({ readers: { sessions: "pion" } }));
+    const data1 = makeTmp("sf-w8-one-");
+    assert.equal(sessionsBinaryAvailable(data1), true);
     const u1 = createUser(true);
     const prog1 = SessionsProgram.of(data1, true)!;
     assert.ok(prog1 !== null);
     prog1.use(u1.user);
     prog1.hold(u1.user, true);
     prog1.post({ db: null });
-    assert.equal(tracker1.events.length, 0, "must not spawn before pending probe resolves");
-
-    resolveProbe1(new Set(["footprint", "packed", "memory", "sessions"]));
     await u1.waitSaid((m) => m.quiet === true);
     assert.equal(tracker1.events.filter((e) => !e.ready).length, 1);
     assert.equal(tracker1.events.filter((e) => e.ready).length, 1);
     assert.equal(tracker1.events[0]!.engine, "pion");
-    assert.equal(tracker1.events[0]!.fallback, false);
+    assert.equal(tracker1.events[0]!.binary, pion);
     assert.ok(tracker1.events[0]!.pid !== null && tracker1.events[0]!.pid > 0);
     await prog1.release(u1.user);
-    unregister1();
 
-    // 2. Pion-only cold start (`pionBinary() === null`)
-    resetReaderSelectionStateForTest();
-    setMbReaderBinaryOverrideForTest(() => null);
-    let resolveProbe2!: (modes: ReadonlySet<string> | null) => void;
-    setPionProbeRunnerForTest(() => new Promise((r) => { resolveProbe2 = r; }));
-    const tracker2 = createSpawnTracker();
-
-    const data2 = makeTmp("sf-w8-piononly-");
-    const unregister2 = registerSessionsReaderConfig(data2, () => ({ readers: { sessions: "pion" } }));
-    assert.equal(sessionsBinaryAvailable(data2), true);
-    const u2 = createUser(true);
-    const prog2 = SessionsProgram.of(data2, true)!;
-    assert.ok(prog2 !== null);
-    prog2.use(u2.user);
-    prog2.post({ db: null });
-    resolveProbe2(new Set(["footprint", "packed", "memory", "sessions"]));
-    await u2.waitSaid((m) => m.quiet === true);
-    assert.equal(tracker2.events.filter((e) => e.ready && e.engine === "pion").length, 1);
-    await prog2.release(u2.user);
-    unregister2();
-
-    // 3. Release during pending probe -> 0 processes spawned (promise-driven, zero setTimeout)
-    resetReaderSelectionStateForTest();
-    let resolveProbe3!: (modes: ReadonlySet<string> | null) => void;
-    const probePromise3 = new Promise<ReadonlySet<string> | null>((r) => { resolveProbe3 = r; });
-    setPionProbeRunnerForTest(() => probePromise3);
-    const tracker3 = createSpawnTracker();
-
-    const data3 = makeTmp("sf-w8-relpend-");
-    const unregister3 = registerSessionsReaderConfig(data3, () => ({ readers: { sessions: "pion" } }));
-    const u3 = createUser(true);
-    const prog3 = SessionsProgram.of(data3, true)!;
-    prog3.use(u3.user);
-    prog3.post({ db: null });
-    await prog3.release(u3.user);
-    resolveProbe3(new Set(["footprint", "packed", "memory", "sessions"]));
-    await probePromise3;
-    await Promise.resolve();
-    await Promise.resolve();
-    assert.equal(tracker3.events.length, 0, "released pending SessionsProgram must spawn 0 processes");
-    unregister3();
-
-    // 4. STILLFAIL_REQUIRE_PION_SESSIONS=1 async cold probe returning old capability set -> refuses fallback, 0 MB spawns, notifies user.exited(1)
-    resetReaderSelectionStateForTest();
-    let resolveProbeReq!: (modes: ReadonlySet<string> | null) => void;
-    setPionProbeRunnerForTest(() => new Promise((r) => { resolveProbeReq = r; }));
-    const trackerReq = createSpawnTracker();
-    const dataReq = makeTmp("sf-w8-req-async-");
-    const uReq = createUser(true);
-    const progReq = SessionsProgram.of(dataReq, true, {
-      env: { STILLFAIL_REQUIRE_PION_SESSIONS: "1", STILLFAIL_READER_SESSIONS: "pion" },
-      pionImplemented: true,
-    })!;
-    progReq.use(uReq.user);
-    resolveProbeReq(new Set(["footprint", "packed", "memory"]));
-    const exitCodeReq = await uReq.waitExited();
-    assert.equal(exitCodeReq, 1, "async old-capability refusal must notify user.exited(1)");
-    assert.equal(trackerReq.events.length, 0, "STILLFAIL_REQUIRE_PION_SESSIONS=1 must spawn 0 MB fallback processes");
-    assert.equal(progReq.ended, true);
-
-    // 5. Concurrent sharing (actor + agent share 1 process) vs dual-actor isolation (2 distinct ready PIDs)
-    resetReaderSelectionStateForTest();
-    setPionProbeRunnerForTest(async () => new Set(["footprint", "packed", "memory", "sessions"]));
+    // 2. Concurrent sharing (actor + agent share 1 process) vs dual-actor isolation (2 distinct ready PIDs)
     const tracker4 = createSpawnTracker();
     const data4 = makeTmp("sf-w8-share-");
-    const unregister4 = registerSessionsReaderConfig(data4, () => ({ readers: { sessions: "pion" } }));
     const uActor1 = createUser(true);
     const uAgent1 = createUser(false);
     const uActor2 = createUser(true);
@@ -387,83 +204,31 @@ test("W8-0: config.readers.sessions, env precedence, pending cold starts, dual-h
     await pA1.release(uActor1.user);
     await pAg.release(uAgent1.user);
     await pA2.release(uActor2.user);
-    unregister4();
 
-    // 6. Old Pion without "sessions" falls back to MB and records fallback exactly once
-    if (pionBinary() !== null) {
-      resetReaderSelectionStateForTest();
-      readerTelemetry.resetForTest();
-      setPionProbeRunnerForTest(async () => new Set(["footprint", "packed", "memory"]));
-      const tracker5 = createSpawnTracker();
-
-      const data5 = makeTmp("sf-w8-oldpion-");
-      const u5 = createUser(true);
-      const prog5 = SessionsProgram.of(data5, true, {
-        env: { STILLFAIL_READER_SESSIONS: "pion" },
-        pionImplemented: true,
-      })!;
-      prog5.use(u5.user);
-      prog5.post({ db: null });
-      await u5.waitSaid((m) => m.quiet === true);
-      assert.equal(tracker5.events.filter((e) => !e.ready).length, 1);
-      assert.equal(tracker5.events[0]!.engine, "mb");
-      assert.equal(tracker5.events[0]!.fallback, true);
-      const summaries = readerTelemetry.flushWindow();
-      const pionSessions = summaries.find((s) => s.engine === "pion" && s.mode === "sessions");
-      assert.equal(pionSessions?.fallbacks, 1, "unsupported-mode fallback must be recorded exactly once");
-      await prog5.release(u5.user);
-    }
-
-    // 7. Env precedence: STILLFAIL_READER_SESSIONS=mb overrides config.readers.sessions=pion
-    if (pionBinary() !== null) {
-      resetReaderSelectionStateForTest();
-      const tracker6 = createSpawnTracker();
-      const data6 = makeTmp("sf-w8-prec-");
-      const u6 = createUser(true);
-      const prog6 = SessionsProgram.of(data6, true, {
-        config: { readers: { sessions: "pion" } },
-        env: { STILLFAIL_READER_SESSIONS: "mb", STILLFAIL_READER_ENGINE: "pion" },
-        pionImplemented: true,
-      })!;
-      prog6.use(u6.user);
-      prog6.post({ db: null });
-      await u6.waitSaid((m) => m.quiet === true);
-      assert.equal(tracker6.events[0]!.engine, "mb");
-      assert.equal(tracker6.events[0]!.fallback, false);
-      await prog6.release(u6.user);
-    }
-    // 8. Pending kill() + synchronous release(u1): 0 sync callbacks, microtask notifies only still-subscribed u2, 0 spawns
-    resetReaderSelectionStateForTest();
-    let resolveProbeKill!: (modes: ReadonlySet<string> | null) => void;
-    const probePromiseKill = new Promise<ReadonlySet<string> | null>((r) => { resolveProbeKill = r; });
-    setPionProbeRunnerForTest(() => probePromiseKill);
-    const trackerKill = createSpawnTracker();
-    const dataKill = makeTmp("sf-w8-killpend-");
-    const unregisterKill = registerSessionsReaderConfig(dataKill, () => ({ readers: { sessions: "pion" } }));
+    // 3. kill() + synchronous release(u1): nothing told synchronously; when the killed program ends, only the
+    // still-subscribed u2 is told, once.
+    const dataKill = makeTmp("sf-w8-kill-");
     let u1Exited = 0;
     let u2Exited = 0;
     let u2Code: number | null = null;
+    let u2Told!: () => void;
+    const u2Done = new Promise<void>((res) => { u2Told = res; });
     const u1Kill: ProgramUser = { actors: true, said: () => {}, exited: () => { u1Exited++; } };
-    const u2Kill: ProgramUser = { actors: false, said: () => {}, exited: (code) => { u2Exited++; u2Code = code; } };
+    const u2Kill: ProgramUser = { actors: false, said: () => {}, exited: (code) => { u2Exited++; u2Code = code; u2Told(); } };
     const progKill = SessionsProgram.of(dataKill, true)!;
     progKill.use(u1Kill);
     progKill.use(u2Kill);
     progKill.kill();
     void progKill.release(u1Kill);
-    // Synchronously 0 exit callbacks (deferred via queueMicrotask so process.on("exit") does not trigger process.exit(70)).
     assert.equal(u1Exited, 0, "u1 must not be notified synchronously");
     assert.equal(u2Exited, 0, "u2 must not be notified synchronously");
+    await u2Done;
     await Promise.resolve();
-    assert.equal(u1Exited, 0, "released u1 must receive 0 exited callbacks after microtask");
-    assert.equal(u2Exited, 1, "still-subscribed u2 must receive exactly 1 exited callback after microtask");
+    assert.equal(u1Exited, 0, "released u1 must receive 0 exited callbacks");
+    assert.equal(u2Exited, 1, "still-subscribed u2 must receive exactly 1 exited callback");
     assert.equal(u2Code, 1);
-    resolveProbeKill(new Set(["footprint", "packed", "memory", "sessions"]));
-    await probePromiseKill;
-    await Promise.resolve();
-    assert.equal(trackerKill.events.length, 0, "killed pending SessionsProgram must spawn 0 processes");
-    unregisterKill();
+    assert.equal(progKill.ended, true);
   } finally {
-    restoreImpl();
     setSessionsSpawnObserverForTest(null);
     resetReaderSelectionStateForTest();
   }
@@ -1433,70 +1198,6 @@ test("W8-F R3 P1: AgentsHost session IDs remain monotonic across SessionsProgram
     await host.close(driver);
     if (prev === undefined) delete process.env.STILLFAIL_READER_SESSIONS;
     else process.env.STILLFAIL_READER_SESSIONS = prev;
-    resetReaderSelectionStateForTest();
-  }
-});
-
-test("W8-F P1-3: pion --version probe settles to null on >64 KiB stdout and when a grandchild holds stdout open after direct child exits", async (t) => {
-  if (process.platform === "win32") {
-    t.skip("POSIX shebang fixture");
-    return;
-  }
-  const dir = makeTmp("sf-w8-probe-");
-  resetReaderSelectionStateForTest();
-
-  // (a) Over-limit stdout (>64 KiB) settles immediately to null (assert fixture actually ran!).
-  const ranFile = join(dir, "big-ran.flag");
-  const bigBin = join(dir, "big-stdout.mjs");
-  writeFileSync(
-    bigBin,
-    [
-      `#!${process.execPath}`,
-      `import { writeFileSync } from "node:fs";`,
-      `writeFileSync(${JSON.stringify(ranFile)}, "ran");`,
-      `process.stdout.write("x".repeat(80 * 1024));`,
-    ].join("\n") + "\n",
-    "utf8",
-  );
-  chmodSync(bigBin, 0o755);
-  const bigRes = await probePionSupportedModes(bigBin);
-  assert.equal(existsSync(ranFile), true, "big-stdout fixture must have actually executed");
-  assert.equal(bigRes, null, "probe output exceeding 64 KiB must settle to null");
-
-  // (b) Direct child exits 0 while a spawned grandchild keeps stdout pipe open ->
-  // must settle to null after timeout (never hang forever). Assert pidFile exists & clean up grandchild PID in finally.
-  const pidFile = join(dir, "grandchild.pid");
-  const holdBin = join(dir, "grandchild-stdout.mjs");
-  writeFileSync(
-    holdBin,
-    [
-      `#!${process.execPath}`,
-      `import { spawn } from "node:child_process";`,
-      `import { writeFileSync } from "node:fs";`,
-      `const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: ["ignore", 1, "ignore"], detached: true });`,
-      `writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid));`,
-      `gc.unref();`,
-      `process.exit(0);`,
-    ].join("\n") + "\n",
-    "utf8",
-  );
-  chmodSync(holdBin, 0o755);
-  let gcPid = 0;
-  try {
-    const holdRes = await probePionSupportedModes(holdBin);
-    assert.equal(existsSync(pidFile), true, "grandchild fixture must have written pidFile");
-    gcPid = Number(readFileSync(pidFile, "utf8").trim());
-    assert.ok(Number.isInteger(gcPid) && gcPid > 0, `expected valid grandchild PID, got ${gcPid}`);
-    assert.equal(holdRes, null, "probe with grandchild holding stdout open must time out and settle to null");
-  } finally {
-    if (gcPid <= 0 && existsSync(pidFile)) {
-      gcPid = Number(readFileSync(pidFile, "utf8").trim());
-    }
-    if (Number.isInteger(gcPid) && gcPid > 0) {
-      try {
-        process.kill(gcPid, "SIGKILL");
-      } catch {}
-    }
     resetReaderSelectionStateForTest();
   }
 });

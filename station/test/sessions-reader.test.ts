@@ -1,8 +1,8 @@
-// Wave 8 W8-F end-to-end dual-engine parity, real spawn verification, and crash-exit-70 recovery
-// for `--sessions` (`station/mb/src/reader` vs `pion/station/packages/reader_sessions`).
+// `stillfail-pion --sessions` (`pion/station/packages/reader_sessions`) end to end: its frames for a fixed transcript,
+// the station's real spawn of it, and the station's exit 70 when it is killed, then a clean restart.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -19,8 +19,7 @@ import { ActorsProgram } from "../src/sessions/mb-actor.ts";
 import { Store } from "../src/store/store.ts";
 
 const STATION_DIR = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
-const requirePion = process.env.STILLFAIL_REQUIRE_PION_SESSIONS === "1";
+const required = Boolean(process.env.CI);
 
 const tmpDirs: string[] = [];
 const liveChildren = new Set<ChildProcessWithoutNullStreams>();
@@ -161,46 +160,36 @@ async function runProtocolTranscript(binary: string, dataDir: string, dbPath: st
   }
 }
 
-test("W8-F dual-snapshot parity: MB and Pion --sessions produce 0-diff on 65-line chunk, Codex replay, and cross-db Agents survival", async (t) => {
+test("--sessions frames: ready, quiet on each db (seen counted from it), a 65-line chunk answered in order, a Codex replay kept across the db's rotation", async (t) => {
   const pion = pionBinary();
-  const mb = pionBinary();
-  if (pion === null || mb === null) {
-    if (requireDual) {
-      assert.fail(`STILLFAIL_REQUIRE_DUAL_READER=1 requires both binaries (pion=${pion}, mb=${mb})`);
-    }
-    t.skip(`dual-engine binaries unavailable (pion=${pion !== null}, mb=${mb !== null})`);
+  if (pion === null) {
+    if (required) assert.fail("stillfail-pion is required in CI");
+    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
-  // Create initial SQLite snapshot, then clone into two isolated directories.
-  const seedDir = makeTmp("sf-w8f-seed-");
-  const seedStore = Store.open(join(seedDir, "stillfail.db"));
-  seedStore.close();
+  const dir = makeTmp("sf-w8f-frames-");
+  Store.open(join(dir, "stillfail.db")).close();
+  const res = await runProtocolTranscript(pion, dir, join(dir, "stillfail.db"));
 
-  const dirMb = makeTmp("sf-w8f-mb-");
-  const dirPion = makeTmp("sf-w8f-pion-");
-  cpSync(seedDir, dirMb, { recursive: true });
-  cpSync(seedDir, dirPion, { recursive: true });
-
-  const [resMb, resPion] = await Promise.all([
-    runProtocolTranscript(mb, dirMb, join(dirMb, "stillfail.db")),
-    runProtocolTranscript(pion, dirPion, join(dirPion, "stillfail.db")),
+  assert.equal(res.code, 0, `exited ${res.code}: ${res.stderr}`);
+  assert.equal(res.stderr, "", `unexpected stderr: ${res.stderr}`);
+  assert.deepEqual(res.frames, [
+    { ready: true },
+    { quiet: true, active: 0, seen: 1 },
+    // (the db rotated: seen counted again from it)
+    { quiet: true, active: 0, seen: 1 },
+    ...Array.from({ length: 65 }, (_, i) => ({ quiet: true, active: 0, seen: i + 2 })),
+    { frozen: 9, states: {} },
+    { replayed: 7, live: { "thread-a": { open: ["step-1"], phase: "working" } } },
   ]);
-
-  assert.equal(resMb.code, 0, `MB exited ${resMb.code}: ${resMb.stderr}`);
-  assert.equal(resPion.code, 0, `Pion exited ${resPion.code}: ${resPion.stderr}`);
-  assert.equal(resMb.stderr, "", `MB unexpected stderr: ${resMb.stderr}`);
-  assert.equal(resPion.stderr, "", `Pion unexpected stderr: ${resPion.stderr}`);
-  assert.deepEqual(resPion.frames, resMb.frames, "Pion --sessions frames must match MB 0-diff");
 });
 
-test("W8-F real spawn observation: STILLFAIL_READER_SESSIONS=pion + STILLFAIL_REQUIRE_PION_SESSIONS=1 spawns verified stillfail-pion PID with 0 MB fallback", async (t) => {
+test("ActorsProgram.open spawns the station's stillfail-pion, and AgentsHost shares it", async (t) => {
   const pion = pionBinary();
   if (pion === null) {
-    if (requirePion || requireDual) {
-      assert.fail("stillfail-pion binary required");
-    }
-    t.skip("stillfail-pion binary not built");
+    if (required) assert.fail("stillfail-pion is required in CI");
+    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -217,22 +206,17 @@ test("W8-F real spawn observation: STILLFAIL_READER_SESSIONS=pion + STILLFAIL_RE
     if (ev.ready) resolveReady();
   });
 
-  const prevEngine = process.env.STILLFAIL_READER_SESSIONS;
-  const prevReq = process.env.STILLFAIL_REQUIRE_PION_SESSIONS;
-  process.env.STILLFAIL_READER_SESSIONS = "pion";
-  process.env.STILLFAIL_REQUIRE_PION_SESSIONS = "1";
-
   let program: ActorsProgram | null = null;
   try {
     program = ActorsProgram.open(dataDir, Effect.runSync(Clock.clockWith(Effect.succeed)), store);
-    assert.ok(program !== null, "ActorsProgram.open must succeed under forced Pion");
+    assert.ok(program !== null, "ActorsProgram.open must succeed");
     await readySeen;
     assert.ok(events.length >= 1, "expected at least 1 sessions spawn event");
     assert.ok(
-      events.every((e) => e.engine === "pion" && e.fallback === false && e.pid !== null && e.pid > 0 && e.binary === pion),
-      `expected verified Pion spawn with 0 MB and 0 fallback, got: ${JSON.stringify(events)}`,
+      events.every((e) => e.engine === "pion" && e.pid !== null && e.pid > 0 && e.binary === pion),
+      `expected the station's stillfail-pion spawned, got: ${JSON.stringify(events)}`,
     );
-    // Verify AgentsHost shares the same Pion program and replay().close() works cleanly without leaking.
+    // AgentsHost shares the same program and replay().close() works cleanly without leaking.
     const agentsHost = AgentsHost.where(dataDir);
     const driver = {};
     agentsHost.use(driver);
@@ -244,21 +228,15 @@ test("W8-F real spawn observation: STILLFAIL_READER_SESSIONS=pion + STILLFAIL_RE
     setSessionsSpawnObserverForTest(null);
     if (program !== null) await program.close();
     store.close();
-    if (prevEngine === undefined) delete process.env.STILLFAIL_READER_SESSIONS;
-    else process.env.STILLFAIL_READER_SESSIONS = prevEngine;
-    if (prevReq === undefined) delete process.env.STILLFAIL_REQUIRE_PION_SESSIONS;
-    else process.env.STILLFAIL_REQUIRE_PION_SESSIONS = prevReq;
     resetReaderSelectionStateForTest();
   }
 });
 
-test("W8-F crash recovery: killing verified stillfail-pion PID causes ActorsProgram process exit 70 and clean restart recovery", async (t) => {
+test("crash recovery: killing the stillfail-pion --sessions PID makes the station's process exit 70, and it restarts cleanly", async (t) => {
   const pion = pionBinary();
   if (pion === null) {
-    if (requirePion || requireDual) {
-      assert.fail("stillfail-pion binary required");
-    }
-    t.skip("stillfail-pion binary not built");
+    if (required) assert.fail("stillfail-pion is required in CI");
+    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -277,7 +255,7 @@ let spawnedBinary = "";
 let resolveSpawn;
 const spawnSeen = new Promise((r) => { resolveSpawn = r; });
 setSessionsSpawnObserverForTest((ev) => {
-  if (ev.engine === "pion" && ev.fallback === false && ev.pid !== null && ev.pid > 0) {
+  if (ev.engine === "pion" && ev.pid !== null && ev.pid > 0) {
     spawnedPid = ev.pid;
     spawnedBinary = ev.binary;
     if (ev.ready) resolveSpawn();
@@ -313,8 +291,6 @@ if (mode === "kill") {
           TEST_DATA_DIR: dataDir,
           TEST_MODE: mode,
           STILLFAIL_PION_READER: pion,
-          STILLFAIL_READER_SESSIONS: "pion",
-          STILLFAIL_REQUIRE_PION_SESSIONS: "1",
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -331,14 +307,14 @@ if (mode === "kill") {
       child.once("close", (code) => resolveSub({ code, stdout, stderr }));
     });
 
-  // 1. Kill verified Pion PID -> TS ActorsProgram must exit with code 70.
+  // 1. Kill the program's PID -> the station's ActorsProgram must exit with code 70.
   const first = await runSub("kill");
-  assert.equal(first.code, 70, `expected ActorsProgram exit code 70 after SIGKILLing Pion PID, got ${first.code}; stdout=${first.stdout} stderr=${first.stderr}`);
+  assert.equal(first.code, 70, `expected ActorsProgram exit code 70 after SIGKILLing its program, got ${first.code}; stdout=${first.stdout} stderr=${first.stderr}`);
   const firstInfo = JSON.parse(first.stdout.trim().split("\n").pop()!);
   assert.equal(firstInfo.binary, pion);
   assert.ok(firstInfo.pid > 0);
 
-  // 2. Simulated runner keepalive restart: re-opening on the same DB succeeds cleanly with a fresh Pion PID.
+  // 2. Simulated runner keepalive restart: re-opening on the same DB succeeds cleanly with a fresh PID.
   const second = await runSub("recover");
   assert.equal(second.code, 0, `expected recovery restart exit 0, got ${second.code}; stdout=${second.stdout} stderr=${second.stderr}`);
   const secondInfo = JSON.parse(second.stdout.trim().split("\n").pop()!);
