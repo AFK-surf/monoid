@@ -210,11 +210,7 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
       return
     }
   }
-  let disk_runners = if open_turn_list.length() > 0 {
-    discover_live_runners(ctx.ops_fs, self.data_dir, self.sep)
-  } else {
-    []
-  }
+  let disk_runners = discover_live_runners(ctx.ops_fs, self.data_dir, self.sep)
   let live_cfg = ctx.cfg_raw
   let open_turn_keys : Map[String, Bool] = Map::new()
   let recovery_state : Array[Int] = [0, 0] // [pending_count, failed_count]
@@ -226,6 +222,40 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
       return
     }
     ready_emitted[0] = true
+    // Preserve idle session-owned runners on cold start (without blocking future `node.open` adoption
+    // via `claimed_runner_ids`), then end unowned orphan runners (Node `hub.ts::takeUp`/`endOrphans`).
+    self.preserved_idle_runner_ids.clear()
+    if disk_runners.length() > 0 {
+      match sdb.db.all("SELECT key, runtime FROM sessions WHERE archived_at IS NULL", []) {
+        Ok(srows) => {
+          for si in 0..<srows.length() {
+            let sk = match srows[si].get("key") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            let rt = match srows[si].get("runtime") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            match station_drivers::runtime_kind_from_str(rt) {
+              Some(rk) if rk != station_drivers::RuntimeKind::Codex && sk.length() > 0 => {
+                self.preserved_idle_runner_ids.set(station_drivers::runner_id(rk, sk), host_shim::now_ms())
+              }
+              _ => ()
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      for di in 0..<disk_runners.length() {
+        let dr = disk_runners[di]
+        if !station_drivers::is_terminal_runner(dr.id)
+        && !self.claimed_runner_ids.contains(dr.id)
+        && !self.preserved_idle_runner_ids.contains(dr.id) {
+          let _ = end_orphan_runner_os(self, dr, self.self_pid, ctx.ops_fs, self.data_dir, self.sep)
+        }
+      }
+    }
     self.phase = SessionsHostPhase::Ready
     ctx.log("[sessions-host] started in-process sessions host")
     let _ = self.kick_all_pending_deliveries(ctx, st)
@@ -939,4 +969,129 @@ pub fn RunnerStop::holds(self : RunnerStop, current_turn : Option[String]) -> Bo
 pub fn WholeSessionsHostBridge::runner_stop_clear(self : WholeSessionsHostBridge, stop : RunnerStop) -> Unit {
   stop.turn = None
   let _ = self.pending_stop_kills.remove(stop.key)
+}
+
+/// Gracefully terminate an unowned non-terminal orphan runner: send SIGTERM first and
+/// escalate to SIGKILL after 2s via `pending_stop_kills` (never blocking the main loop),
+/// re-verifying PID birth time before SIGKILL and cleaning up runner files afterward.
+fn end_orphan_runner_os(
+  bridge : WholeSessionsHostBridge,
+  info : station_drivers::RunnerInfo,
+  self_pid : Int,
+  ops_fs : station_ops::OpsFs,
+  data : String,
+  sep : String,
+) -> Bool {
+  if station_drivers::is_terminal_runner(info.id) || info.runner_pid <= 1 || info.runner_pid == self_pid {
+    return false
+  }
+  let kill_rc = station_sys::proc_kill(info.runner_pid, 0, false)
+  let os_start = if kill_rc == 0 { station_sys::proc_start_time_ms(info.runner_pid) } else { None }
+  match probe_runner_pid_status(info.runner_pid, info.started_at, kill_rc, os_start) {
+    RunnerPidStatus::Alive => {
+      if info.pgid > 1 && info.pgid != self_pid {
+        let _ = station_sys::proc_kill(info.pgid, station_sys::SIG_TERM, true)
+      }
+      if info.pid > 1 && info.pid != self_pid && info.pid != info.runner_pid {
+        let _ = station_sys::proc_kill(info.pid, station_sys::SIG_TERM, false)
+      }
+      let _ = station_sys::proc_kill(info.runner_pid, station_sys::SIG_TERM, false)
+      let stop_key = -info.runner_pid
+      bridge.pending_stop_kills.set(
+        stop_key,
+        PendingHandshake::{
+          deadline_ms: host_shim::now_ms() + 2000L,
+          on_timeout: fn() -> Unit {
+            let rc2 = station_sys::proc_kill(info.runner_pid, 0, false)
+            let start2 = if rc2 == 0 { station_sys::proc_start_time_ms(info.runner_pid) } else { None }
+            match probe_runner_pid_status(info.runner_pid, info.started_at, rc2, start2) {
+              RunnerPidStatus::Alive => {
+                if info.pgid > 1 && info.pgid != self_pid {
+                  let _ = station_sys::proc_kill(info.pgid, station_sys::SIG_KILL, true)
+                }
+                let _ = station_sys::proc_kill(info.runner_pid, station_sys::SIG_KILL, false)
+                let paths = station_drivers::RunnerPaths::for_id(data, info.id, sep)
+                paths.remove_with(fn(p : String, _s : Bool) -> Unit {
+                  let _ = (ops_fs.remove)(p)
+                })
+              }
+              RunnerPidStatus::ConfirmedDead => {
+                let paths = station_drivers::RunnerPaths::for_id(data, info.id, sep)
+                paths.remove_with(fn(p : String, _s : Bool) -> Unit {
+                  let _ = (ops_fs.remove)(p)
+                })
+              }
+              RunnerPidStatus::Unknown => ()
+            }
+          },
+        },
+      )
+      true
+    }
+    RunnerPidStatus::ConfirmedDead => true
+    RunnerPidStatus::Unknown => false
+  }
+}
+
+/// Default warm idle TTL (30 minutes, matching `station/src/sessions/config.ts` `warmMinutes`).
+pub let PRESERVED_IDLE_WARM_DEFAULT_MS : Int64 = 1800000L
+
+fn warm_ttl_ms_of_cfg(cfg_raw : base_codec::Json) -> Int64 {
+  match base_codec::json_get(cfg_raw, "warmMinutes") {
+    Some(base_codec::Json::Num(n, _)) => {
+      let ms = (n * 60000.0).to_int64()
+      if ms > 0L { ms } else { 0L }
+    }
+    _ => PRESERVED_IDLE_WARM_DEFAULT_MS
+  }
+}
+
+/// Remove startup-preserved idle runner entries older than `warm_ms` so upkeep reclaims them.
+pub fn expire_preserved_idle_runners(
+  preserved : Map[String, Int64],
+  now_mono_ms : Int64,
+  warm_ms : Int64,
+) -> Int {
+  let mut expired = 0
+  let keys = preserved.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match preserved.get(k) {
+      Some(kept_at) if warm_ms <= 0L || now_mono_ms - kept_at >= warm_ms => {
+        let _ = preserved.remove(k)
+        expired = expired + 1
+      }
+      _ => ()
+    }
+  }
+  expired
+}
+
+/// Periodic upkeep runner sweep: gated on `sessions_host.is_active()` (never before Ready
+/// or during handover freeze) and preserving both actively claimed and non-expired startup idle runners.
+fn sweep_whole_runners_os(ctx : DaemonCtx, st : WholeRuntimeState, wall_ms : Int64) -> Unit {
+  if !st.sessions_host.is_active() {
+    return ()
+  }
+  let _ = expire_preserved_idle_runners(
+    st.sessions_host.preserved_idle_runner_ids,
+    host_shim::now_ms(),
+    warm_ttl_ms_of_cfg(ctx.cfg_raw),
+  )
+  let _ = sweep_runners_dir_with(
+    ctx.ops_fs,
+    ctx.data,
+    ctx.sep,
+    wall_ms,
+    fn(fpath : String, expected_id : Option[String]) -> RunnerFileProbe {
+      probe_runner_file_os(ctx.ops_fs, fpath, expected_id)
+    },
+    fn(id : String) -> Bool {
+      st.sessions_host.claimed_runner_ids.contains(id)
+      || st.sessions_host.preserved_idle_runner_ids.contains(id)
+    },
+    fn(info : station_drivers::RunnerInfo) -> Bool {
+      end_orphan_runner_os(st.sessions_host, info, ctx.self_pid, ctx.ops_fs, ctx.data, ctx.sep)
+    },
+  )
 }

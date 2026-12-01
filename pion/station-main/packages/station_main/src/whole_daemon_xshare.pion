@@ -444,10 +444,7 @@ pub struct XshareHostedChatInfo {
 }
 
 fn xshare_str_arr_contains(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target { return true }
-  }
-  false
+  station_common::str_array_contains(xs, target)
 }
 
 /// Pure, testable inbound `xshare.*` / outside `describe` peer RPC handler (1:1 with Node `xshare/index.ts:546-660`).

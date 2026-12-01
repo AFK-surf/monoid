@@ -52,20 +52,6 @@ fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
   out
 }
 
-fn bytes_eq(a : Bytes, b : Bytes) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  let mut i = 0
-  while i < a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-    i = i + 1
-  }
-  true
-}
-
 fn bytes_prefix_eq(buf : Bytes, expected : Bytes) -> Bool {
   if buf.length() < expected.length() {
     return false
@@ -86,10 +72,6 @@ fn bytes_to_string_raw(b : Bytes) -> String {
 
 pub fn sha256_bytes(data : Bytes) -> Bytes {
   crypto::sha256(data)
-}
-
-pub fn sha256_hex_bytes(data : Bytes) -> String {
-  crypto::sha256_hex(data)
 }
 
 pub fn sha256_hex_str(s : String) -> String {
@@ -517,10 +499,6 @@ pub fn vault_crypto_with(
       record_sig_valid_with(sig, tag, text, verify_fn)
     },
   }
-}
-
-pub fn vault_crypto() -> vault::Crypto {
-  vault_crypto_with(None)
 }
 
 // ── High-level lock & form wrappers (1:1 with `shared/lock.ts` and `lock-form.ts`) ──

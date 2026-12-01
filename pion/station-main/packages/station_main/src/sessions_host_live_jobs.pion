@@ -498,6 +498,43 @@ pub fn build_jobs_up_rows(all : Array[station_jobs::JobRecord]) -> Array[base_co
   items
 }
 
+/// Append a job notice in memory and trim to `station_store::JOB_NOTICES_KEEP` (newest kept).
+pub fn append_job_notice_bounded(rec : station_jobs::JobRecord, at_ms : Int64, text : String) -> Unit {
+  rec.notices.push(station_jobs::JobNotice::{ at: at_ms, text: text })
+  let keep = station_store::JOB_NOTICES_KEEP
+  if rec.notices.length() > keep {
+    let drop_n = rec.notices.length() - keep
+    let kept : Array[station_jobs::JobNotice] = []
+    for i in drop_n..<rec.notices.length() {
+      kept.push(rec.notices[i])
+    }
+    rec.notices.clear()
+    for i in 0..<kept.length() {
+      rec.notices.push(kept[i])
+    }
+  }
+}
+
+/// Find the latest `running` or `exited` service holding `want_port`
+/// (1:1 with `station/src/store/rows.ts:854-858` `JOB_AT_PORT`).
+pub fn find_job_at_port(
+  all : Array[station_jobs::JobRecord],
+  want_port : Int,
+) -> Option[station_jobs::JobRecord] {
+  let mut best : Option[station_jobs::JobRecord] = None
+  for i in 0..<all.length() {
+    let j = all[i]
+    let st_s = job_state_to_str(j.state)
+    if j.port == Some(want_port) && (st_s == "running" || st_s == "exited") {
+      match best {
+        None => best = Some(j)
+        Some(prev) => if j.started_at > prev.started_at { best = Some(j) }
+      }
+    }
+  }
+  best
+}
+
 fn build_jobs_host_ports(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -601,7 +638,56 @@ fn build_jobs_host_ports(
         reply(Ok(base_codec::json_bool(count >= want)))
         return
       }
-      if op == "addJobNotice" || op == "forgetProcess" || op == "jobAtPort" || op == "jobByToken" {
+      if op == "addJobNotice" {
+        let jid = sh_arg_str(args, 0)
+        let txt = sh_arg_str(args, 1)
+        let at_ms = sh_arg_i64(args, 2, host_shim::wall_ms())
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            let _ = station_store::add_job_notice(sdb.db, jid, at_ms, txt)
+          }
+          Err(_) => ()
+        }
+        match st.core.agents.jobs.get(jid) {
+          Some(rec) => append_job_notice_bounded(rec, at_ms, txt)
+          None => ()
+        }
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "jobByToken" {
+        let tok = sh_arg_str(args, 0)
+        if tok.length() > 0 {
+          let all = st.core.agents.jobs.list(None)
+          for i in 0..<all.length() {
+            if all[i].token == tok {
+              reply(Ok(job_record_to_row_json(all[i])))
+              return
+            }
+          }
+        }
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "jobAtPort" {
+        let want_port = sh_arg_int(args, 0, 0)
+        match find_job_at_port(st.core.agents.jobs.list(None), want_port) {
+          Some(j) => reply(Ok(job_record_to_row_json(j)))
+          None => reply(Ok(base_codec::json_null()))
+        }
+        return
+      }
+      if op == "forgetProcess" {
+        let pgid = sh_arg_int(args, 0, 0)
+        if pgid > 0 {
+          match st.core.store.require_open() {
+            Ok(sdb) => match station_store::forget_process(sdb.db, pgid) {
+              Ok(true) => st.core.api.events.overview_changed("processes")
+              _ => ()
+            }
+            Err(_) => ()
+          }
+        }
         reply(Ok(base_codec::json_null()))
         return
       }
@@ -797,6 +883,7 @@ fn build_jobs_host_ports(
         Ok(_) => {
           let existed = st.core.agents.jobs.jobs.contains(job_id)
           st.core.agents.jobs.jobs.set(job_id, rec)
+          st.core.agents.jobs.token_to_job.set(tok, job_id)
           if !existed {
             st.core.agents.jobs.job_ids.push(job_id)
           }
