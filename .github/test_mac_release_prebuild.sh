@@ -53,6 +53,12 @@ set -eu
 [ "$MOON_HOME" = "$RUNNER_TOOL_CACHE/moon-ci" ]
 touch "$RUNNER_TEMP/app-built"
 [ ! -p "$RUNNER_TEMP/app-started" ] || printf 'started\n' > "$RUNNER_TEMP/app-started"
+printf '%s\n' "${MBC_PASS_WAIT_SECS:-}" > "$RUNNER_TEMP/pass-wait-secs"
+if [ "${FAIL_BEFORE_RELINK:-0}" = 1 ] && [ -f "$A/src/stillfail/core_engine.m" ] && [ -f "$A/_build/native/release/build/stillfail/stillfail/stillfail.exe" ] \
+  && [ ! "$A/src/stillfail/core_engine.m" -nt "$A/_build/native/release/build/stillfail/stillfail/stillfail.exe" ]; then
+  echo "simulated stale-stub ABI link failure" >&2
+  exit 8
+fi
 [ "${FAIL_APP:-0}" = 0 ] || exit 8
 [ "${SAY_NEWER:-0}" = 0 ] || echo "ld: warning: object file (x.o) was built for newer macOS version (15.0) than being linked (12.0)"
 # (the app, with libghostty-vt's calls unless NO_GHOSTTY: the app's mac.sh fails one without them;
@@ -151,9 +157,19 @@ echo 'shell two' > "$o/libstillfail_shell.a"
 build_relink 4
 relinked || { echo "the app was not linked again for the shell's archive changed" >&2; exit 1; }
 [ "$(cat "$exe.native-libs")" != "$second" ] || { echo "the mark did not follow the shell's archive" >&2; exit 1; }
-[ "$(wc -l < "$RUNNER_TEMP/apple-native-calls" | tr -d ' ')" = 4 ] || { echo 'the core native parts were made more than once a build' >&2; exit 1; }
+# When a native ABI change causes the first overlapped link to fail with a stale stub, mac.sh touches core_engine.m
+# after native-pending clears and retries once so the build recovers cleanly.
+echo 'engine three' > "$A/src/host/apple_core.mm"
+third=$(cat "$exe.native-libs")
+export FAIL_BEFORE_RELINK=1
+JOB_END=$(( $(date +%s) + 500 )) build_relink 5
+unset FAIL_BEFORE_RELINK
+relinked || { echo "a failed first link with changed native libs did not touch core_engine.m and retry" >&2; exit 1; }
+[ "$(cat "$exe.native-libs")" != "$third" ] || { echo "the mark did not update after ABI relink retry" >&2; exit 1; }
+[ "$(cat "$RUNNER_TEMP/pass-wait-secs")" -gt 400 ] || { echo "MBC_PASS_WAIT_SECS was not derived from JOB_END" >&2; exit 1; }
+[ "$(wc -l < "$RUNNER_TEMP/apple-native-calls" | tr -d ' ')" = 5 ] || { echo 'the core native parts were made more than once a build' >&2; exit 1; }
 export PATH=$saved_path
-unset A o exe saved_path first second
+unset A o exe saved_path first second third
 
 # No Moon build for this macOS restored (none, or another's): what was built for another goes, the marker is written,
 # the core built beside it is kept, and the app is built here all the same.

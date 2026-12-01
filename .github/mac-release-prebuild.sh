@@ -24,11 +24,12 @@ case "${1:-}" in
     export MBC_STORE_WAIT="$dir/store-pending"
     export MBC_PASS_WAIT="$dir/native-pending"
     export MBUI_NATIVE_PENDING="$dir/native-pending"
+    if [ -n "${JOB_END:-}" ]; then
+      _pass_secs=$((JOB_END - $(date +%s)))
+      if [ "$_pass_secs" -gt 180 ]; then export MBC_PASS_WAIT_SECS="$_pass_secs"; fi
+    fi
     nohup bash "$0" work > "$dir/log" 2>&1 < /dev/null &
     echo "$!" > "$dir/pid"
-    ;;
-  ready)
-    touch "$dir/ready"
     ;;
   store)
     rm -f "$dir/store-pending"
@@ -134,5 +135,5 @@ case "${1:-}" in
     fi
     touch "$dir/built"
     ;;
-  *) echo "usage: $0 start|ready|store|native|packages|wait|stop" >&2; exit 2 ;;
+  *) echo "usage: $0 start|store|native|packages|wait|stop" >&2; exit 2 ;;
 esac

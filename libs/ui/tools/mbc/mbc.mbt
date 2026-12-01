@@ -691,6 +691,21 @@ fn wait_for_pass() -> Unit {
 }
 
 ///|
+/// Pass-through calls that need restored core natives: all links, plus compiles referencing out/core headers/frameworks.
+/// Unrelated host/render C/ObjC stubs proceed immediately without occupying moon's worker slots while natives restore.
+fn pass_needs_gate(links : Bool, wargs : Array[Bytes]) -> Bool {
+  if links {
+    return true
+  }
+  for x in wargs {
+    if contains(x, b"out/core") || contains(x, b"out\\core") {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// The jobs, j at a time (the heaviest first): the objects of those that compiled. An object whose stamp says it
 /// is made of what it would be made of now is kept; with MBC_STORE, one another program made of the same is taken.
 /// Another program compiling the same unit at the same time (moon builds a module's tests side by side): its object
@@ -2427,7 +2442,9 @@ fn run_wrap(args : Array[String]) -> Int {
     }) ||
     cs.length() != 1
   if pass {
-    wait_for_pass()
+    if pass_needs_gate(links, wargs) {
+      wait_for_pass()
+    }
     if getenv("MBC_VERBOSE") is Some(_) {
       log("as is: \{str(join_words(whole, b" "))}")
     }

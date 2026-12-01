@@ -28,6 +28,25 @@ apple_native_libs_key() {
     done
   } | sha256_of
 }
+# Touch the native stub(s) and return 0 when an existing $exe needs relinking against the current Apple native libs;
+# return 1 when up to date. Shared between pre-build (non-overlapped) and post-build (MBUI_NATIVE_PENDING) paths.
+apple_relink_needed() {
+  local target_exe=$1 key=$2 need=0
+  [ -f "$target_exe" ] || return 1
+  if ! otool -L "$target_exe" 2>/dev/null | grep -qi hermes; then
+    need=1
+  elif [ -n "$key" ] && [ -f "$target_exe.native-libs" ]; then
+    [ "$(cat "$target_exe.native-libs")" = "$key" ] || need=1
+  elif [ "$A/out/core/aarch64-apple-darwin/libmbui_core.a" -nt "$target_exe" ]; then
+    need=1
+  fi
+  [ $need = 0 ] || touch "$A/src/$APP/core_engine.m"
+  if [ "$APP" = stillfail ] && ! nm "$target_exe" 2>/dev/null | grep -q ' _ghostty_terminal_new$'; then
+    [ ! -e "$A/src/$APP/terminal_ghostty.c" ] || touch "$A/src/$APP/terminal_ghostty.c"
+    need=1
+  fi
+  [ $need = 1 ]
+}
 [ "${1:-}" = login ] && export APP=coredemo
 if [ "${MBUI_CORE:-0}" != 0 ]; then export APP=coredemo; fi
 if [ $APP = coredemo ] || [ $APP = stillfail ]; then
@@ -135,26 +154,10 @@ EOF
         # (moon does not see the engine's archive nor the libraries linked beside it: an app linked before they changed has
         # its stub touched, so it is linked again. Told by what they are made of, kept beside the app ($exe.native-libs, in
         # CI's moon cache with it), not by mtimes: a fresh runner's engine is always newer than the app its cache restored,
-        # and moon's mbc and link ran again every run, 40-50 s; the engine's mtime only for an app with no such mark)
+        # and moon's mbc and link ran again every run, 40-50 s; the engine's mtime only for an app with no such mark.
+        # Likewise for libghostty-vt headers: an app without its calls has terminal_ghostty.c touched.)
         native_key=$(apple_native_libs_key)
-        if [ -f "$exe" ]; then
-          relink=0
-          if ! otool -L "$exe" 2>/dev/null | grep -qi hermes; then
-            relink=1
-          elif [ -n "$native_key" ] && [ -f "$exe.native-libs" ]; then
-            [ "$(cat "$exe.native-libs")" = "$native_key" ] || relink=1
-          elif [ "$A/out/core/aarch64-apple-darwin/libmbui_core.a" -nt "$exe" ]; then
-            relink=1
-          fi
-          [ $relink = 0 ] || touch "$A/src/$APP/core_engine.m"
-        fi
-        # (nor libghostty-vt's headers: src/stillfail/terminal_ghostty.c is its mark alone when they are not there, and moon
-        # compiles a stub again only when its mtime changes, which scripts/moon-mtimes.sh makes its content's, so one
-        # compiled so once would stay so in CI's moon cache. An app without the library's calls has the stub touched, so it
-        # is compiled again with them.)
-        if [ $APP = stillfail ] && [ -f "$exe" ] && ! nm "$exe" 2>/dev/null | grep -q ' _ghostty_terminal_new$'; then
-          touch "$A/src/$APP/terminal_ghostty.c"
-        fi
+        apple_relink_needed "$exe" "$native_key" || :
       fi
       # (MBUI_PACKAGES_PENDING: a file the caller takes away once its own pnpm install is over, its going waited for before
       # the bytecode's bundle installs the core's packages into the same store: the release's Mac job restored and
@@ -183,30 +186,18 @@ t0=$SECONDS
 bash "$MBUI_DIR/scripts/mac.sh" "$@"
 code=$?
 echo "mac.sh: the app built in $((SECONDS - t0)) s"
-if [ $code = 0 ] && [ -n "${MBUI_NATIVE_PENDING:-}" ]; then
-  "$MBUI_DIR/scripts/chk" logwait --gone "$MBUI_NATIVE_PENDING" --deadline 300 || code=1
-  if [ $code = 0 ] && [ -e "${MBUI_NATIVE_PENDING}.failed" ]; then
+if [ -n "${MBUI_NATIVE_PENDING:-}" ] && { [ $code = 0 ] || [ "$had_exe" = 1 ]; }; then
+  wait_code=0
+  "$MBUI_DIR/scripts/chk" logwait --gone "$MBUI_NATIVE_PENDING" --deadline "${MBC_PASS_WAIT_SECS:-300}" || wait_code=1
+  if [ $wait_code = 0 ] && [ -e "${MBUI_NATIVE_PENDING}.failed" ]; then
     echo "mac.sh: the core's native parts failed (${MBUI_NATIVE_PENDING}.failed)" >&2
-    code=1
+    wait_code=1
   fi
-  if [ $code = 0 ]; then
+  if [ $wait_code != 0 ]; then
+    code=1
+  else
     native_key=$(apple_native_libs_key)
-    relink=0
-    if [ "$had_exe" = 1 ] && [ -f "$exe" ]; then
-      if ! otool -L "$exe" 2>/dev/null | grep -qi hermes; then
-        relink=1
-      elif [ -n "$native_key" ] && [ -f "$exe.native-libs" ]; then
-        [ "$(cat "$exe.native-libs")" = "$native_key" ] || relink=1
-      elif [ "$A/out/core/aarch64-apple-darwin/libmbui_core.a" -nt "$exe" ]; then
-        relink=1
-      fi
-      [ $relink = 0 ] || touch "$A/src/$APP/core_engine.m"
-      if [ $APP = stillfail ] && ! nm "$exe" 2>/dev/null | grep -q ' _ghostty_terminal_new$'; then
-        [ ! -e "$A/src/$APP/terminal_ghostty.c" ] || touch "$A/src/$APP/terminal_ghostty.c"
-        relink=1
-      fi
-    fi
-    if [ $relink = 1 ]; then
+    if [ "$had_exe" = 1 ] && [ -f "$exe" ] && apple_relink_needed "$exe" "$native_key"; then
       t0=$SECONDS
       bash "$MBUI_DIR/scripts/mac.sh" "$@"
       code=$?
