@@ -108,9 +108,36 @@ decide() {
   [ -n "$station_paths_but" ] || { echo "scripts/plan.sh: no station_paths_but in scripts/check.sh" >&2; exit 1; }
   if has_but "$station_paths" "$station_paths_but" || has '^scripts/check\.sh$' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then station_tests=true; fi
   # The Pion station-host ELF CLI/lifecycle tests against reader + reader-harness (check-station-host in pipeline.yml,
-  # gated on natives + natives-harness so it never races MoonBit reader builds across workflows).
+  # gated on natives + natives-harness so it never races MoonBit reader builds across workflows). Read the path list
+  # from pion-station-main.yml so both stay in sync, and include station/mb/src/reader/** because the tests exercise
+  # the same-SHA reader binary.
   station_host=false
-  if has '^(pion/station-host/|pion/station/scripts/ensure-pionc\.sh$|station/test/(mb-admin-cli|mb-station-e2e)\.test\.ts$|station/test/mb-harness\.ts$|scripts/native\.ts$)' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then station_host=true; fi
+  if [ -z "${_station_host_paths:-}" ]; then
+    _station_host_paths=$(awk '
+      /^on:[[:space:]]*$/ { in_on=1; next }
+      in_on && /^[^[:space:]]/ { in_on=0 }
+      in_on && /^  push:[[:space:]]*$/ { in_push=1; next }
+      in_push && /^  [^[:space:]]/ { in_push=0; in_paths=0 }
+      in_push && /^    paths:[[:space:]]*$/ { in_paths=1; next }
+      in_paths && /^    [^[:space:]]/ { in_paths=0 }
+      in_paths && /^      -[[:space:]]+/ {
+        p=$0
+        sub(/^      -[[:space:]]+/, "", p)
+        sub(/[[:space:]]*#.*$/, "", p)
+        gsub(/^["'\'']|["'\'']$/, "", p)
+        gsub(/\./, "\\.", p)
+        gsub(/\*\*/, "\001", p)
+        gsub(/\*/, "[^/]*", p)
+        gsub(/\001/, ".*", p)
+        if (out != "") out = out "|"
+        out = out p
+      }
+      END { print out }
+    ' "$(dirname "${BASH_SOURCE[0]}")/../.github/workflows/pion-station-main.yml")
+    [ -n "$_station_host_paths" ] || { echo "scripts/plan.sh: no push paths in .github/workflows/pion-station-main.yml" >&2; exit 1; }
+    _station_host_paths="^(${_station_host_paths}|station/mb/src/reader/.*)\$"
+  fi
+  if has "$_station_host_paths" || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then station_host=true; fi
   # The core's tests (check-core: scripts/check.sh's core-tests, in slices on Linux runners): for a change to what
   # they read, as check.sh says it (its core_test_paths, read from there), to the check itself, or to CI's own files.
   core_tests=false
