@@ -276,16 +276,6 @@ fn entries_all_on_chain(
   true
 }
 
-fn rebuild_person_json_map(
-  entries : Array[(String, form::Json)],
-) -> Option[form::Json] {
-  if entries.length() == 0 {
-    None
-  } else {
-    Some(form::Json::Obj(entries))
-  }
-}
-
 fn person_chain_kept(chains : Array[(String, Array[form::Json])], genesis : String) -> Bool {
   for i in 0..<chains.length() {
     if chains[i].0 == genesis {
@@ -383,101 +373,21 @@ fn store_person_chain_and_save(
       None => ()
     }
   }
-  let prev_heard = cloud.person_chains_heard
-  let prev_aside = cloud.person_chains_aside
-
-  let heard_ws = person_heard_set_for(prev_heard, genesis)
-  let newly_heard = ws.length() > 0 && !sync_str_in(heard_ws, ws)
-  if !changed && !newly_heard {
-    return Ok(())
-  }
-
-  let next_chains : Array[(String, Array[form::Json])] = []
-  let kept_geneses : Map[String, Bool] = Map::new()
-  if changed {
-    for i in 0..<prev_chains.length() {
-      let (g, es) = prev_chains[i]
-      if g != genesis {
-        next_chains.push((g, es))
-        kept_geneses.set(g, true)
-      }
-    }
-    next_chains.push((genesis, kept.entries))
-    kept_geneses.set(genesis, true)
-  } else {
-    for i in 0..<prev_chains.length() {
-      let (g, es) = prev_chains[i]
-      next_chains.push((g, es))
-      kept_geneses.set(g, true)
-    }
-  }
-
-  // Build updated `heard` map first so eviction checks see `ws`.
-  let next_heard_entries : Array[(String, form::Json)] = []
-  match prev_heard {
-    Some(form::Json::Obj(fields)) => {
-      for i in 0..<fields.length() {
-        let (g, v) = fields[i]
-        if g != genesis && kept_geneses.contains(g) {
-          next_heard_entries.push((g, v))
-        }
-      }
-    }
-    _ => ()
-  }
-  let g_heard : Array[form::Json] = []
-  for i in 0..<heard_ws.length() {
-    g_heard.push(form::Json::Str(heard_ws[i]))
-  }
-  if newly_heard {
-    g_heard.push(form::Json::Str(ws))
-  }
-  if g_heard.length() > 0 && kept_geneses.contains(genesis) {
-    next_heard_entries.push((genesis, form::Json::Arr(g_heard)))
-  }
-
-  // Build updated `aside` map.
-  let next_aside_entries : Array[(String, form::Json)] = []
-  match prev_aside {
-    Some(form::Json::Obj(fields)) => {
-      for i in 0..<fields.length() {
-        let (g, v) = fields[i]
-        if g != genesis && kept_geneses.contains(g) {
-          next_aside_entries.push((g, v))
-        }
-      }
-    }
-    _ => ()
-  }
-  if changed {
-    if kept.aside.length() > 0 {
-      next_aside_entries.push((genesis, form::Json::Arr(kept.aside)))
-    }
-  } else {
-    match form::json_field(prev_aside, genesis) {
-      Some(v) => if kept_geneses.contains(genesis) { next_aside_entries.push((genesis, v)) }
-      None => ()
-    }
-  }
-
-  // Applied, then written: rolled back where the write fails.
-  cloud.set_person_chains(next_chains)
-  cloud.person_chains_heard = rebuild_person_json_map(next_heard_entries)
-  cloud.person_chains_aside = rebuild_person_json_map(next_aside_entries)
-
-  match cloud.save_person_chains() {
-    Ok(_) => {
-      if changed {
-        cloud.refilter(now_secs)
-      }
-      Ok(())
-    }
+  match station_cloud::persist_person_chain_update(
+    cloud,
+    genesis,
+    kept.entries,
+    kept.aside,
+    ws,
+    changed,
+    [],
+    true,
+    now_secs,
+  ) {
+    Ok(_) => Ok(())
     Err(e) => {
-      cloud.set_person_chains(prev_chains)
-      cloud.person_chains_heard = prev_heard
-      cloud.person_chains_aside = prev_aside
       cloud.person_chains_room = prev_room
-      Err("failed to persist personal lock chains: " + e)
+      Err(e)
     }
   }
 }

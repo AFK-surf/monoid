@@ -98,11 +98,12 @@ pub struct DaemonCtx {
   relay_load_fn : () -> Option[station_jobs::RelayLoad]
   reconnect_presence_fn : (String) -> Unit
   send_presence_text_fn : (String) -> Bool
+  ask_missing_bound_person_locks_fn : (Double) -> Unit
   pub device_tools : DeviceTools
   pub bg_sync : BgSyncState
   pub mut on_bg_release_feed : Option[(String, Result[(Int, Bytes), String]) -> Unit]
   pub mut on_bg_model_catalog : Option[(base_codec::Json, Option[String]) -> Unit]
-  pub mut on_person_lock_changed : Option[(DaemonCtx, Array[(String, String, Int)], Int64) -> Unit]
+  pub mut on_person_lock_changed : Option[(DaemonCtx, Array[(String, String, Int)], Array[String], Int64) -> Unit]
 }
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
@@ -115,6 +116,10 @@ pub fn DaemonCtx::reconnect_presence(self : DaemonCtx, reason : String) -> Unit 
 
 pub fn DaemonCtx::send_presence_text(self : DaemonCtx, text : String) -> Bool {
   (self.send_presence_text_fn)(text)
+}
+
+pub fn DaemonCtx::ask_missing_bound_person_locks(self : DaemonCtx, now_secs : Double) -> Unit {
+  (self.ask_missing_bound_person_locks_fn)(now_secs)
 }
 
 pub fn DaemonCtx::persist_ways(self : DaemonCtx) -> Result[Unit, String] {

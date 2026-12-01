@@ -1,11 +1,11 @@
 // Station personal-lock sync over the control-plane presence socket (src/cloud/person-sync.ts & presence.ts):
-// - stateless `{ type: "person_lock", sub }` wakeup -> `{ type: "person_lock.get", sub, root, genesis, after }`
-// - reconnect catch-up on `stillfail` presence open (and none on `comma`)
-// - archived / multi-root sync (revocations on retired roots still propagate via `root`)
-// - workspace-lock bound / moved-root log fetch even when not yet in `person-chains.json`
-// - malicious cloud adversarial defenses: unpinned self-signed genesis refused (zero writes, zero CHAINS_A_PERSON
-//   exhaustion, zero vault-lock hijack, zero TOFU device-key wipe), forged signature refused, rollback refused,
-//   fork/aside injection refused, wrong-person / mismatched-genesis refused, operator reset room untouched.
+// - stateless `{ type: "person_lock", sub }` wakeup -> `person_lock.get` (batched when >1 ask)
+// - reconnect catch-up on `stillfail` presence open (none on `comma`, skipping left-workspace chains)
+// - archived / multi-root sync with later-dated retired-root revocation preserving replacement root selection
+// - workspace-lock bound / moved-root log fetch + transitive single-reconnect reconciliation + dedup
+// - workspace-scoped presence import isolation (vault selection, TOFU deviceKeys, GET /lock/person across workspaces)
+// - serialized durable-before-publish commits (zero side effects on disk write failure, retry from durable cursor)
+// - malicious cloud adversarial defenses (unpinned genesis refused, forged sig, rollback, fork/aside, cross-person)
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -14,13 +14,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Clock, Effect, Exit, Fiber, Scope, Stream, SubscriptionRef } from "effect";
 import { TestClock } from "effect/testing";
-import { type Entry, entryHash, personFold, signedBytes } from "../../shared/lock.ts";
+import { type Entry, bodyHash, entryHash, personFold, signedBytes, wsTag } from "../../shared/lock.ts";
 import { enroll } from "../src/cli.ts";
 import { loadKey } from "../src/cloud/key.ts";
 import { makeControlPlane } from "../src/cloud/plane.ts";
+import { type PersonLockAsk, applyPersonLockFrame, personLockAsksAll, personLockAsksMissingBound } from "../src/cloud/person-sync.ts";
 import { applyState, presence } from "../src/cloud/presence.ts";
-import { Cloud, deviceKeysOf, personChainsOf } from "../src/cloud/state.ts";
+import { Cloud, deviceKeysOf, personChainsOf, seenDevicesOf } from "../src/cloud/state.ts";
 import { tellLocks } from "../src/mesh/lock-events.ts";
+import { ownChainsOf } from "../src/mesh/serve.ts";
 import { FakeControlPlane } from "./fake-control-plane.ts";
 
 function ed() {
@@ -44,6 +46,19 @@ function personal(sub: string, at = 1700000000) {
   };
   add("genesis", { sub, device: { key: first.key.id, id: first.base.hex, label: "first" } }, first.key, at);
   return { first, chain, genesis: entryHash(chain[0]!), add };
+}
+
+function flattenPersonGets(heard: any[]): { sub: string; root: string; genesis?: string; after: number }[] {
+  const out: { sub: string; root: string; genesis?: string; after: number }[] = [];
+  for (const f of heard) {
+    if (f?.type !== "person_lock.get") continue;
+    if (Array.isArray(f.asks)) {
+      for (const a of f.asks) out.push({ sub: a.sub, root: a.root, ...(a.genesis !== undefined ? { genesis: a.genesis } : {}), after: a.after });
+    } else {
+      out.push({ sub: f.sub, root: f.root, ...(f.genesis !== undefined ? { genesis: f.genesis } : {}), after: f.after });
+    }
+  }
+  return out;
 }
 
 function testClock() {
@@ -82,51 +97,59 @@ async function makeStation(t: { after: (f: () => Promise<void>) => void }, provi
   };
   t.after(async () => {
     if (fiber !== null) await Effect.runPromise(Fiber.interrupt(fiber));
+    await personChainsOf(state).durableWritten();
     await personChainsOf(state).written();
     await time.close();
     state.close();
     await fake.close();
     rmSync(data, { recursive: true, force: true });
   });
-  const personGets = () => fake.heard.filter((f) => f?.type === "person_lock.get");
-  return { fake, state, data, start, barrier, personGets };
+  const personGetFrames = () => fake.heard.filter((f) => f?.type === "person_lock.get");
+  const personGets = () => flattenPersonGets(fake.heard);
+  return { fake, state, data, start, barrier, personGets, personGetFrames };
 }
 
-test("presence open catches up kept personal locks on stillfail (none on comma); wakeup fetches & applies revocations across active and retired roots", async (t) => {
+test("presence open batches kept personal locks on stillfail; later-dated archived revocation removes old device without reselecting retired root", async (t) => {
   const s = await makeStation(t, "stillfail");
+  const ws = s.state.home()!;
   const chains = personChainsOf(s.state);
   const events: { event: string; data: any }[] = [];
   const stopTell = tellLocks(s.state, chains, (event, data) => events.push({ event, data }));
   t.after(async () => stopTell());
 
-  // Alice has two kept roots: G0 (retired) and G1 (active replacement).
+  // Alice has two kept roots: G0 (retired, genesis at=1700000000) and G1 (active replacement, genesis at=1700001000).
   const g0 = personal("alice", 1700000000);
   const dev0b = { key: ed(), base: ed() };
-  g0.add("device", { key: dev0b.key.id, id: dev0b.base.hex, label: "old-laptop" }, g0.first.key);
+  g0.add("device", { key: dev0b.key.id, id: dev0b.base.hex, label: "old-laptop" }, g0.first.key, 1700000050);
   const g1 = personal("alice", 1700001000);
   const dev1b = { key: ed(), base: ed() };
-  g1.add("device", { key: dev1b.key.id, id: dev1b.base.hex, label: "new-laptop" }, g1.first.key);
+  g1.add("device", { key: dev1b.key.id, id: dev1b.base.hex, label: "new-laptop" }, g1.first.key, 1700001050);
 
-  chains.take(g0.genesis, "alice", g0.chain, s.state.home()!);
-  chains.take(g1.genesis, "alice", g1.chain, s.state.home()!);
+  // Also record a chain heard ONLY in a left workspace — reconnect must NOT spam Cloud for it.
+  const departed = personal("former", 1700000000);
+  chains.take(departed.genesis, "former", departed.chain, "ws-departed");
+  chains.take(g0.genesis, "alice", g0.chain, ws);
+  chains.take(g1.genesis, "alice", g1.chain, ws);
   await chains.written();
+  seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
+  assert.equal(s.state.vaultLock(ws)?.persons.get("alice"), g1.genesis, "G1 initially selected");
 
-  // On open, station requests catch-up for both kept roots with exact (root, genesis, after).
+  // On open, station sends ONE batched person_lock.get frame covering both active-workspace roots (not departed).
   s.start();
   await s.barrier(1);
+  assert.equal(s.personGetFrames().length, 1, "multi-root reconnect catch-up batched into 1 frame");
   const openGets = s.personGets();
-  assert.equal(openGets.length, 2);
   assert.deepEqual(
-    openGets.map((g) => ({ sub: g.sub, root: g.root, genesis: g.genesis, after: g.after })).sort((a, b) => a.root.localeCompare(b.root)),
+    openGets.sort((a, b) => a.root.localeCompare(b.root)),
     [
       { sub: "alice", root: g0.genesis, genesis: g0.genesis, after: 1 },
       { sub: "alice", root: g1.genesis, genesis: g1.genesis, after: 1 },
     ].sort((a, b) => a.root.localeCompare(b.root)),
   );
 
-  // Alice revokes old-laptop on retired root G0 and new-laptop on active root G1.
-  const rev0 = g0.add("device.remove", { key: dev0b.key.id }, g0.first.key);
-  const rev1 = g1.add("device.remove", { key: dev1b.key.id }, g1.first.key);
+  // Alice revokes old-laptop on retired root G0 with a LATER timestamp (1700005000 > G1's 1700001050!).
+  const rev0 = g0.add("device.remove", { key: dev0b.key.id }, g0.first.key, 1700005000);
+  const rev1 = g1.add("device.remove", { key: dev1b.key.id }, g1.first.key, 1700002000);
 
   // Cloud sends a stateless wakeup `{ type: "person_lock", sub: "alice" }`.
   s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock", sub: "alice" }));
@@ -147,109 +170,323 @@ test("presence open catches up kept personal locks on stillfail (none on comma);
     entries: g1.chain,
   }));
   await s.barrier(1);
-  await chains.written();
+  await chains.durableWritten();
 
-  assert.equal(chains.kept(g0.genesis)?.length, 3, "retired root G0 advanced by delta");
+  assert.equal(chains.kept(g0.genesis)?.length, 3, "retired root G0 advanced by later-dated revocation delta");
   assert.equal(chains.kept(g1.genesis)?.length, 3, "active root G1 advanced by full reply");
   assert.deepEqual(personFold(chains.kept(g0.genesis)!, "alice").devices.map((d) => d.label), ["first"]);
   assert.deepEqual(personFold(chains.kept(g1.genesis)!, "alice").devices.map((d) => d.label), ["first"]);
+  assert.equal(s.state.vaultLock(ws)?.persons.get("alice"), g1.genesis, "later-dated archived revocation on G0 MUST NOT reselect G0 over G1");
   assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g0.genesis && e.data.length === 3), "SSE person event emitted for G0");
   assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g1.genesis && e.data.length === 3), "SSE person event emitted for G1");
 
-  // Reload from disk verifies persistence.
+  // Reload from disk verifies persistence AND preserved G1 selection after restart.
   const reloaded = new Cloud(s.data);
   try {
+    seenDevicesOf(reloaded).remember(ws, "alice", "alice@example.test", "owner");
     assert.equal(personChainsOf(reloaded).kept(g0.genesis)?.length, 3);
     assert.equal(personChainsOf(reloaded).kept(g1.genesis)?.length, 3);
+    assert.equal(reloaded.vaultLock(ws)?.persons.get("alice"), g1.genesis, "G1 stays selected after restart");
   } finally {
     reloaded.close();
   }
 });
 
-test("Comma provider sends no person_lock.get on open", async (t) => {
+test("Comma provider ignores open catch-up AND inbound person_lock wakeups and replies", async (t) => {
   const s = await makeStation(t, "comma");
+  const ws = s.state.home()!;
   const g0 = personal("alice");
-  personChainsOf(s.state).take(g0.genesis, "alice", g0.chain, s.state.home()!);
+  const dev2 = { key: ed(), base: ed() };
+  const chains = personChainsOf(s.state);
+  chains.take(g0.genesis, "alice", g0.chain, ws);
+  await chains.written();
+  const e1 = g0.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "should-ignore" }, g0.first.key);
+
   s.start();
   await s.barrier(1);
-  assert.deepEqual(s.personGets(), []);
+  // Send BOTH an inbound wakeup AND a valid delta reply over Comma socket.
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock", sub: "alice" }));
+  s.fake.sockets[0]!.send(JSON.stringify({
+    type: "person_lock",
+    sub: "alice",
+    head: { seq: 1, hash: entryHash(e1), genesis: g0.genesis },
+    entries: [e1],
+  }));
+  await s.barrier(1);
+  await chains.durableWritten();
+
+  assert.deepEqual(s.personGets(), [], "Comma sends zero person_lock.get asks on open or wakeup");
+  assert.equal(chains.kept(g0.genesis)?.length, 1, "Comma applies zero inbound person_lock replies");
 });
 
-test("pinned workspace lock binding authorizes fetching missing personal log from cloud", async (t) => {
+test("workspace-binding-only presence import stays strictly scoped to authorizing workspace (vault, TOFU, GET /lock/person intact in workspace B)", async (t) => {
+  const s = await makeStation(t, "stillfail");
+  const wsB = s.state.home()!; // Unlocked workspace B where alice has TOFU pre-registered keys
+  const wsA = "ws-joined-a";   // Joined workspace A whose lock binds alice -> gA
+  s.state.update((st) => {
+    st.joined = [...(st.joined ?? []), {
+      workspace: wsA, workspace_name: "WS-A", name: "st",
+      peers: [], revocations: [], locked: true,
+    }];
+  });
+  const ownerA = { key: ed(), base: ed() };
+  const aliceDevA = { key: ed(), base: ed() };
+  const gA = personal("alice", 1700000100);
+  const wsALock = signed({
+    v: 1, ws: wsA, seq: 0, prev: null, at: 1700000000, kind: "genesis",
+    body: {
+      owner: "owner-a", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
+      members: [
+        { sub: "owner-a", email: "owner-a@example.test", role: "owner" },
+        { sub: "alice", email: "alice@example.test", role: "member" },
+      ],
+      devices: [
+        { id: ownerA.base.hex, sub: "owner-a", kind: "app", label: "ownerA", sign_key: ownerA.key.id },
+        { id: aliceDevA.base.hex, sub: "alice", kind: "app", label: "aliceA", sign_key: aliceDevA.key.id },
+      ],
+      passkeys: [],
+      stations: [{ key: s.state.state!.station, name: "st" }],
+      gateways: [],
+    },
+  }, ownerA.key);
+  const wsABind = signed({
+    v: 1, ws: wsA, seq: 1, prev: entryHash(wsALock), at: 1700000010, kind: "person",
+    body: { sub: "alice", person: gA.genesis },
+  }, aliceDevA.key);
+  s.state.takeLock([wsALock, wsABind], wsA);
+
+  // Workspace B is unlocked, knows alice, and holds alice's TOFU pre-registered device key.
+  seenDevicesOf(s.state).remember(wsB, "alice", "alice@example.test", "owner");
+  const dk = deviceKeysOf(s.state);
+  const tofuBase = ed();
+  const tofuWork = ed();
+  await dk.put({
+    v: 1, ws: wsB, sub: "alice", base: tofuBase.hex, key: ed().id, sign_key: tofuWork.id, box: `x25519:${"22".repeat(32)}`, label: "Mac-B",
+    at: 1700000050, key_sig: "00".repeat(64), sign_sig: "00".repeat(64), base_sig: "00".repeat(64),
+    box_cert: { v: 1, ws: wsB, device: tofuBase.hex, box: `x25519:${"22".repeat(32)}`, at: 1700000050, sig: { key: tofuWork.id, alg: "Ed25519", sig: "00".repeat(64) } },
+  }, 1700000050);
+  await dk.written();
+  assert.equal(dk.of(wsB, "alice", 1700000050).length, 1, "TOFU key recorded in wsB");
+
+  // Import gA over untrusted Cloud presence authorized ONLY by wsA's workspace lock.
+  const sent: unknown[] = [];
+  const ok = await applyPersonLockFrame(s.state, {
+    type: "person_lock", sub: "alice", head: { seq: 0, hash: gA.genesis, genesis: gA.genesis }, entries: gA.chain,
+  }, (f) => sent.push(f));
+  assert.equal(ok, true);
+  await dk.written();
+
+  const chains = personChainsOf(s.state);
+  assert.equal(chains.kept(gA.genesis)?.length, 1, "wsA's bound chain is kept for wsA lock verification");
+  assert.deepEqual([...(chains.scopedWorkspaces(gA.genesis) ?? [])], [wsA], "chain is strictly scoped to wsA");
+  assert.equal(s.state.vaultLock(wsB)?.persons.has("alice"), false, "wsB vaultLock MUST NOT adopt wsA-scoped presence import");
+  assert.deepEqual(ownChainsOf(s.state, "alice", wsB), [], "GET /lock/person in wsB MUST NOT surface wsA-scoped import");
+  assert.equal(ownChainsOf(s.state, "alice", wsA).length, 1, "GET /lock/person in wsA surfaces its bound chain");
+  assert.equal(dk.of(wsB, "alice", 1700000060).length, 1, "wsB TOFU pre-registered keys MUST stay intact");
+
+  // Reload from disk preserves the workspace scope.
+  const reloaded = new Cloud(s.data);
+  try {
+    seenDevicesOf(reloaded).remember(wsB, "alice", "alice@example.test", "owner");
+    assert.deepEqual([...(personChainsOf(reloaded).scopedWorkspaces(gA.genesis) ?? [])], [wsA]);
+    assert.equal(reloaded.vaultLock(wsB)?.persons.has("alice"), false);
+    assert.equal(deviceKeysOf(reloaded).of(wsB, "alice", 1700000060).length, 1);
+  } finally {
+    reloaded.close();
+  }
+
+  // Once alice's real device delivers gA directly (non-presence take), it promotes to account-wide trust.
+  chains.take(gA.genesis, "alice", gA.chain, wsB);
+  await chains.written();
+  await dk.written();
+  assert.equal(chains.scopedWorkspaces(gA.genesis), null, "direct device delivery promotes scoped chain to account-wide");
+  assert.equal(s.state.vaultLock(wsB)?.persons.get("alice"), gA.genesis);
+  assert.equal(dk.of(wsB, "alice", 1700000060).length, 0, "account-wide trusted chain clears TOFU keys");
+});
+
+test("single reconnect on moved workspace reconciles transitive missing bound member log and deduplicates repeated lock frames", async (t) => {
   const s = await makeStation(t, "stillfail");
   const ws = s.state.home()!;
+  const alice = personal("alice", 1700000000);
+  const bob = personal("bob", 1700000010);
   const owner = { key: ed(), base: ed() };
-  const carol = personal("carol", 1700000100);
-  const carol2 = { key: ed(), base: ed() };
-  carol.add("device", { key: carol2.key.id, id: carol2.base.hex, label: "carol-2" }, carol.first.key);
 
-  // Pin a workspace lock binding carol -> carol.genesis (carol's chain is NOT in person-chains yet).
-  const wsGen = signed({
+  // Build moved workspace chain rooted at alice's log, PLUS a statement body binding bob -> bob.genesis.
+  const ws0 = signed({
     v: 1, ws, seq: 0, prev: null, at: 1700000000, kind: "genesis",
     body: {
-      owner: "owner", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
-      members: [{ sub: "owner", email: "o@example.com", role: "owner" }, { sub: "carol", email: "c@example.com", role: "member" }],
-      devices: [
-        { id: owner.base.hex, sub: "owner", kind: "app", label: "o", sign_key: owner.key.id },
-        { id: carol.first.base.hex, sub: "carol", kind: "app", label: "c", sign_key: carol.first.key.id },
-      ],
-      passkeys: [], stations: [{ key: s.state.state!.station, name: "st" }], gateways: [],
+      owner: "alice", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
+      members: [{ sub: "alice", email: "alice@example.test", role: "owner" }],
+      devices: [{ id: owner.base.hex, sub: "alice", kind: "app", label: "owner", sign_key: owner.key.id }],
+      passkeys: [],
+      stations: [{ key: s.state.state!.station, name: "st" }],
+      gateways: [],
     },
   }, owner.key);
-  const wsBind = signed({
-    v: 1, ws, seq: 1, prev: entryHash(wsGen), at: 1700000010, kind: "person",
-    body: { sub: "carol", person: carol.genesis },
-  }, carol.first.key);
-  s.state.takeLock([wsGen, wsBind]);
+  const ws1 = signed({
+    v: 1, ws, seq: 1, prev: entryHash(ws0), at: 1700000005, kind: "moved",
+    body: { root: alice.genesis },
+  }, owner.key);
+  const tag = wsTag(ws, alice.genesis);
+  const bindBody = { ws, kind: "member", sub: "bob", email: "bob@example.test", role: "member", lock: bob.genesis, prev: null, salt: "11".repeat(16) };
+  const bindCommit = alice.add("ws", { t: tag, h: bodyHash(bindBody) }, alice.first.key, 1700000020);
 
-  const sent: any[] = [];
-  applyState(s.state, JSON.stringify({ type: "person_lock", sub: "carol" }), (f) => sent.push(f));
-  assert.deepEqual(sent, [{ type: "person_lock.get", sub: "carol", root: carol.genesis, after: -1 }]);
+  s.state.takeLock([ws0, ws1], null);
+  // Pre-seed the statement body once alice's log arrives, or supply alice's log first -> body -> transitive ask!
+  const askedBound = new Set<string>();
+  // 1. Initial reconnect scan sees ONLY alice's missing root (state4Moved has empty roster without root log!).
+  const openAsks = personLockAsksAll(s.state, askedBound);
+  assert.deepEqual(openAsks, [{ sub: "alice", root: alice.genesis, after: -1 }]);
 
-  // Cloud returns the bound chain: accepted and verified locally.
-  applyState(s.state, JSON.stringify({
-    type: "person_lock",
-    sub: "carol",
-    head: { seq: 1, hash: entryHash(carol.chain[1]!), genesis: carol.genesis },
-    entries: carol.chain,
-  }));
-  const kept = personChainsOf(s.state).kept(carol.genesis);
-  assert.equal(kept?.length, 2, "bound log accepted from cloud");
-  assert.deepEqual(personFold(kept!, "carol").devices.map((d) => d.label).sort(), ["carol-2", "first"]);
+  // Repeated missing-bound scan does NOT duplicate alice's ask.
+  assert.deepEqual(personLockAsksMissingBound(s.state, askedBound), [], "deduplicated per connection");
+
+  // 2. Cloud replies with alice's root log; station stores it. Now alice's ws commit lets station accept bindBody!
+  const outAfterAlice: unknown[] = [];
+  const okAlice = await applyPersonLockFrame(s.state, {
+    type: "person_lock", sub: "alice", head: { seq: 1, hash: entryHash(bindCommit), genesis: alice.genesis }, entries: alice.chain,
+  }, (f) => outAfterAlice.push(f), { askedBound });
+  assert.equal(okAlice, true);
+  // Delivering bindBody reveals bob -> bob.genesis in effective state!
+  const bRes = s.state.takeBodies(null, [bindBody]);
+  assert.equal(bRes.taken, 1);
+  // Missing-bound reconciliation now discovers bob.genesis immediately with no second wakeup!
+  const afterBodyAsks = personLockAsksMissingBound(s.state, askedBound);
+  assert.deepEqual(afterBodyAsks, [{ sub: "bob", root: bob.genesis, after: -1 }], "transitive bound member discovered on same reconnect");
+  assert.deepEqual(personLockAsksMissingBound(s.state, askedBound), [], "bob ask deduplicated on repeated scan");
+
+  // 3. Also test the direct case where bob was already carried in the moved chain before alice's root arrived (pure 1-reconnect flow!).
+  const s2 = await makeStation(t, "stillfail");
+  const ws2 = s2.state.home()!;
+  const bobDev2 = { key: ed(), base: ed() };
+  const ws2_0 = signed({
+    v: 1, ws: ws2, seq: 0, prev: null, at: 1700000000, kind: "genesis",
+    body: {
+      owner: "alice", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
+      members: [
+        { sub: "alice", email: "alice@example.test", role: "owner" },
+        { sub: "bob", email: "bob@example.test", role: "member" },
+      ],
+      devices: [
+        { id: owner.base.hex, sub: "alice", kind: "app", label: "owner", sign_key: owner.key.id },
+        { id: bobDev2.base.hex, sub: "bob", kind: "app", label: "bob-dev", sign_key: bobDev2.key.id },
+      ],
+      passkeys: [],
+      stations: [{ key: s2.state.state!.station, name: "st" }],
+      gateways: [],
+    },
+  }, owner.key);
+  const ws2_bindBob = signed({
+    v: 1, ws: ws2, seq: 1, prev: entryHash(ws2_0), at: 1700000003, kind: "person",
+    body: { sub: "bob", person: bob.genesis },
+  }, bobDev2.key);
+  const alice2 = personal("alice", 1700000000);
+  const ws2_1_real = signed({
+    v: 1, ws: ws2, seq: 2, prev: entryHash(ws2_bindBob), at: 1700000005, kind: "moved",
+    body: { root: alice2.genesis },
+  }, owner.key);
+  s2.state.takeLock([ws2_0, ws2_bindBob, ws2_1_real], null);
+  const ab2 = new Set<string>();
+  const open2 = personLockAsksAll(s2.state, ab2);
+  assert.deepEqual(open2, [{ sub: "alice", root: alice2.genesis, after: -1 }], "before root arrives, only root is visible");
+  const out2: unknown[] = [];
+  await applyPersonLockFrame(s2.state, {
+    type: "person_lock", sub: "alice", head: { seq: 0, hash: alice2.genesis, genesis: alice2.genesis }, entries: alice2.chain,
+  }, (f) => out2.push(f), { askedBound: ab2 });
+  assert.deepEqual(
+    flattenPersonGets(out2),
+    [{ sub: "bob", root: bob.genesis, after: -1 }],
+    "root reply immediately emits ask for transitive carried member bob with zero extra wakeup",
+  );
 });
 
-test("malicious cloud cannot inject unpinned genesis, hijack vault-lock, wipe TOFU keys, forge, rollback, or fork", async (t) => {
+test("Node presence sync writes durably BEFORE publishing: write failure leaves cursor/SSE/TOFU untouched and recovers on retry + intervening update", async (t) => {
+  const s = await makeStation(t, "stillfail");
+  const ws = s.state.home()!;
+  const chains = personChainsOf(s.state);
+  const g0 = personal("alice", 1700000000);
+  const dev2 = { key: ed(), base: ed() };
+  const dev3 = { key: ed(), base: ed() };
+  chains.take(g0.genesis, "alice", g0.chain, ws);
+  await chains.written();
+
+  const events: { event: string; data: any }[] = [];
+  const stopTell = tellLocks(s.state, chains, (event, data) => events.push({ event, data }));
+  t.after(async () => stopTell());
+
+  const e1 = g0.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "dev-2" }, g0.first.key);
+  const retries: PersonLockAsk[] = [];
+
+  // 1. Disk write fails (ENOSPC): must NOT mutate memory, emit SSE, or advance reconnect cursor.
+  const okFail = await applyPersonLockFrame(
+    s.state,
+    { type: "person_lock", sub: "alice", head: { seq: 1, hash: entryHash(e1), genesis: g0.genesis }, entries: [e1] },
+    () => {},
+    {
+      write: async () => { throw new Error("ENOSPC: no space left on device"); },
+      onPersistError: (ask) => retries.push(ask),
+    },
+  );
+  assert.equal(okFail, false, "failed disk write returns false");
+  assert.equal(chains.kept(g0.genesis)?.length, 1, "in-memory head stayed at durable seq 0");
+  assert.equal(events.length, 0, "zero SSE emitted before durability");
+  assert.deepEqual(retries, [{ sub: "alice", root: g0.genesis, genesis: g0.genesis, after: 0 }], "retry ask retains durable cursor after: 0");
+  assert.deepEqual(personLockAsksAll(s.state), [{ sub: "alice", root: g0.genesis, genesis: g0.genesis, after: 0 }], "reconnect also asks from durable cursor");
+
+  // 2. Intervening newer update (e1 + e2) arrives once disk recovers -> commits durably, emits SSE, survives reload.
+  const e2 = g0.add("device", { key: dev3.key.id, id: dev3.base.hex, label: "dev-3" }, g0.first.key);
+  const okRecover = await applyPersonLockFrame(
+    s.state,
+    { type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(e2), genesis: g0.genesis }, entries: [e1, e2] },
+    () => {},
+  );
+  assert.equal(okRecover, true);
+  assert.equal(chains.kept(g0.genesis)?.length, 3);
+  assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g0.genesis && e.data.length === 3));
+
+  const reloaded = new Cloud(s.data);
+  try {
+    assert.equal(personChainsOf(reloaded).kept(g0.genesis)?.length, 3, "persisted on disk across restart");
+  } finally {
+    reloaded.close();
+  }
+});
+
+test("malicious cloud cannot inject unpinned genesis, exhaust CHAINS_A_PERSON, forge sigs, rollback, fork/aside, or hijack vault/TOFU", async (t) => {
   const s = await makeStation(t, "stillfail");
   const ws = s.state.home()!;
   const chains = personChainsOf(s.state);
 
-  // 1. Bob has NO kept chains yet. Malicious cloud pushes a valid self-signed genesis for bob -> refused and clearSub never called.
+  // 1. Before any personal lock is kept, malicious cloud pushes a valid self-signed genesis for alice -> REFUSED.
   const dk = deviceKeysOf(s.state);
-  const cleared: string[] = [];
+  let clearCalls = 0;
   const origClear = dk.clearSub.bind(dk);
-  dk.clearSub = async (sub: string) => {
-    cleared.push(sub);
+  dk.clearSub = (sub: string) => {
+    clearCalls++;
     return origClear(sub);
   };
-  const evilBob = personal("bob", 1900000000);
+  const fakeGen = personal("alice", 1700009999);
   applyState(s.state, JSON.stringify({
     type: "person_lock",
-    sub: "bob",
-    head: { seq: 0, hash: evilBob.genesis, genesis: evilBob.genesis },
-    entries: evilBob.chain,
+    sub: "alice",
+    head: { seq: 0, hash: fakeGen.genesis, genesis: fakeGen.genesis },
+    entries: fakeGen.chain,
   }));
-  assert.equal(chains.of("bob").length, 0, "unpinned genesis from untrusted cloud refused");
-  assert.deepEqual(cleared, [], "TOFU device keys NOT cleared by unpinned cloud genesis");
+  await chains.durableWritten();
+  assert.equal(chains.of("alice").length, 0, "unpinned cloud genesis refused");
+  assert.equal(clearCalls, 0, "TOFU deviceKeysOf untouched when unpinned cloud genesis is refused");
 
-  // 2. Alice has legitimate kept chain G0 (length 2, NO vaults/box certs yet).
+  // 2. Alice legitimately pins G0 via her device.
   const g0 = personal("alice", 1700000000);
-  const aliceDev2 = { key: ed(), base: ed() };
-  g0.add("device", { key: aliceDev2.key.id, id: aliceDev2.base.hex, label: "alice-2" }, g0.first.key);
+  const dev2 = { key: ed(), base: ed() };
+  g0.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "second" }, g0.first.key);
   chains.take(g0.genesis, "alice", g0.chain, ws);
+  await chains.written();
+  seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
 
-  // 2a. Malicious cloud tries to flood 10 self-signed geneses with future timestamps to exhaust CHAINS_A_PERSON or hijack vaultLock.
+  // 2a. Malicious cloud floods 10 brand-new valid self-signed geneses -> ALL refused.
   for (let i = 0; i < 10; i++) {
-    const evil = personal("alice", 2000000000 + i * 100);
+    const evil = personal("alice", 1700010000 + i * 100);
     applyState(s.state, JSON.stringify({
       type: "person_lock",
       sub: "alice",
@@ -257,6 +494,7 @@ test("malicious cloud cannot inject unpinned genesis, hijack vault-lock, wipe TO
       entries: evil.chain,
     }));
   }
+  await chains.durableWritten();
   assert.equal(chains.of("alice").length, 1, "malicious cloud cannot add unpinned geneses or exhaust CHAINS_A_PERSON");
   assert.equal(s.state.vaultLock(ws)?.persons.get("alice"), g0.genesis, "vaultLock stays pinned to legitimate G0");
 
@@ -267,50 +505,35 @@ test("malicious cloud cannot inject unpinned genesis, hijack vault-lock, wipe TO
     body: { key: attacker.id, id: ed().hex, label: "evil" },
   }, attacker);
   applyState(s.state, JSON.stringify({
-    type: "person_lock",
-    sub: "alice",
-    head: { seq: 2, hash: entryHash(forged), genesis: g0.genesis },
-    entries: [forged],
+    type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(forged), genesis: g0.genesis }, entries: [forged],
   }));
-  assert.equal(chains.kept(g0.genesis)?.length, 2, "forged entry rejected");
 
   // 2c. Rollback / truncation to `[e0]`.
   applyState(s.state, JSON.stringify({
-    type: "person_lock",
-    sub: "alice",
-    head: { seq: 0, hash: g0.genesis, genesis: g0.genesis },
-    entries: [g0.chain[0]!],
+    type: "person_lock", sub: "alice", head: { seq: 0, hash: g0.genesis, genesis: g0.genesis }, entries: [g0.chain[0]!],
   }));
-  assert.equal(chains.kept(g0.genesis)?.length, 2, "rollback rejected");
 
-  // 2d. Fork / aside injection at seq=1 (validly signed by first key, but not extending current head seq=1).
+  // 2d. Fork / aside injection at seq=1.
   const forkEntry = signed({
     v: 1, ws: "person:alice", seq: 1, prev: g0.genesis, at: 1700000099, kind: "device",
     body: { key: ed().id, id: ed().hex, label: "forked-dev" },
   }, g0.first.key);
   applyState(s.state, JSON.stringify({
-    type: "person_lock",
-    sub: "alice",
-    head: { seq: 1, hash: entryHash(forkEntry), genesis: g0.genesis },
-    entries: [g0.chain[0]!, forkEntry],
+    type: "person_lock", sub: "alice", head: { seq: 1, hash: entryHash(forkEntry), genesis: g0.genesis }, entries: [g0.chain[0]!, forkEntry],
   }));
-  assert.equal(chains.kept(g0.genesis)?.length, 2, "fork rejected");
-  assert.equal(chains.asideOf(g0.genesis), 0, "no aside entries injected by cloud");
-  assert.equal(entryHash(chains.kept(g0.genesis)![1] as Entry), entryHash(g0.chain[1]!), "head unchanged");
 
   // 2e. Mismatched head.genesis vs entries[0] hash & cross-person entry refused.
   applyState(s.state, JSON.stringify({
-    type: "person_lock",
-    sub: "alice",
-    head: { seq: 0, hash: "aa".repeat(32), genesis: "aa".repeat(32) },
-    entries: [g0.chain[0]!],
+    type: "person_lock", sub: "alice", head: { seq: 0, hash: "aa".repeat(32), genesis: "aa".repeat(32) }, entries: [g0.chain[0]!],
   }));
   const otherSub = personal("charlie");
   applyState(s.state, JSON.stringify({
-    type: "person_lock",
-    sub: "alice",
-    head: { seq: 0, hash: otherSub.genesis, genesis: otherSub.genesis },
-    entries: otherSub.chain,
+    type: "person_lock", sub: "alice", head: { seq: 0, hash: otherSub.genesis, genesis: otherSub.genesis }, entries: otherSub.chain,
   }));
+  await chains.durableWritten();
+
+  assert.equal(chains.kept(g0.genesis)?.length, 2, "forged/rollback/fork/mismatch all rejected");
+  assert.equal(chains.asideOf(g0.genesis), 0, "no aside entries injected by cloud");
+  assert.equal(entryHash(chains.kept(g0.genesis)![1] as Entry), entryHash(g0.chain[1]!), "head unchanged");
   assert.equal(chains.of("charlie").length, 0, "cross-person frame refused");
 });

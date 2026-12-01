@@ -369,7 +369,7 @@ fn build_personal_lock_sources(
     let (g, ch) = cloud.person_chains[ci]
     match person_chain_sub(ch) {
       Some(sub) => {
-        if ws_subs.contains(sub) {
+        if ws_subs.contains(sub) && station_cloud::person_chain_visible_in(cloud, g, ws) {
           filtered_chains.push((g, ch))
         }
       }

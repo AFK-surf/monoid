@@ -106,13 +106,21 @@ test "person_sync: wakeup -> person_lock.get, delta & full apply, reconnect catc
   store.set_person_chains([(g0_h, [g0_e0, g0_e1]), (g1_h, [g1_e0])])
   let _ = store.save_person_chains()
 
-  // Reconnect catch-up asks for both kept roots with exact (root, genesis, after).
+  // Reconnect catch-up packs both kept roots into one batched `person_lock.get` frame.
   let all_asks = person_lock_asks_all(store, 1700000050.0)
-  assert_true(all_asks.length() == 2)
+  assert_true(all_asks.length() == 1)
+  match base_codec::json_get(all_asks[0], "asks") {
+    Some(base_codec::Json::Arr(xs)) => assert_true(xs.length() == 2)
+    _ => assert_true(false)
+  }
 
-  // Stateless wakeup `{ type: "person_lock", sub: "alice" }` produces person_lock.get for both roots.
+  // Stateless wakeup `{ type: "person_lock", sub: "alice" }` packs person_lock.get asks for both roots.
   let wake = apply_text_frame(store, "{\"type\":\"person_lock\",\"sub\":\"alice\"}", 1700000050L)
-  assert_true(wake.outbound.length() == 2)
+  assert_true(wake.outbound.length() == 1)
+  match base_codec::json_get(wake.outbound[0], "asks") {
+    Some(base_codec::Json::Arr(xs)) => assert_true(xs.length() == 2)
+    _ => assert_true(false)
+  }
   assert_true(wake.person_changed.length() == 0)
 
   // Delta revocation on G0 applied & persisted + emits person_changed.
@@ -312,5 +320,226 @@ test "person_sync: pinned workspace lock binding authorizes fetching missing per
   match store.person_chain_by_genesis(carol_g) {
     Some(ch) => assert_true(ch.length() == 2)
     None => assert_true(false)
+  }
+  // Workspace-binding-only presence import is scoped strictly to `ws_bind` (invisible in other workspaces).
+  assert_true(person_chain_visible_in(store, carol_g, "ws_bind"))
+  assert_true(!person_chain_visible_in(store, carol_g, "ws_other"))
+  assert_true(person_chains_visible_in(store, "ws_other").length() == 0)
+  // Direct device/peer promotion clears scope and makes chain visible everywhere.
+  assert_true(persist_person_chain_update(store, carol_g, [carol_e0, carol_e1], [], "ws_other", false, [], true, 1700000130.0) is Ok(_))
+  assert_true(person_chain_visible_in(store, carol_g, "ws_other"))
+}
+
+test "person_sync: later-dated archived revocation on retired root keeps replacement root selected for personal_vault_lock across reload" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/d", sample_cloud_state("ws_ret"), fs)
+  let store = CloudStore::open("/d", fs)
+
+  let g0_e0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "old-1")
+  let g0_h = hash_of_entry(g0_e0)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let g0_e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g0_h, 1700000050.0, dev2_pub, "old-2")
+  let g1_e0 = ps_make_genesis("alice", ps_dev3_seed, 1700001000.0, "new-1")
+  let g1_h = hash_of_entry(g1_e0)
+
+  store.set_person_chains([(g0_h, [g0_e0, g0_e1]), (g1_h, [g1_e0])])
+  assert_true(store.save_person_chains() is Ok(_))
+
+  let members : Map[String, String] = Map::new()
+  members.set("alice", "alice@example.com")
+  let vl_before = personal_vault_lock("ws_ret", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: store.person_chains, member_emails: members })
+  assert_true(vl_before.persons.get("alice") == Some(g1_h))
+
+  // Later-dated archived device.remove (at=1700005000 > g1's 1700001000) lands on retired root G0.
+  let g0_rev = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(g0_e1), 1700005000.0, dev2_pub)
+  let frame = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(2.0)), ("hash", form::Json::Str(hash_of_entry(g0_rev))), ("genesis", form::Json::Str(g0_h))])),
+    ("entries", form::Json::Arr([g0_rev])),
+  ]))
+  let r = apply_text_frame(store, frame, 1700005001L)
+  assert_true(r.person_changed.length() == 1)
+
+  let reloaded = CloudStore::open("/d", fs)
+  match reloaded.person_chain_by_genesis(g0_h) {
+    Some(ch) => assert_true(ch.length() == 3)
+    None => assert_true(false)
+  }
+  let vl_after = personal_vault_lock("ws_ret", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: reloaded.person_chains, member_emails: members })
+  assert_true(vl_after.persons.get("alice") == Some(g1_h))
+}
+
+test "person_sync: Comma ignores inbound wakeups and replies; multi-ask reconnect packs batched frame" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let st = CloudState::{ ..sample_cloud_state("ws_comma"), provider: Some(Provider::Comma) }
+  let _ = write_state("/dc", st, fs)
+  let store = CloudStore::open("/dc", fs)
+
+  let g0_e0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let g0_h = hash_of_entry(g0_e0)
+  let g0_e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g0_h, 1700000010.0, ps_pub_of(ps_dev2_seed), "dev-2")
+  store.set_person_chains([(g0_h, [g0_e0])])
+
+  let w = apply_text_frame(store, "{\"type\":\"person_lock\",\"sub\":\"alice\"}", 1700000020L)
+  assert_true(w.outbound.length() == 0)
+  let rep = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(1.0)), ("hash", form::Json::Str(hash_of_entry(g0_e1))), ("genesis", form::Json::Str(g0_h))])),
+    ("entries", form::Json::Arr([g0_e1])),
+  ]))
+  let r = apply_text_frame(store, rep, 1700000025L)
+  assert_true(r.person_changed.length() == 0)
+  match store.person_chain_by_genesis(g0_h) {
+    Some(ch) => assert_true(ch.length() == 1)
+    None => assert_true(false)
+  }
+
+  // Verify batched asks on stillfail with 2 kept roots.
+  let mem2 = MemCloudFs::new()
+  let fs2 = mem2.as_fs()
+  let _ = write_state("/ds", sample_cloud_state("ws_batch"), fs2)
+  let s2 = CloudStore::open("/ds", fs2)
+  let g1_e0 = ps_make_genesis("bob", ps_dev3_seed, 1700000000.0, "b-1")
+  s2.set_person_chains([(g0_h, [g0_e0]), (hash_of_entry(g1_e0), [g1_e0])])
+  let asks = person_lock_asks_all(s2, 1700000030.0)
+  assert_true(asks.length() == 1)
+  match base_codec::json_get(asks[0], "asks") {
+    Some(base_codec::Json::Arr(xs)) => assert_true(xs.length() == 2)
+    _ => assert_true(false)
+  }
+}
+
+test "person_sync: transitive moved-workspace binding discovered on single reconnect and unrelated moved workspace emits no lock SSE" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let st = CloudState::{
+    ..sample_cloud_state("ws_m1"),
+    joined: [
+      Joined::{
+        workspace: "ws_m2",
+        workspace_name: "M2",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "st",
+        peers: [],
+        revocations: [],
+        locked: true,
+        rigs: None,
+        ways: None,
+        rig: None,
+      },
+    ],
+  }
+  let _ = write_state("/dm", st, fs)
+  let store = CloudStore::open("/dm", fs)
+
+  let alice_e0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "a-1")
+  let alice_g = hash_of_entry(alice_e0)
+  let bob_e0 = ps_make_genesis("bob", ps_dev2_seed, 1700000010.0, "b-1")
+  let bob_g = hash_of_entry(bob_e0)
+  let carol_e0 = ps_make_genesis("carol", ps_dev3_seed, 1700000020.0, "c-1")
+  let carol_g = hash_of_entry(carol_e0)
+
+  let mk_moved = fn(ws_id : String, root_sub : String, root_g : String, extra_sub : Option[(String, String)]) -> Array[form::Json] {
+    let members_arr : Array[form::Json] = [
+      form::Json::Obj([("sub", form::Json::Str(root_sub)), ("email", form::Json::Str(root_sub + "@example.com")), ("role", form::Json::Str("owner"))]),
+    ]
+    let dev2_pub = ps_pub_of(ps_dev2_seed)
+    let devices_arr : Array[form::Json] = [
+      form::Json::Obj([("id", form::Json::Str(test_owner_pub)), ("sub", form::Json::Str(root_sub)), ("kind", form::Json::Str("app")), ("label", form::Json::Str("o")), ("sign_key", form::Json::Str("ed25519:" + test_owner_pub))]),
+    ]
+    match extra_sub {
+      Some((esub, _)) => {
+        members_arr.push(form::Json::Obj([("sub", form::Json::Str(esub)), ("email", form::Json::Str(esub + "@example.com")), ("role", form::Json::Str("member"))]))
+        devices_arr.push(form::Json::Obj([("id", form::Json::Str(dev2_pub)), ("sub", form::Json::Str(esub)), ("kind", form::Json::Str("app")), ("label", form::Json::Str("e")), ("sign_key", form::Json::Str("ed25519:" + dev2_pub))]))
+      }
+      None => ()
+    }
+    let g = make_signed_entry(test_owner_seed, test_owner_pub, [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws_id)),
+      ("seq", form::Json::Num(0.0)),
+      ("prev", form::Json::Null),
+      ("at", form::Json::Num(1700000000.0)),
+      ("kind", form::Json::Str("genesis")),
+      ("body", form::Json::Obj([
+        ("owner", form::Json::Str(root_sub)),
+        ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+        ("rp_id", form::Json::Str("app.still.fail")),
+        ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+        ("members", form::Json::Arr(members_arr)),
+        ("devices", form::Json::Arr(devices_arr)),
+        ("passkeys", form::Json::Arr([])),
+        ("stations", form::Json::Arr([form::Json::Obj([("key", form::Json::Str(test_station_pub)), ("name", form::Json::Str("st"))])])),
+        ("gateways", form::Json::Arr([])),
+      ])),
+    ])
+    let out : Array[form::Json] = [g]
+    let mut prev_h = hash_of_entry(g)
+    let mut seq_n = 1.0
+    match extra_sub {
+      Some((esub, eg)) => {
+        let p = make_signed_entry(ps_dev2_seed, dev2_pub, [
+          ("v", form::Json::Num(1.0)),
+          ("ws", form::Json::Str(ws_id)),
+          ("seq", form::Json::Num(seq_n)),
+          ("prev", form::Json::Str(prev_h)),
+          ("at", form::Json::Num(1700000003.0)),
+          ("kind", form::Json::Str("person")),
+          ("body", form::Json::Obj([("sub", form::Json::Str(esub)), ("person", form::Json::Str(eg))])),
+        ])
+        out.push(p)
+        prev_h = hash_of_entry(p)
+        seq_n = seq_n + 1.0
+      }
+      None => ()
+    }
+    let m = make_signed_entry(test_owner_seed, test_owner_pub, [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws_id)),
+      ("seq", form::Json::Num(seq_n)),
+      ("prev", form::Json::Str(prev_h)),
+      ("at", form::Json::Num(1700000005.0)),
+      ("kind", form::Json::Str("moved")),
+      ("body", form::Json::Obj([("root", form::Json::Str(root_g))])),
+    ])
+    out.push(m)
+    out
+  }
+
+  assert_true(store.take_lock(mk_moved("ws_m1", "alice", alice_g, Some(("bob", bob_g))), Some(1700000030.0), ws=None) is Ok(_))
+  assert_true(store.take_lock(mk_moved("ws_m2", "carol", carol_g, None), Some(1700000030.0), ws=Some("ws_m2")) is Ok(_))
+  // Seed carol's root so ws_m2 is already active and independent.
+  store.set_person_chains([(carol_g, [carol_e0])])
+
+  let asked_bound : Map[String, Bool] = Map::new()
+  // Initial reconnect scan asks for carol (kept) and alice (missing root of ws_m1); bob is hidden until alice arrives.
+  let init_asks = person_lock_asks_all(store, 1700000040.0, asked_bound=Some(asked_bound))
+  assert_true(init_asks.length() == 1)
+  // Repeated missing-bound scan deduplicates alice.
+  assert_true(person_lock_asks_missing_bound(store, 1700000040.0, asked_bound=Some(asked_bound)).length() == 0)
+
+  // Alice's root reply arrives: MUST immediately emit an outbound ask for bob AND report moved_ws_changed == ["ws_m1"] ONLY (not ws_m2!).
+  let alice_reply = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(0.0)), ("hash", form::Json::Str(alice_g)), ("genesis", form::Json::Str(alice_g))])),
+    ("entries", form::Json::Arr([alice_e0])),
+  ]))
+  let r_alice = apply_text_frame(store, alice_reply, 1700000050L, asked_bound=Some(asked_bound))
+  assert_true(r_alice.person_changed.length() == 1)
+  assert_true(r_alice.moved_ws_changed.length() == 1 && r_alice.moved_ws_changed[0] == "ws_m1")
+  assert_true(r_alice.outbound.length() == 1)
+  match base_codec::json_get(r_alice.outbound[0], "sub") {
+    Some(base_codec::Json::Str(s)) => assert_true(s == "bob")
+    _ => assert_true(false)
+  }
+  match base_codec::json_get(r_alice.outbound[0], "root") {
+    Some(base_codec::Json::Str(s)) => assert_true(s == bob_g)
+    _ => assert_true(false)
   }
 }

@@ -819,6 +819,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   })
   upd_restore_follow_started_on_boot(ctx, st_made)
   replica_daemon_wire_hooks(ctx, st_made)
+  ctx.on_person_lock_changed = Some(fn(c : DaemonCtx, changes : Array[(String, String, Int)], moved_ws : Array[String], w_ms : Int64) -> Unit {
+    emit_presence_person_lock_changes(c, st_made, changes, moved_ws, w_ms)
+  })
   self.state_opt = Some(st_made)
   Ok(())
 }
@@ -1073,9 +1076,6 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             Err(_) => ()
           }
           load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
-          ctx.on_person_lock_changed = Some(fn(c : DaemonCtx, changes : Array[(String, String, Int)], w_ms : Int64) -> Unit {
-            emit_presence_person_lock_changes(c, st, changes, w_ms)
-          })
           st.managed_mcp.start(control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane), host_shim::now_ms())
           let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.

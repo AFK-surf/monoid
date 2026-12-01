@@ -228,13 +228,7 @@ fn reconcile_device_keys_with_person_chains(
   sep : String,
 ) -> Bool {
   let candidate = device_keys.clone()
-  let mut changed = false
-  for i in 0..<cloud.person_chains.length() {
-    let (_, entries) = cloud.person_chains[i]
-    if clear_device_keys_for_chain(candidate, entries) {
-      changed = true
-    }
-  }
+  let changed = clear_device_keys_for_person_chains(cloud, candidate)
   if !changed {
     return false
   }

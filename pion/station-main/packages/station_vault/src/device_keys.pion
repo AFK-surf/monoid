@@ -482,6 +482,32 @@ pub fn PreRegDeviceKeys::clear_sub(self : PreRegDeviceKeys, sub : String) -> Int
   removed + rev_removed
 }
 
+pub fn PreRegDeviceKeys::clear_sub_in_workspace(
+  self : PreRegDeviceKeys,
+  ws : String,
+  sub : String,
+) -> Int {
+  let entries = self.rows.entries()
+  let mut removed = 0
+  for i in 0..<entries.length() {
+    let (k, r) = entries[i]
+    if r.ws == ws && r.sub == sub {
+      let _ = self.rows.remove(k)
+      removed = removed + 1
+    }
+  }
+  let rev_entries = self.revoked.entries()
+  let mut rev_removed = 0
+  for i in 0..<rev_entries.length() {
+    let (k, r) = rev_entries[i]
+    if r.ws == ws && r.sub == sub {
+      let _ = self.revoked.remove(k)
+      rev_removed = rev_removed + 1
+    }
+  }
+  removed + rev_removed
+}
+
 fn PreRegDeviceKeys::prune(self : PreRegDeviceKeys, now_secs : Int64, ws : String, sub : String) -> Unit {
   let min_at = now_secs - TOFU_TTL_SECS
   let entries = self.rows.entries()

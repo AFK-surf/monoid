@@ -389,7 +389,9 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
         }
         let (_, raw_q, _) = station_http::parse_request_target(station_whole::normalize_api_path(head.path))
         let lock_changed_cb = fn() -> Unit {
-          push_lock_to_peers(ctx, v.workspace, (now_w / 1000L).to_double())
+          let now_s = (now_w / 1000L).to_double()
+          push_lock_to_peers(ctx, v.workspace, now_s)
+          ask_missing_bound_person_locks(ctx, now_s)
           let (_, online) = ctx.current_front_and_online()
           self.on_cloud_changed(ctx, now_w / 1000L, now_w, online)
         }

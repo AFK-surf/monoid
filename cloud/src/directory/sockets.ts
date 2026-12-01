@@ -455,6 +455,7 @@ export class DirectorySockets {
       root?: unknown;
       keep?: unknown;
       sub?: unknown;
+      asks?: unknown;
       hashes?: unknown;
     };
     try {
@@ -478,16 +479,45 @@ export class DirectorySockets {
       // the fork choice (a station from before says none, and is answered as before).
       await this.#host.appendLockInternal(workspace, body.entries, body.keep === true).catch(() => this.sendState(station));
     } else if (body.type === "person_lock.get") {
-      const targetSub = typeof body.sub === "string" && body.sub.length > 0 && body.sub.length <= 200 ? body.sub : null;
-      if (targetSub === null || !this.#host.stationSeesSub(station, targetSub, named ?? undefined)) return;
-      const root = typeof body.root === "string" && /^[0-9a-f]{64}$/.test(body.root) ? body.root : undefined;
-      const { head, entries } = (await this.#db.env.ACCOUNTS.getByName(targetSub).personalLockState(root)) as unknown as { head: ReturnType<typeof personalHead>; entries: PersonalEntry[] };
-      const after = Number.isSafeInteger(body.after) ? (body.after as number) : -1;
-      const out =
-        typeof body.genesis === "string" && head !== null && head.genesis === body.genesis && after >= 0
-          ? entries.filter((e) => e.seq > after)
-          : entries;
-      send(JSON.stringify({ type: "person_lock", sub: targetSub, head, entries: out, ...(named === null ? {} : { workspace }) }));
+      const rawAsks: Record<string, unknown>[] = Array.isArray(body.asks)
+        ? body.asks.slice(0, 64).filter((x): x is Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x))
+        : [body as Record<string, unknown>];
+      const sees = new Map<string, boolean>();
+      const seen = new Set<string>();
+      const valid: { sub: string; root?: string; genesis?: string; after: number; named: string | null }[] = [];
+      for (const item of rawAsks) {
+        const targetSub = typeof item.sub === "string" && item.sub.length > 0 && item.sub.length <= 200 ? item.sub : null;
+        if (targetSub === null) continue;
+        const itemNamed = typeof item.workspace === "string" ? item.workspace : named;
+        if (itemNamed !== null && !all.includes(itemNamed)) continue;
+        const seeKey = `${targetSub}\0${itemNamed ?? ""}`;
+        let allowed = sees.get(seeKey);
+        if (allowed === undefined) {
+          allowed = this.#host.stationSeesSub(station, targetSub, itemNamed ?? undefined);
+          sees.set(seeKey, allowed);
+        }
+        if (!allowed) continue;
+        const root = typeof item.root === "string" && /^[0-9a-f]{64}$/.test(item.root) ? item.root : undefined;
+        const genesis = typeof item.genesis === "string" && /^[0-9a-f]{64}$/.test(item.genesis) ? item.genesis : undefined;
+        const after = Number.isSafeInteger(item.after) ? (item.after as number) : -1;
+        const dedupKey = `${targetSub}\0${root ?? ""}\0${genesis ?? ""}\0${after}\0${itemNamed ?? ""}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        valid.push({ sub: targetSub, root, genesis, after, named: itemNamed });
+      }
+      if (valid.length === 0) return;
+      const results = await Promise.all(
+        valid.map(async (q) => ({
+          q,
+          state: (await this.#db.env.ACCOUNTS.getByName(q.sub).personalLockState(q.root, q.genesis, q.after)) as unknown as {
+            head: ReturnType<typeof personalHead>;
+            entries: PersonalEntry[];
+          },
+        })),
+      );
+      for (const { q, state } of results) {
+        send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
+      }
     } else if (body.type === "ways.put" && named !== null) {
       this.#waysPut(station, workspace, body as Record<string, unknown>);
     }

@@ -706,11 +706,33 @@ pub fn BgSyncState::on_release_fetch_done(
   }
 }
 
+fn DaemonLoop::ask_missing_bound_person_locks_now(self : DaemonLoop, now_secs : Double) -> Unit {
+  if !station_cloud::provider_eq(self.cloud.provider(), station_cloud::Provider::Stillfail) { return }
+  match self.presence.ws_handle {
+    Some(wid) => {
+      let asks = station_cloud::person_lock_asks_missing_bound(
+        self.cloud,
+        now_secs,
+        asked_bound=Some(self.presence.asked_bound),
+      )
+      for i in 0..<asks.length() {
+        let _ = self.ws_client.send_text_async(wid, base_codec::json_stringify(asks[i]))
+      }
+    }
+    None => ()
+  }
+}
+
 fn DaemonLoop::on_presence_open_bg_sync(self : DaemonLoop, ctx : DaemonCtx) -> Unit {
   if station_cloud::provider_eq(self.cloud.provider(), station_cloud::Provider::Stillfail) {
     match self.presence.ws_handle {
       Some(wid) => {
-        let asks = station_cloud::person_lock_asks_all(self.cloud, (host_shim::wall_ms() / 1000L).to_double())
+        self.presence.asked_bound = Map::new()
+        let asks = station_cloud::person_lock_asks_all(
+          self.cloud,
+          (host_shim::wall_ms() / 1000L).to_double(),
+          asked_bound=Some(self.presence.asked_bound),
+        )
         for i in 0..<asks.length() {
           let _ = self.ws_client.send_text_async(wid, base_codec::json_stringify(asks[i]))
         }
@@ -768,7 +790,7 @@ fn DaemonLoop::on_presence_frame_extra(
   }
   if res.person_changed.length() > 0 {
     match ctx.on_person_lock_changed {
-      Some(on_pc) => on_pc(ctx, res.person_changed, host_shim::wall_ms())
+      Some(on_pc) => on_pc(ctx, res.person_changed, res.moved_ws_changed, host_shim::wall_ms())
       None => ()
     }
   }

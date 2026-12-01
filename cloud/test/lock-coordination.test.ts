@@ -23,8 +23,8 @@ function edKey() {
   return { id: `ed25519:${raw.toString("hex")}`, privateKey };
 }
 
-function pEntry(sub: string, by: ReturnType<typeof edKey>, seq: number, prev: string | null, kind: string, body: unknown): PersonalEntry {
-  const e = { v: 1 as const, ws: `person:${sub}`, seq, prev, at: 1000 + seq, kind, body };
+function pEntry(sub: string, by: ReturnType<typeof edKey>, seq: number, prev: string | null, kind: string, body: unknown, at = 1000 + seq): PersonalEntry {
+  const e = { v: 1 as const, ws: `person:${sub}`, seq, prev, at, kind, body };
   const hash = entryHash(e as unknown as Entry);
   return { ...e, sig: { key: by.id, alg: "Ed25519", sig: sign(null, signedBytes(hash), by.privateKey).toString("hex") } };
 }
@@ -420,6 +420,73 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     const movedExplicit = await alice("DELETE", `/v1/workspaces/${ws1}/lock`);
     assert.equal(movedExplicit.status, 200);
     assert.equal(((await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any).head, null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("real Cloud DOs: live wakeup delta (after pushed into Account DO), offline replace + retired-root revocation, and batched person_lock.get reconnect", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const sub = aliceTok.subject;
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "WS-Live-Sync" })).json()) as any).id as string;
+
+    const st = await enrollAndConnectStation(h, alice, ws1, "LiveStation");
+    const devA = edKey();
+    const devB = edKey();
+    const devB2 = edKey();
+    const g0 = pEntry(sub, devA, 0, null, "genesis", { sub, device: pDevice(devA, "aa".repeat(32)) }, 1700000000);
+    const g0Hash = pHash(g0);
+    const g0AddB = pEntry(sub, devA, 1, g0Hash, "device", pDevice(devB, "bb".repeat(32)), 1700000010);
+    const g0AddB2 = pEntry(sub, devA, 2, pHash(g0AddB), "device", pDevice(devB2, "b2".repeat(32)), 1700000015);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g0, g0AddB, g0AddB2], cas: true })).status, 200);
+    await st.next((f) => f.type === "person_lock" && f.sub === sub && !Array.isArray(f.entries));
+
+    // 1. Connected live wakeup -> station asks `person_lock.get` with after=2 -> Account DO returns ONLY seq 3 delta.
+    const revB = pEntry(sub, devA, 3, pHash(g0AddB2), "device.remove", { key: devB.id }, 1700000020);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [revB], cas: true })).status, 200);
+    const wakeup = await st.next((f) => f.type === "person_lock" && f.sub === sub && !Array.isArray(f.entries));
+    assert.equal(wakeup.sub, sub);
+    st.socket.send(JSON.stringify({ type: "person_lock.get", sub, root: g0Hash, genesis: g0Hash, after: 2 }));
+    const liveReply = await st.next((f) => f.type === "person_lock" && f.sub === sub && Array.isArray(f.entries));
+    assert.equal(liveReply.head.genesis, g0Hash);
+    assert.equal(liveReply.head.seq, 3);
+    assert.equal(liveReply.entries.length, 1, "Account DO returns only delta seq > after");
+    assert.equal(liveReply.entries[0].seq, 3);
+    assert.equal(liveReply.entries[0].kind, "device.remove");
+    st.socket.close();
+
+    // 2. While station is offline: Alice replaces root (G0 -> G1), adds devD on G1, and revokes devB2 on archived G0 (later ts!).
+    const devC = edKey();
+    const g1 = pEntry(sub, devC, 0, null, "genesis", { sub, device: pDevice(devC, "cc".repeat(32)) }, 1700001000);
+    const g1Hash = pHash(g1);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g1], cas: true, replace: g0Hash })).status, 200);
+    const devD = edKey();
+    const g1AddD = pEntry(sub, devC, 1, g1Hash, "device", pDevice(devD, "dd".repeat(32)), 1700001010);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g1AddD], cas: true })).status, 200);
+    const g0Rev2 = pEntry(sub, devA, 4, pHash(revB), "device.remove", { key: devB2.id }, 1700005000);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g0Rev2], cas: true, root: g0Hash })).status, 200);
+
+    // 3. Reconnect a second station in ws1 and send ONE batched `{ type: "person_lock.get", asks: [...] }` covering both roots!
+    const st2 = await enrollAndConnectStation(h, alice, ws1, "ReconnectedStation");
+    st2.socket.send(JSON.stringify({
+      type: "person_lock.get",
+      asks: [
+        { sub, root: g0Hash, genesis: g0Hash, after: 3 },
+        { sub, root: g1Hash, genesis: g1Hash, after: 0 },
+        { sub, root: g1Hash, genesis: g1Hash, after: 0 }, // duplicate in batch deduplicated by Directory
+      ],
+    }));
+    const r1 = await st2.next((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const r2 = await st2.next((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const byRoot = new Map([[r1.head.genesis, r1], [r2.head.genesis, r2]]);
+    assert.equal(byRoot.get(g0Hash)?.entries.length, 1, "archived G0 returns only seq 4 delta");
+    assert.equal(byRoot.get(g0Hash)?.entries[0].seq, 4);
+    assert.equal(byRoot.get(g1Hash)?.entries.length, 1, "active G1 returns only seq 1 delta");
+    assert.equal(byRoot.get(g1Hash)?.entries[0].seq, 1);
+    st2.socket.close();
   } finally {
     await h.close();
   }
