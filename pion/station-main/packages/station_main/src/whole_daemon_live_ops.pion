@@ -60,6 +60,8 @@ pub enum AsyncAdminOpKind {
   /// `(profile_id, runtime, base_url, token, idem_key, reset_kind, step, carried, req_seq, cred_path_opt, refresh_token_opt, retried_refresh, resume_step)`
   /// step 0: Claude GET usage -> claim; step 1: Claude GET profile -> org; step 2: POST reset; step 3: GET usage refresh; step 99: OAuth refresh -> resume_step
   ProfileResetQuota(String, String, String, String, String, Option[String], Int, Option[String], Int64, Option[String], Option[String], Bool, Int)
+  /// `POST /profiles/:id/check`: `(profile_id, access_kind, runtime, is_login)`
+  ProfileCheck(String, String, String, Bool)
   /// `POST /profiles/claude-token`: `(token)` checked with Anthropic's `/v1/models`, then a new profile is made.
   ClaudeTokenNew(String)
   /// `POST /profiles/:id/login-token`: `(profile_id, token)` checked, then the profile's login is replaced.
@@ -153,17 +155,11 @@ pub fn live_version_newer(current : String, latest : String) -> Bool {
 }
 
 fn live_json_str_f(obj : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
+  station_common::json_str_field(obj, key)
 }
 
 fn live_json_bool_f(obj : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
+  station_common::json_bool_field(obj, key)
 }
 
 fn live_concat_chunks(chunks : Array[Bytes], total : Int) -> Bytes {
@@ -226,25 +222,15 @@ pub fn live_release_feed_url_for(
     Some(u) if u.trim().length() > 0 => Some(u.trim())
     _ => match cloud_state {
       Some(cs) if cs.origin.trim().length() > 0 => {
-        let mut origin = cs.origin.trim()
-        while origin.length() > 0 && origin.ends_with("/") {
-          origin = origin.slice(0, origin.length() - 1)
-        }
-        let prov = match cs.provider { Some(p) => p, None => station_cloud::Provider::Stillfail }
-        let spec = station_cloud::spec_of(prov)
+        let origin = station_cli::cli_strip_trailing_slashes(cs.origin.trim())
+        let spec = station_cloud::spec_of(cs.provider.unwrap_or(station_cloud::Provider::Stillfail))
         Some(station_cloud::release_base_for(spec, origin))
       }
       _ => None
     }
   }
   match base_opt {
-    Some(base) => {
-      let mut clean = base
-      while clean.length() > 0 && clean.ends_with("/") {
-        clean = clean.slice(0, clean.length() - 1)
-      }
-      Some(station_cli::feed_url(ch, clean))
-    }
+    Some(base) => Some(station_cli::feed_url(ch, station_cli::cli_strip_trailing_slashes(base)))
     None => None
   }
 }
@@ -1371,7 +1357,7 @@ pub fn parse_async_accounts_profile_route(norm_path : String) -> Option[(String,
   if id.length() == 0 {
     return None
   }
-  if sub == "quota" || sub == "reset-quota" || sub == "login-token" {
+  if sub == "check" || sub == "quota" || sub == "reset-quota" || sub == "login-token" {
     return Some((id, sub))
   }
   None
@@ -1599,42 +1585,7 @@ fn live_unwait_claude_probe(st : WholeRuntimeState, pid : String, sid : Int64) -
   }
 }
 
-/// Start the non-blocking token check of `POST /profiles/claude-token` (`give_to == None`) or
-/// `POST /profiles/:id/login-token` (`Some(entry)`): everything that needs no network is refused first.
-fn live_start_claude_token_check(
-  ctx : DaemonCtx,
-  st : WholeRuntimeState,
-  sid : Int64,
-  conn_id : Int64,
-  method_name : String,
-  norm_path : String,
-  body : base_codec::Json,
-  give_to : Option[(String, Option[base_codec::Json])],
-  viewer : station_api::Viewer,
-  lang : station_api::Lang,
-  idem_claim : Option[(String, String)],
-) -> Result[AsyncAdminHttpState, station_http::HttpResponse] {
-  let ops_lang = station_whole::api_lang_to_ops(lang)
-  let (checked, op_of) = match give_to {
-    None => (station_whole::claude_token_precheck_new(viewer, body, ops_lang), None)
-    Some((id, entry)) => (station_whole::claude_token_precheck_give(viewer, entry, id, body, ops_lang), Some(id))
-  }
-  let token = match checked {
-    Ok(t) => t
-    Err(e) => return Err(station_api::json_error(e.status, e.message))
-  }
-  let op = match op_of {
-    Some(id) => AsyncAdminOpKind::ClaudeTokenGive(id, token)
-    None => AsyncAdminOpKind::ClaudeTokenNew(token)
-  }
-  let ver = live_claude_version(ctx, st)
-  Ok(start_async_http_stream(
-    ctx, sid, conn_id, method_name, norm_path, op, viewer, lang,
-    "GET", live_anthropic_base() + "/v1/models?limit=100", live_claude_token_check_headers(token, ver), None,
-    65536, 15000L, idem_claim,
-    tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
-  ))
-}
+// (`live_start_claude_token_check` & `live_handle_profile_check` live in `whole_daemon_profile_check.pion`.)
 
 fn live_valid_reset_kind(s : String) -> Bool {
   if s.length() == 0 || s.length() > 20 {
@@ -1706,6 +1657,10 @@ pub fn try_intercept_async_accounts_op(
   let rt = match live_json_str_f(entry, "runtime") { Some(r) => r, None => "" }
   let now_w = host_shim::wall_ms()
   let cur_gen = match st.quota_generations.get(id) { Some(g) => g, None => 0L }
+
+  if sub == "check" {
+    return Some(live_handle_profile_check(ctx, st, sid, conn_id, method_name, norm_path, id, entry, acc_kind, acc_key, acc_prov, rt, viewer, lang, idem_claim))
+  }
 
   if sub == "login-token" {
     let body_j = match base_codec::json_parse(body_bytes.to_string().trim()) {
@@ -2903,6 +2858,10 @@ fn complete_async_admin_op(
           None => station_api::json_error(500, station_ops::config_err_msg(e))
         }
       }
+    }
+
+    AsyncAdminOpKind::ProfileCheck(pid, acc_kind, rt, is_login) => {
+      live_complete_profile_check(ctx, st, pid, acc_kind, rt, is_login, fetch_res, ops_lang)
     }
 
     AsyncAdminOpKind::ClaudeTokenNew(token) => {

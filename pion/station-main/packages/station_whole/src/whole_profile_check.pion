@@ -1,0 +1,81 @@
+// Profile check SQLite persistence and JSON helpers (`profile_status.check_json`),
+// 1:1 with Node `station/src/accounts/profiles.ts` & `station/src/accounts/index.ts`.
+
+import "base_codec"
+import "station_common"
+
+pub fn make_profile_check_json(
+  state : String,
+  detail : String,
+  models : Option[Array[String]],
+  checked_at : Int64,
+) -> base_codec::Json {
+  let models_j = match models {
+    Some(xs) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<xs.length() { arr.push(base_codec::json_str(xs[i])) }
+      base_codec::json_arr(arr)
+    }
+    None => base_codec::json_null()
+  }
+  base_codec::json_obj([
+    ("state", base_codec::json_str(state)),
+    ("detail", base_codec::json_str(detail)),
+    ("models", models_j),
+    ("checkedAt", base_codec::json_int64(checked_at)),
+  ])
+}
+
+pub fn parse_model_ids_json(body_b : Bytes) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(body_b.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let list = match base_codec::json_get(j, "data") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => match base_codec::json_get(j, "models") {
+          Some(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
+      }
+      for i in 0..<list.length() {
+        match station_common::json_str_field(list[i], "id") {
+          Some(s) if s.length() > 0 => out.push(s)
+          _ => ()
+        }
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => ()
+  }
+  out
+}
+
+pub fn save_profile_check_sql(store : WholeStore, profile_id : String, check : base_codec::Json, now_ms : Int64) -> Result[Unit, String] {
+  let st = match store.require_open() { Ok(s) => s, Err(e) => return Err(e) }
+  match st.db.run(
+    "INSERT INTO profile_status (profile, check_json, checked_at) VALUES (?1, ?2, ?3) ON CONFLICT(profile) DO UPDATE SET check_json = excluded.check_json, checked_at = excluded.checked_at",
+    [base_codec::json_str(profile_id), base_codec::json_str(base_codec::json_stringify(check)), base_codec::json_int64(now_ms)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err("save_profile_check failed: " + e.message)
+  }
+}
+
+pub fn load_all_profile_checks_sql(store : WholeStore) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  match store.require_open() {
+    Err(_) => out
+    Ok(st) => match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
+      Ok(rows) => {
+        for i in 0..<rows.length() {
+          let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let cstr = match rows[i].get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          if pid.length() > 0 && cstr.length() > 0 {
+            match base_codec::json_parse(cstr) { base_codec::JsonParseResult::Ok(j) => out.set(pid, j), _ => () }
+          }
+        }
+        out
+      }
+      Err(_) => out
+    }
+  }
+}

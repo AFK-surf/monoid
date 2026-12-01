@@ -1,0 +1,61 @@
+// Unit tests for `whole_profile_check.pion` and `/overview` `profile.check` projection.
+
+import "base_codec"
+import "station_api"
+import "station_ops"
+
+test "whole_profile_check: make/parse and overview projection" {
+  let models = parse_model_ids_json("{\"data\":[{\"id\":\"claude-opus-4-1\"},{\"id\":\"claude-sonnet-4-5\"}]}".to_bytes())
+  if models.length() != 2 || models[0] != "claude-opus-4-1" || models[1] != "claude-sonnet-4-5" {
+    panic("parse_model_ids_json failed")
+  }
+  let fallback_models = parse_model_ids_json("{\"models\":[{\"id\":\"m1\"}]}".to_bytes())
+  if fallback_models.length() != 1 || fallback_models[0] != "m1" {
+    panic("parse_model_ids_json models fallback failed")
+  }
+  let cj = make_profile_check_json("ok", "signed in", Some(models), 1700000000000L)
+  let s = base_codec::json_stringify(cj)
+  if !s.contains("\"state\":\"ok\"") || !s.contains("\"checkedAt\":1700000000000") || !s.contains("claude-opus-4-1") {
+    panic("make_profile_check_json unexpected: " + s)
+  }
+  let checks : Map[String, base_codec::Json] = Map::new()
+  checks.set("p-claude", cj)
+  let cfg_fs = station_ops::MemFs::new()
+  let _ = cfg_fs.put_text(
+    "/cfg/config.json",
+    "{\"profiles\":[{\"id\":\"p-claude\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}",
+    384,
+  )
+  let cfg = match station_ops::ConfigFile::open(cfg_fs.ops(), "/cfg", sep="/") {
+    Ok(c) => c
+    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
+  }
+  let owner = station_api::Viewer::{
+    sub: "u1",
+    email: "a@example.com",
+    name: "A",
+    role: "owner",
+    workspace: "ws1",
+    home: true,
+    device: Some("d1"),
+    lock_base: None,
+    lock_proof: None,
+  }
+  let ov = build_overview_with_counts(
+    "st1",
+    "ws1",
+    [],
+    Some(cfg),
+    [],
+    0,
+    0,
+    0,
+    owner,
+    station_api::Lang::En,
+    profile_checks=checks,
+  )
+  let ov_s = base_codec::json_stringify(ov)
+  if !ov_s.contains("\"check\":{") || !ov_s.contains("\"checkedAt\":1700000000000") {
+    panic("overview missing profile check: " + ov_s)
+  }
+}
