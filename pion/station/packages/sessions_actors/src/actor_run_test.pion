@@ -4273,14 +4273,19 @@ test "d123: on_turn_ended auth_retry stops after one force-recheck on same profi
     open_tools: [],
   })
   let mut next_gen = 1
-  let mut recheck_calls = 0
+  let recheck_forces : Array[Bool] = []
   let mut can_retry_calls = 0
-  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
     if f == "deps.held" || f == "store.hasPending" || f == "agent.busy" || f == "agent.holding" || f == "deps.coldAfresh" {
       return Some(Ok(sessions_core::jbool(false)))
     }
     if f == "deps.recheck" {
-      recheck_calls = recheck_calls + 1
+      if args.length() > 1 {
+        match args[1] {
+          base_codec::Json::Bool(b) => recheck_forces.push(b)
+          _ => ()
+        }
+      }
       return Some(Ok(base_codec::json_null()))
     }
     if f == "deps.canAuthRetry" {
@@ -4319,7 +4324,7 @@ test "d123: on_turn_ended auth_retry stops after one force-recheck on same profi
     s.disp,
   )
   s.drive(responder)
-  assert_run(recheck_calls == 1 && can_retry_calls == 1, "1st refusal rechecks and asks canAuthRetry")
+  assert_run(recheck_forces.length() == 1 && !recheck_forces[0] && can_retry_calls == 1, "1st refusal rechecks with force=false and asks canAuthRetry")
   assert_run(a.auth_tried.length() == 1 && a.auth_forced.length() == 0 && a.auth_retries == 1, "after 1st retry")
   assert_run(is_some(a.turn), "retry 1 started")
 
@@ -4329,7 +4334,7 @@ test "d123: on_turn_ended auth_retry stops after one force-recheck on same profi
     s.disp,
   )
   s.drive(responder)
-  assert_run(recheck_calls == 2 && can_retry_calls == 2, "2nd refusal force-rechecks and asks canAuthRetry")
+  assert_run(recheck_forces.length() == 2 && !recheck_forces[0] && recheck_forces[1] && can_retry_calls == 2, "2nd refusal rechecks with force=true and asks canAuthRetry")
   assert_run(a.auth_tried.length() == 1 && a.auth_forced.length() == 1 && a.auth_retries == 2, "after 2nd retry")
   assert_run(is_some(a.turn), "retry 2 started")
 
@@ -4339,7 +4344,7 @@ test "d123: on_turn_ended auth_retry stops after one force-recheck on same profi
     s.disp,
   )
   s.drive(responder)
-  assert_run(recheck_calls == 2 && can_retry_calls == 2, "3rd refusal must skip recheck and canAuthRetry")
+  assert_run(recheck_forces.length() == 2 && !recheck_forces[0] && recheck_forces[1] && can_retry_calls == 2, "3rd refusal must skip recheck and canAuthRetry")
   assert_run(!is_some(a.turn), "must stop retrying and wait for user")
   assert_run(a.auth_tried.length() == 0 && a.auth_forced.length() == 0 && a.auth_retries == 0, "auth retry state cleared")
   assert_run_rt_clean(s.actors.host.rt)
@@ -4348,8 +4353,8 @@ test "d123: on_turn_ended auth_retry stops after one force-recheck on same profi
 test "d123: open_over stops after one force-recheck on same profile even if canAuthRetry stays true" {
   let s = r2_new()
   let mut open_calls = 0
-  let mut recheck_calls = 0
-  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+  let recheck_forces : Array[Bool] = []
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
     if f == "deps.held" || f == "store.getSession" || f == "agent.busy" || f == "agent.holding" || f == "deps.coldAfresh" {
       return Some(Ok(sessions_core::jbool(false)))
     }
@@ -4368,7 +4373,12 @@ test "d123: open_over stops after one force-recheck on same profile even if canA
       )
     }
     if f == "deps.recheck" {
-      recheck_calls = recheck_calls + 1
+      if args.length() > 1 {
+        match args[1] {
+          base_codec::Json::Bool(b) => recheck_forces.push(b)
+          _ => ()
+        }
+      }
       return Some(Ok(base_codec::json_null()))
     }
     if f == "deps.canAuthRetry" {
@@ -4396,7 +4406,7 @@ test "d123: open_over stops after one force-recheck on same profile even if canA
   s.drive(responder)
   let a = get_actor(s.actors, "s1")
   assert_run(open_calls == 3, "open_over tries initial + force=false + force=true then stops")
-  assert_run(recheck_calls == 2, "recheck called twice (force=false, force=true)")
+  assert_run(recheck_forces.length() == 2 && !recheck_forces[0] && recheck_forces[1], "recheck force sequence must be [false, true]")
   assert_run(!is_some(a.turn), "turn must not start after open_over circuit break")
   assert_run(a.auth_tried.length() == 0 && a.auth_forced.length() == 0 && a.auth_retries == 0, "auth retry state cleared on open_over circuit break")
   assert_run_rt_clean(s.actors.host.rt)

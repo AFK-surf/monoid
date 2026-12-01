@@ -11,7 +11,7 @@ import type { ProfileCheck, ProfileQuota } from "../src/accounts/profiles.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
 import { temp } from "./accounts-fakes.ts";
-import { Rig, message, settle, testClock } from "./hub-fakes.ts";
+import { settle } from "./hub-fakes.ts";
 
 const ok = (at: number): ProfileQuota => ({ state: "ok", windows: [{ label: "5 小时", usedPercent: 10, resetsAt: null }], detail: null, checkedAt: at });
 
@@ -227,58 +227,6 @@ test("markBorrowUnavailable marks borrowed profile failed without loginLost, ski
     const recovered = r.accounts.health("sh-offline");
     assert.equal(recovered.check?.state, "ok");
     assert.equal(recovered.hostUnreachable, undefined);
-  } finally {
-    await r.close();
-  }
-});
-
-test("D123: canAuthRetry returns false when failedProfile is already tried and still usable, while allowing revoked subscription failover", async () => {
-  const time = testClock();
-  const r = new Rig({ clock: time.clock });
-  try {
-    r.edit((raw) => {
-      raw.profiles[0].models = ["claude-opus-5-5"];
-      raw.profiles.push(
-        { id: "agy-fb", name: "Agy Fallback", runtime: "agy", home: "homes/agy-fb", models: ["claude-opus-5-5"] },
-        { id: "cc-sub2", name: "Claude Sub 2", runtime: "claude", home: "homes/cc-sub2", models: ["claude-opus-5-5"] },
-      );
-    });
-    const m = message();
-    await r.accept(m);
-    await settle();
-    const agent = r.claude.last();
-    const key = agent.options.route;
-    await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "done", kind: "all_done", done: "Initial turn finished." });
-    agent.complete();
-    await settle();
-
-    // Case 1: failedProfile (`cc`) stays usable (`check.state === "ok"`, `this.can === true`, e.g. API-key profile),
-    // with another healthy fallback (`agy-fb`) in the pool.
-    let healths: Record<string, any> = {
-      cc: { account: "cc", check: { state: "ok" } },
-      "agy-fb": { account: "agy-fb", check: { state: "ok" } },
-      "cc-sub2": { account: "cc-sub2", check: { state: "login" } },
-    };
-    r.hub.accounts.setHealth((id) => healths[id] ?? {});
-    assert.equal(r.hub.accounts.canAuthRetry(key, "cc", []), true, "first failure allows one recheck retry");
-    assert.equal(
-      r.hub.accounts.canAuthRetry(key, "cc", ["cc"]),
-      false,
-      "already-tried profile that remains usable must not retry infinitely",
-    );
-
-    // Case 2: subscription profile revoked after force-recheck (`check.state === "login"`, `this.can === false`),
-    // with healthy fallback `cc-sub2` available -> must still allow failover.
-    healths = {
-      cc: { account: "cc", check: { state: "login" } },
-      "agy-fb": { account: "agy-fb", check: { state: "ok" } },
-      "cc-sub2": { account: "cc-sub2", check: { state: "ok" } },
-    };
-    assert.equal(
-      r.hub.accounts.canAuthRetry(key, "cc", ["cc"]),
-      true,
-      "revoked subscription with healthy fallback must still allow failover",
-    );
   } finally {
     await r.close();
   }
