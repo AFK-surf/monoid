@@ -491,6 +491,8 @@ export class PersonalLock {
   readonly #unheldOf = new Set<string>();
   readonly #loaded = new Set<string>();
   readonly #loads = new Map<string, Deferred.Deferred<void>>();
+  /// Latest chains from a station refusal before `sub` finished loading local state, applied once on load.
+  readonly #pendingRefusal = new Map<string, Entry[][]>();
   /// The roots of the chains this device left behind as it began anew, each person's: the stations may keep one still
   /// (they refused this device then, so the new chain reached only the cloud), and it is no lock begun elsewhere.
   readonly #left = new Map<string, Set<string>>();
@@ -807,12 +809,25 @@ export class PersonalLock {
             this.#env.runner.fork(Effect.ignore(this.#write(genesisAs(sub), null)));
           }
           this.#loaded.add(sub);
-          const waiting = this.#loads.get(sub);
-          if (waiting !== undefined) {
-            this.#loads.delete(sub);
-            Deferred.doneUnsafe(waiting, Effect.void);
+          const pendingRefusal = this.#pendingRefusal.get(sub);
+          if (pendingRefusal !== undefined) this.#pendingRefusal.delete(sub);
+          const pendingN = pendingRefusal !== undefined ? this.#nextHeard(sub) : null;
+          const wakeLoaded = () => {
+            const waiting = this.#loads.get(sub);
+            if (waiting !== undefined) {
+              this.#loads.delete(sub);
+              Deferred.doneUnsafe(waiting, Effect.void);
+            }
+            env.changed();
+          };
+          if (pendingRefusal !== undefined && pendingN !== null) {
+            yield* Effect.ensuring(
+              Effect.ignore(this.#applyHeardFrom(sub, pendingRefusal, pendingN), { log: "Unhandled", message: "personal lock heard of a refusal" }),
+              Effect.sync(wakeLoaded),
+            );
+          } else {
+            wakeLoaded();
           }
-          env.changed();
         }
       }
       const bound = (this.#pinned.get(sub)?.length ?? 0) > 0 ? within : undefined;
@@ -1114,17 +1129,24 @@ export class PersonalLock {
     return this.#env.asked?.();
   }
 
-  /// The chains a station told (refusing this device): taken as a read of them is, once what is pinned here was read
-  /// (`whenLoaded`). Told before (its links open as it starts, the refusals coming first), they wait for it: no read
-  /// of the stations takes them after, as they refuse this device (the locks' side run, locks-moved: A, pinned on its
-  /// person's lock begun anew elsewhere, stayed `member` for good where it would be `replaced`).
+  #applyHeardFrom(sub: string, chains: Entry[][], n?: number): Effect.Effect<void, CoreError> {
+    this.#recordCandidates(sub, chains, false);
+    const { chain, more } = this.#best(sub, chains);
+    return this.#heard(sub, chain, more, { chains, n: n ?? this.#nextHeard(sub), no: null });
+  }
+
+  /// The chains a station told (refusing this device): taken as a read of them is once what is pinned here was read.
+  /// Refusals arriving before local load keep only the latest chains per `sub` (without waiting fibers) and run once on load
+  /// before `whenLoaded` wakes, so a newer read started on wake never loses to a pre-load refusal.
   heardFrom(sub: string, chains: Entry[][]): Effect.Effect<void, CoreError> {
     if (chains.length === 0) return Effect.void;
-    return Effect.andThen(this.whenLoaded(sub), Effect.suspend(() => {
-      this.#recordCandidates(sub, chains, false);
-      const { chain, more } = this.#best(sub, chains);
-      return this.#heard(sub, chain, more, { chains, n: this.#nextHeard(sub), no: null });
-    }));
+    return Effect.suspend(() => {
+      if (!this.#loaded.has(sub)) {
+        this.#pendingRefusal.set(sub, chains);
+        return Effect.void;
+      }
+      return this.#applyHeardFrom(sub, chains);
+    });
   }
 
   /// The number of a read of `sub`'s lock begun now (`#heardNo`).
@@ -3428,6 +3450,7 @@ export class PersonalLock {
         // or an adversary root carrying this device's old pre-registration public key.
         this.#prereg.delete(sub);
         this.#candidates.delete(sub);
+        this.#pendingRefusal.delete(sub);
         this.#clearCandidateCache(sub);
         yield* Effect.mapError(this.#write(keptAs(sub), null), asCoreError);
         yield* Effect.ignore(this.#write(asideAs(sub), null));

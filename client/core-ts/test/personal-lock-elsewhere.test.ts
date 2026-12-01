@@ -9,11 +9,11 @@ import { countRules, since, snapshot } from "./rules-counted.ts";
 import "../src/i18n.ts";
 
 await countRules();
-const { Effect } = await import("effect");
+const { Deferred, Effect } = await import("effect");
 const { CoreError } = await import("../src/error.ts");
 const { entryHash } = await import("../src/lock.ts");
 const { PersonalLock, grantHolds } = await import("../src/personal-lock.ts");
-const { Runner } = await import("../src/runtime.ts");
+const { Runner, laterSleep } = await import("../src/runtime.ts");
 const { FakeHost } = await import("../src/testing.ts");
 const { hex, utf8 } = await import("../src/util.ts");
 const { Adb } = await import("../src/adb.ts");
@@ -948,6 +948,141 @@ test("a genesis refused by the cloud's copy while the stations keep chains: the 
     assert.deepEqual(new Set(n.approvers(SUB).map((d) => d.id)), new Set([x.id, y.id]));
     assert.equal(n.approversUnverified(SUB), true);
     assert.equal(n.root(SUB), null);
+  } finally {
+    runner.shutdown();
+    x.runner.shutdown();
+    y.runner.shutdown();
+  }
+});
+
+test("a pre-load refusal does not drop a newer read started on wake", async () => {
+  const x = device("x");
+  await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+  const a = x.lock.pinnedOf(SUB) as Entry[];
+  const y = device("y");
+  await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
+  const b = y.lock.pinnedOf(SUB) as Entry[];
+
+  const host = new FakeHost();
+  host.appKeys = true;
+  host.randomBytes = (u: Uint8Array) => void u.fill(0x6e);
+  const sealed = new Map<string, Uint8Array>();
+  host.secureSet = (key: string, value: Uint8Array) => Effect.sync(() => void sealed.set(key, value));
+  host.secureGet = (key: string) => Effect.succeed(sealed.get(key) ?? null);
+  host.secureAsk = () => Effect.void;
+  const runner = new Runner(host.time.clock);
+
+  const loadGate = Deferred.makeUnsafe<void>();
+  let holdLoad = true;
+  const origGet = host.storageGet.bind(host);
+  host.storageGet = (key: string) => {
+    if (holdLoad && key.startsWith("personal-lock-")) {
+      holdLoad = false;
+      return Effect.andThen(Deferred.await(loadGate), origGet(key));
+    }
+    return origGet(key);
+  };
+
+  let reads = 0;
+  const stEnv = {
+    read: () => {
+      reads++;
+      if (reads === 1) return Effect.succeed(null);
+      return Effect.andThen(laterSleep(50), Effect.succeed([b] as Entry[][]));
+    },
+    answered: () => true,
+    words: () => ({ required: ["st1"], said: new Map([["st1", reads >= 2 ? [b] : [a]]]), listed: ["st1"] }),
+    bring: () => Effect.succeed(1),
+  };
+  const n = new PersonalLock({
+    host,
+    runner,
+    cloud: () => Effect.succeed({ entries: [] }) as import("effect").Effect.Effect<unknown, CoreErrorT>,
+    device: () => Effect.succeed("6e".repeat(32)),
+    label: () => "n",
+    changed: () => {},
+    stations: stEnv as never,
+  });
+  try {
+    let initialDone = false;
+    let wakeDone = false;
+    runner.fork(Effect.ensuring(Effect.ignore(n.refresh(SUB)), Effect.sync(() => void (initialDone = true))));
+    await host.time.pass(1);
+    assert.equal(n.loaded(SUB), false);
+
+    // A wake-triggered read waits on whenLoaded BEFORE a pre-load refusal arrives.
+    runner.fork(Effect.ensuring(Effect.ignore(Effect.andThen(n.whenLoaded(SUB), n.refresh(SUB))), Effect.sync(() => void (wakeDone = true))));
+    runner.fork(Effect.ignore(n.heardFrom(SUB, [a])));
+    await host.time.pass(1);
+    assert.equal(n.loaded(SUB), false);
+
+    Deferred.doneUnsafe(loadGate, Effect.void);
+    await host.time.passUntil(1_000, () => initialDone && wakeDone);
+    assert.deepEqual(n.approvers(SUB).map((d) => d.id), [y.id]);
+  } finally {
+    runner.shutdown();
+    x.runner.shutdown();
+    y.runner.shutdown();
+  }
+});
+
+test("multiple pre-load refusals keep only the latest per sub without waiting on load", async () => {
+  const x = device("x");
+  await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+  const a = x.lock.pinnedOf(SUB) as Entry[];
+  const y = device("y");
+  await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
+  const b = y.lock.pinnedOf(SUB) as Entry[];
+
+  const host = new FakeHost();
+  host.appKeys = true;
+  host.randomBytes = (u: Uint8Array) => void u.fill(0x6e);
+  const sealed = new Map<string, Uint8Array>();
+  host.secureSet = (key: string, value: Uint8Array) => Effect.sync(() => void sealed.set(key, value));
+  host.secureGet = (key: string) => Effect.succeed(sealed.get(key) ?? null);
+  host.secureAsk = () => Effect.void;
+  const runner = new Runner(host.time.clock);
+
+  const loadGate = Deferred.makeUnsafe<void>();
+  let holdLoad = true;
+  const origGet = host.storageGet.bind(host);
+  host.storageGet = (key: string) => {
+    if (holdLoad && key.startsWith("personal-lock-")) {
+      holdLoad = false;
+      return Effect.andThen(Deferred.await(loadGate), origGet(key));
+    }
+    return origGet(key);
+  };
+
+  const n = new PersonalLock({
+    host,
+    runner,
+    cloud: () => Effect.succeed({ entries: [] }) as import("effect").Effect.Effect<unknown, CoreErrorT>,
+    device: () => Effect.succeed("6e".repeat(32)),
+    label: () => "n",
+    changed: () => {},
+    stations: {
+      read: () => Effect.succeed(null),
+      answered: () => true,
+      words: () => ({ required: ["st1"], said: new Map(), listed: ["st1"] }),
+      bring: () => Effect.succeed(1),
+    } as never,
+  });
+  try {
+    let loaded = false;
+    runner.fork(Effect.ensuring(Effect.ignore(n.refresh(SUB)), Effect.sync(() => void (loaded = true))));
+    await host.time.pass(1);
+    assert.equal(n.loaded(SUB), false);
+
+    // Both refusals resolve immediately before load completes and keep only the latest chains per sub.
+    await runner.run(n.heardFrom(SUB, [a]));
+    await runner.run(n.heardFrom(SUB, [b]));
+    assert.equal(n.loaded(SUB), false);
+    assert.equal(loaded, false);
+
+    Deferred.doneUnsafe(loadGate, Effect.void);
+    await host.time.passUntil(1_000, () => loaded);
+    assert.deepEqual(n.approvers(SUB).map((d) => d.id), [y.id]);
   } finally {
     runner.shutdown();
     x.runner.shutdown();
