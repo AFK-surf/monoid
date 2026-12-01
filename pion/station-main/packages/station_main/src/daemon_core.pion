@@ -149,9 +149,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
 
   // Launcher control channel (supports `--launcher-fds`, `--launcher-pipe`, and `--control-fd`).
   let control = station_ops::LauncherChannel::new(parsed.launcher)
-  let mut ctrl_connected = false
   if parsed.launcher.linked() {
-    ctrl_connected = control.connect(EV_CTRL)
+    let _ = control.connect(EV_CTRL)
   }
   let _ = control.start_signals(EV_SIG)
 
@@ -991,13 +990,12 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     }
   }
 
-  let _ = ctrl_connected
-
   // Main single-threaded event loop.
   // The role's worker threads (read workers) live in this scope, around the loop: it joins them once the loop ends and
   // the role stopped them, and only after that is `host_shim` stopped below.
   scope(world, fn(daemon_scope : Scope) -> Unit { lp.run_main_loop(daemon_scope, loopback_cb) })
 
+  lp.log("stopping")
   // Graceful shutdown: cancel all in-flight dials (front giveUp / direct cancel), close pooled outbound conns, close active peer_http streams, role teardown, then close listeners, mesh, control, `hub.json`, and `host_shim`.
   let (shutdown_cancels, shutdown_pooled_conns) = peer_out_pool.drain_all_for_shutdown()
   for i in 0..<shutdown_cancels.length() {

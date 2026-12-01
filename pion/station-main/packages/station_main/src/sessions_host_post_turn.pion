@@ -1,0 +1,57 @@
+fn hosted_identity(runtime : String, model : Option[String], effort : Option[String]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("runtime", base_codec::json_str(runtime)),
+    ("model", match model { Some(v) => base_codec::json_str(v), None => base_codec::json_null() }),
+    ("effort", match effort { Some(v) => base_codec::json_str(v), None => base_codec::json_null() }),
+  ])
+}
+
+fn WholeSessionsHostBridge::capture_post_turn(self : WholeSessionsHostBridge, st : WholeRuntimeState, key : String) -> station_whole::CapturedPostTurn {
+  let actor_opt = self.actors_by_key.get(key)
+  let id = match actor_opt {
+    Some(actor) => actor.current_turn_id()
+    None => None
+  }
+  let identity = match actor_opt {
+    Some(actor) if actor.mirror.agent.is_some() => match actor.mirror.identity {
+      Some(info) => Some(base_codec::json_stringify(hosted_identity(info.runtime, info.model, info.effort)))
+      None => None
+    }
+    _ => None
+  }
+  let turn = match id {
+    Some(_) => id
+    None => match st.core.store.require_open() {
+      Ok(store) => match store.db.first(
+        "SELECT id FROM turns WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+        [base_codec::json_str(key)],
+      ) {
+        Ok(Some(row)) => match row.get("id") { Some(base_codec::Json::Str(s)) => Some(s), _ => None }
+        _ => None
+      }
+      Err(_) => None
+    }
+  }
+  station_whole::CapturedPostTurn::{
+    id: turn,
+    identity: identity,
+    posted: fn(tid, state) {
+      match (self.bundle, actor_opt) {
+        (Some(bundle), Some(actor)) if !actor.closed => {
+          let _ = bundle.actors.call_actor(actor, "postedForTurn", [base_codec::json_str(tid)], fn(_) { () })
+          match state {
+            Some(value) => {
+              // The durable post already committed this turn's state. The worker checks the turn
+              // identity again before changing its timers and its in-memory declaration.
+              let _ = bundle.actors.actor_state_for_turn(actor, tid, value, fn(_, _) { Ok(()) }, fn(_) { () }, fn(_) { () })
+            }
+            None => if actor.current_turn_id() == Some(tid) {
+              let _ = bundle.actors.call_actor(actor, "goesOn", [], fn(_) { () })
+            }
+          }
+        }
+        _ => ()
+      }
+    },
+  }
+}

@@ -240,3 +240,25 @@ fn parse_json_str_arr(raw : Option[String]) -> Array[String] {
     }
   }
 }
+
+/// Check the migration predicates on a single read snapshot. Only SQLite's refusal to write
+/// calls for a second pass under the writer lock. Restore the primary connection before returning.
+fn current_schema_needs_write(db : sql_db::Db, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  match db.exec("PRAGMA query_only = ON") {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  let checked = db.deferred_tx_err(
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+    fn() -> Result[Unit, sql_db::SqlError] { run_v13_migrations(db, now_ms) },
+  )
+  match db.exec("PRAGMA query_only = OFF") {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  match checked {
+    Ok(_) => Ok(false)
+    Err(e) if (e.code & 255) == 8 => Ok(true)
+    Err(e) => Err(e)
+  }
+}

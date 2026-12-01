@@ -298,3 +298,11 @@ pub fn WholeAgents::resolve_token_ct_in_store(
   self.register_adopted_token(key, tok)
   Some(key)
 }
+
+fn restore_archived_session(store : WholeStore, key : String) -> Result[Unit, station_api::ApiError] {
+  let st = match store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+  match station_store::unarchive_session(st.db, key) {
+    Ok(_) => Ok(())
+    Err(e) => Err(api_internal(e.message))
+  }
+}

@@ -317,6 +317,17 @@ fn handle_actor_node_open(
     }
     _ => ()
   }
+  let (fast, speed) = match sdb.db.first("SELECT fast, speed FROM sessions WHERE key = ?1", [base_codec::json_str(actor_key)]) {
+    Ok(Some(settings)) => (
+      match settings.get("fast") { Some(base_codec::Json::Num(n, _)) => Some(n != 0.0), _ => None },
+      match settings.get("speed") { Some(base_codec::Json::Str(s)) => Some(s), _ => None },
+    )
+    Ok(None) => (None, None)
+    Err(e) => {
+      reply(Err(station_sessions_host::RpcError::simple(e.message)))
+      return
+    }
+  }
   let skills_opt = resolve_session_skills_dir(policy.agent_home, comma_mem_opt, bridge.sep)
   let effective_model = resolve_effective_model(row.model, policy.profile.model)
   let spawn_once = fn(
@@ -324,6 +335,7 @@ fn handle_actor_node_open(
     is_resume_lost : Bool,
     retry_fresh_opt : Option[(String) -> Unit],
   ) -> Unit {
+    let claude_token = hosted_claude_token(rt_kind, policy.profile, bridge.sep)
     let spec = match st.core.agents.build_driver_launch_spec(
       actor_key,
       rt_kind,
@@ -333,6 +345,10 @@ fn handle_actor_node_open(
       resume=resume_arg,
       model=effective_model,
       effort=row.effort,
+      skills=skills_opt,
+      external_token=claude_token,
+      fast=fast,
+      speed=speed,
     ) {
       Ok(s) => s
       Err(e) => {
@@ -523,6 +539,8 @@ fn handle_actor_node_open(
             runtime_str: row.runtime,
             profile_id: policy.profile.id,
             profile_home: policy.profile.home,
+            claude_renews: claude_token.is_some(),
+            claude_events: hosted_claude_events(ctx, st, rt_kind, policy.profile, claude_token),
             cwd: policy.cwd,
             model: effective_model,
             effort: row.effort,

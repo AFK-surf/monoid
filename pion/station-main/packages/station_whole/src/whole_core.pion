@@ -883,34 +883,6 @@ pub fn WholeCore::init_pre_handover(
   }
 }
 
-/// Deliver a background job lifecycle/progress notification to its owning session via
-/// `SessionActor::enqueue_internal_notice` (waking waiting agents without spoofing human input).
-/// Returns `true` when delivered to an active (non-archived) session actor.
-fn deliver_job_notice_to_session(
-  store : WholeStore,
-  agents : WholeAgents,
-  session_key : String,
-  notice_text : String,
-) -> Bool {
-  if session_key.length() == 0 || notice_text.length() == 0 {
-    return false
-  }
-  let st = match store.require_open() {
-    Ok(s) => s
-    Err(_) => return false
-  }
-  let srow = match st.get_session(session_key) {
-    Ok(Some(r)) => r
-    _ => return false
-  }
-  if srow.archived_at is Some(_) {
-    return false
-  }
-  let actor = agents.hub.ensure_actor(session_key, srow.runtime)
-  actor.enqueue_internal_notice(notice_text)
-  true
-}
-
 /// Enable live delivery of `JobManager::on_notify` and flush any notices queued during startup
 /// adoption (`adopt_active_jobs`). MUST be called AFTER live runners are adopted, orphan open
 /// turns are settled, and carried pending prompts are restored, and BEFORE `mark_role_ready()`,

@@ -172,6 +172,8 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
               handshake_params_json=sp.handshake_params_json,
               on_handshake_settled=Some(on_hs_done),
               profile_home=sp.profile_home,
+              claude_events=sp.claude_events,
+              init_turn=base_codec::json_obj([("renews", base_codec::json_bool(sp.claude_renews))]),
               opening_meta_json=sp.opening_meta_json,
               rules_dir=sp.rules_dir,
               effort=sp.effort,

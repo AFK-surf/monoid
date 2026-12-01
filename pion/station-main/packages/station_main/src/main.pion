@@ -1090,6 +1090,22 @@ fn main(world : World) -> Unit {
     }
     return
   }
+  if (argv.length() >= 2 && argv[1] == "--internal-replica-export") || (argv.length() >= 3 && argv[1] == "--builder" && argv[2] == "replica-export") {
+    let mut db = ""
+    let mut i = 2
+    while i + 1 < argv.length() {
+      if argv[i] == "--db" {
+        db = argv[i + 1]
+        break
+      }
+      i = i + 1
+    }
+    let rc = builders_replica::run_replica_export(argv, db)
+    if rc != 0 {
+      host_shim::exit_process(rc)
+    }
+    return
+  }
   if argv.length() >= 3 && argv[1] == "--builder" {
     if argv[2] == "replica-restore" {
       let fwd : Array[String] = [argv[0], "--internal-replica-restore"]
@@ -1103,22 +1119,6 @@ fn main(world : World) -> Unit {
   }
   if argv.length() >= 2 && argv[1] == "--internal-replica-restore" {
     let rc = run_internal_replica_restore(argv)
-    if rc != 0 {
-      host_shim::exit_process(rc)
-    }
-    return
-  }
-  if argv.length() >= 2 && argv[1] == "--internal-replica-export" {
-    let mut db = ""
-    let mut i = 2
-    while i + 1 < argv.length() {
-      if argv[i] == "--db" {
-        db = argv[i + 1]
-        break
-      }
-      i = i + 1
-    }
-    let rc = builders_replica::run_replica_export(argv, db)
     if rc != 0 {
       host_shim::exit_process(rc)
     }

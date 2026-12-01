@@ -1,0 +1,108 @@
+/// Re-read Claude `.credentials.json` after a failed refresh to see if a concurrent CLI won the race (`oauth.ts:279-281`).
+fn live_reread_usable_claude_token(cred_path_opt : Option[String], rejected_opt : Option[String], now_w : Int64, setup_only : Bool = false) -> Option[String] {
+  let path = match cred_path_opt { Some(p) if p.length() > 0 => p, _ => return None }
+  match live_read_cred_file_capped(path) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "claudeAiOauth") {
+        Some(oa) if !setup_only || station_whole::claude_token_login(oa) => match live_json_str_f(oa, "accessToken") {
+          Some(at) if at.trim().length() > 0 => {
+            let tok = at.trim()
+            let not_rejected = match rejected_opt { Some(r) => tok != r, None => true }
+            let exp : Int64 = match base_codec::json_get(oa, "expiresAt") {
+              Some(base_codec::Json::Num(d, _)) if d > 0.0 => d.to_int64()
+              _ => 0L
+            }
+            if not_rejected && (exp == 0L || (exp - now_w) > CLAUDE_OAUTH_MARGIN_MS) {
+              Some(tok)
+            } else {
+              None
+            }
+          }
+          _ => None
+        }
+        _ => None
+      }
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// Only the owner of a local subscription reads the profile's own credential file.
+fn hosted_claude_token(runtime : station_drivers::RuntimeKind, profile : station_drivers::Profile, sep : String) -> Option[String] {
+  match (runtime, profile.access_kind) {
+    (station_drivers::RuntimeKind::Claude, station_drivers::AccessKind::Subscription) if !profile.machine && !profile.borrowed => {
+      let path = nodepath::join(sep, [profile.home, ".credentials.json"])
+      live_reread_usable_claude_token(Some(path), None, host_shim::wall_ms(), setup_only=true)
+    }
+    _ => None
+  }
+}
+
+/// Keep the launched credential in this process so a refused token can only be replaced with a newer one.
+fn hosted_claude_events(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  runtime : station_drivers::RuntimeKind,
+  profile : station_drivers::Profile,
+  launched : Option[String],
+) -> Option[(base_codec::Json, station_sessions_host::AgentsHost, Int) -> Unit] {
+  if !(runtime is station_drivers::RuntimeKind::Claude) {
+    return None
+  }
+  let pid = profile.id
+  let path = nodepath::join(ctx.sep, [profile.home, ".credentials.json"])
+  let mut current = launched
+  let mut generation = st.quota_generations.get(pid).unwrap_or(0L)
+  Some(fn(ev, agents, proc_n) {
+    let kind = station_common::json_str_field(ev, "type").unwrap_or("")
+    if kind != "renew" && kind != "rateLimit" {
+      return
+    }
+    let entry = live_find_profile_by_id(ctx.config_file.raw(), pid)
+    let owns = match entry {
+      Some(e) => launched.is_some() && live_profile_home_path(ctx, e, pid) == profile.home &&
+      !station_whole::is_profile_borrowed(e) && live_json_bool_f(e, "machine") != Some(true) &&
+      live_json_bool_f(e, "enabled") != Some(false) && live_json_str_f(e, "runtime") == Some("claude") &&
+      match base_codec::json_get(e, "access") { Some(a) => live_json_str_f(a, "kind") == Some("subscription"), None => true }
+      None => false
+    }
+    let now = host_shim::wall_ms()
+    let live_generation = st.quota_generations.get(pid).unwrap_or(0L)
+    if kind == "renew" {
+      let next = if owns { live_reread_usable_claude_token(Some(path), current, now, setup_only=true) } else { None }
+      let response = match next {
+        Some(token) => {
+          current = next
+          generation = live_generation
+          let _ = agents.post_renewed(proc_n)
+          base_codec::json_obj([("accessToken", base_codec::json_str(token))])
+        }
+        None => base_codec::json_obj([("accessToken", base_codec::json_null()), ("reason", base_codec::json_str("refresh_failed"))])
+      }
+      let _ = agents.post_write(proc_n, base_codec::json_stringify(base_codec::json_obj([
+        ("type", base_codec::json_str("control_response")),
+        ("response", base_codec::json_obj([
+          ("subtype", base_codec::json_str("success")),
+          ("request_id", base_codec::json_str(station_common::json_str_field(ev, "requestId").unwrap_or(""))),
+          ("response", response),
+        ])),
+      ])))
+    } else if owns && generation == live_generation {
+      match (entry, base_codec::json_get(ev, "info")) {
+        (Some(e), Some(info)) if station_whole::claude_rate_limit_told_here(e, fn() { live_read_cred_file_capped(path) }) => {
+          let stored = station_whole::load_profile_quota_sql(st.core.store, pid)
+          let same = st.claude_tokens.reading(pid, generation, stored).is_some()
+          match station_whole::claude_rate_limit_kept(info, stored, same, now) {
+            Some(q) => match live_save_quota_or_err(st, pid, q, now, live_next_quota_seq(st, pid)) {
+              Ok(_) => st.claude_tokens.told(pid, generation)
+              Err(_) => ()
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+  })
+}

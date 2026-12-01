@@ -314,6 +314,10 @@ pub fn AgentsHost::own_replay(
 // All 18 Per-Session Agents `post`s
 // ---------------------------------------------------------------------------
 
+pub fn AgentsHost::post_renewed(self : AgentsHost, n : Int) -> Bool {
+  self.post_agent("renewed", base_codec::json_int(n), [])
+}
+
 /// 7. `{"aborting": n}`
 pub fn AgentsHost::post_aborting(self : AgentsHost, n : Int) -> Bool {
   self.post_agent("aborting", base_codec::json_int(n), [])

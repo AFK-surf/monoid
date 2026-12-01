@@ -1817,32 +1817,30 @@ pub fn WholeApi::new(
         Some(n) => n
         None => return Err(api_not_found("unknown thread " + params[0]))
       }
+      match st.thread_manually_archived(tid) {
+        Ok(true) => return Err(api_bad("This chat was archived by hand. Restore it before sending a message."))
+        Err(e) => return Err(api_internal(e.message))
+        Ok(false) => ()
+      }
       let text = jstr_trim(body, "text")
       // Query real active member sessions of this thread as delivery recipients (ordered so
       // `recipients[0]` is the chat's first session for moving staged uploads).
       let recipients : Array[String] = []
       let recipient_workspaces : Array[String] = []
-      match st.db.all(
-        "SELECT session FROM thread_sessions WHERE thread = ?1 AND left_at IS NULL ORDER BY rowid ASC",
+      let rows = match st.db.all(
+        "SELECT ts.session, s.workspace FROM thread_sessions ts LEFT JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1 AND ts.left_at IS NULL ORDER BY ts.rowid",
         [sql_db::int64_to_json(tid)],
       ) {
-        Ok(mrows) => {
-          for i in 0..<mrows.length() {
-            match mrows[i].get("session") {
-              Some(base_codec::Json::Str(sk)) => {
-                if sk.length() > 0 {
-                  recipients.push(sk)
-                  match st.get_session(sk) {
-                    Ok(Some(srow)) => if srow.workspace.length() > 0 { recipient_workspaces.push(srow.workspace) }
-                    _ => ()
-                  }
-                }
-              }
-              _ => ()
-            }
-          }
-        }
+        Ok(xs) => xs
         Err(e) => return Err(api_internal("lookup recipients failed: " + e.message))
+      }
+      for i in 0..<rows.length() {
+        let key = sql_row_str(rows[i], "session")
+        let workspace = sql_row_str(rows[i], "workspace")
+        if key.length() > 0 {
+          recipients.push(key)
+          if workspace.length() > 0 { recipient_workspaces.push(workspace) }
+        }
       }
       let parsed_attachments = match resolve_hub_message_attachments(
         agents.jobs.fs,
@@ -2025,7 +2023,7 @@ pub fn WholeApi::new(
     }
     if op == "hub.session.archive.POST" && params.length() >= 1 {
       let key = params[0]
-      match agents.archive_session(whole_store, key, req.viewer.email, now_ms) {
+      match agents.archive_session(whole_store, key, station_store::MANUAL, now_ms) {
         Ok(_) => return Ok(
           base_codec::json_obj([
             ("archived", base_codec::json_bool(true)),

@@ -1204,36 +1204,6 @@ fn live_save_quota_or_err(
   }
 }
 
-/// Re-read Claude `.credentials.json` after a failed refresh to see if a concurrent CLI won the race (`oauth.ts:279-281`).
-fn live_reread_usable_claude_token(cred_path_opt : Option[String], rejected_opt : Option[String], now_w : Int64) -> Option[String] {
-  let path = match cred_path_opt { Some(p) if p.length() > 0 => p, _ => return None }
-  match live_read_cred_file_capped(path) {
-    Some(raw) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "claudeAiOauth") {
-        Some(oa) => match live_json_str_f(oa, "accessToken") {
-          Some(at) if at.trim().length() > 0 => {
-            let tok = at.trim()
-            let not_rejected = match rejected_opt { Some(r) => tok != r, None => true }
-            let exp : Int64 = match base_codec::json_get(oa, "expiresAt") {
-              Some(base_codec::Json::Num(d, _)) if d > 0.0 => d.to_int64()
-              _ => 0L
-            }
-            if not_rejected && (exp == 0L || (exp - now_w) > CLAUDE_OAUTH_MARGIN_MS) {
-              Some(tok)
-            } else {
-              None
-            }
-          }
-          _ => None
-        }
-        None => None
-      }
-      _ => None
-    }
-    None => None
-  }
-}
-
 fn live_agy_quota_base() -> String {
   match station_sys::env_get("STILLFAIL_AGY_QUOTA_URL") {
     Some(v) if v.trim().length() > 0 => live_strip_trailing_slash(v)

@@ -27,6 +27,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   handshake_params_json : Option[String] = None,
   on_handshake_settled : Option[(Result[Unit, String]) -> Unit] = None,
   profile_home : String = "",
+  claude_events : Option[(base_codec::Json, station_sessions_host::AgentsHost, Int) -> Unit] = None,
   opening_meta_json : Option[String] = None,
   rules_dir : Option[String] = None,
   effort : Option[String] = None,
@@ -233,6 +234,12 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   }
   let cbs = station_sessions_host::HostedProcessCallbacks::{
     on_heard: fn(batch : station_sessions_host::HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
+      match claude_events {
+        Some(heard) => {
+          for ev in batch.events { heard(ev, b.agents, proc_n_ref[0]) }
+        }
+        None => ()
+      }
       // Advance cold-open handshake for Codex, ACP (5 runtimes), and direct-open runtimes (`dsh`/`cursor`/`copilot`/`pi`).
       match handshake_state {
         HandshakeState::WaitInit | HandshakeState::WaitOpen | HandshakeState::WaitReady => {
@@ -1181,6 +1188,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       ("generation", base_codec::json_int(open_gen)),
       ("runtime", base_codec::json_str(runtime_str)),
       ("profile", open_profile),
+      ("identity", hosted_identity(runtime_str, model, effort)),
     ]),
   )
 }

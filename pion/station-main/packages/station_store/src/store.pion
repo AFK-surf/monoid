@@ -799,40 +799,14 @@ pub fn Store::thread_manually_archived(
   self : Store,
   thread_id : Int64,
 ) -> Result[Bool, sql_db::SqlError] {
-  let row = match self.db.first(
-    "SELECT hidden_at, hidden_by FROM threads WHERE id = ?1 LIMIT 1",
-    [sql_db::int64_to_json(thread_id)],
-  ) {
-    Ok(Some(r)) => r
-    Ok(None) => return Ok(false)
-    Err(e) => return Err(e)
-  }
-  let has_hidden = row_i64_opt(row, "hidden_at").is_some()
-  let has_live_session = match self.db.first(
-    "SELECT 1 AS ok FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1 AND s.archived_at IS NULL LIMIT 1",
-    [sql_db::int64_to_json(thread_id)],
-  ) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(e) => return Err(e)
-  }
-  let has_any_session = match self.db.first(
-    "SELECT 1 AS ok FROM thread_sessions WHERE thread = ?1 LIMIT 1",
-    [sql_db::int64_to_json(thread_id)],
-  ) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(e) => return Err(e)
-  }
-  let out_of_lists = has_hidden || (has_any_session && !has_live_session)
-  if !out_of_lists {
-    return Ok(false)
-  }
-  if row_str_opt(row, "hidden_by") == Some("manual") {
-    return Ok(true)
-  }
+  // Older administrative archives stored the viewer's email as the reason.
   match self.db.first(
-    "SELECT 1 AS ok FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1 AND s.archived_by = 'manual' LIMIT 1",
+    "SELECT 1 FROM threads t WHERE t.id = ?1 AND (t.hidden_at IS NOT NULL OR (" +
+    "EXISTS (SELECT 1 FROM thread_sessions WHERE thread = t.id) AND NOT EXISTS (" +
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND s.archived_at IS NULL))) " +
+    "AND (t.hidden_by = 'manual' OR instr(t.hidden_by, '@') > 0 OR EXISTS (" +
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id " +
+    "AND (s.archived_by = 'manual' OR instr(s.archived_by, '@') > 0)))",
     [sql_db::int64_to_json(thread_id)],
   ) {
     Ok(Some(_)) => Ok(true)

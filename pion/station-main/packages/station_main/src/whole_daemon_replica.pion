@@ -2485,7 +2485,7 @@ fn ensure_replica_export_worker(ctx : DaemonCtx, st : WholeRuntimeState) -> Resu
   let opts = station_sys::SpawnOptions::{
     program: exe,
     args: [
-      "--internal-replica-export",
+      "--builder", "replica-export",
       "--db",
       db_path,
       "--replica",
@@ -4348,7 +4348,6 @@ pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit 
       ])
       let _ = p.write_stdin((base_codec::json_stringify(msg) + "\n").to_bytes())
       let _ = p.close_stdin()
-      let _ = p.kill(station_sys::SIG_TERM, false)
       let _ = reap_child_proc_with(
         fn() -> Bool { p.kill(station_sys::SIG_PROBE, false) == 0 },
         fn() -> Unit { let _ = p.kill(station_sys::SIG_KILL, false) },

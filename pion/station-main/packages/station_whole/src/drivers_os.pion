@@ -125,6 +125,8 @@ pub fn open_options_with_deps(
   effort : Option[String] = None,
   sdk_dir : Option[String] = None,
   external_token : Option[String] = None,
+  fast : Option[Bool] = None,
+  speed : Option[String] = None,
   copilot_token : Option[String] = None,
   cursor_key : Option[String] = None,
   model_context : Option[Int] = None,
@@ -155,9 +157,9 @@ pub fn open_options_with_deps(
     resume: resume,
     model: model,
     effort: effort,
-    speed: base.speed,
+    speed: speed,
     context: base.context,
-    fast: base.fast,
+    fast: fast,
     tui: base.tui,
     instructions: instructions,
     skills: skills,
@@ -211,6 +213,8 @@ pub fn os_open_options(
   effort : Option[String] = None,
   sdk_dir : Option[String] = None,
   external_token : Option[String] = None,
+  fast : Option[Bool] = None,
+  speed : Option[String] = None,
   copilot_token : Option[String] = None,
   cursor_key : Option[String] = None,
   model_context : Option[Int] = None,
@@ -253,6 +257,8 @@ pub fn os_open_options(
     effort=effort,
     sdk_dir=sdk_dir,
     external_token=external_token,
+    fast=fast,
+    speed=speed,
     copilot_token=copilot_token,
     cursor_key=cursor_key,
     model_context=model_context,
@@ -282,4 +288,110 @@ pub fn DriversRuntime::new(runners : Array[station_drivers::RunnerInfo]) -> Driv
     cooldowns: station_drivers::AccountCooldowns::new(),
     adoption: station_drivers::RunnerAdoptionMachine::new(runners),
   }
+}
+
+/// Build a real OS driver launch spec for any of the 10 CLI coding-agent runtimes using
+/// `drivers_os` (OS CSPRNG UUID v4, real `geteuid()`, `STILLFAIL_NODE`, `stub_dir`).
+pub fn WholeAgents::build_driver_launch_spec(
+  self : WholeAgents,
+  session_key : String,
+  runtime : station_drivers::RuntimeKind,
+  profile : station_drivers::Profile,
+  cwd : String,
+  instructions : String = "",
+  skills : Option[String] = None,
+  resume : Option[String] = None,
+  model : Option[String] = None,
+  effort : Option[String] = None,
+  external_token : Option[String] = None,
+  fast : Option[Bool] = None,
+  speed : Option[String] = None,
+) -> Result[station_drivers::DriverLaunchSpec, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let mut sdk : Option[String] = None
+  let mut cursor_key : Option[String] = None
+  let mut copilot_token : Option[String] = None
+  match runtime {
+    station_drivers::RuntimeKind::Cursor => {
+      let cands = station_drivers::cursor_sdk_candidates(self.config.data_dir, sep)
+      for i in 0..<cands.length() {
+        let dir = cands[i]
+        if (self.jobs.fs.stat)(nodepath::join(sep, [dir, "package.json"])).is_some() {
+          sdk = Some(dir)
+          break
+        }
+      }
+      let auth_path = nodepath::join(sep, [profile.home, "cursor", "auth.json"])
+      match (self.jobs.fs.read_file)(auth_path) {
+        Some(raw) => cursor_key = station_drivers::parse_cursor_auth_key(raw)
+        None => ()
+      }
+    }
+    station_drivers::RuntimeKind::Copilot => {
+      let cands = station_drivers::copilot_sdk_candidates(self.config.data_dir, sep)
+      for i in 0..<cands.length() {
+        let dir = cands[i]
+        if (self.jobs.fs.stat)(nodepath::join(sep, [dir, "package.json"])).is_some() {
+          sdk = Some(dir)
+          break
+        }
+      }
+      if !profile.borrowed {
+        let kept_path = nodepath::join(sep, [profile.home, "copilot", "github-token"])
+        let kept = (self.jobs.fs.read_file)(kept_path)
+        copilot_token = station_drivers::resolve_copilot_token(profile, kept)
+      }
+    }
+    _ => ()
+  }
+  let eff_model = match model {
+    Some(m) => Some(m)
+    None => profile.model
+  }
+  let mut model_context : Option[Int] = None
+  let mut model_output : Option[Int] = None
+  match eff_model {
+    Some(m) => match self.drivers.models.facts(m) {
+      Some(f) => {
+        model_context = f.context
+        model_output = f.output
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let driver_assets_dir = resolve_driver_assets_dir(
+    self.config.assets_dir,
+    fn(p : String) -> Bool { (self.jobs.fs.stat)(p).is_some() },
+    sep=sep,
+  )
+  let token = match self.token_for_session(session_key) {
+    Some(t) => t
+    None => return Err("no active MCP token for session: " + session_key)
+  }
+  let mcp_url = "http://127.0.0.1:" + self.config.mcp_port.to_string() + "/mcp"
+  let opts = os_open_options(
+    session_key,
+    profile,
+    cwd,
+    mcp_url,
+    token,
+    self.config.data_dir,
+    driver_assets_dir,
+    self.config.runner_bin,
+    sdk_dir=sdk,
+    external_token=external_token,
+    fast=fast,
+    speed=speed,
+    copilot_token=copilot_token,
+    cursor_key=cursor_key,
+    model_context=model_context,
+    model_output=model_output,
+    instructions=instructions,
+    skills=skills,
+    resume=resume,
+    model=model,
+    effort=effort,
+  )
+  build_os_driver_launch(runtime, opts)
 }

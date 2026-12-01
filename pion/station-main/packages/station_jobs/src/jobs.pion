@@ -3,7 +3,7 @@
 //
 // Persistent process model (`startLasting` default, `pipe_stdio = false`):
 // - Jobs run in their own process group (`new_pgid = true`) with `stdio: ignore` via `JOB_WRAPPER`
-//   (`exec >>"$log" 2>&1; /bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$code"`),
+//   (`exec >>"$log" 2>&1; /bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && command -p mv -f "$2.tmp" "$2"; exit "$code"`),
 //   so station restarts/handovers never break pipes or send SIGPIPE to jobs.
 // - Job metadata persists atomically (`0600`) to `<data>/jobs/state/<id>.json` so `relaunch()`
 //   adopts live jobs, reads `.exit` files for jobs that exited during restart, and relaunches gone ones.
@@ -26,7 +26,7 @@ pub let JOB_COMMAND_NAME : String = "stillfail-job"
 let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
-pub let JOB_WRAPPER : String = "/bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
+pub let JOB_WRAPPER : String = "/bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && command -p mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
 
 pub let JOB_COMMAND_SCRIPT : String = "#!/bin/sh\n"
 + "token=${STILLFAIL_JOB_TOKEN:-}\n"

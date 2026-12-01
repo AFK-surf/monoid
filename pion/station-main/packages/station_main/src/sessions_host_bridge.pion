@@ -812,6 +812,8 @@ struct PendingHostedRunnerSpawn {
   runtime_str : String
   profile_id : String
   profile_home : String
+  claude_renews : Bool
+  claude_events : Option[(base_codec::Json, station_sessions_host::AgentsHost, Int) -> Unit]
   cwd : String
   model : Option[String]
   effort : Option[String]

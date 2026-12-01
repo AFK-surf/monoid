@@ -1253,8 +1253,9 @@ pub fn install_usage_15m(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db
   }
   if has_meta {
     // Ensure gen_ms/gen_output columns exist on existing usage_15m tables from older builds.
-    let _ = add_column_if_missing(db, "usage_15m", "gen_ms", "INTEGER NOT NULL DEFAULT 0")
-    let _ = add_column_if_missing(db, "usage_15m", "gen_output", "INTEGER NOT NULL DEFAULT 0")
+    for col in ["gen_ms", "gen_output"] {
+      match add_column_if_missing(db, "usage_15m", col, "INTEGER NOT NULL DEFAULT 0") { Ok(_) => (), Err(e) => return Err(e) }
+    }
     return Ok(())
   }
   with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -1499,13 +1500,11 @@ pub fn init_schema(
   } else {
     // Existing v13 database (or empty DB already stamped at v13): run idempotent checks
     // atomically inside a single write transaction so mid-migration IO/RLIMIT failures roll back cleanly.
-    match db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-      match run_v13_migrations(t, now_ms) {
-        Ok(_) => Ok(cur_ver)
-        Err(e) => Err(e)
-      }
-    }) {
-      Ok(v) => Ok(v)
+    match current_schema_needs_write(db, now_ms) {
+      Ok(false) => Ok(cur_ver)
+      Ok(true) => db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+        match run_v13_migrations(t, now_ms) { Ok(_) => Ok(cur_ver), Err(e) => Err(e) }
+      })
       Err(e) => Err(e)
     }
   }

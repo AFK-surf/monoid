@@ -211,6 +211,9 @@ pub struct WholeAgents {
   pub mut signin_tool_override : Option[(String, String, base_codec::Json) -> station_tools::ToolReply]
   pub mut wired_extra_tool_names : Array[String]
   pub mut on_session_archived_dsb : Option[(String, Array[String], Int64) -> Unit]
+  pub mut on_session_message : Option[(String, String) -> Unit]
+  pub mut on_job_notice : Option[(String, String) -> Unit]
+  pub mut capture_post_turn : Option[(String) -> CapturedPostTurn]
   pub mut on_thread_entry : Option[(String, Int64, base_codec::Json, Int64) -> Unit]
   pub mut on_thread_change : Option[(String, Int64, Option[Int64], Int64) -> Unit]
   pub mut on_session_deleted : Option[(String, Option[String]) -> Unit]
@@ -303,6 +306,9 @@ pub fn WholeAgents::new_with_deps(
     signin_tool_override: None,
     wired_extra_tool_names: [],
     on_session_archived_dsb: None,
+    capture_post_turn: None,
+    on_job_notice: None,
+    on_session_message: None,
     on_thread_entry: None,
     on_thread_change: None,
     on_session_deleted: None,
@@ -477,6 +483,9 @@ pub fn WholeAgents::revoke_all_tokens(self : WholeAgents) -> Unit {
 /// Clear all in-memory actors, tokens, and tracked job records on clean shutdown so
 /// `WholeCore::active_object_count() == 0`.
 pub fn WholeAgents::clear_runtime_state_on_shutdown(self : WholeAgents) -> Unit {
+  self.capture_post_turn = None
+  self.on_session_message = None
+  self.on_job_notice = None
   self.revoke_all_tokens()
   let actor_keys : Array[String] = []
   for i in 0..<self.hub.adopted_keys.length() {
@@ -1377,108 +1386,6 @@ pub fn WholeAgents::adopt_sessions(
 }
 
 let RUNNER_OUTPUT_MAX_BYTES : Int64 = 16777216L
-
-/// Build a real OS driver launch spec for any of the 10 CLI coding-agent runtimes using
-/// `drivers_os` (OS CSPRNG UUID v4, real `geteuid()`, `STILLFAIL_NODE`, `stub_dir`).
-pub fn WholeAgents::build_driver_launch_spec(
-  self : WholeAgents,
-  session_key : String,
-  runtime : station_drivers::RuntimeKind,
-  profile : station_drivers::Profile,
-  cwd : String,
-  instructions : String = "",
-  skills : Option[String] = None,
-  resume : Option[String] = None,
-  model : Option[String] = None,
-  effort : Option[String] = None,
-  external_token : Option[String] = None,
-) -> Result[station_drivers::DriverLaunchSpec, String] {
-  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-  let mut sdk : Option[String] = None
-  let mut cursor_key : Option[String] = None
-  let mut copilot_token : Option[String] = None
-  match runtime {
-    station_drivers::RuntimeKind::Cursor => {
-      let cands = station_drivers::cursor_sdk_candidates(self.config.data_dir, sep)
-      for i in 0..<cands.length() {
-        let dir = cands[i]
-        if (self.jobs.fs.stat)(nodepath::join(sep, [dir, "package.json"])).is_some() {
-          sdk = Some(dir)
-          break
-        }
-      }
-      let auth_path = nodepath::join(sep, [profile.home, "cursor", "auth.json"])
-      match (self.jobs.fs.read_file)(auth_path) {
-        Some(raw) => cursor_key = station_drivers::parse_cursor_auth_key(raw)
-        None => ()
-      }
-    }
-    station_drivers::RuntimeKind::Copilot => {
-      let cands = station_drivers::copilot_sdk_candidates(self.config.data_dir, sep)
-      for i in 0..<cands.length() {
-        let dir = cands[i]
-        if (self.jobs.fs.stat)(nodepath::join(sep, [dir, "package.json"])).is_some() {
-          sdk = Some(dir)
-          break
-        }
-      }
-      if !profile.borrowed {
-        let kept_path = nodepath::join(sep, [profile.home, "copilot", "github-token"])
-        let kept = (self.jobs.fs.read_file)(kept_path)
-        copilot_token = station_drivers::resolve_copilot_token(profile, kept)
-      }
-    }
-    _ => ()
-  }
-  let eff_model = match model {
-    Some(m) => Some(m)
-    None => profile.model
-  }
-  let mut model_context : Option[Int] = None
-  let mut model_output : Option[Int] = None
-  match eff_model {
-    Some(m) => match self.drivers.models.facts(m) {
-      Some(f) => {
-        model_context = f.context
-        model_output = f.output
-      }
-      None => ()
-    }
-    None => ()
-  }
-  let driver_assets_dir = resolve_driver_assets_dir(
-    self.config.assets_dir,
-    fn(p : String) -> Bool { (self.jobs.fs.stat)(p).is_some() },
-    sep=sep,
-  )
-  let token = match self.token_for_session(session_key) {
-    Some(t) => t
-    None => return Err("no active MCP token for session: " + session_key)
-  }
-  let mcp_url = "http://127.0.0.1:" + self.config.mcp_port.to_string() + "/mcp"
-  let opts = os_open_options(
-    session_key,
-    profile,
-    cwd,
-    mcp_url,
-    token,
-    self.config.data_dir,
-    driver_assets_dir,
-    self.config.runner_bin,
-    sdk_dir=sdk,
-    external_token=external_token,
-    copilot_token=copilot_token,
-    cursor_key=cursor_key,
-    model_context=model_context,
-    model_output=model_output,
-    instructions=instructions,
-    skills=skills,
-    resume=resume,
-    model=model,
-    effort=effort,
-  )
-  build_os_driver_launch(runtime, opts)
-}
 
 // ---------------------------------------------------------------------------
 // Real SQLite-backed MCP Tool Dispatch (Strict Workspace Isolation)
@@ -3035,6 +2942,7 @@ pub fn WholeAgents::build_domain_handlers(
         []
       }
       let has_payload = final_text.length() > 0 || card_json_opt is Some(_) || attached_items.length() > 0
+      let post_turn = match self.capture_post_turn { Some(capture) => Some(capture(session)), None => None }
       let finalize_chat_post = fn(post_res : Result[Option[String], String]) -> station_tools::ToolReply {
         let platform_ts_opt = match post_res {
           Ok(ts_opt) => ts_opt
@@ -3072,18 +2980,9 @@ pub fn WholeAgents::build_domain_handlers(
         let att_json_arr = attachments_to_json(attached_items)
         let att_json_opt = attachments_to_opt_json_str(attached_items)
         if has_payload {
-          let msg = new_message(tid, "agent", session, now_ms, ts=platform_ts_opt, text=Some(final_text), attachments=att_json_opt, declared=kind_opt, card=card_json_opt)
+          let msg = new_message(tid, "agent", session, now_ms, ts=platform_ts_opt, text=Some(final_text), agent_identity=match post_turn { Some(turn) => turn.identity, None => None }, attachments=att_json_opt, declared=kind_opt, card=card_json_opt)
           match st.insert_message(msg) {
             Ok((n, _)) => {
-              let ends = match parsed_decl {
-                Some(decl) => {
-                  let rt = match self.session_runtimes.get(session) { Some(r) => r, None => "claude" }
-                  let actor = self.hub.ensure_actor(session, rt)
-                  actor.record_post(decl)
-                  true
-                }
-                None => false
-              }
               let posted_ts = match platform_ts_opt {
                 Some(pts) => if pts.length() > 0 { pts } else { station_store::format_message_ts(now_ms, n) }
                 None => station_store::format_message_ts(now_ms, n)
@@ -3123,7 +3022,11 @@ pub fn WholeAgents::build_domain_handlers(
                   ("session", base_codec::json_str(session)),
                 ]),
               )
-              if ends {
+              match self.record_chat_post(post_turn, st, session, caller_ws, eff_args, posted_ts, parsed_decl) {
+                Err(e) => return station_tools::error_reply(e)
+                Ok(_) => ()
+              }
+              if parsed_decl.is_some() {
                 return station_tools::text_reply_ending_turn(payload)
               }
               return station_tools::text_reply(payload)
@@ -3776,8 +3679,13 @@ pub fn WholeAgents::build_domain_handlers(
             None => ()
           }
           // Open actor with target's REAL runtime from SQLite (never hardcoded "claude").
-          let actor = self.hub.ensure_actor(target, target_row.runtime)
-          let _ = actor.submit_input(body_text, handed=[(tid, n, false)])
+          match self.on_session_message {
+            Some(notify) => notify(target, target_row.runtime)
+            None => {
+              let actor = self.hub.ensure_actor(target, target_row.runtime)
+              let _ = actor.submit_input(body_text, handed=[(tid, n, false)])
+            }
+          }
           return mcp_json_reply(
             base_codec::json_obj([
               ("delivered", base_codec::json_bool(true)),
@@ -5760,7 +5668,7 @@ pub fn WholeAgents::validate_and_persist_turn_state(
   }
   let (decl_str, wait_secs_j, wait_for_j, need_j, wait_watch_j, is_waiting) = match decl {
     station_sessions::TurnDeclared::AllDone(d) => (
-      "all_done",
+      "final",
       base_codec::json_null(),
       base_codec::json_null(),
       base_codec::json_str(d),
@@ -5768,7 +5676,7 @@ pub fn WholeAgents::validate_and_persist_turn_state(
       false,
     )
     station_sessions::TurnDeclared::NeedHuman(nd) => (
-      kind,
+      "block",
       base_codec::json_null(),
       base_codec::json_null(),
       base_codec::json_str(nd),

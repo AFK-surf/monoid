@@ -214,6 +214,9 @@ fn WholeSessionsHostBridge::on_worker_ready_now(
     Some(bundle) => bundle
     None => return
   }
+  st.core.agents.on_session_message = Some(fn(key, runtime) { self.notify_session_message(ctx, st, key, runtime) })
+  st.core.agents.capture_post_turn = Some(fn(key) { self.capture_post_turn(st, key) })
+  st.core.agents.on_job_notice = Some(fn(key, msg) { self.notify_session(ctx, st, key, msg, fn(_) { () }) })
   self.worker_ready = true
   self.remote_start_done = false
   // Invariant 5: attach primary SQLite DB strictly AFTER `open_after_predecessor_gone` succeeded.
@@ -253,7 +256,10 @@ fn WholeSessionsHostBridge::on_worker_ready_now(
               self.phase = SessionsHostPhase::Stopped
               ctx.fail_and_stop("sessions #jobs relaunch failed: " + e)
             }
-            Ok(_) => self.begin_takeover_after_remote_start(ctx, st)
+            Ok(_) => {
+              ctx.log("jobs: the jobs of before taken up")
+              self.begin_takeover_after_remote_start(ctx, st)
+            }
           }
         })
       }

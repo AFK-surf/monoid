@@ -242,11 +242,11 @@ pub fn WholeApiRuntimePort::production(
         Err(e) => Err(e)
       }
     },
-    archive_session: fn(key : String, email : String, now_ms : Int64) -> Result[Unit, String] {
-      agents.archive_session(whole_store, key, email, now_ms)
+    archive_session: fn(key : String, _email : String, now_ms : Int64) -> Result[Unit, String] {
+      agents.archive_session(whole_store, key, station_store::MANUAL, now_ms)
     },
     unarchive_session: fn(key : String) -> Result[Unit, station_api::ApiError] {
-      port_run_sql(whole_store, "UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?1", [base_codec::json_str(key)])
+      restore_archived_session(whole_store, key)
     },
     update_session_field: fn(key : String, col : String, value : String) -> Result[Unit, station_api::ApiError] {
       let sql = if col == "title" { "UPDATE sessions SET title = ?1 WHERE key = ?2" }
