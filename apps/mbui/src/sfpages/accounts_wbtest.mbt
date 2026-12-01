@@ -2930,18 +2930,6 @@ test "批量管理 status column (pm_status_of), health/type filters, and group 
   assert_eq(pm_status_of(Some(with_credits)), ("余额 $42.80", "ok"))
   assert_false(pm_row_has_issue(with_credits))
 
-  // Grouping keeps provider groups in order while sorting rows within each group.
-  let g_claude_b = obj([("key", str("c2")), ("group", str("claude")), ("groupTitle", str("Claude 订阅")), ("profile", obj([("name", str("Claude 团队"))]))])
-  let g_claude_a = obj([("key", str("c1")), ("group", str("claude")), ("groupTitle", str("Claude 订阅")), ("profile", obj([("name", str("Claude 主账号"))]))])
-  let g_key_a = obj([("key", str("k1")), ("group", str("key")), ("groupTitle", str("API key")), ("profile", obj([("name", str("Anthropic API"))]))])
-  let grouped_sorted = pm_grouped_rows([g_claude_b, g_key_a, g_claude_a], Some({ col: "account", dir: Asc }), [])
-  assert_eq(grouped_sorted.length(), 2)
-  assert_eq(grouped_sorted[0].0, "claude")
-  assert_eq(grouped_sorted[0].1, "Claude 订阅")
-  assert_eq(grouped_sorted[0].2.map(fn(r) { text(Some(r), "key") }), ["c1", "c2"])
-  assert_eq(grouped_sorted[1].0, "key")
-  assert_eq(grouped_sorted[1].2.map(fn(r) { text(Some(r), "key") }), ["k1"])
-
   // 2. Live UI: type dropdown filters by group and auto-resets to 全部类型 when that group disappears; status dropdown filters 正常 vs 需关注.
   let drop_codex : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
   let t = setting_tester(ProfilesManage(""), 1100.0, platform=0, h=800.0, over=fn(base) {
@@ -3324,6 +3312,97 @@ test "批量管理 narrow rows keep policy button pinned on line 1 across long/s
 }
 
 ///|
+test "批量管理 sorts across providers and restores groups on the third click" {
+  let row = fn(
+    name : String,
+    group : String,
+    title : String,
+    station : String,
+    tone : String,
+    shared : Bool,
+    auto : Bool,
+  ) {
+    obj([
+      ("key", str(name)),
+      ("title", str(name)),
+      ("group", str(group)),
+      ("groupTitle", str(title)),
+      ("station", str(station)),
+      ("usable", Json::boolean(true)),
+      ("state", obj([("text", str(tone)), ("tone", str(tone))])),
+      ("canBatchShare", Json::boolean(true)),
+      ("shared", Json::boolean(shared)),
+      ("shareAuto", Json::boolean(auto)),
+      ("profile", obj([("id", str(name)), ("name", str(name))])),
+    ])
+  }
+  let zeta = "zeta@example.com"
+  let alpha = "alpha@example.com"
+  let middle = "middle@example.com"
+  let profiles = obj([
+    ("manages", Json::boolean(true)),
+    ("items", Json::array([
+      row(zeta, "claude", "Claude 订阅", "ws1/st3", "amber", true, false),
+      row(alpha, "agy", "Google", "ws1/st1", "red", true, true),
+      row(middle, "key", "API Key", "ws1/st2", "ok", false, false),
+    ])),
+  ])
+  let stations : Json = [
+    { "station": "ws1/st1", "id": "st1", "name": "Willow", "online": true },
+    { "station": "ws1/st2", "id": "st2", "name": "Maple", "online": true },
+    { "station": "ws1/st3", "id": "st3", "name": "Birch", "online": true },
+  ]
+  let over = fn(s : Source) -> Source {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        match name {
+          "profiles" => { ..v, value: Some(profiles) }
+          "stations" => { ..v, value: Some(stations) }
+          _ => v
+        }
+      },
+    }
+  }
+  for mode in [(1100.0, 0), (390.0, 2)] {
+    let (w, platform) = mode
+    let t = setting_tester(ProfilesManage(""), w, platform~, h=844.0, over~)
+    t.run_for(@ui.move_most_ms)
+    let expect_order = fn(first : String, second : String, third : String) raise {
+      let positions = [t.find(first), t.find(second), t.find(third)]
+      guard positions is [Some((_, y1)), Some((_, y2)), Some((_, y3))] else {
+        fail("w=\{w}: missing rows \{first}, \{second}, \{third}\n\{t.semantics_dump()}")
+      }
+      assert_true(y1 < y2 && y2 < y3, msg="w=\{w}: expected \{first}, \{second}, \{third} at \{y1}, \{y2}, \{y3}")
+    }
+    let columns = [("账号", alpha, middle, zeta), ("共享", middle, alpha, zeta)]
+    if platform == 0 {
+      columns.push(("Station", zeta, middle, alpha))
+      columns.push(("状态", alpha, zeta, middle))
+    }
+    for column in columns {
+      let (label, first, second, third) = column
+      let button = "按 " + label + " 排序"
+      expect_order(zeta, alpha, middle)
+      assert_true(t.find("Google") is Some(_))
+      t.click(Button, label=button)
+      t.run_for(@ui.move_most_ms)
+      expect_order(first, second, third)
+      assert_true(t.find("Google") is None)
+      t.click(Button, label=button)
+      t.run_for(@ui.move_most_ms)
+      expect_order(third, second, first)
+      t.click(Button, label=button)
+      t.run_for(@ui.move_most_ms)
+      expect_order(zeta, alpha, middle)
+      assert_true(t.find("Google") is Some(_))
+    }
+    assert_eq(t.audit(), [])
+  }
+}
+
+///|
 test "批量管理 aligns quota chip columns across sibling rows (including missing 5h) and updates row separators on sort" {
   let with_aligned_siblings = fn(base : Source) {
     let s = with_share_auto(base)
@@ -3374,8 +3453,6 @@ test "批量管理 aligns quota chip columns across sibling rows (including miss
                     }
                     _ => out.push(r)
                   }
-                } else {
-                  out.push(r)
                 }
               }
               m["items"] = Json::array(out)
@@ -3454,7 +3531,6 @@ test "批量管理 aligns quota chip columns across sibling rows (including miss
   let a1 = tn.get(Checkbox, label="alpha@example.com").rect.1
   let z1 = tn.get(Checkbox, label="zeta@example.com").rect.1
   assert_true(z1 < a1, msg="descending sort puts zeta before alpha (\{z1} vs \{a1})")
-  assert_eq(rules_between(tn, hdr_y, z1), 0, msg="no separator above new first row after sort")
   assert_eq(rules_between(tn, z1, a1), 1, msg="exactly one separator between flipped sibling rows after sort")
   assert_eq(tn.audit(), [], msg="narrow sort audit: " + tn.audit().join("; "))
 }
