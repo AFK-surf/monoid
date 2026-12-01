@@ -172,6 +172,9 @@ const CHECKPOINT = "checkpoint";
 /// Live transcript tail reads (`sessions/live.ts`, stateless ~1–7 ms reads): kept on their own line (`tail`) so slow
 /// `timeline` pages and cold `transcriptState` scans on `pages` never head-of-line block them.
 const TAIL_READ = "tailRead";
+/// Heavy disk-walk and subprocess reads (`git ls-files`, `/sbin/mount`, `~/.claude`/`~/.codex` scans): kept on their
+/// own lazy line (`places`) so multi-second filesystem/subprocess work never starves SQLite reads on `moved`.
+const PLACE_OPS = new Set(["sessionPlace", "machineSessions", "machineSession"]);
 const cancelled = () => new HttpError(503, "read cancelled");
 /// The scoped reads on the path to showing a chat, and those a device's lists are made of, each of a few rows and the
 /// statistics kept of them (the sidebar, a session's detail and summary, a chat's latest messages). Other page reads,
@@ -187,6 +190,7 @@ const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "chatMarks", "ses
 /// older clients, so it remains in the background until that request is paged end to end.
 function interactive(a: Asked): boolean {
   if (INTERACTIVE.has(a.ask.op)) return true;
+  if (a.ask.op === "sessionPlace") return true;
   if (a.ask.op === "changed") return (a.ask.args as { op?: unknown } | undefined)?.op === "sharedChats";
   if (a.ask.op === "openJobs") return a.ask.args?.chats === false;
   if (a.ask.op !== "entries" && a.ask.op !== "letters") return false;
@@ -258,6 +262,8 @@ export class Readers {
   private pages: Line;
   /// Live transcript tail reads (`TAIL_READ`), isolated from `pages` so slow `timeline`/`transcriptState` never block them.
   private readonly tail: Line;
+  /// Heavy disk-walk and subprocess reads (`PLACE_OPS`), isolated from `moved` so slow `git ls-files`/project scans never starve DB reads.
+  private readonly places: Line;
   private told: Line;
   /// The store's log written into the database (CHECKPOINT), by a reader of its own.
   private log: Line;
@@ -303,6 +309,9 @@ export class Readers {
   /// one reader execution; not cleared on `checkpointSoon()` because transcripts live on disk and entries are removed
   /// once settled.
   private inFlightTimeline = new Map<string, InFlightRead>();
+  /// Concurrent `sessionPlace` reads for the same `(key, path, lang)` share one reader execution; not cleared on
+  /// `checkpointSoon()` because workspace files live on disk and entries are removed once settled.
+  private inFlightSessionPlace = new Map<string, InFlightRead>();
   /// The station's data directory, whose database they read.
   readonly data: string;
   /// What answers in a program's place: a test's reference (test/reference.ts).
@@ -349,6 +358,9 @@ export class Readers {
     this.pages = { told: false, size: 2, room: false, slots: [], waiting: [] };
     // Two lazy, idle-reclaimed slots: an occasional slow tailRead must not stall other active live streams.
     this.tail = { told: true, size: 2, room: false, slots: [], waiting: [] };
+    // Two lazy, idle-reclaimed slots with room reserved so slow `machineSessions`/`machineSession` walks leave 1 slot
+    // for interactive `sessionPlace` reads.
+    this.places = { told: false, size: 2, room: true, slots: [], waiting: [] };
     this.told = { told: true, size: tellers, room: false, slots: [], waiting: [] };
     this.log = { told: true, size: 1, room: false, slots: [], waiting: [] };
     this.moved = { told: false, size, room: true, slots: [], waiting: [] };
@@ -381,7 +393,7 @@ export class Readers {
   /// In-flight slots finish cleanly; once idle they will be retired on the next pump before serving new reads.
   retireMismatchedIdle(targetLine?: Line): number {
     if (this.closed || this.#explicitOverride || this.reference !== undefined) return 0;
-    const lines = targetLine !== undefined ? [targetLine] : [this.asked, this.told, this.pages, this.tail, this.log, this.moved];
+    const lines = targetLine !== undefined ? [targetLine] : [this.asked, this.told, this.pages, this.tail, this.places, this.log, this.moved];
     if (!lines.some((line) => line.slots.some((s) => s.held === null && !s.retiring))) return 0;
     const config = typeof this.backfill.readers === "function" ? this.backfill.readers() : this.backfill.readers;
     // Optimistically pass `hasPionBinary: true` to stay disk-free here; if the Pion binary is
@@ -478,7 +490,7 @@ export class Readers {
         const ms = wall.now() - (slot.spawnedAt ?? begun);
         const engine = slotEngine();
         const ready = answer.ready !== null && typeof answer.ready === "object" ? (answer.ready as Record<string, unknown>) : null;
-        if (ms >= 1_000) log.warn("readers", "a reader started slowly", { ...(engine !== null ? { engine } : {}), mode: "data", ms, line: line === this.asked ? "asked" : line === this.pages ? "pages" : line === this.tail ? "tail" : line === this.log ? "log" : line === this.moved ? "moved" : "told", ...(ready ?? {}) });
+        if (ms >= 1_000) log.warn("readers", "a reader started slowly", { ...(engine !== null ? { engine } : {}), mode: "data", ms, line: line === this.asked ? "asked" : line === this.pages ? "pages" : line === this.tail ? "tail" : line === this.places ? "places" : line === this.log ? "log" : line === this.moved ? "moved" : "told", ...(ready ?? {}) });
         return;
       }
       // An abandoned read may finish while its reader is being stopped. Do not give that reader another read until it exits.
@@ -495,7 +507,8 @@ export class Readers {
         // background read took. That wait is throttling, not a stall. Warn only when execution exceeds `SLOW_MS`, and
         // tag `background: true` so telemetry tells sweeps apart from foreground reads.
         const slow = asked.background ? execMs > SLOW_MS : now - asked.at > SLOW_MS;
-        if (slow) log.warn("readers", "a read went slowly", { ...(engine !== null ? { engine } : {}), mode: "data", op: asked.ask.op, ...(asked.session !== null ? { session: asked.session, home: asked.home === slot } : {}), ...(asked.background ? { background: true } : {}), told: line.told, waitedMs: asked.took - asked.at, ms: execMs });
+        const changedList = asked.ask.op === "changed" && asked.ask.args !== null && typeof asked.ask.args === "object" && typeof (asked.ask.args as { op?: unknown }).op === "string" ? (asked.ask.args as { op: string }).op : null;
+        if (slow) log.warn("readers", "a read went slowly", { ...(engine !== null ? { engine } : {}), mode: "data", op: asked.ask.op, ...(changedList !== null ? { list: changedList } : {}), ...(asked.session !== null ? { session: asked.session, home: asked.home === slot } : {}), ...(asked.background ? { background: true } : {}), told: line.told, waitedMs: asked.took - asked.at, ms: execMs });
         // A background read rests its line as long as it took before the next: one after another, a history brought on
         // read 40 MB of a transcript in 10 s on a station short of memory (2026-11-03), every write and read waiting on the
         // disk meanwhile.
@@ -614,6 +627,7 @@ export class Readers {
     if (op === "openJobs" && !told && !background) return this.openJobsRead(args, lang, signal);
     const bg = background || filling(op, args);
     if (op === "timeline" && !told) return this.timelineRead(args, lang, bg, signal);
+    if (op === "sessionPlace" && !told && !bg) return this.sessionPlaceRead(args, lang, signal);
     return this.saidRead(op, args, lang, told, bg, signal);
   }
 
@@ -726,6 +740,25 @@ export class Readers {
       resolvedLang,
     ]);
     return this.coalesce(this.inFlightTimeline, key, (sharedSignal) => this.saidRead("timeline", args, lang, false, background, sharedSignal), signal);
+  }
+
+  private sessionPlaceRead(args: unknown, lang: Ask["lang"], signal?: AbortSignal): Promise<Text> {
+    if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
+    if (signal?.aborted) return Promise.reject(cancelled());
+    if (args === null || typeof args !== "object" || Array.isArray(args)) {
+      return this.saidRead("sessionPlace", args, lang, false, false, signal);
+    }
+    const a = args as { key?: unknown; path?: unknown; lang?: unknown };
+    if (
+      typeof a.key !== "string" ||
+      typeof a.path !== "string" ||
+      (a.lang !== undefined && typeof a.lang !== "string")
+    ) {
+      return this.saidRead("sessionPlace", args, lang, false, false, signal);
+    }
+    const resolvedLang = typeof a.lang === "string" ? installerLang(langOf(a.lang)) : installerLang(lang);
+    const key = JSON.stringify([a.key, a.path, resolvedLang]);
+    return this.coalesce(this.inFlightSessionPlace, key, (sharedSignal) => this.saidRead("sessionPlace", args, lang, false, false, sharedSignal), signal);
   }
 
   /// Prepare the same old-chat boundary for a sidebar read or the auto-archive check; concurrent requests share work.
@@ -1076,17 +1109,17 @@ export class Readers {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
     if (signal?.aborted) return Promise.reject(cancelled());
     const tail = op === TAIL_READ;
+    const place = PLACE_OPS.has(op);
     const history = this.mbReader !== null && HISTORY.has(op);
-    if (this.mbReader !== null && op !== CHECKPOINT && !tail && !history && !MOVED.has(op)) return Promise.reject(new HttpError(500, `no read ${op}`));
-    // (a test's reference: on the lines of before, what is told on its own, the pages', the tail's, the rest)
-    const line = op === CHECKPOINT ? this.log : tail ? this.tail : history ? this.pages : this.mbReader !== null ? this.moved : told ? this.told : PAGES.has(op) ? this.pages : this.asked;
+    if (this.mbReader !== null && op !== CHECKPOINT && !tail && !place && !history && !MOVED.has(op)) return Promise.reject(new HttpError(500, `no read ${op}`));
+    // (a test's reference: on the lines of before, what is told on its own, the pages', the tail's, the places', the rest)
+    const line = op === CHECKPOINT ? this.log : tail ? this.tail : place ? this.places : history ? this.pages : this.mbReader !== null ? this.moved : told ? this.told : PAGES.has(op) ? this.pages : this.asked;
     // A session's history read where it was read before: that reader keeps where its reading stands in memory, another
     // reads it from disk (read/transcripts.ts).
     const session = (op === "timeline" || op === "transcriptState") && typeof (args as { key?: unknown })?.key === "string" ? (args as { key: string }).key : null;
     const home = session !== null ? this.homes.get(session) : undefined;
     const argLang = (args as { lang?: unknown })?.lang;
-    const given = history || tail ? args
-      : line !== this.moved ? args
+    const given = history || tail || op === CHECKPOINT || this.mbReader === null ? args
       : MACHINE.has(op) ? { ...(args as object), ...(typeof argLang === "string" ? { lang: installerLang(langOf(argLang)) } : {}), roots: machineRoots() }
       : op === "sessionPlace" ? placeOf(args)
       // (what of a list changed: the list read as its own read is, given its words; test/reference/digest.ts `changedOf`)
@@ -1223,7 +1256,7 @@ export class Readers {
   trimIdle(): number {
     if (this.closed) return 0;
     let trimmed = 0;
-    for (const line of this.mbReader !== null ? [this.asked, this.told, this.pages, this.tail, this.log, this.moved] : [this.pages, this.tail, this.log, this.moved]) {
+    for (const line of this.mbReader !== null ? [this.asked, this.told, this.pages, this.tail, this.places, this.log, this.moved] : [this.pages, this.tail, this.places, this.log, this.moved]) {
       if (line.waiting.length > 0) continue;
       for (const slot of line.slots.filter((s) => s.held === null && !s.retiring)) {
         slot.idle?.();
@@ -1255,13 +1288,14 @@ export class Readers {
 
   /// Each running reader's JS heap in use, in bytes (for the memory log).
   heaps(): Promise<number[]> {
-    return Promise.all([...this.asked.slots, ...this.told.slots, ...this.log.slots, ...this.pages.slots, ...this.tail.slots, ...this.moved.slots].map((s) => s.worker.getHeapStatistics().then((h) => h.used_heap_size, () => 0)));
+    return Promise.all([...this.asked.slots, ...this.told.slots, ...this.log.slots, ...this.pages.slots, ...this.tail.slots, ...this.places.slots, ...this.moved.slots].map((s) => s.worker.getHeapStatistics().then((h) => h.used_heap_size, () => 0)));
   }
 
   close() {
     this.closed = true;
     this.inFlightOpenJobs.clear();
     this.inFlightTimeline.clear();
+    this.inFlightSessionPlace.clear();
     if (this.minutes !== null) void this.minutes.close();
     if (this.outflowChats !== null) void this.outflowChats.close();
     if (this.said !== null) void this.said.close();
@@ -1283,7 +1317,7 @@ export class Readers {
     if (this.closedCards !== null) void this.closedCards.close();
     if (this.peopleSince !== null) void this.peopleSince.close();
     if (this.ccIndex !== null) void this.ccIndex.close();
-    for (const line of [this.asked, this.told, this.log, this.pages, this.tail, this.moved]) {
+    for (const line of [this.asked, this.told, this.log, this.pages, this.tail, this.places, this.moved]) {
       for (const asked of line.waiting.splice(0)) asked.reject(new HttpError(502, "station stopping"));
       for (const { worker } of line.slots) void worker.terminate();
     }
