@@ -349,8 +349,8 @@ test "wide: while the device looks for its trusted devices, 没收到？重新�
 ///|
 test "a waiting device's code approved, no station having taken it yet: the code put away, its sentence said, not the done words" {
   for (lang, title, expected) in [
-    ("zh", "已批准", "等 Willow、Maple 或 Cedar 上线后，你就能进入这个 workspace。"),
-    ("en", "Approved", "You can open the workspace when Willow, Maple or Cedar comes online."),
+    ("zh", "等待确认", "你的受信任设备已同意这次请求。等 Willow、Maple 或 Cedar 中的一台确认后，就能继续。"),
+    ("en", "Waiting for a station", "Your trusted device approved the request. You can open the workspace once Willow, Maple or Cedar confirms it."),
   ] {
     new_run()
     let said = if lang == "zh" { "Approval recorded on Pixel 9" } else { "批准设备 Pixel 9：已记下" }
