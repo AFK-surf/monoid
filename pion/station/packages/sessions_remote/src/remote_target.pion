@@ -828,10 +828,7 @@ fn RemoteCtx::task_existing_k(
     base_codec::Json::Str(m) => Some(m)
     _ => None
   }
-  let m = match mirror {
-    Some(s) => s
-    None => ""
-  }
+  let m = (mirror).unwrap_or("")
   let room = self.room(workspace, room_peer, session)
   let manifest_path = match mirror {
     Some(ms) => self.rjoin([room, "mirrors", ms + ".json"])
@@ -1702,10 +1699,7 @@ fn RemoteCtx::task_existing_k(
                     effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                     effect::Exit::Succeeded(put) => {
-                      let bytes_val = match sessions_core::jget(put, "bytes") {
-                        Some(b) => b
-                        None => sessions_core::jnum(0.0)
-                      }
+                      let bytes_val = (sessions_core::jget(put, "bytes")).unwrap_or(sessions_core::jnum(0.0))
                       let reply = base_codec::json_obj([("bytes", bytes_val)])
                       match sessions_core::jget(put, "whole") {
                         Some(base_codec::Json::Bool(true)) => {
@@ -1781,10 +1775,7 @@ pub fn RemoteCtx::visit_files_k(
             effect::Exit::Succeeded(Some(st)) => {
               let kind = kind_of_stat(st)
               if kind == "file" {
-                let sz = match sessions_core::jget(st, "size") {
-                  Some(v) => v
-                  None => sessions_core::jnum(0.0)
-                }
+                let sz = (sessions_core::jget(st, "size")).unwrap_or(sessions_core::jnum(0.0))
                 files.push(base_codec::json_arr([sessions_core::jstr(rel), sz]))
                 k(effect::Exit::Succeeded(()))
               } else if kind == "dir" {
@@ -1912,10 +1903,7 @@ pub fn RemoteCtx::queued_k(
                         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                         effect::Exit::Succeeded(base_codec::Json::Null) => k(effect::Exit::Succeeded(Map::new()))
                         effect::Exit::Succeeded(q) => {
-                          let place = match sessions_core::num_of(sessions_core::jget(q, "place")) {
-                            Some(p) => p
-                            None => 1.0
-                          }
+                          let place = (sessions_core::num_of(sessions_core::jget(q, "place"))).unwrap_or(1.0)
                           let why = match sessions_core::str_of(sessions_core::jget(q, "why")) {
                             Some("memory") => "the machine's memory is under pressure"
                             Some("screen") => {

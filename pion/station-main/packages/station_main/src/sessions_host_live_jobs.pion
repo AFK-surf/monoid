@@ -81,10 +81,7 @@ fn build_live_host_ports(
                         Some(base_codec::Json::Str(s)) => s
                         _ => "message"
                       }
-                      let ts_j = match r.get("ts") {
-                        Some(v) => v
-                        None => base_codec::json_null()
-                      }
+                      let ts_j = r.get("ts").unwrap_or(base_codec::json_null())
                       let ak_s = match r.get("author_kind") {
                         Some(base_codec::Json::Str(s)) => s
                         _ => "person"
@@ -165,9 +162,9 @@ fn build_live_host_ports(
       st_json : base_codec::Json,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      let path = (match station_common::json_str_field(st_json, "path") { Some(v) => v, None => "" })
-      let prev_off = (match station_common::json_int64_field(st_json, "offset") { Some(v) => v, None => 0L })
-      let prev_cnt = (match station_common::json_int_field(st_json, "count") { Some(v) => v, None => 0 })
+      let path = station_common::json_str_field(st_json, "path").unwrap_or("")
+      let prev_off = station_common::json_int64_field(st_json, "offset").unwrap_or(0L)
+      let prev_cnt = station_common::json_int_field(st_json, "count").unwrap_or(0)
       if path.length() == 0 {
         reply(
           Ok(
@@ -455,10 +452,7 @@ pub fn build_jobs_up_rows(all : Array[station_jobs::JobRecord]) -> Array[base_co
     let st_s = job_state_to_str(j.state)
     let include = st_s == "running" || (st_s == "exited" && j.port is Some(_))
     if include {
-      let pgid_val = match j.pgid {
-        Some(p) => p
-        None => 0
-      }
+      let pgid_val = j.pgid.unwrap_or(0)
       let pgid_j = match j.pgid {
         Some(p) => base_codec::json_int(p)
         None => base_codec::json_null()
@@ -746,8 +740,8 @@ fn build_jobs_host_ports(
         match args[7] {
           base_codec::Json::Obj(_) => (
             true,
-            (match station_common::json_bool_field(args[7], "screen") { Some(v) => v, None => false }),
-            (match station_common::json_bool_field(args[7], "small") { Some(v) => v, None => false }),
+            station_common::json_bool_field(args[7], "screen").unwrap_or(false),
+            station_common::json_bool_field(args[7], "small").unwrap_or(false),
           )
           _ => (false, false, false)
         }
@@ -910,10 +904,7 @@ fn build_jobs_host_ports(
       match station_sys::proc_spawn(ev_id, opts) {
         Ok(child) => {
           let pgid = child.pid
-          let spawned_at = match station_sys::proc_start_time_ms(pgid) {
-            Some(t) => t
-            None => host_shim::wall_ms()
-          }
+          let spawned_at = (station_sys::proc_start_time_ms(pgid)).unwrap_or(host_shim::wall_ms())
           apply_job_spawned(rec, pgid, spawned_at, restarted)
           let _ = st.core.store.update_job_state(rec)
           let jp = HostedJobProc::{

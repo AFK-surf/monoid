@@ -297,8 +297,8 @@ pub fn parse_comma_chat_ref(raw : String) -> Option[(Int64, Option[String])] {
   }
   let at = station_connects::str_index_of(tr, "@", 0)
   if at > 0 {
-    let left = station_connects::str_slice(tr, 0, at)
-    let right = station_connects::str_slice(tr, at + 1, tr.to_bytes().length())
+    let left = station_common::slice_bytes_str(tr.to_bytes(), 0, at)
+    let right = station_common::slice_bytes_str(tr.to_bytes(), at + 1, tr.to_bytes().length())
     if right.length() == 0 {
       return None
     }

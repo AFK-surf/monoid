@@ -40,11 +40,13 @@ pub fn smoke_sessions_host_r7_sqlite(tmp_dir : String) -> Result[Unit, String] {
     }
   }
   let lines : Array[String] = []
+  let post_fn = fn(msg : base_codec::Json) -> Bool {
+    lines.push(base_codec::json_stringify(msg))
+    true
+  }
   let tr = station_sessions_host::WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      lines.push(line)
-      true
-    },
+    post_actor: post_fn,
+    post_agent: post_fn,
     set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },

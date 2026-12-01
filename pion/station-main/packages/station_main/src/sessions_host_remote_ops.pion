@@ -55,9 +55,9 @@ fn build_remote_host_ports(
         let now_s = (host_shim::wall_ms() / 1000L).to_double()
         let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
         let (peer_id, explicit_ws, req) = unpack_remote_node_ask_args(args, "")
-        let req_method = (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" })
+        let req_method = station_common::json_str_field(req, "method").unwrap_or("")
         if peer_id.length() == 0 && req_method == "peers" {
-          reply(Ok(remote_local_peers_json_for_roster(roster, (match station_common::json_str_field(req, "workspace") { Some(v) => v, None => "" }))))
+          reply(Ok(remote_local_peers_json_for_roster(roster, station_common::json_str_field(req, "workspace").unwrap_or(""))))
           return
         }
         let ws = match authorize_remote_ask(roster, peer_id, explicit_ws, req_method) {
@@ -88,8 +88,8 @@ fn build_remote_host_ports(
           Some(cs) => {
             for i in 0..<cs.peers.length() {
               let p = cs.peers[i]
-              let pid_s = (match station_common::json_str_field(p, "id") { Some(v) => v, None => "" })
-              let pname = (match station_common::json_str_field(p, "name") { Some(v) => v, None => "" })
+              let pid_s = station_common::json_str_field(p, "id").unwrap_or("")
+              let pname = station_common::json_str_field(p, "name").unwrap_or("")
               if pid_s.length() > 0 {
                 items.push(
                   base_codec::json_obj([
@@ -170,13 +170,13 @@ fn build_remote_host_ports(
                 ("log", base_codec::json_get(j, "log").unwrap_or(base_codec::json_str(""))),
                 ("watch", base_codec::json_get(j, "watch").unwrap_or(base_codec::json_bool(false))),
               ]
-              if (match station_common::json_bool_field(j, "queued") { Some(v) => v, None => false }) {
+              if station_common::json_bool_field(j, "queued").unwrap_or(false) {
                 pairs.push(("queued", base_codec::json_bool(true)))
               }
-              if (match station_common::json_bool_field(j, "screen") { Some(v) => v, None => false }) {
+              if station_common::json_bool_field(j, "screen").unwrap_or(false) {
                 pairs.push(("screen", base_codec::json_bool(true)))
               }
-              if (match station_common::json_bool_field(j, "small") { Some(v) => v, None => false }) {
+              if station_common::json_bool_field(j, "small").unwrap_or(false) {
                 pairs.push(("small", base_codec::json_bool(true)))
               }
               reply(Ok(base_codec::json_obj(pairs)))
@@ -409,7 +409,7 @@ fn build_remote_host_ports(
             }
           }
         }
-        let incoming_bid = (match station_common::json_int_field(req, "bytes") { Some(v) => v, None => 0 })
+        let incoming_bid = station_common::json_int_field(req, "bytes").unwrap_or(0)
         if incoming_bid > 0 {
           let raw_opt = match bridge.bundle {
             Some(b) => b.remote.take_in_bytes(incoming_bid)
@@ -417,7 +417,7 @@ fn build_remote_host_ports(
           }
           match raw_opt {
             Some(raw) => {
-              let size = (match station_common::json_int64_field(req, "size") { Some(v) => v, None => raw.length().to_int64() })
+              let size = station_common::json_int64_field(req, "size").unwrap_or(raw.length().to_int64())
               if size < 0L || size > 1073741824L {
                 reply(Err(station_sessions_host::RpcError::simple("file limit exceeded")))
                 return
@@ -460,13 +460,13 @@ fn build_remote_host_ports(
             None => ()
           }
         }
-        let offset = (match station_common::json_int64_field(req, "offset") { Some(v) => v, None => -1L })
+        let offset = station_common::json_int64_field(req, "offset").unwrap_or(-1L)
         if offset < 0L {
           reply(Err(station_sessions_host::RpcError::simple("offset is required")))
           return
         }
-        let is_final = (match station_common::json_bool_field(req, "final") { Some(v) => v, None => false })
-        let data_b64 = (match station_common::json_str_field(req, "data") { Some(v) => v, None => "" })
+        let is_final = station_common::json_bool_field(req, "final").unwrap_or(false)
+        let data_b64 = station_common::json_str_field(req, "data").unwrap_or("")
         let chunk_bytes : Bytes = if data_b64.length() > 0 {
           match base_codec::base64_decode(data_b64) {
             Some(b) => b
@@ -511,7 +511,7 @@ fn build_remote_host_ports(
         // so `station_sys::file_open_ro_under_nofollow` walks EVERY intermediate directory with `O_DIRECTORY|O_NOFOLLOW`!
         let local_path = sh_arg_str(args, 0)
         let req = if args.length() > 1 { args[1] } else { base_codec::json_obj([]) }
-        let offset = (match station_common::json_int64_field(req, "offset") { Some(v) => v, None => 0L })
+        let offset = station_common::json_int64_field(req, "offset").unwrap_or(0L)
         let remote_root = nodepath::join(bridge.sep, [bridge.data_dir, "remote"])
         let root_prefix = remote_root + bridge.sep
         if !local_path.starts_with(root_prefix) {
@@ -526,7 +526,7 @@ fn build_remote_host_ports(
                 ("root", base_codec::json_str(remote_root)),
                 ("rel", base_codec::json_str(rel_path)),
                 ("offset", base_codec::json_int64(offset)),
-                ("whole", base_codec::json_bool((match station_common::json_bool_field(req, "whole") { Some(v) => v, None => false }))),
+                ("whole", base_codec::json_bool(station_common::json_bool_field(req, "whole").unwrap_or(false))),
               ]),
             )
             let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
@@ -538,10 +538,10 @@ fn build_remote_host_ports(
               match base_codec::json_parse(d.body) {
                 base_codec::JsonParseResult::Ok(j) => {
                   // (a large file is answered by one chunk even when asked whole: only a `whole` answer is `outBytes`)
-                  if (match station_common::json_bool_field(req, "whole") { Some(v) => v, None => false }) && (match station_common::json_bool_field(j, "whole") { Some(v) => v, None => false }) {
+                  if station_common::json_bool_field(req, "whole").unwrap_or(false) && station_common::json_bool_field(j, "whole").unwrap_or(false) {
                     match bridge.bundle {
                       Some(b) => {
-                        let data_b64 = (match station_common::json_str_field(j, "data") { Some(v) => v, None => "" })
+                        let data_b64 = station_common::json_str_field(j, "data").unwrap_or("")
                         let raw_bytes = if data_b64.length() > 0 {
                           match base64::decode(data_b64) {
                             Ok(bytes) => bytes
@@ -618,14 +618,14 @@ fn build_remote_host_ports(
       send_bytes : Bool,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      let req_method = (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" })
+      let req_method = station_common::json_str_field(req, "method").unwrap_or("")
       if req_method != "sync.put" {
         reply(Err(station_sessions_host::RpcError::simple("sync_put only accepts sync.put requests")))
         return
       }
       let now_s = (host_shim::wall_ms() / 1000L).to_double()
       let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
-      let ws = match authorize_remote_ask(roster, station, (match station_common::json_str_field(req, "workspace") { Some(v) => v, None => "" }), "sync.put", has_bytes=send_bytes) {
+      let ws = match authorize_remote_ask(roster, station, station_common::json_str_field(req, "workspace").unwrap_or(""), "sync.put", has_bytes=send_bytes) {
         Ok(w) => w
         Err(e) => {
           reply(Err(station_sessions_host::RpcError::simple(e)))
@@ -699,7 +699,7 @@ fn build_remote_host_ports(
               return
             }
             match base_codec::json_parse(d.body) {
-              base_codec::JsonParseResult::Ok(j) => reply(Ok(base_codec::json_int64((match station_common::json_int64_field(j, "bytes") { Some(v) => v, None => 0L }))))
+              base_codec::JsonParseResult::Ok(j) => reply(Ok(base_codec::json_int64(station_common::json_int64_field(j, "bytes").unwrap_or(0L))))
               _ => reply(Err(station_sessions_host::RpcError::simple("invalid tree_bytes result")))
             }
           }) {
@@ -750,10 +750,10 @@ fn build_remote_host_ports(
       // entry `workspaceRoot`), fetch `task.files` preserving `base` prefix, validate every path via
       // `validate_bring_back_paths_plan`, loop multi-chunk `file.get` until `eof == true`, and offload
       // dirfd-anchored `write_atomic_under_nofollow(ws_root, "station-back/<safe_key>/<rel>", ...)` onto `station_pool`.
-      let session_key = (match station_common::json_str_field(entry, "session") { Some(v) => v, None => "" })
-      let peer_station = (match station_common::json_str_field(entry, "station") { Some(v) => v, None => "" })
-      let ws = (match station_common::json_str_field(entry, "workspace") { Some(v) => v, None => st.core.config.home_workspace })
-      let key = (match station_common::json_str_field(entry, "key") { Some(v) => v, None => "task" })
+      let session_key = station_common::json_str_field(entry, "session").unwrap_or("")
+      let peer_station = station_common::json_str_field(entry, "station").unwrap_or("")
+      let ws = station_common::json_str_field(entry, "workspace").unwrap_or(st.core.config.home_workspace)
+      let key = station_common::json_str_field(entry, "key").unwrap_or("task")
       if session_key.length() == 0 {
         reply(Err(station_sessions_host::RpcError::simple("bringBack requires session key")))
         return
@@ -818,10 +818,7 @@ fn build_remote_host_ports(
               let (rel, _dest) = plan.valid_pairs[next_idx]
               next_idx = next_idx + 1
               active = active + 1
-              let expected_sz = match declared_sizes.get(rel) {
-                Some(v) => v
-                None => -1L
-              }
+              let expected_sz = declared_sizes.get(rel).unwrap_or(-1L)
               let remote_path = if base_prefix.length() > 0 { base_prefix + "/" + rel } else { rel }
               let rel_under_ws = nodepath::join(bridge.sep, ["station-back", safe_key, rel])
               let on_item_done = fn() -> Unit {
