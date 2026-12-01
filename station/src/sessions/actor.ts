@@ -221,7 +221,7 @@ export type SessionDeps = {
   /// The email of who started the session on a platform (Slack, Feishu), where the platform shares it.
   starterEmail?(key: string): Promise<string | null>;
   /// Per-member Git commit identity resolved for a member email (null: use station default).
-  gitIdentity?(person: string): SessionGitIdentity | null | Promise<SessionGitIdentity | null>;
+  gitIdentity?(person: string, key?: string): SessionGitIdentity | null | Promise<SessionGitIdentity | null>;
   /// Compact (<= 1 KB) workspace projects/tags delta header for normal message delivery when first seen or changed.
   untoldProjects?(key: string): Promise<{ text: string; markTold: () => void } | null>;
   maxNudges(): number;
@@ -812,7 +812,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
   const preset = row.cwd ? null : await presetCopyOf(row.workspace);
-  const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person) : null;
+  const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
   return {
     key: row.key,
     profile,

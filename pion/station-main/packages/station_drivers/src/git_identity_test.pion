@@ -99,3 +99,70 @@ test "git_identity: codex thread config and kiro launch inject commit identity o
     None => abort("kiro missing GIT_CONFIG_VALUE_0")
   }
 }
+
+test "git_identity: per-workspace (workspace, email) isolation and legacy entries ignored" {
+  // Pre-workspace v1 entries without a workspace key are ignored.
+  let legacy = "{\"version\":1,\"members\":{\"alice@example.com\":{\"email\":\"alice@example.com\",\"gitName\":\"Legacy\",\"gitEmail\":\"legacy@example.com\",\"updatedAt\":500}}}"
+  match resolve_session_git_identity_from_json(legacy, Some("ws_company"), Some("alice@example.com")) {
+    Some(_) => abort("legacy entry without workspace must be ignored")
+    None => ()
+  }
+
+  // Set distinct identities for the same email across two workspaces on one station.
+  let (doc1, _) = match git_identities_set_json(
+    legacy,
+    "ws_company",
+    "Alice@Example.com",
+    base_codec::json_obj([("gitName", base_codec::json_str("Alice Acme")), ("gitEmail", base_codec::json_str("alice@acme.com"))]),
+    1000L,
+  ) {
+    Ok(v) => v
+    Err(e) => abort("set company failed: " + e)
+  }
+  let (doc2, _) = match git_identities_set_json(
+    base_codec::json_stringify(doc1),
+    "ws_personal",
+    "alice@example.com",
+    base_codec::json_obj([("gitName", base_codec::json_str("Alice Home")), ("gitEmail", base_codec::json_str("alice@home.dev"))]),
+    2000L,
+  ) {
+    Ok(v) => v
+    Err(e) => abort("set personal failed: " + e)
+  }
+  let raw2 = base_codec::json_stringify(doc2)
+
+  match resolve_session_git_identity_from_json(raw2, Some("ws_company"), Some("alice@example.com")) {
+    Some(id) => if id.git_email != Some("alice@acme.com") || id.git_name != Some("Alice Acme") {
+      abort("company identity mismatch")
+    }
+    None => abort("missing company identity")
+  }
+  match resolve_session_git_identity_from_json(raw2, Some("ws_personal"), Some("alice@example.com")) {
+    Some(id) => if id.git_email != Some("alice@home.dev") || id.git_name != Some("Alice Home") {
+      abort("personal identity mismatch")
+    }
+    None => abort("missing personal identity")
+  }
+  match resolve_session_git_identity_from_json(raw2, Some("ws_other"), Some("alice@example.com")) {
+    Some(_) => abort("other workspace must not inherit identity")
+    None => ()
+  }
+
+  // Deleting ws_company leaves ws_personal untouched.
+  let (doc3, removed) = match git_identities_delete_json(raw2, "ws_company", "alice@example.com") {
+    Ok(v) => v
+    Err(e) => abort("delete company failed: " + e)
+  }
+  if !removed {
+    abort("expected removed=true")
+  }
+  let raw3 = base_codec::json_stringify(doc3)
+  match resolve_session_git_identity_from_json(raw3, Some("ws_company"), Some("alice@example.com")) {
+    Some(_) => abort("ws_company should be deleted")
+    None => ()
+  }
+  match resolve_session_git_identity_from_json(raw3, Some("ws_personal"), Some("alice@example.com")) {
+    Some(id) => if id.git_email != Some("alice@home.dev") { abort("ws_personal must remain intact") }
+    None => abort("ws_personal must remain intact")
+  }
+}

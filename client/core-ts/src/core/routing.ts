@@ -76,6 +76,9 @@ export class Router implements Source {
   start(topic: Topic): void {
     const owner = this.owners.find((o) => o.owns(topic));
     if (owner?.start) timed(`${topic.topic}.start`, () => owner.start!(topic));
+    if (topic.topic === "workspaceWays" && typeof topic.workspace === "string") {
+      this.#core.gitIdentity?.firstShow(topic.workspace);
+    }
     // Computed when it goes out: its first value now.
     this.#core.store.invalidate(topic);
   }

@@ -2106,6 +2106,8 @@ pub fn[K : Eq] View::pick(Self, () -> K, (Self, K) -> Unit, at_once? : Bool, alo
 pub fn[K : Eq] View::pick_kept(Self, () -> K, (Self, K) -> Unit, at_once? : Bool, along_row? : Bool, leave? : Double, leave_of? : (K, K) -> Double, keeps? : Bool, keeps_max? : Int32, keep_if? : (K) -> Bool, pin? : (K) -> Bool, on_take? : (Self, K) -> Unit, loc~ : SourceLoc) -> Unit
 #callsite(autofill(loc))
 pub fn View::picture(Self, Live[@pixels.Vector?], loc~ : SourceLoc) -> Self
+pub fn View::piece_offset_from(Self, Self, (Double, Double) -> (Double, Double, Double, Double)?) -> (Double, Double)?
+
 pub fn View::pixel_scale(Self) -> Double
 pub fn View::placed_now(Self) -> (Double, Double, Double, Double)
 pub fn View::placed_window_now(Self) -> (Double, Double, Double, Double)

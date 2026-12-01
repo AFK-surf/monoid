@@ -1271,3 +1271,18 @@ pub fn[T : Eq] View::keeps_width(
   })
   self
 }
+
+///|
+/// The origin of a piece relative to another view during placement or drawing.
+/// Both views must already have a layout in the same tree.
+pub fn View::piece_offset_from(
+  self : View,
+  other : View,
+  piece : (Double, Double) -> (Double, Double, Double, Double)?,
+) -> (Double, Double)? {
+  guard physical_equal(self.tree, other.tree) &&
+    self.tree.laid_origin(self.id()) is Some((x, y)) &&
+    self.tree.laid_origin(other.id()) is Some((ox, oy)) else { return None }
+  let (w, h) = self.laid_size()
+  piece(w, h).map(fn(r) { (x + r.0 - ox, y + r.1 - oy) })
+}
