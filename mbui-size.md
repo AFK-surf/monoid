@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [23fd7d7ac](https://github.com/AFK-surf/monoid/commit/23fd7d7acf586b27b5e923e53dd680ab241ee77f) fix(station): stop infinite auth_retry and open_ov | 3.04 | 4.16 | 17.71 | 40.2 | 62.86 | 35.33 | 72.11 | 121.83 | 141.4 |
 | [dc1c658a0](https://github.com/AFK-surf/monoid/commit/dc1c658a0f162d24dbd669a058d680b9a3acaa43) fix(pion-station): index GET /vault/uses via build | 3.04 | 4.16 | 17.71 | 40.2 | 62.86 | 35.33 | 72.11 | 121.83 | 141.4 |
 | [0a9921317](https://github.com/AFK-surf/monoid/commit/0a992131727d5de35fdaeb5e3ff1137ddcc8a5f1) fix(mbui,ui): stabilize upload/download rate and p | 3.04 | 4.16 | 17.71 | 40.2 | 62.86 | 35.33 | 72.11 | 121.83 | 141.4 |
 | [ff421e0fe](https://github.com/AFK-surf/monoid/commit/ff421e0fe3925a5b2cba788b28549a8d537385b7) feat(cloud,core): coordinate locks and safe-mode c | 3.04 | 4.16 | 17.7 | 40.19 | 62.85 | 35.32 | 72.09 | 122.21 | 137.62 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e17233247](https://github.com/AFK-surf/monoid/commit/e172332473da10a5f609627b8ce7cdebd5b479bf) fix(core): stop calling an up host offline for bor | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [14d456a65](https://github.com/AFK-surf/monoid/commit/14d456a65bbac276c0a2873ff780b461a67ff6b5) fix(ci): eliminate GITHUB_TOKEN REST rate-limit ex | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [a807ede99](https://github.com/AFK-surf/monoid/commit/a807ede996019b87218e58428cf0bcc49dbf1dc0) refactor(pion-station): remove in-process WireSink | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
-| [964e18403](https://github.com/AFK-surf/monoid/commit/964e18403762951b8cb7f444ccdd84fce4ba0d40) fix(mbui): wrap sign-in actions that exceed the ca | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [23fd7d7ac](https://github.com/AFK-surf/monoid/commit/23fd7d7acf586b27b5e923e53dd680ab241ee77f) fix(station): stop infinite auth_retry and open_ov | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 58.95 |
 | [dc1c658a0](https://github.com/AFK-surf/monoid/commit/dc1c658a0f162d24dbd669a058d680b9a3acaa43) fix(pion-station): index GET /vault/uses via build | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
 | [0a9921317](https://github.com/AFK-surf/monoid/commit/0a992131727d5de35fdaeb5e3ff1137ddcc8a5f1) fix(mbui,ui): stabilize upload/download rate and p | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.18 |
 | [ff421e0fe](https://github.com/AFK-surf/monoid/commit/ff421e0fe3925a5b2cba788b28549a8d537385b7) feat(cloud,core): coordinate locks and safe-mode c | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.07 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e17233247](https://github.com/AFK-surf/monoid/commit/e172332473da10a5f609627b8ce7cdebd5b479bf) fix(core): stop calling an up host offline for bor | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
 | [14d456a65](https://github.com/AFK-surf/monoid/commit/14d456a65bbac276c0a2873ff780b461a67ff6b5) fix(ci): eliminate GITHUB_TOKEN REST rate-limit ex | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.03 |
 | [a807ede99](https://github.com/AFK-surf/monoid/commit/a807ede996019b87218e58428cf0bcc49dbf1dc0) refactor(pion-station): remove in-process WireSink | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.33 |
-| [964e18403](https://github.com/AFK-surf/monoid/commit/964e18403762951b8cb7f444ccdd84fce4ba0d40) fix(mbui): wrap sign-in actions that exceed the ca | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.9 |
