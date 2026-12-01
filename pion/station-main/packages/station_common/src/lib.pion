@@ -252,3 +252,22 @@ pub fn bytes_concat_all(parts : Array[Bytes]) -> Bytes {
   }
   out
 }
+
+/// Validates POSIX environment variable name `[A-Za-z_][A-Za-z0-9_]*` (with optional `max_len`).
+pub fn is_valid_env_name(name : String, max_len : Int = 0) -> Bool {
+  let raw = name.to_bytes()
+  if raw.length() == 0 || (max_len > 0 && raw.length() > max_len) {
+    return false
+  }
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    let alpha = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+    if i == 0 && !alpha {
+      return false
+    }
+    if !(alpha || is_ascii_digit(b)) {
+      return false
+    }
+  }
+  true
+}

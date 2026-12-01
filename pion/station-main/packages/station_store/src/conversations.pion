@@ -2,6 +2,7 @@
 // `station/src/store/conversations.ts`. Reuses `station_conv` and `sql_db`.
 
 import "base_codec"
+import "station_common"
 import "sql_db"
 import "station_conv"
 
@@ -111,11 +112,7 @@ fn opt_i64_eq(a : Option[Int64], b : Option[Int64]) -> Bool {
 }
 
 fn opt_str_eq_conv(a : Option[String], b : Option[String]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => x == y
-    (None, None) => true
-    _ => false
-  }
+  station_common::opt_str_eq(a, b)
 }
 
 fn reanchor_group_in_tx(

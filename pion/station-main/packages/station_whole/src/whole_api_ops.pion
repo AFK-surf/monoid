@@ -852,25 +852,7 @@ fn is_secret_env_key(k : String) -> Bool {
 }
 
 fn is_valid_env_name(name : String) -> Bool {
-  let n = name.length()
-  if n == 0 || n > 128 {
-    return false
-  }
-  let c0 = name.code_unit_at(0)
-  let first_ok = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 == 95
-  if !first_ok {
-    return false
-  }
-  let mut i = 1
-  while i < n {
-    let c = name.code_unit_at(i)
-    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
-    if !ok {
-      return false
-    }
-    i = i + 1
-  }
-  true
+  station_common::is_valid_env_name(name, max_len=128)
 }
 
 fn agent_env_view_json(env_map : Map[String, String]) -> base_codec::Json {

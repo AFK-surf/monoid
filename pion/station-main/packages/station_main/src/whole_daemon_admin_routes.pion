@@ -393,7 +393,11 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           None => ()
         }
         let (_, raw_q, _) = station_http::parse_request_target(station_whole::normalize_api_path(head.path))
-        let lock_changed_cb = fn() -> Unit { self.on_cloud_changed(ctx, now_w / 1000L, now_w, true) }
+        let lock_changed_cb = fn() -> Unit {
+          push_lock_to_peers(ctx, v.workspace, (now_w / 1000L).to_double())
+          let (_, online) = ctx.current_front_and_online()
+          self.on_cloud_changed(ctx, now_w / 1000L, now_w, online)
+        }
         match try_dispatch_whole_lock_ways_marks(ctx, st, head.method, norm_path, raw_q, body, v, now_w, on_lock_changed=Some(lock_changed_cb)) {
           Some(resp) => {
             astream.mode = AdminStreamMode::Done

@@ -1451,7 +1451,6 @@ fn try_dispatch_whole_lock_ways_marks(
         now_w,
         Some("lock\u{0}" + v.workspace),
       )
-      push_lock_to_peers(ctx, v.workspace, now_d)
       match on_lock_changed { Some(f) => f(); None => () }
     }
     return Some(resp)

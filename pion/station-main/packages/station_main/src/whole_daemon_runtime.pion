@@ -508,7 +508,9 @@ fn WholeDaemonRuntime::on_extra_host_event(self : WholeDaemonRuntime, ctx : Daem
       match ev {
         DaemonExtraEvent::SysEvent(_, _) => ()
         DaemonExtraEvent::DoorDone(tok, d) => {
-          if !st.status_srv.handle_done(tok, d, st.status_cb) {
+          if st.status_srv.handle_done(tok, d, st.status_cb) {
+            flush_status_watchers(ctx, st, host_shim::now_ms())
+          } else {
             let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
             flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
           }
@@ -616,6 +618,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
           sweep_whole_runners_os(ctx, st, w_ms)
         }),
       )
+      flush_status_watchers(ctx, st, now)
       // Enforce hard monotonic deadlines on all in-flight `WaitingAsyncOp` and `WaitingLinkPreview` streams.
       let async_sids = st.admin_streams.keys()
       for asi in 0..<async_sids.length() {
@@ -1025,7 +1028,6 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       st.claude_probes.stop_all()
       st.admin_conns.clear()
       st.drive_rpc_puts.clear()
-      st.member_names.clear()
       st.status_srv.close_with_callbacks(st.status_cb)
       st.mcp_srv.close_with_callbacks(st.mcp_cb)
       st.sessions_host.shutdown(ctx.shutdown_reason(), log=fn(m : String) -> Unit { ctx.log(m) })

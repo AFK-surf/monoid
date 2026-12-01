@@ -208,47 +208,6 @@ pub fn percent_clamped(n : Double) -> Int {
   }
 }
 
-pub fn window_label(minutes : Option[Int], fallback : String) -> String {
-  match minutes {
-    None => fallback
-    Some(m) => {
-      if m <= 0 {
-        return fallback
-      }
-      if m <= 360 {
-        return round_half_away(m.to_double() / 60.0).to_string() + " 小时"
-      }
-      if m >= 6 * DAY_MINUTES && m <= 8 * DAY_MINUTES {
-        return "每周"
-      }
-      if m >= 27 * DAY_MINUTES {
-        return "每月"
-      }
-      round_half_away(m.to_double() / DAY_MINUTES.to_double()).to_string() + " 天"
-    }
-  }
-}
-
-pub fn is_account_blocked(text : String) -> Bool {
-  let lower = ascii_lower(text)
-  any_contains(
-    lower,
-    [
-      "on hold",
-      "restricted",
-      "suspend",
-      "disabled",
-      "deactivat",
-      "banned",
-      "terminated",
-      "violat",
-      "can't receive replies",
-      "cannot receive replies",
-      "verification portal",
-    ],
-  )
-}
-
 /// Parse Claude OAuth usage response (5-hour, weekly, scoped Fable, extra_usage,
 /// and `juniper_tide` / `cedar_ember` limit resets).
 pub fn parse_claude_usage(body : base_codec::Json) -> ProfileQuota {
@@ -437,40 +396,6 @@ pub fn parse_codex_credits(result : base_codec::Json) -> Option[QuotaCredits] {
   }
 }
 
-/// Parse Codex `account/rateLimits/read` windows (`primary`, `secondary`).
-pub fn parse_codex_windows(result : base_codec::Json) -> Array[QuotaWindow] {
-  let limits = match json_get_field(result, "rateLimits") {
-    Some(rl) => rl
-    None => result
-  }
-  let out : Array[QuotaWindow] = []
-  let pairs : Array[(String, String, Int)] = [("primary", "5 小时", 300), ("secondary", "每周", WEEK_MINUTES)]
-  for i in 0..<pairs.length() {
-    let (k, fallback, def_mins) = pairs[i]
-    match json_get_field(limits, k) {
-      Some(w) => {
-        let mins = match json_get_num(w, "windowDurationMins") {
-          Some(n) => if n > 0.0 { n.to_int() } else { def_mins }
-          None => def_mins
-        }
-        let used = match json_get_num(w, "usedPercent") {
-          Some(u) => percent_clamped(u)
-          None => 0
-        }
-        out.push(QuotaWindow::{
-          label: window_label(Some(mins), fallback),
-          used_percent: used,
-          resets_at: parse_epoch_ms(json_get_field(w, "resetsAt")),
-          minutes: Some(mins),
-          model_scope: None,
-        })
-      }
-      None => ()
-    }
-  }
-  out
-}
-
 pub fn agy_scope_for_model(model : String) -> String {
   let bare = normalize_model_key(model)
   if bare == "" || str_starts_with(bare, "gemini") || str_starts_with(bare, "gemma") {
@@ -524,23 +449,6 @@ fn parse_epoch_ms(item : Option[base_codec::Json]) -> Option[Int64] {
     }
     _ => None
   }
-}
-
-pub fn spend_scopes(runtime : String, model : String) -> Array[String] {
-  let bare = normalize_model_key(model)
-  if runtime == "claude" && (str_contains(bare, "fable") || str_contains(bare, "mythos")) {
-    return ["Fable", ""]
-  }
-  if runtime == "agy" {
-    if bare == "" || str_starts_with(bare, "gemini") || str_starts_with(bare, "gemma") {
-      if str_contains(bare, "argon") {
-        return ["gemini", "Argon"]
-      }
-      return ["gemini"]
-    }
-    return ["3p"]
-  }
-  [""]
 }
 
 // ---------------------------------------------------------------------------

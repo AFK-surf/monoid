@@ -73,9 +73,26 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       match auth.route {
         station_mesh::PeerRouteTarget::LockSync(sync_ws) => {
           let verify_cb = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
+          let is_mut = method == "lock.put"
+          || method == "lock.person.put"
+          || method == "lock.body.put"
+          || method == "lock.bodies.put"
+          let before_head = if is_mut {
+            form::json_stringify(lock_http_head_json(ctx.cloud, lock_http_joined_ws(ctx.cloud, sync_ws)))
+          } else {
+            ""
+          }
           match handle_whole_peer_lock_sync(ctx.cloud, verify_cb, sync_ws, auth.remote_id, req, now_secs_sync) {
             Ok(res_j) => {
-              self.on_cloud_changed(ctx, now_w / 1000L, now_w, true)
+              if is_mut {
+                let after_head = form::json_stringify(lock_http_head_json(ctx.cloud, lock_http_joined_ws(ctx.cloud, sync_ws)))
+                let accepted = station_common::json_bool_field(res_j, "accepted").unwrap_or(false)
+                let changed = station_common::json_bool_field(res_j, "changed").unwrap_or(false)
+                if accepted || changed || before_head != after_head {
+                  let (_, online) = ctx.current_front_and_online()
+                  self.on_cloud_changed(ctx, now_w / 1000L, now_w, online)
+                }
+              }
               let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
               ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
             }

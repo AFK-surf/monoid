@@ -35,6 +35,7 @@ pub struct DaemonCtx {
   pub run_dir : String
   pub sep : String
   pub self_pid : Int
+  pub prev_pid : Option[Int]
   pub ops_fs : station_ops::OpsFs
   pub shell_client : builders_core::ShellClient
   pub config_file : station_ops::ConfigFile

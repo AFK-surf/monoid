@@ -34,24 +34,15 @@ fn dm_bytes_to_hex(b : Bytes) -> String {
 }
 
 fn dm_json_str(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s.trim()
-    _ => ""
-  }
+  station_common::json_str_field(j, key).unwrap_or("").trim()
 }
 
 fn dm_json_int(j : base_codec::Json, key : String) -> Option[Int] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
-    _ => None
-  }
+  station_common::json_int_field(j, key)
 }
 
 fn dm_json_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-    _ => None
-  }
+  station_common::json_int64_field(j, key)
 }
 
 /// Strictly parse a non-negative integer JSON number (rejects floats, scientific notation, negatives, and > 2^53-1).

@@ -158,20 +158,3 @@ pub fn untold_entries(told : Int, projects_on : Bool) -> Array[(Int, String)] {
 pub fn has_untold(told : Int, projects_on : Bool) -> Bool {
   untold_entries(told, projects_on).length() > 0
 }
-
-pub fn untold_notes(told : Int, full_path : String, projects_on : Bool) -> String {
-  let entries = untold_entries(told, projects_on)
-  if entries.length() == 0 {
-    return ""
-  }
-  let lines : Array[String] = []
-  for i in 0..<entries.length() {
-    let (_, note) = entries[i]
-    lines.push("- " + note)
-  }
-  "[still.fail changed how you work since this session began]\n" +
-  join_strings(lines, "\n") +
-  "\nToday's whole instructions, tool parameters included, are in " +
-  full_path +
-  ": read them when you need the details (your tool list may not show the new parameters; pass them anyway)."
-}

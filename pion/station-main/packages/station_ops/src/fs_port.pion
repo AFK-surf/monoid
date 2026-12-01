@@ -163,10 +163,7 @@ fn json_i64_field(v : base_codec::Json, key : String) -> Int64 {
 }
 
 fn json_int_field(v : base_codec::Json, key : String) -> Int {
-  match station_common::json_int_field(v, key) {
-    Some(n) => n
-    None => 0
-  }
+  station_common::json_int_field(v, key).unwrap_or(0)
 }
 
 fn decode_hex_str(hex : String) -> Result[Bytes, FsErr] {

@@ -527,6 +527,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     run_dir: run_dir,
     sep: sep,
     self_pid: self_pid,
+    prev_pid: prev_pid_opt,
     ops_fs: ops_fs,
     shell_client: shell_client,
     config_file: config_file,

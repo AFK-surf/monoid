@@ -7,6 +7,7 @@ import "base_codec"
 import "crypto"
 import "form"
 import "sql_db"
+import "station_common"
 import "station_rules_bridge"
 
 pub let TAG_PASSWORD_GRANT : String = "stillfail-password-grant/1"
@@ -18,13 +19,7 @@ pub fn password_grant_context(ws : String, request : String) -> String {
 }
 
 fn ascii_lower(s : String) -> String {
-  let bs = s.to_bytes()
-  let out = Bytes::new(bs.length())
-  for i in 0..<bs.length() {
-    let c = bs[i].to_int() & 0xFF
-    out[i] = if c >= 65 && c <= 90 { (c + 32) as Byte } else { bs[i] }
-  }
-  sql_db::decode_utf8_lossy_bytes(out)
+  station_common::ascii_lower(s)
 }
 
 pub fn host_allowed(host : String, patterns : Array[String]) -> Bool {
@@ -78,22 +73,11 @@ fn box_bytes(pub_key : String) -> Result[Bytes, String] {
 }
 
 fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
-  let out = Bytes::new(a.length() + b.length())
-  for i in 0..<a.length() {
-    out[i] = a[i]
-  }
-  for i in 0..<b.length() {
-    out[a.length() + i] = b[i]
-  }
-  out
+  station_common::bytes_concat_all([a, b])
 }
 
 fn slice_bytes(b : Bytes, start : Int, end : Int) -> Bytes {
-  let out = Bytes::new(end - start)
-  for i in 0..<(end - start) {
-    out[i] = b[start + i]
-  }
-  out
+  station_common::bytes_slice(b, start, end)
 }
 
 fn password_seal_key(shared : Bytes, eph_pub : Bytes, to_pub : Bytes) -> Result[Bytes, String] {

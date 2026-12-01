@@ -612,7 +612,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let mcp_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
     self.handle_mcp_http(ctx, core, connects, copilot_door, managed_mcp, mcp_defer_capture, mcp_pending, mcp_srv, remote_connects, secret_runs, req)
   })
-  let status_srv = station_http::HttpServer::with_defaults(ctx.mux_door).with_tok_offset(200)
+  let status_srv = station_http::HttpServer::with_tok_offset(ctx.mux_door, station_http::ServerLimits::default(), 200)
   let status_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
     match self.state_opt {
       Some(st) => handle_status_sock_http(ctx, st, req)
@@ -695,11 +695,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     mcp_cb: mcp_cb,
     status_srv: status_srv,
     status_cb: status_cb,
+    status_watch: StatusWatchState::new(),
+    device_builds: DeviceBuildsCache::new(),
     mcp_pending: mcp_pending,
     remote_outbox: remote_outbox,
     serve: station_mesh::ServeEndpoint::new(),
     admin_conns: Map::new(),
-    member_names: Map::new(),
     seen_members: seen_members,
     seen_devices: seen_devices,
     admin_streams: Map::new(),

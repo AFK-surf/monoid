@@ -1,0 +1,145 @@
+// Regression tests for Track F4 (C7 + C8 + C5):
+// - Raw binary Zstd framing preservation on PEER_BYTES_ALPN (`has_bytes=true`)
+// - `/v1/status` exact `watch` query parsing
+// - `DeviceBuildsCache` monotonic max + `-1` + same-day no-op + moved floor constants
+// - `EventsHub` handover export (`handed=true`) and `from_pid` verification
+// - `validate_cloud_entry_config` validation & exact error text
+
+import "base_codec"
+import "station_api"
+import "station_cloud"
+import "station_mesh"
+
+fn f4_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("f4_regression_test failed: " + msg)
+  }
+}
+
+test "C8: format_outbound_payload_for_alpn preserves raw binary Zstd bytes with 0x0A when has_bytes=true" {
+  // Zstd magic (28 B5 2F FD) + payload ending in 0x0A (must NOT be stripped or doubled)
+  let raw_with_lf = Bytes::from_array([
+    0x28 as Byte, 0xB5 as Byte, 0x2F as Byte, 0xFD as Byte, 0x00 as Byte, 0x0A as Byte,
+  ])
+  let out1 = format_outbound_payload_for_alpn(raw_with_lf, station_mesh::PEER_BYTES_ALPN, has_bytes=true)
+  f4_assert(out1.length() == raw_with_lf.length(), "raw bytes with trailing 0x0A must keep exact length")
+  for i in 0..<raw_with_lf.length() {
+    f4_assert(out1[i] == raw_with_lf[i], "raw byte " + i.to_string() + " must be untouched")
+  }
+  // Zstd frame NOT ending in 0x0A (must NOT have 0x0A appended)
+  let raw_no_lf = Bytes::from_array([
+    0x28 as Byte, 0xB5 as Byte, 0x2F as Byte, 0xFD as Byte, 0x01 as Byte, 0x02 as Byte,
+  ])
+  let out2 = format_outbound_payload_for_alpn(raw_no_lf, station_mesh::PEER_BYTES_ALPN, has_bytes=true)
+  f4_assert(out2.length() == raw_no_lf.length(), "raw bytes without 0x0A must not get trailing LF")
+  // Line-based RPC payload (has_bytes=false) still appends trailing 0x0A on PEER_BYTES_ALPN
+  let rpc = "{\"method\":\"ping\"}".to_bytes()
+  let out3 = format_outbound_payload_for_alpn(rpc, station_mesh::PEER_BYTES_ALPN, has_bytes=false)
+  f4_assert(out3.length() == rpc.length() + 1 && (out3[out3.length() - 1].to_int() & 0xFF) == 10, "line RPC gets LF")
+}
+
+test "C7: is_status_watch_query parses exact query params without substring false positives" {
+  f4_assert(is_status_watch_query("watch=1"), "watch=1 is true")
+  f4_assert(is_status_watch_query("watch=true"), "watch=true is true")
+  f4_assert(is_status_watch_query("watch"), "bare watch is true")
+  f4_assert(is_status_watch_query("a=1&watch=1&b=2"), "middle watch=1 is true")
+  f4_assert(!is_status_watch_query(""), "empty query is false")
+  f4_assert(!is_status_watch_query("watch=0"), "watch=0 is false")
+  f4_assert(!is_status_watch_query("watch=false"), "watch=false is false")
+  f4_assert(!is_status_watch_query("nowatch=1"), "nowatch=1 must not match")
+  f4_assert(!is_status_watch_query("foo=watch=1"), "value substring must not match")
+}
+
+test "C5: DeviceBuildsCache records -1, enforces monotonic max, skips same-day no-op, and moved floor constants match Node" {
+  f4_assert(MOVED_FROM_BUILD == 9144, "MOVED_FROM_BUILD == 9144")
+  f4_assert(ROOT_OUT_FROM_BUILD == 9244, "ROOT_OUT_FROM_BUILD == 9244")
+  f4_assert(LOGS_ANY_FROM_BUILD == 9275, "LOGS_ANY_FROM_BUILD == 9275")
+  f4_assert(LOGS_BEFORE == 256, "LOGS_BEFORE == 256")
+  let cache = DeviceBuildsCache::new()
+  let day1 : Int64 = 1796000000L
+  // First sighting with no build header records -1
+  f4_assert(cache.saw(None, "dev-1", None, day1), "first sighting persists")
+  f4_assert(cache.rows.get("dev-1") == Some((-1, day1)), "missing build recorded as -1")
+  // Same day, same or lower build -> no-op (returns false)
+  f4_assert(!cache.saw(None, "dev-1", None, day1 + 60L), "same-day repeat is no-op")
+  // Higher build on same day -> updates build
+  f4_assert(cache.saw(None, "dev-1", Some(9200), day1 + 120L), "higher build persists")
+  f4_assert(cache.rows.get("dev-1") == Some((9200, day1 + 120L)), "build raised to 9200")
+  // Lower build on same day -> no-op, never downgrades
+  f4_assert(!cache.saw(None, "dev-1", Some(9100), day1 + 180L), "lower build on same day is no-op")
+  f4_assert(cache.rows.get("dev-1") == Some((9200, day1 + 120L)), "build stays 9200")
+  // Next UTC day with lower build -> updates `at` while keeping max build 9200
+  let day2 = day1 + 86400L
+  f4_assert(cache.saw(None, "dev-1", Some(9100), day2), "next day persists updated at")
+  f4_assert(cache.rows.get("dev-1") == Some((9200, day2)), "build remains monotonic max 9200 on next day")
+  // Unmoved CloudStore returns floor 0
+  let cloud = station_cloud::CloudStore::in_memory()
+  f4_assert(moved_workspace_floor(cloud, "ws-1", day1.to_double()) == 0, "unmoved workspace floor is 0")
+}
+
+test "C7: EventsHub handover export sets handed=true and take_up verifies predecessor pid" {
+  let hub1 = station_api::EventsHub::new("abcd1234", station_api::EventKeeps::default())
+  let now : Int64 = 1796000000000L
+  let ev1 = hub1.emit("ping", base_codec::json_obj([]), station_api::EventTarget::everyone(), now, None)
+  f4_assert(ev1 is Some(_), "emit before handover succeeds")
+  let exported = match hub1.export_handover_json(4242, now) {
+    Some(s) => s
+    None => {
+      f4_assert(false, "export_handover_json returned None")
+      ""
+    }
+  }
+  // After export, handed=true stops further emits
+  let ev_after = hub1.emit("ping", base_codec::json_obj([]), station_api::EventTarget::everyone(), now + 10L, None)
+  f4_assert(ev_after is None, "emit after handover export must be suppressed")
+  // Mismatched predecessor pid is rejected
+  let hub_bad = station_api::EventsHub::new("ffff0000", station_api::EventKeeps::default())
+  f4_assert(!hub_bad.take_up_handover_json(exported, Some(9999), now + 50L), "wrong from_pid rejected")
+  // Matching predecessor pid resumes exact run & seq
+  let hub2 = station_api::EventsHub::new("ffff0000", station_api::EventKeeps::default())
+  f4_assert(hub2.take_up_handover_json(exported, Some(4242), now + 50L), "matching from_pid accepted")
+  f4_assert(hub2.log.at() == "abcd1234.1", "resumed event log keeps exact run.seq")
+}
+
+test "C5: validate_cloud_entry_config validates origin, host, and port range" {
+  f4_assert(validate_cloud_entry_config(base_codec::json_obj([])) is Ok(None), "absent cloudEntry is Ok(None)")
+  let good = base_codec::json_obj([
+    (
+      "cloudEntry",
+      base_codec::json_obj([
+        ("origin", base_codec::json_str("https://app.still.fail")),
+        ("host", base_codec::json_str("127.0.0.1")),
+        ("port", base_codec::json_int(443)),
+      ]),
+    ),
+  ])
+  f4_assert(
+    validate_cloud_entry_config(good) == Ok(Some(("https://app.still.fail", "127.0.0.1", 443))),
+    "valid cloudEntry accepted",
+  )
+  let bad_origin = base_codec::json_obj([
+    (
+      "cloudEntry",
+      base_codec::json_obj([
+        ("origin", base_codec::json_str("https://evil.example.com")),
+        ("host", base_codec::json_str("127.0.0.1")),
+        ("port", base_codec::json_int(443)),
+      ]),
+    ),
+  ])
+  match validate_cloud_entry_config(bad_origin) {
+    Err(msg) => f4_assert(msg.contains("correct config.json"), "bad origin returns exact config error")
+    Ok(_) => f4_assert(false, "bad origin must fail")
+  }
+  let bad_port = base_codec::json_obj([
+    (
+      "cloudEntry",
+      base_codec::json_obj([
+        ("origin", base_codec::json_str("https://app.monoid.build")),
+        ("host", base_codec::json_str("127.0.0.1")),
+        ("port", base_codec::json_int(70000)),
+      ]),
+    ),
+  ])
+  f4_assert(validate_cloud_entry_config(bad_port) is Err(_), "out-of-range port rejected")
+}

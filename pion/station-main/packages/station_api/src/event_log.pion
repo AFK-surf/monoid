@@ -379,20 +379,40 @@ pub fn EventLog::from_kept_json(j : base_codec::Json, now : Int64, keeps : Event
   Some(log)
 }
 
-pub fn EventsHub::export_handover_json(self : EventsHub, self_pid : Int, now : Int64) -> Option[String] {
-  if self.clients.length() == 0 && self.log.seq == 0L && self.log.kept.length() == 0 { return None }
+pub fn EventsHub::export_handover_json(
+  self : EventsHub,
+  self_pid : Int,
+  now : Int64,
+) -> Option[String] {
+  self.handed = true
+  if self.clients.length() == 0 && self.log.seq == 0L && self.log.kept.length() == 0 {
+    return None
+  }
   let ovs : Array[base_codec::Json] = []
   let ov_seqs : Array[base_codec::Json] = []
   for i in 0..<self.overview_keys.length() {
     let k = self.overview_keys[i]
-    ovs.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(self.overview_vals[i])]))
-    if self.overview_told_seq.get(k) is Some(sq) { ov_seqs.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_int64(sq)])) }
+    ovs.push(base_codec::json_arr([
+      base_codec::json_str(k),
+      base_codec::json_str(self.overview_vals[i]),
+    ]))
+    if self.overview_told_seq.get(k) is Some(sq) {
+      ov_seqs.push(base_codec::json_arr([
+        base_codec::json_str(k),
+        base_codec::json_int64(sq),
+      ]))
+    }
   }
   let fs : Array[(String, base_codec::Json)] = [
-    ("pid", base_codec::json_int(self_pid)), ("at", base_codec::json_int64(now)),
-    ("log", self.log.to_kept_json()), ("overviews", base_codec::json_arr(ovs)), ("last", base_codec::json_null()),
+    ("pid", base_codec::json_int(self_pid)),
+    ("at", base_codec::json_int64(now)),
+    ("log", self.log.to_kept_json()),
+    ("overviews", base_codec::json_arr(ovs)),
+    ("last", base_codec::json_null()),
   ]
-  if ov_seqs.length() > 0 { fs.push(("overviewSeqs", base_codec::json_arr(ov_seqs))) }
+  if ov_seqs.length() > 0 {
+    fs.push(("overviewSeqs", base_codec::json_arr(ov_seqs)))
+  }
   Some(base_codec::json_stringify(base_codec::json_obj(fs)))
 }
 

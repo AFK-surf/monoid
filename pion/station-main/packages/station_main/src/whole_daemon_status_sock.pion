@@ -1,28 +1,57 @@
-// Local `<data>/run/status.sock` server, SSE `events.json` handover, orphan runner cleanup,
-// `cloudEntry` validation, and moved-workspace floor / device build tracking / lock peer push.
+// Local `<data>/run/status.sock` server (`station/src/api/status.ts`):
+//   GET /healthz            -> 200 "ok\n"
+//   GET /v1/status          -> LocalStatus JSON
+//   GET /v1/status?watch=1  -> streaming NDJSON on status changes
 
 import "base_codec"
-import "form"
 import "host_shim"
 import "http1"
 import "nodepath"
 import "station_api"
-import "station_cloud"
 import "station_common"
-import "station_drivers"
 import "station_http"
 import "station_ops"
-import "station_rules_bridge"
-import "station_sys"
-import "station_whole"
 
-fn status_sock_path(ctx : DaemonCtx) -> String { nodepath::join(ctx.sep, [ctx.run_dir, "status.sock"]) }
-fn events_handover_path(ctx : DaemonCtx) -> String { nodepath::join(ctx.sep, [ctx.run_dir, "events.json"]) }
-fn row_str(r : Map[String, base_codec::Json], k : String) -> Option[String] {
-  match r.get(k) { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+pub let STATUS_WATCH_SETTLE_MS : Int64 = 500L
+
+struct StatusWatchState {
+  watchers : Array[Int]
+  pending_init : Array[Int]
+  mut last_json : String
+  mut last_check_ms : Int64
 }
-fn row_num(r : Map[String, base_codec::Json], k : String) -> Option[Double] {
-  match r.get(k) { Some(base_codec::Json::Num(n, _)) => Some(n); _ => None }
+
+fn StatusWatchState::new() -> StatusWatchState {
+  StatusWatchState::{
+    watchers: [],
+    pending_init: [],
+    last_json: "",
+    last_check_ms: 0L,
+  }
+}
+
+fn status_sock_path(ctx : DaemonCtx) -> String {
+  nodepath::join(ctx.sep, [ctx.run_dir, "status.sock"])
+}
+
+/// Exact query-parameter check matching Node `status.ts` `routeOf`:
+/// `watch !== null && watch !== "0" && watch !== "false"`.
+pub fn is_status_watch_query(query_raw : String) -> Bool {
+  if query_raw.length() == 0 {
+    return false
+  }
+  let parts = station_common::split_by_byte(query_raw, 38)
+  for i in 0..<parts.length() {
+    let p = parts[i]
+    if p == "watch" {
+      return true
+    }
+    if p.starts_with("watch=") {
+      let v = p.slice(6, p.length())
+      return v != "0" && v != "false"
+    }
+  }
+  false
 }
 
 fn build_local_status_json(ctx : DaemonCtx, st : WholeRuntimeState) -> String {
@@ -42,185 +71,138 @@ fn build_local_status_json(ctx : DaemonCtx, st : WholeRuntimeState) -> String {
   let since_ms = host_shim::wall_ms() - station_api::STATUS_WAITING_DAYS.to_int64() * 86400000L
   match st.core.store.require_open() {
     Ok(sdb) => {
-      if sdb.db.all("SELECT key, title, last_active_at FROM sessions WHERE running = 1 AND archived_at IS NULL", []) is Ok(rows) {
-        for i in 0..<rows.length() {
-          let r = rows[i]
-          let key = row_str(r, "key").unwrap_or("")
-          if key.length() > 0 {
-            let since = match row_num(r, "last_active_at") { Some(n) => Some(n.to_int64()); None => None }
-            running.push(station_api::RunningSessionInfo::{ key: key, title: row_str(r, "title"), since: since })
+      match sdb.db.all("SELECT key, title, last_active_at FROM sessions WHERE running = 1", []) {
+        Ok(rows) => {
+          for i in 0..<rows.length() {
+            let r = rows[i]
+            let key = match r.get("key") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            if key.length() > 0 {
+              let title = match r.get("title") {
+                Some(base_codec::Json::Str(s)) => Some(s)
+                _ => None
+              }
+              let since = match r.get("last_active_at") {
+                Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+                _ => None
+              }
+              running.push(station_api::RunningSessionInfo::{
+                key: key,
+                title: title,
+                since: since,
+              })
+            }
           }
         }
+        Err(_) => ()
       }
-      if sdb.db.all(
-        "SELECT s.key, s.title, t.detail, t.ended_at FROM sessions s JOIN turns t ON t.id = (SELECT id FROM turns WHERE session_key = s.key ORDER BY started_at DESC LIMIT 1) WHERE s.archived_at IS NULL AND s.running = 0 AND t.kind = 'need_human' AND t.ended_at >= ?1 ORDER BY t.ended_at DESC LIMIT ?2",
-        [base_codec::json_int64(since_ms), base_codec::json_int(station_api::STATUS_TASKS_MOST)],
-      ) is Ok(rows) {
-        for i in 0..<rows.length() {
-          let r = rows[i]
-          let key = row_str(r, "key").unwrap_or("")
-          if key.length() > 0 {
+      match sdb.waiting_for_people(since_ms, station_api::STATUS_TASKS_MOST) {
+        Ok(wrows) => {
+          for i in 0..<wrows.length() {
+            let w = wrows[i]
             waiting.push(station_api::WaitingSessionInfo::{
-              key: key, title: row_str(r, "title"), need: row_str(r, "detail"),
-              ended_at: match row_num(r, "ended_at") { Some(n) => n.to_int64(); None => 0L },
+              key: w.key,
+              title: w.title,
+              need: w.need,
+              ended_at: w.ended_at,
             })
           }
         }
+        Err(_) => ()
       }
     }
     Err(_) => ()
   }
-  base_codec::json_stringify(station_api::status_of(station_api::StatusInput::{
-    version: ctx.station_version, cloud: cloud_opt, reached: online, running: running, processes: [], waiting: waiting,
-    health: Some(station_api::HealthStatus::{ front: station_ops::front_link_str(front), presence_online: online }),
-  }).to_json())
+  let status = station_api::status_of(station_api::StatusInput::{
+    version: ctx.station_version,
+    cloud: cloud_opt,
+    reached: online,
+    running: running,
+    processes: st.sessions_host.live_process_states(),
+    waiting: waiting,
+    health: Some(station_api::HealthStatus::{
+      front: station_ops::front_link_str(front),
+      presence_online: online,
+    }),
+  })
+  base_codec::json_stringify(status.to_json())
 }
 
-fn handle_status_sock_http(ctx : DaemonCtx, st : WholeRuntimeState, req : station_http::HttpRequest) -> station_http::HandlerAction {
-  if req.method != "GET" { return station_http::HandlerAction::Respond(station_http::HttpResponse::json(404, "{\"error\":\"not found\"}")) }
-  if req.path == "/healthz" { return station_http::HandlerAction::Respond(station_http::HttpResponse::text(200, "ok\n")) }
-  if req.path != "/v1/status" { return station_http::HandlerAction::Respond(station_http::HttpResponse::json(404, "{\"error\":\"not found\"}")) }
+fn handle_status_sock_http(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  req : station_http::HttpRequest,
+) -> station_http::HandlerAction {
+  if req.method != "GET" {
+    return station_http::HandlerAction::Respond(
+      station_http::HttpResponse::json(404, "{\"error\":\"not found\"}"),
+    )
+  }
+  if req.path == "/healthz" {
+    return station_http::HandlerAction::Respond(station_http::HttpResponse::text(200, "ok\n"))
+  }
+  if req.path != "/v1/status" {
+    return station_http::HandlerAction::Respond(
+      station_http::HttpResponse::json(404, "{\"error\":\"not found\"}"),
+    )
+  }
+  if is_status_watch_query(req.query_raw) {
+    st.status_watch.pending_init.push(req.conn_id)
+    return station_http::HandlerAction::StartChunked(
+      200,
+      [
+        http1::Header::new("content-type", "application/x-ndjson"),
+        http1::Header::new("cache-control", "no-store"),
+      ],
+    )
+  }
   let text = build_local_status_json(ctx, st) + "\n"
-  let ctype = if req.query_raw.contains("watch=1") || req.query_raw.contains("watch=true") { "application/x-ndjson" } else { "application/json" }
   let resp = station_http::HttpResponse::new(200, text.to_bytes())
-  resp.headers.push(http1::Header::new("content-type", ctype))
+  resp.headers.push(http1::Header::new("content-type", "application/json"))
   resp.headers.push(http1::Header::new("cache-control", "no-store"))
   station_http::HandlerAction::Respond(resp)
 }
 
-fn events_handover_take_up(ctx : DaemonCtx, core : station_whole::WholeCore) -> Unit {
-  let path = events_handover_path(ctx)
-  let raw = match ctx.ops_fs.read_text(path) { Ok(s) => s; Err(_) => return () }
-  let _ = (ctx.ops_fs.remove)(path)
-  if core.api.events.take_up_handover_json(raw, None, host_shim::wall_ms()) {
-    ctx.log("[events] resumed event log from handover: " + core.api.events.log.at())
+/// Push initial NDJSON snapshots to newly opened `/v1/status?watch=1` streams and
+/// broadcast debounced status diffs to active watchers.
+fn flush_status_watchers(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let ws = st.status_watch
+  let has_init = ws.pending_init.length() > 0
+  let should_poll = ws.watchers.length() > 0 && now_ms - ws.last_check_ms >= STATUS_WATCH_SETTLE_MS
+  if !has_init && !should_poll {
+    return ()
   }
-}
-
-fn events_handover_export(ctx : DaemonCtx, core : station_whole::WholeCore) -> Unit {
-  let path = events_handover_path(ctx)
-  match core.api.events.export_handover_json(ctx.self_pid, host_shim::wall_ms()) {
-    Some(raw) => { let _ = station_sys::write_file_atomic(path, raw.to_bytes(), mode=384) }
-    None => { let _ = (ctx.ops_fs.remove)(path) }
-  }
-}
-
-fn end_orphan_runner_os(info : station_drivers::RunnerInfo, self_pid : Int, ops_fs : station_ops::OpsFs, data : String, sep : String) -> Bool {
-  if station_drivers::is_terminal_runner(info.id) || info.runner_pid <= 1 || info.runner_pid == self_pid { return false }
-  let kill_rc = station_sys::proc_kill(info.runner_pid, 0, false)
-  let os_start = if kill_rc == 0 { station_sys::proc_start_time_ms(info.runner_pid) } else { None }
-  match probe_runner_pid_status(info.runner_pid, info.started_at, kill_rc, os_start) {
-    RunnerPidStatus::Alive => {
-      if info.pgid > 1 && info.pgid != self_pid { let _ = station_sys::proc_kill(info.pgid, station_sys::SIG_TERM, true) }
-      if info.pid > 1 && info.pid != self_pid && info.pid != info.runner_pid { let _ = station_sys::proc_kill(info.pid, station_sys::SIG_TERM, false) }
-      let _ = station_sys::proc_kill(info.runner_pid, station_sys::SIG_TERM, false)
-      if info.pgid > 1 && info.pgid != self_pid && station_sys::proc_kill(info.pgid, 0, true) == 0 {
-        let _ = station_sys::proc_kill(info.pgid, station_sys::SIG_KILL, true)
-      }
-      if station_sys::proc_kill(info.runner_pid, 0, false) == 0 {
-        let _ = station_sys::proc_kill(info.runner_pid, station_sys::SIG_KILL, false)
-      }
-      station_drivers::RunnerPaths::for_id(data, info.id, sep).remove_with(fn(p : String, _s : Bool) -> Unit { let _ = (ops_fs.remove)(p) })
-      true
-    }
-    RunnerPidStatus::ConfirmedDead => true
-    RunnerPidStatus::Unknown => false
-  }
-}
-
-fn sweep_whole_runners_os(ctx : DaemonCtx, st : WholeRuntimeState, wall_ms : Int64) -> Unit {
-  let _ = sweep_runners_dir_with(
-    ctx.ops_fs, ctx.data, ctx.sep, wall_ms,
-    fn(fpath : String, expected_id : Option[String]) -> RunnerFileProbe { probe_runner_file_os(ctx.ops_fs, fpath, expected_id) },
-    fn(id : String) -> Bool { st.sessions_host.claimed_runner_ids.contains(id) },
-    fn(info : station_drivers::RunnerInfo) -> Bool { end_orphan_runner_os(info, ctx.self_pid, ctx.ops_fs, ctx.data, ctx.sep) },
-  )
-}
-
-pub fn validate_cloud_entry_config(raw : base_codec::Json) -> Result[Option[(String, String, Int)], String] {
-  let e = match base_codec::json_get(raw, "cloudEntry") { Some(v) => v; None => return Ok(None) }
-  let err_msg = "cloudEntry needs origin https://app.still.fail or https://app.monoid.build, a host and a TCP port (1\u{2013}65535); correct config.json"
-  let origin = match station_common::json_str_field(e, "origin") {
-    Some(s) if s == "https://app.still.fail" || s == "https://app.monoid.build" => s
-    _ => return Err(err_msg)
-  }
-  let host = match station_common::json_str_field(e, "host") { Some(s) if s.length() > 0 => s; _ => return Err(err_msg) }
-  let port = match base_codec::json_get(e, "port") {
-    Some(base_codec::Json::Num(n, _)) => { let p = n.to_int(); if p.to_double() == n && p >= 1 && p <= 65535 { p } else { return Err(err_msg) } }
-    _ => return Err(err_msg)
-  }
-  Ok(Some((origin, host, port)))
-}
-
-fn moved_workspace_floor(cloud : station_cloud::CloudStore, ws : String) -> Int {
-  let entries = cloud.lock_after(-1L, ws=lock_http_joined_ws(cloud, ws))
-  if entries.length() == 0 { return 0 }
-  match form::json_field(Some(entries[entries.length() - 1]), "kind") { Some(form::Json::Str("moved")) => 9144; _ => 0 }
-}
-
-fn check_moved_floor_and_record_build(
-  ctx : DaemonCtx, st : WholeRuntimeState, v : station_api::Viewer, headers : Array[http1::Header], _lang : station_api::Lang, now_w : Int64,
-) -> Option[station_http::HttpResponse] {
-  let mut build_hdr : Option[String] = None
-  for i in 0..<headers.length() {
-    if station_http::ascii_eq_ci(headers[i].name, station_api::BUILD_HEADER) { build_hdr = Some(headers[i].value); break }
-  }
-  let build_num = match station_api::build_of(build_hdr) { Some(n) => n; None => return None }
-  let floor = moved_workspace_floor(ctx.cloud, v.workspace)
-  if floor > 0 && build_num >= 1000 && build_num < floor {
-    let resp = station_http::HttpResponse::json(426, "{\"error\":\"Update the app to connect to this station\",\"update\":true}")
-    resp.headers.push(http1::Header::new(station_api::BUILD_HEADER, ctx.station_version))
-    return Some(resp)
-  }
-  if build_num >= 1000 {
-    if v.lock_base is Some(dev_id) && dev_id.length() > 0 {
-      let now_s = now_w / 1000L
-      if st.core.store.require_open() is Ok(sdb) {
-        let _ = sdb.db.tx(fn(tx) {
-          let _ = tx.run("INSERT OR IGNORE INTO device_builds_since (one, at) VALUES (1, ?1)", [base_codec::json_int64(now_s)])
-          tx.run("INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET build = excluded.build, at = excluded.at", [base_codec::json_str(dev_id), base_codec::json_int(build_num), base_codec::json_int64(now_s)])
-        })
+  let text = build_local_status_json(ctx, st)
+  let line = (text + "\n").to_bytes()
+  if has_init {
+    let init_ids = ws.pending_init.copy()
+    ws.pending_init.clear()
+    ws.last_json = text
+    ws.last_check_ms = now_ms
+    for i in 0..<init_ids.length() {
+      let cid = init_ids[i]
+      if st.status_srv.send_chunk(cid, line) {
+        ws.watchers.push(cid)
       }
     }
+    return ()
   }
-  None
-}
-
-fn build_lock_builds_json(ctx : DaemonCtx, st : WholeRuntimeState, ws : String, now_d : Double) -> Option[form::Json] {
-  let lock_state = match ctx.cloud.locked(now_d, ws=lock_http_joined_ws(ctx.cloud, ws)) {
-    Some(eff) => match eff.state { Some(s) => s; None => return None }
-    None => return None
+  ws.last_check_ms = now_ms
+  if text == ws.last_json {
+    return ()
   }
-  let sdb = match st.core.store.require_open() { Ok(s) => s; Err(_) => return None }
-  let now_s = now_d.to_int64()
-  let mut since = now_s
-  match sdb.db.all("SELECT at FROM device_builds_since WHERE one = 1", []) {
-    Ok(rows) if rows.length() > 0 => match row_num(rows[0], "at") { Some(n) => since = n.to_int64(); None => () }
-    _ => { let _ = sdb.db.tx(fn(tx) { tx.run("INSERT OR IGNORE INTO device_builds_since (one, at) VALUES (1, ?1)", [base_codec::json_int64(now_s)]) }) }
-  }
-  let devs : Array[(String, form::Json)] = []
-  if sdb.db.all("SELECT id, build, at FROM device_builds", []) is Ok(rows) {
-    for i in 0..<rows.length() {
-      let r = rows[i]
-      let id = row_str(r, "id").unwrap_or("")
-      if id.length() > 0 && lock_state.devices.contains(id) {
-        devs.push((id, form::Json::Obj([("build", form::Json::Num(row_num(r, "build").unwrap_or(0.0))), ("at", form::Json::Num(row_num(r, "at").unwrap_or(0.0)))])))
-      }
+  ws.last_json = text
+  let kept : Array[Int] = []
+  for i in 0..<ws.watchers.length() {
+    let cid = ws.watchers[i]
+    if st.status_srv.has_live_conn(cid) && st.status_srv.send_chunk(cid, line) {
+      kept.push(cid)
     }
   }
-  Some(form::Json::Obj([("since", form::Json::Num(since.to_double())), ("devices", form::Json::Obj(devs))]))
-}
-
-fn push_lock_to_peers(ctx : DaemonCtx, ws : String, now_d : Double) -> Unit {
-  let entries = ctx.cloud.lock_after(-1L, ws=lock_http_joined_ws(ctx.cloud, ws))
-  if entries.length() == 0 { return () }
-  let j_entries : Array[base_codec::Json] = []
-  for i in 0..<entries.length() { j_entries.push(station_rules_bridge::form_to_base(entries[i])) }
-  let req = base_codec::json_obj([("method", base_codec::json_str("lock.put")), ("entries", base_codec::json_arr(j_entries))])
-  if ctx.cloud.membership(ws, now_d) is Some(m) {
-    for pi in 0..<m.peers.length() {
-      let pid = station_common::json_str_field(m.peers[pi], "id").unwrap_or("")
-      if pid.length() > 0 && pid != ctx.station_key.id { let _ = ctx.ask_peer_rpc(pid, ws, req, fn(_r) -> Unit { () }) }
-    }
+  ws.watchers.clear()
+  for i in 0..<kept.length() {
+    ws.watchers.push(kept[i])
   }
 }
