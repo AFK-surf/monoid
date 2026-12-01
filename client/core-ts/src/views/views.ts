@@ -387,6 +387,7 @@ const picked = (v: J, keys: readonly string[]): J => {
 function profileRowsOf(shown: J): J {
   const profiles = arr(get(shown, "profiles")).map((p) => {
     const row = picked(p, PROFILE_ROW_FIELDS);
+    if (Array.isArray(row.workspaces) && row.workspaces.length === 0) delete row.workspaces;
     if (isObject(row.trouble)) row.trouble = picked(row.trouble, ["title", "action"]);
     if (isObject(row.quota)) {
       const q = picked(row.quota, ROW_QUOTA_FIELDS);

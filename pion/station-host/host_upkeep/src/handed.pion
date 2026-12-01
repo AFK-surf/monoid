@@ -43,6 +43,7 @@ pub fn confirm_handed(db : sql_db::Db, session : String, attempt : String) -> Re
 // Reopening twice is harmless. A deleted chat or an independently redelivered
 // message never gets recreated by recovery.
 pub fn recover_handed(db : sql_db::Db) -> Result[Int,sql_db::SqlError] {
+  if db.first("SELECT 1 FROM pending_handed LIMIT 1",[])?.is_none() { return Ok(0) }
   db.tx(fn(tx : sql_db::Db) -> Result[Int,sql_db::SqlError] {
     let mut count = 0
     for apart in 0..<2 {

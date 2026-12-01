@@ -245,3 +245,44 @@ test "a line through Chinese words is through their body's middle, a line under 
   assert_eq(lines[3].1, glyph_y(base + 20.0 * 0.12, sc))
   assert_true(lines[2].1 > lines[3].1)
 }
+
+///|
+test "a full stop before a Latin link has its in-line native advance, including across a companion font" {
+  let t = edges_spaced()
+  t.words_spaced_here(by_host=true)
+  let host = @hostapi.host()
+  let shape_clusters = host.shape
+  // Core Text shapes a final 。 half an em narrower than the same glyph in the line.
+  host.shape = fn(text, size, weight, style, out) {
+    let n = shape_clusters(text, size, weight, style, out)
+    if n > 0 && text.has_suffix("。") {
+      out[(n - 1) * 4 + 2] -= size * 0.5
+    }
+    n
+  }
+  defer { host.shape = shape_clusters }
+  let link = @text.link("PR #9707", "pr")
+  let r = edges_bare_rich([plain("通过。"), plain(""), link])
+  fn check() -> Unit raise {
+    let p = rich_prep(r)
+    let joined = shape("通过。PR #9707", 10.0, 400)
+    assert_eq(p.adv[2], 10.0)
+    assert_eq(p.adv, joined.adv)
+    assert_eq(p.text, "通过。PR #9707")
+    assert_eq(p.run_c0[2], 3)
+    assert_eq(p.run_of[3], 2)
+    let wrap = rich_lines(r, p, 25.0)
+    assert_eq(wrap.line_start[1], 3)
+    assert_eq(wrap.line_w[0], 25.0)
+    assert_eq(shape("通过。", 10.0, 400).adv[2], 5.0)
+  }
+  check()
+  assert_true(face_add(@hostapi.face_ui_cjk, "/fonts/cjk.ttf"))
+  face_set_cjk(@hostapi.face_ui, @hostapi.face_ui_cjk, scale=1.0, weight_off=0)
+  check()
+  let ov : @view.CjkOverride = { face: @hostapi.face_ui_cjk, scale: 1.0, weight_off: 0 }
+  assert_eq(shape("通过。PR", 10.0, 400, style=@hostapi.style_mono, cjk_override=Some(ov)).adv[2], 5.0)
+  t.words_spaced_here(none=true)
+  assert_eq(rich_prep(r, one=false).adv[2], 5.0)
+  assert_eq(shape("通过。PR", 10.0, 400).adv[2], 5.0)
+}

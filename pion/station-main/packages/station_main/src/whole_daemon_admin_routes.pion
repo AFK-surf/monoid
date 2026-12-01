@@ -545,6 +545,21 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             }
           }
         }
+        if accounts_async_route.is_some() {
+          let mp = st.core.agents.managed_profiles
+          match station_whole::managed_profiles_check_mutation(mp.opt_in_enabled(), fn(pid : String) -> Bool { mp.is_managed_id(pid) }, head.method, norm_path) {
+            Some(station_http::HandlerAction::Respond(resp)) => {
+              match idem_claim {
+                Some((sk, ik)) => st.core.api.admin.complete_async_idempotency(sk, ik, v, head.method, norm_path, resp, now_w)
+                None => ()
+              }
+              astream.mode = AdminStreamMode::Done
+              self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+              return
+            }
+            _ => ()
+          }
+        }
         let intercepted = if accounts_async_route.is_some() {
           try_intercept_async_accounts_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, head.headers, body, v, req_lang, idem_claim)
         } else {

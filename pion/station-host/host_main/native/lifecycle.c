@@ -65,14 +65,19 @@ int host_open_fds(void) {
   closedir(dir);
   return n;
 }
-int64_t host_rss_bytes(void) {
-  FILE *f = fopen("/proc/self/statm", "r");
-  if (!f) return -1;
+int64_t host_pid_rss(int pid) {
+  if (pid <= 0) return 0;
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/%d/statm", pid);
+  FILE *f = fopen(path, "r");
+  if (!f) return 0;
   long pages = 0;
   int ok = fscanf(f, "%*d %ld", &pages);
   fclose(f);
-  return ok == 1 ? (int64_t)pages * sysconf(_SC_PAGESIZE) : -1;
+  return ok == 1 ? (int64_t)pages * sysconf(_SC_PAGESIZE) : 0;
 }
+
+int64_t host_rss_bytes(void) { return host_pid_rss(getpid()); }
 
 #include <sys/inotify.h>
 #include <sys/syscall.h>

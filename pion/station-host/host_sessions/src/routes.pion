@@ -4,6 +4,7 @@ import "http"
 import "json"
 
 pub enum Command {
+  JobUpkeep
   Mcp(String, String)
   Open(String)
   Entries(String)
@@ -85,4 +86,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box, Command::Message(id,json::stringify(body))) })
     }))
   }
+}
+
+pub fn register_upkeep(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
+  routes.add("POST","/parts/ask/upkeep",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box,Command::JobUpkeep) })
+  }))
 }

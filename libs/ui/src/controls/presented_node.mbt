@@ -26,8 +26,8 @@ fn tree_sheet_of(p : Presented, sheet : Bool, win_h : Double) -> Bool {
 
 ///|
 /// Whether a pick of `choices` is a menu of them (short, or with no search), not a panel with a search.
-fn pick_menu_of(choices : Array[Choice], search : Bool) -> Bool {
-  choices.length() < pick_search_from || !search
+fn pick_menu_of(count : Int, search : Bool) -> Bool {
+  count < pick_search_from || !search
 }
 
 ///|
@@ -358,7 +358,7 @@ pub fn presented_nodes(root : @view.View, loc~ : SourceLoc) -> Unit {
             gone~,
           )
         }
-        Pick(title, choices, chosen, choose, along, side, search) if !pick_menu_of(choices, search) => {
+        Pick(title, choices, chosen, choose, along, side, search) if !pick_menu_of(choices.length(), search) => {
           // (a panel with its search over its list: pick_node)
           // (panel_offset off what opened it, a point too: @kit.popover's, as a long pick gives no other)
           let (anchor, _, _, _) = @signals.untracked(fn() { menu_anchor_now(p.from) })

@@ -602,7 +602,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   }
   let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp))
   let rig_req_cards : Map[String, (Int64, String)] = Map::new()
-  let rig_reqs = build_daemon_rig_requests(ctx, core, rig_req_cards)
+  let rig_retries = station_rig::RigRetries::new()
+  let rig_reqs = build_daemon_rig_requests(ctx, core, rig_req_cards, rig_retries)
   let move_sched = build_daemon_move_scheduler(core)
   wire_daemon_mcp_remote_system(ctx, core, logins, ctx.ways_store, move_sched, mcp_defer_capture, remote_outbox, rig_reqs=Some(rig_reqs))
   let marks_raw_opt : Option[String] = match ctx.ops_fs.read_text(nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])) {
@@ -620,6 +621,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   )
   let st_made = WholeRuntimeState::{
     copilot: copilot_door,
+    control_plane: ControlPlaneState::new(ctx.data, ctx.sep, fn(s : String) -> Bool { ctx.send_presence_text(s) }),
     core: core,
     replica: replica,
     replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),
@@ -702,6 +704,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     rig_meet_tracker: RigMeetTracker::new(),
     rig_reqs: rig_reqs,
     rig_req_cards: rig_req_cards,
+    rig_retries: rig_retries,
     sessions_host: WholeSessionsHostBridge::new(
       ctx.data,
       ctx.sep,
@@ -742,6 +745,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   st_made.core.api.hooks.on_git_identity_changed = Some(fn(email : String, workspace : String) -> Unit {
     let _ = st_made.sessions_host.refresh_member_git_identity(ctx, st_made, email, workspace)
   })
+  control_plane_wire_mcp(ctx, st_made)
   // P0-B: True async deferred cross-station `chat_post` (with or without attachments) over
   // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`), preserving exact file
   // order, cancelling remaining uploads on failure, and returning immediate JSON on sync errors.
@@ -1068,7 +1072,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             Err(_) => ()
           }
           load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
-          st.managed_mcp.start(live_config_raw(st.core, ctx.cfg_raw), host_shim::now_ms())
+          st.managed_mcp.start(control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane), host_shim::now_ms())
           let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.
           let bs_ok = st.replica_before_store_ok

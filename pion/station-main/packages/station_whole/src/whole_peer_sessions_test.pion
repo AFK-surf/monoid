@@ -124,6 +124,9 @@ test "w17f2: URL percent encoding, profile share/withheld filter, monotonic ts, 
   wps_assert(profile_visible_in_ws(p_withheld, "ws-home", "ws-home"), "withheld profile still visible in home")
   wps_assert(profile_visible_in_ws(p_withheld, "ws-a", "ws-home"), "withheld profile visible in non-withheld ws")
   wps_assert(!profile_visible_in_ws(p_withheld, "ws-b", "ws-home"), "withheld profile hidden in withheld ws")
+  wps_assert(!profile_visible_in_ws(p_withheld, "", "ws-b"), "implicit home cannot use a withheld profile")
+  wps_assert(profile_visible_in_ws(p_borrowed, "", "ws-a"), "implicit home uses the host share scope")
+  wps_assert(!profile_visible_in_ws(p_borrowed, "", "ws-home"), "implicit home outside the host share scope is blocked")
   wps_assert(profile_visible_in_ws(p_borrowed, "ws-a", "ws-home"), "borrowed profile visible in shared ws")
   wps_assert(!profile_visible_in_ws(p_borrowed, "ws-home", "ws-home"), "borrowed profile hidden outside shared workspaces")
   let p_borrowed_empty = base_codec::json_obj([

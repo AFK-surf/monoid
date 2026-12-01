@@ -468,7 +468,20 @@ test("disabled subscription accounts are excluded from overview pools", () => {
       quota: { state: "ok", checkedAt: NOW, windows: [{ label: "每周", scope: "", usedPercent: 100, resetsAt: NOW + 48 * H, minutes: 10_080, mark: "W" }] },
     },
   });
-  const codex = profilesOverview([active, disabled, mixedMembers], () => undefined, NOW, 0, true).pools.find((p) => p.title === "Codex");
+  const withheld = account("withheld-ws", [{ label: "每月", scope: "", usedPercent: 1, resetsAt: NOW + 500 * H, minutes: 43_200, mark: "M" }], {
+    group: "chatgpt",
+    usable: false,
+    members: [{ enabled: true, serves: false }],
+    profile: {
+      id: "withheld-ws",
+      enabled: true,
+      serves: false,
+      planText: "Pro",
+      checkTone: "green",
+      quota: { state: "ok", checkedAt: NOW, windows: [{ label: "每月", scope: "", usedPercent: 1, resetsAt: NOW + 500 * H, minutes: 43_200, mark: "M" }] },
+    },
+  });
+  const codex = profilesOverview([active, disabled, withheld, mixedMembers], () => undefined, NOW, 0, true).pools.find((p) => p.title === "Codex");
   assert.ok(codex);
   assert.equal(codex.total, 2);
   assert.equal(codex.ready, 1);

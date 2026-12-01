@@ -64,7 +64,7 @@ type Station = { data: string; config: ConfigFile; sharing: Sharing; lent: strin
 const made: Sharing[] = [];
 after(() => Promise.all(made.map((s) => s.close())));
 
-function station(cloud: FakeCloud, id: string, others: () => Map<string, Station>, profiles: any[] = [], codexRenewRunning: (id: string) => Promise<boolean> = async () => false, extra: { copilotExchange?: typeof profileFetch; profileAdded?: (id: string) => void; profileChanged?: (id: string, reset: boolean) => Promise<void>; quotaReset?: (id: string) => Promise<void>; machineEmail?: (runtime: string) => string | null; profileGone?: (id: string) => Promise<void>; itself?: (station: string) => boolean; agyRenew?: (home: string) => Promise<void>; clock?: any; recheck?: () => void; accountKey?: (id: string) => string; accountCap?: (id: string) => number | undefined; accountProtection?: (id: string) => boolean; localActiveForAccount?: (key: string) => number; onSlotFreed?: () => void } = {}): Station {
+function station(cloud: FakeCloud, id: string, others: () => Map<string, Station>, profiles: any[] = [], codexRenewRunning: (id: string) => Promise<boolean> = async () => false, extra: { copilotExchange?: typeof profileFetch; profileAdded?: (id: string) => void; profileChanged?: (id: string, reset: boolean) => Promise<void>; quotaReset?: (id: string) => Promise<void>; machineEmail?: (runtime: string) => string | null; profileGone?: (id: string) => Promise<void>; itself?: (station: string) => boolean; agyRenew?: (home: string) => Promise<void>; clock?: any; recheck?: (host?: string) => void; accountKey?: (id: string) => string; accountCap?: (id: string) => number | undefined; accountProtection?: (id: string) => boolean; localActiveForAccount?: (key: string) => number; onSlotFreed?: () => void } = {}): Station {
   const data = mkdtempSync(join(tmpdir(), "share-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles }));
   const config = new ConfigFile(data);
@@ -897,7 +897,7 @@ test("a profile not shared moves to another station: its login there, gone here,
   await b.sharing.close();
 });
 
-test("a moved account serves there only the workspaces it served here; one whose new station's home workspace it did not serve is not moved", async () => {
+test("a moved account serves there only the workspaces it served here, including withholding the new station's home workspace", async () => {
   const cloud = new FakeCloud();
   // (both stations in w, A's home, and in w2, where A's accounts are withheld from)
   cloud.rosters.w2 = [{ id: A, name: "studio" }, { id: B, name: "mini" }];
@@ -916,13 +916,50 @@ test("a moved account serves there only the workspaces it served here; one whose
   const shared = b.config.raw().profiles.find((p: any) => p.share?.id === sid);
   assert.equal(shared.share.borrowed, undefined);
   assert.deepEqual(shared.withheld, ["w2"]);
-  // B's home is w2, which it never served: refused in words, kept here with its key.
+  // B's home is w2, which it never served: moved and withheld from B's home workspace w2 so it serves only w.
   cloud.homes[B] = "w2";
-  await assert.rejects(a.sharing.moveProfile("later", B, "en"), /home workspace is not one of them[^]*Move it to a station whose home workspace it serves/);
-  assert.ok(a.config.raw().profiles.some((p: any) => p.id === "later"), "it stays here");
-  assert.equal(b.config.raw().profiles.some((p: any) => p.id === "later"), false);
+  await a.sharing.moveProfile("later", B, "en");
+  assert.equal(a.config.raw().profiles.some((p: any) => p.id === "later"), false);
+  const later = b.config.raw().profiles.find((p: any) => p.id === "later");
+  assert.deepEqual(later.withheld, ["w2"]);
+  assert.equal(allowedIn(later, "w2", "w2"), false);
+  assert.equal(allowedIn(later, null, "w2"), false);
+  assert.equal(allowedIn(later, "w", "w2"), true);
   await a.sharing.close();
   await b.sharing.close();
+});
+
+test("a borrowed copy follows host workspace decisions across refreshes", async () => {
+  const { cloud, h, o, r1, r2, every } = joinedWorkspaces();
+  // Put O in W2 as well so O has a borrowed copy serving both W1 and W2.
+  cloud.rosters.W2 = [...cloud.rosters.W2, { id: O, name: "studio" }];
+  await h.sharing.shareProfile("deepseek", true, null);
+  await settle(...every);
+  const id = h.config.raw().profiles[0].share.id;
+  // Withhold W1 locally on borrower O.
+  o.config.update((raw) => {
+    const p = raw.profiles.find((x: any) => x.share?.id === id);
+    p.withheld = ["W1"];
+  });
+  // Host changes profile name to trigger a refresh on O.
+  h.config.update((raw) => {
+    raw.profiles[0].name = "DeepSeek Updated";
+  });
+  await settle(...every);
+  const copy = o.config.raw().profiles.find((p: any) => p.share?.id === id);
+  assert.equal(copy.name, "DeepSeek Updated");
+  assert.equal(copy.withheld, undefined);
+  assert.equal(allowedIn(copy, "W1", "W1"), true);
+  assert.equal(allowedIn(copy, "W2", "W1"), true);
+  // Host withholding its own home workspace W1 withdraws the share from W1-only borrowers while keeping W2.
+  h.config.update((raw) => {
+    raw.profiles[0].withheld = ["W1"];
+  });
+  await settle(...every);
+  const copyAfter = o.config.raw().profiles.find((p: any) => p.share?.id === id);
+  assert.deepEqual(copyAfter.share.workspaces, ["W2"]);
+  assert.equal(r1.config.raw().profiles.length, 1);
+  assert.equal(r2.config.raw().profiles.length, 1);
 });
 
 test("the machine's own login and a borrowed copy are not moved, in words that say what to do", async () => {
@@ -1788,6 +1825,57 @@ test("lend failure on unreachable host throws ShareNotLent, notifies borrowUnava
   assert.equal(slotAsks, 0, "skips RPC timeout while host is already unreachable");
 
   await a.sharing.close();
+  await b.sharing.close();
+});
+
+test("FB-98: any answer from a host that had not answered rechecks what is borrowed from it, once, naming that host", async () => {
+  const cloud = new FakeCloud();
+  const time = testClock();
+  const all = new Map<string, Station>();
+  const rechecked: (string | undefined)[] = [];
+  let changes = 0;
+  const a = station(cloud, A, () => all, [SUB]);
+  const b = station(cloud, B, () => all, [], undefined, { clock: time.clock, recheck: (host?: string) => rechecked.push(host), changed: () => { changes++; } } as any);
+  all.set(A, a).set(B, b);
+  await a.sharing.shareProfile("max", true, null);
+  await settle(a, b);
+  const borrowed = b.config.raw().profiles[0];
+  assert.ok(borrowed?.share?.borrowed === true);
+
+  const flap = async (answer: () => Promise<unknown>, what: string) => {
+    all.delete(A);
+    await assert.rejects(() => b.sharing.status(borrowed));
+    assert.equal(b.sharing.isHostUnreachable(borrowed), true);
+    all.set(A, a);
+    rechecked.length = 0;
+    const before = changes;
+    await answer();
+    assert.equal(b.sharing.isHostUnreachable(borrowed), false, `${what} clears unreachable`);
+    assert.deepEqual(rechecked, [A], `${what} rechecks the host's borrowed accounts`);
+    assert.ok(changes > before, `${what} tells the overview`);
+    // Already reachable: no further recheck.
+    await answer();
+    assert.deepEqual(rechecked, [A], `${what} again rechecks nothing more`);
+  };
+  await flap(() => b.sharing.status(borrowed), "share.status");
+  await flap(() => b.sharing.lendClaude(borrowed), "share.lend");
+  await a.sharing.close();
+  await b.sharing.close();
+});
+
+test("FB-98: retries after a host that did not answer back off to 5 minutes at most", async () => {
+  const cloud = new FakeCloud();
+  const time = testClock();
+  const all = new Map<string, Station>();
+  const b = station(cloud, B, () => all, [], undefined, { clock: time.clock });
+  all.set(B, b);
+  const s = b.sharing as any;
+  for (let i = 0; i < 12; i++) {
+    s.scheduleRetry();
+    s.retry?.();
+    s.retry = null;
+  }
+  assert.equal(s.retryMs, 5 * 60_000);
   await b.sharing.close();
 });
 
