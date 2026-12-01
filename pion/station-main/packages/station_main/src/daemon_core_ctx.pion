@@ -113,16 +113,6 @@ pub fn DaemonCtx::sync_rescue_trust_now(self : DaemonCtx) -> Unit {
   (self.sync_rescue_trust_now_fn)()
 }
 
-pub fn DaemonCtx::record_rescue_describe(
-  self : DaemonCtx,
-  peer_id : String,
-  name : String,
-  ws : String,
-  described : base_codec::Json,
-) -> Unit {
-  (self.record_rescue_describe_fn)(peer_id, name, ws, described)
-}
-
 pub fn DaemonCtx::resolve_rescue_target(
   self : DaemonCtx,
   peer_id : String,
@@ -164,11 +154,6 @@ pub fn DaemonCtx::cancel_fetch_once(self : DaemonCtx, fetch_id : Int64) -> Bool 
 /// Renew the launcher `taking` deadline during slow handover steps (`before_store`, runner adoption).
 pub fn DaemonCtx::emit_taking(self : DaemonCtx) -> Unit {
   (self.emit_taking_fn)()
-}
-
-/// Snapshot current process health (`front`, `presence_online`, `held_max_ms`, `open_fds`, `rss_bytes`).
-pub fn DaemonCtx::current_health(self : DaemonCtx) -> station_ops::Health {
-  (self.current_health_fn)()
 }
 
 /// Lightweight `(front, presence_online)` getter for `GET /status` (avoids `/proc/self/fd` & RSS syscalls).
@@ -216,16 +201,6 @@ pub fn DaemonCtx::dispatch_role_shell_done(
 /// True when a live previous `hub.json` process was detected at startup (mirrors TS `prior.pid !== null`).
 pub fn DaemonCtx::has_predecessor(self : DaemonCtx) -> Bool {
   (self.has_predecessor_fn)()
-}
-
-/// True once shutdown or handover stop has been requested.
-pub fn DaemonCtx::is_stopping(self : DaemonCtx) -> Bool {
-  (self.is_stopping_fn)()
-}
-
-/// True when shutdown was initiated by a graceful `SIGUSR2` / launcher `handover` (never full stop).
-pub fn DaemonCtx::is_handover_shutdown(self : DaemonCtx) -> Bool {
-  (self.is_handover_shutdown_fn)()
 }
 
 /// Explicit shutdown reason distinguishing normal stop from handover, worker fail-stop, and takeover failure.

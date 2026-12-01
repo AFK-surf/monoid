@@ -6,6 +6,7 @@
 // - Disjoint `event_id` (`17L << 32 .. 18L << 32`) and `MuxToken` (`5400..5401`) invariants.
 
 import "base_codec"
+import "station_common"
 import "station_cloud"
 import "station_pool"
 import "station_replica"
@@ -1322,7 +1323,7 @@ test "whole_daemon_replica: W3-E list-type=2 request signs Host for path-style, 
   wdr_assert(wdr_header(h1, "x-amz-content-sha256") == Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), "GET signs the empty payload")
   let mut hosts = 0
   for i in 0..<h1.length() {
-    if replica_ascii_lower(h1[i].0) == "host" {
+    if station_common::ascii_lower(h1[i].0) == "host" {
       hosts = hosts + 1
     }
   }

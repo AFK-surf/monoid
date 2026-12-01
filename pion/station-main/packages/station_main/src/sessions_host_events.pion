@@ -1,0 +1,933 @@
+// Main loop `handle_sys_event`, `on_tick`, followed jobs, and deferred `/mcp` tools.
+
+import "base_codec"
+import "station_common"
+import "host_shim"
+import "nodepath"
+import "station_http"
+import "station_sessions_host"
+import "station_sys"
+import "station_whole"
+
+/// Dispatch `HostEvent::Sys` events for `SessionsWorker`, `SessionsLiveWatch`, and `SessionsJobs`.
+pub fn WholeSessionsHostBridge::handle_sys_event(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ev_id : Int64,
+  sev : station_sys::SysEvent,
+) -> Bool {
+  if !self.enabled {
+    return false
+  }
+  if event_domain_contains(EventDomain::SessionsWorker, ev_id) {
+    match self.pending_runner_spawns.get(ev_id) {
+      Some(sp) => {
+        let finish_ready = fn(info : station_drivers::RunnerInfo) -> Unit {
+          let _ = sp.child.close()
+          let _ = self.pending_runner_spawns.remove(ev_id)
+          // (a Codex opener cancelled while others still waited: the host is made for them, its own thread is not)
+          let opener_live = !is_codex_runtime(sp.runtime_kind) ||
+          self.codex_opener_waiting(sp.profile_id, sp.actor_key, sp.open_call_id)
+          // R4/R5 (Opus 5.5): While `handover_freezing`, only reject runtimes that need a post-ready protocol
+          // handshake (ACP / direct-open) so they never start a new handshake racing the 8s drain window;
+          // Claude / Codex continue attaching cleanly into the handover snapshot.
+          if should_reject_ready_spawn_on_handover_freeze(self.handover_freezing, sp.runtime_kind) {
+            if info.pgid > 1 {
+              let _ = station_sys::proc_kill(info.pgid, station_sys::SIG_TERM, true)
+            } else if info.runner_pid > 1 {
+              let _ = station_sys::proc_kill(info.runner_pid, station_sys::SIG_TERM, false)
+            } else if info.pid > 1 {
+              let _ = station_sys::proc_kill(info.pid, station_sys::SIG_TERM, false)
+            }
+            if opener_live {
+              (sp.reply)(Err(station_sessions_host::RpcError::simple("handover freezing")))
+            }
+            match self.phase {
+              SessionsHostPhase::HandoverDrainingSpawns => {
+                if self.pending_runner_spawns.length() == 0 && self.pending_handshakes.length() == 0 {
+                  self.start_handover_snapshot_collection(ctx, st)
+                }
+              }
+              _ => ()
+            }
+            return
+          }
+          let defer_reply = opener_live && (is_acp_runtime(sp.runtime_kind) || is_open_handshake_runtime(sp.runtime_kind))
+          let deferred_open_val : Array[Option[base_codec::Json]] = [None]
+          let on_hs_done = fn(hs_res : Result[Unit, String]) -> Unit {
+            if defer_reply {
+              match hs_res {
+                Ok(_) => {
+                  let base_val = match deferred_open_val[0] {
+                    Some(v) => v
+                    None => base_codec::json_null()
+                  }
+                  let final_val = if sp.resume_lost {
+                    match base_val {
+                      base_codec::Json::Obj(fields) => {
+                        let out : Array[(String, base_codec::Json)] = []
+                        for fi in 0..<fields.length() {
+                          out.push(fields[fi])
+                        }
+                        out.push(("resumeLost", base_codec::json_bool(true)))
+                        base_codec::json_obj(out)
+                      }
+                      _ => base_val
+                    }
+                  } else {
+                    base_val
+                  }
+                  (sp.reply)(Ok(final_val))
+                }
+                Err(emsg) => {
+                  if should_fallback_resume_to_fresh(
+                    sp.runtime_sid,
+                    emsg,
+                    self.handover_freezing,
+                    self.shutting_down,
+                    self.actors_by_key.contains(sp.actor_key),
+                  ) {
+                    match sp.retry_fresh {
+                      Some(retry_fn) => {
+                        ctx.log("[sessions-host] resume handshake failed (" + emsg + "); falling back to fresh open for " + sp.actor_key)
+                        retry_fn(emsg)
+                        return
+                      }
+                      None => ()
+                    }
+                  }
+                  (sp.reply)(Err(station_sessions_host::RpcError::simple("runtime handshake failed: " + emsg)))
+                }
+              }
+            }
+            match self.phase {
+              SessionsHostPhase::HandoverDrainingSpawns => match hs_res {
+                Ok(_) => {
+                  if self.pending_runner_spawns.length() == 0 && self.pending_handshakes.length() == 0 {
+                    self.start_handover_snapshot_collection(ctx, st)
+                  }
+                }
+                Err(emsg) => {
+                  self.abort_handover(ctx, "in-flight open handshake failed during handover: " + emsg)
+                }
+              }
+              _ => ()
+            }
+          }
+          // (made here: the runner it reports ready is the very process `proc_spawn` returned, whose birth was taken
+          // then; any other number it reports has no creation-time identity of ours)
+          let spawned_runner_birth = if info.runner_pid > 1 && info.runner_pid == sp.spawned_pid {
+            sp.spawned_os_start_ms
+          } else {
+            None
+          }
+          let attach_res = if is_codex_runtime(sp.runtime_kind) {
+            match self.adopt_or_create_codex_shared_host(
+              sp.profile_id,
+              sp.profile_id,
+              info.id,
+              info.socket,
+              info.pid,
+              info.runner_pid,
+              info.pgid,
+              info.started_at,
+              fresh_init=true,
+              spawned_runner_os_start=spawned_runner_birth,
+            ) {
+              Ok(host) if !opener_live => {
+                self.settle_codex_spawning(sp.profile_id, Ok(host))
+                Ok(base_codec::json_null())
+              }
+              Ok(host) => {
+                let mounted = self.mount_codex_thread_on_host(
+                  st,
+                  host,
+                  sp.actor_key,
+                  sp.runtime_sid,
+                  fresh_open=true,
+                  handshake_params_json=sp.handshake_params_json,
+                  on_handshake_settled=Some(on_hs_done),
+                )
+                // (the opens of this profile that waited on this spawn mount on the same host)
+                self.settle_codex_spawning(sp.profile_id, Ok(host))
+                mounted
+              }
+              Err(e) => {
+                self.settle_codex_spawning(sp.profile_id, Err(e))
+                Err(e)
+              }
+            }
+          } else {
+            self.attach_hosted_runner_socket(
+              st,
+              sp.actor_key,
+              sp.runtime_kind,
+              sp.runtime_str,
+              sp.model,
+              sp.runtime_sid,
+              info.socket,
+              register_meta=Some((sp.profile_id, sp.cwd, info.pid, info.runner_pid, info.pgid, info.id, info.started_at)),
+              spawned_runner_os_start=spawned_runner_birth,
+              fresh_open=true,
+              cwd_for_handshake=sp.cwd,
+              instructions_for_handshake=sp.instructions,
+              handshake_params_json=sp.handshake_params_json,
+              on_handshake_settled=Some(on_hs_done),
+              profile_home=sp.profile_home,
+              opening_meta_json=sp.opening_meta_json,
+              rules_dir=sp.rules_dir,
+              effort=sp.effort,
+              hermes_home=sp.hermes_home,
+              open_call_id=sp.open_call_id,
+            )
+          }
+          if defer_reply {
+            match attach_res {
+              Ok(v) => {
+                deferred_open_val[0] = Some(v)
+              }
+              Err(e) => (sp.reply)(Err(e))
+            }
+          } else if opener_live {
+            (sp.reply)(attach_res)
+          }
+          match self.phase {
+            SessionsHostPhase::HandoverDrainingSpawns => match attach_res {
+              Ok(_) => {
+                if self.pending_runner_spawns.length() == 0 && self.pending_handshakes.length() == 0 {
+                  self.start_handover_snapshot_collection(ctx, st)
+                }
+              }
+              Err(e) => {
+                self.abort_handover(ctx, "in-flight open attach failed during handover: " + e.message)
+              }
+            }
+            _ => ()
+          }
+        }
+        let finish_err = fn(msg : String) -> Unit {
+          let _ = sp.child.close()
+          let _ = self.pending_runner_spawns.remove(ev_id)
+          let opener_live = !is_codex_runtime(sp.runtime_kind) ||
+          self.codex_opener_waiting(sp.profile_id, sp.actor_key, sp.open_call_id)
+          if is_codex_runtime(sp.runtime_kind) {
+            self.settle_codex_spawning(sp.profile_id, Err(station_sessions_host::RpcError::simple(msg)))
+          }
+          if opener_live {
+            (sp.reply)(Err(station_sessions_host::RpcError::simple(msg)))
+          }
+          match self.phase {
+            SessionsHostPhase::HandoverDrainingSpawns => {
+              // Cleanly abort handover rather than collecting a partial snapshot when an in-flight spawn fails.
+              self.abort_handover(ctx, "in-flight runner spawn failed during handover: " + msg)
+            }
+            _ => ()
+          }
+        }
+        match sev {
+          station_sys::SysEvent::ProcStdout(b) => {
+            sp.stdout_buf.write_string(b.to_string())
+            match parse_runner_ready_line(sp.stdout_buf.to_string()) {
+              Some(info) => finish_ready(info)
+              None => ()
+            }
+          }
+          station_sys::SysEvent::ProcStdoutEof => {
+            match parse_runner_ready_line(sp.stdout_buf.to_string()) {
+              Some(info) => finish_ready(info)
+              None => finish_err("stillfail-runner closed stdout before ready")
+            }
+          }
+          station_sys::SysEvent::ProcExit(es) => {
+            match parse_runner_ready_line(sp.stdout_buf.to_string()) {
+              Some(info) => finish_ready(info)
+              None => finish_err("stillfail-runner exited before ready (code " + es.code.to_string() + ")")
+            }
+          }
+          _ => ()
+        }
+        return true
+      }
+      None => return false
+    }
+  }
+  if event_domain_contains(EventDomain::SessionsLiveWatch, ev_id) {
+    match self.live_watch_hub {
+      Some(hub) => {
+        match sev {
+          station_sys::SysEvent::FsChange(kind, _name) => return hub.dispatch_fs_event(ev_id, kind)
+          _ => return true
+        }
+      }
+      None => return false
+    }
+  }
+  if event_domain_contains(EventDomain::SessionsJobs, ev_id) {
+    match self.job_procs_by_ev.get(ev_id) {
+      Some(jp) => {
+        match hosted_job_step(jp, sev, host_shim::wall_ms(), host_shim::now_ms(), append_file_bytes_os) {
+          Some((code, ran_ms)) => self.end_hosted_job(jp, code, ran_ms)
+          None => ()
+        }
+        return true
+      }
+      None => return false
+    }
+  }
+  false
+}
+
+/// Removes any queued `pending_job_exits` entries for `job_id` (called on `store.jobEnded`,
+/// `node.spawn`, and `node.follow` so a stale exit is never flushed to a newer run of the same ID).
+pub fn WholeSessionsHostBridge::clear_pending_job_exit(
+  self : WholeSessionsHostBridge,
+  job_id : String,
+) -> Int {
+  if self.pending_job_exits.length() == 0 {
+    return 0
+  }
+  let keep : Array[PendingJobExit] = []
+  let mut removed = 0
+  for i in 0..<self.pending_job_exits.length() {
+    let pe = self.pending_job_exits[i]
+    if pe.job_id == job_id {
+      removed = removed + 1
+    } else {
+      keep.push(pe)
+    }
+  }
+  if removed > 0 {
+    self.pending_job_exits.clear()
+    for i in 0..<keep.length() {
+      self.pending_job_exits.push(keep[i])
+    }
+  }
+  removed
+}
+
+/// Forwards an admin API job stop (`hub.job.stop` / `hub.session.jobs.delete`) to `#jobs`.
+pub fn WholeSessionsHostBridge::stop_job(
+  self : WholeSessionsHostBridge,
+  job_id : String,
+) -> Result[Unit, String] {
+  match self.bundle {
+    Some(b) => {
+      if b.jobs.stop(job_id, fn(_r : Result[base_codec::Json, String]) -> Unit { () }) > 0 {
+        Ok(())
+      } else {
+        Err("sessions host jobs channel closed")
+      }
+    }
+    None => Err("sessions host not ready")
+  }
+}
+
+/// Injectable core of `end_hosted_job`: drops maps, invokes `close_child`, and either notifies
+/// `#jobs` (`exited`) or queues into `pending_job_exits` when `bundle` is detached / closed.
+pub fn WholeSessionsHostBridge::end_hosted_job_with(
+  self : WholeSessionsHostBridge,
+  jp : HostedJobProc,
+  code : Option[Int],
+  ran_ms : Int64,
+  close_child : (station_sys::ChildProcess) -> Bool,
+) -> Unit {
+  let _ = self.job_procs_by_ev.remove(jp.ev_id)
+  let _ = self.job_procs_by_id.remove(jp.job_id)
+  let _ = close_child(jp.child)
+  if !self.tell_job_exited(jp.job_id, jp.pgid, code, ran_ms) {
+    self.pending_job_exits.push(PendingJobExit::{
+      job_id: jp.job_id,
+      pgid: jp.pgid,
+      code: code,
+      ran_ms: ran_ms,
+    })
+  }
+}
+
+/// Ends a hosted job: drops its handle and tells `#jobs` (`exited`), or queues the exit for retry
+/// if `self.bundle` is currently detached (`None`) or the jobs host is closed.
+fn WholeSessionsHostBridge::end_hosted_job(
+  self : WholeSessionsHostBridge,
+  jp : HostedJobProc,
+  code : Option[Int],
+  ran_ms : Int64,
+) -> Unit {
+  self.end_hosted_job_with(jp, code, ran_ms, fn(c : station_sys::ChildProcess) -> Bool { c.close() })
+}
+
+/// Dispatches `jobs.exited` when `self.bundle` is attached and the jobs host accepts the call
+/// (`call_id > 0`). Returns `false` when `bundle == None` or the jobs host / transport is closed.
+fn WholeSessionsHostBridge::tell_job_exited(
+  self : WholeSessionsHostBridge,
+  job_id : String,
+  pgid : Int,
+  code : Option[Int],
+  ran_ms : Int64,
+) -> Bool {
+  match self.bundle {
+    Some(b) => {
+      b.jobs.exited(job_id, Some(pgid), code, ran_ms, fn(_r : Result[base_codec::Json, String]) -> Unit {
+        ()
+      }) > 0
+    }
+    None => false
+  }
+}
+
+/// Flushes queued hosted-job exits and polls `followed_jobs` ONLY when `has_bundle` is `true`.
+/// Entries are retained when `bundle == None` or when `tell_exited` returns `false` (jobs host
+/// closed), and `followed_looked_ms` is only advanced when a poll actually runs.
+pub fn WholeSessionsHostBridge::tick_followed_jobs_with(
+  self : WholeSessionsHostBridge,
+  has_bundle : Bool,
+  now_ms : Int64,
+  wall_ms : Int64,
+  read_exit : (String) -> Option[Int],
+  leader_alive : (FollowedJob) -> Bool,
+  tell_exited : (String, Int, Option[Int], Int64) -> Bool,
+) -> Int {
+  if !has_bundle {
+    return 0
+  }
+  let mut reported = 0
+  if self.pending_job_exits.length() > 0 {
+    let keep : Array[PendingJobExit] = []
+    for i in 0..<self.pending_job_exits.length() {
+      let pe = self.pending_job_exits[i]
+      if tell_exited(pe.job_id, pe.pgid, pe.code, pe.ran_ms) {
+        reported = reported + 1
+      } else {
+        keep.push(pe)
+      }
+    }
+    self.pending_job_exits.clear()
+    for i in 0..<keep.length() {
+      self.pending_job_exits.push(keep[i])
+    }
+  }
+  // timer: a followed leader is not this station's child, so its end has no event (`jobs.ts` `FOLLOW_LOOK_MS`).
+  if self.followed_jobs.length() == 0 || now_ms - self.followed_looked_ms < FOLLOWED_JOB_LOOK_MS {
+    return reported
+  }
+  self.followed_looked_ms = now_ms
+  let ids = self.followed_jobs.keys()
+  for i in 0..<ids.length() {
+    let id = ids[i]
+    let fj = match self.followed_jobs.get(id) {
+      Some(f) => f
+      None => continue
+    }
+    let end = followed_job_end(fn() -> Option[Int] { read_exit(id) }, fn() -> Bool {
+      leader_alive(fj)
+    })
+    match end {
+      Some(code) => {
+        let ran = wall_ms - fj.started_at_ms
+        if tell_exited(id, fj.pgid, code, if ran < 0L { 0L } else { ran }) {
+          let _ = self.followed_jobs.remove(id)
+          reported = reported + 1
+        }
+      }
+      None => ()
+    }
+  }
+  reported
+}
+
+/// Ends piped jobs whose pipes stayed open past `HOSTED_JOB_DRAIN_MS` after their leader exited, and
+/// jobs followed across a restart once their exit file appears or their leader is gone.
+fn WholeSessionsHostBridge::tick_jobs(
+  self : WholeSessionsHostBridge,
+  st : WholeRuntimeState,
+  now_ms : Int64,
+  wall_ms : Int64,
+) -> Unit {
+  let evs = self.job_procs_by_ev.keys()
+  for i in 0..<evs.length() {
+    match self.job_procs_by_ev.get(evs[i]) {
+      Some(jp) => {
+        match hosted_job_drain_expired(jp, now_ms) {
+          Some((code, ran_ms)) => self.end_hosted_job(jp, code, ran_ms)
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let _ = self.tick_followed_jobs_with(
+    self.bundle is Some(_),
+    now_ms,
+    wall_ms,
+    fn(id : String) -> Option[Int] { st.core.agents.jobs.read_exit_file(id) },
+    fn(fj : FollowedJob) -> Bool {
+      followed_leader_alive(
+        fj,
+        station_sys::proc_kill_is_esrch(station_sys::proc_kill(fj.pgid, 0, false)),
+        station_sys::proc_start_time_ms(fj.pgid),
+      )
+    },
+    fn(id : String, pgid : Int, code : Option[Int], ran_ms : Int64) -> Bool {
+      self.tell_job_exited(id, pgid, code, ran_ms)
+    },
+  )
+}
+
+/// Drive async state machine deadlines, outbox pumping, worker timers, `/mcp` deadlines, and `RemoteBulkQueue`.
+pub fn WholeSessionsHostBridge::on_tick(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  now_ms : Int64,
+  wall_ms : Int64,
+) -> Unit {
+  if !self.enabled || self.shutting_down {
+    return
+  }
+  self.tick_jobs(st, now_ms, wall_ms)
+  // Check async startup / handover deadlines purely in main loop (zero nested pump_one!).
+  match self.phase {
+    SessionsHostPhase::AdoptingHandover => {
+      if now_ms >= self.adopt_deadline_ms {
+        match self.adopt_claimed_rel {
+          Some(rel) => {
+            let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
+            match station_sys::publish_noreplace_under_nofollow(run_dir, rel, "handover.json") {
+              Ok(_) => self.adopt_claimed_rel = None
+              Err(_) => ()
+            }
+          }
+          None => ()
+        }
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("handover adopt timed out (preserving handover file)")
+        return
+      }
+    }
+    SessionsHostPhase::HandoverDrainingSpawns => {
+      if self.pending_runner_spawns.length() == 0 && self.pending_handshakes.length() == 0 {
+        self.start_handover_snapshot_collection(ctx, st)
+        return
+      }
+      if now_ms >= self.ho_deadline_ms {
+        // Cleanly roll back handover without killing in-flight spawns so live resources remain owned.
+        self.abort_handover(ctx, "timed out waiting for in-flight runner opens/handshakes during handover")
+        return
+      }
+    }
+    SessionsHostPhase::HandoverCollecting => {
+      if now_ms >= self.ho_deadline_ms {
+        self.abort_handover(ctx, "timed out waiting for actor snapshots during handover")
+        return
+      }
+    }
+    _ => ()
+  }
+  // Sweep due dispose deadlines even during `handover_freezing` (handles disposed during freeze take
+  // `detach_process` and never enter `pending_dispose_timers`, while pre-freeze disposes must settle so
+  // `actor.snapshot` never deadlocks); suppressed once `Stopped`.
+  if !(self.phase is SessionsHostPhase::Stopped) {
+    let _ = self.sweep_dispose_timers(now_ms)
+  }
+  // Sweep timed-out protocol handshakes even during `HandoverDrainingSpawns` so a timed-out
+  // handshake during `handover_freezing` still disposes its failed runner and never leaks into the snapshot.
+  if !(self.phase is SessionsHostPhase::Stopped) &&
+  (!self.handover_freezing || self.phase is SessionsHostPhase::HandoverDrainingSpawns) {
+    let hs_keys = self.pending_handshakes.keys()
+    for hi in 0..<hs_keys.length() {
+      let pn = hs_keys[hi]
+      match self.pending_handshakes.get(pn) {
+        Some(ph) if now_ms >= ph.deadline_ms => {
+          let _ = self.pending_handshakes.remove(pn)
+          (ph.on_timeout)()
+        }
+        _ => ()
+      }
+    }
+  }
+  // Never kill in-flight spawns or end a stopped turn's process while `handover_freezing == true` or once
+  // `Stopped` (a `FailedRetire` leaves every runner to the next station): during `HandoverDrainingSpawns`,
+  // expiry cleanly aborts the handover above while preserving owned resources!
+  if !self.handover_freezing && !(self.phase is SessionsHostPhase::Stopped) {
+    // A stopped turn's grace, or a killed process's KILL grace, ran out.
+    let _ = self.sweep_stop_kills(now_ms)
+    // Sweep timed-out async `stillfail-runner` spawns cleanly.
+    let sp_evs = self.pending_runner_spawns.keys()
+    for si in 0..<sp_evs.length() {
+      let sev_id = sp_evs[si]
+      match self.pending_runner_spawns.get(sev_id) {
+        Some(sp) if now_ms >= sp.deadline_ms => {
+          let _ = sp.child.kill(station_sys::SIG_KILL, false)
+          let _ = sp.child.close()
+          let _ = self.pending_runner_spawns.remove(sev_id)
+          let opener_live = !is_codex_runtime(sp.runtime_kind) ||
+          self.codex_opener_waiting(sp.profile_id, sp.actor_key, sp.open_call_id)
+          if is_codex_runtime(sp.runtime_kind) {
+            self.settle_codex_spawning(
+              sp.profile_id,
+              Err(station_sessions_host::RpcError::simple("stillfail-runner ready handshake timed out")),
+            )
+          }
+          if opener_live {
+            (sp.reply)(Err(station_sessions_host::RpcError::simple("stillfail-runner ready handshake timed out")))
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  if !self.started || self.fail_stopped {
+    return
+  }
+  match self.transport {
+    Some(t) => t.tick()
+    None => ()
+  }
+  match self.bundle {
+    Some(b) => {
+      let _ = b.actors.fire_due_timers(wall_ms)
+      let _ = b.actors.pump_state_write_retries(wall_ms)
+      let timed_out = b.actors.check_state_write_deadlines(wall_ms)
+      if timed_out.length() > 0 {
+        let cids = self.mcp_state_writes_by_conn.keys()
+        for ci in 0..<cids.length() {
+          let cid = cids[ci]
+          match self.mcp_state_writes_by_conn.get(cid) {
+            Some(rec) => {
+              for ti in 0..<timed_out.length() {
+                if timed_out[ti] == rec.token {
+                  let _ = self.mcp_state_writes_by_conn.remove(cid)
+                  if st.mcp_srv.has_live_conn(cid) {
+                    let _ = st.mcp_srv.respond_with_callbacks(
+                      cid,
+                      station_http::HandlerAction::Respond(
+                        station_http::HttpResponse::json(503, "{\"error\":\"stateWrite timed out\"}"),
+                      ),
+                      st.mcp_cb,
+                    )
+                  }
+                }
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      let _ = b.remote.bulk_queue.tick(now_ms)
+    }
+    None => ()
+  }
+}
+
+/// Notify `ActorsHost` when an `/mcp` HTTP connection closes early (cancelling pre-commit stateWrite).
+pub fn WholeSessionsHostBridge::on_mcp_conn_closed(self : WholeSessionsHostBridge, conn_id : Int) -> Unit {
+  match self.mcp_state_writes_by_conn.get(conn_id) {
+    Some(rec) => {
+      let _ = self.mcp_state_writes_by_conn.remove(conn_id)
+      match self.bundle {
+        Some(b) => {
+          let _ = b.actors.on_mcp_disconnect(rec.token)
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+/// Handle a deferred `/mcp` tool call (`chat_state`, `job_start`, `job_list`, `job_log`, `job_stop`,
+/// `station_task`, `station_file`) after unified `WholeCore::handle_mcp_http_or_defer` auth/origin/schema checks.
+pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  conn_id : Int,
+  sess_key : String,
+  tool : String,
+  args : base_codec::Json,
+  rpc_id : base_codec::Json,
+  ended_meta : Option[base_codec::Json],
+) -> station_http::HandlerAction {
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return station_http::HandlerAction::Respond(station_http::HttpResponse::json(503, "{\"error\":\"sessions host not ready\"}"))
+  }
+  let mut in_sync_dispatch = true
+  let mut sync_resp : Option[station_http::HttpResponse] = None
+  let reply_tool = fn(text : String, is_err : Bool, http_code : Int) -> Unit {
+    let body = if http_code == 200 {
+      encode_mcp_tool_rpc_result(rpc_id, text, is_err, ended_meta=ended_meta)
+    } else {
+      base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(text))]))
+    }
+    let resp = station_http::HttpResponse::json(http_code, body)
+    if in_sync_dispatch {
+      sync_resp = Some(resp)
+      return
+    }
+    if st.mcp_srv.has_live_conn(conn_id) {
+      let _ = st.mcp_srv.respond_with_callbacks(
+        conn_id,
+        station_http::HandlerAction::Respond(resp),
+        st.mcp_cb,
+      )
+    }
+  }
+  let finish_defer = fn() -> station_http::HandlerAction {
+    in_sync_dispatch = false
+    match sync_resp {
+      Some(resp) => station_http::HandlerAction::Respond(resp)
+      None => station_http::HandlerAction::Defer
+    }
+  }
+  if tool == "chat_state" {
+    let actor = match self.ensure_actor(ctx, st, sess_key, "claude") {
+      Some(a) => a
+      None => return station_http::HandlerAction::Respond(station_http::HttpResponse::json(503, "{\"error\":\"actor unavailable\"}"))
+    }
+    // Never fabricate a fake turn_id when no active turn exists!
+    // Check `actor.current_turn_id()` first, then fall back to the live active turn row in SQLite
+    // (`ended_at IS NULL`, e.g. during a worker nudge turn before mirror refresh), or explicit `args.turn`.
+    let turn_id = match actor.current_turn_id() {
+      Some(tid) if tid.length() > 0 => tid
+      _ => {
+        let explicit_tid = (match station_common::json_str_field(args, "turn") { Some(v) => v, None => "" })
+        if explicit_tid.length() > 0 {
+          explicit_tid
+        } else {
+          let db_active_tid = match st.core.store.require_open() {
+            Ok(sdb) => match sdb.db.first(
+              "SELECT id FROM turns WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+              [base_codec::json_str(sess_key)],
+            ) {
+              Ok(Some(r)) => match r.get("id") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              }
+              _ => ""
+            }
+            Err(_) => ""
+          }
+          if db_active_tid.length() > 0 {
+            db_active_tid
+          } else {
+            let body = encode_mcp_tool_rpc_result(rpc_id, "no active turn for chat_state", true, ended_meta=ended_meta)
+            return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+          }
+        }
+      }
+    }
+    let caller_ws = match st.core.store.require_open() {
+      Ok(sdb) => match station_whole::session_effective_ws(sdb, sess_key, st.core.config.home_workspace) {
+        Ok(Some(w)) if w.length() > 0 => w
+        _ => {
+          let body = encode_mcp_tool_rpc_result(rpc_id, "access denied: unknown caller workspace", true, ended_meta=ended_meta)
+          return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+        }
+      }
+      Err(e) => {
+        let body = encode_mcp_tool_rpc_result(rpc_id, e, true, ended_meta=ended_meta)
+        return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+      }
+    }
+    let state_write_deadline_ms = host_shim::now_ms() + 30000L
+    let commit_fn = fn(tid : String, state_j : base_codec::Json) -> Result[Unit, station_sessions_host::RpcError] {
+      if self.fail_stopped || self.db_writes_blocked {
+        return Err(station_sessions_host::RpcError::actor_closed())
+      }
+      let sdb = match st.core.store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_sessions_host::RpcError::simple(e))
+      }
+      match st.core.agents.validate_and_persist_turn_state(
+        sdb,
+        sess_key,
+        tid,
+        state_j,
+        caller_ws,
+        st.core.config.home_workspace,
+        deadline_ms=state_write_deadline_ms,
+      ) {
+        Ok(_) => Ok(())
+        Err((is_busy, msg)) => {
+          if is_busy {
+            Err(station_sessions_host::RpcError::state_write_busy(msg))
+          } else {
+            Err(station_sessions_host::RpcError::simple(msg))
+          }
+        }
+      }
+    }
+    let state_thread_id : Int64 = match st.core.store.require_open() {
+      Ok(sdb) => match sdb.db.all(
+        "SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY joined_at DESC LIMIT 1",
+        [base_codec::json_str(sess_key)],
+      ) {
+        Ok(rows) if rows.length() > 0 => match rows[0].get("thread") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        _ => 0L
+      }
+      Err(_) => 0L
+    }
+    let state_ok_text = base_codec::json_stringify(
+      base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("thread", base_codec::json_int64(state_thread_id)),
+      ]),
+    )
+    let mut http_replied = false
+    let (_cid, tok) = b.actors.actor_state_for_turn(
+      actor,
+      turn_id,
+      args,
+      commit_fn,
+      fn(status : Int) -> Unit {
+        if http_replied {
+          return
+        }
+        http_replied = true
+        let _ = self.mcp_state_writes_by_conn.remove(conn_id)
+        if status == 200 {
+          reply_tool(state_ok_text, false, 200)
+        } else {
+          reply_tool("stateWrite unavailable", true, status)
+        }
+      },
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        if http_replied {
+          return
+        }
+        http_replied = true
+        let _ = self.mcp_state_writes_by_conn.remove(conn_id)
+        match res {
+          Ok(base_codec::Json::Bool(true)) => reply_tool(state_ok_text, false, 200)
+          Ok(base_codec::Json::Bool(false)) => reply_tool("worker rejected chat_state: no active turn matched", true, 200)
+          Ok(_) => reply_tool(state_ok_text, false, 200)
+          Err(e) => reply_tool(e, true, 503)
+        }
+      },
+    )
+    if !http_replied {
+      self.mcp_state_writes_by_conn.set(conn_id, PendingMcpStateWrite::{ conn_id: conn_id, token: tok, rpc_id: rpc_id })
+    }
+    return finish_defer()
+  }
+  if tool == "job_start" {
+    let name = (match station_common::json_str_field(args, "name") { Some(v) => v, None => "job" })
+    let command = (match station_common::json_str_field(args, "command") { Some(v) => v, None => "" })
+    let cwd = (match station_common::json_str_field(args, "cwd") { Some(v) => v, None => self.data_dir })
+    if command.length() == 0 {
+      return station_http::HandlerAction::Respond(
+        station_http::HttpResponse::json(200, encode_mcp_tool_rpc_result(rpc_id, "command is required", true, ended_meta=ended_meta)),
+      )
+    }
+    let watch = (match station_common::json_bool_field(args, "watch") { Some(v) => v, None => false })
+    let port_opt = match base_codec::json_get(args, "port") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+      _ => None
+    }
+    // Route start directly through `#jobs` worker (`JobsHost::start_id` -> `node.newJob` -> `node.spawn`)!
+    let _ = b.jobs.start_id(
+      sess_key,
+      name,
+      command,
+      cwd,
+      port_opt,
+      watch,
+      None,
+      false,
+      None,
+      None,
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        match res {
+          Ok(v) => reply_tool(base_codec::json_stringify(v), false, 200)
+          Err(e) => reply_tool(e, true, 200)
+        }
+      },
+    )
+    return finish_defer()
+  }
+  if tool == "job_list" {
+    let all = st.core.agents.jobs.list(Some(sess_key))
+    let items : Array[base_codec::Json] = []
+    for i in 0..<all.length() {
+      let j = all[i]
+      let pgid_val = match j.pgid {
+        Some(p) => p
+        None => 0
+      }
+      let alive = pgid_val > 0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid_val, 0, false))
+      let state_str = if job_state_to_str(j.state) == "running" && alive { "running" } else { job_state_to_str(j.state) }
+      items.push(
+        base_codec::json_obj([
+          ("id", base_codec::json_str(j.id)),
+          ("name", base_codec::json_str(j.name)),
+          ("state", base_codec::json_str(state_str)),
+          ("pgid", base_codec::json_int(pgid_val)),
+          ("trackedByWorker", base_codec::json_bool(b.jobs.running.contains(j.id))),
+        ]),
+      )
+    }
+    let body = encode_mcp_tool_rpc_result(rpc_id, base_codec::json_stringify(base_codec::json_arr(items)), false, ended_meta=ended_meta)
+    return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+  }
+  if tool == "job_log" || tool == "job_stop" {
+    let jid = (match station_common::json_str_field(args, "id") { Some(v) => v, None => "" })
+    if jid.length() == 0 {
+      let body = encode_mcp_tool_rpc_result(rpc_id, "id is required", true, ended_meta=ended_meta)
+      return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+    }
+    let job_rec = match st.core.agents.jobs.get(jid) {
+      Some(j) => j
+      None => {
+        let body = encode_mcp_tool_rpc_result(rpc_id, "no job " + jid, true, ended_meta=ended_meta)
+        return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+      }
+    }
+    // Cross-workspace authorization reusing `station_whole::session_effective_ws` (fail-closed on BOTH
+    // caller and job workspace lookup errors or `Ok(None)` — NEVER silently fall back to `home_ws`!).
+    let sdb = match st.core.store.require_open() {
+      Ok(s) => s
+      Err(e) => {
+        let body = encode_mcp_tool_rpc_result(rpc_id, e, true, ended_meta=ended_meta)
+        return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+      }
+    }
+    let caller_res = station_whole::session_effective_ws(sdb, sess_key, st.core.config.home_workspace)
+    let job_res = station_whole::session_effective_ws(sdb, job_rec.session, st.core.config.home_workspace)
+    match authorize_mcp_job_workspace(caller_res, job_res, jid) {
+      Err(deny_msg) => {
+        let body = encode_mcp_tool_rpc_result(rpc_id, deny_msg, true, ended_meta=ended_meta)
+        return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+      }
+      Ok(_) => ()
+    }
+    if tool == "job_log" {
+      let lines = (match station_common::json_int_field(args, "lines") { Some(v) => v, None => 50 })
+      let text = read_bounded_log_tail(job_rec.log_path, lines)
+      let body = encode_mcp_tool_rpc_result(rpc_id, text, false, ended_meta=ended_meta)
+      return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+    }
+    let _ = b.jobs.stop(jid, fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Ok(v) => reply_tool(base_codec::json_stringify(v), false, 200)
+        Err(e) => reply_tool(e, true, 200)
+      }
+    })
+    return finish_defer()
+  }
+  if tool == "station_task" || tool == "station_file" {
+    let _ = b.remote.tool(tool, sess_key, args, fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Ok(v) => reply_tool(base_codec::json_stringify(v), false, 200)
+        Err(e) => reply_tool(e, true, 200)
+      }
+    })
+    return finish_defer()
+  }
+  station_http::HandlerAction::Respond(
+    station_http::HttpResponse::json(200, encode_mcp_tool_rpc_result(rpc_id, "unsupported deferred tool: " + tool, true, ended_meta=ended_meta)),
+  )
+}

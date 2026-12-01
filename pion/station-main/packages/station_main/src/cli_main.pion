@@ -115,18 +115,6 @@ pub fn parse_process_usage_entry(usage_json : String, fallback_rss : Int64) -> (
   (rss, cpu_ns)
 }
 
-fn cli_parse_shell_sync_err(raw : String) -> Option[String] {
-  match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(v) => {
-      match base_codec::json_get(v, "error") {
-        Some(base_codec::Json::Str(e)) => if e.length() > 0 { Some(e) } else { None }
-        _ => None
-      }
-    }
-    base_codec::JsonParseResult::Err(e) => Some("invalid shell reply: " + e)
-  }
-}
-
 fn cli_append_bytes(dst : Array[Byte], src : Bytes) -> Unit {
   let mut i = 0
   while i < src.length() {
