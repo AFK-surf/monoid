@@ -1,7 +1,5 @@
 // Target-side remote task handlers (`task.*`, `sync.*`, `file.*`, `session.*`),
 // incoming task index, mirror naming/lifecycle, `sweep`, `relieve`, `budget`, `expire`,
-// `move_prepared`, `revoke`, and `task.list` bounding
-// (1:1 port of `station/mb/src/reader/remote_target.mbt`).
 
 import "base_codec"
 import "effect"
@@ -88,7 +86,6 @@ pub fn is_gone_room(name : String) -> Bool {
   true
 }
 
-/// Deep structural equality of two JSON values (object keys in any order; `remote_target.mbt:450-456`).
 pub fn json_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
   match (a, b) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
@@ -139,7 +136,6 @@ fn trim_slashes(s : String) -> String {
   s.slice(0, end)
 }
 
-/// Stable bottom-up O(n log n) merge sort (`cmp(a, b) <= 0` preserves relative order).
 pub fn merge_sort_by[T](arr : Array[T], cmp : (T, T) -> Int) -> Unit {
   let n = arr.length()
   if n <= 1 {
@@ -214,7 +210,6 @@ pub fn merge_sort_by[T](arr : Array[T], cmp : (T, T) -> Int) -> Unit {
   }
 }
 
-/// Stable O(n log n) UTF-16 code-unit sort with precomputed sort keys (one `utf16_units` per element).
 fn sort_strings_js(arr : Array[String]) -> Unit {
   if arr.length() <= 1 {
     return
@@ -232,7 +227,6 @@ fn sort_strings_js(arr : Array[String]) -> Unit {
   }
 }
 
-/// Main target request dispatcher (`remote_target.mbt:20-441`).
 pub fn RemoteCtx::task_k(
   self : RemoteCtx,
   workspace : String,
@@ -1007,7 +1001,6 @@ fn RemoteCtx::task_existing_k(
         base_codec::Json::Bool(true) => {
           refuse_busy_k(fn(bex) {
             bind_k(bex, k, fn(_) {
-              // Crash Point 2 recovery: clean up leftover sync dir belonging to this task's own committed sync.
               let after_cp2 = fn() -> Unit {
                 self.read_slot_k(room, m, fn(slex) {
                   bind_k(slex, k, fn(slot) {
@@ -1751,8 +1744,6 @@ pub fn RemoteCtx::said_k(self : RemoteCtx, id : String, k : (effect::Exit[base_c
   })
 }
 
-/// Two-phase queued state lookup via `SessionDispatch::{jstore_get_job_k, queue_of_locked_k}`
-/// (`remote_target.mbt:509-547`).
 pub fn RemoteCtx::queued_k(
   self : RemoteCtx,
   job_id : String,
@@ -2928,8 +2919,6 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
   })
 }
 
-// `RemoteCtx::relieve_k` / `relieve_with_k` live in `remote_evict.pion`.
-
 pub fn RemoteCtx::rooms_k(self : RemoteCtx, k : (effect::Exit[Array[RoomUse]]) -> Unit) -> Unit {
   let sessions = self.rjoin([self.state.root, "sessions"])
   self.readdir_names_k(sessions, fn(rex : effect::Exit[Array[String]]) -> Unit {
@@ -3479,8 +3468,6 @@ pub fn RemoteCtx::revoke_k(
     })
   })
 }
-
-// ── `task.list` clipping and bounding (`remote_target.mbt:1267-1415`) ──
 
 pub fn clip_utf8(s : String, most : Int) -> Option[String] {
   if bytes_len(s) <= most { return None }

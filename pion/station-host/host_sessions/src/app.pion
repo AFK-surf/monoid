@@ -7,6 +7,9 @@ import "host_http"
 import "reader_sessions"
 import "sessions_core"
 import "sql_db"
+import "sessions_actors"
+import "js_json"
+import "station_sessions_host"
 
 extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 
@@ -16,23 +19,30 @@ pub fn wake() -> Unit { sth_push_sys(1L,ptr_null(),0L) }
 
 struct SessionEngine {
   app : reader_sessions::SessionsApp
+  // The app's frames, drained after each event: the station's page changes and the programs' asks.
+  tr : station_sessions_host::InProcessSessionsTransport
 }
 
 fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication]) -> Result[SessionEngine,String] {
   if !host_native::acquire_shell(data + "/shell") { return Err("cannot start the sessions shell") }
   let live = sessions_core::HostTransport::live()
-  let host = sessions_core::SessionHost::new(effect::Runtime::live(live.now_ms),sessions_core::HostTransport::{
+  let base = sessions_core::HostTransport::{
     ..live,
     attach_db:fn(path : String, _ : Int) -> Result[sql_db::Db,sql_db::SqlError] { sql_db::Db::attach(path,250) },
     exit_process:fn(_ : Int) -> Unit { wake() },
-    on_direct_frame:Some(fn(head : base_codec::Json, _ : Option[Bytes]) -> Unit { match base_codec::json_get(head,"changes") {
+  }
+  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms),base,"/",sessions_actors::default_sql_store_db,js_json::num_text)
+  (tr.as_transport().set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
+    match base_codec::json_get(frame.head,"changes") {
       Some(Arr(rows)) if rows.length() > 0 => { let _ = admin.send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}) }
       _ => ()
-    } })
+    }
   })
-  let app = reader_sessions::SessionsApp::new(host,"/")
+  tr.start()
+  let app = tr.app
   app.heard_json(base_codec::json_obj([("db",base_codec::json_str(data + "/stillfail.db"))]))
-  let engine = SessionEngine::{app:app}
+  tr.drain()
+  let engine = SessionEngine::{app:app,tr:tr}
   if app.gen().resources.db.is_none() {
     engine.close()
     return Err("sessions could not attach the station database")
@@ -41,7 +51,7 @@ fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication]) 
 }
 
 fn SessionEngine::close(self : SessionEngine) -> Unit {
-  self.app.close()
+  self.tr.close()
   self.app.host.proc_closed = true
   self.app.host.proc_scope.close_now()
   self.app.host.tick()
