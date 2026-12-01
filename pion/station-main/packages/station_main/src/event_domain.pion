@@ -29,6 +29,8 @@
 //   - Slot 24 (`[24<<32, 25<<32)`): `SessionsWorker` (`sessions_host_*` hosted `stillfail-runner` spawns)
 //   - Slot 25 (`[25<<32, 26<<32)`): `SessionsLiveWatch` (`sessions_host_*` `#live` fs watches)
 //   - Slot 26 (`[26<<32, 27<<32)`): `SessionsJobs` (`sessions_host_*` `#jobs` child processes)
+//   - Slot 27 (`[27<<32, 28<<32)`): `DeviceTools` (`station_devices` device tools)
+//   - Slot 28 (`[28<<32, 29<<32)`): `KiroRefresh` (`kiro_quota` non-blocking `kiro-cli whoami` token refresh)
 //
 // `encode_event_id` explicitly rejects negative or `> EVENT_LOCAL_ID_MAX` local IDs so a
 // local counter can never silently overflow into an adjacent domain.
@@ -73,6 +75,7 @@ pub enum EventDomain {
   SessionsLiveWatch
   SessionsJobs
   DeviceTools
+  KiroRefresh
 }
 
 /// Complete ordered list of every `EventDomain` variant (in ascending slot order).
@@ -106,6 +109,7 @@ pub fn all_event_domains() -> Array[EventDomain] {
     EventDomain::SessionsLiveWatch,
     EventDomain::SessionsJobs,
     EventDomain::DeviceTools,
+    EventDomain::KiroRefresh,
   ]
 }
 
@@ -140,6 +144,7 @@ pub fn event_domain_slot(domain : EventDomain) -> Int64 {
     EventDomain::SessionsLiveWatch => 25L
     EventDomain::SessionsJobs => 26L
     EventDomain::DeviceTools => 27L
+    EventDomain::KiroRefresh => 28L
   }
 }
 
@@ -174,6 +179,7 @@ pub fn event_domain_name(domain : EventDomain) -> String {
     EventDomain::SessionsLiveWatch => "sessions_live_watch"
     EventDomain::SessionsJobs => "sessions_jobs"
     EventDomain::DeviceTools => "device_tools"
+    EventDomain::KiroRefresh => "kiro_refresh"
   }
 }
 
@@ -274,6 +280,8 @@ fn event_domain_from_slot(slot : Int64) -> Option[EventDomain] {
     Some(EventDomain::SessionsJobs)
   } else if slot == 27L {
     Some(EventDomain::DeviceTools)
+  } else if slot == 28L {
+    Some(EventDomain::KiroRefresh)
   } else {
     None
   }

@@ -3,12 +3,34 @@
 // `GET /getUsageLimits` URL, and parses the credit breakdown into the canonical `ProfileQuota` JSON shape.
 
 import "base_codec"
+import "nodepath"
 import "station_common"
 import "station_ops"
+import "station_sys"
 
 let KIRO_MONTH_MINUTES : Int = 30 * 24 * 60
 let KIRO_DEFAULT_REGION : String = "us-east-1"
 let KIRO_DEFAULT_SOCIAL_ARN : String = "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK"
+pub let KIRO_REFRESH_EVENT_BASE : Int64 = 28L << 32
+pub let KIRO_REFRESH_EVENT_END : Int64 = 29L << 32
+pub let KIRO_REFRESH_LEAD_MS : Int64 = 60000L
+pub let KIRO_REFRESH_TIMEOUT_MS : Int64 = 20000L
+
+pub fn is_kiro_refresh_event_id(ev_id : Int64) -> Bool {
+  ev_id >= KIRO_REFRESH_EVENT_BASE && ev_id < KIRO_REFRESH_EVENT_END
+}
+
+/// Whether an HTTP refusal from Kiro's `GetUsageLimits` rejected the bearer token (401 or non-blocked token-error 403),
+/// so it must trigger refresh or report signed out — never `blocked`.
+pub fn kiro_is_token_rejected(status : Int, text : String) -> Bool {
+  if accounts_is_blocked_text(text) { return false }
+  if status == 401 { return true }
+  if status == 403 {
+    let low = station_common::ascii_lower(text)
+    return low.contains("expired") || low.contains("unauthorized") || low.contains("unauthenticated") || low.contains("bearer") || (low.contains("invalid") && low.contains("token"))
+  }
+  false
+}
 
 fn kiro_valid_region(s : String) -> Bool {
   if s.length() == 0 { return false }
@@ -190,13 +212,27 @@ pub fn parse_kiro_quota(body : base_codec::Json, now_ms : Int64, lang : station_
   }
   let mut bonus_limit = 0.0
   let mut bonus_used = 0.0
+  let mut bonus_resets : Option[Int64] = None
   let bonuses = jarr_field(item, "bonuses")
   for i in 0..<bonuses.length() {
     match station_common::json_str_field(bonuses[i], "status") {
       Some(st) if station_common::ascii_lower(st) == "active" => {
         let bl = match base_codec::json_get(bonuses[i], "usageLimit") { Some(v) => acc_json_num(v).unwrap_or(0.0), None => 0.0 }
         let bu = match base_codec::json_get(bonuses[i], "currentUsage") { Some(v) => acc_json_num(v).unwrap_or(0.0), None => 0.0 }
-        if bl > 0.0 { bonus_limit = bonus_limit + bl; bonus_used = bonus_used + (if bu > 0.0 { bu } else { 0.0 }) }
+        if bl > 0.0 {
+          bonus_limit = bonus_limit + bl
+          bonus_used = bonus_used + (if bu > 0.0 { bu } else { 0.0 })
+          match base_codec::json_get(bonuses[i], "expiresAt") {
+            Some(v) => match accounts_parse_time_at(v) {
+              Some(exp) => match bonus_resets {
+                Some(prev) => if exp < prev { bonus_resets = Some(exp) }
+                None => bonus_resets = Some(exp)
+              }
+              None => ()
+            }
+            None => ()
+          }
+        }
       }
       _ => ()
     }
@@ -208,6 +244,10 @@ pub fn parse_kiro_quota(body : base_codec::Json, now_ms : Int64, lang : station_
   }
   if trial_limit > 0.0 {
     windows.push(make_quota_window_json("试用", accounts_clamp_percent(base_codec::json_num((trial_used / trial_limit) * 100.0)), trial_resets, None, None))
+  }
+  if windows.length() == 0 && bonus_limit > 0.0 {
+    let b_resets = match bonus_resets { Some(t) => Some(t), None => resets_at }
+    windows.push(make_quota_window_json("赠送", accounts_clamp_percent(base_codec::json_num((bonus_used / bonus_limit) * 100.0)), b_resets, None, None))
   }
   if windows.length() == 0 { return unavailable() }
   let total_limit = base_limit + trial_limit + bonus_limit
@@ -236,4 +276,296 @@ pub fn parse_kiro_quota(body : base_codec::Json, now_ms : Int64, lang : station_
     None => ()
   }
   base_codec::json_obj(fs)
+}
+
+/// Outcome of a non-blocking `kiro-cli whoami --format json` token refresh child process.
+pub enum KiroRefreshOutcome {
+  Ok
+  SignedOut
+  Failed
+}
+
+/// Next step after a Kiro CLI token refresh and SQLite re-read complete.
+pub enum KiroRefreshNext {
+  Fetch(String, String, Option[String])
+  SignedOut
+  Unanswered
+}
+
+/// Decides how a Kiro quota request proceeds after `kiro-cli whoami --format json` finishes and SQLite is re-read.
+/// A rotated token always proceeds to HTTP fetch; transient SQLite or CLI failures yield `Unanswered` (preserving
+/// cached quota) instead of `SignedOut`.
+pub fn kiro_decide_after_refresh(
+  outcome : KiroRefreshOutcome,
+  is_pre_refresh : Bool,
+  prev_tok : String,
+  reread_ok : Option[(String, String, Option[String])],
+  reread_err : Bool,
+) -> KiroRefreshNext {
+  if reread_err { return KiroRefreshNext::Unanswered }
+  let (tok, region, arn) = match reread_ok {
+    Some(x) => x
+    None => return KiroRefreshNext::SignedOut
+  }
+  if tok != prev_tok { return KiroRefreshNext::Fetch(tok, region, arn) }
+  match outcome {
+    KiroRefreshOutcome::Failed => KiroRefreshNext::Unanswered
+    KiroRefreshOutcome::SignedOut => KiroRefreshNext::SignedOut
+    KiroRefreshOutcome::Ok => if is_pre_refresh { KiroRefreshNext::Fetch(tok, region, arn) } else { KiroRefreshNext::SignedOut }
+  }
+}
+
+/// Whether `kiro-cli whoami --format json` output explicitly states the account is not logged in.
+pub fn kiro_whoami_says_signed_out(text : String) -> Bool {
+  let low = station_common::ascii_lower(text)
+  if low.contains("not logged in") || low.contains("not authenticated") || low.contains("sign in") {
+    return true
+  }
+  let brace = text.index_of("{")
+  if brace < 0 { return false }
+  match base_codec::json_parse(text.slice(brace, text.length())) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let has_email = kiro_nonempty_str(j, "email").is_some()
+      let has_type = kiro_nonempty_str(j, "accountType").is_some()
+      match base_codec::json_get(j, "account") {
+        Some(base_codec::Json::Null) => !has_email && !has_type
+        _ => false
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
+fn kiro_refresh_dropped_env(k : String, override_home : Bool) -> Bool {
+  k == "KIRO_HOME" || k == "KIRO_DATA_DIR" || k == "KIRO_API_KEY" || k == "KIRO_MODEL" ||
+  k == "KIRO_NO_AUTO_UPDATE" || k == "KIRO_DISABLE_TELEMETRY" || k == "XDG_DATA_HOME" ||
+  (override_home && k == "HOME")
+}
+
+/// Builds the scrubbed environment for `kiro-cli whoami --format json`, matching Node `refreshViaKiroCli`.
+pub fn kiro_refresh_env(
+  env_all : Array[String],
+  home : String,
+  isolated : Bool,
+  os_name : String,
+  sep : String,
+  mac_home_exists : Bool,
+  explicit_home : Option[String] = None,
+) -> Array[String] {
+  let khome = nodepath::join(sep, [home, "kiro"])
+  let kdata = nodepath::join(sep, [khome, "data"])
+  let mac_home = nodepath::join(sep, [khome, "mac-home"])
+  let is_mac = os_name == "darwin" || os_name == "macos"
+  let home_override : Option[String] = match explicit_home {
+    Some(eh) if eh.trim().length() > 0 => Some(eh.trim())
+    _ => if is_mac && isolated && mac_home_exists { Some(mac_home) } else { None }
+  }
+  let out : Array[String] = []
+  for i in 0..<env_all.length() {
+    let entry = env_all[i]
+    let eq = entry.index_of("=")
+    if eq <= 0 { continue }
+    let k = entry.slice(0, eq)
+    if kiro_refresh_dropped_env(k, home_override.is_some()) { continue }
+    out.push(entry)
+  }
+  match home_override { Some(h) => out.push("HOME=" + h), None => () }
+  out.push("KIRO_HOME=" + khome)
+  out.push("XDG_DATA_HOME=" + kdata)
+  out.push("KIRO_DATA_DIR=" + nodepath::join(sep, [kdata, "kiro-cli"]))
+  out.push("KIRO_NO_AUTO_UPDATE=1")
+  out.push("KIRO_DISABLE_TELEMETRY=1")
+  out
+}
+
+pub struct KiroRefreshBackend {
+  pub spawn_proc : (Int64, station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String]
+  pub close_stdin : (station_sys::ChildProcess) -> Bool
+  pub kill : (station_sys::ChildProcess, Int, Bool) -> Int
+  pub close : (station_sys::ChildProcess) -> Bool
+  pub env_all : () -> Array[String]
+  pub os_name : () -> String
+  pub stat_exists : (String) -> Bool
+}
+
+pub fn KiroRefreshBackend::production() -> KiroRefreshBackend {
+  KiroRefreshBackend::{
+    spawn_proc: fn(ev_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] { station_sys::proc_spawn(ev_id, opts) },
+    close_stdin: fn(ch : station_sys::ChildProcess) -> Bool { ch.close_stdin() },
+    kill: fn(ch : station_sys::ChildProcess, sig : Int, group : Bool) -> Int { ch.kill(sig, group) },
+    close: fn(ch : station_sys::ChildProcess) -> Bool { ch.close() },
+    env_all: fn() -> Array[String] { station_sys::env_all() },
+    os_name: fn() -> String { station_sys::os_name() },
+    stat_exists: fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() },
+  }
+}
+
+struct RunningKiroRefresh {
+  profile : String
+  event_id : Int64
+  child : station_sys::ChildProcess
+  deadline_ms : Int64
+  out : Array[Byte]
+  mut exit : Option[station_sys::ExitStatus]
+  mut stdout_eof : Bool
+  mut stderr_eof : Bool
+}
+
+/// Non-blocking runner for `kiro-cli whoami --format json` token refreshes (`[28<<32, 29<<32)`), deduplicated per profile.
+pub struct KiroRefreshRunner {
+  pub backend : KiroRefreshBackend
+  pub timeout_ms : Int64
+  mut next_event_id : Int64
+  running : Map[Int64, RunningKiroRefresh]
+  active_profiles : Map[String, Int64]
+  completed : Array[(String, KiroRefreshOutcome)]
+}
+
+pub fn KiroRefreshRunner::new(backend : KiroRefreshBackend, timeout_ms : Int64 = KIRO_REFRESH_TIMEOUT_MS) -> KiroRefreshRunner {
+  KiroRefreshRunner::{
+    backend: backend,
+    timeout_ms: timeout_ms,
+    next_event_id: KIRO_REFRESH_EVENT_BASE,
+    running: Map::new(),
+    active_profiles: Map::new(),
+    completed: [],
+  }
+}
+
+pub fn KiroRefreshRunner::production() -> KiroRefreshRunner {
+  KiroRefreshRunner::new(KiroRefreshBackend::production())
+}
+
+pub fn KiroRefreshRunner::start(
+  self : KiroRefreshRunner,
+  profile : String,
+  home : String,
+  isolated : Bool,
+  sep : String,
+  now_mono_ms : Int64,
+  explicit_home : Option[String] = None,
+  program : String = "kiro-cli",
+) -> Bool {
+  if self.active_profiles.contains(profile) { return true }
+  let ev_id = self.next_event_id
+  let next = ev_id + 1L
+  self.next_event_id = if next >= KIRO_REFRESH_EVENT_END { KIRO_REFRESH_EVENT_BASE } else { next }
+  let mac_home = nodepath::join(sep, [home, "kiro", "mac-home"])
+  let env = kiro_refresh_env((self.backend.env_all)(), home, isolated, (self.backend.os_name)(), sep, (self.backend.stat_exists)(mac_home), explicit_home=explicit_home)
+  let cwd = if (self.backend.stat_exists)(home) { home } else { "." }
+  let opts = station_sys::SpawnOptions::{
+    program: program,
+    args: ["whoami", "--format", "json"],
+    env: Some(env),
+    cwd: cwd,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }
+  match (self.backend.spawn_proc)(ev_id, opts) {
+    Err(_) => false
+    Ok(child) => {
+      let _ = (self.backend.close_stdin)(child)
+      self.active_profiles.set(profile, ev_id)
+      self.running.set(ev_id, RunningKiroRefresh::{
+        profile: profile,
+        event_id: ev_id,
+        child: child,
+        deadline_ms: now_mono_ms + self.timeout_ms,
+        out: [],
+        exit: None,
+        stdout_eof: false,
+        stderr_eof: false,
+      })
+      true
+    }
+  }
+}
+
+fn RunningKiroRefresh::append_out(self : RunningKiroRefresh, data : Bytes) -> Unit {
+  for i in 0..<data.length() {
+    if self.out.length() >= 4096 { break }
+    self.out.push(data[i])
+  }
+}
+
+fn RunningKiroRefresh::output_string(self : RunningKiroRefresh) -> String {
+  let b = Bytes::new(self.out.length())
+  for i in 0..<self.out.length() { b[i] = self.out[i] }
+  b.to_string()
+}
+
+fn KiroRefreshRunner::finish(self : KiroRefreshRunner, run : RunningKiroRefresh, outcome : KiroRefreshOutcome) -> Unit {
+  self.running.remove(run.event_id)
+  self.active_profiles.remove(run.profile)
+  let _ = (self.backend.kill)(run.child, station_sys::SIG_KILL, true)
+  let _ = (self.backend.close)(run.child)
+  self.completed.push((run.profile, outcome))
+}
+
+pub fn KiroRefreshRunner::handle_sys_event(self : KiroRefreshRunner, ev_id : Int64, sev : station_sys::SysEvent) -> Bool {
+  if !is_kiro_refresh_event_id(ev_id) { return false }
+  let run = match self.running.get(ev_id) { Some(r) => r, None => return true }
+  match sev {
+    station_sys::SysEvent::ProcStdout(data) | station_sys::SysEvent::ProcStderr(data) => run.append_out(data)
+    station_sys::SysEvent::ProcStdoutEof => run.stdout_eof = true
+    station_sys::SysEvent::ProcStderrEof => run.stderr_eof = true
+    station_sys::SysEvent::ProcExit(st) => run.exit = Some(st)
+    _ => ()
+  }
+  match run.exit {
+    Some(st) if run.stdout_eof && run.stderr_eof => {
+      let text = run.output_string()
+      let says_out = kiro_whoami_says_signed_out(text)
+      let outcome = if st.code == 0 && st.signal == 0 {
+        if says_out { KiroRefreshOutcome::SignedOut } else { KiroRefreshOutcome::Ok }
+      } else if st.signal == 0 && says_out {
+        KiroRefreshOutcome::SignedOut
+      } else {
+        KiroRefreshOutcome::Failed
+      }
+      self.finish(run, outcome)
+    }
+    _ => ()
+  }
+  true
+}
+
+pub fn KiroRefreshRunner::tick(self : KiroRefreshRunner, now_mono_ms : Int64) -> Bool {
+  let ks = self.running.keys()
+  let mut ended = false
+  for i in 0..<ks.length() {
+    match self.running.get(ks[i]) {
+      Some(run) if now_mono_ms >= run.deadline_ms => {
+        self.finish(run, KiroRefreshOutcome::Failed)
+        ended = true
+      }
+      _ => ()
+    }
+  }
+  ended
+}
+
+pub fn KiroRefreshRunner::take_completed(self : KiroRefreshRunner) -> Array[(String, KiroRefreshOutcome)] {
+  let out : Array[(String, KiroRefreshOutcome)] = []
+  for i in 0..<self.completed.length() { out.push(self.completed[i]) }
+  self.completed.clear()
+  out
+}
+
+pub fn KiroRefreshRunner::stop_all(self : KiroRefreshRunner) -> Unit {
+  let ks = self.running.keys()
+  for i in 0..<ks.length() {
+    match self.running.get(ks[i]) {
+      Some(run) => {
+        self.running.remove(run.event_id)
+        self.active_profiles.remove(run.profile)
+        let _ = (self.backend.kill)(run.child, station_sys::SIG_KILL, true)
+        let _ = (self.backend.close)(run.child)
+      }
+      None => ()
+    }
+  }
 }

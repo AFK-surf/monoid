@@ -673,6 +673,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     claude_probes: station_whole::ClaudeProbeRunner::production(),
     claude_probe_waiters: Map::new(),
     claude_refresh_inflight: Map::new(),
+    kiro_refreshes: station_whole::KiroRefreshRunner::production(),
+    kiro_refresh_waiters: Map::new(),
     browser: browser,
     dsb: dsb,
     connects: connects,

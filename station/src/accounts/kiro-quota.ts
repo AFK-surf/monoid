@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { kiroAccountFile, kiroData, kiroHome, SESSIONS } from "../agents/kiro.ts";
+import { kiroAccountFile, kiroData, kiroHome, kiroWhoami, SESSIONS } from "../agents/kiro.ts";
 import type { Env } from "../agents/machine-logins.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
@@ -115,18 +115,25 @@ export function kiroAuthFromKv(rows: ReadonlyArray<readonly [string, string]>, s
   };
 }
 
+export type KiroDbRead =
+  | { ok: true; auth: KiroAuth }
+  | { ok: false; kind: "signed_out" }
+  | { ok: false; kind: "error"; detail: string };
+
 /// Locates a Kiro profile's SQLite credential database: `<home>/kiro/data/kiro-cli/data.sqlite3` first, falling back
 /// on macOS to `$HOME/Library/Application Support/kiro-cli/data.sqlite3` only for pre-isolation legacy profiles.
 export async function resolveKiroDb(home: string, realHome: string | undefined, os: string = platform.os): Promise<{ dbPath: string; isolated: boolean } | null> {
-  const isolatedDb = join(kiroData(home), "kiro-cli", "data.sqlite3");
+  const cliDir = join(kiroData(home), "kiro-cli");
+  const isolatedDb = join(cliDir, "data.sqlite3");
   if (await pathExists(isolatedDb)) return { dbPath: isolatedDb, isolated: true };
   if (os === "macos" && typeof realHome === "string" && realHome !== "" && isAbsolute(realHome)) {
-    const [hasMacHome, hasAccount, hasSessions] = await Promise.all([
+    const [hasMacHome, hasAside, hasAccount, hasSessions] = await Promise.all([
       pathExists(join(kiroHome(home), "mac-home")),
+      pathExists(join(cliDir, "data.sqlite3.before-sign-in")),
       pathExists(kiroAccountFile(home)),
       pathExists(join(kiroHome(home), SESSIONS)),
     ]);
-    if (!hasMacHome && (hasAccount || hasSessions)) {
+    if (!hasMacHome && !hasAside && (hasAccount || hasSessions)) {
       const sharedDb = join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3");
       if (await pathExists(sharedDb)) return { dbPath: sharedDb, isolated: false };
     }
@@ -134,8 +141,9 @@ export async function resolveKiroDb(home: string, realHome: string | undefined, 
   return null;
 }
 
-/// Opens a Kiro `data.sqlite3` read-only and extracts the active token metadata without ever mutating the store.
-export function readKiroAuthFromDb(dbPath: string): KiroAuth | null {
+/// Opens a Kiro `data.sqlite3` read-only and distinguishes a missing token (`signed_out`) from a transient SQLite
+/// open/busy/I/O error (`error`, reported as `unanswered` so cached allowance is preserved).
+export function readKiroAuthResult(dbPath: string): KiroDbRead {
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
@@ -147,23 +155,35 @@ export function readKiroAuthFromDb(dbPath: string): KiroAuth | null {
       for (const row of stmt.all() as { key?: unknown; value?: unknown }[]) {
         if (typeof row.key === "string" && typeof row.value === "string") rows.push([row.key, row.value]);
       }
-    } catch {
-      return null;
+    } catch (e: any) {
+      const msg = typeof e?.message === "string" ? e.message : String(e);
+      if (/no such table/i.test(msg)) return { ok: false, kind: "signed_out" };
+      return { ok: false, kind: "error", detail: msg };
     }
     let stateProfile: string | null = null;
     try {
       const row = db.prepare("SELECT value FROM state WHERE key = 'api.codewhisperer.profile' LIMIT 1").get() as { value?: unknown } | undefined;
       if (typeof row?.value === "string") stateProfile = row.value;
       else if (row?.value instanceof Uint8Array) stateProfile = Buffer.from(row.value).toString("utf8");
-    } catch {}
-    return kiroAuthFromKv(rows, stateProfile);
-  } catch {
-    return null;
+    } catch (e: any) {
+      const msg = typeof e?.message === "string" ? e.message : String(e);
+      if (!/no such table/i.test(msg)) return { ok: false, kind: "error", detail: msg };
+    }
+    const auth = kiroAuthFromKv(rows, stateProfile);
+    return auth !== null ? { ok: true, auth } : { ok: false, kind: "signed_out" };
+  } catch (e: any) {
+    return { ok: false, kind: "error", detail: typeof e?.message === "string" ? e.message : String(e) };
   } finally {
     try {
       db?.close();
     } catch {}
   }
+}
+
+/// Opens a Kiro `data.sqlite3` read-only and extracts the active token metadata without ever mutating the store.
+export function readKiroAuthFromDb(dbPath: string): KiroAuth | null {
+  const res = readKiroAuthResult(dbPath);
+  return res.ok ? res.auth : null;
 }
 
 /// Formats a credit quantity cleanly (up to 2 decimal places, trimming trailing zeros: `1000.0 -> "1000"`, `966.46 -> "966.46"`).
@@ -214,6 +234,7 @@ export function parseKiroQuota(body: Json, lang: Lang = stationLang()): ProfileQ
 
   let bonusLimit = 0;
   let bonusUsed = 0;
+  let bonusResetsAt: number | null = null;
   if (Array.isArray(item.bonuses)) {
     for (const bonus of item.bonuses) {
       if (!isObject(bonus) || String(bonus.status ?? "").toUpperCase() !== "ACTIVE") continue;
@@ -222,6 +243,8 @@ export function parseKiroQuota(body: Json, lang: Lang = stationLang()): ProfileQ
       if (bl > 0) {
         bonusLimit += bl;
         bonusUsed += Math.max(0, bu);
+        const exp = at(bonus.expiresAt);
+        if (exp !== null && (bonusResetsAt === null || exp < bonusResetsAt)) bonusResetsAt = exp;
       }
     }
   }
@@ -232,6 +255,9 @@ export function parseKiroQuota(body: Json, lang: Lang = stationLang()): ProfileQ
   }
   if (trialLimit > 0) {
     windows.push({ label: "试用", usedPercent: percent((trialUsed / trialLimit) * 100), resetsAt: trialResetsAt });
+  }
+  if (windows.length === 0 && bonusLimit > 0) {
+    windows.push({ label: "赠送", usedPercent: percent((bonusUsed / bonusLimit) * 100), resetsAt: bonusResetsAt ?? resetsAt });
   }
   if (windows.length === 0) return unavailable();
 
@@ -256,8 +282,10 @@ export function parseKiroQuota(body: Json, lang: Lang = stationLang()): ProfileQ
   return out;
 }
 
+type KiroRefreshResult = { ok: true } | { ok: false; signedOut?: boolean; detail: string };
+
 /// Runs `kiro-cli whoami --format json` once so `kiro-cli` refreshes an expired token under its own refresh lock.
-async function refreshViaKiroCli(home: string, env: Env, isolated: boolean, os: string, command: string): Promise<void> {
+async function refreshViaKiroCli(home: string, env: Env, isolated: boolean, os: string, command: string, timeoutMs: number): Promise<KiroRefreshResult> {
   const macHome = join(kiroHome(home), "mac-home");
   const useMacHome = os === "macos" && isolated && (await pathExists(macHome));
   const runEnv: Env = {
@@ -269,16 +297,45 @@ async function refreshViaKiroCli(home: string, env: Env, isolated: boolean, os: 
     KIRO_NO_AUTO_UPDATE: "1",
     KIRO_DISABLE_TELEMETRY: "1",
   };
-  const resolvedEnv = await withShellCommand(command, runEnv, env);
-  const runnable = await platform.runnableSoon(command, ["whoami", "--format", "json"], resolvedEnv as NodeJS.ProcessEnv);
-  await new Promise<void>((resolve) => {
-    execFile(runnable.file, runnable.args, { env: resolvedEnv as NodeJS.ProcessEnv, timeout: 20_000, killSignal: "SIGKILL", windowsVerbatimArguments: runnable.windowsVerbatimArguments }, () => resolve());
+  let resolvedEnv: Env;
+  let runnable: Awaited<ReturnType<typeof platform.runnableSoon>>;
+  try {
+    resolvedEnv = await withShellCommand(command, runEnv, env);
+    runnable = await platform.runnableSoon(command, ["whoami", "--format", "json"], resolvedEnv as NodeJS.ProcessEnv);
+  } catch (e: any) {
+    return { ok: false, detail: typeof e?.message === "string" ? e.message : String(e) };
+  }
+  return await new Promise<KiroRefreshResult>((resolve) => {
+    execFile(
+      runnable.file,
+      runnable.args,
+      { env: resolvedEnv as NodeJS.ProcessEnv, timeout: timeoutMs, killSignal: "SIGKILL", windowsVerbatimArguments: runnable.windowsVerbatimArguments },
+      (err, stdout, stderr) => {
+        const out = typeof stdout === "string" ? stdout : String(stdout ?? "");
+        const combined = `${out}${typeof stderr === "string" ? stderr : String(stderr ?? "")}`;
+        const saysSignedOut = /not logged in|not authenticated|sign in/i.test(combined);
+        if (!err) {
+          if (out.trim() !== "" && !kiroWhoami(out).loggedIn && (saysSignedOut || /"account"\s*:\s*null/.test(out))) {
+            resolve({ ok: false, signedOut: true, detail: combined.trim() || "not logged in" });
+            return;
+          }
+          resolve({ ok: true });
+          return;
+        }
+        if (!err.killed && err.signal == null && saysSignedOut) {
+          resolve({ ok: false, signedOut: true, detail: combined.trim() });
+          return;
+        }
+        resolve({ ok: false, detail: err.message });
+      },
+    );
   });
 }
 
-function isTokenRejected(status: number, text: string): boolean {
+export function isTokenRejected(status: number, text: string): boolean {
+  if (blocked(text)) return false;
   if (status === 401) return true;
-  if (status === 403 && !blocked(text)) {
+  if (status === 403) {
     return /expired|invalid.*token|unauthorized|unauthenticated|bearer/i.test(text);
   }
   return false;
@@ -290,24 +347,37 @@ export async function kiroQuota(
   env: Env,
   urls: Urls,
   lang: Lang = stationLang(),
-  options: { os?: string; now?: () => number; command?: string } = {},
+  options: { os?: string; now?: () => number; command?: string; refreshTimeoutMs?: number } = {},
 ): Promise<ProfileQuota> {
   const os = options.os ?? platform.os;
   const now = options.now ?? (() => wall.now());
   const command = options.command ?? "kiro-cli";
+  const refreshTimeoutMs = options.refreshTimeoutMs ?? 20_000;
   const signedOut = (): ProfileQuota => ({ state: "unavailable", windows: [], detail: tr(lang, "station.quota.signInExpired"), checkedAt: 0, signedOut: true });
+  const unanswered = (detail: string = tr(lang, "station.quota.unreachable")): ProfileQuota => ({ state: "unavailable", windows: [], detail, checkedAt: 0, unanswered: true });
 
   const located = await resolveKiroDb(profile.home, env.HOME, os);
   if (located === null) return signedOut();
 
-  let auth = readKiroAuthFromDb(located.dbPath);
-  if (auth === null) return signedOut();
+  const initial = readKiroAuthResult(located.dbPath);
+  if (!initial.ok) return initial.kind === "signed_out" ? signedOut() : unanswered();
+  let auth = initial.auth;
 
   let refreshed = false;
+  let refreshFailed = false;
   if (auth.expiresAt !== null && auth.expiresAt <= now() + REFRESH_LEAD_MS) {
-    await refreshViaKiroCli(profile.home, env, located.isolated, os, command);
+    const ref = await refreshViaKiroCli(profile.home, env, located.isolated, os, command, refreshTimeoutMs);
     refreshed = true;
-    auth = readKiroAuthFromDb(located.dbPath) ?? auth;
+    const after = readKiroAuthResult(located.dbPath);
+    if (after.ok && after.auth.accessToken !== auth.accessToken) {
+      auth = after.auth;
+    } else if (!after.ok) {
+      return after.kind === "error" ? unanswered() : signedOut();
+    } else if (!ref.ok) {
+      if (ref.signedOut) return signedOut();
+      refreshFailed = true;
+      if (auth.expiresAt <= now()) return unanswered();
+    }
   }
 
   const ask = (current: KiroAuth) =>
@@ -319,25 +389,23 @@ export async function kiroQuota(
   let response = await ask(auth);
   if (!response.ok) {
     const firstText = await response.text().catch(() => "");
-    if (!refreshed && isTokenRejected(response.status, firstText)) {
-      await refreshViaKiroCli(profile.home, env, located.isolated, os, command);
+    if (isTokenRejected(response.status, firstText)) {
+      if (refreshed) return refreshFailed ? unanswered() : signedOut();
+      const ref = await refreshViaKiroCli(profile.home, env, located.isolated, os, command, refreshTimeoutMs);
       refreshed = true;
-      const next = readKiroAuthFromDb(located.dbPath);
-      if (next !== null && next.accessToken !== auth.accessToken) {
-        response = await ask(next);
+      const next = readKiroAuthResult(located.dbPath);
+      if (next.ok && next.auth.accessToken !== auth.accessToken) {
+        response = await ask(next.auth);
         if (response.ok) return parseKiroQuota(await response.json().catch(() => null), lang);
-      } else {
-        return signedOut();
+        const retryText = await response.text().catch(() => "");
+        if (isTokenRejected(response.status, retryText)) return signedOut();
+        return refused("Kiro ", new Response(retryText, { status: response.status, headers: response.headers }), lang);
       }
-    } else {
-      if (response.status === 401 && !blocked(firstText)) return signedOut();
-      return refused("Kiro ", new Response(firstText, { status: response.status, headers: response.headers }), lang);
+      if (!next.ok && next.kind === "error") return unanswered();
+      if (!ref.ok && !ref.signedOut) return unanswered();
+      return signedOut();
     }
-  }
-  if (!response.ok) {
-    const retryText = await response.text().catch(() => "");
-    if (response.status === 401 && !blocked(retryText)) return signedOut();
-    return refused("Kiro ", new Response(retryText, { status: response.status, headers: response.headers }), lang);
+    return refused("Kiro ", new Response(firstText, { status: response.status, headers: response.headers }), lang);
   }
   return parseKiroQuota(await response.json().catch(() => null), lang);
 }

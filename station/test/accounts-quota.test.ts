@@ -1256,5 +1256,100 @@ fi
     assert.equal(macLegacyRes.state, "ok");
     const macEmptyRes = await kiroQuota(missingProfile, { HOME: realHome }, urls, "en", { os: "macos", command: fakeCli });
     assert.equal(macEmptyRes.signedOut, true);
+
+    // 5. Active bonuses with baseLimit == 0 and no active trial return ok with a bonus window (never unavailable).
+    const bonusOnly = parseKiroQuota(
+      {
+        subscriptionInfo: { subscriptionTitle: "KIRO FREE" },
+        usageBreakdownList: [
+          {
+            resourceType: "CREDIT",
+            usageLimit: 0,
+            currentUsage: 0,
+            bonuses: [
+              { status: "ACTIVE", usageLimit: 100, currentUsage: 25, expiresAt: 1799999999.0 },
+              { status: "EXPIRED", usageLimit: 500, currentUsage: 0, expiresAt: 1700000000.0 },
+            ],
+          },
+        ],
+      },
+      "en",
+    );
+    assert.equal(bonusOnly.state, "ok");
+    assert.deepEqual(bonusOnly.windows, [{ label: "赠送", usedPercent: 25, resetsAt: 1799999999000 }]);
+    assert.deepEqual(bonusOnly.credits, { hasCredits: true, unlimited: false, balance: "75 / 100" });
+
+    // 6. Pre-refresh when token expires within 60s rotates before the first HTTP request.
+    const nowMs = 1_800_000_000_000;
+    const expiringSoon = new Date(nowMs + 30_000).toISOString();
+    makeKiroDb(dbPath, "tok-expiring", expiringSoon);
+    p.asked.length = 0;
+    handler = (auth) => (auth === "Bearer tok-refreshed" ? { status: 200, body: okBody } : { status: 401, body: { message: "Token expired" } });
+    const preRefreshed = await kiroQuota(profile, { HOME: join(dir, "real-home"), PATH: process.env.PATH ?? "" }, urls, "en", { command: fakeCli, os: "linux", now: () => nowMs });
+    assert.equal(preRefreshed.state, "ok");
+    assert.deepEqual(p.asked.map((r) => r.headers.authorization), ["Bearer tok-refreshed"]);
+
+    // 7. Token-rejected 403 triggers refresh; if the refreshed token also receives a token-rejected 403 (or after pre-refresh),
+    // it reports signedOut (never blocked).
+    makeKiroDb(dbPath, "tok-stale-403", farFuture);
+    p.asked.length = 0;
+    handler = (auth) => (auth === "Bearer tok-refreshed" ? { status: 200, body: okBody } : { status: 403, body: { message: "Bearer token expired" } });
+    const okAfter403 = await kiroQuota(profile, { HOME: join(dir, "real-home"), PATH: process.env.PATH ?? "" }, urls, "en", { command: fakeCli, os: "linux" });
+    assert.equal(okAfter403.state, "ok");
+    assert.deepEqual(p.asked.map((r) => r.headers.authorization), ["Bearer tok-stale-403", "Bearer tok-refreshed"]);
+
+    makeKiroDb(dbPath, "tok-stale-403-twice", farFuture);
+    p.asked.length = 0;
+    handler = () => ({ status: 403, body: { message: "Invalid bearer token" } });
+    const twice403 = await kiroQuota(profile, { HOME: join(dir, "real-home"), PATH: process.env.PATH ?? "" }, urls, "en", { command: fakeCli, os: "linux" });
+    assert.equal(twice403.state, "unavailable");
+    assert.equal(twice403.signedOut, true);
+    assert.equal(twice403.unanswered, undefined);
+
+    makeKiroDb(dbPath, "tok-pre-403", expiringSoon);
+    const pre403 = await kiroQuota(profile, { HOME: join(dir, "real-home"), PATH: process.env.PATH ?? "" }, urls, "en", { command: fakeCli, os: "linux", now: () => nowMs });
+    assert.equal(pre403.state, "unavailable");
+    assert.equal(pre403.signedOut, true);
+
+    // 8. Refresh that times out or fails transiently returns unanswered (preserving cached quota); refresh that exits 0 without rotating returns signedOut.
+    const slowCli = join(dir, "slow-kiro-cli");
+    script(slowCli, "#!/usr/bin/env node\nsetTimeout(() => {}, 10000);\n");
+    makeKiroDb(dbPath, "tok-timeout", farFuture);
+    handler = () => ({ status: 401, body: { message: "Token expired" } });
+    const timedOut = await kiroQuota(profile, { HOME: join(dir, "real-home"), PATH: process.env.PATH ?? "" }, urls, "en", { command: slowCli, os: "linux", refreshTimeoutMs: 120 });
+    assert.equal(timedOut.state, "unavailable");
+    assert.equal(timedOut.unanswered, true);
+    assert.equal(timedOut.signedOut, undefined);
+
+    const noopCli = join(dir, "noop-kiro-cli");
+    script(noopCli, "#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({ email: 'user@example.com' }) + '\\n');\n");
+    makeKiroDb(dbPath, "tok-unrotated", farFuture);
+    const unrotated = await kiroQuota(profile, { HOME: join(dir, "real-home"), PATH: process.env.PATH ?? "" }, urls, "en", { command: noopCli, os: "linux" });
+    assert.equal(unrotated.state, "unavailable");
+    assert.equal(unrotated.signedOut, true);
+    assert.equal(unrotated.unanswered, undefined);
+
+    // 9. Corrupt / busy SQLite DB reports unanswered (never signedOut), whereas an empty auth_kv table reports signedOut.
+    const corruptHome = join(dir, "homes", "corrupt-db");
+    const corruptDbPath = join(kiroData(corruptHome), "kiro-cli", "data.sqlite3");
+    mkdirSync(join(kiroData(corruptHome), "kiro-cli"), { recursive: true });
+    writeFileSync(corruptDbPath, "not-a-valid-sqlite-database");
+    const corruptProfile = hubConfig({ profiles: [{ id: "corrupt", runtime: "kiro", home: corruptHome, access: { kind: "subscription" } }] }, dir).profiles[0]!;
+    const corruptRes = await kiroQuota(corruptProfile, { HOME: join(dir, "real-home") }, urls, "en", { command: fakeCli, os: "linux" });
+    assert.equal(corruptRes.state, "unavailable");
+    assert.equal(corruptRes.unanswered, true);
+    assert.equal(corruptRes.signedOut, undefined);
+
+    const emptyKvHome = join(dir, "homes", "empty-kv");
+    const emptyKvDb = join(kiroData(emptyKvHome), "kiro-cli", "data.sqlite3");
+    mkdirSync(join(kiroData(emptyKvHome), "kiro-cli"), { recursive: true });
+    const edb = new DatabaseSync(emptyKvDb);
+    edb.exec("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)");
+    edb.close();
+    const emptyKvProfile = hubConfig({ profiles: [{ id: "empty-kv", runtime: "kiro", home: emptyKvHome, access: { kind: "subscription" } }] }, dir).profiles[0]!;
+    const emptyKvRes = await kiroQuota(emptyKvProfile, { HOME: join(dir, "real-home") }, urls, "en", { command: fakeCli, os: "linux" });
+    assert.equal(emptyKvRes.state, "unavailable");
+    assert.equal(emptyKvRes.signedOut, true);
+    assert.equal(emptyKvRes.unanswered, undefined);
   });
 });

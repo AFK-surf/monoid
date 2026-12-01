@@ -475,6 +475,10 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         live_claude_probes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
         return
       }
+      if st.kiro_refreshes.handle_sys_event(ev_id, sev) {
+        live_kiro_refreshes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
+        return
+      }
       if station_whole::is_accounts_live_event_id(ev_id) {
         let (handled, changed) = st.accounts_logins.handle_sys_event(ev_id, sev, now_mono_ms=host_shim::now_ms())
         let done_pids = st.accounts_logins.take_completed_profiles()
@@ -775,6 +779,9 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       }
       if st.claude_probes.tick(now) {
         live_claude_probes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
+      }
+      if st.kiro_refreshes.tick(now) {
+        live_kiro_refreshes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
       }
       tick_peer_inbound(ctx, st, wall)
       st.memory_sync.tick(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), now, wall)
@@ -1137,6 +1144,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       }
       st.accounts_logins.stop_all()
       st.claude_probes.stop_all()
+      st.kiro_refreshes.stop_all()
       st.admin_conns.clear()
       st.drive_rpc_puts.clear()
       st.status_srv.close_with_callbacks(st.status_cb)

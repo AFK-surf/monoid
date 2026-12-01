@@ -69,6 +69,9 @@ pub enum AsyncAdminOpKind {
   /// `POST /profiles/:id/quota` of a `claude setup-token` login waiting on its probe: `(profile_id)`, answered when it
   /// ends (`live_claude_probes_ended`), with no HTTP of its own.
   ClaudeTokenProbe(String)
+  /// `POST /profiles/:id/quota` of a Kiro subscription waiting on `kiro-cli whoami --format json` refresh:
+  /// `(profile_id, generation, req_seq, db_path, isolated, prev_token, is_pre_refresh)`.
+  ProfileKiroRefresh(String, Int64, Int64, String, Bool, String, Bool)
   WorkspaceJoin(Int64)
   ProjectRenameMerge(Int64)
 }
@@ -1904,6 +1907,9 @@ pub fn cancel_async_admin_op(ctx : DaemonCtx, st : WholeRuntimeState, state : As
     AsyncAdminOpKind::ClaudeTokenProbe(pid) => {
       live_unwait_claude_probe(st, pid, state.sid)
     }
+    AsyncAdminOpKind::ProfileKiroRefresh(pid, _, _, _, _, _, _) => {
+      live_unwait_kiro_refresh(st, pid, state.sid)
+    }
     AsyncAdminOpKind::ProjectRenameMerge(op_num) => {
       detach_durable_project_op_waiter(st, op_num)
       return
@@ -2871,26 +2877,8 @@ fn complete_async_admin_op(
         }
         return Some(finish_idem_claim(st, state, station_api::json_ok(latest)))
       }
-      // Helper: preserve a recent valid (`state == "ok"` within `QUOTA_STANDS_MS`) quota on unanswered errors.
-      let preserve_if_stands = fn(q_new : base_codec::Json, detail : String) -> station_http::HttpResponse {
-        let prev_stands = match station_whole::load_profile_quota_sql(st.core.store, profile_id) {
-          Some(prev) => {
-            let is_ok = live_json_str_f(prev, "state") == Some("ok")
-            let prev_at = match base_codec::json_get(prev, "checkedAt") {
-              Some(base_codec::Json::Num(d, _)) => d.to_int64()
-              _ => 0L
-            }
-            is_ok && prev_at > 0L && (now_w - prev_at) < station_whole::ACCOUNTS_QUOTA_STANDS_MS
-          }
-          None => false
-        }
-        if !prev_stands {
-          match live_save_quota_or_err(st, profile_id, q_new, now_w, req_seq) {
-            Ok(_) => ()
-            Err(db_resp) => return db_resp
-          }
-        }
-        station_api::json_error(502, detail)
+      let preserve_if_stands = fn(_q_new : base_codec::Json, detail : String) -> station_http::HttpResponse {
+        live_kiro_preserve_if_stands(st, profile_id, detail, now_w, req_seq)
       }
 
       if is_refresh_step {
@@ -3063,6 +3051,9 @@ fn complete_async_admin_op(
                   }
                   _ => ()
                 }
+              }
+              if provider_kind == "kiro" && station_whole::kiro_is_token_rejected(status, text) {
+                return live_handle_kiro_token_rejected(ctx, st, state, profile_id, gen, req_seq, retried_refresh, include_resets, cred_path_opt, refresh_tok_opt, now_w, ops_lang)
               }
               let prov_name = if provider_kind == "claude" {
                 "Anthropic "
@@ -3534,7 +3525,7 @@ fn complete_async_admin_op(
       }
     }
 
-    AsyncAdminOpKind::WorkspaceJoin(_) | AsyncAdminOpKind::ProjectRenameMerge(_) | AsyncAdminOpKind::ClaudeTokenProbe(_) => {
+    AsyncAdminOpKind::WorkspaceJoin(_) | AsyncAdminOpKind::ProjectRenameMerge(_) | AsyncAdminOpKind::ClaudeTokenProbe(_) | AsyncAdminOpKind::ProfileKiroRefresh(_, _, _, _, _, _, _) => {
       station_api::json_error(500, "unexpected durable op completion on generic HTTP stream")
     }
   }
