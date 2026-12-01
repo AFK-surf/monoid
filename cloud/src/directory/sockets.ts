@@ -452,6 +452,7 @@ export class DirectorySockets {
       entries?: unknown;
       workspace?: unknown;
       genesis?: unknown;
+      root?: unknown;
       keep?: unknown;
       sub?: unknown;
       hashes?: unknown;
@@ -479,8 +480,8 @@ export class DirectorySockets {
     } else if (body.type === "person_lock.get") {
       const targetSub = typeof body.sub === "string" && body.sub.length > 0 && body.sub.length <= 200 ? body.sub : null;
       if (targetSub === null || !this.#host.stationSeesSub(station, targetSub, named ?? undefined)) return;
-      const entries = (await this.#db.env.ACCOUNTS.getByName(targetSub).personalLock()) as unknown as PersonalEntry[];
-      const head = personalHead(entries);
+      const root = typeof body.root === "string" && /^[0-9a-f]{64}$/.test(body.root) ? body.root : undefined;
+      const { head, entries } = (await this.#db.env.ACCOUNTS.getByName(targetSub).personalLockState(root)) as unknown as { head: ReturnType<typeof personalHead>; entries: PersonalEntry[] };
       const after = Number.isSafeInteger(body.after) ? (body.after as number) : -1;
       const out =
         typeof body.genesis === "string" && head !== null && head.genesis === body.genesis && after >= 0

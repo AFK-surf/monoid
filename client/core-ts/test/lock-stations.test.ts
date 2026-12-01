@@ -122,20 +122,19 @@ test("the lock is read of its stations, the devices that came with it; the cloud
   assert.ok(cloud.asked.some((a) => a.startsWith("GET /lock")));
 });
 
-test("an entry is brought to the stations and done once one took it: the cloud, down, is not waited on", async () => {
-  const { inner, st, cloud, run, r } = await setUp();
+test("an entry commits via Cloud CAS first (fail-closed when Cloud is down), then fast-path forwards to stations", async () => {
+  const { inner, st, cloud, run } = await setUp();
   await run(read(inner, "ws"));
   cloud.down = true;
+  await assert.rejects(run(new Lock(inner, "ws", "s1", null).append("member", { sub: "s3", email: "c@x.com", role: "member" })));
+  assert.equal(st.chain.length, 1, "station untouched when Cloud is down");
+  assert.equal(pendingHeld(inner, "ws").length, 0, "no offline pending entry created");
+  // Once Cloud is up, Cloud CAS commits first and fast-path forwards to the station immediately.
+  cloud.down = false;
   const done = await run(new Lock(inner, "ws", "s1", null).append("member", { sub: "s3", email: "c@x.com", role: "member" }));
   assert.equal((done as { head: Head }).head.seq, 1);
   assert.equal(st.chain.length, 2);
-  // Sent to the cloud as well, for those from before.
-  await r.host.time.pass(100);
   assert.ok(cloud.asked.includes("POST /lock"));
-  // No station answers the read before it is signed (one from before): the cloud is read, and, down, nothing is signed.
-  st.say.old = true;
-  await assert.rejects(run(new Lock(inner, "ws", "s1", null).append("member", { sub: "s4", email: "d@x.com", role: "member" })));
-  assert.equal(pendingHeld(inner, "ws").length, 0);
 });
 
 test("a station that tells its lock moved is read again", async () => {
@@ -460,26 +459,21 @@ test("a locked workspace's roster changes answer within the stations' wait and t
     assert.ok(r.host.nowMs() - t0 <= ASKED_MS + REREAD_WAIT_MS + 200, `${name} answered after ${r.host.nowMs() - t0} ms`);
     return answer;
   };
-  // Each entry pending (no station took it), after the head held, which none of them moves; the cloud not sent it.
-  const pends = async (name: string, params: Record<string, unknown>, kind: string, body: unknown) => {
+  // Each entry commits via Cloud CAS immediately (even with station silent), held locally, zero pending.
+  const commits = async (name: string, params: Record<string, unknown>, kind: string, body: unknown) => {
     const length = chain().length;
-    const head = held(inner, "ws")!.head!.hash;
+    const prevHash = held(inner, "ws")!.head!.hash;
     await timed(name, params);
-    assert.equal(chain().length, length, `${name}: the cloud not sent it`);
-    assert.equal(held(inner, "ws")!.head!.hash, head, `${name}: not held`);
-    const p = pendingHeld(inner, "ws").at(-1)!;
-    assert.deepEqual([p.state, p.entry.kind, p.entry.body, p.entry.prev], ["waiting", kind, body, head], name);
+    assert.equal(chain().length, length + 1, `${name}: committed to Cloud CAS`);
+    const e = held(inner, "ws")!.entries.at(-1)!;
+    assert.deepEqual([e.kind, e.body, e.prev], [kind, body, prevHash], name);
+    assert.equal(pendingHeld(inner, "ws").length, 0, `${name}: zero pending`);
   };
 
-  await pends("workspace.setRole", { member: "s2", role: "admin" }, "member", { sub: "s2", email: "b@x.com", role: "admin" });
-  assert.deepEqual(said, ["cloud PATCH"], "the lock's entry before the cloud's roster is asked, still (pending, not sent to the cloud)");
-  assert.ok(!cloud.asked.includes("POST /lock"), "the cloud not sent the lock's entry no station took");
-  await pends("workspace.addMembers", { role: "admin", emails: ["d@x.com"] }, "member", { sub: "pending:d@x.com", email: "", role: "admin" });
-  // Taken out again while their adding is pending: the adding dropped, nothing signed (it never took effect).
-  const before = pendingHeld(inner, "ws").length;
-  await timed("workspace.removeAdded", { email: "d@x.com" });
-  assert.equal(pendingHeld(inner, "ws").length, before - 1);
-  assert.ok(!pendingHeld(inner, "ws").some((p) => (p.entry.body as { sub?: string }).sub === "pending:d@x.com"));
+  await commits("workspace.setRole", { member: "s2", role: "admin" }, "member", { sub: "s2", email: "b@x.com", role: "admin" });
+  assert.deepEqual(said, ["lock", "cloud PATCH"], "the lock commits on Cloud CAS before the cloud roster is asked");
+  await commits("workspace.addMembers", { role: "admin", emails: ["d@x.com"] }, "member", { sub: "pending:d@x.com", email: "", role: "admin" });
+  await commits("workspace.removeAdded", { email: "d@x.com" }, "member.remove", { sub: "pending:d@x.com" });
   // The command pins the lock as its station last said it (it took none of the entries since): an entry of the chain.
   const enrolled = await timed("workspace.enroll", { name: "mini" });
   assert.ok(enrolled.command.endsWith(` --lock ${st.head().hash}`), enrolled.command);
@@ -489,9 +483,7 @@ test("a locked workspace's roster changes answer within the stations' wait and t
   const provision = await timed("workspace.createProvisionKey", { name: "fleet" });
   assert.deepEqual(provision, { id: "pk_1", workspace: "ws", name: "fleet", prefix: "sfpk_abcdefgh", key: "sfpk_key", lock: st.head().hash });
   assert.equal(st.chain.length, 1);
-  await pends("workspace.removeMember", { member: "s2" }, "member.remove", { sub: "s2" });
-  // Its one station taken out: the lock names none after that, which is the cloud's to keep from it on, as a lock that
-  // never named one is (a station gone for good is waited for by nothing), and held.
+  await commits("workspace.removeMember", { member: "s2" }, "member.remove", { sub: "s2" });
   const length = chain().length;
   await timed("workspace.removeStation", { station: A });
   assert.ok(chain().slice(length).some((e) => e.kind === "station.remove"), "the cloud keeps it");

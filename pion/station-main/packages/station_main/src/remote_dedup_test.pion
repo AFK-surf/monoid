@@ -1,0 +1,289 @@
+// Deterministic unit tests for `RemoteDedupController` and `RemoteManager::quiet_dedup_roots_by_workspace`
+// (zero C FFI dependency: injectable `RemoteDedupHooks` + in-memory `FsPort`).
+
+import "station_jobs"
+import "station_sys"
+
+fn make_dedup_mem_fs(lstat_calls : Array[Int]) -> station_jobs::FsPort {
+  let dirs : Map[String, Bool] = Map::new()
+  let files : Map[String, String] = Map::new()
+  let base = test_noop_fs()
+  station_jobs::FsPort::{
+    sep: "/",
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      lstat_calls[0] = lstat_calls[0] + 1
+      if dirs.contains(p) {
+        Some(station_jobs::FsStat::{ kind: "dir", size: 0L, executable: true, mode: 493, mtime_ms: 1000L, dev: 1L, ino: 1L })
+      } else if files.contains(p) {
+        Some(station_jobs::FsStat::{ kind: "file", size: 16L, executable: false, mode: 420, mtime_ms: 1000L, dev: 1L, ino: 2L })
+      } else {
+        None
+      }
+    },
+    lstat_err: base.lstat_err,
+    stat: base.stat,
+    read_dir: base.read_dir,
+    read_file: fn(p : String) -> Option[String] { files.get(p) },
+    read_bytes: base.read_bytes,
+    read_range: base.read_range,
+    write_file: fn(p : String, s : String) -> Bool { files.set(p, s); true },
+    write_bytes: base.write_bytes,
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, _a : Bool) -> Bool {
+      files.set(p, bytes_to_str_local(b, b.length()))
+      true
+    },
+    append_file: base.append_file,
+    truncate_in_place: base.truncate_in_place,
+    rename: fn(a : String, b : String) -> Bool {
+      match files.get(a) {
+        Some(v) => { files.set(b, v); files.remove(a) }
+        None => ()
+      }
+      true
+    },
+    remove_file: fn(p : String) -> Bool { files.remove(p); true },
+    rmdir: base.rmdir,
+    remove_dir_all: base.remove_dir_all,
+    mkdir_p: fn(p : String) -> Bool { dirs.set(p, true); true },
+    readlink: base.readlink,
+    realpath: base.realpath,
+    chmod: base.chmod,
+    clone_file: None,
+    exists: fn(p : String) -> Bool { dirs.contains(p) || files.contains(p) },
+    now_ms: base.now_ms,
+  }
+}
+
+fn make_dedup_test_env() -> (station_jobs::RemoteManager, Array[(Int64, String)], Array[String], RemoteDedupController, Array[Int]) {
+  let lstat_calls = [0]
+  let fs = make_dedup_mem_fs(lstat_calls)
+  let jobs = station_jobs::JobManager::new(
+    "/data",
+    fs,
+    test_noop_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let rm = station_jobs::RemoteManager::new("/data", fs, jobs, station_jobs::noop_remote_callbacks())
+  let launched : Array[(Int64, String)] = []
+  let cancelled : Array[String] = []
+  let ctrl = RemoteDedupController::new(RemoteDedupHooks::{
+    run_async: fn(ev : Int64, req : String) -> Bool {
+      launched.push((ev, req))
+      true
+    },
+    cancel: fn(key : String) -> Int {
+      cancelled.push(key)
+      1
+    },
+  })
+  (rm, launched, cancelled, ctrl, lstat_calls)
+}
+
+fn seed_idle_mirror(rm : station_jobs::RemoteManager, ws : String, peer : String, sess : String, key : String, dir : String, at_ms : Int64) -> Unit {
+  let req = station_jobs::RemotePrepareRequest::{
+    key: key,
+    workspace: ws,
+    source_station: peer,
+    source_session: sess,
+    name: key,
+    command: "echo ok",
+    mirror_name: Some(dir),
+    back_paths: [],
+    screen: false,
+    small: false,
+  }
+  let _ = rm.prepare_scoped(req, at_ms)
+}
+
+test "RemoteDedupController enforces quiet window, hard low disk preemption, RPC preemption, sticky unsupported, and multi-round convergence" {
+  let (rm, launched, cancelled, ctrl, _lstat_calls) = make_dedup_test_env()
+  let t0 = 1000000L
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k1", "/src/repo-a", t0)
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k2", "/src/repo-b", t0)
+
+  // Before 5-minute quiet window: nothing launched (and throttle deadline advances).
+  ctrl.on_sweep_or_pressure(rm, 100L, t0 + 60000L, false, fn() -> Bool { false })
+  assert(launched.length() == 0)
+
+  // After 5-minute quiet window + throttle elapsed: launches workspace batch with both roots.
+  let t_quiet = t0 + station_jobs::DEDUP_QUIET_MS + 1000L
+  ctrl.on_sweep_or_pressure(rm, 300200L, t_quiet, false, fn() -> Bool { false })
+  assert(launched.length() == 1)
+  assert(ctrl.inflight_ws == Some("ws-a"))
+
+  // Foreground task.start RPC for ws-a immediately cancels ws:ws-a without blocking.
+  ctrl.preempt_for_rpc_line("{\"workspace\":\"ws-a\",\"request\":{\"method\":\"task.start\"}}")
+  assert(cancelled.length() == 1 && cancelled[0] == "ws:ws-a")
+
+  // Hard low disk immediately cancels all in-flight dedup (absolute priority for #9655 deletion).
+  ctrl.on_sweep_or_pressure(rm, 300300L, t_quiet, true, fn() -> Bool { true })
+  assert(cancelled.length() == 2 && cancelled[1] == "")
+
+  // Simulate cancelled completion event: does not continue next round.
+  let logs : Array[String] = []
+  let handled = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":true,\"done\":false,\"cancelled\":true,\"extentsDedupedFiles\":0,\"extentsDedupedBytes\":0,\"matchedBytes\":0,\"skippedDiffers\":0}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(handled)
+  assert(ctrl.inflight_ws is None)
+  assert(launched.length() == 1)
+
+  // Multi-round convergence when done=false and station remains quiet & not low-disk.
+  ctrl.on_sweep_or_pressure(rm, 700000L, t_quiet + 400000L, false, fn() -> Bool { false })
+  assert(launched.length() == 2)
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":true,\"done\":false,\"cancelled\":false,\"extentsDedupedFiles\":1,\"extentsDedupedBytes\":65536,\"matchedBytes\":65536,\"skippedDiffers\":0}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(launched.length() == 3)
+
+  // Unsupported response (e.g. APFS / ext4) sticks `unsupported = true` and suppresses future scans.
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":false,\"reason\":\"apfs-inplace-unsupported\",\"done\":true}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(ctrl.unsupported)
+  ctrl.on_sweep_or_pressure(rm, 1200000L, t_quiet + 900000L, false, fn() -> Bool { false })
+  assert(launched.length() == 3)
+}
+
+test "RemoteDedupController throttles consecutive empty or warm ticks without rescanning lstat" {
+  let (rm, launched, _cancelled, ctrl, lstat_calls) = make_dedup_test_env()
+  let t0 = 1000000L
+  // Single warm mirror => 0 eligible workspace dedup groups.
+  seed_idle_mirror(rm, "ws-warm", "st1", "s1", "k1", "/src/repo-warm", t0)
+  let base_lstat = lstat_calls[0]
+  let low_calls = [0]
+  let is_low = fn() -> Bool {
+    low_calls[0] = low_calls[0] + 1
+    false
+  }
+
+  // First tick scans once and advances next_allowed_ms even with 0 eligible groups.
+  ctrl.on_sweep_or_pressure(rm, 1000L, t0 + 1000L, false, is_low)
+  let after_first_lstat = lstat_calls[0]
+  assert(after_first_lstat >= base_lstat)
+  assert(low_calls[0] == 1)
+  assert(launched.length() == 0)
+
+  // Next 10 consecutive ticks inside the 5-minute throttle window MUST do zero lstat and zero disk checks.
+  for i in 1..<11 {
+    ctrl.on_sweep_or_pressure(rm, 1000L + i.to_int64() * 1000L, t0 + 1000L + i.to_int64() * 1000L, false, is_low)
+  }
+  assert(lstat_calls[0] == after_first_lstat)
+  assert(low_calls[0] == 1)
+
+  // Once the 5-minute window elapses, scanning resumes.
+  ctrl.on_sweep_or_pressure(rm, 1000L + 300000L, t0 + 301000L, false, is_low)
+  assert(low_calls[0] == 2)
+}
+
+test "RemoteDedupController does not continue round when preempted after worker report before event delivery" {
+  let (rm, launched, cancelled, ctrl, _lstat_calls) = make_dedup_test_env()
+  let t0 = 1000000L
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k1", "/src/repo-a", t0)
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k2", "/src/repo-b", t0)
+  let t_quiet = t0 + station_jobs::DEDUP_QUIET_MS + 1000L
+
+  ctrl.on_sweep_or_pressure(rm, 1000L, t_quiet, false, fn() -> Bool { false })
+  assert(launched.length() == 1)
+
+  // Worker already finished round 1 with done=false, cancelled=false (queued in event channel),
+  // then foreground task.start arrives BEFORE controller consumes DedupDone.
+  ctrl.preempt_for_rpc_line("{\"workspace\":\"ws-a\",\"request\":{\"method\":\"task.start\"}}")
+  assert(cancelled.length() == 1)
+  assert(ctrl.inflight_preempted)
+
+  let logs : Array[String] = []
+  let handled = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":true,\"done\":false,\"cancelled\":false,\"extentsDedupedFiles\":0,\"extentsDedupedBytes\":0,\"matchedBytes\":0,\"skippedDiffers\":0}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(handled)
+  assert(ctrl.inflight_ws is None)
+  assert(!ctrl.inflight_preempted)
+  // MUST NOT launch round 2 from the stale non-cancelled report!
+  assert(launched.length() == 1)
+}
+
+test "RemoteDedupController recovers after transient probe error without locking unsupported" {
+  let (rm, launched, _cancelled, ctrl, _lstat_calls) = make_dedup_test_env()
+  let t0 = 1000000L
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k1", "/src/repo-a", t0)
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k2", "/src/repo-b", t0)
+  let t_quiet = t0 + station_jobs::DEDUP_QUIET_MS + 1000L
+
+  ctrl.on_sweep_or_pressure(rm, 1000L, t_quiet, false, fn() -> Bool { false })
+  assert(launched.length() == 1)
+
+  // Transient probe error reports supported=true, phase="error", done=true.
+  let logs : Array[String] = []
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":true,\"phase\":\"error\",\"reason\":\"probe write a failed: errno=28\",\"done\":true}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(!ctrl.unsupported)
+  assert(ctrl.inflight_ws is None)
+
+  // Next scheduled sweep retries cleanly instead of staying permanently disabled.
+  ctrl.on_sweep_or_pressure(rm, 400000L, t_quiet + 400000L, false, fn() -> Bool { false })
+  assert(launched.length() == 2)
+}
+
+test "RemoteDedupController skips volume-unsupported workspace A and continues to workspace B" {
+  let (rm, launched, _cancelled, ctrl, _lstat_calls) = make_dedup_test_env()
+  let t0 = 1000000L
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k1", "/src/a1", t0)
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k2", "/src/a2", t0)
+  seed_idle_mirror(rm, "ws-b", "st1", "s2", "k3", "/src/b1", t0)
+  seed_idle_mirror(rm, "ws-b", "st1", "s2", "k4", "/src/b2", t0)
+  let t_quiet = t0 + station_jobs::DEDUP_QUIET_MS + 1000L
+
+  ctrl.on_sweep_or_pressure(rm, 1000L, t_quiet, false, fn() -> Bool { false })
+  assert(launched.length() == 1)
+  let first_ws = match ctrl.inflight_ws { Some(w) => w; None => "" }
+  assert(first_ws == "ws-a" || first_ws == "ws-b")
+
+  // First workspace reports Linux volume-level fs-reflink-unsupported: MUST NOT lock global unsupported,
+  // and MUST immediately proceed to the second queued workspace.
+  let logs : Array[String] = []
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":false,\"reason\":\"fs-reflink-unsupported\",\"done\":true}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(!ctrl.unsupported)
+  assert(launched.length() == 2)
+  let second_ws = match ctrl.inflight_ws { Some(w) => w; None => "" }
+  assert(second_ws != "" && second_ws != first_ws)
+
+  // Platform-level apfs-inplace-unsupported DOES lock global unsupported.
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":false,\"reason\":\"apfs-inplace-unsupported\",\"done\":true}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(ctrl.unsupported)
+}

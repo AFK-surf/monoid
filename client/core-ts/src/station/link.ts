@@ -10,6 +10,7 @@ import type { SharedMarkKind } from "../db/chats.ts";
 import { record, recordInbound, recording, said, stationTag } from "../record.ts";
 import { Deferred, Effect, type Fiber } from "effect";
 import type { Inner } from "../core.ts";
+import { HEARD_FLUSH_MS } from "../data.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { encode } from "../ops.ts";
@@ -44,6 +45,8 @@ export const LONG_MISSES = 12;
 export const LINK_KEY = "link";
 /// Local epoch seconds of the last successful contact, kept beside the other observations of this station.
 export const LAST_SEEN = "lastSeen";
+/// Periodic SQLite cadence for `LAST_SEEN` while online (disconnect and shutdown flush immediately).
+export const LAST_SEEN_KEEP_MS = 10 * 60_000;
 /// Where cores before kept a station's last host sample (`host/<address>`): its memory keeps it now (memory.ts).
 export const HOST_KEY = "host";
 /// A job's log as its station said it, its last `lines` lines (the `jobLog` topic), in the link's memory, with the
@@ -361,7 +364,8 @@ export class Links {
   #noteContact(link: Link, atMs: number): void {
     const at = Math.floor(atMs / 1000);
     const last = link.memory.get(LAST_SEEN);
-    if (typeof last === "number" && last >= at) return;
+    // Overwrite even if `last > at` so a timestamp recorded under a fast clock recovers on the next contact.
+    if (last === at) return;
     link.memory.set(LAST_SEEN, at);
     if (link.state.state !== "online") this.#told.changed(link.address, "lastSeen");
   }
@@ -496,7 +500,7 @@ export class Links {
     const scoped = core.runner.child();
     const keeper: Keeper = {
       read: (key) => core.data.stationMemory(address, key),
-      write: (key, value) => core.data.keepStationMemory(address, key, value),
+      write: (key, value, soon) => core.data.keepStationMemory(address, key, value, soon ? HEARD_FLUSH_MS : undefined),
       bound: (prefix, most) => core.data.boundStationMemory(address, prefix, most),
       now: () => core.host.nowMs(),
       later: (ms, run) => void core.runner.fork(Effect.andThen(laterSleep(ms), Effect.sync(run)), scoped),
@@ -505,6 +509,7 @@ export class Links {
       keeper,
       [[LOG_KEY, LOGS_KEPT], [LINK_PREVIEW_KEY, LINK_PREVIEWS_KEPT], [FILE_PEEK_KEY, FILE_PEEKS_KEPT], [MESSAGE_PEEK_KEY, MESSAGE_PEEKS_KEPT], [CHAT_PEEK_KEY, CHAT_PEEKS_KEPT], [WORKLOAD_KEY, WORKLOADS_KEPT]],
       [PRESETS, LOG_KEY, WORKLOAD_KEY],
+      [[LAST_SEEN, LAST_SEEN_KEEP_MS]],
     );
     const link = new Link(address, addr, scoped, memory);
     this.#links.set(address, link);
