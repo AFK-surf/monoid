@@ -984,6 +984,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
   match self.state_opt {
     Some(st) => {
       copilot_recheck_recipients(ctx, st)
+      profile_share_reconcile_on_cloud_changed(ctx, st)
       replica_daemon_on_cloud_changed(st, host_shim::now_ms())
       // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
       let now_s = w_s.to_double()

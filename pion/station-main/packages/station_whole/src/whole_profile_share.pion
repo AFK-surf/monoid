@@ -33,7 +33,7 @@ fn is_copilot_scrubbed_env(k : String) -> Bool {
 pub fn portable_profile_json(p : base_codec::Json, moving~ : Bool = false) -> base_codec::Json {
   let rt = station_common::json_str_field(p, "runtime").unwrap_or("")
   let allow_keys = [
-    "name", "runtime", "access", "env", "model", "models", "backgroundOnMessage",
+    "name", "runtime", "access", "env", "model", "models", "disabledModels", "backgroundOnMessage",
     "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "priority",
   ]
   let out : Array[(String, base_codec::Json)] = []

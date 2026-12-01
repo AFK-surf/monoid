@@ -54,6 +54,7 @@ fn resolve_launch_policy_for_session(
   home_ws : String,
   data_dir : String,
   sep : String,
+  host_workspaces~ : Option[Map[String, Array[String]]] = None,
 ) -> Result[SessionLaunchPolicy, String] {
   let sess_ws = match row.ws {
     Some(w) if w.length() > 0 => w
@@ -86,6 +87,7 @@ fn resolve_launch_policy_for_session(
     discovered_models=station_whole::read_profile_status_models_from_db(sdb.db),
     allowed_models=station_whole::read_profile_status_allowed_from_db(sdb.db),
     profile_pinned=pinned,
+    host_workspaces=host_workspaces,
   )
 }
 

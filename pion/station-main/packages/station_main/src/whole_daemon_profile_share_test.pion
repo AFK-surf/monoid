@@ -213,3 +213,93 @@ test "F8 R3: roster unknown reached, withheld-only peer exclusion, persisted aut
     Ok(_) => panic("revoked allowAuto peer must be refused")
   }
 }
+
+test "F8 R4: host leaving workspace narrows borrowed selection/config, autoChats broadcasts allowAuto profiles, persist failure refuses RPC while keeping in-memory revocation, and disabledModels preserved" {
+  let sid = "sh-0123456789abcdef0123"
+  let self_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let host_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+  // 1. Astra P1-1: host_b leaves ws-b -> runner refuses borrowed profile in ws-b & reconcile narrows config
+  let borrowed_cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(sid)),
+        ("runtime", base_codec::json_str("claude")),
+        ("enabled", base_codec::json_bool(true)),
+        ("access", base_codec::json_obj([
+          ("kind", base_codec::json_str("anthropic-api")),
+          ("key", base_codec::json_str("sk-borrowed-key")),
+        ])),
+        ("share", base_codec::json_obj([
+          ("id", base_codec::json_str(sid)),
+          ("borrowed", base_codec::json_bool(true)),
+          ("host", base_codec::json_str(host_b)),
+          ("workspaces", base_codec::json_arr([base_codec::json_str("ws-a"), base_codec::json_str("ws-b")])),
+        ])),
+      ]),
+    ])),
+  ])
+  let hw : Map[String, Array[String]] = Map::new()
+  hw.set(host_b, ["ws-a"])
+  assert_true(
+    resolve_authorized_profile(borrowed_cfg, sid, station_drivers::RuntimeKind::Claude, "ws-b", "ws-home", "/data", "/", host_workspaces=Some(hw)).is_err(),
+    "runner must refuse borrowed profile in ws-b after host_b left ws-b",
+  )
+  assert_true(
+    resolve_authorized_profile(borrowed_cfg, sid, station_drivers::RuntimeKind::Claude, "ws-a", "ws-home", "/data", "/", host_workspaces=Some(hw)).is_ok(),
+    "runner must still allow borrowed profile in remaining common ws-a",
+  )
+  let (reconciled, changed) = pshare_reconcile_borrowed_workspaces(borrowed_cfg, hw)
+  assert_true(changed, "reconcile must detect narrowed workspaces")
+  let rec_s = base_codec::json_stringify(reconciled)
+  assert_true(rec_s.contains("\"ws-a\"") && !rec_s.contains("\"ws-b\""), "reconciled config must drop ws-b")
+
+  // 2. Astra P1-2: share.autoChats toggle plans changed (true) and gone (false) for hosted allowAuto profiles
+  let hosted_cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-auto")),
+        ("runtime", base_codec::json_str("claude")),
+        ("disabledModels", base_codec::json_arr([base_codec::json_str("claude-haiku-4-5")])),
+        ("share", base_codec::json_obj([
+          ("id", base_codec::json_str(sid)),
+          ("allow", base_codec::json_null()),
+          ("allowAuto", base_codec::json_bool(true)),
+        ])),
+      ]),
+    ])),
+  ])
+  let ms : Array[(String, Array[String])] = [("ws-home", [self_id, host_b])]
+  let ap_on : Map[String, Bool] = Map::new()
+  ap_on.set(host_b, true)
+  let ups_on = pshare_plan_auto_peer_updates(hosted_cfg, host_b, "ws-home", self_id, ms, ap_on)
+  assert_true(ups_on.length() == 1 && ups_on[0].0 == sid && ups_on[0].3 == true, "autoChats=true plans changed")
+  let ap_off : Map[String, Bool] = Map::new()
+  ap_off.set(host_b, false)
+  let ups_off = pshare_plan_auto_peer_updates(hosted_cfg, host_b, "ws-home", self_id, ms, ap_off)
+  assert_true(ups_off.length() == 1 && ups_off[0].0 == sid && ups_off[0].3 == false, "autoChats=false plans gone")
+
+  // 3. Astra P1-3: persist failure on autoChats and gone returns Err/false while keeping in-memory revocation
+  let fail_fs = station_jobs::FsPort::{
+    ..test_noop_fs(),
+    write_file_mode: fn(_p : String, _b : Bytes, _m : Int, _a : Bool) -> Bool { false },
+  }
+  assert_true(!pshare_persist_auto_peer(fail_fs, "/data", host_b, false), "failed persist must return false")
+  let gens : Map[String, Int64] = Map::new()
+  let g_before = pshare_bump_gen(gens, host_b, sid)
+  match pshare_apply_gone_with(gens, borrowed_cfg, host_b, sid, fn(_r : base_codec::Json) -> Result[Unit, String] { Err("disk full") }) {
+    Err(e) => assert_true(e == "disk full", "gone persist failure must return Err so host retries")
+    Ok(_) => panic("gone persist failure must not return Ok")
+  }
+  assert_true(!pshare_gen_matches(gens, host_b, sid, g_before), "in-memory revocation generation must still advance on persist failure")
+
+  // 4. Astra P2: portable_profile_json preserves disabledModels
+  let hosted_p = match base_codec::json_get(hosted_cfg, "profiles") {
+    Some(base_codec::Json::Arr(xs)) => xs[0]
+    _ => panic("missing profile")
+  }
+  assert_true(
+    base_codec::json_stringify(station_whole::portable_profile_json(hosted_p)).contains("disabledModels"),
+    "portable_profile_json must preserve disabledModels",
+  )
+}

@@ -542,6 +542,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
                   st.core.config.home_workspace,
                   self.data_dir,
                   self.sep,
+                  host_workspaces=pshare_current_host_workspaces(ctx),
                 ) {
                   Ok(pol) => (s, r, rk, pol)
                   Err(e) => {

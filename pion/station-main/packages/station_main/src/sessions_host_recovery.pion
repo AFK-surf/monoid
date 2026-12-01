@@ -327,6 +327,7 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
               st.core.config.home_workspace,
               self.data_dir,
               self.sep,
+              host_workspaces=pshare_current_host_workspaces(ctx),
             ) {
               Ok(policy) => {
                 let rid = station_drivers::runner_id(rt_kind, skey)
