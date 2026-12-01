@@ -73,10 +73,6 @@ pub fn BackoffState::new() -> BackoffState {
   BackoffState::{ next_ms: BACKOFF_MIN_MS, connected_at_ms: 0.to_int64() }
 }
 
-pub fn BackoffState::reset(self : BackoffState) -> Unit {
-  self.next_ms = BACKOFF_MIN_MS
-}
-
 pub fn BackoffState::on_connect_start(self : BackoffState, now_ms : Int64) -> Unit {
   self.connected_at_ms = now_ms
 }

@@ -3,22 +3,12 @@
 
 import "base_codec"
 import "jscase"
+import "station_common"
 
 pub struct SessionGitIdentity {
   pub email : String
   pub git_name : Option[String]
   pub git_email : Option[String]
-}
-
-fn str_has_whitespace_or_ctrl(s : String) -> Bool {
-  let b = s.to_bytes()
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    if c <= 32 || c == 127 {
-      return true
-    }
-  }
-  false
 }
 
 fn str_index_of_byte(s : String, needle : Int) -> Int {
@@ -29,17 +19,6 @@ fn str_index_of_byte(s : String, needle : Int) -> Int {
     }
   }
   -1
-}
-
-fn git_slice_bytes(s : String, start : Int, end : Int) -> String {
-  let b = s.to_bytes()
-  let lo = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
-  let hi = if end < lo { lo } else if end > b.length() { b.length() } else { end }
-  let sb = StringBuilder::new()
-  for i in lo..<hi {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
 }
 
 fn parse_nonneg_int(s : String) -> Int {
@@ -57,23 +36,6 @@ fn parse_nonneg_int(s : String) -> Int {
     n = n * 10 + (c - 48)
   }
   n
-}
-
-/// Normalize a workspace member email (`trim` + `lower`); `None` for invalid or non-email identifiers.
-pub fn normalize_member_email(raw : String) -> Option[String] {
-  let cleaned = jscase::lower(jscase::trim(raw))
-  if cleaned.length() == 0 || str_has_whitespace_or_ctrl(cleaned) {
-    return None
-  }
-  let at = str_index_of_byte(cleaned, 64)
-  if at <= 0 || at >= cleaned.length() - 1 {
-    return None
-  }
-  let rest = git_slice_bytes(cleaned, at + 1, cleaned.length())
-  if str_index_of_byte(rest, 64) >= 0 || str_index_of_byte(rest, 46) <= 0 {
-    return None
-  }
-  Some(cleaned)
 }
 
 /// Append `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` entries onto `env`, preserving any existing `GIT_CONFIG_COUNT`.

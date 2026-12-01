@@ -45,6 +45,7 @@ export const LOCK_SHAPES: Record<string, Shape> = {
     ["version", opt("String")],
     ["online", "bool"],
     ["protected", "bool", { doc: "The lock names it: it holds the lock." }],
+    ["tooOld", opt("bool"), { doc: "Unprotected and running a version too old to join this workspace's safe mode until updated." }],
     ["emoji", opt("String"), { doc: "As StationView's." }],
     ["icon", opt("String"), { doc: "As StationView's." }],
   ], { doc: "A station of the workspace and whether the lock protects it." }),

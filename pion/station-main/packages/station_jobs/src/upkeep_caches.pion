@@ -365,18 +365,7 @@ pub struct DedicatedMbcCursor {
 }
 
 fn is_lower_hex_exact(s : String, expected_len : Int) -> Bool {
-  let raw = s.to_bytes()
-  if raw.length() != expected_len {
-    return false
-  }
-  for i in 0..<raw.length() {
-    let c = raw[i].to_int() & 0xFF
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-    if !ok {
-      return false
-    }
-  }
-  true
+  station_common::is_lower_hex_len(s, expected_len)
 }
 
 fn uid_matches_port(ports : DedicatedCachePorts, path : String, expected_uid : Int) -> Bool {

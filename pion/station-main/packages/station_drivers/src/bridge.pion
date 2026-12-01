@@ -1,3 +1,4 @@
+import "station_common"
 // Bridge wire-protocol encoders and SDK/token/session-path helpers for
 // `cursor`, `copilot`, `dsh`, and `pi` — 1:1 aligned with:
 //   - `station/src/agents/cursor.ts` + `station/assets/agents/cursor-bridge.mjs`
@@ -34,7 +35,7 @@ pub fn copilot_sdk_candidates(data_dir : String, sep : String) -> Array[String] 
 /// Parses `<profile.home>/cursor/auth.json` and extracts non-empty `apiKey` (`cursor.ts:82-89`).
 pub fn parse_cursor_auth_key(auth_json_text : String) -> Option[String] {
   match json_parse_opt(auth_json_text) {
-    Some(v) => match json_get_str(v, "apiKey") {
+    Some(v) => match station_common::json_str_field(v, "apiKey") {
       Some(k) => if k != "" { Some(k) } else { None }
       None => None
     }
@@ -47,13 +48,13 @@ pub fn parse_cursor_auth_key(auth_json_text : String) -> Option[String] {
 /// 2. `profile.env` `COPILOT_GITHUB_TOKEN` (non-empty)
 /// 3. `<profile.home>/copilot/github-token` file content (non-empty)
 pub fn resolve_copilot_token(profile : Profile, kept_token_file : Option[String]) -> Option[String] {
-  let key = str_trim(profile.access_key)
-  if str_starts_with(key, "gho_") || str_starts_with(key, "ghu_") || str_starts_with(key, "github_pat_") {
+  let key = station_common::trim_ascii(profile.access_key)
+  if station_common::str_has_prefix(key, "gho_") || station_common::str_has_prefix(key, "ghu_") || station_common::str_has_prefix(key, "github_pat_") {
     return Some(key)
   }
   match env_get(profile.env, "COPILOT_GITHUB_TOKEN") {
     Some(v) => {
-      let t = str_trim(v)
+      let t = station_common::trim_ascii(v)
       if t != "" {
         return Some(t)
       }
@@ -62,7 +63,7 @@ pub fn resolve_copilot_token(profile : Profile, kept_token_file : Option[String]
   }
   match kept_token_file {
     Some(raw) => {
-      let t = str_trim(raw)
+      let t = station_common::trim_ascii(raw)
       if t != "" {
         Some(t)
       } else {
@@ -114,7 +115,7 @@ pub fn pi_instructions_file_path(profile_home : String, key : String, sep : Stri
 /// Reasoning effort mapping for DSH `pi-ai` routes (`dsh.ts:61`).
 pub fn dsh_pi_effort(effort : Option[String]) -> Option[String] {
   match effort {
-    Some(e) => if arr_contains_str(["minimal", "low", "medium", "high", "xhigh", "max"], e) { Some(e) } else { None }
+    Some(e) => if station_common::str_array_contains(["minimal", "low", "medium", "high", "xhigh", "max"], e) { Some(e) } else { None }
     None => None
   }
 }
@@ -138,23 +139,23 @@ pub fn dsh_deepseek_effort(effort : Option[String]) -> Option[String] {
 /// Heuristic aligned with `station/src/accounts/models.ts` `seesImages`: most modern vision-capable
 /// model families accept image inputs; pure text-only DeepSeek chat/reasoner models do not.
 pub fn model_sees_images(model : String) -> Bool {
-  let lower = ascii_lower(str_trim(model))
+  let lower = station_common::ascii_lower(station_common::trim_ascii(model))
   if lower == "" {
     return false
   }
-  if str_contains(lower, "claude")
-  || str_contains(lower, "gpt-4")
-  || str_contains(lower, "gpt-5")
-  || str_contains(lower, "gpt-6")
-  || str_contains(lower, "o3")
-  || str_contains(lower, "o4")
-  || str_contains(lower, "gemini")
-  || str_contains(lower, "grok")
-  || str_contains(lower, "qwen-vl")
-  || str_contains(lower, "qwen2.5-vl")
-  || str_contains(lower, "qwen3-vl")
-  || str_contains(lower, "kimi-k2.5")
-  || str_contains(lower, "pixtral") {
+  if station_common::str_contains(lower, "claude")
+  || station_common::str_contains(lower, "gpt-4")
+  || station_common::str_contains(lower, "gpt-5")
+  || station_common::str_contains(lower, "gpt-6")
+  || station_common::str_contains(lower, "o3")
+  || station_common::str_contains(lower, "o4")
+  || station_common::str_contains(lower, "gemini")
+  || station_common::str_contains(lower, "grok")
+  || station_common::str_contains(lower, "qwen-vl")
+  || station_common::str_contains(lower, "qwen2.5-vl")
+  || station_common::str_contains(lower, "qwen3-vl")
+  || station_common::str_contains(lower, "kimi-k2.5")
+  || station_common::str_contains(lower, "pixtral") {
     true
   } else {
     false
@@ -167,8 +168,8 @@ pub fn model_sees_images(model : String) -> Bool {
 
 fn encode_bridge_open_frame(setup_json : String) -> String {
   let entries : Array[(String, base_codec::Json)] = [
-    ("id", json_str("open")),
-    ("op", json_str("open")),
+    ("id", base_codec::json_str("open")),
+    ("op", base_codec::json_str("open")),
   ]
   match json_parse_opt(setup_json) {
     Some(base_codec::Json::Obj(fields)) => {
@@ -181,7 +182,7 @@ fn encode_bridge_open_frame(setup_json : String) -> String {
     }
     _ => ()
   }
-  json_stringify(json_obj(entries)) + "\n"
+  base_codec::json_stringify(base_codec::json_obj(entries)) + "\n"
 }
 
 /// Cursor `open` handshake frame (`cursor.ts:176-183`).
@@ -192,34 +193,34 @@ pub fn encode_cursor_open(setup_json : String) -> String {
 /// Cursor `prompt` frame (`cursor.ts:238`).
 pub fn encode_cursor_prompt(seq : Int, text : String, model : Option[String]) -> String {
   let entries : Array[(String, base_codec::Json)] = [
-    ("id", json_str("prompt:" + seq.to_string())),
-    ("op", json_str("prompt")),
-    ("text", json_str(text)),
+    ("id", base_codec::json_str("prompt:" + seq.to_string())),
+    ("op", base_codec::json_str("prompt")),
+    ("text", base_codec::json_str(text)),
   ]
   match model {
-    Some(m) => if m != "" { entries.push(("model", json_str(m))) }
+    Some(m) => if m != "" { entries.push(("model", base_codec::json_str(m))) }
     None => ()
   }
-  json_stringify(json_obj(entries)) + "\n"
+  base_codec::json_stringify(base_codec::json_obj(entries)) + "\n"
 }
 
 /// Cursor `steer` frame (`cursor.ts:246`).
 pub fn encode_cursor_steer(seq : Int, text : String) -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str("steer:" + seq.to_string())),
-      ("op", json_str("steer")),
-      ("text", json_str(text)),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("steer:" + seq.to_string())),
+      ("op", base_codec::json_str("steer")),
+      ("text", base_codec::json_str(text)),
     ]),
   ) + "\n"
 }
 
 /// Cursor `cancel` frame (`cursor.ts:265`).
 pub fn encode_cursor_cancel(seq : Int) -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str("cancel:" + seq.to_string())),
-      ("op", json_str("cancel")),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("cancel:" + seq.to_string())),
+      ("op", base_codec::json_str("cancel")),
     ]),
   ) + "\n"
 }
@@ -246,10 +247,10 @@ pub fn encode_copilot_cancel(seq : Int) -> String {
 
 /// Copilot `compact` frame (`copilot.ts:349`).
 pub fn encode_copilot_compact(req_id : String) -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str(req_id)),
-      ("op", json_str("compact")),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str(req_id)),
+      ("op", base_codec::json_str("compact")),
     ]),
   ) + "\n"
 }
@@ -261,74 +262,74 @@ pub fn encode_dsh_open(setup_json : String) -> String {
 
 /// DeepSeek Harness `prompt` frame (`dsh.ts:328`).
 pub fn encode_dsh_prompt(seq : Int, text : String) -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str("prompt:" + seq.to_string())),
-      ("op", json_str("prompt")),
-      ("text", json_str(text)),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("prompt:" + seq.to_string())),
+      ("op", base_codec::json_str("prompt")),
+      ("text", base_codec::json_str(text)),
     ]),
   ) + "\n"
 }
 
 /// DeepSeek Harness `steer` frame (`dsh.ts:334`).
 pub fn encode_dsh_steer(seq : Int, text : String) -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str("steer:" + seq.to_string())),
-      ("op", json_str("steer")),
-      ("text", json_str(text)),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("steer:" + seq.to_string())),
+      ("op", base_codec::json_str("steer")),
+      ("text", base_codec::json_str(text)),
     ]),
   ) + "\n"
 }
 
 /// DeepSeek Harness `cancel` frame (`dsh.ts:340`).
 pub fn encode_dsh_cancel(seq : Int) -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str("cancel:" + seq.to_string())),
-      ("op", json_str("cancel")),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("cancel:" + seq.to_string())),
+      ("op", base_codec::json_str("cancel")),
     ]),
   ) + "\n"
 }
 
 /// Pi `get_state` open handshake frame (`pi.ts:184`).
 pub fn encode_pi_open() -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str("open")),
-      ("type", json_str("get_state")),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("open")),
+      ("type", base_codec::json_str("get_state")),
     ]),
   ) + "\n"
 }
 
 /// Pi `prompt` frame (`pi.ts:252`, uses `"message"` field).
 pub fn encode_pi_prompt(seq : Int, text : String) -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str("prompt:" + seq.to_string())),
-      ("type", json_str("prompt")),
-      ("message", json_str(text)),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("prompt:" + seq.to_string())),
+      ("type", base_codec::json_str("prompt")),
+      ("message", base_codec::json_str(text)),
     ]),
   ) + "\n"
 }
 
 /// Pi `steer` frame (`pi.ts:258`, uses `"message"` field).
 pub fn encode_pi_steer(seq : Int, text : String) -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str("steer:" + seq.to_string())),
-      ("type", json_str("steer")),
-      ("message", json_str(text)),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("steer:" + seq.to_string())),
+      ("type", base_codec::json_str("steer")),
+      ("message", base_codec::json_str(text)),
     ]),
   ) + "\n"
 }
 
 /// Pi `abort` cancel frame (`pi.ts:264`).
 pub fn encode_pi_cancel(seq : Int) -> String {
-  json_stringify(
-    json_obj([
-      ("id", json_str("abort:" + seq.to_string())),
-      ("type", json_str("abort")),
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("abort:" + seq.to_string())),
+      ("type", base_codec::json_str("abort")),
     ]),
   ) + "\n"
 }
@@ -338,18 +339,18 @@ pub fn encode_pi_cancel(seq : Int) -> String {
 /// missing binary/SDK, unmounted station tools, not signed in, network/auth/refused/
 /// blocked/rate_limit/overloaded), so the persisted `runtime_session_id` MUST NOT be cleared.
 pub fn is_non_session_open_error(err_msg : String) -> Bool {
-  let lower = ascii_lower(err_msg)
-  if str_contains(lower, "timed out")
-  || str_contains(lower, "did not start within")
-  || str_contains(lower, "did not open the agent in time")
-  || str_contains(lower, "did not open the session in time")
-  || str_contains(lower, "did not open the session")
-  || str_contains(lower, "did not answer")
-  || str_contains(lower, "not installed")
-  || str_contains(lower, "not signed in")
-  || str_contains(lower, "mount station tools")
-  || str_contains(lower, "cannot borrow")
-  || str_contains(lower, "stopped while borrowing") {
+  let lower = station_common::ascii_lower(err_msg)
+  if station_common::str_contains(lower, "timed out")
+  || station_common::str_contains(lower, "did not start within")
+  || station_common::str_contains(lower, "did not open the agent in time")
+  || station_common::str_contains(lower, "did not open the session in time")
+  || station_common::str_contains(lower, "did not open the session")
+  || station_common::str_contains(lower, "did not answer")
+  || station_common::str_contains(lower, "not installed")
+  || station_common::str_contains(lower, "not signed in")
+  || station_common::str_contains(lower, "mount station tools")
+  || station_common::str_contains(lower, "cannot borrow")
+  || station_common::str_contains(lower, "stopped while borrowing") {
     return true
   }
   match failure_of(err_msg, FailureWords::empty()) {

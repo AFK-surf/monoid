@@ -1015,3 +1015,13 @@ test "a3b: disjoint memory watch event_id segment [19 << 32, 20 << 32)" {
   ms_assert(!is_memory_watch_event_id(MEMORY_WATCH_EV_BASE - 1L), "below base excluded")
   ms_assert(!is_memory_watch_event_id(MEMORY_WATCH_EV_END), "end excluded")
 }
+
+// Test-only getters moved out of `whole_daemon_memory_sync.pion`.
+
+fn WholeMemorySyncManager::watched_dir_count(self : WholeMemorySyncManager) -> Int {
+  self.watches_by_rel.length()
+}
+
+fn WholeMemorySyncManager::inflight_count(self : WholeMemorySyncManager) -> Int {
+  self.going.length()
+}

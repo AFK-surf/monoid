@@ -2664,3 +2664,9 @@ test "R10 RED: generic ask_peer_rpc settles legacy {ok:{...}} and {ok:true} via 
     None => rsec_assert(false, "R10-3: strict rig_outbox {ok:true} must settle")
   }
 }
+
+// Test-only wrapper moved out of `daemon_core_ctx.pion`.
+
+fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
+  parse_peer_ask_outcome_inner(reply_str, false)
+}

@@ -198,7 +198,7 @@ fn r8_kept_sends_flow(tmp_dir : String, sdb : station_store::Store) -> Result[Un
     }
   }
   let writes = [0]
-  let stub = station_api::ApiHost::stub()
+  let stub = test_api_host_stub()
   let host = station_api::ApiHost::{
     ..stub,
     call: fn(op : String, _r : station_api::ApiRequest, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
@@ -213,7 +213,7 @@ fn r8_kept_sends_flow(tmp_dir : String, sdb : station_store::Store) -> Result[Un
       }
     },
   }
-  let viewer = station_api::Viewer::member("lin@example.com", "ws-1")
+  let viewer = test_viewer_member("lin@example.com", "ws-1")
   let send = fn(api : station_api::AdminApi, now : Int64) -> Result[station_http::HttpResponse, String] {
     let (path, qraw, q) = station_http::parse_request_target("/threads/5/messages")
     let req = station_http::HttpRequest::{
@@ -235,7 +235,7 @@ fn r8_kept_sends_flow(tmp_dir : String, sdb : station_store::Store) -> Result[Un
     }
   }
   // The first station: written once.
-  let api1 = station_api::AdminApi::new(host, station_api::SeenStore::empty(), "0.1.9000")
+  let api1 = station_api::AdminApi::new(host, test_seen_store_empty(), "0.1.9000")
   let first = match send(api1, 1700000000000L) {
     Ok(r) => r
     Err(e) => return Err(e)
@@ -272,7 +272,7 @@ fn r8_kept_sends_flow(tmp_dir : String, sdb : station_store::Store) -> Result[Un
     return Err("write handover.json failed")
   }
   // The successor, in takeover order: the kept sends first, then the snapshot (over its cap: set aside).
-  let api2 = station_api::AdminApi::new(host, station_api::SeenStore::empty(), "0.1.9000")
+  let api2 = station_api::AdminApi::new(host, test_seen_store_empty(), "0.1.9000")
   let records = match station_main::take_up_kept_sends_file(run_dir, station_main::KEPT_SENDS_MAX_BYTES) {
     Ok(r) => r
     Err(e) => return Err(e)
@@ -299,7 +299,7 @@ fn r8_kept_sends_flow(tmp_dir : String, sdb : station_store::Store) -> Result[Un
     return Err("retry wrote again: writes " + writes[0].to_string() + ", rows " + rows().to_string())
   }
   // Control: a successor without the kept sends writes the same retry a second time.
-  let api3 = station_api::AdminApi::new(host, station_api::SeenStore::empty(), "0.1.9000")
+  let api3 = station_api::AdminApi::new(host, test_seen_store_empty(), "0.1.9000")
   match send(api3, 1700000006000L) {
     Ok(r) if r.status == 200 && rows() == 2 => ()
     _ => return Err("control: a station without the kept sends did not write again")
@@ -940,4 +940,67 @@ fn smoke_mesh_directory_sqlite() -> Result[Unit, String] {
   }
   st.close()
   Ok(())
+}
+
+// Test-only station_api stubs moved out of production `station_api/src/{routes,request,seen}.pion`.
+
+fn test_api_host_stub() -> station_api::ApiHost {
+  station_api::ApiHost::{
+    read_op: fn(op : String, _r : station_api::ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("op", base_codec::json_str(op)), ("args", args)]))
+    },
+    read_later: fn(_op : String, _r : station_api::ApiRequest, _args : base_codec::Json) -> Option[station_api::RouteResult] { None },
+    call: fn(op : String, _r : station_api::ApiRequest, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      let p_arr : Array[base_codec::Json] = []
+      let mut i = 0
+      while i < params.length() {
+        p_arr.push(base_codec::json_str(params[i]))
+        i = i + 1
+      }
+      Ok(base_codec::json_obj([
+        ("op", base_codec::json_str(op)),
+        ("params", base_codec::json_arr(p_arr)),
+        ("body", body),
+      ]))
+    },
+    overview: fn(viewer : station_api::Viewer, lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(station_api::build_overview(station_api::OverviewInput::minimal(), viewer, lang))
+    },
+    host_sample: fn(_lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("hostname", base_codec::json_str("station"))]))
+    },
+    search: fn(_q : String, _asker : station_api::SearchAsker, _kinds : Array[String], _limit : Int, _offset : Int, _archived : Bool) -> Result[station_api::SearchResult, station_api::ApiError] {
+      Ok(station_api::SearchResult::{ groups: [], building: false })
+    },
+    events: None,
+    usage_reading_all: fn() -> Bool { false },
+    session_exists: fn(_k : String) -> Bool { true },
+    held_sessions: fn() -> Array[String] { [] },
+    dev_enabled: false,
+  }
+}
+
+fn test_viewer_member(email : String, workspace : String) -> station_api::Viewer {
+  station_api::Viewer::{
+    email: email,
+    sub: email,
+    name: email,
+    workspace: workspace,
+    home: true,
+    role: "member",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn test_seen_store_empty() -> station_api::SeenStore {
+  station_api::SeenStore::{
+    session_exists: fn(_k : String) -> Bool { false },
+    session_ws: fn(_k : String) -> Option[Option[String]] { None },
+    thread_exists: fn(_id : Int) -> Bool { false },
+    thread_sessions: fn(_id : Int) -> Array[String] { [] },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
+  }
 }
