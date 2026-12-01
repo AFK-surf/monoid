@@ -35,32 +35,26 @@ pub fn sync_locks_between(
   Ok((pushed, pulled))
 }
 
-// Encode a LockStateReply to canonical JSON using codecgen.
 pub fn encode_lock_reply(reply : LockStateReply) -> String {
   reply.to_json()
 }
 
-// Decode a LockStateReply from JSON using codecgen.
 pub fn decode_lock_reply(raw : String) -> Result[LockStateReply, String] {
   LockStateReply::from_json(raw)
 }
 
-// Encode an XShareGrant to canonical JSON using codecgen.
 pub fn encode_xshare_grant(grant : XShareGrant) -> String {
   grant.to_json()
 }
 
-// Decode an XShareGrant from JSON using codecgen.
 pub fn decode_xshare_grant(raw : String) -> Result[XShareGrant, String] {
   XShareGrant::from_json(raw)
 }
 
-// Encode a FileChunkMsg to canonical JSON using codecgen.
 pub fn encode_file_chunk(msg : FileChunkMsg) -> String {
   msg.to_json()
 }
 
-// Decode a FileChunkMsg from JSON using codecgen.
 pub fn decode_file_chunk(raw : String) -> Result[FileChunkMsg, String] {
   FileChunkMsg::from_json(raw)
 }
@@ -71,12 +65,16 @@ pub fn enroll_join_via_mesh(mesh : MeshHandle, req : EnrollJoinRequest) -> Resul
 }
 
 // Serve a `/peer/<station>/<port>/<path>` HTTP proxy listener on 127.0.0.1:0.
+// Every accepted connection validates Host/Origin, reads head non-blockingly under CancelToken,
+// authorizes via MeshHandle, and dials the remote peer via `dialer`.
 pub fn serve_peer_proxy(
   w : World,
   mesh : MeshHandle,
+  dialer : PeerDialer,
   token : host_runtime::CancelToken,
   preferred_ws : Option[String],
-  timeout_ms : Int,
+  head_timeout_ms : Int,
+  io_timeout_ms : Int,
   ready_port : Channel[Int],
 ) -> Result[Unit, String] {
   let listen_fd = tcp_listen(w, "127.0.0.1", 0)
@@ -121,7 +119,7 @@ pub fn serve_peer_proxy(
                 break
               }
               spawn(s, fn() -> Unit {
-                let _ = proxy_peer_http_conn(w, mesh, token, client_fd, preferred_ws, timeout_ms)
+                let _ = proxy_peer_http_conn(w, mesh, dialer, token, client_fd, port, preferred_ws, head_timeout_ms, io_timeout_ms)
               })
             }
           }

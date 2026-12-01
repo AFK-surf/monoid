@@ -18,11 +18,8 @@ pub struct WorkspaceRoster {
 pub struct LockEntry {
   pub seq : Int64
   pub hash : String
-  // @json(omit_none = true)
-  pub prev : Option[String]
-  pub genesis : String
-  pub kind : String
-  pub payload : String
+  // Canonical signed lock entry JSON verified by pion/rules/packages/lock (`lock_chain`).
+  pub raw_json : String
 }
 
 // Unified reply for lock.head, lock.kept, lock.get, lock.put, and lock.offer.

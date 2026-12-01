@@ -288,13 +288,7 @@ pub fn LockEntry::to_json_value(self : LockEntry) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
   _fields.push(("seq", base_codec::json_int64(self.seq)))
   _fields.push(("hash", base_codec::json_str(self.hash)))
-  match self.prev {
-    Some(_v) => _fields.push(("prev", base_codec::json_str(_v)))
-    None => ()
-  }
-  _fields.push(("genesis", base_codec::json_str(self.genesis)))
-  _fields.push(("kind", base_codec::json_str(self.kind)))
-  _fields.push(("payload", base_codec::json_str(self.payload)))
+  _fields.push(("rawJson", base_codec::json_str(self.raw_json)))
   base_codec::json_obj(_fields)
 }
 
@@ -323,35 +317,10 @@ fn LockEntry::_from_json_at(v : base_codec::Json, path : String) -> Result[LockE
       Err(e) => return Err(e)
     }
   }
-  let f_prev = match base_codec::json_obj_get(_fs, "prev") {
-    None => None
-    Some(base_codec::Json::Null) => None
+  let f_raw_json = match base_codec::json_obj_get(_fs, "rawJson") {
+    None => return Err(path + "." + "rawJson" + ": missing required field")
     Some(_raw) =>
-    match _cg_str(_raw, path + "." + "prev") {
-      Ok(_x) => Some(_x)
-      Err(e) => return Err(e)
-    }
-  }
-  let f_genesis = match base_codec::json_obj_get(_fs, "genesis") {
-    None => return Err(path + "." + "genesis" + ": missing required field")
-    Some(_raw) =>
-    match _cg_str(_raw, path + "." + "genesis") {
-      Ok(_x) => _x
-      Err(e) => return Err(e)
-    }
-  }
-  let f_kind = match base_codec::json_obj_get(_fs, "kind") {
-    None => return Err(path + "." + "kind" + ": missing required field")
-    Some(_raw) =>
-    match _cg_str(_raw, path + "." + "kind") {
-      Ok(_x) => _x
-      Err(e) => return Err(e)
-    }
-  }
-  let f_payload = match base_codec::json_obj_get(_fs, "payload") {
-    None => return Err(path + "." + "payload" + ": missing required field")
-    Some(_raw) =>
-    match _cg_str(_raw, path + "." + "payload") {
+    match _cg_str(_raw, path + "." + "rawJson") {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }
@@ -359,10 +328,7 @@ fn LockEntry::_from_json_at(v : base_codec::Json, path : String) -> Result[LockE
   Ok(LockEntry::{
     seq: f_seq,
     hash: f_hash,
-    prev: f_prev,
-    genesis: f_genesis,
-    kind: f_kind,
-    payload: f_payload,
+    raw_json: f_raw_json,
   })
 }
 

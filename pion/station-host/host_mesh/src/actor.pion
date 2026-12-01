@@ -3,28 +3,25 @@ import "net"
 
 pub struct MeshConfig {
   pub self_id : String
-  pub files_root : String
-  pub max_file_bytes : Int64
   pub mailbox_capacity : Int
 }
 
-pub fn MeshConfig::default(self_id : String, files_root : String) -> MeshConfig {
+pub fn MeshConfig::default(self_id : String) -> MeshConfig {
   MeshConfig::{
     self_id: self_id,
-    files_root: files_root,
-    max_file_bytes: MAX_STATION_FILE_BYTES,
     mailbox_capacity: 128,
   }
 }
 
 // All MeshCmd payloads are strictly Send (scalars or codecgen JSON strings) so
 // MeshHandle is Send and shareable across any number of OS threads without locks.
+// Zero disk I/O runs inside the serial MeshActor thread.
 pub enum MeshCmd {
   JoinWorkspace(String, String, Channel[Result[String, String]])
   LeaveWorkspace(String, Channel[Bool])
-  EnrollJoin(String, String, String, Option[String], Option[String], Option[String], Option[String], Option[String], Option[String], String, String, Channel[Result[EnrollJoinResult, (Int, String)]])
+  EnrollJoin(String, String, String, Bool, Option[String], Option[String], Option[String], Option[String], Option[String], Option[String], String, String, Channel[Result[EnrollJoinResult, (Int, String)]])
   SetPeersCurrent(Bool, Channel[Unit])
-  AuthorizePeer(String, String, Channel[Result[PeerInfo, (Int, String)]])
+  AuthorizePeer(String, String, Bool, Channel[Result[PeerInfo, (Int, String)]])
   ResolvePeer(String, Option[String], Channel[Result[(String, String), (Int, String)]])
   LockKept(String, Channel[Result[String, (Int, String)]])
   LockGetHashes(String, String, Channel[Result[String, (Int, String)]])
@@ -36,8 +33,6 @@ pub enum MeshCmd {
   XShareAuthorize(String, String, String, String, Bool, Int64, Channel[Result[String, (Int, String)]])
   XShareRecordReply(String, String, Int64, Channel[Unit])
   XShareCanReply(String, String, Int64, Channel[Bool])
-  FilePutChunk(String, Channel[Result[(Int64, Bool), (Int, String)]])
-  FileGetChunk(String, String, String, Int64, Int, Channel[Result[String, (Int, String)]])
   RegisterForward(PeerForwardSpec, Channel[Result[PeerForwardSpec, (Int, String)]])
   UnregisterForward(String, Channel[Bool])
   GetForward(String, Channel[Option[PeerForwardSpec]])
@@ -46,12 +41,17 @@ pub enum MeshCmd {
 
 pub struct MeshHandle {
   box : host_runtime::Mailbox[MeshCmd]
+  stopped : AtomicInt
   pub token : host_runtime::CancelToken
 }
 
+pub fn MeshHandle::is_stopped(self : MeshHandle) -> Bool {
+  self.stopped.load() != 0
+}
+
 fn[R] MeshHandle::ask(self : MeshHandle, cmd : MeshCmd, reply : Channel[R]) -> Result[R, String] {
-  if host_runtime::cancelled(self.token) {
-    return Err("mesh actor cancelled")
+  if self.is_stopped() || host_runtime::cancelled(self.token) {
+    return Err("mesh actor stopped")
   }
   if !self.box.send(move cmd) {
     return Err("mesh actor stopped")
@@ -112,6 +112,7 @@ pub fn MeshHandle::enroll_join(self : MeshHandle, req : EnrollJoinRequest) -> Re
     req.workspace,
     req.workspace_name,
     req.station_name,
+    req.at_machine,
     req.lock_hash,
     req.expected_workspace,
     req.new_home,
@@ -135,7 +136,15 @@ pub fn MeshHandle::set_peers_current(self : MeshHandle, current : Bool) -> Resul
 
 pub fn MeshHandle::authorize_peer(self : MeshHandle, peer_id : String, workspace : String) -> Result[PeerInfo, (Int, String)] {
   let reply : Channel[Result[PeerInfo, (Int, String)]] = Channel::new(1)
-  match self.ask(MeshCmd::AuthorizePeer(peer_id, workspace, reply), reply) {
+  match self.ask(MeshCmd::AuthorizePeer(peer_id, workspace, false, reply), reply) {
+    Ok(r) => r
+    Err(e) => Err((503, e))
+  }
+}
+
+pub fn MeshHandle::authorize_peer_for_lock_sync(self : MeshHandle, peer_id : String, workspace : String) -> Result[PeerInfo, (Int, String)] {
+  let reply : Channel[Result[PeerInfo, (Int, String)]] = Channel::new(1)
+  match self.ask(MeshCmd::AuthorizePeer(peer_id, workspace, true, reply), reply) {
     Ok(r) => r
     Err(e) => Err((503, e))
   }
@@ -282,35 +291,6 @@ pub fn MeshHandle::xshare_can_reply(self : MeshHandle, session_key : String, pee
   self.ask(MeshCmd::XShareCanReply(session_key, peer_station, now_ms, reply), reply)
 }
 
-pub fn MeshHandle::file_put_chunk(self : MeshHandle, msg : FileChunkMsg) -> Result[(Int64, Bool), (Int, String)] {
-  let reply : Channel[Result[(Int64, Bool), (Int, String)]] = Channel::new(1)
-  match self.ask(MeshCmd::FilePutChunk(msg.to_json(), reply), reply) {
-    Ok(r) => r
-    Err(e) => Err((503, e))
-  }
-}
-
-pub fn MeshHandle::file_get_chunk(
-  self : MeshHandle,
-  workspace : String,
-  peer_id : String,
-  rel_path : String,
-  offset : Int64,
-  max_chunk : Int,
-) -> Result[FileChunkMsg, (Int, String)] {
-  let reply : Channel[Result[String, (Int, String)]] = Channel::new(1)
-  match self.ask(MeshCmd::FileGetChunk(workspace, peer_id, rel_path, offset, max_chunk, reply), reply) {
-    Err(e) => Err((503, e))
-    Ok(Err(e)) => Err(e)
-    Ok(Ok(raw)) => {
-      match FileChunkMsg::from_json(raw) {
-        Ok(v) => Ok(v)
-        Err(e) => Err((500, e))
-      }
-    }
-  }
-}
-
 pub fn MeshHandle::register_forward(self : MeshHandle, spec : PeerForwardSpec) -> Result[PeerForwardSpec, (Int, String)] {
   let reply : Channel[Result[PeerForwardSpec, (Int, String)]] = Channel::new(1)
   match self.ask(MeshCmd::RegisterForward(spec, reply), reply) {
@@ -334,7 +314,10 @@ pub fn MeshHandle::forward_count(self : MeshHandle) -> Result[Int, String] {
   self.ask(MeshCmd::ForwardCount(reply), reply)
 }
 
+// Closes the mailbox and wakes the actor so it drains accepted messages and exits
+// cleanly even without cancelling the shared CancelToken.
 pub fn MeshHandle::stop(self : MeshHandle) -> Unit {
+  self.stopped.store(1)
   self.box.stop()
 }
 
@@ -344,7 +327,7 @@ pub fn MeshHandle::release(self : MeshHandle, w : World) -> Unit {
 
 pub fn open_mesh_handle(config : MeshConfig, token : host_runtime::CancelToken) -> Result[MeshHandle, String] {
   let box : host_runtime::Mailbox[MeshCmd] = host_runtime::Mailbox::new(config.mailbox_capacity)?
-  Ok(MeshHandle::{ box: box, token: token })
+  Ok(MeshHandle::{ box: box, stopped: AtomicInt::new(0), token: token })
 }
 
 enum ActorSource {
@@ -354,11 +337,10 @@ enum ActorSource {
 struct ActorState {
   auth : PeerAuthState
   xshare : XShareState
-  files : FileTransferState
   forwards : Map[String, PeerForwardSpec]
 }
 
-fn handle_cmd(w : World, st : ActorState, cmd : MeshCmd) -> Unit {
+fn handle_cmd(st : ActorState, cmd : MeshCmd) -> Unit {
   match cmd {
     MeshCmd::JoinWorkspace(roster_json, entries_json, reply) => {
       let res : Result[String, String] = match WorkspaceRoster::from_json(roster_json) {
@@ -380,7 +362,7 @@ fn handle_cmd(w : World, st : ActorState, cmd : MeshCmd) -> Unit {
     MeshCmd::LeaveWorkspace(ws, reply) => {
       let _ = reply.send(st.auth.leave_workspace(ws))
     }
-    MeshCmd::EnrollJoin(ws, ws_name, st_name, lock_h, exp_ws, new_h, rig_p, rig_o, rig_e, peers_json, entries_json, reply) => {
+    MeshCmd::EnrollJoin(ws, ws_name, st_name, at_m, lock_h, exp_ws, new_h, rig_p, rig_o, rig_e, peers_json, entries_json, reply) => {
       let res : Result[EnrollJoinResult, (Int, String)] = match WorkspaceRoster::from_json(peers_json) {
         Err(e) => Err((400, e))
         Ok(r) => {
@@ -391,6 +373,7 @@ fn handle_cmd(w : World, st : ActorState, cmd : MeshCmd) -> Unit {
                 workspace: ws,
                 workspace_name: ws_name,
                 station_name: st_name,
+                at_machine: at_m,
                 lock_hash: lock_h,
                 expected_workspace: exp_ws,
                 new_home: new_h,
@@ -411,8 +394,8 @@ fn handle_cmd(w : World, st : ActorState, cmd : MeshCmd) -> Unit {
       st.auth.set_peers_current(cur)
       let _ = reply.send(())
     }
-    MeshCmd::AuthorizePeer(peer_id, ws, reply) => {
-      let _ = reply.send(st.auth.authorize_peer(peer_id, ws))
+    MeshCmd::AuthorizePeer(peer_id, ws, for_lock_sync, reply) => {
+      let _ = reply.send(st.auth.authorize_peer(peer_id, ws, for_lock_sync))
     }
     MeshCmd::ResolvePeer(given, pref, reply) => {
       let _ = reply.send(st.auth.resolve_peer(given, pref))
@@ -505,32 +488,8 @@ fn handle_cmd(w : World, st : ActorState, cmd : MeshCmd) -> Unit {
     MeshCmd::XShareCanReply(skey, peer, now_ms, reply) => {
       let _ = reply.send(st.xshare.can_reply(skey, peer, now_ms))
     }
-    MeshCmd::FilePutChunk(chunk_json, reply) => {
-      let res = match FileChunkMsg::from_json(chunk_json) {
-        Err(e) => Err((400, e))
-        Ok(msg) => {
-          match st.auth.authorize_peer(msg.peer_id, msg.workspace) {
-            Err(e) => Err(e)
-            Ok(_) => st.files.put_chunk(w, msg)
-          }
-        }
-      }
-      let _ = reply.send(res)
-    }
-    MeshCmd::FileGetChunk(ws, pid, rel, off, max_chunk, reply) => {
-      let res = match st.auth.authorize_peer(pid, ws) {
-        Err(e) => Err(e)
-        Ok(_) => {
-          match st.files.get_chunk(w, ws, pid, rel, off, max_chunk) {
-            Ok(out) => Ok(out.to_json())
-            Err(e) => Err(e)
-          }
-        }
-      }
-      let _ = reply.send(res)
-    }
     MeshCmd::RegisterForward(spec, reply) => {
-      match st.auth.authorize_peer(spec.peer_id, spec.workspace) {
+      match st.auth.authorize_peer(spec.peer_id, spec.workspace, false) {
         Err(e) => {
           let _ = reply.send(Err(e))
         }
@@ -576,7 +535,6 @@ pub fn run_mesh_actor(
   let state = ActorState::{
     auth: PeerAuthState::new(config.self_id),
     xshare: XShareState::new(),
-    files: FileTransferState::new(config.files_root, config.max_file_bytes),
     forwards: Map::new(),
   }
   let _ = ready.send(true)
@@ -595,13 +553,18 @@ pub fn run_mesh_actor(
           running = false
           break
         }
-        host_runtime::Ready::Timeout => ()
+        host_runtime::Ready::Timeout => {
+          if handle.is_stopped() {
+            running = false
+            break
+          }
+        }
         host_runtime::Ready::Source(ActorSource::Inbox, _) => {
           while true {
             match handle.box.receive() {
-              Some(cmd) => handle_cmd(w, state, cmd)
+              Some(cmd) => handle_cmd(state, cmd)
               None => {
-                if host_runtime::cancelled(handle.token) {
+                if handle.is_stopped() || host_runtime::cancelled(handle.token) {
                   running = false
                 }
                 break
@@ -612,11 +575,10 @@ pub fn run_mesh_actor(
       }
     }
   }
-  handle.box.stop()
-  // Drain any commands accepted into the channel before stop() so callers never hang on reply.recv().
+  handle.stop()
   while true {
     match handle.box.receive() {
-      Some(cmd) => handle_cmd(w, state, cmd)
+      Some(cmd) => handle_cmd(state, cmd)
       None => break
     }
   }

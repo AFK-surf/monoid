@@ -1,0 +1,277 @@
+// Native lock::Crypto backed by pion-packages/crypto (SHA-256, RFC 8032 Ed25519,
+// P-256 ES256) so host_mesh verifies workspace lock chains via pion/rules/packages/lock.
+import "base_codec"
+import "crypto"
+import "form"
+import "lock"
+
+pub fn is_lower_hex64(s : String) -> Bool {
+  if s.length() != 64 {
+    return false
+  }
+  for i in 0..<64 {
+    let c = s.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
+fn concat_bytes2(a : Bytes, b : Bytes) -> Bytes {
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() {
+    out[i] = a[i]
+  }
+  for i in 0..<b.length() {
+    out[a.length() + i] = b[i]
+  }
+  out
+}
+
+fn tagged_bytes(tag : String, payload : Bytes) -> Bytes {
+  concat_bytes2((tag + "\n").to_bytes(), payload)
+}
+
+fn lock_signed_bytes(entry_hash : String) -> Option[Bytes] {
+  if !is_lower_hex64(entry_hash) {
+    return None
+  }
+  match base_codec::hex_decode(entry_hash) {
+    Some(digest) => Some(tagged_bytes("stillfail-lock/1 sig", digest))
+    None => None
+  }
+}
+
+fn verify_ed25519_key(key_id : String, msg : Bytes, sig_hex : String) -> Bool {
+  if !key_id.starts_with("ed25519:") {
+    return false
+  }
+  let pk_hex = key_id.slice(8, key_id.length())
+  if !is_lower_hex64(pk_hex) {
+    return false
+  }
+  let pk = match base_codec::hex_decode(pk_hex) {
+    Some(b) => b
+    None => return false
+  }
+  let sig = match base_codec::hex_decode(sig_hex) {
+    Some(b) => b
+    None => return false
+  }
+  crypto::ed25519_verify(pk, msg, sig)
+}
+
+fn decode_p256_key(key_id : String) -> Option[Bytes] {
+  if !key_id.starts_with("p256:") {
+    return None
+  }
+  match base_codec::base64url_decode(key_id.slice(5, key_id.length())) {
+    Some(pt) => if pt.length() == 65 && pt[0].to_int() == 4 { Some(pt) } else { None }
+    None => None
+  }
+}
+
+fn valid_key_id(id : String) -> Bool {
+  if id.starts_with("ed25519:") {
+    return is_lower_hex64(id.slice(8, id.length()))
+  }
+  match decode_p256_key(id) {
+    Some(_) => true
+    None => false
+  }
+}
+
+fn form_str(j : form::Json, key : String) -> Option[String] {
+  match form::json_field(Some(j), key) {
+    Some(form::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+pub fn mesh_lock_crypto() -> lock::Crypto {
+  lock::Crypto::{
+    sha256_hex: fn(text : String) -> String { crypto::sha256_hex(text.to_bytes()) },
+    sig_valid: fn(sig : form::Json, entry_hash : String, _origins : Array[String], _rp_id : String, passkey : Bool) -> Bool {
+      let alg = match form_str(sig, "alg") {
+        Some(a) => a
+        None => return false
+      }
+      if passkey {
+        return false
+      }
+      let key = match form_str(sig, "key") {
+        Some(k) => k
+        None => return false
+      }
+      let sig_str = match form_str(sig, "sig") {
+        Some(s) => s
+        None => return false
+      }
+      if alg == "Ed25519" {
+        match lock_signed_bytes(entry_hash) {
+          Some(msg) => verify_ed25519_key(key, msg, sig_str)
+          None => false
+        }
+      } else if alg == "ES256" {
+        let pk = match decode_p256_key(key) {
+          Some(p) => p
+          None => return false
+        }
+        let raw_sig = match base_codec::base64url_decode(sig_str) {
+          Some(b) => b
+          None => return false
+        }
+        match lock_signed_bytes(entry_hash) {
+          Some(msg) => {
+            match crypto::p256_verify_es256(pk, msg, raw_sig) {
+              Ok(_) => true
+              Err(_) => false
+            }
+          }
+          None => false
+        }
+      } else {
+        false
+      }
+    },
+    valid_key_id: valid_key_id,
+    endpoint_proof: fn(ws : String, base : String, endpoint : String, proof : String) -> Bool {
+      if !is_lower_hex64(base) {
+        return false
+      }
+      verify_ed25519_key("ed25519:" + base, ("stillfail-lock/1 endpoint\n" + ws + "\n" + endpoint).to_bytes(), proof)
+    },
+    tagged_sig_valid: fn(key : String, sig_hex : String, tag : String, digest_hex : String) -> Bool {
+      if !is_lower_hex64(digest_hex) {
+        return false
+      }
+      match base_codec::hex_decode(digest_hex) {
+        Some(digest) => verify_ed25519_key(key, tagged_bytes(tag, digest), sig_hex)
+        None => false
+      }
+    },
+  }
+}
+
+// Compute the canonical entry hash of a form::Json lock entry.
+pub fn compute_entry_hash(e : form::Json) -> Result[String, String] {
+  let text = form::entry_text(e)?
+  Ok(crypto::sha256_hex(text.to_bytes()))
+}
+
+// Build a real Ed25519-signed lock entry JSON string (for tests and local signing).
+pub fn sign_lock_entry_json(
+  ws : String,
+  seq : Int64,
+  prev : Option[String],
+  kind : String,
+  body_json : String,
+  seed32 : Bytes,
+) -> Result[(String, String), String] {
+  let pk = match crypto::ed25519_public_key(seed32) {
+    Ok(k) => k
+    Err(_) => return Err("invalid ed25519 seed")
+  }
+  let key_id = "ed25519:" + base_codec::hex_encode(pk)
+  let body = form::parse_json(body_json)?
+  let prev_val = match prev {
+    Some(p) => form::Json::Str(p)
+    None => form::Json::Null
+  }
+  let unsigned = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", prev_val),
+    ("at", form::Json::Num(1700000000.0 + seq.to_double())),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+  ])
+  let h = compute_entry_hash(unsigned)?
+  let msg = match lock_signed_bytes(h) {
+    Some(m) => m
+    None => return Err("invalid entry hash")
+  }
+  let sig_bytes = match crypto::ed25519_sign(seed32, msg) {
+    Ok(s) => s
+    Err(_) => return Err("ed25519 sign failed")
+  }
+  let sig_obj = form::Json::Obj([
+    ("alg", form::Json::Str("Ed25519")),
+    ("key", form::Json::Str(key_id)),
+    ("sig", form::Json::Str(base_codec::hex_encode(sig_bytes))),
+  ])
+  let signed = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", prev_val),
+    ("at", form::Json::Num(1700000000.0 + seq.to_double())),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+    ("sig", sig_obj),
+  ])
+  Ok((h, form::json_stringify(signed)))
+}
+
+// Helper: build a valid signed genesis LockEntry for a workspace with an owner Ed25519 seed
+// and initial station keys.
+pub fn make_signed_genesis(
+  ws : String,
+  owner_sub : String,
+  owner_email : String,
+  station_ids : Array[String],
+  seed32 : Bytes,
+) -> Result[LockEntry, String] {
+  let pk = match crypto::ed25519_public_key(seed32) {
+    Ok(k) => k
+    Err(_) => return Err("invalid seed")
+  }
+  let key_id = "ed25519:" + base_codec::hex_encode(pk)
+  let st_arr : Array[form::Json] = []
+  for sid in station_ids {
+    st_arr.push(form::Json::Obj([("key", form::Json::Str(sid)), ("name", form::Json::Str(sid))]))
+  }
+  let body = form::Json::Obj([
+    ("owner", form::Json::Str(owner_sub)),
+    ("rp_id", form::Json::Str("still.fail")),
+    ("origins", form::Json::Arr([form::Json::Str("https://still.fail")])),
+    ("members", form::Json::Arr([
+      form::Json::Obj([
+        ("sub", form::Json::Str(owner_sub)),
+        ("email", form::Json::Str(owner_email)),
+        ("role", form::Json::Str("owner")),
+      ]),
+    ])),
+    ("devices", form::Json::Arr([
+      form::Json::Obj([
+        ("id", form::Json::Str(base_codec::hex_encode(pk))),
+        ("sub", form::Json::Str(owner_sub)),
+        ("kind", form::Json::Str("app")),
+        ("label", form::Json::Str("OwnerDevice")),
+        ("sign_key", form::Json::Str(key_id)),
+      ]),
+    ])),
+    ("stations", form::Json::Arr(st_arr)),
+  ])
+  let (h, raw) = sign_lock_entry_json(ws, 0L, None, "genesis", form::json_stringify(body), seed32)?
+  Ok(LockEntry::{ seq: 0L, hash: h, raw_json: raw })
+}
+
+// Helper: build a valid signed `station.add` LockEntry extending `prev_hash` at `seq`.
+pub fn make_signed_station_add(
+  ws : String,
+  seq : Int64,
+  prev_hash : String,
+  station_key : String,
+  station_name : String,
+  seed32 : Bytes,
+) -> Result[LockEntry, String] {
+  let body = form::Json::Obj([
+    ("key", form::Json::Str(station_key)),
+    ("name", form::Json::Str(station_name)),
+  ])
+  let (h, raw) = sign_lock_entry_json(ws, seq, Some(prev_hash), "station", form::json_stringify(body), seed32)?
+  Ok(LockEntry::{ seq: seq, hash: h, raw_json: raw })
+}

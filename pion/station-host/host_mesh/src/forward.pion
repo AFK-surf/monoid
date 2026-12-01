@@ -7,6 +7,46 @@ extern "C" fn mesh_write_fin(fd : Int) -> Int
 extern "C" fn mesh_abort_rst(fd : Int) -> Int
 
 let MAX_PEER_HEAD_BYTES : Int = 262144
+pub let DEFAULT_HEAD_TIMEOUT_MS : Int = 15000
+
+// Send-safe CSP transport dialer for reaching an authenticated remote peer station's
+// target port. Initiators NEVER dial local 127.0.0.1:<target_port> directly; every
+// connection goes through a PeerDialer bound to the mesh transport (e.g. iroh stream).
+pub struct DialRequest {
+  pub workspace : String
+  pub peer_id : String
+  pub target_port : Int
+  pub reply : Channel[Result[Int, (Int, String)]]
+}
+
+pub struct PeerDialer {
+  req_ch : Channel[DialRequest]
+}
+
+pub fn PeerDialer::new(req_ch : Channel[DialRequest]) -> PeerDialer {
+  PeerDialer::{ req_ch: req_ch }
+}
+
+pub fn PeerDialer::dial(
+  self : PeerDialer,
+  workspace : String,
+  peer_id : String,
+  target_port : Int,
+) -> Result[Int, (Int, String)] {
+  let reply : Channel[Result[Int, (Int, String)]] = Channel::new(1)
+  let req = DialRequest::{ workspace: workspace, peer_id: peer_id, target_port: target_port, reply: reply }
+  if !self.req_ch.send(req) {
+    return Err((502, "peer dialer transport closed"))
+  }
+  match reply.recv() {
+    Some(res) => res
+    None => Err((502, "peer dialer closed before reply"))
+  }
+}
+
+pub fn PeerDialer::close(self : PeerDialer) -> Unit {
+  self.req_ch.close()
+}
 
 pub struct PeerTargetPath {
   pub station : String
@@ -33,7 +73,6 @@ fn parse_port(s : String) -> Option[Int] {
   }
 }
 
-// Parse `/peer/<station>/<port>/<path>` into structured target components.
 pub fn parse_peer_path(raw_path : String) -> Result[PeerTargetPath, (Int, String)] {
   if raw_path.length() < 7 || raw_path.slice(0, 6) != "/peer/" {
     return Err((404, "path does not start with /peer/"))
@@ -70,6 +109,67 @@ pub fn parse_peer_path(raw_path : String) -> Result[PeerTargetPath, (Int, String
   Ok(PeerTargetPath::{ station: station, port: port, forward_path: fwd_path })
 }
 
+// Match host_http/src/routes.pion local Host authority + no-Origin check.
+pub fn local_authority_allowed(req : http1::Request, listen_port : Int) -> Bool {
+  if req.header("origin") != None {
+    return false
+  }
+  if listen_port <= 0 {
+    return true
+  }
+  let host = match req.header("host") {
+    Some(h) => h
+    None => return false
+  }
+  let mut split_at = host.length() - 1
+  while split_at >= 0 && host.code_unit_at(split_at) != 58 {
+    split_at = split_at - 1
+  }
+  if split_at < 0 {
+    return false
+  }
+  let name = http::ascii_lower(host.slice(0, split_at))
+  if name != "localhost" && name != "127.0.0.1" && name != "[::1]" {
+    return false
+  }
+  match parse_port(host.slice(split_at + 1, host.length())) {
+    Some(p) => p == listen_port
+    None => false
+  }
+}
+
+// Receiver-side admission gate matching station/src/mesh/peer-http.ts:454,537-543:
+// verifies peer workspace auth (including pending-pin & pinned-lock gates), rig policy,
+// port bounds, and refuses station's own ports or peer_forward ports.
+pub fn admit_inbound_peer_port(
+  mesh : MeshHandle,
+  caller_peer_id : String,
+  workspace : String,
+  target_port : Int,
+  own_ports : Array[Int],
+  forwarded_ports : Array[Int],
+  allow_rig : Bool,
+) -> Result[Unit, (Int, String)] {
+  let peer = mesh.authorize_peer(caller_peer_id, workspace)?
+  if peer.is_rig && !allow_rig {
+    return Err((403, "rig peer is not permitted to reach local services"))
+  }
+  if target_port < 1 || target_port > 65535 {
+    return Err((400, "port: 1 to 65535"))
+  }
+  for p in own_ports {
+    if p == target_port {
+      return Err((403, "port " + target_port.to_string() + " is the station's own"))
+    }
+  }
+  for p in forwarded_ports {
+    if p == target_port {
+      return Err((403, "port " + target_port.to_string() + " is a peer_forward port"))
+    }
+  }
+  Ok(())
+}
+
 fn is_hop_header(lower_name : String) -> Bool {
   lower_name == "connection" ||
   lower_name == "keep-alive" ||
@@ -81,10 +181,12 @@ fn is_hop_header(lower_name : String) -> Bool {
   lower_name == "expect"
 }
 
-fn write_all(w : World, fd : Int, data : String) -> Bool {
+fn write_all_bounded(w : World, fd : Int, data : String) -> Bool {
   let mut sent = 0
-  while sent < data.length() {
-    let n = tcp_write(w, fd, data.slice(sent, data.length()))
+  let total = data.length()
+  while sent < total {
+    let end = if sent + 32768 < total { sent + 32768 } else { total }
+    let n = tcp_write(w, fd, data.slice(sent, end))
     if n <= 0 {
       return false
     }
@@ -94,12 +196,15 @@ fn write_all(w : World, fd : Int, data : String) -> Bool {
 }
 
 fn send_http_error(w : World, fd : Int, status : Int, msg : String) -> Unit {
+  let _ = tcp_set_nonblock(w, fd, false)
   let reason = if status == 400 {
     "Bad Request"
   } else if status == 403 {
     "Forbidden"
   } else if status == 404 {
     "Not Found"
+  } else if status == 408 {
+    "Request Timeout"
   } else if status == 409 {
     "Conflict"
   } else if status == 502 {
@@ -111,7 +216,7 @@ fn send_http_error(w : World, fd : Int, status : Int, msg : String) -> Unit {
   }
   let body = msg + "\n"
   let resp = "HTTP/1.1 " + status.to_string() + " " + reason + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
-  let _ = write_all(w, fd, resp)
+  let _ = write_all_bounded(w, fd, resp)
 }
 
 fn find_header_end(buf : String) -> Int {
@@ -130,41 +235,105 @@ fn find_header_end(buf : String) -> Int {
   -1
 }
 
-// Stream a single `/peer/<station>/<port>/<path>` HTTP/1.1 connection over
-// host_runtime::Stream + io_copy_duplex + CancelToken with zero body buffering limit.
+// Non-blocking cancellable HTTP/1.1 head reader backed by host_runtime::Reactor + CancelToken.
+fn read_http_head_nb(
+  w : World,
+  token : host_runtime::CancelToken,
+  client_fd : Int,
+  timeout_ms : Int,
+) -> Result[(String, String), (Int, String)] {
+  if !tcp_set_nonblock(w, client_fd, true) {
+    return Err((500, "cannot set client nonblocking"))
+  }
+  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, token) {
+    Ok(r) => r
+    Err(e) => return Err((500, e))
+  }
+  if !reactor.add(w, client_fd, 1, net::EV_READ) {
+    reactor.close(w)
+    return Err((500, "cannot watch client socket"))
+  }
+  let head_buf = StringBuilder()
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  while true {
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L {
+      reactor.close(w)
+      return Err((408, "request head timed out"))
+    }
+    let wait_ms = ((remaining + 999L) / 1000L).to_int()
+    let batch = match reactor.wait(w, wait_ms) {
+      Ok(b) => b
+      Err(e) => {
+        reactor.close(w)
+        return Err((500, e))
+      }
+    }
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => {
+          reactor.close(w)
+          return Err((499, "proxy cancelled"))
+        }
+        host_runtime::Ready::Timeout => {
+          reactor.close(w)
+          return Err((408, "request head timed out"))
+        }
+        host_runtime::Ready::Source(_, _) => {
+          let n = tcp_read_nb(w, client_fd, head_buf, 4096)
+          if n == 0 {
+            reactor.close(w)
+            return Err((400, "client closed before request head"))
+          }
+          if n < 0 && n != net::IO_AGAIN {
+            reactor.close(w)
+            return Err((400, "client read error"))
+          }
+          if n > 0 {
+            let cur = head_buf.to_string()
+            if cur.length() > MAX_PEER_HEAD_BYTES {
+              reactor.close(w)
+              return Err((400, "request head exceeds limit"))
+            }
+            let end_idx = find_header_end(cur)
+            if end_idx >= 0 {
+              reactor.close(w)
+              return Ok((cur.slice(0, end_idx), cur.slice(end_idx, cur.length())))
+            }
+          }
+        }
+      }
+    }
+  }
+  reactor.close(w)
+  Err((408, "request head timed out"))
+}
+
+// Stream a `/peer/<station>/<port>/<path>` HTTP/1.1 connection through `dialer`
+// over host_runtime::Stream + io_copy_duplex + CancelToken with zero body buffering cap.
 pub fn proxy_peer_http_conn(
   w : World,
   mesh : MeshHandle,
+  dialer : PeerDialer,
   token : host_runtime::CancelToken,
   client_fd : Int,
+  listen_port : Int,
   preferred_ws : Option[String],
-  timeout_ms : Int,
+  head_timeout_ms : Int,
+  io_timeout_ms : Int,
 ) -> Result[Unit, String] {
-  let _ = tcp_set_nonblock(w, client_fd, false)
-  let head_buf = StringBuilder()
-  let mut head_end = -1
-  while head_end < 0 {
-    if host_runtime::cancelled(token) {
-      let _ = mesh_abort_rst(client_fd)
-      return Err("proxy cancelled")
+  let (head_part, carry) = match read_http_head_nb(w, token, client_fd, head_timeout_ms) {
+    Ok(pair) => pair
+    Err((code, msg)) => {
+      if code == 499 {
+        let _ = mesh_abort_rst(client_fd)
+      } else {
+        send_http_error(w, client_fd, code, msg)
+        tcp_close(w, client_fd)
+      }
+      return Err(msg)
     }
-    let chunk = tcp_read(w, client_fd, 4096)
-    if chunk.length() == 0 {
-      tcp_close(w, client_fd)
-      return Err("client closed before request head")
-    }
-    head_buf.write_string(chunk)
-    let cur = head_buf.to_string()
-    if cur.length() > MAX_PEER_HEAD_BYTES {
-      send_http_error(w, client_fd, 400, "request head exceeds limit")
-      tcp_close(w, client_fd)
-      return Err("oversized request head")
-    }
-    head_end = find_header_end(cur)
   }
-  let raw = head_buf.to_string()
-  let head_part = raw.slice(0, head_end)
-  let carry = raw.slice(head_end, raw.length())
   let req = match http1::parse_request(head_part.to_bytes()) {
     Ok(http1::ParseStatus::Complete(parsed, _)) => parsed
     _ => {
@@ -173,10 +342,10 @@ pub fn proxy_peer_http_conn(
       return Err("malformed HTTP request")
     }
   }
-  if req.header("origin") != None {
-    send_http_error(w, client_fd, 403, "cross-origin peer request refused")
+  if !local_authority_allowed(req, listen_port) {
+    send_http_error(w, client_fd, 403, "local authority required and Origin refused")
     tcp_close(w, client_fd)
-    return Err("origin refused")
+    return Err("authority or origin refused")
   }
   let target = match parse_peer_path(req.path) {
     Ok(t) => t
@@ -202,11 +371,13 @@ pub fn proxy_peer_http_conn(
       return Err(msg)
     }
   }
-  let upstream_fd = tcp_connect(w, "127.0.0.1", target.port)
-  if upstream_fd < 0 {
-    send_http_error(w, client_fd, 502, "target peer service unreachable")
-    tcp_close(w, client_fd)
-    return Err("upstream connect failed")
+  let upstream_fd = match dialer.dial(resolved_ws, peer_id, target.port) {
+    Ok(fd) => fd
+    Err((code, msg)) => {
+      send_http_error(w, client_fd, code, msg)
+      tcp_close(w, client_fd)
+      return Err(msg)
+    }
   }
   let out_head = StringBuilder()
   out_head.write_string(req.method)
@@ -225,7 +396,8 @@ pub fn proxy_peer_http_conn(
     }
   }
   out_head.write_string("\r\n")
-  if !write_all(w, upstream_fd, out_head.to_string()) || (carry.length() > 0 && !write_all(w, upstream_fd, carry)) {
+  let _ = tcp_set_nonblock(w, upstream_fd, false)
+  if !write_all_bounded(w, upstream_fd, out_head.to_string()) || (carry.length() > 0 && !write_all_bounded(w, upstream_fd, carry)) {
     let _ = mesh_abort_rst(upstream_fd)
     send_http_error(w, client_fd, 502, "failed writing upstream head")
     tcp_close(w, client_fd)
@@ -236,7 +408,7 @@ pub fn proxy_peer_http_conn(
     token,
     host_runtime::Stream::new(client_fd),
     host_runtime::Stream::new(upstream_fd),
-    timeout_ms,
+    io_timeout_ms,
   )
   match copy_res {
     Ok(_) => {
@@ -257,15 +429,17 @@ enum ForwardSource {
 }
 
 // Unified streaming `peer_forward` TCP forwarder: binds strictly on 127.0.0.1,
-// verifies peer authorization on every accepted connection, and pumps bytes
-// bidirectionally via host_runtime::Stream + io_copy_duplex + CancelToken.
+// verifies peer authorization on every accepted connection, dials the remote peer
+// strictly via `dialer` (never local 127.0.0.1:<remote_port>), and pumps bytes via
+// host_runtime::Stream + io_copy_duplex + CancelToken.
 pub fn serve_peer_forward(
   w : World,
   mesh : MeshHandle,
+  dialer : PeerDialer,
   forward_id : String,
   workspace : String,
   peer_id : String,
-  upstream_port : Int,
+  remote_port : Int,
   token : host_runtime::CancelToken,
   timeout_ms : Int,
   ready_port : Channel[Int],
@@ -288,7 +462,7 @@ pub fn serve_peer_forward(
     workspace: workspace,
     peer_id: peer_id,
     local_port: local_port,
-    remote_port: upstream_port,
+    remote_port: remote_port,
     active: true,
   }
   match mesh.register_forward(spec) {
@@ -344,10 +518,12 @@ pub fn serve_peer_forward(
                   }
                   Ok(_) => ()
                 }
-                let up_fd = tcp_connect(w, "127.0.0.1", upstream_port)
-                if up_fd < 0 {
-                  let _ = mesh_abort_rst(client_fd)
-                  return
+                let up_fd = match dialer.dial(workspace, peer_id, remote_port) {
+                  Ok(fd) => fd
+                  Err(_) => {
+                    let _ = mesh_abort_rst(client_fd)
+                    return
+                  }
                 }
                 let res = host_runtime::io_copy_duplex(
                   w,
@@ -374,7 +550,7 @@ pub fn serve_peer_forward(
     }
   })
   reactor.close(w)
-  if !host_runtime::cancelled(mesh.token) {
+  if !mesh.is_stopped() && !host_runtime::cancelled(mesh.token) {
     let _ = mesh.unregister_forward(forward_id)
   }
   tcp_close(w, listen_fd)
