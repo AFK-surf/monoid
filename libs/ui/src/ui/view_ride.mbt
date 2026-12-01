@@ -1215,6 +1215,21 @@ let ride_heads : Ref[Int] = Ref(0)
 let ride_head_blank : FixedArray[Double] = FixedArray::make(inst_size, 0.0)
 
 ///|
+fn ride_sorted_lower_bound(a : Array[Int], target : Int) -> Int {
+  let mut lo = 0
+  let mut hi = a.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if a.unsafe_get(mid) < target {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  lo
+}
+
+///|
 fn ride_put_bands_glass(
   k : RideKept,
   i0 : Int,
@@ -1228,58 +1243,62 @@ fn ride_put_bands_glass(
   let end_i = i0 + n
   if has_seg {
     let bands = k.band_ats
-    for bi = 0; bi < bands.length(); bi = bi + 1 {
+    let start_bi = if i0 == 0 { 0 } else { ride_sorted_lower_bound(bands, i0) }
+    for bi = start_bi; bi < bands.length(); bi = bi + 1 {
       let idx = bands.unsafe_get(bi)
-      if idx >= i0 && idx < end_i {
-        let ob = (at + (idx - i0)) * inst_size
-        s.unsafe_set(ob + 12, s.unsafe_get(ob + 12) + seg_by)
+      if idx >= end_i {
+        break
       }
+      let ob = (at + (idx - i0)) * inst_size
+      s.unsafe_set(ob + 12, s.unsafe_get(ob + 12) + seg_by)
     }
   }
   if has_glass {
     let glasses = k.glass_ats
-    for gi = 0; gi < glasses.length(); gi = gi + 1 {
+    let start_gi = if i0 == 0 { 0 } else { ride_sorted_lower_bound(glasses, i0) }
+    for gi = start_gi; gi < glasses.length(); gi = gi + 1 {
       let idx = glasses.unsafe_get(gi)
-      if idx >= i0 && idx < end_i {
-        let fi = at + (idx - i0)
-        let ob = fi * inst_size
-        let kind = s.unsafe_get(ob + 5)
-        let was = (-s.unsafe_get(ob + 20)).to_int()
-        let now = match ride_caps.get(was) {
-          Some(c) => c
-          None => {
-            glass_paint.run = glass_paint.run + 1
-            ride_caps[was] = glass_paint.run
-            glass_paint.run
-          }
-        }
-        s.unsafe_set(ob + 20, -now.to_double())
-        if kind == 5.0 {
-          glass_paint.frost_run = now
-          glass_paint.liquid_run = 0
-          glass_paint.liquid_first = -1
-        } else if kind == 6.0 && s.unsafe_get(ob + 23) <= 0.0 {
-          let blur = s.unsafe_get(ob + 7)
-          let eff_blur = if blur < 0.0 { 0.0 } else { blur }
-          let iy0 = s.unsafe_get(ob + 1)
-          let iy1 = iy0 + s.unsafe_get(ob + 3)
-          if glass_paint.liquid_run == now && glass_paint.liquid_first >= 0 {
-            glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, iy0)
-            glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, iy1)
-          } else {
-            glass_paint.liquid_run = now
-            glass_paint.liquid_blur = eff_blur
-            glass_paint.liquid_first = fi
-            glass_paint.liquid_y0 = iy0
-            glass_paint.liquid_y1 = iy1
-          }
-        } else if kind == 6.0 {
-          glass_paint.liquid_run = 0
-          glass_paint.liquid_first = -1
-        }
-        glass_paint.run_start = -1
-        glass_paint.run_len = 0
+      if idx >= end_i {
+        break
       }
+      let fi = at + (idx - i0)
+      let ob = fi * inst_size
+      let kind = s.unsafe_get(ob + 5)
+      let was = (-s.unsafe_get(ob + 20)).to_int()
+      let now = match ride_caps.get(was) {
+        Some(c) => c
+        None => {
+          glass_paint.run = glass_paint.run + 1
+          ride_caps[was] = glass_paint.run
+          glass_paint.run
+        }
+      }
+      s.unsafe_set(ob + 20, -now.to_double())
+      if kind == 5.0 {
+        glass_paint.frost_run = now
+        glass_paint.liquid_run = 0
+        glass_paint.liquid_first = -1
+      } else if kind == 6.0 && s.unsafe_get(ob + 23) <= 0.0 {
+        let blur = s.unsafe_get(ob + 7)
+        let eff_blur = if blur < 0.0 { 0.0 } else { blur }
+        let iy0 = s.unsafe_get(ob + 1)
+        let iy1 = iy0 + s.unsafe_get(ob + 3)
+        if glass_paint.liquid_run == now && glass_paint.liquid_first >= 0 {
+          glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, iy0)
+          glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, iy1)
+        } else {
+          glass_paint.liquid_run = now
+          glass_paint.liquid_blur = eff_blur
+          glass_paint.liquid_first = fi
+          glass_paint.liquid_y0 = iy0
+          glass_paint.liquid_y1 = iy1
+        }
+      } else if kind == 6.0 {
+        glass_paint.liquid_run = 0
+        glass_paint.liquid_first = -1
+      }
+      glass_paint.run_start = -1
+      glass_paint.run_len = 0
     }
   }
 }

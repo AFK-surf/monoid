@@ -1,6 +1,6 @@
 // Perf-87 parity tests for `libs/ui/src/damage/damage.mbt`:
 // - `Damage::group_set` single-pass reach (glyph kind==1, box kind==0, glass kind==5/6, header kind==13).
-// - `Damage::pair_step` 4-double fast-skip inner loop across differing slots 0..59.
+// - `Damage::pair_step` 8-double fast-skip (slots 4..59 after 0..3 upfront) across differing slots 0..59.
 // - `same_pair` 8-way unrolled comparison across all 60 slots (including tail slots 56..59).
 // - `same_pieces` 6-segment unrolled comparison across aligned/unaligned starts and every segment slot.
 
@@ -64,7 +64,7 @@ test "perf87: same_pieces 6-segment chunk unroll matches aligned and unaligned s
 }
 
 ///|
-test "perf87: Damage::pair_step 4-double fast skip detects changes in every slot 0..59" {
+test "perf87: Damage::pair_step 8-double fast skip detects changes in every slot 0..59" {
   let base_a = FixedArray::make(inst_size, 0.0)
   base_a[0] = 20.0
   base_a[1] = 30.0

@@ -685,10 +685,16 @@ fn Ctx::emit_segs(self : Ctx) -> Unit {
           match pack.packed {
             Some(p) if p.length() >= full_len =>
               p.blit_to(a, len=full_len, dst_offset=(base + j) * inst_size)
-            _ =>
+            _ => {
               for t in f0..<f1_full {
                 seg_inst_put(a, (base + t) * inst_size, segs, t, n)
               }
+              if pack.seen {
+                pack.packed = Some(inst_copy(a, (base + f0) * inst_size, full_len))
+              } else {
+                pack.seen = true
+              }
+            }
           }
           j = f1_full
           r = r + 1

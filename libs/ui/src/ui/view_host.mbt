@@ -3076,6 +3076,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             dmin(y + ch, clip_stack[ck + 3]),
           )
           clipping.push((c.id, cur_ord, ce))
+          note_end(ce)
         }
         None => ()
       }
