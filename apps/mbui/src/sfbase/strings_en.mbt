@@ -3945,7 +3945,7 @@ let en : Map[String, String] = {
   "web-pages.workspace.gitIdentityName": "Git name (user.name)",
   "web-pages.workspace.gitIdentityNamePh": "e.g. Lin",
   "web-pages.workspace.gitIdentityEmail": "Git email (user.email)",
-  "web-pages.workspace.gitIdentityEmailHint": "Applies only to this workspace and syncs to all its stations (without modifying ~/.gitconfig); leave blank to override name only",
+  "web-pages.workspace.gitIdentityEmailHint": "Applies only to this workspace and syncs to all its stations (without modifying ~/.gitconfig). Leave email blank to set name only.",
   "web-pages.workspace.gitIdentityEmailPh": "name@example.com",
   "web-pages.workspace.gitIdentityValueRequired": "Enter at least a Git name or Git email",
   "web-pages.workspace.gitIdentityNameInvalid": "Git name must be a single line of at most 256 characters",

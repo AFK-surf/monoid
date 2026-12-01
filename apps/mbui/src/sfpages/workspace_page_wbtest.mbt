@@ -609,7 +609,7 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     let tu = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
       ws_changing(s, unset_calls, ways=fn(v) { ways_with_git(v, unset_git) })
     })
-    assert_true(tu.find("未设置 · 使用本工作区各 station 默认 git 配置") is Some(_), msg=at)
+    assert_true(tu.find("未设置 · 使用这个 workspace 各 station 的默认 git 配置") is Some(_), msg=at)
     tu.tap_text("我的 Git 提交署名")
     tu.run_for(@ui.move_most_ms)
     ws_press(tu, TextField, "Git 邮箱 (user.email)")
