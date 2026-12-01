@@ -27,10 +27,10 @@ type J = any;
 const LIST: Topic = { topic: "profiles", scope: "ws" };
 
 /// The rows of every station of the workspace as the list makes them in each language, and their digest (conform.ts
-/// textKey): another whenever rows are made otherwise, when KEPT.profileRow.making is to be raised with it. (6: rows
-/// keep each window's `minutes` and `kind`, which the real-size workspace's windows do not say, so its digest is 5's:
-/// rows_keep_each_windows_minutes_and_kind… holds what 6 makes otherwise.)
-const MADE: Record<number, string> = { 3: "59701.12oepx.1df1wis", 4: "59759.1le97o7.1k8c4ka", 5: "59759.1vd21ed.njrp8e", 6: "59759.1vd21ed.njrp8e" };
+/// textKey): another whenever rows are made otherwise, when KEPT.profileRow.making is to be raised with it. (9: rows
+/// keep each window's `minutes` and `kind`, which the real-size workspace's windows do not say, so its digest is 8's:
+/// rows_keep_each_windows_minutes_and_kind… holds what 9 makes otherwise.)
+const MADE: Record<number, string> = { 3: "59701.12oepx.1df1wis", 4: "59759.1le97o7.1k8c4ka", 5: "59759.1vd21ed.njrp8e", 6: "58567.1f94281.1x2zi9i", 7: "58527.13swlrl.7gb812", 8: "58479.1pevik1.10pckhq", 9: "58479.1pevik1.10pckhq" };
 
 /// The real-size workspace written to a database as a core holds it, the core then stopped; its host, and when.
 async function written(): Promise<{ host: FakeHost; base: number }> {
@@ -86,6 +86,43 @@ test("a_switched_to_workspace_answers_its_accounts_of_rows_kept_beside_their_par
   assert.equal(kept.made.profileRowKept, n, "each station's rows taken as kept");
   assert.equal(kept.made.wholeShaped, 0, "nothing copied, decorated or shaped whole as it went out");
   assert.equal(kept.text, warm.text);
+});
+
+test("the accounts list omits a borrowed copy that does not serve the workspace", async () => {
+  const { host, base } = await written();
+  const { t } = await listAnew(host, base);
+  try {
+    const [source, borrower] = UP;
+    const sourceId = source!.split("/")[1]!;
+    const shared = { id: "withheld-share", host: sourceId };
+    const [sourceOverview, borrowerOverview] = [overviewOf(base, 0), overviewOf(base, 1)];
+    const profile = { ...sourceOverview.profiles[0], email: "withheld@example.test", enabled: true };
+    t.set(overview(source!), {
+      ...sourceOverview, profileWithheld: true,
+      profiles: [{ ...profile, id: "withheld-host", serves: true, share: { ...shared, role: "host" } }],
+    });
+    const copy = {
+      ...profile, id: "withheld-copy", serves: false, withheld: ["ws"],
+      share: { ...shared, role: "user", reachable: true, workspaces: ["ws"] },
+    };
+    t.set(overview(borrower!), { ...borrowerOverview, profiles: [copy], profileWithheld: undefined });
+    const u = ui();
+    t.subscribe(2, LIST);
+    await t.read(u, 2);
+    const place = () => {
+      const value = t.views.value(LIST);
+      assert.ok(value && "ok" in value);
+      const account = (value.ok as J).items.find((item: J) => item.profile.id === "withheld-host");
+      assert.ok(account, "the shared account is listed");
+      return account.places.find((p: J) => p.station === borrower);
+    };
+    assert.equal(place().profileId, "", "legacy stations omit copies that do not serve here");
+
+    t.set(overview(borrower!), { ...borrowerOverview, profiles: [copy], profileWithheld: true });
+    assert.equal(place().profileId, "");
+  } finally {
+    t.store.runner.shutdown();
+  }
 });
 
 test("rows_made_otherwise_are_kept_by_another_key_and_a_station_renamed_or_down_changes_only_the_merge", async () => {

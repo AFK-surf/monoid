@@ -10,7 +10,7 @@ import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { Decompress } from "fzstd";
 import { test } from "node:test";
 import { Effect, Queue } from "effect";
-import { dbName } from "../src/data.ts";
+import { dbName, HEARD_FLUSH_MS } from "../src/data.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import { Core } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
@@ -24,6 +24,7 @@ import { merge } from "../src/entries.ts";
 import { apply, call, readsOf, subscribe, v } from "./helpers.ts";
 import { COALESCE_MS, EVICT_AFTER_MS } from "../src/store.ts";
 import { dayOf, usageHistoryRange } from "../src/station/usage-part.ts";
+import { LAST_SEEN } from "../src/station/link.ts";
 import { CHANGES_RETRY_MS, EVENTS_COALESCE_MS, LINK_KEY, LONG_MISSES, OFFLINE_RETRY_MS, READ_RETRY_MS, RECONNECT_MAX_MS, RECONNECT_MS, STREAM_IDLE_MS, retryAfter } from "../src/station/sync.ts";
 import { digest } from "../src/digest.ts";
 import { Priority } from "../src/sync/scheduler.ts";
@@ -779,6 +780,340 @@ test("a_workspace_whose_lock_alone_moved_on_as_its_event_says_is_not_asked_for_a
   await host.time.pass(1_000, 100);
   assert.equal(reads(), before + 1);
   core.close();
+});
+
+test("a station last heard two minutes ago keeps that time through failed retries and restart", async () => {
+  const { host, core, push, gate, cloud } = await started(base(), 0, undefined, (s) => {
+    s.cloud.also = { stations: [{ id: "st", name: "studio", last_seen: Math.floor(s.host.nowMs() / 1000) - 32 * 60 }] };
+  });
+  const show = (app: Core) => {
+    const ui = app.connect();
+    const values = new Map();
+    subscribe(app, ui, 1, { topic: "stations", scope: "ws" });
+    subscribe(app, ui, 2, { topic: "station", scope: "ws", station: ST });
+    subscribe(app, ui, 3, { topic: "stationDiag", station: ST });
+    return { ui, values };
+  };
+  const check = (values: Map<number, unknown>, seen: number, minutes: number) => {
+    apply(host, values);
+    const row = v(values, 1)[0];
+    const page = v(values, 2);
+    assert.deepEqual([row.stateText, page.stateText], Array(2).fill(`${minutes} 分钟前在线`));
+    assert.equal(row.lastSeen, seen);
+    assert.match(v(values, 3).lastOnlineText, new RegExp(`^${minutes} 分钟前`));
+  };
+  let app = core;
+  try {
+    await host.time.pass(5_000);
+    const lastReply = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    gate.stream = "fail";
+    // The station goes quiet. The client discovers the loss on its stream timeout and then retries.
+    await host.time.pass(120_000, 1_000);
+    const { ui, values } = show(app);
+    await host.settle();
+    check(values, lastReply, 2);
+    call(app, ui, 4, "client.wake", { away: 0, network: true });
+    await host.settle();
+    check(values, lastReply, 2);
+
+    await run(app.inner.data.written);
+    app.close();
+    app = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+    const restarted = show(app);
+    await host.settle();
+    check(restarted.values, lastReply, 2);
+
+    const newer = lastReply + 60;
+    cloud.also = { stations: [{ id: "st", name: "studio", last_seen: newer }] };
+    host.socketSend("/v1/events", JSON.stringify({ type: "workspace", id: "ws" }));
+    await host.settle();
+    check(restarted.values, newer, 1);
+  } finally {
+    app.close();
+  }
+});
+
+test("a successful station request counts as contact while its event stream is unreachable", async () => {
+  const { host, core } = await started({ ...base(), "POST /threads/7/messages": { n: 4 } }, 0, undefined, (s) => {
+    s.gate.stream = "fail";
+    s.cloud.online = false;
+  });
+  try {
+    const values = new Map();
+    subscribe(core, core.connect(), 1, { topic: "stations", scope: "ws" });
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1)[0].stateText, "尚未上线");
+
+    const seen = Math.floor(host.nowMs() / 1000);
+    assert.equal(await run(core.inner.stations.post(ST, 7, { text: "在吗" }, null)), 4);
+    await host.settle();
+    apply(host, values);
+    const row = v(values, 1)[0];
+    assert.deepEqual([row.online, row.lastSeen, row.stateText], [false, seen, "刚刚在线"]);
+  } finally {
+    core.close();
+  }
+});
+
+test("closing while online flushes a buffered lastSeen update within the cadence window", async () => {
+  const { host, core, push, gate } = await started(base(), 0, undefined, (s) => {
+    s.cloud.also = { stations: [{ id: "st", name: "studio", last_seen: Math.floor(s.host.nowMs() / 1000) - 32 * 60 }] };
+  });
+  let app = core;
+  try {
+    await host.time.pass(5_000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.time.pass(5_000);
+    const closedAt = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    await host.settle();
+    assert.notEqual(app.inner.data.stationMemory(ST, LAST_SEEN), closedAt, "later contact stays buffered before close");
+
+    gate.stream = "fail";
+    await app.close();
+    app = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+    const values = new Map();
+    subscribe(app, app.connect(), 1, { topic: "stations", scope: "ws" });
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1)[0].lastSeen, closedAt);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a future lastSeen timestamp recorded under a fast clock recovers on the next confirmed contact", async () => {
+  const { host, core, push, gate } = await started(base(), 0, undefined, (s) => {
+    s.cloud.online = false;
+  });
+  let app = core;
+  try {
+    const skewed = Math.floor(host.nowMs() / 1000) + 3600;
+    app.inner.data.keepStationMemory(ST, LAST_SEEN, skewed);
+    await app.close();
+
+    app = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+    await host.time.pass(5_000);
+    const real = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    gate.stream = "fail";
+    await host.time.pass(120_000, 1_000);
+    const values = new Map();
+    subscribe(app, app.connect(), 1, { topic: "stations", scope: "ws" });
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1)[0].lastSeen, real);
+  } finally {
+    await app.close();
+  }
+});
+
+test("idle keepalives while online do not commit lastSeen to SQLite every minute", async () => {
+  let lastSeenCommits = 0;
+  let lastSeenWrites = 0;
+  let sawLastSeenInTx = false;
+  const opened: DatabaseSync[] = [];
+  const { host, core, push } = await started(base(), 0, undefined, (s) => {
+    s.host.openDbHook = () => {
+      const db = new DatabaseSync(":memory:");
+      opened.push(db);
+      const raw = new NodeSql(db, true);
+      return {
+        exec(sql: string) {
+          if (/^\s*COMMIT\b/i.test(sql)) {
+            if (sawLastSeenInTx) lastSeenCommits++;
+            sawLastSeenInTx = false;
+          } else if (/^\s*ROLLBACK\b/i.test(sql)) {
+            sawLastSeenInTx = false;
+          }
+          raw.exec(sql);
+        },
+        run(sql: string, params?: readonly unknown[]) {
+          if (/\bINTO station\b/i.test(sql) && params?.some((p) => p === `memory\n${LAST_SEEN}`)) {
+            lastSeenWrites++;
+            sawLastSeenInTx = true;
+          }
+          return raw.run(sql, params as never);
+        },
+        all(sql: string, params?: readonly unknown[]) {
+          return raw.all(sql, params as never);
+        },
+        close() {
+          raw.close();
+        },
+      };
+    };
+  });
+  try {
+    await host.time.pass(5_000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+    lastSeenWrites = 0;
+    lastSeenCommits = 0;
+    sawLastSeenInTx = false;
+    for (let i = 0; i < 10; i++) {
+      await host.time.pass(20_000, 1_000);
+      push("ping", {});
+      await host.settle();
+    }
+    assert.equal(core.inner.stations.link(ST)?.state.state, "online");
+    assert.equal(lastSeenWrites, 0);
+    assert.equal(lastSeenCommits, 0);
+    for (let i = 0; i < 20; i++) {
+      await host.time.pass(20_000, 1_000);
+      push("ping", {});
+      await host.settle();
+    }
+    assert.equal(core.inner.stations.link(ST)?.state.state, "online");
+    assert.equal(lastSeenWrites, 1);
+    assert.equal(lastSeenCommits, 1);
+  } finally {
+    await core.close();
+    for (const db of opened) { try { db.close(); } catch {} }
+  }
+});
+
+test("a failure while flushing lastSeen during close does not skip closing databases or flushing liveMe", async () => {
+  const { host, core, gate } = await started(base());
+  try {
+    await host.time.pass(5_000);
+    core.inner.data.put("heard", ST, "99", true);
+    const link = core.inner.stations.link(ST)!;
+    const origLinkFlush = link.memory.flush.bind(link.memory);
+    let linkFlushAttempts = 0;
+    link.memory.flush = () => {
+      linkFlushAttempts++;
+      throw new Error("link flush failed");
+    };
+    assert.doesNotThrow(() => core.inner.stations.flushLastSeen());
+    assert.equal(linkFlushAttempts, 1);
+    link.memory.flush = origLinkFlush;
+
+    let closedDbs = 0;
+    let flushedLiveMe = 0;
+    const origClosing = core.inner.data.closing.bind(core.inner.data);
+    core.inner.data.closing = () => {
+      closedDbs++;
+      origClosing();
+    };
+    const origFlushLiveMe = core.inner.cloudSync.flushLiveMe.bind(core.inner.cloudSync);
+    core.inner.cloudSync.flushLiveMe = () => {
+      flushedLiveMe++;
+      return origFlushLiveMe();
+    };
+    core.inner.stations.flushLastSeen = () => {
+      throw new Error("flushLastSeen failed");
+    };
+    await core.close();
+    assert.equal(closedDbs, 1);
+    assert.equal(flushedLiveMe, 1);
+
+    gate.stream = "fail";
+    const app2 = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+    try {
+      await host.settle();
+      assert.equal(app2.inner.data.record("heard", ST), "99");
+    } finally {
+      await app2.close();
+    }
+  } finally {
+    await core.close();
+  }
+});
+
+test("an in-process backward clock step immediately writes the corrected lastSeen without restarting Core", async () => {
+  const { host, core, push, gate } = await started(base());
+  try {
+    await host.time.pass(5_000);
+    // Simulate a fast clock jumping +1 hour ahead, recording a future lastSeen in-process.
+    host.advance(3600_000);
+    const future = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+    assert.equal(core.inner.data.stationMemory(ST, LAST_SEEN), future);
+
+    // NTP steps the clock back in-process without restarting Core; the next contact overwrites immediately.
+    host.advance(-3600_000);
+    const real = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+    assert.equal(core.inner.data.stationMemory(ST, LAST_SEEN), real);
+    gate.stream = "fail";
+    await core.close();
+  } finally {
+    await core.close();
+  }
+});
+
+test("flushLastSeen commits an already queued soon write immediately before HEARD_FLUSH_MS elapses", async () => {
+  let lastSeenCommits = 0;
+  let sawLastSeenInTx = false;
+  const opened: DatabaseSync[] = [];
+  const { host, core, push } = await started(base(), 0, undefined, (s) => {
+    s.host.openDbHook = () => {
+      const db = new DatabaseSync(":memory:");
+      opened.push(db);
+      const raw = new NodeSql(db, true);
+      return {
+        exec(sql: string) {
+          if (/^\s*COMMIT\b/i.test(sql)) {
+            if (sawLastSeenInTx) lastSeenCommits++;
+            sawLastSeenInTx = false;
+          } else if (/^\s*ROLLBACK\b/i.test(sql)) {
+            sawLastSeenInTx = false;
+          }
+          raw.exec(sql);
+        },
+        run(sql: string, params?: readonly unknown[]) {
+          if (/\bINTO station\b/i.test(sql) && params?.some((p) => p === `memory\n${LAST_SEEN}`)) {
+            sawLastSeenInTx = true;
+          }
+          return raw.run(sql, params as never);
+        },
+        all(sql: string, params?: readonly unknown[]) {
+          return raw.all(sql, params as never);
+        },
+        close() {
+          raw.close();
+        },
+      };
+    };
+  });
+  try {
+    await host.time.pass(5_000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+
+    host.advance(600_000);
+    await host.time.pass(1_000);
+    lastSeenCommits = 0;
+    sawLastSeenInTx = false;
+
+    const flushedAt = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    await host.settle();
+    assert.equal(lastSeenCommits, 0, "periodic write stays queued inside the soon window");
+
+    core.inner.stations.flushLastSeen();
+    await host.time.pass(100);
+    await host.settle();
+    assert.equal(lastSeenCommits, 1, "flushLastSeen hurries the active soon write into SQLite at once");
+    assert.equal(core.inner.data.stationMemory(ST, LAST_SEEN), flushedAt);
+
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+    assert.equal(lastSeenCommits, 1, "no duplicate commit after soon window expires");
+  } finally {
+    await core.close();
+    for (const db of opened) { try { db.close(); } catch {} }
+  }
 });
 
 test("a_station_down_shows_it_is_tried_again_as_soon_as_a_person_asks", async () => {
@@ -2742,6 +3077,89 @@ test("leaving a preparing usage page closes its stream and reopening starts a ne
     subscribe(core, ui, 2, topic);
     await host.settle();
     assert.equal(feeds.length, 2, "reopening in the topic's grace period reads again");
+  } finally {
+    await core.close();
+  }
+});
+
+test("a usage read again while its station prepares keeps what was read whole till the station says it", async () => {
+  // (a phone whose link to a station came back read it again: the station's first word, still preparing, took the
+  // station out of the workspace's totals till it answered whole)
+  const feeds: { queue: Queue.Queue<Uint8Array | null>; closed: boolean }[] = [];
+  class UsageStream extends HostWire {
+    override request(...args: Parameters<HostWire["request"]>) {
+      if (args[1].path.includes("/usage?") && args[1].headers.some(([key, value]) => key.toLowerCase() === "accept" && value.includes("text/event-stream"))) {
+        return Effect.gen(function* () {
+          const queue = yield* Queue.unbounded<Uint8Array | null>();
+          const feed = { queue, closed: false };
+          feeds.push(feed);
+          yield* Effect.addFinalizer(() => Effect.sync(() => { feed.closed = true; }));
+          return { status: 200, headers: [["content-type", "text/event-stream"]] as [string, string][], body: { take: Queue.take(queue) }, via: null };
+        });
+      }
+      return super.request(...args);
+    }
+  }
+  const { host, core, push } = await started(base(), 0, (h) => new UsageStream(h));
+  try {
+    const ui = core.connect(), topic = { topic: "stationUsage", station: ST };
+    const send = (index: number, data: unknown) => Queue.offerUnsafe(feeds[index]!.queue,
+      new TextEncoder().encode(`event: usage\ndata: ${JSON.stringify(data)}\n\n`));
+    const whole = (calls: number) => ({ rows: [{ day: "d", calls }], history: { days: [] } });
+    subscribe(core, ui, 1, topic);
+    await host.settle();
+    send(0, { detailsPreparing: true, rows: [], history: { days: [] } });
+    await host.settle();
+    assert.equal((core.inner.data.shared(topic) as J).detailsPreparing, true, "nothing read before: preparing is what there is");
+    send(0, whole(1));
+    await host.settle();
+    assert.equal((core.inner.data.shared(topic) as J).rows[0].calls, 1);
+    // (read whole again, as after a link came back)
+    push("usage", { from: host.nowMs() - 1 });
+    await host.settle();
+    assert.equal(feeds.length, 2);
+    send(1, { detailsPreparing: true, rows: [], history: { days: [] } });
+    await host.settle();
+    const held = core.inner.data.shared(topic) as J;
+    assert.notEqual(held.detailsPreparing, true, "what was read whole stands while the station prepares");
+    assert.equal(held.rows[0].calls, 1);
+    send(1, whole(2));
+    await host.settle();
+    assert.equal((core.inner.data.shared(topic) as J).rows[0].calls, 2);
+  } finally {
+    await core.close();
+  }
+});
+
+test("usage asked for while its station is away is read once its stream resumes", async () => {
+  // (the usage page reads every station's held usage, away or not: one asked while away is read when it is back,
+  // though its stream resumes rather than starting anew)
+  const { host, core, streams, end, gate } = await started();
+  const now = host.nowMs(), offset = host.utcOffsetMin(now), today = dayOf(now, offset);
+  const row = { day: today.day, session: "k", thread: 1, person: "a@x", profile: "cc", runtime: "claude", model: "m", calls: 2, input: 2, cacheRead: 0, cacheWrite: 0, output: 2, cost: null };
+  stationReplies(host, (req) => req.url.includes("/admin/api/usage?")
+    ? { from: today.from - 59 * 86_400_000, since: 0, reading: false, prices: { rows: [] }, threads: {}, people: {}, profiles: {}, remoteRuns: [], rows: [row], history: { days: [] } }
+    : undefined);
+  const usageReads = () => host.requests.flatMap(readsOf).filter((url) => url.includes("/admin/api/usage?")).length;
+  try {
+    Queue.offerUnsafe(streams.at(-1)!.queue, new TextEncoder().encode('id: 1f2e3d4c.9\nevent: overview\ndata: {}\n\n'));
+    await host.settle();
+    // (its stream ends and is not opened again for some ten minutes: offline)
+    gate.stream = "fail";
+    end();
+    await host.time.pass(OFFLINE_RETRY_MS + RECONNECT_MAX_MS, 1_000);
+    assert.equal(core.inner.stations.reachable(ST), false);
+    const ui = core.connect(), topic = { topic: "stationUsage", station: ST };
+    subscribe(core, ui, 1, topic);
+    await host.settle();
+    assert.equal(usageReads(), 0, "nothing is asked of a station that is away");
+    gate.stream = "open";
+    gate.resumes = true;
+    await host.time.pass(OFFLINE_RETRY_MS + RECONNECT_MAX_MS, 1_000);
+    await host.settle();
+    assert.equal(core.inner.stations.reachable(ST), true);
+    assert.equal(usageReads(), 1, "asked once its stream resumes");
+    assert.equal((core.inner.data.shared(topic) as J).rows[0].calls, 2);
   } finally {
     await core.close();
   }

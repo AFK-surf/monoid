@@ -113,7 +113,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
     validate_mode: fn(data : String, ops_fs : station_ops::OpsFs, cloud : station_cloud::CloudStore, now_secs : Double, sep : String) -> Result[Unit, String] { rt.validate_mode(data, ops_fs, cloud, now_secs, sep) },
     on_init: fn(ctx : DaemonCtx) -> Result[Unit, String] { rt.on_init(ctx) },
     on_predecessor_gone: fn(ctx : DaemonCtx) -> Bool { rt.on_predecessor_gone(ctx) },
-    on_peer_rpc: fn(ctx : DaemonCtx, sid : Int64, line : String, bin_opt : Option[Bytes], auth : PeerAuthInfo, v2_bytes : Bool, is_front : Bool) -> Unit { rt.on_peer_rpc(ctx, sid, line, bin_opt, auth, v2_bytes, is_front) },
+    on_peer_rpc: fn(ctx : DaemonCtx, sid : Int64, line : String, bin_opt : Option[Bytes], auth : PeerAuthInfo, v2_bytes : Bool, is_front : Bool) -> Unit {
+      match rt.state_opt { Some(st) => st.remote_dedup.preempt_for_rpc_line(line); None => () }
+      rt.on_peer_rpc(ctx, sid, line, bin_opt, auth, v2_bytes, is_front)
+    },
     on_stream_start: fn(ctx : DaemonCtx, sid : Int64, _line : String, auth : PeerAuthInfo, _v2_bytes : Bool) -> StreamStartAction { rt.on_stream_start(ctx, sid, _line, auth, _v2_bytes) },
     on_stream_chunk: fn(_ctx : DaemonCtx, sid : Int64, chunk : Bytes) -> Result[Unit, String] { rt.on_stream_chunk(_ctx, sid, chunk) },
     on_stream_end: fn(ctx : DaemonCtx, sid : Int64, _remote_id : String, v2_bytes : Bool, is_front : Bool) -> Unit { rt.on_stream_end(ctx, sid, _remote_id, v2_bytes, is_front) },
@@ -137,6 +140,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
     on_loop_step: fn(ctx : DaemonCtx, _now : Int64, _wall : Int64) -> Unit { rt.on_loop_step(ctx, _now, _wall) },
     on_tick: fn(ctx : DaemonCtx, now : Int64, wall : Int64) -> Unit { rt.on_tick(ctx, now, wall) },
     on_cloud_changed: fn(ctx : DaemonCtx, w_s : Int64, w_ms : Int64, connected : Bool) -> Unit { rt.on_cloud_changed(ctx, w_s, w_ms, connected) },
+    on_control_frame: Some(fn(ctx : DaemonCtx, typ : String, frame : base_codec::Json, w_ms : Int64) -> Unit {
+      match rt.state_opt {
+        Some(st) => control_plane_on_ws_frame(ctx, st, typ, frame, w_ms)
+        None => if typ == "channel_inbound" {
+          cp_ack(ctx, station_common::json_str_field(frame, "id").unwrap_or(""), false, "", Some("station_not_ready"))
+        }
+      }
+    }),
     on_carried: fn(ctx : DaemonCtx, carried : base_codec::Json) -> Unit { rt.on_carried(ctx, carried) },
     on_handover_start: fn(ctx : DaemonCtx) -> Result[Unit, String] { rt.on_handover_start(ctx) },
     on_shutdown: fn(ctx : DaemonCtx) -> Unit { rt.on_shutdown(ctx) },

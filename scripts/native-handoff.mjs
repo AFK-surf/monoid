@@ -352,38 +352,110 @@ async function put(dir, manifest) {
   const files = await readdir(dir);
   if (!files.length) return;
   let direct = process.env.STILLFAIL_NATIVE_DIRECT_R2 === "1";
-  let token = await oidcToken(direct ? monoidOrigin : origin);
+  // Keep OIDC tokens and in-flight refreshes isolated per audience so a late direct-route refresh
+  // can never overwrite the origin-route token after fallbackToOrigin() flips direct to false.
+  const tokens = {
+    direct: direct ? await oidcToken(monoidOrigin) : null,
+    origin: direct ? null : await oidcToken(origin),
+  };
+  const refreshes = { direct: null, origin: null };
+  let fallbackInit = null;
+  const rawConcurrency = Number(process.env.STILLFAIL_NATIVE_PUT_CONCURRENCY ?? 1);
+  const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.min(8, Math.floor(rawConcurrency))) : 1;
+
+  const refreshToken = async (route, failedToken, retry) => {
+    if (tokens[route] !== failedToken) return tokens[route];
+    if (!refreshes[route]) {
+      const targetOrigin = route === "direct" ? monoidOrigin : origin;
+      refreshes[route] = (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2000 * (retry + 1)));
+        const fresh = await oidcToken(targetOrigin);
+        tokens[route] = fresh;
+        return fresh;
+      })().finally(() => { refreshes[route] = null; });
+    }
+    return refreshes[route];
+  };
+
+  const fallbackToOrigin = async () => {
+    if (!direct && !fallbackInit) return;
+    if (!fallbackInit) {
+      fallbackInit = (async () => {
+        if (!direct) return;
+        log("monoid has no direct R2 upload configured; using the still.fail upload endpoint");
+        tokens.origin = await oidcToken(origin);
+        direct = false;
+      })().finally(() => { fallbackInit = null; });
+    }
+    await fallbackInit;
+  };
+
+  const uploadChunk = async (bytes) => {
+    let part;
+    let usedDirect = direct;
+    let sentRoute = "origin";
+    let sentToken = null;
+    for (let retry = 0; ; retry++) {
+      if (fallbackInit) await fallbackInit;
+      usedDirect = direct;
+      try {
+        if (usedDirect) {
+          sentRoute = "direct";
+          sentToken = tokens.direct;
+          part = await requestUpload(bytes, sentToken);
+        } else {
+          part = null;
+        }
+        if (!part) {
+          if (usedDirect) {
+            await fallbackToOrigin();
+            usedDirect = false;
+          }
+          sentRoute = "origin";
+          sentToken = tokens.origin;
+          part = await transfer(endpoint, { method: "PUT", headers: { authorization: "Bearer " + sentToken }, body: bytes }, (r) => r.json());
+        }
+        break;
+      } catch (error) {
+        if (error?.status !== 401 || retry === 2) throw error;
+        if (sentRoute === "direct" && !direct) continue;
+        await refreshToken(sentRoute, sentToken, retry);
+      }
+    }
+    if (receipt.exec(part.receipt)?.[1] !== process.env.GITHUB_SHA) throw new Error("Invalid native upload receipt");
+    if (usedDirect) await uploadToR2(part.upload, part.receipt, bytes);
+    return usedDirect ? monoidReceiptPrefix + part.receipt : part.receipt;
+  };
+
   const entries = [];
   for (const name of files) {
     if (!asset.test(name)) throw new Error("Unexpected native archive name: " + name);
     const chunks = [];
     const hash = createHash("sha256");
-    for await (const bytes of createReadStream(join(dir, name), { highWaterMark: 4 * 1024 * 1024 })) {
-      hash.update(bytes);
-      // A 401 can be the Worker's clock behind GitHub's or a token run out over a long upload: a new token, twice.
-      let part;
-      for (let retry = 0; ; retry++) {
-        try {
-          part = direct ? await requestUpload(bytes, token) : null;
-          if (!part) {
-            if (direct) {
-              log("monoid has no direct R2 upload configured; using the still.fail upload endpoint");
-              direct = false;
-              token = await oidcToken(origin);
-            }
-            part = await transfer(endpoint, { method: "PUT", headers: { authorization: "Bearer " + token }, body: bytes }, (r) => r.json());
-          }
-          break;
-        } catch (error) {
-          if (error?.status !== 401 || retry === 2) throw error;
-          await new Promise((resolve) => setTimeout(resolve, 2000 * (retry + 1)));
-          token = await oidcToken(direct ? monoidOrigin : origin);
+    const inFlight = new Set();
+    let firstError = null;
+    let index = 0;
+    const stream = createReadStream(join(dir, name), { highWaterMark: 4 * 1024 * 1024 });
+    try {
+      for await (const bytes of stream) {
+        if (firstError) break;
+        hash.update(bytes);
+        const chunkIndex = index++;
+        const task = uploadChunk(bytes).then(
+          (key) => { chunks[chunkIndex] = key; },
+          (err) => { if (!firstError) firstError = err; },
+        ).finally(() => { inFlight.delete(task); });
+        inFlight.add(task);
+        if (inFlight.size >= concurrency) {
+          await Promise.race(inFlight);
+          if (firstError) break;
         }
       }
-      if (receipt.exec(part.receipt)?.[1] !== process.env.GITHUB_SHA) throw new Error("Invalid native upload receipt");
-      if (direct) await uploadToR2(part.upload, part.receipt, bytes);
-      chunks.push(direct ? monoidReceiptPrefix + part.receipt : part.receipt);
+    } finally {
+      stream.destroy();
+      await Promise.allSettled(inFlight);
     }
+    if (firstError) throw firstError;
     if (!chunks.length) throw new Error("Empty native archive: " + name);
     entries.push({ name, sha256: hash.digest("hex"), chunks });
     console.log((chunks.every((key) => key.startsWith(monoidReceiptPrefix)) ? "Staged directly in R2: " : "Staged in R2: ") + name);

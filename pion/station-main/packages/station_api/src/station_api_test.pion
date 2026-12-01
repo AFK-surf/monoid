@@ -18,7 +18,7 @@ fn ProfileOverviewInput::minimal(id : String, runtime : String, label : String, 
     api_key: None, refresh_token: None, quota: None, check: None, login: None,
     runtimes: if runtime.length() > 0 { [runtime] } else { [] },
     access_kind: "subscription", access_provider: None, access_endpoint: None, access_protocol: None,
-    access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, login_command: "",
+    access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, withheld: [], login_command: "",
   }
 }
 
@@ -419,6 +419,7 @@ test "all_key_routes_dispatch_and_status_codes" {
     ("GET", "/vault/requests", ""),
     ("GET", "/machine-logins", ""),
     ("POST", "/browser/sign-ins/si1/fill", "{}"),
+    ("POST", "/browser/sign-ins/si1/fill-for", "{}"),
     ("GET", "/mcp-servers", ""),
     ("PUT", "/mcp-servers", "{\"servers\":{}}"),
     ("GET", "/tools/access", ""),
@@ -1152,6 +1153,267 @@ test "overview_debounce_memo_patch_and_legacy_counts_coalesce" {
     Some(c) => assert(c.drain_outbox().length() == 0)
     None => panic("missing legacy client")
   }
+}
+
+test "overview_patch_runtime_compat_parity" {
+  let pre_kiro : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot"]
+  let compat_a = compat_of_vocab(pre_kiro, true)
+  let hub = EventsHub::new("compat01", EventKeeps::default())
+  let dev_patch = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-patch") }
+  let dev_full = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-full") }
+  let c_patch = hub.open_stream(
+    dev_patch,
+    Lang::En,
+    EventsOpenOptions::{ host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: true },
+    compat=compat_a,
+  )
+  let c_full = hub.open_stream(
+    dev_full,
+    Lang::En,
+    EventsOpenOptions::{ host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: false },
+    compat=compat_a,
+  )
+  match hub.get_client(c_patch.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(c_full.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+
+  let ov1 = base_codec::json_obj([
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1))])),
+    ("disabledRuntimes", base_codec::json_arr([base_codec::json_str("claude"), base_codec::json_str("kiro")])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("p-claude")), ("runtime", base_codec::json_str("claude"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-kiro")), ("runtime", base_codec::json_str("kiro"))]),
+    ])),
+    ("move", base_codec::json_obj([("state", base_codec::json_str("idle"))])),
+  ])
+  let ov2 = base_codec::json_obj([
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(2))])),
+    ("disabledRuntimes", base_codec::json_arr([base_codec::json_str("codex"), base_codec::json_str("kiro")])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("p-claude")), ("runtime", base_codec::json_str("claude"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-kiro")), ("runtime", base_codec::json_str("kiro"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-claude-2")), ("runtime", base_codec::json_str("claude"))]),
+    ])),
+  ])
+
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov1) })
+  let base_frames = match hub.get_client(c_patch.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let full1_frames = match hub.get_client(c_full.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(base_frames.length() == 1 && full1_frames.length() == 1)
+  assert(base_frames[0].index_of("kiro") < 0)
+
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(12000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov2) })
+  let patch_frames = match hub.get_client(c_patch.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let full2_frames = match hub.get_client(c_full.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(patch_frames.length() == 1 && full2_frames.length() == 1)
+  assert(patch_frames[0].index_of("event: overview-patch\n") >= 0)
+  assert(patch_frames[0].index_of("kiro") < 0)
+  assert(patch_frames[0].index_of("p-claude-2") >= 0)
+  assert(patch_frames[0].index_of("\"del\":[\"move\"]") >= 0)
+  assert(full2_frames[0].index_of("kiro") < 0)
+
+  // SseFrameCache: deduplicates identical (sorted vocabulary, frame), bypasses non-projected frames, and stays bounded.
+  let cache = SseFrameCache::new()
+  let v1 = match compat_of_vocab(["codex", "claude"], true) {
+    Some(v) => v
+    None => panic("expected compat v1")
+  }
+  let v2 = match compat_of_vocab(["claude", "codex"], true) {
+    Some(v) => v
+    None => panic("expected compat v2")
+  }
+  let v3 = match compat_of_vocab(["claude", "codex"], false) {
+    Some(v) => v
+    None => panic("expected compat v3")
+  }
+  assert(v1.vocabulary == v2.vocabulary && v1.vocabulary != v3.vocabulary)
+  let patch_data = "{\"set\":{\"profiles\":[{\"id\":\"c\",\"runtime\":\"claude\"},{\"id\":\"k\",\"runtime\":\"kiro\"},{\"id\":\"s\",\"runtime\":null,\"service\":\"colab\"}]}}"
+  let patch_raw1 = "id: c.1\nevent: overview-patch\ndata: " + patch_data + "\n\n"
+  let patch_raw2 = "id: c.2\nevent: overview-patch\ndata: " + patch_data + "\n\n"
+  let p1 = cache.project(v1, patch_raw1)
+  // Same data + different per-device `id:` must hit the cache and preserve its own `id: c.2`.
+  let p2 = cache.project(v2, patch_raw2)
+  let p3 = cache.project(v3, patch_raw1)
+  assert(cache.misses == 2 && cache.hits == 1)
+  assert(p1.starts_with("id: c.1\n") && p2.starts_with("id: c.2\n"))
+  assert(p1.slice(7, p1.length()) == p2.slice(7, p2.length()))
+  assert(p1.index_of("kiro") < 0 && p1.index_of("colab") >= 0)
+  assert(p3.index_of("kiro") < 0 && p3.index_of("colab") < 0)
+  // Omitted session across two different `id:`s hits cache and emits `event: session-removed` with each frame's `id:`.
+  let sess1 = cache.project(v1, "id: s.1\nevent: session\ndata: {\"key\":\"k1\",\"runtime\":\"kiro\"}\n\n")
+  let sess2 = cache.project(v2, "id: s.2\nevent: session\ndata: {\"key\":\"k1\",\"runtime\":\"kiro\"}\n\n")
+  assert(cache.misses == 3 && cache.hits == 2)
+  assert(sess1 == "id: s.1\nevent: session-removed\ndata: {\"key\":\"k1\"}\n\n")
+  assert(sess2 == "id: s.2\nevent: session-removed\ndata: {\"key\":\"k1\"}\n\n")
+  let ping_raw = "event: ping\ndata: {}\n\n"
+  assert(cache.project(v1, ping_raw) == ping_raw && cache.misses == 3 && cache.hits == 2)
+  for i in 0..<80 {
+    let f = "id: c." + i.to_string() + "\nevent: overview-patch\ndata: {\"set\":{\"counts\":{\"sessions\":" + i.to_string() + "}}}\n\n"
+    let _ = cache.project(v1, f)
+  }
+  assert(cache.size() <= 64)
+}
+
+fn frame_id(frame : String) -> String {
+  let nl = frame.index_of("\n")
+  if nl > 4 && frame.starts_with("id: ") {
+    frame.slice(4, nl)
+  } else {
+    ""
+  }
+}
+
+test "overview_broadcast_coalescing_and_resume" {
+  let hub = EventsHub::new("cafe0001", EventKeeps::default())
+  let va = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-a") }
+  let vb = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-b") }
+  let vc = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-c") }
+  let opts = EventsOpenOptions::{
+    host: false,
+    since: None,
+    brief: false,
+    running: false,
+    spare: None,
+    held_keys: [],
+    supports_live_rates: true,
+    overview_patch: true,
+  }
+  let ca = hub.open_stream(va, Lang::En, opts)
+  let cb = hub.open_stream(vb, Lang::En, opts)
+  let cc = hub.open_stream(vc, Lang::En, opts)
+  match hub.get_client(ca.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(cb.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(cc.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+
+  let mk_ov = fn(dev : String, profiles_len : Int, c_running : Int) -> base_codec::Json {
+    let running = if dev == "dev-c" { c_running } else { 1 }
+    let profs : Array[base_codec::Json] = []
+    for i in 0..<profiles_len {
+      profs.push(base_codec::json_obj([("id", base_codec::json_str("p" + i.to_string()))]))
+    }
+    base_codec::json_obj([
+      ("device", base_codec::json_str(dev)),
+      ("counts", base_codec::json_obj([("running", base_codec::json_int(running))])),
+      ("profiles", base_codec::json_arr(profs)),
+    ])
+  }
+
+  // Round 1: initial full overviews differ by `device` -> 3 distinct seq ids.
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] {
+    Some(mk_ov(viewer_device_str(v), 1, 1))
+  })
+  let fa1 = match hub.get_client(ca.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let fb1 = match hub.get_client(cb.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let fc1 = match hub.get_client(cc.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(fa1.length() == 1 && fb1.length() == 1 && fc1.length() == 1)
+  let id_a1 = frame_id(fa1[0])
+  let id_b1 = frame_id(fb1[0])
+  let id_c1 = frame_id(fc1[0])
+  assert(id_a1 != "" && id_a1 != id_b1 && id_a1 != id_c1 && id_b1 != id_c1)
+
+  // Round 2: profiles changes identically for dev-a and dev-b; dev-c also changes counts ->
+  // dev-a and dev-b share ONE seq id; dev-c allocates a distinct seq id.
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(12000L, fn(v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] {
+    Some(mk_ov(viewer_device_str(v), 2, 7))
+  })
+  let fa2 = match hub.get_client(ca.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let fb2 = match hub.get_client(cb.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let fc2 = match hub.get_client(cc.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(fa2.length() == 1 && fb2.length() == 1 && fc2.length() == 1)
+  assert(fa2[0].index_of("event: overview-patch\n") >= 0)
+  assert(fa2[0] == fb2[0])
+  let shared_id = frame_id(fa2[0])
+  let id_c2 = frame_id(fc2[0])
+  assert(shared_id != "" && shared_id != id_c2)
+
+  // Keep a sibling stream on dev-a so dev-a's overview_told_seq advances while ca is disconnected.
+  let ca_sib = hub.open_stream(va, Lang::En, EventsOpenOptions::{ ..opts, since: Some(shared_id) })
+  match hub.get_client(ca_sib.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  let _ = hub.disconnect(ca.client_id)
+  let _ = hub.emit("thread", base_codec::json_obj([("id", base_codec::json_int(42))]), EventTarget::everyone(), 13000L, None)
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(24000L, fn(v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] {
+    Some(mk_ov(viewer_device_str(v), 3, 7))
+  })
+  let ca2 = hub.open_stream(
+    va,
+    Lang::En,
+    EventsOpenOptions::{ ..opts, since: Some(shared_id) },
+  )
+  assert(ca2.resumed)
+  let mut saw_thread = false
+  let mut thread_id = ""
+  for i in 0..<ca2.initial_frames.length() {
+    if ca2.initial_frames[i].index_of("event: thread\n") >= 0 {
+      saw_thread = true
+      thread_id = frame_id(ca2.initial_frames[i])
+    }
+    assert(ca2.initial_frames[i].index_of("event: overview-patch\n") < 0)
+  }
+  assert(saw_thread && thread_id != "")
+  let _ = hub.flush_overviews(25000L, fn(v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] {
+    Some(mk_ov(viewer_device_str(v), 3, 7))
+  })
+  let fa3 = match hub.get_client(ca2.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(fa3.length() == 1 && fa3[0].index_of("event: overview\n") >= 0)
+  let catchup_id = frame_id(fa3[0])
+  let t_seq = match hub.log.seq_of(thread_id) { Some(s) => s, None => -1L }
+  let c_seq = match hub.log.seq_of(catchup_id) { Some(s) => s, None => -1L }
+  assert(t_seq > 0L && c_seq > t_seq)
+}
+
+test "invariant_older_client_runtimes_on_get_events_keeps_overview_patch" {
+  // End-to-end route invariant: an older client advertising a strict subset of current runtimes
+  // (and without profile-services) on GET /events?overviewPatch=1 must still receive overview-patch,
+  // never silently degrading back to full overview pushes.
+  let hub = EventsHub::new("beef0002", EventKeeps::default())
+  let stub = ApiHost::stub()
+  let host = ApiHost::{ ..stub, events: Some(hub) }
+  let api = AdminApi::new(host, SeenStore::empty(), "0.1.9000")
+  let viewer = Viewer::{ ..test_viewer_owner("a@example.com", "ws-1"), device: Some("dev-old") }
+  let req = make_req(
+    "GET",
+    "/events?overviewPatch=1",
+    [http1::Header::new("stillfail-runtimes", "claude,codex")],
+    "",
+  )
+  match api.handle_http(req, viewer, 1000L) {
+    station_http::HandlerAction::UpgradeSse(_) => ()
+    _ => panic("expected HandlerAction::UpgradeSse")
+  }
+  let cid = match hub.last_opened {
+    Some(o) => o.client_id
+    None => panic("expected opened stream")
+  }
+  match hub.get_client(cid) {
+    Some(c) => {
+      assert(c.overview_patch)
+      let _ = c.drain_outbox()
+    }
+    None => panic("missing opened client")
+  }
+
+  let mk = fn(n : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("counts", base_codec::json_obj([("running", base_codec::json_int(n))])),
+      ("profiles", base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("p-c")), ("runtime", base_codec::json_str("claude"))]),
+        base_codec::json_obj([("id", base_codec::json_str("p-k")), ("runtime", base_codec::json_str("kiro"))]),
+      ])),
+    ])
+  }
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(1)) })
+  let f1 = match hub.get_client(cid) { Some(c) => c.drain_outbox(), None => [] }
+  assert(f1.length() == 1 && f1[0].index_of("event: overview\n") >= 0 && f1[0].index_of("kiro") < 0)
+
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(12000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(2)) })
+  let f2 = match hub.get_client(cid) { Some(c) => c.drain_outbox(), None => [] }
+  assert(f2.length() == 1 && f2[0].index_of("event: overview-patch\n") >= 0 && f2[0].index_of("kiro") < 0)
 }
 
 // Test-only constructors moved out of `routes.pion`, `request.pion`, and `seen.pion`.

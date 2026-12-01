@@ -186,6 +186,7 @@ fn RemoteManager::remove_mirror_metadata(
 ) -> Unit {
   let manifest_path = nodepath::join(self.fs.sep, [self.root, "sessions", room_id, "mirrors", mirror_name + ".json"])
   let _ = (self.fs.remove_file)(manifest_path)
+  self.remove_slot(room_id, mirror_name)
   let sdir = self.mirror_sync_dir(room_id, mirror_name)
   self.evict_sync_entries_cache(sdir)
   let _ = (self.fs.remove_dir_all)(sdir)
@@ -199,21 +200,33 @@ fn RemoteManager::reset_mirror_tasks_synced(
   for i in 0..<self.task_keys.length() {
     match self.tasks.get(self.task_keys[i]) {
       Some(t) => {
-        if t.room_id == room_id && t.synced {
-          match t.mirror_name {
-            Some(tm) if tm == mirror_name => {
-              let is_running = match t.state {
-                RemoteTaskState::Running | RemoteTaskState::Stopping => true
-                _ => false
-              }
-              if !is_running {
-                t.synced = false
-                let _ = self.persist_incoming_task(t)
-              }
-            }
-            _ => ()
+        if t.room_id != room_id { continue }
+        let is_running = match t.state {
+          RemoteTaskState::Running | RemoteTaskState::Stopping => true
+          _ => false
+        }
+        if is_running { continue }
+        let mut changed = false
+        match t.mirror_name {
+          Some(tm) if tm == mirror_name => {
+            if t.synced { t.synced = false; changed = true }
+            if t.slot_gen > 0 { t.slot_gen = 0; changed = true }
+          }
+          _ => ()
+        }
+        let ukeys = t.uploads.keys()
+        let mut dropped_u = false
+        for ui in 0..<ukeys.length() {
+          if rel_subpath_in_mirror(ukeys[ui], mirror_name) is Some(_) {
+            t.uploads.remove(ukeys[ui])
+            dropped_u = true
           }
         }
+        if dropped_u {
+          t.uploads_invalidated = true
+          changed = true
+        }
+        if changed { let _ = self.persist_incoming_task(t) }
       }
       None => ()
     }
@@ -366,6 +379,7 @@ pub struct RemoteSweepCursor {
   disk_total : Option[Int64]
   disk_still_low : Option[() -> Bool]
   mirror_order : Array[String]
+  pool_excess : Map[String, Bool]
   mut phase : Int // 0=mirrors, 1=idle_rooms, 2=measure_rooms, 3=budget_evict, 4=expire_tasks, 5=stray_tombstones, 6=done
   mut idx : Int
   mut rm_cursor : Option[RemoveTreeCursor]
@@ -418,12 +432,14 @@ pub fn RemoteManager::begin_sweep(
     }
     mirror_order[j + 1] = cur_k
   }
+  let pool_excess = self.pool_idle_excess_keys(now_ms)
   RemoteSweepCursor::{
     now_ms: now_ms,
     low_disk: low_disk,
     disk_total: disk_total,
     disk_still_low: disk_still_low,
     mirror_order: mirror_order,
+    pool_excess: pool_excess,
     phase: 0,
     idx: 0,
     rm_cursor: None,
@@ -515,7 +531,9 @@ pub fn RemoteManager::step_sweep(
         Some(m) => {
           let can_clean = match m.state {
             MirrorState::Idle => {
-              cur.now_ms - m.last_used_at >= mirror_age && !self.path_has_live_remote_job(m.path)
+              (cur.now_ms - m.last_used_at >= mirror_age || cur.pool_excess.contains(mk))
+              && !self.path_has_live_remote_job(m.path)
+              && self.slot_busy_reason(m.room_id, m.name, "", "", cur.now_ms, for_prepare=false) is None
             }
             _ => false
           }
@@ -559,7 +577,7 @@ pub fn RemoteManager::step_sweep(
       cur.idx = cur.idx + 1
       match self.rooms.get(rid) {
         Some(r) => {
-          if !r.closed && cur.now_ms - r.last_used_at >= REMOTE_IDLE_MS && !self.room_has_active_tasks(rid) {
+          if !r.closed && cur.now_ms - r.last_used_at >= REMOTE_IDLE_MS && !self.room_has_exclusive_lease(rid, cur.now_ms) {
             let room_dir = nodepath::join(self.fs.sep, [self.root, "sessions", rid])
             match self.tombstone_dir(room_dir, cur.now_ms) {
               TombstoneOutcome::Renamed(tomb) => {
@@ -697,7 +715,7 @@ pub fn RemoteManager::step_sweep(
       let u = cur.usages[cur.idx]
       cur.idx = cur.idx + 1
       let room_age = if still_low { MIRROR_LOW_RECENT_MS } else { ROOM_RECENT_MS }
-      if cur.now_ms - u.last_used_at >= room_age && !self.room_has_active_tasks(u.room_id) {
+      if cur.now_ms - u.last_used_at >= room_age && !self.room_has_exclusive_lease(u.room_id, cur.now_ms) {
         match self.rooms.get(u.room_id) {
           Some(r) => {
             if !r.closed {
@@ -832,6 +850,64 @@ pub fn RemoteManager::sweep(
     tasks_expired: [],
     budget_evicted_rooms: [],
   }
+}
+
+pub let DEDUP_QUIET_MS : Int64 = 300000L // 5 minutes
+
+/// Collects quiet idle mirror worktree roots grouped by workspace (`>= 2` roots per workspace)
+/// eligible for off-lane background `FIDEDUPERANGE` CoW deduplication.
+/// Returns empty when any remote task is currently running.
+pub fn RemoteManager::quiet_dedup_roots_by_workspace(
+  self : RemoteManager,
+  now_ms : Int64,
+) -> Array[(String, Array[String])] {
+  let out : Array[(String, Array[String])] = []
+  if self.jobs.running_counts().remote_tasks > 0 {
+    return out
+  }
+  let by_ws : Map[String, Array[String]] = Map::new()
+  let ws_order : Array[String] = []
+  for i in 0..<self.mirror_keys.length() {
+    match self.mirrors_map.get(self.mirror_keys[i]) {
+      Some(m) => {
+        let is_idle = match m.state { MirrorState::Idle => true; _ => false }
+        if !is_idle || m.active_task is Some(_) || now_ms - m.last_used_at < DEDUP_QUIET_MS {
+          continue
+        }
+        let room = match self.rooms.get(m.room_id) { Some(r) => r; None => continue }
+        if room.closed || room.workspace.length() == 0 { continue }
+        if self.slot_busy_reason(m.room_id, m.name, "", "", now_ms, for_prepare=false) is Some(_) {
+          continue
+        }
+        match (self.fs.lstat)(m.path) {
+          Some(st) => if !st.is_dir() || st.is_symlink() { continue }
+          None => continue
+        }
+        match by_ws.get(room.workspace) {
+          Some(arr) => arr.push(m.path)
+          None => {
+            by_ws.set(room.workspace, [m.path])
+            ws_order.push(room.workspace)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  sort_strings_asc(ws_order)
+  for wi in 0..<ws_order.length() {
+    let ws = ws_order[wi]
+    match by_ws.get(ws) {
+      Some(roots) => {
+        if roots.length() >= 2 {
+          sort_strings_asc(roots)
+          out.push((ws, roots))
+        }
+      }
+      None => ()
+    }
+  }
+  out
 }
 
 pub fn RemoteManager::close_session_room(

@@ -1,0 +1,214 @@
+import "host_runtime"
+import "host_http"
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+
+struct PendingInput {
+  table : String
+  thread : base_codec::Json
+  n : base_codec::Json
+  choices : Array[Map[String,base_codec::Json]]
+  newest : String
+}
+
+struct Running {
+  mut progress_post : Bool
+  mut pending : Option[PendingInput]
+  tried : Array[String]
+  profile : String
+  prompt : String
+  steerable : Bool
+  input : host_runtime::Mailbox[String]
+  mut unread : Bool
+  held : Map[String,base_codec::Json]
+  mut next_held : Int
+  stop : host_runtime::CancelToken
+  turn : String
+}
+
+struct TurnOwner {
+  rooms : RoomUses
+  mut inbox_changed : Bool
+  assets : String
+  failed_input : Map[String,String]
+  quota_generation : Map[String,String]
+  warm : Map[String,WarmRunner]
+  warm_count : Int
+  warm_grace : Int64
+  accounts : Map[String,AccountRunner]
+  events : host_runtime::Mailbox[host_http::Publication]
+  active : Map[String,Running]
+  box : host_runtime::Mailbox[Request]
+  data : String
+  port : Int
+  // Sessions archived since the station last let go of what was theirs (forwards).
+  archived : Array[String]
+}
+
+fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
+  match self.app.actors.current.local_store(name,args) {
+    Ok(Some(_)) => Ok(())
+    Ok(None) => Err("sessions store unavailable")
+    Err(e) => Err(e.message)
+  }
+}
+
+fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String]) -> Result[Unit,String] {
+  e.app.gen().counters.now = clock_now_ms(w).to_double()
+  let id = base_codec::json_str(turn)
+  let row = match db.first("SELECT declared,wait_seconds FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(())
+    Err(err) => return Err(err.message)
+  }
+  match error { Some(msg) => { let _ = turn_notice(w,db,key,turn,msg) }; None => () }
+  let detail = match error { Some(msg) => base_codec::json_str(msg); None => base_codec::json_null() }
+  e.store("endTurn",[id,base_codec::json_str(if error.is_none() { "completed" } else { "failed" }),detail,sql_db::row_val(row,"declared"),sql_db::row_val(row,"wait_seconds")])?
+  e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
+  if error.is_some() || text_column(row,"declared") == "" { return Ok(()) }
+  let notified = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let r = match t.first("SELECT p.key,th.id FROM opened_chats o JOIN sessions child ON child.key=o.child JOIN sessions p ON p.key=o.parent AND p.ws IS child.ws JOIN threads th ON th.home=p.key WHERE o.child_station='' AND o.child=?1 AND o.led=1 AND o.parent_station='' AND p.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(key)])? { Some(rec) => rec; None => return Ok(()) }
+    let parent = text_column(r,"key")
+    let th = row_id(r,"id")?
+    let msg = station_store::NewMessage::{thread:th,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(key+" ended its turn: "+text_column(row,"declared")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
+    let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[parent])?
+    Ok(())
+  })
+  match notified { Ok(_) => Ok(()); Err(err) => Err(err.message) }
+}
+
+fn acknowledge(w : World, db : sql_db::Db, key : String, run : Running) -> Result[Unit,sql_db::SqlError] {
+  let pending = match run.pending { Some(p) => p; None => return Ok(()) }
+  let now = sql_db::int64_to_json(clock_now_ms(w))
+  let k = base_codec::json_str(key)
+  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let _ = t.run("UPDATE "+pending.table+" SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,pending.thread,pending.n])?
+    for choice in pending.choices {
+      let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
+    }
+    Ok(())
+  })?
+  run.pending = None
+  Ok(())
+}
+
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Result[Unit,String] {
+  let rows = match db.all("WITH pending AS (SELECT session,thread,n,0 letter FROM deliveries WHERE delivered_at IS NULL UNION ALL SELECT session,thread,n,1 letter FROM letter_deliveries WHERE delivered_at IS NULL) SELECT s.*,p.letter,p.thread,p.n,t.channel,t.thread_ts,CASE p.letter WHEN 1 THEN l.text ELSE m.text END incoming FROM pending p JOIN sessions s ON s.key=p.session AND s.archived_at IS NULL JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LEFT JOIN entries m ON p.letter=0 AND m.thread=p.thread AND m.n=p.n LEFT JOIN letters l ON p.letter=1 AND l.thread=p.thread AND l.n=p.n ORDER BY COALESCE(l.at,m.at),p.n",[]) {
+    Ok(xs) => xs
+    Err(err) => return Err(err.message)
+  }
+  let latest : Map[String,String] = Map::new()
+  for row in rows {
+    let identity = [sql_db::row_val(row,"letter"),sql_db::row_val(row,"thread"),sql_db::row_val(row,"n")]
+    latest.set(text_column(row,"key"),base_codec::json_stringify(base_codec::json_arr(identity)))
+  }
+  for row in rows {
+    let key = text_column(row,"key")
+    if owner.rooms.held(key) { continue }
+    let newest = latest[key]
+    if owner.failed_input.get(key) == Some(newest) { continue }
+    let running = owner.active.get(key)
+    match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
+    // Other runtimes have their own wire protocol.
+    if text_column(row,"runtime") != "claude" && text_column(row,"runtime") != "agy" && text_column(row,"runtime") != "codex" { continue }
+    let text = text_column(row,"incoming")
+    let address = text_column(row,"channel") + "/" + text_column(row,"thread_ts")
+    let message = "<message thread=\"" + address + "\">\n" + text + "\n</message>"
+    let (prefix,told) = choices(db,base_codec::json_str(key))?
+    let prompt = user_line(prefix+message)
+    let turn = new_id(w)
+    if turn == "" { return Err("cannot allocate turn id") }
+    let keyarg = base_codec::json_str(key)
+    let thread = sql_db::row_val(row,"thread")
+    let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",thread)])
+    e.app.gen().counters.now = clock_now_ms(w).to_double()
+    let id = base_codec::json_str(turn)
+    if running.is_none() { e.store("startTurnFor",[id,keyarg,base_codec::json_str("message"),by])? }
+    let table = match sql_db::row_val(row,"letter") { Num(n,_) if n == 1.0 => "letter_deliveries"; _ => "deliveries" }
+    let pending = PendingInput::{table:table,thread:thread,n:sql_db::row_val(row,"n"),choices:told,newest:newest}
+    match running {
+      Some(r) => {
+        if r.input.send(prompt) { r.pending=Some(pending); r.unread=true }
+      }
+      None => match start_runner(w,s,e,db,owner,row,key,turn,prompt,false) {
+        Err(err) => { owner.failed_input.set(key,newest); finish(w,e,db,key,turn,Some(err))? }
+        Ok(_) => owner.active[key].pending = Some(pending)
+      }
+    }
+  }
+  Ok(())
+}
+
+fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = []) -> Result[Unit,String] {
+  let (spec,home) = plan(w,owner.data,owner.assets,owner.port,row)?
+  let keyarg = base_codec::json_str(key)
+  e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
+  let stop = host_runtime::CancelToken::new()
+  let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
+  let profile_id = text_column(row,"profile")
+  prior.push(profile_id)
+  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:!compact && spec.runtime is Claude,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0}
+  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:text_column(row,"model"),resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn}
+  if spec.runtime is Claude {
+    match runner_binary(w,owner.assets) {
+      Some(bin) if bin != "" => {
+        match warm_start(w,s,owner,row,bin,spec,ClaudeTurn::{input:input,prompt:prompt}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
+        owner.active.set(key,run)
+        return Ok(())
+      }
+      _ => ()
+    }
+  }
+  if spec.runtime is Codex {
+    let req = CodexTurn::{input:input,options:spec.mcp_config_json.unwrap_or("{}"),prompt:prompt,stop:stop}
+    match start_codex(w,s,owner,profile_id,spec,req) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
+    owner.active.set(key,run)
+    return Ok(())
+  }
+  owner.active.set(key,run)
+  let box = owner.box
+  spawn(s,fn() -> Unit {
+    let done = match run_child(w,move spec,prompt,stop,input) { Ok(_) => None; Err(err) => Some(err) }
+    steer.stop()
+    if box.send(Request::Ended(key,turn,done)) { wake() }
+  })
+  Ok(())
+}
+
+fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
+  if owner.rooms.held(key) || owner.active.get(key).is_some() { return Err("session is busy") }
+  let target = base_codec::json_str(key)
+  let row = match db.first("SELECT s.*,t.id AS thread FROM sessions s JOIN thread_sessions ts ON ts.session=s.key AND ts.left_at IS NULL JOIN threads t ON t.id=ts.thread WHERE s.key=? AND s.runtime='claude' AND s.archived_at IS NULL AND s.runtime_session_id IS NOT NULL ORDER BY (t.home=s.key) DESC,t.id LIMIT 1",[target]) {
+    Ok(Some(r)) => r
+    _ => return Err("no Claude conversation to compact")
+  }
+  let id = new_id(w)
+  let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::row_val(row,"thread"))])
+  e.store("startTurnFor",[base_codec::json_str(id),target,base_codec::json_str("compact"),by])?
+  match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true) {
+    Err(err) => { finish(w,e,db,key,id,Some(err))?; Err(err) }
+    Ok(_) => Ok(())
+  }
+}
+
+fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String) -> Result[Unit,sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
+    let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
+    let _ = station_store::insert_message_in_tx(t,msg)?
+    Ok(())
+  })
+}
+
+fn fallback_reply(w : World, db : sql_db::Db, key : String, turn : String, text : String) -> Result[Unit,sql_db::SqlError] {
+  let k = base_codec::json_str(key)
+  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let row = match t.first("SELECT u.thread FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM entries e WHERE e.thread=u.thread AND e.at>=u.started_at AND e.author_kind='agent' AND e.author=?2)",[base_codec::json_str(turn),k])? { Some(r) => r; None => return Ok(()) }
+    let clipped = if text.length()>16384 { text.slice(0,16384) } else { text }
+    let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"agent",author:key,agent_identity:None,text:Some("> "+clipped.replace("\n","\n> ")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
+    let _=station_store::insert_message_in_tx(t,msg)?
+    Ok(())
+  })
+}

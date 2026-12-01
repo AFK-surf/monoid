@@ -67,7 +67,7 @@ async function syncedAlike(p: Pair, q: Pair, key: string, dir: string): Promise<
   p.state.sent = [];
   q.state.sent = [];
   const ran = await p.run(key, dir, "true");
-  await q.use("station_task", { key, action: "prepare", command: "true", dir });
+  await q.a.remote.ask(q.B, { workspace: "ws", session: "s1", key, method: "task.prepare", spec: { command: "true", dir } });
   q.state.sent = [];
   const ts = await syncDir((method, more) => q.a.remote.ask(q.B, { workspace: "ws", session: "s1", key, method, ...more }), dir, () => 0, new Bulk());
   assert.deepEqual(requests(p), requests(q));
@@ -568,5 +568,124 @@ describe("the program's directory sync, as the TypeScript's", { concurrency: tru
       const { workspace: _w, session: _s, key: _k, method: _m, ...payload } = request;
       assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 512 * 1024);
     }
+  });
+
+  test("idle dedup preempted by sync.begin while awaiting running_owners issues zero dedup I/O", async () => {
+    const p = await pair();
+    const now = Date.now();
+    const quietAt = now - 10 * 60 * 1000;
+    const roomDir = (p.b.remote as any).room("ws", "peer1", "s1") as string;
+    mkdirSync(join(roomDir, "mirrors"), { recursive: true });
+    mkdirSync(join(roomDir, "work", "m1"), { recursive: true });
+    mkdirSync(join(roomDir, "work", "m2"), { recursive: true });
+    writeFileSync(join(roomDir, "session.json"), JSON.stringify({ workspace: "ws", station: "peer1", session: "s1", seen: quietAt }));
+    writeFileSync(join(roomDir, "mirrors", "m1.json"), JSON.stringify({ files: {} }));
+    writeFileSync(join(roomDir, "mirrors", "m2.json"), JSON.stringify({ files: {} }));
+    writeFileSync(join(roomDir, "mirrors-used.json"), JSON.stringify({ m1: quietAt, m2: quietAt }));
+    const dup = Buffer.alloc(64 * 1024, 0x5a);
+    writeFileSync(join(roomDir, "work", "m1", "dup.bin"), dup);
+    writeFileSync(join(roomDir, "work", "m2", "dup.bin"), dup);
+
+    const dedupLogs: string[] = [];
+    const origTold = (p.b.remote as any).told.bind(p.b.remote);
+    (p.b.remote as any).told = (f: string, args: Json[]) => {
+      if (f === "log" && typeof args[1] === "string" && args[1].startsWith("remote mirror dedup")) {
+        dedupLogs.push(args[1]);
+      }
+      return origTold(f, args);
+    };
+
+    let sawDedupDiskLow = false;
+    let preemptFired = false;
+    const origAsked = (p.b.remote as any).asked.bind(p.b.remote);
+    (p.b.remote as any).asked = async (f: string, args: Json[]) => {
+      if (f === "node.diskLow") {
+        sawDedupDiskLow = true;
+      }
+      if (f === "store.jobsUp" && sawDedupDiskLow && !preemptFired) {
+        preemptFired = true;
+        // Foreground sync.begin arrives while run_idle_dedup awaits running_owners (before any remote job starts).
+        await (p.b.remote as any).answer("ws", "peer1", { method: "sync.begin", session: "s1", key: "k1" }).catch(() => {});
+        return [];
+      }
+      return await origAsked(f, args);
+    };
+
+    // Pass 1: sweep triggers idle dedup, sync.begin preempts during running_owners -> zero fs.dedup execution.
+    await p.b.remote.sweep(now);
+    await until("dedup running_owners preemption fired", () => preemptFired);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.deepEqual(dedupLogs, [], `preempted idle dedup must not invoke fs.dedup, got logs: ${dedupLogs.join(", ")}`);
+
+    // Pass 2: unpreempted sweep on the same quiet mirrors genuinely runs fs.dedup (proves Pass 1 is non-vacuous).
+    await p.b.remote.sweep(now + 1000);
+    await until("unpreempted sweep executes idle dedup", () => dedupLogs.length >= 1);
+  });
+
+  test("sweep abandons stale idle dedup candidates when valid sync.begin arrives during post-collection cleanup", async () => {
+    const p = await pair();
+    const now = Date.now();
+    const quietAt = now - 10 * 60 * 1000;
+    const roomDir = (p.b.remote as any).room("ws", "peer1", "s1") as string;
+    mkdirSync(join(roomDir, "mirrors"), { recursive: true });
+    mkdirSync(join(roomDir, "work", "m1"), { recursive: true });
+    mkdirSync(join(roomDir, "work", "m2"), { recursive: true });
+    writeFileSync(join(roomDir, "session.json"), JSON.stringify({ workspace: "ws", station: "peer1", session: "s1", seen: quietAt }));
+    writeFileSync(join(roomDir, "mirrors", "m1.json"), JSON.stringify({ files: {}, dir: "/src/repo-1" }));
+    writeFileSync(join(roomDir, "mirrors", "m2.json"), JSON.stringify({ files: {}, dir: "/src/repo-2" }));
+    writeFileSync(join(roomDir, "mirrors-used.json"), JSON.stringify({ m1: quietAt, m2: quietAt }));
+    const dup = Buffer.alloc(64 * 1024, 0x6b);
+    writeFileSync(join(roomDir, "work", "m1", "dup.bin"), dup);
+    writeFileSync(join(roomDir, "work", "m2", "dup.bin"), dup);
+    // Seed a tombstone so `sweep` runs async cleanup I/O (`node.removeTask`) AFTER releasing room lanes
+    // and collecting `dedup_by_ws`, BEFORE checking whether to spawn `run_idle_dedup`.
+    mkdirSync(join(p.b.dir, "remote", "tombstones", "stale-tomb"), { recursive: true });
+
+    const dedupLogs: string[] = [];
+    const origTold = (p.b.remote as any).told.bind(p.b.remote);
+    (p.b.remote as any).told = (f: string, args: Json[]) => {
+      if (f === "log" && typeof args[1] === "string" && args[1].startsWith("remote mirror dedup")) {
+        dedupLogs.push(args[1]);
+      }
+      return origTold(f, args);
+    };
+
+    let diskLowCalls = 0;
+    let removeTaskIntercepted = false;
+    let validSyncId = "";
+    const origAsked = (p.b.remote as any).asked.bind(p.b.remote);
+    (p.b.remote as any).asked = async (f: string, args: Json[]) => {
+      if (f === "node.diskLow") {
+        diskLowCalls++;
+      }
+      if (f === "node.removeTask" && !removeTaskIntercepted) {
+        removeTaskIntercepted = true;
+        // Complete a valid `task.prepare` + `sync.begin` targeting the already-collected mirror `m1`
+        // BEFORE `sweep` resumes from tombstone cleanup.
+        await (p.b.remote as any).answer("ws", "peer1", {
+          method: "task.prepare",
+          session: "s1",
+          key: "k1",
+          spec: { command: "true", dir: "/src/repo-1" },
+        });
+        const begun = await (p.b.remote as any).answer("ws", "peer1", {
+          method: "sync.begin",
+          session: "s1",
+          key: "k1",
+          dir: "/src/repo-1",
+        });
+        validSyncId = typeof begun?.id === "string" ? begun.id : "";
+      }
+      return await origAsked(f, args);
+    };
+
+    await p.b.remote.sweep(now);
+    assert.equal(removeTaskIntercepted, true, "post-collection tombstone cleanup barrier must run");
+    assert.ok(validSyncId.length > 0, `expected valid sync.begin id during barrier, got ${JSON.stringify(validSyncId)}`);
+    // Because `sweep` captured `dedup_preempt_gen` BEFORE collecting candidates and checks equality
+    // before spawning `run_idle_dedup`, `run_idle_dedup` is NEVER even spawned -> 0 diskLow, 0 fs.dedup.
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(diskLowCalls, 0, `stale sweep snapshot must not spawn run_idle_dedup (diskLowCalls=${diskLowCalls})`);
+    assert.deepEqual(dedupLogs, [], `stale sweep snapshot must invoke zero fs.dedup, got: ${dedupLogs.join(", ")}`);
   });
 });

@@ -1189,6 +1189,7 @@ pub struct Tree {
   mut modals_due : Bool
   /// the node a finger is held on (View::on_drag), from its down till it is let go, called off or the node goes
   mut held : NodeId?
+  mut drag_destination : NodeId?
   /// whether a gesture's finger let go was its tap (View::gesture: not moved past its slop, not held, not called off),
   /// as the event being taken told it: the host's, to tell the window's taps by (Tree::tapped)
   mut gesture_tapped : Bool
@@ -1322,6 +1323,8 @@ pub struct Tree {
   mut gone : Bool
   /// the nodes said to go beside another (View::beside), as said (each let go is passed over, and dropped as placed)
   besides_at : Array[Int]
+  /// Floating margin items grouped by the view that owns the column.
+  priv margin_items : Map[NodeId, MarginItem]
   /// how wide each of them that is as wide as its anchor was made, by its index (View::beside's `Anchor`:
   /// Tree::beside_widened): the layout's own, never read by a binding; only those so in it
   beside_widths : Map[Int, Double]
@@ -1917,6 +1920,7 @@ pub fn Tree::new(
     afters: [],
     modals_due: false,
     held: None,
+    drag_destination: None,
     gesture_tapped: false,
     held_tracks: {},
     through: None,
@@ -1970,6 +1974,7 @@ pub fn Tree::new(
     point_stop: None,
     gone: false,
     besides_at: [],
+    margin_items: {},
     beside_widths: {},
     withins_at: [],
     withins_passing: false,
@@ -3848,9 +3853,17 @@ fn Tree::place_marked_at(self : Tree, at : Int, hits? : Bool = true) -> Unit {
   }
   // (where it is drawn off in what holds it, as it changes, whatever else of its place was told before: the middle of
   // what each that holds it draws, not its own)
-  let off = (n.look.dx + n.moved.0 + n.flip_across.0, n.look.dy + n.moved.1 + n.flip_in.0, n.look.sx, n.look.sy)
-  if n.drawn_off != off {
-    n.drawn_off = off
+  let ox = n.look.dx + n.moved.0 + n.flip_across.0
+  let oy = n.look.dy + n.moved.1 + n.flip_in.0
+  let sx = n.look.sx
+  let sy = n.look.sy
+  let prev = n.drawn_off
+  if prev.0 != ox || prev.1 != oy || prev.2 != sx || prev.3 != sy {
+    n.drawn_off = if ox == 0.0 && oy == 0.0 && sx == 0.0 && sy == 0.0 {
+      zero_quad_d
+    } else {
+      (ox, oy, sx, sy)
+    }
     self.drawn_stale_from(n.parent)
   }
 }
@@ -5314,9 +5327,12 @@ fn[T : Eq] View::bind(
           }
           let work = tree.work
           work.bound = work.bound + 1
-          if last.val == Some(v) {
-            work.same = work.same + 1
-            return
+          match last.val {
+            Some(prev) if prev == v => {
+              work.same = work.same + 1
+              return
+            }
+            _ => ()
           }
           last.val = Some(v)
           apply(v)
@@ -8650,13 +8666,27 @@ fn Tree::withins_restored(self : Tree) -> Unit {
 }
 
 ///|
+/// Let the finger held on the opener finish its drag into this panel.
+pub fn View::continue_drag_from(self : View, opener : View) -> Unit {
+  if physical_equal(self.tree, opener.tree) && self.tree.held == Some(opener.id()) {
+    self.tree.drag_destination = Some(self.id())
+  }
+}
+
+///|
+fn Tree::drag_continues(self : Tree) -> Bool {
+  self.drag_destination is Some(to) && self.modal_top() is Some(layer) &&
+    self.holds(layer, to) && self.allows(to)
+}
+
+///|
 fn Tree::modals_now(self : Tree) -> Unit {
   // (the layers that give the focus: given back from those gone, then to the topmost of those opened, what had it kept
   // first, before what a modal layer keeps from the focus lets it go)
   self.layers_focus_told()
   if !self.modals.is_empty() {
     match self.held {
-      Some(h) if !self.allows(h) => self.hold_lost_in(0)
+      Some(h) if !self.allows(h) && !self.drag_continues() => self.hold_lost_in(0)
       _ => ()
     }
     match self.focused {
@@ -10036,7 +10066,7 @@ pub fn Tree::drag_at(
             told(Off, g, drag_still)
           }
         }
-        if self.pressless_at(id.at) {
+        if self.pressless_own_at(id.at) || (!self.allows(id) && !(holding && self.drag_continues())) {
           if holding {
             off()
           }
@@ -15990,6 +16020,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       }
     }
     self.besides_placed()
+    if !self.margin_items.is_empty() {
+      self.margins_placed()
+    }
   }
   // (what changed of its look alone: its content, nothing else)
   for at in self.looks_due {
@@ -17629,7 +17662,7 @@ pub fn Tree::each_drawn_scaled(
   inputs_only? : Bool = false,
 ) -> Unit {
   self.each_drawn_in_order(
-    fn(_, c, x, y, a, s, _, _) {
+    fn(_, _, c, x, y, a, s, _, _) {
       f(c, x, y, a, s)
       false
     },
@@ -17643,7 +17676,7 @@ pub fn Tree::each_drawn_scaled(
 /// it draws is set on the pixels before it is drawn as big as it is, about that place (as an old view's are, painted
 /// where they are laid out, then its looks).
 pub fn Tree::each_drawn_laid(self : Tree, f : (Content, Double, Double, Double, Double, Double, Double) -> Unit) -> Unit {
-  self.each_drawn_in_order(fn(_, c, x, y, a, s, ux, uy) {
+  self.each_drawn_in_order(fn(_, _, c, x, y, a, s, ux, uy) {
     f(c, x, y, a, s, ux, uy)
     false
   })
@@ -17664,7 +17697,7 @@ pub fn Tree::each_drawn_laid_or_past(
   draws_rev? : Int = -1,
 ) -> Unit {
   self.each_drawn_in_order(
-    fn(_, c, x, y, a, s, ux, uy) { f(c, x, y, a, s, ux, uy) },
+    fn(_, _, c, x, y, a, s, ux, uy) { f(c, x, y, a, s, ux, uy) },
     drawing?=draws,
     offsets?,
     drawing_rev=draws_rev,
@@ -17673,14 +17706,15 @@ pub fn Tree::each_drawn_laid_or_past(
 
 ///|
 /// The scene gone through as each_drawn_laid goes through it, `f` given besides each one's place in the order (Tree's
-/// `order`, what holds it there `order_holder`'s).
+/// `order`, what holds it there `order_holder`'s) and optionally its `PAINT_*` bitmask (`want_flags`).
 fn Tree::each_drawn_in_order(
   self : Tree,
-  f : (Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
   drawing? : (Content) -> Bool,
   offsets? : (Content) -> Bool,
   drawing_rev? : Int = -1,
   inputs_only? : Bool = false,
+  want_flags? : Bool = false,
 ) -> Unit {
   // (where each in the order is drawn, how opaque, how big, and where it would be were nothing grown, shrunk or drawn
   // off: kept for the next walk, one for each walk inside another's `f`; each place written
@@ -17734,12 +17768,14 @@ fn Tree::each_drawn_in_order(
   let rg = self.rows_grid
   // (what flies: a container's old copy draws what it holds fainter than itself, Tree::held_a)
   let flying = self.flights.length() > 0
+  let nodes = self.nodes
   let order = self.order
   let order_holder = self.order_holder
   let order_end = self.order_end
   let has_stickies = !self.stickies.is_empty()
   let has_sec_stickies = !self.section_stickies.is_empty()
   let has_reveals = !self.reveals.is_empty()
+  let paint_bits = if want_flags { self.perf_aux().paint_map_bits } else { empty_paint_bits }
   let mut rows_at = -1
   let mut i = 0
   while i < len {
@@ -17750,7 +17786,7 @@ fn Tree::each_drawn_in_order(
     // (each read and written unchecked: `i` within the order (above), the order's three arrays as long as it, each
     // node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
     let at = order.unsafe_get(i)
-    let n = self.nodes.unsafe_get(at)
+    let n = nodes.unsafe_get(at)
     let h = order_holder.unsafe_get(i)
     // (left out: it and all it holds, the order's run of them passed over at once)
     if n.out || (inputs_only && n.inputs_in == 0) {
@@ -17765,13 +17801,18 @@ fn Tree::each_drawn_in_order(
     // as that leaves it)
     // (drawn off where it is laid out, drawn only, by whole pixels where the host says how many a point, or exactly as
     // far as said where it says so: View::drawn_off)
-    let mut ox = n.look.drawn_off.0
-    let mut oy = n.look.drawn_off.1
-    // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
-    // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
-    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
-      ox = (ox * g).round() / g
-      oy = (oy * g).round() / g
+    let look = n.look
+    let mut ox = 0.0
+    let mut oy = 0.0
+    if !physical_equal(look.drawn_off, zero_pair_d) {
+      ox = look.drawn_off.0
+      oy = look.drawn_off.1
+      // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
+      // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
+      if (ox != 0.0 || oy != 0.0) && g > 0.0 && !look.drawn_exact {
+        ox = (ox * g).round() / g
+        oy = (oy * g).round() / g
+      }
     }
     // (numbers each its own, no tuple of them made for each node)
     let mut s = n.ls
@@ -17806,14 +17847,23 @@ fn Tree::each_drawn_in_order(
     }
     if h >= 0 {
       let bs = ws.unsafe_get(h)
-      x = wx.unsafe_get(h) + bs * x
-      y = wy.unsafe_get(h) + bs * y
-      a = wa.unsafe_get(h) * a * (if flying { self.held_a(self.order.unsafe_get(h)) } else { 1.0 })
-      // (what flies apart from an old copy that holds it drawn nowhere in it: View::flies_apart)
-      if flying && self.apart_hidden(at) {
-        a = 0.0
+      if bs != 1.0 {
+        x = wx.unsafe_get(h) + bs * x
+        y = wy.unsafe_get(h) + bs * y
+        s = bs * s
+      } else {
+        x = wx.unsafe_get(h) + x
+        y = wy.unsafe_get(h) + y
       }
-      s = bs * s
+      if flying {
+        a = wa.unsafe_get(h) * a * self.held_a(order.unsafe_get(h))
+        // (what flies apart from an old copy that holds it drawn nowhere in it: View::flies_apart)
+        if self.apart_hidden(at) {
+          a = 0.0
+        }
+      } else {
+        a = wa.unsafe_get(h) * a
+      }
       lx = ux.unsafe_get(h) + lx
       ly = uy.unsafe_get(h) + ly
       // (a mark over what flies: at its own size by its nearest corner, going as the way goes: Tree::mark_on_flight)
@@ -17846,7 +17896,7 @@ fn Tree::each_drawn_in_order(
         // (never over the top of what cuts it as it is drawn, its row's or one in it: cut there as it opens)
         let (r, cut) = self.grid_row_of(at, rows_at, wy)
         if r >= 0 {
-          y = dmax(y - self.nodes[r].grid_put, dmin(y, cut))
+          y = dmax(y - nodes.unsafe_get(r).grid_put, dmin(y, cut))
         }
       }
     }
@@ -17889,10 +17939,17 @@ fn Tree::each_drawn_in_order(
     ux.unsafe_set(i, lx)
     uy.unsafe_set(i, ly)
     match n.content {
-      Some(c) => if f(i, c, x, y, a, s, lx, ly) {
-        // (what it holds drawn by `f` as it was: passed over, as one left out is)
-        i = order_end.unsafe_get(i)
-        continue
+      Some(c) => {
+        let pflags = if want_flags && at != 0 {
+          self.node_paint_flags(at, n, look, paint_bits, paint_bits.length())
+        } else {
+          0
+        }
+        if f(i, pflags, c, x, y, a, s, lx, ly) {
+          // (what it holds drawn by `f` as it was: passed over, as one left out is)
+          i = order_end.unsafe_get(i)
+          continue
+        }
       }
       None => ()
     }
@@ -18171,7 +18228,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double]) -> Array[(Drawn, I
   let out : Array[(Drawn, Int, Bool)] = []
   // (each in the order's place, where it is in what is drawn: -1 where it draws nothing)
   let at_out : Array[Int] = Array::make(self.order.length(), -1)
-  self.each_drawn_in_order(fn(i, c, x, y, a, s, _, _) {
+  self.each_drawn_in_order(fn(i, _, c, x, y, a, s, _, _) {
     let mut h = self.order_holder[i]
     while h >= 0 && at_out[h] < 0 {
       h = self.order_holder[h]
@@ -18204,7 +18261,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double]) -> Array[(Drawn, I
 pub fn Tree::laid_held(self : Tree) -> Array[(Drawn, Int, Bool)] {
   let out : Array[(Drawn, Int, Bool)] = []
   let at_out : Array[Int] = Array::make(self.order.length(), -1)
-  self.each_drawn_in_order(fn(i, c, x, y, a, _, _, _) {
+  self.each_drawn_in_order(fn(i, _, c, x, y, a, _, _, _) {
     let mut h = self.order_holder[i]
     while h >= 0 && at_out[h] < 0 {
       h = self.order_holder[h]
@@ -18238,7 +18295,7 @@ pub fn Tree::laid_held_toward(self : Tree, wanted : (Content) -> Bool) -> Array[
   }
   let out : Array[(Drawn, Int, Bool)] = []
   let at_out : Array[Int] = Array::make(len, -1)
-  self.each_drawn_in_order(fn(i, c, x, y, a, _, _, _) {
+  self.each_drawn_in_order(fn(i, _, c, x, y, a, _, _, _) {
     let h0 = self.order_holder[i]
     // (one left out that is not kept holds nothing kept: none wanted under it, as what holds one wanted is kept, and none
     // laid out as its holder is, its holder left out; what it holds passed over whole)
@@ -19554,6 +19611,7 @@ fn Tree::held_to(self : Tree, h : NodeId?, immediate? : Bool = false) -> Unit {
     _ => ()
   }
   if was != h {
+    self.drag_destination = None
     self.pressing = h
     self.hand_told(was, fn(n) { n.pressed_cell }, false)
     self.hand_told(h, fn(n) { n.pressed_cell }, true)
@@ -20162,6 +20220,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
     return
   }
   self.hand_ends.insert(at)
+  self.hand_ends_add(at)
   let live = Ref(true)
   self.timeline.push(
     Once(
@@ -20169,11 +20228,12 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
         at,
         f: fn() {
           self.hand_ends.remove(at)
+          let rem_max = self.hand_ends_remove(at)
           if at > self.hand_ends_done {
             self.hand_ends_done = at
           }
           // (worked out once all that goes then is at rest: a later end still to come does it then)
-          if self.hand_ends.iter().any(fn(e) { e > at }) {
+          if rem_max > at {
             return
           }
           self.hand_owed = true
@@ -20200,13 +20260,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
 /// ui's tester_focus_off.mbt), never an app's: what is built or done reads no motion's state (the app's AGENTS.md:
 /// no logic reads whether a motion runs).
 pub fn Tree::ways_end(self : Tree) -> Double {
-  let mut end = -1.0
-  for e in self.hand_ends {
-    if e > end {
-      end = e
-    }
-  }
-  end
+  self.hand_ends_max()
 }
 
 ///|

@@ -1914,10 +1914,14 @@ test("a handover while an overview is told to many viewers waits for all of them
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   let holding = false;
+  let started = 0;
+  let built = 0;
   before.events.follow({
     overview: async (v) => {
+      if (holding) started++;
       // The second few wait: the round is under way as the handover begins.
       if (holding && v.email === `v${OVERVIEW_VIEWER_BATCH}@x`) await held;
+      if (holding) built++;
       return { who: v.email };
     },
   });
@@ -1927,8 +1931,10 @@ test("a handover while an overview is told to many viewers waits for all of them
   before.events.overviewChanged();
   await settle();
   const toldBy = () => streams.filter((s) => s.got.some((e) => e.event === "overview")).length;
-  // The held one's few are told but for it; the next few are not begun.
-  assert.equal(toldBy(), 2 * OVERVIEW_VIEWER_BATCH - 1, "the first few are told, the rest wait");
+  // The held one's few are built but for it; the next few are not begun, and emission coalesces at the end of the round.
+  assert.equal(started, 2 * OVERVIEW_VIEWER_BATCH, "only the first two batches have started");
+  assert.equal(built, 2 * OVERVIEW_VIEWER_BATCH - 1, "the first few are built, the rest wait");
+  assert.equal(toldBy(), 0, "coalesced emission waits for the round to finish");
   let handed = false;
   const handing = before.events.handOver().then(() => void (handed = true));
   await settle();
@@ -2339,7 +2345,7 @@ test("resuming overviewPatch stream gets full overview first (never replayed pat
   await sibling.close();
 });
 
-test("GET /events route enables overviewPatch only for clients advertising full runtimes and profile services", async () => {
+test("GET /events route enables overviewPatch for any client passing overviewPatch=1 (runtime-compat projects patches)", async () => {
   const { routes } = await import("../src/api/routes/events.ts");
   const { RUNTIME_KINDS } = await import("../src/agents/runtime.ts");
   const calls: boolean[] = [];
@@ -2358,15 +2364,18 @@ test("GET /events route enables overviewPatch only for clients advertising full 
     lang: "zh" as const,
     body: Buffer.from(""),
   };
-  // Legacy core (no runtime/profile-services headers): stays full overview.
+  const preKiroRuntimes = RUNTIME_KINDS.filter((k) => k !== "kiro").join(",");
+  // Legacy core (no runtime/profile-services headers) opting into overviewPatch=1: enabled (projected by runtime-compat).
   await route.handle({ ...baseReq, headers: {} }, []);
-  // Core missing profile-services header: stays full overview.
+  // Pre-Kiro client opting into overviewPatch=1: enabled (projected by runtime-compat).
+  await route.handle({ ...baseReq, headers: { "stillfail-runtimes": preKiroRuntimes, "stillfail-profile-services": "1" } }, []);
+  // Core missing profile-services header opting into overviewPatch=1: enabled (projected by runtime-compat).
   await route.handle({ ...baseReq, headers: { "stillfail-runtimes": RUNTIME_KINDS.join(",") } }, []);
   // Full modern core without overviewPatch=1: stays full overview.
   await route.handle({ ...baseReq, query: [], headers: { "stillfail-runtimes": RUNTIME_KINDS.join(","), "stillfail-profile-services": "1" } }, []);
   // Full modern core with overviewPatch=1: enabled.
   await route.handle({ ...baseReq, headers: { "stillfail-runtimes": RUNTIME_KINDS.join(","), "stillfail-profile-services": "1" } }, []);
-  assert.deepEqual(calls, [false, false, false, true]);
+  assert.deepEqual(calls, [true, true, true, false, true]);
 });
 
 test("legacy streams coalesce counts-only overview updates to 30s without resetting window on suppressed compares", async () => {
@@ -2547,4 +2556,133 @@ test("overviewPatch=1 streams receive counts-only patches immediately while lega
 
   await patchStream.close();
   await legacyStream.close();
+});
+
+test("overview broadcast shares one EventLog seq across devices with identical payloads, keeps distinct seqs for distinct payloads, and preserves Last-Event-ID resume", async () => {
+  const { events, change } = setup(testClock().clock);
+  let profiles = [{ id: "p1" }];
+  let extraForC = 0;
+  events.follow({
+    overview: async (v) => ({
+      device: v.device,
+      counts: { running: v.device === "dev-c" ? extraForC : 1 },
+      profiles: structuredClone(profiles),
+    }),
+  });
+
+  const va = { ...viewer("a@x"), device: "dev-a" };
+  const vb = { ...viewer("a@x"), device: "dev-b" };
+  const vc = { ...viewer("a@x"), device: "dev-c" };
+
+  const sa = reader((await events.open(va, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const sb = reader((await events.open(vb, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  const sc = reader((await events.open(vc, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+
+  // Round 1: initial full overviews differ by `device` field -> 3 distinct seq ids.
+  events.overviewChanged();
+  await settle();
+  const baseA = sa.got.find((e) => e.event === "overview")!;
+  const baseB = sb.got.find((e) => e.event === "overview")!;
+  const baseC = sc.got.find((e) => e.event === "overview")!;
+  assert.notEqual(baseA.id, baseB.id, "distinct full overview payloads get distinct seq ids");
+  assert.notEqual(baseA.id, baseC.id);
+  assert.notEqual(baseB.id, baseC.id);
+
+  // Round 2: profiles changes identically for dev-a and dev-b, while dev-c also changes counts ->
+  // dev-a and dev-b share ONE seq id; dev-c gets a distinct seq id.
+  profiles = [{ id: "p1" }, { id: "p2" }];
+  extraForC = 7;
+  events.overviewChanged();
+  await settle();
+  const patchA = sa.got.find((e) => e.event === "overview-patch")!;
+  const patchB = sb.got.find((e) => e.event === "overview-patch")!;
+  const patchC = sc.got.find((e) => e.event === "overview-patch")!;
+  assert.equal(patchA.id, patchB.id, "byte-identical overview-patch payloads share one EventLog seq");
+  assert.deepEqual(patchA.data, patchB.data);
+  assert.notEqual(patchA.id, patchC.id, "distinct overview-patch payload allocates its own seq");
+
+  // Resume dev-a from the shared seq after a subsequent logged thread event:
+  // only the subsequent thread event is replayed (no duplicate prior events, no missed events, strictly monotonic).
+  const sharedId = patchA.id!;
+  await sa.close();
+  change({ type: "thread", id: 42, entries: [{ n: 1 } as any] });
+  await settle();
+  const sa2 = reader((await events.open(va, "zh", false, [], [], sharedId, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  await settle();
+  assert.equal(sa2.got.filter((e) => e.event === "thread").length, 1);
+  assert.equal(sa2.got.filter((e) => e.event === "overview" || e.event === "overview-patch").length, 0, "overview unchanged since sharedId");
+  const seqs1 = sa2.got.filter((e) => e.id).map((e) => Number(e.id!.split(".")[1]));
+  assert.ok(seqs1[0]! > Number(sharedId.split(".")[1]));
+
+  // Keep a second tab on dev-a so dev-a's overviewToldSeq advances while sa is disconnected.
+  const saSibling = reader((await events.open(va, "zh", false, [], [], sharedId, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  await settle();
+
+  // Disconnect sa2, advance overview (seen by saSibling, raising dev-a's overviewToldSeq > sharedId) + another thread event,
+  // then resume from sharedId -> replays both thread events and sends a full overview catch-up with id strictly above replayed events.
+  await sa2.close();
+  profiles = [{ id: "p1" }, { id: "p2" }, { id: "p3" }];
+  events.overviewChanged();
+  await settle();
+  change({ type: "thread", id: 42, entries: [{ n: 2 } as any] });
+  await settle();
+  const sa3 = reader((await events.open(va, "zh", false, [], [], sharedId, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  await settle();
+  assert.equal(sa3.got.filter((e) => e.event === "thread").length, 2);
+  const catchUp = sa3.got.filter((e) => e.event === "overview" || e.event === "overview-patch");
+  assert.equal(catchUp.length, 1);
+  assert.equal(catchUp[0]!.event, "overview", "missed overview after sharedId triggers full catch-up");
+  assert.equal(catchUp[0]!.data.profiles.length, 3);
+  const seqs2 = sa3.got.filter((e) => e.id).map((e) => Number(e.id!.split(".")[1]));
+  for (let i = 1; i < seqs2.length; i++) {
+    assert.ok(seqs2[i]! > seqs2[i - 1]!, `expected strictly increasing ids, got ${JSON.stringify(seqs2)}`);
+  }
+
+  await sa3.close();
+  await saSibling.close();
+  await sb.close();
+  await sc.close();
+});
+
+test("afresh stream opening mid-round across overview batch yields forces full overview instead of stale patch", async () => {
+  const { events } = setup(testClock().clock);
+  let rev = 1;
+  let releaseChunk1!: () => void;
+  const chunk1Gate = new Promise<void>((r) => (releaseChunk1 = r));
+  let hitChunk1 = false;
+  events.follow({
+    overview: async (v) => {
+      if (rev === 2 && v.device === "dev-4") {
+        hitChunk1 = true;
+        await chunk1Gate;
+      }
+      return { device: v.device, counts: { running: rev } };
+    },
+  });
+
+  // 5 devices so flush spans 2 batches (OVERVIEW_VIEWER_BATCH = 4).
+  const devs = ["dev-0", "dev-1", "dev-2", "dev-3", "dev-4"].map((device) => ({ ...viewer("a@x"), device }));
+  const streams = await Promise.all(
+    devs.map(async (v) => reader((await events.open(v, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>)),
+  );
+  events.overviewChanged();
+  await settle();
+
+  // Start round 2; dev-0 is prepared in chunk 0, then chunk 1 pauses at dev-4.
+  rev = 2;
+  events.overviewChanged();
+  while (!hitChunk1) await new Promise<void>((r) => setImmediate(r));
+
+  // While round 2 is mid-flight, a fresh (`since = null`) stream opens for dev-0, clearing its overviewMemo.
+  const freshDev0 = reader((await events.open(devs[0]!, "zh", false, [], [], null, false, [], false, null, true)).body as AsyncIterable<Buffer>);
+  releaseChunk1();
+  await settle();
+
+  assert.equal(freshDev0.got.filter((e) => e.event === "overview-patch").length, 0, "fresh mid-round stream must not get patch");
+  assert.equal(freshDev0.got.filter((e) => e.event === "overview").length, 1, "fresh mid-round stream falls back to full overview");
+  assert.equal(streams[0]!.got.filter((e) => e.event === "overview").length, 2, "existing dev-0 stream also gets full overview");
+  assert.equal(streams[1]!.got.filter((e) => e.event === "overview-patch").length, 1, "unaffected device still gets overview-patch");
+
+  await freshDev0.close();
+  await Promise.all(streams.map((s) => s.close()));
 });

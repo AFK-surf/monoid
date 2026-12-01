@@ -1425,7 +1425,13 @@ export class Handover {
       }
     }
     await rm(scratch(this.#d.data, o.id), { recursive: true, force: true });
-    await this.#drop(o).catch(() => this.#retry(o));
+    // If another `#go(o)` run is already in `#runs` (e.g. a no-op or failed attempt from `reached`),
+    // wait for it to clear and re-issue `#go(o)` while `dropOwed` is still set so the drop is never missed.
+    if (this.#runs.has(o.id)) await this.#runs.get(o.id);
+    if (o.dropOwed) {
+      this.#go(o);
+      await this.#runs.get(o.id);
+    }
   }
 
   async #drop(o: Out): Promise<void> {
@@ -1440,7 +1446,9 @@ export class Handover {
     if (this.#closed || this.#runs.has(o.id) || o.ended === true) return;
     this.#again.get(o.id)?.();
     this.#again.delete(o.id);
-    const run = (o.step === "gone" ? this.#afterGone(o) : o.dropOwed ? this.#drop(o) : Promise.resolve())
+    // Defer the RPC by one microtask so `#runs` holds `o.id` before any synchronous `bus.heard` -> `reached` re-entry.
+    const run = Promise.resolve()
+      .then(() => (o.step === "gone" ? this.#afterGone(o) : o.dropOwed ? this.#drop(o) : undefined))
       .then(() => void this.#tries.delete(o.id), () => this.#retry(o))
       .finally(() => void this.#runs.delete(o.id));
     this.#runs.set(o.id, run);
@@ -2105,7 +2113,8 @@ export class Handover {
     if (station !== undefined && (this.#usageCaughtUp.has(station) || this.#usageRuns.has(station))) return;
     for (const to of station !== undefined ? [station] : handedStations(this.#d.store.db)) {
       if (to === this.#d.here() || this.#usageCaughtUp.has(to) || this.#usageRuns.has(to)) continue;
-      const run = this.#usageWith(to)
+      const run = Promise.resolve()
+        .then(() => this.#usageWith(to))
         .catch((e) => log.warn("handover", "the calls of chats handed before not sent", { to: to.slice(0, 12), error: (e as Error).message }))
         .finally(() => void this.#usageRuns.delete(to));
       this.#usageRuns.set(to, run);

@@ -1,0 +1,98 @@
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+import "host_runtime"
+
+fn row_id(row : Map[String,base_codec::Json], name : String) -> Result[Int64,sql_db::SqlError] {
+  match sql_db::row_val(row,name) {
+    Num(d,repr) if sql_db::double_is_i64_integer(d) => Ok(sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()))
+    _ => Err(reject("invalid row id"))
+  }
+}
+
+fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  let text = field(args,"text").trim()
+  let mode = field(args,"for")
+  if text == "" || (mode != "me" && mode != "person") { return Err(reject("give an opening message and who the chat is for")) }
+  let caller = base_codec::json_str(session)
+  let now = clock_now_ms(w)
+  let at = sql_db::int64_to_json(now)
+  db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
+    let userkey = field(args,"key")
+    if userkey != "" {
+      match t.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1",[caller,base_codec::json_str(userkey)])? {
+        Some(r) => return Ok("already opened "+text_column(r,"child"))
+        None => ()
+      }
+    }
+    let src = match t.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL",[caller])? { Some(r) => r; None => return Err(reject("unknown chat")) }
+    let rt = field(args,"runtime")
+    if rt != "" && rt != text_column(src,"runtime") { return Err(reject("no profile selected for that runtime")) }
+    let title = prop(args,"title")
+    let (key,thread) = new_chat(w,t,data,field(args,"title"),sql_db::row_val(src,"created_by"),sql_db::row_val(src,"runtime"),sql_db::row_val(src,"profile"),sql_db::row_val(src,"model"),sql_db::row_val(src,"effort"),sql_db::row_val(src,"ws"),now)?
+    let keyarg = base_codec::json_str(key)
+    let _ = t.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('',?1,'',?2,?3,?4,?5,?6)",[keyarg,caller,base_codec::json_str(optional(userkey).unwrap_or(key)),title,at,base_codec::json_int(if mode == "me" { 1 } else { 0 })])?
+    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
+    let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[key])?
+
+    Ok("Opened "+key)
+  })
+}
+
+fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  let caller = base_codec::json_str(session)
+  let limit = match prop(args,"limit") { Null => 30; Num(n,_) if n >= 1.0 && n <= 200.0 && sql_db::double_is_i64_integer(n) => n.to_int(); _ => return Err(reject("limit must be between 1 and 200")) }
+  let count = base_codec::json_int(limit)
+  let lines = StringBuilder()
+  if tool == "chat_list" {
+    let rows = db.all("SELECT s.key,s.title FROM sessions c JOIN sessions s ON s.ws IS c.ws WHERE c.key=?1 AND (?2='' OR instr(lower(COALESCE(s.model,'')),lower(?2))>0) AND (?3='' OR instr(lower(COALESCE(s.title,s.key)),lower(?3))>0) AND (?4='' OR s.created_by=CASE ?4 WHEN 'me' THEN c.created_by ELSE ?4 END) AND (?5 IS NULL OR (s.archived_at IS NOT NULL)=?5) ORDER BY s.last_active_at DESC,s.key LIMIT ?6",[caller,base_codec::json_str(field(args,"model")),base_codec::json_str(field(args,"query")),base_codec::json_str(field(args,"created_by")),prop(args,"archived"),count])?
+    for r in rows { lines.write_string(text_column(r,"key")+" "+text_column(r,"title")+"\n") }
+  } else {
+    let name = field(args,if tool == "chat_read" { "chat" } else { "to" })
+    let th = match db.first("SELECT t.id FROM sessions c JOIN sessions s ON s.ws IS c.ws JOIN threads t ON t.home=s.key WHERE c.key=?1 AND (s.key=?2 OR t.channel||'/'||t.thread_ts=?2) ORDER BY t.id DESC LIMIT 1",[caller,base_codec::json_str(name)])? { Some(r) => sql_db::row_val(r,"id"); None => return Err(reject("unknown chat")) }
+    let rows = db.all("SELECT ts,author,text FROM (SELECT n,ts,author,text FROM entries WHERE thread=?1 AND kind='message' AND (?2='' OR ts<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,base_codec::json_str(field(args,"before")),count])?
+    for r in rows { lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+text_column(r,"text")+"\n") }
+  }
+  Ok(lines.to_string())
+}
+
+fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String) -> Result[String,sql_db::SqlError] {
+  if caller == Some(key) { return Err(reject("archive another chat, not your own")) }
+  if owner.rooms.held(key) { return Err(reject("workspace maintenance in progress")) }
+  let target = base_codec::json_str(key)
+  let src = match caller { Some(k) => base_codec::json_str(k); None => base_codec::json_null() }
+  let row = match db.first("SELECT archived_by FROM sessions s WHERE key=?1 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM sessions c WHERE c.key=?2 AND c.ws IS s.ws))",[target,src])? { Some(r) => r; None => return Err(reject("unknown chat")) }
+  if text_column(row,"archived_by") == "manual" { return Ok("Already archived "+key) }
+  let outcome = station_store::archive_session(db,key,clock_now_ms(w))?
+  for archived in outcome.sessions {
+    owner.archived.push(archived)
+    match owner.warm.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
+    match owner.active.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
+    for j in jobs.list(Some(archived)) {
+      if station_jobs::job_state_is_up(j.state) {
+        match jobs.stop(j.id,clock_now_ms(w),true) { Err(e) => return Err(reject(e)); _ => () }
+      }
+    }
+  }
+  Ok("Archived "+key)
+}
+
+fn new_chat(w : World, t : sql_db::Db, data : String, title_text : String, creator : base_codec::Json, runtime : base_codec::Json, profile : base_codec::Json, model : base_codec::Json, effort : base_codec::Json, workspace : base_codec::Json, now : Int64) -> Result[(String,Int64),sql_db::SqlError] {
+  let at = sql_db::int64_to_json(now)
+  let id = match station_sys::random_hex(16) { Ok(s) => "c-"+s; Err(e) => return Err(reject(e)) }
+  let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
+  let key = "chat:"+id
+  let keyarg = base_codec::json_str(key)
+  let wd = data+"/sessions/chat/"+id+"/workspace"
+  let title = base_codec::json_str(title_text)
+  let _ = t.run("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11)",[keyarg,title,creator,runtime,profile,model,effort,base_codec::json_str(wd),base_codec::json_str(token),at,workspace])?
+  let seq = match t.first("SELECT COALESCE(MAX(id),0)+1 next FROM threads",[])? { Some(row) => row_id(row,"next")?; None => 1L }
+  let ts = base_codec::json_str(station_store::format_message_ts(now,seq))
+  let row = match t.first("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT',?1,?2,?3,?4,?5) RETURNING id",[ts,title,creator,at,keyarg])? { Some(r) => r; None => return Err(reject("could not open thread")) }
+  let thread = row_id(row,"id")?
+  let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,'ember',?)",[sql_db::row_val(row,"id"),keyarg,at])?
+  if !fs_mkdir_p(w,wd) { return Err(reject("could not create chat workspace")) }
+  Ok((key,thread))
+}

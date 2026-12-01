@@ -634,8 +634,12 @@ int32_t pion_core_utc_offset_min(int64_t ms) {
     return (int32_t)(lt.tm_gmtoff / 60L);
 }
 
-// Exported by `packages/core_runtime/src/core_runtime.pion` (`pub extern "C" fn`; Pion `Int` is `int32_t`)
+// Exported by `packages/core_runtime/src/core_runtime.pion` (`pub extern "C" fn`; Pion `Int` is `int32_t`).
+// When linked into a pure-Pion host executable (`-DPION_CORE_IN_PION_APP`), `pionc`'s generated
+// `main` has already initialized `core_runtime` and all transitive package constants before entry.
+#ifndef PION_CORE_IN_PION_APP
 extern void pion_pkg_core_runtime_init_consts(void);
+#endif
 extern int32_t pion_core_runtime_start(
     const char *data_dir,
     int64_t data_dir_len,
@@ -707,7 +711,9 @@ static pthread_once_t g_pion_consts_once = PTHREAD_ONCE_INIT;
 static _Atomic int g_bridge_active = 0;
 
 static void init_pion_consts_once(void) {
+#ifndef PION_CORE_IN_PION_APP
     pion_pkg_core_runtime_init_consts();
+#endif
 }
 
 static int64_t bridge_on_wake(void *user_ctx) {

@@ -237,7 +237,7 @@ export const MARKS = { card: {}, need: {}, answered: {}, suggested: [], verdicts
 /// `lastActiveAt`, `last`, `unread`, `need`, `card`), as a station since 0.1.7143 gives them: its shared chat list
 /// (`GET /chats?shared=1`), its sessions, its threads and its viewer marks (`GET /chats?marks=1`). A row made so is
 /// named by its first agent's session.
-export function chatsOf(rows: { id?: string; thread: number | null; session?: string; title?: string | null; agents?: { key: string; process?: string; [k: string]: unknown }[]; lastActiveAt?: number; last?: { seq: number; text?: string } | null; unread?: boolean; mine?: boolean; connect?: string | null; origin?: { channel?: string; threadTs?: string } | null; need?: unknown; card?: unknown; xshare?: unknown; opener?: unknown; creator?: { id: string; [k: string]: unknown } }[]): Answers {
+export function chatsOf(rows: { id?: string; thread: number | null; session?: string; title?: string | null; agents?: { key: string; process?: string; [k: string]: unknown }[]; lastActiveAt?: number; last?: { seq: number; text?: string } | null; unread?: boolean; mine?: boolean; connect?: string | null; origin?: { channel?: string; threadTs?: string } | null; need?: unknown; card?: unknown; xshare?: unknown; opener?: unknown; opened?: unknown[]; creator?: { id: string; [k: string]: unknown } }[]): Answers {
   const sessions = new Map<string, unknown>();
   const threads: unknown[] = [];
   const shared: Record<string, unknown>[] = [];
@@ -291,6 +291,7 @@ export function chatsOf(rows: { id?: string; thread: number | null; session?: st
     }
     if (r.xshare !== undefined) sharedRow.xshare = r.xshare;
     if (r.opener !== undefined) sharedRow.opener = r.opener;
+    if (r.opened !== undefined) sharedRow.opened = r.opened;
     if (r.card !== undefined) {
       sharedRow.card = r.card;
       const cardObj = r.card as Record<string, unknown>;

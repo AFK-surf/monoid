@@ -239,6 +239,54 @@ describe("the accounts routes", { concurrency: true }, () => {
     } finally { await t.close(); }
   });
 
+  test("PUT /profiles/:id withheld edits affect owned profiles in home or joined workspaces and leave borrowed copies to the host", async () => {
+    const data = temp("routes");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [
+        { id: "cc", runtime: "claude", home: "homes/cc" },
+        { id: "sh-cue", runtime: "claude", access: { kind: "subscription" }, home: "homes/sh-cue", share: { id: "sh-cue", borrowed: true, host: "6".repeat(64), email: "cue@example.com", workspaces: ["W1", "W2"] } },
+      ],
+      connects: [],
+    }));
+    const gone: Array<[string, readonly string[] | undefined]> = [];
+    const t = await rig({
+      data,
+      workspaces: ["W1", "W2", "W3"],
+      hub: { accounts: { setHealth: () => {}, healthOf: () => ({}) }, profileGone: async (id: string, ws?: readonly string[]) => { gone.push([id, ws]); } },
+    });
+    try {
+      const homeOwner = { ...owner, workspace: "W1", home: true };
+      const joinedAdmin = { ...viewer("guest@example.com", "admin"), workspace: "W2", home: false };
+      const joinedMember = { ...viewer("mem@example.com", "member"), workspace: "W2", home: false };
+      // Validation and permissions
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1"] }, joinedMember))[0], 403);
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["../bad"] }, homeOwner))[0], 400);
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1"], workspaces: ["W2"] }, homeOwner))[0], 400);
+      // Withhold home workspace W1 on owned profile cc
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1"] }, homeOwner))[0], 200);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W1"]);
+      assert.deepEqual(gone, [["cc", ["W1"]]]);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, false);
+      assert.deepEqual(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.withheld, ["W1"]);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "cc")?.serves, true);
+      // Non-manager viewer only sees their own workspace in withheld
+      assert.equal(t.accounts.profilesView(joinedMember).find((p) => p.id === "cc")?.withheld, undefined);
+      // Legacy workspaces edit preserves home W1 in withheld
+      assert.equal((await t.call("PUT", "/profiles/cc", { workspaces: ["W3"] }, homeOwner))[0], 200);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W1", "W2"]);
+      assert.deepEqual(gone[1], ["cc", ["W2"]]);
+      // Re-enable all with withheld: []
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: [] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, true);
+      assert.equal((await t.call("PUT", "/profiles/sh-cue", { withheld: ["W2"] }, joinedAdmin))[0], 409);
+      assert.equal(t.profile("sh-cue")?.withheld, undefined);
+      assert.equal(gone.length, 2);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "sh-cue")?.serves, true);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "sh-cue")?.serves, true);
+    } finally { await t.close(); }
+  });
+
   test("invalid edits are refused and leave the config unchanged", async () => {
     const t = await rig();
     const before = readFileSync(t.path, "utf8");
@@ -2410,12 +2458,17 @@ test("borrowed subscription keeps previous ok check during transient host outage
     await settle();
     assert.equal(t.accounts.health("ba").check?.state, "ok", "still ok 5 min into second outage");
 
-    // Past 10 min grace: background check marks failed AND preserves models/efforts metadata.
-    await time.adjust(5 * 60_000);
+    // Even long past 10 min: background checks keep ok so active sessions on valid lent tokens are not evicted.
+    await time.adjust(60 * 60_000);
     await t.accounts.refreshQuota("ba");
     await settle();
+    assert.equal(t.accounts.health("ba").check?.state, "ok", "background refresh keeps ok even during extended host outage");
+    assert.deepEqual(t.accounts.health("ba").check?.models, ["gemini-4-neon", "gemini-4-pro"]);
+
+    // Actual lend failure (markBorrowUnavailable) marks failed immediately AND preserves models/efforts metadata.
+    t.accounts.markBorrowUnavailable("ba");
     const failed = t.accounts.health("ba").check;
-    assert.equal(failed?.state, "failed", "marks failed once grace period expires");
+    assert.equal(failed?.state, "failed", "real lend failure marks failed immediately");
     assert.deepEqual(failed?.models, ["gemini-4-neon", "gemini-4-pro"], "preserves models when marked failed");
     assert.deepEqual(failed?.modelEfforts, hostCheck.modelEfforts);
     assert.deepEqual(failed?.modelEffortDefaults, hostCheck.modelEffortDefaults);
@@ -2427,7 +2480,7 @@ test("borrowed subscription keeps previous ok check during transient host outage
     hostUp = false;
     const [status, manual] = await t.call("POST", "/profiles/ba/check");
     assert.equal(status, 200);
-    assert.equal(manual.state, "failed", "manual check fails immediately without grace");
+    assert.equal(manual.state, "failed", "manual check fails immediately");
     assert.deepEqual(manual.models, ["gemini-4-neon", "gemini-4-pro"], "manual check still preserves models");
     assert.ok(statusCalls >= 8);
   } finally {

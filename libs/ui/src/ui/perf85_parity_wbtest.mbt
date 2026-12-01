@@ -96,9 +96,11 @@ test "perf85: ride_put fast square-clip path and shift bits match inst_cut_to_un
       anew: false,
       pictures: [],
       scrims: 0,
-      has_band: false,
-      has_glass: false,
+      band_ats: empty_ride_ints,
+      glass_ats: empty_ride_ints,
       has_outer_clip: false,
+      moves_union: 1 | 2 | 4 | 8 | 256 | 512 | 1024 | 2048 | 4096,
+      clips_match_e: false,
       round_clip: -1,
     }
   }

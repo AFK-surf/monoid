@@ -1,0 +1,51 @@
+import "base_codec"
+import "host_http"
+import "host_vault"
+import "sql_db"
+import "station_sys"
+
+fn vault_command(w : World,workers : Scope,door : host_vault::VaultDoor,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending) -> Result[Unit,String] {
+  let home = home_workspace(w,data).unwrap_or("")
+  let ws = workspace.unwrap_or(home)
+  if name == "secret_list" {
+    if prop(args,"other_workspaces") is Bool(true) { return Err("a cross-workspace approval is required") }
+    let person = field(args,"person")
+    let rid = base_codec::json_stringify(id)
+    spawn(workers,fn() -> Unit {
+      send_vault_result(rid,door.list(w,host_vault::Caller::{token:token,workspace:ws},home,person),done)
+    })
+    return Ok(())
+  }
+  if field(args,"station") != "" { return Err("the specified station must handle this grant") }
+  let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
+    Ok(Some(row)) => row
+    _ => return Err("session workspace unavailable")
+  }
+  let root = match station_sys::realpath(text_column(row,"workspace")) { Some(p) => p; None => return Err("session workspace unavailable") }
+  let under = field(args,"cwd")
+  if under.contains("\x00") { return Err("invalid command directory") }
+  let where = if under == "" { root } else if under.starts_with("/") { under } else { root + "/" + under }
+  let cwd = match station_sys::realpath(where) { Some(p) if p == root || p.starts_with(root + "/") => p; _ => return Err("cwd must be under the session workspace") }
+  let rid = base_codec::json_stringify(id)
+  let grant = field(args,"grant")
+  let command = field(args,"command")
+  let env = field(args,"env")
+  let seconds = match base_codec::json_get(args,"timeout_seconds") {
+    None => 600L
+    Some(Num(n,_)) if n >= 1.0 && n <= 3600.0 && n.to_int64().to_double() == n => n.to_int64()
+    _ => return Err("timeout_seconds must be between 1 and 3600")
+  }
+  if !rooms.start(session,false) { return Err("workspace maintenance in progress") }
+  spawn(workers,fn() -> Unit {
+    let value = door.run(w,host_vault::Caller::{token:token,workspace:ws},home,grant,command,cwd,env,seconds,station_environment())
+    rooms.end(session)
+    send_vault_result(rid,value,done)
+  })
+  Ok(())
+}
+
+fn send_vault_result(rid : String,value : Result[String,String],done : host_http::Pending) -> Unit {
+  let body = match value { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
+  let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
+  let _ = done.send(reply(200,rpc.to_json()))
+}

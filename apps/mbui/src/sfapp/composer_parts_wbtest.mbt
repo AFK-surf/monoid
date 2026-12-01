@@ -980,9 +980,20 @@ test "a picture restored in the composer remains visible in the sending message"
     t.run_for(@sfbase.flight_most_ms)
     let points = t.locate("img:mem:test/restored")
     assert_true(points.length() > 0, msg="the sending message has no picture")
-    assert_true(points.iter().any(fn(p) {
-      t.drawn_images().iter().any(fn(i) { i[8] > 0.9 && p.0 >= i[0] && p.0 <= i[0] + i[2] && p.1 >= i[1] && p.1 <= i[1] + i[3] })
-    }), msg="the sending message did not draw the picture: \{Repr(t.drawn_images())}")
+    let imgs = t.drawn_images()
+    let mut drew_pic = false
+    for p in points {
+      for i in imgs {
+        if i[8] > 0.9 && p.0 >= i[0] && p.0 <= i[0] + i[2] && p.1 >= i[1] && p.1 <= i[1] + i[3] {
+          drew_pic = true
+          break
+        }
+      }
+      if drew_pic {
+        break
+      }
+    }
+    assert_true(drew_pic, msg="the sending message did not draw the picture: \{Repr(imgs)}")
   })
 }
 

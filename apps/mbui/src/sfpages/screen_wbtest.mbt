@@ -611,6 +611,29 @@ test "live frames are drawn and acknowledged; driven directly a tap clicks, a pr
 }
 
 ///|
+/// FB-101: another 画质 opens the view's stream again, and a Windows desktop's frames then come from a process of their
+/// own, their timestamps starting over (stillfail-screen's time since it opened). Each of them is acknowledged though
+/// it is older than the last of the stream before: the station waits for them before it sends more.
+test "a stream opened again acknowledges its frames though their timestamps start over" {
+  let r = screen_rig()
+  r.live()
+  r.frame(43_800_000.0)
+  assert_true(r.acked(43_800_000.0))
+  // the stream opened again: its config first, then frames timed from its own process's start
+  r.config()
+  r.frame(200_000.0)
+  assert_true(r.acked(200_000.0))
+  r.frame(216_667.0)
+  assert_true(r.acked(216_667.0))
+  // within one stream, one acknowledged is not said again, nor one before it
+  let said = r.told("screen.ack").length()
+  r.frame(216_667.0)
+  r.frame(100_000.0)
+  assert_eq(r.told("screen.ack").length(), said)
+  screen_done(r.t)
+}
+
+///|
 /// How long a drag is held still in it: a dozen frames and more at any rate.
 let held_still_ms : Double = 200.0
 

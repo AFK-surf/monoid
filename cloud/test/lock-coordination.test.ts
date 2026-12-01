@@ -222,6 +222,60 @@ test("personal lock CAS prevents silent second genesis, pushes stateless wakeups
     assert.equal(staleJson.error, "lock_conflict");
     assert.equal(staleJson.head.genesis, g2Hash);
     assert.deepEqual(staleJson.entries, [g2]);
+
+    // Non-revocation append with `root: g1Hash` is STILL refused!
+    const badOldRootAdd = await alice("POST", "/v1/me/personal-lock", { entries: [staleOldAppend], cas: true, root: g1Hash });
+    assert.equal(badOldRootAdd.status, 409);
+    assert.equal(((await badOldRootAdd.json()) as any).error, "lock_refused");
+
+    // Pure monotonic `device.remove` on archived old root `g1Hash` IS linearized by Cloud CAS without altering active `g2`,
+    // broadcasts `personal_lock` on `/v1/events`, wakes member stations, and is readable via `?root=` and `person_lock.get { root }`!
+    await aliceEvents.take();
+    await st1.drain();
+    const revokeK2 = pEntry(aliceSub, k1, 2, e1Hash, "device.remove", { key: k2.id });
+    const competingRevoke = pEntry(aliceSub, k1, 2, e1Hash, "device.remove", { key: k1.id });
+    const rev1 = await alice("POST", "/v1/me/personal-lock", { entries: [revokeK2], cas: true, root: g1Hash });
+    assert.equal(rev1.status, 200);
+    assert.equal(((await rev1.json()) as any).entries.length, 3);
+    const revEvents = await aliceEvents.take();
+    assert.ok(revEvents.some((e) => e.type === "personal_lock" && e.head?.genesis === g1Hash && e.head?.seq === 2), "replaced-root revoke broadcasts personal_lock to /v1/events");
+    const st1RevWake = await st1.drain();
+    assert.ok(st1RevWake.some((f) => f.type === "person_lock" && f.sub === aliceSub), "replaced-root revoke wakes member station");
+    st1.socket.send(JSON.stringify({ type: "person_lock.get", sub: aliceSub, root: g1Hash }));
+    const oldRootFrame = await st1.next((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    assert.equal(oldRootFrame.head?.genesis, g1Hash);
+    assert.equal(oldRootFrame.entries.length, 3, "person_lock.get with root reads archived linear revocations");
+    // Competing seq-2 revocation on g1Hash gets 409 lock_conflict with g1's linear chain (ZERO forks on old root!).
+    const revConflict = await alice("POST", "/v1/me/personal-lock", { entries: [competingRevoke], cas: true, root: g1Hash });
+    assert.equal(revConflict.status, 409);
+    const revConflictJson = (await revConflict.json()) as any;
+    assert.equal(revConflictJson.error, "lock_conflict");
+    assert.equal(revConflictJson.head.genesis, g1Hash);
+    assert.equal(revConflictJson.entries.length, 3);
+    // Resurrecting retired root g1 with a shorter chain is refused (409 lock_exists), preserving g1's revocations!
+    const resurrect = await alice("POST", "/v1/me/personal-lock", { entries: [g1], cas: true, replace: g2Hash });
+    assert.equal(resurrect.status, 409);
+    assert.equal(((await resurrect.json()) as any).error, "lock_exists");
+    // Active root on Cloud remains g2 untouched!
+    const activeStillG2 = (await (await alice("GET", "/v1/me/personal-lock")).json()) as any;
+    assert.equal(activeStillG2.head.genesis, g2Hash);
+    assert.equal(activeStillG2.entries.length, 1);
+    // Querying ?root=<g1Hash> returns the linearized old-root chain for lost-response recovery.
+    const oldRootState = (await (await alice("GET", `/v1/me/personal-lock?root=${encodeURIComponent(g1Hash)}`)).json()) as any;
+    assert.equal(oldRootState.head.genesis, g1Hash);
+    assert.equal(oldRootState.entries.length, 3);
+    // Replacing active root > 8 times NEVER evicts retired g1Hash!
+    let curRoot = g2Hash;
+    for (let i = 0; i < 10; i++) {
+      const kn = edKey();
+      const gn = pEntry(aliceSub, kn, 0, null, "genesis", { sub: aliceSub, device: pDevice(kn, (0x50 + i).toString(16).padStart(2, "0").repeat(32)) });
+      const rep = await alice("POST", "/v1/me/personal-lock", { entries: [gn], cas: true, replace: curRoot });
+      assert.equal(rep.status, 200);
+      curRoot = pHash(gn);
+    }
+    const stillArchived = (await (await alice("GET", `/v1/me/personal-lock?root=${encodeURIComponent(g1Hash)}`)).json()) as any;
+    assert.equal(stillArchived.head.genesis, g1Hash);
+    assert.equal(stillArchived.entries.length, 3, "g1Hash is NEVER evicted even after 10+ replacements");
   } finally {
     await h.close();
   }
@@ -274,6 +328,98 @@ test("workspace lock returns 409 conflict chain and refuses single-batch disable
     const archived = exported.lock_turned_off.filter((r) => r.workspace === ws1 && r.genesis === gHash).sort((a, b) => a.seq - b.seq);
     assert.equal(archived.length, 3, "archived chain includes genesis, e1, and verified disable");
     assert.equal((JSON.parse(archived[2]!.entry) as Entry).kind, "disable");
+  } finally {
+    await h.close();
+  }
+});
+
+test("workspace cas: true latches lock_strict, rejects keep: true forks, and persists across moveExport/moveImport", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "WS-Strict" })).json()) as any).id as string;
+
+    const owner = signer("alice");
+    const g = await owner.genesis(ws1);
+    const e1 = await owner.entry(ws1, g, "member", { sub: "bob", email: "bob@example.test", role: "member" });
+    const competing = await owner.entry(ws1, g, "member", { sub: "carol", email: "carol@example.test", role: "member" });
+
+    // Commit genesis + e1 with `cas: true`, latching strict linear mode on the workspace.
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g], cas: true })).status, 200);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e1], cas: true })).status, 200);
+
+    // Even a legacy `keep: true` conflicting fork is rejected with 409 + current chain once strict is latched.
+    const forkKeep = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing], keep: true });
+    assert.equal(forkKeep.status, 409);
+    const forkBody = (await forkKeep.json()) as any;
+    assert.equal(forkBody.error, "lock_fork");
+    assert.equal(forkBody.head.seq, 1);
+    assert.equal(forkBody.entries.length, 2);
+
+    // Conditional DELETE /lock?genesis=<wrong> refuses with 409 lock_exists without deleting the live lock.
+    const wrongDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${"00".repeat(32)}`);
+    assert.equal(wrongDelete.status, 409);
+    const wrongDeleteJson = (await wrongDelete.json()) as any;
+    assert.equal(wrongDeleteJson.error, "lock_exists");
+    assert.equal(wrongDeleteJson.entries.length, 2);
+
+    // Explicit empty `?genesis=` or `?head=` MUST refuse without deleting anything (never bypass conditional check).
+    const emptyGenDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=`);
+    assert.equal(emptyGenDelete.status, 409);
+    assert.equal(((await emptyGenDelete.json()) as any).entries.length, 2);
+    const emptyHeadDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(entryHash(g as unknown as Entry))}&head=`);
+    assert.equal(emptyHeadDelete.status, 409);
+    assert.equal(((await emptyHeadDelete.json()) as any).entries.length, 2);
+
+    // Conditional DELETE /lock?genesis=<exact>&head=<staleSeq0> refuses with 409 once seq 1 advanced Cloud past seq 0.
+    const gHash = entryHash(g as unknown as Entry);
+    const staleHeadDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(gHash)}`);
+    assert.equal(staleHeadDelete.status, 409);
+    const staleHeadJson = (await staleHeadDelete.json()) as any;
+    assert.equal(staleHeadJson.error, "lock_exists");
+    assert.equal(staleHeadJson.entries.length, 2);
+
+    // Conditional DELETE /lock?genesis=<exact>&head=<exactHead> clears the lock cleanly.
+    const e1Hash = entryHash(e1 as unknown as Entry);
+    const exactDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(e1Hash)}`);
+    assert.equal(exactDelete.status, 200);
+    const afterDelete = (await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any;
+    assert.equal(afterDelete.head, null);
+    assert.deepEqual(afterDelete.entries, []);
+
+    // Re-open with cas: true so moveExport/moveImport test below still verifies strict latch persistence.
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g, e1], cas: true })).status, 200);
+
+    // Idempotent replay and linear extension still succeed.
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e1], cas: true })).status, 200);
+    const e2 = await owner.entry(ws1, e1, "member", { sub: "dave", email: "dave@example.test", role: "member" });
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e2], cas: true })).status, 200);
+
+    // `lock_strict` persists through `moveExport` / `moveImport`.
+    const dir = await h.object("DIRECTORY", "primary");
+    const exported = await dir.moveExport();
+    await dir.moveImport(exported);
+    const forkAfterMove = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing], keep: true });
+    assert.equal(forkAfterMove.status, 409);
+    assert.equal(((await forkAfterMove.json()) as any).error, "lock_fork");
+
+    // Conditional automatic DELETE on a moved workspace lock is refused with 409 lock_exists (until station reset
+    // receipts land in Wave 3), while explicit unconditional owner DELETE still clears cleanly.
+    const aliceSub = aliceTok.subject;
+    const pKey = edKey();
+    const pGen = pEntry(aliceSub, pKey, 0, null, "genesis", { sub: aliceSub, device: pDevice(pKey) });
+    const pRoot = pHash(pGen);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [pGen], cas: true })).status, 200);
+    const movedEntry = await owner.entry(ws1, e2, "moved", { root: pRoot });
+    const movedHash = entryHash(movedEntry as unknown as Entry);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [movedEntry], cas: true })).status, 200);
+    const movedConditional = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}`);
+    assert.equal(movedConditional.status, 409);
+    assert.equal(((await movedConditional.json()) as any).entries.length, 4);
+    const movedExplicit = await alice("DELETE", `/v1/workspaces/${ws1}/lock`);
+    assert.equal(movedExplicit.status, 200);
+    assert.equal(((await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any).head, null);
   } finally {
     await h.close();
   }

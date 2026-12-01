@@ -109,8 +109,15 @@ test "chat_page_nodes smoothness: NewChat -> Chat glides the composer down on �
       // (the cursor in it as the chat comes with keyboard and mouse: its placeholder drawn once it is let go)
       t.ctx().blur()
       t.run_for(@sfpages.let_go_ms + @sfpages.composer_shape_ms + @sf.hint_back_ms)
+      let mut has_placeholder = false
+      for r in t.text_runs() {
+        if r.text == @sf.t("web-main.composer.placeholder") || r.text.contains("输入") {
+          has_placeholder = true
+          break
+        }
+      }
       assert_true(
-        t.text_runs().iter().any(fn(r) { r.text == @sf.t("web-main.composer.placeholder") || r.text.contains("输入") }),
+        has_placeholder,
         msg="\{name}: composer placeholder did not fade in after blur",
       )
     } else {

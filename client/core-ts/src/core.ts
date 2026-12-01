@@ -76,7 +76,7 @@ import { Devices } from "./devices.ts";
 import { Signer } from "./lock.ts";
 import { EarlyReads, PersonalLock } from "./personal-lock.ts";
 import { answersOf, asked, bindPerson, enrolled, inForceOf, keepToPerson, lockSeen, movedBySelf, movedHere, ownLockEnv, ownLockFor, personStations, personalStations, pinHash, refusedAgain, safeNow, signerKnown, signerOf, signsAs, takeOffBound, tellStations, tookOrRefused, withBound } from "./views/lock.ts";
-import { personalBegin, personalCancel, personalPairState, personalProve } from "./views/pair.ts";
+import { personalBegin, personalCancel, personalDialled, personalPairState, personalProve, personalUnverified } from "./views/pair.ts";
 import { envOf, Views } from "./views/views.ts";
 import * as xshare from "./views/xshare.ts";
 import * as memberships from "./views/memberships.ts";
@@ -602,8 +602,11 @@ export class Core {
           code: (typed) => personalProve(inner, typed),
           cancel: () => personalCancel(inner),
           state: (sub) => personalPairState(inner, sub),
+          dialled: (sub) => personalDialled(inner, sub),
+          unverified: (sub) => personalUnverified(inner, sub),
         },
       });
+      inner.cloudSync.onPersonalLock = (sub, head) => inner.adb.personal().cloudNotified(sub, head);
       handlers.adb = (_i, call) => inner.adb.run((call as Extract<Call, { kind: "adb" }>).call);
       // The workspaces' rigs (a station that only runs tasks), as their stations say them; what their person signs for them.
       inner.rigs = new Rigs({
@@ -1299,6 +1302,11 @@ export class Core {
     try {
       // (the trees read and not yet written, and what is written and not yet committed: kept for the core that follows)
       this.inner.sendTrace.close();
+      try {
+        this.inner.stations?.flushLastSeen();
+      } catch {
+        // Best-effort last-seen flush must not skip closing databases or flushing /v1/me.
+      }
       data.closing();
       liveMeError = this.inner.cloudSync.flushLiveMe();
     } catch (e) {

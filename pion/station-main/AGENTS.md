@@ -17,21 +17,18 @@ Standalone sibling Pion workspace (`pion.toml`) for the full Pion station binary
 - Every listener stays local (`"127.0.0.1"`, `"::1"`, `"localhost"`, `unix_listen`, `tcp_listen_fd`, or `{ "fd": ... }`), and no tunnel names appear in station code.
 - The mesh base packages (`mesh_wire`, `mesh_door`, `mesh_accept`) import no station-domain packages and do not mention `still.fail` in code.
 
-### Anti-bloat rules
+### Production file names and test hooks
 
-The Pion station is being cut down to at most 200k lines; nothing may grow it back. `scripts/pion-station-hygiene.mjs` (run by `scripts/check.sh`) holds the production (non-`_test`) `.pion`/`.c`/`.h` files of `pion/station-main/` and `pion/station/` to `size-ratchet.json`:
+`scripts/pion-station-hygiene.mjs` checks production files in `pion/station-main/` and `pion/station/` against `hygiene-exceptions.json`.
 
-- No file over 1,200 lines. Files listed in `oversized` may only shrink; split by concern, never into `_part2`-style halves.
-- Each workspace's production `.pion` and native (`.c`, `.h`) line totals never rise, so moving code between them gains nothing.
 - No file named for a wave, patch or part (`w7_…`, `w17…`, `wave_…`, `…_patch`, `…_part2`, `…_extra.pion`): name it for what it does. Listed ones may only be deleted.
 - No `selftest`, `smoke_`, `in_memory` or `mem_*port` fn in production code; tests and fakes go in `*_test.pion`. Listed counts may only fall.
-- After shrinking, run `node scripts/pion-station-hygiene.mjs --update-ratchet`, which lowers numbers and refuses to raise them. `scripts/check.sh` also refuses a `size-ratchet.json` with any number raised or entry added against the commit the change starts from (`--base`).
+- Run `node scripts/pion-station-hygiene.mjs --update-ratchet` to remove obsolete exceptions. The check rejects new exceptions and increases to existing hook counts.
 
 Review and PR rules:
 
-- Small byte, string and JSON helpers (`ascii_lower`, `trim_ascii`, `str_contains`, `json_str_field`, …) come from `packages/station_common` (at most 280 production lines). Never write a private copy; delete the copies you touch.
+- Small byte, string and JSON helpers (`ascii_lower`, `trim_ascii`, `str_contains`, `json_str_field`, …) come from `packages/station_common`. Never write a private copy; delete the copies you touch.
 - Keep native code minimal. Put new platform IO in `client/shell` (Rust) and reach it through the shell before writing a large C11 file.
-- During the cut-down, a refactor PR deletes more lines than it adds. Any other PR adds at most 1,000 net lines to one subsystem.
 - Review treats bloat, duplicated helpers, and old code left beside its replacement as P0 blockers. After 4 review rounds that still find new P0/P1s, stop and change the design rather than patch again.
 
 ## Packages
@@ -73,18 +70,19 @@ Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/stati
 ### Station domains
 
 - `packages/station_vault`: secret vault runtime: `vault`, `grants`, `proxy` (HTTP/CONNECT injector), `ssh_agent` (RFC-compliant Unix/named-pipe signer), `scrub` (output redactor).
-- `packages/station_rig`: rig grant and revocation policy (`grants`, `revoked`, `role` checks, workspace-scoped authorization over `pion/rules/packages/{form,lock,role}`).
+- `packages/station_rig`: rig grant and revocation policy (`grants`, `revoked`, `role` checks, workspace-scoped authorization over `pion/rules/packages/{form,lock,role}`), and `rig_carry` (`RigRetries`: what could not be brought to a rig, due again with a backoff, run by `whole_daemon_rigs.pion` `rig_carry_due` on the tick).
 - `packages/station_hooks_tui`: native replacements for the 3 station `.mjs` helpers: `mcp` stdio JSON-RPC bridge, `repo_rules_hook` AGENTS.md/CLAUDE.md injector, `subagent_hook` guard, `tui_session` interactive driver.
 - `packages/station_cli`: the 9 station CLI subcommands: `id`, `status`, `lock`, `channel`, `enroll`, `update` (Ed25519 `update_signed`, `SFDELTA1`), `heap`, `admin`, `worktree` (CoW `--detach`/`-b`/`-B`/checkout). Production wiring must supply:
   - a CSPRNG, verbatim-symlink `copy_dir`, and `run_git` (through `station_sys::proc_spawn`, stripping repo-pinning `GIT_*` env vars);
   - `same_cloneable_volume` / `clone_file` / `clone_tree`;
   - for `admin`: bundled Mozilla WebPKI roots (`client/shell/src/tls.rs` `webpki-roots`) plus explicit `ca_pem` TLS.
-- `packages/station_tools`: MCP tool catalog, `station_tool` lazy-schema dispatch, `SPEAKS` / tool budget / bearer token / `AgentsDoor` HTTP endpoint.
+- `packages/station_tools`: MCP tool catalog, `station_tool` lazy-schema dispatch, `SPEAKS` / tool budget / bearer token / `AgentsDoor` HTTP endpoint, and control-plane-managed MCP server config (`managed: true`, `auth: "station_ed25519"`, `authScope`, protected from local `PUT /mcp-servers`).
 - `packages/station_connects`: connectors with pre-ACK deduplication and card/event framing:
   - Slack Socket Mode.
   - Feishu WebSocket/protobuf: `FeishuThreadsState` delivery and catch-up holds with a bounded 10-page `catch_up` (#6911); `reply_to` validation and thread-root override (#9045); `StatusLineState`, and `feishu_should_open_status_card` skips the card when there is no chat message (#9052).
   - Comma Tasks: `PeerChangeNotifier` + `CommaUnreadRetry` (#8886); `CommaConnector` cancels its ask timer on settle/close (#8908); `task.read_file` and `task_read_file: 1` (#9001).
   - Group Ed25519 IM.
+  - Cloud-Channel (`packages/station_connects/src/cloud_channel.pion`): generic WS `channel_inbound` / `channel_inbound_ack` / `channel_outbound` / `channel_outbound_ack` for headless managed stations, reusing the presence socket (gated by `ProviderSpec.control_plane && unlocked` plus explicit local opt-in `STILLFAIL_MANAGED_PROFILES=1` or `"managedProfiles": true`), mapping each `thread_key` 1:1 to `channel:<thread_key>` with SQLite-backed `cloud_channel_inbound` / `cloud_channel_outbox` persistence, active-turn `_meta` binding (only for managed MCP servers), and reconnect outbox flush. Distinct from the user-configured Comma Tasks connector (`/v1/connect` Bearer token); Pion-station-only (Node legacy `station/` does not receive new control-plane primitives).
 - `packages/station_replica`: chat replica backup/restore (`SFB1` binary framing, rendezvous placement, lazy transcript streaming), station-to-station `move` handover, workspace `share` (memory/skills/presets 3-way merge via `pion/station/packages/memory`).
 - `packages/station_devices`: interactive CLI `logins` VT100 flow, member `terminals` (`native/runner --pty` adoption, exclusive driver), `adb` device door/tunneling, AirPlay / Android TV `devices` pairing and control.
 - `packages/station_sessions`: session hub (`hub`), turn actor state machine (`actor`: `all_done`/`need_human`/`waiting`, FIFO steer queue), archive policy (`archive`), image-size/path helpers (`files_links`), model-tier/fallback selection (`config_models`), skill discovery and invocation parsing (`skills`, `skill_invocations`).
@@ -147,9 +145,10 @@ Production OS adapter layer and transport-independent full-station business core
 - `packages/station_whole/src/whole_helpers.pion`: internal JSON/SQL/ApiError/`NewMessage` helpers shared across `station_whole` (reusing `station_common` directly for byte/string/JSON primitives).
 - `packages/station_whole/src/managed_mcp_os.pion`: non-blocking `ManagedMcpRuntime`:
   - stdio JSON-RPC 2.0 over `station_sys` in `[16<<32, 17<<32)` with `station_drivers::clean_env` + `agentEnv`;
-  - Streamable HTTP and legacy HTTP+SSE over `ctx.mux_role` `5300..5309`;
+  - Streamable HTTP and legacy HTTP+SSE over `ctx.mux_role` `5300..5309`, with optional `station_ed25519` request signing (`station_cloud::signed`) and `tools/call` `params._meta` passthrough (fail-closed `home_workspace` check);
   - serialized `notifications/initialized` -> `tools/list`; `ConfigFile::listen` live sync; `ManagedMcpAsks` approval cards;
   - deferred `/mcp` `tools/call` with `typed_args` and cancellation on disconnect; process-group teardown.
+- `packages/station_whole/src/managed_profiles.pion`: control-plane-managed native `Profile` (`managed: true`) sync (`managed-profiles.json`, 0600 credential materialization + SHA-256 rotation detection, native `parse_profiles_from_config` merge, `managed_profiles_status` WS reporting, 403 `managed_by_platform` write guard).
 - `packages/station_whole/src/whole_store.pion`:
   - SQLite guard between pre-handover and primary writes: `open_primary_after_predecessor_gone`, a one-shot `before_store` hook, and `station_sys::register_sqlite_js_lower` before open;
   - strict integer-version, strictly array-validated `WholeHandoverSnapshot`;

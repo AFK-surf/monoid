@@ -1,0 +1,51 @@
+# host_mesh
+
+The station's mesh for `pion/station-host`: the presence socket and the one iroh endpoint (`Plane`), requests
+between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` and `xshare.session` actor.
+
+## Architecture
+
+- Single serial OS-thread `MeshActor` (`src/actor.pion`) owning `host_runtime::Mailbox[MeshCmd]`
+  and in-memory authorization/lock/xshare state (zero disk I/O in the actor thread).
+  `MeshHandle::stop()` drains and exits the actor cleanly without requiring `CancelToken`.
+- Cryptographic lock verification (`src/lock_crypto.pion`, `src/lock_state.pion`) delegates to
+  `pion/rules/packages/lock` (`lock_chain` + `fold`) over `crypto` (RFC 8032 Ed25519 / SHA-256 /
+  P-256). Unverified `pending_pins` block all non-lock-sync peer capabilities; active pinned
+  locks enforce membership in the cryptographically verified `LockState.stations`.
+- Wire protocol types (`src/protocol.pion`) use `pion/tools/codecgen` to generate
+  `src/protocol_codec_gen.pion` (7 types, `--check` verified, zero hand-rolled JSON).
+- `src/enroll.pion` provides atomic `enroll_join(...)` matching `station/src/cli.ts:89-216`
+  (clone-and-verify before commit, locked-workspace invariant, `kept another` 409 protection,
+  64-hex pin/rig checks, existing rig preservation, and rig-only -> full home promotion).
+- `Plane` (`src/presence.pion`, one OS thread) is the only owner of the endpoint and the only transport between
+  stations. Other actors reach it through `PlaneInbox` messages that are `Send`: closures and `Bytes` never cross
+  threads (a request's or an answer's bytes travel as a `String`, which keeps every byte). Its shell calls use
+  negative ids; the sessions actor, which owns the shell's completion queue, forwards them here.
+- `src/peer_rpc.pion` carries `stillfail/station/2` (station/src/mesh/peer.ts): `PlaneInbox::ask_to`/`ask` dial one
+  connection per request and answer through a `Reply` (a queue, a token and a system event that wakes the asker);
+  `PlaneInbox::serve` hands admitted requests of the named methods to a queue. A part that serves requests
+  registers there and says what it serves in `describe`; never open a second transport beside it.
+- `src/forward_plane.pion` is peer_forward (station/src/mesh/peer-forward.ts) on `stillfail/http/1` `tcp: true`
+  tunnels. The bytes go through shell calls a chunk at a time each way: `istream.pipe` frames what it writes for
+  the mesh front, so it cannot carry a plain TCP socket.
+- `src/front_link.pion` speaks the launcher's mesh front (`STILLFAIL_MESH_FRONT`, station/src/mesh/front.ts) in
+  place of the shell's iroh, connection and stream calls. Its answers are queued and given after the call that
+  made them returns (`front_drain`): the plane registers a call only once `issue` returned its id.
+- `src/file_transfer.pion` implements off-actor streaming `FileStore` with authenticated caller
+  identity, per-`(workspace, session_id)` root isolation, `O_NOFOLLOW` path walks (zero symlink
+  escape), bounded staging quota, and offset `pread`/`pwrite` I/O.
+
+## Verification
+
+```sh
+PIONC=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+PIONC="$PIONC" "$PIONC" run -p codecgen pion/tools/codecgen -- check \
+  --pkg pion/station-host/host_mesh \
+  --out pion/station-host/host_mesh/src/protocol_codec_gen.pion
+"$PIONC" fmt --check pion/station-host/host_mesh
+"$PIONC" fmt --check pion/station-host/host_mesh/integration
+"$PIONC" check --json pion/station-host/host_mesh
+"$PIONC" check --json pion/station-host/host_mesh/integration
+"$PIONC" test --json pion/station-host/host_mesh
+"$PIONC" run pion/station-host/host_mesh/integration
+```

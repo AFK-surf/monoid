@@ -1,0 +1,236 @@
+import "base_codec"
+import "host_shim"
+import "station_jobs"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+
+// The `#jobs` program's asks of the station for the tasks it runs here (jobs/jobs.ts `asked`): their records
+// kept beside the station's own jobs, their processes spawned as lasting jobs, each end read from its file.
+
+fn state_name(s : station_jobs::JobState) -> String {
+  match s {
+    Queued => "queued"
+    Running => "running"
+    Stopping => "stopping"
+    Exited => "exited"
+    Stopped => "stopped"
+    Failed => "failed"
+  }
+}
+
+fn state_of(s : String) -> station_jobs::JobState {
+  match s {
+    "queued" => station_jobs::JobState::Queued
+    "running" => station_jobs::JobState::Running
+    "stopping" => station_jobs::JobState::Stopping
+    "stopped" => station_jobs::JobState::Stopped
+    "failed" => station_jobs::JobState::Failed
+    _ => station_jobs::JobState::Exited
+  }
+}
+
+fn opt_int(v : Option[Int]) -> base_codec::Json { match v { Some(n) => base_codec::json_int(n); None => base_codec::json_null() } }
+fn opt_i64(v : Option[Int64]) -> base_codec::Json { match v { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() } }
+
+// A job as the store's row reads (store/rows.ts `JOB`).
+fn job_row(j : station_jobs::JobRecord) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id",base_codec::json_str(j.id)),("sessionKey",base_codec::json_str(j.session)),("session",base_codec::json_str(j.session)),
+    ("name",base_codec::json_str(j.name)),("command",base_codec::json_str(j.command)),("cwd",base_codec::json_str(j.cwd)),
+    ("port",opt_int(j.port)),("token",base_codec::json_str(j.token)),("state",base_codec::json_str(state_name(j.state))),
+    ("pgid",opt_int(j.pgid)),("exitCode",opt_int(j.exit_code)),("startedAt",base_codec::json_int64(j.started_at)),
+    ("endedAt",opt_i64(j.ended_at)),("restarts",base_codec::json_int(j.restarts)),("log",base_codec::json_str(j.log_path)),
+    ("watch",base_codec::json_bool(j.watch)),("queued",base_codec::json_bool(j.queued)),("screen",base_codec::json_bool(j.screen)),
+    ("small",base_codec::json_bool(j.small)),("ranAt",opt_i64(j.ran_at)),
+  ])
+}
+
+// The jobs up (store/rows.ts `JOBS_UP`): running ones, and services that exited.
+fn jobs_up(jobs : station_jobs::JobManager) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for j in jobs.list(None) {
+    let s = state_name(j.state)
+    if s=="running" || (s=="exited" && j.port.is_some()) { out.push(job_row(j)) }
+  }
+  base_codec::json_arr(out)
+}
+
+fn Remoting::persist(self : Remoting, j : station_jobs::JobRecord) -> Unit { (self.jobs.on_job_changed)(j) }
+
+fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+  match op {
+    "now" => reply(Ok(base_codec::json_int64(remote_now())))
+    "getJob" => reply(Ok(match self.jobs.get(arg_str(args,0)) { Some(j) => job_row(j); None => base_codec::json_null() }))
+    "jobsUp" => reply(Ok(jobs_up(self.jobs)))
+    "jobEnded" => {
+      match self.jobs.get(arg_str(args,0)) {
+        Some(j) => {
+          j.state = state_of(match arg_str(args,1) { "" => "exited"; s => s })
+          j.pgid = None
+          j.exit_code = match arg(args,2) { Num(n,_) => Some(n.to_int()); _ => None }
+          j.ended_at = Some(remote_now())
+          self.persist(j)
+        }
+        None => ()
+      }
+      reply(Ok(base_codec::json_null()))
+    }
+    "remoteQueueJobs" => {
+      let out : Array[base_codec::Json] = []
+      for j in self.jobs.list(None) {
+        if j.state is Running && (j.queued || j.screen || j.small || j.id.starts_with("remote_")) {
+          out.push(base_codec::json_obj([("id",base_codec::json_str(j.id)),("sessionKey",base_codec::json_str(j.session)),("startedAt",base_codec::json_int64(j.started_at)),("queued",base_codec::json_bool(j.queued)),("screen",base_codec::json_bool(j.screen)),("small",base_codec::json_bool(j.small))]))
+        }
+      }
+      reply(Ok(base_codec::json_arr(out)))
+    }
+    "runningJobsAtLeast" => {
+      let session = arg_str(args,0)
+      let most = arg_i64(args,1,1L).to_int()
+      let mut n = 0
+      for j in self.jobs.list(if session=="" { None } else { Some(session) }) { if j.state is Running { n += 1 } }
+      reply(Ok(base_codec::json_bool(n>=most)))
+    }
+    "addJobNotice" => {
+      let id = arg_str(args,0)
+      let at = arg_i64(args,2,remote_now())
+      let _ = station_store::add_job_notice(self.db,id,at,arg_str(args,1))
+      match self.jobs.get(id) { Some(j) => j.notices.push(station_jobs::JobNotice::{at:at,text:arg_str(args,1)}); None => () }
+      reply(Ok(base_codec::json_null()))
+    }
+    "jobByToken" => {
+      let token = arg_str(args,0)
+      let mut found = base_codec::json_null()
+      for j in self.jobs.list(None) { if token!="" && j.token==token { found = job_row(j); break } }
+      reply(Ok(found))
+    }
+    "jobAtPort" => {
+      let port = arg_i64(args,0,0L).to_int()
+      let mut found : Option[station_jobs::JobRecord] = None
+      for j in self.jobs.list(None) {
+        let s = state_name(j.state)
+        if j.port==Some(port) && (s=="running" || s=="exited") { match found { Some(f) if f.started_at>=j.started_at => (); _ => found = Some(j) } }
+      }
+      reply(Ok(match found { Some(j) => job_row(j); None => base_codec::json_null() }))
+    }
+    "forgetProcess" => { let pgid = arg_i64(args,0,0L).to_int(); if pgid>0 { let _ = station_store::forget_process(self.db,pgid) }; reply(Ok(base_codec::json_null())) }
+    _ => reply(Err(rpc_err("no store method "+op)))
+  }
+}
+
+fn alive(pid : Int, group : Bool) -> Bool { pid>0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid,0,group)) }
+
+fn signal_number(name : String) -> Int {
+  match name { "SIGKILL" => station_sys::SIG_KILL; "SIGSTOP" => 19; "SIGCONT" => 18; "SIGINT" => 2; "SIGHUP" => 1; _ => station_sys::SIG_TERM }
+}
+
+fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts {
+  station_sessions_host::JobsHostPorts::{
+    store_call:fn(op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.jobs_store(op,args,reply) },
+    append:fn(path : String, text : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      reply(if (self.fs.append_file)(path,text) { Ok(base_codec::json_null()) } else { Err(rpc_err("job log append failed")) })
+    },
+    end_left_behind:fn(pgid : Int, _id : String, running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      let mut held = false
+      for r in running { if r.pgid==pgid { held = true } }
+      if !held && pgid>0 { let _ = station_sys::proc_kill(pgid,station_sys::SIG_TERM,true) }
+      reply(Ok(base_codec::json_null()))
+    },
+    follow:fn(id : String, pgid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      reply(Ok(base_codec::json_bool(alive(pgid,true) && self.jobs.get(id).is_some())))
+    },
+    grace:fn(id : String, pgid : Option[Int], running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      match pgid {
+        Some(p) => { let mut held = false; for r in running { if r.pgid==p && r.id!=id { held = true } }; if !held { let _ = station_sys::proc_kill(p,station_sys::SIG_TERM,true) } }
+        None => ()
+      }
+      reply(Ok(base_codec::json_null()))
+    },
+    input_idle:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_null())) },
+    is_dir:fn(path : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      reply(Ok(base_codec::json_bool(match station_sys::stat_raw(path) { Some(raw) => raw.starts_with("dir|"); None => false })))
+    },
+    keep_claims:fn(_ : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_null())) },
+    lost:fn(id : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      reply(Ok(base_codec::json_bool(station_sys::lstat_raw(self.jobs.exit_file(id)+".lost").is_some())))
+    },
+    new_job:fn(args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.new_job(args,reply) },
+    notify:fn(session : String, text : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.notify(session,text); reply(Ok(base_codec::json_null())) },
+    pid_alive:fn(pid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_bool(alive(pid,false)))) },
+    pressure:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_null())) },
+    read_exit:fn(id : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      reply(Ok(opt_int(self.jobs.read_exit_file(id))))
+    },
+    recorded_groups:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      let out : Array[base_codec::Json] = []
+      for id in self.procs.keys() {
+        let p = self.procs[id]
+        out.push(base_codec::json_obj([("id",base_codec::json_str(p.id)),("pgid",base_codec::json_int(p.pgid)),("label",base_codec::json_str(p.id)),("ours",base_codec::json_bool(alive(p.pgid,true)))]))
+      }
+      reply(Ok(base_codec::json_arr(out)))
+    },
+    signal:fn(pgid : Int, name : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      if pgid>0 { let _ = station_sys::proc_kill(pgid,signal_number(name),true) }
+      reply(Ok(base_codec::json_null()))
+    },
+    spawn_job:fn(id : String, restarted : Bool, extra : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.spawn_job(id,restarted,extra,reply) },
+    tail:fn(path : String, lines : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_str(log_tail(path,lines)))) },
+    on_log:fn(level : String, message : String, _ : base_codec::Json) -> Unit { if level!="info" { host_shim::write_stderr_line("jobs: "+message) } },
+    on_end_group:fn(pgid : Int) -> Unit { if pgid>0 { let _ = station_sys::proc_kill(pgid,station_sys::SIG_TERM,true) } },
+  }
+}
+
+// `node.newJob(session, name, command, cwd, port, watch, id, queue, sandbox)`: a job's record, not started yet.
+fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+  let id = match arg_str(args,6) { "" => match station_sys::random_hex(8) { Ok(h) => "job_"+h; Err(e) => { reply(Err(rpc_err(e))); return } }; given => given }
+  match self.jobs.get(id) { Some(j) => { reply(Ok(job_row(j))); return }; None => () }
+  let token = match station_sys::random_hex(16) { Ok(h) => h; Err(e) => { reply(Err(rpc_err(e))); return } }
+  let queue = arg(args,7)
+  let queued = match queue { Obj(_) => true; _ => false }
+  let flag = fn(k : String) -> Bool { flag_of(queue,k) }
+  let now = remote_now()
+  let name = match arg_str(args,1) { "" => "job"; n => n }
+  let j = station_jobs::JobRecord::{
+    id:id,session:arg_str(args,0),name:name,command:arg_str(args,2),cwd:match arg_str(args,3) { "" => self.data; c => c },
+    port:match arg(args,4) { Num(n,_) => Some(n.to_int()); _ => None },token:token,state:station_jobs::JobState::Running,
+    pgid:None,start_time_ms:None,exit_code:None,started_at:now,ended_at:None,restarts:0,log_path:self.jobs.jobs_dir+"/logs/"+id+".log",
+    watch:(match arg(args,5) { Bool(b) => b; _ => false }),queued:queued,screen:flag("screen"),small:flag("small"),
+    ran_at:if queued { None } else { Some(now) },notices:[],next_restart_at:None,stop_deadline_at:None,
+  }
+  match station_store::insert_job(self.db,saved_job(j)) { Err(e) => { reply(Err(rpc_err(e.message))); return }; Ok(_) => () }
+  self.jobs.jobs.set(id,j)
+  self.jobs.job_ids.push(id)
+  self.jobs.token_to_job.set(token,id)
+  reply(Ok(job_row(j)))
+}
+
+// `node.spawn(id, restarted, extra)`: the job's command under its shell, which appends to its log and writes
+// its exit file; its process group's id.
+fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+  let j = match self.jobs.get(id) { Some(j) => j; None => { reply(Err(rpc_err("job not found: "+id))); return } }
+  let exit = self.jobs.prepare_job_files(j)
+  let env = self.jobs.build_env(j)
+  match extra { Obj(items) => { for kv in items { let (k,v) = kv; match v { Str(s) => env.push(k+"="+s); _ => () } } }; _ => () }
+  self.next_proc += 1L
+  let event = PROC_BASE+self.next_proc
+  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args(j.command,exit,j.log_path),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
+  match station_sys::proc_spawn(event,opts) {
+    Err(e) => reply(Err(rpc_err("spawn job failed: "+e)))
+    Ok(child) => {
+      let now = remote_now()
+      let started = station_sys::proc_start_time_ms(child.pid).unwrap_or(now)
+      j.pgid = Some(child.pid)
+      j.start_time_ms = Some(started)
+      j.ran_at = Some(started)
+      j.queued = false
+      j.exit_code = None
+      j.ended_at = None
+      if restarted { j.restarts += 1 }
+      j.state = station_jobs::JobState::Running
+      self.persist(j)
+      self.procs.set(event,TaskProc::{id:id,pgid:child.pid,child:child,ran_at:now})
+      reply(Ok(base_codec::json_int(child.pid)))
+    }
+  }
+}

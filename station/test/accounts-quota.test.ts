@@ -421,6 +421,10 @@ describe("allowances and renewing", { concurrency: true }, () => {
     assert.deepEqual([nq.state, nq.unanswered, nq.detail], ["unavailable", true, "无法连接服务商，请检查此 station 的网络或代理"]);
     const eofQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: "Post https://cloudcode-pa.googleapis.com: unexpected EOF" }, undefined, URLS, "zh");
     assert.equal(eofQ.unanswered, true);
+    for (const msg of ["TypeError: fetch failed", "read ECONNRESET", "socket hang up", "request timed out"]) {
+      const transientQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: msg }, undefined, URLS, "zh");
+      assert.equal(transientQ.unanswered, true, `expected unanswered for ${msg}`);
+    }
     const blockedQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: "Your account has been suspended (typeof check)" }, undefined, URLS, "zh");
     assert.deepEqual([blockedQ.state, blockedQ.unanswered], ["blocked", undefined]);
     // Google holding the account until it is verified: blocked (the pool passes it over), with the page to verify it on,

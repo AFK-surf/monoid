@@ -425,7 +425,9 @@ test "用量 of a workspace spread over stations, as the core makes it and shape
     let faults = t.audit().filter(fn(f) { !(f.has_prefix("rule 3:") && f.contains(" meet, in a box in ")) })
     assert_true(faults.length() == 0, msg="\{at} 7 days: \{faults.join("\n")}")
     // what the core says under each figure, kept as it goes out (UsageTile `sub`): drawn
-    for tile in items(value, "tiles").iter().drop(1) {
+    let tiles = items(value, "tiles")
+    for i in 1..<tiles.length() {
+      let tile = tiles[i]
       let sub = text(Some(tile), "sub")
       assert_true(sub != "" && t.find(sub) is Some(_), msg="\{at}: \{sub} \{t.drawn_text()}")
     }

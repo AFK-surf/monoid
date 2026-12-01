@@ -1,0 +1,65 @@
+import "base_codec"
+import "sql_db"
+
+fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let row = match db.first("SELECT s.*,o.led,o.parent,o.parent_station FROM sessions s LEFT JOIN opened_chats o ON o.child_station='' AND o.child=s.key WHERE s.key=?",[key])? { Some(r) => r; None => return Err(reject("unknown chat")) }
+  let fields : Array[(String,base_codec::Json)] = [("session",key)]
+  for name in ["runtime","model","effort","speed","context","profile","created_by"] { fields.push((name,sql_db::row_val(row,name))) }
+  let led = match sql_db::row_val(row,"led") { Num(n,_) => n != 0.0; _ => false }
+  for name in ["fast","running"] { fields.push((name,match sql_db::row_val(row,name) { Num(n,_) => base_codec::json_bool(n != 0.0); _ => base_codec::json_null() })) }
+  fields.push(("led",base_codec::json_bool(led)))
+  let parent = text_column(row,"parent")
+  let station = text_column(row,"parent_station")
+  fields.push(("leader",if led { base_codec::json_str(if station == "" { parent } else { station + "/" + parent }) } else { base_codec::json_null() }))
+  fields.push(("archived",base_codec::json_bool(!matches_null(sql_db::row_val(row,"archived_at")))))
+  Ok(base_codec::json_obj(fields))
+}
+
+fn configure(w : World, db : sql_db::Db, key : String, caller : Option[String], args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
+    let target = base_codec::json_str(key)
+    let parent = base_codec::json_str(caller.unwrap_or(""))
+    match caller {
+      Some(_) => if t.first("SELECT 1 FROM sessions c JOIN sessions s ON s.key=?1 AND s.ws IS c.ws WHERE c.key=?2 AND c.archived_at IS NULL",[target,parent])?.is_none() { return Err(reject("unknown chat in this workspace")) }
+      None => ()
+    }
+    let before = describe(t,target)?
+    for name in ["model","effort","speed","fast"] {
+      match base_codec::json_get(args,name) {
+        Some(v) => {
+          match v {
+            Null => ()
+            Bool(_) if name == "fast" => ()
+            Str(s) if name != "fast" && s.trim() == s && s != "" && s.length() <= 256 => ()
+            _ => return Err(reject("invalid setting: " + name))
+          }
+          let _ = t.run("UPDATE sessions SET "+name+"=? WHERE key=?",[v,target])?
+          if name == "speed" {
+            let fast = if field(args,"speed") == "fast" { 1 } else { 0 }
+            let _ = t.run("UPDATE sessions SET fast=? WHERE key=?",[base_codec::json_int(fast),target])?
+          }
+          if name == "fast" {
+            let _ = t.run("UPDATE sessions SET speed=CASE fast WHEN 1 THEN 'fast' ELSE NULL END WHERE key=?",[target])?
+          }
+        }
+        None => ()
+      }
+    }
+    match optional(field(args,"for")) {
+      Some(mode) => {
+        if caller.is_none() { return Err(reject("ownership needs a calling chat")) }
+        if mode == "person" {
+          let _ = t.run("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?",[target])?
+        } else if mode == "me" {
+          if key == caller.unwrap_or("") { return Err(reject("cannot lead your own chat")) }
+          if t.first("SELECT 1 FROM threads WHERE home=? AND surface='chat' LIMIT 1",[target])?.is_none() { return Err(reject("only still.fail chats can be led as sub-chats")) }
+          if t.first("WITH RECURSIVE chain(k) AS (SELECT ?1 UNION SELECT o.parent FROM opened_chats o JOIN chain ON o.child=chain.k WHERE o.child_station='' AND o.parent_station='' AND o.led=1) SELECT 1 FROM chain WHERE k=?2 LIMIT 1",[parent,target])?.is_some() { return Err(reject("cannot lead a chat that already leads this one")) }
+          let _ = t.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES('',?1,'',?2,'adopt:'||?1,?3,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,led=1",[target,parent,sql_db::int64_to_json(clock_now_ms(w))])?
+        } else { return Err(reject("for must be me or person")) }
+      }
+      None => ()
+    }
+    let after = describe(t,target)?
+    Ok(base_codec::json_obj([("updated",base_codec::json_bool(base_codec::json_stringify(before) != base_codec::json_stringify(after))),("before",before),("after",after)]))
+  })
+}

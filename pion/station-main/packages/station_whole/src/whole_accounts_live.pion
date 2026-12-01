@@ -3666,57 +3666,55 @@ pub fn is_profile_borrowed(entry : base_codec::Json) -> Bool {
   }
 }
 
-/// Unified workspace visibility check delegating 1:1 to `station_drivers::allowed_in` (both `share.workspaces`
-/// for borrowed profiles and `withheld` for local profiles).
-pub fn live_profile_allowed_in_ws(
-  entry : base_codec::Json,
-  ws : String,
-  home_ws : Option[String],
-) -> Bool {
-  let borrowed = is_profile_borrowed(entry)
-  let share_ws : Array[String] = []
-  match base_codec::json_get(entry, "share") {
-    Some(sh) => match base_codec::json_get(sh, "workspaces") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for i in 0..<xs.length() {
-          match xs[i] {
-            base_codec::Json::Str(w) if w.length() > 0 => share_ws.push(w)
-            _ => ()
+fn profile_put_refusal(entry : base_codec::Json, body : base_codec::Json, borrowed : Bool) -> Option[station_api::ApiError] {
+  if station_common::json_bool_field(entry, "machine") == Some(true) && base_codec::json_get(body, "enabled").is_some() {
+    return Some(api_bad("a machine login cannot be paused here"))
+  }
+  if base_codec::json_get(body, "withheld").is_some() && base_codec::json_get(body, "workspaces").is_some() {
+    return Some(api_bad("cannot specify both withheld and workspaces"))
+  }
+  if borrowed {
+    match body {
+      base_codec::Json::Obj(fields) => {
+        for i in 0..<fields.length() {
+          if fields[i].0 != "enabled" { return Some(station_api::ApiError::new(409, "shared profile can only toggle enabled")) }
+        }
+      }
+      _ => return Some(api_bad("body must be an object"))
+    }
+  }
+  None
+}
+
+fn normalized_profile_withheld(value : base_codec::Json) -> Result[Option[base_codec::Json], station_api::ApiError] {
+  match value {
+    base_codec::Json::Null => Ok(None)
+    base_codec::Json::Arr(ws) => {
+      let cleaned : Array[base_codec::Json] = []
+      let seen : Map[String, Bool] = Map::new()
+      for i in 0..<ws.length() {
+        match ws[i] {
+          base_codec::Json::Str(w) if is_valid_workspace_id(w) => {
+            if !seen.contains(w) { seen.set(w, true); cleaned.push(ws[i]) }
           }
+          _ => return Err(api_bad("withheld must be workspace ids"))
         }
       }
-      _ => ()
+      Ok(if cleaned.length() == 0 { None } else { Some(base_codec::json_arr(cleaned)) })
     }
-    None => ()
+    _ => Err(api_bad("withheld must be workspace ids"))
   }
-  let withheld : Array[String] = []
-  match base_codec::json_get(entry, "withheld") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(w) if w.length() > 0 => withheld.push(w)
-          _ => ()
-        }
-      }
+}
+
+/// Whether the profile serves sessions in the active workspace. A copy follows the host's share.
+pub fn live_profile_allowed_in_ws(entry : base_codec::Json, ws : String, home_ws : Option[String]) -> Bool {
+  let at = if ws.length() > 0 { ws } else { home_ws.unwrap_or("") }
+  if at.length() == 0 { return true }
+  if is_profile_borrowed(entry) {
+    return match base_codec::json_get(entry, "share") {
+      Some(sh) => station_common::json_str_list(sh, "workspaces").contains(at)
+      None => false
     }
-    _ => ()
   }
-  let base_p = station_drivers::Profile::default(
-    match station_common::json_str_field(entry, "id") { Some(s) => s, None => "" },
-    None,
-    "",
-  )
-  let p = station_drivers::Profile::{
-    ..base_p,
-    access_kind: station_drivers::AccessKind::Subscription,
-    borrowed: borrowed,
-    share_workspaces: share_ws,
-    withheld: withheld,
-  }
-  let ws_opt = if ws.length() > 0 { Some(ws) } else { None }
-  let home_opt = match home_ws {
-    Some(h) if h.length() > 0 => Some(h)
-    _ => None
-  }
-  station_drivers::allowed_in(p, ws_opt, home_opt)
+  !station_common::json_str_list(entry, "withheld").contains(at)
 }

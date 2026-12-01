@@ -1,7 +1,9 @@
 // An agent's ask to sign in to a site, in place of its post's words ( 登录态, "Signing in from a
 // card"; station vault/signin.ts): the one card a sign-in takes. Its person signs in from it with their own password
 // manager, asked here as a page's login is filled from the remote screen (screen_fill.mbt: 1Password's command-line
-// tool, which asks them itself, or the system's autofill service), and what it gives goes to the station
+// tool, which asks them itself, or the system's autofill service), or from the Bitwarden plugin where it is on and
+// connected on this device (`password.signinFill`: the core matches, reads and sends the login itself, so none of it
+// comes here), and what it gives goes to the station
 // (`signin.fill`), which types it into the chat's tab step by step and sends it; nothing of it is kept here, logged or
 // shown. A code the page asks that the password manager did not give is typed on the card; where only the person can go
 // on (a captcha, a code by mail), the card opens the tab's screen, and they say when they signed in. Signed in, kept in
@@ -11,10 +13,16 @@
 
 ///|
 /// What the password manager is asked of for a sign-in's card, between frames: the run of `op` under way, the logins to
-/// pick from (signals: what is made once of the card follows them), and what was had of the one picked.
+/// pick from (signals: what is made once of the card follows them), whose they are (`source`: "" 1Password's,
+/// "bitwarden" the plugin's, picked by its item's id), and what was had of the one picked.
 priv struct SignInRun {
   run : @signals.Signal[@hostapi.OpRun?]
   choices : @signals.Signal[Array[@hostapi.PasswordLogin]]
+  mut source : String
+  /// the chat's session, which the core finds where it is now by (a chat moved to another station: its card's)
+  mut session : String
+  /// the station the Bitwarden list said its logins go to (its address): a pick is held to it
+  mut expect : String
   mut picked : String
   mut vault : String
   mut username : String
@@ -27,12 +35,21 @@ let signin_runs : @sf.LiveMap[String, SignInRun] = @sf.LiveMap::new()
 
 ///|
 /// Where each card's asking is (by its id): "" nothing asked, listing / getting / otp (1Password asked), auto (the
-/// system's autofill service offers its logins), choosing (logins to pick from), sending / denying (to the station),
+/// system's autofill service offers its logins), bitwarden (the Bitwarden plugin asked), choosing (logins to pick from),
+/// sending / denying (to the station),
 /// said (why it did not fill: `signin_notes`).
 let signin_steps : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 
 ///|
 let signin_notes : @sf.LiveMap[String, String] = @sf.LiveMap::new()
+
+///|
+/// Where each card's Bitwarden login would go, as the core names it (the station's name): said over its logins to pick.
+let signin_bitwarden_to : @sf.LiveMap[String, String] = @sf.LiveMap::new()
+
+///|
+/// Whether the current sign-in card filled via Bitwarden (so a follow-up code prompt names its exact `origin`).
+let signin_bitwarden_used : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
 
 ///|
 /// Whether each card's sign-in is to be kept in the vault (its menu's choice; kept unless said otherwise).
@@ -55,6 +72,8 @@ fn signin_reset() -> Unit {
   signin_runs.clear()
   signin_steps.clear()
   signin_notes.clear()
+  signin_bitwarden_to.clear()
+  signin_bitwarden_used.clear()
   signin_keep.clear()
   signin_menu.val = ""
   signin_saving.clear()
@@ -67,7 +86,7 @@ fn signin_run(id : String) -> SignInRun {
   match signin_runs.get(id) {
     Some(r) => r
     None => {
-      let r = { run: @signals.signal_ref(None), choices: @signals.signal([]), picked: "", vault: "", username: "", password: "" }
+      let r = { run: @signals.signal_ref(None), choices: @signals.signal([]), source: "", session: "", expect: "", picked: "", vault: "", username: "", password: "" }
       signin_runs[id] = r
       r
     }
@@ -92,6 +111,7 @@ fn signin_stop(id : String) -> Unit {
   signin_runs.remove(id)
   signin_steps.remove(id)
   signin_notes.remove(id)
+  signin_bitwarden_to.remove(id)
 }
 
 ///|
@@ -112,6 +132,7 @@ fn signin_manager() -> Bool {
 /// 用 1Password 登录 pressed: the password manager asked for the site's logins.
 fn signin_start(core : @settings.Core, station : String, ask : SignInAsk) -> Unit {
   signin_stop(ask.id)
+  signin_bitwarden_used.remove(ask.id)
   if !@hostapi.passwords() && @hostapi.autofill_ask(ask.site) {
     signin_steps[ask.id] = "auto"
     return
@@ -144,10 +165,184 @@ fn signin_op(_core : @settings.Core, _station : String, ask : SignInAsk, args : 
 /// One of the site's logins picked (or the only one): its account, password and any TOTP asked in one call.
 fn signin_pick(core : @settings.Core, station : String, ask : SignInAsk, l : @hostapi.PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
+  if r.source == "bitwarden" {
+    signin_bitwarden(core, station, r.session, ask, item=l.id, account=l.username, expect=r.expect)
+    return
+  }
   r.choices.set([])
   r.picked = l.id
   r.vault = l.vault
   signin_op(core, station, ask, op_item_get_args(l, fields=false), "getting")
+}
+
+///|
+/// Whether `s` is a canonical secure ASCII origin (`https://`, or loopback `http://localhost` / `http://127.0.0.1`,
+/// with lower-case LDH labels or canonical IPv4 and optional non-default port 1..65535): anything else (non-loopback
+/// `http:`, Unicode/IDNA, percent-encoding, IPv6, bare host, path) is not offered Bitwarden on the card.
+fn is_canonical_ascii_origin(s : String) -> Bool {
+  let (scheme, rest) = if s.has_prefix("https://") {
+    ("https", s.exact_view(start=8).to_owned())
+  } else if s.has_prefix("http://") {
+    ("http", s.exact_view(start=7).to_owned())
+  } else {
+    return false
+  }
+  if rest == "" {
+    return false
+  }
+  let (host, port) = match rest.find(":") {
+    Some(i) => (rest.exact_view(end=i).to_owned(), rest.exact_view(start=i + 1).to_owned())
+    None => (rest, "")
+  }
+  if scheme == "http" && host != "localhost" && host != "127.0.0.1" {
+    return false
+  }
+  if port != "" {
+    if port.length() > 5 {
+      return false
+    }
+    let mut n = 0
+    for idx, ch in port {
+      if ch < '0' || ch > '9' {
+        return false
+      }
+      if idx == 0 && ch == '0' {
+        return false
+      }
+      n = n * 10 + (ch.to_int() - '0'.to_int())
+    }
+    if n < 1 || n > 65535 {
+      return false
+    }
+    if (scheme == "http" && n == 80) || (scheme == "https" && n == 443) {
+      return false
+    }
+  }
+  if host == "" || host.length() > 253 {
+    return false
+  }
+  let labels = host.split(".").map(fn(p) { p.to_owned() }).to_array()
+  if labels.is_empty() {
+    return false
+  }
+  // Check canonical IPv4 (4 decimal octets 0..255, no leading zeros)
+  let mut all_numeric_ipv4 = labels.length() == 4
+  if all_numeric_ipv4 {
+    for lbl in labels {
+      if lbl == "" || lbl.length() > 3 {
+        all_numeric_ipv4 = false
+        break
+      }
+      let mut v = 0
+      for idx, ch in lbl {
+        if ch < '0' || ch > '9' || (idx == 0 && lbl.length() > 1 && ch == '0') {
+          all_numeric_ipv4 = false
+          break
+        }
+        v = v * 10 + (ch.to_int() - '0'.to_int())
+      }
+      if !all_numeric_ipv4 || v > 255 {
+        all_numeric_ipv4 = false
+        break
+      }
+    }
+  }
+  if all_numeric_ipv4 {
+    return true
+  }
+  // Reject all-numeric last label (e.g. IPv4 shorthand `127.1`)
+  let last = labels[labels.length() - 1]
+  let mut last_all_digits = last != ""
+  for ch in last {
+    if ch < '0' || ch > '9' {
+      last_all_digits = false
+      break
+    }
+  }
+  if last_all_digits {
+    return false
+  }
+  for lbl in labels {
+    if lbl == "" || lbl.length() > 63 {
+      return false
+    }
+    for idx, ch in lbl {
+      let is_alnum = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+      if !is_alnum && !(ch == '-' && idx > 0 && idx < lbl.length() - 1) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// Whether the Bitwarden plugin is on and connected on this device for `station`'s workspace (the core's `passwords`
+/// view, read where the plugin can be: not on the web, not on Farview or older cards missing `farview`, and only when
+/// `origin` is present and canonical ASCII): its button is offered only then.
+fn signin_bitwarden_on(core : @settings.Core, station : String, ask : SignInAsk) -> Bool {
+  if ask.farview || !is_canonical_ascii_origin(ask.origin) || @ui.platform() == 4 || !(@sfbase.passwords_plugin_enabled.val)() {
+    return false
+  }
+  let view = (core.topic)("passwords", { "workspace": @settings.str(@settings.workspace_of(station)) }).get().value
+  @settings.flag(view, "enabled") && @settings.flag(view, "connected")
+}
+
+///|
+/// 用 Bitwarden 登录 pressed: the core matches the site's logins in the plugin, and they come to be picked (one too),
+/// saying the station each would go to. One of them picked (`item`), the core asks the person's presence naming the
+/// account and the station (the pick held to the station and account the list showed), and sends its account,
+/// password, code and URI rules to the station itself, which decides by them which page takes it. Locked with biometrics,
+/// the core unlocks it first; else it says where.
+fn signin_bitwarden(
+  core : @settings.Core,
+  station : String,
+  session : String,
+  ask : SignInAsk,
+  item? : String = "",
+  account? : String = "",
+  expect? : String = "",
+) -> Unit {
+  signin_stop(ask.id)
+  signin_steps[ask.id] = "bitwarden"
+  let params : Array[(String, Json)] = [
+    ("workspace", @settings.str(@settings.workspace_of(station))),
+    ("station", @settings.str(station)),
+    ("session", @settings.str(session)),
+    ("id", @settings.str(ask.id)),
+    ("site", @settings.str(ask.origin)),
+    ("keep", Json::boolean(signin_keep.get(ask.id).unwrap_or(true))),
+  ]
+  if item != "" {
+    params.push(("itemId", @settings.str(item)))
+    params.push(("confirmed", Json::boolean(true)))
+    params.push(("account", @settings.str(account)))
+    params.push(("expect", @settings.str(expect)))
+  }
+  (core.call)("password.signinFill", @settings.obj(params), fn(r) {
+    match r {
+      Err(e) => signin_said(ask.id, @settings.error_text(e))
+      Ok(v) => {
+        let found = @settings.items(Some(v), "choices").map(fn(c) {
+          ({ id: @settings.text(Some(c), "id"), title: @settings.text(Some(c), "name"), username: @settings.text(Some(c), "username"), vault: "" } : @hostapi.PasswordLogin)
+        })
+        if found.is_empty() {
+          if item != "" {
+            signin_bitwarden_used[ask.id] = true
+          }
+          signin_steps.remove(ask.id)
+        } else {
+          let run = signin_run(ask.id)
+          run.source = "bitwarden"
+          run.session = session
+          run.expect = @settings.text(Some(v), "stationAddress")
+          signin_bitwarden_to[ask.id] = @settings.text(Some(v), "station")
+          run.choices.set(found)
+          signin_steps[ask.id] = "choosing"
+        }
+      }
+    }
+  })
 }
 
 ///|
@@ -260,6 +455,7 @@ fn signin_deny(core : @settings.Core, station : String, ask : SignInAsk) -> Unit
     return
   }
   signin_stop(ask.id)
+  signin_bitwarden_used.remove(ask.id)
   signin_steps[ask.id] = "denying"
   (core.call)("signin.deny", { "station": Json::string(station), "id": Json::string(ask.id) }, fn(r) {
     match r {

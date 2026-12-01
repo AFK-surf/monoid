@@ -94,11 +94,28 @@ async fn Actors::task(
     }
     let in_use = (m : MirrorUse) => m.busy || syncing_now.contains(m.name)
     if method == "task.mirrors" {
-      return {
-        "mirrors": Json::array(
-          mirrors.map(m => ({ "name": jstr(m.name), "path": jstr(self.rjoin([room, "work", m.name])), "busy": jbool(in_use(m)), "lastUsed": jnum(m.used) } : Json)),
-        ),
+      let items : Array[Json] = []
+      for m in mirrors {
+        let entry : Map[String, Json] = {
+          "name": jstr(m.name),
+          "path": jstr(self.rjoin([room, "work", m.name])),
+          "busy": jbool(in_use(m)),
+          "lastUsed": jnum(m.used),
+        }
+        match self.read_manifest(self.rjoin([room, "mirrors", "\{m.name}.json"])) {
+          Some(mj) => {
+            if text_of(mj, "pool") != "" {
+              entry["pool"] = jstr(text_of(mj, "pool"))
+            }
+            if text_of(mj, "dir") != "" {
+              entry["dir"] = jstr(text_of(mj, "dir"))
+            }
+          }
+          None => ()
+        }
+        items.push(Json::object(entry))
       }
+      return { "mirrors": Json::array(items) }
     }
     let name = text_of(request, "mirror")
     if name == "" {
@@ -156,6 +173,7 @@ async fn Actors::task(
       String(f) if f != "" && bytes_len(f) <= 4096 => ()
       _ => raise refusal("dir must be a path")
     }
+    ignore(self.seen(workspace, room_peer, session))
     let meta = if self.there(record) {
       let meta = self.read_json(record)
       if js_text(field_of(meta, "spec")) != js_text(spec) && !json_equal(field_of(meta, "spec"), spec) {
@@ -168,13 +186,23 @@ async fn Actors::task(
         m["sandbox"] = jstr(sandbox_arg)
       }
       if from is String(f) {
-        m["mirror"] = jstr(self.mirror_name(workspace, room_peer, session, f))
+        let pool_hint = text_of(request, "pool")
+        if is_valid_pool_id(pool_hint) {
+          let now = self.remote_now()
+          let slug_hint = text_of(request, "poolSlug")
+          let (mname, sgen) = self.select_pool_mirror(workspace, room_peer, session, f, pool_hint, slug_hint, key, now)
+          m["mirror"] = jstr(mname)
+          m["pool"] = jstr(pool_hint)
+          m["slotGen"] = jnum(sgen.to_double())
+          m["preparedAt"] = jnum(now)
+        } else {
+          m["mirror"] = jstr(self.mirror_name(workspace, room_peer, session, f))
+        }
       }
       self.mkdirs(dir)
       self.write_json(record, Json::object(m))
       Json::object(m)
     }
-    ignore(self.seen(workspace, room_peer, session))
     return match field_of(meta, "mirror") {
       String(mirror) => { "key": jstr(key), "prepared": jbool(true), "dir": jstr(mirror) }
       _ => { "key": jstr(key), "prepared": jbool(true) }
@@ -203,16 +231,27 @@ async fn Actors::task(
   if method.has_prefix("sync.") && mirror is None {
     raise refusal("this task has no directory to sync")
   }
+  let spec_dir = text_of(field_of(meta, "spec"), "dir")
   let refuse_busy = async fn() raise {
-    let tasks = self.tasks_of(workspace, room_peer, session).filter(t => t.dir != dir && field_of(t.meta, "mirror") == (match mirror { Some(m) => jstr(m); None => Json::null() }))
-    for t in tasks {
-      if self.task_running(t.dir) {
-        raise refusal("task \{text_of(t.meta, "key")} is running in \{mirror.unwrap_or("")} on this station; wait for it or stop it")
+    if mirror is Some(mn) {
+      if self.slot_busy_reason(workspace, room_peer, session, mn, key, spec_dir, self.remote_now(), for_prepare=false) is Some(why) {
+        raise refusal(why)
       }
     }
-    for t in tasks {
-      if field_of(t.meta, "safe") is True && !(field_of(t.meta, "collected") is True) && !(self.rstore("getJob", [jstr(self.job_of_task(t.dir))]) is Null) {
-        raise refusal("task \{text_of(t.meta, "key")} is still bringing back its results from \{mirror.unwrap_or("")}; wait for its completion notice")
+  }
+  let verify_sync_slot_owner = async fn() raise {
+    if mirror is Some(mn) {
+      let cur_slot = self.read_slot(room, mn)
+      let my_gen = as_i64(field_of(meta, "slotGen")).unwrap_or(0.0).to_int()
+      match cur_slot {
+        Some(sj) =>
+          if text_of(sj, "ownerKey") != key || my_gen <= 0 || slot_gen_of(Some(sj)) != my_gen {
+            raise refusal("mirror slot was reassigned; prepare a new key to sync")
+          }
+        None =>
+          if my_gen > 0 || text_of(meta, "pool") != "" {
+            raise refusal("mirror slot was evicted; prepare a new key to sync")
+          }
       }
     }
   }
@@ -221,11 +260,15 @@ async fn Actors::task(
     if state is Null || text_of(state, "id") != text_of(request, "id") || text_of(state, "key") != key {
       raise refusal("this sync is over or another one began; start again")
     }
+    verify_sync_slot_owner()
     state
   }
   let m = mirror.unwrap_or("")
   match method {
     "task.start" => {
+      if field_of(meta, "uploadsInvalidated") is True {
+        raise refusal("uploaded inputs were removed when the mirror was evicted; upload inputs again before starting")
+      }
       match field_of(meta, "uploads") {
         Object(u) if u.values().any(v => !(v is True)) => raise refusal("input upload is incomplete; finish it before starting")
         _ => ()
@@ -236,6 +279,50 @@ async fn Actors::task(
           raise refusal("this task's directory has not been synced; start it from a station that syncs directories")
         }
         refuse_busy()
+        // Crash Point 2 recovery: clean up leftover sync dir if it belongs to this task's own already-committed sync.
+        if self.there(syncing) {
+          let st = self.read_json(self.rjoin([syncing, "state.json"])) catch { _ => Json::null() }
+          if text_of(st, "key") == key && text_of(st, "id") == text_of(meta, "syncId") && text_of(meta, "syncId") != "" {
+            self.remove(syncing, recursive=true)
+          }
+        }
+        // Atomic slot ownership and version verification for versioned/pooled mirrors (never bypassed by legacy `synced: true`).
+        let slot = self.read_slot(room, m)
+        let manifest = self.read_manifest(manifest_path)
+        let manifest_pool = match manifest { Some(mj) => text_of(mj, "pool"); None => "" }
+        let manifest_owner = match manifest { Some(mj) => text_of(mj, "ownerKey"); None => "" }
+        let is_pooled = slot is Some(_) || manifest_pool != "" || text_of(meta, "pool") != ""
+        let my_sid = text_of(meta, "syncId")
+        let my_ver = num_of(Some(field_of(meta, "syncVersion")))
+        if is_pooled {
+          let my_gen = as_i64(field_of(meta, "slotGen")).unwrap_or(-1.0).to_int()
+          let ok = match (slot, manifest) {
+            (Some(sj), Some(mj)) =>
+              text_of(sj, "ownerKey") == key &&
+              slot_gen_of(Some(sj)) == my_gen &&
+              my_gen > 0 &&
+              my_sid != "" &&
+              text_of(sj, "runnableSyncId") == my_sid &&
+              num_of(Some(field_of(sj, "runnableVersion"))) == my_ver &&
+              num_of(mj.value("version")) == my_ver
+            _ => false
+          }
+          if !ok {
+            raise refusal("mirror slot ownership changed; start again to re-sync")
+          }
+        } else if manifest_owner != "" {
+          let ok = match manifest {
+            Some(mj) =>
+              my_sid != "" &&
+              manifest_owner == key &&
+              text_of(mj, "ownerSyncId") == my_sid &&
+              num_of(mj.value("version")) == my_ver
+            None => false
+          }
+          if !ok {
+            raise refusal("mirror slot ownership changed; start again to re-sync")
+          }
+        }
       }
       if mirror is Some(_) {
         cwd = self.file_path(work, m, false)
@@ -298,18 +385,46 @@ async fn Actors::task(
         return { "key": jstr(key), "started": jbool(true) }
       }
       refuse_busy()
+      let now = self.remote_now()
+      let mut cur_meta = meta
+      let pool = text_of(cur_meta, "pool")
+      let cur_slot = self.read_slot(room, m)
+      if cur_slot is Some(_) || pool != "" {
+        let my_gen = as_i64(field_of(cur_meta, "slotGen")).unwrap_or(0.0).to_int()
+        let is_owner = match cur_slot {
+          Some(sj) => text_of(sj, "ownerKey") == key && slot_gen_of(Some(sj)) == my_gen && my_gen > 0
+          None => false
+        }
+        if !is_owner {
+          if self.slot_busy_reason(workspace, room_peer, session, m, key, spec_dir, now, for_prepare=true) is Some(why) {
+            raise refusal(why)
+          }
+          // If another task took over or the slot was evicted while this task had uploads in the slot, those inputs are gone.
+          if task_uploads_in_mirror(cur_meta, m).length() > 0 || field_of(cur_meta, "uploadsInvalidated") is True {
+            raise refusal("mirror slot was reassigned or evicted; prepare a new key and re-upload inputs")
+          }
+          let eff_pool = if pool != "" { pool } else { match cur_slot { Some(sj) => text_of(sj, "pool"); None => "" } }
+          let new_gen = slot_gen_of(cur_slot) + 1
+          self.write_slot(room, m, make_slot_json(eff_pool, new_gen, key, spec_dir, now, None, None, None, None))
+          cur_meta = with_field(cur_meta, "slotGen", jnum(new_gen.to_double()))
+          self.write_json(record, cur_meta)
+        }
+      }
+      let existing_manifest = self.read_manifest(manifest_path)
+      let prev_dir = match existing_manifest { Some(mj) => text_of(mj, "dir"); None => "" }
+      let handoff = existing_manifest is Some(_) && prev_dir != "" && prev_dir != spec_dir
       self.remove(syncing, recursive=true)
       self.mkdirs(syncing)
       self.mkdirs(self.rjoin([room, "mirrors"]))
       self.used_mirror(workspace, room_peer, session, m)
       // (the manifest, what the mirror has now and the conflict base: dirsync.mbt)
-      let version = self.sync_begin(manifest_path, self.rjoin([work, m]), syncing)
+      let version = self.sync_begin(manifest_path, self.rjoin([work, m]), syncing, handoff~)
       let sid = self.random_hex(12)
-      self.write_json(self.rjoin([syncing, "state.json"]), { "id": jstr(sid), "key": jstr(key), "version": jnum(version) })
+      self.write_json(self.rjoin([syncing, "state.json"]), { "id": jstr(sid), "key": jstr(key), "version": jnum(version), "handoff": jbool(handoff) })
       if field_of(request, "safe") == jnum(1.0) {
-        self.write_json(record, with_field(meta, "safe", jbool(true)))
+        self.write_json(record, with_field(cur_meta, "safe", jbool(true)))
       }
-      { "key": jstr(key), "id": jstr(sid), "dir": jstr(m), "version": jnum(version), "safe": jnum(1.0) }
+      { "key": jstr(key), "id": jstr(sid), "dir": jstr(m), "version": jnum(version), "safe": jnum(1.0), "handoff": jbool(handoff) }
     }
     "sync.manifest" | "sync.base" => {
       ignore(ongoing())
@@ -337,10 +452,62 @@ async fn Actors::task(
         return { "key": jstr(key), "planned": jbool(true) }
       }
       refuse_busy()
+      verify_sync_slot_owner()
       let submodules = submodules_part(request)
+      let sid = text_of(state, "id")
+      let handoff = field_of(state, "handoff") is True
+      let pool = text_of(meta, "pool")
+      let allowed_uploads = task_uploads_in_mirror(meta, m)
+      let cur_slot = self.read_slot(room, m)
+      let eff_pool = if pool != "" { pool } else { match cur_slot { Some(sj) => text_of(sj, "pool"); None => "" } }
+      let slot_gen = as_i64(field_of(meta, "slotGen")).unwrap_or(slot_gen_of(cur_slot).to_double()).to_int()
+      let before_mutate = async fn() raise {
+        if cur_slot is Some(_) || eff_pool != "" {
+          let assigned_at = match cur_slot { Some(sj) => as_i64(field_of(sj, "assignedAt")).unwrap_or(self.remote_now()); None => self.remote_now() }
+          let upload_at = match cur_slot { Some(sj) => as_i64(field_of(sj, "uploadAt")); None => None }
+          self.write_slot(room, m, make_slot_json(eff_pool, if slot_gen > 0 { slot_gen } else { 1 }, key, spec_dir, assigned_at, None, None, None, upload_at))
+        }
+      }
       // (the plan checked against what the mirror has and written: dirsync.mbt)
-      let done = self.sync_commit(work, m, syncing, manifest_path, field_of(state, "version"), text_of(field_of(meta, "spec"), "dir"), submodules)
-      self.write_json(record, with_field(meta, "synced", jbool(true)))
+      let done = try {
+        self.sync_commit(
+          work,
+          m,
+          syncing,
+          manifest_path,
+          field_of(state, "version"),
+          spec_dir,
+          submodules,
+          handoff~,
+          pool=eff_pool,
+          owner_key=key,
+          owner_sync_id=sid,
+          allowed_uploads~,
+          before_mutate~,
+        )
+      } catch {
+        e => {
+          self.remove(syncing, recursive=true) catch { _ => () }
+          raise e
+        }
+      }
+      let now = self.remote_now()
+      let new_version = num_of(done.value("version")).unwrap_or(0.0)
+      if cur_slot is Some(_) || eff_pool != "" {
+        let assigned_at = match cur_slot { Some(sj) => as_i64(field_of(sj, "assignedAt")).unwrap_or(now); None => now }
+        let upload_at = match cur_slot { Some(sj) => as_i64(field_of(sj, "uploadAt")); None => None }
+        self.write_slot(room, m, make_slot_json(eff_pool, if slot_gen > 0 { slot_gen } else { 1 }, key, spec_dir, assigned_at, Some(sid), Some(new_version), Some(now), upload_at))
+      }
+      let next_meta = with_field(
+        with_field(
+          with_field(with_field(meta, "synced", jbool(true)), "syncVersion", jnum(new_version)),
+          "syncId",
+          jstr(sid),
+        ),
+        "syncedAt",
+        jnum(now),
+      )
+      self.write_json(record, next_meta)
       self.remove(syncing, recursive=true)
       self.used_mirror(workspace, room_peer, session, m)
       let out : Map[String, Json] = { "key": jstr(key) }
@@ -412,19 +579,76 @@ async fn Actors::task(
         raise refusal("inputs are immutable after a task starts")
       }
       let name = text_of(request, "path")
+      let mut cur_meta = meta
+      // If this upload lands inside a mirror slot of this room, validate slot ownership BEFORE writing any bytes.
+      let top = first_rel_segment(name)
+      if top != "" {
+        let top_lower = top.to_lower()
+        let mut target_slot_name : String? = None
+        if mirror is Some(mn) && mn.to_lower() == top_lower {
+          target_slot_name = Some(mn)
+        } else {
+          for sf in self.readdir_names(self.rjoin([room, "slots"])) {
+            if sf.has_suffix(".json") {
+              let sn = sf.view(end_offset=sf.length() - 5).to_string()
+              if sn.to_lower() == top_lower {
+                target_slot_name = Some(sn)
+                break
+              }
+            }
+          }
+          if target_slot_name is None {
+            for t in self.tasks_of(workspace, room_peer, session) {
+              if field_of(t.meta, "mirror") is String(mn) && mn.to_lower() == top_lower {
+                target_slot_name = Some(mn)
+                break
+              }
+            }
+          }
+        }
+        if target_slot_name is Some(slot_m) {
+          if mirror != Some(slot_m) {
+            raise refusal("cannot upload into mirror slot \{slot_m} owned by another task")
+          }
+          refuse_busy()
+          let cur_slot = self.read_slot(room, slot_m)
+          let now = self.remote_now()
+          if cur_slot is Some(sj) {
+            let my_gen = as_i64(field_of(cur_meta, "slotGen")).unwrap_or(0.0).to_int()
+            if text_of(sj, "ownerKey") == key && slot_gen_of(Some(sj)) == my_gen && my_gen > 0 {
+              self.write_slot(room, slot_m, with_field(sj, "uploadAt", jnum(now)))
+              cur_meta = with_field(cur_meta, "uploadAt", jnum(now))
+            } else if my_gen == 0 && text_of(sj, "ownerDir") == spec_dir {
+              let new_gen = slot_gen_of(Some(sj)) + 1
+              self.write_slot(room, slot_m, make_slot_json(text_of(sj, "pool"), new_gen, key, spec_dir, now, None, None, None, Some(now)))
+              cur_meta = with_field(with_field(cur_meta, "slotGen", jnum(new_gen.to_double())), "uploadAt", jnum(now))
+            } else {
+              raise refusal("mirror slot was reassigned; prepare a new key to upload inputs")
+            }
+          } else if text_of(cur_meta, "pool") != "" {
+            // Slot was evicted before upload; recreate fresh assignment for this task so upload can proceed cleanly.
+            self.write_slot(room, slot_m, make_slot_json(text_of(cur_meta, "pool"), 1, key, spec_dir, now, None, None, None, Some(now)))
+            cur_meta = with_field(with_field(cur_meta, "slotGen", jnum(1.0)), "uploadAt", jnum(now))
+          }
+        }
+      }
       let path = self.file_path(work, name, true)
-      let uploads = match field_of(meta, "uploads") {
+      let uploads = match field_of(cur_meta, "uploads") {
         Object(u) => u.copy()
         _ => {}
       }
       uploads[name] = jbool(false)
-      let meta = with_field(meta, "uploads", Json::object(uploads))
-      self.write_json(record, meta)
+      let cur_meta = with_field(cur_meta, "uploads", Json::object(uploads))
+      self.write_json(record, cur_meta)
       // (the bytes Node holds for the request, or a chunk of base64 in it: written there by Node)
       let put = self.rnode("filePut", [jstr(path), request])
       if put.value("whole") is Some(True) {
         uploads[name] = jbool(true)
-        self.write_json(record, with_field(meta, "uploads", Json::object(uploads)))
+        let mut done_meta = with_field(cur_meta, "uploads", Json::object(uploads))
+        if uploads.values().all(v => v is True) {
+          done_meta = with_field(done_meta, "uploadsInvalidated", jbool(false))
+        }
+        self.write_json(record, done_meta)
       }
       { "bytes": put.value("bytes").unwrap_or(jnum(0.0)) }
     }
@@ -759,7 +983,8 @@ async fn Actors::mirrors_of(self : Actors, workspace : String, peer : String, se
   let mirrors = self.readdir_names(self.rjoin([room, "mirrors"])).filter(f => f.has_suffix(".json")).map(f => f.view(end_offset=f.length() - 5).to_string())
   let busy : Map[String, Bool] = {}
   for name in mirrors {
-    if running.contains(name) || self.syncing_recently(self.rjoin([room, "sync", name]), now) {
+    if running.contains(name) || self.syncing_recently(self.rjoin([room, "sync", name]), now) ||
+      self.slot_busy_reason(workspace, peer, session, name, "", "", now, for_prepare=false) is Some(_) {
       busy[name] = true
     }
   }
@@ -819,8 +1044,39 @@ async fn Actors::drop_mirror(self : Actors, workspace : String, peer : String, s
     for t in self.tasks_of(workspace, peer, session) {
       let path = self.rjoin([t.dir, "task.json"])
       let meta = self.read_json(path)
-      if field_of(meta, "mirror") == jstr(mirror) && field_of(meta, "synced") is True {
-        self.write_json(path, with_field(meta, "synced", jbool(false)))
+      if field_of(meta, "mirror") == jstr(mirror) {
+        let mut next = meta
+        let mut changed = false
+        if field_of(next, "synced") is True {
+          next = with_field(next, "synced", jbool(false))
+          changed = true
+        }
+        if as_i64(field_of(next, "slotGen")).unwrap_or(0.0) > 0.0 {
+          next = with_field(next, "slotGen", jnum(0.0))
+          changed = true
+        }
+        if self.rstore("getJob", [jstr(self.job_of_task(t.dir))]) is Null {
+          match field_of(next, "uploads") {
+            Object(u) => {
+              let u2 = u.copy()
+              let mut inv = false
+              for k, _ in u {
+                if rel_subpath_in_mirror(k, mirror) is Some(_) {
+                  u2[k] = jbool(false)
+                  inv = true
+                }
+              }
+              if inv {
+                next = with_field(with_field(next, "uploads", Json::object(u2)), "uploadsInvalidated", jbool(true))
+                changed = true
+              }
+            }
+            _ => ()
+          }
+        }
+        if changed {
+          self.write_json(path, next)
+        }
       }
     }
     let tree = self.rjoin([room, "work", mirror])
@@ -831,6 +1087,7 @@ async fn Actors::drop_mirror(self : Actors, workspace : String, peer : String, s
     ignore(self.rnode("removeMirror", [jstr(tree)]))
     self.remove(self.rjoin([room, "sync", mirror]), recursive=true)
     self.remove(self.rjoin([room, "mirrors", "\{mirror}.json"]))
+    self.remove(self.slot_path(room, mirror))
     ignore(self.update_json(self.rjoin([room, "mirrors-used.json"]), used => match used {
       Object(m) => {
         let m = m.copy()
@@ -915,10 +1172,104 @@ async fn Actors::close_here(self : Actors, workspace : String, peer : String, se
 }
 
 ///|
+fn is_platform_dedup_unsupported(reason : String) -> Bool {
+  reason == "apfs-inplace-unsupported" || reason == "unsupported-platform"
+}
+
+///|
+/// Best-effort immediate cancellation of off-lane background mirror extent dedup.
+async fn Actors::cancel_dedup(self : Actors, workspace? : String = "", all? : Bool = false) -> Unit {
+  self.remote.dedup_preempted = true
+  self.remote.dedup_preempt_gen += 1
+  if self.remote.dedup_unsupported {
+    return
+  }
+  let args : Map[String, Json] = if all { { "all": jbool(true) } } else { { "sessionKey": jstr("ws:" + workspace) } }
+  ignore(self.fs("fs.dedup_cancel", args)) catch { _ => () }
+}
+
+///|
+/// Off-lane bounded CoW extent dedup over quiet idle mirrors grouped by workspace (never holds any room lane,
+/// immediately yields on hard low disk / budget pressure / foreground remote tasks / shutdown).
+async fn Actors::run_idle_dedup(self : Actors, by_ws : Map[String, Array[String]], start_gen : Int) -> Unit {
+  self.remote.dedup_running = true
+  defer {
+    self.remote.dedup_running = false
+    self.remote.dedup_preempted = false
+  }
+  if self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen || self.remote.over > 0.0 {
+    return
+  }
+  for ws, roots in by_ws {
+    if roots.length() < 2 || self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen || self.remote.over > 0.0 {
+      continue
+    }
+    let mut round = 0
+    while round < 8 && !self.remote.stopped && !self.remote.dedup_unsupported && !self.remote.dedup_preempted && self.remote.dedup_preempt_gen == start_gen && self.remote.over <= 0.0 {
+      let disk_low = truthy(self.rnode("diskLow", [jstr(self.remote.root)])) catch { _ => true }
+      if disk_low || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen {
+        break
+      }
+      let running = self.running_owners() catch { _ => break }
+      if running.length() > 0 || self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen || self.remote.over > 0.0 {
+        break
+      }
+      let rep = self.fs("fs.dedup", { "sessionKey": jstr("ws:" + ws), "roots": Json::array(roots.map(jstr)) }) catch { _ => break }
+      if field_of(rep, "supported") is False {
+        let reason = text_of(rep, "reason")
+        if is_platform_dedup_unsupported(reason) {
+          self.remote.dedup_unsupported = true
+          self.rlog("info", "remote mirror dedup unsupported", fields={ "reason": jstr(reason) })
+        } else {
+          self.rlog("info", "remote mirror dedup volume unsupported", fields={ "workspace": jstr(ws), "reason": jstr(reason) })
+        }
+        break
+      }
+      if text_of(rep, "phase") == "error" {
+        self.rlog("info", "remote mirror dedup transient error", fields={ "workspace": jstr(ws), "reason": field_of(rep, "reason") })
+        break
+      }
+      let deduped_files = num_of(Some(field_of(rep, "extentsDedupedFiles"))).unwrap_or(0.0)
+      let matched = num_of(Some(field_of(rep, "matchedBytes"))).unwrap_or(0.0)
+      let differs = num_of(Some(field_of(rep, "skippedDiffers"))).unwrap_or(0.0)
+      let cancelled = field_of(rep, "cancelled") is True || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen
+      if deduped_files > 0.0 || matched > 0.0 || differs > 0.0 || cancelled {
+        self.rlog("info", "remote mirror dedup round", fields={
+          "workspace": jstr(ws),
+          "phase": field_of(rep, "phase"),
+          "done": field_of(rep, "done"),
+          "scanned": field_of(rep, "scanned"),
+          "candidateBuckets": field_of(rep, "candidateBuckets"),
+          "matchedBytes": field_of(rep, "matchedBytes"),
+          "extentsDedupedFiles": field_of(rep, "extentsDedupedFiles"),
+          "extentsDedupedBytes": field_of(rep, "extentsDedupedBytes"),
+          "skippedDiffers": field_of(rep, "skippedDiffers"),
+          "skippedUnsupported": field_of(rep, "skippedUnsupported"),
+          "freeBeforeBytes": field_of(rep, "freeBeforeBytes"),
+          "freeAfterBytes": field_of(rep, "freeAfterBytes"),
+          "cancelled": jbool(cancelled),
+          "truncated": field_of(rep, "truncated"),
+          "ms": field_of(rep, "ms"),
+        })
+      }
+      if cancelled || field_of(rep, "done") is True {
+        break
+      }
+      round += 1
+    }
+  }
+}
+
+///|
 /// The target's own cleanup: a source session's directory unused for IDLE_MS, with nothing running, goes; so do task
 /// directories from before shared session directories; mirrors unused for MIRROR_IDLE_MS.
 async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
+  // Capture preemption generation BEFORE snapshotting quiet candidate mirrors so any
+  // foreground sync/task/clean arriving during room scanning or tombstone cleanup
+  // invalidates the candidate snapshot before `run_idle_dedup` is spawned.
+  let sweep_dedup_gen = self.remote.dedup_preempt_gen
   let sessions = self.rjoin([self.remote.root, "sessions"])
+  let dedup_by_ws : Map[String, Array[String]] = {}
   for name in self.readdir_names(sessions) {
     if self.remote.stopped {
       return
@@ -953,9 +1304,23 @@ async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
           return
         }
       }
+      let remaining : Array[MirrorUse] = []
       for m in self.mirrors_of(workspace, peer, session, now) {
         if !m.busy && now - m.used >= mirror_idle_ms {
           ignore(self.drop_mirror(workspace, peer, session, m.name, "unused"))
+        } else {
+          remaining.push(m)
+        }
+      }
+      self.sweep_pool_idle_cap(workspace, peer, session, remaining, now)
+      if workspace != "" && !self.remote.dedup_unsupported {
+        let room_dir = self.room(workspace, peer, session)
+        for m in remaining {
+          if !m.busy && now - m.used >= dedup_quiet_ms && self.there(self.rjoin([room_dir, "mirrors", "\{m.name}.json"])) {
+            let list = dedup_by_ws.get(workspace).unwrap_or([])
+            list.push(self.rjoin([room_dir, "work", m.name]))
+            dedup_by_ws[workspace] = list
+          }
         }
       }
     })
@@ -997,6 +1362,18 @@ async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
       e => self.rlog("warn", "gone remote directory not removed", fields={ "name": jstr(name), "error": jstr(FsError::of(e)) })
     }
   }
+  let mut has_dedup = false
+  for _, roots in dedup_by_ws {
+    if roots.length() >= 2 {
+      has_dedup = true
+      break
+    }
+  }
+  if has_dedup && !self.remote.stopped && !self.remote.dedup_unsupported && !self.remote.dedup_running && self.remote.over <= 0.0 && self.remote.dedup_preempt_gen == sweep_dedup_gen {
+    self.remote.dedup_running = true
+    self.remote.dedup_preempted = false
+    self.spawn(() => self.run_idle_dedup(dedup_by_ws, sweep_dedup_gen))
+  }
 }
 
 ///|
@@ -1013,6 +1390,11 @@ async fn Actors::relieve(
   let low = async fn() -> Bool raise { self.remote.over > 0.0 || truthy(self.rnode("diskLow", [jstr(self.remote.root)])) }
   if !low() {
     return
+  }
+  self.remote.dedup_preempted = true
+  self.remote.dedup_preempt_gen += 1
+  if self.remote.dedup_running {
+    self.cancel_dedup(all=true)
   }
   let sessions = self.rjoin([self.remote.root, "sessions"])
   let candidates : Array[(String, String, String, String, Double)] = []
@@ -1055,12 +1437,8 @@ async fn Actors::relieve(
         continue
       }
       self.in_lane(room.dir, async fn() raise {
-        for t in self.tasks_of(workspace, station, session) {
-          let job = self.rstore("getJob", [jstr(self.job_of_task(t.dir))])
-          if str_of(job.value("state")) == Some("running") ||
-            (!(job is Null) && field_of(t.meta, "safe") is True && !(field_of(t.meta, "collected") is True)) {
-            return
-          }
+        if self.room_has_exclusive_lease(workspace, station, session, now) {
+          return
         }
         if self.readdir_names(self.rjoin([room.dir, "sync"])).length() > 0 {
           return
@@ -1199,6 +1577,15 @@ async fn Actors::budget(self : Actors, now : Double, budget : Double) -> Double 
     guard room.owner is Some((workspace, station, session)) else { continue }
     let owner = js_text(Json::array([jstr(workspace), jstr(station), jstr(session)]))
     if now - room.seen < room_recent_ms || running.contains(owner) {
+      continue
+    }
+    let mut busy_room = false
+    self.in_lane(room.dir, async fn() raise {
+      if self.room_has_exclusive_lease(workspace, station, session, now) {
+        busy_room = true
+      }
+    })
+    if busy_room {
       continue
     }
     // Taken out in one step with its use asked again (Node's `closeRoom`): one used since it was looked at stays.

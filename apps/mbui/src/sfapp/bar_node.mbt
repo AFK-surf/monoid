@@ -113,7 +113,9 @@ fn bar_part_told(p : BarPart) -> String {
       glide_told(m.ball_scale)
     Tints => {
       let out = StringBuilder()
-      for id, g in m.tints {
+      let tints = m.tint_entries
+      for i = 0; i < tints.length(); i = i + 1 {
+        let (id, g) = tints.unsafe_get(i)
         out.write_string(id)
         out.write_string(glide_told(g))
       }
@@ -132,9 +134,13 @@ fn bar_part_told(p : BarPart) -> String {
 }
 
 ///|
+let bar_parts_all : FixedArray[BarPart] = [Vis, Notch, Ball, Tints, Icon, Menu, Collapse]
+
+///|
 /// The bar told anew: each part whose ways changed said, and the bar as a whole.
 fn bar_said_again() -> Unit {
-  for p in [Vis, Notch, Ball, Tints, Icon, Menu, Collapse] {
+  for i = 0; i < bar_parts_all.length(); i = i + 1 {
+    let p = bar_parts_all.unsafe_get(i)
     let told = bar_part_told(p)
     if told != bar_parts_told[p.ord()] {
       bar_parts_told[p.ord()] = told
@@ -815,12 +821,47 @@ fn bar_ball_frame(a : BallAt, l : BarLaid) -> (Double, Double, Double, Double) {
 /// The selection's (and its lens's) frame on screen at `t`: bar_ball_frame's, grown about the track's middle with the
 /// pressed bar, and drawn in along the bar with the glass on its way to the menu (as the tab row is).
 fn bar_ball_shown_at(l : BarLaid, t : Double) -> (Double, Double, Double, Double) {
-  let a = bar_ball_at(t)
-  let (cx, cy, sw, sh) = bar_ball_frame(a, l)
-  let g = bar.grown_at(t)
+  let m = bar
+  let ax = m.ball_x.value_at(t)
+  let flex = m.flex_at(t)
+  let asx = if flex >= 0.0 { 1.0 + flex } else { dmax(0.84, 1.0 + flex) }
+  let asy = if flex >= 0.0 { dmax(0.74, 1.0 - 1.65 * flex) } else { dmin(1.18, 1.0 - 1.27 * flex) }
+  let ascale = m.ball_scale.value_at(t)
+  let aheld = m.lift_at(t)
+  let ak = m.k_at(t)
+  let acollapse = m.collapse_at(t)
+  let track = l.track
+  let ph = bar_pill_h(track)
+  let n_items = l.items.length()
+  let iw = bar_item_w(l.w, ak, n_items)
+  let pw = iw + 2.0 * (tab_edge - pill_inset)
+  let lh = track * lens_lift_h
+  let lw = dmax(lh * lens_lift_aspect, pw + (lh - ph))
+  let up = dclamp(aheld, 0.0, 1.0)
+  let w = pw + (lw - pw) * up
+  let h = ph + (lh - ph) * up
+  let flex_share = up + (1.0 - up) * 0.22
+  let sx = 1.0 + (asx - 1.0) * flex_share
+  let sy = 1.0 + (asy - 1.0) * flex_share
+  let sw0 = w * sx
+  let sh_raw = dmax(8.0, h * sy)
+  let sw_raw = dmax(sw0, dmin(w, sh_raw * 1.32))
+  let cy = l.row_top + track / 2.0
+  let cap_w = bar_cur_capsule_w(l.w, ak, acollapse)
+  let mut cx = ax
+  let mut sw = sw_raw
+  if l.w > 0.0 && n_items > 0 && acollapse < 0.5 {
+    let lens_over = 5.5 * up + dmax(0.0, (sw_raw - lw) / 2.0) * up
+    let min_x = 4.0 * (1.0 - up) - lens_over
+    let max_x = dmax(10.0, cap_w - 4.0 * (1.0 - up) + lens_over)
+    let avail = dmax(8.0, max_x - min_x)
+    sw = dmin(sw_raw, avail)
+    cx = dclamp(ax, min_x + sw / 2.0, max_x - sw / 2.0)
+  }
+  let g = m.grown_at(t)
   let gx = g * bar_menu.major_at(t)
-  let mid = bar_cur_capsule_w(l.w, a.k, a.collapse) / 2.0
-  (mid + (cx - mid) * gx, cy, sw * gx * a.scale, sh * g * a.scale)
+  let mid = cap_w / 2.0
+  (mid + (cx - mid) * gx, cy, sw * gx * ascale, sh_raw * g * ascale)
 }
 
 ///|
@@ -892,8 +933,7 @@ fn bar_ball_node(holder : @view.View) -> Unit {
     holder,
     fn(t) { bar_ball_shown_at(bar_laid_now(), t) },
     fn(t) {
-      let a = bar_ball_at(t)
-      a.alpha * bar.pill_alpha_at(t) * dclamp(1.0 - a.collapse / 0.25, 0.0, 1.0)
+      bar.ball_alpha.value_at(t) * bar.pill_alpha_at(t) * dclamp(1.0 - bar.collapse_at(t) / 0.25, 0.0, 1.0)
     },
     fn(g) { g.ground(By(@sf.tab_selection)) |> ignore },
   )
@@ -952,8 +992,11 @@ fn bar_lens_node(holder : @view.View) -> Unit {
               let (_, _, _, _, _, clear) = bar_ind_shown_at(bar_laid_now(), t)
               if clear <= 0.01 { 0.0 } else { clear }
             } else {
-              let a = bar_ball_at(t)
-              if a.held > 0.0 { a.alpha * dclamp(1.0 - a.collapse / 0.4, 0.0, 1.0) } else { 0.0 }
+              if bar.lift_at(t) > 0.0 {
+                bar.ball_alpha.value_at(t) * dclamp(1.0 - bar.collapse_at(t) / 0.4, 0.0, 1.0)
+              } else {
+                0.0
+              }
             }
           },
           fn(g) {

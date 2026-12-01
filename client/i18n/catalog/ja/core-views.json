@@ -325,6 +325,7 @@
   "core-views.present.processes.running": "{n} 個の agent プロセス · {size}",
   "core-views.present.profile.blocked": "アカウント拒否",
   "core-views.present.profile.disabled": "無効",
+  "core-views.present.profile.disabledHere": "このワークスペースでは無効",
   "core-views.present.profile.decision_pending": "判断モデルを検出中",
   "core-views.present.profile.decision.no_probabilities": "現在のサインインでは判断確率 API を利用できません",
   "core-views.present.profile.decision.none_verified": "利用可能な判断モデルがまだ確認されていません",
@@ -489,6 +490,7 @@
   "core-views.usage.detail": "{n} 回の呼び出し · {tokens} トークン",
   "core-views.usage.no_price": "単価未設定・費用集計対象外",
   "core-views.usage.note.offline": "{name} はオフラインのため、使用量は含まれていません",
+  "core-views.usage.note.offline_held": "{name} はオフラインのため、前回読み込んだ使用量で集計しています",
   "core-views.usage.note.outdated": "{name} の station は使用量の記録に対応したバージョンへアップデートが必要です",
   "core-views.usage.note.partial": "{name} の記録は {month}月{day}日 から開始",
   "core-views.usage.note.reading": "過去の記録を読み込み中です。数値が変わる場合があります",
@@ -1024,5 +1026,12 @@
   "core-views.passwords.outsideFolder": "一致する項目は指定フォルダ「{folder}」外にあります。そのフォルダに移動するか、設定 › プラグイン › Bitwarden で限定フォルダを変更してください。",
   "core-views.profiles.unprotected": "未保護のため共有を受け取れません",
   "core-views.profiles.unprotectedTooOld": "バージョンが古く未保護です。アップデートして保護すると共有を受け取れます",
-  "core-views.profiles.hostUnprotected": "{station} は未保護のため、ここへの共有は停止しています"
+  "core-views.profiles.hostUnprotected": "{station} は未保護のため、ここへの共有は停止しています",
+  "core-views.passwords.signinFillFailed": "ログイン情報を入力できませんでした。画面で自分でサインインするか、後でもう一度お試しください。",
+  "core-views.passwords.signinFarviewUnsupported": "Farview では Bitwarden の自動入力はまだ利用できません。このチャットのブラウザを Chrome に切り替えるか、画面で自分でサインインしてください。",
+  "core-views.passwords.signinConnect": "「設定 › プラグイン › Bitwarden」で接続してから、サインインしてください。",
+  "core-views.passwords.signinNone": "Bitwarden の個人保管庫に {host} のログインがありません。項目のウェブサイトがこのサイトか確認するか、画面で自分でサインインしてください。",
+  "core-views.passwords.signinReason": "Bitwarden の「{name}」（{account}）で {host} にサインインし、{station} のブラウザに入力",
+  "core-views.passwords.signinStationOld": "この station は古いため Bitwarden でサインインできません。station を更新するか、画面で自分でサインインしてください。",
+  "core-views.passwords.signinUnlock": "「設定 › プラグイン › Bitwarden」でロックを解除してから、サインインしてください。"
 }

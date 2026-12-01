@@ -46,6 +46,9 @@ pub struct ManagedServerConfig {
   pub headers : Array[(String, String)]
   pub enabled : Bool
   pub shared : Bool
+  pub managed : Bool
+  pub auth : String
+  pub auth_scope : String
 }
 
 pub struct ManagedServerRuntime {
@@ -400,6 +403,7 @@ pub fn check_server_entry(name : String, entry : base_codec::Json) -> Result[Uni
     None | Some(base_codec::Json::Bool(_)) => ()
     _ => return Err(p + ".shared: must be a boolean")
   }
+  match check_managed_mcp_auth_fields(p, fields) { Err(e) => return Err(e), Ok(_) => () }
   let has_type = base_codec::json_obj_get(fields, "type").is_some()
   let has_url = base_codec::json_obj_get(fields, "url").is_some()
   let has_cmd = base_codec::json_obj_get(fields, "command").is_some()
@@ -516,51 +520,6 @@ fn extract_str_pairs(v : Option[base_codec::Json]) -> Array[(String, String)] {
   out
 }
 
-fn normalize_server_entry(entry : base_codec::Json) -> ManagedServerConfig {
-  let enabled = station_common::json_bool_field(entry, "enabled").unwrap_or(true)
-  let shared = station_common::json_bool_field(entry, "shared").unwrap_or(false)
-  match base_codec::json_get(entry, "type") {
-    Some(base_codec::Json::Str(t)) if t == "http" || t == "sse" => {
-      let url = station_common::json_str_field(entry, "url").unwrap_or("")
-      ManagedServerConfig::{
-        transport: if t == "http" { ManagedTransport::Http } else { ManagedTransport::Sse },
-        command: "",
-        args: [],
-        env: [],
-        url: url,
-        headers: extract_str_pairs(base_codec::json_get(entry, "headers")),
-        enabled: enabled,
-        shared: shared,
-      }
-    }
-    _ => {
-      let cmd = station_common::json_str_field(entry, "command").unwrap_or("")
-      let args : Array[String] = []
-      match base_codec::json_get(entry, "args") {
-        Some(base_codec::Json::Arr(arr)) => {
-          for i in 0..<arr.length() {
-            match arr[i] {
-              base_codec::Json::Str(a) => args.push(a)
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      ManagedServerConfig::{
-        transport: ManagedTransport::Stdio,
-        command: cmd,
-        args: args,
-        env: extract_str_pairs(base_codec::json_get(entry, "env")),
-        url: "",
-        headers: [],
-        enabled: enabled,
-        shared: shared,
-      }
-    }
-  }
-}
-
 fn lookup_pair(pairs : Array[(String, String)], key : String) -> Option[String] {
   for i in 0..<pairs.length() {
     let (k, v) = pairs[i]
@@ -631,13 +590,24 @@ pub fn server_config_to_json(cfg : ManagedServerConfig) -> base_codec::Json {
   if cfg.shared {
     fields.push(("shared", base_codec::json_bool(true)))
   }
+  if cfg.managed {
+    fields.push(("managed", base_codec::json_bool(true)))
+  }
+  if cfg.auth.length() > 0 {
+    fields.push(("auth", base_codec::json_str(cfg.auth)))
+    if cfg.auth_scope.length() > 0 && cfg.auth_scope != "station-mcp-v1" {
+      fields.push(("authScope", base_codec::json_str(cfg.auth_scope)))
+    }
+  }
   base_codec::json_obj(fields)
 }
 
 /// Apply `{ [name]: entry | null }` patch onto `before`, preserving masked `env`/`headers` values.
+/// Rejects overwriting/deleting control-plane-managed servers or forging `managed: true` locally.
 pub fn merge_managed_mcp_patch(
   before : Array[(String, ManagedServerConfig)],
   patch : base_codec::Json,
+  protected_names~ : Array[String] = [],
 ) -> Result[Array[(String, ManagedServerConfig)], String] {
   let pfields = match patch {
     base_codec::Json::Obj(f) => f
@@ -649,6 +619,9 @@ pub fn merge_managed_mcp_patch(
   }
   for i in 0..<pfields.length() {
     let (name, value) = pfields[i]
+    if is_protected_managed_mcp(name, before, protected_names) {
+      return Err("managed_by_platform: MCP server " + name + " is managed by the platform")
+    }
     match value {
       base_codec::Json::Null => {
         let filtered : Array[(String, ManagedServerConfig)] = []
@@ -672,6 +645,12 @@ pub fn merge_managed_mcp_patch(
           Ok(_) => ()
         }
         let norm = normalize_server_entry(value)
+        if norm.managed {
+          return Err("managed_by_platform: local config cannot set managed=true on " + name)
+        }
+        if norm.auth.length() > 0 || base_codec::json_get(value, "authScope").is_some() {
+          return Err("managed_by_platform: local config cannot set auth/authScope on " + name)
+        }
         let mut prev_opt : Option[ManagedServerConfig] = None
         for j in 0..<before.length() {
           let (k, v) = before[j]
@@ -698,6 +677,9 @@ pub fn merge_managed_mcp_patch(
               headers: [],
               enabled: norm.enabled,
               shared: norm.shared,
+              managed: false,
+              auth: "",
+              auth_scope: "",
             }
           }
           _ => {
@@ -717,6 +699,9 @@ pub fn merge_managed_mcp_patch(
               headers: preserve_masked_pairs(norm.headers, prev_hdrs),
               enabled: norm.enabled,
               shared: norm.shared,
+              managed: false,
+              auth: "",
+              auth_scope: "",
             }
           }
         }
@@ -905,7 +890,10 @@ pub fn mask_server_view(
       fields.push(("transport", base_codec::json_str(t_str)))
       fields.push(("enabled", base_codec::json_bool(entry.enabled)))
       fields.push(("shared", base_codec::json_bool(entry.shared)))
-      fields.push(("url", base_codec::json_str(redact_url_userinfo(entry.url))))
+      fields.push(("url", base_codec::json_str(if entry.managed { "[managed]" } else { redact_url_userinfo(entry.url) })))
+      if entry.managed {
+        fields.push(("managed", base_codec::json_bool(true)))
+      }
       if entry.headers.length() > 0 {
         let sorted = sort_str_pairs(entry.headers)
         let hf : Array[(String, base_codec::Json)] = []

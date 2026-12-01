@@ -16,6 +16,7 @@ import crypto from 'node:crypto';
 const SCRIPT_DIR = path.dirname(new URL(import.meta.url).pathname);
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '../../..');
 const CONTROLS_DIR = path.join(REPO_ROOT, 'libs/ui/src/controls');
+const DATA_SRC = path.join(REPO_ROOT, 'pion/ui/packages/sf_assets_data/src');
 const OUT_SRC = path.join(REPO_ROOT, 'pion/ui/packages/sf_assets_native/src');
 
 const EXPECTED_TTF_LEN = 300144;
@@ -166,11 +167,24 @@ function emitNativeAssetsEntry() {
     '// Native/headless asset profile installer for `sf`.',
     '',
     'import "sf"',
+    'import "sf_assets_data"',
+    '',
+    'pub fn code_face_ttf() -> Bytes {',
+    '  sf_assets_data::code_face_ttf()',
+    '}',
+    '',
+    'pub fn math_glyphs_gz() -> Bytes {',
+    '  sf_assets_data::math_glyphs_gz()',
+    '}',
+    '',
+    'pub fn icon_data() -> Map[String, String] {',
+    '  sf_assets_data::icon_data()',
+    '}',
     '',
     'pub fn install_native_assets() -> Unit {',
-    '  sf::register_faces(code_face_ttf)',
-    '  sf::register_math_glyphs(math_glyphs_gz, fn() -> Unit { () })',
-    '  sf::register_icons(icon_data())',
+    '  sf::register_faces(sf_assets_data::code_face_ttf)',
+    '  sf::register_math_glyphs(sf_assets_data::math_glyphs_gz, fn() -> Unit { () })',
+    '  sf::register_icons(sf_assets_data::icon_data())',
     '  sf::register_palettes(web_light_palette(), web_dark_palette())',
     '}',
     '',
@@ -230,18 +244,18 @@ function main() {
   ].join('\n');
 
   const expectedFiles = [
-    ['font_assets.pion', emitBase64PionModule('code_face_ttf', 'JetBrains Mono TTF (libs/ui/src/controls/font_assets.mbt)', ttf, ttfSha)],
-    ['math_glyphs.pion', emitBase64PionModule('math_glyphs_gz', 'Gzipped math glyph outlines (libs/ui/src/controls/math_glyphs.mbt)', mathGz, mathSha)],
-    ['icon_data.pion', icons.code],
-    ['palette_data.pion', emitPaletteDataPion()],
-    ['native_assets.pion', emitNativeAssetsEntry()],
-    ['fixtures_test.pion', fixturesCode],
+    [DATA_SRC, 'font_assets.pion', emitBase64PionModule('code_face_ttf', 'JetBrains Mono TTF (libs/ui/src/controls/font_assets.mbt)', ttf, ttfSha)],
+    [DATA_SRC, 'math_glyphs.pion', emitBase64PionModule('math_glyphs_gz', 'Gzipped math glyph outlines (libs/ui/src/controls/math_glyphs.mbt)', mathGz, mathSha)],
+    [DATA_SRC, 'icon_data.pion', icons.code],
+    [OUT_SRC, 'palette_data.pion', emitPaletteDataPion()],
+    [OUT_SRC, 'native_assets.pion', emitNativeAssetsEntry()],
+    [OUT_SRC, 'fixtures_test.pion', fixturesCode],
   ];
 
   if (checkMode) {
     let mismatches = 0;
-    for (const [name, expected] of expectedFiles) {
-      const targetPath = path.join(OUT_SRC, name);
+    for (const [dir, name, expected] of expectedFiles) {
+      const targetPath = path.join(dir, name);
       if (!fs.existsSync(targetPath)) {
         console.error(`gen_assets.mjs --check: missing file ${targetPath}`);
         mismatches++;
@@ -262,9 +276,10 @@ function main() {
     return;
   }
 
+  fs.mkdirSync(DATA_SRC, { recursive: true });
   fs.mkdirSync(OUT_SRC, { recursive: true });
-  for (const [name, content] of expectedFiles) {
-    fs.writeFileSync(path.join(OUT_SRC, name), content);
+  for (const [dir, name, content] of expectedFiles) {
+    fs.writeFileSync(path.join(dir, name), content);
   }
 
   console.log(`Generated sf_assets_native:`);

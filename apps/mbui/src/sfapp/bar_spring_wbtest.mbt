@@ -415,3 +415,49 @@ test "bar: ＋ buds smoothly from capsule with zero single-frame corner bloat ac
     msg="liquid glass corner bloat: max_right=\{max_right}pt max_bot=\{max_bot}pt step_r=\{max_step_right}pt step_b=\{max_step_bot}pt",
   )
 }
+
+///|
+test "perf86: bar_ball_shown_at matches bar_ball_at -> bar_ball_frame across transitions" {
+  let check_at = fn(s : Double) raise {
+    let l = bar_laid_now()
+    let got = bar_ball_shown_at(l, s)
+    let a = bar_ball_at(s)
+    let (cx, cy, sw, sh) = bar_ball_frame(a, l)
+    let g = bar.grown_at(s)
+    let gx = g * bar_menu.major_at(s)
+    let mid = bar_cur_capsule_w(l.w, a.k, a.collapse) / 2.0
+    let want = (mid + (cx - mid) * gx, cy, sw * gx * a.scale, sh * g * a.scale)
+    assert_eq(got.0.reinterpret_as_int64(), want.0.reinterpret_as_int64())
+    assert_eq(got.1.reinterpret_as_int64(), want.1.reinterpret_as_int64())
+    assert_eq(got.2.reinterpret_as_int64(), want.2.reinterpret_as_int64())
+    assert_eq(got.3.reinterpret_as_int64(), want.3.reinterpret_as_int64())
+  }
+  let t = bar_back()
+  // Sample mid-notch opening and post-settle.
+  let t0 = t.time()
+  for i in 0..<8 {
+    check_at(t0 + i.to_double() * 24.0)
+  }
+  let settle_ms = dmax(0.0, bar_rest() - t.time())
+  t.run_for(settle_ms)
+  // Sample tab switch with ball flex/scale motion.
+  assert_true(@sfbase.go_place("remote"))
+  t.draw()
+  let t1 = t.time()
+  for i in 0..<10 {
+    check_at(t1 + i.to_double() * 20.0)
+  }
+  // Sample pressed/lifted lens state (held > 0) and collapsed state.
+  let prev_held = bar.ball_held_up.value_at(t1)
+  let prev_collapse = bar.collapse.value_at(t1)
+  for h in [0.0, 0.5, 1.0] {
+    bar.ball_held_up.put(h)
+    for c in [0.0, 0.25, 0.75] {
+      bar.collapse.put(c)
+      check_at(t1 + 40.0)
+      check_at(t1 + 200.0)
+    }
+  }
+  bar.ball_held_up.put(prev_held)
+  bar.collapse.put(prev_collapse)
+}

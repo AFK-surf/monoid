@@ -13,6 +13,16 @@ tables, Port/Effect/Whole/Daemon wrappers or a sessions subprocess protocol.
 
 Keep every listener local. Check the request authority and Origin before
 dispatch on TCP. Report readiness only after the advertised resource exists.
+An HTTP door is one actor: a handler that waits on another actor (`/mcp`)
+answers through `Handler::Later`, never by blocking it.
+
+Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
+station_file) through station_sessions_host's hosts; their asks are answered in
+host_sessions over host_mesh and the station's `JobManager` records.
+
+host_native compiles the station shell shim and SQLite shim once. Sessions
+owns the completion queue. Synchronous search users acquire the shared shell
+for the same data directory and release it when their scan ends.
 
 ## Linux checks
 
@@ -20,9 +30,13 @@ Use the Pion revision pinned for `std/net` in `pion.lock`. Install the
 development headers for libcurl, SQLite, and OpenSSL. From the repository root:
 
 ```sh
+node scripts/native.ts ensure shell-station:linux-x64
+export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
+python3 pion/station-host/host_sessions/codecs.py check
 pionc fmt --check pion/station-host
 pionc check --json pion/station-host
 pionc test --json pion/station-host
+pionc run pion/station-host/tests/runtime
 pionc run pion/station-host/tests/streams
 pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
 ```
@@ -30,4 +44,6 @@ pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set
 `STILLFAIL_MB_STATION_BIN` to the absolute path of the resulting host when
-running the station tests. The lifecycle suite also needs the MoonBit harness.
+running the station tests. The `run` tests need `STILLFAIL_MB_READER` (the
+reader or a `replica-export` protocol stub, as `pion-station-main.yml`'s
+`station-host` job provides); only the harness cases need the MoonBit harness.

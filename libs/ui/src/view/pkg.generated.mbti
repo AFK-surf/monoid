@@ -1482,6 +1482,7 @@ pub fn Tree::each_drawn(Self, (Content, Double, Double, Double) -> Unit) -> Unit
 pub fn Tree::each_drawn_laid(Self, (Content, Double, Double, Double, Double, Double, Double) -> Unit) -> Unit
 pub fn Tree::each_drawn_laid_or_past(Self, (Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int32) -> Unit
 pub fn Tree::each_drawn_laid_or_past_ord(Self, (Int32, Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int32) -> Unit
+pub fn Tree::each_drawn_paint_ord(Self, (Int32, Int32, Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int32) -> Unit
 pub fn Tree::each_drawn_scaled(Self, (Content, Double, Double, Double, Double) -> Unit, inputs_only? : Bool) -> Unit
 pub fn Tree::edge_dashed_of(Self, NodeId) -> Bool
 pub fn Tree::effect_in_view_faults(Self) -> Array[String]
@@ -1841,6 +1842,8 @@ pub fn View::concentric_radius(Self, () -> Double, extra_inset? : () -> Double, 
 pub fn View::container_corner(Self) -> ContainerCorner?
 #callsite(autofill(loc))
 pub fn View::content_lens(Self, Live[@paint.ContentLens], loc~ : SourceLoc) -> Self
+pub fn View::continue_drag_from(Self, Self) -> Unit
+
 pub fn View::corner_inset(Self, () -> Double) -> Self
 pub fn View::corner_scope(Self, () -> Double, inset? : () -> Double) -> Self
 #callsite(autofill(loc))
@@ -1892,6 +1895,7 @@ pub fn View::fill(Self, loc~ : SourceLoc) -> Self
 pub fn View::fills_across(Self, Live[Bool], loc~ : SourceLoc) -> Self
 pub fn View::finger_target(Self, Double, Double) -> Bool
 pub fn View::finger_target_id(Self, Double, Double) -> NodeId?
+pub fn View::finger_target_local(Self, Double, Double) -> Bool
 #callsite(autofill(loc))
 pub fn View::fit_keeps(Self, Live[Double?], loc~ : SourceLoc) -> Self
 #callsite(autofill(loc))
@@ -1988,6 +1992,7 @@ pub fn View::image_in(Self, Live[((Double, Double, Double, Double), Int64)?], lo
 pub fn View::image_ready(Self, String, Double) -> Bool
 pub fn View::in_bones(Self) -> Bool
 pub fn View::in_row(Self) -> Bool
+pub fn View::in_margin(Self, Self, gap~ : Double, () -> (Self, (Double, Double) -> (Double, Double, Double, Double)?)?) -> Self
 pub fn View::in_use(Self, Live[Bool]) -> Self
 #callsite(autofill(loc))
 pub fn View::ink(Self, Live[Int64], loc~ : SourceLoc) -> Self

@@ -728,3 +728,141 @@ test "MBC_TEST_OPT_UNITS compiles matching non-test units at MBC_TEST_OPT while 
   assert_true(!matches_unit_label(b"pkg_pages.c", b"pkg_pages_"))
   assert_true(!matches_unit_label(b"s0.c", b""))
 }
+
+///|
+test "MBC_PASS_WAIT gates links and out/core compiles without blocking core_obj or unrelated stubs" {
+  assert_true(pass_needs_gate(true, [b"-o", b"stillfail.exe", b"a.o"]))
+  assert_true(!pass_needs_gate(false, [b"-O2", b"-c", b"host.c", b"-o", b"host.o"]))
+  assert_true(
+    pass_needs_gate(false, [
+      b"-O2",
+      b"-Iout/core/ghostty-vt/include",
+      b"-c",
+      b"terminal_ghostty.c",
+      b"-o",
+      b"terminal_ghostty.o",
+    ]),
+  )
+  assert_true(
+    pass_needs_gate(false, [
+      b"-Iout\\core\\ghostty-vt\\include",
+      b"-c",
+      b"terminal_ghostty.c",
+      b"-o",
+      b"terminal_ghostty.o",
+    ]),
+  )
+  if windows {
+    return
+  }
+  let cc = match which(b"cc") {
+    Some(p) => p
+    None => return
+  }
+  let top = tmp_path("pass-wait")
+  let core_dir = path_join(top, b"__moonbit_link_core__")
+  let inc_dir = path_join(top, b"out/core/inc")
+  makedirs(core_dir)
+  makedirs(inc_dir)
+
+  let gate = path_join(top, b"native-pending")
+  let failed = cat([gate, b".failed"])
+  let prog_c = path_join(top, b"prog.c")
+  let prog_o = path_join(core_dir, b"prog.o")
+  let plain_c = path_join(top, b"plain.c")
+  let plain_o = path_join(top, b"plain.o")
+  let stub_c = path_join(top, b"stub.c")
+  let stub_o = path_join(top, b"stub.o")
+  let delayed_h = path_join(inc_dir, b"delayed.h")
+
+  assert_true(
+    write_file(
+      prog_c,
+      utf8(
+        prelude_src +
+        "struct _M0TP1a1T;\n" +
+        "int32_t _M0FP1a3one(void) { return 1; }\n" +
+        "void moonbit_init(void) {}\n" +
+        "int main(void) { return _M0FP1a3one(); }\n",
+      ),
+    ),
+  )
+  assert_true(write_file(plain_c, b"int plain_val(void) { return 7; }\n"))
+  assert_true(
+    write_file(
+      stub_c,
+      b"#include \"delayed.h\"\nint stub_val(void) { return DELAYED_VAL; }\n",
+    ),
+  )
+  assert_true(write_file(delayed_h, b"#define DELAYED_VAL 42\n"))
+
+  let prev_pass = getenv("MBC_PASS_WAIT")
+  let prev_store = getenv("MBC_STORE")
+  defer {
+    let _ = c_setenv(b"MBC_PASS_WAIT", prev_pass.unwrap_or(b""))
+    let _ = c_setenv(b"MBC_STORE", prev_store.unwrap_or(b""))
+  }
+  let _ = c_setenv(b"MBC_STORE", b"")
+  let _ = c_setenv(b"MBC_PASS_WAIT", gate)
+
+  // 1. Gate file present: core_obj and unrelated stub compiles proceed without waiting.
+  assert_true(write_file(gate, b""))
+  let c_core = run_wrap([
+    "--real",
+    str(cc),
+    "--",
+    "-O1",
+    "-c",
+    str(prog_c),
+    "-o",
+    str(prog_o),
+  ])
+  assert_eq(c_core, 0)
+  assert_true(is_file(prog_o))
+  let c_plain = run_wrap([
+    "--real",
+    str(cc),
+    "--",
+    "-O1",
+    "-c",
+    str(plain_c),
+    "-o",
+    str(plain_o),
+  ])
+  assert_eq(c_plain, 0)
+  assert_true(is_file(plain_o))
+  assert_true(exists(gate))
+
+  // 2. Fail fast on .failed both while gate exists and after gate is removed.
+  assert_true(write_file(failed, b""))
+  assert_eq(
+    wait_for_gate_result("MBC_PASS_WAIT", "MBC_PASS_WAIT_SECS"),
+    Err("MBC_PASS_WAIT failed"),
+  )
+  let _ = c_remove(gate)
+  assert_eq(
+    wait_for_gate_result("MBC_PASS_WAIT", "MBC_PASS_WAIT_SECS"),
+    Err("MBC_PASS_WAIT failed"),
+  )
+  let _ = c_remove(failed)
+  assert_eq(
+    wait_for_gate_result("MBC_PASS_WAIT", "MBC_PASS_WAIT_SECS"),
+    Ok(()),
+  )
+
+  // 3. Once gate is cleared, an out/core-dependent pass-through compile succeeds.
+  let c_stub = run_wrap([
+    "--real",
+    str(cc),
+    "--",
+    "-O1",
+    "-I",
+    str(inc_dir),
+    "-c",
+    str(stub_c),
+    "-o",
+    str(stub_o),
+  ])
+  assert_eq(c_stub, 0)
+  assert_true(is_file(stub_o))
+}

@@ -3,10 +3,6 @@
 
 import "host_shim"
 
-// ---------------------------------------------------------------------------
-// Raw C FFI declarations (`native/station_sys.h`)
-// ---------------------------------------------------------------------------
-
 extern "C" fn sts_fs_watch_open(event_id : Int64, dir_path : Ptr) -> Int64
 extern "C" fn sts_fs_watch_close(handle : Int64) -> Int
 
@@ -253,10 +249,6 @@ extern "C" fn sts_utimes_dir_children_now(dir_path : Ptr) -> Int
 extern "C" fn sts_cleanup_stale_tar_extracts_dir(tmp_dir : Ptr, now_ms : Int64, min_age_ms : Int64) -> Int
 extern "C" fn sts_free(ptr : Ptr) -> Unit
 
-// ---------------------------------------------------------------------------
-// Portable constants
-// ---------------------------------------------------------------------------
-
 pub let SIG_PROBE : Int = 0
 pub let SIG_HUP : Int = 1
 pub let SIG_INT : Int = 2
@@ -276,10 +268,6 @@ pub let PROC_PIPE_STDIN : Int = 4
 pub let PROC_PIPE_STDOUT : Int = 8
 pub let PROC_PIPE_STDERR : Int = 16
 pub let PROC_EXPLICIT_ENV : Int = 32
-
-// ---------------------------------------------------------------------------
-// Decoded system events (from `HostEvent::Sys(id, payload)`)
-// ---------------------------------------------------------------------------
 
 pub enum FsChangeKind {
   Rename
@@ -318,11 +306,8 @@ pub enum SysEvent {
   UdpClosed
   DnsResolved(Int, String)
   FsyncDone(Int)
+  DedupDone(String)
 }
-
-// ---------------------------------------------------------------------------
-// Pure binary / NUL encoding & decoding helpers (unit-tested in Pion)
-// ---------------------------------------------------------------------------
 
 fn bytes_to_str(b : Bytes) -> String {
   b.to_string()
@@ -499,14 +484,13 @@ pub fn decode_sys_event(payload : Bytes) -> Option[SysEvent] {
     }
     let rc = read_i32_le(payload, 1)
     Some(SysEvent::FsyncDone(rc))
+  } else if tag == 62 {
+    let report = bytes_to_str(slice_bytes(payload, 1, n - 1))
+    Some(SysEvent::DedupDone(report))
   } else {
     None
   }
 }
-
-// ---------------------------------------------------------------------------
-// Internal FFI buffer reader helper
-// ---------------------------------------------------------------------------
 
 fn take_owned_string(p : Ptr, n : Int64) -> Option[String] {
   if ptr_is_null(p) {
@@ -533,10 +517,6 @@ fn read_cstr_from_buf(p : Ptr, cap : Int) -> String {
   sb.to_string()
 }
 
-// ---------------------------------------------------------------------------
-// 1. Non-recursive directory fs.watch
-// ---------------------------------------------------------------------------
-
 pub struct FsWatchHandle {
   pub id : Int64
 }
@@ -554,10 +534,6 @@ pub fn fs_watch_open(event_id : Int64, dir_path : String) -> Option[FsWatchHandl
 pub fn FsWatchHandle::close(self : FsWatchHandle) -> Bool {
   sts_fs_watch_close(self.id) != 0
 }
-
-// ---------------------------------------------------------------------------
-// 2. Async child process manager
-// ---------------------------------------------------------------------------
 
 pub struct SpawnOptions {
   pub program : String
@@ -671,9 +647,6 @@ pub fn proc_kill(pid : Int, sig : Int, group : Bool) -> Int {
   sts_proc_kill(pid, sig, if group { 1 } else { 0 })
 }
 
-/// Returns true ONLY when `proc_kill(pid, SIG_PROBE, false)` confirmed the target process does not exist
-/// (POSIX `-ESRCH == -3`; Windows `STS_SIG_PROBE` returns `0` on `ERROR_ACCESS_DENIED` and `-3` when exited/missing).
-/// `EPERM` (`-1`) returns `false` so permission errors are NEVER misclassified as process death.
 pub fn proc_kill_is_esrch(rc : Int) -> Bool {
   rc == ERR_ESRCH
 }
@@ -688,13 +661,10 @@ pub fn proc_start_ticks(pid : Int) -> Option[Int64] {
   if t < 0.to_int64() { None } else { Some(t) }
 }
 
-/// Zero-wait synchronous parent PID lookup (`getppid()` on Unix, `0` on Windows).
 pub fn proc_ppid() -> Int {
   sts_proc_ppid()
 }
 
-/// Zero-wait synchronous process command line / executable path lookup (`/proc/<pid>/cmdline` on
-/// Linux, `proc_pidpath` on macOS, `None` on Windows). Never spawns a child or calls `host_shim::wait`.
 pub fn proc_cmdline(pid : Int) -> Option[String] {
   let out_len = ptr_alloc(8.to_int64())
   ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
@@ -712,10 +682,6 @@ pub fn boot_id() -> Option[String] {
   sts_free(out_len)
   take_owned_string(p, n)
 }
-
-// ---------------------------------------------------------------------------
-// 3. Launcher control channel
-// ---------------------------------------------------------------------------
 
 pub struct CtrlChannel {
   pub handle : Int64
@@ -749,10 +715,6 @@ pub fn CtrlChannel::close(self : CtrlChannel) -> Bool {
   sts_ctrl_close(self.handle) != 0
 }
 
-// ---------------------------------------------------------------------------
-// 4. Process signals
-// ---------------------------------------------------------------------------
-
 pub fn signal_watch(event_id : Int64) -> Bool {
   sts_signal_watch(event_id) != 0
 }
@@ -760,10 +722,6 @@ pub fn signal_watch(event_id : Int64) -> Bool {
 pub fn signal_unwatch() -> Bool {
   sts_signal_unwatch() != 0
 }
-
-// ---------------------------------------------------------------------------
-// 5. Advisory file lock
-// ---------------------------------------------------------------------------
 
 pub struct FlockHandle {
   pub handle : Int64
@@ -808,7 +766,6 @@ pub fn flock_try_nofollow(path : String, create : Bool) -> FlockTryResult {
   }
 }
 
-/// Parses the owner UID (8th pipe field) from `lstat_raw` on POSIX, or `None` when absent/Windows.
 pub fn lstat_uid(path : String) -> Option[Int] {
   let raw = match lstat_raw(path) {
     Some(r) => r
@@ -948,8 +905,6 @@ pub fn write_file_mode(
   ok != 0
 }
 
-/// FD-level TOCTOU-safe read under `root` (`openat(..., O_NOFOLLOW | O_DIRECTORY)` + `fstat` regular check).
-/// Returns `Some((chunk, total_file_size))` or `None` on symlink/traversal/non-regular/error.
 pub fn read_under_nofollow(
   root : String,
   rel : String,
@@ -979,8 +934,6 @@ pub fn read_under_nofollow(
   Some((raw, sz))
 }
 
-/// FD-level TOCTOU-safe write under `root` (`openat(..., O_NOFOLLOW | O_DIRECTORY)` + `fstat` regular check).
-/// Returns `1` on success, `-2` on offset mismatch (`offset > 0 && offset != size`), `0` on error.
 pub fn write_under_nofollow(
   root : String,
   rel : String,
@@ -1201,23 +1154,18 @@ pub fn realpath_err(path : String) -> Result[String, Int] {
   }
 }
 
-/// Real POSIX `getuid()`, or `-1` on Windows.
 pub fn getuid() -> Int {
   sts_getuid()
 }
 
-/// Real POSIX `geteuid()`, or `-1` on Windows.
 pub fn geteuid() -> Int {
   sts_geteuid()
 }
 
-/// Real POSIX `getpgrp()`, or `-1` on Windows.
 pub fn getpgrp() -> Int {
   sts_getpgrp()
 }
 
-/// Positioned range read (`pread` / `ReadFile`+`OVERLAPPED`) returning `(bytes, total_size, mtime_ms)`
-/// or error code (`-2` ENOENT, `-3` EACCES, `-4` EISDIR, `-1` IO).
 pub fn read_range_meta(path : String, offset : Int64, len : Int64) -> Result[(Bytes, Int64, Int64), Int] {
   let out_len = ptr_alloc(8.to_int64())
   let out_total = ptr_alloc(8.to_int64())
@@ -1249,8 +1197,6 @@ pub fn read_range_meta(path : String, offset : Int64, len : Int64) -> Result[(By
   Ok((raw, total, mtime))
 }
 
-/// Positioned write (`pwrite`+`ftruncate`+`fsync` / `WriteFile`+`OVERLAPPED`+`SetEndOfFile`+`FlushFileBuffers`).
-/// Returns `Ok((size_after, short))` or `Err(code)` (`-2` ENOENT, `-3` EACCES, `-4` EISDIR, `-1` IO).
 pub fn write_at(
   path : String,
   offset : Int64,
@@ -1298,7 +1244,6 @@ pub fn write_at(
   Ok((sz, is_short))
 }
 
-/// Real `fsync` / `FlushFileBuffers` on a file path.
 pub fn sync_file(path : String) -> Result[Unit, Int] {
   let rc = sts_sync_file(path.as_cstr())
   let _ = path.length()
@@ -1308,8 +1253,6 @@ pub fn sync_file(path : String) -> Result[Unit, Int] {
   Ok(())
 }
 
-/// Dirfd-anchored single-open read-only file handle (walks every parent with `O_DIRECTORY|O_NOFOLLOW`,
-/// opens leaf with `O_RDONLY|O_NOFOLLOW`, verifies regular file). Eliminates check->open TOCTOU.
 pub fn file_open_ro_under_nofollow(root : String, rel : String) -> Result[ReadOnlyFile, Int] {
   let out_size = ptr_alloc(8.to_int64())
   let out_err = ptr_alloc(8.to_int64())
@@ -1328,10 +1271,6 @@ pub fn file_open_ro_under_nofollow(root : String, rel : String) -> Result[ReadOn
   Ok(ReadOnlyFile::{ handle: h, size: sz })
 }
 
-/// Single-open TOCTOU-free capped read under `root`: opens via `file_open_ro_under_nofollow`
-/// (verifying `O_DIRECTORY|O_NOFOLLOW` + regular file via `fstat` on the SAME fd), enforces
-/// `size <= max_bytes`, and reads all bytes from that same fd via `pread`.
-/// Returns `Ok(bytes)` or `Err(code)` (`-2` ENOENT, `-3` EACCES, `-5` symlink/non-regular, `-6` too large, `-1` IO).
 pub fn read_file_under_nofollow_capped(
   root : String,
   rel : String,
@@ -1392,7 +1331,6 @@ pub fn read_file_under_nofollow_capped(
   Ok(out)
 }
 
-/// Exclusively create and return an open writable handle under `root` (`O_CREAT|O_EXCL|O_NOFOLLOW` / `CREATE_NEW`).
 pub fn create_excl_open_under_nofollow(root : String, rel : String, mode : Int = 384) -> Result[Int64, Int] {
   let out_err = ptr_alloc(8.to_int64())
   ptr_write_i64(out_err, 0.to_int64(), 0.to_int64())
@@ -1407,7 +1345,6 @@ pub fn create_excl_open_under_nofollow(root : String, rel : String, mode : Int =
   Ok(h)
 }
 
-/// Positioned write on an open writable handle created by `create_excl_open_under_nofollow`.
 pub fn file_pwrite(handle : Int64, offset : Int64, data : Bytes) -> Result[Unit, Int] {
   let rc = sts_file_pwrite(handle, bytes_data_ptr(data), data.length().to_int64(), offset)
   let _ = data.length()
@@ -1417,12 +1354,10 @@ pub fn file_pwrite(handle : Int64, offset : Int64, data : Bytes) -> Result[Unit,
   Ok(())
 }
 
-/// Close an open writable handle created by `create_excl_open_under_nofollow`.
 pub fn file_rw_close(handle : Int64) -> Bool {
   sts_file_rw_close(handle) != 0
 }
 
-/// Async `fsync`+identity-verified atomic no-replace publish (`part_rel` -> `dst_rel` under `root`).
 pub fn file_fsync_publish_noreplace_async(
   event_id : Int64,
   handle : Int64,
@@ -1444,13 +1379,10 @@ pub fn file_fsync_publish_noreplace_async(
   ok != 0
 }
 
-/// Cancel an in-flight `file_fsync_publish_noreplace_async` task before it publishes.
 pub fn fsync_cancel(event_id : Int64) -> Bool {
   sts_fsync_cancel(event_id) != 0
 }
 
-/// Dirfd-anchored positioned write + optional create + gap check (`at_least`) + optional `ftruncate`
-/// + optional `fsync`, all performed on the SAME opened fd under a verified `O_DIRECTORY|O_NOFOLLOW` parent.
 pub fn write_at_put_under_nofollow(
   root : String,
   rel : String,
@@ -1501,8 +1433,6 @@ pub fn write_at_put_under_nofollow(
   Ok((sz, is_short))
 }
 
-/// Truly atomic no-replace publish under `root`: `linkat(0)` + `unlinkat` on POSIX,
-/// `MoveFileExW(..., 0)` (no `MOVEFILE_REPLACE_EXISTING`) on Windows. Returns `Err(-7)` if `dst_rel` exists!
 pub fn publish_noreplace_under_nofollow(root : String, src_rel : String, dst_rel : String) -> Result[Unit, Int] {
   let rc = sts_publish_noreplace_under_nofollow(root.as_cstr(), src_rel.as_cstr(), dst_rel.as_cstr())
   let _ = root.length()
@@ -1514,9 +1444,6 @@ pub fn publish_noreplace_under_nofollow(root : String, src_rel : String, dst_rel
   Ok(())
 }
 
-/// Dirfd-anchored atomic replace publish under `root`: `renameat` over `O_DIRECTORY|O_NOFOLLOW`
-/// parent handles on POSIX, reparse-verified `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` on Windows.
-/// Refuses symlink parents, symlink/directory targets (`-5`), and missing sources (`-2`).
 pub fn publish_replace_under_nofollow(root : String, src_rel : String, dst_rel : String) -> Result[Unit, Int] {
   let rc = sts_publish_replace_under_nofollow(root.as_cstr(), src_rel.as_cstr(), dst_rel.as_cstr())
   let _ = root.length()
@@ -1528,9 +1455,6 @@ pub fn publish_replace_under_nofollow(root : String, src_rel : String, dst_rel :
   Ok(())
 }
 
-/// Dirfd-anchored atomic write under `root`: creates parent directories via `mkdirat`+`openat(O_DIRECTORY|O_NOFOLLOW)`
-/// (zero `lstat`+`mkdir_p` TOCTOU window), writes & fsyncs a temp file inside the opened parent dirfd,
-/// and atomically replaces `rel` (`renameat` on POSIX; handle-based `SetFileInformationByHandle(FileRenameInfo)` on Windows).
 pub fn write_atomic_under_nofollow(
   root : String,
   rel : String,
@@ -1553,7 +1477,6 @@ pub fn write_atomic_under_nofollow(
   Ok(())
 }
 
-/// Unlink a file under `root` via dirfd-anchored `unlinkat` (`O_DIRECTORY|O_NOFOLLOW`).
 pub fn unlink_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {
   let rc = sts_unlink_under_nofollow(root.as_cstr(), rel.as_cstr())
   let _ = root.length()
@@ -1564,7 +1487,6 @@ pub fn unlink_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {
   Ok(())
 }
 
-/// Remove an empty directory under `root` via dirfd-anchored `unlinkat(..., AT_REMOVEDIR)` (`O_DIRECTORY|O_NOFOLLOW`).
 pub fn rmdir_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {
   let rc = sts_rmdir_under_nofollow(root.as_cstr(), rel.as_cstr())
   let _ = root.length()
@@ -1575,8 +1497,6 @@ pub fn rmdir_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {
   Ok(())
 }
 
-/// Dirfd-anchored `mkdirat` + `openat(O_DIRECTORY|O_NOFOLLOW)` + `fchmod(mode)` under `root`.
-/// Zero path-based `readlink`/`chmod` TOCTOU window!
 pub fn ensure_dir_mode_under_nofollow(root : String, rel : String, mode : Int = 448) -> Result[Unit, Int] {
   let rc = sts_ensure_dir_mode_under_nofollow(root.as_cstr(), rel.as_cstr(), mode)
   let _ = root.length()
@@ -1587,9 +1507,6 @@ pub fn ensure_dir_mode_under_nofollow(root : String, rel : String, mode : Int = 
   Ok(())
 }
 
-/// Single-open read-only file handle (POSIX `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` + `S_ISREG`,
-/// Windows `FILE_FLAG_OPEN_REPARSE_POINT` + `FILE_TYPE_DISK` + non-surrogate check) for
-/// tear-free chunked streaming reads across concurrent atomic renames.
 pub struct ReadOnlyFile {
   pub handle : Int64
   pub size : Int64
@@ -1677,10 +1594,6 @@ pub fn random_hex(num_bytes : Int) -> Result[String, String] {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 6. Unix peer identity & 7. Process resource usage
-// ---------------------------------------------------------------------------
-
 pub fn process_usage_json(pids : Array[Int]) -> String {
   let packed = pack_i32_le_array(pids)
   let out_len = ptr_alloc(8.to_int64())
@@ -1694,10 +1607,6 @@ pub fn process_usage_json(pids : Array[Int]) -> String {
     None => "[]"
   }
 }
-
-// ---------------------------------------------------------------------------
-// 8. PTY / ConPTY
-// ---------------------------------------------------------------------------
 
 pub struct PtyHandle {
   pub handle : Int64
@@ -1781,10 +1690,6 @@ pub fn PtyHandle::close(self : PtyHandle) -> Bool {
   sts_pty_close(self.handle) != 0
 }
 
-// ---------------------------------------------------------------------------
-// 9. Minimal UDP dgram
-// ---------------------------------------------------------------------------
-
 pub struct UdpSocket {
   pub handle : Int64
   pub port : Int
@@ -1797,10 +1702,6 @@ pub fn UdpSocket::close(self : UdpSocket) -> Bool {
 pub fn active_workers() -> Int {
   sts_active_workers()
 }
-
-// ---------------------------------------------------------------------------
-// 10. Machine / OS info
-// ---------------------------------------------------------------------------
 
 pub fn os_name() -> String {
   let k = sts_os_kind()
@@ -1945,8 +1846,6 @@ pub fn network_interfaces_json() -> String {
   }
 }
 
-/// Idempotently register deterministic SQLite scalar function `js_lower(x)` (1:1 with `jscase::lower`)
-/// via `sqlite3_auto_extension` before opening SQLite connections.
 pub fn register_sqlite_js_lower() -> Result[Unit, String] {
   let rc = sts_register_sqlite_js_lower()
   if rc == 0 {
@@ -1963,8 +1862,6 @@ pub enum TunnelResolveResult {
   Failed
 }
 
-/// Pure user-space literal IP / `localhost` resolution for `device:` tunnel dialing
-/// (0 syscalls, 0 FDs, never blocks). Returns `NeedsAsyncDns` for non-literal hostnames.
 pub fn resolve_host_for_tunnel(
   host : String,
   reject_loopback_or_unspec : Bool,
@@ -1995,8 +1892,6 @@ pub fn resolve_host_for_tunnel(
   }
 }
 
-/// Spawn a detached worker thread to resolve a non-literal hostname via OS `getaddrinfo`.
-/// Emits `SysEvent::DnsResolved(rc, ip)` (`rc == 1` allowed, `-2` blocked loopback/unspec, `-1` error).
 pub fn resolve_host_for_tunnel_async(
   event_id : Int64,
   host : String,
@@ -2011,32 +1906,24 @@ pub fn resolve_host_for_tunnel_async(
   ok != 0
 }
 
-/// Spawn a detached worker thread to resolve ALL A/AAAA addresses for `host` via OS `getaddrinfo`.
-/// Emits `SysEvent::DnsResolved(rc, ips_newline_joined)` (`rc == 1` ok, `-1` error).
 pub fn resolve_host_all_async(event_id : Int64, host : String) -> Bool {
   let ok = sts_resolve_host_all_async(event_id, host.as_cstr())
   let _ = host.length()
   ok != 0
 }
 
-/// Open `dir_path` with O_DIRECTORY|O_NOFOLLOW and refresh mtime of each non-symlink
-/// child and the directory itself via dirfd-relative `utimensat`/`futimens`.
 pub fn utimes_dir_children_now(dir_path : String) -> Bool {
   let rc = sts_utimes_dir_children_now(dir_path.as_cstr())
   let _ = dir_path.length()
   rc == 1
 }
 
-/// Open `tmp_dir` with O_DIRECTORY|O_NOFOLLOW and unlink regular non-symlink
-/// `tar-extract-*.bin` files older than `min_age_ms` via `unlinkat(dirfd, ...)`.
 pub fn cleanup_stale_tar_extracts_dir(tmp_dir : String, now_ms : Int64, min_age_ms : Int64) -> Int {
   let rc = sts_cleanup_stale_tar_extracts_dir(tmp_dir.as_cstr(), now_ms, min_age_ms)
   let _ = tmp_dir.length()
   rc
 }
 
-/// Returns `Some(true)` if `dir_path` supports CoW cloning, `Some(false)` if explicitly unsupported,
-/// or `None` on transient error (missing dir / permission denied).
 pub fn clones_at(dir_path : String) -> Option[Bool] {
   let rc = sts_clones_at(dir_path.as_cstr())
   let _ = dir_path.length()
@@ -2049,7 +1936,6 @@ pub fn clones_at(dir_path : String) -> Option[Bool] {
   }
 }
 
-/// Returns true iff `dir_a` and `dir_b` reside on the same CoW-capable volume.
 pub fn same_cloneable_volume(dir_a : String, dir_b : String) -> Bool {
   let rc = sts_same_cloneable_volume(dir_a.as_cstr(), dir_b.as_cstr())
   let _ = dir_a.length()
@@ -2057,9 +1943,6 @@ pub fn same_cloneable_volume(dir_a : String, dir_b : String) -> Bool {
   rc == 1
 }
 
-/// Clones `src` to `dst` using CoW when supported, falling back to streaming copy.
-/// Returns `Ok(true)` if CoW-cloned, `Ok(false)` if copied by bytes, or `Err(rc)` on error
-/// (`-2` ENOENT, `-3` EACCES/EPERM, `-4` EISDIR, `-5` symlink/non-regular, `-7` EEXIST, `-1` IO).
 pub fn clone_file(src : String, dst : String, excl : Bool) -> Result[Bool, Int] {
   let rc = sts_clone_file(src.as_cstr(), dst.as_cstr(), if excl { 1 } else { 0 })
   let _ = src.length()
@@ -2073,8 +1956,6 @@ pub fn clone_file(src : String, dst : String, excl : Bool) -> Result[Bool, Int] 
   }
 }
 
-/// O(1) CoW-only clone of `src` to `dst` (never falls back to synchronous byte copy).
-/// Returns `Ok(())` if CoW-cloned, `Err(-8)` if unsupported/cross-volume, `Err(-7)` on EEXIST, or `Err(rc)`.
 pub fn clone_file_only(src : String, dst : String, excl : Bool) -> Result[Unit, Int] {
   let rc = sts_clone_file_only(src.as_cstr(), dst.as_cstr(), if excl { 1 } else { 0 })
   let _ = src.length()
@@ -2086,8 +1967,6 @@ pub fn clone_file_only(src : String, dst : String, excl : Bool) -> Result[Unit, 
   }
 }
 
-/// Clones directory contents of `src_dir` into `dst_dir` using CoW (never falls back to full copy).
-/// Returns `Ok(())` on success, `Err(-8)` if unsupported/cross-volume, or `Err(rc)` on error.
 pub fn clone_tree(src_dir : String, dst_dir : String) -> Result[Unit, Int] {
   let rc = sts_clone_tree(src_dir.as_cstr(), dst_dir.as_cstr())
   let _ = src_dir.length()
@@ -2099,11 +1978,6 @@ pub fn clone_tree(src_dir : String, dst_dir : String) -> Result[Unit, Int] {
   }
 }
 
-/// R33 4-state return codes for `runner_sock_send_verified`:
-/// - `RUNNER_SEND_OK` (0): kernel peer PID matched and full payload written.
-/// - `RUNNER_SEND_NOT_SUBMITTED` (-1): definitely 0 bytes submitted (safe to retry).
-/// - `RUNNER_SEND_PEER_MISMATCH` (-2): kernel peer PID mismatch (0 bytes written).
-/// - `RUNNER_SEND_OUTCOME_UNKNOWN` (-3): submission in flight / partial write (MUST NOT retry in parallel).
 pub let RUNNER_SEND_OK : Int = 0
 
 pub let RUNNER_SEND_NOT_SUBMITTED : Int = -1
@@ -2112,11 +1986,6 @@ pub let RUNNER_SEND_PEER_MISMATCH : Int = -2
 
 pub let RUNNER_SEND_OUTCOME_UNKNOWN : Int = -3
 
-/// R28/R33: Connect to a `stillfail-runner` Unix socket / Windows named pipe, verify the connected
-/// peer's OS kernel PID (`SO_PEERCRED` / `LOCAL_PEERPID` / `GetNamedPipeServerProcessId`) equals
-/// `expected_pid`, and ONLY if equal write `payload` within `timeout_ms`.
-/// Returns `0` (verified + written), `-1` (definitely not submitted), `-2` (peer mismatch, 0 bytes),
-/// or `-3` (in-flight/partial outcome unknown, do not retry in parallel).
 pub fn runner_sock_send_verified(sock_path : String, expected_pid : Int, payload : Bytes, timeout_ms : Int) -> Int {
   let rc = sts_runner_sock_send_verified(sock_path.as_cstr(), expected_pid, bytes_data_ptr(payload), payload.length().to_int64(), timeout_ms)
   let _ = sock_path.length()
@@ -2124,14 +1993,10 @@ pub fn runner_sock_send_verified(sock_path : String, expected_pid : Int, payload
   rc
 }
 
-/// R34: Execute the production C lock-free `sts_vs_*` verified-send cancel/submit state-machine
-/// selftest (4 deterministic interleavings). Returns `0` on pass.
 pub fn selftest_verified_send_cancel() -> Int {
   sts_selftest_verified_send_cancel()
 }
 
-/// Windows: send `{"op":"<op>"}\n` to `\\.\pipe\stillfail-launcher-<pid>` after verifying peer PID.
-/// Returns 0 on success, -1 on failure (or on Unix).
 pub fn win_ask_launcher(pid : Int, op : String) -> Int {
   let rc = sts_win_ask_launcher(pid, op.as_cstr())
   let _ = op.length()

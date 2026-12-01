@@ -587,7 +587,7 @@ test("a trusted device can show a pairing code when its clock has fractional mil
 });
 
 test("a new device can show the pairing prompt when its clock has fractional milliseconds", async () => {
-  const r = await rig((me) => ({ ws: genesis("ws", me, false) }));
+  const r = await rig(() => ({ ws: genesis("ws", elsewhere(), true, [], grant().keys, "ef".repeat(32)) }));
   const lock = await r.watch({ topic: "lock", workspace: "ws" });
   useFractionalAppClock(r.host);
   const [, phone] = await pipe();
@@ -1292,11 +1292,12 @@ test("a station of the lock that does not say it knows the entry, or does not an
   await run(bindPerson(inner, "ws"));
   await run(read(inner, "ws"));
   assert.equal(persons(), undefined);
-  // All of them know it: signed (pending here, these stations taking no entry: what is signed waits for one that does).
+  // All of them know it: committed via Cloud CAS immediately (zero pending).
   said.set(B, knows);
   inner.runner.fork(bindPerson(inner, "ws"));
   await r.host.time.pass(TAKEN_MS + 500);
-  assert.deepEqual(pendingHeld(inner, "ws").map((p) => [p.entry.kind, (p.entry.body as { person?: string }).person]), [["person", personal.root("s1")]]);
+  assert.equal(persons(), personal.root("s1"), "person bound via Cloud CAS immediately");
+  assert.equal(pendingHeld(inner, "ws").length, 0, "no offline pending");
 });
 
 test("serveTrusted answers {t: 'no', error: 'off'} for a verified member when safe mode is disabled, and 'not_here' for wrong key, wrong device, or wrong workspace credentials", async () => {

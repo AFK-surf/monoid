@@ -629,7 +629,7 @@ export abstract class AcpDriver<S extends AcpSession> extends OwnProcessDriver<S
       const meta = start.meta === undefined ? {} : { _meta: start.meta };
       const answer = await session.request(INIT, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: CLIENT, ...meta }, start.initializeTimeoutMs);
       await this.initialized(session, answer, options);
-      const opening = { cwd: options.cwd, mcpServers: probe ? [] : mcpServers(options.mcpUrl, options.mcpToken), ...start.opening, ...meta };
+      const opening = { cwd: options.cwd, mcpServers: probe || options.textOnly || options.mcpUrl === "" ? [] : mcpServers(options.mcpUrl, options.mcpToken), ...start.opening, ...meta };
       let opened: Json;
       if (options.resume !== undefined) {
         session.named(options.resume);

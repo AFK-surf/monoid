@@ -1,0 +1,257 @@
+import "base_codec"
+import "station_cloud"
+import "station_http"
+import "host_shim"
+import "mesh_door"
+
+// The station shell has one completion consumer. Sessions forwards negative
+// request ids here. A fresh id per operation keeps a closed socket's pending
+// read from ever being applied to the next connection. Bytes cross threads as
+// a `String`, which carries them as they are (any byte, NUL and invalid UTF-8
+// included), never decoded.
+pub enum PlaneMessage {
+  Completion(Int64,String,String,Option[String])
+  List(Option[String],String,Reply)
+  Ask(Option[String],String,String,Option[String],Reply)
+  Serve(String,String,Channel[PeerRequest],Int64)
+  Answered(Int64,Result[PeerAnswer,String])
+  Roster(Option[String],Reply)
+  Forward(String,Reply)
+}
+
+pub struct PlaneInbox { pub input : Channel[PlaneMessage] }
+
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256)} }
+
+// `station_list`'s row of station `name` (all of the workspace's when empty), told how it answered `describe`.
+pub fn PlaneInbox::list_to(self : PlaneInbox, ws : Option[String], name : String, to : Reply) -> Bool {
+  let message=PlaneMessage::List(ws,name,to)
+  if self.input.send(move message) { return true }
+  to.tell(Err("station directory stopped"))
+  false
+}
+
+// `list_to`, waited for on the calling thread (never an actor's).
+pub fn PlaneInbox::list(self : PlaneInbox, ws : Option[String], name : String) -> Result[String,String] {
+  let queue : Channel[PeerReply] = Channel::new(1)
+  let _=self.list_to(ws,name,Reply::{queue:queue,token:0L,wake:0L})
+  match queue.recv_timeout(15000L) {
+    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.result); Err(e) => Err(e) }
+    Ok(None) => Err("station directory stopped")
+    Err(_) => Err("peer describe timed out")
+  }
+}
+
+// Asks station `peer` `request` (with `bytes` after its head) over `stillfail/station/2` in workspace `ws`
+// (the one this station shares with it when None). The answer goes to `to` once, within the transport's
+// deadlines: a station that cannot be reached is said at once, one that does not answer within 30 s.
+pub fn PlaneInbox::ask_to(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], to : Reply) -> Bool {
+  let raw=match bytes { Some(b) => Some(b.to_string()); None => None }
+  let message=PlaneMessage::Ask(ws,peer,base_codec::json_stringify(request),raw,to)
+  if self.input.send(move message) { return true }
+  to.tell(Err("station mesh stopped"))
+  false
+}
+
+// `ask_to`, waited for on the calling thread (never an actor's).
+pub fn PlaneInbox::ask(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes]) -> Result[PeerAnswer,String] {
+  let queue : Channel[PeerReply] = Channel::new(1)
+  let _=self.ask_to(ws,peer,request,bytes,Reply::{queue:queue,token:0L,wake:0L})
+  match queue.recv_timeout(75000L) { Ok(Some(r)) => r.result; Ok(None) => Err("station mesh stopped"); Err(_) => Err("peer request timed out") }
+}
+
+// The workspace's stations as the control plane lists them (peer.ts `roster`): `{workspace, stations, current}`.
+pub fn PlaneInbox::roster_to(self : PlaneInbox, ws : Option[String], to : Reply) -> Bool {
+  let message=PlaneMessage::Roster(ws,to)
+  if self.input.send(move message) { return true }
+  to.tell(Err("station mesh stopped"))
+  false
+}
+
+// peer_forward for a session (`{session, station, port}` opens, `{session, close}` closes, `{session}` lists,
+// `{session, archived: true}` closes the session's): the tool's text or view goes to `to`.
+pub fn PlaneInbox::forward_to(self : PlaneInbox, request : base_codec::Json, to : Reply) -> Bool {
+  let message=PlaneMessage::Forward(base_codec::json_stringify(request),to)
+  if self.input.send(move message) { return true }
+  to.tell(Err("station mesh stopped"))
+  false
+}
+
+// Requests of the workspace's other stations whose method is one of `methods` (an entry ending in `.` names a
+// prefix) go to `queue` once the roster admitted the asking station, each followed by the system event `wake`
+// (0: none). Give `queue` room for 64: no more are ever waiting for an answer. `describe` (a JSON object) is merged into this station's `describe`
+// answer: what the part serves.
+pub fn PlaneInbox::serve(self : PlaneInbox, methods : Array[String], describe : base_codec::Json, queue : Channel[PeerRequest], wake : Int64) -> Bool {
+  let message=PlaneMessage::Serve(methods.join(","),base_codec::json_stringify(describe),queue,wake)
+  self.input.send(move message)
+}
+
+struct Plane {
+  net : PeerTransport
+  // The launcher's mesh front, when it keeps the endpoint (`STILLFAIL_MESH_FRONT`).
+  front : Option[FrontLink]
+  forwards : Forwards
+  inbox : PlaneInbox
+  client : station_cloud::PresenceClient
+  version : String
+  mut serial : Int64
+  mut stale_open : Bool
+  mut opening : Int64
+  mut reading : Int64
+  mut sending : Int64
+  mut queued : Array[String]
+  mut next : Int64
+  mut last : String
+}
+
+fn Plane::call(self : Plane,op : String,fields : Array[(String,base_codec::Json)]) -> Int64 {
+  self.serial -= 1L
+  host_shim::shell_call(self.serial,op,base_codec::json_stringify(base_codec::json_obj(fields)),None)
+  self.serial
+}
+
+fn socket_arg(id : Int) -> Array[(String,base_codec::Json)] { [("id",base_codec::json_int(id))] }
+
+fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,secs : Int64) -> Unit {
+  match self.client.ws_handle { Some(id) => { let _ = self.call("ws.close",socket_arg(id)) }; None => () }
+  let phase = if self.opening!=0L && why.starts_with("websocket refused (404)") {
+    self.client.on_http_error(404,secs,now)
+  } else { self.client.on_close(code,why,secs,now) }
+  self.opening=0L
+  self.reading=0L
+  self.sending=0L
+  self.queued=[]
+  self.client.store.peers_current=false
+  self.client.store.reached=false
+  self.next=match phase { BackingOff(delay) => now+delay; _ => now+station_cloud::BACKOFF_MAX_MS }
+}
+
+fn Plane::send_next(self : Plane,id : Int) -> Unit {
+  if self.sending!=0L || self.queued.length()==0 { return }
+  let args=socket_arg(id)
+  args.push(("text",base_codec::json_str(self.queued[0])))
+  let pending : Array[String]=[]
+  for i in 1..<self.queued.length() { pending.push(self.queued[i]) }
+  self.queued=pending
+  self.sending=self.call("ws.send",args)
+}
+
+fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
+  if now<self.next || self.opening!=0L { return }
+  match self.client.ws_handle {
+    None => {
+      match self.client.store.state {
+        Some(state) if state.station==self.client.key.id => ()
+        _ => { self.next=now+station_cloud::BACKOFF_MAX_MS; return }
+      }
+      match self.client.prepare_connect(self.version,secs,now) {
+        Err(_) => { self.next=now+station_cloud::BACKOFF_MAX_MS }
+        Ok((url,headers,_)) => {
+          let pairs : Array[base_codec::Json] = []
+          for pair in headers { let (k,v)=pair; pairs.push(base_codec::json_arr([base_codec::json_str(k),base_codec::json_str(v)])) }
+          self.opening=self.call("ws.open",[("url",base_codec::json_str(url)),("headers",base_codec::json_arr(pairs)),("timeoutMs",base_codec::json_int(station_cloud::CONNECT_TIMEOUT_MS))])
+        }
+      }
+    }
+    Some(id) => match self.client.on_ping_tick(secs) {
+      Err(why) => self.disconnect(None,why,now,secs)
+      Ok(frames) => {
+        for frame in frames { self.queued.push(frame) }
+        self.send_next(id)
+        self.next=now+station_cloud::PING_MS
+      }
+    }
+  }
+}
+
+fn Plane::completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Unit {
+  if d.id==self.opening && self.stale_open {
+    match station_http::decode_ws_open_done(d) { Ok(handle) => { let _=self.call("ws.close",socket_arg(handle)) }; Err(_) => () }
+    self.stale_open=false
+    self.opening=0L
+    self.next=now
+    return
+  }
+  if d.id==self.opening {
+    match station_http::decode_ws_open_done(d) {
+      Err(e) => self.disconnect(None,e.message,now,secs)
+      Ok(id) => {
+        self.opening=0L
+        self.client.on_open(id,secs)
+        self.next=now+station_cloud::PING_MS
+        self.reading=self.call("ws.next",socket_arg(id))
+      }
+    }
+    return
+  }
+  let id=match self.client.ws_handle { Some(id) => id; None => return }
+  if d.id==self.sending {
+    if d.error!="" { self.disconnect(None,d.error,now,secs); return }
+    self.sending=0L
+    self.send_next(id)
+  } else if d.id==self.reading {
+    match station_http::decode_ws_next_done(d) {
+      Err(e) => { self.disconnect(None,e.message,now,secs); return }
+      Ok(Closed(code,why)) => { self.disconnect(code,why,now,secs); return }
+      Ok(Text(frame)) => {
+        let applied=self.client.on_text_frame(frame,secs)
+        for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
+        if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
+        self.send_next(id)
+      }
+      _ => ()
+    }
+    self.reading=self.call("ws.next",socket_arg(id))
+  }
+}
+
+pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
+  let store=station_cloud::CloudStore::open(data,fs)
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:""}
+  let path=station_cloud::presence_status_path(data)
+  let _=(fs.remove_file)(path)
+  p.front_start()
+  while true {
+    let now=clock_monotonic_us()/1000L
+    let secs=clock_now_ms(w)/1000L
+    if store.reload_state_if_changed() {
+      if p.opening!=0L { p.stale_open=true }
+      if p.client.ws_handle.is_some() { p.disconnect(None,"membership changed",now,secs) }
+      store.reached=false
+      store.peers_current=false
+      p.next=now
+    }
+    let _=store.reload_lock_if_changed(secs.to_double())
+    p.mesh_tick(w,now)
+    p.tick(now,secs)
+    let status=p.client.last_presence_json
+    if status!="" && status!=p.last {
+      match (fs.write_private_text)(path,status) { Ok(_) => p.last=status; Err(e) => io_eprintln(w,e) }
+    }
+    p.front_drain()
+    let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
+    match inbox.input.recv_timeout(if delay<=0L { 1L } else if (p.net.busy()>0 || p.forwards.calls.length()>0) && delay>250L { 250L } else if delay>1000L { 1000L } else { delay }) {
+      Ok(None) => break
+      Err(_) => ()
+      Ok(Some(Completion(id,error,json,raw))) => {
+        let d=host_shim::ShellDone::{id:id,error:error,json:json,bytes:match raw { Some(b) => Some(b.to_bytes()); None => None }}
+        let at=clock_monotonic_us()/1000L
+        let wall=clock_now_ms(w)/1000L
+        if !p.front_completed(d) && !p.mesh_completed(d,at,wall) { p.completed(d,at,wall) }
+      }
+      Ok(Some(List(ws,name,reply))) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
+      Ok(Some(Ask(ws,peer,request,bytes,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
+      Ok(Some(Serve(methods,describe,queue,wake))) => p.serve(methods.split(","),decoded(describe),queue,wake)
+      Ok(Some(Answered(token,result))) => p.answered(token,result)
+      Ok(Some(Forward(request,to))) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
+      Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
+    }
+  }
+  for id in p.net.active.keys() { p.end_exchange(p.net.active[id],Err("station stopping")) }
+  for token in p.net.waiting.keys() { p.end_exchange(p.net.waiting[token],Err("station stopping")) }
+  for local in p.forwards.by_local.keys() { p.shut(local) }
+  if p.net.endpoint>=0L { let _=p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) }
+  match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }
+  let _=(fs.remove_file)(path)
+  match p.front { Some(f) => { let _=(fs.remove_file)(f.streams) }; None => () }
+}

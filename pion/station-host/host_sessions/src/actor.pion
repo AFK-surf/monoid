@@ -1,0 +1,159 @@
+import "station_sys"
+import "host_mesh"
+import "host_upkeep"
+import "base_codec"
+import "host_http"
+import "host_vault"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_store"
+
+fn reply(status : Int, body : String) -> host_http::Reply {
+  host_http::Reply::{status:status,body:body}
+}
+
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None,vault : Option[host_vault::VaultDoor] = None) -> Result[Unit,String] {
+  let engine = match attach(data,admin) {
+    Ok(e) => e
+    Err(e) => { let _ = ready.send(false); return Err(e) }
+  }
+  let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
+  let schedule = JobSchedule::{adopted:Map::new(),next_check:0L,through:-1L}
+  let jobs = open_jobs(w,data,port,db,schedule)
+  let remoting = open_remoting(engine,data,db,jobs,plane,box,admin)
+  let _ = ready.send(true)
+  let (count,grace) = warm_policy(w,data)
+  let rooms = RoomUses::{counts:Mutex::new(Map::new())}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[]}
+  let counter = UsageCounter::new()
+  let started = clock_now_ms(w)
+  let waits = WaitPool::new()
+  scope(w,fn(s : Scope) -> Unit {
+    waits.start(s)
+    spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
+    counter.changed("")
+    match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
+    while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
+      engine.tr.drain()
+      remoting.fire(remote_now())
+      if remoting.notified {
+        remoting.notified = false
+        match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+      }
+      let warm = trim_warm(w,owner)
+      let due = remoting.delay(remote_now())
+      match engine.wait(schedule.delay(jobs,clock_now_ms(w),if due>=0L && (warm<0L || due<warm) { due } else { warm })) {
+        None => ()
+        Some(Sys(id, _)) if id == MESH_WAKE => remoting.drain()
+        Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()
+        Some(Sys(id, bytes)) if id != 1L => {
+          match station_sys::decode_sys_event(bytes) { Some(ev) => { let _ = jobs.handle_sys_event(id,ev,clock_now_ms(w)) }; _ => () }
+        }
+        Some(Sys(_, _)) => match box.receive() {
+          Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
+          Some(Serving) => {
+            remoting.start()
+            match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+          }
+          Some(Http(command,done)) => {
+            owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
+            let r = match command {
+              Mcp(auth,body) => match mcp(w,s,db,jobs,owner,auth,body,plane,upkeep,vault,remoting,waits,done) { Some(r) => r; None => continue }
+              JobUpkeep => {
+                let result = jobs.upkeep(clock_now_ms(w))
+                reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
+              }
+              JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
+              Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err) }
+              Evict(key) => {
+                match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+                match owner.active.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+                reply(200,"{}")
+              }
+              Archive(key) => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => reply(409,e.message) }
+              Open(body) => open_local(w,db,owner,body)
+              Entries(id) => entries(db,id)
+              CloseCard(id,body) => close_card(w,db,id,body)
+              Settings(key,body) => match base_codec::json_parse(body) {
+                Ok(args) => match configure(w,db,key,None,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
+                _ => reply(400,"invalid settings")
+              }
+              Message(id,body) => message(w,db,id,body)
+            }
+            let _ = done.send(r)
+            for key in owner.archived { remoting.archived(key) }
+            owner.archived.clear()
+            if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+          }
+          Some(WarmClosed(key,stamp)) => match owner.warm.get(key) { Some(r) if r.stamp==stamp => { let _ = owner.warm.remove(key) }; _ => () }
+          Some(AccountClosed(id)) => match owner.accounts.get(id) { Some(a) => { a.box.release(w); let _ = owner.accounts.remove(id) }; None => () }
+          Some(Usage(key,turn,generation,info)) => match keep_usage(w,db,owner,key,turn,generation,info) { Err(err) => io_eprintln(w,err.message); _ => () }
+          Some(Fallback(key,turn,text)) => match fallback_reply(w,db,key,turn,text) { Err(e) => io_eprintln(w,e.message); _ => () }
+          Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text) }
+          Some(RuntimeId(key,turn,id)) => match owner.active.get(key) {
+            Some(r) if r.turn == turn => { let _ = engine.store("setRuntimeSessionId",[base_codec::json_str(key),base_codec::json_str(id)]) }
+            _ => ()
+          }
+          Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None) }; _ => () }
+          Some(Written(key,turn)) => match owner.active.get(key) {
+            Some(r) if r.turn==turn => match acknowledge(w,db,key,r) { Err(err) => io_eprintln(w,err.message); _ => { let _=owner.failed_input.remove(key) } }
+            _ => ()
+          }
+          Some(Read(key,turn)) => match owner.active.get(key) { Some(r) if r.turn == turn => { r.unread = false }; _ => () }
+          Some(Declared(key,turn,ch)) => {
+            let row = db.first("SELECT declared FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])
+            // After a progress post, the CLI must reaffirm completion or a request for help.
+            // Its last durable declaration remains available across a restart.
+            let progress = match owner.active.get(key) { Some(r) if r.turn==turn => r.progress_post; _ => false }
+            let ended = match row { Ok(Some(r)) => match text_column(r,"declared") { "" => false; "final" | "block" => !progress; _ => true }; _ => true }
+            let _ = ch.send(ended)
+          }
+          Some(Ended(key,turn,error)) => {
+            match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => continue }
+            match owner.warm.get(key) { Some(r) => r.idle_at = clock_monotonic_us()/1000L; None => () }
+            let run = owner.active[key]
+            run.input.release(w)
+            let _ = owner.active.remove(key)
+            if error == Some("model_unsupported") && switch_unsupported(w,s,engine,db,owner,key,run) {
+              owner.active[key].pending = run.pending
+              continue
+            }
+            match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key,p.newest); _ => () }
+            counter.changed(key)
+            match finish(w,engine,db,key,turn,error) { Err(e) => io_eprintln(w,e); _ => () }
+            match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+          }
+          None => ()
+        }
+        Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
+        Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => { let msg=host_mesh::PlaneMessage::Completion(d.id,d.error,d.json,match d.bytes { Some(b) => Some(b.to_string()); None => None }); let _=p.input.send(move msg) }; None => () }
+        Some(ShellDone(d)) => engine.tr.on_shell_done(d)
+        Some(ev) => engine.app.host.dispatch_event(ev)
+      }
+    }
+    remoting.close()
+    waits.stop()
+    for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].stop) }
+    host_runtime::cancel(stop)
+    counter.wake.close()
+    counter.done.close()
+    jobs.detach_all_for_handover()
+    for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
+    box.stop()
+    while true { match box.receive() { Some(Lease(_,_,_,ch)) => { let _ = ch.send(false) }; Some(Http(_,done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(Declared(_,_,ch)) => { let _ = ch.send(true) }; Some(_) => (); None => break } }
+    for key in owner.active.keys() {
+      match owner.active.get(key) {
+        Some(run) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }
+        None => ()
+      }
+    }
+  })
+  for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
+  for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }
+  let failed = engine.app.host.flags.failed
+  engine.close()
+  if failed { Err("sessions actor failed") } else { Ok(()) }
+}
+
+fn matches_null(v : base_codec::Json) -> Bool { match v { Null => true; _ => false } }

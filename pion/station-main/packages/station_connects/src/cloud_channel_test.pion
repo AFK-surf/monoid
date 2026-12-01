@@ -1,0 +1,103 @@
+// Unit tests for Primitive 3 (Generic Cloud-Channel Connector):
+// - 1:1 `channel:<thread_key>` mapping, inbound parsing/formatting, outbound/ack framing
+// - Bounded outbox retry state machine (permanent errors + max attempts drop, backoff schedule)
+// - Fail-closed active-turn batch metadata check (empty -> None, ambiguous multi-origin -> None)
+
+import "base_codec"
+import "station_common"
+
+fn cc_t_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("cloud_channel_test failed: " + msg) }
+}
+
+fn cc_t_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid test json: " + e)
+  }
+}
+
+test "cloud_channel: session mapping, parsing, framing, and SQLite DDL" {
+  cc_t_assert(cloud_channel_session_key("thread-1") == "channel:thread-1", "session key")
+  cc_t_assert(cloud_channel_thread_key("channel:thread-1") == Some("thread-1"), "thread key")
+  cc_t_assert(cloud_channel_thread_key("chat:abc").is_none(), "non-channel key")
+
+  let raw = cc_t_json(
+    "{\"type\":\"channel_inbound\",\"id\":\"msg-1\",\"workspace_id\":\"ws-1\",\"thread_key\":\"t-alpha\"," +
+    "\"title\":\"Alpha\",\"sender\":\"lin@example.com\",\"text\":\"hello\"," +
+    "\"metadata\":{\"source\":\"im\",\"room\":\"r1\"}," +
+    "\"attachments\":[{\"name\":\"spec.pdf\",\"url\":\"https://files.example.com/spec.pdf\"}]}",
+  )
+  let msg = match parse_channel_inbound(raw) { Ok(m) => m, Err(e) => panic(e) }
+  cc_t_assert(msg.id == "msg-1" && msg.thread_key == "t-alpha" && msg.attachments.length() == 1, "parsed inbound")
+  let formatted = format_cloud_channel_text(msg)
+  cc_t_assert(formatted.contains("hello") && formatted.contains("spec.pdf"), "formatted text")
+
+  // Missing required fields rejected
+  cc_t_assert(parse_channel_inbound(cc_t_json("{\"id\":\"\",\"thread_key\":\"t\",\"text\":\"x\"}")).is_err(), "empty id")
+  cc_t_assert(parse_channel_inbound(cc_t_json("{\"id\":\"m\",\"thread_key\":\"\",\"text\":\"x\"}")).is_err(), "empty thread_key")
+  cc_t_assert(parse_channel_inbound(cc_t_json("{\"id\":\"m\",\"thread_key\":\"t\",\"text\":\"\"}")).is_err(), "empty text")
+
+  let k1 = cloud_channel_session_key("t-alpha")
+  let ack_ok = cc_t_json(encode_channel_inbound_ack("msg-1", true, k1))
+  cc_t_assert(station_common::json_str_field(ack_ok, "type") == Some("channel_inbound_ack"), "ack type")
+  cc_t_assert(station_common::json_bool_field(ack_ok, "ok") == Some(true), "ack ok")
+  cc_t_assert(station_common::json_str_field(ack_ok, "chat_key") == Some("channel:t-alpha"), "ack chat_key")
+
+  let out = cc_t_json(encode_channel_outbound("out-1", "t-alpha", k1, "reply text", msg.metadata))
+  cc_t_assert(station_common::json_str_field(out, "type") == Some("channel_outbound"), "out type")
+  cc_t_assert(station_common::json_str_field(out, "thread_key") == Some("t-alpha"), "out thread_key")
+  cc_t_assert(station_common::json_str_field(out, "text") == Some("reply text"), "out text")
+
+  cc_t_assert(CLOUD_CHANNEL_SCHEMA_SQL.contains("cloud_channel_inbound") && CLOUD_CHANNEL_SCHEMA_SQL.contains("cloud_channel_outbox") && CLOUD_CHANNEL_SCHEMA_SQL.contains("attempts") && CLOUD_CHANNEL_SCHEMA_SQL.contains("next_at"), "sqlite schema ddl")
+  cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS.length() == 5, "migration sqls + drop/create trigger")
+  cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[3].contains("DROP TRIGGER IF EXISTS cloud_channel_outbox_after_entry"), "drop old trigger")
+  cc_t_assert(CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[4].contains("NEW.author_kind = 'agent'") && CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS[4].contains("CAST(NEW.thread AS TEXT) || ':'"), "outbox trigger sql")
+  let built_meta = build_channel_mcp_meta("t-alpha", msg.metadata)
+  cc_t_assert(station_common::json_str_field(built_meta, "thread_key") == Some("t-alpha"), "build_channel_mcp_meta")
+}
+
+test "cloud_channel: outbound ack state machine drops permanent & max-attempt errors, backs off transient" {
+  let ok_ack = match parse_channel_outbound_ack(cc_t_json("{\"type\":\"channel_outbound_ack\",\"id\":\"o-1\",\"ok\":true}")) { Some(a) => a, None => panic("ack") }
+  match cloud_channel_decide_ack(ok_ack, 0, 1000L) { OutboxAckAction::Drop => (), _ => panic("ok=true must drop") }
+
+  // Permanent error code drops immediately (no infinite retry loop!)
+  let perm_ack = match parse_channel_outbound_ack(cc_t_json("{\"type\":\"channel_outbound_ack\",\"id\":\"o-2\",\"ok\":false,\"error\":\"thread_not_found\"}")) { Some(a) => a, None => panic("ack") }
+  match cloud_channel_decide_ack(perm_ack, 0, 1000L) { OutboxAckAction::Drop => (), _ => panic("permanent error must drop") }
+
+  // Explicit retryable=false drops immediately
+  let nr_ack = match parse_channel_outbound_ack(cc_t_json("{\"type\":\"channel_outbound_ack\",\"id\":\"o-3\",\"ok\":false,\"error\":\"custom\",\"retryable\":false}")) { Some(a) => a, None => panic("ack") }
+  match cloud_channel_decide_ack(nr_ack, 0, 1000L) { OutboxAckAction::Drop => (), _ => panic("retryable=false must drop") }
+
+  // Transient error retries with exponential backoff and drops once max attempts reached
+  let tr_ack = match parse_channel_outbound_ack(cc_t_json("{\"type\":\"channel_outbound_ack\",\"id\":\"o-4\",\"ok\":false,\"error\":\"timeout\"}")) { Some(a) => a, None => panic("ack") }
+  match cloud_channel_decide_ack(tr_ack, 0, 1000L) {
+    OutboxAckAction::Retry(n, t) => cc_t_assert(n == 1 && t == 3000L, "attempt 1 -> +2000ms")
+    _ => panic("attempt 1 -> +2000ms")
+  }
+  match cloud_channel_decide_ack(tr_ack, 1, 3000L) {
+    OutboxAckAction::Retry(n, t) => cc_t_assert(n == 2 && t == 11000L, "attempt 2 -> +8000ms")
+    _ => panic("attempt 2 -> +8000ms")
+  }
+  match cloud_channel_decide_ack(tr_ack, 4, 50000L) { OutboxAckAction::Drop => (), _ => panic("attempt 5 must drop") }
+}
+
+test "cloud_channel: fail-closed active-turn batch metadata check" {
+  // Empty batch (only undelivered messages exist) -> None
+  cc_t_assert(cloud_channel_check_batch_meta([]).is_none(), "empty batch -> None")
+
+  let m_a = cc_t_json("{\"source_message_id\":\"m-a\",\"trusted_origin\":\"feishu:u1\"}")
+  let m_b = cc_t_json("{\"source_message_id\":\"m-b\",\"trusted_origin\":\"feishu:u2\"}")
+
+  // Single delivered message -> Some(m_a)
+  match cloud_channel_check_batch_meta([m_a]) {
+    Some(m) => cc_t_assert(station_common::json_str_field(m, "source_message_id") == Some("m-a"), "single delivered returns A")
+    None => panic("expected Some(A)")
+  }
+
+  // Ambiguous multi-origin batch [A, B] -> None (fail-closed, never attributes B to A!)
+  cc_t_assert(cloud_channel_check_batch_meta([m_a, m_b]).is_none(), "ambiguous multi-source batch fails closed")
+
+  // Identical duplicate origin [A, A] -> Some(A)
+  cc_t_assert(cloud_channel_check_batch_meta([m_a, m_a]).is_some(), "same-origin batch allowed")
+}

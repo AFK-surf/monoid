@@ -23,6 +23,8 @@ priv struct SigninChoiceKey {
 let signin_ask_none : SignInAsk = {
   id: "",
   site: "",
+  origin: "",
+  farview: true,
   reason: "",
   screen: "",
   status: "",
@@ -51,7 +53,7 @@ fn signin_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core
     v,
     fn() { signin_over(ask()) },
     ask,
-    fn(_) { @sf.ask_card_room.then(ask_card_under_head) },
+    fn(_) { @sf.ask_card_room_most.then(ask_card_under_head) },
     fn(r, open_ask) { signin_card_node(r, here, core, open_ask, fn() { m().card }) },
     fn(p) {
       @settings.ask_outcome_node(
@@ -78,12 +80,15 @@ fn signin_card_node(
   ask : () -> SignInAsk,
   card : () -> Card?,
 ) -> Unit {
-  @sf.ask_card_node(v, fn(k) {
+  // (the two-zone liquid glass card every ask has, a vault's: what is asked over a hairline, its answer under it,
+  // vault_card_node)
+  @sf.ask_glass_card_node(v, fn(k) {
     let answers = fn() { core is Some(_) && mine_to_node(here, card().map(fn(c) { c.assignee }).unwrap_or("")) }
     let who = fn() { card().bind(fn(c) { c.assignee_text }).unwrap_or("") }
     let can_cancel = fn() { answers() && ask().status != "done" }
     k.box(fn(what) {
       @sf.style_node(what, fn() { @sf.ask_what })
+      what.padding(Is((@sf.card_pad, signin_head_top, @sf.card_pad, signin_head_bottom))) |> ignore
       what.box(fn(head) {
         @sf.style_node(head, fn() { signin_head })
         head.box(fn(t) {
@@ -121,11 +126,25 @@ fn signin_card_node(
     })
     |> ignore
     k.show(fn() { answers() || who() != "" }, fn(s) {
-      s.pick(answers, fn(p, yes) {
-        match (yes, core) {
-          (true, Some(core)) => signin_foot_node(p, core, here.station, ask)
-          _ => @sf.words_node(p, who, fn() { @sf.ask_note }) |> ignore
-        }
+      @settings.ask_tray_node(s, fn(tray) {
+        // (the foot's buttons reach out to the card's corners from card_pad in, as on the card of words they were
+        // made for: the tray's room made up to that)
+        tray.box(fn(foot) {
+          foot
+          .width_share(Is(1.0))
+          .padding(By(fn() {
+            let more = @sf.card_pad - @sf.card_foot_in(@sf.button_height())
+            (more, 0.0, more, more)
+          }))
+          |> ignore
+          foot.pick(answers, fn(p, yes) {
+            match (yes, core) {
+              (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask)
+              _ => @sf.words_node(p, who, fn() { @sf.ask_note }) |> ignore
+            }
+          })
+        })
+        |> ignore
       })
     })
   })
@@ -146,14 +165,15 @@ priv enum SignInButtons {
   Person
   /// the password manager's logins of the site to pick from
   Choosing
-  /// waiting: the password manager (where there is one here), on the screen, and whether to keep it
-  Asking(Bool)
+  /// waiting: the password manager (where there is one here), the Bitwarden plugin (where it is on and connected), on
+  /// the screen, and whether to keep it
+  Asking(Bool, Bool)
 }
 
 ///|
 /// What is answered at the card's foot now (signin_foot's, as nodes) in `v`: a line saying how it goes, a code's field
 /// where the page asks one, and its buttons. Answered with `core` on `station`'s chat's tab.
-fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask : () -> SignInAsk) -> Unit {
+fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, session : String, ask : () -> SignInAsk) -> Unit {
   let id = fn() { ask().id }
   let step = fn() { signin_steps.get(id()).unwrap_or("") }
   let now = fn() { @signals.untracked(ask) }
@@ -219,13 +239,21 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
         @sf.t(if signin_saving.get(a.save) == Some("failed") { "android-misc.signin.saveFailedShort" } else { "android-misc.signin.saving" })
       "left" => @sf.t("android-misc.signin.left")
       "filling" => ""
-      "code" => @sf.t("android-misc.signin.code", args=[("site", a.site)])
+      "code" => {
+        let target = if a.origin != "" && signin_bitwarden_used.get(a.id) == Some(true) { a.origin } else { a.site }
+        @sf.t("android-misc.signin.code", args=[("site", target)])
+      }
       "person" => signin_person_words(a)
       _ =>
         match step() {
           "said" => signin_notes.get(a.id).unwrap_or("")
           "auto" => @sf.t("android-misc.screen.fill.autoPick", args=[("host", a.site)])
-          "choosing" => @sf.t("android-misc.screen.fill.pick", args=[("host", a.site)])
+          "choosing" =>
+            match signin_bitwarden_to.get(a.id) {
+              Some(to) => @sf.t("android-misc.signin.bitwardenPick", args=[("host", a.origin), ("station", to)])
+              None => @sf.t("android-misc.screen.fill.pick", args=[("host", a.site)])
+            }
+          "bitwarden" => @sf.t("android-misc.signin.bitwardenAsking")
           // (1Password can take a while, a request of its to its servers slow: what it waits for said, and the
           // screen still there to sign in on instead)
           "listing" | "getting" | "otp" => @sf.t("android-misc.screen.fill.asking")
@@ -243,7 +271,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
         if step() == "choosing" {
           Choosing
         } else {
-          SignInButtons::Asking(signin_manager())
+          SignInButtons::Asking(signin_manager(), signin_bitwarden_on(core, station, ask()))
         }
     }
   }
@@ -351,12 +379,12 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
                   sending,
                   fn() { field.composed_said().trim(chars=" ").to_owned() == "" || busy_end() },
                 ),
-                button(fn() { @sf.t("android-misc.signin.openScreen") }, screen, Plain, never, denying),
+                button(fn() { @sf.t("android-misc.signin.openScreen") }, screen, Ghost, never, denying),
               ]
             Person =>
               [
                 button(fn() { @sf.t("android-misc.signin.openScreen") }, screen, Primary, never, denying),
-                button(fn() { @sf.t("android-misc.signin.doneSelf") }, fn() { signin_self(core, station, now(), true) }, Plain, never, denying),
+                button(fn() { @sf.t("android-misc.signin.doneSelf") }, fn() { signin_self(core, station, now(), true) }, Ghost, never, denying),
               ]
             Choosing =>
               [
@@ -366,46 +394,65 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
                     signin_stop(now().id)
                     signin_self(core, station, now(), false)
                   },
-                  Plain,
+                  Ghost,
                   never,
                   busy_end,
                 ),
               ]
-            Asking(manager) => {
+            Asking(manager, bitwarden) => {
               let asking = fn() {
                 match step() {
                   "listing" | "getting" | "otp" | "sending" => true
                   _ => false
                 }
               }
+              let asking_bitwarden = fn() { step() == "bitwarden" }
+              let out : Array[(@view.View, Bool) -> Unit] = []
+              // (Bitwarden first where it is on: the plugin the person set up here; the others beside it)
+              if bitwarden {
+                out.push(
+                  button(
+                    fn() { @sf.t("android-misc.signin.withBitwarden") },
+                    fn() { signin_bitwarden(core, station, session, now()) },
+                    Primary,
+                    asking_bitwarden,
+                    fn() { asking() || asking_bitwarden() || denying() },
+                  ),
+                )
+              }
               if manager {
-                [
+                out.push(
                   button(
                     fn() { @sf.t(if @hostapi.passwords() { "android-misc.signin.withOp" } else { "android-misc.signin.withAuto" }) },
                     fn() { signin_start(core, station, now()) },
-                    Primary,
+                    if bitwarden { Ghost } else { Primary },
                     asking,
-                    fn() { asking() || denying() },
+                    fn() { asking() || asking_bitwarden() || denying() },
                   ),
-                  // (while 1Password is asked too: it is let go of then)
+                )
+              }
+              if manager || bitwarden {
+                // (while 1Password is asked too: it is let go of then)
+                out.push(
                   button(
                     fn() { @sf.t("android-misc.signin.onScreen") },
                     fn() {
                       signin_stop(now().id)
                       signin_self(core, station, now(), false)
                     },
-                    Plain,
+                    Ghost,
                     never,
                     busy_end,
                   ),
-                ]
+                )
               } else {
-                [button(fn() { @sf.t("android-misc.signin.onScreen") }, fn() { signin_self(core, station, now(), false) }, Primary, never, denying)]
+                out.push(button(fn() { @sf.t("android-misc.signin.onScreen") }, fn() { signin_self(core, station, now(), false) }, Primary, never, denying))
               }
+              out
             }
           }
           let has_keep = match kind {
-            Choosing | Asking(_) => true
+            Choosing | Asking(_, _) => true
             _ => false
           }
           if !has_keep {
@@ -418,8 +465,8 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
             |> ignore
           } else {
             // (the first that has the room whole: keep_chooser across from the buttons at the card's end corner,
-            // concentric with it as phone_ask_node and vault_ask_node do; else on its own line over the buttons, with
-            // two pills filling the bottom width cleanly across both foot corners, or stacked when even tighter)
+            // concentric with it as phone_ask_node and vault_ask_node do; else on its own line over the buttons. Only
+            // the first button is solid, the rest plain words, as a rig's 拒绝: rig_ask_node)
             col.box(fn(r) {
               r.width_share(Is(1.0)).row(Is(true)).one_of(Is(true)) |> ignore
               r.box(fn(f) {
@@ -435,31 +482,6 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
                 keep_chooser(f)
               })
               |> ignore
-              if parts.length() == 2 {
-                r.box(fn(w) {
-                  // Let one_of measure both buttons before it chooses this row.
-                  w.box(fn(o) {
-                    @sf.style_node(o, fn() { signin_over_keep_plain })
-                    keep_over_chooser(o)
-                  })
-                  |> ignore
-                  w.box(fn(f) {
-                    @sf.style_node(f, fn() { @sf.ask_foot.then(@sf.foot_reach(@sf.button_height())).then(signin_foot_fill) })
-                    f.box(fn(cell) {
-                      cell.grow(Is(1.0)) |> ignore
-                      (parts[0])(cell, true)
-                    })
-                    |> ignore
-                    f.box(fn(cell) {
-                      cell.grow(Is(1.0)) |> ignore
-                      (parts[1])(cell, true)
-                    })
-                    |> ignore
-                  })
-                  |> ignore
-                })
-                |> ignore
-              }
               r.box(fn(w) {
                 w.width_share(Is(1.0)) |> ignore
                 w.box(fn(o) {
@@ -468,6 +490,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ask
                 })
                 |> ignore
                 @sf.ask_buttons_node(w, fn(f) {
+                  f.lies_along(Is(Between)) |> ignore
                   for part in parts {
                     part(f, false)
                   }
@@ -505,9 +528,19 @@ let signin_cancel_side : Double = 28.0
 let signin_cancel_off : Double = @ui.capsule_in(@sf.card_corner, signin_cancel_side) - @sf.card_pad
 
 ///|
+/// The asked zone's room over and under it (a vault card's: vault_asked_node), its sides card_pad.
+let signin_head_top : Double = 18.0
+
+///|
+let signin_head_bottom : Double = 12.0
+
+///|
+let signin_cancel_top : Double = @ui.capsule_in(@sf.card_corner, signin_cancel_side) - signin_head_top
+
+///|
 // kept across runs: a value (no field of it changes)
 let signin_cancel_style : @ui.Style = @ui.css("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(
-  @ui.style(mt=@sf.room_of(signin_cancel_off), mr=@sf.room_of(signin_cancel_off)),
+  @ui.style(mt=@sf.room_of(signin_cancel_top), mr=@sf.room_of(signin_cancel_off)),
 )
 
 ///|
@@ -536,10 +569,6 @@ fn signin_cancel_node(
   })
   @sf.tip_node(tips, box, label) |> ignore
 }
-
-///|
-// kept across runs: a value (no field of it changes)
-let signin_foot_fill : @ui.Style = @ui.css("w=Full")
 
 ///|
 /// The keep chooser above the buttons on a narrow card: its label aligned directly with the card's title (offset left by

@@ -1,12 +1,14 @@
 import "http1"
+import "json"
 import "host_runtime"
 import "net"
 
 pub struct Publication { pub name : String; pub data : String }
 pub enum Door { Admin; Agents; LocalStatus }
-enum Source { Listen; Client(Int); Inbox }
+enum Source { Listen; Client(Int); Inbox; Answers }
 
 struct Client {
+  mut live : Option[String]
   mut buf : StringBuilder
   mut body : Option[Body]
   mut stream_close : Option[() -> Unit]
@@ -18,6 +20,8 @@ struct Client {
   mut offset : Int
   mut read_eof : Bool
   mut answered : Bool
+  // The request a `Later` handler holds open (its serial), 0 when none.
+  mut held : Int64
 }
 
 fn reply(c : Client, status : String, body : String) -> Unit {
@@ -28,7 +32,7 @@ fn reply(c : Client, status : String, body : String) -> Unit {
 fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : History, status : () -> String) -> Unit {
   if port > 0 && !allowed(req, port) { reply(c, "403 Forbidden", "local requests only\n"); return }
   let target = request(req)
-  let methods = match routes.paths.get(target.path) {
+  let methods = match routes.lookup(target.path) {
     Some(m) => m
     None => { reply(c,"404 Not Found","unknown path\n"); return }
   }
@@ -37,7 +41,14 @@ fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : His
     Some(Handle(f)) => begin_body(c,req,f(target))
     Some(Health) => reply(c, "200 OK", "ok\n")
     Some(Status) => reply(c, "200 OK", status())
-    Some(Events) => {
+    Some(Events) | Some(SessionEvents) => {
+      match methods.get(req.method) {
+        Some(SessionEvents) => {
+          c.live = target.params.get("live")
+          if c.live.is_none() { reply(c,"400 Bad Request","missing live session"); return }
+        }
+        _ => ()
+      }
       c.answered = true
       c.streaming = true
       c.cursor = h.cursor(req.header("last-event-id"))
@@ -48,6 +59,8 @@ fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : His
 
 struct Server {
   reactor : host_runtime::Reactor[Source]
+  answers : host_runtime::Mailbox[Answered]
+  mut serial : Int64
   clients : Map[Int, Client]
   routes : Routes
   history : History
@@ -73,6 +86,13 @@ fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
       match self.history.next(c.cursor) {
         None => break
         Some(e) => {
+          match c.live {
+            Some(key) => {
+              let session = match json::parse(e.data) { Ok(j) => match json::obj_get(j,"session") { Some(JStr(s)) => s; _ => "" }; _ => "" }
+              if e.name != "live" || session != key { c.cursor = e.seq; continue }
+            }
+            None => ()
+          }
           if !c.out.enqueue(frame(e).unwrap_or("")) { break }
           c.cursor = e.seq
         }
@@ -90,10 +110,11 @@ fn Server::client_ready(self : Server, w : World, fd : Int, mask : Int, status :
     let buf = StringBuilder()
     let n = tcp_read_nb(w, fd, buf, 4096)
     if n == 0 { c.read_eof = true }
-    if (n == 0 && !c.answered) || (n < 0 && n != net::IO_AGAIN) || (c.answered && n > 0) { self.drop_client(w, fd); return }
+    if (n == 0 && !c.answered) || (n < 0 && n != net::IO_AGAIN) || ((c.answered || c.held != 0L) && n > 0) { self.drop_client(w, fd); return }
     if n > 0 {
       if c.body.is_some() {
-        if !consume(c,buf.to_string().to_bytes()) { self.drop_client(w,fd); return }
+        self.serial = self.serial + 1L
+        if !consume(c,buf.to_string().to_bytes(),self.answers,self.serial) { self.drop_client(w,fd); return }
       } else {
         c.buf.write_string(buf.to_string())
         let raw = c.buf.to_string()
@@ -102,7 +123,8 @@ fn Server::client_ready(self : Server, w : World, fd : Int, mask : Int, status :
             if used > 16384 { reply(c,"431 Request Header Fields Too Large","") } else {
               c.buf = StringBuilder()
               answer(c,req,self.port,self.routes,self.history,status)
-              if !consume(c,raw.slice(used,raw.length()).to_bytes()) { self.drop_client(w,fd); return }
+              self.serial = self.serial + 1L
+              if !consume(c,raw.slice(used,raw.length()).to_bytes(),self.answers,self.serial) { self.drop_client(w,fd); return }
             }
           }
           Ok(Partial) => if raw.length() >= 16384 { reply(c,"431 Request Header Fields Too Large","") }
@@ -121,17 +143,30 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
     tcp_close(w, fd)
     return
   }
-  self.clients.set(fd, Client::{body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false, response: "", offset: 0, read_eof: false})
+  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L})
+}
+
+// Replies given later: each to its client if it is still there, waiting for that request.
+fn Server::answered(self : Server, w : World) -> Unit {
+  while true {
+    match self.answers.try_recv() {
+      Ok(Some(a)) => match self.clients.get(a.client) {
+        Some(c) if c.held == a.serial => { c.held = 0L; reply(c,a.reply.status.to_string(),a.reply.body); self.update(w, a.client, c) }
+        _ => ()
+      }
+      _ => break
+    }
+  }
 }
 
 fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
-  if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
+  if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) || !self.reactor.add(w, self.answers.fd, Answers, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
   let _ = ready.send(true)
   while true {
     let mut timeout = -1
     for fd in self.clients.keys() {
       let c = self.clients[fd]
-      if !c.streaming && c.stream_close.is_none() {
+      if !c.streaming && c.stream_close.is_none() && c.held == 0L {
         let left = ((c.deadline - clock_monotonic_us()) / 1000L).to_int()
         if left <= 0 { self.drop_client(w, fd) } else if timeout < 0 || left < timeout { timeout = left }
       }
@@ -142,6 +177,8 @@ fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::M
         Timeout => ()
         Source(Listen, _) => self.accept(w, listener)
         Source(Client(fd), mask) => self.client_ready(w, fd, mask, status)
+        // Replies given later: each to its client if it is still there, waiting for that request.
+        Source(Answers, _) => self.answered(w)
         Source(Inbox, _) => match inbox.receive() {
           None => return Ok(())
           Some(p) => {
@@ -195,10 +232,14 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   }
   let opened : Result[host_runtime::Reactor[Source], String] = host_runtime::Reactor::open(w, token)
   let reactor = match opened { Ok(r) => r; Err(e) => { let _ = ready.send(false); return Err(e) } }
-  let s = Server::{ reactor: reactor, clients: Map::new(), routes: routes, history: history, port: port }
+  let opened_answers : Result[host_runtime::Mailbox[Answered], String] = host_runtime::Mailbox::new(256)
+  let answers = match opened_answers { Ok(b) => b; Err(e) => { reactor.close(w); let _ = ready.send(false); return Err(e) } }
+  let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port }
   let result = s.run(w, listener, inbox, status, ready)
   for fd in s.clients.keys() { s.drop_client(w, fd) }
+  answers.stop()
   reactor.close(w)
+  answers.release(w)
   match (result, carry) {
     (Ok(_), Some(path)) => fs_write_atomic_bytes(path, history.snapshot().to_bytes())
     _ => result

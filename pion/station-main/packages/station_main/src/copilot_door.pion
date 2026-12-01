@@ -134,8 +134,7 @@ fn copilot_source(ctx : DaemonCtx, core : station_whole::WholeCore, key : String
     if id == "" || !station_mesh::CloudRoster::has_peer(membership, host) ||
     json_str_field(p, "runtime") != "copilot" || json_str_field(access, "kind") != "subscription" ||
     !json_bool_field(p, "enabled", true) || !json_bool_field(share, "borrowed") ||
-    !copilot_list_has(base_codec::json_get(share, "workspaces"), ws) ||
-    (ws != core.config.home_workspace && copilot_list_has(base_codec::json_get(p, "withheld"), ws)) { return None }
+    !copilot_list_has(base_codec::json_get(share, "workspaces"), ws) { return None }
     let state = copilot_json_file(fs.read_file, dir + "/share/state.json")
     let borrowed = match base_codec::json_get(state, "borrowed") { Some(b) => b, None => return None }
     let had = match base_codec::json_get(borrowed, id) { Some(h) => h, None => return None }
