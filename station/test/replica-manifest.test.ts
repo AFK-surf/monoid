@@ -440,12 +440,12 @@ test("5. S3Place reads transcriptManifest head, protects root+leaves+chunks in h
 
 test("6. handOver / holdsAll / holdsAllLogical reject partial for full and accept inline vs manifest logical equivalence", async () => {
   const origin = sid("a");
-  const c1 = hex64("1a", "1");
-  const c2 = hex64("2b", "2");
-  const fChat = hex64("3c", "3");
+  const c1 = sha256("c1");
+  const c2 = sha256("c2");
+  const fChat = sha256("chat");
   const enc = encodeTranscriptManifest({ [c1]: 11, [c2]: 22 });
-  const leaf1 = enc.buckets["1a"]!;
-  const leaf2 = enc.buckets["2b"]!;
+  const leaf1 = enc.buckets[c1.slice(0, 2)]!;
+  const leaf2 = enc.buckets[c2.slice(0, 2)]!;
 
   const fullInline = makeHead({ origin, files: { [fChat]: 5 }, transcriptFiles: { [c1]: 11, [c2]: 22 } });
   const partialHeadObj = makeHead({ origin, files: { [fChat]: 5 }, transcriptFiles: { [c1]: 11 }, partial: true });
@@ -1018,7 +1018,7 @@ test("14. R1: handOver and holdsAll/holdsAllLogical verify actual on-disk Holdin
   const gen = "100-aaaaaaaa";
   const b1 = "0000000001-0000000001-11111111.ndjson.zst";
   const b2 = "0000000002-0000000002-22222222.ndjson.zst";
-  const c1 = hex64("11", "1");
+  const c1 = sha256("c1");
   const enc = encodeTranscriptManifest({ [c1]: 10 });
 
   await fromPlace.put(HOME, origin, gen, "batch", b1, Buffer.from("b1"));
@@ -1325,9 +1325,9 @@ test("19. R2: same-to conflicting full heads do not overwrite destination + dual
   const origin = sid("a");
   const gen = "100-aaaaaaaa";
   const batch = "0000000001-0000000001-11111111.ndjson.zst";
-  const cMine = hex64("11", "1");
-  const cTheirs = hex64("22", "2");
-  const cInline = hex64("33", "3");
+  const cMine = sha256("mine");
+  const cTheirs = sha256("theirs");
+  const cInline = sha256("inline");
 
   // 19a. Conflicting full heads at same `to=2` (each has a unique chunk) -> handOver must NOT overwrite destination and returns false
   const fromA = new FolderPlace(dataDir("d72a-r2-conflict-from"));
@@ -1640,9 +1640,9 @@ test("25. R4: same-to partial <-> full bidirectional superset check rejects conf
   const origin = sid("a");
   const gen = "100-aaaaaaaa";
   const batch = "0000000001-0000000001-11111111.ndjson.zst";
-  const cCommon = hex64("11", "1");
-  const cUniquePartial = hex64("22", "2");
-  const cUniqueFull = hex64("33", "3");
+  const cCommon = sha256("cm");
+  const cUniquePartial = sha256("up");
+  const cUniqueFull = sha256("uf");
 
   // 25a. Source partial (has cUniquePartial) -> destination full (lacks cUniquePartial): MUST return false & preserve source!
   const fromPartial = new FolderPlace(dataDir("d72a-r4-p2f-from"));
@@ -1756,9 +1756,9 @@ test("26. R6: FolderPlace.put('head') fails closed on stat/readAll/corrupt exist
   const origin = sid("a");
   const gen = "100-aaaaaaaa";
   const batch = "0000000001-0000000001-11111111.ndjson.zst";
-  const cCommon = hex64("11", "1");
-  const cUniquePartial = hex64("22", "2");
-  const cUniqueFull = hex64("33", "3");
+  const cCommon = sha256("cm");
+  const cUniquePartial = sha256("up");
+  const cUniqueFull = sha256("uf");
 
   // 26a. Existing head on disk, cold-cache FolderPlace: stat EIO, readAll EIO, and corrupted head.json MUST reject put('head') and preserve original bytes!
   const rootA = dataDir("d72a-r6-failclosed");
@@ -2069,9 +2069,9 @@ test("27. R7: warm-cached FolderPlace.put('head') re-verifies existing manifest 
   };
   const s3Toggle1 = new S3Place(toggleTarget);
   const genOld = "090-aaaaaaaa";
-  const fChat = hex64("aa", "a");
-  const cOldGenTr = hex64("bb", "b");
-  const cCurOnlyTr = hex64("cc", "c");
+  const fChat = sha256("chat");
+  const cOldGenTr = sha256("old");
+  const cCurOnlyTr = sha256("cur");
   await s3Toggle1.put(HOME, origin, genOld, "batch", batch, Buffer.from("b"));
   await s3Toggle1.putFile(HOME, origin, cOldGenTr, Buffer.from("old"));
   const oldGenHead = makeHead({ origin, gen: genOld, batches: [batch], transcriptFiles: { [cOldGenTr]: 3 }, to: 1, made: 1000 });

@@ -592,32 +592,45 @@ export function place(dataDir: string, indexPath: string, from: string, made: st
   // (what is there that is this placing's own already, made or put aside before: replaced, not put aside again)
   const ours = new Set<string>();
   for (const at of [made, aside === null ? null : join(aside, "list.txt")]) {
-    if (at !== null && existsSync(at)) for (const line of linesOf(at)) if (line !== "") ours.add(line.split("\t")[0]!);
+    if (at !== null && existsSync(at)) {
+      for (const line of linesOf(at)) {
+        if (line === "") continue;
+        try {
+          const v = JSON.parse(line);
+          if (v !== null && typeof v === "object" && typeof v.path === "string") ours.add(v.path);
+        } catch {}
+      }
+    }
   }
   const known = new Map<string, string>();
-  if (placed !== null && existsSync(placed)) for (const line of linesOf(placed)) {
-    const tab = line.indexOf("\t");
-    if (tab > 0) known.set(line.slice(0, tab), line.slice(tab + 1));
+  if (placed !== null && existsSync(placed)) {
+    for (const line of linesOf(placed)) {
+      if (line === "") continue;
+      try {
+        const v = JSON.parse(line);
+        if (v !== null && typeof v === "object" && typeof v.path === "string" && typeof v.same === "string") known.set(v.path, v.same);
+      } catch {}
+    }
   }
   const placedFd = placed === null ? null : openSync(placed, "a");
   const same = (_path: string, f: { hash: string; size: number; mtimeMs: number }) => `${f.hash}\t${f.size}\t${Math.trunc(f.mtimeMs)}`;
   const seen = {
     before: (path: string, f: { hash: string; size: number; mtimeMs: number }) => known.get(path) === same(path, f),
     now: (path: string, f: { hash: string; size: number; mtimeMs: number }) => {
-      if (placedFd !== null && known.get(path) !== same(path, f)) writeSync(placedFd, `${path}\t${same(path, f)}\n`);
+      if (placedFd !== null && known.get(path) !== same(path, f)) writeSync(placedFd, `${JSON.stringify({ path, same: same(path, f) })}\n`);
     },
   };
   const madeFd = made === null ? null : openSync(made, "a");
   const fresh = (path: string) => {
     ours.add(path);
-    if (madeFd !== null) writeSync(madeFd, `${path}\n`);
+    if (madeFd !== null) writeSync(madeFd, `${JSON.stringify({ path })}\n`);
   };
   const away = (path: string) => {
     if (aside === null || ours.has(path)) return void rmSync(path, { recursive: true, force: true });
     mkdirSync(aside, { recursive: true });
     const name = `${createHash("sha256").update(path).digest("hex").slice(0, 32)}-${randomBytes(4).toString("hex")}`;
     renameSync(path, join(aside, name));
-    appendFileSync(join(aside, "list.txt"), `${path}\t${name}\n`);
+    appendFileSync(join(aside, "list.txt"), `${JSON.stringify({ path, name })}\n`);
     ours.add(path);
   };
   try {
@@ -706,7 +719,7 @@ function placeAll(index: CarryIndex, dataDir: string, from: string, fresh: (path
       mkdirSync(dirname(path), { recursive: true });
       const tmp = `${path}.${randomBytes(4).toString("hex")}.carrying`;
       putFile(blob, tmp);
-      chmodSync(tmp, f.mode);
+      chmodSync(tmp, f.mode & 0o777);
       utimesSync(tmp, f.mtimeMs / 1000, f.mtimeMs / 1000);
       if (there !== null) away(path);
       renameSync(tmp, path);
@@ -725,14 +738,6 @@ function placeAll(index: CarryIndex, dataDir: string, from: string, fresh: (path
 /// bytes on APFS (measured 2026-11-14: a station's disk filled as a retirement's 55 GB were placed), so no clone is
 /// asked for.
 export function putFile(blob: string, tmp: string): void {
-  if (lstatSync(blob).nlink === 1) {
-    try {
-      linkSync(blob, tmp);
-      return;
-    } catch (e) {
-      if (!["EXDEV", "EPERM", "ENOTSUP", "EMLINK", "ENOSYS"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
-    }
-  }
   copyFileSync(blob, tmp);
 }
 

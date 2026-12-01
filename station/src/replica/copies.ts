@@ -3,7 +3,7 @@
 // that keep this one's copies, the copies this station keeps of others handed over where they are not its to keep any
 // more, and a lost station's copy brought back into a new one (restore.ts). Nothing here reads stillfail.db; what it does
 // on this thread is a few messages per change and the files' bytes passed to the mesh as they are read.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import { log } from "../ops/log.ts";
 import { type Fibers, wall } from "../ops/fibers.ts";
 import type { StoreChange } from "../store/rows.ts";
 import { type Places, type Told, nothingTold } from "./export.ts";
-import { GEN, type Head, STATION, VERSION, WORKSPACE, genMade } from "./format.ts";
+import { BATCH, GEN, HASH, type Head, STATION, VERSION, WORKSPACE, asHead, genMade } from "./format.ts";
 import { loadLocalTranscriptFiles, loadTranscriptManifest, readStreamBounded } from "./manifest.ts";
 import { FolderPlace, type Held, type Known, type Levelled, type Place, handOver, holdsAllLogical, level } from "./places.ts";
 import { type Ask, COPIES, MOST, PeerPlace, keepers, ranked, serve } from "./peers.ts";
@@ -1753,6 +1753,9 @@ export class Copies {
     if (head === undefined) throw new Error("no copy of this workspace's chats");
     const done = await level(new PeerPlace(peer, this.#ask), ws, this.#own(head));
     if (done.behind) throw new Error("that station keeps more of this station's chats than it has");
+    if (done.missing > 0) {
+      throw new Error(`retired copy incomplete: ${done.missing} file${done.missing === 1 ? "" : "s"} missing or changed while sending`);
+    }
     return head.gen;
   }
 
@@ -1815,20 +1818,57 @@ export class Copies {
       held = await place.held(ws, origin);
       stream = (g, name) => place.read(ws, origin, g, name);
     }
+    const writeAll = async (f: Awaited<ReturnType<typeof open>>, piece: Buffer) => {
+      let off = 0;
+      while (off < piece.length) {
+        const { bytesWritten } = await f.write(piece, off, piece.length - off);
+        if (bytesWritten <= 0) throw new Error("short write while saving restored replica object");
+        off += bytesWritten;
+      }
+    };
+    class FileSha256Mismatch extends Error {}
     const save = async (path: string, g: string | null, name: string) => {
+      let expectedPrefix: string | null = null;
+      if (g === null) {
+        if (!HASH.test(name)) throw new Error(`unsafe restored file hash: ${name}`);
+      } else {
+        const m = /^(\d{10})-(\d{10})-([0-9a-f]{8})\.ndjson\.zst$/.exec(name);
+        if (m === null || !BATCH.test(name)) throw new Error(`unsafe restored batch name: ${name}`);
+        expectedPrefix = m[3]!;
+      }
+      const hash = createHash("sha256");
       const f = await open(`${path}.part`, "w");
       try {
-        for await (const piece of await stream(g, name)) await f.write(piece);
+        for await (const piece of await stream(g, name)) {
+          hash.update(piece);
+          await writeAll(f, piece);
+        }
         await f.sync();
-      } finally {
-        await f.close();
+      } catch (e) {
+        await f.close().catch(() => {});
+        await rm(`${path}.part`, { force: true }).catch(() => {});
+        throw e;
+      }
+      await f.close();
+      const actual = hash.digest("hex");
+      if (g === null) {
+        if (actual !== name) {
+          await rm(`${path}.part`, { force: true }).catch(() => {});
+          throw new FileSha256Mismatch(`restored file sha256 mismatch for ${name}: got ${actual}`);
+        }
+      } else if (expectedPrefix !== null && !actual.startsWith(expectedPrefix)) {
+        await rm(`${path}.part`, { force: true }).catch(() => {});
+        throw new Error(`restored batch sha256 prefix mismatch for ${name}: got ${actual.slice(0, 8)}`);
       }
       await rename(`${path}.part`, path);
     };
+    if (!GEN.test(gen)) throw new Gone("that copy is not kept there");
     const holding = held.gens.find((g) => g.gen === gen);
-    if (holding?.head == null) throw new Gone("that copy is not kept there");
-    const head = holding.head;
-    const heldFiles = new Set(held.files);
+    const head = asHead(holding?.head);
+    if (head === null || head.workspace !== ws || head.origin !== origin || head.gen !== gen) {
+      throw new Gone("that copy is not kept there");
+    }
+    const heldFiles = new Set(held.files.filter((h) => HASH.test(h)));
     const dir = copyDir(this.#d.data);
     await rm(dir, { recursive: true, force: true });
     await mkdir(join(dir, gen, "log"), { recursive: true });
@@ -1839,6 +1879,7 @@ export class Copies {
     if (head.transcriptManifest !== undefined) {
       const manifestBlobs = new Map<string, Buffer>();
       const readManifestBlob = async (hash: string, maxBytes: number): Promise<Buffer | null> => {
+        if (!HASH.test(hash)) throw new Error(`unsafe manifest blob hash: ${hash}`);
         let s: AsyncIterable<Buffer>;
         try {
           s = await stream(null, hash);
@@ -1857,10 +1898,11 @@ export class Copies {
       const resolved = await loadTranscriptManifest(head.transcriptManifest, readManifestBlob);
       transcriptMap = resolved.files;
       for (const [hash, buf] of manifestBlobs) {
+        if (!HASH.test(hash)) throw new Error(`unsafe manifest blob hash: ${hash}`);
         const target = join(dir, "files", hash);
         const f = await open(`${target}.part`, "w");
         try {
-          await f.write(buf);
+          await writeAll(f, buf);
           await f.sync();
         } finally {
           await f.close();
@@ -1871,9 +1913,16 @@ export class Copies {
       transcriptMap = head.transcriptFiles;
     }
     const chatWanted = new Set(Object.keys(head.files));
+    for (const h of chatWanted) {
+      if (!HASH.test(h)) throw new Error(`unsafe restored file hash in head.files: ${h}`);
+    }
     const transcriptWanted: string[] = [];
     for (const h of Object.keys(transcriptMap ?? {})) {
+      if (!HASH.test(h)) throw new Error(`unsafe restored transcript hash: ${h}`);
       if (!chatWanted.has(h) && heldFiles.has(h)) transcriptWanted.push(h);
+    }
+    for (const b of head.batches) {
+      if (!BATCH.test(b)) throw new Error(`unsafe restored batch name in head.batches: ${b}`);
     }
     r.name = head.name;
     r.total = head.batches.length + chatWanted.size + transcriptWanted.length;
@@ -1883,22 +1932,31 @@ export class Copies {
       r.done++;
       this.#changed(TELL_RESTORE_MS);
     }
+    const isSkippableRestoreFile = (e: unknown) =>
+      e instanceof FileSha256Mismatch ||
+      isEnoent(e) ||
+      (e instanceof S3HttpError && e.status === 404) ||
+      (e instanceof Refused && /not kept here/i.test(e.message));
     for (const hash of chatWanted) {
-      await save(join(dir, "files", hash), null, hash);
+      try {
+        await save(join(dir, "files", hash), null, hash);
+      } catch (e) {
+        if (isSkippableRestoreFile(e)) {
+          log.warn("replica", "skipping missing/mismatched restored chat file", { hash, error: (e as Error).message });
+        } else {
+          throw e;
+        }
+      }
       r.done++;
       this.#changed(TELL_RESTORE_MS);
     }
-    // Chat-first fault tolerance: a missing individual transcript chunk does not block chat DB/attachments restore;
+    // Chat-first fault tolerance: a missing or mismatched individual transcript chunk does not block chat DB/attachments restore;
     // takeBack records it in `missing`.
     for (const hash of transcriptWanted) {
       try {
         await save(join(dir, "files", hash), null, hash);
       } catch (e) {
-        const missingChunk =
-          isEnoent(e) ||
-          (e instanceof S3HttpError && e.status === 404) ||
-          (e instanceof Refused && /not kept here/i.test(e.message));
-        if (!missingChunk) throw e;
+        if (!isSkippableRestoreFile(e)) throw e;
       }
       r.done++;
       this.#changed(TELL_RESTORE_MS);

@@ -1656,6 +1656,9 @@ jobs:
             run_tap_suite "Dual-engine switch suite: station/test/builders-replica-pion-switch.test.ts" \
               env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
               node --test --test-reporter=tap station/test/builders-replica-pion-switch.test.ts
+            run_tap_suite "Dual-engine security suite: station/test/replica-path-escape-security.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+              node --test --test-reporter=tap station/test/replica-path-escape-security.test.ts
           ) > "$LOG_DIR/lane-2.log" 2>&1 &
           pid2=$!
 
