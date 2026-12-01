@@ -9,7 +9,7 @@ import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, SESSION_IDLE_SEC, SESSION_TTL_SEC, b
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
-const MOVED_KEYS = ["account", "personal-lock", "personal-lock-prior", "personal-lock-from-replace", "personal-lock-strict", "beta"];
+const MOVED_KEYS = ["account", "personal-lock", "personal-lock-strict", "beta"];
 /** The minutes requests are counted in (`charge`). */
 type Quota = "quota" | "quota-lock" | "quota-credential";
 type Retry = { hash: string; request: string; until: number; response: string };
@@ -141,8 +141,6 @@ export class Account extends DurableObject<Env> {
   #personalState(): PersonalState {
     return {
       entries: this.personalLock(),
-      prior: this.ctx.storage.kv.get<PersonalEntry[]>("personal-lock-prior") ?? [],
-      fromReplace: this.ctx.storage.kv.get<boolean>("personal-lock-from-replace") === true,
       strict: this.ctx.storage.kv.get<boolean>("personal-lock-strict") === true,
     };
   }
@@ -150,31 +148,25 @@ export class Account extends DurableObject<Env> {
   /**
    * Coordinates entries for the person's own lock (`coordinatePersonal`).
    * Once `cas: true` or `replace` is sent, latches this account into strict linear CAS mode (conflicting writes return
-   * 409 + `current` `{ head, entries }`; `replace` saves the pre-replace chain in `prior` so a live device on `prior`
-   * can cryptographically reclaim `active` with a signed append). Broadcasts `personal_lock` on `/v1/events` whenever
-   * the active head changes.
+   * 409 + `current` `{ head, entries }`). Broadcasts `personal_lock` on `/v1/events` whenever the active head changes.
    */
   appendPersonalLock(
     sub: string,
     entries: unknown,
     opts?: { cas?: boolean; replace?: string },
-  ): { head: LockHead | null; entries: PersonalEntry[]; changed: boolean; reclaimed?: boolean } | { refused: string; status: number; current?: { head: LockHead | null; entries: PersonalEntry[] } } {
+  ): { head: LockHead | null; entries: PersonalEntry[]; changed: boolean } | { refused: string; status: number; current?: { head: LockHead | null; entries: PersonalEntry[] } } {
     const state = this.#personalState();
     try {
       const next = coordinatePersonal(sub, state, entries, opts);
       if (next.changed || next.strict !== state.strict) {
         this.ctx.storage.kv.put("personal-lock", next.entries);
-        if (next.prior.length > 0) this.ctx.storage.kv.put("personal-lock-prior", next.prior);
-        else if (state.prior.length > 0) this.ctx.storage.kv.delete("personal-lock-prior");
-        if (next.fromReplace) this.ctx.storage.kv.put("personal-lock-from-replace", true);
-        else if (state.fromReplace) this.ctx.storage.kv.delete("personal-lock-from-replace");
         if (next.strict) this.ctx.storage.kv.put("personal-lock-strict", true);
         // Clean up any legacy off-chain aside once coordinated linearly.
         this.ctx.storage.kv.delete("personal-lock-aside");
       }
       const head = personalHead(next.entries);
       if (next.changed) this.#broadcastEvent({ type: "personal_lock", head });
-      return { head, entries: next.entries, changed: next.changed, ...(next.reclaimed ? { reclaimed: true } : {}) };
+      return { head, entries: next.entries, changed: next.changed };
     } catch (error) {
       if (error instanceof PersonalLockRefused) {
         return {

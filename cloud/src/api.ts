@@ -424,8 +424,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
           ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
           : reply({ error: said.refused }, said.status);
       }
-      if (said.changed) await dir.personalLockChanged(sub, said.head);
-      return reply({ head: said.head, entries: said.entries, ...(said.reclaimed ? { reclaimed: true } : {}) });
+      if (said.head !== null) await dir.personalLockChanged(sub, said.head, said.changed);
+      return reply({ head: said.head, entries: said.entries });
     }
   }
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or
@@ -552,7 +552,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "GET") return directory(() => dir.lock(sub, ws, Number.isSafeInteger(after) ? after : -1));
     if (method === "POST") {
       return directory(async () => {
-        const said = await dir.appendLock(sub, ws, input.entries, input.keep === true, input.cas === true);
+        const said = await dir.appendLock(sub, ws, input.entries, input.keep === true);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }

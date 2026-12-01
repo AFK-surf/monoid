@@ -7,7 +7,7 @@ import type { PersonalEntry } from "../src/personal-lock.ts";
 
 const ph = (e: PersonalEntry) => entryHash(e as unknown as Entry);
 
-test("an account export keeps personal-lock CAS state and prior chain across cloud move import", async () => {
+test("an account export keeps personal-lock CAS state across cloud move import", async () => {
   const h = await harness();
   const into = await harness({ moving: true, signingKey: h.signingKey });
   try {
@@ -20,7 +20,6 @@ test("an account export keeps personal-lock CAS state and prior chain across clo
 
     const account = await h.object("ACCOUNTS", tokens.subject);
     assert.ok("entries" in await account.appendPersonalLock(tokens.subject, [g1, e1], { cas: true }));
-    assert.ok("entries" in await account.appendPersonalLock(tokens.subject, [g2], { cas: true, replace: ph(g1) }));
 
     const read = async (cloud: typeof h) => {
       const response = await cloud.fetch("/v1/admin/move/export", { method: "POST", headers: { authorization: `Bearer ${cloud.adminToken}` } });
@@ -29,9 +28,7 @@ test("an account export keeps personal-lock CAS state and prior chain across clo
     };
     const snapshot = await read(h);
     const exported = snapshot.accounts[tokens.subject]!;
-    assert.deepEqual(exported["personal-lock"], [g2], "active chain is exported");
-    assert.deepEqual(exported["personal-lock-prior"], [g1, e1], "saved prior chain survives cloud move");
-    assert.equal(exported["personal-lock-from-replace"], true, "fromReplace flag survives cloud move");
+    assert.deepEqual(exported["personal-lock"], [g1, e1], "active chain is exported");
     assert.equal(exported["personal-lock-strict"], true, "strict CAS latch survives cloud move");
 
     const write = async (value: typeof snapshot) => {
@@ -43,19 +40,17 @@ test("an account export keeps personal-lock CAS state and prior chain across clo
     await write(snapshot);
     assert.deepEqual(await read(into), snapshot, "destination keeps the full personal-lock CAS state");
 
-    // Verify imported Account DO serves the active chain and still allows a live device on `prior` to reclaim it.
+    // Verify imported Account DO serves the active chain and still enforces strict CAS (rejects silent second genesis).
     const accountInto = await into.object("ACCOUNTS", tokens.subject);
-    assert.deepEqual(await accountInto.personalLock(), [g2]);
-    const d = signer(tokens.subject);
-    const reclaimEntry = await owner.entry(ws, e1 as any, "device", { key: d.key, id: "de".repeat(32), label: "d" }) as unknown as PersonalEntry;
-    const reclaimRes = await accountInto.appendPersonalLock(tokens.subject, [reclaimEntry], { cas: true }) as { head: { genesis: string; seq: number }; entries: PersonalEntry[]; reclaimed?: boolean };
-    assert.equal(reclaimRes.reclaimed, true);
-    assert.equal(reclaimRes.head.genesis, ph(g1));
-    assert.equal(reclaimRes.head.seq, 2);
+    assert.deepEqual(await accountInto.personalLock(), [g1, e1]);
+    const conflict = await accountInto.appendPersonalLock(tokens.subject, [g2]) as { refused?: string; status?: number };
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.refused, "lock_exists");
+    // Explicit replace matching current genesis still works after import.
+    const replaced = await accountInto.appendPersonalLock(tokens.subject, [g2], { cas: true, replace: ph(g1) }) as { head: { genesis: string } };
+    assert.equal(replaced.head.genesis, ph(g2));
 
     const older = { ...exported };
-    delete older["personal-lock-prior"];
-    delete older["personal-lock-from-replace"];
     delete older["personal-lock-strict"];
     const olderSnapshot = { ...snapshot, accounts: { ...snapshot.accounts, [tokens.subject]: older } };
     await write(olderSnapshot);

@@ -59,7 +59,9 @@ export function extendLock(kept: LockEntry[], incoming: LockEntry[], now: number
     const hash = entryHash(e);
     if (e.kind === "genesis" && e.seq === 0 && e.prev === null) {
       if (head?.genesis === hash) continue;
-      if (head && lastKind !== "disable") refuse(409, "lock_exists");
+      // Only allow starting a new root when the already-persisted & verified chain ended in `disable`, never in the
+      // same unverified batch as a `disable` entry (which would otherwise drop the `disable` before signature check).
+      if (head && (lastKind !== "disable" || adding.length > 0)) refuse(409, "lock_exists");
       restart = true;
       adding.length = 0;
     } else if (head && e.seq <= head.seq) {

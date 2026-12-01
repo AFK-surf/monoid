@@ -1,13 +1,8 @@
 // A person's own lock as still.fail cloud coordinates it: one linear chain per account, of the devices that person
-// signs with. The cloud serializes writes via strict linear CAS so chains do not fork and a second genesis never
-// silently overwrites an active lock, while still never being trusted for safety: every entry must be signed by a
-// device on the lock (`personFold`), and devices and stations verify entries locally and pin monotonically.
-//
-// Anti-stolen-login reclaim: explicit `replace` (confirmed "all devices lost") saves the pre-replace chain in `prior`
-// (never overwritten by repeated `replace` chains, defeating double/spam-replace). If a live device on `prior` later
-// submits a validly signed append extending `prior`, the assumption that all devices were lost is cryptographically
-// disproved: `prior` advances linearly and reclaims `active` immediately, so a stolen session can never block a real
-// device from removing a stolen device.
+// signs with. Once latched (`cas: true` or `replace`), the cloud serializes writes via strict linear CAS so chains do
+// not fork and a second genesis never silently overwrites an active lock, while still never being trusted for safety:
+// every entry must be signed by a device on the lock (`personFold`), and devices and stations verify entries locally
+// and pin monotonically.
 import { type Entry, entryHash, personFold } from "../../shared/lock.ts";
 import type { LockHead } from "./types.ts";
 
@@ -33,22 +28,15 @@ export class PersonalLockRefused extends Error {
 
 export type PersonalState = {
   entries: PersonalEntry[];
-  /** Saved pre-replace chain that a live signer can cryptographically reclaim with a signed append. */
-  prior: PersonalEntry[];
-  /** True while `entries` originated from an uncontested `replace` (so repeated replaces cannot evict `prior`). */
-  fromReplace: boolean;
   /** True once this account has latched into strict linear CAS mode (`cas: true` or `replace`). */
   strict: boolean;
 };
 
 export type ExtendPersonalResult = {
   entries: PersonalEntry[];
-  prior: PersonalEntry[];
-  fromReplace: boolean;
   strict: boolean;
   changed: boolean;
   replaced: boolean;
-  reclaimed: boolean;
 };
 
 /** The head of a kept personal lock chain, or null when empty. */
@@ -115,15 +103,13 @@ function tryLinearAppend(sub: string, chain: PersonalEntry[], adding: PersonalEn
 /**
  * Coordinates a personal lock write against `state`:
  * - Strict mode (`state.strict || opts.cas || opts.replace !== undefined`):
- *   - `seq === 0`: starts when empty, matches active idempotently, or replaces active ONLY when `opts.replace === activeGenesis`
- *     (saving pre-replace chain into `prior` without letting repeated replaces evict an existing `prior`). Otherwise
- *     throws `409 lock_exists` (`conflict: true`).
- *   - `seq > 0` (or same-genesis continuation): strictly linear CAS against `state.entries`. If that conflicts and
- *     `state.prior` exists, checks whether `adding` is a validly signed linear extension of `state.prior`: if so,
- *     reclaims `active` (clearing `prior` and `fromReplace`). Otherwise throws `409 lock_conflict` (`conflict: true`).
+ *   - `seq === 0`: starts when empty, matches active idempotently, or replaces active ONLY when
+ *     `opts.replace === activeGenesis`. Otherwise throws `409 lock_exists` (`conflict: true`).
+ *   - `seq > 0` (or same-genesis continuation): strictly linear CAS against `state.entries`. Stale entries on an old
+ *     replaced root or forked sequence return `409 lock_conflict` (`conflict: true`) without flipping active roots.
  * - Legacy pre-CAS mode (`!state.strict && !opts.cas && opts.replace === undefined`):
- *   - Keeps backward-compatible behavior for un-updated clients (allows `seq === 0` overwrite for old `restart()`,
- *     returns `409 lock_refused` on non-matching `seq > 0` so old clients' `#lost` re-sign keeps working).
+ *   - Keeps backward-compatible behavior for un-updated clients before the account latches (`seq === 0` overwrite for
+ *     old `restart()`, `409 lock_refused` on non-matching `seq > 0`).
  */
 export function coordinatePersonal(
   sub: string,
@@ -146,85 +132,34 @@ export function coordinatePersonal(
     }
     if (keptRoot === null) {
       checkPersonFold(adding, sub);
-      return { entries: adding, prior: [], fromReplace: false, strict, changed: true, replaced: false, reclaimed: false };
+      return { entries: adding, strict, changed: true, replaced: false };
     }
     if (keptRoot === inRoot) {
       const linear = tryLinearAppend(sub, kept, adding);
       if (linear !== null) {
-        return {
-          entries: linear.entries,
-          prior: state.prior,
-          fromReplace: state.fromReplace,
-          strict,
-          changed: linear.changed,
-          replaced: false,
-          reclaimed: false,
-        };
+        return { entries: linear.entries, strict, changed: linear.changed, replaced: false };
       }
       throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
     }
-    // Same genesis as saved `prior` with a strictly longer validly signed chain: cryptographic reclaim.
-    if (state.prior.length > 0 && hashOf(state.prior[0]!) === inRoot) {
-      const reclaimed = tryLinearAppend(sub, state.prior, adding);
-      if (reclaimed !== null && reclaimed.changed) {
-        return {
-          entries: reclaimed.entries,
-          prior: [],
-          fromReplace: false,
-          strict,
-          changed: true,
-          replaced: false,
-          reclaimed: true,
-        };
-      }
-    }
     if (!strict) {
-      // Legacy un-updated client restart: preserve pre-replace chain in `prior` too so live devices can reclaim.
       checkPersonFold(adding, sub);
-      const nextPrior = state.fromReplace && state.prior.length > 0 ? state.prior : kept;
-      return { entries: adding, prior: nextPrior, fromReplace: true, strict: false, changed: true, replaced: true, reclaimed: false };
+      return { entries: adding, strict: false, changed: true, replaced: true };
     }
     if (typeof opts.replace === "string" && opts.replace === keptRoot) {
       checkPersonFold(adding, sub);
-      const nextPrior = state.fromReplace && state.prior.length > 0 ? state.prior : kept;
-      return { entries: adding, prior: nextPrior, fromReplace: true, strict: true, changed: true, replaced: true, reclaimed: false };
+      return { entries: adding, strict: true, changed: true, replaced: true };
     }
     throw new PersonalLockRefused(409, "lock_exists", true);
   }
 
-  // `baseSeq > 0`: try strict linear append against active chain first.
   const linear = tryLinearAppend(sub, kept, adding);
   if (linear !== null) {
-    return {
-      entries: linear.entries,
-      prior: state.prior,
-      fromReplace: state.fromReplace,
-      strict,
-      changed: linear.changed,
-      replaced: false,
-      reclaimed: false,
-    };
-  }
-  // If active chain was replaced by an unauthenticated `replace`, a live device on `prior` proving ownership with a
-  // validly signed extension reclaims `active`.
-  if (state.prior.length > 0) {
-    const reclaimed = tryLinearAppend(sub, state.prior, adding);
-    if (reclaimed !== null && reclaimed.changed) {
-      return {
-        entries: reclaimed.entries,
-        prior: [],
-        fromReplace: false,
-        strict,
-        changed: true,
-        replaced: false,
-        reclaimed: true,
-      };
-    }
+    return { entries: linear.entries, strict, changed: linear.changed, replaced: false };
   }
   throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
 }
 
 /** Convenience wrapper for unit tests and direct strict linear CAS calls. */
 export function extendPersonal(sub: string, kept: PersonalEntry[], raw: unknown, replace?: string): ExtendPersonalResult {
-  return coordinatePersonal(sub, { entries: kept, prior: [], fromReplace: false, strict: true }, raw, { cas: true, replace });
+  return coordinatePersonal(sub, { entries: kept, strict: true }, raw, { cas: true, replace });
 }

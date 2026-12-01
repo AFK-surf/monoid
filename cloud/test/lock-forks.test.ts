@@ -66,10 +66,7 @@ async function world() {
   await state((l) => l === null);
   const directories: any = await h.mf.getDurableObjectNamespace("DIRECTORY", "api");
   const directory = directories.get(directories.idFromName("primary"));
-  const post = (entries: LockEntry[], opts?: boolean | { keep?: boolean; cas?: boolean }) => {
-    const extra = typeof opts === "boolean" ? { keep: opts } : (opts ?? {});
-    return alice("POST", `/v1/workspaces/${ws}/lock`, { entries, ...extra });
-  };
+  const post = (entries: LockEntry[], keep?: boolean) => alice("POST", `/v1/workspaces/${ws}/lock`, { entries, ...(keep === undefined ? {} : { keep }) });
   const head = async () => ((await (await alice("GET", `/v1/workspaces/${ws}`)).json()) as any).lock;
   const chain = async () => ((await (await alice("GET", `/v1/workspaces/${ws}/lock`)).json()) as any).entries.map((e: LockEntry) => entryHash(e));
   return { h, alice, ws, socket, next, state, directory, post, head, chain };
@@ -179,28 +176,6 @@ function personal(sub: string, by: ReturnType<typeof key>, seq: number, prev: st
   return { ...e, sig: { key: by.id, alg: "Ed25519", sig: sign(null, signedBytes(stationHash(e as unknown as Entry)), by.privateKey).toString("hex") } };
 }
 const ph = (e: PersonalEntry) => stationHash(e as unknown as Entry);
-
-test("once a workspace lock latches strict CAS (`cas: true`), legacy `keep: true` from HTTP or station `lock.put` cannot fork-switch it", async () => {
-  const w = await world();
-  try {
-    const b = await branches(w.ws);
-    assert.equal((await w.post([b.g, b.lose], { cas: true })).status, 200);
-    await w.state((l) => l?.hash === entryHash(b.lose));
-    // Even though `b.win` would win legacy fork choice, strict CAS refuses `keep: true` over HTTP.
-    const httpKeep = await w.post([b.g, b.win], { keep: true });
-    assert.equal(httpKeep.status, 409);
-    assert.equal(((await httpKeep.json()) as any).error, "lock_fork");
-    assert.equal((await w.head()).hash, entryHash(b.lose));
-    assert.deepEqual(await w.directory.lockAside(w.ws), []);
-    // And station `lock.put` with `keep: true` cannot fork-switch it either.
-    w.socket.send(JSON.stringify({ type: "lock.put", entries: [b.g, b.win], keep: true }));
-    await w.state((l) => l?.hash === entryHash(b.lose));
-    assert.equal((await w.head()).hash, entryHash(b.lose));
-    assert.deepEqual(await w.directory.lockAside(w.ws), []);
-  } finally {
-    await w.h.close();
-  }
-});
 
 test("a person's own lock: linear CAS rejects forks with 409 lock_conflict and ignores legacy `keep`", async () => {
   const h = await harness();

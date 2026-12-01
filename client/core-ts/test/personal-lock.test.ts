@@ -188,13 +188,16 @@ test("a person's devices read and bring their lock at their stations, the cloud 
   const a = device(c, "a", st);
   const b = device(c, "b", st);
   try {
-    // Begun at the stations (the cloud told too, for the devices from before, and not waited on: it is down).
+    // Genesis requires Cloud linear CAS first (with cloud down, no genesis is created on any station); once begun via
+    // cloud, offline reads, grants, and station appends keep working while the cloud is down.
     c.say.down = true;
+    assert.ok(await failed(a, a.lock.signGrant(SUB, body(), "why")));
+    assert.equal(st.kept.size, 0, "no station receives a genesis while cloud is down");
+    c.say.down = false;
     await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
     assert.equal(a.lock.standing(SUB), "member");
     assert.deepEqual([...st.kept.values()].map((ch) => ch.length), [1]);
-    // Begun only once all of them were read keeping none (personal-lock.ts `heardNone`: one keeping none is no lock).
-    assert.deepEqual(st.say.at, [STATION, undefined]);
+    c.say.down = true;
     // A grant is signed on what its own station keeps: the person's other stations are not read first (one offline held
     // a read of them all, and the fingerprint asked after it, until it timed out).
     st.say.at = [];
@@ -737,8 +740,8 @@ for (const lost of [true, false])
     const b = device(c, "b", st2);
     const other = (n: string) => ({ key: `ed25519:${n.repeat(32)}`, id: n.repeat(32), label: n });
     try {
-      c.say.down = true;
       await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+      c.say.down = true;
       await a.runner.run(a.lock.addDevice(SUB, other("22"), "why"));
       const bKey = await b.runner.run(b.lock.makeKey());
       const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
@@ -1426,17 +1429,17 @@ test("a vault's setup resumed with a genesis no station took yet: published only
   try {
     assert.ok(await failed(p, p.lock.beginBatch(SUB, opts)));
     assert.equal(p.lock.tofuWal(SUB)?.stage, "publishing");
-    assert.equal(brought.length, 1);
+    assert.equal(brought.length, 0, "cloud down blocks genesis before any station sees it");
     // The desktop's lock at X, which goes offline; Y answers keeping none.
     kept.x = [await beganBy("a")];
     up.x = false;
     assert.deepEqual(await failed(p, p.lock.beginBatch(SUB, opts)), UNKNOWN());
-    assert.equal(brought.length, 1, "its genesis not published again");
+    assert.equal(brought.length, 0, "its genesis not published again");
     assert.equal(p.lock.tofuWal(SUB)?.stage, "publishing", "kept, to resume");
     // X back: the lock it keeps is found, and the setup gives way to it.
     up.x = true;
     assert.equal((await failed(p, p.lock.beginBatch(SUB, opts)))?.code, "tofu_already_pinned");
-    assert.equal(brought.length, 1);
+    assert.equal(brought.length, 0);
     assert.equal(p.lock.tofuWal(SUB), null);
   } finally {
     p.runner.shutdown();
@@ -1518,7 +1521,8 @@ test("a genesis not known taken (the cloud silent past its wait): another begin 
   const st = stations();
   const brought: Entry[][] = [];
   const at = { env: { ...st.env, bring: (_sub: string, chain: Entry[]) => Effect.sync(() => (brought.push(chain), 0)) } } as unknown as ReturnType<typeof stations>;
-  const call = (sub: string, method: string, path: string, b: unknown) => (method === "POST" ? Effect.never : c.call(sub, method, path, b));
+  let cloudPosts = 0;
+  const call = (sub: string, method: string, path: string, b: unknown) => (method === "POST" ? Effect.suspend(() => (cloudPosts++, Effect.never)) : c.call(sub, method, path, b));
   const p = device({ ...c, call } as ReturnType<typeof cloud>, "p", at);
   try {
     const out: string[] = [];
@@ -1526,7 +1530,8 @@ test("a genesis not known taken (the cloud silent past its wait): another begin 
     await p.host.time.pass(10);
     p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void out.push(r._tag === "Failure" ? r.failure.code : "ok")));
     await p.host.time.pass(CLOUD_WRITE_MS + 1_000);
-    assert.equal(geneses(brought), 1, "one genesis signed");
+    assert.equal(cloudPosts, 1, "one genesis signed and sent to cloud");
+    assert.equal(geneses(brought), 0, "no genesis leaks to stations while cloud is silent");
     assert.equal(out.length, 2, JSON.stringify(out));
     assert.ok(out.includes("personal_unknown"), `the one waiting is told to try again: ${JSON.stringify(out)}`);
     assert.equal(p.lock.standing(SUB), "none");
@@ -1785,5 +1790,74 @@ test("strict CAS cloud: explicit restart sends replace (retrying once via GET wh
     assert.notEqual(entryHash(stored[0]!), existingRoot, "cloud lock replaced by explicit restart");
   } finally {
     z.runner.shutdown();
+  }
+});
+
+test("cloud-first genesis CAS blocks both begin() and beginBatch() when cloud returns lock_exists even while station is online and would accept", async () => {
+  const existing = await beganBy("a");
+  const st = stations();
+  const c = {
+    ...cloud(),
+    call: (_sub: string, method: string) => {
+      if (method === "GET") return Effect.succeed({ head: { seq: 0, hash: entryHash(existing[0]!), genesis: entryHash(existing[0]!) }, entries: existing });
+      return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+    },
+  };
+  const b = device(c, "b", st);
+  b.signs.key = `ed25519:${"ab".repeat(32)}`;
+  try {
+    assert.equal((await failed(b, b.lock.begin(SUB, "why")))?.code, "personal_begun");
+    assert.equal(b.lock.standing(SUB), "none", "begin() does not pin when cloud refuses lock_exists");
+    assert.equal(st.kept.size, 0, "online station MUST NOT receive competing genesis from begin()");
+
+    assert.equal((await failed(b, b.lock.beginBatch(SUB, { ws: "ws", devices: [], certs: {}, reason: "why" })))?.code, "personal_begun");
+    assert.equal(b.lock.standing(SUB), "none", "beginBatch() does not pin when cloud refuses lock_exists");
+    assert.equal(b.lock.tofuWal(SUB), null, "beginBatch() clears WAL on cloud lock_exists");
+    assert.equal(st.kept.size, 0, "online station MUST NOT receive competing genesis from beginBatch()");
+  } finally {
+    b.runner.shutdown();
+  }
+});
+
+test("explicit restart with a known target root refuses instead of silently overwriting a newer concurrent root", async () => {
+  const rootA = await beganBy("a");
+  const rootB = await beganBy("b");
+  const hashA = entryHash(rootA[0]!);
+  const hashB = entryHash(rootB[0]!);
+  let stored: Entry[] = [...rootB];
+  let getCalls = 0;
+  const posts: { replace?: string }[] = [];
+  const c = {
+    ...cloud(),
+    call: (_sub: string, method: string, _path: string, b: unknown) => {
+      if (method === "GET") {
+        getCalls++;
+        return Effect.succeed({ head: { seq: 0, hash: hashB, genesis: hashB }, entries: stored });
+      }
+      const req = b as { entries: Entry[]; replace?: string };
+      posts.push({ replace: req.replace });
+      if (req.replace === entryHash(stored[0]!)) {
+        stored = [...req.entries];
+        return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+      }
+      return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+    },
+  };
+  const st = stations();
+  st.kept.set(JSON.stringify(rootA[0]), rootA);
+  const d = device(c, "d", st);
+  try {
+    // Device saw rootA (standing = "outside", replaceTarget = hashA), while Cloud concurrently moved to rootB.
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.standing(SUB), "outside");
+    st.kept.clear();
+    getCalls = 0;
+    assert.equal((await failed(d, d.lock.restart(SUB, "why")))?.code, "personal_begun");
+    assert.deepEqual(posts, [{ replace: hashA }], "must attempt replace ONLY for the known rootA");
+    assert.equal(getCalls, 0, "must NOT silently GET rootB to overwrite it");
+    assert.equal(entryHash(stored[0]!), hashB, "cloud stays on rootB");
+    assert.equal(st.kept.size, 0, "no station received the rejected restart genesis");
+  } finally {
+    d.runner.shutdown();
   }
 });

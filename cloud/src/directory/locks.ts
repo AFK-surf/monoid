@@ -152,7 +152,7 @@ export class DirectoryLocks {
    * (lock.ts `keepLockAt`): the chain gone by (`lock_entries`, what every reader reads) is their active chain, the rest
    * kept beside it (`lock_aside`, none in a record from before).
    */
-  async appendLockInternal(workspace: string, raw: unknown, fork = false, cas = false): Promise<LockHead | null> {
+  async appendLockInternal(workspace: string, raw: unknown, fork = false): Promise<LockHead | null> {
     const entries = (Array.isArray(raw) ? raw : []).map(asEntry);
     if (entries.length === 0 || entries.length > 256 || entries.some((e) => e === null || e.ws !== workspace)) fail(400, "invalid_lock_entries");
     // Nothing else runs on this object between the reads and the writes below (no await between them), so they are
@@ -163,64 +163,40 @@ export class DirectoryLocks {
       entries: this.#db.rows("SELECT entry FROM lock_entries WHERE workspace = ? ORDER BY seq", workspace).map(parse),
       aside: this.#db.rows("SELECT entry FROM lock_aside WHERE workspace = ? ORDER BY rowid", workspace).map(parse),
     };
-    const currentGenesis = kept.entries[0] ? entryHash(kept.entries[0]) : null;
-    const strictRow = this.#db.one("SELECT genesis FROM lock_strict WHERE workspace = ?", workspace);
-    const isStrict = currentGenesis !== null && strictRow?.genesis === currentGenesis;
-    // Once a workspace lock latches into strict linear CAS mode (`cas: true`), legacy `keep: true` mirrors (from old
-    // clients or station `lock.put`) can only idempotently replay or linearly extend the current head — never fork-switch.
-    const effectiveFork = cas || isStrict ? false : fork;
     let plan: ReturnType<typeof keepLockAt>;
     try {
-      plan = keepLockAt(kept, entries as LockEntry[], nowSeconds(), effectiveFork);
+      plan = keepLockAt(kept, entries as LockEntry[], nowSeconds(), fork);
     } catch (e) {
       if (e instanceof LockAppendRefused) fail(e.status, e.code);
       throw e;
     }
     const { restart, changed, moved, kept: now } = plan!;
-    const nextGenesis = now.entries[0] ? entryHash(now.entries[0]) : null;
-    const latchStrict = cas && nextGenesis !== null && strictRow?.genesis !== nextGenesis;
-    if (changed || latchStrict) {
+    if (changed) {
       this.#db.ctx.storage.transactionSync(() => {
-        if (changed) {
-          if (restart) {
-            // A chain turned off, kept for the stations that missed its end (lockTurnedOff).
-            const genesisHash = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace)?.hash;
-            if (typeof genesisHash === "string") this.#db.run("INSERT OR IGNORE INTO lock_turned_off (workspace, genesis, seq, entry) SELECT workspace, ?, seq, entry FROM lock_entries WHERE workspace = ?", genesisHash, workspace);
-            if (!cas) this.#db.run("DELETE FROM lock_strict WHERE workspace = ?", workspace);
-          }
-          // (from where the chain now parts from the one kept: a branch that won replaces it from there)
-          const hashes = kept.entries.map(entryHash);
-          let from = 0;
-          while (!restart && from < now.entries.length && from < hashes.length && entryHash(now.entries[from]!) === hashes[from]) from++;
-          this.#db.run("DELETE FROM lock_entries WHERE workspace = ? AND seq >= ?", workspace, from);
-          for (const e of now.entries.slice(from)) this.#db.run("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, e.seq, entryHash(e), JSON.stringify(e));
-          if (cas || isStrict) {
-            if (kept.aside.length > 0) this.#db.run("DELETE FROM lock_aside WHERE workspace = ?", workspace);
-          } else {
-            const aside = new Set(now.aside.map(entryHash));
-            const had = new Set(kept.aside.map(entryHash));
-            for (const h of had) if (!aside.has(h)) this.#db.run("DELETE FROM lock_aside WHERE workspace = ? AND hash = ?", workspace, h);
-            for (const e of now.aside) if (!had.has(entryHash(e))) this.#db.run("INSERT INTO lock_aside (workspace, hash, entry) VALUES (?, ?, ?)", workspace, entryHash(e), JSON.stringify(e));
-          }
+        if (restart) {
+          // A chain turned off, kept for the stations that missed its end (lockTurnedOff).
+          const genesisHash = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace)?.hash;
+          if (typeof genesisHash === "string") this.#db.run("INSERT OR IGNORE INTO lock_turned_off (workspace, genesis, seq, entry) SELECT workspace, ?, seq, entry FROM lock_entries WHERE workspace = ?", genesisHash, workspace);
         }
-        if (latchStrict) {
-          this.#db.run(
-            "INSERT INTO lock_strict (workspace, genesis) VALUES (?, ?) ON CONFLICT (workspace) DO UPDATE SET genesis = excluded.genesis",
-            workspace,
-            nextGenesis,
-          );
-          if (kept.aside.length > 0) this.#db.run("DELETE FROM lock_aside WHERE workspace = ?", workspace);
-        }
+        // (from where the chain now parts from the one kept: a branch that won replaces it from there)
+        const hashes = kept.entries.map(entryHash);
+        let from = 0;
+        while (!restart && from < now.entries.length && from < hashes.length && entryHash(now.entries[from]!) === hashes[from]) from++;
+        this.#db.run("DELETE FROM lock_entries WHERE workspace = ? AND seq >= ?", workspace, from);
+        for (const e of now.entries.slice(from)) this.#db.run("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, e.seq, entryHash(e), JSON.stringify(e));
+        const aside = new Set(now.aside.map(entryHash));
+        const had = new Set(kept.aside.map(entryHash));
+        for (const h of had) if (!aside.has(h)) this.#db.run("DELETE FROM lock_aside WHERE workspace = ? AND hash = ?", workspace, h);
+        for (const e of now.aside) if (!had.has(entryHash(e))) this.#db.run("INSERT INTO lock_aside (workspace, hash, entry) VALUES (?, ?, ?)", workspace, entryHash(e), JSON.stringify(e));
       });
       // (its lock alone moved on: said in the event, so the members' devices need not ask for the workspace again)
-      if (changed && moved) this.#host.changed(workspace, false, [], "lock");
+      if (moved) this.#host.changed(workspace, false, [], "lock");
     }
     return this.lockHead(workspace);
   }
 
   /**
-   * Coordinates workspace lock entries (`cas=true` latches the current genesis into strict linear CAS so legacy
-   * `keep=true` mirrors cannot fork-switch it). On 409 conflicts (`lock_exists`, `lock_fork`, `lock_does_not_follow`),
+   * Coordinates workspace lock entries. On 409 conflicts (`lock_exists`, `lock_fork`, `lock_does_not_follow`),
    * returns `{ refused, status, head, entries }` for 1-RTT client convergence.
    */
   async appendLock(
@@ -228,11 +204,10 @@ export class DirectoryLocks {
     workspace: string,
     entries: unknown,
     keep = false,
-    cas = false,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace);
     try {
-      return { head: await this.appendLockInternal(workspace, entries, keep, cas) };
+      return { head: await this.appendLockInternal(workspace, entries, keep) };
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       if (CONFLICT_CODES.has(code)) {
@@ -243,12 +218,12 @@ export class DirectoryLocks {
   }
 
   /**
-   * Sends a stateless `person_lock` wakeup hint to every station in workspaces where `sub` is a member (plus
-   * primary-mode `/v1/events` sockets for `sub`). Holds no secondary head table in Directory: stations read the
-   * authoritative chain directly from `Account` DO via `person_lock.get`.
+   * Sends a stateless `person_lock` wakeup hint to every station in workspaces where `sub` is a member (and, when
+   * `notifyAccount` is true, to primary-mode `/v1/events` sockets for `sub`). Holds no secondary head table in
+   * Directory: stations read the authoritative chain directly from `Account` DO via `person_lock.get`.
    */
-  personalLockChanged(sub: string, head: LockHead | null): void {
-    if (sockets.where(this.#db.env) === "primary") {
+  personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {
+    if (notifyAccount && sockets.where(this.#db.env) === "primary") {
       this.#host.sendPrimaryAccount(sub, { type: "personal_lock", head });
     }
     const stations = this.#db
@@ -293,7 +268,6 @@ export class DirectoryLocks {
     this.#db.role(sub, workspace, ["owner"]);
     this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
     this.#db.run("DELETE FROM lock_aside WHERE workspace = ?", workspace);
-    this.#db.run("DELETE FROM lock_strict WHERE workspace = ?", workspace);
     // Tell lock-only: `appendLockInternal` updates no `told` row, so a full view diff sees `lock: null` against a stale
     // pre-lock `told` view and emits a no-op rev, leaving clients' cached `lock` stale.
     this.#host.changed(workspace, false, [], "lock");

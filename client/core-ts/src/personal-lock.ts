@@ -2131,9 +2131,11 @@ export class PersonalLock {
       const toCloud = postCloud(replaceTarget).pipe(
         Effect.catch((err) => {
           if (err.code !== "lock_exists") return Effect.fail(err);
-          if (!explicitRestart) return Effect.fail(this.#begunMeanwhile());
-          // Explicit user-confirmed "all other devices lost" (`restart`): fetch the cloud's exact current genesis
-          // hash and retry once with `replace` so a device that had not yet pinned or seen the cloud root can reset.
+          if (!explicitRestart || replaceTarget !== null) return Effect.fail(this.#begunMeanwhile());
+          // Explicit user-confirmed "all other devices lost" (`restart`) on a device that had not yet pinned or seen
+          // any root: discover the cloud's exact current genesis once and retry with `replace`. If a specific root was
+          // already known (`replaceTarget !== null`) and changed concurrently, refuse instead of silently overwriting
+          // the newer root.
           return Effect.flatMap(this.#env.cloud(sub, "GET", PATH, null), (got) => {
             const cur = got as { head?: { genesis?: unknown }; entries?: Entry[] } | null | undefined;
             const genesis = typeof cur?.head?.genesis === "string"
@@ -2141,12 +2143,32 @@ export class PersonalLock {
               : Array.isArray(cur?.entries) && cur.entries.length > 0
                 ? rootOf(cur.entries)
                 : null;
-            if (genesis === null || genesis === replaceTarget) return Effect.fail(err);
-            return postCloud(genesis);
+            if (genesis === null) return Effect.fail(err);
+            return postCloud(genesis).pipe(
+              Effect.catch((e2) => (e2.code === "lock_exists" ? Effect.fail(this.#begunMeanwhile()) : Effect.fail(e2))),
+            );
           });
         }),
       );
       const cloudTakes = once ? toCloud : Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
+      const landed = this.#landed(sub, seed, e, chain, once, within, tries);
+      const inTurn = <A>(work: Effect.Effect<Effect.Effect<A, CoreError>, CoreError>) => Effect.flatMap(this.#turn(sub).withPermits(1)(work), (rest) => rest);
+      // Every personal-lock genesis (`begin`, `open`, `beginQuietly`, `restart`) MUST pass Cloud linear CAS BEFORE any
+      // station sees it so concurrent devices can never fork two roots across stations.
+      if (kind === "genesis") {
+        // (a genesis waits in the turn, so always by CLOUD_WRITE_MS: a cloud that never answers would hold the person's
+        // lock, and every read of it, for the rest of the run)
+        const inTime = Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline on what a call waits for
+        yield* inTime;
+        const brought = this.#env.stations ? yield* Effect.result(this.#env.stations.bring(sub, chain, within, stated === null ? undefined : { ws: stated.ws, bodies: [stated.body] })) : null;
+        if (brought !== null && brought._tag === "Failure") {
+          if (brought.failure.code === "lock_refused") return yield* this.#lost(sub, seed, e, once, within, tries, brought.failure, true, of);
+          return yield* Effect.fail(brought.failure);
+        }
+        const taken = brought === null ? null : brought.success;
+        if (typeof taken === "object" && taken !== null) this.#env.runner.fork(Effect.ignore(taken.later));
+        return yield* landed;
+      }
       // (a statement with its body, to its workspace's stations alone)
       const brought = this.#env.stations ? yield* Effect.result(this.#env.stations.bring(sub, chain, within, stated === null ? undefined : { ws: stated.ws, bodies: [stated.body] })) : null;
       // (refused where it was heard: another device's entry at its place, at a station)
@@ -2155,23 +2177,14 @@ export class PersonalLock {
         return yield* Effect.fail(brought.failure);
       }
       const taken = brought === null ? null : brought.success;
-      const landed = this.#landed(sub, seed, e, chain, once, within, tries);
-      const inTurn = <A>(work: Effect.Effect<Effect.Effect<A, CoreError>, CoreError>) => Effect.flatMap(this.#turn(sub).withPermits(1)(work), (rest) => rest);
       if (typeof taken === "number" && taken > 0) {
         this.#env.runner.fork(Effect.ignore(toCloud));
         return yield* landed;
       }
-      // No station to ask (none this device knows of), or a genesis: the cloud's, as before; a call a person waits on
+      // No station to ask (none this device knows of): the cloud's, as before; a call a person waits on
       // by CLOUD_WRITE_MS, else it fails saying nothing was saved, nothing pinned or pending.
-      if (taken === null || kind === "genesis") {
-        if (typeof taken === "object" && taken !== null) this.#env.runner.fork(Effect.ignore(taken.later));
-        // (a genesis waits in the turn, so always by CLOUD_WRITE_MS: a cloud that never answers would hold the person's
-        // lock, and every read of it, for the rest of the run)
-        const inTime = within === undefined && kind !== "genesis" ? cloudTakes : Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline on what a call waits for
-        if (kind === "genesis") {
-          yield* inTime;
-          return yield* landed;
-        }
+      if (taken === null) {
+        const inTime = within === undefined ? cloudTakes : Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline on what a call waits for
         return Effect.catch(
           Effect.andThen(inTime, inTurn(landed)),
           (err) => (err.code === "lock_conflict" || err.code === "lock_refused"
@@ -4058,6 +4071,21 @@ export class PersonalLock {
       }
 
       const within = this.asked();
+      // TOFU batch genesis MUST pass Cloud linear CAS BEFORE any station sees `wal.chain` so two devices cannot
+      // create competing roots across stations. Retrying the same WAL after a station outage is idempotent on Cloud.
+      const toCloud = this.#env.cloud(sub, "POST", PATH, { entries: wal.chain, cas: true }).pipe(
+        Effect.catch((err) => {
+          if (err.code === "lock_exists") {
+            return Effect.andThen(this.clearTofuWal(sub), Effect.fail(this.#begunMeanwhile()));
+          }
+          return Effect.fail(err);
+        }),
+      );
+      const cloudTakes = Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
+      // (in the person's turn: always by CLOUD_WRITE_MS, the WAL kept to resume where the cloud is silent)
+      const inTime = Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline (the turn is held meanwhile)
+      yield* Effect.tapError(inTime, () => Effect.sync(() => void this.#doubted.set(sub, this.#readNo.get(sub) ?? 0)));
+
       const stations = this.#env.stations;
       let chainStations: string[] = [];
       let tookByStations = false;
@@ -4085,18 +4113,6 @@ export class PersonalLock {
           return yield* Effect.fail(brought.failure);
         }
         tookByStations = typeof brought.success === "number" && brought.success > 0;
-      }
-
-      const toCloud = this.#env.cloud(sub, "POST", PATH, { entries: wal.chain, cas: true }).pipe(
-        Effect.catch((err) => (err.code === "lock_exists" ? Effect.fail(this.#begunMeanwhile()) : Effect.fail(err))),
-      );
-      if (!tookByStations) {
-        const cloudTakes = Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
-        // (in the person's turn: always by CLOUD_WRITE_MS, the WAL kept to resume where the cloud is silent)
-        const inTime = Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline (the turn is held meanwhile)
-        yield* Effect.tapError(inTime, () => Effect.sync(() => void this.#doubted.set(sub, this.#readNo.get(sub) ?? 0)));
-      } else {
-        this.#env.runner.fork(Effect.ignore(toCloud));
       }
 
       // Atomically verify under `#recoveryLock(sub)` that this WAL transaction was NOT retired (`forget()`, root

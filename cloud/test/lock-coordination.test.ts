@@ -1,10 +1,11 @@
 // End-to-end Miniflare tests for Cloud lock & safe-mode linear coordination:
 // - Personal lock strict linear CAS (`cas: true`, `409 lock_exists` / `lock_conflict` returning `{ head, entries }`),
-//   explicit `replace`, cryptographic proof-of-life reclaim from `prior` (resistant to spam-replace), `/v1/events`
-//   `personal_lock` push, stateless station presence `person_lock` wakeup hint, and authoritative `person_lock.get`
-//   directly from Account DO with workspace-membership authorization.
-// - Workspace lock `cas: true` latching `lock_strict` (blocking legacy `keep: true` fork-switches from both HTTP and
-//   station `lock.put`), `409` CAS conflict payload (`{ error, head, entries }`), and full `moveExport`/`moveImport`.
+//   explicit `replace` (never reverted by delayed stale appends on the old root), `/v1/events` `personal_lock` push,
+//   stateless station presence `person_lock` wakeup hint (including idempotent retry healing), and authoritative
+//   `person_lock.get` directly from Account DO with workspace-membership authorization.
+// - Workspace lock `409` CAS conflict payload (`{ error, head, entries }`) and strict separation of `disable` vs new
+//   `genesis` (rejecting single-batch `[disable, new_genesis]` so disable signatures are never bypassed and
+//   `lock_turned_off` archives the complete verified disabled chain).
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
@@ -113,7 +114,7 @@ async function enrollAndConnectStation(h: Harness, asMember: ReturnType<Harness[
   };
 }
 
-test("personal lock CAS prevents silent second genesis, pushes stateless wakeups, enforces station isolation, and supports prior reclaim", async () => {
+test("personal lock CAS prevents silent second genesis, pushes stateless wakeups (with idempotent retry healing), enforces station isolation, and refuses stale old-root appends", async () => {
   const h = await harness();
   try {
     const aliceTok = await h.login("alice");
@@ -152,6 +153,13 @@ test("personal lock CAS prevents silent second genesis, pushes stateless wakeups
     assert.ok(st1Frames.some((f) => f.type === "person_lock" && f.sub === aliceSub && !("head" in f)), "member station gets stateless person_lock wakeup");
     const st2Frames = await st2.drain();
     assert.equal(st2Frames.filter((f) => f.type === "person_lock").length, 0, "unrelated workspace station gets no person_lock");
+
+    // Idempotent retry heals a dropped station wakeup without duplicating /v1/events.
+    const retry = await alice("POST", "/v1/me/personal-lock", { entries: [g1], cas: true });
+    assert.equal(retry.status, 200);
+    assert.equal((await aliceEvents.take()).filter((e) => e.type === "personal_lock").length, 0, "idempotent retry does not duplicate /v1/events");
+    const st1Retry = await st1.drain();
+    assert.ok(st1Retry.some((f) => f.type === "person_lock" && f.sub === aliceSub), "idempotent retry re-emits stateless station wakeup");
 
     // Concurrent second genesis B is refused with 409 lock_exists + current chain A.
     const g2 = pEntry(aliceSub, k2, 0, null, "genesis", { sub: aliceSub, device: pDevice(k2, "22".repeat(32)) });
@@ -200,80 +208,68 @@ test("personal lock CAS prevents silent second genesis, pushes stateless wakeups
     assert.ok(afterReplace.some((e) => e.type === "personal_lock" && e.head?.genesis === g2Hash));
     await st1.drain();
 
-    // Even after a second spam replace (g2 -> g3), live device k1 on original chain g1 reclaims active!
-    const g3 = pEntry(aliceSub, k3, 0, null, "genesis", { sub: aliceSub, device: pDevice(k3, "33".repeat(32)) });
-    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g3], cas: true, replace: g2Hash })).status, 200);
-    await aliceEvents.take();
-    await st1.drain();
-
-    const e2Reclaim = pEntry(aliceSub, k1, 2, e1Hash, "device", pDevice(k4, "44".repeat(32)));
-    const reclaimed = await alice("POST", "/v1/me/personal-lock", { entries: [e2Reclaim], cas: true });
-    assert.equal(reclaimed.status, 200);
-    const reclaimedJson = (await reclaimed.json()) as any;
-    assert.equal(reclaimedJson.reclaimed, true);
-    assert.equal(reclaimedJson.head.genesis, g1Hash);
-    assert.equal(reclaimedJson.head.seq, 2);
-    const afterReclaim = await aliceEvents.take();
-    assert.ok(afterReclaim.some((e) => e.type === "personal_lock" && e.head?.genesis === g1Hash && e.head?.seq === 2));
-    const st1AfterReclaim = await st1.drain();
-    assert.ok(st1AfterReclaim.some((f) => f.type === "person_lock" && f.sub === aliceSub));
+    // Delayed/stale signed append from an old device on replaced root g1 is refused (409 lock_conflict with g2) and
+    // NEVER flips the active chain back to g1.
+    const staleOldAppend = pEntry(aliceSub, k1, 2, e1Hash, "device", pDevice(k4, "44".repeat(32)));
+    const staleRes = await alice("POST", "/v1/me/personal-lock", { entries: [staleOldAppend], cas: true });
+    assert.equal(staleRes.status, 409);
+    const staleJson = (await staleRes.json()) as any;
+    assert.equal(staleJson.error, "lock_conflict");
+    assert.equal(staleJson.head.genesis, g2Hash);
+    assert.deepEqual(staleJson.entries, [g2]);
   } finally {
     await h.close();
   }
 });
 
-test("workspace lock cas: true latches lock_strict (blocking keep: true forks), returns 409 conflict chain, and survives move import", async () => {
+test("workspace lock returns 409 conflict chain and refuses single-batch disable+genesis so disable signatures and archive stay verified", async () => {
   const h = await harness();
-  const into = await harness({ moving: true, signingKey: h.signingKey });
   try {
     const aliceTok = await h.login("alice");
     const alice = h.as(aliceTok);
     const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "WS1" })).json()) as any).id as string;
-    const st1 = await enrollAndConnectStation(h, alice, ws1, "st1");
-    await st1.drain();
 
     const owner = signer("alice");
+    const stranger = signer("mallory");
     const g = await owner.genesis(ws1);
+    const gHash = entryHash(g as unknown as Entry);
     const e1 = await owner.entry(ws1, g, "member", { sub: "bob", email: "bob@example.test", role: "member" });
     const competing = await owner.entry(ws1, g, "member", { sub: "carol", email: "carol@example.test", role: "member" });
 
-    // Commit [g, e1] with cas: true -> latches lock_strict for genesis g.
-    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g, e1], cas: true })).status, 200);
-    await st1.next((f) => f.type === "state" && f.lock?.seq === 1);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g, e1] })).status, 200);
 
     // Competing fork without keep returns 409 lock_fork + current { head, entries }.
-    const forkRes = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing], cas: true });
+    const forkRes = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing] });
     assert.equal(forkRes.status, 409);
     const forkBody = (await forkRes.json()) as any;
     assert.equal(forkBody.error, "lock_fork");
     assert.equal(forkBody.head.seq, 1);
     assert.equal(forkBody.entries.length, 2);
 
-    // Legacy keep: true over HTTP CANNOT fork-switch a strict-latched workspace lock.
-    const keepHttp = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g, competing], keep: true });
-    assert.equal(keepHttp.status, 409);
-    assert.equal(((await keepHttp.json()) as any).error, "lock_fork");
+    // Single-batch [forged_disable, new_genesis] MUST be refused (never bypasses disable verification!).
+    const owner2 = signer("alice");
+    const forgedDisable = await stranger.entry(ws1, e1, "disable", {});
+    const g2 = await owner2.genesis(ws1);
+    assert.notEqual(entryHash(g2 as unknown as Entry), gHash, "g2 must be a distinct genesis");
+    const badBatch = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [forgedDisable, g2] });
+    assert.equal(badBatch.status, 409);
+    assert.equal(((await badBatch.json()) as any).error, "lock_exists");
 
-    // Legacy station lock.put with keep: true CANNOT fork-switch either.
-    st1.socket.send(JSON.stringify({ type: "lock.put", entries: [g, competing], keep: true }));
-    const stateAfterPut = await st1.next((f) => f.type === "state");
-    assert.equal(stateAfterPut.lock.hash, entryHash(e1 as unknown as Entry));
+    // Even a validly signed [disable, new_genesis] in ONE batch is refused so the disabled chain is persisted & archived first.
+    const validDisable = await owner.entry(ws1, e1, "disable", {});
+    const combinedBatch = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [validDisable, g2] });
+    assert.equal(combinedBatch.status, 409);
+    assert.equal(((await combinedBatch.json()) as any).error, "lock_exists");
 
-    // Full cloud move export -> import preserves lock_strict and keeps destination strict.
-    const exported = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers: { authorization: `Bearer ${h.adminToken}` } })).json() as any;
-    assert.equal(exported.directory.lock_strict.length, 1);
-    const imported = await into.fetch("/v1/admin/move/import", {
-      method: "POST",
-      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
-      body: JSON.stringify(exported),
-    });
-    assert.equal(imported.status, 200);
-    const dirInto = await into.object("DIRECTORY", "primary");
-    const keepAfterMove = await dirInto.appendLock(aliceTok.subject, ws1, [g, competing], true, false) as { refused?: string; status?: number };
-    assert.equal(keepAfterMove.status, 409, "lock_strict remains enforced after cloud move import");
-    assert.equal(keepAfterMove.refused, "lock_fork");
+    // Committing disable first, then new genesis in a second atomic write succeeds and archives the full disabled chain.
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [validDisable] })).status, 200);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g2] })).status, 200);
+    const dir = await h.object("DIRECTORY", "primary");
+    const exported = await dir.moveExport() as { lock_turned_off: { workspace: string; genesis: string; seq: number; entry: string }[] };
+    const archived = exported.lock_turned_off.filter((r) => r.workspace === ws1 && r.genesis === gHash).sort((a, b) => a.seq - b.seq);
+    assert.equal(archived.length, 3, "archived chain includes genesis, e1, and verified disable");
+    assert.equal((JSON.parse(archived[2]!.entry) as Entry).kind, "disable");
   } finally {
     await h.close();
-    await into.close();
   }
 });
