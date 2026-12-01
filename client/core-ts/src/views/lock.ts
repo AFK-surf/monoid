@@ -2716,7 +2716,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         said.set(id, [...(said.get(id) ?? []), ...chains]);
         saidAt.set(id, Math.max(saidAt.get(id) ?? 0, ats?.get(address) ?? 0));
       }
-      return { required: [...required], said, at: saidAt };
+      // (`listed`: the stations on the person's workspaces' lists now, as a read asks them, `personStations`)
+      return { required: [...required], said, at: saidAt, listed: personStations(inner, sub).map((a) => a.station) };
     },
     bringBatch: (sub, chain, within) => {
       const asked = personStations(inner, sub);
