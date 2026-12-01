@@ -531,8 +531,8 @@ const arr = (v: unknown): J[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const nowS = (inner: Inner) => Math.floor(inner.host.nowMs() / 1000);
 const fail = (code: string, message: string) => Effect.fail(new CoreError(code, message));
-const isLockOrAuthRefusal = (e: CoreError): boolean =>
-  e.status === 403 || e.code === "lock_unconfirmed" || e.code === "vault_not_device" || e.code === "vault_invalid";
+const isLockTrustRefusal = (e: CoreError): boolean =>
+  e.code === "lock_unconfirmed" || e.code === "vault_not_device" || e.code === "vault_invalid";
 
 /// A station write failure that means the station cannot back up this version now (offline, no link, 5xx, handing over,
 /// old station 404, or lock not pinned there yet), as opposed to a protocol conflict (`vault_conflict`) or rules refusal
@@ -6246,9 +6246,11 @@ export class Vaults {
         if (errs.length > 0 && errs.every((e) => e.status === 404 && e.code !== "vault_unknown")) {
           return yield* fail("vault_station_old", t("core-misc.vault.askStationOld"));
         }
-        if (errs.some(isLockOrAuthRefusal)) {
+        if (errs.some(isLockTrustRefusal)) {
           return yield* fail("vault_ask_refused", t("core-misc.vault.askRefused"));
         }
+        const forbidden = errs.find((e) => e.status === 403);
+        if (forbidden !== undefined) return yield* Effect.fail(forbidden);
         return yield* fail("vault_ask_unsent", t("core-misc.vault.askNoStation"));
       }
       change(inner, self.ws, (h) => {
@@ -6664,9 +6666,11 @@ export class Vaults {
         if (errs.length > 0 && errs.every((e) => e.code === "vault_unknown")) {
           return yield* fail("vault_unknown", t("core-misc.vault.unknown"));
         }
-        if (errs.some(isLockOrAuthRefusal)) {
+        if (errs.some(isLockTrustRefusal)) {
           return yield* fail("vault_ask_refused", t("core-misc.vault.joinRefused"));
         }
+        const forbidden = errs.find((e) => e.status === 403);
+        if (forbidden !== undefined) return yield* Effect.fail(forbidden);
         return yield* fail("vault_ask_unsent", t("core-misc.vault.joinNoStation"));
       }
       const already = ok.find((item) => item.alreadyMember);
@@ -6736,9 +6740,11 @@ export class Vaults {
         if (errs.length > 0 && errs.every((e) => e.status === 404 && e.code !== "vault_unknown")) {
           return yield* fail("vault_station_old", t("core-misc.vault.joinStationOld"));
         }
-        if (errs.some(isLockOrAuthRefusal)) {
+        if (errs.some(isLockTrustRefusal)) {
           return yield* fail("vault_ask_refused", t("core-misc.vault.joinRefused"));
         }
+        const forbidden = errs.find((e) => e.status === 403);
+        if (forbidden !== undefined) return yield* Effect.fail(forbidden);
         return yield* fail("vault_ask_unsent", t("core-misc.vault.joinNoStation"));
       }
       cap.commit(() => {

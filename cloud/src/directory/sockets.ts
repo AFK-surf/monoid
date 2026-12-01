@@ -4,7 +4,7 @@ import { grantKeys, verifyKeySignature } from "../grants";
 import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-events";
 import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
-import type { AccountEvent, LockHead, StationEvent } from "../types";
+import type { AccountEvent, StationEvent } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery } from "./types";
 
@@ -273,19 +273,6 @@ export class DirectorySockets {
     for (const r of this.#db.rows("SELECT key FROM live WHERE kind = 'station'")) this.deliver("station", r.key as string, { frames: [frame] });
   }
 
-  /** Tells every station enrolled in `workspace` `event` (via its station object and any primary-mode socket). */
-  tellWorkspaceStations(workspace: string, event: StationEvent): void {
-    const frame = JSON.stringify(event);
-    for (const station of this.#db.stationsIn(workspace)) {
-      this.deliver("station", station, { frames: [frame] });
-      for (const ws of this.presence(station)) {
-        try {
-          ws.send(frame);
-        } catch {}
-      }
-    }
-  }
-
   /** Sends `event` only to primary-mode `/v1/events` sockets held directly on Directory for `sub`. */
   sendPrimaryAccount(sub: string, event: AccountEvent): void {
     const frame = JSON.stringify(event);
@@ -500,26 +487,6 @@ export class DirectorySockets {
           ? entries.filter((e) => e.seq > after)
           : entries;
       send(JSON.stringify({ type: "person_lock", sub: targetSub, head, entries: out, ...(named === null ? {} : { workspace }) }));
-    } else if (body.type === "person_locks.heads") {
-      const { heads, missing } = this.#host.personLockHeads(workspace);
-      const result: Record<string, LockHead> = { ...heads };
-      // Pre-Wave-1 fallback: lazily read Account DOs for members not yet indexed in person_lock_heads (read-only, bounded).
-      const toCheck = missing.slice(0, 64);
-      if (toCheck.length > 0) {
-        const fetched = await Promise.all(
-          toCheck.map(async (memberSub) => {
-            const state = await this.#db.env.ACCOUNTS.getByName(memberSub).personalLockState();
-            return [memberSub, state.head] as const;
-          }),
-        );
-        for (const [memberSub, h] of fetched) {
-          if (h !== null) result[memberSub] = h;
-        }
-      }
-      send(JSON.stringify({ type: "person_locks", heads: result, ...(named === null ? {} : { workspace }) }));
-    } else if (body.type === "lock_bodies.get") {
-      const hashes = Array.isArray(body.hashes) ? body.hashes.filter((h): h is string => typeof h === "string") : undefined;
-      send(JSON.stringify({ type: "lock_bodies", bodies: this.#host.lockBodiesForWorkspace(workspace, hashes), ...(named === null ? {} : { workspace }) }));
     } else if (body.type === "ways.put" && named !== null) {
       this.#waysPut(station, workspace, body as Record<string, unknown>);
     }

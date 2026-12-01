@@ -2061,13 +2061,23 @@ export class PersonalLock {
         // with none to ask is (`#signHere`). Taken there, pinned and pending no more (dropped first: `#pin` sends the
         // cloud what was pending, and it has it); not, it waits for the next time this runs.
         if (r._tag === "Success" && r.success === null) {
-          const kept = yield* Effect.timeoutOption(Effect.result(this.#env.cloud(sub, "POST", PATH, { entries: [e] })), CLOUD_WRITE_MS); // timer: a deadline (the turn is held meanwhile)
-          if (kept._tag !== "Some" || kept.value._tag !== "Success") return;
+          const kept = yield* Effect.timeoutOption(Effect.result(this.#env.cloud(sub, "POST", PATH, { entries: [e], cas: true })), CLOUD_WRITE_MS); // timer: a deadline (the turn is held meanwhile)
+          if (kept._tag !== "Some") return;
+          if (kept.value._tag === "Failure") {
+            if (kept.value.failure.code === "lock_refused" || kept.value.failure.code === "lock_conflict") {
+              const refusal = kept.value.failure;
+              yield* Effect.ignore(this.refresh(sub), { log: "Unhandled", message: "personal lock read after a cloud refusal" });
+              const now = this.#pinned.get(sub) ?? [];
+              if (now.length === e.seq && e.prev === entryHash(now[now.length - 1]!)) set({ state: "failed", why: refusal.message });
+              continue;
+            }
+            return;
+          }
           set(null);
           yield* this.#tookLate(sub, e, chain);
           continue;
         }
-        if (r._tag === "Failure" && r.failure.code === "lock_refused") {
+        if (r._tag === "Failure" && (r.failure.code === "lock_refused" || r.failure.code === "lock_conflict")) {
           const refusal = r.failure;
           yield* Effect.ignore(this.refresh(sub), { log: "Unhandled", message: "personal lock read after a refusal" });
           const now = this.#pinned.get(sub) ?? [];
@@ -2085,7 +2095,18 @@ export class PersonalLock {
   /// `tries`: how many signings again of one that lost its place this is (0: the first signing); `of`: of a pending one,
   /// its id; `from`: of one signed again, the entry it is signed again for. Pending: the entry, which the caller answers
   /// with.
-  #signHere(sub: string, seed: Uint8Array, kind: string, said: unknown, once: boolean, within: Asked | undefined, tries: number, of: string | null, from: string | null = null): Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError> {
+  #signHere(
+    sub: string,
+    seed: Uint8Array,
+    kind: string,
+    said: unknown,
+    once: boolean,
+    within: Asked | undefined,
+    tries: number,
+    of: string | null,
+    from: string | null = null,
+    explicitRestart = false,
+  ): Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError> {
     return Effect.gen({ self: this }, function* () {
       // (after what is pending here that goes on from the chain pinned, one after another: what this device does is
       // brought in the order it was done, each as if done then, the seed in hand only now; `#deliver` brings each once
@@ -2102,7 +2123,29 @@ export class PersonalLock {
       if (tries > 0 && checkChain(chain, sub) === null) return yield* Effect.fail(this.#changed(sub, e));
       if (tries > 0) this.#tries.set(hashOf(e), tries);
       if (from !== null) this.#again.set(hashOf(e), from);
-      const toCloud = this.#env.cloud(sub, "POST", PATH, { entries: [e] });
+      const replaceTarget = explicitRestart
+        ? (this.root(sub) ?? (this.#seen.get(sub)?.length ? rootOf(this.#seen.get(sub)!) : null))
+        : null;
+      const postCloud = (replace: string | null) =>
+        this.#env.cloud(sub, "POST", PATH, { entries: [e], cas: true, ...(replace !== null ? { replace } : {}) });
+      const toCloud = postCloud(replaceTarget).pipe(
+        Effect.catch((err) => {
+          if (err.code !== "lock_exists") return Effect.fail(err);
+          if (!explicitRestart) return Effect.fail(this.#begunMeanwhile());
+          // Explicit user-confirmed "all other devices lost" (`restart`): fetch the cloud's exact current genesis
+          // hash and retry once with `replace` so a device that had not yet pinned or seen the cloud root can reset.
+          return Effect.flatMap(this.#env.cloud(sub, "GET", PATH, null), (got) => {
+            const cur = got as { head?: { genesis?: unknown }; entries?: Entry[] } | null | undefined;
+            const genesis = typeof cur?.head?.genesis === "string"
+              ? cur.head.genesis
+              : Array.isArray(cur?.entries) && cur.entries.length > 0
+                ? rootOf(cur.entries)
+                : null;
+            if (genesis === null || genesis === replaceTarget) return Effect.fail(err);
+            return postCloud(genesis);
+          });
+        }),
+      );
       const cloudTakes = once ? toCloud : Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
       // (a statement with its body, to its workspace's stations alone)
       const brought = this.#env.stations ? yield* Effect.result(this.#env.stations.bring(sub, chain, within, stated === null ? undefined : { ws: stated.ws, bodies: [stated.body] })) : null;
@@ -2129,7 +2172,12 @@ export class PersonalLock {
           yield* inTime;
           return yield* landed;
         }
-        return Effect.andThen(inTime, inTurn(landed));
+        return Effect.catch(
+          Effect.andThen(inTime, inTurn(landed)),
+          (err) => (err.code === "lock_conflict" || err.code === "lock_refused"
+            ? inTurn(this.#lost(sub, seed, e, once, within, tries, err, true, of))
+            : Effect.fail(err)),
+        );
       }
       // Pending: none took it nor refused it by the call's wait (or TAKEN_MS). Those still answering are listened to: one
       // taking it then, it is pinned (`#tookLate`); one refusing it, decided as it is next delivered.
@@ -2327,7 +2375,7 @@ export class PersonalLock {
       const doubt = this.#doubted.get(sub);
       if (decidedOn !== null && doubt !== undefined && decidedOn <= doubt) return yield* Effect.fail(this.notKnownNone());
       this.#beginning.set(sub, over);
-      const signing = Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null), Effect.sync(() => void this.#beginning.delete(sub))));
+      const signing = Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null, null, decidedOn === null), Effect.sync(() => void this.#beginning.delete(sub))));
       // (not pinned, it may land yet, refused as it was by one station while another still had it on its way)
       yield* Effect.onExit(signing, (exit) => Effect.sync(() => {
         if (exit._tag === "Success") this.#doubted.delete(sub);
@@ -2739,7 +2787,7 @@ export class PersonalLock {
         chain = [...chain, e];
       }
       if (checkChain(chain, sub) === null) return yield* Effect.fail(new CoreError("lock_invalid", t("core-misc.lock.chainInvalid")));
-      const toCloud = this.#env.cloud(sub, "POST", PATH, { entries });
+      const toCloud = this.#env.cloud(sub, "POST", PATH, { entries, cas: true });
       const cloudTakes = Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
       const brought = this.#env.stations ? yield* Effect.result(this.#env.stations.bring(sub, chain, within)) : null;
       if (brought !== null && brought._tag === "Failure") {
@@ -2761,7 +2809,20 @@ export class PersonalLock {
       }
       if (taken === null) {
         const inTime = within === undefined ? cloudTakes : Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent())));
-        return Effect.andThen(inTime, Effect.as(this.#turn(sub).withPermits(1)(this.#tookAll(sub, chain)), null));
+        return Effect.catch(
+          Effect.andThen(inTime, Effect.as(this.#turn(sub).withPermits(1)(this.#tookAll(sub, chain)), null)),
+          (err) => {
+            if (err.code !== "lock_conflict" && err.code !== "lock_refused") return Effect.fail(err);
+            return Effect.flatMap(this.#turn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+              for (const e of entries) this.#handled.add(hashOf(e));
+              yield* Effect.ignore(this.refresh(sub), { log: "Unhandled", message: "personal lock read after cloud batch refusal" });
+              const now = this.#pinned.get(sub) ?? [];
+              const moved = now.length !== pinned.length || (now.length > 0 && entryHash(now[now.length - 1]!) !== entryHash(pinned[pinned.length - 1]!));
+              if (moved && tries < AGAIN_MOST) return yield* retryInTurn();
+              return yield* Effect.fail(err);
+            })), (rest) => rest);
+          },
+        );
       }
       // Stations unreachable/timed out: durably persist ALL sibling removals in ONE write BEFORE returning `Pending`.
       const items = [...(this.#pending.get(sub) ?? [])];
@@ -4026,7 +4087,9 @@ export class PersonalLock {
         tookByStations = typeof brought.success === "number" && brought.success > 0;
       }
 
-      const toCloud = this.#env.cloud(sub, "POST", PATH, { entries: wal.chain });
+      const toCloud = this.#env.cloud(sub, "POST", PATH, { entries: wal.chain, cas: true }).pipe(
+        Effect.catch((err) => (err.code === "lock_exists" ? Effect.fail(this.#begunMeanwhile()) : Effect.fail(err))),
+      );
       if (!tookByStations) {
         const cloudTakes = Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
         // (in the person's turn: always by CLOUD_WRITE_MS, the WAL kept to resume where the cloud is silent)

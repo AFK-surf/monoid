@@ -1733,3 +1733,57 @@ test("the person's restart, a device outside, goes on whichever lock a station t
     p.runner.shutdown();
   }
 });
+
+test("strict CAS cloud: explicit restart sends replace (retrying once via GET when unseen), normal begin maps lock_exists to personal_begun", async () => {
+  const existing = await beganBy("old");
+  const existingRoot = entryHash(existing[0]!);
+  let stored: Entry[] = [...existing];
+  const posts: { cas?: boolean; replace?: string; seq: number }[] = [];
+  const c = {
+    ...cloud(),
+    call: (_sub: string, method: string, _path: string, b: unknown) => {
+      if (method === "GET") {
+        const head = stored.length > 0 ? { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) } : null;
+        return Effect.succeed({ head, entries: stored });
+      }
+      const req = b as { entries: Entry[]; cas?: boolean; replace?: string };
+      posts.push({ cas: req.cas, replace: req.replace, seq: req.entries[0]!.seq });
+      if (req.entries[0]!.seq === 0 && stored.length > 0 && entryHash(stored[0]!) !== entryHash(req.entries[0]!)) {
+        if (req.replace === entryHash(stored[0]!)) {
+          stored = [...req.entries];
+          return Effect.succeed({ head: { seq: 0, hash: entryHash(stored[0]!), genesis: entryHash(stored[0]!) }, entries: stored });
+        }
+        return Effect.fail(new CoreError("lock_exists", "personal lock already exists", 409));
+      }
+      stored = [...req.entries];
+      return Effect.succeed({ head: { seq: stored.length - 1, hash: entryHash(stored[stored.length - 1]!), genesis: entryHash(stored[0]!) }, entries: stored });
+    },
+  };
+
+  // Normal begin without having read the existing lock gets 409 lock_exists -> mapped to personal_begun (no replace!).
+  const a = device(c, "a");
+  try {
+    assert.equal((await failed(a, a.lock.begin(SUB, "why")))?.code, "personal_begun");
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0]!.cas, true);
+    assert.equal(posts[0]!.replace, undefined);
+    assert.equal(entryHash(stored[0]!), existingRoot, "existing cloud lock untouched");
+  } finally {
+    a.runner.shutdown();
+  }
+
+  // Explicit restart on a fresh device that has NOT seen or pinned the old root:
+  // first POST hits 409 lock_exists -> fetches GET /v1/me/personal-lock -> retries once with replace: existingRoot.
+  posts.length = 0;
+  const z = device(c, "z");
+  try {
+    await z.runner.run(z.lock.restart(SUB, "why"));
+    assert.equal(z.lock.standing(SUB), "member");
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts[0], { cas: true, replace: undefined, seq: 0 });
+    assert.deepEqual(posts[1], { cas: true, replace: existingRoot, seq: 0 });
+    assert.notEqual(entryHash(stored[0]!), existingRoot, "cloud lock replaced by explicit restart");
+  } finally {
+    z.runner.shutdown();
+  }
+});

@@ -1,11 +1,11 @@
-// A person's own lock as the cloud coordinates it (src/personal-lock.ts): strict linear CAS per account so chains do
-// not fork and a second genesis never silently overwrites an existing lock (only explicit `replace` matching the
-// current genesis may replace it), while still validating every entry with `personFold`.
+// A person's own lock as the cloud coordinates it (src/personal-lock.ts): strict linear CAS per account once latched
+// (`cas: true` or `replace`), legacy compat for un-updated clients before latching, and cryptographic proof-of-life
+// reclaim from `prior` so a stolen session's `replace` can never lock out a live trusted device.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import { entryHash, personFold, signedBytes, type Entry } from "../../shared/lock.ts";
-import { extendPersonal, extendPersonalKept, personalHead, PersonalLockRefused, type PersonalEntry } from "../src/personal-lock.ts";
+import { coordinatePersonal, extendPersonal, personalHead, PersonalLockRefused, type PersonalEntry, type PersonalState } from "../src/personal-lock.ts";
 
 const SUB = "s1";
 
@@ -68,8 +68,8 @@ test("a lock begins with its device's own genesis, and grows only by linear CAS 
   assert.throws(() => extendPersonal(SUB, kept, [forged]), /lock_refused/);
 });
 
-test("the last device is not removed; one taken off signs no more; replacing genesis requires explicit matching replace", () => {
-  const a = key(), b = key(), c = key();
+test("replacing genesis requires explicit matching replace; live device on prior reclaims even after repeated spam replaces", () => {
+  const a = key(), b = key(), c = key(), d = key(), eKey = key();
   const first = entry(a, 0, null, "genesis", { sub: SUB, device: device(a) });
   assert.throws(() => extendPersonal(SUB, [first], [entry(a, 1, hashOf(first), "device.remove", { key: a.id })]), /lock_refused/);
   const added = entry(a, 1, hashOf(first), "device", device(b));
@@ -77,28 +77,90 @@ test("the last device is not removed; one taken off signs no more; replacing gen
   const kept = extendPersonal(SUB, [first, added], [gone]).entries;
   assert.throws(() => extendPersonal(SUB, kept, [entry(a, 3, hashOf(gone), "device", device(c))]), /lock_refused/);
 
+  let state: PersonalState = { entries: kept, prior: [], fromReplace: false, strict: true };
   const secondGenesis = entry(c, 0, null, "genesis", { sub: SUB, device: device(c) });
   // Without explicit replace, a second genesis is refused with lock_exists (conflict=true).
   assert.throws(
-    () => extendPersonal(SUB, kept, [secondGenesis]),
+    () => coordinatePersonal(SUB, state, [secondGenesis], { cas: true }),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
   );
   // Wrong replace hash is also refused with lock_exists.
   assert.throws(
-    () => extendPersonal(SUB, kept, [secondGenesis], "00".repeat(32)),
+    () => coordinatePersonal(SUB, state, [secondGenesis], { cas: true, replace: "00".repeat(32) }),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
   );
-  // Legacy keep=true mirror also refuses silently overwriting an existing genesis.
+  // Explicit replace matching current genesis succeeds and preserves `kept` in `prior`.
+  const r1 = coordinatePersonal(SUB, state, [secondGenesis], { cas: true, replace: hashOf(first) });
+  assert.equal(r1.changed, true);
+  assert.equal(r1.replaced, true);
+  assert.equal(r1.fromReplace, true);
+  assert.deepEqual(r1.prior, kept);
+  state = { entries: r1.entries, prior: r1.prior, fromReplace: r1.fromReplace, strict: r1.strict };
+
+  // Attacker appends on replaced chain and performs a second replace: `prior` MUST NOT be evicted!
+  const attackerStep = entry(c, 1, hashOf(secondGenesis), "device", device(d));
+  const rAttacker = coordinatePersonal(SUB, state, [attackerStep], { cas: true });
+  assert.equal(rAttacker.fromReplace, true);
+  assert.deepEqual(rAttacker.prior, kept);
+  state = { entries: rAttacker.entries, prior: rAttacker.prior, fromReplace: rAttacker.fromReplace, strict: rAttacker.strict };
+
+  const thirdGenesis = entry(d, 0, null, "genesis", { sub: SUB, device: device(d) });
+  const r2 = coordinatePersonal(SUB, state, [thirdGenesis], { cas: true, replace: hashOf(secondGenesis) });
+  assert.equal(r2.replaced, true);
+  assert.equal(r2.fromReplace, true);
+  assert.deepEqual(r2.prior, kept, "spam/double replace cannot evict original prior chain");
+  state = { entries: r2.entries, prior: r2.prior, fromReplace: r2.fromReplace, strict: r2.strict };
+
+  // Replaying `prior` without a new signed entry does NOT reclaim.
   assert.throws(
-    () => extendPersonalKept(SUB, { entries: kept, aside: [] }, [secondGenesis]),
+    () => coordinatePersonal(SUB, state, kept, { cas: true }),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists",
+  );
+  // A removed device (`a`) signing on `prior` is refused.
+  assert.throws(
+    () => coordinatePersonal(SUB, state, [entry(a, 3, hashOf(gone), "device", device(eKey))], { cas: true }),
+    /lock_refused/,
+  );
+  // A live device (`b`) signing a valid linear extension of `prior` cryptographically reclaims `active`!
+  const proofOfLife = entry(b, 3, hashOf(gone), "device", device(eKey));
+  const reclaimed = coordinatePersonal(SUB, state, [proofOfLife], { cas: true });
+  assert.equal(reclaimed.reclaimed, true);
+  assert.equal(reclaimed.changed, true);
+  assert.equal(reclaimed.fromReplace, false);
+  assert.deepEqual(reclaimed.prior, []);
+  assert.equal(hashOf(reclaimed.entries[0]!), hashOf(first));
+  assert.equal(reclaimed.entries.length, 4);
+});
+
+test("legacy pre-CAS mode preserves old client restart compat until latched by cas: true", () => {
+  const a = key(), b = key(), c = key();
+  const g1 = entry(a, 0, null, "genesis", { sub: SUB, device: device(a) });
+  const g2 = entry(b, 0, null, "genesis", { sub: SUB, device: device(b) });
+  const g3 = entry(c, 0, null, "genesis", { sub: SUB, device: device(c) });
+
+  let state: PersonalState = { entries: [], prior: [], fromReplace: false, strict: false };
+  const s1 = coordinatePersonal(SUB, state, [g1]);
+  assert.equal(s1.strict, false);
+  state = { entries: s1.entries, prior: s1.prior, fromReplace: s1.fromReplace, strict: s1.strict };
+
+  // Un-updated client restart without `replace` still works before strict latch, while preserving `prior`.
+  const s2 = coordinatePersonal(SUB, state, [g2]);
+  assert.equal(s2.replaced, true);
+  assert.equal(s2.strict, false);
+  assert.deepEqual(s2.prior, [g1]);
+  state = { entries: s2.entries, prior: s2.prior, fromReplace: s2.fromReplace, strict: s2.strict };
+
+  // Once a CAS client touches the account, strict mode latches permanently.
+  const e1 = entry(b, 1, hashOf(g2), "device", device(c));
+  const s3 = coordinatePersonal(SUB, state, [e1], { cas: true });
+  assert.equal(s3.strict, true);
+  state = { entries: s3.entries, prior: s3.prior, fromReplace: s3.fromReplace, strict: s3.strict };
+
+  // Now even a legacy client without `cas` cannot silently overwrite genesis.
+  assert.throws(
+    () => coordinatePersonal(SUB, state, [g3]),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists" && err.conflict === true,
   );
-  // Explicit replace matching the current genesis replaces cleanly.
-  const anew = extendPersonal(SUB, kept, [secondGenesis], hashOf(first));
-  assert.equal(anew.changed, true);
-  assert.equal(anew.replaced, true);
-  assert.equal(anew.entries.length, 1);
-  assert.equal(hashOf(anew.entries[0]!), hashOf(secondGenesis));
 });
 
 test("what is not an entry is refused", () => {
@@ -119,8 +181,6 @@ test("a chain with web devices and a workspace's commitments is kept as it is; o
   const kept = extendPersonal(SUB, today, [web, ws, gone]).entries;
   assert.equal(kept.length, 4);
   assert.deepEqual(personFold(kept, SUB).devices.map((d) => d.key), [a.id], "its devices as they were");
-  // As another keeper's, by the fork choice, too.
-  assert.equal(extendPersonalKept(SUB, { entries: today, aside: [] }, [first, web, ws, gone]).entries.length, 4);
   // Round three's statements in the clear: refused, as before.
   assert.throws(() => extendPersonal(SUB, kept, [entry(a, 4, hashOf(gone), "ws.member", { ws: "w1", sub: "dan", lock: "ee".repeat(32), role: "member" })]), /lock_refused/);
   // Past its bounds: refused.

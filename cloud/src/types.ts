@@ -56,8 +56,6 @@ export type AccountEvent =
   | ({ type: "workspace"; id: string; lock?: { head: LockHead | null; locked: boolean }; requests?: true; rev?: [number, number] } & ViewTold)
   /** The account's own personal lock moved on or was replaced (GET /v1/me/personal-lock). */
   | { type: "personal_lock"; head: LockHead | null }
-  /** New hash-committed statement bodies for a moved workspace lock (GET /v1/workspaces/<id>/lock/bodies). */
-  | { type: "lock_bodies"; workspace: string; hashes: string[] }
   | { type: "release" }
   | { type: "relays" }
   /** The operator's console's lists changed (`/v1/admin/users`, `/workspaces`, `/invite-codes`, `/feedback`): those read
@@ -114,13 +112,12 @@ export interface AdminAuditEntry {
 }
 
 /** What a station's presence socket is told besides its state: a release is out (its feed, and its reporters' fixed
- * reports, read again); the models' catalog changed (read again); a workspace member's personal lock moved on; new
- * hash-committed statement bodies arrived for a workspace lock. */
+ * reports, read again); the models' catalog changed (read again); a workspace member's personal lock changed
+ * (stateless wakeup hint: station fetches authoritative entries from Account DO via `person_lock.get`). */
 export type StationEvent =
   | { type: "release" }
   | { type: "models"; etag: string }
-  | { type: "person_lock"; sub: string; head: LockHead | null }
-  | { type: "lock_bodies"; workspace: string; hashes: string[] };
+  | { type: "person_lock"; sub: string };
 
 // ── the operator's console (/v1/admin/*, the admin account only) ──────────
 

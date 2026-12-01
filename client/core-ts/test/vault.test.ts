@@ -5487,6 +5487,11 @@ test("vault.ask & standalone KeyAsk hardening: concurrent asks independent, cloc
     return undefined;
   });
   await fails(d2.ask("vault.ask", { vault: third.id }), "vault_ask_refused");
+  stationLater(d2.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/asks")) return Promise.resolve(jsonResponse(403, { error: "permission denied", code: "forbidden" }));
+    return undefined;
+  });
+  await fails(d2.ask("vault.ask", { vault: third.id }), "forbidden");
   stationLater(d2.host, () => undefined);
   d2.st.down.on = true;
   await fails(d2.ask("vault.ask", { vault: third.id }), "vault_ask_unsent");

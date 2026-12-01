@@ -21,7 +21,6 @@ import { setCloud, type Lang } from "./i18n.ts";
 import { MeshRelayEvents } from "./mesh-relay-events";
 import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
-import type { PersonalEntry } from "./personal-lock";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
 import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminKeyView, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
@@ -69,7 +68,6 @@ export class Directory extends DurableObject<Env> {
       tellEphemeral: (subs, ...events) => this.#sockets.tellEphemeral(subs, ...events),
       tellAll: (event, station, how) => this.tellAll(event, station, how),
       tellStations: (event) => this.tellStations(event),
-      tellWorkspaceStations: (workspace, event) => this.#sockets.tellWorkspaceStations(workspace, event),
       sendPrimaryAccount: (sub, event) => this.#sockets.sendPrimaryAccount(sub, event),
       deliver: (kind, key, body, how) => this.#sockets.deliver(kind, key, body, how),
       delivered: () => this.#sockets.delivered(),
@@ -108,9 +106,7 @@ export class Directory extends DurableObject<Env> {
       lockRequestCount: (workspace, sub, role) => this.#locks.lockRequestCount(workspace, sub, role),
       lockTurnedOff: (workspace, genesis, after) => this.#locks.lockTurnedOff(workspace, genesis, after),
       lockAfter: (workspace, after) => this.#locks.lockAfter(workspace, after),
-      appendLockInternal: (workspace, raw, fork) => this.#locks.appendLockInternal(workspace, raw, fork),
-      lockBodiesForWorkspace: (workspace, hashes) => this.#locks.lockBodiesForWorkspace(workspace, hashes),
-      personLockHeads: (workspace) => this.#locks.personLockHeads(workspace),
+      appendLockInternal: (workspace, raw, fork, cas) => this.#locks.appendLockInternal(workspace, raw, fork, cas),
       stationSeesSub: (station, sub, workspace) => this.#locks.stationSeesSub(station, sub, workspace),
       resetFixesMarked: () => this.#feedback.resetFixesMarked(),
       resetDevicesSeen: (of) => this.#locks.resetDevicesSeen(of),
@@ -343,25 +339,9 @@ export class Directory extends DurableObject<Env> {
     workspace: string,
     entries: unknown,
     keep = false,
+    cas = false,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
-    return this.#locks.appendLock(sub, workspace, entries, keep);
-  }
-
-  lockBodies(sub: string, workspace: string, hashes?: string[]): { bodies: unknown[] } {
-    return this.#locks.lockBodies(sub, workspace, hashes);
-  }
-
-  workspaceMemberSubs(sub: string, workspace: string, requested?: unknown): string[] {
-    return this.#locks.workspaceMemberSubs(sub, workspace, requested);
-  }
-
-  putLockBodies(
-    sub: string,
-    workspace: string,
-    bodies: unknown,
-    chains: { sub: string; entries: PersonalEntry[] }[],
-  ): { taken: number; hashes: string[]; refused: { hash: string | null; why: string }[] } {
-    return this.#locks.putLockBodies(sub, workspace, bodies, chains);
+    return this.#locks.appendLock(sub, workspace, entries, keep, cas);
   }
 
   personalLockChanged(sub: string, head: LockHead | null): void {
