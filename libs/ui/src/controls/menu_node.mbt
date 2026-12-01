@@ -377,7 +377,14 @@ fn menu_node_by(
       if drag is Some(d) {
         layer.continue_drag_from(at)
         d.layer = Some(layer)
-        d.cancel = cancel
+        d.cancel = fn() { if @signals.untracked(live) { cancel() } }
+        layer.owns(fn() {
+          if d.layer is Some(current) && current.id() == layer.id() {
+            d.layer = None
+            d.cancel = fn() {  }
+            d.over.set(None)
+          }
+        }) |> ignore
       }
       // (a column before every item's words where one has an icon or is one of a choice: the web's dropdown)
       let iconed = fn() {

@@ -1117,6 +1117,13 @@ pub fn View::finger_target(self : View, x : Double, y : Double) -> Bool {
 }
 
 ///|
+/// Whether a finger at this local position lands on the view itself.
+pub fn View::finger_target_local(self : View, x : Double, y : Double) -> Bool {
+  let (wx, wy, scale) = self.tree.placed(self.at)
+  self.finger_target(wx + x * scale, wy + y * scale)
+}
+
+///|
 /// The node that takes a finger at this window position, if it is a press or drag target.
 pub fn View::finger_target_id(self : View, x : Double, y : Double) -> NodeId? {
   match self.tree.target_at(x, y) {

@@ -1332,7 +1332,7 @@ pub fn link_opens_node(@view.View, () -> String, (@view.View) -> Unit, icon? : S
 pub fn link_row_node(@view.View, () -> String, () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (@view.View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (@view.View) -> Unit, title_after_shown? : () -> Bool, folds? : () -> Bool, tail? : (@view.View) -> Unit, tail_shown? : () -> Bool, control? : (@view.View) -> Unit, adds? : Bool, wide_title? : () -> @ui.TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, loc~ : SourceLoc) -> Unit
 
 #callsite(autofill(loc))
-pub fn link_row_opens_node(@view.View, () -> String, (@view.View) -> Unit, drag_options? : () -> Int32, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (@view.View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (@view.View) -> Unit, title_after_shown? : () -> Bool, folds? : () -> Bool, tail? : (@view.View) -> Unit, tail_shown? : () -> Bool, control? : (@view.View) -> Unit, adds? : Bool, wide_title? : () -> @ui.TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, loc~ : SourceLoc) -> Unit
+pub fn link_row_opens_node(@view.View, () -> String, (@view.View) -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (@view.View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (@view.View) -> Unit, title_after_shown? : () -> Bool, folds? : () -> Bool, tail? : (@view.View) -> Unit, tail_shown? : () -> Bool, control? : (@view.View) -> Unit, adds? : Bool, wide_title? : () -> @ui.TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, loc~ : SourceLoc) -> Unit
 
 pub fn link_to_of(@json.Json, text? : String, bare? : Bool) -> LinkTo
 
@@ -1564,9 +1564,7 @@ pub fn menu(Array[MenuItem?], from~ : Beside, title? : String, along? : @view.Al
 
 pub fn menu_clean_items(Array[MenuItem?]) -> Array[MenuItem?]
 
-pub fn menu_drag_button(@view.View, can? : () -> Bool, side? : @view.Side) -> @view.View
-
-pub fn menu_drag_pick_fits(@view.View, Int32, search? : Bool) -> Bool
+pub fn menu_drag_button(@view.View, count? : () -> Int32, search? : Bool, can? : () -> Bool, side? : @view.Side) -> @view.View
 
 pub fn menu_held_node() -> Unit
 
@@ -2493,7 +2491,7 @@ pub fn row_apart_node(@view.View, loc~ : SourceLoc) -> Unit
 pub fn row_below_inset(@view.View) -> (Double, Double, Double, Double)
 
 #callsite(autofill(loc))
-pub fn row_box_node(@view.View, () -> String, press? : () -> Unit, busy? : () -> Bool, (RowScope) -> Unit, loc~ : SourceLoc) -> Unit
+pub fn row_box_node(@view.View, () -> String, press? : () -> Unit, opener? : (@view.View) -> () -> Unit, busy? : () -> Bool, (RowScope) -> Unit, loc~ : SourceLoc) -> Unit
 
 #callsite(autofill(loc))
 pub fn row_chevron_node(@view.View, loc~ : SourceLoc) -> Unit
@@ -4442,6 +4440,7 @@ pub struct RowScope {
 }
 pub fn RowScope::below(Self, (@view.View) -> Unit, open? : () -> Double) -> Unit
 pub fn RowScope::chevron(Self, kind? : RowChevron) -> Unit
+pub fn RowScope::control(Self, (@view.View) -> Unit) -> Unit
 pub fn RowScope::has_under(Self) -> Bool
 pub fn RowScope::icon(Self, String) -> Unit
 pub fn RowScope::lead(Self, (@view.View) -> Unit, icon_line? : Bool) -> Unit

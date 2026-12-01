@@ -1406,7 +1406,6 @@ pub fn link_row_opens_node(
   parent : @view.View,
   title : () -> String,
   opens : (@view.View) -> Unit,
-  drag_options? : () -> Int,
   value? : () -> String = fn() { "" },
   value_bad? : () -> Bool = fn() { false },
   value_warn? : () -> Bool = fn() { false },
@@ -1446,12 +1445,7 @@ pub fn link_row_opens_node(
     loc~,
     parent,
     title,
-    fn(row) {
-      if drag_options is Some(count) {
-        menu_drag_button(row, can=fn() { menu_drag_pick_fits(row, count()) }) |> ignore
-      }
-      fn() { opens(row) }
-    },
+    fn(row) { fn() { opens(row) } },
     value~,
     value_bad~,
     value_warn~,
