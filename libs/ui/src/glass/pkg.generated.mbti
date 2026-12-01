@@ -137,7 +137,7 @@ pub fn liquid_segmented_thumb_look(@view.View, (@view.View) -> (Double, Double, 
 
 pub fn liquid_sheet_glass(solid? : Int64) -> @paint.Glass
 
-pub fn liquid_sheet_surface_decorate(@view.View, radius? : Double, active? : () -> Bool, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64)) -> @view.View
+pub fn liquid_sheet_surface_decorate(@view.View, radius? : Double, active? : () -> Bool, solid_panel? : () -> Bool, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64)) -> @view.View
 
 #callsite(autofill(loc))
 pub fn liquid_slider_look(@view.View, (@view.View) -> Double, (@view.View) -> Double, SliderLook, velocity? : (@view.View) -> Double, loc~ : SourceLoc) -> Unit

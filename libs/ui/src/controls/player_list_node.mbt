@@ -340,6 +340,7 @@ fn play_list_sheet_node(parent : @view.View, pn : PlayerNode, loc~ : SourceLoc) 
     offset: panel_offset,
     match_panel: 0,
     scrolls_under: false,
+    solid_panel: false,
     on_back: None,
     nodes: {
       body: fn(col, _) {

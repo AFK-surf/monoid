@@ -56,6 +56,7 @@ fn reader_layout_nodes(root : @view.View, loc~ : SourceLoc) -> Unit {
     offset: panel_offset,
     match_panel: 0,
     scrolls_under: false,
+    solid_panel: false,
     on_back: None,
     nodes: {
       body: fn(col, _) {
