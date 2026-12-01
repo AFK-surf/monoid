@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [823c237d0](https://github.com/AFK-surf/monoid/commit/823c237d016c11331946d35d92d27f804ecfa034) fix(kiro): isolate per-profile HOME on macOS for m | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 | [b0cc88dd1](https://github.com/AFK-surf/monoid/commit/b0cc88dd18244fdb018f4e0bfcdabdd1bd677c75) fix(core): show account-capped sessions as queued  | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 | [f6bd11c4a](https://github.com/AFK-surf/monoid/commit/f6bd11c4af2522479701c607707686b43f07da04) fix(station): isolate places line, coalesce sessio | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cb22bfb9b](https://github.com/AFK-surf/monoid/commit/cb22bfb9bbd0f298efda9eab41d266c4314ef190) fix(station): discover detached workspace orphans  | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [def4269f1](https://github.com/AFK-surf/monoid/commit/def4269f116600ad43070958fe3a2b4cbd80c0b0) feat(comma): layer Comma memory over read-only hos | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [1d3a974df](https://github.com/AFK-surf/monoid/commit/1d3a974dfe1bcc2438003ad4018c4a9cd3f413ba) perf(ui): optimize view_paint stack closing, ride/ | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
-| [16ce9e435](https://github.com/AFK-surf/monoid/commit/16ce9e4353600f1c31f3c03c92d72c60f4c51a6a) refactor(station-pion): prune dead code and adopt  | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.31 |
 | [823c237d0](https://github.com/AFK-surf/monoid/commit/823c237d016c11331946d35d92d27f804ecfa034) fix(kiro): isolate per-profile HOME on macOS for m | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
 | [b0cc88dd1](https://github.com/AFK-surf/monoid/commit/b0cc88dd18244fdb018f4e0bfcdabdd1bd677c75) fix(core): show account-capped sessions as queued  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
 | [f6bd11c4a](https://github.com/AFK-surf/monoid/commit/f6bd11c4af2522479701c607707686b43f07da04) fix(station): isolate places line, coalesce sessio | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cb22bfb9b](https://github.com/AFK-surf/monoid/commit/cb22bfb9bbd0f298efda9eab41d266c4314ef190) fix(station): discover detached workspace orphans  | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.79 |
 | [def4269f1](https://github.com/AFK-surf/monoid/commit/def4269f116600ad43070958fe3a2b4cbd80c0b0) feat(comma): layer Comma memory over read-only hos | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.97 |
 | [1d3a974df](https://github.com/AFK-surf/monoid/commit/1d3a974dfe1bcc2438003ad4018c4a9cd3f413ba) perf(ui): optimize view_paint stack closing, ride/ | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.07 |
-| [16ce9e435](https://github.com/AFK-surf/monoid/commit/16ce9e4353600f1c31f3c03c92d72c60f4c51a6a) refactor(station-pion): prune dead code and adopt  | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.89 |
