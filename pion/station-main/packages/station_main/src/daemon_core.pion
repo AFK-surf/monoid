@@ -794,6 +794,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     on_person_lock_changed: None,
   }
   lp.ctx_opt = Some(ctx)
+  lp.cloud.on_person_chains_saved = Some(fn() -> Unit { lp.ask_new_kept_person_locks_now() })
 
   // Let role initialize pre-barrier state (`on_init` runs BEFORE the handover barrier; exclusive
   // SQLite primary-writer DB open and state takeover belong in `on_predecessor_gone`).

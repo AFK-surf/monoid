@@ -1240,6 +1240,7 @@ pub struct CloudStore {
   pub mut skipped_rig_frame : Option[base_codec::Json]
   mut last_cloud_raw : Option[String]
   mut last_lock_raw : Option[String]
+  pub mut on_person_chains_saved : Option[() -> Unit]
 }
 
 pub fn CloudStore::open(
@@ -1314,6 +1315,7 @@ pub fn CloudStore::open(
     skipped_rig_frame: None,
     last_cloud_raw: initial_cloud_raw,
     last_lock_raw: initial_lock_raw,
+    on_person_chains_saved: None,
   }
   store
 }
@@ -1869,7 +1871,7 @@ fn compute_web_window(
 }
 
 pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String] {
-  write_person_chains_doc(
+  let res = write_person_chains_doc(
     self.data,
     PersonChainsDoc::{
       chains: self.person_chains,
@@ -1881,6 +1883,14 @@ pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String]
     self.fs,
     sep=self.sep,
   )
+  match res {
+    Ok(_) => match self.on_person_chains_saved {
+      Some(cb) => cb()
+      None => ()
+    }
+    Err(_) => ()
+  }
+  res
 }
 
 pub fn CloudStore::bodies(self : CloudStore, ws : Option[String] = None) -> LockBodies {

@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import { log } from "../ops/log.ts";
 import { nowSecs } from "../ops/files.ts";
 import { version } from "../ops/version.ts";
-import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
+import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
 import { type Entry, asEntry, entryHash, fold } from "../../../shared/lock.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
 import type { StationKey } from "./key.ts";
@@ -20,7 +20,7 @@ import { type ProviderSpec, signedHeaders } from "./provider.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Ways, waysOf } from "../mesh/ways.ts";
 import { globalRelaysOf } from "../mesh/global-relays.ts";
-import { type PersonSyncOptions, applyPersonLockFrame, personLockAsksAll, sendPersonLockAsks } from "./person-sync.ts";
+import { type PersonSyncOptions, applyPersonLockFrame, personLockAskForRoot, personLockAsksAll, sendPersonLockAsks } from "./person-sync.ts";
 
 /// The cloud expects a "ping" this often and drops a station silent for three of them.
 const PING_MS = 30_000;
@@ -214,6 +214,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
     let ping: (() => void) | undefined;
     let unlisten = () => {};
     let unlistenWays = () => {};
+    let unlistenPerson = () => {};
     try {
       const state = s.state!;
       const connectedOrigin = state.origin;
@@ -268,7 +269,31 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         log.info("presence", `online at ${plane.name}`);
         tellWays();
         if (plane.provider === "stillfail") {
-          sendPersonLockAsks(personLockAsksAll(s), (frame) => open() && send(frame));
+          const chains = personChainsOf(s);
+          const syncedRoots = new Set<string>();
+          const pendingRoots = new Set<string>();
+          const asks = personLockAsksAll(s);
+          for (const a of asks) syncedRoots.add(a.root);
+          sendPersonLockAsks(asks, (frame) => open() && send(frame));
+          // When a genesis first becomes durably kept through an authorized local/mesh path while this socket is
+          // already open, send one catch-up ask so a wakeup that arrived before first import is never missed.
+          unlistenPerson = chains.watch((genesis) => {
+            if (!open() || syncedRoots.has(genesis) || pendingRoots.has(genesis)) return;
+            pendingRoots.add(genesis);
+            void chains.written().then(
+              () => {
+                pendingRoots.delete(genesis);
+                if (!open() || syncedRoots.has(genesis)) return;
+                const ask = personLockAskForRoot(s, genesis);
+                if (ask === null) return;
+                syncedRoots.add(genesis);
+                sendPersonLockAsks([ask], (frame) => open() && send(frame));
+              },
+              () => {
+                pendingRoots.delete(genesis);
+              },
+            );
+          });
         }
         // The cloud's answering is in the machine's time.
         ping = every(PING_MS, () => { // timer: a heartbeat that keeps the connection
@@ -310,6 +335,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         ping?.();
         unlisten();
         unlistenWays();
+        unlistenPerson();
         if (originChanged) {
           resume(Effect.succeed({ why: "cloud origin changed", code: null, held: true, reconnectNow: true }));
           return;
@@ -323,6 +349,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         ping?.();
         unlisten();
         unlistenWays();
+        unlistenPerson();
         if (regional) socket.terminate();
         else socket.close();
       });
@@ -331,6 +358,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       ping?.();
       unlisten();
       unlistenWays();
+      unlistenPerson();
       if (created) {
         created.removeAllListeners();
         created.on("error", () => {});

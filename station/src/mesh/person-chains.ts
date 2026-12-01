@@ -40,9 +40,6 @@ export class PersonFull extends LockRefusal {
   }
 }
 
-/// Raised when `takeDurable` exhausts its retry budget due to concurrent synchronous mutations (not a disk failure).
-export class PersonDurableContention extends Error {}
-
 /// Where `stillfail lock reset --person` asks the station for room for one more chain of each person it names, once a
 /// name (`{subs: [...]}`), beside the chains' file: the station's own process takes it (`applyResets`), never the command
 /// writing the chains.
@@ -295,7 +292,7 @@ export class PersonChains {
     write: (path: string, data: string) => Promise<void> = writePrivateSoon,
   ): Promise<{ took: PersonTook; changed: boolean }> {
     const run = async (): Promise<{ took: PersonTook; changed: boolean }> => {
-      for (let attempt = 0; attempt < 4; attempt++) {
+      for (;;) {
         if (this.#writing !== null) await this.#writing.catch(() => {});
         const versionBefore = this.#version;
         const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, false, false);
@@ -312,7 +309,7 @@ export class PersonChains {
           const nextAside = new Map(this.#aside);
           const nextHeard = new Map(this.#heard);
           if (t.changed) {
-            nextKept.delete(genesis);
+            // Update in place so existing roots keep their immutable first-seen order in person-chains.json.
             nextKept.set(genesis, t.kept.entries);
             if (t.kept.aside.length > 0) nextAside.set(genesis, t.kept.aside);
             else nextAside.delete(genesis);
@@ -352,7 +349,6 @@ export class PersonChains {
 
         this.#version++;
         if (t.changed) {
-          this.#kept.delete(genesis);
           this.#kept.set(genesis, t.kept.entries);
           if (t.kept.aside.length > 0) this.#aside.set(genesis, t.kept.aside);
           else this.#aside.delete(genesis);
@@ -362,7 +358,6 @@ export class PersonChains {
         for (const f of [...this.#changed]) f(genesis);
         return { took, changed: true };
       }
-      throw new PersonDurableContention("concurrent person-chains updates exceeded durable retry limit");
     };
     const next = this.#durable.then(run, run);
     this.#durable = next.then(() => undefined, () => undefined);
@@ -465,7 +460,7 @@ export class PersonChains {
     if (!changed && !newly) return;
     this.#version++;
     if (changed) {
-      this.#kept.delete(genesis);
+      // Update in place so existing roots keep their immutable first-seen order in person-chains.json.
       this.#kept.set(genesis, kept.entries);
       if (kept.aside.length > 0) this.#aside.set(genesis, kept.aside);
       else this.#aside.delete(genesis);

@@ -5,7 +5,7 @@
 // ONLY personal chains whose genesis is already kept on this station (never importing an unseen genesis from untrusted
 // cloud presence or from another workspace's roster).
 import { type Entry, LockRefusal, asEntry, entryHash } from "../../../shared/lock.ts";
-import { CHAIN_MOST, PersonDurableContention, subOf } from "../mesh/person-chains.ts";
+import { CHAIN_MOST, subOf } from "../mesh/person-chains.ts";
 import { log } from "../ops/log.ts";
 import { type Cloud as CloudState, personChainsOf } from "./state.ts";
 
@@ -69,6 +69,16 @@ export function personLockAsksForSub(s: CloudState, sub: string): PersonLockAsk[
   return asks;
 }
 
+/// `person_lock.get` ask for one newly-kept genesis (after an authorized local import while presence is already open).
+export function personLockAskForRoot(s: CloudState, genesis: string): PersonLockAsk | null {
+  if (!HEX64.test(genesis) || s.memberships().length === 0) return null;
+  const chain = personChainsOf(s).kept(genesis);
+  if (chain === null || chain.length === 0) return null;
+  const sub = subOf(chain);
+  if (sub === null || sub.length === 0 || sub.length > SUB_MAX) return null;
+  return { sub, root: genesis, genesis, after: chain.length - 1 };
+}
+
 /// Handle an incoming presence `person_lock` frame: either a stateless wakeup hint (`{ type: "person_lock", sub }`, no
 /// `entries` array) or a `person_lock.get` reply (`{ type: "person_lock", sub, head, entries }`). Persists durably
 /// before publishing in-memory state or side effects, and refuses any genesis not already kept on this station.
@@ -125,7 +135,7 @@ export async function applyPersonLockFrame(
     const res = await chains.takeDurable(genesis, sub, valid, null, options?.write);
     return res.took.taken > 0;
   } catch (e) {
-    if (e instanceof LockRefusal || e instanceof PersonDurableContention) {
+    if (e instanceof LockRefusal) {
       log.warn("lock", "the control plane's personal lock entries were not applied", { sub, error: e.message });
       return false;
     }

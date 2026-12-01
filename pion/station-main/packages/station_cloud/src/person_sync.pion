@@ -97,15 +97,22 @@ pub fn persist_person_chain_update(
   let next_chains : Array[(String, Array[form::Json])] = []
   let kept_geneses : Map[String, Bool] = Map::new()
   if changed {
+    // Update in place so existing roots preserve their immutable first-seen order in person-chains.json.
+    let mut replaced = false
     for i in 0..<prev_chains.length() {
       let (g, es) = prev_chains[i]
-      if g != genesis {
+      if g == genesis {
+        next_chains.push((genesis, kept_entries))
+        replaced = true
+      } else {
         next_chains.push((g, es))
-        kept_geneses.set(g, true)
       }
+      kept_geneses.set(g, true)
     }
-    next_chains.push((genesis, kept_entries))
-    kept_geneses.set(genesis, true)
+    if !replaced {
+      next_chains.push((genesis, kept_entries))
+      kept_geneses.set(genesis, true)
+    }
   } else {
     for i in 0..<prev_chains.length() {
       let (g, es) = prev_chains[i]
@@ -264,6 +271,33 @@ pub fn person_lock_asks_all(store : CloudStore, now_secs : Double) -> Array[base
           seen.set(k, true)
           items.push((sub, genesis, Some(genesis), chain.length() - 1))
         }
+      }
+      None => ()
+    }
+  }
+  pack_person_lock_asks(items)
+}
+
+/// `person_lock.get` frames for any newly-kept personal chains not yet in `synced_roots` (called after an authorized
+/// local/mesh import durably saves `person-chains.json` while the presence socket is already open).
+pub fn person_lock_asks_for_new_kept(
+  store : CloudStore,
+  synced_roots : Map[String, Bool],
+  now_secs : Double,
+) -> Array[base_codec::Json] {
+  if store.memberships(now_secs).length() == 0 {
+    return []
+  }
+  let items : Array[(String, String, Option[String], Int)] = []
+  for i in 0..<store.person_chains.length() {
+    let (genesis, chain) = store.person_chains[i]
+    if !station_common::is_lower_hex_len(genesis, 64) || chain.length() == 0 || synced_roots.contains(genesis) {
+      continue
+    }
+    match person_sync_sub_of(chain) {
+      Some(sub) => {
+        synced_roots.set(genesis, true)
+        items.push((sub, genesis, Some(genesis), chain.length() - 1))
       }
       None => ()
     }

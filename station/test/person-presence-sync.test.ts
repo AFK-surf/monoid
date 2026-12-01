@@ -1,9 +1,9 @@
 // Station personal-lock sync over the control-plane presence socket (src/cloud/person-sync.ts & presence.ts):
 // - stateless `{ type: "person_lock", sub }` wakeup -> `person_lock.get` (batched when >1 ask)
-// - reconnect catch-up on `stillfail` presence open (none on `comma`, including unscoped roots still active in unlocked ws B after leaving ws A)
-// - archived / multi-root sync: `nonRemovalAt` primary + `genesisAt` + deterministic `genesis` tie-break across revocations & reloads
-// - workspace-lock bound / moved-root log fetch + transitive single-reconnect reconciliation + dedup
-// - single serialized commit queue (presence N+1 never overwrites newer acknowledged take N+2; disk error triggers reconnect recovery)
+// - reconnect catch-up on `stillfail` presence open (none on `comma`) + first-import catch-up on an open socket
+// - kept-roots-only admission boundary (never importing unseen geneses from untrusted cloud presence or workspace rosters)
+// - established vault/box root stability (in-place updates preserve first-seen order; fallback uses (nonRemovalAt, genesisAt, genesis))
+// - single serialized commit queue (N+1 never overwrites N+2; unrelated-root contention drains without dropping; disk error triggers reconnect)
 // - malicious cloud adversarial defenses (unpinned genesis refused, forged sig, rollback, fork/aside, cross-person)
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
@@ -372,61 +372,168 @@ test("moved workspace roster naming another member's unseen root NEVER imports i
   }
 });
 
-test("two roots sharing a vault signing key keep highest-ranked root selected across revocation reinsertion and reopen", async (t) => {
+test("established vault root cannot be displaced by independently signed root declaring the same sign_key (newer or backdated), across revocations and restart", async (t) => {
   const s = await makeStation(t, "stillfail");
   const ws = s.state.home()!;
   const chains = personChainsOf(s.state);
   seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
 
-  // Shared device key signs alice's vault; G0 (older) and G1 (newer) BOTH contain sharedDev and revDev.
-  const sharedDev = { key: ed(), base: ed() };
+  // Established root G0 signed by realLogKey, whose vault signer is vaultSignerPub.
+  const realLogKey = ed();
+  const realBase = ed();
+  const vaultSigner = ed();
   const revDev = { key: ed(), base: ed() };
-  const mkSharedRoot = (at: number) => {
-    const chain: Entry[] = [];
-    const add = (kind: string, body: unknown, ts: number) => {
-      const last = chain.at(-1);
-      const e = signed({ v: 1, ws: "person:alice", seq: chain.length, prev: last ? entryHash(last) : null, at: ts, kind, body }, sharedDev.key);
-      chain.push(e);
-      return e;
-    };
-    const e0 = add("genesis", { sub: "alice", device: { key: sharedDev.key.id, id: sharedDev.base.hex, label: "shared", sign_key: sharedDev.key.id } }, at);
-    add("device", { key: revDev.key.id, id: revDev.base.hex, label: "to-revoke", sign_key: revDev.key.id }, at + 10);
-    return { genesis: entryHash(e0), chain, add };
+  const g0Chain: Entry[] = [];
+  const addG0 = (kind: string, body: unknown, ts: number) => {
+    const last = g0Chain.at(-1);
+    const e = signed({ v: 1, ws: "person:alice", seq: g0Chain.length, prev: last ? entryHash(last) : null, at: ts, kind, body }, realLogKey);
+    g0Chain.push(e);
+    return e;
   };
-  const g0 = mkSharedRoot(1700000100);
-  const g1 = mkSharedRoot(1700000500);
-  // Store G1 first, G0 second.
-  chains.take(g1.genesis, "alice", g1.chain, ws);
-  chains.take(g0.genesis, "alice", g0.chain, ws);
+  const g0E0 = addG0("genesis", { sub: "alice", device: { key: realLogKey.id, id: realBase.hex, label: "real", sign_key: vaultSigner.id } }, 1700000100);
+  addG0("device", { key: revDev.key.id, id: revDev.base.hex, label: "to-revoke", sign_key: revDev.key.id }, 1700000110);
+  const g0Genesis = entryHash(g0E0);
+
+  // Two INDEPENDENTLY signed roots (different personal-log private keys!) that merely declare the SAME public
+  // `sign_key: vaultSigner.id` + an attacker device — one with a newer timestamp and one backdated.
+  const mkIndependentClaim = (at: number, label: string) => {
+    const otherLogKey = ed();
+    const evilBase = ed();
+    const e0 = signed({
+      v: 1, ws: "person:alice", seq: 0, prev: null, at, kind: "genesis",
+      body: { sub: "alice", device: { key: otherLogKey.id, id: evilBase.hex, label, sign_key: vaultSigner.id } },
+    }, otherLogKey);
+    return { genesis: entryHash(e0), chain: [e0], evilBase: evilBase.hex };
+  };
+  const newerClaim = mkIndependentClaim(1700000900, "evil-newer");
+  const backdatedClaim = mkIndependentClaim(1700000001, "evil-backdated");
+
+  // G0 is established first; independent roots arrive later through ordinary member route.
+  chains.take(g0Genesis, "alice", g0Chain, ws);
+  chains.take(newerClaim.genesis, "alice", newerClaim.chain, ws);
+  chains.take(backdatedClaim.genesis, "alice", backdatedClaim.chain, ws);
   await chains.written();
 
   const held = {
     version: () => 1,
-    vaults: () => [{ id: "v1", name: "Personal", owner: "alice", members: [], deleted: false, sig: { key: sharedDev.key.id, alg: "Ed25519", sig: "00".repeat(64) } } as any],
+    vaults: () => [{ id: "v1", name: "Personal", owner: "alice", members: [], deleted: false, sig: { key: vaultSigner.id, alg: "Ed25519", sig: "00".repeat(64) } } as any],
     boxes: () => [],
     certOk: () => false,
   };
   const sources = { chains, members: seenDevicesOf(s.state) };
-  assert.equal(personalVaultLock({}, ws, sources, held).persons.get("alice"), g1.genesis, "G1 initially selected among shared-signer roots");
+  const pre = personalVaultLock({}, ws, sources, held);
+  assert.equal(pre.persons.get("alice"), g0Genesis, "established G0 stays selected over independently signed newer/backdated roots");
+  assert.equal(pre.devices.has(newerClaim.evilBase), false, "newer attacker device NOT authorized");
+  assert.equal(pre.devices.has(backdatedClaim.evilBase), false, "backdated attacker device NOT authorized");
 
-  // Revoke revDev on G1 via presence: this deletes and reinserts G1 AFTER G0 in the Map!
-  const rev = g1.add("device.remove", { key: revDev.key.id }, 1700000900);
+  // Revoke revDev on G0 via presence: G0 MUST update in place and stay selected (never flip to newerClaim or backdatedClaim).
+  const rev = addG0("device.remove", { key: revDev.key.id }, 1700001200);
   assert.equal(await applyPersonLockFrame(s.state, {
-    type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(rev), genesis: g1.genesis }, entries: [rev],
+    type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(rev), genesis: g0Genesis }, entries: [rev],
   }, () => {}), true);
   const after = personalVaultLock({}, ws, sources, held);
-  assert.equal(after.persons.get("alice"), g1.genesis, "G1 MUST stay selected (never flip back to G0 which still authorizes revDev)");
-  assert.equal(after.devices.has(revDev.base.hex), false, "revoked device stays absent from vault lock");
+  assert.equal(after.persons.get("alice"), g0Genesis, "established G0 stays selected after revocation");
+  assert.equal(after.devices.has(revDev.base.hex), false, "revoked device absent");
+  assert.equal(after.devices.has(newerClaim.evilBase), false, "newer attacker device still absent");
+  assert.equal(after.devices.has(backdatedClaim.evilBase), false, "backdated attacker device still absent");
 
   const reloaded = new Cloud(s.data);
   try {
     seenDevicesOf(reloaded).remember(ws, "alice", "alice@example.test", "owner");
     const relLock = personalVaultLock({}, ws, { chains: personChainsOf(reloaded), members: seenDevicesOf(reloaded) }, held);
-    assert.equal(relLock.persons.get("alice"), g1.genesis, "G1 stays selected after reopen");
-    assert.equal(relLock.devices.has(revDev.base.hex), false, "revoked device stays absent after reopen");
+    assert.equal(relLock.persons.get("alice"), g0Genesis, "established G0 stays selected after restart");
+    assert.equal(relLock.devices.has(revDev.base.hex), false, "revoked device stays absent after restart");
+    assert.equal(relLock.devices.has(newerClaim.evilBase), false, "attacker device stays absent after restart");
   } finally {
     reloaded.close();
   }
+});
+
+test("Node takeDurable never drops a presence revocation under >4 consecutive overlapping writes to unrelated roots", async (t) => {
+  const s = await makeStation(t, "stillfail");
+  const ws = s.state.home()!;
+  const chains = personChainsOf(s.state);
+  const alice = personal("alice", 1700000000);
+  const dev2 = { key: ed(), base: ed() };
+  alice.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "alice-dev2" }, alice.first.key);
+  chains.take(alice.genesis, "alice", alice.chain, ws);
+  await chains.written();
+
+  const rev = alice.add("device.remove", { key: dev2.key.id }, alice.first.key);
+  const unrelated = Array.from({ length: 6 }, (_, i) => personal(`other${i}`, 1700000100 + i));
+  let writeCalls = 0;
+  let persistErrors = 0;
+
+  // Each of the first 6 candidate writes triggers a concurrent synchronous take() on a DIFFERENT root,
+  // followed by quiescence with NO second wakeup. Alice's revocation MUST still commit durably.
+  const ok = await applyPersonLockFrame(
+    s.state,
+    { type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(rev), genesis: alice.genesis }, entries: [rev] },
+    () => {},
+    {
+      write: async (path, data) => {
+        const idx = writeCalls++;
+        if (idx < unrelated.length) {
+          const u = unrelated[idx]!;
+          chains.take(u.genesis, `other${idx}`, u.chain, ws);
+        }
+        await writePrivateSoon(path, data);
+      },
+      onPersistError: () => { persistErrors++; },
+    },
+  );
+  assert.equal(ok, true, "revocation MUST commit once unrelated writes reach quiescence");
+  assert.equal(persistErrors, 0, "contention MUST NOT trigger presence disconnect");
+  assert.equal(chains.kept(alice.genesis)?.length, 3, "alice revocation committed in memory");
+  await chains.written();
+
+  const reloaded = new Cloud(s.data);
+  try {
+    const rc = personChainsOf(reloaded);
+    assert.equal(rc.kept(alice.genesis)?.length, 3, "alice revocation durably persisted on disk");
+    for (const u of unrelated) assert.equal(rc.kept(u.genesis)?.length, 1, "all concurrent unrelated roots also persisted");
+  } finally {
+    reloaded.close();
+  }
+});
+
+test("presence catches up when a wakeup precedes first local import on the same open socket (no second wakeup or reconnect)", async (t) => {
+  const s = await makeStation(t, "stillfail");
+  const ws = s.state.home()!;
+  const chains = personChainsOf(s.state);
+
+  // Alice has seq 0 (genesis), seq 1 (dev2), seq 2 (remove dev2) on Cloud; station does NOT know Alice's root yet.
+  const alice = personal("alice", 1700000000);
+  const dev2 = { key: ed(), base: ed() };
+  alice.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "alice-dev2" }, alice.first.key);
+  const olderPrefix = [...alice.chain]; // seq 0..1 (still authorizes dev2)
+  const rev = alice.add("device.remove", { key: dev2.key.id }, alice.first.key); // seq 2
+
+  s.start();
+  await s.barrier(1);
+
+  // 1. Last wakeup arrives BEFORE the station has Alice's root -> ignored by kept-roots-only gate.
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock", sub: "alice" }));
+  await s.barrier(1);
+  assert.equal(chains.kept(alice.genesis), null, "unseen root not imported from wakeup");
+  assert.equal(s.personGets().length, 0, "no ask sent before root is kept");
+
+  // 2. Authorized local path imports the older prefix [seq 0, seq 1] on the SAME open socket (NO second wakeup, NO reconnect).
+  chains.take(alice.genesis, "alice", olderPrefix, ws);
+  await s.fake.when(() => s.personGets().length === 1);
+  assert.equal(s.fake.sockets.length, 1, "still on the exact same open socket");
+  assert.deepEqual(s.personGets(), [{ sub: "alice", root: alice.genesis, genesis: alice.genesis, after: 1 }]);
+
+  // Cloud replies to the catch-up ask -> station applies seq 2 revocation without any second wakeup.
+  s.fake.sockets[0]!.send(JSON.stringify({
+    type: "person_lock", sub: "alice",
+    head: { seq: rev.seq, hash: entryHash(rev), genesis: alice.genesis },
+    entries: [rev],
+  }));
+  await s.barrier(1);
+  await chains.durableWritten();
+  assert.equal(chains.kept(alice.genesis)?.length, 3, "revocation applied from first-import catch-up");
+  assert.equal(s.personGets().length, 1, "no redundant follow-up ask emitted for the same root");
 });
 
 test("Node presence sync shares single commit queue (N+1 never overwrites newer acknowledged take N+2) and triggers reconnect recovery on disk failure", async (t) => {

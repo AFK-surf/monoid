@@ -494,30 +494,47 @@ try {
     if (r instanceof Error) throw r;
     await atBoth("Y renewed", (s) => Number(s.match(new RegExp(`^DEVICE ${yId.slice(0, 12)} \\S+ web own=\\S+ exp=(\\S+)`, "m"))?.[1] ?? NaN) > was);
   });
-  await check("Y taken off by Q on 设置 › 安全 while the second station is down: second catches up on reconnect (persisted head) and both refuse Y", async () => {
-    const sixthChainsPath = join(sixthData, "mesh", "person-chains.json");
-    const headLenOf = (sub: string) => {
+  await check("Y taken off by Q on 设置 › 安全 while the second station is down: second catches up from Cloud alone (peer frozen & frank devices stopped) and both refuse Y", async () => {
+    const chainOf = (dataDir: string, sub: string): J[] => {
       try {
-        const doc = JSON.parse(readFileSync(sixthChainsPath, "utf8"));
+        const doc = JSON.parse(readFileSync(join(dataDir, "mesh", "person-chains.json"), "utf8"));
         const chains = doc?.chains ?? doc ?? {};
-        for (const ch of Object.values(chains) as any[]) {
-          if (Array.isArray(ch) && ch[0]?.ws === `person:${sub}`) return ch.length;
+        for (const ch of Object.values(chains) as J[][]) {
+          if (Array.isArray(ch) && ch[0]?.ws === `person:${sub}`) return ch;
         }
       } catch {}
-      return 0;
+      return [];
     };
-    const beforeLen = headLenOf(qDev.sub);
+    const beforeLen = chainOf(sixthData, qDev.sub).length;
     stationDo("second-stop");
     await qDev.call("lock.removeDevice", { workspace: three, device: yId });
     await whenChanged([fifthData], () => !threeSays("fifth").includes(`DEVICE ${yId.slice(0, 12)} `), 60_000, () => threeSays("fifth"));
-    stationDo("second-again");
-    // Assert the restarted station's persisted person-chains.json advances with the removal before checking client state.
-    await whenChanged(
-      [sixthData],
-      () => headLenOf(qDev.sub) > beforeLen && !threeSays("sixth").includes(`DEVICE ${yId.slice(0, 12)} `),
-      60_000,
-      () => `sixth person-chains len=${headLenOf(qDev.sub)} (was ${beforeLen}); ${threeSays("sixth")}`,
-    );
+    const expectedChain = chainOf(fifthData, qDev.sub);
+    const expectedLen = expectedChain.length;
+    if (expectedLen <= beforeLen) throw new Error(`expected fifth person-chains to advance (${expectedLen} <= ${beforeLen})`);
+    const expectedTailSig = expectedChain.at(-1)?.sig?.sig;
+    // Freeze the first station and close frank's devices so neither peer mesh sync nor device push can reach sixth:
+    // ONLY Cloud presence (`person_lock.get`) can deliver the removal entry to sixth on reconnect.
+    stationDo("freeze");
+    await qDev.close();
+    await yDev.close();
+    try {
+      stationDo("second-again");
+      await whenChanged(
+        [sixthData],
+        () => {
+          const ch = chainOf(sixthData, qDev.sub);
+          return ch.length >= expectedLen && ch.at(-1)?.sig?.sig === expectedTailSig && !threeSays("sixth").includes(`DEVICE ${yId.slice(0, 12)} `);
+        },
+        60_000,
+        () => `sixth person-chains len=${chainOf(sixthData, qDev.sub).length} (expected ${expectedLen}); ${threeSays("sixth")}`,
+      );
+    } finally {
+      stationDo("thaw");
+      await qDev.restart();
+      await yDev.restart();
+    }
+    for (const id of both()) await inThree(qDev, id, (s) => s.state === "online");
     for (const id of both()) log(`  Y sees ${id === fifthId ? "the first" : "the second"}: ${short(await inThree(yDev, id, (s) => s.state !== "online" && s.state !== "connecting"))}`);
   });
   // (the vault keyed anew without P as part of its removal, the box key read then if it must be, as before a move:

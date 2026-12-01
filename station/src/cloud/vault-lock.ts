@@ -91,26 +91,29 @@ function bare(ws: string, members: Map<string, Member>, devices: Map<string, Dev
   };
 }
 
-/// Which of `sub`'s logs is theirs here: highest-ranked match (`(nonRemovalAt, genesisAt, genesis)` descending,
-/// independent of chain update/reinsertion order) signed by an own vault of theirs, else matching their newest box
-/// certificate, else the highest-ranked log overall.
+/// Which of `sub`'s logs is theirs here:
+/// 1. First-seen / established log signed by an active own vault of theirs (immutable first-seen order in
+///    `person-chains.json` so a later independently signed root declaring the same `sign_key` can never displace
+///    an established vault's root, across updates, revocations, and restarts);
+/// 2. Else first-seen / established log verified by their newest box certificate;
+/// 3. Else (no active vault or box yet) highest `(nonRemovalAt, genesisAt, genesis)` descending so an archived
+///    root receiving a late `device.remove` never flips selection back to the retired root.
 function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
   if (logs.length === 1) return logs[0]!;
-  const ordered = [...logs].sort(
-    (a, b) => (b.nonRemovalAt - a.nonRemovalAt) || (b.genesisAt - a.genesisAt) || (a.genesis < b.genesis ? 1 : a.genesis > b.genesis ? -1 : 0),
-  );
   for (const v of vaults ?? []) {
     if (v.owner !== sub || v.deleted) continue;
     const key = v.sig?.key;
-    const by = ordered.find((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
+    const by = logs.find((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
     if (by !== undefined) return by;
   }
   const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);
   for (const cert of certs) {
-    const by = ordered.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
+    const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
     if (by !== undefined) return by;
   }
-  return ordered[0]!;
+  return [...logs].sort(
+    (a, b) => (b.nonRemovalAt - a.nonRemovalAt) || (b.genesisAt - a.genesisAt) || (a.genesis < b.genesis ? 1 : a.genesis > b.genesis ? -1 : 0),
+  )[0]!;
 }
 
 function selectLogs(
