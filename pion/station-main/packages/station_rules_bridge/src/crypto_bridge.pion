@@ -52,20 +52,6 @@ fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
   out
 }
 
-fn bytes_eq(a : Bytes, b : Bytes) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  let mut i = 0
-  while i < a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-    i = i + 1
-  }
-  true
-}
-
 fn bytes_prefix_eq(buf : Bytes, expected : Bytes) -> Bool {
   if buf.length() < expected.length() {
     return false

@@ -73,8 +73,21 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       match auth.route {
         station_mesh::PeerRouteTarget::LockSync(sync_ws) => {
           let verify_cb = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
+          let is_mut = is_mutating_lock_peer_rpc(method)
+          let before_head = if is_mut {
+            form::json_stringify(lock_http_head_json(ctx.cloud, lock_http_joined_ws(ctx.cloud, sync_ws)))
+          } else {
+            ""
+          }
           match handle_whole_peer_lock_sync(ctx.cloud, verify_cb, sync_ws, auth.remote_id, req, now_secs_sync) {
             Ok(res_j) => {
+              if is_mut {
+                let after_head = form::json_stringify(lock_http_head_json(ctx.cloud, lock_http_joined_ws(ctx.cloud, sync_ws)))
+                if lock_peer_rpc_changed(res_j, before_head, after_head) {
+                  let (_, online) = ctx.current_front_and_online()
+                  self.on_cloud_changed(ctx, now_w / 1000L, now_w, online)
+                }
+              }
               let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
               ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
             }
@@ -563,9 +576,16 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         return
       }
 
-      // Remote `station_task` completion push (`task.changed`): fetch status and notify originating session.
+      // Remote `station_task` completion push (`task.changed`): route into sessions_host `#remote` (which
+      // brings back results and sends `task.collected`) as well as legacy `remote_outbox`.
       if method == "task.changed" {
         let _ = handle_inbound_task_changed(ctx, st.core, st.remote_outbox, auth.remote_id, ws, req, now_w)
+        match st.sessions_host.bundle {
+          Some(b) if st.sessions_host.is_active() => {
+            b.remote.changed_there(ws, req, fn(_res) -> Unit { () })
+          }
+          _ => ()
+        }
         let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
         ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
         return

@@ -1,0 +1,208 @@
+// Local `<data>/run/status.sock` server (`station/src/api/status.ts`):
+//   GET /healthz            -> 200 "ok\n"
+//   GET /v1/status          -> LocalStatus JSON
+//   GET /v1/status?watch=1  -> streaming NDJSON on status changes
+
+import "base_codec"
+import "host_shim"
+import "http1"
+import "nodepath"
+import "station_api"
+import "station_common"
+import "station_http"
+import "station_ops"
+
+pub let STATUS_WATCH_SETTLE_MS : Int64 = 500L
+
+struct StatusWatchState {
+  watchers : Array[Int]
+  pending_init : Array[Int]
+  mut last_json : String
+  mut last_check_ms : Int64
+}
+
+fn StatusWatchState::new() -> StatusWatchState {
+  StatusWatchState::{
+    watchers: [],
+    pending_init: [],
+    last_json: "",
+    last_check_ms: 0L,
+  }
+}
+
+fn status_sock_path(ctx : DaemonCtx) -> String {
+  nodepath::join(ctx.sep, [ctx.run_dir, "status.sock"])
+}
+
+/// Exact query-parameter check matching Node `status.ts` `routeOf`:
+/// `watch !== null && watch !== "0" && watch !== "false"`.
+pub fn is_status_watch_query(query_raw : String) -> Bool {
+  if query_raw.length() == 0 {
+    return false
+  }
+  let parts = station_common::split_by_byte(query_raw, 38)
+  for i in 0..<parts.length() {
+    let p = parts[i]
+    if p == "watch" {
+      return true
+    }
+    if p.starts_with("watch=") {
+      let v = p.slice(6, p.length())
+      return v != "0" && v != "false"
+    }
+  }
+  false
+}
+
+fn build_local_status_json(ctx : DaemonCtx, st : WholeRuntimeState) -> String {
+  let cloud_opt = match ctx.cloud.state {
+    Some(cs) => Some(station_api::StatusCloudState::{
+      origin: if cs.origin.length() > 0 { Some(cs.origin) } else { None },
+      workspace: if cs.workspace.length() > 0 { Some(cs.workspace) } else { None },
+      workspace_name: if cs.workspace_name.length() > 0 { Some(cs.workspace_name) } else { None },
+      station: if cs.station.length() > 0 { Some(cs.station) } else { None },
+      removed_at: cs.removed_at,
+    })
+    None => None
+  }
+  let (front, online) = ctx.current_front_and_online()
+  let running : Array[station_api::RunningSessionInfo] = []
+  let waiting : Array[station_api::WaitingSessionInfo] = []
+  let since_ms = host_shim::wall_ms() - station_api::STATUS_WAITING_DAYS.to_int64() * 86400000L
+  match st.core.store.require_open() {
+    Ok(sdb) => {
+      match sdb.db.all("SELECT key, title, last_active_at FROM sessions WHERE running = 1", []) {
+        Ok(rows) => {
+          for i in 0..<rows.length() {
+            let r = rows[i]
+            let key = match r.get("key") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            if key.length() > 0 {
+              let title = match r.get("title") {
+                Some(base_codec::Json::Str(s)) => Some(s)
+                _ => None
+              }
+              let since = match r.get("last_active_at") {
+                Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+                _ => None
+              }
+              running.push(station_api::RunningSessionInfo::{
+                key: key,
+                title: title,
+                since: since,
+              })
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      match sdb.waiting_for_people(since_ms, station_api::STATUS_TASKS_MOST) {
+        Ok(wrows) => {
+          for i in 0..<wrows.length() {
+            let w = wrows[i]
+            waiting.push(station_api::WaitingSessionInfo::{
+              key: w.key,
+              title: w.title,
+              need: w.need,
+              ended_at: w.ended_at,
+            })
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    Err(_) => ()
+  }
+  let status = station_api::status_of(station_api::StatusInput::{
+    version: ctx.station_version,
+    cloud: cloud_opt,
+    reached: online,
+    running: running,
+    processes: st.sessions_host.live_process_states(),
+    waiting: waiting,
+    health: Some(station_api::HealthStatus::{
+      front: station_ops::front_link_str(front),
+      presence_online: online,
+    }),
+  })
+  base_codec::json_stringify(status.to_json())
+}
+
+fn handle_status_sock_http(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  req : station_http::HttpRequest,
+) -> station_http::HandlerAction {
+  if req.method != "GET" {
+    return station_http::HandlerAction::Respond(
+      station_http::HttpResponse::json(404, "{\"error\":\"not found\"}"),
+    )
+  }
+  if req.path == "/healthz" {
+    return station_http::HandlerAction::Respond(station_http::HttpResponse::text(200, "ok\n"))
+  }
+  if req.path != "/v1/status" {
+    return station_http::HandlerAction::Respond(
+      station_http::HttpResponse::json(404, "{\"error\":\"not found\"}"),
+    )
+  }
+  if is_status_watch_query(req.query_raw) {
+    st.status_watch.pending_init.push(req.conn_id)
+    return station_http::HandlerAction::StartChunked(
+      200,
+      [
+        http1::Header::new("content-type", "application/x-ndjson"),
+        http1::Header::new("cache-control", "no-store"),
+      ],
+    )
+  }
+  let text = build_local_status_json(ctx, st) + "\n"
+  let resp = station_http::HttpResponse::new(200, text.to_bytes())
+  resp.headers.push(http1::Header::new("content-type", "application/json"))
+  resp.headers.push(http1::Header::new("cache-control", "no-store"))
+  station_http::HandlerAction::Respond(resp)
+}
+
+/// Push initial NDJSON snapshots to newly opened `/v1/status?watch=1` streams and
+/// broadcast debounced status diffs to active watchers.
+fn flush_status_watchers(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let ws = st.status_watch
+  let has_init = ws.pending_init.length() > 0
+  let should_poll = ws.watchers.length() > 0 && now_ms - ws.last_check_ms >= STATUS_WATCH_SETTLE_MS
+  if !has_init && !should_poll {
+    return ()
+  }
+  let text = build_local_status_json(ctx, st)
+  let line = (text + "\n").to_bytes()
+  if has_init {
+    let init_ids = ws.pending_init.copy()
+    ws.pending_init.clear()
+    ws.last_json = text
+    ws.last_check_ms = now_ms
+    for i in 0..<init_ids.length() {
+      let cid = init_ids[i]
+      if st.status_srv.send_chunk(cid, line) {
+        ws.watchers.push(cid)
+      }
+    }
+    return ()
+  }
+  ws.last_check_ms = now_ms
+  if text == ws.last_json {
+    return ()
+  }
+  ws.last_json = text
+  let kept : Array[Int] = []
+  for i in 0..<ws.watchers.length() {
+    let cid = ws.watchers[i]
+    if st.status_srv.has_live_conn(cid) && st.status_srv.send_chunk(cid, line) {
+      kept.push(cid)
+    }
+  }
+  ws.watchers.clear()
+  for i in 0..<kept.length() {
+    ws.watchers.push(kept[i])
+  }
+}

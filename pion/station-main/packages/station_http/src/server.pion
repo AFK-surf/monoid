@@ -206,9 +206,18 @@ pub struct HttpServer {
   mut total_accepted : Int64
   mut total_requests : Int64
   mut on_conn_closed : Option[(Int) -> Unit]
+  tok_offset : Int
 }
 
 pub fn HttpServer::new(mux : builders_core::ShellMux, limits : ServerLimits) -> HttpServer {
+  HttpServer::with_tok_offset(mux, limits, 0)
+}
+
+pub fn HttpServer::with_tok_offset(
+  mux : builders_core::ShellMux,
+  limits : ServerLimits,
+  tok_offset : Int,
+) -> HttpServer {
   HttpServer::{
     mux: mux,
     limits: limits,
@@ -228,6 +237,7 @@ pub fn HttpServer::new(mux : builders_core::ShellMux, limits : ServerLimits) -> 
     total_accepted: 0L,
     total_requests: 0L,
     on_conn_closed: None,
+    tok_offset: tok_offset,
   }
 }
 
@@ -321,7 +331,7 @@ pub fn HttpServer::listen(self : HttpServer, source : ListenSource) -> Unit {
     ListenSource::Loopback(port) => {
       let args = "{\"port\":" + port.to_string() + "}"
       let _ = self.mux.call_async_raw(
-        builders_core::MuxToken::Tagged(0, HTTP_TOK_LISTEN, 0L),
+        builders_core::MuxToken::Tagged(0, self.tok_offset + HTTP_TOK_LISTEN, 0L),
         "tcp.listen",
         args,
         None,
@@ -331,7 +341,7 @@ pub fn HttpServer::listen(self : HttpServer, source : ListenSource) -> Unit {
       // Launcher fd ownership is transferred directly to `client/shell`; never close raw fd here.
       let args = "{\"fd\":" + fd.to_string() + "}"
       let _ = self.mux.call_async_raw(
-        builders_core::MuxToken::Tagged(0, HTTP_TOK_LISTEN, 0L),
+        builders_core::MuxToken::Tagged(0, self.tok_offset + HTTP_TOK_LISTEN, 0L),
         "tcp.listen",
         args,
         None,
@@ -342,7 +352,7 @@ pub fn HttpServer::listen(self : HttpServer, source : ListenSource) -> Unit {
         base_codec::json_obj([("path", base_codec::json_str(path))]),
       )
       let _ = self.mux.call_async_raw(
-        builders_core::MuxToken::Tagged(0, HTTP_TOK_LISTEN, 0L),
+        builders_core::MuxToken::Tagged(0, self.tok_offset + HTTP_TOK_LISTEN, 0L),
         "unix.listen",
         args,
         None,
@@ -363,12 +373,32 @@ pub fn HttpServer::listen_unix(self : HttpServer, path : String) -> Unit {
   self.listen(ListenSource::UnixPath(path))
 }
 
+pub fn HttpServer::listen_unix_mode(self : HttpServer, path : String, mode : Int) -> Unit {
+  if self.listening || self.listen_pending || self.closing {
+    return ()
+  }
+  self.listen_pending = true
+  self.listen_error = None
+  let args = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("path", base_codec::json_str(path)),
+      ("mode", base_codec::json_int(mode)),
+    ]),
+  )
+  let _ = self.mux.call_async_raw(
+    builders_core::MuxToken::Tagged(0, self.tok_offset + HTTP_TOK_LISTEN, 0L),
+    "unix.listen",
+    args,
+    None,
+  )
+}
+
 fn HttpServer::start_accept(self : HttpServer, lid : Int) -> Unit {
   if self.closing {
     return ()
   }
   let _ = self.mux.call_async_raw(
-    builders_core::MuxToken::Tagged(lid, HTTP_TOK_ACCEPT, 0L),
+    builders_core::MuxToken::Tagged(lid, self.tok_offset + HTTP_TOK_ACCEPT, 0L),
     "tcp.accept",
     "{\"id\":" + lid.to_string() + "}",
     None,
@@ -377,7 +407,7 @@ fn HttpServer::start_accept(self : HttpServer, lid : Int) -> Unit {
 
 fn HttpServer::start_read(self : HttpServer, conn_id : Int, gen : Int64) -> Unit {
   let _ = self.mux.call_async_raw(
-    builders_core::MuxToken::Tagged(conn_id, HTTP_TOK_READ, gen),
+    builders_core::MuxToken::Tagged(conn_id, self.tok_offset + HTTP_TOK_READ, gen),
     "tcp.read",
     "{\"id\":" + conn_id.to_string() + "}",
     None,
@@ -386,7 +416,7 @@ fn HttpServer::start_read(self : HttpServer, conn_id : Int, gen : Int64) -> Unit
 
 fn HttpServer::send_tcp_close(self : HttpServer, conn_id : Int, gen : Int64) -> Unit {
   let _ = self.mux.call_async_raw(
-    builders_core::MuxToken::Tagged(conn_id, HTTP_TOK_CLOSE, gen),
+    builders_core::MuxToken::Tagged(conn_id, self.tok_offset + HTTP_TOK_CLOSE, gen),
     "tcp.close",
     "{\"id\":" + conn_id.to_string() + "}",
     None,
@@ -406,7 +436,7 @@ fn HttpServer::enqueue_write(self : HttpServer, conn : HttpConn, data : Bytes) -
   let _ = self.outbox.send_raw(
     self.mux,
     conn.id,
-    builders_core::MuxToken::Tagged(conn.id, HTTP_TOK_WRITE, conn.gen),
+    builders_core::MuxToken::Tagged(conn.id, self.tok_offset + HTTP_TOK_WRITE, conn.gen),
     "tcp.write",
     "{\"id\":" + conn.id.to_string() + "}",
     Some(data),
@@ -485,7 +515,7 @@ fn HttpServer::close_listener_handle(self : HttpServer) -> Unit {
     Some(lid) => {
       self.listen_id = None
       let _ = self.mux.call_async_raw(
-        builders_core::MuxToken::Tagged(lid, HTTP_TOK_LISTEN_CLOSE, 0L),
+        builders_core::MuxToken::Tagged(lid, self.tok_offset + HTTP_TOK_LISTEN_CLOSE, 0L),
         "listen.close",
         "{\"id\":" + lid.to_string() + "}",
         None,
@@ -1611,7 +1641,8 @@ pub fn HttpServer::handle_done(
   callbacks : ServerCallbacks,
 ) -> Bool {
   match tok {
-    builders_core::MuxToken::Tagged(owner_id, kind, gen) => {
+    builders_core::MuxToken::Tagged(owner_id, raw_kind, gen) => {
+      let kind = raw_kind - self.tok_offset
       if kind == HTTP_TOK_LISTEN {
         self.listen_pending = false
         match builders_core::decode_shell_done(done) {
