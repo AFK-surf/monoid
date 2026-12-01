@@ -180,6 +180,21 @@ fn share_pick_node(
       note=fn() { @sf.t("web-pages.profiles.share.futureOut") },
     )
   })
+  let host_initially_unprotected = pick.own != "" &&
+    pick.stations.iter().any(fn(s) {
+      let sv = Some(s)
+      text(sv, "id") == pick.own && (flag(sv, "unprotected") || field(sv, "safeModeBlock") is Some(Object(_)))
+    })
+  let host_unprotected = fn() {
+    if !host_initially_unprotected {
+      false
+    } else {
+      match protected_ids {
+        Some(sig) => !sig.get().contains(pick.own)
+        None => true
+      }
+    }
+  }
   @sf.group_node(v, fn(g) {
     g.each(fn() { pick.stations.mapi(fn(i, x) { (i, x) }) }, fn(x) { x.0 }, fn(row, x) {
       let xv = Some(x.untracked().1)
@@ -196,9 +211,16 @@ fn share_pick_node(
         !protected_now() && (flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_)))
       }
       let is_too_old = flag(xv, "tooOld") || text(field(xv, "safeModeBlock"), "reason") == "tooOld"
+      let mismatch = fn() {
+        if pick.own != "" {
+          is_unprotected() != host_unprotected()
+        } else {
+          is_unprotected()
+        }
+      }
       let can_protect = fn() {
-        !self &&
         is_unprotected() &&
+        (self || mismatch()) &&
         !is_too_old &&
         ws != "" &&
         core is Some(_) &&
@@ -207,11 +229,15 @@ fn share_pick_node(
       let note = fn() {
         if self {
           @sf.t("web-pages.profiles.share.here")
-        } else if is_unprotected() {
-          if is_too_old {
-            @sf.t("web-pages.profiles.share.stationUnprotectedTooOld")
+        } else if mismatch() {
+          if is_unprotected() {
+            if is_too_old {
+              @sf.t("web-pages.profiles.share.stationUnprotectedTooOld")
+            } else {
+              @sf.t("web-pages.profiles.share.stationUnprotected")
+            }
           } else {
-            @sf.t("web-pages.profiles.share.stationUnprotected")
+            @sf.t("web-pages.profiles.share.stationHostUnprotected")
           }
         } else if flag(xv, "online") {
           ""
@@ -340,17 +366,18 @@ fn pick_stations(
   }
   let (ws, _) = safe_mode_addr_parts(address)
   let protected_ids : @signals.Signal[Array[String]] = @signals.signal([])
-  let host_unprotected = stations.iter().any(fn(x) {
+  let host_initially_unprotected = stations.iter().any(fn(x) {
     let xv = Some(x)
     text(xv, "id") == own && (flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_)))
   })
+  let host_unprotected = fn() { host_initially_unprotected && !protected_ids.get().contains(own) }
   open_dialog_nodes(
     title,
     description~,
     fn(v, _) {
-      if host_unprotected {
-        @sf.page_note_node(v, fn() { @sf.t("web-pages.profiles.share.hostUnprotectedNote") }, bad=fn() { true })
-      }
+      v.show(host_unprotected, at_once=true, fn(n) {
+        @sf.page_note_node(n, fn() { @sf.t("web-pages.profiles.share.hostUnprotectedNote") }, bad=fn() { true })
+      })
       if initial && claude {
         @sf.page_note_node(v, fn() { @sf.t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true })
       }

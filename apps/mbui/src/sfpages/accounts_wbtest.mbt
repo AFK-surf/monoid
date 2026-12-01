@@ -3644,6 +3644,74 @@ test "account sharing settings annotate unprotected target stations, allow 1-cli
 }
 
 ///|
+test "unprotected host flags protected target stations (not unprotected siblings) and lets owner protect host in place" {
+  let rpcs : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 900.0, platform=0, h=1400.0, over=fn(base) {
+    let three : Array[Json] = [
+      { "id": "st1", "name": "Willow", "online": true, "unprotected": true, "canProtect": true },
+      { "id": "st2", "name": "Maple", "online": true },
+      { "id": "st3", "name": "Birch", "online": true, "unprotected": true },
+    ]
+    let s = with_share_stations(with_share_auto(base), three)
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let r = (s.topic_read)(name, params)
+        if name == "station" {
+          match r.value {
+            Some(Object(m)) => {
+              let copy = m.copy()
+              copy["unprotected"] = Json::boolean(true)
+              { ..r, value: Some(Json::object(copy)), version: r.version + 1 }
+            }
+            _ => r
+          }
+        } else {
+          r
+        }
+      },
+      call: fn(name, params, done) {
+        rpcs.push((name, params))
+        if name == "lock.joinStation" {
+          done(Ok(Json::object({})))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  // On account detail page: Maple (protected) is flagged as mismatch, Birch (unprotected) is NOT flagged
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.share.stationsHostUnprotectedNote", args=[("stations", "Maple")])) is Some(_),
+    msg="unprotected host flags protected Maple only (not unprotected Birch)",
+  )
+  assert_true(t.find(@sf.t("web-pages.profiles.share.hostUnprotectedNote")) is Some(_), msg="switch note explains host is unprotected")
+  assert_eq(t.audit(), [], msg="unprotected host detail audit: " + t.audit().join("; "))
+
+  // Open 可用的 station dialog: Maple has stationHostUnprotected note (no protect button), Birch has no unprotected warning, Willow (host) has 1-click 保护
+  t.click(Link, label="可用的 station")
+  presented_in(t)
+  assert_true(t.find(@sf.t("web-pages.profiles.share.hostUnprotectedNote")) is Some(_), msg="dialog top note shown for unprotected host")
+  assert_true(t.find(@sf.t("web-pages.profiles.share.stationHostUnprotected")) is Some(_), msg="protected target Maple shows host-unprotected mismatch note")
+  assert_true(t.find(@sf.t("web-pages.profiles.share.stationUnprotected")) is None, msg="unprotected sibling Birch must not be flagged as blocked")
+  assert_eq(t.all(Button).filter(fn(b) { b.label == @sf.t("web-pages.security.join") }).length(), 1, msg="only unprotected host Willow offers 1-click protect")
+  assert_eq(t.audit(), [], msg="unprotected host dialog audit: " + t.audit().join("; "))
+
+  // Protect host Willow in place -> dialog host warning disappears (only 1 instance left on background detail page), Maple clears mismatch, Birch now flips to unprotected mismatch!
+  let host_notes_before = t.words().filter(fn(w) { w.0.contains(@sf.t("web-pages.profiles.share.hostUnprotectedNote")) }).length()
+  assert_eq(host_notes_before, 2, msg="host warning shown on detail page and inside dialog")
+  t.click(Button, label=@sf.t("web-pages.security.join"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(rpcs.iter().any(fn(c) { c.0 == "lock.joinStation" && text(Some(c.1), "station") == "st1" }), msg="protected host st1 in place")
+  let host_notes_after = t.words().filter(fn(w) { w.0.contains(@sf.t("web-pages.profiles.share.hostUnprotectedNote")) }).length()
+  assert_eq(host_notes_after, 1, msg="dialog host warning clears in place")
+  assert_true(t.find(@sf.t("web-pages.profiles.share.stationHostUnprotected")) is None, msg="Maple mismatch clears once host is protected")
+  assert_true(t.find(@sf.t("web-pages.profiles.share.stationUnprotected")) is Some(_), msg="Birch now shows unprotected target mismatch")
+  assert_eq(t.audit(), [], msg="post-host-protect dialog audit: " + t.audit().join("; "))
+}
+
+///|
 test "profile available models panel toggles per-profile disabledModels instead of global pick.like" {
   let calls : Array[(String, Json)] = []
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {

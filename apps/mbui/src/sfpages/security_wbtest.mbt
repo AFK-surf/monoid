@@ -1249,3 +1249,43 @@ test "等待批准页: approver rows show ownerText and appText subtitle cleanly
     assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
   }
 }
+
+///|
+test "安全: tooOld unprotected station shows tooOld warning without offering 保护 button" {
+  for (w, platform) in page_cases {
+    let t = setting_tester(Security, w, platform~, over=fn(base) {
+      {
+        ..base,
+        topic_read: fn(name, params) {
+          let r = (base.topic_read)(name, params)
+          if name == "lock" {
+            match r.value {
+              Some(Object(m)) => {
+                let copy = m.copy()
+                copy["owner"] = Json::boolean(true)
+                copy["signs"] = Json::boolean(true)
+                copy["stations"] = Json::array([
+                  { "id": "st1", "name": "Willow", "protected": true },
+                  { "id": "st2", "name": "OldBox", "protected": false, "tooOld": true },
+                  { "id": "st3", "name": "FreshBox", "protected": false },
+                ])
+                { ..r, value: Some(Json::object(copy)), version: r.version + 1 }
+              }
+              _ => r
+            }
+          } else {
+            r
+          }
+        },
+      }
+    })
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    scrolled_to(t, w, "OldBox")
+    assert_true(t.find(@sf.t("web-pages.security.tooOld")) is Some(_), msg="tooOld note shown: \{at}")
+    // Only FreshBox gets a 保护 button; OldBox (tooOld) must NOT get one
+    assert_eq(t.all(Button).filter(fn(b) { b.label == @sf.t("web-pages.security.join") }).length(), 1, msg="only non-tooOld station offers Protect: \{at}")
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+  }
+}

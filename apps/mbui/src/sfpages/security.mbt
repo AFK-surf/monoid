@@ -970,7 +970,7 @@ fn sec_station_row_node(
   let id = fn() { text(sv(), "id") }
   let name = fn() { text(sv(), "name") }
   let guarded = fn() { flag(sv(), "protected") }
-  let can = fn() { flag(lock(), "owner") && flag(lock(), "signs") }
+  let can = fn() { flag(lock(), "owner") && flag(lock(), "signs") && !flag(sv(), "tooOld") }
   let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", ws()), ("station", id())]) }
   let lead = sec_station_lead(guarded, fn() { text(sv(), "emoji") }, fn() { text(sv(), "icon") }, stint)
   let why = fn() {

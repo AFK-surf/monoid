@@ -427,7 +427,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
   ], { doc: "A station of `stationUpdates`." }),
   SafeModeBlock: struct([
     ["reason", "String", { doc: "Why safe mode pauses cross-station sharing and remote tasks for this station: `unprotected` or `tooOld` (update required before protecting)." }],
-    ["canManage", "bool", { doc: "Whether the viewer is a workspace owner or admin who can open Settings › Security to protect it." }],
+    ["canManage", "bool", { doc: "Whether the viewer is a workspace owner who can open Settings › Security to protect it." }],
     ["canProtect", opt("bool"), { doc: "Whether the viewer can protect this station directly from this device (owner on a signing device, and station is not too old). Omitted when false." }],
     ["canUpdate", opt("bool"), { doc: "With `tooOld` and `canManage`: whether this station is online and supports one-click remote update (`software.update`). Omitted when false." }],
   ], { doc: "Present when the workspace is in safe mode and this station is not protected by the lock, so cross-station account sharing and remote tasks are paused. Absent when protected or when safe mode is off." }),

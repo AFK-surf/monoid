@@ -117,6 +117,9 @@ const linkUp = (v: Value | undefined): boolean => {
   return !(state === "offline" || (state === "connecting" && get(v.ok, "last") === "offline"));
 };
 
+const linkOldOf = (v: Value | undefined): string | null =>
+  v !== undefined && "ok" in v ? text(get(v.ok, "old")) : null;
+
 /// A station's overview as a model's choice reads another station's (views/models.ts `borrowable`, `sourced` and
 /// `#likedFirst`), of its profiles decorated as its page has them (`stationPart` `profiles`, the same objects): what
 /// they read of the whole decorated overview (its `sharing` and its profiles; the rest it has no field of in the
@@ -1041,18 +1044,17 @@ export class Choose implements Owner {
         const wsStation = ws !== undefined && "ok" in ws ? arr(get(ws.ok, "stations")).find((s) => get(s, "id") === id) : undefined;
         version = text(get(wsStation, "version"));
       }
-      const link = this.#env.store.get({ topic: "link", station: stationAddr });
-      const linkOld = text(get(link, "old"));
+      const linkOld = this.#env.store.select({ topic: "link", station: stationAddr }, linkOldOf);
       const isTooOld = guard.tooOld?.(id, version, linkOld) === true;
       const canUpdate =
         isTooOld &&
-        linkUp(this.#env.store.value({ topic: "link", station: stationAddr })) &&
+        this.#env.store.select({ topic: "link", station: stationAddr }, linkUp) &&
         arr(get(this.#env.store.get({ topic: "overview", station: stationAddr }), "updates")).some(
           (u) => get(u, "id") === "station" && get(u, "updatable") === true,
         );
       return safeModeBlockFor(guard, id, version, linkOld, canUpdate);
     }
-    const fromRow = get(listedStation ?? this.#listed(scope).find((s) => s.station === stationAddr), "safeModeBlock");
+    const fromRow = listedStation !== undefined ? get(listedStation, "safeModeBlock") : undefined;
     return isObject(fromRow) ? (fromRow as SafeModeBlock) : null;
   }
 

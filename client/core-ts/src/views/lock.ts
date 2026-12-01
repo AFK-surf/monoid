@@ -613,7 +613,7 @@ export function safeModeBlockFor(
   if (guard === null || guard === undefined || guard.protects(id)) return null;
   const tooOld = guard.tooOld?.(id, version, linkOld) === true;
   const canProtect = !tooOld && guard.can();
-  const canManage = guard.manages ? guard.manages() : guard.can();
+  const canManage = guard.manages ? guard.manages() : canProtect || (tooOld && guard.can());
   return {
     reason: tooOld ? "tooOld" : "unprotected",
     canManage,
@@ -669,9 +669,9 @@ function guardHeld(inner: Inner, ws: string): { stations: string[]; keys: string
 /// Safe mode in `ws` as a station's row and page say it (views.ts `#stationsOf`): null where it is off, or not known
 /// to name its stations yet (kept by a core from before, the state in force not come yet); else whether it names a
 /// station (`protects`), whether the viewer could protect one from here (`can`: an owner on a device that signs,
-/// as the security page offers 保护, `lock.joinStation`), whether the viewer is an owner/admin (`manages`), and
-/// whether an unprotected station is too old to join safe mode (`tooOld`). Read of the few bytes kept (`lockSafe`),
-/// never the chain.
+/// as the security page offers 保护, `lock.joinStation`), whether the viewer is a workspace owner (`manages`, who alone
+/// can protect stations on Settings › Security), and whether an unprotected station is too old to join safe mode
+/// (`tooOld`). Read of the few bytes kept (`lockSafe`), never the chain.
 export function stationsGuard(inner: Inner, ws: string): StationSafeGuard | null {
   if (inner.provider.kind !== "stillfail" || !safeMode(inner, ws)) return null;
   const k = inner.data.record(SAFE, ws);
@@ -687,10 +687,7 @@ export function stationsGuard(inner: Inner, ws: string): StationSafeGuard | null
     const signer = signers.get(inner) ?? null;
     return signer !== null && keys.includes(signer) && get(view(inner, ws), "role") === "owner";
   };
-  const manages = () => {
-    const role = get(view(inner, ws), "role");
-    return role === "owner" || role === "admin";
-  };
+  const manages = () => get(view(inner, ws), "role") === "owner";
   const tooOld = (id: string, version?: string | null, linkOld?: string | null) =>
     isStationTooOldForLock(inner, ws, id, moved, version, linkOld);
   return { protects: (id) => named.has(id), can, manages, tooOld };
@@ -984,6 +981,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     const ask = (id: string, path: string) => Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", path, null, { quiet: true }));
     // (whether a station said another head than it did before: what its lock shows, `keeps`, told as the lock is held)
     let headsMoved = false;
+    let probesChanged = false;
     const answers = yield* answersOf(
       inner,
       stations.map((id) =>
@@ -991,7 +989,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           const r = yield* ask(id, `/lock?after=${was?.head && !off ? was.head.seq : -1}`);
           if (r._tag === "Failure" && r.failure.code === "lock_unconfirmed" && said) said.refused = true;
           if (r._tag === "Failure" && (r.failure.status === 404 || /404|no route/.test(r.failure.message))) {
-            p.probes.set(id, "old");
+            if (p.probes.get(id) !== "old") {
+              p.probes.set(id, "old");
+              probesChanged = true;
+            }
           }
           // One from before this was read of serves none of it (its devices read the cloud).
           if (r._tag === "Success" && arr(get(r.success, "serves")).includes("told")) p.serving.add(id);
@@ -1003,8 +1004,15 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           if (r._tag === "Success") {
             const readyMoved = SERVES_MOVED.every((x) => arr(get(r.success, "serves")).includes(x));
             keepServes(inner, ws, id, readyMoved, arr(get(r.success, "serves")).includes("rootout"), arr(get(r.success, "serves")).includes("heads"));
-            if (movedHere(inner, ws) && !readyMoved) p.probes.set(id, "old");
-            else if (p.probes.get(id) === "old") p.probes.delete(id);
+            if (movedHere(inner, ws) && !readyMoved) {
+              if (p.probes.get(id) !== "old") {
+                p.probes.set(id, "old");
+                probesChanged = true;
+              }
+            } else if (p.probes.get(id) === "old") {
+              p.probes.delete(id);
+              probesChanged = true;
+            }
           }
           if (r._tag !== "Success" || !p.serving.has(id)) return null;
           const head = readHead(get(r.success, "head"));
@@ -1051,6 +1059,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       () => OTHERS_MS,
       stations.map((id) => `${ws}/${id}`),
     );
+    if (probesChanged) touch(inner, ws);
     const served = answers.flatMap((r) => (r._tag === "Success" && r.success !== null ? [r.success] : []));
     if (served.length === 0) return false;
     // Of the lock held: the longest chain that goes on from the one held, where all that do agree as far as they go and

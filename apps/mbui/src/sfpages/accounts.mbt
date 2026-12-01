@@ -1826,12 +1826,13 @@ fn profile_station_rows_node(
           )
         },
         note=fn() {
+          let host_unprotected = flag(s(), "unprotected") || field(s(), "safeModeBlock") is Some(Object(_))
           let blocked_names = stations()
             .filter(fn(x) {
               let xv = Some(x)
               let xid = text(xv, "id")
-              let is_unprotected = flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_))
-              if xid == sid() || !is_unprotected {
+              let target_unprotected = flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_))
+              if xid == sid() || target_unprotected == host_unprotected {
                 return false
               }
               if follows() {
@@ -1846,7 +1847,11 @@ fn profile_station_rows_node(
             .map(fn(x) { text(Some(x), "name") })
           if blocked_names.length() > 0 {
             @sf.t(
-              "web-pages.profiles.share.stationsUnprotectedNote",
+              if host_unprotected {
+                "web-pages.profiles.share.stationsHostUnprotectedNote"
+              } else {
+                "web-pages.profiles.share.stationsUnprotectedNote"
+              },
               args=[("stations", blocked_names.join(@sf.t("web-main.list.separator")))],
             )
           } else {

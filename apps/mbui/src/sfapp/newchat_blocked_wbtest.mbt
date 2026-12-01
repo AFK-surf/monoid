@@ -136,12 +136,17 @@ test "new chat and model picker offer 1-click in-place protect/update for unprot
     assert_eq(faults, [], msg="\{label}: " + faults.join("; "))
   }
 
-  // 1. Unprotected + canProtect: new chat shows concise strip with 1-click 保护 button
+  // 1. Unprotected + canProtect: new chat shows concise strip with 1-click 保护 button ONCE
   assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHint")) is Some(_), msg="new chat shows unprotected hint")
+  assert_eq(
+    t.words().filter(fn(w) { w.0.contains(@sf.t("web-pages.stations.unprotected.modelHint")) }).length(),
+    1,
+    msg="new chat shows unprotected hint once before opening picker",
+  )
   assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is Some(_), msg="new chat shows 1-click protect button")
   check_audit("new chat unprotected audit")
 
-  // 2. Open model picker -> clicking 保护 runs lock.joinStation directly in place without closing picker or navigating
+  // 2. Open model picker on New Chat (of == "new") -> hint must NOT be duplicated inside the picker popover
   let model_btn = t.all(Button).iter().find_first(fn(b) { b.label.contains("Opus") })
   assert_true(model_btn is Some(_), msg="model picker trigger found")
   match model_btn {
@@ -153,43 +158,129 @@ test "new chat and model picker offer 1-click in-place protect/update for unprot
     None => ()
   }
   assert_true(@sf.presenting(), msg="model picker popover opened")
-  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHint")) is Some(_), msg="model picker shows unprotected hint")
-  check_audit("model picker unprotected audit")
+  assert_eq(
+    t.words().filter(fn(w) { w.0.contains(@sf.t("web-pages.stations.unprotected.modelHint")) }).length(),
+    1,
+    msg="opening New Chat model picker must not duplicate the safe-mode hint",
+  )
+  check_audit("new chat model picker no-duplicate audit")
+  @sf.presenters_reset()
+  t.stepped()
+  t.frame()
+
+  // 3. Clicking 保护 on New Chat strip runs lock.joinStation directly in place
   t.click(Button, label=@sf.t("web-pages.security.join"))
   t.run_for(@ui.move_most_ms)
-  assert_true(@sf.presenting(), msg="1-click protect keeps model picker open")
   assert_true(rpcs.iter().any(fn(c) { c.0 == "lock.joinStation" && text(Some(c.1), "station") == "st1" }), msg="1-click protect called lock.joinStation")
 
-  // 3. Switch to tooOld + canUpdate -> clicking 更新 runs software.update in place
+  // 4. Switch to tooOld + canUpdate -> clicking 更新 runs software.update in place
   rpcs.clear()
   block.set(Some(Json::object({ "reason": Json::string("tooOld"), "canManage": Json::boolean(true), "canUpdate": Json::boolean(true) })))
   t.run_for(@ui.move_most_ms)
-  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_), msg="model picker shows tooOld hint")
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_), msg="new chat shows tooOld hint")
   t.click(Button, label=@sf.t("web-main.versions.update"))
   t.run_for(@ui.move_most_ms)
   assert_true(rpcs.iter().any(fn(c) { c.0 == "software.update" && text(Some(c.1), "station") == "ws1/st1" }), msg="1-click update called software.update")
 
-  // 4. Switch to unprotected + canManage (no canProtect) -> 安全设置 closes picker and opens Settings › Security
+  // 5. Switch to unprotected + canManage (no canProtect) -> 安全设置 opens Settings › Security
   block.set(Some(Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(true) })))
   t.run_for(@ui.move_most_ms)
   t.click(Button, label=@sf.t("web-pages.stations.unprotected.securityAction"))
   t.run_for(@ui.move_most_ms)
-  assert_false(@sf.presenting(), msg="clicking securityAction closes model picker")
   assert_true(app.nav.top() == Setting(Security), msg="clicking securityAction navigates to Settings › Security")
 
-  // 5. Return to new chat, switch to plain member -> member guidance with no action button
+  // 6. Return to new chat, switch to plain member -> member guidance (points at owner) with no action button
   app.nav.pop() |> ignore
   block.set(Some(Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(false) })))
   t.run_for(@ui.move_most_ms)
-  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintMember")) is Some(_), msg="member sees contact admin hint")
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintMember")) is Some(_), msg="member sees contact owner hint")
   assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is None, msg="member sees no protect button")
   assert_true(t.query(Button, label=@sf.t("web-pages.stations.unprotected.securityAction")) is None, msg="member sees no securityAction button")
   check_audit("member new chat audit")
 
-  // 6. Once protected -> hint disappears completely
+  // 7. Once protected -> hint disappears completely
   block.set(None)
   t.run_for(@ui.move_most_ms)
   assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintMember")) is None, msg="hint disappears once protected")
   assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is None, msg="tooOld hint gone once protected")
   check_audit("protected new chat audit")
+}
+
+///|
+test "existing chat model picker (of != new) shows safeModeBlock strip with 1-click protect/update/security and clears once protected" {
+  let block : @signals.Signal[Json?] = @signals.signal(
+    Some(Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(true), "canProtect": Json::boolean(true) })),
+  )
+  let rpcs : Array[(String, Json)] = []
+  new_run()
+  let base = fixture("chat")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      let tp = base.topic(name, params).get().snapshot()
+      if name == "pick" {
+        match tp.value {
+          Some(Object(m)) => {
+            let o = m.copy()
+            match block.get() {
+              Some(b) => o["safeModeBlock"] = b
+              None => o.remove("safeModeBlock") |> ignore
+            }
+            { ..tp, value: Some(Json::object(o)), version: tp.version + (if block.get() is Some(_) { 1 } else { 2 }) }
+          }
+          _ => tp
+        }
+      } else {
+        tp
+      }
+    },
+    call: fn(name, params, done) {
+      rpcs.push((name, params))
+      if name == "lock.joinStation" || name == "software.update" {
+        done(Ok(Json::object({})))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0)
+  open_mode("chat")
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+
+  @sfpages.open_triple_panel(src, "ws1/st1", "session:s-c1", @sf.Anchor::At(120.0, 120.0, 160.0, 32.0))
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sf.presenting(), msg="existing chat model picker opened")
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHint")) is Some(_), msg="existing chat picker shows unprotected hint")
+  t.click(Button, label=@sf.t("web-pages.security.join"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sf.presenting(), msg="1-click protect keeps picker open")
+  assert_true(rpcs.iter().any(fn(c) { c.0 == "lock.joinStation" && text(Some(c.1), "station") == "st1" }), msg="picker 1-click protect called lock.joinStation")
+
+  rpcs.clear()
+  block.set(Some(Json::object({ "reason": Json::string("tooOld"), "canManage": Json::boolean(true), "canUpdate": Json::boolean(true) })))
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_), msg="existing chat picker shows tooOld hint")
+  t.click(Button, label=@sf.t("web-main.versions.update"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(rpcs.iter().any(fn(c) { c.0 == "software.update" && text(Some(c.1), "station") == "ws1/st1" }), msg="picker 1-click update called software.update")
+
+  block.set(Some(Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(true) })))
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label=@sf.t("web-pages.stations.unprotected.securityAction"))
+  t.run_for(@ui.move_most_ms)
+  assert_false(@sf.presenting(), msg="securityAction closes picker")
+  assert_true(app.nav.top() == Setting(Security), msg="securityAction opens Settings > Security")
+}
+
+///|
+test "new_blocked_node shows safeModeBlock strip on a blocked new chat with no profile on an unprotected station" {
+  both_pages(fn() raise {
+    let t = blocked_new(over=fn(o) {
+      o["safeModeBlock"] = Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(true), "canProtect": Json::boolean(true) })
+    })
+    assert_true(t.find("为 Willow 添加 Profile") is Some(_))
+    assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHint")) is Some(_), msg="blocked new chat shows safeModeBlock strip")
+    assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is Some(_), msg="blocked new chat shows 1-click protect button")
+  })
 }

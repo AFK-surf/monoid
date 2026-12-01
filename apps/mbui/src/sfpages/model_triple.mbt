@@ -1076,7 +1076,7 @@ fn triple_body_node(
         (if triple_other_stations(vv) { @sf.theme().items.least } else { 0.0 }) +
         (if all_efforts().length() > 0 { 50.0 } else { 0.0 }) +
         (if field(vv, "borrow") is Some(Object(_)) { 64.0 } else { 0.0 }) +
-        (if field(vv, "safeModeBlock") is Some(Object(_)) { 72.0 } else { 0.0 }) +
+        (if of != "new" && field(vv, "safeModeBlock") is Some(Object(_)) { 72.0 } else { 0.0 }) +
         59.0 +
         @ui.capsule_in(@sf.dialog_r, @sf.button_height()) +
         (if foot_two_lines { 52.0 } else { 0.0 })
@@ -1953,34 +1953,37 @@ fn triple_body_node(
       |> ignore
     })
     // this station is not protected by the workspace's safe mode: explain why shared accounts/models are absent
-    all_of.show(fn() { field(v(), "safeModeBlock") is Some(Object(_)) }, fn(n) {
-      @sf.style_node(n, fn() { triple_safe_mode_wrap })
-      if !sheet {
-        n.max_width(By(fn() {
-          if browsing_makers() {
-            Some(room_w())
-          } else {
-            let params = param_w()
-            let beside = if params > 0.0 { params + @ui.Space::px(S2) } else { 0.0 }
-            Some(dmin(beside_w(), dmax(row_least() + beside, 280.0)))
-          }
-        }))
-        |> ignore
-      }
-      safe_mode_inline_hint_node(
-        n,
-        src,
-        fn() { station },
-        fn() { "" },
-        fn() { field(v(), "safeModeBlock") },
-        fn(route) {
-          triple.open = ""
-          close()
-          open_page(Setting(route))
-        },
-        compact=true,
-      )
-    })
+    // (omitted on New Chat where the composer already shows the safe-mode strip)
+    if of != "new" {
+      all_of.show(fn() { field(v(), "safeModeBlock") is Some(Object(_)) }, fn(n) {
+        @sf.style_node(n, fn() { triple_safe_mode_wrap })
+        if !sheet {
+          n.max_width(By(fn() {
+            if browsing_makers() {
+              Some(room_w())
+            } else {
+              let params = param_w()
+              let beside = if params > 0.0 { params + @ui.Space::px(S2) } else { 0.0 }
+              Some(dmin(beside_w(), dmax(row_least() + beside, 280.0)))
+            }
+          }))
+          |> ignore
+        }
+        safe_mode_inline_hint_node(
+          n,
+          src,
+          fn() { station },
+          fn() { "" },
+          fn() { field(v(), "safeModeBlock") },
+          fn(route) {
+            triple.open = ""
+            close()
+            open_page(Setting(route))
+          },
+          compact=true,
+        )
+      })
+    }
   })
   |> ignore
 }
