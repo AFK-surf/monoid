@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f9c57e407](https://github.com/AFK-surf/monoid/commit/f9c57e4078a831d1d34da93ccc0211c4ea650140) fix(pion/station-main): status.sock, orphan runner | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
 | [b6b6c7556](https://github.com/AFK-surf/monoid/commit/b6b6c755614f294a229d45116726d109db60cca2) refactor(pion-station): remove confirmed zero-prod | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
 | [35f475cd7](https://github.com/AFK-surf/monoid/commit/35f475cd72fe6c8ec3bef028ebe79f51832b7baa) fix(station-pion): sync multi-workspace auth, fix  | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
 | [29a7f37a3](https://github.com/AFK-surf/monoid/commit/29a7f37a33ee4164a798ab3724547bcdb54a8e6d) ci(pion-station): self-build missing Linux gate na | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [dc383588d](https://github.com/AFK-surf/monoid/commit/dc383588d28e955c47124d90f863f41db353436c) fix(station-pion): close Wave A-1 rig auth, sessio | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.85 | 132.92 |
 | [8b6164c02](https://github.com/AFK-surf/monoid/commit/8b6164c02aa1f13356e4d59cfcdf05ef1fe074cb) perf(ci): speed up desktop-build and desktop-win c | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.85 | 132.92 |
 | [df37bc133](https://github.com/AFK-surf/monoid/commit/df37bc1338f90acbb4a94931397dee58806df4f7) perf(ui): reuse flex nodes, hoist immutable defaul | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.49 | 135.86 |
-| [ee0437228](https://github.com/AFK-surf/monoid/commit/ee043722818f4459559e1117c5ca1073da524e1b) feat(station,pion,core,mbui): support local Antigr | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.49 | 142.61 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f9c57e407](https://github.com/AFK-surf/monoid/commit/f9c57e4078a831d1d34da93ccc0211c4ea650140) fix(pion/station-main): status.sock, orphan runner | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
 | [b6b6c7556](https://github.com/AFK-surf/monoid/commit/b6b6c755614f294a229d45116726d109db60cca2) refactor(pion-station): remove confirmed zero-prod | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.79 |
 | [35f475cd7](https://github.com/AFK-surf/monoid/commit/35f475cd72fe6c8ec3bef028ebe79f51832b7baa) fix(station-pion): sync multi-workspace auth, fix  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.07 |
 | [29a7f37a3](https://github.com/AFK-surf/monoid/commit/29a7f37a33ee4164a798ab3724547bcdb54a8e6d) ci(pion-station): self-build missing Linux gate na | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.8 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [dc383588d](https://github.com/AFK-surf/monoid/commit/dc383588d28e955c47124d90f863f41db353436c) fix(station-pion): close Wave A-1 rig auth, sessio | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.98 |
 | [8b6164c02](https://github.com/AFK-surf/monoid/commit/8b6164c02aa1f13356e4d59cfcdf05ef1fe074cb) perf(ci): speed up desktop-build and desktop-win c | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.85 |
 | [df37bc133](https://github.com/AFK-surf/monoid/commit/df37bc1338f90acbb4a94931397dee58806df4f7) perf(ui): reuse flex nodes, hoist immutable defaul | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 59.34 |
-| [ee0437228](https://github.com/AFK-surf/monoid/commit/ee043722818f4459559e1117c5ca1073da524e1b) feat(station,pion,core,mbui): support local Antigr | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
