@@ -1,9 +1,17 @@
 // The person's Git commit identity (`user.name` and `user.email`): one setting of theirs, kept on this device across
 // every workspace they reach, and carried to every station of their workspaces via the station's `/git-identities`
-// routes (station/src/git-identity/module.ts). Written immediately on change (`gitIdentity.setMine` /
-// `gitIdentity.clearMine`), carried on station link open (`also.read`), on reconnect (`also.resumed`), on first show
-// of the person's settings page (`firstShow`), and on explicit retry (`gitIdentity.retry`). Never on a timer.
-// Older stations returning 404 are skipped and surfaced by name in `outdated`.
+// routes (station/src/git-identity/module.ts).
+//
+// Sync rule:
+// - Stations hold the truth; the device holds only its own unconfirmed edit (`pending` + per-station `owed`).
+// - A device pushes `pending` (`PUT` or `DELETE`) only to stations in `owed`, reading back the station's returned
+//   `updatedAt` (never the device's local clock). Once every station has confirmed, `pending` is cleared.
+// - A device with nothing pending never writes a cached value back over an empty station (so a clear on another device
+//   is never undone). Between stations holding values, the newest station `updatedAt` wins and is carried to stations
+//   with an older non-empty `updatedAt`.
+// - Runs only on explicit edits/retry, station link open (`also.read`), `resumed` (only for stations that are `owed`,
+//   not yet `met`, or errored), and first show of the person's Settings page (`firstShow`). Never on a timer.
+// - Older stations returning 404 are skipped and surfaced by name in `outdated`.
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
 import type { Call } from "../core/calls.ts";
@@ -24,19 +32,28 @@ export const TABLE = "gitIdentityPrefs";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_FIELD_LEN = 256;
 
-/// Kept Git commit identity for one account (`gitName == "" && gitEmail == ""` with `rev > 0` means explicitly cleared).
-export type GitIdentityPref = {
+/// Station-confirmed identity, ordered strictly by the station's own `updatedAt` (never the device's local clock).
+export type ConfirmedIdentity = {
   gitName: string;
   gitEmail: string;
-  rev: number;
-  at: number;
+  updatedAt: number;
 };
 
-/// What the device keeps in a workspace for person `sub`: their identity (null = never set/adopted), station ids owed
-/// a write, station ids read at least once (`met`), and station ids from before that returned 404 (`outdated`).
+/// This device's own unconfirmed edit (`set` or `clear`), kept until every station in `owed` has confirmed it.
+export type PendingEdit = {
+  kind: "set" | "clear";
+  gitName: string;
+  gitEmail: string;
+  /// Station `updatedAt` already observed before this edit (null if none); if a station has moved strictly past this
+  /// while we were offline, that station's newer write wins instead of being overwritten by a stale offline edit.
+  baseUpdatedAt: number | null;
+};
+
+/// What the device keeps in a workspace for person `sub`.
 export type Held = {
   sub: string;
-  identity: GitIdentityPref | null;
+  confirmed: ConfirmedIdentity | null;
+  pending: PendingEdit | null;
   owed: string[];
   met: string[];
   outdated: string[];
@@ -57,32 +74,59 @@ const isSingleLine = (s: string): boolean => s.length <= MAX_FIELD_LEN && !/[\r\
 
 const isValidEmail = (s: string): boolean => s.length > 0 && s.length <= MAX_FIELD_LEN && !s.includes("\0") && EMAIL_RE.test(s);
 
-const prefOf = (raw: unknown): GitIdentityPref | null => {
+const confirmedOf = (raw: unknown): ConfirmedIdentity | null => {
   if (!isObject(raw)) return null;
   const gitName = typeof raw.gitName === "string" ? raw.gitName.trim() : "";
   const gitEmail = typeof raw.gitEmail === "string" ? raw.gitEmail.trim() : "";
-  const rev = typeof raw.rev === "number" && Number.isFinite(raw.rev) ? raw.rev : 0;
-  const at = typeof raw.at === "number" && Number.isFinite(raw.at) ? raw.at : 0;
-  if (rev <= 0 && gitName === "" && gitEmail === "") return null;
-  return { gitName, gitEmail, rev, at };
+  const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0;
+  if (gitName === "" && gitEmail === "") return null;
+  return { gitName, gitEmail, updatedAt };
 };
 
-const newerPref = (a: GitIdentityPref, b: GitIdentityPref): GitIdentityPref => {
-  if (b.rev !== a.rev) return b.rev > a.rev ? b : a;
-  if (b.at !== a.at) return b.at > a.at ? b : a;
-  return a;
+const pendingOf = (raw: unknown): PendingEdit | null => {
+  if (!isObject(raw)) return null;
+  if (raw.kind !== "set" && raw.kind !== "clear") return null;
+  const gitName = typeof raw.gitName === "string" ? raw.gitName.trim() : "";
+  const gitEmail = typeof raw.gitEmail === "string" ? raw.gitEmail.trim() : "";
+  const baseUpdatedAt = typeof raw.baseUpdatedAt === "number" && Number.isFinite(raw.baseUpdatedAt) ? raw.baseUpdatedAt : null;
+  return { kind: raw.kind, gitName, gitEmail, baseUpdatedAt };
 };
 
 const isUnsupported = (err: CoreError): boolean =>
   fromBeforeRoute(err) || err.status === 404 || err.code === "http_404" || err.code === "not_found";
 
+const sameList = (a: string[], b: string[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+
+const sameConfirmed = (a: ConfirmedIdentity | null, b: ConfirmedIdentity | null): boolean =>
+  a === b || (a !== null && b !== null && a.gitName === b.gitName && a.gitEmail === b.gitEmail && a.updatedAt === b.updatedAt);
+
+const samePending = (a: PendingEdit | null, b: PendingEdit | null): boolean =>
+  a === b || (a !== null && b !== null && a.kind === b.kind && a.gitName === b.gitName && a.gitEmail === b.gitEmail && a.baseUpdatedAt === b.baseUpdatedAt);
+
+const sameHeld = (a: Held, b: Held): boolean =>
+  a.sub === b.sub &&
+  sameConfirmed(a.confirmed, b.confirmed) &&
+  samePending(a.pending, b.pending) &&
+  sameList(a.owed, b.owed) &&
+  sameList(a.met, b.met) &&
+  sameList(a.outdated, b.outdated);
+
+const setFlag = (list: string[], id: string, on: boolean): string[] => {
+  const has = list.includes(id);
+  if (has === on) return list;
+  return on ? [...list, id] : list.filter((x) => x !== id);
+};
+
 /// What is kept of workspace `ws` for person `sub`: another account's that reached it before is not theirs.
 export function heldOf(data: { record(table: string, key: string): unknown }, ws: string, sub: string): Held {
   const raw = data.record(TABLE, ws);
-  if (!isObject(raw) || raw.sub !== sub) return { sub, identity: null, owed: [], met: [], outdated: [] };
+  if (!isObject(raw) || raw.sub !== sub) {
+    return { sub, confirmed: null, pending: null, owed: [], met: [], outdated: [] };
+  }
   return {
     sub,
-    identity: prefOf(raw.identity),
+    confirmed: confirmedOf(raw.confirmed),
+    pending: pendingOf(raw.pending),
     owed: ids(raw.owed),
     met: ids(raw.met),
     outdated: ids(raw.outdated),
@@ -108,7 +152,8 @@ const reached = (inner: Inner, address: string) =>
 export class GitIdentityViews {
   readonly #inner: Inner;
   readonly #marks = new Marks();
-  readonly #mem = new Map<string, GitIdentityPref>();
+  /// Fallback kept in memory when the signed-in account has no workspaces yet.
+  readonly #mem = new Map<string, { confirmed: ConfirmedIdentity | null; pending: PendingEdit | null }>();
   readonly #errors = new Map<string, string>();
   readonly #shownOnce = new Set<string>();
   #seq = 1;
@@ -120,7 +165,17 @@ export class GitIdentityViews {
   /// What the person's own settings page shows for account `sub`.
   shown(sub: string): GitIdentityShown {
     this.#marks.read();
-    const pref = this.#of(sub);
+    const pending = this.#pendingOf(sub);
+    const confirmed = this.#confirmedOf(sub);
+    let gitName = "";
+    let gitEmail = "";
+    if (pending !== null) {
+      gitName = pending.kind === "set" ? pending.gitName : "";
+      gitEmail = pending.kind === "set" ? pending.gitEmail : "";
+    } else if (confirmed !== null) {
+      gitName = confirmed.gitName;
+      gitEmail = confirmed.gitEmail;
+    }
     const outdated: string[] = [];
     const seenOutdated = new Set<string>();
     let error = "";
@@ -137,81 +192,113 @@ export class GitIdentityViews {
         }
       }
     }
-    return {
-      gitName: pref?.gitName ?? "",
-      gitEmail: pref?.gitEmail ?? "",
-      outdated,
-      error,
-      seq: this.#seq,
-    };
+    return { gitName, gitEmail, outdated, error, seq: this.#seq };
   }
 
   #workspaces(sub: string): string[] {
     return this.#inner.workspaces.owned().flatMap(([ws, owner]) => (owner === sub ? [ws] : []));
   }
 
-  /// The newest identity kept for person `sub` across their workspaces (or in-memory if no workspace yet).
-  #of(sub: string): GitIdentityPref | null {
-    let out: GitIdentityPref | null = this.#mem.get(sub) ?? null;
+  /// Newest station-confirmed identity across all workspaces of `sub` (by station `updatedAt`).
+  #confirmedOf(sub: string): ConfirmedIdentity | null {
+    let best: ConfirmedIdentity | null = this.#mem.get(sub)?.confirmed ?? null;
     for (const ws of this.#workspaces(sub)) {
-      const p = heldOf(this.#inner.data, ws, sub).identity;
-      if (p !== null) out = out === null ? p : newerPref(out, p);
+      const c = heldOf(this.#inner.data, ws, sub).confirmed;
+      if (c !== null && (best === null || c.updatedAt > best.updatedAt)) {
+        best = c;
+      }
     }
-    return out;
+    return best;
   }
 
-  #write(ws: string, held: Held): void {
-    this.#inner.data.put(TABLE, ws, held);
-    this.#marks.touch();
-  }
-
-  #mark(ws: string, sub: string, key: "owed" | "met" | "outdated", id: string, on: boolean): void {
-    const held = heldOf(this.#inner.data, ws, sub);
-    if (held[key].includes(id) === on) return;
-    this.#write(ws, { ...held, [key]: on ? [...held[key], id] : held[key].filter((x) => x !== id) });
-  }
-
-  #setError(address: string, message: string): void {
-    if (message === "") {
-      if (this.#errors.delete(address)) this.#marks.touch();
-    } else if (this.#errors.get(address) !== message) {
-      this.#errors.set(address, message);
-      this.#marks.touch();
+  /// This device's own unconfirmed edit for `sub`, if any station still owes confirmation.
+  #pendingOf(sub: string): PendingEdit | null {
+    const workspaces = this.#workspaces(sub);
+    if (workspaces.length === 0) return this.#mem.get(sub)?.pending ?? null;
+    for (const ws of workspaces) {
+      const h = heldOf(this.#inner.data, ws, sub);
+      if (h.pending !== null && h.owed.length > 0) return h.pending;
     }
+    return null;
   }
 
-  /// Keep `given` across every workspace of person `sub`, and carry it to every station of theirs (except `besides`).
-  #take(sub: string, given: GitIdentityPref, besides: string | null): void {
-    const was = this.#of(sub);
-    if (was !== null && newerPref(was, given) === was && (was.rev > given.rev || (was.rev === given.rev && was.at >= given.at))) {
-      return;
-    }
-    this.#seq += 1;
-    this.#mem.set(sub, given);
+  /// Put a workspace record only when it actually changed; caller calls `this.#marks.touch()` once after batching.
+  #putIfChanged(ws: string, prev: Held, next: Held): boolean {
+    if (sameHeld(prev, next)) return false;
+    this.#inner.data.put(TABLE, ws, next);
+    return true;
+  }
+
+  /// Update `#errors` without touching `#marks`; returns true if the error map changed.
+  #updateError(address: string, message: string): boolean {
+    if (message === "") return this.#errors.delete(address);
+    if (this.#errors.get(address) === message) return false;
+    this.#errors.set(address, message);
+    return true;
+  }
+
+  /// Clear `pending` across all workspaces of `sub` once no station in any workspace remains in `owed`.
+  #clearPendingIfDone(sub: string): boolean {
     const workspaces = this.#workspaces(sub);
     for (const ws of workspaces) {
-      this.#write(ws, { ...heldOf(this.#inner.data, ws, sub), identity: given });
+      if (heldOf(this.#inner.data, ws, sub).owed.length > 0) return false;
     }
-    if (workspaces.length === 0) this.#marks.touch();
+    let changed = false;
     for (const ws of workspaces) {
-      for (const s of stationsOf(this.#inner, ws)) {
-        if (s.address === besides) continue;
-        this.#setError(s.address, "");
-        if (!reached(this.#inner, s.address)) {
-          this.#mark(ws, sub, "owed", s.id, true);
-        } else {
-          this.#mark(ws, sub, "owed", s.id, true);
-          this.enqueue(s.address);
+      const prev = heldOf(this.#inner.data, ws, sub);
+      if (prev.pending !== null) {
+        if (this.#putIfChanged(ws, prev, { ...prev, pending: null })) changed = true;
+      }
+    }
+    const mem = this.#mem.get(sub);
+    if (mem && mem.pending !== null) {
+      this.#mem.set(sub, { ...mem, pending: null });
+      changed = true;
+    }
+    return changed;
+  }
+
+  /// Record a station-confirmed identity across all workspaces of `sub` (batched, touching `#marks` at most once),
+  /// and enqueue reads on other reachable stations so any station holding an older non-empty value converges.
+  /// Never sets `pending` and never marks stations `owed` so a newer station is never overwritten by an older one.
+  #adoptConfirmed(sub: string, confirmed: ConfirmedIdentity | null, cancelPending: boolean, besides: string | null, carryOthers: boolean): boolean {
+    let changed = false;
+    const workspaces = this.#workspaces(sub);
+    const toEnqueue: string[] = [];
+    for (const ws of workspaces) {
+      const prev = heldOf(this.#inner.data, ws, sub);
+      const next: Held = {
+        ...prev,
+        confirmed,
+        pending: cancelPending ? null : prev.pending,
+        owed: cancelPending ? [] : prev.owed,
+      };
+      if (this.#putIfChanged(ws, prev, next)) changed = true;
+      if (carryOthers && confirmed !== null) {
+        for (const s of stationsOf(this.#inner, ws)) {
+          if (s.address === besides) continue;
+          if (!prev.outdated.includes(s.id) && reached(this.#inner, s.address)) {
+            toEnqueue.push(s.address);
+          }
         }
       }
     }
+    const prevMem = this.#mem.get(sub);
+    const nextPending = cancelPending ? null : prevMem?.pending ?? null;
+    if (!prevMem || !sameConfirmed(prevMem.confirmed, confirmed) || !samePending(prevMem.pending, nextPending)) {
+      this.#mem.set(sub, { confirmed, pending: nextPending });
+      changed = true;
+    }
+    if (changed) this.#seq += 1;
+    for (const addr of toEnqueue) this.enqueue(addr);
+    return changed;
   }
 
   enqueue(address: string): void {
     this.#inner.scheduler.enqueue(address, `gitIdentity/${address}`, Priority.background, Effect.ignore(this.carry(address)));
   }
 
-  /// Whether a resumed stream on `address` should re-check and carry the person's identity.
+  /// On `resumed`, only re-read stations that are `owed`, not yet `met`, or errored — never every station on reconnect.
   shouldCarryOnResume(address: string): boolean {
     const ws = ofAddress(address);
     const who = whoIn(this.#inner, ws);
@@ -219,12 +306,7 @@ export class GitIdentityViews {
     const held = heldOf(this.#inner.data, ws, who.sub);
     const id = stationId(address);
     if (held.outdated.includes(id) && !held.owed.includes(id)) return false;
-    return (
-      held.owed.includes(id) ||
-      !held.met.includes(id) ||
-      this.#errors.has(address) ||
-      this.#of(who.sub) !== null
-    );
+    return held.owed.includes(id) || !held.met.includes(id) || this.#errors.has(address);
   }
 
   /// Called when the person's own settings page opens (`loginSessions` starts): sync reachable stations once without a timer.
@@ -246,7 +328,12 @@ export class GitIdentityViews {
     }
   }
 
-  /// Sync this person's Git commit identity with station `address`: adopt if newer/absent locally, or push kept state.
+  /// Sync this person's Git commit identity with station `address`:
+  /// - If this device has a `pending` local edit owed to `address`, push it (`PUT` / `DELETE`) unless the station
+  ///   already moved strictly past `pending.baseUpdatedAt` while we were offline (in which case adopt the station's newer value).
+  /// - Otherwise, adopt from the station (newest station `updatedAt` wins; an empty record on an already-met station
+  ///   clears our cached value and is NEVER overwritten from cache), and only write to a station holding a strictly
+  ///   older non-empty value than another station's confirmed `updatedAt`.
   carry(address: string): Effect.Effect<void, CoreError> {
     const self = this;
     const inner = this.#inner;
@@ -256,96 +343,260 @@ export class GitIdentityViews {
       const who = whoIn(inner, ws);
       if (who === null) return;
       const id = stationId(address);
+
       const got = yield* Effect.result(ask(inner, address, "GET", "/git-identities"));
       if (got._tag === "Failure") {
+        let dirty = false;
+        const prev = heldOf(inner.data, ws, who.sub);
         if (isUnsupported(got.failure)) {
-          self.#setError(address, "");
-          self.#mark(ws, who.sub, "met", id, true);
-          self.#mark(ws, who.sub, "outdated", id, true);
-          self.#mark(ws, who.sub, "owed", id, false);
-          return;
+          dirty = self.#updateError(address, "") || dirty;
+          const next: Held = {
+            ...prev,
+            met: setFlag(prev.met, id, true),
+            outdated: setFlag(prev.outdated, id, true),
+            owed: setFlag(prev.owed, id, false),
+          };
+          dirty = self.#putIfChanged(ws, prev, next) || dirty;
+          dirty = self.#clearPendingIfDone(who.sub) || dirty;
+        } else if (got.failure.status === 403) {
+          dirty = self.#updateError(address, "") || dirty;
+          const next: Held = {
+            ...prev,
+            met: setFlag(prev.met, id, true),
+            outdated: setFlag(prev.outdated, id, false),
+            owed: setFlag(prev.owed, id, false),
+          };
+          dirty = self.#putIfChanged(ws, prev, next) || dirty;
+          dirty = self.#clearPendingIfDone(who.sub) || dirty;
+        } else {
+          dirty = self.#updateError(address, got.failure.message || String(got.failure)) || dirty;
         }
-        if (got.failure.status === 403) {
-          self.#setError(address, "");
-          self.#mark(ws, who.sub, "met", id, true);
-          self.#mark(ws, who.sub, "outdated", id, false);
-          self.#mark(ws, who.sub, "owed", id, false);
-          return;
-        }
-        self.#setError(address, got.failure.message || String(got.failure));
-        if (self.#of(who.sub) !== null) self.#mark(ws, who.sub, "owed", id, true);
+        if (dirty) self.#marks.touch();
         return;
       }
-
-      self.#setError(address, "");
-      self.#mark(ws, who.sub, "met", id, true);
-      self.#mark(ws, who.sub, "outdated", id, false);
 
       const me = get(got.success, "me");
       const thereName = typeof get(me, "gitName") === "string" ? (get(me, "gitName") as string).trim() : "";
       const thereEmail = typeof get(me, "gitEmail") === "string" ? (get(me, "gitEmail") as string).trim() : "";
       const rawAt = get(me, "updatedAt");
       const thereUpdatedAt = typeof rawAt === "number" && Number.isFinite(rawAt) ? rawAt : 0;
+      const thereEmpty = thereName === "" && thereEmail === "";
 
-      const held = heldOf(inner.data, ws, who.sub);
-      const now = self.#of(who.sub);
+      let dirty = self.#updateError(address, "");
+      const prev = heldOf(inner.data, ws, who.sub);
+      const wasMet = prev.met.includes(id);
+      const isOwed = prev.owed.includes(id);
+      const pending = self.#pendingOf(who.sub);
 
-      if (now === null) {
-        if (thereName !== "" || thereEmail !== "") {
-          const at = thereUpdatedAt || inner.host.nowMs();
-          self.#take(who.sub, { gitName: thereName, gitEmail: thereEmail, rev: Math.max(1, at), at }, address);
+      // 1. This device has an unconfirmed local edit owed to this station.
+      if (pending !== null && isOwed) {
+        // If this station already moved strictly past the station timestamp we edited from while offline,
+        // another device's newer station write wins: adopt it and cancel our stale offline edit.
+        if (!thereEmpty && pending.baseUpdatedAt !== null && thereUpdatedAt > pending.baseUpdatedAt) {
+          const nextWs: Held = {
+            ...prev,
+            met: setFlag(prev.met, id, true),
+            outdated: setFlag(prev.outdated, id, false),
+            owed: setFlag(prev.owed, id, false),
+          };
+          dirty = self.#putIfChanged(ws, prev, nextWs) || dirty;
+          dirty = self.#adoptConfirmed(who.sub, { gitName: thereName, gitEmail: thereEmail, updatedAt: thereUpdatedAt }, true, address, true) || dirty;
+          if (dirty) self.#marks.touch();
+          return;
         }
-        self.#mark(ws, who.sub, "owed", id, false);
+
+        // Check if station already matches our pending edit.
+        const alreadyMatches =
+          pending.kind === "clear" ? thereEmpty : thereName === pending.gitName && thereEmail === pending.gitEmail;
+        if (alreadyMatches) {
+          const confirmed = thereEmpty ? null : { gitName: thereName, gitEmail: thereEmail, updatedAt: thereUpdatedAt };
+          const nextWs: Held = {
+            ...prev,
+            confirmed: confirmed ?? (pending.kind === "clear" ? null : prev.confirmed),
+            met: setFlag(prev.met, id, true),
+            outdated: setFlag(prev.outdated, id, false),
+            owed: setFlag(prev.owed, id, false),
+          };
+          dirty = self.#putIfChanged(ws, prev, nextWs) || dirty;
+          if (confirmed !== null) {
+            const best = self.#confirmedOf(who.sub);
+            if (best === null || confirmed.updatedAt > best.updatedAt) {
+              dirty = self.#adoptConfirmed(who.sub, confirmed, false, address, false) || dirty;
+            }
+          }
+          dirty = self.#clearPendingIfDone(who.sub) || dirty;
+          if (dirty) self.#marks.touch();
+          return;
+        }
+
+        // Push this device's pending edit (no `email` field -> station writes viewer's own record only).
+        const write =
+          pending.kind === "set"
+            ? yield* Effect.result(
+                ask(inner, address, "PUT", "/git-identities", {
+                  gitName: pending.gitName === "" ? null : pending.gitName,
+                  gitEmail: pending.gitEmail === "" ? null : pending.gitEmail,
+                }),
+              )
+            : yield* Effect.result(ask(inner, address, "DELETE", "/git-identities"));
+
+        const curPrev = heldOf(inner.data, ws, who.sub);
+        if (write._tag === "Failure") {
+          if (isUnsupported(write.failure)) {
+            dirty = self.#updateError(address, "") || dirty;
+            const next: Held = {
+              ...curPrev,
+              met: setFlag(curPrev.met, id, true),
+              outdated: setFlag(curPrev.outdated, id, true),
+              owed: setFlag(curPrev.owed, id, false),
+            };
+            dirty = self.#putIfChanged(ws, curPrev, next) || dirty;
+            dirty = self.#clearPendingIfDone(who.sub) || dirty;
+          } else if (write.failure.status === 403) {
+            dirty = self.#updateError(address, "") || dirty;
+            const next: Held = {
+              ...curPrev,
+              met: setFlag(curPrev.met, id, true),
+              outdated: setFlag(curPrev.outdated, id, false),
+              owed: setFlag(curPrev.owed, id, false),
+            };
+            dirty = self.#putIfChanged(ws, curPrev, next) || dirty;
+            dirty = self.#clearPendingIfDone(who.sub) || dirty;
+          } else {
+            dirty = self.#updateError(address, write.failure.message || String(write.failure)) || dirty;
+            const next: Held = {
+              ...curPrev,
+              met: setFlag(curPrev.met, id, true),
+              outdated: setFlag(curPrev.outdated, id, false),
+            };
+            dirty = self.#putIfChanged(ws, curPrev, next) || dirty;
+          }
+          if (dirty) self.#marks.touch();
+          return;
+        }
+
+        // Confirmed! Keep the station's returned `updatedAt` (never local clock).
+        let returnedConfirmed: ConfirmedIdentity | null = null;
+        if (pending.kind === "set") {
+          const member = get(write.success, "member");
+          const savedName = typeof get(member, "gitName") === "string" ? (get(member, "gitName") as string).trim() : pending.gitName;
+          const savedEmail = typeof get(member, "gitEmail") === "string" ? (get(member, "gitEmail") as string).trim() : pending.gitEmail;
+          const savedAtRaw = get(member, "updatedAt");
+          const savedAt = typeof savedAtRaw === "number" && Number.isFinite(savedAtRaw) ? savedAtRaw : 0;
+          if (savedName !== "" || savedEmail !== "") {
+            returnedConfirmed = { gitName: savedName, gitEmail: savedEmail, updatedAt: savedAt };
+          }
+        }
+        const nextWs: Held = {
+          ...curPrev,
+          confirmed: pending.kind === "clear" ? null : returnedConfirmed ?? curPrev.confirmed,
+          met: setFlag(curPrev.met, id, true),
+          outdated: setFlag(curPrev.outdated, id, false),
+          owed: setFlag(curPrev.owed, id, false),
+        };
+        dirty = self.#putIfChanged(ws, curPrev, nextWs) || dirty;
+        if (returnedConfirmed !== null) {
+          const best = self.#confirmedOf(who.sub);
+          if (best === null || returnedConfirmed.updatedAt > best.updatedAt) {
+            dirty = self.#adoptConfirmed(who.sub, returnedConfirmed, false, address, false) || dirty;
+          }
+        }
+        dirty = self.#clearPendingIfDone(who.sub) || dirty;
+        if (dirty) self.#marks.touch();
         return;
       }
 
-      if (thereName === now.gitName && thereEmail === now.gitEmail) {
-        self.#mark(ws, who.sub, "owed", id, false);
+      // 2. Nothing pending for this station: adopt from station; only push to replace a strictly older non-empty value.
+      const baseNext: Held = {
+        ...prev,
+        met: setFlag(prev.met, id, true),
+        outdated: setFlag(prev.outdated, id, false),
+        owed: setFlag(prev.owed, id, false),
+      };
+      dirty = self.#putIfChanged(ws, prev, baseNext) || dirty;
+
+      const best = self.#confirmedOf(who.sub);
+
+      if (thereEmpty) {
+        // Never write a cached value back onto an empty station (preserves clears from other devices).
+        // If this station was already met and now returns empty, another device cleared it -> adopt empty.
+        if (wasMet && best !== null && pending === null) {
+          dirty = self.#adoptConfirmed(who.sub, null, false, address, false) || dirty;
+        }
+        if (dirty) self.#marks.touch();
         return;
       }
 
-      // If this station wasn't owed a local write and has a strictly newer change from another device, adopt it.
-      if (!held.owed.includes(id) && thereUpdatedAt > now.at && (thereName !== "" || thereEmail !== "")) {
-        self.#take(
-          who.sub,
-          { gitName: thereName, gitEmail: thereEmail, rev: Math.max(now.rev + 1, thereUpdatedAt), at: thereUpdatedAt },
-          address,
+      // Station holds a non-empty value (`thereName`, `thereEmail`, `thereUpdatedAt`).
+      if (best === null || thereUpdatedAt > best.updatedAt) {
+        // Strictly newer station value wins -> adopt across workspaces and trigger convergence on other stations.
+        dirty = self.#adoptConfirmed(who.sub, { gitName: thereName, gitEmail: thereEmail, updatedAt: thereUpdatedAt }, false, address, true) || dirty;
+        if (dirty) self.#marks.touch();
+        return;
+      }
+
+      // Between stations, the newest station `updatedAt` wins: if this station holds a strictly older non-empty value
+      // than another station's confirmed record, bring this station up to `best`.
+      if (thereUpdatedAt < best.updatedAt && (thereName !== best.gitName || thereEmail !== best.gitEmail)) {
+        const write = yield* Effect.result(
+          ask(inner, address, "PUT", "/git-identities", {
+            gitName: best.gitName === "" ? null : best.gitName,
+            gitEmail: best.gitEmail === "" ? null : best.gitEmail,
+          }),
         );
-        self.#mark(ws, who.sub, "owed", id, false);
-        return;
+        if (write._tag === "Failure") {
+          const curPrev = heldOf(inner.data, ws, who.sub);
+          if (isUnsupported(write.failure)) {
+            dirty = self.#updateError(address, "") || dirty;
+            dirty = self.#putIfChanged(ws, curPrev, { ...curPrev, outdated: setFlag(curPrev.outdated, id, true) }) || dirty;
+          } else if (write.failure.status !== 403) {
+            dirty = self.#updateError(address, write.failure.message || String(write.failure)) || dirty;
+          }
+        } else {
+          dirty = self.#updateError(address, "") || dirty;
+          const member = get(write.success, "member");
+          const savedAtRaw = get(member, "updatedAt");
+          const savedAt = typeof savedAtRaw === "number" && Number.isFinite(savedAtRaw) ? savedAtRaw : best.updatedAt;
+          if (savedAt > best.updatedAt) {
+            dirty = self.#adoptConfirmed(who.sub, { gitName: best.gitName, gitEmail: best.gitEmail, updatedAt: savedAt }, false, address, false) || dirty;
+          }
+        }
       }
 
-      // Push our kept identity (or clear) to this station for the signed-in person only (no `email` override).
-      const write =
-        now.gitName !== "" || now.gitEmail !== ""
-          ? yield* Effect.result(
-              ask(inner, address, "PUT", "/git-identities", {
-                gitName: now.gitName === "" ? null : now.gitName,
-                gitEmail: now.gitEmail === "" ? null : now.gitEmail,
-              }),
-            )
-          : yield* Effect.result(ask(inner, address, "DELETE", "/git-identities"));
-
-      if (write._tag === "Failure") {
-        if (isUnsupported(write.failure)) {
-          self.#setError(address, "");
-          self.#mark(ws, who.sub, "outdated", id, true);
-          self.#mark(ws, who.sub, "owed", id, false);
-          return;
-        }
-        if (write.failure.status === 403) {
-          self.#setError(address, "");
-          self.#mark(ws, who.sub, "owed", id, false);
-          return;
-        }
-        self.#setError(address, write.failure.message || String(write.failure));
-        self.#mark(ws, who.sub, "owed", id, true);
-        return;
-      }
-
-      self.#setError(address, "");
-      self.#mark(ws, who.sub, "owed", id, false);
+      if (dirty) self.#marks.touch();
     });
+  }
+
+  /// Record this device's own edit (`set` or `clear`) in a single batched write per workspace and one `#marks.touch()`,
+  /// then enqueue sync to every reachable station across all workspaces of `sub`.
+  #beginEdit(sub: string, edit: PendingEdit): number {
+    this.#seq += 1;
+    const workspaces = this.#workspaces(sub);
+    const toEnqueue: string[] = [];
+    const nextConfirmed = edit.kind === "clear" ? null : this.#confirmedOf(sub);
+    for (const ws of workspaces) {
+      const prev = heldOf(this.#inner.data, ws, sub);
+      const stations = stationsOf(this.#inner, ws);
+      const owed: string[] = [];
+      for (const s of stations) {
+        this.#updateError(s.address, "");
+        if (!prev.outdated.includes(s.id)) {
+          owed.push(s.id);
+          if (reached(this.#inner, s.address)) toEnqueue.push(s.address);
+        }
+      }
+      const next: Held = {
+        ...prev,
+        confirmed: edit.kind === "clear" ? null : prev.confirmed,
+        pending: owed.length > 0 ? edit : null,
+        owed,
+      };
+      this.#putIfChanged(ws, prev, next);
+    }
+    this.#mem.set(sub, { confirmed: nextConfirmed, pending: workspaces.length === 0 ? edit : toEnqueue.length > 0 || workspaces.some((ws) => heldOf(this.#inner.data, ws, sub).owed.length > 0) ? edit : null });
+    this.#marks.touch();
+    for (const addr of toEnqueue) this.enqueue(addr);
+    return this.#seq;
   }
 
   /// Set the signed-in person's own Git commit identity on this device and carry it to every station of their workspaces.
@@ -366,16 +617,8 @@ export class GitIdentityViews {
     if (gitEmail !== "" && !isValidEmail(gitEmail)) {
       throw CoreError.invalid(t("core-misc.gitIdentity.emailInvalid"));
     }
-    const was = this.#of(sub);
-    const at = this.#inner.host.nowMs();
-    const now: GitIdentityPref = {
-      gitName,
-      gitEmail,
-      rev: Math.max((was?.rev ?? 0) + 1, at),
-      at,
-    };
-    this.#take(sub, now, null);
-    return this.#seq;
+    const baseUpdatedAt = this.#confirmedOf(sub)?.updatedAt ?? null;
+    return this.#beginEdit(sub, { kind: "set", gitName, gitEmail, baseUpdatedAt });
   }
 
   /// Clear the signed-in person's own Git commit identity on this device and across all stations of their workspaces.
@@ -383,16 +626,8 @@ export class GitIdentityViews {
     if (!this.#inner.accounts.list().some((a) => a.sub === sub)) {
       throw CoreError.invalid(t("core-misc.gitIdentity.signedOut"));
     }
-    const was = this.#of(sub);
-    const at = this.#inner.host.nowMs();
-    const cleared: GitIdentityPref = {
-      gitName: "",
-      gitEmail: "",
-      rev: Math.max((was?.rev ?? 0) + 1, at),
-      at,
-    };
-    this.#take(sub, cleared, null);
-    return this.#seq;
+    const baseUpdatedAt = this.#confirmedOf(sub)?.updatedAt ?? null;
+    return this.#beginEdit(sub, { kind: "clear", gitName: "", gitEmail: "", baseUpdatedAt });
   }
 
   /// Explicitly retry syncing across all reachable stations of person `sub` (clears prior errors and re-checks outdated too).
@@ -400,14 +635,16 @@ export class GitIdentityViews {
     if (!this.#inner.accounts.list().some((a) => a.sub === sub)) {
       throw CoreError.invalid(t("core-misc.gitIdentity.signedOut"));
     }
+    let dirty = false;
+    const toEnqueue: string[] = [];
     for (const ws of this.#workspaces(sub)) {
       for (const s of stationsOf(this.#inner, ws)) {
-        this.#setError(s.address, "");
-        if (reached(this.#inner, s.address)) {
-          this.enqueue(s.address);
-        }
+        if (this.#updateError(s.address, "")) dirty = true;
+        if (reached(this.#inner, s.address)) toEnqueue.push(s.address);
       }
     }
+    if (dirty) this.#marks.touch();
+    for (const addr of toEnqueue) this.enqueue(addr);
     return this.#seq;
   }
 }

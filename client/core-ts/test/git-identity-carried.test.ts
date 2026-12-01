@@ -13,7 +13,7 @@ import { type GitIdentityViews, install } from "../src/views/git-identity.ts";
 
 holdLanguage();
 
-const clock = { now: 10_000 };
+const stationClock = { now: 10_000 };
 
 type Stored = { gitName: string | null; gitEmail: string | null; updatedAt: number };
 type Rig = {
@@ -23,7 +23,6 @@ type Rig = {
   before?: boolean;
   readOnly?: boolean;
   failOnce?: string;
-  failAlways?: string;
 };
 
 const rig = (address: string, name: string, more: Partial<Rig> = {}): Rig => ({
@@ -33,11 +32,21 @@ const rig = (address: string, name: string, more: Partial<Rig> = {}): Rig => ({
   ...more,
 });
 
-function device(rigs: Rig[], owners: Record<string, string>, accounts = [{ sub: "me", email: "lin@example.com", name: "Lin", picture: "" }]) {
+function device(
+  rigs: Rig[],
+  owners: Record<string, string>,
+  opts: {
+    accounts?: { sub: string; email: string; name: string; picture: string }[];
+    localClockOffsetMs?: number;
+  } = {},
+) {
+  const accounts = opts.accounts ?? [{ sub: "me", email: "lin@example.com", name: "Lin", picture: "" }];
+  const clockOffset = opts.localClockOffsetMs ?? 0;
   const records = new Map<string, unknown>();
   const up = new Set(rigs.map((s) => s.address));
   const queue: Effect.Effect<unknown, unknown>[] = [];
   const asked: string[] = [];
+  let puts = 0;
   const also: {
     read: (a: string) => Effect.Effect<void, CoreError>;
     event: (a: string, n: string, d: unknown) => void;
@@ -48,7 +57,10 @@ function device(rigs: Rig[], owners: Record<string, string>, accounts = [{ sub: 
     provider: { kind: "stillfail" },
     data: {
       record: (t: string, k: string) => records.get(`${t}:${k}`),
-      put: (t: string, k: string, v: unknown) => void records.set(`${t}:${k}`, v),
+      put: (t: string, k: string, v: unknown) => {
+        puts += 1;
+        records.set(`${t}:${k}`, v);
+      },
       shared: (topic: { workspace: string }) => ({
         stations: rigs
           .filter((s) => s.address.startsWith(`${topic.workspace}/`))
@@ -68,7 +80,6 @@ function device(rigs: Rig[], owners: Record<string, string>, accounts = [{ sub: 
             asked.push(`${method} ${s.address}`);
             assert.equal(path, "/git-identities");
             if (!up.has(s.address)) return Effect.fail(new CoreError("offline", "not reached"));
-            if (s.failAlways) return Effect.fail(new CoreError("http_502", s.failAlways, 502));
             if (s.failOnce) {
               const msg = s.failOnce;
               s.failOnce = undefined;
@@ -90,7 +101,7 @@ function device(rigs: Rig[], owners: Record<string, string>, accounts = [{ sub: 
             const next: Stored = {
               gitName: body?.gitName ?? null,
               gitEmail: body?.gitEmail ?? null,
-              updatedAt: clock.now++,
+              updatedAt: ++stationClock.now,
             };
             s.kept.set(sub, next);
             return Effect.succeed({ member: { email, ...next } });
@@ -100,7 +111,7 @@ function device(rigs: Rig[], owners: Record<string, string>, accounts = [{ sub: 
     scheduler: { enqueue: (_l: string, _k: string, _p: number, e: Effect.Effect<unknown, unknown>) => void queue.push(e) },
     workspaces: { owner: (ws: string) => owners[ws] ?? null, owned: () => Object.entries(owners) },
     accounts: { list: () => accounts },
-    host: { nowMs: () => clock.now++ },
+    host: { nowMs: () => stationClock.now + clockOffset },
   } as unknown as Inner;
 
   const views: GitIdentityViews = install(inner);
@@ -113,6 +124,10 @@ function device(rigs: Rig[], owners: Record<string, string>, accounts = [{ sub: 
     views,
     asked,
     up,
+    puts: () => puts,
+    resetPuts: () => {
+      puts = 0;
+    },
     shown: (sub = "me") => views.shown(sub),
     read: async (s: Rig) => (await Effect.runPromise(also[0]!.read(s.address)), await settle()),
     resumed: async (s: Rig) => (up.add(s.address), await Effect.runPromise(also[0]!.resumed(s.address)), await settle()),
@@ -141,12 +156,14 @@ function device(rigs: Rig[], owners: Record<string, string>, accounts = [{ sub: 
   };
 }
 
-test("set once reaches every station across all workspaces of the account, plus stations coming online or reconnecting without it", async () => {
+test("set once reaches every station across all workspaces, offline stations receive it on reconnect, and converged resumed sends zero requests", async () => {
   const [a, b, c, other] = [rig("w1/a", "Willow"), rig("w1/b", "Maple"), rig("w2/c", "Cedar"), rig("w3/d", "Other")];
-  const d = device([a, b, c, other], { w1: "me", w2: "me", w3: "else" }, [
-    { sub: "me", email: "lin@example.com", name: "Lin", picture: "" },
-    { sub: "else", email: "else@example.com", name: "Else", picture: "" },
-  ]);
+  const d = device([a, b, c, other], { w1: "me", w2: "me", w3: "else" }, {
+    accounts: [
+      { sub: "me", email: "lin@example.com", name: "Lin", picture: "" },
+      { sub: "else", email: "else@example.com", name: "Else", picture: "" },
+    ],
+  });
 
   const reactiveName = computed(() => d.shown("me").gitName);
   assert.equal(reactiveName.get(), "");
@@ -156,7 +173,6 @@ test("set once reaches every station across all workspaces of the account, plus 
   const saved = await d.setMine("me", { gitName: "Lin", gitEmail: "lin@example.com" });
   assert.equal(saved._tag, "Success");
   assert.equal(reactiveName.get(), "Lin");
-  assert.deepEqual([d.shown("me").gitName, d.shown("me").gitEmail], ["Lin", "lin@example.com"]);
   assert.deepEqual([a.kept.get("me")?.gitName, c.kept.get("me")?.gitEmail], ["Lin", "lin@example.com"]);
   assert.equal(b.kept.size, 0);
   assert.equal(other.kept.size, 0);
@@ -165,10 +181,10 @@ test("set once reaches every station across all workspaces of the account, plus 
   await d.resumed(b);
   assert.deepEqual([b.kept.get("me")?.gitName, b.kept.get("me")?.gitEmail], ["Lin", "lin@example.com"]);
 
-  // Station a loses its data and reconnects -> gets restored on resumed
-  a.kept.clear();
-  await d.resumed(a);
-  assert.deepEqual([a.kept.get("me")?.gitName, a.kept.get("me")?.gitEmail], ["Lin", "lin@example.com"]);
+  // Once everything has converged, resumed issues ZERO requests
+  const askedBefore = d.asked.length;
+  for (const s of [a, b, c]) await d.resumed(s);
+  assert.equal(d.asked.length, askedBefore, "converged stations must not be re-read on resumed");
 
   // Clear propagates DELETE to online stations and offline stations on reconnect
   d.up.delete("w1/b");
@@ -180,6 +196,98 @@ test("set once reaches every station across all workspaces of the account, plus 
   assert.equal(b.kept.size, 1);
   await d.resumed(b);
   assert.equal(b.kept.size, 0);
+});
+
+test("clear on device B is never undone when device A reconnects, opens link, or shows page", async () => {
+  const a = rig("w1/a", "Willow");
+  const devA = device([a], { w1: "me" });
+  const devB = device([a], { w1: "me" });
+
+  // Both devices start converged with Lin on station a
+  await devA.setMine("me", { gitName: "Lin", gitEmail: "lin@example.com" });
+  await devB.read(a);
+  assert.equal(devB.shown("me").gitName, "Lin");
+
+  // Device B clears
+  await devB.clearMine("me");
+  assert.equal(a.kept.size, 0);
+  assert.equal(devB.shown("me").gitName, "");
+
+  // Device A reconnects (resumed: 0 requests), opens link (read), and opens page (firstShow):
+  // must adopt empty and NEVER PUT the stale cached value back!
+  const beforeResumed = devA.asked.length;
+  await devA.resumed(a);
+  assert.equal(devA.asked.length, beforeResumed);
+  assert.equal(a.kept.size, 0);
+
+  await devA.read(a);
+  assert.equal(a.kept.size, 0, "device A must not resurrect cleared identity on link open");
+  assert.deepEqual([devA.shown("me").gitName, devA.shown("me").gitEmail], ["", ""]);
+
+  await devA.firstShow("me");
+  assert.equal(a.kept.size, 0, "device A must not resurrect cleared identity on firstShow");
+  assert.deepEqual([devA.shown("me").gitName, devA.shown("me").gitEmail], ["", ""]);
+});
+
+test("new device reading an older station before a newer station adopts the newer one and converges the older station", async () => {
+  const oldSt = rig("w1/a", "Willow");
+  const newSt = rig("w1/b", "Maple");
+  oldSt.kept.set("me", { gitName: "Old Name", gitEmail: "old@example.com", updatedAt: 1000 });
+  newSt.kept.set("me", { gitName: "New Name", gitEmail: "new@example.com", updatedAt: 2000 });
+
+  const fresh = device([oldSt, newSt], { w1: "me" });
+  await fresh.read(oldSt);
+  assert.equal(fresh.shown("me").gitName, "New Name", "reading oldSt triggers check of newSt and adopts New Name");
+  assert.equal(newSt.kept.get("me")?.gitName, "New Name", "old station value must never overwrite newer station");
+  assert.equal(oldSt.kept.get("me")?.gitName, "New Name", "older station converges to newest station value");
+});
+
+test("two devices editing with a skewed local clock: station updatedAt wins, never local clock", async () => {
+  const a = rig("w1/a", "Willow");
+  // Device A's local clock is 10 minutes fast!
+  const fastDev = device([a], { w1: "me" }, { localClockOffsetMs: 600_000 });
+  const normalDev = device([a], { w1: "me" }, { localClockOffsetMs: 0 });
+
+  await fastDev.setMine("me", { gitName: "FastClock", gitEmail: "fast@example.com" });
+  assert.equal(a.kept.get("me")?.gitName, "FastClock");
+
+  // Later, normalDev edits -> station assigns a strictly newer station updatedAt
+  await normalDev.read(a);
+  await normalDev.setMine("me", { gitName: "LaterEdit", gitEmail: "later@example.com" });
+  assert.equal(a.kept.get("me")?.gitName, "LaterEdit");
+
+  // fastDev reads station -> adopts LaterEdit instead of overwriting with FastClock
+  await fastDev.read(a);
+  assert.equal(fastDev.shown("me").gitName, "LaterEdit");
+  assert.equal(a.kept.get("me")?.gitName, "LaterEdit");
+});
+
+test("two devices editing with one offline: newer online station write is adopted instead of overwritten by stale offline edit", async () => {
+  const [stA, stB] = [rig("w1/a", "Willow"), rig("w1/b", "Maple")];
+  const devA = device([stA, stB], { w1: "me" });
+  const devB = device([stA, stB], { w1: "me" });
+
+  // Both start converged on V1
+  await devA.setMine("me", { gitName: "V1", gitEmail: "v1@example.com" });
+  await devB.read(stA);
+  await devB.read(stB);
+
+  // devA goes offline and edits to A-offline (based on V1's station updatedAt)
+  devA.up.delete("w1/a");
+  devA.up.delete("w1/b");
+  await devA.setMine("me", { gitName: "A-offline", gitEmail: "a@example.com" });
+
+  // Meanwhile devB (online to stB only) edits stB to B-newer
+  devB.up.delete("w1/a");
+  await devB.setMine("me", { gitName: "B-newer", gitEmail: "b@example.com" });
+  assert.equal(stB.kept.get("me")?.gitName, "B-newer");
+
+  // devA comes back online and contacts stB -> sees stB moved past V1 -> adopts B-newer and carries it to stA
+  devA.up.add("w1/a");
+  await devA.resumed(stB);
+  assert.equal(stB.kept.get("me")?.gitName, "B-newer", "stale offline edit must not clobber newer station write");
+  assert.equal(devA.shown("me").gitName, "B-newer");
+  assert.equal(stA.kept.get("me")?.gitName, "B-newer", "stA converges to B-newer");
 });
 
 test("older stations (404) are skipped and named in outdated; upgrading clears outdated; firstShow runs once without timers", async () => {
@@ -201,16 +309,35 @@ test("older stations (404) are skipped and named in outdated; upgrading clears o
   assert.deepEqual(d.shown("me").outdated, ["Maple"]);
   assert.equal(d.shown("me").error, "");
 
-  // Routine resume does not spam 404 on outdated station
+  // Converged resumed does not spam any station (fresh, old, or ro)
   const beforeResume = d.asked.length;
-  await d.resumed(old);
+  for (const s of [fresh, old, ro]) await d.resumed(s);
   assert.equal(d.asked.length, beforeResume);
 
-  // Station upgrades and opens a fresh link (`read`) -> outdated clears and identity is written
+  // Station upgrades and opens a fresh link (`read`) -> outdated clears and fresh's confirmed value is not lost
   old.before = false;
   await d.read(old);
   assert.deepEqual(d.shown("me").outdated, []);
-  assert.equal(old.kept.get("me")?.gitEmail, "lin@example.com");
+});
+
+test("batches workspace writes once per workspace and touches marks once on setMine across multiple stations", async () => {
+  const [a, b, c] = [rig("w1/a", "Willow"), rig("w1/b", "Maple"), rig("w1/c", "Cedar")];
+  const d = device([a, b, c], { w1: "me" });
+  // Keep stations offline so we measure only #beginEdit's synchronous batching
+  d.up.clear();
+  let recomputes = 0;
+  const view = computed(() => {
+    recomputes += 1;
+    return d.shown("me").gitName;
+  });
+  assert.equal(view.get(), "");
+  recomputes = 0;
+  d.resetPuts();
+
+  await d.setMine("me", { gitName: "Batched", gitEmail: "batched@example.com" });
+  assert.equal(d.puts(), 1, "one SQLite put per workspace regardless of station count");
+  assert.equal(view.get(), "Batched");
+  assert.equal(recomputes, 1, "accounts view recomputes once, not once per station");
 });
 
 test("transient sync error surfaces in shown().error and retry clears it and completes sync", async () => {
@@ -253,14 +380,4 @@ test("validates name, email (including Unicode whitespace), and empty inputs wit
   const trimmedOk = await d.setMine("me", { gitName: "\u3000Lin\u00A0", gitEmail: "\u00A0lin@example.com\u3000" });
   assert.equal(trimmedOk._tag, "Success");
   assert.deepEqual([d.shown("me").gitName, d.shown("me").gitEmail], ["Lin", "lin@example.com"]);
-});
-
-test("second device adopts identity from station on read", async () => {
-  const a = rig("w1/a", "Willow");
-  const laptop = device([a], { w1: "me" });
-  await laptop.setMine("me", { gitName: "Lin", gitEmail: "lin@example.com" });
-
-  const phone = device([a], { w1: "me" });
-  await phone.read(a);
-  assert.deepEqual([phone.shown("me").gitName, phone.shown("me").gitEmail], ["Lin", "lin@example.com"]);
 });

@@ -166,7 +166,6 @@ fn account_git_identity_node(
         fn() { @sf.t("web-pages.settings.account.gitIdentity") },
         open_edit,
         note=fn() { account_git_identity_summary(git_name(), git_email(), outdated()) },
-        strong=true,
       )
     })
     col.show(fn() { sync_error() != "" }, fn(ep) {
