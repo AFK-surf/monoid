@@ -65,8 +65,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
-          key: native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
+            native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+            native-zig-cache-v1-${{ matrix.target }}-reader-
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
       - id: native-shell-cargo

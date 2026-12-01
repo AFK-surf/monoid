@@ -16,9 +16,12 @@
 #     timeout-minutes: 1
 #     with: { mode: save, slot: …, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 #
-# `~/.cache/pion/git` (~84 MB zstd, platform-independent lockfile checkouts) is cached ONCE across all slots under
-# `pion-station-git-v1-<lock-hash>` instead of duplicated inside every per-slot CAS archive (~600 MB saved on main,
-# and 99% of main pushes skip re-uploading git checkouts). Each per-slot `pion-cas-v2-<slot>-<toolchain>-<sources>`
+# `~/.cache/pion/git` (~79 MB zstd for the 9 station-main lockfile checkouts, platform-independent) is cached ONCE
+# across all slots under `pion-station-git-v1-<lock-hash>` instead of duplicated inside every per-slot CAS archive
+# (~640 MB saved on main, and 99% of main pushes skip re-uploading git checkouts). To prevent a partial-rev job
+# (such as a pion-reader-only run with 4/9 revs) or a failed fetch from locking an incomplete archive into that key,
+# git save runs only when `job.status == 'success'` AND every rev named in the station lockfiles has a complete
+# checkout (`pion.toml` present). Each per-slot `pion-cas-v2-<slot>-<toolchain>-<sources>`
 # stores only `~/.cache/pion/cas` (~20-27 MB zstd, keeping `testbin/` so warm `pionc test` stays ~1 s instead of ~10 s).
 # Only main saves (a branch restores main's, which every branch can read): the repository's Actions cache sits near its
 # 10 GB limit and a branch's entries were evicted within minutes. A slot is a job's (each job builds its own targets:
@@ -71,7 +74,7 @@ runs:
         SLOT: ${{ inputs.slot }}
         TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
         SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/rules/**', 'pion/base/**') }}
-        GIT_LOCKS: ${{ hashFiles('pion/station/pion.lock', 'pion/station/**/pion.lock', 'pion/station-main/pion.lock', 'pion/station-main/**/pion.lock', 'pion/station-test-harness/pion.lock', 'pion/station-test-harness/**/pion.lock', 'pion/rules/pion.lock', 'pion/rules/**/pion.lock', 'pion/base/pion.lock', 'pion/base/**/pion.lock') }}
+        GIT_LOCKS: ${{ hashFiles('pion/station/pion.lock', 'pion/station/**/pion.lock', 'pion/station-main/pion.lock', 'pion/station-main/**/pion.lock', 'pion/station-test-harness/pion.lock', 'pion/station-test-harness/**/pion.lock') }}
       run: |
         echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-256}" >> "$GITHUB_ENV"
         echo "prefix=pion-cas-v2-$SLOT-$TOOLCHAIN-" >> "$GITHUB_OUTPUT"
@@ -101,7 +104,7 @@ runs:
         key: ${{ steps.key.outputs.key }}
         restore-keys: ${{ steps.key.outputs.prefix }}
     - id: git-budget
-      if: inputs.mode == 'save' && env.PION_CAS_GIT_KEY != '' && env.PION_CAS_GIT_HIT != 'true'
+      if: inputs.mode == 'save' && job.status == 'success' && env.PION_CAS_GIT_KEY != '' && env.PION_CAS_GIT_HIT != 'true'
       shell: bash
       env:
         RESERVE: ${{ inputs.reserve }}
@@ -118,18 +121,34 @@ runs:
           echo "ok=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        # Drop checkouts of revisions no station pion.lock names any more (leave pion/ui & pion/app to pion-ui-git).
+        # Require every station/station-main/station-test-harness lockfile rev to be completely checked out
+        # before writing the shared lockfile-keyed cache (prevents pion-reader-only 4/9 runs from locking a partial key).
         revs=$(
           while IFS= read -r -d '' f; do
             sed -n 's/^rev = "\([0-9a-f]\{40\}\)"$/\1/p' "$f"
           done < <(git ls-files -z -- \
             'pion/station/pion.lock' 'pion/station/**/pion.lock' \
             'pion/station-main/pion.lock' 'pion/station-main/**/pion.lock' \
-            'pion/station-test-harness/pion.lock' 'pion/station-test-harness/**/pion.lock' \
-            'pion/rules/pion.lock' 'pion/rules/**/pion.lock' \
-            'pion/base/pion.lock' 'pion/base/**/pion.lock') | sort -u
+            'pion/station-test-harness/pion.lock' 'pion/station-test-harness/**/pion.lock') | sort -u
         )
-        if [ -n "$revs" ] && [ -d "$d/git/checkouts" ]; then
+        if [ -z "$revs" ]; then
+          echo "pion-cas: not saving git (no station pion.lock revisions found)"
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        missing=0
+        for r in $revs; do
+          if [ ! -f "$d/git/checkouts/$r/pion.toml" ]; then
+            missing=$((missing + 1))
+          fi
+        done
+        if [ "$missing" -gt 0 ]; then
+          echo "pion-cas: not saving git (incomplete checkouts: missing $missing of $(printf '%s\n' "$revs" | wc -l | tr -d ' ') station revs)"
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # Drop checkouts of revisions no station pion.lock names any more (leave pion/ui & pion/app to pion-ui-git).
+        if [ -d "$d/git/checkouts" ]; then
           for c in "$d/git/checkouts"/*; do
             [ -d "$c" ] || continue
             printf '%s\n' "$revs" | grep -qxF -- "$(basename "$c")" && continue
@@ -137,7 +156,7 @@ runs:
             rm -rf "$c"
           done
         fi
-        echo "pion-cas: saving git $(du -sh "$d/git" 2>/dev/null | cut -f1) with ${left}s before JOB_END"
+        echo "pion-cas: saving git $(du -sh "$d/git" 2>/dev/null | cut -f1) ($(printf '%s\n' "$revs" | wc -l | tr -d ' ') revs) with ${left}s before JOB_END"
         echo "ok=true" >> "$GITHUB_OUTPUT"
     - if: inputs.mode == 'save' && steps.git-budget.outputs.ok == 'true'
       uses: actions/cache/save@v4

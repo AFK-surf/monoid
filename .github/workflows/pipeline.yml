@@ -346,8 +346,10 @@ jobs:
             ~/.cargo/git
           key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
           restore-keys: native-cargo-reg-v2-other-
-      # Two Zig writers per target (`shell` for Rust/cargo-zigbuild, `reader` for C/C++ readers) prevent first-writer-wins
-      # races while avoiding 12 duplicate mesh/rescue/default/other copies (~266 MB on main).
+      # Keep two Zig cache families per target (`shell` for Rust staticlib/build-scripts, `reader` for full exe-link
+      # CRT + C/C++ stubs), removing 12 duplicate mesh/rescue/default/other copies (~266 MB on main). Executable- and
+      # dylib-linking slots (`default`, `other`, `mesh`, `rescue`) restore `reader` first because `shell` staticlib
+      # builds do not populate target link CRT/compiler_rt/libunwind stubs.
       - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell'
         uses: actions/cache@v4
         with:
@@ -356,7 +358,17 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'other'
+      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'reader:') || contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zig
+          key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: |
+            native-zig-cache-v1-${{ matrix.target }}-reader-
+            native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+            native-zig-cache-v1-${{ matrix.target }}-shell-
+            native-zig-cache-v1-${{ matrix.target }}-
+      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot != 'shell' && !(matrix.slot == 'default' && (contains(matrix.parts, 'reader:') || contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')))
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
@@ -364,14 +376,6 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
             native-zig-cache-v1-${{ matrix.target }}-reader-
-            native-zig-cache-v1-${{ matrix.target }}-shell-
-            native-zig-cache-v1-${{ matrix.target }}-
-      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot != 'shell' && matrix.slot != 'other'
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/zig
-          key: native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
       - id: native-shell-cargo
