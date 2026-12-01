@@ -527,6 +527,7 @@ pub struct WholeSessionsHostBridge {
   claimed_runner_ids : Map[String, Bool]
   mut next_open_generation : Int
   codex_open_generations : Map[String, Int]
+  mut next_idle_sweep_ms : Int64
   mut next_runner_spawn_local : Int64
   told_callbacks : Map[Int, () -> Unit]
   mut next_told_id : Int
@@ -617,6 +618,7 @@ pub fn WholeSessionsHostBridge::new(
     claimed_runner_ids: Map::new(),
     next_open_generation: 0,
     codex_open_generations: Map::new(),
+    next_idle_sweep_ms: 0L,
     next_runner_spawn_local: 100L,
     told_callbacks: Map::new(),
     next_told_id: 0,

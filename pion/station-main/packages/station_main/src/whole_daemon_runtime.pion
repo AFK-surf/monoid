@@ -643,7 +643,7 @@ fn WholeDaemonRuntime::on_loop_step(self : WholeDaemonRuntime, ctx : DaemonCtx, 
               Some(lp) if lp.mcp > 0 => lp.mcp
               _ => mport
             }
-            ctx.log("agents' door open url=http://127.0.0.1:" + shown_mcp.to_string() + "/mcp")
+            announce_agent_door(ctx, shown_mcp)
           }
         }
       }

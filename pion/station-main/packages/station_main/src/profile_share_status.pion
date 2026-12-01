@@ -91,7 +91,7 @@ fn start_borrowed_status(
         Ok(status) => station_api::json_ok(base_codec::json_get(status, field).unwrap_or(base_codec::json_null()))
         Err(e) => station_api::json_error(502, e)
       })
-    })
+  })
   Ok(AsyncAdminHttpState::{
     sid, conn_id: conn, method_name: "POST", norm_path: path, op: AsyncAdminOpKind::BorrowedStatus(results), viewer, lang,
     tok_open: 0, tok_read: 0, inflight_call_id: 0L, stream_id: None, status: 0, body_chunks: [], total_bytes: 0,

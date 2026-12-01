@@ -1,0 +1,54 @@
+import "base_codec"
+import "station_common"
+import "station_sessions_host"
+
+fn WholeSessionsHostBridge::sweep_idle_agents(self : WholeSessionsHostBridge, ctx : DaemonCtx, now : Int64, wall : Int64) -> Unit {
+  if !self.is_ready() || self.handover_freezing || now < self.next_idle_sweep_ms { return }
+  self.next_idle_sweep_ms = now + 250L
+  let b = match self.bundle { Some(bundle) => bundle; None => return }
+  let config = ctx.config_file.raw()
+  let limit = station_common::json_int_field(config, "maxWarmClaude").unwrap_or(4)
+  let warm_ms = match base_codec::json_get(config, "warmMinutes") {
+    Some(base_codec::Json::Num(minutes, _)) => (minutes * 60000.0).to_int64()
+    _ => 1800000L
+  }
+  let keys = self.actors_by_key.keys()
+  let mut count = 0
+  let mut oldest : Option[station_sessions_host::ActorShell] = None
+  for i in 0..<keys.length() {
+    match self.actors_by_key.get(keys[i]) {
+      Some(a) if !a.closed && a.runtime != "codex" && a.process_state() == "warm" => {
+        count = count + 1
+        match oldest {
+          Some(previous) if previous.mirror.idle_since <= a.mirror.idle_since => ()
+          _ => oldest = Some(a)
+        }
+      }
+      _ => ()
+    }
+  }
+  match oldest {
+    Some(a) if count > limit || (warm_ms > 0L && wall - a.mirror.idle_since >= warm_ms) => {
+      let _ = b.actors.actor_evict(a, false, fn(_) { () })
+    }
+    _ => ()
+  }
+}
+
+fn report_own_runner_exit(actors : station_sessions_host::ActorsHost, key : String, generation : Int, runtime : String, said : String, stderr : String, busy : Bool, stopped : Bool) -> Unit {
+  let why = if stderr == "" { "" } else { ": " + stderr }
+  let prefix = runtime + " exited (" + said + ")"
+  if busy {
+    let outcome = if stopped {
+      base_codec::json_obj([("kind", base_codec::json_str("aborted"))])
+    } else {
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("failed")),
+        ("reason", base_codec::json_str("exited")),
+        ("message", base_codec::json_str(prefix + " during the turn" + why)),
+      ])
+    }
+    let _ = actors.post_event(key, base_codec::json_obj([("type", base_codec::json_str("turnEnded")), ("outcome", outcome)]), generation)
+  }
+  let _ = actors.post_event(key, base_codec::json_obj([("type", base_codec::json_str("closed")), ("why", base_codec::json_str(prefix + why))]), generation)
+}

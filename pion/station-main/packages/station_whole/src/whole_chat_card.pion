@@ -1,0 +1,65 @@
+import "base_codec"
+import "station_api"
+import "station_common"
+
+/// Part-owned cards have their own decision handlers. This fallback accepts the public options-card
+/// shape of a chat post only, after those handlers have had their turn.
+fn close_ordinary_chat_card(
+  req : station_api::ApiRequest,
+  params : Array[String],
+  body : base_codec::Json,
+  seen_store : station_api::SeenStore,
+  hooks : WholeApiRuntimeHooks,
+  port : WholeApiRuntimePort,
+  events : station_api::EventsHub,
+  now_ms : Int64,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  if hooks.read_only_handover_cell[0] { return Err(api_unavail("station is in read-only handover mode")) }
+  if params.length() == 0 { return Err(api_not_found("thread not found")) }
+  let (tid, ti) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+    Ok(ids) => ids
+    Err(e) => return Err(e)
+  }
+  let n = station_common::json_strict_int64_field(body, "n").unwrap_or(0L)
+  let option = jstr_trim(body, "option")
+  if n < 1L || option == "" { return Err(api_bad("a positive entry number and a choice are required")) }
+  let card = match (port.get_entry_card)(tid, n) {
+    Ok(Some((_, Some(c)))) => c
+    Ok(_) => return Err(api_not_found("card not found"))
+    Err(e) => return Err(e)
+  }
+  if jstr_trim(card, "type") != "options" { return Err(api_bad("not an options card")) }
+  match card {
+    base_codec::Json::Obj(fields) => {
+      for i in 0..<fields.length() {
+        let key = fields[i].0
+        if key != "type" && key != "options" && key != "assignee" && key != "multiple" {
+          return Err(api_not_found("unknown card handler"))
+        }
+      }
+    }
+    _ => return Err(api_bad("invalid card"))
+  }
+  let mut offered = false
+  match base_codec::json_get(card, "options") {
+    Some(base_codec::Json::Arr(choices)) => {
+      for choice in choices {
+        if jstr_trim(choice, "label") == option && jstr_trim(choice, "action") == "close" { offered = true; break }
+      }
+    }
+    _ => ()
+  }
+  if !offered { return Err(station_api::ApiError::new(409, "wait changed")) }
+  let changed = match (port.close_card_atomic)(tid, n, req.viewer.email, option, now_ms) {
+    Ok((true, key)) => key
+    Ok((false, _)) => return Err(station_api::ApiError::new(409, "wait changed"))
+    Err(e) => return Err(e)
+  }
+  let target = station_api::EventTarget::with(sees_thread=Some(ti))
+  match changed {
+    Some(key) => { let _ = events.emit("session", base_codec::json_obj([("key", base_codec::json_str(key))]), target, now_ms, None) }
+    None => ()
+  }
+  let _ = events.emit("thread", base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("closed", base_codec::json_int64(n))]), target, now_ms, None)
+  Ok(base_codec::json_obj([("closedCard", base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("n", base_codec::json_int64(n))]))]))
+}

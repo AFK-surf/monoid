@@ -585,7 +585,7 @@ fn build_actor_dispatch_ports(
           notes.push("Previous run stopped: " + stopped)
         }
         if afresh.length() > 0 {
-          notes.push("Started a fresh runtime session: " + afresh)
+          notes.push(afresh)
         }
         if compacted {
           notes.push("Conversation context was compacted before this turn.")
@@ -611,18 +611,7 @@ fn build_actor_dispatch_ports(
       }
       if op == "node.withChoices" {
         // Align 1:1 with `mb-actor.ts:1106-1111`: return `{ text, told: id }` and register callback!
-        let text = sh_arg_str(args, 0)
-        bridge.next_told_id = bridge.next_told_id + 1
-        let tid = bridge.next_told_id
-        bridge.told_callbacks.set(tid, fn() -> Unit { () })
-        reply(
-          Ok(
-            base_codec::json_obj([
-              ("text", base_codec::json_str(text)),
-              ("told", base_codec::json_int(tid)),
-            ]),
-          ),
-        )
+        reply(actor_with_card_choices(ctx, st, bridge, actor_key, sh_arg_str(args, 0)))
         return
       }
       if op == "node.told" {

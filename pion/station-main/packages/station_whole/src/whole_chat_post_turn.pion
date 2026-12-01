@@ -2,6 +2,7 @@
 pub struct CapturedPostTurn {
   pub id : Option[String]
   pub identity : Option[String]
+  pub unread_in : (Int64) -> Array[String]
   pub posted : (String, Option[base_codec::Json]) -> Unit
 }
 

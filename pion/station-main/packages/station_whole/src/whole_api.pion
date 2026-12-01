@@ -1952,10 +1952,10 @@ pub fn WholeApi::new(
       runtime_port,
       now_ms,
     ) {
-      Some(res) => return res
-      None => ()
+      Some(res) => res
+      None if op == "marks.thread.closed-card" => close_ordinary_chat_card(req, params, body, seen_store, hooks, runtime_port, events, now_ms)
+      None => Err(api_not_found("unsupported api op: " + op))
     }
-    Err(api_not_found("unsupported api op: " + op))
   }
 
   let ws_roots : Map[String, Array[String]] = Map::new()

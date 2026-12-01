@@ -484,6 +484,7 @@ pub fn WholeSessionsHostBridge::on_tick(
     return
   }
   self.tick_jobs(st, now_ms, wall_ms)
+  self.sweep_idle_agents(ctx, now_ms, wall_ms)
   // Check async startup / handover deadlines purely in main loop (zero nested pump_one!).
   match self.phase {
     SessionsHostPhase::AdoptingHandover => {

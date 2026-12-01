@@ -76,7 +76,7 @@ pub fn ActorsGen::state_for_turn_k(
   k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   let id = if args.length() > 0 { sessions_core::str_of(Some(args[0])) } else { None }
-  let state = if args.length() > 1 { args[1] } else { base_codec::json_null() }
+  let state = if args.length() > 1 { actor_declared_state(args[1]) } else { base_codec::json_null() }
   let mut recorded = false
   let mut failure : Option[effect::EffectError] = None
   self.enqueue_k(

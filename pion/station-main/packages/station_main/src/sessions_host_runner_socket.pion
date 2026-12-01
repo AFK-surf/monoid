@@ -232,6 +232,12 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       }
     }
   }
+  let mut exit_reported = false
+  let runner_ended = fn(said : String, stderr : String) -> Unit {
+    if exit_reported || disposed { return }
+    exit_reported = true
+    report_own_runner_exit(b.actors, actor_key, open_gen, runtime_str, said, stderr, is_busy, stop.turn.is_some())
+  }
   let cbs = station_sessions_host::HostedProcessCallbacks::{
     on_heard: fn(batch : station_sessions_host::HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
       match claude_events {
@@ -770,10 +776,11 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       // Pass `None` for outcome override so each `turnEnded` event in the batch preserves its own outcome!
       done(false, None)
     },
-    on_exit: fn(_code : Option[Int], _sig : Option[String], stderr : String, done : () -> Unit) -> Unit {
+    on_exit: fn(code : Option[Int], signal : Option[String], stderr : String, done : () -> Unit) -> Unit {
       if is_acp && hosting.kept && is_busy && active_rsid.length() > 0 {
         append_acp_kept(build_acp_cut_short_end_line(stop.turn is Some(_), stderr))
       }
+      runner_ended(match (code, signal) { (Some(c), _) => c.to_string(); (_, Some(sig)) => sig; _ => "unknown" }, stderr)
       is_busy = false
       devin_usage_run = ""
       devin_usage_calls = 0
@@ -789,6 +796,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       if is_acp && hosting.kept && is_busy && active_rsid.length() > 0 {
         append_acp_kept(build_acp_cut_short_end_line(stop.turn is Some(_), stderr))
       }
+      runner_ended("connection closed", stderr)
       is_busy = false
       devin_usage_run = ""
       devin_usage_calls = 0
@@ -1162,22 +1170,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     }
     None => ()
   }
-  if runtime_sid.length() > 0 {
-    match st.core.store.require_open() {
-      Ok(sdb) => {
-        let _ = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-          match txdb.run(
-            "UPDATE sessions SET runtime_session_id = ?1 WHERE key = ?2 AND (runtime_session_id IS NULL OR runtime_session_id != ?1)",
-            [base_codec::json_str(runtime_sid), base_codec::json_str(actor_key)],
-          ) {
-            Ok(_) => Ok(())
-            Err(e) => Err(e)
-          }
-        })
-      }
-      Err(_) => ()
-    }
-  }
+  record_opened_runtime_id(st, actor_key, runtime_sid)
   let open_profile = match register_meta {
     Some((profile_id, _, _, _, _, _, _)) if profile_id.length() > 0 => base_codec::json_str(profile_id)
     _ => base_codec::json_null()

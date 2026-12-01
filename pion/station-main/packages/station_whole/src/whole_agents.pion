@@ -2893,27 +2893,32 @@ pub fn WholeAgents::build_domain_handlers(
       let mut resolved_paths = raw_files
       let has_payload_pre = final_text.length() > 0 || card_json_opt is Some(_) || resolved_paths.length() > 0
 
+      let post_turn = match self.capture_post_turn { Some(capture) => Some(capture(session)), None => None }
       // 3) `held` concurrency guard (fail-closed): check undelivered DB messages in this thread.
       if has_payload_pre {
         let unseen : Array[String] = match st.pending_before(session, tid, 9223372036854775807L) {
           Ok(u) => u
           Err(e) => return station_tools::error_reply("failed to check unseen messages: " + e.message)
         }
+        match post_turn {
+          Some(turn) => {
+            let unread = (turn.unread_in)(tid)
+            for i in 0..<unread.length() {
+              if !station_common::str_array_contains(unseen, unread[i]) { unseen.push(unread[i]) }
+            }
+          }
+          None => ()
+        }
         if unseen.length() > 0 {
           let hid = self.store_held_post(session, held_id_opt, eff_args)
           let one = unseen.length() == 1
-          let sb_ts = StringBuilder::new()
-          for ui in 0..<unseen.length() {
-            if ui > 0 { sb_ts.write_string(", ") }
-            sb_ts.write_string(unseen[ui])
-          }
           let addr = thread_channel + "/" + thread_ts_val
           let msg = "Not posted: " +
           (if one { "a message" } else { "messages" }) +
           " you had not read came in " +
           addr +
           " (ts " +
-          sb_ts.to_string() +
+          unseen.join(", ") +
           "), and " +
           (if one { "it comes" } else { "they come" }) +
           " to you next; no state was recorded. Held as " +
@@ -2952,7 +2957,6 @@ pub fn WholeAgents::build_domain_handlers(
         []
       }
       let has_payload = final_text.length() > 0 || card_json_opt is Some(_) || attached_items.length() > 0
-      let post_turn = match self.capture_post_turn { Some(capture) => Some(capture(session)), None => None }
       let finalize_chat_post = fn(post_res : Result[Option[String], String]) -> station_tools::ToolReply {
         let platform_ts_opt = match post_res {
           Ok(ts_opt) => ts_opt
@@ -3024,14 +3028,11 @@ pub fn WholeAgents::build_domain_handlers(
                 }
                 None => ()
               }
-              let payload = base_codec::json_stringify(
-                base_codec::json_obj([
-                  ("thread", base_codec::json_int64(tid)),
-                  ("n", base_codec::json_int64(n)),
-                  ("ts", base_codec::json_str(posted_ts)),
-                  ("session", base_codec::json_str(session)),
-                ]),
-              )
+              let place = thread_channel + "/" + thread_ts_val
+              let payload = match kind_opt {
+                Some(kind) => "Posted to " + place + ", and recorded state " + kind + "."
+                None => "Posted to " + place + "."
+              }
               match self.record_chat_post(post_turn, st, session, caller_ws, eff_args, posted_ts, parsed_decl) {
                 Err(e) => return station_tools::error_reply(e)
                 Ok(_) => ()

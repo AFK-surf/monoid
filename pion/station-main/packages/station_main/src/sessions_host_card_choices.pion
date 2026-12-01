@@ -1,0 +1,91 @@
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_common"
+import "station_sessions_host"
+import "station_store"
+
+fn choice_column(row : Map[String, base_codec::Json], key : String) -> String {
+  match row.get(key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn choice_age(ms : Int64) -> String {
+  let minutes = ms / 60000L
+  if minutes < 1L { return "less than a minute" }
+  if minutes < 60L { return minutes.to_string() + " min" }
+  let hours = minutes / 60L
+  if hours < 24L {
+    return hours.to_string() + " h" + (if minutes % 60L == 0L { "" } else { " " + (minutes % 60L).to_string() + " min" })
+  }
+  (hours / 24L).to_string() + " d" + (if hours % 24L == 0L { "" } else { " " + (hours % 24L).to_string() + " h" })
+}
+
+fn actor_with_card_choices(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  bridge : WholeSessionsHostBridge,
+  session : String,
+  text : String,
+) -> Result[base_codec::Json, station_sessions_host::RpcError] {
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_sessions_host::RpcError::simple(e))
+  }
+  let rows = match store.db.all(
+    "SELECT c.thread,c.n,c.viewer,c.option,c.at,c.ts,t.channel,t.thread_ts,e.text FROM card_choices c INDEXED BY card_choices_untold LEFT JOIN threads t ON t.id=c.thread LEFT JOIN entries e ON e.thread=c.thread AND e.n=c.n AND e.kind='message' WHERE c.session=?1 AND c.told_at IS NULL ORDER BY c.at,c.thread,c.n LIMIT 20",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(station_sessions_host::RpcError::simple(e.message))
+  }
+  let message = StringBuilder::new()
+  let now = host_shim::wall_ms()
+  if rows.length() > 0 {
+    message.write_string("[Earlier choices on your cards, told to you now. Each closed its card when it was made (at, ago) without sending you a message, so this is the first you hear of it. They are settled and not new: what you are handed after them is not about them unless it says so. Do not answer a choice by itself or ask it again.]")
+    for i in 0..<rows.length() {
+      let row = rows[i]
+      let at = match row.get("at") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+      message.write_string("\n<card-choice")
+      let channel = choice_column(row, "channel")
+      if channel != "" {
+        message.write_string(" thread=\"" + escape_xml_attr(channel + "/" + choice_column(row, "thread_ts")) + "\"")
+      }
+      let ts = choice_column(row, "ts")
+      if ts != "" { message.write_string(" card=\"" + escape_xml_attr(ts) + "\"") }
+      message.write_string(" by=\"" + escape_xml_attr(choice_column(row, "viewer")) + "\" at=\"" + station_store::format_message_ts(at, 0L) + "\" ago=\"" + choice_age(now - at) + "\">\n")
+      let question = choice_column(row, "text").trim()
+      if question != "" { message.write_string("Asked: " + station_common::truncate_utf16(question, 200) + "\n") }
+      message.write_string("Chosen: " + choice_column(row, "option") + "\n</card-choice>")
+    }
+    if text != "" { message.write_string("\n\n") }
+  }
+  message.write_string(text)
+  bridge.next_told_id = bridge.next_told_id + 1
+  let tid = bridge.next_told_id
+  if rows.length() > 0 {
+    bridge.told_callbacks.set(tid, fn() {
+      let sdb = match st.core.store.require_open() { Ok(s) => s; Err(_) => return }
+      let told_at = base_codec::json_int64(host_shim::wall_ms())
+      match sdb.db.tx(fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 0..<rows.length() {
+          let r = rows[i]
+          match db.run(
+            "UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND at=?5 AND told_at IS NULL",
+            [told_at, base_codec::json_str(session), r.get("thread").unwrap_or(base_codec::json_null()), r.get("n").unwrap_or(base_codec::json_null()), r.get("at").unwrap_or(base_codec::json_null())],
+          ) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
+        }
+        Ok(())
+      }) {
+        Err(e) => ctx.log("mark delivered card choices: " + e.message)
+        Ok(_) => ()
+      }
+    })
+  }
+  Ok(base_codec::json_obj([("text", base_codec::json_str(message.to_string())), ("told", base_codec::json_int(tid))]))
+}

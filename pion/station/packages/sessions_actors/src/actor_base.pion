@@ -462,6 +462,13 @@ pub fn parse_declared(kind : String, wait : Double) -> Option[base_codec::Json] 
   None
 }
 
+fn actor_declared_state(state : base_codec::Json) -> base_codec::Json {
+  match kind_of(Some(state)) {
+    Some("need_human") => base_codec::json_obj([("kind", sessions_core::jstr("need_help"))])
+    _ => state
+  }
+}
+
 pub fn kind_of(d : Option[base_codec::Json]) -> Option[String] {
   match d {
     Some(v) => sessions_core::str_of(sessions_core::jget(v, "kind"))

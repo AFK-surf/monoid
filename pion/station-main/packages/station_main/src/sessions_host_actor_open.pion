@@ -91,7 +91,36 @@ fn handle_actor_node_open(
   let _ = station_sys::mkdir_p(policy.cwd)
   let rdir = nodepath::join(bridge.sep, [bridge.data_dir, "run", "runners"])
   let _ = station_sys::mkdir_p(rdir)
-  let rt_sid_opt = lookup_latest_runtime_session_id(sdb, actor_key)
+  let context = match sdb.db.first(
+    "SELECT runtime_session_id, EXISTS(SELECT 1 FROM runtime_sessions WHERE session_key = ?1) AS history FROM sessions WHERE key = ?1",
+    [base_codec::json_str(actor_key)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => { reply(Err(station_sessions_host::RpcError::simple("session disappeared"))); return }
+    Err(e) => { reply(Err(station_sessions_host::RpcError::simple(e.message))); return }
+  }
+  let current = row_str_col(context, "runtime_session_id")
+  let rt_sid_opt = if current.length() > 0 { Some(current) } else { None }
+  let has_history = row_i64_col(context, "history") != 0L
+  let read_back = sh_arg_bool(args, 1, false)
+  let reply = fn(result : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    match result {
+      Ok(base_codec::Json::Obj(fields)) if rt_sid_opt.is_none() => {
+        let out = fields.copy()
+        base_codec::json_obj_set(out, "readBackTold", base_codec::json_bool(true))
+        if has_history {
+          let note = if read_back {
+            "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " + actor_key + " (the latest entries first; older ones with before)."
+          } else {
+            "People cleared your context: this is a new conversation in the same chat. Read the chat back before you act on what comes below."
+          }
+          base_codec::json_obj_set(out, "afresh", base_codec::json_str(note))
+        }
+        reply(Ok(base_codec::json_obj(out)))
+      }
+      _ => reply(result)
+    }
+  }
   let is_codex_rt = is_codex_runtime(rt_kind)
   let rid = if is_codex_rt {
     station_drivers::runner_id(rt_kind, policy.profile.id)
@@ -468,16 +497,17 @@ fn handle_actor_node_open(
     }
     bridge.next_runner_spawn_local = bridge.next_runner_spawn_local + 1L
     // Unique runner ID per spawn prevents socket collision with a previous runner still tearing down after `dispose`!
-    let unique_rid = if is_codex_rt {
-      let base_cx = station_drivers::runner_id(rt_kind, policy.profile.id)
-      if station_sys::lstat_raw(nodepath::join(bridge.sep, [rdir, base_cx + ".json"])) is None {
-        base_cx
-      } else {
-        base_cx + "." + bridge.next_runner_spawn_local.to_string()
+    let spawns = bridge.pending_runner_spawns.keys()
+    let mut reserved = false
+    for i in 0..<spawns.length() {
+      match bridge.pending_runner_spawns.get(spawns[i]) {
+        Some(pending) if pending.runner_id == rid => { reserved = true; break }
+        _ => ()
       }
-    } else {
-      rid + "-" + bridge.next_runner_spawn_local.to_string()
     }
+    let occupied = station_sys::lstat_raw(nodepath::join(bridge.sep, [rdir, rid + ".json"])).is_some() ||
+    station_sys::lstat_raw(nodepath::join(bridge.sep, [rdir, rid + ".sock"])).is_some()
+    let unique_rid = if reserved || occupied { rid + "." + bridge.next_runner_spawn_local.to_string() } else { rid }
     let runner_args = build_live_runner_args(rdir, unique_rid, policy.cwd, spec.program, spec.args)
     let ev_id = match encode_event_id(EventDomain::SessionsWorker, bridge.next_runner_spawn_local) {
       Ok(id) => id
@@ -587,5 +617,14 @@ fn handle_actor_node_open(
     })
   } else {
     start(hosted_claude_token(rt_kind, policy.profile, bridge.sep))
+  }
+}
+
+fn record_opened_runtime_id(st : WholeRuntimeState, key : String, sid : String) -> Unit {
+  if sid != "" && st.core.store.require_open() is Ok(store) {
+    let _ = store.db.run(
+      "UPDATE sessions SET runtime_session_id=?1 WHERE key=?2 AND runtime_session_id IS NOT ?1",
+      [base_codec::json_str(sid), base_codec::json_str(key)],
+    )
   }
 }

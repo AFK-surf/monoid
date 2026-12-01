@@ -887,3 +887,14 @@ pub struct DecodedDriverSnapshot {
   pub codex_keep : Int64
   pub codex_draining : Bool
 }
+
+fn trace_sessions_hub_ask(ctx : DaemonCtx, op : String) -> Unit {
+  if station_sys::env_get("STILLFAIL_P52_TRACE") == Some("1") {
+    ctx.log("p52 hub ask " + op)
+  }
+}
+
+fn announce_agent_door(ctx : DaemonCtx, port : Int) -> Unit {
+  trace_sessions_hub_ask(ctx, "agents.openDoor")
+  ctx.log("agents' door open url=http://127.0.0.1:" + port.to_string() + "/mcp")
+}

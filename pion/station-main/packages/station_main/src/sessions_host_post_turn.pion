@@ -35,6 +35,19 @@ fn WholeSessionsHostBridge::capture_post_turn(self : WholeSessionsHostBridge, st
   station_whole::CapturedPostTurn::{
     id: turn,
     identity: identity,
+    unread_in: fn(thread) {
+      let out : Array[String] = []
+      match actor_opt {
+        Some(actor) => {
+          let unread = actor.mirror.unread
+          for i in 0..<unread.length() {
+            if unread[i].thread.to_int64() == thread && unread[i].ts.length() > 0 { out.push(unread[i].ts) }
+          }
+        }
+        None => ()
+      }
+      out
+    },
     posted: fn(tid, state) {
       match (self.bundle, actor_opt) {
         (Some(bundle), Some(actor)) if !actor.closed => {

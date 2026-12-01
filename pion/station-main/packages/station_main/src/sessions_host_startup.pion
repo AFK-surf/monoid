@@ -785,6 +785,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
               skey,
               if agent_attached { attached_proc_opt } else { None },
               fn(on_adopted : (Result[Unit, String]) -> Unit) -> Unit {
+                trace_sessions_hub_ask(ctx, "drivers.adopt")
                 let _ = b.actors.actor_adopt(
                   actor,
                   snap,
