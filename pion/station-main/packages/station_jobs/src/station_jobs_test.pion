@@ -3319,3 +3319,149 @@ test "critical_low_disk_sweep_evicts_idle_mirrors_past_2m_lru_and_idle_rooms" {
   expect(!(fs.exists)(old_dir), "idle room removed from disk")
   expect((fs.exists)(fresh_dir + "/work/m_fresh"), "fresh mirror and room (<2 min) preserved")
 }
+
+test "wave1_remote_pool_slots_gen_uploads_handoff_and_idle_cap" {
+  let now = 1700000000000L
+  let mfs = MemFs::new(now)
+  let fs = mfs.to_port()
+  let (backend, _ks, _so, _ap, _st) = make_test_backend_with_starts(["PATH=/usr/bin"], now)
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm = RemoteManager::new("/data", fs, jm, noop_remote_callbacks())
+  let pool_a = "1111111111111111"
+  let pool_b = "2222222222222222"
+  let mk_req = fn(k : String, cmd : String, dir : String) -> RemotePrepareRequest {
+    RemotePrepareRequest::{
+      key: k, workspace: "ws1", source_station: "st1", source_session: "sess1",
+      name: k, command: cmd, mirror_name: Some(dir), back_paths: [], screen: false, small: false,
+    }
+  }
+
+  // 1. Prepare on wt1 allocates `monoid`, gen=1; mark synced & finish -> warm slot available
+  let p1 = match rm.prepare_scoped(mk_req("k1", "echo 1", "/src/wt1"), now, pool=Some(pool_a), pool_slug=Some("monoid")) {
+    Ok(v) => v
+    Err(e) => panic("p1 failed: " + e)
+  }
+  expect(p1.mirror_name == Some("monoid"), "first pooled slot uses slug monoid")
+  expect(p1.slot_gen == 1, "first slot gen is 1")
+  let rid = p1.room_id
+  let mroot = "/data/remote/sessions/" + rid + "/work/monoid"
+  let mjson = "/data/remote/sessions/" + rid + "/mirrors/monoid.json"
+  mfs.put_dir(mroot, 1L, now)
+  mfs.put_dir(mroot + "/src", 1L, now)
+  mfs.put_file(mroot + "/src/main.ts", "export const x = 1\n", now)
+  mfs.put_dir(mroot + "/target", 1L, now)
+  mfs.put_file(mroot + "/target/cache.o", "cached", now)
+  mfs.put_file(mjson, "{\"name\":\"monoid\",\"dir\":\"/src/wt1\",\"pool\":\"" + pool_a + "\",\"ownerKey\":\"k1\",\"ownerSyncId\":\"s1\",\"version\":1,\"files\":{\"src/main.ts\":[\"h1\",\"100644\",19,1]}}", now)
+  // Mark k1 done (simulate completed run) and slot synced
+  match rm.tasks.get(remote_task_id("ws1", "st1", "sess1", "k1")) {
+    Some(t) => { t.state = RemoteTaskState::Exited; t.synced = true; t.sync_id = Some("s1"); t.sync_version = Some(1) }
+    None => panic("missing k1")
+  }
+  let _ = rm.write_slot(rid, "monoid", SlotRecord::{
+    pool: pool_a, gen: 1, owner_key: "k1", owner_dir: "/src/wt1", assigned_at: now,
+    runnable_sync_id: Some("s1"), runnable_version: Some(1), synced_at: Some(now), upload_at: None,
+  })
+
+  // 2. mirror_handoff_clean: target/ is clean; nested src/local.conf and .cargo/config.toml are dirty; B's own upload is clean
+  let mj = rm.read_manifest_json(rid, "monoid")
+  expect(mirror_handoff_clean(fs, mroot, mj, Map::new()), "target/ cache allowed on handoff")
+  mfs.put_file(mroot + "/src/local.conf", "secret", now)
+  expect(!mirror_handoff_clean(fs, mroot, mj, Map::new()), "nested src/local.conf blocks handoff")
+  let _ = (fs.remove_file)(mroot + "/src/local.conf")
+  mfs.put_dir(mroot + "/.cargo", 1L, now)
+  mfs.put_file(mroot + "/.cargo/config.toml", "[build]", now)
+  expect(!mirror_handoff_clean(fs, mroot, mj, Map::new()), ".cargo/config.toml blocks handoff")
+  let _ = (fs.remove_file)(mroot + "/.cargo/config.toml")
+  let _ = (fs.remove_dir_all)(mroot + "/.cargo")
+  mfs.put_file(mroot + "/b-own.bin", "payload", now)
+  expect(!mirror_handoff_clean(fs, mroot, mj, Map::new()), "unregistered b-own.bin blocks handoff")
+  let allowed_b : Map[String, Bool] = Map::new()
+  allowed_b.set("b-own.bin", true)
+  expect(mirror_handoff_clean(fs, mroot, mj, allowed_b), "B's own authorized upload allowed on handoff")
+  let _ = (fs.remove_file)(mroot + "/b-own.bin")
+
+  // 3. Cross-dir wt2 reuses warm slot `monoid` with gen=2, while distinct pool_b gets `monoid-<pool6>`
+  let p2 = match rm.prepare_scoped(mk_req("k2", "echo 2", "/src/wt2"), now + 1000L, pool=Some(pool_a), pool_slug=Some("monoid")) {
+    Ok(v) => v
+    Err(e) => panic("p2 failed: " + e)
+  }
+  expect(p2.mirror_name == Some("monoid"), "wt2 reuses warm slot monoid")
+  expect(p2.slot_gen == 2, "slot gen incremented to 2")
+  expect(rm.room_has_exclusive_lease(rid, now + 2000L), "active prepare lease protects room")
+
+  // Astra R1 Regression 2: manifest still says `/src/wt1`, but `k2` holds fresh prepare claim for `/src/wt2`.
+  // Preparing a new key for `/src/wt1` must NOT steal `monoid` or break `k2`'s upload!
+  let p_a_blocked = match rm.prepare_scoped(mk_req("k1-new", "echo 1b", "/src/wt1"), now + 1500L, pool=Some(pool_a), pool_slug=Some("monoid")) {
+    Ok(v) => v
+    Err(e) => panic("p_a_blocked failed: " + e)
+  }
+  expect(p_a_blocked.mirror_name == Some("monoid-s2"), "wt1 prepare respects wt2 active prepare claim and allocates monoid-s2")
+  match rm.validate_upload_slot_before_write(p2, "monoid/b-first.bin", now + 1600L) {
+    Ok(_) => ()
+    Err(e) => panic("wt2 first upload must still succeed: " + e)
+  }
+  // Remove temporary monoid-s2 slot so step 4 deterministically reclaims monoid
+  rm.remove_slot(rid, "monoid-s2")
+
+  let pb_other = match rm.prepare_scoped(mk_req("k-other", "echo other", "/other/monoid"), now + 2000L, pool=Some(pool_b), pool_slug=Some("monoid")) {
+    Ok(v) => v
+    Err(e) => panic("pb_other failed: " + e)
+  }
+  expect(pb_other.mirror_name == Some("monoid-222222"), "distinct pool uses slug-<pool6>")
+
+  // 4. Stale slot_gen upload rejected BEFORE writing a byte; active slot_gen accepted (after 30m upload lease expires)
+  let p3 = match rm.prepare_scoped(mk_req("k3", "echo 3", "/src/wt3"), now + 2000000L, pool=Some(pool_a), pool_slug=Some("monoid")) {
+    Ok(v) => v
+    Err(e) => panic("p3 failed: " + e)
+  }
+  expect(p3.mirror_name == Some("monoid") && p3.slot_gen == 3, "k3 reclaims monoid at gen=3")
+  match rm.validate_upload_slot_before_write(p2, "monoid/stale.bin", now + 2001000L) {
+    Err(msg) => expect(msg.contains("reassigned") || msg.contains("slot"), "stale upload refused: " + msg)
+    Ok(_) => panic("stale k2 upload must be refused")
+  }
+  match rm.validate_upload_slot_before_write(p3, "monoid/ok.bin", now + 2001000L) {
+    Ok(_) => ()
+    Err(e) => panic("active k3 upload should succeed: " + e)
+  }
+
+  // 5. Physical mirror eviction sets uploads_invalidated=true and blocks validate_start_slot
+  let _ = rm.record_task_upload(p3, "monoid/ok.bin", true)
+  rm.reset_mirror_tasks_synced(rid, "monoid")
+  let k3_after = match rm.tasks.get(remote_task_id("ws1", "st1", "sess1", "k3")) {
+    Some(t) => t
+    None => panic("missing k3")
+  }
+  expect(k3_after.uploads_invalidated, "reset_mirror_tasks_synced marks uploads_invalidated")
+  match rm.validate_start_slot(k3_after, now + 2002000L) {
+    Err(msg) => expect(msg.contains("re-upload") || msg.contains("upload"), "start refused after upload invalidation: " + msg)
+    Ok(_) => panic("start must refuse after upload invalidation")
+  }
+
+  // 6. Pool idle cap (POOL_IDLE_MAX = 2) evicts 3rd excess idle slot after 30 minutes
+  let t_sweep = now + 6000000L
+  for entry in [
+    ("monoid", t_sweep - 2400000L),
+    ("monoid-s2", t_sweep - 2100000L),
+    ("monoid-s3", t_sweep - 1900000L),
+  ] {
+    let (sn, used_at) = entry
+    let sdir = "/data/remote/sessions/" + rid + "/work/" + sn
+    mfs.put_dir(sdir, 1L, used_at)
+    mfs.put_file(sdir + "/f.txt", sn, used_at)
+    mfs.put_file("/data/remote/sessions/" + rid + "/mirrors/" + sn + ".json", "{\"name\":\"" + sn + "\",\"dir\":\"/src/" + sn + "\",\"pool\":\"" + pool_a + "\",\"version\":1,\"files\":{}}", used_at)
+    let _ = rm.write_slot(rid, sn, SlotRecord::{
+      pool: pool_a, gen: 1, owner_key: "done-" + sn, owner_dir: "/src/" + sn, assigned_at: used_at,
+      runnable_sync_id: Some("sd"), runnable_version: Some(1), synced_at: Some(used_at), upload_at: None,
+    })
+    let mk = mirror_compound_key(rid, sn)
+    rm.mirrors_map.set(mk, MirrorRecord::{
+      name: sn, room_id: rid, path: sdir, state: MirrorState::Idle, active_task: None,
+      last_used_at: used_at, bytes: 10L, manifest_hash: "",
+    })
+    if !rm.mirror_keys.contains(mk) { rm.mirror_keys.push(mk) }
+  }
+  let srep = rm.sweep(t_sweep)
+  expect(srep.mirrors_removed.contains(mirror_compound_key(rid, "monoid")), "oldest excess idle pool slot evicted past POOL_IDLE_MAX=2")
+  expect((fs.exists)("/data/remote/sessions/" + rid + "/work/monoid-s2"), "2nd newest idle pool slot kept")
+  expect((fs.exists)("/data/remote/sessions/" + rid + "/work/monoid-s3"), "newest idle pool slot kept")
+}
