@@ -410,6 +410,7 @@ export const AgentsLive = (control: Control) =>
         store,
         data,
         program: hub.program(),
+        homeWorkspace: () => hub.wsOf(null),
         jobsEnds: (ids) => readers.jobsEnds(ids),
         notify: (session, text) => {
           try {

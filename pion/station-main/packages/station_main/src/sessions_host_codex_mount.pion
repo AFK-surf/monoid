@@ -1089,3 +1089,80 @@ pub fn WholeSessionsHostBridge::dismiss_interrupted_sessions(
   }
   Ok(count)
 }
+
+/// Mirror Node's `hub.refreshMemberGitIdentity(email, workspace)`: notify every live actor in `workspace`
+/// owned by `email` with `changed(true)` so idle processes restart immediately and active ones reload
+/// before their next turn with the updated per-workspace Git commit identity.
+pub fn WholeSessionsHostBridge::refresh_member_git_identity(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  email : String,
+  workspace : String,
+) -> Int {
+  let _ = ctx
+  let norm_email = match station_drivers::normalize_member_email(email) {
+    Some(e) => e
+    None => return 0
+  }
+  let norm_ws = match station_drivers::normalize_git_workspace(workspace) {
+    Some(w) => w
+    None => return 0
+  }
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return 0
+  }
+  let sdb = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return 0
+  }
+  let keys = self.actors_by_key.keys()
+  let mut count = 0
+  for i in 0..<keys.length() {
+    let key = keys[i]
+    let shell = match self.actors_by_key.get(key) {
+      Some(s) => s
+      None => continue
+    }
+    let row = match sdb.get_session(key) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    let session_ws : Option[String] = match row.ws {
+      Some(w) if w.length() > 0 => Some(w)
+      _ => if st.core.agents.config.home_ws.length() > 0 { Some(st.core.agents.config.home_ws) } else { None }
+    }
+    if session_ws != Some(norm_ws) {
+      continue
+    }
+    let raw_person = match row.created_by {
+      Some(p) => {
+        let pt = p.trim()
+        if pt.length() == 0 || pt.starts_with("feishu:") || pt.starts_with("comma:") {
+          ""
+        } else if pt.starts_with("slack:") {
+          match sdb.db.first(
+            "SELECT email_lower FROM session_creators WHERE session_key = ?1 LIMIT 1",
+            [base_codec::json_str(key)],
+          ) {
+            Ok(Some(cr)) => match cr.get("email_lower") {
+              Some(base_codec::Json::Str(em)) if em.length() > 0 => em
+              _ => ""
+            }
+            _ => ""
+          }
+        } else {
+          pt
+        }
+      }
+      None => ""
+    }
+    if station_drivers::normalize_member_email(raw_person) != Some(norm_email) {
+      continue
+    }
+    let _ = b.actors.actor_changed(shell, true, fn(_) { () })
+    count = count + 1
+  }
+  count
+}

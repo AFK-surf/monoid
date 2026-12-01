@@ -39,6 +39,7 @@ function device(
   opts: {
     accounts?: { sub: string; email: string; name: string; picture: string }[];
     localClockOffsetMs?: number;
+    roles?: Record<string, string>;
   } = {},
 ) {
   const accounts = opts.accounts ?? [{ sub: "me", email: "lin@example.com", name: "Lin", picture: "" }];
@@ -63,6 +64,7 @@ function device(
         records.set(`${t}:${k}`, v);
       },
       shared: (topic: { workspace: string }) => ({
+        role: opts.roles?.[topic.workspace] ?? "owner",
         stations: rigs
           .filter((s) => s.address.startsWith(`${topic.workspace}/`))
           .map((s) => ({ id: s.address.split("/")[1], name: s.name })),
@@ -313,8 +315,8 @@ test("two devices editing with one offline: newer online station write is adopte
 });
 
 test("older stations (404) are skipped and named in outdated; upgrading preserves and delivers Lin; firstShow runs once without timers", async () => {
-  const [fresh, old, ro] = [rig("w1/a", "Willow"), rig("w1/b", "Maple", { before: true }), rig("w1/c", "Cedar", { readOnly: true })];
-  const d = device([fresh, old, ro], { w1: "me" });
+  const [fresh, old] = [rig("w1/a", "Willow"), rig("w1/b", "Maple", { before: true })];
+  const d = device([fresh, old], { w1: "me" });
 
   await d.firstShow("w1");
   assert.deepEqual(d.shown("w1").outdated, ["Maple"]);
@@ -330,7 +332,7 @@ test("older stations (404) are skipped and named in outdated; upgrading preserve
   assert.equal(d.shown("w1").error, "");
 
   const beforeResume = d.asked.length;
-  for (const s of [fresh, old, ro]) await d.resumed(s);
+  for (const s of [fresh, old]) await d.resumed(s);
   assert.equal(d.asked.length, beforeResume);
 
   // Station upgrades and opens a fresh link (`read`) -> outdated clears, Lin is preserved, and Maple receives Lin.
@@ -342,8 +344,72 @@ test("older stations (404) are skipped and named in outdated; upgrading preserve
   assert.deepEqual([fresh.kept.get("w1:me")?.gitName, fresh.kept.get("w1:me")?.gitEmail], ["Lin", "lin@example.com"]);
 
   const afterUpgrade = d.asked.length;
-  for (const s of [fresh, old, ro]) await d.resumed(s);
+  for (const s of [fresh, old]) await d.resumed(s);
   assert.equal(d.asked.length, afterUpgrade);
+});
+
+test("saving with 0 stations or only outdated (404) stations keeps the edit pending and carries it when a station joins or upgrades", async () => {
+  // 1. 0 stations in workspace
+  const rigs0: Rig[] = [];
+  const d0 = device(rigs0, { w1: "me" });
+  assert.equal((await d0.setMine("w1", { gitName: "Lin Zero", gitEmail: "zero@example.com" }))._tag, "Success");
+  assert.deepEqual([d0.shown("w1").gitName, d0.shown("w1").gitEmail], ["Lin Zero", "zero@example.com"]);
+
+  const joined = rig("w1/s1", "Birch");
+  rigs0.push(joined);
+  d0.up.add(joined.address);
+  await d0.read(joined);
+  assert.deepEqual([joined.kept.get("w1:me")?.gitName, joined.kept.get("w1:me")?.gitEmail], ["Lin Zero", "zero@example.com"]);
+  assert.deepEqual([d0.shown("w1").gitName, d0.shown("w1").gitEmail], ["Lin Zero", "zero@example.com"]);
+
+  // 2. Only already-known outdated (404) station
+  const onlyOld = rig("w1/old", "Maple", { before: true });
+  const dOld = device([onlyOld], { w1: "me" });
+  await dOld.firstShow("w1");
+  assert.deepEqual(dOld.shown("w1").outdated, ["Maple"]);
+
+  assert.equal((await dOld.setMine("w1", { gitName: "Lin Old", gitEmail: "old@example.com" }))._tag, "Success");
+  assert.deepEqual([dOld.shown("w1").gitName, dOld.shown("w1").gitEmail], ["Lin Old", "old@example.com"]);
+  assert.deepEqual(dOld.shown("w1").outdated, ["Maple"]);
+
+  onlyOld.before = false;
+  await dOld.read(onlyOld);
+  assert.deepEqual(dOld.shown("w1").outdated, []);
+  assert.deepEqual([onlyOld.kept.get("w1:me")?.gitName, onlyOld.kept.get("w1:me")?.gitEmail], ["Lin Old", "old@example.com"]);
+  assert.deepEqual([dOld.shown("w1").gitName, dOld.shown("w1").gitEmail], ["Lin Old", "old@example.com"]);
+
+  // 3. Only station newly discovered as 404 during the save itself
+  const newlyOld = rig("w1/old2", "Cedar", { before: true });
+  const dNew = device([newlyOld], { w1: "me" });
+  assert.equal((await dNew.setMine("w1", { gitName: "Lin Fresh", gitEmail: "fresh@example.com" }))._tag, "Success");
+  assert.deepEqual([dNew.shown("w1").gitName, dNew.shown("w1").gitEmail], ["Lin Fresh", "fresh@example.com"]);
+  assert.deepEqual(dNew.shown("w1").outdated, ["Cedar"]);
+
+  newlyOld.before = false;
+  await dNew.read(newlyOld);
+  assert.deepEqual(dNew.shown("w1").outdated, []);
+  assert.deepEqual([newlyOld.kept.get("w1:me")?.gitName, newlyOld.kept.get("w1:me")?.gitEmail], ["Lin Fresh", "fresh@example.com"]);
+});
+
+test("read-only viewers cannot edit via setMine/clearMine and station 403 is never silently swallowed", async () => {
+  // 1. Client knows role is viewer -> setMine and clearMine fail immediately with 403
+  const st = rig("w1/a", "Willow", { readOnly: true });
+  const dViewer = device([st], { w1: "me" }, { roles: { w1: "viewer" } });
+  const setRes = await dViewer.setMine("w1", { gitName: "Lin", gitEmail: "lin@example.com" });
+  assert.equal(setRes._tag, "Failure");
+  assert.equal(setRes.failure.status, 403);
+  const clearRes = await dViewer.clearMine("w1");
+  assert.equal(clearRes._tag, "Failure");
+  assert.equal(clearRes.failure.status, 403);
+  assert.equal(st.kept.size, 0);
+
+  // 2. Server returns 403 unexpectedly (e.g. demoted to viewer on server before workspace topic updated) -> error surfaced, edit reverted
+  const st403 = rig("w1/b", "Maple", { readOnly: true });
+  const dStaleRole = device([st403], { w1: "me" }, { roles: { w1: "member" } });
+  await dStaleRole.setMine("w1", { gitName: "Lin", gitEmail: "lin@example.com" });
+  assert.match(dStaleRole.shown("w1").error, /read-only/);
+  assert.deepEqual([dStaleRole.shown("w1").gitName, dStaleRole.shown("w1").gitEmail], ["", ""]);
+  assert.equal(st403.kept.size, 0);
 });
 
 test("newly joined station receives the workspace's saved identity and converges cleanly", async () => {

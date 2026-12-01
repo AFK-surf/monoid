@@ -2222,7 +2222,13 @@ pub fn dispatch_extra_call_op(
     if op == "git_identities.put" {
       match station_drivers::git_identities_set_json(raw, ws, target, body, now_ms) {
         Ok((next_doc, member_status)) => match write_data_json_file(fs, data_dir, "git-identities.json", next_doc) {
-          Ok(_) => return Some(Ok(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("member", member_status)])))
+          Ok(_) => {
+            match hooks.on_git_identity_changed {
+              Some(f) => f(target, ws)
+              None => ()
+            }
+            return Some(Ok(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("member", member_status)])))
+          }
           Err(e) => return Some(Err(e))
         }
         Err(msg) => return Some(Err(api_bad(msg)))
@@ -2232,7 +2238,10 @@ pub fn dispatch_extra_call_op(
       Ok((next_doc, removed)) => {
         if removed {
           match write_data_json_file(fs, data_dir, "git-identities.json", next_doc) {
-            Ok(_) => ()
+            Ok(_) => match hooks.on_git_identity_changed {
+              Some(f) => f(target, ws)
+              None => ()
+            }
             Err(e) => return Some(Err(e))
           }
         }

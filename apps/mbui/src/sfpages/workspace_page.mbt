@@ -84,6 +84,7 @@ pub fn workspace_node(
             manager() || strings(w, "relays").length() > 0 || number(ways(), "off") > 0.0,
             auto_chats=items(w, "stations").length() > 0,
             switch_monoid=flag(l, "locked") && text(l, "legacyOrigin") != "",
+            git_identity=text(w, "role") != "viewer",
           )
         }
       }
@@ -196,8 +197,8 @@ fn workspace_block_node(
           }
         })
       })
-    // the signed-in person's own Git commit identity for this workspace only
-    "gitIdentity" => workspace_git_identity_node(b, core, ws, ways)
+    // the signed-in person's own Git commit identity for this workspace only (hidden for read-only viewers)
+    "gitIdentity" => workspace_git_identity_node(b, core, ws, ways, editable=fn() { role() != "viewer" })
     // its people: its heading, then each of them a block, a piece of their list card each (a block is a row)
     "people" =>
       @sf.section_heading_node(b, fn() { @sf.t("android-settings.members.title") }, note=fn() {
@@ -337,12 +338,15 @@ fn ws_block_keys(
   ways : Bool,
   auto_chats? : Bool = false,
   switch_monoid? : Bool = false,
+  git_identity? : Bool = true,
 ) -> Array[String] {
   let out = ["name"]
   if switch_monoid {
     out.push("switch-monoid")
   }
-  out.push("gitIdentity")
+  if git_identity {
+    out.push("gitIdentity")
+  }
   out.push("people")
   for p in people {
     out.push("p/" + p.0)

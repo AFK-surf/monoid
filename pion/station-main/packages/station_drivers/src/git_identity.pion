@@ -93,12 +93,12 @@ fn git_updated_at_field(obj : base_codec::Json) -> Int64 {
 fn git_entry_status_json(email : String, entry : Option[base_codec::Json]) -> base_codec::Json {
   match entry {
     None =>
-      base_codec::json_obj([
-        ("email", base_codec::json_str(email)),
-        ("gitName", base_codec::json_null()),
-        ("gitEmail", base_codec::json_null()),
-        ("updatedAt", base_codec::json_null()),
-      ])
+    base_codec::json_obj([
+      ("email", base_codec::json_str(email)),
+      ("gitName", base_codec::json_null()),
+      ("gitEmail", base_codec::json_null()),
+      ("updatedAt", base_codec::json_null()),
+    ])
     Some(e) => {
       let gn = match git_opt_str_field(e, "gitName") {
         Some(v) => base_codec::json_str(v)

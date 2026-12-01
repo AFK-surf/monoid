@@ -43,7 +43,8 @@ export type ConfirmedIdentity = {
   updatedAt: number;
 };
 
-/// This device's own unconfirmed edit (`set` or `clear`) for one workspace, kept until every station in `owed` confirms.
+/// This device's own unconfirmed edit (`set` or `clear`) for one workspace, kept until every station in `owed` confirms
+/// and at least one station has accepted it (`delivered === true`).
 export type PendingEdit = {
   kind: "set" | "clear";
   gitName: string;
@@ -51,6 +52,10 @@ export type PendingEdit = {
   /// Station `updatedAt` already observed before this edit (null if none); if a station has moved strictly past this
   /// while we were offline, that station's newer write wins instead of being overwritten by a stale offline edit.
   baseUpdatedAt: number | null;
+  /// True once at least one station in this workspace has accepted (or matched) this edit. While false, `pending` is
+  /// kept even if `owed` becomes empty (0 stations or only outdated 404 stations) so the edit carries once a station
+  /// joins or upgrades.
+  delivered?: boolean;
 };
 
 /// What the device keeps in a workspace for person `sub`.
@@ -96,7 +101,7 @@ const pendingOf = (raw: unknown): PendingEdit | null => {
   const gitName = typeof raw.gitName === "string" ? raw.gitName.trim() : "";
   const gitEmail = typeof raw.gitEmail === "string" ? raw.gitEmail.trim() : "";
   const baseUpdatedAt = typeof raw.baseUpdatedAt === "number" && Number.isFinite(raw.baseUpdatedAt) ? raw.baseUpdatedAt : null;
-  return { kind: raw.kind, gitName, gitEmail, baseUpdatedAt };
+  return { kind: raw.kind, gitName, gitEmail, baseUpdatedAt, delivered: raw.delivered === true };
 };
 
 const isUnsupported = (err: CoreError): boolean =>
@@ -108,7 +113,14 @@ const sameConfirmed = (a: ConfirmedIdentity | null, b: ConfirmedIdentity | null)
   a === b || (a !== null && b !== null && a.gitName === b.gitName && a.gitEmail === b.gitEmail && a.updatedAt === b.updatedAt);
 
 const samePending = (a: PendingEdit | null, b: PendingEdit | null): boolean =>
-  a === b || (a !== null && b !== null && a.kind === b.kind && a.gitName === b.gitName && a.gitEmail === b.gitEmail && a.baseUpdatedAt === b.baseUpdatedAt);
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.kind === b.kind &&
+    a.gitName === b.gitName &&
+    a.gitEmail === b.gitEmail &&
+    a.baseUpdatedAt === b.baseUpdatedAt &&
+    Boolean(a.delivered) === Boolean(b.delivered));
 
 const sameHeld = (a: Held, b: Held): boolean =>
   a.sub === b.sub &&
@@ -152,6 +164,9 @@ function stationsOf(inner: Inner, ws: string): { id: string; name: string; addre
   });
 }
 
+const isViewer = (inner: Inner, ws: string): boolean =>
+  get(inner.data.shared({ topic: "workspace", workspace: ws }), "role") === "viewer";
+
 const ask = (inner: Inner, address: string, method: string, path: string, body: unknown = null) =>
   inner.stations.requests.call(inner.stations.link(address)?.addr ?? StationAddr.parse(address), method, path, body, { quiet: true });
 
@@ -177,7 +192,7 @@ export class GitIdentityViews {
       return { gitName: "", gitEmail: "", outdated: [], error: "", seq: this.#seq };
     }
     const held = heldOf(this.#inner.data, ws, who.sub);
-    const pending = held.pending !== null && held.owed.length > 0 ? held.pending : null;
+    const pending = held.pending;
     let gitName = "";
     let gitEmail = "";
     if (pending !== null) {
@@ -218,9 +233,11 @@ export class GitIdentityViews {
     return true;
   }
 
-  /// Clear `pending` in workspace `ws` once no station in `ws` remains in `owed`.
+  /// Clear `pending` in workspace `ws` once every owed station is done and at least one station accepted it.
   #finishOwed(next: Held): Held {
-    return next.owed.length === 0 && next.pending !== null ? { ...next, pending: null } : next;
+    return next.owed.length === 0 && next.pending !== null && next.pending.delivered === true
+      ? { ...next, pending: null }
+      : next;
   }
 
   /// Enqueue all other reachable non-outdated stations in `ws` so older/new stations converge.
@@ -237,7 +254,7 @@ export class GitIdentityViews {
     this.#inner.scheduler.enqueue(address, `gitIdentity/${address}`, Priority.background, Effect.ignore(this.carry(address)));
   }
 
-  /// On `resumed`, only re-read stations that are `owed`, not yet `met`, or errored — never every station on reconnect.
+  /// On `resumed`, only re-read stations that are `owed`, not yet `met`, waiting on an undelivered edit, or errored — never every station on reconnect.
   shouldCarryOnResume(address: string): boolean {
     const ws = ofAddress(address);
     const who = whoIn(this.#inner, ws);
@@ -245,7 +262,12 @@ export class GitIdentityViews {
     const held = heldOf(this.#inner.data, ws, who.sub);
     const id = stationId(address);
     if (held.outdated.includes(id) && !held.owed.includes(id)) return false;
-    return held.owed.includes(id) || !held.met.includes(id) || this.#errors.has(address);
+    return (
+      held.owed.includes(id) ||
+      (held.pending !== null && !held.pending.delivered) ||
+      !held.met.includes(id) ||
+      this.#errors.has(address)
+    );
   }
 
   /// Called when workspace `ws`'s settings page opens (`workspaceWays` starts): sync reachable stations of `ws` once without a timer.
@@ -258,6 +280,7 @@ export class GitIdentityViews {
       if (
         !this.#shownOnce.has(s.address) ||
         held.owed.includes(s.id) ||
+        (held.pending !== null && !held.pending.delivered && !held.outdated.includes(s.id)) ||
         (!held.met.includes(s.id) && !held.outdated.includes(s.id)) ||
         this.#errors.has(s.address)
       ) {
@@ -295,16 +318,6 @@ export class GitIdentityViews {
             met: setFlag(curPrev.met, id, false),
             held: setFlag(curPrev.held, id, false),
             outdated: setFlag(curPrev.outdated, id, true),
-            owed: setFlag(curPrev.owed, id, false),
-          });
-          dirty = self.#putIfChanged(ws, curPrev, next) || dirty;
-        } else if (write.failure.status === 403) {
-          dirty = self.#updateError(address, "") || dirty;
-          const next = self.#finishOwed({
-            ...curPrev,
-            met: setFlag(curPrev.met, id, true),
-            held: setFlag(curPrev.held, id, false),
-            outdated: setFlag(curPrev.outdated, id, false),
             owed: setFlag(curPrev.owed, id, false),
           });
           dirty = self.#putIfChanged(ws, curPrev, next) || dirty;
@@ -363,22 +376,12 @@ export class GitIdentityViews {
         const prev = heldOf(inner.data, ws, who.sub);
         if (isUnsupported(got.failure)) {
           dirty = self.#updateError(address, "") || dirty;
-          // A 404 marks `outdated` only — never `held` and never `met` — so upgrading later delivers `confirmed`.
+          // A 404 marks `outdated` only — never `held` and never `met` — so upgrading later delivers `confirmed` or `pending`.
           const next = self.#finishOwed({
             ...prev,
             met: setFlag(prev.met, id, false),
             held: setFlag(prev.held, id, false),
             outdated: setFlag(prev.outdated, id, true),
-            owed: setFlag(prev.owed, id, false),
-          });
-          dirty = self.#putIfChanged(ws, prev, next) || dirty;
-        } else if (got.failure.status === 403) {
-          dirty = self.#updateError(address, "") || dirty;
-          const next = self.#finishOwed({
-            ...prev,
-            met: setFlag(prev.met, id, true),
-            held: setFlag(prev.held, id, false),
-            outdated: setFlag(prev.outdated, id, false),
             owed: setFlag(prev.owed, id, false),
           });
           dirty = self.#putIfChanged(ws, prev, next) || dirty;
@@ -400,10 +403,18 @@ export class GitIdentityViews {
       const prev = heldOf(inner.data, ws, who.sub);
       const wasHeld = prev.held.includes(id);
       const isOwed = prev.owed.includes(id);
-      const pending = prev.pending !== null && prev.owed.length > 0 ? prev.pending : null;
+      const pending = prev.pending;
 
-      // 1. This device has an unconfirmed local edit owed to this station (or a pending clear meeting a stale value).
-      if (pending !== null && (isOwed || (pending.kind === "clear" && !thereEmpty))) {
+      // 1. This device has an unconfirmed local edit owed to this station (or an undelivered edit meeting a newly
+      //    joined/upgraded station, or a pending clear meeting a stale value).
+      const needsPending =
+        pending !== null &&
+        (isOwed ||
+          !pending.delivered ||
+          !prev.met.includes(id) ||
+          prev.outdated.includes(id) ||
+          (pending.kind === "clear" && !thereEmpty));
+      if (needsPending) {
         // If this station already moved strictly past the station timestamp we edited from while offline,
         // another device's newer station write wins: adopt it and cancel our stale offline edit.
         if (!thereEmpty && pending.baseUpdatedAt !== null && thereUpdatedAt > pending.baseUpdatedAt) {
@@ -440,6 +451,7 @@ export class GitIdentityViews {
           const next = self.#finishOwed({
             ...prev,
             confirmed: nextConfirmed,
+            pending: { ...pending, delivered: true },
             met: setFlag(prev.met, id, true),
             held: setFlag(prev.held, id, !thereEmpty),
             outdated: setFlag(prev.outdated, id, false),
@@ -477,15 +489,21 @@ export class GitIdentityViews {
             });
             dirty = self.#putIfChanged(ws, curPrev, next) || dirty;
           } else if (write.failure.status === 403) {
-            dirty = self.#updateError(address, "") || dirty;
-            const next = self.#finishOwed({
+            // Never swallow 403: surface the permission error and drop the rejected local edit if no station accepted it.
+            dirty = self.#updateError(address, write.failure.message || String(write.failure)) || dirty;
+            const nextOwed = setFlag(curPrev.owed, id, false);
+            const next: Held = {
               ...curPrev,
+              pending: nextOwed.length === 0 ? null : curPrev.pending,
               met: setFlag(curPrev.met, id, true),
               held: setFlag(curPrev.held, id, false),
               outdated: setFlag(curPrev.outdated, id, false),
-              owed: setFlag(curPrev.owed, id, false),
-            });
-            dirty = self.#putIfChanged(ws, curPrev, next) || dirty;
+              owed: nextOwed,
+            };
+            if (self.#putIfChanged(ws, curPrev, next)) {
+              if (!samePending(curPrev.pending, next.pending)) self.#seq += 1;
+              dirty = true;
+            }
           } else {
             dirty = self.#updateError(address, write.failure.message || String(write.failure)) || dirty;
             const next: Held = {
@@ -520,6 +538,7 @@ export class GitIdentityViews {
         const next = self.#finishOwed({
           ...curPrev,
           confirmed: nextConfirmed,
+          pending: { ...pending, delivered: true },
           met: setFlag(curPrev.met, id, true),
           held: setFlag(curPrev.held, id, pending.kind === "set" && returnedConfirmed !== null),
           outdated: setFlag(curPrev.outdated, id, false),
@@ -572,7 +591,7 @@ export class GitIdentityViews {
           for (const addr of toEnqueue) self.enqueue(addr);
         } else {
           dirty = self.#putIfChanged(ws, prev, baseNext) || dirty;
-          if (!wasHeld && best !== null && pending === null) {
+          if (!wasHeld && best !== null && pending === null && !isViewer(inner, ws)) {
             // Station has never held a value we saw (new station, or just upgraded from 404) -> deliver confirmed identity.
             dirty = (yield* self.#pushConfirmed(ws, who.sub, id, address, best)) || dirty;
           }
@@ -598,7 +617,11 @@ export class GitIdentityViews {
 
       // Between stations in the same workspace, the newest station `updatedAt` wins:
       // if this station holds a strictly older non-empty value than `best`, bring it up to `best`.
-      if (thereUpdatedAt < best.updatedAt && (thereName !== best.gitName || thereEmail !== best.gitEmail)) {
+      if (
+        thereUpdatedAt < best.updatedAt &&
+        (thereName !== best.gitName || thereEmail !== best.gitEmail) &&
+        !isViewer(inner, ws)
+      ) {
         dirty = (yield* self.#pushConfirmed(ws, who.sub, id, address, best)) || dirty;
       }
 
@@ -624,7 +647,9 @@ export class GitIdentityViews {
     const next: Held = {
       ...prev,
       confirmed: edit.kind === "clear" ? null : prev.confirmed,
-      pending: owed.length > 0 ? edit : null,
+      // Always keep `pending` (with `delivered: false`) even when `owed` is empty (0 stations or only outdated 404 ones),
+      // so the edit is preserved and carried as soon as a station joins or upgrades.
+      pending: { ...edit, delivered: false },
       owed,
     };
     this.#putIfChanged(ws, prev, next);
@@ -638,6 +663,9 @@ export class GitIdentityViews {
     const who = whoIn(this.#inner, ws);
     if (who === null) {
       throw CoreError.invalid(t("core-misc.gitIdentity.signedOut"));
+    }
+    if (isViewer(this.#inner, ws)) {
+      throw new CoreError("http_403", t("core-misc.cloud.forbidden"), 403);
     }
     const rawName = params.gitName;
     const rawEmail = params.gitEmail;
@@ -661,6 +689,9 @@ export class GitIdentityViews {
     const who = whoIn(this.#inner, ws);
     if (who === null) {
       throw CoreError.invalid(t("core-misc.gitIdentity.signedOut"));
+    }
+    if (isViewer(this.#inner, ws)) {
+      throw new CoreError("http_403", t("core-misc.cloud.forbidden"), 403);
     }
     const baseUpdatedAt = heldOf(this.#inner.data, ws, who.sub).confirmed?.updatedAt ?? null;
     return this.#beginEdit(ws, who.sub, { kind: "clear", gitName: "", gitEmail: "", baseUpdatedAt });

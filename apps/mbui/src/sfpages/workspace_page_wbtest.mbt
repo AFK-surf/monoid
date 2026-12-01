@@ -134,9 +134,9 @@ fn ws_said(v : Json?, key : String, value : Json) -> Json? {
 /// The three screens a panel of the workspace's page is seen on: touch on a phone's window (a sheet from the foot),
 /// keyboard and mouse on one (a sheet too), keyboard and mouse on a wide window (beside the row that opened it).
 let ws_screens : Array[(String, Int, Double, Double)] = [
-  ("sheet", 2, 390.0, 844.0),
-  ("mouse sheet", 0, 390.0, 844.0),
-  ("wide", 0, 1200.0, 800.0),
+  ("sheet", 2, 390.0, 960.0),
+  ("mouse sheet", 0, 390.0, 960.0),
+  ("wide", 0, 1200.0, 960.0),
 ]
 
 ///|
@@ -145,10 +145,6 @@ let ws_screens : Array[(String, Int, Double, Double)] = [
 fn ws_opened(screen : (String, Int, Double, Double), words : String, over : (Source) -> Source) -> @ui.Tester {
   let (_, platform, w, h) = screen
   let t = setting_tester(Workspace, w, platform~, h~, over~)
-  if words == "中继" {
-    t.wheel(w / 2.0, h / 2.0, 240.0)
-    t.frame()
-  }
   t.tap_text(words)
   t.run_for(@ui.move_most_ms)
   t
@@ -622,6 +618,20 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     tu.draw()
     assert_true(tu.find("请填写 name@example.com 这样的邮箱") is Some(_), msg=at)
     assert_eq(unset_calls.length(), 0, msg=at)
+    @sf.presenters_reset()
+
+    // Read-only viewer: Git commit identity editor row is hidden so viewers never see an editor that would 403.
+    let viewer_calls : Array[(String, Json)] = []
+    let tv = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
+      ws_changing(
+        s,
+        viewer_calls,
+        workspace=fn(v) { ws_said(v, "role", Json::string("viewer")) },
+        ways=fn(v) { ways_with_git(v, git_json) },
+      )
+    })
+    assert_true(tv.find("我的 Git 提交署名") is None, msg=at)
+    assert_eq(tv.audit(), [], msg=at)
     @sf.presenters_reset()
   }
 }

@@ -119,6 +119,7 @@ fn workspace_git_identity_node(
   core : Core,
   ws : () -> String,
   ways : () -> Json?,
+  editable? : () -> Bool = fn() { true },
 ) -> Unit {
   let my_git = fn() -> Json? { field(ways(), "gitIdentity") }
   let git_name = fn() { git_identity_trim(text(my_git(), "gitName")) }
@@ -135,6 +136,7 @@ fn workspace_git_identity_node(
   }
   let sync_error = fn() { text(my_git(), "error") }
   let open_edit = fn() {
+    guard @signals.untracked(editable) else { return }
     let ws_id = @signals.untracked(ws)
     guard ws_id != "" else { return }
     let gn = @signals.untracked(git_name)
@@ -155,12 +157,16 @@ fn workspace_git_identity_node(
   b.box(fn(col) {
     @sf.style_node(col, fn() { st_ws_git_block })
     @sf.group_node(col, fn(g) {
-      @sf.link_row_node(
-        g,
-        fn() { @sf.t("web-pages.workspace.gitIdentity") },
-        open_edit,
-        note=fn() { workspace_git_identity_summary(git_name(), git_email(), outdated()) },
-      )
+      g.pick(editable, fn(p, can_edit) {
+        @sf.link_row_node(
+          p,
+          fn() { @sf.t("web-pages.workspace.gitIdentity") },
+          open_edit,
+          note=fn() { workspace_git_identity_summary(git_name(), git_email(), outdated()) },
+          chevron=can_edit,
+          goes=can_edit,
+        )
+      })
     })
     col.show(fn() { sync_error() != "" }, fn(ep) {
       @sf.style_node(ep, fn() { st_ws_git_err_col })

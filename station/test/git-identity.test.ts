@@ -3,7 +3,7 @@
 // shell_environment_policy, MCP tool and admin routes, runtime driver envs (including Kiro), and local jobs.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -13,7 +13,7 @@ import { grokEnv } from "../src/agents/grok.ts";
 import { hermesEnv } from "../src/agents/hermes.ts";
 import { kiroEnv } from "../src/agents/kiro.ts";
 import { gitIdentityRoutes, gitIdentityTools } from "../src/git-identity/module.ts";
-import { applyJobGitIdentity } from "../src/jobs/jobs.ts";
+import { applyJobGitIdentity, Jobs } from "../src/jobs/jobs.ts";
 import {
   applyGitIdentityEnv,
   codexGitIdentityConfig,
@@ -398,6 +398,56 @@ test("applyJobGitIdentity injects session workspace+member Git commit identity i
       encoding: "utf8",
     });
     assert.equal(outPersonal, "Alice Home Job|alice@home.dev");
+
+    // Home-workspace session row has no `ws` (`ws: null`): Jobs.spawn passes homeWorkspace so job_start gets the home identity.
+    store.insertSession({
+      key: "chat:alice-home",
+      connect: "chat",
+      scope: "thread",
+      title: "alice home",
+      createdBy: "alice@example.com",
+      runtime: "claude",
+      profile: "p1",
+      model: null,
+      effort: null,
+      workspace: work,
+      token: "tok-alice-home",
+      createdAt: now,
+      lastActiveAt: now,
+    });
+    const envHome: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: work };
+    await applyJobGitIdentity(data, store, "chat:alice-home", envHome, "ws_personal");
+    const outHome = execFileSync("sh", ["-c", 'printf "%s|%s" "$(git config user.name)" "$(git config user.email)"'], {
+      cwd: work,
+      env: envHome,
+      encoding: "utf8",
+    });
+    assert.equal(outHome, "Alice Home Job|alice@home.dev");
+
+    const jobs = new Jobs({
+      store,
+      data,
+      notify: () => {},
+      link: () => null,
+      homeWorkspace: () => "ws_personal",
+    });
+    try {
+      const started = await jobs.start(
+        "chat:alice-home",
+        "home-ws-git-id",
+        'printf "%s|%s" "$(git config user.name)" "$(git config user.email)"',
+        work,
+        null,
+        false,
+      );
+      while (store.getJob(started.id)?.state === "running") {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.equal(store.getJob(started.id)?.state, "exited");
+      assert.equal(readFileSync(started.log, "utf8").trim(), "Alice Home Job|alice@home.dev");
+    } finally {
+      await jobs.shutdown().catch(() => undefined);
+    }
   } finally {
     store.close();
     rmSync(data, { recursive: true, force: true });

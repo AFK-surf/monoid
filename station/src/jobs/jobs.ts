@@ -171,6 +171,8 @@ export type JobsOptions = {
   /// How `collect` reads its files' jobs' ends (the readers', off the station's thread: read/pool.ts `jobsEnds`). None:
   /// the store's, on it (tests).
   jobsEnds?: (ids: readonly string[]) => Promise<Record<string, JobEnd>>;
+  /// The station's home workspace (for resolving Git commit identity on home-workspace sessions whose row has no `ws`).
+  homeWorkspace?: () => string | null;
 };
 
 /// What the program knows the jobs' shell by (as it knows an actor by its session).
@@ -272,6 +274,7 @@ export class Jobs {
   private readonly readJobsEnds: (ids: readonly string[]) => Promise<Record<string, JobEnd>>;
   readonly dir: string;
   private readonly data: string;
+  private readonly homeWorkspace: () => string | null;
   private notify: Notify;
   private link: Link;
   /// Where `stillfail-job notify` posts (the MCP endpoint's /jobs/notify).
@@ -314,6 +317,7 @@ export class Jobs {
     const dir = join(options.data, "jobs");
     this.dir = dir;
     this.data = options.data;
+    this.homeWorkspace = options.homeWorkspace ?? (() => null);
     for (const sub of ["logs", "bin", "exit"]) mkdirSync(join(dir, sub), { recursive: true }); // sync: once, as Jobs is made, before the station serves
     // Runnable by name from any shell (on Windows from cmd or PowerShell, Codex's shell there, too).
     const script = join(dir, "bin", JOB_COMMAND_NAME);
@@ -697,7 +701,7 @@ export class Jobs {
     await rm(this.lostFile(job.id), { force: true });
     // With the variables the station's owners set for what it starts for its agents (ops/agent-env.ts).
     const env: NodeJS.ProcessEnv = { ...platform.prependPath(startEnv(), join(this.dir, "bin")), ...extra };
-    await applyJobGitIdentity(this.data, this.store, job.sessionKey, env);
+    await applyJobGitIdentity(this.data, this.store, job.sessionKey, env, this.homeWorkspace());
     env.STILLFAIL_JOB_ID = job.id;
     env.STILLFAIL_JOB_TOKEN = job.token;
     env.STILLFAIL_JOB_NOTIFY = this.notifyUrl;
