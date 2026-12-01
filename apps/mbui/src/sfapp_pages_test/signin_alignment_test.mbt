@@ -92,3 +92,33 @@ test "a sign-in code's field and action keep their words together at the title" 
     assert_true((field_x - title_x).abs() < 0.01, msg="platform \{platform}: title \{title_x}, field \{field_x}")
   }
 }
+
+///|
+test "English sign-in actions wrap inside a narrow card and share a row when it fits" {
+  new_run()
+  let src = fixture("chat-signin")
+  open_fixture_mode("chat-signin")
+  let t = @ui.Tester::new(
+    fn(c) { view(c, src) },
+    tree=app_tree(src),
+    w=393.0,
+    h=851.0,
+    platform=2,
+    env=[("MBUI_LOCALE", "en")],
+    begun=fn() { @ui.fake_autofill.val = true },
+  )
+  t.run_for(@ui.move_most_ms)
+  for width in [393.0, 480.0, 360.0] {
+    t.resize(width, 851.0)
+    let primary = t.get(Button, label="Sign in with password manager").rect
+    let screen = t.get(Button, label="Sign in on screen").rect
+    if width == 480.0 {
+      assert_true((primary.1 - screen.1).abs() < 0.01 && primary.0 + primary.2 <= screen.0)
+    } else {
+      assert_true(screen.1 + screen.3 <= primary.1, msg="primary action stays on the bottom row at \{width}")
+    }
+    for button in [primary, screen] {
+      assert_true(button.0 >= 0.0 && button.0 + button.2 <= width, msg="button outside \{width}: \{Repr(button)}")
+    }
+  }
+}
