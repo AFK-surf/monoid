@@ -139,9 +139,9 @@ pub fn claude_token_precheck_give(
     Some(e) => e
     None => return Err(api_not_found("unknown profile " + id))
   }
-  let rt = match station_common::json_str_field(e, "runtime") { Some(s) => s, None => "" }
+  let rt = station_common::json_str_field(e, "runtime").unwrap_or("")
   let kind = match base_codec::json_get(e, "access") {
-    Some(acc) => match station_common::json_str_field(acc, "kind") { Some(k) => k, None => "" }
+    Some(acc) => station_common::json_str_field(acc, "kind").unwrap_or("")
     None => ""
   }
   if rt != "claude" || kind != "subscription" {
@@ -240,10 +240,7 @@ pub fn give_claude_token(
   if !(port.lock)(current) {
     return Err(fail())
   }
-  let real = match (port.fs.realpath)(home) {
-    Some(r) => r
-    None => home
-  }
+  let real = (port.fs.realpath)(home).unwrap_or(home)
   let legacy = real + ".lock"
   if !(port.lock)(legacy) {
     (port.unlock)(current)

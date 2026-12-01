@@ -29,10 +29,7 @@ pub fn viewer_key(viewer : Viewer, lang : Lang) -> String {
 }
 
 pub fn viewer_device_str(viewer : Viewer) -> String {
-  match viewer.device {
-    Some(d) => d
-    None => ""
-  }
+  viewer.device.unwrap_or("")
 }
 
 /// Per-device, per-privilege overview identity (`#9013` + Wave 17E-4C R2):
@@ -258,18 +255,9 @@ pub fn previous_disk_bucket(previous : Option[String]) -> Option[DiskBucket] {
         base_codec::JsonParseResult::Ok(v) => v
         base_codec::JsonParseResult::Err(_) => return None
       }
-      let disk = match base_codec::json_get(parsed, "disk") {
-        Some(d) => d
-        None => return None
-      }
-      let fb = match station_common::json_str_field(disk, "freeBytes") {
-        Some(s) => s
-        None => return None
-      }
-      let total = match station_common::json_int64_field(disk, "totalBytes") {
-        Some(t) => t
-        None => 0L
-      }
+      let disk = base_codec::json_get(parsed, "disk")?
+      let fb = station_common::json_str_field(disk, "freeBytes")?
+      let total = station_common::json_int64_field(disk, "totalBytes").unwrap_or(0L)
       disk_bucket_of(fb, total)
     }
   }
@@ -314,10 +302,7 @@ fn normalize_disk_value(
 ) -> (base_codec::Json, Option[DiskBucket]) {
   match v {
     base_codec::Json::Obj(dfields) => {
-      let total = match station_common::json_int64_field(v, "totalBytes") {
-        Some(t) => t
-        None => 0L
-      }
+      let total = station_common::json_int64_field(v, "totalBytes").unwrap_or(0L)
       match station_common::json_int64_field(v, "freeBytes") {
         Some(free) => {
           let (bucket, told) = if free <= LOW_DISK_BYTES {
@@ -423,10 +408,7 @@ fn normalize_copy_target(item : base_codec::Json, head_to : Int64) -> base_codec
 fn normalize_copies_value(v : base_codec::Json) -> base_codec::Json {
   match v {
     base_codec::Json::Obj(fields) => {
-      let head_to = match station_common::json_int64_field(v, "to") {
-        Some(n) => n
-        None => 0L
-      }
+      let head_to = station_common::json_int64_field(v, "to").unwrap_or(0L)
       let mut chats_val : Option[base_codec::Json] = None
       let out : Array[(String, base_codec::Json)] = []
       let mut i = 0
@@ -613,10 +595,7 @@ pub fn build_overview_key_memo(
 
 pub fn memo_to_text(memo : OverviewKeyMemo) -> String {
   match memo.key_values {
-    None => match memo.whole {
-      Some(w) => w
-      None => "null"
-    }
+    None => memo.whole.unwrap_or("null")
     Some(kv) => {
       let sb = StringBuilder::new()
       sb.write_string("{")
@@ -951,6 +930,8 @@ pub struct EventsHub {
   mut workload_dirty : Bool
   mut host_told_at : Int64
   mut last_host_key : String
+  mut shared_rows : Option[Map[String, String]]
+  pub mut shared_read : Option[() -> Option[base_codec::Json]]
   mut shared_initialized : Bool
   mut handed : Bool
   mut last_opened : Option[EventsOpenResult]
@@ -960,78 +941,7 @@ pub struct EventsHub {
 }
 
 pub fn EventsHub::new(run : String, keeps : EventKeeps) -> EventsHub {
-  EventsHub::{
-    log: EventLog::new(run, keeps),
-    clients: [],
-    next_id: 1,
-    overview_keys: [],
-    overview_vals: [],
-    overview_told_taken_at: -1000000000000L,
-    overview_memo: Map::new(),
-    overview_memo_keys: [],
-    overview_told_seq: Map::new(),
-    overview_told_seq_keys: [],
-    overview_full_sent_at: Map::new(),
-    overview_counts_due: Map::new(),
-    overview_counts_due_keys: [],
-    overview_missed: Map::new(),
-    dirty_overview: false,
-    dirty_overview_reasons: [],
-    dirty_overview_of: [],
-    overview_told_at: -1000000000000L,
-    overview_soon_due_at: None,
-    overview_soon_reasons: [],
-    workload_told_at: -1000000000000L,
-    workload_dirty: false,
-    host_told_at: -1000000000000L,
-    last_host_key: "",
-    shared_initialized: true,
-    handed: false,
-    last_opened: None,
-    seen_store: None,
-    in_vault: None,
-    on_emit: None,
-  }
-}
-
-pub fn EventsHub::with_visibility(
-  run : String,
-  keeps : EventKeeps,
-  seen_store : Option[SeenStore],
-  in_vault : Option[(Viewer, String) -> Bool],
-) -> EventsHub {
-  EventsHub::{
-    log: EventLog::new(run, keeps),
-    clients: [],
-    next_id: 1,
-    overview_keys: [],
-    overview_vals: [],
-    overview_told_taken_at: -1000000000000L,
-    overview_memo: Map::new(),
-    overview_memo_keys: [],
-    overview_told_seq: Map::new(),
-    overview_told_seq_keys: [],
-    overview_full_sent_at: Map::new(),
-    overview_counts_due: Map::new(),
-    overview_counts_due_keys: [],
-    overview_missed: Map::new(),
-    dirty_overview: false,
-    dirty_overview_reasons: [],
-    dirty_overview_of: [],
-    overview_told_at: -1000000000000L,
-    overview_soon_due_at: None,
-    overview_soon_reasons: [],
-    workload_told_at: -1000000000000L,
-    workload_dirty: false,
-    host_told_at: -1000000000000L,
-    last_host_key: "",
-    shared_initialized: true,
-    handed: false,
-    last_opened: None,
-    seen_store: seen_store,
-    in_vault: in_vault,
-    on_emit: None,
-  }
+  EventsHub::with_visibility(run, keeps, None, None)
 }
 
 /// Coalesce low-frequency `"workload"` SSE invalidations to at most once per `WORKLOAD_EVERY_MS` (60s).
@@ -1716,6 +1626,8 @@ pub fn EventsHub::open_stream(
   opts : EventsOpenOptions,
   initial_host : Option[base_codec::Json] = None,
 ) -> EventsOpenResult {
+  let history = self.shared_initialized
+  if self.shared_rows.is_none() { self.refresh_shared(now=0L) }
   let cid = self.next_id
   self.next_id = self.next_id + 1
   let waits_keys : Array[String] = []
@@ -1763,7 +1675,7 @@ pub fn EventsHub::open_stream(
   )
   let ok = overview_key(viewer, lang)
   let since_n : Option[Int64] = match opts.since {
-    Some(s) => if self.shared_initialized { self.log.seq_of(s) } else { None }
+    Some(s) => if history && self.shared_initialized { self.log.seq_of(s) } else { None }
     None => None
   }
   let resumes = !(since_n is None)
@@ -1825,7 +1737,6 @@ pub fn EventsHub::open_stream(
     }
   }
   let head = if resumes { Some(self.log.at()) } else { None }
-  self.shared_initialized = true
   self.clients.push(client)
 
   let headers : Array[http1::Header] = [

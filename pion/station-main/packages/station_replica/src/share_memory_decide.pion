@@ -6,7 +6,7 @@
 
 import "base_codec"
 import "station_common"
-import "crypto"
+import "jscase"
 import "memory"
 
 pub struct MemDecideRec {
@@ -168,7 +168,7 @@ fn md_lead_of(line : String) -> Int {
   let mut i = 0
   while i < n {
     let (cp, blen) = memory::utf8_at(line, i)
-    if !memory::js_space(cp) {
+    if !jscase::is_space(cp) {
       break
     }
     i = i + blen
@@ -194,7 +194,7 @@ fn md_lead_of(line : String) -> Int {
   let mut k = j
   while k < n {
     let (cp, blen) = memory::utf8_at(line, k)
-    if !memory::js_space(cp) {
+    if !jscase::is_space(cp) {
       break
     }
     k = k + blen
@@ -675,10 +675,7 @@ pub fn compact_projects_jsonl_in_mem(text : String) -> String {
               Some(n) => (n, true)
               None => (at, has_at)
             }
-            let note = match memory::str_field(obj, "note") {
-              Some(s) => s
-              None => ""
-            }
+            let note = memory::str_field(obj, "note").unwrap_or("")
             let raw_refs = md_dedup_refs(memory::strs_field(obj, "refs"), [])
             let r_names : Array[String] = []
             let r_ats : Array[Double] = []
@@ -1033,10 +1030,7 @@ pub fn decide_records_pure(
     None => None
   }
   let name_of = fn(station : String) -> String {
-    match names.get(station) {
-      Some(nm) => nm
-      None => station
-    }
+    names.get(station).unwrap_or(station)
   }
   let mut text : Option[String] = None
   if memory::is_text(wc) && memory::is_text(lc) {
@@ -1081,10 +1075,7 @@ pub fn decide_records_pure(
           return Ok(MemDecideOutcome::Keep)
         }
       }
-      let kept_hash = match keep_blob(bytes) {
-        Ok(h) => h
-        Err(e) => return Err(e)
-      }
+      let kept_hash = keep_blob(bytes)?
       if kept_hash != crypto::sha256_hex(bytes) {
         return Err("kept blob hash mismatch")
       }

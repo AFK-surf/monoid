@@ -276,10 +276,8 @@ pub fn LoginRun::output(self : LoginRun, text : String) -> Unit {
 
   self.term.write(text)
   let replies = self.term.take_responses()
-  let mut i = 0
-  while i < replies.length() {
+  for i in 0..<replies.length() {
     self.pending_writes.push(replies[i])
-    i = i + 1
   }
 
   let next_said = self.said + plain
@@ -305,6 +303,17 @@ pub fn LoginRun::output(self : LoginRun, text : String) -> Unit {
   self.re_read()
 }
 
+pub fn LoginRun::set_opened_text(self : LoginRun, text : String) -> Unit {
+  if !self.active() {
+    return
+  }
+  let next = urls_in(text)
+  if !words_equal(next, self.opened) {
+    self.opened = next
+    self.re_read()
+  }
+}
+
 fn LoginRun::re_read(self : LoginRun) -> Unit {
   if !self.active() {
     return
@@ -322,13 +331,11 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
   }
   let mut printed_back : Option[String] = None
   if page is None {
-    let mut i = 0
-    while i < printed.length() {
+    for i in 0..<printed.length() {
       if loopback_of(printed[i]) is Some(_) {
         printed_back = Some(printed[i])
         break
       }
-      i = i + 1
     }
   }
   let code = device_code_in(said, self.opened)
@@ -353,20 +360,13 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
     self.state = LoginState::Browser
     self.code = None
   } else if !self.paste && code is Some(_) {
-    let c = match code {
-      Some(v) => v
-      None => ""
-    }
+    let c = code.unwrap_or("")
     let combined : Array[String] = []
-    let mut i = 0
-    while i < self.opened.length() {
+    for i in 0..<self.opened.length() {
       combined.push(self.opened[i])
-      i = i + 1
     }
-    let mut j = 0
-    while j < printed.length() {
+    for j in 0..<printed.length() {
       combined.push(printed[j])
-      j = j + 1
     }
     let urls = device_urls(combined, c)
     self.code = Some(c)
@@ -376,12 +376,10 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
     self.state = LoginState::Code
   } else {
     let mut last_https : Option[String] = None
-    let mut i = 0
-    while i < printed.length() {
+    for i in 0..<printed.length() {
       if str_starts_with_ci(printed[i], "https://") {
         last_https = Some(printed[i])
       }
-      i = i + 1
     }
     match page {
       Some(p) => {
@@ -492,15 +490,6 @@ pub fn LoginRun::answered_now(self : LoginRun) -> Unit {
   self.waiting = false
 }
 
-pub fn LoginRun::relayed_now(self : LoginRun) -> Unit {
-  self.relayed = true
-  if self.active() && self.state != LoginState::Verifying {
-    self.state = LoginState::Verifying
-    self.waiting = false
-    self.paste = false
-  }
-}
-
 pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[String], now_ms : Int64) -> Unit {
   if !self.active() {
     return
@@ -514,10 +503,7 @@ pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[St
     }
     None => {
       let s = last_lines(self.said)
-      let sig = match signal {
-        Some(v) => v
-        None => "signal"
-      }
+      let sig = signal.unwrap_or("signal")
       let msg = if s != "" { s } else { "exited with " + sig }
       self.end_with(LoginState::Failed, Some(msg), now_ms)
     }
@@ -550,23 +536,19 @@ fn LoginRun::end_with(self : LoginRun, state : LoginState, err : Option[String],
 /// Add `GIT_CONFIG_KEY_n=credential.helper`, `GIT_CONFIG_VALUE_n=""`, `GIT_CONFIG_COUNT=n+1`.
 pub fn keychain_out_of_git(env : Array[(String, String)]) -> Array[(String, String)] {
   let mut existing_count = 0
-  let mut i = 0
-  while i < env.length() {
+  for i in 0..<env.length() {
     if env[i].0 == "GIT_CONFIG_COUNT" {
       match parse_uint_decimal(env[i].1) {
         Some(n) => existing_count = n
         None => ()
       }
     }
-    i = i + 1
   }
   let out : Array[(String, String)] = []
-  let mut j = 0
-  while j < env.length() {
+  for j in 0..<env.length() {
     if env[j].0 != "GIT_CONFIG_COUNT" {
       out.push(env[j])
     }
-    j = j + 1
   }
   out.push(("GIT_CONFIG_KEY_" + existing_count.to_string(), "credential.helper"))
   out.push(("GIT_CONFIG_VALUE_" + existing_count.to_string(), ""))
@@ -578,13 +560,11 @@ pub fn keychain_out_of_git(env : Array[(String, String)]) -> Array[(String, Stri
 pub fn last_lines(said : String) -> String {
   let lines = split_lines(station_common::trim_ascii(said))
   let non_empty : Array[String] = []
-  let mut i = 0
-  while i < lines.length() {
+  for i in 0..<lines.length() {
     let t = trim_end_ascii(lines[i])
     if station_common::trim_ascii(t) != "" {
       non_empty.push(t)
     }
-    i = i + 1
   }
   let start = if non_empty.length() > 6 { non_empty.length() - 6 } else { 0 }
   let tail : Array[String] = []
@@ -609,77 +589,6 @@ pub struct LoginCallback {
   pub path : String
   pub headers : Array[(String, String)]
   pub body_base64 : Option[String]
-}
-
-pub fn state_of_callback(cb : LoginCallback) -> Option[String] {
-  let q_idx = find_substr(cb.path, "?", 0)
-  let qs = if q_idx >= 0 {
-    let pb = cb.path.to_bytes()
-    station_common::slice_bytes_str(pb, q_idx + 1, pb.length())
-  } else {
-    ""
-  }
-  let query = parse_query_params(qs)
-  if station_common::ascii_lower(cb.method) == "post" {
-    match cb.body_base64 {
-      Some(b64) => {
-        match base_codec::base64_decode(b64) {
-          Some(raw) => {
-            let form = parse_query_params(bytes_to_str(raw))
-            match query_get(form, "state") {
-              Some(s) => return Some(s)
-              None => ()
-            }
-          }
-          None => ()
-        }
-      }
-      None => ()
-    }
-  }
-  query_get(query, "state")
-}
-
-/// Validate a browser loopback callback against `run`; returns `Err(LoginRefused)` on mismatch.
-pub fn check_callback(run : LoginRun, cb : LoginCallback) -> Result[Loopback, LoginRefused] {
-  if !run.active() {
-    return Err(LoginRefused::{ status: 409, message: "this login has ended" })
-  }
-  let back = match (run.loopback, run.step) {
-    (Some(b), Some(LoginStep::Loopback)) => b
-    _ => return Err(LoginRefused::{ status: 409, message: "this login does not wait for a browser to come back" })
-  }
-  if run.relayed {
-    return Err(LoginRefused::{ status: 409, message: "this login's callback was relayed already" })
-  }
-  let expected_state = match back.state {
-    Some(s) => s
-    None => return Err(LoginRefused::{ status: 409, message: "this login's page names no state: its callback is not relayed" })
-  }
-  let expected_method = if back.post { "post" } else { "get" }
-  if station_common::ascii_lower(cb.method) != expected_method {
-    let shown = if back.post { "POST" } else { "GET" }
-    return Err(LoginRefused::{ status: 400, message: "this login's callback is a " + shown })
-  }
-  let q_idx = find_substr(cb.path, "?", 0)
-  let raw_path = if q_idx >= 0 {
-    station_common::slice_bytes_str(cb.path.to_bytes(), 0, q_idx)
-  } else {
-    cb.path
-  }
-  let norm_path = if raw_path == "" { "/" } else { raw_path }
-  if norm_path != back.path {
-    return Err(LoginRefused::{ status: 400, message: "not this login's callback path" })
-  }
-  match state_of_callback(cb) {
-    Some(got) => {
-      if got != expected_state {
-        return Err(LoginRefused::{ status: 400, message: "not this login's state" })
-      }
-    }
-    None => return Err(LoginRefused::{ status: 400, message: "not this login's state" })
-  }
-  Ok(back)
 }
 
 // ── LoginPages (`station/src/logins/pages.ts`) ──
@@ -710,12 +619,10 @@ pub fn tab_screen(target_id : String) -> String {
 }
 
 pub fn LoginPages::screen_of(self : LoginPages, key : String) -> Option[String] {
-  let mut i = 0
-  while i < self.tabs.length() {
+  for i in 0..<self.tabs.length() {
     if self.tabs[i].key == key {
       return Some(tab_screen(self.tabs[i].target_id))
     }
-    i = i + 1
   }
   None
 }
@@ -730,15 +637,13 @@ pub fn LoginPages::open(
   if !self.available {
     return Err("station browser is not available")
   }
-  let mut i = 0
-  while i < self.tabs.length() {
+  for i in 0..<self.tabs.length() {
     if self.tabs[i].key == key {
       if !station_common::opt_str_eq(self.tabs[i].workspace, workspace) {
         return Err("this login page is already open in another workspace")
       }
       return Ok(tab_screen(self.tabs[i].target_id))
     }
-    i = i + 1
   }
   let tid = "tab-" + self.next_tab_id.to_string()
   self.next_tab_id = self.next_tab_id + 1
@@ -749,14 +654,12 @@ pub fn LoginPages::open(
 pub fn LoginPages::close(self : LoginPages, key : String) -> Bool {
   let next : Array[LoginPageTab] = []
   let mut removed = false
-  let mut i = 0
-  while i < self.tabs.length() {
+  for i in 0..<self.tabs.length() {
     if self.tabs[i].key == key {
       removed = true
     } else {
       next.push(self.tabs[i])
     }
-    i = i + 1
   }
   self.tabs = next
   removed
@@ -790,13 +693,11 @@ fn validate_command_words(words : Array[String]) -> Result[Array[String], LoginR
     return Err(LoginRefused::{ status: 400, message: "bad command" })
   }
   let mut total_len = 0
-  let mut i = 0
-  while i < words.length() {
+  for i in 0..<words.length() {
     if words[i] == "" {
       return Err(LoginRefused::{ status: 400, message: "bad command" })
     }
     total_len = total_len + words[i].length() + (if i > 0 { 1 } else { 0 })
-    i = i + 1
   }
   if total_len > 2000 {
     return Err(LoginRefused::{ status: 400, message: "bad command" })
@@ -808,12 +709,10 @@ fn words_equal(a : Array[String], b : Array[String]) -> Bool {
   if a.length() != b.length() {
     return false
   }
-  let mut i = 0
-  while i < a.length() {
+  for i in 0..<a.length() {
     if a[i] != b[i] {
       return false
     }
-    i = i + 1
   }
   true
 }
@@ -822,8 +721,6 @@ fn starter_scope_matches(a : LoginStarter, b : LoginStarter) -> Bool {
   station_common::opt_str_eq(a.workspace, b.workspace) && station_common::opt_str_eq(a.chat, b.chat)
 }
 
-/// Start a login using pre-tokenized argv words (preserving exact argument boundaries),
-/// deduplicating strictly within the same `(workspace, chat)` scope.
 pub fn LoginsManager::start_words(
   self : LoginsManager,
   raw_words : Array[String],
@@ -832,28 +729,20 @@ pub fn LoginsManager::start_words(
   paste_on_open : Bool,
   now_ms : Int64,
 ) -> Result[LoginView, LoginRefused] {
-  let words = match validate_command_words(raw_words) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let words = match validate_command_words(raw_words) { Ok(v) => v, Err(e) => return Err(e) }
   let by_code : Option[Array[String]] = match by_code_words {
-    Some(w) => match validate_command_words(w) {
-      Ok(v) => Some(v)
-      Err(e) => return Err(e)
-    }
+    Some(w) => match validate_command_words(w) { Ok(v) => Some(v), Err(e) => return Err(e) }
     None => None
   }
   // Dedup active login for the same command strictly within the same `(workspace, chat)` scope.
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.active()
     && starter_scope_matches(self.entries[i].starter, starter)
     && words_equal(self.entries[i].run.command, words) {
       return Ok(self.shown_entry(self.entries[i]))
     }
-    i = i + 1
   }
-  let id = "login-" + now_ms.to_string() + "-" + self.next_id.to_string()
+  let id = "lg" + now_ms.to_string() + "n" + self.next_id.to_string()
   self.next_id = self.next_id + 1
   let run = LoginRun::new(id, words, now_ms)
   let entry = LoginEntry::{
@@ -936,12 +825,10 @@ pub fn LoginsManager::start_isolated(
 }
 
 pub fn LoginsManager::get_run(self : LoginsManager, id : String) -> Option[LoginRun] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       return Some(self.entries[i].run)
     }
-    i = i + 1
   }
   None
 }
@@ -988,18 +875,15 @@ pub fn LoginsManager::list(self : LoginsManager) -> Array[LoginView] {
 }
 
 pub fn LoginsManager::get_for(self : LoginsManager, id : String, viewer : Option[InWorkspace]) -> Option[LoginView] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       if self.check_viewer(self.entries[i], viewer) is Some(_) {
         return None
       }
       return Some(self.shown_entry(self.entries[i]))
     }
-    i = i + 1
   }
-  let mut j = 0
-  while j < self.history.length() {
+  for j in 0..<self.history.length() {
     if self.history[j].id == id {
       match viewer {
         Some(v) => {
@@ -1011,7 +895,6 @@ pub fn LoginsManager::get_for(self : LoginsManager, id : String, viewer : Option
       }
       return Some(self.history[j])
     }
-    j = j + 1
   }
   None
 }
@@ -1025,15 +908,13 @@ pub fn LoginsManager::screen_for_viewer(
   id : String,
   viewer : Option[InWorkspace],
 ) -> Option[LoginScreen] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       if self.check_viewer(self.entries[i], viewer) is Some(_) {
         return None
       }
       return Some(self.entries[i].run.screen())
     }
-    i = i + 1
   }
   None
 }
@@ -1055,13 +936,11 @@ pub fn LoginsManager::input_for(
   viewer : Option[InWorkspace],
 ) -> Result[Unit, LoginRefused] {
   let mut idx = -1
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       idx = i
       break
     }
-    i = i + 1
   }
   if idx < 0 {
     return Err(LoginRefused::{ status: 404, message: "no such login" })
@@ -1110,8 +989,7 @@ pub fn LoginsManager::paste_for(
   on : Bool,
   viewer : Option[InWorkspace],
 ) -> Result[LoginView, LoginRefused] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       let e = self.entries[i]
       match self.check_viewer(e, viewer) {
@@ -1131,7 +1009,6 @@ pub fn LoginsManager::paste_for(
       }
       return Ok(self.shown_entry(e))
     }
-    i = i + 1
   }
   Err(LoginRefused::{ status: 404, message: "no such login" })
 }
@@ -1152,8 +1029,7 @@ pub fn LoginsManager::answer_for(
   by : Option[LoginPerson],
   viewer : Option[InWorkspace],
 ) -> Result[LoginView, LoginRefused] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       let e = self.entries[i]
       match self.check_viewer(e, viewer) {
@@ -1185,7 +1061,6 @@ pub fn LoginsManager::answer_for(
       }
       return Ok(self.shown_entry(e))
     }
-    i = i + 1
   }
   Err(LoginRefused::{ status: 404, message: "no such login" })
 }
@@ -1206,8 +1081,7 @@ pub fn LoginsManager::cancel_for(
   viewer : Option[InWorkspace],
   now_ms : Int64,
 ) -> Result[LoginView, LoginRefused] {
-  let mut i = 0
-  while i < self.entries.length() {
+  for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
       let e = self.entries[i]
       match self.check_viewer(e, viewer) {
@@ -1224,10 +1098,39 @@ pub fn LoginsManager::cancel_for(
       }
       return Ok(self.shown_entry(e))
     }
-    i = i + 1
   }
   Err(LoginRefused::{ status: 404, message: "no such login" })
 }
+
+pub fn LoginsManager::finish_exit(
+  self : LoginsManager,
+  id : String,
+  code : Option[Int],
+  signal : Option[String],
+  now_ms : Int64,
+) -> Option[LoginView] {
+  for i in 0..<self.entries.length() {
+    if self.entries[i].run.id == id {
+      self.entries[i].run.on_exit(code, signal, now_ms)
+      self.record_ended(self.entries[i])
+      return Some(self.shown_entry(self.entries[i]))
+    }
+  }
+  None
+}
+
+pub fn LoginsManager::finish_timeout(self : LoginsManager, id : String, now_ms : Int64) -> Option[LoginView] {
+  for i in 0..<self.entries.length() {
+    if self.entries[i].run.id == id {
+      self.entries[i].run.on_timeout(now_ms)
+      self.record_ended(self.entries[i])
+      return Some(self.shown_entry(self.entries[i]))
+    }
+  }
+  None
+}
+
+pub fn LoginsManager::history_views(self : LoginsManager) -> Array[LoginView] { self.history }
 
 fn LoginsManager::record_ended(self : LoginsManager, e : LoginEntry) -> Unit {
   match self.pages {
@@ -1398,175 +1301,4 @@ pub fn hide_login_secrets(text : String, code : Option[String]) -> String {
     }
     None => masked
   }
-}
-
-fn replace_all_substr(s : String, needle : String, replacement : String) -> String {
-  if needle == "" {
-    return s
-  }
-  let out = StringBuilder::new()
-  let raw = s.to_bytes()
-  let nlen = needle.to_bytes().length()
-  let mut pos = 0
-  while pos < raw.length() {
-    let idx = find_substr(s, needle, pos)
-    if idx < 0 {
-      out.write_string(station_common::slice_bytes_str(raw, pos, raw.length()))
-      break
-    }
-    out.write_string(station_common::slice_bytes_str(raw, pos, idx))
-    out.write_string(replacement)
-    pos = idx + nlen
-  }
-  out.to_string()
-}
-
-struct LogicalLine {
-  mut text : String
-  mut raw_end : String
-  mut cursor : Bool
-}
-
-/// Render screen for the agent: unwraps wrapped lines & URL continuations, hides URLs/codes,
-/// marks cursor line with `▏`, collapses consecutive blanks, keeps last 30 lines.
-pub fn screen_for_agent(screen : LoginScreen, code : Option[String]) -> String {
-  let wrapped : Array[LogicalLine] = []
-  let mut y = 0
-  while y < screen.rows.length() {
-    let row = screen.rows[y]
-    let here = y == screen.cursor_y && screen.live
-    let is_wrap = y < screen.wrapped.length() && screen.wrapped[y]
-    if wrapped.length() > 0 && is_wrap {
-      let prev = wrapped[wrapped.length() - 1]
-      prev.text = prev.text + row
-      prev.raw_end = row
-      prev.cursor = prev.cursor || here
-    } else {
-      wrapped.push(LogicalLine::{ text: row, raw_end: row, cursor: here })
-    }
-    y = y + 1
-  }
-  let logical : Array[LogicalLine] = []
-  let mut i = 0
-  while i < wrapped.length() {
-    let line = LogicalLine::{
-      text: wrapped[i].text,
-      raw_end: wrapped[i].raw_end,
-      cursor: wrapped[i].cursor,
-    }
-    let mut wrap_width : Option[Int] = None
-    while i + 1 < wrapped.length() {
-      let trimmed = trim_end_ascii(line.text)
-      let next = wrapped[i + 1]
-      match url_continuation(line.raw_end, trimmed, next.text, VT_DEFAULT_COLS, wrap_width) {
-        Some(w) => {
-          line.text = trimmed + trim_start_ascii(next.text)
-          line.raw_end = next.raw_end
-          line.cursor = line.cursor || next.cursor
-          wrap_width = Some(w)
-          i = i + 1
-        }
-        None => break
-      }
-    }
-    logical.push(line)
-    i = i + 1
-  }
-  let lines : Array[String] = []
-  let mut j = 0
-  while j < logical.length() {
-    let shown = trim_end_ascii(hide_login_secrets(logical[j].text, code))
-    lines.push(if logical[j].cursor { shown + "▏" } else { shown })
-    j = j + 1
-  }
-  let mut end = lines.length()
-  while end > 0 && station_common::trim_ascii(lines[end - 1]) == "" {
-    end = end - 1
-  }
-  let collapsed : Array[String] = []
-  let mut k = 0
-  while k < end {
-    let cur = lines[k]
-    if station_common::trim_ascii(cur) != "" || (k > 0 && station_common::trim_ascii(lines[k - 1]) != "") {
-      collapsed.push(cur)
-    }
-    k = k + 1
-  }
-  let start = if collapsed.length() > 30 { collapsed.length() - 30 } else { 0 }
-  let tail : Array[String] = []
-  let mut m = start
-  while m < collapsed.length() {
-    tail.push(collapsed[m])
-    m = m + 1
-  }
-  station_common::join_strings(tail, "\n")
-}
-
-/// Format the MCP `login` tool output JSON + masked screen + next-step guidance.
-pub fn login_told(
-  login : LoginView,
-  screen : Option[LoginScreen],
-  link : Option[String],
-) -> String {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(login.id)),
-    ("command", base_codec::json_str(station_common::join_strings(login.command, " "))),
-    ("state", base_codec::json_str(login.state.as_str())),
-  ]
-  match login.step {
-    Some(s) => fields.push(("step", base_codec::json_str(s.as_str())))
-    None => ()
-  }
-  if login.waiting {
-    fields.push(("waiting", base_codec::json_bool(true)))
-  }
-  if login.paste {
-    fields.push(("paste", base_codec::json_bool(true)))
-  }
-  match link {
-    Some(l) => fields.push(("link", base_codec::json_str(l)))
-    None => ()
-  }
-  let header = base_codec::json_stringify(base_codec::json_obj(fields))
-  let screen_text = match screen {
-    Some(s) => {
-      let rendered = screen_for_agent(s, login.code)
-      if rendered == "" { "(nothing yet)" } else { rendered }
-    }
-    None => "(nothing yet)"
-  }
-  let active = login.ended_at is None
-  let echo_off = match screen {
-    Some(s) => !s.echo
-    None => false
-  }
-  let next = if !active {
-    match login.state {
-      LoginState::Done => "It finished (its command exited 0)."
-      LoginState::Cancelled => "It was cancelled."
-      _ => {
-        let to = if login.timed_out { " (out of time)" } else { "" }
-        let err = match login.error {
-          Some(e) => ": " + hide_login_secrets(e, login.code)
-          None => "."
-        }
-        "It failed" + to + err
-      }
-    }
-  } else if echo_off && login.waiting {
-    "It asks for a secret (read without echo): do not type it, nothing is sent to such a prompt."
-  } else if login.state == LoginState::Verifying {
-    "What came back is being checked: you get a station notice when it ends."
-  } else if login.paste {
-    "The person's browser step is ready: they open the page and enter what it gives in the login card's field."
-  } else if login.waiting {
-    "It waits on the prompt above: answer it with login {id, input and/or key}."
-  } else {
-    match login.step {
-      Some(LoginStep::Device) | Some(LoginStep::Loopback) | Some(LoginStep::Open) =>
-      "The person's browser step is ready: post the login card and end need_human."
-      _ => "It is still working: look again with login {id}."
-    }
-  }
-  header + "\n\nScreen:\n" + screen_text + "\n\n" + next
 }

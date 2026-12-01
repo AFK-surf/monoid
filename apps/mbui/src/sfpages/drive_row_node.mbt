@@ -490,7 +490,7 @@ fn download_chip_node(parent : @view.View, percent : () -> Int) -> Unit {
   }
   let fill = @motion.NodeWay::new(@signals.untracked(p).to_double())
   parent.box(fn(chip) {
-    @sf.style_node(chip, fn() { chip_box })
+    @sf.style_node(chip, fn() { chip_box.then(@ui.style(min_w=Fixed(download_chip_min_w(chip)))) })
     chip.reacts(p, fn(now) { fill.go_ms(chip, now.to_double(), chip_fill_ms) }, at_start=false)
     chip.box(fn(track) {
       track.over(Is(true)) |> ignore
@@ -540,7 +540,7 @@ let chip_whole : Double = 100.0
 
 ///|
 // kept across runs: a value (no field of it changes)
-let chip_box : @ui.Style = @ui.css("h=S5 radius=Full bg=Neutral justify=JCenter")
+let chip_box : @ui.Style = @ui.css("min_h=S5 radius=Full bg=Neutral justify=JCenter")
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -548,12 +548,21 @@ let chip_track : @ui.Style = @ui.css("row w=Full h=Full radius=Full clip")
 
 
 ///|
-// kept across runs: a value (no field of it changes)
-let chip_words_box : @ui.Style = @ui.css("row px=S2 align=ACenter")
+/// Minimum width of `download_chip_node` at node `v`'s font scale, sized to `"100%"` + horizontal padding so
+/// progress ticks across `0%` -> `5%` -> `50%` -> `100%` never change the chip width or trigger flex relayout.
+fn download_chip_min_w(v : @view.View) -> Double {
+  v.words_redone() |> ignore
+  let size = @sf.node_sp(v, @ui.tree_theme().text_size(Caption).0)
+  @ui.text_advance("100%", size~, weight=600, style=@hostapi.style_tabular).ceil() + 2.0 * @ui.Space::S2.px()
+}
 
 ///|
 // kept across runs: a value (no field of it changes)
-let chip_words : @ui.TextStyle = @ui.text_style(size=Caption, weight=Semibold, color=Fg, wrap=false)
+let chip_words_box : @ui.Style = @ui.css("row px=S2 align=ACenter justify=JCenter")
+
+///|
+// kept across runs: a value (no field of it changes)
+let chip_words : @ui.TextStyle = @ui.text_style(size=Caption, weight=Semibold, color=Fg, wrap=false, tabular=true)
 
 ///|
 /// Over a list, what its columns are (ListHead), in `parent`: each orders it (again: the other way), the one it is in

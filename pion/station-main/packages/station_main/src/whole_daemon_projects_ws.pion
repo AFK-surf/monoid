@@ -184,10 +184,7 @@ fn persist_pending_join_intent(
 ) -> Result[Unit, String] {
   let path = join_pending_journal_path(ctx)
   let parent = nodepath::dirname(ctx.sep, path)
-  match (ctx.cloud.fs.mkdir_p)(parent) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = (ctx.cloud.fs.mkdir_p)(parent)?
   let fields : Array[(String, base_codec::Json)] = [
     ("phase", base_codec::json_str("intent")),
     ("nowSecs", base_codec::json_int64(now_secs)),
@@ -218,10 +215,7 @@ fn persist_pending_join_journal(
 ) -> Result[Unit, String] {
   let path = join_pending_journal_path(ctx)
   let parent = nodepath::dirname(ctx.sep, path)
-  match (ctx.cloud.fs.mkdir_p)(parent) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = (ctx.cloud.fs.mkdir_p)(parent)?
   let fields : Array[(String, base_codec::Json)] = [
     ("phase", base_codec::json_str("redeemed")),
     ("status", base_codec::json_int(status)),
@@ -307,10 +301,7 @@ pub fn finalize_promoted_home_locks_with_fs(
     let old_lock = station_cloud::lock_path(data, sep=sep)
     let staged_lock = station_cloud::joined_lock_path(data, old_home_ws, sep=sep)
     if (fs.exists)(old_lock) && !(fs.exists)(staged_lock) {
-      match (fs.mkdir_p)(nodepath::dirname(sep, staged_lock)) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = (fs.mkdir_p)(nodepath::dirname(sep, staged_lock))?
       match (fs.read_text)(old_lock) {
         Ok(Some(content)) => match (fs.write_private_text)(staged_lock, content) {
           Ok(_) => ()
@@ -321,18 +312,9 @@ pub fn finalize_promoted_home_locks_with_fs(
       }
     }
   }
-  match remove_if_exists(station_cloud::lock_path(data, sep=sep)) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match remove_if_exists(station_cloud::turned_off_path(station_cloud::lock_path(data, sep=sep))) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match remove_if_exists(station_cloud::pending_lock_path(data, sep=sep)) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = remove_if_exists(station_cloud::lock_path(data, sep=sep))?
+  let _ = remove_if_exists(station_cloud::turned_off_path(station_cloud::lock_path(data, sep=sep)))?
+  let _ = remove_if_exists(station_cloud::pending_lock_path(data, sep=sep))?
   match lock_hash {
     Some(h) => {
       (fs.write_private_text)(
@@ -359,7 +341,7 @@ pub fn recover_pending_workspace_join(ctx : DaemonCtx, st : WholeRuntimeState) -
     base_codec::JsonParseResult::Ok(j) => j
     _ => return
   }
-  let phase = match station_common::json_str_field(doc, "phase") { Some(p) => p, None => "redeemed" }
+  let phase = station_common::json_str_field(doc, "phase").unwrap_or("redeemed")
   if phase != "redeemed" {
     // Unredeemed intent left over from a crash/timeout before cloud returned 2xx: leave intact or wait for retry.
     return
@@ -370,7 +352,7 @@ pub fn recover_pending_workspace_join(ctx : DaemonCtx, st : WholeRuntimeState) -
   let lock_hash = station_common::json_str_field(doc, "lockHash")
   let rig_person_hash = station_common::json_str_field(doc, "rigPersonHash")
   let promoted_home = station_common::json_bool_field(doc, "promotedHome") == Some(true)
-  let old_home_ws = match station_common::json_str_field(doc, "oldHome") { Some(s) => s, None => "" }
+  let old_home_ws = station_common::json_str_field(doc, "oldHome").unwrap_or("")
   let state = match station_cloud::read_state(ctx.data, ctx.cloud.fs, sep=ctx.sep) {
     Ok(Some(s)) => s
     _ => return
@@ -767,8 +749,8 @@ pub fn step_durable_join_http_done(
               let mut promoted_home = false
               match base_codec::json_parse(body_text) {
                 base_codec::JsonParseResult::Ok(j) => {
-                  let jws = match station_common::json_str_field(j, "workspace") { Some(s) => s, None => "" }
-                  let nh = match station_common::json_str_field(j, "home") { Some(s) => s, None => "" }
+                  let jws = station_common::json_str_field(j, "workspace").unwrap_or("")
+                  let nh = station_common::json_str_field(j, "home").unwrap_or("")
                   if nh.length() > 0 && nh == jws && jws != tx.prep.state.workspace {
                     promoted_home = true
                   }
@@ -974,10 +956,10 @@ pub fn full_peer_stations_from_json(
   let out : Array[PeerStationTarget] = []
   for i in 0..<peers.length() {
     let p = peers[i]
-    let pid = match station_common::json_str_field(p, "id") { Some(s) => s, None => "" }
-    let pname = match station_common::json_str_field(p, "name") { Some(s) => s, None => "" }
-    let online = match station_common::json_bool_field(p, "online") { Some(false) => false, _ => true }
-    let mode = match station_common::json_str_field(p, "mode") { Some(s) => s, None => "" }
+    let pid = station_common::json_str_field(p, "id").unwrap_or("")
+    let pname = station_common::json_str_field(p, "name").unwrap_or("")
+    let online = station_common::json_bool_field(p, "online").unwrap_or(true)
+    let mode = station_common::json_str_field(p, "mode").unwrap_or("")
     let has_rig = match base_codec::json_get(p, "rig") {
       None | Some(base_codec::Json::Null) => false
       _ => true
@@ -2640,14 +2622,8 @@ pub fn handle_peer_thread_classify_rename(
     Some(s) => s
     None => return Err("rename.from and rename.to must be strings")
   }
-  let from_name = match station_api::normalize_project_name(raw_from) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let to_name = match station_api::normalize_project_name(raw_to) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let from_name = station_api::normalize_project_name(raw_from)?
+  let to_name = station_api::normalize_project_name(raw_to)?
   let action = match station_common::json_str_field(ren, "action") {
     Some("merge") => "merge"
     _ => "rename"
@@ -2972,10 +2948,7 @@ pub fn apply_peer_classify_transition(
   cur_tags : Array[String],
   item : base_codec::Json,
 ) -> Result[(Bool, Option[String], Array[String]), String] {
-  let input = match parse_peer_classify_input(item) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let input = parse_peer_classify_input(item)?
   let cur_tags_json = pw_tags_to_json_opt(cur_tags)
   let next_proj : Option[String] = match input.project {
     Some(p) => Some(p)
@@ -3078,10 +3051,7 @@ pub fn peer_classify_single_with(
   if chat.length() == 0 {
     return Err("chat is required")
   }
-  let input = match parse_peer_classify_input(item) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let input = parse_peer_classify_input(item)?
   match input.project {
     Some(proj) if proj.length() > 0 => {
       if !is_known_project(proj) {
@@ -3090,10 +3060,7 @@ pub fn peer_classify_single_with(
     }
     _ => ()
   }
-  let tid = match resolve_thread(chat) {
-    Ok(id) => id
-    Err(e) => return Err(e)
-  }
+  let tid = resolve_thread(chat)?
   let tx_res = apply_in_tx(tid, fn(cur_proj : Option[String], cur_locked : Bool, cur_tags : Array[String]) -> Result[(Bool, Option[String], Array[String]), String] {
     apply_peer_classify_transition(cur_proj, cur_locked, cur_tags, item)
   })
@@ -3149,10 +3116,7 @@ pub fn peer_classify_single_in_store(
             _ => None
           }
           let cur_tags = pw_parse_tags_json_str(cur_tags_raw)
-          let (changed, next_proj, next_tags) = match transition(cur_proj, cur_locked, cur_tags) {
-            Ok(v) => v
-            Err(e) => return Err(e)
-          }
+          let (changed, next_proj, next_tags) = transition(cur_proj, cur_locked, cur_tags)?
           if changed {
             let next_tags_json = pw_tags_to_json_opt(next_tags)
             let proj_param = match next_proj {

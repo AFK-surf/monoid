@@ -8,13 +8,6 @@ fn map_sql(e : sql_db::SqlError) -> builders_core::StepError {
   builders_core::StepError::Sql(e)
 }
 
-fn is_json_null(j : base_codec::Json) -> Bool {
-  match j {
-    base_codec::Json::Null => true
-    _ => false
-  }
-}
-
 fn json_flag(b : Bool) -> base_codec::Json {
   base_codec::json_num(if b { 1.0 } else { 0.0 })
 }
@@ -24,23 +17,4 @@ fn json_is_one(v : base_codec::Json) -> Bool {
     base_codec::Json::Num(n, _) => n == 1.0
     _ => false
   }
-}
-
-fn join_strings(parts : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<parts.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(parts[i])
-  }
-  sb.to_string()
-}
-
-fn slice_bytes_str(b : Bytes, start : Int, end : Int) -> String {
-  let sb = StringBuilder::new()
-  for i in start..<end {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
 }

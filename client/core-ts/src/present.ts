@@ -363,6 +363,8 @@ export function sessionStatus(s: J): string {
   if (e === "all_done") return "final";
   if (e === "need_help") return "block";
   const outcome = str(turn.outcome);
+  // A capacity pause ends the attempt while the station keeps the session in its queue.
+  if (outcome === "failed" && turn.detail === "other: session_cap") return "queued";
   return outcome === "failed" ? "failed" : outcome === "aborted" ? "aborted" : "unexpected";
 }
 
@@ -1070,12 +1072,27 @@ export function profile(p: J): J {
   o.group = profileGroup(o);
   o.groupTitle = profileGroupTitle(o.group);
   const strs = (list: J[]) => list.filter((m): m is string => typeof m === "string");
-  // What it runs: those named in config.json, then the rest its check found (the station's `models`).
-  const all = strs(arr(o.models) ?? []);
+  // What it runs (`models`) plus those explicitly disabled on this profile (`disabledModels`), so its page lists all
+  // models the profile offers and lets each be toggled on or off independently of other profiles.
+  const enabled = strs(arr(o.models) ?? []);
+  const disabled = strs(arr(o.disabledModels) ?? []);
+  const allSeen = new Set(enabled.map(model.key));
+  const all = [...enabled];
+  for (const m of disabled) {
+    const k = model.key(m);
+    if (m === "" || allSeen.has(k)) continue;
+    allSeen.add(k);
+    all.push(m);
+  }
   const found = new Set(strs(arr(get(o.check, "models")) ?? []).map(model.key));
   const makers: Record<string, J> = {};
   for (const m of all) makers[m] = maker(m);
-  const modelsText = all.length === 0 ? t("core-views.present.profile.no_models") : t("core-views.present.profile.models", { n: all.length });
+  const modelsText =
+    all.length === 0
+      ? t("core-views.present.profile.no_models")
+      : enabled.length === all.length
+        ? t("core-views.present.profile.models", { n: all.length })
+        : t("core-views.present.profile.models_enabled", { enabled: enabled.length, total: all.length });
   const bySeries = series([...all].sort());
   // Named by hand and not listed by its provider: the ones that can be taken off.
   const added = strs(arr(o.named) ?? []).filter((m) => !found.has(model.key(m)));
@@ -1114,6 +1131,7 @@ export function profile(p: J): J {
   o.series = bySeries;
   o.modelsText = modelsText;
   o.available = all;
+  o.disabledModels = disabled;
   o.added = added;
   o.modelsReading = !isObject(o.check) && !decisionOnly && kind !== "service";
   // What it is, in a word (a page's facts): the machine's own login, its provider, else its kind of account.

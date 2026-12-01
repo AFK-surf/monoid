@@ -340,10 +340,6 @@ pub fn I18nState::set_station_lang(self : I18nState, language : Option[String]) 
   self.lang
 }
 
-pub fn I18nState::station_lang(self : I18nState) -> Lang {
-  self.lang
-}
-
 pub fn I18nState::set_station_cloud(self : I18nState, origin : Option[String]) -> Product {
   self.product = match origin {
     Some(o) => if o == "" { stillfail_product() } else { product_of(o) }
@@ -395,10 +391,7 @@ pub fn tr_with_product(
         }
       }
       if is_one {
-        match one_opt {
-          Some(o) => o
-          None => other
-        }
+        one_opt.unwrap_or(other)
       } else {
         other
       }

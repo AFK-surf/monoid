@@ -379,10 +379,7 @@ pub fn prune_stale_job_states(
       Some(text) => {
         match base_codec::json_parse(text) {
           base_codec::JsonParseResult::Ok(j) => {
-            let state_s = match base_codec::json_get(j, "state") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            }
+            let state_s = station_common::json_str_field(j, "state").unwrap_or("")
             if state_s == "queued" || state_s == "running" || state_s == "stopping" {
               false
             } else {
@@ -523,10 +520,7 @@ pub fn Upkeep::step_dedicated_caches(
     self.dedicated_cursor = None
     return None
   }
-  let cur = match self.dedicated_cursor {
-    Some(c) => c
-    None => return None
-  }
+  let cur = self.dedicated_cursor?
   match step_dedicated_mbc_cursor(
     self.fs,
     self.data_dir,
@@ -675,22 +669,16 @@ pub fn Upkeep::step_upkeep(
     }
     if cur.phase == 0 {
       // Phase 0: log rotation + WAL checkpoint + callbacks
-      cur.station_log_rotated = match rotate_in_place(
+      cur.station_log_rotated = rotate_in_place(
         self.fs,
         nodepath::join(self.fs.sep, [self.data_dir, "stillfail.log"]),
         STATION_LOG_CAP,
-      ) {
-        Ok(v) => v
-        Err(_) => false
-      }
-      cur.update_log_rotated = match rotate_in_place(
+      ).unwrap_or(false)
+      cur.update_log_rotated = rotate_in_place(
         self.fs,
         nodepath::join(self.fs.sep, [self.data_dir, "run", "update.log"]),
         UPDATE_LOG_CAP,
-      ) {
-        Ok(v) => v
-        Err(_) => false
-      }
+      ).unwrap_or(false)
       match cur.hooks.on_runners {
         Some(f) => f(cur.now_ms)
         None => ()

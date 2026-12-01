@@ -1,3 +1,4 @@
+import "station_common"
 // Unit tests for bridge runtime drivers (`cursor`, `copilot`, `dsh`, `pi` wire encoders,
 // SDK/token helpers, and open-error classification).
 
@@ -137,19 +138,19 @@ test "bridge: cursor launch spec, env scrubbing, auth key, and wire frames" {
     }
   }
   let open_frame = encode_cursor_open(setup)
-  b2b_true(str_contains(open_frame, "\"id\":\"open\""), "cursor open id")
-  b2b_true(str_contains(open_frame, "\"op\":\"open\""), "cursor open op")
-  b2b_true(str_contains(open_frame, "\"model\":\"model-x\""), "cursor open model")
-  b2b_true(str_contains(open_frame, "\"mcpUrl\":\"http://127.0.0.1:41999/mcp\""), "cursor open mcpUrl")
+  b2b_true(station_common::str_contains(open_frame, "\"id\":\"open\""), "cursor open id")
+  b2b_true(station_common::str_contains(open_frame, "\"op\":\"open\""), "cursor open op")
+  b2b_true(station_common::str_contains(open_frame, "\"model\":\"model-x\""), "cursor open model")
+  b2b_true(station_common::str_contains(open_frame, "\"mcpUrl\":\"http://127.0.0.1:41999/mcp\""), "cursor open mcpUrl")
   let prompt_frame = encode_cursor_prompt(3, "hello cursor", Some("claude-4.5-sonnet"))
-  b2b_true(str_contains(prompt_frame, "\"id\":\"prompt:3\""), "cursor prompt id")
-  b2b_true(str_contains(prompt_frame, "\"op\":\"prompt\""), "cursor prompt op")
-  b2b_true(str_contains(prompt_frame, "\"model\":\"claude-4.5-sonnet\""), "cursor prompt model")
-  b2b_true(!str_contains(prompt_frame, "\"type\":\"user\""), "cursor prompt not claude")
+  b2b_true(station_common::str_contains(prompt_frame, "\"id\":\"prompt:3\""), "cursor prompt id")
+  b2b_true(station_common::str_contains(prompt_frame, "\"op\":\"prompt\""), "cursor prompt op")
+  b2b_true(station_common::str_contains(prompt_frame, "\"model\":\"claude-4.5-sonnet\""), "cursor prompt model")
+  b2b_true(!station_common::str_contains(prompt_frame, "\"type\":\"user\""), "cursor prompt not claude")
   let steer_frame = encode_cursor_steer(4, "actually wait")
-  b2b_true(str_contains(steer_frame, "\"op\":\"steer\""), "cursor steer op")
+  b2b_true(station_common::str_contains(steer_frame, "\"op\":\"steer\""), "cursor steer op")
   let cancel_frame = encode_cursor_cancel(5)
-  b2b_true(str_contains(cancel_frame, "\"op\":\"cancel\""), "cursor cancel op")
+  b2b_true(station_common::str_contains(cancel_frame, "\"op\":\"cancel\""), "cursor cancel op")
   b2b_eq_opt_str(parse_cursor_auth_key("{\"apiKey\":\"k123\"}"), Some("k123"), "parse auth key")
   b2b_eq_opt_str(parse_cursor_auth_key("{\"apiKey\":\"\"}"), None, "empty auth key")
   b2b_eq_opt_str(parse_cursor_auth_key("not json"), None, "invalid auth key json")
@@ -182,8 +183,8 @@ test "bridge: copilot launch spec, token precedence, borrowed scrubbing, and wir
   b2b_eq_opt_str(resolve_copilot_token(p_file, None), None, "no token")
 
   let compact = encode_copilot_compact("compact:7")
-  b2b_true(str_contains(compact, "\"id\":\"compact:7\""), "copilot compact id")
-  b2b_true(str_contains(compact, "\"op\":\"compact\""), "copilot compact op")
+  b2b_true(station_common::str_contains(compact, "\"id\":\"compact:7\""), "copilot compact id")
+  b2b_true(station_common::str_contains(compact, "\"op\":\"compact\""), "copilot compact op")
 }
 
 test "bridge: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and wire frames" {
@@ -218,11 +219,11 @@ test "bridge: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and
       ""
     }
   }
-  b2b_true(str_contains(yaml, "!!js \"'Bearer ' + process.env.STILLFAIL_MCP_TOKEN\""), "dsh !!js token header")
-  b2b_true(str_contains(yaml, "\"reasoning\":\"high\""), "dsh reasoning")
-  b2b_true(str_contains(yaml, "\"reasoningEfforts\""), "dsh reasoningEfforts")
-  b2b_true(str_contains(yaml, "\"supportsDeveloperRole\":false"), "dsh compat")
-  b2b_true(!str_contains(yaml, "{{rules}}"), "dsh breaks {{")
+  b2b_true(station_common::str_contains(yaml, "!!js \"'Bearer ' + process.env.STILLFAIL_MCP_TOKEN\""), "dsh !!js token header")
+  b2b_true(station_common::str_contains(yaml, "\"reasoning\":\"high\""), "dsh reasoning")
+  b2b_true(station_common::str_contains(yaml, "\"reasoningEfforts\""), "dsh reasoningEfforts")
+  b2b_true(station_common::str_contains(yaml, "\"supportsDeveloperRole\":false"), "dsh compat")
+  b2b_true(!station_common::str_contains(yaml, "{{rules}}"), "dsh breaks {{")
   let setup = match spec_pi.setup_json {
     Some(s) => s
     None => {
@@ -231,11 +232,11 @@ test "bridge: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and
     }
   }
   let open_frame = encode_dsh_open(setup)
-  b2b_true(str_contains(open_frame, "\"op\":\"open\""), "dsh open op")
-  b2b_true(str_contains(open_frame, "\"provider\":\"stillfail\""), "dsh open provider")
-  b2b_true(str_contains(open_frame, "\"model\":\"claude-sonnet-4\""), "dsh open model")
-  b2b_true(str_contains(open_frame, "\"effort\":\"high\""), "dsh open effort")
-  b2b_true(str_contains(open_frame, "\"resume\":\"sess-dsh-1\""), "dsh open resume")
+  b2b_true(station_common::str_contains(open_frame, "\"op\":\"open\""), "dsh open op")
+  b2b_true(station_common::str_contains(open_frame, "\"provider\":\"stillfail\""), "dsh open provider")
+  b2b_true(station_common::str_contains(open_frame, "\"model\":\"claude-sonnet-4\""), "dsh open model")
+  b2b_true(station_common::str_contains(open_frame, "\"effort\":\"high\""), "dsh open effort")
+  b2b_true(station_common::str_contains(open_frame, "\"resume\":\"sess-dsh-1\""), "dsh open resume")
 
   // DeepSeek official route effort mapping (medium -> high)
   let prof_ds = Profile::{
@@ -259,8 +260,8 @@ test "bridge: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and
       ""
     }
   }
-  b2b_true(str_contains(yaml_ds, "\"reasoningEffort\":\"high\""), "dsh deepseek effort")
-  b2b_true(str_contains(yaml_ds, "\"deepseek-reasoner\""), "dsh deepseek model")
+  b2b_true(station_common::str_contains(yaml_ds, "\"reasoningEffort\":\"high\""), "dsh deepseek effort")
+  b2b_true(station_common::str_contains(yaml_ds, "\"deepseek-reasoner\""), "dsh deepseek model")
 }
 
 test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire frames" {
@@ -280,11 +281,11 @@ test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire fr
     }
   }
   b2b_eq_str(spec.program, "pi", "pi program")
-  b2b_true(arr_contains_str(spec.args, "--mode"), "pi --mode")
-  b2b_true(arr_contains_str(spec.args, "rpc"), "pi rpc")
-  b2b_true(arr_contains_str(spec.args, "--thinking"), "pi --thinking")
-  b2b_true(arr_contains_str(spec.args, "xhigh"), "pi xhigh")
-  b2b_true(arr_contains_str(spec.args, "stillfail/claude-sonnet-4"), "pi stillfail/model")
+  b2b_true(station_common::str_array_contains(spec.args, "--mode"), "pi --mode")
+  b2b_true(station_common::str_array_contains(spec.args, "rpc"), "pi rpc")
+  b2b_true(station_common::str_array_contains(spec.args, "--thinking"), "pi --thinking")
+  b2b_true(station_common::str_array_contains(spec.args, "xhigh"), "pi xhigh")
+  b2b_true(station_common::str_array_contains(spec.args, "stillfail/claude-sonnet-4"), "pi stillfail/model")
   b2b_eq_opt_str(env_get(spec.env, "PI_CODING_AGENT_DIR"), Some("/data/homes/p4/pi"), "PI_CODING_AGENT_DIR")
   b2b_eq_opt_str(env_get(spec.env, "PI_TELEMETRY"), Some("0"), "PI_TELEMETRY")
   b2b_eq_opt_str(env_get(spec.env, "PI_SKIP_VERSION_CHECK"), Some("1"), "PI_SKIP_VERSION_CHECK")
@@ -295,8 +296,8 @@ test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire fr
       ""
     }
   }
-  b2b_true(str_contains(setup, "\"input\":[\"text\",\"image\"]"), "pi input modalities")
-  b2b_true(str_contains(setup, "\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}"), "pi zero cost")
+  b2b_true(station_common::str_contains(setup, "\"input\":[\"text\",\"image\"]"), "pi input modalities")
+  b2b_true(station_common::str_contains(setup, "\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}"), "pi zero cost")
   let meta = match spec.opening_meta_json {
     Some(m) => m
     None => {
@@ -304,20 +305,20 @@ test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire fr
       ""
     }
   }
-  b2b_true(str_contains(meta, "\"sessionId\""), "pi meta sessionId")
-  b2b_true(str_contains(meta, "\"instructionsFile\""), "pi meta instructionsFile")
+  b2b_true(station_common::str_contains(meta, "\"sessionId\""), "pi meta sessionId")
+  b2b_true(station_common::str_contains(meta, "\"instructionsFile\""), "pi meta instructionsFile")
 
   let open_frame = encode_pi_open()
-  b2b_true(str_contains(open_frame, "\"id\":\"open\""), "pi open id")
-  b2b_true(str_contains(open_frame, "\"type\":\"get_state\""), "pi get_state")
+  b2b_true(station_common::str_contains(open_frame, "\"id\":\"open\""), "pi open id")
+  b2b_true(station_common::str_contains(open_frame, "\"type\":\"get_state\""), "pi get_state")
   let prompt_frame = encode_pi_prompt(1, "hello pi")
-  b2b_true(str_contains(prompt_frame, "\"type\":\"prompt\""), "pi prompt type")
-  b2b_true(str_contains(prompt_frame, "\"message\":\"hello pi\""), "pi prompt message")
+  b2b_true(station_common::str_contains(prompt_frame, "\"type\":\"prompt\""), "pi prompt type")
+  b2b_true(station_common::str_contains(prompt_frame, "\"message\":\"hello pi\""), "pi prompt message")
   let steer_frame = encode_pi_steer(2, "pivot")
-  b2b_true(str_contains(steer_frame, "\"type\":\"steer\""), "pi steer type")
-  b2b_true(str_contains(steer_frame, "\"message\":\"pivot\""), "pi steer message")
+  b2b_true(station_common::str_contains(steer_frame, "\"type\":\"steer\""), "pi steer type")
+  b2b_true(station_common::str_contains(steer_frame, "\"message\":\"pivot\""), "pi steer message")
   let cancel_frame = encode_pi_cancel(3)
-  b2b_true(str_contains(cancel_frame, "\"type\":\"abort\""), "pi abort")
+  b2b_true(station_common::str_contains(cancel_frame, "\"type\":\"abort\""), "pi abort")
 }
 
 test "bridge: dsh/pi contextWindow & maxTokens and non-session open errors" {
@@ -346,8 +347,8 @@ test "bridge: dsh/pi contextWindow & maxTokens and non-session open errors" {
     Some(y) => y
     None => ""
   }
-  b2b_true(str_contains(yaml_dsh, "\"contextWindow\":1000000"), "dsh contextWindow")
-  b2b_true(str_contains(yaml_dsh, "\"maxTokens\":64000"), "dsh maxTokens")
+  b2b_true(station_common::str_contains(yaml_dsh, "\"contextWindow\":1000000"), "dsh contextWindow")
+  b2b_true(station_common::str_contains(yaml_dsh, "\"maxTokens\":64000"), "dsh maxTokens")
 
   let base_pi = make_b2b_opts(RuntimeKind::Pi, "/data/homes/p6")
   let opts_pi = OpenOptions::{
@@ -368,8 +369,8 @@ test "bridge: dsh/pi contextWindow & maxTokens and non-session open errors" {
     Some(s) => s
     None => ""
   }
-  b2b_true(str_contains(setup_pi, "\"contextWindow\":200000"), "pi contextWindow")
-  b2b_true(str_contains(setup_pi, "\"maxTokens\":32000"), "pi maxTokens")
+  b2b_true(station_common::str_contains(setup_pi, "\"contextWindow\":200000"), "pi contextWindow")
+  b2b_true(station_common::str_contains(setup_pi, "\"maxTokens\":32000"), "pi maxTokens")
 
   b2b_eq_bool(is_non_session_open_error("auth: 401 unauthorized"), true, "auth is non-session")
   b2b_eq_bool(is_non_session_open_error("network: ECONNRESET"), true, "network is non-session")
@@ -379,4 +380,10 @@ test "bridge: dsh/pi contextWindow & maxTokens and non-session open errors" {
   b2b_eq_bool(is_non_session_open_error("Cursor's SDK did not open the agent in time"), true, "open timeout is non-session")
   b2b_eq_bool(is_non_session_open_error("no Cursor session old-123"), false, "missing session is session error")
   b2b_eq_bool(is_non_session_open_error("other: resumed on deepseek-official/v3, not stillfail/claude"), false, "model mismatch is session error")
+
+  let cl_posix = claude_instructions_file_path("/data/homes/cl", "chat:c-1", "/")
+  let cl_win = claude_instructions_file_path("C:\\data\\homes\\cl", "chat:c-1", "\\")
+  b2b_true(station_common::str_has_prefix(cl_posix, "/data/homes/cl/stillfail/") && station_common::str_has_suffix(cl_posix, ".md"), "claude instructions path posix")
+  b2b_true(station_common::str_has_prefix(cl_win, "C:\\data\\homes\\cl\\stillfail\\") && station_common::str_has_suffix(cl_win, ".md"), "claude instructions path win")
+  b2b_eq_str(cl_posix, claude_instructions_file_path("/data/homes/cl", "chat:c-1", "/"), "claude instructions path deterministic")
 }

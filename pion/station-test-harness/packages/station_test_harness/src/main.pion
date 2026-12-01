@@ -1,9 +1,14 @@
 // Standalone native SQLite & OS-disk regression test harness for `pion/station-main`.
 // Never shipped in release bundles; built and run in CI and local verification.
 
+import "base_codec"
 import "host_shim"
 import "nodepath"
+import "sql_db"
+import "station_jobs"
+import "station_screens"
 import "station_sys"
+import "station_whole"
 
 fn tmp_root() -> String {
   let t = station_sys::tmpdir()
@@ -49,12 +54,24 @@ fn run_vault_suite() -> Result[Unit, String] {
     Err(e) => return Err("vault store: " + e)
     Ok(_) => ()
   }
+  match run_vault_routes_sqlite_selftest() {
+    Err(e) => return Err("vault routes: " + e)
+    Ok(_) => ()
+  }
   match run_vault_decisions_sqlite_selftest() {
     Err(e) => return Err("vault decisions: " + e)
     Ok(_) => ()
   }
   match run_vault_daemon_e2e_selftest() {
     Err(e) => return Err("vault daemon e2e: " + e)
+    Ok(_) => ()
+  }
+  match run_vault_uses_index_sqlite_selftest() {
+    Err(e) => return Err("vault uses index: " + e)
+    Ok(_) => ()
+  }
+  match run_vault_uses_upgrade_and_triggers_sqlite_selftest() {
+    Err(e) => return Err("vault uses upgrade/triggers: " + e)
     Ok(_) => ()
   }
   match run_vault_mcp_sqlite_selftest() {
@@ -96,9 +113,73 @@ fn run_sessions_host_suite() -> Result[Unit, String] {
   smoke_sessions_host_notice_sqlite()
 }
 
+fn smoke_token_fallback_sqlite() -> Result[Unit, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let dir = nodepath::join(sep, [tmp_root(), "sf-harness-tok-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()])
+  let _ = station_sys::mkdir_p(dir)
+  let ws_store = station_whole::WholeStore::new_pre_handover_with_sep(dir, sep)
+  match ws_store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Err(e) => {
+      remove_tree(dir, 0)
+      return Err("open_primary failed: " + e)
+    }
+    Ok(_) => ()
+  }
+  let st_db = match ws_store.require_open() {
+    Ok(s) => s
+    Err(e) => {
+      ws_store.close()
+      remove_tree(dir, 0)
+      return Err(e)
+    }
+  }
+  let ins_ok = st_db.db.run(
+    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?1, 'chat', 'chat', 'Late', 'u1', 'codex', 'p1', '/tmp/w', ?2, 1000, 1000, 'w1')",
+    [base_codec::json_str("chat:c-late"), base_codec::json_str("tok-late-active-123456")],
+  )
+  let ins_arch = st_db.db.run(
+    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, workspace, token, created_at, last_active_at, archived_at, ws) VALUES (?1, 'chat', 'chat', 'Arch', 'u1', 'claude', 'p1', '/tmp/w2', ?2, 1000, 1000, 2000, 'w1')",
+    [base_codec::json_str("chat:c-arch"), base_codec::json_str("tok-archived-999999")],
+  )
+  match (ins_ok, ins_arch) {
+    (Ok(_), Ok(_)) => ()
+    _ => {
+      ws_store.close()
+      remove_tree(dir, 0)
+      return Err("insert test sessions failed")
+    }
+  }
+  let agents = station_whole::WholeAgents::new(station_whole::WholeAgentsConfig::{
+    data_dir: dir,
+    assets_dir: dir,
+    runner_bin: "/usr/bin/true",
+    mcp_port: 0,
+    home_ws: "w1",
+  })
+  let res : Result[Unit, String] = match agents.resolve_token_ct_in_store(ws_store, "tok-late-active-123456") {
+    Some(k) if k == "chat:c-late" => match (
+      agents.resolve_token_ct("tok-late-active-123456"),
+      agents.resolve_token_ct_in_store(ws_store, "tok-unknown-000"),
+      agents.resolve_token_ct_in_store(ws_store, "revoked:chat:c-late"),
+      agents.resolve_token_ct_in_store(ws_store, "tok-archived-999999"),
+    ) {
+      (Some("chat:c-late"), None, None, None) => Ok(())
+      _ => Err("token fallback cache/miss/revoked/archived assertion failed")
+    }
+    _ => Err("resolve_token_ct_in_store did not find late SQLite session")
+  }
+  ws_store.close()
+  remove_tree(dir, 0)
+  res
+}
+
 fn run_daemon_sqlite_suite() -> Result[Unit, String] {
   match smoke_envelope_deferred_files_sqlite() {
     Err(e) => return Err("envelope: " + e)
+    Ok(_) => ()
+  }
+  match smoke_token_fallback_sqlite() {
+    Err(e) => return Err("token_fallback: " + e)
     Ok(_) => ()
   }
   match smoke_mesh_directory_sqlite() {

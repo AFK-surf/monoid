@@ -1,3 +1,4 @@
+import "station_common"
 // Wave B3b (P0-G9 + connects): Daemon-level Comma protocol, full cross-station
 // `connect.call` actions, and `comma/tools/1` + `stillfail/mesh-enrollment/1` ALPN dispatch.
 
@@ -13,10 +14,7 @@ import "station_tools"
 import "station_whole"
 
 fn wdc_str(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  station_common::json_str_field(j, key).unwrap_or("")
 }
 
 fn wdc_opt_str(j : base_codec::Json, key : String) -> Option[String] {
@@ -709,76 +707,6 @@ pub fn build_connect_call_post_with_files_request(
   )
 }
 
-pub fn build_connect_call_edit_request(
-  ws : String,
-  raw_id : String,
-  raw_origin : String,
-  ch : String,
-  tts : String,
-  ts : String,
-  message : String,
-) -> base_codec::Json {
-  build_connect_call_request(
-    ws,
-    raw_id,
-    raw_origin,
-    "edit",
-    [
-      base_codec::json_obj([("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))]),
-      base_codec::json_str(ts),
-      base_codec::json_str(message),
-    ],
-  )
-}
-
-pub fn build_connect_call_card_ended_request(
-  ws : String,
-  raw_id : String,
-  raw_origin : String,
-  ch : String,
-  tts : String,
-  ts : String,
-  text : String,
-  card : base_codec::Json,
-  end_obj : base_codec::Json,
-) -> base_codec::Json {
-  build_connect_call_request(
-    ws,
-    raw_id,
-    raw_origin,
-    "cardEnded",
-    [
-      base_codec::json_obj([("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))]),
-      base_codec::json_str(ts),
-      base_codec::json_str(text),
-      card,
-      end_obj,
-    ],
-  )
-}
-
-pub fn build_connect_call_download_request(
-  ws : String,
-  raw_id : String,
-  raw_origin : String,
-  file : base_codec::Json,
-) -> base_codec::Json {
-  base_codec::json_obj([
-    ("method", base_codec::json_str("connect.call")),
-    ("workspace", base_codec::json_str(ws)),
-    (
-      "connect",
-      base_codec::json_obj([
-        ("id", base_codec::json_str(raw_id)),
-        ("origin", base_codec::json_str(raw_origin)),
-      ]),
-    ),
-    ("op", base_codec::json_str("download")),
-    ("args", base_codec::json_arr([file])),
-    ("whole", base_codec::json_bool(true)),
-  ])
-}
-
 fn wdc_purge_upload_dir(root : String, sep : String) -> Unit {
   match station_sys::read_dir(root) {
     None => ()
@@ -912,10 +840,7 @@ pub fn handle_connect_call_full(
           if att_arr.length() > 20 {
             return Err("too many attachments")
           }
-          let real_root = match station_sys::realpath(uploads_root) {
-            Some(r) => r
-            None => uploads_root
-          }
+          let real_root = station_sys::realpath(uploads_root).unwrap_or(uploads_root)
           for i in 0..<att_arr.length() {
             let a = att_arr[i]
             let apath = wdc_str(a, "path")
@@ -1234,120 +1159,21 @@ fn wdc_tools_err(code : String, msg : String) -> base_codec::Json {
   ])
 }
 
-/// Reads `tools.access` from config JSON (1:1 with `station/src/device/tools.ts:27-30`).
-/// Defaults to `"off"` when unset or unrecognized.
-pub fn comma_tools_access_of(cfg_raw : base_codec::Json) -> String {
-  match base_codec::json_get(cfg_raw, "tools") {
-    Some(tools_obj) => {
-      let said = wdc_str(tools_obj, "access")
-      if said == "off" || said == "read" || said == "full" {
-        said
-      } else {
-        "off"
-      }
-    }
-    None => "off"
-  }
-}
-
-/// Known `comma/tools/1` device tool ops (1:1 with `station/src/device/tools.ts:36-40`).
-pub fn comma_tools_op_known(op : String) -> Bool {
-  op == "exec"
-  || op == "fs.read"
-  || op == "fs.write"
-  || op == "fs.list"
-  || op == "fs.stat"
-  || op == "process.start"
-  || op == "process.write"
-  || op == "process.tail"
-  || op == "process.stop"
-  || op == "process.list"
-  || op == "runtime.probe"
-  || op == "session.start"
-  || op == "session.say"
-  || op == "session.status"
-}
-
-/// Checks whether `op` is permitted under `access` (1:1 with `station/src/device/tools.ts:34-44`).
-pub fn comma_tools_op_permitted(access : String, op : String) -> Bool {
-  if access == "full" {
-    return true
-  }
-  if access == "read" {
-    return op == "fs.read"
-    || op == "fs.list"
-    || op == "fs.stat"
-    || op == "runtime.probe"
-    || op == "process.list"
-    || op == "process.tail"
-    || op == "session.status"
-  }
-  false
-}
-
 /// Validates `comma/tools/1` (`TOOLS_ALPN`) admission (gateway key, not removed, valid op,
-/// workspace match, `tools.access` policy).
+/// workspace match, `tools.access` policy) via shared `validate_device_tools_admission`.
 pub fn validate_tools_alpn_admission(
   cloud : station_cloud::CloudStore,
   cfg_raw : base_codec::Json,
   remote_id : String,
   line : String,
 ) -> Result[(String, String, base_codec::Json), base_codec::Json] {
-  let cs = match cloud.state {
-    Some(s) => s
-    None => return Err(wdc_tools_err("forbidden", "this station takes no device tools"))
-  }
-  if cloud.removed() {
-    return Err(wdc_tools_err("forbidden", "station removed"))
-  }
-  let mut is_gateway = false
-  match cs.gateway_keys {
-    Some(gws) => {
-      for i in 0..<gws.length() {
-        if gws[i] == remote_id {
-          is_gateway = true
-          break
-        }
-      }
-    }
-    None => ()
-  }
-  if !is_gateway {
-    return Err(wdc_tools_err("forbidden", "not a gateway of this station's control plane"))
-  }
   let head = match base_codec::json_parse(line) {
     base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(e) => return Err(wdc_tools_err("invalid_request", "invalid json: " + e))
-  }
-  let op = wdc_str(head, "op")
-  if op.length() == 0 {
-    return Err(wdc_tools_err("invalid_request", "a request names its op"))
-  }
-  let ctx_obj = match base_codec::json_get(head, "context") {
-    Some(c) => c
-    None => base_codec::json_obj([])
-  }
-  let req_ws = wdc_str(ctx_obj, "workspace")
-  if req_ws != cs.workspace || req_ws.length() == 0 {
-    return Err(wdc_tools_err("forbidden", "the request is for another workspace than this station's"))
-  }
-  if !comma_tools_op_known(op) {
-    return Err(wdc_tools_err("unknown_op", "unknown op " + op))
-  }
-  let access = comma_tools_access_of(cfg_raw)
-  if !comma_tools_op_permitted(access, op) {
-    let msg = if access == "off" {
-      "device tools are turned off on this station"
-    } else {
-      op + " needs full access; this station allows " + access
+    base_codec::JsonParseResult::Err(e) => {
+      return Err(wdc_tools_err("invalid_request", "invalid json: " + e))
     }
-    return Err(wdc_tools_err("forbidden", msg))
   }
-  let args = match base_codec::json_get(head, "args") {
-    Some(a) => a
-    None => base_codec::json_obj([])
-  }
-  Ok((op, req_ws, args))
+  validate_device_tools_admission(cloud, cfg_raw, head, Some(remote_id))
 }
 
 /// Pure, testable `comma/tools/1` (`TOOLS_ALPN`) request handler (1:1 with `station/src/mesh/tools.ts`).
@@ -1357,10 +1183,18 @@ pub fn handle_tools_alpn_request(
   cfg_raw : base_codec::Json,
   remote_id : String,
   line : String,
+  device_tools : Option[DeviceTools] = None,
 ) -> base_codec::Json {
   let (op, req_ws, args) = match validate_tools_alpn_admission(cloud, cfg_raw, remote_id, line) {
     Ok(v) => v
     Err(err_j) => return err_j
+  }
+  match device_tools {
+    Some(dt) => match dt.dispatch_process_op(op, args) {
+      Some(resp) => return resp
+      None => ()
+    }
+    None => ()
   }
   if op == "session.status" {
     let thread_raw = wdc_str(args, "thread")
@@ -1474,7 +1308,14 @@ pub fn handle_daemon_alpn_line_rpc(
   is_front : Bool,
 ) -> Unit {
   let reply_j = if alpn == station_mesh::TOOLS_ALPN {
-    handle_tools_alpn_request(ctx.cloud, st.core, live_config_raw(st.core, ctx.cfg_raw), remote_id, line)
+    handle_tools_alpn_request(
+      ctx.cloud,
+      st.core,
+      live_config_raw(st.core, ctx.cfg_raw),
+      remote_id,
+      line,
+      device_tools=Some(ctx.device_tools),
+    )
   } else if alpn == station_mesh::ENROLLMENT_ALPN {
     handle_enrollment_alpn_request(ctx.cloud, remote_id, line, host_shim::wall_ms())
   } else {
@@ -1579,10 +1420,7 @@ pub fn dispatch_remote_external_post_deferred(
         match post_res {
           Ok(base_codec::Json::Str(ts_s)) => send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
           Ok(j) => {
-            let ts_s = match base_codec::json_get(j, "ts") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            }
+            let ts_s = station_common::json_str_field(j, "ts").unwrap_or("")
             send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
           }
           Err(e) => send_deferred_reply(Err("remote connect.call post failed: " + e))
@@ -1633,10 +1471,7 @@ pub fn dispatch_remote_external_post_deferred(
             send_deferred_reply(Err("remote connect.call upload failed for " + fname + ": " + err_msg))
           }
           Ok(up_j) => {
-            let spath = match base_codec::json_get(up_j, "path") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            }
+            let spath = station_common::json_str_field(up_j, "path").unwrap_or("")
             if spath.length() == 0 {
               upload_failed[0] = true
               for ci in 0..<ask_ids.length() {

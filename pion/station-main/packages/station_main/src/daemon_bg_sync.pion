@@ -1,0 +1,792 @@
+// OS process/event glue for shared device tools (`station_devices::*`) and background control-plane
+// sync (model catalog `/v1/models` -> `ModelCatalogStore` + `model-catalog.json`, release feed
+// `/releases/station*.json` -> Ed25519 verify + `UpdatesState`).
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "nodepath"
+import "station_cloud"
+import "station_cli"
+import "station_common"
+import "station_devices"
+import "station_drivers"
+import "station_http"
+import "station_ops"
+import "station_sys"
+import "station_whole"
+
+let BG_TOK_CATALOG_FETCH : Int = 4901
+let BG_TOK_RELEASE_FETCH : Int = 4902
+
+/// Cap on `model-catalog.json` response size aligned with Node `station/src/models/module.ts` (16 MiB).
+let MODEL_CATALOG_MAX_BYTES : Int = 16777216
+
+pub struct KeptDeviceProc {
+  pub id : String
+  pub command : String
+  pub ev_id : Int64
+  pub child : station_sys::ChildProcess
+  pub started_at_ms : Int64
+  pub buf : station_devices::DeviceProcBuf
+  pub mut exited : Bool
+  pub mut exit_code : Option[Int]
+  pub mut closed : Bool
+}
+
+pub struct DeviceTools {
+  pub data_dir : String
+  pub sep : String
+  pub home_dir : String
+  pub procs : Map[String, KeptDeviceProc]
+  pub by_ev : Map[Int64, String]
+  pub mut next_id : Int64
+}
+
+pub fn DeviceTools::new(data_dir : String, sep : String = "/", home_dir : String = "") -> DeviceTools {
+  let home = if home_dir.length() > 0 { home_dir } else { station_sys::homedir() }
+  DeviceTools::{
+    data_dir: data_dir,
+    sep: sep,
+    home_dir: home,
+    procs: Map::new(),
+    by_ev: Map::new(),
+    next_id: 1L,
+  }
+}
+
+/// Shared admission wrapper delegating pure policy checks to `station_devices::validate_device_tools_admission_raw`.
+pub fn validate_device_tools_admission(
+  cloud : station_cloud::CloudStore,
+  cfg_raw : base_codec::Json,
+  head : base_codec::Json,
+  remote_id_opt : Option[String],
+) -> Result[(String, String, base_codec::Json), base_codec::Json] {
+  let (has_cloud, home_ws, gws) = match cloud.state {
+    Some(cs) => (true, cs.workspace, cs.gateway_keys.unwrap_or([]))
+    None => (false, "", [])
+  }
+  station_devices::validate_device_tools_admission_raw(
+    has_cloud,
+    cloud.removed(),
+    home_ws,
+    gws,
+    cfg_raw,
+    head,
+    remote_id_opt,
+  )
+}
+
+fn dt_resolve_real(path : String) -> String {
+  station_sys::realpath_err(path).unwrap_or(path)
+}
+
+/// Returns true iff `asked` (or its resolved realpath) falls inside any protected root.
+pub fn device_tool_path_protected(
+  asked : String,
+  data_dir : String,
+  home_dir : String,
+  sep : String,
+) -> Bool {
+  if station_devices::device_tool_path_protected_pure(asked, data_dir, home_dir, sep) {
+    return true
+  }
+  let found = dt_resolve_real(asked)
+  let real_data = if data_dir.length() > 0 { dt_resolve_real(data_dir) } else { "" }
+  let real_home = if home_dir.length() > 0 { dt_resolve_real(home_dir) } else { "" }
+  station_devices::device_tool_path_protected_pure(found, real_data, real_home, sep) ||
+  station_devices::device_tool_path_protected_pure(asked, real_data, real_home, sep) ||
+  station_devices::device_tool_path_protected_pure(found, data_dir, home_dir, sep)
+}
+
+pub fn DeviceTools::on_sys_event(
+  self : DeviceTools,
+  ev_id : Int64,
+  sev : station_sys::SysEvent,
+) -> Bool {
+  match self.by_ev.get(ev_id) {
+    None => false
+    Some(pid_str) => {
+      match self.procs.get(pid_str) {
+        Some(p) => match sev {
+          station_sys::SysEvent::ProcStdout(chunk) => p.buf.take_chunk(chunk)
+          station_sys::SysEvent::ProcStderr(chunk) => p.buf.take_chunk(chunk)
+          station_sys::SysEvent::ProcExit(es) => {
+            p.exited = true
+            p.exit_code = Some(es.code)
+            if !p.closed {
+              let _ = p.child.close()
+              p.closed = true
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+      true
+    }
+  }
+}
+
+pub fn DeviceTools::stop_all(self : DeviceTools) -> Unit {
+  let ks = self.procs.keys()
+  for i in 0..<ks.length() {
+    match self.procs.get(ks[i]) {
+      Some(p) => {
+        if !p.exited {
+          let _ = p.child.kill(station_sys::SIG_KILL, true)
+          p.exited = true
+        }
+        if !p.closed {
+          let _ = p.child.close()
+          p.closed = true
+        }
+      }
+      None => ()
+    }
+  }
+  self.procs.clear()
+  self.by_ev.clear()
+}
+
+fn dt_build_spawn_env(args : base_codec::Json) -> Result[Option[Array[String]], base_codec::Json] {
+  match station_devices::dt_parse_env_entries(args) {
+    Err(e) => Err(e)
+    Ok(None) => Ok(None)
+    Ok(Some(extra)) => {
+      let env_list : Array[String] = []
+      let base_env = station_sys::env_all()
+      for i in 0..<base_env.length() {
+        env_list.push(base_env[i])
+      }
+      for i in 0..<extra.length() {
+        let (k, v) = extra[i]
+        env_list.push(k + "=" + v)
+      }
+      Ok(Some(env_list))
+    }
+  }
+}
+
+/// Dispatch an already-admitted `process.*` device tool op.
+pub fn DeviceTools::dispatch_process_op(
+  self : DeviceTools,
+  op : String,
+  args : base_codec::Json,
+) -> Option[base_codec::Json] {
+  if op == "process.list" {
+    let items : Array[base_codec::Json] = []
+    let ks = self.procs.keys()
+    for i in 0..<ks.length() {
+      match self.procs.get(ks[i]) {
+        Some(p) => {
+          items.push(
+            station_devices::dt_process_list_item(
+              p.id,
+              p.command,
+              p.child.pid,
+              p.started_at_ms,
+              p.exited,
+              p.exit_code,
+            ),
+          )
+        }
+        None => ()
+      }
+    }
+    return Some(station_devices::dt_ok(base_codec::json_obj([("processes", base_codec::json_arr(items))])))
+  }
+  if op == "process.start" {
+    let cmd = station_common::json_str_field(args, "command").unwrap_or("").trim()
+    if cmd.length() == 0 {
+      return Some(station_devices::dt_err("invalid_request", "command is required"))
+    }
+    let kept_entries : Array[(String, Bool, Int64)] = []
+    let ks = self.procs.keys()
+    for i in 0..<ks.length() {
+      match self.procs.get(ks[i]) {
+        Some(p) => kept_entries.push((p.id, p.exited, p.started_at_ms))
+        None => ()
+      }
+    }
+    match station_devices::dt_pick_eviction_candidate(kept_entries) {
+      Err(err_j) => return Some(err_j)
+      Ok(Some(evict_id)) => {
+        match self.procs.get(evict_id) {
+          Some(old_p) => {
+            if !old_p.closed {
+              let _ = old_p.child.close()
+              old_p.closed = true
+            }
+            let _ = self.by_ev.remove(old_p.ev_id)
+          }
+          None => ()
+        }
+        let _ = self.procs.remove(evict_id)
+      }
+      Ok(None) => ()
+    }
+    let cwd_raw = station_common::json_str_field(args, "cwd").unwrap_or("").trim()
+    let cwd = station_devices::dt_resolve_cwd(cwd_raw, self.home_dir, self.sep)
+    if device_tool_path_protected(cwd, self.data_dir, self.home_dir, self.sep) {
+      return Some(
+        station_devices::dt_err(
+          "forbidden",
+          "the station's own data and the machine's logins are not reachable through device tools",
+        ),
+      )
+    }
+    let env_opt = match dt_build_spawn_env(args) {
+      Ok(v) => v
+      Err(err_j) => return Some(err_j)
+    }
+    let local_id = self.next_id
+    self.next_id = self.next_id + 1L
+    let ev_id = match encode_event_id(EventDomain::DeviceTools, local_id) {
+      Ok(eid) => eid
+      Err(e) => return Some(station_devices::dt_err("failed", e))
+    }
+    let pid_str = "p" + local_id.to_string()
+    let started_at_ms = host_shim::wall_ms()
+    let opts = station_sys::SpawnOptions::{
+      program: "/bin/sh",
+      args: ["-c", cmd],
+      env: env_opt,
+      cwd: cwd,
+      new_pgid: true,
+      strip_malloc_space_efficient: true,
+      pipe_stdin: true,
+      pipe_stdout: true,
+      pipe_stderr: true,
+    }
+    match station_sys::proc_spawn(ev_id, opts) {
+      Ok(child) => {
+        let kept = KeptDeviceProc::{
+          id: pid_str,
+          command: cmd,
+          ev_id: ev_id,
+          child: child,
+          started_at_ms: started_at_ms,
+          buf: station_devices::DeviceProcBuf::new(),
+          exited: false,
+          exit_code: None,
+          closed: false,
+        }
+        self.procs.set(pid_str, kept)
+        self.by_ev.set(ev_id, pid_str)
+        return Some(
+          station_devices::dt_ok(
+            base_codec::json_obj([
+              ("process_id", base_codec::json_str(pid_str)),
+              ("pid", base_codec::json_int(child.pid)),
+            ]),
+          ),
+        )
+      }
+      Err(e) => return Some(station_devices::dt_err("failed", "spawn failed: " + e))
+    }
+  }
+  if op == "process.write" {
+    let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("").trim()
+    if pid_str.length() == 0 {
+      return Some(station_devices::dt_err("invalid_request", "process_id is required"))
+    }
+    let p = match self.procs.get(pid_str) {
+      Some(v) => v
+      None => return Some(station_devices::dt_err("not_found", "no process " + pid_str))
+    }
+    if p.exited {
+      return Some(station_devices::dt_err("exited", "process " + pid_str + " has exited"))
+    }
+    let b64 = match station_common::json_str_field(args, "data_base64") {
+      Some(s) => s
+      None => return Some(station_devices::dt_err("invalid_request", "data_base64 is required"))
+    }
+    let bytes = match base_codec::base64_decode(b64) {
+      Some(b) => b
+      None => return Some(station_devices::dt_err("invalid_request", "invalid data_base64"))
+    }
+    if bytes.length() == 0 {
+      return Some(station_devices::dt_ok(base_codec::json_obj([("written", base_codec::json_int(0))])))
+    }
+    // Natural 64 MiB backpressure enforced by `station_sys.c` `STS_STDIN_QUEUE_MAX`.
+    if !p.child.write_stdin(bytes) {
+      let _ = p.child.kill(station_sys::SIG_KILL, true)
+      if !p.closed {
+        let _ = p.child.close()
+        p.closed = true
+      }
+      p.exited = true
+      return Some(station_devices::dt_err("failed", "process input is closed"))
+    }
+    return Some(station_devices::dt_ok(base_codec::json_obj([("written", base_codec::json_int(bytes.length()))])))
+  }
+  if op == "process.stop" {
+    let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("").trim()
+    if pid_str.length() == 0 {
+      return Some(station_devices::dt_err("invalid_request", "process_id is required"))
+    }
+    let p = match self.procs.get(pid_str) {
+      Some(v) => v
+      None => return Some(station_devices::dt_err("not_found", "no process " + pid_str))
+    }
+    if !p.exited {
+      let _ = p.child.kill(station_sys::SIG_TERM, true)
+    }
+    return Some(station_devices::dt_stop_result(p.id, p.exited))
+  }
+  if op == "process.tail" {
+    let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("").trim()
+    if pid_str.length() == 0 {
+      return Some(station_devices::dt_err("invalid_request", "process_id is required"))
+    }
+    let p = match self.procs.get(pid_str) {
+      Some(v) => v
+      None => return Some(station_devices::dt_err("not_found", "no process " + pid_str))
+    }
+    let since_raw = match station_common::json_int_field(args, "since") {
+      Some(n) if n >= 0 => n
+      _ => 0
+    }
+    let slice = p.buf.tail_slice(since_raw)
+    let data_b64 = base_codec::base64_encode(slice)
+    return Some(station_devices::dt_tail_result(data_b64, p.buf.total, p.exited, p.exit_code))
+  }
+  None
+}
+
+/// Handle a presence-socket device tool request using the shared admission & process table.
+pub fn DeviceTools::handle_presence(
+  self : DeviceTools,
+  cloud : station_cloud::CloudStore,
+  cfg_raw : base_codec::Json,
+  req_j : base_codec::Json,
+) -> base_codec::Json {
+  let (op, _req_ws, args) = match validate_device_tools_admission(cloud, cfg_raw, req_j, None) {
+    Ok(v) => v
+    Err(err_j) => return err_j
+  }
+  match self.dispatch_process_op(op, args) {
+    Some(resp) => resp
+    None => station_devices::dt_err("unavailable", "device tool " + op + " is not yet wired on Pion station")
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Background Control-Plane Sync (Model Catalog + Release Feed)
+// ---------------------------------------------------------------------------
+
+/// Parse a `models` JSON map (`GET /v1/models` or `model-catalog.json`) into `ModelCatalogStore`.
+pub fn apply_model_catalog_json(
+  store : station_drivers::ModelCatalogStore,
+  models_j : base_codec::Json,
+) -> Int {
+  let pairs = match models_j {
+    base_codec::Json::Obj(kvs) => kvs
+    _ => return 0
+  }
+  let mut count = 0
+  for i in 0..<pairs.length() {
+    let (id, raw) = pairs[i]
+    match raw {
+      base_codec::Json::Obj(_) => {
+        let efforts : Array[String] = []
+        match base_codec::json_get(raw, "efforts") {
+          Some(base_codec::Json::Arr(xs)) => {
+            for xi in 0..<xs.length() {
+              match xs[xi] {
+                base_codec::Json::Str(s) => efforts.push(s)
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        let cost_opt : Option[station_drivers::ModelCost] = match base_codec::json_get(raw, "cost") {
+          Some(cj) => {
+            let inp = match base_codec::json_get(cj, "input") {
+              Some(base_codec::Json::Num(d, _)) if d >= 0.0 => Some(d)
+              _ => None
+            }
+            let out = match base_codec::json_get(cj, "output") {
+              Some(base_codec::Json::Num(d, _)) if d >= 0.0 => Some(d)
+              _ => None
+            }
+            match (inp, out) {
+              (Some(iv), Some(ov)) => {
+                let cr = match base_codec::json_get(cj, "cacheRead") {
+                  Some(base_codec::Json::Num(d, _)) if d >= 0.0 => Some(d)
+                  _ => None
+                }
+                let cw = match base_codec::json_get(cj, "cacheWrite") {
+                  Some(base_codec::Json::Num(d, _)) if d >= 0.0 => Some(d)
+                  _ => None
+                }
+                Some(station_drivers::ModelCost::{
+                  input: iv,
+                  output: ov,
+                  cache_read: cr,
+                  cache_write: cw,
+                })
+              }
+              _ => None
+            }
+          }
+          None => None
+        }
+        let facts = station_drivers::ModelFacts::{
+          name: station_common::json_str_field(raw, "name"),
+          maker: station_common::json_str_field(raw, "maker"),
+          family: station_common::json_str_field(raw, "family"),
+          reasoning: station_common::json_bool_field(raw, "reasoning"),
+          efforts: efforts,
+          context: station_common::json_int_field(raw, "context"),
+          output: station_common::json_int_field(raw, "output"),
+          cost: cost_opt,
+        }
+        store.upsert(id, facts)
+        count = count + 1
+      }
+      _ => ()
+    }
+  }
+  count
+}
+
+/// Load persisted `<data>/model-catalog.json` into `ModelCatalogStore` at startup; returns saved ETag.
+pub fn load_persisted_model_catalog(
+  store : station_drivers::ModelCatalogStore,
+  data_dir : String,
+  sep : String,
+) -> Option[String] {
+  let path = nodepath::join(sep, [data_dir, "model-catalog.json"])
+  let raw = match station_sys::read_file_strict(path) {
+    Ok(b) => b
+    Err(_) => return None
+  }
+  match base_codec::json_parse(station_common::slice_bytes_str(raw, 0, raw.length())) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "models") {
+        Some(m) => {
+          let _ = apply_model_catalog_json(store, m)
+        }
+        None => ()
+      }
+      station_common::json_str_field(j, "etag")
+    }
+    _ => None
+  }
+}
+
+pub struct BgSyncState {
+  pub mut initial_started : Bool
+  pub mut catalog_inflight : Bool
+  pub mut catalog_again : Bool
+  pub mut catalog_pending_etag : Option[String]
+  pub mut catalog_etag : Option[String]
+  pub mut release_inflight : Bool
+  pub mut release_channel : String
+}
+
+pub fn BgSyncState::new() -> BgSyncState {
+  BgSyncState::{
+    initial_started: false,
+    catalog_inflight: false,
+    catalog_again: false,
+    catalog_pending_etag: None,
+    catalog_etag: None,
+    release_inflight: false,
+    release_channel: "stable",
+  }
+}
+
+/// Returns true iff the station's control plane is still.fail cloud (where `/v1/models` is served;
+/// 1:1 with `station/src/models/module.ts:106`).
+pub fn cloud_supports_model_catalog(cloud : station_cloud::CloudStore) -> Bool {
+  match cloud.state {
+    Some(cs) => {
+      if cs.origin.length() == 0 || cloud.removed() {
+        return false
+      }
+      match cs.provider {
+        None | Some(station_cloud::Provider::Stillfail) => true
+        Some(station_cloud::Provider::Comma) => false
+      }
+    }
+    None => false
+  }
+}
+
+pub fn BgSyncState::start_catalog_fetch(
+  self : BgSyncState,
+  mux_mesh : builders_core::ShellMux,
+  cloud : station_cloud::CloudStore,
+  etag_opt : Option[String],
+) -> Unit {
+  if !cloud_supports_model_catalog(cloud) {
+    return
+  }
+  let cs = match cloud.state {
+    Some(s) => s
+    None => return
+  }
+  match (etag_opt, self.catalog_etag) {
+    (Some(want), Some(have)) if want.length() > 0 && want == have => return
+    _ => ()
+  }
+  if self.catalog_inflight {
+    self.catalog_again = true
+    if etag_opt is Some(_) {
+      self.catalog_pending_etag = etag_opt
+    }
+    return
+  }
+  let base = if cs.origin.ends_with("/") {
+    station_common::slice_bytes_str(cs.origin.to_bytes(), 0, cs.origin.length() - 1)
+  } else {
+    cs.origin
+  }
+  let url = match etag_opt {
+    Some(e) if e.length() > 0 => base + "/v1/models?v=" + station_common::encode_uri_component(e)
+    _ => base + "/v1/models"
+  }
+  let hdrs : Array[(String, base_codec::Json)] = [
+    ("user-agent", base_codec::json_str("stillfail-station")),
+  ]
+  match self.catalog_etag {
+    Some(e) if e.length() > 0 => hdrs.push(("if-none-match", base_codec::json_str(e)))
+    _ => ()
+  }
+  let req_json = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("method", base_codec::json_str("GET")),
+      ("url", base_codec::json_str(url)),
+      ("headers", base_codec::json_obj(hdrs)),
+      ("timeoutMs", base_codec::json_int(30000)),
+    ]),
+  )
+  self.catalog_inflight = true
+  let _ = mux_mesh.call_async_raw(
+    builders_core::MuxToken::Tagged(0, BG_TOK_CATALOG_FETCH, 0L),
+    "fetch",
+    req_json,
+    None,
+  )
+}
+
+pub fn BgSyncState::start_release_fetch(
+  self : BgSyncState,
+  mux_mesh : builders_core::ShellMux,
+  cloud : station_cloud::CloudStore,
+  cfg_raw : base_codec::Json,
+  ops_fs : station_ops::OpsFs,
+  app_opt : Option[String],
+  sep : String,
+) -> Unit {
+  if self.release_inflight {
+    return
+  }
+  let ch = resolve_station_update_channel(cfg_raw, ops_fs, app_opt, sep)
+  let feed_url = match live_release_feed_url_for(station_sys::env_get("STILLFAIL_RELEASE_URL"), cloud.state, ch) {
+    Some(u) => u
+    None => return
+  }
+  let req_json = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("method", base_codec::json_str("GET")),
+      ("url", base_codec::json_str(feed_url)),
+      ("headers", base_codec::json_obj([("user-agent", base_codec::json_str("stillfail-station"))])),
+      ("timeoutMs", base_codec::json_int(30000)),
+    ]),
+  )
+  self.release_channel = ch
+  self.release_inflight = true
+  let _ = mux_mesh.call_async_raw(
+    builders_core::MuxToken::Tagged(0, BG_TOK_RELEASE_FETCH, 0L),
+    "fetch",
+    req_json,
+    None,
+  )
+}
+
+pub fn BgSyncState::on_catalog_fetch_done(
+  self : BgSyncState,
+  ctx : DaemonCtx,
+  mux_mesh : builders_core::ShellMux,
+  cloud : station_cloud::CloudStore,
+  data : String,
+  sep : String,
+  d : host_shim::ShellDone,
+) -> Unit {
+  self.catalog_inflight = false
+  match station_http::decode_fetch_done(d) {
+    Ok(resp) if resp.status >= 200 && resp.status < 300 => {
+      if resp.body.length() > MODEL_CATALOG_MAX_BYTES {
+        ctx.log(
+          "model catalog response ignored: size " +
+          resp.body.length().to_string() +
+          " exceeds " +
+          MODEL_CATALOG_MAX_BYTES.to_string() +
+          " byte limit",
+        )
+      } else {
+        let mut etag_opt : Option[String] = None
+        for i in 0..<resp.headers.length() {
+          if station_common::ascii_lower(resp.headers[i].0) == "etag" {
+            etag_opt = Some(resp.headers[i].1)
+            break
+          }
+        }
+        match base_codec::json_parse(station_common::slice_bytes_str(resp.body, 0, resp.body.length())) {
+          base_codec::JsonParseResult::Ok(body_j) => {
+            let models_j = match base_codec::json_get(body_j, "models") {
+              Some(m) => m
+              None => base_codec::json_obj([])
+            }
+            self.catalog_etag = etag_opt
+            let etag_j = match etag_opt {
+              Some(e) => base_codec::json_str(e)
+              None => base_codec::json_null()
+            }
+            let payload = base_codec::json_stringify(
+              base_codec::json_obj([("etag", etag_j), ("models", models_j)]),
+            )
+            let path = nodepath::join(sep, [data, "model-catalog.json"])
+            let _ = station_sys::write_file_atomic(path, payload.to_bytes(), 384)
+            match ctx.on_bg_model_catalog {
+              Some(cb) => cb(models_j, etag_opt)
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  if self.catalog_again {
+    self.catalog_again = false
+    let next_etag = self.catalog_pending_etag
+    self.catalog_pending_etag = None
+    self.start_catalog_fetch(mux_mesh, cloud, next_etag)
+  }
+}
+
+pub fn BgSyncState::on_release_fetch_done(
+  self : BgSyncState,
+  ctx : DaemonCtx,
+  d : host_shim::ShellDone,
+) -> Unit {
+  self.release_inflight = false
+  let ch = self.release_channel
+  let fetch_res : Result[(Int, Bytes), String] = match station_http::decode_fetch_done(d) {
+    Ok(resp) => Ok((resp.status, resp.body))
+    Err(e) => Err(e.message)
+  }
+  match ctx.on_bg_release_feed {
+    Some(cb) => cb(ch, fetch_res)
+    None => {
+      // Rig mode (`rig/main.ts:175-180`): verify Ed25519 signature of the release feed.
+      match fetch_res {
+        Ok((status, body)) if status >= 200 && status < 300 => {
+          match base_codec::json_parse(station_common::slice_bytes_str(body, 0, body.length())) {
+            base_codec::JsonParseResult::Ok(feed_j) => {
+              match station_cli::verify_feed(feed_j, live_trusted_release_keys(), verify_fn=ctx.cloud.verify_fn) {
+                Ok(_) => ()
+                Err(msg) => ctx.log("rig release feed rejected (" + ch + "): " + msg)
+              }
+            }
+            _ => ctx.log("rig release feed invalid json (" + ch + ")")
+          }
+        }
+        Ok((status, _)) => ctx.log("rig release feed HTTP " + status.to_string() + " (" + ch + ")")
+        Err(msg) => ctx.log("rig release feed failed (" + ch + "): " + msg)
+      }
+    }
+  }
+}
+
+fn DaemonLoop::on_presence_open_bg_sync(self : DaemonLoop, ctx : DaemonCtx) -> Unit {
+  if !self.bg_sync.initial_started {
+    self.bg_sync.initial_started = true
+    self.bg_sync.start_release_fetch(
+      self.mux_mesh,
+      self.cloud,
+      ctx.cfg_raw,
+      self.ops_fs,
+      self.parsed.app,
+      self.sep,
+    )
+    self.bg_sync.start_catalog_fetch(self.mux_mesh, self.cloud, None)
+  }
+}
+
+fn DaemonLoop::on_presence_frame_extra(
+  self : DaemonLoop,
+  ctx : DaemonCtx,
+  owner_id : Int,
+  res : station_cloud::ApplyFrameResult,
+) -> Unit {
+  match res.cloud_said {
+    Some(station_cloud::CloudSaid::Release) => {
+      self.bg_sync.start_release_fetch(
+        self.mux_mesh,
+        self.cloud,
+        ctx.cfg_raw,
+        self.ops_fs,
+        self.parsed.app,
+        self.sep,
+      )
+    }
+    Some(station_cloud::CloudSaid::Models(etag_opt)) => {
+      self.bg_sync.start_catalog_fetch(self.mux_mesh, self.cloud, etag_opt)
+    }
+    None => ()
+  }
+  match res.tool_call {
+    Some((call_id, req_j)) => {
+      let resp_j = self.device_tools.handle_presence(self.cloud, ctx.cfg_raw, req_j)
+      let frame = base_codec::json_obj([
+        ("type", base_codec::json_str("tool_result")),
+        ("id", base_codec::json_str(call_id)),
+        ("response", resp_j),
+      ])
+      let _ = self.ws_client.send_text_async(owner_id, base_codec::json_stringify(frame))
+    }
+    None => ()
+  }
+}
+
+/// Load persisted `<data>/model-catalog.json` into `ModelCatalogStore` on startup (seeding
+/// `ctx.bg_sync.catalog_etag` for `if-none-match`) and wire background sync callbacks.
+pub fn wire_bg_sync_callbacks(ctx : DaemonCtx, core : station_whole::WholeCore) -> Unit {
+  match load_persisted_model_catalog(core.agents.drivers.models, ctx.data, ctx.sep) {
+    Some(etag) if etag.length() > 0 => ctx.bg_sync.catalog_etag = Some(etag)
+    _ => ()
+  }
+  ctx.on_bg_model_catalog = Some(fn(models_j : base_codec::Json, _etag_opt : Option[String]) -> Unit {
+    let n = apply_model_catalog_json(core.agents.drivers.models, models_j)
+    if n > 0 {
+      core.api.events.overview_changed("models")
+    }
+  })
+  ctx.on_bg_release_feed = Some(fn(req_ch : String, fetch_res : Result[(Int, Bytes), String]) -> Unit {
+    let cur_ch = resolve_station_update_channel(
+      ctx.config_file.raw(),
+      ctx.ops_fs,
+      ctx.args.app,
+      ctx.sep,
+    )
+    let applied = apply_updates_check_result(
+      core.updates,
+      req_ch,
+      cur_ch,
+      fetch_res,
+      live_trusted_release_keys(),
+      core.api.auth_policy.verify_fn,
+    )
+    if applied {
+      core.api.events.overview_changed("updates")
+    }
+  })
+}

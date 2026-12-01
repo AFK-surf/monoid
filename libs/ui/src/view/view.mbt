@@ -37,10 +37,23 @@ pub(all) enum Live[T] {
 
 ///|
 /// Who a node is: its index and its making there (an index made again is another node).
-#derive(Eq, Hash, Debug)
+#derive(Eq, Debug)
 pub(all) struct NodeId {
   at : Int
   gen : Int
+}
+
+///|
+pub impl Hash for NodeId with hash_combine(self, hasher) { // det-ok(builtin-hash): deterministic integer key for insertion-ordered Map/Set[NodeId] (avoids Hasher::new per lookup)
+  hasher.combine_int(self.at)
+  hasher.combine_int(self.gen)
+}
+
+///|
+pub impl Hash for NodeId with hash(self) { // det-ok(builtin-hash): deterministic seed-free integer mix for insertion-ordered Map/Set[NodeId] keys (avoids Hasher::new per lookup)
+  let mut h = (self.at * 0x9e3779b1) ^ (self.gen * 0x85ebca6b)
+  h = (h ^ (h.reinterpret_as_uint() >> 16).reinterpret_as_int()) * 0x45d9f3b
+  h ^ (h.reinterpret_as_uint() >> 16).reinterpret_as_int()
 }
 
 ///|
@@ -2696,9 +2709,9 @@ fn View::owning(self : View, f : () -> Unit) -> Unit {
   @signals.pop_owner(saved_owner)
   if lazy_idx >= 0 {
     owner_trees[lazy_idx] = None
-    owner_trees.pop() |> ignore
-    owner_ats.pop() |> ignore
-    owner_gens.pop() |> ignore
+    owner_trees.unsafe_pop() |> ignore
+    owner_ats.unsafe_pop() |> ignore
+    owner_gens.unsafe_pop() |> ignore
   }
 }
 
@@ -2737,9 +2750,9 @@ fn View::owning_make(self : View, make : (View) -> Unit) -> Unit {
   @signals.pop_owner(saved_owner)
   if lazy_idx >= 0 {
     owner_trees[lazy_idx] = None
-    owner_trees.pop() |> ignore
-    owner_ats.pop() |> ignore
-    owner_gens.pop() |> ignore
+    owner_trees.unsafe_pop() |> ignore
+    owner_ats.unsafe_pop() |> ignore
+    owner_gens.unsafe_pop() |> ignore
   }
 }
 
@@ -4088,21 +4101,32 @@ fn Tree::order_again(self : Tree) -> Unit {
 /// none held by another of them; none where that is the root's or more than a few (all of it again).
 fn Tree::order_holders(self : Tree) -> Array[Int]? {
   let hs : Array[Int] = []
+  let nodes = self.nodes
+  let nlen = nodes.length()
+  let order_of = self.order_of
+  let olen = self.order.length()
+  let mut prev_r = -1
   for r in self.order_in {
+    if r == prev_r {
+      continue
+    }
+    prev_r = r
     // (let go of since: its going said by what held it as it went)
-    guard r >= 0 && r < self.nodes.length() && self.nodes[r].live else { continue }
+    guard r >= 0 && r < nlen && nodes.unsafe_get(r).live else { continue }
     let mut h = r
-    while h > 0 && (self.nodes[h].slot || self.order_of[h] < 0) {
-      h = self.nodes[h].parent
+    while h > 0 && (nodes.unsafe_get(h).slot || order_of[h] < 0) {
+      h = nodes.unsafe_get(h).parent
     }
     // (held by nothing: in no order)
     guard h >= 0 else { continue }
-    guard h > 0 && self.order_of[h] < self.order.length() && self.order[self.order_of[h]] == h else { return None }
+    guard h > 0 && order_of[h] < olen && self.order.unsafe_get(order_of[h]) == h else { return None }
     if !hs.contains(h) {
+      if hs.length() >= 4 {
+        return None
+      }
       hs.push(h)
     }
   }
-  guard hs.length() <= 4 else { return None }
   let firsts = hs.filter(fn(h) {
     let i = self.order_of[h]
     !hs.iter().any(fn(g) {
@@ -4347,7 +4371,7 @@ fn[T] Tree::queued(
       Some(sc) => {
         transition_depth.val -= 1
         for _ in sc {
-          transition_scopes.pop() |> ignore
+          transition_scopes.unsafe_pop() |> ignore
         }
       }
       None => ()
@@ -4449,6 +4473,16 @@ fn[T : Eq] Tree::structured(
 }
 
 ///|
+priv struct StructuredState {
+  mut live : Bool
+  mut has_last : Bool
+  mut last : Int
+  mut moved : Array[Int]?
+  mut watch : @signals.Watch?
+  mut queued : Bool
+}
+
+///|
 /// Tree::structured's work, of what is read counted by its changes
 fn Tree::structured_by(
   self : Tree,
@@ -4457,14 +4491,18 @@ fn Tree::structured_by(
   at_start~ : Bool,
   draws~ : Bool,
 ) -> () -> Unit {
-  let live = Ref(true)
-  let last : Ref[Int?] = Ref(None)
-  // (the transitions told as what it reads was marked, kept for its next run whenever that comes: transition.mbt)
-  let moved : Ref[Array[Int]] = Ref([])
-  // (the watch reads anew as it is told; let go as it stops)
-  let watch : Ref[@signals.Watch?] = Ref(None)
+  let st : StructuredState = {
+    live: true,
+    has_last: false,
+    last: 0,
+    // (the transitions told as what it reads was marked, kept for its next run whenever that comes: transition.mbt)
+    moved: None,
+    // (the watch reads anew as it is told; let go as it stops)
+    watch: None,
+    queued: false,
+  }
   let w = @signals.watch(fn() {
-    guard live.val && watch.val is Some(w) else { return }
+    guard st.live && st.watch is Some(w) else { return }
     // (the tree let go, or being so (Tree::dispose: what its nodes' going writes tells the watches of those not let go
     // yet): nothing more made in it. What one made then was held by a node already gone, so never let go, its
     // bindings told on by what outlives the tree (an app's state) and read against nodes that are no more)
@@ -4475,18 +4513,22 @@ fn Tree::structured_by(
     // of the same moment the change is committed at)
     self.at_cause(fn() {
       // (still bound once what was due by then is settled: one let go then reads nothing more, follows nothing again)
-      guard live.val else { return false }
+      guard st.live else { return false }
       let v = w.read(read)
       // (what this read was marked within is its own, whether it changes what is made or not: never left for a later run)
-      let scopes = moved.val
-      moved.val = []
-      if last.val != Some(v) {
-        last.val = Some(v)
-        if live.val {
+      let scopes = st.moved
+      st.moved = None
+      if !st.has_last || st.last != v {
+        st.has_last = true
+        st.last = v
+        if st.live {
           self.structure_done(fn() {
             let was = answered.val
             answered.val = was || quiet
-            transition_again(scopes, fn() { then(v) })
+            match scopes {
+              Some(s) => transition_again(s, fn() { then(v) })
+              None => then(v)
+            }
             answered.val = was
           })
         }
@@ -4496,22 +4538,22 @@ fn Tree::structured_by(
       }
     })
   })
-  watch.val = Some(w)
+  st.watch = Some(w)
   // (settled as the answer that marked it ends, quietly: answering.mbt. Read anew and done now, its watch's own run
   // after finding it as it is, nothing to do)
-  let queued = Ref(false)
   let settle = fn() {
-    queued.val = false
-    guard live.val && watch.val is Some(w) else { return }
+    st.queued = false
+    guard st.live && st.watch is Some(w) else { return }
     guard !self.gone else { return }
     self.at_cause(fn() {
-      guard live.val else { return false }
+      guard st.live else { return false }
       let v = w.read(read)
       // (settled as an answer: what it was marked within is done with)
-      moved.val = []
-      if last.val != Some(v) {
-        last.val = Some(v)
-        if live.val {
+      st.moved = None
+      if !st.has_last || st.last != v {
+        st.has_last = true
+        st.last = v
+        if st.live {
           self.structure_done(fn() {
             let was = answered.val
             answered.val = true
@@ -4531,24 +4573,29 @@ fn Tree::structured_by(
       if answer_held.val.is_empty() {
         self.answer_unsettled = true
       }
-      if !queued.val {
-        queued.val = true
+      if !st.queued {
+        st.queued = true
         answer_marked.push((self, settle))
       }
     }
     // (marked inside a transition: its next run is that transition's, run when it may)
     let told = transition_marked()
     if !told.is_empty() {
-      moved.val = moved.val + told
+      st.moved = match st.moved {
+        Some(m) => Some(m + told)
+        None => Some(told)
+      }
     } else if !self.standing && !self.laying {
       self.unsettled_clean = false
     }
   })
   let v = w.read(read)
-  last.val = Some(v)
+  st.has_last = true
+  st.last = v
   let stop = fn() {
-    live.val = false
-    watch.val = None
+    st.live = false
+    st.watch = None
+    st.moved = None
     w.stop()
   }
   if !at_start {
@@ -7527,14 +7574,18 @@ pub fn Tree::content_lens_of(self : Tree, id : NodeId) -> @paint.ContentLens {
 /// How node `id` draws its own ground other than as it is laid out (View::ground_drawn; as laid out for one let go).
 pub fn Tree::ground_drawn_of(self : Tree, id : NodeId) -> GroundShape {
   if self.alive_id(id) {
+    let n = self.nodes.unsafe_get(id.at)
     // (by how tall the one it follows shows, given it where it is drawn: View::shown_by)
-    let g = match self.shown_bys.get(id.at) {
-      Some((of, f)) if self.alive_id(of) => f(self.nodes[of.at].flex.height)
-      _ => self.nodes[id.at].look.ground_drawn
+    let g = if self.shown_bys.is_empty() {
+      n.look.ground_drawn
+    } else {
+      match self.shown_bys.get(id.at) {
+        Some((of, f)) if self.alive_id(of) => f(self.nodes[of.at].flex.height)
+        _ => n.look.ground_drawn
+      }
     }
     // (drawn shorter as what it holds changes in a block of a page's list said `flips`, View::flip_in; and narrower,
     // its corners on their way, where the block is as wide as it was)
-    let n = self.nodes[id.at]
     let less = n.flip_in.1
     let less_w = n.flip_across.1
     let g = if less != 0.0 || less_w != 0.0 { { ..g, dh: g.dh - less, dw: g.dw - less_w } } else { g }
@@ -11147,6 +11198,9 @@ fn View::let_go(self : View) -> Unit {
     self.tree.hits_bump()
   }
   n.parent = -1
+  if self.tree.rooming >= 0 {
+    self.tree.room_marks_invalidate()
+  }
   n.inputs_own = false
   n.inputs_in = 0
   // (what it holds as this begins, each by its handle: one's going may take another out of it (View::lives_with, the
@@ -11156,7 +11210,7 @@ fn View::let_go(self : View) -> Unit {
     n.kids.clear()
     self.tree.letting.push(self.at)
     k.let_go()
-    self.tree.letting.pop() |> ignore
+    self.tree.letting.unsafe_pop() |> ignore
   } else if !n.kids.is_empty() {
     let base = let_go_kids_at.length()
     for k in n.kids {
@@ -11171,7 +11225,7 @@ fn View::let_go(self : View) -> Unit {
       let h : View = { tree: self.tree, at: let_go_kids_at.unsafe_get(i), gen: let_go_kids_gen.unsafe_get(i) }
       h.let_go()
     }
-    self.tree.letting.pop() |> ignore
+    self.tree.letting.unsafe_pop() |> ignore
     let_go_kids_at.truncate(base)
     let_go_kids_gen.truncate(base)
   }
@@ -11410,6 +11464,9 @@ fn View::retire_parked(self : View) -> Unit {
     }
   }
   n.parent = -1
+  if self.tree.rooming >= 0 {
+    self.tree.room_marks_invalidate()
+  }
   n.inputs_own = false
   n.inputs_in = 0
   if n.kids.length() == 1 {

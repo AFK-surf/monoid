@@ -1,3 +1,4 @@
+import "station_common"
 // `DaemonCtx` (the role-facing handle onto `run_daemon` state) and `DaemonRoleHooks` (the role
 // callbacks `rig_daemon` / `whole_daemon` plug into `run_daemon`).
 
@@ -34,6 +35,7 @@ pub struct DaemonCtx {
   pub run_dir : String
   pub sep : String
   pub self_pid : Int
+  pub prev_pid : Option[Int]
   pub ops_fs : station_ops::OpsFs
   pub shell_client : builders_core::ShellClient
   pub config_file : station_ops::ConfigFile
@@ -95,6 +97,10 @@ pub struct DaemonCtx {
   current_front_and_online_fn : () -> (station_ops::FrontLink, Bool)
   relay_load_fn : () -> Option[station_jobs::RelayLoad]
   reconnect_presence_fn : (String) -> Unit
+  pub device_tools : DeviceTools
+  pub bg_sync : BgSyncState
+  pub mut on_bg_release_feed : Option[(String, Result[(Int, Bytes), String]) -> Unit]
+  pub mut on_bg_model_catalog : Option[(base_codec::Json, Option[String]) -> Unit]
 }
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
@@ -435,10 +441,7 @@ fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Boo
   let head_str = if nl >= 0 { reply_str.slice(0, nl).trim() } else { trimmed_all }
   match base_codec::json_parse(head_str) {
     base_codec::JsonParseResult::Ok(j) => {
-      let is_timeout = match base_codec::json_get(j, "timeout") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      let is_timeout = station_common::json_bool_field(j, "timeout").unwrap_or(false)
       match base_codec::json_get(j, "error") {
         Some(base_codec::Json::Str(e)) => {
           if is_timeout || e == "peer request timed out" {
@@ -460,10 +463,7 @@ fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Boo
           return PeerAskOutcome::Transport("malformed peer error reply")
         }
       }
-      let has_bytes = match base_codec::json_get(j, "bytes") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
+      let has_bytes = station_common::json_bool_field(j, "bytes").unwrap_or(false)
       if has_bytes && nl >= 0 {
         let tail_str = reply_str.slice(nl + 1, reply_str.length()).trim()
         if tail_str.length() == 0 {
@@ -493,13 +493,6 @@ fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Boo
     }
     base_codec::JsonParseResult::Err(e) => PeerAskOutcome::Transport("invalid peer RPC reply JSON: " + e)
   }
-}
-
-/// Structured parser for a peer RPC wire reply line (strict path for `rig_outbox` / outbound outcome
-/// classification): rejects non-boolean top-level `"ok"` (e.g. `{"ok": {"ok": true}}`) as
-/// `PeerAskOutcome::Transport("malformed peer ok reply")` rather than unwrapping the inner value.
-pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
-  parse_peer_ask_outcome_inner(reply_str, false)
 }
 
 /// Parse a peer RPC reply line per Node `station/src/mesh/peer.ts:499-509` and Pion
@@ -654,10 +647,7 @@ pub struct DaemonRoleHooks {
 
 fn parse_v2_header_has_bytes(line : String) -> Bool {
   match base_codec::json_parse(line) {
-    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "bytes") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
+    base_codec::JsonParseResult::Ok(j) => station_common::json_bool_field(j, "bytes").unwrap_or(false)
     _ => false
   }
 }

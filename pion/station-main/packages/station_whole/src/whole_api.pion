@@ -30,16 +30,6 @@ import "station_store"
 import "station_sys"
 import "station_common"
 
-pub fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
-  match lang {
-    station_api::Lang::Zh => station_ops::Lang::Zh
-    station_api::Lang::ZhTw => station_ops::Lang::ZhTw
-    station_api::Lang::En => station_ops::Lang::En
-    station_api::Lang::Ja => station_ops::Lang::Ja
-    station_api::Lang::Ko => station_ops::Lang::Ko
-  }
-}
-
 fn config_error_to_api_error(e : station_ops::ConfigError) -> station_api::ApiError {
   match e {
     station_ops::ConfigError::InvalidJson(inv) => api_bad(inv.message)
@@ -121,11 +111,7 @@ pub fn handle_accounts_runtimes_put_with(
       _ => ()
     }
     if next.length() > 0 {
-      let arr : Array[base_codec::Json] = []
-      for i in 0..<next.length() {
-        arr.push(base_codec::json_str(next[i]))
-      }
-      out_fields.push(("disabledRuntimes", base_codec::json_arr(arr)))
+      out_fields.push(("disabledRuntimes", jstr_arr(next)))
     }
     base_codec::json_obj(out_fields)
   }) {
@@ -176,10 +162,7 @@ pub fn handle_hub_session_create_with(
     Some(r) => if r.length() > 0 { r } else { "claude" }
     None => "claude"
   }
-  let requested_profile = match station_common::json_str_field(body, "profile") {
-    Some(p) => p.trim()
-    None => ""
-  }
+  let requested_profile = jstr_trim(body, "profile")
   let model = station_common::json_str_field(body, "model")
   let workspace_dir = match station_common::json_str_field(body, "workspace") {
     Some(w) => if w.length() > 0 { w } else { agents.config.data_dir }
@@ -213,35 +196,24 @@ pub fn handle_hub_session_create_with(
 }
 
 /// Pure-Pion overview builder (zero SQLite FFI; populates real `profiles` from `config.json` with
-/// Compute the CLI sign-in command for a subscription profile (1:1 with Node `station/src/accounts/profiles.ts:173`).
-pub fn profile_login_command(runtime : String, home : String, machine : Bool, sep : String = "/") -> String {
-  if runtime.length() == 0 {
-    return ""
-  }
+/// Compute the CLI sign-in command for a subscription profile (1:1 with Node `station/src/accounts/profiles.ts:182`).
+pub fn profile_login_command(runtime : String, home : String, machine : Bool, sep : String = "/", os_name : String = "") -> String {
+  if runtime.length() == 0 { return "" }
   if machine {
-    return if runtime == "claude" {
-      "claude auth login"
-    } else if runtime == "codex" {
-      "codex login"
+    return if runtime == "claude" { "claude auth login" } else if runtime == "codex" { "codex login" } else { "" }
+  }
+  if runtime == "claude" { "CLAUDE_CONFIG_DIR=" + home + " claude auth login" }
+  else if runtime == "codex" { "CODEX_HOME=" + home + " codex login" }
+  else if runtime == "grok" { "GROK_HOME=" + home + sep + "grok grok login --device-auth" }
+  else if runtime == "devin" { "XDG_DATA_HOME=" + home + sep + "devin" + sep + "data devin auth login --force-manual-token-flow" }
+  else if runtime == "agy" { "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true SSH_CLIENT='1' HOME=" + home + sep + "agy agy" }
+  else if runtime == "kiro" {
+    if station_drivers::is_macos_os(os_name) {
+      "HOME=" + station_drivers::kiro_mac_auth_home(home, sep) + " KIRO_HOME=" + home + sep + "kiro kiro-cli login --use-device-flow"
     } else {
-      ""
+      "XDG_DATA_HOME=" + home + sep + "kiro" + sep + "data KIRO_HOME=" + home + sep + "kiro kiro-cli login --use-device-flow"
     }
-  }
-  if runtime == "claude" {
-    "CLAUDE_CONFIG_DIR=" + home + " claude auth login"
-  } else if runtime == "codex" {
-    "CODEX_HOME=" + home + " codex login"
-  } else if runtime == "grok" {
-    "GROK_HOME=" + home + sep + "grok grok login --device-auth"
-  } else if runtime == "devin" {
-    "XDG_DATA_HOME=" + home + sep + "devin" + sep + "data devin auth login --force-manual-token-flow"
-  } else if runtime == "agy" {
-    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true SSH_CLIENT='1' HOME=" + home + sep + "agy agy"
-  } else if runtime == "kiro" {
-    "XDG_DATA_HOME=" + home + sep + "kiro" + sep + "data KIRO_HOME=" + home + sep + "kiro kiro-cli login --use-device-flow"
-  } else {
-    ""
-  }
+  } else { "" }
 }
 
 /// Probe a drive root directory state (1:1 with Node `station/src/drive/drive.ts` `rootView`).
@@ -423,6 +395,7 @@ pub fn build_overview_with_counts(
   lang : station_api::Lang,
   mcp_servers_in : Array[station_api::McpServerOverviewInput] = [],
   profile_quotas : Map[String, base_codec::Json] = Map::new(),
+  profile_checks : Map[String, base_codec::Json] = Map::new(),
   profile_checked_models : Map[String, Array[String]] = Map::new(),
   profile_allowed_models : Map[String, Array[String]] = Map::new(),
   profile_login_of : Option[(String, Bool) -> Option[base_codec::Json]] = None,
@@ -431,6 +404,8 @@ pub fn build_overview_with_counts(
   disk_free_bytes : Option[Int64] = None,
   disk_total_bytes : Option[Int64] = None,
   path_sep : String = "/",
+  os_name : String = "",
+  connect_status_of : Option[(String) -> Option[(String, Option[String])]] = None,
 ) -> base_codec::Json {
   let raw_cfg = read_config_raw(cfg_opt)
   let raw_profiles = jarr_field(raw_cfg, "profiles")
@@ -448,51 +423,30 @@ pub fn build_overview_with_counts(
     if !live_profile_allowed_in_ws(pe, viewer.workspace, home_opt) {
       continue
     }
-    let pid = match station_common::json_str_field(pe, "id") { Some(s) => s, None => "" }
+    let pid = station_common::json_str_field(pe, "id").unwrap_or("")
     if pid.length() == 0 {
       continue
     }
-    let prt = match station_common::json_str_field(pe, "runtime") { Some(s) => s, None => "" }
+    let prt = station_common::json_str_field(pe, "runtime").unwrap_or("")
     let plabel = match station_common::json_str_field(pe, "name") {
       Some(s) if s.length() > 0 => s
       _ => pid
     }
     let acc_obj = base_codec::json_get(pe, "access")
-    let acc_kind = match acc_obj {
-      Some(acc) => match station_common::json_str_field(acc, "kind") {
-        Some(k) if k.length() > 0 => k
-        _ => "subscription"
-      }
-      None => "subscription"
+    let acc_str = fn(k : String) -> Option[String] {
+      match acc_obj { Some(acc) => station_common::json_str_field(acc, k), None => None }
     }
-    let api_key_opt : Option[String] = match acc_obj {
-      Some(acc) => match station_common::json_str_field(acc, "key") {
-        Some(k) if k.length() > 0 => Some(k)
-        _ => None
-      }
-      None => None
-    }
-    let acc_prov = match acc_obj {
-      Some(acc) => station_common::json_str_field(acc, "provider")
-      None => None
-    }
-    let acc_ep = match acc_obj {
-      Some(acc) => station_common::json_str_field(acc, "endpoint")
-      None => None
-    }
-    let acc_proto = match acc_obj {
-      Some(acc) => station_common::json_str_field(acc, "protocol")
-      None => None
-    }
+    let acc_kind = match acc_str("kind") { Some(k) if k.length() > 0 => k, _ => "subscription" }
+    let api_key_opt = match acc_str("key") { Some(k) if k.length() > 0 => Some(k), _ => None }
+    let acc_prov = acc_str("provider")
+    let acc_ep = acc_str("endpoint")
+    let acc_proto = acc_str("protocol")
     let acc_login = match acc_obj {
       Some(acc) => (acc_kind == "opencode-go" || (acc_kind == "api-provider" && acc_prov == Some("kimi-code"))) && station_common::json_bool_field(acc, "login") == Some(true)
       None => false
     }
     let pmodel = station_common::json_str_field(pe, "model")
-    let phome = match station_common::json_str_field(pe, "home") {
-      Some(h) if h.length() > 0 => h
-      _ => "homes/" + pid
-    }
+    let phome = match station_common::json_str_field(pe, "home") { Some(h) if h.length() > 0 => h, _ => "homes/" + pid }
     let penabled = station_common::json_bool_field(pe, "enabled") != Some(false)
     let pmachine = station_common::json_bool_field(pe, "machine") == Some(true)
     // Reuse `station_drivers::profile_runtimes` + filter by `disabled_runtimes` (Node `sessions/config.ts:135-136`).
@@ -500,107 +454,58 @@ pub fn build_overview_with_counts(
     match base_codec::json_get(pe, "runtimes") {
       Some(base_codec::Json::Arr(xs)) => {
         for xi in 0..<xs.length() {
-          match xs[xi] {
-            base_codec::Json::Str(s) if s.length() > 0 => all_runtimes.push(s)
-            _ => ()
-          }
+          match xs[xi] { base_codec::Json::Str(s) if s.length() > 0 => all_runtimes.push(s), _ => () }
         }
       }
       _ => ()
     }
     if all_runtimes.length() == 0 {
-      let drv_profile = station_drivers::Profile::{
+      let drv_rts = station_drivers::profile_runtimes(station_drivers::Profile::{
         ..station_drivers::Profile::default(pid, station_drivers::runtime_kind_from_str(prt), phome),
         access_kind: station_drivers::access_kind_from_str(acc_kind),
-        access_provider: acc_prov,
-        access_endpoint: acc_ep,
-        access_protocol: acc_proto,
-        access_login: acc_login,
-      }
-      let drv_rts = station_drivers::profile_runtimes(drv_profile)
-      for ri in 0..<drv_rts.length() {
-        all_runtimes.push(station_drivers::runtime_kind_to_str(drv_rts[ri]))
-      }
+        access_provider: acc_prov, access_endpoint: acc_ep, access_protocol: acc_proto, access_login: acc_login,
+      })
+      for ri in 0..<drv_rts.length() { all_runtimes.push(station_drivers::runtime_kind_to_str(drv_rts[ri])) }
     }
     let pruntimes : Array[String] = []
     for ri in 0..<all_runtimes.length() {
       let r = all_runtimes[ri]
       let mut is_disabled = false
       for di in 0..<disabled_runtimes.length() {
-        if disabled_runtimes[di] == r {
-          is_disabled = true
-          break
-        }
+        if disabled_runtimes[di] == r { is_disabled = true; break }
       }
-      if !is_disabled {
-        pruntimes.push(r)
-      }
+      if !is_disabled { pruntimes.push(r) }
     }
-    // 1:1 with Node `sessions/config.ts:126-147` & `accounts/index.ts:2309`:
-    // union explicit `config.json` `models[]` with any probed/checked `models[]` stored in cache/quota (empty `[]` when unset; NEVER fabricate!).
-    let pmodels : Array[String] = []
-    let seen_models : Map[String, Bool] = Map::new()
-    let cfg_models : Array[String] = []
-    match base_codec::json_get(pe, "models") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for xi in 0..<xs.length() {
-          match xs[xi] {
-            base_codec::Json::Str(s) => cfg_models.push(s)
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-    // A subscription runs only what its tier's check lists of the models it names; each model once in any spelling
-    // (`hubConfig` 1:1).
-    let tier = station_sessions::tier_named_models(
+    // 1:1 with Node `sessions/config.ts` `hubConfig`: tier + `disabledModels` filtering.
+    let listed = match profile_checked_models.get(pid) { Some(xs) => xs, None => [] }
+    let resolved = station_sessions::resolve_profile_models(
       acc_kind == "subscription",
-      cfg_models,
+      pe,
       pmodel,
-      match profile_checked_models.get(pid) { Some(xs) => xs, None => [] },
+      listed,
       match profile_allowed_models.get(pid) { Some(xs) => xs, None => [] },
     )
-    let pmodel = tier.model
-    for xi in 0..<tier.named.length() {
-      let trimmed = tier.named[xi].trim()
-      if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
-        seen_models.set(station_sessions::model_key(trimmed), true)
-        pmodels.push(trimmed)
-      }
-    }
-    match profile_checked_models.get(pid) {
-      Some(xs) => {
-        for xi in 0..<xs.length() {
-          let trimmed = xs[xi].trim()
-          if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
-            seen_models.set(station_sessions::model_key(trimmed), true)
-            pmodels.push(trimmed)
-          }
-        }
-      }
-      None => ()
-    }
+    let pmodel = resolved.model
+    let pmodels = resolved.models
+    let pdisabled = resolved.disabled_models
+    let seen_models : Map[String, Bool] = Map::new()
+    for xi in 0..<pmodels.length() { seen_models.set(station_sessions::model_key(pmodels[xi]), true) }
+    for xi in 0..<pdisabled.length() { seen_models.set(station_sessions::model_key(pdisabled[xi]), true) }
+    let raw_dis_keys : Map[String, Bool] = Map::new()
+    let raw_dis = station_common::json_str_list(pe, "disabledModels")
+    for xi in 0..<raw_dis.length() { raw_dis_keys.set(station_sessions::model_key(raw_dis[xi]), true) }
     // An allowance's models of before say nothing of a tier its check listed (`hubConfig` runs named and found alone).
-    let tier_listed = acc_kind == "subscription" &&
-    (match profile_checked_models.get(pid) { Some(xs) => xs.length() > 0, None => false })
+    let tier_listed = acc_kind == "subscription" && listed.length() > 0
     match (if tier_listed { None } else { profile_quotas.get(pid) }) {
-      Some(qj) => match base_codec::json_get(qj, "models") {
-        Some(base_codec::Json::Arr(xs)) => {
-          for xi in 0..<xs.length() {
-            match xs[xi] {
-              base_codec::Json::Str(s) => {
-                let trimmed = s.trim()
-                if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
-                  seen_models.set(station_sessions::model_key(trimmed), true)
-                  pmodels.push(trimmed)
-                }
-              }
-              _ => ()
-            }
+      Some(qj) => {
+        let qms = station_common::json_str_list(qj, "models")
+        for xi in 0..<qms.length() {
+          let mk = station_sessions::model_key(qms[xi])
+          if !seen_models.contains(mk) {
+            seen_models.set(mk, true)
+            if raw_dis_keys.contains(mk) { pdisabled.push(qms[xi]) } else { pmodels.push(qms[xi]) }
           }
         }
-        _ => ()
       }
       None => ()
     }
@@ -609,7 +514,7 @@ pub fn build_overview_with_counts(
       None => None
     }
     let plogin_cmd = if acc_kind == "subscription" {
-      profile_login_command(prt, phome, pmachine, sep=path_sep)
+      profile_login_command(prt, phome, pmachine, sep=path_sep, os_name=os_name)
     } else {
       ""
     }
@@ -619,9 +524,12 @@ pub fn build_overview_with_counts(
       label: plabel,
       status: "ok",
       models: pmodels,
+      named: resolved.named,
+      disabled_models: pdisabled,
       api_key: api_key_opt,
       refresh_token: None,
       quota: profile_quotas.get(pid),
+      check: profile_checks.get(pid),
       login: login_opt,
       runtimes: pruntimes,
       access_kind: acc_kind,
@@ -658,7 +566,7 @@ pub fn build_overview_with_counts(
     }),
     reached: true,
     built_at: base_in.built_at,
-    connects: base_in.connects,
+    connects: build_connect_overview_inputs(raw_cfg, viewer, home_ws_str, connect_status_of),
     profiles: profile_inputs,
     mcp_servers: mcp_servers_in,
     backup_s3: base_in.backup_s3,
@@ -686,111 +594,6 @@ pub fn build_overview_with_counts(
   station_api::build_overview(input, viewer, lang)
 }
 
-fn build_whole_overview(
-  whole_store : WholeStore,
-  agents : WholeAgents,
-  station_id_str : String,
-  home_ws_str : String,
-  viewer_drive_roots : Array[String],
-  cfg_opt : Option[station_ops::ConfigFile],
-  hooks : WholeApiRuntimeHooks,
-  viewer : station_api::Viewer,
-  lang : station_api::Lang,
-) -> Result[base_codec::Json, station_api::ApiError] {
-  let mut total_sess = 0
-  let mut running_sess = 0
-  let mut warm_sess = 0
-  match whole_store.require_open() {
-    Ok(st) => {
-      match st.db.all(
-        "SELECT key, running FROM sessions WHERE archived_at IS NULL AND COALESCE(ws, ?1) = ?2",
-        [base_codec::json_str(home_ws_str), base_codec::json_str(viewer.workspace)],
-      ) {
-        Ok(rows) => {
-          total_sess = rows.length()
-          for i in 0..<rows.length() {
-            let k = match rows[i].get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-            let is_run = match rows[i].get("running") { Some(base_codec::Json::Num(n, _)) => n.to_int() != 0, _ => false }
-            if is_run {
-              running_sess = running_sess + 1
-            } else if agents.hub.actors.get(k).is_some() {
-              warm_sess = warm_sess + 1
-            }
-          }
-        }
-        Err(e) => return Err(api_internal("overview query failed: " + e.message))
-      }
-    }
-    Err(_) => ()
-  }
-  let mcp_servers_in = match hooks.mcp_servers_overview {
-    Some(f) => f()
-    None => []
-  }
-  let profile_quotas = load_all_profile_quotas_sql(whole_store)
-  let profile_checked_models = load_all_profile_checked_models_sql(whole_store)
-  let profile_allowed_models = load_all_profile_allowed_models_sql(whole_store)
-  let drive_root_views : Array[station_api::DriveRootOverviewInput] = []
-  for ri in 0..<viewer_drive_roots.length() {
-    drive_root_views.push(probe_drive_root_view(viewer_drive_roots[ri]))
-  }
-  let disk_parsed = match station_sys::disk_of_json(whole_store.data_dir) {
-    Some(s) => station_jobs::parse_disk_of(s)
-    None => station_jobs::ParsedDisk::{ free: None, total: None }
-  }
-  let path_sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-  let base_ov = build_overview_with_counts(
-    station_id_str,
-    home_ws_str,
-    viewer_drive_roots,
-    cfg_opt,
-    agents.disabled_runtimes,
-    total_sess,
-    running_sess,
-    warm_sess,
-    viewer,
-    lang,
-    mcp_servers_in=mcp_servers_in,
-    profile_quotas=profile_quotas,
-    profile_checked_models=profile_checked_models,
-    profile_allowed_models=profile_allowed_models,
-    profile_login_of=hooks.profile_login_of,
-    drive_root_views=Some(drive_root_views),
-    drive_home=station_sys::homedir(),
-    disk_free_bytes=disk_parsed.free,
-    disk_total_bytes=disk_parsed.total,
-    path_sep=path_sep,
-  )
-  let ov_out = match hooks.copies_restoring_json {
-    Some(f) => match f(viewer.workspace) {
-      Some(extra_copies) => match base_codec::json_get(base_ov, "copies") {
-        Some(base_codec::Json::Obj(cfs)) => {
-          let merged_cfs : Array[(String, base_codec::Json)] = []
-          for i in 0..<cfs.length() {
-            let k = cfs[i].0
-            if k != "restoring" && k != "restored" {
-              merged_cfs.push(cfs[i])
-            }
-          }
-          match extra_copies {
-            base_codec::Json::Obj(efs) => {
-              for i in 0..<efs.length() {
-                merged_cfs.push(efs[i])
-              }
-            }
-            _ => ()
-          }
-          json_obj_set(base_ov, "copies", Some(base_codec::json_obj(merged_cfs)))
-        }
-        _ => json_obj_set(base_ov, "copies", Some(extra_copies))
-      }
-      None => base_ov
-    }
-    None => base_ov
-  }
-  Ok(ov_out)
-}
-
 /// Authenticated caller identity established by the transport/mesh layer.
 pub enum PeerIdentity {
   Unknown
@@ -798,6 +601,8 @@ pub enum PeerIdentity {
   AuthenticatedMember(station_api::Viewer, String)
   /// `(station_id, workspace, is_home)`.
   AuthenticatedStation(String, String, Bool)
+  /// Loopback-only owner identity for `STILLFAIL_LOCAL_ADMIN=1` on the agents' door (never from mesh peers).
+  LocalOwner(station_api::Viewer)
 }
 
 /// Authorization & cryptographic verification policy for `WholeApi`.
@@ -833,15 +638,7 @@ pub fn PeerAuthPolicy::set_home_workspace(self : PeerAuthPolicy, ws : String) ->
 }
 
 fn ws_allowed(allowed : Array[String], ws : String) -> Bool {
-  if ws.length() == 0 {
-    return false
-  }
-  for i in 0..<allowed.length() {
-    if allowed[i] == ws {
-      return true
-    }
-  }
-  false
+  ws.length() > 0 && station_common::str_array_contains(allowed, ws)
 }
 
 /// Strip optional `/admin/api` or `/api` prefix so `/admin/api/status`, `/admin/api/chats`,
@@ -903,10 +700,7 @@ fn drive_error_response(e : station_screens::DriveError) -> station_http::HttpRe
     ("error", base_codec::json_str(e.message)),
     ("code", base_codec::json_str(drive_code_str(e.code))),
   ]
-  match e.have {
-    Some(h) => fields.push(("have", base_codec::json_int64(h)))
-    None => ()
-  }
+  jpush_opt_i64(fields, "have", e.have)
   station_api::json_status(status, base_codec::json_obj(fields))
 }
 
@@ -994,10 +788,7 @@ fn profile_allowed_in_ws(prof : base_codec::Json, ws : Option[String], home_ws :
   }
   match base_codec::json_get(prof, "share") {
     Some(share) => {
-      let is_borrowed = match station_common::json_bool_field(share, "borrowed") {
-        Some(true) => true
-        _ => false
-      }
+      let is_borrowed = station_common::json_bool_field(share, "borrowed").unwrap_or(false)
       if is_borrowed {
         match base_codec::json_get(share, "workspaces") {
           Some(base_codec::Json::Arr(only)) => {
@@ -1037,50 +828,12 @@ fn parse_driver_profile_for_skills(prof : base_codec::Json, data_dir : String) -
     Some(s) => station_drivers::runtime_kind_from_str(s)
     None => None
   }
-  let home = match station_common::json_str_field(prof, "home") {
-    Some(s) => under_data_dir(data_dir, s)
-    None => under_data_dir(data_dir, "")
-  }
-  let mut access_kind = station_drivers::AccessKind::Env
-  let mut access_key = ""
-  let mut access_provider : Option[String] = None
-  let mut access_endpoint : Option[String] = None
-  let mut access_protocol : Option[String] = None
-  let mut access_service : Option[String] = None
-  let mut access_login = false
-  match base_codec::json_get(prof, "access") {
-    Some(acc) => {
-      match station_common::json_str_field(acc, "kind") {
-        Some(k) => access_kind = station_drivers::access_kind_from_str(k)
-        None => ()
-      }
-      match station_common::json_str_field(acc, "key") {
-        Some(k) => access_key = k
-        None => ()
-      }
-      access_provider = station_common::json_str_field(acc, "provider")
-      access_endpoint = station_common::json_str_field(acc, "endpoint")
-      access_protocol = station_common::json_str_field(acc, "protocol")
-      access_service = station_common::json_str_field(acc, "service")
-      match station_common::json_bool_field(acc, "login") {
-        Some(b) => access_login = b
-        None => ()
-      }
-    }
-    None => ()
-  }
-  let base = station_drivers::Profile::default(id, rt, home)
+  let home = under_data_dir(data_dir, station_common::json_str_field(prof, "home").unwrap_or(""))
+  let with_acc = apply_profile_access_json(prof, station_drivers::Profile::default(id, rt, home))
   station_drivers::Profile::{
-    ..base,
+    ..with_acc,
     enabled: station_common::json_bool_field(prof, "enabled").unwrap_or(true),
     machine: station_common::json_bool_field(prof, "machine").unwrap_or(false),
-    access_kind: access_kind,
-    access_key: access_key,
-    access_provider: access_provider,
-    access_endpoint: access_endpoint,
-    access_protocol: access_protocol,
-    access_service: access_service,
-    access_login: access_login,
   }
 }
 
@@ -1470,10 +1223,7 @@ pub fn build_real_seen_store(whole_store : WholeStore) -> station_api::SeenStore
           "SELECT session_key FROM jobs WHERE id = ?1 LIMIT 1",
           [base_codec::json_str(id)],
         ) {
-          Ok(Some(r)) => match r.get("session_key") {
-            Some(base_codec::Json::Str(s)) => Some(s)
-            _ => None
-          }
+          Ok(Some(r)) => sql_row_opt_str(r, "session_key")
           _ => None
         }
         Err(_) => None
@@ -1631,12 +1381,14 @@ pub fn WholeApi::new(
       None => false
     }
   }
+  let run = station_sys::random_hex(16).unwrap_or(host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string())
   let events = station_api::EventsHub::with_visibility(
-    auth_policy.station_id,
+    run,
     station_api::EventKeeps::default(),
     Some(seen_store),
     Some(in_vault_fn),
   )
+  events.shared_read = Some(shared_event_reader(whole_store, agents))
   let get_home_ws = fn() -> String { auth_policy.home_workspace }
   let station_id_str = auth_policy.station_id
   let request_now_cell : Array[Int64] = [0L]
@@ -1823,6 +1575,10 @@ pub fn WholeApi::new(
     body : base_codec::Json,
   ) -> Result[base_codec::Json, station_api::ApiError] {
     let now_ms = request_now_cell[0]
+    if op == "devices.add" || op == "devices.list" {
+      let name = station_common::json_str_field(read_config_raw(config_file), "name").unwrap_or(station_id_str)
+      return devices_admin_op(whole_store, events, op, req.viewer, body, station_id_str, name, host_shim::wall_ms())
+    }
     if op == "projects.info.get" {
       let st = match whole_store.require_open() {
         Ok(s) => s
@@ -1848,7 +1604,7 @@ pub fn WholeApi::new(
           let projs : Array[base_codec::Json] = []
           for i in 0..<rows.length() {
             let r = rows[i]
-            let name = match r.get("project") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let name = sql_row_str(r, "project")
             let cnt = match r.get("cnt") { Some(v) => v, None => base_codec::json_int(0) }
             seen_names.set(name, true)
             let mut note_str = ""
@@ -1957,10 +1713,7 @@ pub fn WholeApi::new(
         Some(n) => n
         None => return Err(api_not_found("unknown thread " + params[0]))
       }
-      let text = match station_common::json_str_field(body, "text") {
-        Some(t) => t.trim()
-        None => ""
-      }
+      let text = jstr_trim(body, "text")
       // Query real active member sessions of this thread as delivery recipients (ordered so
       // `recipients[0]` is the chat's first session for moving staged uploads).
       let recipients : Array[String] = []
@@ -2012,21 +1765,16 @@ pub fn WholeApi::new(
       let msg = new_message(tid, "person", req.viewer.email, now_ms, text=Some(text), attachments=att_json_str, quotes=quotes_json_str, client=client_opt)
       match st.insert_message(msg, deliver_to=recipients) {
         Ok((n, fresh)) => {
-          // Wake / route to recipient SessionHub actors via `accept_in_turn`.
+          // Count non-archived recipients woken by the in-process sessions host (`on_admin_http_success`)
+          // without double-posting into the legacy shadow `agents.hub` actor table.
           let mut woken = 0
           for i in 0..<recipients.length() {
-            let sk = recipients[i]
-            match st.get_session(sk) {
+            match st.get_session(recipients[i]) {
               Ok(Some(row)) => {
-                let ab = match row.archived_by { Some(b) => b, None => "" }
-                let action = station_sessions::accept_in_turn(row.archived_at, ab, true)
-                match action {
+                let ab = row.archived_by.unwrap_or("")
+                match station_sessions::accept_in_turn(row.archived_at, ab, true) {
                   station_sessions::ThreadAcceptAction::RecordOnlyNoFiles => ()
-                  _ => {
-                    let actor = agents.hub.ensure_actor(sk, row.runtime)
-                    let _ = actor.submit_input(text, handed=[(tid, n, false)])
-                    woken = woken + 1
-                  }
+                  _ => woken = woken + 1
                 }
               }
               _ => ()
@@ -2100,54 +1848,62 @@ pub fn WholeApi::new(
       }
     }
     if op == "hub.session.create" {
-      let disc_models : Map[String, Array[String]] = match whole_store.require_open() {
-        Ok(st_db) => read_profile_status_models_from_db(st_db.db)
-        Err(_) => Map::new()
-      }
-      let allowed_models : Map[String, Array[String]] = match whole_store.require_open() {
-        Ok(st_db) => read_profile_status_allowed_from_db(st_db.db)
-        Err(_) => Map::new()
+      let (disc_models, allowed_models) = match whole_store.require_open() {
+        Ok(st_db) => (read_profile_status_models_from_db(st_db.db), read_profile_status_allowed_from_db(st_db.db))
+        Err(_) => (Map::new(), Map::new())
       }
       let created = handle_hub_session_create_with(
-        agents,
-        body,
-        req,
-        now_ms,
-        fn(
-          key : String,
-          connect : String,
-          title : Option[String],
-          runtime : String,
-          profile : String,
-          model : Option[String],
-          workspace_dir : String,
-        ) -> Result[(String, Int64), String] {
-          agents.create_session(
-            whole_store,
-            key,
-            connect,
-            title,
-            Some(req.viewer.email),
-            runtime,
-            profile,
-            model,
-            workspace_dir,
-            Some(req.viewer.workspace),
-            now_ms,
-          )
+        agents, body, req, now_ms,
+        fn(k : String, c : String, t : Option[String], rt : String, p : String, m : Option[String], wd : String) -> Result[(String, Int64), String] {
+          agents.create_session(whole_store, k, c, t, Some(req.viewer.email), rt, p, m, wd, Some(req.viewer.workspace), now_ms)
         },
-        discovered_models=disc_models,
-        allowed_models=allowed_models,
+        discovered_models=disc_models, allowed_models=allowed_models,
       )
       match created {
         Ok(j) => {
-          match (station_common::json_str_field(j, "key"), station_common::json_str_field(body, "clientKey")) {
-            (Some(k), Some(ck)) => (runtime_port.readops.record_client_key)(k, ck, now_ms)
+          let skey = station_common::json_str_field(j, "key").unwrap_or("")
+          match station_common::json_str_field(body, "clientKey") {
+            Some(ck) if skey.length() > 0 => (runtime_port.readops.record_client_key)(skey, ck, now_ms)
+            _ => ()
+          }
+          match base_codec::json_get(j, "thread") {
+            Some(base_codec::Json::Num(tid_n, _)) => match (runtime_port.readops.read_thread)(req, tid_n.to_int64().to_string()) {
+              Ok(tv) => return Ok(base_codec::json_obj([("key", base_codec::json_str(skey)), ("thread", tv)]))
+              Err(e) => return Err(e)
+            }
             _ => ()
           }
           return Ok(j)
         }
         Err(e) => return Err(e)
+      }
+    }
+    if op == "hub.thread.create" {
+      match station_common::json_str_field(body, "session") {
+        Some(skey) if skey.length() > 0 => {
+          let st = match whole_store.require_open() {
+            Ok(s) => s
+            Err(e) => return Err(api_unavail(e))
+          }
+          match ensure_conversation_chat_thread(st, skey, req.viewer, station_common::json_str_field(body, "title"), now_ms) {
+            Ok((tid, created)) => {
+              if created {
+                let _ = events.emit(
+                  "thread",
+                  base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
+                  station_api::EventTarget::with(sees_thread=Some(tid.to_int())),
+                  now_ms,
+                  None,
+                )
+                hooks_notify_session(hooks, skey)
+                hooks_notify_overview(hooks, "thread_created")
+              }
+              return (runtime_port.readops.read_thread)(req, tid.to_string())
+            }
+            Err(e) => return Err(e)
+          }
+        }
+        _ => ()
       }
     }
     if op == "accounts.runtimes.put" {
@@ -2159,7 +1915,7 @@ pub fn WholeApi::new(
         req.viewer,
         req.lang,
         fn(v : station_api::Viewer, l : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
-          build_whole_overview(whole_store, agents, station_id_str, get_home_ws(), drive_roots, config_file, hooks, v, l)
+          build_whole_overview(whole_store, agents, station_id_str, get_home_ws(), drive_roots, config_file, eff_updates, hooks, v, l)
         },
       )
     }
@@ -2214,7 +1970,7 @@ pub fn WholeApi::new(
     } else {
       ws_roots.get(viewer.workspace).unwrap_or([])
     }
-    build_whole_overview(whole_store, agents, station_id_str, cur_home, viewer_drive_roots, config_file, hooks, viewer, lang)
+    build_whole_overview(whole_store, agents, station_id_str, cur_home, viewer_drive_roots, config_file, eff_updates, hooks, viewer, lang)
   }
 
   let host_cache = station_api::HostCache::new()
@@ -2260,96 +2016,58 @@ pub fn WholeApi::new(
     }
     let eff_lim = if limit <= 0 { 20 } else if limit > 200 { 200 } else { limit }
     let eff_off = if offset < 0 { 0 } else { offset }
-    // Strict bounded search window (`max_window = 1000`): never clamp `offset` backward and
-    // never leak hits past index 1000 (`offset=999&limit=1` -> 1 hit, `more=false`;
-    // `offset=998&limit=5` -> 2 hits, `more=false`; `offset=1000&limit=1` -> empty, `more=false`).
     let max_window = 1000
     if eff_off >= max_window {
       return Ok(station_api::SearchResult::{ groups: [], building: false })
     }
     let window_lim = if eff_lim < max_window - eff_off { eff_lim } else { max_window - eff_off }
-    let sql_limit = if eff_off + window_lim + 1 > max_window + 1 {
-      max_window + 1
-    } else {
-      eff_off + window_lim + 1
-    }
-    let want_chat = if kinds.length() == 0 {
-      true
-    } else {
-      let mut ok = false
-      for ki in 0..<kinds.length() {
-        if kinds[ki] == "chat" { ok = true }
-      }
-      ok
-    }
-    let want_msg = if kinds.length() == 0 {
-      true
-    } else {
-      let mut ok = false
-      for ki in 0..<kinds.length() {
-        if kinds[ki] == "message" { ok = true }
-      }
-      ok
-    }
+    let sql_limit = if eff_off + window_lim + 1 > max_window + 1 { max_window + 1 } else { eff_off + window_lim + 1 }
+    let want_chat = kinds.length() == 0 || station_common::str_array_contains(kinds, "chat")
+    let want_msg = kinds.length() == 0 || station_common::str_array_contains(kinds, "message")
     let arch_clause = if archived { "" } else { " AND t.archived_at IS NULL" }
+    let eff_ws_col = " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1)" +
+    "  ELSE COALESCE((SELECT a.ws FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2 LIMIT 1), ?1) END AS eff_ws"
+    let ws_vis_cond = "CASE" +
+    "  WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
+    "  WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
+    "  ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END"
+    let build_q_params = fn(like_params : Array[base_codec::Json]) -> (Array[base_codec::Json], String) {
+      let ps : Array[base_codec::Json] = [base_codec::json_str(get_home_ws()), base_codec::json_str(asker.workspace)]
+      for pi in 0..<like_params.length() { ps.push(like_params[pi]) }
+      ps.push(base_codec::json_int(sql_limit))
+      (ps, "?" + (3 + like_params.length()).to_string())
+    }
     let docs : Array[station_api::SearchDoc] = []
     if want_chat {
       let seen_tids : Map[String, Bool] = Map::new()
       let mut chat_collected = 0
-      let run_chat_q = fn(
-        t_like_sql : String,
-        t_like_params : Array[base_codec::Json],
-      ) -> Result[Unit, station_api::ApiError] {
-        if chat_collected >= sql_limit {
-          return Ok(())
-        }
-        let t_params : Array[base_codec::Json] = [
-          base_codec::json_str(get_home_ws()),
-          base_codec::json_str(asker.workspace),
-        ]
-        for pi in 0..<t_like_params.length() {
-          t_params.push(t_like_params[pi])
-        }
-        let t_lim_idx = 3 + t_like_params.length()
-        t_params.push(base_codec::json_int(sql_limit))
+      let run_chat_q = fn(like_sql : String, like_params : Array[base_codec::Json]) -> Result[Unit, station_api::ApiError] {
+        if chat_collected >= sql_limit { return Ok(()) }
+        let (t_params, lim_ph) = build_q_params(like_params)
         match st.db.all(
-          "SELECT t.id, t.title, t.project, t.created_at," +
-          " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1)" +
-          "  ELSE COALESCE((SELECT a.ws FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2 LIMIT 1), ?1) END AS eff_ws" +
-          " FROM threads t LEFT JOIN sessions h ON h.key = t.home" +
-          " WHERE CASE" +
-          "  WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
-          "  WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
-          "  ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END" +
-          arch_clause +
-          t_like_sql +
-          " ORDER BY t.created_at DESC, t.id DESC LIMIT ?" + t_lim_idx.to_string(),
+          "SELECT t.id, t.title, t.project, t.created_at," + eff_ws_col +
+          " FROM threads t LEFT JOIN sessions h ON h.key = t.home WHERE " + ws_vis_cond +
+          arch_clause + like_sql + " ORDER BY t.created_at DESC, t.id DESC LIMIT " + lim_ph,
           t_params,
         ) {
           Ok(rows) => {
             for i in 0..<rows.length() {
-              if chat_collected >= sql_limit {
-                break
-              }
+              if chat_collected >= sql_limit { break }
               let r = rows[i]
-              let tid = match r.get("id") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 0L }
+              let tid = sql_row_i64(r, "id")
               let dkey = "thread:" + tid.to_string()
-              if seen_tids.get(dkey).is_some() {
-                continue
-              }
+              if seen_tids.get(dkey).is_some() { continue }
               seen_tids.set(dkey, true)
-              let title = match r.get("title") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let proj = match r.get("project") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let at = match r.get("created_at") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()), _ => None }
-              let doc_ws = match r.get("eff_ws") { Some(base_codec::Json::Str(s)) => Some(s), _ => Some(get_home_ws()) }
+              let title = sql_row_str(r, "title")
+              let proj = sql_row_str(r, "project")
               docs.push(station_api::SearchDoc::{
                 key: dkey,
                 kind: "chat",
-                ws: doc_ws,
+                ws: Some(sql_row_str(r, "eff_ws", get_home_ws())),
                 req_scope: None,
                 title: title,
                 body: title + " " + proj,
-                at: at,
+                at: sql_row_opt_i64(r, "created_at"),
                 ref_fields: [("thread", base_codec::json_int64(tid))],
               })
               chat_collected = chat_collected + 1
@@ -2359,89 +2077,43 @@ pub fn WholeApi::new(
           Err(e) => Err(api_internal(e.message))
         }
       }
-      // First-term title-hit query first (aligned with `search_pick` `titled` ranking), then full title+project query.
-      let (t1_sql, t1_params) = build_first_title_like_clauses(
-        "COALESCE(t.title, '')",
-        "COALESCE(t.title, '') || ' ' || COALESCE(t.project, '')",
-        words,
-        3,
-      )
-      match run_chat_q(t1_sql, t1_params) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      let (t2_sql, t2_params) = build_like_clauses(
-        "COALESCE(t.title, '') || ' ' || COALESCE(t.project, '')",
-        words,
-        3,
-      )
-      match run_chat_q(t2_sql, t2_params) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let body_expr = "COALESCE(t.title, '') || ' ' || COALESCE(t.project, '')"
+      let (t1_sql, t1_params) = build_first_title_like_clauses("COALESCE(t.title, '')", body_expr, words, 3)
+      match run_chat_q(t1_sql, t1_params) { Ok(_) => (), Err(e) => return Err(e) }
+      let (t2_sql, t2_params) = build_like_clauses(body_expr, words, 3)
+      match run_chat_q(t2_sql, t2_params) { Ok(_) => (), Err(e) => return Err(e) }
     }
     if want_msg {
       let seen_msgs : Map[String, Bool] = Map::new()
       let mut msg_collected = 0
-      let run_msg_q = fn(
-        e_like_sql : String,
-        e_like_params : Array[base_codec::Json],
-      ) -> Result[Unit, station_api::ApiError] {
-        if msg_collected >= sql_limit {
-          return Ok(())
-        }
-        let e_params : Array[base_codec::Json] = [
-          base_codec::json_str(get_home_ws()),
-          base_codec::json_str(asker.workspace),
-        ]
-        for pi in 0..<e_like_params.length() {
-          e_params.push(e_like_params[pi])
-        }
-        let e_lim_idx = 3 + e_like_params.length()
-        e_params.push(base_codec::json_int(sql_limit))
+      let run_msg_q = fn(like_sql : String, like_params : Array[base_codec::Json]) -> Result[Unit, station_api::ApiError] {
+        if msg_collected >= sql_limit { return Ok(()) }
+        let (e_params, lim_ph) = build_q_params(like_params)
         match st.db.all(
-          "SELECT e.thread, e.n, e.text, e.at, t.title," +
-          " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1)" +
-          "  ELSE COALESCE((SELECT a.ws FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2 LIMIT 1), ?1) END AS eff_ws" +
+          "SELECT e.thread, e.n, e.text, e.at, t.title," + eff_ws_col +
           " FROM entries e JOIN threads t ON t.id = e.thread LEFT JOIN sessions h ON h.key = t.home" +
-          " WHERE e.kind = 'message' AND CASE" +
-          "  WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
-          "  WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
-          "  ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END" +
-          arch_clause +
-          e_like_sql +
-          " ORDER BY e.at DESC, e.rowid DESC LIMIT ?" + e_lim_idx.to_string(),
+          " WHERE e.kind = 'message' AND " + ws_vis_cond +
+          arch_clause + like_sql + " ORDER BY e.at DESC, e.rowid DESC LIMIT " + lim_ph,
           e_params,
         ) {
           Ok(rows) => {
             for i in 0..<rows.length() {
-              if msg_collected >= sql_limit {
-                break
-              }
+              if msg_collected >= sql_limit { break }
               let r = rows[i]
-              let tid = match r.get("thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 0L }
-              let n = match r.get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
+              let tid = sql_row_i64(r, "thread")
+              let n = sql_row_i64(r, "n")
               let dkey = "msg:" + tid.to_string() + ":" + n.to_string()
-              if seen_msgs.get(dkey).is_some() {
-                continue
-              }
+              if seen_msgs.get(dkey).is_some() { continue }
               seen_msgs.set(dkey, true)
-              let txt = match r.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let title = match r.get("title") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let at = match r.get("at") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int64()), _ => None }
-              let doc_ws = match r.get("eff_ws") { Some(base_codec::Json::Str(s)) => Some(s), _ => Some(get_home_ws()) }
               docs.push(station_api::SearchDoc::{
                 key: dkey,
                 kind: "message",
-                ws: doc_ws,
+                ws: Some(sql_row_str(r, "eff_ws", get_home_ws())),
                 req_scope: None,
-                title: title,
-                body: txt,
-                at: at,
-                ref_fields: [
-                  ("thread", base_codec::json_int64(tid)),
-                  ("n", base_codec::json_int64(n)),
-                ],
+                title: sql_row_str(r, "title"),
+                body: sql_row_str(r, "text"),
+                at: sql_row_opt_i64(r, "at"),
+                ref_fields: [("thread", base_codec::json_int64(tid)), ("n", base_codec::json_int64(n))],
               })
               msg_collected = msg_collected + 1
             }
@@ -2450,26 +2122,11 @@ pub fn WholeApi::new(
           Err(e) => Err(api_internal(e.message))
         }
       }
-      // First-term title-hit query first (aligned with `search_pick` `titled` ranking), then full title+body query.
-      let (e1_sql, e1_params) = build_first_title_like_clauses(
-        "COALESCE(t.title, '')",
-        "COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')",
-        words,
-        3,
-      )
-      match run_msg_q(e1_sql, e1_params) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      let (e2_sql, e2_params) = build_like_clauses(
-        "COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')",
-        words,
-        3,
-      )
-      match run_msg_q(e2_sql, e2_params) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let msg_expr = "COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')"
+      let (e1_sql, e1_params) = build_first_title_like_clauses("COALESCE(t.title, '')", msg_expr, words, 3)
+      match run_msg_q(e1_sql, e1_params) { Ok(_) => (), Err(e) => return Err(e) }
+      let (e2_sql, e2_params) = build_like_clauses(msg_expr, words, 3)
+      match run_msg_q(e2_sql, e2_params) { Ok(_) => (), Err(e) => return Err(e) }
     }
     match station_api::search_pick(docs, query, asker, Some(kinds), window_lim, eff_off) {
       Ok(res) => {
@@ -2477,12 +2134,7 @@ pub fn WholeApi::new(
         for gi in 0..<res.groups.length() {
           let g = res.groups[gi]
           let capped_more = if eff_off + g.hits.length() >= max_window { false } else { g.more }
-          bounded_groups.push(station_api::SearchGroup::{
-            kind: g.kind,
-            hits: g.hits,
-            more: capped_more,
-            left: g.left,
-          })
+          bounded_groups.push(station_api::SearchGroup::{ kind: g.kind, hits: g.hits, more: capped_more, left: g.left })
         }
         Ok(station_api::SearchResult::{ groups: bounded_groups, building: res.building })
       }
@@ -2493,6 +2145,9 @@ pub fn WholeApi::new(
   let api_host = station_api::ApiHost::{
     read_op: read_op,
     read_later: fn(op : String, req : station_api::ApiRequest, args : base_codec::Json) -> Option[station_api::RouteResult] {
+      if op == "vault.uses.get" || op == "vault.cross-uses.get" {
+        return Some(vault_uses_read_later(read_offload, whole_store, hooks, runtime_port.vault_plain, op, req))
+      }
       offload_read_later(read_offload, whole_store, read_op, op, req, args)
     },
     call: call_op,
@@ -2669,6 +2324,7 @@ fn WholeApi::authenticate_peer(
 ) -> Result[station_api::Viewer, station_http::HttpResponse] {
   match peer {
     PeerIdentity::Unknown => Err(station_api::json_error(403, "unauthenticated peer rejected"))
+    PeerIdentity::LocalOwner(viewer) => Ok(station_api::Viewer::{ ..viewer, home: true })
     PeerIdentity::AuthenticatedMember(viewer, key_id) => {
       if viewer.email.length() == 0 || viewer.workspace.length() == 0 {
         return Err(station_api::json_error(403, "incomplete member identity"))
@@ -2964,6 +2620,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   self.read_offload.set_waiting(later_to.is_some() && norm_path != "/batch")
   let action = self.admin.handle_http(admin_req, viewer, now_ms, later_to=later_to)
   self.read_offload.set_waiting(false)
+  self.read_offload.set_request_wanted(None)
   action
 }
 
@@ -3001,10 +2658,10 @@ pub fn WholeApi::handle_authenticated_api(
             Ok(rows) => {
               for i in 0..<rows.length() {
                 let r = rows[i]
-                let k = match r.get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                let ttl = match r.get("title") { Some(base_codec::Json::Str(s)) => Some(s), _ => None }
+                let k = sql_row_str(r, "key")
+                let ttl = sql_row_opt_str(r, "title")
                 let is_run = match r.get("running") { Some(base_codec::Json::Num(n, _)) => n.to_int() != 0, _ => false }
-                let at = match r.get("last_active_at") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()), _ => None }
+                let at = sql_row_opt_i64(r, "last_active_at")
                 if is_run {
                   running.push(station_api::RunningSessionInfo::{ key: k, title: ttl, since: at })
                   processes.push((k, "running"))

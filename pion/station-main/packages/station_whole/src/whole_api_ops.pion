@@ -29,132 +29,6 @@ import "station_vault"
 import "station_common"
 import "station_tools"
 
-/// Mutable runtime hooks attached to `WholeApi` so `whole_daemon` can inject live daemon
-/// capabilities (pinned workspace locks, restart trigger, workspace join, machine logins,
-/// browser sign-ins, hot Drive roots) without cyclic package imports.
-pub struct WholeApiRuntimeHooks {
-  pub mut lock_of : Option[(String) -> Option[lock::LockState]]
-  pub mut chains_of : Option[(String) -> form::Json]
-  pub mut on_restart : Option[() -> Result[Unit, station_api::ApiError]]
-  pub mut on_cloud_origin : Option[(String, station_ops::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_workspace_join : Option[(base_codec::Json) -> Result[base_codec::Json, String]]
-  pub mut on_logins_op : Option[(String, Array[String], base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_signins_op : Option[(String, Array[String], base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_session_changed : Option[(String) -> Unit]
-  pub mut on_overview_dirty : Option[(String) -> Unit]
-  pub mut on_drive_roots_changed : Option[(String, Array[String]) -> Unit]
-  pub mut on_mcp_reload : Option[(Option[String]) -> Unit]
-  pub mut on_mcp_sync : Option[() -> Unit]
-  pub mut mcp_servers_view : Option[() -> Array[base_codec::Json]]
-  pub mut mcp_servers_overview : Option[() -> Array[station_api::McpServerOverviewInput]]
-  pub mut on_mcp_card_notify : Option[(String, String) -> Unit]
-  pub mut on_s3_test : Option[(station_replica::NormalizedS3Target) -> Result[Unit, String]]
-  pub mut on_updates_op : Option[(String, base_codec::Json, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_updates_wait_changed : Option[(Bool) -> Unit]
-  pub mut is_update_override_present : Option[() -> Bool]
-  pub mut resolved_update_channel : Option[() -> String]
-  pub mut on_copies_restore : Option[(String, String, String, String, String) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut copies_restoring_json : Option[(String) -> Option[base_codec::Json]]
-  pub mut on_xshare_reconcile : Option[(String, String, String) -> Unit]
-  pub mut on_profile_live_op : Option[(String, Array[String], base_codec::Json, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut profile_login_of : Option[(String, Bool) -> Option[base_codec::Json]]
-  pub pace_cache : AccountsPaceCache
-  pub mut overview_for : Option[(station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_screens_browser_open : Option[(String, Option[String]) -> Result[String, station_api::ApiError]]
-  pub mut drive_for_ws : Option[(String) -> station_screens::Drive]
-  pub mut on_session_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_compact : Option[(String) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_evict : Option[(String) -> Result[Unit, station_api::ApiError]]
-  pub mut on_job_stop : Option[(String) -> Result[Unit, String]]
-  pub mut on_session_warm : Option[(String) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_reassign : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_cancel_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
-  pub mut on_session_clear : Option[(String, Bool) -> Result[Unit, station_api::ApiError]]
-  pub mut on_sessions_resume_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
-  pub mut on_sessions_dismiss_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
-  pub mut on_thread_regenerate_title : Option[(Int64, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_project_rename_merge : Option[(String, String, String, String, Option[String]) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_vault_decision_notify : Option[(String, String) -> Unit]
-  pub mut on_vault_box : Option[(lock::LockState, form::Json, Int64) -> Bool]
-  pub mut on_links_preview : Option[(String) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_feedback_report : Option[(station_api::ApiRequest, Int, Int) -> Result[base_codec::Json, station_api::ApiError]]
-  pub mut on_replica_mark : Option[(String, base_codec::Json) -> Unit]
-  pub mut read_only_handover_cell : Array[Bool]
-}
-
-pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
-  WholeApiRuntimeHooks::{
-    lock_of: None,
-    chains_of: None,
-    on_restart: None,
-    on_cloud_origin: None,
-    on_workspace_join: None,
-    on_logins_op: None,
-    on_signins_op: None,
-    on_session_changed: None,
-    on_overview_dirty: None,
-    on_drive_roots_changed: None,
-    on_mcp_reload: None,
-    on_mcp_sync: None,
-    mcp_servers_view: None,
-    mcp_servers_overview: None,
-    on_mcp_card_notify: None,
-    on_s3_test: None,
-    on_updates_op: None,
-    on_updates_wait_changed: None,
-    is_update_override_present: None,
-    resolved_update_channel: None,
-    on_copies_restore: None,
-    copies_restoring_json: None,
-    on_xshare_reconcile: None,
-    on_profile_live_op: None,
-    profile_login_of: None,
-    pace_cache: AccountsPaceCache::new("boot"),
-    overview_for: None,
-    on_screens_browser_open: None,
-    drive_for_ws: None,
-    on_session_retry: None,
-    on_session_compact: None,
-    on_session_evict: None,
-    on_job_stop: None,
-    on_session_warm: None,
-    on_session_reassign: None,
-    on_session_cancel_retry: None,
-    on_session_clear: None,
-    on_sessions_resume_interrupted: None,
-    on_sessions_dismiss_interrupted: None,
-    on_thread_regenerate_title: None,
-    on_project_rename_merge: None,
-    on_vault_decision_notify: None,
-    on_vault_box: None,
-    on_links_preview: None,
-    on_feedback_report: None,
-    on_replica_mark: None,
-    read_only_handover_cell: [true],
-  }
-}
-
-fn hooks_notify_replica_mark(hooks : WholeApiRuntimeHooks, table : String, key_obj : base_codec::Json) -> Unit {
-  match hooks.on_replica_mark {
-    Some(f) => f(table, key_obj)
-    None => ()
-  }
-}
-
-fn hooks_notify_session(hooks : WholeApiRuntimeHooks, key : String) -> Unit {
-  match hooks.on_session_changed {
-    Some(f) => f(key)
-    None => ()
-  }
-}
-
-fn hooks_notify_overview(hooks : WholeApiRuntimeHooks, reason : String) -> Unit {
-  match hooks.on_overview_dirty {
-    Some(f) => f(reason)
-    None => ()
-  }
-}
-
 fn err_not_implemented(op : String) -> station_api::ApiError {
   station_api::ApiError::new(501, op + " is not yet implemented on Pion station")
 }
@@ -180,7 +54,7 @@ pub struct WholeApiRuntimePort {
   pub unarchive_session : (String) -> Result[Unit, station_api::ApiError]
   pub update_session_field : (String, String, String) -> Result[Unit, station_api::ApiError]
   pub archive_thread : (Int64, Bool, Int64) -> Result[Unit, station_api::ApiError]
-  pub set_thread_title : (Int64, String) -> Unit
+  pub set_thread_title : (Int64, String) -> Result[Bool, station_api::ApiError]
   pub read_adopted_output : (String) -> Array[String]
   pub get_stars : (String, String) -> Result[base_codec::Json, station_api::ApiError]
   pub put_stars : (String, String, base_codec::Json) -> Result[Unit, station_api::ApiError]
@@ -220,6 +94,39 @@ fn parse_safe_tid(raw : String) -> Option[(Int64, Int)] {
   }
 }
 
+fn port_get_json_col(
+  whole_store : WholeStore,
+  sql : String,
+  params : Array[base_codec::Json],
+  col : String,
+  empty : base_codec::Json,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+  match st.db.first(sql, params) {
+    Ok(Some(row)) => match sql_row_opt_str(row, col) {
+      Some(raw) => match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(j) => Ok(j)
+        _ => Ok(empty)
+      }
+      None => Ok(empty)
+    }
+    Ok(None) => Ok(empty)
+    Err(e) => Err(api_internal(e.message))
+  }
+}
+
+fn port_run_sql(
+  whole_store : WholeStore,
+  sql : String,
+  params : Array[base_codec::Json],
+) -> Result[Unit, station_api::ApiError] {
+  let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+  match st.db.run(sql, params) {
+    Ok(_) => Ok(())
+    Err(e) => Err(api_internal(e.message))
+  }
+}
+
 pub fn WholeApiRuntimePort::production(
   whole_store : WholeStore,
   agents : WholeAgents,
@@ -229,61 +136,35 @@ pub fn WholeApiRuntimePort::production(
 ) -> WholeApiRuntimePort {
   WholeApiRuntimePort::{
     os_name: station_sys::os_name,
-    random_hex: fn(n : Int) -> String {
-      match station_sys::random_hex(n) {
-        Ok(h) => h
-        Err(_) => "000000000000"
-      }
-    },
+    random_hex: fn(n : Int) -> String { station_sys::random_hex(n).unwrap_or("000000000000") },
     random_hex_checked: station_sys::random_hex,
-    machine_stats: fn() -> base_codec::Json {
-      match base_codec::json_parse(station_sys::machine_stats_json()) {
-        base_codec::JsonParseResult::Ok(j) => j
-        _ => base_codec::json_obj([])
-      }
-    },
-    process_usage: fn() -> base_codec::Json {
-      match base_codec::json_parse(station_sys::process_usage_json([])) {
-        base_codec::JsonParseResult::Ok(j) => j
-        _ => base_codec::json_obj([])
-      }
-    },
+    machine_stats: fn() -> base_codec::Json { jparse_or_obj(station_sys::machine_stats_json()) },
+    process_usage: fn() -> base_codec::Json { jparse_or_obj(station_sys::process_usage_json([])) },
     running_on_runtime: fn(rt_s : String) -> Int {
       match whole_store.require_open() {
         Ok(st) => match st.db.first(
           "SELECT COUNT(*) AS cnt FROM sessions WHERE archived_at IS NULL AND running = 1 AND runtime = ?1",
           [base_codec::json_str(rt_s)],
         ) {
-          Ok(Some(r)) => match r.get("cnt") {
-            Some(base_codec::Json::Num(n, _)) => n.to_int()
-            _ => 0
-          }
+          Ok(Some(r)) => sql_row_int(r, "cnt")
           _ => 0
         }
         Err(_) => 0
       }
     },
     changed_threads: fn(ws : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
       match st.search_chat_threads(Some(ws), Some(get_home_ws()), "", station_store::ChatListFilter::empty(), 100) {
         Ok((threads, total)) => {
           let items : Array[base_codec::Json] = []
-          for i in 0..<threads.length() {
-            items.push(thread_row_to_json(threads[i]))
-          }
+          for i in 0..<threads.length() { items.push(thread_row_to_json(threads[i])) }
           Ok(base_codec::json_obj([("total", base_codec::json_int(total)), ("changed", base_codec::json_arr(items))]))
         }
         Err(e) => Err(api_internal(e.message))
       }
     },
     changed_sessions: fn(ws : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
       match st.db.all(
         "SELECT key, title, runtime, running, last_active_at FROM sessions WHERE COALESCE(ws, ?1) = ?2 ORDER BY last_active_at DESC LIMIT 100",
         [base_codec::json_str(get_home_ws()), base_codec::json_str(ws)],
@@ -293,9 +174,9 @@ pub fn WholeApiRuntimePort::production(
           for i in 0..<rows.length() {
             let r = rows[i]
             items.push(base_codec::json_obj([
-              ("key", match r.get("key") { Some(v) => v, None => base_codec::json_str("") }),
-              ("runtime", match r.get("runtime") { Some(v) => v, None => base_codec::json_str("") }),
-              ("running", match r.get("running") { Some(v) => v, None => base_codec::json_int(0) }),
+              ("key", base_codec::json_str(sql_row_str(r, "key"))),
+              ("runtime", base_codec::json_str(sql_row_str(r, "runtime"))),
+              ("running", base_codec::json_int(sql_row_int(r, "running"))),
             ]))
           }
           Ok(base_codec::json_obj([("changed", base_codec::json_arr(items))]))
@@ -304,10 +185,7 @@ pub fn WholeApiRuntimePort::production(
       }
     },
     thread_letters: fn(tid : Int64) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
       match st.db.all(
         "SELECT n, author_kind, author, text, at FROM entries WHERE thread = ?1 AND kind = 'letter' ORDER BY n ASC LIMIT 200",
         [sql_db::int64_to_json(tid)],
@@ -317,11 +195,11 @@ pub fn WholeApiRuntimePort::production(
           for i in 0..<rows.length() {
             let r = rows[i]
             out.push(base_codec::json_obj([
-              ("n", match r.get("n") { Some(v) => v, None => base_codec::json_int(0) }),
-              ("authorKind", match r.get("author_kind") { Some(v) => v, None => base_codec::json_str("") }),
-              ("author", match r.get("author") { Some(v) => v, None => base_codec::json_str("") }),
-              ("text", match r.get("text") { Some(v) => v, None => base_codec::json_str("") }),
-              ("at", match r.get("at") { Some(v) => v, None => base_codec::json_int(0) }),
+              ("n", base_codec::json_int64(sql_row_i64(r, "n"))),
+              ("authorKind", base_codec::json_str(sql_row_str(r, "author_kind"))),
+              ("author", base_codec::json_str(sql_row_str(r, "author"))),
+              ("text", base_codec::json_str(sql_row_str(r, "text"))),
+              ("at", base_codec::json_int64(sql_row_i64(r, "at"))),
             ]))
           }
           Ok(base_codec::json_obj([("letters", base_codec::json_arr(out))]))
@@ -330,91 +208,36 @@ pub fn WholeApiRuntimePort::production(
       }
     },
     session_exists_info: fn(key : String) -> Result[Option[(String, Bool)], station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
       match st.get_session(key) {
         Ok(Some(row)) => Ok(Some((row.runtime, row.running)))
         Ok(None) => Ok(None)
         Err(e) => Err(api_internal(e.message))
       }
     },
-    project_rename: fn(
-      ws : String,
-      action : String,
-      from_name : String,
-      to_name : String,
-      now_ms : Int64,
-    ) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
+    project_rename: fn(ws : String, action : String, from_name : String, to_name : String, now_ms : Int64) -> Result[Unit, station_api::ApiError] {
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
       let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        // Respect `thread_visible_in_ws` `threads.home` priority so joined workspaces never touch
-        // threads whose `threads.home` belongs to another workspace.
         match txdb.run(
           "UPDATE threads SET project = ?1 WHERE project = ?2 AND (CASE" +
           " WHEN threads.home IS NOT NULL THEN EXISTS (SELECT 1 FROM sessions h WHERE h.key = threads.home AND COALESCE(h.ws, ?3) = ?4)" +
           " WHEN NOT EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = threads.id) THEN ?4 = ?3" +
           " ELSE EXISTS (SELECT 1 FROM thread_sessions ts LEFT JOIN sessions s ON s.key = ts.session WHERE ts.thread = threads.id AND COALESCE(s.ws, ?3) = ?4) END)",
-          [
-            base_codec::json_str(to_name),
-            base_codec::json_str(from_name),
-            base_codec::json_str(get_home_ws()),
-            base_codec::json_str(ws),
-          ],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        // Record workspace-scoped CRDT event in `project_rename_events`.
+          [base_codec::json_str(to_name), base_codec::json_str(from_name), base_codec::json_str(get_home_ws()), base_codec::json_str(ws)],
+        ) { Ok(_) => (), Err(e) => return Err(e) }
         match txdb.run(
           "INSERT INTO project_rename_events (workspace, action, from_name, to_name, renamed_at, wall_at, local_updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
           [
-            base_codec::json_str(ws),
-            base_codec::json_str(action),
-            base_codec::json_str(from_name),
-            base_codec::json_str(to_name),
-            sql_db::int64_to_json(now_ms),
-            sql_db::int64_to_json(now_ms),
+            base_codec::json_str(ws), base_codec::json_str(action), base_codec::json_str(from_name),
+            base_codec::json_str(to_name), sql_db::int64_to_json(now_ms), sql_db::int64_to_json(now_ms),
           ],
-        ) {
-          Ok(_) => Ok(())
-          Err(e) => Err(e)
-        }
+        ) { Ok(_) => Ok(()), Err(e) => Err(e) }
       })
       match tx_res { Ok(_) => Ok(()), Err(e) => Err(api_internal(e.message)) }
     },
-    handed_stations: fn() -> Array[String] {
-      match whole_store.handed_stations() {
-        Ok(hs) => hs
-        Err(_) => []
-      }
-    },
-    create_thread_session: fn(
-      key : String,
-      title : Option[String],
-      runtime : String,
-      model : Option[String],
-      email : String,
-      ws : String,
-      now_ms : Int64,
-    ) -> Result[Int64, String] {
-      match agents.create_session(
-        whole_store,
-        key,
-        "chat",
-        title,
-        Some(email),
-        runtime,
-        "",
-        model,
-        agents.config.data_dir,
-        Some(ws),
-        now_ms,
-      ) {
+    handed_stations: fn() -> Array[String] { whole_store.handed_stations().unwrap_or([]) },
+    create_thread_session: fn(key : String, title : Option[String], runtime : String, model : Option[String], email : String, ws : String, now_ms : Int64) -> Result[Int64, String] {
+      match agents.create_session(whole_store, key, "chat", title, Some(email), runtime, "", model, agents.config.data_dir, Some(ws), now_ms) {
         Ok((_, tid)) => Ok(tid)
         Err(e) => Err(e)
       }
@@ -423,476 +246,236 @@ pub fn WholeApiRuntimePort::production(
       agents.archive_session(whole_store, key, email, now_ms)
     },
     unarchive_session: fn(key : String) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.run("UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?1", [base_codec::json_str(key)]) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      port_run_sql(whole_store, "UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?1", [base_codec::json_str(key)])
     },
     update_session_field: fn(key : String, col : String, value : String) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      let sql = if col == "title" {
-        "UPDATE sessions SET title = ?1 WHERE key = ?2"
-      } else if col == "model" {
-        "UPDATE sessions SET model = ?1 WHERE key = ?2"
-      } else if col == "runtime" {
-        "UPDATE sessions SET runtime = ?1 WHERE key = ?2"
-      } else {
-        return Err(api_bad("invalid session field"))
-      }
-      match st.db.run(sql, [base_codec::json_str(value), base_codec::json_str(key)]) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      let sql = if col == "title" { "UPDATE sessions SET title = ?1 WHERE key = ?2" }
+      else if col == "model" { "UPDATE sessions SET model = ?1 WHERE key = ?2" }
+      else if col == "runtime" { "UPDATE sessions SET runtime = ?1 WHERE key = ?2" }
+      else { return Err(api_bad("invalid session field")) }
+      port_run_sql(whole_store, sql, [base_codec::json_str(value), base_codec::json_str(key)])
     },
     archive_thread: fn(tid : Int64, archiving : Bool, now_ms : Int64) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      let res = if archiving {
-        st.db.run("UPDATE threads SET archived_at = ?1 WHERE id = ?2", [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid)])
+      if archiving {
+        port_run_sql(whole_store, "UPDATE threads SET archived_at = ?1 WHERE id = ?2", [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid)])
       } else {
-        st.db.run("UPDATE threads SET archived_at = NULL WHERE id = ?1", [sql_db::int64_to_json(tid)])
-      }
-      match res { Ok(_) => Ok(()), Err(e) => Err(api_internal(e.message)) }
-    },
-    set_thread_title: fn(tid : Int64, title : String) -> Unit {
-      match whole_store.require_open() {
-        Ok(st) => {
-          let _ = st.update_thread_metadata(tid, Some(title), None, None, None, manual_title=true)
-        }
-        Err(_) => ()
+        port_run_sql(whole_store, "UPDATE threads SET archived_at = NULL WHERE id = ?1", [sql_db::int64_to_json(tid)])
       }
     },
-    read_adopted_output: fn(_key : String) -> Array[String] {
-      []
+    set_thread_title: fn(tid : Int64, title : String) -> Result[Bool, station_api::ApiError] {
+      update_thread_title(whole_store, tid, title)
     },
+    read_adopted_output: fn(_key : String) -> Array[String] { [] },
     get_stars: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.first("SELECT stars FROM model_stars WHERE ws = ?1 AND sub = ?2", [base_codec::json_str(ws), base_codec::json_str(sub)]) {
-        Ok(Some(row)) => match row.get("stars") {
-          Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => Ok(j)
-            _ => Ok(base_codec::json_arr([]))
-          }
-          _ => Ok(base_codec::json_arr([]))
-        }
-        Ok(None) => Ok(base_codec::json_arr([]))
-        Err(e) => Err(api_internal(e.message))
-      }
+      port_get_json_col(
+        whole_store,
+        "SELECT stars FROM model_stars WHERE ws = ?1 AND sub = ?2",
+        [base_codec::json_str(ws), base_codec::json_str(sub)],
+        "stars",
+        base_codec::json_arr([]),
+      )
     },
     put_stars: fn(ws : String, sub : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.run(
+      port_run_sql(
+        whole_store,
         "INSERT INTO model_stars (ws, sub, stars) VALUES (?1, ?2, ?3) ON CONFLICT(ws, sub) DO UPDATE SET stars = excluded.stars",
         [base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(base_codec::json_stringify(v))],
-      ) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      )
     },
     get_progress: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.first("SELECT json FROM progress_prefs WHERE ws = ?1 AND sub = ?2", [base_codec::json_str(ws), base_codec::json_str(sub)]) {
-        Ok(Some(row)) => match row.get("json") {
-          Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => Ok(j)
-            _ => Ok(base_codec::json_obj([]))
-          }
-          _ => Ok(base_codec::json_obj([]))
-        }
-        Ok(None) => Ok(base_codec::json_obj([]))
-        Err(e) => Err(api_internal(e.message))
-      }
+      port_get_json_col(
+        whole_store,
+        "SELECT json FROM progress_prefs WHERE ws = ?1 AND sub = ?2",
+        [base_codec::json_str(ws), base_codec::json_str(sub)],
+        "json",
+        base_codec::json_obj([]),
+      )
     },
     put_progress: fn(ws : String, sub : String, email : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.run(
-        "INSERT INTO progress_prefs (ws, sub, email, json) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(ws, sub) DO UPDATE SET email = excluded.email, json = excluded.json",
-        [base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(email), base_codec::json_str(base_codec::json_stringify(v))],
-      ) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      port_run_sql(
+        whole_store,
+        "INSERT INTO progress_prefs (ws, sub, email, json) VALUES (?1, ?2, ?3, ?4) " +
+        "ON CONFLICT(ws, sub) DO UPDATE SET email = excluded.email, json = excluded.json",
+        [
+          base_codec::json_str(ws),
+          base_codec::json_str(sub),
+          base_codec::json_str(email),
+          base_codec::json_str(base_codec::json_stringify(v)),
+        ],
+      )
     },
     get_preset_projects: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.first("SELECT json FROM preset_projects WHERE workspace = ?1 AND sub = ?2", [base_codec::json_str(ws), base_codec::json_str(sub)]) {
-        Ok(Some(row)) => match row.get("json") {
-          Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => Ok(j)
-            _ => Ok(base_codec::json_arr([]))
-          }
-          _ => Ok(base_codec::json_arr([]))
-        }
-        Ok(None) => Ok(base_codec::json_arr([]))
-        Err(e) => Err(api_internal(e.message))
-      }
+      port_get_json_col(
+        whole_store,
+        "SELECT json FROM preset_projects WHERE workspace = ?1 AND sub = ?2",
+        [base_codec::json_str(ws), base_codec::json_str(sub)],
+        "json",
+        base_codec::json_arr([]),
+      )
     },
     put_preset_projects: fn(ws : String, sub : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.run(
-        "INSERT INTO preset_projects (workspace, sub, json) VALUES (?1, ?2, ?3) ON CONFLICT(workspace, sub) DO UPDATE SET json = excluded.json",
+      port_run_sql(
+        whole_store,
+        "INSERT INTO preset_projects (workspace, sub, json) VALUES (?1, ?2, ?3) " +
+        "ON CONFLICT(workspace, sub) DO UPDATE SET json = excluded.json",
         [base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(base_codec::json_stringify(v))],
-      ) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      )
     },
     get_board_drafts: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.first("SELECT drafts FROM board_drafts WHERE ws = ?1 AND sub = ?2", [base_codec::json_str(ws), base_codec::json_str(sub)]) {
-        Ok(Some(row)) => match row.get("drafts") {
-          Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => Ok(j)
-            _ => Ok(base_codec::json_arr([]))
-          }
-          _ => Ok(base_codec::json_arr([]))
-        }
-        Ok(None) => Ok(base_codec::json_arr([]))
-        Err(e) => Err(api_internal(e.message))
-      }
+      port_get_json_col(
+        whole_store,
+        "SELECT drafts FROM board_drafts WHERE ws = ?1 AND sub = ?2",
+        [base_codec::json_str(ws), base_codec::json_str(sub)],
+        "drafts",
+        base_codec::json_arr([]),
+      )
     },
     put_board_drafts: fn(ws : String, sub : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.run(
-        "INSERT INTO board_drafts (ws, sub, drafts) VALUES (?1, ?2, ?3) ON CONFLICT(ws, sub) DO UPDATE SET drafts = excluded.drafts",
+      port_run_sql(
+        whole_store,
+        "INSERT INTO board_drafts (ws, sub, drafts) VALUES (?1, ?2, ?3) " +
+        "ON CONFLICT(ws, sub) DO UPDATE SET drafts = excluded.drafts",
         [base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(base_codec::json_stringify(v))],
-      ) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      )
     },
     get_widget_state: fn(key : String, path : String) -> Result[base_codec::Json, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.first("SELECT state FROM widget_states WHERE session = ?1 AND path = ?2", [base_codec::json_str(key), base_codec::json_str(path)]) {
-        Ok(Some(row)) => match row.get("state") {
-          Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => Ok(j)
-            _ => Ok(base_codec::json_obj([]))
-          }
-          _ => Ok(base_codec::json_obj([]))
-        }
-        Ok(None) => Ok(base_codec::json_obj([]))
-        Err(e) => Err(api_internal(e.message))
-      }
+      port_get_json_col(
+        whole_store,
+        "SELECT state FROM widget_states WHERE session = ?1 AND path = ?2",
+        [base_codec::json_str(key), base_codec::json_str(path)],
+        "state",
+        base_codec::json_obj([]),
+      )
     },
     put_widget_state: fn(key : String, path : String, v : base_codec::Json, now_ms : Int64) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.run(
-        "INSERT INTO widget_states (session, path, state, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session, path) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
-        [base_codec::json_str(key), base_codec::json_str(path), base_codec::json_str(base_codec::json_stringify(v)), sql_db::int64_to_json(now_ms)],
-      ) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      port_run_sql(
+        whole_store,
+        "INSERT INTO widget_states (session, path, state, updated_at) VALUES (?1, ?2, ?3, ?4) " +
+        "ON CONFLICT(session, path) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
+        [
+          base_codec::json_str(key),
+          base_codec::json_str(path),
+          base_codec::json_str(base_codec::json_stringify(v)),
+          sql_db::int64_to_json(now_ms),
+        ],
+      )
     },
-    put_archive_policy: fn(ws_opt : Option[String], policy : String, author : String, summary : String, now_ms : Int64) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      let ws_param = jopt_str(ws_opt)
-      match st.db.run(
+    put_archive_policy: fn(
+      ws_opt : Option[String],
+      policy : String,
+      author : String,
+      summary : String,
+      now_ms : Int64,
+    ) -> Result[Unit, station_api::ApiError] {
+      port_run_sql(
+        whole_store,
         "INSERT INTO archive_policy (at, policy, author, summary, ws) VALUES (?1, ?2, ?3, ?4, ?5)",
         [
           sql_db::int64_to_json(now_ms),
           base_codec::json_str(policy),
           base_codec::json_str(author),
           base_codec::json_str(summary),
-          ws_param,
+          jopt_str(ws_opt),
         ],
-      ) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      )
     },
     get_entry_card: fn(tid : Int64, entry_n : Int64) -> Result[Option[(String, Option[base_codec::Json])], station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.db.first(
-        "SELECT ts, card FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
-        [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
-      ) {
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      match st.db.first("SELECT ts, card FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)]) {
         Ok(Some(row)) => {
-          let entry_ts = match row.get("ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let card_opt : Option[base_codec::Json] = match row.get("card") {
-            Some(base_codec::Json::Str(cs)) if cs.length() > 0 => match base_codec::json_parse(cs) {
-              base_codec::JsonParseResult::Ok(j) => Some(j)
-              _ => None
-            }
-            _ => None
+          let card_opt : Option[base_codec::Json] = match sql_row_nonempty_str(row, "card") {
+            Some(cs) => match base_codec::json_parse(cs) { base_codec::JsonParseResult::Ok(j) => Some(j), _ => None }
+            None => None
           }
-          Ok(Some((entry_ts, card_opt)))
+          Ok(Some((sql_row_str(row, "ts"), card_opt)))
         }
         Ok(None) => Ok(None)
         Err(e) => Err(api_internal(e.message))
       }
     },
     enqueue_password_card_outcome: fn(tid : Int64, ts : String, agent : String, outcome_json : String) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
       match st.db.tx(fn(txdb : sql_db::Db) -> Result[String, sql_db::SqlError] {
         station_store::enqueue_card_outcome(txdb, tid, ts, agent, "password", true, outcome_json, dedup=true)
-      }) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      }) { Ok(_) => Ok(()), Err(e) => Err(api_internal(e.message)) }
     },
     close_card_atomic: fn(tid : Int64, entry_n : Int64, viewer : String, option : String, now_ms : Int64) -> Result[(Bool, Option[String]), station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
       let surf = station_store::STILLFAIL_SURFACE
       let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[(Bool, Option[String]), sql_db::SqlError] {
-        // 1:1 with Node `store.ts:4870`: already closed -> true (no-op).
-        match txdb.first(
-          "SELECT 1 AS ok FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1",
-          [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
-        ) {
+        match txdb.first("SELECT 1 AS ok FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)]) {
           Ok(Some(_)) => return Ok((true, None))
           Ok(None) => ()
           Err(e) => return Err(e)
         }
-        // 1:1 with Node `store.ts:4477 #cardEndedAfter` + `4873`: reject (false -> 409) if a later
-        // person message reached an agent or a newer conversational card superseded this card.
         match txdb.first(
           "SELECT 1 AS x FROM entries p WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'person' AND p.n > ?2 AND ((SELECT surface FROM threads WHERE id = ?1) = ?3 OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = p.n)) LIMIT 1",
           [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), base_codec::json_str(surf)],
-        ) {
-          Ok(Some(_)) => return Ok((false, None))
-          Ok(None) => ()
-          Err(e) => return Err(e)
-        }
+        ) { Ok(Some(_)) => return Ok((false, None)), Ok(None) => (), Err(e) => return Err(e) }
         match txdb.first(
           "SELECT 1 AS x FROM entries e WHERE e.thread = ?1 AND e.n > ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object' OR json_type(e.card, '$.password') = 'object', 0) END) LIMIT 1",
           [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
-        ) {
-          Ok(Some(_)) => return Ok((false, None))
-          Ok(None) => ()
-          Err(e) => return Err(e)
-        }
-        let (author, entry_ts_opt, entry_at) = match txdb.first(
-          "SELECT author, ts, at FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
-          [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
-        ) {
-          Ok(Some(row)) => {
-            let a = match row.get("author") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-            let ts_o = match row.get("ts") { Some(base_codec::Json::Str(s)) => Some(s), _ => None }
-            let at_v = match row.get("at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => now_ms }
-            (a, ts_o, at_v)
-          }
+        ) { Ok(Some(_)) => return Ok((false, None)), Ok(None) => (), Err(e) => return Err(e) }
+        let row = match txdb.first("SELECT author, ts, at FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)]) {
+          Ok(Some(r)) => r
           Ok(None) => return Ok((false, None))
           Err(e) => return Err(e)
         }
-        match txdb.run(
-          "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
-          [
-            sql_db::int64_to_json(tid),
-            sql_db::int64_to_json(entry_n),
-            base_codec::json_str(viewer),
-            sql_db::int64_to_json(now_ms),
-          ],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        // Record `card_choices`, resolve latest `need_*` turn on `author`, and advance `reads` (`setRead`).
-        let ts_json = match entry_ts_opt { Some(ts) => base_codec::json_str(ts), None => base_codec::json_null() }
-        match txdb.run(
-          "INSERT OR REPLACE INTO card_choices (thread, n, session, ts, viewer, option, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-          [
-            sql_db::int64_to_json(tid),
-            sql_db::int64_to_json(entry_n),
-            base_codec::json_str(author),
-            ts_json,
-            base_codec::json_str(viewer),
-            base_codec::json_str(option),
-            sql_db::int64_to_json(now_ms),
-          ],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
+        let author = sql_row_str(row, "author")
+        let entry_at = sql_row_i64(row, "at", def=now_ms)
+        match txdb.run("INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), base_codec::json_str(viewer), sql_db::int64_to_json(now_ms)]) { Ok(_) => (), Err(e) => return Err(e) }
+        match txdb.run("INSERT OR REPLACE INTO card_choices (thread, n, session, ts, viewer, option, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), base_codec::json_str(author), jopt_str(sql_row_opt_str(row, "ts")), base_codec::json_str(viewer), base_codec::json_str(option), sql_db::int64_to_json(now_ms)]) { Ok(_) => (), Err(e) => return Err(e) }
         let chosen_text = "Chosen: " + option
         let changed_ended = match txdb.run(
           "UPDATE turns SET declared = 'final', need = ?5, wait_seconds = NULL WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1) AND declared IN ('block', 'need_help', 'need_human', 'need_decision') AND ended_at IS NOT NULL AND ((about_thread = ?2 AND about_n = ?3) OR (about_n IS NULL AND thread = ?2 AND started_at <= ?4))",
-          [
-            base_codec::json_str(author),
-            sql_db::int64_to_json(tid),
-            sql_db::int64_to_json(entry_n),
-            sql_db::int64_to_json(entry_at),
-            base_codec::json_str(chosen_text),
-          ],
-        ) {
-          Ok(cnt) => cnt > 0
-          Err(e) => return Err(e)
-        }
-        match txdb.run(
-          "UPDATE turns SET need = ?4 WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1) AND ended_at IS NULL AND about_thread = ?2 AND about_n = ?3",
-          [
-            base_codec::json_str(author),
-            sql_db::int64_to_json(tid),
-            sql_db::int64_to_json(entry_n),
-            base_codec::json_str(chosen_text),
-          ],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        match txdb.run(
-          "INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
-          [
-            base_codec::json_str(viewer),
-            sql_db::int64_to_json(tid),
-            sql_db::int64_to_json(entry_n),
-            sql_db::int64_to_json(now_ms),
-          ],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
+          [base_codec::json_str(author), sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), sql_db::int64_to_json(entry_at), base_codec::json_str(chosen_text)],
+        ) { Ok(cnt) => cnt > 0, Err(e) => return Err(e) }
+        match txdb.run("UPDATE turns SET need = ?4 WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1) AND ended_at IS NULL AND about_thread = ?2 AND about_n = ?3", [base_codec::json_str(author), sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), base_codec::json_str(chosen_text)]) { Ok(_) => (), Err(e) => return Err(e) }
+        match txdb.run("INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at", [base_codec::json_str(viewer), sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), sql_db::int64_to_json(now_ms)]) { Ok(_) => (), Err(e) => return Err(e) }
         Ok((true, if changed_ended && author.length() > 0 { Some(author) } else { None }))
       })
       match tx_res { Ok(res) => Ok(res), Err(e) => Err(api_internal(e.message)) }
     },
     set_read: fn(viewer : String, tid : Int64, n : Int64, now_ms : Int64) -> Result[Int64, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.set_read(viewer, tid, n, now_ms) {
-        Ok(cur) => Ok(cur)
-        Err(e) => Err(api_internal(e.message))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      match st.set_read(viewer, tid, n, now_ms) { Ok(cur) => Ok(cur), Err(e) => Err(api_internal(e.message)) }
     },
     set_chat_hidden: fn(viewer : String, tid : Int64, hidden : Bool) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.set_chat_hidden(viewer, tid, hidden) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      match st.set_chat_hidden(viewer, tid, hidden) { Ok(_) => Ok(()), Err(e) => Err(api_internal(e.message)) }
     },
     set_chat_muted: fn(viewer : String, tid : Int64, muted : Bool) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.set_chat_muted(viewer, tid, muted) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      match st.set_chat_muted(viewer, tid, muted) { Ok(_) => Ok(()), Err(e) => Err(api_internal(e.message)) }
     },
     set_chat_kept: fn(viewer : String, tid : Int64, kept : Bool) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.set_chat_kept(viewer, tid, kept) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      match st.set_chat_kept(viewer, tid, kept) { Ok(_) => Ok(()), Err(e) => Err(api_internal(e.message)) }
     },
     entry_dismissable: fn(tid : Int64, n : Int64) -> Result[Bool, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.entry_dismissable(tid, n) {
-        Ok(b) => Ok(b)
-        Err(e) => Err(api_internal(e.message))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      match st.entry_dismissable(tid, n) { Ok(b) => Ok(b), Err(e) => Err(api_internal(e.message)) }
     },
     dismiss_card: fn(viewer : String, tid : Int64, n : Int64, now_ms : Int64) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.dismiss_card(viewer, tid, n, now_ms) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      match st.dismiss_card(viewer, tid, n, now_ms) { Ok(_) => Ok(()), Err(e) => Err(api_internal(e.message)) }
     },
     set_pin: fn(viewer : String, key : String, pinned : Bool, now_ms : Int64) -> Result[(String, Option[Int64]), station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.set_pin(viewer, key, pinned, now_ms) {
-        Ok(res) => Ok(res)
-        Err(e) => Err(api_internal(e.message))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      match st.set_pin(viewer, key, pinned, now_ms) { Ok(res) => Ok(res), Err(e) => Err(api_internal(e.message)) }
     },
     add_session_to_thread: fn(tid : Int64, key : String, now_ms : Int64) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
       let connect = match st.get_session(key) {
         Ok(Some(row)) => row.connect
         Ok(None) => return Err(api_not_found("unknown session " + key))
         Err(e) => return Err(api_internal(e.message))
       }
-      match st.join_thread(tid, key, connect, now_ms) {
-        Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
-      }
+      match st.join_thread(tid, key, connect, now_ms) { Ok(_) => Ok(()), Err(e) => Err(api_internal(e.message)) }
     },
     thread_surface: fn(tid : Int64) -> Result[Option[String], station_api::ApiError] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
-      }
-      match st.get_thread(tid) {
-        Ok(Some(row)) => Ok(Some(row.surface))
-        Ok(None) => Ok(None)
-        Err(e) => Err(api_internal(e.message))
-      }
+      let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+      match st.get_thread(tid) { Ok(Some(row)) => Ok(Some(row.surface)), Ok(None) => Ok(None), Err(e) => Err(api_internal(e.message)) }
     },
     vault_plain: VaultPlainStorePort::production(whole_store),
     readops: ReadOpsPort::production(whole_store, agents, get_home_ws, shared_transfers, offload=offload),
@@ -930,10 +513,7 @@ pub fn build_waiting_store_port_live(
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
       _ => None
     }
-    let ended_at = match r.get("ended_at") {
-      Some(base_codec::Json::Num(n, _)) => n.to_int64()
-      _ => 0L
-    }
+    let ended_at = sql_row_i64(r, "ended_at")
     Some(station_api::WaitingSessionInfo::{
       key: key,
       title: title,
@@ -1037,7 +617,7 @@ fn update_config_with(
   }
 }
 
-fn json_obj_set(obj : base_codec::Json, key : String, jval : Option[base_codec::Json]) -> base_codec::Json {
+pub fn json_obj_set(obj : base_codec::Json, key : String, jval : Option[base_codec::Json]) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match obj {
     base_codec::Json::Obj(entries) => {
@@ -1143,25 +723,7 @@ fn is_secret_env_key(k : String) -> Bool {
 }
 
 fn is_valid_env_name(name : String) -> Bool {
-  let n = name.length()
-  if n == 0 || n > 128 {
-    return false
-  }
-  let c0 = name.code_unit_at(0)
-  let first_ok = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 == 95
-  if !first_ok {
-    return false
-  }
-  let mut i = 1
-  while i < n {
-    let c = name.code_unit_at(i)
-    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
-    if !ok {
-      return false
-    }
-    i = i + 1
-  }
-  true
+  station_common::is_valid_env_name(name, max_len=128)
 }
 
 fn agent_env_view_json(env_map : Map[String, String]) -> base_codec::Json {
@@ -1305,13 +867,7 @@ fn dispatch_vault_op(
     lock_of: lock_fn,
     on_event: Some(fn(ev : station_vault::VaultRouteEvent) -> Unit {
       let payload = station_rules_bridge::form_to_base(ev.data)
-      let ev_target = station_api::EventTarget::{
-        ..station_api::EventTarget::everyone(),
-        workspace: Some(ev.target.workspace),
-        subs: ev.target.subs,
-        vault: ev.target.vault,
-        sees_ws: Some(Some(ev.target.workspace)),
-      }
+      let ev_target = station_api::EventTarget::with(workspace=Some(ev.target.workspace), subs=ev.target.subs, vault=ev.target.vault, sees_ws=Some(Some(ev.target.workspace)))
       let dedupe = if ev.dedupe_key.length() > 0 { Some(ev.dedupe_key) } else { None }
       let _ = events.emit(ev.event, payload, ev_target, now_ms, dedupe)
     }),
@@ -1563,7 +1119,7 @@ pub fn dispatch_extra_read_op(
     }
   }
   if op == "thread.letters" {
-    let id_s = match station_common::json_str_field(args, "id") { Some(s) => s, None => "" }
+    let id_s = station_common::json_str_field(args, "id").unwrap_or("")
     let (_, tid_i) = match parse_safe_tid(id_s) {
       Some(pair) => pair
       None => return Some(Err(api_not_found("unknown thread " + id_s)))
@@ -1593,13 +1149,10 @@ pub fn dispatch_extra_read_op(
           }
         }
         let lines = (port.read_adopted_output)(key)
-        let out : Array[base_codec::Json] = []
-        for i in 0..<lines.length() {
-          out.push(base_codec::json_str(lines[i]))
-        }
+
         return Some(Ok(base_codec::json_obj([
           ("key", base_codec::json_str(key)),
-          ("entries", base_codec::json_arr(out)),
+          ("entries", jstr_arr(lines)),
         ])))
       }
     }
@@ -1617,6 +1170,135 @@ fn agent_presets_dir(fs : station_jobs::FsPort, data_dir : String, viewer : stat
   } else {
     nodepath::join(fs.sep, [data_dir, "agent", "workspaces", station_drivers::key_part(viewer.workspace)])
   }
+}
+
+fn ops_guard_write(
+  hooks : WholeApiRuntimeHooks,
+  req : station_api::ApiRequest,
+  verb : String,
+) -> Option[station_api::ApiError] {
+  if hooks.read_only_handover_cell[0] {
+    return Some(api_unavail("station is in read-only handover mode"))
+  }
+  if req.viewer.is_read_only() {
+    return Some(api_forbid("read-only members cannot " + verb))
+  }
+  None
+}
+
+fn ops_guard_session_write(
+  hooks : WholeApiRuntimeHooks,
+  req : station_api::ApiRequest,
+  seen_store : station_api::SeenStore,
+  key : String,
+  verb : String,
+) -> Option[station_api::ApiError] {
+  match ops_guard_write(hooks, req, verb) {
+    Some(e) => return Some(e)
+    None => ()
+  }
+  if !station_api::session_seen(seen_store, req.viewer, key) {
+    return Some(api_not_found("unknown session " + key))
+  }
+  None
+}
+
+fn ops_parse_pos_tid_seq(body : base_codec::Json, err_msg : String) -> Result[(Int64, Int64), station_api::ApiError] {
+  let tid = match station_common::json_strict_int64_field(body, "thread") {
+    Some(t) if t > 0L => t
+    _ => return Err(api_bad(err_msg))
+  }
+  let seq = match station_common::json_strict_int64_field(body, "seq") {
+    Some(s) if s > 0L => s
+    _ => return Err(api_bad(err_msg))
+  }
+  Ok((tid, seq))
+}
+
+fn ops_handle_interrupted_sessions(
+  hooks : WholeApiRuntimeHooks,
+  req : station_api::ApiRequest,
+  body : base_codec::Json,
+  verb : String,
+  out_key : String,
+  cb : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]],
+) -> Result[base_codec::Json, station_api::ApiError] {
+  match ops_guard_write(hooks, req, verb) {
+    Some(e) => return Err(e)
+    None => ()
+  }
+  let keys_opt : Option[Array[String]] = match base_codec::json_get(body, "keys") {
+    Some(base_codec::Json::Arr(_)) => Some(jstr_arr_field(body, "keys"))
+    _ => None
+  }
+  let count = match cb {
+    Some(f) => match f(req.viewer, keys_opt) {
+      Ok(n) => n
+      Err(e) => return Err(e)
+    }
+    None => 0
+  }
+  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), (out_key, base_codec::json_int(count))]))
+}
+
+fn ops_bool_thread_mark(
+  hooks : WholeApiRuntimeHooks,
+  req : station_api::ApiRequest,
+  seen_store : station_api::SeenStore,
+  events : station_api::EventsHub,
+  raw_tid : String,
+  replica_table : String,
+  field_name : String,
+  flag : Bool,
+  setter : (String, Int64, Bool) -> Result[Unit, station_api::ApiError],
+  now_ms : Int64,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  if hooks.read_only_handover_cell[0] {
+    return Err(api_unavail("station is in read-only handover mode"))
+  }
+  let (tid, tid_i) = match parse_safe_tid(raw_tid) {
+    Some(pair) => pair
+    None => return Err(api_not_found("unknown thread " + raw_tid))
+  }
+  if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
+    return Err(api_not_found("unknown thread " + raw_tid))
+  }
+  match setter(req.viewer.email, tid, flag) {
+    Ok(_) => {
+      hooks_notify_replica_mark(
+        hooks,
+        replica_table,
+        base_codec::json_obj([
+          ("viewer", base_codec::json_str(req.viewer.email)),
+          ("thread", base_codec::json_int64(tid)),
+        ]),
+      )
+      let _ = events.emit(
+        field_name,
+        base_codec::json_obj([("thread", base_codec::json_int64(tid)), (field_name, base_codec::json_bool(flag))]),
+        station_api::EventTarget::with(email=Some(req.viewer.email), sees_thread=Some(tid_i)),
+        now_ms,
+        None,
+      )
+      Ok(base_codec::json_obj([(field_name, base_codec::json_bool(flag))]))
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn require_seen_thread(
+  seen_store : station_api::SeenStore,
+  viewer : station_api::Viewer,
+  raw_id : String,
+) -> Result[(Int64, Int), station_api::ApiError] {
+  let (tid, tid_i) = match parse_safe_tid(raw_id) {
+    Some(pair) => pair
+    None => return Err(api_not_found("unknown thread " + raw_id))
+  }
+  if !station_api::thread_seen(seen_store, viewer, tid_i) {
+    return Err(api_not_found("unknown thread " + raw_id))
+  }
+  Ok((tid, tid_i))
 }
 
 pub fn dispatch_extra_call_op(
@@ -1638,7 +1320,6 @@ pub fn dispatch_extra_call_op(
   port : WholeApiRuntimePort,
   now_ms : Int64,
 ) -> Option[Result[base_codec::Json, station_api::ApiError]] {
-  let _ = drive
   let _ = screens
   // 0. Wave 17C-3B Admin/Accounts/MCP/Connects/Settings/Copies/Updates/Vault-Plain/Screens/Logins/Signins
   match dispatch_admin_ops(
@@ -1897,12 +1578,9 @@ pub fn dispatch_extra_call_op(
     }
   }
   if (op == "hub.thread.archive.POST" || op == "hub.thread.archive.DELETE") && params.length() >= 1 {
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let archiving = op == "hub.thread.archive.POST"
     match (port.archive_thread)(tid, archiving, now_ms) {
@@ -1938,15 +1616,10 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "hub.session.evict" && params.length() >= 1 {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
-    }
-    if req.viewer.is_read_only() {
-      return Some(Err(api_forbid("read-only members cannot evict sessions")))
-    }
     let key = params[0]
-    if !station_api::session_seen(seen_store, req.viewer, key) {
-      return Some(Err(api_not_found("unknown session " + key)))
+    match ops_guard_session_write(hooks, req, seen_store, key, "evict sessions") {
+      Some(e) => return Some(Err(e))
+      None => ()
     }
     match hooks.on_session_evict {
       Some(f) => match f(key) {
@@ -1964,49 +1637,29 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "hub.session.warm" && params.length() >= 1 {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
-    }
-    if req.viewer.is_read_only() {
-      return Some(Err(api_forbid("read-only members cannot warm sessions")))
-    }
     let key = params[0]
-    if !station_api::session_seen(seen_store, req.viewer, key) {
-      return Some(Err(api_not_found("unknown session " + key)))
+    match ops_guard_session_write(hooks, req, seen_store, key, "warm sessions") {
+      Some(e) => return Some(Err(e))
+      None => ()
     }
     match hooks.on_session_warm {
-      Some(f) => match f(key) {
-        Ok(_) => return Some(Ok(jok_json()))
-        Err(e) => return Some(Err(e))
-      }
+      Some(f) => return Some(match f(key) { Ok(_) => Ok(jok_json()), Err(e) => Err(e) })
       None => {
-        let rt = match (port.session_exists_info)(key) {
-          Ok(Some((r, _))) => r
-          _ => "claude"
-        }
+        let rt = match (port.session_exists_info)(key) { Ok(Some((r, _))) => r, _ => "claude" }
         let _ = agents.hub.ensure_actor(key, rt)
         return Some(Ok(jok_json()))
       }
     }
   }
   if op == "hub.session.reassign" && params.length() >= 1 {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
-    }
-    if req.viewer.is_read_only() {
-      return Some(Err(api_forbid("read-only members cannot reassign sessions")))
-    }
     let key = params[0]
-    if !station_api::session_seen(seen_store, req.viewer, key) {
-      return Some(Err(api_not_found("unknown session " + key)))
+    match ops_guard_session_write(hooks, req, seen_store, key, "reassign sessions") {
+      Some(e) => return Some(Err(e))
+      None => ()
     }
-    let tid = match station_common::json_strict_int64_field(body, "thread") {
-      Some(t) if t > 0L => t
-      _ => return Some(Err(api_bad("invalid failure notice")))
-    }
-    let seq = match station_common::json_strict_int64_field(body, "seq") {
-      Some(s) if s > 0L => s
-      _ => return Some(Err(api_bad("invalid failure notice")))
+    let (tid, seq) = match ops_parse_pos_tid_seq(body, "invalid failure notice") {
+      Ok(v) => v
+      Err(e) => return Some(Err(e))
     }
     match hooks.on_session_reassign {
       Some(f) => match f(key, tid, seq) {
@@ -2020,52 +1673,33 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "hub.session.cancel-retry" && params.length() >= 1 {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
-    }
-    if req.viewer.is_read_only() {
-      return Some(Err(api_forbid("read-only members cannot cancel retries")))
-    }
     let key = params[0]
-    if !station_api::session_seen(seen_store, req.viewer, key) {
-      return Some(Err(api_not_found("unknown session " + key)))
+    match ops_guard_session_write(hooks, req, seen_store, key, "cancel retries") {
+      Some(e) => return Some(Err(e))
+      None => ()
     }
-    let tid = match station_common::json_strict_int64_field(body, "thread") {
-      Some(t) if t > 0L => t
-      _ => return Some(Err(api_bad("invalid retry notice")))
-    }
-    let seq = match station_common::json_strict_int64_field(body, "seq") {
-      Some(s) if s > 0L => s
-      _ => return Some(Err(api_bad("invalid retry notice")))
+    let (tid, seq) = match ops_parse_pos_tid_seq(body, "invalid retry notice") {
+      Ok(v) => v
+      Err(e) => return Some(Err(e))
     }
     match hooks.on_session_cancel_retry {
       Some(f) => match f(key, tid, seq) {
-        Ok(_) => {
-          hooks_notify_session(hooks, key)
-          return Some(Ok(jok_json()))
-        }
+        Ok(_) => ()
         Err(e) => return Some(Err(e))
       }
-      None => {
-        hooks_notify_session(hooks, key)
-        return Some(Ok(jok_json()))
-      }
+      None => ()
     }
+    hooks_notify_session(hooks, key)
+    return Some(Ok(jok_json()))
   }
   if op == "hub.session.clear" && params.length() >= 1 {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
-    }
-    if req.viewer.is_read_only() {
-      return Some(Err(api_forbid("read-only members cannot clear sessions")))
-    }
     let key = params[0]
-    if !station_api::session_seen(seen_store, req.viewer, key) {
-      return Some(Err(api_not_found("unknown session " + key)))
+    match ops_guard_session_write(hooks, req, seen_store, key, "clear sessions") {
+      Some(e) => return Some(Err(e))
+      None => ()
     }
-    let read_back = station_common::json_bool_field(body, "readBack").unwrap_or(false)
     match hooks.on_session_clear {
-      Some(f) => match f(key, read_back) {
+      Some(f) => match f(key, station_common::json_bool_field(body, "readBack").unwrap_or(false)) {
         Ok(_) => {
           hooks_notify_session(hooks, key)
           return Some(Ok(jok_json()))
@@ -2076,60 +1710,24 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "hub.sessions.resume-interrupted" {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
-    }
-    if req.viewer.is_read_only() {
-      return Some(Err(api_forbid("read-only members cannot resume sessions")))
-    }
-    let keys_opt : Option[Array[String]] = match base_codec::json_get(body, "keys") {
-      Some(base_codec::Json::Arr(xs)) => {
-        let out : Array[String] = []
-        for i in 0..<xs.length() {
-          match xs[i] {
-            base_codec::Json::Str(s) if s.length() > 0 => out.push(s)
-            _ => ()
-          }
-        }
-        Some(out)
-      }
-      _ => None
-    }
-    match hooks.on_sessions_resume_interrupted {
-      Some(f) => match f(req.viewer, keys_opt) {
-        Ok(resumed) => return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("resumed", base_codec::json_int(resumed))])))
-        Err(e) => return Some(Err(e))
-      }
-      None => return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("resumed", base_codec::json_int(0))])))
-    }
+    return Some(ops_handle_interrupted_sessions(
+      hooks,
+      req,
+      body,
+      "resume sessions",
+      "resumed",
+      hooks.on_sessions_resume_interrupted,
+    ))
   }
   if op == "hub.sessions.dismiss-interrupted" {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
-    }
-    if req.viewer.is_read_only() {
-      return Some(Err(api_forbid("read-only members cannot dismiss sessions")))
-    }
-    let keys_opt : Option[Array[String]] = match base_codec::json_get(body, "keys") {
-      Some(base_codec::Json::Arr(xs)) => {
-        let out : Array[String] = []
-        for i in 0..<xs.length() {
-          match xs[i] {
-            base_codec::Json::Str(s) if s.length() > 0 => out.push(s)
-            _ => ()
-          }
-        }
-        Some(out)
-      }
-      _ => None
-    }
-    match hooks.on_sessions_dismiss_interrupted {
-      Some(f) => match f(req.viewer, keys_opt) {
-        Ok(dismissed) => return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("dismissed", base_codec::json_int(dismissed))])))
-        Err(e) => return Some(Err(e))
-      }
-      None => return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("dismissed", base_codec::json_int(0))])))
-    }
+    return Some(ops_handle_interrupted_sessions(
+      hooks,
+      req,
+      body,
+      "dismiss sessions",
+      "dismissed",
+      hooks.on_sessions_dismiss_interrupted,
+    ))
   }
   if op == "hub.thread.sessions" && params.length() >= 1 {
     if hooks.read_only_handover_cell[0] {
@@ -2138,12 +1736,9 @@ pub fn dispatch_extra_call_op(
     if req.viewer.is_read_only() {
       return Some(Err(api_forbid("read-only members cannot add sessions to threads")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let key = match station_common::json_str_field(body, "session") {
       Some(s) if s.length() > 0 => s
@@ -2158,7 +1753,7 @@ pub fn dispatch_extra_call_op(
         let _ = events.emit(
           "thread",
           base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
-          station_api::EventTarget::{ ..station_api::EventTarget::everyone(), sees_thread: Some(tid_i) },
+          station_api::EventTarget::with(sees_thread=Some(tid_i)),
           now_ms,
           None,
         )
@@ -2178,12 +1773,9 @@ pub fn dispatch_extra_call_op(
     if req.viewer.is_read_only() {
       return Some(Err(api_forbid("read-only members cannot regenerate titles")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     match (port.thread_surface)(tid) {
       Ok(Some(surf)) if surf == station_store::STILLFAIL_SURFACE => ()
@@ -2221,7 +1813,7 @@ pub fn dispatch_extra_call_op(
     if !station_api::session_seen(seen_store, req.viewer, key) {
       return Some(Err(api_not_found("unknown session " + key)))
     }
-    let wpath = match station_common::json_str_field(body, "path") { Some(p) => p, None => "" }
+    let wpath = station_common::json_str_field(body, "path").unwrap_or("")
     let wstate = match base_codec::json_get(body, "state") { Some(s) => s, None => body }
     match (port.put_widget_state)(key, wpath, wstate, now_ms) {
       Ok(_) => return Some(Ok(jok_json()))
@@ -2232,15 +1824,16 @@ pub fn dispatch_extra_call_op(
     if hooks.read_only_handover_cell[0] {
       return Some(Err(api_unavail("station is in read-only handover mode")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, _) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let title = station_common::json_str_field(body, "title").unwrap_or("")
-    (port.set_thread_title)(tid, title)
+    match (port.set_thread_title)(tid, title) {
+      Ok(true) => emit_thread_change_sse(events, req.viewer.workspace, tid, None, now_ms)
+      Ok(false) => return Some(Err(api_not_found("unknown thread")))
+      Err(e) => return Some(Err(e))
+    }
     return Some(Ok(base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("title", base_codec::json_str(title))])))
   }
   if (op == "marks.session.pin.PUT" || op == "marks.session.pin.DELETE") && params.length() >= 1 {
@@ -2266,7 +1859,7 @@ pub fn dispatch_extra_call_op(
         let _ = events.emit(
           "pin",
           base_codec::json_obj([("session", base_codec::json_str(anchor)), ("at", at_j)]),
-          station_api::EventTarget::{ ..station_api::EventTarget::everyone(), email: Some(req.viewer.email) },
+          station_api::EventTarget::with(email=Some(req.viewer.email)),
           now_ms,
           None,
         )
@@ -2282,12 +1875,9 @@ pub fn dispatch_extra_call_op(
     if hooks.read_only_handover_cell[0] {
       return Some(Err(api_unavail("station is in read-only handover mode")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let n = match base_codec::json_get(body, "n") {
       Some(base_codec::Json::Num(d, _)) => {
@@ -2313,11 +1903,7 @@ pub fn dispatch_extra_call_op(
             ("thread", base_codec::json_int64(tid)),
             ("n", base_codec::json_int64(cur)),
           ]),
-          station_api::EventTarget::{
-            ..station_api::EventTarget::everyone(),
-            email: Some(req.viewer.email),
-            sees_thread: Some(tid_i),
-          },
+          station_api::EventTarget::with(email=Some(req.viewer.email), sees_thread=Some(tid_i)),
           now_ms,
           None,
         )
@@ -2331,135 +1917,29 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "marks.thread.hidden" && params.length() >= 1 {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
+    let flag = match station_common::json_bool_field(body, "hidden") {
+      Some(b) => b
+      None => return Some(Err(api_bad("hidden must be a boolean")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    let hidden = match base_codec::json_get(body, "hidden") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => return Some(Err(api_bad("hidden must be a boolean")))
-    }
-    match (port.set_chat_hidden)(req.viewer.email, tid, hidden) {
-      Ok(_) => {
-        hooks_notify_replica_mark(
-          hooks,
-          "hidden_chats",
-          base_codec::json_obj([
-            ("viewer", base_codec::json_str(req.viewer.email)),
-            ("thread", base_codec::json_int64(tid)),
-          ]),
-        )
-        let _ = events.emit(
-          "hidden",
-          base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("hidden", base_codec::json_bool(hidden))]),
-          station_api::EventTarget::{
-            ..station_api::EventTarget::everyone(),
-            email: Some(req.viewer.email),
-            sees_thread: Some(tid_i),
-          },
-          now_ms,
-          None,
-        )
-        return Some(Ok(base_codec::json_obj([("hidden", base_codec::json_bool(hidden))])))
-      }
-      Err(e) => return Some(Err(e))
-    }
+    return Some(ops_bool_thread_mark(hooks, req, seen_store, events, params[0], "hidden_chats", "hidden", flag, port.set_chat_hidden, now_ms))
   }
   if op == "marks.thread.muted" && params.length() >= 1 {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
+    let flag = match station_common::json_bool_field(body, "muted") {
+      Some(b) => b
+      None => return Some(Err(api_bad("muted must be a boolean")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    let muted = match base_codec::json_get(body, "muted") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => return Some(Err(api_bad("muted must be a boolean")))
-    }
-    match (port.set_chat_muted)(req.viewer.email, tid, muted) {
-      Ok(_) => {
-        hooks_notify_replica_mark(
-          hooks,
-          "muted_chats",
-          base_codec::json_obj([
-            ("viewer", base_codec::json_str(req.viewer.email)),
-            ("thread", base_codec::json_int64(tid)),
-          ]),
-        )
-        let _ = events.emit(
-          "muted",
-          base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("muted", base_codec::json_bool(muted))]),
-          station_api::EventTarget::{
-            ..station_api::EventTarget::everyone(),
-            email: Some(req.viewer.email),
-            sees_thread: Some(tid_i),
-          },
-          now_ms,
-          None,
-        )
-        return Some(Ok(base_codec::json_obj([("muted", base_codec::json_bool(muted))])))
-      }
-      Err(e) => return Some(Err(e))
-    }
+    return Some(ops_bool_thread_mark(hooks, req, seen_store, events, params[0], "muted_chats", "muted", flag, port.set_chat_muted, now_ms))
   }
   if (op == "marks.thread.keep" || op == "marks.thread.keep.delete") && params.length() >= 1 {
-    if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_unavail("station is in read-only handover mode")))
-    }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    let kept = op == "marks.thread.keep"
-    match (port.set_chat_kept)(req.viewer.email, tid, kept) {
-      Ok(_) => {
-        hooks_notify_replica_mark(
-          hooks,
-          "kept_chats",
-          base_codec::json_obj([
-            ("viewer", base_codec::json_str(req.viewer.email)),
-            ("thread", base_codec::json_int64(tid)),
-          ]),
-        )
-        let _ = events.emit(
-          "kept",
-          base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("kept", base_codec::json_bool(kept))]),
-          station_api::EventTarget::{
-            ..station_api::EventTarget::everyone(),
-            email: Some(req.viewer.email),
-            sees_thread: Some(tid_i),
-          },
-          now_ms,
-          None,
-        )
-        return Some(Ok(base_codec::json_obj([("kept", base_codec::json_bool(kept))])))
-      }
-      Err(e) => return Some(Err(e))
-    }
+    return Some(ops_bool_thread_mark(hooks, req, seen_store, events, params[0], "kept_chats", "kept", op == "marks.thread.keep", port.set_chat_kept, now_ms))
   }
   if op == "marks.thread.dismissed" && params.length() >= 1 {
     if hooks.read_only_handover_cell[0] {
       return Some(Err(api_unavail("station is in read-only handover mode")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let entry_n = match base_codec::json_get(body, "n") {
       Some(base_codec::Json::Num(d, _)) => {
@@ -2488,11 +1968,7 @@ pub fn dispatch_extra_call_op(
         let _ = events.emit(
           "dismiss",
           card_j,
-          station_api::EventTarget::{
-            ..station_api::EventTarget::everyone(),
-            email: Some(req.viewer.email),
-            sees_thread: Some(tid_i),
-          },
+          station_api::EventTarget::with(email=Some(req.viewer.email), sees_thread=Some(tid_i)),
           now_ms,
           None,
         )
@@ -2505,12 +1981,9 @@ pub fn dispatch_extra_call_op(
     if hooks.read_only_handover_cell[0] {
       return Some(Err(api_unavail("station is in read-only handover mode")))
     }
-    let (tid, tid_i) = match parse_safe_tid(params[0]) {
-      Some(pair) => pair
-      None => return Some(Err(api_not_found("unknown thread " + params[0])))
-    }
-    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
-      return Some(Err(api_not_found("unknown thread " + params[0])))
+    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+      Ok(pair) => pair
+      Err(e) => return Some(Err(e))
     }
     let entry_n = match base_codec::json_get(body, "n") {
       Some(base_codec::Json::Num(d, _)) => {
@@ -2551,10 +2024,7 @@ pub fn dispatch_extra_call_op(
     match base_codec::json_get(card_json, "options") {
       Some(base_codec::Json::Arr(opts)) => {
         for oi in 0..<opts.length() {
-          let lbl = match base_codec::json_get(opts[oi], "label") {
-            Some(base_codec::Json::Str(s)) => s.trim()
-            _ => ""
-          }
+          let lbl = jstr_trim(opts[oi], "label")
           let act = station_common::json_str_field(opts[oi], "action").unwrap_or("")
           if lbl == option && act == "close" {
             opt_valid = true

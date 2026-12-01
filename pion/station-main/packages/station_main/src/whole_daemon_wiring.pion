@@ -8,7 +8,6 @@
 //    with disjoint `9 << 32` `event_id` base and 30-minute per-repo deadline — NEVER blocks loop!)
 
 import "station_common"
-import "base64"
 import "base_codec"
 import "form"
 import "host_shim"
@@ -41,151 +40,8 @@ pub let ASYNC_UPKEEP_INTERVAL_MS : Int64 = 3600000L
 pub let DAEMON_RELAY_CHECK_INTERVAL_MS : Int64 = 30000L
 
 // ---------------------------------------------------------------------------
-// 1. Devices OS Tunnel Resolution (replaces `501` placeholder in `whole_daemon.pion`)
+// 1. Devices OS Tunnel Resolution (types & spec diff in `whole_daemon_devices_tunnel.pion`)
 // ---------------------------------------------------------------------------
-
-pub enum ResolvedDeviceTunnel {
-  /// Dial a local/LAN TCP target `(ip_or_host, port)`.
-  Tcp(String, Int)
-  /// Serial port device ready (`(path, baud)`).
-  Serial(String, Int)
-  /// AirPlay HTTP control target handled by `DevicesOsRuntime::handle_airplay_http`.
-  AirPlay(station_whole::AirPlayDeviceRefOs)
-  /// Android TV HTTP/ADB multiplexed target `(dev_ref, adb_host, adb_port)`.
-  AndroidTv(station_whole::AndroidTvDeviceRefOs, String, Int)
-  /// Refusal `(http_status, message)`.
-  Refuse(Int, String)
-}
-
-fn str_array_eq(a : Option[Array[String]], b : Option[Array[String]]) -> Bool {
-  match (a, b) {
-    (None, None) => true
-    (Some(xs), Some(ys)) => {
-      if xs.length() != ys.length() {
-        return false
-      }
-      for i in 0..<xs.length() {
-        if xs[i] != ys[i] {
-          return false
-        }
-      }
-      true
-    }
-    _ => false
-  }
-}
-
-fn device_spec_changed(a : station_devices::DeviceSpec, b : station_devices::DeviceSpec) -> Bool {
-  a.name != b.name ||
-  a.target != b.target ||
-  a.baud != b.baud ||
-  a.model != b.model ||
-  a.paired != b.paired ||
-  !str_array_eq(a.protocols, b.protocols)
-}
-
-/// Sync `spec` into `devices.registry` (refreshing if changed in SQLite) and resolve via
-/// `DevicesOsRuntime::reach_device_os`.
-pub fn resolve_device_tunnel_via_os(
-  devices : station_whole::DevicesOsRuntime,
-  spec : station_devices::KeptDevice,
-) -> ResolvedDeviceTunnel {
-  let needs_sync = match devices.registry.get(spec.ws, spec.device.id) {
-    None => true
-    Some(existing) => device_spec_changed(existing.device, spec.device)
-  }
-  if needs_sync {
-    let _ = devices.registry.remove(spec.ws, spec.device.id)
-    match devices.registry.add(
-      spec.ws,
-      spec.owner_sub,
-      spec.owner_email,
-      spec.owner_name,
-      spec.device,
-      spec.at_secs,
-    ) {
-      Ok(_) => ()
-      Err(e) => return ResolvedDeviceTunnel::Refuse(422, e)
-    }
-  }
-  match devices.reach_device_os(spec.ws, spec.device.id) {
-    Ok(station_whole::DeviceTunnelTarget::TcpDial(host, port)) => ResolvedDeviceTunnel::Tcp(host, port)
-    Ok(station_whole::DeviceTunnelTarget::SerialPort(path, baud)) => ResolvedDeviceTunnel::Serial(path, baud)
-    Ok(station_whole::DeviceTunnelTarget::AirPlayHttp(dev_ref)) => ResolvedDeviceTunnel::AirPlay(dev_ref)
-    Ok(station_whole::DeviceTunnelTarget::AndroidTvDemux(dev_ref, _, _)) => {
-      let (adb_host, adb_port) = match station_devices::host_port(dev_ref.target) {
-        Some(hp) => (hp.host, 5555)
-        None => ("127.0.0.1", 5037)
-      }
-      ResolvedDeviceTunnel::AndroidTv(dev_ref, adb_host, adb_port)
-    }
-    Err((code, msg)) => ResolvedDeviceTunnel::Refuse(code, msg)
-  }
-}
-
-/// Parse an HTTP/1.1 request carried on a `device:` tunnel into `(method, path, headers, body)`.
-/// Returns `None` if `carry` does not begin with a valid HTTP request line (e.g. Android TV ADB wire stream).
-pub fn parse_device_tunnel_http_req(carry : Bytes) -> Option[(String, String, Array[(String, String)], Bytes)] {
-  let n = carry.length()
-  if n < 14 {
-    return None
-  }
-  // Find `\r\n\r\n` header terminator
-  let mut head_end = -1
-  let mut i = 0
-  while i + 3 < n {
-    if (carry[i].to_int() & 0xFF) == 13 &&
-    (carry[i + 1].to_int() & 0xFF) == 10 &&
-    (carry[i + 2].to_int() & 0xFF) == 13 &&
-    (carry[i + 3].to_int() & 0xFF) == 10 {
-      head_end = i
-      break
-    }
-    i = i + 1
-  }
-  if head_end <= 0 {
-    return None
-  }
-  let head_bytes = Bytes::new(head_end)
-  for j in 0..<head_end {
-    head_bytes[j] = carry[j]
-  }
-  let head_str = head_bytes.to_string()
-  let lines = head_str.split("\r\n")
-  if lines.length() == 0 {
-    return None
-  }
-  let parts = lines[0].split(" ")
-  if parts.length() < 3 || !parts[2].starts_with("HTTP/") {
-    return None
-  }
-  let method = parts[0].trim()
-  let path = parts[1].trim()
-  if method != "GET" && method != "POST" && method != "PUT" && method != "DELETE" && method != "HEAD" && method != "PATCH" && method != "OPTIONS" {
-    return None
-  }
-  let hdrs : Array[(String, String)] = []
-  for li in 1..<lines.length() {
-    let line = lines[li]
-    let mut colon = -1
-    for ci in 0..<line.length() {
-      if line.code_unit_at(ci) == 58 {
-        colon = ci
-        break
-      }
-    }
-    if colon > 0 {
-      hdrs.push((line.slice(0, colon).trim(), line.slice(colon + 1, line.length()).trim()))
-    }
-  }
-  let body_start = head_end + 4
-  let body_len = n - body_start
-  let body = Bytes::new(body_len)
-  for bi in 0..<body_len {
-    body[bi] = carry[body_start + bi]
-  }
-  Some((method, path, hdrs, body))
-}
 
 // ---------------------------------------------------------------------------
 // 2. Wire WholeCore Runtime Hooks (`CloudStore` lock_of, restart, logins, signins)
@@ -550,10 +406,7 @@ pub fn resolve_vault_lock_for_ws(
   if !is_full_membership_ws(cloud, ws, now_secs) {
     return None
   }
-  let home_ws = match cloud.home() {
-    Some(h) => h
-    None => ""
-  }
+  let home_ws = cloud.home().unwrap_or("")
   let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
   match cloud.locked(now_secs, ws=joined_ws) {
     Some(eff) => {
@@ -593,10 +446,7 @@ pub fn resolve_vault_chains_for_ws(
   if !is_full_membership_ws(cloud, ws, now_secs) {
     return form::Json::Obj([])
   }
-  let home_ws = match cloud.home() {
-    Some(h) => h
-    None => ""
-  }
+  let home_ws = cloud.home().unwrap_or("")
   let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
   match cloud.locked(now_secs, ws=joined_ws) {
     Some(_) => form::Json::Obj([])
@@ -846,20 +696,9 @@ pub fn wire_whole_core_runtime_hooks(
     },
     device_fs: base_ports.device_fs,
   }
-  let dsb = station_whole::DeviceScreenBrowserRuntime::new(
-    devices,
-    browser,
-    core.api.screens,
-    dsb_ports,
-  )
-  station_whole::wire_device_screen_browser_runtime(
-    dsb,
-    core.store,
-    core.agents,
-    core.api,
-    ctx.station_key.id,
-    host_shim::wall_ms,
-  )
+  let dsb = station_whole::DeviceScreenBrowserRuntime::new(devices, browser, core.api.screens, dsb_ports)
+  dsb.farview_tool = Some(make_farview_tool_port(ctx))
+  station_whole::wire_device_screen_browser_runtime(dsb, core.store, core.agents, core.api, ctx.station_key.id, host_shim::wall_ms)
   core.api.hooks.on_vault_decision_notify = Some(fn(session_key : String, notice : String) -> Unit {
     station_whole::deliver_vault_decision_own_notice(
       core.agents,
@@ -888,9 +727,9 @@ pub fn wire_whole_core_runtime_hooks(
     body : base_codec::Json,
   ) -> Result[base_codec::Json, station_api::ApiError] {
     let id = if params.length() > 0 { params[0] } else { "" }
-    let read_only = match base_codec::json_get(body, "_viewerReadOnly") { Some(base_codec::Json::Bool(true)) => true, _ => false }
-    let viewer_email = match base_codec::json_get(body, "_viewerEmail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-    let viewer_name = match base_codec::json_get(body, "_viewerName") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    let read_only = station_common::json_bool_field(body, "_viewerReadOnly").unwrap_or(false)
+    let viewer_email = station_common::json_str_field(body, "_viewerEmail").unwrap_or("")
+    let viewer_name = station_common::json_str_field(body, "_viewerName").unwrap_or("")
     let who = Some(station_devices::LoginPerson::{ email: viewer_email, name: viewer_name })
     if op == "logins.machine.list" {
       let items = logins.manager.list()
@@ -913,7 +752,7 @@ pub fn wire_whole_core_runtime_hooks(
       }
     }
     if op == "logins.machine.answer" {
-      let text = match base_codec::json_get(body, "text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let text = station_common::json_str_field(body, "text").unwrap_or("")
       match logins.manager.answer(id, text, who) {
         Ok(view) => {
           let _ = logins.flush_writes(id)
@@ -941,6 +780,8 @@ pub fn wire_whole_core_runtime_hooks(
       None => false
     }
   })
+
+  wire_bg_sync_callbacks(ctx, core)
 
   // Wave 17E-4D: `updates.install` (station), `updates.wait`, `copies.restore`, and `xshare.hosts.put`
   // are wired live in `whole_daemon_updates.pion`, `whole_daemon_copies_restore.pion`, and `whole_daemon_xshare.pion`.
@@ -1031,6 +872,8 @@ pub fn wire_whole_core_runtime_hooks(
     }
   })
 
+  core.api.hooks.machine_logins = Some(machine_login_overviews(ctx, core.updates))
+  let share_auto_peers : Map[String, Bool] = Map::new()
   // Wave 17D-2 R6 + Wave 17E-4C: Live `accounts.profiles.createMachine` & `accounts.profiles.login*` executor.
   core.api.hooks.on_profile_live_op = Some(fn(
     op : String,
@@ -1040,9 +883,13 @@ pub fn wire_whole_core_runtime_hooks(
     lang : station_api::Lang,
   ) -> Result[base_codec::Json, station_api::ApiError] {
     let ops_lang = station_whole::api_lang_to_ops(lang)
+    match profile_share_handle_live_op(ctx, core.agents.jobs.fs, share_auto_peers, op, params, body) {
+      Some(res) => return res
+      None => ()
+    }
     if op == "accounts.profiles.login" && params.length() >= 1 {
       let id = params[0]
-      let rt = match base_codec::json_get(body, "runtime") { Some(base_codec::Json::Str(s)) => s, _ => "claude" }
+      let rt = station_common::json_str_field(body, "runtime").unwrap_or("claude")
       let raw_home = match base_codec::json_get(body, "home") {
         Some(base_codec::Json::Str(h)) if h.trim().length() > 0 => h.trim()
         _ => "homes/" + id
@@ -1125,122 +972,10 @@ pub fn wire_whole_core_runtime_hooks(
       }
     }
     if op == "accounts.profiles.createMachine" {
-      let rt = match base_codec::json_get(body, "runtime") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-      let home = match station_sys::env_get("HOME") {
-        Some(h) if h.length() > 0 => h
-        _ => match station_sys::env_get("USERPROFILE") { Some(h) => h, None => "" }
-      }
-      if home.length() == 0 {
-        return Err(station_api::ApiError::new(400, "cannot read machine home directory"))
-      }
-      if rt == "claude" {
-        let cred_path = nodepath::join(ctx.sep, [home, ".claude", ".credentials.json"])
-        let raw_txt = match ctx.ops_fs.read_text(cred_path) {
-          Ok(t) => t.trim()
-          Err(_) => return Err(station_api::ApiError::new(400, "Claude Code is not signed in on this machine or credentials are stored only in the keychain"))
-        }
-        if raw_txt.length() == 0 {
-          return Err(station_api::ApiError::new(400, "Claude Code credentials file is empty (keychain-only or signed out)"))
-        }
-        let cred_j = match base_codec::json_parse(raw_txt) {
-          base_codec::JsonParseResult::Ok(j) => j
-          base_codec::JsonParseResult::Err(_) => return Err(station_api::ApiError::new(400, "Claude Code credentials file is unreadable"))
-        }
-        let has_oauth = match base_codec::json_get(cred_j, "claudeAiOauth") {
-          Some(oa) => match base_codec::json_get(oa, "accessToken") {
-            Some(base_codec::Json::Str(t)) if t.trim().length() > 0 => true
-            _ => false
-          }
-          None => false
-        }
-        if !has_oauth {
-          return Err(station_api::ApiError::new(400, "Claude Code credentials are missing OAuth access token"))
-        }
-        let mut email = ""
-        let claude_json = nodepath::join(ctx.sep, [home, ".claude.json"])
-        match ctx.ops_fs.read_text(claude_json) {
-          Ok(ct) => match base_codec::json_parse(ct) {
-            base_codec::JsonParseResult::Ok(cj) => match base_codec::json_get(cj, "oauthAccount") {
-              Some(oa) => match base_codec::json_get(oa, "emailAddress") {
-                Some(base_codec::Json::Str(em)) if em.trim().length() > 0 => email = em.trim()
-                _ => ()
-              }
-              None => ()
-            }
-            _ => ()
-          }
-          Err(_) => ()
-        }
-        return Ok(base_codec::json_obj([
-          ("loggedIn", base_codec::json_bool(true)),
-          ("usable", base_codec::json_bool(true)),
-          ("email", base_codec::json_str(email)),
-          ("name", base_codec::json_str(if email.length() > 0 { email } else { "Claude Code" })),
-        ]))
-      }
+      let rt = station_common::json_str_field(body, "runtime").unwrap_or("")
+      let login = match machine_login(ctx, rt) { Ok(v) => v, Err(e) => return Err(e) }
       if rt == "codex" {
-        let codex_home = match station_sys::env_get("CODEX_HOME") {
-          Some(ch) if ch.trim().length() > 0 => ch.trim()
-          _ => nodepath::join(ctx.sep, [home, ".codex"])
-        }
-        let auth_path = nodepath::join(ctx.sep, [codex_home, "auth.json"])
-        let raw_txt = match ctx.ops_fs.read_text(auth_path) {
-          Ok(t) => t.trim()
-          Err(_) => return Err(station_api::ApiError::new(400, "Codex is not signed in on this machine or auth.json is missing"))
-        }
-        if raw_txt.length() == 0 {
-          return Err(station_api::ApiError::new(400, "Codex auth.json is empty"))
-        }
-        let auth_j = match base_codec::json_parse(raw_txt) {
-          base_codec::JsonParseResult::Ok(j) => j
-          base_codec::JsonParseResult::Err(_) => return Err(station_api::ApiError::new(400, "Codex auth.json is unreadable"))
-        }
-        let id_tok = match base_codec::json_get(auth_j, "tokens") {
-          Some(toks) => match base_codec::json_get(toks, "id_token") {
-            Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
-            _ => ""
-          }
-          None => ""
-        }
-        let api_key = match base_codec::json_get(auth_j, "OPENAI_API_KEY") {
-          Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
-          _ => ""
-        }
-        if id_tok.length() == 0 && api_key.length() == 0 {
-          return Err(station_api::ApiError::new(400, "Codex auth.json has no usable credentials"))
-        }
-        // Extract real email from Codex JWT `id_token` payload (1:1 with `station/src/accounts/machine.ts:195-235`)
-        let mut email = ""
-        if id_tok.length() > 0 {
-          let parts = id_tok.split(".")
-          if parts.length() >= 2 {
-            let mut b64 = parts[1].replace("-", "+").replace("_", "/")
-            let rem = b64.length() % 4
-            if rem == 2 {
-              b64 = b64 + "=="
-            } else if rem == 3 {
-              b64 = b64 + "="
-            }
-            match base64::decode(b64) {
-              Ok(payload_b) => match base_codec::json_parse(payload_b.to_string()) {
-                base_codec::JsonParseResult::Ok(claims) => {
-                  match base_codec::json_get(claims, "email") {
-                    Some(base_codec::Json::Str(em)) if em.trim().length() > 0 => email = em.trim()
-                    _ => match base_codec::json_get(claims, "https://api.openai.com/profile") {
-                      Some(prof) => match base_codec::json_get(prof, "email") {
-                        Some(base_codec::Json::Str(em)) if em.trim().length() > 0 => email = em.trim()
-                        _ => ()
-                      }
-                      None => ()
-                    }
-                  }
-                }
-                _ => ()
-              }
-              Err(_) => ()
-            }
-          }
-        }
+        let auth_path = machine_codex_auth(ctx, machine_home())
         // `linkCodexAuthSoon`: link `<data>/homes/machine-codex/auth.json` to machine's `auth.json` (NEVER copy,
         // because Codex rotates single-use refresh tokens!). Propagate any mkdir/symlink error so config is not written.
         let target_home = nodepath::join(ctx.sep, [ctx.data, "homes", "machine-codex"])
@@ -1255,14 +990,8 @@ pub fn wire_whole_core_runtime_hooks(
         if !station_sys::symlink(auth_path, target_auth, is_dir=false) {
           return Err(station_api::ApiError::new(500, "failed to link Codex machine auth.json"))
         }
-        return Ok(base_codec::json_obj([
-          ("loggedIn", base_codec::json_bool(true)),
-          ("usable", base_codec::json_bool(true)),
-          ("email", base_codec::json_str(email)),
-          ("name", base_codec::json_str(if email.length() > 0 { email } else { "Codex" })),
-        ]))
       }
-      return Err(station_api::ApiError::new(400, "unsupported machine login runtime " + rt))
+      return Ok(login)
     }
     Err(station_api::ApiError::new(501, op + " is not yet implemented on Pion station"))
   })

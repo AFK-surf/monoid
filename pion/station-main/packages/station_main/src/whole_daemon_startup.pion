@@ -9,6 +9,7 @@ import "station_drivers"
 import "station_http"
 import "station_mesh"
 import "station_ops"
+import "station_rig"
 import "station_sys"
 import "station_whole"
 
@@ -19,75 +20,6 @@ pub enum DbDepCheck {
   NoneFound
   Found
   Unknown(String)
-}
-
-/// Maps `DbDepCheck` into a fallback/refusal reason (`None` only for `NoneFound`).
-pub fn classify_db_dep_check(res : DbDepCheck) -> Option[String] {
-  match res {
-    DbDepCheck::NoneFound => None
-    DbDepCheck::Found => Some("db:remote-connect-sessions")
-    DbDepCheck::Unknown(reason) => Some(reason)
-  }
-}
-
-/// Returns `"restore:pending-ready-json"` when `<data>/restore/ready.json` exists.
-pub fn pending_restore_reason(ready_exists : Bool) -> Option[String] {
-  if ready_exists {
-    Some("restore:pending-ready-json")
-  } else {
-    None
-  }
-}
-
-/// ASCII case-insensitive strict-engine parser aligned 1:1 with Rust launcher `main.rs:339`
-/// (`STILLFAIL_STATION_ENGINE_STRICT`): returns `true` for trimmed `"1"` or `"true"` (any case).
-pub fn is_engine_strict_value(raw : String) -> Bool {
-  let t = raw.trim()
-  let b = t.to_bytes()
-  if b.length() == 1 && b[0] == (49).to_byte() {
-    return true
-  }
-  if b.length() != 4 {
-    return false
-  }
-  let lc = fn(ch : Byte) -> Int {
-    let c = ch.to_int() & 0xFF
-    if c >= 65 && c <= 90 { c + 32 } else { c }
-  }
-  lc(b[0]) == 116 && lc(b[1]) == 114 && lc(b[2]) == 117 && lc(b[3]) == 101
-}
-
-/// Aligned with `station/native/launcher/src/main.rs:339` (`STILLFAIL_STATION_ENGINE_STRICT`):
-/// returns `true` for `"1"` or `"true"` (ASCII case-insensitive).
-pub fn is_engine_strict_env(raw_val : Option[String]) -> Bool {
-  match raw_val {
-    Some(s) => is_engine_strict_value(s)
-    None => false
-  }
-}
-
-/// Extract `--app <dir>` or `--app=<dir>` from daemon `argv[1..]`.
-pub fn extract_app_dir_from_argv(argv : Array[String]) -> Option[String] {
-  let mut i = 1
-  while i < argv.length() {
-    let a = argv[i]
-    if a == "--app" && i + 1 < argv.length() {
-      let v = argv[i + 1].trim()
-      if v.length() > 0 {
-        return Some(v)
-      }
-      i = i + 2
-    } else if a.starts_with("--app=") {
-      let v = a.slice(6, a.length()).trim()
-      if v.length() > 0 {
-        return Some(v)
-      }
-      i = i + 1
-    } else {
-      i = i + 1
-    }
-  }
-  None
 }
 
 fn hex_nibble(c : Int) -> Int {
@@ -199,6 +131,8 @@ struct WholeRuntimeState {
   claude_probes : station_whole::ClaudeProbeRunner
   claude_probe_waiters : Map[String, Array[Int64]]
   claude_refresh_inflight : Map[String, Array[Int64]]
+  kiro_refreshes : station_whole::KiroRefreshRunner
+  kiro_refresh_waiters : Map[String, Array[Int64]]
   browser : station_whole::BrowserOsManager
   dsb : station_whole::DeviceScreenBrowserRuntime
   connects : station_whole::ConnectsOsRuntime
@@ -221,6 +155,13 @@ struct WholeRuntimeState {
   mut replica_before_store_ok : Bool
   mcp_srv : station_http::HttpServer
   mcp_cb : station_http::ServerCallbacks
+  status_srv : station_http::HttpServer
+  status_cb : station_http::ServerCallbacks
+  status_watch : StatusWatchState
+  device_builds : DeviceBuildsCache
+  local_profile_checks : Map[Int64, (Int, Int64)]
+  local_events : Map[Int, (Int, Int64)]
+  local_previews : LocalPreviewState
   mcp_pending : station_whole::McpPendingTable
   remote_outbox : station_whole::RemoteTaskOutbox
   serve : station_mesh::ServeEndpoint
@@ -234,7 +175,6 @@ struct WholeRuntimeState {
   mut next_grants_retry_ms : Int64
   prev_rig_owners : Map[String, String]
   drive_rpc_puts : Map[Int64, WholeDriveRpcPutState]
-  rig_put_streams : Map[Int64, (WholeStreamPutState, String)]
   updates_restore : UpdatesRestoreRuntime
   secret_runs : SecretRunManager
   peer_inbound : PeerInboundState
@@ -256,6 +196,8 @@ struct WholeRuntimeState {
   station_marks : station_mesh::StationMarksStore
   mut marks_write_seq : Int
   rig_meet_tracker : RigMeetTracker
+  rig_reqs : station_rig::RigRequests
+  rig_req_cards : Map[String, (Int64, String)]
   sessions_host : WholeSessionsHostBridge
 }
 
@@ -263,28 +205,42 @@ fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
   self.bg_sids.next()
 }
 
+/// Single source of truth for full-station `allowed_workspaces`, shared by startup
+/// (`build_whole_core_config`) and live cloud reloads (`WholeDaemonRuntime::on_cloud_changed`).
+/// Returns `["local"]` when unenrolled, `[]` when removed (fail-closed), and otherwise all
+/// `full_memberships` plus `home_ws` when it is not a rig workspace.
+pub fn compute_allowed_workspaces(cloud : station_cloud::CloudStore, now_secs : Double) -> Array[String] {
+  let state = match cloud.state {
+    None => return ["local"]
+    Some(s) => s
+  }
+  if cloud.removed() {
+    return []
+  }
+  if state.workspace.length() == 0 {
+    return ["local"]
+  }
+  let allowed : Array[String] = []
+  let full_ms = cloud.full_memberships(now_secs)
+  for i in 0..<full_ms.length() {
+    let w = full_ms[i].workspace
+    if w.length() > 0 && !allowed.contains(w) {
+      allowed.push(w)
+    }
+  }
+  match cloud.home() {
+    Some(h) if h.length() > 0 && cloud.rig_in(h) is None && !allowed.contains(h) => allowed.push(h)
+    _ => ()
+  }
+  allowed
+}
+
 fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole::WholeCoreConfig {
   let home_ws = match ctx.cloud.state {
     Some(s) => if s.workspace.length() > 0 { s.workspace } else { "local" }
     None => "local"
   }
-  let allowed : Array[String] = []
-  let full_ms = ctx.cloud.full_memberships(now_secs)
-  for i in 0..<full_ms.length() {
-    let w = full_ms[i].workspace
-    if w.length() > 0 {
-      allowed.push(w)
-    }
-  }
-  let mut has_home = false
-  for i in 0..<allowed.length() {
-    if allowed[i] == home_ws {
-      has_home = true
-    }
-  }
-  if !has_home && home_ws.length() > 0 && ctx.cloud.rig_in(home_ws) is None {
-    allowed.push(home_ws)
-  }
+  let allowed = compute_allowed_workspaces(ctx.cloud, now_secs)
 
   let rig_ws : Array[String] = []
   let mut rig_owner_email = ""
@@ -460,4 +416,102 @@ pub fn ensure_darwin_no_keychain_stub(
       let _ = station_sys::unlink(p)
     },
   )
+}
+
+pub fn validate_cloud_entry_config(
+  raw : base_codec::Json,
+) -> Result[Option[(String, String, Int)], String] {
+  let e = match base_codec::json_get(raw, "cloudEntry") {
+    Some(v) => v
+    None => return Ok(None)
+  }
+  let err_msg = "cloudEntry needs origin https://app.still.fail or https://app.monoid.build, a host and a TCP port (1\u{2013}65535); correct config.json"
+  let origin = match station_common::json_str_field(e, "origin") {
+    Some(s) if s == "https://app.still.fail" || s == "https://app.monoid.build" => s
+    _ => return Err(err_msg)
+  }
+  let host = match station_common::json_str_field(e, "host") {
+    Some(s) if s.length() > 0 => s
+    _ => return Err(err_msg)
+  }
+  let port = match base_codec::json_get(e, "port") {
+    Some(base_codec::Json::Num(n, _)) => {
+      let p = n.to_int()
+      if p.to_double() == n && p >= 1 && p <= 65535 {
+        p
+      } else {
+        return Err(err_msg)
+      }
+    }
+    _ => return Err(err_msg)
+  }
+  Ok(Some((origin, host, port)))
+}
+
+fn build_edge_status_json(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  replica : station_whole::ReplicaOsRuntime,
+  before_store_called : Bool,
+  devices : station_whole::DevicesOsRuntime,
+  logins : station_whole::LoginsOsRuntime,
+  browser : station_whole::BrowserOsManager,
+  connects : station_whole::ConnectsOsRuntime,
+  remote_connects : Map[String, RemoteConnectRecord],
+  enabled_in_cfg : Int,
+  sessions_host_json : Option[base_codec::Json] = None,
+) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    (
+      "replica",
+      base_codec::json_obj([
+        ("ready", base_codec::json_bool(true)),
+        ("beforeStoreCalled", base_codec::json_bool(before_store_called)),
+        ("inFlightMoves", base_codec::json_int(replica.in_flight_moves.length())),
+      ]),
+    ),
+    (
+      "devices",
+      base_codec::json_obj([
+        ("registered", base_codec::json_int(count_registered_devices_sql(core.store))),
+        // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
+        ("terminals", base_codec::json_int(0)),
+        ("logins", base_codec::json_int(logins.live_count())),
+        ("pendingKills", base_codec::json_int(devices.pending_kill_count() + logins.pending_kill_count())),
+      ]),
+    ),
+    (
+      "browser",
+      base_codec::json_obj([
+        ("running", base_codec::json_int(browser.running_count())),
+        ("pendingKills", base_codec::json_int(browser.pending_kill_count())),
+      ]),
+    ),
+    (
+      "connects",
+      base_codec::json_obj([
+        ("enabledInConfig", base_codec::json_int(enabled_in_cfg)),
+        ("total", base_codec::json_int(connects.connector_count())),
+        ("running", base_codec::json_int(connects.running_count())),
+        ("remote", base_codec::json_int(remote_connects.length())),
+        ("stopped", base_codec::json_bool(connects.is_stopped())),
+      ]),
+    ),
+  ]
+  match sessions_host_json {
+    Some(j) => fields.push(("sessionsHost", j))
+    None => ()
+  }
+  fields.push(
+    (
+      "mux",
+      base_codec::json_obj([
+        ("deferredSys", base_codec::json_int(ctx.edge_hub.deferred_sys_count())),
+        ("deferredDone", base_codec::json_int(ctx.edge_hub.deferred_done_count())),
+        ("deferredSysDropped", base_codec::json_int64(ctx.edge_hub.deferred_sys_dropped_count())),
+        ("deferredDoneDropped", base_codec::json_int64(ctx.edge_hub.deferred_done_dropped_count())),
+      ]),
+    ),
+  )
+  base_codec::json_obj(fields)
 }

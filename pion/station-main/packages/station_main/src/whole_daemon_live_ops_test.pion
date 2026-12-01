@@ -90,8 +90,8 @@ test "wave17d2 r3: late stream.open after timeout/disconnect closes orphaned str
 }
 
 test "wave17d2 r3: AdminApi async idempotency claim, in-flight 409 conflict, and replay" {
-  let host = station_api::ApiHost::stub()
-  let seen = station_api::SeenStore::empty()
+  let host = test_api_host_stub()
+  let seen = test_seen_store_empty()
   let admin = station_api::AdminApi::new(host, seen, "9999")
   let viewer = test_viewer_owner("alice@example.com", "ws-1")
   let hdrs = [http1::Header::{ name: "Idempotency-Key", value: "idem-async-1" }]
@@ -218,7 +218,7 @@ test "wave17d2 r4: updates.check feed URL uses station_cli::feed_url, live_versi
     panic("live_version_newer parity check failed")
   }
   // Executable probe rejects directories and non-executable files (0644), accepts 0755 files
-  let mfs = station_ops::MemFs::new()
+  let mfs = MemFs::new()
   let _ = mfs.put_text("/bin/not-exec", "hi", 420) // 0644
   let _ = mfs.put_text("/bin/is-exec", "#!/bin/sh", 493) // 0755
   let _ = (mfs.ops().mkdir_p)("/bin/a-dir")
@@ -254,11 +254,11 @@ test "wave17d2 r4: updates.check feed URL uses station_cli::feed_url, live_versi
 }
 
 test "wave17d2 r4: downgraded member rejected before idempotency replay" {
-  let host = station_api::ApiHost::stub()
-  let seen = station_api::SeenStore::empty()
+  let host = test_api_host_stub()
+  let seen = test_seen_store_empty()
   let admin = station_api::AdminApi::new(host, seen, "9999")
   let owner = test_viewer_owner("alice@example.com", "ws-1")
-  let downgraded_member = station_api::Viewer::member("alice@example.com", "ws-1")
+  let downgraded_member = test_viewer_member("alice@example.com", "ws-1")
   let hdrs = [http1::Header::{ name: "Idempotency-Key", value: "idem-downgrade-1" }]
 
   // Owner caches a 200 admin response
@@ -278,7 +278,7 @@ test "wave17d2 r4: downgraded member rejected before idempotency replay" {
 }
 
 test "wave17d2 r6: updates.check binds beta channel without updateChannel and drops stale cross-channel completion" {
-  let mfs = station_ops::MemFs::new()
+  let mfs = MemFs::new()
   let _ = mfs.put_text("/app/BUILD", "11999\n", 420)
   let _ = mfs.put_text("/app/CHANNEL", "beta\n", 420)
   let raw_cfg = base_codec::json_obj([]) // no explicit `updateChannel`
@@ -707,5 +707,97 @@ test "wave17e4c R6: shared BgSidAllocator yields strictly unique negative SIDs f
   }
   if post_login_sid != -1L || oauth_refresh_sid != -2L || second_quota_sid != -3L {
     panic("expected monotonic -1, -2, -3 sequence")
+  }
+}
+
+test "P1-3 & P1-4: merge_login_history_json preserves prior Node entries and compute_allowed_workspaces fails closed when removed" {
+  // 1. merge_login_history_json keeps newest in-memory entries, preserves non-duplicate prior entries, and caps at max_items
+  let existing = "[{\"id\":\"old-1\",\"state\":\"done\"},{\"id\":\"dup-1\",\"state\":\"failed\"},{\"id\":\"old-2\",\"state\":\"done\"}]"
+  let cur = [
+    base_codec::json_obj([("id", base_codec::json_str("new-1")), ("state", base_codec::json_str("done"))]),
+    base_codec::json_obj([("id", base_codec::json_str("dup-1")), ("state", base_codec::json_str("done"))]),
+  ]
+  match merge_login_history_json(existing, cur, max_items=3) {
+    base_codec::Json::Arr(xs) => {
+      if xs.length() != 3 {
+        panic("expected 3 merged history items, got " + xs.length().to_string())
+      }
+      if station_common::json_str_field(xs[0], "id") != Some("new-1")
+      || station_common::json_str_field(xs[1], "id") != Some("dup-1")
+      || station_common::json_str_field(xs[1], "state") != Some("done")
+      || station_common::json_str_field(xs[2], "id") != Some("old-1") {
+        panic("unexpected merged history order or dedup result: " + base_codec::json_stringify(base_codec::json_arr(xs)))
+      }
+    }
+    _ => panic("merge_login_history_json must return Json::Arr")
+  }
+
+  // 2. compute_allowed_workspaces: unenrolled -> ["local"], enrolled -> full workspaces only, removed -> []
+  let mem_fs = station_cloud::CloudFs::{
+    read_text: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    write_private_text: fn(_p : String, _t : String) -> Result[Unit, String] { Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(_p : String) -> Bool { false },
+  }
+  let cs = station_cloud::CloudStore::open("/tmp/test-allowed-ws", mem_fs)
+  let unenrolled = compute_allowed_workspaces(cs, 1000.0)
+  if unenrolled.length() != 1 || unenrolled[0] != "local" {
+    panic("unenrolled compute_allowed_workspaces must be [\"local\"]")
+  }
+  let raw_state = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"ws-home\",\"workspace_name\":\"Home\",\"name\":\"s1\",\"relay_url\":\"\",\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[],\"joined\":[{\"workspace\":\"ws-full\",\"workspace_name\":\"Full\",\"name\":\"s1\",\"peers\":[],\"revocations\":[]},{\"workspace\":\"ws-rig\",\"workspace_name\":\"Rig\",\"name\":\"s1\",\"peers\":[],\"revocations\":[],\"rig\":{\"owner\":\"o1\",\"owner_email\":\"o@example.com\",\"owner_name\":\"O\",\"person\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}}]}"
+  let files : Map[String, String] = Map::new()
+  files.set(station_cloud::state_path("/tmp/test-allowed-ws", sep="/"), raw_state)
+  let fs_enrolled = station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(files.get(p)) },
+    write_private_text: fn(p : String, t : String) -> Result[Unit, String] { files.set(p, t); Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { files.get(p).is_some() },
+  }
+  let cs2 = station_cloud::CloudStore::open("/tmp/test-allowed-ws", fs_enrolled)
+  let enrolled_ws = compute_allowed_workspaces(cs2, 1000.0)
+  if enrolled_ws.length() != 2 || !enrolled_ws.contains("ws-home") || !enrolled_ws.contains("ws-full") || enrolled_ws.contains("ws-rig") {
+    panic("enrolled compute_allowed_workspaces must include full workspaces only")
+  }
+  let raw_removed = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"ws-home\",\"workspace_name\":\"Home\",\"name\":\"s1\",\"relay_url\":\"\",\"removed_at\":1000,\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[],\"joined\":[]}"
+  files.set(station_cloud::state_path("/tmp/test-allowed-ws", sep="/"), raw_removed)
+  let cs3 = station_cloud::CloudStore::open("/tmp/test-allowed-ws", fs_enrolled)
+  let removed_ws = compute_allowed_workspaces(cs3, 1000.0)
+  if removed_ws.length() != 0 {
+    panic("removed station compute_allowed_workspaces must fail closed with []")
+  }
+}
+
+test "kiro quota live: live_read_kiro_auth_with distinguishes valid rows, empty/missing auth_kv (SignedOut), and busy/corrupt SQLite (Error)" {
+  let ok_port = KiroSqlitePort::{
+    query_auth: fn(_p : String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)] {
+      Ok(([("kirocli:social:token", "{\"access_token\":\"tok-live\",\"expires_at\":\"2099-01-01T00:00:00Z\",\"profile_arn\":\"arn:aws:codewhisperer:eu-central-1:123:profile/P1\"}")], None))
+    },
+  }
+  match live_read_kiro_auth_with(ok_port, "/k/data.sqlite3") {
+    KiroDbRead::Ok(tok, region, arn, exp) => {
+      if tok != "tok-live" || region != "eu-central-1" || arn != Some("arn:aws:codewhisperer:eu-central-1:123:profile/P1") || exp.is_none() {
+        panic("unexpected live_read_kiro_auth_with result: " + tok + " / " + region)
+      }
+    }
+    _ => panic("expected KiroDbRead::Ok")
+  }
+  let empty_port = KiroSqlitePort::{ query_auth: fn(_p : String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)] { Ok(([], None)) } }
+  match live_read_kiro_auth_with(empty_port, "/k/empty.sqlite3") {
+    KiroDbRead::SignedOut => ()
+    _ => panic("empty auth_kv must report SignedOut")
+  }
+  let notbl_port = KiroSqlitePort::{ query_auth: fn(_p : String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)] { Err((true, "no such table: auth_kv")) } }
+  match live_read_kiro_auth_with(notbl_port, "/k/notbl.sqlite3") {
+    KiroDbRead::SignedOut => ()
+    _ => panic("missing auth_kv table must report SignedOut")
+  }
+  let busy_port = KiroSqlitePort::{ query_auth: fn(_p : String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)] { Err((false, "database is locked")) } }
+  match live_read_kiro_auth_with(busy_port, "/k/busy.sqlite3") {
+    KiroDbRead::Error(msg) if msg == "database is locked" => ()
+    _ => panic("SQLITE_BUSY / I/O error must report Error, never SignedOut")
   }
 }

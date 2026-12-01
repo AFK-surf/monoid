@@ -29,6 +29,7 @@ sh "$D/updatesqueue_test.sh" || exit 1
 sh "$D/glyphsahead_test.sh" || exit 1
 sh "$D/touchmoves_test.sh" || exit 1
 sh "$D/urlopener_test.sh" || exit 1
+node --test "$D/web_audio_hook.test.mjs" || exit 1
 . "$D/env.sh"
 if [ "$(uname)" = Darwin ]; then
   cc -Wall -fobjc-arc -I "$D/../src/host" -I "$MOON_HOME/include" "$D/apple_render_test.m" \

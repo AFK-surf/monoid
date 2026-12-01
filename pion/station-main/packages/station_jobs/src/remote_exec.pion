@@ -444,173 +444,6 @@ pub fn RemoteManager::has_live_sync(
   }
 }
 
-/// Unified sync-generation owner check for `sync.manifest`, `sync.base`, `sync.put`, and `sync.commit`.
-/// Returns `Ok(prev_version)` iff `task.state == Syncing`, `task.job_id is None`, mirror is `Syncing`
-/// owned by `task.task_id`, and `sync/<m>/state.json` matches `(req_sid, task.key)`.
-pub fn RemoteManager::verify_sync_owner(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  req_sid : String,
-) -> Result[Int, String] {
-  if req_sid.length() == 0 {
-    return Err("sync session id is required")
-  }
-  let mname = match task.mirror_name {
-    Some(m) => m
-    None => return Err("this task has no directory to sync")
-  }
-  if task.job_id is Some(_) {
-    return Err("sync session is no longer active for this task")
-  }
-  match task.state {
-    RemoteTaskState::Syncing => ()
-    _ => return Err("sync session is no longer active for this task")
-  }
-  let mk = mirror_compound_key(task.room_id, mname)
-  match self.mirrors_map.get(mk) {
-    Some(m) => {
-      let ok_state = match m.state { MirrorState::Syncing => true; _ => false }
-      let ok_owner = match m.active_task { Some(at) => at == task.task_id; None => false }
-      if !ok_state || !ok_owner {
-        return Err("sync session mismatch or superseded")
-      }
-    }
-    None => return Err("mirror missing: " + mname)
-  }
-  let state_path = nodepath::join(self.fs.sep, [self.mirror_sync_dir(task.room_id, mname), "state.json"])
-  let st_obj = match (self.fs.read_file)(state_path) {
-    Some(sraw) => match base_codec::json_parse(sraw) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => return Err("corrupt sync state")
-    }
-    None => return Err("no active sync session for this mirror")
-  }
-  let active_sid = match base_codec::json_get(st_obj, "id") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  let active_key = match base_codec::json_get(st_obj, "key") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  let prev_ver = match base_codec::json_get(st_obj, "version") {
-    Some(base_codec::Json::Num(d, _)) => d.to_int()
-    _ => 0
-  }
-  if req_sid != active_sid || active_key != task.key {
-    return Err("sync session mismatch or superseded")
-  }
-  Ok(prev_ver)
-}
-
-/// Claims `Syncing` ownership of `task`'s mirror for `sync.begin`.
-/// Pre-checks `task.state` (`Prepared` or `Syncing` with `job_id is None` ONLY — terminal/queued/running
-/// tasks are rejected without touching mirror state). If another unstarted/abandoned/terminal/orphaned
-/// task held `Syncing`, calls `invalidate_mirror_sync` to cleanly take over (preserving Opus M1).
-pub fn RemoteManager::begin_mirror_sync(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  now_ms : Int64,
-) -> Result[Unit, String] {
-  if task.job_id is Some(_) {
-    return Err("cannot sync task after it has started")
-  }
-  match task.state {
-    RemoteTaskState::Prepared | RemoteTaskState::Syncing => ()
-    _ => return Err("cannot sync task in state: " + remote_task_state_str(task.state))
-  }
-  let mname = match task.mirror_name {
-    Some(m) => m
-    None => return Err("this task has no directory to sync")
-  }
-  let mk = mirror_compound_key(task.room_id, mname)
-  let m = match self.mirrors_map.get(mk) {
-    Some(rec) => rec
-    None => return Err("mirror missing: " + mname)
-  }
-  match m.state {
-    MirrorState::Idle => ()
-    MirrorState::Cleaned => {
-      let _ = (self.fs.mkdir_p)(m.path)
-      m.state = MirrorState::Idle
-    }
-    MirrorState::Syncing => {
-      let can_takeover = match m.active_task {
-        None => true
-        Some(prev_tid) => if prev_tid == task.task_id {
-          true
-        } else {
-          match self.tasks.get(prev_tid) {
-            None => true
-            Some(prev_t) => {
-              remote_task_is_done(prev_t.state)
-              || (prev_t.job_id is None
-                && (match prev_t.state {
-                  RemoteTaskState::Prepared | RemoteTaskState::Syncing => true
-                  _ => false
-              }))
-            }
-          }
-        }
-      }
-      if !can_takeover {
-        return Err("mirror " + mname + " is busy syncing another active task")
-      }
-      self.invalidate_mirror_sync(task.room_id, mname)
-    }
-    _ => return Err("mirror busy (" + mirror_state_str(m.state) + "): " + mname)
-  }
-  m.state = MirrorState::Syncing
-  m.active_task = Some(task.task_id)
-  m.last_used_at = now_ms
-  match task.state {
-    RemoteTaskState::Prepared => {
-      task.state = RemoteTaskState::Syncing
-      let _ = self.persist_incoming_task(task)
-    }
-    _ => ()
-  }
-  Ok(())
-}
-
-/// Releases `Syncing` ownership of `task`'s mirror after `sync.commit` finishes or sync fails.
-/// Only releases the mirror if `m.active_task == Some(task.task_id)`.
-pub fn RemoteManager::end_mirror_sync(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  now_ms : Int64,
-) -> Unit {
-  match task.mirror_name {
-    Some(mname) => {
-      self.evict_sync_entries_cache(self.mirror_sync_dir(task.room_id, mname))
-      let mk = mirror_compound_key(task.room_id, mname)
-      match self.mirrors_map.get(mk) {
-        Some(m) => {
-          if match m.active_task { Some(at) => at == task.task_id; None => false } {
-            match m.state {
-              MirrorState::Syncing => {
-                m.state = MirrorState::Idle
-                m.active_task = None
-                m.last_used_at = now_ms
-              }
-              _ => ()
-            }
-          }
-        }
-        None => ()
-      }
-    }
-    None => ()
-  }
-  match task.state {
-    RemoteTaskState::Syncing => {
-      task.state = RemoteTaskState::Prepared
-      let _ = self.persist_incoming_task(task)
-    }
-    _ => ()
-  }
-}
-
 /// Admits queued remote tasks using `admit::pick`. Returns task keys started in this drain.
 pub fn RemoteManager::drain_queue(
   self : RemoteManager,
@@ -754,10 +587,7 @@ pub fn RemoteManager::queue_info(
   pressure : Option[Pressure] = None,
   person_present : Bool = false,
 ) -> Option[RemoteQueueInfo] {
-  let target = match self.tasks.get(task_id) {
-    Some(t) => t
-    None => return None
-  }
+  let target = self.tasks.get(task_id)?
   match target.state {
     RemoteTaskState::Queued => ()
     _ => return None
@@ -925,10 +755,7 @@ pub fn RemoteManager::on_job_event(
       match self.mirrors_map.get(mk) {
         Some(m) => {
           m.last_used_at = now_ms
-          let was_stopped = match job.state {
-            JobState::Stopped => true
-            _ => false
-          }
+          let was_stopped = job.state is JobState::Stopped
           if was_stopped || results_saved {
             if match m.active_task { Some(at) => at == task.task_id; None => true } {
               m.state = MirrorState::Idle

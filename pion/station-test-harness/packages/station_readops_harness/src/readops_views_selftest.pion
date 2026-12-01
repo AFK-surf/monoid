@@ -822,7 +822,7 @@ fn rv_run_all_checks(
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match readops_views::parsed_proposal(base_codec::json_str("{\"id\":\"pr4\",\"name\":\"Big\",\"status\":\"accepted\",\"resolvedAt\":9007199254740993}")) {
+  match readops_core::parsed_proposal(base_codec::json_str("{\"id\":\"pr4\",\"name\":\"Big\",\"status\":\"accepted\",\"resolvedAt\":9007199254740993}")) {
     Some(p) => {
       match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(p, "resolvedAt")), "9007199254740992", "entries parsed_proposal resolvedAt 9007199254740993 -> 9007199254740992") {
         Ok(_) => passed = passed + 1

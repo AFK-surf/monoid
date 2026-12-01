@@ -293,11 +293,7 @@ pub fn resolve_claude_tui_callback_script(
 }
 
 fn hooks_bytes_to_string(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn hooks_byte_array_to_string(buf : Array[Byte]) -> String {
@@ -346,10 +342,7 @@ fn hooks_read_stdin_all_started() -> String {
 fn run_repo_rules_hook_os() -> Int {
   let is_win = station_sys::os_name() == "win32"
   let sep = if is_win { "\\" } else { "/" }
-  let cwd = match station_sys::getcwd() {
-    Some(c) => c
-    None => "."
-  }
+  let cwd = station_sys::getcwd().unwrap_or(".")
   let shell_dir = station_sys::tmpdir() +
   "/stillfail-repo-rules-shell-" +
   host_shim::pid().to_string() +
@@ -404,10 +397,7 @@ fn run_repo_rules_hook_os() -> Int {
         let _ = station_sys::mkdir_p(dir)
       }
       let mode = match station_sys::lstat_raw(path) {
-        Some(raw) => match parse_stat_mode(raw) {
-          Some(m) => m
-          None => -1
-        }
+        Some(raw) => parse_stat_mode(raw).unwrap_or(-1)
         None => -1
       }
       station_sys::write_file_atomic(path, content.to_bytes(), mode)
@@ -610,10 +600,7 @@ fn TuiDriver::handle_shell_done(
           None => ()
           Some(req_key) => {
             let _ = self.mcp_key_to_call.remove(req_key)
-            let was_aborted = match self.mcp_aborted.get(req_key) {
-              Some(b) => b
-              None => false
-            }
+            let was_aborted = self.mcp_aborted.get(req_key).unwrap_or(false)
             let _ = self.mcp_aborted.remove(req_key)
             if was_aborted {
               self.push_mcp(
@@ -1041,10 +1028,7 @@ fn TuiDriver::notify_local_hook_blocking(
 fn run_claude_tui_os(argv : Array[String]) -> Int {
   let os_name = station_sys::os_name()
   let sep = if os_name == "win32" { "\\" } else { "/" }
-  let cur_cwd = match station_sys::getcwd() {
-    Some(c) => c
-    None => "."
-  }
+  let cur_cwd = station_sys::getcwd().unwrap_or(".")
   let argv0 = if argv.length() > 0 { argv[0] } else { "" }
   let self_exe = resolve_self_executable_with(
     argv0,
@@ -1282,10 +1266,7 @@ fn run_claude_tui_os(argv : Array[String]) -> Int {
       relay_args : Array[String],
       extra_env : Array[(String, String)],
     ) -> Result[Unit, String] {
-      let cwd = match station_sys::getcwd() {
-        Some(c) => c
-        None => "."
-      }
+      let cwd = station_sys::getcwd().unwrap_or(".")
       let merged_env = merge_env_overrides(station_sys::env_all(), extra_env)
       let opts = station_sys::SpawnOptions::{
         program: runner,
@@ -1406,10 +1387,7 @@ pub fn run_hooks_tui_command(cmd : HooksTuiCommand, argv : Array[String]) -> Int
 
 fn hooks_os_uuid_v4() -> String {
   match station_sys::random_bytes(16) {
-    Ok(raw) => match hooks_uuid_v4_from_bytes(raw) {
-      Some(id) => id
-      None => ""
-    }
+    Ok(raw) => hooks_uuid_v4_from_bytes(raw).unwrap_or("")
     Err(_) => ""
   }
 }

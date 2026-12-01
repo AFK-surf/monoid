@@ -42,10 +42,7 @@ pub fn validate_link_preview_url(raw_url : String) -> Result[ParsedAuthorityUrl,
   if u.length() == 0 || u.to_bytes().length() > LINK_PREVIEW_MAX_URL_LEN {
     return Err("an http(s) url is required")
   }
-  let parsed = match parse_strict_url(u) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let parsed = parse_strict_url(u)?
   if parsed.scheme != "http" && parsed.scheme != "https" {
     return Err("an http(s) url is required")
   }
@@ -409,8 +406,8 @@ pub fn prepare_feedback_notice_report(
     [base_codec::json_int(thread_id)],
   ) {
     Ok(Some(row)) => (
-      match row.get("channel") { Some(base_codec::Json::Str(s)) => s, _ => "" },
-      match row.get("thread_ts") { Some(base_codec::Json::Str(s)) => s, _ => "" },
+      sql_row_str(row, "channel"),
+      sql_row_str(row, "thread_ts"),
     )
     Ok(None) => return Err(api_not_found("unknown thread " + thread_id.to_string()))
     Err(e) => return Err(api_internal(e.message))
@@ -420,9 +417,9 @@ pub fn prepare_feedback_notice_report(
     [base_codec::json_int(thread_id), base_codec::json_int(entry_n)],
   ) {
     Ok(Some(row)) => (
-      match row.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "" },
-      match row.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" },
-      match row.get("at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L },
+      sql_row_str(row, "author_kind"),
+      sql_row_str(row, "text"),
+      sql_row_i64(row, "at"),
     )
     Ok(None) => return Err(api_not_found("station.feedback.notAFailure"))
     Err(e) => return Err(api_internal(e.message))
@@ -444,7 +441,7 @@ pub fn prepare_feedback_notice_report(
     [base_codec::json_int(thread_id), base_codec::json_str(fallback_ws), base_codec::json_str(viewer.workspace)],
   ) {
     Ok(Some(srow)) => {
-      let sk = match srow.get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let sk = sql_row_str(srow, "key")
       if sk.length() > 0 {
         sess_key = Some(sk)
         sess_ws = match srow.get("ws") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s), _ => None }
@@ -512,10 +509,7 @@ pub fn prepare_feedback_notice_report(
       }
       next_ctx.push(("outcome", base_codec::json_str(turn_outcome)))
       next_ctx.push(("category", base_codec::json_str(failure_category)))
-      match turn_id_opt {
-        Some(tid_s) => next_ctx.push(("turnId", base_codec::json_str(tid_s)))
-        None => ()
-      }
+      jpush_opt_str(next_ctx, "turnId", turn_id_opt)
       report = json_obj_set(report, "context", Some(base_codec::json_obj(next_ctx)))
     }
     _ => ()

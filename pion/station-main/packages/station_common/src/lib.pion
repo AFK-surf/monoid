@@ -236,3 +236,59 @@ pub fn trim_trailing_slashes(s : String) -> String {
   while end > 0 && (raw[end - 1].to_int() & 0xFF) == 0x2F { end = end - 1 }
   if end == raw.length() { s } else { slice_bytes_str(raw, 0, end) }
 }
+
+/// Encodes `items` as a JSON array of strings.
+pub fn json_str_arr(items : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<items.length() { out.push(base_codec::json_str(items[i])) }
+  base_codec::json_arr(out)
+}
+
+/// Trimmed non-empty strings from object `obj`'s array field `key`.
+pub fn json_str_list(obj : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] { base_codec::Json::Str(s) => { let t = trim_ascii(s); if t.length() > 0 { out.push(t) } }, _ => () }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Concatenates `parts` into a single `Bytes` buffer.
+pub fn bytes_concat_all(parts : Array[Bytes]) -> Bytes {
+  if parts.length() == 0 { return Bytes::new(0) }
+  if parts.length() == 1 { return parts[0] }
+  let mut total = 0
+  for i in 0..<parts.length() { total = total + parts[i].length() }
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..<parts.length() {
+    let p = parts[i]
+    for j in 0..<p.length() { out[off + j] = p[j] }
+    off = off + p.length()
+  }
+  out
+}
+
+/// Validates POSIX environment variable name `[A-Za-z_][A-Za-z0-9_]*` (with optional `max_len`).
+pub fn is_valid_env_name(name : String, max_len : Int = 0) -> Bool {
+  let raw = name.to_bytes()
+  if raw.length() == 0 || (max_len > 0 && raw.length() > max_len) {
+    return false
+  }
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    let alpha = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+    if i == 0 && !alpha {
+      return false
+    }
+    if !(alpha || is_ascii_digit(b)) {
+      return false
+    }
+  }
+  true
+}

@@ -269,3 +269,39 @@ test "message_image_node decodes tall attachment directly at 8192 on first reque
   }
 }
 
+///|
+test "coming_pill holds steady width across 5% -> 35% -> 88% -> 100% at 1.0x..1.8x" {
+  let shade = match @sf.video_shade {
+    Data(v) => v
+    _ => fail("video_shade is a colour")
+  }
+  for scale in [1.0, 1.3, 1.8] {
+    let images = @sfbase.ChatImages::new()
+    let asks = []
+    let t = media_tester(images, asks)
+    t.latin_advances(rs_real_latin, rs_real_latin_bold)
+    t.set_font_scale(scale)
+    t.draw()
+    (asks[0].0)({ "loaded": 5.0, "total": 100.0 })
+    t.run_for(coming_after_ms + coming_in_ms + media_test_hair)
+    let pill_of = fn() raise {
+      let pills = t.drawn_rect_corners().filter(fn(r) { r.4 == shade })
+      assert_eq(pills.length(), 1, msg="scale=\{scale}: 1 coming pill")
+      pills[0]
+    }
+    let (x0, _, w0, _, _, _) = pill_of()
+    for p in [5, 35, 88, 100] {
+      (asks[0].0)({ "loaded": p.to_double(), "total": 100.0 })
+      t.draw()
+      assert_true(t.find("\{p}%") is Some(_), msg="scale=\{scale} p=\{p}: label missing")
+      let (px, _, pw, _, _, _) = pill_of()
+      assert_true(
+        (px - x0).abs() < 0.01 && (pw - w0).abs() < 0.01,
+        msg="scale=\{scale} p=\{p}: pill moved from (\{x0}, \{w0}) to (\{px}, \{pw})",
+      )
+      assert_eq(t.audit(), [], msg="scale=\{scale} p=\{p}")
+      assert_eq(t.fixed_outgrown(), [], msg="scale=\{scale} p=\{p}: fixed_outgrown")
+    }
+    t.set_font_scale(1.0)
+  }
+}

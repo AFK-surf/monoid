@@ -2051,7 +2051,7 @@ fn merge_into(out : Array[js_json::JValue], events : Array[js_json::JValue]) -> 
               Some(js_json::JValue::Str(y)),
               Some(js_json::JValue::Str(f)),
               Some(js_json::JValue::Str(g)),
-            ) => live_wire::u16_eq(x, y) && live_wire::u16_eq(f, g) && ta.length() + tb.length() <= DELTAS_MOST
+            ) => js_json::units_eq(x, y) && js_json::units_eq(f, g) && ta.length() + tb.length() <= DELTAS_MOST
             _ => false
           }
           if same_step {

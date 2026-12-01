@@ -1,3 +1,4 @@
+import "station_common"
 // `WholeDaemonRuntime` member admin door (`stillfail/admin/1`, `whole_daemon_runtime.pion`): member checks, stream
 // framing and early streams, Drive downloads and uploads, response writing and admin connection lifecycle.
 
@@ -199,25 +200,16 @@ fn WholeDaemonRuntime::apply_door_actions(self : WholeDaemonRuntime, ctx : Daemo
 fn WholeDaemonRuntime::member_identity_for_conn(self : WholeDaemonRuntime, st : WholeRuntimeState, conn_id : Int64, remote_id : String) -> station_whole::PeerIdentity {
   match st.serve.member_of(conn_id) {
     Some(sess) => {
-      let (eff_role, lock_base, lock_proof) = match st.admin_conns.get(conn_id) {
+      let (eff_role, lock_base, lock_proof, mname) = match st.admin_conns.get(conn_id) {
         Some(ac) => {
           let r = if ac.effective_role.length() > 0 { ac.effective_role } else { sess.role }
-          (r, ac.lock_base, ac.lock_proof)
+          let n = if ac.member_name.length() > 0 { ac.member_name } else { sess.email }
+          (r, ac.lock_base, ac.lock_proof, n)
         }
-        None => (sess.role, None, None)
+        None => (sess.role, None, None, sess.email)
       }
       let is_home = sess.workspace == st.core.config.home_workspace
-      let viewer = station_api::Viewer::{
-        email: sess.email,
-        sub: sess.user_sub,
-        name: sess.email,
-        workspace: sess.workspace,
-        home: is_home,
-        role: eff_role,
-        device: Some(sess.device_id),
-        lock_base: lock_base,
-        lock_proof: lock_proof,
-      }
+      let viewer = station_api::Viewer::{ email: sess.email, sub: sess.user_sub, name: mname, workspace: sess.workspace, home: is_home, role: eff_role, device: Some(sess.device_id), lock_base: lock_base, lock_proof: lock_proof }
       station_whole::PeerIdentity::AuthenticatedMember(viewer, "ed25519:" + remote_id)
     }
     None => station_whole::PeerIdentity::Unknown
@@ -686,10 +678,7 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         return Ok(())
       }
       let headers = parse_admin_headers(base_codec::json_get(head_j, "headers"))
-      let is_socket = match base_codec::json_get(head_j, "socket") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      let is_socket = station_common::json_bool_field(head_j, "socket").unwrap_or(false)
       let expected_cl : Option[Int64] = match req_header_ci(headers, "content-length") {
         Some(cls) => match base_codec::parse_int64_str(cls.trim()) {
           Some(n) => if n >= 0L { Some(n) } else {
@@ -1065,6 +1054,7 @@ fn WholeDaemonRuntime::process_admin_control_bytes(self : WholeDaemonRuntime, ct
             aconn.effective_role = vm.session.role
             aconn.lock_base = vm.lock_base
             aconn.lock_proof = vm.lock_proof
+            aconn.member_name = vm.name
             record_seen_member(st.seen_members, vm.session.workspace, vm.session.user_sub, seen_member_session_key(vm.sid_claim, aconn.conn_id), vm.session.email, vm.session.role, vm.iat, vm.sid_claim, vm.session.expires_unix)
             let sockets = ctx.mesh_sockets()
             let ifaces = if sockets.length() > 0 {
@@ -1113,6 +1103,7 @@ fn WholeDaemonRuntime::process_admin_control_bytes(self : WholeDaemonRuntime, ct
             aconn.effective_role = vm.session.role
             aconn.lock_base = vm.lock_base
             aconn.lock_proof = vm.lock_proof
+            aconn.member_name = vm.name
             record_seen_member(st.seen_members, vm.session.workspace, vm.session.user_sub, seen_member_session_key(vm.sid_claim, aconn.conn_id), vm.session.email, vm.session.role, vm.iat, vm.sid_claim, vm.session.expires_unix)
             sync_conn_sse_role(st, aconn, vm.session)
             let reply = build_member_renew_reply(
@@ -1267,7 +1258,6 @@ fn WholeDaemonRuntime::on_admin_conn_open(self : WholeDaemonRuntime, _ctx : Daem
         conn_id: conn_id,
         remote_id: remote_id,
         alpn: station_mesh::ALPN,
-        via: if is_front { "front" } else { "direct" },
         accepted_ms: host_shim::wall_ms(),
       })
       st.admin_conns.set(
@@ -1284,6 +1274,7 @@ fn WholeDaemonRuntime::on_admin_conn_open(self : WholeDaemonRuntime, _ctx : Daem
           effective_role: "",
           lock_base: None,
           lock_proof: None,
+          member_name: "",
         },
       )
     }

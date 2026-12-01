@@ -130,10 +130,7 @@ fn copy_tree_ops(
   let mut i = 0
   while i < names.length() {
     let name = names[i]
-    match copy_tree_ops(fs, nodepath::join(sep, [src, name]), nodepath::join(sep, [dst, name]), sep, depth + 1) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = copy_tree_ops(fs, nodepath::join(sep, [src, name]), nodepath::join(sep, [dst, name]), sep, depth + 1)?
     i = i + 1
   }
   Ok(())
@@ -162,11 +159,15 @@ fn mkdir_exclusive_0700(ports : CliPorts, dir : String) -> Result[Unit, String] 
 }
 
 /// Where releases of the station's enrolled control plane are served (`releaseBaseIn`).
-pub fn release_base_in(data : String, ports : CliPorts) -> Result[Option[String], String] {
+pub fn release_base_in(
+  data : String,
+  ports : CliPorts,
+  i18n : station_ops::I18nState = station_ops::I18nState::new(),
+) -> Result[Option[String], String] {
   let path = station_cloud::state_path(data, sep=ports.sep)
   match ports.fs.read_text(path) {
-    Ok(text) => match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(j) => {
+    Ok(text) => match station_ops::parse_json_text(path, text, i18n.lang, i18n.product, i18n.product.id) {
+      Ok(j) => {
         let origin = cli_strip_trailing_slashes(cli_json_str(base_codec::json_get(j, "origin"), ""))
         if origin == "" {
           return Ok(None)
@@ -175,7 +176,7 @@ pub fn release_base_in(data : String, ports : CliPorts) -> Result[Option[String]
         let spec = station_cloud::spec_of(prov)
         Ok(Some(station_cloud::release_base_for(spec, origin)))
       }
-      base_codec::JsonParseResult::Err(_) => Err("invalid JSON in " + path)
+      Err(inv) => Err(inv.message)
     }
     Err(station_ops::FsErr::NotFound) => Ok(None)
     Err(e) => Err(station_ops::fs_err_msg(e))
@@ -234,22 +235,13 @@ pub fn delta_for(
   current : Option[Int64],
   base : String,
 ) -> Option[DeltaSpec] {
-  let cur = match current {
-    Some(c) => c
-    None => return None
-  }
-  let plat = match platform {
-    Some(p) => p
-    None => return None
-  }
+  let cur = current?
+  let plat = platform?
   let (raw_sha, raw_size) = match (build.raw_sha256, build.raw_size) {
     (Some(rs), Some(rsz)) => (rs, rsz)
     _ => return None
   }
-  let deltas_obj = match base_codec::json_get(said, "deltas") {
-    Some(v) => v
-    None => return None
-  }
+  let deltas_obj = base_codec::json_get(said, "deltas")?
   let list = match base_codec::json_get(deltas_obj, plat) {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return None
@@ -262,10 +254,7 @@ pub fn delta_for(
         if from == cur {
           let file = cli_json_str(base_codec::json_get(d, "file"), "")
           let sha = cli_json_str(base_codec::json_get(d, "sha256"), "")
-          let sz = match cli_json_i64(base_codec::json_get(d, "size")) {
-            Some(n) => n
-            None => 0L
-          }
+          let sz = cli_json_i64(base_codec::json_get(d, "size")).unwrap_or(0L)
           if is_safe_release_file(file) && station_rules_bridge::is_hex32(sha) && sz > 0L && sz < build.size {
             return Some(DeltaSpec::{
               from: cur,
@@ -351,10 +340,7 @@ pub fn plan_update(
   i18n : station_ops::I18nState,
   ports : CliPorts,
 ) -> Result[UpdatePlan, String] {
-  let said = match fetch_feed_json(channel, base, ports) {
-    Ok(j) => j
-    Err(e) => return Err(e)
-  }
+  let said = fetch_feed_json(channel, base, ports)?
   let release = match verify_feed(said, trusted, verify_fn=ports.verify_fn) {
     Ok(r) => r
     Err(why) => return Err(i18n.tr(i18n.lang, "station.updates.unverified", [("why", why)]))
@@ -369,15 +355,9 @@ pub fn plan_update(
     let cur_label = match override_meta {
       Some(ov) => match ov.base_version {
         Some(v) => v
-        None => match cur_ver {
-          Some(v) => v
-          None => ""
-        }
+        None => cur_ver.unwrap_or("")
       }
-      None => match cur_ver {
-        Some(v) => v
-        None => ""
-      }
+      None => cur_ver.unwrap_or("")
     }
     return Err(i18n.tr(i18n.lang, "station.updates.older", [("version", release.version), ("current", cur_label)]))
   }
@@ -623,10 +603,7 @@ pub fn prepare_replace(
   }
 
   if has_source {
-    let src = match source {
-      Some(s) => s
-      None => ""
-    }
+    let src = source.unwrap_or("")
     let st = match (ports.fs.stat)(src) {
       Ok(m) => m
       Err(_) => return fail_clean("source not found: " + src)
@@ -937,6 +914,33 @@ pub fn set_wait_config(
   }
 }
 
+fn append_override_and_wait_lines(
+  lines : Array[String],
+  ov : Option[OverrideMeta],
+  when : Option[AutoUpdateWhen],
+  i18n : station_ops::I18nState,
+  none_key : Option[String] = None,
+) -> Unit {
+  match ov {
+    Some(o) => {
+      lines.push(i18n.tr(i18n.lang, "station.cli.status.override", [("kind", o.kind), ("base", o.base_version.unwrap_or("?"))]))
+      match o.note { Some(n) if n != "" => lines.push(i18n.tr(i18n.lang, "station.cli.status.overrideNote", [("note", n)])), _ => () }
+    }
+    None => match none_key { Some(k) => lines.push(i18n.tr(i18n.lang, k)), None => () }
+  }
+  match when {
+    Some(w) if w.wait.length() > 0 => {
+      let fmt : Array[String] = []
+      for i in 0..<w.wait.length() { fmt.push(format_wait_condition(w.wait[i])) }
+      lines.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", station_common::join_strings(fmt, ", "))]))
+    }
+    _ => {
+      let held = ov.is_some() || match when { Some(w) => w.wait.length() == 0, None => false }
+      if held { lines.push(i18n.tr(i18n.lang, "station.cli.status.autoHeld")) }
+    }
+  }
+}
+
 pub fn replace_status_text(
   app : String,
   data : String,
@@ -945,58 +949,11 @@ pub fn replace_status_text(
   ports : CliPorts,
 ) -> String {
   let ov = read_override(ports.fs, app, sep=ports.sep)
-  let raw = match read_json_silent(ports.fs, config_path_of(data, env, sep=ports.sep)) {
-    Some(j) => j
-    None => base_codec::json_obj([])
-  }
-  let when = parse_auto_update_when(raw)
+  let raw = read_json_silent(ports.fs, config_path_of(data, env, sep=ports.sep)).unwrap_or(base_codec::json_obj([]))
   let backup_path = nodepath::join(ports.sep, [data, "app.before-replace"])
-  let has_backup = ports.fs.exists(backup_path)
   let lines : Array[String] = []
-  match ov {
-    Some(o) => {
-      let base = match o.base_version {
-        Some(v) => v
-        None => "?"
-      }
-      lines.push(i18n.tr(i18n.lang, "station.cli.status.override", [("kind", o.kind), ("base", base)]))
-      match o.note {
-        Some(n) => if n != "" { lines.push(i18n.tr(i18n.lang, "station.cli.status.overrideNote", [("note", n)])) }
-        None => ()
-      }
-    }
-    None => lines.push(i18n.tr(i18n.lang, "station.cli.replace.none"))
-  }
-  let has_conds = match when {
-    Some(w) => w.wait.length() > 0
-    None => false
-  }
-  if has_conds {
-    match when {
-      Some(w) => {
-        let fmt : Array[String] = []
-        let mut i = 0
-        while i < w.wait.length() {
-          fmt.push(format_wait_condition(w.wait[i]))
-          i = i + 1
-        }
-        lines.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", station_common::join_strings(fmt, ", "))]))
-      }
-      None => ()
-    }
-  } else {
-    let held = match ov {
-      Some(_) => true
-      None => match when {
-        Some(w) => w.wait.length() == 0
-        None => false
-      }
-    }
-    if held {
-      lines.push(i18n.tr(i18n.lang, "station.cli.status.autoHeld"))
-    }
-  }
-  if has_backup {
+  append_override_and_wait_lines(lines, ov, parse_auto_update_when(raw), i18n, none_key=Some("station.cli.replace.none"))
+  if ports.fs.exists(backup_path) {
     lines.push(i18n.tr(i18n.lang, "station.cli.replace.backup", [("path", backup_path)]))
   }
   station_common::join_strings(lines, "\n")
@@ -1168,7 +1125,7 @@ pub fn run_update_command(
   if asked.length() > 1 || pos.length() != 1 {
     return CliResult::err(2, cli_usage() + "\n")
   }
-  let base = match release_base_in(data, ports) {
+  let base = match release_base_in(data, ports, i18n=i18n) {
     Ok(Some(b)) => b
     Ok(None) => return CliResult::err(1, "Error: " + i18n.tr(i18n.lang, "station.updates.notJoined") + "\n")
     Err(e) => return CliResult::err(1, "Error: " + e + "\n")
@@ -1190,10 +1147,7 @@ pub fn run_update_command(
     Err(e) => return CliResult::err(1, "Error: " + station_ops::fs_err_msg(e) + "\n")
   }
   let ch = channel_of(raw, ports.fs, app, sep=ports.sep)
-  let installed = match release_channel(ports.fs, app, sep=ports.sep) {
-    Some(rc) => rc
-    None => ch
-  }
+  let installed = release_channel(ports.fs, app, sep=ports.sep).unwrap_or(ch)
   let ov = read_override(ports.fs, app, sep=ports.sep)
   let trusted = trusted_release_keys(env)
   let plan = match plan_update(base, ch, app, installed, ov, trusted, i18n, ports) {
@@ -1204,52 +1158,23 @@ pub fn run_update_command(
   // Merge plan.env with handed: override matching keys IN PLACE (matching JS `{ ...plan.env, ...handed }`),
   // then append any new keys from `handed`.
   let merged_env : Array[(String, String)] = []
-  let mut ei = 0
-  while ei < plan.env.length() {
+  let handed_map : Map[String, String] = Map::new()
+  for hi in 0..<handed.length() { handed_map.set(handed[hi].0, handed[hi].1) }
+  let seen_env : Map[String, Bool] = Map::new()
+  for ei in 0..<plan.env.length() {
     let (k, v) = plan.env[ei]
-    let mut final_v = v
-    let mut hi = 0
-    while hi < handed.length() {
-      if handed[hi].0 == k {
-        final_v = handed[hi].1
-        break
-      }
-      hi = hi + 1
-    }
-    merged_env.push((k, final_v))
-    ei = ei + 1
+    seen_env.set(k, true)
+    merged_env.push((k, handed_map.get(k).unwrap_or(v)))
   }
-  let mut hi = 0
-  while hi < handed.length() {
-    let (hk, hv) = handed[hi]
-    let mut exists_in_plan = false
-    let mut pi2 = 0
-    while pi2 < plan.env.length() {
-      if plan.env[pi2].0 == hk {
-        exists_in_plan = true
-        break
-      }
-      pi2 = pi2 + 1
-    }
-    if !exists_in_plan {
-      merged_env.push((hk, hv))
-    }
-    hi = hi + 1
+  for hi in 0..<handed.length() {
+    if !seen_env.contains(handed[hi].0) { merged_env.push(handed[hi]) }
   }
-
   let lines : Array[String] = ["script=" + plan.script]
-  let mut mi = 0
-  while mi < merged_env.length() {
-    let (k, v) = merged_env[mi]
-    lines.push(k + "=" + v)
-    mi = mi + 1
-  }
-  let mut li = 0
-  while li < lines.length() {
+  for mi in 0..<merged_env.length() { lines.push(merged_env[mi].0 + "=" + merged_env[mi].1) }
+  for li in 0..<lines.length() {
     if lines[li].contains("\n") || lines[li].contains("\r") {
       return CliResult::err(1, "Error: a line break in update plan output\n")
     }
-    li = li + 1
   }
   if as_json {
     let env_fields : Array[(String, base_codec::Json)] = []

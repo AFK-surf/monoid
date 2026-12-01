@@ -496,6 +496,9 @@ pub struct WholeSessionsHostBridge {
   /// Bounded `TERM` -> `KILL` -> `done` -> `ended` deadlines for `active_disposes`, keyed by `HostedProcess.n`.
   pending_dispose_timers : Map[Int, DisposeTimer]
   registered_runners : Map[String, RegisteredRunnerMeta]
+  /// Idle session-owned runners preserved at cold startup (`runner_id -> preserved_at_mono_ms`),
+  /// expired after `warmMs` so unaddressed idle runners are reclaimed by upkeep.
+  preserved_idle_runner_ids : Map[String, Int64]
   /// Profile-scoped shared Codex hosts (`host_key = profile_id`), 1:1 with Node `codex.ts`.
   codex_hosts : Map[String, CodexSharedHost]
   /// Draining shared Codex hosts (keyed by `runner_id`).
@@ -597,6 +600,7 @@ pub fn WholeSessionsHostBridge::new(
     active_disposes: Map::new(),
     pending_dispose_timers: Map::new(),
     registered_runners: Map::new(),
+    preserved_idle_runner_ids: Map::new(),
     codex_hosts: Map::new(),
     codex_draining_hosts: Map::new(),
     codex_actor_host: Map::new(),
@@ -662,6 +666,30 @@ pub fn WholeSessionsHostBridge::is_session_busy(
     Some(a) => a.current_turn_id() is Some(_)
     None => false
   }
+}
+
+/// Live hosted agent processes keyed by session (`"running"` or `"warm"`), for `/v1/status`.
+pub fn WholeSessionsHostBridge::live_process_states(
+  self : WholeSessionsHostBridge,
+) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let rkeys = self.registered_runners.keys()
+  for i in 0..<rkeys.length() {
+    let k = rkeys[i]
+    seen.set(k, true)
+    let state = if self.is_session_busy(k) { "running" } else { "warm" }
+    out.push((k, state))
+  }
+  let ckeys = self.codex_actor_host.keys()
+  for i in 0..<ckeys.length() {
+    let k = ckeys[i]
+    if !seen.contains(k) {
+      let state = if self.is_session_busy(k) { "running" } else { "warm" }
+      out.push((k, state))
+    }
+  }
+  out
 }
 
 pub fn WholeSessionsHostBridge::profile_active(self : WholeSessionsHostBridge, profile_id : String) -> Bool {

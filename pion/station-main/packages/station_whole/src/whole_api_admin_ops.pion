@@ -146,7 +146,7 @@ fn parse_managed_mcp_entries(raw_cfg : base_codec::Json) -> Array[(String, stati
         }
         match base_codec::json_get(entry, "type") {
           Some(base_codec::Json::Str(t)) if t == "http" || t == "sse" => {
-            let url = match base_codec::json_get(entry, "url") { Some(base_codec::Json::Str(u)) => u, _ => "" }
+            let url = station_common::json_str_field(entry, "url").unwrap_or("")
             out.push((name, station_tools::ManagedServerConfig::{
               transport: if t == "http" { station_tools::ManagedTransport::Http } else { station_tools::ManagedTransport::Sse },
               command: "",
@@ -159,7 +159,7 @@ fn parse_managed_mcp_entries(raw_cfg : base_codec::Json) -> Array[(String, stati
             }))
           }
           _ => {
-            let cmd = match base_codec::json_get(entry, "command") { Some(base_codec::Json::Str(c)) => c, _ => "" }
+            let cmd = station_common::json_str_field(entry, "command").unwrap_or("")
             let args : Array[String] = []
             match base_codec::json_get(entry, "args") {
               Some(base_codec::Json::Arr(xs)) => {
@@ -522,19 +522,18 @@ fn dispatch_accounts_op(
         }
         Some(_) => return Err(api_bad("priority must be a non-negative integer or null"))
       }
-      match base_codec::json_get(body, "models") {
-        None => ()
-        Some(base_codec::Json::Null) => entry = json_obj_set(entry, "models", None)
-        Some(base_codec::Json::Arr(ms)) => {
-          for mi in 0..<ms.length() {
-            match ms[mi] {
-              base_codec::Json::Str(_) => ()
-              _ => return Err(api_bad("models must be an array of strings"))
-            }
+      let mfields = ["models", "disabledModels"]
+      for mfi in 0..<mfields.length() {
+        let mf = mfields[mfi]
+        match base_codec::json_get(body, mf) {
+          None => ()
+          Some(base_codec::Json::Null) => entry = json_obj_set(entry, mf, None)
+          Some(base_codec::Json::Arr(ms)) => match station_sessions::clean_model_json_list(ms) {
+            Some(c) => entry = json_obj_set(entry, mf, if c.length() > 0 { Some(base_codec::json_arr(c)) } else { None })
+            None => return Err(api_bad(mf + " must be an array of strings"))
           }
-          entry = json_obj_set(entry, "models", Some(base_codec::json_arr(ms)))
+          Some(_) => return Err(api_bad(mf + " must be an array or null"))
         }
-        Some(_) => return Err(api_bad("models must be an array or null"))
       }
       match base_codec::json_get(body, "env") {
         None => ()
@@ -626,10 +625,11 @@ fn dispatch_accounts_op(
     }) {
       Ok(_) => {
         hooks_notify_overview(hooks, "profiles")
-        return Some(Ok(base_codec::json_obj([
-          ("id", base_codec::json_str(id)),
-          ("profile", updated_view),
-        ])))
+        match hooks.on_profile_live_op {
+          Some(f) => { let _ = f("accounts.profiles.share.sync", [id], base_codec::json_obj([]), req.viewer, req.lang) }
+          None => ()
+        }
+        return Some(Ok(base_codec::json_obj([("id", base_codec::json_str(id)), ("profile", updated_view)])))
       }
       Err(e) => return Some(Err(e))
     }
@@ -703,6 +703,7 @@ fn dispatch_accounts_op(
       return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
     }
     let id = params[0]
+    let mut gone_kiro_shim : Option[String] = None
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let cur = jarr_field(raw, "profiles")
       let idx = find_profile_index(cur, id)
@@ -711,6 +712,12 @@ fn dispatch_accounts_op(
       }
       if is_borrowed_profile(cur[idx]) {
         return Err(station_api::ApiError::new(409, "cannot delete a shared profile owned by another station"))
+      }
+      if station_common::json_str_field(cur[idx], "runtime") == Some("kiro") {
+        let sep = agents.jobs.fs.sep
+        let raw_h = station_common::json_str_field(cur[idx], "home").unwrap_or("homes/" + id)
+        let abs_h = if nodepath::is_absolute(sep, raw_h) { raw_h } else { nodepath::join(sep, [agents.config.data_dir, raw_h]) }
+        gone_kiro_shim = Some(station_drivers::kiro_mac_session_home(agents.config.data_dir, abs_h, sep))
       }
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
@@ -721,6 +728,7 @@ fn dispatch_accounts_op(
       Ok(json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))))
     }) {
       Ok(_) => {
+        match gone_kiro_shim { Some(shim) => { let _ = station_jobs::remove_tree_bounded(agents.jobs.fs, shim) }, None => () }
         hooks.pace_cache.forget_profile(id)
         hooks_notify_overview(hooks, "profiles")
         return Some(Ok(base_codec::json_obj([("deleted", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
@@ -966,16 +974,15 @@ fn dispatch_accounts_op(
     }
   }
 
-  // Wave 17D-2 / 17E-4C live `accounts.profiles.*` ops
+  if op == "accounts.profiles.share" && params.length() >= 1 {
+    return Some(handle_accounts_profiles_share(req, params[0], body, port, cfg_opt, cfg_open_err, hooks))
+  }
   match dispatch_live_accounts_op(op, req, params, body, port.accounts_store, agents, cfg_opt, cfg_open_err, hooks, now_ms) {
     Some(r) => return Some(r)
     None => ()
   }
-
-  // All remaining unbacked `accounts.*` ops return honest 501.
   Some(Err(err_not_implemented(op)))
 }
-
 // ---------------------------------------------------------------------------
 // 3. Connects CRUD & Workspaces Join
 // ---------------------------------------------------------------------------
@@ -1474,18 +1481,9 @@ fn upsert_connect_in_config(
       }
     }
     let bind_fields : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(rt_str))]
-    match model_opt {
-      Some(m) => bind_fields.push(("model", base_codec::json_str(m)))
-      None => ()
-    }
-    match effort_opt {
-      Some(ef) => bind_fields.push(("effort", base_codec::json_str(ef)))
-      None => ()
-    }
-    match cwd_opt {
-      Some(cw) => bind_fields.push(("cwd", base_codec::json_str(cw)))
-      None => ()
-    }
+    jpush_opt_str(bind_fields, "model", model_opt)
+    jpush_opt_str(bind_fields, "effort", effort_opt)
+    jpush_opt_str(bind_fields, "cwd", cwd_opt)
     match next_profiles {
       Some(ps) if ps.length() == 1 => bind_fields.push(("profile", base_codec::json_str(ps[0])))
       Some(ps) if ps.length() > 1 => bind_fields.push(("profiles", jstr_arr(ps)))
@@ -1690,44 +1688,30 @@ fn dispatch_connects_and_workspaces_op(
     let body_with_kind = json_obj_set(body, "kind", Some(base_codec::json_str("feishu")))
     return Some(upsert_connect_in_config(req, id, body_with_kind, "feishu", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
   }
+  if op == "comma.connects.create" {
+    return Some(
+      handle_comma_connects_create(
+        req,
+        body,
+        auth_policy.home_workspace,
+        cfg_opt,
+        cfg_open_err,
+        hooks,
+      ),
+    )
+  }
   if op == "feishu.connects.secret.put" && params.length() >= 1 {
-    if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can update Feishu secrets")))
-    }
-    let id = params[0]
-    let secret = jstr_trim(body, "appSecret")
-    if secret.length() == 0 {
-      return Some(Err(api_bad("appSecret is required")))
-    }
-    match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
-      let connects = jarr_field(raw, "connects")
-      let next : Array[base_codec::Json] = []
-      let mut found = false
-      for i in 0..<connects.length() {
-        let c = connects[i]
-        if station_common::json_str_field(c, "id") == Some(id) {
-          if !connect_belongs_to_viewer(c, req.viewer, auth_policy.home_workspace) || station_common::json_str_field(c, "kind") != Some("feishu") {
-            return Err(api_not_found("unknown connect " + id))
-          }
-          let cur_f = match base_codec::json_get(c, "feishu") { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs), _ => base_codec::json_obj([]) }
-          let next_f = json_obj_set(cur_f, "appSecret", Some(base_codec::json_str(secret)))
-          next.push(json_obj_set(c, "feishu", Some(next_f)))
-          found = true
-        } else {
-          next.push(c)
-        }
-      }
-      if !found {
-        return Err(api_not_found("unknown connect " + id))
-      }
-      Ok(json_obj_set(raw, "connects", Some(base_codec::json_arr(next))))
-    }) {
-      Ok(_) => {
-        hooks_notify_overview(hooks, "connects")
-        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
-      }
-      Err(e) => return Some(Err(e))
-    }
+    return Some(
+      handle_feishu_connects_secret_put(
+        req,
+        params[0],
+        body,
+        auth_policy.home_workspace,
+        cfg_opt,
+        cfg_open_err,
+        hooks,
+      ),
+    )
   }
   if op == "workspaces.join" {
     if !req.viewer.manages_station() {
@@ -2303,27 +2287,6 @@ fn validate_plain_item(
   None
 }
 
-/// Project a decided `vault_requests` record to minimal `Use` JSON matching `secrets.ts:1184`.
-fn project_vault_use(r : base_codec::Json) -> base_codec::Json {
-  let item = match base_codec::json_get(r, "item") { Some(v) => v, None => base_codec::json_str("") }
-  let at = match base_codec::json_get(r, "at") { Some(v) => v, None => base_codec::json_int(0) }
-  let session = match base_codec::json_get(r, "session") { Some(v) => v, None => base_codec::json_str("") }
-  let mode = match base_codec::json_get(r, "mode") { Some(v) => v, None => base_codec::json_str("") }
-  let command = match base_codec::json_get(r, "command") { Some(v) => v, None => base_codec::json_null() }
-  let hosts = match base_codec::json_get(r, "hosts") { Some(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs), _ => base_codec::json_arr([]) }
-  let denied = station_common::json_str_field(r, "status") == Some("denied")
-  base_codec::json_obj([
-    ("item", item),
-    ("at", at),
-    ("session", session),
-    ("chatTitle", base_codec::json_null()),
-    ("mode", mode),
-    ("command", command),
-    ("hosts", hosts),
-    ("denied", base_codec::json_bool(denied)),
-  ])
-}
-
 fn json_is_non_null(j : base_codec::Json, key : String) -> Bool {
   match base_codec::json_get(j, key) {
     None | Some(base_codec::Json::Null) => false
@@ -2336,101 +2299,6 @@ fn json_is_truthy(j : base_codec::Json, key : String) -> Bool {
     None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(false)) => false
     Some(_) => true
   }
-}
-
-/// Filter & project `vault_requests` rows for `GET /vault/uses` (`secrets.ts:1151-1184`).
-fn filter_and_project_uses(
-  rows : Array[base_codec::Json],
-  vault : String,
-  plain_owner : Option[String],
-) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    let status = match station_common::json_str_field(r, "status") { Some(s) => s, None => "" }
-    if status != "granted" && status != "denied" {
-      continue
-    }
-    if station_common::json_str_field(r, "vault") != Some(vault) {
-      continue
-    }
-    match plain_owner {
-      Some(em) => {
-        let ro = match station_common::json_str_field(r, "owner") {
-          Some(o) => station_common::ascii_lower(o)
-          None => ""
-        }
-        if ro != em {
-          continue
-        }
-      }
-      None => ()
-    }
-    let is_meta = json_is_truthy(r, "save") ||
-    json_is_non_null(r, "describe") ||
-    json_is_non_null(r, "remove") ||
-    json_is_non_null(r, "browse") ||
-    json_is_non_null(r, "cross")
-    if is_meta {
-      continue
-    }
-    out.push(project_vault_use(r))
-  }
-  out
-}
-
-/// Filter & project `vault_requests` rows for `GET /vault/cross-uses` (`secrets.ts:1189-1215` & `vault.ts:3180-3184`).
-fn filter_and_project_cross_uses(
-  rows : Array[base_codec::Json],
-  owner_email : String,
-) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    let status = match station_common::json_str_field(r, "status") { Some(s) => s, None => "" }
-    if status != "granted" && status != "denied" {
-      continue
-    }
-    let cross_obj = match base_codec::json_get(r, "cross") {
-      Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-      _ => continue
-    }
-    let ro = match station_common::json_str_field(r, "owner") {
-      Some(o) => station_common::ascii_lower(o)
-      None => ""
-    }
-    if ro != owner_email {
-      continue
-    }
-    let req_id = station_common::json_str_field(r, "id").unwrap_or(match station_common::json_str_field(r, "request") { Some(s) => s, None => "" })
-    let src_ws = match station_common::json_str_field(cross_obj, "workspace") {
-      Some(s) => s
-      None => station_common::json_str_field(cross_obj, "sourceWorkspace").unwrap_or("")
-    }
-    let src_vault = match station_common::json_str_field(r, "vault") {
-      Some(s) if s.length() > 0 => s
-      _ => match station_common::json_str_field(cross_obj, "sourceVault") {
-        Some(s) if s.length() > 0 => s
-        _ => station_common::json_str_field(cross_obj, "vault").unwrap_or("")
-      }
-    }
-    let base = project_vault_use(r)
-    let projected = json_obj_set(
-      json_obj_set(
-        json_obj_set(
-          json_obj_set(base, "request", Some(base_codec::json_str(req_id))),
-          "sourceWorkspace",
-          Some(base_codec::json_str(src_ws)),
-        ),
-        "sourceVault",
-        Some(base_codec::json_str(src_vault)),
-      ),
-      "cross",
-      Some(cross_obj),
-    )
-    out.push(projected)
-  }
-  out
 }
 
 /// Narrow storage port for `vault_plain`, `vault_plain_lasts`, and read-only `vault_requests` views.
@@ -2474,7 +2342,7 @@ fn vp_normalize_kept(
 
 pub fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   match db.exec(VAULT_PLAIN_AND_REQUESTS_SCHEMA) {
-    Ok(_) => Ok(())
+    Ok(_) => ensure_vault_use_index_schema(db)
     Err(e) => Err(api_internal(e.message))
   }
 }
@@ -2562,7 +2430,7 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
       match st.db.first("SELECT lasts, at FROM vault_plain_lasts WHERE ws = ?1 AND owner = ?2", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
         Ok(Some(row)) => {
           let l = match row.get("lasts") { Some(base_codec::Json::Str(s)) => s, _ => return Ok(None) }
-          let a = match row.get("at") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
+          let a = sql_row_i64(row, "at")
           Ok(Some((l, a)))
         }
         Ok(None) => Ok(None)
@@ -2614,46 +2482,7 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
         Err(e) => return Err(api_unavail(e))
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
-      let mut sql = "SELECT status, body FROM vault_requests WHERE ws = ?1 AND status IN ('granted', 'denied') AND json_valid(body)"
-      let qparams : Array[base_codec::Json] = [base_codec::json_str(ws)]
-      let mut p_idx = 2
-      match vault_opt {
-        Some(v) => {
-          sql = sql + " AND json_extract(body, '$.vault') = ?" + p_idx.to_string()
-          qparams.push(base_codec::json_str(v))
-          p_idx = p_idx + 1
-        }
-        None => ()
-      }
-      match owner_opt {
-        Some(o) => {
-          sql = sql + " AND lower(json_extract(body, '$.owner')) = ?" + p_idx.to_string()
-          qparams.push(base_codec::json_str(station_common::ascii_lower(o)))
-          p_idx = p_idx + 1
-        }
-        None => ()
-      }
-      if cross_only {
-        sql = sql + " AND json_type(body, '$.cross') = 'object'"
-      }
-      sql = sql + " ORDER BY id DESC LIMIT 500"
-      match st.db.all(sql, qparams) {
-        Ok(rows) => {
-          let out : Array[base_codec::Json] = []
-          for i in 0..<rows.length() {
-            let status = match rows[i].get("status") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-            match rows[i].get("body") {
-              Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
-                base_codec::JsonParseResult::Ok(j) => out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
-                _ => ()
-              }
-              _ => ()
-            }
-          }
-          Ok(out)
-        }
-        Err(e) => Err(api_internal(e.message))
-      }
+      list_decided_requests_indexed(st.db, ws, vault_opt, owner_opt, cross_only)
     },
     seed_request_for_test: fn(_ws : String, _id : String, _sess : String, _st : String, _b : base_codec::Json) -> Unit { () },
   }
@@ -2667,7 +2496,7 @@ fn viewer_can_see_vault_req(
   is_locked : Bool,
 ) -> Bool {
   let owner_email = station_common::ascii_lower(viewer.email)
-  let vid = match station_common::json_str_field(req_j, "vault") { Some(s) => s, None => "" }
+  let vid = station_common::json_str_field(req_j, "vault").unwrap_or("")
   // 1:1 with `station/src/vault/secrets.ts:985-988` (`#decides`):
   // plain, save, browse, and cross requests are strictly visible ONLY to `owner == viewer.email`.
   let owner_only = vid == "plain" ||
@@ -2820,12 +2649,7 @@ fn dispatch_vault_requests_and_plain_op(
       Err(e) => return Some(Err(e))
     }
     let shown = plain_item_shown(kept)
-    let ev_target = station_api::EventTarget::{
-      ..station_api::EventTarget::everyone(),
-      email: Some(owner),
-      workspace: Some(ws),
-      sees_ws: Some(Some(ws)),
-    }
+    let ev_target = station_api::EventTarget::with(email=Some(owner), workspace=Some(ws), sees_ws=Some(Some(ws)))
     let _ = events.emit("vault-plain", shown, ev_target, now_ms, Some("vault-plain\x00" + id))
     return Some(Ok(base_codec::json_obj([("item", shown)])))
   }
@@ -2848,10 +2672,7 @@ fn dispatch_vault_requests_and_plain_op(
         None => now_sec
       }
       let r_vault = station_common::json_str_field(r_json, "vault").unwrap_or("")
-      let sess_ended = match (vd.is_session_ended)(r_sess) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let sess_ended = (vd.is_session_ended)(r_sess)?
       let needs_held = match base_codec::json_get(r_json, "save") {
         Some(base_codec::Json::Obj(fs)) => {
           let s_obj = base_codec::json_obj(fs)
@@ -2955,6 +2776,20 @@ fn dispatch_vault_requests_and_plain_op(
     let rows = match (vp.list_decided_requests)(ws, Some(vid), plain_owner_opt, false) {
       Ok(xs) => xs
       Err(e) => return Some(Err(e))
+    }
+    // Re-verify lock and vault membership after index preparation/read (`secrets.ts:1150`).
+    if vid != "plain" {
+      let still_locked = match hooks.lock_of {
+        Some(f) => f(ws).is_some()
+        None => false
+      }
+      let still_member = match whole_store.vault_store {
+        Some(vs) => vs.in_vault(ws, req.viewer.sub, vid)
+        None => false
+      }
+      if !still_locked || !still_member {
+        return Some(Ok(base_codec::json_obj([("uses", base_codec::json_arr([]))])))
+      }
     }
     let uses = filter_and_project_uses(rows, vid, plain_owner_opt)
     return Some(Ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))

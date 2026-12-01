@@ -7,6 +7,7 @@ import "base_codec"
 import "crypto"
 import "form"
 import "sql_db"
+import "station_common"
 import "station_rules_bridge"
 
 pub let TAG_PASSWORD_GRANT : String = "stillfail-password-grant/1"
@@ -18,13 +19,7 @@ pub fn password_grant_context(ws : String, request : String) -> String {
 }
 
 fn ascii_lower(s : String) -> String {
-  let bs = s.to_bytes()
-  let out = Bytes::new(bs.length())
-  for i in 0..<bs.length() {
-    let c = bs[i].to_int() & 0xFF
-    out[i] = if c >= 65 && c <= 90 { (c + 32) as Byte } else { bs[i] }
-  }
-  sql_db::decode_utf8_lossy_bytes(out)
+  station_common::ascii_lower(s)
 }
 
 pub fn host_allowed(host : String, patterns : Array[String]) -> Bool {
@@ -67,33 +62,12 @@ pub fn box_public(priv_key : Bytes) -> Result[String, String] {
   }
 }
 
-fn box_bytes(pub_key : String) -> Result[Bytes, String] {
-  if !pub_key.starts_with("x25519:") || pub_key.length() != 71 {
-    return Err("not an x25519 key")
-  }
-  match crypto::hex_to_bytes(pub_key.slice(7, pub_key.length())) {
-    Some(b) if b.length() == 32 => Ok(b)
-    _ => Err("not an x25519 key")
-  }
-}
-
 fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
-  let out = Bytes::new(a.length() + b.length())
-  for i in 0..<a.length() {
-    out[i] = a[i]
-  }
-  for i in 0..<b.length() {
-    out[a.length() + i] = b[i]
-  }
-  out
+  station_common::bytes_concat_all([a, b])
 }
 
 fn slice_bytes(b : Bytes, start : Int, end : Int) -> Bytes {
-  let out = Bytes::new(end - start)
-  for i in 0..<(end - start) {
-    out[i] = b[start + i]
-  }
-  out
+  b.slice(start, end)
 }
 
 fn password_seal_key(shared : Bytes, eph_pub : Bytes, to_pub : Bytes) -> Result[Bytes, String] {
@@ -102,37 +76,6 @@ fn password_seal_key(shared : Bytes, eph_pub : Bytes, to_pub : Bytes) -> Result[
     Ok(k) => Ok(k)
     Err(_) => Err("hkdf failed")
   }
-}
-
-/// Seal `plain` to `pub_key` (`x25519:<hex>`) under `context` using ephemeral private key `eph_priv`.
-pub fn seal_password_with(
-  pub_key : String,
-  plain : Bytes,
-  context : String,
-  eph_priv : Bytes,
-) -> Result[String, String] {
-  let to = match box_bytes(pub_key) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  let eph_pub = match crypto::x25519_public_key(eph_priv) {
-    Ok(b) => b
-    Err(_) => return Err("x25519 public key failed")
-  }
-  let shared = match crypto::x25519(eph_priv, to) {
-    Ok(b) => b
-    Err(_) => return Err("x25519 dh failed")
-  }
-  let key = match password_seal_key(shared, eph_pub, to) {
-    Ok(k) => k
-    Err(e) => return Err(e)
-  }
-  let nonce = Bytes::new(12)
-  let ct_tag = match crypto::chacha20_poly1305_seal(key, nonce, context.to_bytes(), plain) {
-    Ok(c) => c
-    Err(_) => return Err("seal failed")
-  }
-  Ok(base64::url_encode_no_pad(concat_bytes(eph_pub, ct_tag)))
 }
 
 /// Open a sealed password-manager secret using `priv_key` and `context` AAD.

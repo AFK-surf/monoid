@@ -1,3 +1,4 @@
+import "station_common"
 // Shared `stillfail/http/1` rig authorization policy (`rigAllowed` parity with Node
 // `station/src/mesh/peer-http.ts:429-438`), live tunnel revocation re-check, and the
 // pure-rig `RigPeerHttpProxy` port-forward state machine (`station/src/rig/main.ts:336`).
@@ -99,6 +100,9 @@ fn evaluate_proxy_stream_kick(
             match rig_opt {
               None => return Some(ProxyStreamKick::StreamOnly(3, "the rig is starting"))
               Some(rig) => {
+                if rig.grants.held() {
+                  return Some(ProxyStreamKick::StreamOnly(3, "the rig is stopping"))
+                }
                 if !rig.devices_enabled {
                   return Some(ProxyStreamKick::StreamOnly(3, "rig device requires owner approval"))
                 }
@@ -143,23 +147,9 @@ struct ProxyIo {
   stream_conn_id : (Int64) -> Int64
   close_mesh_conn : (Int64, Bool, Int, String) -> Unit
   random_bytes : (Int) -> Result[Bytes, String]
+  resolve_host : (String, Bool) -> station_sys::TunnelResolveResult
+  resolve_host_async : (Int64, String, Bool) -> Bool
   log : (String) -> Unit
-}
-
-fn ProxyIo::from_daemon(ctx : DaemonCtx) -> ProxyIo {
-  ProxyIo::{
-    mux_role: ctx.mux_role,
-    write_peer_http_chunk: fn(sid : Int64, b : Bytes) -> Unit { ctx.write_peer_http_chunk(sid, b) },
-    finish_peer_http: fn(sid : Int64) -> Unit { ctx.finish_peer_http(sid) },
-    close_peer_http: fn(sid : Int64) -> Unit { ctx.close_peer_http(sid) },
-    set_peer_http_read_paused: fn(sid : Int64, p : Bool) -> Unit { ctx.set_peer_http_read_paused(sid, p) },
-    is_peer_http_write_paused: fn(sid : Int64) -> Bool { ctx.is_peer_http_write_paused(sid) },
-    peer_http_write_queued_bytes: fn(sid : Int64) -> Int { ctx.peer_http_write_queued_bytes(sid) },
-    stream_conn_id: fn(sid : Int64) -> Int64 { ctx.stream_conn_id(sid) },
-    close_mesh_conn: fn(cid : Int64, is_f : Bool, code : Int, r : String) -> Unit { ctx.close_mesh_conn(cid, is_f, code, r) },
-    random_bytes: fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) },
-    log: fn(s : String) -> Unit { ctx.log(s) },
-  }
 }
 
 fn proxy_io_ws_random_mask(io : ProxyIo) -> UInt {
@@ -307,13 +297,12 @@ fn proxy_io_close_local(io : ProxyIo, proxy_by_sock : Map[Int64, Int64], pstream
 struct RigPeerHttpProxy {
   proxy_streams : Map[Int64, ProxyStreamState]
   proxy_by_sock : Map[Int64, Int64]
+  dns_streams : Map[Int64, Int64]
+  mut next_dns_ev_id : Int64
 }
 
 fn RigPeerHttpProxy::new() -> RigPeerHttpProxy {
-  RigPeerHttpProxy::{
-    proxy_streams: Map::new(),
-    proxy_by_sock: Map::new(),
-  }
+  RigPeerHttpProxy::{ proxy_streams: Map::new(), proxy_by_sock: Map::new(), dns_streams: Map::new(), next_dns_ev_id: 7L << 32 }
 }
 
 fn rig_proxy_send_refusal_io(io : ProxyIo, sid : Int64, status : Int, text : String) -> Unit {
@@ -649,10 +638,7 @@ fn RigPeerHttpProxy::on_data_with_io(
           return Ok(())
         }
       }
-      let req_ws = match base_codec::json_get(head_j, "workspace") {
-        Some(base_codec::Json::Str(w)) => w
-        _ => ""
-      }
+      let req_ws = station_common::json_str_field(head_j, "workspace").unwrap_or("")
       let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
       let policy = station_mesh::HttpLocalPolicy::new(
         own_ports,
@@ -660,7 +646,7 @@ fn RigPeerHttpProxy::on_data_with_io(
         fn(peer : String, ws : String) -> Option[String] {
           rig_peer_http_allowed(cloud, Some(rig), peer, ws)
         },
-        false,
+        rig.devices_enabled,
       )
       match station_mesh::authorize_peer_http(roster, pstream.remote_id, head_j, policy) {
         Err(mesh_wire::WireError::HttpRefusal(status, msg, _)) => {
@@ -727,9 +713,8 @@ fn RigPeerHttpProxy::on_data_with_io(
           )
           Ok(())
         }
-        Ok(station_mesh::PeerHttpAction::DeviceTunnel(_, _, _, _)) => {
-          rig_proxy_send_refusal_io(io, sid, 404, "device tunneling is not available on this rig")
-          pstream.mode = ProxyStreamMode::Done
+        Ok(station_mesh::PeerHttpAction::DeviceTunnel(ws, session, dev_id, is_probe)) => {
+          rig_handle_device_tunnel(self, io, rig, own_ports, pstream, ws, session, dev_id, is_probe, carry)
           Ok(())
         }
       }
@@ -1198,7 +1183,12 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
                             buf = tail
                             continue
                           }
-                          (io.write_peer_http_chunk)(sid, encode_proxy_head_line(status, hdrs))
+                          let out_hdrs = if pstream.preview_port > 0 {
+                            filter_preview_http_resp_headers(hdrs, pstream.preview_port)
+                          } else {
+                            hdrs
+                          }
+                          (io.write_peer_http_chunk)(sid, encode_proxy_head_line(status, out_hdrs))
                           if is_head || status < 200 || status == 204 || status == 304 {
                             self.close_local_resources_io(io, pstream)
                             (io.finish_peer_http)(sid)

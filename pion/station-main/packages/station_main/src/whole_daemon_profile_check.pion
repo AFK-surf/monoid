@@ -1,0 +1,277 @@
+// Non-blocking `POST /profiles/:id/check` (`accounts.profiles.check`) and `/v1/models`
+// check helpers for `whole_daemon`.
+
+import "base_codec"
+import "host_shim"
+import "station_api"
+import "station_common"
+import "station_drivers"
+import "station_http"
+import "station_ops"
+import "station_whole"
+
+pub struct ProfileCheckOp {
+  pub id : String
+  pub acc_kind : String
+  pub rt : String
+  pub provider_label : String
+  pub is_login : Bool
+  pub step : Int
+  pub retried_refresh : Bool
+  pub cred_path_opt : Option[String]
+  pub refresh_tok_opt : Option[String]
+  pub key : String
+}
+
+fn live_start_claude_token_check(
+  ctx : DaemonCtx, st : WholeRuntimeState, sid : Int64, conn_id : Int64,
+  method_name : String, norm_path : String, body : base_codec::Json,
+  give_to : Option[(String, Option[base_codec::Json])],
+  viewer : station_api::Viewer, lang : station_api::Lang, idem_claim : Option[(String, String)],
+) -> Result[AsyncAdminHttpState, station_http::HttpResponse] {
+  let ops_lang = station_whole::api_lang_to_ops(lang)
+  let (checked, op_of) = match give_to {
+    None => (station_whole::claude_token_precheck_new(viewer, body, ops_lang), None)
+    Some((id, entry)) => (station_whole::claude_token_precheck_give(viewer, entry, id, body, ops_lang), Some(id))
+  }
+  let token = match checked { Ok(t) => t, Err(e) => return Err(station_api::json_error(e.status, e.message)) }
+  let op = match op_of { Some(id) => AsyncAdminOpKind::ClaudeTokenGive(id, token), None => AsyncAdminOpKind::ClaudeTokenNew(token) }
+  Ok(start_async_http_stream(
+    ctx, sid, conn_id, method_name, norm_path, op, viewer, lang,
+    "GET", live_anthropic_base() + "/v1/models?limit=100", live_claude_token_check_headers(token, live_claude_version(ctx, st)), None,
+    65536, 15000L, idem_claim, tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+  ))
+}
+
+fn live_save_check_and_answer(st : WholeRuntimeState, id : String, check_j : base_codec::Json, now_w : Int64) -> station_http::HttpResponse {
+  let merged = station_whole::save_profile_check_sql(st.core.store, id, check_j, now_w).unwrap_or(check_j)
+  st.core.api.events.overview_changed("profiles")
+  station_api::json_ok(merged)
+}
+
+/// Classify Claude OAuth refresh failure for `accounts.profiles.check`:
+/// only an explicit auth rejection (HTTP 400/401 / `signInExpired`) marks `"login"`;
+/// network errors, 5xx, parse/save errors, or cancellation stay `"failed"`.
+pub fn profile_check_refresh_error(
+  outcome_opt : Option[Result[String, String]],
+  reauth : Bool,
+) -> (String, String) {
+  match outcome_opt {
+    Some(Err(d)) => (if reauth { "login" } else { "failed" }, d)
+    _ => ("failed", "OAuth refresh cancelled")
+  }
+}
+
+/// Pure decision helper for `POST /profiles/:id/check`: resolves HTTP spec, synchronous check JSON, or honest 501.
+pub enum ProfileCheckPlan {
+  Http(String, Array[(String, String)], ProfileCheckOp)
+  Sync(base_codec::Json)
+  Unsupported(String)
+}
+
+pub fn plan_profile_check_non_claude(
+  id : String,
+  entry : base_codec::Json,
+  acc_kind : String,
+  acc_key : String,
+  acc_prov : String,
+  rt : String,
+  anthropic_base : String,
+  ops_lang : station_ops::Lang,
+  now_w : Int64,
+) -> ProfileCheckPlan {
+  let sync = fn(state : String, key : String) -> ProfileCheckPlan {
+    ProfileCheckPlan::Sync(station_whole::make_profile_check_json(state, station_ops::tr(ops_lang, key), None, now_w))
+  }
+  if station_whole::is_profile_borrowed(entry) {
+    return ProfileCheckPlan::Unsupported("accounts.profiles.check for borrowed profiles is not yet implemented on Pion station")
+  }
+  if acc_kind == "env" {
+    return sync("unknown", "station.profile.envUnchecked")
+  }
+  let acc_obj = base_codec::json_get(entry, "access")
+  let is_login = match acc_obj { Some(a) => live_json_bool_f(a, "login") == Some(true), None => false }
+  if acc_kind == "anthropic-api" {
+    if acc_key.length() == 0 { return sync("failed", "station.profile.keyRequired") }
+    let op = ProfileCheckOp::{ id: id, acc_kind: acc_kind, rt: rt, provider_label: "Anthropic", is_login: false, step: 0, retried_refresh: false, cred_path_opt: None, refresh_tok_opt: None, key: acc_key }
+    return ProfileCheckPlan::Http(anthropic_base + "/v1/models?limit=100", [("x-api-key", acc_key), ("anthropic-version", "2023-06-01")], op)
+  }
+  if acc_kind == "opencode-go" {
+    if acc_key.length() == 0 {
+      return sync(if is_login { "login" } else { "failed" }, if is_login { "station.profile.consoleSignedOut" } else { "station.profile.keyRequired" })
+    }
+    let op = ProfileCheckOp::{ id: id, acc_kind: acc_kind, rt: rt, provider_label: "OpenCode Go", is_login: is_login, step: 0, retried_refresh: false, cred_path_opt: None, refresh_tok_opt: None, key: acc_key }
+    return ProfileCheckPlan::Http("https://opencode.ai/zen/go/v1/usage", [("authorization", "Bearer " + acc_key)], op)
+  }
+  if acc_kind == "api-provider" {
+    let src = match station_drivers::find_source(acc_prov) {
+      Some(s) => s
+      None => return sync("failed", "station.profile.unknownProvider")
+    }
+    let str_opt = fn(k : String) -> Option[String] {
+      match acc_obj { Some(a) => match live_json_str_f(a, k) { Some(s) if s.trim().length() > 0 => Some(s.trim()), _ => None }, None => None }
+    }
+    let ep_opt = str_opt("endpoint")
+    let proto_opt = str_opt("protocol")
+    let endpoints = match station_drivers::resolve_endpoints(src, ep_opt, proto_opt) {
+      Some(at) => at
+      None => return sync("failed", "station.profile.addressNeeded")
+    }
+    if is_login && acc_key.length() == 0 { return sync("login", "station.profile.kimiSignedOut") }
+    if src.id == "google-vertex" {
+      return if station_whole::live_validate_vertex_key(acc_key) {
+        sync("unknown", "station.profile.vertexUnchecked")
+      } else {
+        sync("failed", "station.profile.vertexKeyInvalid")
+      }
+    }
+    if !src.key_optional && acc_key.length() == 0 { return sync("failed", "station.profile.keyRequired") }
+    let spec = if src.key_optional {
+      let headers : Array[(String, String)] = []
+      if acc_key.length() > 0 { headers.push(("authorization", "Bearer " + acc_key)) }
+      match (endpoints.chat, endpoints.responses, endpoints.anthropic) {
+        (Some(base), _, _) | (_, Some(base), _) => Some((base + "/models", headers))
+        (_, _, Some(base)) => {
+          headers.push(("x-api-key", acc_key))
+          headers.push(("anthropic-version", "2023-06-01"))
+          Some((base + "/v1/models", headers))
+        }
+        _ => None
+      }
+    } else { live_key_check_http_spec(acc_kind, Some(src.id), ep_opt, proto_opt, acc_key) }
+    match spec {
+      Some((url, hdrs)) => {
+        let op = ProfileCheckOp::{ id: id, acc_kind: acc_kind, rt: rt, provider_label: src.name, is_login: is_login, step: 0, retried_refresh: false, cred_path_opt: None, refresh_tok_opt: None, key: acc_key }
+        return ProfileCheckPlan::Http(url, hdrs, op)
+      }
+      None => return ProfileCheckPlan::Unsupported("accounts.profiles.check for provider " + src.id + " is not yet implemented on Pion station")
+    }
+  }
+  ProfileCheckPlan::Unsupported("accounts.profiles.check for " + acc_kind + "/" + rt + " is not yet implemented on Pion station")
+}
+
+fn live_handle_profile_check(
+  ctx : DaemonCtx, st : WholeRuntimeState, sid : Int64, conn_id : Int64,
+  method_name : String, norm_path : String, id : String, entry : base_codec::Json,
+  acc_kind : String, acc_key : String, acc_prov : String, rt : String,
+  viewer : station_api::Viewer, lang : station_api::Lang, idem_claim : Option[(String, String)],
+) -> Result[AsyncAdminHttpState, station_http::HttpResponse] {
+  let ops_lang = station_whole::api_lang_to_ops(lang)
+  let now_w = host_shim::wall_ms()
+  if live_json_bool_f(entry, "enabled") == Some(false) {
+    let pname = match live_json_str_f(entry, "name") { Some(s) if s.length() > 0 => s, _ => id }
+    return Err(station_api::json_error(409, station_ops::tr(ops_lang, "station.profile.disabled", [("profile", pname)])))
+  }
+  if acc_kind == "subscription" && rt == "claude" && !station_whole::is_profile_borrowed(entry) {
+    let (tok, rtok_opt, exp_at, cred_path) = match live_read_claude_creds(ctx, entry, id) {
+      Some(c) => c
+      None => return Err(live_save_check_and_answer(st, id, station_whole::make_profile_check_json("login", station_ops::tr(ops_lang, "station.profile.signedOut"), None, now_w), now_w))
+    }
+    let op = ProfileCheckOp::{ id: id, acc_kind: acc_kind, rt: rt, provider_label: "Anthropic", is_login: false, step: 0, retried_refresh: false, cred_path_opt: Some(cred_path), refresh_tok_opt: rtok_opt, key: "" }
+    if exp_at > 0L && (exp_at - now_w) <= CLAUDE_OAUTH_MARGIN_MS {
+      match rtok_opt {
+        Some(rtok) => if live_attach_or_start_claude_refresh(ctx, st, id, cred_path, rtok, sid) {
+          return Ok(AsyncAdminHttpState::{
+            sid: sid, conn_id: conn_id, method_name: method_name, norm_path: norm_path,
+            op: AsyncAdminOpKind::ProfileCheck(ProfileCheckOp::{ ..op, step: 99, retried_refresh: true }),
+            viewer: viewer, lang: lang, tok_open: ACCOUNTS_TOK_HTTP_OPEN, tok_read: ACCOUNTS_TOK_HTTP_READ,
+            inflight_call_id: 0L, stream_id: None, status: 0, body_chunks: [], total_bytes: 0, max_bytes: 65536,
+            deadline_ms: host_shim::now_ms() + 25000L, idem_claim: idem_claim,
+          })
+        }
+        None => ()
+      }
+    }
+    return Ok(start_async_http_stream(
+      ctx, sid, conn_id, method_name, norm_path, AsyncAdminOpKind::ProfileCheck(op),
+      viewer, lang, "GET", live_anthropic_base() + "/v1/models?limit=100",
+      live_claude_token_check_headers(tok, live_claude_version(ctx, st)), None,
+      65536, 15000L, idem_claim, tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+    ))
+  }
+  match plan_profile_check_non_claude(id, entry, acc_kind, acc_key, acc_prov, rt, live_anthropic_base(), ops_lang, now_w) {
+    ProfileCheckPlan::Http(url, hdrs, op) => Ok(start_async_http_stream(
+      ctx, sid, conn_id, method_name, norm_path, AsyncAdminOpKind::ProfileCheck(op),
+      viewer, lang, "GET", url, hdrs, None, 65536, 15000L, idem_claim,
+      tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+    ))
+    ProfileCheckPlan::Sync(cj) => Err(live_save_check_and_answer(st, id, cj, now_w))
+    ProfileCheckPlan::Unsupported(msg) => Err(station_api::json_error(501, msg))
+  }
+}
+
+/// Complete an async HTTP `POST /profiles/:id/check` step. Returns `None` when a continuation step was launched.
+fn live_complete_profile_check(
+  ctx : DaemonCtx, st : WholeRuntimeState, state : AsyncAdminHttpState, op : ProfileCheckOp,
+  fetch_res : Result[(Int, Bytes), String], ops_lang : station_ops::Lang,
+) -> Option[station_http::HttpResponse] {
+  let now_w = host_shim::wall_ms()
+  // OpenCode Go step 0 (`/v1/usage`) -> step 1 (`/v1/models`)
+  if op.acc_kind == "opencode-go" && op.step == 0 {
+    match fetch_res {
+      Ok((status, _)) if status >= 200 && status < 300 => {
+        continue_async_http_step(
+          ctx, state, AsyncAdminOpKind::ProfileCheck(ProfileCheckOp::{ ..op, step: 1 }),
+          "GET", "https://opencode.ai/zen/go/v1/models", [("authorization", "Bearer " + op.key)], None,
+        )
+        return None
+      }
+      Ok((status, _)) if op.is_login && (status == 401 || status == 403) =>
+      return Some(live_save_check_and_answer(st, op.id, station_whole::make_profile_check_json("login", station_ops::tr(ops_lang, "station.profile.consoleSignedOut"), None, now_w), now_w))
+      Ok((status, _)) =>
+      return Some(live_save_check_and_answer(st, op.id, station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.keyRefused", [("provider", op.provider_label), ("status", status.to_string())]), None, now_w), now_w))
+      Err(e) =>
+      return Some(live_save_check_and_answer(st, op.id, station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.checkError", [("error", e)]), None, now_w), now_w))
+    }
+  }
+  // Claude subscription 401/403 -> refresh once via shared OAuth refresh lock before declaring login expired
+  if op.acc_kind == "subscription" && op.rt == "claude" && !op.retried_refresh {
+    match fetch_res {
+      Ok((status, _)) if status == 401 || status == 403 => match (op.cred_path_opt, op.refresh_tok_opt) {
+        (Some(cp), Some(rtok)) => if live_attach_or_start_claude_refresh(ctx, st, op.id, cp, rtok, state.sid) {
+          state.op = AsyncAdminOpKind::ProfileCheck(ProfileCheckOp::{ ..op, step: 99, retried_refresh: true })
+          return None
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let cj = match fetch_res {
+    Ok((status, body_b)) if status >= 200 && status < 300 => {
+      let ids = station_whole::parse_model_ids_json(body_b)
+      let raw_models = if op.acc_kind == "api-provider" {
+        let interactive : Array[String] = []
+        for id in ids {
+          if !station_common::str_has_suffix(id, ":batch") { interactive.push(id) }
+        }
+        interactive
+      } else { ids }
+      let models = if op.acc_kind == "opencode-go" || op.acc_kind == "api-provider" { station_whole::sort_strings_ascii(raw_models) } else { raw_models }
+      let detail = if op.acc_kind == "subscription" { station_ops::tr(ops_lang, "station.profile.signedIn") } else { station_ops::tr(ops_lang, "station.profile.works", [("n", models.length().to_string())]) }
+      station_whole::make_profile_check_json("ok", detail, Some(models), now_w)
+    }
+    Ok((status, _)) if op.acc_kind == "opencode-go" && op.step == 1 =>
+    station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.modelsUnreadable", [("provider", op.provider_label), ("status", status.to_string())]), None, now_w)
+    Ok((status, _)) if op.acc_kind == "subscription" && (status == 401 || status == 403) =>
+    station_whole::make_profile_check_json("login", station_ops::tr(ops_lang, "station.quota.signInExpired"), None, now_w)
+    Ok((status, _)) if op.acc_kind == "api-provider" && op.is_login =>
+    station_whole::make_profile_check_json("login", station_ops::tr(ops_lang, "station.profile.kimiSignedOut"), None, now_w)
+    Ok((status, _)) if op.acc_kind == "api-provider" && status != 401 && status != 403 =>
+    station_whole::make_profile_check_json("unknown", station_ops::tr(ops_lang, "station.profile.noModelList", [("provider", op.provider_label)]), None, now_w)
+    Ok((status, _)) if op.acc_kind == "anthropic-api" || op.acc_kind == "openai-api" || op.acc_kind == "api-provider" =>
+    station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.keyRefused", [("provider", op.provider_label), ("status", status.to_string())]), None, now_w)
+    Ok((status, _)) =>
+    station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.checkError", [("error", "HTTP " + status.to_string())]), None, now_w)
+    Err(e) =>
+    station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.checkError", [("error", e)]), None, now_w)
+  }
+  let resp = live_save_check_and_answer(st, op.id, cj, now_w)
+  if station_common::json_str_field(cj, "state") == Some("ok") && op.rt == "claude" && op.acc_kind == "subscription" && station_whole::load_profile_quota_sql(st.core.store, op.id).is_none() {
+    match live_find_profile_by_id(ctx.config_file.raw(), op.id) {
+      Some(entry) if live_claude_token_login_of(ctx, entry, op.id) => { let _ = live_claude_token_quota(ctx, st, entry, op.id, false, ops_lang) }
+      _ => ()
+    }
+  }
+  Some(resp)
+}

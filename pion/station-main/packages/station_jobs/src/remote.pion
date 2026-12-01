@@ -296,8 +296,6 @@ pub struct RemoteManager {
   pub mirror_keys : Array[String]
   pub job_to_task : Map[String, String]
   pub adopted_log_paths : Map[String, String]
-  pub upload_epochs : Map[String, Int64]
-  pub json_upload_epochs : Map[String, Int64]
   pub pending_db_reconcile : Map[String, Bool]
   pub mut can_start : Option[(String, String, String) -> Bool]
   mut tombstone_seq : Int64
@@ -330,8 +328,6 @@ pub fn RemoteManager::new(
     mirror_keys: [],
     job_to_task: Map::new(),
     adopted_log_paths: Map::new(),
-    upload_epochs: Map::new(),
-    json_upload_epochs: Map::new(),
     pending_db_reconcile: Map::new(),
     can_start: None,
     tombstone_seq: 0.to_int64(),
@@ -512,16 +508,7 @@ pub fn remote_task_id(
 
 /// Returns `true` iff `s` is a 64-char lowercase hex string (`remote_target.mbt:444`).
 pub fn is_hex64(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let b = s.code_unit_at(i) & 0xFF
-    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) {
-      return false
-    }
-  }
-  true
+  station_common::is_lower_hex_len(s, 64)
 }
 
 pub fn derive_mirror_name(dir : String, claimed : Map[String, String]) -> String {
@@ -764,54 +751,6 @@ pub fn RemoteManager::set_task_push_ref(
   }
 }
 
-pub fn RemoteManager::bump_upload_epoch(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  rel_path : String,
-) -> Int64 {
-  let k = task.task_id + "\n" + rel_path
-  let next = match self.upload_epochs.get(k) {
-    Some(v) => v + 1L
-    None => 1L
-  }
-  self.upload_epochs.set(k, next)
-  next
-}
-
-pub fn RemoteManager::current_upload_epoch(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  rel_path : String,
-) -> Int64 {
-  let k = task.task_id + "\n" + rel_path
-  match self.upload_epochs.get(k) {
-    Some(v) => v
-    None => 0L
-  }
-}
-
-pub fn RemoteManager::record_json_upload_epoch(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  rel_path : String,
-  epoch : Int64,
-) -> Unit {
-  let k = task.task_id + "\n" + rel_path
-  self.json_upload_epochs.set(k, epoch)
-}
-
-pub fn RemoteManager::current_json_upload_epoch(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  rel_path : String,
-) -> Int64 {
-  let k = task.task_id + "\n" + rel_path
-  match self.json_upload_epochs.get(k) {
-    Some(v) => v
-    None => 0L
-  }
-}
-
 pub fn RemoteManager::record_task_upload(
   self : RemoteManager,
   task : RemoteTaskRecord,
@@ -1050,10 +989,7 @@ pub fn visit_files_recursive(
         }
         for i in 0..<names.length() {
           let child_rel = if base.length() > 0 { base + "/" + names[i] } else { names[i] }
-          match visit_files_recursive(fs, cwd, child_rel, out) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          let _ = visit_files_recursive(fs, cwd, child_rel, out)?
         }
         Ok(())
       } else {

@@ -1,0 +1,166 @@
+// Farview release manifest, source resolution, and SHA-256 verification before unpack.
+// 1:1 aligned with `station/src/browser/farview-release.ts`.
+
+import "crypto"
+import "nodepath"
+import "station_common"
+
+pub fn farview_release_for(target : String) -> Option[FarviewRelease] {
+  if target == "darwin-arm64" {
+    return Some(FarviewRelease::{
+      target: target,
+      rev: "29078d90f4351482fcd30a4afb4c7c545d8be37e",
+      sha256: "6123f7df492a2d9d56729fa4defad4ac7930dc17e1aa4e3cd20ebf241cf53ab7",
+    })
+  }
+  if target == "linux-x64" {
+    return Some(FarviewRelease::{
+      target: target,
+      rev: "29078d90f4351482fcd30a4afb4c7c545d8be37e",
+      sha256: "eaa82500b0e6b7b643ad83ac31c4edc3a2fb12c148d2d650f230bac9bc6c90c8",
+    })
+  }
+  if target == "linux-arm64" {
+    return Some(FarviewRelease::{
+      target: target,
+      rev: "29078d90f4351482fcd30a4afb4c7c545d8be37e",
+      sha256: "5aff264c70cb40fb0135de607a12e4ea6b05061c325f76d2e30757150acd50c5",
+    })
+  }
+  None
+}
+
+pub fn farview_asset_name(target : String, release : FarviewRelease) -> String {
+  "farview-" + target + "-" + release.rev.slice(0, 12) + ".tar.gz"
+}
+
+pub fn farview_cache_dir(sep : String, native_cache : String, target : String, release : FarviewRelease) -> String {
+  nodepath::join(sep, [native_cache, "farview", release.rev.slice(0, 12) + "-" + target])
+}
+
+/// Resolve Farview download sources (`STILLFAIL_FARVIEW_SOURCES` comma-separated, else default 3 sources).
+pub fn farview_sources(
+  name : String,
+  env_sources : Option[String],
+  env_store : Option[String],
+  env_repo : Option[String],
+  env_release : Option[String],
+) -> Array[String] {
+  let out : Array[String] = []
+  match env_sources {
+    Some(raw) => {
+      let parts = raw.split(",")
+      for i in 0..<parts.length() {
+        let s = parts[i].trim()
+        if s.length() > 0 {
+          out.push(s + "/" + name)
+        }
+      }
+    }
+    None => ()
+  }
+  if out.length() > 0 {
+    return out
+  }
+  let store = match env_store {
+    Some(s) if s.length() > 0 => s
+    _ => "https://app.still.fail/releases/natives"
+  }
+  let repo = match env_repo {
+    Some(s) if s.length() > 0 => s
+    _ => "AFK-surf/monoid"
+  }
+  let rel = match env_release {
+    Some(s) if s.length() > 0 => s
+    _ => "native-artifacts"
+  }
+  [
+    "gh:AFK-surf/farview-legacy@builds/" + name,
+    store + "/" + name,
+    "https://github.com/" + repo + "/releases/download/" + rel + "/" + name,
+  ]
+}
+
+fn no_ascii_ws(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      return false
+    }
+  }
+  true
+}
+
+/// Parse `gh:<owner>/<repo>@<tag>/<name>` into `(repo, tag, name)`, or `None`.
+pub fn farview_gh_source(url : String) -> Option[(String, String, String)] {
+  if !url.starts_with("gh:") {
+    return None
+  }
+  let rest = url.slice(3, url.length())
+  let mut at_idx = -1
+  for i in 0..<rest.length() {
+    if rest.code_unit_at(i) == 64 {
+      at_idx = i
+      break
+    }
+  }
+  if at_idx <= 0 {
+    return None
+  }
+  let repo = rest.slice(0, at_idx)
+  let after = rest.slice(at_idx + 1, rest.length())
+  let rparts = repo.split("/")
+  let aparts = after.split("/")
+  if rparts.length() != 2 || aparts.length() != 2 {
+    return None
+  }
+  if rparts[0].length() == 0 || rparts[1].length() == 0 || aparts[0].length() == 0 || aparts[1].length() == 0 {
+    return None
+  }
+  if !no_ascii_ws(repo) || !no_ascii_ws(after) {
+    return None
+  }
+  Some((repo, aparts[0], aparts[1]))
+}
+
+/// Fetch Farview release bytes from `sources` in turn, verifying SHA-256 before returning.
+/// Exact error wording matches `station/src/browser/farview-release.ts` `unpackRelease`.
+pub fn farview_fetch_verified(
+  target : String,
+  release : FarviewRelease,
+  sources : Array[String],
+  fetch_url : (String) -> Option[Bytes],
+) -> Result[Bytes, String] {
+  let name = farview_asset_name(target, release)
+  let refused : Array[String] = []
+  for i in 0..<sources.length() {
+    let url = sources[i]
+    match fetch_url(url) {
+      None => continue
+      Some(got) => {
+        let sha = crypto::sha256_hex(got)
+        if sha == release.sha256 {
+          return Ok(got)
+        }
+        refused.push(url + " (SHA-256 " + sha + ", not " + release.sha256 + ")")
+      }
+    }
+  }
+  if refused.length() > 0 {
+    let sb = StringBuilder::new()
+    sb.write_string("Farview's release " + name + " was refused: ")
+    for i in 0..<refused.length() {
+      if i > 0 { sb.write_string("; ") }
+      sb.write_string(refused[i])
+    }
+    return Err(sb.to_string())
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("Farview's release " + name + " could not be downloaded (")
+  for i in 0..<sources.length() {
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string(sources[i])
+  }
+  sb.write_string("): say where an unpacked one is in config.json `browser.farview`, or `browser.farview: false` for Chrome alone.")
+  Err(sb.to_string())
+}

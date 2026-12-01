@@ -216,15 +216,12 @@ pub struct MemRec {
 }
 
 pub fn mem_rec_to_json(r : MemRec) -> base_codec::Json {
-  let prev_arr : Array[base_codec::Json] = []
-  for i in 0..<r.prev.length() {
-    prev_arr.push(base_codec::json_str(r.prev[i]))
-  }
+
   let fields : Array[(String, base_codec::Json)] = [
     ("hash", base_codec::json_str(r.hash)),
     ("at", base_codec::json_int64(r.at)),
     ("by", base_codec::json_str(r.by)),
-    ("prev", base_codec::json_arr(prev_arr)),
+    ("prev", jstr_arr(r.prev)),
     ("size", base_codec::json_int(r.size)),
     ("mode", base_codec::json_int(r.mode)),
   ]
@@ -238,19 +235,13 @@ pub fn mem_rec_to_json(r : MemRec) -> base_codec::Json {
 /// and rejecting any non-string or non-hex64 entry in `prev`).
 pub fn mem_rec_from_json(raw : base_codec::Json) -> Option[MemRec] {
   match raw { base_codec::Json::Obj(_) => (), _ => return None }
-  let hash = match station_common::json_str_field(raw, "hash") {
-    Some(v) => v
-    None => return None
-  }
+  let hash = station_common::json_str_field(raw, "hash")?
   if hash.length() > 0 && !station_jobs::is_hex64(hash) { return None }
   let at = match station_common::json_strict_int64_field(raw, "at") {
     Some(v) => if v >= 0L && v <= MEMORY_MAX_SAFE_INT { v } else { return None }
     None => return None
   }
-  let by = match station_common::json_str_field(raw, "by") {
-    Some(v) => v
-    None => return None
-  }
+  let by = station_common::json_str_field(raw, "by")?
   if !station_jobs::is_hex64(by) { return None }
   let prev : Array[String] = []
   match base_codec::json_get(raw, "prev") {
@@ -634,10 +625,7 @@ fn mem_history(rec : MemRec) -> Array[String] {
 }
 
 fn mem_str_in(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target { return true }
-  }
-  false
+  station_common::str_array_contains(xs, target)
 }
 
 fn mem_after_prev(rec : MemRec) -> Array[String] {
@@ -1137,18 +1125,9 @@ pub fn mem_scan_workspace_with(
   let sep = cfg.sep
   let home_ws = cfg.home_workspace
   let agent_home = cfg.agent_home
-  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  let kept = match mem_load_kept_with(cfg, ops, ws, now_ms=now_ms) {
-    Ok(k) => k
-    Err(e) => return Err(e)
-  }
+  let ws_home = station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws))?
+  let ws_rel = ps_ws_rel_prefix_checked(ws, home_ws)?
+  let kept = mem_load_kept_with(cfg, ops, ws, now_ms=now_ms)?
   let files = kept.files
   let owned_blobs = kept.owned_blobs
   let me = if station_jobs::is_hex64(cfg.station_id) {
@@ -1604,10 +1583,7 @@ pub fn apply_memory_records_with(
   peer_names : Map[String, String],
   now_ms : Int64,
 ) -> Result[MemApplyResult, String] {
-  let scan_res = match mem_scan_workspace_with(cfg, ops, ws, now_ms, peer_names=peer_names) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
+  let scan_res = mem_scan_workspace_with(cfg, ops, ws, now_ms, peer_names=peer_names)?
   let mut clock = scan_res.clock
   let files = scan_res.files
   let owned_blobs = scan_res.owned_blobs
@@ -1621,14 +1597,8 @@ pub fn apply_memory_records_with(
   let sep = cfg.sep
   let home_ws = cfg.home_workspace
   let agent_home = cfg.agent_home
-  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
+  let ws_home = station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws))?
+  let ws_rel = ps_ws_rel_prefix_checked(ws, home_ws)?
   let me = if station_jobs::is_hex64(cfg.station_id) {
     cfg.station_id
   } else {
@@ -1929,7 +1899,7 @@ pub fn handle_memory_rpc_shared_with(
   peer_names : Map[String, String],
   on_applied : Option[(MemApplyResult) -> Unit],
 ) -> PeerSessionRpcOutcome {
-  if !str_arr_contains(cfg.allowed_workspaces, ws) {
+  if !station_common::str_array_contains(cfg.allowed_workspaces, ws) {
     return PeerSessionRpcOutcome::Err("not a workspace of this station's")
   }
   if method == "memory.get" {

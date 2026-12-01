@@ -77,42 +77,6 @@ pub struct ApiHost {
   pub dev_enabled : Bool
 }
 
-pub fn ApiHost::stub() -> ApiHost {
-  ApiHost::{
-    read_op: fn(op : String, _r : ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, ApiError] {
-      Ok(base_codec::json_obj([("op", base_codec::json_str(op)), ("args", args)]))
-    },
-    read_later: fn(_op : String, _r : ApiRequest, _args : base_codec::Json) -> Option[RouteResult] { None },
-    call: fn(op : String, _r : ApiRequest, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, ApiError] {
-      let p_arr : Array[base_codec::Json] = []
-      let mut i = 0
-      while i < params.length() {
-        p_arr.push(base_codec::json_str(params[i]))
-        i = i + 1
-      }
-      Ok(base_codec::json_obj([
-        ("op", base_codec::json_str(op)),
-        ("params", base_codec::json_arr(p_arr)),
-        ("body", body),
-      ]))
-    },
-    overview: fn(viewer : Viewer, lang : Lang) -> Result[base_codec::Json, ApiError] {
-      Ok(build_overview(OverviewInput::minimal(), viewer, lang))
-    },
-    host_sample: fn(_lang : Lang) -> Result[base_codec::Json, ApiError] {
-      Ok(base_codec::json_obj([("hostname", base_codec::json_str("station"))]))
-    },
-    search: fn(_q : String, _asker : SearchAsker, _kinds : Array[String], _limit : Int, _offset : Int, _archived : Bool) -> Result[SearchResult, ApiError] {
-      Ok(SearchResult::{ groups: [], building: false })
-    },
-    events: None,
-    usage_reading_all: fn() -> Bool { false },
-    session_exists: fn(_k : String) -> Bool { true },
-    held_sessions: fn() -> Array[String] { [] },
-    dev_enabled: false,
-  }
-}
-
 /// Split a normalized API path into non-empty raw segments (preserving percent-encoding until decoded).
 pub fn split_segments(path : String) -> Array[String] {
   let parts = path.split("/")
@@ -150,10 +114,7 @@ fn parse_count_param(raw : Option[String], fallback : Int) -> Int {
       if s.length() == 0 || s.length() > 4 {
         return fallback
       }
-      match parse_uint_str(s) {
-        Some(v) => v
-        None => fallback
-      }
+      parse_uint_str(s).unwrap_or(fallback)
     }
   }
 }
@@ -241,7 +202,7 @@ pub fn handle_events_route(
       supports_all_runtimes(client_runtimes(r), client_profile_services(r))
       let opts = EventsOpenOptions::{
         host: station_common::opt_str_is(r.param("host"), "1"),
-        since: r.param("since"),
+        since: match r.param("since") { Some(s) => Some(s), None => r.header("last-event-id") },
         brief: station_common::opt_str_is(r.param("brief"), "1"),
         running: running,
         spare: spare,
@@ -281,6 +242,16 @@ pub fn dispatch_core_route(
     })
   }
 
+  if m == "GET" && n == 1 && segs[0] == "profiles" {
+    return Some(match (host.overview)(r.viewer, r.lang) {
+      Ok(v) => {
+        let profiles = base_codec::json_get(v, "profiles").unwrap_or(base_codec::json_arr([]))
+        RouteResult::ok(filter_profiles_or_logins(profiles, client_runtimes(r), client_profile_services(r), false))
+      }
+      Err(e) => RouteResult::err(e)
+    })
+  }
+
   // GET /host, GET /memory, GET /moved
   if m == "GET" && n == 1 && segs[0] == "host" {
     return Some(match (host.host_sample)(r.lang) {
@@ -315,10 +286,7 @@ pub fn dispatch_core_route(
 
   // GET /search & PUT /search/settings
   if m == "GET" && n == 1 && segs[0] == "search" {
-    let q = match r.param("q") {
-      Some(v) => v
-      None => ""
-    }
+    let q = r.param("q").unwrap_or("")
     if utf16_len(q) > SEARCH_MAX_QUERY_UTF16 {
       return Some(RouteResult::err(ApiError::new(400, "a search is at most 200 characters")))
     }

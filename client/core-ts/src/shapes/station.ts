@@ -28,6 +28,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     // (not `apiProviders`, the providers a key can be added for: the core's own forms read it, no client; a third of
     // each station the `stations` list sent, 2026-11-08)
     ["claudeTokenSignIn", opt("bool"), { doc: "A Claude subscription can be signed in with a token pasted from `claude setup-token`. Absent from a station older\nthan it: not offered." }],
+    ["profileDisabledModels", opt("bool"), { doc: "A profile can enable or disable individual models (`profile.put` `disabledModels`). Absent from a station older\nthan it: checkboxes stay read-only with an update note." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them)." }],
     ["processesText", "String", { doc: "Its agents' processes, in a line." }],
     ["agentEnv", vec("EnvVar"), { default: true, doc: "The variables everything it starts for its agents runs with, by name, a secret's value\nmasked (none from a station older than them, which then does not offer them)." }],
@@ -58,6 +59,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
+    ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "As Overview's." }],
     ["processesText", "String", { doc: "Its agents' processes, in a line." }],
     ["agentEnv", vec("EnvVar"), { default: true, doc: "As Overview's." }],
@@ -423,6 +425,12 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["percent", opt("i64"), { client: opt("I54"), doc: "Under way, how much of it is in (0–100) where the station says." }],
     ["canUpdate", "bool", { doc: "Its press updates it now (it is up and not under way)." }],
   ], { doc: "A station of `stationUpdates`." }),
+  SafeModeBlock: struct([
+    ["reason", "String", { doc: "Why safe mode pauses cross-station sharing and remote tasks for this station: `unprotected` or `tooOld` (update required before protecting)." }],
+    ["canManage", "bool", { doc: "Whether the viewer is a workspace owner who can open Settings › Security to protect it." }],
+    ["canProtect", opt("bool"), { doc: "Whether the viewer can protect this station directly from this device (owner on a signing device, and station is not too old). Omitted when false." }],
+    ["canUpdate", opt("bool"), { doc: "With `tooOld` and `canManage`: whether this station is online and supports one-click remote update (`software.update`). Omitted when false." }],
+  ], { doc: "Present when the workspace is in safe mode and this station is not protected by the lock, so cross-station account sharing and remote tasks are paused. Absent when protected or when safe mode is off." }),
   StationView: struct([
     ["station", "String"],
     ["id", "String"],
@@ -439,6 +447,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["problems", vec("StationProblem"), { doc: "What may be wrong with it, worst first: silent though up (no host reading for 15 s), down for a\nsecurity mode (why), away (red once it has been online, else amber: never connected). None while all is well." }],
     ["unprotected", opt("bool"), { doc: "The workspace is in safe mode and its lock does not name this station (views/lock.ts `stationsGuard`). Absent when protected or when safe mode is off." }],
     ["protect", opt("bool"), { doc: "The workspace is in safe mode and its lock does not name it (views/lock.ts `stationsGuard`), and\nthe viewer could protect it from here (an owner on a device that signs): its 保护 (`lock.joinStation`)." }],
+    ["safeModeBlock", opt("SafeModeBlock"), { doc: "Unified safe-mode sharing/remote-task block state for an unprotected station (`unprotected` or `tooOld`, plus viewer capability). Absent when protected or when safe mode is off." }],
     ["version", opt("String")],
     ["link", "Link"],
     ["runtimes", vec("RuntimeModels")],
@@ -471,6 +480,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["problems", vec("StationProblem"), { doc: "As StationView's." }],
     ["unprotected", opt("bool"), { doc: "As StationView's." }],
     ["protect", opt("bool"), { doc: "As StationView's." }],
+    ["safeModeBlock", opt("SafeModeBlock"), { doc: "As StationView's." }],
     ["lastSeen", opt("i64"), { client: opt("I54"), doc: "Seconds, from still.fail cloud." }],
     ["version", opt("String")],
     ["way", opt("StationWay"), { doc: "As StationView's." }],

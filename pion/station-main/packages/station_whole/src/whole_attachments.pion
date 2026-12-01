@@ -57,10 +57,7 @@ pub fn AttachmentItem::to_json(self : AttachmentItem) -> base_codec::Json {
     Some(th) => if th.length() > 0 { fields.push(("thumbhash", base_codec::json_str(th))) }
     None => ()
   }
-  match self.duration {
-    Some(d) => fields.push(("duration", base_codec::json_int64(d)))
-    None => ()
-  }
+  jpush_opt_i64(fields, "duration", self.duration)
   match self.frames {
     Some(f) => fields.push(("frames", base_codec::json_int(f)))
     None => ()
@@ -114,10 +111,7 @@ pub fn build_thread_entry_json(
     base_codec::json_str(eff_ts)
   }
   let fields : Array[(String, base_codec::Json)] = []
-  match agent_identity {
-    Some(id_j) => fields.push(("agentIdentity", id_j))
-    None => ()
-  }
+  jpush_opt_json(fields, "agentIdentity", agent_identity)
   fields.push(("thread", base_codec::json_int64(tid)))
   fields.push(("n", base_codec::json_int64(n)))
   fields.push(("kind", base_codec::json_str(kind)))
@@ -148,19 +142,10 @@ pub fn build_thread_entry_json(
     Some(c) => if c.length() > 0 { fields.push(("client", base_codec::json_str(c))) }
     None => ()
   }
-  match options {
-    Some(o) => fields.push(("options", o))
-    None => ()
-  }
-  match card {
-    Some(c) => fields.push(("card", c))
-    None => ()
-  }
+  jpush_opt_json(fields, "options", options)
+  jpush_opt_json(fields, "card", card)
   fields.push(("at", base_codec::json_int64(at)))
-  match proposal {
-    Some(p) => fields.push(("proposal", p))
-    None => ()
-  }
+  jpush_opt_json(fields, "proposal", proposal)
   base_codec::json_obj(fields)
 }
 
@@ -172,14 +157,18 @@ pub fn emit_thread_message_sse(
   now_ms : Int64,
 ) -> Unit {
   let ev_payload = base_codec::json_obj([("id", base_codec::json_int64(tid)), ("entries", base_codec::json_arr([entry_json]))])
-  let ev_target = station_api::EventTarget::{
-    ..station_api::EventTarget::everyone(),
-    workspace: Some(ws),
-    sees_ws: Some(Some(ws)),
-  }
+  let ev_target = station_api::EventTarget::with(workspace=Some(ws), sees_ws=Some(Some(ws)))
   // Never coalesce incremental `"thread"` message frames by thread ID so consecutive
   // messages replay individually (`station/src/api/events.ts:1152`).
   let _ = events.emit("thread", ev_payload, ev_target, now_ms, None)
+}
+
+fn update_thread_title(store : WholeStore, tid : Int64, title : String) -> Result[Bool, station_api::ApiError] {
+  let st = match store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+  match st.update_thread_metadata(tid, Some(title), None, None, None, manual_title=true) {
+    Ok(changed) => Ok(changed)
+    Err(e) => Err(api_internal(e.message))
+  }
 }
 
 /// Emit a `"chat-changed"` SSE event (`{"thread": tid}`) for metadata/title updates or card closure
@@ -191,16 +180,13 @@ pub fn emit_thread_change_sse(
   _closed_n : Option[Int64],
   now_ms : Int64,
 ) -> Unit {
-  let ev_target = station_api::EventTarget::{
-    ..station_api::EventTarget::everyone(),
-    sees_thread: Some(tid.to_int()),
-  }
+  let ev_target = station_api::EventTarget::with(sees_thread=Some(tid.to_int()))
   let _ = events.emit(
     "chat-changed",
     base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
     ev_target,
     now_ms,
-    Some("chat-changed:" + tid.to_string()),
+    None,
   )
 }
 
@@ -257,19 +243,7 @@ fn att_clean_path(raw : String, sep : String) -> String {
 }
 
 fn att_truncate_utf8_bytes(s : String, max_bytes : Int) -> String {
-  if max_bytes <= 0 {
-    return ""
-  }
-  let b = s.to_bytes()
-  if b.length() <= max_bytes {
-    return s
-  }
-  let mut cut = max_bytes
-  // Walk back to a UTF-8 character boundary so multi-byte sequences are never split.
-  while cut > 0 && ((b[cut].to_int() & 0xC0) == 0x80) {
-    cut = cut - 1
-  }
-  station_common::slice_bytes_str(b, 0, cut)
+  station_common::truncate_utf8(s, max_bytes)
 }
 
 fn att_safe_upload_basename(raw_name : String) -> String {
@@ -799,10 +773,7 @@ pub fn resolve_hub_message_attachments(
       Some(base_codec::Json::Num(v, _)) => if v > 0.0 { v.to_int64() } else { st_meta.size }
       _ => st_meta.size
     }
-    let thumbhash = match base_codec::json_get(item, "thumbhash") {
-      Some(base_codec::Json::Str(th)) => if th.length() > 0 { Some(th) } else { None }
-      _ => None
-    }
+    let thumbhash = jstr_nonempty(item, "thumbhash")
     let duration = match base_codec::json_get(item, "duration") {
       Some(base_codec::Json::Num(v, _)) => if v >= 0.0 { Some(v.to_int64()) } else { None }
       _ => None
@@ -871,10 +842,7 @@ pub fn attach_agent_files(
     let mut h_opt : Option[Int] = None
     match fs.clone_file {
       Some(cloner) => {
-        let src_path = match (fs.realpath)(full) {
-          Some(rp) => rp
-          None => full
-        }
+        let src_path = (fs.realpath)(full).unwrap_or(full)
         let mut cloned_ok = false
         let mut attempt = 0
         while attempt < 8 {

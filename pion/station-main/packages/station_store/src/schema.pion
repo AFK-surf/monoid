@@ -347,23 +347,23 @@ pub let MERGED_VIEW_SQL : String = "CREATE VIEW merged AS SELECT m.thread, m.n, 
 pub fn headed_from(text : String) -> (String, Option[String]) {
   let nl = str_index_of_byte(text, 10)
   let first_line = if nl >= 0 { str_slice_bytes(text, 0, nl) } else { text }
-  let mut head = if str_has_prefix(first_line, "来自 ") {
+  let mut head = if first_line.starts_with("来自 ") {
     str_slice_bytes(first_line, "来自 ".to_bytes().length(), first_line.to_bytes().length())
-  } else if str_has_prefix(first_line, "From ") {
+  } else if first_line.starts_with("From ") {
     str_slice_bytes(first_line, 5, first_line.to_bytes().length())
   } else {
     first_line
   }
-  head = trim_ascii(head)
-  if str_has_suffix(head, "：") {
+  head = js_json::trim_js(head)
+  if head.ends_with("：") {
     let hb = head.to_bytes()
-    head = slice_bytes(hb, 0, hb.length() - "：".to_bytes().length())
-  } else if str_has_suffix(head, ":") {
+    head = str_slice_bytes(head, 0, hb.length() - "：".to_bytes().length())
+  } else if head.ends_with(":") {
     let hb = head.to_bytes()
-    head = slice_bytes(hb, 0, hb.length() - 1)
+    head = str_slice_bytes(head, 0, hb.length() - 1)
   }
   // Markdown link: `[title](link)`
-  if str_has_prefix(head, "[") && str_has_suffix(head, ")") {
+  if head.starts_with("[") && head.ends_with(")") {
     let hb = head.to_bytes()
     let mut split = -1
     for i in 1..<(hb.length() - 1) {
@@ -372,21 +372,21 @@ pub fn headed_from(text : String) -> (String, Option[String]) {
       }
     }
     if split > 0 {
-      let title = slice_bytes(hb, 1, split)
-      let link = slice_bytes(hb, split + 2, hb.length() - 1)
-      if link.length() > 0 && !str_contains(link, " ") {
+      let title = str_slice_bytes(head, 1, split)
+      let link = str_slice_bytes(head, split + 2, hb.length() - 1)
+      if link.length() > 0 && !link.contains(" ") {
         return (title, Some(link))
       }
     }
   }
   // Slack link: `<link|title>`
-  if str_has_prefix(head, "<") && str_has_suffix(head, ">") {
+  if head.starts_with("<") && head.ends_with(">") {
     let hb = head.to_bytes()
     let bar = str_index_of_byte(head, 124)
     if bar > 1 && bar < hb.length() - 1 {
-      let link = slice_bytes(hb, 1, bar)
-      let title = slice_bytes(hb, bar + 1, hb.length() - 1)
-      if !str_contains(link, ">") {
+      let link = str_slice_bytes(head, 1, bar)
+      let title = str_slice_bytes(head, bar + 1, hb.length() - 1)
+      if !link.contains(">") {
         return (title, Some(link))
       }
     }
@@ -450,27 +450,6 @@ pub fn user_version(db : sql_db::Db) -> Result[Int, sql_db::SqlError] {
     Ok(None) => Ok(0)
     Err(e) => Err(e)
   }
-}
-
-fn first_delivery_rowid_sql(session : String) -> String {
-  "WITH RECURSIVE first_threads(thread) AS (" +
-  "  VALUES ((SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = " +
-  session +
-  " ORDER BY thread LIMIT 1))" +
-  "  UNION ALL" +
-  "  SELECT (SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = " +
-  session +
-  " AND thread > first_threads.thread ORDER BY thread LIMIT 1)" +
-  "    FROM first_threads WHERE thread IS NOT NULL" +
-  ")" +
-  " SELECT MIN((SELECT rowid FROM deliveries INDEXED BY deliveries_session WHERE session = " +
-  session +
-  " AND thread = first_threads.thread ORDER BY rowid LIMIT 1))" +
-  " FROM first_threads WHERE thread IS NOT NULL"
-}
-
-fn first_delivery_sql(session : String) -> String {
-  "SELECT thread, n FROM deliveries WHERE rowid = (" + first_delivery_rowid_sql(session) + ")"
 }
 
 fn add_archive_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

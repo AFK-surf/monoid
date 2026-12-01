@@ -14,8 +14,8 @@ fn test_viewer_ro(email : String, workspace : String) -> Viewer {
 }
 fn ProfileOverviewInput::minimal(id : String, runtime : String, label : String, status : String, models : Array[String]) -> ProfileOverviewInput {
   ProfileOverviewInput::{
-    id: id, runtime: runtime, label: label, status: status, models: models,
-    api_key: None, refresh_token: None, quota: None, login: None,
+    id: id, runtime: runtime, label: label, status: status, models: models, named: [], disabled_models: [],
+    api_key: None, refresh_token: None, quota: None, check: None, login: None,
     runtimes: if runtime.length() > 0 { [runtime] } else { [] },
     access_kind: "subscription", access_provider: None, access_endpoint: None, access_protocol: None,
     access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, login_command: "",
@@ -228,6 +228,7 @@ test "overview_never_leaks_plaintext_secrets" {
         feishu_app_secret: "FEISHU_PLAIN_SECRET_777",
         sessions: 3,
         connection_state: "connected",
+        connection_error: None,
       },
     ],
     profiles: [
@@ -1150,5 +1151,68 @@ test "overview_debounce_memo_patch_and_legacy_counts_coalesce" {
   match hub.get_client(c_legacy.client_id) {
     Some(c) => assert(c.drain_outbox().length() == 0)
     None => panic("missing legacy client")
+  }
+}
+
+// Test-only constructors moved out of `routes.pion`, `request.pion`, and `seen.pion`.
+
+fn ApiHost::stub() -> ApiHost {
+  ApiHost::{
+    read_op: fn(op : String, _r : ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, ApiError] {
+      Ok(base_codec::json_obj([("op", base_codec::json_str(op)), ("args", args)]))
+    },
+    read_later: fn(_op : String, _r : ApiRequest, _args : base_codec::Json) -> Option[RouteResult] { None },
+    call: fn(op : String, _r : ApiRequest, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, ApiError] {
+      let p_arr : Array[base_codec::Json] = []
+      let mut i = 0
+      while i < params.length() {
+        p_arr.push(base_codec::json_str(params[i]))
+        i = i + 1
+      }
+      Ok(base_codec::json_obj([
+        ("op", base_codec::json_str(op)),
+        ("params", base_codec::json_arr(p_arr)),
+        ("body", body),
+      ]))
+    },
+    overview: fn(viewer : Viewer, lang : Lang) -> Result[base_codec::Json, ApiError] {
+      Ok(build_overview(OverviewInput::minimal(), viewer, lang))
+    },
+    host_sample: fn(_lang : Lang) -> Result[base_codec::Json, ApiError] {
+      Ok(base_codec::json_obj([("hostname", base_codec::json_str("station"))]))
+    },
+    search: fn(_q : String, _asker : SearchAsker, _kinds : Array[String], _limit : Int, _offset : Int, _archived : Bool) -> Result[SearchResult, ApiError] {
+      Ok(SearchResult::{ groups: [], building: false })
+    },
+    events: None,
+    usage_reading_all: fn() -> Bool { false },
+    session_exists: fn(_k : String) -> Bool { true },
+    held_sessions: fn() -> Array[String] { [] },
+    dev_enabled: false,
+  }
+}
+
+fn Viewer::member(email : String, workspace : String) -> Viewer {
+  Viewer::{
+    email: email,
+    sub: email,
+    name: email,
+    workspace: workspace,
+    home: true,
+    role: "member",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn SeenStore::empty() -> SeenStore {
+  SeenStore::{
+    session_exists: fn(_k : String) -> Bool { false },
+    session_ws: fn(_k : String) -> Option[Option[String]] { None },
+    thread_exists: fn(_id : Int) -> Bool { false },
+    thread_sessions: fn(_id : Int) -> Array[String] { [] },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[HandedRecord] { None },
   }
 }

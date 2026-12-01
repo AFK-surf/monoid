@@ -85,7 +85,7 @@ fn u16_last_line(u : Array[Int]) -> Array[Int] {
 
 fn u16_is_text(v : Option[js_json::JValue], target : Array[Int]) -> Bool {
   match v {
-    Some(js_json::JValue::Str(u)) => live_wire::u16_eq(u, target)
+    Some(js_json::JValue::Str(u)) => js_json::units_eq(u, target)
     _ => false
   }
 }
@@ -99,7 +99,7 @@ fn with_field(v : js_json::JValue, name : String, value : js_json::JValue) -> js
       let mut replaced = false
       for i in 0..<entries.length() {
         let (k, ev) = entries[i]
-        if !replaced && live_wire::u16_eq(k, key_u) {
+        if !replaced && js_json::units_eq(k, key_u) {
           out.push((k, value))
           replaced = true
         } else {
@@ -129,7 +129,7 @@ fn acp_text(content : Option[js_json::JValue]) -> Array[Int] {
 
 /// live.ts `acpCall`: Grok Build's `use_tool` named as `mcp__<tool>`, with its own input.
 pub fn acp_call(name : Array[Int], input : js_json::JValue) -> (Array[Int], js_json::JValue) {
-  if live_wire::u16_eq(name, js_json::utf16_units("use_tool")) {
+  if js_json::units_eq(name, js_json::utf16_units("use_tool")) {
     match live_wire::str_u16(live_wire::field(Some(input), "tool_name")) {
       Some(t) => {
         return (
@@ -284,15 +284,7 @@ pub fn Live::state(self : Live) -> js_json::JValue {
 }
 
 fn Live::to_phase(self : Live, next : String, out : Array[js_json::JValue]) -> Unit {
-  let next_u = js_json::utf16_units(next)
-  let same = match self.phase {
-    Some(p) => live_wire::u16_eq(p, next_u)
-    None => false
-  }
-  if !same {
-    self.phase = Some(next_u)
-    out.push(live_wire::obj([("kind", live_wire::jstr("phase")), ("phase", live_wire::jstr(next))]))
-  }
+  self.phase = live_wire::to_phase(self.phase, next, out)
 }
 
 fn Live::close(self : Live, id : Array[Int]) -> Unit {
@@ -1006,7 +998,7 @@ pub fn Session::state(self : Session) -> js_json::JValue {
 fn Session::put_call(self : Session, id : Array[Int], call : Call) -> Unit {
   for i in 0..<self.calls.length() {
     let (cid, _) = self.calls[i]
-    if live_wire::u16_eq(cid, id) {
+    if js_json::units_eq(cid, id) {
       self.calls[i] = (id, call)
       return
     }
@@ -1017,7 +1009,7 @@ fn Session::put_call(self : Session, id : Array[Int], call : Call) -> Unit {
 fn Session::get_call(self : Session, id : Array[Int]) -> Option[Call] {
   for i in 0..<self.calls.length() {
     let (cid, c) = self.calls[i]
-    if live_wire::u16_eq(cid, id) {
+    if js_json::units_eq(cid, id) {
       return Some(c)
     }
   }
@@ -1103,7 +1095,7 @@ pub fn Session::line_with(
   }
   match self.turn.owner {
     Some(owner) => {
-      if !live_wire::u16_eq(owner, answered) {
+      if !js_json::units_eq(owner, answered) {
         return Said::{ events: events, node: false }
       }
     }
@@ -1145,7 +1137,7 @@ fn Session::update_with(
   if self.session.length() > 0 {
     match from {
       Some(js_json::JValue::Str(other)) => {
-        if !live_wire::u16_eq(other, self.session) {
+        if !js_json::units_eq(other, self.session) {
           self.other_with(other, update, events, fmt_num)
           return
         }
@@ -1262,7 +1254,7 @@ fn Session::track_with(
   }
   for i in 0..<self.calls.length() {
     let (cid, _) = self.calls[i]
-    if live_wire::u16_eq(cid, id) {
+    if js_json::units_eq(cid, id) {
       let mut j = i
       while j + 1 < self.calls.length() {
         self.calls[j] = self.calls[j + 1]
@@ -1406,7 +1398,7 @@ fn Session::other_with(
   }
   for i in 0..<self.children.length() {
     let (cid, child) = self.children[i]
-    if live_wire::u16_eq(cid, from) {
+    if js_json::units_eq(cid, from) {
       let fed = child.live.feed_with(update, fmt_num)
       for j in 0..<fed.length() {
         events.push(live_wire::live(under_parent(fed[j], from, child.parent)))
@@ -1468,7 +1460,7 @@ fn Session::notified(
     let mut found = false
     for i in 0..<self.children.length() {
       let (cid, _) = self.children[i]
-      if live_wire::u16_eq(cid, child) {
+      if js_json::units_eq(cid, child) {
         self.children[i] = (child, fresh)
         found = true
       }
@@ -1489,7 +1481,7 @@ fn Session::end_child(
 ) -> Unit {
   for i in 0..<self.children.length() {
     let (cid, child) = self.children[i]
-    if live_wire::u16_eq(cid, id) {
+    if js_json::units_eq(cid, id) {
       let mut j = i
       while j + 1 < self.children.length() {
         self.children[j] = self.children[j + 1]

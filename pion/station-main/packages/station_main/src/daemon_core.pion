@@ -183,10 +183,39 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     host_shim::stop()
   }
 
+  let env_cfg = station_sys::env_get("STILLFAIL_CONFIG")
+  let fail_invalid_json = fn(inv : station_ops::InvalidJsonFile) -> Int {
+    if parsed.launcher.linked() {
+      let _ = ops_fs.write_text(nodepath::join(sep, [run_dir, "handoff-error"]), inv.message + "\n", 384)
+    }
+    let _ = host_shim::write_stderr_line(inv.message)
+    let _ = control.failed(inv.message)
+    cleanup_early()
+    1
+  }
+
   if !parsed.launcher.linked() {
+    let held_msg = fn() -> String {
+      let i18n = station_ops::I18nState::new()
+      let cfg_path = match env_cfg {
+        Some(p) if p.length() > 0 => p
+        _ => nodepath::join(sep, [data, "config.json"])
+      }
+      match ops_fs.read_text(cfg_path) {
+        Ok(t) => match base_codec::json_parse(t) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "language") {
+            Some(base_codec::Json::Str(lang)) => { let _ = i18n.set_station_lang(Some(lang)) }
+            _ => ()
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+      i18n.tr(i18n.lang, "station.cli.held", [("dir", data)])
+    }
     match station_ops::held_by(ops_fs, data, self_pid, sep=sep) {
-      Some(other_pid) => {
-        log("another station (pid " + other_pid.to_string() + ") already holds " + data)
+      Some(_) => {
+        let _ = host_shim::write_stderr_line(held_msg())
         cleanup_early()
         return station_ops::HELD
       }
@@ -195,7 +224,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     match station_ops::try_acquire_held(data, sep=sep) {
       station_ops::HeldAcquire::Acquired(h) => held_lock = Some(h)
       station_ops::HeldAcquire::Busy => {
-        log("data directory lock is held by another process: " + data)
+        let _ = host_shim::write_stderr_line(held_msg())
         cleanup_early()
         return station_ops::HELD
       }
@@ -204,7 +233,6 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   }
 
   // Open unified `ConfigFile` (shared with `WholeCore` to eliminate dual-instance snapshot drift).
-  let env_cfg = station_sys::env_get("STILLFAIL_CONFIG")
   let config_file = match station_ops::ConfigFile::open(
     ops_fs,
     data,
@@ -213,6 +241,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     sep=sep,
   ) {
     Ok(c) => c
+    Err(station_ops::ConfigError::InvalidJson(inv)) => return fail_invalid_json(inv)
     Err(e) => {
       let msg = "failed to read config.json: " + station_ops::config_err_msg(e)
       log(msg)
@@ -222,6 +251,15 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     }
   }
   let cfg_raw = config_file.value
+  // Fail fast on unreadable `mesh/cloud.json` (1:1 with Node `main.ts` `isRig` -> `InvalidJsonFile` + `handoff-error`).
+  let cloud_path = station_cloud::state_path(data, sep=sep)
+  match ops_fs.read_text(cloud_path) {
+    Ok(raw) => match station_ops::parse_json_text(cloud_path, raw, config_file.i18n.lang, config_file.i18n.product, config_file.i18n.product.id) {
+      Ok(_) => ()
+      Err(inv) => return fail_invalid_json(inv)
+    }
+    Err(_) => ()
+  }
 
   // Open `cloud.json` and let the role validate mode compatibility.
   let shell_client = builders_core::ShellClient::new()
@@ -406,6 +444,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     prev_proc: prev_proc,
     handover_done: prev_pid_opt is None,
     handover_failed: false,
+    carry_sent: false,
     fail_stop_exit_code: None,
     async_handover_pending: false,
     stopping: false,
@@ -513,6 +552,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     loop_lag_window_start_ms: 0L,
     next_heartbeat_ms: 0L,
     next_tick_ms: 0L,
+    device_tools: DeviceTools::new(data, sep=sep),
+    bg_sync: BgSyncState::new(),
     hooks: hooks,
   }
   if lp.handover_done {
@@ -527,6 +568,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     run_dir: run_dir,
     sep: sep,
     self_pid: self_pid,
+    prev_pid: prev_pid_opt,
     ops_fs: ops_fs,
     shell_client: shell_client,
     config_file: config_file,
@@ -593,7 +635,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       match outcome.carry_failed_msg {
         Some(msg) => {
           lp.log("handover start failed: " + msg)
-          let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+          if !lp.carry_sent {
+            lp.carry_sent = true
+            let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+          }
           let _ = control.failed("handover start failed: " + msg)
         }
         None => ()
@@ -605,7 +650,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
     },
     carry_fn: fn(v : base_codec::Json) -> Unit {
-      let _ = control.carry(v)
+      if !lp.carry_sent {
+        lp.carry_sent = true
+        let _ = control.carry(v)
+      }
     },
     loopback_port_fn: fn() -> Int { lp.loopback_bound_port },
     shown_loopback_port_fn: fn() -> Int { lp.loopback_shown_port },
@@ -724,6 +772,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (lp.current_front_link(), cloud.reached) },
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
     reconnect_presence_fn: fn(reason : String) -> Unit { lp.reconnect_presence_now(reason) },
+    device_tools: lp.device_tools,
+    bg_sync: lp.bg_sync,
+    on_bg_release_feed: None,
+    on_bg_model_catalog: None,
   }
   lp.ctx_opt = Some(ctx)
 
@@ -771,7 +823,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     match outcome.carry_failed_msg {
       Some(msg) => {
         lp.log("handover start failed: " + msg)
-        let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+        if !lp.carry_sent {
+          lp.carry_sent = true
+          let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+        }
         let _ = control.failed("handover start failed: " + msg)
       }
       None => ()
@@ -985,6 +1040,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   if lp.rescue_trust_due_ms > 0L {
     lp.sync_rescue_trust_now()
   }
+  lp.device_tools.stop_all()
   (hooks.on_shutdown)(ctx)
   loopback_srv.close_with_callbacks(loopback_cb)
   match lp.mesh_ep_id {

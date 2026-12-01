@@ -39,7 +39,7 @@ fn own_agent_card(name : String) -> @ui.Tester {
     },
   }
   open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "en-US")])
   let last = t
     .words()
     .filter(fn(w) { w.0 == "Claude" && w.5 > 0.5 && w.2 < 640.0 })

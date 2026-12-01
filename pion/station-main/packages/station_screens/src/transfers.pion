@@ -146,17 +146,6 @@ pub fn TransfersManager::new(rng : (Int) -> Bytes, part_size : Int = MAX_READ) -
   TransfersManager::{ transfers: [], stop_ids: [], part_size: part_size, rng: rng }
 }
 
-pub fn TransfersManager::is_cancelled(self : TransfersManager, id : String) -> Bool {
-  if array_has_str(self.stop_ids, id) { return true }
-  match self.get(id) {
-    Some(t) => match t.state {
-      TransferState::Cancelled => true
-      _ => false
-    }
-    None => true
-  }
-}
-
 pub fn TransfersManager::start(
   self : TransfersManager,
   by : String,

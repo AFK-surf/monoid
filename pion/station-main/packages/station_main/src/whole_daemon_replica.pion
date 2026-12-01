@@ -423,17 +423,6 @@ pub fn replica_plan_upload_items_with_manifest(
   Ok((out, resolved_tf_opt))
 }
 
-pub fn replica_plan_upload_items(
-  head : station_replica::Head,
-  uploaded_objects : Map[String, Bool],
-  include_transcripts : Bool,
-) -> Array[ReplicaUploadItem] {
-  match replica_plan_upload_items_with_manifest(head, uploaded_objects, include_transcripts) {
-    Ok((items, _)) => items
-    Err(_) => []
-  }
-}
-
 /// Compute S3 relative key, SFB1 logical path, and SFB1 AAD `origin` 1:1 with `station/src/replica/s3.ts`:
 /// - `head/<gen>.enc`: AAD `origin` MUST be `s3_origin_tag(enc_key, origin)` (`s3.ts:602,780,1039`)!
 /// - `log/<gen>/<batch>.enc` & `files/<fileTag>.enc`: AAD `origin` is raw `origin` (`s3.ts:1043`).
@@ -460,70 +449,6 @@ pub fn replica_s3_key_and_aad(
       (ws_tag + "/" + origin_tag + "/head/" + g + ".enc", "head/" + g, origin_tag)
     }
   }
-}
-
-/// Seal a replica object with `station_replica::sfb1_seal` (100% reusing `station_replica` SFB1).
-pub fn replica_seal_s3_object(
-  enc_key : Bytes,
-  ws : String,
-  origin : String,
-  item : ReplicaUploadItem,
-  plain : Bytes,
-  salt : Bytes,
-) -> Result[(String, Bytes), String] {
-  let (rel_key, logical_path, aad_origin) = replica_s3_key_and_aad(enc_key, ws, origin, item)
-  let ctx = station_replica::Sfb1Context::{ ws: ws, origin: aad_origin, logical_path: logical_path }
-  match station_replica::sfb1_seal(enc_key, ctx, plain, salt) {
-    Ok(cipher) => Ok((rel_key, cipher))
-    Err(e) => Err(e)
-  }
-}
-
-/// Open a sealed S3 replica object with `station_replica::sfb1_open` (100% reusing `station_replica` SFB1).
-pub fn replica_open_s3_object(
-  enc_key : Bytes,
-  ws : String,
-  origin : String,
-  item : ReplicaUploadItem,
-  cipher : Bytes,
-) -> Result[Bytes, String] {
-  let (_, logical_path, aad_origin) = replica_s3_key_and_aad(enc_key, ws, origin, item)
-  let ctx = station_replica::Sfb1Context::{ ws: ws, origin: aad_origin, logical_path: logical_path }
-  station_replica::sfb1_open(enc_key, ctx, cipher)
-}
-
-/// Split complete `\n`-delimited lines from a raw byte buffer without corrupting multi-byte UTF-8
-/// split across chunk boundaries (P2-3).
-pub fn replica_drain_byte_lines(buf : Bytes, max_line_bytes : Int) -> (Array[String], Bytes, Bool) {
-  let lines : Array[String] = []
-  let n = buf.length()
-  let mut start = 0
-  let mut overflow = false
-  for i in 0..<n {
-    if (buf[i].to_int() & 0xFF) == 10 {
-      let line_len = i - start
-      if line_len > max_line_bytes {
-        overflow = true
-        return (lines, Bytes::new(0), true)
-      }
-      if line_len > 0 {
-        let mut end = i
-        if (buf[end - 1].to_int() & 0xFF) == 13 {
-          end = end - 1
-        }
-        if end > start {
-          lines.push(slice_bytes_local(buf, start, end).to_string())
-        }
-      }
-      start = i + 1
-    }
-  }
-  let rem_len = n - start
-  if rem_len > max_line_bytes {
-    return (lines, Bytes::new(0), true)
-  }
-  let rest = if start == 0 { buf } else if start >= n { Bytes::new(0) } else { slice_bytes_local(buf, start, n) }
-  (lines, rest, overflow)
 }
 
 /// Clean up leftover `<data>/replica/chat-*.db*` scratch databases on startup (P2-4).
@@ -1031,10 +956,7 @@ pub fn ReplicaBulkWorker::run_with(
     Some(base_codec::Json::Str(s)) => s
     _ => return station_pool::Done::failed(job.id, "missing targetKey in replica plan args")
   }
-  let include_transcripts = match base_codec::json_get(req_j, "includeTranscripts") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => true
-  }
+  let include_transcripts = station_common::json_bool_field(req_j, "includeTranscripts").unwrap_or(true)
   let head = match base_codec::json_get(req_j, "head") {
     Some(hj) => match station_replica::as_head(hj) {
       Some(h) => h
@@ -1042,10 +964,7 @@ pub fn ReplicaBulkWorker::run_with(
     }
     None => return station_pool::Done::failed(job.id, "missing head in replica plan args")
   }
-  let uploaded_reset = match base_codec::json_get(req_j, "uploadedReset") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let uploaded_reset = station_common::json_bool_field(req_j, "uploadedReset").unwrap_or(false)
   let full_k = ws + "\u{0000}" + target_key
   let uploaded = match self.target_uploaded.get(full_k) {
     Some(m) => {
@@ -2378,10 +2297,7 @@ pub fn replica_daemon_on_stream_start(
   sid : Int64,
   auth : PeerAuthInfo,
 ) -> Option[StreamStartAction] {
-  let method = match base_codec::json_get(auth.env.request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
+  let method = station_common::json_str_field(auth.env.request, "method").unwrap_or("")
   if method != "replica.put" && method != "retire.put" {
     return None
   }
@@ -2715,47 +2631,6 @@ fn request_missing_replica_sources(
     ("hashes", base_codec::json_arr(need)),
   ])
   let _ = child.write_stdin((base_codec::json_stringify(msg) + "\n").to_bytes())
-}
-
-/// Resolve the true local file path for a batch (`own/<ws>/<gen>/log/<b>`), transcript chunk
-/// (`replica/chunks/<h>`), manifest (`replica/manifests/<h>`), or chat attachment (`resolved_sources[h]`) (P0-2).
-pub fn resolve_local_replica_item_path_with(
-  data_dir : String,
-  sep : String,
-  ws : String,
-  resolved_sources : Map[String, String],
-  item : ReplicaUploadItem,
-  file_exists : (String) -> Bool,
-) -> Option[String] {
-  match item {
-    ReplicaUploadItem::BatchObj(g, b) => Some(nodepath::join(sep, [data_dir, "replica", "own", ws, g, "log", b]))
-    ReplicaUploadItem::FileObj(h) => match resolved_sources.get(h) {
-      Some(p) => Some(p)
-      None => {
-        let chunk_p = nodepath::join(sep, [data_dir, "replica", "chunks", h])
-        if file_exists(chunk_p) {
-          Some(chunk_p)
-        } else {
-          let man_p = nodepath::join(sep, [data_dir, "replica", "manifests", h])
-          if file_exists(man_p) { Some(man_p) } else { None }
-        }
-      }
-    }
-    ReplicaUploadItem::PartialHeadObj(_) => None
-    ReplicaUploadItem::HeadObj(_) => None
-  }
-}
-
-pub fn resolve_local_replica_item_path(
-  data_dir : String,
-  sep : String,
-  ws : String,
-  resolved_sources : Map[String, String],
-  item : ReplicaUploadItem,
-) -> Option[String] {
-  resolve_local_replica_item_path_with(data_dir, sep, ws, resolved_sources, item, fn(p : String) -> Bool {
-    station_sys::lstat_raw(p) is Some(_)
-  })
 }
 
 fn read_local_manifest_obj(data_dir : String, sep : String, hash : String, _max_bytes : Int) -> Result[Option[Bytes], String] {
@@ -3961,10 +3836,7 @@ pub fn replica_daemon_handle_sys_event(
           }
           match base_codec::json_parse(line) {
             base_codec::JsonParseResult::Ok(j) => {
-              let resp_id = match base_codec::json_get(j, "id") {
-                Some(base_codec::Json::Num(n, _)) => n.to_int()
-                _ => 0
-              }
+              let resp_id = station_common::json_int_field(j, "id").unwrap_or(0)
               if resp_id != 0 && resp_id == st.replica_runner.sources_in_flight_id {
                 let found : Map[String, String] = Map::new()
                 match base_codec::json_get(j, "answer") {
@@ -3988,10 +3860,7 @@ pub fn replica_daemon_handle_sys_event(
                   }
                   _ => match base_codec::json_get(j, "answer") {
                     Some(ans) => {
-                      let more = match base_codec::json_get(ans, "more") {
-                        Some(base_codec::Json::Bool(true)) => true
-                        _ => false
-                      }
+                      let more = station_common::json_bool_field(ans, "more").unwrap_or(false)
                       let parsed_heads : Array[station_replica::Head] = []
                       match base_codec::json_get(ans, "heads") {
                         Some(base_codec::Json::Obj(hfields)) => {
@@ -4079,10 +3948,7 @@ pub fn replica_daemon_handle_sys_event(
                   }
                 }
                 None => {
-                  let emsg = match base_codec::json_get(j, "error") {
-                    Some(base_codec::Json::Str(e)) => e
-                    _ => "chat read failed"
-                  }
+                  let emsg = station_common::json_str_field(j, "error").unwrap_or("chat read failed")
                   let err_b = station_mesh::encode_peer_answer_err(emsg, job.v2_bytes)
                   ctx.reply_peer_rpc(job.sid, err_b, None, job.v2_bytes, job.is_front)
                 }

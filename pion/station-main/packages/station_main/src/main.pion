@@ -25,6 +25,23 @@ pub fn usage_line() -> String {
   "usage: stillfail-station-pion --version | run [--app DIR] [--port N] [--data DIR] [--control-fd N] | id | status | lock status|reset | channel [stable|beta] | enroll <cloud> <token> | update [--beta|--stable] --app DIR | heap | [-C <repo>] worktree <args> | admin ..."
 }
 
+fn empty_ops_fs() -> station_ops::OpsFs {
+  station_ops::OpsFs::{
+    read_bytes: fn(_p : String) -> Result[Bytes, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    write_bytes: fn(_p : String, _d : Bytes, _m : Int) -> Result[Unit, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    readlink: fn(_p : String) -> Result[String, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) },
+    mkdir_p: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    rename: fn(_a : String, _b : String) -> Result[Unit, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    remove: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    truncate: fn(_p : String, _s : Int64) -> Result[Unit, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] { Ok([]) },
+    rotate_in_place_native: None,
+  }
+}
+
 fn run_smoke_sys() -> Int {
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
@@ -127,7 +144,7 @@ fn run_smoke_sys() -> Int {
       match station_store::Store::open(vdb) {
         Ok(vst) => {
           let real_lstat_ops = station_ops::OpsFs::{
-            ..station_ops::MemFs::new().ops(),
+            ..empty_ops_fs(),
             lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
               match station_sys::lstat_raw_err(p) {
                 Ok(raw) => {
@@ -210,7 +227,7 @@ fn run_smoke_sys() -> Int {
             } else {
               let _ = station_sys::chmod(r19_locked, 0)
               let shell_like_ops = station_ops::OpsFs::{
-                ..station_ops::MemFs::new().ops(),
+                ..empty_ops_fs(),
                 readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] {
                   if p == r19_rdir {
                     Ok(["r-smoke-19.json", "r-locked.json"])
@@ -1038,6 +1055,9 @@ fn should_run_whole_daemon(argv : Array[String]) -> Bool {
 
 fn main(world : World) -> Unit {
   let argv = host_shim::args()
+  if argv.length() > 0 && argv[0].length() > 0 {
+    station_ops::set_json_file_program(argv[0])
+  }
   if argv.length() == 2 && argv[1] == "--version" {
     let _ = host_shim::write_stdout_line(version_line())
     return
@@ -1069,6 +1089,17 @@ fn main(world : World) -> Unit {
       host_shim::exit_process(rc)
     }
     return
+  }
+  if argv.length() >= 3 && argv[1] == "--builder" {
+    if argv[2] == "replica-restore" {
+      let fwd : Array[String] = [argv[0], "--internal-replica-restore"]
+      for bi in 3..<argv.length() { fwd.push(argv[bi]) }
+      let rc = run_internal_replica_restore(fwd)
+      if rc != 0 { host_shim::exit_process(rc) }
+      return
+    }
+    let _ = host_shim::write_stderr_line("stillfail-station-pion: --builder " + argv[2] + " is handled by stillfail-pion")
+    host_shim::exit_process(2)
   }
   if argv.length() >= 2 && argv[1] == "--internal-replica-restore" {
     let rc = run_internal_replica_restore(argv)

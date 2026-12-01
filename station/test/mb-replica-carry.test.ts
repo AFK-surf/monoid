@@ -394,7 +394,11 @@ test("the program puts in what the worker thread put: the same files, modes, tim
     assert.deepEqual(tree(fromM), tree(fromR), `${step}: what was sent linked as the same`);
     assert.equal(said(m.made, toM), said(r.made, toR), `${step}: the same made`);
     assert.equal(said(m.placed, toM), said(r.placed, toR), `${step}: the same placed`);
-    const asideOf = (s: typeof r) => (said(join(s.aside, "list.txt"), s.to) ?? "").split("\n").map((l) => l.split("\t")[0]);
+    const asideOf = (s: typeof r) =>
+      (said(join(s.aside, "list.txt"), s.to) ?? "")
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => JSON.parse(l).path);
     assert.deepEqual(asideOf(m), asideOf(r), `${step}: the same put aside`);
   };
   const both = async (step: string, opts: { made?: boolean; aside?: boolean; placed?: boolean; projects?: boolean } = {}) => {

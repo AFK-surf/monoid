@@ -18,17 +18,11 @@ pub fn is_bridge_runtime(kind : station_drivers::RuntimeKind) -> Bool {
 
 /// Whether `kind` is Pi (`pi`).
 pub fn is_pi_runtime(kind : station_drivers::RuntimeKind) -> Bool {
-  match kind {
-    station_drivers::RuntimeKind::Pi => true
-    _ => false
-  }
+  kind is station_drivers::RuntimeKind::Pi
 }
 
 fn str_field_or_empty(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  json_str_field(j, key)
 }
 
 /// Encodes the initial open/handshake frame for `cursor`, `copilot`, `dsh`, or `pi`.
@@ -36,10 +30,7 @@ pub fn encode_bridge_open_for_runtime(
   kind : station_drivers::RuntimeKind,
   setup_json : Option[String],
 ) -> String {
-  let raw_setup = match setup_json {
-    Some(s) => s
-    None => "{}"
-  }
+  let raw_setup = setup_json.unwrap_or("{}")
   match kind {
     station_drivers::RuntimeKind::Cursor => station_drivers::encode_cursor_open(raw_setup)
     station_drivers::RuntimeKind::Copilot => station_drivers::encode_copilot_open(raw_setup)

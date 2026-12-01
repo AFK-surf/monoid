@@ -24,7 +24,7 @@ pub fn jval_truthy(v : Option[JValue]) -> Bool {
 /// JavaScript `Number.isInteger(d)`: finite and exact integer (unlike `is_safe_integer`,
 /// returns `true` for finite integers with `|d| > 2^53 - 1`, e.g. `2^53` and `1e20`).
 pub fn is_integer(d : Double) -> Bool {
-  if is_nan_or_inf(d) {
+  if sql_db::is_nan_or_inf(d) {
     return false
   }
   // In IEEE-754 binary64, every finite value with |d| >= 2^52 has ULP >= 1 so has no fractional part.
@@ -285,7 +285,7 @@ pub fn JValue::to_json(self : JValue) -> base_codec::Json {
     JValue::Null => base_codec::json_null()
     JValue::Bool(b) => base_codec::json_bool(b)
     JValue::Num(d) => {
-      if is_nan_or_inf(d) {
+      if sql_db::is_nan_or_inf(d) {
         base_codec::json_null()
       } else {
         base_codec::json_num(d)
@@ -342,12 +342,6 @@ pub fn write_utf8_with_num(
   write_value(out, v, true, fmt_num)
 }
 
-/// Write `v` as UTF-8 JSON bytes into `out` with U+2028/U+2029 escaped and JS number formatting.
-/// 1:1 aligned with `station/mb/src/jsjson/jsjson.mbt:608` (`write_utf8`).
-pub fn write_utf8(out : StringBuilder, v : JValue) -> Unit {
-  write_value(out, v, true, sqlite_ffi::format_js_double)
-}
-
 /// Lossless UTF-16 `String(v)` on `JValue` preserving lone surrogates (`jsjson.mbt:731`).
 pub fn js_string_u16_with(v : JValue, fmt_num : (Double) -> String) -> Array[Int] {
   match v {
@@ -374,11 +368,6 @@ pub fn js_string_u16_with(v : JValue, fmt_num : (Double) -> String) -> Array[Int
     JValue::Obj(_) => utf16_units("[object Object]")
     other => utf16_units(stringify_with_num(other, fmt_num))
   }
-}
-
-/// Lossless UTF-16 `String(v)` on `JValue` using JS number formatting.
-pub fn js_string_u16(v : JValue) -> Array[Int] {
-  js_string_u16_with(v, sqlite_ffi::format_js_double)
 }
 
 /// `String(v)` on `JValue` with a caller-provided finite-number formatter (`jsjson.mbt:731`).

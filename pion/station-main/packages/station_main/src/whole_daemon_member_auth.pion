@@ -1,3 +1,4 @@
+import "station_common"
 // Member admission for `run_whole_daemon` (`whole_daemon.pion`): `hello` / renew replies, personal
 // lock chains, `/lock/device-keys`, and member lock and credential verification.
 
@@ -36,10 +37,7 @@ fn member_lock_head_json(
   cloud : station_cloud::CloudStore,
   workspace : String,
 ) -> Option[base_codec::Json] {
-  let home_ws = match cloud.home() {
-    Some(h) => h
-    None => ""
-  }
+  let home_ws = cloud.home().unwrap_or("")
   let jw : Option[String] = if workspace == home_ws { None } else { Some(workspace) }
   match cloud.chain(ws=jw) {
     Some(kept) => match kept.state {
@@ -145,16 +143,6 @@ fn save_device_keys_file(
 /// Bound matching Node `station/src/mesh/person-chains.ts` (`CHAIN_MOST = 1024`; `CHAINS_A_PERSON`: peer_sync's).
 let PERSON_CHAIN_MAX_LEN : Int = 1024
 
-fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
-  if entries.length() == 0 {
-    return None
-  }
-  match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {
-    Some(form::Json::Str(s)) if s.length() > 0 => Some(s)
-    _ => None
-  }
-}
-
 /// Whether `cloud` currently holds any personal lock chain whose genesis names `sub`.
 fn cloud_has_personal_chain(cloud : station_cloud::CloudStore, sub : String) -> Bool {
   for i in 0..<cloud.person_chains.length() {
@@ -183,36 +171,6 @@ fn clear_device_keys_for_chain(
   }
 }
 
-/// Route-specific streaming HTTP request body cap (bytes), aligned with Node `station/src/mesh/serve.ts`.
-fn whole_http_body_limit(raw_path : String) -> Int64 {
-  let norm_raw = station_whole::normalize_api_path(raw_path)
-  let (norm_path, _, _) = station_http::parse_request_target(norm_raw)
-  admin_max_body_bytes("", norm_path)
-}
-
-/// Handle `GET`/`POST /lock/person` on Pion full station (delegates to `handle_whole_lock_person_full`).
-fn handle_whole_lock_person(
-  cloud : station_cloud::CloudStore,
-  device_keys : station_vault::PreRegDeviceKeys,
-  method : String,
-  body : Bytes,
-  v : station_api::Viewer,
-  read_only_handover : Bool,
-  now_secs : Int64 = 0L,
-  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
-) -> (station_http::HttpResponse, Bool) {
-  handle_whole_lock_person_full(
-    cloud,
-    device_keys,
-    method,
-    body,
-    v,
-    read_only_handover,
-    now_secs=now_secs,
-    on_device_keys_cleared=on_device_keys_cleared,
-  )
-}
-
 /// Handle `GET`/`PUT`/`DELETE /lock/device-keys` on Pion full station (`dispatch_admin_request`).
 fn handle_whole_lock_device_keys(
   cloud : station_cloud::CloudStore,
@@ -226,10 +184,7 @@ fn handle_whole_lock_device_keys(
   if read_only_handover && method != "GET" {
     return (station_api::json_error(403, "station is in read-only handover mode"), false)
   }
-  let home_ws = match cloud.home() {
-    Some(h) => h
-    None => ""
-  }
+  let home_ws = cloud.home().unwrap_or("")
   let joined_ws : Option[String] = if v.workspace == home_ws { None } else { Some(v.workspace) }
   let chain_locked = match cloud.locked(now_secs.to_double(), ws=joined_ws) {
     None => false
@@ -452,17 +407,14 @@ fn verify_on_personal_lock(
     Ok((_, lock_role, _)) => {
       // Transactionally persist the winning fork-choice chain before admitting `hello`!
       if brought_opt is Some(_) {
-        match upsert_and_save_person_chain(
+        let _ = upsert_and_save_person_chain(
           cloud,
           pin,
           chosen,
           device_keys=device_keys,
           on_device_keys_cleared=on_device_keys_cleared,
           now_secs=now_secs.to_int64(),
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
+        )?
       }
       Ok(lock_role)
     }
@@ -566,10 +518,7 @@ fn bring_waiting_lock(
   device_keys : Option[station_vault::PreRegDeviceKeys] = None,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
 ) -> Bool {
-  let home_ws = match cloud.home() {
-    Some(h) => h
-    None => ""
-  }
+  let home_ws = cloud.home().unwrap_or("")
   let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
   let root = match cloud.chain(ws=joined_ws) {
     Some(kl) => match kl.state {
@@ -678,10 +627,7 @@ fn verify_member_lock(
   device_keys : Option[station_vault::PreRegDeviceKeys] = None,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
 ) -> Result[Option[String], String] {
-  let home_ws = match cloud.home() {
-    Some(h) => h
-    None => ""
-  }
+  let home_ws = cloud.home().unwrap_or("")
   let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
   match cloud.locked(now_secs, ws=joined_ws) {
     None => Ok(None)
@@ -1337,14 +1283,8 @@ fn verify_member_credential(
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => return refuse("invalid credential header json", 3, "unauthorized")
     }
-    let alg = match base_codec::json_get(head_j, "alg") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let typ = match base_codec::json_get(head_j, "typ") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let alg = station_common::json_str_field(head_j, "alg").unwrap_or("")
+    let typ = station_common::json_str_field(head_j, "typ").unwrap_or("")
     let spec = station_cloud::spec_of(cloud.provider())
     if alg != "EdDSA" || !str_in_arr(spec.credential.types, typ) {
       return refuse("not a member's credential", 3, "unauthorized")
@@ -1363,10 +1303,7 @@ fn verify_member_credential(
       base_codec::JsonParseResult::Err(_) => return refuse("invalid credential payload json", 3, "unauthorized")
     }
     let claim_str = fn(k : String) -> String {
-      match base_codec::json_get(claims, k) {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      station_common::json_str_field(claims, k).unwrap_or("")
     }
     let claim_i64 = fn(k : String) -> Int64 {
       match base_codec::json_get(claims, k) {
@@ -1399,10 +1336,7 @@ fn verify_member_credential(
       None => return refuse("credential is for another workspace", 3, "unauthorized")
     }
 
-    let home_ws = match cloud.home() {
-      Some(hp) => hp
-      None => ""
-    }
+    let home_ws = cloud.home().unwrap_or("")
     let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
     let gkeys = cloud.grant_keys(now_secs, ws=joined_ws)
     let jwk_arr : Array[base_codec::Json] = match base_codec::json_get(gkeys, "keys") {
@@ -1412,10 +1346,7 @@ fn verify_member_credential(
     let mut matched_x : Option[String] = None
     for ki in 0..<jwk_arr.length() {
       let jwk = jwk_arr[ki]
-      let jkid = match base_codec::json_get(jwk, "kid") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      let jkid = station_common::json_str_field(jwk, "kid").unwrap_or("")
       let kid_ok = match kid_opt {
         None => true
         Some(want) => jkid == want
@@ -1525,10 +1456,7 @@ fn verify_member_credential(
   let mut last_vm : Option[VerifiedMember] = None
   let mut cred_refusal : Option[mesh_door::Refusal] = None
   let is_waiting_ws = fn(w : String) -> Bool {
-    let home_ws = match cloud.home() {
-      Some(hp) => hp
-      None => ""
-    }
+    let home_ws = cloud.home().unwrap_or("")
     let jw : Option[String] = if w == home_ws { None } else { Some(w) }
     match cloud.locked(now_secs, ws=jw) {
       Some(eff) => eff.waiting

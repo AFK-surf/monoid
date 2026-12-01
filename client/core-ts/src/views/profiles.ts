@@ -15,8 +15,19 @@ const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof 
 const KEYED = new Set(["opencode-go", "anthropic-api", "api-provider"]);
 
 /// A station of the workspace as the entries name it: `acceptAutoChats`, `tasksOnly` whether it is on the workspace's
-/// whitelist (a share following it reaches it).
-export type ShareStation = { id: string; station: string; name: string; online: boolean; allowed: boolean; acceptAutoChats: boolean; tasksOnly: boolean };
+/// whitelist (a share following it reaches it); `unprotected` / `tooOld` when safe mode blocks sharing with it.
+export type ShareStation = {
+  id: string;
+  station: string;
+  name: string;
+  online: boolean;
+  allowed: boolean;
+  acceptAutoChats: boolean;
+  tasksOnly: boolean;
+  unprotected?: true;
+  tooOld?: true;
+  canProtect?: true;
+};
 
 /// Whether a station is on the workspace's whitelist as its overview says it (`autoChats`, not one only running
 /// tasks), as the station hosting a share following it goes by (station share/index.ts `autoAllow`).
@@ -94,6 +105,11 @@ export function workspaceProfiles(stations: J[]): J {
     for (const p of listedProfiles(overview, s)) {
       const share = isObject(p.share) ? p.share : null;
       const identity = typeof share?.id === "string" ? identities.get(share.id) : undefined;
+      // A copy of a share whose host is up and read yet hosts it no more (deleted or no longer shared there): its
+      // station, away, has not heard. Nothing is left to use of it, so it is no member of any row (not one calling its
+      // up host away, nor beside a login of the same account, whose places and stations it would claim).
+      const host = share?.role === "user" ? byId.get(String(share.host)) : undefined;
+      if (identity !== undefined && !identity.host && host?.online === true && isObject(host.overview)) continue;
       const sharedAccount = identity?.host ? identity.account : identity?.copies.size === 1 ? [...identity.copies][0] : null;
       const key = identity ? (sharedAccount ?? `share:${share.id}`) : (account(p) ?? `${s.station}/${p.id}`);
       const list = groups.get(key) ?? [];
@@ -163,13 +179,24 @@ export function workspaceProfiles(stations: J[]): J {
       if (!source) continue;
       const share = source.share;
       const online = station.online === true;
-      // A copy goes from its host to it only while both know the workspace's stations from still.fail cloud: either
-      // cut off from it, the copy does not come, and the row says which one rather than waiting on.
+      // A copy goes from its host to it only while both know the workspace's stations from still.fail cloud and both
+      // are on the same side of safe mode: if one is unprotected and the other protected, sharing between them stops.
+      const targetUnprotected = station.unprotected === true;
+      const hostStation = byId.get(String(share.host));
+      const hostUnprotected = hostStation?.unprotected === true;
+      const safeModeMismatch = id !== String(share.host) && targetUnprotected !== hostUnprotected;
       const cutOff = [id, String(share.host)].find((at) => byId.get(at)?.overview?.mesh?.reached === false);
       places.push({
         station: String(station.station), stationId: id, stationName: String(station.name), profileId: "",
         online, usable: false, sourceName: id === String(share.host) ? "" : name(String(share.host)),
-        state: !online ? null
+        state: safeModeMismatch
+          ? {
+              text: targetUnprotected
+                ? t(station.tooOld === true ? "core-views.profiles.unprotectedTooOld" : "core-views.profiles.unprotected")
+                : t("core-views.profiles.hostUnprotected", { station: name(String(share.host)) }),
+              tone: "amber",
+            }
+          : !online ? null
           : cutOff === id ? { text: t("core-views.profiles.cutOff"), tone: "amber" }
           : cutOff !== undefined ? { text: t("core-views.profiles.hostCutOff", { station: name(cutOff) }), tone: "amber" }
           : { text: t(isObject(station.overview) ? "core-views.profiles.waitSync" : "core-views.profiles.reading"), tone: "neutral" },
@@ -202,7 +229,10 @@ export function workspaceProfiles(stations: J[]): J {
     // not: a copy of another station's, one signed in on several (each set on its own page), its station sharing
     // nothing (one from before), down, or its kind of login that cannot be lent yet.
     const batchWhy = !editable ? "borrowed" : several ? "several" : !hostOnline ? "offline" : !canShare ? "unsupported" : share === null && p.shareable === false ? "unshareable" : null;
-    const state = stateOf(usable, name(host), p, signedIn.length > 1 ? troubleOn(list, members) : null);
+    // Unusable with its host up and none of its copies on a station that is: those stations, not the host, are missing.
+    const awayAt = hostOnline && !members.some((m) => m.online && m.enabled) ? stationsOf(members.filter((m) => !m.online)) : [];
+    const awayName = awayAt.length > 0 ? awayAt.join(t("core-views.list_separator")) : name(host);
+    const state = stateOf(usable, awayName, p, signedIn.length > 1 ? troubleOn(list, members) : null);
     // A station's warning stays on the account row. A working copy still supplies the pool.
     const working = state.look ? [...byStation.values()].find(({ i }) =>
       members[i]!.usable && !troubled(i) && members[i]!.checkTone !== "red" && list[i]![1].quota?.state !== "blocked"
@@ -238,6 +268,9 @@ export function workspaceProfiles(stations: J[]): J {
           id: String(x.id), station: String(x.station), name: String(x.name), online: x.online === true,
           allowed: share !== null ? allowed(share, String(x.id)) : allow === null || allow.includes(String(x.id)) || String(x.id) === host,
           acceptAutoChats: x.overview?.autoChats?.enabled === true, tasksOnly: x.mode === "tasks",
+          ...(x.unprotected === true ? { unprotected: true } : {}),
+          ...(x.tooOld === true ? { tooOld: true } : {}),
+          ...(x.canProtect === true ? { canProtect: true } : {}),
         }),
       ),
       editable,

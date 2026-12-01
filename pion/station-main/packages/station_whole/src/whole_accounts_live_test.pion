@@ -320,6 +320,12 @@ test "wave17e4c: LoginJob lifecycle (claude code flow, codex device flow, timeou
     rename: fn(_from : String, _to : String) -> Bool { false },
     unlink: fn(_path : String) -> Bool { false },
     exists: fn(_path : String) -> Bool { false },
+    os_name: fn() -> String { "linux" },
+    readlink: fn(_path : String) -> Option[String] { None },
+    is_symlink: fn(_path : String) -> Bool { false },
+    is_dir: fn(_path : String) -> Bool { false },
+    symlink: fn(_target : String, _link_path : String, _is_dir : Bool) -> Bool { false },
+    remove_dir_all: fn(_path : String) -> Bool { true },
   }
 
   let mgr = AccountsLoginManager::new(backend, timeout_ms=5000L, verify_wait_ms=1000L)
@@ -532,6 +538,12 @@ test "kiro sign-in: in a terminal, its menu answered with the way asked for, ano
       was
     },
     exists: fn(path : String) -> Bool { files.get(path).is_some() },
+    os_name: fn() -> String { "linux" },
+    readlink: fn(_path : String) -> Option[String] { None },
+    is_symlink: fn(_path : String) -> Bool { false },
+    is_dir: fn(_path : String) -> Bool { false },
+    symlink: fn(_target : String, _link_path : String, _is_dir : Bool) -> Bool { false },
+    remove_dir_all: fn(_path : String) -> Bool { true },
   }
   let data = "/h/kiro/data/kiro-cli"
   let db = data + "/data.sqlite3"
@@ -733,6 +745,12 @@ test "kiro restore: puts abandoned set-aside back on startup and session open, s
       was
     },
     exists: fn(path : String) -> Bool { files.get(path).is_some() },
+    os_name: fn() -> String { "linux" },
+    readlink: fn(_path : String) -> Option[String] { None },
+    is_symlink: fn(_path : String) -> Bool { false },
+    is_dir: fn(_path : String) -> Bool { false },
+    symlink: fn(_target : String, _link_path : String, _is_dir : Bool) -> Bool { false },
+    remove_dir_all: fn(_path : String) -> Bool { true },
   }
   let mgr = AccountsLoginManager::new(backend, timeout_ms=900000L, verify_wait_ms=1000L)
   let db_of = fn(home : String) -> String { home + "/kiro/data/kiro-cli/data.sqlite3" }
@@ -821,6 +839,160 @@ test "kiro restore: puts abandoned set-aside back on startup and session open, s
   }
   if files.get(db_of(h1)) != Some("signed in before") || files.get(db_of(h1) + ".before-sign-in").is_some() {
     panic("cancelling k1 must put its sign-in back")
+  }
+}
+
+test "kiro macos: login_build_env isolates HOME without duplicates, prepares relative mac-home symlink, and profile_login_command switches by OS" {
+  let links : Map[String, String] = Map::new()
+  let created_dirs : Map[String, Bool] = Map::new()
+  created_dirs.set("/data", true)
+  created_dirs.set("/data/homes", true)
+  let files : Map[String, String] = Map::new()
+  let removed_dirs : Array[String] = []
+  let spawned_envs : Array[Array[String]] = []
+  let spawned_ev_ids : Array[Int64] = []
+  let mut fail_symlink_for : Option[String] = None
+  // Non-recursive mkdir mock: refuses creating any directory whose parent is missing (catches missing intermediate levels!).
+  let backend = LoginProcBackend::{
+    spawn_proc: fn(_ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      Ok(station_sys::ChildProcess::{ handle: 1L, pid: 1 })
+    },
+    write_stdin: fn(_ch : station_sys::ChildProcess, _data : Bytes) -> Bool { false },
+    kill: fn(_ch : station_sys::ChildProcess, _sig : Int, _group : Bool) -> Int { 0 },
+    close: fn(_ch : station_sys::ChildProcess) -> Bool { true },
+    mkdir_p: fn(dir : String) -> Bool {
+      if created_dirs.get(dir) == Some(true) { return true }
+      let parent = nodepath::dirname("/", dir)
+      if created_dirs.get(parent) != Some(true) { return false }
+      created_dirs.set(dir, true)
+      true
+    },
+    env_get: fn(_k : String) -> Option[String] { None },
+    env_all: fn() -> Array[String] { ["PATH=/usr/bin:/bin", "HOME=/Users/alice"] },
+    write_file_mode: fn(_p : String, _b : Bytes, _m : Int) -> Bool { true },
+    cred_fingerprint: fn(_rt : String, _home : String, _sep : String) -> Option[String] { None },
+    spawn_pty: fn(ev_id : Int64, _program : String, _args : Array[String], env : Array[String], _cwd : String) -> Result[station_sys::PtyHandle, String] {
+      spawned_ev_ids.push(ev_id)
+      spawned_envs.push(env)
+      Ok(station_sys::PtyHandle::{ handle: 91L, pid: 901 })
+    },
+    pty_write: fn(_p : station_sys::PtyHandle, _data : Bytes) -> Bool { true },
+    pty_kill: fn(_p : station_sys::PtyHandle, _sig : Int) -> Bool { true },
+    pty_close: fn(_p : station_sys::PtyHandle) -> Bool { true },
+    rename: fn(from : String, to : String) -> Bool {
+      if from.ends_with("/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli/data.sqlite3-wal") { return false }
+      match files.get(from) {
+        Some(v) => { files.remove(from); files.set(to, v); true }
+        None => false
+      }
+    },
+    unlink: fn(path : String) -> Bool { links.remove(path); files.remove(path); true },
+    exists: fn(path : String) -> Bool { files.get(path).is_some() || created_dirs.get(path) == Some(true) || links.get(path).is_some() },
+    os_name: fn() -> String { "darwin" },
+    readlink: fn(path : String) -> Option[String] { links.get(path) },
+    is_symlink: fn(path : String) -> Bool { links.get(path).is_some() },
+    is_dir: fn(path : String) -> Bool { created_dirs.get(path) == Some(true) && links.get(path).is_none() },
+    symlink: fn(target : String, link_path : String, _is_dir : Bool) -> Bool {
+      if fail_symlink_for == Some(link_path) { return false }
+      let parent = nodepath::dirname("/", link_path)
+      if created_dirs.get(parent) != Some(true) { return false }
+      links.set(link_path, target)
+      true
+    },
+    remove_dir_all: fn(path : String) -> Bool {
+      removed_dirs.push(path)
+      created_dirs.remove(path)
+      true
+    },
+  }
+  let mgr = AccountsLoginManager::new(backend)
+  let j1 = mgr.start("k1", "kiro", "/data/homes/k1", None, "/", 1000L, 1795862100000L, station_ops::Lang::En, kiro=Some("google"))
+  let j2 = mgr.start("k2", "kiro", "/data/homes/k2", None, "/", 1100L, 1795862101000L, station_ops::Lang::En, kiro=Some("github"))
+  if j1.state != "starting" || j2.state != "starting" {
+    panic("macOS Kiro login must build every directory level and start cleanly")
+  }
+  if links.get("/data/homes/k1/kiro/mac-home/Library/Application Support/kiro-cli") != Some("../../../data/kiro-cli")
+  || links.get("/data/homes/k2/kiro/mac-home/Library/Application Support/kiro-cli") != Some("../../../data/kiro-cli") {
+    panic("macOS Kiro login must link each profile's Library/Application Support/kiro-cli relatively to ../../../data/kiro-cli")
+  }
+  // Cancelling a fresh login before any DB is written removes the freshly-created mac-home so legacy profiles stay intact.
+  let _ = mgr.cancel("k1", now_mono_ms=1200L)
+  if removed_dirs != ["/data/homes/k1/kiro/mac-home"] {
+    panic("cancelling macOS Kiro login without DB must remove freshly-created mac-home")
+  }
+  // Completing a login with a DB written keeps mac-home.
+  files.set("/data/homes/k2/kiro/data/kiro-cli/data.sqlite3", "db")
+  let _ = mgr.handle_sys_event(spawned_ev_ids[1], station_sys::SysEvent::PtyExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" }), now_mono_ms=1300L)
+  if removed_dirs != ["/data/homes/k1/kiro/mac-home"] {
+    panic("completed macOS Kiro login with DB must keep mac-home")
+  }
+  if spawned_envs.length() != 2 {
+    panic("expected two spawned PTY logins")
+  }
+  // Failure to prepare mac-home (e.g. symlink failure) aborts without spawning kiro-cli.
+  fail_symlink_for = Some("/data/homes/k-fail/kiro/mac-home/Library/Application Support/kiro-cli")
+  let jf = mgr.start("k-fail", "kiro", "/data/homes/k-fail", None, "/", 1400L, 1795862104000L, station_ops::Lang::En, kiro=Some("google"))
+  if jf.state != "failed" || spawned_envs.length() != 2 {
+    panic("failed mac-home prep must fail job without spawning PTY")
+  }
+  fail_symlink_for = None
+
+  // Manual loginCommand DB in a real mac-home/Library/Application Support/kiro-cli dir is rescued before replacing with symlink.
+  let manual_dirs = [
+    "/data/homes/k-man",
+    "/data/homes/k-man/kiro",
+    "/data/homes/k-man/kiro/mac-home",
+    "/data/homes/k-man/kiro/mac-home/Library",
+    "/data/homes/k-man/kiro/mac-home/Library/Application Support",
+    "/data/homes/k-man/kiro/mac-home/Library/Application Support/kiro-cli",
+  ]
+  for i in 0..<manual_dirs.length() { created_dirs.set(manual_dirs[i], true) }
+  files.set("/data/homes/k-man/kiro/mac-home/Library/Application Support/kiro-cli/data.sqlite3", "manual-db")
+  if !prepare_kiro_mac_auth_home(backend, "/data/homes/k-man", "/") {
+    panic("prepare_kiro_mac_auth_home must rescue manual DB and link")
+  }
+  if files.get("/data/homes/k-man/kiro/data/kiro-cli/data.sqlite3") != Some("manual-db")
+  || links.get("/data/homes/k-man/kiro/mac-home/Library/Application Support/kiro-cli") != Some("../../../data/kiro-cli") {
+    panic("manual DB must be moved into data/kiro-cli and replaced with symlink")
+  }
+  // If moving -wal fails during rescue, abort and leave the real directory intact (never remove_dir_all the unmoved WAL).
+  let wal_dirs = [
+    "/data/homes/k-wal-fail",
+    "/data/homes/k-wal-fail/kiro",
+    "/data/homes/k-wal-fail/kiro/mac-home",
+    "/data/homes/k-wal-fail/kiro/mac-home/Library",
+    "/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support",
+    "/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli",
+  ]
+  for i in 0..<wal_dirs.length() { created_dirs.set(wal_dirs[i], true) }
+  files.set("/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli/data.sqlite3", "wal-db")
+  files.set("/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli/data.sqlite3-wal", "wal-log")
+  let removed_before = removed_dirs.length()
+  if prepare_kiro_mac_auth_home(backend, "/data/homes/k-wal-fail", "/") {
+    panic("prepare_kiro_mac_auth_home must fail when -wal rename fails")
+  }
+  if removed_dirs.length() != removed_before
+  || files.get("/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli/data.sqlite3-wal") != Some("wal-log") {
+    panic("failed -wal rescue must leave the directory and WAL intact without remove_dir_all")
+  }
+  let homes_of = fn(env : Array[String]) -> Array[String] {
+    let out : Array[String] = []
+    for i in 0..<env.length() {
+      if env[i].starts_with("HOME=") { out.push(env[i]) }
+    }
+    out
+  }
+  if homes_of(spawned_envs[0]) != ["HOME=/data/homes/k1/kiro/mac-home"]
+  || homes_of(spawned_envs[1]) != ["HOME=/data/homes/k2/kiro/mac-home"] {
+    panic("macOS Kiro login env must replace inherited HOME cleanly without duplicates")
+  }
+  if profile_login_command("kiro", "/data/homes/k1", false, sep="/", os_name="darwin")
+  != "HOME=/data/homes/k1/kiro/mac-home KIRO_HOME=/data/homes/k1/kiro kiro-cli login --use-device-flow" {
+    panic("macOS profile_login_command must set HOME to kiro/mac-home")
+  }
+  if profile_login_command("kiro", "/data/homes/k1", false, sep="/", os_name="linux")
+  != "XDG_DATA_HOME=/data/homes/k1/kiro/data KIRO_HOME=/data/homes/k1/kiro kiro-cli login --use-device-flow" {
+    panic("Linux profile_login_command must keep XDG_DATA_HOME")
   }
 }
 
@@ -966,7 +1138,7 @@ test "wave17e4c: borrowed profile 409, role gates 403, overview cache role parti
 
   // R6: `build_overview_with_counts` reuses `station_drivers::profile_runtimes`, filters `disabled_runtimes`,
   // and unions explicit `config.models` with cached/probed `profile_quotas[pid].models` (or `[]` when unset).
-  let cfg_fs = station_ops::MemFs::new()
+  let cfg_fs = MemFs::new()
   let _ = cfg_fs.put_text(
     "/cfg/config.json",
     "{\"profiles\":[{\"id\":\"p-ogo\",\"name\":\"OpenCode Go\",\"runtime\":\"claude\",\"access\":{\"kind\":\"opencode-go\"},\"models\":[\"cfg-model-1\"]},{\"id\":\"p-all-dis\",\"name\":\"All Dis\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}",
@@ -1073,7 +1245,7 @@ test "sample_host_json_from_parts emits full Host schema with cache and cpuBusy 
 
 test "tier models: the overview lists a Free subscription's tier models once each, without its Pro ones or stale allowance models" {
   let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
-  let cfg_fs = station_ops::MemFs::new()
+  let cfg_fs = MemFs::new()
   let _ = cfg_fs.put_text(
     "/cfg/config.json",
     "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"model\":\"gpt-6.2-astra\",\"models\":[\"gpt-6-luna\",\"gpt-6.2-astra\",\"openai/gpt-6-luna\"]}]}",
@@ -1113,6 +1285,49 @@ test "tier models: the overview lists a Free subscription's tier models once eac
   // (the allowance itself is shown as read; its models are not the profile's)
   if !ov.contains("\"model\":null") || ov.contains("\"model\":\"gpt-6.2-astra\"") {
     panic("a Pro default must not show on a Free tier: " + ov)
+  }
+  if !ov.contains("\"profileDisabledModels\":true") {
+    panic("overview must advertise profileDisabledModels: " + ov)
+  }
+}
+
+test "whole_api overview keeps disabled quota.models out of enabled models" {
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let cfg_fs = MemFs::new()
+  let _ = cfg_fs.put_text(
+    "/cfg/config.json",
+    "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-luna\"],\"disabledModels\":[\"gpt-6.2-astra\"]}]}",
+    384,
+  )
+  let cfg_file = match station_ops::ConfigFile::open(cfg_fs.ops(), "/cfg", sep="/") {
+    Ok(c) => c
+    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
+  }
+  let quotas : Map[String, base_codec::Json] = Map::new()
+  quotas.set("cx", base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra"), base_codec::json_str("gpt-6-mini")])),
+  ]))
+  let ov = base_codec::json_stringify(
+    build_overview_with_counts(
+      "st-1",
+      "ws-main",
+      [],
+      Some(cfg_file),
+      [],
+      0,
+      0,
+      0,
+      owner,
+      station_api::Lang::En,
+      profile_quotas=quotas,
+    ),
+  )
+  if !ov.contains("\"models\":[\"gpt-6-luna\",\"gpt-6-mini\"]") {
+    panic("disabled cached quota model must not enter enabled models: " + ov)
+  }
+  if !ov.contains("\"disabledModels\":[\"gpt-6.2-astra\"]") {
+    panic("disabled cached quota model must appear in disabledModels: " + ov)
   }
 }
 
@@ -1210,5 +1425,22 @@ test "AccountsPaceCache::apply_quota and forget_profile update warm cache in mem
   let gone_s = base_codec::json_stringify(r_gone)
   if reads[0] != 1 || !gone_s.contains("\"delta\":true") || gone_s.contains("\"usedPercent\":80") {
     panic("expected in-memory profile removal with 0 reloads: " + gone_s)
+  }
+}
+
+// Test-only helpers moved out of `whole_accounts_live.pion`.
+
+fn AccountsPaceCache::mark_quotas_dirty(self : AccountsPaceCache) -> Unit {
+  self.dirty_quotas = true
+}
+
+fn sort_quota_rows_if_needed(
+  rows : Array[(String, Int64, Int64, base_codec::Json)],
+) -> Unit {
+  let sorted = readops_core::sort_quota_rows_if_needed(rows)
+  if sorted.length() == rows.length() {
+    for i in 0..<sorted.length() {
+      rows[i] = sorted[i]
+    }
   }
 }

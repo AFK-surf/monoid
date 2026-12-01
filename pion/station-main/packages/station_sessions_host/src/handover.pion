@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "nodepath"
+import "station_common"
 import "station_sys"
 
 /// Symmetric maximum size for `<data>/run/handover.json` shared by both writer pre-check and reader cap (256 MiB:
@@ -89,10 +90,6 @@ pub struct HandoverFile {
   pub kept_sends : Array[base_codec::Json]
 }
 
-pub fn HandoverFile::empty() -> HandoverFile {
-  HandoverFile::{ sessions: [], kept_sends: [] }
-}
-
 pub fn encode_handover_json(file : HandoverFile) -> String {
   let fields : Array[(String, base_codec::Json)] = [("sessions", base_codec::json_arr(file.sessions))]
   if file.kept_sends.length() > 0 {
@@ -151,17 +148,11 @@ pub struct LegacyMigrationPlan {
 }
 
 fn json_str_field(obj : base_codec::Json, key : String, default_val : String) -> String {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => default_val
-  }
+  station_common::json_str_field(obj, key).unwrap_or(default_val)
 }
 
 fn json_bool_field(obj : base_codec::Json, key : String) -> Bool {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
+  station_common::json_bool_field(obj, key).unwrap_or(false)
 }
 
 fn json_has_non_null_field(obj : base_codec::Json, key : String) -> Bool {

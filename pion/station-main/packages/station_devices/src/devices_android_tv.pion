@@ -33,130 +33,19 @@ pub fn encode_varint(value : Int64) -> Result[Bytes, String] {
 
 fn bytes_from_array(arr : Array[Byte]) -> Bytes {
   let out = Bytes::new(arr.length())
-  let mut i = 0
-  while i < arr.length() {
+  for i in 0..<arr.length() {
     out[i] = arr[i]
-    i = i + 1
   }
   out
-}
-
-pub fn concat_bytes(parts : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  let mut i = 0
-  while i < parts.length() {
-    total = total + parts[i].length()
-    i = i + 1
-  }
-  let out = Bytes::new(total)
-  let mut pos = 0
-  let mut j = 0
-  while j < parts.length() {
-    let p = parts[j]
-    let mut k = 0
-    while k < p.length() {
-      out[pos] = p[k]
-      pos = pos + 1
-      k = k + 1
-    }
-    j = j + 1
-  }
-  out
-}
-
-fn encode_varint_unchecked(v : Int64) -> Bytes {
-  match encode_varint(v) {
-    Ok(b) => b
-    Err(_) => Bytes::new(0)
-  }
-}
-
-pub fn pb_varint(field : Int, value : Int64) -> Bytes {
-  let tag = ((field.to_int64()) << 3) | PB_WIRE_VARINT.to_int64()
-  concat_bytes([encode_varint_unchecked(tag), encode_varint_unchecked(value)])
-}
-
-pub fn pb_bytes(field : Int, data : Bytes) -> Bytes {
-  let tag = ((field.to_int64()) << 3) | PB_WIRE_LEN.to_int64()
-  concat_bytes([encode_varint_unchecked(tag), encode_varint_unchecked(data.length().to_int64()), data])
-}
-
-pub fn pb_string(field : Int, value : String) -> Bytes {
-  pb_bytes(field, value.to_bytes())
-}
-
-pub fn pb_message(field : Int, parts : Array[Bytes]) -> Bytes {
-  pb_bytes(field, concat_bytes(parts))
 }
 
 // ── Varint-prefixed message framing ──
-
-pub fn atv_frame_message(payload : Bytes) -> Bytes {
-  concat_bytes([encode_varint_unchecked(payload.length().to_int64()), payload])
-}
 
 // ── Pairing Protocol v2 (:6467) ──
 
 pub let PAIRING_PROTOCOL_VERSION : Int64 = 2.to_int64()
 pub let PAIRING_STATUS_OK : Int64 = 200.to_int64()
-pub fn encode_pairing_request(service_name : String, client_name : String) -> Bytes {
-  concat_bytes([
-    pb_varint(1, PAIRING_PROTOCOL_VERSION),
-    pb_varint(2, PAIRING_STATUS_OK),
-    pb_message(10, [pb_string(1, service_name), pb_string(2, client_name)]),
-  ])
-}
-
 // ── Remote Protocol v2 (:6466) ──
-
-pub fn resolve_android_key_code(key : String) -> Option[Int] {
-  let k = station_common::ascii_lower(station_common::trim_ascii(key))
-  if k == "up" { Some(19) }
-  else if k == "down" { Some(20) }
-  else if k == "left" { Some(21) }
-  else if k == "right" { Some(22) }
-  else if k == "select" || k == "center" { Some(23) }
-  else if k == "enter" { Some(66) }
-  else if k == "back" { Some(4) }
-  else if k == "home" { Some(3) }
-  else if k == "menu" { Some(82) }
-  else if k == "play" { Some(126) }
-  else if k == "pause" { Some(127) }
-  else if k == "play_pause" { Some(85) }
-  else if k == "stop" { Some(86) }
-  else if k == "next" { Some(87) }
-  else if k == "previous" { Some(88) }
-  else if k == "volume_up" { Some(24) }
-  else if k == "volume_down" { Some(25) }
-  else if k == "mute" { Some(164) }
-  else if k == "power" { Some(26) }
-  else if k == "power_on" { Some(224) }
-  else if k == "power_off" { Some(223) }
-  else if k == "channel_up" { Some(166) }
-  else if k == "channel_down" { Some(167) }
-  else if k == "search" { Some(84) }
-  else if k == "settings" { Some(176) }
-  else if k == "0" { Some(7) }
-  else if k == "1" { Some(8) }
-  else if k == "2" { Some(9) }
-  else if k == "3" { Some(10) }
-  else if k == "4" { Some(11) }
-  else if k == "5" { Some(12) }
-  else if k == "6" { Some(13) }
-  else if k == "7" { Some(14) }
-  else if k == "8" { Some(15) }
-  else if k == "9" { Some(16) }
-  else {
-    match parse_uint_decimal(k) {
-      Some(code) => if code >= 0 && code <= 1024 { Some(code) } else { None }
-      None => None
-    }
-  }
-}
-
-pub fn encode_remote_key_inject(key_code : Int, direction : Int) -> Bytes {
-  pb_message(10, [pb_varint(1, key_code.to_int64()), pb_varint(2, direction.to_int64())])
-}
 
 // ── Certificate & Pairing Secret Hash (`cert.ts`) ──
 
@@ -165,44 +54,6 @@ pub fn encode_remote_key_inject(key_code : Int, direction : Int) -> Bytes {
 pub let MDNS_SVC_REMOTE : String = "_androidtvremote2._tcp.local"
 pub let MDNS_SVC_ADB_CONNECT : String = "_adb-tls-connect._tcp.local"
 pub let MDNS_SVC_ADB_PAIR : String = "_adb-tls-pairing._tcp.local"
-
-fn encode_dns_name(name : String) -> Bytes {
-  let parts = station_common::split_by_byte(name, 0x2E)
-  let chunks : Array[Bytes] = []
-  let mut i = 0
-  while i < parts.length() {
-    if parts[i] != "" {
-      let b = parts[i].to_bytes()
-      let len_b = Bytes::new(1)
-      len_b[0] = (b.length() & 0xFF).to_byte()
-      chunks.push(len_b)
-      chunks.push(b)
-    }
-    i = i + 1
-  }
-  chunks.push(Bytes::new(1)) // terminating 0 byte
-  concat_bytes(chunks)
-}
-
-/// Build an mDNS PTR query packet with QU bit (`0x8001`).
-pub fn build_mdns_query(services : Array[String]) -> Bytes {
-  let header = Bytes::new(12)
-  header[4] = ((services.length() >> 8) & 0xFF).to_byte()
-  header[5] = (services.length() & 0xFF).to_byte()
-  let parts : Array[Bytes] = [header]
-  let mut i = 0
-  while i < services.length() {
-    parts.push(encode_dns_name(services[i]))
-    let tail = Bytes::new(4)
-    tail[0] = 0x00.to_byte()
-    tail[1] = 0x0C.to_byte() // TYPE_PTR (12)
-    tail[2] = 0x80.to_byte() // Class IN + QU bit
-    tail[3] = 0x01.to_byte()
-    parts.push(tail)
-    i = i + 1
-  }
-  concat_bytes(parts)
-}
 
 fn read_u16_be(buf : Bytes, off : Int) -> Int {
   ((buf[off].to_int() & 0xFF) << 8) | (buf[off + 1].to_int() & 0xFF)
@@ -276,8 +127,7 @@ pub fn parse_mdns_packet(buf : Bytes) -> ParsedMdnsRecords {
   let ns_count = read_u16_be(buf, 8)
   let ar_count = read_u16_be(buf, 10)
   let mut pos = 12
-  let mut q = 0
-  while q < qd_count {
+  for q in 0..<qd_count {
     match read_dns_name(buf, pos, 0) {
       Some((_, next)) => {
         if next + 4 > buf.length() {
@@ -287,11 +137,9 @@ pub fn parse_mdns_packet(buf : Bytes) -> ParsedMdnsRecords {
       }
       None => return ParsedMdnsRecords::{ ptrs, srvs, txts, as_recs }
     }
-    q = q + 1
   }
   let total_rr = an_count + ns_count + ar_count
-  let mut r = 0
-  while r < total_rr {
+  for r in 0..<total_rr {
     let (rn_name, next_pos) = match read_dns_name(buf, pos, 0) {
       Some(v) => v
       None => break
@@ -351,7 +199,6 @@ pub fn parse_mdns_packet(buf : Bytes) -> ParsedMdnsRecords {
       as_recs.push((station_common::ascii_lower(rn_name), ip))
     }
     pos = rdata_end
-    r = r + 1
   }
   ParsedMdnsRecords::{ ptrs, srvs, txts, as_recs }
 }
@@ -549,13 +396,11 @@ pub fn AndroidTvPairingManager::start_with_meta(
     return Err(AndroidTvError::{ code: "invalid_params", message: "identifier is required" })
   }
   let protocols : Array[String] = []
-  let mut i = 0
-  while i < raw_protocols.length() {
+  for i in 0..<raw_protocols.length() {
     let p = raw_protocols[i]
     if is_android_tv_protocol(p) && !array_contains_str(protocols, p) {
       protocols.push(p)
     }
-    i = i + 1
   }
   let pair_id = "atv_" + self.next_id.to_string()
   self.next_id = self.next_id + 1
@@ -650,8 +495,7 @@ pub fn AndroidTvPairingManager::peek_credentials(
   ws : String,
   pair_id : String,
 ) -> Option[CompletedAndroidTvPairing] {
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     let s = self.sessions[i]
     if s.pair_id == pair_id && s.ws == ws && s.completed {
       let (cj, has_c) = atv_session_credentials_json(s)
@@ -665,7 +509,6 @@ pub fn AndroidTvPairingManager::peek_credentials(
         has_credentials: has_c,
       })
     }
-    i = i + 1
   }
   None
 }
@@ -677,15 +520,13 @@ pub fn AndroidTvPairingManager::consume_credentials(
 ) -> Bool {
   let kept : Array[AtvPairSession] = []
   let mut removed = false
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     let s = self.sessions[i]
     if s.pair_id == pair_id && s.ws == ws && s.completed {
       removed = true
     } else {
       kept.push(s)
     }
-    i = i + 1
   }
   self.sessions = kept
   removed
@@ -698,15 +539,13 @@ pub fn AndroidTvPairingManager::cancel(
 ) -> Option[String] {
   let kept : Array[AtvPairSession] = []
   let mut cancelled_token : Option[String] = None
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     let s = self.sessions[i]
     if s.pair_id == pair_id && s.ws == ws {
       cancelled_token = s.pair_token
     } else {
       kept.push(s)
     }
-    i = i + 1
   }
   self.sessions = kept
   cancelled_token
@@ -715,8 +554,7 @@ pub fn AndroidTvPairingManager::cancel(
 pub fn AndroidTvPairingManager::expire_due(self : AndroidTvPairingManager, now_ms : Int64) -> Array[String] {
   let expired_tokens : Array[String] = []
   let kept : Array[AtvPairSession] = []
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     let s = self.sessions[i]
     if now_ms >= s.expires_at_ms {
       match s.pair_token {
@@ -726,7 +564,6 @@ pub fn AndroidTvPairingManager::expire_due(self : AndroidTvPairingManager, now_m
     } else {
       kept.push(s)
     }
-    i = i + 1
   }
   self.sessions = kept
   expired_tokens
@@ -734,58 +571,14 @@ pub fn AndroidTvPairingManager::expire_due(self : AndroidTvPairingManager, now_m
 
 pub fn AndroidTvPairingManager::close_all(self : AndroidTvPairingManager) -> Array[String] {
   let tokens : Array[String] = []
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     match self.sessions[i].pair_token {
       Some(tok) => tokens.push(tok)
       None => ()
     }
-    i = i + 1
   }
   self.sessions = []
   tokens
-}
-
-/// Merge newly paired Android TV credentials JSON over existing credentials JSON (preserving other protocol).
-pub fn merge_atv_credentials_json(existing_json : Option[String], new_json : String) -> String {
-  let merged : Array[(String, base_codec::Json)] = []
-  let new_obj = match base_codec::json_parse(new_json) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(m)) => m
-    _ => []
-  }
-  match existing_json {
-    Some(ej) => {
-      match base_codec::json_parse(ej) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(old_m)) => {
-          let mut i = 0
-          while i < old_m.length() {
-            let (k, v) = old_m[i]
-            let mut overridden = false
-            let mut j = 0
-            while j < new_obj.length() {
-              if new_obj[j].0 == k {
-                overridden = true
-                break
-              }
-              j = j + 1
-            }
-            if !overridden {
-              merged.push((k, v))
-            }
-            i = i + 1
-          }
-        }
-        _ => ()
-      }
-    }
-    None => ()
-  }
-  let mut k = 0
-  while k < new_obj.length() {
-    merged.push(new_obj[k])
-    k = k + 1
-  }
-  base_codec::json_stringify(base_codec::json_obj(merged))
 }
 
 // ── X.509 DER Builders, PEM Codec & RSA Public Key Extractor (`cert.ts`) ──
@@ -815,15 +608,13 @@ pub struct AndroidTvCandidate {
 pub fn infer_mdns_service(instance : String) -> Option[String] {
   let low = station_common::ascii_lower(instance)
   let svcs = [MDNS_SVC_REMOTE, MDNS_SVC_ADB_CONNECT, MDNS_SVC_ADB_PAIR]
-  let mut i = 0
-  while i < svcs.length() {
+  for i in 0..<svcs.length() {
     let suffix = "." + svcs[i]
     let lb = low.to_bytes()
     let sb = suffix.to_bytes()
     if lb.length() >= sb.length() && station_common::slice_bytes_str(lb, lb.length() - sb.length(), lb.length()) == suffix {
       return Some(svcs[i])
     }
-    i = i + 1
   }
   None
 }
@@ -838,12 +629,10 @@ pub fn instance_display_name(instance : String) -> String {
 }
 
 fn txt_kv_get(kvs : Array[(String, String)], key : String) -> Option[String] {
-  let mut i = 0
-  while i < kvs.length() {
+  for i in 0..<kvs.length() {
     if kvs[i].0 == key {
       return Some(kvs[i].1)
     }
-    i = i + 1
   }
   None
 }
@@ -866,8 +655,7 @@ pub fn merge_mdns_records(packets : Array[ParsedMdnsRecords]) -> Array[AndroidTv
   let a_map : Map[String, String] = Map::new()
   let srv_order : Array[String] = []
 
-  let mut p_idx = 0
-  while p_idx < packets.length() {
+  for p_idx in 0..<packets.length() {
     let pkt = packets[p_idx]
     let mut i = 0
     while i < pkt.ptrs.length() {
@@ -905,13 +693,11 @@ pub fn merge_mdns_records(packets : Array[ParsedMdnsRecords]) -> Array[AndroidTv
       a_map.set(host, ip)
       a = a + 1
     }
-    p_idx = p_idx + 1
   }
 
   let by_ip : Map[String, MergedMdnsHost] = Map::new()
   let ip_order : Array[String] = []
-  let mut s_idx = 0
-  while s_idx < srv_order.length() {
+  for s_idx in 0..<srv_order.length() {
     let inst = srv_order[s_idx]
     match srv_map.get(inst) {
       Some((host, port)) => {
@@ -990,12 +776,10 @@ pub fn merge_mdns_records(packets : Array[ParsedMdnsRecords]) -> Array[AndroidTv
       }
       None => ()
     }
-    s_idx = s_idx + 1
   }
 
   let out : Array[AndroidTvCandidate] = []
-  let mut idx = 0
-  while idx < ip_order.length() {
+  for idx in 0..<ip_order.length() {
     match by_ip.get(ip_order[idx]) {
       Some(m) => {
         let protos : Array[AndroidTvCandidateProtocol] = []
@@ -1044,7 +828,6 @@ pub fn merge_mdns_records(packets : Array[ParsedMdnsRecords]) -> Array[AndroidTv
       }
       None => ()
     }
-    idx = idx + 1
   }
   out
 }

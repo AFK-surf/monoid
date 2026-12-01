@@ -1,0 +1,408 @@
+// Production OS adapter for `station_devices::LoginsManager`:
+// - Real CLI login execution via `station_sys::proc_spawn` with scrubbed host env,
+//   browser stand-in shims under `<data>/run/login-shims` (never agent workspaces),
+//   `<data>/run/logins/<id>.opened` reading into `LoginRun::set_opened_text`,
+//   immediate `write_stdin`, `keychain_out_of_git`, cancel/timeout history recording,
+//   and non-blocking `pending_kills` with unconditional pgid `SIGKILL` before `close()`.
+
+import "host_shim"
+import "station_common"
+import "station_devices"
+import "station_sys"
+
+struct LiveLoginProc {
+  login_id : String
+  child : station_sys::ChildProcess
+  event_id : Int64
+  opened_path : String
+  mut exited : Bool
+  mut stdout_eof : Bool
+  mut stderr_eof : Bool
+  mut exit_code : Option[Int]
+  mut exit_sig : Option[String]
+}
+
+pub struct LoginsOsRuntime {
+  pub manager : station_devices::LoginsManager
+  pub now_fn : () -> Int64
+  pub data_dir : String
+  by_id : Map[String, LiveLoginProc]
+  by_event : Map[Int64, String]
+  pending_kills : Map[Int64, PendingProcKill]
+  recently_ended : Array[String]
+  mut next_event_id : Int64
+}
+
+pub fn LoginsOsRuntime::new(
+  pages : Option[station_devices::LoginPages],
+  now_fn : () -> Int64 = host_shim::now_ms,
+  start_event_id : Int64 = 17179869184L,
+  data_dir~ : String = "",
+) -> LoginsOsRuntime {
+  LoginsOsRuntime::{
+    manager: station_devices::LoginsManager::new(pages),
+    now_fn: now_fn,
+    data_dir: data_dir,
+    by_id: Map::new(),
+    by_event: Map::new(),
+    pending_kills: Map::new(),
+    recently_ended: [],
+    next_event_id: start_event_id,
+  }
+}
+
+pub fn LoginsOsRuntime::take_ended(self : LoginsOsRuntime) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<self.recently_ended.length() {
+    out.push(self.recently_ended[i])
+  }
+  self.recently_ended.clear()
+  out
+}
+
+pub fn LoginsOsRuntime::live_count(self : LoginsOsRuntime) -> Int {
+  self.by_id.length()
+}
+
+pub fn LoginsOsRuntime::pending_kill_count(self : LoginsOsRuntime) -> Int {
+  self.pending_kills.length()
+}
+
+pub fn LoginsOsRuntime::sync_opened(self : LoginsOsRuntime, login_id : String) -> Unit {
+  match (self.by_id.get(login_id), self.manager.get_run(login_id)) {
+    (Some(proc), Some(run)) if proc.opened_path.length() > 0 && run.active() => {
+      match station_sys::read_file_strict(proc.opened_path) {
+        Ok(raw) if raw.length() > 0 => run.set_opened_text(raw.to_string())
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+}
+
+pub fn LoginsOsRuntime::start_login_words(
+  self : LoginsOsRuntime,
+  command_words : Array[String],
+  starter : station_devices::LoginStarter,
+  cwd : String,
+  env_pairs : Array[(String, String)],
+  now_ms : Int64,
+  by_code_words : Option[Array[String]] = None,
+  paste_on_open : Bool = false,
+) -> Result[station_devices::LoginView, String] {
+  let view = match self.manager.start_words(command_words, starter, by_code_words, paste_on_open, now_ms) {
+    Ok(v) => v
+    Err(r) => return Err("login start refused (" + r.status.to_string() + "): " + r.message)
+  }
+  self.spawn_for_login_view(view, cwd, env_pairs, now_ms)
+}
+
+fn LoginsOsRuntime::spawn_for_login_view(
+  self : LoginsOsRuntime,
+  view : station_devices::LoginView,
+  cwd : String,
+  env_pairs : Array[(String, String)],
+  now_ms : Int64,
+) -> Result[station_devices::LoginView, String] {
+  if self.by_id.contains(view.id) {
+    return Ok(view)
+  }
+  if view.command.length() == 0 {
+    return Err("empty login command")
+  }
+  let program = view.command[0]
+  let args : Array[String] = []
+  for i in 1..<view.command.length() {
+    args.push(view.command[i])
+  }
+  // Browser shims and `.opened` MUST live under `<data>/run/...`, never inside an agent workspace.
+  let shims_root = if self.data_dir.length() > 0 { self.data_dir } else { cwd }
+  let is_win = station_sys::os_name() == "win32" || shims_root.contains("\\")
+  let sep = if is_win { "\\" } else { "/" }
+  let run_dir = shims_root + sep + "run"
+  let shims_dir = run_dir + sep + "login-shims"
+  let logins_dir = run_dir + sep + "logins"
+  let _ = station_sys::mkdir_mode(run_dir, mode=448)
+  let _ = station_sys::mkdir_mode(shims_dir, mode=448)
+  let _ = station_sys::mkdir_mode(logins_dir, mode=448)
+  let browser_shim = shims_dir + sep + (if is_win { "browser.cmd" } else { "browser" })
+  if !is_win {
+    let shim_sh = "#!/bin/sh\n[ -n \"$STILLFAIL_LOGIN_OPENED\" ] || exit 0\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$STILLFAIL_LOGIN_OPENED\"; done\nexit 0\n".to_bytes()
+    let osa_sh = "#!/bin/sh\n[ -n \"$STILLFAIL_LOGIN_OPENED\" ] || exit 0\nprintf '%s\\n' \"$*\" >> \"$STILLFAIL_LOGIN_OPENED\"\n[ -t 0 ] || cat >> \"$STILLFAIL_LOGIN_OPENED\"\nexit 0\n".to_bytes()
+    let _ = station_sys::write_file_atomic(browser_shim, shim_sh, mode=493)
+    let _ = station_sys::write_file_atomic(shims_dir + sep + "open", shim_sh, mode=493)
+    let _ = station_sys::write_file_atomic(shims_dir + sep + "xdg-open", shim_sh, mode=493)
+    let _ = station_sys::write_file_atomic(shims_dir + sep + "osascript", osa_sh, mode=493)
+  }
+  let opened_path = logins_dir + sep + view.id + ".opened"
+  let merged : Array[(String, String)] = []
+  let raw_all = station_sys::env_all()
+  let path_sep = if is_win { ";" } else { ":" }
+  let mut has_path = false
+  let mut home_dir = ""
+  for i in 0..<raw_all.length() {
+    let eq = raw_all[i].index_of("=")
+    if eq <= 0 {
+      continue
+    }
+    let k = station_common::slice_bytes_str(raw_all[i].to_bytes(), 0, eq)
+    let v = station_common::slice_bytes_str(raw_all[i].to_bytes(), eq + 1, raw_all[i].to_bytes().length())
+    if k == "HOME" || (is_win && k == "USERPROFILE" && home_dir.length() == 0) {
+      home_dir = v
+    }
+    if k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" || k == "CLAUDE_CONFIG_DIR" || k == "CODEX_HOME"
+    || k == "STILLFAIL_MESH_NATIVE" || k == "STILLFAIL_RUNNER" || k == "SSH_CONNECTION" || k == "SSH_CLIENT" || k == "SSH_TTY" {
+      continue
+    }
+    if k == "PATH" {
+      has_path = true
+      merged.push(("PATH", if is_win { v } else { shims_dir + path_sep + v }))
+    } else if k != "BROWSER" && k != "GH_BROWSER" && k != "STILLFAIL_LOGIN_OPENED"
+    && k != "TERM" && k != "COLUMNS" && k != "LINES" {
+      merged.push((k, v))
+    }
+  }
+  if !has_path && !is_win {
+    merged.push(("PATH", shims_dir))
+  }
+  merged.push(("TERM", "xterm-256color"))
+  merged.push(("COLUMNS", "1000"))
+  merged.push(("LINES", "40"))
+  if !is_win {
+    merged.push(("BROWSER", browser_shim))
+    merged.push(("GH_BROWSER", browser_shim))
+  }
+  merged.push(("STILLFAIL_LOGIN_OPENED", opened_path))
+  for i in 0..<env_pairs.length() {
+    merged.push(env_pairs[i])
+  }
+  let clean_env = dev_encode_env(station_devices::keychain_out_of_git(merged))
+  let spawn_cwd = if home_dir.length() > 0 { home_dir } else { cwd }
+  let ev_id = self.next_event_id
+  self.next_event_id = self.next_event_id + 1L
+  let opts = station_sys::SpawnOptions::{
+    program: program,
+    args: args,
+    env: if clean_env.length() > 0 { Some(clean_env) } else { None },
+    cwd: spawn_cwd,
+    new_pgid: true,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }
+  let child = match station_sys::proc_spawn(ev_id, opts) {
+    Ok(c) => c
+    Err(e) => {
+      let _ = self.manager.finish_exit(view.id, Some(-1), None, now_ms)
+      self.recently_ended.push(view.id)
+      return Err("spawn login command failed: " + e)
+    }
+  }
+  self.by_id.set(
+    view.id,
+    LiveLoginProc::{
+      login_id: view.id,
+      child: child,
+      event_id: ev_id,
+      opened_path: opened_path,
+      exited: false,
+      stdout_eof: false,
+      stderr_eof: false,
+      exit_code: None,
+      exit_sig: None,
+    },
+  )
+  self.by_event.set(ev_id, view.id)
+  Ok(view)
+}
+
+pub fn LoginsOsRuntime::send_input(
+  self : LoginsOsRuntime,
+  login_id : String,
+  text : Option[String],
+  key : Option[station_devices::LoginKey],
+) -> Result[Int, String] {
+  match self.manager.input(login_id, text, key) {
+    Ok(_) => ()
+    Err(r) => return Err("login input refused: " + r.message)
+  }
+  Ok(self.flush_writes(login_id))
+}
+
+pub fn LoginsOsRuntime::flush_writes(self : LoginsOsRuntime, login_id : String) -> Int {
+  let run = match self.manager.get_run(login_id) {
+    Some(r) => r
+    None => return 0
+  }
+  let proc = match self.by_id.get(login_id) {
+    Some(p) => p
+    None => return 0
+  }
+  if proc.exited {
+    return 0
+  }
+  let writes = run.take_writes()
+  let mut sent = 0
+  for i in 0..<writes.length() {
+    if proc.child.write_stdin(writes[i].to_bytes()) {
+      sent = sent + 1
+    }
+  }
+  sent
+}
+
+pub fn LoginsOsRuntime::handle_sys_event(
+  self : LoginsOsRuntime,
+  event_id : Int64,
+  ev : station_sys::SysEvent,
+  now_ms : Int64,
+) -> Bool {
+  match self.pending_kills.get(event_id) {
+    Some(pk) => {
+      match ev {
+        station_sys::SysEvent::ProcExit(_) => {
+          self.pending_kills.remove(event_id)
+          pk.pgid_killed = dev_force_kill_proc_explicit_and_close(pk.child, pk.pgid_killed)
+        }
+        _ => ()
+      }
+      return true
+    }
+    None => ()
+  }
+  let login_id = match self.by_event.get(event_id) {
+    Some(id) => id
+    None => return false
+  }
+  let proc = match self.by_id.get(login_id) {
+    Some(p) => p
+    None => return true
+  }
+  let run = match self.manager.get_run(login_id) {
+    Some(r) => r
+    None => return true
+  }
+  match ev {
+    station_sys::SysEvent::ProcStdout(bytes) => {
+      run.output(dev_bytes_to_str(bytes))
+      let _ = self.flush_writes(login_id)
+    }
+    station_sys::SysEvent::ProcStderr(bytes) => {
+      run.output(dev_bytes_to_str(bytes))
+      let _ = self.flush_writes(login_id)
+    }
+    station_sys::SysEvent::ProcStdoutEof => {
+      proc.stdout_eof = true
+    }
+    station_sys::SysEvent::ProcStderrEof => {
+      proc.stderr_eof = true
+    }
+    station_sys::SysEvent::ProcExit(status) => {
+      proc.exited = true
+      proc.exit_sig = if status.signal != 0 { Some(status.signal_name) } else { None }
+      proc.exit_code = if status.signal == 0 { Some(status.code) } else { None }
+    }
+    _ => ()
+  }
+  if proc.exited && proc.stdout_eof && proc.stderr_eof {
+    self.sync_opened(login_id)
+    let _ = run.on_settled(None)
+    let _ = self.manager.finish_exit(login_id, proc.exit_code, proc.exit_sig, now_ms)
+    self.recently_ended.push(login_id)
+    let _ = proc.child.close()
+    self.by_event.remove(event_id)
+    self.by_id.remove(login_id)
+  }
+  true
+}
+
+/// Purely non-blocking login cancel (zero `host_shim::wait`).
+pub fn LoginsOsRuntime::cancel_login(
+  self : LoginsOsRuntime,
+  login_id : String,
+  by : Option[station_devices::LoginPerson],
+  now_ms : Int64,
+  grace_ms : Int64 = DEVICES_STOP_GRACE_MS,
+) -> Result[station_devices::LoginView, String] {
+  let view = match self.manager.cancel(login_id, by, now_ms) {
+    Ok(v) => v
+    Err(r) => return Err("cancel login refused: " + r.message)
+  }
+  self.recently_ended.push(login_id)
+  match self.by_id.get(login_id) {
+    Some(p) => {
+      self.by_id.remove(login_id)
+      self.by_event.remove(p.event_id)
+      let _ = p.child.kill(station_sys::SIG_TERM, true)
+      if p.exited || grace_ms <= 0L {
+        let _ = dev_force_kill_proc_explicit_and_close(p.child, false)
+      } else {
+        self.pending_kills.set(
+          p.event_id,
+          PendingProcKill::{
+            child: p.child,
+            event_id: p.event_id,
+            deadline_ms: (self.now_fn)() + grace_ms,
+            pgid_killed: false,
+          },
+        )
+      }
+    }
+    None => ()
+  }
+  Ok(view)
+}
+
+pub fn LoginsOsRuntime::tick(self : LoginsOsRuntime, now_ms : Int64) -> Array[String] {
+  dev_tick_pending_kills(self.pending_kills, now_ms)
+  let expired : Array[String] = []
+  let ids = self.by_id.keys()
+  for i in 0..<ids.length() {
+    let lid = ids[i]
+    self.sync_opened(lid)
+    match self.manager.get_run(lid) {
+      Some(run) if run.active() && now_ms >= run.expires_at => {
+        let _ = self.manager.finish_timeout(lid, now_ms)
+        self.recently_ended.push(lid)
+        match self.by_id.get(lid) {
+          Some(p) => {
+            self.by_id.remove(lid)
+            self.by_event.remove(p.event_id)
+            let _ = p.child.kill(station_sys::SIG_TERM, true)
+            let _ = dev_force_kill_proc_explicit_and_close(p.child, false)
+          }
+          None => ()
+        }
+        expired.push(lid)
+      }
+      _ => ()
+    }
+  }
+  expired
+}
+
+pub fn LoginsOsRuntime::stop_all(
+  self : LoginsOsRuntime,
+  now_ms : Int64,
+  grace_ms : Int64 = DEVICES_STOP_GRACE_MS,
+) -> Unit {
+  let ids = self.by_id.keys()
+  for i in 0..<ids.length() {
+    let _ = self.cancel_login(ids[i], None, now_ms, grace_ms=grace_ms)
+  }
+}
+
+pub fn LoginsOsRuntime::drain_kills_with_hub(
+  self : LoginsOsRuntime,
+  hub : EdgeMuxHub,
+  max_ms : Int64 = 1000L,
+) -> Int {
+  dev_drain_pending_kills(
+    self.pending_kills,
+    self.now_fn,
+    hub,
+    fn() -> Unit { let _ = self.tick((self.now_fn)()) },
+    max_ms,
+  )
+}

@@ -20,7 +20,7 @@ import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
 import { agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
-import { type KiroMethod, kiroAccountFile, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
+import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel } from "../agents/runtime.ts";
 import type { Clock } from "effect";
 import { createHash, randomBytes } from "node:crypto";
@@ -36,8 +36,8 @@ import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import { allowedIn, hubConfig, type HubConfig, type Profile } from "../sessions/config.ts";
-import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel } from "../sessions/decision.ts";
+import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
+import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import type { Store } from "../store/store.ts";
 import { hashPaceV2, paceView, paceViewV2, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
@@ -772,7 +772,7 @@ export class Accounts {
       const existing: Json | undefined = list.find((p) => p?.id === id);
       const machine = existing?.machine === true;
       // One on the machine's login is the machine's: only which of its models are used, and how it runs, are chosen.
-      const get = (key: string): unknown => (machine && !["model", "models", "backgroundOnMessage", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota"].includes(key) ? undefined : given[key]);
+      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "backgroundOnMessage", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota"].includes(key) ? undefined : given[key]);
       // env: a string sets the value; null removes the key; an omitted key keeps it (so masked secrets survive edits).
       const env: Record<string, string> = isObject(existing?.env) ? { ...existing.env } : {};
       const givenEnv = get("env");
@@ -822,11 +822,31 @@ export class Accounts {
       if (models !== undefined && models.length === 0) models = undefined;
       // One model named by hand (a provider that does not list its models): added to those enabled.
       const added = get("addModel");
-      if (typeof added === "string" && added.trim() !== "") {
-        const one = added.trim();
+      const addedOne = typeof added === "string" && added.trim() !== "" ? [...added.trim()].slice(0, 200).join("") : undefined;
+      if (addedOne !== undefined) {
         models ??= [];
-        if (!models.includes(one)) models.push([...one].slice(0, 200).join(""));
+        if (!models.includes(addedOne)) models.push(addedOne);
       }
+      const givenDisabled = get("disabledModels");
+      let disabledModels: string[] | undefined;
+      if (givenDisabled === null) {
+        disabledModels = undefined;
+      } else if (Array.isArray(givenDisabled)) {
+        if (!givenDisabled.every((m) => typeof m === "string")) throw new Refusal(400, "disabledModels must be an array of strings");
+        const seen = new Set<string>();
+        disabledModels = givenDisabled
+          .map((m) => m.trim())
+          .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
+          .slice(0, 200);
+      } else if (givenDisabled !== undefined) {
+        throw new Refusal(400, "disabledModels must be an array of strings");
+      } else if (Array.isArray(existing?.disabledModels)) {
+        disabledModels = [...existing.disabledModels];
+      }
+      if (addedOne !== undefined && disabledModels !== undefined) {
+        disabledModels = disabledModels.filter((m) => !sameModel(m, addedOne));
+      }
+      if (disabledModels !== undefined && disabledModels.length === 0) disabledModels = undefined;
       const givenFast = get("fast");
       let fast: boolean | undefined;
       if (typeof givenFast === "boolean") fast = givenFast;
@@ -895,6 +915,7 @@ export class Accounts {
       next.env = env;
       if (model !== undefined) next.model = model;
       if (models !== undefined) next.models = models;
+      if (disabledModels !== undefined) next.disabledModels = disabledModels;
       if (machine) next.machine = true;
       // Shared with other stations: still (share/index.ts keeps this).
       if (isObject(existing?.share)) next.share = existing.share;
@@ -963,11 +984,16 @@ export class Accounts {
   /// sessions go on on another profile of their runtime, or stop when there is none.
   async deleteProfile(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
     this.own(id, lang);
+    const gone = this.profile(id);
     await this.save(viewer, `delete profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
       if (!list.some((p) => p?.id === id)) throw new Error(`unknown profile ${id}`);
       raw.profiles = list.filter((p) => p?.id !== id);
     });
+    if (gone?.runtime === "kiro") {
+      const home = joinPath(this.deps.data, gone.home);
+      void rm(kiroMacSessionHome(this.deps.data, home), { recursive: true, force: true }).catch(() => {});
+    }
     this.deps.store.forgetProfileHours(id);
     this.#applyQuotaMutation({ kind: "delete", profile: id });
     this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a deleted profile failed", { profile: id, error: (error as Error).message }));
@@ -1643,6 +1669,14 @@ export class Accounts {
   /// now lists other models among those a discovery tries (`sameModelList`). Each probe is a billed completion on the profile's own key (up to 8
   /// models), and checks run on every start, catalog change and recheck: probing on each billed an idle key every day
   /// (beta updates restart a station some 50 times a day).
+  /// Whether profile `id` has (or can have) a decision capability that needs re-probing when `disabledModels` changes.
+  hasDecisionCapability(id: string): boolean {
+    const state = this.checks.get(id)?.decision?.state;
+    if (state !== undefined && state !== "unsupported") return true;
+    const p = this.profiles().find((x) => x.id === id);
+    return p !== undefined && supportsDecision(p);
+  }
+
   private async decisionOf(profile: Profile, check: ProfileCheck, rediscover: boolean): Promise<Capability> {
     const before = this.checks.get(profile.id);
     const kept = before?.decision;
@@ -2859,8 +2893,10 @@ export class Accounts {
           login: (kind === "opencode-go" || kimiSignedIn(p)) && a.login === true,
         },
         home: p.home, homeExists: says.exists, model: p.model ?? null,
-        // What it runs, and of those what config.json names (by hand where its provider lists none: those can be taken off).
+        // What it runs, and of those what config.json names (by hand where its provider lists none: those can be taken off),
+        // plus any models explicitly disabled on this profile.
         models: p.models, named: p.named,
+        ...(p.disabledModels && p.disabledModels.length > 0 ? { disabledModels: p.disabledModels } : {}),
         env,
         // Connects whose sessions can run on it: of its runtime, and its models have theirs.
         usedBy: p.enabled === false ? [] : config.connects.filter((c) => p.runtimes.includes(c.bind.runtime) && serves(p, c.bind.model)).map((c) => c.id),

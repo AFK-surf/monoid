@@ -1,3 +1,4 @@
+import "station_common"
 // Mesh network interfaces and the SQLite mesh directory store for `run_whole_daemon`
 // (`whole_daemon.pion`).
 
@@ -16,26 +17,11 @@ pub fn parse_network_interfaces_for_mesh(raw_json : String) -> Array[station_mes
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
         let it = items[i]
-        let name = match base_codec::json_get(it, "name") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let family = match base_codec::json_get(it, "family") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let address = match base_codec::json_get(it, "address") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let netmask = match base_codec::json_get(it, "netmask") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let internal = match base_codec::json_get(it, "internal") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
+        let name = station_common::json_str_field(it, "name").unwrap_or("")
+        let family = station_common::json_str_field(it, "family").unwrap_or("")
+        let address = station_common::json_str_field(it, "address").unwrap_or("")
+        let netmask = station_common::json_str_field(it, "netmask").unwrap_or("")
+        let internal = station_common::json_bool_field(it, "internal").unwrap_or(false)
         if name.length() > 0 && address.length() > 0 {
           out.push(station_mesh::NetIfaceAddr::{
             name: name,
@@ -178,7 +164,7 @@ pub fn mesh_directory_store_sql(db : sql_db::Db) -> MeshDirectoryStore {
             let rec_body = row_str_col(rr, "body")
             let rec_sig = row_str_col(rr, "signature")
             let rec_revoked = match base_codec::json_parse(rec_body) {
-              Ok(parsed_rec) => json_int_field(parsed_rec, "revoked") != 0
+              Ok(parsed_rec) => station_common::json_int_field(parsed_rec, "revoked").unwrap_or(0) != 0
               Err(_) => return Err("invalid stored relay record")
             }
             // Retry reuses generation ONLY when both tables already persist the exact same revocation.
@@ -215,10 +201,7 @@ pub fn mesh_directory_store_sql(db : sql_db::Db) -> MeshDirectoryStore {
             made_by: row_str_col(row, "made_by"),
             revoked: 1,
           }
-          let signed = match sign_fn(reg) {
-            Ok(s) => s
-            Err(e) => return Err(e)
-          }
+          let signed = sign_fn(reg)?
           let updated = match tx.run(
             "UPDATE mesh_relay_registrations SET revoked = 1, generation = ?1 WHERE scope = ?2 AND node = ?3 AND issuer = ?4",
             [

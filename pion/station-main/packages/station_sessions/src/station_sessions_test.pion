@@ -34,7 +34,7 @@ fn opt_eq_dims(a : Option[(Int, Int)], b : Option[(Int, Int)]) -> Bool {
 
 test "actor serial queue, idle->prompt, running->steer, starting->queue" {
   let a = SessionActor::new("s-1", "claude")
-  expect(!a.is_busy(), "starts idle")
+  expect(!a.is_active(), "starts idle")
 
   // Idle -> StartPrompt
   let r1 = a.submit_input("hello")
@@ -42,7 +42,7 @@ test "actor serial queue, idle->prompt, running->steer, starting->queue" {
     InputRoute::StartPrompt => ()
     _ => panic("expected StartPrompt when idle")
   }
-  expect(a.is_busy(), "running is busy")
+  expect(a.is_active(), "running is busy")
 
   // Running -> Steer
   let r2 = a.submit_input("wait, change plan")
@@ -546,6 +546,50 @@ test "model_unsupported: retryable classification and bounded non-looping fallba
     pick_model_unsupported_fallback(["p1", "p2"], "p1", many, false) == None,
     "enforces hard MODEL_UNSUPPORTED_TRIED_MOST cap",
   )
+}
+
+test "resolve_profile_models: disabledModels filters models per profile and clears disabled default" {
+  let p_json = tier_check(
+    "{\"models\":[\"claude-opus-5-5\"],\"disabledModels\":[\"claude-sonnet-5\",\"anthropic/claude-haiku-4-5\",\"stale-gone\"]}",
+  )
+  let r = resolve_profile_models(
+    true,
+    p_json,
+    Some("claude-sonnet-5"),
+    ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-4-5"],
+    ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-4-5"],
+  )
+  expect(tier_join(r.models) == tier_join(["claude-opus-5-5"]), "only enabled models run")
+  expect(tier_join(r.disabled_models) == tier_join(["claude-sonnet-5", "claude-haiku-4-5"]), "active disabled models use offered spelling and drop stale")
+  expect(r.model == None, "disabled default model is cleared")
+  let unchecked = resolve_profile_models(false, tier_check("{\"disabledModels\":[\"gpt-6\"]}"), Some("gpt-6"), [], [])
+  expect(tier_join(unchecked.disabled_models) == tier_join(["gpt-6"]), "unchecked profile preserves disabledModels")
+  expect(unchecked.model == None, "unchecked disabled default is cleared")
+  let cleaned = clean_model_json_list([base_codec::json_str(" a "), base_codec::json_str("a"), base_codec::json_str("")])
+  match cleaned {
+    Some(xs) => expect(xs.length() == 1, "clean_model_json_list trims and deduplicates")
+    None => expect(false, "expected Some")
+  }
+  expect(clean_model_json_list([base_codec::json_int(1)]) is None, "non-string rejected")
+  // Devin Fusion in allowed (not in check.models/listed) and agy variant not in listed are kept in disabled_models.
+  let dv = resolve_profile_models(
+    true,
+    tier_check("{\"runtime\":\"devin\",\"disabledModels\":[\"fusion-gpt-6-sol-sidekick-swe-2-medium\"]}"),
+    None,
+    ["gpt-6-sol"],
+    ["gpt-6-sol", "fusion-gpt-6-sol-sidekick-swe-2-medium"],
+  )
+  expect(tier_join(dv.disabled_models) == tier_join(["fusion-gpt-6-sol-sidekick-swe-2-medium"]), "devin fusion disabledModel kept via allowed")
+  expect(tier_join(dv.models) == tier_join(["gpt-6-sol"]), "devin lead stays enabled")
+  let ag = resolve_profile_models(
+    true,
+    tier_check("{\"runtime\":\"agy\",\"disabledModels\":[\"gemini-4-pro-high\"]}"),
+    None,
+    ["gemini-4-pro-low"],
+    ["gemini-4-pro-low"],
+  )
+  expect(tier_join(ag.disabled_models) == tier_join(["gemini-4-pro-high"]), "agy effort tier variant kept when sibling listed")
+  expect(tier_join(ag.models) == tier_join(["gemini-4-pro-low"]), "agy sibling stays enabled")
 }
 
 test "shared_repo_config_pairs disables auto maintenance and repack reachability bitmaps" {

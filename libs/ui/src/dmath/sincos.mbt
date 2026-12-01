@@ -13,15 +13,18 @@
 // limitations under the License.
 
 ///|
+// kept across runs: scratch pair written and read within a single sin/cos/tan reduction
+let sincos_y : Array[Double] = [0.0, 0.0]
+
+///|
 pub fn sin(x : Double) -> Double {
   if x.is_inf() || x.is_nan() {
     return @double.not_a_number
   }
-  let y = [0.0, 0.0]
-  let z = 0.0
   if x.abs() <= PI_OVER_4 {
-    return __kernel_sin(x, z, 0)
+    return __kernel_sin(x, 0.0, 0)
   } else {
+    let y = sincos_y
     let n = rem_pio2(x, y)
     match n & 3 {
       0 => __kernel_sin(y[0], y[1], 1)
@@ -37,11 +40,10 @@ pub fn cos(x : Double) -> Double {
   if x.is_inf() || x.is_nan() {
     return @double.not_a_number
   }
-  let y = [0.0, 0.0]
-  let z = 0.0
   if x.abs() <= PI_OVER_4 {
-    return __kernel_cos(x, z)
+    return __kernel_cos(x, 0.0)
   } else {
+    let y = sincos_y
     let n = rem_pio2(x, y)
     match n & 3 {
       0 => __kernel_cos(y[0], y[1])

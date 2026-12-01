@@ -365,7 +365,7 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
     unarchive_session: fn(_k : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
     update_session_field: fn(_k : String, _col : String, _v : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
     archive_thread: fn(_tid : Int64, _arch : Bool, _now : Int64) -> Result[Unit, station_api::ApiError] { Ok(()) },
-    set_thread_title: fn(_tid : Int64, _title : String) -> Unit { () },
+    set_thread_title: fn(_tid : Int64, _title : String) -> Result[Bool, station_api::ApiError] { Ok(true) },
     read_adopted_output: fn(_key : String) -> Array[String] { [] },
     get_stars: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
       match stars_mem.get(ws + "|" + sub) {
@@ -1394,7 +1394,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
   let agents = WholeAgents::new_with_deps(agents_cfg, job_fs, job_backend, rng)
   let eff_cfg_fs = match config_fs {
     Some(f) => f
-    None => station_ops::MemFs::new().ops()
+    None => MemFs::new().ops()
   }
   let (cfg_opt, cfg_err) = match station_ops::ConfigFile::open(eff_cfg_fs, config.data_dir, sep="/") {
     Ok(c) => {
@@ -1437,7 +1437,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
   )
   let screens = station_screens::ScreenHub::new()
   let events = station_api::EventsHub::new(config.station_id, station_api::EventKeeps::default())
-  let api_host_stub = station_api::ApiHost::stub()
+  let api_host_stub = test_api_host_stub()
   let di_overview_fn = fn(
     viewer : station_api::Viewer,
     lang : station_api::Lang,
@@ -1507,7 +1507,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
     thumb_port,
     screens,
     events,
-    station_api::SeenStore::empty(),
+    test_seen_store_empty(),
     di_host,
   )
   agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
@@ -1710,8 +1710,8 @@ fn test_viewer_ro(email : String, workspace : String) -> station_api::Viewer {
 
 fn test_profile_minimal(id : String, runtime : String, label : String, status : String, models : Array[String]) -> station_api::ProfileOverviewInput {
   station_api::ProfileOverviewInput::{
-    id: id, runtime: runtime, label: label, status: status, models: models,
-    api_key: None, refresh_token: None, quota: None, login: None,
+    id: id, runtime: runtime, label: label, status: status, models: models, named: [], disabled_models: [],
+    api_key: None, refresh_token: None, quota: None, check: None, login: None,
     runtimes: if runtime.length() > 0 { [runtime] } else { [] },
     access_kind: "subscription", access_provider: None, access_endpoint: None, access_protocol: None,
     access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, login_command: "",
@@ -1737,5 +1737,75 @@ fn test_feishu_is_reading(st : station_connects::FeishuThreadsState, connect : S
       }
       false
     }
+  }
+}
+
+// Test-only helper moved out of `whole_store.pion`.
+
+fn WholeStore::close_pre_handover(self : WholeStore) -> Unit {
+  self.store = None
+  self.phase = StorePhase::Closed
+}
+
+// Test-only station_api stubs moved out of production `station_api/src/{routes,request,seen}.pion`.
+
+fn test_api_host_stub() -> station_api::ApiHost {
+  station_api::ApiHost::{
+    read_op: fn(op : String, _r : station_api::ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("op", base_codec::json_str(op)), ("args", args)]))
+    },
+    read_later: fn(_op : String, _r : station_api::ApiRequest, _args : base_codec::Json) -> Option[station_api::RouteResult] { None },
+    call: fn(op : String, _r : station_api::ApiRequest, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      let p_arr : Array[base_codec::Json] = []
+      let mut i = 0
+      while i < params.length() {
+        p_arr.push(base_codec::json_str(params[i]))
+        i = i + 1
+      }
+      Ok(base_codec::json_obj([
+        ("op", base_codec::json_str(op)),
+        ("params", base_codec::json_arr(p_arr)),
+        ("body", body),
+      ]))
+    },
+    overview: fn(viewer : station_api::Viewer, lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(station_api::build_overview(station_api::OverviewInput::minimal(), viewer, lang))
+    },
+    host_sample: fn(_lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("hostname", base_codec::json_str("station"))]))
+    },
+    search: fn(_q : String, _asker : station_api::SearchAsker, _kinds : Array[String], _limit : Int, _offset : Int, _archived : Bool) -> Result[station_api::SearchResult, station_api::ApiError] {
+      Ok(station_api::SearchResult::{ groups: [], building: false })
+    },
+    events: None,
+    usage_reading_all: fn() -> Bool { false },
+    session_exists: fn(_k : String) -> Bool { true },
+    held_sessions: fn() -> Array[String] { [] },
+    dev_enabled: false,
+  }
+}
+
+fn test_viewer_member(email : String, workspace : String) -> station_api::Viewer {
+  station_api::Viewer::{
+    email: email,
+    sub: email,
+    name: email,
+    workspace: workspace,
+    home: true,
+    role: "member",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn test_seen_store_empty() -> station_api::SeenStore {
+  station_api::SeenStore::{
+    session_exists: fn(_k : String) -> Bool { false },
+    session_ws: fn(_k : String) -> Option[Option[String]] { None },
+    thread_exists: fn(_id : Int) -> Bool { false },
+    thread_sessions: fn(_id : Int) -> Array[String] { [] },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
   }
 }

@@ -250,7 +250,9 @@ fn screen_stage_node(p : @view.View, pg : ScreenPage, pair? : () -> Bool = fn() 
     st.by_room(fn(held, room) {
       held.box(fn(stage) {
         stage.height(By(fn() { room.height() })) |> ignore
-        u.stage_node = Some(stage)
+        if !pg.handed_to_window() {
+          u.stage_node = Some(stage)
+        }
         screen_stage_room(stage, pg, room, size, over)
         screen_stage_gestures(stage, pg)
         screen_stage_picture(stage, pg, size, over)
@@ -292,6 +294,8 @@ fn screen_stage_room(
       (room.width(), room.height().unwrap_or(0.0), sz, over(), cased.map(fn(k) { k.around() }), debug_room(u, sz, cased))
     },
     fn(now) {
+      // Once handed off to a standalone window, a departing stage must not overwrite the standalone window's zoom/box.
+      guard !pg.handed_to_window() else { return }
       let (bw, bh, sz, over, around, (room_w, room_h)) = now
       // A tab can have no room for one layout as it is switched. Keep its last view until it has room again.
       guard bw > 0.0 && bh > 0.0 && bw > room_w && bh > room_h else { return }
@@ -337,6 +341,7 @@ fn screen_stage_room(
       (u.in_sight_at(at), u.shown_at(at))
     },
     fn(now) {
+      guard !pg.handed_to_window() else { return }
       let (part, shown) = now
       let scale = stage.pixel_scale()
       let (w, h) = match part {
@@ -369,8 +374,21 @@ fn screen_stage_picture(stage : @view.View, pg : ScreenPage, size : () -> (Int, 
   stage.show(at_once=true, showing, fn(f) {
     f.over(Is(true)) |> ignore
     // the picture, as far in as the zoom has it as each frame is drawn
+    let last_rect : Ref[SRect?] = Ref(None)
     f.box(fn(pic) {
-      let shown = fn() { u.picture_on(pic) }
+      let shown = fn() {
+        if pg.handed_to_window() {
+          match last_rect.val {
+            Some(r) => return r
+            None => ()
+          }
+        }
+        let r = u.picture_on(pic)
+        if !pg.handed_to_window() {
+          last_rect.val = Some(r)
+        }
+        r
+      }
       pic
       .over(Is(true))
       .offset(By(fn() {

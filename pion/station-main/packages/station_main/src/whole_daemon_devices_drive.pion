@@ -9,6 +9,7 @@ import "sql_db"
 import "station_api"
 import "station_devices"
 import "station_http"
+import "station_rig"
 import "station_screens"
 import "station_sys"
 import "station_whole"
@@ -93,10 +94,7 @@ fn lookup_registered_device_sql(
                 }
                 _ => None
               }
-              let paired = match base_codec::json_get(j, "paired") {
-                Some(base_codec::Json::Bool(b)) => Some(b)
-                _ => None
-              }
+              let paired = station_common::json_bool_field(j, "paired")
               let owner_sub = match base_codec::json_get(j, "ownerSub") {
                 Some(base_codec::Json::Str(s)) => s
                 _ => match base_codec::json_get(j, "owner") {
@@ -284,12 +282,7 @@ fn handle_device_tunnel(
 }
 
 fn str_in_arr(arr : Array[String], target : String) -> Bool {
-  for i in 0..<arr.length() {
-    if arr[i] == target {
-      return true
-    }
-  }
-  false
+  station_common::str_array_contains(arr, target)
 }
 
 fn req_header_ci(headers : Array[http1::Header], name : String) -> Option[String] {
@@ -485,5 +478,221 @@ fn resolve_drive_root_for_ws(
       Err("drive root not authorized for workspace " + ws)
     }
     None => Ok(allowed[0])
+  }
+}
+
+fn rig_handle_device_tunnel(
+  proxy : RigPeerHttpProxy,
+  io : ProxyIo,
+  rig : station_rig::Rig,
+  own_ports : Map[Int, Bool],
+  pstream : ProxyStreamState,
+  ws : String,
+  session : String,
+  dev_id : String,
+  is_probe : Bool,
+  carry : Bytes,
+) -> Unit {
+  let sid = pstream.sid
+  pstream.ws = Some(ws)
+  pstream.device_scope = Some((session, dev_id))
+  if rig.grants.held() {
+    rig_proxy_send_refusal_io(io, sid, 503, "the rig is stopping")
+    pstream.mode = ProxyStreamMode::Done
+    return
+  }
+  if !rig.devices_enabled {
+    rig_proxy_send_refusal_io(io, sid, 404, "device tunneling is not available on this rig")
+    pstream.mode = ProxyStreamMode::Done
+    return
+  }
+  if rig.is_frozen(ws, Some(pstream.remote_id), Some(session), Some(dev_id)) {
+    rig_proxy_send_refusal_io(io, sid, 403, "that machine refused: access is frozen on this rig")
+    pstream.mode = ProxyStreamMode::Done
+    return
+  }
+  match rig.grants.device_refusal_detail(ws, pstream.remote_id, session, dev_id, !is_probe) {
+    Some(r) => {
+      let status = match r.code {
+        station_rig::RefusalCode::Held => 503
+        station_rig::RefusalCode::NoDevice => 404
+        _ => 403
+      }
+      let msg = match r.code {
+        station_rig::RefusalCode::Held => r.message
+        _ => "that machine refused: " + r.message
+      }
+      rig_proxy_send_refusal_io(io, sid, status, msg)
+      pstream.mode = ProxyStreamMode::Done
+      return
+    }
+    None => ()
+  }
+  let mut dev_opt : Option[station_rig::Device] = None
+  match rig.grants.view(ws) {
+    Some(v) => {
+      for i in 0..<v.devices.length() {
+        if v.devices[i].device.id == dev_id {
+          dev_opt = Some(v.devices[i].device)
+          break
+        }
+      }
+    }
+    None => ()
+  }
+  let dev = match dev_opt {
+    Some(d) => d
+    None => {
+      rig_proxy_send_refusal_io(io, sid, 404, "that machine refused: no such device on this rig")
+      pstream.mode = ProxyStreamMode::Done
+      return
+    }
+  }
+  let (dial_ip, dial_port) : (String, Int) = match dev.kind {
+    station_rig::DeviceKind::Tcp => {
+      let hp = match station_devices::host_port(dev.target) {
+        Some(p) => p
+        None => {
+          rig_proxy_send_refusal_io(io, sid, 502, "the device could not be reached there: invalid target " + dev.target)
+          pstream.mode = ProxyStreamMode::Done
+          return
+        }
+      }
+      let reject_lo = own_ports.contains(hp.port)
+      match (io.resolve_host)(hp.host, reject_lo) {
+        station_sys::TunnelResolveResult::Allowed(ip) => (ip, hp.port)
+        station_sys::TunnelResolveResult::BlockedLoopback => {
+          rig_proxy_send_refusal_io(io, sid, 403, "that machine refused: device target port is the station's own")
+          pstream.mode = ProxyStreamMode::Done
+          return
+        }
+        station_sys::TunnelResolveResult::NeedsAsyncDns => {
+          if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+            rig_proxy_send_refusal_io(io, sid, 413, "pre-connect payload too large")
+            pstream.mode = ProxyStreamMode::Done
+            return
+          }
+          let ev_id = proxy.next_dns_ev_id
+          proxy.next_dns_ev_id = ev_id + 1L
+          pstream.mode = ProxyStreamMode::ResolvingHost(ev_id, hp.host, hp.port, is_probe, carry, pstream.peer_ended)
+          proxy.dns_streams.set(ev_id, sid)
+          if !(io.resolve_host_async)(ev_id, hp.host, reject_lo) {
+            proxy.dns_streams.remove(ev_id)
+            rig_proxy_send_refusal_io(io, sid, 502, "the device could not be reached there: failed to start dns worker for " + hp.host)
+            pstream.mode = ProxyStreamMode::Done
+          }
+          return
+        }
+        station_sys::TunnelResolveResult::Failed => {
+          rig_proxy_send_refusal_io(io, sid, 502, "the device could not be reached there: failed to resolve " + hp.host)
+          pstream.mode = ProxyStreamMode::Done
+          return
+        }
+      }
+    }
+    station_rig::DeviceKind::Adb => {
+      if own_ports.contains(5037) {
+        rig_proxy_send_refusal_io(io, sid, 403, "that machine refused: device target port is the station's own")
+        pstream.mode = ProxyStreamMode::Done
+        return
+      }
+      ("127.0.0.1", 5037)
+    }
+    station_rig::DeviceKind::Serial | station_rig::DeviceKind::AirPlay => {
+      rig_proxy_send_refusal_io(io, sid, 501, "device tunnel for this device kind is not yet implemented on Pion station")
+      pstream.mode = ProxyStreamMode::Done
+      return
+    }
+  }
+  if is_probe {
+    (io.write_peer_http_chunk)(sid, encode_proxy_head_line(200, []))
+    (io.finish_peer_http)(sid)
+    pstream.mode = ProxyStreamMode::Done
+    return
+  }
+  if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+    rig_proxy_send_refusal_io(io, sid, 413, "pre-connect payload too large")
+    pstream.mode = ProxyStreamMode::Done
+    return
+  }
+  pstream.mode = ProxyStreamMode::OpeningTcp(dial_port, carry, pstream.peer_ended)
+  let dial_args = base_codec::json_obj([
+    ("host", base_codec::json_str(dial_ip)),
+    ("port", base_codec::json_int(dial_port)),
+    ("timeoutMs", base_codec::json_int(5000)),
+  ])
+  let _ = io.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, sid),
+    "tcp.dial",
+    base_codec::json_stringify(dial_args),
+    None,
+  )
+}
+
+fn rig_proxy_on_dns_done(proxy : RigPeerHttpProxy, io : ProxyIo, ev_id : Int64, sev : station_sys::SysEvent) -> Unit {
+  match sev {
+    station_sys::SysEvent::DnsResolved(rc, ip) => {
+      let sid = match proxy.dns_streams.get(ev_id) {
+        Some(s) => s
+        None => return
+      }
+      proxy.dns_streams.remove(ev_id)
+      let pstream = match proxy.proxy_streams.get(sid) {
+        Some(ps) => ps
+        None => return
+      }
+      match pstream.mode {
+        ProxyStreamMode::ResolvingHost(cur_ev, host, dial_port, is_probe, carry, peer_ended) if cur_ev == ev_id => {
+          if rc == 2 {
+            rig_proxy_send_refusal_io(io, sid, 403, "that machine refused: device target port is the station's own")
+            pstream.mode = ProxyStreamMode::Done
+          } else if rc != 1 || ip.length() == 0 {
+            rig_proxy_send_refusal_io(io, sid, 502, "the device could not be reached there: failed to resolve " + host)
+            pstream.mode = ProxyStreamMode::Done
+          } else if is_probe {
+            (io.write_peer_http_chunk)(sid, encode_proxy_head_line(200, []))
+            (io.finish_peer_http)(sid)
+            pstream.mode = ProxyStreamMode::Done
+          } else {
+            pstream.mode = ProxyStreamMode::OpeningTcp(dial_port, carry, peer_ended)
+            let dial_args = base_codec::json_obj([
+              ("host", base_codec::json_str(ip)),
+              ("port", base_codec::json_int(dial_port)),
+              ("timeoutMs", base_codec::json_int(5000)),
+            ])
+            let _ = io.mux_role.call_async_raw(
+              builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, sid),
+              "tcp.dial",
+              base_codec::json_stringify(dial_args),
+              None,
+            )
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+}
+
+fn ProxyIo::from_daemon(ctx : DaemonCtx) -> ProxyIo {
+  ProxyIo::{
+    mux_role: ctx.mux_role,
+    write_peer_http_chunk: fn(sid : Int64, b : Bytes) -> Unit { ctx.write_peer_http_chunk(sid, b) },
+    finish_peer_http: fn(sid : Int64) -> Unit { ctx.finish_peer_http(sid) },
+    close_peer_http: fn(sid : Int64) -> Unit { ctx.close_peer_http(sid) },
+    set_peer_http_read_paused: fn(sid : Int64, p : Bool) -> Unit { ctx.set_peer_http_read_paused(sid, p) },
+    is_peer_http_write_paused: fn(sid : Int64) -> Bool { ctx.is_peer_http_write_paused(sid) },
+    peer_http_write_queued_bytes: fn(sid : Int64) -> Int { ctx.peer_http_write_queued_bytes(sid) },
+    stream_conn_id: fn(sid : Int64) -> Int64 { ctx.stream_conn_id(sid) },
+    close_mesh_conn: fn(cid : Int64, is_f : Bool, code : Int, r : String) -> Unit { ctx.close_mesh_conn(cid, is_f, code, r) },
+    random_bytes: fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) },
+    resolve_host: fn(host : String, reject_lo : Bool) -> station_sys::TunnelResolveResult {
+      station_sys::resolve_host_for_tunnel(host, reject_lo)
+    },
+    resolve_host_async: fn(ev_id : Int64, host : String, reject_lo : Bool) -> Bool {
+      station_sys::resolve_host_for_tunnel_async(ev_id, host, reject_lo)
+    },
+    log: fn(s : String) -> Unit { ctx.log(s) },
   }
 }

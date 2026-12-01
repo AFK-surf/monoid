@@ -21,11 +21,6 @@ pub let MAX_BACKOFF_MS : Int64 = 60000.to_int64()
 // String / byte utilities (pure Pion, zero external regex dependency)
 // ---------------------------------------------------------------------------
 
-/// Compat export retained for `station_main` callers; `station_connects` calls `station_common::slice_bytes_str` directly.
-pub fn str_slice(s : String, start : Int, end : Int) -> String {
-  station_common::slice_bytes_str(s.to_bytes(), start, end)
-}
-
 pub fn str_index_of(s : String, needle : String, from : Int = 0) -> Int {
   let a = s.to_bytes()
   let b = needle.to_bytes()
@@ -53,24 +48,7 @@ pub fn str_index_of(s : String, needle : String, from : Int = 0) -> Int {
 }
 
 pub fn str_replace_all(s : String, needle : String, replacement : String) -> String {
-  if needle.length() == 0 {
-    return s
-  }
-  let sb = StringBuilder::new()
-  let mut pos = 0
-  let n = s.to_bytes().length()
-  let nlen = needle.to_bytes().length()
-  while pos <= n {
-    let idx = str_index_of(s, needle, pos)
-    if idx < 0 {
-      sb.write_string(station_common::slice_bytes_str((s).to_bytes(), pos, n))
-      break
-    }
-    sb.write_string(station_common::slice_bytes_str((s).to_bytes(), pos, idx))
-    sb.write_string(replacement)
-    pos = idx + nlen
-  }
-  sb.to_string()
+  if needle.length() == 0 { s } else { s.replace(needle, replacement) }
 }
 
 pub fn is_ascii_ws(b : Int) -> Bool {
@@ -87,24 +65,7 @@ pub fn str_trim_end(s : String) -> String {
 }
 
 pub fn str_split(s : String, sep : String) -> Array[String] {
-  let out : Array[String] = []
-  let n = s.to_bytes().length()
-  let slen = sep.to_bytes().length()
-  if slen == 0 {
-    out.push(s)
-    return out
-  }
-  let mut pos = 0
-  while true {
-    let idx = str_index_of(s, sep, pos)
-    if idx < 0 {
-      out.push(station_common::slice_bytes_str((s).to_bytes(), pos, n))
-      break
-    }
-    out.push(station_common::slice_bytes_str((s).to_bytes(), pos, idx))
-    pos = idx + slen
-  }
-  out
+  if sep.length() == 0 { [s] } else { s.split(sep) }
 }
 
 pub fn url_encode_component(s : String) -> String {
@@ -607,10 +568,7 @@ pub fn SocketMachine::new(kind : String, policy : ReconnectPolicy) -> SocketMach
 }
 
 pub fn SocketMachine::is_connected(self : SocketMachine) -> Bool {
-  match self.state {
-    SocketState::Connected(_) => true
-    _ => false
-  }
+  self.state is SocketState::Connected(_)
 }
 
 pub fn SocketMachine::begin_connect(self : SocketMachine, now_ms : Int64) -> Unit {

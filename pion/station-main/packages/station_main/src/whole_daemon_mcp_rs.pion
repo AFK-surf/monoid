@@ -8,6 +8,7 @@
 
 import "base64"
 import "base_codec"
+import "station_common"
 import "crypto"
 import "host_shim"
 import "station_cli"
@@ -23,55 +24,19 @@ import "station_tools"
 import "station_whole"
 
 fn dm_bytes_to_hex(b : Bytes) -> String {
-  let hex = "0123456789abcdef".to_bytes()
-  let out = Bytes::new(b.length() * 2)
-  for i in 0..<b.length() {
-    let v = b[i].to_int() & 0xFF
-    out[i * 2] = hex[(v >> 4) & 0xF]
-    out[i * 2 + 1] = hex[v & 0xF]
-  }
-  out.to_string()
+  crypto::bytes_to_hex(b)
 }
 
 fn dm_json_str(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s.trim()
-    _ => ""
-  }
+  station_common::json_str_field(j, key).unwrap_or("").trim()
 }
 
 fn dm_json_int(j : base_codec::Json, key : String) -> Option[Int] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
-    _ => None
-  }
+  station_common::json_int_field(j, key)
 }
 
 fn dm_json_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-    _ => None
-  }
-}
-
-/// Strictly parse a non-negative integer JSON number (rejects floats, scientific notation, negatives, and > 2^53-1).
-pub fn dm_json_nonneg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, raw)) => {
-      if raw.contains(".") || raw.contains("e") || raw.contains("E") || raw.starts_with("-") {
-        return None
-      }
-      if d < 0.0 || d > 9007199254740991.0 {
-        return None
-      }
-      let n = d.to_int64()
-      if n < 0L || n.to_double() != d {
-        return None
-      }
-      Some(n)
-    }
-    _ => None
-  }
+  station_common::json_int64_field(j, key)
 }
 
 fn dm_json_num(j : base_codec::Json, key : String) -> Option[Double] {
@@ -92,81 +57,6 @@ pub fn extract_mcp_rpc_id(req_body : String) -> Option[base_codec::Json] {
     }
     _ => None
   }
-}
-
-/// Build the wire peer RPC payload for a cross-station `station_task` action (1:1 with
-/// `remote_source.pion:1446-1560`, `remote_target.mbt:141-153`, `rig_module.pion:504-526`):
-/// - `start`: `method: "task.start"` with `spec: { name, command, requestedBy, screen, small }`
-/// - `release`: `method: "task.collected"` (NEVER `"task.release"`)
-/// - `get`/`log`/`stop`/`list`/`mirrors`/`clean`: `method: "task." + action`
-pub fn build_remote_task_rpc_payload(
-  intent : station_whole::DeferredMcpIntent,
-  push_ref : String = "",
-) -> base_codec::Json {
-  if intent.action == "release" {
-    return base_codec::json_obj([
-      ("method", base_codec::json_str("task.collected")),
-      ("workspace", base_codec::json_str(intent.caller_ws)),
-      ("session", base_codec::json_str(intent.session)),
-      ("key", base_codec::json_str(intent.task_key)),
-    ])
-  }
-  if intent.action == "prepare" || intent.action == "start" {
-    let spec_obj = match intent.prepared_spec {
-      Some(sp) => {
-        let sfields : Array[(String, base_codec::Json)] = [
-          ("name", base_codec::json_str(sp.name)),
-          ("command", base_codec::json_str(sp.command)),
-          ("screen", base_codec::json_bool(sp.screen)),
-          ("small", base_codec::json_bool(sp.small)),
-        ]
-        if intent.starter_email.length() > 0 {
-          sfields.push(("requestedBy", base_codec::json_str(intent.starter_email)))
-        }
-        match sp.dir {
-          Some(d) if d.length() > 0 => sfields.push(("dir", base_codec::json_str(d)))
-          _ => ()
-        }
-        if sp.back.length() > 0 {
-          let barr : Array[base_codec::Json] = []
-          for bi in 0..<sp.back.length() {
-            barr.push(base_codec::json_str(sp.back[bi]))
-          }
-          sfields.push(("back", base_codec::json_arr(barr)))
-        }
-        base_codec::json_obj(sfields)
-      }
-      None => base_codec::json_obj([])
-    }
-    let fields : Array[(String, base_codec::Json)] = [
-      ("method", base_codec::json_str("task." + intent.action)),
-      ("workspace", base_codec::json_str(intent.caller_ws)),
-      ("session", base_codec::json_str(intent.session)),
-      ("key", base_codec::json_str(intent.task_key)),
-      ("spec", spec_obj),
-    ]
-    if intent.action == "start" && push_ref.length() > 0 {
-      fields.push(("push", base_codec::json_str(push_ref)))
-    }
-    return base_codec::json_obj(fields)
-  }
-  let rpc_fields : Array[(String, base_codec::Json)] = [
-    ("method", base_codec::json_str("task." + intent.action)),
-    ("workspace", base_codec::json_str(intent.caller_ws)),
-    ("session", base_codec::json_str(intent.session)),
-  ]
-  match intent.args {
-    base_codec::Json::Obj(kvs) => {
-      for i in 0..<kvs.length() {
-        let (k, v) = kvs[i]
-        if k != "station" && k != "action" && k != "method" && k != "workspace" && k != "session" {
-          rpc_fields.push((k, v))
-        }
-      }
-    }
-    _ => ()
-  }
-  base_codec::json_obj(rpc_fields)
 }
 
 /// Build the wire peer RPC payload for a cross-station `login` call (1:1 with Node `logins/module.ts`:
@@ -576,6 +466,7 @@ pub fn wire_daemon_mcp_remote_system(
   move_sched : Option[station_replica::MoveScheduler],
   defer_capture : station_whole::DeferredMcpCapture,
   remote_outbox : station_whole::RemoteTaskOutbox,
+  rig_reqs : Option[station_rig::RigRequests] = None,
 ) -> Unit {
   let port = station_whole::McpRemoteSystemPort::{
     station_id: fn() -> String { ctx.station_key.id },
@@ -591,7 +482,7 @@ pub fn wire_daemon_mcp_remote_system(
     },
     list_sandboxes: fn() -> Array[station_whole::McpSandboxInfo] { [] },
     // Zero fake success: `station_use` returns honest not-wired error until signed rig_requests + SSE cards land.
-    rig_requests: None,
+    rig_requests: rig_reqs,
     prepared_tasks: Map::new(),
     defer_capture: Some(defer_capture),
     dispatch_remote_task: fn(ws : String, session : String, target : String, action : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -761,14 +652,8 @@ fn dispatch_local_remote_task(
     let name = dm_json_str(args, "name")
     let dir_s = dm_json_str(args, "dir")
     let dir_opt = if dir_s.length() > 0 { Some(dir_s) } else { None }
-    let screen = match base_codec::json_get(args, "screen") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
-    let small = match base_codec::json_get(args, "small") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
+    let screen = station_common::json_bool_field(args, "screen").unwrap_or(false)
+    let small = station_common::json_bool_field(args, "small").unwrap_or(false)
     let back : Array[String] = []
     match base_codec::json_get(args, "back") {
       Some(base_codec::Json::Arr(xs)) => {
@@ -1014,10 +899,7 @@ pub fn settle_session_close_reply(
 ) -> Bool {
   match res {
     Ok(v) => {
-      let closed_ok = match base_codec::json_get(v, "closed") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      let closed_ok = station_common::json_bool_field(v, "closed").unwrap_or(false)
       if closed_ok {
         remote_outbox.mark_session_close_done(session, ws, peer_id)
         return true
@@ -1581,7 +1463,10 @@ pub fn flush_deferred_mcp_starts(
               }
               match v {
                 base_codec::Json::Str(s) => station_tools::text_reply(s)
-                _ => station_tools::text_reply(base_codec::json_stringify(v))
+                _ => match base_codec::json_get(v, "text") {
+                  Some(base_codec::Json::Str(s)) => station_tools::text_reply(s)
+                  _ => station_tools::text_reply(base_codec::json_stringify(v))
+                }
               }
             }
             Err(e) => station_tools::error_reply(e)
@@ -1803,410 +1688,10 @@ pub fn flush_deferred_mcp_starts(
         timeout_ms=5000L,
       )
       mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+    } else if intent.tool == "station_list_all" {
+      handle_station_list_all_deferred(ctx, fs, mcp_srv, mcp_cb, mcp_pending, intent, now_mono)
     }
   }
-}
-
-fn pump_async_file_upload_ro(
-  ctx : DaemonCtx,
-  mcp_srv : station_http::HttpServer,
-  cb : station_http::ServerCallbacks,
-  mcp_pending : station_whole::McpPendingTable,
-  fs : station_jobs::FsPort,
-  conn_id : Int,
-  req_gen : Int64,
-  peer_id : String,
-  caller_ws : String,
-  caller_session : String,
-  task_key : String,
-  remote_path : String,
-  local_path : String,
-  offset : Int64,
-  total_size : Int64,
-) -> Unit {
-  let handle = match mcp_pending.get_upload_fd(conn_id, req_gen) {
-    Some(h) => h
-    None => return
-  }
-  let ro_view = station_sys::ReadOnlyFile::{ handle: handle, size: total_size }
-  let rem = total_size - offset
-  let chunk_len = if rem > station_jobs::REMOTE_CHUNK.to_int64() {
-    station_jobs::REMOTE_CHUNK.to_int64()
-  } else if rem < 0L {
-    0L
-  } else {
-    rem
-  }
-  let chunk = if chunk_len == 0L {
-    Bytes::new(0)
-  } else {
-    match ro_view.pread(offset, chunk_len) {
-      Ok(b) => {
-        if b.length() == 0 {
-          complete_deferred_mcp(
-            mcp_srv,
-            cb,
-            mcp_pending,
-            fs,
-            conn_id,
-            req_gen,
-            station_tools::error_reply("input changed while reading"),
-          )
-          return
-        }
-        b
-      }
-      Err(_) => {
-        complete_deferred_mcp(
-          mcp_srv,
-          cb,
-          mcp_pending,
-          fs,
-          conn_id,
-          req_gen,
-          station_tools::error_reply("failed to read local file chunk"),
-        )
-        return
-      }
-    }
-  }
-  let next_off = offset + chunk.length().to_int64()
-  let is_final = next_off >= total_size
-  let req = base_codec::json_obj([
-    ("method", base_codec::json_str("file.put")),
-    ("workspace", base_codec::json_str(caller_ws)),
-    ("session", base_codec::json_str(caller_session)),
-    ("key", base_codec::json_str(task_key)),
-    ("path", base_codec::json_str(remote_path)),
-    ("offset", base_codec::json_int64(offset)),
-    ("data", base_codec::json_str(base64::encode(chunk))),
-    ("final", base_codec::json_bool(is_final)),
-  ])
-  let aid = ctx.ask_peer_rpc_cancellable(
-    peer_id,
-    caller_ws,
-    req,
-    fn(res : Result[base_codec::Json, String]) -> Unit {
-      if !mcp_pending.is_active(conn_id, req_gen) {
-        return
-      }
-      match res {
-        Err(e) => {
-          complete_deferred_mcp(mcp_srv, cb, mcp_pending, fs, conn_id, req_gen, station_tools::error_reply(e))
-        }
-        Ok(_) => {
-          if is_final {
-            let ok_json = base_codec::json_stringify(
-              base_codec::json_obj([
-                ("uploaded", base_codec::json_str(local_path)),
-                ("bytes", base_codec::json_int64(total_size)),
-              ]),
-            )
-            complete_deferred_mcp(mcp_srv, cb, mcp_pending, fs, conn_id, req_gen, station_tools::text_reply(ok_json))
-          } else {
-            // Renew per-chunk idle deadline so slow 1 GiB transfers never time out prematurely.
-            let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + station_whole::MCP_FILE_CHUNK_IDLE_MS)
-            pump_async_file_upload_ro(
-              ctx,
-              mcp_srv,
-              cb,
-              mcp_pending,
-              fs,
-              conn_id,
-              req_gen,
-              peer_id,
-              caller_ws,
-              caller_session,
-              task_key,
-              remote_path,
-              local_path,
-              next_off,
-              total_size,
-            )
-          }
-        }
-      }
-    },
-  )
-  mcp_pending.set_ask_id(conn_id, req_gen, aid)
-}
-
-fn pump_async_file_download_stream(
-  ctx : DaemonCtx,
-  mcp_srv : station_http::HttpServer,
-  cb : station_http::ServerCallbacks,
-  mcp_pending : station_whole::McpPendingTable,
-  fs : station_jobs::FsPort,
-  conn_id : Int,
-  req_gen : Int64,
-  peer_id : String,
-  caller_ws : String,
-  caller_session : String,
-  task_key : String,
-  remote_path : String,
-  ws_root : String,
-  local_rel : String,
-  local_path : String,
-  part_rel : String,
-  offset : Int64,
-  expected_size : Option[Int64],
-) -> Unit {
-  if !mcp_pending.is_active(conn_id, req_gen) {
-    return
-  }
-  let req = base_codec::json_obj([
-    ("method", base_codec::json_str("file.get")),
-    ("workspace", base_codec::json_str(caller_ws)),
-    ("session", base_codec::json_str(caller_session)),
-    ("key", base_codec::json_str(task_key)),
-    ("path", base_codec::json_str(remote_path)),
-    ("offset", base_codec::json_int64(offset)),
-  ])
-  let aid = ctx.ask_peer_rpc_cancellable(
-    peer_id,
-    caller_ws,
-    req,
-    fn(res : Result[base_codec::Json, String]) -> Unit {
-      if !mcp_pending.is_active(conn_id, req_gen) {
-        return
-      }
-      match res {
-        Err(e) => {
-          complete_deferred_mcp(mcp_srv, cb, mcp_pending, fs, conn_id, req_gen, station_tools::error_reply(e))
-        }
-        Ok(v) => {
-          let chunk_size = match dm_json_nonneg_i64(v, "size") {
-            Some(sz) => sz
-            None => {
-              complete_deferred_mcp(
-                mcp_srv,
-                cb,
-                mcp_pending,
-                fs,
-                conn_id,
-                req_gen,
-                station_tools::error_reply("remote file.get reply missing valid non-negative integer size field"),
-              )
-              return
-            }
-          }
-          if chunk_size < 0L || chunk_size > station_jobs::REMOTE_MAX_FILE {
-            complete_deferred_mcp(
-              mcp_srv,
-              cb,
-              mcp_pending,
-              fs,
-              conn_id,
-              req_gen,
-              station_tools::error_reply("remote file exceeds 1 GiB limit"),
-            )
-            return
-          }
-          let eff_size = match expected_size {
-            Some(prev_sz) => {
-              if chunk_size != prev_sz {
-                complete_deferred_mcp(
-                  mcp_srv,
-                  cb,
-                  mcp_pending,
-                  fs,
-                  conn_id,
-                  req_gen,
-                  station_tools::error_reply("remote file size changed during download"),
-                )
-                return
-              }
-              prev_sz
-            }
-            None => chunk_size
-          }
-          let b64_opt = match base_codec::json_get(v, "data") {
-            Some(base_codec::Json::Str(s)) => Some(s)
-            _ => None
-          }
-          let is_eof = match base_codec::json_get(v, "eof") {
-            Some(base_codec::Json::Bool(true)) => true
-            _ => false
-          }
-          let decoded = match b64_opt {
-            None => {
-              complete_deferred_mcp(
-                mcp_srv,
-                cb,
-                mcp_pending,
-                fs,
-                conn_id,
-                req_gen,
-                station_tools::error_reply("remote file.get reply missing data field"),
-              )
-              return
-            }
-            Some(b64) => if b64.length() == 0 {
-              Bytes::new(0)
-            } else {
-              match base64::decode(b64) {
-                Ok(b) => b
-                Err(_) => {
-                  complete_deferred_mcp(
-                    mcp_srv,
-                    cb,
-                    mcp_pending,
-                    fs,
-                    conn_id,
-                    req_gen,
-                    station_tools::error_reply("invalid base64 chunk from remote station"),
-                  )
-                  return
-                }
-              }
-            }
-          }
-          if decoded.length() > station_jobs::REMOTE_CHUNK {
-            complete_deferred_mcp(
-              mcp_srv,
-              cb,
-              mcp_pending,
-              fs,
-              conn_id,
-              req_gen,
-              station_tools::error_reply("remote chunk exceeds maximum chunk size"),
-            )
-            return
-          }
-          let next_off = offset + decoded.length().to_int64()
-          if next_off > station_jobs::REMOTE_MAX_FILE {
-            complete_deferred_mcp(
-              mcp_srv,
-              cb,
-              mcp_pending,
-              fs,
-              conn_id,
-              req_gen,
-              station_tools::error_reply("downloaded file exceeds 1 GiB limit"),
-            )
-            return
-          }
-          if next_off > eff_size {
-            complete_deferred_mcp(
-              mcp_srv,
-              cb,
-              mcp_pending,
-              fs,
-              conn_id,
-              req_gen,
-              station_tools::error_reply("downloaded byte count exceeds remote file size"),
-            )
-            return
-          }
-          if !is_eof && decoded.length() == 0 {
-            complete_deferred_mcp(
-              mcp_srv,
-              cb,
-              mcp_pending,
-              fs,
-              conn_id,
-              req_gen,
-              station_tools::error_reply("remote station returned empty chunk before EOF"),
-            )
-            return
-          }
-          // Stream chunk directly to the single open `.part` handle owned by `McpPendingReq` (no per-chunk reopen).
-          if decoded.length() > 0 {
-            let pfd = match mcp_pending.get_part_fd(conn_id, req_gen) {
-              Some(h) => h
-              None => return
-            }
-            match station_sys::file_pwrite(pfd, offset, decoded) {
-              Ok(()) => ()
-              Err(_) => {
-                complete_deferred_mcp(
-                  mcp_srv,
-                  cb,
-                  mcp_pending,
-                  fs,
-                  conn_id,
-                  req_gen,
-                  station_tools::error_reply("failed to write downloaded chunk to temp file"),
-                )
-                return
-              }
-            }
-          }
-          if is_eof {
-            if next_off != eff_size {
-              complete_deferred_mcp(
-                mcp_srv,
-                cb,
-                mcp_pending,
-                fs,
-                conn_id,
-                req_gen,
-                station_tools::error_reply("downloaded byte count does not match remote file size"),
-              )
-              return
-            }
-            // Re-verify generation and hand off `.part` handle to bounded async fsync+close worker (non-blocking!).
-            let pfd = match mcp_pending.take_part_fd(conn_id, req_gen) {
-              Some(h) => h
-              None => return
-            }
-            let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + station_whole::MCP_FILE_CHUNK_IDLE_MS)
-            let ev_id = mcp_pending.alloc_fsync_event_id()
-            mcp_pending.set_fsync_ev_id(conn_id, req_gen, ev_id)
-            mcp_pending.register_fsync(
-              ev_id,
-              station_whole::PendingFsyncEntry::{
-                conn_id: conn_id,
-                req_gen: req_gen,
-                ws_root: ws_root,
-                part_rel: part_rel,
-                local_rel: local_rel,
-                local_path: local_path,
-                total_bytes: next_off,
-                on_done: None,
-              },
-            )
-            if !station_sys::file_fsync_publish_noreplace_async(ev_id, pfd, ws_root, part_rel, local_rel) {
-              let _ = mcp_pending.take_fsync(ev_id)
-              complete_deferred_mcp(
-                mcp_srv,
-                cb,
-                mcp_pending,
-                fs,
-                conn_id,
-                req_gen,
-                station_tools::error_reply("failed to schedule async fsync/publish for downloaded file"),
-              )
-            }
-          } else {
-            // Renew per-chunk idle deadline so slow 1 GiB transfers never time out prematurely.
-            let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + station_whole::MCP_FILE_CHUNK_IDLE_MS)
-            pump_async_file_download_stream(
-              ctx,
-              mcp_srv,
-              cb,
-              mcp_pending,
-              fs,
-              conn_id,
-              req_gen,
-              peer_id,
-              caller_ws,
-              caller_session,
-              task_key,
-              remote_path,
-              ws_root,
-              local_rel,
-              local_path,
-              part_rel,
-              next_off,
-              Some(eff_size),
-            )
-          }
-        }
-      }
-    },
-  )
-  mcp_pending.set_ask_id(conn_id, req_gen, aid)
 }
 
 pub fn merge_station_describe_into_peer(

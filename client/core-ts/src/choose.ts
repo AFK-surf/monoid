@@ -18,6 +18,7 @@ import { Marks } from "./reactive.ts";
 import type { Store, Value } from "./store.ts";
 import { arr as arrU, equal, get as getU, isObject } from "./util.ts";
 import { borrowable, effortDefault, lends, models, quotaLine, servingIn, sourced, stationModels, subsetEfforts } from "./views/models.ts";
+import { type SafeModeBlock, type StationSafeGuard, safeModeBlockFor } from "./views/lock.ts";
 import { profileServes } from "./views/profile-scope.ts";
 import { pendingKeyMade } from "./views/local.ts";
 import { type PresetRecord, type Stars, isGone } from "./preset-records.ts";
@@ -115,6 +116,9 @@ const linkUp = (v: Value | undefined): boolean => {
   if (state !== "online" && get(v.ok, "cause") === "updating") return false;
   return !(state === "offline" || (state === "connecting" && get(v.ok, "last") === "offline"));
 };
+
+const linkOldOf = (v: Value | undefined): string | null =>
+  v !== undefined && "ok" in v ? text(get(v.ok, "old")) : null;
 
 /// A station's overview as a model's choice reads another station's (views/models.ts `borrowable`, `sourced` and
 /// `#likedFirst`), of its profiles decorated as its page has them (`stationPart` `profiles`, the same objects): what
@@ -246,6 +250,9 @@ function runtimeInstalled(overview: J, runtime: string | null | undefined): bool
   const entry = arr(get(overview, "updates")).find((u) => get(u, "id") === runtime);
   return entry === undefined || get(entry, "installed") !== false;
 }
+
+/// Whether model option `o` runs on `runtime`.
+const runsOn = (o: J, runtime: unknown): boolean => arr(get(o, "runtimes")).some((r) => equal(r, runtime));
 
 function optionOf(options: J[], m: string | null): J {
   if (m === null || m === "") return undefined;
@@ -518,6 +525,8 @@ export type ChooseEnv = {
   othersFound?: (scope: string, id: string) => PresetRecord | undefined;
   /// The person starred or unstarred a model in a workspace: carried to its stations (views/presets.ts `carryAll`).
   starsChanged?: (scope: string) => void;
+  /// Safe mode in a workspace (`views/lock.ts` `stationsGuard`); none where not given.
+  guard?: (scope: string) => StationSafeGuard | null;
 };
 
 export class Choose implements Owner {
@@ -838,6 +847,8 @@ export class Choose implements Owner {
         r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
       }
     }
+    const safeModeBlock = this.#safeModeBlock(addr, station);
+    if (safeModeBlock !== null) view.safeModeBlock = safeModeBlock;
     view.frequent = frequentCombos(arr(this.#record(`ws:${scope}:frequent`)), options, r, null, false,
       (id) => offersUltrafast(raw, id, arr(get(get(optionOf(options, id), "accounts"), "codex"))), get(raw, "claudeTui") === true);
     // A station this workspace joined runs its chats on the profiles open to it: with some, but
@@ -1022,6 +1033,34 @@ export class Choose implements Owner {
     return this.#env.store.get({ topic: "stationPart", scope: ofAddress(station), station, part: "profiles" });
   }
 
+  /// Unified safe-mode sharing block status for station `stationAddr`, or null when safe mode is off or protects it.
+  #safeModeBlock(stationAddr: string, listedStation?: J): SafeModeBlock | null {
+    if (stationAddr === "") return null;
+    const scope = ofAddress(stationAddr);
+    const id = stationId(stationAddr);
+    if (this.#env.guard !== undefined) {
+      const guard = this.#env.guard(scope);
+      if (guard === null || guard.protects(id)) return null;
+      let version = text(get(listedStation, "version"));
+      if (version === null) {
+        const ws = this.#env.store.value({ topic: "workspace", workspace: scope });
+        const wsStation = ws !== undefined && "ok" in ws ? arr(get(ws.ok, "stations")).find((s) => get(s, "id") === id) : undefined;
+        version = text(get(wsStation, "version"));
+      }
+      const linkOld = this.#env.store.select({ topic: "link", station: stationAddr }, linkOldOf);
+      const isTooOld = guard.tooOld?.(id, version, linkOld) === true;
+      const canUpdate =
+        isTooOld &&
+        this.#env.store.select({ topic: "link", station: stationAddr }, linkUp) &&
+        arr(get(this.#env.store.get({ topic: "overview", station: stationAddr }), "updates")).some(
+          (u) => get(u, "id") === "station" && get(u, "updatable") === true,
+        );
+      return safeModeBlockFor(guard, id, version, linkOld, canUpdate);
+    }
+    const fromRow = listedStation !== undefined ? get(listedStation, "safeModeBlock") : undefined;
+    return isObject(fromRow) ? (fromRow as SafeModeBlock) : null;
+  }
+
   /// The scope's stations as a model's choice reads them (views/models.ts `StationOf`: its address, id, name and mark,
   /// whether it is up and joined, its overview as `shownOverview` has it), each as the `stations` topic has it, of the
   /// workspace's list, its link's being up and its overview alone. Never of a station's page nor its row, which its
@@ -1031,6 +1070,7 @@ export class Choose implements Owner {
   #stationsForModels(scope: string): J[] {
     const ws = this.#env.store.value({ topic: "workspace", workspace: scope });
     if (ws === undefined || !("ok" in ws)) return [];
+    const guard = this.#env.guard?.(scope) ?? null;
     return arr(get(ws.ok, "stations")).flatMap((s) => {
       const id = get(s, "id");
       if (typeof id !== "string") return [];
@@ -1044,6 +1084,7 @@ export class Choose implements Owner {
         icon: text(get(s, "icon")),
         online: this.#env.store.select({ topic: "link", station }, linkUp),
         joined: get(s, "joined") === true,
+        ...(guard !== null && !guard.protects(id) ? { unprotected: true } : {}),
         overview: shownOverview(this.#env.store.get({ topic: "overview", station }), this.#profilesShown(station)),
       }];
     });
@@ -1478,7 +1519,7 @@ export class Choose implements Owner {
         const bind = connect.bind;
         // (a station from before keeps a connect on the runtime it was made with)
         const switchable = get(ov, "connectRuntimeChange") === true;
-        const options = models(ov, now).filter((m) => switchable || arr(m.runtimes).some((r) => equal(r, get(bind, "runtime"))));
+        const options = models(ov, now).filter((m) => switchable || runsOn(m, get(bind, "runtime")));
         const bProfiles = normProfiles(get(bind, "profiles"));
         const bProfile = bProfiles !== null && bProfiles.length === 1 ? bProfiles[0]! : text(get(bind, "profile"));
         const bMulti = bProfile === null && bProfiles !== null && bProfiles.length > 1 ? bProfiles : null;
@@ -1567,7 +1608,30 @@ export class Choose implements Owner {
     const rawM = pickedOf("model") ?? (isPreset ? (text(get(this.#onStation(station)[1].entry, "model")) ?? text(get(options[0], "model"))) : null);
     const runtime = pickedOf("runtime");
     const rawFusion = rawM !== null ? model.splitDevinFusion(rawM) : null;
-    const m = rawFusion !== null && runtime !== null && runtime !== "devin" ? rawFusion.lead : rawM;
+    const leadM = rawFusion !== null && runtime !== null && runtime !== "devin" ? rawFusion.lead : rawM;
+    const scope = ofAddress(station);
+    const history = arr(this.#record(`ws:${scope}:frequent`));
+    // The model a runtime picked alone runs where the one picked does not run on it: the one a new chat here last
+    // started on with it, else its first (as a model picked alone takes its first runtime where it does not run on the
+    // one picked). None of another station's: that is borrowed first.
+    const modelOn = (rt: string): J => {
+      const runs = options.filter((opt: J) => opt.availability !== "borrowable" && runsOn(opt, rt));
+      let newest: J;
+      let last: J;
+      for (const h of history) {
+        if (get(h, "runtime") !== rt) continue;
+        const hm = text(get(h, "model"));
+        const tiered = rt === "agy" || rt === "devin" ? matchTiered(runs, hm) : null;
+        const ran = tiered !== null && tiered.runtime === rt ? tiered.entry : optionOf(runs, hm);
+        if (ran !== undefined && (last === undefined || (h.last ?? 0) > (last.last ?? 0))) {
+          newest = ran;
+          last = h;
+        }
+      }
+      return newest ?? runs[0];
+    };
+    const moved = !fixed && runtime !== null && "runtime" in draft && !("model" in draft) && !runsOn(optionOf(options, leadM), runtime) ? modelOn(runtime) : undefined;
+    const m = moved !== undefined ? text(moved.model) : leadM;
     const nonePicked = "profiles" in draft && Array.isArray(draft.profiles) && normProfiles(draft.profiles) === null;
     const draftedAccounts = (): { asked: string[]; multi: boolean } => {
       if ("profiles" in draft) {
@@ -1734,8 +1798,6 @@ export class Choose implements Owner {
     const borrow = option !== undefined && option.availability === "borrowable" ? this.#borrowView(station, option) : null;
     // Each model as it would run picked in the panel (`usual`: what it last ran with here, the one picked as it is
     // drafted now).
-    const scope = ofAddress(station);
-    const history = arr(this.#record(`ws:${scope}:frequent`));
     const rawLikedKeys = this.#liked(scope, station);
     const optionKeys = new Set(options.map((opt: J) => model.key(String(opt.model ?? ""))));
     const agyOptionKeys = new Set(options.filter((opt: J) => arr(opt.runtimes).includes("agy")).map((opt: J) => model.key(String(opt.model ?? ""))));
@@ -1769,8 +1831,18 @@ export class Choose implements Owner {
       return took.runtime === null && took.effort === null && took.fast === null && took.tui === undefined && took.speed === undefined && took.context === null ? undefined : took;
     };
     const otherStations = this.#otherStations.has(topicKey(topic));
-    const shown = otherStations ? options : options.filter((opt: J) => opt.availability !== "borrowable");
-    const multiRuntime = !fixed && new Set(shown.flatMap((opt: J) => arr(opt.runtimes))).size > 1;
+    const here = options.filter((opt: J) => opt.availability !== "borrowable");
+    const listed = otherStations ? options : here;
+    const multiRuntime = !fixed && new Set(listed.flatMap((opt: J) => arr(opt.runtimes))).size > 1;
+    // Every runtime a model of this station runs on, in the order they are offered: what it can be set to run on
+    // whichever model is picked (the user, 2026-11-30: 「运行时按钮常驻」). One set by hand in the panel is what its models
+    // are listed for, as where it cannot change, and what a model pressed in it runs on.
+    const offered: string[] = fixed ? [] : [...new Set(here.flatMap((opt: J) => arr(opt.runtimes)).filter((r): r is string => typeof r === "string"))];
+    const rank = (r: string) => (format.RUNTIMES.includes(r) ? format.RUNTIMES.indexOf(r) : format.RUNTIMES.length);
+    offered.sort((a, b) => rank(a) - rank(b));
+    const handRuntime = !fixed && typeof hand?.runtime === "string" ? hand.runtime : null;
+    const narrowed = handRuntime !== null && handRuntime === on ? handRuntime : null;
+    const shown = narrowed === null ? listed : listed.filter((opt: J) => runsOn(opt, narrowed));
     const canContext = o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset;
     const boundModel = Boolean(this.#bound(ofAddress(station))?.model);
     const widerUsual = (a: string | null, b: string | null): string | null => {
@@ -1809,22 +1881,26 @@ export class Choose implements Owner {
       return parts.length > 0 ? parts.join(" · ") : null;
     };
     // Toggles reachable while this panel stays open (including switching the drafted model's runtime chip, accounts, or leaving a Devin Fusion sidekick).
-    const sweepOpt = leadOption ?? option;
-    const sweepModel = fusionSplit?.lead ?? nextModel;
-    const canSwitchRt = !fixed && leadRuntimes.length > 1;
+    const canSwitchRt = offered.length > 1;
     const switchRts: string[] = fixed
       ? (typeof value.runtime === "string" ? [value.runtime] : [])
-      : (canSwitchRt ? leadRuntimes.filter((r): r is string => typeof r === "string") : onName !== "" ? [onName] : []);
+      : (canSwitchRt ? offered : onName !== "" ? [onName] : []);
+    // (the model drafted, and each one a runtime set here would move it to: `modelOn`)
+    const sweeps: { opt: J; id: unknown }[] = [];
+    for (const s of [{ opt: leadOption ?? option, id: fusionSplit?.lead ?? nextModel }, ...(canSwitchRt ? switchRts.map((rt) => modelOn(rt)).map((opt) => ({ opt, id: get(opt, "model") })) : [])]) {
+      if (s.opt !== undefined && !sweeps.some((x) => x.opt === s.opt)) sweeps.push(s);
+    }
     const overviewProfiles = arr(get(overview, "profiles"));
     const fastAvailableFor = (rt: string): boolean => {
       if (!fastRuntime(rt) || !canContext) return false;
       if (rt === onName && fastAvailable) return true;
-      if (sweepOpt === undefined) return false;
-      const rtAccounts = arr(get(get(sweepOpt, "accounts"), rt));
-      return overviewProfiles.some((p) => typeof p.fast === "boolean" && rtAccounts.some((a) => a.id === p.id));
+      return sweeps.some((s) => {
+        const rtAccounts = arr(get(get(s.opt, "accounts"), rt));
+        return overviewProfiles.some((p) => typeof p.fast === "boolean" && rtAccounts.some((a) => a.id === p.id));
+      });
     };
     const panelEfforts = new Set<string>(efforts.filter((x): x is string => typeof x === "string"));
-    if (sweepOpt !== undefined) {
+    for (const { opt: sweepOpt } of sweeps) {
       for (const rt of switchRts) {
         for (const eLevel of arr(get(get(sweepOpt, "efforts"), rt))) {
           if (typeof eLevel === "string") panelEfforts.add(eLevel);
@@ -1839,10 +1915,12 @@ export class Choose implements Owner {
     }
     if (typeof hand?.effort === "string") panelEfforts.add(hand.effort);
     const panelContexts = new Set<number>(contexts);
-    if (canContext && sweepOpt !== undefined) {
-      for (const rt of switchRts) {
-        for (const cVal of arr(get(get(sweepOpt, "contexts"), rt))) {
-          if (typeof cVal === "number") panelContexts.add(cVal);
+    if (canContext) {
+      for (const { opt: sweepOpt } of sweeps) {
+        for (const rt of switchRts) {
+          for (const cVal of arr(get(get(sweepOpt, "contexts"), rt))) {
+            if (typeof cVal === "number") panelContexts.add(cVal);
+          }
         }
       }
     }
@@ -1860,14 +1938,16 @@ export class Choose implements Owner {
       hand?.speed === "fast";
     const panelUltrafast =
       ultrafastAvailable ||
-      (switchRts.includes("codex") && fastAvailableFor("codex") && offersUltrafast(overview, sweepModel, arr(get(get(sweepOpt, "accounts"), "codex")), null)) ||
+      (switchRts.includes("codex") && fastAvailableFor("codex") && sweeps.some((s) => offersUltrafast(overview, s.id, arr(get(get(s.opt, "accounts"), "codex")), null))) ||
       hand?.speed === "ultrafast";
     work.annotated += shown.length;
     const annotated = shown.map((opt: J) => {
       const id = typeof opt.model === "string" ? opt.model : "";
       const currentOption = id === m || id === panelOption;
       const hist = this.#usual(scope, id, history);
-      const last = currentOption ? undefined : hist;
+      // (as it last ran here, but on the runtime set by hand in the panel where it runs on that one too: as set by hand)
+      const handed = handRuntime !== null && hist !== undefined && hist.runtime !== handRuntime && runsOn(opt, handRuntime);
+      const last = currentOption || handed ? undefined : hist;
       const ran = currentOption ? { runtime: on ?? null, effort, fast, ...speedFields({ speed }), ...tuiFields({ tui }), context } : (last ?? byHand(opt));
       const r = ran === undefined ? null : resolve(options, { model: id, runtime: fixed ? value.runtime : ran.runtime, effort: ran.effort, fast: ran.fast, ...speedFields(ran), ...(offersTui ? tuiFields(currentOption || newTui === undefined ? ran : { tui: newTui }) : {}), context: ran.context });
       const optCodexAccts = arr(get(get(opt, "accounts"), "codex"));
@@ -1893,12 +1973,15 @@ export class Choose implements Owner {
             if (codexCanFallback) usualMost = widerUsual(usualMost, formatUsual(opt, hr, true, false));
           }
         }
-      } else {
-        usualMost = widerUsual(usualMost, formatUsual(opt, null, false, optUltrafast));
-        const rts = arr(opt.runtimes);
+      }
+      // One never run here, as it can be set by hand; so one run here too, on another runtime of its own that can be
+      // set here (`handed`).
+      const rts = arr(opt.runtimes);
+      if (hist === undefined || (canSwitchRt && rts.some((rt) => rt !== hist.runtime && switchRts.includes(rt)))) {
+        if (hist === undefined) usualMost = widerUsual(usualMost, formatUsual(opt, null, false, optUltrafast));
         const candRts: string[] = [];
         const addRt = (rt: unknown) => {
-          if (typeof rt === "string" && rt !== "" && !candRts.includes(rt)) candRts.push(rt);
+          if (typeof rt === "string" && rt !== "" && !candRts.includes(rt) && (hist === undefined || rt !== hist.runtime)) candRts.push(rt);
         };
         if (fixed) {
           addRt(value.runtime);
@@ -1969,7 +2052,7 @@ export class Choose implements Owner {
     // not. Then every model, by its maker (`makers`).
     const draftNow: Resolved = { entry: value.model !== null || "model" in draft ? (option ?? null) : null, runtime: typeof on === "string" ? on : null, effort, fast, ...speedFields({ speed }), ...tuiFields({ tui }), context, profile, profiles, efforts, contexts, accounts };
     const combos = o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset
-      ? frequentCombos(history, options, draftNow, fixed && typeof value.runtime === "string" ? value.runtime : null, multiRuntime, ultrafastOffered, offersTui).map((c: J) => ({
+      ? frequentCombos(history, options, draftNow, fixed && typeof value.runtime === "string" ? value.runtime : narrowed, multiRuntime, ultrafastOffered, offersTui).map((c: J) => ({
           model: c.model,
           runtime: c.runtime,
           effort: c.effort,
@@ -2015,11 +2098,13 @@ export class Choose implements Owner {
     let saveText = changed ? t("core-logic.choose.save", { model: modelName ?? t("core-logic.format.default_model"), effort: effortText, account: chosenText }) : t("core-logic.choose.save.unchanged");
     if (changed && tui) saveText += " · TUI";
     if (changed && fastAvailable) saveText = `${saveText} · ${speedText(fast, speed)}`;
+    const safeModeBlock = this.#safeModeBlock(station);
     return {
       ok: {
         fastAvailable,
         ...(claudeModeAvailable ? { claudeModeAvailable: true, ...(deviceTui ? { defaultTui: true } : {}) } : {}),
         ...(ultrafastAvailable ? { ultrafastAvailable: true } : {}),
+        ...(safeModeBlock !== null ? { safeModeBlock } : {}),
         effortDefault: (() => {
           const level = effortDefault(overview, onName, option !== undefined ? (option.model ?? null) : null, allowedIds);
           return level !== null && efforts.some((x) => x === level) ? level : null;
@@ -2041,7 +2126,7 @@ export class Choose implements Owner {
         account: accountView,
         draft: { model: m, runtime: on ?? null, effort, profile, ...(nonePicked ? { profiles: [] } : profiles !== null ? { profiles } : {}), fast, ...speedFields({ speed }), ...tuiFields({ tui }), context },
         option: panelOption,
-        runtimes: !fixed && leadRuntimes.length > 1 ? leadRuntimes : [],
+        runtimes: offered.length > 1 ? offered : [],
         ...(sidekicks.length > 0 ? { sidekicks, sidekickNow } : {}),
         efforts,
         // The most context it can be kept to, each said ("" its whole window, first), and the one picked.
@@ -2167,6 +2252,7 @@ export class Choose implements Owner {
   set(station: string, oName: string, params: J): void {
     const o = of(oName);
     const key = topicKey({ topic: "pick", station, of: oName });
+    const runtimeOnly = typeof params.runtime === "string" && get(params, "model") === undefined;
     if (get(params, "model") !== undefined || get(params, "clear") === true) this.#lent.delete(key);
     if (get(params, "clear") === true && o.kind === "connectNew") this.#adding.delete(`${station}\u0001${o.form}`);
     if (get(params, "clear") === true && o.kind === "board") this.#env.data.forgetRecord(TABLE, this.#boardKey(station, o.id));
@@ -2175,12 +2261,38 @@ export class Choose implements Owner {
       this.#otherStations.delete(key);
       this.#hand.delete(key);
       this.#handWas.delete(key);
-    } else if (get(params, "open") === false || (get(params, "model") !== undefined && get(params, "profiles") === undefined && get(params, "profile") === undefined)) {
+    } else if (
+      get(params, "open") === false ||
+      ((get(params, "model") !== undefined || runtimeOnly) && get(params, "profiles") === undefined && get(params, "profile") === undefined)
+    ) {
       const cur = this.#drafts.get(key);
-      if (cur !== undefined && Array.isArray(cur.profiles) && normProfiles(cur.profiles) === null) {
+      if (get(params, "open") === false && o.kind === "session" && (this.#saving.get(key) ?? 0) === 0 && cur !== undefined && "runtime" in cur && !("model" in cur)) {
+        this.#drafts.delete(key);
+        this.#hand.delete(key);
+        this.#handWas.delete(key);
+      } else if (cur !== undefined && Array.isArray(cur.profiles) && normProfiles(cur.profiles) === null) {
         delete cur.profiles;
         delete cur.profile;
         if (Object.keys(cur).length === 0) this.#drafts.delete(key);
+      }
+    }
+    if (runtimeOnly) {
+      const now = this.#now(station, o);
+      if (now !== undefined) {
+        const [own, value, , fixed] = now;
+        const opts = this.#withWorkspace(station, own, fixed && typeof value.runtime === "string" ? value.runtime : null);
+        const runsHere = (id: unknown): boolean => {
+          const raw = text(id);
+          if (raw === null) return false;
+          const fusion = model.splitDevinFusion(raw);
+          const target = fusion !== null && params.runtime !== "devin" ? fusion.lead : raw;
+          const opt = optionOf(opts, target);
+          return opt !== undefined && opt.availability !== "borrowable" && runsOn(opt, params.runtime);
+        };
+        const lent = this.#lentFor(station, oName);
+        if (lent !== undefined && !runsHere(lent.model)) this.#lent.delete(key);
+        const cur = this.#drafts.get(key);
+        if (cur !== undefined && "model" in cur && !runsHere(cur.model)) delete cur.model;
       }
     }
     if (get(params, "otherStations") === true) this.#otherStations.add(key);
@@ -2290,6 +2402,20 @@ export class Choose implements Owner {
       this.#hand.set(key, { ...was, ...Object.fromEntries(set.map((f) => [f, params[f]])) });
     } else {
       this.#handWas.delete(key);
+    }
+    // In an existing session, choosing a runtime (or tweaking options under a held runtime draft before pressing a model)
+    // narrows the list and holds the draft without switching the session yet; the station is only told once a model row
+    // is pressed (or an already-drafted model is explicitly saved with no fields). New chats keep committing right away.
+    const holdingSessionRuntime =
+      o.kind === "session" &&
+      get(params, "model") === undefined &&
+      next.runtime !== v.value.runtime &&
+      (typeof params.runtime === "string" ||
+        ((set.length > 0 || get(params, "profile") !== undefined || get(params, "profiles") !== undefined) &&
+          !("model" in (this.#drafts.get(key) ?? {}))));
+    if (holdingSessionRuntime) {
+      this.#changed();
+      return { done: { saved: false } };
     }
     // A chat can run Claude's default model. Its mode alone can change without naming a model or touching its account.
     const modeOnly = o.kind === "session" && typeof params.tui === "boolean" && set.length === 1 && get(params, "model") === undefined;

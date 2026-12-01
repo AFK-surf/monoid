@@ -25,10 +25,7 @@ pub fn WriteGate::new() -> WriteGate {
 
 pub fn WriteGate::begin_write(self : WriteGate, ws : String, origin : String, now_ms : Int64) -> Int64 {
   let key = ws + "\u{0000}" + origin
-  let cur = match self.active.get(key) {
-    Some(n) => n
-    None => 0
-  }
+  let cur = self.active.get(key).unwrap_or(0)
   self.active.set(key, cur + 1)
   self.last_write_at.set(key, now_ms)
   let seq = match self.write_seq.get(key) {
@@ -41,10 +38,7 @@ pub fn WriteGate::begin_write(self : WriteGate, ws : String, origin : String, no
 
 pub fn WriteGate::end_write(self : WriteGate, ws : String, origin : String, now_ms : Int64) -> Unit {
   let key = ws + "\u{0000}" + origin
-  let cur = match self.active.get(key) {
-    Some(n) => n
-    None => 0
-  }
+  let cur = self.active.get(key).unwrap_or(0)
   if cur > 1 {
     self.active.set(key, cur - 1)
   } else {

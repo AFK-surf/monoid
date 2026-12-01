@@ -91,6 +91,7 @@ export function stationHost(answers: Answers) {
   // Whether still.fail cloud lists the station as online; the viewer's role in the workspace (none: a member); more of
   // what its view says (`also`); the account's other workspaces, as their views (`more`, no station in them).
   const cloud: { online: boolean; role?: string; also?: Record<string, unknown>; more?: ({ id: string; name: string } & Record<string, unknown>)[]; me?: Record<string, unknown> } = { online: true };
+  const personalLocks = new Map<string, unknown[]>();
   const answer = (req: HttpRequest): HttpResponse => {
     const path = req.url.replace("https://stillfail.test", "");
     if (path === "/v1/me") return jsonResponse(200, { workspaces: [{ id: "ws", name: "W" }, ...(cloud.more ?? []).map((w) => ({ id: w.id, name: w.name }))], invitations: [], relay_url: null, ...cloud.me });
@@ -138,6 +139,15 @@ export function stationHost(answers: Answers) {
     // The open jobs without their chats (`chats=0`): as a station from before, the list as the test answers it.
     if (!(key in answers) && key === "GET /jobs?chats=0") key = "GET /jobs";
     if (key in answers) return answers[key] instanceof Status ? jsonResponse((answers[key] as Status).code, (answers[key] as Status).body) : jsonResponse(200, answers[key]);
+    if (path === "/v1/me/personal-lock" && req.method === "POST") {
+      const auth = req.headers.find(([k]) => k.toLowerCase() === "authorization")?.[1] ?? "";
+      const sent = (JSON.parse(new TextDecoder().decode(req.body ?? new Uint8Array())) as { entries?: { seq: number; ws?: string }[] }).entries ?? [];
+      const keyFor = typeof sent[0]?.ws === "string" ? sent[0]!.ws : auth;
+      const cur = personalLocks.get(keyFor) ?? [];
+      const next = sent[0]?.seq === 0 ? sent : [...cur, ...sent];
+      personalLocks.set(keyFor, next);
+      return jsonResponse(200, { entries: next });
+    }
     if (path.startsWith("/admin/api/threads/") && path.includes("/entries")) return jsonResponse(200, { last: 0, entries: [] });
     // (a person's presets, stars, preset-projects, projects/info and drafts of 待派发 as carried, unless the test answers them: a station from before, no
     // such route)

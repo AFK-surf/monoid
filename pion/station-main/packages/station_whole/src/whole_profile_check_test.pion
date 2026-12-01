@@ -1,0 +1,83 @@
+// Unit tests for `whole_profile_check.pion`: model preservation on failed/null checks, sorting, and `/overview`.
+
+import "base_codec"
+import "station_api"
+import "station_ops"
+
+test "whole_profile_check: make/parse/sort, preserve previous models on failure, and overview projection" {
+  let models = parse_model_ids_json("{\"data\":[{\"id\":\"claude-sonnet-4-5\"},{\"id\":\"claude-opus-4-1\"}]}".to_bytes())
+  if models.length() != 2 || models[0] != "claude-sonnet-4-5" || models[1] != "claude-opus-4-1" {
+    panic("parse_model_ids_json failed")
+  }
+  let sorted = sort_strings_ascii(models)
+  if sorted[0] != "claude-opus-4-1" || sorted[1] != "claude-sonnet-4-5" {
+    panic("sort_strings_ascii failed")
+  }
+  let fallback_models = parse_model_ids_json("{\"models\":[{\"id\":\"m1\"}]}".to_bytes())
+  if fallback_models.length() != 1 || fallback_models[0] != "m1" {
+    panic("parse_model_ids_json models fallback failed")
+  }
+  // Preserve previous models, modelEfforts, fusion, and modelsPlan when next check has models: null.
+  let prev = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("works")),
+    ("models", base_codec::json_arr([base_codec::json_str("gemini-4-neon")])),
+    ("modelEfforts", base_codec::json_obj([("agy", base_codec::json_obj([]))])),
+    ("fusion", base_codec::json_obj([("leads", base_codec::json_arr([]))])),
+    ("modelsPlan", base_codec::json_str("pro")),
+    ("checkedAt", base_codec::json_int64(1699999999000L)),
+  ])
+  let failed = make_profile_check_json("failed", "timeout", None, 1700000000000L)
+  let merged = merge_profile_check_preserving_models(Some(prev), failed)
+  let merged_s = base_codec::json_stringify(merged)
+  if !merged_s.contains("\"state\":\"failed\"") || !merged_s.contains("gemini-4-neon") || !merged_s.contains("modelEfforts") || !merged_s.contains("fusion") || !merged_s.contains("modelsPlan") {
+    panic("merge_profile_check_preserving_models lost previous models/capabilities: " + merged_s)
+  }
+  // New non-null models list replaces previous list cleanly.
+  let fresh = make_profile_check_json("ok", "signed in", Some(["claude-opus-4-1"]), 1700000001000L)
+  let replaced = merge_profile_check_preserving_models(Some(prev), fresh)
+  let rep_s = base_codec::json_stringify(replaced)
+  if !rep_s.contains("claude-opus-4-1") || rep_s.contains("gemini-4-neon") {
+    panic("merge_profile_check_preserving_models should replace when new models present: " + rep_s)
+  }
+  let checks : Map[String, base_codec::Json] = Map::new()
+  checks.set("p-claude", fresh)
+  let cfg_fs = MemFs::new()
+  let _ = cfg_fs.put_text(
+    "/cfg/config.json",
+    "{\"profiles\":[{\"id\":\"p-claude\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}",
+    384,
+  )
+  let cfg = match station_ops::ConfigFile::open(cfg_fs.ops(), "/cfg", sep="/") {
+    Ok(c) => c
+    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
+  }
+  let owner = station_api::Viewer::{
+    sub: "u1",
+    email: "a@example.com",
+    name: "A",
+    role: "owner",
+    workspace: "ws1",
+    home: true,
+    device: Some("d1"),
+    lock_base: None,
+    lock_proof: None,
+  }
+  let ov = build_overview_with_counts(
+    "st1",
+    "ws1",
+    [],
+    Some(cfg),
+    [],
+    0,
+    0,
+    0,
+    owner,
+    station_api::Lang::En,
+    profile_checks=checks,
+  )
+  let ov_s = base_codec::json_stringify(ov)
+  if !ov_s.contains("\"check\":{") || !ov_s.contains("\"checkedAt\":1700000001000") {
+    panic("overview missing profile check: " + ov_s)
+  }
+}

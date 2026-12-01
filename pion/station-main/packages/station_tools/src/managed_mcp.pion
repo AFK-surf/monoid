@@ -77,21 +77,7 @@ fn has_nul(s : String) -> Bool {
 }
 
 fn is_valid_env_name(name : String) -> Bool {
-  let n = name.length()
-  if n == 0 {
-    return false
-  }
-  let c0 = name.code_unit_at(0)
-  if !is_ascii_alpha(c0) && c0 != 95 {
-    return false
-  }
-  for i in 1..<n {
-    let c = name.code_unit_at(i)
-    if !station_common::is_ascii_alnum(c) && c != 95 {
-      return false
-    }
-  }
-  true
+  station_common::is_valid_env_name(name)
 }
 
 fn is_valid_header_name(name : String) -> Bool {
@@ -518,20 +504,11 @@ fn extract_str_pairs(v : Option[base_codec::Json]) -> Array[(String, String)] {
 }
 
 fn normalize_server_entry(entry : base_codec::Json) -> ManagedServerConfig {
-  let enabled = match base_codec::json_get(entry, "enabled") {
-    Some(base_codec::Json::Bool(false)) => false
-    _ => true
-  }
-  let shared = match base_codec::json_get(entry, "shared") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let enabled = station_common::json_bool_field(entry, "enabled").unwrap_or(true)
+  let shared = station_common::json_bool_field(entry, "shared").unwrap_or(false)
   match base_codec::json_get(entry, "type") {
     Some(base_codec::Json::Str(t)) if t == "http" || t == "sse" => {
-      let url = match base_codec::json_get(entry, "url") {
-        Some(base_codec::Json::Str(u)) => u
-        _ => ""
-      }
+      let url = station_common::json_str_field(entry, "url").unwrap_or("")
       ManagedServerConfig::{
         transport: if t == "http" { ManagedTransport::Http } else { ManagedTransport::Sse },
         command: "",
@@ -544,10 +521,7 @@ fn normalize_server_entry(entry : base_codec::Json) -> ManagedServerConfig {
       }
     }
     _ => {
-      let cmd = match base_codec::json_get(entry, "command") {
-        Some(base_codec::Json::Str(c)) => c
-        _ => ""
-      }
+      let cmd = station_common::json_str_field(entry, "command").unwrap_or("")
       let args : Array[String] = []
       match base_codec::json_get(entry, "args") {
         Some(base_codec::Json::Arr(arr)) => {
@@ -1047,20 +1021,14 @@ pub fn exported_tool_names(server : String, tools : Array[String]) -> Array[(Str
   for i in 0..<tools.length() {
     let candidate = server + "__" + sanitize_tool_segment(tools[i])
     raw_by_tool.push(candidate)
-    let prev = match counts.get(candidate) {
-      Some(n) => n
-      None => 0
-    }
+    let prev = counts.get(candidate).unwrap_or(0)
     counts.set(candidate, prev + 1)
   }
   let out : Array[(String, String)] = []
   for i in 0..<tools.length() {
     let tool = tools[i]
     let candidate = raw_by_tool[i]
-    let cnt = match counts.get(candidate) {
-      Some(n) => n
-      None => 0
-    }
+    let cnt = counts.get(candidate).unwrap_or(0)
     if candidate.length() <= MAX_TOOL_NAME_LEN && cnt == 1 {
       out.push((tool, candidate))
     } else {
@@ -1282,10 +1250,7 @@ fn format_server_summary(
   sb.write_string(transport)
   sb.write_string("）")
   if transport == "stdio" {
-    let cmd = match base_codec::json_get(raw, "command") {
-      Some(base_codec::Json::Str(c)) => c
-      _ => ""
-    }
+    let cmd = station_common::json_str_field(raw, "command").unwrap_or("")
     sb.write_string("\n- 命令：`")
     sb.write_string(cmd)
     match base_codec::json_get(raw, "args") {
@@ -1319,10 +1284,7 @@ fn format_server_summary(
       }
     }
   } else {
-    let url = match base_codec::json_get(raw, "url") {
-      Some(base_codec::Json::Str(u)) => u
-      _ => ""
-    }
+    let url = station_common::json_str_field(raw, "url").unwrap_or("")
     sb.write_string("\n- 地址：`")
     sb.write_string(url)
     sb.write_byte(96 as Byte)
@@ -1630,10 +1592,7 @@ fn ManagedMcpAsks::post_ask(
   let kept : Array[McpAsk] = []
   for i in 0..<self.asks.length() {
     let x = self.asks[i]
-    let is_old_same = x.session == session && match x.state {
-      McpAskState::Asked => true
-      _ => false
-    }
+    let is_old_same = x.session == session && (x.state is McpAskState::Asked)
     if !is_old_same {
       kept.push(x)
     }

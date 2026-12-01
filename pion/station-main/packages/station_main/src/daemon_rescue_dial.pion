@@ -70,10 +70,7 @@ pub fn extract_direct_remote_id(v : base_codec::Json) -> String {
       match base_codec::json_get(v, "id") {
         Some(base_codec::Json::Str(s)) => s
         _ => {
-          match base_codec::json_get(v, "remote") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
+          station_common::json_str_field(v, "remote").unwrap_or("")
         }
       }
     }
@@ -214,10 +211,6 @@ pub fn RescueDialManager::new() -> RescueDialManager {
     front_by_sock: Map::new(),
     front_cancelled_streams: Map::new(),
   }
-}
-
-pub fn RescueDialManager::count(self : RescueDialManager) -> Int {
-  self.active.length()
 }
 
 pub fn RescueDialManager::start(
@@ -434,45 +427,6 @@ pub fn RescueDialManager::drain_all(
     self.front_cancelled_streams.remove(cks[i])
   }
   out
-}
-
-/// Build `front` `connect` arguments for a dedicated one-shot `stillfail/rescue/1` dial.
-/// Filters any supplied `direct_addrs` fail-closed before populating `ips` (never reuses main station ports).
-pub fn build_front_rescue_connect_args(
-  rescue_node_id : String,
-  relays : Array[String],
-  disabled_relays : Array[String],
-  direct_addrs : Array[String] = [],
-) -> Array[(String, base_codec::Json)] {
-  let relays_j : Array[base_codec::Json] = []
-  for i in 0..<relays.length() {
-    relays_j.push(base_codec::json_str(relays[i]))
-  }
-  let validated = validate_direct_dial_candidates(
-    direct_addrs,
-    station_cloud::DirectDialPolicy::{ allow_loopback: false },
-  )
-  let ips_j : Array[base_codec::Json] = []
-  for i in 0..<validated.accepted.length() {
-    ips_j.push(base_codec::json_str(validated.accepted[i]))
-  }
-  let addr_fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(rescue_node_id)),
-    ("relays", base_codec::json_arr(relays_j)),
-    ("ips", base_codec::json_arr(ips_j)),
-  ]
-  if disabled_relays.length() > 0 {
-    let dis_j : Array[base_codec::Json] = []
-    for i in 0..<disabled_relays.length() {
-      dis_j.push(base_codec::json_str(disabled_relays[i]))
-    }
-    addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
-  }
-  [
-    ("addr", base_codec::json_obj(addr_fields)),
-    ("alpn", base_codec::json_str(station_cloud::RESCUE_ALPN_HEX)),
-    ("additional", base_codec::json_arr([])),
-  ]
 }
 
 /// Resolve a cached rescue target for `peer_id`, re-verifying both the v1 Ed25519 binding signature

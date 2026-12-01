@@ -37,20 +37,34 @@ pub struct EventTarget {
 }
 
 pub fn EventTarget::everyone() -> EventTarget {
+  EventTarget::with()
+}
+
+pub fn EventTarget::with(
+  workspace : Option[String] = None,
+  vault : Option[String] = None,
+  email : Option[String] = None,
+  subs : Option[Array[String]] = None,
+  managers : Option[Bool] = None,
+  sees_ws : Option[Option[String]] = None,
+  sees_session : Option[String] = None,
+  sees_thread : Option[Int] = None,
+  sees_job : Option[String] = None,
+) -> EventTarget {
   EventTarget::{
     lang: None,
     viewer: None,
     device: None,
-    email: None,
-    workspace: None,
-    subs: None,
+    email: email,
+    workspace: workspace,
+    subs: subs,
     read_only: None,
-    managers: None,
-    vault: None,
-    sees_ws: None,
-    sees_session: None,
-    sees_thread: None,
-    sees_job: None,
+    managers: managers,
+    vault: vault,
+    sees_ws: sees_ws,
+    sees_session: sees_session,
+    sees_thread: sees_thread,
+    sees_job: sees_job,
   }
 }
 
@@ -241,13 +255,6 @@ fn EventLog::parse_since(self : EventLog, since : String) -> Option[Int64] {
   }
 }
 
-pub fn EventLog::has(self : EventLog, since : String) -> Bool {
-  match self.parse_since(since) {
-    Some(_) => true
-    None => false
-  }
-}
-
 pub fn EventLog::after(self : EventLog, since : String) -> Array[LoggedEvent] {
   match self.parse_since(since) {
     None => []
@@ -268,4 +275,201 @@ pub fn EventLog::after(self : EventLog, since : String) -> Array[LoggedEvent] {
 
 pub fn EventLog::at(self : EventLog) -> String {
   self.run + "." + self.seq.to_string()
+}
+
+pub fn EventTarget::to_json(self : EventTarget) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  let push_s = fn(k : String, v : Option[String]) -> Unit { if v is Some(s) { fs.push((k, base_codec::json_str(s))) } }
+  let push_b = fn(k : String, v : Option[Bool]) -> Unit { if v is Some(b) { fs.push((k, base_codec::json_bool(b))) } }
+  push_s("lang", self.lang); push_s("viewer", self.viewer); push_s("device", self.device)
+  push_s("email", self.email); push_s("workspace", self.workspace); push_s("vault", self.vault)
+  push_b("readOnly", self.read_only); push_b("managers", self.managers)
+  if self.subs is Some(arr) {
+    let ja : Array[base_codec::Json] = []
+    for i in 0..<arr.length() { ja.push(base_codec::json_str(arr[i])) }
+    fs.push(("subs", base_codec::json_arr(ja)))
+  }
+  match self.sees_ws {
+    Some(ws) => fs.push(("sees", base_codec::json_obj([("ws", match ws { Some(w) => base_codec::json_str(w); None => base_codec::json_null() })])))
+    None => match self.sees_session {
+      Some(s) => fs.push(("sees", base_codec::json_obj([("session", base_codec::json_str(s))])))
+      None => match self.sees_thread {
+        Some(t) => fs.push(("sees", base_codec::json_obj([("thread", base_codec::json_int(t))])))
+        None => if self.sees_job is Some(j) { fs.push(("sees", base_codec::json_obj([("job", base_codec::json_str(j))]))) }
+      }
+    }
+  }
+  base_codec::json_obj(fs)
+}
+
+pub fn EventTarget::from_json(j : base_codec::Json) -> EventTarget {
+  let subs = match base_codec::json_get(j, "subs") {
+    Some(base_codec::Json::Arr(a)) => {
+      let out : Array[String] = []
+      for i in 0..<a.length() { if a[i] is base_codec::Json::Str(s) { out.push(s) } }
+      Some(out)
+    }
+    _ => None
+  }
+  let mut sw : Option[Option[String]] = None
+  let mut ss : Option[String] = None
+  let mut st : Option[Int] = None
+  let mut sj : Option[String] = None
+  if base_codec::json_get(j, "sees") is Some(so) {
+    match base_codec::json_get(so, "ws") { Some(base_codec::Json::Str(w)) => sw = Some(Some(w)); Some(base_codec::Json::Null) => sw = Some(None); _ => () }
+    ss = station_common::json_str_field(so, "session")
+    st = station_common::json_int_field(so, "thread")
+    sj = station_common::json_str_field(so, "job")
+  }
+  EventTarget::{
+    lang: station_common::json_str_field(j, "lang"), viewer: station_common::json_str_field(j, "viewer"),
+    device: station_common::json_str_field(j, "device"), email: station_common::json_str_field(j, "email"),
+    workspace: station_common::json_str_field(j, "workspace"), subs: subs,
+    read_only: station_common::json_bool_field(j, "readOnly"), managers: station_common::json_bool_field(j, "managers"),
+    vault: station_common::json_str_field(j, "vault"), sees_ws: sw, sees_session: ss, sees_thread: st, sees_job: sj,
+  }
+}
+
+pub fn EventLog::to_kept_json(self : EventLog) -> base_codec::Json {
+  let evs : Array[base_codec::Json] = []
+  let mut i = self.head
+  while i < self.kept.length() {
+    let e = self.kept[i]
+    if e.text.length() > 0 {
+      let fs : Array[(String, base_codec::Json)] = [
+        ("n", base_codec::json_int64(e.n)), ("to", e.to.to_json()), ("text", base_codec::json_str(e.text)), ("at", base_codec::json_int64(e.at)),
+      ]
+      if e.of_key is Some(ok) { fs.push(("of", base_codec::json_str(ok))) }
+      evs.push(base_codec::json_obj(fs))
+    }
+    i = i + 1
+  }
+  base_codec::json_obj([("run", base_codec::json_str(self.run)), ("seq", base_codec::json_int64(self.seq)), ("forgotten", base_codec::json_int64(self.forgotten)), ("events", base_codec::json_arr(evs))])
+}
+
+pub fn EventLog::from_kept_json(j : base_codec::Json, now : Int64, keeps : EventKeeps) -> Option[EventLog] {
+  let run = match station_common::json_str_field(j, "run") { Some(r) if r.length() > 0 && station_common::is_lower_hex_len(r, -1) => r; _ => return None }
+  let seq = match station_common::json_int64_field(j, "seq") { Some(n) => n; None => return None }
+  let forgotten = match station_common::json_int64_field(j, "forgotten") { Some(n) if n <= seq => n; _ => return None }
+  let evs = match base_codec::json_get(j, "events") { Some(base_codec::Json::Arr(a)) => a; _ => return None }
+  let log = EventLog::new(run, keeps)
+  log.seq = seq; log.forgotten = forgotten
+  let mut last = forgotten
+  for i in 0..<evs.length() {
+    let ej = evs[i]
+    let n = match station_common::json_int64_field(ej, "n") { Some(v) if v > last && v <= seq => v; _ => return None }
+    let text = match station_common::json_str_field(ej, "text") { Some(s) => s; None => return None }
+    let at = match station_common::json_int64_field(ej, "at") { Some(v) => v; None => return None }
+    last = n
+    let to = match base_codec::json_get(ej, "to") { Some(tj) => EventTarget::from_json(tj); None => EventTarget::everyone() }
+    let of_key = station_common::json_str_field(ej, "of")
+    let idx = log.kept.length()
+    log.kept.push(LoggedEvent::{ n: n, to: to, text: text, at: at, of_key: of_key })
+    log.bytes = log.bytes + text.length()
+    if of_key is Some(ok) { log.set_latest(ok, idx) }
+  }
+  log.let_go(now)
+  Some(log)
+}
+
+pub fn EventsHub::export_handover_json(
+  self : EventsHub,
+  self_pid : Int,
+  now : Int64,
+) -> Option[String] {
+  if self.shared_rows.is_some() { self.refresh_shared(now=now) }
+  self.handed = true
+  if self.clients.length() == 0 && self.log.seq == 0L && self.log.kept.length() == 0 {
+    return None
+  }
+  let ovs : Array[base_codec::Json] = []
+  let ov_seqs : Array[base_codec::Json] = []
+  for i in 0..<self.overview_keys.length() {
+    let k = self.overview_keys[i]
+    ovs.push(base_codec::json_arr([
+      base_codec::json_str(k),
+      base_codec::json_str(self.overview_vals[i]),
+    ]))
+    if self.overview_told_seq.get(k) is Some(sq) {
+      ov_seqs.push(base_codec::json_arr([
+        base_codec::json_str(k),
+        base_codec::json_int64(sq),
+      ]))
+    }
+  }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("pid", base_codec::json_int(self_pid)),
+    ("at", base_codec::json_int64(now)),
+    ("log", self.log.to_kept_json()),
+    ("overviews", base_codec::json_arr(ovs)),
+    ("last", base_codec::json_null()),
+  ]
+  if self.shared_rows is Some(rows) {
+    let pairs : Array[base_codec::Json] = []
+    for k in rows.keys() {
+      if rows.get(k) is Some(v) { pairs.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)])) }
+    }
+    fs.push(("shared", base_codec::json_obj([("rows", base_codec::json_arr(pairs)), ("until", base_codec::json_int64(now + KEPT_MS))])))
+  }
+  if ov_seqs.length() > 0 {
+    fs.push(("overviewSeqs", base_codec::json_arr(ov_seqs)))
+  }
+  Some(base_codec::json_stringify(base_codec::json_obj(fs)))
+}
+
+pub fn EventsHub::take_up_handover_json(
+  self : EventsHub,
+  raw : String,
+  from_pid : Option[Int],
+  now : Int64,
+) -> Bool {
+  let j = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return false
+  }
+  let pid = match station_common::json_int_field(j, "pid") {
+    Some(n) => n
+    None => return false
+  }
+  let at = match station_common::json_int64_field(j, "at") {
+    Some(n) if now - n <= KEPT_MS => n
+    _ => return false
+  }
+  if from_pid is Some(fp) && pid != fp {
+    return false
+  }
+  let log_j = match base_codec::json_get(j, "log") {
+    Some(v) => v
+    None => return false
+  }
+  let taken = match EventLog::from_kept_json(log_j, now, self.log.keeps) {
+    Some(l) => l
+    None => return false
+  }
+  self.log = taken
+  self.shared_rows = restore_shared_rows(j, now)
+  self.shared_initialized = self.shared_read.is_none() || self.shared_rows.is_some()
+  self.overview_keys = []
+  self.overview_vals = []
+  self.overview_told_taken_at = at
+  if base_codec::json_get(j, "overviews") is Some(base_codec::Json::Arr(arr)) {
+    for i in 0..<arr.length() {
+      if arr[i] is base_codec::Json::Arr(pair) && pair.length() >= 2 {
+        if (pair[0], pair[1]) is (base_codec::Json::Str(k), base_codec::Json::Str(v)) {
+          self.overview_keys.push(k)
+          self.overview_vals.push(v)
+        }
+      }
+    }
+  }
+  if base_codec::json_get(j, "overviewSeqs") is Some(base_codec::Json::Arr(arr)) {
+    for i in 0..<arr.length() {
+      if arr[i] is base_codec::Json::Arr(pair) && pair.length() >= 2 {
+        if (pair[0], pair[1]) is (base_codec::Json::Str(k), base_codec::Json::Num(n, _)) {
+          self.overview_told_seq.set(k, n.to_int64())
+        }
+      }
+    }
+  }
+  true
 }

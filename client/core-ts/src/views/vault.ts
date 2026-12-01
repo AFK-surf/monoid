@@ -531,6 +531,8 @@ const arr = (v: unknown): J[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const nowS = (inner: Inner) => Math.floor(inner.host.nowMs() / 1000);
 const fail = (code: string, message: string) => Effect.fail(new CoreError(code, message));
+const isLockTrustRefusal = (e: CoreError): boolean =>
+  e.code === "lock_unconfirmed" || e.code === "vault_not_device" || e.code === "vault_invalid";
 
 /// A station write failure that means the station cannot back up this version now (offline, no link, 5xx, handing over,
 /// old station 404, or lock not pinned there yet), as opposed to a protocol conflict (`vault_conflict`) or rules refusal
@@ -3476,6 +3478,13 @@ export function vaultsView(inner: Inner, ws: string): J {
   const thisLockCode = !safe && sub !== null && typeof personalLock.lockRootCode === "function" && personalLock.standing(sub) === "member"
     ? personalLock.lockRootCode(sub)
     : null;
+  // (on its person's own lock, their stations keeping another beside it: told, nothing changed, personal-lock.ts
+  // `elsewhere`; joined by `adb.personalJoin` and the code a device on it shows)
+  // (the geneses it tells of, by hash, at most CANDIDATE_ROOTS_MAX: what 这不是我的 on the card turns down, `adb.personalNotMine`)
+  const elsewhereRoots = !safe && sub !== null && typeof personalLock.elsewhereRoots === "function" && personalLock.standing(sub) === "member" ? personalLock.elsewhereRoots(sub) : [];
+  // (the last 这不是我的 to be undone here, by the press its card shows)
+  const undoBatch = !safe && sub !== null && typeof personalLock.elsewhereUndoable === "function" ? personalLock.elsewhereUndoable(sub) : null;
+  const elsewhereText = elsewhereRoots.length > 0 ? t("core-misc.personal.elsewhere") : null;
   const preMeta = !safe && sub !== null && typeof personalLock.preRegMeta === "function" && personalLock.standing(sub) === "none"
     ? personalLock.preRegMeta(sub)
     : null;
@@ -3515,6 +3524,13 @@ export function vaultsView(inner: Inner, ws: string): J {
     thisDeviceText,
     ...(thisDeviceTofuCode ? { thisDeviceTofuCode } : {}),
     ...(thisLockCode ? { thisLockCode } : {}),
+    ...(elsewhereText !== null ? { elsewhereText, elsewhereNoteText: t("core-misc.personal.elsewhereNotMineNote"), elsewhereRoots } : {}),
+    // (told of more after some were said not to be theirs: 开启 offered beside the notice, never held back by a station
+    // saying ever new geneses of its own)
+    // (the last 这不是我的 to be undone here, where it was a mistake)
+    // (on whatever page the vault shows, `replaced` too: the way back is never hidden where it may be needed most)
+    ...(undoBatch !== null ? { elsewhereUndoText: t("core-misc.personal.elsewhereUndoText"), elsewhereUndoBatch: undoBatch } : {}),
+    ...(elsewhereText !== null && typeof personalLock.dismissedElsewhere === "function" && personalLock.dismissedElsewhere(sub!) ? { elsewhereSetup: true } : {}),
     ...(setupPending !== undefined ? { setupPending } : {}),
     ...(tofuCand !== null ? {
       tofuCandidate: {
@@ -6230,6 +6246,13 @@ export class Vaults {
         if (errs.length > 0 && errs.every((e) => e.status === 404 && e.code !== "vault_unknown")) {
           return yield* fail("vault_station_old", t("core-misc.vault.askStationOld"));
         }
+        // A station that answered and turned the ask down (this device is not on the lock it goes by, or the ask does
+        // not hold under it) is not one that is offline: say what the person can do about it.
+        if (errs.some(isLockTrustRefusal)) {
+          return yield* fail("vault_ask_refused", t("core-misc.vault.askRefused"));
+        }
+        const forbidden = errs.find((e) => e.status === 403);
+        if (forbidden !== undefined) return yield* Effect.fail(forbidden);
         return yield* fail("vault_ask_unsent", t("core-misc.vault.askNoStation"));
       }
       change(inner, self.ws, (h) => {
@@ -6645,6 +6668,11 @@ export class Vaults {
         if (errs.length > 0 && errs.every((e) => e.code === "vault_unknown")) {
           return yield* fail("vault_unknown", t("core-misc.vault.unknown"));
         }
+        if (errs.some(isLockTrustRefusal)) {
+          return yield* fail("vault_ask_refused", t("core-misc.vault.joinRefused"));
+        }
+        const forbidden = errs.find((e) => e.status === 403);
+        if (forbidden !== undefined) return yield* Effect.fail(forbidden);
         return yield* fail("vault_ask_unsent", t("core-misc.vault.joinNoStation"));
       }
       const already = ok.find((item) => item.alreadyMember);
@@ -6714,6 +6742,11 @@ export class Vaults {
         if (errs.length > 0 && errs.every((e) => e.status === 404 && e.code !== "vault_unknown")) {
           return yield* fail("vault_station_old", t("core-misc.vault.joinStationOld"));
         }
+        if (errs.some(isLockTrustRefusal)) {
+          return yield* fail("vault_ask_refused", t("core-misc.vault.joinRefused"));
+        }
+        const forbidden = errs.find((e) => e.status === 403);
+        if (forbidden !== undefined) return yield* Effect.fail(forbidden);
         return yield* fail("vault_ask_unsent", t("core-misc.vault.joinNoStation"));
       }
       cap.commit(() => {

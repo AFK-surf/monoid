@@ -47,11 +47,11 @@ fn r6_bridge(wire : R6Wire) -> (WholeSessionsHostBridge, station_sessions_host::
     tr,
     fn() -> Int64 { 1000L },
     "linux",
-    station_sessions_host::LiveHostPorts::noop(),
-    station_sessions_host::FsWatchPort::noop(),
-    station_sessions_host::JobsHostPorts::noop(),
-    station_sessions_host::RemoteHostPorts::noop(),
-    station_sessions_host::PlacesPort::noop(),
+    noop_live_host_ports(),
+    noop_fs_watch_port(),
+    noop_jobs_host_ports(),
+    noop_remote_host_ports(),
+    noop_places_port(),
     station_sessions_host::RemoteBulkQueue::new(4, 0L, None),
   )
   let bridge = WholeSessionsHostBridge::new("/tmp/r6-data", "/", "linux", 1)
@@ -64,7 +64,7 @@ fn r6_actor(
   b : station_sessions_host::SessionsHostBundle,
   key : String,
 ) -> station_sessions_host::ActorShell {
-  let a = b.actors.create_actor(key, "codex", station_sessions_host::ActorDispatchPorts::noop())
+  let a = b.actors.create_actor(key, "codex", noop_actor_dispatch_ports())
   bridge.actors_by_key.set(key, a)
   a
 }

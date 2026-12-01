@@ -333,7 +333,7 @@ test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu
 }
 
 test "wave_a3 P1-8: real ConnectsOsRuntime + collect_ws_connect_meta_from_config dual-workspace isolation" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
   let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
   let rt = ConnectsOsRuntime::new(bridge, "st-wa3-iso", ConnectsCallbacks::noop())

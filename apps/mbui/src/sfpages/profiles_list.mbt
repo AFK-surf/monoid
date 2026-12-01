@@ -227,6 +227,9 @@ pub fn profiles_list_node(
         match one() {
           None => return ["waiting"]
           Some(_) => {
+            if field(one(), "safeModeBlock") is Some(Object(_)) {
+              out.push("safe-mode")
+            }
             if manages() && rows_now.get().length() > 0 {
               out.push("station-sharing")
             }
@@ -304,6 +307,15 @@ pub fn profiles_list_node(
             })
           })
         }
+        "safe-mode" =>
+          safe_mode_banner_card_node(
+            b,
+            core,
+            here,
+            fn() { text(one(), "id") },
+            fn() { text(one(), "name") },
+            fn() { field(one(), "safeModeBlock") },
+          )
         "station-sharing" =>
           @sf.group_node(b, fn(g) {
             @sf.link_row_node(
