@@ -1,9 +1,12 @@
 // A sign-in asked of a person on its card (vault/signin.ts 登录态 "Signing in from a card"), answered from
 // their app: POST browser/sign-ins/<id>/fill `{username?, password?, code?, keep?}` (what their password manager gave,
-// or the code the page asks; typed into the chat's tab by the station, never kept), POST browser/sign-ins/<id>/self
+// or the code the page asks; typed into the chat's tab by the station, never kept), POST browser/sign-ins/<id>/fill-for
+// `{…, target: {host, match}}` (the same, for what the login may be typed into: checked against the sign-in's site and,
+// just before typing, the tab's address), POST browser/sign-ins/<id>/self
 // `{done?}` (they sign in themselves on the tab's screen, or say they did), POST browser/sign-ins/<id>/deny. Only the
 // person the chat's agent works for, in its workspace; how it goes is said on the card.
 import type { SignIns } from "../../vault/signin.ts";
+import { signInTargetOf } from "../../browser/psl.ts";
 import type { Route } from "../admin.ts";
 import { type Answer, type Request, json } from "../request.ts";
 
@@ -34,6 +37,22 @@ export const routes = (signIns: SignIns): Route[] => {
           ...(str("code") !== undefined ? { code: str("code")! } : {}),
           ...(typeof o.keep === "boolean" ? { keep: o.keep } : {}),
         }));
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/browser\/sign-ins\/[^/]+\/fill-for$/,
+      handle: async (r) => {
+        const o = body(r);
+        const target = signInTargetOf(o.target);
+        if (target === null) return answered("target is {host, match: domain or host}");
+        const str = (k: string) => (typeof o[k] === "string" ? (o[k] as string) : undefined);
+        return answered(signIns.fill(r.viewer.email, r.viewer.workspace, id(r), {
+          ...(str("username") !== undefined ? { username: str("username")! } : {}),
+          ...(str("password") !== undefined ? { password: str("password")! } : {}),
+          ...(str("code") !== undefined ? { code: str("code")! } : {}),
+          ...(typeof o.keep === "boolean" ? { keep: o.keep } : {}),
+        }, target));
       },
     },
     {

@@ -11,11 +11,16 @@ type Totp = { secret: Uint8Array; hash: typeof sha1 | typeof sha256 | typeof sha
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// The bytes of a base32 string (RFC 4648, any case, spaces and dashes ignored, padding only at its end); null where it
-/// is not one: a character outside the alphabet, padding within it, or a length no whole number of bytes leaves.
+/// is not one: a character outside the alphabet, padding within it or of another count than its length's, a length no
+/// whole number of bytes leaves, or bits left over that are not zero.
 export function base32Bytes(text: string): Uint8Array | null {
-  const s = text.replace(/[\s-]/g, "").toUpperCase().replace(/=+$/, "");
+  const padded = text.replace(/[\s-]/g, "").toUpperCase();
+  const s = padded.replace(/=+$/, "");
   if (s === "" || s.includes("=")) return null;
-  if ([1, 3, 6].includes(s.length % 8)) return null;
+  const pad: Record<number, number> = { 0: 0, 2: 6, 4: 4, 5: 3, 7: 1 };
+  const want = pad[s.length % 8];
+  if (want === undefined) return null;
+  if (padded.length !== s.length && padded.length - s.length !== want) return null;
   const out: number[] = [];
   let bits = 0;
   let acc = 0;
@@ -27,8 +32,10 @@ export function base32Bytes(text: string): Uint8Array | null {
     if (bits >= 8) {
       bits -= 8;
       out.push((acc >> bits) & 0xff);
+      acc &= (1 << bits) - 1;
     }
   }
+  if (acc !== 0) return null;
   return out.length === 0 ? null : new Uint8Array(out);
 }
 

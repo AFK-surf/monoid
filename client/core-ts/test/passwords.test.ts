@@ -47,7 +47,7 @@ import {
 } from "../src/passwords/crypto.ts";
 import { canonical, Signer } from "../src/lock.ts";
 import { base32Bytes, totpCode } from "../src/passwords/totp.ts";
-import { fillsSite, ruleFillsSite } from "../src/passwords/site-match.ts";
+import { ruleTarget, siteTarget } from "../src/passwords/site-match.ts";
 import { base64, fromBase64, fromUtf8, hex, utf8 } from "../src/util.ts";
 import { Effect } from "effect";
 import { jsonResponse } from "../src/testing.ts";
@@ -1199,26 +1199,35 @@ test("TOTP codes: RFC 6238 vectors, otpauth URIs, and what is not read", () => {
   assert.equal(base32Bytes("ABC"), null);
   assert.equal(base32Bytes("ABCDEF"), null);
   assert.deepEqual(base32Bytes("GE======"), new Uint8Array([0x31]));
+  assert.equal(base32Bytes("GE====="), null);
+  assert.equal(base32Bytes("GF======"), null);
+  assert.equal(base32Bytes("GF"), null);
 });
 
-test("Bitwarden URI match detection for a site's sign-in: base domain by default, host exactly, never; the rest not on a guess", () => {
+test("Bitwarden URI match detection for a site's sign-in: base domain with private suffixes, host exactly (the default, unknown here, as host), never; the rest not on a guess", () => {
   const r = (uri: string, match: 0 | 1 | 2 | 3 | 4 | 5 | null = null) => ({ uri, match });
-  // default (the account's: base domain) and 0
-  assert.equal(ruleFillsSite(r("https://example.com/login"), "accounts.example.com"), true);
-  assert.equal(ruleFillsSite(r("www.example.com"), "example.com"), true);
-  assert.equal(ruleFillsSite(r("https://example.co.uk", 0), "login.example.co.uk"), true);
-  assert.equal(ruleFillsSite(r("https://other.co.uk", 0), "example.co.uk"), false);
-  assert.equal(ruleFillsSite(r("https://example.com.evil.test"), "example.com"), false);
-  assert.equal(ruleFillsSite(r("http://localhost:8080"), "localhost"), true);
-  // host: exactly, its port included
-  assert.equal(ruleFillsSite(r("https://example.com", 1), "example.com"), true);
-  assert.equal(ruleFillsSite(r("https://example.com", 1), "www.example.com"), false);
-  assert.equal(ruleFillsSite(r("https://example.com:8443", 1), "example.com"), false);
+  // base domain: the registrable domain, private suffixes included
+  assert.deepEqual(ruleTarget(r("https://example.com/login", 0), "accounts.example.com"), { host: "example.com", match: "domain" });
+  assert.deepEqual(ruleTarget(r("https://example.co.uk", 0), "login.example.co.uk"), { host: "example.co.uk", match: "domain" });
+  assert.equal(ruleTarget(r("https://other.co.uk", 0), "example.co.uk"), null);
+  assert.equal(ruleTarget(r("https://example.com.evil.test", 0), "example.com"), null);
+  assert.equal(ruleTarget(r("https://alice.github.io", 0), "mallory.github.io"), null);
+  assert.deepEqual(ruleTarget(r("https://alice.github.io/app", 0), "alice.github.io"), { host: "alice.github.io", match: "domain" });
+  assert.deepEqual(ruleTarget(r("http://localhost", 0), "localhost"), { host: "localhost", match: "host" });
+  // the account's default (null), not known here: host, the narrower
+  assert.deepEqual(ruleTarget(r("https://www.example.com/login"), "example.com"), { host: "www.example.com", match: "host" });
+  assert.equal(ruleTarget(r("https://example.com"), "accounts.example.com"), null);
+  // host: exactly, on the scheme's own port (443 said for https is its own; for http it is not)
+  assert.deepEqual(ruleTarget(r("https://example.com:443", 1), "example.com"), { host: "example.com", match: "host" });
+  assert.equal(ruleTarget(r("http://example.com:443", 1), "example.com"), null);
+  assert.equal(ruleTarget(r("https://example.com:8443", 1), "example.com"), null);
+  assert.equal(ruleTarget(r("https://example.com", 1), "accounts.example.com"), null);
   // never, and what needs the page's whole address
-  for (const m of [2, 3, 4, 5] as const) assert.equal(ruleFillsSite(r("https://example.com/", m), "example.com"), false);
+  for (const m of [2, 3, 4, 5] as const) assert.equal(ruleTarget(r("https://example.com/", m), "example.com"), null);
   // not a web address
-  assert.equal(ruleFillsSite(r("androidapp://com.example"), "example.com"), false);
-  assert.equal(fillsSite([r("https://example.com", 5), r("https://example.com/login", 0)], "example.com"), true);
+  assert.equal(ruleTarget(r("androidapp://com.example", 0), "example.com"), null);
+  // a login's first rule that fills
+  assert.deepEqual(siteTarget([r("https://example.com", 5), r("https://example.com/login", 0)], "example.com"), { host: "example.com", match: "domain" });
 });
 
 test("Bitwarden answers a site's sign-in card: choices without secrets, the login filled from the core with its code, refusals that say what to do", async () => {
@@ -1247,6 +1256,7 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, the logi
   let biometricAsks = 0;
   const fills: { url: string; body: Record<string, unknown> }[] = [];
   let refuseFill = false;
+  let tooOld = false;
   const { host, core } = await started({ "GET /passwords/requests": { requests: [] } }, 0, undefined, ({ host: h }) => {
     h.appKeys = true;
     h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
@@ -1270,6 +1280,7 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, the logi
       const body = JSON.parse(fromUtf8(req.body ?? new Uint8Array()));
       fills.push({ url: req.url, body });
       // (a station refusing as one might, echoing what it was sent)
+      if (tooOld) return status(404, { error: "no route" });
       if (refuseFill) return status(409, { error: `refused ${body.password}` });
       return { ok: true };
     }
@@ -1303,19 +1314,25 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, the logi
 
   // One picked and confirmed: the person asked once, its account, password and the code of now sent to the fill
   const before = biometricAsks;
-  const filled = await ask(13, { site: "example.com", itemId: "ex-1", confirmed: true, keep: false });
+  const filled = await ask(13, { site: "example.com", itemId: "ex-1", confirmed: true, expect: "ws/st", keep: false });
   assert.equal(filled.ok?.filled, true);
   assert.equal(filled.ok?.name, "Example work");
   assert.equal(JSON.stringify(filled.ok).includes("pw-work"), false);
   assert.equal(biometricAsks, before + 1);
   assert.equal(fills.length, 1);
-  assert.ok(fills[0]!.url.endsWith("/browser/sign-ins/si-1/fill"));
-  assert.deepEqual(fills[0]!.body, { username: "carol@work", password: "pw-work", code: totpCode(totpSeed, Math.floor(host.nowMs() / 1000)), keep: false });
+  assert.ok(fills[0]!.url.endsWith("/browser/sign-ins/si-1/fill-for"));
+  assert.deepEqual(fills[0]!.body, {
+    username: "carol@work",
+    password: "pw-work",
+    code: totpCode(totpSeed, Math.floor(host.nowMs() / 1000)),
+    keep: false,
+    target: { host: "example.com", match: "host" },
+  });
 
   // An item not of this site is never filled, even when named
-  const elsewhere = await ask(14, { site: "example.com", itemId: "other", confirmed: true });
+  const elsewhere = await ask(14, { site: "example.com", itemId: "other", confirmed: true, expect: "ws/st" });
   assert.equal(elsewhere.error?.code, "password_no_match");
-  assert.equal((await ask(14, { site: "example.com", itemId: "never", confirmed: true })).error?.code, "password_no_match");
+  assert.equal((await ask(14, { site: "example.com", itemId: "never", confirmed: true, expect: "ws/st" })).error?.code, "password_no_match");
   assert.equal(elsewhere.error?.code, "password_no_match");
   // No login for the site: says so, naming it
   const none = await ask(15, { site: "nothing.test" });
@@ -1324,8 +1341,17 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, the logi
   assert.equal(fills.length, 1);
 
   // A station refusing the fill: told in fixed words, nothing it echoed said on
+  // A pick held to another station than the list named (the chat moved between the two presses): the list again
+  const moved = await ask(19, { site: "example.com", itemId: "ex-2", confirmed: true, expect: "ws/other" });
+  assert.equal(moved.ok?.stationAddress, "ws/st");
+  assert.ok(Array.isArray(moved.ok?.choices));
+  assert.equal(fills.length, 1);
+  // A station from before the target route: nothing typed, said to update it
+  tooOld = true;
+  assert.equal((await ask(20, { site: "example.com", itemId: "ex-2", confirmed: true, expect: "ws/st" })).error?.code, "password_station_old");
+  tooOld = false;
   refuseFill = true;
-  const refused = await ask(18, { site: "example.com", itemId: "ex-2", confirmed: true });
+  const refused = await ask(18, { site: "example.com", itemId: "ex-2", confirmed: true, expect: "ws/st" });
   assert.equal(refused.error?.code, "password_fill_failed");
   assert.equal((refused.error?.message ?? "").includes("pw-"), false);
   refuseFill = false;
@@ -1334,5 +1360,5 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, the logi
   await askCall(host, core, ui, 16, "password.lock", { workspace: "ws" });
   const locked = await ask(17, { site: "other.test" });
   assert.equal(locked.error?.code, "password_locked");
-  assert.equal(fills.length, 2);
+  assert.equal(fills.length, 3);
 });

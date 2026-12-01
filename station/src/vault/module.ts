@@ -99,10 +99,10 @@ export const VaultLive = Layer.effectDiscard(
             form.close();
           }
         },
-        drive: async (session, tab, site, values, used) => {
+        drive: async (session, tab, site, values, used, target) => {
           const form = await browsers.form(session, tab);
           try {
-            return await drive(form, site, values, used, (ms) => wall.sleep(ms));
+            return await drive(form, site, values, used, (ms) => wall.sleep(ms), target);
           } finally {
             form.close();
           }

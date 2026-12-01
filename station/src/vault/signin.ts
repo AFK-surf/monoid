@@ -16,7 +16,7 @@ import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
 import type { Driven, FormAsks, FormField, FormValues } from "../browser/signin-form.ts";
-import { isPublicSuffix, sameSiteHost } from "../browser/psl.ts";
+import { type SignInTarget, isPublicSuffix, sameSiteHost, targetFitsSite } from "../browser/psl.ts";
 import type { Request } from "./crypto.ts";
 import type { BackfillOptions } from "../read/mb-reader.ts";
 import { SigninSaveBuilder } from "./signin-save-builder.ts";
@@ -76,7 +76,7 @@ export type SignInDeps = {
   browser: {
     tabs(session: string): { id: string; url: string }[];
     look(session: string, tab: string): Promise<FormAsks>;
-    drive(session: string, tab: string, site: string, values: FormValues, used: Set<FormField>): Promise<Driven>;
+    drive(session: string, tab: string, site: string, values: FormValues, used: Set<FormField>, target?: SignInTarget): Promise<Driven>;
   };
   /// The vault (secrets.ts): a sign-in it keeps for a site this session may ask for, asked for; one held already; a
   /// sign-in kept from the chat's browser with no card of its own (its request told to `made`).
@@ -100,7 +100,7 @@ export type SignInDeps = {
 export class Refused extends Error {}
 
 /// What an ask's app gave and what of it was typed; let go HELD_MS after its last use (`drop`).
-type Held = { values: FormValues; used: Set<FormField>; drop: () => void };
+type Held = { values: FormValues; used: Set<FormField>; drop: () => void; target?: SignInTarget };
 
 /// A site as asked: its host, lower case, no scheme, path, port or `www.`.
 export function siteOf(given: string): string {
@@ -386,10 +386,13 @@ export class SignIns {
   /// From the person's app (`email`): the login their password manager gave (`values`), typed into the tab's form; or,
   /// with a code alone, the one the page asks. `keep`: kept in their vault once signed in. Why not, or null; how it goes
   /// is said on the card.
-  fill(email: string, ws: string, id: string, values: FormValues & { keep?: boolean }): string | null {
+  /// `target`: what the login may be typed into (`fill-for`, a password manager's match): refused where it does not fit
+  /// the sign-in's site, and held to the tab's address just before typing.
+  fill(email: string, ws: string, id: string, values: FormValues & { keep?: boolean }, target?: SignInTarget): string | null {
     const x = this.#theirs(email, ws, id);
     if (typeof x === "string") return x;
     if (x.status === "filling") return "the sign-in is being filled";
+    if (target !== undefined && !targetFitsSite(target, x.site)) return `the login is not for ${x.site}`;
     const given: FormValues = {};
     for (const k of ["username", "password", "code"] as const) {
       const v = values[k];
@@ -397,6 +400,9 @@ export class SignIns {
     }
     if (Object.keys(given).length === 0) return "nothing to fill: give username, password or code";
     const held: Held = this.#held.get(id) ?? { values: {}, used: new Set<FormField>(), drop: () => {} };
+    // (a login given for a target is held to it; a later code alone keeps it)
+    if (target !== undefined) held.target = target;
+    else if (given.username !== undefined || given.password !== undefined) delete held.target;
     // (a code is typed once; a new one may be asked again)
     if (given.code !== undefined) held.used.delete("code");
     held.values = { ...held.values, ...given };
@@ -426,7 +432,7 @@ export class SignIns {
   }
 
   async #drive(x: SignInAsk, held: Held) {
-    const driven = await this.#d.browser.drive(x.session, x.tab, x.site, held.values, held.used);
+    const driven = await this.#d.browser.drive(x.session, x.tab, x.site, held.values, held.used, held.target);
     const now = this.get(x.id);
     if (now === null || now.status !== "filling") return;
     this.#hold(x.id, held);

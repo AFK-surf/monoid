@@ -5,7 +5,7 @@
 // is on the site asked for (its address as the browser has it, never what the page says), on a connection of its own
 // (as a person's view is: view.ts), nothing of what is typed logged.
 import type { Cdp } from "./cdp.ts";
-import { isSecureAutofillUrl, sameSiteHost } from "./psl.ts";
+import { type SignInTarget, isSecureAutofillUrl, sameSiteHost, targetAllowsUrl } from "./psl.ts";
 import { hostOf } from "./view.ts";
 
 /// What of a sign-in a page asks for, by its visible fields; `blocked`: something only a person can do is on it (a
@@ -248,9 +248,12 @@ const STEPS = 5;
 /// Goes through `site`'s sign-in on `form`'s tab with `values`: each step's fields typed (each of `used`, what an
 /// earlier fill typed, not again: asked again, the page refused it), the form sent, until the page leaves its sign-in,
 /// asks a code not given, or needs a person. `wait(ms)` waits (the station's time); what was typed is added to `used`.
-export async function drive(form: SignInForm, site: string, values: FormValues, used: Set<FormField>, wait: (ms: number) => Promise<void>): Promise<Driven> {
+/// `target`: what the login may be typed into, as its password manager matched it; the tab's address is checked against
+/// it at each step just before typing, a page it does not fit taking nothing.
+export async function drive(form: SignInForm, site: string, values: FormValues, used: Set<FormField>, wait: (ms: number) => Promise<void>, target?: SignInTarget): Promise<Driven> {
   for (let step = 0; step < STEPS; step++) {
     if (!(await form.on(site))) return step === 0 ? { state: "person", why: "elsewhere" } : { state: "left" };
+    if (target !== undefined && !targetAllowsUrl(target, await form.url())) return step === 0 ? { state: "person", why: "elsewhere" } : { state: "left" };
     const asks = await form.look();
     if (asks.blocked) return { state: "person", why: "blocked" };
     if (!asks.username && !asks.password && !asks.code) return { state: "left" };

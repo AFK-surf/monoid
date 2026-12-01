@@ -9,6 +9,7 @@ import { test } from "node:test";
 import type { Driven, FormField, FormValues } from "../src/browser/signin-form.ts";
 import type { Request } from "../src/vault/crypto.ts";
 import { SignIns, siteOf } from "../src/vault/signin.ts";
+import { type SignInTarget, signInTargetOf, targetAllowsUrl, targetFitsSite } from "../src/browser/psl.ts";
 import { vaultTools } from "../src/vault/tool.ts";
 import { installSigninSaveIndex, queueSigninSave, stepSigninSaveIndex } from "./reference/backfill/signin-save-index.ts";
 import { STILLFAIL_SURFACE } from "../src/store/store.ts";
@@ -21,6 +22,7 @@ function world(o: { listed?: string; held?: string; surface?: string; db?: Datab
   const withdrawn: string[] = [];
   const told: string[] = [];
   const driven: { values: FormValues; used: FormField[] }[] = [];
+  const targets: (SignInTarget | undefined)[] = [];
   const kept: { site: string; made: (r: string) => void }[] = [];
   const used: string[] = [];
   const answers: Driven[] = [];
@@ -64,8 +66,9 @@ function world(o: { listed?: string; held?: string; surface?: string; db?: Datab
     browser: {
       tabs: () => tabs,
       look: async () => form,
-      drive: async (_s, _t, _site, values, usedFields) => {
+      drive: async (_s, _t, _site, values, usedFields, target) => {
         driven.push({ values: { ...values }, used: [...usedFields] });
+        targets.push(target);
         const a = answers.shift() ?? { state: "left" };
         for (const k of ["username", "password", "code"] as const) if (values[k] !== undefined && a.state !== "person") usedFields.add(k);
         return a;
@@ -83,7 +86,7 @@ function world(o: { listed?: string; held?: string; surface?: string; db?: Datab
     },
   });
   return {
-    db, hub, signIns, cards, withdrawn, told, driven, kept, used, answers, timers, hideCard: () => { hidden = true; }, showCard: () => { hidden = false; }, pass: (ms: number) => { now += ms; },
+    db, hub, signIns, cards, withdrawn, told, driven, targets, kept, used, answers, timers, hideCard: () => { hidden = true; }, showCard: () => { hidden = false; }, pass: (ms: number) => { now += ms; },
     setTabs: (t: typeof tabs) => void (tabs = t), setForm: (f: typeof form) => void (form = f),
     archive: (s: string) => {
       sessions.set(s, { archivedAt: 1 });
@@ -434,4 +437,43 @@ test("withdrawn by the agent via sign_in {site, cancel: true}: closes the card w
   assert.equal(fresh.get("g2")!.status, "pending");
   await fresh.close();
   db.close();
+});
+
+test("a login given for a target (a password manager's match): refused where it does not fit the sign-in's site, held to it for each fill, a code alone keeping it", async () => {
+  const w = world();
+  await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
+  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw" }, { host: "gitlab.com", match: "domain" })!, /not for github.com/);
+  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw" }, { host: "gist.github.com", match: "host" })!, /not for github.com/);
+  assert.equal(w.driven.length, 0);
+  w.answers.push({ state: "code" });
+  const target: SignInTarget = { host: "www.github.com", match: "host" };
+  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw" }, target), null);
+  await tick();
+  assert.deepEqual(w.targets, [target]);
+  w.answers.push({ state: "left" });
+  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" }), null);
+  await tick();
+  assert.deepEqual(w.targets, [target, target]);
+});
+
+test("a sign-in's target: what it is, which sites it fits, which pages may take its login", () => {
+  assert.deepEqual(signInTargetOf({ host: "GitHub.com", match: "domain" }), { host: "github.com", match: "domain" });
+  // (a domain target is a registrable domain, private suffixes included: never a suffix or a host under one)
+  assert.equal(signInTargetOf({ host: "github.io", match: "domain" }), null);
+  assert.equal(signInTargetOf({ host: "alice.github.io", match: "domain" })?.host, "alice.github.io");
+  assert.equal(signInTargetOf({ host: "www.github.com", match: "domain" }), null);
+  assert.equal(signInTargetOf({ host: "x.com", match: "exact" }), null);
+  assert.equal(signInTargetOf(null), null);
+  assert.equal(targetFitsSite({ host: "github.com", match: "domain" }, "gist.github.com"), true);
+  assert.equal(targetFitsSite({ host: "alice.github.io", match: "domain" }, "mallory.github.io"), false);
+  assert.equal(targetFitsSite({ host: "www.github.com", match: "host" }, "github.com"), true);
+  assert.equal(targetFitsSite({ host: "github.com", match: "host" }, "gist.github.com"), false);
+  assert.equal(targetAllowsUrl({ host: "github.com", match: "domain" }, "https://gist.github.com/login"), true);
+  assert.equal(targetAllowsUrl({ host: "github.com", match: "domain" }, "https://github.com.evil.test/login"), false);
+  assert.equal(targetAllowsUrl({ host: "alice.github.io", match: "domain" }, "https://mallory.github.io/"), false);
+  assert.equal(targetAllowsUrl({ host: "www.github.com", match: "host" }, "https://www.github.com/login"), true);
+  assert.equal(targetAllowsUrl({ host: "www.github.com", match: "host" }, "https://github.com/login"), false);
+  assert.equal(targetAllowsUrl({ host: "github.com", match: "host" }, "https://github.com:8443/login"), false);
+  assert.equal(targetAllowsUrl({ host: "github.com", match: "host" }, "https://github.com:443/login"), true);
+  assert.equal(targetAllowsUrl({ host: "github.com", match: "host" }, "not a url"), false);
 });

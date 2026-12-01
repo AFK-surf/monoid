@@ -21,6 +21,8 @@ priv struct SignInRun {
   mut source : String
   /// the chat's session, which the core finds where it is now by (a chat moved to another station: its card's)
   mut session : String
+  /// the station the Bitwarden list said its logins go to (its address): a pick is held to it
+  mut expect : String
   mut picked : String
   mut vault : String
   mut username : String
@@ -79,7 +81,7 @@ fn signin_run(id : String) -> SignInRun {
   match signin_runs.get(id) {
     Some(r) => r
     None => {
-      let r = { run: @signals.signal_ref(None), choices: @signals.signal([]), source: "", session: "", picked: "", vault: "", username: "", password: "" }
+      let r = { run: @signals.signal_ref(None), choices: @signals.signal([]), source: "", session: "", expect: "", picked: "", vault: "", username: "", password: "" }
       signin_runs[id] = r
       r
     }
@@ -158,7 +160,7 @@ fn signin_op(_core : @settings.Core, _station : String, ask : SignInAsk, args : 
 fn signin_pick(core : @settings.Core, station : String, ask : SignInAsk, l : @hostapi.PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
   if r.source == "bitwarden" {
-    signin_bitwarden(core, station, r.session, ask, item=l.id)
+    signin_bitwarden(core, station, r.session, ask, item=l.id, expect=r.expect)
     return
   }
   r.choices.set([])
@@ -184,7 +186,14 @@ fn signin_bitwarden_on(core : @settings.Core, station : String) -> Bool {
 /// saying the station each would go to. One of them picked (`item`), the core asks the person's presence naming the
 /// account and the station, and sends its account, password and code to the station itself. Locked with biometrics,
 /// the core unlocks it first; else it says where.
-fn signin_bitwarden(core : @settings.Core, station : String, session : String, ask : SignInAsk, item? : String = "") -> Unit {
+fn signin_bitwarden(
+  core : @settings.Core,
+  station : String,
+  session : String,
+  ask : SignInAsk,
+  item? : String = "",
+  expect? : String = "",
+) -> Unit {
   signin_stop(ask.id)
   signin_steps[ask.id] = "bitwarden"
   let params : Array[(String, Json)] = [
@@ -198,6 +207,7 @@ fn signin_bitwarden(core : @settings.Core, station : String, session : String, a
   if item != "" {
     params.push(("itemId", @settings.str(item)))
     params.push(("confirmed", Json::boolean(true)))
+    params.push(("expect", @settings.str(expect)))
   }
   (core.call)("password.signinFill", @settings.obj(params), fn(r) {
     match r {
@@ -212,6 +222,7 @@ fn signin_bitwarden(core : @settings.Core, station : String, session : String, a
           let run = signin_run(ask.id)
           run.source = "bitwarden"
           run.session = session
+          run.expect = @settings.text(Some(v), "stationAddress")
           signin_bitwarden_to[ask.id] = @settings.text(Some(v), "station")
           run.choices.set(found)
           signin_steps[ask.id] = "choosing"

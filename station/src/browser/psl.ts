@@ -56,6 +56,42 @@ export function sameSiteHost(host: string, site: string): boolean {
   return true;
 }
 
+/// What a password manager's login may be typed into, as the person's app says it with the login
+/// (client/core-ts/src/passwords/site-match.ts `SiteTarget`): `domain`, any host of `host`'s registrable domain (private
+/// suffixes included); `host`, `host` itself on its scheme's own port.
+export type SignInTarget = { host: string; match: "domain" | "host" };
+
+/// `v` as a target, or null where it is not one.
+export function signInTargetOf(v: unknown): SignInTarget | null {
+  if (v === null || typeof v !== "object") return null;
+  const o = v as { host?: unknown; match?: unknown };
+  const host = typeof o.host === "string" ? normalizeHost(o.host) : "";
+  if (host === "" || (o.match !== "domain" && o.match !== "host")) return null;
+  if (o.match === "domain" && registrableDomain(host) !== host) return null;
+  return { host, match: o.match };
+}
+
+/// Whether a sign-in to `site` (its host, no `www.`) may take a login for `target`.
+export function targetFitsSite(target: SignInTarget, site: string): boolean {
+  if (target.match === "domain") return registrableDomain(site) === target.host;
+  return target.host.replace(/^www\./, "") === normalizeHost(site).replace(/^www\./, "");
+}
+
+/// Whether the page at `url` may take a login for `target`: its host of the target's domain, or the target's host on
+/// its scheme's own port.
+export function targetAllowsUrl(target: SignInTarget, url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = normalizeHost(u.hostname);
+  if (host === "") return false;
+  if (target.match === "domain") return registrableDomain(host) === target.host;
+  return host === target.host && u.port === "";
+}
+
 /// Whether `host` is a local loopback host (`localhost`, `127.0.0.1`, or `[::1]` / `::1`).
 export function isLoopbackHost(host: string): boolean {
   const h = normalizeHost(host);

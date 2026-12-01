@@ -568,6 +568,7 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
         if @settings.text(Some(p), "itemId") == "" || !@settings.flag(Some(p), "confirmed") {
           Ok({
             "station": "Willow",
+            "stationAddress": "ws1/st1",
             "choices": [
               { "id": "b1", "name": "GitHub", "username": "lin" },
               { "id": "b2", "name": "GitHub 工作", "username": "lin-work" },
@@ -594,6 +595,8 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     assert_eq(@settings.text(Some(asked[0].1), "station"), @settings.text(Some(asked[1].1), "station"))
     assert_eq(@settings.text(Some(asked[1].1), "itemId"), "b2")
     assert_true(@settings.flag(Some(asked[1].1), "confirmed"))
+    // (the pick held to the station the list named)
+    assert_eq(@settings.text(Some(asked[1].1), "expect"), "ws1/st1")
     assert_true(!@settings.flag(Some(asked[0].1), "confirmed"))
     // (the chat's session goes with each ask: the core finds the station the chat is on now by it)
     assert_true(@settings.text(Some(asked[0].1), "session") != "")

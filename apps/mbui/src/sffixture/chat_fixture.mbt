@@ -4393,5 +4393,5 @@ pub fn fixture_signin_bitwarden(mode : String, params : Json) -> Result[Json, Js
   if mode == "chat-signin-bitwarden-pick" {
     choices.push({ "id": "bw-gh-2", "name": "GitHub 工作", "username": "lin.work@example.com" })
   }
-  Ok({ "station": "Willow", "choices": Json::array(choices) })
+  Ok({ "station": "Willow", "stationAddress": "ws1/st1", "choices": Json::array(choices) })
 }
