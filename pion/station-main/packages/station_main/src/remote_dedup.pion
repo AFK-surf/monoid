@@ -58,6 +58,10 @@ pub fn is_dedup_preempting_method(method : String) -> Bool {
   method == "task.start" || method == "sync.begin" || method == "file.put" || method == "task.clean"
 }
 
+pub fn is_platform_dedup_unsupported(reason : String) -> Bool {
+  reason == "apfs-inplace-unsupported" || reason == "unsupported-platform"
+}
+
 pub fn RemoteDedupController::cancel_all(self : RemoteDedupController) -> Unit {
   self.queue = []
   if self.inflight_ws is Some(_) {
@@ -208,10 +212,27 @@ pub fn RemoteDedupController::handle_sys_event(
             _ => true
           }
           if !supported {
-            self.unsupported = true
-            self.queue = []
             let reason = station_common::json_str_field(rep, "reason").unwrap_or("unsupported")
-            log("remote mirror dedup unsupported: " + reason)
+            if is_platform_dedup_unsupported(reason) {
+              self.unsupported = true
+              self.queue = []
+              log("remote mirror dedup unsupported: " + reason)
+              return true
+            }
+            // Per-volume unsupported on Linux (e.g. ws A on ext4/tmpfs): skip only this workspace
+            // and continue draining remaining queued workspaces (e.g. ws B on Btrfs).
+            log("remote mirror dedup volume unsupported ws=" + finished_ws + ": " + reason)
+            if was_preempted || is_low_now() || remote_mgr.jobs.running_counts().remote_tasks > 0 {
+              self.queue = []
+              return true
+            }
+            self.round_count = 0
+            match self.pop_next_queued() {
+              Some((next_ws, next_roots)) => {
+                let _ = self.launch_round(next_ws, next_roots)
+              }
+              None => ()
+            }
             return true
           }
           let phase = station_common::json_str_field(rep, "phase").unwrap_or("")

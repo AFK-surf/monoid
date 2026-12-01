@@ -247,3 +247,43 @@ test "RemoteDedupController recovers after transient probe error without locking
   ctrl.on_sweep_or_pressure(rm, 400000L, t_quiet + 400000L, false, fn() -> Bool { false })
   assert(launched.length() == 2)
 }
+
+test "RemoteDedupController skips volume-unsupported workspace A and continues to workspace B" {
+  let (rm, launched, _cancelled, ctrl, _lstat_calls) = make_dedup_test_env()
+  let t0 = 1000000L
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k1", "/src/a1", t0)
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k2", "/src/a2", t0)
+  seed_idle_mirror(rm, "ws-b", "st1", "s2", "k3", "/src/b1", t0)
+  seed_idle_mirror(rm, "ws-b", "st1", "s2", "k4", "/src/b2", t0)
+  let t_quiet = t0 + station_jobs::DEDUP_QUIET_MS + 1000L
+
+  ctrl.on_sweep_or_pressure(rm, 1000L, t_quiet, false, fn() -> Bool { false })
+  assert(launched.length() == 1)
+  let first_ws = match ctrl.inflight_ws { Some(w) => w; None => "" }
+  assert(first_ws == "ws-a" || first_ws == "ws-b")
+
+  // First workspace reports Linux volume-level fs-reflink-unsupported: MUST NOT lock global unsupported,
+  // and MUST immediately proceed to the second queued workspace.
+  let logs : Array[String] = []
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":false,\"reason\":\"fs-reflink-unsupported\",\"done\":true}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(!ctrl.unsupported)
+  assert(launched.length() == 2)
+  let second_ws = match ctrl.inflight_ws { Some(w) => w; None => "" }
+  assert(second_ws != "" && second_ws != first_ws)
+
+  // Platform-level apfs-inplace-unsupported DOES lock global unsupported.
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":false,\"reason\":\"apfs-inplace-unsupported\",\"done\":true}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(ctrl.unsupported)
+}

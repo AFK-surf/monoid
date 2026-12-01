@@ -1172,9 +1172,15 @@ async fn Actors::close_here(self : Actors, workspace : String, peer : String, se
 }
 
 ///|
+fn is_platform_dedup_unsupported(reason : String) -> Bool {
+  reason == "apfs-inplace-unsupported" || reason == "unsupported-platform"
+}
+
+///|
 /// Best-effort immediate cancellation of off-lane background mirror extent dedup.
 async fn Actors::cancel_dedup(self : Actors, workspace? : String = "", all? : Bool = false) -> Unit {
   self.remote.dedup_preempted = true
+  self.remote.dedup_preempt_gen += 1
   if self.remote.dedup_unsupported {
     return
   }
@@ -1185,35 +1191,38 @@ async fn Actors::cancel_dedup(self : Actors, workspace? : String = "", all? : Bo
 ///|
 /// Off-lane bounded CoW extent dedup over quiet idle mirrors grouped by workspace (never holds any room lane,
 /// immediately yields on hard low disk / budget pressure / foreground remote tasks / shutdown).
-async fn Actors::run_idle_dedup(self : Actors, by_ws : Map[String, Array[String]]) -> Unit {
-  if self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_running || self.remote.over > 0.0 {
-    return
-  }
+async fn Actors::run_idle_dedup(self : Actors, by_ws : Map[String, Array[String]], start_gen : Int) -> Unit {
   self.remote.dedup_running = true
-  self.remote.dedup_preempted = false
   defer {
     self.remote.dedup_running = false
     self.remote.dedup_preempted = false
   }
+  if self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen || self.remote.over > 0.0 {
+    return
+  }
   for ws, roots in by_ws {
-    if roots.length() < 2 || self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.over > 0.0 {
+    if roots.length() < 2 || self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen || self.remote.over > 0.0 {
       continue
     }
     let mut round = 0
-    while round < 8 && !self.remote.stopped && !self.remote.dedup_unsupported && !self.remote.dedup_preempted && self.remote.over <= 0.0 {
+    while round < 8 && !self.remote.stopped && !self.remote.dedup_unsupported && !self.remote.dedup_preempted && self.remote.dedup_preempt_gen == start_gen && self.remote.over <= 0.0 {
       let disk_low = truthy(self.rnode("diskLow", [jstr(self.remote.root)])) catch { _ => true }
-      if disk_low {
+      if disk_low || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen {
         break
       }
       let running = self.running_owners() catch { _ => break }
-      if running.length() > 0 {
+      if running.length() > 0 || self.remote.stopped || self.remote.dedup_unsupported || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen || self.remote.over > 0.0 {
         break
       }
-      self.remote.dedup_preempted = false
       let rep = self.fs("fs.dedup", { "sessionKey": jstr("ws:" + ws), "roots": Json::array(roots.map(jstr)) }) catch { _ => break }
       if field_of(rep, "supported") is False {
-        self.remote.dedup_unsupported = true
-        self.rlog("info", "remote mirror dedup unsupported", fields={ "reason": field_of(rep, "reason") })
+        let reason = text_of(rep, "reason")
+        if is_platform_dedup_unsupported(reason) {
+          self.remote.dedup_unsupported = true
+          self.rlog("info", "remote mirror dedup unsupported", fields={ "reason": jstr(reason) })
+        } else {
+          self.rlog("info", "remote mirror dedup volume unsupported", fields={ "workspace": jstr(ws), "reason": jstr(reason) })
+        }
         break
       }
       if text_of(rep, "phase") == "error" {
@@ -1223,7 +1232,7 @@ async fn Actors::run_idle_dedup(self : Actors, by_ws : Map[String, Array[String]
       let deduped_files = num_of(Some(field_of(rep, "extentsDedupedFiles"))).unwrap_or(0.0)
       let matched = num_of(Some(field_of(rep, "matchedBytes"))).unwrap_or(0.0)
       let differs = num_of(Some(field_of(rep, "skippedDiffers"))).unwrap_or(0.0)
-      let cancelled = field_of(rep, "cancelled") is True || self.remote.dedup_preempted
+      let cancelled = field_of(rep, "cancelled") is True || self.remote.dedup_preempted || self.remote.dedup_preempt_gen != start_gen
       if deduped_files > 0.0 || matched > 0.0 || differs > 0.0 || cancelled {
         self.rlog("info", "remote mirror dedup round", fields={
           "workspace": jstr(ws),
@@ -1357,7 +1366,10 @@ async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
     }
   }
   if has_dedup && !self.remote.stopped && !self.remote.dedup_unsupported && !self.remote.dedup_running && self.remote.over <= 0.0 {
-    self.spawn(() => self.run_idle_dedup(dedup_by_ws))
+    let start_gen = self.remote.dedup_preempt_gen
+    self.remote.dedup_running = true
+    self.remote.dedup_preempted = false
+    self.spawn(() => self.run_idle_dedup(dedup_by_ws, start_gen))
   }
 }
 
@@ -1376,6 +1388,8 @@ async fn Actors::relieve(
   if !low() {
     return
   }
+  self.remote.dedup_preempted = true
+  self.remote.dedup_preempt_gen += 1
   if self.remote.dedup_running {
     self.cancel_dedup(all=true)
   }

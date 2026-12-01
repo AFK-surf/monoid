@@ -293,7 +293,34 @@ impl Inner {
         answer.await.map_err(|_| "the disk thread is gone".to_string())?
     }
 
+    #[allow(dead_code)]
     pub(crate) async fn run(self: &Arc<Self>, op: &str, a: Value, bytes: Option<Vec<u8>>) -> Done {
+        self.run_with_dedup(op, a, bytes, None).await
+    }
+
+    pub(crate) async fn run_with_dedup(
+        self: &Arc<Self>,
+        op: &str,
+        a: Value,
+        bytes: Option<Vec<u8>>,
+        dedup_reg: Option<dedup::CancelRegistration>,
+    ) -> Done {
+        if op == "fs.dedup" {
+            let value = tokio::task::spawn_blocking(move || match dedup_reg {
+                Some(reg) => {
+                    let res = dedup::run_json_with_cancel(&a, reg.flag());
+                    drop(reg);
+                    res
+                }
+                None => dedup::run_json(&a),
+            })
+            .await
+            .map_err(err)??;
+            return Ok(Answer::json(value));
+        }
+        if op == "fs.dedup_cancel" {
+            return Ok(Answer::json(dedup::cancel_json(&a)?));
+        }
         match op {
             "tcp.close" => {
                 // Signal cancellation before removing the handle so any in-flight `tcp.read` / `tcp.write`
@@ -509,18 +536,33 @@ impl Shell {
         } else {
             None
         };
+        // Register `fs.dedup` cancel handles and apply `fs.dedup_cancel` synchronously on the
+        // caller thread BEFORE spawning onto tokio/blocking workers so a foreground preemption
+        // can never miss a queued or not-yet-started dedup round.
+        let dedup_reg = if op == "fs.dedup" {
+            Some(dedup::register_cancel(&dedup::session_key_from_json(&args)))
+        } else {
+            None
+        };
+        let sync_dedup_cancel = if op == "fs.dedup_cancel" {
+            Some(dedup::cancel_json(&args).map(Answer::json))
+        } else {
+            None
+        };
         counted(&op, true);
         self.runtime.spawn(async move {
-            let done = if let Some(cancelled) = cancelled {
+            let done = if let Some(res) = sync_dedup_cancel {
+                res
+            } else if let Some(cancelled) = cancelled {
                 let done = tokio::select! {
                     biased;
                     _ = cancelled => Err("cancelled".into()),
-                    done = inner.run(&op, args, bytes) => done,
+                    done = inner.run_with_dedup(&op, args, bytes, dedup_reg) => done,
                 };
                 inner.fetches.lock().unwrap().remove(&id);
                 done
             } else {
-                inner.run(&op, args, bytes).await
+                inner.run_with_dedup(&op, args, bytes, dedup_reg).await
             };
             counted(&op, false);
             let (json, error, bytes) = match done {

@@ -41,6 +41,7 @@ priv struct RemoteState {
   mut dedup_unsupported : Bool
   mut dedup_running : Bool
   mut dedup_preempted : Bool
+  mut dedup_preempt_gen : Int
 }
 
 ///|
@@ -66,6 +67,7 @@ fn RemoteState::new() -> RemoteState {
     dedup_unsupported: false,
     dedup_running: false,
     dedup_preempted: false,
+    dedup_preempt_gen: 0,
   }
 }
 
@@ -282,8 +284,12 @@ async fn Actors::remote_called(self : Actors, method : String, args : Array[Json
       let request = arg(2)
       let method = text_of(request, "method")
       let room_peer = room_peer_of(peer, request)
-      if self.remote.dedup_running && (method == "task.start" || method == "sync.begin" || method == "file.put" || method == "task.clean") {
-        self.spawn(() => self.cancel_dedup(workspace~))
+      if method == "task.start" || method == "sync.begin" || method == "file.put" || method == "task.clean" {
+        self.remote.dedup_preempted = true
+        self.remote.dedup_preempt_gen += 1
+        if self.remote.dedup_running {
+          self.spawn(() => self.cancel_dedup(workspace~))
+        }
       }
       if method == "task.clean" {
         self.clean_request(workspace, peer, request)
@@ -319,6 +325,8 @@ async fn Actors::remote_called(self : Actors, method : String, args : Array[Json
     "tool" => self.tool(str_of(Some(arg(0))).unwrap_or(""), str_of(Some(arg(1))).unwrap_or(""), arg(2))
     "close" => {
       self.remote.stopped = true
+      self.remote.dedup_preempted = true
+      self.remote.dedup_preempt_gen += 1
       if self.remote.dedup_running {
         self.spawn(() => self.cancel_dedup(all=true))
       }

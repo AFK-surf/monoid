@@ -56,15 +56,18 @@ pub(crate) struct DedupRequest {
     pub(crate) max_ms: u64,
 }
 
+pub(crate) fn session_key_from_json(v: &Value) -> String {
+    v.get("sessionKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string()
+}
+
 impl DedupRequest {
     pub(crate) fn from_json(v: &Value) -> Result<Self, String> {
-        let session_key = v
-            .get("sessionKey")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default")
-            .to_string();
+        let session_key = session_key_from_json(v);
         let mut roots: Vec<PathBuf> = Vec::new();
         if let Some(arr) = v.get("roots").and_then(Value::as_array) {
             for item in arr {
@@ -388,6 +391,11 @@ mod linux_impl {
     #[cfg(test)]
     pub(super) static TEST_READDIR_HOOKS: LazyLock<
         Mutex<HashMap<String, Arc<dyn Fn(u64) + Send + Sync>>>,
+    > = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    #[cfg(test)]
+    pub(super) static TEST_PRE_RUN_BARRIERS: LazyLock<
+        Mutex<HashMap<String, Arc<std::sync::Barrier>>>,
     > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
     #[cfg(test)]
@@ -734,9 +742,9 @@ mod linux_impl {
         Some((fd, st))
     }
 
-    fn init_session(req: &DedupRequest) -> DedupSession {
+    fn init_session(req: &DedupRequest, supported_roots: &[PathBuf]) -> DedupSession {
         let mut pending_dirs: Vec<(usize, PathBuf, u64)> = Vec::new();
-        for (idx, root) in req.roots.iter().enumerate().rev() {
+        for (idx, root) in supported_roots.iter().enumerate().rev() {
             if let Some(cs) = path_cstring(root) {
                 let mut st = MaybeUninit::<libc::stat>::uninit();
                 if unsafe { libc::lstat(cs.as_ptr(), st.as_mut_ptr()) } == 0 {
@@ -748,7 +756,7 @@ mod linux_impl {
             }
         }
         DedupSession {
-            roots: req.roots.clone(),
+            roots: supported_roots.to_vec(),
             min_file_bytes: req.min_file_bytes,
             max_file_bytes: req.max_file_bytes,
             phase: SessionPhase::Walk {
@@ -818,7 +826,9 @@ mod linux_impl {
 
         // Probe per-volume support across existing root directories before touching session state.
         // Definite results are cached per `st_dev`; transient failures never poison support.
-        let mut supported_root: Option<&Path> = None;
+        // Only roots on supported volumes enter the scan session (unsupported roots in a mixed
+        // batch are excluded rather than walked).
+        let mut supported_roots: Vec<PathBuf> = Vec::new();
         let mut first_transient: Option<String> = None;
         let mut saw_definite_unsupported = false;
         for r in &req.roots {
@@ -830,9 +840,7 @@ mod linux_impl {
             }
             match probe_fideduperange(r.as_path(), &req.session_key) {
                 ProbeOutcome::Supported => {
-                    if supported_root.is_none() {
-                        supported_root = Some(r.as_path());
-                    }
+                    supported_roots.push(r.clone());
                 }
                 ProbeOutcome::DefiniteUnsupported => {
                     saw_definite_unsupported = true;
@@ -844,7 +852,7 @@ mod linux_impl {
                 }
             }
         }
-        let Some(first_root) = supported_root else {
+        let Some(first_root) = supported_roots.first().map(PathBuf::as_path) else {
             if let Some(reason) = first_transient {
                 return DedupReport::transient_error(&reason, started.elapsed().as_millis() as u64);
             }
@@ -898,13 +906,13 @@ mod linux_impl {
             };
             match existing {
                 Some(s)
-                    if s.roots == req.roots
+                    if s.roots == supported_roots
                         && s.min_file_bytes == req.min_file_bytes
                         && s.max_file_bytes == req.max_file_bytes =>
                 {
                     s
                 }
-                _ => init_session(req),
+                _ => init_session(req, &supported_roots),
             }
         };
         session.last_used = Instant::now();
@@ -1525,6 +1533,16 @@ mod linux_impl {
 
 pub(crate) fn run_round_with_cancel(req: &DedupRequest, cancel: &Arc<AtomicBool>) -> DedupReport {
     let started = Instant::now();
+    #[cfg(all(test, target_os = "linux"))]
+    {
+        if let Some(barrier) = linux_impl::TEST_PRE_RUN_BARRIERS
+            .lock()
+            .unwrap()
+            .remove(&req.session_key)
+        {
+            barrier.wait();
+        }
+    }
     if cancel.load(Ordering::Acquire) {
         return DedupReport::cancelled_report(started.elapsed().as_millis() as u64);
     }
@@ -1554,6 +1572,11 @@ pub(crate) fn run_round_with_cancel(req: &DedupRequest, cancel: &Arc<AtomicBool>
 pub(crate) fn run_round(req: &DedupRequest) -> DedupReport {
     let cancel_reg = register_cancel(&req.session_key);
     run_round_with_cancel(req, cancel_reg.flag())
+}
+
+pub(crate) fn run_json_with_cancel(a: &Value, cancel: &Arc<AtomicBool>) -> Result<Value, String> {
+    let req = DedupRequest::from_json(a)?;
+    Ok(run_round_with_cancel(&req, cancel).to_json())
 }
 
 pub(crate) fn run_json(a: &Value) -> Result<Value, String> {
@@ -2139,6 +2162,166 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_shell_call_dedup_preempted_before_worker_start_zero_io() {
+        use std::ffi::c_void;
+        use std::sync::{Barrier, mpsc};
+
+        let _guard = TEST_GLOBAL_LOCK.read().unwrap();
+        let dir = make_temp_dir("shell-call-preempt");
+        let shell_dir = dir.join("shell-data");
+        let data = vec![0x44u8; 64 * 1024];
+        fs::write(dir.join("a.bin"), &data).unwrap();
+        fs::write(dir.join("b.bin"), &data).unwrap();
+
+        let (tx, rx) = mpsc::channel::<(u64, String, String)>();
+        let tx_box = Box::new(tx);
+        let ctx_ptr = Box::into_raw(tx_box) as *mut c_void;
+
+        extern "C" fn on_complete(
+            ctx: *mut c_void,
+            id: u64,
+            json_ptr: *const u8,
+            json_len: usize,
+            err_ptr: *const u8,
+            err_len: usize,
+            _b: *const u8,
+            _blen: usize,
+            _has: u8,
+        ) {
+            let tx = unsafe { &*(ctx as *const mpsc::Sender<(u64, String, String)>) };
+            let j = if !json_ptr.is_null() && json_len > 0 {
+                String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(json_ptr, json_len) })
+                    .into_owned()
+            } else {
+                String::new()
+            };
+            let e = if !err_ptr.is_null() && err_len > 0 {
+                String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(err_ptr, err_len) })
+                    .into_owned()
+            } else {
+                String::new()
+            };
+            let _ = tx.send((id, j, e));
+        }
+
+        let shell = crate::Shell::start(shell_dir, on_complete, ctx_ptr).expect("start shell");
+        let key = "ws:shell-call-preempt";
+        linux_impl::TEST_COUNTERS.lock().unwrap().remove(key);
+        let barrier = Arc::new(Barrier::new(2));
+        linux_impl::TEST_PRE_RUN_BARRIERS
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), barrier.clone());
+
+        let dedup_args = serde_json::to_vec(&json!({
+            "sessionKey": key,
+            "roots": [dir.to_string_lossy()],
+            "reset": true
+        }))
+        .unwrap();
+        let cancel_args = serde_json::to_vec(&json!({ "sessionKey": key })).unwrap();
+
+        // Submit fs.dedup (registers cancel handle synchronously before spawning), then immediately
+        // submit fs.dedup_cancel (applies cancel synchronously before worker crosses barrier).
+        shell.call(1, "fs.dedup".to_string(), &dedup_args, None);
+        shell.call(2, "fs.dedup_cancel".to_string(), &cancel_args, None);
+        barrier.wait();
+
+        let mut dedup_rep: Option<Value> = None;
+        let mut cancel_rep: Option<Value> = None;
+        for _ in 0..2 {
+            let (id, j, e) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("shell reply");
+            assert!(e.is_empty(), "call {id} error: {e}");
+            let v: Value = serde_json::from_str(&j).expect("parse json");
+            if id == 1 {
+                dedup_rep = Some(v);
+            } else if id == 2 {
+                cancel_rep = Some(v);
+            }
+        }
+
+        let crep = cancel_rep.expect("cancel reply");
+        assert_eq!(crep.get("cancelled").and_then(Value::as_bool), Some(true));
+        let drep = dedup_rep.expect("dedup reply");
+        assert_eq!(drep.get("cancelled").and_then(Value::as_bool), Some(true));
+        assert_eq!(drep.get("done").and_then(Value::as_bool), Some(false));
+        assert_eq!(drep.get("scanned").and_then(Value::as_u64), Some(0));
+        let counters = linux_impl::TEST_COUNTERS
+            .lock()
+            .unwrap()
+            .get(key)
+            .copied()
+            .unwrap_or_default();
+        assert_eq!(counters.probe_calls, 0, "preempted Shell::call fs.dedup must issue 0 probe I/O");
+        assert_eq!(counters.readdir_calls, 0, "preempted Shell::call fs.dedup must issue 0 readdir I/O");
+
+        drop(shell);
+        unsafe { drop(Box::from_raw(ctx_ptr as *mut mpsc::Sender<(u64, String, String)>)) };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_mixed_supported_and_unsupported_roots_only_walks_supported() {
+        let _guard = TEST_GLOBAL_LOCK.read().unwrap();
+        let shm = Path::new("/dev/shm");
+        if !shm.is_dir() {
+            return;
+        }
+        let btrfs_dir = make_temp_dir("mixed-btrfs");
+        let probe_rep = run_round(
+            &DedupRequest::from_json(&json!({
+                "sessionKey": "probe-mixed-btrfs",
+                "roots": [btrfs_dir.to_string_lossy()],
+                "reset": true
+            }))
+            .unwrap(),
+        );
+        if !probe_rep.supported {
+            assert!(
+                std::env::var("STILLFAIL_DEDUP_REQUIRE_REFLINK").ok().as_deref() != Some("1"),
+                "STILLFAIL_DEDUP_REQUIRE_REFLINK=1 but probe returned unsupported: {:?}",
+                probe_rep.reason
+            );
+            let _ = fs::remove_dir_all(&btrfs_dir);
+            return;
+        }
+        let mut rnd = [0u8; 6];
+        let _ = getrandom::fill(&mut rnd);
+        let tmpfs_dir = shm.join(format!("sf-dedup-mixed-tmpfs-{}", hex::encode(rnd)));
+        if fs::create_dir_all(&tmpfs_dir).is_err() {
+            let _ = fs::remove_dir_all(&btrfs_dir);
+            return;
+        }
+
+        let dup = (0..64 * 1024).map(|i| ((i * 11 + 3) & 0xFF) as u8).collect::<Vec<u8>>();
+        fs::write(tmpfs_dir.join("t1.bin"), &dup).unwrap();
+        fs::write(tmpfs_dir.join("t2.bin"), &dup).unwrap();
+        fs::write(tmpfs_dir.join("t3.bin"), &dup).unwrap();
+        fs::write(btrfs_dir.join("b1.bin"), &dup).unwrap();
+        fs::write(btrfs_dir.join("b2.bin"), &dup).unwrap();
+
+        let rep = run_round(
+            &DedupRequest::from_json(&json!({
+                "sessionKey": "mixed-roots-test",
+                "roots": [tmpfs_dir.to_string_lossy(), btrfs_dir.to_string_lossy()],
+                "reset": true
+            }))
+            .unwrap(),
+        );
+        assert!(rep.supported);
+        assert!(rep.done);
+        // Only the 2 files on the supported Btrfs root are scanned and deduped; tmpfs root is skipped.
+        assert_eq!(rep.scanned, 2, "unsupported tmpfs root must not be walked in a mixed batch");
+        assert_eq!(rep.extents_deduped_files, 1);
+        assert_eq!(rep.extents_deduped_bytes, dup.len() as u64);
+
+        let _ = fs::remove_dir_all(&tmpfs_dir);
+        let _ = fs::remove_dir_all(&btrfs_dir);
     }
 
     #[cfg(target_os = "linux")]

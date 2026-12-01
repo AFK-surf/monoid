@@ -2905,7 +2905,10 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
                                   match dedup_by_ws.get(wss[wi]) { Some(a) => if a.length() >= 2 { has_dedup = true; break }; None => () }
                                 }
                                 if has_dedup && !self.state.stopped && !self.state.dedup_unsupported && !self.state.dedup_running && self.state.over <= 0.0 {
-                                  self.spawn_work(fn(fk) { self.run_idle_dedup_k(dedup_by_ws, fk) })
+                                  let start_gen = self.state.dedup_preempt_gen
+                                  self.state.dedup_running = true
+                                  self.state.dedup_preempted = false
+                                  self.spawn_work(fn(fk) { self.run_idle_dedup_k(dedup_by_ws, start_gen, fk) })
                                 }
                                 k(effect::Exit::Succeeded(()))
                               })

@@ -105,39 +105,47 @@ fn RemoteCtx::relieve_drop_mirror_k(self : RemoteCtx, c : (String, String, Strin
   }, k)
 }
 
+fn is_platform_dedup_unsupported(reason : String) -> Bool {
+  reason == "apfs-inplace-unsupported" || reason == "unsupported-platform"
+}
+
 pub fn RemoteCtx::cancel_dedup_k(self : RemoteCtx, workspace : String, all : Bool, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.state.dedup_preempted = true
+  self.state.dedup_preempt_gen = self.state.dedup_preempt_gen + 1
   if self.state.dedup_unsupported { k(effect::Exit::Succeeded(())); return }
   let args : Array[(String, base_codec::Json)] = if all { [("all", sessions_core::jbool(true))] } else { [("sessionKey", sessions_core::jstr("ws:" + workspace))] }
   self.fs_k("fs.dedup_cancel", args, None, fn(ex) { match ex { effect::Exit::Interrupted => k(effect::Exit::Interrupted); _ => k(effect::Exit::Succeeded(())) } })
 }
 
-pub fn RemoteCtx::run_idle_dedup_k(self : RemoteCtx, by_ws : Map[String, Array[String]], k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  if self.state.stopped || self.state.dedup_unsupported || self.state.dedup_running || self.state.over > 0.0 { k(effect::Exit::Succeeded(())); return }
+pub fn RemoteCtx::run_idle_dedup_k(self : RemoteCtx, by_ws : Map[String, Array[String]], start_gen : Int, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.state.dedup_running = true
-  self.state.dedup_preempted = false
+  if self.state.stopped || self.state.dedup_unsupported || self.state.dedup_preempted || self.state.dedup_preempt_gen != start_gen || self.state.over > 0.0 {
+    self.state.dedup_running = false
+    self.state.dedup_preempted = false
+    k(effect::Exit::Succeeded(()))
+    return
+  }
   let wss = by_ws.keys()
   for_each_k(wss, fn(_wi, ws, wk) {
     let roots = match by_ws.get(ws) { Some(r) => r; None => [] }
-    if roots.length() < 2 || self.state.stopped || self.state.dedup_unsupported || self.state.dedup_preempted || self.state.over > 0.0 { wk(effect::Exit::Succeeded(())); return }
+    if roots.length() < 2 || self.state.stopped || self.state.dedup_unsupported || self.state.dedup_preempted || self.state.dedup_preempt_gen != start_gen || self.state.over > 0.0 { wk(effect::Exit::Succeeded(())); return }
     let rjs : Array[base_codec::Json] = []
     for i in 0..<roots.length() { rjs.push(sessions_core::jstr(roots[i])) }
     let mut round = 0
     sessions_core::iter_sync_k(fn(sk) {
-      if round >= 8 || self.state.stopped || self.state.dedup_unsupported || self.state.dedup_preempted || self.state.over > 0.0 { sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop)); return }
+      if round >= 8 || self.state.stopped || self.state.dedup_unsupported || self.state.dedup_preempted || self.state.dedup_preempt_gen != start_gen || self.state.over > 0.0 { sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop)); return }
       self.rnode_k("diskLow", [sessions_core::jstr(self.state.root)], fn(dex) {
         match dex {
           effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
           effect::Exit::Failed(_) => sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
           effect::Exit::Succeeded(dv) => {
-            if sessions_core::truthy(dv) { sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop)); return }
+            if sessions_core::truthy(dv) || self.state.dedup_preempted || self.state.dedup_preempt_gen != start_gen { sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop)); return }
             self.running_owners_k(fn(rex) {
               match rex {
                 effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
                 effect::Exit::Failed(_) => sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
                 effect::Exit::Succeeded(running) => {
-                  if running.length() > 0 { sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop)); return }
-                  self.state.dedup_preempted = false
+                  if running.length() > 0 || self.state.stopped || self.state.dedup_unsupported || self.state.dedup_preempted || self.state.dedup_preempt_gen != start_gen || self.state.over > 0.0 { sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop)); return }
                   self.fs_k("fs.dedup", [("sessionKey", sessions_core::jstr("ws:" + ws)), ("roots", base_codec::json_arr(rjs))], None, fn(fex) {
                     match fex {
                       effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
@@ -145,8 +153,13 @@ pub fn RemoteCtx::run_idle_dedup_k(self : RemoteCtx, by_ws : Map[String, Array[S
                       effect::Exit::Succeeded(rep) => {
                         match sessions_core::field_of(rep, "supported") {
                           base_codec::Json::Bool(false) => {
-                            self.state.dedup_unsupported = true
-                            self.rlog("info", "remote mirror dedup unsupported", [("reason", sessions_core::field_of(rep, "reason"))])
+                            let reason = sessions_core::text_of(rep, "reason")
+                            if is_platform_dedup_unsupported(reason) {
+                              self.state.dedup_unsupported = true
+                              self.rlog("info", "remote mirror dedup unsupported", [("reason", sessions_core::jstr(reason))])
+                            } else {
+                              self.rlog("info", "remote mirror dedup volume unsupported", [("workspace", sessions_core::jstr(ws)), ("reason", sessions_core::jstr(reason))])
+                            }
                             sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop)); return
                           }
                           _ => ()
@@ -158,7 +171,7 @@ pub fn RemoteCtx::run_idle_dedup_k(self : RemoteCtx, by_ws : Map[String, Array[S
                         let df = (sessions_core::num_of(Some(sessions_core::field_of(rep, "extentsDedupedFiles")))).unwrap_or(0.0)
                         let mb = (sessions_core::num_of(Some(sessions_core::field_of(rep, "matchedBytes")))).unwrap_or(0.0)
                         let sd = (sessions_core::num_of(Some(sessions_core::field_of(rep, "skippedDiffers")))).unwrap_or(0.0)
-                        let cancelled = sessions_core::truthy(sessions_core::field_of(rep, "cancelled")) || self.state.dedup_preempted
+                        let cancelled = sessions_core::truthy(sessions_core::field_of(rep, "cancelled")) || self.state.dedup_preempted || self.state.dedup_preempt_gen != start_gen
                         if df > 0.0 || mb > 0.0 || sd > 0.0 || cancelled {
                           self.rlog("info", "remote mirror dedup round", [("workspace", sessions_core::jstr(ws)), ("phase", sessions_core::field_of(rep, "phase")), ("done", sessions_core::field_of(rep, "done")), ("scanned", sessions_core::field_of(rep, "scanned")), ("candidateBuckets", sessions_core::field_of(rep, "candidateBuckets")), ("matchedBytes", sessions_core::field_of(rep, "matchedBytes")), ("extentsDedupedFiles", sessions_core::field_of(rep, "extentsDedupedFiles")), ("extentsDedupedBytes", sessions_core::field_of(rep, "extentsDedupedBytes")), ("skippedDiffers", sessions_core::field_of(rep, "skippedDiffers")), ("skippedUnsupported", sessions_core::field_of(rep, "skippedUnsupported")), ("freeBeforeBytes", sessions_core::field_of(rep, "freeBeforeBytes")), ("freeAfterBytes", sessions_core::field_of(rep, "freeAfterBytes")), ("cancelled", sessions_core::jbool(cancelled)), ("truncated", sessions_core::field_of(rep, "truncated")), ("ms", sessions_core::field_of(rep, "ms"))])
                         }
@@ -232,6 +245,8 @@ pub fn RemoteCtx::relieve_with_k(self : RemoteCtx, now : Double, recent_ms : Dou
         })
       })
       }
+      self.state.dedup_preempted = true
+      self.state.dedup_preempt_gen = self.state.dedup_preempt_gen + 1
       if self.state.dedup_running { self.cancel_dedup_k("", true, fn(cex) { relieve_bind_k(cex, k, fn(_) { run_evict() }) }) } else { run_evict() }
     })
   })

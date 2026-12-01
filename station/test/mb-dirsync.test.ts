@@ -569,4 +569,56 @@ describe("the program's directory sync, as the TypeScript's", { concurrency: tru
       assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 512 * 1024);
     }
   });
+
+  test("idle dedup preempted by sync.begin while awaiting running_owners issues zero dedup I/O", async () => {
+    const p = await pair();
+    const now = Date.now();
+    const quietAt = now - 10 * 60 * 1000;
+    const roomDir = (p.b.remote as any).room("ws", "peer1", "s1") as string;
+    mkdirSync(join(roomDir, "mirrors"), { recursive: true });
+    mkdirSync(join(roomDir, "work", "m1"), { recursive: true });
+    mkdirSync(join(roomDir, "work", "m2"), { recursive: true });
+    writeFileSync(join(roomDir, "session.json"), JSON.stringify({ workspace: "ws", station: "peer1", session: "s1", seen: quietAt }));
+    writeFileSync(join(roomDir, "mirrors", "m1.json"), JSON.stringify({ files: {} }));
+    writeFileSync(join(roomDir, "mirrors", "m2.json"), JSON.stringify({ files: {} }));
+    writeFileSync(join(roomDir, "mirrors-used.json"), JSON.stringify({ m1: quietAt, m2: quietAt }));
+    const dup = Buffer.alloc(64 * 1024, 0x5a);
+    writeFileSync(join(roomDir, "work", "m1", "dup.bin"), dup);
+    writeFileSync(join(roomDir, "work", "m2", "dup.bin"), dup);
+
+    const dedupLogs: string[] = [];
+    const origTold = (p.b.remote as any).told.bind(p.b.remote);
+    (p.b.remote as any).told = (f: string, args: Json[]) => {
+      if (f === "log" && typeof args[1] === "string" && args[1].startsWith("remote mirror dedup")) {
+        dedupLogs.push(args[1]);
+      }
+      return origTold(f, args);
+    };
+
+    let sawDedupDiskLow = false;
+    let preemptFired = false;
+    const origAsked = (p.b.remote as any).asked.bind(p.b.remote);
+    (p.b.remote as any).asked = async (f: string, args: Json[]) => {
+      if (f === "node.diskLow") {
+        sawDedupDiskLow = true;
+      }
+      if (f === "store.jobsUp" && sawDedupDiskLow && !preemptFired) {
+        preemptFired = true;
+        // Foreground sync.begin arrives while run_idle_dedup awaits running_owners (before any remote job starts).
+        await (p.b.remote as any).answer("ws", "peer1", { method: "sync.begin", session: "s1", key: "k1" }).catch(() => {});
+        return [];
+      }
+      return await origAsked(f, args);
+    };
+
+    // Pass 1: sweep triggers idle dedup, sync.begin preempts during running_owners -> zero fs.dedup execution.
+    await p.b.remote.sweep(now);
+    await until("dedup running_owners preemption fired", () => preemptFired);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.deepEqual(dedupLogs, [], `preempted idle dedup must not invoke fs.dedup, got logs: ${dedupLogs.join(", ")}`);
+
+    // Pass 2: unpreempted sweep on the same quiet mirrors genuinely runs fs.dedup (proves Pass 1 is non-vacuous).
+    await p.b.remote.sweep(now + 1000);
+    await until("unpreempted sweep executes idle dedup", () => dedupLogs.length >= 1);
+  });
 });
