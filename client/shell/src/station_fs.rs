@@ -675,6 +675,35 @@ pub unsafe extern "C" fn sts_fsync_slot_active(event_id: u64) -> i32 {
     i32::from(slots.iter().flatten().any(|s| s.event_id == event_id))
 }
 
+fn spawn_fsync_worker(
+    event_id: u64,
+    run: impl FnOnce(usize, Arc<AtomicI32>) + Send + 'static,
+) -> i32 {
+    if FSYNC_INFLIGHT.fetch_add(1, Ordering::AcqRel) >= FSYNC_MAX_INFLIGHT {
+        FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+        return 0;
+    }
+    let Some((slot_idx, state)) = fsync_slot_alloc(event_id) else {
+        FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+        return 0;
+    };
+    worker_hook_begin();
+    if std::thread::Builder::new()
+        .name("sts-fsync".into())
+        .spawn(move || {
+            run(slot_idx, state);
+            worker_hook_end();
+        })
+        .is_err()
+    {
+        worker_hook_end();
+        fsync_slot_release(slot_idx);
+        FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+        return 0;
+    }
+    1
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sts_file_fsync_close_async(event_id: u64, handle: i64) -> i32 {
     imp::fsync_spawn_impl(event_id, handle, false, null(), null(), null())
@@ -1090,6 +1119,13 @@ mod imp {
         0
     }
 
+    struct Fd(c_int);
+    impl Drop for Fd {
+        fn drop(&mut self) {
+            unsafe { libc::close(self.0) };
+        }
+    }
+
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn sts_read_range_meta(
         path: *const c_char,
@@ -1123,21 +1159,19 @@ mod imp {
             set(out_err, map_err(errno()));
             return null_mut();
         }
-        let st = match fstat_fd(fd) {
+        let fd = Fd(fd);
+        let st = match fstat_fd(fd.0) {
             Ok(s) => s,
             Err(e) => {
-                libc::close(fd);
                 set(out_err, map_err(e));
                 return null_mut();
             }
         };
         if is_dir(st.st_mode) {
-            libc::close(fd);
             set(out_err, -4);
             return null_mut();
         }
         if !is_reg(st.st_mode) {
-            libc::close(fd);
             set(out_err, -5);
             return null_mut();
         }
@@ -1145,26 +1179,22 @@ mod imp {
         set(out_total_size, fsz);
         set(out_mtime_ms, mtime_ms(&st));
         if len == 0 || offset >= fsz {
-            libc::close(fd);
             set(out_err, 0);
             return c_alloc_bytes(&[], out_len);
         }
         let want = len.min(fsz - offset) as usize;
         let buf = libc::malloc(want.max(1)) as *mut u8;
         if buf.is_null() {
-            libc::close(fd);
             return null_mut();
         }
-        match pread_all(fd, buf, want, offset) {
+        match pread_all(fd.0, buf, want, offset) {
             Ok(got) => {
-                libc::close(fd);
                 set(out_len, got as i64);
                 set(out_err, 0);
                 buf.cast()
             }
             Err(e) => {
                 libc::free(buf.cast());
-                libc::close(fd);
                 set(out_err, map_err(e));
                 null_mut()
             }
@@ -1184,51 +1214,43 @@ mod imp {
         out_size: *mut i64,
         out_short: *mut i32,
     ) -> i32 {
-        let st = match fstat_fd(fd) {
+        let fd = Fd(fd);
+        let st = match fstat_fd(fd.0) {
             Ok(s) => s,
-            Err(e) => {
-                libc::close(fd);
-                return map_err(e);
-            }
+            Err(e) => return map_err(e),
         };
         if is_dir(st.st_mode) {
-            libc::close(fd);
             return -4;
         }
         if !is_reg(st.st_mode) {
-            libc::close(fd);
             return -5;
         }
         if has_at_least != 0 && (st.st_size as i64) < at_least {
             set(out_size, st.st_size as i64);
             set(out_short, 1);
-            libc::close(fd);
             return 0;
         }
-        if let Err(e) = pwrite_all(fd, data, len as usize, offset) {
-            libc::close(fd);
+        if let Err(e) = pwrite_all(fd.0, data, len as usize, offset) {
             return map_err(e);
         }
-        if has_trunc != 0 && trunc_to >= 0 {
-            if let Err(e) = retry_rc(|| libc::ftruncate(fd, trunc_to as libc::off_t)) {
-                libc::close(fd);
-                return map_err(e);
-            }
+        if has_trunc != 0
+            && trunc_to >= 0
+            && let Err(e) = retry_rc(|| libc::ftruncate(fd.0, trunc_to as libc::off_t))
+        {
+            return map_err(e);
         }
-        if do_sync != 0 {
-            if let Err(e) = retry_rc(|| libc::fsync(fd)) {
-                libc::close(fd);
-                return map_err(e);
-            }
+        if do_sync != 0
+            && let Err(e) = retry_rc(|| libc::fsync(fd.0))
+        {
+            return map_err(e);
         }
-        match fstat_fd(fd) {
+        match fstat_fd(fd.0) {
             Ok(s) => set(out_size, s.st_size as i64),
-            Err(e) => {
-                libc::close(fd);
-                return map_err(e);
-            }
+            Err(e) => return map_err(e),
         }
-        if libc::close(fd) == 0 {
+        let raw = fd.0;
+        std::mem::forget(fd);
+        if libc::close(raw) == 0 {
             0
         } else {
             map_err(errno())
@@ -1559,19 +1581,35 @@ mod imp {
     #[cfg(target_os = "macos")]
     const RENAME_EXCL: libc::c_uint = 0x0000_0004;
 
-    unsafe fn unlink_if_same_inode(dirfd: c_int, leaf: &CStr, fd_st: &libc::stat) {
+    unsafe fn same_reg_inode(dirfd: c_int, leaf: &CStr, fd_st: &libc::stat) -> bool {
         let mut path_st = MaybeUninit::<libc::stat>::uninit();
         if libc::fstatat(
             dirfd,
             leaf.as_ptr(),
             path_st.as_mut_ptr(),
             libc::AT_SYMLINK_NOFOLLOW,
-        ) == 0
+        ) != 0
         {
-            let p = path_st.assume_init();
-            if p.st_dev == fd_st.st_dev && p.st_ino == fd_st.st_ino {
-                let _ = libc::unlinkat(dirfd, leaf.as_ptr(), 0);
+            return false;
+        }
+        let p = path_st.assume_init();
+        is_reg(p.st_mode) && p.st_dev == fd_st.st_dev && p.st_ino == fd_st.st_ino
+    }
+
+    unsafe fn unlink_if_same_inode(dirfd: c_int, leaf: &CStr, fd_st: &libc::stat) {
+        if same_reg_inode(dirfd, leaf, fd_st) {
+            let _ = libc::unlinkat(dirfd, leaf.as_ptr(), 0);
+        }
+    }
+
+    unsafe fn unlink_part_if_same(root: &Option<CString>, part: &Option<CString>, fd: c_int) {
+        if let (Some(r), Some(p)) = (root, part)
+            && let Some((src_dirfd, src_leaf)) = walk_dir_nofollow(r.as_ptr(), p.as_ptr(), false)
+        {
+            if let Ok(fd_st) = fstat_fd(fd) {
+                unlink_if_same_inode(src_dirfd, &src_leaf, &fd_st);
             }
+            libc::close(src_dirfd);
         }
     }
 
@@ -1586,9 +1624,114 @@ mod imp {
         pub(super) dst_rel: Option<CString>,
     }
 
+    unsafe fn fsync_publish_posix(task: &FsyncTask, fd: c_int) -> i32 {
+        let (Some(root), Some(part), Some(dst)) = (&task.root, &task.part_rel, &task.dst_rel)
+        else {
+            return -1;
+        };
+        let Ok(fd_st) = fstat_fd(fd) else { return -5 };
+        if !is_reg(fd_st.st_mode) {
+            return -5;
+        }
+        let Some((dst_dirfd, dst_leaf)) = walk_dir_nofollow(root.as_ptr(), dst.as_ptr(), true)
+        else {
+            return -5;
+        };
+        let src_opt = walk_dir_nofollow(root.as_ptr(), part.as_ptr(), false);
+        let mut rc = 0i32;
+        if !fsync_try_enter_committing(&task.state) {
+            if let Some((sdfd, ref sleaf)) = src_opt {
+                unlink_if_same_inode(sdfd, sleaf, &fd_st);
+            }
+            rc = -9;
+        } else {
+            let mut linked = false;
+            #[allow(unused_mut)]
+            let mut already_unlinked = false;
+            #[cfg(target_os = "linux")]
+            {
+                let proc_fd = CString::new(format!("/proc/self/fd/{fd}")).unwrap();
+                if libc::linkat(
+                    libc::AT_FDCWD,
+                    proc_fd.as_ptr(),
+                    dst_dirfd,
+                    dst_leaf.as_ptr(),
+                    libc::AT_SYMLINK_FOLLOW,
+                ) == 0
+                {
+                    linked = true;
+                } else {
+                    match errno() {
+                        libc::EEXIST => rc = -7,
+                        libc::ELOOP => rc = -5,
+                        _ => {}
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some((sdfd, ref sleaf)) = src_opt {
+                if !same_reg_inode(sdfd, sleaf, &fd_st) {
+                    rc = -5;
+                } else if renameatx_np(
+                    sdfd,
+                    sleaf.as_ptr(),
+                    dst_dirfd,
+                    dst_leaf.as_ptr(),
+                    RENAME_EXCL,
+                ) == 0
+                {
+                    linked = true;
+                    already_unlinked = true;
+                } else {
+                    let se = errno();
+                    if se != libc::ENOTSUP {
+                        rc = match se {
+                            libc::EEXIST => -7,
+                            libc::ENOENT => -2,
+                            libc::ELOOP => -5,
+                            _ => -1,
+                        };
+                    }
+                }
+            } else {
+                rc = -5;
+            }
+            if !linked && rc == 0 {
+                if let Some((sdfd, ref sleaf)) = src_opt {
+                    if !same_reg_inode(sdfd, sleaf, &fd_st) {
+                        rc = -5;
+                    } else if libc::linkat(sdfd, sleaf.as_ptr(), dst_dirfd, dst_leaf.as_ptr(), 0)
+                        != 0
+                    {
+                        rc = match errno() {
+                            libc::EEXIST => -7,
+                            libc::ENOENT => -2,
+                            libc::ELOOP => -5,
+                            _ => -1,
+                        };
+                    } else {
+                        linked = true;
+                    }
+                } else {
+                    rc = -5;
+                }
+            }
+            if ((linked && !already_unlinked && rc == 0) || (!linked && rc != 0 && rc != -9))
+                && let Some((sdfd, ref sleaf)) = src_opt
+            {
+                unlink_if_same_inode(sdfd, sleaf, &fd_st);
+            }
+        }
+        if let Some((sdfd, _)) = src_opt {
+            libc::close(sdfd);
+        }
+        libc::close(dst_dirfd);
+        rc
+    }
+
     pub(super) fn fsync_run_task(task: FsyncTask) {
-        let mut rc: i32 = 0;
         let fd = task.rw.0;
+        let mut rc = 0i32;
         let mut is_cancelled = task.state.load(Ordering::Acquire) == FSYNC_CANCELLED;
         unsafe {
             if !is_cancelled && retry_rc(|| libc::fsync(fd)).is_err() {
@@ -1599,197 +1742,19 @@ mod imp {
             }
             if is_cancelled {
                 if task.do_publish {
-                    if let (Some(root), Some(part)) = (&task.root, &task.part_rel) {
-                        if let Some((src_dirfd, src_leaf)) =
-                            walk_dir_nofollow(root.as_ptr(), part.as_ptr(), false)
-                        {
-                            if let Ok(fd_st) = fstat_fd(fd) {
-                                unlink_if_same_inode(src_dirfd, &src_leaf, &fd_st);
-                            }
-                            libc::close(src_dirfd);
-                        }
-                    }
+                    unlink_part_if_same(&task.root, &task.part_rel, fd);
                 }
                 rc = -9;
             } else if rc == 0 && task.do_publish {
-                let (Some(root), Some(part), Some(dst)) =
-                    (&task.root, &task.part_rel, &task.dst_rel)
-                else {
-                    rc = -1;
-                    // handled below
-                    let close_rc = match Arc::try_unwrap(task.rw) {
-                        Ok(o) => o.close_checked(),
-                        Err(_) => 0,
-                    };
-                    if close_rc != 0 && rc == 0 {
-                        rc = -1;
-                    }
-                    fsync_slot_release(task.slot_idx);
-                    push_fsync_done(task.event_id, rc);
-                    FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
-                    return;
-                };
-                match fstat_fd(fd) {
-                    Ok(fd_st) if is_reg(fd_st.st_mode) => {
-                        if let Some((dst_dirfd, dst_leaf)) =
-                            walk_dir_nofollow(root.as_ptr(), dst.as_ptr(), true)
-                        {
-                            let src_opt = walk_dir_nofollow(root.as_ptr(), part.as_ptr(), false);
-                            if !fsync_try_enter_committing(&task.state) {
-                                if let Some((src_dirfd, ref src_leaf)) = src_opt {
-                                    unlink_if_same_inode(src_dirfd, src_leaf, &fd_st);
-                                }
-                                rc = -9;
-                            } else {
-                                let mut linked = false;
-                                #[allow(unused_mut)]
-                                let mut already_unlinked = false;
-                                #[cfg(target_os = "linux")]
-                                {
-                                    let proc_fd =
-                                        CString::new(format!("/proc/self/fd/{fd}")).unwrap();
-                                    if libc::linkat(
-                                        libc::AT_FDCWD,
-                                        proc_fd.as_ptr(),
-                                        dst_dirfd,
-                                        dst_leaf.as_ptr(),
-                                        libc::AT_SYMLINK_FOLLOW,
-                                    ) == 0
-                                    {
-                                        linked = true;
-                                    } else {
-                                        let se = errno();
-                                        if se == libc::EEXIST {
-                                            rc = -7;
-                                        } else if se == libc::ELOOP {
-                                            rc = -5;
-                                        }
-                                    }
-                                }
-                                #[cfg(target_os = "macos")]
-                                {
-                                    if let Some((src_dirfd, ref src_leaf)) = src_opt {
-                                        let mut path_st = MaybeUninit::<libc::stat>::uninit();
-                                        if libc::fstatat(
-                                            src_dirfd,
-                                            src_leaf.as_ptr(),
-                                            path_st.as_mut_ptr(),
-                                            libc::AT_SYMLINK_NOFOLLOW,
-                                        ) != 0
-                                        {
-                                            rc = -5;
-                                        } else {
-                                            let p = path_st.assume_init();
-                                            if !is_reg(p.st_mode)
-                                                || p.st_dev != fd_st.st_dev
-                                                || p.st_ino != fd_st.st_ino
-                                            {
-                                                rc = -5;
-                                            } else if renameatx_np(
-                                                src_dirfd,
-                                                src_leaf.as_ptr(),
-                                                dst_dirfd,
-                                                dst_leaf.as_ptr(),
-                                                RENAME_EXCL,
-                                            ) == 0
-                                            {
-                                                linked = true;
-                                                already_unlinked = true;
-                                            } else {
-                                                let se = errno();
-                                                if se != libc::ENOTSUP {
-                                                    rc = match se {
-                                                        libc::EEXIST => -7,
-                                                        libc::ENOENT => -2,
-                                                        libc::ELOOP => -5,
-                                                        _ => -1,
-                                                    };
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        rc = -5;
-                                    }
-                                }
-                                if !linked && rc == 0 {
-                                    if let Some((src_dirfd, ref src_leaf)) = src_opt {
-                                        let mut path_st = MaybeUninit::<libc::stat>::uninit();
-                                        if libc::fstatat(
-                                            src_dirfd,
-                                            src_leaf.as_ptr(),
-                                            path_st.as_mut_ptr(),
-                                            libc::AT_SYMLINK_NOFOLLOW,
-                                        ) != 0
-                                        {
-                                            rc = -5;
-                                        } else {
-                                            let p = path_st.assume_init();
-                                            if !is_reg(p.st_mode)
-                                                || p.st_dev != fd_st.st_dev
-                                                || p.st_ino != fd_st.st_ino
-                                            {
-                                                rc = -5;
-                                            } else if libc::linkat(
-                                                src_dirfd,
-                                                src_leaf.as_ptr(),
-                                                dst_dirfd,
-                                                dst_leaf.as_ptr(),
-                                                0,
-                                            ) != 0
-                                            {
-                                                rc = match errno() {
-                                                    libc::EEXIST => -7,
-                                                    libc::ENOENT => -2,
-                                                    libc::ELOOP => -5,
-                                                    _ => -1,
-                                                };
-                                            } else {
-                                                linked = true;
-                                            }
-                                        }
-                                    } else {
-                                        rc = -5;
-                                    }
-                                }
-                                if linked && !already_unlinked && rc == 0 {
-                                    if let Some((src_dirfd, ref src_leaf)) = src_opt {
-                                        unlink_if_same_inode(src_dirfd, src_leaf, &fd_st);
-                                    }
-                                }
-                                if !linked && rc != 0 && rc != -9 {
-                                    if let Some((src_dirfd, ref src_leaf)) = src_opt {
-                                        unlink_if_same_inode(src_dirfd, src_leaf, &fd_st);
-                                    }
-                                }
-                            }
-                            if let Some((src_dirfd, _)) = src_opt {
-                                libc::close(src_dirfd);
-                            }
-                            libc::close(dst_dirfd);
-                        } else {
-                            rc = -5;
-                        }
-                    }
-                    _ => rc = -5,
-                }
+                rc = fsync_publish_posix(&task, fd);
             }
             if task.do_publish && rc != 0 && rc != -9 {
-                if let (Some(root), Some(part)) = (&task.root, &task.part_rel) {
-                    if let Some((src_dirfd, src_leaf)) =
-                        walk_dir_nofollow(root.as_ptr(), part.as_ptr(), false)
-                    {
-                        if let Ok(fd_st) = fstat_fd(fd) {
-                            unlink_if_same_inode(src_dirfd, &src_leaf, &fd_st);
-                        }
-                        libc::close(src_dirfd);
-                    }
-                }
+                unlink_part_if_same(&task.root, &task.part_rel, fd);
             }
-            let close_rc = match Arc::try_unwrap(task.rw) {
-                Ok(owned) => owned.close_checked(),
-                Err(_) => 0,
-            };
-            if close_rc != 0 && rc == 0 {
+            if let Ok(owned) = Arc::try_unwrap(task.rw)
+                && owned.close_checked() != 0
+                && rc == 0
+            {
                 rc = -1;
             }
         }
@@ -1820,40 +1785,18 @@ mod imp {
         let Some(rw) = RW_FILES.lock().unwrap().remove(&handle) else {
             return 0;
         };
-        let prev = FSYNC_INFLIGHT.fetch_add(1, Ordering::AcqRel);
-        if prev >= FSYNC_MAX_INFLIGHT {
-            FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
-            return 0;
-        }
-        let Some((slot_idx, state)) = fsync_slot_alloc(event_id) else {
-            FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
-            return 0;
-        };
-        let task = FsyncTask {
-            event_id,
-            slot_idx,
-            state,
-            rw,
-            do_publish,
-            root: root_c,
-            part_rel: part_c,
-            dst_rel: dst_c,
-        };
-        worker_hook_begin();
-        if std::thread::Builder::new()
-            .name("sts-fsync".into())
-            .spawn(move || {
-                fsync_run_task(task);
-                worker_hook_end();
-            })
-            .is_err()
-        {
-            worker_hook_end();
-            fsync_slot_release(slot_idx);
-            FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
-            return 0;
-        }
-        1
+        spawn_fsync_worker(event_id, move |slot_idx, state| {
+            fsync_run_task(FsyncTask {
+                event_id,
+                slot_idx,
+                state,
+                rw,
+                do_publish,
+                root: root_c,
+                part_rel: part_c,
+                dst_rel: dst_c,
+            });
+        })
     }
 
     #[cfg(test)]
@@ -1887,39 +1830,33 @@ mod imp {
         if fd < 0 {
             return null_mut();
         }
-        let Ok(st) = fstat_fd(fd) else {
-            libc::close(fd);
+        let fd = Fd(fd);
+        let Ok(st) = fstat_fd(fd.0) else {
             return null_mut();
         };
         if !is_reg(st.st_mode) {
-            libc::close(fd);
             return null_mut();
         }
         let fsz = st.st_size as i64;
         set(out_size, fsz);
         if offset > fsz {
-            libc::close(fd);
             return null_mut();
         }
         let want = len.min(fsz - offset);
         if want <= 0 {
-            libc::close(fd);
             return c_alloc_bytes(&[], out_len);
         }
         let buf = libc::malloc(want as usize) as *mut u8;
         if buf.is_null() {
-            libc::close(fd);
             return null_mut();
         }
-        match pread_all(fd, buf, want as usize, offset) {
+        match pread_all(fd.0, buf, want as usize, offset) {
             Ok(got) => {
-                libc::close(fd);
                 set(out_len, got as i64);
                 buf.cast()
             }
             Err(_) => {
                 libc::free(buf.cast());
-                libc::close(fd);
                 null_mut()
             }
         }
@@ -1941,40 +1878,38 @@ mod imp {
         let Some((dfd, leaf)) = walk_dir_nofollow(root, rel, true) else {
             return 0;
         };
+        let m = if mode > 0 {
+            mode as libc::c_uint
+        } else {
+            0o600
+        };
         let fd = libc::openat(
             dfd,
             leaf.as_ptr(),
             libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-            if mode > 0 {
-                mode as libc::c_uint
-            } else {
-                0o600
-            },
+            m,
         );
         libc::close(dfd);
         if fd < 0 {
             return 0;
         }
-        let Ok(st) = fstat_fd(fd) else {
-            libc::close(fd);
-            return 0;
-        };
+        let fd = Fd(fd);
+        let Ok(st) = fstat_fd(fd.0) else { return 0 };
         if !is_reg(st.st_mode) {
-            libc::close(fd);
             return 0;
         }
         if offset > st.st_size as i64 {
-            libc::close(fd);
             return -2;
         }
-        if pwrite_all(fd, data, len as usize, offset).is_err()
+        if pwrite_all(fd.0, data, len as usize, offset).is_err()
             || (truncate_end != 0
-                && retry_rc(|| libc::ftruncate(fd, (offset + len) as libc::off_t)).is_err())
+                && retry_rc(|| libc::ftruncate(fd.0, (offset + len) as libc::off_t)).is_err())
         {
-            libc::close(fd);
             return 0;
         }
-        i32::from(libc::close(fd) == 0)
+        let raw = fd.0;
+        std::mem::forget(fd);
+        i32::from(libc::close(raw) == 0)
     }
 
     #[unsafe(no_mangle)]
@@ -2225,16 +2160,16 @@ mod imp {
         let Some((dfd, leaf)) = walk_dir_nofollow(root, rel, true) else {
             return -5;
         };
+        let dfd = Fd(dfd);
         let mut dst = MaybeUninit::<libc::stat>::uninit();
         if libc::fstatat(
-            dfd,
+            dfd.0,
             leaf.as_ptr(),
             dst.as_mut_ptr(),
             libc::AT_SYMLINK_NOFOLLOW,
         ) == 0
             && !is_reg(dst.assume_init().st_mode)
         {
-            libc::close(dfd);
             return -5;
         }
         let hex = rand_hex16().unwrap_or_else(|| format!("{:016x}", libc::getpid() as u64));
@@ -2245,56 +2180,38 @@ mod imp {
             0o600
         };
         let fd = libc::openat(
-            dfd,
+            dfd.0,
             tmp.as_ptr(),
             libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             0o600 as libc::c_uint,
         );
         if fd < 0 {
-            libc::close(dfd);
             return -1;
         }
-        if write_all(fd, data, len as usize).is_err()
-            || (eff != 0o600 && libc::fchmod(fd, eff) != 0)
-            || retry_rc(|| libc::fsync(fd)).is_err()
+        let fd = Fd(fd);
+        if write_all(fd.0, data, len as usize).is_err()
+            || (eff != 0o600 && libc::fchmod(fd.0, eff) != 0)
+            || retry_rc(|| libc::fsync(fd.0)).is_err()
         {
-            libc::close(fd);
-            let _ = libc::unlinkat(dfd, tmp.as_ptr(), 0);
-            libc::close(dfd);
+            let _ = libc::unlinkat(dfd.0, tmp.as_ptr(), 0);
             return -1;
         }
-        let mut ts = MaybeUninit::<libc::stat>::uninit();
-        let same = fstat_fd(fd).ok().is_some_and(|fs| {
-            libc::fstatat(
-                dfd,
-                tmp.as_ptr(),
-                ts.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            ) == 0
-                && {
-                    let t = ts.assume_init();
-                    is_reg(t.st_mode) && fs.st_dev == t.st_dev && fs.st_ino == t.st_ino
-                }
-        });
-        if !same {
-            libc::close(fd);
-            libc::close(dfd);
+        if !fstat_fd(fd.0)
+            .ok()
+            .is_some_and(|fs| same_reg_inode(dfd.0, &tmp, &fs))
+        {
             return -5;
         }
-        let rc = if libc::renameat(dfd, tmp.as_ptr(), dfd, leaf.as_ptr()) != 0 {
+        if libc::renameat(dfd.0, tmp.as_ptr(), dfd.0, leaf.as_ptr()) != 0 {
             let e = errno();
-            let _ = libc::unlinkat(dfd, tmp.as_ptr(), 0);
-            if e == libc::ELOOP || e == libc::EISDIR {
+            let _ = libc::unlinkat(dfd.0, tmp.as_ptr(), 0);
+            return if e == libc::ELOOP || e == libc::EISDIR {
                 -5
             } else {
                 -1
-            }
-        } else {
-            0
-        };
-        libc::close(fd);
-        libc::close(dfd);
-        rc
+            };
+        }
+        0
     }
 
     #[unsafe(no_mangle)]
@@ -2923,6 +2840,15 @@ mod imp {
     }
 
     #[cfg(target_os = "linux")]
+    struct DirPtr(*mut libc::DIR);
+    #[cfg(target_os = "linux")]
+    impl Drop for DirPtr {
+        fn drop(&mut self) {
+            unsafe { libc::closedir(self.0) };
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     unsafe fn clone_tree_linux(src: &[u8], dst: &[u8], depth: i32) -> i32 {
         if depth > 128 {
             return -1;
@@ -2932,20 +2858,17 @@ mod imp {
         if d.is_null() {
             return map_clone_err(errno());
         }
+        let d = DirPtr(d);
         let (ssep, dsep): (&[u8], &[u8]) = (
             if src.ends_with(b"/") { b"" } else { b"/" },
             if dst.ends_with(b"/") { b"" } else { b"/" },
         );
         loop {
             set_errno(0);
-            let ent = libc::readdir(d);
+            let ent = libc::readdir(d.0);
             if ent.is_null() {
                 let re = errno();
-                if re != 0 {
-                    libc::closedir(d);
-                    return map_clone_err(re);
-                }
-                break;
+                return if re != 0 { map_clone_err(re) } else { 1 };
             }
             let name = CStr::from_ptr((*ent).d_name.as_ptr()).to_bytes();
             if name == b"." || name == b".." {
@@ -2954,14 +2877,11 @@ mod imp {
             let (sv, dv) = ([src, ssep, name].concat(), [dst, dsep, name].concat());
             let (Ok(sp), Ok(dp)) = (CString::new(sv.as_slice()), CString::new(dv.as_slice()))
             else {
-                libc::closedir(d);
                 return -1;
             };
             let mut st = MaybeUninit::<libc::stat>::uninit();
             if libc::lstat(sp.as_ptr(), st.as_mut_ptr()) != 0 {
-                let e = errno();
-                libc::closedir(d);
-                return map_clone_err(e);
+                return map_clone_err(errno());
             }
             let st = st.assume_init();
             let ts = [
@@ -2983,19 +2903,12 @@ mod imp {
                 let mut tb = vec![0u8; cap];
                 let rl = libc::readlink(sp.as_ptr(), tb.as_mut_ptr().cast(), cap - 1);
                 if rl < 0 {
-                    let e = errno();
-                    libc::closedir(d);
-                    return map_clone_err(e);
+                    return map_clone_err(errno());
                 }
                 tb.truncate(rl as usize);
-                let Ok(tc) = CString::new(tb) else {
-                    libc::closedir(d);
-                    return -1;
-                };
+                let Ok(tc) = CString::new(tb) else { return -1 };
                 if libc::symlink(tc.as_ptr(), dp.as_ptr()) != 0 {
-                    let e = errno();
-                    libc::closedir(d);
-                    return map_clone_err(e);
+                    return map_clone_err(errno());
                 }
                 let _ = libc::utimensat(
                     libc::AT_FDCWD,
@@ -3008,21 +2921,18 @@ mod imp {
                 if libc::mkdir(dp.as_ptr(), om | 0o700) != 0 {
                     let e = errno();
                     if e != libc::EEXIST {
-                        libc::closedir(d);
                         return map_clone_err(e);
                     }
                     let mut est = MaybeUninit::<libc::stat>::uninit();
                     if libc::lstat(dp.as_ptr(), est.as_mut_ptr()) != 0
                         || !is_dir(est.assume_init().st_mode)
                     {
-                        libc::closedir(d);
                         return -7;
                     }
                     let _ = libc::chmod(dp.as_ptr(), om | 0o700);
                 }
                 let rc = clone_tree_linux(&sv, &dv, depth + 1);
                 if rc != 1 {
-                    libc::closedir(d);
                     return rc;
                 }
                 let _ = libc::chmod(dp.as_ptr(), om);
@@ -3034,10 +2944,9 @@ mod imp {
                     libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
                 );
                 if sfd < 0 {
-                    let e = errno();
-                    libc::closedir(d);
-                    return map_clone_err(e);
+                    return map_clone_err(errno());
                 }
+                let sfd = Fd(sfd);
                 let dfd = libc::open(
                     dp.as_ptr(),
                     libc::O_WRONLY
@@ -3048,29 +2957,19 @@ mod imp {
                     om as libc::c_uint,
                 );
                 if dfd < 0 {
-                    let e = errno();
-                    libc::close(sfd);
-                    libc::closedir(d);
-                    return map_clone_err(e);
+                    return map_clone_err(errno());
                 }
-                if libc::ioctl(dfd, FICLONE, sfd) != 0 {
-                    libc::close(dfd);
-                    libc::close(sfd);
+                let dfd = Fd(dfd);
+                if libc::ioctl(dfd.0, FICLONE, sfd.0) != 0 {
                     libc::unlink(dp.as_ptr());
-                    libc::closedir(d);
                     return -8;
                 }
-                let _ = libc::fchmod(dfd, om);
-                let _ = libc::futimens(dfd, ts.as_ptr());
-                libc::close(dfd);
-                libc::close(sfd);
+                let _ = libc::fchmod(dfd.0, om);
+                let _ = libc::futimens(dfd.0, ts.as_ptr());
             } else {
-                libc::closedir(d);
                 return -5;
             }
         }
-        libc::closedir(d);
-        1
     }
 
     unsafe fn nearest_ancestor(path: &[u8]) -> Option<CString> {
@@ -3195,45 +3094,51 @@ mod imp {
         if dfd < 0 {
             return 0;
         }
+        let ok = for_each_dirfd_entry(dfd, |name| {
+            let mut st = MaybeUninit::<libc::stat>::uninit();
+            if libc::fstatat(
+                dfd,
+                name.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            ) == 0
+                && !is_lnk(st.assume_init().st_mode)
+            {
+                let _ = libc::utimensat(dfd, name.as_ptr(), null(), libc::AT_SYMLINK_NOFOLLOW);
+            }
+        });
+        let rc = if ok {
+            libc::futimens(dfd, null()) == 0
+        } else {
+            false
+        };
+        libc::close(dfd);
+        i32::from(rc)
+    }
+
+    unsafe fn for_each_dirfd_entry(dfd: c_int, mut f: impl FnMut(&CStr)) -> bool {
         let dup = libc::dup(dfd);
         if dup < 0 {
-            libc::close(dfd);
-            return 0;
+            return false;
         }
         let dp = libc::fdopendir(dup);
         if dp.is_null() {
             libc::close(dup);
-            libc::close(dfd);
-            return 0;
+            return false;
         }
-        loop {
+        let ok = loop {
             set_errno(0);
             let ent = libc::readdir(dp);
             if ent.is_null() {
-                let re = errno();
-                if re != 0 {
-                    libc::closedir(dp);
-                    libc::close(dfd);
-                    return 0;
-                }
-                break;
+                break errno() == 0;
             }
-            let np = (*ent).d_name.as_ptr();
-            let nb = CStr::from_ptr(np).to_bytes();
-            if nb == b"." || nb == b".." {
-                continue;
+            let name = CStr::from_ptr((*ent).d_name.as_ptr());
+            if name.to_bytes() != b"." && name.to_bytes() != b".." {
+                f(name);
             }
-            let mut st = MaybeUninit::<libc::stat>::uninit();
-            if libc::fstatat(dfd, np, st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) == 0
-                && !is_lnk(st.assume_init().st_mode)
-            {
-                let _ = libc::utimensat(dfd, np, null(), libc::AT_SYMLINK_NOFOLLOW);
-            }
-        }
+        };
         libc::closedir(dp);
-        let rc = libc::futimens(dfd, null());
-        libc::close(dfd);
-        i32::from(rc == 0)
+        ok
     }
 
     #[unsafe(no_mangle)]
@@ -3250,49 +3155,31 @@ mod imp {
         if dfd < 0 {
             return if errno() == libc::ENOENT { 0 } else { -1 };
         }
-        let dup = libc::dup(dfd);
-        if dup < 0 {
-            libc::close(dfd);
-            return -1;
-        }
-        let dp = libc::fdopendir(dup);
-        if dp.is_null() {
-            libc::close(dup);
-            libc::close(dfd);
-            return -1;
-        }
         let mut removed = 0i32;
-        loop {
-            set_errno(0);
-            let ent = libc::readdir(dp);
-            if ent.is_null() {
-                let re = errno();
-                if re != 0 {
-                    libc::closedir(dp);
-                    libc::close(dfd);
-                    return -1;
-                }
-                break;
-            }
-            let np = (*ent).d_name.as_ptr();
-            if !is_tar_extract_bin(CStr::from_ptr(np).to_bytes()) {
-                continue;
+        let ok = for_each_dirfd_entry(dfd, |name| {
+            if !is_tar_extract_bin(name.to_bytes()) {
+                return;
             }
             let mut st = MaybeUninit::<libc::stat>::uninit();
-            if libc::fstatat(dfd, np, st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) != 0 {
-                continue;
+            if libc::fstatat(
+                dfd,
+                name.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            ) != 0
+            {
+                return;
             }
             let st = st.assume_init();
             if is_reg(st.st_mode)
                 && (min_age_ms <= 0 || now_ms - (st.st_mtime as i64) * 1000 >= min_age_ms)
-                && libc::unlinkat(dfd, np, 0) == 0
+                && libc::unlinkat(dfd, name.as_ptr(), 0) == 0
             {
                 removed += 1;
             }
-        }
-        libc::closedir(dp);
+        });
         libc::close(dfd);
-        removed
+        if ok { removed } else { -1 }
     }
 }
 
@@ -3305,9 +3192,24 @@ mod imp {
     use super::*;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, CopyFileW, CreateDirectoryW, CreateFileW, DeleteFileW,
+        FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_INFO, FILE_RENAME_INFO, FindClose,
+        FindFirstFileW, FindNextFileW, FlushFileBuffers, GetFileAttributesExW, GetFileAttributesW,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileSizeEx, GetFileType,
+        GetFinalPathNameByHandleW, LockFileEx, MoveFileExW, ReadFile, RemoveDirectoryW,
+        SetEndOfFile, SetFileAttributesW, SetFileInformationByHandle, SetFilePointerEx,
+        SetFileTime, UnlockFileEx, WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW, WriteFile,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+    use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, Sleep};
 
-    type H = *mut c_void;
-    const INV_H: H = -1isize as H;
+    type H = HANDLE;
+    const INV_H: H = INVALID_HANDLE_VALUE;
     const GEN_R: u32 = 0x8000_0000;
     const GEN_W: u32 = 0x4000_0000;
     const DEL: u32 = 0x0001_0000;
@@ -3329,111 +3231,11 @@ mod imp {
     const FL_BAK: u32 = 0x0200_0000;
     const FT_DISK: u32 = 1;
 
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct FileTime {
-        lo: u32,
-        hi: u32,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct Overlapped {
-        _i: usize,
-        _ih: usize,
-        off: u32,
-        off_hi: u32,
-        _ev: H,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct Bhfi {
-        attrs: u32,
-        _c: FileTime,
-        _a: FileTime,
-        mtime: FileTime,
-        vol: u32,
-        sz_hi: u32,
-        sz_lo: u32,
-        _nl: u32,
-        idx_hi: u32,
-        idx_lo: u32,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct AttrData {
-        attrs: u32,
-        _c: FileTime,
-        _a: FileTime,
-        mtime: FileTime,
-        sz_hi: u32,
-        sz_lo: u32,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct TagInfo {
-        attrs: u32,
-        tag: u32,
-    }
-    #[repr(C)]
-    struct FindDataW {
-        attrs: u32,
-        _c: FileTime,
-        _a: FileTime,
-        mtime: FileTime,
-        _sh: u32,
-        _sl: u32,
-        _r0: u32,
-        _r1: u32,
-        name: [u16; 260],
-        _alt: [u16; 14],
-    }
-    #[repr(C)]
-    struct DispInfo {
-        del: u8,
-    }
-    #[repr(C)]
-    struct RenameHdr {
-        repl: u8,
-        root: H,
-        len: u32,
-        name: [u16; 1],
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetLastError() -> u32;
-        fn CloseHandle(h: H) -> i32;
-        fn CreateFileW(n: *const u16, acc: u32, sh: u32, s: *mut c_void, d: u32, f: u32, t: H)
-        -> H;
-        fn ReadFile(h: H, b: *mut u8, n: u32, g: *mut u32, o: *mut Overlapped) -> i32;
-        fn WriteFile(h: H, b: *const u8, n: u32, p: *mut u32, o: *mut Overlapped) -> i32;
-        fn FlushFileBuffers(h: H) -> i32;
-        fn SetFilePointerEx(h: H, d: i64, np: *mut i64, m: u32) -> i32;
-        fn SetEndOfFile(h: H) -> i32;
-        fn GetFileSizeEx(h: H, out: *mut i64) -> i32;
-        fn GetFileType(h: H) -> u32;
-        fn GetFileInformationByHandle(h: H, out: *mut Bhfi) -> i32;
-        fn GetFileInformationByHandleEx(h: H, cls: u32, b: *mut c_void, sz: u32) -> i32;
-        fn SetFileInformationByHandle(h: H, cls: u32, b: *const c_void, sz: u32) -> i32;
-        fn GetFileAttributesW(n: *const u16) -> u32;
-        fn SetFileAttributesW(n: *const u16, a: u32) -> i32;
-        fn GetFileAttributesExW(n: *const u16, lvl: u32, out: *mut AttrData) -> i32;
-        fn GetFinalPathNameByHandleW(h: H, b: *mut u16, c: u32, f: u32) -> u32;
-        fn DeleteFileW(n: *const u16) -> i32;
-        fn CreateDirectoryW(n: *const u16, s: *mut c_void) -> i32;
-        fn RemoveDirectoryW(n: *const u16) -> i32;
-        fn MoveFileExW(s: *const u16, d: *const u16, f: u32) -> i32;
-        fn CopyFileW(s: *const u16, d: *const u16, fail: i32) -> i32;
-        fn GetCurrentProcessId() -> u32;
-        fn GetTickCount64() -> u64;
-        fn Sleep(ms: u32);
-        fn LockFileEx(h: H, f: u32, r: u32, lo: u32, hi: u32, o: *mut Overlapped) -> i32;
-        fn UnlockFileEx(h: H, r: u32, lo: u32, hi: u32, o: *mut Overlapped) -> i32;
-        fn FindFirstFileW(p: *const u16, d: *mut FindDataW) -> H;
-        fn FindNextFileW(h: H, d: *mut FindDataW) -> i32;
-        fn FindClose(h: H) -> i32;
-        fn GetSystemTimeAsFileTime(out: *mut FileTime);
-        fn SetFileTime(h: H, c: *const FileTime, a: *const FileTime, m: *const FileTime) -> i32;
+    fn ov_at(off: u64) -> OVERLAPPED {
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.Anonymous.Anonymous.Offset = off as u32;
+        ov.Anonymous.Anonymous.OffsetHigh = (off >> 32) as u32;
+        ov
     }
 
     struct SendH(H);
@@ -3485,24 +3287,24 @@ mod imp {
         }
         map_err(e)
     }
-    fn is_surrogate(t: &TagInfo) -> bool {
-        (t.attrs & ATTR_REP) != 0 && (t.tag & 0x2000_0000) != 0
+    fn is_surrogate(t: &FILE_ATTRIBUTE_TAG_INFO) -> bool {
+        (t.FileAttributes & ATTR_REP) != 0 && (t.ReparseTag & 0x2000_0000) != 0
     }
-    fn ft_ms(f: FileTime) -> i64 {
-        let v = ((f.hi as u64) << 32) | f.lo as u64;
+    fn ft_ms(f: FILETIME) -> i64 {
+        let v = ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
         if v >= 116_444_736_000_000_000 {
             ((v - 116_444_736_000_000_000) / 10_000) as i64
         } else {
             0
         }
     }
-    unsafe fn get_tag(h: H) -> Option<TagInfo> {
-        let mut t = TagInfo::default();
+    unsafe fn get_tag(h: H) -> Option<FILE_ATTRIBUTE_TAG_INFO> {
+        let mut t = std::mem::zeroed::<FILE_ATTRIBUTE_TAG_INFO>();
         (GetFileInformationByHandleEx(
             h,
             9,
-            (&mut t as *mut TagInfo).cast(),
-            std::mem::size_of::<TagInfo>() as u32,
+            (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
         ) != 0)
             .then_some(t)
     }
@@ -3524,11 +3326,7 @@ mod imp {
         let mut tot = 0usize;
         while tot < want {
             let cur = off as u64 + tot as u64;
-            let mut ov = Overlapped {
-                off: cur as u32,
-                off_hi: (cur >> 32) as u32,
-                ..Default::default()
-            };
+            let mut ov = ov_at(cur);
             let mut got = 0u32;
             if ReadFile(
                 h,
@@ -3555,11 +3353,7 @@ mod imp {
         let mut done = 0usize;
         while done < len {
             let cur = off as u64 + done as u64;
-            let mut ov = Overlapped {
-                off: cur as u32,
-                off_hi: (cur >> 32) as u32,
-                ..Default::default()
-            };
+            let mut ov = ov_at(cur);
             let mut put = 0u32;
             if WriteFile(
                 h,
@@ -3618,10 +3412,10 @@ mod imp {
         if h == INV_H {
             return None;
         }
-        let mut bi = Bhfi::default();
+        let mut bi = std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>();
         if GetFileInformationByHandle(h, &mut bi) == 0
-            || (bi.attrs & ATTR_DIR) == 0
-            || (bi.attrs & ATTR_REP) != 0
+            || (bi.dwFileAttributes & ATTR_DIR) == 0
+            || (bi.dwFileAttributes & ATTR_REP) != 0
         {
             CloseHandle(h);
             return None;
@@ -3681,20 +3475,20 @@ mod imp {
     }
     unsafe fn verify_reg_disk(h: H, ph: Option<H>) -> bool {
         GetFileType(h) == FT_DISK
-            && get_tag(h).is_some_and(|t| (t.attrs & ATTR_DIR) == 0 && !is_surrogate(&t))
+            && get_tag(h).is_some_and(|t| (t.FileAttributes & ATTR_DIR) == 0 && !is_surrogate(&t))
             && ph.is_some_and(|p| verify_under(h, p))
     }
     unsafe fn rename_handle_mode(h: H, dw: &[u16], replace: bool) -> bool {
         let wl = dw.len().saturating_sub(1);
-        let sz = std::mem::size_of::<RenameHdr>() + (wl + 1) * 2;
-        let b = libc::calloc(1, sz) as *mut RenameHdr;
+        let sz = std::mem::size_of::<FILE_RENAME_INFO>() + (wl + 1) * 2;
+        let b = libc::calloc(1, sz) as *mut FILE_RENAME_INFO;
         if b.is_null() {
             return false;
         }
-        (*b).repl = u8::from(replace);
-        (*b).root = null_mut();
-        (*b).len = (wl * 2) as u32;
-        std::ptr::copy_nonoverlapping(dw.as_ptr(), (*b).name.as_mut_ptr(), wl + 1);
+        (*b).Anonymous.ReplaceIfExists = replace;
+        (*b).RootDirectory = null_mut();
+        (*b).FileNameLength = (wl * 2) as u32;
+        std::ptr::copy_nonoverlapping(dw.as_ptr(), (*b).FileName.as_mut_ptr(), wl + 1);
         let ok = SetFileInformationByHandle(h, 3, b.cast(), sz as u32) != 0;
         libc::free(b.cast());
         ok
@@ -3703,12 +3497,12 @@ mod imp {
         rename_handle_mode(h, dw, true)
     }
     unsafe fn mark_delete_on_close(h: H) {
-        let fdi = DispInfo { del: 1 };
+        let fdi = FILE_DISPOSITION_INFO { DeleteFile: true };
         let _ = SetFileInformationByHandle(
             h,
             4,
-            (&fdi as *const DispInfo).cast(),
-            std::mem::size_of::<DispInfo>() as u32,
+            (&fdi as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
         );
     }
 
@@ -3727,7 +3521,7 @@ mod imp {
         if h == INV_H {
             return -1;
         }
-        let mut ov = Overlapped::default();
+        let mut ov = ov_at(0);
         if LockFileEx(h, 3, 0, u32::MAX, u32::MAX, &mut ov) == 0 {
             let e = GetLastError();
             CloseHandle(h);
@@ -3756,12 +3550,14 @@ mod imp {
                 -1
             };
         }
-        let mut bi = Bhfi::default();
-        if GetFileInformationByHandle(h, &mut bi) == 0 || (bi.attrs & (ATTR_DIR | ATTR_REP)) != 0 {
+        let mut bi = std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>();
+        if GetFileInformationByHandle(h, &mut bi) == 0
+            || (bi.dwFileAttributes & (ATTR_DIR | ATTR_REP)) != 0
+        {
             CloseHandle(h);
             return -1;
         }
-        let mut ov = Overlapped::default();
+        let mut ov = ov_at(0);
         if LockFileEx(h, 3, 0, u32::MAX, u32::MAX, &mut ov) == 0 {
             let e = GetLastError();
             CloseHandle(h);
@@ -3776,7 +3572,7 @@ mod imp {
         let Some(SendH(h)) = FLOCKS.lock().unwrap().remove(&handle) else {
             return 0;
         };
-        let mut ov = Overlapped::default();
+        let mut ov = ov_at(0);
         UnlockFileEx(h, 0, u32::MAX, u32::MAX, &mut ov);
         i32::from(CloseHandle(h) != 0)
     }
@@ -3844,19 +3640,24 @@ mod imp {
             return null_mut();
         };
         let w = wide(p);
-        let mut fad = AttrData::default();
-        if GetFileAttributesExW(w.as_ptr(), 0, &mut fad) == 0 {
+        let mut fad = std::mem::zeroed::<WIN32_FILE_ATTRIBUTE_DATA>();
+        if GetFileAttributesExW(
+            w.as_ptr(),
+            0,
+            (&mut fad as *mut WIN32_FILE_ATTRIBUTE_DATA).cast(),
+        ) == 0
+        {
             set(out_err, map_err(GetLastError()));
             return null_mut();
         }
-        let kind = if (fad.attrs & ATTR_REP) != 0 {
+        let kind = if (fad.dwFileAttributes & ATTR_REP) != 0 {
             "link"
-        } else if (fad.attrs & ATTR_DIR) != 0 {
+        } else if (fad.dwFileAttributes & ATTR_DIR) != 0 {
             "dir"
         } else {
             "file"
         };
-        let fsz = ((fad.sz_hi as u64) << 32) | fad.sz_lo as u64;
+        let fsz = ((fad.nFileSizeHigh as u64) << 32) | fad.nFileSizeLow as u64;
         let (mut dev, mut ino) = (0u64, 0u64);
         let h = CreateFileW(
             w.as_ptr(),
@@ -3868,14 +3669,14 @@ mod imp {
             null_mut(),
         );
         if h != INV_H {
-            let mut bi = Bhfi::default();
+            let mut bi = std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>();
             if GetFileInformationByHandle(h, &mut bi) != 0 {
-                dev = bi.vol as u64;
-                ino = ((bi.idx_hi as u64) << 32) | bi.idx_lo as u64;
+                dev = bi.dwVolumeSerialNumber as u64;
+                ino = ((bi.nFileIndexHigh as u64) << 32) | bi.nFileIndexLow as u64;
             }
             CloseHandle(h);
         }
-        let s = format!("{kind}|{fsz}|0|{}|{dev}|{ino}", ft_ms(fad.mtime));
+        let s = format!("{kind}|{fsz}|0|{}|{dev}|{ino}", ft_ms(fad.ftLastWriteTime));
         let res = c_alloc_bytes(s.as_bytes(), out_len);
         if !res.is_null() {
             set(out_err, 0);
@@ -3906,7 +3707,7 @@ mod imp {
             set(out_err, map_err(GetLastError()));
             return null_mut();
         }
-        let mut bi = Bhfi::default();
+        let mut bi = std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>();
         if GetFileInformationByHandle(h, &mut bi) == 0 {
             let e = GetLastError();
             CloseHandle(h);
@@ -3914,18 +3715,18 @@ mod imp {
             return null_mut();
         }
         CloseHandle(h);
-        let is_d = (bi.attrs & ATTR_DIR) != 0;
+        let is_d = (bi.dwFileAttributes & ATTR_DIR) != 0;
         let fsz = if is_d {
             0
         } else {
-            ((bi.sz_hi as u64) << 32) | bi.sz_lo as u64
+            ((bi.nFileSizeHigh as u64) << 32) | bi.nFileSizeLow as u64
         };
         let s = format!(
             "{}|{fsz}|0|{}|{}|{}|{}",
             if is_d { "dir" } else { "file" },
-            ft_ms(bi.mtime),
-            bi.vol as u64,
-            ((bi.idx_hi as u64) << 32) | bi.idx_lo as u64,
+            ft_ms(bi.ftLastWriteTime),
+            bi.dwVolumeSerialNumber as u64,
+            ((bi.nFileIndexHigh as u64) << 32) | bi.nFileIndexLow as u64,
             if is_d { 0o755 } else { 0o644 }
         );
         let res = c_alloc_bytes(s.as_bytes(), out_len);
@@ -3996,47 +3797,40 @@ mod imp {
             set(out_err, map_open_err(&w, GetLastError(), -4));
             return null_mut();
         }
-        if GetFileType(h) != FT_DISK {
-            CloseHandle(h);
+        let h = WinH(h);
+        if GetFileType(h.0) != FT_DISK {
             set(out_err, -5);
             return null_mut();
         }
-        let mut bi = Bhfi::default();
-        if GetFileInformationByHandle(h, &mut bi) == 0 {
-            let e = GetLastError();
-            CloseHandle(h);
-            set(out_err, map_err(e));
+        let mut bi = std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>();
+        if GetFileInformationByHandle(h.0, &mut bi) == 0 {
+            set(out_err, map_err(GetLastError()));
             return null_mut();
         }
-        if (bi.attrs & ATTR_DIR) != 0 {
-            CloseHandle(h);
+        if (bi.dwFileAttributes & ATTR_DIR) != 0 {
             set(out_err, -4);
             return null_mut();
         }
-        let fsz = ((bi.sz_hi as u64) << 32) | bi.sz_lo as u64;
+        let fsz = ((bi.nFileSizeHigh as u64) << 32) | bi.nFileSizeLow as u64;
         set(out_total_size, fsz as i64);
-        set(out_mtime_ms, ft_ms(bi.mtime));
+        set(out_mtime_ms, ft_ms(bi.ftLastWriteTime));
         if len == 0 || offset as u64 >= fsz {
-            CloseHandle(h);
             set(out_err, 0);
             return c_alloc_bytes(&[], out_len);
         }
         let want = (len as u64).min(fsz - offset as u64) as usize;
         let buf = libc::malloc(want.max(1)) as *mut u8;
         if buf.is_null() {
-            CloseHandle(h);
             return null_mut();
         }
-        match pread_ov(h, buf, want, offset) {
+        match pread_ov(h.0, buf, want, offset) {
             Ok(g) => {
-                CloseHandle(h);
                 set(out_len, g as i64);
                 set(out_err, 0);
                 buf.cast()
             }
             Err(e) => {
                 libc::free(buf.cast());
-                CloseHandle(h);
                 set(out_err, map_err(e));
                 null_mut()
             }
@@ -4065,65 +3859,54 @@ mod imp {
             return -6;
         }
         let w = wide(p);
+        let disp = if create != 0 { OPEN_ALW } else { OPEN_EXIST };
         let h = CreateFileW(
             w.as_ptr(),
             GEN_R | GEN_W,
             SH_ALL,
             null_mut(),
-            if create != 0 { OPEN_ALW } else { OPEN_EXIST },
+            disp,
             ATTR_NORM | FL_REP,
             null_mut(),
         );
         if h == INV_H {
             return map_open_err(&w, GetLastError(), -5);
         }
-        let ok = GetFileType(h) == FT_DISK
-            && get_tag(h).is_some_and(|t| (t.attrs & ATTR_DIR) == 0 && !is_surrogate(&t));
+        let h = WinH(h);
+        let ok = GetFileType(h.0) == FT_DISK
+            && get_tag(h.0)
+                .is_some_and(|t| (t.FileAttributes & ATTR_DIR) == 0 && !is_surrogate(&t));
         if !ok {
-            CloseHandle(h);
             return -5;
         }
-        if create != 0 && (SetFilePointerEx(h, 0, null_mut(), 0) == 0 || SetEndOfFile(h) == 0) {
-            let e = GetLastError();
-            CloseHandle(h);
-            return map_err(e);
+        if create != 0 && (SetFilePointerEx(h.0, 0, null_mut(), 0) == 0 || SetEndOfFile(h.0) == 0) {
+            return map_err(GetLastError());
         }
         let mut sz = 0i64;
-        if GetFileSizeEx(h, &mut sz) == 0 {
-            let e = GetLastError();
-            CloseHandle(h);
-            return map_err(e);
+        if GetFileSizeEx(h.0, &mut sz) == 0 {
+            return map_err(GetLastError());
         }
         if has_at_least != 0 && sz < at_least {
             set(out_size, sz);
             set(out_short, 1);
-            CloseHandle(h);
             return 0;
         }
-        if let Err(e) = pwrite_ov(h, data, len as usize, offset) {
-            CloseHandle(h);
+        if let Err(e) = pwrite_ov(h.0, data, len as usize, offset) {
             return map_err(e);
         }
         if has_truncate != 0
             && truncate_to >= 0
-            && (SetFilePointerEx(h, truncate_to, null_mut(), 0) == 0 || SetEndOfFile(h) == 0)
+            && (SetFilePointerEx(h.0, truncate_to, null_mut(), 0) == 0 || SetEndOfFile(h.0) == 0)
         {
-            let e = GetLastError();
-            CloseHandle(h);
-            return map_err(e);
+            return map_err(GetLastError());
         }
-        if do_sync != 0 && FlushFileBuffers(h) == 0 {
-            let e = GetLastError();
-            CloseHandle(h);
-            return map_err(e);
+        if do_sync != 0 && FlushFileBuffers(h.0) == 0 {
+            return map_err(GetLastError());
         }
-        if GetFileSizeEx(h, &mut sz) == 0 {
-            let e = GetLastError();
-            CloseHandle(h);
-            return map_err(e);
+        if GetFileSizeEx(h.0, &mut sz) == 0 {
+            return map_err(GetLastError());
         }
         set(out_size, sz);
-        CloseHandle(h);
         0
     }
 
@@ -4144,7 +3927,7 @@ mod imp {
             return map_open_err(&w, GetLastError(), -5);
         }
         let ok = GetFileType(h) == FT_DISK
-            && get_tag(h).is_some_and(|t| (t.attrs & ATTR_DIR) == 0 && !is_surrogate(&t));
+            && get_tag(h).is_some_and(|t| (t.FileAttributes & ATTR_DIR) == 0 && !is_surrogate(&t));
         if !ok {
             CloseHandle(h);
             return -5;
@@ -4167,7 +3950,7 @@ mod imp {
             set(out_err, map_err(e));
             return -1;
         };
-        if (t.attrs & ATTR_DIR) != 0 {
+        if (t.FileAttributes & ATTR_DIR) != 0 {
             CloseHandle(h);
             set(out_err, -4);
             return -1;
@@ -4394,35 +4177,24 @@ mod imp {
             } else if FlushFileBuffers(h) == 0 {
                 rc = -1;
             } else if task.do_publish {
-                let (Some(root), Some(dst_rel)) = (&task.root, &task.dst_rel) else {
-                    rc = -1;
-                    mark_delete_on_close(h);
-                    let close_rc = match Arc::try_unwrap(task.rw) {
-                        Ok(o) => o.close_checked(),
-                        Err(_) => 0,
-                    };
-                    if close_rc != 0 && rc == 0 {
-                        rc = -1;
-                    }
-                    fsync_slot_release(task.slot_idx);
-                    push_fsync_done(task.event_id, rc);
-                    FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
-                    return;
-                };
-                if let Some((dst_full, _dst_parents)) = walk_parents(root, dst_rel, true) {
-                    let wdst = wide(&dst_full);
-                    if !fsync_try_enter_committing(&task.state) {
-                        mark_delete_on_close(h);
-                        rc = -9;
-                    } else if !rename_handle_mode(h, &wdst, false) {
-                        rc = match GetLastError() {
-                            80 | 183 => -7,
-                            2 | 3 => -2,
-                            _ => -1,
-                        };
+                if let (Some(root), Some(dst_rel)) = (&task.root, &task.dst_rel) {
+                    if let Some((dst_full, _dst_parents)) = walk_parents(root, dst_rel, true) {
+                        let wdst = wide(&dst_full);
+                        if !fsync_try_enter_committing(&task.state) {
+                            mark_delete_on_close(h);
+                            rc = -9;
+                        } else if !rename_handle_mode(h, &wdst, false) {
+                            rc = match GetLastError() {
+                                80 | 183 => -7,
+                                2 | 3 => -2,
+                                _ => -1,
+                            };
+                        }
+                    } else {
+                        rc = -5;
                     }
                 } else {
-                    rc = -5;
+                    rc = -1;
                 }
             }
             if task.do_publish && rc != 0 && rc != -9 {
@@ -4464,44 +4236,63 @@ mod imp {
         let Some(rw) = RW_FILES.lock().unwrap().remove(&handle) else {
             return 0;
         };
-        let prev = FSYNC_INFLIGHT.fetch_add(1, Ordering::AcqRel);
-        if prev >= FSYNC_MAX_INFLIGHT {
-            FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
-            return 0;
-        }
-        let Some((slot_idx, state)) = fsync_slot_alloc(event_id) else {
-            FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
-            return 0;
-        };
-        let task = FsyncTask {
-            event_id,
-            slot_idx,
-            state,
-            rw,
-            do_publish,
-            root: root_s,
-            dst_rel: dst_s,
-        };
-        worker_hook_begin();
-        if std::thread::Builder::new()
-            .name("sts-fsync".into())
-            .spawn(move || {
-                fsync_run_task(task);
-                worker_hook_end();
-            })
-            .is_err()
-        {
-            worker_hook_end();
-            fsync_slot_release(slot_idx);
-            FSYNC_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
-            return 0;
-        }
-        1
+        spawn_fsync_worker(event_id, move |slot_idx, state| {
+            fsync_run_task(FsyncTask {
+                event_id,
+                slot_idx,
+                state,
+                rw,
+                do_publish,
+                root: root_s,
+                dst_rel: dst_s,
+            });
+        })
     }
 
     #[cfg(test)]
     pub(super) unsafe fn take_rw_for_test(handle: i64) -> Option<Arc<RwFile>> {
         RW_FILES.lock().unwrap().remove(&handle)
+    }
+
+    struct WinH(H);
+    impl Drop for WinH {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    unsafe fn open_reg_under(
+        r: &str,
+        rl: &str,
+        mk: bool,
+        acc: u32,
+        disp: u32,
+    ) -> Result<(WinH, BY_HANDLE_FILE_INFORMATION), i32> {
+        let Some((full, ps)) = walk_parents(r, rl, mk) else {
+            return Err(-5);
+        };
+        let h = CreateFileW(
+            wide(&full).as_ptr(),
+            acc,
+            SH_ALL,
+            null_mut(),
+            disp,
+            FL_REP,
+            null_mut(),
+        );
+        if h == INV_H {
+            return Err(map_err(GetLastError()));
+        }
+        let h = WinH(h);
+        let mut bi = std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>();
+        let ok = GetFileInformationByHandle(h.0, &mut bi) != 0
+            && (bi.dwFileAttributes & (ATTR_REP | ATTR_DIR)) == 0
+            && ps.0.last().is_some_and(|&p| verify_under(h.0, p));
+        drop(ps);
+        if !ok {
+            return Err(-5);
+        }
+        Ok((h, bi))
     }
 
     #[unsafe(no_mangle)]
@@ -4521,55 +4312,29 @@ mod imp {
         if offset < 0 || len < 0 {
             return null_mut();
         }
-        let Some((full, ps)) = walk_parents(r, rl, false) else {
+        let Ok((h, bi)) = open_reg_under(r, rl, false, GEN_R, OPEN_EXIST) else {
             return null_mut();
         };
-        let h = CreateFileW(
-            wide(&full).as_ptr(),
-            GEN_R,
-            SH_ALL,
-            null_mut(),
-            OPEN_EXIST,
-            FL_REP,
-            null_mut(),
-        );
-        if h == INV_H {
-            return null_mut();
-        }
-        let mut bi = Bhfi::default();
-        let ok = GetFileInformationByHandle(h, &mut bi) != 0
-            && (bi.attrs & (ATTR_REP | ATTR_DIR)) == 0
-            && ps.0.last().is_some_and(|&p| verify_under(h, p));
-        drop(ps);
-        if !ok {
-            CloseHandle(h);
-            return null_mut();
-        }
-        let fsz = (((bi.sz_hi as u64) << 32) | bi.sz_lo as u64) as i64;
+        let fsz = (((bi.nFileSizeHigh as u64) << 32) | bi.nFileSizeLow as u64) as i64;
         set(out_size, fsz);
         if offset > fsz {
-            CloseHandle(h);
             return null_mut();
         }
         let want = len.min(fsz - offset);
         if want <= 0 {
-            CloseHandle(h);
             return c_alloc_bytes(&[], out_len);
         }
         let buf = libc::malloc(want as usize) as *mut u8;
         if buf.is_null() {
-            CloseHandle(h);
             return null_mut();
         }
-        match pread_ov(h, buf, want as usize, offset) {
+        match pread_ov(h.0, buf, want as usize, offset) {
             Ok(g) => {
-                CloseHandle(h);
                 set(out_len, g as i64);
                 buf.cast()
             }
             Err(_) => {
                 libc::free(buf.cast());
-                CloseHandle(h);
                 null_mut()
             }
         }
@@ -4590,39 +4355,17 @@ mod imp {
         if len < 0 || offset < 0 {
             return 0;
         }
-        let Some((full, ps)) = walk_parents(r, rl, true) else {
+        let Ok((h, bi)) = open_reg_under(r, rl, true, GEN_W | R_ATTR, OPEN_ALW) else {
             return 0;
         };
-        let h = CreateFileW(
-            wide(&full).as_ptr(),
-            GEN_W | R_ATTR,
-            SH_ALL,
-            null_mut(),
-            OPEN_ALW,
-            FL_REP,
-            null_mut(),
-        );
-        if h == INV_H {
-            return 0;
-        }
-        let mut bi = Bhfi::default();
-        let ok = GetFileInformationByHandle(h, &mut bi) != 0
-            && (bi.attrs & (ATTR_REP | ATTR_DIR)) == 0
-            && ps.0.last().is_some_and(|&p| verify_under(h, p));
-        drop(ps);
-        if !ok {
-            CloseHandle(h);
-            return 0;
-        }
-        if offset > (((bi.sz_hi as u64) << 32) | bi.sz_lo as u64) as i64 {
-            CloseHandle(h);
+        if offset > (((bi.nFileSizeHigh as u64) << 32) | bi.nFileSizeLow as u64) as i64 {
             return -2;
         }
-        let ok = SetFilePointerEx(h, offset, null_mut(), 0) != 0
-            && write_seq(h, data, len as usize)
-            && (truncate_end == 0 || SetEndOfFile(h) != 0);
-        CloseHandle(h);
-        i32::from(ok)
+        i32::from(
+            SetFilePointerEx(h.0, offset, null_mut(), 0) != 0
+                && write_seq(h.0, data, len as usize)
+                && (truncate_end == 0 || SetEndOfFile(h.0) != 0),
+        )
     }
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn sts_create_excl_under_nofollow(
@@ -4670,34 +4413,14 @@ mod imp {
         if len < 0 || offset < 0 {
             return -1;
         }
-        let Some((full, ps)) = walk_parents(r, rl, false) else {
-            return -5;
+        let h = match open_reg_under(r, rl, false, GEN_W | R_ATTR, OPEN_EXIST) {
+            Ok((h, _)) => h,
+            Err(-5) => return -5,
+            Err(_) => return -2,
         };
-        let h = CreateFileW(
-            wide(&full).as_ptr(),
-            GEN_W | R_ATTR,
-            SH_ALL,
-            null_mut(),
-            OPEN_EXIST,
-            FL_REP,
-            null_mut(),
-        );
-        if h == INV_H {
-            return -2;
-        }
-        let mut bi = Bhfi::default();
-        let ok = GetFileInformationByHandle(h, &mut bi) != 0
-            && (bi.attrs & (ATTR_REP | ATTR_DIR)) == 0
-            && ps.0.last().is_some_and(|&p| verify_under(h, p));
-        drop(ps);
-        if !ok {
-            CloseHandle(h);
-            return -5;
-        }
-        let ok = SetFilePointerEx(h, offset, null_mut(), 0) != 0
-            && write_seq(h, data, len as usize)
-            && (sync == 0 || FlushFileBuffers(h) != 0);
-        CloseHandle(h);
+        let ok = SetFilePointerEx(h.0, offset, null_mut(), 0) != 0
+            && write_seq(h.0, data, len as usize)
+            && (sync == 0 || FlushFileBuffers(h.0) != 0);
         if ok { 0 } else { -1 }
     }
     #[unsafe(no_mangle)]
@@ -4724,65 +4447,41 @@ mod imp {
         if offset < 0 || len < 0 || len > i32::MAX as i64 || offset > i64::MAX - len {
             return -6;
         }
-        let Some((full, ps)) = walk_parents(r, rl, create != 0) else {
-            return -5;
+        let disp = if create != 0 { OPEN_ALW } else { OPEN_EXIST };
+        let h = match open_reg_under(r, rl, create != 0, GEN_R | GEN_W | R_ATTR, disp) {
+            Ok((h, _)) => h,
+            Err(e) => return e,
         };
-        let h = CreateFileW(
-            wide(&full).as_ptr(),
-            GEN_R | GEN_W | R_ATTR,
-            SH_ALL,
-            null_mut(),
-            if create != 0 { OPEN_ALW } else { OPEN_EXIST },
-            FL_REP,
-            null_mut(),
-        );
-        if h == INV_H {
-            return map_err(GetLastError());
-        }
-        let mut bi = Bhfi::default();
-        let ok = GetFileInformationByHandle(h, &mut bi) != 0
-            && (bi.attrs & (ATTR_REP | ATTR_DIR)) == 0
-            && ps.0.last().is_some_and(|&p| verify_under(h, p));
-        drop(ps);
-        if !ok {
-            CloseHandle(h);
-            return -5;
-        }
         let mut sz = 0i64;
-        if GetFileSizeEx(h, &mut sz) == 0 {
-            CloseHandle(h);
+        if GetFileSizeEx(h.0, &mut sz) == 0 {
             return -1;
         }
         if has_at_least != 0 && sz < at_least {
             set(out_size, sz);
             set(out_short, 1);
-            CloseHandle(h);
             return 0;
         }
-        if SetFilePointerEx(h, offset, null_mut(), 0) == 0 || !write_seq(h, data, len as usize) {
-            CloseHandle(h);
+        if SetFilePointerEx(h.0, offset, null_mut(), 0) == 0 || !write_seq(h.0, data, len as usize)
+        {
             return -1;
         }
         if has_truncate != 0
             && truncate_to >= 0
-            && (SetFilePointerEx(h, truncate_to, null_mut(), 0) == 0 || SetEndOfFile(h) == 0)
+            && (SetFilePointerEx(h.0, truncate_to, null_mut(), 0) == 0 || SetEndOfFile(h.0) == 0)
         {
-            CloseHandle(h);
             return -1;
         }
-        if do_sync != 0 && FlushFileBuffers(h) == 0 {
-            CloseHandle(h);
+        if do_sync != 0 && FlushFileBuffers(h.0) == 0 {
             return -1;
         }
         set(
             out_size,
-            if GetFileSizeEx(h, &mut sz) != 0 {
+            if GetFileSizeEx(h.0, &mut sz) != 0 {
                 sz
             } else {
                 offset + len
             },
         );
-        CloseHandle(h);
         0
     }
     #[unsafe(no_mangle)]
@@ -4946,12 +4645,12 @@ mod imp {
         {
             0
         } else {
-            let fdi = DispInfo { del: 1 };
+            let fdi = FILE_DISPOSITION_INFO { DeleteFile: true };
             let _ = SetFileInformationByHandle(
                 h,
                 4,
-                (&fdi as *const DispInfo).cast(),
-                std::mem::size_of::<DispInfo>() as u32,
+                (&fdi as *const FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
             );
             -1
         };
@@ -5212,7 +4911,10 @@ mod imp {
             CloseHandle(h);
             return 0;
         }
-        let mut ft = FileTime::default();
+        let mut ft = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
         GetSystemTimeAsFileTime(&mut ft);
         let ok = SetFileTime(h, null(), &ft, &ft) != 0;
         CloseHandle(h);
@@ -5237,12 +4939,12 @@ mod imp {
             CloseHandle(dh);
             return 0;
         }
-        let mut ffd: FindDataW = std::mem::zeroed();
+        let mut ffd: WIN32_FIND_DATAW = std::mem::zeroed();
         let fh = FindFirstFileW(wide(&format!("{p}\\*")).as_ptr(), &mut ffd);
         if fh != INV_H {
             loop {
-                let cn = from_wide(&ffd.name);
-                if cn != "." && cn != ".." && (ffd.attrs & ATTR_REP) == 0 {
+                let cn = from_wide(&ffd.cFileName);
+                if cn != "." && cn != ".." && (ffd.dwFileAttributes & ATTR_REP) == 0 {
                     if let Ok(fc) = std::ffi::CString::new(format!("{p}\\{cn}")) {
                         let _ = sts_utimes_now(fc.as_ptr());
                     }
@@ -5253,7 +4955,10 @@ mod imp {
             }
             FindClose(fh);
         }
-        let mut ft = FileTime::default();
+        let mut ft = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
         GetSystemTimeAsFileTime(&mut ft);
         let ok = SetFileTime(dh, null(), &ft, &ft) != 0;
         CloseHandle(dh);
@@ -5283,17 +4988,17 @@ mod imp {
         if !ok {
             return -1;
         }
-        let mut ffd: FindDataW = std::mem::zeroed();
+        let mut ffd: WIN32_FIND_DATAW = std::mem::zeroed();
         let fh = FindFirstFileW(wide(&format!("{p}\\*")).as_ptr(), &mut ffd);
         if fh == INV_H {
             return 0;
         }
         let mut rem = 0i32;
         loop {
-            if (ffd.attrs & (ATTR_DIR | ATTR_REP)) == 0 {
-                let cn = from_wide(&ffd.name);
+            if (ffd.dwFileAttributes & (ATTR_DIR | ATTR_REP)) == 0 {
+                let cn = from_wide(&ffd.cFileName);
                 if is_tar_extract_bin(cn.as_bytes())
-                    && (min_age_ms <= 0 || now_ms - ft_ms(ffd.mtime) >= min_age_ms)
+                    && (min_age_ms <= 0 || now_ms - ft_ms(ffd.ftLastWriteTime) >= min_age_ms)
                     && DeleteFileW(wide(&format!("{p}\\{cn}")).as_ptr()) != 0
                 {
                     rem += 1;
