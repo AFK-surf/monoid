@@ -21,6 +21,7 @@ fn open_selection_intent(
     heads_itself=true,
     // (read beside the chat: the chat under it still scrolls by the wheel while it stays where it opened)
     scrolls_under=true,
+    solid_panel=true,
     gone=fn() { @sfbase.selection_intent_reset() },
   )
 }
@@ -192,11 +193,23 @@ fn pinned_intents_node(v : @view.View, _src : Source, draft : String) -> Unit {
 }
 
 ///|
+fn intent_card_surface(card : @view.View) -> Unit {
+  card
+  .radius(Is(@sf.card_corner))
+  .ground(By(@sf.panel_ground))
+  .edge(By(fn() { (@sf.control_edge_w, @sf.panel_edge()) }))
+  .shadow(By(@sf.glass_control_shadow))
+  .shadow_outside(Is(true))
+  .clips(Is(true))
+  |> ignore
+}
+
+///|
 fn pinned_intent_card(parent : @view.View, p : @sfbase.PinnedIntent) -> Unit {
   let id = p.id
   parent.box(fn(card) {
     @sf.style_node(card, fn() { intent_pin_card })
-    @sf.glass_capsule_node(card, radius=Some(@sf.card_corner), panel=true) |> ignore
+    intent_card_surface(card)
     // (its head's last key in its top right corner, concentric with the card's: as far in from the top and the right
     // as the card's corner is round past the key's)
     let corner_in = @sf.card_corner - intent_pin_btn / 2.0
@@ -409,7 +422,7 @@ fn intent_note_card(parent : @view.View, src : Source, n : () -> @sfbase.IntentN
     })
     |> ignore
     @sf.style_node(card, fn() { intent_note_card_style })
-    @sf.glass_capsule_node(card, radius=Some(@sf.card_corner), panel=true) |> ignore
+    intent_card_surface(card)
     let corner_in = @sf.card_corner - intent_pin_btn / 2.0
     card.padding(Is((intent_pin_side_in, corner_in, corner_in, intent_pin_side_in))) |> ignore
     card.box(fn(head) {

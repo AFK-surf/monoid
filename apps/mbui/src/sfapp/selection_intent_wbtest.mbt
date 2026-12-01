@@ -72,6 +72,13 @@ test "选中文本自动推测意图: off by default; when enabled, finger selec
   assert_true(t.query(Button, label="固定") is Some(_))
   assert_true(t.query(Button, label="复制") is Some(_))
 
+  assert_true(drawn.iter().any(fn(d) {
+    match d.glass {
+      Some(g) => g.ground_only && (g.solid & 0xFFL) == 0xFFL && d.w >= 300.0
+      None => false
+    }
+  }), msg="phone sheet hides the chat underneath")
+
   // 5. Clicking 固定 pins the reply into the chat, closes the panel, and supports collapse/unpin.
   t.click(Button, label="固定")
   t.run_for(@ui.move_most_ms)
@@ -188,6 +195,17 @@ test "大屏, 戳一下 kept on the words picked: they stay lit, its answer a no
   assert_true(nx > narrowed, msg="the note at the column's right: \{nx} past \{narrowed}")
   assert_true(ny >= wy - 40.0 && ny < wy + 120.0, msg="the note by its message: \{ny} by \{wy}")
   assert_true(wx > 0.0)
+  for dark in [false, true] {
+    t.set_dark(dark)
+    t.run_for(@ui.move_most_ms)
+    let card = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) {
+      d.radius == @sf.card_corner && d.x < nx && nx < d.x + d.w && d.y < ny && ny < d.y + d.h
+    })
+    guard card is Some(surface) else { fail("missing note card") }
+    assert_true(surface.glass is None)
+    assert_eq(surface.ground, @sf.panel_ground())
+    assert_eq(surface.ground & 0xFFL, 0xFFL)
+  }
   t.click(Button, label="关闭")
   t.run_for(@ui.move_most_ms)
   assert_eq(@sfbase.intent_notes_for("ws1/st1:s-c1").length(), 0, msg="taken off")
@@ -284,6 +302,10 @@ test "戳一下 open beside the words picked with the mouse, the list too narrow
   t.run_for(@ui.move_most_ms)
   assert_true(@sf.presented_drawn(), msg="the popover opened")
   assert_true(t.find("轻量模型结合当前对话上下文") is Some(_), msg="the answer shown")
+  let (dx, dy, dw, dh) = t.query(Dialog).unwrap().rect
+  assert_true(@ui.view_tree().unwrap().drawn().iter().any(fn(d) {
+    d.x == dx && d.y == dy && d.w == dw && d.h == dh && d.glass is None && d.ground == @sf.panel_ground()
+  }), msg="anchored Poke panel hides the chat underneath")
   // (over the words picked, clear of the panel under them: the chat moves under the pointer)
   t.wheel(px + 1.0, py + ph / 2.0, -40.0)
   t.run_for(@ui.move_most_ms)

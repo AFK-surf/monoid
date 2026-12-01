@@ -1003,6 +1003,7 @@ fn sheet_node(
           @glass.liquid_sheet_surface_decorate(
             g,
             active=fn() { !vanished() },
+            solid_panel=fn() { top().x.solid_panel },
             solid=fn() {
               let t = theme()
               over(over(t.p.bg, alpha(0x000000FFL, 0.28 * live_dim())), alpha(t.p.card, 0.8))

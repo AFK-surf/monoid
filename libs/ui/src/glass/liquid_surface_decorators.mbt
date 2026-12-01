@@ -421,6 +421,7 @@ pub fn liquid_sheet_surface_decorate(
   g : @view.View,
   radius? : Double,
   active? : () -> Bool = fn() { true },
+  solid_panel? : () -> Bool = fn() { false },
   solid? : () -> Int64,
   shadow? : () -> (Double, Double, Int64) = fn() { shadow_default },
   solid_edge? : () -> (Double, Int64) = liquid_overlay_solid_edge,
@@ -439,12 +440,12 @@ pub fn liquid_sheet_surface_decorate(
         Some(f) => f()
         None => clear
       }
-      Some(liquid_sheet_glass(solid=s))
+      Some(if solid_panel() { @paint.Glass::ground(solid=s) } else { liquid_sheet_glass(solid=s) })
     }),
   )
   .edge(
     By(fn() {
-      if active() && g.glass_solid() {
+      if active() && (solid_panel() || g.glass_solid()) {
         solid_edge()
       } else {
         (0.0, clear)
