@@ -11,6 +11,7 @@ import "nodepath"
 import "sql_db"
 import "sqlite_ffi"
 import "sse"
+import "station_common"
 import "station_http"
 import "station_ops"
 import "station_store"
@@ -695,21 +696,7 @@ fn run_smoke_http() -> Int {
 }
 
 fn encode_utf8_cp(sb : StringBuilder, cp : Int) -> Unit {
-  if cp < 0x80 {
-    sb.write_byte(cp as Byte)
-  } else if cp < 0x800 {
-    sb.write_byte((0xC0 | (cp >> 6)) as Byte)
-    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
-  } else if cp < 0x10000 {
-    sb.write_byte((0xE0 | (cp >> 12)) as Byte)
-    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
-    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
-  } else {
-    sb.write_byte((0xF0 | (cp >> 18)) as Byte)
-    sb.write_byte((0x80 | ((cp >> 12) & 0x3F)) as Byte)
-    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
-    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
-  }
+  station_common::write_utf8_cp(sb, cp)
 }
 
 fn check_sql_js_lower(db : sql_db::Db, input : String, label : String) -> Result[Unit, String] {

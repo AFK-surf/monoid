@@ -80,29 +80,11 @@ pub fn is_valid_rescue_node_id(s : String) -> Bool {
 }
 
 pub fn is_valid_rescue_sig_hex(s : String) -> Bool {
-  if s.length() != 128 {
-    return false
-  }
-  let bytes = s.to_bytes()
-  if bytes.length() != 128 {
-    return false
-  }
-  for i in 0..<128 {
-    if !station_common::is_lower_hex_byte(bytes[i].to_int() & 0xFF) {
-      return false
-    }
-  }
-  true
+  station_common::is_lower_hex_len(s, 128)
 }
 
 fn rescue_hex_to_bytes(hex : String) -> Option[Bytes] {
-  let raw = hex.to_bytes()
-  for i in 0..<raw.length() {
-    if !station_common::is_lower_hex_byte(raw[i].to_int() & 0xFF) {
-      return None
-    }
-  }
-  crypto::hex_to_bytes(hex)
+  if !station_common::is_lower_hex_len(hex, -1) { None } else { crypto::hex_to_bytes(hex) }
 }
 
 /// Construct the canonical domain-separated binding payload:
@@ -902,19 +884,7 @@ pub fn RescuePeerCache::get(self : RescuePeerCache, station_id : String) -> Opti
 }
 
 fn rescue_json_str_array(j : base_codec::Json, key : String) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Arr(arr)) => {
-      for i in 0..<arr.length() {
-        match arr[i] {
-          base_codec::Json::Str(s) => if s.length() > 0 { out.push(s) }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
+  station_common::json_str_array_values(base_codec::json_get(j, key), non_empty=true)
 }
 
 fn rescue_str_array_eq(a : Array[String], b : Array[String]) -> Bool {

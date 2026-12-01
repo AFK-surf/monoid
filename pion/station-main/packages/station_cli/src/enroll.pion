@@ -16,16 +16,7 @@ pub fn stays_in(data : String, ports : CliPorts) -> Bool {
 }
 
 fn json_str_array(j : Option[base_codec::Json]) -> Array[String] {
-  let out : Array[String] = []
-  match j {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] { base_codec::Json::Str(s) => out.push(s), _ => () }
-      }
-    }
-    _ => ()
-  }
-  out
+  station_common::json_str_array_values(j)
 }
 
 /// Redeem a one-time enroll token at `origin + plane.enroll_path`.

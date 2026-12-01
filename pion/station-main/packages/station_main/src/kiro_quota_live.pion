@@ -9,6 +9,7 @@ import "nodepath"
 import "sqlite_ffi"
 import "station_api"
 import "station_common"
+import "station_drivers"
 import "station_http"
 import "station_ops"
 import "station_sys"
@@ -103,26 +104,19 @@ fn live_kiro_explicit_home(entry : base_codec::Json) -> Option[String] {
 
 fn live_kiro_db_path(ctx : DaemonCtx, entry : base_codec::Json, id : String) -> Option[(String, Bool)] {
   let home = live_profile_home_path(ctx, entry, id)
-  let data_dir = nodepath::join(ctx.sep, [home, "kiro", "data", "kiro-cli"])
-  let isolated = nodepath::join(ctx.sep, [data_dir, "data.sqlite3"])
-  if station_sys::stat_raw(isolated).is_some() { return Some((isolated, true)) }
+  let isolated = nodepath::join(ctx.sep, [home, "kiro", "data", "kiro-cli", "data.sqlite3"])
+  let exists = fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() }
+  if exists(isolated) { return Some((isolated, true)) }
   let os = station_sys::os_name()
   if os == "darwin" || os == "macos" {
     match station_sys::env_get("HOME") {
-      Some(real_home) if real_home.starts_with("/") => {
-        let has_mac = station_sys::stat_raw(nodepath::join(ctx.sep, [home, "kiro", "mac-home"])).is_some()
-        let has_aside = station_sys::stat_raw(nodepath::join(ctx.sep, [data_dir, "data.sqlite3.before-sign-in"])).is_some()
-        let has_acc = station_sys::stat_raw(nodepath::join(ctx.sep, [home, "kiro", "account.json"])).is_some()
-        let has_ses = station_sys::stat_raw(nodepath::join(ctx.sep, [home, "kiro", "sessions"])).is_some()
-        if !has_mac && !has_aside && (has_acc || has_ses) {
-          let shared = nodepath::join(ctx.sep, [real_home, "Library", "Application Support", "kiro-cli", "data.sqlite3"])
-          if station_sys::stat_raw(shared).is_some() { return Some((shared, false)) }
-        }
-      }
-      _ => ()
+      Some(real_home) if station_drivers::is_legacy_mac_kiro(home, real_home, ctx.sep, exists) =>
+      Some((nodepath::join(ctx.sep, [real_home, "Library", "Application Support", "kiro-cli", "data.sqlite3"]), false))
+      _ => None
     }
+  } else {
+    None
   }
-  None
 }
 
 fn live_kiro_preserve_if_stands(

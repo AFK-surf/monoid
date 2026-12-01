@@ -90,14 +90,14 @@ pub fn join_strings(parts : Array[String], sep : String) -> String {
   sb.to_string()
 }
 
-/// ECMA-262 `encodeURIComponent` over `s`'s UTF-8 bytes: ASCII letters, digits and `-_.!~*'()` kept, others `%XX`.
-pub fn encode_uri_component(s : String) -> String {
+fn percent_encode_bytes(s : String, extra_uri : Bool) -> String {
   let raw = s.to_bytes()
   let hex = "0123456789ABCDEF".to_bytes()
   let sb = StringBuilder::with_capacity(raw.length())
   for i in 0..<raw.length() {
     let c = raw[i].to_int() & 0xFF
-    let kept = is_ascii_alnum(c) || c == 0x2D || c == 0x5F || c == 0x2E || c == 0x21 || c == 0x7E || c == 0x2A || c == 0x27 || c == 0x28 || c == 0x29
+    let unreserved = is_ascii_alnum(c) || c == 0x2D || c == 0x5F || c == 0x2E || c == 0x7E
+    let kept = unreserved || (extra_uri && (c == 0x21 || c == 0x2A || c == 0x27 || c == 0x28 || c == 0x29))
     if kept {
       sb.write_byte(raw[i])
     } else {
@@ -105,6 +105,35 @@ pub fn encode_uri_component(s : String) -> String {
       sb.write_byte(hex[(c >> 4) & 0xF])
       sb.write_byte(hex[c & 0xF])
     }
+  }
+  sb.to_string()
+}
+
+/// ECMA-262 `encodeURIComponent` over `s`'s UTF-8 bytes: ASCII letters, digits and `-_.!~*'()` kept, others `%XX`.
+pub fn encode_uri_component(s : String) -> String { percent_encode_bytes(s, true) }
+
+/// RFC 3986 percent-encoding over `s`'s UTF-8 bytes: unreserved `A-Za-z0-9-_.~` kept, others `%XX`.
+pub fn encode_rfc3986(s : String) -> String { percent_encode_bytes(s, false) }
+
+/// Percent-decodes `%XX` sequences (and optionally `+` as space when `plus_as_space` is true).
+pub fn percent_decode(s : String, plus_as_space : Bool = false) -> String {
+  let raw = s.to_bytes()
+  let n = raw.length()
+  let sb = StringBuilder::with_capacity(n)
+  let mut i = 0
+  while i < n {
+    let b = raw[i].to_int() & 0xFF
+    if b == 0x25 && i + 2 < n {
+      let hi = hex_val(raw[i + 1].to_int() & 0xFF)
+      let lo = hex_val(raw[i + 2].to_int() & 0xFF)
+      if hi >= 0 && lo >= 0 {
+        sb.write_byte(((hi << 4) | lo).to_byte())
+        i = i + 3
+        continue
+      }
+    }
+    sb.write_byte(if plus_as_space && b == 0x2B { (0x20).to_byte() } else { raw[i] })
+    i = i + 1
   }
   sb.to_string()
 }
@@ -272,6 +301,133 @@ pub fn bytes_concat_all(parts : Array[Bytes]) -> Bytes {
     off = off + p.length()
   }
   out
+}
+
+/// Strict RFC 3629 UTF-8 validation (rejects overlong sequences, UTF-16 surrogates, > U+10FFFF, truncated sequences).
+pub fn is_valid_utf8(b : Bytes) -> Bool {
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    let c0 = b[i].to_int() & 0xFF
+    if c0 < 0x80 {
+      i = i + 1
+    } else if c0 >= 0xC2 && c0 <= 0xDF {
+      if i + 1 >= n || (b[i + 1].to_int() & 0xC0) != 0x80 { return false }
+      i = i + 2
+    } else if c0 >= 0xE0 && c0 <= 0xEF {
+      if i + 2 >= n { return false }
+      let c1 = b[i + 1].to_int() & 0xFF
+      let c2 = b[i + 2].to_int() & 0xFF
+      if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 { return false }
+      if (c0 == 0xE0 && c1 < 0xA0) || (c0 == 0xED && c1 >= 0xA0) { return false }
+      i = i + 3
+    } else if c0 >= 0xF0 && c0 <= 0xF4 {
+      if i + 3 >= n { return false }
+      let c1 = b[i + 1].to_int() & 0xFF
+      let c2 = b[i + 2].to_int() & 0xFF
+      let c3 = b[i + 3].to_int() & 0xFF
+      if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80 { return false }
+      if (c0 == 0xF0 && c1 < 0x90) || (c0 == 0xF4 && c1 >= 0x90) { return false }
+      i = i + 4
+    } else {
+      return false
+    }
+  }
+  true
+}
+
+/// Decodes a UTF-8 string into Unicode scalar values (`0xFFFD` on invalid byte).
+pub fn decode_utf8_points(s : String) -> Array[Int] {
+  let raw = s.to_bytes()
+  let n = raw.length()
+  let out : Array[Int] = []
+  let mut i = 0
+  while i < n {
+    let b0 = raw[i].to_int() & 0xFF
+    if b0 < 0x80 {
+      out.push(b0); i = i + 1
+    } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+      out.push(((b0 & 0x1F) << 6) | (raw[i + 1].to_int() & 0x3F)); i = i + 2
+    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      out.push(((b0 & 0x0F) << 12) | ((raw[i + 1].to_int() & 0x3F) << 6) | (raw[i + 2].to_int() & 0x3F)); i = i + 3
+    } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+      out.push(((b0 & 0x07) << 18) | ((raw[i + 1].to_int() & 0x3F) << 12) | ((raw[i + 2].to_int() & 0x3F) << 6) | (raw[i + 3].to_int() & 0x3F)); i = i + 4
+    } else {
+      out.push(0xFFFD); i = i + 1
+    }
+  }
+  out
+}
+
+/// Truncates `s` to at most `max_chars` Unicode code points without splitting multi-byte UTF-8 sequences.
+pub fn take_utf8_chars(s : String, max_chars : Int) -> String {
+  if max_chars <= 0 { return "" }
+  let raw = s.to_bytes()
+  let n = raw.length()
+  let mut i = 0
+  let mut count = 0
+  while i < n && count < max_chars {
+    let b0 = raw[i].to_int() & 0xFF
+    let step = if b0 < 0x80 { 1 }
+    else if (b0 & 0xE0) == 0xC0 && i + 2 <= n { 2 }
+    else if (b0 & 0xF0) == 0xE0 && i + 3 <= n { 3 }
+    else if (b0 & 0xF8) == 0xF0 && i + 4 <= n { 4 }
+    else { 1 }
+    i = i + step
+    count = count + 1
+  }
+  if i == n { s } else { slice_bytes_str(raw, 0, i) }
+}
+
+/// Encodes one Unicode scalar value `cp` into `sb` as UTF-8 bytes.
+pub fn write_utf8_cp(sb : StringBuilder, cp : Int) -> Unit {
+  if cp < 0x80 {
+    sb.write_byte(cp as Byte)
+  } else if cp < 0x800 {
+    sb.write_byte((0xC0 | (cp >> 6)) as Byte)
+    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
+  } else if cp < 0x10000 {
+    sb.write_byte((0xE0 | (cp >> 12)) as Byte)
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
+    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
+  } else {
+    sb.write_byte((0xF0 | (cp >> 18)) as Byte)
+    sb.write_byte((0x80 | ((cp >> 12) & 0x3F)) as Byte)
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
+    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
+  }
+}
+
+/// String items extracted from an optional JSON array (`non_empty` drops empty strings).
+pub fn json_str_array_values(j : Option[base_codec::Json], non_empty : Bool = false) -> Array[String] {
+  let out : Array[String] = []
+  match j {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => if !non_empty || s.length() > 0 { out.push(s) }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Length of the longest prefix of `buf` that ends on a complete UTF-8 code point boundary.
+pub fn utf8_complete_prefix_len(buf : Bytes) -> Int {
+  let end = buf.length()
+  if end == 0 { return 0 }
+  let mut i = end - 1
+  while i > 0 && end - i < 4 && ((buf[i].to_int() & 0xC0) == 0x80) { i = i - 1 }
+  let lead = buf[i].to_int() & 0xFF
+  let need = if lead < 0x80 { 1 }
+  else if (lead & 0xE0) == 0xC0 { 2 }
+  else if (lead & 0xF0) == 0xE0 { 3 }
+  else if (lead & 0xF8) == 0xF0 { 4 }
+  else { 1 }
+  if end - i < need { i } else { end }
 }
 
 /// Validates POSIX environment variable name `[A-Za-z_][A-Za-z0-9_]*` (with optional `max_len`).

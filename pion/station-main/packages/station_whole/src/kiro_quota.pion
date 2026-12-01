@@ -354,7 +354,7 @@ pub fn kiro_refresh_env(
 ) -> Array[String] {
   let khome = nodepath::join(sep, [home, "kiro"])
   let kdata = nodepath::join(sep, [khome, "data"])
-  let mac_home = nodepath::join(sep, [khome, "mac-home"])
+  let mac_home = kiro_mac_auth_home(home, sep)
   let is_mac = os_name == "darwin" || os_name == "macos"
   let home_override : Option[String] = match explicit_home {
     Some(eh) if eh.trim().length() > 0 => Some(eh.trim())
@@ -450,7 +450,7 @@ pub fn KiroRefreshRunner::start(
   let ev_id = self.next_event_id
   let next = ev_id + 1L
   self.next_event_id = if next >= KIRO_REFRESH_EVENT_END { KIRO_REFRESH_EVENT_BASE } else { next }
-  let mac_home = nodepath::join(sep, [home, "kiro", "mac-home"])
+  let mac_home = kiro_mac_auth_home(home, sep)
   let env = kiro_refresh_env((self.backend.env_all)(), home, isolated, (self.backend.os_name)(), sep, (self.backend.stat_exists)(mac_home), explicit_home=explicit_home)
   let cwd = if (self.backend.stat_exists)(home) { home } else { "." }
   let opts = station_sys::SpawnOptions::{

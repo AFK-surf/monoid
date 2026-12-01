@@ -232,19 +232,7 @@ fn json_int64_field(v : base_codec::Json, key : String, fallback : Int64 = 0L) -
 }
 
 fn json_str_array_field(v : base_codec::Json, key : String) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Arr(arr)) => {
-      for i in 0..<arr.length() {
-        match arr[i] {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
+  station_common::json_str_array_values(base_codec::json_get(v, key))
 }
 
 fn require_session(req : base_codec::Json) -> Result[String, String] {

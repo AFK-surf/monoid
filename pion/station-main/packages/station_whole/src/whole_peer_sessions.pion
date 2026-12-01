@@ -102,32 +102,9 @@ fn ps_cut_chars(text : String, max_chars : Int) -> String {
   }
 }
 
-fn ps_hex_upper(n : Int) -> Byte {
-  if n < 10 { (48 + n) as Byte } else { (65 + n - 10) as Byte }
-}
-
 /// RFC 3986 percent-encoding for URL path segments (e.g. `session_key` containing `:`).
 pub fn ps_percent_encode_segment(s : String) -> String {
-  let bs = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<bs.length() {
-    let c = bs[i].to_int() & 0xFF
-    let unreserved = (c >= 65 && c <= 90) ||
-    (c >= 97 && c <= 122) ||
-    (c >= 48 && c <= 57) ||
-    c == 45 ||
-    c == 46 ||
-    c == 95 ||
-    c == 126
-    if unreserved {
-      sb.write_byte(bs[i])
-    } else {
-      sb.write_byte(37 as Byte)
-      sb.write_byte(ps_hex_upper((c >> 4) & 0xF))
-      sb.write_byte(ps_hex_upper(c & 0xF))
-    }
-  }
-  sb.to_string()
+  station_common::encode_rfc3986(s)
 }
 
 fn ps_chat_link(core : WholeCore, ws : String, session_key : String, hooks : PeerSessionHooks) -> String {
@@ -192,33 +169,7 @@ fn ps_parse_stat_pipe(raw : String) -> (String, Int64, Int64, Int) {
 }
 
 fn ps_percent_decode(s : String) -> String {
-  let bs = s.to_bytes()
-  let n = bs.length()
-  let out : Array[Byte] = []
-  let mut i = 0
-  while i < n {
-    let b = bs[i].to_int() & 0xFF
-    if b == 37 && i + 2 < n {
-      let hi = station_common::hex_val(bs[i + 1].to_int() & 0xFF)
-      let lo = station_common::hex_val(bs[i + 2].to_int() & 0xFF)
-      if hi >= 0 && lo >= 0 {
-        out.push(((hi << 4) | lo) as Byte)
-        i = i + 3
-        continue
-      }
-    }
-    if b == 43 {
-      out.push(32 as Byte)
-    } else {
-      out.push(bs[i])
-    }
-    i = i + 1
-  }
-  let buf = Bytes::new(out.length())
-  for k in 0..<out.length() {
-    buf[k] = out[k]
-  }
-  buf.to_string()
+  station_common::percent_decode(s, plus_as_space=true)
 }
 
 fn ps_seg_end(s : String) -> Int {

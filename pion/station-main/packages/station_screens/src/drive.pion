@@ -1230,27 +1230,7 @@ pub struct MarkdownLink {
 }
 
 pub fn percent_decode_str(text : String) -> String {
-  let n = text.length()
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < n {
-    let c = text.code_unit_at(i) & 0xFF
-    if c == 37 && i + 2 < n {
-      let h1 = base_codec::hex_digit(text.code_unit_at(i + 1) & 0xFF)
-      let h2 = base_codec::hex_digit(text.code_unit_at(i + 2) & 0xFF)
-      match (h1, h2) {
-        (Some(a), Some(b)) => {
-          sb.write_byte(((a << 4) | b) as Byte)
-          i = i + 3
-          continue
-        }
-        _ => ()
-      }
-    }
-    sb.write_byte(c as Byte)
-    i = i + 1
-  }
-  sb.to_string()
+  station_common::percent_decode(text)
 }
 
 fn percent_encode_non_alnum(text : String) -> String {

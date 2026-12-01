@@ -7,6 +7,7 @@ import "form"
 import "js_json"
 import "lock"
 import "station_cloud"
+import "station_common"
 import "station_mesh"
 import "station_ops"
 import "station_rules_bridge"
@@ -23,17 +24,7 @@ let MESH_EXCHANGE_PAGE_MAX : Int = 16
 let MESH_SCOPE_MAX_NODES : Int = 256
 
 fn sync_is_lower_hex64(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = b[i].to_int() & 0xFF
-    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
-      return false
-    }
-  }
-  true
+  station_common::is_lower_hex_len(s, 64)
 }
 
 fn sync_str_in(xs : Array[String], target : String) -> Bool {

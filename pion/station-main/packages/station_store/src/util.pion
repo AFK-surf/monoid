@@ -224,19 +224,10 @@ fn json_str_arr(items : Array[String]) -> String {
 
 fn parse_json_str_arr(raw : Option[String]) -> Array[String] {
   match raw {
-    None => []
     Some(s) => match sql_db::parse_json(s) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
-        let out : Array[String] = []
-        for i in 0..<items.length() {
-          match items[i] {
-            base_codec::Json::Str(v) => out.push(v)
-            _ => ()
-          }
-        }
-        out
-      }
+      base_codec::JsonParseResult::Ok(j) => station_common::json_str_array_values(Some(j))
       _ => []
     }
+    None => []
   }
 }

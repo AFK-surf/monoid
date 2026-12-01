@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { kiroAccountFile, kiroData, kiroHome, kiroWhoami, SESSIONS } from "../agents/kiro.ts";
+import { isLegacyMacKiro, kiroData, kiroHome, kiroMacAuthHome, kiroWhoami } from "../agents/kiro.ts";
 import type { Env } from "../agents/machine-logins.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
@@ -123,20 +123,10 @@ export type KiroDbRead =
 /// Locates a Kiro profile's SQLite credential database: `<home>/kiro/data/kiro-cli/data.sqlite3` first, falling back
 /// on macOS to `$HOME/Library/Application Support/kiro-cli/data.sqlite3` only for pre-isolation legacy profiles.
 export async function resolveKiroDb(home: string, realHome: string | undefined, os: string = platform.os): Promise<{ dbPath: string; isolated: boolean } | null> {
-  const cliDir = join(kiroData(home), "kiro-cli");
-  const isolatedDb = join(cliDir, "data.sqlite3");
+  const isolatedDb = join(kiroData(home), "kiro-cli", "data.sqlite3");
   if (await pathExists(isolatedDb)) return { dbPath: isolatedDb, isolated: true };
-  if (os === "macos" && typeof realHome === "string" && realHome !== "" && isAbsolute(realHome)) {
-    const [hasMacHome, hasAside, hasAccount, hasSessions] = await Promise.all([
-      pathExists(join(kiroHome(home), "mac-home")),
-      pathExists(join(cliDir, "data.sqlite3.before-sign-in")),
-      pathExists(kiroAccountFile(home)),
-      pathExists(join(kiroHome(home), SESSIONS)),
-    ]);
-    if (!hasMacHome && !hasAside && (hasAccount || hasSessions)) {
-      const sharedDb = join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3");
-      if (await pathExists(sharedDb)) return { dbPath: sharedDb, isolated: false };
-    }
+  if (os === "macos" && typeof realHome === "string" && realHome !== "" && isAbsolute(realHome) && (await isLegacyMacKiro(home, realHome))) {
+    return { dbPath: join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), isolated: false };
   }
   return null;
 }
@@ -286,7 +276,7 @@ type KiroRefreshResult = { ok: true } | { ok: false; signedOut?: boolean; detail
 
 /// Runs `kiro-cli whoami --format json` once so `kiro-cli` refreshes an expired token under its own refresh lock.
 async function refreshViaKiroCli(home: string, env: Env, isolated: boolean, os: string, command: string, timeoutMs: number): Promise<KiroRefreshResult> {
-  const macHome = join(kiroHome(home), "mac-home");
+  const macHome = kiroMacAuthHome(home);
   const useMacHome = os === "macos" && isolated && (await pathExists(macHome));
   const runEnv: Env = {
     ...env,

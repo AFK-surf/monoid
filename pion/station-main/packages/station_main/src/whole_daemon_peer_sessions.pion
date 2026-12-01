@@ -61,53 +61,15 @@ pub fn pi_vault_needs_pgid_sigkill(term : VaultTermState, sigkill_sent : Bool) -
 
 /// Trim any incomplete trailing UTF-8 sequence from a byte buffer sliced at `max_bytes`.
 fn pi_utf8_trim_bytes_end(bs : Bytes) -> Bytes {
-  let n = bs.length()
-  if n == 0 {
-    return bs
-  }
-  // Walk back over at most 3 trailing continuation bytes (`10xxxxxx`) to find the lead byte.
-  let mut start = n - 1
-  while start > 0 && (bs[start].to_int() & 0xC0) == 0x80 && (n - start) < 4 {
-    start = start - 1
-  }
-  let lead = bs[start].to_int() & 0xFF
-  let need = if lead < 0x80 {
-    1
-  } else if (lead & 0xE0) == 0xC0 {
-    2
-  } else if (lead & 0xF0) == 0xE0 {
-    3
-  } else if (lead & 0xF8) == 0xF0 {
-    4
-  } else {
-    // Stray continuation byte / invalid lead at cut boundary
-    return bs
-  }
-  let have = n - start
-  if have >= need {
-    return bs
-  }
-  let out = Bytes::new(start)
-  for i in 0..<start {
-    out[i] = bs[i]
-  }
-  out
+  let keep = station_common::utf8_complete_prefix_len(bs)
+  if keep == bs.length() { bs } else { station_common::bytes_slice(bs, 0, keep) }
 }
 
 /// UTF-8 codepoint-safe byte truncation (never splits a multi-byte UTF-8 sequence mid-codepoint).
 pub fn pi_utf8_truncate(s : String, max_bytes : Int) -> (String, Bool) {
-  if max_bytes <= 0 {
-    return ("", s.length() > 0)
-  }
-  if s.length() <= max_bytes {
-    return (s, false)
-  }
-  let bs = s.to_bytes()
-  let cut_bs = Bytes::new(max_bytes)
-  for i in 0..<max_bytes {
-    cut_bs[i] = bs[i]
-  }
-  (pi_utf8_trim_bytes_end(cut_bs).to_string(), true)
+  if max_bytes <= 0 { return ("", s.length() > 0) }
+  if s.length() <= max_bytes { return (s, false) }
+  (pi_utf8_trim_bytes_end(station_common::bytes_slice(s.to_bytes(), 0, max_bytes)).to_string(), true)
 }
 
 /// Streaming scrub-before-truncate output cap wrapping `station_vault::Scrubber`.
