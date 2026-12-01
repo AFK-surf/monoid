@@ -1,3 +1,4 @@
+import "station_common"
 // `DaemonLoop` front control socket reads (`FRONT_TOK_CTRL_READ`, `daemon_core_loop.pion`): typed front events for
 // connections, streams, outbound dials and front-side `PEER_HTTP_ALPN` traffic.
 
@@ -85,14 +86,8 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                     Some(base_codec::Json::Num(n, _)) => n.to_int64()
                     _ => -1L
                   }
-                  let remote_id = match base_codec::json_get(ok_val, "remote") {
-                    Some(base_codec::Json::Str(s)) => s
-                    _ => ""
-                  }
-                  let alpn_hex = match base_codec::json_get(ok_val, "alpn") {
-                    Some(base_codec::Json::Str(s)) => s
-                    _ => ""
-                  }
+                  let remote_id = station_common::json_str_field(ok_val, "remote").unwrap_or("")
+                  let alpn_hex = station_common::json_str_field(ok_val, "alpn").unwrap_or("")
                   let alpn = match base_codec::hex_decode(alpn_hex) {
                     Some(b) => bytes_to_str_local(b, b.length())
                     None => alpn_hex
@@ -311,10 +306,7 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                   Some(base_codec::Json::Num(n, _)) => n.to_int64()
                   _ => -1L
                 }
-                let alpn_hex = match base_codec::json_get(ok_val, "alpn") {
-                  Some(base_codec::Json::Str(s)) => s
-                  _ => ""
-                }
+                let alpn_hex = station_common::json_str_field(ok_val, "alpn").unwrap_or("")
                 let alpn = decode_alpn_hex(alpn_hex, station_mesh::PEER_ALPN)
                 if fconn >= 0L {
                   match peer_out_pool.on_dial_succeeded(

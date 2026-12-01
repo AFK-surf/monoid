@@ -1,3 +1,4 @@
+import "station_devices"
 // Production OS adapter for `station_connects`:
 // - Single-owner `EdgeMuxHub` built directly over `builders_core::MuxTransport` (NEVER calls
 //   `ShellMux::step`, which discards `HostEvent::Sys`), with bounded `deferred_done` (1024) and
@@ -67,23 +68,6 @@ fn conn_clamp_i32(ms : Int64) -> Int {
   } else {
     ms.to_int()
   }
-}
-
-fn conn_concat_bytes(parts : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  for i in 0..<parts.length() {
-    total = total + parts[i].length()
-  }
-  let out = Bytes::new(total)
-  let mut pos = 0
-  for i in 0..<parts.length() {
-    let p = parts[i]
-    for j in 0..<p.length() {
-      out[pos] = p[j]
-      pos = pos + 1
-    }
-  }
-  out
 }
 
 fn conn_build_http_args_json(
@@ -788,7 +772,7 @@ pub fn EdgeMuxHub::fetch_bounded_stream(
     station_http::FetchResponse::{
       status: head.status,
       headers: head.headers,
-      body: conn_concat_bytes(parts),
+      body: station_common::bytes_concat_all(parts),
       redirected: head.redirected,
     },
   )
@@ -1558,7 +1542,7 @@ pub fn ConnectsOsRuntime::comma_task_memory(
   let slash_marker = ":" + station_connects::COMMA_TASK_CHANNEL + "/"
   let kb = session_key.to_bytes()
   let klen = kb.length()
-  let colon_idx = ps_find_sub(session_key, colon_marker)
+  let colon_idx = session_key.index_of(colon_marker)
   let (connect_id, thread_ts) = if colon_idx > 0 {
     let mlen = colon_marker.to_bytes().length()
     (
@@ -1566,7 +1550,7 @@ pub fn ConnectsOsRuntime::comma_task_memory(
       kb.slice(colon_idx + mlen, klen).to_string(),
     )
   } else {
-    let slash_idx = ps_find_sub(session_key, slash_marker)
+    let slash_idx = session_key.index_of(slash_marker)
     if slash_idx <= 0 {
       return None
     }
@@ -2539,7 +2523,7 @@ pub fn ConnectsOsRuntime::resolve_slack_connect(
   match via {
     Some(cid) if cid.length() > 0 => {
       if bot.is_none() {
-        if !str_arr_contains(slack_ids, cid) {
+        if !station_common::str_array_contains(slack_ids, cid) {
           return Err("Slack connect \"" + cid + "\" is not available in this chat's workspace")
         }
         return Ok(cid)
@@ -2625,10 +2609,7 @@ pub fn collect_ws_connect_meta_from_config(
       for i in 0..<xs.length() {
         let c = xs[i]
         match c { base_codec::Json::Obj(_) => (), _ => continue }
-        let cid = match base_codec::json_get(c, "id") {
-          Some(base_codec::Json::Str(s)) => s.trim()
-          _ => ""
-        }
+        let cid = jstr_trim(c, "id")
         let enabled = station_common::json_bool_field(c, "enabled").unwrap_or(true)
         let kind = match base_codec::json_get(c, "kind") {
           Some(base_codec::Json::Str("feishu")) => "feishu"
@@ -2695,7 +2676,7 @@ pub fn ConnectsOsRuntime::call_feishu_api(
     Some(c) if c.length() > 0 => c
     _ => return Err("this session has no Feishu conversation: give to= one of your Feishu chats")
   }
-  if !str_arr_contains(allowed_ids, cid) {
+  if !station_common::str_array_contains(allowed_ids, cid) {
     return Err("this session has no Feishu conversation: give to= one of your Feishu chats")
   }
   let tr = self.bridge.transport(async_ws_writes=true)
@@ -3057,7 +3038,7 @@ fn ConnectsOsRuntime::download_file_inner(
         parts.push(chunk)
         have = have + chunk.length().to_int64()
       }
-      Ok(conn_concat_bytes(parts))
+      Ok(station_common::bytes_concat_all(parts))
     }
     ConnectorEntry::Slack(s) => s.download_file(self.bridge.transport_for_download(), file)
     ConnectorEntry::Feishu(f) => f.download_file(self.bridge.transport_for_download(), file)

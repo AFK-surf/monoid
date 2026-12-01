@@ -1079,10 +1079,7 @@ fn format_station_peer_json(
     ("self", base_codec::json_bool(p.is_self)),
     ("mode", base_codec::json_str(p.mode)),
   ]
-  match p.version {
-    Some(v) => fields.push(("version", base_codec::json_str(v)))
-    None => ()
-  }
+  jpush_opt_str(fields, "version", p.version)
   if p.cores > 0 {
     fields.push(("cores", base_codec::json_int(p.cores)))
   }
@@ -1100,23 +1097,14 @@ fn format_station_peer_json(
     Some(v) => fields.push(("load", base_codec::json_num(v)))
     None => ()
   }
-  match p.free_mem_bytes {
-    Some(v) => fields.push(("freeMemoryBytes", base_codec::json_int64(v)))
-    None => ()
-  }
-  match p.free_disk_bytes {
-    Some(v) => fields.push(("freeDiskBytes", base_codec::json_int64(v)))
-    None => ()
-  }
+  jpush_opt_i64(fields, "freeMemoryBytes", p.free_mem_bytes)
+  jpush_opt_i64(fields, "freeDiskBytes", p.free_disk_bytes)
   fields.push(("runningJobs", base_codec::json_int(p.running_jobs)))
   match p.relay_ping_ms {
     Some(ms) => fields.push(("relayPingMs", base_codec::json_int(ms)))
     None => ()
   }
-  match p.unprotected_why {
-    Some(why) => fields.push(("unprotected", base_codec::json_str(why)))
-    None => ()
-  }
+  jpush_opt_str(fields, "unprotected", p.unprotected_why)
   if p.mode == "tasks" {
     let owner_label = if p.owner_email.length() > 0 { p.owner_email } else { p.owner_name }
     fields.push(("owner", base_codec::json_str(owner_label)))
@@ -1177,10 +1165,7 @@ pub fn McpSessionStorePort::from_sqlite(st : station_store::Store) -> McpSession
         "SELECT created_by FROM threads WHERE home = ?1 ORDER BY id DESC LIMIT 1",
         [base_codec::json_str(session)],
       ) {
-        Ok(Some(row)) => match row.get("created_by") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        Ok(Some(row)) => sql_row_str(row, "created_by")
         _ => ""
       }
     },
@@ -1199,10 +1184,7 @@ pub fn McpSessionStorePort::from_sqlite(st : station_store::Store) -> McpSession
         )
       }
       match row_opt {
-        Ok(Some(row)) => match row.get("policy") {
-          Some(base_codec::Json::Str(raw)) => Some(raw)
-          _ => None
-        }
+        Ok(Some(row)) => sql_row_opt_str(row, "policy")
         _ => None
       }
     },
@@ -1242,6 +1224,58 @@ pub fn McpSessionStorePort::from_sqlite(st : station_store::Store) -> McpSession
 // 4. `DomainHandlers.remote` (6 tools)
 // ---------------------------------------------------------------------------
 
+fn try_capture_deferred_intent(
+  defer_capture : Option[DeferredMcpCapture],
+  caller_ws : String,
+  session : String,
+  tool : String,
+  peer_id : String,
+  peer_name : String,
+  action : String,
+  args : base_codec::Json,
+  ws_root : String = "",
+  local_rel : String = "",
+  local_path : String = "",
+  file_size : Int64 = 0L,
+  remote_path : String = "",
+  task_key : String = "",
+  starter_email : String = "",
+  starter_name : String = "",
+  chat_title : Option[String] = None,
+  prepared_spec : Option[PreparedTaskSpec] = None,
+) -> Bool {
+  match defer_capture {
+    Some(cap) => match cap.cur_rpc_id {
+      Some(rid) => {
+        cap.pending = Some(DeferredMcpIntent::{
+          conn_id: cap.cur_conn_id,
+          rpc_id: rid,
+          caller_ws: caller_ws,
+          session: session,
+          tool: tool,
+          peer_id: peer_id,
+          peer_name: peer_name,
+          action: action,
+          args: args,
+          ws_root: ws_root,
+          local_rel: local_rel,
+          local_path: local_path,
+          file_size: file_size,
+          remote_path: remote_path,
+          task_key: task_key,
+          starter_email: starter_email,
+          starter_name: starter_name,
+          chat_title: chat_title,
+          prepared_spec: prepared_spec,
+        })
+        true
+      }
+      None => false
+    }
+    None => false
+  }
+}
+
 pub fn handle_remote_domain_tool(
   port : McpRemoteSystemPort,
   data_dir : String,
@@ -1260,43 +1294,20 @@ pub fn handle_remote_domain_tool(
       match resolve_ws_station(stations, caller_ws, named) {
         Some(p) => {
           let base_json = format_station_peer_json(port, p, session, caller_ws, true)
-          if !p.is_self && p.mode != "tasks" && p.unprotected_why is None {
-            match port.defer_capture {
-              Some(cap) => {
-                match cap.cur_rpc_id {
-                  Some(rid) => {
-                    cap.pending = Some(
-                      DeferredMcpIntent::{
-                        conn_id: cap.cur_conn_id,
-                        rpc_id: rid,
-                        caller_ws: caller_ws,
-                        session: session,
-                        tool: "station_list_one",
-                        peer_id: p.id,
-                        peer_name: p.name,
-                        action: "describe",
-                        args: base_json,
-                        ws_root: "",
-                        local_rel: "",
-                        local_path: "",
-                        file_size: 0L,
-                        remote_path: "",
-                        task_key: "",
-                        starter_email: "",
-                        starter_name: "",
-                        chat_title: None,
-                        prepared_spec: None,
-                      },
-                    )
-                    return station_tools::text_reply("deferred")
-                  }
-                  None => ()
-                }
-              }
-              None => ()
-            }
+          if !p.is_self && p.mode != "tasks" && p.unprotected_why is None &&
+          try_capture_deferred_intent(
+            port.defer_capture,
+            caller_ws,
+            session,
+            "station_list_one",
+            p.id,
+            p.name,
+            "describe",
+            base_json,
+          ) {
+            return station_tools::text_reply("deferred")
           }
-          return station_tools::text_reply(base_codec::json_stringify(base_json))
+          return mcp_json_reply(base_json)
         }
         None => return station_tools::error_reply("no station " + named + " in this chat's workspace")
       }
@@ -1323,7 +1334,7 @@ pub fn handle_remote_domain_tool(
     if sb_arr.length() > 0 {
       out_fields.push(("sandboxes", base_codec::json_arr(sb_arr)))
     }
-    return station_tools::text_reply(base_codec::json_stringify(base_codec::json_obj(out_fields)))
+    return mcp_json_reply(base_codec::json_obj(out_fields))
   }
 
   if tool == "station_task" {
@@ -1364,14 +1375,8 @@ pub fn handle_remote_domain_tool(
         if !peer.is_self && action == "prepare" {
           let cmd = jstr_trim(args, "command")
           let name = jstr_trim(args, "name")
-          let screen = match station_common::json_bool_field(args, "screen") {
-            Some(true) => true
-            _ => false
-          }
-          let small = match station_common::json_bool_field(args, "small") {
-            Some(true) => true
-            _ => false
-          }
+          let screen = station_common::json_bool_field(args, "screen").unwrap_or(false)
+          let small = station_common::json_bool_field(args, "small").unwrap_or(false)
           let dir_raw = jstr_trim(args, "dir")
           let dir_opt : Option[String] = if dir_raw.length() > 0 {
             match validate_dir_sync_path(port.fs, dir_raw) {
@@ -1417,56 +1422,43 @@ pub fn handle_remote_domain_tool(
         // If targeting another station and daemon deferred capture is active, capture intent for async RPC!
         if !peer.is_self {
           match port.defer_capture {
-            Some(cap) => {
-              match cap.cur_rpc_id {
-                Some(rid) => {
-                  let spec_opt : Option[PreparedTaskSpec] = if action == "prepare" || action == "start" {
-                    match port.prepared_tasks.get(prepared_task_map_key(caller_ws, session, peer.id, key)) {
-                      Some(sp) => Some(sp)
-                      None => {
-                        return station_tools::error_reply(
-                          "no prepared task '" + key + "' for " + peer.name + ": call station_task prepare first",
-                        )
-                      }
-                    }
-                  } else {
-                    None
+            Some(cap) if cap.cur_rpc_id.is_some() => {
+              let spec_opt : Option[PreparedTaskSpec] = if action == "prepare" || action == "start" {
+                match port.prepared_tasks.get(prepared_task_map_key(caller_ws, session, peer.id, key)) {
+                  Some(sp) => Some(sp)
+                  None => {
+                    return station_tools::error_reply(
+                      "no prepared task '" + key + "' for " + peer.name + ": call station_task prepare first",
+                    )
                   }
-                  let starter_email = (store_port.session_starter)(session)
-                  let session_ws_dir = (store_port.session_workspace)(session)
-                  cap.pending = Some(
-                    DeferredMcpIntent::{
-                      conn_id: cap.cur_conn_id,
-                      rpc_id: rid,
-                      caller_ws: caller_ws,
-                      session: session,
-                      tool: "station_task",
-                      peer_id: peer.id,
-                      peer_name: peer.name,
-                      action: action,
-                      args: args,
-                      ws_root: session_ws_dir,
-                      local_rel: "",
-                      local_path: "",
-                      file_size: 0L,
-                      remote_path: "",
-                      task_key: key,
-                      starter_email: starter_email,
-                      starter_name: starter_email,
-                      chat_title: (store_port.session_chat_title)(session),
-                      prepared_spec: spec_opt,
-                    },
-                  )
-                  return station_tools::text_reply("deferred")
                 }
-                None => ()
+              } else {
+                None
               }
+              let starter_email = (store_port.session_starter)(session)
+              let _ = try_capture_deferred_intent(
+                port.defer_capture,
+                caller_ws,
+                session,
+                "station_task",
+                peer.id,
+                peer.name,
+                action,
+                args,
+                ws_root=(store_port.session_workspace)(session),
+                task_key=key,
+                starter_email=starter_email,
+                starter_name=starter_email,
+                chat_title=(store_port.session_chat_title)(session),
+                prepared_spec=spec_opt,
+              )
+              return station_tools::text_reply("deferred")
             }
-            None => ()
+            _ => ()
           }
         }
         match (port.dispatch_remote_task)(caller_ws, session, peer.id, action, args) {
-          Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
+          Ok(res) => return mcp_json_reply(res)
           Err(e) => return station_tools::error_reply(e)
         }
       }
@@ -1479,7 +1471,7 @@ pub fn handle_remote_domain_tool(
               return station_tools::error_reply("sandbox " + sbs[i].name + " is not available: " + sbs[i].detail)
             }
             match (port.dispatch_remote_task)(caller_ws, session, "sandbox:" + sbs[i].name, action, args) {
-              Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
+              Ok(res) => return mcp_json_reply(res)
               Err(e) => return station_tools::error_reply(e)
             }
           }
@@ -1534,52 +1526,33 @@ pub fn handle_remote_domain_tool(
       Some(rel) => if rel.length() > 0 { rel } else { return station_tools::error_reply("local file path is required") }
       None => return station_tools::error_reply("local file must be inside this session workspace")
     }
-    match port.defer_capture {
-      Some(cap) => {
-        match cap.cur_rpc_id {
-          Some(rid) => {
-            cap.pending = Some(
-              DeferredMcpIntent::{
-                conn_id: cap.cur_conn_id,
-                rpc_id: rid,
-                caller_ws: caller_ws,
-                session: session,
-                tool: "station_file",
-                peer_id: peer.id,
-                peer_name: peer.name,
-                action: direction,
-                args: args,
-                ws_root: session_ws_dir,
-                local_rel: local_rel,
-                local_path: local_resolved,
-                file_size: file_size,
-                remote_path: remote_path,
-                task_key: key,
-                starter_email: "",
-                starter_name: "",
-                chat_title: None,
-                prepared_spec: None,
-              },
-            )
-            return station_tools::text_reply("deferred")
-          }
-          None => ()
-        }
-      }
-      None => ()
+    if try_capture_deferred_intent(
+      port.defer_capture,
+      caller_ws,
+      session,
+      "station_file",
+      peer.id,
+      peer.name,
+      direction,
+      args,
+      ws_root=session_ws_dir,
+      local_rel=local_rel,
+      local_path=local_resolved,
+      file_size=file_size,
+      remote_path=remote_path,
+      task_key=key,
+    ) {
+      return station_tools::text_reply("deferred")
     }
     match (port.dispatch_remote_file)(caller_ws, session, peer.id, key, direction, remote_path, local_resolved) {
-      Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
+      Ok(res) => return mcp_json_reply(res)
       Err(e) => return station_tools::error_reply(e)
     }
   }
 
   if tool == "station_use" {
     let rig_name = jstr_trim(args, "station")
-    let is_done = match station_common::json_bool_field(args, "done") {
-      Some(true) => true
-      _ => false
-    }
+    let is_done = station_common::json_bool_field(args, "done").unwrap_or(false)
     let reqs = match port.rig_requests {
       Some(r) => r
       None => {
@@ -1701,7 +1674,7 @@ pub fn handle_remote_domain_tool(
       for i in 0..<list.length() {
         arr.push(format_forward_entry_json(list[i]))
       }
-      return station_tools::text_reply(base_codec::json_stringify(base_codec::json_arr(arr)))
+      return mcp_json_reply(base_codec::json_arr(arr))
     }
     let rport = match port_opt {
       Some(p) => p
@@ -1733,7 +1706,7 @@ pub fn handle_remote_domain_tool(
     let job_raw = jstr_trim(args, "job")
     let job_opt = if job_raw.length() > 0 { Some(job_raw) } else { None }
     match (port.forward_open)(caller_ws, session, peer.id, peer.name, rport, local_port_opt, job_opt) {
-      Ok(entry) => return station_tools::text_reply(base_codec::json_stringify(format_forward_entry_json(entry)))
+      Ok(entry) => return mcp_json_reply(format_forward_entry_json(entry))
       Err(e) => return station_tools::error_reply(e)
     }
   }
@@ -1767,13 +1740,11 @@ pub fn handle_remote_domain_tool(
     match read_or_update_workspace_limit(port.fs, data_dir, session, target_key, limit_gib_opt) {
       Ok(gib) => {
         let label = if target_key == "local" { "this station" } else { target_key }
-        return station_tools::text_reply(
-          base_codec::json_stringify(
-            base_codec::json_obj([
-              ("station", base_codec::json_str(label)),
-              ("limit_gib", base_codec::json_int(gib)),
-            ]),
-          ),
+        return mcp_json_reply(
+          base_codec::json_obj([
+            ("station", base_codec::json_str(label)),
+            ("limit_gib", base_codec::json_int(gib)),
+          ]),
         )
       }
       Err(e) => return station_tools::error_reply(e)
@@ -1807,39 +1778,17 @@ pub fn handle_remote_domain_tool(
       Some(why) => return station_tools::error_reply("cannot rescue " + peer.name + ": " + why)
       None => ()
     }
-    match port.defer_capture {
-      Some(cap) => {
-        match cap.cur_rpc_id {
-          Some(rid) => {
-            cap.pending = Some(
-              DeferredMcpIntent::{
-                conn_id: cap.cur_conn_id,
-                rpc_id: rid,
-                caller_ws: caller_ws,
-                session: session,
-                tool: "station_rescue",
-                peer_id: peer.id,
-                peer_name: peer.name,
-                action: action,
-                args: args,
-                ws_root: "",
-                local_rel: "",
-                local_path: "",
-                file_size: 0L,
-                remote_path: "",
-                task_key: "",
-                starter_email: "",
-                starter_name: "",
-                chat_title: None,
-                prepared_spec: None,
-              },
-            )
-            return station_tools::text_reply("deferred")
-          }
-          None => ()
-        }
-      }
-      None => ()
+    if try_capture_deferred_intent(
+      port.defer_capture,
+      caller_ws,
+      session,
+      "station_rescue",
+      peer.id,
+      peer.name,
+      action,
+      args,
+    ) {
+      return station_tools::text_reply("deferred")
     }
     return station_tools::error_reply("station_rescue requires an active JSON-RPC request id for async dispatch")
   }
@@ -1856,10 +1805,7 @@ fn format_forward_entry_json(e : McpPeerForwardEntry) -> base_codec::Json {
     ("stationId", base_codec::json_str(e.station_id)),
     ("port", base_codec::json_int(e.remote_port)),
   ]
-  match e.job {
-    Some(j) => fields.push(("job", base_codec::json_str(j)))
-    None => ()
-  }
+  jpush_opt_str(fields, "job", e.job)
   base_codec::json_obj(fields)
 }
 
@@ -2005,13 +1951,13 @@ fn handle_station_version_tool(
 ) -> station_tools::ToolReply {
   let action = jstr_trim(args, "action")
   if action == "list" {
-    return station_tools::text_reply(base_codec::json_stringify(build_version_line(port)))
+    return mcp_json_reply(build_version_line(port))
   }
   if action == "wait" {
     match port.update_trigger {
       Some(trigger) => {
         match trigger("wait", None) {
-          Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
+          Ok(res) => return mcp_json_reply(res)
           Err(e) => return station_tools::error_reply(e)
         }
       }
@@ -2026,7 +1972,7 @@ fn handle_station_version_tool(
     match port.update_trigger {
       Some(trigger) => {
         match trigger("update", None) {
-          Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
+          Ok(res) => return mcp_json_reply(res)
           Err(e) => return station_tools::error_reply(e)
         }
       }
@@ -2045,7 +1991,7 @@ fn handle_station_version_tool(
     match port.update_trigger {
       Some(trigger) => {
         match trigger("back", Some(to_ver)) {
-          Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
+          Ok(res) => return mcp_json_reply(res)
           Err(e) => return station_tools::error_reply(e)
         }
       }
@@ -2151,7 +2097,7 @@ fn handle_archive_policy_tool(
     _ => true
   }
   if !has_pol && !has_opts {
-    return station_tools::text_reply(base_codec::json_stringify(archive_policy_to_json(cur)))
+    return mcp_json_reply(archive_policy_to_json(cur))
   }
   let next_pol_str = if has_pol {
     match pol_arg {
@@ -2238,40 +2184,21 @@ fn handle_login_tool(
         Some(why) => return station_tools::error_reply("cannot call " + peer.name + ": " + why)
         None => ()
       }
-      match port.defer_capture {
-        Some(cap) => {
-          match cap.cur_rpc_id {
-            Some(rid) => {
-              let starter_email = (store_port.session_starter)(session)
-              cap.pending = Some(
-                DeferredMcpIntent::{
-                  conn_id: cap.cur_conn_id,
-                  rpc_id: rid,
-                  caller_ws: caller_ws,
-                  session: session,
-                  tool: "login",
-                  peer_id: peer.id,
-                  peer_name: peer.name,
-                  action: "call",
-                  args: args,
-                  ws_root: "",
-                  local_rel: "",
-                  local_path: "",
-                  file_size: 0L,
-                  remote_path: "",
-                  task_key: "",
-                  starter_email: starter_email,
-                  starter_name: starter_email,
-                  chat_title: (store_port.session_chat_title)(session),
-                  prepared_spec: None,
-                },
-              )
-              return station_tools::text_reply("deferred")
-            }
-            None => ()
-          }
-        }
-        None => ()
+      let starter_email = (store_port.session_starter)(session)
+      if try_capture_deferred_intent(
+        port.defer_capture,
+        caller_ws,
+        session,
+        "login",
+        peer.id,
+        peer.name,
+        "call",
+        args,
+        starter_email=starter_email,
+        starter_name=starter_email,
+        chat_title=(store_port.session_chat_title)(session),
+      ) {
+        return station_tools::text_reply("deferred")
       }
       match port.remote_login {
         Some(rfn) => {
@@ -2305,10 +2232,7 @@ fn handle_login_tool(
       }
       None => ()
     }
-    let is_cancel = match station_common::json_bool_field(args, "cancel") {
-      Some(true) => true
-      _ => false
-    }
+    let is_cancel = station_common::json_bool_field(args, "cancel").unwrap_or(false)
     if is_cancel {
       let _ = (logins_rt.cancel)(id_str, now_ms)
     } else {
@@ -2384,19 +2308,12 @@ fn format_relays_view_fields(v : McpRelaysView) -> Array[(String, base_codec::Js
     }
     own_arr.push(base_codec::json_obj(f))
   }
-  let sf_arr : Array[base_codec::Json] = []
-  for i in 0..<v.still_fail.length() {
-    sf_arr.push(base_codec::json_str(v.still_fail[i]))
-  }
-  let off_arr : Array[base_codec::Json] = []
-  for i in 0..<v.off.length() {
-    off_arr.push(base_codec::json_str(v.off[i]))
-  }
+
   let fields : Array[(String, base_codec::Json)] = [
     ("workspace", base_codec::json_str(v.workspace)),
     ("own", base_codec::json_arr(own_arr)),
-    ("still_fail", base_codec::json_arr(sf_arr)),
-    ("off", base_codec::json_arr(off_arr)),
+    ("still_fail", jstr_arr(v.still_fail)),
+    ("off", jstr_arr(v.off)),
   ]
   match v.mesh {
     Some(m) => fields.push(("mesh", base_codec::json_arr(m)))
@@ -2416,7 +2333,7 @@ fn handle_relays_tool(
   let action = jstr_trim(args, "action")
   if action == "list" {
     match (port.relays_list)(caller_ws) {
-      Ok(v) => return station_tools::text_reply(base_codec::json_stringify(base_codec::json_obj(format_relays_view_fields(v))))
+      Ok(v) => return mcp_json_reply(base_codec::json_obj(format_relays_view_fields(v)))
       Err(e) => return station_tools::error_reply(e)
     }
   }
@@ -2430,7 +2347,7 @@ fn handle_relays_tool(
       return station_tools::error_reply("node must be a mesh relay public key from list")
     }
     match revoke_fn(caller_ws, node) {
-      Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
+      Ok(res) => return mcp_json_reply(res)
       Err(e) => return station_tools::error_reply(e)
     }
   }
@@ -2445,7 +2362,7 @@ fn handle_relays_tool(
     }
     let by = session_chat_label(store_port, session)
     match enroll_fn(caller_ws, name, by) {
-      Ok(res) => return station_tools::text_reply(base_codec::json_stringify(res))
+      Ok(res) => return mcp_json_reply(res)
       Err(e) => return station_tools::error_reply(e)
     }
   }
@@ -2465,7 +2382,7 @@ fn handle_relays_tool(
         for i in 0..<vf.length() {
           fields.push(vf[i])
         }
-        return station_tools::text_reply(base_codec::json_stringify(base_codec::json_obj(fields)))
+        return mcp_json_reply(base_codec::json_obj(fields))
       }
       Err(e) => return station_tools::error_reply(e)
     }
@@ -2482,7 +2399,7 @@ fn handle_relays_tool(
         for i in 0..<vf.length() {
           fields.push(vf[i])
         }
-        return station_tools::text_reply(base_codec::json_stringify(base_codec::json_obj(fields)))
+        return mcp_json_reply(base_codec::json_obj(fields))
       }
       Err(e) => return station_tools::error_reply(e)
     }
@@ -2523,10 +2440,7 @@ fn move_item_brief_json(p : station_replica::PlannedItem) -> base_codec::Json {
     }
     fields.push(("needs", base_codec::json_arr(narr)))
   }
-  match p.item.cannot {
-    Some(c) => fields.push(("cannot", base_codec::json_str(c)))
-    None => ()
-  }
+  jpush_opt_str(fields, "cannot", p.item.cannot)
   match p.state {
     station_replica::MoveItemStateKind::Failed(e) => fields.push(("error", base_codec::json_str(e)))
     station_replica::MoveItemStateKind::Stopped(w) => {
@@ -2640,13 +2554,11 @@ fn handle_station_move_tool(
   }
   if action == "stop" {
     sched.stop_turn()
-    return station_tools::text_reply(
-      base_codec::json_stringify(
-        base_codec::json_obj([
-          ("stopping", base_codec::json_bool(true)),
-          ("say", base_codec::json_str("Stop requested for any move under way.")),
-        ]),
-      ),
+    return mcp_json_reply(
+      base_codec::json_obj([
+        ("stopping", base_codec::json_bool(true)),
+        ("say", base_codec::json_str("Stop requested for any move under way.")),
+      ]),
     )
   }
   let stations = (port.list_stations)(caller_ws)
@@ -2729,20 +2641,18 @@ fn handle_station_move_tool(
         } else {
           base_codec::json_null()
         }
-        return station_tools::text_reply(
-          base_codec::json_stringify(
-            base_codec::json_obj([
-              ("module", base_codec::json_str(m)),
-              ("total", base_codec::json_int(mine.length())),
-              ("items", base_codec::json_arr(page)),
-              ("more", more),
-            ]),
-          ),
+        return mcp_json_reply(
+          base_codec::json_obj([
+            ("module", base_codec::json_str(m)),
+            ("total", base_codec::json_int(mine.length())),
+            ("items", base_codec::json_arr(page)),
+            ("more", more),
+          ]),
         )
       }
       None => ()
     }
-    return station_tools::text_reply(base_codec::json_stringify(format_move_plan_summary(plan, to_name)))
+    return mcp_json_reply(format_move_plan_summary(plan, to_name))
   }
 
   if !port.move_has_executor {
@@ -2750,18 +2660,9 @@ fn handle_station_move_tool(
       "station_move " + action + " is not yet available on the Pion engine: remote move execution is not wired yet",
     )
   }
-  let all_flag = match station_common::json_bool_field(args, "all") {
-    Some(true) => true
-    _ => false
-  }
-  let with_needs = match station_common::json_bool_field(args, "withNeeds") {
-    Some(true) => true
-    _ => false
-  }
-  let arrive_stopped = match station_common::json_bool_field(args, "arriveStopped") {
-    Some(true) => true
-    _ => false
-  }
+  let all_flag = station_common::json_bool_field(args, "all").unwrap_or(false)
+  let with_needs = station_common::json_bool_field(args, "withNeeds").unwrap_or(false)
+  let arrive_stopped = station_common::json_bool_field(args, "arriveStopped").unwrap_or(false)
   if action == "move" && !all_flag && (mod_opt is None || item_opt is None) {
     return station_tools::error_reply("move: name the module and the item (station_move plan lists them), or all")
   }
@@ -2778,12 +2679,12 @@ fn handle_station_move_tool(
   }
   if action == "move" {
     match sched.move_forward(caller_ws, to_id, sel) {
-      Ok(out) => return station_tools::text_reply(base_codec::json_stringify(format_move_outcome(out, "moved to", to_name)))
+      Ok(out) => return mcp_json_reply(format_move_outcome(out, "moved to", to_name))
       Err(e) => return station_tools::error_reply(e)
     }
   }
   match sched.move_back(caller_ws, to_id, sel) {
-    Ok(out) => station_tools::text_reply(base_codec::json_stringify(format_move_outcome(out, "back here from", to_name)))
+    Ok(out) => mcp_json_reply(format_move_outcome(out, "back here from", to_name))
     Err(e) => station_tools::error_reply(e)
   }
 }
@@ -2846,10 +2747,7 @@ fn handle_feedback_tool(
         match base_codec::json_get(ans, "number") {
           Some(base_codec::Json::Num(d, _)) => {
             let n = d.to_int()
-            let dup = match station_common::json_bool_field(ans, "duplicate") {
-              Some(true) => true
-              _ => false
-            }
+            let dup = station_common::json_bool_field(ans, "duplicate").unwrap_or(false)
             if dup {
               return station_tools::text_reply("This report was already sent as FB-" + n.to_string() + ".")
             }
@@ -2997,7 +2895,7 @@ fn outbox_used_path(self : RemoteTaskOutbox, session : String) -> String {
 }
 
 fn str_arr_push_unique(xs : Array[String], v : String) -> Unit {
-  if v.length() > 0 && !str_arr_contains(xs, v) {
+  if v.length() > 0 && !station_common::str_array_contains(xs, v) {
     xs.push(v)
   }
 }
@@ -3075,7 +2973,7 @@ fn write_used_record_to_disk(self : RemoteTaskOutbox, rec : UsedRecord) -> Bool 
 fn pending_stations_of(stations : Array[String], closed : Array[String]) -> Array[String] {
   let out : Array[String] = []
   for i in 0..<stations.length() {
-    if !str_arr_contains(closed, stations[i]) {
+    if !station_common::str_array_contains(closed, stations[i]) {
       out.push(stations[i])
     }
   }
@@ -3200,11 +3098,8 @@ pub fn RemoteTaskOutbox::record_outgoing(
     ]
     match self.outgoing_back.get(rec.push_ref) {
       Some((bpaths, _)) if bpaths.length() > 0 => {
-        let barr : Array[base_codec::Json] = []
-        for bi in 0..<bpaths.length() {
-          barr.push(base_codec::json_str(bpaths[bi]))
-        }
-        out_fields.push(("back", base_codec::json_arr(barr)))
+
+        out_fields.push(("back", jstr_arr(bpaths)))
       }
       _ => ()
     }
@@ -3364,7 +3259,7 @@ pub fn RemoteTaskOutbox::record_use(self : RemoteTaskOutbox, workspace : String,
     }
     None => ()
   }
-  if str_arr_contains(stations, peer_id) && !was_closing {
+  if station_common::str_array_contains(stations, peer_id) && !was_closing {
     return
   }
   str_arr_push_unique(stations, peer_id)

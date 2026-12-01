@@ -13,16 +13,6 @@ pub fn merge_memory_3way(base : String, newer : String, older : String) -> Optio
   memory::merge3(base, newer, older)
 }
 
-/// Delegates directly to in-process `memory::union_lines` (zero IPC).
-pub fn merge_memory_union(
-  newer : String,
-  older : String,
-  newer_name : Option[String],
-  older_name : Option[String],
-) -> String {
-  memory::union_lines(newer, older, newer_name, older_name)
-}
-
 /// Delegates directly to in-process `memory::station_tag` (zero IPC).
 pub fn memory_station_tag(name : String) -> String {
   memory::station_tag(name)
@@ -51,45 +41,6 @@ pub fn memory_body_of(text : String) -> String {
 /// Delegates directly to in-process `memory::aside_of` (zero IPC).
 pub fn memory_aside_of(text : String, skill : String) -> Option[String] {
   memory::aside_of(text, skill)
-}
-
-fn collect_jsonl_lines(s : String, seen : Map[String, Bool], lines : Array[String]) -> Unit {
-  let n = s.length()
-  let mut start = 0
-  for i in 0..<(n + 1) {
-    if i == n || s.code_unit_at(i) == 10 {
-      let line = station_common::trim_ascii(s.slice(start, i))
-      if line != "" {
-        match seen.get(line) {
-          Some(_) => ()
-          None => {
-            seen.set(line, true)
-            lines.push(line)
-          }
-        }
-      }
-      start = i + 1
-    }
-  }
-}
-
-/// Deterministic line-union merge for `PROJECTS.jsonl` (sorted by UTF-8 line, deduplicated, <= 512 KiB).
-pub fn merge_projects_jsonl(a : String, b : String) -> Result[String, String] {
-  let seen : Map[String, Bool] = Map::new()
-  let lines : Array[String] = []
-  collect_jsonl_lines(a, seen, lines)
-  collect_jsonl_lines(b, seen, lines)
-  let sorted = sort_strings(lines)
-  let sb = StringBuilder::new()
-  for i in 0..<sorted.length() {
-    sb.write_string(sorted[i])
-    sb.write_byte(10.to_byte())
-  }
-  let out = sb.to_string()
-  if out.to_bytes().length() > projects_jsonl_max {
-    return Err("PROJECTS.jsonl exceeds 512 KiB limit")
-  }
-  Ok(out)
 }
 
 /// Checks whether a peer supports `PROJECTS.jsonl` sync (mixed-version compatibility gate).

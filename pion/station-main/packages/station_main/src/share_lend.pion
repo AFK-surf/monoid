@@ -1,3 +1,4 @@
+import "station_common"
 // Borrowed subscription credential lending (`share.lend`) — 1:1 aligned with
 // Node `station/src/share/index.ts` (`lendOf`, `lendAgyHere`, `lendClaude`, `lendCodex`, `lendAgy`)
 // and `station/src/agents/{agy,claude}.ts`.
@@ -139,10 +140,7 @@ pub fn agy_expiry_in_ms(text : String) -> Int64 {
     _ => return 0L
   }
   let exp_str = match base_codec::json_get(parsed, "token") {
-    Some(tok) => match base_codec::json_get(tok, "expiry") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    Some(tok) => station_common::json_str_field(tok, "expiry").unwrap_or("")
     None => ""
   }
   if exp_str.length() == 0 {
@@ -163,7 +161,7 @@ pub fn kept_agy_expiry_ms(read_file : (String) -> Option[String], token_path : S
 
 /// Build the borrower-side Codex `auth.json` payload (1:1 with Node `lendCodex`).
 pub fn codex_lent_auth_json(got : base_codec::Json, now_ms : Int64) -> Result[String, String] {
-  if json_str_field(got, "runtime") != "codex" {
+  if station_common::json_str_field(got, "runtime").unwrap_or("") != "codex" {
     return Err("the host did not lend a Codex login")
   }
   let toks = match base_codec::json_get(got, "tokens") {
@@ -200,7 +198,7 @@ pub fn codex_lent_auth_json(got : base_codec::Json, now_ms : Int64) -> Result[St
 
 /// Build the borrower-side Agy sign-in file (1:1 with Node `agents/agy.ts::agyLentFile`).
 pub fn agy_lent_file_json(got : base_codec::Json) -> Result[String, String] {
-  if json_str_field(got, "runtime") != "agy" {
+  if station_common::json_str_field(got, "runtime").unwrap_or("") != "agy" {
     return Err("the host did not lend an Antigravity CLI sign-in")
   }
   let tok_entries = match base_codec::json_get(got, "token") {
@@ -225,8 +223,8 @@ pub fn agy_lent_file_json(got : base_codec::Json) -> Result[String, String] {
   if !has_access {
     return Err("the host lent no Antigravity CLI access token")
   }
-  let email = json_str_field(got, "email")
-  let got_auth_method = json_str_field(got, "auth_method")
+  let email = station_common::json_str_field(got, "email").unwrap_or("")
+  let got_auth_method = station_common::json_str_field(got, "auth_method").unwrap_or("")
   let mut stored_auth_method = ""
   let out : Array[(String, base_codec::Json)] = []
   match base_codec::json_get(got, "stored") {
@@ -326,18 +324,18 @@ pub fn share_lend_authorize_host(
       Some(s) => s
       None => continue
     }
-    if json_str_field(share, "id") != id {
+    if station_common::json_str_field(share, "id").unwrap_or("") != id {
       continue
     }
     // Never onward-lend a borrowed profile.
-    if json_bool_field(share, "borrowed") {
+    if station_common::json_bool_field(share, "borrowed").unwrap_or(false) {
       return Err(SHARE_NOT_SHARED)
     }
     // Check `allow` / `allowAuto` (1:1 with Node `mayUse` / `autoAllow`).
     let allow = base_codec::json_get(share, "allow")
     let explicit = copilot_list_has(allow, peer)
     if !explicit {
-      if json_bool_field(share, "allowAuto") {
+      if station_common::json_bool_field(share, "allowAuto").unwrap_or(false) {
         let heard_opt : Option[Bool] = match auto_peers.get(peer) {
           Some(b) => Some(b)
           None => match base_codec::json_get(copilot_json_file(fs.read_file, nodepath::join(fs.sep, [dir, "share", "state.json"])), "autoPeers") {
@@ -366,12 +364,12 @@ pub fn share_lend_authorize_host(
       return Err(SHARE_NOT_THERE)
     }
     // Refuse disabled profiles only after permission/workspace checks (1:1 with Node).
-    if !json_bool_field(p, "enabled", true) {
+    if !station_common::json_bool_field(p, "enabled").unwrap_or(true) {
       return Err(SHARE_HOST_DISABLED)
     }
     // Only subscriptions are lent.
     let access_kind = match base_codec::json_get(p, "access") {
-      Some(acc) => json_str_field(acc, "kind")
+      Some(acc) => station_common::json_str_field(acc, "kind").unwrap_or("")
       None => ""
     }
     if access_kind != "subscription" {
@@ -391,16 +389,16 @@ pub fn share_lend_read_host_credential(
   rejected : String,
   now_ms : Int64,
 ) -> Result[base_codec::Json, String] {
-  let rt = json_str_field(p, "runtime")
+  let rt = station_common::json_str_field(p, "runtime").unwrap_or("")
   if rt == "copilot" {
     return Err(SHARE_COPILOT_USE_LEASE)
   }
-  let local_id = json_str_field(p, "id")
+  let local_id = station_common::json_str_field(p, "id").unwrap_or("")
   if local_id == "" {
     return Err(SHARE_NOT_SHARED)
   }
-  let machine = json_bool_field(p, "machine")
-  let home_raw = json_str_field(p, "home")
+  let machine = station_common::json_bool_field(p, "machine").unwrap_or(false)
+  let home_raw = station_common::json_str_field(p, "home").unwrap_or("")
   if home_raw.length() > 0 && path_has_parent_traversal(home_raw) {
     return Err("profile home contains path traversal")
   }
@@ -436,7 +434,7 @@ pub fn share_lend_read_host_credential(
       Some(o) => o
       None => return Err(SHARE_LOGIN_OVER + "no Claude credentials found")
     }
-    let token = json_str_field(oauth, "accessToken")
+    let token = station_common::json_str_field(oauth, "accessToken").unwrap_or("")
     if token.length() == 0 {
       return Err(SHARE_LOGIN_OVER + "no Claude credentials found")
     }
@@ -471,7 +469,7 @@ pub fn share_lend_read_host_credential(
       Some(t) => t
       None => return Err(SHARE_LOGIN_OVER + "no Codex tokens found")
     }
-    let access_token = json_str_field(toks, "access_token")
+    let access_token = station_common::json_str_field(toks, "access_token").unwrap_or("")
     let expires_at = jwt_expiry_ms(access_token)
     if expires_at - now_ms < SHARE_CODEX_MIN_MS {
       return Err("the Codex login here runs out soon and cannot be renewed now")
@@ -609,8 +607,8 @@ fn share_lend_host_handle(
     ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(SHARE_NOT_SHARED, v2), None, v2, front)
     return
   }
-  let id = json_str_field(auth.env.request, "id")
-  let rejected = json_str_field(auth.env.request, "rejected")
+  let id = station_common::json_str_field(auth.env.request, "id").unwrap_or("")
+  let rejected = station_common::json_str_field(auth.env.request, "rejected").unwrap_or("")
   let reply_res : Result[base_codec::Json, String] = match share_lend_host_authorize_with_roster(
     roster,
     core.agents.jobs.fs,
@@ -708,7 +706,7 @@ pub fn apply_share_lend_reply(
   match answer {
     Ok(got) => match rt_kind {
       station_drivers::RuntimeKind::Claude => {
-        let tok = json_str_field(got, "token")
+        let tok = station_common::json_str_field(got, "token").unwrap_or("")
         if tok.length() == 0 {
           return Err("the host lent no Claude token")
         }
@@ -747,7 +745,7 @@ pub fn apply_share_lend_reply(
         if !write_private_fn(tok_path, content.to_bytes()) {
           return Err("failed to write borrowed Antigravity CLI token")
         }
-        let email = json_str_field(got, "email")
+        let email = station_common::json_str_field(got, "email").unwrap_or("")
         if email.length() > 0 {
           let acct_path = agy_account_path(profile.home, sep)
           let _ = mkdir_p_fn(nodepath::dirname(sep, acct_path))

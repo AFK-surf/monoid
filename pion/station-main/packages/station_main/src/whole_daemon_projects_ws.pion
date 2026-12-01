@@ -359,7 +359,7 @@ pub fn recover_pending_workspace_join(ctx : DaemonCtx, st : WholeRuntimeState) -
     base_codec::JsonParseResult::Ok(j) => j
     _ => return
   }
-  let phase = match station_common::json_str_field(doc, "phase") { Some(p) => p, None => "redeemed" }
+  let phase = station_common::json_str_field(doc, "phase").unwrap_or("redeemed")
   if phase != "redeemed" {
     // Unredeemed intent left over from a crash/timeout before cloud returned 2xx: leave intact or wait for retry.
     return
@@ -370,7 +370,7 @@ pub fn recover_pending_workspace_join(ctx : DaemonCtx, st : WholeRuntimeState) -
   let lock_hash = station_common::json_str_field(doc, "lockHash")
   let rig_person_hash = station_common::json_str_field(doc, "rigPersonHash")
   let promoted_home = station_common::json_bool_field(doc, "promotedHome") == Some(true)
-  let old_home_ws = match station_common::json_str_field(doc, "oldHome") { Some(s) => s, None => "" }
+  let old_home_ws = station_common::json_str_field(doc, "oldHome").unwrap_or("")
   let state = match station_cloud::read_state(ctx.data, ctx.cloud.fs, sep=ctx.sep) {
     Ok(Some(s)) => s
     _ => return
@@ -767,8 +767,8 @@ pub fn step_durable_join_http_done(
               let mut promoted_home = false
               match base_codec::json_parse(body_text) {
                 base_codec::JsonParseResult::Ok(j) => {
-                  let jws = match station_common::json_str_field(j, "workspace") { Some(s) => s, None => "" }
-                  let nh = match station_common::json_str_field(j, "home") { Some(s) => s, None => "" }
+                  let jws = station_common::json_str_field(j, "workspace").unwrap_or("")
+                  let nh = station_common::json_str_field(j, "home").unwrap_or("")
                   if nh.length() > 0 && nh == jws && jws != tx.prep.state.workspace {
                     promoted_home = true
                   }
@@ -974,10 +974,10 @@ pub fn full_peer_stations_from_json(
   let out : Array[PeerStationTarget] = []
   for i in 0..<peers.length() {
     let p = peers[i]
-    let pid = match station_common::json_str_field(p, "id") { Some(s) => s, None => "" }
-    let pname = match station_common::json_str_field(p, "name") { Some(s) => s, None => "" }
-    let online = match station_common::json_bool_field(p, "online") { Some(false) => false, _ => true }
-    let mode = match station_common::json_str_field(p, "mode") { Some(s) => s, None => "" }
+    let pid = station_common::json_str_field(p, "id").unwrap_or("")
+    let pname = station_common::json_str_field(p, "name").unwrap_or("")
+    let online = station_common::json_bool_field(p, "online").unwrap_or(true)
+    let mode = station_common::json_str_field(p, "mode").unwrap_or("")
     let has_rig = match base_codec::json_get(p, "rig") {
       None | Some(base_codec::Json::Null) => false
       _ => true

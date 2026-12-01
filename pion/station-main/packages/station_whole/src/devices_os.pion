@@ -1,3 +1,4 @@
+import "station_common"
 // Production OS adapter for `station_devices`:
 // - `LoginsOsRuntime`: real CLI login execution via `station_sys::proc_spawn` with immediate
 //   `write_stdin`, `keychain_out_of_git`, URL extraction, callback validation, deadline timeout
@@ -24,23 +25,6 @@ fn dev_bytes_to_str(b : Bytes) -> String {
     sb.write_byte(b[i])
   }
   sb.to_string()
-}
-
-fn dev_concat_bytes(parts : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  for i in 0..<parts.length() {
-    total = total + parts[i].length()
-  }
-  let out = Bytes::new(total)
-  let mut pos = 0
-  for i in 0..<parts.length() {
-    let p = parts[i]
-    for j in 0..<p.length() {
-      out[pos] = p[j]
-      pos = pos + 1
-    }
-  }
-  out
 }
 
 fn dev_encode_env(pairs : Array[(String, String)]) -> Array[String] {
@@ -471,8 +455,8 @@ fn AdbOsRunner::finalize_proc(self : AdbOsRunner, p : LiveAdbProc, force_kill : 
     p.event_id,
     AdbExecResult::{
       exit_code: p.exit_code.unwrap_or(-1),
-      stdout: dev_concat_bytes(p.out_chunks),
-      stderr: dev_concat_bytes(p.err_chunks),
+      stdout: station_common::bytes_concat_all(p.out_chunks),
+      stderr: station_common::bytes_concat_all(p.err_chunks),
       timed_out: p.timed_out,
       truncated: p.truncated,
       error: p.error,
