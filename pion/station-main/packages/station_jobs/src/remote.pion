@@ -764,54 +764,6 @@ pub fn RemoteManager::set_task_push_ref(
   }
 }
 
-pub fn RemoteManager::bump_upload_epoch(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  rel_path : String,
-) -> Int64 {
-  let k = task.task_id + "\n" + rel_path
-  let next = match self.upload_epochs.get(k) {
-    Some(v) => v + 1L
-    None => 1L
-  }
-  self.upload_epochs.set(k, next)
-  next
-}
-
-pub fn RemoteManager::current_upload_epoch(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  rel_path : String,
-) -> Int64 {
-  let k = task.task_id + "\n" + rel_path
-  match self.upload_epochs.get(k) {
-    Some(v) => v
-    None => 0L
-  }
-}
-
-pub fn RemoteManager::record_json_upload_epoch(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  rel_path : String,
-  epoch : Int64,
-) -> Unit {
-  let k = task.task_id + "\n" + rel_path
-  self.json_upload_epochs.set(k, epoch)
-}
-
-pub fn RemoteManager::current_json_upload_epoch(
-  self : RemoteManager,
-  task : RemoteTaskRecord,
-  rel_path : String,
-) -> Int64 {
-  let k = task.task_id + "\n" + rel_path
-  match self.json_upload_epochs.get(k) {
-    Some(v) => v
-    None => 0L
-  }
-}
-
 pub fn RemoteManager::record_task_upload(
   self : RemoteManager,
   task : RemoteTaskRecord,
