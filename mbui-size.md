@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [246190508](https://github.com/AFK-surf/monoid/commit/2461905084f315ab1330e11fc0865a110287f2b0) fix(mbui): release popped-out remote screens from  | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.33 | 72.14 | 117.7 | 118.41 |
 | [77b1e86a0](https://github.com/AFK-surf/monoid/commit/77b1e86a0db1596b5acce5c0407434c294ee1f00) fix(mbui): keep wide new-chat composer footer cont | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 121.69 | 135.09 |
 | [dab4cd606](https://github.com/AFK-surf/monoid/commit/dab4cd60600131bb06356f668503d33b4e7bfb28) fix(mbui): show the quota period on agent cards (# | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 121.69 | 135.09 |
 | [a25512226](https://github.com/AFK-surf/monoid/commit/a255122261f439ad392f78402a124f3abba43d3a) refactor(pion-station): share sweep traversal and  | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [25bbd4fe8](https://github.com/AFK-surf/monoid/commit/25bbd4fe85272cf5ec3bac933c84b523750f3bb7) fix(pion-station): wire accounts.profiles.check an | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.8 | 138.93 |
 | [61e5bc3e8](https://github.com/AFK-surf/monoid/commit/61e5bc3e8e2d8ec920e81a534bd34c2beeb3f87c) fix(ui): lift a switch's lens under a mouse press  | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.8 | 138.93 |
 | [97e0cd7bb](https://github.com/AFK-surf/monoid/commit/97e0cd7bb5cf77deaaca7a20c0ba9a3e1cfbbc9e) fix(replica): close carry/restore/export path esca | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.26 | 72.01 | 121.91 | 131.85 |
-| [649c39201](https://github.com/AFK-surf/monoid/commit/649c39201916ae7abc05a2a334bff05ebb22d251) fix(station): pass Claude instructions via file an | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.26 | 72.01 | 121.91 | 131.85 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [246190508](https://github.com/AFK-surf/monoid/commit/2461905084f315ab1330e11fc0865a110287f2b0) fix(mbui): release popped-out remote screens from  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.41 |
 | [77b1e86a0](https://github.com/AFK-surf/monoid/commit/77b1e86a0db1596b5acce5c0407434c294ee1f00) fix(mbui): keep wide new-chat composer footer cont | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
 | [dab4cd606](https://github.com/AFK-surf/monoid/commit/dab4cd60600131bb06356f668503d33b4e7bfb28) fix(mbui): show the quota period on agent cards (# | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.25 |
 | [a25512226](https://github.com/AFK-surf/monoid/commit/a255122261f439ad392f78402a124f3abba43d3a) refactor(pion-station): share sweep traversal and  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 58.95 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [25bbd4fe8](https://github.com/AFK-surf/monoid/commit/25bbd4fe85272cf5ec3bac933c84b523750f3bb7) fix(pion-station): wire accounts.profiles.check an | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.93 |
 | [61e5bc3e8](https://github.com/AFK-surf/monoid/commit/61e5bc3e8e2d8ec920e81a534bd34c2beeb3f87c) fix(ui): lift a switch's lens under a mouse press  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.18 |
 | [97e0cd7bb](https://github.com/AFK-surf/monoid/commit/97e0cd7bb5cf77deaaca7a20c0ba9a3e1cfbbc9e) fix(replica): close carry/restore/export path esca | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59 |
-| [649c39201](https://github.com/AFK-surf/monoid/commit/649c39201916ae7abc05a2a334bff05ebb22d251) fix(station): pass Claude instructions via file an | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.11 |
