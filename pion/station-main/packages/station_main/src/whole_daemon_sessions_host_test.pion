@@ -300,11 +300,11 @@ test "sessions_host: extract_thread_messages_id, sanitize_peer_landing_error, ws
 }
 
 test "sessions_host R4: Barrier 1 is_active, Barrier 2 line-aligned tail_read, Barrier 3 fail-closed job ws auth, Barrier 4 strict legacy handover" {
-  // Barrier 1: `is_active()` MUST be false in `StartingWorker` / `AdoptingHandover`, true ONLY in `Ready`.
+  // Barrier 1: `is_active()` MUST be false in `Off` / `AdoptingHandover`, true ONLY in `Ready`.
   let b = WholeSessionsHostBridge::new("/tmp/data", "/", "linux", 100)
   b.started = true
-  b.phase = SessionsHostPhase::StartingWorker
-  sh_t_assert(!b.is_active(), "StartingWorker must NOT be active")
+  b.phase = SessionsHostPhase::Off
+  sh_t_assert(!b.is_active(), "Off must NOT be active")
   b.phase = SessionsHostPhase::AdoptingHandover
   sh_t_assert(!b.is_active(), "AdoptingHandover must NOT be active")
   b.phase = SessionsHostPhase::Ready

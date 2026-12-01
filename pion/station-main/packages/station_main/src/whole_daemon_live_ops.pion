@@ -1600,36 +1600,6 @@ fn live_unwait_claude_probe(st : WholeRuntimeState, pid : String, sid : Int64) -
   }
 }
 
-/// What `claude -p` told of its account's allowance as a turn on profile `pid` ran (its `rate_limit_event`'s
-/// `rate_limit_info`): the allowance of a local login that cannot ask it (`claude setup-token`'s), kept as read now
-/// (Node `claudeRateLimit`). Any other login's is asked as ever, and a borrowed one's is its host's.
-pub fn live_claude_rate_limit(ctx : DaemonCtx, st : WholeRuntimeState, pid : String, info : base_codec::Json) -> Unit {
-  let entry = match live_find_profile_by_id(ctx.config_file.raw(), pid) {
-    Some(e) => e
-    None => return
-  }
-  let creds = fn() -> Option[String] {
-    live_read_cred_file_capped(nodepath::join(ctx.sep, [live_profile_home_path(ctx, entry, pid), ".credentials.json"]))
-  }
-  if !station_whole::claude_rate_limit_told_here(entry, creds) {
-    return
-  }
-  let generation = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
-  let told_by = st.claude_tokens.told_by(pid)
-  let now_w = host_shim::wall_ms()
-  let told = match station_whole::claude_rate_limit_kept(info, station_whole::load_profile_quota_sql(st.core.store, pid), told_by == generation, now_w) {
-    Some(q) => q
-    None => return
-  }
-  // (a newer sequence: a read of it still on its way answers with this one, live_can_apply_quota_seq; a probe on its
-  // way is not kept over it, `ClaudeTokenQuotas::told`)
-  let req_seq = live_next_quota_seq(st, pid)
-  match live_save_quota_or_err(st, pid, told, now_w, req_seq) {
-    Ok(_) => st.claude_tokens.told(pid, generation)
-    Err(_) => ()
-  }
-}
-
 /// Start the non-blocking token check of `POST /profiles/claude-token` (`give_to == None`) or
 /// `POST /profiles/:id/login-token` (`Some(entry)`): everything that needs no network is refused first.
 fn live_start_claude_token_check(
@@ -3480,14 +3450,17 @@ fn complete_async_admin_op(
         if outcome == "reset" || (outcome == "alreadyRedeemed" && quota_ok_and_all_under_100) {
           let blocked = station_whole::find_quota_blocked_sessions_sql(st.core.store, profile_id)
           for bi in 0..<blocked.length() {
-            let (skey, srt) = blocked[bi]
-            match st.core.agents.hub.actors.get(skey) {
-              Some(a) if a.is_busy() => continue
-              _ => ()
+            let (skey, _srt) = blocked[bi]
+            if st.sessions_host.is_session_busy(skey) {
+              continue
             }
-            let eff_rt = if srt.length() > 0 { srt } else { rt }
-            let actor = st.core.agents.hub.ensure_actor(skey, eff_rt)
-            actor.enqueue_internal_notice(station_drivers::GO_ON_AFTER_REFILL)
+            st.sessions_host.notify_session(
+              ctx,
+              st,
+              skey,
+              station_drivers::GO_ON_AFTER_REFILL,
+              fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () },
+            )
             match st.core.api.hooks.on_session_changed {
               Some(f) => f(skey)
               None => ()

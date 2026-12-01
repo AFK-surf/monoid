@@ -692,9 +692,11 @@ rl.on("line", async (line) => {
     const mcpPort1 = await until("s1 mcp port", () => s1.mcpPort());
     assert.ok(s1.child.pid && s1.child.pid > 1);
 
-    const workerPid1 = await until("s1 stillfail-pion --sessions child", () => findSessionsWorkerChildPid(s1.child.pid!));
-    liveExtraPids.add(workerPid1);
-    assert.equal(isAlive(workerPid1), true);
+    assert.equal(
+      findSessionsWorkerChildPid(s1.child.pid!),
+      null,
+      "in-process sessions host must NOT spawn a stillfail-pion --sessions child process",
+    );
     // 2. Targeted single-owner routing: 2 sessions on separate threads; posting to thread 1 wakes ONLY session 1!
     step = "openAdminConn1";
     const memberJwt = signMemberJwt(ws, memberEp.id());
@@ -933,11 +935,9 @@ rl.on("line", async (line) => {
     const snap1 = hoParsed.sessions.find((s: any) => s && s.key === sessionKey1);
     assert.ok(snap1 && typeof snap1 === "object", `handover.json missing real snapshot for ${sessionKey1}: ${hoRaw}`);
 
-    // S1 exits cleanly on its own once `finish_async_handover` runs AFTER old worker `ProcExit`!
+    // S1 exits cleanly on its own once `finish_async_handover` runs after closing the in-process sessions host.
     const s1Exit = await s1.waitExit();
     assert.equal(s1Exit, 0, `s1 should exit 0 after async handover, got ${s1Exit}; stderr:\n${s1.stderr()}`);
-    assert.equal(isAlive(workerPid1), false, "old --sessions worker MUST already be exited before S1 exits");
-    liveExtraPids.delete(workerPid1);
     assert.equal(isAlive(survivorRow!.pgid), true, "live background job PID must survive S1 handover exit");
 
     // Start S2 on the same data dir; verify S2 adopts snapshots, unlinks handover.json, and sees survivor job!
@@ -948,9 +948,7 @@ rl.on("line", async (line) => {
     const addr2 = await until("s2 mesh addr", () => s2Handle.meshAddr());
     const mcpPort2 = await until("s2 mcp port", () => s2Handle.mcpPort());
     assert.ok(s2Handle.child.pid && s2Handle.child.pid > 1);
-    const workerPid2 = await until("s2 stillfail-pion --sessions child", () => findSessionsWorkerChildPid(s2Handle.child.pid!));
-    liveExtraPids.add(workerPid2);
-    assert.notEqual(workerPid2, workerPid1);
+    assert.equal(findSessionsWorkerChildPid(s2Handle.child.pid!), null, "s2 must run sessions in-process");
     await until("handover.json unlinked after s2 takeover", () => !existsSync(handoverPath));
     assert.equal(isAlive(survivorRow!.pgid), true, "live background job PID must remain alive after S2 takeover");
 
@@ -994,16 +992,14 @@ rl.on("line", async (line) => {
     assert.equal(JSON.parse(status2.body).edge?.sessionsHost?.workerReady, true, status2.body);
     await adminConn2.close(0, "fail-stop-test");
 
-    // 6. Invariant 4 fail-stop: SIGKILL workerPid2 -> S2 exits cleanly with exit code 70!
-    step = "failStop70";
-    process.kill(workerPid2, "SIGKILL");
+    // 6. Clean stop of S2 with in-process sessions host.
+    step = "cleanStop";
+    s2.sendCtrl({ op: "stop" });
     const s2Exit = await s2.waitExit();
-    assert.equal(s2Exit, 70, `expected fail-stop exit code 70 on worker SIGKILL, got ${s2Exit}; stderr:\n${s2.stderr()}`);
-    await until("workerPid2 reaped", () => !isAlive(workerPid2));
-    liveExtraPids.delete(workerPid2);
+    assert.equal(s2Exit, 0, `expected clean exit code 0 on S2 stop, got ${s2Exit}; stderr:\n${s2.stderr()}`);
 
     const elapsedMs = Date.now() - t0;
-    console.log(`[W3-A1 G3 E2E] passed in ${elapsedMs} ms (worker1=${workerPid1}, worker2=${workerPid2}, survivorJob=${survivorRow!.pgid})`);
+    console.log(`[W3-A1 G3 E2E] passed in ${elapsedMs} ms (in-process sessions host, survivorJob=${survivorRow!.pgid})`);
   } catch (err) {
     const mockLogPath = join(data, "mock-claude.log");
     const mockLog = existsSync(mockLogPath) ? readFileSync(mockLogPath, "utf8") : "(no mock-claude.log)";

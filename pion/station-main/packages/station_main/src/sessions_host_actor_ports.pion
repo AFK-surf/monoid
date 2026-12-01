@@ -1,0 +1,786 @@
+// `ActorDispatchPorts` wiring (`store.*`, `deps.*`, `node.*`, `words`, `tell`).
+
+import "base_codec"
+import "host_shim"
+import "station_ops"
+import "sql_db"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+import "station_whole"
+
+fn build_actor_dispatch_ports(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  bridge : WholeSessionsHostBridge,
+  actor_key : String,
+) -> station_sessions_host::ActorDispatchPorts {
+  station_sessions_host::ActorDispatchPorts::{
+    store_call: fn(
+      op : String,
+      args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      if bridge.fail_stopped || bridge.db_writes_blocked {
+        reply(Err(station_sessions_host::RpcError::actor_closed()))
+        return
+      }
+      let sdb = match st.core.store.require_open() {
+        Ok(s) => s
+        Err(e) => {
+          reply(Err(station_sessions_host::RpcError::simple("store not open: " + e)))
+          return
+        }
+      }
+      if op == "getSession" {
+        let key = sh_arg_str(args, 0, actor_key)
+        match sdb.get_session(key) {
+          Ok(Some(row)) => {
+            let ws_str = match row.ws {
+              Some(w) => w
+              None => ""
+            }
+            reply(
+              Ok(
+                base_codec::json_obj([
+                  ("key", base_codec::json_str(row.key)),
+                  ("workspace", base_codec::json_str(ws_str)),
+                  ("runtime", base_codec::json_str(row.runtime)),
+                  ("running", base_codec::json_bool(row.running)),
+                ]),
+              ),
+            )
+          }
+          Ok(None) => reply(Ok(base_codec::json_null()))
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e.message)))
+        }
+        return
+      }
+      if op == "latestThread" {
+        let key = sh_arg_str(args, 0, actor_key)
+        match sdb.session_thread_ids(key) {
+          Ok(tids) => {
+            if tids.length() > 0 {
+              reply(Ok(base_codec::json_int64(tids[tids.length() - 1])))
+            } else {
+              reply(Ok(base_codec::json_null()))
+            }
+          }
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e.message)))
+        }
+        return
+      }
+      if op == "setRunning" {
+        let key = sh_arg_str(args, 0, actor_key)
+        let running = sh_arg_bool(args, 1, false)
+        match sdb.set_session_running(key, running) {
+          Ok(changed) => reply(Ok(base_codec::json_bool(changed)))
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e.message)))
+        }
+        return
+      }
+      if op == "leftThread" {
+        let key = sh_arg_str(args, 0, actor_key)
+        // Preserve full Int64 thread ID (never truncate through 32-bit Int).
+        let tid = sh_arg_i64(args, 1, 0L)
+        match sdb.is_session_following_thread(tid, key) {
+          Ok(following) => reply(Ok(base_codec::json_bool(!following)))
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e.message)))
+        }
+        return
+      }
+      if op == "hasPending" {
+        let key = sh_arg_str(args, 0, actor_key)
+        match sdb.session_thread_ids(key) {
+          Ok(tids) => {
+            let mut has_p = false
+            for i in 0..<tids.length() {
+              match sdb.has_pending_card(tids[i]) {
+                Ok(true) => {
+                  has_p = true
+                  break
+                }
+                _ => ()
+              }
+            }
+            reply(Ok(base_codec::json_bool(has_p)))
+          }
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e.message)))
+        }
+        return
+      }
+      if op == "hasSessionActiveWatch" {
+        let key = sh_arg_str(args, 0, actor_key)
+        let active = match bridge.bundle {
+          Some(b) => {
+            match b.live.watching.get(key) {
+              Some(true) => true
+              _ => false
+            }
+          }
+          None => false
+        }
+        reply(Ok(base_codec::json_bool(active)))
+        return
+      }
+      // Reject unknown/unimplemented store.* ops explicitly instead of silently returning Ok(null).
+      reply(Err(station_sessions_host::RpcError::simple("unsupported store op: " + op)))
+    },
+    deps_call: fn(
+      op : String,
+      _args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Bool {
+      if op == "nextTs" {
+        reply(Ok(base_codec::json_str(host_shim::wall_ms().to_string())))
+        return true
+      }
+      if op == "maxNudges" {
+        reply(Ok(base_codec::json_int(2)))
+        return true
+      }
+      if op == "canAuthRetry" {
+        let has_profiles = match base_codec::json_get(ctx.config_file.raw(), "profiles") {
+          Some(base_codec::Json::Arr(ps)) => ps.length() > 1
+          _ => false
+        }
+        reply(Ok(base_codec::json_bool(has_profiles)))
+        return true
+      }
+      false
+    },
+    node_call: fn(
+      op : String,
+      args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      if bridge.fail_stopped || bridge.db_writes_blocked {
+        reply(Err(station_sessions_host::RpcError::actor_closed()))
+        return
+      }
+      if op == "node.uuid" {
+        match station_whole::os_uuid_v4() {
+          Ok(u) => reply(Ok(base_codec::json_str(u)))
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple("csprng uuid failed: " + e)))
+        }
+        return
+      }
+      if op == "node.toolsHeard" {
+        reply(Ok(base_codec::json_bool(st.mcp_srv.port() > 0)))
+        return
+      }
+      if op == "node.toolsUnheard" {
+        reply(Ok(base_codec::json_bool(st.mcp_srv.port() <= 0)))
+        return
+      }
+      if op == "node.canUpdateCodex" {
+        reply(Ok(base_codec::json_bool(false)))
+        return
+      }
+      if op == "node.open" {
+        handle_actor_node_open(ctx, st, bridge, actor_key, args, reply)
+        return
+      }
+      if op == "node.pendingAndFormat" {
+        let allow_empty = if args.length() > 0 {
+          match args[0] {
+            base_codec::Json::Bool(b) => b
+            _ => false
+          }
+        } else {
+          false
+        }
+        let sdb = match st.core.store.require_open() {
+          Ok(s) => s
+          Err(e) => {
+            reply(Err(station_sessions_host::RpcError::simple("store not open: " + e)))
+            return
+          }
+        }
+        let rows = match sdb.db.all(
+          "SELECT d.thread AS thread, d.n AS n, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect, e.ts AS ts, e.author_kind AS author_kind, e.author AS author, e.text AS text FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN threads t ON t.id = d.thread LEFT JOIN thread_sessions ts ON ts.thread = d.thread AND ts.session = d.session WHERE d.session = ?1 AND d.delivered_at IS NULL ORDER BY d.thread, d.n LIMIT 128",
+          [base_codec::json_str(actor_key)],
+        ) {
+          Ok(r) => r
+          Err(e) => {
+            reply(Err(station_sessions_host::RpcError::simple("pendingAndFormat query failed: " + e.message)))
+            return
+          }
+        }
+        if !allow_empty && rows.length() == 0 {
+          reply(Ok(base_codec::json_null()))
+          return
+        }
+        let pending : Array[base_codec::Json] = []
+        let sb = StringBuilder::new()
+        for i in 0..<rows.length() {
+          let r = rows[i]
+          let tid = match r.get("thread") {
+            Some(base_codec::Json::Num(v, _)) => v.to_int64()
+            _ => 0L
+          }
+          let n = match r.get("n") {
+            Some(base_codec::Json::Num(v, _)) => v.to_int64()
+            _ => 0L
+          }
+          let surf = match r.get("surface") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => "stillfail"
+          }
+          let ch = match r.get("channel") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => "CHAT"
+          }
+          let tts = match r.get("thread_ts") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
+          let conn = match r.get("connect") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => "stillfail"
+          }
+          let mts = match r.get("ts") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
+          let ak = match r.get("author_kind") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => "person"
+          }
+          let author = match r.get("author") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => "user"
+          }
+          let text = match r.get("text") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
+          let via = if surf == "stillfail" || surf == "ember" { "web" } else { surf }
+          let taddr = if tts.length() > 0 { ch + "/" + tts } else { ch }
+          if i > 0 {
+            sb.write_string("\n\n")
+          }
+          sb.write_string(format_message_envelope(via, taddr, author, mts, text))
+          let person_j = if ak == "person" && author.length() > 0 {
+            base_codec::json_str(author)
+          } else {
+            base_codec::json_null()
+          }
+          let handed_obj = base_codec::json_obj([
+            ("thread", base_codec::json_int64(tid)),
+            ("n", base_codec::json_int64(n)),
+            ("apart", base_codec::json_bool(false)),
+          ])
+          pending.push(
+            base_codec::json_obj([
+              ("connect", base_codec::json_str(conn)),
+              ("channel", base_codec::json_str(ch)),
+              ("threadTs", base_codec::json_str(tts)),
+              ("surface", base_codec::json_str(surf)),
+              ("ts", base_codec::json_str(mts)),
+              ("thread", base_codec::json_int64(tid)),
+              ("n", base_codec::json_int64(n)),
+              ("apart", base_codec::json_bool(false)),
+              ("authorKind", base_codec::json_str(ak)),
+              ("person", person_j),
+              ("handed", handed_obj),
+            ]),
+          )
+        }
+        reply(
+          Ok(
+            base_codec::json_obj([
+              ("pending", base_codec::json_arr(pending)),
+              ("text", base_codec::json_str(sb.to_string())),
+              ("widgets", base_codec::json_arr([])),
+            ]),
+          ),
+        )
+        return
+      }
+      if op == "node.cardAsks" {
+        // Align 1:1 with `mb-actor.ts:1070-1083`: check recent session threads for a pending card
+        // posted by this agent since `started`; return Bool(true) if found and declared, else Bool(false).
+        let turn_id = sh_arg_str(args, 0)
+        let started_opt : Option[Int64] = if args.length() > 1 {
+          match args[1] {
+            base_codec::Json::Num(n, _) => Some(n.to_int64())
+            _ => None
+          }
+        } else {
+          None
+        }
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            let tids = match sdb.session_thread_ids(actor_key, limit=64) {
+              Ok(ids) => ids
+              Err(_) => []
+            }
+            let mut found_tid = 0L
+            let mut found_n = 0L
+            let mut found_ts = ""
+            let mut found_at = -1L
+            for i in 0..<tids.length() {
+              match sdb.db.first(
+                "SELECT e.thread AS thread, e.n AS n, e.ts AS ts, e.at AS at FROM entries e WHERE e.thread = ?1 AND e.author_kind = 'agent' AND e.author = ?2 AND e.card IS NOT NULL AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = e.thread AND c.n = e.n) ORDER BY e.at DESC, e.n DESC LIMIT 1",
+                [base_codec::json_int64(tids[i]), base_codec::json_str(actor_key)],
+              ) {
+                Ok(Some(r)) => {
+                  let at_v = match r.get("at") {
+                    Some(base_codec::Json::Num(v, _)) => v.to_int64()
+                    _ => 0L
+                  }
+                  let ok_time = match started_opt {
+                    Some(s_ms) => at_v >= s_ms
+                    None => true
+                  }
+                  if ok_time && at_v >= found_at {
+                    found_at = at_v
+                    found_tid = match r.get("thread") {
+                      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+                      _ => tids[i]
+                    }
+                    found_n = match r.get("n") {
+                      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+                      _ => 0L
+                    }
+                    found_ts = match r.get("ts") {
+                      Some(base_codec::Json::Str(s)) => s
+                      _ => ""
+                    }
+                  }
+                }
+                _ => ()
+              }
+            }
+            if found_at < 0L {
+              reply(Ok(base_codec::json_bool(false)))
+              return
+            }
+            let _ = found_tid
+            let _ = found_n
+            if turn_id.length() > 0 {
+              let _ = sdb.db.run(
+                "UPDATE turns SET declared = 'need_help', about_ts = ?1 WHERE id = ?2 AND session_key = ?3",
+                [base_codec::json_str(found_ts), base_codec::json_str(turn_id), base_codec::json_str(actor_key)],
+              )
+            }
+            reply(Ok(base_codec::json_bool(true)))
+          }
+          Err(_) => reply(Ok(base_codec::json_bool(false)))
+        }
+        return
+      }
+      if op == "node.keepAsk" {
+        // Align 1:1 with `mb-actor.ts:1086-1104`: keep previous turn's ask unless a card closed since `before.endedAt`.
+        let turn_id = sh_arg_str(args, 0)
+        let before = if args.length() > 1 { args[1] } else { base_codec::json_null() }
+        let since = sh_json_i64(before, "endedAt", -1L)
+        if since < 0L {
+          reply(Ok(base_codec::json_bool(false)))
+          return
+        }
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            let tids = match sdb.session_thread_ids(actor_key, limit=64) {
+              Ok(ids) => ids
+              Err(_) => []
+            }
+            for i in 0..<tids.length() {
+              match sdb.db.first(
+                "SELECT 1 AS hit FROM closed_cards WHERE thread = ?1 AND at >= ?2 LIMIT 1",
+                [base_codec::json_int64(tids[i]), base_codec::json_int64(since)],
+              ) {
+                Ok(Some(_)) => {
+                  reply(Ok(base_codec::json_bool(false)))
+                  return
+                }
+                _ => ()
+              }
+            }
+            let need_s = sh_json_str(before, "need")
+            let about_ts = match base_codec::json_get(before, "about") {
+              Some(ab) => sh_json_str(ab, "ts")
+              None => ""
+            }
+            if turn_id.length() > 0 {
+              let _ = sdb.db.run(
+                "UPDATE turns SET declared = 'need_help', need = CASE WHEN ?1 != '' THEN ?1 ELSE need END, about_ts = CASE WHEN ?2 != '' THEN ?2 ELSE about_ts END WHERE id = ?3 AND session_key = ?4",
+                [
+                  base_codec::json_str(need_s),
+                  base_codec::json_str(about_ts),
+                  base_codec::json_str(turn_id),
+                  base_codec::json_str(actor_key),
+                ],
+              )
+            }
+            reply(Ok(base_codec::json_bool(true)))
+          }
+          Err(_) => reply(Ok(base_codec::json_bool(false)))
+        }
+        return
+      }
+      if op == "node.timed" {
+        // Align with `mb-actor.ts:1105`: return timestamp-annotated text (never `Err`, otherwise steer fails!).
+        let text = sh_arg_str(args, 0)
+        reply(Ok(base_codec::json_str(text)))
+        return
+      }
+      if op == "node.notice" {
+        // Align 1:1 with `mb-actor.ts:1211-1214`, `actor.ts:350`, & `whole_mcp_cross_station.pion:765`:
+        // 1. Fail-closed workspace resolution (`session_effective_ws` error/None -> return `Err`, never fallback!).
+        // 2. Select ONLY active thread (`ts.left_at IS NULL ORDER BY ts.joined_at DESC LIMIT 1`) with real `ts.connect`.
+        // 3. Persist via `station_store::NewMessage`, broadcast `"thread"` SSE, and forward to `on_external_post`
+        //    ONLY when external surface has a non-empty `connect_id`.
+        let text = sh_arg_str(args, 0)
+        let about_turn = sh_arg_str(args, 4)
+        let quiet = sh_arg_bool(args, 5, false)
+        if text.length() > 0 {
+          ctx.log("[sessions-notice] " + actor_key + ": " + text)
+          let sdb = match st.core.store.require_open() {
+            Ok(s) => s
+            Err(e) => {
+              reply(Err(station_sessions_host::RpcError::simple("store not open: " + e)))
+              return
+            }
+          }
+          let ws_res = station_whole::session_effective_ws(sdb, actor_key, st.core.config.home_workspace)
+          let target_opt = match query_active_notice_target(sdb, actor_key) {
+            Ok(t) => t
+            Err(e) => {
+              reply(Err(station_sessions_host::RpcError::simple("node.notice target query failed: " + e)))
+              return
+            }
+          }
+          let now_w = host_shim::wall_ms()
+          match plan_actor_notice_delivery(ws_res, target_opt, text, "") {
+            Err(e) => {
+              reply(Err(station_sessions_host::RpcError::simple(e)))
+              return
+            }
+            Ok((ws_str, Some((target, _)))) => {
+              let msg = station_store::NewMessage::{
+                thread: target.tid,
+                ts: None,
+                author_kind: "station",
+                author: "station",
+                agent_identity: None,
+                text: Some(text),
+                attachments: None,
+                quotes: None,
+                declared: None,
+                client: None,
+                card: None,
+                options: None,
+                proposal: None,
+                at: now_w,
+              }
+              let tx_res : Result[(Int64, String), sql_db::SqlError] = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+                let (n, _) = match station_store::insert_message_in_tx(txdb, msg, deliver_to=[]) {
+                  Ok(v) => v
+                  Err(e) => return Err(e)
+                }
+                let posted_ts = match txdb.first(
+                  "SELECT ts FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
+                  [sql_db::int64_to_json(target.tid), sql_db::int64_to_json(n)],
+                ) {
+                  Ok(Some(er)) => match er.get("ts") {
+                    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+                    _ => station_store::format_message_ts(now_w, n)
+                  }
+                  Ok(None) => station_store::format_message_ts(now_w, n)
+                  Err(e) => return Err(e)
+                }
+                if about_turn.length() > 0 {
+                  match txdb.run(
+                    "UPDATE turns SET about_thread = ?1, about_n = ?2, about_ts = ?3 WHERE id = ?4 AND session_key = ?5",
+                    [
+                      sql_db::int64_to_json(target.tid),
+                      sql_db::int64_to_json(n),
+                      base_codec::json_str(posted_ts),
+                      base_codec::json_str(about_turn),
+                      base_codec::json_str(actor_key),
+                    ],
+                  ) {
+                    Ok(_) => ()
+                    Err(e) => return Err(e)
+                  }
+                  match txdb.first("SELECT changes() AS c", []) {
+                    Ok(Some(cr)) => {
+                      let changed = match cr.get("c") {
+                        Some(base_codec::Json::Num(v, _)) => v.to_int()
+                        _ => 0
+                      }
+                      if changed <= 0 {
+                        return Err(sql_db::SqlError::{ code: -1, message: "node.notice about_turn not found: " + about_turn })
+                      }
+                    }
+                    Ok(None) => return Err(sql_db::SqlError::{ code: -1, message: "node.notice changes() empty" })
+                    Err(e) => return Err(e)
+                  }
+                }
+                Ok((n, posted_ts))
+              })
+              match tx_res {
+                Ok((n, posted_ts)) => {
+                  match st.core.agents.on_thread_entry {
+                    Some(cb) => {
+                      let fallback_entry = base_codec::json_obj([
+                        ("n", base_codec::json_int64(n)),
+                        ("kind", base_codec::json_str("message")),
+                        ("ts", base_codec::json_str(posted_ts)),
+                        ("authorKind", base_codec::json_str("station")),
+                        ("author", base_codec::json_str("station")),
+                        ("text", base_codec::json_str(text)),
+                        ("at", base_codec::json_int64(now_w)),
+                      ])
+                      cb(ws_str, target.tid, fallback_entry, now_w)
+                    }
+                    None => ()
+                  }
+                  match plan_actor_notice_delivery(Ok(Some(ws_str)), Some(target), text, posted_ts) {
+                    Ok((_, Some((_, Some(ext_req))))) => {
+                      match st.core.agents.on_external_post {
+                        Some(ext_cb) => {
+                          let _ = ext_cb(ext_req)
+                        }
+                        None => ()
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+                Err(e) => {
+                  reply(Err(station_sessions_host::RpcError::simple("node.notice transaction failed: " + e.message)))
+                  return
+                }
+              }
+            }
+            Ok((_, None)) => ()
+          }
+          if !quiet {
+            st.core.api.events.overview_changed("sessions_notice")
+          }
+        }
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "node.words" {
+        let name = sh_arg_str(args, 0)
+        let word_args : Array[base_codec::Json] = []
+        for ai in 1..<args.length() {
+          word_args.push(args[ai])
+        }
+        let lang = station_ops::station_lang()
+        let (p_min, p_str) = match st.core.store.require_open() {
+          Ok(sdb) => query_session_progress_prefs(sdb, actor_key, st.core.config.home_workspace)
+          Err(_) => (15, "remind")
+        }
+        match eval_node_words(name, word_args, lang, p_min, p_str) {
+          Ok(res_j) => reply(Ok(res_j))
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+        }
+        return
+      }
+      if op == "node.prompt" {
+        // Align 1:1 with `actor_run_turn.pion:2711-2717`: `[handed, lost: Bool, stopped, afresh, compacted: Bool]`.
+        let handed = sh_arg_str(args, 0)
+        let lost = sh_arg_bool(args, 1, false)
+        let stopped = sh_arg_str(args, 2)
+        let afresh = sh_arg_str(args, 3)
+        let compacted = sh_arg_bool(args, 4, false)
+        let notes : Array[String] = []
+        if lost {
+          notes.push("The previous process exited unexpectedly; continue from the current workspace state.")
+        }
+        if stopped.length() > 0 {
+          notes.push("Previous run stopped: " + stopped)
+        }
+        if afresh.length() > 0 {
+          notes.push("Started a fresh runtime session: " + afresh)
+        }
+        if compacted {
+          notes.push("Conversation context was compacted before this turn.")
+        }
+        let out = if notes.length() > 0 {
+          let sb = StringBuilder::new()
+          for i in 0..<notes.length() {
+            if i > 0 {
+              sb.write_string("\n")
+            }
+            sb.write_string(notes[i])
+          }
+          if handed.length() > 0 {
+            sb.write_string("\n\n")
+            sb.write_string(handed)
+          }
+          sb.to_string()
+        } else {
+          handed
+        }
+        reply(Ok(base_codec::json_str(out)))
+        return
+      }
+      if op == "node.withChoices" {
+        // Align 1:1 with `mb-actor.ts:1106-1111`: return `{ text, told: id }` and register callback!
+        let text = sh_arg_str(args, 0)
+        bridge.next_told_id = bridge.next_told_id + 1
+        let tid = bridge.next_told_id
+        bridge.told_callbacks.set(tid, fn() -> Unit { () })
+        reply(
+          Ok(
+            base_codec::json_obj([
+              ("text", base_codec::json_str(text)),
+              ("told", base_codec::json_int(tid)),
+            ]),
+          ),
+        )
+        return
+      }
+      if op == "node.told" {
+        let tid = sh_arg_int(args, 0, 0)
+        match bridge.told_callbacks.get(tid) {
+          Some(cb) => {
+            let _ = bridge.told_callbacks.remove(tid)
+            cb()
+          }
+          None => ()
+        }
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "node.saidLast" {
+        // Align with `mb-actor.ts:1215`: return latest station-authored notice text or null.
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            let tids = match sdb.session_thread_ids(actor_key, limit=8) {
+              Ok(ids) => ids
+              Err(_) => []
+            }
+            if tids.length() > 0 {
+              match sdb.db.first(
+                "SELECT text FROM entries WHERE thread = ?1 AND author_kind = 'station' ORDER BY n DESC LIMIT 1",
+                [base_codec::json_int64(tids[tids.length() - 1])],
+              ) {
+                Ok(Some(r)) => match r.get("text") {
+                  Some(base_codec::Json::Str(s)) => {
+                    reply(Ok(base_codec::json_str(s)))
+                    return
+                  }
+                  _ => ()
+                }
+                _ => ()
+              }
+            }
+            reply(Ok(base_codec::json_null()))
+          }
+          Err(_) => reply(Ok(base_codec::json_null()))
+        }
+        return
+      }
+      if op == "node.outlived" {
+        reply(Ok(base_codec::json_bool(false)))
+        return
+      }
+      if op == "node.read" || op == "node.retune" || op == "node.limitAfter" || op == "node.codexBefore" || op == "node.updateCodex" {
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "node.profileId" {
+        match st.core.store.require_open() {
+          Ok(sdb) => match sdb.get_session(actor_key) {
+            Ok(Some(row)) => {
+              match station_drivers::runtime_kind_from_str(row.runtime) {
+                Some(rt_kind) => {
+                  let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
+                  match resolve_launch_policy_for_session(
+                    sdb,
+                    ctx.ops_fs,
+                    live_cfg,
+                    row,
+                    rt_kind,
+                    st.core.config.home_workspace,
+                    bridge.data_dir,
+                    bridge.sep,
+                  ) {
+                    Ok(pol) => reply(Ok(base_codec::json_str(pol.profile.id)))
+                    Err(_) => reply(Ok(base_codec::json_null()))
+                  }
+                }
+                None => reply(Ok(base_codec::json_null()))
+              }
+            }
+            _ => reply(Ok(base_codec::json_null()))
+          }
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+        }
+        return
+      }
+      if op == "t" {
+        let key = sh_arg_str(args, 0)
+        reply(Ok(base_codec::json_str(station_ops::tr(station_ops::station_lang(), key))))
+        return
+      }
+      reply(Err(station_sessions_host::RpcError::simple("unsupported actor node op: " + op)))
+    },
+    words_call: fn(
+      key : String,
+      args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      let (p_min, p_str) = match st.core.store.require_open() {
+        Ok(sdb) => query_session_progress_prefs(sdb, actor_key, st.core.config.home_workspace)
+        Err(_) => (15, "remind")
+      }
+      match eval_node_words(key, args, station_ops::station_lang(), p_min, p_str) {
+        Ok(res_j) => reply(Ok(res_j))
+        Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+      }
+    },
+    on_tell: fn(op : String, args : Array[base_codec::Json]) -> Unit {
+      if op == "log" {
+        let msg = sh_arg_str(args, 1)
+        let extra = if args.length() > 2 { " " + base_codec::json_stringify(args[2]) } else { "" }
+        if msg.length() > 0 {
+          ctx.log("[sessions-host] " + msg + extra)
+        }
+      } else if op == "node.cancelOpen" {
+        // Cancel ONLY the matching `open_call_id` (from `actors.pion:1099`) so a late cancel from an older
+        // generation NEVER kills a newer generation's in-flight `PendingHostedRunnerSpawn`!
+        // A missing or non-positive id names no open: it cancels nothing (never every open of the actor).
+        let cancel_id = sh_arg_int(args, 0, 0)
+        if cancel_id <= 0 {
+          ctx.log("[sessions-host] node.cancelOpen without a positive call id for " + actor_key + "; ignored")
+          return
+        }
+        // A Codex open waiting on (or having started) its profile's shared spawn leaves only itself; the spawn stops
+        // once the last of its waiters has left.
+        if bridge.cancel_codex_open(actor_key, cancel_id, fn(profile_id : String) -> Unit {
+          bridge.stop_codex_spawn_of(profile_id)
+        }) {
+          return
+        }
+        let sp_evs = bridge.pending_runner_spawns.keys()
+        for i in 0..<sp_evs.length() {
+          let ev_id = sp_evs[i]
+          match bridge.pending_runner_spawns.get(ev_id) {
+            Some(sp) if !is_codex_runtime(sp.runtime_kind) &&
+            sp.actor_key == actor_key &&
+            should_cancel_pending_open(sp.open_call_id, cancel_id) => {
+              let _ = sp.child.kill(station_sys::SIG_KILL, false)
+              let _ = sp.child.close()
+              let _ = bridge.pending_runner_spawns.remove(ev_id)
+              (sp.reply)(Err(station_sessions_host::RpcError::actor_closed()))
+            }
+            _ => ()
+          }
+        }
+        // R3 P0: Also cancel any in-flight ACP / direct-open handshake matching `(actor_key, cancel_id)`,
+        // immediately disposing its runner so timeout/stop never leaves a duplicate or orphan runner!
+        let _ = bridge.cancel_pending_handshake(actor_key, cancel_id)
+      } else if op == "chat.standsAt" {
+        st.core.api.events.overview_changed("sessions_host")
+      }
+    },
+  }
+}

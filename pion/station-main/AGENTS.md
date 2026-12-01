@@ -116,20 +116,19 @@ Device reads over `stillfail/admin/1` go to the read workers (`packages/station_
 
 ### `packages/station_sessions_host`
 
-Standalone `--sessions` worker host driving `reader_sessions::SessionsApp`. It is the default and only runtime path for sessions (fail-fast on `STILLFAIL_PION_SESSIONS_HOST=0`), mounted through `packages/station_main/src/whole_daemon_sessions_host.pion` in `packages/station_main/src/whole_daemon.pion` with `EventDomain::SessionsWorker` (slot 24), `SessionsLiveWatch` (slot 25) and `SessionsJobs` (slot 26).
+In-process sessions host driving `reader_sessions::SessionsApp` directly inside `stillfail-station-pion` (no `stillfail-pion --sessions` child process). It is the default and only runtime path for sessions (fail-fast on `STILLFAIL_PION_SESSIONS_HOST=0`), mounted through `packages/station_main/src/sessions_host_*.pion` in `packages/station_main/src/whole_daemon.pion` with `EventDomain::SessionsWorker` (slot 24, runner spawns), `SessionsLiveWatch` (slot 25), `SessionsJobs` (slot 26), and `MuxToken::Tagged 5390` (`SESSIONS_APP_TOK_SHELL`) on `ctx.mux_role`.
 
-- Transport: `SessionsWorkerTransport` with `ProcessWorkerTransport` and `InProcessMemTransport`; LF-only `SaidParser` mixed binary framing; `STDIN_BEHIND` 8 MiB / `STDIN_MOST` 64 MiB backpressure plus `pump_outbox`.
+- Transport: `InProcessSessionsTransport` (in-process `reader_sessions::SessionsApp` over `EdgeMuxHub` `shell_call`, `host_shim` clocks/sync, and `sql_db::Db::attach`) with LF-only `SaidParser` mixed binary framing and re-entrancy-safe `drain_stdout`.
 - Hosts, all async and callback-replied:
-  - `ActorsHost`/`ActorShell`/`ProgramShell`; `AgentsHost`/`HostedProcess` with FIFO `in_turn`.
+  - `ActorsHost`/`ActorShell`/`ProgramShell` (`actors_types.pion`, `actors_host.pion`, `actors_rpc.pion`); `AgentsHost`/`HostedProcess` with FIFO `in_turn`.
   - `#live`: `LiveHost`/`LiveFsWatchHub`.
   - `#jobs`: `JobsHost` with generation-guarded `running` tracking, `running` removed at once on `store.jobEnded`, and `grace`/`endLeftBehind` running snapshots.
-  - `#remote`: `RemoteHost` with `handle_peer_request` (`landed` stripping, async sandbox gate, host-counter `<landing>/<pid>/<counter>.zst` landing that is `O_NOFOLLOW`, `0600`, `PACKED`-capped, async, cleaned up in `finally`; `inBytes`/`outBytes`).
+  - `#remote`: `RemoteHost` (`remote_landing.pion`, `remote_host.pion`) with `handle_peer_request` (`landed` stripping, async sandbox gate, host-counter `<landing>/<pid>/<counter>.zst` landing that is `O_NOFOLLOW`, `0600`, `PACKED`-capped, async, cleaned up in `finally`; `inBytes`/`outBytes`).
 - Barriers and queues: `asking` plus `writing`/`wrote` `when_written` barriers; `syncPut`-only `RemoteBulkQueue` with opt-in tick timeout and active-cancel head advancement; non-blocking coalesced `workspaceSize`; `usedAsked`/`usedHeld` cache guard.
 - Paths: `PlacesPort` maps `Gone`/`NotADirectory`; `portable_component` plus OS-aware, per-file `bringBack` validation; `SessionsHostBundle`.
 - `{"db"}` epoch-rotation cleanup; async 30 s `/mcp` `StateWriteBusy` deadline with commit-boundary idempotency.
-- Startup and `SIGUSR2` handover are pure event-loop async state machines (zero nested `pump_one`), with full pre-landing peer auth, `station_pool` bulk `land_sync_put_async` and `sync_put` reads, and fail-stop exit `70`.
+- Startup and `SIGUSR2` handover are pure event-loop async state machines (zero nested `pump_one`), with full pre-landing peer auth and `station_pool` bulk `land_sync_put_async` and `sync_put` reads.
 - Handover state lives in `<data>/run/handover.json`; the legacy `whole-handover.json` / `adopted-runners.db` are migrated safely.
-- The op whitelist is checked against `station/test/sessions-host-ops.json`.
 
 ### `packages/station_whole`
 
@@ -188,7 +187,7 @@ The `stillfail-station-pion` entrypoint.
 
 - The default station engine stays `"node"`. `"engine": "pion"` opts in to pure Rig stations (`roles:rig`) and full Whole stations (`roles:whole`).
 - `run` routes with `is_rig_raw_cloud_json`, aligned 1:1 with `station/native/launcher/src/data.rs` `is_rig` and TS `isRig`: rig-only stations run `packages/station_main/src/rig_daemon.pion`; every other station, unenrolled and whole ones included, runs `packages/station_main/src/whole_daemon.pion`. `--whole-daemon` / `STILLFAIL_PION_WHOLE_DAEMON=1` stay accepted for backward compatibility.
-- Whole stations run sessions/actors/jobs/remote/live only through `station_sessions_host` (`packages/station_main/src/whole_daemon_sessions_host.pion` drives the `stillfail-pion --sessions` worker). Thin wire drivers for the 11 runtimes and `stillfail-runner` spawn/command/env helpers live in `packages/station_main/src/whole_daemon_runner.pion`.
+- Whole stations run sessions/actors/jobs/remote/live in-process through `station_sessions_host` (`packages/station_main/src/sessions_host_bridge.pion` and sibling `sessions_host_*.pion` modules drive `reader_sessions::SessionsApp` directly). Thin wire drivers for the 11 runtimes and `stillfail-runner` spawn/command/env helpers live in `packages/station_main/src/whole_daemon_runner.pion`.
 
 #### `daemon_core`: transport and lifecycle
 
@@ -241,7 +240,7 @@ Further whole-daemon guarantees:
 
 - `#jobs` processes (`node.spawn`) run under `station_jobs::lasting_job_args`, so the job's shell appends to its log and writes its exit file. Never pipe a POSIX job's output through the station: the pipe thread and the waiter thread race, and output after `ProcExit` is lost. Piped jobs (Windows) end after `ProcExit` and both pipe EOFs, or 2 s after `ProcExit` when a descendant keeps a pipe open.
 - `#jobs` is the sole job lifecycle owner in `whole_daemon`: `WholeCore::open_after_predecessor_gone` is called with `adopt_jobs=false` (hydrating persisted rows into the catalog passively without `JobManager` adopting, following, finalizing, signaling, or restarting them, and `WholeDaemonRuntime` never runs `JobManager::poll_followed`/`handle_sys_event`). Across a restart (`node.follow`), the bridge checks once a second for a followed job's exit file or leader gone, preserving both `followed_jobs` and hosted job exit notices whenever `bundle` is detached (`None`) and reporting `exited` once `bundle` is attached.
-- On shutdown, `ProcessWorkerTransport::close` / `WholeSessionsHostBridge::shutdown` and `replica_daemon_shutdown` wait boundedly for the spawned `--sessions` and replica child processes to exit (escalating to `SIGKILL` after grace) before closing handles, so `stillfail.db` / `export.db` file handles are released before the daemon exits while leaving lasting `#jobs` detached and preserving handover runner semantics.
+- On shutdown, `InProcessSessionsTransport::close` / `WholeSessionsHostBridge::shutdown` synchronously closes the in-process `SessionsApp` (releasing `stillfail.db`), and `replica_daemon_shutdown` waits boundedly for replica child processes to exit before closing handles, while leaving lasting `#jobs` detached and preserving handover runner semantics.
 - Pre-handover SQLite write barrier. After takeover the `mcpFd`/loopback bind is deferred and the MCP port is announced only when `can_announce_mcp_port` (`handover_done && role_ready && ready_sent`); `/mcp` still answers 503 before ready as defense in depth.
 - In `on_cloud_changed`, live `PEER_HTTP_ALPN` peer revocation tears active tunnels down with `CLOSE_REMOVED` (`4004`).
 - `stillfail/http/1` (`PEER_HTTP_ALPN`) station-to-station local port forward:

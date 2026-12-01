@@ -1,0 +1,932 @@
+// Handover driver snapshots and localized `node.words` notices.
+
+import "base_codec"
+import "station_common"
+import "station_ops"
+import "station_store"
+
+pub fn decode_handover_driver_snapshot(
+  sa : base_codec::Json,
+  runtime_str : String,
+) -> DecodedDriverSnapshot {
+  let sa_rt = sh_json_str(sa, "runtime")
+  let is_cx = runtime_str == "codex" || sa_rt == "codex"
+  if is_cx {
+    let tid_raw = sh_json_str(sa, "threadId")
+    let rsid = if tid_raw.length() > 0 { tid_raw } else { sh_json_str(sa, "id") }
+    let mut wanted_runner = ""
+    let mut host_key = ""
+    let mut next_id = 1
+    let mut ready = true
+    let mut signature = ""
+    let mut keep = 0L
+    let mut draining = false
+    match base_codec::json_get(sa, "host") {
+      Some(base_codec::Json::Obj(hentries)) => {
+        let hj = base_codec::Json::Obj(hentries)
+        wanted_runner = sh_json_str(hj, "runner")
+        host_key = sh_json_str(hj, "key")
+        next_id = sh_json_int(hj, "nextId", 1)
+        if next_id < 1 {
+          next_id = 1
+        }
+        ready = sh_json_bool(hj, "ready", true)
+        signature = sh_json_str(hj, "signature")
+        keep = sh_json_i64(hj, "keep", 0L)
+        draining = sh_json_bool(hj, "draining", false)
+      }
+      _ => ()
+    }
+    if wanted_runner.length() == 0 {
+      wanted_runner = sh_json_str(sa, "runner")
+    }
+    let profile = sh_json_str(sa, "profile")
+    let busy = sh_json_bool(sa, "busy")
+    let codex_turn_id : Option[String] = match base_codec::json_get(sa, "turnId") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => None
+    }
+    let live = match base_codec::json_get(sa, "live") {
+      Some(base_codec::Json::Obj(lentries)) => base_codec::Json::Obj(lentries)
+      _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+    }
+    let turn = match base_codec::json_get(sa, "turn") {
+      Some(base_codec::Json::Obj(tentries)) => base_codec::Json::Obj(tentries)
+      _ => {
+        base_codec::json_obj([
+          ("busy", base_codec::json_bool(busy)),
+          ("aborting", base_codec::json_bool(false)),
+          ("authFailure", base_codec::json_null()),
+        ])
+      }
+    }
+    return DecodedDriverSnapshot::{
+      wanted_runner: wanted_runner,
+      runtime_sid: rsid,
+      init_turn: turn,
+      init_live: live,
+      codex_profile: profile,
+      codex_host_key: if host_key.length() > 0 { host_key } else { profile },
+      codex_turn_id: codex_turn_id,
+      codex_busy: busy,
+      codex_next_id: next_id,
+      codex_ready: ready,
+      codex_signature: signature,
+      codex_keep: keep,
+      codex_draining: draining,
+    }
+  }
+  let wanted_runner = sh_json_str(sa, "runner")
+  let rsid = sh_json_str(sa, "id")
+  let turn = match base_codec::json_get(sa, "turn") {
+    Some(tv) => tv
+    None => base_codec::json_null()
+  }
+  let live = match base_codec::json_get(sa, "live") {
+    Some(lv) => lv
+    None => base_codec::json_null()
+  }
+  DecodedDriverSnapshot::{
+    wanted_runner: wanted_runner,
+    runtime_sid: rsid,
+    init_turn: turn,
+    init_live: live,
+    codex_profile: "",
+    codex_host_key: "",
+    codex_turn_id: None,
+    codex_busy: false,
+    codex_next_id: 1,
+    codex_ready: false,
+    codex_signature: "",
+    codex_keep: 0L,
+    codex_draining: false,
+  }
+}
+
+/// Export a standard Node-compatible `CodexSnapshot` from a real `CodexSharedHost` + `CodexThreadEntry`:
+/// - All sessions sharing the same `CodexSharedHost` export the EXACT same `host` object (`runner`, `key`,
+///   `signature`, monotonic `nextId`, `ready`, `keep`, optional `draining`).
+/// - Each session exports its own `threadId`, Codex runtime `turnId` (NEVER the station actor turn ID!),
+///   `busy`, `live` (from frozen worker `threads[threadId]` when available), and `profile`.
+pub fn build_codex_handover_driver_snapshot(
+  snap_j : base_codec::Json,
+  host : CodexSharedHost,
+  entry : CodexThreadEntry,
+  frozen_opt : Option[base_codec::Json],
+) -> base_codec::Json {
+  let default_live = match entry.live {
+    base_codec::Json::Obj(_) => entry.live
+    _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+  }
+  let live_j = match frozen_opt {
+    Some(fj) => match base_codec::json_get(fj, "threads") {
+      Some(base_codec::Json::Obj(th_entries)) => {
+        let th_map = base_codec::Json::Obj(th_entries)
+        if entry.thread_id.length() > 0 {
+          match base_codec::json_get(th_map, entry.thread_id) {
+            Some(base_codec::Json::Obj(lv_entries)) => base_codec::Json::Obj(lv_entries)
+            _ => default_live
+          }
+        } else {
+          default_live
+        }
+      }
+      _ => default_live
+    }
+    None => default_live
+  }
+  let host_fields : Array[(String, base_codec::Json)] = [
+    ("runner", base_codec::json_str(host.runner_id)),
+    ("signature", base_codec::json_str(host.signature)),
+    ("nextId", base_codec::json_int(host.next_id)),
+    ("ready", base_codec::json_bool(host.ready)),
+    ("key", base_codec::json_str(host.host_key)),
+    ("keep", base_codec::json_int64(host.keep)),
+  ]
+  if host.draining {
+    host_fields.push(("draining", base_codec::json_bool(true)))
+  }
+  let turn_id_j = match entry.runtime_turn_id {
+    Some(tid) if tid.length() > 0 => base_codec::json_str(tid)
+    _ => base_codec::json_null()
+  }
+  let driver_agent = base_codec::json_obj([
+    ("runtime", base_codec::json_str("codex")),
+    ("threadId", base_codec::json_str(entry.thread_id)),
+    ("profile", base_codec::json_str(host.profile_id)),
+    ("busy", base_codec::json_bool(entry.busy)),
+    ("turnId", turn_id_j),
+    ("live", live_j),
+    ("host", base_codec::json_obj(host_fields)),
+  ])
+  match snap_j {
+    base_codec::Json::Obj(entries) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut replaced = false
+      for i in 0..<entries.length() {
+        let (k, v) = entries[i]
+        if k == "agent" {
+          out.push(("agent", driver_agent))
+          replaced = true
+        } else {
+          out.push((k, v))
+        }
+      }
+      if !replaced {
+        out.push(("agent", driver_agent))
+      }
+      base_codec::json_obj(out)
+    }
+    _ => snap_j
+  }
+}
+
+/// Translate worker's local numeric `snap.agent` handle into a cross-engine Node-compatible driver
+/// snapshot object:
+/// - For Codex: Node `CodexSnapshot` (`{ runtime: "codex", threadId, profile, busy, turnId, live, host }`),
+///   reading per-thread live state from the worker's frozen `threads` map (`agents.pion:853`).
+/// - For other runtimes: `{ runtime, id, runner, turn, live }`.
+/// Returns `null` when no agent is held.
+pub fn build_handover_driver_snapshot(
+  snap_j : base_codec::Json,
+  rm_opt : Option[RegisteredRunnerMeta],
+  runtime_sid : String,
+  frozen_opt : Option[base_codec::Json],
+) -> base_codec::Json {
+  let has_worker_agent = match base_codec::json_get(snap_j, "agent") {
+    Some(base_codec::Json::Num(_, _)) => true
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+  let driver_agent = match (has_worker_agent, rm_opt) {
+    (true, Some(rm)) => {
+      let (has_turn, turn_id_j) = match base_codec::json_get(snap_j, "turn") {
+        Some(base_codec::Json::Obj(tentries)) => {
+          let tj = base_codec::Json::Obj(tentries)
+          let tid_j = match base_codec::json_get(tj, "id") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => base_codec::json_str(s)
+            _ => base_codec::json_null()
+          }
+          (true, tid_j)
+        }
+        _ => (false, base_codec::json_null())
+      }
+      if rm.runtime == "codex" {
+        let default_live = base_codec::json_obj([
+          ("open", base_codec::json_arr([])),
+          ("phase", base_codec::json_null()),
+        ])
+        let live_j = match frozen_opt {
+          Some(fj) => match base_codec::json_get(fj, "threads") {
+            Some(base_codec::Json::Obj(th_entries)) => {
+              let th_map = base_codec::Json::Obj(th_entries)
+              if runtime_sid.length() > 0 {
+                match base_codec::json_get(th_map, runtime_sid) {
+                  Some(base_codec::Json::Obj(lv_entries)) => base_codec::Json::Obj(lv_entries)
+                  _ => default_live
+                }
+              } else {
+                default_live
+              }
+            }
+            _ => match base_codec::json_get(fj, "live") {
+              Some(base_codec::Json::Obj(lv_entries)) => base_codec::Json::Obj(lv_entries)
+              _ => default_live
+            }
+          }
+          None => default_live
+        }
+        let host_j = base_codec::json_obj([
+          ("runner", base_codec::json_str(rm.runner_id)),
+          ("signature", base_codec::json_str("")),
+          ("nextId", base_codec::json_int(1)),
+          ("ready", base_codec::json_bool(true)),
+          ("key", base_codec::json_str(rm.profile_id)),
+        ])
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("codex")),
+          ("threadId", base_codec::json_str(runtime_sid)),
+          ("profile", base_codec::json_str(rm.profile_id)),
+          ("busy", base_codec::json_bool(has_turn)),
+          ("turnId", turn_id_j),
+          ("live", live_j),
+          ("host", host_j),
+        ])
+      } else {
+        let turn_j = match frozen_opt {
+          Some(fj) => match base_codec::json_get(fj, "turn") {
+            Some(base_codec::Json::Obj(entries)) => base_codec::Json::Obj(entries)
+            _ => base_codec::json_obj([
+              ("busy", base_codec::json_bool(has_turn)),
+              ("aborting", base_codec::json_bool(false)),
+              ("authFailure", base_codec::json_null()),
+            ])
+          }
+          None => base_codec::json_obj([
+            ("busy", base_codec::json_bool(has_turn)),
+            ("aborting", base_codec::json_bool(false)),
+            ("authFailure", base_codec::json_null()),
+          ])
+        }
+        let live_j = match frozen_opt {
+          Some(fj) => match base_codec::json_get(fj, "live") {
+            Some(lv) => lv
+            None => base_codec::json_null()
+          }
+          None => base_codec::json_null()
+        }
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str(rm.runtime)),
+          ("id", base_codec::json_str(runtime_sid)),
+          ("runner", base_codec::json_str(rm.runner_id)),
+          ("turn", turn_j),
+          ("live", live_j),
+        ])
+      }
+    }
+    _ => base_codec::json_null()
+  }
+  match snap_j {
+    base_codec::Json::Obj(entries) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut replaced = false
+      for i in 0..<entries.length() {
+        let (k, v) = entries[i]
+        if k == "agent" {
+          out.push(("agent", driver_agent))
+          replaced = true
+        } else {
+          out.push((k, v))
+        }
+      }
+      if !replaced {
+        out.push(("agent", driver_agent))
+      }
+      base_codec::json_obj(out)
+    }
+    _ => snap_j
+  }
+}
+
+/// Remove a runner registration ONLY if the stored instance `proc_n` matches (prevents a late-exiting
+/// old runner from deleting a newer successor runner's registration!).
+pub fn remove_runner_if_proc_n_matches(
+  reg : Map[String, RegisteredRunnerMeta],
+  actor_key : String,
+  proc_n : Int,
+) -> Bool {
+  match reg.get(actor_key) {
+    Some(meta) if meta.proc_n == proc_n => {
+      let _ = reg.remove(actor_key)
+      true
+    }
+    _ => false
+  }
+}
+
+fn words_with_said(words : String, said : String) -> String {
+  let raw = said.trim().replace("```", "ʼʼʼ")
+  if raw.length() == 0 {
+    words
+  } else {
+    words + "\n\n```\n" + raw + "\n```"
+  }
+}
+
+fn words_first_line(said : String) -> String {
+  let trimmed = said.trim()
+  let mut nl = -1
+  let b = trimmed.to_bytes()
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) == 10 {
+      nl = i
+      break
+    }
+  }
+  let line = if nl >= 0 { station_connects::str_slice(trimmed, 0, nl).trim() } else { trimmed }
+  if line.length() > 200 {
+    station_connects::str_slice(line, 0, 199).trim() + "…"
+  } else {
+    line
+  }
+}
+
+fn words_find_sub(hay : String, needle : String) -> Option[Int] {
+  let hb = hay.to_bytes()
+  let nb = needle.to_bytes()
+  if nb.length() == 0 {
+    return Some(0)
+  }
+  if nb.length() > hb.length() {
+    return None
+  }
+  let limit = hb.length() - nb.length()
+  for i in 0..<(limit + 1) {
+    let mut matched = true
+    for j in 0..<nb.length() {
+      if hb[i + j] != nb[j] {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      return Some(i)
+    }
+  }
+  None
+}
+
+fn words_failure_of(msg : String) -> String {
+  station_drivers::failure_reason_to_str(
+    station_drivers::failure_of(msg, station_drivers::FailureWords::empty()),
+  )
+}
+
+fn words_failure_label(lang : station_ops::Lang, reason : String) -> String {
+  let mapped = if reason == "rate_limit" {
+    "rateLimit"
+  } else if reason == "model_unsupported" {
+    "model"
+  } else {
+    reason
+  }
+  station_ops::tr(lang, "station.failure." + mapped)
+}
+
+fn is_ascii_word_byte(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_model_limit_char(c : Int) -> Bool {
+  is_ascii_word_byte(c) || c == 46 || c == 45 || c == 32
+}
+
+/// Exclude account-level limits (`/\b(?:usage|session|weekly|daily|monthly|spend|rate|\d+[- ]hour)\b/i`),
+/// matching `station/src/agents/runtime.ts:232`.
+fn is_account_level_limit_name(name : String) -> Bool {
+  let lo = station_common::ascii_lower(name)
+  let b = lo.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    if !is_ascii_word_byte(b[i].to_int() & 0xFF) {
+      i = i + 1
+      continue
+    }
+    let start = i
+    while i < n && is_ascii_word_byte(b[i].to_int() & 0xFF) {
+      i = i + 1
+    }
+    let tok = station_connects::str_slice(lo, start, i)
+    if tok == "usage" || tok == "session" || tok == "weekly" || tok == "daily" || tok == "monthly" || tok == "spend" || tok == "rate" {
+      return true
+    }
+    // Match `\d+[- ]hour`
+    let mut all_digits = tok.length() > 0
+    for di in start..<i {
+      let dc = b[di].to_int() & 0xFF
+      if dc < 48 || dc > 57 {
+        all_digits = false
+        break
+      }
+    }
+    if all_digits && i + 5 <= n {
+      let sep = b[i].to_int() & 0xFF
+      if (sep == 45 || sep == 32) && station_connects::str_slice(lo, i + 1, i + 5) == "hour" {
+        let after = i + 5
+        if after == n || !is_ascii_word_byte(b[after].to_int() & 0xFF) {
+          return true
+        }
+      }
+    }
+  }
+  false
+}
+
+/// 1:1 port of `station/src/agents/runtime.ts:228-232`:
+/// `/\b(?:reached|hit) your ([\w.\- ]+?) limit\b/i`, excluding `ACCOUNT_LIMIT`.
+pub fn words_model_limit_of(msg : String) -> Option[String] {
+  let lo = station_common::ascii_lower(msg)
+  let lb = lo.to_bytes()
+  let n = lb.length()
+  let prefixes = ["reached your ", "hit your "]
+  for pi in 0..<prefixes.length() {
+    let pfx = prefixes[pi]
+    let plen = pfx.length()
+    let mut pos = 0
+    while pos + plen <= n {
+      let sub = station_connects::str_slice(lo, pos, n)
+      match words_find_sub(sub, pfx) {
+        None => break
+        Some(rel) => {
+          let idx = pos + rel
+          let left_ok = idx == 0 || !is_ascii_word_byte(lb[idx - 1].to_int() & 0xFF)
+          if left_ok {
+            let cap_start = idx + plen
+            let mut cur = cap_start
+            while cur < n && is_model_limit_char(lb[cur].to_int() & 0xFF) {
+              // Check for non-greedy ` limit\b` starting at `cur`
+              if cur > cap_start && cur + 6 <= n && station_connects::str_slice(lo, cur, cur + 6) == " limit" {
+                let after = cur + 6
+                if after == n || !is_ascii_word_byte(lb[after].to_int() & 0xFF) {
+                  let candidate = station_connects::str_slice(msg, cap_start, cur).trim()
+                  if candidate.length() > 0 && !is_account_level_limit_name(candidate) {
+                    return Some(candidate)
+                  }
+                  break
+                }
+              }
+              cur = cur + 1
+            }
+          }
+          pos = idx + 1
+        }
+      }
+    }
+  }
+  None
+}
+
+fn words_runtime_label(rt : String) -> String {
+  match station_drivers::runtime_kind_from_str(rt) {
+    Some(k) => station_drivers::runtime_label(k)
+    None => rt
+  }
+}
+
+/// Query persisted per-person/session progress reminder preferences from `progress_prefs`
+/// (1:1 with `station/src/store/store.ts:1497-1514` `progressOf`).
+pub fn query_session_progress_prefs(
+  sdb : station_store::Store,
+  session_key : String,
+  home_ws : String,
+) -> (Int, String) {
+  let def_min = 15
+  let def_str = "remind"
+  let row = match sdb.get_session(session_key) {
+    Ok(Some(r)) => r
+    _ => return (def_min, def_str)
+  }
+  let ws = match row.ws {
+    Some(w) if w.length() > 0 => w
+    _ => home_ws
+  }
+  let mut json_opt : Option[String] = None
+  let mut creator_sub : Option[String] = None
+  let mut creator_email_lower = ""
+  match sdb.db.first(
+    "SELECT sub, email_lower FROM session_creators WHERE session_key = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(cr)) => {
+      match cr.get("sub") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => creator_sub = Some(s)
+        _ => ()
+      }
+      match cr.get("email_lower") {
+        Some(base_codec::Json::Str(e)) if e.length() > 0 => creator_email_lower = e
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  match creator_sub {
+    Some(sub) => {
+      match sdb.db.first(
+        "SELECT json FROM progress_prefs WHERE ws = ?1 AND sub = ?2 LIMIT 1",
+        [base_codec::json_str(ws), base_codec::json_str(sub)],
+      ) {
+        Ok(Some(pr)) => match pr.get("json") {
+          Some(base_codec::Json::Str(j)) => json_opt = Some(j)
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    None => {
+      let of_email = if creator_email_lower.length() > 0 {
+        creator_email_lower
+      } else {
+        match row.created_by {
+          Some(cb) => station_common::ascii_lower(cb.trim())
+          None => ""
+        }
+      }
+      if of_email.length() > 0 {
+        match sdb.db.all(
+          "SELECT json FROM progress_prefs WHERE ws = ?1 AND email = ?2 LIMIT 2",
+          [base_codec::json_str(ws), base_codec::json_str(of_email)],
+        ) {
+          Ok(found) if found.length() == 1 => match found[0].get("json") {
+            Some(base_codec::Json::Str(j)) => json_opt = Some(j)
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  match json_opt {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let mins_raw = sh_json_int(j, "minutes", def_min)
+        let mins = if mins_raw < 5 { 5 } else if mins_raw > 1440 { 1440 } else { mins_raw }
+        let strength_raw = sh_json_str(j, "strength", def_str)
+        let strength = if strength_raw == "require" { "require" } else { "remind" }
+        (mins, strength)
+      }
+      _ => (def_min, def_str)
+    }
+    None => (def_min, def_str)
+  }
+}
+
+/// 1:1 port of `station/src/sessions/mb-actor.ts:1272-1297` (`#words`), covering all 27 operations,
+/// exact return types (`String` / `Bool` / `Array` / `Object` / `Null`), i18n, and unknown-key error.
+pub fn eval_node_words(
+  name : String,
+  args : Array[base_codec::Json],
+  lang : station_ops::Lang,
+  progress_minutes : Int,
+  progress_strength : String,
+) -> Result[base_codec::Json, String] {
+  if name == "GO_ON_AFTER_AUTH" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_AUTH))
+  }
+  if name == "GO_ON_AFTER_CODEX_UPDATE" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_CODEX_UPDATE))
+  }
+  if name == "GO_ON_AFTER_FAILED" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_FAILED))
+  }
+  if name == "GO_ON_AFTER_CONTINUE" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_CONTINUE))
+  }
+  if name == "GO_ON_AFTER_OVERLOADED" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_OVERLOADED))
+  }
+  if name == "GO_ON_AFTER_UNANSWERED" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_UNANSWERED))
+  }
+  if name == "GO_ON_AFTER_REFILL" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_REFILL))
+  }
+  if name == "GO_ON_AFTER_SPENT" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_SPENT))
+  }
+  if name == "NUDGE" {
+    return Ok(base_codec::json_str(station_drivers::NUDGE))
+  }
+  if name == "RESUME_AFTER_RESTART" {
+    return Ok(base_codec::json_str(station_drivers::RESUME_AFTER_RESTART))
+  }
+  if name == "TOOLS_LOST" {
+    return Ok(base_codec::json_str(station_drivers::TOOLS_LOST))
+  }
+  if name == "BACKGROUND_STOPPED_WAITING" {
+    return Ok(base_codec::json_str(station_drivers::BACKGROUND_STOPPED_WAITING))
+  }
+  if name == "nameUntitled" {
+    let to = sh_arg_str(args, 0)
+    return Ok(
+      base_codec::json_str(
+        "The chat " + to + " still has no title, and nobody is at work in it now. Give it one: chat_post with only to \"" + to + "\" and title, a few words on what it is about in the language its people use. Post nothing else, then record again the state you just ended with (chat_state, with the same done or need).",
+      ),
+    )
+  }
+  if name == "waitOver" {
+    let secs = sh_arg_int(args, 0, 0)
+    return Ok(
+      base_codec::json_str(
+        "You said you were waiting on work you started (" + secs.to_string() + " seconds), and nothing has brought you back yet. Check on it now.\n- If it is done: pick up its results and carry on. If nothing was watching it (you would have been told when it ended), start a watch the next time instead of waiting on a guessed duration.\n- If it is still running: make sure something will tell you when it ends or fails (a background command or agent, a job with watch, a loop polling CI that exits on the first failure), do whatever else you can meanwhile, and only then end the turn waiting again. If it truly cannot be watched, wait the shortest it could still take.\n- If it has stopped or is stuck: say so in the thread, and fix or restart it if you can.",
+      ),
+    )
+  }
+  if name == "silentProgress" {
+    let silent_ms = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Num(n, _) => n.to_int64()
+        _ => 0L
+      }
+    } else {
+      0L
+    }
+    let reminded_opt : Option[Int64] = if args.length() > 1 {
+      match args[1] {
+        base_codec::Json::Num(n, _) => Some(n.to_int64())
+        _ => None
+      }
+    } else {
+      None
+    }
+    let least = 5L * 60000L
+    let eff_min = if progress_minutes < 5 { 5 } else { progress_minutes }
+    let every = eff_min.to_int64() * 60000L
+    if silent_ms < least || silent_ms < every {
+      return Ok(base_codec::json_null())
+    }
+    match reminded_opt {
+      Some(r) if r < least || r < every => return Ok(base_codec::json_null())
+      _ => ()
+    }
+    let mins = (silent_ms / 60000L).to_string()
+    let txt = if progress_strength == "require" {
+      "You have not posted in the chat for " + mins + " minutes. Before you wait again or start another step, post a brief progress update with chat_post."
+    } else {
+      "You have not posted in the chat for " + mins + " minutes. If there is progress people would want to know, post a brief update with chat_post; if there is nothing new to say, go on without posting."
+    }
+    return Ok(base_codec::json_str(txt))
+  }
+  if name == "shownLimitOf" {
+    let detail_opt : Option[String] = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Str(s) => Some(s)
+        _ => None
+      }
+    } else {
+      None
+    }
+    match detail_opt {
+      Some(detail) if detail.starts_with("limit:") => {
+        let rest = station_connects::str_slice(detail, 6, detail.length())
+        let mname = match words_find_sub(rest, ": ") {
+          Some(idx) => station_connects::str_slice(rest, 0, idx)
+          None => rest
+        }
+        let model_j = if mname.length() == 0 { base_codec::json_null() } else { base_codec::json_str(mname) }
+        return Ok(base_codec::json_obj([("model", model_j)]))
+      }
+      _ => return Ok(base_codec::json_null())
+    }
+  }
+  if name == "runtimeLabel" {
+    return Ok(base_codec::json_str(words_runtime_label(sh_arg_str(args, 0))))
+  }
+  if name == "compactFailed" {
+    let (is_said, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (
+          sh_json_str(args[0], "name") == "Said" || sh_json_bool(args[0], "said"),
+          sh_json_str(args[0], "message"),
+        )
+        base_codec::Json::Str(s) => (false, s)
+        _ => (false, "")
+      }
+    } else {
+      (false, "")
+    }
+    let why = if is_said { msg } else { words_failure_label(lang, words_failure_of(msg)) }
+    return Ok(base_codec::json_str(station_ops::tr(lang, "station.notice.compactFailed", [("why", why)])))
+  }
+  if name == "cannotStartWords" {
+    let (is_said, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (
+          sh_json_str(args[0], "name") == "Said" || sh_json_bool(args[0], "said"),
+          sh_json_str(args[0], "message"),
+        )
+        base_codec::Json::Str(s) => (false, s)
+        _ => (false, "")
+      }
+    } else {
+      (false, "")
+    }
+    if is_said {
+      return Ok(base_codec::json_str(station_ops::tr(lang, "station.notice.cannotStartWhy", [("why", msg)])))
+    }
+    let reason = words_failure_of(msg)
+    let words = if reason == "auth" || reason == "refused" || reason == "blocked" || reason == "network" {
+      station_ops::tr(lang, "station.notice.cannotStartWhy", [("why", words_failure_label(lang, reason))])
+    } else {
+      station_ops::tr(lang, "station.notice.cannotStart")
+    }
+    return Ok(base_codec::json_str(words_with_said(words, msg)))
+  }
+  if name == "compactFailedNotice" {
+    let (reason, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (sh_json_str(args[0], "reason", "other"), sh_json_str(args[0], "message"))
+        _ => ("other", "")
+      }
+    } else {
+      ("other", "")
+    }
+    let why = if station_common::ascii_lower(msg).contains("not enough messages") {
+      station_ops::tr(lang, "station.context.tooShort")
+    } else {
+      words_failure_label(lang, reason)
+    }
+    let head = station_ops::tr(lang, "station.notice.compactFailed", [("why", why)])
+    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, msg)))
+  }
+  if name == "failureNotice" {
+    let (kind, reason, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (
+          sh_json_str(args[0], "kind"),
+          sh_json_str(args[0], "reason", "other"),
+          sh_json_str(args[0], "message"),
+        )
+        _ => ("", "other", "")
+      }
+    } else {
+      ("", "other", "")
+    }
+    if kind != "failed" {
+      return Ok(base_codec::json_str(""))
+    }
+    if reason == "rate_limit" {
+      match words_model_limit_of(msg) {
+        Some(m) => {
+          let head = station_ops::tr(lang, "station.notice.modelLimit", [("model", m)])
+          return Ok(base_codec::json_str("⚠️ " + words_with_said(head, msg)))
+        }
+        None => ()
+      }
+    }
+    let key = if reason == "rate_limit" {
+      "rateLimit"
+    } else if reason == "other" {
+      "failed"
+    } else if reason == "model_unsupported" {
+      "model"
+    } else {
+      reason
+    }
+    let why = if reason == "model" || reason == "model_unsupported" || reason == "other" {
+      words_first_line(msg)
+    } else {
+      ""
+    }
+    let head = if why.length() == 0 {
+      station_ops::tr(lang, "station.notice." + key)
+    } else {
+      station_ops::tr(lang, "station.notice." + key + "Why", [("why", why)])
+    }
+    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, msg)))
+  }
+  if name == "limitShownNotice" {
+    let model_opt : Option[String] = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Str(s) if s.length() > 0 => Some(s)
+        _ => None
+      }
+    } else {
+      None
+    }
+    let said = sh_arg_str(args, 1)
+    let head = match model_opt {
+      None => station_ops::tr(lang, "station.notice.limitShownAccount")
+      Some(m) => station_ops::tr(lang, "station.notice.limitShown", [("model", m)])
+    }
+    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, said)))
+  }
+  if name == "codexStillOld" {
+    let said = sh_arg_str(args, 0)
+    let head = station_ops::tr(lang, "station.notice.codexStillOld")
+    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, said)))
+  }
+  if name == "codexTooOld" {
+    let lo = station_common::ascii_lower(sh_arg_str(args, 0))
+    let too_old = lo.contains("model requires a newer version of codex.") &&
+    lo.contains("please upgrade to the latest app or cli and try again.")
+    return Ok(base_codec::json_bool(too_old))
+  }
+  if name == "modelLimitOf" {
+    match words_model_limit_of(sh_arg_str(args, 0)) {
+      Some(m) => return Ok(base_codec::json_str(m))
+      None => return Ok(base_codec::json_null())
+    }
+  }
+  if name == "spentBefore" {
+    return Ok(
+      base_codec::json_arr([
+        base_codec::json_str("⚠️ 已达到额度或速率限制"),
+        base_codec::json_str("⚠️ Hit a usage or rate limit"),
+      ]),
+    )
+  }
+  if name == "quoted" {
+    let raw = sh_arg_str(args, 0)
+    let capped = if raw.length() > 4000 { station_connects::str_slice(raw, 0, 4000) } else { raw }
+    let sb = StringBuilder::new()
+    sb.write_string("> ")
+    let b = capped.to_bytes()
+    for i in 0..<b.length() {
+      let c = b[i].to_int() & 0xFF
+      sb.write_byte(b[i])
+      if c == 10 {
+        sb.write_string("> ")
+      }
+    }
+    return Ok(base_codec::json_str(sb.to_string()))
+  }
+  Err("no words named " + name)
+}
+
+/// The signal names `stillfail-runner` accepts on a `signal` frame (`station/native/runner/src/main.rs`): any other
+/// name (`"SIGTERM"`) is refused there and nothing is delivered.
+pub let RUNNER_SIGNAL_TERM : String = "TERM"
+pub let RUNNER_SIGNAL_KILL : String = "KILL"
+pub let RUNNER_SIGNAL_INT : String = "INT"
+
+/// What stopping a hosted (non-shared) runner's running turn does, 1:1 with Node (`own-process.ts` `abort`,
+/// `codex.ts` `abort`). A stop never ends a resident runner by itself: the runtime is asked its own way, and only
+/// a turn that has not ended within `STOP_GRACE_MS`, or a second stop while the first is still asked, ends the
+/// process (`TERM`, then `KILL` after `KILL_GRACE_MS`).
+pub enum RunnerAbortPlan {
+  /// Codex app-server: `turn/interrupt` only; its process serves every thread of the profile and is never signalled.
+  InterruptOnly
+  /// First stop: the runtime's own cancel (`INT` only for a runtime with no protocol cancel), then the grace.
+  CancelAndArm(Bool)
+  /// Asked to stop again while the first stop still holds a running turn: end the process now.
+  EndProcess
+}
+
+pub fn plan_runner_abort(is_codex : Bool, stop_asked : Bool, turn_running : Bool, has_cancel_line : Bool) -> RunnerAbortPlan {
+  if is_codex {
+    return RunnerAbortPlan::InterruptOnly
+  }
+  if stop_asked && turn_running {
+    return RunnerAbortPlan::EndProcess
+  }
+  RunnerAbortPlan::CancelAndArm(!has_cancel_line)
+}
+
+/// Whether a shared Codex host has nothing left on it: no handle mounted, no thread, no thread open in flight — the
+/// condition on which `dispose` of its last handle stops it.
+pub fn codex_host_is_idle(host : CodexSharedHost) -> Bool {
+  host.mounted_generations.length() == 0 && host.threads.length() == 0 && host.pending_thread_opens.length() == 0
+}
+
+/// Pure abort outcome helper: `Err` when neither the cancel write nor a signal went out; otherwise `is_busy` as it
+/// was. A stop never clears the turn's busy (`own-process.ts` `abort` keeps it until the turn or process ends), so a
+/// second stop still reaches the session (the worker drops a stop for an agent that is not busy).
+pub fn apply_abort_result(
+  is_busy : Bool,
+  ab_ok : Bool,
+  write_ok : Bool,
+  sig_ok : Bool,
+) -> Result[Bool, String] {
+  if !ab_ok && !write_ok && !sig_ok {
+    return Err("agents.abort failed on all channels")
+  }
+  if !write_ok && !sig_ok {
+    return Err("agents.abort failed to signal or write cancel")
+  }
+  Ok(is_busy)
+}
+
+/// Verify downloaded byte length against `task.files` declared size (`< 0` means unspecified).
+pub fn check_bring_back_declared_size(actual_len : Int64, declared_size : Int64) -> Bool {
+  declared_size < 0L || actual_len == declared_size
+}
+
+/// Active thread metadata for `node.notice` (strictly `left_at IS NULL`, with real `connect_id`).
+pub struct NoticeTarget {
+  pub tid : Int64
+  pub surface : String
+  pub channel : String
+  pub thread_ts : String
+  pub connect_id : String
+}

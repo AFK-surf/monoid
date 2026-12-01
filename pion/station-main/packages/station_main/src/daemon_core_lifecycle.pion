@@ -141,14 +141,6 @@ pub fn classify_mesh_watch_file(kind : station_sys::FsChangeKind, name : String)
   }
 }
 
-/// Decide whether a `<data>/mesh` filesystem watch event should trigger any reload.
-pub fn should_reload_mesh_file(kind : station_sys::FsChangeKind, name : String) -> Bool {
-  match classify_mesh_watch_file(kind, name) {
-    MeshWatchReload::Ignore => false
-    _ => true
-  }
-}
-
 /// Generation-isolated presence WebSocket lifecycle guard:
 /// - Prevents stale `CLIENT_TOK_WS_NEXT` events from a replaced socket from clearing or closing the live socket.
 /// - Prevents concurrent in-flight `ws.open` calls when `cloud.json` reloads mid-connect by marking the

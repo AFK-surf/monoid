@@ -1152,14 +1152,7 @@ pub fn pi_register_remote_login(
   }
 }
 
-fn handle_login_peer_rpc(
-  st : WholeRuntimeState,
-  peer : String,
-  ws : String,
-  method : String,
-  req : base_codec::Json,
-  now_ms : Int64,
-) -> Option[Result[base_codec::Json, String]] {
+fn handle_login_peer_rpc(ctx : DaemonCtx, st : WholeRuntimeState, peer : String, ws : String, method : String, req : base_codec::Json, now_ms : Int64) -> Option[Result[base_codec::Json, String]] {
   if method == "login.told" {
     let session = pi_str(req, "session")
     let text = match base_codec::json_get(req, "text") {
@@ -1239,8 +1232,8 @@ fn handle_login_peer_rpc(
     if ended {
       st.peer_inbound.remote_logins.remove(rl_key)
     }
-    let actor = st.core.agents.hub.ensure_actor(session, srow.runtime)
-    let _ = actor.submit_input(text, handed=[])
+    let _ = srow.runtime
+    st.sessions_host.notify_session(ctx, st, session, text, fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () })
     return Some(Ok(base_codec::json_obj([])))
   }
   if method == "login.call" {
@@ -1492,7 +1485,7 @@ pub fn handle_daemon_peer_sessions_rpc(
 
   // 4. `login.*`
   if method.starts_with("login.") {
-    match handle_login_peer_rpc(st, peer, ws, method, req, now_w) {
+    match handle_login_peer_rpc(ctx, st, peer, ws, method, req, now_w) {
       Some(Ok(ans)) => pi_reply_ok(ctx, sid, ans, None, v2_bytes, is_front)
       Some(Err(msg)) => pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
       None => pi_reply_err(ctx, sid, "unknown method " + method, v2_bytes, is_front)

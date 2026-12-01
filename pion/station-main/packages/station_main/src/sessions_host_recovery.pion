@@ -1,0 +1,956 @@
+// Cold recovery, ready sweep, pending delivery kicks, and handover initiation/unwind.
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "sql_db"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+
+fn build_cold_recovery_snapshot(
+  sdb : station_store::Store,
+  skey : String,
+  runtime : String,
+  turn_row : Map[String, base_codec::Json],
+  dr : station_drivers::RunnerInfo,
+  profile_id : String,
+  rsid : String,
+) -> base_codec::Json {
+  let _ = sdb
+  let turn_id = match turn_row.get("id") {
+    Some(v) => v
+    None => base_codec::json_null()
+  }
+  let started_at = match turn_row.get("started_at") {
+    Some(v) => v
+    None => base_codec::json_int64(host_shim::wall_ms())
+  }
+  let kind = match turn_row.get("kind") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => "turn"
+  }
+  let detail = match turn_row.get("detail") {
+    Some(v) => v
+    None => base_codec::json_null()
+  }
+  let thread_j = match turn_row.get("thread") {
+    Some(v) => v
+    None => base_codec::json_null()
+  }
+  let turn_obj = base_codec::json_obj([
+    ("id", turn_id),
+    ("startedAt", started_at),
+    ("kind", base_codec::json_str(kind)),
+    ("detail", detail),
+    ("thread", thread_j),
+  ])
+  let agent_obj = if runtime == "codex" {
+    base_codec::json_obj([
+      ("runtime", base_codec::json_str("codex")),
+      ("threadId", base_codec::json_str(rsid)),
+      ("profile", base_codec::json_str(profile_id)),
+      ("busy", base_codec::json_bool(true)),
+      ("turnId", turn_id),
+      ("live", base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])),
+      (
+        "host",
+        base_codec::json_obj([
+          ("runner", base_codec::json_str(dr.id)),
+          ("signature", base_codec::json_str("")),
+          ("nextId", base_codec::json_int(1)),
+          ("ready", base_codec::json_bool(true)),
+          ("key", base_codec::json_str(profile_id)),
+        ]),
+      ),
+    ])
+  } else {
+    base_codec::json_obj([
+      ("runtime", base_codec::json_str(runtime)),
+      ("id", base_codec::json_str(rsid)),
+      ("runner", base_codec::json_str(dr.id)),
+      (
+        "turn",
+        base_codec::json_obj([
+          ("busy", base_codec::json_bool(true)),
+          ("aborting", base_codec::json_bool(false)),
+          ("authFailure", base_codec::json_null()),
+        ]),
+      ),
+      ("live", base_codec::json_null()),
+    ])
+  }
+  base_codec::json_obj([
+    ("key", base_codec::json_str(skey)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("turn", turn_obj),
+    ("agent", agent_obj),
+  ])
+}
+
+/// Transition into `SessionsHostPhase::Ready` ONLY after full paginated crash-recovery reconciliation,
+/// real worker `actor_adopt` / `actor_cut_off_by_restart` ACKs, and orphan compaction DB writes succeed!
+/// Whether a `node.open` is refused before it touches any runner: while a handover freezes or the station stops.
+pub fn WholeSessionsHostBridge::open_refused(self : WholeSessionsHostBridge) -> Option[String] {
+  if self.handover_freezing || self.shutting_down {
+    Some("handover in progress; refusing new open")
+  } else {
+    None
+  }
+}
+
+/// The one two-phase recovery barrier cold recovery and hot takeover share for a session taken up with a runner:
+/// - waits for the worker's `attached` on `proc_opt` (a shared Codex host's one connection serves every thread on
+///   it; `None` when nothing was attached or nothing runs that needs it), then adopts the actor with `adopt`;
+/// - a socket that fails (`closed` / `exit`) or an adopt that fails degrades ONLY this session (`cutOffByRestart`)
+///   and only then reports, so a caller counting toward `Ready` never counts a session still waiting on either side.
+/// `on_finished`: `Ok(true)` adopted, `Ok(false)` degraded cleanly, `Err` the degrade itself failed.
+fn WholeSessionsHostBridge::recover_session_with_barrier(
+  self : WholeSessionsHostBridge,
+  b : station_sessions_host::SessionsHostBundle,
+  actor : station_sessions_host::ActorShell,
+  skey : String,
+  proc_opt : Option[station_sessions_host::HostedProcess],
+  adopt : ((Result[Unit, String]) -> Unit) -> Unit,
+  log : (String) -> Unit,
+  on_finished : (Result[Bool, String]) -> Unit,
+) -> SessionRecoverySlot {
+  let slot = SessionRecoverySlot::new(skey)
+  let finish = fn() -> Unit {
+    match slot.failure() {
+      None => on_finished(Ok(true))
+      Some(why) => {
+        log("[sessions-host] recovery of " + skey + " failed (" + why + "); degrading this session alone to cutOffByRestart")
+        self.release_unconfirmed_runner(b, skey)
+        let _ = b.actors.actor_cut_off_by_restart(actor, fn(cr : Result[base_codec::Json, String]) -> Unit {
+          match cr {
+            Ok(_) => on_finished(Ok(false))
+            Err(e) => on_finished(Err(why + "; cutOffByRestart failed: " + e))
+          }
+        })
+      }
+    }
+  }
+  let run_adopt = fn() -> Unit {
+    adopt(fn(res : Result[Unit, String]) -> Unit {
+      if slot.mark_actor(res) {
+        finish()
+      }
+    })
+  }
+  match proc_opt {
+    Some(p) => p.when_attached(fn(ares : Result[Unit, String]) -> Unit {
+      match ares {
+        Ok(_) => {
+          let _ = slot.mark_attach(Ok(()))
+          run_adopt()
+        }
+        Err(e) => {
+          let _ = slot.mark_attach(Err(e))
+          // (not adopted: a session whose runner never connected is cut off as one without a runner)
+          if slot.mark_actor(Err("not adopted")) {
+            finish()
+          }
+        }
+      }
+    })
+    None => {
+      let _ = slot.mark_attach(Ok(()))
+      run_adopt()
+    }
+  }
+  slot
+}
+
+/// A recovering session whose runner never connected: what was mounted for it is let go of so nothing stays routed
+/// to it (its Codex thread dropped from the shared host, or its own runner record forgotten).
+fn WholeSessionsHostBridge::release_unconfirmed_runner(
+  self : WholeSessionsHostBridge,
+  b : station_sessions_host::SessionsHostBundle,
+  skey : String,
+) -> Unit {
+  match self.lookup_codex_host_and_thread(skey) {
+    Some((host, entry)) => {
+      let tid = entry.thread_id
+      let _ = host.forget_thread(tid)
+      self.release_codex_open_generation(skey, entry.generation)
+      let _ = self.codex_actor_host.remove(skey)
+      let _ = host.reckon(host.read_to)
+      if tid.length() > 0 {
+        let _ = b.agents.post_keep(host.proc_n, host.keep)
+        let _ = b.agents.post_codex_drop(host.proc_n, tid)
+      }
+    }
+    None => {
+      let _ = self.registered_runners.remove(skey)
+    }
+  }
+}
+
+fn WholeSessionsHostBridge::enter_ready_and_sweep(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Unit {
+  let (b, sdb) = match (self.bundle, st.core.store.require_open()) {
+    (Some(bundle), Ok(store_db)) => (bundle, store_db)
+    (_, Err(e)) => {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.fail_and_stop("[sessions-host] crash recovery failed: store not open: " + e)
+      return
+    }
+    (None, _) => {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.fail_and_stop("[sessions-host] crash recovery failed: sessions bundle missing")
+      return
+    }
+  }
+  let open_turn_list = match query_all_open_turn_sessions(sdb.db) {
+    Ok(r) => r
+    Err(e) => {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.fail_and_stop("[sessions-host] crash recovery open-turns query failed: " + e)
+      return
+    }
+  }
+  let running_list = match query_all_running_sessions(sdb.db) {
+    Ok(r) => r
+    Err(e) => {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.fail_and_stop("[sessions-host] crash recovery running-sessions query failed: " + e)
+      return
+    }
+  }
+  let disk_runners = if open_turn_list.length() > 0 {
+    discover_live_runners(ctx.ops_fs, self.data_dir, self.sep)
+  } else {
+    []
+  }
+  let live_cfg = ctx.cfg_raw
+  let open_turn_keys : Map[String, Bool] = Map::new()
+  let recovery_state : Array[Int] = [0, 0] // [pending_count, failed_count]
+  let loop_done : Array[Bool] = [false]
+  let ready_emitted : Array[Bool] = [false]
+  let finalize_ready = fn() -> Unit {
+    // Idempotence guard (Opus P2-2): never emit Ready before the sweep loop finishes, and NEVER emit Ready twice!
+    if !loop_done[0] || ready_emitted[0] || recovery_state[0] > 0 {
+      return
+    }
+    ready_emitted[0] = true
+    self.phase = SessionsHostPhase::Ready
+    ctx.log("[sessions-host] started in-process sessions host")
+    let _ = self.kick_all_pending_deliveries(ctx, st)
+  }
+  let on_recovery_ack = fn(skey : String, op_label : String, res : Result[base_codec::Json, String]) -> Unit {
+    recovery_state[0] = recovery_state[0] - 1
+    match res {
+      Ok(_) => ()
+      Err(e) => {
+        // Single-session fault isolation (Opus P2-1): log and continue — NEVER crash-loop the whole station!
+        recovery_state[1] = recovery_state[1] + 1
+        ctx.log("[sessions-host] crash recovery " + op_label + " failed for " + skey + " (isolated): " + e)
+        self.quarantine_session(skey, "crash recovery " + op_label + " failed: " + e)
+      }
+    }
+    finalize_ready()
+  }
+  for i in 0..<open_turn_list.length() {
+    let skey = open_turn_list[i]
+    open_turn_keys.set(skey, true)
+    let row_opt = match sdb.get_session(skey) {
+      Ok(r) => r
+      Err(e) => {
+        // Distinguish SQLite read errors from missing rows: NEVER fall through to cut-off on DB error!
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("[sessions-host] crash recovery get_session failed for " + skey + ": " + e.message)
+        return
+      }
+    }
+    // Always read SQLite's actual open `turn.id` FIRST before deciding whether an in-memory actor can skip recovery!
+    let latest_turn_opt = match sdb.db.all(
+      "SELECT id, started_at, kind, detail, thread FROM turns WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+      [base_codec::json_str(skey)],
+    ) {
+      Ok(rows) if rows.length() > 0 => Some(rows[0])
+      Ok(_) => None
+      Err(e) => {
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("[sessions-host] crash recovery latest turn query failed for " + skey + ": " + e.message)
+        return
+      }
+    }
+    let db_turn_id = match latest_turn_opt {
+      Some(trow) => match trow.get("id") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      None => ""
+    }
+    let actor_turn_id_opt = match self.actors_by_key.get(skey) {
+      Some(existing_actor) => existing_actor.current_turn_id()
+      None => None
+    }
+    let has_confirmed_runner = self.has_live_attached_runner(skey)
+    if should_skip_open_turn_sweep(actor_turn_id_opt, db_turn_id, has_confirmed_runner) {
+      continue
+    }
+    let mut took_up = false
+    match row_opt {
+      Some(row) if row.archived_at is None => {
+        match (station_drivers::runtime_kind_from_str(row.runtime), latest_turn_opt) {
+          (Some(rt_kind), Some(turn_row)) => {
+            match resolve_launch_policy_for_session(
+              sdb,
+              ctx.ops_fs,
+              live_cfg,
+              row,
+              rt_kind,
+              st.core.config.home_workspace,
+              self.data_dir,
+              self.sep,
+            ) {
+              Ok(policy) => {
+                let rid = station_drivers::runner_id(rt_kind, skey)
+                let expected_prof_home = "/homes/" + policy.profile.id + "/"
+                let rsid = lookup_latest_runtime_session_id(sdb, skey).unwrap_or("")
+                let init_turn = base_codec::json_obj([
+                  ("busy", base_codec::json_bool(true)),
+                  ("aborting", base_codec::json_bool(false)),
+                  ("authFailure", base_codec::json_null()),
+                ])
+                // Taken up the same way every path takes up a runner: Codex through the profile's one shared host
+                // (`acquire_existing_codex_host`: a second running thread of the profile reuses the host the first
+                // one just adopted, never excluded as already claimed), others through their own verified runner.
+                // `(agent_arg, proc to confirm, runner info)`; `None` when there is nothing live to take up.
+                let taken_opt : Option[(base_codec::Json, Option[station_sessions_host::HostedProcess], station_drivers::RunnerInfo)] = if is_codex_runtime(rt_kind) {
+                  match self.acquire_existing_codex_host(
+                    policy.profile.id,
+                    "",
+                    fn() -> Array[station_drivers::RunnerInfo] { disk_runners },
+                    self.live_profile_ids(ctx, st),
+                  ) {
+                    Ok(Some(host)) => match self.ensure_actor(ctx, st, skey, row.runtime) {
+                      Some(_) => match self.mount_codex_thread_on_host(st, host, skey, rsid, init_busy=true, fresh_open=false) {
+                        Ok(aj) => Some((aj, b.agents.sessions.get(host.proc_n), codex_host_runner_info(host)))
+                        Err(e) => {
+                          ctx.log("[sessions-host] cold takeUp codex mount failed for " + skey + ": " + e.message)
+                          None
+                        }
+                      }
+                      None => None
+                    }
+                    Ok(None) => None
+                    Err(e) => {
+                      ctx.log("[sessions-host] cold takeUp codex host failed for " + skey + ": " + e.message)
+                      None
+                    }
+                  }
+                } else {
+                  match select_best_matching_runner(
+                    disk_runners,
+                    rid,
+                    "",
+                    policy.cwd,
+                    self.self_pid,
+                    self.claimed_runner_ids,
+                    expected_profile_home=expected_prof_home,
+                  ) {
+                    Some(dr) => match self.ensure_actor(ctx, st, skey, row.runtime) {
+                      Some(_) => match self.attach_hosted_runner_socket(
+                        st,
+                        skey,
+                        rt_kind,
+                        row.runtime,
+                        row.model,
+                        rsid,
+                        dr.socket,
+                        register_meta=Some((policy.profile.id, policy.cwd, dr.pid, dr.runner_pid, dr.pgid, dr.id, dr.started_at)),
+                        init_turn=init_turn,
+                        profile_home=policy.profile.home,
+                      ) {
+                        Ok(aj) => {
+                          let proc_opt = match self.registered_runners.get(skey) {
+                            Some(rm) => b.agents.sessions.get(rm.proc_n)
+                            None => None
+                          }
+                          Some((aj, proc_opt, dr))
+                        }
+                        Err(e) => {
+                          ctx.log("[sessions-host] cold takeUp attach failed for " + skey + ": " + e.message)
+                          None
+                        }
+                      }
+                      None => None
+                    }
+                    None => None
+                  }
+                }
+                match (taken_opt, self.actors_by_key.get(skey)) {
+                  (Some((agent_arg, proc_opt, dr)), Some(actor)) => {
+                    let rec_snap = build_cold_recovery_snapshot(
+                      sdb,
+                      skey,
+                      row.runtime,
+                      turn_row,
+                      dr,
+                      policy.profile.id,
+                      rsid,
+                    )
+                    let row_fields : Array[(String, base_codec::Json)] = [
+                      ("key", base_codec::json_str(skey)),
+                      ("runtime", base_codec::json_str(row.runtime)),
+                      ("model", match row.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }),
+                      ("effort", match row.effort { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+                    ]
+                    recovery_state[0] = recovery_state[0] + 1
+                    // Two-phase barrier shared with hot takeover: the socket's `attached` AND the actor's adopt
+                    // before this session counts toward `Ready`; a failure degrades it alone first.
+                    let _ = self.recover_session_with_barrier(
+                      b,
+                      actor,
+                      skey,
+                      proc_opt,
+                      fn(on_adopted : (Result[Unit, String]) -> Unit) -> Unit {
+                        let _ = b.actors.actor_adopt(
+                          actor,
+                          rec_snap,
+                          agent_arg,
+                          policy.profile.id,
+                          base_codec::json_obj(row_fields),
+                          fn(res : Result[base_codec::Json, String]) -> Unit {
+                            match res {
+                              Ok(_) => on_adopted(Ok(()))
+                              Err(e) => on_adopted(Err(e))
+                            }
+                          },
+                        )
+                      },
+                      fn(m : String) -> Unit { ctx.log(m) },
+                      fn(outcome : Result[Bool, String]) -> Unit {
+                        match outcome {
+                          Ok(_) => on_recovery_ack(skey, "cold takeUp", Ok(base_codec::json_null()))
+                          Err(e) => on_recovery_ack(skey, "cold takeUp", Err(e))
+                        }
+                      },
+                    )
+                    took_up = true
+                  }
+                  _ => ()
+                }
+              }
+              Err(_) => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+    if !took_up && row_opt is Some(_) {
+      match self.ensure_actor(ctx, st, skey) {
+        Some(actor) => {
+          recovery_state[0] = recovery_state[0] + 1
+          let _ = b.actors.actor_cut_off_by_restart(actor, fn(res : Result[base_codec::Json, String]) -> Unit {
+            on_recovery_ack(skey, "cutOffByRestart", res)
+          })
+        }
+        None => {
+          // Single-session fault isolation (Opus P2-1): log and continue instead of crash-looping station.
+          ctx.log("[sessions-host] crash recovery ensure_actor failed for " + skey + " (isolated)")
+        }
+      }
+    }
+  }
+  for i in 0..<running_list.length() {
+    let skey = running_list[i]
+    if !self.actors_by_key.contains(skey) && !open_turn_keys.contains(skey) {
+      match sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        match txdb.run(
+          "UPDATE sessions SET running = 0, context_before = NULL WHERE key = ?1",
+          [base_codec::json_str(skey)],
+        ) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
+      }) {
+        Ok(_) => ()
+        Err(e) => {
+          self.phase = SessionsHostPhase::Stopped
+          ctx.fail_and_stop("[sessions-host] crash recovery orphan running=0 reset failed for " + skey + ": " + e.message)
+          return
+        }
+      }
+    }
+  }
+  loop_done[0] = true
+  finalize_ready()
+}
+
+/// Barrier 1: cursor-paginated sweep of ALL `deliveries WHERE delivered_at IS NULL`
+/// (zero 512-session ceiling!), kicking every session with undelivered messages.
+pub fn WholeSessionsHostBridge::kick_all_pending_deliveries(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Int {
+  if !self.is_active() {
+    return 0
+  }
+  let sdb = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return 0
+  }
+  let mut cursor = ""
+  let mut kicked = 0
+  while true {
+    match sdb.db.all(
+      "SELECT DISTINCT session FROM deliveries WHERE delivered_at IS NULL AND session > ?1 ORDER BY session ASC LIMIT 512",
+      [base_codec::json_str(cursor)],
+    ) {
+      Ok(rows) => {
+        if rows.length() == 0 {
+          break
+        }
+        let mut last_key = cursor
+        for i in 0..<rows.length() {
+          match rows[i].get("session") {
+            Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
+              // (a quarantined session's waiting work is not woken: it waits for its repair)
+              if !self.recovery_quarantined.contains(skey) {
+                self.notify_session_message(ctx, st, skey)
+                kicked = kicked + 1
+              }
+              last_key = skey
+            }
+            _ => ()
+          }
+        }
+        if rows.length() < 512 || last_key == cursor {
+          break
+        }
+        cursor = last_key
+      }
+      Err(e) => {
+        ctx.log("[sessions-host] kick_all_pending_deliveries query failed: " + e.message)
+        break
+      }
+    }
+  }
+  kicked
+}
+
+fn WholeSessionsHostBridge::check_adopt_complete(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Unit {
+  match self.phase {
+    SessionsHostPhase::AdoptingHandover => ()
+    _ => return
+  }
+  if self.adopt_ok + self.adopt_err < self.adopt_expected {
+    return
+  }
+  let hfs = station_sessions_host::HandoverFs::live(self.sep)
+  let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
+  if self.adopt_err > 0 {
+    // Atomically restore claimed handover file back to canonical name WITHOUT overwriting (`linkat`+`unlinkat` / `MoveFileExW(0)`).
+    match self.adopt_claimed_rel {
+      Some(rel) => {
+        match station_sys::publish_noreplace_under_nofollow(run_dir, rel, "handover.json") {
+          Ok(_) => self.adopt_claimed_rel = None
+          Err(-7) => ctx.log("[sessions-host] handover.json already exists (EEXIST); preserving both " + rel + " and handover.json")
+          Err(rc) => ctx.log("[sessions-host] failed to restore claimed handover (" + rc.to_string() + ")")
+        }
+      }
+      None => ()
+    }
+    self.phase = SessionsHostPhase::Stopped
+    ctx.fail_and_stop(
+      "handover adopt failed (" + self.adopt_err.to_string() + "/" + self.adopt_expected.to_string() + " errors; preserving handover file)",
+    )
+    return
+  }
+  if self.adopt_is_legacy {
+    let legacy_p = station_sessions_host::legacy_whole_handover_path(self.data_dir, self.sep)
+    if station_sys::readlink(legacy_p) is Some(_) || station_sys::lstat_raw(legacy_p) != self.adopt_file_stamp {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.fail_and_stop("legacy whole-handover.json identity changed before unlink")
+      return
+    }
+    match station_sys::unlink_under_nofollow(run_dir, "whole-handover.json") {
+      Ok(_) | Err(-2) => ()
+      Err(rc) => {
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("failed to unlink legacy whole-handover.json after adopt (" + rc.to_string() + ")")
+        return
+      }
+    }
+    if self.alive_legacy_runners == 0 {
+      let _ = station_sessions_host::cleanup_adopted_runners_db_if_drained(hfs, self.data_dir, 0)
+    }
+  } else {
+    let target_rel = match self.adopt_claimed_rel {
+      Some(rel) => rel
+      None => "handover.json"
+    }
+    match station_sys::unlink_under_nofollow(run_dir, target_rel) {
+      Ok(_) | Err(-2) => self.adopt_claimed_rel = None
+      Err(rc) => {
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("failed to unlink claimed handover.json after adopt (" + rc.to_string() + ")")
+        return
+      }
+    }
+    for si in 0..<self.adopt_superseded_dead_claims.length() {
+      let _ = station_sys::unlink_under_nofollow(run_dir, self.adopt_superseded_dead_claims[si])
+    }
+    self.adopt_superseded_dead_claims = []
+  }
+  self.adopt_file_stamp = None
+  self.enter_ready_and_sweep(ctx, st)
+}
+
+// ---------------------------------------------------------------------------
+// 4.4 Pure Event-Loop Async `SIGUSR2` Handover State Machine
+// ---------------------------------------------------------------------------
+
+/// Cancels an in-flight protocol handshake matching `(actor_key, cancel_id)` (`node.cancelOpen`),
+/// removing it from `pending_handshakes` and immediately invoking its `on_cancel` hook (`fail_handshake(..., true)`).
+pub fn WholeSessionsHostBridge::cancel_pending_handshake(
+  self : WholeSessionsHostBridge,
+  actor_key : String,
+  cancel_id : Int,
+) -> Bool {
+  if cancel_id <= 0 {
+    return false
+  }
+  let mut cancelled = false
+  let keys = self.pending_handshake_cancels.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.pending_handshake_cancels.get(k) {
+      Some((akey, cid, on_cancel)) if akey == actor_key && should_cancel_pending_open(cid, cancel_id) => {
+        let _ = self.pending_handshake_cancels.remove(k)
+        let _ = self.pending_handshakes.remove(k)
+        on_cancel("open cancelled")
+        cancelled = true
+      }
+      _ => ()
+    }
+  }
+  cancelled
+}
+
+/// Pure predicate: during `handover_freezing`, only runtimes that require a post-ready protocol handshake
+/// (ACP or direct-open handshake runtimes) are rejected in `finish_ready` so they don't start a new handshake
+/// racing the 8s drain window; Claude and Codex continue attaching cleanly into the handover snapshot.
+pub fn should_reject_ready_spawn_on_handover_freeze(
+  handover_freezing : Bool,
+  runtime_kind : station_drivers::RuntimeKind,
+) -> Bool {
+  handover_freezing && (is_acp_runtime(runtime_kind) || is_open_handshake_runtime(runtime_kind))
+}
+
+/// Immediately fails all in-flight protocol handshakes (used on handover freeze so handover never
+/// blocks up to 120s/600s past launcher `times.take`).
+pub fn WholeSessionsHostBridge::fail_all_pending_handshakes(
+  self : WholeSessionsHostBridge,
+  reason : String,
+) -> Int {
+  let mut count = 0
+  let keys = self.pending_handshake_cancels.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.pending_handshake_cancels.get(k) {
+      Some((_, _, on_cancel)) => {
+        let _ = self.pending_handshake_cancels.remove(k)
+        let _ = self.pending_handshakes.remove(k)
+        on_cancel(reason)
+        count = count + 1
+      }
+      None => ()
+    }
+  }
+  count
+}
+
+/// Begin async handover: STRICTLY requires `self.phase == SessionsHostPhase::Ready`
+/// (refuses premature handover during startup/adopt with `Err` so launcher rejects it and preserves
+/// predecessor snapshots!). Freezes new deliveries, requests real `actor_snapshot`, writes `0600`
+/// `<data>/run/handover.json`, stops old worker & waits for `ProcExit`, then finishes.
+pub fn WholeSessionsHostBridge::begin_async_handover(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  retiring : Bool = true,
+) -> Result[Unit, String] {
+  if !self.enabled {
+    return Err("sessions host not enabled")
+  }
+  if self.handover_written {
+    return Ok(())
+  }
+  match self.phase {
+    SessionsHostPhase::Ready => ()
+    _ => return Err("sessions host not ready for handover (phase=" + phase_name(self.phase) + ")")
+  }
+  if !self.started || self.fail_stopped {
+    return Err("sessions host not ready for handover")
+  }
+  let _ = match self.bundle {
+    Some(bundle) => bundle
+    None => return Err("sessions host bundle unavailable for handover")
+  }
+  ctx.begin_async_handover()
+  self.handover_freezing = true
+  self.ho_retiring = retiring
+  self.ho_actors_closed = false
+  self.ho_frozen_procs = []
+  self.ho_snapshots = []
+  self.ho_frozen_agents.clear()
+  self.ho_failed_err = None
+  // R3 P1-3: Fail in-flight protocol handshakes immediately on handover freeze (their `node.open`
+  // replies are deferred, so actors retry safely on the successor) instead of blocking handover
+  // up to 602s past launcher `times.take` (90s)!
+  let _ = self.fail_all_pending_handshakes("handover freezing")
+  if self.pending_runner_spawns.length() > 0 {
+    self.phase = SessionsHostPhase::HandoverDrainingSpawns
+    // timer: bounded async wait for in-flight runner spawns to settle (8s, well under launcher 90s take)
+    self.ho_deadline_ms = compute_handover_drain_deadline_ms(
+      host_shim::now_ms(),
+      SESSIONS_RUNNER_SPAWN_TIMEOUT_MS,
+      [],
+      [],
+    )
+    return Ok(())
+  }
+  self.start_handover_snapshot_collection(ctx, st)
+  Ok(())
+}
+
+fn WholeSessionsHostBridge::start_handover_snapshot_collection(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Unit {
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.finish_async_handover(Err("sessions host bundle unavailable for handover"))
+      return
+    }
+  }
+  self.ho_snapshots = []
+  self.ho_frozen_agents.clear()
+  self.ho_encoded_json = None
+  self.ho_failed_err = None
+  self.phase = SessionsHostPhase::HandoverCollecting
+  // timer: bounded async SIGUSR2 freeze + snapshot collection deadline (4s)
+  self.ho_deadline_ms = host_shim::now_ms() + SESSIONS_HANDOVER_SNAP_TIMEOUT_MS
+  let proc_ns : Array[Int] = []
+  let seen_proc_ns : Map[Int, Bool] = Map::new()
+  let add_proc_n = fn(pn : Int) -> Unit {
+    if pn > 0 && !seen_proc_ns.contains(pn) {
+      seen_proc_ns.set(pn, true)
+      proc_ns.push(pn)
+    }
+  }
+  let rkeys = self.registered_runners.keys()
+  for ri in 0..<rkeys.length() {
+    match self.registered_runners.get(rkeys[ri]) {
+      Some(rm) => add_proc_n(rm.proc_n)
+      None => ()
+    }
+  }
+  let cx_keys = self.codex_hosts.keys()
+  for ci in 0..<cx_keys.length() {
+    match self.codex_hosts.get(cx_keys[ci]) {
+      Some(ch) => add_proc_n(ch.proc_n)
+      None => ()
+    }
+  }
+  let cx_dkeys = self.codex_draining_hosts.keys()
+  for di in 0..<cx_dkeys.length() {
+    match self.codex_draining_hosts.get(cx_dkeys[di]) {
+      Some(ch) => add_proc_n(ch.proc_n)
+      None => ()
+    }
+  }
+  self.ho_frozen_procs = proc_ns
+  let _ = b.agents.freeze(proc_ns, fn(frozen_j : base_codec::Json) -> Unit {
+    match frozen_j {
+      base_codec::Json::Obj(entries) => {
+        for fi in 0..<entries.length() {
+          let (k, v) = entries[fi]
+          match base_codec::json_parse(k) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Num(n, _)) => {
+              self.ho_frozen_agents.set(n.to_int(), v)
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let keys = self.actors_by_key.keys()
+    self.ho_pending = 0
+    if keys.length() > 0 {
+      // (each `actor_snapshot` closes its actor: past this point the handover can only commit or retire)
+      self.ho_actors_closed = true
+    }
+    for i in 0..<keys.length() {
+      match self.actors_by_key.get(keys[i]) {
+        Some(actor) => {
+          self.ho_pending = self.ho_pending + 1
+          let expected_key = actor.key
+          let _ = b.actors.actor_snapshot(actor, fn(res : Result[base_codec::Json, String]) -> Unit {
+            self.ho_pending = self.ho_pending - 1
+            match res {
+              Ok(snap_j) => {
+                // Strictly require a real JSON object snapshot with non-empty `key` — NEVER fabricate!
+                match snap_j {
+                  base_codec::Json::Obj(_) => {
+                    if sh_json_str(snap_j, "key").length() > 0 {
+                      match self.lookup_codex_host_and_thread(expected_key) {
+                        Some((cx_host, cx_entry)) => {
+                          let frozen_opt = self.ho_frozen_agents.get(cx_host.proc_n)
+                          let translated = build_codex_handover_driver_snapshot(snap_j, cx_host, cx_entry, frozen_opt)
+                          self.ho_snapshots.push(translated)
+                        }
+                        None => {
+                          let rm_opt = self.registered_runners.get(expected_key)
+                          let rsid_now = match st.core.store.require_open() {
+                            Ok(sdb) => lookup_latest_runtime_session_id(sdb, expected_key).unwrap_or("")
+                            Err(_) => ""
+                          }
+                          let frozen_opt = match rm_opt {
+                            Some(rm) => self.ho_frozen_agents.get(rm.proc_n)
+                            None => None
+                          }
+                          let translated = build_handover_driver_snapshot(snap_j, rm_opt, rsid_now, frozen_opt)
+                          self.ho_snapshots.push(translated)
+                        }
+                      }
+                    } else if self.ho_failed_err is None {
+                      self.ho_failed_err = Some("actor snapshot missing key for " + expected_key)
+                    }
+                  }
+                  _ => {
+                    if self.ho_failed_err is None {
+                      self.ho_failed_err = Some("actor snapshot was not an object for " + expected_key)
+                    }
+                  }
+                }
+              }
+              Err(e) => {
+                if self.ho_failed_err is None {
+                  self.ho_failed_err = Some("actor snapshot failed for " + expected_key + ": " + e)
+                }
+              }
+            }
+            self.check_handover_snapshots_ready(ctx, st)
+          })
+        }
+        None => ()
+      }
+    }
+    if self.ho_pending == 0 {
+      self.check_handover_snapshots_ready(ctx, st)
+    }
+  })
+}
+
+/// How a handover that stops short of writing its snapshot ends, decided while the old worker still runs:
+/// - `retiring` (the launcher sent `handover`, so the entrances already go to the next station), or `actors_closed`
+///   (an `actor_snapshot` already closed an actor in the worker, which a thaw cannot bring back): `FailedRetire` —
+///   this station stops and leaves every runner alive for the next one's cold recovery;
+/// - otherwise (still frozen, no actor closed) `AbortedKeepServing` — thawed, every actor still alive, serving on.
+pub fn classify_handover_abort(retiring : Bool, actors_closed : Bool, msg : String) -> HandoverResult {
+  if retiring || actors_closed {
+    HandoverResult::FailedRetire(msg)
+  } else {
+    HandoverResult::AbortedKeepServing(msg)
+  }
+}
+
+/// A handover stopping before its snapshot is written (actor snapshots failed or timed out, the snapshot is over
+/// `HANDOVER_MAX_BYTES`, an in-flight open failed, the worker handle is gone): every process frozen for it is thawed
+/// and the freeze lifted first, nothing partial is written, and then ONE coherent end — `FailedRetire` (`Stopped`,
+/// stop, runners kept) or `AbortedKeepServing` (`Ready`, serving on) — never `Ready` followed by a stop.
+fn WholeSessionsHostBridge::abort_handover(self : WholeSessionsHostBridge, ctx : DaemonCtx, msg : String) -> Unit {
+  ctx.finish_async_handover_result(self.unwind_handover(msg, now_ms=host_shim::now_ms()))
+}
+
+/// The state side of `abort_handover`: thaw, lift the freeze, drop what was collected, and settle the phase for
+/// the one end chosen (returned for the daemon to act on).
+pub fn WholeSessionsHostBridge::unwind_handover(
+  self : WholeSessionsHostBridge,
+  msg : String,
+  now_ms : Int64 = 0L,
+) -> HandoverResult {
+  match self.bundle {
+    Some(b) => {
+      for i in 0..<self.ho_frozen_procs.length() {
+        let _ = b.agents.post_thaw(self.ho_frozen_procs[i])
+      }
+    }
+    None => ()
+  }
+  self.ho_frozen_procs = []
+  self.handover_freezing = false
+  self.ho_encoded_json = None
+  self.ho_snapshots = []
+  self.ho_frozen_agents.clear()
+  self.ho_failed_err = None
+  self.ho_pending = 0
+  let result = classify_handover_abort(self.ho_retiring, self.ho_actors_closed, msg)
+  self.ho_actors_closed = false
+  match result {
+    HandoverResult::AbortedKeepServing(_) => {
+      self.shutting_down = false
+      self.phase = SessionsHostPhase::Ready
+      // A handle closed during the freeze left its shared Codex host to the coordinator (`dispose` never stops one
+      // while `handover_freezing`); serving on, nothing else will: stop every host left with nothing on it.
+      let _ = self.reclaim_idle_codex_hosts(now_ms=now_ms)
+    }
+    _ => {
+      // Retiring: every live runner is the next station's now; flush only already-disposing runners with KILL+done.
+      self.pending_stop_kills.clear()
+      self.clear_pending_disposes(flush_disposing=true)
+      self.phase = SessionsHostPhase::Stopped
+    }
+  }
+  result
+}
+
+/// One hosted runner handle's stop of its running turn (`own-process.ts` `#stopAsked`, `#stopDeadline`, `kill`):
+/// the turn it was asked of, whether its process is being ended, and whether the handle is gone. Its deadlines live
+/// in `WholeSessionsHostBridge::pending_stop_kills` under `key` (the handle's open generation).
+pub struct RunnerStop {
+  pub key : Int
+  pub mut turn : Option[String]
+  pub mut killing : Bool
+  pub mut disposed : Bool
+  /// Where ending its process is told (the station's stderr in production).
+  pub mut log : (String) -> Unit
+}
+
+pub fn RunnerStop::new(key : Int) -> RunnerStop {
+  RunnerStop::{ key: key, turn: None, killing: false, disposed: false, log: fn(_l : String) -> Unit { () } }
+}
+
+/// Whether the turn the stop was asked of is still the actor's running turn.
+pub fn RunnerStop::holds(self : RunnerStop, current_turn : Option[String]) -> Bool {
+  match self.turn {
+    Some(t) => current_turn == Some(t)
+    None => false
+  }
+}
+
+/// The stop is over (the process went, or the handle closed): no deadline of it stays.
+pub fn WholeSessionsHostBridge::runner_stop_clear(self : WholeSessionsHostBridge, stop : RunnerStop) -> Unit {
+  stop.turn = None
+  let _ = self.pending_stop_kills.remove(stop.key)
+}

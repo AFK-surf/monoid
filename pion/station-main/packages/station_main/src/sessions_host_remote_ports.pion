@@ -1,0 +1,562 @@
+// `#remote` places, bringBack chunking, peer auth, and `store.*` RPC handlers.
+
+import "base64"
+import "base_codec"
+import "host_shim"
+import "station_mesh"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+
+fn build_places_port() -> station_sessions_host::PlacesPort {
+  station_sessions_host::PlacesPort::{
+    check_directory: fn(
+      path : String,
+      reply : (Result[Unit, station_sessions_host::PlaceError]) -> Unit,
+    ) -> Unit {
+      if path.length() == 0 {
+        reply(Err(station_sessions_host::PlaceError::Gone))
+        return
+      }
+      match station_sys::stat_raw_err(path) {
+        Err(-2) => reply(Err(station_sessions_host::PlaceError::Gone))
+        Err(_) => reply(Err(station_sessions_host::PlaceError::NotADirectory))
+        Ok(raw) => {
+          if raw.starts_with("dir|") {
+            reply(Ok(()))
+          } else {
+            reply(Err(station_sessions_host::PlaceError::NotADirectory))
+          }
+        }
+      }
+    },
+  }
+}
+
+fn bring_back_download_step(
+  ask_chunk : (Int64, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+  max_bytes : Int,
+  parts : Array[Bytes],
+  total_len : Int,
+  offset : Int64,
+  done : (Result[Bytes, String]) -> Unit,
+) -> Unit {
+  ask_chunk(offset, fn(res : Result[base_codec::Json, String]) -> Unit {
+    match res {
+      Err(e) => done(Err(e))
+      Ok(resp_j) => {
+        // Whole binary response (`_bytes_b64` from v2 stream): single-shot complete transfer.
+        match base_codec::json_get(resp_j, "_bytes_b64") {
+          Some(base_codec::Json::Str(whole_b64)) => {
+            let chunk = if whole_b64.length() == 0 {
+              Bytes::new()
+            } else {
+              match base64::decode(whole_b64) {
+                Ok(b) => b
+                Err(_) => {
+                  done(Err("invalid whole file base64"))
+                  return
+                }
+              }
+            }
+            if total_len + chunk.length() > max_bytes {
+              done(Err("bringBack file exceeds limit"))
+              return
+            }
+            parts.push(chunk)
+            let final_len = total_len + chunk.length()
+            let out = Bytes::new(final_len)
+            let mut pos = 0
+            for pi in 0..<parts.length() {
+              let p = parts[pi]
+              for bi in 0..<p.length() {
+                out[pos] = p[bi]
+                pos = pos + 1
+              }
+            }
+            done(Ok(out))
+            return
+          }
+          _ => ()
+        }
+        // Chunked JSON response `{ data: base64, size, eof }`.
+        let data_b64 = match base_codec::json_get(resp_j, "data") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => {
+            done(Err("file.get missing data"))
+            return
+          }
+        }
+        let chunk = if data_b64.length() == 0 {
+          Bytes::new()
+        } else {
+          match base64::decode(data_b64) {
+            Ok(b) => b
+            Err(_) => {
+              done(Err("invalid chunk base64"))
+              return
+            }
+          }
+        }
+        if total_len + chunk.length() > max_bytes {
+          done(Err("bringBack file exceeds limit"))
+          return
+        }
+        parts.push(chunk)
+        let next_total = total_len + chunk.length()
+        let eof = sh_json_bool(resp_j, "eof", false)
+        if eof {
+          let out = Bytes::new(next_total)
+          let mut pos = 0
+          for pi in 0..<parts.length() {
+            let p = parts[pi]
+            for bi in 0..<p.length() {
+              out[pos] = p[bi]
+              pos = pos + 1
+            }
+          }
+          done(Ok(out))
+          return
+        }
+        if chunk.length() == 0 {
+          done(Err("file transfer made no progress"))
+          return
+        }
+        bring_back_download_step(ask_chunk, max_bytes, parts, next_total, offset + chunk.length().to_int64(), done)
+      }
+    }
+  })
+}
+
+/// Multi-chunk `file.get` downloader helper for `bringBack` (`station/src/jobs/remote.ts:1447-1471`):
+/// loops `offset` until `eof == true` (or whole binary `_bytes_b64` arrives), enforces `max_bytes`,
+/// and rejects zero-progress chunks. Exposed as a pure callback helper for deterministic unit testing.
+pub fn bring_back_download_chunks_with(
+  ask_chunk : (Int64, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+  max_bytes : Int,
+  done : (Result[Bytes, String]) -> Unit,
+) -> Unit {
+  bring_back_download_step(ask_chunk, max_bytes, [], 0, 0L, done)
+}
+
+/// Unpack `RemoteHostPorts.node_call("ask", args)` matching `sessions_remote` `RemoteCtx::ask_k`
+/// (`[station, request]`, `workspace` inside `request.workspace`, fallback `default_ws`), while
+/// keeping backward compatibility with 3-arg `[station, ws, request]` when `args[1]` is a string.
+pub fn unpack_remote_node_ask_args(
+  args : Array[base_codec::Json],
+  default_ws : String,
+) -> (String, String, base_codec::Json) {
+  let peer_id = sh_arg_str(args, 0)
+  if args.length() >= 3 {
+    match args[1] {
+      base_codec::Json::Str(ws_arg) => {
+        let ws = if ws_arg.length() > 0 { ws_arg } else { default_ws }
+        return (peer_id, ws, args[2])
+      }
+      _ => ()
+    }
+  }
+  let req = if args.length() > 1 { args[1] } else { base_codec::json_obj([]) }
+  let req_ws = sh_json_str(req, "workspace")
+  let ws = if req_ws.length() > 0 { req_ws } else { default_ws }
+  (peer_id, ws, req)
+}
+
+/// Build `node.cloudState` JSON aligned 1:1 with `mesh/cloud.json` expected by
+/// `sessions_remote/src/remote_source.pion` (`station`, `workspace`, `joined`, `removed_at`, `name`).
+pub fn remote_cloud_state_json(
+  station_id : String,
+  cs : station_cloud::CloudState,
+) -> base_codec::Json {
+  let station_val = if cs.station.length() > 0 { cs.station } else { station_id }
+  let removed_at_j = match cs.removed_at {
+    Some(ts) => base_codec::json_int64(ts)
+    None => base_codec::json_null()
+  }
+  let joined_arr : Array[base_codec::Json] = []
+  for i in 0..<cs.joined.length() {
+    let j = cs.joined[i]
+    joined_arr.push(
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(j.workspace)),
+        ("name", base_codec::json_str(j.name)),
+      ]),
+    )
+  }
+  base_codec::json_obj([
+    ("station", base_codec::json_str(station_val)),
+    ("stationId", base_codec::json_str(station_id)),
+    ("workspace", base_codec::json_str(cs.workspace)),
+    ("name", base_codec::json_str(cs.name)),
+    ("removed_at", removed_at_j),
+    ("joined", base_codec::json_arr(joined_arr)),
+  ])
+}
+
+/// Build `store.getSession` JSON for `#remote` (`remote_source.pion:1466,1500`):
+/// `ws` is the workspace ID (`String | null`) and `workspace` is the session workspace directory path.
+pub fn remote_session_row_json(row : station_store::SessionRow) -> base_codec::Json {
+  let ws_j = match row.ws {
+    Some(w) => base_codec::json_str(w)
+    None => base_codec::json_null()
+  }
+  base_codec::json_obj([
+    ("key", base_codec::json_str(row.key)),
+    ("workspace", base_codec::json_str(row.workspace)),
+    ("ws", ws_j),
+  ])
+}
+
+/// Resolve workspace for outbound `node.ask` when neither 3-arg `ws` nor `request.workspace` is set:
+/// search all `CloudRoster` memberships (home + joined admitted peers and vouched rigs) by `peer_id`
+/// before falling back to `default_ws`. Unvouched rigs in `rigs_named` are NEVER resolved here.
+pub fn resolve_remote_ask_workspace(
+  roster : station_mesh::CloudRoster,
+  peer_id : String,
+  req_ws : String,
+  default_ws : String,
+) -> String {
+  if req_ws.length() > 0 {
+    return req_ws
+  }
+  if peer_id.length() > 0 {
+    for i in 0..<roster.memberships.length() {
+      let m = roster.memberships[i]
+      if station_mesh::CloudRoster::has_peer(m, peer_id) {
+        return m.workspace
+      }
+      if !m.is_rig_here {
+        for ri in 0..<m.rigs.length() {
+          if m.rigs[ri].id == peer_id {
+            return m.workspace
+          }
+        }
+      }
+    }
+  }
+  default_ws
+}
+
+/// Fail-closed outbound authorization for `#remote` `node.ask` / `sync_put` (1:1 with Node `peer.ts:443-450`):
+/// unvouched rigs in security mode are refused for every method except `rig.proof` with explicit workspace
+/// and strictly without attached body bytes.
+pub fn authorize_remote_ask(
+  roster : station_mesh::CloudRoster,
+  peer_id : String,
+  explicit_ws : String,
+  method : String,
+  has_bytes : Bool = false,
+) -> Result[String, String] {
+  let ws_opt : Option[String] = if explicit_ws.length() > 0 { Some(explicit_ws) } else { None }
+  station_mesh::outbound_workspace_for(roster, peer_id, ws_opt, method, has_bytes=has_bytes)
+}
+
+fn rig_info_to_json(r : station_mesh::RigInfo) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(r.id)),
+    ("name", base_codec::json_str(r.name)),
+    ("owner", base_codec::json_str(r.owner)),
+    ("owner_email", base_codec::json_str(r.owner_email)),
+    ("owner_name", base_codec::json_str(r.owner_name)),
+  ]
+  match r.version {
+    Some(v) => fields.push(("version", base_codec::json_str(v)))
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Local peer roster JSON for `node.ask("", { method: "peers", workspace })` (`remote_source.pion:1296`),
+/// reusing `station_mesh::roster_json` and appending full `Rig` metadata for `rigs` / `rigsWaiting`
+/// (1:1 with Node `peer.ts:434-440`).
+pub fn remote_local_peers_json_for_roster(
+  roster : station_mesh::CloudRoster,
+  req_ws : String,
+) -> base_codec::Json {
+  let ws_opt : Option[String] = if req_ws.length() > 0 { Some(req_ws) } else { None }
+  let base = station_mesh::roster_json(roster, ws_opt)
+  let listed_ws = sh_json_str(base, "workspace")
+  if listed_ws.length() == 0 {
+    return base
+  }
+  let m = match roster.membership(listed_ws) {
+    Some(mem) => mem
+    None => return base
+  }
+  let rigs_arr : Array[base_codec::Json] = []
+  for i in 0..<m.rigs.length() {
+    rigs_arr.push(rig_info_to_json(m.rigs[i]))
+  }
+  let waiting_arr : Array[base_codec::Json] = []
+  for i in 0..<m.rigs_named.length() {
+    let cand = m.rigs_named[i]
+    let mut admitted = false
+    for j in 0..<m.rigs.length() {
+      if m.rigs[j].id == cand.id {
+        admitted = true
+        break
+      }
+    }
+    if !admitted {
+      waiting_arr.push(rig_info_to_json(cand))
+    }
+  }
+  if rigs_arr.length() == 0 && waiting_arr.length() == 0 {
+    return base
+  }
+  let fields : Array[(String, base_codec::Json)] = match base {
+    base_codec::Json::Obj(pairs) => {
+      let copy : Array[(String, base_codec::Json)] = []
+      for i in 0..<pairs.length() {
+        copy.push(pairs[i])
+      }
+      copy
+    }
+    _ => []
+  }
+  if rigs_arr.length() > 0 {
+    fields.push(("rigs", base_codec::json_arr(rigs_arr)))
+  }
+  if waiting_arr.length() > 0 {
+    fields.push(("rigsWaiting", base_codec::json_arr(waiting_arr)))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Core session-notification dispatcher shared by `JobsHostPorts.notify` and `RemoteHostPorts.node_call("notify")`
+/// (1:1 with Node `hub.notify(key, text)` in `station/src/sessions/hub.ts:2320-2324`).
+pub fn dispatch_session_notify_with(
+  closed : Bool,
+  session_key : String,
+  text : String,
+  lookup_runtime : (String) -> Result[Option[String], String],
+  deliver : (String, String, String) -> Result[Unit, station_sessions_host::RpcError],
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Unit {
+  if closed {
+    reply(Err(station_sessions_host::RpcError::actor_closed()))
+    return
+  }
+  if session_key.length() == 0 {
+    reply(Err(station_sessions_host::RpcError::simple("unknown session ")))
+    return
+  }
+  match lookup_runtime(session_key) {
+    Ok(Some(runtime)) => {
+      match deliver(session_key, runtime, text) {
+        Ok(_) => reply(Ok(base_codec::json_null()))
+        Err(e) => reply(Err(e))
+      }
+    }
+    Ok(None) => reply(Err(station_sessions_host::RpcError::simple("unknown session " + session_key)))
+    Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+  }
+}
+
+/// Deliver a `via="station"` notice to `session_key`'s actor via `ActorsHost::actor_notify`.
+pub fn WholeSessionsHostBridge::notify_session(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  session_key : String,
+  text : String,
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Unit {
+  // Only gate on `fail_stopped` (not `db_writes_blocked`): `notify_session` only reads `get_session`
+  // and sends `actor_notify` to the `--sessions` worker, so handover windows must not drop remote
+  // task completion notices.
+  dispatch_session_notify_with(
+    self.fail_stopped,
+    session_key,
+    text,
+    fn(key : String) -> Result[Option[String], String] {
+      match st.core.store.require_open() {
+        Ok(sdb) => {
+          match sdb.get_session(key) {
+            Ok(Some(row)) => Ok(Some(row.runtime))
+            Ok(None) => Ok(None)
+            Err(e) => Err("get_session failed: " + e.message)
+          }
+        }
+        Err(e) => Err(e)
+      }
+    },
+    fn(key : String, runtime : String, msg : String) -> Result[Unit, station_sessions_host::RpcError] {
+      match (self.bundle, self.ensure_actor(ctx, st, key, runtime)) {
+        (Some(b), Some(actor)) => {
+          let _ = b.actors.actor_notify(actor, msg, fn(res : Result[base_codec::Json, String]) -> Unit {
+            match res {
+              Err(e) => ctx.log("[sessions-host] actor_notify failed for " + key + ": " + e)
+              Ok(_) => ()
+            }
+          })
+          Ok(())
+        }
+        _ => Err(station_sessions_host::RpcError::actor_closed())
+      }
+    },
+    reply,
+  )
+}
+
+fn handle_remote_store_call(
+  st : WholeRuntimeState,
+  bridge : WholeSessionsHostBridge,
+  op : String,
+  args : Array[base_codec::Json],
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Unit {
+  if bridge.fail_stopped || bridge.db_writes_blocked {
+    reply(Err(station_sessions_host::RpcError::actor_closed()))
+    return
+  }
+  if op == "now" {
+    reply(Ok(base_codec::json_int64(host_shim::wall_ms())))
+    return
+  }
+  if op == "getSession" {
+    let key = sh_arg_str(args, 0)
+    match st.core.store.require_open() {
+      Ok(sdb) => {
+        match sdb.get_session(key) {
+          Ok(Some(row)) => reply(Ok(remote_session_row_json(row)))
+          _ => reply(Ok(base_codec::json_null()))
+        }
+      }
+      Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+    }
+    return
+  }
+  if op == "getJob" {
+    let jid = sh_arg_str(args, 0)
+    match st.core.agents.jobs.get(jid) {
+      Some(j) => reply(Ok(job_record_to_row_json(j)))
+      None => reply(Ok(base_codec::json_null()))
+    }
+    return
+  }
+  if op == "jobsUp" {
+    let items : Array[base_codec::Json] = []
+    let all = st.core.agents.jobs.list(None)
+    for i in 0..<all.length() {
+      let j = all[i]
+      if job_state_to_str(j.state) == "running" {
+        items.push(j.to_json())
+      }
+    }
+    reply(Ok(base_codec::json_arr(items)))
+    return
+  }
+  if op == "jobNotices" {
+    // Align 1:1 with `station_store/src/schema.pion:215-218`: `job_notices(job_id, at, text)` (no `id` column!),
+    // ordered DESC to return the latest `limit` notices (default 20, clamped 1..=200).
+    let jid = sh_arg_str(args, 0)
+    let raw_lim = sh_arg_int(args, 1, 20)
+    let lim = if raw_lim > 0 && raw_lim <= 200 { raw_lim } else { 20 }
+    match st.core.store.require_open() {
+      Ok(sdb) => {
+        match sdb.db.all(
+          "SELECT job_id, at, text FROM job_notices WHERE job_id = ?1 ORDER BY at DESC, rowid DESC LIMIT ?2",
+          [base_codec::json_str(jid), base_codec::json_int(lim)],
+        ) {
+          Ok(rows) => {
+            let out : Array[base_codec::Json] = []
+            for i in 0..<rows.length() {
+              let r = rows[i]
+              let jid_j = match r.get("job_id") {
+                Some(v) => v
+                None => base_codec::json_str(jid)
+              }
+              let at_j = match r.get("at") {
+                Some(v) => v
+                None => base_codec::json_int(0)
+              }
+              let txt_j = match r.get("text") {
+                Some(v) => v
+                None => base_codec::json_str("")
+              }
+              out.push(base_codec::json_obj([("jobId", jid_j), ("at", at_j), ("text", txt_j)]))
+            }
+            reply(Ok(base_codec::json_arr(out)))
+          }
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple("jobNotices query failed: " + e.message)))
+        }
+      }
+      Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+    }
+    return
+  }
+  if op == "jobsEnds" {
+    // Align 1:1 with `station/src/store/store.ts:5529` & `remote_target.pion:3580-3617`:
+    // query persisted SQLite `jobs` directly (`SELECT id, state, ended_at FROM jobs WHERE id IN (...)`)
+    // and return JSON Object `{ "<id>": { state, endedAt } | null }` (never relies on in-memory JobManager!).
+    let ids : Array[String] = []
+    if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Arr(arr) => {
+          for i in 0..<arr.length() {
+            match arr[i] {
+              base_codec::Json::Str(s) if s.length() > 0 => ids.push(s)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if ids.length() == 0 {
+      reply(Ok(base_codec::json_obj([])))
+      return
+    }
+    match st.core.store.require_open() {
+      Ok(sdb) => {
+        let found : Map[String, base_codec::Json] = Map::new()
+        let ph = StringBuilder::new()
+        let params : Array[base_codec::Json] = []
+        for i in 0..<ids.length() {
+          if i > 0 {
+            ph.write_string(",")
+          }
+          ph.write_string("?" + (i + 1).to_string())
+          params.push(base_codec::json_str(ids[i]))
+        }
+        match sdb.db.all("SELECT id, state, ended_at FROM jobs WHERE id IN (" + ph.to_string() + ")", params) {
+          Ok(rows) => {
+            for i in 0..<rows.length() {
+              let r = rows[i]
+              let rid = match r.get("id") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              }
+              if rid.length() == 0 {
+                continue
+              }
+              let st_j = match r.get("state") {
+                Some(v) => v
+                None => base_codec::json_str("")
+              }
+              let end_j = match r.get("ended_at") {
+                Some(v) => v
+                None => base_codec::json_null()
+              }
+              found.set(
+                rid,
+                base_codec::json_obj([
+                  ("id", base_codec::json_str(rid)),
+                  ("state", st_j),
+                  ("endedAt", end_j),
+                ]),
+              )
+            }
+            let map_j = build_jobs_ends_map(ids, fn(jid : String) -> Option[base_codec::Json] { found.get(jid) })
+            reply(Ok(map_j))
+          }
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple("jobsEnds query failed: " + e.message)))
+        }
+      }
+      Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+    }
+    return
+  }
+  reply(Err(station_sessions_host::RpcError::simple("unsupported remote store op: " + op)))
+}

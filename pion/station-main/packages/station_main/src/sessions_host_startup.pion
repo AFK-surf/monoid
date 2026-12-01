@@ -1,0 +1,932 @@
+// In-process `SessionsApp` startup, ready handshake, and handover takeover.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "nodepath"
+import "station_common"
+import "station_http"
+import "sql_db"
+import "station_sessions_host"
+import "station_sys"
+
+/// Ensure an `ActorShell` exists for `key` (creating it and posting `{"runtime": ..., "actor": key}` if needed).
+pub fn WholeSessionsHostBridge::ensure_actor(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  key : String,
+  runtime : String = "claude",
+) -> Option[station_sessions_host::ActorShell] {
+  match self.actors_by_key.get(key) {
+    Some(existing) => return Some(existing)
+    None => ()
+  }
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return None
+  }
+  let rt = if runtime.length() > 0 { runtime } else { "claude" }
+  let ports = build_actor_dispatch_ports(ctx, st, self, key)
+  let actor = b.actors.create_actor(key, rt, ports)
+  self.actors_by_key.set(key, actor)
+  Some(actor)
+}
+
+/// Start the in-process `reader_sessions::SessionsApp` host strictly AFTER primary SQLite DB is open.
+pub fn WholeSessionsHostBridge::begin_async_startup(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  alive_legacy_runners : Int,
+) -> Result[Unit, String] {
+  if !self.enabled {
+    return Ok(())
+  }
+  match self.phase {
+    SessionsHostPhase::Off => ()
+    _ => return Ok(())
+  }
+  self.log_sink = fn(m : String) -> Unit { ctx.log(m) }
+  self.alive_legacy_runners = alive_legacy_runners
+  self.launch_sessions_worker(ctx, st)
+}
+
+/// Deliver an async `EdgeMuxHub` `shell_call` completion into the in-process `SessionsApp`.
+pub fn WholeSessionsHostBridge::on_sessions_app_shell_done(
+  self : WholeSessionsHostBridge,
+  sid : Int64,
+  d : host_shim::ShellDone,
+) -> Unit {
+  match self.transport {
+    Some(t) =>
+    t.on_shell_done(host_shim::ShellDone::{ id: sid, json: d.json, error: d.error, bytes: d.bytes })
+    None => ()
+  }
+}
+
+/// Mount the in-process `reader_sessions::SessionsApp`, `SessionsHostBundle`, and begin handover adoption.
+fn WholeSessionsHostBridge::launch_sessions_worker(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Result[Unit, String] {
+  let _ = tidy_landing_dir_os(self.landing_root, self.self_pid, self.sep)
+  self.end_undelivered_turn = fn(key : String) -> Result[Int, String] {
+    match st.core.store.require_open() {
+      Ok(sdb) => end_undelivered_codex_turn(sdb, key, host_shim::wall_ms())
+      Err(e) => Err("store not open: " + e)
+    }
+  }
+  self.turn_settled = fn(key : String) -> Result[Bool, String] {
+    match st.core.store.require_open() {
+      Ok(sdb) => codex_turn_settled_in_sqlite(sdb, key)
+      Err(e) => Err("store not open: " + e)
+    }
+  }
+
+  let transport = station_sessions_host::InProcessSessionsTransport::new_live(
+    self.sep,
+    fn(shell_id : Int64, op : String, json_str : String, payload : Option[Bytes]) -> Unit {
+      let _ = ctx.mux_role.call_async_raw(
+        builders_core::MuxToken::Tagged(0, SESSIONS_APP_TOK_SHELL, shell_id),
+        op,
+        json_str,
+        payload,
+      )
+    },
+    fn(line : String) -> Bool {
+      let trimmed = station_common::trim_ascii(line)
+      if trimmed.length() > 0 {
+        ctx.log("[sessions-app] " + trimmed)
+      }
+      true
+    },
+  )
+  let live_hub = station_sessions_host::LiveFsWatchHub::new_with(
+    SESSIONS_LIVE_WATCH_EV_BASE,
+    fn(path : String) -> Bool {
+      match station_sys::lstat_raw(path) {
+        Some(_) => true
+        None => false
+      }
+    },
+    fn(ev_id : Int64, path : String) -> Option[Int64] {
+      match station_sys::fs_watch_open(ev_id, path) {
+        Some(h) => Some(h.id)
+        None => None
+      }
+    },
+    fn(id : Int64) -> Bool {
+      let h = station_sys::FsWatchHandle::{ id: id }
+      h.close()
+    },
+    end_event_id=SESSIONS_LIVE_WATCH_EV_END,
+  )
+  let bulk_queue = station_sessions_host::RemoteBulkQueue::new(
+    station_sessions_host::DEFAULT_BULK_MAX_PENDING,
+    station_sessions_host::DEFAULT_BULK_TIMEOUT_MS,
+    Some(host_shim::now_ms),
+  )
+
+  let live_ports = build_live_host_ports(ctx, st)
+  let jobs_ports = build_jobs_host_ports(ctx, st, self)
+  let remote_ports = build_remote_host_ports(ctx, st, self)
+  let places_port = build_places_port()
+
+  let bundle = station_sessions_host::SessionsHostBundle::new(
+    transport.as_transport(),
+    host_shim::wall_ms,
+    self.os,
+    live_ports,
+    live_hub.as_port(),
+    jobs_ports,
+    remote_ports,
+    places_port,
+    bulk_queue,
+    Some(host_shim::wall_ms),
+    Some(host_shim::wall_ms),
+    Some(host_shim::wall_ms),
+    self.landing_root,
+    self.self_pid,
+  )
+
+  bundle.actors.on_changes = Some(fn(changes : Array[base_codec::Json]) -> Unit {
+    if changes.length() > 0 {
+      st.core.api.events.overview_changed("sessions_worker_changes")
+    }
+  })
+
+  bundle.actors.on_close_db = Some(fn() -> Unit {
+    self.db_writes_blocked = true
+    self.worker_ready = false
+  })
+
+  let trigger_fail_stop = fn(code : Int) -> Unit {
+    if self.fail_stopped || self.shutting_down {
+      return
+    }
+    self.fail_stopped = true
+    self.db_writes_blocked = true
+    self.phase = SessionsHostPhase::Stopped
+    self.pending_stop_kills.clear()
+    self.clear_pending_disposes()
+    let cids = self.mcp_state_writes_by_conn.keys()
+    for i in 0..<cids.length() {
+      let cid = cids[i]
+      let _ = self.mcp_state_writes_by_conn.remove(cid)
+      if st.mcp_srv.has_live_conn(cid) {
+        let _ = st.mcp_srv.respond_with_callbacks(
+          cid,
+          station_http::HandlerAction::Respond(
+            station_http::HttpResponse::json(503, "{\"error\":\"sessions host stopped\"}"),
+          ),
+          st.mcp_cb,
+        )
+      }
+    }
+    ctx.fail_stop_with_code(code, "[sessions-host] sessions host stopped unexpectedly; fail-stop exit " + code.to_string())
+  }
+  bundle.actors.on_fail_stop = Some(trigger_fail_stop)
+
+  self.transport = Some(transport)
+  self.live_watch_hub = Some(live_hub)
+  self.bundle = Some(bundle)
+
+  self.started = true
+  transport.start()
+  self.on_worker_ready_now(ctx, st)
+  Ok(())
+}
+
+/// Phase 3 (called from main loop once `--sessions` emits `{"ready": true}`):
+/// Attach `{"db"}`, `post_wall`, await `bundle.remote.start(remote_root)` + `bundle.jobs.relaunch()`,
+/// then run unified `<data>/run/handover.json` adoption or legacy migration.
+fn WholeSessionsHostBridge::on_worker_ready_now(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Unit {
+  if self.shutting_down {
+    return
+  }
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return
+  }
+  self.worker_ready = true
+  self.remote_start_done = false
+  // Invariant 5: attach primary SQLite DB strictly AFTER `open_after_predecessor_gone` succeeded.
+  let _ = b.actors.post_db(Some(st.core.store.db_path))
+  let _ = b.agents.post_wall(host_shim::wall_ms())
+  // Ensure `<data>/run/landing` exists as non-symlink 0700 right at startup (fail-closed!).
+  match ensure_landing_root_secure(self.landing_root, self.sep) {
+    Err(e) => {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.fail_and_stop("landing_root 0700 setup failed: " + e)
+      return
+    }
+    Ok(_) => ()
+  }
+  // Explicitly initialize `#remote` root directory in the worker and AWAIT its `Ok` receipt!
+  let remote_root = nodepath::join(self.sep, [self.data_dir, "remote"])
+  let _ = station_sys::mkdir_p(remote_root)
+  let _ = b.remote.start(remote_root, fn(r : Result[base_codec::Json, String]) -> Unit {
+    if self.shutting_down {
+      return
+    }
+    match r {
+      Err(e) => {
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("sessions #remote start failed: " + e)
+      }
+      Ok(_) => {
+        self.remote_start_done = true
+        // Relaunch `#jobs` adoption so surviving background jobs are tracked via `node.follow` -> `b.jobs.running`!
+        // Never swallow `relaunch` errors: fail-closed startup if `#jobs` relaunch fails!
+        let _ = b.jobs.relaunch(fn(jr : Result[base_codec::Json, String]) -> Unit {
+          if self.shutting_down {
+            return
+          }
+          match jr {
+            Err(e) => {
+              self.phase = SessionsHostPhase::Stopped
+              ctx.fail_and_stop("sessions #jobs relaunch failed: " + e)
+            }
+            Ok(_) => self.begin_takeover_after_remote_start(ctx, st)
+          }
+        })
+      }
+    }
+  })
+}
+
+fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Unit {
+  if self.shutting_down {
+    return
+  }
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return
+  }
+  // Invariant 2: unified `<data>/run/handover.json` exclusive claim & takeover + crash recovery of dead-PID
+  // `handover.claimed-<oldpid>-<start_ms>.json` + legacy `whole-handover.json` migration.
+  let hfs = station_sessions_host::HandoverFs::live(self.sep)
+  let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
+  let self_start_ms = station_sys::proc_start_time_ms(self.self_pid).unwrap_or(0L)
+  let claimed_name = if self_start_ms > 0L {
+    "handover.claimed-" + self.self_pid.to_string() + "-" + self_start_ms.to_string() + ".json"
+  } else {
+    "handover.claimed-" + self.self_pid.to_string() + ".json"
+  }
+  let claimed_path = nodepath::join(self.sep, [run_dir, claimed_name])
+  let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
+  let run_entries = match station_sys::read_dir(run_dir) {
+    Some(xs) => xs
+    None => match station_sys::lstat_raw_err(run_dir) {
+      Err(-2) => []
+      _ => {
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("failed to read handover run directory: " + run_dir)
+        return
+      }
+    }
+  }
+  // The kept idempotent sends first, from their own file: whatever becomes of the snapshot (decoded, set aside as
+  // `.oversized` or corrupt, or none at all), a retried keyed write is answered as before the handover.
+  if run_entries.length() > 0 {
+    match take_up_kept_sends_file(run_dir, KEPT_SENDS_MAX_BYTES) {
+      Ok(records) => {
+        let n = restore_kept_sends(st.core.api.admin, records)
+        if n > 0 {
+          ctx.log("[sessions-host] restored " + n.to_string() + " kept sends from " + KEPT_SENDS_FILE)
+        }
+      }
+      Err(e) => ctx.log("[sessions-host] warn: " + e)
+    }
+  }
+  let discovery_opt = reconcile_unclaimed_or_dead_claimed_handover(
+    run_entries,
+    fn(pid : Int, expected_start_ms : Option[Int64]) -> Bool {
+      if pid <= 0 {
+        return false
+      }
+      if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, 0, false)) {
+        return false
+      }
+      match expected_start_ms {
+        Some(exp_ms) => match station_sys::proc_start_time_ms(pid) {
+          Some(cur_ms) => cur_ms == exp_ms
+          None => true
+        }
+        None => true
+      }
+    },
+    fn(name : String) -> Option[Int64] {
+      match station_sys::lstat_raw(nodepath::join(self.sep, [run_dir, name])) {
+        Some(raw) => {
+          let parts = raw.split("|")
+          if parts.length() >= 3 {
+            sh_parse_positive_i64(parts[2])
+          } else {
+            None
+          }
+        }
+        None => None
+      }
+    },
+  )
+  let source_rel_opt = match discovery_opt {
+    Some(d) => {
+      self.adopt_superseded_dead_claims = d.superseded_dead_claims
+      Some(d.winner)
+    }
+    None => {
+      self.adopt_superseded_dead_claims = []
+      None
+    }
+  }
+  let mut claimed_is_io_err = false
+  let mut claimed_oversized = false
+  let claimed_unified : Option[Result[station_sessions_host::HandoverFile, String]] = match source_rel_opt {
+    None => None
+    Some(src_rel) => match station_sys::file_open_ro_under_nofollow(run_dir, src_rel) {
+      Err(-2) => None
+      Err(-5) => Some(Err("refused symlink or non-regular unified snapshot: " + src_rel))
+      Err(rc) => {
+        claimed_is_io_err = true
+        Some(Err("failed to open unified snapshot " + src_rel + " (" + rc.to_string() + ")"))
+      }
+      Ok(ro) => {
+        let _ = ro.close()
+        let claim_ok = if src_rel == claimed_name {
+          Ok(())
+        } else {
+          station_sys::publish_replace_under_nofollow(run_dir, src_rel, claimed_name)
+        }
+        match claim_ok {
+          Err(rc) => {
+            claimed_is_io_err = true
+            Some(Err("failed to claim unified snapshot " + src_rel + " (" + rc.to_string() + ")"))
+          }
+          Ok(_) => {
+            self.adopt_claimed_rel = Some(claimed_name)
+            // Single-open dirfd-anchored O_NOFOLLOW + fstat(S_ISREG, <= HANDOVER_MAX_BYTES) + pread on the SAME fd.
+            match read_claimed_handover(run_dir, claimed_name, self.handover_max_bytes) {
+              ClaimedHandoverRead::Decoded(r) => Some(r)
+              ClaimedHandoverRead::Gone => {
+                claimed_is_io_err = true
+                Some(Err("claimed handover snapshot disappeared"))
+              }
+              ClaimedHandoverRead::NotRegular => Some(Err("refused symlink or non-regular claimed handover snapshot"))
+              ClaimedHandoverRead::Oversized => {
+                claimed_oversized = true
+                Some(Err("claimed handover snapshot exceeds " + self.handover_max_bytes.to_string() + " bytes"))
+              }
+              ClaimedHandoverRead::IoError(rc) => {
+                claimed_is_io_err = true
+                Some(Err("failed reading claimed handover snapshot (" + rc.to_string() + ")"))
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  // Atomic non-overwriting restore (`linkat`+`unlinkat` / `MoveFileExW(0)`): ONLY move `claimed_name` back
+  // to `handover.json` if `handover.json` does NOT exist (`Err(-7)` preserves BOTH files and keeps `adopt_claimed_rel`!).
+  let restore_claimed = fn() -> Unit {
+    match self.adopt_claimed_rel {
+      Some(rel) => {
+        match station_sys::publish_noreplace_under_nofollow(run_dir, rel, "handover.json") {
+          Ok(_) => self.adopt_claimed_rel = None
+          Err(-7) => ctx.log("[sessions-host] handover.json already exists (EEXIST); preserving both " + rel + " and handover.json")
+          Err(rc) => ctx.log("[sessions-host] failed to restore claimed handover (" + rc.to_string() + ")")
+        }
+      }
+      None => ()
+    }
+  }
+  let handle_corrupt_handover = fn(msg : String, is_io_err : Bool) -> Unit {
+    if ctx.has_predecessor() || is_io_err {
+      restore_claimed()
+      self.phase = SessionsHostPhase::Stopped
+      ctx.fail_and_stop(msg)
+    } else {
+      ctx.log("[sessions-host] cold start encountered corrupt handover.json; quarantining to handover.json.corrupt: " + msg)
+      match self.adopt_claimed_rel {
+        Some(rel) => {
+          match station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json.corrupt") {
+            Ok(_) => self.adopt_claimed_rel = None
+            Err(rc) => {
+              self.phase = SessionsHostPhase::Stopped
+              ctx.fail_and_stop("failed to quarantine corrupt handover.json (" + rc.to_string() + "): " + msg)
+              return
+            }
+          }
+        }
+        None => ()
+      }
+      self.enter_ready_and_sweep(ctx, st)
+    }
+  }
+  match claimed_unified {
+    Some(Err(e)) if claimed_oversized => {
+      // Over `HANDOVER_MAX_BYTES` (a Node predecessor writes any size, `hub.ts` `handOver`): set aside as
+      // `.oversized`, never put back or failed on; every live runner on disk is taken up cold in this same start.
+      match self.adopt_claimed_rel {
+        Some(rel) => match set_oversized_handover_aside(run_dir, rel) {
+          Ok(_) => self.adopt_claimed_rel = None
+          Err(rc) => {
+            restore_claimed()
+            self.phase = SessionsHostPhase::Stopped
+            ctx.fail_and_stop("failed to set aside oversized handover.json (" + rc.to_string() + "): " + e)
+            return
+          }
+        }
+        None => ()
+      }
+      ctx.log("[sessions-host] warn: " + e + "; set aside as handover.json.oversized, taking every live runner up cold")
+      self.enter_ready_and_sweep(ctx, st)
+      return
+    }
+    Some(Err(e)) => {
+      handle_corrupt_handover("corrupt or unreadable unified handover.json (preserving file): " + e, claimed_is_io_err)
+      return
+    }
+    Some(Ok(ho_file)) => {
+      // Restore AdminApi `POST /threads/:id/messages` idempotency slots carried across handover (an older
+      // predecessor wrote them only here; merged with `kept-sends.json`'s).
+      let _ = restore_kept_sends(st.core.api.admin, ho_file.kept_sends)
+      let total = ho_file.sessions.length()
+      // Validate every entry has a UNIQUE non-empty `key` BEFORE adopting; corrupt entries fail takeover & preserve file!
+      let seen_keys : Map[String, Bool] = Map::new()
+      for i in 0..<total {
+        let skey = sh_json_str(ho_file.sessions[i], "key")
+        if skey.length() == 0 {
+          handle_corrupt_handover("invalid unified handover.json: session entry missing non-empty key (preserving file)", false)
+          return
+        }
+        if seen_keys.contains(skey) {
+          handle_corrupt_handover("invalid unified handover.json: duplicate session key " + skey + " (preserving file)", false)
+          return
+        }
+        seen_keys.set(skey, true)
+      }
+      if total == 0 {
+        match station_sys::unlink_under_nofollow(run_dir, claimed_name) {
+          Ok(_) | Err(-2) => self.adopt_claimed_rel = None
+          Err(rc) => {
+            restore_claimed()
+            self.phase = SessionsHostPhase::Stopped
+            ctx.fail_and_stop("failed to unlink empty claimed handover.json (" + rc.to_string() + ")")
+            return
+          }
+        }
+        for si in 0..<self.adopt_superseded_dead_claims.length() {
+          let _ = station_sys::unlink_under_nofollow(run_dir, self.adopt_superseded_dead_claims[si])
+        }
+        self.adopt_superseded_dead_claims = []
+        self.enter_ready_and_sweep(ctx, st)
+        return
+      }
+      self.phase = SessionsHostPhase::AdoptingHandover
+      self.adopt_expected = total
+      self.adopt_ok = 0
+      self.adopt_err = 0
+      self.adopt_is_legacy = false
+      self.adopt_file_stamp = None
+      // timer: bounded async handover adopt commit deadline (5s)
+      self.adopt_deadline_ms = host_shim::now_ms() + SESSIONS_ADOPT_TIMEOUT_MS
+      let disk_runners = discover_live_runners(ctx.ops_fs, self.data_dir, self.sep)
+      let live_cfg = ctx.cfg_raw
+      for i in 0..<total {
+        let snap = ho_file.sessions[i]
+        let skey = sh_json_str(snap, "key")
+        // Strictly require an active (unarchived) SQLite session row and verified launch policy —
+        // NEVER fall back to snapshot defaults when DB is unavailable, row is missing/archived, or cwd is missing!
+        let (sdb, row, rt_kind, policy) = match st.core.store.require_open() {
+          Err(e) => {
+            ctx.log("[sessions-host] handover adopt failed for " + skey + ": store not open: " + e)
+            self.adopt_err = self.adopt_err + 1
+            self.check_adopt_complete(ctx, st)
+            continue
+          }
+          Ok(s) => match s.get_session(skey) {
+            Ok(Some(r)) => {
+              if r.archived_at is Some(_) {
+                // Single-session degradation: archived sessions are logged and skipped (never station crash-loop).
+                ctx.log("[sessions-host] handover adopt skipped archived session " + skey)
+                self.adopt_ok = self.adopt_ok + 1
+                self.check_adopt_complete(ctx, st)
+                continue
+              }
+              let eff_rt_str = if r.runtime.length() > 0 { r.runtime } else { sh_json_str(snap, "runtime", "claude") }
+              match station_drivers::runtime_kind_from_str(eff_rt_str) {
+                None => {
+                  ctx.log("[sessions-host] handover adopt skipped unknown runtime " + eff_rt_str + " for " + skey)
+                  self.adopt_ok = self.adopt_ok + 1
+                  self.check_adopt_complete(ctx, st)
+                  continue
+                }
+                Some(rk) => match resolve_launch_policy_for_session(
+                  s,
+                  ctx.ops_fs,
+                  live_cfg,
+                  r,
+                  rk,
+                  st.core.config.home_workspace,
+                  self.data_dir,
+                  self.sep,
+                ) {
+                  Ok(pol) => (s, r, rk, pol)
+                  Err(e) => {
+                    ctx.log("[sessions-host] handover adopt skipped session with refused launch policy " + skey + ": " + e)
+                    self.adopt_ok = self.adopt_ok + 1
+                    self.check_adopt_complete(ctx, st)
+                    continue
+                  }
+                }
+              }
+            }
+            Ok(None) => {
+              // Single-session degradation: deleted session row is logged and skipped (Node: "session handed over is gone").
+              ctx.log("[sessions-host] handover adopt skipped missing DB row for " + skey)
+              self.adopt_ok = self.adopt_ok + 1
+              self.check_adopt_complete(ctx, st)
+              continue
+            }
+            Err(e) => {
+              ctx.log("[sessions-host] handover adopt DB read error for " + skey + ": " + e.message)
+              self.adopt_err = self.adopt_err + 1
+              self.check_adopt_complete(ctx, st)
+              continue
+            }
+          }
+        }
+        let srt = row.runtime
+        let rsid_db = lookup_latest_runtime_session_id(sdb, skey).unwrap_or("")
+        let has_active_turn = match base_codec::json_get(snap, "turn") {
+          Some(base_codec::Json::Obj(_)) => true
+          _ => false
+        }
+        let mut wanted_runner = ""
+        let mut snap_rsid = rsid_db
+        let mut init_turn = base_codec::json_null()
+        let mut init_live = base_codec::json_null()
+        let mut dec_opt : Option[DecodedDriverSnapshot] = None
+        match base_codec::json_get(snap, "agent") {
+          Some(base_codec::Json::Obj(sa_entries)) => {
+            let sa = base_codec::Json::Obj(sa_entries)
+            let dec = decode_handover_driver_snapshot(sa, srt)
+            wanted_runner = dec.wanted_runner
+            // Never let a snapshot overwrite a non-empty DB `runtime_session_id`!
+            if rsid_db.length() == 0 && dec.runtime_sid.length() > 0 {
+              snap_rsid = dec.runtime_sid
+            }
+            init_turn = dec.init_turn
+            init_live = dec.init_live
+            dec_opt = Some(dec)
+          }
+          _ => ()
+        }
+        match self.ensure_actor(ctx, st, skey, srt) {
+          Some(actor) => {
+            let mut agent_arg = base_codec::json_null()
+            let mut attached_proc_opt : Option[station_sessions_host::HostedProcess] = None
+            if is_codex_runtime(rt_kind) {
+              // Codex hot takeover (1:1 with Node `codex.ts:1305-1393`): the host is the DB launch policy's profile's,
+              // got the one way every path gets it (`acquire_existing_codex_host`: the host an earlier session of this
+              // handover already adopted, else the snapshot's live runner on disk). A snapshot naming another
+              // profile's host is refused: the session is degraded alone, never mounted on another account's host.
+              let (snap_host_key, snap_profile, cx_turn_id, cx_busy, cx_next_id, cx_ready, cx_sig, cx_keep, cx_draining) = match dec_opt {
+                Some(d) => (
+                  d.codex_host_key,
+                  d.codex_profile,
+                  d.codex_turn_id,
+                  d.codex_busy,
+                  d.codex_next_id,
+                  d.codex_ready,
+                  d.codex_signature,
+                  d.codex_keep,
+                  d.codex_draining,
+                )
+                None => ("", "", None, has_active_turn, 1, true, "", 0L, false)
+              }
+              let host_res : Option[CodexSharedHost] = match codex_snapshot_profile_conflict(snap_host_key, snap_profile, policy.profile.id) {
+                Some(why) => {
+                  ctx.log("[sessions-host] handover codex snapshot refused for " + skey + ": " + why)
+                  None
+                }
+                None => match self.acquire_existing_codex_host(
+                  policy.profile.id,
+                  wanted_runner,
+                  fn() -> Array[station_drivers::RunnerInfo] { disk_runners },
+                  self.live_profile_ids(ctx, st),
+                  draining=cx_draining,
+                  signature=cx_sig,
+                  next_id=cx_next_id,
+                  ready=cx_ready,
+                  keep=cx_keep,
+                ) {
+                  Ok(h) => h
+                  Err(e) => {
+                    ctx.log("[sessions-host] handover codex host attach failed for " + skey + ": " + e.message)
+                    None
+                  }
+                }
+              }
+              match host_res {
+                Some(host) => {
+                  match self.mount_codex_thread_on_host(
+                    st,
+                    host,
+                    skey,
+                    snap_rsid,
+                    init_turn_id=cx_turn_id,
+                    init_busy=cx_busy,
+                    init_live=init_live,
+                    fresh_open=false,
+                  ) {
+                    Ok(aj) => {
+                      agent_arg = aj
+                      attached_proc_opt = b.agents.sessions.get(host.proc_n)
+                    }
+                    Err(e) => ctx.log("[sessions-host] handover codex thread mount failed for " + skey + ": " + e.message)
+                  }
+                }
+                None => ()
+              }
+            } else {
+              let rid = station_drivers::runner_id(rt_kind, skey)
+              let expected_prof_home = "/homes/" + policy.profile.id + "/"
+              match select_best_matching_runner(
+                disk_runners,
+                rid,
+                wanted_runner,
+                policy.cwd,
+                self.self_pid,
+                self.claimed_runner_ids,
+                expected_profile_home=expected_prof_home,
+              ) {
+                Some(dr) => {
+                  match self.attach_hosted_runner_socket(
+                    st,
+                    skey,
+                    rt_kind,
+                    srt,
+                    row.model,
+                    snap_rsid,
+                    dr.socket,
+                    register_meta=Some((policy.profile.id, policy.cwd, dr.pid, dr.runner_pid, dr.pgid, dr.id, dr.started_at)),
+                    init_turn=init_turn,
+                    init_live=init_live,
+                    profile_home=policy.profile.home,
+                  ) {
+                    Ok(aj) => {
+                      agent_arg = aj
+                      match self.registered_runners.get(skey) {
+                        Some(rm) => attached_proc_opt = b.agents.sessions.get(rm.proc_n)
+                        None => ()
+                      }
+                    }
+                    Err(e) => ctx.log("[sessions-host] handover runner attach failed for " + skey + ": " + e.message)
+                  }
+                }
+                None => ()
+              }
+            }
+            // Single-session degradation: when a handed-over active turn has no verified live runner,
+            // cut off ONLY that session via `cutOffByRestart` (never crash-loop the whole station!).
+            let agent_attached = match agent_arg {
+              base_codec::Json::Obj(_) => true
+              _ => false
+            }
+            let degrade_session = fn(why : String) -> Unit {
+              ctx.log("[sessions-host] handover active turn lost runner for " + skey + " (" + why + "); degrading to cutOffByRestart")
+              let _ = b.actors.actor_cut_off_by_restart(actor, fn(r : Result[base_codec::Json, String]) -> Unit {
+                match r {
+                  Ok(_) => self.adopt_ok = self.adopt_ok + 1
+                  Err(e) => {
+                    self.adopt_err = self.adopt_err + 1
+                    ctx.log("[sessions-host] handover degraded cutOffByRestart failed for " + skey + ": " + e)
+                  }
+                }
+                self.check_adopt_complete(ctx, st)
+              })
+            }
+            if has_active_turn && !agent_attached {
+              degrade_session("no live runner")
+              continue
+            }
+            let row_fields : Array[(String, base_codec::Json)] = [
+              ("key", base_codec::json_str(skey)),
+              ("runtime", base_codec::json_str(srt)),
+              ("model", match row.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }),
+              ("effort", match row.effort { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+            ]
+            let row_j = base_codec::json_obj(row_fields)
+            // The shared two-phase barrier (same as cold recovery): the worker's `attached` for the runner taken up
+            // (a shared Codex host's one connection for all its threads) AND the actor's adopt, before this session
+            // counts toward `Ready`; a failed socket or adopt degrades it alone first.
+            let _ = self.recover_session_with_barrier(
+              b,
+              actor,
+              skey,
+              if agent_attached { attached_proc_opt } else { None },
+              fn(on_adopted : (Result[Unit, String]) -> Unit) -> Unit {
+                let _ = b.actors.actor_adopt(
+                  actor,
+                  snap,
+                  agent_arg,
+                  policy.profile.id,
+                  row_j,
+                  fn(res : Result[base_codec::Json, String]) -> Unit {
+                    match res {
+                      Ok(_) => on_adopted(Ok(()))
+                      Err(e) => on_adopted(Err(e))
+                    }
+                  },
+                )
+              },
+              fn(m : String) -> Unit { ctx.log(m) },
+              fn(outcome : Result[Bool, String]) -> Unit {
+                match outcome {
+                  Ok(_) => self.adopt_ok = self.adopt_ok + 1
+                  Err(e) => {
+                    self.adopt_err = self.adopt_err + 1
+                    ctx.log("[sessions-host] handover adopt failed for " + skey + ": " + e)
+                  }
+                }
+                self.check_adopt_complete(ctx, st)
+              },
+            )
+          }
+          None => {
+            self.adopt_err = self.adopt_err + 1
+            self.check_adopt_complete(ctx, st)
+          }
+        }
+      }
+      return
+    }
+    None => {
+      // Check legacy `<data>/run/whole-handover.json` migration (Invariant 2).
+      // Reject symlinks, capture identity, and never swallow parse errors on a corrupt legacy handover file!
+      let legacy_p0 = station_sessions_host::legacy_whole_handover_path(self.data_dir, self.sep)
+      if station_sys::readlink(legacy_p0) is Some(_) {
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("refused symlink legacy whole-handover.json")
+        return
+      }
+      let legacy_stamp = station_sys::lstat_raw(legacy_p0)
+      match station_sessions_host::plan_legacy_migration(hfs, self.data_dir, self.alive_legacy_runners) {
+        Ok(plan) => {
+          if plan.found_legacy_handover && plan.cut_off_keys.length() > 0 {
+            self.phase = SessionsHostPhase::AdoptingHandover
+            self.adopt_expected = plan.cut_off_keys.length()
+            self.adopt_ok = 0
+            self.adopt_err = 0
+            self.adopt_is_legacy = true
+            self.adopt_file_stamp = legacy_stamp
+            // timer: bounded async legacy cutOffByRestart deadline (5s)
+            self.adopt_deadline_ms = host_shim::now_ms() + SESSIONS_ADOPT_TIMEOUT_MS
+            for i in 0..<plan.cut_off_keys.length() {
+              let skey = plan.cut_off_keys[i]
+              match self.ensure_actor(ctx, st, skey, "claude") {
+                Some(actor) => {
+                  let _ = b.actors.actor_cut_off_by_restart(actor, fn(r : Result[base_codec::Json, String]) -> Unit {
+                    match r {
+                      Ok(_) => {
+                        self.adopt_ok = self.adopt_ok + 1
+                        self.legacy_migration_cut_offs = self.legacy_migration_cut_offs + 1
+                      }
+                      Err(e) => {
+                        self.adopt_err = self.adopt_err + 1
+                        ctx.log("[sessions-host] legacy cutOffByRestart failed for " + skey + ": " + e)
+                      }
+                    }
+                    self.check_adopt_complete(ctx, st)
+                  })
+                }
+                None => {
+                  self.adopt_err = self.adopt_err + 1
+                  self.check_adopt_complete(ctx, st)
+                }
+              }
+            }
+            return
+          }
+          if plan.found_legacy_handover {
+            let legacy_p = station_sessions_host::legacy_whole_handover_path(self.data_dir, self.sep)
+            if !station_sessions_host::unlink_legacy_whole_handover(hfs, self.data_dir) && (hfs.exists)(legacy_p) {
+              self.phase = SessionsHostPhase::Stopped
+              ctx.fail_and_stop("failed to unlink legacy whole-handover.json")
+              return
+            }
+            if self.alive_legacy_runners == 0 {
+              let _ = station_sessions_host::cleanup_adopted_runners_db_if_drained(hfs, self.data_dir, 0)
+            }
+          }
+        }
+        Err(e) => {
+          self.phase = SessionsHostPhase::Stopped
+          ctx.fail_and_stop("corrupt legacy whole-handover.json (preserving file): " + e)
+          return
+        }
+      }
+      self.enter_ready_and_sweep(ctx, st)
+    }
+  }
+}
+
+/// Stable-key cursor-paginated query of ALL sessions with an unended turn (`ended_at IS NULL`).
+/// Eliminates the 512-row truncation ceiling by looping `WHERE session_key > ?1 ORDER BY session_key ASC LIMIT 512`.
+pub fn query_all_open_turn_sessions(db : sql_db::Db) -> Result[Array[String], String] {
+  let out : Array[String] = []
+  let mut cursor = ""
+  while true {
+    let rows = match db.all(
+      "SELECT DISTINCT session_key FROM turns WHERE ended_at IS NULL AND session_key > ?1 ORDER BY session_key ASC LIMIT 512",
+      [base_codec::json_str(cursor)],
+    ) {
+      Ok(r) => r
+      Err(e) => return Err(e.message)
+    }
+    if rows.length() == 0 {
+      break
+    }
+    let mut last_key = cursor
+    for i in 0..<rows.length() {
+      match rows[i].get("session_key") {
+        Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
+          out.push(skey)
+          last_key = skey
+        }
+        _ => ()
+      }
+    }
+    if rows.length() < 512 || last_key == cursor {
+      break
+    }
+    cursor = last_key
+  }
+  Ok(out)
+}
+
+/// Stable-key cursor-paginated query of ALL sessions marked `running = 1`.
+/// Eliminates the 512-row truncation ceiling by looping `WHERE key > ?1 ORDER BY key ASC LIMIT 512`.
+pub fn query_all_running_sessions(db : sql_db::Db) -> Result[Array[String], String] {
+  let out : Array[String] = []
+  let mut cursor = ""
+  while true {
+    let rows = match db.all(
+      "SELECT key FROM sessions WHERE running = 1 AND key > ?1 ORDER BY key ASC LIMIT 512",
+      [base_codec::json_str(cursor)],
+    ) {
+      Ok(r) => r
+      Err(e) => return Err(e.message)
+    }
+    if rows.length() == 0 {
+      break
+    }
+    let mut last_key = cursor
+    for i in 0..<rows.length() {
+      match rows[i].get("key") {
+        Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
+          out.push(skey)
+          last_key = skey
+        }
+        _ => ()
+      }
+    }
+    if rows.length() < 512 || last_key == cursor {
+      break
+    }
+    cursor = last_key
+  }
+  Ok(out)
+}
+
+/// Build a cold-recovery snapshot JSON from the latest unended DB turn row (aligned with Node `hub.ts::takeUp`)
+/// so `actor_adopt` restores the worker's active turn state instead of leaving it stranded.
+/// The runner a shared Codex host stands for, as a disk record names it (for a recovery snapshot's `host.runner`).
+fn codex_host_runner_info(h : CodexSharedHost) -> station_drivers::RunnerInfo {
+  station_drivers::RunnerInfo::{
+    id: h.runner_id,
+    runner_pid: h.runner_pid,
+    pid: h.pid,
+    pgid: h.pgid,
+    started_at: h.started_at_ms,
+    program: "codex",
+    args: [],
+    socket: h.socket,
+    keeps: true,
+    pty: false,
+    cwd: None,
+  }
+}

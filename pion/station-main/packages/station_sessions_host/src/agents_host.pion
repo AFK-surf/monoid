@@ -325,29 +325,6 @@ pub fn AgentsHost::freeze(
   id
 }
 
-/// 4. `{"codexReplay": id, "notices": [...]}`
-pub fn AgentsHost::post_codex_replay(
-  self : AgentsHost,
-  replay_id : Int,
-  notices : Array[base_codec::Json],
-) -> Bool {
-  self.post_agent("codexReplay", base_codec::json_int(replay_id), [("notices", base_codec::json_arr(notices))])
-}
-
-/// 5. `{"codexReplayed": id}`
-pub fn AgentsHost::finish_codex_replay(
-  self : AgentsHost,
-  replay_id : Int,
-  on_replayed : (base_codec::Json) -> Unit,
-) -> Bool {
-  if self.closed {
-    on_replayed(base_codec::json_obj([]))
-    return false
-  }
-  self.replays.set(replay_id, on_replayed)
-  self.post_agent("codexReplayed", base_codec::json_int(replay_id), [])
-}
-
 /// 6. `{"ownReplay": id, "kind": ..., "path": ..., "at": ...}`
 pub fn AgentsHost::own_replay(
   self : AgentsHost,
@@ -460,16 +437,6 @@ pub fn AgentsHost::post_done(self : AgentsHost, n : Int) -> Bool {
 /// 18. `{"keep": n, "at": at}`
 pub fn AgentsHost::post_keep(self : AgentsHost, n : Int, at : Int64) -> Bool {
   self.post_agent("keep", base_codec::json_int(n), [("at", base_codec::json_int64(at))])
-}
-
-/// 19. `{"orphans": n, "on": on}`
-pub fn AgentsHost::post_orphans(self : AgentsHost, n : Int, on : Bool) -> Bool {
-  self.post_agent("orphans", base_codec::json_int(n), [("on", base_codec::json_bool(on))])
-}
-
-/// 20. `{"renewed": n}`
-pub fn AgentsHost::post_renewed(self : AgentsHost, n : Int) -> Bool {
-  self.post_agent("renewed", base_codec::json_int(n), [])
 }
 
 /// 21. `{"route": n, "on": on[, "thread": thread]}`

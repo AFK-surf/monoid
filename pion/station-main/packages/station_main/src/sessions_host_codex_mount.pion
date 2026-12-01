@@ -1,0 +1,1086 @@
+// Shared Codex thread mounting, bridge shutdown, and session control commands.
+
+import "base_codec"
+import "host_shim"
+import "station_api"
+import "station_ops"
+import "sql_db"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+
+/// Mount an individual Codex session (`actor_key`) as a thread on a shared `CodexSharedHost`.
+/// Multiple sessions with different `cwd`s mount independently on the SAME `host.proc_n` and share
+/// its monotonic `host.next_id` while tracking their own `threadId` and Codex runtime `turnId`.
+pub fn WholeSessionsHostBridge::mount_codex_thread_on_host(
+  self : WholeSessionsHostBridge,
+  st : WholeRuntimeState,
+  host : CodexSharedHost,
+  actor_key : String,
+  runtime_sid : String,
+  init_turn_id : Option[String] = None,
+  init_busy : Bool = false,
+  init_live : base_codec::Json = base_codec::json_null(),
+  fresh_open : Bool = false,
+  handshake_params_json : Option[String] = None,
+  on_handshake_settled : Option[(Result[Unit, String]) -> Unit] = None,
+) -> Result[base_codec::Json, station_sessions_host::RpcError] {
+  self.mount_codex_thread_on_host_with(
+    st.mcp_srv.port(),
+    host_shim::now_ms,
+    fn(key : String, tid : String) -> Unit {
+      match st.core.store.require_open() {
+        Ok(sdb) => {
+          let now_w = host_shim::wall_ms()
+          let _ = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+            let _ = txdb.run(
+              "UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2",
+              [base_codec::json_str(tid), base_codec::json_str(key)],
+            )
+            match txdb.run(
+              "INSERT OR IGNORE INTO runtime_sessions (session_key, id, at) VALUES (?1, ?2, ?3)",
+              [base_codec::json_str(key), base_codec::json_str(tid), sql_db::int64_to_json(now_w)],
+            ) {
+              Ok(_) => Ok(())
+              Err(e) => Err(e)
+            }
+          })
+        }
+        Err(_) => ()
+      }
+    },
+    host,
+    actor_key,
+    runtime_sid,
+    init_turn_id=init_turn_id,
+    init_busy=init_busy,
+    init_live=init_live,
+    fresh_open=fresh_open,
+    handshake_params_json=handshake_params_json,
+    on_handshake_settled=on_handshake_settled,
+  )
+}
+
+/// `mount_codex_thread_on_host` over the station's MCP port and a way to record a thread id the app-server gave.
+pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
+  self : WholeSessionsHostBridge,
+  mcp_port : Int,
+  now_fn : () -> Int64,
+  persist_thread : (String, String) -> Unit,
+  host : CodexSharedHost,
+  actor_key : String,
+  runtime_sid : String,
+  init_turn_id : Option[String] = None,
+  init_busy : Bool = false,
+  init_live : base_codec::Json = base_codec::json_null(),
+  fresh_open : Bool = false,
+  handshake_params_json : Option[String] = None,
+  on_handshake_settled : Option[(Result[Unit, String]) -> Unit] = None,
+) -> Result[base_codec::Json, station_sessions_host::RpcError] {
+  let (b, actor) = match (self.bundle, self.actors_by_key.get(actor_key)) {
+    (Some(bundle), Some(a)) => (bundle, a)
+    _ => return Err(station_sessions_host::RpcError::simple("actor unavailable for codex thread mount"))
+  }
+  // Never take over a thread another live session holds on this host (a stale or duplicated snapshot).
+  match host.thread_mount_conflict(runtime_sid, actor_key) {
+    Some(why) => return Err(station_sessions_host::RpcError::simple(why))
+    None => ()
+  }
+  let mcp_url_opt = if mcp_port > 0 {
+    Some("http://127.0.0.1:" + mcp_port.to_string() + "/mcp")
+  } else {
+    None
+  }
+  let default_live = match init_live {
+    base_codec::Json::Obj(_) => init_live
+    _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+  }
+  // When restoring an existing thread (`!fresh_open`), register it with the worker BEFORE publishing any
+  // bridge/host indices so a transport failure leaves zero residual state on the shared host or bridge.
+  if !fresh_open && runtime_sid.length() > 0 {
+    if !b.agents.post_codex_thread(host.proc_n, runtime_sid, default_live, routed=true) {
+      return Err(station_sessions_host::RpcError::simple("agents.post_codex_thread failed for " + actor_key))
+    }
+    if !b.agents.post_route(host.proc_n, true, Some(runtime_sid)) {
+      let _ = b.agents.post_codex_drop(host.proc_n, runtime_sid)
+      return Err(station_sessions_host::RpcError::simple("agents.post_route failed for " + actor_key))
+    }
+  }
+  let open_gen = self.alloc_open_generation()
+  self.codex_open_generations.set(actor_key, open_gen)
+  let entry = CodexThreadEntry::{
+    actor_key: actor_key,
+    actor_instance_id: actor.instance_id,
+    generation: open_gen,
+    thread_id: runtime_sid,
+    runtime_turn_id: init_turn_id,
+    busy: init_busy,
+    live: default_live,
+    disposed: false,
+  }
+  host.mounted_generations.set(entry.generation, true)
+  if runtime_sid.length() > 0 {
+    host.threads.set(runtime_sid, entry)
+    host.threads_by_actor.set(actor_key, runtime_sid)
+    // (a turn taken up running: held from where the station before kept the output, until it ends)
+    if init_busy && !host.turn_from.contains(runtime_sid) {
+      host.turn_from.set(runtime_sid, host.keep)
+    }
+  }
+  self.codex_actor_host.set(actor_key, (host.host_key, host.draining, host.runner_id))
+  let mut thread_state : HandshakeState = if fresh_open { HandshakeState::WaitOpen } else { HandshakeState::Ready }
+  let mut settled = !fresh_open
+  let pending_prompts : Array[(String, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)] = []
+  let open_rpc_id_ref : Array[String] = [""]
+  let hs_key = entry.generation
+  let is_still_current_open = fn() -> Bool {
+    !entry.disposed && self.codex_open_generations.get(actor_key) == Some(entry.generation)
+  }
+  let notify_settled = fn(res : Result[Unit, String]) -> Unit {
+    if settled {
+      return
+    }
+    settled = true
+    let _ = self.pending_handshakes.remove(hs_key)
+    match on_handshake_settled {
+      Some(cb) => cb(res)
+      None => ()
+    }
+  }
+  let send_prompt_now = fn(
+    text : String,
+    done : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+  ) -> Bool {
+    let req_id = host.alloc_next_id()
+    let line = encode_codex_prompt_with_id(text, entry.thread_id, req_id)
+    if !b.agents.post_begin(host.proc_n, false) || !b.agents.post_write(host.proc_n, line) {
+      done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on codex prompt")))
+      return false
+    }
+    host.pending_turn_starts.set(req_id.to_string(), entry.thread_id)
+    entry.busy = true
+    done(Ok(base_codec::json_bool(true)))
+    true
+  }
+  let fail_thread_open = fn(reason : String) -> Unit {
+    if open_rpc_id_ref[0].length() > 0 {
+      let _ = host.pending_thread_opens.remove(open_rpc_id_ref[0])
+      open_rpc_id_ref[0] = ""
+    }
+    let _ = host.mounted_generations.remove(entry.generation)
+    if self.codex_open_generations.get(actor_key) == Some(entry.generation) {
+      let _ = self.codex_open_generations.remove(actor_key)
+      let _ = self.codex_actor_host.remove(actor_key)
+    }
+    match thread_state {
+      HandshakeState::Failed(_) => return
+      _ => ()
+    }
+    thread_state = HandshakeState::Failed(reason)
+    let err = station_sessions_host::RpcError::simple("codex thread open failed: " + reason)
+    for pi in 0..<pending_prompts.length() {
+      let (_, pdone) = pending_prompts[pi]
+      pdone(Err(err))
+    }
+    pending_prompts.clear()
+    notify_settled(Err(reason))
+  }
+  let complete_thread_open = fn() -> Unit {
+    thread_state = HandshakeState::Ready
+    // Drain ALL pending prompts BEFORE lifting the handover freeze barrier (Astra P1-3)!
+    let queued = pending_prompts.copy()
+    pending_prompts.clear()
+    let mut drain_err : Option[String] = None
+    for pi in 0..<queued.length() {
+      let (ptxt, pdone) = queued[pi]
+      if !send_prompt_now(ptxt, pdone) && drain_err is None {
+        drain_err = Some("agents.post_write failed while draining codex prompts")
+      }
+    }
+    match drain_err {
+      Some(emsg) => notify_settled(Err(emsg))
+      None => notify_settled(Ok(()))
+    }
+  }
+  if fresh_open {
+    let send_thread_open = fn() -> Unit {
+      if !is_still_current_open() || !(thread_state is HandshakeState::WaitOpen) {
+        return
+      }
+      let params_str = match handshake_params_json {
+        Some(s) if s.length() > 0 => s
+        _ => "{}"
+      }
+      let open_id = host.alloc_next_id()
+      let open_id_str = open_id.to_string()
+      match build_codex_open_frame_with_id(params_str, entry.thread_id.length() > 0, open_id) {
+        Ok(frame) => {
+          open_rpc_id_ref[0] = open_id_str
+          host.pending_thread_opens.set(
+            open_id_str,
+            (
+              actor_key,
+              fn(res : Result[String, String]) -> Unit {
+                open_rpc_id_ref[0] = ""
+                // Stale guard: a timed-out, disposed, or superseded open MUST NEVER write SQLite, overwrite
+                // `host.threads_by_actor`, or flip `thread_state` back to Ready.
+                if !is_still_current_open() || !(thread_state is HandshakeState::WaitOpen) {
+                  return
+                }
+                match res {
+                  Err(emsg) => fail_thread_open(emsg)
+                  Ok(assigned_tid) => {
+                    let next_tid = if assigned_tid.length() > 0 { assigned_tid } else { entry.thread_id }
+                    match host.thread_mount_conflict(next_tid, actor_key) {
+                      Some(why) => {
+                        fail_thread_open(why)
+                        return
+                      }
+                      None => ()
+                    }
+                    if next_tid.length() > 0 {
+                      if !b.agents.post_codex_thread(host.proc_n, next_tid, default_live, routed=true) {
+                        fail_thread_open("agents.post_codex_thread failed")
+                        return
+                      }
+                      if !b.agents.post_route(host.proc_n, true, Some(next_tid)) {
+                        let _ = b.agents.post_codex_drop(host.proc_n, next_tid)
+                        fail_thread_open("agents.post_route failed")
+                        return
+                      }
+                    }
+                    if assigned_tid.length() > 0 {
+                      entry.thread_id = assigned_tid
+                      persist_thread(actor_key, assigned_tid)
+                    }
+                    if entry.thread_id.length() > 0 {
+                      host.threads.set(entry.thread_id, entry)
+                      host.threads_by_actor.set(actor_key, entry.thread_id)
+                    }
+                    complete_thread_open()
+                  }
+                }
+              },
+            ),
+          )
+          if !b.agents.post_write(host.proc_n, frame) {
+            let _ = host.pending_thread_opens.remove(open_id_str)
+            open_rpc_id_ref[0] = ""
+            fail_thread_open("agents.post_write failed on codex thread open")
+          }
+        }
+        Err(emsg) => fail_thread_open(emsg)
+      }
+    }
+    // timer: bounded async protocol handshake timeout for Codex thread open (120s, Node ANSWER_MS)
+    self.pending_handshakes.set(
+      hs_key,
+      PendingHandshake::{
+        deadline_ms: now_fn() + RUNTIME_HANDSHAKE_ANSWER_MS,
+        on_timeout: fn() -> Unit { fail_thread_open("codex thread open timed out") },
+      },
+    )
+    match host.init_state {
+      HandshakeState::Ready => send_thread_open()
+      HandshakeState::WaitInit => {
+        host.init_waiters.push(fn(ires : Result[Unit, String]) -> Unit {
+          match ires {
+            Ok(_) => send_thread_open()
+            Err(emsg) => fail_thread_open(emsg)
+          }
+        })
+      }
+      HandshakeState::Failed(emsg) => fail_thread_open(emsg)
+      HandshakeState::WaitOpen | HandshakeState::WaitReady => send_thread_open()
+    }
+  }
+  let sess = station_sessions_host::AgentSessionHandle::{
+    busy: fn() -> Bool { entry.busy && !entry.disposed && actor.current_turn_id() is Some(_) },
+    background: fn() -> Array[base_codec::Json] { [] },
+    mcp_url: fn() -> Option[String] { mcp_url_opt },
+    can_compact: fn() -> Bool { !entry.disposed },
+    dispose: fn(done : (Result[Unit, station_sessions_host::RpcError]) -> Unit) -> Unit {
+      let was_current = self.codex_open_generations.get(actor_key) == Some(entry.generation)
+      entry.disposed = true
+      entry.busy = false
+      let _ = host.mounted_generations.remove(entry.generation)
+      fail_thread_open("actor closed")
+      if was_current {
+        self.release_codex_open_generation(actor_key, entry.generation)
+        let _ = self.codex_actor_host.remove(actor_key)
+      }
+      if entry.thread_id.length() > 0 {
+        match host.threads.get(entry.thread_id) {
+          Some(cur) if cur.generation == entry.generation => {
+            let _ = host.threads.remove(entry.thread_id)
+            if host.threads_by_actor.get(actor_key) == Some(entry.thread_id) {
+              let _ = host.threads_by_actor.remove(actor_key)
+            }
+            // (`codex.ts` `forget`: its turn will not be read to its end here, so it no longer holds what is kept)
+            if host.turn_from.contains(entry.thread_id) {
+              host.turn_from.remove(entry.thread_id)
+              if host.reckon(host.read_to) {
+                let _ = b.agents.post_keep(host.proc_n, host.keep)
+              }
+            }
+            let _ = b.agents.post_route(host.proc_n, false, Some(entry.thread_id))
+          }
+          _ => ()
+        }
+      }
+      if was_current {
+        let _ = host.threads_by_actor.remove(actor_key)
+      }
+      // During handover freezing (`HandoverDrainingSpawns` / `HandoverCollecting`), NEVER detach or tear down the
+      // shared Codex host from an individual handle dispose: sibling handles may still be awaiting initialize/open
+      // on `host.proc_n`, and handover may abort back to Ready; the handover coordinator detaches frozen processes
+      // centrally in `check_handover_snapshots_ready` once snapshots commit.
+      if !self.handover_freezing {
+        // Shared Codex host stays alive while any other handle is mounted (including concurrent WaitInit waiters),
+        // has a mounted thread, or has a pending thread open; terminate ONLY when the last one is gone.
+        if host.mounted_generations.length() == 0 && host.threads.length() == 0 && host.pending_thread_opens.length() == 0 {
+          if host.draining {
+            let _ = self.codex_draining_hosts.remove(host.runner_id)
+          } else {
+            match self.codex_hosts.get(host.host_key) {
+              Some(cur) if cur.proc_n == host.proc_n => {
+                let _ = self.codex_hosts.remove(host.host_key)
+              }
+              _ => ()
+            }
+          }
+          self.dispose_hosted_runner(host.proc_n, host.runner_id, now_fn(), fn() -> Unit { done(Ok(())) })
+          return
+        }
+      }
+      done(Ok(()))
+    },
+    call_method: fn(
+      method : String,
+      margs : Array[base_codec::Json],
+      done : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      if entry.disposed {
+        done(Err(station_sessions_host::RpcError::actor_closed()))
+        return
+      }
+      if method == "prompt" {
+        let text = sh_arg_str(margs, 0)
+        match thread_state {
+          HandshakeState::Ready => {
+            let _ = send_prompt_now(text, done)
+          }
+          HandshakeState::WaitInit | HandshakeState::WaitOpen | HandshakeState::WaitReady => {
+            pending_prompts.push((text, done))
+          }
+          HandshakeState::Failed(msg) => {
+            done(Err(station_sessions_host::RpcError::simple("codex thread open failed: " + msg)))
+          }
+        }
+        return
+      }
+      if method == "steer" {
+        match thread_state {
+          HandshakeState::Ready => ()
+          HandshakeState::Failed(msg) => {
+            done(Err(station_sessions_host::RpcError::simple("codex thread open failed: " + msg)))
+            return
+          }
+          _ => {
+            done(Err(station_sessions_host::RpcError::simple("codex thread open still in progress")))
+            return
+          }
+        }
+        let text = sh_arg_str(margs, 0)
+        let req_id = host.alloc_next_id()
+        let line = encode_codex_steer_with_id(text, entry.thread_id, entry.runtime_turn_id, req_id)
+        if !b.agents.post_write(host.proc_n, line) {
+          done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on codex steer")))
+          return
+        }
+        done(Ok(base_codec::json_bool(true)))
+        return
+      }
+      if method == "abort" {
+        let req_id = host.alloc_next_id()
+        let cancel_line = encode_codex_interrupt_with_id(entry.thread_id, entry.runtime_turn_id, req_id)
+        if !b.agents.post_write(host.proc_n, cancel_line) {
+          done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on codex interrupt")))
+          return
+        }
+        // (busy until the turn ends, `codex.ts` `abort`: a second stop interrupts again)
+        done(Ok(base_codec::json_bool(true)))
+        return
+      }
+      if method == "compact" || method == "backgroundTools" {
+        if method == "backgroundTools" {
+          done(Ok(base_codec::json_arr([])))
+        } else {
+          done(Ok(base_codec::json_bool(false)))
+        }
+        return
+      }
+      if method == "lentExpired" || method == "signInExpired" {
+        done(Ok(base_codec::json_bool(false)))
+        return
+      }
+      done(Err(station_sessions_host::RpcError::simple("unsupported codex agent method: " + method)))
+    },
+  }
+  let h = b.actors.alloc_handle(actor, sess)
+  let open_profile = if host.profile_id.length() > 0 {
+    base_codec::json_str(host.profile_id)
+  } else {
+    base_codec::json_null()
+  }
+  Ok(
+    base_codec::json_obj([
+      ("handle", base_codec::json_int(h)),
+      // The actor matches every routed batch and event against this per-open generation (`is_current`): each open
+      // allocates a fresh strictly increasing generation (`entry.generation`, 1:1 with Node `mb-actor.ts`), carried
+      // on both routed batches and compensating `turnEnded` events.
+      ("generation", base_codec::json_int(entry.generation)),
+      ("runtime", base_codec::json_str("codex")),
+      ("profile", open_profile),
+      ("id", base_codec::json_str(entry.thread_id)),
+      ("proc", base_codec::json_int(host.proc_n)),
+      ("routed", base_codec::json_bool(true)),
+    ]),
+  )
+}
+
+/// Stop a runner this station took up (not spawned) the way only that runner can be proven: connect to its socket,
+/// have the kernel confirm the listening peer is `runner_pid` (`SO_PEERCRED` / `LOCAL_PEERPID` /
+/// `GetNamedPipeServerProcessId`), and only then ask it to `TERM` its agent's group through the OS handle it holds and
+/// finish (`attach`, `signal`, `done`: the connection takes over from the worker's). `true` only when it took it.
+pub fn stop_adopted_runner_via_socket(rm : RegisteredRunnerMeta) -> Bool {
+  if rm.socket.length() == 0 || rm.runner_pid <= 1 {
+    return false
+  }
+  let payload = (
+    station_drivers::encode_runner_attach() +
+    station_drivers::encode_runner_signal("TERM", true) +
+    station_drivers::encode_runner_done()
+  ).to_bytes()
+  station_sys::runner_sock_send_verified(rm.socket, rm.runner_pid, payload, 1000) == station_sys::RUNNER_SEND_OK
+}
+
+/// Clean shutdown of `SessionsHostBundle` and `ProcessWorkerTransport`.
+/// Background `#jobs` are ALWAYS detached (both normal restart and `SIGUSR2` handover) so user dev servers
+/// and long-running background jobs survive station restarts (1:1 with `whole_daemon.pion:13509-13510`).
+/// Only explicit `ShutdownReason::NormalStop` terminates identity-verified runners belonging to this
+/// generation; `Handover`, `FailStop`, and `TakeoverFailed` NEVER signal any runner or pending spawn.
+pub fn WholeSessionsHostBridge::shutdown(
+  self : WholeSessionsHostBridge,
+  reason : ShutdownReason = ShutdownReason::NormalStop,
+  log : (String) -> Unit = fn(_m : String) -> Unit { () },
+) -> Unit {
+  if !self.enabled {
+    return
+  }
+  let eff_reason = if self.fail_stopped {
+    ShutdownReason::FailStop
+  } else if self.handover_written || self.handover_freezing {
+    match reason {
+      ShutdownReason::TakeoverFailed => ShutdownReason::TakeoverFailed
+      _ => ShutdownReason::Handover
+    }
+  } else {
+    reason
+  }
+  self.shutting_down = true
+  self.phase = SessionsHostPhase::Stopped
+  self.remote_task_lanes.clear()
+  self.pending_handshakes.clear()
+  self.pending_handshake_cancels.clear()
+  self.pending_stop_kills.clear()
+  self.clear_pending_disposes(flush_disposing=true)
+  // Real POSIX `getpgrp()` (returns -1 on Windows); NEVER substitute `self_pid`!
+  let self_pgid = station_sys::getpgrp()
+  let all_runners : Map[String, RegisteredRunnerMeta] = Map::new()
+  let seen_rids : Map[String, Bool] = Map::new()
+  let rkeys0 = self.registered_runners.keys()
+  for ri in 0..<rkeys0.length() {
+    match self.registered_runners.get(rkeys0[ri]) {
+      Some(rm) => {
+        all_runners.set(rkeys0[ri], rm)
+        if rm.runner_id.length() > 0 {
+          seen_rids.set(rm.runner_id, true)
+        }
+      }
+      None => ()
+    }
+  }
+  let add_codex_host_meta = fn(ch : CodexSharedHost) -> Unit {
+    if ch.runner_id.length() > 0 && seen_rids.contains(ch.runner_id) {
+      return
+    }
+    if ch.runner_id.length() > 0 {
+      seen_rids.set(ch.runner_id, true)
+    }
+    all_runners.set(
+      "codex-host:" + ch.runner_id,
+      RegisteredRunnerMeta::{
+        proc_n: ch.proc_n,
+        runner_id: ch.runner_id,
+        profile_id: ch.profile_id,
+        runtime: "codex",
+        cwd: "",
+        pid: ch.pid,
+        runner_pid: ch.runner_pid,
+        pgid: ch.pgid,
+        started_at_ms: ch.started_at_ms,
+        runner_os_start_ms: ch.runner_os_start_ms,
+        child_os_start_ms: ch.child_os_start_ms,
+        pgid_os_start_ms: ch.pgid_os_start_ms,
+        socket: ch.socket,
+        created_by_self: ch.created_by_self,
+      },
+    )
+  }
+  let cx_ks = self.codex_hosts.keys()
+  for ci in 0..<cx_ks.length() {
+    match self.codex_hosts.get(cx_ks[ci]) {
+      Some(ch) => add_codex_host_meta(ch)
+      None => ()
+    }
+  }
+  let cx_dks = self.codex_draining_hosts.keys()
+  for di in 0..<cx_dks.length() {
+    match self.codex_draining_hosts.get(cx_dks[di]) {
+      Some(ch) => add_codex_host_meta(ch)
+      None => ()
+    }
+  }
+  let _ = shutdown_runners_with(
+    eff_reason,
+    all_runners,
+    self.self_pid,
+    self_pgid,
+    fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
+    station_sys::proc_start_time_ms,
+    station_sys::proc_kill,
+    fn(proc_n : Int) -> Unit {
+      match self.bundle {
+        Some(b) => {
+          let _ = b.agents.post_signal(proc_n, "TERM")
+          let _ = b.agents.post_done(proc_n)
+        }
+        None => ()
+      }
+    },
+    stop_adopted_fn=stop_adopted_runner_via_socket,
+    log_fn=log,
+  )
+  self.registered_runners.clear()
+  let is_normal_stop = match eff_reason {
+    ShutdownReason::NormalStop => true
+    _ => false
+  }
+  let sp_evs = self.pending_runner_spawns.keys()
+  for i in 0..<sp_evs.length() {
+    match self.pending_runner_spawns.get(sp_evs[i]) {
+      Some(sp) => {
+        if is_normal_stop {
+          // Only the identity recorded when `proc_spawn` returned this runner is ever signalled (through its own
+          // handle); its disk record is never read back for "expected" birth times. The agent it may have started
+          // before reporting ready was never recorded here: it is left alone and reported (fail-closed).
+          if pending_spawn_stop_verified(
+            sp.spawned_pid,
+            sp.spawned_os_start_ms,
+            self.self_pid,
+            self_pgid,
+            fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
+            station_sys::proc_start_time_ms,
+          ) {
+            let _ = sp.child.kill(station_sys::SIG_KILL, false)
+            log(
+              "[sessions-host] stopped pending runner " + sp.runner_id + " (pid " + sp.spawned_pid.to_string() +
+              "); an agent it started before reporting ready was not recorded and is left to its own end",
+            )
+          } else {
+            log(
+              "[sessions-host] warn: pending runner " + sp.runner_id + " (pid " + sp.spawned_pid.to_string() +
+              ") has no verifiable spawn-time identity; not signalled",
+            )
+          }
+        }
+        if is_codex_runtime(sp.runtime_kind) {
+          self.settle_codex_spawning(sp.profile_id, Err(station_sessions_host::RpcError::simple("station stopping")))
+        }
+        let _ = sp.child.close()
+      }
+      None => ()
+    }
+  }
+  self.pending_runner_spawns.clear()
+  match self.bundle {
+    Some(b) => b.close()
+    None => ()
+  }
+  match self.transport {
+    Some(t) => {
+      if !t.closed {
+        t.close()
+      }
+    }
+    None => ()
+  }
+  self.mcp_state_writes_by_conn.clear()
+  // Always detach `#jobs` handles without killing process groups!
+  let evs = self.job_procs_by_ev.keys()
+  for i in 0..<evs.length() {
+    match self.job_procs_by_ev.get(evs[i]) {
+      Some(jp) => {
+        let _ = jp.child.close()
+      }
+      None => ()
+    }
+  }
+  self.job_procs_by_ev.clear()
+  self.job_procs_by_id.clear()
+  self.followed_jobs.clear()
+  self.pending_job_exits.clear()
+  self.actors_by_key.clear()
+}
+
+pub fn validate_retry_candidate(
+  is_held : Bool,
+  archived : Bool,
+  is_live_thread_member : Bool,
+  is_busy : Bool,
+  has_last_turn : Bool,
+  outcome_opt : Option[String],
+  declared_opt : Option[String],
+  detail_opt : Option[String],
+  about_thread_opt : Option[Int64],
+  about_n_opt : Option[Int64],
+  has_pending : Bool,
+  req_thread_id : Int64,
+  req_seq : Int64,
+  lang~ : station_ops::Lang = station_ops::station_lang(),
+) -> Result[String, station_api::ApiError] {
+  if is_held {
+    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.held")))
+  }
+  if archived {
+    return Err(station_api::ApiError::new(409, "session is archived"))
+  }
+  if !is_live_thread_member {
+    return Err(station_api::ApiError::new(404, "thread is not attached to session"))
+  }
+  if is_busy {
+    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.busy")))
+  }
+  if !has_last_turn {
+    return Err(station_api::ApiError::new(409, "no retryable turn"))
+  }
+  if station_sessions::is_cap_paused(outcome_opt, detail_opt) {
+    return Err(station_api::ApiError::new(501, "account session_cap retry is not implemented yet"))
+  }
+  if has_pending {
+    return Err(station_api::ApiError::new(409, "session has pending messages"))
+  }
+  if !station_sessions::is_retryable_turn(outcome_opt, declared_opt, detail_opt) {
+    return Err(station_api::ApiError::new(409, "turn is not retryable"))
+  }
+  if about_thread_opt != Some(req_thread_id) || about_n_opt != Some(req_seq) {
+    return Err(station_api::ApiError::new(409, "notice does not match latest retryable turn"))
+  }
+  let words_key = station_sessions::retry_words_key(outcome_opt, declared_opt, detail_opt)
+  let words = if words_key == "RESUME_AFTER_RESTART" {
+    station_drivers::RESUME_AFTER_RESTART
+  } else if words_key == "GO_ON_AFTER_UNANSWERED" {
+    station_drivers::GO_ON_AFTER_UNANSWERED
+  } else if words_key == "GO_ON_AFTER_CONTINUE" {
+    station_drivers::GO_ON_AFTER_CONTINUE
+  } else {
+    station_drivers::GO_ON_AFTER_FAILED
+  }
+  Ok(words)
+}
+
+pub fn validate_compact_candidate(
+  is_held : Bool,
+  archived : Bool,
+  is_busy : Bool,
+  runtime_str : String,
+  runtime_session_id : String,
+  has_ready_runner : Bool,
+  lang~ : station_ops::Lang = station_ops::Lang::En,
+) -> Result[station_drivers::RuntimeKind, station_api::ApiError] {
+  if is_held {
+    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.held")))
+  }
+  if archived {
+    return Err(station_api::ApiError::new(409, "session is archived"))
+  }
+  if is_busy {
+    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.busy")))
+  }
+  let rt_kind = match station_drivers::runtime_kind_from_str(runtime_str) {
+    Some(k) => k
+    None => return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.cannotCompact", args=[("name", runtime_str)])))
+  }
+  let supports_compact = match rt_kind {
+    station_drivers::RuntimeKind::Claude
+    | station_drivers::RuntimeKind::Codex
+    | station_drivers::RuntimeKind::Copilot => true
+    _ => false
+  }
+  if !supports_compact {
+    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.cannotCompact", args=[("name", runtime_str)])))
+  }
+  if runtime_session_id.trim().length() == 0 {
+    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.empty")))
+  }
+  if is_codex_runtime(rt_kind) && !has_ready_runner {
+    return Err(station_api::ApiError::new(409, "Codex session has no live runner to compact"))
+  }
+  Ok(rt_kind)
+}
+
+fn WholeSessionsHostBridge::query_persisted_runtime_session_id(
+  store : station_store::Store,
+  session_key : String,
+) -> Option[String] {
+  match store.db.first(
+    "SELECT runtime_session_id FROM sessions WHERE key = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => match r.get("runtime_session_id") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+pub fn WholeSessionsHostBridge::retry_session(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  session_key : String,
+  thread_id : Int64,
+  seq : Int64,
+) -> Result[Unit, station_api::ApiError] {
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  let row = match store.get_session(session_key) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  let is_member = match store.db.first(
+    "SELECT 1 AS ok FROM thread_sessions WHERE session = ?1 AND thread = ?2 AND left_at IS NULL LIMIT 1",
+    [base_codec::json_str(session_key), sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  let last_row_opt = match store.db.first(
+    "SELECT id, outcome, declared, detail, about_thread, about_n FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  let mut has_last_turn = false
+  let mut outcome_opt : Option[String] = None
+  let mut declared_opt : Option[String] = None
+  let mut detail_opt : Option[String] = None
+  let mut about_thread_opt : Option[Int64] = None
+  let mut about_n_opt : Option[Int64] = None
+  match last_row_opt {
+    Some(last_row) => {
+      has_last_turn = true
+      outcome_opt = match last_row.get("outcome") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+        _ => None
+      }
+      declared_opt = match last_row.get("declared") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+        _ => None
+      }
+      detail_opt = match last_row.get("detail") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+        _ => None
+      }
+      about_thread_opt = match last_row.get("about_thread") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+        _ => None
+      }
+      about_n_opt = match last_row.get("about_n") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+        _ => None
+      }
+    }
+    None => ()
+  }
+  let db_has_pending = match store.has_pending(session_key) {
+    Ok(b) => b
+    Err(_) => false
+  }
+  let is_busy = match self.actors_by_key.get(session_key) {
+    Some(a) => a.process_state() == "working"
+    None => false
+  }
+  match validate_retry_candidate(
+    st.core.agents.hub.is_held(),
+    row.archived_at is Some(_),
+    is_member,
+    is_busy,
+    has_last_turn,
+    outcome_opt,
+    declared_opt,
+    detail_opt,
+    about_thread_opt,
+    about_n_opt,
+    db_has_pending,
+    thread_id,
+    seq,
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match st.core.agents.check_runtime_enabled_tr(row.runtime) {
+    Ok(_) => ()
+    Err(msg) => return Err(station_api::ApiError::new(400, msg))
+  }
+  match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
+    (Some(b), Some(shell)) => {
+      let _ = b.actors.actor_retry_failed(shell, thread_id.to_int(), seq.to_int(), fn(_) { () })
+      Ok(())
+    }
+    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+  }
+}
+
+pub fn WholeSessionsHostBridge::compact_session(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  session_key : String,
+) -> Result[Unit, station_api::ApiError] {
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  let row = match store.get_session(session_key) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  let is_busy = match self.actors_by_key.get(session_key) {
+    Some(a) => a.process_state() == "working"
+    None => false
+  }
+  let rsid = WholeSessionsHostBridge::query_persisted_runtime_session_id(store, session_key).unwrap_or("")
+  let has_ready_runner = self.registered_runners.get(session_key) is Some(_)
+  match validate_compact_candidate(
+    st.core.agents.hub.is_held(),
+    row.archived_at is Some(_),
+    is_busy,
+    row.runtime,
+    rsid,
+    has_ready_runner,
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match st.core.agents.check_runtime_enabled_tr(row.runtime) {
+    Ok(_) => ()
+    Err(msg) => return Err(station_api::ApiError::new(400, msg))
+  }
+  match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
+    (Some(b), Some(shell)) => {
+      let _ = b.actors.actor_compact(shell, true, fn(_) { () })
+      Ok(())
+    }
+    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+  }
+}
+
+pub fn WholeSessionsHostBridge::evict_session(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  session_key : String,
+) -> Result[Unit, station_api::ApiError] {
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  match store.get_session(session_key) {
+    Ok(Some(_)) => ()
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
+    (Some(b), Some(shell)) => {
+      let _ = b.actors.actor_evict(shell, true, fn(_) { () })
+      Ok(())
+    }
+    _ => Ok(())
+  }
+}
+
+pub fn WholeSessionsHostBridge::warm_session(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  session_key : String,
+) -> Result[Unit, station_api::ApiError] {
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  match store.get_session(session_key) {
+    Ok(Some(_)) => ()
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
+    (Some(b), Some(shell)) => {
+      let _ = b.actors.actor_warm(shell, fn(_) { () })
+      Ok(())
+    }
+    _ => Ok(())
+  }
+}
+
+pub fn WholeSessionsHostBridge::reassign_session(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  session_key : String,
+  thread_id : Int64,
+  seq : Int64,
+) -> Result[Unit, station_api::ApiError] {
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  match store.get_session(session_key) {
+    Ok(Some(_)) => ()
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
+    (Some(b), Some(shell)) => {
+      let _ = b.actors.actor_reassign(shell, thread_id.to_int(), seq.to_int(), fn(_) { () })
+      Ok(())
+    }
+    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+  }
+}
+
+pub fn WholeSessionsHostBridge::cancel_retry_session(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  session_key : String,
+  thread_id : Int64,
+  seq : Int64,
+) -> Result[Unit, station_api::ApiError] {
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  match store.get_session(session_key) {
+    Ok(Some(_)) => ()
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
+    (Some(b), Some(shell)) => {
+      let _ = b.actors.actor_cancel_retry(shell, thread_id.to_int(), seq.to_int(), fn(_) { () })
+      Ok(())
+    }
+    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+  }
+}
+
+pub fn WholeSessionsHostBridge::clear_session(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  session_key : String,
+  read_back : Bool,
+) -> Result[Unit, station_api::ApiError] {
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  match store.get_session(session_key) {
+    Ok(Some(_)) => ()
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
+    (Some(b), Some(shell)) => {
+      let _ = b.actors.actor_clear(shell, true, read_back, fn(_) { () })
+      Ok(())
+    }
+    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+  }
+}
+
+pub fn WholeSessionsHostBridge::resume_interrupted_sessions(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  keys : Option[Array[String]],
+) -> Result[Int, station_api::ApiError] {
+  let target_keys = match keys {
+    Some(ks) => ks
+    None => self.actors_by_key.keys()
+  }
+  let mut count = 0
+  match self.bundle {
+    Some(b) => {
+      for i in 0..<target_keys.length() {
+        match self.ensure_actor(ctx, st, target_keys[i]) {
+          Some(shell) => {
+            let _ = b.actors.actor_go_on(shell, fn(_) { () })
+            count = count + 1
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  Ok(count)
+}
+
+pub fn WholeSessionsHostBridge::dismiss_interrupted_sessions(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  keys : Option[Array[String]],
+) -> Result[Int, station_api::ApiError] {
+  let target_keys = match keys {
+    Some(ks) => ks
+    None => self.actors_by_key.keys()
+  }
+  let mut count = 0
+  match self.bundle {
+    Some(b) => {
+      for i in 0..<target_keys.length() {
+        match self.ensure_actor(ctx, st, target_keys[i]) {
+          Some(shell) => {
+            let _ = b.actors.actor_put_away(shell, fn(_) { () })
+            count = count + 1
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  Ok(count)
+}

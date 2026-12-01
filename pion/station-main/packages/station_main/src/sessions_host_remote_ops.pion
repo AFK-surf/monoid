@@ -1,0 +1,1074 @@
+// `RemoteHostPorts` `node.*`, `sync_put`, `tree_bytes`, `workspace_size`, and `bring_back` adapters.
+
+import "base64"
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "station_jobs"
+import "station_ops"
+import "station_pool"
+import "station_sessions_host"
+import "station_sys"
+import "station_whole"
+
+fn build_remote_host_ports(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  bridge : WholeSessionsHostBridge,
+) -> station_sessions_host::RemoteHostPorts {
+  let is_win = bridge.os == "win32"
+  let is_symlink_fn = fn(path : String) -> Bool {
+    match station_sys::readlink(path) {
+      Some(_) => true
+      None => false
+    }
+  }
+  // Regular non-symlink file check for Colab auth files (rejects dirs and dangling symlinks).
+  let has_file_fn = fn(p : String) -> Bool {
+    if station_sys::readlink(p) is Some(_) {
+      return false
+    }
+    match station_sys::lstat_raw(p) {
+      Some(raw) => raw.starts_with("file|")
+      None => false
+    }
+  }
+  station_sessions_host::RemoteHostPorts::{
+    store_call: fn(
+      op : String,
+      args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      handle_remote_store_call(st, bridge, op, args, reply)
+    },
+    node_call: fn(
+      op : String,
+      args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      if bridge.fail_stopped || (bridge.db_writes_blocked && op != "notify") {
+        reply(Err(station_sessions_host::RpcError::actor_closed()))
+        return
+      }
+      if op == "ask" {
+        let now_s = (host_shim::wall_ms() / 1000L).to_double()
+        let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+        let (peer_id, explicit_ws, req) = unpack_remote_node_ask_args(args, "")
+        let req_method = sh_json_str(req, "method")
+        if peer_id.length() == 0 && req_method == "peers" {
+          reply(Ok(remote_local_peers_json_for_roster(roster, sh_json_str(req, "workspace"))))
+          return
+        }
+        let ws = match authorize_remote_ask(roster, peer_id, explicit_ws, req_method) {
+          Ok(w) => w
+          Err(e) => {
+            reply(Err(station_sessions_host::RpcError::simple(e)))
+            return
+          }
+        }
+        let _ = ctx.ask_peer_rpc(peer_id, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+          match res {
+            Ok(v) => reply(Ok(v))
+            Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+          }
+        })
+        return
+      }
+      if op == "cloudState" {
+        match ctx.cloud.state {
+          Some(cs) => reply(Ok(remote_cloud_state_json(ctx.station_key.id, cs)))
+          None => reply(Ok(base_codec::json_null()))
+        }
+        return
+      }
+      if op == "listStations" {
+        let items : Array[base_codec::Json] = []
+        match ctx.cloud.state {
+          Some(cs) => {
+            for i in 0..<cs.peers.length() {
+              let p = cs.peers[i]
+              let pid_s = sh_json_str(p, "id")
+              let pname = sh_json_str(p, "name")
+              if pid_s.length() > 0 {
+                items.push(
+                  base_codec::json_obj([
+                    ("id", base_codec::json_str(pid_s)),
+                    ("name", base_codec::json_str(pname)),
+                  ]),
+                )
+              }
+            }
+          }
+          None => ()
+        }
+        reply(Ok(base_codec::json_arr(items)))
+        return
+      }
+      if op == "sandboxes" {
+        let ws = sh_arg_str(args, 0, st.core.config.home_workspace)
+        let sbs = resolve_ws_sandboxes_from_config(
+          live_config_raw(st.core, ctx.config_file.raw()),
+          ws,
+          st.core.config.home_workspace,
+          bridge.data_dir,
+          bridge.sep,
+          has_file_fn,
+        )
+        let arr : Array[base_codec::Json] = []
+        for i in 0..<sbs.length() {
+          arr.push(
+            base_codec::json_obj([
+              ("name", base_codec::json_str(sbs[i].name)),
+              ("isColab", base_codec::json_bool(sbs[i].is_colab)),
+              ("accounts", base_codec::json_int(sbs[i].accounts)),
+            ]),
+          )
+        }
+        reply(Ok(base_codec::json_arr(arr)))
+        return
+      }
+      if op == "remoteSandboxes" {
+        reply(Ok(base_codec::json_arr([])))
+        return
+      }
+      if op == "diskLow" {
+        let dir_arg = sh_arg_str(args, 0, bridge.data_dir)
+        let check_dir = if dir_arg.length() > 0 { dir_arg } else { bridge.data_dir }
+        // Uses Pion's unified disk_low threshold: min(20 GiB, total / 10).
+        let low = match station_ops::disk_space(check_dir) {
+          Some(ds) => ds.free < station_ops::disk_low(ds.total)
+          None => false
+        }
+        reply(Ok(base_codec::json_bool(low)))
+        return
+      }
+      if op == "tail" {
+        let path = sh_arg_str(args, 0)
+        let lines = sh_arg_int(args, 1, 50)
+        reply(Ok(base_codec::json_str(read_bounded_log_tail(path, lines))))
+        return
+      }
+      if op == "jobJson" {
+        if args.length() > 0 {
+          match args[0] {
+            base_codec::Json::Obj(_) => {
+              let j = args[0]
+              let pairs : Array[(String, base_codec::Json)] = [
+                ("id", base_codec::json_get(j, "id").unwrap_or(base_codec::json_str(""))),
+                ("session", base_codec::json_get(j, "sessionKey").unwrap_or(base_codec::json_get(j, "session").unwrap_or(base_codec::json_str("")))),
+                ("name", base_codec::json_get(j, "name").unwrap_or(base_codec::json_null())),
+                ("command", base_codec::json_get(j, "command").unwrap_or(base_codec::json_str(""))),
+                ("cwd", base_codec::json_get(j, "cwd").unwrap_or(base_codec::json_str(""))),
+                ("port", base_codec::json_get(j, "port").unwrap_or(base_codec::json_null())),
+                ("state", base_codec::json_get(j, "state").unwrap_or(base_codec::json_str(""))),
+                ("pgid", base_codec::json_get(j, "pgid").unwrap_or(base_codec::json_null())),
+                ("exitCode", base_codec::json_get(j, "exitCode").unwrap_or(base_codec::json_null())),
+                ("startedAt", base_codec::json_get(j, "startedAt").unwrap_or(base_codec::json_int(0))),
+                ("endedAt", base_codec::json_get(j, "endedAt").unwrap_or(base_codec::json_null())),
+                ("restarts", base_codec::json_get(j, "restarts").unwrap_or(base_codec::json_int(0))),
+                ("log", base_codec::json_get(j, "log").unwrap_or(base_codec::json_str(""))),
+                ("watch", base_codec::json_get(j, "watch").unwrap_or(base_codec::json_bool(false))),
+              ]
+              if sh_json_bool(j, "queued") {
+                pairs.push(("queued", base_codec::json_bool(true)))
+              }
+              if sh_json_bool(j, "screen") {
+                pairs.push(("screen", base_codec::json_bool(true)))
+              }
+              if sh_json_bool(j, "small") {
+                pairs.push(("small", base_codec::json_bool(true)))
+              }
+              reply(Ok(base_codec::json_obj(pairs)))
+              return
+            }
+            base_codec::Json::Str(jid) => {
+              match st.core.agents.jobs.get(jid) {
+                Some(j) => reply(Ok(j.to_json()))
+                None => reply(Ok(base_codec::json_null()))
+              }
+              return
+            }
+            _ => ()
+          }
+        }
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "seen" {
+        let ws = sh_arg_str(args, 0)
+        let peer = sh_arg_str(args, 1)
+        let session = sh_arg_str(args, 2)
+        let room_hash = station_cloud::sha256_hex(
+          base_codec::json_stringify(
+            base_codec::json_arr([
+              base_codec::json_str(ws),
+              base_codec::json_str(peer),
+              base_codec::json_str(session),
+            ]),
+          ),
+        )
+        let room = nodepath::join(bridge.sep, [bridge.data_dir, "remote", "sessions", room_hash])
+        let work = nodepath::join(bridge.sep, [room, "work"])
+        let now = host_shim::wall_ms()
+        let write_rec = match bridge.remote_seen_at.get(room) {
+          Some(last) if now - last < 60000L => false
+          _ => {
+            let _ = station_sys::mkdir_p(work)
+            bridge.remote_seen_at.set(room, now)
+            true
+          }
+        }
+        reply(
+          Ok(
+            base_codec::json_obj([
+              ("work", base_codec::json_str(work)),
+              ("write", base_codec::json_bool(write_rec)),
+              ("now", base_codec::json_int64(now)),
+            ]),
+          ),
+        )
+        return
+      }
+      if op == "written" {
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "seenAt" {
+        let room = sh_arg_str(args, 0)
+        match bridge.remote_seen_at.get(room) {
+          Some(ts) => reply(Ok(base_codec::json_int64(ts)))
+          None => reply(Ok(base_codec::json_null()))
+        }
+        return
+      }
+      if op == "forgetSeen" {
+        let room = sh_arg_str(args, 0)
+        let _ = bridge.remote_seen_at.remove(room)
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "closeRoom" {
+        let room = sh_arg_str(args, 0)
+        let dirs_arr = if args.length() > 1 {
+          match args[1] {
+            base_codec::Json::Arr(a) => a
+            _ => []
+          }
+        } else {
+          []
+        }
+        let since_opt : Option[Int64] = if args.length() > 2 {
+          match args[2] {
+            base_codec::Json::Num(n, _) => Some(n.to_int64())
+            _ => None
+          }
+        } else {
+          None
+        }
+        match since_opt {
+          Some(since) => {
+            let last = bridge.remote_seen_at.get(room).unwrap_or(0L)
+            if last > since {
+              reply(Ok(base_codec::json_null()))
+              return
+            }
+          }
+          None => ()
+        }
+        let suffix = ".gone-" + match station_sys::random_hex(4) {
+          Ok(h) => h
+          Err(_) => host_shim::wall_ms().to_string()
+        }
+        let aside : Array[base_codec::Json] = []
+        for i in 0..<dirs_arr.length() {
+          match dirs_arr[i] {
+            base_codec::Json::Str(d) if d.length() > 0 => {
+              let to = d + suffix
+              if station_sys::rename(d, to) {
+                aside.push(base_codec::json_str(to))
+              }
+            }
+            _ => ()
+          }
+        }
+        let room_to = room + suffix
+        let room_gone = if station_sys::rename(room, room_to) {
+          base_codec::json_str(room_to)
+        } else {
+          base_codec::json_null()
+        }
+        let _ = bridge.remote_seen_at.remove(room)
+        reply(
+          Ok(
+            base_codec::json_obj([
+              ("aside", base_codec::json_arr(aside)),
+              ("room", room_gone),
+            ]),
+          ),
+        )
+        return
+      }
+      if op == "removeTask" || op == "removeMirror" {
+        let dir = sh_arg_str(args, 0)
+        if dir.length() > 0 {
+          let _ = (ctx.ops_fs.remove)(dir)
+        }
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "treeBytes" {
+        let dir = sh_arg_str(args, 0)
+        let (bytes, _, _) = measure_tree_bytes_bounded(dir, bridge.sep, 107374182400L)
+        reply(Ok(base_codec::json_int64(bytes)))
+        return
+      }
+      if op == "roomInfo" {
+        let dir = sh_arg_str(args, 0)
+        let (bytes, _, _) = measure_tree_bytes_bounded(dir, bridge.sep, 107374182400L)
+        let seen_at = bridge.remote_seen_at.get(dir).unwrap_or(0L)
+        reply(
+          Ok(
+            base_codec::json_obj([
+              ("bytes", base_codec::json_int64(bytes)),
+              ("seenAt", base_codec::json_int64(seen_at)),
+            ]),
+          ),
+        )
+        return
+      }
+      if op == "load" {
+        let load_j = match st.core.load_sampler {
+          Some(sampler) => sampler.sample(
+            host_shim::now_ms(),
+            station_jobs::RunningCounts::{ remote_tasks: 0, jobs: bridge.job_procs_by_id.length(), services: 0, turns: 0 },
+          ).to_json()
+          None => base_codec::json_obj([])
+        }
+        reply(Ok(load_j))
+        return
+      }
+      if op == "workspaceSize" {
+        let path = sh_arg_str(args, 0)
+        let limit = sh_arg_i64(args, 1, 10737418240L)
+        let (bytes, present, _) = measure_tree_bytes_bounded(path, bridge.sep, limit)
+        reply(
+          Ok(
+            base_codec::json_obj([
+              ("present", base_codec::json_bool(present)),
+              ("pending", base_codec::json_bool(false)),
+              ("path", base_codec::json_str(path)),
+              ("bytes", base_codec::json_int64(bytes)),
+              ("limit", base_codec::json_int64(limit)),
+              ("over", base_codec::json_bool(bytes > limit)),
+            ]),
+          ),
+        )
+        return
+      }
+      if op == "ensureIdentity" {
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "notify" {
+        let session = sh_arg_str(args, 0)
+        let text = sh_arg_str(args, 1)
+        bridge.notify_session(ctx, st, session, text, reply)
+        return
+      }
+      if op == "resolve" {
+        let p = sh_arg_str(args, 0)
+        reply(Ok(base_codec::json_str(nodepath::join(bridge.sep, [p]))))
+        return
+      }
+      if op == "directory" {
+        let p = sh_arg_str(args, 0)
+        match station_sys::lstat_raw(p) {
+          Some(raw) if raw.starts_with("dir|") => reply(Ok(base_codec::json_null()))
+          _ => reply(Err(station_sessions_host::RpcError::simple(p + " is not a directory")))
+        }
+        return
+      }
+      if op == "filePut" {
+        let local_path = sh_arg_str(args, 0)
+        let req = if args.length() > 1 { args[1] } else { base_codec::json_obj([]) }
+        let remote_root = nodepath::join(bridge.sep, [bridge.data_dir, "remote"])
+        let root_prefix = remote_root + bridge.sep
+        if !local_path.starts_with(root_prefix) || local_path.length() <= root_prefix.length() {
+          reply(Err(station_sessions_host::RpcError::simple("filePut path outside trusted remote root")))
+          return
+        }
+        let rel_path = station_connects::str_slice(local_path, root_prefix.length(), local_path.length())
+        let rel_parent = nodepath::dirname(bridge.sep, rel_path)
+        if rel_parent.length() > 0 && rel_parent != "." {
+          match station_sys::ensure_dir_mode_under_nofollow(remote_root, rel_parent, 493) {
+            Ok(_) => ()
+            Err(rc) => {
+              reply(Err(station_sessions_host::RpcError::simple("failed to ensure filePut parent dir (" + rc.to_string() + ")")))
+              return
+            }
+          }
+        }
+        let incoming_bid = sh_json_int(req, "bytes", 0)
+        if incoming_bid > 0 {
+          let raw_opt = match bridge.bundle {
+            Some(b) => b.remote.take_in_bytes(incoming_bid)
+            None => None
+          }
+          match raw_opt {
+            Some(raw) => {
+              let size = sh_json_i64(req, "size", raw.length().to_int64())
+              if size < 0L || size > 1073741824L {
+                reply(Err(station_sessions_host::RpcError::simple("file limit exceeded")))
+                return
+              }
+              if raw.length().to_int64() < size {
+                reply(Err(station_sessions_host::RpcError::simple("the file did not all come")))
+                return
+              }
+              let write_buf = if raw.length().to_int64() == size {
+                raw
+              } else {
+                let sz_i = size.to_int()
+                let clipped = Bytes::new(sz_i)
+                for i in 0..<sz_i {
+                  clipped[i] = raw[i]
+                }
+                clipped
+              }
+              match station_sys::write_atomic_under_nofollow(remote_root, rel_path, write_buf, 420) {
+                Ok(_) => ()
+                Err(-5) => {
+                  reply(Err(station_sessions_host::RpcError::simple("only regular files can be transferred")))
+                  return
+                }
+                Err(rc) => {
+                  reply(Err(station_sessions_host::RpcError::simple("failed to write filePut target (" + rc.to_string() + ")")))
+                  return
+                }
+              }
+              reply(
+                Ok(
+                  base_codec::json_obj([
+                    ("bytes", base_codec::json_int64(size)),
+                    ("whole", base_codec::json_bool(true)),
+                  ]),
+                ),
+              )
+              return
+            }
+            None => ()
+          }
+        }
+        let offset = sh_json_i64(req, "offset", -1L)
+        if offset < 0L {
+          reply(Err(station_sessions_host::RpcError::simple("offset is required")))
+          return
+        }
+        let is_final = sh_json_bool(req, "final")
+        let data_b64 = sh_json_str(req, "data")
+        let chunk_bytes : Bytes = if data_b64.length() > 0 {
+          match base_codec::base64_decode(data_b64) {
+            Some(b) => b
+            None => {
+              reply(Err(station_sessions_host::RpcError::simple("invalid base64 data in filePut")))
+              return
+            }
+          }
+        } else {
+          Bytes::new()
+        }
+        // Single dirfd-anchored openat(O_NOFOLLOW) + gap check + pwrite + ftruncate + fsync on the SAME fd!
+        // Zero secondary full-path resolution after parent directory validation.
+        match execute_file_put_chunk_with(
+          offset,
+          chunk_bytes,
+          is_final,
+          offset > 0L,
+          offset,
+          fn(off : Int64, data : Bytes, create : Bool, at_least : Option[Int64], trunc_to : Option[Int64], sync : Bool) -> Result[(Int64, Bool), Int] {
+            station_sys::write_at_put_under_nofollow(remote_root, rel_path, off, data, create, at_least, trunc_to, sync)
+          },
+          fn() -> Result[Unit, Int] { Ok(()) },
+        ) {
+          Ok((written_len, whole_done)) => {
+            reply(
+              Ok(
+                base_codec::json_obj([
+                  ("bytes", base_codec::json_int64(written_len)),
+                  ("whole", base_codec::json_bool(whole_done)),
+                ]),
+              ),
+            )
+          }
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+        }
+        return
+      }
+      if op == "fileGet" {
+        // Align 1:1 with `remote_target.pion:1743` & `station/src/jobs/remote.ts:1414-1434`:
+        // anchor under trusted `remote_root` (`<data>/remote`) and pass `(root, rel)` to `station_pool`
+        // so `station_sys::file_open_ro_under_nofollow` walks EVERY intermediate directory with `O_DIRECTORY|O_NOFOLLOW`!
+        let local_path = sh_arg_str(args, 0)
+        let req = if args.length() > 1 { args[1] } else { base_codec::json_obj([]) }
+        let offset = sh_json_i64(req, "offset", 0L)
+        let remote_root = nodepath::join(bridge.sep, [bridge.data_dir, "remote"])
+        let root_prefix = remote_root + bridge.sep
+        if !local_path.starts_with(root_prefix) {
+          reply(Err(station_sessions_host::RpcError::simple("fileGet path outside trusted remote root")))
+          return
+        }
+        let rel_path = station_connects::str_slice(local_path, root_prefix.length(), local_path.length())
+        match bridge.bulk_submit_fn {
+          Some(submit) => {
+            let fg_args = base_codec::json_stringify(
+              base_codec::json_obj([
+                ("root", base_codec::json_str(remote_root)),
+                ("rel", base_codec::json_str(rel_path)),
+                ("offset", base_codec::json_int64(offset)),
+                ("whole", base_codec::json_bool(sh_json_bool(req, "whole"))),
+              ]),
+            )
+            let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
+            match submit(SESSIONS_POOL_OP_FILE_GET_LOCAL, fg_args, deadline, fn(d : station_pool::Done) -> Unit {
+              if !d.ok {
+                reply(Err(station_sessions_host::RpcError::simple(d.body)))
+                return
+              }
+              match base_codec::json_parse(d.body) {
+                base_codec::JsonParseResult::Ok(j) => {
+                  // (a large file is answered by one chunk even when asked whole: only a `whole` answer is `outBytes`)
+                  if sh_json_bool(req, "whole") && sh_json_bool(j, "whole") {
+                    match bridge.bundle {
+                      Some(b) => {
+                        let data_b64 = sh_json_str(j, "data")
+                        let raw_bytes = if data_b64.length() > 0 {
+                          match base64::decode(data_b64) {
+                            Ok(bytes) => bytes
+                            Err(_) => {
+                              reply(Err(station_sessions_host::RpcError::simple("invalid base64 in fileGet result")))
+                              return
+                            }
+                          }
+                        } else {
+                          Bytes::new(0)
+                        }
+                        let oid = b.remote.put_out_bytes(raw_bytes)
+                        reply(
+                          Ok(
+                            base_codec::json_obj([
+                              ("size", base_codec::json_get(j, "size").unwrap_or(base_codec::json_int(raw_bytes.length()))),
+                              ("eof", base_codec::json_get(j, "eof").unwrap_or(base_codec::json_bool(true))),
+                              ("outBytes", base_codec::json_int(oid)),
+                            ]),
+                          ),
+                        )
+                        return
+                      }
+                      None => ()
+                    }
+                  }
+                  reply(Ok(j))
+                }
+                _ => reply(Err(station_sessions_host::RpcError::simple("invalid fileGet result")))
+              }
+            }) {
+              Some(_) => ()
+              None => reply(Err(station_sessions_host::RpcError::simple("bulk pool unavailable for fileGet")))
+            }
+          }
+          None => reply(Err(station_sessions_host::RpcError::simple("bulk pool not started for fileGet")))
+        }
+        return
+      }
+      reply(Err(station_sessions_host::RpcError::simple("unsupported remote node op: " + op)))
+    },
+    sync_packing: fn(reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
+      let run_dir = nodepath::dirname(bridge.sep, bridge.landing_root)
+      let landing_base = nodepath::basename(bridge.sep, bridge.landing_root)
+      let pid_rel = nodepath::join(bridge.sep, [landing_base, bridge.self_pid.to_string()])
+      match station_sys::ensure_dir_mode_under_nofollow(run_dir, pid_rel, 448) {
+        Ok(_) => ()
+        Err(rc) => {
+          reply(
+            Err(
+              station_sessions_host::RpcError::simple(
+                "ensure_dir_mode_under_nofollow failed for sync.packing (" + rc.to_string() + ")",
+              ),
+            ),
+          )
+          return
+        }
+      }
+      let pack_dir = nodepath::join(bridge.sep, [bridge.landing_root, bridge.self_pid.to_string()])
+      let uid = match station_whole::os_uuid_v4() {
+        Ok(u) => u
+        Err(e) => {
+          reply(Err(station_sessions_host::RpcError::simple("csprng uuid failed: " + e)))
+          return
+        }
+      }
+      let out = nodepath::join(bridge.sep, [pack_dir, "pack-" + uid + ".zst"])
+      reply(Ok(base_codec::json_str(out)))
+    },
+    sync_put: fn(
+      station : String,
+      req : base_codec::Json,
+      file_path : String,
+      send_bytes : Bool,
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      let req_method = sh_json_str(req, "method")
+      if req_method != "sync.put" {
+        reply(Err(station_sessions_host::RpcError::simple("sync_put only accepts sync.put requests")))
+        return
+      }
+      let now_s = (host_shim::wall_ms() / 1000L).to_double()
+      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+      let ws = match authorize_remote_ask(roster, station, sh_json_str(req, "workspace"), "sync.put", has_bytes=send_bytes) {
+        Ok(w) => w
+        Err(e) => {
+          reply(Err(station_sessions_host::RpcError::simple(e)))
+          return
+        }
+      }
+      if send_bytes && file_path.length() > 0 {
+        let run_dir = nodepath::dirname(bridge.sep, bridge.landing_root)
+        let run_prefix = run_dir + bridge.sep
+        if !file_path.starts_with(run_prefix) || file_path.length() <= run_prefix.length() {
+          reply(Err(station_sessions_host::RpcError::simple("packed sync.put file outside run_dir")))
+          return
+        }
+        let rel = station_connects::str_slice(file_path, run_prefix.length(), file_path.length())
+        // Offload reading packed `.zst` (up to 17 MiB) onto `station_pool` bulk worker via dirfd `O_NOFOLLOW`!
+        match bridge.bulk_submit_fn {
+          Some(submit) => {
+            let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
+            let args_json = base_codec::json_stringify(
+              base_codec::json_obj([("root", base_codec::json_str(run_dir)), ("rel", base_codec::json_str(rel))]),
+            )
+            match submit(SESSIONS_POOL_OP_READ_FILE_B64, args_json, deadline, fn(d : station_pool::Done) -> Unit {
+              if !d.ok {
+                reply(Err(station_sessions_host::RpcError::simple("failed to read packed sync.put file")))
+                return
+              }
+              match base64::decode(d.body) {
+                Ok(body) => {
+                  let _ = ctx.ask_peer_rpc_with_bytes(station, ws, req, body, fn(res : Result[base_codec::Json, String]) -> Unit {
+                    match res {
+                      Ok(v) => reply(Ok(v))
+                      Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+                    }
+                  })
+                }
+                Err(_) => reply(Err(station_sessions_host::RpcError::simple("failed to decode packed sync.put bytes")))
+              }
+            }) {
+              Some(_) => ()
+              None => reply(Err(station_sessions_host::RpcError::simple("bulk pool unavailable for sync.put read")))
+            }
+          }
+          None => reply(Err(station_sessions_host::RpcError::simple("bulk pool not started for sync.put read")))
+        }
+      } else {
+        let _ = ctx.ask_peer_rpc(station, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+          match res {
+            Ok(v) => reply(Ok(v))
+            Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+          }
+        })
+      }
+    },
+    tree_bytes: fn(
+      path : String,
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      match bridge.bulk_submit_fn {
+        Some(submit) => {
+          let args_j = base_codec::json_stringify(
+            base_codec::json_obj([
+              ("path", base_codec::json_str(path)),
+              ("sep", base_codec::json_str(bridge.sep)),
+              ("limit", base_codec::json_int64(0L)),
+            ]),
+          )
+          let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
+          match submit(SESSIONS_POOL_OP_TREE_BYTES, args_j, deadline, fn(d : station_pool::Done) -> Unit {
+            if !d.ok {
+              reply(Err(station_sessions_host::RpcError::simple(d.body)))
+              return
+            }
+            match base_codec::json_parse(d.body) {
+              base_codec::JsonParseResult::Ok(j) => reply(Ok(base_codec::json_int64(sh_json_i64(j, "bytes", 0L))))
+              _ => reply(Err(station_sessions_host::RpcError::simple("invalid tree_bytes result")))
+            }
+          }) {
+            Some(_) => ()
+            None => reply(Err(station_sessions_host::RpcError::simple("bulk pool unavailable for treeBytes")))
+          }
+        }
+        None => reply(Err(station_sessions_host::RpcError::simple("bulk pool not started for treeBytes")))
+      }
+    },
+    workspace_size: fn(
+      path : String,
+      limit : Int64,
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      match bridge.bulk_submit_fn {
+        Some(submit) => {
+          let args_j = base_codec::json_stringify(
+            base_codec::json_obj([
+              ("path", base_codec::json_str(path)),
+              ("sep", base_codec::json_str(bridge.sep)),
+              ("limit", base_codec::json_int64(limit)),
+            ]),
+          )
+          let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
+          match submit(SESSIONS_POOL_OP_TREE_BYTES, args_j, deadline, fn(d : station_pool::Done) -> Unit {
+            if !d.ok {
+              reply(Err(station_sessions_host::RpcError::simple(d.body)))
+              return
+            }
+            match base_codec::json_parse(d.body) {
+              base_codec::JsonParseResult::Ok(j) => reply(Ok(j))
+              _ => reply(Err(station_sessions_host::RpcError::simple("invalid workspaceSize result")))
+            }
+          }) {
+            Some(_) => ()
+            None => reply(Err(station_sessions_host::RpcError::simple("bulk pool unavailable for workspaceSize")))
+          }
+        }
+        None => reply(Err(station_sessions_host::RpcError::simple("bulk pool not started for workspaceSize")))
+      }
+    },
+    bring_back: fn(
+      entry : base_codec::Json,
+      reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      // Real `bringBack`: derive trusted workspace root from `server_session_workspace_dir` (NEVER trust
+      // entry `workspaceRoot`), fetch `task.files` preserving `base` prefix, validate every path via
+      // `validate_bring_back_paths_plan`, loop multi-chunk `file.get` until `eof == true`, and offload
+      // dirfd-anchored `write_atomic_under_nofollow(ws_root, "station-back/<safe_key>/<rel>", ...)` onto `station_pool`.
+      let session_key = sh_json_str(entry, "session")
+      let peer_station = sh_json_str(entry, "station")
+      let ws = sh_json_str(entry, "workspace", st.core.config.home_workspace)
+      let key = sh_json_str(entry, "key", "task")
+      if session_key.length() == 0 {
+        reply(Err(station_sessions_host::RpcError::simple("bringBack requires session key")))
+        return
+      }
+      let ws_root = server_session_workspace_dir(bridge.data_dir, ws, session_key, bridge.sep)
+      let safe_key = station_sessions_host::portable_component(key)
+      let run_bring_back_with_paths = fn(
+        base_prefix : String,
+        peer_files : Array[(String, Int64)],
+        pre_missing : Array[String],
+      ) -> Unit {
+        let peer_paths : Array[String] = []
+        let declared_sizes : Map[String, Int64] = Map::new()
+        for i in 0..<peer_files.length() {
+          let (p, sz) = peer_files[i]
+          peer_paths.push(p)
+          declared_sizes.set(p, sz)
+        }
+        let plan = validate_bring_back_paths_plan(is_symlink_fn, ws_root, key, peer_paths, bridge.sep, is_win)
+        let saved_json : Array[base_codec::Json] = []
+        let missing_json : Array[base_codec::Json] = []
+        for i in 0..<pre_missing.length() {
+          missing_json.push(base_codec::json_str(pre_missing[i]))
+        }
+        for i in 0..<plan.missing.length() {
+          missing_json.push(base_codec::json_str(plan.missing[i]))
+        }
+        if plan.valid_pairs.length() == 0 || peer_station.length() == 0 {
+          for i in 0..<plan.valid_pairs.length() {
+            let (rel, _dest) = plan.valid_pairs[i]
+            missing_json.push(base_codec::json_str(rel))
+          }
+          reply(
+            Ok(
+              base_codec::json_obj([
+                ("saved", base_codec::json_arr(saved_json)),
+                ("missing", base_codec::json_arr(missing_json)),
+              ]),
+            ),
+          )
+          return
+        }
+        // Cap concurrent file downloads to 4 with a non-reentrant `pumping` loop (never grows stack on sync callbacks!)
+        // and verify every file's actual byte length against `task.files` declared size!
+        let total = plan.valid_pairs.length()
+        let mut next_idx = 0
+        let mut active = 0
+        let mut done_count = 0
+        let mut pumping = false
+        let mut need_pump = false
+        let max_conc = 4
+        let pump_holder : Array[() -> Unit] = []
+        let pump = fn() -> Unit {
+          if pumping {
+            need_pump = true
+            return
+          }
+          pumping = true
+          while true {
+            need_pump = false
+            while active < max_conc && next_idx < total {
+              let (rel, _dest) = plan.valid_pairs[next_idx]
+              next_idx = next_idx + 1
+              active = active + 1
+              let expected_sz = match declared_sizes.get(rel) {
+                Some(v) => v
+                None => -1L
+              }
+              let remote_path = if base_prefix.length() > 0 { base_prefix + "/" + rel } else { rel }
+              let rel_under_ws = nodepath::join(bridge.sep, ["station-back", safe_key, rel])
+              let on_item_done = fn() -> Unit {
+                active = active - 1
+                done_count = done_count + 1
+                if done_count >= total {
+                  reply(
+                    Ok(
+                      base_codec::json_obj([
+                        ("saved", base_codec::json_arr(saved_json)),
+                        ("missing", base_codec::json_arr(missing_json)),
+                      ]),
+                    ),
+                  )
+                } else if pump_holder.length() > 0 {
+                  (pump_holder[0])()
+                }
+              }
+              bring_back_download_chunks_with(
+                fn(off : Int64, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+                  let req_get = base_codec::json_obj([
+                    ("method", base_codec::json_str("file.get")),
+                    ("workspace", base_codec::json_str(ws)),
+                    ("session", base_codec::json_str(session_key)),
+                    ("key", base_codec::json_str(key)),
+                    ("path", base_codec::json_str(remote_path)),
+                    ("offset", base_codec::json_int64(off)),
+                  ])
+                  let _ = ctx.ask_peer_rpc_v2(peer_station, ws, req_get, cb)
+                },
+                SESSIONS_BRING_BACK_FILE_MAX,
+                fn(dl_res : Result[Bytes, String]) -> Unit {
+                  match dl_res {
+                    Err(_) => {
+                      missing_json.push(base_codec::json_str(rel))
+                      on_item_done()
+                    }
+                    Ok(full_bytes) => {
+                      if !check_bring_back_declared_size(full_bytes.length().to_int64(), expected_sz) {
+                        missing_json.push(base_codec::json_str(rel + ": size mismatch"))
+                        on_item_done()
+                        return
+                      }
+                      match bridge.bulk_submit_fn {
+                        Some(submit) => {
+                          let wargs = base_codec::json_stringify(
+                            base_codec::json_obj([
+                              ("root", base_codec::json_str(ws_root)),
+                              ("rel", base_codec::json_str(rel_under_ws)),
+                              ("b64", base_codec::json_str(base64::encode(full_bytes))),
+                            ]),
+                          )
+                          let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
+                          match submit(SESSIONS_POOL_OP_WRITE_FILE_B64, wargs, deadline, fn(d : station_pool::Done) -> Unit {
+                            if d.ok {
+                              saved_json.push(base_codec::json_str(rel))
+                            } else {
+                              missing_json.push(base_codec::json_str(rel))
+                            }
+                            on_item_done()
+                          }) {
+                            Some(_) => ()
+                            None => {
+                              missing_json.push(base_codec::json_str(rel))
+                              on_item_done()
+                            }
+                          }
+                        }
+                        None => {
+                          missing_json.push(base_codec::json_str(rel))
+                          on_item_done()
+                        }
+                      }
+                    }
+                  }
+                },
+              )
+            }
+            if !need_pump {
+              break
+            }
+          }
+          pumping = false
+        }
+        pump_holder.push(pump)
+        pump()
+      }
+      let requested_paths : Array[String] = []
+      match base_codec::json_get(entry, "paths") {
+        Some(base_codec::Json::Arr(arr)) => {
+          for i in 0..<arr.length() {
+            match arr[i] {
+              base_codec::Json::Str(s) => requested_paths.push(s)
+              _ => ()
+            }
+          }
+        }
+        _ => {
+          match base_codec::json_get(entry, "back") {
+            Some(base_codec::Json::Arr(arr)) => {
+              for i in 0..<arr.length() {
+                match arr[i] {
+                  base_codec::Json::Str(s) => requested_paths.push(s)
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      if peer_station.length() == 0 {
+        let pairs : Array[(String, Int64)] = []
+        for i in 0..<requested_paths.length() {
+          pairs.push((requested_paths[i], -1L))
+        }
+        run_bring_back_with_paths("", pairs, [])
+        return
+      }
+      // Reuse real `task.files` wire protocol (`whole_daemon_dirsync.pion:697, 3226`):
+      // pass `paths`, parse `{ base, files: [[path, size|null], ...] }` via `parse_task_files_reply`,
+      // preserve `base` prefix & declared sizes, and explicitly propagate RPC / protocol errors!
+      let parr : Array[base_codec::Json] = []
+      for i in 0..<requested_paths.length() {
+        parr.push(base_codec::json_str(requested_paths[i]))
+      }
+      let req_files = base_codec::json_obj([
+        ("method", base_codec::json_str("task.files")),
+        ("workspace", base_codec::json_str(ws)),
+        ("session", base_codec::json_str(session_key)),
+        ("key", base_codec::json_str(key)),
+        ("paths", base_codec::json_arr(parr)),
+      ])
+      let _ = ctx.ask_peer_rpc_v2(peer_station, ws, req_files, fn(res : Result[base_codec::Json, String]) -> Unit {
+        match res {
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple("task.files failed: " + e)))
+          Ok(j) => {
+            match parse_task_files_reply(j) {
+              Err(why) => reply(Err(station_sessions_host::RpcError::simple("task.files protocol error: " + why)))
+              Ok((base_p, present_files, missing_entries)) => {
+                run_bring_back_with_paths(base_p, present_files, missing_entries)
+              }
+            }
+          }
+        }
+      })
+    },
+    sandboxes_for: fn(
+      ws : String,
+      reply : (Array[station_sessions_host::SandboxInfo]) -> Unit,
+    ) -> Unit {
+      reply(
+        resolve_ws_sandboxes_from_config(
+          live_config_raw(st.core, ctx.config_file.raw()),
+          ws,
+          st.core.config.home_workspace,
+          bridge.data_dir,
+          bridge.sep,
+          has_file_fn,
+        ),
+      )
+    },
+    land_sync_put_async: fn(
+      landing_dir : String,
+      stem : String,
+      payload : Bytes,
+      max_bytes : Int,
+      reply : (Result[String, String]) -> Unit,
+    ) -> Unit {
+      if payload.length() > max_bytes {
+        reply(Err("sync.put payload exceeds PACKED limit"))
+        return
+      }
+      match ensure_landing_root_secure(bridge.landing_root, bridge.sep) {
+        Err(e) => {
+          ctx.log("[sessions-remote] landing_root security check failed: " + e)
+          reply(Err("sync.put refused invalid landing target"))
+          return
+        }
+        Ok(_) => ()
+      }
+      match bridge.bulk_submit_fn {
+        Some(submit) => {
+          let job_args = encode_land_sync_put_job_args(landing_dir, stem, payload, max_bytes, bridge.sep)
+          let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
+          match submit(SESSIONS_POOL_OP_LAND_SYNC_PUT, job_args, deadline, fn(d : station_pool::Done) -> Unit {
+            if d.ok {
+              reply(Ok(d.body))
+            } else {
+              ctx.log("[sessions-remote] land_sync_put failed: " + d.body)
+              reply(Err(sanitize_peer_landing_error(d.body)))
+            }
+          }) {
+            Some(_) => ()
+            None => reply(Err("sync.put temporarily unavailable"))
+          }
+        }
+        None => reply(Err("sync.put temporarily unavailable"))
+      }
+    },
+    unlink_landed_async: fn(path : String, done : () -> Unit) -> Unit {
+      // Anchor unlink relative to trusted `bridge.landing_root` via dirfd `unlink_under_nofollow`.
+      let root_prefix = bridge.landing_root + bridge.sep
+      let (u_root, u_rel) = if path.starts_with(root_prefix) {
+        (bridge.landing_root, station_connects::str_slice(path, root_prefix.length(), path.length()))
+      } else {
+        (nodepath::dirname(bridge.sep, path), nodepath::basename(bridge.sep, path))
+      }
+      let u_args = base_codec::json_stringify(
+        base_codec::json_obj([("root", base_codec::json_str(u_root)), ("rel", base_codec::json_str(u_rel))]),
+      )
+      match bridge.bulk_submit_fn {
+        Some(submit) => {
+          let deadline = host_shim::now_ms() + 5000L
+          match submit(SESSIONS_POOL_OP_UNLINK_LANDED, u_args, deadline, fn(d : station_pool::Done) -> Unit {
+            if !d.ok {
+              bridge.unlink_failures = bridge.unlink_failures + 1
+              ctx.log("[sessions-remote] unlink_landed failed: " + d.body)
+            }
+            done()
+          }) {
+            Some(_) => ()
+            None => {
+              match station_sys::unlink_under_nofollow(u_root, u_rel) {
+                Ok(_) | Err(-2) => ()
+                Err(_) => bridge.unlink_failures = bridge.unlink_failures + 1
+              }
+              done()
+            }
+          }
+        }
+        None => {
+          match station_sys::unlink_under_nofollow(u_root, u_rel) {
+            Ok(_) | Err(-2) => ()
+            Err(_) => bridge.unlink_failures = bridge.unlink_failures + 1
+          }
+          done()
+        }
+      }
+    },
+    is_symlink: is_symlink_fn,
+    on_log: fn(_level : String, msg : String, _fields : base_codec::Json) -> Unit {
+      if msg.length() > 0 {
+        ctx.log("[sessions-remote] " + msg)
+      }
+    },
+    on_trace: fn(_payload : base_codec::Json) -> Unit { () },
+    on_used: fn(_path : String, _rec : base_codec::Json) -> Unit { () },
+    on_used_ready: fn() -> Unit { () },
+  }
+}
