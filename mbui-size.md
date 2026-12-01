@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e17233247](https://github.com/AFK-surf/monoid/commit/e172332473da10a5f609627b8ce7cdebd5b479bf) fix(core): stop calling an up host offline for bor | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [14d456a65](https://github.com/AFK-surf/monoid/commit/14d456a65bbac276c0a2873ff780b461a67ff6b5) fix(ci): eliminate GITHUB_TOKEN REST rate-limit ex | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [a807ede99](https://github.com/AFK-surf/monoid/commit/a807ede996019b87218e58428cf0bcc49dbf1dc0) refactor(pion-station): remove in-process WireSink | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
 | [964e18403](https://github.com/AFK-surf/monoid/commit/964e18403762951b8cb7f444ccdd84fce4ba0d40) fix(mbui): wrap sign-in actions that exceed the ca | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.9 | 113.52 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [daaeef5e8](https://github.com/AFK-surf/monoid/commit/daaeef5e8952d6f9d3df6050d83ba5deb600b261) ci: eliminate 5m timeouts in branch natives-mac-st | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
 | [f8daa156e](https://github.com/AFK-surf/monoid/commit/f8daa156ebc4ebc7029bf23670ec1a1d9f1085a0) fix(core): keep a pinned personal lock against one | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
 | [bdbda8499](https://github.com/AFK-surf/monoid/commit/bdbda8499cad1fcc3a8f0235378f1f58a455f399) docs(releases): renumber tonight's stable notes to | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
-| [f21f847cb](https://github.com/AFK-surf/monoid/commit/f21f847cb8bc715afa488235ec81134d4119a74c) fix(station): handle peer head-read timeouts, add  | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.39 | 132.23 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e17233247](https://github.com/AFK-surf/monoid/commit/e172332473da10a5f609627b8ce7cdebd5b479bf) fix(core): stop calling an up host offline for bor | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.21 |
 | [14d456a65](https://github.com/AFK-surf/monoid/commit/14d456a65bbac276c0a2873ff780b461a67ff6b5) fix(ci): eliminate GITHUB_TOKEN REST rate-limit ex | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.03 |
 | [a807ede99](https://github.com/AFK-surf/monoid/commit/a807ede996019b87218e58428cf0bcc49dbf1dc0) refactor(pion-station): remove in-process WireSink | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.33 |
 | [964e18403](https://github.com/AFK-surf/monoid/commit/964e18403762951b8cb7f444ccdd84fce4ba0d40) fix(mbui): wrap sign-in actions that exceed the ca | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 58.9 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [daaeef5e8](https://github.com/AFK-surf/monoid/commit/daaeef5e8952d6f9d3df6050d83ba5deb600b261) ci: eliminate 5m timeouts in branch natives-mac-st | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
 | [f8daa156e](https://github.com/AFK-surf/monoid/commit/f8daa156ebc4ebc7029bf23670ec1a1d9f1085a0) fix(core): keep a pinned personal lock against one | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59 |
 | [bdbda8499](https://github.com/AFK-surf/monoid/commit/bdbda8499cad1fcc3a8f0235378f1f58a455f399) docs(releases): renumber tonight's stable notes to | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.98 |
-| [f21f847cb](https://github.com/AFK-surf/monoid/commit/f21f847cb8bc715afa488235ec81134d4119a74c) fix(station): handle peer head-read timeouts, add  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.07 |
