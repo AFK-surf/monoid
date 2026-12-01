@@ -661,7 +661,7 @@ test "an APK told of: 安装 first, handed to the system's installer once its by
 test "an APK asked for: downloaded by the core, how far it has come in its words over a bar (FileProgress) as it tells it" {
   new_run()
   let src = fixture("chat-preview-apk")
-  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
   open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
   t.run_for(@ui.move_most_ms)
