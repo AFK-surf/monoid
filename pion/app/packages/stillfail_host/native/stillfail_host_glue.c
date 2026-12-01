@@ -67,9 +67,9 @@ extern int mb_stream_route_take(
     const uint8_t *bytes,
     size_t len);
 extern void mb_stream_route_acks(int (*ack)(double route, double ts));
+extern void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us));
 #endif
 #if defined(_WIN32)
-extern void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us));
 extern void stillfail_host_station_win_init(void);
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -295,8 +295,6 @@ void pion_stillfail_host_attach(void) {
 #if defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)
     mb_core_route_media(mb_stream_route_take);
     mb_stream_route_acks(mb_core_screen_ack);
-#endif
-#if defined(_WIN32)
     mb_stream_route_acks_wait(mb_core_screen_ack_wait);
 #endif
 }

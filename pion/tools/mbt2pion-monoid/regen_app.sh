@@ -94,6 +94,7 @@ MANUAL_TARGET_HINT = {
     "apps/mbui/src/sfreplay/trace_wasm.mbt": "pion/app/packages/sfreplay/src/platform_wasm.pion",
     "apps/mbui/src/sfreplay/trace_files.c": "pion/app/packages/sfreplay/native/pion_sfreplay_trace.c",
     "apps/mbui/src/sfscreens/text.mbt": "pion/app/packages/sfscreens/src/platform_native.pion",
+    "apps/mbui/src/stillfail/link_js.mbt": "pion/app/packages/stillfail/src/platform_wasm.pion",
     "apps/mbui/src/stillfail/link_native.mbt": "pion/app/packages/stillfail/src/platform_native.pion",
     "apps/mbui/src/stillfail/link_wasm.mbt": "pion/app/packages/stillfail/src/platform_wasm.pion",
 }
@@ -178,7 +179,7 @@ APP_SPECS = [
         "pion/app/packages/stillfail/src",
         {"link_native.mbt", "link_js.mbt", "link_wasm.mbt", "wasm_shell.mbt", "reports_js_wbtest.mbt"},
         True,
-        ["link_native.mbt", "link_wasm.mbt"],
+        ["link_js.mbt", "link_native.mbt", "link_wasm.mbt"],
     ),
 ]
 
@@ -418,6 +419,7 @@ MANUAL_TARGET_HINT = {
     "apps/mbui/src/sfreplay/trace_wasm.mbt": "pion/app/packages/sfreplay/src/platform_wasm.pion",
     "apps/mbui/src/sfreplay/trace_files.c": "pion/app/packages/sfreplay/native/pion_sfreplay_trace.c",
     "apps/mbui/src/sfscreens/text.mbt": "pion/app/packages/sfscreens/src/platform_native.pion",
+    "apps/mbui/src/stillfail/link_js.mbt": "pion/app/packages/stillfail/src/platform_wasm.pion",
     "apps/mbui/src/stillfail/link_native.mbt": "pion/app/packages/stillfail/src/platform_native.pion",
     "apps/mbui/src/stillfail/link_wasm.mbt": "pion/app/packages/stillfail/src/platform_wasm.pion",
 }
@@ -688,7 +690,7 @@ pub fn read_trace(_name : String) -> String? { None }
         "dst_pkg_rel": "pion/app/packages/stillfail",
         "skip": {"link_native.mbt", "link_js.mbt", "link_wasm.mbt", "wasm_shell.mbt", "reports_js_wbtest.mbt"},
         "with_tests": True,
-        "manual_upstream": ["link_native.mbt", "link_wasm.mbt"],
+        "manual_upstream": ["link_js.mbt", "link_native.mbt", "link_wasm.mbt"],
         "stub_file": (
             "zz_stillfail_link_hooks.mbt",
             """
