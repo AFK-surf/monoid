@@ -633,6 +633,12 @@ type Client = {
   heldWaits?: Map<string, unknown[]>;
   send(event: string, data: unknown): void;
   raw(text: string): void;
+  /// Enqueues an overview (`full=true`) or `overview-patch` (`full=false`). A full overview supersedes any
+  /// unconsumed overview / overview-patch still queued for this slow stream while appending at the tail so
+  /// `Last-Event-ID` monotonicity is preserved.
+  rawOverview(text: string, full: boolean): void;
+  /// True when this stream still has an unconsumed overview / overview-patch waiting in its queue.
+  hasPendingOverview(): boolean;
   /// What it follows besides (live sessions, job logs): ended with it.
   stops: (() => void)[];
   /// Ends its stream from this side: its client opens another.
@@ -1082,7 +1088,8 @@ export class Events {
     this.openingShared++;
     try { while (this.sharedTold === null) await this.prepareShared(); }
     catch (error) { this.openingShared--; throw error; }
-    const queue: string[] = [];
+    const queue: { text: string; overview: boolean }[] = [];
+    let pendingOverviews = 0;
     let wakeReader: (() => void) | null = null;
     let closed = false;
     // Given what carries it (`relay`): each piece handed it at once, no queue between.
@@ -1090,7 +1097,23 @@ export class Events {
     const push = (text: string) => {
       if (closed) return;
       if (carried !== null) return carried.send(text);
-      queue.push(text);
+      queue.push({ text, overview: false });
+      wakeReader?.();
+    };
+    const pushOverview = (text: string, full: boolean) => {
+      if (closed) return;
+      if (carried !== null) return carried.send(text);
+      if (full && pendingOverviews > 0) {
+        let w = 0;
+        for (let r = 0; r < queue.length; r++) {
+          const entry = queue[r]!;
+          if (!entry.overview) queue[w++] = entry;
+        }
+        queue.length = w;
+        pendingOverviews = 0;
+      }
+      queue.push({ text, overview: true });
+      pendingOverviews++;
       wakeReader?.();
     };
     const client: Client = {
@@ -1104,6 +1127,8 @@ export class Events {
       // Its own (a session's steps, a log, a host sample, `missed`): not of the log, and without an id (event-log.ts).
       send: (event, data) => push(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
       raw: push,
+      rawOverview: pushOverview,
+      hasPendingOverview: () => pendingOverviews > 0,
       stops: [],
       end: () => remove(),
     };
@@ -1214,7 +1239,9 @@ export class Events {
         while (!closed && queue.length === 0) await new Promise<void>((resolve) => (wakeReader = resolve));
         wakeReader = null;
         if (queue.length === 0) return { done: true, value: undefined };
-        return { done: false, value: Buffer.from(queue.shift()!) };
+        const entry = queue.shift()!;
+        if (entry.overview) pendingOverviews--;
+        return { done: false, value: Buffer.from(entry.text) };
       },
       return: async () => {
         remove();
@@ -1225,7 +1252,8 @@ export class Events {
     // what is waiting first; told when it ends from this side. The same text told several streams at once is one
     // string, which it gives the program once.
     (body as AsyncIterableIterator<Buffer> & { relay?: unknown }).relay = (send: (text: string) => void, ended: () => void) => {
-      for (const text of queue.splice(0)) send(text);
+      pendingOverviews = 0;
+      for (const entry of queue.splice(0)) send(entry.text);
       carried = { send, ended };
       if (closed) ended();
     };
@@ -1432,7 +1460,9 @@ export class Events {
       const fullClients: Client[] = [];
       for (const c of this.clients) {
         if (!isFor(to, c, this.deps)) continue;
-        if (canPatch && c.overviewPatch && !(missedSet?.has(c))) patchClients.push(c);
+        // Slow streams that still have an unconsumed overview/patch queued upgrade to a single latest full overview
+        // (superseding the stale queued frame) instead of stacking patches or snapshots.
+        if (canPatch && c.overviewPatch && !(missedSet?.has(c)) && !c.hasPendingOverview()) patchClients.push(c);
         else fullClients.push(c);
       }
       pushed++;
@@ -1465,7 +1495,7 @@ export class Events {
       for (const d of group) {
         this.overviewToldSeq.set(d.ok, n);
         this.clearOverviewCountsLater(d.ok);
-        for (const c of d.clients) c.raw(patchSse);
+        for (const c of d.clients) c.rawOverview(patchSse, false);
       }
     }
     for (const [rawJson, group] of fullGroups) {
@@ -1475,7 +1505,7 @@ export class Events {
         this.overviewToldSeq.set(d.ok, n);
         this.overviewFullSentAt.set(d.ok, roundNow);
         this.clearOverviewCountsLater(d.ok);
-        for (const c of d.clients) c.raw(fullSse);
+        for (const c of d.clients) c.rawOverview(fullSse, true);
       }
     }
     for (const ok of emptyDevices) {
@@ -1790,7 +1820,7 @@ export class Events {
                     const n = this.log.nextSeq();
                     const rawJson = serializeRawOverview(value, next, jsonCache);
                     const sse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
-                    for (const c of active) c.raw(sse);
+                    for (const c of active) c.rawOverview(sse, true);
                     this.overviewFullSentAt.set(ok, now);
                   }
                 }

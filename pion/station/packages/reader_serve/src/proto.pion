@@ -12,32 +12,7 @@ import "sql_db"
 /// Whether a failed `tcp.accept` error means the listening socket is permanently gone
 /// (`station/mb/src/host/net.mbt:10`, `pion/station/packages/front/src/mesh.pion:147`).
 pub fn listener_gone_msg(msg : String) -> Bool {
-  let sb = msg.to_bytes()
-  proto_bytes_contains(sb, "no handle".to_bytes()) ||
-  proto_bytes_contains(sb, "not a listening socket".to_bytes())
-}
-
-fn proto_bytes_contains(hay : Bytes, needle : Bytes) -> Bool {
-  let n = needle.length()
-  if n == 0 {
-    return true
-  }
-  if n > hay.length() {
-    return false
-  }
-  for i in 0..<(hay.length() - n + 1) {
-    let mut ok = true
-    for j in 0..<n {
-      if hay[i + j] != needle[j] {
-        ok = false
-        break
-      }
-    }
-    if ok {
-      return true
-    }
-  }
-  false
+  msg.index_of("no handle") >= 0 || msg.index_of("not a listening socket") >= 0
 }
 
 /// Strict JSON parser matching MoonBit `@json.parse`: rejects unpaired UTF-16 surrogates
@@ -936,4 +911,38 @@ pub fn conn_key_of(conn : base_codec::Json) -> String {
 /// Format `{"error": m}` JSON string.
 pub fn error_json(m : String) -> String {
   sql_db::stringify_json(base_codec::json_obj([("error", base_codec::json_str(m))]))
+}
+
+/// Extract SSE `event:` from header lines before `data:` when `frame` is one SSE block ending in `\n\n`.
+pub fn sse_event_name(frame : String) -> String {
+  let end = frame.index_of("\n\n")
+  if end < 0 || end + 2 != frame.length() { return "" }
+  let lines = frame.slice(0, end).split("\n")
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    if line.starts_with("data: ") { return "" }
+    if line.starts_with("event: ") { return line.slice(7, line.length()) }
+  }
+  ""
+}
+
+/// Enqueue a relay piece, letting a full `overview` replace any un-sent `overview`/`overview-patch` at the tail.
+pub fn enqueue_relay_coalesce(queue : Array[Option[String]], head : Int, piece : Option[String]) -> Int {
+  match piece {
+    Some(text) if sse_event_name(text) == "overview" => {
+      let mut drop_n = 0
+      for i in head..<queue.length() { if queue[i] is Some(p) && (sse_event_name(p) == "overview" || sse_event_name(p) == "overview-patch") { drop_n = drop_n + 1 } }
+      if drop_n > 0 {
+        let kept : Array[Option[String]] = []
+        for i in head..<queue.length() { if !(queue[i] is Some(p) && (sse_event_name(p) == "overview" || sse_event_name(p) == "overview-patch")) { kept.push(queue[i]) } }
+        queue.clear()
+        for i in 0..<kept.length() { queue.push(kept[i]) }
+        queue.push(piece)
+        return 0
+      }
+    }
+    _ => ()
+  }
+  queue.push(piece)
+  head
 }

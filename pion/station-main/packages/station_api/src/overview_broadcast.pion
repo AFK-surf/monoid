@@ -80,7 +80,7 @@ fn EventsHub::emit_overview_batch(
           }
           mi = mi + 1
         }
-        if can_patch && c.overview_patch && !is_missed {
+        if can_patch && c.overview_patch && !is_missed && !c.has_pending_overview() {
           patch_clients.push(c)
         } else {
           full_clients.push(c)
@@ -154,7 +154,7 @@ fn EventsHub::emit_overview_batch(
           self.clear_overview_counts_later(Some(d.ok))
           let mut ci = 0
           while ci < d.clients.length() {
-            d.clients[ci].push_raw(patch_sse)
+            d.clients[ci].push_overview(patch_sse, false)
             ci = ci + 1
           }
           gi = gi + 1
@@ -179,7 +179,7 @@ fn EventsHub::emit_overview_batch(
           self.clear_overview_counts_later(Some(d.ok))
           let mut ci = 0
           while ci < d.clients.length() {
-            d.clients[ci].push_raw(full_sse)
+            d.clients[ci].push_overview(full_sse, true)
             ci = ci + 1
           }
           gi = gi + 1

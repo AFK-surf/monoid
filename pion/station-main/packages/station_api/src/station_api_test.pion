@@ -1416,6 +1416,99 @@ test "invariant_older_client_runtimes_on_get_events_keeps_overview_patch" {
   assert(f2.length() == 1 && f2[0].index_of("event: overview-patch\n") >= 0 && f2[0].index_of("kiro") < 0)
 }
 
+test "slow_client_coalesces_100_overview_changes_to_latest_snapshot" {
+  let hub = EventsHub::new("beef0003", EventKeeps::default())
+  let v_legacy = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-slow-legacy") }
+  let v_patch = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-slow-patch") }
+  let v_stalled = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-stalled-start") }
+  let base_opts = EventsOpenOptions::{
+    host: false,
+    since: None,
+    brief: false,
+    running: false,
+    spare: None,
+    held_keys: [],
+    supports_live_rates: true,
+    overview_patch: false,
+  }
+  let c_legacy = hub.open_stream(v_legacy, Lang::En, base_opts)
+  let c_patch = hub.open_stream(v_patch, Lang::En, EventsOpenOptions::{ ..base_opts, overview_patch: true })
+  let c_stalled = hub.open_stream(v_stalled, Lang::En, base_opts)
+  match hub.get_client(c_legacy.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(c_patch.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(c_stalled.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+
+  let mk = fn(rev : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("counts", base_codec::json_obj([("running", base_codec::json_int(rev))])),
+      ("profiles", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("p-" + rev.to_string()))])])),
+    ])
+  }
+
+  // Round 1: c_legacy and c_patch drain baseline #1; c_stalled does not drain at all.
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(1)) })
+  let b_legacy = match hub.get_client(c_legacy.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let b_patch = match hub.get_client(c_patch.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(b_legacy.length() == 1 && b_legacy[0].index_of("event: overview\n") >= 0)
+  assert(b_patch.length() == 1 && b_patch[0].index_of("event: overview\n") >= 0)
+  let base_seq_l = match hub.log.seq_of(frame_id(b_legacy[0])) { Some(s) => s, None => -1L }
+  let base_seq_p = match hub.log.seq_of(frame_id(b_patch[0])) { Some(s) => s, None => -1L }
+  assert(base_seq_l > 0L && base_seq_p > 0L)
+
+  // Fire 100 consecutive overview changes while all three slow clients stall, with 3 interleaved thread events.
+  for i in 2..<102 {
+    let ts = i.to_int64() * 1000L
+    hub.overview_changed("direct")
+    let _ = hub.flush_overviews(ts, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(i)) })
+    if i == 25 || i == 50 || i == 75 {
+      let _ = hub.emit("thread", base_codec::json_obj([("n", base_codec::json_int(i))]), EventTarget::everyone(), ts + 1L, None)
+    }
+  }
+
+  // Drain frame-by-frame via pop_outbox_head() (exact path used by pump_admin_sse).
+  let pop_all = fn(cid : Int) -> Array[String] {
+    let out : Array[String] = []
+    match hub.get_client(cid) {
+      Some(c) => {
+        while true {
+          match c.pop_outbox_head() {
+            Some(f) => out.push(f)
+            None => break
+          }
+        }
+      }
+      None => panic("missing client")
+    }
+    out
+  }
+
+  let got_legacy = pop_all(c_legacy.client_id)
+  let got_patch = pop_all(c_patch.client_id)
+  let got_stalled = pop_all(c_stalled.client_id)
+
+  for frames in [got_legacy, got_patch, got_stalled] {
+    assert(frames.length() == 4)
+    assert(frames[0].index_of("event: thread\n") >= 0)
+    assert(frames[1].index_of("event: thread\n") >= 0)
+    assert(frames[2].index_of("event: thread\n") >= 0)
+    assert(frames[3].index_of("event: overview\n") >= 0)
+    assert(frames[3].index_of("\"p-101\"") >= 0)
+    let mut prev_s = base_seq_l
+    for fi in 0..<frames.length() {
+      let cur_s = match hub.log.seq_of(frame_id(frames[fi])) { Some(s) => s, None => -1L }
+      assert(cur_s > prev_s)
+      prev_s = cur_s
+    }
+  }
+
+  // Once c_patch drains, round 102 resumes incremental overview-patch.
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(200000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(mk(102)) })
+  let resumed = pop_all(c_patch.client_id)
+  assert(resumed.length() == 1 && resumed[0].index_of("event: overview-patch\n") >= 0 && resumed[0].index_of("\"p-102\"") >= 0)
+}
+
 // Test-only constructors moved out of `routes.pion`, `request.pion`, and `seen.pion`.
 
 fn ApiHost::stub() -> ApiHost {
