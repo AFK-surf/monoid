@@ -79,8 +79,9 @@ fn values() -> Map[String, Array[(Map[String, Json], Json)]] {
   match table.val {
     Some(t) => t
     None => {
-      // Deterministic lexicographical order independent of compiler cross-file `fn init` order (matches MoonBit's
-      // reverse filename order on multi-entry topics such as `usageWorkload`, `profile`, and `stationMove`).
+      // Sort by canonical raw asked-JSON string in code-unit lexicographical order (cmp_lex) so lookup
+      // order on multi-entry topics (`usageWorkload`, `profile`, `stationMove`) is deterministic and
+      // independent of compiler cross-file `fn init` order across MoonBit and Pion.
       let sorted = put_raw.copy()
       sorted.sort_by(fn(a, b) { cmp_lex(a.0, b.0) })
       let t : Map[String, Array[(Map[String, Json], Json)]] = Map([])
@@ -168,8 +169,19 @@ fn put_changes(asked : String, cause : String, messages : String) -> Unit {
 /// and its messages (with the fixture's names, as `real_size_value`'s values), each file once. A file whose JSON does
 /// not read is here with no messages.
 pub fn real_size_changes() -> Array[(String, Map[String, Json], String, Array[Json])] {
+  // Total-order sort by (cause desc, asked-JSON desc) so change order is deterministic and independent
+  // of both compiler cross-file `fn init` order and sort stability across MoonBit and Pion.
+  let sorted = changes_raw.copy()
+  sorted.sort_by(fn(a, b) {
+    let c = cmp_lex(b.1, a.1)
+    if c != 0 {
+      c
+    } else {
+      cmp_lex(b.0, a.0)
+    }
+  })
   let out : Array[(String, Map[String, Json], String, Array[Json])] = []
-  for raw in changes_raw {
+  for raw in sorted {
     let params = match (@json.parse(raw.0) catch { _ => Json::null() }) {
       Object(p) => p
       _ => Map([])
@@ -197,11 +209,7 @@ pub fn real_size_changed(
 ) -> Array[(String, Array[Json])] {
   let asked = params.copy()
   asked["topic"] = Json::string(name)
-  let out = real_size_changes()
-    .filter(fn(c) { c.0 == name && asked_so(asked, c.1, naming_too~) })
-    .map(fn(c) { (c.2, c.3) })
-  // Deterministic reverse lexicographical cause order independent of compiler cross-file `fn init` order (matches
-  // MoonBit's reverse filename order so existing change/binding baselines remain identical across MoonBit and Pion).
-  out.sort_by(fn(a, b) { cmp_lex(b.0, a.0) })
-  out
+  real_size_changes()
+  .filter(fn(c) { c.0 == name && asked_so(asked, c.1, naming_too~) })
+  .map(fn(c) { (c.2, c.3) })
 }

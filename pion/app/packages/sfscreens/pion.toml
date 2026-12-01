@@ -7,6 +7,7 @@ signals = { workspace = true }
 
 [targets]
 "src/platform_native.pion" = ["native"]
+"src/platform_native_test.pion" = ["native"]
 "src/platform_wasm.pion" = ["wasm32", "wasm"]
 
 [link.macos]

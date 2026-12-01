@@ -6,7 +6,7 @@
 // source_commit: 14d456a65bbac276c0a2873ff780b461a67ff6b5
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 021c09d3d6a305d66a0745b3e2a45605da51e6196029a793842dc4da29dd8648
+// abi-sha256: 745ba186fa8add8de36cf4498ee3ee8477de9da21fe6490118bc81a2917b1259
 
 import "mbt_compat"
 
@@ -81,8 +81,9 @@ fn values() -> mbt_compat::OrderedMap[String, Array[(mbt_compat::OrderedMap[Stri
   match table.v {
     Some(t) => t
     Option::None => {
-      // Deterministic lexicographical order independent of compiler cross-file `fn init` order (matches MoonBit's
-      // reverse filename order on multi-entry topics such as `usageWorkload`, `profile`, and `stationMove`).
+      // Sort by canonical raw asked-JSON string in code-unit lexicographical order (cmp_lex) so lookup
+      // order on multi-entry topics (`usageWorkload`, `profile`, `stationMove`) is deterministic and
+      // independent of compiler cross-file `fn init` order across MoonBit and Pion.
       let sorted = put_raw.copy()
       mbt_compat::arr_sort_by(sorted, fn(a, b) { cmp_lex(a.0, b.0) })
       let t : mbt_compat::OrderedMap[String, Array[(mbt_compat::OrderedMap[String, mbt_compat::MbtJson], mbt_compat::MbtJson)]] = mbt_compat::ordered_map_new()
@@ -126,13 +127,13 @@ fn asked_so(asked : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], kept : 
     }
   }
   let keys : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  { let __mbt_mit_121 = mbt_compat::ordered_map_iter_lazy(asked); while true { match (__mbt_mit_121.next)() { Some((k, _)) => {
+  { let __mbt_mit_122 = mbt_compat::ordered_map_iter_lazy(asked); while true { match (__mbt_mit_122.next)() { Some((k, _)) => {
     keys.set(k, true)
   }, None => break } } }
-  { let __mbt_mit_124 = mbt_compat::ordered_map_iter_lazy(kept); while true { match (__mbt_mit_124.next)() { Some((k, _)) => {
+  { let __mbt_mit_125 = mbt_compat::ordered_map_iter_lazy(kept); while true { match (__mbt_mit_125.next)() { Some((k, _)) => {
     keys.set(k, true)
   }, None => break } } }
-  { let __mbt_mit_127 = mbt_compat::ordered_map_iter_lazy(keys); while true { match (__mbt_mit_127.next)() { Some((k, _)) => {
+  { let __mbt_mit_128 = mbt_compat::ordered_map_iter_lazy(keys); while true { match (__mbt_mit_128.next)() { Some((k, _)) => {
     if !naming.contains(k) && !naming_too.contains(k) && way(asked, k) != way(kept, k) {
       return false
     }
@@ -172,8 +173,19 @@ fn put_changes(asked : String, cause : String, messages : String) -> Unit {
 /// and its messages (with the fixture's names, as `real_size_value`'s values), each file once. A file whose JSON does
 /// not read is here with no messages.
 pub fn real_size_changes() -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[mbt_compat::MbtJson])] {
+  // Total-order sort by (cause desc, asked-JSON desc) so change order is deterministic and independent
+  // of both compiler cross-file `fn init` order and sort stability across MoonBit and Pion.
+  let sorted = changes_raw.copy()
+  mbt_compat::arr_sort_by(sorted, fn(a, b) {
+    let c = cmp_lex(b.1, a.1)
+    if c != 0 {
+      c
+    } else {
+      cmp_lex(b.0, a.0)
+    }
+  })
   let out : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[mbt_compat::MbtJson])] = []
-  for raw in changes_raw {
+  for raw in sorted {
     let params = match (match mbt_compat::mbt_json_parse(raw.0) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => mbt_compat::MbtJson::null() }) {
       mbt_compat::MbtJson::Object(p) => p
       _ => mbt_compat::ordered_map_new()
@@ -200,10 +212,6 @@ pub fn real_size_changed(name : String, params : mbt_compat::OrderedMap[String, 
   let asked = params.copy()
   asked.set("topic", mbt_compat::MbtJson::string(name))
 
-  let out = mbt_compat::arr_map(mbt_compat::arr_filter(real_size_changes(), fn(c) { c.0 == name && asked_so(asked, c.1, naming_too=naming_too) }), fn(c) { (c.2, c.3) })
+  mbt_compat::arr_map(mbt_compat::arr_filter(real_size_changes(), fn(c) { c.0 == name && asked_so(asked, c.1, naming_too=naming_too) }), fn(c) { (c.2, c.3) })
 
-  // Deterministic reverse lexicographical cause order independent of compiler cross-file `fn init` order (matches
-  // MoonBit's reverse filename order so existing change/binding baselines remain identical across MoonBit and Pion).
-  mbt_compat::arr_sort_by(out, fn(a, b) { cmp_lex(b.0, a.0) })
-  out
 }

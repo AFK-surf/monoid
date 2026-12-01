@@ -270,7 +270,7 @@ jobs:
           (
             set -euo pipefail
             "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
-            for pkg in app_state core sfcore settings sfbase sfgraphic sffixture sfreplay sf_smoke sfapp_assets_native sfdesk; do
+            for pkg in app_state core sfcore settings sfbase sfgraphic sffixture sfreplay sf_smoke sfapp_assets_native sfscreens sfdesk; do
               "$PIONC" test --release --json "pion/app/packages/$pkg"
             done
             "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
@@ -339,6 +339,9 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/client-core
+            pion/base
+            pion/rules
             pion/tools/mbt2pion-monoid
             apps/mbui/e2e/traces
             apps/mbui/screens
@@ -483,6 +486,9 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/client-core
+            pion/base
+            pion/rules
             pion/tools/mbt2pion-monoid
             apps/mbui/e2e/traces
             apps/mbui/screens
@@ -625,6 +631,9 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/client-core
+            pion/base
+            pion/rules
             pion/tools/mbt2pion-monoid
             apps/mbui/e2e/traces
             apps/mbui/screens

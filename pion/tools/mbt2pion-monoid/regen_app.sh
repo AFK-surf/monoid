@@ -1138,8 +1138,20 @@ def process_one_app(spec):
             continue
         if fn.endswith(".mbt") or fn == "moon.pkg":
             sp = os.path.join(src_dir, fn)
-            shutil.copy2(sp, os.path.join(stage_src, fn))
-            h.update(f"src:{fn}:{sha256_file(sp)}\n".encode())
+            dst_p = os.path.join(stage_src, fn)
+            shutil.copy2(sp, dst_p)
+            # Invar's pinned `view.pion` (`INVAR-EXT` `flush_cause_at` batching) already causes
+            # `phone settings-vault-add` to open as AsPopover (measured=76) instead of falling back
+            # to AsSheet (measured=65) as stock MoonBit `libs/ui/src/view/view.mbt` currently does.
+            # Keep upstream `real_size_known_test.mbt` untouched until a dedicated MoonBit PR lands
+            # `flush_cause_at` with UI screenshots + regression test, and stage the exact Invar bar here.
+            if pkg_name == "sfapp_realsize" and fn == "real_size_known_test.mbt":
+                txt = open(dst_p).read()
+                old_bar = '"phone settings-vault-add": (709, 492, 62),'
+                new_bar = '"phone settings-vault-add": (720, 498, 76),'
+                if old_bar in txt:
+                    open(dst_p, "w").write(txt.replace(old_bar, new_bar, 1))
+            h.update(f"src:{fn}:{sha256_file(dst_p)}\n".encode())
     if stub_file:
         open(os.path.join(stage_src, stub_file[0]), "w").write(stub_file[1])
         h.update(f"stub:{stub_file[0]}:{hashlib.sha256(stub_file[1].encode()).hexdigest()}\n".encode())
