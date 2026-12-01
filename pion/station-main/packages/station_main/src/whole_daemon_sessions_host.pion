@@ -13715,7 +13715,7 @@ fn WholeSessionsHostBridge::release_codex_open_generation(
 /// is quarantined while keeping `h.threads[tid]` and its pinned `turn_from` (so `keep` never passes its batch), AND
 /// we sync `keep` before sending `route(on=false, thread=tid)` to the worker so it stops allocating new pending
 /// `batches` in memory for this thread and unblocks shared worker ACK without ever omitting `keep`.
-fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
+pub fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
   self : WholeSessionsHostBridge,
   b : station_sessions_host::SessionsHostBundle,
   h : CodexSharedHost,

@@ -827,7 +827,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     upd_restore_copies_overview_json(ctx, st_made, ws)
   })
   core.api.hooks.on_xshare_reconcile = Some(fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
-    upd_restore_reconcile_xshare_host(ctx, st_made, own_ws, host_st, target_ws)
+    xshare_reconcile_host(ctx, st_made, own_ws, host_st, target_ws)
   })
   upd_restore_follow_started_on_boot(ctx, st_made)
   replica_daemon_wire_hooks(ctx, st_made)

@@ -254,7 +254,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
       ])),
     ])),
   ])
-  let (st_after_ok, has_b, retry_ok) = upd_restore_apply_xshare_list_reply(
+  let (st_after_ok, has_b, retry_ok) = xshare_apply_list_reply(
     init_state, "ws-1", "ws-1", "st-host", "ws-partner", Ok(wrapped_reply),
   )
   if !has_b || retry_ok {
@@ -266,7 +266,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
   }
 
   // 3. Refusal clears all borrowed entries of `st-host` without retrying, keeping `st-other`
-  let (st_after_ref, has_b_ref, retry_ref) = upd_restore_apply_xshare_list_reply(
+  let (st_after_ref, has_b_ref, retry_ref) = xshare_apply_list_reply(
     st_after_ok, "ws-1", "ws-1", "st-host", "ws-partner", Err("this station shares no chat with your workspace"),
   )
   if has_b_ref || retry_ref {
@@ -278,7 +278,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
   }
 
   // 4. Transient offline error preserves borrowed entries and requests backoff retry
-  let (st_after_off, _, retry_off) = upd_restore_apply_xshare_list_reply(
+  let (st_after_off, _, retry_off) = xshare_apply_list_reply(
     st_after_ok, "ws-1", "ws-1", "st-host", "ws-partner", Err("peer offline"),
   )
   if !retry_off || !base_codec::json_stringify(st_after_off).contains("chat-new") {
@@ -286,7 +286,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
   }
 
   // 5. Inbound `xshare.trusts` (inside), `xshare.list` & `xshare.roster` (outside)
-  match upd_restore_handle_xshare_peer_rpc_pure(
+  match xshare_handle_peer_rpc_pure(
     init_state, "st-inside", "ws-1", "ws-1",
     base_codec::json_obj([("method", base_codec::json_str("xshare.trusts")), ("station", base_codec::json_str("st-host"))]),
     false,
@@ -294,7 +294,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
     Ok((rep, _, _)) => if !base_codec::json_stringify(rep).contains("\"trusted\":true") { panic("xshare.trusts expected trusted=true") }
     Err(e) => panic("xshare.trusts failed: " + e)
   }
-  match upd_restore_handle_xshare_peer_rpc_pure(
+  match xshare_handle_peer_rpc_pure(
     init_state, "st-unknown", "ws-1", "ws-1",
     base_codec::json_obj([("method", base_codec::json_str("xshare.list"))]),
     true,
@@ -302,7 +302,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
     Ok(_) => panic("unknown outside peer must be refused on xshare.list")
     Err(_) => ()
   }
-  match upd_restore_handle_xshare_peer_rpc_pure(
+  match xshare_handle_peer_rpc_pure(
     init_state, "st-guest-1", "ws-1", "ws-1",
     base_codec::json_obj([("method", base_codec::json_str("xshare.list")), ("as", base_codec::json_str("ws-guest"))]),
     true,
@@ -310,7 +310,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
     Ok((rep, _, _)) => if !base_codec::json_stringify(rep).contains("\"chats\":[]") { panic("xshare.list reply mismatch") }
     Err(e) => panic("known guest xshare.list failed: " + e)
   }
-  match upd_restore_handle_xshare_peer_rpc_pure(
+  match xshare_handle_peer_rpc_pure(
     init_state, "st-guest-1", "ws-1", "ws-1",
     base_codec::json_obj([
       ("method", base_codec::json_str("xshare.roster")),
@@ -345,7 +345,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
       shared_workspaces: ["ws-other-guest"],
     },
   ]
-  match upd_restore_handle_xshare_peer_rpc_pure(
+  match xshare_handle_peer_rpc_pure(
     init_state, "st-guest-1", "ws-1", "ws-1",
     base_codec::json_obj([("method", base_codec::json_str("xshare.list")), ("as", base_codec::json_str("ws-guest"))]),
     true,
@@ -360,7 +360,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
     }
     Err(e) => panic("host xshare.list failed: " + e)
   }
-  match upd_restore_handle_xshare_peer_rpc_pure(
+  match xshare_handle_peer_rpc_pure(
     init_state, "st-host", "ws-1", "ws-1",
     base_codec::json_obj([
       ("method", base_codec::json_str("xshare.changed")),
@@ -377,7 +377,7 @@ test "wave17e4d: xshare.list result-envelope unwrap, whole replacement, refusal 
     }
     _ => panic("xshare.changed {chat, gone:true} without from must remove borrowed entry and return updated state")
   }
-  match upd_restore_handle_xshare_peer_rpc_pure(
+  match xshare_handle_peer_rpc_pure(
     init_state, "st-guest-1", "ws-1", "ws-1",
     base_codec::json_obj([("method", base_codec::json_str("describe")), ("as", base_codec::json_str("ws-guest"))]),
     true,
@@ -466,28 +466,28 @@ test "wave17e4d: R4 history.json Node schema, rollback holdAuto guard, Windows a
   let fresh_used = now_ms - 1000L
   let lapsed_used = now_ms - UPD_RESTORE_XSHARE_IDLE_MS
   let shared_json = "[{\"workspace\":\"ws-live\",\"used\":" + fresh_used.to_string() + "},{\"workspace\":\"ws-lapsed\",\"used\":" + lapsed_used.to_string() + "},{\"workspace\":\"ws-fallback-at\",\"used\":0}]"
-  let live_ws = upd_restore_filter_live_shared_workspaces(shared_json, fresh_used, now_ms)
+  let live_ws = xshare_filter_live_shared_workspaces(shared_json, fresh_used, now_ms)
   if live_ws.length() != 2 || live_ws[0] != "ws-live" || live_ws[1] != "ws-fallback-at" {
     panic("6h xshare expiry filter mismatch")
   }
-  if upd_restore_xshare_list_reply_stale(5L, 5L) || !upd_restore_xshare_list_reply_stale(5L, 6L) {
+  if xshare_list_reply_stale(5L, 5L) || !xshare_list_reply_stale(5L, 6L) {
     panic("xshare heard sequence guard mismatch")
   }
 
   // 6. R6: coalesced xshare re-query on stale reply, LocalKept pre-read budget guard, late feed (channel, base_url) guard
   let inflight : Map[String, Bool] = Map::new()
   let dirty : Map[String, (String, String, String)] = Map::new()
-  if !upd_restore_xshare_try_start_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p") {
+  if !xshare_try_start_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p") {
     panic("first reconcile must start immediately")
   }
-  if upd_restore_xshare_try_start_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p") {
+  if xshare_try_start_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p") {
     panic("concurrent reconcile for same host must coalesce into dirty flag")
   }
-  match upd_restore_xshare_finish_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p", true) {
+  match xshare_finish_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p", true) {
     Some((w, s, t)) if w == "ws-1" && s == "st-h" && t == "ws-p" => ()
     _ => panic("stale/dirty reconcile completion must schedule exactly one follow-up re-query")
   }
-  if upd_restore_xshare_finish_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p", false).is_some() {
+  if xshare_finish_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p", false).is_some() {
     panic("clean non-stale completion with no dirty flag must not re-query")
   }
   // LocalKept budget guard: yield when tick already did work and next metadata exceeds 2 MiB budget

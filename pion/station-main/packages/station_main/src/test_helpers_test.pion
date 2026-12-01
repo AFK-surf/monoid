@@ -1,6 +1,9 @@
 // Test-only in-memory `station_jobs::FsPort` for `station_main` unit tests.
 
+import "base_codec"
+import "sql_db"
 import "station_jobs"
+import "station_vault"
 
 fn mem_job_fs_port(now_ms : () -> Int64) -> station_jobs::FsPort {
   let files : Map[String, Bytes] = Map::new()
@@ -152,5 +155,82 @@ fn mem_job_fs_port(now_ms : () -> Int64) -> station_jobs::FsPort {
     clone_file: None,
     exists: fn(p : String) -> Bool { files.get(p).is_some() },
     now_ms: now_ms,
+  }
+}
+
+fn stub_vault_store() -> station_vault::VaultStore {
+  let vaults : Map[String, String] = Map::new()
+  let mut port_ref : Array[Option[station_vault::VaultDbPort]] = [None]
+  let port = station_vault::VaultDbPort::{
+    exec: fn(_sql : String) -> Result[Unit, sql_db::SqlError] { Ok(()) },
+    run: fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+      if sql.contains("INSERT INTO vaults") && params.length() >= 4 {
+        let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let id = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
+        let body = match params[3] { base_codec::Json::Str(s) => s; _ => "" }
+        vaults.set(ws + "\x00" + id, body)
+        return Ok(1)
+      }
+      Ok(0)
+    },
+    first: fn(sql : String, params : Array[base_codec::Json]) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+      if sql.contains("FROM vaults WHERE ws = ? AND id = ?") && params.length() >= 2 {
+        let ws = match params[0] {
+          base_codec::Json::Str(s) => s
+          _ => ""
+        }
+        let id = match params[1] {
+          base_codec::Json::Str(s) => s
+          _ => ""
+        }
+        match vaults.get(ws + "\x00" + id) {
+          Some(body) => {
+            let m : Map[String, base_codec::Json] = Map::new()
+            m.set("body", base_codec::json_str(body))
+            return Ok(Some(m))
+          }
+          None => return Ok(None)
+        }
+      }
+      Ok(None)
+    },
+    all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      if sql.contains("FROM vaults") && params.length() >= 1 {
+        let want_ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let rows : Array[Map[String, base_codec::Json]] = []
+        let ks = vaults.keys()
+        for i in 0..<ks.length() {
+          if ks[i].starts_with(want_ws + "\x00") {
+            match vaults.get(ks[i]) {
+              Some(body) => {
+                let m : Map[String, base_codec::Json] = Map::new()
+                m.set("body", base_codec::json_str(body))
+                rows.push(m)
+              }
+              None => ()
+            }
+          }
+        }
+        return Ok(rows)
+      }
+      Ok([])
+    },
+    tx: fn(f : (station_vault::VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] {
+      match port_ref[0] {
+        Some(p) => f(p)
+        None => Ok(())
+      }
+    },
+    read_tx: fn(f : (station_vault::VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] {
+      match port_ref[0] {
+        Some(p) => f(p)
+        None => Ok(())
+      }
+    },
+  }
+  port_ref[0] = Some(port)
+  match station_vault::VaultStore::new_with_port(port) {
+    Ok(s) => s
+    Err(e) => panic("stub_vault_store failed: " + e)
   }
 }

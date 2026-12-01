@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "pion/station-main/**"
+      - "pion/station-test-harness/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station/packages/host_shim/**"
@@ -539,6 +540,11 @@ jobs:
           rc=$?
           set -e
           test "$rc" -eq 2
+          HARNESS_BIN="$RUNNER_TEMP/stillfail-station-test-harness-linux-x64"
+          bash pion/station-test-harness/build.sh linux-x64 "$HARNESS_BIN"
+          harness_out="$("$HARNESS_BIN" --all)"
+          echo "$harness_out"
+          printf '%s\n' "$harness_out" | grep -q '"ok":true'
 
       - name: Save Pion CAS & git checkouts (linux-x64)
         if: always() && !cancelled()

@@ -2523,7 +2523,7 @@ fn vp_normalize_kept(
   }
 }
 
-fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+pub fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   match db.exec(VAULT_PLAIN_AND_REQUESTS_SCHEMA) {
     Ok(_) => Ok(())
     Err(e) => Err(station_api::ApiError::new(500, e.message))
@@ -2533,7 +2533,7 @@ fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiEr
 /// One-time guarded schema check: startup (`WholeStore::open_primary_after_predecessor_gone`)
 /// runs the DDL once and sets `vault_plain_schema_ready = true`, so request paths never re-run
 /// synchronous `CREATE TABLE`/`CREATE INDEX` scans.
-fn ensure_vault_plain_schema_once(whole_store : WholeStore, db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+pub fn ensure_vault_plain_schema_once(whole_store : WholeStore, db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   if whole_store.vault_plain_schema_ready {
     return Ok(())
   }

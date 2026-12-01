@@ -209,7 +209,7 @@ fn upd_restore_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job
               upd_restore_clear_restore_item_cursors(job)
               job.current_item = None
               upd_restore_handle_restore_item_bytes(ctx, st, job, it, 200, full, false)
-              if st.updates_restore.restore_job.is_none() { return }
+              if st.updates_restore.copies.restore_job.is_none() { return }
               items_done = items_done + 1
             }
             continue
@@ -366,8 +366,8 @@ pub fn start_copies_restore_job(
     Ok(false) => return Err(station_api::ApiError::new(409, "this station has chats of its own: a copy is taken back only into a new one"))
     Err(e) => return Err(station_api::ApiError::new(500, e))
   }
-  match st.updates_restore.restoring_view {
-    Some(rv) if rv.error.is_none() && st.updates_restore.restore_job.is_some() => {
+  match st.updates_restore.copies.restoring_view {
+    Some(rv) if rv.error.is_none() && st.updates_restore.copies.restore_job.is_some() => {
       return Err(station_api::ApiError::new(409, "a restore is under way"))
     }
     _ => ()
@@ -395,7 +395,7 @@ pub fn start_copies_restore_job(
     reason: None,
     restart: false,
   }
-  st.updates_restore.restoring_view = Some(rv)
+  st.updates_restore.copies.restoring_view = Some(rv)
 
   let mut target_name = from_id
   let source_res : Result[RestoreSourceKind, (String, String)] = if from_kind == "s3" {
@@ -513,15 +513,11 @@ pub fn start_copies_restore_job(
     kept_meta_chunks: [],
     kept_meta_bytes: 0,
   }
-  st.updates_restore.restore_job = Some(job)
+  st.updates_restore.copies.restore_job = Some(job)
   st.core.api.events.overview_changed("copies")
   upd_restore_pump_restore_job(ctx, st, job)
   Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
 }
-
-// ---------------------------------------------------------------------------
-// 4. Real XShare Reconciler (`xshare.list` + `xshare.roster` + Backoff + Inbound RPC)
-// ---------------------------------------------------------------------------
 
 fn copies_restore_handle_role_done(
   ctx : DaemonCtx,
@@ -531,7 +527,7 @@ fn copies_restore_handle_role_done(
   d : host_shim::ShellDone,
 ) -> Bool {
   if kind == UPD_RESTORE_TOK_RESTORE_S3_OPEN || kind == UPD_RESTORE_TOK_RESTORE_S3_READ {
-    match st.updates_restore.restore_job {
+    match st.updates_restore.copies.restore_job {
       None => {
         if kind == UPD_RESTORE_TOK_RESTORE_S3_OPEN {
           close_orphaned_async_stream_open(ctx, d)
@@ -737,6 +733,5 @@ fn copies_restore_handle_role_done(
     }
   }
 
-  // 3. Signed included-changes manifest fetch (`5336` / `5337`)
   false
 }

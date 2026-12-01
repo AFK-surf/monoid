@@ -3342,7 +3342,7 @@ fn WholeAgents::resolve_caller_ws(
   }
 }
 
-fn WholeAgents::build_domain_handlers(
+pub fn WholeAgents::build_domain_handlers(
   self : WholeAgents,
   whole_store : WholeStore,
   now_ms : Int64,

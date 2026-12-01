@@ -147,7 +147,7 @@ fn WholeDaemonRuntime::outside_reaches(self : WholeDaemonRuntime, peer : String,
   if peer.length() == 0 || ws.length() == 0 || self.data_dir.length() == 0 {
     return false
   }
-  match upd_restore_read_xshare_state_anchored(self.data_dir, self.sep) {
+  match xshare_read_state_anchored(self.data_dir, self.sep) {
     Ok(state) => xshare_state_reaches(state, peer, ws)
     Err(_) => false
   }
@@ -157,7 +157,7 @@ fn WholeDaemonRuntime::outside_has_peer(self : WholeDaemonRuntime, peer : String
   if peer.length() == 0 || self.data_dir.length() == 0 {
     return false
   }
-  match upd_restore_read_xshare_state_anchored(self.data_dir, self.sep) {
+  match xshare_read_state_anchored(self.data_dir, self.sep) {
     Ok(state) => xshare_state_has_peer(state, peer)
     Err(_) => false
   }

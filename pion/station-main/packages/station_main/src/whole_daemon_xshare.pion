@@ -10,14 +10,14 @@ import "station_sys"
 import "station_whole"
 
 /// Unwrap the `{"result": ...}` peer RPC answer envelope returned by `parse_ask_reply`.
-pub fn upd_restore_unwrap_peer_result(raw : base_codec::Json) -> base_codec::Json {
+pub fn xshare_unwrap_peer_result(raw : base_codec::Json) -> base_codec::Json {
   match base_codec::json_get(raw, "result") {
     Some(inner) => inner
     None => raw
   }
 }
 
-fn upd_restore_is_xshare_refusal(err_msg : String) -> Bool {
+fn xshare_is_refusal(err_msg : String) -> Bool {
   let low = upd_restore_ascii_lower(err_msg)
   low.contains("shares no chat")
   || low.contains("not open to other workspaces")
@@ -30,7 +30,7 @@ fn upd_restore_is_xshare_refusal(err_msg : String) -> Bool {
 /// - Performs WHOLE replacement of all previous `borrowed` entries belonging to `(own_ws, host_station)`
 ///   (including clearing them when `chats` is empty OR when the host refuses).
 /// - Returns `(next_state, has_borrowed_for_host, should_retry)`.
-pub fn upd_restore_apply_xshare_list_reply(
+pub fn xshare_apply_list_reply(
   existing_state : base_codec::Json,
   own_ws : String,
   home_ws : String,
@@ -55,7 +55,7 @@ pub fn upd_restore_apply_xshare_list_reply(
   }
   match reply_res {
     Err(msg) => {
-      if upd_restore_is_xshare_refusal(msg) {
+      if xshare_is_refusal(msg) {
         // Host shares nothing with this workspace (any more): clear all old borrowed entries for it, no retry.
         let out_fs : Array[(String, base_codec::Json)] = []
         match existing_state {
@@ -73,7 +73,7 @@ pub fn upd_restore_apply_xshare_list_reply(
       return (existing_state, false, true)
     }
     Ok(raw_env) => {
-      let got = upd_restore_unwrap_peer_result(raw_env)
+      let got = xshare_unwrap_peer_result(raw_env)
       let from_name = match live_json_str_f(got, "fromName") {
         Some(s) if s.trim().length() > 0 => station_whole::xshare_trim_max_codepoints(s, 80)
         _ => target_ws
@@ -132,7 +132,7 @@ pub fn upd_restore_apply_xshare_list_reply(
 
 /// Anchored read of `<data>/xshare/state.json`: distinguishes ENOENT (`-2` -> empty object)
 /// from symlink (`-5`), non-regular file, permission/IO errors, or corrupt JSON (all fail-closed!).
-fn upd_restore_read_xshare_state_anchored(data_dir : String, sep : String) -> Result[base_codec::Json, String] {
+fn xshare_read_state_anchored(data_dir : String, sep : String) -> Result[base_codec::Json, String] {
   let xdir = nodepath::join(sep, [data_dir, "xshare"])
   match station_sys::lstat_raw_err(xdir) {
     Err(-2) => return Ok(base_codec::json_obj([]))
@@ -161,7 +161,7 @@ fn upd_restore_read_xshare_state_anchored(data_dir : String, sep : String) -> Re
   }
 }
 
-fn upd_restore_write_xshare_state_anchored(data_dir : String, sep : String, state_j : base_codec::Json) -> Result[Unit, String] {
+fn xshare_write_state_anchored(data_dir : String, sep : String, state_j : base_codec::Json) -> Result[Unit, String] {
   let xdir = nodepath::join(sep, [data_dir, "xshare"])
   match station_sys::lstat_raw_err(xdir) {
     Err(-2) => if !station_sys::mkdir_p(xdir) { return Err("failed to create xshare directory") }
@@ -186,26 +186,26 @@ fn upd_restore_write_xshare_state_anchored(data_dir : String, sep : String, stat
   Ok(())
 }
 
-fn upd_restore_schedule_xshare_retry(st : WholeRuntimeState, own_ws : String, host_station : String, target_ws : String) -> Unit {
+fn xshare_schedule_retry(st : WholeRuntimeState, own_ws : String, host_station : String, target_ws : String) -> Unit {
   let mut dup = false
-  for i in 0..<st.updates_restore.xshare_retry_queue.length() {
-    let q = st.updates_restore.xshare_retry_queue[i]
+  for i in 0..<st.updates_restore.xshare.retry_queue.length() {
+    let q = st.updates_restore.xshare.retry_queue[i]
     if q.0 == own_ws && q.1 == host_station && q.2 == target_ws {
       dup = true
       break
     }
   }
   if !dup {
-    st.updates_restore.xshare_retry_queue.push((own_ws, host_station, target_ws))
+    st.updates_restore.xshare.retry_queue.push((own_ws, host_station, target_ws))
   }
-  if st.updates_restore.xshare_retry_at_ms == 0L {
-    st.updates_restore.xshare_retry_at_ms = host_shim::now_ms() + st.updates_restore.xshare_retry_backoff_ms
-    let next_b = st.updates_restore.xshare_retry_backoff_ms * 2L
-    st.updates_restore.xshare_retry_backoff_ms = if next_b > UPD_RESTORE_XSHARE_RETRY_MAX_MS { UPD_RESTORE_XSHARE_RETRY_MAX_MS } else { next_b }
+  if st.updates_restore.xshare.retry_at_ms == 0L {
+    st.updates_restore.xshare.retry_at_ms = host_shim::now_ms() + st.updates_restore.xshare.retry_backoff_ms
+    let next_b = st.updates_restore.xshare.retry_backoff_ms * 2L
+    st.updates_restore.xshare.retry_backoff_ms = if next_b > UPD_RESTORE_XSHARE_RETRY_MAX_MS { UPD_RESTORE_XSHARE_RETRY_MAX_MS } else { next_b }
   }
 }
 
-fn upd_restore_workspace_roster_for_xshare(ctx : DaemonCtx, own_ws : String) -> Option[(Array[base_codec::Json], String)] {
+fn xshare_workspace_roster(ctx : DaemonCtx, own_ws : String) -> Option[(Array[base_codec::Json], String)] {
   if !ctx.cloud.peers_current {
     return None
   }
@@ -251,13 +251,13 @@ fn upd_restore_workspace_roster_for_xshare(ctx : DaemonCtx, own_ws : String) -> 
 
 /// Pure `heard` sequence guard (1:1 with Node `xshare/index.ts:448-460`):
 /// returns `true` when an `xshare.changed` arrived while `xshare.list` was in flight (`cur_heard > mark`).
-pub fn upd_restore_xshare_list_reply_stale(mark : Int64, cur_heard : Int64) -> Bool {
+pub fn xshare_list_reply_stale(mark : Int64, cur_heard : Int64) -> Bool {
   cur_heard > mark
 }
 
 /// Pure per-host coalesced reconcile gate: allows at most 1 in-flight `xshare.list` + 1 pending dirty flag
 /// per `(own_ws, host_station)` key.
-pub fn upd_restore_xshare_try_start_reconcile(
+pub fn xshare_try_start_reconcile(
   inflight : Map[String, Bool],
   dirty : Map[String, (String, String, String)],
   list_key : String,
@@ -277,7 +277,7 @@ pub fn upd_restore_xshare_try_start_reconcile(
 /// Pure completion helper: clears in-flight state and returns `Some((own_ws, host_station, target_ws))`
 /// when either the completed reply was stale (`cur_heard > mark`) OR a coalesced dirty flag was set
 /// while in flight — ensuring ONE follow-up `xshare.list` re-query keeps all other chats on that host fresh.
-pub fn upd_restore_xshare_finish_reconcile(
+pub fn xshare_finish_reconcile(
   inflight : Map[String, Bool],
   dirty : Map[String, (String, String, String)],
   list_key : String,
@@ -304,7 +304,7 @@ pub fn upd_restore_xshare_finish_reconcile(
 /// - Unwraps `{"result": ...}`, performs whole replacement of `borrowed` (clearing stale entries on
 ///   empty list or refusal), pushes `xshare.roster` when roster hash changes, and retries with
 ///   exponential backoff on transient errors.
-pub fn upd_restore_reconcile_xshare_host(
+pub fn xshare_reconcile_host(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
   own_ws : String,
@@ -312,25 +312,25 @@ pub fn upd_restore_reconcile_xshare_host(
   target_ws : String,
 ) -> Unit {
   let list_key = own_ws + "/" + host_station
-  st.updates_restore.xshare_listed.remove(list_key)
-  st.updates_restore.xshare_reconcile_count = st.updates_restore.xshare_reconcile_count + 1L
+  st.updates_restore.xshare.listed.remove(list_key)
+  st.updates_restore.xshare.reconcile_count = st.updates_restore.xshare.reconcile_count + 1L
   st.core.api.events.overview_changed("xshare")
-  if !upd_restore_xshare_try_start_reconcile(st.updates_restore.xshare_inflight, st.updates_restore.xshare_dirty, list_key, own_ws, host_station, target_ws) {
+  if !xshare_try_start_reconcile(st.updates_restore.xshare.inflight, st.updates_restore.xshare.dirty, list_key, own_ws, host_station, target_ws) {
     return
   }
   let home_ws = st.core.config.home_workspace
-  let heard_mark = match st.updates_restore.xshare_heard.get(list_key) { Some(n) => n, None => 0L }
+  let heard_mark = match st.updates_restore.xshare.heard.get(list_key) { Some(n) => n, None => 0L }
   let req = base_codec::json_obj([
     ("method", base_codec::json_str("xshare.list")),
     ("workspace", base_codec::json_str(target_ws)),
     ("as", base_codec::json_str(own_ws)),
   ])
   ctx.ask_peer_rpc(host_station, target_ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
-    let cur_heard = match st.updates_restore.xshare_heard.get(list_key) { Some(n) => n, None => 0L }
-    let stale = upd_restore_xshare_list_reply_stale(heard_mark, cur_heard)
-    let follow_up = upd_restore_xshare_finish_reconcile(
-      st.updates_restore.xshare_inflight,
-      st.updates_restore.xshare_dirty,
+    let cur_heard = match st.updates_restore.xshare.heard.get(list_key) { Some(n) => n, None => 0L }
+    let stale = xshare_list_reply_stale(heard_mark, cur_heard)
+    let follow_up = xshare_finish_reconcile(
+      st.updates_restore.xshare.inflight,
+      st.updates_restore.xshare.dirty,
       list_key,
       own_ws,
       host_station,
@@ -339,22 +339,22 @@ pub fn upd_restore_reconcile_xshare_host(
     )
     if stale {
       match follow_up {
-        Some((f_ws, f_st, f_target)) => upd_restore_reconcile_xshare_host(ctx, st, f_ws, f_st, f_target)
+        Some((f_ws, f_st, f_target)) => xshare_reconcile_host(ctx, st, f_ws, f_st, f_target)
         None => ()
       }
       return
     }
-    let existing = match upd_restore_read_xshare_state_anchored(ctx.data, ctx.sep) {
+    let existing = match xshare_read_state_anchored(ctx.data, ctx.sep) {
       Ok(j) => j
       Err(_) => {
         match follow_up {
-          Some((f_ws, f_st, f_target)) => upd_restore_reconcile_xshare_host(ctx, st, f_ws, f_st, f_target)
+          Some((f_ws, f_st, f_target)) => xshare_reconcile_host(ctx, st, f_ws, f_st, f_target)
           None => ()
         }
         return
       }
     }
-    let (next_state, has_borrowed, should_retry) = upd_restore_apply_xshare_list_reply(
+    let (next_state, has_borrowed, should_retry) = xshare_apply_list_reply(
       existing,
       own_ws,
       home_ws,
@@ -364,22 +364,22 @@ pub fn upd_restore_reconcile_xshare_host(
     )
     if should_retry {
       match follow_up {
-        Some((f_ws, f_st, f_target)) => upd_restore_reconcile_xshare_host(ctx, st, f_ws, f_st, f_target)
-        None => upd_restore_schedule_xshare_retry(st, own_ws, host_station, target_ws)
+        Some((f_ws, f_st, f_target)) => xshare_reconcile_host(ctx, st, f_ws, f_st, f_target)
+        None => xshare_schedule_retry(st, own_ws, host_station, target_ws)
       }
       return
     }
-    st.updates_restore.xshare_listed.set(list_key, true)
-    st.updates_restore.xshare_retry_backoff_ms = UPD_RESTORE_XSHARE_RETRY_BASE_MS
-    let _ = upd_restore_write_xshare_state_anchored(ctx.data, ctx.sep, next_state)
+    st.updates_restore.xshare.listed.set(list_key, true)
+    st.updates_restore.xshare.retry_backoff_ms = UPD_RESTORE_XSHARE_RETRY_BASE_MS
+    let _ = xshare_write_state_anchored(ctx.data, ctx.sep, next_state)
     st.core.api.events.overview_changed("xshare")
     match follow_up {
-      Some((f_ws, f_st, f_target)) => upd_restore_reconcile_xshare_host(ctx, st, f_ws, f_st, f_target)
+      Some((f_ws, f_st, f_target)) => xshare_reconcile_host(ctx, st, f_ws, f_st, f_target)
       None => ()
     }
     // Push `xshare.roster` so the host knows our workspace stations for `xshare.changed` pushes.
     if has_borrowed {
-      match upd_restore_workspace_roster_for_xshare(ctx, own_ws) {
+      match xshare_workspace_roster(ctx, own_ws) {
         Some((stations_j, r_hash)) => {
           let prev_hash = match base_codec::json_get(next_state, "roster") {
             Some(r_obj) => live_json_str_f(r_obj, list_key)
@@ -394,10 +394,10 @@ pub fn upd_restore_reconcile_xshare_host(
             ])
             ctx.ask_peer_rpc(host_station, target_ws, roster_req, fn(r_res : Result[base_codec::Json, String]) -> Unit {
               match r_res {
-                Err(e) => if !upd_restore_is_xshare_refusal(e) {
-                  upd_restore_schedule_xshare_retry(st, own_ws, host_station, target_ws)
+                Err(e) => if !xshare_is_refusal(e) {
+                  xshare_schedule_retry(st, own_ws, host_station, target_ws)
                 }
-                Ok(_) => match upd_restore_read_xshare_state_anchored(ctx.data, ctx.sep) {
+                Ok(_) => match xshare_read_state_anchored(ctx.data, ctx.sep) {
                   Ok(cur_st) => {
                     let cur_r = match base_codec::json_get(cur_st, "roster") {
                       Some(base_codec::Json::Obj(fs)) => fs
@@ -418,7 +418,7 @@ pub fn upd_restore_reconcile_xshare_host(
                       _ => ()
                     }
                     out_fs.push(("roster", base_codec::json_obj(next_r)))
-                    let _ = upd_restore_write_xshare_state_anchored(ctx.data, ctx.sep, base_codec::json_obj(out_fs))
+                    let _ = xshare_write_state_anchored(ctx.data, ctx.sep, base_codec::json_obj(out_fs))
                   }
                   Err(_) => ()
                 }
@@ -442,7 +442,7 @@ pub struct XshareHostedChatInfo {
   pub shared_workspaces : Array[String]
 }
 
-fn upd_restore_str_arr_contains(xs : Array[String], target : String) -> Bool {
+fn xshare_str_arr_contains(xs : Array[String], target : String) -> Bool {
   for i in 0..<xs.length() {
     if xs[i] == target { return true }
   }
@@ -454,7 +454,7 @@ fn upd_restore_str_arr_contains(xs : Array[String], target : String) -> Bool {
 /// - `xshare.changed` with `{ chat, gone: true }`: removes matching `(here, peer_id, chat)` from `borrowed` even without `from`.
 /// - `describe` (outside): honestly advertises only capabilities currently implemented on `BusOutside` (`reads: false, messages: false, files: false`).
 /// Returns `Ok((reply_json, optional_updated_state, optional_reconcile_host))` or `Err(msg)`.
-pub fn upd_restore_handle_xshare_peer_rpc_pure(
+pub fn xshare_handle_peer_rpc_pure(
   existing_state : base_codec::Json,
   peer_id : String,
   ws : String,
@@ -588,7 +588,7 @@ pub fn upd_restore_handle_xshare_peer_rpc_pure(
       }
       let mut allowed = false
       for gi in 0..<matched_guests.length() {
-        if upd_restore_str_arr_contains(hc.shared_workspaces, matched_guests[gi]) {
+        if xshare_str_arr_contains(hc.shared_workspaces, matched_guests[gi]) {
           allowed = true
           break
         }
@@ -677,7 +677,7 @@ pub fn upd_restore_handle_xshare_peer_rpc_pure(
 
 /// Filter `chat_shares.shared` JSON by Node's 6-hour idle expiry rule (`station/src/store/rows.ts:619-649`):
 /// each entry's effective last-use time is `(used > 0 ? used : at_ms)`; kept iff `now_ms - eff < 6h`.
-pub fn upd_restore_filter_live_shared_workspaces(
+pub fn xshare_filter_live_shared_workspaces(
   shared_raw : String,
   at_ms : Int64,
   now_ms : Int64,
@@ -715,7 +715,7 @@ pub fn upd_restore_filter_live_shared_workspaces(
 
 /// Query live (non-lapsed, `< 6h` idle) `chat_shares` JOIN `sessions` from SQLite for `xshare.list`.
 /// Fail-closed: returns `Err(...)` if the store is not open or SQL fails (NEVER collapses to empty `[]`!).
-fn upd_restore_load_hosted_chats_from_store(
+fn xshare_load_hosted_chats_from_store(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
   now_ms : Int64,
@@ -756,7 +756,7 @@ fn upd_restore_load_hosted_chats_from_store(
     let sess = row_str(row, "session")
     if sess.length() == 0 { continue }
     let at_ms = match upd_restore_json_i64(row.get("at")) { Some(n) => n, None => 0L }
-    let shared_ws = upd_restore_filter_live_shared_workspaces(row_str(row, "shared"), at_ms, now_ms)
+    let shared_ws = xshare_filter_live_shared_workspaces(row_str(row, "shared"), at_ms, now_ms)
     if shared_ws.length() == 0 { continue }
     let wr = match upd_restore_json_i64(row.get("write")) { Some(n) => n != 0L, None => false }
     let title_raw = row_str(row, "title")
@@ -789,7 +789,7 @@ pub enum XsharePeerRpcOutcome {
 }
 
 /// Live inbound `xshare.*` / outside `describe` peer RPC handler wired into `whole_daemon.pion::on_peer_rpc`.
-pub fn upd_restore_handle_xshare_peer_rpc(
+pub fn xshare_handle_peer_rpc(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
   peer_id : String,
@@ -797,13 +797,13 @@ pub fn upd_restore_handle_xshare_peer_rpc(
   req : base_codec::Json,
   is_outside : Bool,
 ) -> XsharePeerRpcOutcome {
-  let existing = match upd_restore_read_xshare_state_anchored(ctx.data, ctx.sep) {
+  let existing = match xshare_read_state_anchored(ctx.data, ctx.sep) {
     Ok(j) => j
     Err(e) => return XsharePeerRpcOutcome::TransientUnavailable(e)
   }
   let method = match live_json_str_f(req, "method") { Some(s) => s, None => "" }
   let hosted_chats = if method == "xshare.list" {
-    match upd_restore_load_hosted_chats_from_store(ctx, st, host_shim::wall_ms()) {
+    match xshare_load_hosted_chats_from_store(ctx, st, host_shim::wall_ms()) {
       Ok(cs) => cs
       Err(e) => return XsharePeerRpcOutcome::TransientUnavailable(e)
     }
@@ -814,7 +814,7 @@ pub fn upd_restore_handle_xshare_peer_rpc(
     Some(cs) if (ws.length() == 0 || ws == cs.workspace) && cs.workspace_name.length() > 0 => cs.workspace_name
     _ => ""
   }
-  match upd_restore_handle_xshare_peer_rpc_pure(
+  match xshare_handle_peer_rpc_pure(
     existing,
     peer_id,
     ws,
@@ -829,18 +829,18 @@ pub fn upd_restore_handle_xshare_peer_rpc(
       if method == "xshare.changed" {
         let here = if ws.length() > 0 { ws } else { st.core.config.home_workspace }
         let hk = here + "/" + peer_id
-        let prev = match st.updates_restore.xshare_heard.get(hk) { Some(n) => n, None => 0L }
-        st.updates_restore.xshare_heard.set(hk, prev + 1L)
+        let prev = match st.updates_restore.xshare.heard.get(hk) { Some(n) => n, None => 0L }
+        st.updates_restore.xshare.heard.set(hk, prev + 1L)
       }
       match updated_opt {
-        Some(next_st) => match upd_restore_write_xshare_state_anchored(ctx.data, ctx.sep, next_st) {
+        Some(next_st) => match xshare_write_state_anchored(ctx.data, ctx.sep, next_st) {
           Ok(_) => st.core.api.events.overview_changed("xshare")
           Err(e) => return XsharePeerRpcOutcome::TransientUnavailable(e)
         }
         None => ()
       }
       match reconcile_opt {
-        Some((own_ws, host_st, target_ws)) => upd_restore_reconcile_xshare_host(ctx, st, own_ws, host_st, target_ws)
+        Some((own_ws, host_st, target_ws)) => xshare_reconcile_host(ctx, st, own_ws, host_st, target_ws)
         None => ()
       }
       XsharePeerRpcOutcome::Reply(reply)
@@ -848,6 +848,17 @@ pub fn upd_restore_handle_xshare_peer_rpc(
   }
 }
 
-// ---------------------------------------------------------------------------
-// 5. Daemon Event-Loop Dispatch (`on_role_done`, `on_sys_event`, `on_tick`, `on_shutdown`)
-// ---------------------------------------------------------------------------
+/// Periodic tick driving exponential-backoff retries for transient `xshare` reconcile failures.
+pub fn xshare_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  if st.updates_restore.xshare.retry_at_ms > 0L && now_ms >= st.updates_restore.xshare.retry_at_ms {
+    st.updates_restore.xshare.retry_at_ms = 0L
+    let pending : Array[(String, String, String)] = []
+    for i in 0..<st.updates_restore.xshare.retry_queue.length() {
+      pending.push(st.updates_restore.xshare.retry_queue[i])
+    }
+    st.updates_restore.xshare.retry_queue.clear()
+    for i in 0..<pending.length() {
+      xshare_reconcile_host(ctx, st, pending[i].0, pending[i].1, pending[i].2)
+    }
+  }
+}

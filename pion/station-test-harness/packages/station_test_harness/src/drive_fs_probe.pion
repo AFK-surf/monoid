@@ -1,0 +1,106 @@
+import "nodepath"
+import "station_screens"
+import "station_sys"
+import "station_whole"
+
+/// Real-disk self-test verifying all three Opus DriveFs probes (`read <= len`, `.part` reads == 0,
+/// `fsync` strictly before `rename`) against live OS files via `os_drive_fs()`.
+/// Always creates an exclusive CSPRNG-named subdirectory `<root>/.sf-drive-probe-<16hex>` via
+/// `mkdir_exclusive` and cleans up only its own files and that subdirectory — never modifying
+/// or deleting the caller-provided `root`.
+pub fn run_drive_fs_os_probe_selftest(root : String) -> Result[String, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let suffix = match station_sys::random_hex(8) {
+    Ok(h) => h
+    Err(e) => return Err("random_hex failed: " + e)
+  }
+  let probe_dir = nodepath::join(sep, [root, ".sf-drive-probe-" + suffix])
+  if !station_sys::mkdir_exclusive(probe_dir) {
+    return Err("mkdir_exclusive failed: " + probe_dir)
+  }
+  let big_path = nodepath::join(sep, [probe_dir, "big.bin"])
+  let up_id = "os-probe-upload-01"
+  let cleanup = fn() -> Unit {
+    match station_sys::read_dir(probe_dir) {
+      Some(entries) => {
+        for i in 0..<entries.length() {
+          let _ = station_sys::unlink(nodepath::join(sep, [probe_dir, entries[i]]))
+        }
+      }
+      None => {
+        let _ = station_sys::unlink(big_path)
+        let _ = station_sys::unlink(nodepath::join(sep, [probe_dir, "uploaded.bin"]))
+      }
+    }
+    let _ = station_sys::rmdir(probe_dir)
+  }
+
+  let stats = station_whole::DriveProbeStats::new()
+  let probed_fs = station_whole::instrument_drive_fs(station_whole::os_drive_fs(), stats)
+  let drive = station_screens::Drive::new(
+    probed_fs,
+    [probe_dir],
+    [],
+    station_sys::os_name() == "win32",
+    probe_dir,
+    station_screens::TrashKind::Freedesktop,
+  )
+
+  let big_data = Bytes::new(131072)
+  for i in 0..<131072 {
+    big_data[i] = ((i * 31 + 7) & 0xFF) as Byte
+  }
+  if !station_sys::write_file_mode(big_path, big_data, mode=420, append=false) {
+    cleanup()
+    return Err("write big.bin failed")
+  }
+  match drive.read(probe_dir, "big.bin", 40960L, 64, false) {
+    Ok((chunk, total_sz, _, _)) => {
+      if chunk.length() != 64 || total_sz != 131072L {
+        cleanup()
+        return Err("drive.read size mismatch")
+      }
+      for i in 0..<64 {
+        if chunk[i] != big_data[40960 + i] {
+          cleanup()
+          return Err("drive.read byte mismatch")
+        }
+      }
+    }
+    Err(e) => {
+      cleanup()
+      return Err("drive.read failed: " + e.message)
+    }
+  }
+  if stats.total_bytes_read > 64L || stats.read_bytes_calls != 0 {
+    cleanup()
+    return Err("drive.read exceeded range budget")
+  }
+
+  let c1 = "chunk-one-real-disk-0123456789".to_bytes()
+  let c2 = "chunk-two-real-disk-abcdefghij".to_bytes()
+  let up_total = (c1.length() + c2.length()).to_int64()
+  match drive.upload(probe_dir, "uploaded.bin", up_id, 0L, up_total, c1, true, false, 1700000000000L) {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("upload chunk 1 failed: " + e.message)
+    }
+  }
+  match drive.upload(probe_dir, "uploaded.bin", up_id, c1.length().to_int64(), up_total, c2, true, false, 1700000000010L) {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("upload chunk 2 failed: " + e.message)
+    }
+  }
+  let sync_ok = station_whole::probe_sync_preceded_rename(stats, ".part", "uploaded.bin")
+  cleanup()
+  if stats.part_read_calls != 0 || stats.part_bytes_read != 0L {
+    return Err(".part read count != 0")
+  }
+  if !sync_ok {
+    return Err("fsync did not precede rename")
+  }
+  Ok("drive_fs_os real-disk probe ok (bytes_read=" + stats.total_bytes_read.to_string() + ", part_reads=0, sync_before_rename=true)")
+}

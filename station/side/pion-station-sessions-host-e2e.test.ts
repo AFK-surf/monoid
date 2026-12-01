@@ -185,6 +185,15 @@ function resolveStationPionBinary(): string {
   return candidate;
 }
 
+function resolveStationTestHarnessBinary(): string | null {
+  const envBin = process.env.STILLFAIL_STATION_TEST_HARNESS;
+  if (envBin && existsSync(envBin)) return envBin;
+  const target = process.platform === "darwin" ? "darwin-arm64"
+    : process.arch === "arm64" ? "linux-arm64" : "linux-x64";
+  const candidate = join(root, "pion/station-test-harness/_build", `stillfail-station-test-harness-${target}`);
+  return existsSync(candidate) ? candidate : null;
+}
+
 function resolvePionReaderBinary(): string {
   const envBin = process.env.STILLFAIL_PION_READER;
   if (envBin && existsSync(envBin)) return envBin;
@@ -1025,6 +1034,19 @@ test("W3-A2 fail-fast: STILLFAIL_PION_SESSIONS_HOST=0 exits non-zero immediately
     assert.equal(findSessionsWorkerChildPid(s.child.pid), null, "fail-fast opt-out must not spawn --sessions worker");
   }
   console.log(`[W3-A2 fail-fast] passed in ${Date.now() - t0} ms`);
+});
+
+test("W3-A1 R8 SQLite: node.notice selects active thread with latest delivery over newer-joined and left threads", { timeout: 15_000 }, async (t) => {
+  const harnessBin = resolveStationTestHarnessBinary();
+  if (!harnessBin) {
+    t.skip("station-test-harness binary not built (set STILLFAIL_STATION_TEST_HARNESS or run pion/station-test-harness/build.sh)");
+    return;
+  }
+  const r = spawnSync(harnessBin, ["--sessions-host"], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(r.status, 0, `station-test-harness --sessions-host failed: stdout=${r.stdout} stderr=${r.stderr}`);
+  const parsed = JSON.parse(r.stdout.trim());
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.sessions_host_sqlite, true);
 });
 
 test("Wave 4 P0: all 6 hosting classes (acp/agy, codex, dsh, cursor, copilot->cursor, pi) + legacy Node workspace preservation & warm ACP handover", { skip: process.platform === "win32", timeout: 60_000 }, async () => {

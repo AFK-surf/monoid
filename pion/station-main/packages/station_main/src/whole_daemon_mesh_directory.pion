@@ -52,7 +52,7 @@ pub fn parse_network_interfaces_for_mesh(raw_json : String) -> Array[station_mes
   out
 }
 
-fn mesh_directory_store_sql(db : sql_db::Db) -> MeshDirectoryStore {
+pub fn mesh_directory_store_sql(db : sql_db::Db) -> MeshDirectoryStore {
   MeshDirectoryStore::{
     list_relays: fn(scope_id : String) -> Result[Array[MeshRelayRow], String] {
       let rows = match db.all(

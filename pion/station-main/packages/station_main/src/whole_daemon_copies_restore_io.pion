@@ -95,7 +95,7 @@ pub struct CopiesRestoreJob {
 /// Build `{ restoring?, restored? }` for `GET /overview`'s `copies` section.
 pub fn upd_restore_copies_overview_json(ctx : DaemonCtx, st : WholeRuntimeState, ws : String) -> Option[base_codec::Json] {
   let fs : Array[(String, base_codec::Json)] = []
-  match st.updates_restore.restoring_view {
+  match st.updates_restore.copies.restoring_view {
     Some(rv) if rv.workspace == ws => {
       fs.push(("restoring", rv.to_json()))
     }
@@ -249,7 +249,7 @@ fn upd_restore_record_restore_history(
 }
 
 fn upd_restore_bump_restore_done(st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
-  match st.updates_restore.restoring_view {
+  match st.updates_restore.copies.restoring_view {
     Some(rv) => {
       rv.done = rv.done + 1
       let now_m = host_shim::now_ms()
@@ -263,7 +263,7 @@ fn upd_restore_bump_restore_done(st : WholeRuntimeState, job : CopiesRestoreJob)
 }
 
 fn fail_copies_restore_job(ctx : DaemonCtx, st : WholeRuntimeState, msg : String, reason : String) -> Unit {
-  match st.updates_restore.restore_job {
+  match st.updates_restore.copies.restore_job {
     Some(job) => {
       match job.stream_id {
         Some(id) => {
@@ -282,11 +282,11 @@ fn fail_copies_restore_job(ctx : DaemonCtx, st : WholeRuntimeState, msg : String
       }
       upd_restore_record_restore_history(ctx, job.ws, job.target_kind, job.target_id, job.target_name, reason, msg)
       upd_restore_remove_tree(job.stage_dir)
-      st.updates_restore.restore_job = None
+      st.updates_restore.copies.restore_job = None
     }
     None => ()
   }
-  match st.updates_restore.restoring_view {
+  match st.updates_restore.copies.restoring_view {
     Some(rv) => {
       rv.error = Some(msg)
       rv.reason = Some(reason)
@@ -359,8 +359,8 @@ fn upd_restore_commit_restore_and_restart(ctx : DaemonCtx, st : WholeRuntimeStat
   ) {
     Err(e) => {
       upd_restore_record_restore_history(ctx, job.ws, job.target_kind, job.target_id, job.target_name, "error", e)
-      st.updates_restore.restore_job = None
-      match st.updates_restore.restoring_view {
+      st.updates_restore.copies.restore_job = None
+      match st.updates_restore.copies.restoring_view {
         Some(rv) => {
           rv.error = Some(e)
           rv.reason = Some("error")
@@ -370,7 +370,7 @@ fn upd_restore_commit_restore_and_restart(ctx : DaemonCtx, st : WholeRuntimeStat
       st.core.api.events.overview_changed("copies")
     }
     Ok(_) => {
-      st.updates_restore.restore_job = None
+      st.updates_restore.copies.restore_job = None
       // Trigger controlled restart (1:1 with Node `copies.ts:1888-1891`) so `before_store` runs `take_back`.
       let need_manual_restart = match st.core.api.hooks.on_restart {
         Some(restart_fn) => match restart_fn() {
@@ -379,7 +379,7 @@ fn upd_restore_commit_restore_and_restart(ctx : DaemonCtx, st : WholeRuntimeStat
         }
         None => true
       }
-      match st.updates_restore.restoring_view {
+      match st.updates_restore.copies.restoring_view {
         Some(rv) => {
           rv.error = None
           rv.reason = None
@@ -466,7 +466,7 @@ fn upd_restore_parse_and_enqueue_head(
   for i in 0..<chat_files.length() {
     job.queue.push(RestoreFetchItem::ChatFile(chat_files[i]))
   }
-  match st.updates_restore.restoring_view {
+  match st.updates_restore.copies.restoring_view {
     Some(rv) => {
       rv.name = job.name
       rv.total = job.manifest_queue.length() + job.queue.length()
@@ -548,7 +548,7 @@ fn upd_restore_handle_restore_item_bytes(
           None => ()
         }
       }
-      match st.updates_restore.restoring_view {
+      match st.updates_restore.copies.restoring_view {
         Some(rv) => rv.total = job.manifest_queue.length() + job.queue.length()
         None => ()
       }
@@ -578,7 +578,7 @@ fn upd_restore_handle_restore_item_bytes(
       for i in 0..<fkeys.length() {
         job.queue.push(RestoreFetchItem::TranscriptFile(fkeys[i]))
       }
-      match st.updates_restore.restoring_view {
+      match st.updates_restore.copies.restoring_view {
         Some(rv) => rv.total = job.manifest_queue.length() + job.queue.length()
         None => ()
       }

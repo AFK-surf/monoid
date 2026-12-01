@@ -3012,7 +3012,7 @@ fn format_enveloped_message_body(
 /// Queries SQLite for the session's bound thread & latest human entry to construct a standard
 /// `<message via="..." thread="..." from="..." ts="...">` envelope, including local `Attached files:`
 /// and platform `Unfetched files` (`deferred_files`) 1:1 with `station/src/agents/instructions.ts:443-454`.
-fn build_enveloped_prompt_for_session(
+pub fn build_enveloped_prompt_for_session(
   st : station_store::Store,
   session_key : String,
   prompt_text : String,

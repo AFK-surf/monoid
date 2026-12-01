@@ -685,10 +685,6 @@ pub fn upd_restore_reconcile_wait_and_auto(
   let _ = upd_restore_launch_detached_installer(ctx, st, installer_src, rel, build, ch, base_url, "en", None)
 }
 
-// ---------------------------------------------------------------------------
-// 3. Copies Restore Overview Projection + Non-Blocking S3 / Local-Kept / PeerPlace
-// ---------------------------------------------------------------------------
-
 pub fn upd_restore_handle_role_done(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -799,6 +795,7 @@ pub fn upd_restore_handle_role_done(
   if copies_restore_handle_role_done(ctx, st, kind, sid, d) {
     return true
   }
+  // 3. Signed included-changes manifest fetch (`5336` / `5337`)
   if kind == UPD_RESTORE_TOK_INCLUDED_OPEN || kind == UPD_RESTORE_TOK_INCLUDED_READ {
     match st.updates_restore.included_job {
       None => {
@@ -1055,17 +1052,7 @@ pub fn upd_restore_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64)
       upd_restore_trigger_wait_feed_check(ctx, st, true)
     }
   }
-  if st.updates_restore.xshare_retry_at_ms > 0L && now_ms >= st.updates_restore.xshare_retry_at_ms {
-    st.updates_restore.xshare_retry_at_ms = 0L
-    let pending : Array[(String, String, String)] = []
-    for i in 0..<st.updates_restore.xshare_retry_queue.length() {
-      pending.push(st.updates_restore.xshare_retry_queue[i])
-    }
-    st.updates_restore.xshare_retry_queue.clear()
-    for i in 0..<pending.length() {
-      upd_restore_reconcile_xshare_host(ctx, st, pending[i].0, pending[i].1, pending[i].2)
-    }
-  }
+  xshare_tick(ctx, st, now_ms)
   match st.updates_restore.rollback_job {
     Some(job) if now_ms >= job.stall_deadline_ms => {
       fail_rollback_download_job(ctx, st, "rollback archive download stalled")
@@ -1092,7 +1079,7 @@ pub fn upd_restore_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64)
     }
     _ => ()
   }
-  match st.updates_restore.restore_job {
+  match st.updates_restore.copies.restore_job {
     Some(job) => match job.source {
       RestoreSourceKind::LocalKept(_) => {
         upd_restore_step_local_kept_tick(ctx, st, job)
@@ -1142,7 +1129,7 @@ pub fn upd_restore_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
     }
     None => ()
   }
-  match st.updates_restore.restore_job {
+  match st.updates_restore.copies.restore_job {
     Some(_) => fail_copies_restore_job(ctx, st, "station shutting down", "error")
     None => ()
   }
