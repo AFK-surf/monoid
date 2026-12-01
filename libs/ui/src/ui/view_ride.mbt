@@ -84,11 +84,14 @@ priv struct RideKept {
   scrims : Int
   /// whether any kept instance is a shape band (kind 11), negative-tagged glass (kind 5/6 with slot 20 < 0), has a
   /// non-zero/moving outer clip (slots 40..43), or has rounded/soft clip corners (slots 24..31; lazily computed on
-  /// first clipped `ride_put`: -1 unknown, 0 square/non-soft, 1 rounded/soft), allowing `ride_put` to skip
-  /// per-instance work and inline square clipping with zero `ride_end`/`list_ride_end` overhead.
+  /// first clipped `ride_put`: -1 unknown, 0 square/non-soft, 1 rounded/soft), plus the bitwise OR of all `moves[i]`
+  /// bits across the kept instances (`moves_union`), allowing `ride_put` to skip per-instance work and inline square
+  /// clipping with zero `ride_end`/`list_ride_end` overhead.
   has_band : Bool
   has_glass : Bool
   has_outer_clip : Bool
+  moves_union : Int
+  clips_match_e : Bool
   mut round_clip : Int
 }
 
@@ -350,27 +353,6 @@ fn ride_groups_told() -> Unit {
     @hostapi.group_drop(g)
   }
   ride_groups_gone.clear()
-}
-
-///|
-/// Whether a row's instances (`n` in `inst`) can be kept by the host and drawn by a header: none worked on as the
-/// frame ends (a look's tag, slot 20 below 0; a native view's hole; a stream's picture, changing under the same
-/// numbers).
-fn ride_groupable(inst : FixedArray[Double], n : Int) -> Bool {
-  if n <= 0 {
-    return true
-  }
-  guard n * inst_size <= inst.length() else {
-    @halt.saying("ride_groupable: out of bounds")
-  }
-  for i in 0..<n {
-    let b = i * inst_size
-    let t = inst.unsafe_get(b + 20)
-    if t < 0.0 || inst.unsafe_get(b + 5) == 9.0 || t >= @damage.stream_tex_base {
-      return false
-    }
-  }
-  true
 }
 
 ///|
@@ -812,10 +794,12 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   let mut has_band = false
   let mut has_glass = false
   let mut has_outer_clip = false
+  let mut moves_union = 0
   for i in 0..<n {
     let b = i * inst_size
     let mv = ride_moves_fast(inst, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3)
     moves.unsafe_set(i, mv)
+    moves_union = moves_union | mv
     if !has_outer_clip &&
       ((mv & 240) != 0 ||
       inst.unsafe_get(b + 40) != 0.0 ||
@@ -895,6 +879,8 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     has_band,
     has_glass,
     has_outer_clip,
+    moves_union,
+    clips_match_e: true,
     round_clip: -1,
   }
   ride_keep(r.id, kept)
@@ -1259,7 +1245,273 @@ fn ride_put(
     false
   }
   let moves = k.moves
+  let union = k.moves_union
   let mut b = at * inst_size
+  if !need_kind {
+    let e_valid = fast_cut &&
+      k.clips_match_e &&
+      k.clip.length() >= 4 &&
+      k.clip.unsafe_get(0) == k.clip.unsafe_get(0) &&
+      k.clip.unsafe_get(1) == k.clip.unsafe_get(1) &&
+      k.clip.unsafe_get(2) == k.clip.unsafe_get(2) &&
+      k.clip.unsafe_get(3) == k.clip.unsafe_get(3)
+    let mut ce0 = 0.0
+    let mut ce1 = 0.0
+    let mut ce2 = 0.0
+    let mut ce3 = 0.0
+    let mut cut_e0 = false
+    let mut cut_e1 = false
+    let mut cut_e2 = false
+    let mut cut_e3 = false
+    let mut cut_e_any = false
+    if e_valid {
+      let e0 = k.clip.unsafe_get(0)
+      let e1 = k.clip.unsafe_get(1)
+      let e2 = k.clip.unsafe_get(2)
+      let e3 = k.clip.unsafe_get(3)
+      ce0 = if e0 > h0 { e0 } else { h0 }
+      ce1 = if e1 > h1 { e1 } else { h1 }
+      ce2 = if e2 < h2 { e2 } else { h2 }
+      ce3 = if e3 < h3 { e3 } else { h3 }
+      cut_e0 = ce0 != e0
+      cut_e1 = ce1 != e1
+      cut_e2 = ce2 != e2
+      cut_e3 = ce3 != e3
+      cut_e_any = cut_e0 || cut_e1 || cut_e2 || cut_e3
+    }
+    let has_dx = dx != 0.0
+    let has_dy = dy != 0.0
+    if union == 0 {
+      if !has_cut {
+        if has_dx && !has_dy {
+          for _ in 0..<n {
+            s.unsafe_set(b, s.unsafe_get(b) + dx)
+            b = b + inst_size
+          }
+        } else if has_dy && !has_dx {
+          for _ in 0..<n {
+            s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+            b = b + inst_size
+          }
+        } else {
+          for _ in 0..<n {
+            s.unsafe_set(b, s.unsafe_get(b) + dx)
+            s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+            b = b + inst_size
+          }
+        }
+        return
+      }
+      if e_valid {
+        if !cut_e_any {
+          if has_dx && !has_dy {
+            for _ in 0..<n {
+              s.unsafe_set(b, s.unsafe_get(b) + dx)
+              b = b + inst_size
+            }
+          } else if has_dy && !has_dx {
+            for _ in 0..<n {
+              s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+              b = b + inst_size
+            }
+          } else if has_shift {
+            for _ in 0..<n {
+              s.unsafe_set(b, s.unsafe_get(b) + dx)
+              s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+              b = b + inst_size
+            }
+          }
+          return
+        }
+        for _ in 0..<n {
+          if has_dx {
+            s.unsafe_set(b, s.unsafe_get(b) + dx)
+          }
+          if has_dy {
+            s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+          }
+          if cut_e0 {
+            s.unsafe_set(b + 16, ce0)
+          }
+          if cut_e1 {
+            s.unsafe_set(b + 17, ce1)
+          }
+          if cut_e2 {
+            s.unsafe_set(b + 18, ce2)
+          }
+          if cut_e3 {
+            s.unsafe_set(b + 19, ce3)
+          }
+          b = b + inst_size
+        }
+        return
+      }
+    }
+    if has_dy && !has_dx && !has_cut {
+      for i in 0..<n {
+        s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+        let m = moves.unsafe_get(i0 + i)
+        if m != 0 {
+          if (m & 2) != 0 {
+            s.unsafe_set(b + 17, s.unsafe_get(b + 17) + dy)
+          }
+          if (m & 8) != 0 {
+            s.unsafe_set(b + 19, s.unsafe_get(b + 19) + dy)
+          }
+          if m >= 16 {
+            if (m & 32) != 0 {
+              s.unsafe_set(b + 41, s.unsafe_get(b + 41) + dy)
+            }
+            if (m & 128) != 0 {
+              s.unsafe_set(b + 43, s.unsafe_get(b + 43) + dy)
+            }
+            if m >= 256 {
+              if (m & 256) != 0 {
+                s.unsafe_set(b + 34, s.unsafe_get(b + 34) + dy)
+              }
+              if (m & 512) != 0 {
+                s.unsafe_set(b + 52, s.unsafe_get(b + 52) + dy)
+              }
+              if (m & 1024) != 0 {
+                s.unsafe_set(b + 54, s.unsafe_get(b + 54) + dy)
+              }
+            }
+          }
+        }
+        b = b + inst_size
+      }
+      return
+    }
+    if has_dx && !has_dy && !has_cut {
+      for i in 0..<n {
+        s.unsafe_set(b, s.unsafe_get(b) + dx)
+        let m = moves.unsafe_get(i0 + i)
+        if m != 0 {
+          if (m & 1) != 0 {
+            s.unsafe_set(b + 16, s.unsafe_get(b + 16) + dx)
+          }
+          if (m & 4) != 0 {
+            s.unsafe_set(b + 18, s.unsafe_get(b + 18) + dx)
+          }
+          if m >= 16 {
+            if (m & 16) != 0 {
+              s.unsafe_set(b + 40, s.unsafe_get(b + 40) + dx)
+            }
+            if (m & 64) != 0 {
+              s.unsafe_set(b + 42, s.unsafe_get(b + 42) + dx)
+            }
+            if m >= 256 {
+              if (m & 256) != 0 {
+                s.unsafe_set(b + 33, s.unsafe_get(b + 33) + dx)
+              }
+              if (m & 2048) != 0 {
+                s.unsafe_set(b + 56, s.unsafe_get(b + 56) + dx)
+              }
+              if (m & 4096) != 0 {
+                s.unsafe_set(b + 58, s.unsafe_get(b + 58) + dx)
+              }
+            }
+          }
+        }
+        b = b + inst_size
+      }
+      return
+    }
+    if e_valid {
+      for i in 0..<n {
+        let m = moves.unsafe_get(i0 + i)
+        if has_shift {
+          if has_dx {
+            s.unsafe_set(b, s.unsafe_get(b) + dx)
+          }
+          if has_dy {
+            s.unsafe_set(b + 1, s.unsafe_get(b + 1) + dy)
+          }
+          if m != 0 {
+            if has_dx && (m & 1) != 0 {
+              s.unsafe_set(b + 16, s.unsafe_get(b + 16) + dx)
+            }
+            if has_dy && (m & 2) != 0 {
+              s.unsafe_set(b + 17, s.unsafe_get(b + 17) + dy)
+            }
+            if has_dx && (m & 4) != 0 {
+              s.unsafe_set(b + 18, s.unsafe_get(b + 18) + dx)
+            }
+            if has_dy && (m & 8) != 0 {
+              s.unsafe_set(b + 19, s.unsafe_get(b + 19) + dy)
+            }
+            if m >= 16 {
+              if has_dx && (m & 16) != 0 {
+                s.unsafe_set(b + 40, s.unsafe_get(b + 40) + dx)
+              }
+              if has_dy && (m & 32) != 0 {
+                s.unsafe_set(b + 41, s.unsafe_get(b + 41) + dy)
+              }
+              if has_dx && (m & 64) != 0 {
+                s.unsafe_set(b + 42, s.unsafe_get(b + 42) + dx)
+              }
+              if has_dy && (m & 128) != 0 {
+                s.unsafe_set(b + 43, s.unsafe_get(b + 43) + dy)
+              }
+              if m >= 256 {
+                if (m & 256) != 0 {
+                  if has_dx {
+                    s.unsafe_set(b + 33, s.unsafe_get(b + 33) + dx)
+                  }
+                  if has_dy {
+                    s.unsafe_set(b + 34, s.unsafe_get(b + 34) + dy)
+                  }
+                }
+                if has_dy && (m & 512) != 0 {
+                  s.unsafe_set(b + 52, s.unsafe_get(b + 52) + dy)
+                }
+                if has_dy && (m & 1024) != 0 {
+                  s.unsafe_set(b + 54, s.unsafe_get(b + 54) + dy)
+                }
+                if has_dx && (m & 2048) != 0 {
+                  s.unsafe_set(b + 56, s.unsafe_get(b + 56) + dx)
+                }
+                if has_dx && (m & 4096) != 0 {
+                  s.unsafe_set(b + 58, s.unsafe_get(b + 58) + dx)
+                }
+              }
+            }
+          }
+        }
+        if (m & 15) == 0 {
+          if cut_e_any {
+            if cut_e0 {
+              s.unsafe_set(b + 16, ce0)
+            }
+            if cut_e1 {
+              s.unsafe_set(b + 17, ce1)
+            }
+            if cut_e2 {
+              s.unsafe_set(b + 18, ce2)
+            }
+            if cut_e3 {
+              s.unsafe_set(b + 19, ce3)
+            }
+          }
+        } else {
+          if !(s.unsafe_get(b + 16) >= h0) {
+            s.unsafe_set(b + 16, h0)
+          }
+          if !(s.unsafe_get(b + 17) >= h1) {
+            s.unsafe_set(b + 17, h1)
+          }
+          if !(s.unsafe_get(b + 18) <= h2) {
+            s.unsafe_set(b + 18, h2)
+          }
+          if !(s.unsafe_get(b + 19) <= h3) {
+            s.unsafe_set(b + 19, h3)
+          }
+        }
+        b = b + inst_size
+      }
+      return
+    }
+  }
   for i in 0..<n {
     if has_shift {
       s.unsafe_set(b, s.unsafe_get(b) + dx)
@@ -1798,8 +2050,8 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       list_ride_same(src, list_ride_at, k.inst, k.moves, e) => Some(k)
     _ => None
   }
-  let (inst, moves, has_band, has_glass, has_outer_clip, round_clip) = match was {
-    Some(k) => (k.inst, k.moves, k.has_band, k.has_glass, k.has_outer_clip, k.round_clip)
+  let (inst, moves, has_band, has_glass, has_outer_clip, moves_union, clips_match_e, round_clip) = match was {
+    Some(k) => (k.inst, k.moves, k.has_band, k.has_glass, k.has_outer_clip, k.moves_union, k.clips_match_e, k.round_clip)
     None => {
       let inst = FixedArray::make(m * inst_size, 0.0)
       let moves = FixedArray::make(m, 0)
@@ -1812,20 +2064,27 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       let eo2 = e.unsafe_get(14)
       let eo3 = e.unsafe_get(15)
       let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
+      let mut groupable = true
       let mut has_band = false
       let mut has_glass = false
       let mut has_outer_clip = false
+      let mut moves_union = 0
       let mut q = 0
       let mut i = 0
       while q < n {
         let b = (l.k0 + q) * inst_size
         if src[b + 5] == 13.0 {
-          src.blit_to(inst, len=inst_size, src_offset=b, dst_offset=i * inst_size)
+          let dst = i * inst_size
+          src.blit_to(inst, len=inst_size, src_offset=b, dst_offset=dst)
+          let t = inst.unsafe_get(dst + 20)
+          if t < 0.0 || t >= @damage.stream_tex_base {
+            groupable = false
+          }
           if !has_outer_clip &&
-            (inst.unsafe_get(i * inst_size + 40) != 0.0 ||
-            inst.unsafe_get(i * inst_size + 41) != 0.0 ||
-            inst.unsafe_get(i * inst_size + 42) != 0.0 ||
-            inst.unsafe_get(i * inst_size + 43) != 0.0) {
+            (inst.unsafe_get(dst + 40) != 0.0 ||
+            inst.unsafe_get(dst + 41) != 0.0 ||
+            inst.unsafe_get(dst + 42) != 0.0 ||
+            inst.unsafe_get(dst + 43) != 0.0) {
             has_outer_clip = true
           }
           let c = src[b + 14].to_int()
@@ -1841,6 +2100,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
             let jb = j * inst_size
             let mv = ride_moves_fast(inst, jb, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3)
             moves.unsafe_set(j, mv)
+            moves_union = moves_union | mv
             if !has_outer_clip &&
               ((mv & 240) != 0 ||
               inst.unsafe_get(jb + 40) != 0.0 ||
@@ -1850,9 +2110,13 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
               has_outer_clip = true
             }
             let kind = inst.unsafe_get(jb + 5)
+            let t = inst.unsafe_get(jb + 20)
+            if t < 0.0 || kind == 9.0 || t >= @damage.stream_tex_base {
+              groupable = false
+            }
             if kind == 11.0 {
               has_band = true
-            } else if (kind == 5.0 || kind == 6.0) && inst.unsafe_get(jb + 20) < 0.0 {
+            } else if (kind == 5.0 || kind == 6.0) && t < 0.0 {
               has_glass = true
             }
           }
@@ -1860,11 +2124,11 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
           q = r
         }
       }
-      if !ride_groupable(inst, m) {
+      if !groupable {
         flat()
         return
       }
-      (inst, moves, has_band, has_glass, has_outer_clip, -1)
+      (inst, moves, has_band, has_glass, has_outer_clip, moves_union, !heads, -1)
     }
   }
   let owned = inst_owners_kept()
@@ -1931,6 +2195,8 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     has_band,
     has_glass,
     has_outer_clip,
+    moves_union,
+    clips_match_e,
     round_clip,
   }
   if was is Some(_) {
