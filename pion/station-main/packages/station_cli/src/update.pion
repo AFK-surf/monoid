@@ -162,11 +162,15 @@ fn mkdir_exclusive_0700(ports : CliPorts, dir : String) -> Result[Unit, String] 
 }
 
 /// Where releases of the station's enrolled control plane are served (`releaseBaseIn`).
-pub fn release_base_in(data : String, ports : CliPorts) -> Result[Option[String], String] {
+pub fn release_base_in(
+  data : String,
+  ports : CliPorts,
+  i18n : station_ops::I18nState = station_ops::I18nState::new(),
+) -> Result[Option[String], String] {
   let path = station_cloud::state_path(data, sep=ports.sep)
   match ports.fs.read_text(path) {
-    Ok(text) => match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(j) => {
+    Ok(text) => match station_ops::parse_json_text(path, text, i18n.lang, i18n.product, i18n.product.id) {
+      Ok(j) => {
         let origin = cli_strip_trailing_slashes(cli_json_str(base_codec::json_get(j, "origin"), ""))
         if origin == "" {
           return Ok(None)
@@ -175,7 +179,7 @@ pub fn release_base_in(data : String, ports : CliPorts) -> Result[Option[String]
         let spec = station_cloud::spec_of(prov)
         Ok(Some(station_cloud::release_base_for(spec, origin)))
       }
-      base_codec::JsonParseResult::Err(_) => Err("invalid JSON in " + path)
+      Err(inv) => Err(inv.message)
     }
     Err(station_ops::FsErr::NotFound) => Ok(None)
     Err(e) => Err(station_ops::fs_err_msg(e))
@@ -937,6 +941,33 @@ pub fn set_wait_config(
   }
 }
 
+fn append_override_and_wait_lines(
+  lines : Array[String],
+  ov : Option[OverrideMeta],
+  when : Option[AutoUpdateWhen],
+  i18n : station_ops::I18nState,
+  none_key : Option[String] = None,
+) -> Unit {
+  match ov {
+    Some(o) => {
+      lines.push(i18n.tr(i18n.lang, "station.cli.status.override", [("kind", o.kind), ("base", o.base_version.unwrap_or("?"))]))
+      match o.note { Some(n) if n != "" => lines.push(i18n.tr(i18n.lang, "station.cli.status.overrideNote", [("note", n)])), _ => () }
+    }
+    None => match none_key { Some(k) => lines.push(i18n.tr(i18n.lang, k)), None => () }
+  }
+  match when {
+    Some(w) if w.wait.length() > 0 => {
+      let fmt : Array[String] = []
+      for i in 0..<w.wait.length() { fmt.push(format_wait_condition(w.wait[i])) }
+      lines.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", station_common::join_strings(fmt, ", "))]))
+    }
+    _ => {
+      let held = ov.is_some() || match when { Some(w) => w.wait.length() == 0, None => false }
+      if held { lines.push(i18n.tr(i18n.lang, "station.cli.status.autoHeld")) }
+    }
+  }
+}
+
 pub fn replace_status_text(
   app : String,
   data : String,
@@ -945,58 +976,11 @@ pub fn replace_status_text(
   ports : CliPorts,
 ) -> String {
   let ov = read_override(ports.fs, app, sep=ports.sep)
-  let raw = match read_json_silent(ports.fs, config_path_of(data, env, sep=ports.sep)) {
-    Some(j) => j
-    None => base_codec::json_obj([])
-  }
-  let when = parse_auto_update_when(raw)
+  let raw = read_json_silent(ports.fs, config_path_of(data, env, sep=ports.sep)).unwrap_or(base_codec::json_obj([]))
   let backup_path = nodepath::join(ports.sep, [data, "app.before-replace"])
-  let has_backup = ports.fs.exists(backup_path)
   let lines : Array[String] = []
-  match ov {
-    Some(o) => {
-      let base = match o.base_version {
-        Some(v) => v
-        None => "?"
-      }
-      lines.push(i18n.tr(i18n.lang, "station.cli.status.override", [("kind", o.kind), ("base", base)]))
-      match o.note {
-        Some(n) => if n != "" { lines.push(i18n.tr(i18n.lang, "station.cli.status.overrideNote", [("note", n)])) }
-        None => ()
-      }
-    }
-    None => lines.push(i18n.tr(i18n.lang, "station.cli.replace.none"))
-  }
-  let has_conds = match when {
-    Some(w) => w.wait.length() > 0
-    None => false
-  }
-  if has_conds {
-    match when {
-      Some(w) => {
-        let fmt : Array[String] = []
-        let mut i = 0
-        while i < w.wait.length() {
-          fmt.push(format_wait_condition(w.wait[i]))
-          i = i + 1
-        }
-        lines.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", station_common::join_strings(fmt, ", "))]))
-      }
-      None => ()
-    }
-  } else {
-    let held = match ov {
-      Some(_) => true
-      None => match when {
-        Some(w) => w.wait.length() == 0
-        None => false
-      }
-    }
-    if held {
-      lines.push(i18n.tr(i18n.lang, "station.cli.status.autoHeld"))
-    }
-  }
-  if has_backup {
+  append_override_and_wait_lines(lines, ov, parse_auto_update_when(raw), i18n, none_key=Some("station.cli.replace.none"))
+  if ports.fs.exists(backup_path) {
     lines.push(i18n.tr(i18n.lang, "station.cli.replace.backup", [("path", backup_path)]))
   }
   station_common::join_strings(lines, "\n")
@@ -1168,7 +1152,7 @@ pub fn run_update_command(
   if asked.length() > 1 || pos.length() != 1 {
     return CliResult::err(2, cli_usage() + "\n")
   }
-  let base = match release_base_in(data, ports) {
+  let base = match release_base_in(data, ports, i18n=i18n) {
     Ok(Some(b)) => b
     Ok(None) => return CliResult::err(1, "Error: " + i18n.tr(i18n.lang, "station.updates.notJoined") + "\n")
     Err(e) => return CliResult::err(1, "Error: " + e + "\n")
@@ -1204,52 +1188,23 @@ pub fn run_update_command(
   // Merge plan.env with handed: override matching keys IN PLACE (matching JS `{ ...plan.env, ...handed }`),
   // then append any new keys from `handed`.
   let merged_env : Array[(String, String)] = []
-  let mut ei = 0
-  while ei < plan.env.length() {
+  let handed_map : Map[String, String] = Map::new()
+  for hi in 0..<handed.length() { handed_map.set(handed[hi].0, handed[hi].1) }
+  let seen_env : Map[String, Bool] = Map::new()
+  for ei in 0..<plan.env.length() {
     let (k, v) = plan.env[ei]
-    let mut final_v = v
-    let mut hi = 0
-    while hi < handed.length() {
-      if handed[hi].0 == k {
-        final_v = handed[hi].1
-        break
-      }
-      hi = hi + 1
-    }
-    merged_env.push((k, final_v))
-    ei = ei + 1
+    seen_env.set(k, true)
+    merged_env.push((k, handed_map.get(k).unwrap_or(v)))
   }
-  let mut hi = 0
-  while hi < handed.length() {
-    let (hk, hv) = handed[hi]
-    let mut exists_in_plan = false
-    let mut pi2 = 0
-    while pi2 < plan.env.length() {
-      if plan.env[pi2].0 == hk {
-        exists_in_plan = true
-        break
-      }
-      pi2 = pi2 + 1
-    }
-    if !exists_in_plan {
-      merged_env.push((hk, hv))
-    }
-    hi = hi + 1
+  for hi in 0..<handed.length() {
+    if !seen_env.contains(handed[hi].0) { merged_env.push(handed[hi]) }
   }
-
   let lines : Array[String] = ["script=" + plan.script]
-  let mut mi = 0
-  while mi < merged_env.length() {
-    let (k, v) = merged_env[mi]
-    lines.push(k + "=" + v)
-    mi = mi + 1
-  }
-  let mut li = 0
-  while li < lines.length() {
+  for mi in 0..<merged_env.length() { lines.push(merged_env[mi].0 + "=" + merged_env[mi].1) }
+  for li in 0..<lines.length() {
     if lines[li].contains("\n") || lines[li].contains("\r") {
       return CliResult::err(1, "Error: a line break in update plan output\n")
     }
-    li = li + 1
   }
   if as_json {
     let env_fields : Array[(String, base_codec::Json)] = []

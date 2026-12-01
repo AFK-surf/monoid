@@ -48,12 +48,10 @@ pub fn PhoneDisplays::register(self : PhoneDisplays, h : HeldDisplay) -> Unit {
 }
 
 pub fn PhoneDisplays::has(self : PhoneDisplays, grant : String) -> Bool {
-  let mut i = 0
-  while i < self.held.length() {
+  for i in 0..<self.held.length() {
     if self.held[i].grant == grant {
       return true
     }
-    i = i + 1
   }
   false
 }
@@ -61,14 +59,12 @@ pub fn PhoneDisplays::has(self : PhoneDisplays, grant : String) -> Bool {
 pub fn PhoneDisplays::close(self : PhoneDisplays, grant : String) -> Bool {
   let kept : Array[HeldDisplay] = []
   let mut removed = false
-  let mut i = 0
-  while i < self.held.length() {
+  for i in 0..<self.held.length() {
     if self.held[i].grant == grant {
       removed = true
     } else {
       kept.push(self.held[i])
     }
-    i = i + 1
   }
   self.held = kept
   removed
@@ -82,8 +78,7 @@ pub fn PhoneDisplays::sweep_idle(
 ) -> Array[String] {
   let evicted : Array[String] = []
   let kept : Array[HeldDisplay] = []
-  let mut i = 0
-  while i < self.held.length() {
+  for i in 0..<self.held.length() {
     let h = self.held[i]
     let mut last_opt : Option[Int64] = None
     let mut j = 0
@@ -106,7 +101,6 @@ pub fn PhoneDisplays::sweep_idle(
     } else {
       kept.push(h)
     }
-    i = i + 1
   }
   self.held = kept
   evicted
@@ -115,12 +109,10 @@ pub fn PhoneDisplays::sweep_idle(
 // ── Door (`station/src/adb/door.ts`) ──
 
 fn array_has_int(arr : Array[Int], v : Int) -> Bool {
-  let mut i = 0
-  while i < arr.length() {
+  for i in 0..<arr.length() {
     if arr[i] == v {
       return true
     }
-    i = i + 1
   }
   false
 }
@@ -149,12 +141,10 @@ pub fn GrantServers::register(self : GrantServers, s : KeptAdbServer) -> Unit {
 }
 
 pub fn GrantServers::get(self : GrantServers, grant_id : String) -> Option[KeptAdbServer] {
-  let mut i = 0
-  while i < self.servers.length() {
+  for i in 0..<self.servers.length() {
     if self.servers[i].grant_id == grant_id {
       return Some(self.servers[i])
     }
-    i = i + 1
   }
   None
 }
@@ -162,14 +152,12 @@ pub fn GrantServers::get(self : GrantServers, grant_id : String) -> Option[KeptA
 pub fn GrantServers::stop(self : GrantServers, grant_id : String) -> Option[KeptAdbServer] {
   let kept : Array[KeptAdbServer] = []
   let mut stopped : Option[KeptAdbServer] = None
-  let mut i = 0
-  while i < self.servers.length() {
+  for i in 0..<self.servers.length() {
     if self.servers[i].grant_id == grant_id {
       stopped = Some(self.servers[i])
     } else {
       kept.push(self.servers[i])
     }
-    i = i + 1
   }
   self.servers = kept
   stopped
@@ -177,13 +165,11 @@ pub fn GrantServers::stop(self : GrantServers, grant_id : String) -> Option[Kept
 
 /// Find which grant owns a loopback connection whose remote port is held by `holder_pids`.
 pub fn GrantServers::owner_of(self : GrantServers, grant_ids : Array[String], holder_pids : Array[Int]) -> Option[String] {
-  let mut i = 0
-  while i < self.servers.length() {
+  for i in 0..<self.servers.length() {
     let s = self.servers[i]
     if array_contains_str(grant_ids, s.grant_id) && array_has_int(holder_pids, s.pid) {
       return Some(s.grant_id)
     }
-    i = i + 1
   }
   None
 }
@@ -294,26 +280,22 @@ pub fn PhoneGrants::ask(
 ) -> Result[PhoneRequest, String] {
   let owner_lo = station_common::ascii_lower(owner)
   // Return existing live grant if held.
-  let mut i = 0
-  while i < self.requests.length() {
+  for i in 0..<self.requests.length() {
     let r = self.requests[i]
     if r.session == session && r.owner == owner_lo && r.status == PhoneGrantStatus::Granted && self.is_live(r, now_ms, false) {
       return Ok(r)
     }
-    i = i + 1
   }
   let trimmed = station_common::trim_ascii(reason)
   if trimmed == "" {
     return Err("say why you need the phone (reason)")
   }
   // Return existing pending request for this session + owner.
-  let mut j = 0
-  while j < self.requests.length() {
+  for j in 0..<self.requests.length() {
     let r = self.requests[j]
     if r.session == session && r.owner == owner_lo && r.status == PhoneGrantStatus::Pending {
       return Ok(r)
     }
-    j = j + 1
   }
   let id = "p_" + self.next_id.to_string()
   self.next_id = self.next_id + 1
@@ -338,12 +320,10 @@ pub fn PhoneGrants::ask(
 }
 
 pub fn PhoneGrants::get(self : PhoneGrants, id : String) -> Option[PhoneRequest] {
-  let mut i = 0
-  while i < self.requests.length() {
+  for i in 0..<self.requests.length() {
     if self.requests[i].id == id {
       return Some(self.requests[i])
     }
-    i = i + 1
   }
   None
 }
@@ -408,8 +388,7 @@ pub fn PhoneGrants::revoke(self : PhoneGrants, email : String, id : String, work
 
 pub fn PhoneGrants::release(self : PhoneGrants, session : String, now_ms : Int64) -> Array[PhoneRequest] {
   let ended : Array[PhoneRequest] = []
-  let mut i = 0
-  while i < self.requests.length() {
+  for i in 0..<self.requests.length() {
     let r = self.requests[i]
     if r.session == session && (r.status == PhoneGrantStatus::Pending || r.status == PhoneGrantStatus::Granted) && self.is_live(r, now_ms, false) {
       r.why = Some("agent 已交还")
@@ -417,20 +396,17 @@ pub fn PhoneGrants::release(self : PhoneGrants, session : String, now_ms : Int64
       r.last_used_ms = None
       ended.push(r)
     }
-    i = i + 1
   }
   ended
 }
 
 pub fn PhoneGrants::held(self : PhoneGrants, session : String, now_ms : Int64) -> Array[PhoneRequest] {
   let out : Array[PhoneRequest] = []
-  let mut i = 0
-  while i < self.requests.length() {
+  for i in 0..<self.requests.length() {
     let r = self.requests[i]
     if r.session == session && r.status == PhoneGrantStatus::Granted && self.is_live(r, now_ms, false) {
       out.push(r)
     }
-    i = i + 1
   }
   out
 }

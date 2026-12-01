@@ -23,10 +23,6 @@ pub struct TerminalSize {
   pub rows : Int
 }
 
-pub fn is_valid_terminal_size(cols : Int, rows : Int) -> Bool {
-  cols >= TERM_COLS_MIN && cols <= TERM_COLS_MAX && rows >= TERM_ROWS_MIN && rows <= TERM_ROWS_MAX
-}
-
 pub struct TerminalEnded {
   pub code : Option[Int]
   pub signal : Option[String]
@@ -75,106 +71,6 @@ pub struct OscCwdResult {
   pub tail : String
 }
 
-pub fn osc_cwd(text : String) -> OscCwdResult {
-  let raw = text.to_bytes()
-  let len = raw.length()
-  let mut cwd : Option[String] = None
-  let mut consumed = 0
-  let mut i = 0
-  while i + 1 < len {
-    if (raw[i].to_int() & 0xFF) == 0x1B && (raw[i + 1].to_int() & 0xFF) == 0x5D {
-      // Find terminator BEL (0x07) or ST (ESC \)
-      let start = i + 2
-      let mut end = start
-      let mut term_len = 0
-      while end < len {
-        let b = raw[end].to_int() & 0xFF
-        if b == 0x07 {
-          term_len = 1
-          break
-        }
-        if b == 0x1B && end + 1 < len && (raw[end + 1].to_int() & 0xFF) == 0x5C {
-          term_len = 2
-          break
-        }
-        if b == 0x1B {
-          // Another ESC before terminator -> abort this OSC
-          break
-        }
-        end = end + 1
-      }
-      if term_len > 0 {
-        let body = station_common::slice_bytes_str(raw, start, end)
-        if str_starts_with_ci(body, "7;file://") {
-          let bb = body.to_bytes()
-          // Skip `7;file://` (9 bytes) and host until `/`
-          let mut slash = 9
-          while slash < bb.length() && (bb[slash].to_int() & 0xFF) != 0x2F {
-            slash = slash + 1
-          }
-          if slash < bb.length() {
-            let encoded_path = station_common::slice_bytes_str(bb, slash, bb.length())
-            let mut decoded = percent_decode(encoded_path, false)
-            // Normalize Windows `/C:/...` -> `C:/...`
-            let db = decoded.to_bytes()
-            if db.length() >= 4 &&
-            (db[0].to_int() & 0xFF) == 0x2F &&
-            is_ascii_alpha(db[1].to_int() & 0xFF) &&
-            (db[2].to_int() & 0xFF) == 0x3A &&
-            ((db[3].to_int() & 0xFF) == 0x2F || (db[3].to_int() & 0xFF) == 0x5C) {
-              decoded = station_common::slice_bytes_str(db, 1, db.length())
-            }
-            if decoded != "" && decoded.length() <= 4096 {
-              cwd = Some(decoded)
-            }
-          }
-          consumed = end + term_len
-        } else if str_starts_with_ci(body, "9;9;") {
-          let bb = body.to_bytes()
-          let mut val_ = station_common::slice_bytes_str(bb, 4, bb.length())
-          let vb = val_.to_bytes()
-          if vb.length() >= 2 && (vb[0].to_int() & 0xFF) == 0x22 && (vb[vb.length() - 1].to_int() & 0xFF) == 0x22 {
-            val_ = station_common::slice_bytes_str(vb, 1, vb.length() - 1)
-          }
-          if val_ != "" && val_.length() <= 4096 {
-            cwd = Some(val_)
-          }
-          consumed = end + term_len
-        }
-        i = end + term_len
-        continue
-      }
-    }
-    i = i + 1
-  }
-  let rest = station_common::slice_bytes_str(raw, consumed, len)
-  let rb = rest.to_bytes()
-  let mut esc = -1
-  let mut j = rb.length() - 1
-  while j >= 0 {
-    if (rb[j].to_int() & 0xFF) == 0x1B {
-      esc = j
-      break
-    }
-    j = j - 1
-  }
-  if esc < 0 || rb.length() - esc > OSC_MAX_TAIL {
-    return OscCwdResult::{ cwd, tail: "" }
-  }
-  let cand = station_common::slice_bytes_str(rb, esc, rb.length())
-  if cand == "\u{1b}" ||
-  cand == "\u{1b}]" ||
-  cand == "\u{1b}]7" ||
-  str_starts_with_ci(cand, "\u{1b}]7;") ||
-  cand == "\u{1b}]9" ||
-  cand == "\u{1b}]9;" ||
-  cand == "\u{1b}]9;9" ||
-  str_starts_with_ci(cand, "\u{1b}]9;9;") {
-    return OscCwdResult::{ cwd, tail: cand }
-  }
-  OscCwdResult::{ cwd, tail: "" }
-}
-
 // ── Runner wire NDJSON codec (`station/src/terminals/link.ts`) ──
 
 pub fn encode_runner_attach() -> String {
@@ -189,18 +85,6 @@ pub fn encode_runner_ack(out_offset : Int64) -> String {
       ("err", base_codec::json_int(0)),
     ]),
   ) + "\n"
-}
-
-pub fn encode_runner_kill_and_done() -> String {
-  let sig = base_codec::json_stringify(
-    base_codec::json_obj([
-      ("op", base_codec::json_str("signal")),
-      ("signal", base_codec::json_str("KILL")),
-      ("group", base_codec::json_bool(true)),
-    ]),
-  )
-  let done = base_codec::json_stringify(base_codec::json_obj([("op", base_codec::json_str("done"))]))
-  sig + "\n" + done + "\n"
 }
 
 // ── Bounded Terminal Session & Registry (`station/src/terminals/terminals.ts`) ──
@@ -272,53 +156,10 @@ pub fn TerminalSession::new(
   }
 }
 
-/// Feed PTY output bytes; updates O(1)-amortized bounded scrollback, live CWD via OSC 7/9;9, and queues ack.
-pub fn TerminalSession::on_output(self : TerminalSession, bytes : Bytes, now_ms : Int64) -> Bool {
-  if bytes.length() == 0 {
-    return false
-  }
-  let at = self.out_offset
-  self.out_offset = self.out_offset + bytes.length().to_int64()
-  self.last_active_ms = now_ms
-  self.runner_writes.push(encode_runner_ack(self.out_offset))
-
-  self.scroll_buf.push(TerminalOut::{ at, bytes })
-  self.scroll_bytes = self.scroll_bytes + bytes.length()
-  while self.scroll_bytes > self.scroll_max_bytes && self.scroll_buf.length() - self.scroll_head > 1 {
-    let dropped = self.scroll_buf[self.scroll_head]
-    self.scroll_head = self.scroll_head + 1
-    self.scroll_bytes = self.scroll_bytes - dropped.bytes.length()
-  }
-  if self.scroll_head >= 64 && self.scroll_head * 2 >= self.scroll_buf.length() {
-    let compacted : Array[TerminalOut] = []
-    let mut i = self.scroll_head
-    while i < self.scroll_buf.length() {
-      compacted.push(self.scroll_buf[i])
-      i = i + 1
-    }
-    self.scroll_buf = compacted
-    self.scroll_head = 0
-  }
-
-  let parsed = osc_cwd(self.osc_tail + bytes_to_str(bytes))
-  self.osc_tail = parsed.tail
-  match parsed.cwd {
-    Some(new_cwd) => {
-      if new_cwd != self.cwd {
-        self.cwd = new_cwd
-        return true
-      }
-      false
-    }
-    None => false
-  }
-}
-
 pub fn TerminalSession::shown(self : TerminalSession) -> TerminalShown {
   let mut typing_name : Option[String] = None
   let looking : Array[String] = []
-  let mut i = 0
-  while i < self.views.length() {
+  for i in 0..<self.views.length() {
     let v = self.views[i]
     match self.typing {
       Some(tid) => {
@@ -330,7 +171,6 @@ pub fn TerminalSession::shown(self : TerminalSession) -> TerminalShown {
       }
       None => looking.push(v.name)
     }
-    i = i + 1
   }
   TerminalShown::{
     id: self.id,
@@ -377,24 +217,17 @@ pub fn TerminalsRegistry::new_with_seed(
   }
 }
 
-pub fn TerminalsRegistry::set_offered(self : TerminalsRegistry, on : Bool) -> Unit {
-  self.offered = on
-}
-
 fn TerminalsRegistry::has_any_id(self : TerminalsRegistry, id : String) -> Bool {
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     if self.sessions[i].id == id {
       return true
     }
-    i = i + 1
   }
   false
 }
 
 fn TerminalsRegistry::generate_id(self : TerminalsRegistry, now_ms : Int64, workspace : String, by : String) -> String {
-  let mut attempt = 0
-  while attempt < 64 {
+  for attempt in 0..<64 {
     let seq = self.id_seq
     self.id_seq = self.id_seq + 1.to_int64()
     let material = self.id_seed + ":" + now_ms.to_string() + ":" + seq.to_string() + ":" + workspace + ":" + by + ":" + attempt.to_string()
@@ -403,7 +236,6 @@ fn TerminalsRegistry::generate_id(self : TerminalsRegistry, now_ms : Int64, work
     if !self.has_any_id(id) {
       return id
     }
-    attempt = attempt + 1
   }
   "term-0000000000000000"
 }
@@ -421,12 +253,10 @@ pub fn TerminalsRegistry::list(self : TerminalsRegistry, workspace : String) -> 
 }
 
 pub fn TerminalsRegistry::get(self : TerminalsRegistry, id : String, workspace : String) -> Option[TerminalSession] {
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     if self.sessions[i].id == id && self.sessions[i].workspace == workspace {
       return Some(self.sessions[i])
     }
-    i = i + 1
   }
   None
 }
@@ -451,12 +281,10 @@ pub fn TerminalsRegistry::open(
     return Err(TerminalRefused::{ status: 403, message: "a read-only member does not open a terminal" })
   }
   let mut active_count = 0
-  let mut i = 0
-  while i < self.sessions.length() {
+  for i in 0..<self.sessions.length() {
     if !self.sessions[i].over {
       active_count = active_count + 1
     }
-    i = i + 1
   }
   if active_count >= TERM_MOST {
     return Err(TerminalRefused::{
@@ -486,44 +314,4 @@ pub fn TerminalsRegistry::open(
   )
   self.sessions.push(s)
   Ok(s)
-}
-
-pub fn TerminalsRegistry::mark_ended(self : TerminalsRegistry, id : String, ended : Option[TerminalEnded]) -> Unit {
-  let mut i = 0
-  while i < self.sessions.length() {
-    if self.sessions[i].id == id {
-      self.sessions[i].over = true
-      self.sessions[i].ended = ended
-      if self.sessions[i].views.length() == 0 {
-        self.drop_session(id)
-      }
-      return
-    }
-    i = i + 1
-  }
-}
-
-pub fn TerminalsRegistry::end_terminal(self : TerminalsRegistry, id : String, workspace : String) -> Bool {
-  let s = match self.get(id, workspace) {
-    Some(v) => v
-    None => return false
-  }
-  if s.over {
-    self.drop_session(id)
-  } else {
-    s.runner_writes.push(encode_runner_kill_and_done())
-  }
-  true
-}
-
-fn TerminalsRegistry::drop_session(self : TerminalsRegistry, id : String) -> Unit {
-  let kept : Array[TerminalSession] = []
-  let mut i = 0
-  while i < self.sessions.length() {
-    if self.sessions[i].id != id {
-      kept.push(self.sessions[i])
-    }
-    i = i + 1
-  }
-  self.sessions = kept
 }

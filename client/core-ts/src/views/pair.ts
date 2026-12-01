@@ -43,7 +43,7 @@ import type { IrohConnection, IrohStream } from "../iroh.ts";
 import { CARRY_BYTES, Signer, WEB_DEVICE_SECS, claimBy } from "../lock.ts";
 import { Lines } from "../mesh.ts";
 import { type Entry, entryHash } from "../lock.ts";
-import { checkChain, isPerson, personOf } from "../personal-lock.ts";
+import { type Device, checkChain, isPerson, personOf } from "../personal-lock.ts";
 import { PAIR_ALPN, PAIR_TRIES, pairCode, pairSession, pakeKeys, pakeStart, sameMac, typedCode } from "../pair.ts";
 import * as format from "../format.ts";
 import * as prefs from "../prefs.ts";
@@ -158,7 +158,7 @@ export function credentialOf(token: string, keys: unknown, ws: string, device: s
 /// A place's `joins`: the lock there has not heard of this person (made a member since it was turned on); `moved`: its
 /// chain moved to its people's own logs, where a web page is let in by an entry of its person's own log (`movedPlace`);
 /// `admit`, there, someone's first device: who is said a member, with the log of their own its hello brought.
-type Asking = { personal?: { subs: string[]; key: string }; boxCerts?: Record<string, BoxCert>; device: string; name: string; email: string; kind: "app" | "web"; label: string; build: string; signKey: string | null; code: string; at: number; until: number; places: { ws: string; sub: string; account: string; joins?: boolean; moved?: true; admit?: Admit }[]; hidden: boolean; away: Deferred.Deferred<void> };
+type Asking = { personal?: { subs: string[]; key: string; later?: true }; boxCerts?: Record<string, BoxCert>; device: string; name: string; email: string; kind: "app" | "web"; label: string; build: string; signKey: string | null; code: string; at: number; until: number; places: { ws: string; sub: string; account: string; joins?: boolean; moved?: true; admit?: Admit }[]; hidden: boolean; away: Deferred.Deferred<void> };
 
 const askings = new WeakMap<Inner, Map<string, Asking>>();
 const askingsOf = (inner: Inner) => {
@@ -193,9 +193,13 @@ export function served(inner: Inner, connection: IrohConnection): void {
 
 /// The workspaces of `hello` this device approves the new one (`peer`) in, as it sees itself (`me`, its base key).
 /// Who asks to join their own locks, those of the accounts asked that this device is on: its key, and whose.
-function personalAsked(inner: Inner, hello: J): { key: string; subs: string[]; who: { sub: string; email: string; name: string } } | null {
+/// `later`: a new device asking into a lock its stations keep beside the one it is on (views/pair.ts `personalBegin`'s
+/// `elsewhere`) says its key, its name and its box certificates only with its confirmation, once this device proved it
+/// knows the code (`laterOf`): none till then.
+function personalAsked(inner: Inner, hello: J): { key: string; later?: true; subs: string[]; who: { sub: string; email: string; name: string } } | null {
   const asked = get(hello, "personal");
-  const key = str(get(asked, "key"));
+  const later = get(asked, "later") === true;
+  const key = later ? "ed25519:" : str(get(asked, "key"));
   const subs = arr(get(asked, "subs")).filter((s): s is string => typeof s === "string");
   const one = str(get(asked, "sub"));
   if (one !== null && !subs.includes(one)) subs.push(one);
@@ -204,7 +208,7 @@ function personalAsked(inner: Inner, hello: J): { key: string; subs: string[]; w
   // views/lock.ts `beginsFor`)
   const mine = subs.filter((sub) => (inner.adb.personal().standing(sub) === "member" || beginsFor(inner, sub)) && inner.accounts.list().some((a) => a.sub === sub));
   const account = inner.accounts.list().find((a) => a.sub === mine[0]);
-  return account === undefined ? null : { key, subs: mine, who: { sub: account.sub, email: account.email, name: account.name ?? "" } };
+  return account === undefined ? null : { key: later ? "" : key, ...(later ? { later: true as const } : {}), subs: mine, who: { sub: account.sub, email: account.email, name: account.name ?? "" } };
 }
 
 function placesFor(inner: Inner, hello: J, peer: string, me: string): { places: Asking["places"]; who: { sub: string; email: string; name: string } | null; off: string[] } {
@@ -595,7 +599,9 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
         }));
       if (offUnconfirmed || otherFailed) return yield* d.send({ t: "no", error: "retry" });
       if (asked.off.length > 0) return yield* d.send({ t: "no", error: "off" });
-      return yield* d.send({ t: "no", error: "not_here" });
+      // (to a hello whose personal part comes with the confirmation, said with `later`: this device reads such a hello,
+      // so the new device knows its refusal is not that of a build from before it, `dial`)
+      return yield* d.send({ t: "no", error: "not_here", ...(get(get(hello.value, "personal"), "later") === true ? { later: true } : {}) });
     }
     // (their lock begun with nobody asked where it can be, so that its root goes with the code, `rootsOf`)
     if (personal !== null) for (const sub of personal.subs) yield* inner.adb.personal().beginForQuietly(sub);
@@ -610,7 +616,7 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
       build: (str(get(hello.value, "build")) ?? "").slice(0, 64),
       signKey: kind === "app" ? str(get(hello.value, "sign_key")) : null, code: pairCode((b) => inner.host.randomBytes(b)),
       at: Math.floor(inner.host.nowMs() / 1000), until: inner.host.nowMs() + PAIR_WAIT_MS, places, hidden: false, away: Deferred.makeUnsafe<void>(),
-      ...(personal !== null ? { personal: { subs: personal.subs, key: personal.key } } : {}),
+      ...(personal !== null ? { personal: { subs: personal.subs, key: personal.key, ...(personal.later ? { later: true as const } : {}) } } : {}),
       ...(boxCerts !== undefined ? { boxCerts } : {}),
     };
     all.set(peer, asking);
@@ -651,6 +657,11 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
             // (a line gone meanwhile holds back nothing it would sign: its answer is lost as before, `signedAnyway`)
             if (waitAsk) yield* Effect.ignore(d.send({ t: "asking" }));
             const beat = waitAsk ? yield* Effect.forkChild(Effect.forever(Effect.andThen(Effect.sleep(PAIR_ASK_BEAT_MS), Effect.ignore(d.send({ t: "asking" }))))) : null; // timer: a heartbeat
+            // (what it said of itself only now, the code proved: its key, name and box certificates, `personalAsked`)
+            if (asking.personal?.later === true && !laterOf(asking, m.later)) {
+              if (beat !== null) yield* Fiber.interrupt(beat);
+              return yield* d.send({ t: "no", error: "denied" });
+            }
             const raw = yield* Effect.ensuring(approve(inner, asking), beat === null ? Effect.void : Fiber.interrupt(beat));
             const rawFailed = arr(raw.failed);
             // Nothing signed only because the person here did not get through the system's prompt (turned it down, or
@@ -679,6 +690,19 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
       }),
     );
   });
+}
+
+/// What a new device that asked with its personal part to come later said of itself with its confirmation (`later`):
+/// taken into `a` (its key, name, signer and box certificates), as a hello says them. False where it said no key.
+function laterOf(a: Asking, later: unknown): boolean {
+  const key = str(get(get(later, "personal"), "key"));
+  if (a.personal === undefined || key === null || !key.startsWith("ed25519:")) return false;
+  const certs = get(later, "boxCerts");
+  a.personal = { subs: a.personal.subs, key };
+  a.label = (str(get(later, "label")) ?? "").slice(0, 120);
+  a.signKey = a.kind === "app" ? str(get(later, "sign_key")) : null;
+  if (a.kind === "app" && isObject(certs)) a.boxCerts = certs as Record<string, BoxCert>;
+  return true;
 }
 
 /// The roots of the person's own locks of `subs` held here (a lock begun as the code showed, `seedFor`, too): what the
@@ -893,8 +917,10 @@ export type Met = { id: string; d: Duplex; workspaces: string[]; until?: number;
 /// `searching`: other devices or newer locks are still being sought; `lastEnds`: why the last codes went away then.
 /// `lockMoved`: told a workspace's lock moved while looking; `lockSigned`, while waiting for the lock to name this
 /// device after a code was proved (`prove`). `asking`, while `checking`: the trusted device took the code and asks its
-/// person on its own screen (`tryOne`'s `asking`), which the page says (`checkingText`).
-export type Trying = { state: "finding" | "code" | "checking" | "wrong" | "none" | "failed" | "done"; asking?: boolean; left?: number; error?: string; lost?: boolean; approvedIn?: string[]; workspaces: string[]; met: Map<string, Met>; run: number; approvers?: Map<string, string[]>; credentialErrors?: Map<string, string>; lockMoved?: (ws: string) => void; lockSigned?: (ws: string) => void; lockReading?: (ws: string) => void; searching?: boolean; lastEnds?: CoreError[]; offReread?: boolean; answering?: Map<string, Deferred.Deferred<void>> };
+/// person on its own screen (`tryOne`'s `asking`), which the page says (`checkingText`). `elsewhere`: the person whose
+/// lock kept by their stations beside the one pinned here this try joins (`personalBegin`'s `elsewhere`), its only one;
+/// `told`, the devices it dials for it; `later`, what it says of itself only with the confirmation (`tryOne`).
+export type Trying = { elsewhere?: string; told?: readonly Device[]; later?: J; state: "finding" | "code" | "checking" | "wrong" | "none" | "failed" | "done"; asking?: boolean; left?: number; error?: string; lost?: boolean; approvedIn?: string[]; workspaces: string[]; met: Map<string, Met>; run: number; approvers?: Map<string, string[]>; credentialErrors?: Map<string, string>; lockMoved?: (ws: string) => void; lockSigned?: (ws: string) => void; lockReading?: (ws: string) => void; searching?: boolean; lastEnds?: CoreError[]; offReread?: boolean; answering?: Map<string, Deferred.Deferred<void>> };
 
 const tryings = new WeakMap<Inner, Trying>();
 let runs = 0;
@@ -1492,6 +1518,11 @@ function dial(inner: Inner, y: Trying, id: string, relays: string[], hello: J): 
         const answer = yield* Effect.orElseSucceed(Effect.timeoutOption(d.next(), PAIR_ANSWER_MS), () => null);
         // (no word from it, or this try over meanwhile, or another begun: nothing kept of it)
         if (answer === null || answer._tag === "None" || !looking(inner, y) || !isObject(answer.value) || answer.value.t !== "code") {
+          // A device from before hellos whose personal part comes with the confirmation (`personalBegin`'s `elsewhere`)
+          // reads such a hello as asking it nothing: it says so without `later`, and its person is to update it there.
+          if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "not_here" && answer.value.later !== true && y.later !== undefined && looking(inner, y)) {
+            if (!(y.lastEnds ??= []).some((e) => e.code === "pair_old_app")) y.lastEnds.push(new CoreError("pair_old_app", "the trusted device's app is too old for this request"));
+          }
           if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "retry" && looking(inner, y)) {
             d.close();
             return false;
@@ -1622,7 +1653,7 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
         changed(inner, y);
       }
     };
-    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking));
+    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, y.later));
     const tryAll = (ms: Met[]) =>
       Effect.gen(function* () {
         const tried: (readonly [Met, Effect.Success<ReturnType<typeof attempt>>])[] = [];
@@ -1652,13 +1683,17 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
       results.push(...(yield* tryAll(late)));
     }
     let approved: J | null = null;
+    // (the trusted device that approved it, its code the one typed: none where `signedAnyway` found it so)
+    let approvedBy: string | null = null;
     let left = 0;
     let retryError: string | null = null;
     const ends: CoreError[] = [];
     delete y.asking;
     for (const [m, r] of results) {
-      if (r._tag === "Success" && "approved" in r.success) approved = r.success.approved;
-      else if (r._tag === "Success" && "left" in r.success) {
+      if (r._tag === "Success" && "approved" in r.success) {
+        approved = r.success.approved;
+        approvedBy = m.id;
+      } else if (r._tag === "Success" && "left" in r.success) {
         left = Math.max(left, r.success.left);
         retryError ??= r.success.retryError ?? null;
       } else {
@@ -1675,7 +1710,7 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
       drop(y);
       y.state = "done";
       y.approvedIn = arr(get(approved, "workspaces")).filter((w): w is string => typeof w === "string");
-      yield* approvedNow(inner, y.approvedIn, get(approved, "chains"), get(approved, "vaults"));
+      yield* approvedNow(inner, y, approvedBy, y.approvedIn, get(approved, "chains"), get(approved, "vaults"));
     } else if (checked.some((m) => y.met.get(m.id) === m)) {
       y.state = "wrong";
       y.left = left;
@@ -1748,7 +1783,7 @@ function signedAnyway(inner: Inner, y: Trying, base: string, results: readonly T
     const look = Effect.gen(function* () {
       const within = asked(inner);
       const joins = (unheard ? [...roots] : []).filter(([sub]) => chains[sub] === undefined).map(([sub, of]) =>
-        Effect.map(Effect.orElseSucceed(personal.recoverJoined(sub, of, within), () => null), (chain) => {
+        Effect.map(Effect.orElseSucceed(personal.recoverJoined(sub, of, within, y.elsewhere === sub ? new Set(gone.filter((m) => m.roots?.[sub] !== undefined).map((m) => m.id)) : undefined), () => null), (chain) => {
           if (chain === null) return;
           chains[sub] = chain;
           for (const [ws, o] of inner.workspaces.owned()) if (o === sub && held(inner, ws)?.head != null) approvedHere(inner, ws);
@@ -1791,13 +1826,18 @@ function signedAnyway(inner: Inner, y: Trying, base: string, results: readonly T
 /// call's wait of the stations for all of them (lock.ts ASKED_MS). A moved workspace's stations that refused it are
 /// asked again (`approvedHere`): put on its person's own lock, it is let in to each workspace of theirs that binds it,
 /// and nothing would tell it so, its page left waiting.
-function approvedNow(inner: Inner, approvedIn: readonly string[], chains: unknown, vaults?: unknown): Effect.Effect<void, CoreError> {
+/// `by`: the trusted device whose code was typed. A lock kept elsewhere that this try joins (`y.elsewhere`) is taken
+/// only with that device on it, and leaves the one pinned (personal-lock.ts `joined`'s `by`); any other person's lock
+/// brought is taken as before, never in place of the one this device is on.
+function approvedNow(inner: Inner, y: Trying, by: string | null, approvedIn: readonly string[], chains: unknown, vaults?: unknown): Effect.Effect<void, CoreError> {
   return Effect.gen(function* () {
     const personal = inner.adb.personal();
     const subs = new Set(approvedIn.filter(isPerson).map((p) => p.slice("person:".length)));
     for (const sub of subs) {
       const chain = arr(get(chains, sub)) as Entry[];
-      if (chain.length > 0) yield* personal.joined(sub, chain);
+      if (chain.length === 0) continue;
+      if (y.elsewhere !== sub) yield* personal.joined(sub, chain);
+      else if (by !== null) yield* personal.joined(sub, chain, new Set([by]));
     }
     const theirs = [...inner.workspaces.owned()].filter(([ws, o]) => subs.has(o) && held(inner, ws)?.head != null).map(([ws]) => ws);
     const affected = [...new Set([...approvedIn.filter((w) => !isPerson(w)), ...theirs])];
@@ -1817,6 +1857,7 @@ function endedText(ends: CoreError[]): string {
   if (codes.includes("pair_tries")) return t("core-misc.lock.pairTries");
   if (codes.includes("pair_late")) return t("core-misc.lock.pairLate");
   if (codes.includes("pair_off")) return t("core-misc.lock.pairOff");
+  if (codes.includes("pair_old_app")) return t("core-misc.personal.elsewhereOldApp");
   return t("core-misc.lock.pairGone");
 }
 
@@ -1839,7 +1880,9 @@ function ended(answer: unknown): CoreError {
 /// with this code is to have answered (`prove`'s), sooner than PAIR_PROVE_MS from now for one that answered late.
 /// `onAsking`: it said it asks its person now (`asking`), and is waited for PAIR_ASK_MS from then. `retryError`: its
 /// person did not get through its prompt, the code still good there (`retry`): why, to say.
-export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUntil = Infinity, onAsking?: () => void): Effect.Effect<{ approved: J } | { left: number; retryError?: string }, CoreError> {
+/// `later`: what this device says of itself only to one that proved it knows the code, with the confirmation
+/// (`personalBegin`'s `elsewhere`).
+export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUntil = Infinity, onAsking?: () => void, later?: J): Effect.Effect<{ approved: J } | { left: number; retryError?: string }, CoreError> {
   return Effect.gen(function* () {
     const p = pakeStart(code, pairSession(base, m.id, m.workspaces), (b) => inner.host.randomBytes(b));
     // (no answer in time is taken as its end: `ended(null)`)
@@ -1851,7 +1894,7 @@ export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUn
     if (!isObject(r) || r.t !== "pake") return yield* Effect.fail(ended(r));
     const keys = pakeKeys(p, unhex(str(r.y) ?? ""), "new");
     if (keys !== null && sameMac(keys.theirs, unhex(str(r.mac) ?? ""))) {
-      yield* m.d.send({ t: "confirm", mac: hex(keys.mine), waitAsk: true });
+      yield* m.d.send({ t: "confirm", mac: hex(keys.mine), waitAsk: true, ...(later !== undefined ? { later } : {}) });
       // (the roots of the person's own locks it said: taken only now, from a device that proved it knows the code, on
       // the connection to the device the lock names by that id)
       const roots = rootsSaid(r.roots);
@@ -1889,8 +1932,21 @@ function rootsSaid(raw: unknown): Record<string, string> | null {
   return Object.keys(roots).length > 0 ? roots : null;
 }
 
+/// Whom this device dials to join `sub`'s own lock: in a try of one kept elsewhere (`y.elsewhere`), the devices on those
+/// locks as the read that decided it told them (`y.told`, personal-lock.ts `elsewhereDevices`: whom to dial and name,
+/// never whom a lock is taken from); else those of the lock it would join (`approvers`).
+function dialledFor(inner: Inner, sub: string, y: Trying | undefined): readonly Device[] {
+  return y !== undefined && y.elsewhere === sub ? (y.told ?? []) : inner.adb.personal().approvers(sub);
+}
+
 /// `adb.personalJoin`: this device asks the devices on its person's own locks to show one code, for all of `subs`.
-export function personalBegin(inner: Inner, subs: string[]): Effect.Effect<unknown, CoreError> {
+/// `elsewhere`: on its person's own lock already, it asks to join the one their stations keep beside it (personal-lock.ts
+/// `elsewhere`), for that person alone (`subs`' first), dialling these devices, as the read that decided it told them.
+/// The code typed decides which lock is joined, and joining it leaves the one pinned here (`approvedNow`). Those devices
+/// are named by the stations alone: the hello says nothing of this one but whom it asks for, and what lets them put it on
+/// a lock (its keys, its name, its box certificates) goes only to the one whose code the person typed, with the
+/// confirmation (`tryOne`'s `later`; `serveTrusted`'s `laterOf`).
+export function personalBegin(inner: Inner, subs: string[], elsewhere?: readonly Device[]): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const personal = inner.adb.personal();
     const key = yield* personal.makeKey();
@@ -1899,19 +1955,28 @@ export function personalBegin(inner: Inner, subs: string[]): Effect.Effect<unkno
     const signer = yield* Effect.mapError(Signer.make(inner.host), (e) => CoreError.plainly("lock_key", e, t("core-misc.lock.keyNotKept", { error: asCoreError(e).message })));
     signerKnown(inner, signer.id);
     const base = (yield* inner.mesh()).deviceId();
-    const boxed = inner.host.appKeys === true ? yield* Effect.orElseSucceed(pairBoxCerts(inner, base, signer, subs, []), () => null) : null;
+    const asks = elsewhere === undefined ? subs : subs.slice(0, 1);
+    const boxed = inner.host.appKeys === true ? yield* Effect.orElseSucceed(pairBoxCerts(inner, base, signer, asks, []), () => null) : null;
     const before = tryings.get(inner);
     if (before) drop(before);
-    const y = trying(inner, subs.map(personOf));
+    const y = trying(inner, asks.map(personOf));
+    if (elsewhere !== undefined) {
+      y.elsewhere = asks[0]!;
+      y.told = elsewhere;
+    }
     // (whom it dials, by person: the page that waits names them, views/lock.ts lockView's `pair`; 2026-11-17, a new app
     // whose other devices were all lost listed none, nothing on it saying which it had asked)
-    y.approvers = new Map(subs.map((sub) => [personOf(sub), [...new Set(personal.approvers(sub).map((d) => d.id))]]));
-    const trusted = [...new Set(subs.flatMap((sub) => personal.approvers(sub).map((d) => d.id)))];
+    y.approvers = new Map(asks.map((sub) => [personOf(sub), [...new Set(dialledFor(inner, sub, y).map((d) => d.id))]]));
+    const trusted = [...new Set(asks.flatMap((sub) => dialledFor(inner, sub, y).map((d) => d.id)))];
     // (through the relays of their workspaces too, as `begin` dials: a device of theirs may be reached by those alone)
-    const wsRelays = [...inner.workspaces.owned()].filter(([, owner]) => subs.includes(owner)).flatMap(([ws]) => inner.cloudSync.workspaceRelays(ws));
+    const wsRelays = [...inner.workspaces.owned()].filter(([, owner]) => asks.includes(owner)).flatMap(([ws]) => inner.cloudSync.workspaceRelays(ws));
     const relays = [...new Set([...(inner.cloudSync.relays ?? []), ...wsRelays])];
     // (the key it signs the workspaces' locks with: a device on the person's lock puts it in those where they bound it)
-    const hello = { t: "hello", v: 1, workspaces: [], kind: "app", label: prefs.deviceName(inner.data) ?? "", sign_key: signer.id, build: ownBuild() || "0.1.0", personal: { subs, key }, ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
+    const about = { label: prefs.deviceName(inner.data) ?? "", sign_key: signer.id, personal: { subs: asks, key }, ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
+    const hello = elsewhere === undefined
+      ? { t: "hello", v: 1, workspaces: [], kind: "app", build: ownBuild() || "0.1.0", ...about }
+      : { t: "hello", v: 1, workspaces: [], kind: "app", build: ownBuild() || "0.1.0", label: "", sign_key: null, personal: { subs: asks, later: true } };
+    if (elsewhere !== undefined) y.later = about;
     y.searching = true;
     inner.runner.fork(
       Effect.gen(function* () {
@@ -1928,7 +1993,8 @@ export function personalBegin(inner: Inner, subs: string[]): Effect.Effect<unkno
 
 export const personalProve = (inner: Inner, typed: string): Effect.Effect<unknown, CoreError> => prove(inner, typed);
 export const personalCancel = (inner: Inner): void => cancel(inner);
-/// How far this device's try to join the person's own lock got (`adbShare`'s `personal.pair`).
+/// How far this device's try to join the person's own lock got (`adbShare`'s `personal.pair`). In a try of a lock kept
+/// elsewhere, the names of the devices showing a code are the stations' word alone, said so (`unverifiedText`).
 export const personalPairState = (inner: Inner, sub: string): J => {
   const y = tryings.get(inner);
   // (let in to the others on this code, not this one: nothing went wrong here, it is simply not on that device's locks)
@@ -1937,9 +2003,10 @@ export const personalPairState = (inner: Inner, sub: string): J => {
   if (at === null) return null;
   // Which of the person's devices show the code, by name: where to look. Only those that showed it for this person's
   // lock (`workspaces`: another account's signed in here may be met on the same device, whose lock it is not on).
-  const known = new Map(inner.adb.personal().approvers(sub).map((d) => [d.id, deviceText({ kind: "app", label: d.label })]));
+  const known = new Map(dialledFor(inner, sub, y).map((d) => [d.id, deviceText({ kind: "app", label: d.label })]));
   const person = personOf(sub);
-  return { ...at, showing: [...(y?.met.values() ?? [])].filter((m) => m.workspaces.includes(person)).map((m) => known.get(m.id) ?? "").filter((n) => n !== "") };
+  const showing = [...(y?.met.values() ?? [])].filter((m) => m.workspaces.includes(person)).map((m) => known.get(m.id) ?? "").filter((n) => n !== "");
+  return { ...at, showing, ...(y?.elsewhere === sub && showing.length > 0 ? { unverifiedText: t("core-misc.personal.elsewhereUnverified") } : {}) };
 };
 
 function cancel(inner: Inner): void {

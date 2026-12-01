@@ -1,3 +1,4 @@
+import "station_common"
 // Production pure-Pion `roles:rig` daemon plugin (`stillfail-station-pion run ...`),
 // built on the shared `daemon_core` transport & lifecycle core and assembling `station_store`,
 // `station_rules_bridge`, `station_jobs`, `station_vault`, and `station_rig` aligned with
@@ -251,10 +252,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       }
 
       let rig_enqueue_tell = fn(peer : String, ws : String, request : base_codec::Json) -> Unit {
-        let method = match base_codec::json_get(request, "method") {
-          Some(base_codec::Json::Str(m)) => m
-          _ => ""
-        }
+        let method = station_common::json_str_field(request, "method").unwrap_or("")
         if !station_mesh::is_rig_tell(method) {
           return
         }
@@ -479,10 +477,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           for mi in 0..<ms.length() {
             if ms[mi].workspace == ws {
               for pi in 0..<ms[mi].peers.length() {
-                let pid = match base_codec::json_get(ms[mi].peers[pi], "id") {
-                  Some(base_codec::Json::Str(s)) => s
-                  _ => ""
-                }
+                let pid = station_common::json_str_field(ms[mi].peers[pi], "id").unwrap_or("")
                 if pid.length() > 0 && pid != station_key.id {
                   rig_enqueue_tell(pid, ws, payload)
                 }

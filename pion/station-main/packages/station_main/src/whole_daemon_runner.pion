@@ -1,3 +1,4 @@
+import "station_common"
 // Wave 17C-1 (R2): Live `stillfail-runner` process spawning, Unix socket NDJSON+ACK turn execution
 // loop, runtime stdout event parsing via `parse_claude` / `parse_codex` / `parse_acp`,
 // `OwnProcessStopGuard` / `AcpTurnGuard` / `AgyStateTracker` lifecycle guards, `<message>` envelope
@@ -815,25 +816,13 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
     }
     match base_codec::json_parse(l) {
       base_codec::JsonParseResult::Ok(j) => {
-        let ready = match base_codec::json_get(j, "ready") {
-          Some(base_codec::Json::Bool(true)) => true
-          _ => false
-        }
+        let ready = station_common::json_bool_field(j, "ready").unwrap_or(false)
         if !ready {
           continue
         }
-        let id = match base_codec::json_get(j, "id") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let runner_pid = match base_codec::json_get(j, "runner") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int()
-          _ => 0
-        }
-        let pid = match base_codec::json_get(j, "pid") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int()
-          _ => 0
-        }
+        let id = station_common::json_str_field(j, "id").unwrap_or("")
+        let runner_pid = station_common::json_int_field(j, "runner").unwrap_or(0)
+        let pid = station_common::json_int_field(j, "pid").unwrap_or(0)
         let pgid = match base_codec::json_get(j, "pgid") {
           Some(base_codec::Json::Num(n, _)) => n.to_int()
           _ => pid
@@ -842,10 +831,7 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
           _ => 0L
         }
-        let program = match base_codec::json_get(j, "program") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        let program = station_common::json_str_field(j, "program").unwrap_or("")
         let args : Array[String] = []
         match base_codec::json_get(j, "args") {
           Some(base_codec::Json::Arr(a)) => {
@@ -858,18 +844,9 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
           }
           _ => ()
         }
-        let socket = match base_codec::json_get(j, "socket") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let keeps = match base_codec::json_get(j, "keeps") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
-        let pty = match base_codec::json_get(j, "pty") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
+        let socket = station_common::json_str_field(j, "socket").unwrap_or("")
+        let keeps = station_common::json_bool_field(j, "keeps").unwrap_or(false)
+        let pty = station_common::json_bool_field(j, "pty").unwrap_or(false)
         let cwd_opt = match base_codec::json_get(j, "cwd") {
           Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
           _ => None
@@ -1324,31 +1301,45 @@ pub fn prepare_runtime_prespawn_files_with(
     }
     Ok(())
   }
+  let check_resume = fn(sessions_dir : String, label : String) -> Result[Unit, String] {
+    match resume {
+      Some(r) if r.length() > 0 => {
+        if !is_safe_resume_id(r) {
+          return Err("invalid " + label + " id: " + r)
+        }
+        if !is_file_fn(nodepath::join(sep, [sessions_dir, r + ".jsonl"])) {
+          return Err("no " + label + " " + r)
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
   match kind {
+    station_drivers::RuntimeKind::Claude => {
+      if ph.length() > 0 && instructions.length() > 0 {
+        let _ = mkdir_p_fn(nodepath::join(sep, [ph, "stillfail"]))
+        let inst_path = station_drivers::claude_instructions_file_path(ph, session_key, sep)
+        if !write_atomic_0600_fn(inst_path, instructions.to_bytes()) {
+          return Err("failed to write Claude instructions file: " + inst_path)
+        }
+      }
+    }
     station_drivers::RuntimeKind::Devin => {
       if ph.length() > 0 {
         let dhome = nodepath::join(sep, [ph, "devin"])
         let sessions_dir = nodepath::join(sep, [dhome, "sessions"])
         let _ = mkdir_p_fn(nodepath::join(sep, [sessions_dir, "store"]))
-        match resume {
-          Some(r) if r.length() > 0 => {
-            if !is_safe_resume_id(r) {
-              return Err("invalid Devin session id: " + r)
-            }
-            let f = nodepath::join(sep, [sessions_dir, r + ".jsonl"])
-            if !is_file_fn(f) {
-              return Err("no Devin session " + r)
-            }
-          }
-          _ => ()
+        match check_resume(sessions_dir, "Devin session") {
+          Err(e) => return Err(e)
+          Ok(_) => ()
         }
         let cfg_path = nodepath::join(sep, [dhome, "config.json"])
         let cfg_body = "{\"read_config_from\":{\"cursor\":false,\"windsurf\":false,\"claude\":false,\"opencode\":false,\"zed\":false,\"copilot\":false,\"cloud\":false},\"auto_update\":false,\"typewriter\":false}\n"
         if !write_atomic_0600_fn(cfg_path, cfg_body.to_bytes()) {
           return Err("failed to write devin config.json")
         }
-        let plan = station_drivers::plan_devin_rules_folder(ph, session_key, instructions, skills, sep)
-        return apply_rules_plan(plan)
+        return apply_rules_plan(station_drivers::plan_devin_rules_folder(ph, session_key, instructions, skills, sep))
       }
     }
     station_drivers::RuntimeKind::Agy => {
@@ -1356,17 +1347,9 @@ pub fn prepare_runtime_prespawn_files_with(
         let sessions_dir = nodepath::join(sep, [ph, "agy", "sessions"])
         let _ = mkdir_p_fn(sessions_dir)
         let _ = mkdir_p_fn(nodepath::join(sep, [ph, "agy", ".gemini"]))
-        match resume {
-          Some(r) if r.length() > 0 => {
-            if !is_safe_resume_id(r) {
-              return Err("invalid Antigravity conversation id: " + r)
-            }
-            let f = nodepath::join(sep, [sessions_dir, r + ".jsonl"])
-            if !is_file_fn(f) {
-              return Err("no Antigravity conversation " + r)
-            }
-          }
-          _ => ()
+        match check_resume(sessions_dir, "Antigravity conversation") {
+          Err(e) => return Err(e)
+          Ok(_) => ()
         }
       }
     }
@@ -1379,8 +1362,7 @@ pub fn prepare_runtime_prespawn_files_with(
             if !station_drivers::is_valid_hermes_session_id(r) {
               return Err("invalid Hermes session id")
             }
-            let f = nodepath::join(sep, [sessions_dir, r + ".jsonl"])
-            if !is_file_fn(f) {
+            if !is_file_fn(nodepath::join(sep, [sessions_dir, r + ".jsonl"])) {
               return Err("no Hermes session " + r)
             }
           }
@@ -1393,20 +1375,11 @@ pub fn prepare_runtime_prespawn_files_with(
         let sessions_dir = nodepath::join(sep, [ph, "kiro", "sessions"])
         let _ = mkdir_p_fn(sessions_dir)
         let _ = mkdir_p_fn(nodepath::join(sep, [ph, "kiro", "data"]))
-        match resume {
-          Some(r) if r.length() > 0 => {
-            if !is_safe_resume_id(r) {
-              return Err("invalid Kiro session id: " + r)
-            }
-            let f = nodepath::join(sep, [sessions_dir, r + ".jsonl"])
-            if !is_file_fn(f) {
-              return Err("no Kiro session " + r)
-            }
-          }
-          _ => ()
+        match check_resume(sessions_dir, "Kiro session") {
+          Err(e) => return Err(e)
+          Ok(_) => ()
         }
-        let plan = station_drivers::plan_kiro_steering_folder(ph, session_key, instructions, skills, sep)
-        return apply_rules_plan(plan)
+        return apply_rules_plan(station_drivers::plan_kiro_steering_folder(ph, session_key, instructions, skills, sep))
       }
     }
     _ => ()
@@ -2391,6 +2364,7 @@ pub fn resolve_authorized_profile(
   now_ms~ : Int64 = 0L,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
+  profile_pinned~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
   let rt_str = station_drivers::runtime_kind_to_str(runtime_kind)
   let disabled_rts = station_whole::disabled_runtimes_from_json(cfg_raw)
@@ -2415,14 +2389,8 @@ pub fn resolve_authorized_profile(
           _ => ""
         }
         if pid == req_id && pid.length() > 0 {
-          let mut enabled = match base_codec::json_get(p, "enabled") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => true
-          }
-          let machine = match base_codec::json_get(p, "machine") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => false
-          }
+          let mut enabled = station_common::json_bool_field(p, "enabled").unwrap_or(true)
+          let machine = station_common::json_bool_field(p, "machine").unwrap_or(false)
           // 1:1 with `whole_api.pion:458` & `config.ts:239`: `share.borrowed` + `share.workspaces` + `share.id`/`host`/`paused`/`hostOff`.
           let mut borrowed = false
           let mut share_id : Option[String] = None
@@ -2430,75 +2398,25 @@ pub fn resolve_authorized_profile(
           let share_ws : Array[String] = []
           match base_codec::json_get(p, "share") {
             Some(sh) => {
-              match base_codec::json_get(sh, "borrowed") {
-                Some(base_codec::Json::Bool(b)) => borrowed = b
-                _ => ()
-              }
-              match base_codec::json_get(sh, "id") {
-                Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_id = Some(s.trim()) }
-                _ => ()
-              }
-              match base_codec::json_get(sh, "host") {
-                Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_host = Some(s.trim()) }
-                _ => ()
-              }
-              match base_codec::json_get(sh, "paused") {
-                Some(base_codec::Json::Bool(true)) => enabled = false
-                _ => ()
-              }
-              match base_codec::json_get(sh, "hostOff") {
-                Some(base_codec::Json::Bool(true)) => enabled = false
-                _ => ()
-              }
-              match base_codec::json_get(sh, "workspaces") {
-                Some(base_codec::Json::Arr(ws_arr)) => {
-                  for wi in 0..<ws_arr.length() {
-                    match ws_arr[wi] {
-                      base_codec::Json::Str(w) => if w.length() > 0 { share_ws.push(w) }
-                      _ => ()
-                    }
-                  }
-                }
-                _ => ()
-              }
+              borrowed = station_common::json_bool_field(sh, "borrowed").unwrap_or(false)
+              match station_common::json_str_field(sh, "id") { Some(s) if s.trim().length() > 0 => share_id = Some(s.trim()), _ => () }
+              match station_common::json_str_field(sh, "host") { Some(s) if s.trim().length() > 0 => share_host = Some(s.trim()), _ => () }
+              if station_common::json_bool_field(sh, "paused").unwrap_or(false) || station_common::json_bool_field(sh, "hostOff").unwrap_or(false) { enabled = false }
+              let ws_items = station_common::json_str_list(sh, "workspaces")
+              for wi in 0..<ws_items.length() { share_ws.push(ws_items[wi]) }
             }
             None => ()
           }
           if !enabled {
             return Err("profile is disabled: " + pid)
           }
-          let withheld : Array[String] = []
-          match base_codec::json_get(p, "withheld") {
-            Some(base_codec::Json::Arr(wh_arr)) => {
-              for wi in 0..<wh_arr.length() {
-                match wh_arr[wi] {
-                  base_codec::Json::Str(w) => if w.length() > 0 { withheld.push(w) }
-                  _ => ()
-                }
-              }
-            }
-            _ => ()
+          let withheld = station_common::json_str_list(p, "withheld")
+          let prof_rt : Option[station_drivers::RuntimeKind] = match station_common::json_str_field(p, "runtime") {
+            Some(rs) => station_drivers::runtime_kind_from_str(rs)
+            None => None
           }
-          let prof_rt : Option[station_drivers::RuntimeKind] = match base_codec::json_get(p, "runtime") {
-            Some(base_codec::Json::Str(rs)) => station_drivers::runtime_kind_from_str(rs)
-            _ => None
-          }
-          let explicit_runtimes : Array[String] = []
-          match base_codec::json_get(p, "runtimes") {
-            Some(base_codec::Json::Arr(rarr)) => {
-              for ri in 0..<rarr.length() {
-                match rarr[ri] {
-                  base_codec::Json::Str(rs) => if rs.length() > 0 { explicit_runtimes.push(rs) }
-                  _ => ()
-                }
-              }
-            }
-            _ => ()
-          }
-          let home_raw = match base_codec::json_get(p, "home") {
-            Some(base_codec::Json::Str(s)) => s.trim()
-            _ => ""
-          }
+          let explicit_runtimes = station_common::json_str_list(p, "runtimes")
+          let home_raw = station_common::json_str_field(p, "home").unwrap_or("").trim()
           // P0-2 (Abstraction 1):
           // - Relative `home_raw` (e.g. `"homes/<id>"` in real `config.json`) resolves under `data_dir`
           //   (`station/src/sessions/config.ts:109,129` `under(dataDir, p.home)`).
@@ -2517,122 +2435,42 @@ pub fn resolve_authorized_profile(
           } else {
             fallback_home
           }
-          let model = match base_codec::json_get(p, "model") {
-            Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-            _ => None
-          }
-          let models : Array[String] = []
-          match base_codec::json_get(p, "models") {
-            Some(base_codec::Json::Arr(marr)) => {
-              for mi in 0..<marr.length() {
-                match marr[mi] {
-                  base_codec::Json::Str(ms) => if ms.length() > 0 { models.push(ms) }
-                  _ => ()
-                }
-              }
-            }
-            _ => ()
-          }
-          let fast = match base_codec::json_get(p, "fast") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => false
-          }
+          let prof_model = match station_common::json_str_field(p, "model") { Some(s) if s.length() > 0 => Some(s), _ => None }
+          let fast = station_common::json_bool_field(p, "fast").unwrap_or(false)
           let max_conc : Option[Int] = match base_codec::json_get(p, "maxConcurrentSessions") {
-            Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { Some(n.to_int()) } else { None }
+            Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => Some(n.to_int())
             _ => None
           }
-          let direct_quota = match base_codec::json_get(p, "directQuota") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => false
-          }
+          let direct_quota = station_common::json_bool_field(p, "directQuota").unwrap_or(false)
           let priority : Option[Int] = match base_codec::json_get(p, "priority") {
-            Some(base_codec::Json::Num(n, _)) => {
-              let v = n.to_int()
-              if v.to_double() == n && v >= 0 { Some(v) } else { None }
-            }
+            Some(base_codec::Json::Num(n, _)) if n.to_int().to_double() == n && n.to_int() >= 0 => Some(n.to_int())
             _ => None
           }
-          // Full `access` object parsing (`kind`, `key`, `provider`, `endpoint`, `protocol`, `service`, `login`).
-          let mut access_kind = station_drivers::AccessKind::Env
-          let mut access_key = ""
-          let mut access_provider : Option[String] = None
-          let mut access_endpoint : Option[String] = None
-          let mut access_protocol : Option[String] = None
-          let mut access_service : Option[String] = None
-          let mut access_login = false
-          match base_codec::json_get(p, "access") {
-            Some(acc) => {
-              match base_codec::json_get(acc, "kind") {
-                Some(base_codec::Json::Str(ks)) => access_kind = station_drivers::access_kind_from_str(ks)
-                _ => ()
-              }
-              match base_codec::json_get(acc, "key") {
-                Some(base_codec::Json::Str(s)) => access_key = s
-                _ => ()
-              }
-              match base_codec::json_get(acc, "provider") {
-                Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_provider = Some(s) }
-                _ => ()
-              }
-              match base_codec::json_get(acc, "endpoint") {
-                Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_endpoint = Some(s) }
-                _ => ()
-              }
-              match base_codec::json_get(acc, "protocol") {
-                Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_protocol = Some(s) }
-                _ => ()
-              }
-              match base_codec::json_get(acc, "service") {
-                Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_service = Some(s) }
-                _ => ()
-              }
-              match base_codec::json_get(acc, "login") {
-                Some(base_codec::Json::Bool(b)) => access_login = b
-                _ => ()
-              }
-            }
-            None => ()
-          }
+          let with_acc = station_whole::apply_profile_access_json(p, station_drivers::Profile::default(pid, prof_rt, home))
           let env_pairs : Array[(String, String)] = []
           match base_codec::json_get(p, "env") {
             Some(base_codec::Json::Obj(entries)) => {
               for ei in 0..<entries.length() {
-                let (ek, ev) = entries[ei]
-                match ev {
-                  base_codec::Json::Str(vs) => env_pairs.push((ek, vs))
-                  _ => ()
-                }
+                match entries[ei] { (ek, base_codec::Json::Str(vs)) => env_pairs.push((ek, vs)), _ => () }
               }
             }
             _ => ()
           }
-          // A subscription keeps of the default and models it names only those its tier's check lists, so a session
-          // started without a model does not fall back to one the tier does not run (`hubConfig` 1:1).
-          let tier = station_sessions::tier_named_models(
-            station_drivers::access_kind_to_str(access_kind) == "subscription",
-            models,
-            model,
+          let resolved = station_sessions::resolve_profile_models(
+            station_drivers::access_kind_to_str(with_acc.access_kind) == "subscription",
+            p,
+            prof_model,
             match discovered_models.get(pid) { Some(xs) => xs, None => [] },
             match allowed_models.get(pid) { Some(xs) => xs, None => [] },
           )
-          let base_p = station_drivers::Profile::default(pid, prof_rt, home)
           let prof = station_drivers::Profile::{
-            ..base_p,
-            id: pid,
-            runtime: prof_rt,
-            home: home,
+            ..with_acc,
             enabled: enabled,
             machine: machine,
             fast: fast,
-            model: tier.model,
-            models: tier.named,
-            access_kind: access_kind,
-            access_key: access_key,
-            access_provider: access_provider,
-            access_endpoint: access_endpoint,
-            access_protocol: access_protocol,
-            access_service: access_service,
-            access_login: access_login,
+            model: resolved.model,
+            models: resolved.models,
+            disabled_models: resolved.disabled_models,
             env: env_pairs,
             borrowed: borrowed,
             share_id: share_id,
@@ -2668,6 +2506,26 @@ pub fn resolve_authorized_profile(
           let home_opt = if home_ws.length() > 0 { Some(home_ws) } else { None }
           if !station_drivers::allowed_in(prof, ws_opt, home_opt) {
             return Err("profile " + pid + " is not allowed in workspace " + session_ws)
+          }
+          if station_drivers::profile_refuses_model_for(prof, rt_str, model) {
+            if !profile_pinned {
+              match station_whole::pick_profile_id_from_config(
+                cfg_raw, "", rt_str, disabled_rts, ws_opt, home_opt, model,
+                data_dir, sep, now_ms, discovered_models=discovered_models, allowed_models=allowed_models,
+              ) {
+                Ok(picked_id) if picked_id.length() > 0 && picked_id != "default" && picked_id != pid =>
+                return resolve_authorized_profile(
+                  cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep,
+                  model=model, now_ms=now_ms, discovered_models=discovered_models,
+                  allowed_models=allowed_models, profile_pinned=true,
+                )
+                _ => ()
+              }
+            }
+            return Err(match model {
+              Some(m) if m.length() > 0 => "profile " + pid + " has disabled model " + m
+              _ => "profile " + pid + " has all models disabled"
+            })
           }
           return Ok(prof)
         }
@@ -2749,6 +2607,7 @@ pub fn resolve_session_launch_policy(
   verified_legacy_ws~ : Option[String] = None,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
+  profile_pinned~ : Bool = false,
 ) -> Result[SessionLaunchPolicy, String] {
   let sess_ws = match row.ws {
     Some(w) => if w.length() > 0 { w } else { home_ws }
@@ -2765,6 +2624,7 @@ pub fn resolve_session_launch_policy(
     model=row.model,
     discovered_models=discovered_models,
     allowed_models=allowed_models,
+    profile_pinned=profile_pinned,
   ) {
     Ok(p) => p
     Err(e) => return Err(e)
@@ -2867,10 +2727,7 @@ fn format_enveloped_message_body(
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(att_arr)) => {
         for ai in 0..<att_arr.length() {
           let a = att_arr[ai]
-          let apath = match base_codec::json_get(a, "path") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
+          let apath = station_common::json_str_field(a, "path").unwrap_or("")
           if apath.length() == 0 || seen_att_paths.contains(apath) {
             continue
           }

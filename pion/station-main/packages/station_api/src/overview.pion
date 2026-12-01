@@ -262,9 +262,12 @@ pub struct ProfileOverviewInput {
   pub label : String
   pub status : String
   pub models : Array[String]
+  pub named : Array[String]
+  pub disabled_models : Array[String]
   pub api_key : Option[String]
   pub refresh_token : Option[String]
   pub quota : Option[base_codec::Json]
+  pub check : Option[base_codec::Json]
   pub login : Option[base_codec::Json]
   pub runtimes : Array[String]
   pub access_kind : String
@@ -325,18 +328,6 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
   let mut i = 0
   while i < profiles.length() {
     let p = profiles[i]
-    let models_json : Array[base_codec::Json] = []
-    let mut mi = 0
-    while mi < p.models.length() {
-      models_json.push(base_codec::json_str(p.models[mi]))
-      mi = mi + 1
-    }
-    let runtimes_json : Array[base_codec::Json] = []
-    let mut ri = 0
-    while ri < p.runtimes.length() {
-      runtimes_json.push(base_codec::json_str(p.runtimes[ri]))
-      ri = ri + 1
-    }
     let has_key = match p.api_key {
       Some(k) => k.length() > 0
       None => false
@@ -368,14 +359,14 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
       ("label", base_codec::json_str(display_name)),
       ("runtime", if p.runtime.length() > 0 { base_codec::json_str(p.runtime) } else { base_codec::json_null() }),
       ("service", base_codec::json_null()),
-      ("runtimes", base_codec::json_arr(runtimes_json)),
+      ("runtimes", station_common::json_str_arr(p.runtimes)),
       ("access", access_obj),
       ("home", base_codec::json_str(p.home)),
       ("homeExists", base_codec::json_bool(true)),
       ("model", match p.model { Some(m) if m.length() > 0 => base_codec::json_str(m), _ => base_codec::json_null() }),
       ("status", base_codec::json_str(p.status)),
-      ("models", base_codec::json_arr(models_json)),
-      ("named", base_codec::json_arr([])),
+      ("models", station_common::json_str_arr(p.models)),
+      ("named", station_common::json_str_arr(p.named)),
       ("env", base_codec::json_arr([])),
       ("usedBy", base_codec::json_arr([])),
       ("machine", base_codec::json_bool(p.machine)),
@@ -384,12 +375,19 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
       ("loginCommand", base_codec::json_str(p.login_command)),
       ("hasKey", base_codec::json_bool(has_key)),
     ]
+    if p.disabled_models.length() > 0 {
+      fields.push(("disabledModels", station_common::json_str_arr(p.disabled_models)))
+    }
     if has_key {
       fields.push(("keyHint", base_codec::json_str(masked_key)))
     }
     match p.quota {
       Some(q) => fields.push(("quota", q))
       None => fields.push(("quota", base_codec::json_null()))
+    }
+    match p.check {
+      Some(c) => fields.push(("check", c))
+      None => fields.push(("check", base_codec::json_null()))
     }
     match p.login {
       Some(l) => fields.push(("login", redact_login_job_json(l, manages, lang=lang)))
@@ -805,6 +803,7 @@ pub fn build_overview_in_round(
     ("modelSpeeds", base_codec::json_bool(true)),
     ("claudeTui", base_codec::json_bool(true)),
     ("claudeTokenSignIn", base_codec::json_bool(true)),
+    ("profileDisabledModels", base_codec::json_bool(true)),
     ("continueFailed", base_codec::json_bool(true)),
     ("counts", counts_json),
     ("archiving", archiving_json),

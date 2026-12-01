@@ -28,6 +28,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     // (not `apiProviders`, the providers a key can be added for: the core's own forms read it, no client; a third of
     // each station the `stations` list sent, 2026-11-08)
     ["claudeTokenSignIn", opt("bool"), { doc: "A Claude subscription can be signed in with a token pasted from `claude setup-token`. Absent from a station older\nthan it: not offered." }],
+    ["profileDisabledModels", opt("bool"), { doc: "A profile can enable or disable individual models (`profile.put` `disabledModels`). Absent from a station older\nthan it: checkboxes stay read-only with an update note." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them)." }],
     ["processesText", "String", { doc: "Its agents' processes, in a line." }],
     ["agentEnv", vec("EnvVar"), { default: true, doc: "The variables everything it starts for its agents runs with, by name, a secret's value\nmasked (none from a station older than them, which then does not offer them)." }],
@@ -58,6 +59,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
+    ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "As Overview's." }],
     ["processesText", "String", { doc: "Its agents' processes, in a line." }],
     ["agentEnv", vec("EnvVar"), { default: true, doc: "As Overview's." }],

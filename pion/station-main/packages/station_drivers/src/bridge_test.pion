@@ -379,4 +379,10 @@ test "bridge: dsh/pi contextWindow & maxTokens and non-session open errors" {
   b2b_eq_bool(is_non_session_open_error("Cursor's SDK did not open the agent in time"), true, "open timeout is non-session")
   b2b_eq_bool(is_non_session_open_error("no Cursor session old-123"), false, "missing session is session error")
   b2b_eq_bool(is_non_session_open_error("other: resumed on deepseek-official/v3, not stillfail/claude"), false, "model mismatch is session error")
+
+  let cl_posix = claude_instructions_file_path("/data/homes/cl", "chat:c-1", "/")
+  let cl_win = claude_instructions_file_path("C:\\data\\homes\\cl", "chat:c-1", "\\")
+  b2b_true(str_starts_with(cl_posix, "/data/homes/cl/stillfail/") && str_ends_with(cl_posix, ".md"), "claude instructions path posix")
+  b2b_true(str_starts_with(cl_win, "C:\\data\\homes\\cl\\stillfail\\") && str_ends_with(cl_win, ".md"), "claude instructions path win")
+  b2b_eq_str(cl_posix, claude_instructions_file_path("/data/homes/cl", "chat:c-1", "/"), "claude instructions path deterministic")
 }

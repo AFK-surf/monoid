@@ -83,6 +83,7 @@ export const CopiesLive = Layer.effectDiscard(
     // A station retired from a workspace, its chats going on another of it; or another's taken here (retire.ts).
     const retire: Retire = new Retire({
       data,
+      store,
       readers: readerConfig,
       here: () => key.id,
       home: () => cloud.home(),

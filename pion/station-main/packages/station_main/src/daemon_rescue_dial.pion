@@ -70,10 +70,7 @@ pub fn extract_direct_remote_id(v : base_codec::Json) -> String {
       match base_codec::json_get(v, "id") {
         Some(base_codec::Json::Str(s)) => s
         _ => {
-          match base_codec::json_get(v, "remote") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
+          station_common::json_str_field(v, "remote").unwrap_or("")
         }
       }
     }

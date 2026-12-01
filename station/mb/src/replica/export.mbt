@@ -942,8 +942,52 @@ async fn Exporter::pass_in(self : Exporter, told : JValue, home : String) -> JVa
     }
   }
   let files_said : Array[(String, Array[String])] = []
+  let files_said_roots : Map[String, Array[String]] = Map([])
+  let thread_roots : Map[Double, Array[String]] = Map([])
+  let roots_of_thread = (thread : Double) => {
+    match thread_roots.get(thread) {
+      Some(rs) => rs
+      None => {
+        let out_roots : Array[String] = []
+        let s_rows = self.db.all("SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?", [Json::number(thread)]) catch { _ => [] }
+        for sr in s_rows {
+          let sws = field_text(sr, "workspace")
+          if sws != "" {
+            let r = match self.files.session_room_of_path(self.data_dir, sws) {
+              Some(room) => room
+              None => self.files.resolve(sws)
+            }
+            if !out_roots.contains(r) {
+              out_roots.push(r)
+            }
+          }
+        }
+        thread_roots[thread] = out_roots
+        out_roots
+      }
+    }
+  }
   let attached = (ws : String, row : JValue) => {
-    for path in attached_paths(row) {
+    let paths = attached_paths(row)
+    if paths.length() == 0 {
+      return
+    }
+    let troots = roots_of_thread(num(get(row, "thread")))
+    for path in paths {
+      let rkey = "\{ws}\u{0}\{path}"
+      let existing = match files_said_roots.get(rkey) {
+        Some(xs) => xs
+        None => {
+          let xs : Array[String] = []
+          files_said_roots[rkey] = xs
+          xs
+        }
+      }
+      for r in troots {
+        if !existing.contains(r) {
+          existing.push(r)
+        }
+      }
       match files_said.search_by(e => e.0 == ws) {
         Some(i) => if !files_said[i].1.contains(path) { files_said[i].1.push(path) }
         None => files_said.push((ws, [path]))
@@ -1318,6 +1362,10 @@ async fn Exporter::pass_in(self : Exporter, told : JValue, home : String) -> JVa
       if self.state.all("SELECT 1 FROM sent WHERE ws = ? AND path = ?", [s(ws), s(path)]).length() > 0 {
         continue
       }
+      let allowed_roots = files_said_roots.get("\{ws}\u{0}\{path}").unwrap_or([])
+      if !self.files.export_attachment_allowed(self.data_dir, path, allowed_roots) {
+        continue
+      }
       guard self.hashed(path) is Some((hash, size)) else { continue }
       ignore(self.state.run("INSERT OR IGNORE INTO sent (ws, path) VALUES (?, ?)", [s(ws), s(path)]))
       say(ws, Obj([("file", str(hash)), ("size", Num(size)), ("path", str(path))]))
@@ -1437,7 +1485,7 @@ fn Exporter::session_ws(self : Exporter, table : String, row : JValue, ws_of : (
 ///|
 /// The hash and size of the file at `path`, read once while it is as it was; none where it is not there.
 fn Exporter::hashed(self : Exporter, path : String) -> (String, Double)? raise {
-  guard self.files.kind(path) is Some("file") else { return None }
+  guard self.files.lstat(path) is Some(("file", _, _, _)) else { return None }
   guard self.files.meta(path) is Some((size, mtime)) else { return None }
   match self.state.all("SELECT size, mtime, hash FROM files WHERE path = ?", [s(path)]) {
     [k, ..] if field_num(k, "size") == size && field_num(k, "mtime") == mtime => return Some((field_text(k, "hash"), size))

@@ -68,7 +68,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     Err(e) => return Err("failed to open ReplicaOsRuntime: " + e)
   }
   let devices = station_whole::DevicesOsRuntime::new()
-  let logins = station_whole::LoginsOsRuntime::new(None)
+  let logins = station_whole::LoginsOsRuntime::new(None, data_dir=ctx.data)
   let hold_hub = station_browser::AgentHoldHubPort::{
     people_views: fn(_sid : String) -> Array[station_browser::ScreenWatcherView] { [] },
     has_taken_view: fn(_sid : String) -> Bool { false },
@@ -570,10 +570,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let mcp_pending = station_whole::McpPendingTable::new()
   let remote_outbox = station_whole::RemoteTaskOutbox::new(ctx.data, core.agents.jobs.fs)
   let mcp_defer_capture = station_whole::DeferredMcpCapture::new()
+  let local_previews = LocalPreviewState::new()
   let mcp_srv = station_http::HttpServer::with_defaults(ctx.mux_door)
   mcp_srv.set_conn_closed_hook(
     Some(fn(cid : Int) -> Unit {
       on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid)
+      local_preview_on_conn_closed(ctx, local_previews, cid)
       match self.state_opt {
         Some(st) => st.sessions_host.on_mcp_conn_closed(cid)
         None => ()
@@ -686,6 +688,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     replica_before_store_ok: false,
     mcp_srv: mcp_srv,
     mcp_cb: mcp_cb,
+    local_previews: local_previews,
     mcp_pending: mcp_pending,
     remote_outbox: remote_outbox,
     serve: station_mesh::ServeEndpoint::new(),
@@ -699,7 +702,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     next_grants_retry_ms: 0L,
     prev_rig_owners: snapshot_rig_owners(ctx.cloud, (host_shim::wall_ms() / 1000L).to_double()),
     drive_rpc_puts: Map::new(),
-    rig_put_streams: Map::new(),
     updates_restore: UpdatesRestoreRuntime::new(),
     secret_runs: secret_runs,
     peer_inbound: PeerInboundState::new(),

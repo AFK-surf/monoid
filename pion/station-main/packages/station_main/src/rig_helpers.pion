@@ -6,6 +6,7 @@ import "form"
 import "lock"
 import "nodepath"
 import "station_cloud"
+import "station_common"
 import "station_jobs"
 import "station_mesh"
 import "station_ops"
@@ -36,23 +37,6 @@ pub fn parse_rig_run_args(
   }
 }
 
-/// Launcher-parity `is_rig` check on raw `cloud.json` text (`station/native/launcher/src/data.rs:202`):
-/// returns `true` iff top-level JSON is an object with an object `rig` field AND NO `removed_at` key
-/// (even `"removed_at": null` MUST return `false` to match the Rust launcher).
-fn is_hex32_lower(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let b = s.code_unit_at(i) & 0xFF
-    let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
 fn rig_self_valid_json(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Obj(_) => {
@@ -61,7 +45,7 @@ fn rig_self_valid_json(v : base_codec::Json) -> Bool {
         _ => false
       }
       let person_ok = match base_codec::json_get(v, "person") {
-        Some(base_codec::Json::Str(s)) => is_hex32_lower(s)
+        Some(base_codec::Json::Str(s)) => station_common::is_lower_hex_len(s, 64)
         _ => false
       }
       owner_ok && person_ok
@@ -225,24 +209,18 @@ pub fn build_loopback_place(cloud : station_cloud::CloudStore) -> Option[station
 }
 
 fn json_str_field(v : base_codec::Json, key : String, fallback : String = "") -> String {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => fallback
-  }
+  station_common::json_str_field(v, key).unwrap_or(fallback)
 }
 
 fn json_opt_str_field(v : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+  match station_common::json_str_field(v, key) {
+    Some(s) if s.length() > 0 => Some(s)
     _ => None
   }
 }
 
 fn json_bool_field(v : base_codec::Json, key : String, fallback : Bool = false) -> Bool {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => fallback
-  }
+  station_common::json_bool_field(v, key).unwrap_or(fallback)
 }
 
 fn json_int_field(v : base_codec::Json, key : String, fallback : Int = 0) -> Int {
@@ -822,37 +800,6 @@ pub fn default_rig_dispatch_hooks() -> RigDispatchHooks {
     close_ro_hook: None,
     unlink_under_hook: None,
   }
-}
-
-fn is_hex40(s : String) -> Bool {
-  if s.length() != 40 {
-    return false
-  }
-  for i in 0..<40 {
-    let b = s.code_unit_at(i) & 0xFF
-    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) {
-      return false
-    }
-  }
-  true
-}
-
-fn slice_bytes_helper(b : Bytes, start : Int, end : Int) -> Bytes {
-  let s = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
-  let e = if end < s { s } else if end > b.length() { b.length() } else { end }
-  let out = Bytes::new(e - s)
-  for i in 0..<(e - s) {
-    out[i] = b[s + i]
-  }
-  out
-}
-
-fn bytes_to_str_helper(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
 }
 
 /// Safe read under `root`/`rel`: uses FD-level `O_NOFOLLOW` hook in production, or `remote.fs` in pure tests.
@@ -1888,7 +1835,7 @@ pub fn dispatch_rig_peer_rpc_ext(
               base_codec::Json::Str(s) => s
               _ => return Err("invalid blob hash")
             }
-            if !is_hex40(hash) {
+            if !station_common::is_lower_hex_len(hash, 40) {
               return Err("invalid blob hash: " + hash)
             }
             let size = match tuple[1] {
@@ -1903,7 +1850,7 @@ pub fn dispatch_rig_peer_rpc_ext(
               base_codec::Json::Num(d, _) => d.to_int()
               _ => return Err("invalid blob length")
             }
-            let piece = slice_bytes_helper(raw_data, at, at + plen)
+            let piece = station_common::bytes_slice(raw_data, at, at + plen)
             at = at + plen
             let done_path = nodepath::join(remote.fs.sep, [blobs_dir, hash])
             if (remote.fs.lstat)(done_path) is Some(_) {
@@ -2078,7 +2025,7 @@ pub fn dispatch_rig_peer_rpc_ext(
                     base_codec::Json::Str(s) => s
                     _ => station_jobs::DIRSYNC_FILE_MODE
                   }
-                  if !is_hex40(hash) {
+                  if !station_common::is_lower_hex_len(hash, 40) {
                     return Err("invalid blob hash in plan")
                   }
                   match station_jobs::safe_transfer_path(remote.fs, mirror_dir, rel, false) {
