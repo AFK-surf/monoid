@@ -38,10 +38,7 @@ fn json_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
 }
 
 fn is_json_null(v : base_codec::Json) -> Bool {
-  match v {
-    base_codec::Json::Null => true
-    _ => false
-  }
+  v is base_codec::Json::Null
 }
 
 fn is_json_true_val(v : base_codec::Json) -> Bool {
@@ -52,24 +49,15 @@ fn is_json_true_val(v : base_codec::Json) -> Bool {
 }
 
 fn is_json_false_val(v : base_codec::Json) -> Bool {
-  match v {
-    base_codec::Json::Bool(false) => true
-    _ => false
-  }
+  v is base_codec::Json::Bool(false)
 }
 
 fn is_opt_json_true(v : Option[base_codec::Json]) -> Bool {
-  match v {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  v is Some(base_codec::Json::Bool(true))
 }
 
 fn is_opt_json_false(v : Option[base_codec::Json]) -> Bool {
-  match v {
-    Some(base_codec::Json::Bool(false)) => true
-    _ => false
-  }
+  v is Some(base_codec::Json::Bool(false))
 }
 
 fn is_opt_null_or_none(v : Option[base_codec::Json]) -> Bool {
@@ -177,6 +165,12 @@ pub fn auth_tried_json(a : Actor) -> base_codec::Json {
     items.push(sessions_core::jstr(a.auth_tried[i]))
   }
   base_codec::json_arr(items)
+}
+
+pub fn clear_auth_retry(a : Actor) -> Unit {
+  a.auth_tried = []
+  a.auth_forced = []
+  a.auth_retries = 0
 }
 
 // ── Agent process state & RPCs ──
@@ -461,7 +455,10 @@ pub fn ActorsGen::open_over_k(
                       return
                     }
                   }
-                  if a.auth_tried.length() >= AUTH_TRIED_MOST {
+                  if a.auth_tried.length() >= AUTH_TRIED_MOST ||
+                  a.auth_retries >= AUTH_TRIED_MOST * 2 ||
+                  array_contains_str(a.auth_forced, id) {
+                    clear_auth_retry(a)
                     sk(effect::Exit::Failed(e))
                     return
                   }
@@ -491,25 +488,22 @@ pub fn ActorsGen::open_over_k(
                                   let retry = !is_json_false_val(can_v)
                                   if !already {
                                     a.auth_tried.push(id)
+                                  } else if !array_contains_str(a.auth_forced, id) {
+                                    a.auth_forced.push(id)
                                   }
                                   if !retry {
-                                    a.auth_tried = []
+                                    clear_auth_retry(a)
                                     sk(effect::Exit::Failed(e))
                                     return
                                   }
+                                  a.auth_retries = a.auth_retries + 1
                                   self.log(
                                     a,
                                     "info",
                                     "its login is over where it was to open; going on on another profile",
                                     [
                                       ("profile", sessions_core::jstr(id)),
-                                      (
-                                        "error",
-                                        match sessions_core::jget(j, "message") {
-                                          Some(m) => m
-                                          None => sessions_core::jstr("")
-                                        },
-                                      ),
+                                      ("error", err_msg),
                                     ],
                                   )
                                   sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))

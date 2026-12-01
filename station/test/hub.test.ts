@@ -5541,6 +5541,11 @@ test("an Antigravity session falls back to Google Vertex AI only once its subscr
 
     // Refilled: back on the next turn, without waiting for `cheapToLeave`.
     r.hub.accounts.resetAllowance("ag");
+    assert.equal(
+      r.hub.accounts.canAuthRetry(key, "vx", ["vx"]),
+      true,
+      "billed-per-use second auth failure still allows reopen back to refilled subscription",
+    );
     assert.equal(r.hub.accounts.runOn(key).id, "ag");
     assert.equal(r.session(key).profile, "ag");
 

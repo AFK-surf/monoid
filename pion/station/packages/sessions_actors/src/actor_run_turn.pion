@@ -2258,7 +2258,7 @@ pub fn ActorsGen::start_turn_k(
           }
           check_arch(fn() -> Unit {
             if kind != "auth_retry" {
-              a.auth_tried = []
+              clear_auth_retry(a)
             }
             if kind != "model_retry" {
               a.model_unsupported_tried = []
@@ -4792,7 +4792,7 @@ fn ActorsGen::on_turn_ended_body_k(
   a.stop_requested = false
   let refused = init_kind == "failed" && reason == "auth" && !stop_requested && turn_undeclared
   if !refused {
-    a.auth_tried = []
+    clear_auth_retry(a)
   }
   let model_unsupported_init = init_kind == "failed" && reason == "model_unsupported" && !stop_requested && turn_undeclared
   if !model_unsupported_init {
@@ -5520,6 +5520,14 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
         _ => None
       }
       let tried_before = auth_tried_json(a)
+      let already_tried = match refused_on {
+        Some(p) => array_contains_str(a.auth_tried, p)
+        None => false
+      }
+      let already_forced = match refused_on {
+        Some(p) => array_contains_str(a.auth_forced, p)
+        None => false
+      }
       let after_recheck = fn(ex_rc : effect::Exit[Unit]) -> Unit {
         match ex_rc {
           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -5569,7 +5577,7 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                   after_agy_cleanup(effect::Exit::Succeeded(()))
                 }
               }
-              if refused && a.auth_tried.length() < AUTH_TRIED_MOST {
+              if refused && a.auth_tried.length() < AUTH_TRIED_MOST && a.auth_retries < AUTH_TRIED_MOST * 2 {
                 match turn {
                   Some(t) => {
                     if (!t.passive || lent_expired) &&
@@ -5589,18 +5597,13 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                 effect::Exit::Succeeded(_) => {
                                   let with_allow = fn(allow_retry : Bool) -> Unit {
                                     if !allow_retry {
-                                      a.auth_tried = []
+                                      clear_auth_retry(a)
                                       self.notify_store_k(a, fn(ex_ns : effect::Exit[Unit]) -> Unit {
                                         match ex_ns {
                                           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                           effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                           effect::Exit::Succeeded(_) => {
-                                            self.log(
-                                              a,
-                                              "info",
-                                              "authentication failed; profile unusable and no healthy fallback, waiting for user",
-                                              [("runtime", sessions_core::jstr(a.runtime))],
-                                            )
+                                            self.log(a, "info", "authentication failed; profile unusable and no healthy fallback, waiting for user", [("runtime", sessions_core::jstr(a.runtime))])
                                             after_auth_retry()
                                           }
                                         }
@@ -5612,63 +5615,33 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                           effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                           effect::Exit::Succeeded(_) => {
                                             a.nudges = 0
-                                            self.log(
-                                              a,
-                                              "info",
-                                              "authentication failed; reopening and continuing",
-                                              [
-                                                ("runtime", sessions_core::jstr(a.runtime)),
-                                                ("tried", auth_tried_json(a)),
-                                              ],
-                                            )
-                                            self.words_k(a, "GO_ON_AFTER_AUTH", [], fn(
-                                              ex_w : effect::Exit[String],
-                                            ) -> Unit {
+                                            a.auth_retries = a.auth_retries + 1
+                                            self.log(a, "info", "authentication failed; reopening and continuing", [("runtime", sessions_core::jstr(a.runtime)), ("tried", auth_tried_json(a))])
+                                            self.words_k(a, "GO_ON_AFTER_AUTH", [], fn(ex_w : effect::Exit[String]) -> Unit {
                                               match ex_w {
                                                 effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                                 effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                                 effect::Exit::Succeeded(words) => {
                                                   if self.gen.counters.max_concurrent_turns > 0 &&
                                                   self.active_turn_slots() > self.gen.counters.max_concurrent_turns {
-                                                    a.queued_retry = Some(QueuedRetry::{
-                                                      kind: "auth_retry",
-                                                      text: words,
-                                                      by: t.by,
-                                                      codex_retried: t.codex_retried,
-                                                      passive: false,
-                                                      fresh: false,
-                                                    })
+                                                    a.queued_retry = Some(QueuedRetry::{ kind: "auth_retry", text: words, by: t.by, codex_retried: t.codex_retried, passive: false, fresh: false })
                                                     self.enqueue_turn_wait(a)
                                                     finish(effect::Exit::Succeeded(()))
                                                     return
                                                   }
-                                                  self.start_turn_k(
-                                                    a,
-                                                    "auth_retry",
-                                                    words,
-                                                    t.by,
-                                                    None,
-                                                    false,
-                                                    0,
-                                                    false,
-                                                    fn(ex_st : effect::Exit[Unit]) -> Unit {
-                                                      match ex_st {
-                                                        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                                        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                                        effect::Exit::Succeeded(_) => {
-                                                          match a.turn {
-                                                            Some(nt) => {
-                                                              if t.codex_retried {
-                                                                nt.codex_retried = true
-                                                              }
-                                                            }
-                                                            None => ()
-                                                          }
-                                                          self.drain_steered_after_retry_k(a, finish)
+                                                  self.start_turn_k(a, "auth_retry", words, t.by, None, false, 0, false, fn(ex_st : effect::Exit[Unit]) -> Unit {
+                                                    match ex_st {
+                                                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                                      effect::Exit::Succeeded(_) => {
+                                                        match a.turn {
+                                                          Some(nt) => if t.codex_retried { nt.codex_retried = true }
+                                                          None => ()
                                                         }
+                                                        self.drain_steered_after_retry_k(a, finish)
                                                       }
-                                                    },
-                                                  )
+                                                    }
+                                                  })
                                                 }
                                               }
                                             })
@@ -5679,24 +5652,30 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                   }
                                   match refused_on {
                                     Some(p) => {
-                                      self.deps_k(
-                                        a,
-                                        "canAuthRetry",
-                                        [sessions_core::jstr(a.key), sessions_core::jstr(p), tried_before],
-                                        fn(ex_can : effect::Exit[base_codec::Json]) -> Unit {
-                                          match ex_can {
-                                            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                            effect::Exit::Succeeded(cv) => {
-                                              let can = !is_json_false_val(cv)
-                                              if !array_contains_str(a.auth_tried, p) {
-                                                a.auth_tried.push(p)
+                                      if already_forced {
+                                        with_allow(false)
+                                      } else {
+                                        self.deps_k(
+                                          a,
+                                          "canAuthRetry",
+                                          [sessions_core::jstr(a.key), sessions_core::jstr(p), tried_before],
+                                          fn(ex_can : effect::Exit[base_codec::Json]) -> Unit {
+                                            match ex_can {
+                                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                              effect::Exit::Succeeded(cv) => {
+                                                let can = !is_json_false_val(cv)
+                                                if !already_tried {
+                                                  a.auth_tried.push(p)
+                                                } else if !array_contains_str(a.auth_forced, p) {
+                                                  a.auth_forced.push(p)
+                                                }
+                                                with_allow(can)
                                               }
-                                              with_allow(can)
                                             }
-                                          }
-                                        },
-                                      )
+                                          },
+                                        )
+                                      }
                                     }
                                     None => with_allow(lent_expired || ran_out || !t.auth_retried)
                                   }
@@ -5803,18 +5782,22 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
       }
       match refused_on {
         Some(p) => {
-          self.deps_k(
-            a,
-            "recheck",
-            [sessions_core::jstr(p), sessions_core::jbool(array_contains_str(a.auth_tried, p)), sessions_core::jstr(message)],
-            fn(ex_r : effect::Exit[base_codec::Json]) -> Unit {
-              match ex_r {
-                effect::Exit::Succeeded(_) => after_recheck(effect::Exit::Succeeded(()))
-                effect::Exit::Failed(e) => after_recheck(effect::Exit::Failed(e))
-                effect::Exit::Interrupted => after_recheck(effect::Exit::Interrupted)
-              }
-            },
-          )
+          if already_forced {
+            after_recheck(effect::Exit::Succeeded(()))
+          } else {
+            self.deps_k(
+              a,
+              "recheck",
+              [sessions_core::jstr(p), sessions_core::jbool(already_tried), sessions_core::jstr(message)],
+              fn(ex_r : effect::Exit[base_codec::Json]) -> Unit {
+                match ex_r {
+                  effect::Exit::Succeeded(_) => after_recheck(effect::Exit::Succeeded(()))
+                  effect::Exit::Failed(e) => after_recheck(effect::Exit::Failed(e))
+                  effect::Exit::Interrupted => after_recheck(effect::Exit::Interrupted)
+                }
+              },
+            )
+          }
         }
         None => after_recheck(effect::Exit::Succeeded(()))
       }

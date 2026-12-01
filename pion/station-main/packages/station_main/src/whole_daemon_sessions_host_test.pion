@@ -1693,3 +1693,58 @@ test "sessions_host G5: a followed leader reads alive only while its pid answers
   let unknown = FollowedJob::{ pgid: 4201, started_at_ms: 1000L, leader_start_ms: None }
   sh_t_assert(followed_leader_alive(unknown, false, Some(999999L)), "no recorded start time: the pid answer decides")
 }
+
+test "d123: can_auth_retry_in_config respects tried profiles and enabled flags" {
+  let cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("p1")), ("enabled", base_codec::json_bool(true))]),
+        base_codec::json_obj([("id", base_codec::json_str("p2")), ("enabled", base_codec::json_bool(false))]),
+        base_codec::json_obj([("id", base_codec::json_str("p3")), ("enabled", base_codec::json_bool(true))]),
+      ]),
+    ),
+  ])
+  // First failure on p1 (not yet in tried): allowed once for recheck retry
+  sh_t_assert(
+    can_auth_retry_in_config(cfg, [base_codec::json_str("s1"), base_codec::json_str("p1"), base_codec::json_arr([])]),
+    "first failure on p1 should allow retry",
+  )
+  // Second failure on p1 with p3 still untried and enabled: allowed
+  sh_t_assert(
+    can_auth_retry_in_config(
+      cfg,
+      [base_codec::json_str("s1"), base_codec::json_str("p1"), base_codec::json_arr([base_codec::json_str("p1")])],
+    ),
+    "untried enabled fallback p3 should allow retry",
+  )
+  // Both enabled profiles p1 and p3 already tried (p2 is disabled): must return false
+  sh_t_assert(
+    !can_auth_retry_in_config(
+      cfg,
+      [
+        base_codec::json_str("s1"),
+        base_codec::json_str("p3"),
+        base_codec::json_arr([base_codec::json_str("p1"), base_codec::json_str("p3")]),
+      ],
+    ),
+    "exhausted enabled profiles must return false",
+  )
+  // Single enabled profile already tried: must return false
+  let single_cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("p1"))]),
+        base_codec::json_obj([("id", base_codec::json_str("p2")), ("enabled", base_codec::json_bool(false))]),
+      ]),
+    ),
+  ])
+  sh_t_assert(
+    !can_auth_retry_in_config(
+      single_cfg,
+      [base_codec::json_str("s1"), base_codec::json_str("p1"), base_codec::json_arr([base_codec::json_str("p1")])],
+    ),
+    "single enabled profile already tried must return false",
+  )
+}

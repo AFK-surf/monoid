@@ -1,13 +1,7 @@
-// Core session actors runtime (`station/mb/src/reader/actors.mbt` 1:1 + `wave8-plan.md` v5 §2.2-§2.4):
-// - Immutable per-generation `ActorsGen` binding `(gen, store_db, actors, actor_timers)` so old-generation
-//   fibers can NEVER write to a new Hub's SQLite DB, emit frames to a new Hub, or corrupt `active`.
-// - On-demand single-consumer serial task pump (`task_queue : Array[Option[ActorTask]]` + `task_running`)
-//   with immediate slot release + compaction, forked on `gen.fibers` without incrementing `active`.
-// - Per-task once-only settlement (`Ran` / `SkippedClosed` / `Interrupted`) distinguishing live single-task
-//   interruption (propagates `Interrupted` to caller and keeps pumping B) from sealed/retired generation
-//   teardown (drains and interrupts all remaining items, clearing `task_queue` to break RC cycles).
-// - Zero `SessionDispatch` field stored on `Actors`/`ActorsGen` (passed by value on `heard`/`routed`),
-//   and value-only timer dispatch (`host.hub_timers` never captures `Actors` or `ActorsGen`).
+// Core session actors runtime (`station/mb/src/reader/actors.mbt` 1:1):
+// - Immutable per-generation `ActorsGen` binding `(gen, store_db, actors, actor_timers)`.
+// - On-demand single-consumer serial task pump (`task_queue` + `task_running`) with once-only settlement.
+// - Zero `SessionDispatch` stored on `Actors`/`ActorsGen` and value-only timer dispatch (no RC cycles).
 // - Strict UTF-16 surrogate validation on `heard` JSON lines; MB-exact `close` `tools_retry`/`mid_wait` order.
 
 import "base_codec"
@@ -160,6 +154,8 @@ pub struct Actor {
   pub mut starting_turn : Bool
   pub mut queued_retry : Option[QueuedRetry]
   pub mut auth_tried : Array[String]
+  pub mut auth_forced : Array[String]
+  pub mut auth_retries : Int
   pub mut model_unsupported_tried : Array[String]
   pub mut codex_update : Option[CodexUpdate]
   pub mut codex_next : Int
@@ -709,6 +705,8 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         starting_turn: false,
         queued_retry: None,
         auth_tried: [],
+        auth_forced: [],
+        auth_retries: 0,
         model_unsupported_tried: [],
         codex_update: None,
         codex_next: 0,

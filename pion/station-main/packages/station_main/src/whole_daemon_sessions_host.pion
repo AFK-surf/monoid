@@ -4044,7 +4044,7 @@ fn build_actor_dispatch_ports(
     },
     deps_call: fn(
       op : String,
-      _args : Array[base_codec::Json],
+      args : Array[base_codec::Json],
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Bool {
       if op == "nextTs" {
@@ -4056,11 +4056,7 @@ fn build_actor_dispatch_ports(
         return true
       }
       if op == "canAuthRetry" {
-        let has_profiles = match base_codec::json_get(ctx.config_file.raw(), "profiles") {
-          Some(base_codec::Json::Arr(ps)) => ps.length() > 1
-          _ => false
-        }
-        reply(Ok(base_codec::json_bool(has_profiles)))
+        reply(Ok(base_codec::json_bool(can_auth_retry_in_config(ctx.config_file.raw(), args))))
         return true
       }
       false
@@ -14305,4 +14301,70 @@ pub fn WholeSessionsHostBridge::dismiss_interrupted_sessions(
     None => ()
   }
   Ok(count)
+}
+
+fn can_auth_retry_in_config(raw_config : base_codec::Json, args : Array[base_codec::Json]) -> Bool {
+  let failed_profile = sh_arg_str(args, 1, "")
+  let tried : Array[String] = []
+  if args.length() > 2 {
+    match args[2] {
+      base_codec::Json::Arr(items) => {
+        for i in 0..<items.length() {
+          match items[i] {
+            base_codec::Json::Str(s) => tried.push(s)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let mut already_tried = false
+  if failed_profile != "" {
+    for i in 0..<tried.length() {
+      if tried[i] == failed_profile {
+        already_tried = true
+        break
+      }
+    }
+  }
+  let profiles = match base_codec::json_get(raw_config, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => ps
+    _ => return false
+  }
+  let mut has_enabled = false
+  let mut has_other_enabled = false
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    let enabled = match base_codec::json_get(p, "enabled") {
+      Some(base_codec::Json::Bool(false)) => false
+      _ => true
+    }
+    if !enabled {
+      continue
+    }
+    has_enabled = true
+    let pid = match base_codec::json_get(p, "id") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if pid == "" || pid == failed_profile {
+      continue
+    }
+    let mut is_tried = false
+    for j in 0..<tried.length() {
+      if tried[j] == pid {
+        is_tried = true
+        break
+      }
+    }
+    if !is_tried {
+      has_other_enabled = true
+      break
+    }
+  }
+  if !already_tried && failed_profile != "" && has_enabled {
+    return true
+  }
+  has_other_enabled
 }
