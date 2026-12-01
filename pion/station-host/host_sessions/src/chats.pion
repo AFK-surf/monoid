@@ -67,6 +67,7 @@ fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, own
   if text_column(row,"archived_by") == "manual" { return Ok("Already archived "+key) }
   let outcome = station_store::archive_session(db,key,clock_now_ms(w))?
   for archived in outcome.sessions {
+    owner.archived.push(archived)
     match owner.warm.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     match owner.active.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     for j in jobs.list(Some(archived)) {
