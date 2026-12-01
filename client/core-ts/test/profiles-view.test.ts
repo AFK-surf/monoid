@@ -147,6 +147,26 @@ test("a shared subscription whose host is away comes from a copy, unusable, firs
   assert.equal(late.wait.reading, true, "office is up and not read yet");
 });
 
+test("a borrowed copy on an away station names that station, and goes once its up host no longer has the share", () => {
+  const C = "c".repeat(64);
+  const share = { id: "sh-1", host: A, allow: null };
+  const copy = profile("sh-1", { name: "Pro", share: { ...share, role: "user", reachable: true } });
+  const hosted = profile("sh-1", { name: "Pro", share: { ...share, role: "host" } });
+  // Its host up and still sharing it, the only copy on a station away: that station is named, not the host.
+  const view = workspaceProfiles([station(A, "tokyo", true, [hosted]), station(C, "prover", false, [copy])]);
+  assert.equal(view.items.length, 1);
+  assert.equal(view.items[0].usable, true, "the host's own copy works");
+  const borrowedOnly = workspaceProfiles([station(A, "tokyo", true, [profile("other", { access: { kind: "env" } })]), station(B, "mini", true, [copy]), station(C, "prover", false, [copy])]);
+  assert.deepEqual(borrowedOnly.items.map((i: any) => i.key), [`w/${A}/other`], "deleted on its up host: the copies' row is gone");
+  // Its host up, its share not in what the host is read to have yet only because the host is not read: kept.
+  const unread = workspaceProfiles([station(A, "tokyo", true, null), station(C, "prover", false, [copy])]);
+  assert.equal(unread.items.length, 1);
+  assert.deepEqual(unread.items[0].state, { text: "prover 离线", tone: "red" });
+  // Its host away: the host is named, as before.
+  const hostAway = workspaceProfiles([station(A, "tokyo", false, null), station(C, "prover", false, [copy])]);
+  assert.deepEqual(hostAway.items[0].state, { text: "tokyo 离线", tone: "red" });
+});
+
 test("what needs a look says so in its row, is counted and comes first in its kind: its allowance not read as much as a sign-in wanted", () => {
   const shown = (id: string, extra: Record<string, unknown>) => shownProfile(profile(id, { email: `${id}@x.test`, runtime: "claude", ...extra }));
   const view = workspaceProfiles([

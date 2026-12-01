@@ -103,6 +103,15 @@ export function workspaceProfiles(stations: J[]): J {
   }
   const items: J[] = [];
   for (const [key, list] of groups) {
+    // Copies of a share whose host is up and read yet hosts it no more (deleted there): the copies' stations, away, have
+    // not heard; nothing is left to use, so no row, rather than one calling its up host away.
+    const hostGone = list.every(([, p]) => {
+      const share = isObject(p.share) ? p.share : null;
+      const host = share ? byId.get(String(share.host)) : undefined;
+      return share?.role === "user" && typeof share.id === "string" && identities.get(share.id)?.host !== true &&
+        host?.online === true && isObject(host.overview);
+    });
+    if (hostGone) continue;
     const members = list.map(([s, p]) => member(s, p, name, byId));
     // A station with two of its profiles signed in to the account: each row named by its profile too, or they read alike.
     for (const m of members) if (members.filter((x) => x.stationId === m.stationId).length > 1 && m.profileName !== "") m.title = `${m.stationName} · ${m.profileName}`;
@@ -202,7 +211,10 @@ export function workspaceProfiles(stations: J[]): J {
     // not: a copy of another station's, one signed in on several (each set on its own page), its station sharing
     // nothing (one from before), down, or its kind of login that cannot be lent yet.
     const batchWhy = !editable ? "borrowed" : several ? "several" : !hostOnline ? "offline" : !canShare ? "unsupported" : share === null && p.shareable === false ? "unshareable" : null;
-    const state = stateOf(usable, name(host), p, signedIn.length > 1 ? troubleOn(list, members) : null);
+    // Unusable with its host up: the stations of its copies that are away, not the host, are what is missing.
+    const awayAt = hostOnline ? stationsOf(members.filter((m) => !m.online)) : [];
+    const awayName = awayAt.length > 0 ? awayAt.join(t("core-views.list_separator")) : name(host);
+    const state = stateOf(usable, awayName, p, signedIn.length > 1 ? troubleOn(list, members) : null);
     // A station's warning stays on the account row. A working copy still supplies the pool.
     const working = state.look ? [...byStation.values()].find(({ i }) =>
       members[i]!.usable && !troubled(i) && members[i]!.checkTone !== "red" && list[i]![1].quota?.state !== "blocked"
