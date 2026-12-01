@@ -541,6 +541,7 @@ pub fn rig_outbox_flush_all(
   tracker : RigMeetTracker,
   core : station_whole::WholeCore,
   ctx : DaemonCtx,
+  retries : station_rig::RigRetries,
 ) -> Unit {
   if core.store.require_open() is Err(_) {
     return
@@ -555,7 +556,12 @@ pub fn rig_outbox_flush_all(
     fn(peer : String, ws : String, req : base_codec::Json, on_done : (RigOutboxSendResult) -> Unit) -> Unit {
       let kind = rig_outbox_kind_from_req(req)
       let _ = ctx.ask_peer_rpc_outcome(peer, ws, req, fn(o : PeerAskOutcome) -> Unit {
-        on_done(peer_outcome_to_rig_outbox_result(kind, o))
+        let res = peer_outcome_to_rig_outbox_result(kind, o)
+        // (not got there: brought again later, rig_carry_due)
+        if res is RigOutboxSendResult::TransientError(_) {
+          retries.later(ws, peer, host_shim::now_ms())
+        }
+        on_done(res)
       })
     },
     fn(msg : String) -> Unit { ctx.log(msg) },

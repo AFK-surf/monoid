@@ -32,7 +32,7 @@ import { digest } from "../digest.ts";
 import { logged } from "../log-lines.ts";
 import { type Channel, Channels } from "../channels/channels.ts";
 import { ENTRIES, LETTERS, PAGE, TRANSCRIPT, TRANSCRIPT_PAGE, entriesOf, heldIn, lettersOf, transcriptOf } from "./channel-kinds.ts";
-import { type HistoryRead, type Link, Links, type LiveView, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, CHAT_PEEK_KEY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
+import { type HistoryRead, type Link, Links, type LiveView, LAST_SEEN, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, CHAT_PEEK_KEY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
 import { concat, readAll, replyHeader, type StationWire } from "./wire.ts";
 import { SseParser } from "../sse.ts";
 import * as logins from "./machine-logins.ts";
@@ -356,7 +356,7 @@ export class StationsSync {
       goesOn: (address, how) => this.#goesOn(address, how),
       event: (address, name, raw, again, streamReadGen) => this.onEvent(address, name, raw, again, streamReadGen),
       toldMissed: (address) => this.#tally(address),
-      changed: (address, what) => this.onChange(address, what),
+      changed: (address, what) => what === "lastSeen" ? this.seen.touch(address, what) : this.onChange(address, what),
       ratesOpened: (address, supported) => {
         const link = this.#links.get(address);
         if (!link) return;
@@ -419,6 +419,18 @@ export class StationsSync {
   }
 
   // ── its links ──
+
+  /// Most recent direct contact on this device, in seconds, including what a previous run observed.
+  lastSeen(address: string): number | null {
+    this.seen.read(address, "lastSeen");
+    const link = this.#links.get(address);
+    const at = link ? link.memory.get(LAST_SEEN) : this.#core.data.stationMemory(address, LAST_SEEN);
+    return typeof at === "number" ? at : null;
+  }
+
+  flushLastSeen(): void {
+    for (const link of this.#links.values()) link.memory.flush(LAST_SEEN);
+  }
 
   link(address: string): Link | undefined {
     return this.#links.get(address);

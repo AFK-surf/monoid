@@ -3201,6 +3201,11 @@ export function lockView(inner: Inner, ws: string): J {
   // None of its person's devices on their own lock answered (or there are none to dial): it may begin their lock anew,
   // this device their only trusted one (`lock.restartOwn`).
   const canRestart = (own || confirmedOffOwn) && standing === "outside" && pair !== null && (pair.state === "none" || pair.state === "failed");
+  // Safe mode off, an app its person's own lock (begun on another device, or begun anew elsewhere since) does not name
+  // (`ownStep`): 安全 offers what joins it there, as 密钥 does, the pairing itself the `adbShare` topic's, read by the page
+  // only then. What is signed for its person alone (a rig's command, grants: rigs.ts `#person`) sends them there, and
+  // the page offered nothing (FB-99).
+  const ownStep = !locked && inner.host.appKeys === true && sub !== null && (standing === "outside" || standing === "replaced");
   // The devices its try dials here, as people know them (which machine, a phone or a computer), the most lately used
   // first, those showing a code before them: the person opens still.fail on one of those (2026-11-05: "到底是哪个设备会
   // 弹出来呀？", a web page of theirs, or an app not approved, shows nothing). Each a row of the page's list, its name
@@ -3271,6 +3276,7 @@ export function lockView(inner: Inner, ws: string): J {
       ...(unsigned ? { unsigned: true } : {}),
       // (its person's own lock is what it joins: the pair below is that one's)
       ...(!needsApp && !rebound && !replaced && ((own && (mine === undefined || unsigned)) || confirmedOffOwn) ? { ownLock: true } : {}),
+      ...(ownStep ? { ownStep: true } : {}),
       // Its try to be approved face to face (views/pair.ts), once it began.
       pair,
       // Its person taken out of a moved workspace: by whom and when, and whom to ask (`outText`).

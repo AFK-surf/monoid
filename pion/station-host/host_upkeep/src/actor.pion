@@ -61,7 +61,7 @@ fn UpkeepHandle::serve(self : UpkeepHandle,w : World,cfg : UpkeepConfig,ready : 
     let stopped = host_runtime::cancelled(self.token)
     match msg {
       Route(req,reply) => { let result = if stopped { Err("upkeep stopped") } else {
-        match cfg.routes { Some(r) => r.dispatch(w,self.token,db,cfg.data,req); None => Err("upkeep routes unavailable") }
+        match cfg.routes { Some(r) => r.dispatch(w,self.token,db,cfg.data,req); None => match req { Search(v,raw) => local_search(w,db,cfg.data,self.token,v,raw); _ => Err("upkeep routes unavailable") } }
       }; let _ = reply.send(result) }
       Mark(key,id,at,tokens,reply) => { let _ = reply.send(if stopped { Err("upkeep stopped") } else { sql_result(mark_handed(db,key,id,at,tokens.to_array())) }) }
       Confirm(key,id,reply) => { let _ = reply.send(if stopped { Err("upkeep stopped") } else { sql_result(confirm_handed(db,key,id)) }) }

@@ -839,8 +839,8 @@ pub fn wire_whole_core_runtime_hooks(
       // Subscribe to `ConfigFile::listen` so external `config.json` edits live-reconcile Managed MCP servers.
       match core.config_file {
         Some(cfg_file) => {
-          let _ = cfg_file.listen(fn(next_raw : base_codec::Json) -> Unit {
-            mmcp.sync_config(next_raw, host_shim::now_ms())
+          let _ = cfg_file.listen(fn(_next_raw : base_codec::Json) -> Unit {
+            mmcp.sync_config((core.agents.managed_mcp_config_raw_fn)(), host_shim::now_ms())
           })
         }
         None => ()

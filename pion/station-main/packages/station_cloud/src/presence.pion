@@ -573,30 +573,27 @@ pub struct ApplyFrameResult {
   pub outbound : Array[base_codec::Json]
   pub cloud_said : Option[CloudSaid]
   pub tool_call : Option[(String, base_codec::Json)]
+  pub control_frame : Option[(String, base_codec::Json)]
 }
 
-pub fn apply_frame(
-  store : CloudStore,
-  body : base_codec::Json,
-  now_secs : Int64,
-) -> ApplyFrameResult {
+pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64) -> ApplyFrameResult {
   let out : Array[base_codec::Json] = []
   match parse_cloud_said(body) {
-    Some(said) => return ApplyFrameResult::{ outbound: out, cloud_said: Some(said), tool_call: None }
+    Some(said) => return ApplyFrameResult::{ outbound: out, cloud_said: Some(said), tool_call: None, control_frame: None }
     None => ()
   }
   let typ = match base_codec::json_get(body, "type") {
     Some(base_codec::Json::Str(t)) => t
-    _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+    _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
+  }
+  if is_control_frame_type(typ) {
+    return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: apply_control_frame(store, typ, body, now_secs, out) }
   }
   if typ == "tool" {
     match base_codec::json_get(body, "id") {
       Some(base_codec::Json::Str(id)) => {
         let now_f = now_secs.to_double()
-        let allowed = spec_of(store.provider()).tools && match store.locked(now_f, ws=None) {
-          None => true
-          Some(_) => false
-        }
+        let allowed = spec_of(store.provider()).tools && match store.locked(now_f, ws=None) { None => true, Some(_) => false }
         if !allowed {
           out.push(base_codec::json_obj([
             ("type", base_codec::json_str("tool_result")),
@@ -609,15 +606,12 @@ pub fn apply_frame(
               ])),
             ])),
           ]))
-          return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+          return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
         }
-        let req = match base_codec::json_get(body, "request") {
-          Some(r) => r
-          None => base_codec::json_null()
-        }
-        return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: Some((id, req)) }
+        let req = match base_codec::json_get(body, "request") { Some(r) => r, None => base_codec::json_null() }
+        return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: Some((id, req)), control_frame: None }
       }
-      _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+      _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
     }
   }
   if typ == "state" {
@@ -1198,7 +1192,7 @@ pub fn apply_frame(
       _ => ()
     }
   }
-  ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+  ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
 }
 
 /// Apply a raw text frame, parsing `type == "lock"` directly via lossless WTF-8 `form::parse_json`
@@ -1229,7 +1223,7 @@ pub fn apply_text_frame(
               }
               _ => ()
             }
-            return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+            return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
           }
         }
         _ => ()
@@ -1239,7 +1233,7 @@ pub fn apply_text_frame(
   }
   match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(body) => apply_frame(store, body, now_secs)
-    base_codec::JsonParseResult::Err(_) => ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None }
+    base_codec::JsonParseResult::Err(_) => ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None, control_frame: None }
   }
 }
 
@@ -1363,7 +1357,7 @@ pub fn PresenceClient::on_text_frame(
         _ => ()
       }
     }
-    return ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None }
+    return ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None, control_frame: None }
   }
   apply_text_frame(self.store, text, now_secs)
 }

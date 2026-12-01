@@ -9,6 +9,7 @@ import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
+import { starterOf } from "../sessions/starter.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
 
 /// How long a grant lasts (2026-11-10: a device's timeouts, idle or fixed, as a vault's): `hour` fixed an hour, `idle`
@@ -117,6 +118,8 @@ export type GrantsDeps = {
     chat(connect: string): { post(where: { channel: string; threadTs: string }, text: string, files: string[]): Promise<string> };
     shared(thread: number, n: number, session: string, text: string): void;
     notify(session: string, text: string): void;
+    /// The email a platform said of a session's starter (hub.ts `memberEmailOf`, sessions/starter.ts).
+    memberEmailOf?(session: string): string | null;
   };
   /// The station's home workspace, for sessions from before workspace membership was recorded.
   home(): string | null;
@@ -289,7 +292,7 @@ export class PhoneGrants {
 
   /// The person a session works for: whoever started its chat.
   starter(session: string): string | null {
-    return this.#d.hub.store.starter(session);
+    return starterOf(this.#d.hub, session);
   }
 
   /// phone_use: a grant of this session's already live, or a request asked in its chat: not waited for (the agent's turn
@@ -387,7 +390,7 @@ export class PhoneGrants {
   async #post(session: string, thread: SessionThread, r: PhoneRequest, requireEmpty = false, signal?: AbortSignal): Promise<string | null> {
     const stillfail = thread.thread.surface === STILLFAIL_SURFACE;
     // (asked of someone the chat's agent does not work for: they are named, so the chat sees whose phone it asks)
-    const starter = this.#d.hub.store.starter(session)?.toLowerCase() ?? null;
+    const starter = starterOf(this.#d.hub, session)?.toLowerCase() ?? null;
     const lang = stationLang();
     const whose = starter === r.owner ? tr(lang, "station.adb.yourPhone") : tr(lang, "station.adb.phoneOf", { owner: r.owner });
     const text = [tr(lang, "station.adb.card.title", { whose, reason: r.reason }), ...(stillfail ? [] : [tr(lang, "station.adb.card.hint")])].join("\n\n");

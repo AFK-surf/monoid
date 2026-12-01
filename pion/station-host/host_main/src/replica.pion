@@ -28,13 +28,14 @@ fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id :
   Err("replica exporter disconnected")
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String) -> Result[Unit,String] {
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, pid : AtomicInt) -> Result[Unit,String] {
   if !fs_exists(w,reader) {
     return supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
   }
   let state = state_file(w,data + "/mesh/cloud.json")?
   let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads"]
   let worker = proc::child_spawn(w,argv,proc::spawn_options())?
+  pid.store(proc::child_pid(worker))
   // The mesh actor will supply admitted memberships. A cloud.json entry alone
   // cannot authorize exporting a workspace (removed stations and rigs have one).
   let places = obj([json::field("home",json::JsonValue::JNull),json::field("workspaces",json::JsonValue::JArr([]))])
@@ -48,6 +49,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
   let closed = exporter_ask(w,worker,obj([json::field("type",json::JsonValue::JStr("close"))]),2L)
   proc::child_close_stdin(w,worker)
   if closed.is_err() { let _ = proc::child_kill_tree(w,worker) }
+  pid.store(0)
   let exit = proc::child_wait(w,worker)
   proc::child_close(w,worker)
   result?

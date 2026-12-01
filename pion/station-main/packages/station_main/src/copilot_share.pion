@@ -39,7 +39,7 @@ fn copilot_host_login(
     let access = match base_codec::json_get(p, "access") { Some(a) => a, None => { continue } }
     if json_str_field(p, "runtime") != "copilot" || json_str_field(access, "kind") != "subscription" ||
     !json_bool_field(p, "enabled", true) || json_bool_field(share, "borrowed") ||
-    (ws != home_ws && copilot_list_has(base_codec::json_get(p, "withheld"), ws)) {
+    copilot_list_has(base_codec::json_get(p, "withheld"), ws) {
       return Err("Copilot share unavailable")
     }
     let allow = base_codec::json_get(share, "allow")

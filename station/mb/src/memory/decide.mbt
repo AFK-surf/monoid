@@ -116,6 +116,20 @@ fn history(r : Rec) -> Array[String] {
 }
 
 ///|
+/// Whether `a` was made after `b` itself, not only after a version of the same content before it (memory.ts
+/// `descends`): its clock past `b`'s, and the version `b` is (or, deleted, deleted) among those it came after.
+fn descends(a : Rec, b : Rec) -> Bool {
+  let head = if b.hash != "" {
+    b.hash
+  } else if b.prev.length() > 0 {
+    b.prev[0]
+  } else {
+    ""
+  }
+  a.at > b.at && head != "" && a.prev.contains(head)
+}
+
+///|
 /// Two-pass compaction of a merged `PROJECTS.jsonl` (strictly order-independent across all line orders):
 /// Pass 1 collects max deletion watermark `max_del[name]` from `deleted: true` tombstones and `deletedAt` on live rows.
 /// Pass 2 drops all live rows with `updatedAt <= max_del[name]`, merges remaining live rows (higher `updatedAt` wins
@@ -409,10 +423,10 @@ pub async fn decide(
   if mine.hash == theirs.hash {
     return if newer(theirs, mine) { Take } else { Keep }
   }
-  if theirs.prev.contains(mine.hash) && mine.hash != "" {
+  if descends(theirs, mine) {
     return Take
   }
-  if mine.prev.contains(theirs.hash) && theirs.hash != "" {
+  if descends(mine, theirs) {
     return Keep
   }
   // Deleted on one and still there on the other: what is there stays (an edit is not lost to a delete).

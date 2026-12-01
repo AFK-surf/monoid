@@ -11,6 +11,13 @@ test "a sign-in card's first action starts at its title on a wide card and fills
   let second = t.get(Button, label="在画面中登录").rect
   assert_true((first.1 - second.1).abs() < 0.01, msg="narrow pills share one row: \{first.1}, \{second.1}")
   assert_true(second.0 > first.0 + first.2, msg="narrow pills do not overlap: \{first.0 + first.2}, \{second.0}")
+  let card = t.drawn_glass().iter().find_first(fn(r) {
+    r.0 <= first.0 && r.0 + r.2 >= second.0 + second.2 &&
+    r.1 <= first.1 && r.1 + r.3 >= first.1 + first.3
+  }).unwrap()
+  let left = first.0 - card.0
+  let right = card.0 + card.2 - second.0 - second.2
+  assert_true((left - right).abs() < 0.01, msg="sign-in action insets: \{left}, \{right}")
   // On a wide card, the first action starts directly under the title, and the choice sits at the bottom-right corner.
   t.resize(960.0, 640.0)
   let (title_x, _, _, _) = t.rect_of("登录 github.com").unwrap()

@@ -111,7 +111,8 @@ const SKILL_DIRS_MOST = 200;
 /// What could not be done because another station did not answer is tried again after this, then twice as long each
 /// time up to RETRY_MAX_MS (only while there is).
 const RETRY_MS = 60_000;
-const RETRY_MAX_MS = 30 * 60_000;
+/// (as often as borrowers ask their allowances: a host back sooner is found then, not up to half an hour later)
+const RETRY_MAX_MS = 5 * 60_000;
 /// How long a remote station's concurrency slot lease lasts without renewal (reclaims crashed borrowers automatically).
 const SLOT_LEASE_MS = 5 * 60_000;
 /// How often a borrower renews its active concurrency slot leases while holding at least one slot (no timer when idle).
@@ -163,8 +164,8 @@ export type SharingDeps = {
   borrowUnavailable?: (id: string) => void;
   /// Something the overview shows changed.
   changed: () => void;
-  /// A host that had not answered answers again: what is borrowed from it is checked again.
-  recheck?: () => void;
+  /// A host that had not answered answers again: what is borrowed from it is checked again (`host`: that host's alone).
+  recheck?: (host?: string) => void;
   /// A shared profile was newly copied onto this station.
   profileAdded?: (id: string) => void;
   /// A copied profile changed on its host; refresh its login and, for a reset, its allowance.
@@ -1334,7 +1335,7 @@ export class Sharing {
         }
       }
     }
-    if (wasUnreachable && !this.unreachable.has(host)) this.deps.recheck?.();
+    if (wasUnreachable && !this.unreachable.has(host)) this.deps.recheck?.(host);
     if (dirty) this.writeState(state);
     if (skillFetched) await this.linkBorrowedSkills(state);
     if (dirty || skillFetched || (wasUnreachable && !this.unreachable.has(host))) this.deps.changed();
@@ -2337,6 +2338,15 @@ export class Sharing {
     this.ensureSlotRenewTimer();
   }
 
+  /// A borrower's request to `host` was answered. One that had not answered is checked again at once for what is
+  /// borrowed from it: accounts marked unavailable meanwhile (`borrowUnavailable`) would otherwise stay out of the pool
+  /// until the next retry, and sessions fall over to accounts paid by use.
+  private reachable(host: string) {
+    if (!this.unreachable.delete(host)) return;
+    this.deps.recheck?.(host);
+    this.deps.changed();
+  }
+
   /// Whether a borrowed profile's host station failed to answer a recent share request and is retrying.
   isHostUnreachable(profile: Json): boolean {
     return this.unreachable.has(this.hostOf(profile));
@@ -2353,7 +2363,7 @@ export class Sharing {
     }
     try {
       const got = await this.deps.ask(host, null, { method: "share.slotClaim", id: shareId, session, ...(force ? { force: true } : {}) });
-      this.unreachable.delete(host);
+      this.reachable(host);
       this.applyBorrowedSlotSnapshot(shareId, got?.otherActive, got?.cap);
       if (typeof got?.slotEpoch === "string") this.noteHostSlotEpoch(host, got.slotEpoch);
       if (got?.ok === false && got?.capped === true) {
@@ -2470,7 +2480,7 @@ export class Sharing {
     if (!before || before.token === rejected || before.expiresAt - this.time.now() < KEEP_LENT_MS) await this.rosterSaid();
     try {
       const got = await this.deps.ask(host, null, { method: "share.lend", id: profile.share.id, ...(rejected !== undefined ? { rejected } : {}) });
-      this.unreachable.delete(host);
+      this.reachable(host);
       if (typeof got?.token !== "string") throw new Error("the host lent no token");
       const token = { token: got.token, expiresAt: Number(got.expiresAt ?? 0) };
       this.lentClaude.set(profile.id, token);
@@ -2507,7 +2517,7 @@ export class Sharing {
     let got: Json;
     try {
       got = await this.deps.ask(host, null, { method: "share.lend", id: profile.share.id });
-      this.unreachable.delete(host);
+      this.reachable(host);
     } catch (e) {
       if (loginOver(e)) throw this.overThere(profile, e);
       // Left out by who may use it (notOurs) or disabled on its host (hostDisabled): nothing lent before is reused,
@@ -2550,7 +2560,7 @@ export class Sharing {
     let got: Json;
     try {
       got = await this.deps.ask(host, null, { method: "share.lend", id: profile.share.id });
-      this.unreachable.delete(host);
+      this.reachable(host);
     } catch (e) {
       if (loginOver(e)) throw this.overThere(profile, e);
       // Left out by who may use it (notOurs) or disabled on its host (hostDisabled): as lendCodex.
@@ -2581,7 +2591,7 @@ export class Sharing {
   /// lent before is of that login and not used (`forget`); its check here says to sign in again, and a session that could
   /// not start on it goes on on another (ProfileLoginOver).
   private overThere(profile: Json, e: unknown, forget?: () => void): Error {
-    this.unreachable.delete(this.hostOf(profile));
+    this.reachable(this.hostOf(profile));
     forget?.();
     this.deps.loginExpired?.(profile.id);
     this.deps.changed();
@@ -2610,7 +2620,7 @@ export class Sharing {
         ...(recheck ? { recheck: true } : {}),
         ...(typeof restricted === "string" && restricted !== "" ? { restricted } : {}),
       });
-      this.unreachable.delete(host);
+      this.reachable(host);
       return { check: got?.check ?? null, quota: got?.quota ?? null };
     } catch (e) {
       this.unreachable.set(host, this.time.now());
@@ -3018,18 +3028,12 @@ export class Sharing {
     return id;
   }
 
-  /// The joined workspaces of this station's a profile handed over is withheld from: those of them it did not serve on
+  /// The workspaces of this station's a profile handed over is withheld from: those of them it did not serve on
   /// the station it came from (`served`, as `sharedIn` says them there), so that it serves here no workspace it did not
-  /// serve there. Refused, in words, where it did not serve this station's home workspace (which no profile is withheld
-  /// from). Null where the other station did not say (one from before): as before.
-  private withheldFor(served: unknown, lang: unknown): string[] | null {
+  /// serve there (including this station's home workspace). Null where the other station did not say (one from before): as before.
+  private withheldFor(served: unknown, _lang: unknown): string[] | null {
     if (!Array.isArray(served)) return null;
-    const home = this.deps.cloud.home();
-    if (home !== null && !served.includes(home)) {
-      const l: Lang = isLang(lang) ? lang : stationLang();
-      throw new Refused(tr(l, "station.share.moveHome", { workspaces: served.join(", ") }));
-    }
-    return this.deps.cloud.fullMemberships().map((m) => m.workspace).filter((w) => w !== home && !served.includes(w));
+    return this.deps.cloud.fullMemberships().map((m) => m.workspace).filter((w) => !served.includes(w));
   }
 
   /// The login files handed over with a profile, written in its home here (only those its runtime signs in with).

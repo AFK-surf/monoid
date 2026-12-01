@@ -1,9 +1,9 @@
 #!/bin/bash
-# The desktop job's native parts, Moon build and core bytecode, started while it restores what they do not need.
-# `ready` means the Moon toolchain and _build cache have been restored and source mtimes set; `packages` that the job's
-# pnpm install is over, the core's bytecode's own install waiting for it (one store, two installs at once lost files:
-# its pending file, made at the start, taken away). `wait` reports failures
-# before the usual release script signs or publishes anything; that script still does its own up-to-date build.
+# The desktop job's Moon build and core bytecode, started as soon as MoonBit and _build are restored while the main
+# job restores mbc's unit store, Hermes, Node, Apple natives, and core-ts packages in parallel.
+# `store` releases MBC_STORE_WAIT; `native` runs scripts/core.sh apple-native and releases MBC_PASS_WAIT /
+# MBUI_NATIVE_PENDING (holding only native-stub compiles and final linking); `packages` releases MBUI_PACKAGES_PENDING
+# so core.hbc builds beside Moon; `wait` reports failures before bundling or signing.
 set -eu
 dir="$RUNNER_TEMP/mac-prebuild"
 case "${1:-}" in
@@ -17,20 +17,47 @@ case "${1:-}" in
       export STILLFAIL_POSTHOG="$RUNNER_TEMP/posthog.json"
     fi
     unset POSTHOG_JSON
-    rm -f "$dir/store-pending.failed" "$dir/status"
+    rm -f "$dir/store-pending.failed" "$dir/native-pending.failed" "$dir/packages-pending.env" "$dir/status"
     : > "$dir/packages-pending"
     : > "$dir/store-pending"
+    : > "$dir/native-pending"
     export MBC_STORE_WAIT="$dir/store-pending"
+    export MBC_PASS_WAIT="$dir/native-pending"
+    export MBUI_NATIVE_PENDING="$dir/native-pending"
+    if [ -n "${JOB_END:-}" ]; then
+      _pass_secs=$((JOB_END - $(date +%s)))
+      if [ "$_pass_secs" -gt 180 ]; then export MBC_PASS_WAIT_SECS="$_pass_secs"; fi
+    fi
     nohup bash "$0" work > "$dir/log" 2>&1 < /dev/null &
     echo "$!" > "$dir/pid"
-    ;;
-  ready)
-    touch "$dir/ready"
     ;;
   store)
     rm -f "$dir/store-pending"
     ;;
+  native)
+    mkdir -p "$dir"
+    cd "$GITHUB_WORKSPACE"
+    . apps/mbui/scripts/env.sh
+    export MACOSX_DEPLOYMENT_TARGET=12.0
+    export CARGO_TARGET_DIR="$A/out/core-target-macos$MACOSX_DEPLOYMENT_TARGET"
+    t0=$SECONDS
+    if bash "$A/scripts/core.sh" apple-native aarch64-apple-darwin; then
+      echo "Mac prebuild: apple-native in $((SECONDS - t0)) s"
+      rm -f "$dir/native-pending"
+    else
+      rc=$?
+      : > "$dir/native-pending.failed"
+      rm -f "$dir/native-pending"
+      exit "$rc"
+    fi
+    ;;
   packages)
+    mkdir -p "$dir"
+    {
+      printf 'export PATH=%q\n' "$PATH"
+      [ -z "${PNPM_STORE:-}" ] || printf 'export PNPM_STORE=%q\n' "$PNPM_STORE"
+    } > "$dir/packages-pending.env.tmp"
+    mv "$dir/packages-pending.env.tmp" "$dir/packages-pending.env"
     rm -f "$dir/packages-pending"
     ;;
   wait)
@@ -80,14 +107,8 @@ case "${1:-}" in
     . apps/mbui/scripts/env.sh
     export MACOSX_DEPLOYMENT_TARGET=12.0
     export CARGO_TARGET_DIR="$A/out/core-target-macos$MACOSX_DEPLOYMENT_TARGET"
-    t0=$SECONDS
-    bash "$A/scripts/core.sh" apple-native aarch64-apple-darwin
-    echo "Mac prebuild: apple-native in $((SECONDS - t0)) s"
-    # (made: the app's mac.sh does not make them again, and says itself whether the app is linked again)
-    export MBUI_APPLE_NATIVE_READY=1
-    while [ ! -f "$dir/ready" ]; do sleep 1; done
     # What was built for another macOS (moon's and mbc's objects) goes, as mac-app.sh would have it go, and the marker is
-    # written so that it does not: the core just built for this one (out/core/aarch64-apple-darwin) is kept. Left to
+    # written so that it does not: the core built for this one (out/core/aarch64-apple-darwin) is kept. Left to
     # mac-app.sh, with no Moon build restored the prebuild gave up, mac-app.sh took the core away and built it all again
     # in the bundling step alone, past the job's five minutes (#6955's 133961020901, main's 133951721953, 2026-11-17).
     if [ "$(cat "$A/_build/.macos-min" 2>/dev/null || :)" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
@@ -98,6 +119,7 @@ case "${1:-}" in
     fi
     export MOON_HOME="$RUNNER_TOOL_CACHE/moon-ci"
     export PATH="$MOON_HOME/bin:$PATH" APP=stillfail MODE=release MBUI_PACKAGES_PENDING="$dir/packages-pending"
+    export MBUI_APPLE_NATIVE_READY=1
     . apps/mbui/scripts/env.sh
     # The app's wrapper builds core.hbc beside the app. Leaving it until mac-app.sh bundled the app added 26 s after
     # the compile and let a successful build time out during cleanup (42588746155, 2026-11-09).
@@ -113,5 +135,5 @@ case "${1:-}" in
     fi
     touch "$dir/built"
     ;;
-  *) echo "usage: $0 start|ready|store|packages|wait|stop" >&2; exit 2 ;;
+  *) echo "usage: $0 start|store|native|packages|wait|stop" >&2; exit 2 ;;
 esac

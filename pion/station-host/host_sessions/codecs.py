@@ -1,5 +1,6 @@
 """Keep codecgen output in reviewable files within this package's line limit."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -18,8 +19,14 @@ def main():
     compiler = os.environ.get("PIONC", "pionc")
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / "sessions_codec_gen.pion"
+        definitions = json.loads(subprocess.check_output(
+            [compiler, "query", "defs", "--json", str(PACKAGE)], text=True))
+        local = Path(tmp) / "definitions.json"
+        local.write_text(json.dumps({"defs": [
+            item for item in definitions["defs"] if item["pkg"] == "host_sessions"
+        ]}))
         command = [compiler, "run", "-p", "codecgen", str(PACKAGE.parents[1] / "tools/codecgen"),
-                   "--", mode, "--pkg", str(PACKAGE), "--out", str(output), "--pionc", compiler]
+                   "--", mode, "--pkg", str(PACKAGE), "--out", str(output), "--defs-json", str(local), "--pionc", compiler]
         paths = sorted(SOURCE.glob("*_codec_gen.pion"))
         if mode == "check":
             ordered = sorted(paths, key=lambda p: (p.name != "schema_codec_gen.pion", p.name))
