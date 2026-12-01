@@ -4,14 +4,6 @@ fn expect(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "str_contains handles empty, prefix, middle, suffix, and miss" {
-  expect(("archive_last_v1").contains(""), "empty needle")
-  expect(("CREATE TRIGGER t BEGIN\n-- archive_last_v1\nEND;").contains("archive_last_v1"), "middle match")
-  expect(("page_letter_v1").contains("page_letter_v1"), "exact match")
-  expect(!("page_letter_v0").contains("page_letter_v1"), "miss")
-  expect(!("short").contains("longer_needle"), "needle longer than haystack")
-}
-
 test "archive_last and page_letters trigger definitions are complete and marked" {
   let a_names = archive_last_names()
   let a_trigs = archive_last_triggers()

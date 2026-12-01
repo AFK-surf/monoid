@@ -3,6 +3,7 @@
 // decoding, WHATWG lossy UTF-8, errmsg timing, and transaction-safe `Db::tx`).
 
 import "base_codec"
+import "host_shim"
 import "sqlite_ffi"
 
 pub let KEPT_MOST : Int = 256
@@ -36,153 +37,10 @@ pub struct Db {
 
 // ── Pure helpers (UTF-8 lossy, strict Int64, float/busy checks) ──
 
-fn write_fffd(sb : StringBuilder) -> Unit {
-  sb.write_byte(0xEF as Byte)
-  sb.write_byte(0xBF as Byte)
-  sb.write_byte(0xBD as Byte)
-}
-
-fn is_utf8_cont(b : Int) -> Bool {
-  (b & 0xC0) == 0x80
-}
-
-/// Single-pass strict UTF-8 validation matching WHATWG / RFC 3629.
-/// Returns `-1` when `buf` is entirely valid UTF-8, or the byte offset of the first ill-formed sequence.
-fn first_invalid_utf8_offset(buf : Bytes) -> Int {
-  let end = buf.length()
-  let mut i = 0
-  while i < end {
-    let b0 = buf[i].to_int() & 0xFF
-    if b0 < 0x80 {
-      i = i + 1
-    } else if b0 >= 0xC2 && b0 <= 0xDF {
-      if i + 1 >= end || !is_utf8_cont(buf[i + 1].to_int() & 0xFF) {
-        return i
-      }
-      i = i + 2
-    } else if b0 >= 0xE0 && b0 <= 0xEF {
-      if i + 2 >= end {
-        return i
-      }
-      let b1 = buf[i + 1].to_int() & 0xFF
-      let lo1 = if b0 == 0xE0 { 0xA0 } else { 0x80 }
-      let hi1 = if b0 == 0xED { 0x9F } else { 0xBF }
-      if b1 < lo1 || b1 > hi1 || !is_utf8_cont(buf[i + 2].to_int() & 0xFF) {
-        return i
-      }
-      i = i + 3
-    } else if b0 >= 0xF0 && b0 <= 0xF4 {
-      if i + 3 >= end {
-        return i
-      }
-      let b1 = buf[i + 1].to_int() & 0xFF
-      let lo1 = if b0 == 0xF0 { 0x90 } else { 0x80 }
-      let hi1 = if b0 == 0xF4 { 0x8F } else { 0xBF }
-      if b1 < lo1 ||
-      b1 > hi1 ||
-      !is_utf8_cont(buf[i + 2].to_int() & 0xFF) ||
-      !is_utf8_cont(buf[i + 3].to_int() & 0xFF) {
-        return i
-      }
-      i = i + 4
-    } else {
-      return i
-    }
-  }
-  -1
-}
-
 /// WHATWG / MoonBit `@utf8.decode_lossy` decoder over `Bytes`
 /// (maximal subpart of ill-formed subsequence -> U+FFFD).
 pub fn decode_utf8_lossy_bytes(buf : Bytes) -> String {
-  let bad = first_invalid_utf8_offset(buf)
-  if bad < 0 {
-    return buf.to_string()
-  }
-  let sb = StringBuilder::new()
-  for k in 0..<bad {
-    sb.write_byte(buf[k])
-  }
-  let end = buf.length()
-  let mut i = bad
-  while i < end {
-    let b0 = buf[i].to_int() & 0xFF
-    if b0 < 0x80 {
-      sb.write_byte(b0 as Byte)
-      i = i + 1
-    } else if b0 >= 0xC2 && b0 <= 0xDF {
-      if i + 1 < end {
-        let b1 = buf[i + 1].to_int() & 0xFF
-        if is_utf8_cont(b1) {
-          sb.write_byte(b0 as Byte)
-          sb.write_byte(b1 as Byte)
-          i = i + 2
-          continue
-        }
-      }
-      write_fffd(sb)
-      i = i + 1
-    } else if b0 >= 0xE0 && b0 <= 0xEF {
-      let lo1 = if b0 == 0xE0 { 0xA0 } else { 0x80 }
-      let hi1 = if b0 == 0xED { 0x9F } else { 0xBF }
-      if i + 1 < end {
-        let b1 = buf[i + 1].to_int() & 0xFF
-        if b1 >= lo1 && b1 <= hi1 {
-          if i + 2 < end {
-            let b2 = buf[i + 2].to_int() & 0xFF
-            if is_utf8_cont(b2) {
-              sb.write_byte(b0 as Byte)
-              sb.write_byte(b1 as Byte)
-              sb.write_byte(b2 as Byte)
-              i = i + 3
-              continue
-            }
-          }
-          write_fffd(sb)
-          i = i + 2
-          continue
-        }
-      }
-      write_fffd(sb)
-      i = i + 1
-    } else if b0 >= 0xF0 && b0 <= 0xF4 {
-      let lo1 = if b0 == 0xF0 { 0x90 } else { 0x80 }
-      let hi1 = if b0 == 0xF4 { 0x8F } else { 0xBF }
-      if i + 1 < end {
-        let b1 = buf[i + 1].to_int() & 0xFF
-        if b1 >= lo1 && b1 <= hi1 {
-          if i + 2 < end {
-            let b2 = buf[i + 2].to_int() & 0xFF
-            if is_utf8_cont(b2) {
-              if i + 3 < end {
-                let b3 = buf[i + 3].to_int() & 0xFF
-                if is_utf8_cont(b3) {
-                  sb.write_byte(b0 as Byte)
-                  sb.write_byte(b1 as Byte)
-                  sb.write_byte(b2 as Byte)
-                  sb.write_byte(b3 as Byte)
-                  i = i + 4
-                  continue
-                }
-              }
-              write_fffd(sb)
-              i = i + 3
-              continue
-            }
-          }
-          write_fffd(sb)
-          i = i + 2
-          continue
-        }
-      }
-      write_fffd(sb)
-      i = i + 1
-    } else {
-      write_fffd(sb)
-      i = i + 1
-    }
-  }
-  sb.to_string()
+  host_shim::decode_utf8_lossy_bytes(buf)
 }
 
 pub fn is_nan_or_inf(n : Double) -> Bool {

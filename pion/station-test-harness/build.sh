@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
-# Build `stillfail-station-test-harness` (`pion/station-test-harness/packages/station_test_harness`)
-# linked against real `libstillfail_shell.a`, `station_sqlite.o`, and `station_sys.o`.
-# Test-only binary; never shipped in release bundles.
+# Build a native test harness from `pion/station-test-harness` linked against real
+# `libstillfail_shell.a`. Test-only binary; never shipped in release bundles.
 #
 # Usage:
-#   bash pion/station-test-harness/build.sh [target] [out]
+#   bash pion/station-test-harness/build.sh [--readops] [target] [out]
+#     (default)   builds `packages/station_test_harness` (full station-main + station_sys + carry_fs)
+#     --readops   builds `packages/station_readops_harness` (pion/station packages only; zero station-main)
 set -euo pipefail
 
 HARNESS_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HARNESS_DIR/../.." && pwd)"
 MAIN_DIR="$ROOT/pion/station-main"
 STATION_PION_DIR="$ROOT/pion/station"
+
+mode="full"
+if [ "${1:-}" = "--readops" ]; then
+  mode="readops"
+  shift
+fi
 
 default_target="darwin-arm64"
 case "$(uname -s)-$(uname -m)" in
@@ -21,7 +28,14 @@ esac
 target="${1:-$default_target}"
 default_ext=""
 [ "$target" = "win32-x64" ] && default_ext=".exe"
-out="${2:-$HARNESS_DIR/_build/stillfail-station-test-harness-$target$default_ext}"
+if [ "$mode" = "readops" ]; then
+  pkg_name="station_readops_harness"
+  bin_prefix="stillfail-station-readops-harness"
+else
+  pkg_name="station_test_harness"
+  bin_prefix="stillfail-station-test-harness"
+fi
+out="${2:-$HARNESS_DIR/_build/$bin_prefix-$target$default_ext}"
 
 ENV_OUT="$(sh "$STATION_PION_DIR/scripts/ensure-pionc.sh" --print-env)" || exit $?
 eval "$ENV_OUT"
@@ -65,8 +79,13 @@ case "$target" in
     qbe_target="arm64_apple"
     cc=(cc -arch arm64 -mmacosx-version-min=11.0)
     cc_extra=(-ffunction-sections -fdata-sections)
-    part="shell-apple-station"
-    libs=(-framework CoreServices -framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip)
+    if [ "$mode" = "readops" ]; then
+      part="shell-apple"
+      libs=(-framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip)
+    else
+      part="shell-apple-station"
+      libs=(-framework CoreServices -framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip)
+    fi
     ;;
   linux-x64)
     zig_exe="$(ensure_zig)"
@@ -121,8 +140,8 @@ chmod +x "$work/target-cc.sh"
 
 PION_BUILD_LOCK="${XDG_CACHE_HOME:-$HOME/.cache}/pion-station-build.flock"
 with_lock "$PION_BUILD_LOCK" env CC="$work/target-cc.sh" "$PIONC" build --release --target "$qbe_target" \
-  --emit-staticlib "$work/libstation_test_harness.a" \
-  "$HARNESS_DIR/packages/station_test_harness"
+  --emit-staticlib "$work/lib${pkg_name}.a" \
+  "$HARNESS_DIR/packages/$pkg_name"
 
 rt_extra=()
 if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then
@@ -137,21 +156,24 @@ fi
   -c "$STATION_PION_DIR/packages/host_shim/native/station_host.c" -o "$work/station_host.o"
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
   -c "$STATION_PION_DIR/packages/sqlite_ffi/native/station_sqlite.c" -o "$work/station_sqlite.o"
-"${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-  -c "$MAIN_DIR/packages/station_sys/native/station_sys.c" -o "$work/station_sys.o"
-"${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-  -c "$MAIN_DIR/packages/station_sys/native/station_sqlite_ext.c" -o "$work/station_sqlite_ext.o"
-"${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-  -c "$STATION_PION_DIR/packages/builders_replica/native/carry_fs.c" -o "$work/carry_fs.o"
+
+extra_objs=()
+if [ "$mode" != "readops" ]; then
+  "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
+    -c "$MAIN_DIR/packages/station_sys/native/station_sys.c" -o "$work/station_sys.o"
+  "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
+    -c "$MAIN_DIR/packages/station_sys/native/station_sqlite_ext.c" -o "$work/station_sqlite_ext.o"
+  "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
+    -c "$STATION_PION_DIR/packages/builders_replica/native/carry_fs.c" -o "$work/carry_fs.o"
+  extra_objs=("$work/station_sys.o" "$work/station_sqlite_ext.o" "$work/carry_fs.o")
+fi
 
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" \
-  "$work/libstation_test_harness.a" \
+  "$work/lib${pkg_name}.a" \
   "$work/pion_rt.o" \
   "$work/station_host.o" \
   "$work/station_sqlite.o" \
-  "$work/station_sys.o" \
-  "$work/station_sqlite_ext.o" \
-  "$work/carry_fs.o" \
+  ${extra_objs[@]+"${extra_objs[@]}"} \
   "$shell_lib" \
   "${libs[@]}"
 
