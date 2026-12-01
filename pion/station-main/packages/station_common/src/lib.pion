@@ -167,14 +167,39 @@ pub fn json_bool_field(obj : base_codec::Json, key : String) -> Option[Bool] {
   }
 }
 
-/// Field `key` of object `obj` when it is a number, exact from its source text when that is an integer (beyond
-/// 2^53 too), else truncated from its `Double`.
+// Whether `raw` is a plain decimal integer: `-`? then digits.
+fn is_plain_integer(raw : String) -> Bool {
+  let start = if raw.starts_with("-") { 1 } else { 0 }
+  if start >= raw.length() {
+    return false
+  }
+  for i in start..<raw.length() {
+    if !is_ascii_digit(raw.code_unit_at(i)) {
+      return false
+    }
+  }
+  true
+}
+
+/// Field `key` of object `obj` when it is a number that fits Int64: exact from its source text when that is a plain
+/// integer (beyond 2^53 too), else its `Double` truncated. Out of range or not finite: `None`.
 pub fn json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
   match base_codec::json_get(obj, key) {
     Some(base_codec::Json::Num(d, raw)) =>
-    match base_codec::parse_int64_str(raw) {
-      Some(v) => Some(v)
-      None => Some(d.to_int64())
+    if is_plain_integer(raw) {
+      // (base_codec::parse_int64_str wraps past 19 digits or Int64's ends: those are refused first)
+      let neg = raw.starts_with("-")
+      let digits = if neg { raw.slice(1, raw.length()) } else { raw }
+      let most = if neg { "9223372036854775808" } else { "9223372036854775807" }
+      if digits.length() > 19 || (digits.length() == 19 && digits > most) {
+        None
+      } else {
+        base_codec::parse_int64_str(raw)
+      }
+    } else if d.is_finite() && d >= -9223372036854775808.0 && d < 9223372036854775808.0 {
+      Some(d.to_int64())
+    } else {
+      None
     }
     _ => None
   }

@@ -19,13 +19,13 @@ Standalone sibling Pion workspace (`pion.toml`) for the full Pion station binary
 
 ### Anti-bloat rules
 
-The Pion station is being cut down to at most 200k lines; nothing may grow it back. `scripts/pion-station-hygiene.mjs` (run by `scripts/check.sh`) holds the production (non-`_test`) `.pion`/`.c` files of `pion/station-main/` and `pion/station/` to `size-ratchet.json`:
+The Pion station is being cut down to at most 200k lines; nothing may grow it back. `scripts/pion-station-hygiene.mjs` (run by `scripts/check.sh`) holds the production (non-`_test`) `.pion`/`.c`/`.h` files of `pion/station-main/` and `pion/station/` to `size-ratchet.json`:
 
 - No file over 1,200 lines. Files listed in `oversized` may only shrink; split by concern, never into `_part2`-style halves.
-- `pion/station-main`'s production `.pion` and `.c` line totals never rise.
-- No file named for a wave or patch (`w17…`, `wave_…`, `…_patch`, `…_extra.pion`): name it for what it does. Listed ones may only be deleted.
-- No `selftest`, `smoke_`, `::in_memory` or `mem_*port` fn in production code; tests and fakes go in `*_test.pion`. Listed counts may only fall.
-- After shrinking, run `node scripts/pion-station-hygiene.mjs --update-ratchet`, which lowers numbers and refuses to raise them. Never edit `size-ratchet.json` up by hand; a review rejects any raised number.
+- Each workspace's production `.pion` and native (`.c`, `.h`) line totals never rise, so moving code between them gains nothing.
+- No file named for a wave, patch or part (`w7_…`, `w17…`, `wave_…`, `…_patch`, `…_part2`, `…_extra.pion`): name it for what it does. Listed ones may only be deleted.
+- No `selftest`, `smoke_`, `in_memory` or `mem_*port` fn in production code; tests and fakes go in `*_test.pion`. Listed counts may only fall.
+- After shrinking, run `node scripts/pion-station-hygiene.mjs --update-ratchet`, which lowers numbers and refuses to raise them. `scripts/check.sh` also refuses a `size-ratchet.json` with any number raised or entry added against the commit the change starts from (`--base`).
 
 Review and PR rules:
 

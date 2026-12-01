@@ -94,3 +94,27 @@ test "JSON fields read only their own type" {
   check(json_int64_field(j, "neg") == Some(-7L) && json_int64_field(j, "b") is None, "int64")
   check(json_str_field(obj("[1]"), "s") is None && json_int_field(obj("3"), "n") is None, "not an object")
 }
+
+test "JSON integers out of Int64's range or not finite are refused, not wrapped" {
+  let j = obj(
+    "{\"max\":9223372036854775807,\"min\":-9223372036854775808,\"over\":9223372036854775808,\"under\":-9223372036854775809,\"two64\":18446744073709551616,\"long\":123456789012345678901,\"e30\":1e30,\"e3\":1e3,\"neg_frac\":-2.75}",
+  )
+  check(json_int64_field(j, "max") == Some(9223372036854775807L), "INT64_MAX")
+  check(json_int64_field(j, "min") == Some(-9223372036854775807L - 1L), "INT64_MIN")
+  check(json_int64_field(j, "over") is None && json_int64_field(j, "under") is None, "one past either end")
+  check(json_int64_field(j, "two64") is None && json_int_field(j, "two64") is None, "2^64 is not 0")
+  check(json_int64_field(j, "e30") is None && json_int64_field(j, "long") is None, "1e30, 21 digits")
+  check(json_int64_field(j, "e3") == Some(1000L) && json_int64_field(j, "neg_frac") == Some(-2L), "doubles in range")
+  check(json_int_field(j, "max") is None && json_int_field(j, "min") is None, "int narrows only in range")
+  let nan = 0.0 / 0.0
+  let odd = base_codec::Json::Obj([
+    ("nan", base_codec::Json::Num(nan, "NaN")),
+    ("inf", base_codec::Json::Num(1.0 / 0.0, "Infinity")),
+    ("ninf", base_codec::Json::Num(-1.0 / 0.0, "")),
+    ("big", base_codec::Json::Num(9223372036854775808.0, "")),
+    ("made", base_codec::Json::Num(42.0, "")),
+  ])
+  check(json_int64_field(odd, "nan") is None && json_int64_field(odd, "inf") is None, "NaN, Infinity")
+  check(json_int64_field(odd, "ninf") is None && json_int64_field(odd, "big") is None, "-Infinity, 2^63")
+  check(json_int64_field(odd, "made") == Some(42L), "a number built without source text")
+}
