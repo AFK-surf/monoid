@@ -118,10 +118,16 @@ fn main() -> Unit {
   }
   let src_fn = source(arg)
   let tree = fn(root : view::View) -> Unit {
-    // Wire the real OS env reader into Tester's FakeHost so `sffixture` (`ui::env("MBUI_DARK")`, etc.)
-    // sees process env vars while `src_fn()` still evaluates lazily after `Tester::tree`'s `reset_globals()`.
+    // Only forward the 3 fixture-scoped env keys read directly via `ui::env(...)` inside
+    // `sffixture` so `src_fn()` evaluates lazily after `Tester::tree`'s `reset_globals()`
+    // without leaking arbitrary shell `MBUI_*` variables into deterministic renders.
     let h = hostapi::host()
-    h.env = native_env
+    h.env = fn(name : String) -> String {
+      match name {
+        "MBUI_DARK" | "MBUI_GLASS_MATERIAL" | "MBUI_MOTION_AT" => native_env(name)
+        _ => ""
+      }
+    }
     (sfapp::app_tree(src_fn()))(root)
   }
 

@@ -1,19 +1,28 @@
-// Counterexample regression test verifying P1-1:
-// `stillfail_host`'s C pre-init constructor enables process-env lookup BEFORE
-// `stillfail/src/00_init_order.pion` initializes `read_only`, `call_log`, and `dump`,
-// so `MBUI_READONLY=1` actually refuses write calls instead of silently evaluating `false`.
+// Non-tautological counterexample regression test verifying P1-1:
+// Reads `MBUI_READONLY` directly from libc `getenv` (bypassing `hostapi` / `ui::env`
+// completely) so that if the pre-init `pion_mbc_enable_process_env()` hook is removed,
+// running under `MBUI_READONLY=1` MUST FAIL rather than comparing `false == false`.
 
 import "mbt_compat"
 import "stillfail"
-import "ui"
+
+extern "C" fn c_test_getenv(name : Ptr) -> Ptr = "getenv"
+
+fn os_env_is_one(name_nul : String) -> Bool {
+  let p = c_test_getenv(str_data_ptr(name_nul))
+  if ptr_is_null(p) {
+    return false
+  }
+  cstr_to_str(p) == "1"
+}
 
 test "MBUI_READONLY=1 initializes stillfail core_source.read_only and refuses write calls" {
-  let env_ro = ui::env("MBUI_READONLY") == "1"
+  let os_ro = os_env_is_one("MBUI_READONLY\u{0}")
   let src = stillfail::host_core_source()
-  if src.read_only != env_ro {
-    panic("expected src.read_only == env_ro")
+  if src.read_only != os_ro {
+    panic("expected src.read_only == OS MBUI_READONLY (got src.read_only != os_ro)")
   }
-  if env_ro {
+  if os_ro {
     let mut got_code = ""
     (src.call)("chat.send", mbt_compat::MbtJson::object(mbt_compat::ordered_map_new()), fn(r) {
       match r {

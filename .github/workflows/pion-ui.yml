@@ -1246,7 +1246,27 @@ jobs:
               exit 1
             fi
           done
-          echo "OK: verified sffilm_linux link and libstillfail_host_linux.a symbols"
+          # Link and execute `stillfail_host` `readonly_test` on Linux against a minimal CI-only
+          # `sf_shell_*` link stub so BOTH full Linux link integrity AND `MBUI_READONLY=1` early-env
+          # initialization are guarded on every push.
+          cat > "$RUNNER_TEMP/sf_shell_ci_stub.c" << 'STUB'
+          #include <stddef.h>
+          #include <stdint.h>
+          void *sf_shell_start(const char *d, void (*c)(void *, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t), void *x) { (void)d;(void)c;(void)x; return NULL; }
+          void sf_shell_stop(void *s) { (void)s; }
+          void sf_shell_set_say(const void *s, void (*f)(void *, const uint8_t *, size_t, const uint8_t *, size_t), void *x) { (void)s;(void)f;(void)x; }
+          void sf_shell_set_media(const void *s, uint8_t (*f)(void *, uint64_t, uint8_t, uint8_t, uint64_t, uint64_t, const uint8_t *, size_t), void *x) { (void)s;(void)f;(void)x; }
+          void sf_shell_call(const void *s, uint64_t i, const uint8_t *o, size_t ol, const uint8_t *j, size_t jl, const uint8_t *b, size_t bl) { (void)s;(void)i;(void)o;(void)ol;(void)j;(void)jl;(void)b;(void)bl; }
+          uint8_t *sf_shell_call_sync(const void *s, const uint8_t *o, size_t ol, const uint8_t *j, size_t jl, size_t *out) { (void)s;(void)o;(void)ol;(void)j;(void)jl; if (out) *out = 0; return NULL; }
+          uint8_t sf_shell_screen_ack(const void *s, uint64_t c, double t) { (void)s;(void)c;(void)t; return 0; }
+          uint8_t sf_shell_screen_input(const void *s, uint64_t c, const uint8_t *j, size_t l) { (void)s;(void)c;(void)j;(void)l; return 0; }
+          void sf_free(uint8_t *p, size_t l) { (void)p;(void)l; }
+          STUB
+          cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
+          ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
+          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+          echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
 
       - name: Check host-build cache save budget (main / workflow_dispatch)
         id: save-budget
