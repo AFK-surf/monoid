@@ -267,28 +267,42 @@ fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
   self.bg_sids.next()
 }
 
+/// Single source of truth for full-station `allowed_workspaces`, shared by startup
+/// (`build_whole_core_config`) and live cloud reloads (`WholeDaemonRuntime::on_cloud_changed`).
+/// Returns `["local"]` when unenrolled, `[]` when removed (fail-closed), and otherwise all
+/// `full_memberships` plus `home_ws` when it is not a rig workspace.
+pub fn compute_allowed_workspaces(cloud : station_cloud::CloudStore, now_secs : Double) -> Array[String] {
+  let state = match cloud.state {
+    None => return ["local"]
+    Some(s) => s
+  }
+  if cloud.removed() {
+    return []
+  }
+  if state.workspace.length() == 0 {
+    return ["local"]
+  }
+  let allowed : Array[String] = []
+  let full_ms = cloud.full_memberships(now_secs)
+  for i in 0..<full_ms.length() {
+    let w = full_ms[i].workspace
+    if w.length() > 0 && !allowed.contains(w) {
+      allowed.push(w)
+    }
+  }
+  match cloud.home() {
+    Some(h) if h.length() > 0 && cloud.rig_in(h) is None && !allowed.contains(h) => allowed.push(h)
+    _ => ()
+  }
+  allowed
+}
+
 fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole::WholeCoreConfig {
   let home_ws = match ctx.cloud.state {
     Some(s) => if s.workspace.length() > 0 { s.workspace } else { "local" }
     None => "local"
   }
-  let allowed : Array[String] = []
-  let full_ms = ctx.cloud.full_memberships(now_secs)
-  for i in 0..<full_ms.length() {
-    let w = full_ms[i].workspace
-    if w.length() > 0 {
-      allowed.push(w)
-    }
-  }
-  let mut has_home = false
-  for i in 0..<allowed.length() {
-    if allowed[i] == home_ws {
-      has_home = true
-    }
-  }
-  if !has_home && home_ws.length() > 0 && ctx.cloud.rig_in(home_ws) is None {
-    allowed.push(home_ws)
-  }
+  let allowed = compute_allowed_workspaces(ctx.cloud, now_secs)
 
   let rig_ws : Array[String] = []
   let mut rig_owner_email = ""

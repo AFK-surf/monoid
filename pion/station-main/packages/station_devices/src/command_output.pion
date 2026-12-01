@@ -60,39 +60,11 @@ pub fn trim_start_ascii(s : String) -> String {
 }
 
 pub fn split_lines(s : String) -> Array[String] {
-  let raw = s.to_bytes()
-  let out : Array[String] = []
-  let mut start = 0
-  let mut i = 0
-  while i < raw.length() {
-    if (raw[i].to_int() & 0xFF) == 0x0A {
-      out.push(station_common::slice_bytes_str(raw, start, i))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  out.push(station_common::slice_bytes_str(raw, start, raw.length()))
-  out
+  station_common::split_by_byte(s, 0x0A)
 }
 
 fn str_starts_with_ci(s : String, prefix_lower : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix_lower.to_bytes()
-  if sb.length() < pb.length() {
-    return false
-  }
-  let mut i = 0
-  while i < pb.length() {
-    let mut c = sb[i].to_int() & 0xFF
-    if c >= 0x41 && c <= 0x5A {
-      c = c + 32
-    }
-    if c != (pb[i].to_int() & 0xFF) {
-      return false
-    }
-    i = i + 1
-  }
-  true
+  station_common::ascii_lower(s).starts_with(prefix_lower)
 }
 
 fn find_substr(haystack : String, needle : String, from : Int) -> Int {
@@ -190,10 +162,8 @@ pub fn plain_text(text : String) -> String {
     i = i + 1
   }
   let res = Bytes::new(out.length())
-  let mut k = 0
-  while k < out.length() {
+  for k in 0..<out.length() {
     res[k] = out[k]
-    k = k + 1
   }
   bytes_to_str(res)
 }
@@ -233,20 +203,17 @@ fn all_url_chars(s : String) -> Bool {
   if raw.length() == 0 {
     return false
   }
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     if !is_url_char(raw[i].to_int() & 0xFF) {
       return false
     }
-    i = i + 1
   }
   true
 }
 
 fn has_url_mark(s : String) -> Bool {
   let raw = s.to_bytes()
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if b == 0x26 || b == 0x3D || b == 0x2B {
       return true
@@ -254,7 +221,6 @@ fn has_url_mark(s : String) -> Bool {
     if b == 0x25 && i + 2 < raw.length() && is_hex_byte(raw[i + 1].to_int() & 0xFF) && is_hex_byte(raw[i + 2].to_int() & 0xFF) {
       return true
     }
-    i = i + 1
   }
   false
 }
@@ -316,15 +282,13 @@ fn is_device_code_shape(s : String) -> Bool {
   if (raw[4].to_int() & 0xFF) != 0x2D {
     return false
   }
-  let mut i = 0
-  while i < len {
+  for i in 0..<len {
     if i != 4 {
       let b = raw[i].to_int() & 0xFF
       if !is_ascii_upper(b) && !station_common::is_ascii_digit(b) {
         return false
       }
     }
-    i = i + 1
   }
   true
 }
@@ -374,13 +338,11 @@ pub fn url_continuation(
   // Check if next_trim contains whitespace.
   let nt_bytes = next_trim.to_bytes()
   let mut sp_idx = -1
-  let mut k = 0
-  while k < nt_bytes.length() {
+  for k in 0..<nt_bytes.length() {
     if is_ascii_space(nt_bytes[k].to_int() & 0xFF) {
       sp_idx = k
       break
     }
-    k = k + 1
   }
   if sp_idx >= 0 {
     let first = station_common::slice_bytes_str(nt_bytes, 0, sp_idx)
@@ -421,13 +383,11 @@ pub fn url_continuation(
 
 fn has_quote_or_angle(s : String) -> Bool {
   let raw = s.to_bytes()
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if b == 0x22 || b == 0x27 || b == 0x3C || b == 0x3E || b == 0x60 {
       return true
     }
-    i = i + 1
   }
   false
 }
@@ -604,10 +564,8 @@ pub fn percent_decode(s : String, plus_as_space : Bool) -> String {
     }
   }
   let res = Bytes::new(out.length())
-  let mut k = 0
-  while k < out.length() {
+  for k in 0..<out.length() {
     res[k] = out[k]
-    k = k + 1
   }
   bytes_to_str(res)
 }
@@ -642,12 +600,10 @@ pub fn parse_query_params(qs : String) -> Array[(String, String)] {
 }
 
 pub fn query_get(params : Array[(String, String)], key : String) -> Option[String] {
-  let mut i = 0
-  while i < params.length() {
+  for i in 0..<params.length() {
     if params[i].0 == key {
       return Some(params[i].1)
     }
-    i = i + 1
   }
   None
 }
@@ -658,14 +614,12 @@ fn parse_uint_decimal(s : String) -> Option[Int] {
     return None
   }
   let mut acc = 0
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if !station_common::is_ascii_digit(b) {
       return None
     }
     acc = acc * 10 + (b - 0x30)
-    i = i + 1
   }
   Some(acc)
 }
@@ -721,8 +675,7 @@ fn loopback_of_depth(url : String, depth : Int) -> Option[Loopback] {
     None => false
   }
   let state = query_get(page.query, "state")
-  let mut i = 0
-  while i < page.query.length() {
+  for i in 0..<page.query.length() {
     let name = station_common::ascii_lower(page.query[i].0)
     let value = page.query[i].1
     if is_redirect_param(name) {
@@ -743,13 +696,11 @@ fn loopback_of_depth(url : String, depth : Int) -> Option[Loopback] {
         None => ()
       }
     }
-    i = i + 1
   }
   if depth > 0 {
     return None
   }
-  let mut j = 0
-  while j < page.query.length() {
+  for j in 0..<page.query.length() {
     let value = page.query[j].1
     if str_starts_with_ci(value, "http://") || str_starts_with_ci(value, "https://") {
       match loopback_of_depth(value, depth + 1) {
@@ -769,7 +720,6 @@ fn loopback_of_depth(url : String, depth : Int) -> Option[Loopback] {
         None => ()
       }
     }
-    j = j + 1
   }
   None
 }
@@ -795,8 +745,7 @@ fn is_valid_user_code(s : String) -> Bool {
   let raw = s.to_bytes()
   let len = raw.length()
   let mut dash = -1
-  let mut i = 0
-  while i < len {
+  for i in 0..<len {
     let b = raw[i].to_int() & 0xFF
     if b == 0x2D {
       if dash >= 0 {
@@ -806,7 +755,6 @@ fn is_valid_user_code(s : String) -> Bool {
     } else if !station_common::is_ascii_alnum(b) {
       return false
     }
-    i = i + 1
   }
   if dash < 0 {
     len >= 4 && len <= 12
@@ -827,8 +775,7 @@ fn is_code_word(w : String) -> Bool {
   let mut all_lower = true
   let mut has_upper_after_first = false
   let mut has_digit = false
-  let mut i = 0
-  while i < len {
+  for i in 0..<len {
     let b = raw[i].to_int() & 0xFF
     if !station_common::is_ascii_alnum(b) {
       return false
@@ -845,7 +792,6 @@ fn is_code_word(w : String) -> Bool {
     if i > 0 && is_ascii_upper(b) {
       has_upper_after_first = true
     }
-    i = i + 1
   }
   if !has_alpha || all_lower {
     return false
@@ -863,13 +809,11 @@ fn is_upper_digits(s : String, min_len : Int, max_len : Int) -> Bool {
   if len < min_len || len > max_len {
     return false
   }
-  let mut i = 0
-  while i < len {
+  for i in 0..<len {
     let b = raw[i].to_int() & 0xFF
     if !is_ascii_upper(b) && !station_common::is_ascii_digit(b) {
       return false
     }
-    i = i + 1
   }
   true
 }
@@ -913,20 +857,15 @@ fn strip_urls(text : String) -> String {
 /// Extract a device code from terminal output or opened URLs (`user_code=`, `XXXX-XXXX`, etc.).
 pub fn device_code_in(said : String, opened : Array[String]) -> Option[String] {
   let all_urls : Array[String] = []
-  let mut i = 0
-  while i < opened.length() {
+  for i in 0..<opened.length() {
     all_urls.push(opened[i])
-    i = i + 1
   }
   let printed = urls_in(said)
-  let mut j = 0
-  while j < printed.length() {
+  for j in 0..<printed.length() {
     all_urls.push(printed[j])
-    j = j + 1
   }
   // 1. Check `user_code=` query param in URLs.
-  let mut k = 0
-  while k < all_urls.length() {
+  for k in 0..<all_urls.length() {
     match parse_url_simple(all_urls[k]) {
       Some(p) => {
         match query_get(p.query, "user_code") {
@@ -940,7 +879,6 @@ pub fn device_code_in(said : String, opened : Array[String]) -> Option[String] {
       }
       None => ()
     }
-    k = k + 1
   }
   // 2. Check raw `?user_code=` / `&user_code=` in text.
   let raw_said = said.to_bytes()
@@ -1009,8 +947,7 @@ pub fn device_code_in(said : String, opened : Array[String]) -> Option[String] {
 
   // 4. Line ending with `code:` followed by a lone code word on next non-empty line.
   let lines = split_lines(text)
-  let mut li = 0
-  while li < lines.length() {
+  for li in 0..<lines.length() {
     let trimmed = trim_end_ascii(lines[li])
     let lower = station_common::ascii_lower(trimmed)
     if ends_with_word_code_colon(lower) {
@@ -1026,12 +963,10 @@ pub fn device_code_in(said : String, opened : Array[String]) -> Option[String] {
         }
       }
     }
-    li = li + 1
   }
 
   // 5. Line mentioning "code" with `code: <word>`, `code <WORD>`, or 6..10 upper+digit token.
-  let mut lj = 0
-  while lj < lines.length() {
+  for lj in 0..<lines.length() {
     let line = lines[lj]
     let lower = station_common::ascii_lower(line)
     let code_pos = find_substr(lower, "code", 0)
@@ -1060,7 +995,6 @@ pub fn device_code_in(said : String, opened : Array[String]) -> Option[String] {
         s = e + 1
       }
     }
-    lj = lj + 1
   }
   None
 }
@@ -1090,27 +1024,23 @@ fn has_digit_and_upper(s : String) -> Bool {
   let raw = s.to_bytes()
   let mut d = false
   let mut u = false
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if station_common::is_ascii_digit(b) {
       d = true
     } else if is_ascii_upper(b) {
       u = true
     }
-    i = i + 1
   }
   d && u
 }
 
 fn has_digit(s : String) -> Bool {
   let raw = s.to_bytes()
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     if station_common::is_ascii_digit(raw[i].to_int() & 0xFF) {
       return true
     }
-    i = i + 1
   }
   false
 }
@@ -1163,8 +1093,7 @@ fn find_code_after_keyword(line : String, lower : String, start_pos : Int) -> Op
 /// Choose verification URL and direct `code_url` for a device-code login.
 pub fn device_urls(urls : Array[String], code : String) -> DeviceUrls {
   let pages : Array[String] = []
-  let mut i = 0
-  while i < urls.length() {
+  for i in 0..<urls.length() {
     let u = urls[i]
     if str_starts_with_ci(u, "https://") {
       match loopback_of(u) {
@@ -1172,12 +1101,10 @@ pub fn device_urls(urls : Array[String], code : String) -> DeviceUrls {
         Some(_) => ()
       }
     }
-    i = i + 1
   }
   let mut with_code : Option[String] = None
   let mut verify : Option[String] = None
-  let mut j = 0
-  while j < pages.length() {
+  for j in 0..<pages.length() {
     let u = pages[j]
     if with_code is None {
       if station_common::str_contains(u, code) || station_common::str_contains(u, "?user_code=") || station_common::str_contains(u, "&user_code=") || station_common::str_contains(u, "?code=") || station_common::str_contains(u, "&code=") {
@@ -1195,7 +1122,6 @@ pub fn device_urls(urls : Array[String], code : String) -> DeviceUrls {
         None => ()
       }
     }
-    j = j + 1
   }
   let chosen_url = match verify {
     Some(v) => Some(v)
@@ -1351,26 +1277,17 @@ fn runner_valued_opts(key : String) -> Option[Array[String]] {
 }
 
 fn array_contains_str(arr : Array[String], needle : String) -> Bool {
-  let mut i = 0
-  while i < arr.length() {
-    if arr[i] == needle {
-      return true
-    }
-    i = i + 1
-  }
-  false
+  arr.contains(needle)
 }
 
 fn path_basename_any(word : String) -> String {
   let raw = word.to_bytes()
   let mut last_sep = -1
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let b = raw[i].to_int() & 0xFF
     if b == 0x2F || b == 0x5C {
       last_sep = i
     }
-    i = i + 1
   }
   station_common::slice_bytes_str(raw, last_sep + 1, raw.length())
 }
@@ -1503,10 +1420,8 @@ pub fn command_words(line : String) -> Option[Array[String]] {
 
 fn bytes_arr_to_str(arr : Array[Byte]) -> String {
   let out = Bytes::new(arr.length())
-  let mut i = 0
-  while i < arr.length() {
+  for i in 0..<arr.length() {
     out[i] = arr[i]
-    i = i + 1
   }
   bytes_to_str(out)
 }

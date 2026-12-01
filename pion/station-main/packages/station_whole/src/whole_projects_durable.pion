@@ -118,11 +118,7 @@ fn dur_parse_str_arr(raw : String) -> Array[String] {
 }
 
 fn dur_encode_str_arr(xs : Array[String]) -> String {
-  let arr : Array[base_codec::Json] = []
-  for i in 0..<xs.length() {
-    arr.push(base_codec::json_str(xs[i]))
-  }
-  base_codec::json_stringify(base_codec::json_arr(arr))
+  base_codec::json_stringify(jstr_arr(xs))
 }
 
 fn parse_durable_rename_row(row : Map[String, base_codec::Json]) -> DurableProjectRenameRow {
