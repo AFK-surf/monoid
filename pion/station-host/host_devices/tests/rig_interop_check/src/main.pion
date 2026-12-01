@@ -433,5 +433,78 @@ fn main(w : World) -> Unit {
     svc7.stop()
   })
 
+  // 12. P0 Legacy single-workspace top-level `{"chain": [...]}` format in `rig/grants.json`:
+  //     DB has ONLY `grant_b` (`chain2`), while `<legacy_top_chain>/rig/grants.json` has top-level `chain: chain3` -> 403!
+  let top_dir = dir + "/legacy_top_chain"
+  let db_top = top_dir + "/station.db"
+  let st_top = match host_devices::DevicesStore::open(db_top, ws) {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  st_top.close()
+  let raw_top = match sqlite_ffi::Db::open(db_top, sqlite_ffi::default_rw_flags(), 5000) {
+    Ok(d) => d
+    Err(_) => { debug_assert(false, "open raw_top"); return }
+  }
+  debug_assert(raw_top.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b.body.request + "','" + ws + "','sess-b','" + rig_id + "','" + owner_sub + "','granted','" + row1_b + "');").is_ok(), "ins top b")
+  let _ = raw_top.close()
+  let tok8 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc8 = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_top, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+      tok8,
+    ) {
+      Ok(sv) => sv
+      Err(e) => { debug_assert(false, "start svc8: " + e); return }
+    }
+    debug_assert(svc8.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg svc8")
+    debug_assert(svc8.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svc8")
+    debug_assert(svc8.reload_rig_grants(rig_id).is_ok(), "reload imports legacy top-level chain")
+    match svc8.prepare_rig_tunnel(ws, rig_id, station_id, "sess-b", dev_id) {
+      Err(e) => debug_assert(e.status == 403, "B denied via legacy top-level chain3")
+      Ok(_) => debug_assert(false, "B MUST be denied via legacy top-level chain3")
+    }
+    svc8.stop()
+  })
+
+  // 13. P0 Corrupt AND unreadable (non-ENOENT) `rig/grants.json` keep `rig.held = true` (503):
+  let fail_dirs = [dir + "/legacy_corrupt", dir + "/legacy_unreadable"]
+  for fdir in fail_dirs {
+    let db_f = fdir + "/station.db"
+    let st_f = match host_devices::DevicesStore::open(db_f, ws) {
+      Ok(s) => s
+      Err(e) => { debug_assert(false, e); return }
+    }
+    st_f.close()
+    let raw_f = match sqlite_ffi::Db::open(db_f, sqlite_ffi::default_rw_flags(), 5000) {
+      Ok(d) => d
+      Err(_) => { debug_assert(false, "open raw_f"); return }
+    }
+    debug_assert(raw_f.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b.body.request + "','" + ws + "','sess-b','" + rig_id + "','" + owner_sub + "','granted','" + row1_b + "');").is_ok(), "ins fail b")
+    let _ = raw_f.close()
+    let tok_f = host_runtime::CancelToken::new()
+    scope(w, fn(s : Scope) -> Unit {
+      let svcf = match host_devices::DevicesService::start(
+        w,
+        s,
+        host_devices::DevicesConfig::{ db_path: db_f, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+        tok_f,
+      ) {
+        Ok(sv) => sv
+        Err(e) => { debug_assert(false, "start svcf: " + e); return }
+      }
+      debug_assert(svcf.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg svcf")
+      debug_assert(svcf.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svcf")
+      debug_assert(svcf.reload_rig_grants(rig_id).is_err(), "corrupt/unreadable rig/grants.json MUST return Err")
+      match svcf.prepare_rig_tunnel(ws, rig_id, station_id, "sess-b", dev_id) {
+        Err(e) => debug_assert(e.status == 503, "rig MUST stay held (503) on corrupt/unreadable rig/grants.json")
+        Ok(_) => debug_assert(false, "held rig MUST refuse prepare_rig_tunnel with 503")
+      }
+      svcf.stop()
+    })
+  }
+
   io_println(w, "PASS: Node<->Pion real lock chain & SignedRigGrant interop")
 }

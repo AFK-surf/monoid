@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -212,6 +212,14 @@ try {
   writeFileSync(join(dir, "grant_b_rig2.json"), JSON.stringify(grantBRig2));
   mkdirSync(join(dir, "legacy_node", "rig"), { recursive: true });
   writeFileSync(join(dir, "legacy_node", "rig", "grants.json"), JSON.stringify({ chains: { [h0]: chain3 } }));
+  mkdirSync(join(dir, "legacy_top_chain", "rig"), { recursive: true });
+  writeFileSync(join(dir, "legacy_top_chain", "rig", "grants.json"), JSON.stringify({ chain: chain3 }));
+  mkdirSync(join(dir, "legacy_corrupt", "rig"), { recursive: true });
+  writeFileSync(join(dir, "legacy_corrupt", "rig", "grants.json"), "{not-valid-json");
+  mkdirSync(join(dir, "legacy_unreadable", "rig"), { recursive: true });
+  const unreadPath = join(dir, "legacy_unreadable", "rig", "grants.json");
+  writeFileSync(unreadPath, JSON.stringify({ chain: chain3 }));
+  chmodSync(unreadPath, 0o000);
 
   const binPath = join(dir, "rig_interop_check");
   execFileSync(pionc, ["build", join(repoRoot, "pion/station-host/host_devices/tests/rig_interop_check"), "-o", binPath], {
@@ -221,5 +229,8 @@ try {
   process.stdout.write(out);
   assert.ok(out.includes("PASS: Node<->Pion real lock chain & SignedRigGrant interop"));
 } finally {
+  try {
+    chmodSync(join(dir, "legacy_unreadable", "rig", "grants.json"), 0o600);
+  } catch {}
   rmSync(dir, { recursive: true, force: true });
 }

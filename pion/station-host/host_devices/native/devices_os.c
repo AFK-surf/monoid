@@ -110,6 +110,23 @@ int hd_open_ro(const char *path) {
   return fd;
 }
 
+// Opens a regular file read-only, distinguishing ENOENT (-2) from all other errors (-1)
+// and rejecting non-regular files such as directories.
+int hd_open_ro_strict(const char *path) {
+  if (!path) return -1;
+  int fd;
+  do {
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+  } while (fd < 0 && errno == EINTR);
+  if (fd < 0) return (errno == ENOENT) ? -2 : -1;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
 int hd_read_fd(int fd, void *buf, int cap) {
   if (cap <= 0) return 0;
   ssize_t n;
