@@ -1541,8 +1541,8 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
   assert.equal(deleteUrls3f.length, 1, "readLockOnce resetGenesis (allowOther=false) MUST NOT delete H0 when station holds foreign otherHead");
   assert.equal(r3f.cloud.chains.get("ws")?.length, 1, "Cloud preserves H0 when allowOther=false probe sees foreign genesis");
 
-  // --- 3g. Astra R15 P1: moved workspace where another owner adds S2B on Cloud (advancing authority personal log while ws head stays H_moved) -> B's stale logs get 409 on both direct DELETE & 409 retry preserving H_moved; matching logs + all effective stations reset succeeds and opens fresh lock ---
-  const r3g = await rig(() => ({}), undefined, [S1, S2B], [], undefined, [], ownerView);
+  // --- 3g. Astra R16 P1 + P2 #1 + P2 #2: moved workspace reset verifies ALL enrolled stations (`&stations=` against Cloud `station_members`), protecting missing-body / unbound-admin rosters, surviving normal personal-lock updates, and scaling to 66+ owner/admin roots ---
+  const r3g = await rig(() => ({}), undefined, [S1], [], undefined, [], ownerView);
   const inner3g = r3g.core.inner;
   const s3gSigner = await inner3g.runner.run(Signer.make(r3g.host));
   const pAliceSeed = new Uint8Array(32).fill(41);
@@ -1551,42 +1551,48 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     ...e,
     sig: { key: kid, alg: "Ed25519", sig: hex(ed25519.sign(signedBytes(entryHash(e)), seed)) },
   });
-  const pFrankSeed = new Uint8Array(32).fill(42);
-  const pFrankKey = `ed25519:${hex(ed25519.getPublicKey(pFrankSeed))}`;
   const aliceP0 = signP(pAliceSeed, pAliceKey, next("person:s1", null, 990, "genesis", { sub: "s1", device: { key: pAliceKey, id: ME, label: "alice-mac" } }));
   const aliceRoot = entryHash(aliceP0);
-  const frankP0 = signP(pFrankSeed, pFrankKey, next("person:r2", null, 991, "genesis", { sub: "r2", device: { key: pFrankKey, id: PHONE, label: "frank-mac" } }));
-  const frankRoot = entryHash(frankP0);
   const aliceChain: Entry[] = [aliceP0];
-  const frankChain: Entry[] = [frankP0];
   const movedBodies: unknown[] = [];
   let alicePrevBody: string | null = null;
-  const addStmt = (seed: Uint8Array, kid: string, chain: Entry[], root: string, kind: string, fields: Record<string, unknown>) => {
-    const body = { ws: "ws", kind, prev: alicePrevBody, salt: hex(new Uint8Array(16).fill(movedBodies.length + 1)), ...fields };
+  const addStmt = (seed: Uint8Array, kid: string, chain: Entry[], root: string, kind: string, fields: Record<string, unknown>, includeBody = true) => {
+    const body = { ws: "ws", kind, prev: alicePrevBody, salt: hex(new Uint8Array(16).fill((movedBodies.length + 1) & 0xff)), ...fields };
     const h = bodyHash(body)!;
     alicePrevBody = h;
-    movedBodies.push(body);
+    if (includeBody) movedBodies.push(body);
     const prevHead: Head = { seq: chain.length - 1, hash: entryHash(chain.at(-1)!), genesis: root };
-    const e = signP(seed, kid, next(`person:${(chain[0]!.body as { sub: string }).sub}`, prevHead, 995 + movedBodies.length, "ws", { t: wsTag("ws", root), h }));
+    const e = signP(seed, kid, next(`person:${(chain[0]!.body as { sub: string }).sub}`, prevHead, 995 + chain.length, "ws", { t: wsTag("ws", root), h }));
     chain.push(e);
     return e;
   };
   addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "open", { origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys, email: "a@x.com" });
-  addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "member", { sub: "r2", email: "b@x.com", lock: frankRoot, role: "owner" });
   addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "station", { key: S1 });
+  // Add 66 independent owner/admin personal-lock roots (verifying Astra R16 P2 #2: >= 65 authority roots work without any cap!).
+  const extraLogChains: { genesis: string; entries: Entry[] }[] = [];
+  for (let i = 0; i < 66; i++) {
+    const seed = new Uint8Array(32).fill(60 + i);
+    const kid = `ed25519:${hex(ed25519.getPublicKey(seed))}`;
+    const sub = `adm${i}`;
+    const p0 = signP(seed, kid, next(`person:${sub}`, null, 900 + i, "genesis", { sub, device: { key: kid, id: hex(new Uint8Array(32).fill(130 + i)), label: `adm-${i}` } }));
+    const root = entryHash(p0);
+    extraLogChains.push({ genesis: root, entries: [p0] });
+    addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "member", { sub, email: `${sub}@x.com`, lock: root, role: "admin" });
+  }
+  // Same personal-lock head, missing plaintext body for `station S2B` (Astra R16 P1: `roster.mbt:256` skips missing body,
+  // so B's `inForce` still computes `on` with only `[S1]` even though alice's personal-lock head matches Cloud!).
+  addStmt(pAliceSeed, pAliceKey, aliceChain, aliceRoot, "station", { key: S2B }, false);
   const wsG3g = wsGenesis("ws", s3gSigner, true, [{ key: S1, name: "studio" }], g.keys, ME, []);
   const wsG3gHash = entryHash(wsG3g);
   const wsMoved3g = s3gSigner.sign(next("ws", { seq: 0, hash: wsG3gHash, genesis: wsG3gHash }, 1001, "moved", { root: aliceRoot }));
   const wsMovedHash = entryHash(wsMoved3g);
   r3g.cloud.chains.set("ws", [wsG3g, wsMoved3g]);
-  const aliceHead0 = entryHash(aliceChain.at(-1)!);
-  const frankHead0 = entryHash(frankChain.at(-1)!);
-  // Cloud's authoritative personal-lock heads: Frank advances his personal lock on Cloud (e.g. adding S2B)!
-  const frankHead1 = "99".repeat(32);
-  r3g.cloud.personalHeads.set(`s1:${aliceRoot}`, aliceHead0);
-  r3g.cloud.personalHeads.set(`r2:${frankRoot}`, frankHead1);
+  // Cloud's authoritative `station_members` has BOTH S1 and S2B (even though B's stale view only lists `[S1]`!).
+  r3g.cloud.stations.set("ws", [S1, S2B]);
   let s1Moved3g: Entry[] = [wsG3g, wsMoved3g];
+  let s2Moved3g: Entry[] | "offline" = "offline";
   let deleteUrls3g: string[] = [];
+  let failDelete3gOnce = false;
   inner3g.stations.requests.call = (addr, method, path, body) => {
     if (addr.station === S1 && path.startsWith("/lock")) {
       if (method === "GET" && (path === "/lock" || path.startsWith("/lock?after="))) {
@@ -1594,17 +1600,26 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
         return Effect.succeed({ head: h, entries: [...s1Moved3g], serves: ["told", "forks", "bodies", "logs"] });
       }
       if (method === "GET" && path === "/lock/logs") {
-        return Effect.succeed({ chains: [{ genesis: aliceRoot, entries: aliceChain }, { genesis: frankRoot, entries: frankChain }] });
+        return Effect.succeed({ chains: [{ genesis: aliceRoot, entries: aliceChain }, ...extraLogChains] });
       }
       if (method === "GET" && path === "/lock/bodies") {
         return Effect.succeed({ bodies: movedBodies, lacking: [] });
       }
-      if (method === "GET" && path === "/lock/devices") {
-        return Effect.succeed({ devices: [] });
-      }
+      if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });
       if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
         s1Moved3g = [...(body as { entries: Entry[] }).entries];
         return Effect.succeed({ taken: s1Moved3g.length, head: { seq: 0, hash: entryHash(s1Moved3g[0]!), genesis: entryHash(s1Moved3g[0]!) } });
+      }
+    }
+    if (addr.station === S2B && path.startsWith("/lock") && s2Moved3g !== "offline") {
+      if (method === "GET" && (path === "/lock" || path.startsWith("/lock?after="))) {
+        const h = s2Moved3g.length === 0 ? null : { seq: s2Moved3g.length - 1, hash: entryHash(s2Moved3g.at(-1)!), genesis: entryHash(s2Moved3g[0]!) };
+        return Effect.succeed({ head: h, entries: [...s2Moved3g], serves: ["told", "forks", "bodies", "logs"] });
+      }
+      if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });
+      if (method === "POST" && path === "/lock" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        s2Moved3g = [...(body as { entries: Entry[] }).entries];
+        return Effect.succeed({ taken: s2Moved3g.length, head: { seq: 0, hash: entryHash(s2Moved3g[0]!), genesis: entryHash(s2Moved3g[0]!) } });
       }
     }
     return Effect.fail(new CoreError("offline", "offline"));
@@ -1613,31 +1628,49 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
     if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
       deleteUrls3g.push(req.url);
+      if (failDelete3gOnce) {
+        failDelete3gOnce = false;
+        return new Status(503, { error: "unavailable" });
+      }
       return r3g.cloud.reply(req);
     }
     return r3g.cloud.reply(req);
   });
-  // Step 1: Device B reads moved workspace from S1 with stale Frank log (`frankHead0`, naming only [S1]).
+  // Step 1: Device B reads moved lock from S1 (with 66 admins + missing body for S2B -> inForce still computes `on` with `[S1]`).
   await inner3g.runner.run(read(inner3g, "ws"));
   assert.equal(held(inner3g, "ws")?.head?.hash, wsMovedHash, "B confirmed moved lock on S1");
-  // Step 2: S1 resets while S2B (added by Frank on Cloud at frankHead1) is unreachable!
+  // Step 2: S1 resets while S2B is enrolled on Cloud and unreachable -> B's stale view only probes `[S1]`, Cloud `station_members`
+  // sees S2B missing from `&stations=["S1"]` -> returns 409 and PRESERVES H_moved (both direct DELETE and 409 retry)!
   s1Moved3g = [];
   await inner3g.runner.run(read(inner3g, "ws"));
   await r3g.host.time.pass(200);
-  assert.equal(deleteUrls3g.length, 1, "B sent conditional moved DELETE with &logs=");
-  const sentLogs = JSON.parse(new URL(deleteUrls3g[0]!).searchParams.get("logs") ?? "[]") as { sub: string; root: string; head: string }[];
-  assert.equal(sentLogs.some((l) => l.sub === "s1" && l.root === aliceRoot && l.head === aliceHead0), true);
-  assert.equal(sentLogs.some((l) => l.sub === "r2" && l.root === frankRoot && l.head === frankHead0), true);
-  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "Cloud returned 409 because Frank's authority personal log advanced (S2B added), preserving moved lock");
-  // Step 3: B retries open() for G2 -> 409 retry ALSO sends stale &logs= -> Cloud refuses 409 and preserves moved lock!
+  assert.equal(deleteUrls3g.length, 1);
+  assert.deepEqual(JSON.parse(new URL(deleteUrls3g[0]!).searchParams.get("stations") ?? "[]"), [S1]);
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "Cloud refused DELETE because enrolled station S2B was not confirmed empty");
   await r3g.host.time.pass(2_000);
   await assert.rejects(r3g.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
-  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "409 retry with stale moved authority logs MUST preserve moved lock on Cloud");
-  // Step 4: When NO authority log advanced (Frank is still at frankHead0) and every effective station (S1) reset -> DELETE succeeds 200 and fresh open() succeeds!
-  r3g.cloud.personalHeads.set(`r2:${frankRoot}`, frankHead0);
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "409 retry also preserved H_moved while S2B is unreachable");
+  // Step 3 (Astra R16 P2 #1 & #2): S2B is also reset (`head: null`), B's view updates to `[S1, S2B]`, alice's personal lock
+  // advances (normal phone add — irrelevant to station_members!), and workspace has 66+ admin roots -> open() retries with
+  // `&stations=[S1, S2B]` (after transient 503 too!), Cloud returns 200 and fresh lock opens cleanly!
+  inner3g.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
+    ...v,
+    stations: [
+      { id: S1, name: "studio", online: true, last_seen: null },
+      { id: S2B, name: "studio 2", online: true, last_seen: null },
+    ],
+  }));
+  s2Moved3g = [];
+  failDelete3gOnce = true;
+  await r3g.host.time.pass(2_000);
+  await assert.rejects(r3g.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_exists");
+  assert.equal(r3g.cloud.chains.get("ws")?.length, 2, "transient 503 kept H_moved for next retry");
+  // Personal lock advances normally (e.g. adding a phone) — MUST NOT break recovery!
+  const prevA = { seq: aliceChain.length - 1, hash: entryHash(aliceChain.at(-1)!), genesis: aliceRoot };
+  aliceChain.push(signP(pAliceSeed, pAliceKey, next("person:s1", prevA, 1200, "device", { key: `ed25519:${"55".repeat(32)}`, id: "55".repeat(32), label: "phone" })));
   await r3g.host.time.pass(2_000);
   const freshMovedReopen = (await r3g.ask("lock.open", { workspace: "ws" })) as { head: Head };
-  assert.notEqual(freshMovedReopen.head.genesis, wsG3gHash, "once authority logs match and all effective stations are reset, fresh genesis opens cleanly");
+  assert.notEqual(freshMovedReopen.head.genesis, wsG3gHash, "66+ admin moved workspace recovers cleanly across personal-lock updates once all enrolled stations are reset");
   assert.equal(r3g.cloud.chains.get("ws")?.length, 1);
 
   // --- 4. Astra R9 P1 #2 (readLockOnce missing `head`) + P2 #4 (open() stations[].pinned return shape on direct ACK & lost-ACK GET recovery) ---

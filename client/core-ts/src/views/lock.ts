@@ -1191,7 +1191,12 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       latestHeld?.head != null
       && latestHeld.cloudOnly !== true
       && (was?.head == null || was.cloudOnly === true || latestHeld.head.genesis !== was.head.genesis);
-    if (served.every((a) => a.head === null) && (was?.head == null || (named.length > 0 && named.every((id) => none.has(id))))) {
+    const isMovedWas = was?.head != null && movedRoot(was.entries) !== null;
+    const enrolledIds = isMovedWas
+      ? arr(get(view(inner, ws), "stations")).map((s) => str(s?.id)).filter((id): id is string => id !== null && id.length > 0)
+      : [];
+    const allEnrolledEmpty = !isMovedWas || enrolledIds.every((id) => none.has(id));
+    if (served.every((a) => a.head === null) && (was?.head == null || (named.length > 0 && named.every((id) => none.has(id)) && allEnrolledEmpty))) {
       if (confirmedWhileReading) {
         head = latestHeld!.head;
         entries = latestHeld!.entries;
@@ -1200,24 +1205,23 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         entries = [];
         // (every station of it reset on its machine: what was seen of them keeping it let go of, and, an owner's device
         // whose lock was confirmed on a station — never one read only from Cloud — drops the cloud's copy conditionally
-        // by genesis so a concurrent owner's new genesis is never clobbered; not when `was` is already disabled, where
-        // the disable entry itself is being mirrored and must not race DELETE)
+        // by `(genesis, head)` — plus `&stations=` for moved locks verified atomically against `station_members` on
+        // Cloud — so neither a newer same-root head nor an unreachable enrolled station on a moved workspace can be
+        // clobbered; not when `was` is already disabled, where the disable entry itself is being mirrored)
         if (was?.head && was.cloudOnly !== true && HEX64.test(was.head.genesis) && HEX64.test(was.head.hash)) {
           const seenPinned = pinnedHeld(inner, ws, was.head.genesis);
           const allNamedConfirmed = named.length > 0 && named.every((id) => seenPinned.has(id));
-          const isMoved = movedRoot(was.entries) !== null;
-          const authLogs = isMoved ? movedAuthorityLogs(inner, ws, was.entries, wasForce) : undefined;
           letPinnedGo(inner, ws);
-          if (allNamedConfirmed && (!isMoved || authLogs !== null) && !isUncertainOpen(inner, ws, was.head.genesis)) {
-            keepResetGenesis(inner, ws, was.head.genesis, was.head.hash, false, authLogs ?? undefined);
+          if (allNamedConfirmed && !isUncertainOpen(inner, ws, was.head.genesis)) {
+            keepResetGenesis(inner, ws, was.head.genesis, was.head.hash, false);
             if (!off && get(view(inner, ws), "role") === "owner") {
-              const logsQs = authLogs ? `&logs=${encodeURIComponent(JSON.stringify(authLogs))}` : "";
+              const stationsQs = isMovedWas ? `&stations=${encodeURIComponent(JSON.stringify([...none].sort()))}` : "";
               inner.runner.fork(
                 Effect.ignore(
                   inner.provider.request(
                     sub,
                     "DELETE",
-                    `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}&head=${encodeURIComponent(was.head.hash)}${logsQs}`,
+                    `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}&head=${encodeURIComponent(was.head.hash)}${stationsQs}`,
                     null,
                     null,
                   ),
@@ -4281,78 +4285,22 @@ function clearUncertainOpen(inner: Inner, ws: string, genesis: string): void {
   else delete next.uncertainOpens;
   inner.data.put(SERVES, ws, next);
 }
-type MovedAuthorityLog = { sub: string; root: string; head: string };
-function readMovedAuthorityLogs(v: unknown): MovedAuthorityLog[] | undefined {
-  if (!Array.isArray(v) || v.length === 0 || v.length > 64) return undefined;
-  const out: MovedAuthorityLog[] = [];
-  for (const item of v) {
-    if (
-      !isObject(item)
-      || typeof item.sub !== "string"
-      || item.sub.length === 0
-      || typeof item.root !== "string"
-      || !HEX64.test(item.root)
-      || typeof item.head !== "string"
-      || !HEX64.test(item.head)
-    ) {
-      return undefined;
-    }
-    out.push({ sub: item.sub, root: item.root, head: item.head });
-  }
-  return out;
-}
-/// Computes the exact `(sub, root, head)` personal-lock heads of the moved root and every bound owner/admin in `force`
-/// (everyone who can validly alter a moved workspace's effective station roster). Returns `null` if `force` is waiting
-/// or any authority log is missing locally, so a stale moved-workspace roster can never authorize Cloud DELETE.
-function movedAuthorityLogs(
-  inner: Inner,
-  ws: string,
-  entries: readonly Entry[],
-  force: ReturnType<typeof inForceOf> | null,
-): MovedAuthorityLog[] | null {
-  const rootG = movedRoot(entries);
-  if (rootG === null || !HEX64.test(rootG) || force === null || force.said === "waiting") return null;
-  const logs = logsOf(inner, ws, false);
-  const out = new Map<string, MovedAuthorityLog>();
-  const addLog = (sub: string, root: string): boolean => {
-    const chain = logs.get(root);
-    if (!chain || chain.length === 0) return false;
-    const head = entryHash(chain.at(-1)!);
-    if (!sub || !HEX64.test(root) || !HEX64.test(head)) return false;
-    out.set(`${sub}:${root}`, { sub, root, head });
-    return true;
-  };
-  const rootChain = logs.get(rootG);
-  if (!rootChain || rootChain.length === 0) return null;
-  const rootSub = str(get(rootChain[0]!.body, "sub"));
-  if (!rootSub || !addLog(rootSub, rootG)) return null;
-  for (const [mSub, m] of force.f.members) {
-    if (m.role !== "owner" && m.role !== "admin") continue;
-    const boundRoot = force.f.persons.get(mSub);
-    if (boundRoot === undefined) continue;
-    if (!addLog(mSub, boundRoot)) return null;
-  }
-  return [...out.values()].sort((a, b) => (a.sub === b.sub ? a.root.localeCompare(b.root) : a.sub.localeCompare(b.sub)));
-}
-/// Exact `(genesis, head)` (plus `logs` for moved workspaces) of a workspace lock that THIS device is authorized to
-/// conditionally DELETE on `409 lock_exists` (binding the exact version and moved authority log heads that produced
-/// the reset/refusal evidence so a newer same-root head or moved station roster on Cloud is never deleted).
+/// Exact `(genesis, head)` of a workspace lock that THIS device is authorized to conditionally DELETE on `409 lock_exists`
+/// (binding the exact head version that produced the reset/refusal evidence so a newer same-root head on Cloud is never deleted).
 /// `allowOther` is true ONLY for definite-refusal seq-0 `open()` cleanups where stations hold a different genesis.
-function resetGenesisHeld(inner: Inner, ws: string): { genesis: string; head: string; allowOther: boolean; logs?: MovedAuthorityLog[] } | null {
+function resetGenesisHeld(inner: Inner, ws: string): { genesis: string; head: string; allowOther: boolean } | null {
   const g = get(inner.data.record(SERVES, ws), "resetGenesis");
   if (isObject(g) && typeof g.genesis === "string" && HEX64.test(g.genesis) && typeof g.head === "string" && HEX64.test(g.head)) {
-    const logs = readMovedAuthorityLogs(g.logs);
-    return { genesis: g.genesis, head: g.head, allowOther: g.allowOther === true, ...(logs ? { logs } : {}) };
+    return { genesis: g.genesis, head: g.head, allowOther: g.allowOther === true };
   }
   return null;
 }
-function keepResetGenesis(inner: Inner, ws: string, genesis: string, head: string, allowOther = false, logs?: MovedAuthorityLog[]): void {
+function keepResetGenesis(inner: Inner, ws: string, genesis: string, head: string, allowOther = false): void {
   if (!HEX64.test(genesis) || !HEX64.test(head) || isUncertainOpen(inner, ws, genesis)) return;
+  const cur = resetGenesisHeld(inner, ws);
+  if (cur !== null && cur.genesis === genesis && cur.head === head && cur.allowOther === allowOther) return;
   const r = inner.data.record(SERVES, ws);
-  const next: Record<string, unknown> = { genesis, head };
-  if (allowOther) next.allowOther = true;
-  if (logs && logs.length > 0) next.logs = logs;
-  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), resetGenesis: next });
+  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), resetGenesis: allowOther ? { genesis, head, allowOther: true } : { genesis, head } });
 }
 function clearResetGenesis(inner: Inner, ws: string): void {
   const r = inner.data.record(SERVES, ws);
@@ -4361,17 +4309,11 @@ function clearResetGenesis(inner: Inner, ws: string): void {
   inner.data.put(SERVES, ws, rest);
 }
 /// Unified eligibility predicate for 409-retry cleanup DELETE: requires a matching `(genesis, head)` `resetGenesis`
-/// credential (plus authority `logs` for moved locks) AND proof that `cloudHead.genesis` is NOT marked uncertain.
-function canRetryResetDelete(
-  inner: Inner,
-  ws: string,
-  cloudHead: Head,
-  cloudEntries: readonly Entry[],
-): { genesis: string; head: string; allowOther: boolean; logs?: MovedAuthorityLog[] } | null {
+/// credential AND proof that `cloudHead.genesis` is NOT marked uncertain in `uncertainOpens`.
+function canRetryResetDelete(inner: Inner, ws: string, cloudHead: Head): { genesis: string; head: string; allowOther: boolean } | null {
   if (isUncertainOpen(inner, ws, cloudHead.genesis)) return null;
   const resetRec = resetGenesisHeld(inner, ws);
   if (resetRec === null || resetRec.genesis !== cloudHead.genesis || resetRec.head !== cloudHead.hash) return null;
-  if (movedRoot(cloudEntries) !== null && (!resetRec.logs || resetRec.logs.length === 0)) return null;
   return resetRec;
 }
 /// Whether a removal of the root's person said here names the root's log (lock-statements.ts `cancelsOf`): only where
@@ -5222,19 +5164,26 @@ export class Lock {
     );
   }
 
-  /// Checks whether every station named by `cloudEntries` explicitly answers `head: null` (or, when `allowOtherGenesis`
-  /// is given for a definite-refusal cleanup retry, a complete valid `Head` of a different genesis).
-  #allCloudNamedReset(cloudEntries: readonly Entry[], timeoutMs: number, allowOtherGenesis?: string): Effect.Effect<boolean> {
+  /// Probes every station that must confirm empty before conditional DELETE retry:
+  /// - Unmoved lock: every station named by `cloudEntries` (accepting `"other"` genesis when `allowOtherGenesis` is set).
+  /// - Moved lock: EVERY station in `view(ws).stations` union `named` MUST explicitly answer `head: null`, returning
+  ///   the verified empty station IDs so Cloud `clearLock` atomically verifies coverage against `station_members`.
+  #allCloudNamedReset(cloudEntries: readonly Entry[], timeoutMs: number, allowOtherGenesis?: string): Effect.Effect<string[] | null> {
     const self = this;
     const inner = this.#inner;
-    const force = movedRoot(cloudEntries) !== null ? inForceOf(inner, self.ws, cloudEntries) : null;
+    const isMoved = movedRoot(cloudEntries) !== null;
+    const force = isMoved ? inForceOf(inner, self.ws, cloudEntries) : null;
     const named = force !== null && force.said !== "waiting" ? [...force.f.stations.keys()] : [...fold(cloudEntries).stations.keys()];
-    if (named.length === 0) return Effect.succeed(false);
+    const enrolled = isMoved
+      ? arr(get(view(inner, self.ws), "stations")).map((s) => str(s?.id)).filter((id): id is string => id !== null && id.length > 0)
+      : [];
+    const targets = isMoved ? [...new Set([...named, ...enrolled])].sort() : named;
+    if (targets.length === 0) return Effect.succeed(null);
     const waitMs = Math.max(1, Math.min(OTHERS_MS, timeoutMs));
     return Effect.map(
       Effect.timeoutOption(
         Effect.forEach(
-          named,
+          targets,
           (id) =>
             Effect.map(
               Effect.result(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true })),
@@ -5242,14 +5191,14 @@ export class Lock {
                 if (r._tag !== "Success") return false;
                 const c = classifyLockHead(r.success);
                 if (c.kind === "empty") return true;
-                return allowOtherGenesis !== undefined && c.kind === "head" && c.head.genesis !== allowOtherGenesis;
+                return !isMoved && allowOtherGenesis !== undefined && c.kind === "head" && c.head.genesis !== allowOtherGenesis;
               },
             ),
           { concurrency: 4 },
         ),
         waitMs,
       ),
-      (o) => o._tag === "Some" && o.value.every((x) => x),
+      (o) => (o._tag === "Some" && o.value.every((x) => x) ? targets : null),
     );
   }
 
@@ -5343,14 +5292,14 @@ export class Lock {
         // (verified station reset or own unconfirmed seq-0 `open()`), optional `head` still matches Cloud's current head,
         // and every named station explicitly answers `head: null`. Never auto-delete or auto-adopt any other genesis.
         const remReset = yield* remaining();
-        const resetRec = canRetryResetDelete(inner, self.ws, cloudHead, cloudEntries);
-        if (
-          resetRec !== null
-          && remReset > 1_000
-          && (yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.allowOther ? cloudHead.genesis : undefined))
-        ) {
-          const logsQs = resetRec.logs ? `&logs=${encodeURIComponent(JSON.stringify(resetRec.logs))}` : "";
-          const delPath = `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}&head=${encodeURIComponent(resetRec.head)}${logsQs}`;
+        const resetRec = canRetryResetDelete(inner, self.ws, cloudHead);
+        const probedEmpty =
+          resetRec !== null && remReset > 1_000
+            ? yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.allowOther ? cloudHead.genesis : undefined)
+            : null;
+        if (resetRec !== null && probedEmpty !== null) {
+          const stationsQs = movedRoot(cloudEntries) !== null ? `&stations=${encodeURIComponent(JSON.stringify(probedEmpty))}` : "";
+          const delPath = `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}&head=${encodeURIComponent(resetRec.head)}${stationsQs}`;
           const del = yield* Effect.result(
             Effect.timeoutOption(self.#cloud("DELETE", delPath), Math.min(ASKED_MS, yield* remaining())),
           );

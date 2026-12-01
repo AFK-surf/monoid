@@ -760,8 +760,9 @@ test("the stations in force reset, those the chain named as it moved gone: the l
   a.keeps = "none";
   await w.run(read(w.inner, "ws"));
   assert.ok(held(w.inner, "ws")?.head, "held: a station gone keeping none says nothing of the lock");
-  // Every one in force (C) keeps none, A not reached: let go, and the owner's device drops the cloud's copy.
+  // Every one in force (C) keeps none, A retired from workspace: let go, and the owner's device drops the cloud's copy.
   a.down = true;
+  w.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, stations: [{ id: C, name: "studio 2", online: true, last_seen: null }] }));
   c.down = false;
   c.keeps = "none";
   const deletes = () => w.r.host.requests.filter((q) => q.method === "DELETE" && /\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(q.url)).length;
