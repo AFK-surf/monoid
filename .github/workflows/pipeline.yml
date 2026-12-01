@@ -1494,20 +1494,22 @@ jobs:
   # each, the same whatever else runs; every test passes here as on a Mac (including the Rust station's archive command,
   # archive-rs:linux-x64). More files: more slices (here, in `shard` and in
   # STILLFAIL_STATION_SHARD), not a longer job. Seven since 2026-11-23: six slices of some 260 s of tests each left a
-  # job's setting up no room in its five minutes (check-station (4) cut at 5m0s after its tests passed).
+  # job's setting up no room in its five minutes (check-station (4) cut at 5m0s after its tests passed). Eight since
+  # 2026-12-02: at 981 test files (138–141 per slice), seven slices hit 255–278 s on main and cut check-station (3) at
+  # 5m0s with 4 files left when setup took 54 s.
   check-station:
     needs: [plan, natives, natives-harness]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.station_tests == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
       STILLFAIL_CHECK_PART: station-tests
-      STILLFAIL_STATION_SHARD: ${{ matrix.shard }}/7
+      STILLFAIL_STATION_SHARD: ${{ matrix.shard }}/8
       # (four files at a time on its four vCPUs, not Node's three (availableParallelism - 1): much of a slice's time is
       # its files waiting on the MoonBit reader's processes and the model runners' workers, a slot held idle)
       STILLFAIL_NODE_TEST_JOBS: 4
@@ -1522,7 +1524,7 @@ jobs:
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (the footprint tests mount a tmpfs in a user namespace, which Ubuntu 24.04's AppArmor keeps from a user's)
       - run: sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - name: The station's tests, slice ${{ matrix.shard }} of 6
+      - name: The station's tests, slice ${{ matrix.shard }} of 8
         run: |
           range='${{ needs.plan.outputs.range }}'
           if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qv -e '^\.github/workflows/mbui-' -e '^\.github/workflows/preview\.yml$'; then range=all; fi
