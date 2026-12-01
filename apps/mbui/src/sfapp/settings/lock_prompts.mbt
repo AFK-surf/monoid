@@ -1,18 +1,17 @@
-// A new device showing this one's code (pairSheet; the core's `lockPrompts`, views/pair.ts):
-// put up over whichever page is open, in any workspace of the person's, once (the library's panel: what is put up
-// after it stands over it), until it is done or turned away. Nothing here approves it, only the code typed on the new device; turned away (拒绝),
-// it is denied (`lockPrompt.deny`) and its code is worth nothing; closed by hand (a tap beside it, back), it is no
-// longer shown (`lockPrompt.hide`) and its code still holds: read by then, it is typed on the new device next.
+// A new device asking for this one's code (the core's `lockPrompts`, views/pair.ts) puts up a panel over
+// whichever page is open. 接受 reveals the code for this request. Typing it on the new device starts approval.
+// 拒绝 invalidates the code (`lockPrompt.deny`). Closing the panel puts the prompt away (`lockPrompt.hide`).
 
 ///|
-/// The asks put up here (a device and the code it was shown, `ask_of`), then turned away or closed: not put up again while the core
+/// The asks put up here (`ask_of`), then turned away or closed: not put up again while the core
 /// has yet to drop them. The same device asking again (a new code) is put up again: it was not until the app started
 /// again (2026-10-23, 弹窗不弹). What the core dropped is forgotten here too.
 let prompts_closed : Array[String] = []
 
 ///|
 fn ask_of(r : Json) -> String {
-  text(Some(r), "device") + " " + text(Some(r), "code")
+  let ask = Some(r)
+  text(ask, "device") + " " + text(ask, "code") + " " + number(ask, "until").to_string()
 }
 
 ///|
@@ -50,32 +49,48 @@ pub fn lock_prompts(core : Core, free : Bool) -> Unit {
 }
 
 ///|
-/// The sheet of a new device asking: whose it is and what, where it asks to be let in, the code
-/// large, that it is shown only here, 拒绝. Gone by itself once that device is done or turned away elsewhere. What it
-/// holds is nodes of the window's tree, made once as it opens (@sf.panel_nodes).
+/// Show the device and what it asks for before revealing the code. Close when this request ends.
 fn pair_sheet(core : Core, r : Json) -> Unit {
   let rv = Some(r)
   let device = text(rv, "device")
+  let ask = ask_of(r)
+  let now = fn() { prompt_now(core, "pairing", fn(x) { ask_of(x) == ask }) }
+  let live = fn() { now() is Some(Some(_)) }
+  let accepted = @signals.signal(false)
   // (put up once: closed by hand or by the core's drop alike, not again)
-  prompts_closed.push(ask_of(r))
-  let deny = fn() {
-    act(core, tr("web-pages.security.denyDevice"), "lockPrompt.deny", obj([("device", str(device))]))
-  }
+  prompts_closed.push(ask)
+  // A request from the same device may have replaced this one while the panel closes.
   let hide = fn() {
-    (core.call)("lockPrompt.hide", obj([("device", str(device))]), answer_unread)
+    if live() {
+      (core.call)("lockPrompt.hide", obj([("device", str(device))]), answer_unread)
+    }
   }
-  // 拒绝 in the panel's foot: across a sheet's, at a dialog's end in its corner (panel_nodes')
   let foot = fn(v, close : () -> Unit) {
     @sf.button_node(v, fn() { tr("web-pages.security.pairDeny") }, fn() {
+      if live() {
+        act(core, tr("web-pages.security.denyDevice"), "lockPrompt.deny", obj([("device", str(device))]))
+      }
       close()
-      deny()
     })
     |> ignore
+    v.show(fn() { !accepted.get() }, fn(actions) {
+      @sf.button_node(
+        actions,
+        fn() { tr("web-pages.security.pairAccept") },
+        fn() {
+          if live() {
+            accepted.set(true)
+          }
+        },
+        tone=Primary,
+        disabled=fn() { !live() },
+      )
+      |> ignore
+    })
   }
   @sf.panel_nodes(tr("web-pages.security.pairTitle"), from=Unanchored, gone=hide, foot~, fn(v, close) {
     // done or turned away on another device: gone here too, as the core says so; asked in one more workspace
     // meanwhile, named too (what it shows bound to the ask as the core holds it now, as it was put up till then)
-    let now = fn() { prompt_now(core, "pairing", fn(x) { text(Some(x), "device") == device }) }
     prompt_goes(v, now, close)
     let shown = fn() -> Json? {
       match now() {
@@ -98,6 +113,12 @@ fn pair_sheet(core : Core, r : Json) -> Unit {
     let has_meta = fn() {
       let s = shown()
       text(s, "deviceText") != "" || person_text() != "" || text(s, "deviceCode") != "" || text(s, "build") != ""
+    }
+    let code = fn() {
+      match now() {
+        Some(Some(x)) if accepted.get() => text(Some(x), "code")
+        _ => ""
+      }
     }
     v.box(fn(col) {
       @sf.style_node(col, fn() { pair_column })
@@ -136,7 +157,12 @@ fn pair_sheet(core : Core, r : Json) -> Unit {
           |> ignore
         })
       })
-      @sf.words_node(col, fn() { tr("web-pages.security.pairBody") }, fn() { pair_body }) |> ignore
+      @sf.words_node(
+        col,
+        fn() { tr(if accepted.get() { "web-pages.security.pairCodeShown" } else { "web-pages.security.pairBody" }) },
+        fn() { pair_body },
+      )
+      |> ignore
       // (asked into the person's own lock, no workspace's: said so)
       col.show(fn() { places().is_empty() }, fn(p) {
         @sf.words_node(p, fn() { tr("web-pages.security.pairPersonal") }, fn() { pair_places_head }) |> ignore
@@ -186,13 +212,14 @@ fn pair_sheet(core : Core, r : Json) -> Unit {
           |> ignore
         })
       })
-      // the code, large, in the code face, in the middle, grouped [3, 3] like @ui.code_field_node
-      @sf.code_display_node(col, fn() { text(shown(), "code") }) |> ignore
-      // until when it holds (gone from here then)
-      col.show(fn() { text(shown(), "untilText") != "" }, fn(u) {
-        @sf.words_node(u, fn() { text(shown(), "untilText") }, fn() { pair_until }) |> ignore
+      col.show(fn() { code() != "" }, fn(revealed) {
+        @sf.style_node(revealed, fn() { pair_column })
+        @sf.code_display_node(revealed, code) |> ignore
+        revealed.show(fn() { text(shown(), "untilText") != "" }, fn(u) {
+          @sf.words_node(u, fn() { text(shown(), "untilText") }, fn() { pair_until }) |> ignore
+        })
+        @sf.words_node(revealed, fn() { tr("web-pages.security.pairNote") }, fn() { @sf.note.then(@sf.full_words) }) |> ignore
       })
-      @sf.words_node(col, fn() { tr("web-pages.security.pairNote") }, fn() { @sf.note.then(@sf.full_words) }) |> ignore
     })
     |> ignore
   })
