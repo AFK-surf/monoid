@@ -18,7 +18,7 @@ export const KEEP_MS = 60_000;
 export interface Keeper {
   read(key: string): unknown;
   /// `undefined`: none any more.
-  write(key: string, value: unknown): void;
+  write(key: string, value: unknown, soon?: boolean): void;
   /// At most `most` of the keys that start with `prefix`, the latest written: the others go.
   bound(prefix: string, most: number): void;
   now(): number;
@@ -32,6 +32,8 @@ export class Memory {
   readonly #bounded: readonly [string, number][];
   /// Prefixes held in memory alone: never read from or written to `#keeper` (so pre-boundary persisted rows can never resurrect).
   readonly #ephemeral: readonly string[];
+  /// Keys whose periodic writes wait longer than `KEEP_MS` and use delayed commits (`soon`): `[key, ms]`.
+  readonly #cadence: readonly [string, number][];
   readonly #values = new Map<string, unknown>();
   /// Keys read from the keeper this run (found or not).
   readonly #looked = new Set<string>();
@@ -47,10 +49,12 @@ export class Memory {
     keeper: Keeper | null = null,
     bounded: readonly [string, number][] = [],
     ephemeral: readonly string[] = [],
+    cadence: readonly [string, number][] = [],
   ) {
     this.#keeper = keeper;
     this.#bounded = bounded;
     this.#ephemeral = ephemeral;
+    this.#cadence = cadence;
   }
 
   #isEphemeral(key: string): boolean {
@@ -214,30 +218,40 @@ export class Memory {
     }
   }
 
+  #cadenceRule(key: string): number | undefined {
+    for (const rule of this.#cadence) if (rule[0] === key) return rule[1];
+    return undefined;
+  }
+
+  #keepMs(key: string): number {
+    return this.#cadenceRule(key) ?? KEEP_MS;
+  }
+
   /// Writes a pending observation before its link goes away and cancels its delayed write.
   flush(key: string): void {
-    if (this.#due.delete(key)) this.#write(key);
+    if (this.#due.delete(key)) this.#write(key, false);
   }
 
   #keep(key: string): void {
     const keeper = this.#keeper;
     if (keeper === null || this.#due.has(key)) return;
     const last = this.#written.get(key);
-    const wait = last === undefined ? 0 : last + KEEP_MS - keeper.now();
-    if (wait <= 0) return this.#write(key);
+    const wait = last === undefined ? 0 : last + this.#keepMs(key) - keeper.now();
+    if (wait <= 0) return this.#write(key, true);
     this.#due.add(key);
     keeper.later(wait, () => {
       if (this.#written.get(key) !== last || !this.#due.delete(key)) return;
-      this.#write(key);
+      this.#write(key, true);
     });
   }
 
-  #write(key: string): void {
+  #write(key: string, deferred = false): void {
     const keeper = this.#keeper!;
     if (!this.#values.has(key) || this.#held.has(key)) return;
     const first = !this.#written.has(key);
     this.#written.set(key, keeper.now());
-    keeper.write(key, this.#values.get(key));
+    if (deferred && this.#cadenceRule(key) !== undefined) keeper.write(key, this.#values.get(key), true);
+    else keeper.write(key, this.#values.get(key));
     if (first) {
       for (const [prefix, most] of this.#bounded) if (key.startsWith(prefix)) keeper.bound(prefix, most);
     }

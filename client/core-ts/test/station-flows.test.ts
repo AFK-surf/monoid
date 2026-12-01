@@ -10,7 +10,7 @@ import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { Decompress } from "fzstd";
 import { test } from "node:test";
 import { Effect, Queue } from "effect";
-import { dbName } from "../src/data.ts";
+import { dbName, HEARD_FLUSH_MS } from "../src/data.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import { Core } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
@@ -24,6 +24,8 @@ import { merge } from "../src/entries.ts";
 import { apply, call, readsOf, subscribe, v } from "./helpers.ts";
 import { COALESCE_MS, EVICT_AFTER_MS } from "../src/store.ts";
 import { dayOf, usageHistoryRange } from "../src/station/usage-part.ts";
+import { LAST_SEEN, LAST_SEEN_KEEP_MS } from "../src/station/link.ts";
+import { KEEP_MS } from "../src/station/memory.ts";
 import { CHANGES_RETRY_MS, EVENTS_COALESCE_MS, LINK_KEY, LONG_MISSES, OFFLINE_RETRY_MS, READ_RETRY_MS, RECONNECT_MAX_MS, RECONNECT_MS, STREAM_IDLE_MS, retryAfter } from "../src/station/sync.ts";
 import { digest } from "../src/digest.ts";
 import { Priority } from "../src/sync/scheduler.ts";
@@ -853,6 +855,174 @@ test("a successful station request counts as contact while its event stream is u
     assert.deepEqual([row.online, row.lastSeen, row.stateText], [false, seen, "刚刚在线"]);
   } finally {
     core.close();
+  }
+});
+
+test("closing while online flushes a buffered lastSeen update within the cadence window", async () => {
+  const { host, core, push, gate } = await started(base(), 0, undefined, (s) => {
+    s.cloud.also = { stations: [{ id: "st", name: "studio", last_seen: Math.floor(s.host.nowMs() / 1000) - 32 * 60 }] };
+  });
+  let app = core;
+  try {
+    await host.time.pass(5_000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.time.pass(5_000);
+    const closedAt = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    await host.settle();
+    assert.notEqual(app.inner.data.stationMemory(ST, LAST_SEEN), closedAt, "later contact stays buffered before close");
+
+    gate.stream = "fail";
+    await app.close();
+    app = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+    const values = new Map();
+    subscribe(app, app.connect(), 1, { topic: "stations", scope: "ws" });
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1)[0].lastSeen, closedAt);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a future lastSeen timestamp recorded under a fast clock recovers on the next confirmed contact", async () => {
+  const { host, core, push, gate } = await started(base(), 0, undefined, (s) => {
+    s.cloud.online = false;
+  });
+  let app = core;
+  try {
+    const skewed = Math.floor(host.nowMs() / 1000) + 3600;
+    app.inner.data.keepStationMemory(ST, LAST_SEEN, skewed);
+    await app.close();
+
+    app = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+    await host.time.pass(5_000);
+    const real = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    gate.stream = "fail";
+    await host.time.pass(120_000, 1_000);
+    const values = new Map();
+    subscribe(app, app.connect(), 1, { topic: "stations", scope: "ws" });
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1)[0].lastSeen, real);
+  } finally {
+    await app.close();
+  }
+});
+
+test("idle keepalives while online do not commit lastSeen to SQLite every minute", async () => {
+  let lastSeenCommits = 0;
+  let lastSeenWrites = 0;
+  let sawLastSeenInTx = false;
+  const opened: DatabaseSync[] = [];
+  const { host, core, push } = await started(base(), 0, undefined, (s) => {
+    s.host.openDbHook = () => {
+      const db = new DatabaseSync(":memory:");
+      opened.push(db);
+      const raw = new NodeSql(db, true);
+      return {
+        exec(sql: string) {
+          if (/^\s*COMMIT\b/i.test(sql)) {
+            if (sawLastSeenInTx) lastSeenCommits++;
+            sawLastSeenInTx = false;
+          } else if (/^\s*ROLLBACK\b/i.test(sql)) {
+            sawLastSeenInTx = false;
+          }
+          raw.exec(sql);
+        },
+        run(sql: string, params?: readonly unknown[]) {
+          if (/\bINTO station\b/i.test(sql) && params?.some((p) => p === `memory\n${LAST_SEEN}`)) {
+            lastSeenWrites++;
+            sawLastSeenInTx = true;
+          }
+          return raw.run(sql, params as never);
+        },
+        all(sql: string, params?: readonly unknown[]) {
+          return raw.all(sql, params as never);
+        },
+        close() {
+          raw.close();
+        },
+      };
+    };
+  });
+  try {
+    await host.time.pass(5_000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+    lastSeenWrites = 0;
+    lastSeenCommits = 0;
+    sawLastSeenInTx = false;
+    for (let i = 0; i < 10; i++) {
+      await host.time.pass(20_000, 1_000);
+      push("ping", {});
+      await host.settle();
+    }
+    assert.equal(core.inner.stations.link(ST)?.state.state, "online");
+    assert.equal(lastSeenWrites, 0);
+    assert.equal(lastSeenCommits, 0);
+    for (let i = 0; i < 20; i++) {
+      await host.time.pass(20_000, 1_000);
+      push("ping", {});
+      await host.settle();
+    }
+    assert.equal(core.inner.stations.link(ST)?.state.state, "online");
+    assert.equal(lastSeenWrites, 1);
+    assert.equal(lastSeenCommits, 1);
+  } finally {
+    await core.close();
+    for (const db of opened) { try { db.close(); } catch {} }
+  }
+});
+
+test("a failure while flushing lastSeen during close does not skip closing databases or flushing liveMe", async () => {
+  const { host, core, gate } = await started(base());
+  try {
+    await host.time.pass(5_000);
+    core.inner.data.put("heard", ST, "99", true);
+    const link = core.inner.stations.link(ST)!;
+    const origLinkFlush = link.memory.flush.bind(link.memory);
+    let linkFlushAttempts = 0;
+    link.memory.flush = () => {
+      linkFlushAttempts++;
+      throw new Error("link flush failed");
+    };
+    assert.doesNotThrow(() => core.inner.stations.flushLastSeen());
+    assert.equal(linkFlushAttempts, 1);
+    link.memory.flush = origLinkFlush;
+
+    let closedDbs = 0;
+    let flushedLiveMe = 0;
+    const origClosing = core.inner.data.closing.bind(core.inner.data);
+    core.inner.data.closing = () => {
+      closedDbs++;
+      origClosing();
+    };
+    const origFlushLiveMe = core.inner.cloudSync.flushLiveMe.bind(core.inner.cloudSync);
+    core.inner.cloudSync.flushLiveMe = () => {
+      flushedLiveMe++;
+      return origFlushLiveMe();
+    };
+    core.inner.stations.flushLastSeen = () => {
+      throw new Error("flushLastSeen failed");
+    };
+    await core.close();
+    assert.equal(closedDbs, 1);
+    assert.equal(flushedLiveMe, 1);
+
+    gate.stream = "fail";
+    const app2 = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+    try {
+      await host.settle();
+      assert.equal(app2.inner.data.record("heard", ST), "99");
+    } finally {
+      await app2.close();
+    }
+  } finally {
+    await core.close();
   }
 });
 

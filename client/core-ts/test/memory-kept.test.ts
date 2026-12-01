@@ -228,3 +228,41 @@ test("memory_evicts_oldest_bounded_entries_without_dropping_pending_writes", () 
   assert.equal([...m.keys()].length, 2);
   assert.ok(!m.fresh("linkPreview\nc") || !m.fresh("linkPreview\na"));
 });
+
+test("a key with a custom cadence uses soon for periodic writes, stays throttled past KEEP_MS, and flushes immediately", () => {
+  const kept = new Map<string, unknown>();
+  const writes: [string, unknown, boolean][] = [];
+  const timers: [number, () => void][] = [];
+  let now = 0;
+  const k: Keeper = {
+    read: (key) => kept.get(key),
+    write: (key, value, soon) => {
+      writes.push([key, value, soon === true]);
+      if (value === undefined) kept.delete(key);
+      else kept.set(key, value);
+    },
+    bound: () => {},
+    now: () => now,
+    later: (ms, run) => void timers.push([now + ms, run]),
+  };
+  const pass = (ms: number) => {
+    now += ms;
+    for (const t of timers.splice(0).sort((a, b) => a[0] - b[0])) {
+      if (t[0] <= now) t[1]();
+      else timers.push(t);
+    }
+  };
+  const cadenceMs = KEEP_MS * 10;
+  const m = new Memory(k, [], [], [["lastSeen", cadenceMs]]);
+  m.set("lastSeen", 1);
+  m.set("lastSeen", 2);
+  assert.deepEqual(writes, [["lastSeen", 1, true]], "first periodic write uses soon");
+  pass(KEEP_MS * 3);
+  assert.deepEqual(writes, [["lastSeen", 1, true]], "stays throttled past default KEEP_MS");
+  pass(cadenceMs - KEEP_MS * 3);
+  assert.deepEqual(writes, [["lastSeen", 1, true], ["lastSeen", 2, true]], "periodic write fires once custom cadence elapses");
+  m.set("lastSeen", 3);
+  pass(1_000);
+  m.flush("lastSeen");
+  assert.deepEqual(writes, [["lastSeen", 1, true], ["lastSeen", 2, true], ["lastSeen", 3, false]], "flush commits immediately without soon");
+});
