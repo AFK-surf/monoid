@@ -280,20 +280,40 @@ jobs:
           PID_WASM_UI=$!
           (
             set -euo pipefail
-            "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
-            for pkg in app_state core sfcore settings sfbase sfgraphic sffixture sfreplay sf_smoke sfapp_assets_native sfscreens sfdesk; do
+            "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
+            "$PIONC" test --release --json pion/app/packages/core
+            "$PIONC" test --release --json pion/app/packages/sfscreens
+            "$PIONC" test --release --json pion/app/packages/sfapp_assets_native
+          ) &
+          PID_CORE=$!
+          "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
+          RC_CORE=0
+          wait "$PID_CORE" || RC_CORE=$?
+          test "$RC_CORE" -eq 0
+          "$PIONC" test --release --json pion/app/packages/sfcore
+          "$PIONC" test --release --json pion/app/packages/sfbase
+          (
+            set -euo pipefail
+            for pkg in app_state settings sfgraphic sffixture; do
               "$PIONC" test --release --json "pion/app/packages/$pkg"
             done
-            "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
           ) &
-          PID_FOLLOW=$!
-          RC_WASM_UI=0; RC_FOLLOW=0
+          PID_APP_A=$!
+          (
+            set -euo pipefail
+            for pkg in sfreplay sfdesk sf_smoke; do
+              "$PIONC" test --release --json "pion/app/packages/$pkg"
+            done
+          ) &
+          PID_APP_B=$!
+          RC_WASM_UI=0; RC_APP_A=0; RC_APP_B=0
           wait "$PID_WASM_UI" || RC_WASM_UI=$?
-          wait "$PID_FOLLOW" || RC_FOLLOW=$?
+          wait "$PID_APP_A" || RC_APP_A=$?
+          wait "$PID_APP_B" || RC_APP_B=$?
           T2="$(date +%s)"
-          echo "Phase parallel test_ui+11_core_app+wasm32: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          echo "Phase parallel test_ui+12_core_app+wasm32: $((T2 - T1))s (step total: $((T2 - T0))s)"
           [ -f "$RUNNER_TEMP/test_ui.json" ] && cat "$RUNNER_TEMP/test_ui.json"
-          test "$RC_WASM_UI" -eq 0 && test "$RC_FOLLOW" -eq 0
+          test "$RC_WASM_UI" -eq 0 && test "$RC_APP_A" -eq 0 && test "$RC_APP_B" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
