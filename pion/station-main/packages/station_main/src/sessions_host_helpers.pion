@@ -9,6 +9,7 @@ import "station_pool"
 import "station_sessions_host"
 import "station_store"
 import "station_sys"
+import "station_whole"
 
 pub let SESSIONS_WORKER_EV_BASE : Int64 = event_domain_base(EventDomain::SessionsWorker)
 pub let SESSIONS_WORKER_EV_END : Int64 = event_domain_end(EventDomain::SessionsWorker)
@@ -68,6 +69,10 @@ fn resolve_launch_policy_for_session(
     sep,
     session_key=row.key,
   )
+  let pinned = match sdb.db.first("SELECT profile_pinned FROM sessions WHERE key = ?1", [base_codec::json_str(row.key)]) {
+    Ok(Some(r)) => match r.get("profile_pinned") { Some(base_codec::Json::Num(n, _)) => n.to_int() != 0, _ => false }
+    _ => false
+  }
   resolve_session_launch_policy(
     live_cfg,
     sys_realpath_checked,
@@ -78,6 +83,9 @@ fn resolve_launch_policy_for_session(
     sep,
     env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
     verified_legacy_ws=verified_legacy,
+    discovered_models=station_whole::read_profile_status_models_from_db(sdb.db),
+    allowed_models=station_whole::read_profile_status_allowed_from_db(sdb.db),
+    profile_pinned=pinned,
   )
 }
 

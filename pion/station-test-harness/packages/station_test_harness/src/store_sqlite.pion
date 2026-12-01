@@ -1737,6 +1737,53 @@ fn test_rig_adds_sqlite_roundtrip(db_path : String) -> Result[Unit, String] {
   Ok(())
 }
 
+fn test_ensure_conversation_chat_sqlite(db_path : String) -> Result[Unit, String] {
+  let s = match station_store::Store::open(db_path, now_ms=1000L) {
+    Ok(st) => st
+    Err(e) => return Err("open failed: " + e.message)
+  }
+  // Insert a session bound ONLY to a Slack thread (must NOT be returned by ensure_conversation_chat_thread).
+  let _ = s.db.run(
+    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, workspace, token, running, created_at, last_active_at, ws, told_notes) VALUES ('s-slack', 'slack', 'all', 'Slack Chat', 'alice@example.com', 'claude', 'p1', '/tmp/w', 'tok1', 0, 1000, 1000, 'ws-a', 0)",
+    [],
+  )
+  let _ = s.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES (10, 'slack', 'C123', '1700.001', 'Slack Thread', 'alice@example.com', 1000, NULL)",
+    [],
+  )
+  let _ = s.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (10, 's-slack', 'slack', 1000)",
+    [],
+  )
+  let alice = station_api::Viewer::member("alice@example.com", "ws-a")
+  let bob = station_api::Viewer::member("bob@example.com", "ws-b")
+  // Cross-workspace viewer must be refused 404.
+  match station_whole::ensure_conversation_chat_thread(s, "s-slack", bob, None, 2000L) {
+    Err(e) if e.status == 404 => ()
+    _ => { s.close(); return Err("cross-workspace viewer must get 404") }
+  }
+  // Same-workspace viewer must NOT get Slack thread 10; must create a new CHAT thread with home = 's-slack'.
+  let (tid1, created1) = match station_whole::ensure_conversation_chat_thread(s, "s-slack", alice, None, 2000L) {
+    Ok(pair) => pair
+    Err(e) => { s.close(); return Err("ensure_conversation_chat_thread failed: " + e.message) }
+  }
+  if tid1 == 10L || !created1 {
+    s.close()
+    return Err("must create a new CHAT home thread (not Slack thread 10)")
+  }
+  // Second call must return the exact same home thread idempotently with created=false.
+  let (tid2, created2) = match station_whole::ensure_conversation_chat_thread(s, "s-slack", alice, None, 3000L) {
+    Ok(pair) => pair
+    Err(e) => { s.close(); return Err("second ensure_conversation_chat_thread failed: " + e.message) }
+  }
+  if tid2 != tid1 || created2 {
+    s.close()
+    return Err("expected idempotent thread id " + tid1.to_string() + ", got " + tid2.to_string())
+  }
+  s.close()
+  Ok(())
+}
+
 /// Entrypoint for live native SQLite verification against a temporary directory.
 pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_cold_start_and_idempotent_reopen(temp_dir + "/cold.db") { Ok(_) => (), Err(e) => return Err("cold_start: " + e) }
@@ -1752,5 +1799,6 @@ pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_r5_card_outbox_install_compat(temp_dir + "/r5_narrow.db", temp_dir + "/r5_node.db") { Ok(_) => (), Err(e) => return Err("r5_outbox_compat: " + e) }
   match test_usage_15m_exact_rollup(temp_dir + "/usage_15m.db") { Ok(_) => (), Err(e) => return Err("usage_15m_exact_rollup: " + e) }
   match test_rig_adds_sqlite_roundtrip(temp_dir + "/rig_adds.db") { Ok(_) => (), Err(e) => return Err("rig_adds_sqlite: " + e) }
+  match test_ensure_conversation_chat_sqlite(temp_dir + "/ensure_chat.db") { Ok(_) => (), Err(e) => return Err("ensure_conversation_chat: " + e) }
   Ok(())
 }

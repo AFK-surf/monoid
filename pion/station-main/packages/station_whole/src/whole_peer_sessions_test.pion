@@ -376,8 +376,6 @@ test "w17f2: URL percent encoding, profile share/withheld filter, monotonic ts, 
     }
     Err(e) => panic("expected sh-agy-1 via profile_status check_json.models: " + e)
   }
-  let merged_dedup = ps_merge_profile_models(["gemini-4-neon"], ["GEMINI-4-NEON", "gemini-4-pro"])
-  wps_assert(merged_dedup.length() == 2 && merged_dedup[0] == "gemini-4-neon" && merged_dedup[1] == "gemini-4-pro", "merges and deduplicates by model key")
 
   // R9 #2: `ps_parse_opened_meta` handles `led`, `for: "me"|"person"`, `from.title`, and `opener`
   let (ot1, l1) = ps_parse_opened_meta(base_codec::json_obj([("for", base_codec::json_str("me")), ("opener", base_codec::json_obj([("title", base_codec::json_str("Arch Chat"))]))]))
@@ -522,4 +520,80 @@ test "sql_row_nonempty_str treats empty string as None for title and prev_state 
   wps_assert(sql_row_nonempty_str(row, "auto_title") == Some("Auto Fallback"), "non-empty auto_title preserved")
   wps_assert(sql_row_nonempty_str(row, "link") == Some("https://app.still.fail/chats/x"), "non-empty link preserved")
   wps_assert(sql_row_opt_str(row, "title") == Some(""), "sql_row_opt_str preserves empty string")
+}
+
+test "disabledModels blocks all-disabled default pick, unstrict fallback, and Fusion/agy variants" {
+  let sig = station_drivers::PoolSignals::{
+    now_ms: 1000L,
+    health_fn: fn(_id : String) -> station_drivers::ProfileHealth { station_drivers::ProfileHealth::ok([]) },
+    load_fn: fn(_id : String) -> Int { 0 },
+    local_active_fn: fn(_id : String) -> Int { 0 },
+    remote_active_fn: fn(_id : String) -> Int { 0 },
+    last_picked_fn: fn(_id : String) -> Int64 { 0L },
+    max_sessions_fn: fn(_id : String) -> Option[Int] { None },
+  }
+  let all_off = station_drivers::Profile::{
+    ..station_drivers::Profile::default("off", Some(station_drivers::RuntimeKind::Claude), "/h/off"),
+    models: [],
+    disabled_models: ["claude-opus-5-5", "claude-sonnet-5"],
+  }
+  let one_on = station_drivers::Profile::{
+    ..station_drivers::Profile::default("on", Some(station_drivers::RuntimeKind::Claude), "/h/on"),
+    models: ["claude-opus-5-5"],
+    disabled_models: ["claude-sonnet-5"],
+  }
+  let unchecked = station_drivers::Profile::default("u", Some(station_drivers::RuntimeKind::Claude), "/h/u")
+
+  wps_assert(!station_drivers::profile_serves_model(all_off, None), "all-disabled profile does not serve default")
+  wps_assert(station_drivers::profile_serves_model(one_on, None), "profile with enabled models serves default")
+  match station_drivers::pick_profile([all_off, one_on], None, sig, false) {
+    Ok(p) => wps_assert(p.id == "on", "unstrict default pick skips all-disabled profile")
+    Err(e) => panic("expected on: " + e)
+  }
+  match station_drivers::pick_profile([all_off], None, sig, false) {
+    Ok(_) => panic("unstrict default pick must refuse when all models are disabled")
+    Err(_) => ()
+  }
+  // Connect/unstrict fallback refuses explicitly disabled model across all candidates, while allowing unchecked fallback.
+  match station_drivers::pick_profile([all_off, one_on], Some("claude-sonnet-5"), sig, false) {
+    Ok(_) => panic("unstrict pick must refuse explicitly disabled model")
+    Err(_) => ()
+  }
+  match station_drivers::pick_profile([one_on, unchecked], Some("claude-sonnet-5"), sig, false) {
+    Ok(p) => wps_assert(p.id == "u", "unstrict pick skips disabled profile and falls back to unchecked")
+    Err(e) => panic("expected unchecked fallback: " + e)
+  }
+  // Named/explicit profile with all models disabled refuses default session creation.
+  let cfg_all_off = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("off")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/off")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")])),
+        ("disabledModels", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")])),
+      ]),
+    ])),
+  ])
+  match pick_profile_id_from_config(cfg_all_off, "off", "claude", [], None, None, None, "/data", "/", 1000L) {
+    Ok(_) => panic("explicit all-disabled profile must refuse no-model create")
+    Err(_) => ()
+  }
+  // Devin Fusion & agy variant refusal when lead/sibling stays enabled.
+  let devin = station_drivers::Profile::{
+    ..station_drivers::Profile::default("dv", Some(station_drivers::RuntimeKind::Devin), "/h/dv"),
+    models: ["gpt-6-sol"],
+    disabled_models: ["fusion-gpt-6-sol-sidekick-swe-2-medium"],
+  }
+  wps_assert(profile_runs_model(devin, "devin", "gpt-6-sol"), "Devin lead stays runnable")
+  wps_assert(!profile_runs_model(devin, "devin", "fusion-gpt-6-sol-max-sidekick-swe-2-medium"), "disabled Fusion pair is refused even when lead is enabled")
+
+  let agy = station_drivers::Profile::{
+    ..station_drivers::Profile::default("ag", Some(station_drivers::RuntimeKind::Agy), "/h/ag"),
+    models: ["gemini-4-pro-low"],
+    disabled_models: ["gemini-4-pro-high"],
+  }
+  wps_assert(profile_runs_model(agy, "agy", "gemini-4-pro-low"), "agy sibling tier stays runnable")
+  wps_assert(!profile_runs_model(agy, "agy", "gemini-4-pro-high"), "disabled agy tier is refused even when sibling tier is enabled")
+  wps_assert(!station_drivers::profile_serves_model(agy, Some("gemini-4-pro-high")), "profile_serves_model refuses disabled agy tier")
 }

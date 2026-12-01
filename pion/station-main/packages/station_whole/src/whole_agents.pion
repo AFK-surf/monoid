@@ -618,8 +618,11 @@ pub fn read_profile_status_allowed_from_db(db : sql_db::Db) -> Map[String, Array
 }
 
 /// Whether profile `p` runs `model` in any spelling, for a session of `runtime` (`sessions/config.ts` `runs` /
-/// `spelling` 1:1: an Antigravity tier or a Devin Fusion pair at a level runs on its base).
+/// `spelling` 1:1: an Antigravity tier or a Devin Fusion pair at a level runs on its base, unless disabled).
 pub fn profile_runs_model(p : station_drivers::Profile, runtime : String, model : String) -> Bool {
+  if station_drivers::profile_model_disabled_for(p, runtime, model) {
+    return false
+  }
   for i in 0..<p.models.length() {
     if station_sessions::same_model(p.models[i], model) {
       return true
@@ -659,7 +662,7 @@ pub fn profile_runs_model(p : station_drivers::Profile, runtime : String, model 
 /// merging discovered `profile_status.check_json.models` (deduplicated by model key). A subscription keeps of the
 /// models and default it names only those its tier's check lists (`station_sessions::tier_named_models`, with
 /// `allowed_models` from `read_profile_status_allowed_from_db`).
-fn apply_profile_access_json(prof : base_codec::Json, base : station_drivers::Profile) -> station_drivers::Profile {
+pub fn apply_profile_access_json(prof : base_codec::Json, base : station_drivers::Profile) -> station_drivers::Profile {
   match base_codec::json_get(prof, "access") {
     Some(acc) => {
       let ak = match station_common::json_str_field(acc, "kind") {
@@ -708,17 +711,9 @@ pub fn parse_profiles_from_config(
     match base_codec::json_get(p, "share") {
       Some(sh) => {
         borrowed = station_common::json_bool_field(sh, "borrowed").unwrap_or(false)
-        share_id = match jstr_nonempty(sh, "id") {
-          Some(s) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
-          None => None
-        }
-        share_host = match jstr_nonempty(sh, "host") {
-          Some(s) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
-          None => None
-        }
-        if station_common::json_bool_field(sh, "paused").unwrap_or(false) || station_common::json_bool_field(sh, "hostOff").unwrap_or(false) {
-          enabled = false
-        }
+        match station_common::json_str_field(sh, "id") { Some(s) if s.trim().length() > 0 => share_id = Some(s.trim()), _ => () }
+        match station_common::json_str_field(sh, "host") { Some(s) if s.trim().length() > 0 => share_host = Some(s.trim()), _ => () }
+        if station_common::json_bool_field(sh, "paused").unwrap_or(false) || station_common::json_bool_field(sh, "hostOff").unwrap_or(false) { enabled = false }
         share_ws = jstr_arr_field(sh, "workspaces")
       }
       None => ()
@@ -739,14 +734,13 @@ pub fn parse_profiles_from_config(
     let with_acc = apply_profile_access_json(p, station_drivers::Profile::default(pid, prof_rt, home))
     let extra = match discovered_models.get(pid) { Some(xs) => xs, None => [] }
     let allowed = match allowed_models.get(pid) { Some(xs) => xs, None => [] }
-    let tier = station_sessions::tier_named_models(
+    let resolved = station_sessions::resolve_profile_models(
       station_drivers::access_kind_to_str(with_acc.access_kind) == "subscription",
-      jstr_arr_field(p, "models"),
+      p,
       jstr_nonempty(p, "model"),
       extra,
       allowed,
     )
-    let models = ps_merge_profile_models(tier.named, extra)
     let max_conc : Option[Int] = match base_codec::json_get(p, "maxConcurrentSessions") {
       Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { Some(n.to_int()) } else { None }
       _ => None
@@ -768,8 +762,9 @@ pub fn parse_profiles_from_config(
       enabled: enabled,
       machine: machine,
       fast: station_common::json_bool_field(p, "fast").unwrap_or(false),
-      model: tier.model,
-      models: models,
+      model: resolved.model,
+      models: resolved.models,
+      disabled_models: resolved.disabled_models,
       env: env_pairs,
       borrowed: borrowed,
       share_id: share_id,
@@ -823,15 +818,16 @@ pub fn pick_profile_id_from_config(
   // One named `default` that config.json has is asked for by name like any other.
   if req.length() > 0 && (req != "default" || named_here) {
     // A profile asked for by name runs the model asked for (`lifecycle.ts` `station.profile.modelOff`).
-    match model {
-      Some(m) => if m.length() > 0 {
-        for i in 0..<profiles.length() {
-          if profiles[i].id == req && !profile_runs_model(profiles[i], runtime, m) {
-            return Err("\u{201c}" + req + "\u{201d} can't run " + m)
-          }
+    for i in 0..<profiles.length() {
+      if profiles[i].id != req { continue }
+      match model {
+        Some(m) if m.length() > 0 => if !profile_runs_model(profiles[i], runtime, m) {
+          return Err("\u{201c}" + req + "\u{201d} can't run " + m)
+        }
+        _ => if station_drivers::profile_all_models_disabled(profiles[i]) {
+          return Err("\u{201c}" + req + "\u{201d} has all models disabled")
         }
       }
-      None => ()
     }
     return Ok(req)
   }
@@ -4389,10 +4385,7 @@ pub fn WholeAgents::build_domain_handlers(
         Some(c) => if c.length() > 0 { c } else { self.config.data_dir }
         None => self.config.data_dir
       }
-      let port_opt : Option[Int] = match base_codec::json_get(args, "port") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-        _ => None
-      }
+      let port_opt : Option[Int] = station_common::json_int_field(args, "port")
       let watch = station_common::json_bool_field(args, "watch").unwrap_or(false)
       let req = station_jobs::JobStartRequest::{
         session: session,
