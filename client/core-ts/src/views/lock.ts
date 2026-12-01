@@ -2468,7 +2468,7 @@ function heardRefused(inner: Inner, ws: string, person: unknown, station: string
   if (!of) m.set(sub, (of = new Map()));
   of.set(station, chains);
   said(inner, sub, `${ws}/${station}`, chains, nextWord(inner));
-  inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains), { log: "Unhandled", message: "personal lock heard of a refusal" }));
+  inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains, `${ws}/${station}`), { log: "Unhandled", message: "personal lock heard of a refusal" }));
 }
 
 /// What each station of a person's said last of their own lock this run, its own word, by its address (a station of
