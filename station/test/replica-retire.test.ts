@@ -1302,6 +1302,25 @@ test("a hand-over B could not put in puts A's chats back to work at sent, B putt
   assert.equal(readFileSync(join(there, "notes.md"), "utf8"), "changed after it fell back");
 });
 
+test("a retirement's card is decided by its option's id, whatever label a device sent with it", async () => {
+  const { mesh, A, B, C, a } = await setup();
+  const c = mesh.nodes.get(C)!;
+  const asked = { action: "start", station: A.slice(0, 4), to: B.slice(0, 4) };
+  await c.asks.tool("chat:c1", asked);
+  const one = c.cards.at(-1)!;
+  assert.deepEqual(one.card.options.map((o: Json) => [o.id, o.label]), [["confirm", confirmLabel("start")], ["decline", declineLabel("start")]]);
+  // (the confirming label, but the decline's id: declined)
+  c.asks.chosen({ email: "o@x" } as Json, one.card, confirmLabel("start"), lastAt(c), "decline");
+  await mesh.settle();
+  assert.equal(a.retire.overview(HOME).retiring, null);
+  assert.ok(toldTo(c, "chat:c1").some((t) => t.includes("is not retired")));
+  // Asked again, confirmed by its id from a device showing it in English.
+  await c.asks.tool("chat:c1", asked);
+  c.asks.chosen({ email: "o@x" } as Json, c.cards.at(-1)!.card, "Start moving", lastAt(c), "confirm");
+  await mesh.settle();
+  assert.equal(a.retire.overview(HOME).retiring?.step, "sent");
+});
+
 test("a retirement an agent asked for starts only as its card is confirmed, waits at sent for the hand-over's, and the agent on a third station is told each step", async () => {
   const { mesh, A, B, C, a } = await setup();
   const c = mesh.nodes.get(C)!;

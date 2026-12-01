@@ -6,6 +6,7 @@ import "base_codec"
 import "crypto"
 import "effect"
 import "form"
+import "i18n"
 import "lock"
 import "outbox"
 import "protocol"
@@ -895,6 +896,15 @@ pub fn ClientCore::new(
     device_sign_key: None,
     lock_available: true,
     vaults_set_up: false,
+  }
+  // The language its person's prefs say (`prefs.ts` `withLang`), any of the five, from the first view on.
+  match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(p) =>
+    match base_codec::json_get(p, "lang") {
+      Some(base_codec::Json::Str(l)) => if l.length() > 0 { core.lang = i18n::normalize_lang(l) }
+      _ => ()
+    }
+    sql::SqlResult::Err(_) => ()
   }
   router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
     core.evaluate_view_topic(id, topic)
@@ -2870,7 +2880,7 @@ pub fn ClientCore::current_safe_mode_view(self : ClientCore) -> views::SafeModeV
     online_stations: online_stations,
     pending: self.lock_pending,
   }
-  views::project_safe_mode(self.lock_effective, inp, lock_corrupt=self.lock_corrupt)
+  views::project_safe_mode(self.lock_effective, inp, lock_corrupt=self.lock_corrupt, lang=self.lang, cloud_origin=self.cloud_origin)
 }
 
 /// Build current `views::NotifyStateInput` from live `ClientCore` notification preferences.
@@ -4995,7 +5005,7 @@ pub fn ClientCore::invalidate_session(
     }
     None => ()
   }
-  let _ = self.auth_store.fail_refresh(sub, 401)
+  let _ = self.auth_store.fail_refresh(sub, 401, lang=self.lang)
   self.account_sessions.remove(sub)
   let affects_active_db = match self.db_account_sub {
     Some(active) => active == sub
@@ -5679,7 +5689,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
       return Some(protocol::CoreEvent::Waiting(id))
     }
-    match views::project_workspace(self.db, ws) {
+    match views::project_workspace(self.db, ws, lang=self.lang) {
       sql::SqlResult::Ok(Some(j)) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Ok(None) => return Some(protocol::CoreEvent::Waiting(id))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -5701,6 +5711,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
         let st_ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
         scope_ok && self.can_read_station(st) && (st_ws.length() == 0 || self.can_read_confirmed_key(st_ws, "stations:" + st_ws))
       }),
+      lang=self.lang,
     ) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -5740,7 +5751,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
         online_stations: Map::new(),
         pending: views::LockPendingQueue::new(),
       }
-      let sm = views::project_safe_mode(None, empty_inp)
+      let sm = views::project_safe_mode(None, empty_inp, lang=self.lang)
       return Some(protocol::CoreEvent::Value(id, sm.to_json(), None))
     }
     let sm = self.current_safe_mode_view()
@@ -5770,11 +5781,11 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
         online_stations: Map::new(),
         pending: views::LockPendingQueue::new(),
       }
-      views::project_safe_mode(None, empty_inp)
+      views::project_safe_mode(None, empty_inp, lang=self.lang)
     } else {
       self.current_safe_mode_view()
     }
-    match views::project_vaults(self.db, ws, sm, self.lock_available, self.vaults_set_up) {
+    match views::project_vaults(self.db, ws, sm, self.lock_available, self.vaults_set_up, lang=self.lang) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
@@ -5881,9 +5892,9 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
   }
   if topic.name == "downloads" {
     if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-      return Some(protocol::CoreEvent::Value(id, views::project_downloads([]), None))
+      return Some(protocol::CoreEvent::Value(id, views::project_downloads([], lang=self.lang), None))
     }
-    return Some(protocol::CoreEvent::Value(id, views::project_downloads(self.downloads_held), None))
+    return Some(protocol::CoreEvent::Value(id, views::project_downloads(self.downloads_held, lang=self.lang), None))
   }
   if topic.name == "vaultApprovals" {
     let ws = match topic.param("workspace") {
@@ -5922,6 +5933,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       self.db,
       ws_scope,
       allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+      lang=self.lang,
     ) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -5938,6 +5950,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       ws_scope,
       self.rt.now(),
       allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+      lang=self.lang,
     ) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -5958,7 +5971,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     }
     let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
     let briefs = self.confirmed_station_briefs(ws_scope)
-    match views::project_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok) {
+    match views::project_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok, lang=self.lang) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
@@ -5978,7 +5991,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     }
     let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
     let briefs = self.confirmed_station_briefs(ws_scope)
-    match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok) {
+    match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok, lang=self.lang) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
@@ -5995,6 +6008,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       viewer_sub=self.viewer_sub,
       allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
       include_workspace_doc=scope_ok,
+      lang=self.lang,
     ) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -6011,6 +6025,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       ws_scope,
       self.rt.now(),
       allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+      lang=self.lang,
     ) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -6030,7 +6045,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       _ => 50
     }
     let briefs = self.confirmed_station_briefs(ws_scope)
-    match views::project_archive(self.db, ws_scope, briefs, self.rt.now(), query=q, limit=lim) {
+    match views::project_archive(self.db, ws_scope, briefs, self.rt.now(), query=q, limit=lim, lang=self.lang) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
@@ -6052,6 +6067,8 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       open_jobs=self.open_jobs_json_list_for_scope(ws_scope),
       include_workspace_doc=scope_ok,
       allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+      lang=self.lang,
+      utc_offset_min=self.utc_offset_min,
     ) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -6082,6 +6099,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       split=split,
       include_workspace_doc=ws_doc_ok,
       allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+      lang=self.lang,
     ) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -6143,7 +6161,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       _ => self.workspace
     }
     let briefs = self.confirmed_station_briefs(ws_scope)
-    match views::project_agent_rates(self.db, ws_scope, briefs) {
+    match views::project_agent_rates(self.db, ws_scope, briefs, lang=self.lang) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
@@ -6219,6 +6237,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       summary=summary,
       session=resolved_sess,
       authoritative_jobs=is_auth_jobs,
+      lang=self.lang,
     ) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -6236,7 +6255,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
         return Some(protocol::CoreEvent::Waiting(id))
       }
     }
-    match views::project_long_jobs(self.db, ws_scope, briefs, self.open_jobs_json_list_for_scope(ws_scope), self.rt.now()) {
+    match views::project_long_jobs(self.db, ws_scope, briefs, self.open_jobs_json_list_for_scope(ws_scope), self.rt.now(), lang=self.lang) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
@@ -6251,6 +6270,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       views::status_rate_window_ms(),
       self.rt.now(),
       lang=self.lang,
+      cloud_origin=self.cloud_origin,
     )
     return Some(protocol::CoreEvent::Value(id, j, None))
   }
@@ -8655,13 +8675,45 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
           Some(a) => a
           None => "reply"
         }
-        if action == "close" {
-          let close_params = base_codec::json_obj([
+        let entry = match store::get_entry_json(self.db, target_st, th, seq) {
+          sql::SqlResult::Ok(Some(raw_e)) =>
+          match base_codec::json_parse(raw_e) {
+            base_codec::JsonParseResult::Ok(ej) => Some(ej)
+            base_codec::JsonParseResult::Err(_) => None
+          }
+          _ => None
+        }
+        // The option as its card has it, the card being here (`calls.ts` `decision.answer`, `decisions.ts`
+        // `resolveOption`): named by the words shown (in the viewer's language on a station approval card), its own
+        // label or its id. Closing, the station is sent its own label and id; replying, the words shown. An option the
+        // card here does not have (or a card of another type) is refused, never sent as given. Only with no card here
+        // is what was given sent.
+        let card = match entry {
+          Some(ej) => views::entry_card(ej)
+          None => None
+        }
+        let (option, option_id, closes) = match card {
+          Some(c) =>
+          match views::resolve_card_option(c, option, lang=self.lang) {
+            // (what the card says decides: an `action` given never sends a reply option down `closed-card`)
+            Some(p) => (if p.closes { p.label } else { p.shown_label }, p.id, p.closes)
+            None =>
+            return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "no_option", message: i18n::tr(self.lang, "core-misc.call.no_option") }))
+          }
+          None => (option, proto_str(params, "optionId"), action == "close")
+        }
+        if closes {
+          let close_fields = [
             ("station", base_codec::json_str(target_st)),
             ("thread", base_codec::json_int(th)),
             ("seq", base_codec::json_int(seq)),
             ("option", base_codec::json_str(option)),
-          ])
+          ]
+          match option_id {
+            Some(oid) => if oid.length() > 0 { close_fields.push(("optionId", base_codec::json_str(oid))) }
+            None => ()
+          }
+          let close_params = base_codec::json_obj(close_fields)
           match self.perform_op("decision.close", close_params, chat_id="thread:" + th.to_string()) {
             Ok(op_id) =>
             return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
@@ -8679,13 +8731,9 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
         let card_ts = match proto_str(params, "ts") {
           Some(s) => if s.length() > 0 { Some(s) } else { None }
           None =>
-          match store::get_entry_json(self.db, target_st, th, seq) {
-            sql::SqlResult::Ok(Some(raw_e)) =>
-            match base_codec::json_parse(raw_e) {
-              base_codec::JsonParseResult::Ok(ej) => proto_str(ej, "ts")
-              base_codec::JsonParseResult::Err(_) => None
-            }
-            _ => None
+          match entry {
+            Some(ej) => proto_str(ej, "ts")
+            None => None
           }
         }
         let quotes_opt = match card_ts {
@@ -8912,7 +8960,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       }
       if call_name == "auth.complete" {
         let outcome = match proto_str(params, "query") {
-          Some(q) => self.login_flow.complete_oauth_query(q)
+          Some(q) => self.login_flow.complete_oauth_query(q, lang=self.lang)
           None => {
             let cb_state = match proto_str(params, "state") {
               Some(s) => s
@@ -8920,7 +8968,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
             }
             let code = proto_str(params, "code")
             let err_opt = proto_str(params, "error")
-            self.login_flow.complete_oauth_callback(cb_state, code, err_opt)
+            self.login_flow.complete_oauth_callback(cb_state, code, err_opt, lang=self.lang)
           }
         }
         if !outcome.ok {
@@ -9015,7 +9063,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
         ]), None))
       }
       if call_name == "auth.cancel" {
-        self.login_flow.cancel()
+        self.login_flow.cancel(lang=self.lang)
         return Some(protocol::CoreEvent::Ok(id, self.login_flow.to_json(), None))
       }
       if call_name == "vault.approve" {
@@ -9252,7 +9300,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
               None => ()
             }
             match base_codec::json_get(next_prefs, "lang") {
-              Some(base_codec::Json::Str(s)) => { self.lang = if s == "en" { "en" } else { "zh" } }
+              Some(base_codec::Json::Str(s)) => { self.lang = i18n::normalize_lang(s) }
               _ => ()
             }
             match base_codec::json_get(next_prefs, "workspace") {
@@ -9346,39 +9394,19 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
         self.lang = eff_lang
         let brand = if client_name.length() > 0 { client_name } else { "still.fail" }
         let more_str = fn(s : String) -> String { if s.length() == 0 { "" } else { " · " + s } }
+        // which machine it is where it says (the person's several Macs, their phone as they named it), else what kind
         let dev_name = if app == "android" {
           let extra = if machine.length() > 0 { machine } else { model }
-          brand + " Android" + more_str(extra)
+          i18n::tr(eff_lang, "core-misc.device.android", [("brand", brand), ("more", more_str(extra))])
         } else if app == "ios" {
           let extra = if machine.length() > 0 { machine } else { model }
-          brand + " iOS" + more_str(extra)
+          i18n::tr(eff_lang, "core-misc.device.ios", [("brand", brand), ("more", more_str(extra))])
         } else if app == "desktop" {
           let extra = if machine.length() > 0 { machine } else { os_s }
-          let desk_word = if eff_lang == "en" {
-            " Desktop"
-          } else if eff_lang == "ja" {
-            " デスクトップ"
-          } else if eff_lang == "ko" {
-            " 데스크톱"
-          } else {
-            " 桌面版"
-          }
-          brand + desk_word + more_str(extra)
+          i18n::tr(eff_lang, "core-misc.device.desktop", [("brand", brand), ("more", more_str(extra))])
         } else {
-          let br = if browser_s.length() > 0 {
-            browser_s
-          } else if eff_lang == "en" {
-            "Browser"
-          } else if eff_lang == "zh-TW" {
-            "瀏覽器"
-          } else if eff_lang == "ja" {
-            "ブラウザ"
-          } else if eff_lang == "ko" {
-            "브라우저"
-          } else {
-            "浏览器"
-          }
-          brand + " Web · " + br + more_str(os_s)
+          let br = if browser_s.length() > 0 { browser_s } else { i18n::tr(eff_lang, "core-misc.device.browser") }
+          i18n::tr(eff_lang, "core-misc.device.web", [("brand", brand), ("browser", br), ("more", more_str(os_s))])
         }
         let told_fields : Array[(String, base_codec::Json)] = [
           ("app", base_codec::json_str(app)),
@@ -9948,7 +9976,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
               }))
             }
           }
-          match self.auth_store.switch_account(target_sub) {
+          match self.auth_store.switch_account(target_sub, lang=self.lang) {
             Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "not_found", message: msg }))
             Ok(_) => {
               if target_email.length() > 0 {

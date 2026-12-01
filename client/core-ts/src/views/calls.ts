@@ -596,15 +596,18 @@ export class ViewCalls {
       return Effect.gen(function* () {
         yield* ready(c.station);
         const card = yield* self.#pendingCard(c.station, c.thread, c.seq);
-        const answer = decisions.answer(card, c.option);
-        if (answer === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
-        if (decisions.closes(card, c.option)) {
-          const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: c.option });
+        const picked = decisions.resolveOption(card, c.option);
+        if (picked === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
+        if (picked.closes) {
+          // (the card's own label and its id: the station keeps and decides by those, not by the words shown here)
+          const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: picked.label, ...(picked.id !== undefined ? { optionId: picked.id } : {}) });
           const change = local.changing(c.station, c.thread, "", { card: null, decision: null }, null);
           const result = yield* Effect.result(handlers.op!(inner, { kind: "op", op }, progress, at, ctx));
           local.changed(change, result._tag === "Success", inner.data.rowsRev(c.station));
           return yield* settle(result);
         }
+        const answer = decisions.answer(card, c.option);
+        if (answer === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
         const [text, quotes] = answer;
         return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null), ctx);
       });

@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "station_common"
+import "station_ops"
 
 pub let SLACK_API_BASE : String = "https://slack.com/api"
 pub let SLACK_PING_MS : Int64 = 5000.to_int64()
@@ -1380,26 +1381,38 @@ pub fn slack_ended_blocks(text : String, words : String) -> Array[base_codec::Js
   blocks
 }
 
+/// The most of its words a stands line carries (cards.ts `STANDS_CHARS`): a context block's text holds 3,000 characters.
+let slack_stands_chars : Int = 500
+
+// `cut` of cards.ts: over `most` code points, the first `most - 1` and `…`. Walks UTF-8 lead bytes and stops at the
+// `most + 1`-th code point, so a long string costs O(most).
+fn slack_cut_words(s : String, most : Int) -> String {
+  let b = s.to_bytes()
+  let mut at = 0
+  let mut points = 0
+  let mut cut = 0
+  while at < b.length() {
+    if points == most - 1 { cut = at }
+    if points == most { return station_common::slice_bytes_str(b, 0, cut) + "…" }
+    let c = b[at].to_int() & 0xFF
+    at = at + (if c >= 0xF0 { 4 } else if c >= 0xE0 { 3 } else if c >= 0xC0 { 2 } else { 1 })
+    points = points + 1
+  }
+  s
+}
+
 pub fn slack_stands_text(kind : String, words : Option[String], lang : String = "en") -> String {
   let w = match words {
     Some(s) => station_common::trim_ascii(s)
     None => ""
   }
-  let is_zh = lang == "zh" || station_common::str_has_prefix(lang, "zh-")
+  let l = station_ops::lang_of(Some(lang))
   if kind == "left" {
-    if is_zh { "🔕 已退出这个 thread，@ 我即可回来" } else { "🔕 Left this thread: mention me to bring me back" }
+    "🔕 " + station_ops::tr(l, "station.slack.standsLeft")
   } else if kind == "done" {
-    if is_zh {
-      if w != "" { "✓ 已完成：" + w } else { "✓ 已完成" }
-    } else {
-      if w != "" { "✓ Done: " + w } else { "✓ Done" }
-    }
+    "✓ " + (if w != "" { station_ops::tr(l, "station.slack.standsDone", args=[("done", slack_cut_words(w, slack_stands_chars))]) } else { station_ops::tr(l, "station.slack.standsDoneBare") })
   } else {
-    if is_zh {
-      if w != "" { "🔔 需要你处理：" + w } else { "🔔 需要你处理" }
-    } else {
-      if w != "" { "🔔 Needs you: " + w } else { "🔔 Needs you" }
-    }
+    "🔔 " + (if w != "" { station_ops::tr(l, "station.slack.standsNeed", args=[("need", slack_cut_words(w, slack_stands_chars))]) } else { station_ops::tr(l, "station.slack.standsNeedBare") })
   }
 }
 

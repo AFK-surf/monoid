@@ -717,10 +717,13 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     let th = match p_u64(params, "thread") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
     let seq = match p_u64(params, "seq") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
     let opt = match op_str(params, "option") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
-    let body = base_codec::json_obj([
-      ("n", base_codec::json_int64(seq)),
-      ("option", base_codec::json_str(opt)),
-    ])
+    // (the option's id when its card gives one: the station decides by it, not by the words shown)
+    let fields = [("n", base_codec::json_int64(seq)), ("option", base_codec::json_str(opt))]
+    match p_word(params, "optionId") {
+      Some(id) if id != "" => fields.push(("optionId", base_codec::json_str(id)))
+      _ => ()
+    }
+    let body = base_codec::json_obj(fields)
     return make_station_op(params, "PUT", "/threads/" + th.to_string() + "/closed-card", Some(body), OpEffect::Session(None))
   }
   if op == "job.get" {

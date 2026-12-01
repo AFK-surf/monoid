@@ -23,7 +23,7 @@ pub fn mcp_confirm_label() -> String {
   station_ops::tr(station_ops::station_lang(), "station.mcp.card.confirm")
 }
 
-fn mcp_decline_label() -> String {
+pub fn mcp_decline_label() -> String {
   station_ops::tr(station_ops::station_lang(), "station.mcp.card.decline")
 }
 
@@ -1506,6 +1506,7 @@ fn ManagedMcpAsks::post_ask(
           [
             base_codec::json_obj(
               [
+                ("id", base_codec::json_str("confirm")),
                 ("label", base_codec::json_str(confirm_label)),
                 ("detail", base_codec::json_str(station_ops::tr(station_ops::station_lang(), "station.mcp.card.confirmDetail"))),
                 ("action", base_codec::json_str("close")),
@@ -1514,6 +1515,7 @@ fn ManagedMcpAsks::post_ask(
             ),
             base_codec::json_obj(
               [
+                ("id", base_codec::json_str("decline")),
                 ("label", base_codec::json_str(mcp_decline_label())),
                 ("detail", base_codec::json_str(station_ops::tr(station_ops::station_lang(), "station.mcp.card.declineDetail"))),
                 ("action", base_codec::json_str("close")),
@@ -1643,6 +1645,7 @@ pub fn ManagedMcpAsks::choose(
   thread : Int,
   ts : String,
   current_cfg : Array[(String, ManagedServerConfig)],
+  option_id : Option[String] = None,
 ) -> McpChoiceOutcome {
   let ask = match self.find_ask_at(ask_id, thread, ts) {
     Some(a) => a
@@ -1661,7 +1664,12 @@ pub fn ManagedMcpAsks::choose(
     Some(n) => " \"" + n + "\""
     None => ""
   }
-  if option.trim() != ask.confirm_label {
+  // An id, when the client sent one, decides; the label only for clients that send none.
+  let confirmed = match option_id {
+    Some(oid) if oid.trim().length() > 0 => oid.trim() == "confirm"
+    _ => option.trim() == ask.confirm_label
+  }
+  if !confirmed {
     ask.state = McpAskState::Declined
     return McpChoiceOutcome::Declined(
       ask.session,

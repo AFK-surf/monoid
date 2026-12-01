@@ -223,6 +223,14 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       None => ()
     }
+  } else if stmt == store::sql_entry_by_seq() {
+    let all = self.entries.get(p_str(p, 0) + " " + p_str(p, 1)).unwrap_or([])
+    for i in 0..<all.length() {
+      let (en, ej) = all[i]
+      if en == p_int(p, 2) {
+        rows.push(base_codec::json_arr([base_codec::json_str(ej)]))
+      }
+    }
   } else if stmt.starts_with(store::sql_md_many_head()) {
     let st = p_str(p, 0)
     for i in 1..<p.length() {
@@ -1563,6 +1571,8 @@ struct SimStation {
   mut active_sse_done : Option[effect::Deferred[Unit]]
   mut cancel_count : Int
   requests_seen : Array[String]
+  // what each request carried, beside `requests_seen`
+  bodies_seen : Array[String]
 }
 
 fn SimStation::new(rt : effect::Runtime) -> SimStation {
@@ -1591,6 +1601,7 @@ fn SimStation::new(rt : effect::Runtime) -> SimStation {
     active_sse_done: None,
     cancel_count: 0,
     requests_seen: [],
+    bodies_seen: [],
   }
 }
 
@@ -1633,6 +1644,7 @@ fn SimStation::transport(self : SimStation) -> StationTransport {
       k : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
       self.requests_seen.push(method_name + " " + path)
+      self.bodies_seen.push(body.to_string())
       if self.offline {
         sleep_reply_k(10, effect::Exit::Failed(effect::EffectError::Custom("offline")), k)
         return

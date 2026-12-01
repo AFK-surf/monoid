@@ -2,6 +2,7 @@
 // aligned with `client/core-ts/src/composer.ts` and persisted in SQLite `draft`.
 
 import "base_codec"
+import "i18n"
 import "sql"
 import "store"
 
@@ -1234,10 +1235,10 @@ pub fn ComposerManager::take(
     }
     match f.ref_ {
       Some(r) => if r.mode == "path" {
-        let pw = if lang == "en" {
-          (if r.dir { "Folder on " } else { "File on " }) + r.station_name + ": " + r.path
+        let pw = if r.dir {
+          i18n::tr(lang, "common.folderOn", [("station", r.station_name), ("path", r.path)])
         } else {
-          r.station_name + " 上的" + (if r.dir { "文件夹：" } else { "文件：" }) + r.path
+          i18n::tr(lang, "common.pathOn", [("station", r.station_name), ("path", r.path)])
         }
         words.push(pw)
       }
