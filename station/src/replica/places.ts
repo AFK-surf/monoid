@@ -931,7 +931,8 @@ export async function level(
     try {
       await place.putFile(ws, origin, hash, source);
     } catch (e) {
-      if (isSkippableSendFileError(e)) {
+      const enoent = (e as { code?: unknown } | null)?.code === "ENOENT" || (e instanceof Error && e.message.startsWith("ENOENT:"));
+      if (isSkippableSendFileError(e) && !(enoent && isTranscript)) {
         log.warn("replica", "skipping single unverified/missing file during level", { hash: hash.slice(0, 12), error: (e as Error).message });
         missing++;
         if (isTranscript) missingTranscripts++;
