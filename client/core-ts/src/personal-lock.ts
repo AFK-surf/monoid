@@ -4693,6 +4693,12 @@ export class PersonalLock {
   entries(sub: string): Entry[] {
     return this.#pinned.get(sub) ?? [];
   }
+  /// The chain pinned here followed by any pending entries not yet confirmed by a station (`#state`'s `after`).
+  entriesWithPending(sub: string): Entry[] {
+    const pinned = this.#pinned.get(sub) ?? [];
+    const tail = this.#pendingTail(sub);
+    return tail.length === 0 ? pinned : [...pinned, ...tail];
+  }
   root(sub: string): string | null {
     const first = this.#pinned.get(sub)?.[0];
     return first === undefined ? null : entryHash(first);

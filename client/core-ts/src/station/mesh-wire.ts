@@ -597,9 +597,9 @@ export function refusedForLock(answer: J, reason: string): CoreError | null {
 }
 
 /// The cloud's credential as the mesh presents it (`Presented`): its `lock`, the device's claim, said with it in the
-/// link's first line.
+/// link's first line, with the ability to check an approver before requesting first admission.
 export function presented(c: Credential): Presented {
-  return { credential: c.credential, also: c.lock ? { lock: c.lock } : null };
+  return { credential: c.credential, also: { admitCheck: true, ...(c.lock ? { lock: c.lock } : {}) } };
 }
 
 /// Each workspace's credentials for the mesh: still.fail cloud's (kept on the device), asked with this device's claim

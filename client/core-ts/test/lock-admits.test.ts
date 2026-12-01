@@ -62,7 +62,7 @@ type Asked = { at: string; method: string; path: string; body: string };
 /// `root: "alice"`: alice's log (r1) is the root and says those, and s1 as `mine` (`none`: not at all). `view`: the
 /// workspace's view's members (the control plane's word of each one's role). `own`: s1's own log, this device on it
 /// (`on`), none at all (`none`), or one of another device of theirs this device is not on (`other`).
-async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: "owner" | "admin" | "member" | "none"; view?: { sub: string; email: string; role: string }[]; own?: "on" | "none" | "other"; keyMade?: number; quiet?: "A" | "C"; origins?: string[]; rp_id?: string } = {}) {
+async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: "owner" | "admin" | "member" | "none"; view?: { sub: string; email: string; role: string }[]; own?: "on" | "none" | "other"; keyMade?: number; quiet?: "A" | "C"; origins?: string[]; rp_id?: string; keepCarriedS2?: boolean; carriedS2App?: boolean } = {}) {
   const g = grant();
   const settings = { origins: o.origins ?? ["https://stillfail.test"], rp_id: o.rp_id ?? "stillfail.test", cloud_keys: g.keys };
   const me = person("s1", MINE, ME);
@@ -75,7 +75,7 @@ async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: 
   bodies.push(say(root, "open", { ...settings, email: "a@x.com" }));
   // (the chain's own list, the rig's genesis: s1 its owner, s2 a member, carried once it moved until a removal of each
   // is said, rules `state4_moved`; the root says one of each but its own person, so what follows says the list alone)
-  bodies.push(say(root, "member.remove", { sub: "s2", cancels: [] }));
+  if (!o.keepCarriedS2) bodies.push(say(root, "member.remove", { sub: "s2", cancels: [] }));
   if (o.root === "alice") bodies.push(say(alice, "member.remove", { sub: "s1", cancels: [] }));
   if (o.root === "alice" && o.mine !== "none") bodies.push(say(alice, "member", { sub: "s1", email: "s1@x.com", lock: gOf(me), role: o.mine ?? "owner" }));
   bodies.push(say(root, "member", { sub: "r2", email: "b@x.com", lock: gOf(bob), role: "admin" }));
@@ -84,8 +84,9 @@ async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: 
   const bodies2: unknown[] = [];
   if (o.w2 === "moved") bodies2.push(say(me, "open", { ...settings, email: "a@x.com" }, "w2"), say(me, "member.remove", { sub: "s2", cancels: [] }, "w2"), say(me, "station", { key: B }, "w2"));
   let mine: Signer | null = null;
+  const s2App = o.carriedS2App ? [{ id: "22".repeat(32), sub: "s2", kind: "app", label: "s2's old app", sign_key: key(6222).id }] : [];
   const r = await rig((signer) => ((mine = signer), {
-    ws: genesis("ws", signer, true, [{ key: A, name: "a" }], g.keys, ME),
+    ws: genesis("ws", signer, true, [{ key: A, name: "a" }], g.keys, ME, s2App),
     ...(o.w2 === "moved" ? { w2: genesis("w2", signer, true, [{ key: B, name: "b" }], g.keys, ME) } : o.w2 === "chain" ? { w2: genesis("w2", signer, true, [], g.keys, ME) } : {}),
   }), (host) => {
     // (`keyMade`: a key of its own made before, on no log, as an app that made one and never began)
@@ -179,15 +180,21 @@ async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: 
     return f.devices.get(WEB)?.kind === "web";
   };
   /// Someone's first device asking (`id` its base key; an app, with `log` the log of its own it brings) as `sub`.
-  const helloApp = async (sub: string, id: string, log: StationEntry[] | null, also: string[] = []) => {
+  const helloApp = async (sub: string, id: string, log: StationEntry[] | null, also: string[] = [], claims?: { email?: string; name?: string }) => {
     const [trusted, phone] = await pipe();
     inner.runner.fork(serveTrusted(inner, id, ME, trusted));
-    const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: ["ws", ...also].map((ws) => ({ ws, credential: g.credential(ws, id, sub) })), kind: "app", label: "Pixel", sign_key: "ed25519:" + "11".repeat(32), ...(log !== null ? { log } : {}) }), phone.next()));
-    return { phone, answer: first.ok as { t: string; workspaces?: string[]; error?: string } };
+    const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: ["ws", ...also].map((ws) => ({ ws, credential: g.credential(ws, id, sub, 4102444800, "member", claims) })), kind: "app", label: "Pixel", sign_key: "ed25519:" + "11".repeat(32), ...(log !== null ? { log } : {}) }), phone.next()));
+    return { phone, answer: first.ok as { t: string; workspaces?: string[]; error?: string; admitCheck?: boolean } };
   };
-  const proveApp = async (phone: Awaited<ReturnType<typeof helloApp>>["phone"], id: string) => {
+  const helloFallbackApp = async (sub: string, id: string) => {
+    const [trusted, phone] = await pipe();
+    inner.runner.fork(serveTrusted(inner, id, ME, trusted));
+    const first = await run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], fallbackWorkspaces: [{ ws: "ws", sub }], kind: "app", label: "", sign_key: null }), phone.next()));
+    return { phone, answer: first.ok as { t: string; workspaces?: string[]; error?: string; admitCheck?: boolean } };
+  };
+  const proveApp = async (phone: Awaited<ReturnType<typeof helloApp>>["phone"], id: string, later?: unknown) => {
     const code = ((await prompts()).pairing as { device: string; code: string }[]).find((p) => p.device === id)!.code;
-    return run(tryOne(inner, { id: ME, d: phone, workspaces: ["ws"] }, id, code));
+    return run(tryOne(inner, { id: ME, d: phone, workspaces: ["ws"] }, id, code, undefined, undefined, later));
   };
   /// The bodies of this device's statements past what s1's log said before: kind, whom, role, log.
   const stated = () => own().filter((e) => e.kind === "ws").map((e) => {
@@ -196,7 +203,7 @@ async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: 
     return b === undefined ? "(no body)" : [b.kind, b.sub ?? "", b.role ?? "", typeof b.lock === "string" ? b.lock.slice(0, 6) : ""].join(" ").trim();
   });
   const members = () => [...inForceOf(inner, "ws").f.members].map(([sub, m]) => `${sub} ${m.role}`).sort().join(", ");
-  return { r, inner, st, st2, run, ask, said, own, asked, hello, prove, lets, me, prompts, helloApp, proveApp, stated, members, xena, alice, bodies, elsewhere, g };
+  return { r, inner, st, st2, run, ask, said, own, asked, hello, prove, lets, me, bob, prompts, helloApp, helloFallbackApp, proveApp, stated, members, xena, alice, bodies, elsewhere, g };
 }
 
 test("a web page approved face to face where the chain moved: a `web` entry of the person's own log, the person asked once, let in until its `exp`", async () => {
@@ -480,16 +487,15 @@ test("an admin letting in someone the view calls an owner: no code, refused befo
   assert.deepEqual(m.stated(), []);
 });
 
-test("a member the list names under another log (their lock begun anew): the old binding taken out, the member said again with the new log", async () => {
+test("a member already bound in the roster under another log: refused by first-device admission (never silently replaced under 添加成员)", async () => {
   const w = await setUp({ view: VIEW });
+  const before = w.asked();
   const log = newcomer("r3", 6014);
-  const { phone, answer } = await w.helloApp("r3", NEW, log.chain);
-  assert.deepEqual(answer, { t: "code", workspaces: ["ws"] });
-  const done = await w.proveApp(phone, NEW);
-  assert.equal(done.error, undefined, done.error?.message);
-  assert.deepEqual(w.stated(), ["member.remove r3", `member r3 member ${gOf(log).slice(0, 6)}`]);
-  assert.equal(inForceOf(w.inner, "ws").f.persons.get("r3"), gOf(log), "bound to the new log");
-  assert.equal(w.members(), "r2 admin, r3 member, s1 owner");
+  const { answer } = await w.helloApp("r3", NEW, log.chain);
+  assert.deepEqual(answer, { t: "no", error: "not_here" });
+  assert.equal(w.asked(), before, "nobody asked");
+  assert.deepEqual(w.stated(), [], "nothing signed");
+  assert.equal(inForceOf(w.inner, "ws").f.persons.get("r3"), gOf(w.xena), "original personal lock binding untouched");
 });
 
 test("a device on its person's own log brings that log where the chain moved: in its hello to the trusted device, and in its hello to the stations, which take a member's log only so", async () => {
@@ -1316,6 +1322,66 @@ test("lock.pair delivers the last account's log to its approver when total multi
     assert.ok(Buffer.byteLength(JSON.stringify(lastHello), "utf8") <= 56 * 1024, "wire hello fits within MAX_HELLO_BYTES");
     assert.deepEqual(lastHello.workspaces?.map((x: { ws: string }) => x.ws), ["w6"], "6th approver scoped to w6");
     assert.deepEqual(lastHello.log, logsBySub.get("s6"), "6th approver received s6's own log without premature dropping");
+
+    // The same approver serves an ordinary workspace and a first admission under a different account.
+    hooks.lockRefused?.(inner, "w6", A, null, { left: { first: true, apps: false, v: 2, approvers: [approvers[0]!] } });
+    const fetched: string[] = [];
+    inner.cloudSync.credential = (ws) => Effect.sync(() => {
+      fetched.push(ws);
+      return { credential: `cred-${ws}`, issued_at: 1000, expires_at: 4102444800, relay_url: "https://relay.example" };
+    });
+    received.clear();
+    const first = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.pair", { workspace: "w6" }), catch: (e) => e as CoreError }));
+    assert.equal(first.error, undefined, first.error?.message);
+    await w.r.host.time.passUntil(20_000, () => received.size > 0);
+    assert.deepEqual(fetched, ["w6"]);
+    assert.deepEqual([...received.values()], [{ t: "hello", v: 1, workspaces: [], fallbackWorkspaces: [{ ws: "w6", sub: "s6" }], kind: "app", label: "", sign_key: null }]);
+
+    // A fresh read finishes w6's first admission while the other five workspaces still wait.
+    hooks.lockRefused?.(inner, "w6", A, null, { left: { first: true, apps: false, v: 2, approvers: [approvers[0]!] } });
+    const cameOnline = inner.stations.cameOnline.bind(inner.stations);
+    let refreshed = false;
+    inner.stations.cameOnline = (address) => {
+      if (address === `w6/${A}`) {
+        refreshed = true;
+        hooks.lockRefused?.(inner, "w6", A, null, {});
+      } else cameOnline(address);
+    };
+    fetched.length = 0;
+    received.clear();
+    const finished = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.pair", { workspace: "w6" }), catch: (e) => e as CoreError }));
+    assert.equal(finished.error, undefined, finished.error?.message);
+    assert.equal(refreshed, true);
+    assert.deepEqual(fetched, []);
+    assert.equal(received.size, 0);
+
+    // Clearing w6's first admission during lock.pair's pre-begin read also keeps the first-only scope.
+    inner.stations.cameOnline = cameOnline;
+    hooks.lockRefused?.(inner, "w6", A, null, { left: { first: true, apps: false, v: 2, approvers: [approvers[0]!] } });
+    const prevStanding = overPersonal.standing;
+    const prevRefresh = overPersonal.refresh;
+    let clearedBeforeBegin = false;
+    overPersonal.standing = () => "none";
+    overPersonal.refresh = (sub: string) => Effect.sync(() => {
+      if (sub === "s6") {
+        clearedBeforeBegin = true;
+        hooks.lockRefused?.(inner, "w6", A, null, {});
+      }
+      return { no: 1, heardNone: false, keptNone: false };
+    });
+    try {
+      fetched.length = 0;
+      received.clear();
+      const cleared = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.pair", { workspace: "w6" }), catch: (e) => e as CoreError }));
+      assert.equal(cleared.error, undefined, cleared.error?.message);
+      assert.equal(clearedBeforeBegin, true);
+      assert.deepEqual(fetched, []);
+      assert.equal(received.size, 0);
+    } finally {
+      overPersonal.standing = prevStanding;
+      overPersonal.refresh = prevRefresh;
+    }
+
   } finally {
     dialer.open = prevOpen;
   }
@@ -1367,4 +1433,215 @@ test("lock.switchToMonoid switches a moved workspace's safe-mode origin to monoi
   await custom.run(read(custom.inner, "ws"));
   assert.deepEqual(inForceOf(custom.inner, "ws").settings?.origins, ["https://app.monoid.build", "https://custom.example"]);
   assert.equal(lockView(custom.inner, "ws").legacyOrigin, undefined);
+});
+
+test("carried unbound member first-device admission: enforces roster email match, hides spoofed cloud name, refuses members with apps or mid-flight bindings", async () => {
+  const s2View = [...VIEW, { sub: "s2", email: "b@x.com", role: "member" }];
+
+  // 1) Carried unbound member WITH an existing app device on the roster is refused (their own app must approve).
+  const withApp = await setUp({ view: s2View, keepCarriedS2: true, carriedS2App: true });
+  const beforeApp = withApp.asked();
+  assert.deepEqual((await withApp.helloApp("s2", NEW, newcomer("s2", 6201).chain, [], { email: "b@x.com" })).answer, { t: "no", error: "not_here" });
+  assert.equal(withApp.asked(), beforeApp);
+  assert.deepEqual(withApp.stated(), []);
+
+  // 2) Carried unbound member with 0 apps, but credential email disagrees with signed roster email (`b@x.com`): refused.
+  const mismatch = await setUp({ view: s2View, keepCarriedS2: true });
+  const beforeMismatch = mismatch.asked();
+  assert.deepEqual((await mismatch.helloApp("s2", NEW, newcomer("s2", 6202).chain, [], { email: "spoofed@x.com", name: "Attacker" })).answer, { t: "no", error: "not_here" });
+  assert.equal(mismatch.asked(), beforeMismatch);
+  assert.deepEqual(mismatch.stated(), []);
+
+  // 3) Matching email (case-insensitive) with spoofed cloud name: shows roster email alone (`name: ""`) and writes roster email.
+  const ok = await setUp({ view: s2View, keepCarriedS2: true });
+  const logOk = newcomer("s2", 6203);
+  const rOk = await ok.helloApp("s2", NEW, logOk.chain, [], { email: "B@X.COM", name: "Spoofed Name" });
+  assert.deepEqual(rOk.answer, { t: "code", workspaces: ["ws"] });
+  const shownPrompt = ((await ok.prompts()).pairing as { device: string; name: string; email: string }[]).find((p) => p.device === NEW)!;
+  assert.equal(shownPrompt.email, "b@x.com", "prompt shows roster email");
+  assert.equal(shownPrompt.name, "", "prompt hides untrusted cloud name for carried roster entry");
+  const doneOk = await ok.proveApp(rOk.phone, NEW);
+  assert.equal(doneOk.error, undefined, doneOk.error?.message);
+  assert.deepEqual(ok.stated(), ["member.remove s2", `member s2 member ${gOf(logOk).slice(0, 6)}`]);
+  assert.equal(inForceOf(ok.inner, "ws").f.members.get("s2")?.email, "b@x.com", "roster email written");
+  assert.equal(inForceOf(ok.inner, "ws").f.persons.get("s2"), gOf(logOk));
+
+  // 4) Mid-flight binding counter-case: s2 is bound by bob after code is shown but before code is confirmed -> refused before signing.
+  const race = await setUp({ view: s2View, keepCarriedS2: true });
+  const logRace = newcomer("s2", 6204);
+  const rRace = await race.helloApp("s2", NEW, logRace.chain, [], { email: "b@x.com" });
+  assert.deepEqual(rRace.answer, { t: "code", workspaces: ["ws"] });
+  const otherLock = newcomer("s2", 6205, key(6206).hex);
+  race.st.bodies.push(say(race.bob, "member.remove", { sub: "s2", cancels: [] }));
+  race.st.bodies.push(say(race.bob, "member", { sub: "s2", email: "b@x.com", lock: gOf(otherLock), role: "member" }));
+  race.st.logs.push(otherLock);
+  await race.run(read(race.inner, "ws"));
+  assert.equal(inForceOf(race.inner, "ws").f.persons.get("s2"), gOf(otherLock), "bob's binding in force on approver");
+  const beforeRaceSign = race.asked();
+  const proved = await race.proveApp(rRace.phone, NEW);
+  assert.equal(proved.error?.code, "pair_unsigned", "refused to sign replacement (nothing signed)");
+  assert.ok(proved.error?.message.includes("b@x.com"), `interpolated conflict message: ${proved.error?.message}`);
+  assert.ok(!proved.error?.message.includes("{what}"), `no raw placeholder: ${proved.error?.message}`);
+  assert.equal(race.asked(), beforeRaceSign, "did not even prompt biometrics after guard failed");
+  assert.deepEqual(race.stated(), [], "nothing signed");
+  assert.equal(inForceOf(race.inner, "ws").f.persons.get("s2"), gOf(otherLock), "existing binding preserved");
+
+  // 5) Pending first-approval counter-case: first approval is signed while station is silent (pending, not pinned),
+  // so `stateOf` still shows s2 unbound; a second concurrent request for another root MUST be refused by the guard on
+  // `after` (never removing the pending admission), and a third arriving while pending receives no code.
+  const pend = await setUp({ view: s2View, keepCarriedS2: true });
+  const devA = key(6210).hex;
+  const devB = key(6211).hex;
+  const devC = key(6212).hex;
+  const logA = newcomer("s2", 6213, devA);
+  const logB = newcomer("s2", 6214, devB);
+  const logC = newcomer("s2", 6215, devC);
+  const rA = await pend.helloApp("s2", devA, logA.chain, [], { email: "b@x.com" });
+  const rB = await pend.helloApp("s2", devB, logB.chain, [], { email: "b@x.com" });
+  assert.deepEqual(rA.answer, { t: "code", workspaces: ["ws"] });
+  assert.deepEqual(rB.answer, { t: "code", workspaces: ["ws"] });
+  // Station silent -> first approval lands in personal lock pending tail (not pinned on station!).
+  pend.st.silent = true;
+  const doneA = await pend.proveApp(rA.phone, devA);
+  assert.equal(doneA.error, undefined, doneA.error?.message);
+  assert.equal(inForceOf(pend.inner, "ws").f.persons.has("s2"), false, "pinned stateOf still sees s2 unbound while first approval is pending");
+  assert.ok(pend.inner.adb.personal().entriesWithPending("s1").length > pend.inner.adb.personal().entries("s1").length, "first approval is in pending tail");
+  const pendingCountBefore = pend.inner.adb.personal().entriesWithPending("s1").length;
+  const askedBeforeB = pend.asked();
+  // Confirming B (which already had a code) MUST fail on `after` without prompting biometrics or signing member.remove.
+  const doneB = await pend.proveApp(rB.phone, devB);
+  assert.equal(doneB.error?.code, "pair_unsigned", "second request refused while first approval is pending");
+  assert.ok(doneB.error?.message.includes("b@x.com"), `conflict message names member: ${doneB.error?.message}`);
+  assert.equal(pend.asked(), askedBeforeB, "no biometrics prompt for second request");
+  assert.equal(pend.inner.adb.personal().entriesWithPending("s1").length, pendingCountBefore, "pending tail unchanged (first admission not removed)");
+  // A third request arriving while first is still pending gets no code at all.
+  assert.deepEqual((await pend.helloApp("s2", devC, logC.chain, [], { email: "b@x.com" })).answer, { t: "no", error: "not_here" });
+
+  // 6) Minimal fallbackWorkspaces hello (`{ws, sub}`, NO JWT in hello) on serveTrusted: advertises admitCheck: true,
+  // verifies signed cloud credential + email match + log in confirm.later after PAKE, denies missing/mismatched JWT
+  // before biometrics, and refuses already-bound r3 with admitCheck: true.
+  const fb = await setUp({ view: VIEW, keepCarriedS2: true });
+  let reads = 0;
+  fb.inner.cloudSync.readWorkspaceNow = (ws) => Effect.sync(() => {
+    reads++;
+    const topic = { topic: "workspace" as const, workspace: ws };
+    fb.inner.data.set(topic, { ...fb.inner.data.shared(topic) as Record<string, unknown>, members: s2View });
+    return true;
+  });
+  const logFb = newcomer("s2", 6220);
+  // Missing JWT in confirm.later -> denied without biometrics.
+  const rNoCred = await fb.helloFallbackApp("s2", NEW);
+  assert.deepEqual(rNoCred.answer, { t: "code", workspaces: ["ws"], admitCheck: true });
+  assert.equal(reads, 1, "read the missing member for this workspace before showing the code");
+  const askedBeforeNoCred = fb.asked();
+  const deniedNoCred = await fb.proveApp(rNoCred.phone, NEW, { label: "Phone", sign_key: "ed25519:" + "11".repeat(32), log: logFb.chain });
+  assert.equal(deniedNoCred.error?.code, "pair_denied", "missing credential in confirm.later denied");
+  assert.equal(fb.asked(), askedBeforeNoCred, "no biometrics when credential missing");
+  // Mismatched-email JWT in confirm.later -> denied without biometrics.
+  const rBadEmail = await fb.helloFallbackApp("s2", NEW);
+  assert.deepEqual(rBadEmail.answer, { t: "code", workspaces: ["ws"], admitCheck: true });
+  const deniedBadEmail = await fb.proveApp(rBadEmail.phone, NEW, {
+    label: "Phone",
+    sign_key: "ed25519:" + "11".repeat(32),
+    credentials: { ws: fb.g.credential("ws", NEW, "s2", 4102444800, "member", { email: "spoofed@x.com" }) },
+    log: logFb.chain,
+  });
+  assert.equal(deniedBadEmail.error?.code, "pair_denied", "mismatched email credential in confirm.later denied");
+  assert.equal(fb.asked(), askedBeforeNoCred, "no biometrics when credential email disagrees with roster");
+  // Matching JWT + valid log in confirm.later -> succeeds and writes roster email.
+  const rFb = await fb.helloFallbackApp("s2", NEW);
+  assert.deepEqual(rFb.answer, { t: "code", workspaces: ["ws"], admitCheck: true });
+  const fbPrompt = ((await fb.prompts()).pairing as { device: string; name: string; email: string }[]).find((p) => p.device === NEW)!;
+  assert.equal(fbPrompt.email, "b@x.com");
+  assert.equal(fbPrompt.name, "");
+  const doneFb = await fb.proveApp(rFb.phone, NEW, {
+    label: "Phone",
+    sign_key: "ed25519:" + "11".repeat(32),
+    credentials: { ws: fb.g.credential("ws", NEW, "s2", 4102444800, "member", { email: "B@X.COM", name: "Spoofed" }) },
+    log: logFb.chain,
+  });
+  assert.equal(doneFb.error, undefined, doneFb.error?.message);
+  assert.equal(inForceOf(fb.inner, "ws").f.persons.get("s2"), gOf(logFb), "bound via minimal fallback + confirm.later");
+  assert.equal(inForceOf(fb.inner, "ws").f.members.get("s2")?.email, "b@x.com");
+  // Already-bound r3 via minimal fallback hello is refused with admitCheck: true.
+  assert.deepEqual((await fb.helloFallbackApp("r3", key(6221).hex)).answer, { t: "no", error: "not_here", admitCheck: true });
+});
+
+test("lock.pair on a moved first-admission workspace asks only that member's own trusted app when standing is outside", async () => {
+  const w = await asking("on");
+  const inner = w.inner;
+  const wsHeld = held(inner, "ws");
+  const wsView = inner.data.shared({ topic: "workspace", workspace: "ws" });
+  const ownerApp = key(6601).hex;
+  const ownApp = key(6602).hex;
+  const s2OwnApp = key(6603).hex;
+  const bApprover = key(6604).hex;
+  const accounts = ["s1", "s2"] as const;
+  const wsList = ["ws", "w2", "w3"] as const;
+  const ownerMap = new Map<string, string>([["ws", "s1"], ["w2", "s2"], ["w3", "s1"]]);
+
+  const origRecord = inner.data.record.bind(inner.data);
+  inner.data.record = ((table: string, keyName: string) => (table === "lock" && (wsList as readonly string[]).includes(keyName) ? wsHeld : origRecord(table, keyName))) as typeof inner.data.record;
+  const origShared = inner.data.shared.bind(inner.data);
+  inner.data.shared = ((topic: { topic?: string; workspace?: string }) => (topic.topic === "workspace" && typeof topic.workspace === "string" && (wsList as readonly string[]).includes(topic.workspace) ? wsView : origShared(topic as never))) as typeof inner.data.shared;
+  inner.workspaces.owner = (ws: string) => ownerMap.get(ws) ?? null;
+  inner.workspaces.owned = () => wsList.map((ws) => [ws, ownerMap.get(ws)!] as [string, string]);
+  inner.accounts.list = () => accounts.map((sub) => ({ sub, email: `${sub}@x.com` })) as never;
+
+  hooks.lockRefused?.(inner, "ws", A, null, { left: { first: true, apps: false, v: 2, approvers: [ownerApp] } });
+  hooks.lockRefused?.(inner, "w2", B, null, { left: { approvers: [s2OwnApp] } });
+  hooks.lockRefused?.(inner, "w3", B, null, { left: { approvers: [bApprover] } });
+
+  const realPersonal = inner.adb.personal();
+  const overPersonal: Record<string, unknown> = {
+    standing: (sub: string) => (sub === "s1" || sub === "s2" ? "outside" : "none"),
+    outside: (subs: string[]) => subs.filter((s) => s === "s1" || s === "s2"),
+    refresh: () => Effect.succeed({ no: 1, heardNone: false, keptNone: false }),
+    entries: () => [],
+    root: () => null,
+    approvers: (sub: string) => (sub === "s1"
+      ? [{ id: ownApp, key: key(6612).id, label: "s1's trusted phone" }]
+      : sub === "s2"
+        ? [{ id: s2OwnApp, key: key(6613).id, label: "s2's trusted phone" }]
+        : []),
+    approversUnverified: () => false,
+    elsewhereDevices: () => [],
+  };
+  const proxyPersonal = new Proxy(realPersonal, { get: (t, p) => (p in overPersonal ? overPersonal[p as string] : typeof (t as any)[p] === "function" ? (t as any)[p].bind(t) : (t as any)[p]) });
+  inner.adb.personal = () => proxyPersonal as never;
+
+  const fetched: string[] = [];
+  inner.cloudSync.credential = (ws: string) => Effect.sync(() => {
+    fetched.push(ws);
+    return { credential: `cred-${ws}`, issued_at: 1000, expires_at: 4102444800, relay_url: "https://relay.example" };
+  });
+
+  const received = new Map<string, any>();
+  const dialStates: string[] = [];
+  const prevOpen = dialer.open;
+  dialer.open = (_inner, id) => Effect.flatMap(Effect.promise(() => pipe()), ([here, there]) => Effect.sync(() => {
+    inner.runner.fork(Effect.gen(function* () {
+      received.set(id, yield* there.next());
+      dialStates.push(String((lockView(inner, "ws") as { me?: { pair?: { state?: string } } }).me?.pair?.state ?? ""));
+      yield* there.send({ t: "no", error: "not_here" });
+    }));
+    return here;
+  }));
+  try {
+    const out = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.pair", { workspace: "ws" }), catch: (e) => e as CoreError }));
+    assert.equal(out.error, undefined, out.error?.message);
+    assert.deepEqual(dialStates.length > 0 ? dialStates : [String((lockView(inner, "ws") as { me?: { pair?: { state?: string } } }).me?.pair?.state ?? "")], ["finding"]);
+    await w.r.host.time.passUntil(20_000, () => received.size > 0);
+    assert.deepEqual([...received.keys()], [ownApp], "dials only s1's own trusted app");
+    assert.deepEqual(fetched, [], "does not fetch workspace credentials before joining own lock");
+    const sentHello = received.get(ownApp) as { workspaces?: unknown[]; personal?: { subs?: string[] } };
+    assert.deepEqual(sentHello.workspaces, [], "own-lock hello targets no workspace chain");
+    assert.deepEqual(sentHello.personal?.subs, ["s1"], "asks only for s1 (not s2)");
+    const pairView = (lockView(inner, "ws") as { me?: { pair?: { state?: string; approvers?: { id: string }[] } } }).me?.pair;
+    assert.ok(pairView !== null && pairView !== undefined, "ws lockView reflects active own-lock pairing try");
+    assert.ok(pairView.state === "finding" || pairView.state === "code" || pairView.state === "none");
+    assert.deepEqual(pairView.approvers?.map((a) => a.id), [ownApp]);
+  } finally {
+    dialer.open = prevOpen;
+  }
 });
