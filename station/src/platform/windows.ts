@@ -187,11 +187,12 @@ const { posixShell, posixShellSoon } = posixShells();
 export type Named = { beside: string } | { at: string };
 
 /// The lines around what an npm or pnpm shim runs (cmd-shim's), case aside, an `@` before them aside.
-const FRAME = ["echo off", "goto start", ":find_dp0", "set dp0=%~dp0", ":start", "setlocal", "call :find_dp0"];
+const FRAME = ["echo off", "goto start", ":find_dp0", "set dp0=%~dp0", ":start", "setlocal", "endlocal", "call :find_dp0"];
 
 /// What a shim's text runs with the arguments it is given (`%*`, last), as the runner's `shim::read` (native/runner):
 /// npm's and pnpm's for a script, with Node; theirs for a binary (Claude Code's npm package's is `claude.exe`), and one
-/// that only hands on to another `.cmd` (Vite+'s), as that program. Null for anything else, which cmd has to run.
+/// that only hands on to another `.cmd`/`.bat` (Vite+'s, `call` forwarders), as that program. Null for anything else,
+/// which cmd has to run.
 export function readShim(text: string): { node: Named } | { program: Named } | null {
   const lines = text
     .split(/\r?\n/)
@@ -205,9 +206,14 @@ export function readShim(text: string): { node: Named } | { program: Named } | n
   }
   const rest = lines
     .map((l) => (l.startsWith("@") ? l.slice(1) : l))
-    .filter((l) => !FRAME.includes(l.toLowerCase()) && !l.toLowerCase().startsWith("exit /b"));
+    .filter((l) => {
+      const lower = l.toLowerCase();
+      return !FRAME.includes(lower) && !lower.startsWith("exit /b") && !lower.startsWith("::") && !/^rem(?:\s|$)/.test(lower);
+    });
   const q = rest.length === 1 ? lastQuoted(rest[0]!) : null;
-  return q !== null && q.before === "" ? { program: named(q.path) } : null;
+  if (q === null) return null;
+  const before = q.before.trim().toLowerCase();
+  return before === "" || before === "call" ? { program: named(q.path) } : null;
 }
 
 /// A line ending `"<path>" %*`: what comes before the quoted path, and the path, when nothing in it is left for cmd
@@ -236,11 +242,13 @@ function shimOf(path: string, text: string): { script: string; beside: string } 
   return "node" in shim ? { script: at(shim.node), beside: join(dir, "node.exe") } : { program: at(shim.program) };
 }
 
-/// What a `.cmd` shim runs when its arguments can go around cmd (as the runner's `unshim`, native/runner), as
-/// `readShim` tells, a shim that hands on followed. Null for anything else.
-export function unshim(path: string, env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } | null {
-  for (let i = 0; i < 4; i++) {
-    if (!/\.cmd$/i.test(path)) return null;
+const isBatch = (path: string) => /\.(cmd|bat)$/i.test(path);
+
+/// What a `.cmd` or `.bat` shim runs when its arguments can go around cmd (as the runner's `unshim`, native/runner), as
+/// `readShim` tells, a shim that hands on (or a `node` shim on PATH) followed. Null for anything else.
+export function unshim(path: string, env: NodeJS.ProcessEnv = process.env, limit = 4): { file: string; args: string[] } | null {
+  for (let i = 0; i < limit; i++) {
+    if (!isBatch(path)) return null;
     let text: string;
     try {
       const st = statSync(path);
@@ -251,7 +259,16 @@ export function unshim(path: string, env: NodeJS.ProcessEnv = process.env): { fi
     }
     const shim = shimOf(path, text);
     if (shim === null) return null;
-    if ("script" in shim) return { file: existsSync(shim.beside) ? shim.beside : (findCommand("node", env)?.onPath ?? "node"), args: [shim.script] }; // sync: runnable's, for a caller that cannot wait (else runnableSoon)
+    if ("script" in shim) {
+      if (existsSync(shim.beside)) return { file: shim.beside, args: [shim.script] }; // sync: runnable's, for a caller that cannot wait (else runnableSoon)
+      const node = findCommand("node", env)?.onPath ?? "node";
+      const left = limit - i - 1;
+      if (isBatch(node) && left > 0) {
+        const inner = unshim(node, env, left);
+        if (inner !== null) return { file: inner.file, args: [...inner.args, shim.script] };
+      }
+      return { file: node, args: [shim.script] };
+    }
     path = shim.program;
     if (/\.exe$/i.test(path)) return { file: path, args: [] };
   }
@@ -259,16 +276,25 @@ export function unshim(path: string, env: NodeJS.ProcessEnv = process.env): { fi
 }
 
 /// `unshim` off the station's thread.
-export async function unshimSoon(path: string, env: NodeJS.ProcessEnv = process.env): Promise<{ file: string; args: string[] } | null> {
-  for (let i = 0; i < 4; i++) {
-    if (!/\.cmd$/i.test(path)) return null;
+export async function unshimSoon(path: string, env: NodeJS.ProcessEnv = process.env, limit = 4): Promise<{ file: string; args: string[] } | null> {
+  for (let i = 0; i < limit; i++) {
+    if (!isBatch(path)) return null;
     const st = await stat(path).catch(() => null);
     if (st === null || !st.isFile() || st.size > SHIM_MOST) return null;
     const text = await readFile(path, "utf8").catch(() => null);
     if (text === null) return null;
     const shim = shimOf(path, text);
     if (shim === null) return null;
-    if ("script" in shim) return { file: (await isFileSoon(shim.beside)) ? shim.beside : ((await findCommandSoon("node", env))?.onPath ?? "node"), args: [shim.script] };
+    if ("script" in shim) {
+      if (await isFileSoon(shim.beside)) return { file: shim.beside, args: [shim.script] };
+      const node = (await findCommandSoon("node", env))?.onPath ?? "node";
+      const left = limit - i - 1;
+      if (isBatch(node) && left > 0) {
+        const inner = await unshimSoon(node, env, left);
+        if (inner !== null) return { file: inner.file, args: [...inner.args, shim.script] };
+      }
+      return { file: node, args: [shim.script] };
+    }
     path = shim.program;
     if (/\.exe$/i.test(path)) return { file: path, args: [] };
   }
