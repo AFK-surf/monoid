@@ -4,6 +4,7 @@
 import "base_codec"
 import "station_ops"
 import "station_sys"
+import "station_common"
 
 let CP_HOUR : Int64 = 3600000L
 let CP_MIN : Int64 = 60000L
@@ -68,17 +69,6 @@ test "claude probe: one turn of Haiku with no tools, settings, MCP servers or se
   for i in 0..<flags.length() {
     assert_true(cp_has(args, flags[i]), flags[i])
   }
-  let lines = [
-    "{\"type\":\"system\",\"subtype\":\"init\"}",
-    "{\"type\":\"rate_limit_event\"",
-    "{\"type\":\"rate_limit_event\",\"rate_limit_info\":" + CT_RATE_SAMPLE + "}",
-    "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}",
-  ]
-  match claude_probe_told(lines.join("\n")) {
-    Some(info) => assert_str_eq(base_codec::json_stringify(info), base_codec::json_stringify(ct_json(CT_RATE_SAMPLE)))
-    None => panic("told")
-  }
-  assert_true(claude_probe_told(lines[0] + "\n{\"type\":\"result\"}\n").is_none(), "none told")
 }
 
 /// A probe runner over a fake backend: what it spawned, closed and removed.
@@ -275,8 +265,8 @@ test "claude probe: one that tells nothing leaves what stands, else says it is n
   // With nothing of this login told: not told (unsupported, with what to do), never unavailable.
   match claude_token_not_told(None, now, zh) {
     Some(nt) => {
-      assert_true(json_field_str(nt, "state") == Some("unsupported"), "unsupported")
-      assert_true(json_field_str(nt, "detail") == Some("还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录"), "its detail")
+      assert_true(station_common::json_str_field(nt, "state") == Some("unsupported"), "unsupported")
+      assert_true(station_common::json_str_field(nt, "detail") == Some("还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录"), "its detail")
     }
     None => panic("not told")
   }

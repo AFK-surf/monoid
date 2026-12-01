@@ -16,6 +16,8 @@ import "nodepath"
 import "station_connects"
 import "station_http"
 import "station_ops"
+import "station_common"
+import "station_jobs"
 
 pub let CONNECTS_DEFAULT_TIMEOUT_MS : Int64 = 30000L
 pub let CONNECTS_DEFAULT_MAX_BODY_BYTES : Int = 16777216
@@ -42,22 +44,6 @@ pub let CONNECTS_TOK_ASYNC_POST : Int = 3113
 
 fn conn_is_http_url(url : String) -> Bool {
   url.starts_with("http://") || url.starts_with("https://")
-}
-
-fn conn_is_hex64(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = b[i].to_int() & 0xFF
-    let is_digit = c >= 48 && c <= 57
-    let is_hex_lower = c >= 97 && c <= 102
-    if !is_digit && !is_hex_lower {
-      return false
-    }
-  }
-  true
 }
 
 fn conn_is_ws_url(url : String) -> Bool {
@@ -199,18 +185,6 @@ pub fn Utf8ChunkDecoder::push(self : Utf8ChunkDecoder, chunk : Bytes) -> String 
   buf.slice(0, complete_end).to_string()
 }
 
-pub fn Utf8ChunkDecoder::flush(self : Utf8ChunkDecoder) -> String {
-  if self.carry.length() == 0 {
-    return ""
-  }
-  let out = Bytes::new(self.carry.length())
-  for i in 0..<self.carry.length() {
-    out[i] = self.carry[i]
-  }
-  self.carry.clear()
-  out.to_string()
-}
-
 // ---------------------------------------------------------------------------
 // Single-Owner Unified `EdgeMuxHub` (Directly over `MuxTransport`, Zero Sys Loss)
 // ---------------------------------------------------------------------------
@@ -288,38 +262,6 @@ pub fn EdgeMuxHub::from_host(
   )
 }
 
-/// Convenience wrapper adopting a `ShellMux`'s underlying `MuxTransport` directly with a
-/// disjoint high call-ID space (`EDGE_MUX_CALL_ID_BASE = 1 << 44`).
-/// NOTE: Any coexisting `ShellMux` on the same host shell MUST be constructed via
-/// `builders_core::ShellMux::new(hub.as_mux_transport())` so `EdgeMuxHub` remains the sole
-/// owner of the underlying `transport.wait`.
-pub fn EdgeMuxHub::new(
-  mux : builders_core::ShellMux,
-  now_fn : () -> Int64 = host_shim::now_ms,
-) -> EdgeMuxHub {
-  let hub = EdgeMuxHub::from_transport(mux.transport)
-  EdgeMuxHub::{
-    transport: hub.transport,
-    now_fn: now_fn,
-    max_deferred_done: hub.max_deferred_done,
-    max_deferred_sys: hub.max_deferred_sys,
-    next_call_id: hub.next_call_id,
-    next_req_id: hub.next_req_id,
-    pending_tokens: hub.pending_tokens,
-    discard_ids: hub.discard_ids,
-    deferred_done: hub.deferred_done,
-    deferred_done_order: hub.deferred_done_order,
-    deferred_sys: hub.deferred_sys,
-    shell_mux_inbox: hub.shell_mux_inbox,
-    deferred_done_dropped: hub.deferred_done_dropped,
-    deferred_sys_dropped: hub.deferred_sys_dropped,
-    on_overflow: hub.on_overflow,
-    shell_done_router: hub.shell_done_router,
-    sys_router: hub.sys_router,
-    stdin_router: hub.stdin_router,
-  }
-}
-
 pub fn EdgeMuxHub::set_router(
   self : EdgeMuxHub,
   router : (builders_core::MuxToken, host_shim::ShellDone) -> Bool,
@@ -351,17 +293,6 @@ pub fn EdgeMuxHub::restore_sys_router(
   self.sys_router = router
 }
 
-pub fn EdgeMuxHub::clear_sys_router(self : EdgeMuxHub) -> Unit {
-  self.sys_router = None
-}
-
-pub fn EdgeMuxHub::set_stdin_router(
-  self : EdgeMuxHub,
-  router : (host_shim::HostEvent) -> Unit,
-) -> Unit {
-  self.stdin_router = Some(router)
-}
-
 pub fn EdgeMuxHub::deferred_done_count(self : EdgeMuxHub) -> Int {
   self.deferred_done.length()
 }
@@ -376,13 +307,6 @@ pub fn EdgeMuxHub::deferred_done_dropped_count(self : EdgeMuxHub) -> Int64 {
 
 pub fn EdgeMuxHub::deferred_sys_dropped_count(self : EdgeMuxHub) -> Int64 {
   self.deferred_sys_dropped
-}
-
-pub fn EdgeMuxHub::set_overflow_handler(
-  self : EdgeMuxHub,
-  handler : (String, Int64) -> Unit,
-) -> Unit {
-  self.on_overflow = Some(handler)
 }
 
 pub fn EdgeMuxHub::next_id(self : EdgeMuxHub) -> Int {
@@ -907,42 +831,6 @@ pub fn ConnectMuxBridge::with_hub(
   }
 }
 
-pub fn ConnectMuxBridge::host(
-  hub : EdgeMuxHub,
-  max_body_bytes : Int = CONNECTS_DEFAULT_MAX_BODY_BYTES,
-  default_timeout_ms : Int64 = CONNECTS_DEFAULT_TIMEOUT_MS,
-) -> ConnectMuxBridge {
-  ConnectMuxBridge::with_hub(
-    hub,
-    station_ops::shell_ops_fs(),
-    max_body_bytes=max_body_bytes,
-    default_timeout_ms=default_timeout_ms,
-  )
-}
-
-pub fn ConnectMuxBridge::open_ws_count(self : ConnectMuxBridge) -> Int {
-  self.open_ws.length()
-}
-
-pub fn ConnectMuxBridge::in_flight_count(self : ConnectMuxBridge) -> Int {
-  self.in_flight_calls.length()
-}
-
-pub fn ConnectMuxBridge::has_ws_next_inflight(self : ConnectMuxBridge, handle : Int64) -> Bool {
-  self.ws_next_inflight.contains(handle)
-}
-
-pub fn ConnectMuxBridge::push_ws_frame(
-  self : ConnectMuxBridge,
-  handle : Int64,
-  frame : station_connects::WsFrame,
-) -> Unit {
-  match self.ws_inbox.get(handle) {
-    Some(q) => q.push(frame)
-    None => self.ws_inbox.set(handle, [frame])
-  }
-}
-
 pub fn ConnectMuxBridge::fetch_with_max_bytes(
   self : ConnectMuxBridge,
   req : station_connects::HttpRequest,
@@ -1012,10 +900,7 @@ fn conn_ws_event_to_frame(ev : station_http::WsClientEvent) -> station_connects:
     station_http::WsClientEvent::Ping => station_connects::WsFrame::Ping
     station_http::WsClientEvent::Pong => station_connects::WsFrame::Pong
     station_http::WsClientEvent::Closed(code_opt, reason) => {
-      let code = match code_opt {
-        Some(c) => c
-        None => 1006
-      }
+      let code = code_opt.unwrap_or(1006)
       station_connects::WsFrame::Close(code, reason)
     }
   }
@@ -1230,24 +1115,6 @@ pub fn ConnectMuxBridge::transport_for_download(
   }
 }
 
-pub fn ConnectMuxBridge::load_outbound_file(
-  self : ConnectMuxBridge,
-  path : String,
-  mime : String = "application/octet-stream",
-  max_bytes : Int = CONNECTS_MAX_ATTACHMENT_BYTES,
-) -> Result[station_connects::OutboundFile, String] {
-  match (self.fs.read_bytes)(path) {
-    Err(e) => Err("failed to read attachment " + path + ": " + station_ops::fs_err_msg(e))
-    Ok(raw) => {
-      if raw.length() > max_bytes {
-        return Err("attachment exceeds max size: " + raw.length().to_string())
-      }
-      let name = nodepath::basename("/", path)
-      Ok(station_connects::OutboundFile::{ name: name, mime: mime, bytes: raw })
-    }
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Multi-connector runtime (`ConnectsOsRuntime`)
 // ---------------------------------------------------------------------------
@@ -1257,22 +1124,6 @@ pub struct ConnectsCallbacks {
   pub on_card_answer : (String, station_connects::FeishuCardAnswer, (Bool) -> Unit) -> Unit
   pub on_interactive : (String, String, base_codec::Json, (Bool) -> Unit) -> Unit
   pub on_disconnect : (String, String) -> Unit
-}
-
-/// Fail-closed default callbacks: invoke `on_done(false)` so unattached runtimes NEVER ACK inbound frames.
-pub fn ConnectsCallbacks::noop() -> ConnectsCallbacks {
-  ConnectsCallbacks::{
-    on_event: fn(_cid : String, _p : station_connects::ConnectPlatform, _ev : station_connects::ChatEvent, on_done : (Bool) -> Unit) -> Unit {
-      on_done(false)
-    },
-    on_card_answer: fn(_cid : String, _ans : station_connects::FeishuCardAnswer, on_done : (Bool) -> Unit) -> Unit {
-      on_done(false)
-    },
-    on_interactive: fn(_cid : String, _eid : String, _payload : base_codec::Json, on_done : (Bool) -> Unit) -> Unit {
-      on_done(false)
-    },
-    on_disconnect: fn(_cid : String, _reason : String) -> Unit {},
-  }
 }
 
 pub enum ConnectorEntry {
@@ -1626,20 +1477,6 @@ pub fn ConnectsOsRuntime::connector_count(self : ConnectsOsRuntime) -> Int {
   self.connectors.length()
 }
 
-pub fn ConnectsOsRuntime::status_of(
-  self : ConnectsOsRuntime,
-  connect_id : String,
-) -> Option[station_connects::ConnectStatus] {
-  self.statuses.get(connect_id)
-}
-
-pub fn ConnectsOsRuntime::group_stream_id_of(
-  self : ConnectsOsRuntime,
-  connect_id : String,
-) -> Option[Int] {
-  self.group_sse_streams.get(connect_id)
-}
-
 pub fn ConnectsOsRuntime::slack_team_id(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -1712,30 +1549,6 @@ pub fn ConnectsOsRuntime::register_comma(
   self.statuses.set(connect_id, station_connects::ConnectStatus::Disabled)
 }
 
-fn conn_find_substring(haystack : String, needle : String) -> Int {
-  let hb = haystack.to_bytes()
-  let nb = needle.to_bytes()
-  let hlen = hb.length()
-  let nlen = nb.length()
-  if nlen == 0 || nlen > hlen {
-    return -1
-  }
-  let limit = hlen - nlen + 1
-  for i in 0..<limit {
-    let mut matched = true
-    for j in 0..<nlen {
-      if hb[i + j] != nb[j] {
-        matched = false
-        break
-      }
-    }
-    if matched {
-      return i
-    }
-  }
-  -1
-}
-
 /// Looks up Comma-managed memory for a Comma Task session key (`<connect>:TASK:<threadTs>` or `<connect>:TASK/<threadTs>`).
 pub fn ConnectsOsRuntime::comma_task_memory(
   self : ConnectsOsRuntime,
@@ -1745,7 +1558,7 @@ pub fn ConnectsOsRuntime::comma_task_memory(
   let slash_marker = ":" + station_connects::COMMA_TASK_CHANNEL + "/"
   let kb = session_key.to_bytes()
   let klen = kb.length()
-  let colon_idx = conn_find_substring(session_key, colon_marker)
+  let colon_idx = ps_find_sub(session_key, colon_marker)
   let (connect_id, thread_ts) = if colon_idx > 0 {
     let mlen = colon_marker.to_bytes().length()
     (
@@ -1753,7 +1566,7 @@ pub fn ConnectsOsRuntime::comma_task_memory(
       kb.slice(colon_idx + mlen, klen).to_string(),
     )
   } else {
-    let slash_idx = conn_find_substring(session_key, slash_marker)
+    let slash_idx = ps_find_sub(session_key, slash_marker)
     if slash_idx <= 0 {
       return None
     }
@@ -1890,7 +1703,7 @@ pub fn ConnectsOsRuntime::start_connect(
       }
     }
     ConnectorEntry::Group(g) => {
-      if conn_is_hex64(g.anchor_url) {
+      if station_jobs::is_hex64(g.anchor_url) {
         // Canonical Node `config.json` 64-hex iroh endpoint ID (`im/2` mesh transport):
         // accepted as valid config, explicitly marked `unsupported_im2` (never ACK/advance cursor).
         self.statuses.set(connect_id, station_connects::ConnectStatus::Error("unsupported_im2"))
@@ -2102,10 +1915,7 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
         true
       }
       station_connects::SlackStep::Closed(reason_opt) => {
-        let reason = match reason_opt {
-          Some(r) => r
-          None => "closed"
-        }
+        let reason = reason_opt.unwrap_or("closed")
         self.running_connects.remove(connect_id)
         self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(reason))
         if !self.stopped {
@@ -2186,10 +1996,7 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
         true
       }
       station_connects::FeishuStep::Closed(reason_opt) => {
-        let reason = match reason_opt {
-          Some(r) => r
-          None => "closed"
-        }
+        let reason = reason_opt.unwrap_or("closed")
         self.running_connects.remove(connect_id)
         self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(reason))
         if !self.stopped {
@@ -2349,10 +2156,7 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
         true
       }
       station_connects::CommaStep::Closed(reason_opt) => {
-        let reason = match reason_opt {
-          Some(r) => r
-          None => "closed"
-        }
+        let reason = reason_opt.unwrap_or("closed")
         self.running_connects.remove(connect_id)
         self.fail_comma_inflight_asks(connect_id, "Comma disconnected: " + reason)
         self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(reason))
@@ -2532,10 +2336,7 @@ fn ConnectsOsRuntime::pump_group_sse(
       rest.push(q[i])
     }
     self.group_pending_sse.set(connect_id, rest)
-    let cur_gen = match self.group_stream_gen.get(connect_id) {
-      Some(v) => v
-      None => 0L
-    }
+    let cur_gen = self.group_stream_gen.get(connect_id).unwrap_or(0L)
     match g.take_sse(head, now_ms) {
       station_connects::GroupStep::Event(ev) => {
         self.group_inflight_gen.set(connect_id, cur_gen)
@@ -2547,10 +2348,7 @@ fn ConnectsOsRuntime::pump_group_sse(
             return
           }
           settled[0] = true
-          let live_gen = match self.group_stream_gen.get(connect_id) {
-            Some(v) => v
-            None => 0L
-          }
+          let live_gen = self.group_stream_gen.get(connect_id).unwrap_or(0L)
           if live_gen != cur_gen {
             return
           }
@@ -2631,10 +2429,7 @@ pub fn ConnectsOsRuntime::feed_group_sse(
       g.machine.on_heard(now_ms)
       let evs = g.sse.feed(chunk)
       if evs.length() > 0 {
-        let q = match self.group_pending_sse.get(connect_id) {
-          Some(existing) => existing
-          None => []
-        }
+        let q = self.group_pending_sse.get(connect_id).unwrap_or([])
         for i in 0..<evs.length() {
           q.push(evs[i])
         }
@@ -2829,18 +2624,12 @@ pub fn collect_ws_connect_meta_from_config(
     Some(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
         let c = xs[i]
-        match c {
-          base_codec::Json::Obj(_) => ()
-          _ => continue
-        }
+        match c { base_codec::Json::Obj(_) => (), _ => continue }
         let cid = match base_codec::json_get(c, "id") {
           Some(base_codec::Json::Str(s)) => s.trim()
           _ => ""
         }
-        let enabled = match base_codec::json_get(c, "enabled") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => true
-        }
+        let enabled = station_common::json_bool_field(c, "enabled").unwrap_or(true)
         let kind = match base_codec::json_get(c, "kind") {
           Some(base_codec::Json::Str("feishu")) => "feishu"
           Some(base_codec::Json::Str("comma")) => "comma"
@@ -3226,18 +3015,6 @@ pub fn ConnectsOsRuntime::lookup_channel_name(
     Some(_) => Err("channelName lookup not supported for connect " + connect_id)
     None => Err("unknown connect_id: " + connect_id)
   }
-}
-
-pub fn ConnectsOsRuntime::is_download_in_flight(
-  self : ConnectsOsRuntime,
-  connect_id : String,
-  file_id : String,
-) -> Bool {
-  self.download_flights.contains(connect_id + "\u{0000}" + file_id)
-}
-
-pub fn ConnectsOsRuntime::comma_index_asks_count(self : ConnectsOsRuntime) -> Int {
-  self.comma_index_asks.length()
 }
 
 fn ConnectsOsRuntime::download_file_inner(

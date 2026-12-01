@@ -5,7 +5,7 @@
 //   - Slot 0  (`[0<<32,  1<<32)`): `CoreControl` (fixed daemon-core control/signal/watch IDs)
 //   - Slot 1  (`[1<<32,  2<<32)`): `Jobs` (`station_jobs` background job processes)
 //   - Slot 2  (`[2<<32,  3<<32)`): `Browser` (`browser_os` browser processes)
-//   - Slot 3  (`[3<<32,  4<<32)`): `Terminals` (`devices_os` PTY terminals)
+//   - Slot 3  (`[3<<32,  4<<32)`): `Terminals` (reserved; `TerminalsOsRuntime` removed)
 //   - Slot 4  (`[4<<32,  5<<32)`): `Logins` (`devices_os` CLI login flows)
 //   - Slot 5  (`[5<<32,  6<<32)`): `Adb` (`devices_os` ADB runner)
 //   - Slot 6  (`[6<<32,  7<<32)`): `ReplicaRestore` (`--internal-replica-restore` helper)

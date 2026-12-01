@@ -10,6 +10,7 @@
 import "base_codec"
 import "station_api"
 import "station_replica"
+import "station_common"
 
 fn w17d2_owner(ws : String) -> station_api::Viewer {
   make_test_viewer("owner@example.com", "u-owner", ws, ws == "ws-main", "owner")
@@ -99,7 +100,7 @@ test "wave17d2 r3: accounts.profiles (real overview with new profile, ignore nam
       if s.contains("SHOULD-BE-IGNORED") {
         panic("createKeyed must ignore caller-supplied name: " + s)
       }
-      if json_field_str(res, "id") != Some("openai-api") || !s.contains("\"label\":\"OpenAI API\"") {
+      if station_common::json_str_field(res, "id") != Some("openai-api") || !s.contains("\"label\":\"OpenAI API\"") {
         panic("createKeyed overview missing newly created openai-api profile: " + s)
       }
     }
@@ -132,7 +133,7 @@ test "wave17d2 r3: accounts.profiles (real overview with new profile, ignore nam
       if s.contains("SECRET_VERTEX_KEY") {
         panic("google-vertex response leaked private_key: " + s)
       }
-      if json_field_str(res, "id") != Some("google-vertex") || !s.contains("\"id\":\"google-vertex\"") {
+      if station_common::json_str_field(res, "id") != Some("google-vertex") || !s.contains("\"id\":\"google-vertex\"") {
         panic("google-vertex overview missing newly created profile: " + s)
       }
     }
@@ -175,7 +176,7 @@ test "wave17d2 r3: accounts.profiles (real overview with new profile, ignore nam
       if s.contains("sk-live-super-secret-key-98765") {
         panic("createKeyed leaked plaintext API key: " + s)
       }
-      if json_field_str(res, "id") != Some("openai") || !s.contains("\"id\":\"openai\"") || !s.contains("\"hasKey\":true") {
+      if station_common::json_str_field(res, "id") != Some("openai") || !s.contains("\"id\":\"openai\"") || !s.contains("\"hasKey\":true") {
         panic("createKeyed real overview missing newly created openai profile: " + s)
       }
     }
@@ -186,7 +187,7 @@ test "wave17d2 r3: accounts.profiles (real overview with new profile, ignore nam
   match (api.admin.host.call)("accounts.profiles.createMachine", make_test_api_req_as("POST", "/profiles/machine", owner), [], base_codec::json_obj([("runtime", base_codec::json_str("claude"))])) {
     Ok(res) => {
       let s = base_codec::json_stringify(res)
-      if json_field_str(res, "id") != Some("machine-claude") || !s.contains("\"id\":\"machine-claude\"") {
+      if station_common::json_str_field(res, "id") != Some("machine-claude") || !s.contains("\"id\":\"machine-claude\"") {
         panic("createMachine real overview missing newly created machine-claude profile: " + s)
       }
     }
@@ -397,7 +398,7 @@ test "wave17e4d: updates.wait, updates.install, copies.restore (202), and xshare
     ("stationName", base_codec::json_str("Partner Box")),
   ])) {
     Ok(res) => {
-      if json_field_bool(res, "ok") != Some(true) || reconciled != 1 || rec_host != "st-partner-1" {
+      if station_common::json_bool_field(res, "ok") != Some(true) || reconciled != 1 || rec_host != "st-partner-1" {
         panic("member xshare.hosts.put did not succeed or trigger reconciler")
       }
       let sp = agents.config.data_dir + "/xshare/state.json"

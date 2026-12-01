@@ -187,7 +187,6 @@ struct WholeRuntimeState {
   replica_rpc : station_whole::ReplicaRpcState
   replica_runner : ReplicaDaemonRunner
   devices : station_whole::DevicesOsRuntime
-  terminals : station_whole::TerminalsOsRuntime
   logins : station_whole::LoginsOsRuntime
   accounts_logins : station_whole::AccountsLoginManager
   quota_generations : Map[String, Int64]

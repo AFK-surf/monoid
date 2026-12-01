@@ -19,6 +19,7 @@ import "station_jobs"
 import "station_ops"
 import "station_screens"
 import "station_vault"
+import "station_common"
 
 fn make_w17c3a_r2_fixture(
   fs_override : Option[station_jobs::FsPort] = None,
@@ -259,7 +260,7 @@ test "w17c3a R2: drive.mkdir.post workspace isolation, shared transfers, CRDT 41
     ("root", base_codec::json_str("/tmp/w17c3a/drive-other")),
     ("path", base_codec::json_str("allowed")),
   ])) {
-    Ok(res) => if json_field_bool(res, "dir") != Some(true) { panic("joined ws mkdir in own root failed") }
+    Ok(res) => if station_common::json_bool_field(res, "dir") != Some(true) { panic("joined ws mkdir in own root failed") }
     Err(e) => panic("joined ws mkdir in own root failed: " + e.message)
   }
 
@@ -355,7 +356,7 @@ test "w17c3a R2: drive.mkdir.post workspace isolation, shared transfers, CRDT 41
     Ok(_) => panic("cross-ws resources.process.end must be rejected")
   }
   match (api.admin.host.call)("resources.process.end", make_test_api_req_as("POST", "/resources/processes/4242/end", home_member), ["4242"], base_codec::json_obj([("session", base_codec::json_str("s-main"))])) {
-    Ok(res) => if stopped_pid != 4242 || json_field_bool(res, "ended") != Some(true) { panic("resources.process.end failed") }
+    Ok(res) => if stopped_pid != 4242 || station_common::json_bool_field(res, "ended") != Some(true) { panic("resources.process.end failed") }
     Err(e) => panic("resources.process.end failed: " + e.message)
   }
 }
@@ -607,7 +608,7 @@ test "w17g2: /admin/api routes through WholeApi with read-only changed/* and cro
         _ => return Err(station_api::ApiError::new(400, "held: each held row's digest by its id"))
       }
       let cur_dig = "dig-c1-v1"
-      let rows = match json_field_str(held, "c-1") {
+      let rows = match station_common::json_str_field(held, "c-1") {
         Some(d) if d == cur_dig => base_codec::json_arr([])
         _ => base_codec::json_arr([
           base_codec::json_obj([("id", base_codec::json_str("c-1")), ("title", base_codec::json_str("Demo"))]),
@@ -624,7 +625,7 @@ test "w17g2: /admin/api routes through WholeApi with read-only changed/* and cro
     read_op: fn(op : String, req : station_api::ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       if op == "chats" { return (ro.read_chats)(req) }
       if op == "thread.entries" {
-        let id = match json_field_str(args, "id") { Some(s) => s, None => "" }
+        let id = match station_common::json_str_field(args, "id") { Some(s) => s, None => "" }
         return (ro.read_thread_entries)(req, id)
       }
       if op.starts_with("changed.") { return (ro.read_changed)(op, req, args) }
@@ -745,60 +746,5 @@ test "w17g2 review: ro_said_state_triggers_ddl, ro_names_pairs, ro_client_keys_p
   let b = RoStepBudget::new()
   if b.remaining != 16 {
     panic("expected RO_REQUEST_STEP_BUDGET == 16, got " + b.remaining.to_string())
-  }
-}
-
-test "build_scoped_chat_rows_ask collects all repeated session/thread params, ignores invalid thread, and preserves archived & viewer" {
-  let v_main = make_test_viewer("a@x.com", "u-a", "ws-main", true, "owner")
-  let mk = fn(target : String) -> station_api::ApiRequest {
-    let (p, qr, q) = station_http::parse_request_target(target)
-    station_api::ApiRequest::from_http(
-      station_http::HttpRequest::{
-        conn_id: 0,
-        method: "GET",
-        raw_target: target,
-        path: p,
-        query_raw: qr,
-        query: q,
-        version: http1::Version::Http11,
-        headers: [],
-        body: Bytes::new(0),
-        peer: "",
-        raw_head: Bytes::new(0),
-      },
-      v_main,
-    )
-  }
-  let ask = build_scoped_chat_rows_ask(mk("/chats?archived=1&session=s-1&session=s-2&thread=42&thread=bad&thread=99"))
-  let args = match base_codec::json_get(ask, "args") {
-    Some(a) => a
-    None => panic("missing args")
-  }
-  match base_codec::json_get(args, "archived") {
-    Some(base_codec::Json::Bool(true)) => ()
-    _ => panic("expected archived=true")
-  }
-  let sess = match base_codec::json_get(args, "sessions") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => panic("missing sessions")
-  }
-  if sess.length() != 2 {
-    panic("expected 2 sessions, got " + sess.length().to_string())
-  }
-  let threads = match base_codec::json_get(args, "threads") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => panic("missing threads")
-  }
-  if threads.length() != 2 {
-    panic("expected 2 valid numeric threads (invalid ignored), got " + threads.length().to_string())
-  }
-  let ask2 = build_scoped_chat_rows_ask(mk("/chats?session=s-1"))
-  let args2 = match base_codec::json_get(ask2, "args") {
-    Some(a) => a
-    None => panic("missing args2")
-  }
-  match base_codec::json_get(args2, "archived") {
-    Some(base_codec::Json::Bool(false)) => ()
-    _ => panic("expected archived=false when omitted")
   }
 }
