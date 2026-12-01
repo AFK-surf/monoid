@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "host_shim"
+import "host_native"
 import "host_runtime"
 import "host_http"
 import "reader_sessions"
@@ -18,7 +19,7 @@ struct SessionEngine {
 }
 
 fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication]) -> Result[SessionEngine,String] {
-  if !host_shim::start(data + "/shell",false) { return Err("cannot start the sessions shell") }
+  if !host_native::acquire_shell(data + "/shell") { return Err("cannot start the sessions shell") }
   let live = sessions_core::HostTransport::live()
   let host = sessions_core::SessionHost::new(effect::Runtime::live(live.now_ms),sessions_core::HostTransport::{
     ..live,
@@ -44,7 +45,7 @@ fn SessionEngine::close(self : SessionEngine) -> Unit {
   self.app.host.proc_closed = true
   self.app.host.proc_scope.close_now()
   self.app.host.tick()
-  host_shim::stop()
+  host_native::release_shell()
 }
 
 fn SessionEngine::wait(self : SessionEngine, warm_delay : Int64) -> Option[host_shim::HostEvent] {

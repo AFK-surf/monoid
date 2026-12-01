@@ -25,6 +25,7 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_mcp_reload : Option[(Option[String]) -> Unit]
   pub mut on_mcp_sync : Option[() -> Unit]
   pub mut mcp_servers_view : Option[() -> Array[base_codec::Json]]
+  pub mut managed_mcp_names : Option[() -> Array[String]]
   pub mut mcp_servers_overview : Option[() -> Array[station_api::McpServerOverviewInput]]
   pub mut on_mcp_card_notify : Option[(String, String) -> Unit]
   pub mut on_s3_test : Option[(station_replica::NormalizedS3Target) -> Result[Unit, String]]
@@ -80,6 +81,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_mcp_reload: None,
     on_mcp_sync: None,
     mcp_servers_view: None,
+    managed_mcp_names: None,
     mcp_servers_overview: None,
     on_mcp_card_notify: None,
     on_s3_test: None,

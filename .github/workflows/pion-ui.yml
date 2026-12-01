@@ -282,46 +282,23 @@ jobs:
           python3 pion/tools/mbt2pion-monoid/test_ci_run_sharded_tests.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
-          (
-            set -euo pipefail
-            "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
-            "$PIONC" test --release --json pion/app/packages/core
-            "$PIONC" test --release --json pion/app/packages/sfscreens
-            "$PIONC" test --release --json pion/app/packages/sfapp_assets_native
-          ) &
-          PID_CORE=$!
+          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" &
+          PID_WASM_CORE=$!
           "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
-          RC_CORE=0
-          wait "$PID_CORE" || RC_CORE=$?
-          test "$RC_CORE" -eq 0
-          "$PIONC" test --release --json pion/app/packages/sfcore
-          "$PIONC" test --release --json pion/app/packages/sfbase
-          (
-            set -euo pipefail
-            for pkg in app_state settings sfgraphic sffixture; do
-              "$PIONC" test --release --json "pion/app/packages/$pkg"
-            done
-          ) &
-          PID_APP_A=$!
-          (
-            set -euo pipefail
-            for pkg in sfreplay sfdesk sf_smoke; do
-              "$PIONC" test --release --json "pion/app/packages/$pkg"
-            done
-          ) &
-          PID_APP_B=$!
-          RC_WASM_UI=0; RC_APP_A=0; RC_APP_B=0
+          "$PIONC" test --release --json pion/app \
+            -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
+            -p app_state -p settings -p sfgraphic -p sffixture -p sfreplay \
+            -p sfdesk -p sf_smoke
+          RC_WASM_UI=0; RC_WASM_CORE=0
           wait "$PID_WASM_UI" || RC_WASM_UI=$?
-          wait "$PID_APP_A" || RC_APP_A=$?
-          wait "$PID_APP_B" || RC_APP_B=$?
+          wait "$PID_WASM_CORE" || RC_WASM_CORE=$?
           T2="$(date +%s)"
-          echo "Phase parallel test_ui+12_core_app+wasm32: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          echo "Phase coalesced test_ui+12_core_app+wasm32: $((T2 - T1))s (step total: $((T2 - T0))s)"
           if [ -f "$RUNNER_TEMP/test_ui.json" ]; then
             cat "$RUNNER_TEMP/test_ui.json"
           fi
           test "$RC_WASM_UI" -eq 0
-          test "$RC_APP_A" -eq 0
-          test "$RC_APP_B" -eq 0
+          test "$RC_WASM_CORE" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
@@ -463,7 +440,7 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfpages (1,031 tests)
+      - name: Run sfpages (1,032 tests)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"

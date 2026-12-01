@@ -1,5 +1,7 @@
 import "net"
 import "host_http"
+import "host_mesh"
+import "station_cloud"
 import "host_sessions"
 import "host_runtime"
 import "sqlite_ffi"
@@ -26,6 +28,10 @@ fn error(w : World, msg : String) -> Int { io_eprintln(w, msg); 1 }
 pub fn main(w : World) -> Int {
   let _ = host_local_mode()
   let args = world_args(w)
+  if args.length()==2 && args[1]=="--version" {
+    io_println(w,"stillfail-station-pion "+version(w,args)+" roles:whole commands:admin,channel,enroll,heap,id,status")
+    return 0
+  }
   if args.length() >= 2 && args[1] == "admin" { return admin(w, args) }
   if args.length() < 2 { return error(w,"Usage: stillfail-station-host COMMAND --data DIR") }
   let data = opt(args,"--data-dir").unwrap_or(opt(args,"--data").unwrap_or(""))
@@ -109,6 +115,17 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   let history = dir + "/admin-events.json"
   if host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) < 0 { return Err("cannot move admin event history") }
   open_schema(w,data + "/stillfail.db")?
+  let result : Channel[Result[Unit,String]] = Channel::new(1)
+  let id = public_id(seed(w,data + "/mesh")?)?
+  with_actors(w,data,id,fn(actors : Actors) -> Unit {
+    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,actors))
+  })?
+  result.recv().unwrap_or(Err("station actors stopped"))
+}
+
+fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, actors : Actors) -> Result[Unit, String] {
+  let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
+  let plane = host_mesh::PlaneInbox::new()
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
     Ok(db) => db
     Err(err) => return Err(err.message)
@@ -126,28 +143,37 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   let session_stop = host_runtime::CancelToken::new()
   let session_ready : Channel[Bool] = Channel::new(1)
   let local_admin = env_get(w,"STILLFAIL_LOCAL_ADMIN") == Some("1")
+  let parts = env_get(w,"STILLFAIL_PARTS_DOOR") == Some("1")
+  let exporter_pid = AtomicInt::new(0)
   let admin_events = boxes[1]
   let session_events = boxes[0]
   scope(w, fn(owners : Scope) -> Unit {
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(actors.upkeep)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
+      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,cloud_files(w),move key,plane) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {
           let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
           let box = boxes[i]
-          let carry = if i == 1 { Some(history) } else { None }
+          let carry = if i == 1 { Some(dir + "/admin-events.json") } else { None }
           spawn(s, fn() -> Unit {
             let report = fn() -> String {
               station_status(w,db,data,ver)
             }
             let routes = host_http::Routes::new()
-            if i == 0 { host_sessions::register(routes,sessions,local_admin) }
+            if i == 0 {
+              host_sessions::register(routes,sessions,local_admin)
+              if parts {
+                host_sessions::register_upkeep(routes,sessions)
+                register_memory(w,routes,exporter_pid,actors.upkeep.memory)
+              }
+            }
             let result = host_http::serve_routes(w,carry,token,fd,door,box,report,ready,routes)
             match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             box.stop()
@@ -158,7 +184,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
         for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
         if ok {
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader) {
+          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter_pid) {
             Err(e) => { io_eprintln(w, e); failed.store(1) }
             Ok(_) => ()
           }
@@ -166,6 +192,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
         host_runtime::cancel(token)
       })
     } else { failed.store(1) }
+    plane.input.close()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
   })

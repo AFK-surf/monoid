@@ -336,13 +336,18 @@ if [ -z "${MBT2PION_BIN:-}" ] || [ ! -x "$MBT2PION_BIN" ]; then
   exit 2
 fi
 
+PION_GIT_CACHE="${PION_CACHE_DIR:-$HOME/.cache/pion}/git"
 if [ -z "${INVAR_DIR:-}" ]; then
-  if [ ! -d "$HOME/.cache/pion/git/checkouts/$INVAR_REV" ]; then
+  if [ ! -d "$PION_GIT_CACHE/checkouts/$INVAR_REV" ]; then
     "$PIONC" fetch "$REPO_ROOT/pion/app" >/dev/null
   fi
-  INVAR_DIR="$HOME/.cache/pion/git/checkouts/$INVAR_REV"
+  INVAR_DIR="$PION_GIT_CACHE/checkouts/$INVAR_REV"
 fi
 MBT_COMPAT_DIR="$INVAR_DIR/packages/mbt_compat"
+if [ ! -f "$MBT_COMPAT_DIR/pion.toml" ]; then
+  echo "regen_app.sh: missing $MBT_COMPAT_DIR/pion.toml (set INVAR_DIR or run pionc fetch)" >&2
+  exit 2
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/regen-app.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -953,7 +958,7 @@ def build_one_ui_dep(k):
 
     src_d = prepare_ui_src(k)
     h = hashlib.sha256()
-    h.update(f"ui_s1_v1:{dname}:{invar_rev}:{mbt2pion_sha}:{pionc_sha}:{recipes_sha}:{api_map_sha}:{dir_sha(src_d)}\n".encode())
+    h.update(f"ui_s1_v2:{dname}:{invar_rev}:{compat_dir}:{mbt2pion_sha}:{pionc_sha}:{recipes_sha}:{api_map_sha}:{dir_sha(src_d)}\n".encode())
     for imp in t_deps:
         h.update(f"dep:{imp}:{dep_sig[imp]}\n".encode())
     pk_h = h.hexdigest()[:20]

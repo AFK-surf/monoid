@@ -17,6 +17,9 @@ priv struct Adding {
   made : @signals.Signal[(String, String, String)?]
   /// why the command could not be made, or a station not joined
   error : @signals.Signal[String]
+  /// that refusal by the person's own lock this device is off (`personal_outside`, `personal_replaced`): the step that
+  /// joins it is on 安全, offered under it (FB-99)
+  own_step : @signals.Signal[Bool]
   /// why adding this machine via `station.join` failed
   here_error : @signals.Signal[String]
   /// the stations of the workspace when it opened (one not among them has joined)
@@ -37,6 +40,7 @@ let adding : Adding = {
   tasks: @signals.signal(false, same=fn(a, b) { a == b }),
   made: @signals.signal(None),
   error: @signals.signal("", same=fn(a, b) { a == b }),
+  own_step: @signals.signal(false, same=fn(a, b) { a == b }),
   here_error: @signals.signal("", same=fn(a, b) { a == b }),
   known: @signals.signal([]),
   took: @sf.LiveArray::new(),
@@ -52,6 +56,7 @@ fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool = false) -
   adding.tasks.set(tasks)
   adding.made.set(None)
   adding.error.set("")
+  adding.own_step.set(false)
   adding.here_error.set("")
   adding.known.set(known)
   adding.took.clear()
@@ -199,6 +204,7 @@ fn add_station_body(
         fn(i) {
           if (i == 1) != adding.tasks.untracked() {
             adding.error.set("")
+            adding.own_step.set(false)
             adding.here_error.set("")
           }
           adding.tasks.set(i == 1)
@@ -208,7 +214,7 @@ fn add_station_body(
   }
   v.pick(now.joining, fn(b, joining) {
     if joining {
-      join_existing_node(b, core, here, manager, now.rows)
+      join_existing_node(b, core, here, manager, now.rows, close)
     } else {
       // this machine, where it has none: added here, no command to run (before a command is made)
       if here_addable {
@@ -229,7 +235,7 @@ fn add_station_body(
       |> ignore
       b.box(fn(s) {
         @sf.style_node(s, fn() { @sf.panel_words_in_node(s).then(full_room) })
-        add_station_steps_node(s, core, here)
+        add_station_steps_node(s, core, here, close~)
       })
       |> ignore
     }
@@ -402,7 +408,14 @@ fn took_it(s : Json) -> Bool {
 /// node `v`: what that shares of the machine said under the list, why it was refused in red; joined, it stays in its
 /// place, said so, and the next one open is picked. In the sheet's column, its rows reaching out across its sides
 /// (@sf.sheet_column_node).
-fn join_existing_node(v : @view.View, core : Core, here : Here, manager : Bool, rows : () -> Array[Json]) -> Unit {
+fn join_existing_node(
+  v : @view.View,
+  core : Core,
+  here : Here,
+  manager : Bool,
+  rows : () -> Array[Json],
+  close : () -> Unit,
+) -> Unit {
   let chosen_can_full = fn() {
     match join_chosen(core, here, rows()).0 {
       Some(s) => joinable_can_full(s)
@@ -439,6 +452,7 @@ fn join_existing_node(v : @view.View, core : Core, here : Here, manager : Bool, 
               if !@signals.untracked(took) {
                 adding.picked.set(id)
                 adding.error.set("")
+                adding.own_step.set(false)
                 adding.here_error.set("")
               }
             },
@@ -479,6 +493,7 @@ fn join_existing_node(v : @view.View, core : Core, here : Here, manager : Bool, 
           fn(i) {
             if (i == 1) != adding.tasks.untracked() {
               adding.error.set("")
+              adding.own_step.set(false)
               adding.here_error.set("")
             }
             adding.tasks.set(i == 1)
@@ -497,6 +512,7 @@ fn join_existing_node(v : @view.View, core : Core, here : Here, manager : Bool, 
       f.show(fn() { adding.error.get() != "" }, fn(e) {
         @sf.words_node(e, fn() { adding.error.get() }, fn() { add_error_words }) |> ignore
       })
+      own_step_node(f, core, close)
     })
     |> ignore
   })
@@ -538,6 +554,7 @@ fn station_mark_node_of(m : @view.View, s : () -> Json?, size : Double) -> Unit 
 fn join_station(core : Core, here : Here, manager : Bool, chosen : Json?) -> Unit {
   guard chosen is Some(s) else { return }
   adding.error.set("")
+  adding.own_step.set(false)
   adding.here_error.set("")
   let station = text(Some(s), "station")
   let mode = if !manager || !joinable_can_full(s) || adding.tasks.untracked() { "tasks" } else { "full" }
@@ -559,7 +576,10 @@ fn join_station(core : Core, here : Here, manager : Bool, chosen : Json?) -> Uni
         }
         adding.took.push(kept)
       }
-      Err(e) => adding.error.set(error_text(e))
+      Err(e) => {
+        adding.error.set(error_text(e))
+        adding.own_step.set(text(Some(e), "code") is ("personal_outside" | "personal_replaced"))
+      }
     }
   })
 }
@@ -608,6 +628,7 @@ fn add_making(core : Core, here : Here, tasks : Bool) -> Bool {
 /// under the name.
 fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -> Unit {
   adding.error.set("")
+  adding.own_step.set(false)
   adding.here_error.set("")
   (core.call)(
     if tasks { "rig.add" } else { "workspace.enroll" },
@@ -615,7 +636,10 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
     fn(r) {
       match r {
         Ok(v) => adding.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"))))
-        Err(e) => adding.error.set(error_text(e))
+        Err(e) => {
+          adding.error.set(error_text(e))
+          adding.own_step.set(text(Some(e), "code") is ("personal_outside" | "personal_replaced"))
+        }
       }
     },
   )
@@ -633,6 +657,7 @@ fn add_station_steps_node(
   here : Here,
   label? : String = tr("android-settings.station.name"),
   placeholder? : String = tr("android-settings.station.namePlaceholder"),
+  close? : () -> Unit = fn() {  },
 ) -> Unit {
   let field = station_name_field()
   v.pick(fn() { add_step(core, here) }, fn(b, step) {
@@ -644,6 +669,7 @@ fn add_station_steps_node(
           b.show(fn() { adding.error.get() != "" }, fn(e) {
             @sf.words_node(e, fn() { adding.error.get() }, fn() { add_error_words }) |> ignore
           })
+          own_step_node(b, core, close)
         }
         1 => joined_line_node(b, fn() { text(station_joined(core, here), "name") })
         _ => {
@@ -685,6 +711,25 @@ fn add_station_steps_node(
       }
     })
 }
+
+///|
+/// Under why the command was made or the station joined by none, where the person's own lock this device is off
+/// refused it (`adding.own_step`): 去安全设置, where the step that joins it is, the panel closed first (FB-99).
+fn own_step_node(b : @view.View, core : Core, close : () -> Unit) -> Unit {
+  b.show(fn() { adding.error.get() != "" && adding.own_step.get() }, fn(o) {
+    @sf.style_node(o, fn() { own_step_line })
+    @sf.button_node(o, fn() { tr("web-pages.vault.toSecurity") }, fn() {
+      close()
+      (core.push)(Security)
+    })
+    |> ignore
+  })
+}
+
+///|
+/// 去安全设置 at the start of its line, under why it was refused.
+// kept across runs: a value (no field of it changes)
+let own_step_line : @ui.Style = @ui.css("row w=Full")
 
 ///|
 /// A command to run on the machine in `parent`, `words` as they are now: the library's block of a command to copy
