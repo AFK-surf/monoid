@@ -1,3 +1,4 @@
+import "station_common"
 // Chat handover / snapshot read & write contract compatible with
 // `station/src/store/handover.ts` (`handover_in`, `handed_over`, bounded paging
 // with composite cursors, forward-tolerant column-intersecting inserts/updates,
@@ -198,15 +199,6 @@ pub fn get_handed_over(db : sql_db::Db, session : String) -> Result[Option[Hande
   }
 }
 
-pub fn delete_handed_over(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
-  with_write_tx(db, "st_delete_handed_over", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run("DELETE FROM handed_over WHERE session = ?1", [base_codec::json_str(session)]) {
-      Ok(n) => Ok(n > 0)
-      Err(e) => Err(e)
-    }
-  })
-}
-
 pub fn handed_stations(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
   let rows = match db.all("SELECT DISTINCT station FROM handed_over ORDER BY station", []) {
     Ok(r) => r
@@ -241,15 +233,6 @@ pub fn load_handover_in(db : sql_db::Db, id : String) -> Result[Option[String], 
     Ok(None) => Ok(None)
     Err(e) => Err(e)
   }
-}
-
-pub fn delete_handover_in(db : sql_db::Db, id : String) -> Result[Bool, sql_db::SqlError] {
-  with_write_tx(db, "st_delete_handover_in", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run("DELETE FROM handover_in WHERE id = ?1", [base_codec::json_str(id)]) {
-      Ok(n) => Ok(n > 0)
-      Err(e) => Err(e)
-    }
-  })
 }
 
 /// Threads participated in by `keys`, after `after_thread`, ascending, capped at `limit`.
@@ -460,7 +443,7 @@ pub fn chat_page(
     let sb = StringBuilder::new()
     let mut first = true
     for i in 0..<want.length() {
-      if arr_contains_str(have, want[i]) {
+      if station_common::str_array_contains(have, want[i]) {
         if !first { sb.write_string(", ") }
         sb.write_string(want[i])
         first = false
@@ -821,7 +804,7 @@ fn merge_existing_thread_classification(
   r : Map[String, base_codec::Json],
 ) -> Result[Unit, sql_db::SqlError] {
   let have = match table_columns(db, "threads") { Ok(c) => c, Err(e) => return Err(e) }
-  if !arr_contains_str(have, "project") || !arr_contains_str(have, "project_locked") || !arr_contains_str(have, "tags") {
+  if !station_common::str_array_contains(have, "project") || !station_common::str_array_contains(have, "project_locked") || !station_common::str_array_contains(have, "tags") {
     return Ok(())
   }
   let cur = match db.first("SELECT * FROM threads WHERE id = ?1", [sql_db::int64_to_json(local_id)]) {

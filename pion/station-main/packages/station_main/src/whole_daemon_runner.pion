@@ -1,3 +1,4 @@
+import "station_common"
 // Wave 17C-1 (R2): Live `stillfail-runner` process spawning, Unix socket NDJSON+ACK turn execution
 // loop, runtime stdout event parsing via `parse_claude` / `parse_codex` / `parse_acp`,
 // `OwnProcessStopGuard` / `AcpTurnGuard` / `AgyStateTracker` lifecycle guards, `<message>` envelope
@@ -815,25 +816,13 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
     }
     match base_codec::json_parse(l) {
       base_codec::JsonParseResult::Ok(j) => {
-        let ready = match base_codec::json_get(j, "ready") {
-          Some(base_codec::Json::Bool(true)) => true
-          _ => false
-        }
+        let ready = station_common::json_bool_field(j, "ready").unwrap_or(false)
         if !ready {
           continue
         }
-        let id = match base_codec::json_get(j, "id") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let runner_pid = match base_codec::json_get(j, "runner") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int()
-          _ => 0
-        }
-        let pid = match base_codec::json_get(j, "pid") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int()
-          _ => 0
-        }
+        let id = station_common::json_str_field(j, "id").unwrap_or("")
+        let runner_pid = station_common::json_int_field(j, "runner").unwrap_or(0)
+        let pid = station_common::json_int_field(j, "pid").unwrap_or(0)
         let pgid = match base_codec::json_get(j, "pgid") {
           Some(base_codec::Json::Num(n, _)) => n.to_int()
           _ => pid
@@ -842,10 +831,7 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
           _ => 0L
         }
-        let program = match base_codec::json_get(j, "program") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        let program = station_common::json_str_field(j, "program").unwrap_or("")
         let args : Array[String] = []
         match base_codec::json_get(j, "args") {
           Some(base_codec::Json::Arr(a)) => {
@@ -858,18 +844,9 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
           }
           _ => ()
         }
-        let socket = match base_codec::json_get(j, "socket") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let keeps = match base_codec::json_get(j, "keeps") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
-        let pty = match base_codec::json_get(j, "pty") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
+        let socket = station_common::json_str_field(j, "socket").unwrap_or("")
+        let keeps = station_common::json_bool_field(j, "keeps").unwrap_or(false)
+        let pty = station_common::json_bool_field(j, "pty").unwrap_or(false)
         let cwd_opt = match base_codec::json_get(j, "cwd") {
           Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
           _ => None
@@ -2416,14 +2393,8 @@ pub fn resolve_authorized_profile(
           _ => ""
         }
         if pid == req_id && pid.length() > 0 {
-          let mut enabled = match base_codec::json_get(p, "enabled") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => true
-          }
-          let machine = match base_codec::json_get(p, "machine") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => false
-          }
+          let mut enabled = station_common::json_bool_field(p, "enabled").unwrap_or(true)
+          let machine = station_common::json_bool_field(p, "machine").unwrap_or(false)
           // 1:1 with `whole_api.pion:458` & `config.ts:239`: `share.borrowed` + `share.workspaces` + `share.id`/`host`/`paused`/`hostOff`.
           let mut borrowed = false
           let mut share_id : Option[String] = None
@@ -2468,80 +2439,42 @@ pub fn resolve_authorized_profile(
           } else {
             fallback_home
           }
-          let opt_ne = fn(o : base_codec::Json, k : String) -> Option[String] {
-            match station_common::json_str_field(o, k) { Some(s) if s.length() > 0 => Some(s), _ => None }
-          }
-          let prof_model = opt_ne(p, "model")
+          let prof_model = match station_common::json_str_field(p, "model") { Some(s) if s.length() > 0 => Some(s), _ => None }
           let fast = station_common::json_bool_field(p, "fast").unwrap_or(false)
           let max_conc : Option[Int] = match base_codec::json_get(p, "maxConcurrentSessions") {
-            Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { Some(n.to_int()) } else { None }
+            Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => Some(n.to_int())
             _ => None
           }
           let direct_quota = station_common::json_bool_field(p, "directQuota").unwrap_or(false)
           let priority : Option[Int] = match base_codec::json_get(p, "priority") {
-            Some(base_codec::Json::Num(n, _)) => {
-              let v = n.to_int()
-              if v.to_double() == n && v >= 0 { Some(v) } else { None }
-            }
+            Some(base_codec::Json::Num(n, _)) if n.to_int().to_double() == n && n.to_int() >= 0 => Some(n.to_int())
             _ => None
           }
-          // Full `access` object parsing (`kind`, `key`, `provider`, `endpoint`, `protocol`, `service`, `login`).
-          let mut access_kind = station_drivers::AccessKind::Env
-          let mut access_key = ""
-          let mut access_provider : Option[String] = None
-          let mut access_endpoint : Option[String] = None
-          let mut access_protocol : Option[String] = None
-          let mut access_service : Option[String] = None
-          let mut access_login = false
-          match base_codec::json_get(p, "access") {
-            Some(acc) => {
-              match station_common::json_str_field(acc, "kind") { Some(ks) => access_kind = station_drivers::access_kind_from_str(ks), None => () }
-              access_key = station_common::json_str_field(acc, "key").unwrap_or("")
-              access_provider = opt_ne(acc, "provider")
-              access_endpoint = opt_ne(acc, "endpoint")
-              access_protocol = opt_ne(acc, "protocol")
-              access_service = opt_ne(acc, "service")
-              access_login = station_common::json_bool_field(acc, "login").unwrap_or(false)
-            }
-            None => ()
-          }
+          let with_acc = station_whole::apply_profile_access_json(p, station_drivers::Profile::default(pid, prof_rt, home))
           let env_pairs : Array[(String, String)] = []
           match base_codec::json_get(p, "env") {
             Some(base_codec::Json::Obj(entries)) => {
               for ei in 0..<entries.length() {
-                let (ek, ev) = entries[ei]
-                match ev { base_codec::Json::Str(vs) => env_pairs.push((ek, vs)), _ => () }
+                match entries[ei] { (ek, base_codec::Json::Str(vs)) => env_pairs.push((ek, vs)), _ => () }
               }
             }
             _ => ()
           }
-          // Tier + `disabledModels` filtering (`hubConfig` 1:1).
           let resolved = station_sessions::resolve_profile_models(
-            station_drivers::access_kind_to_str(access_kind) == "subscription",
+            station_drivers::access_kind_to_str(with_acc.access_kind) == "subscription",
             p,
             prof_model,
             match discovered_models.get(pid) { Some(xs) => xs, None => [] },
             match allowed_models.get(pid) { Some(xs) => xs, None => [] },
           )
-          let base_p = station_drivers::Profile::default(pid, prof_rt, home)
           let prof = station_drivers::Profile::{
-            ..base_p,
-            id: pid,
-            runtime: prof_rt,
-            home: home,
+            ..with_acc,
             enabled: enabled,
             machine: machine,
             fast: fast,
             model: resolved.model,
             models: resolved.models,
             disabled_models: resolved.disabled_models,
-            access_kind: access_kind,
-            access_key: access_key,
-            access_provider: access_provider,
-            access_endpoint: access_endpoint,
-            access_protocol: access_protocol,
-            access_service: access_service,
-            access_login: access_login,
             env: env_pairs,
             borrowed: borrowed,
             share_id: share_id,
@@ -2798,10 +2731,7 @@ fn format_enveloped_message_body(
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(att_arr)) => {
         for ai in 0..<att_arr.length() {
           let a = att_arr[ai]
-          let apath = match base_codec::json_get(a, "path") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
+          let apath = station_common::json_str_field(a, "path").unwrap_or("")
           if apath.length() == 0 || seen_att_paths.contains(apath) {
             continue
           }

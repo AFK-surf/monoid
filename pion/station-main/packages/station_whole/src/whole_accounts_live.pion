@@ -657,10 +657,7 @@ pub fn parse_claude_quota(
         }
         let mname = match base_codec::json_get(l, "scope") {
           Some(sc) => match base_codec::json_get(sc, "model") {
-            Some(mo) => match station_common::json_str_field(mo, "display_name") {
-              Some(s) => s.trim()
-              None => ""
-            }
+            Some(mo) => jstr_trim(mo, "display_name")
             None => ""
           }
           None => ""
@@ -992,7 +989,7 @@ pub fn parse_agy_allowance(body : base_codec::Json) -> (Array[base_codec::Json],
   let scoped : Array[base_codec::Json] = []
   for gi in 0..<groups.length() {
     let g = groups[gi]
-    let group_name = station_common::json_str_field(g, "displayName").unwrap_or(match station_common::json_str_field(g, "name") { Some(s) => s, None => "" })
+    let group_name = station_common::json_str_field(g, "displayName").unwrap_or(station_common::json_str_field(g, "name").unwrap_or(""))
     let buckets = jarr_field(g, "buckets")
     for bi in 0..<buckets.length() {
       let b = buckets[bi]
@@ -1013,8 +1010,8 @@ pub fn parse_agy_allowance(body : base_codec::Json) -> (Array[base_codec::Json],
         let f = match frac_opt { Some(x) => x, None => 0.0 }
         accounts_clamp_percent(base_codec::json_num((1.0 - f) * 100.0))
       }
-      let bid = station_common::json_str_field(b, "bucketId").unwrap_or(match station_common::json_str_field(b, "id") { Some(s) => s, None => "" })
-      let raw_win = station_common::json_str_field(b, "refreshWindowLabel").unwrap_or(match station_common::json_str_field(b, "window") { Some(s) => s, None => "" })
+      let bid = station_common::json_str_field(b, "bucketId").unwrap_or(station_common::json_str_field(b, "id").unwrap_or(""))
+      let raw_win = station_common::json_str_field(b, "refreshWindowLabel").unwrap_or(station_common::json_str_field(b, "window").unwrap_or(""))
       let wl = station_common::ascii_lower(raw_win.trim())
       let idl = station_common::ascii_lower(bid.trim())
       let (mins, base_lbl) : (Option[Int], String) = if wl == "weekly" || idl.ends_with("-weekly") {
@@ -1340,8 +1337,8 @@ pub fn load_all_profile_quotas_sql(store : WholeStore) -> Map[String, base_codec
     Ok(st) => match st.db.all("SELECT profile, quota_json FROM profile_status WHERE quota_json IS NOT NULL", []) {
       Ok(rows) => {
         for i in 0..<rows.length() {
-          let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let qstr = match rows[i].get("quota_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let pid = sql_row_str(rows[i], "profile")
+          let qstr = sql_row_str(rows[i], "quota_json")
           if pid.length() > 0 && qstr.length() > 0 {
             match base_codec::json_parse(qstr) {
               base_codec::JsonParseResult::Ok(j) => out.set(pid, j)
@@ -1365,8 +1362,8 @@ pub fn load_all_profile_allowed_models_sql(store : WholeStore) -> Map[String, Ar
     Ok(st) => match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
       Ok(rows) => {
         for i in 0..<rows.length() {
-          let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let cstr = match rows[i].get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let pid = sql_row_str(rows[i], "profile")
+          let cstr = sql_row_str(rows[i], "check_json")
           if pid.length() > 0 && cstr.length() > 0 {
             match base_codec::json_parse(cstr) {
               base_codec::JsonParseResult::Ok(j) => {
@@ -1394,8 +1391,8 @@ pub fn load_all_profile_checked_models_sql(store : WholeStore) -> Map[String, Ar
     Ok(st) => match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
       Ok(rows) => {
         for i in 0..<rows.length() {
-          let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let cstr = match rows[i].get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let pid = sql_row_str(rows[i], "profile")
+          let cstr = sql_row_str(rows[i], "check_json")
           if pid.length() > 0 && cstr.length() > 0 {
             match base_codec::json_parse(cstr) {
               base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "models") {
@@ -1448,8 +1445,8 @@ pub fn find_quota_blocked_sessions_sql(store : WholeStore, profile_id : String) 
     Err(_) => return out
   }
   for si in 0..<srows.length() {
-    let skey = match srows[si].get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-    let srt = match srows[si].get("runtime") { Some(base_codec::Json::Str(r)) => r, _ => "" }
+    let skey = sql_row_str(srows[si], "key")
+    let srt = sql_row_str(srows[si], "runtime")
     if skey.length() == 0 {
       continue
     }
@@ -1458,8 +1455,8 @@ pub fn find_quota_blocked_sessions_sql(store : WholeStore, profile_id : String) 
       [base_codec::json_str(skey)],
     ) {
       Ok(Some(tr)) => {
-        let out_s = match tr.get("outcome") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-        let det_s = match tr.get("detail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let out_s = sql_row_str(tr, "outcome")
+        let det_s = sql_row_str(tr, "detail")
         out_s == "failed" && (det_s.starts_with("rate_limit:") || det_s.starts_with("spent:"))
       }
       _ => false
@@ -1477,11 +1474,8 @@ pub fn pace_compact_window(w : base_codec::Json) -> base_codec::Json {
     Some(base_codec::Json::Null) | None => None
     Some(v) => Some(v)
   }
-  let scope_str = match station_common::json_str_field(w, "scope") {
-    Some(s) => s.trim()
-    None => ""
-  }
-  let label_str = match station_common::json_str_field(w, "label") { Some(s) => s, None => "" }
+  let scope_str = jstr_trim(w, "scope")
+  let label_str = station_common::json_str_field(w, "label").unwrap_or("")
   let omit_label = mins.is_some() && (scope_str.length() > 0 || !label_str.contains(" · "))
   let scope_j = match base_codec::json_get(w, "scope") { Some(v) => v, None => base_codec::json_null() }
   let used_j = match base_codec::json_get(w, "usedPercent") { Some(v) => v, None => base_codec::json_int(0) }
@@ -1870,9 +1864,9 @@ fn read_pace_rows_sql(
         match st.db.all(readops_core::SPEND_HOURS_READ_SQL, [base_codec::json_int64(from_hour * 4L)]) {
           Ok(urows) => {
             for i in 0..<urows.length() {
-              let pid = match urows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let hr = match urows[i].get("hour") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-              let rt = match urows[i].get("runtime") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+              let pid = sql_row_str(urows[i], "profile")
+              let hr = sql_row_i64(urows[i], "hour")
+              let rt = sql_row_str(urows[i], "runtime")
               let mo = match urows[i].get("model") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s), _ => None }
               let fast = match urows[i].get("fast") { Some(base_codec::Json::Num(d, _)) => d.to_int() != 0, _ => false }
               let inp = match urows[i].get("input") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
@@ -1880,8 +1874,8 @@ fn read_pace_rows_sql(
               let cw = match urows[i].get("cache_write") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
               let cwl = match urows[i].get("cache_write_long") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
               let out_tok = match urows[i].get("output") { Some(base_codec::Json::Num(d, _)) => d, _ => 0.0 }
-              let gen_ms = match urows[i].get("gen_ms") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-              let gen_out = match urows[i].get("gen_output") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
+              let gen_ms = sql_row_i64(urows[i], "gen_ms")
+              let gen_out = sql_row_i64(urows[i], "gen_output")
               if pid.length() > 0 {
                 sout.push(PaceSpendRow::{ profile: pid, hour: hr, runtime: rt, model: mo, fast: fast, input: inp, cache_read: cr, cache_write: cw, cache_write_long: cwl, output: out_tok, gen_ms: gen_ms, gen_output: gen_out })
               }
@@ -1892,11 +1886,11 @@ fn read_pace_rows_sql(
         match st.db.all(readops_core::SPEED_QUARTERS_READ_SQL, [base_codec::json_int64(from_speed_quarter)]) {
           Ok(srows) => {
             for i in 0..<srows.length() {
-              let qt = match srows[i].get("quarter") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-              let pid = match srows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let mo = match srows[i].get("model") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let gen_ms = match srows[i].get("gen_ms") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-              let gen_out = match srows[i].get("gen_output") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
+              let qt = sql_row_i64(srows[i], "quarter")
+              let pid = sql_row_str(srows[i], "profile")
+              let mo = sql_row_str(srows[i], "model")
+              let gen_ms = sql_row_i64(srows[i], "gen_ms")
+              let gen_out = sql_row_i64(srows[i], "gen_output")
               if pid.length() > 0 && mo.length() > 0 && gen_ms > 0L {
                 qspeed.push(PaceSpeedRow::{ at: qt, profile: pid, model: mo, gen_ms: gen_ms, gen_output: gen_out })
               }
@@ -2348,14 +2342,8 @@ pub fn ProfileLoginJob::to_json(self : ProfileLoginJob, manages : Bool) -> base_
   let fs : Array[(String, base_codec::Json)] = [
     ("profile", base_codec::json_str(self.profile)),
   ]
-  match self.runtime {
-    Some(r) => fs.push(("runtime", base_codec::json_str(r)))
-    None => ()
-  }
-  match self.provider {
-    Some(p) => fs.push(("provider", base_codec::json_str(p)))
-    None => ()
-  }
+  jpush_opt_str(fs, "runtime", self.runtime)
+  jpush_opt_str(fs, "provider", self.provider)
   fs.push(("state", base_codec::json_str(self.state)))
   fs.push(("url", match self.url { Some(u) => base_codec::json_str(u), None => base_codec::json_null() }))
   fs.push(("userCode", match self.user_code { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }))

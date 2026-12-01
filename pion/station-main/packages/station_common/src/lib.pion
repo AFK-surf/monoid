@@ -250,16 +250,26 @@ pub fn json_str_list(obj : base_codec::Json, key : String) -> Array[String] {
   match base_codec::json_get(obj, key) {
     Some(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(s) => {
-            let t = trim_ascii(s)
-            if t.length() > 0 { out.push(t) }
-          }
-          _ => ()
-        }
+        match xs[i] { base_codec::Json::Str(s) => { let t = trim_ascii(s); if t.length() > 0 { out.push(t) } }, _ => () }
       }
     }
     _ => ()
+  }
+  out
+}
+
+/// Concatenates `parts` into a single `Bytes` buffer.
+pub fn bytes_concat_all(parts : Array[Bytes]) -> Bytes {
+  if parts.length() == 0 { return Bytes::new(0) }
+  if parts.length() == 1 { return parts[0] }
+  let mut total = 0
+  for i in 0..<parts.length() { total = total + parts[i].length() }
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..<parts.length() {
+    let p = parts[i]
+    for j in 0..<p.length() { out[off + j] = p[j] }
+    off = off + p.length()
   }
   out
 }

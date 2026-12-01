@@ -146,7 +146,7 @@ fn parse_managed_mcp_entries(raw_cfg : base_codec::Json) -> Array[(String, stati
         }
         match base_codec::json_get(entry, "type") {
           Some(base_codec::Json::Str(t)) if t == "http" || t == "sse" => {
-            let url = match base_codec::json_get(entry, "url") { Some(base_codec::Json::Str(u)) => u, _ => "" }
+            let url = station_common::json_str_field(entry, "url").unwrap_or("")
             out.push((name, station_tools::ManagedServerConfig::{
               transport: if t == "http" { station_tools::ManagedTransport::Http } else { station_tools::ManagedTransport::Sse },
               command: "",
@@ -159,7 +159,7 @@ fn parse_managed_mcp_entries(raw_cfg : base_codec::Json) -> Array[(String, stati
             }))
           }
           _ => {
-            let cmd = match base_codec::json_get(entry, "command") { Some(base_codec::Json::Str(c)) => c, _ => "" }
+            let cmd = station_common::json_str_field(entry, "command").unwrap_or("")
             let args : Array[String] = []
             match base_codec::json_get(entry, "args") {
               Some(base_codec::Json::Arr(xs)) => {
@@ -1473,18 +1473,9 @@ fn upsert_connect_in_config(
       }
     }
     let bind_fields : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(rt_str))]
-    match model_opt {
-      Some(m) => bind_fields.push(("model", base_codec::json_str(m)))
-      None => ()
-    }
-    match effort_opt {
-      Some(ef) => bind_fields.push(("effort", base_codec::json_str(ef)))
-      None => ()
-    }
-    match cwd_opt {
-      Some(cw) => bind_fields.push(("cwd", base_codec::json_str(cw)))
-      None => ()
-    }
+    jpush_opt_str(bind_fields, "model", model_opt)
+    jpush_opt_str(bind_fields, "effort", effort_opt)
+    jpush_opt_str(bind_fields, "cwd", cwd_opt)
     match next_profiles {
       Some(ps) if ps.length() == 1 => bind_fields.push(("profile", base_codec::json_str(ps[0])))
       Some(ps) if ps.length() > 1 => bind_fields.push(("profiles", jstr_arr(ps)))
@@ -2346,7 +2337,7 @@ fn filter_and_project_uses(
   let out : Array[base_codec::Json] = []
   for i in 0..<rows.length() {
     let r = rows[i]
-    let status = match station_common::json_str_field(r, "status") { Some(s) => s, None => "" }
+    let status = station_common::json_str_field(r, "status").unwrap_or("")
     if status != "granted" && status != "denied" {
       continue
     }
@@ -2386,7 +2377,7 @@ fn filter_and_project_cross_uses(
   let out : Array[base_codec::Json] = []
   for i in 0..<rows.length() {
     let r = rows[i]
-    let status = match station_common::json_str_field(r, "status") { Some(s) => s, None => "" }
+    let status = station_common::json_str_field(r, "status").unwrap_or("")
     if status != "granted" && status != "denied" {
       continue
     }
@@ -2401,7 +2392,7 @@ fn filter_and_project_cross_uses(
     if ro != owner_email {
       continue
     }
-    let req_id = station_common::json_str_field(r, "id").unwrap_or(match station_common::json_str_field(r, "request") { Some(s) => s, None => "" })
+    let req_id = station_common::json_str_field(r, "id").unwrap_or(station_common::json_str_field(r, "request").unwrap_or(""))
     let src_ws = match station_common::json_str_field(cross_obj, "workspace") {
       Some(s) => s
       None => station_common::json_str_field(cross_obj, "sourceWorkspace").unwrap_or("")
@@ -2561,7 +2552,7 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
       match st.db.first("SELECT lasts, at FROM vault_plain_lasts WHERE ws = ?1 AND owner = ?2", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
         Ok(Some(row)) => {
           let l = match row.get("lasts") { Some(base_codec::Json::Str(s)) => s, _ => return Ok(None) }
-          let a = match row.get("at") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
+          let a = sql_row_i64(row, "at")
           Ok(Some((l, a)))
         }
         Ok(None) => Ok(None)
@@ -2640,7 +2631,7 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
         Ok(rows) => {
           let out : Array[base_codec::Json] = []
           for i in 0..<rows.length() {
-            let status = match rows[i].get("status") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let status = sql_row_str(rows[i], "status")
             match rows[i].get("body") {
               Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
                 base_codec::JsonParseResult::Ok(j) => out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
@@ -2666,7 +2657,7 @@ fn viewer_can_see_vault_req(
   is_locked : Bool,
 ) -> Bool {
   let owner_email = station_common::ascii_lower(viewer.email)
-  let vid = match station_common::json_str_field(req_j, "vault") { Some(s) => s, None => "" }
+  let vid = station_common::json_str_field(req_j, "vault").unwrap_or("")
   // 1:1 with `station/src/vault/secrets.ts:985-988` (`#decides`):
   // plain, save, browse, and cross requests are strictly visible ONLY to `owner == viewer.email`.
   let owner_only = vid == "plain" ||
@@ -2819,12 +2810,7 @@ fn dispatch_vault_requests_and_plain_op(
       Err(e) => return Some(Err(e))
     }
     let shown = plain_item_shown(kept)
-    let ev_target = station_api::EventTarget::{
-      ..station_api::EventTarget::everyone(),
-      email: Some(owner),
-      workspace: Some(ws),
-      sees_ws: Some(Some(ws)),
-    }
+    let ev_target = station_api::EventTarget::with(email=Some(owner), workspace=Some(ws), sees_ws=Some(Some(ws)))
     let _ = events.emit("vault-plain", shown, ev_target, now_ms, Some("vault-plain\x00" + id))
     return Some(Ok(base_codec::json_obj([("item", shown)])))
   }
