@@ -345,7 +345,7 @@ fn WholeDaemonRuntime::handle_local_admin_http(
   let local_id = local_owner_identity(ctx, core)
   match self.state_opt {
     Some(st) => match dispatch_local_rig_admin_http(ctx, st, local_id, req, sub_target, host_shim::wall_ms()) {
-      Some(resp) => return station_http::HandlerAction::Respond(resp)
+      Some(act) => return act
       None => ()
     }
     None => ()

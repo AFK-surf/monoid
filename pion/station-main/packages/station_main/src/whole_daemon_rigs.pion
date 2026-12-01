@@ -194,93 +194,10 @@ fn dispatch_rig_admin_routes(
 
   // 3. POST /rigs/requests/:id/decide
   if head.method == "POST" && norm_path.starts_with("/rigs/requests/") && norm_path.ends_with("/decide") {
-    if body.length() > station_rig::rig_request_signed_max {
-      rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "too large"))
-      astream.mode = AdminStreamMode::Done
-      return true
-    }
     let req_id = norm_path.slice(15, norm_path.length() - 7)
-    let op = match base_codec::json_parse(body.to_string()) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => base_codec::json_obj([])
-    }
-    let allow = match base_codec::json_get(op, "allow") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-    let signed_opt : Option[form::Json] = if allow {
-      match base_codec::json_get(op, "signed") { Some(sj) => Some(station_rules_bridge::base_to_form(sj)); None => None }
-    } else {
-      None
-    }
-    let chain_opt = parse_form_chain_opt(op)
-    match reqs.decide(v.sub, req_id, ws, signed_opt, chain_opt) {
-      Some(why) => {
-        rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(422, why))
-        astream.mode = AdminStreamMode::Done
-        return true
-      }
-      None => ()
-    }
-    let r = match reqs.get(req_id) {
-      Some(x) => x
-      None => {
-        rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "no such request"))
-        astream.mode = AdminStreamMode::Done
-        return true
-      }
-    }
-    let card_opt = st.rig_req_cards.get(r.id)
-    if !allow {
-      match station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_w) {
-        Ok(_) => {
-          rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
-        }
-        Err(e) => {
-          r.status = station_rig::RequestStatus::Pending
-          rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(500, e))
-        }
-      }
-      astream.mode = AdminStreamMode::Done
-      return true
-    }
-    let signed_b = match base_codec::json_get(op, "signed") { Some(sj) => sj; None => base_codec::json_null() }
-    let chain_b = match base_codec::json_get(op, "chain") { Some(cj) => cj; None => base_codec::json_null() }
-    let rpc_req = base_codec::json_obj([
-      ("method", base_codec::json_str("rig.grant")),
-      ("workspace", base_codec::json_str(ws)),
-      ("signed", signed_b),
-      ("chain", chain_b),
-    ])
     let sid = astream.sid
-    let _ = ctx.ask_peer_rpc_outcome(r.rig, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
-      let now_done = host_shim::wall_ms()
-      match outcome {
-        PeerAskOutcome::Ok(res) => {
-          r.delivered = true
-          match base_codec::json_get(res, "until") {
-            Some(base_codec::Json::Num(u, _)) => r.until = Some(u.to_int64())
-            _ => ()
-          }
-          match station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done) {
-            Ok(_) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
-            Err(e) => {
-              r.status = station_rig::RequestStatus::Pending
-              rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(500, e))
-            }
-          }
-        }
-        PeerAskOutcome::Refused(msg) => {
-          r.status = station_rig::RequestStatus::Denied
-          r.why = Some("这台 station 拒绝了这份授权：" + msg)
-          r.signed = None
-          r.signed_json = None
-          r.chain = None
-          let _ = station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done)
-          rt.send_admin_resp_and_finish(ctx, sid, station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
-        }
-        PeerAskOutcome::Transport(_) => {
-          let _ = station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done)
-          rt.send_admin_resp_and_finish(ctx, sid, station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
-        }
-      }
+    handle_rig_request_decide(ctx, st, v, req_id, body, now_w, fn(resp : station_http::HttpResponse) -> Unit {
+      rt.send_admin_resp_and_finish(ctx, sid, resp)
       astream.mode = AdminStreamMode::Done
     })
     return true
@@ -463,18 +380,6 @@ fn handle_post_mode(
     Some(c) => c
     None => return station_api::json_error(503, "station cloud state is unavailable")
   }
-  if mode_s == "full" {
-    cs.rig_pending.remove(ws)
-    let keep_due : Array[String] = []
-    for i in 0..<cs.rig_due.length() {
-      if cs.rig_due[i] != ws { keep_due.push(cs.rig_due[i]) }
-    }
-    cs.rig_due = keep_due
-    match ctx.cloud.save_state() {
-      Ok(_) => return station_api::json_status(200, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-      Err(e) => return station_api::json_error(500, "failed to save cloud state: " + e)
-    }
-  }
   if mode_s != "tasks" || !station_rules_bridge::is_hex32(person_s) {
     return station_api::json_error(400, "mode tasks, with its person's own lock")
   }
@@ -494,6 +399,98 @@ fn handle_post_mode(
   }
 }
 
+fn handle_rig_request_decide(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  v : station_api::Viewer,
+  req_id : String,
+  body : Bytes,
+  now_w : Int64,
+  reply : (station_http::HttpResponse) -> Unit,
+) -> Unit {
+  if body.length() > station_rig::rig_request_signed_max {
+    reply(station_api::json_error(413, "too large"))
+    return
+  }
+  let op = match base_codec::json_parse(body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_obj([])
+  }
+  let allow = match base_codec::json_get(op, "allow") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+  let signed_opt : Option[form::Json] = if allow {
+    match base_codec::json_get(op, "signed") { Some(sj) => Some(station_rules_bridge::base_to_form(sj)); None => None }
+  } else {
+    None
+  }
+  let chain_opt = parse_form_chain_opt(op)
+  let ws = v.workspace
+  match st.rig_reqs.decide(v.sub, req_id, ws, signed_opt, chain_opt) {
+    Some(why) => {
+      reply(station_api::json_error(422, why))
+      return
+    }
+    None => ()
+  }
+  let r = match st.rig_reqs.get(req_id) {
+    Some(x) => x
+    None => {
+      reply(station_api::json_error(404, "no such request"))
+      return
+    }
+  }
+  let card_opt = st.rig_req_cards.get(r.id)
+  if !allow {
+    match station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_w) {
+      Ok(_) => reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+      Err(e) => {
+        r.status = station_rig::RequestStatus::Pending
+        reply(station_api::json_error(500, e))
+      }
+    }
+    return
+  }
+  let signed_b = match base_codec::json_get(op, "signed") { Some(sj) => sj; None => base_codec::json_null() }
+  let chain_b = match base_codec::json_get(op, "chain") { Some(cj) => cj; None => base_codec::json_null() }
+  let rpc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("rig.grant")),
+    ("workspace", base_codec::json_str(ws)),
+    ("signed", signed_b),
+    ("chain", chain_b),
+  ])
+  let _ = ctx.ask_peer_rpc_outcome(r.rig, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
+    let now_done = host_shim::wall_ms()
+    match outcome {
+      PeerAskOutcome::Ok(res) => {
+        r.delivered = true
+        match base_codec::json_get(res, "until") {
+          Some(base_codec::Json::Num(u, _)) => r.until = Some(u.to_int64())
+          _ => ()
+        }
+        match station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done) {
+          Ok(_) => reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+          Err(e) => {
+            r.status = station_rig::RequestStatus::Pending
+            reply(station_api::json_error(500, e))
+          }
+        }
+      }
+      PeerAskOutcome::Refused(msg) => {
+        r.status = station_rig::RequestStatus::Denied
+        r.why = Some("这台 station 拒绝了这份授权：" + msg)
+        r.signed = None
+        r.signed_json = None
+        r.chain = None
+        let _ = station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done)
+        reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+      }
+      PeerAskOutcome::Transport(_) => {
+        let _ = station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done)
+        reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+      }
+    }
+  })
+}
+
 fn dispatch_local_rig_admin_http(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -501,7 +498,7 @@ fn dispatch_local_rig_admin_http(
   req : station_http::HttpRequest,
   sub_target : String,
   now_w : Int64,
-) -> Option[station_http::HttpResponse] {
+) -> Option[station_http::HandlerAction] {
   let norm_raw = station_whole::normalize_api_path(sub_target)
   let (norm_path, _, _) = station_http::parse_request_target(norm_raw)
   if !(norm_path == "/rigs" || norm_path == "/mode" || norm_path.starts_with("/rigs/")) {
@@ -510,68 +507,59 @@ fn dispatch_local_rig_admin_http(
   let v = match peer_id {
     station_whole::PeerIdentity::AuthenticatedMember(v, _) => v
     station_whole::PeerIdentity::LocalOwner(v) => v
-    _ => return Some(station_api::json_error(403, "unauthenticated peer rejected"))
+    _ => return Some(station_http::HandlerAction::Respond(station_api::json_error(403, "unauthenticated peer rejected")))
   }
   let ws = v.workspace
   let now_s = (now_w / 1000L).to_double()
   if req.method == "GET" && norm_path == "/rigs" {
-    return Some(build_rigs_list_resp(ctx, ws, now_s))
+    return Some(station_http::HandlerAction::Respond(build_rigs_list_resp(ctx, ws, now_s)))
   }
   if req.method == "POST" && norm_path == "/mode" {
-    return Some(handle_post_mode(ctx, ws, v.sub, v.email, v.name, req.body, now_w, now_s))
+    return Some(station_http::HandlerAction::Respond(handle_post_mode(ctx, ws, v.sub, v.email, v.name, req.body, now_w, now_s)))
   }
   if req.method == "POST" && norm_path.starts_with("/rigs/requests/") && norm_path.ends_with("/decide") {
     let req_id = norm_path.slice(15, norm_path.length() - 7)
-    let op = match base_codec::json_parse(req.body.to_string()) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => base_codec::json_obj([])
-    }
-    let allow = match base_codec::json_get(op, "allow") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-    let signed_opt : Option[form::Json] = if allow {
-      match base_codec::json_get(op, "signed") { Some(sj) => Some(station_rules_bridge::base_to_form(sj)); None => None }
-    } else {
-      None
-    }
-    let chain_opt = parse_form_chain_opt(op)
-    let decider_sub = match st.rig_reqs.get(req_id) {
-      Some(rr) if v.sub == "local" => rr.owner
-      _ => v.sub
-    }
-    match st.rig_reqs.decide(decider_sub, req_id, ws, signed_opt, chain_opt) {
-      Some(why) => return Some(station_api::json_error(422, why))
-      None => ()
-    }
-    let r = match st.rig_reqs.get(req_id) {
-      Some(x) => x
-      None => return Some(station_api::json_error(404, "no such request"))
-    }
-    let card_opt = st.rig_req_cards.get(r.id)
-    match station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_w) {
-      Ok(_) => return Some(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
-      Err(e) => {
-        r.status = station_rig::RequestStatus::Pending
-        return Some(station_api::json_error(500, e))
+    let sync_resp : Array[Option[station_http::HttpResponse]] = [None]
+    let deferred : Array[Bool] = [false]
+    let conn_id = req.conn_id
+    handle_rig_request_decide(ctx, st, v, req_id, req.body, now_w, fn(resp : station_http::HttpResponse) -> Unit {
+      if deferred[0] {
+        let _ = st.mcp_srv.respond_with_callbacks(conn_id, station_http::HandlerAction::Respond(resp), st.mcp_cb)
+      } else {
+        sync_resp[0] = Some(resp)
+      }
+    })
+    match sync_resp[0] {
+      Some(resp) => return Some(station_http::HandlerAction::Respond(resp))
+      None => {
+        deferred[0] = true
+        return Some(station_http::HandlerAction::Defer)
       }
     }
   }
   None
 }
 
-fn commit_rig_due(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
-  let cs = match ctx.cloud.state {
+fn commit_rig_due_with(
+  cloud : station_cloud::CloudStore,
+  now_s : Double,
+  on_rig_only : (String) -> Unit,
+  on_leave_ws : (String, Bool) -> Unit,
+  on_clear_grants : (String) -> Unit,
+) -> Bool {
+  let cs = match cloud.state {
     Some(c) => c
-    None => return
+    None => return false
   }
   if cs.rig_due.length() == 0 {
-    return
+    return false
   }
-  let now_s = (host_shim::wall_ms() / 1000L).to_double()
   let mut changed = false
   for i in 0..<cs.rig_due.length() {
     let ws = cs.rig_due[i]
     match cs.rig_pending.get(ws) {
       Some(pend) => {
-        let full_ms = ctx.cloud.full_memberships(now_s)
+        let full_ms = cloud.full_memberships(now_s)
         let mut remaining_full = 0
         for fi in 0..<full_ms.length() {
           if full_ms[fi].workspace != ws {
@@ -579,10 +567,11 @@ fn commit_rig_due(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
           }
         }
         if remaining_full == 0 {
-          st.connects.stop()
-          st.core.agents.jobs.detach_all_for_handover()
+          on_rig_only(ws)
+        } else {
+          on_leave_ws(ws, ws == cs.workspace)
         }
-        let _ = st.core.rig.grants.clear_workspace(ws)
+        on_clear_grants(ws)
         if ws == cs.workspace {
           cs.rig = Some(pend.rig)
           cs.rigs = []
@@ -614,8 +603,91 @@ fn commit_rig_due(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   }
   cs.rig_due = []
   if changed {
-    let _ = ctx.cloud.save_state()
+    let _ = cloud.save_state()
   }
+  changed
+}
+
+fn stop_all_sessions_and_jobs_for_rig(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let mut has_hold = false
+  for i in 0..<st.core.agents.hub.holds.length() {
+    if st.core.agents.hub.holds[i] == "unbound" { has_hold = true }
+  }
+  if !has_hold { st.core.agents.hub.holds.push("unbound") }
+  let actor_keys = st.sessions_host.actors_by_key.keys()
+  for ai in 0..<actor_keys.length() {
+    let _ = st.sessions_host.stop_session(ctx, st, actor_keys[ai])
+  }
+  match st.sessions_host.bundle {
+    Some(b) => {
+      let running = b.jobs.running_snapshot()
+      for ri in 0..<running.length() {
+        let _ = b.jobs.stop(running[ri].id, fn(_r : Result[base_codec::Json, String]) -> Unit { () })
+      }
+    }
+    None => ()
+  }
+  let proc_ids = st.sessions_host.job_procs_by_id.keys()
+  for pi in 0..<proc_ids.length() {
+    let _ = st.sessions_host.stop_job(proc_ids[pi])
+  }
+  let catalog_jobs = st.core.agents.jobs.list()
+  for ji in 0..<catalog_jobs.length() {
+    let _ = st.core.agents.jobs.stop(catalog_jobs[ji].id, now_ms)
+  }
+  st.connects.stop()
+}
+
+fn stop_workspace_sessions_and_jobs_for_rig(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ws : String,
+  is_home : Bool,
+  now_ms : Int64,
+) -> Unit {
+  let ws_sessions : Map[String, Bool] = Map::new()
+  match st.core.store.require_open() {
+    Ok(sdb) => {
+      if is_home {
+        let _ = sdb.db.run("UPDATE sessions SET ws = ?1 WHERE ws IS NULL OR ws = ''", [base_codec::json_str(ws)])
+      }
+      match sdb.db.all("SELECT key FROM sessions WHERE ws = ?1", [base_codec::json_str(ws)]) {
+        Ok(rows) => {
+          for ri in 0..<rows.length() {
+            match rows[ri].get("key") {
+              Some(base_codec::Json::Str(skey)) if skey.length() > 0 => ws_sessions.set(skey, true)
+              _ => ()
+            }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    Err(_) => ()
+  }
+  let skeys = ws_sessions.keys()
+  for si in 0..<skeys.length() {
+    let _ = st.sessions_host.stop_session(ctx, st, skeys[si])
+  }
+  let catalog_jobs = st.core.agents.jobs.list()
+  for ji in 0..<catalog_jobs.length() {
+    if ws_sessions.contains(catalog_jobs[ji].session) {
+      let _ = st.sessions_host.stop_job(catalog_jobs[ji].id)
+      let _ = st.core.agents.jobs.stop(catalog_jobs[ji].id, now_ms)
+    }
+  }
+}
+
+fn commit_rig_due(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  let now_ms = host_shim::wall_ms()
+  let now_s = (now_ms / 1000L).to_double()
+  let _ = commit_rig_due_with(
+    ctx.cloud,
+    now_s,
+    fn(_ws : String) -> Unit { stop_all_sessions_and_jobs_for_rig(ctx, st, now_ms) },
+    fn(ws : String, is_home : Bool) -> Unit { stop_workspace_sessions_and_jobs_for_rig(ctx, st, ws, is_home, now_ms) },
+    fn(ws : String) -> Unit { let _ = st.core.rig.grants.clear_workspace(ws) },
+  )
 }
 
 fn handle_station_list_all_deferred(
@@ -665,10 +737,16 @@ fn handle_station_list_all_deferred(
         }
         PeerAskOutcome::Transport(msg) => {
           match base_codec::json_get(cur, "version") { Some(v) => cur = station_whole::rig_json_set_field(cur, "version_seen", v); None => () }
-          if msg.contains("timed out") || msg.contains("timeout") {
-            cur = station_whole::rig_json_set_field(cur, "unanswered", base_codec::json_str("did not answer within 2.5 s; not known to be offline: ask it alone"))
-          } else {
+          let lower = station_common::ascii_lower(msg)
+          if lower.contains("no link") || lower.contains("nolink") {
             cur = station_whole::rig_json_set_field(cur, "offline", base_codec::json_str(msg))
+          } else {
+            let reason = if lower.contains("timed out") || lower.contains("timeout") {
+              "did not answer within 2.5 s; not known to be offline: ask it alone"
+            } else {
+              msg + "; not known to be offline: ask it alone"
+            }
+            cur = station_whole::rig_json_set_field(cur, "unanswered", base_codec::json_str(reason))
           }
         }
       }

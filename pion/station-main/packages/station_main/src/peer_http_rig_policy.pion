@@ -302,7 +302,7 @@ struct RigPeerHttpProxy {
 }
 
 fn RigPeerHttpProxy::new() -> RigPeerHttpProxy {
-  RigPeerHttpProxy::{ proxy_streams: Map::new(), proxy_by_sock: Map::new(), dns_streams: Map::new(), next_dns_ev_id: 200000L }
+  RigPeerHttpProxy::{ proxy_streams: Map::new(), proxy_by_sock: Map::new(), dns_streams: Map::new(), next_dns_ev_id: 7L << 32 }
 }
 
 fn rig_proxy_send_refusal_io(io : ProxyIo, sid : Int64, status : Int, text : String) -> Unit {

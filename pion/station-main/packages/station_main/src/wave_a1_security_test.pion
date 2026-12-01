@@ -2856,3 +2856,79 @@ test "r8_opus_p2_single_device_removal_preserves_valid_other_device_grants_and_s
   )
   test_wd_assert(rig.grants.settings("ws-r8op", replay_a_5, None) is Err(_), "settings floor 10 MUST still block A open=true seq=5")
 }
+
+test "f6a_p1_1_commit_rig_due_stops_all_in_rig_only_and_leaves_workspace_in_mixed_mode" {
+  let now_s = 1796000000.0
+  let (_, st_pub, _) = test_wd_seed(140)
+
+  // Case 1: only 1 full workspace ("ws-home") -> transitioning to rig triggers `on_rig_only`, NOT `on_leave_ws`.
+  let cloud1 = r2_make_cloud_with_ws("ws-home", st_pub, "/f6a-rig-only")
+  let rig_self = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: st_pub }
+  match cloud1.state {
+    Some(cs) => {
+      cs.rig_pending.set("ws-home", station_cloud::RigPendingEntry::{ rig: rig_self, at: 1796000000L })
+      cs.rig_due = ["ws-home"]
+    }
+    None => panic("missing cloud1 state")
+  }
+  let rig_only_calls : Array[String] = []
+  let leave_calls : Array[(String, Bool)] = []
+  let clear_calls : Array[String] = []
+  let changed1 = commit_rig_due_with(
+    cloud1,
+    now_s,
+    fn(ws : String) -> Unit { rig_only_calls.push(ws) },
+    fn(ws : String, is_home : Bool) -> Unit { leave_calls.push((ws, is_home)) },
+    fn(ws : String) -> Unit { clear_calls.push(ws) },
+  )
+  test_wd_assert(changed1, "rig-only transition must report changed")
+  test_wd_assert(rig_only_calls.length() == 1 && rig_only_calls[0] == "ws-home", "rig-only must stop all sessions/jobs/connects")
+  test_wd_assert(leave_calls.length() == 0, "rig-only must not take mixed-mode branch")
+  test_wd_assert(clear_calls.length() == 1 && clear_calls[0] == "ws-home", "must clear rig grants for ws-home")
+  match cloud1.state {
+    Some(cs) => {
+      test_wd_assert(cs.rig is Some(_), "cs.rig must be applied")
+      test_wd_assert(cs.rig_due.length() == 0 && !cs.rig_pending.contains("ws-home"), "rig_due and rig_pending cleared")
+    }
+    None => panic("missing cloud1 state after commit")
+  }
+
+  // Case 2: 2 full workspaces ("ws-home" + "ws-other") -> transitioning "ws-home" takes mixed-mode `on_leave_ws("ws-home", true)`.
+  let cloud2 = r2_make_cloud_with_ws("ws-home", st_pub, "/f6a-mixed")
+  match cloud2.state {
+    Some(cs) => {
+      cs.joined = [
+        station_cloud::Joined::{
+          workspace: "ws-other",
+          workspace_name: "Other",
+          workspace_emoji: None,
+          workspace_icon: None,
+          name: "St1",
+          peers: [],
+          revocations: [],
+          locked: false,
+          rigs: None,
+          ways: None,
+          rig: None,
+        },
+      ]
+      cs.rig_pending.set("ws-home", station_cloud::RigPendingEntry::{ rig: rig_self, at: 1796000000L })
+      cs.rig_due = ["ws-home"]
+    }
+    None => panic("missing cloud2 state")
+  }
+  let rig_only2 : Array[String] = []
+  let leave2 : Array[(String, Bool)] = []
+  let clear2 : Array[String] = []
+  let changed2 = commit_rig_due_with(
+    cloud2,
+    now_s,
+    fn(ws : String) -> Unit { rig_only2.push(ws) },
+    fn(ws : String, is_home : Bool) -> Unit { leave2.push((ws, is_home)) },
+    fn(ws : String) -> Unit { clear2.push(ws) },
+  )
+  test_wd_assert(changed2, "mixed-mode transition must report changed")
+  test_wd_assert(rig_only2.length() == 0, "mixed-mode must not stop all connects/other workspaces")
+  test_wd_assert(leave2.length() == 1 && leave2[0].0 == "ws-home" && leave2[0].1, "mixed-mode must leave ws-home with is_home=true")
+  test_wd_assert(clear2.length() == 1 && clear2[0] == "ws-home", "mixed-mode must clear rig grants for ws-home")
+}
