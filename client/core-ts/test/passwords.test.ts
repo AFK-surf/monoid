@@ -17,6 +17,7 @@ import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { pbkdf2 } from "@noble/hashes/pbkdf2.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { HermesURL } from "../src/hosts/hermes-globals.ts";
 import {
   decryptCipherKey,
   decryptEncString,
@@ -1215,19 +1216,29 @@ test("Bitwarden URI match detection for a site's sign-in card: Base domain (0) a
   assert.equal(ruleMayFill(r("https://alice.github.io/app", 0), "alice.github.io"), true);
   assert.equal(ruleMayFill(r("http://localhost:3000", 0), "localhost"), true);
   assert.equal(ruleMayFill(r("https://EXAMPLE.com./", 0), "example.com"), true);
-  // Bitwarden DomainMatchBlacklist: script.google.com is excluded from google.com Base domain matching
+  // Bitwarden DomainMatchBlacklist: script.google.com is excluded from google.com Base domain matching, even against itself
   assert.equal(ruleMayFill(r("https://google.com/login", 0), "script.google.com"), false);
   assert.equal(ruleMayFill(r("https://accounts.google.com", 0), "script.google.com"), false);
   assert.equal(ruleMayFill(r("https://script.google.com/home", 0), "google.com"), false);
-  assert.equal(ruleMayFill(r("https://script.google.com/home", 0), "script.google.com"), true);
+  assert.equal(ruleMayFill(r("https://script.google.com/home", 0), "script.google.com"), false);
+  assert.equal(ruleMayFill(r("https://script.google.com/home", 1), "script.google.com"), true);
   // Host (1): exact host (and port when present), never a subdomain of site
   assert.equal(ruleMayFill(r("https://example.com/login", 1), "example.com"), true);
   assert.equal(ruleMayFill(r("https://sub.example.com/login", 1), "example.com"), false);
   assert.equal(ruleMayFill(r("https://www.example.com/login", 1), "example.com"), false);
+  assert.equal(ruleMayFill(r("https://www.example.com/login", 1), "www.example.com"), true);
   assert.equal(ruleMayFill(r("https://example.com:8443/login", 1), "example.com"), false);
   assert.equal(ruleMayFill(r("https://example.com:8443/login", 1), "example.com:8443"), true);
+  // Scheme-less Host items prefix http:// and keep explicit :443 so loopback port 80 does not match
+  assert.equal(ruleMayFill(r("localhost:443", 1), "http://localhost/"), false);
+  assert.equal(ruleMayFill(r("localhost:443", 1), "localhost"), false);
+  assert.equal(ruleMayFill(r("localhost:443", 1), "localhost:443"), true);
   assert.equal(ruleMayFill(r("https://example.com", 1), "accounts.example.com"), false);
   assert.equal(ruleMayFill(r("https://example.com.evil.test/", 1), "example.com"), false);
+  // Query/fragment `@` never shifts the host
+  assert.equal(ruleMayFill(r("https://bank.example?u=a@evil.example", 0), "evil.example"), false);
+  assert.equal(ruleMayFill(r("https://bank.example#u=a@evil.example", 0), "evil.example"), false);
+  assert.equal(ruleMayFill(r("https://bank.example?u=a@evil.example", 1), "bank.example"), true);
   // Non-web schemes rejected
   assert.equal(ruleMayFill(r("androidapp://com.example", 0), "example.com"), false);
   // matchSiteUri: skips Starts with (2), Exact (3), Regex (4), Never (5), returns only the matched URI rule
@@ -1240,6 +1251,37 @@ test("Bitwarden URI match detection for a site's sign-in card: Base domain (0) a
     matchSiteUri("example.com", [{ uri: "https://other.test", match: 0 }, { uri: "https://example.com/login", match: null }], 1),
     { uri: "https://example.com/login", match: 1 },
   );
+});
+
+test("Hermes URL polyfill matches Node URL on userinfo, @ in query/fragment, IPv6, and explicit default ports", () => {
+  const cases = [
+    "https://bank.example?u=a@evil.example",
+    "https://bank.example#a@evil.example",
+    "https://bank.example:8443?u=a@evil.example",
+    "https://bank.example:8443#a@evil.example",
+    "https://user:pass@bank.example/login?next=a@evil.example#b@evil.example",
+    "https://user@bank.example:443/login",
+    "http://user:pass@bank.example:80/login",
+    "http://bank.example:443/login",
+    "https://bank.example:80/login",
+    "https://[2001:db8::1]:443/path?x=@evil.example",
+    "https://[::1]:8443/path#x=@evil.example",
+    "http://[::1]:80/",
+    "https://bank.example/a@evil.example",
+  ];
+  for (const raw of cases) {
+    const std = new URL(raw);
+    const poly = new HermesURL(raw);
+    assert.equal(poly.protocol, std.protocol, `protocol for ${raw}`);
+    assert.equal(poly.hostname, std.hostname, `hostname for ${raw}`);
+    assert.equal(poly.port, std.port, `port for ${raw}`);
+    assert.equal(poly.host, std.host, `host for ${raw}`);
+    assert.equal(poly.pathname, std.pathname, `pathname for ${raw}`);
+    assert.equal(poly.search, std.search, `search for ${raw}`);
+    assert.equal(poly.hash, std.hash, `hash for ${raw}`);
+  }
+  assert.equal(new HermesURL("https://bank.example?u=a@evil.example").hostname, "bank.example");
+  assert.equal(HermesURL.canParse("https://bank.example:notaport"), false);
 });
 
 test("Bitwarden answers a site's sign-in card: choices without secrets, single matched rule, org policy, Farview refusal", async () => {

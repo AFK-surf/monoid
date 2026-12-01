@@ -171,10 +171,10 @@ fn signin_pick(core : @settings.Core, station : String, ask : SignInAsk, l : @ho
 
 ///|
 /// Whether the Bitwarden plugin is on and connected on this device for `station`'s workspace (the core's `passwords`
-/// view, read where the plugin can be: not on the web): its button is offered only then, never sending a person to a
-/// plugin they do not use.
-fn signin_bitwarden_on(core : @settings.Core, station : String) -> Bool {
-  if @ui.platform() == 4 || !(@sfbase.passwords_plugin_enabled.val)() {
+/// view, read where the plugin can be: not on the web, and not on Farview where Bitwarden autofill is refused): its
+/// button is offered only then, never sending a person to a plugin they do not use or a browser that refuses it.
+fn signin_bitwarden_on(core : @settings.Core, station : String, ask : SignInAsk) -> Bool {
+  if ask.farview || @ui.platform() == 4 || !(@sfbase.passwords_plugin_enabled.val)() {
     return false
   }
   let view = (core.topic)("passwords", { "workspace": @settings.str(@settings.workspace_of(station)) }).get().value
@@ -198,12 +198,13 @@ fn signin_bitwarden(
 ) -> Unit {
   signin_stop(ask.id)
   signin_steps[ask.id] = "bitwarden"
+  let target = if ask.host != "" { ask.host } else { ask.site }
   let params : Array[(String, Json)] = [
     ("workspace", @settings.str(@settings.workspace_of(station))),
     ("station", @settings.str(station)),
     ("session", @settings.str(session)),
     ("id", @settings.str(ask.id)),
-    ("site", @settings.str(ask.site)),
+    ("site", @settings.str(target)),
     ("keep", Json::boolean(signin_keep.get(ask.id).unwrap_or(true))),
   ]
   if item != "" {

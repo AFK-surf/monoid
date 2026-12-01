@@ -23,6 +23,8 @@ priv struct SigninChoiceKey {
 let signin_ask_none : SignInAsk = {
   id: "",
   site: "",
+  host: "",
+  farview: false,
   reason: "",
   screen: "",
   status: "",
@@ -249,7 +251,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
         if step() == "choosing" {
           Choosing
         } else {
-          SignInButtons::Asking(signin_manager(), signin_bitwarden_on(core, station))
+          SignInButtons::Asking(signin_manager(), signin_bitwarden_on(core, station, ask()))
         }
     }
   }

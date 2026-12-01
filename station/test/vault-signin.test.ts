@@ -469,14 +469,27 @@ test("a password manager's login (fill-for): for the card's own site, single mat
   assert.deepEqual(w.driven[2], { values: { password: "pw2" }, used: [] });
   assert.deepEqual(w.rules[2], other);
 
-  // Farview refuses fill-for with words pointing to Chrome or signing in on screen
+  // Farview sets farview: true on card.signin and refuses fill-for with words pointing to Chrome or signing in on screen
   const fv = world({ isFarview: true });
   await fv.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
+  assert.equal(fv.cards[0]?.card?.signin?.farview, true);
   const why = fv.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "github.com", rule });
   assert.equal(why, FARVIEW_UNSUPPORTED);
   assert.match(why!, /Chrome/);
   assert.match(why!, /screen/);
   assert.equal(fv.driven.length, 0);
+
+  // Host cards preserve www. and non-default ports from the tab URL for exact Host matching
+  const ww = world();
+  ww.setTabs([{ id: "T1", url: "https://www.github.com:8443/login" }]);
+  await ww.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
+  assert.equal(ww.cards[0]?.card?.signin?.site, "github.com");
+  assert.equal(ww.cards[0]?.card?.signin?.host, "www.github.com:8443");
+  ww.answers.push({ state: "left" });
+  const hostRule: LoginRule = { uri: "https://www.github.com:8443/login", match: 1 };
+  assert.equal(ww.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "www.github.com:8443", rule: hostRule }), null);
+  await tick();
+  assert.deepEqual(ww.rules, [hostRule]);
 });
 
 test("a filled-by-login sign-in whose login was let go takes no code without it", async () => {
@@ -496,15 +509,19 @@ test("a login's rule decides the page under Base domain (0) and Host (1) only, w
   assert.equal(m("https://mallory.github.io/", "https://alice.github.io", 0), false);
   assert.equal(m("https://alice.github.io/app", "alice.github.io", 0), true);
   assert.equal(m("https://GitHub.com./", "github.com", 0), true);
-  // Bitwarden DomainMatchBlacklist: script.google.com is excluded from google.com Base domain matching
+  // Bitwarden DomainMatchBlacklist: script.google.com is excluded from google.com Base domain matching, even against itself
   assert.equal(m("https://script.google.com/home", "https://google.com", 0), false);
   assert.equal(m("https://script.google.com/home", "https://accounts.google.com", 0), false);
-  assert.equal(m("https://script.google.com/home", "https://script.google.com/home", 0), true);
+  assert.equal(m("https://script.google.com/home", "https://script.google.com/home", 0), false);
+  assert.equal(m("https://script.google.com/home", "https://script.google.com/home", 1), true);
   // Host (1): exact host and port
   assert.equal(m("https://xn--bcher-kva.example/", "https://bücher.example", 1), true);
   assert.equal(m("https://www.github.com/", "https://github.com", 1), false);
   assert.equal(m("https://github.com:8443/", "https://github.com", 1), false);
   assert.equal(m("https://github.com:8443/", "https://github.com:8443/x", 1), true);
+  // Scheme-less Host items prefix http:// and keep explicit :443 so loopback port 80 does not match
+  assert.equal(m("http://localhost/login", "localhost:443", 1), false);
+  assert.equal(m("http://localhost:443/login", "localhost:443", 1), true);
   assert.equal(m("javascript:alert(1)", "github.com", 0), false);
   // loginRuleOf accepts only single { uri, match: 0 | 1 } objects
   assert.deepEqual(loginRuleOf({ uri: " github.com ", match: 0 }), { uri: "github.com", match: 0 });

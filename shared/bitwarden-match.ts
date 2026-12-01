@@ -7,11 +7,10 @@ export const BITWARDEN_DOMAIN_MATCH_BLACKLIST: ReadonlyMap<string, ReadonlySet<s
 ]);
 
 /// Whether Base domain (0) matching between `aHost` and `bHost` on registrable `baseDomain` is excluded by Bitwarden's
-/// blacklist (e.g. `script.google.com` vs `google.com`). Identical hosts still match.
+/// blacklist (e.g. `script.google.com` on `google.com`, even when both hosts are `script.google.com`).
 export function isBitwardenDomainExcluded(baseDomain: string, aHost: string, bHost: string): boolean {
   const a = aHost.toLowerCase();
   const b = bHost.toLowerCase();
-  if (a === b) return false;
   const excluded = BITWARDEN_DOMAIN_MATCH_BLACKLIST.get(baseDomain.toLowerCase());
   return excluded !== undefined && (excluded.has(a) || excluded.has(b));
 }

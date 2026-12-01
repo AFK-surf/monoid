@@ -617,6 +617,29 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
   signin_press(t, "用 Bitwarden 登录")
   assert_true(card_has(t, "请先在「设置 › 插件 › Bitwarden」解锁，再用它登录。"))
   card_audit(t, "Bitwarden refused", 0)
+  // Farview: hide the Bitwarden button so credentials are never sent before Farview refuses
+  let fv_calls : Array[(String, Json)] = []
+  let fv = card_new(
+    760.0,
+    signin_bitwarden_src(fv_calls, fn(_) { Ok({ "filled": true }) }),
+    fn() { signin_post_with(more={ "farview": Json::boolean(true) }) },
+    begun=signin_host(NoManager),
+  )
+  fv.run_for(@ui.move_most_ms)
+  assert_true(fv.find("用 Bitwarden 登录") is None)
+  // Host card with www. and custom port forwards exact `host` as `site` to password.signinFill
+  let host_calls : Array[(String, Json)] = []
+  let hc = card_new(
+    760.0,
+    signin_bitwarden_src(host_calls, fn(_) { Ok({ "station": "Willow", "stationAddress": "ws1/st1", "choices": [] }) }),
+    fn() { signin_post_with(more={ "host": Json::string("www.github.com:8443") }) },
+    begun=signin_host(NoManager),
+  )
+  hc.run_for(@ui.move_most_ms)
+  signin_press(hc, "用 Bitwarden 登录")
+  let asked_host = host_calls.filter(fn(c) { c.0 == "password.signinFill" })
+  assert_eq(asked_host.length(), 1)
+  assert_eq(@settings.text(Some(asked_host[0].1), "site"), "www.github.com:8443")
 }
 
 ///|

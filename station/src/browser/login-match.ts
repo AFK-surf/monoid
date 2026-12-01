@@ -13,6 +13,7 @@ export type LoginRule = { uri: string; match: LoginMatch };
 const URI_LONGEST = 2048;
 
 /// Parse an http(s) URI (or bare `host[:port][/...]`) as Bitwarden reads one.
+/// Scheme-less URIs are prefixed with `http://` (matching Bitwarden's `Utils.getHost`) so explicit `:443` is kept.
 function parsed(uri: string): URL | null {
   const text = uri.trim();
   if (text === "") return null;
@@ -21,11 +22,11 @@ function parsed(uri: string): URL | null {
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
       u = new URL(text);
     } else if (/^(?:\[[^\]]+\]|[^/:]+):\d+(?:[/?#]|$)/.test(text)) {
-      u = new URL(`https://${text}`);
+      u = new URL(`http://${text}`);
     } else if (/^[a-z][a-z0-9+.-]*:/i.test(text)) {
       return null;
     } else {
-      u = new URL(`https://${text}`);
+      u = new URL(`http://${text}`);
     }
   } catch {
     return null;
@@ -55,7 +56,6 @@ export function ruleMatches(r: LoginRule, page: URL): boolean {
   const ph = hostOf(page);
   if (lh === "" || ph === "") return false;
   if (r.match === 1) return lh === ph && u.port === page.port;
-  if (lh === ph) return true;
   const dl = domainOf(lh);
   const dp = domainOf(ph);
   if (dl === "" || dl !== dp) return false;

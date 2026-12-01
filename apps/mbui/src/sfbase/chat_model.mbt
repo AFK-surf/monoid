@@ -206,6 +206,8 @@ pub(all) struct RigAsk {
 pub(all) struct SignInAsk {
   id : String
   site : String
+  host : String
+  farview : Bool
   reason : String
   screen : String
   status : String
@@ -665,6 +667,11 @@ pub fn message_of(m : Json) -> Message {
               Some({
                 id: text(a, "id"),
                 site: text(a, "site"),
+                host: text(a, "host"),
+                farview: match field(a, "farview") {
+                  Some(True) => true
+                  _ => false
+                },
                 reason: text(a, "reason"),
                 screen: text(a, "screen"),
                 status: text(a, "status"),

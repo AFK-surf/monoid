@@ -39,6 +39,10 @@ const OPEN: Status[] = ["pending", "filling", "code", "person", "left"];
 
 export type SignInAsk = {
   id: string; session: string; chat: string; owner: string; site: string; tab: string; reason: string; at: number; status: Status;
+  /// Exact `hostname[:port]` of the tab when asked (preserves `www.` and non-default ports for Host matching).
+  host?: string;
+  /// Whether the chat's browser is Farview (Bitwarden autofill is hidden and refused there).
+  farview?: boolean;
   /// Given to the person: why (signin-form.ts Driven's, or `agent`: the agent said what is left, `said`).
   why?: string; said?: string;
   /// Whether the person chose to keep it in their vault; the request that keeps it, once asked.
@@ -123,6 +127,16 @@ const onSite = (host: string, site: string): boolean => sameSiteHost(host, site)
 const hostOf = (url: string): string => {
   try {
     return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+};
+const tabHostOf = (url: string): string => {
+  try {
+    const u = new URL(url);
+    const h = u.hostname.toLowerCase().replace(/\.+$/, "");
+    if (h === "") return "";
+    return u.port !== "" ? `${h}:${u.port}` : h;
   } catch {
     return "";
   }
@@ -298,9 +312,13 @@ export class SignIns {
     if (this.#starter(session) !== owner || this.#bySession(session).some((x) => x.site === site && OPEN.includes(x.status)))
       return this.ask(session, a, signal);
     if (!form.username && !form.password && !form.code) throw new Refused(`Tab ${tab.id} (${tab.url}) shows no sign-in form: go to ${site}'s sign-in page there (its "Sign in" link), then call sign_in.`);
+    const tabHost = tabHostOf(tab.url);
+    const farview = this.#d.browser.isFarview?.(session) === true;
     const x: SignInAsk = {
       id: this.#d.id?.() ?? `g_${this.#d.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
       session, chat: threadAddress(thread.thread.channel, thread.thread.threadTs), owner, site, tab: tab.id, reason, at: this.#secs(), status: "pending",
+      ...(tabHost !== "" && tabHost !== site ? { host: tabHost } : {}),
+      ...(farview ? { farview: true } : {}),
     };
     this.#save(x);
     const posted = await this.#post(session, thread, x);
@@ -334,7 +352,14 @@ export class SignIns {
           options: [{ label: "在画面中登录", detail: "打开此网页，自行输入" }, { label: "用密码管理器登录", detail: "由 station 填入并提交", recommended: true }],
           assignee: x.owner,
           // The ask as the app draws it (its screen: the tab's), its state added as it goes (#restate).
-          signin: { id: x.id, site: x.site, reason: x.reason, screen: `browser:${x.tab}` },
+          signin: {
+            id: x.id,
+            site: x.site,
+            ...(x.host && x.host !== x.site ? { host: x.host } : {}),
+            ...(x.farview ? { farview: true } : {}),
+            reason: x.reason,
+            screen: `browser:${x.tab}`,
+          },
         }
       : null;
     return postCard(this.#d.hub, session, thread, text, card, requireEmpty ? (why) => new Refused(why) : null,
@@ -415,7 +440,8 @@ export class SignIns {
     let held: Held;
     if (login !== undefined) {
       if (this.#d.browser.isFarview?.(x.session) === true) return FARVIEW_UNSUPPORTED;
-      if (login.site !== x.site) return `the sign-in is for ${x.site}, not ${login.site}`;
+      const expected = x.host ?? x.site;
+      if (login.site !== expected && login.site !== x.site) return `the sign-in is for ${expected}, not ${login.site}`;
       if (given.password === undefined) return "a password manager's login gives its password";
       this.#forget(id);
       held = { values: given, used: new Set<FormField>(), drop: () => {}, rule: login.rule };

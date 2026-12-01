@@ -33,6 +33,7 @@ const normal = (host: string) => host.trim().toLowerCase().replace(/\.+$/, "");
 const domainOf = (host: string): string => getDomain(host, PSL) ?? host;
 
 /// Parse an http(s) URI (or bare `host[:port][/...]`) into normalized hostname and `host[:port]`.
+/// Scheme-less URIs are prefixed with `http://` (matching Bitwarden's `Utils.getHost`) so explicit `:443` is kept.
 function parseWebUri(raw: string): { hostname: string; hostPort: string } | null {
   const text = raw.trim();
   if (text === "") return null;
@@ -41,11 +42,11 @@ function parseWebUri(raw: string): { hostname: string; hostPort: string } | null
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
       u = new URL(text);
     } else if (/^(?:\[[^\]]+\]|[^/:]+):\d+(?:[/?#]|$)/.test(text)) {
-      u = new URL(`https://${text}`);
+      u = new URL(`http://${text}`);
     } else if (/^[a-z][a-z0-9+.-]*:/i.test(text)) {
       return null;
     } else {
-      u = new URL(`https://${text}`);
+      u = new URL(`http://${text}`);
     }
   } catch {
     return null;
@@ -65,13 +66,12 @@ export function hostOf(uri: string): string | null {
 /// Whether `r` (already resolved to Base domain 0 or Host 1) matches the card's `site`.
 /// - Host (1): login's host (and port, when present) must equal the card's host exactly (never a subdomain).
 /// - Base domain (0): same registrable domain with private suffixes (`allowPrivateDomains: true`), honoring
-///   Bitwarden's `DomainMatchBlacklist` (e.g. `script.google.com` is excluded from `google.com`).
+///   Bitwarden's `DomainMatchBlacklist` (e.g. `script.google.com` is excluded even against `script.google.com`).
 export function ruleMayFill(r: SentRule, site: string): boolean {
   const target = parseWebUri(site);
   const login = parseWebUri(r.uri);
   if (target === null || login === null) return false;
   if (r.match === 1) return login.hostPort === target.hostPort;
-  if (login.hostname === target.hostname) return true;
   const dTarget = domainOf(target.hostname);
   const dLogin = domainOf(login.hostname);
   if (dTarget !== dLogin) return false;
