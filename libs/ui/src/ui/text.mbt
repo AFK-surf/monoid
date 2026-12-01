@@ -1006,6 +1006,20 @@ fn has_digit(text : String) -> Bool {
 }
 
 ///|
+/// The first scalar after a full stop, in UTF-16 units. A line break ends the context.
+/// A combining mark that joins the stop must stay entirely in its own run.
+fn stop_context_units(text : String, start : Int) -> Int {
+  let c = cp_at(text, start)
+  if is_nl(c) { return 0 }
+  let units = if c > 0xFFFF { 2 } else { 1 }
+  if !is_unit_char(c) {
+    let sample = "。" + text.unsafe_substring(start~, end=start + units)
+    if @text.next_grapheme(sample, 0) != 1 { return 0 }
+  }
+  units
+}
+
+///|
 /// The host's clusters of `text` (h_shape), shaped as they always were; and where the face drew a mark of ambiguous
 /// width a whole em among Latin letters (a CJK face: 思源黑体's "it’s"), shaped again a piece at a time
 /// (@text.width_runs), the narrow pieces with @hostapi.style_proportional, their clusters put together. A face whose
@@ -1018,6 +1032,7 @@ fn shape_widths(
   style : Int,
   out : FixedArray[Double],
   has_ambig? : Bool = true,
+  keep_stops? : Bool = false,
 ) -> Int {
   let k = h_shape(text, size, weight, style, out)
   if !has_ambig {
@@ -1077,8 +1092,13 @@ fn shape_widths(
   for run in runs {
     let (a, b, narrow) = run
     let style = if narrow { style | @hostapi.style_proportional } else { style }
-    let m = h_shape(text.unsafe_substring(start=a, end=b), size, weight, style, part)
-    for j in 0..<m {
+    // Changing the width feature starts a shaping span, but does not end the line.
+    let extra = if keep_stops && b < text.length() && text.unsafe_get(b - 1).to_int() == 0x3002 {
+      stop_context_units(text, b)
+    } else { 0 }
+    let m = h_shape(text.unsafe_substring(start=a, end=b + extra), size, weight, style, part)
+    let count = if extra > 0 && m > 0 && part[(m - 1) * 4].to_int() == b - a { m - 1 } else { m }
+    for j in 0..<count {
       if k >= cap {
         break
       }
@@ -1875,6 +1895,7 @@ fn shape(
       let space_prose = (style & @hostapi.style_mono) == 0 &&
         @hostapi.face_of_style(style) != @hostapi.face_code &&
         spaced_now() != @hostapi.words_spaced_none
+      let keep_stops = space_prose && cjk_autospace_on.val
       let out_cjk : Array[Bool] = []
       let mut all_cjk = false
       let mut seg_count = 1
@@ -1882,7 +1903,7 @@ fn shape(
       let m = if text.length() == 0 {
         0
       } else if cjk_slot == 0 {
-        shape_widths(text, size, weight, style, out, has_ambig~)
+        shape_widths(text, size, weight, style, out, has_ambig~, keep_stops~)
       } else if !has_cjk && !has_ambig {
         // Fast path 1: pure non-CJK with no ambiguous punctuation
         shape_widths(text, size, weight, style, out, has_ambig=false)
@@ -1953,10 +1974,10 @@ fn shape(
         }
         seg_count = segs.length()
         if seg_count == 1 && !segs[0].2 {
-          shape_widths(text, size, weight, style, out, has_ambig~)
+          shape_widths(text, size, weight, style, out, has_ambig~, keep_stops~)
         } else if seg_count == 1 && segs[0].2 {
           all_cjk = true
-          shape_widths(text, cjk_size, cjk_weight, cjk_style, out, has_ambig~)
+          shape_widths(text, cjk_size, cjk_weight, cjk_style, out, has_ambig~, keep_stops~)
         } else {
           let cap = out.length() / 4
           let seg_buf = match text_cache.seg_buf {
@@ -1970,19 +1991,20 @@ fn shape(
           let mut k = 0
           for seg in segs {
             let (sa, sb, is_c) = seg
-            // Keep a following Latin letter as context for a full stop at a font
-            // boundary. The cache key includes that context, but the segment ends at sb.
-            let continues = is_c && sb < text.length() && text.unsafe_get(sb - 1).to_int() == 0x3002 &&
-              spaced_narrow(text.unsafe_get(sb).to_int()) && space_prose && cjk_autospace_on.val
-            let sub = text.unsafe_substring(start=sa, end=if continues { sb + 1 } else { sb })
+            // Give the CJK face context across a font boundary; the segment ends at sb.
+            let extra = if is_c && keep_stops && sb < text.length() && text.unsafe_get(sb - 1).to_int() == 0x3002 {
+              stop_context_units(text, sb)
+            } else { 0 }
+            let sub = text.unsafe_substring(start=sa, end=sb + extra)
             let seg_size = if is_c { cjk_size } else { size }
             let seg_weight = if is_c { cjk_weight } else { weight }
             let seg_style = if is_c { cjk_style } else { style }
             fn shape_segment() -> Int {
-              let count = shape_widths(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig~)
-              if continues && count > 0 && seg_buf[(count - 1) * 4].to_int() == sb - sa { count - 1 } else { count }
+              let count = shape_widths(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig~, keep_stops~)
+              if extra > 0 && count > 0 && seg_buf[(count - 1) * 4].to_int() == sb - sa { count - 1 } else { count }
             }
-            if sub.length() <= 64 {
+            // Segments with appended boundary context cannot share `smap` with unstripped spans of `sub`.
+            if extra == 0 && sub.length() <= 64 {
               let smap = seg_font_shapes(seg_size, seg_weight, seg_style)
               match smap.get(sub) {
                 Some(cached) => {
