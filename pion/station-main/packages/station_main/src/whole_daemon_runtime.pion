@@ -198,6 +198,9 @@ fn WholeDaemonRuntime::start_threads(self : WholeDaemonRuntime, s : Scope) -> Un
   let interactive = read_threads_wanted()
   match self.state_opt {
     Some(st) => {
+      st.core.api.hooks.connect_status_of = Some(fn(cid : String) -> Option[(String, Option[String])] {
+        st.connects.status_pair(cid)
+      })
       let db_path = st.core.store.db_path
       let data_dir = st.core.agents.config.data_dir
       let sep = st.core.agents.jobs.fs.sep
@@ -596,8 +599,12 @@ fn WholeDaemonRuntime::on_extra_host_event(self : WholeDaemonRuntime, ctx : Daem
       match ev {
         DaemonExtraEvent::SysEvent(_, _) => ()
         DaemonExtraEvent::DoorDone(tok, d) => {
-          let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
-          flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+          if st.status_srv.handle_done(tok, d, st.status_cb) {
+            flush_status_watchers(ctx, st, host_shim::now_ms())
+          } else {
+            let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
+            flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+          }
         }
         DaemonExtraEvent::RoleDone(tok, d) => {
           if !local_preview_stream_done(ctx, st, tok, d) && !copilot_stream_done(ctx, st, tok, d) {
@@ -624,7 +631,7 @@ fn WholeDaemonRuntime::on_loop_step(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         if st.mcp_srv.is_listening() && st.sessions_host.is_ready() {
           let mport = st.mcp_srv.port()
           st.core.agents.config.mcp_port = mport
-          st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/job-notify"
+          st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/jobs/notify"
           ctx.mark_role_ready()
           if ctx.announce_mcp_port(mport) {
             st.mcp_announced = true
@@ -705,9 +712,10 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
           let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
         },
         on_runners=Some(fn(w_ms : Int64) -> Unit {
-          sweep_dead_runner_files_only(ctx, w_ms)
+          sweep_whole_runners_os(ctx, st, w_ms)
         }),
       )
+      flush_status_watchers(ctx, st, now)
       // Enforce hard monotonic deadlines on all in-flight `WaitingAsyncOp` and `WaitingLinkPreview` streams.
       let async_sids = st.admin_streams.keys()
       for asi in 0..<async_sids.length() {
@@ -1132,6 +1140,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       st.claude_probes.stop_all()
       st.admin_conns.clear()
       st.drive_rpc_puts.clear()
+      st.status_srv.close_with_callbacks(st.status_cb)
       st.mcp_srv.close_with_callbacks(st.mcp_cb)
       st.sessions_host.shutdown(ctx.shutdown_reason(), log=fn(m : String) -> Unit { ctx.log(m) })
 

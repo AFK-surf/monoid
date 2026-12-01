@@ -689,6 +689,7 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
   if st.replica.kept_log.entries.length() > 0 {
     let _ = st.replica.persist_kept_log()
   }
+  events_handover_export(ctx, st.core)
   st.handover_exported = true
   self.phase = SessionsHostPhase::Stopped
   ctx.finish_async_handover(Ok(()))
@@ -811,4 +812,28 @@ pub fn apply_abort_result(
     return Err("agents.abort failed to signal or write cancel")
   }
   Ok(is_busy)
+}
+
+fn events_handover_take_up(ctx : DaemonCtx, core : station_whole::WholeCore) -> Unit {
+  let path = nodepath::join(ctx.sep, [ctx.run_dir, "events.json"])
+  let raw = match ctx.ops_fs.read_text(path) {
+    Ok(s) => s
+    Err(_) => return ()
+  }
+  let _ = (ctx.ops_fs.remove)(path)
+  if core.api.events.take_up_handover_json(raw, ctx.prev_pid, host_shim::wall_ms()) {
+    ctx.log("[events] resumed event log from handover: " + core.api.events.log.at())
+  }
+}
+
+fn events_handover_export(ctx : DaemonCtx, core : station_whole::WholeCore) -> Unit {
+  let path = nodepath::join(ctx.sep, [ctx.run_dir, "events.json"])
+  match core.api.events.export_handover_json(ctx.self_pid, host_shim::wall_ms()) {
+    Some(raw) => {
+      let _ = station_sys::write_file_atomic(path, raw.to_bytes(), mode=384)
+    }
+    None => {
+      let _ = (ctx.ops_fs.remove)(path)
+    }
+  }
 }

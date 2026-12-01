@@ -297,6 +297,7 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
               effective_role: "",
               lock_base: None,
               lock_proof: None,
+              member_name: "",
             }
             st.admin_conns.set(conn_id, fresh)
             fresh

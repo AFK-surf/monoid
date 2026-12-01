@@ -552,6 +552,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     loop_lag_window_start_ms: 0L,
     next_heartbeat_ms: 0L,
     next_tick_ms: 0L,
+    device_tools: DeviceTools::new(data, sep=sep),
+    bg_sync: BgSyncState::new(),
     hooks: hooks,
   }
   if lp.handover_done {
@@ -566,6 +568,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     run_dir: run_dir,
     sep: sep,
     self_pid: self_pid,
+    prev_pid: prev_pid_opt,
     ops_fs: ops_fs,
     shell_client: shell_client,
     config_file: config_file,
@@ -769,6 +772,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (lp.current_front_link(), cloud.reached) },
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
     reconnect_presence_fn: fn(reason : String) -> Unit { lp.reconnect_presence_now(reason) },
+    device_tools: lp.device_tools,
+    bg_sync: lp.bg_sync,
+    on_bg_release_feed: None,
+    on_bg_model_catalog: None,
   }
   lp.ctx_opt = Some(ctx)
 
@@ -1033,6 +1040,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   if lp.rescue_trust_due_ms > 0L {
     lp.sync_rescue_trust_now()
   }
+  lp.device_tools.stop_all()
   (hooks.on_shutdown)(ctx)
   loopback_srv.close_with_callbacks(loopback_cb)
   match lp.mesh_ep_id {

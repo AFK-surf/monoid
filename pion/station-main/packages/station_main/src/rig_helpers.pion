@@ -224,17 +224,11 @@ fn json_bool_field(v : base_codec::Json, key : String, fallback : Bool = false) 
 }
 
 fn json_int_field(v : base_codec::Json, key : String, fallback : Int = 0) -> Int {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, _)) => d.to_int()
-    _ => fallback
-  }
+  station_common::json_int_field(v, key).unwrap_or(fallback)
 }
 
 fn json_int64_field(v : base_codec::Json, key : String, fallback : Int64 = 0L) -> Int64 {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, _)) => d.to_int64()
-    _ => fallback
-  }
+  station_common::json_int64_field(v, key).unwrap_or(fallback)
 }
 
 fn json_str_array_field(v : base_codec::Json, key : String) -> Array[String] {
@@ -270,22 +264,7 @@ fn require_key(req : base_codec::Json) -> Result[String, String] {
 }
 
 fn is_valid_env_name(s : String) -> Bool {
-  let raw = s.to_bytes()
-  if raw.length() == 0 || raw.length() > 128 {
-    return false
-  }
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    let is_alpha = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
-    let is_digit = b >= 48 && b <= 57
-    if i == 0 && !is_alpha {
-      return false
-    }
-    if !(is_alpha || is_digit) {
-      return false
-    }
-  }
-  true
+  station_common::is_valid_env_name(s, max_len=128)
 }
 
 fn is_safe_under(under : String) -> Bool {
